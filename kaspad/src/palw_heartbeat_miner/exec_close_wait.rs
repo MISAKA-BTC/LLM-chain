@@ -1,16 +1,5 @@
-//! Detect a prepared duty at its signed close. Only private test mining can
-//! wait for it. There is no on-chain reservation.
-#[cfg(any(test, feature = "private-integration-clock"))]
-use std::sync::atomic::{AtomicU64, Ordering};
-#[cfg(any(test, feature = "private-integration-clock"))]
-use std::time::Duration;
-
-// The paid miner retained three directions and funded the group in 786 ms
-// in the first round. The group was included 3.559 s after the parent.
-// Return early on a better template or a change of virtual parents.
-#[cfg(any(test, feature = "private-integration-clock"))]
-pub(super) const MAX_WAIT: Duration = Duration::from_secs(4);
-
+//! Identify prepared TB1 closes for native template refreshes on all networks.
+//! No on-chain reservation or artificial delay is introduced.
 use kaspa_consensus_core::{
     Hash64,
     api::ConsensusApi,
@@ -33,17 +22,6 @@ pub(super) enum Traffic {
     Transfers,
     Close(RecoveryPurpose),
     OtherService,
-}
-
-#[cfg(any(test, feature = "private-integration-clock"))]
-impl Traffic {
-    pub(super) fn ends_wait(self, purpose: RecoveryPurpose) -> bool {
-        match self {
-            Self::Transfers => false,
-            Self::Close(found) => found == purpose,
-            Self::OtherService => true,
-        }
-    }
 }
 
 pub(super) fn traffic(body: &[Transaction]) -> Traffic {
@@ -140,42 +118,27 @@ pub(super) fn prepared_close(api: &dyn ConsensusApi, tip: Hash64, blue: u64, daa
     Some(purpose)
 }
 
-#[cfg(any(test, feature = "private-integration-clock"))]
-#[derive(Default)]
-pub(super) struct CloseWait(AtomicU64);
-
-#[cfg(any(test, feature = "private-integration-clock"))]
-impl CloseWait {
-    /// Never keep a position open across retries or a reorg. The high-water
-    /// mark affects only whether this worker sleeps, never block eligibility.
-    pub(super) fn take(&self, blue: u64) -> bool {
-        self.0.fetch_max(blue, Ordering::Relaxed) < blue
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn ordinary_admissions_cannot_end_a_close_wait_or_spoof_a_service_marker() {
+    fn ordinary_admissions_cannot_spoof_a_service_marker() {
         use kaspa_consensus_core::{constants::TX_VERSION, subnets::SUBNETWORK_ID_NATIVE};
         let tx = |subnet, payload: &[u8]| Transaction::new(TX_VERSION, vec![], vec![], 0, subnet, 0, payload.to_vec());
         let transfer = tx(SUBNETWORK_ID_NATIVE, &[]);
         assert!(traffic(&[]) == Traffic::Transfers);
         let court = tx(SUBNETWORK_ID_PALW_LIFECYCLE, kaspa_consensus_core::palw_tb1::panel_material::REQUEST_TAG);
-        assert!(traffic(&[transfer.clone(), court]).ends_wait(RecoveryPurpose::Role));
+        assert!(traffic(&[transfer.clone(), court]) == Traffic::OtherService);
         for (tag, purpose) in [
             (EXEC_CLOSE_CARRIER_TAG, RecoveryPurpose::Exec),
             (PANEL_CLOSE_TAG, RecoveryPurpose::Panel),
             (b"TB1CRF01", RecoveryPurpose::Role),
         ] {
-            assert!(!traffic(&[transfer.clone(), tx(SUBNETWORK_ID_NATIVE, tag)]).ends_wait(purpose));
+            assert!(traffic(&[transfer.clone(), tx(SUBNETWORK_ID_NATIVE, tag)]) == Traffic::Transfers);
             let carrier = tx(SUBNETWORK_ID_PALW_LIFECYCLE, tag);
             let detected = traffic(&[transfer.clone(), carrier]);
-            for expected in RecoveryPurpose::ORDERED {
-                assert_eq!(detected.ends_wait(expected), expected == purpose);
-            }
+            assert!(detected == Traffic::Close(purpose));
         }
     }
 
@@ -243,16 +206,5 @@ mod tests {
         cut.holders[0].clear();
         cut.holders[1].clear();
         assert!(!role_ready(role, &cut));
-    }
-
-    #[test]
-    fn bounded_once_across_rebuilds_and_forks() {
-        let wait = CloseWait::default();
-        for blue in [2962, 3010, 3172, 3642] {
-            assert!(wait.take(blue));
-            assert!(!wait.take(blue));
-        }
-        assert!(!wait.take(3172));
-        assert!(MAX_WAIT > Duration::from_millis(1891));
     }
 }

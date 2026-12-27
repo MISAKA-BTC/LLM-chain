@@ -3,6 +3,7 @@
 //! (Partial Signed Kaspa Transaction Bundles).
 //!
 
+use super::PaymentSession;
 pub use crate::error::Error;
 use crate::imports::*;
 use crate::tx::PaymentOutput;
@@ -25,7 +26,6 @@ use kaspa_wallet_pskt::prelude::{Finalizer, Inner, SignInputOk, Signature, Signe
 pub use kaspa_wallet_pskt::pskt::{Creator, PSKT};
 use secp256k1::schnorr;
 use secp256k1::{Message, PublicKey};
-use std::iter;
 
 struct PSKBSignerInner {
     keydata: PrvKeyData,
@@ -34,13 +34,47 @@ struct PSKBSignerInner {
     keys: Mutex<AHashMap<Address, [u8; 32]>>,
 }
 
+impl Drop for PSKBSignerInner {
+    fn drop(&mut self) {
+        // A lock conflict midway through a bundle must also clear derived keys.
+        for key in self.keys.get_mut().unwrap_or_else(|poisoned| poisoned.into_inner()).values_mut() {
+            key.zeroize();
+        }
+    }
+}
+
+impl PaymentSession {
+    pub(super) fn for_bundle(context: &UtxoContext, network: NetworkId) -> Result<Option<Self>> {
+        if !crate::utxo::palw_locks::requires_palw_locks(network) {
+            return Ok(None);
+        }
+        let session = Self::new(context)?;
+        if session.network != network {
+            return Err(Error::UtxoContextNetworkMismatch);
+        }
+        Ok(Some(session))
+    }
+
+    pub(super) async fn check_bundle(&self, bundle: &Bundle) -> Result<()> {
+        self.check_inputs(bundle.iter().flat_map(|row| row.inputs.iter().map(|input| input.previous_outpoint))).await
+    }
+}
+
 pub struct PSKBSigner {
     inner: Arc<PSKBSignerInner>,
+    session: Option<PaymentSession>,
 }
 
 impl PSKBSigner {
     pub fn new(account: Arc<dyn Account>, keydata: PrvKeyData, payment_secret: Option<Secret>) -> Self {
-        Self { inner: Arc::new(PSKBSignerInner { keydata, account, payment_secret, keys: Mutex::new(AHashMap::new()) }) }
+        // Keep the low-level signer usable for explicitly offline bundles.
+        let inner = Arc::new(PSKBSignerInner { keydata, account, payment_secret, keys: Mutex::new(AHashMap::new()) });
+        Self { inner, session: None }
+    }
+
+    pub(super) fn with_session(mut self, session: Option<PaymentSession>) -> Self {
+        self.session = session;
+        self
     }
 
     pub fn ingest(&self, addresses: &[Address]) -> Result<()> {
@@ -158,6 +192,45 @@ pub async fn bundle_from_pskt_generator(generator: PSKTGenerator) -> Result<Bund
 
     Ok(bundle)
 }
+// The PSKT converter uses a compact entries vector. Reject incomplete rows
+// before it could associate a later UTXO with a different input position.
+fn payment_totals(row: &Inner) -> Result<(u64, u64), Error> {
+    let bad = || Error::PendingTransactionFromPSKTError("incomplete or inconsistent PSKT payment".into());
+    if row.inputs.is_empty() || row.outputs.is_empty() {
+        return Err(bad());
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut inputs = 0u64;
+    for input in &row.inputs {
+        let entry = input.utxo_entry.as_ref().ok_or_else(bad)?;
+        if !seen.insert(input.previous_outpoint) {
+            return Err(bad());
+        }
+        inputs = inputs.checked_add(entry.amount).ok_or_else(bad)?;
+    }
+    let outputs = row.outputs.iter().try_fold(0u64, |sum, output| sum.checked_add(output.amount)).ok_or_else(bad)?;
+    if outputs > inputs {
+        return Err(bad());
+    }
+    Ok((inputs, outputs))
+}
+
+pub(super) fn check_broadcast_bundle(bundle: &Bundle) -> Result<(), Error> {
+    let mut seen = std::collections::HashSet::new();
+    for row in bundle.iter() {
+        payment_totals(row)?;
+        for input in &row.inputs {
+            if !seen.insert(input.previous_outpoint) {
+                return Err(Error::PendingTransactionFromPSKTError("duplicate spend across PSKT payments".into()));
+            }
+        }
+    }
+    if seen.is_empty() {
+        return Err(Error::PendingTransactionFromPSKTError("empty payment bundle".into()));
+    }
+    Ok(())
+}
+
 pub async fn pskb_signer_for_address(
     bundle: &Bundle,
     signer: Arc<PSKBSigner>,
@@ -167,28 +240,29 @@ pub async fn pskb_signer_for_address(
     key_fingerprint: Option<KeyFingerprint>,
 ) -> Result<Bundle, Error> {
     let mut signed_bundle = Bundle::new();
+    if let Some(session) = &signer.session {
+        if session.network != network_id {
+            return Err(Error::UtxoContextNetworkMismatch);
+        }
+        session.check_bundle(bundle).await?;
+    }
 
-    // If sign_for_address is provided, we'll use it for all signatures
-    // Otherwise, collect addresses per PSKT
-    let addresses_per_pskt: Vec<Vec<Address>> = if sign_for_address.is_some() {
-        // Create a vec of single-address vecs
-        bundle.iter().map(|_| vec![sign_for_address.unwrap().clone()]).collect()
-    } else {
-        // Collect addresses for each PSKT separately
-        bundle
-            .iter()
-            .map(|inner| {
-                inner
-                    .inputs
-                    .iter()
-                    .filter_map(|input| input.utxo_entry.as_ref())
-                    .filter_map(|utxo_entry| {
-                        extract_script_pub_key_address(&utxo_entry.script_public_key.clone(), network_id.into()).ok()
-                    })
-                    .collect()
-            })
-            .collect()
-    };
+    // Validate every row before touching the signer. Preserve positional
+    // alignment even if an unsupported script occurs before a valid input.
+    let mut addresses_per_pskt = Vec::<Vec<Address>>::new();
+    for row in bundle.iter() {
+        payment_totals(row)?;
+        if let Some(address) = sign_for_address {
+            addresses_per_pskt.push(vec![address.clone()]);
+        } else {
+            let mut addresses = Vec::with_capacity(row.inputs.len());
+            for input in &row.inputs {
+                let entry = input.utxo_entry.as_ref().ok_or_else(|| Error::PendingTransactionFromPSKTError("missing UTXO".into()))?;
+                addresses.push(extract_script_pub_key_address(&entry.script_public_key, network_id.into())?);
+            }
+            addresses_per_pskt.push(addresses);
+        }
+    }
 
     // Prepare the signer with all unique addresses
     let all_addresses: Vec<Address> = addresses_per_pskt.iter().flat_map(|addresses| addresses.iter().cloned()).collect();
@@ -205,6 +279,10 @@ pub async fn pskb_signer_for_address(
 
     // Process each PSKT in the bundle
     for (pskt_idx, pskt_inner) in bundle.iter().cloned().enumerate() {
+        // Preparation can take time and earlier signatures are not a lease.
+        if let Some(session) = &signer.session {
+            session.check_inputs(pskt_inner.inputs.iter().map(|input| input.previous_outpoint)).await?;
+        }
         let pskt: PSKT<Signer> = PSKT::from(pskt_inner);
         let current_addresses = &addresses_per_pskt[pskt_idx];
 
@@ -244,61 +322,43 @@ pub async fn pskb_signer_for_address(
         signed_bundle.add_pskt(signed_pskt);
     }
 
+    if let Some(session) = &signer.session {
+        // Withhold the entire result if an earlier input is now reserved.
+        session.check_bundle(&signed_bundle).await?;
+    }
     Ok(signed_bundle)
 }
 
+fn finalize_scripts(pskt: PSKT<Finalizer>, include_signatures: bool) -> Result<PSKT<Finalizer>, Error> {
+    payment_totals(&pskt)?;
+    pskt.finalize_sync(|inner: &Inner| -> Result<Vec<Vec<u8>>, String> {
+        let mut scripts = Vec::with_capacity(inner.inputs.len());
+        for input in &inner.inputs {
+            let mut bytes = Vec::new();
+            if include_signatures {
+                for (_, signature) in input.partial_sigs.clone() {
+                    bytes.push(OpData65);
+                    bytes.extend(signature.into_bytes());
+                    bytes.push(input.sighash_type.to_u8());
+                }
+            }
+            if let Some(redeem) = &input.redeem_script {
+                let mut builder = ScriptBuilder::new();
+                builder.add_data(redeem.as_slice()).map_err(|e| e.to_string())?;
+                bytes.extend_from_slice(builder.drain().as_slice());
+            }
+            scripts.push(bytes);
+        }
+        Ok(scripts)
+    }).map_err(|e| Error::from(e.to_string()))
+}
+
 pub fn finalize_pskt_one_or_more_sig_and_redeem_script(pskt: PSKT<Finalizer>) -> Result<PSKT<Finalizer>, Error> {
-    let result = pskt.finalize_sync(|inner: &Inner| -> Result<Vec<Vec<u8>>, String> {
-        Ok(inner
-            .inputs
-            .iter()
-            .map(|input| -> Vec<u8> {
-                let signatures: Vec<_> = input
-                    .partial_sigs
-                    .clone()
-                    .into_iter()
-                    .flat_map(|(_, signature)| iter::once(OpData65).chain(signature.into_bytes()).chain([input.sighash_type.to_u8()]))
-                    .collect();
-
-                signatures
-                    .into_iter()
-                    .chain(
-                        input
-                            .redeem_script
-                            .as_ref()
-                            .map(|redeem_script| ScriptBuilder::new().add_data(redeem_script.as_slice()).unwrap().drain().to_vec())
-                            .unwrap_or_default(),
-                    )
-                    .collect()
-            })
-            .collect())
-    });
-
-    match result {
-        Ok(finalized_pskt) => Ok(finalized_pskt),
-        Err(e) => Err(Error::from(e.to_string())),
-    }
+    finalize_scripts(pskt, true)
 }
 
 pub fn finalize_pskt_no_sig_and_redeem_script(pskt: PSKT<Finalizer>) -> Result<PSKT<Finalizer>, Error> {
-    let result = pskt.finalize_sync(|inner: &Inner| -> Result<Vec<Vec<u8>>, String> {
-        Ok(inner
-            .inputs
-            .iter()
-            .map(|input| -> Vec<u8> {
-                input
-                    .redeem_script
-                    .as_ref()
-                    .map(|redeem_script| ScriptBuilder::new().add_data(redeem_script.as_slice()).unwrap().drain().to_vec())
-                    .unwrap_or_default()
-            })
-            .collect())
-    });
-
-    match result {
-        Ok(finalized_pskt) => Ok(finalized_pskt),
-        Err(e) => Err(Error::from(e.to_string())),
-    }
+    finalize_scripts(pskt, false)
 }
 
 pub fn bundle_to_finalizer_stream(bundle: &Bundle) -> impl Stream<Item = Result<PSKT<Finalizer>, Error>> + Send {
@@ -316,30 +376,21 @@ pub fn pskt_to_pending_transaction(
     source_utxo_context: Option<UtxoContext>,
 ) -> Result<PendingTransaction, Error> {
     let inner_pskt = finalized_pskt.deref();
-    let (utxo_entries_ref, aggregate_input_value): (Vec<UtxoEntryReference>, u64) = inner_pskt
-        .inputs
-        .iter()
-        .filter_map(|input| {
-            input.utxo_entry.as_ref().map(|ue| {
-                (
-                    UtxoEntryReference {
-                        utxo: Arc::new(ClientUTXO {
-                            address: Some(extract_script_pub_key_address(&ue.script_public_key, network_id.into()).unwrap()),
-                            amount: ue.amount,
-                            outpoint: input.previous_outpoint.into(),
-                            script_public_key: ue.script_public_key.clone(),
-                            block_daa_score: ue.block_daa_score,
-                            is_coinbase: ue.is_coinbase,
-                        }),
-                    },
-                    ue.amount,
-                )
-            })
-        })
-        .fold((Vec::new(), 0), |(mut vec, sum), (entry, amount)| {
-            vec.push(entry);
-            (vec, sum + amount)
+    let (aggregate_input_value, aggregate_output_value) = payment_totals(inner_pskt)?;
+    let mut utxo_entries_ref = Vec::with_capacity(inner_pskt.inputs.len());
+    for input in &inner_pskt.inputs {
+        let ue = input.utxo_entry.as_ref().ok_or_else(|| Error::PendingTransactionFromPSKTError("missing UTXO".into()))?;
+        utxo_entries_ref.push(UtxoEntryReference {
+            utxo: Arc::new(ClientUTXO {
+                address: Some(extract_script_pub_key_address(&ue.script_public_key, network_id.into())?),
+                amount: ue.amount,
+                outpoint: input.previous_outpoint.into(),
+                script_public_key: ue.script_public_key.clone(),
+                block_daa_score: ue.block_daa_score,
+                is_coinbase: ue.is_coinbase,
+            }),
         });
+    }
     let signed_tx = match finalized_pskt.extractor() {
         Ok(extractor) => match extractor.extract_tx(&network_id.into()) {
             Ok(tx) => tx.tx,
@@ -379,7 +430,8 @@ pub fn pskt_to_pending_transaction(
     // Create the Generator
     let generator = Generator::try_new(settings, None, None)?;
 
-    let aggregate_output_value = output.iter().map(|output| output.value).sum::<u64>();
+    let mass = signed_tx.mass();
+    let fees = aggregate_input_value - aggregate_output_value;
 
     let (change_output_index, change_output_value) = output
         .iter()
@@ -393,9 +445,7 @@ pub fn pskt_to_pending_transaction(
         })
         .unwrap_or((None, 0));
 
-    // Create PendingTransaction (WIP)
     let addresses = utxo_entries_ref.iter().filter_map(|a| a.address()).collect();
-    // todo where the source of mass and fees. why does it equal to zero?
     let pending_tx = PendingTransaction::try_new(
         &generator,
         signed_tx,
@@ -407,8 +457,8 @@ pub fn pskt_to_pending_transaction(
         aggregate_input_value,
         aggregate_output_value,
         1,
-        0,
-        0,
+        mass,
+        fees,
         kaspa_wallet_core::tx::DataKind::Final,
     )?;
 
@@ -430,7 +480,27 @@ struct BundleCommitRevealConfig {
     pub payment_outputs: PaymentOutputs,
 }
 
-// Create signed atomic commit reveal PSKB.
+fn reveal_amount(amount: u64, fee: u64) -> Result<u64, Error> {
+    amount.checked_sub(fee).filter(|n| *n > 0).ok_or(Error::CommitRevealInvalidPaymentDestination)
+}
+
+// An intermediate consolidation can precede the payment, and its first
+// output is not the commit. Match the exact address script and value.
+fn commit_output(
+    outputs: &[kaspa_consensus_core::tx::TransactionOutput],
+    script: &kaspa_consensus_core::tx::ScriptPublicKey,
+    amount: u64,
+) -> Result<u32, Error> {
+    let mut matches = outputs.iter().enumerate()
+        .filter(|(_, output)| output.value == amount && &output.script_public_key == script);
+    let (index, _) = matches.next().ok_or(Error::CommitTransactionIdExtractionError)?;
+    if matches.next().is_some() {
+        return Err(Error::CommitTransactionIdExtractionError);
+    }
+    u32::try_from(index).map_err(|_| Error::CommitTransactionIdExtractionError)
+}
+
+// Create the signed commit and reveal in dependency order.
 pub async fn commit_reveal_batch_bundle(
     batch_config: CommitRevealBatchKind,
     reveal_fee_sompi: u64,
@@ -475,7 +545,7 @@ pub async fn commit_reveal_batch_bundle(
 
             let lock_address = script_sig_to_address(&redeem_script, network_id.into())?;
 
-            let amt_reveal: u64 = commit_amount_sompi - reveal_fee_sompi;
+            let amt_reveal = reveal_amount(commit_amount_sompi, reveal_fee_sompi)?;
 
             BundleCommitRevealConfig {
                 address_commit: lock_address.clone(),
@@ -487,8 +557,24 @@ pub async fn commit_reveal_batch_bundle(
         }
     };
 
+    // The reveal spends one specific output. Other recipients of the
+    // commit transaction do not contribute to this input.
+    let PaymentDestination::PaymentOutputs(hop) = &conf.commit_destination else {
+        return Err(Error::CommitRevealInvalidPaymentDestination);
+    };
+    let commit_amount = hop.outputs.first().ok_or(Error::CommitRevealEmptyPaymentOutputs)?.amount;
+    let reveal_total = conf.payment_outputs.iter().try_fold(0u64, |sum, out| sum.checked_add(out.amount));
+    if reveal_total != Some(reveal_amount(commit_amount, reveal_fee_sompi)?)
+        || hop.iter().try_fold(0u64, |sum, out| sum.checked_add(out.amount)).is_none()
+    {
+        return Err(Error::CommitRevealInvalidPaymentDestination);
+    }
+
     // Generate commit transaction
-    account.utxo_context().processor().refresh_palw_locks().await?;
+    let session = PaymentSession::for_bundle(account.utxo_context(), network_id)?;
+    if let Some(session) = &session {
+        session.refresh().await?;
+    }
     let settings = GeneratorSettings::try_new_with_account(
         account.clone().as_dyn_arc(),
         conf.commit_destination.clone(),
@@ -512,7 +598,7 @@ pub async fn commit_reveal_batch_bundle(
 
     // Generate reveal transaction
     let bundle_unlock = unlock_utxo_outputs_as_batch_transaction_pskb(
-        conf.commit_destination.amount().unwrap(),
+        commit_amount,
         &conf.address_commit,
         &conf.redeem_script,
         conf.payment_outputs.outputs.into_iter().map(|i| (i.address.clone(), i.amount)).collect(),
@@ -520,7 +606,10 @@ pub async fn commit_reveal_batch_bundle(
     .map_err(|e| Error::PSKTGenerationError(e.to_string()))?;
 
     // Sign and finalize commit transaction
-    let (mut merge_bundle, commit_transaction_id) = {
+    if let Some(session) = &session {
+        session.ensure_current()?;
+    }
+    let (mut merge_bundle, commit_outpoint) = {
         let signed_pskb = account
             .clone()
             .pskb_sign(&bundle_commit, wallet_secret.clone(), payment_secret.clone(), None)
@@ -529,37 +618,107 @@ pub async fn commit_reveal_batch_bundle(
 
         let merge_bundle = Bundle::deserialize(&signed_pskb.serialize()?).map_err(|_| Error::CommitRevealBundleMergeError)?;
 
-        let pskt: PSKT<Signer> = PSKT::<Signer>::from(signed_pskb.as_ref()[0].to_owned());
+        let commit = signed_pskb.iter().last().ok_or(Error::CommitTransactionIdExtractionError)?;
+        let pskt: PSKT<Signer> = PSKT::<Signer>::from(commit.clone());
         let finalizer = pskt.finalizer();
 
         let pskt_finalizer = finalize_pskt_one_or_more_sig_and_redeem_script(finalizer).map_err(|_| Error::PSKTFinalizationError)?;
 
-        let transaction_id = pskt_to_pending_transaction(
+        let payment = pskt_to_pending_transaction(
             pskt_finalizer.clone(),
             network_id,
             account.change_address()?,
             account.utxo_context().clone().into(),
         )
-        .map_err(|_| Error::CommitTransactionIdExtractionError)?
-        .id();
-        (merge_bundle, transaction_id)
+        .map_err(|_| Error::CommitTransactionIdExtractionError)?;
+        let script = kaspa_txscript::pay_to_address_script(&conf.address_commit);
+        let index = commit_output(&payment.transaction().outputs, &script, commit_amount)?;
+        (merge_bundle, kaspa_consensus_core::tx::TransactionOutpoint::new(payment.id(), index))
     };
 
-    // Set commit transaction ID in reveal batch transaction input
-    let reveal_pskt: PSKT<Signer> = PSKT::<Signer>::from(bundle_unlock.as_ref()[0].to_owned());
-    let unorphaned_bundle_unlock = Bundle::from(reveal_pskt.set_input_prev_transaction_id(commit_transaction_id));
+    let mut unorphaned_bundle_unlock = bundle_unlock;
+    let [reveal] = unorphaned_bundle_unlock.0.as_mut_slice() else {
+        return Err(Error::CommitRevealBundleMergeError);
+    };
+    let [funding] = reveal.inputs.as_mut_slice() else {
+        return Err(Error::CommitRevealBundleMergeError);
+    };
+    funding.previous_outpoint = commit_outpoint;
 
     // Try signing with each reveal address
     for reveal_address in &conf.addresses_reveal {
+        if let Some(session) = &session {
+            session.check_bundle(&merge_bundle).await?;
+            session.check_bundle(&unorphaned_bundle_unlock).await?;
+        }
         if let Ok(signed_pskb) = account
             .clone()
             .pskb_sign(&unorphaned_bundle_unlock, wallet_secret.clone(), payment_secret.clone(), Some(reveal_address))
             .await
         {
             merge_bundle.merge(signed_pskb);
+            if let Some(session) = &session {
+                session.check_bundle(&merge_bundle).await?;
+            }
             return Ok(merge_bundle);
         }
     }
 
     Err(Error::NoQualifiedRevealSignerFound)
+}
+
+#[cfg(test)]
+mod payment_tests {
+    use super::*;
+    use kaspa_consensus_core::tx::{ScriptPublicKey, TransactionOutpoint, TransactionOutput};
+    use kaspa_wallet_pskt::prelude::{Input, Output};
+
+    fn row(n: u32) -> Inner {
+        let input = Input {
+            previous_outpoint: TransactionOutpoint::new(TransactionId::from_u64_word(24), n),
+            utxo_entry: Some(UtxoEntry::new(7, ScriptPublicKey::default(), 3, false)),
+            ..Default::default()
+        };
+        Inner { inputs: vec![input], outputs: vec![Output { amount: 6, ..Default::default() }], ..Default::default() }
+    }
+
+    #[test]
+    fn invalid_later_pskt_withholds_the_whole_broadcast() {
+        let mut bundle = Bundle::new();
+        assert!(check_broadcast_bundle(&bundle).is_err());
+        bundle.add_inner(row(0));
+        bundle.add_inner(row(1));
+        check_broadcast_bundle(&bundle).unwrap();
+        bundle.add_inner(row(0));
+        assert!(check_broadcast_bundle(&bundle).is_err());
+        bundle.0[2] = row(2);
+        bundle.0[2].inputs[0].utxo_entry = None;
+        assert!(check_broadcast_bundle(&bundle).is_err());
+    }
+
+    #[test]
+    fn checked_payment_values_reject_missing_and_overflowing_amounts() {
+        let mut tx = row(0);
+        assert_eq!(payment_totals(&tx).unwrap(), (7, 6));
+        tx.outputs[0].amount = 8;
+        assert!(payment_totals(&tx).is_err());
+        tx.outputs.push(Output { amount: u64::MAX, ..Default::default() });
+        assert!(payment_totals(&tx).is_err());
+        tx.outputs.pop();
+        tx.inputs.push(row(1).inputs.pop().unwrap());
+        tx.inputs[0].utxo_entry.as_mut().unwrap().amount = u64::MAX;
+        assert!(payment_totals(&tx).is_err());
+    }
+
+    #[test]
+    fn reveal_requires_one_matching_commit_output_and_a_funded_fee() {
+        let script = ScriptPublicKey::default();
+        let output = |amount| TransactionOutput::new(amount, script.clone());
+        assert_eq!(commit_output(&[output(3), output(7)], &script, 7).unwrap(), 1);
+        assert!(commit_output(&[output(7), output(7)], &script, 7).is_err());
+        assert!(commit_output(&[output(3)], &script, 7).is_err());
+        assert!(reveal_amount(7, 8).is_err());
+        assert!(reveal_amount(7, 7).is_err());
+        assert_eq!(reveal_amount(7, 2).unwrap(), 5);
+    }
 }

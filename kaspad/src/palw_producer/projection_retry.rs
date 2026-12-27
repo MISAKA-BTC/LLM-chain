@@ -86,14 +86,32 @@ impl ProjectionRetryV1 {
     }
 }
 
-/// Existing ordinary bucket walk, shared with the retry regression.
-pub(super) fn next_nonce_bucket_v1(cursor: &mut Option<(Hash64, u64)>, pre_pow: Hash64) -> u64 {
-    let bucket = match *cursor {
-        Some((at, next)) if at == pre_pow && next < (1u64 << (64 - PALW_TICKET_NONCE_BUCKET_LOG2)) => next,
-        _ => 0,
-    };
-    *cursor = Some((pre_pow, bucket + 1));
-    bucket
+// Local scheduling only. Keep a small recent set so switching A -> B -> A
+// does not replay A's first inference. No job, body or signing authority is
+// cached. Eviction or process restart can forget a cursor, never a budget.
+const RECENT_TEMPLATES: usize = 64;
+const BUCKET_COUNT: u64 = 1u64 << (64 - PALW_TICKET_NONCE_BUCKET_LOG2);
+
+#[derive(Default)]
+pub(super) struct DrawCursors {
+    recent: std::collections::VecDeque<(Hash64, u64)>,
+}
+
+impl DrawCursors {
+    pub(super) fn next_bucket(&mut self, pre_pow: Hash64) -> u64 {
+        let bucket = match self.recent.iter().position(|(key, _)| *key == pre_pow) {
+            Some(i) => self.recent.remove(i).expect("position in recent templates").1,
+            None => {
+                if self.recent.len() == RECENT_TEMPLATES {
+                    self.recent.pop_back();
+                }
+                0
+            }
+        };
+        // Match the prior walk at the end of the representable nonce space.
+        self.recent.push_front((pre_pow, (bucket + 1) % BUCKET_COUNT));
+        bucket
+    }
 }
 
 #[cfg(test)]
@@ -119,11 +137,43 @@ mod tests {
     }
 
     #[test]
+    fn revisiting_a_template_resumes_even_when_time_or_nonce_changed() {
+        let mut cursor = DrawCursors::default();
+        let mut a = template(10, 1, 11, 12, 1);
+        let b = template(20, 1, 11, 12, 1);
+        let key = |t: &BlockTemplate| pre_pow_hash_64(&t.block.header);
+        assert_ne!(key(&a), key(&b));
+        for n in 0..100 {
+            a.block.header.timestamp = n + 10;
+            a.block.header.nonce = n;
+            assert_eq!(cursor.next_bucket(key(&a)), n);
+            assert_eq!(cursor.next_bucket(key(&b)), n);
+        }
+    }
+
+    #[test]
+    fn hot_template_survives_bounded_eviction_and_nonce_does_not_overflow() {
+        let mut cursor = DrawCursors::default();
+        let hot = Hash64::from_u64_word(1);
+        for n in 0..(RECENT_TEMPLATES as u64 * 2) {
+            assert_eq!(cursor.next_bucket(hot), n);
+            assert_eq!(cursor.next_bucket(Hash64::from_u64_word(n + 2)), 0);
+            assert!(cursor.recent.len() <= RECENT_TEMPLATES);
+        }
+        assert_eq!(cursor.recent.len(), RECENT_TEMPLATES);
+        assert_eq!(cursor.next_bucket(Hash64::from_u64_word(2)), 0);
+        let mut end = DrawCursors::default();
+        end.recent.push_front((hot, BUCKET_COUNT - 1));
+        assert_eq!(end.next_bucket(hot), u64::MAX >> PALW_TICKET_NONCE_BUCKET_LOG2);
+        assert_eq!(end.next_bucket(hot), 0);
+    }
+
+    #[test]
     fn corrected_root_loss_resumes_next_bucket_on_next_poll_with_the_same_budget() {
         let mut retry = ProjectionRetryV1::default();
-        let mut cursor = None;
+        let mut cursor = DrawCursors::default();
         let original = retry.select(template(10, 1, 11, 12, 1)).unwrap();
-        assert_eq!(next_nonce_bucket_v1(&mut cursor, pre_pow_hash_64(&original.block.header)), 0);
+        assert_eq!(cursor.next_bucket(pre_pow_hash_64(&original.block.header)), 0);
         retry.budget.begin_v1(Hash64::from_u64_word(1), 11, 12).unwrap();
         assert_eq!(retry.budget.utxo_allowance_v1(4), 4);
         retry.budget.retain_utxo_v1(3).unwrap();
@@ -141,14 +191,14 @@ mod tests {
         assert!(corrected.block.header.palw_commitment.is_empty());
         assert_eq!(corrected.block.header.nonce, 0);
         let root = pre_pow_hash_64(&corrected.block.header);
-        assert_eq!(next_nonce_bucket_v1(&mut cursor, root), 0);
+        assert_eq!(cursor.next_bucket(root), 0);
 
         // Its class/network draw loses: return to the worker's regular tick.
         retry.hold_unsigned(corrected).unwrap();
         let next_poll = retry.select(template(10, 1, 11, 12, 1)).unwrap();
         assert_eq!(next_poll.block.header.utxo_commitment, Hash64::from_u64_word(20));
         assert_eq!(pre_pow_hash_64(&next_poll.block.header), root);
-        assert_eq!(next_nonce_bucket_v1(&mut cursor, root), 1);
+        assert_eq!(cursor.next_bucket(root), 1);
         assert_eq!(retry.budget.utxo_allowance_v1(100), 3);
         assert_eq!(retry.budget.replay_allowance_v1(initial), remaining);
 

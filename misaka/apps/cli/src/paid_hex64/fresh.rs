@@ -157,6 +157,7 @@ pub(super) fn prepare(
         return Err("fresh TIR requires matching network, future deadline and separate registered CCU generation".into());
     }
     let point = state.last_point().ok_or("missing selected parent")?;
+    state.preflight_model_addition(params, candidate.class_id, daa)?;
     let authority = state.mad2_admission_authority().ok_or("MAD2 authority is not enrolled")?;
     let wire = candidate.disclosure()?;
     let object = registration::decode_candidate(body(&wire)?, params).ok_or("invalid registration")?;

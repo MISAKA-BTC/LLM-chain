@@ -168,6 +168,10 @@ impl PalwChainStateV2 {
             ||snapshot.accepted.blue_score>accepted.blue_score||snapshot.accepted.block==accepted.block {
             return Err(invalid("Job target snapshot is not from its original selected history"));
         }
+        if let Some(row) = self.genesis_work(job.class_id)? && row.id() == job.accepted_model
+            && !row.bound_at(self,accepted.daa_score) {
+            return Err(invalid("Genesis Job precedes its work or container activation"));
+        }
         let (model,_)=self.retained_model_work(job.class_id,job.accepted_model,profile)?;
         model.model().check_economics(&terms)?;
         if terms.w_job_max!=self.canonical_job_maximum(job,profile)?

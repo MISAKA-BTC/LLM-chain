@@ -1,0 +1,201 @@
+//! The local mailbox has one owner. Numerical preparation does not
+//! replace its signed notification, send it again, or release its inputs.
+use super::*;
+use misaka_palw_remote::tb1_exposure::minimal_producer;
+
+impl Worker {
+    fn original_intake_open(&self) -> bool {
+        self.groups.len() < self.settings.maximum_groups as usize && self.retained < self.settings.maximum_retained_bytes
+    }
+
+    pub(super) fn preparation_due(&mut self, group: Hash64, tip: Hash64) -> bool {
+        if !self.allows(3) || !self.original_intake_open() {
+            return false;
+        }
+        // As in normal rotation, spend at most one turn in five on
+        // Original. The first pass after restart always checks publication.
+        let next = match self.active_turn {
+            Some((prior, parent, phase)) if (prior, parent) == (group, tip) => (phase + 1) % 5,
+            _ => 1,
+        };
+        self.active_turn = Some((group, tip, next));
+        next == 0
+    }
+
+    pub(super) fn original_turn(
+        &mut self,
+        native: &dyn ConsensusApi,
+        params: &Params,
+        tip: Hash64,
+        epoch: u64,
+        fee_payer: &[u8],
+        usage: &impl Fn([TransactionOutpoint; 4], u64) -> io::Result<OriginalUse>,
+        prepare_only: bool,
+    ) -> io::Result<Option<Plan>> {
+        if !self.allows(3) {
+            return Ok(None);
+        }
+        if self.resume_job {
+            self.job_cursor = Lane::Job.resume(&self.root, self.id, native, tip)?;
+            self.resume_job = false;
+        }
+        use kaspa_consensus_core::palw_fast_worker_v1::producer::pending_producer_slot;
+        let generation = native.palw_producer_read_generation_v1();
+        let mut jobs = None;
+        native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
+            if jobs.is_some() {
+                return Err(invalid("duplicate pending Job read"));
+            }
+            if state.last_point().is_none_or(|point| point.block != tip) {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            jobs = Some(state.fast_cycle_pending_jobs()?);
+            Ok(())
+        })?;
+        let jobs = jobs.ok_or(io::ErrorKind::WouldBlock)?;
+        let replay_only = !self.original_intake_open();
+        if replay_only && prepare_only {
+            return Ok(None);
+        }
+        let published: std::collections::BTreeSet<_> = if prepare_only || replay_only {
+            self.groups.iter().filter(|row| row.kind == 3).map(|row| row.subject).collect()
+        } else {
+            Default::default()
+        };
+        let mut pending = jobs
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| {
+                if pending_producer_slot(row).is_none()
+                    || (self.successors.is_none() && !self.settings.leases.contains(&row.offer.lease))
+                {
+                    return false;
+                }
+                if replay_only {
+                    return published.contains(&row.id());
+                }
+                !prepare_only || !published.contains(&row.id())
+            })
+            .map(|(index, row)| (row.id(), index, row.offer.job.owner.as_slice()))
+            .peekable();
+        if pending.peek().is_none() {
+            return Ok(None);
+        }
+        let prepared = if replay_only {
+            None
+        } else if prepare_only {
+            minimal_producer::prepared_model(&self.root)
+        } else {
+            minimal_producer::prepared_offer(&self.root)
+        };
+        let mut chosen = None;
+        let mut replay = None;
+        let mut saved_legacy = None;
+        let inputs = std::cell::Cell::new(None);
+
+        let select = |owner: &[u8], explicit: &[minimal_producer::Job]| {
+            let fixed = explicit.iter().map(|j| j.offer).collect::<std::collections::BTreeSet<_>>();
+            let mut after = self.job_cursor;
+            // One extra source preflight may follow a clean, unsigned
+            // refusal. Do not replay, authorize or start two tasks in a turn.
+            for attempt in 0..2 {
+                let hint = if attempt == 0 { prepared } else { None };
+                let rows = pending.clone().filter(|(id, _, _)| Some(*id) != chosen);
+                let Some((id, index)) = next_owned_offer(after, hint, owner, rows, |id| fixed.contains(&id))? else { return Ok(None) };
+                chosen = Some(id);
+                after = Some(id);
+                inputs.set(None);
+                let lease = jobs[index].offer.lease;
+                if !self.permits_lease(native, tip, epoch, lease)?
+                    || (!self.new_payload_admission && !minimal_producer::has_started_original(params, id, &self.root)?)
+                {
+                    continue;
+                }
+                if !original_pending(native, tip, epoch, id, |state| {
+                    let lease = state.fast_cycle_lease(lease)?.ok_or(io::ErrorKind::WouldBlock)?;
+                    if !lease.lease.independent() {
+                        return Ok(!prepare_only);
+                    }
+                    inputs.set(original_funding::Inputs::read(state, index, &jobs, fee_payer, generation)?);
+                    Ok(inputs.get().is_some())
+                })? {
+                    continue;
+                }
+                if let Some(check) = inputs.get() {
+                    match check.check(native, params, tip, epoch, usage)? {
+                        OriginalUse::Hold => continue,
+                        OriginalUse::Replay(_) if prepare_only => continue,
+                        OriginalUse::Replay(action) => {
+                            replay = Some((id, action));
+                            return Ok(None);
+                        }
+                        OriginalUse::Fresh if replay_only => continue,
+                        OriginalUse::Fresh => (),
+                    }
+                } else if replay_only {
+                    // A legacy offer has no independent funding decision.
+                    // Full storage only permits its exact saved packet.
+                    saved_legacy = Some(id);
+                    return Ok(None);
+                }
+                handover_votes::current(native, tip, epoch)?;
+                return Ok(Some(id));
+            }
+            Ok(None)
+        };
+        let admit = |bytes| {
+            let Some(gc) = &self.archive_controller else { return Ok(false) };
+            let Ok(mut gc) = gc.try_lock() else { return Ok(false) };
+            if !gc.admit_original(bytes)? {
+                return Ok(false);
+            }
+            drop(gc);
+            // Archive inspection can be slow. Do not reserve a new duty
+            // against a stale publication or a now-conflicting spend.
+            match inputs.get() {
+                Some(check) => Ok(check.check(native, params, tip, epoch, usage)? == OriginalUse::Fresh),
+                None => Ok(!prepare_only),
+            }
+        };
+        let packet = if prepare_only {
+            minimal_producer::prepare_selected_original(native, params, tip, &self.root, select, admit)
+        } else {
+            minimal_producer::poll_selected_original(native, params, tip, &self.root, select, admit)
+        };
+        let packet = original_poll(
+            chosen,
+            packet,
+            |packet| packet.offer,
+            || handover_votes::current(native, tip, epoch),
+            |id| {
+                if self.job_cursor != Some(id) {
+                    Lane::Job.save(&self.root, self.id, tip, Some(id))?;
+                    self.job_cursor = Some(id);
+                }
+                Ok(())
+            },
+        )?;
+        if prepare_only {
+            if packet.is_some() {
+                return Err(invalid("preparation cannot publish an Original"));
+            }
+            return Ok(None);
+        }
+        if let Some(id) = saved_legacy {
+            let Some(plan) = self.preview(native, params, tip, epoch, 3, id)? else { return Ok(None) };
+            return Ok(self.saved_members(&plan)?.is_some().then_some(plan));
+        }
+        if let Some((id, action)) = replay {
+            // The payment reservation can outlive a crash before the
+            // group's journal write. Re-open the signed outcome only.
+            let Some(plan) = self.preview(native, params, tip, epoch, 3, id)? else { return Ok(None) };
+            if replay_only && self.saved_members(&plan)?.is_none() {
+                return Ok(None);
+            }
+            let expected = super::super::funding::action_id(params.genesis.hash, self.id, &format!("mining-{}-0", plan.id))?;
+            return Ok((action == expected).then_some(plan));
+        }
+        let Some(packet) = packet else { return Ok(None) };
+        return self.preview(native, params, tip, epoch, 3, packet.offer);
+    }
+}

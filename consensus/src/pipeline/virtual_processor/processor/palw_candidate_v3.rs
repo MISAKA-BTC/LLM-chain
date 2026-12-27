@@ -1254,7 +1254,7 @@ impl VirtualStateProcessor {
                 }
             }
             if let Some(policy) = extras.exec_schedule_policy
-                && state.can_record_schedule_history(&policy).map_err(|_| PalwLocalTransitionFaultV1::Context(
+                && state.can_record_schedule_history(&policy, extras.exec_schedule_tb1_partition).map_err(|_| PalwLocalTransitionFaultV1::Context(
                     kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable))? {
                 let captured = kaspa_consensus_core::palw_state_v2::exec_carrier::history::capture(
                     &ctx.mergeset_acceptance_data, policy.history_bytes_per_block,
@@ -1332,7 +1332,7 @@ impl VirtualStateProcessor {
             extras.external_locks.clone_from(&ctx.external_locks);
             extras.external_payouts.clone_from(&ctx.external_payouts);
             extras.batch_protected_before = ctx.batch_protected_before;
-            extras.batch_auction = self.native_redemption_params_v33.palw_batch_auction.filter(|p|point.daa_score>=p.activation_daa);
+            extras.batch_auction = self.native_redemption_params_v33.palw_market_book_at(point.daa_score);
             extras.private_moe3_orders.clone_from(&ctx.private_moe3_orders);
             extras.private_model_burns.clone_from(&ctx.private_model_burns);
             if kaspa_consensus_core::palw_state_v2::included_replay::protected_bound_panel_present_v1(state) {
@@ -1857,12 +1857,17 @@ impl VirtualStateProcessor {
         });
         match outcome {
             Ok((next, delta, merged_skips, assignment_materials)) => {
-                // A migrated journal must account for every payable subsidy, including
+                // Every active MDC journal must account for every payable subsidy, including
                 // non-parent blue and red sources. Fees, previously funded payouts and
                 // round blocks do not create a new source. Never trim a signed output.
                 if !projecting {
-                    let journal = match next.mdc24_new_issuance(state) {
+                    use kaspa_consensus_core::palw_state_v2::PalwStateV2Error;
+                    let journal = match next.mdc24_new_issuance(state, transition_extras.batch_auction, self.genesis.hash) {
                         Ok(value) => value,
+                        // The replay can need local state or reserved memory.
+                        // Neither is evidence that the signed issuance is invalid.
+                        Err(PalwStateV2Error::NativeResource(why)) => return Err(why.into()),
+                        Err(PalwStateV2Error::NativeContextUnavailable(why)) => return Err(PalwLocalTransitionFaultV1::Context(why)),
                         Err(e) => return Ok(PalwCandidateResultV3::Refused { stage: "MDC-24", why: e.to_string() }),
                     };
                     if let Some(issued) = journal {

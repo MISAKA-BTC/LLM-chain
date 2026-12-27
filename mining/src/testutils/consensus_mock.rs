@@ -25,6 +25,10 @@ use parking_lot::RwLock;
 use std::{collections::HashMap, sync::Arc};
 
 pub(crate) struct ConsensusMock {
+    pub(crate) selected_tip: Option<(u64, Hash64)>,
+    pub(crate) selected_receipts: HashMap<Hash64, Vec<Transaction>>,
+    pub(crate) selected_read_pending: bool,
+    pub(crate) selected_input_pending: bool,
     transactions: RwLock<HashMap<TransactionId, Arc<Transaction>>>,
     statuses: RwLock<HashMap<TransactionId, TxResult<()>>>,
     utxos: RwLock<UtxoCollection>,
@@ -51,11 +55,16 @@ pub(crate) struct ConsensusMock {
     /// one gate (`palw_mempool_market_refusal`) answers both.
     palw_market_refused: RwLock<HashMap<TransactionId, String>>,
     panel_close_marker: Option<[u8; 64]>,
+    pub(crate) market_exit_tag: Option<&'static [u8; 8]>,
 }
 
 impl ConsensusMock {
     pub(crate) fn new() -> Self {
         Self {
+            selected_tip: None,
+            selected_receipts: Default::default(),
+            selected_read_pending: false,
+            selected_input_pending: false,
             transactions: RwLock::new(HashMap::default()),
             statuses: RwLock::new(HashMap::default()),
             utxos: RwLock::new(HashMap::default()),
@@ -65,6 +74,7 @@ impl ConsensusMock {
             spent: RwLock::new(Default::default()),
             palw_market_refused: RwLock::new(Default::default()),
             panel_close_marker: None,
+            market_exit_tag: None,
         }
     }
 
@@ -149,6 +159,29 @@ impl ConsensusMock {
 }
 
 impl ConsensusApi for ConsensusMock {
+    fn get_checked_selected_utxo_entry_v1(&self, point: TransactionOutpoint) -> std::io::Result<Option<UtxoEntry>> {
+        if self.selected_input_pending { return Err(std::io::ErrorKind::WouldBlock.into()); }
+        Ok(self.utxos.read().get(&point).cloned())
+    }
+
+    fn get_checked_virtual_utxo_entry_v1(&self, point: TransactionOutpoint) -> std::io::Result<Option<UtxoEntry>> {
+        Ok(self.utxos.read().get(&point).cloned())
+    }
+
+    fn palw_exec_mempool_tip_v1(&self) -> std::io::Result<(u64, Hash64)> {
+        self.selected_tip.ok_or_else(|| std::io::ErrorKind::Unsupported.into())
+    }
+
+    fn palw_exec_mempool_transactions_v1(
+        &self, accepting: Hash64, visit: &mut dyn FnMut(&Transaction) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        for tx in self.selected_receipts.get(&accepting).ok_or(std::io::ErrorKind::WouldBlock)? {
+            visit(tx)?;
+        }
+        if self.selected_read_pending { return Err(std::io::ErrorKind::WouldBlock.into()); }
+        Ok(())
+    }
+
     fn build_block_template(
         &self,
         mut miner_data: MinerData,
@@ -156,6 +189,19 @@ impl ConsensusApi for ConsensusMock {
         _build_mode: TemplateBuildMode,
     ) -> Result<BlockTemplate, RuleError> {
         let mut txs = tx_selector.select_transactions();
+        if let Some(tag) = self.market_exit_tag {
+            // Cache fixture only. Real UTXO ownership and signature validation
+            // remain in the consensus processor.
+            txs.push(Transaction::new(
+                kaspa_consensus_core::constants::TX_VERSION,
+                vec![],
+                vec![],
+                0,
+                kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+                0,
+                tag.to_vec(),
+            ));
+        }
         if let Some(marker) = self.panel_close_marker {
             // Model the result of consensus attaching a marker during a fresh build.
             // The mock does not validate the carrier body or compute the marker.

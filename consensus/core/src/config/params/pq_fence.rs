@@ -2,6 +2,7 @@
 //! network preset. This verifier neither mutates Params nor authorizes rollout.
 //! All roots must come from the authenticated selected-parent view, never RPC
 //! fields supplied by a transaction or the activation descriptor itself.
+pub mod mainnet;
 pub mod market;
 mod native;
 pub use native::NativePqV1;
@@ -105,6 +106,7 @@ impl Params {
     /// running network. Historical override construction remains independent.
     pub fn validated_runtime_params(mut self) -> Result<Self, String> {
         install_approved_cut(&mut self).map_err(|e| format!("invalid T12 PQ launch profile: {e}"))?;
+        mainnet::checked(&self).map_err(|e| format!("invalid Mainnet Falcon launch profile: {e}"))?;
         self.validate_palw_v1().map_err(|e| format!("network {} installs a PALW fence that does not validate: {e}", self.net))?;
         self.validate_palw_v2().map_err(|e| format!("network {} declares a PALW V2 mode that does not validate: {e}", self.net))?;
         Ok(self)

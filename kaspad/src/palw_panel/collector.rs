@@ -152,7 +152,11 @@ impl PalwPanelService {
                     // carrier failed on it and the matured rewards were never looked at. With
                     // nothing in flight, the funding is resolved afresh — the largest usable
                     // output that pays, never the residue (`palw_fee_funding_floor_v1`).
-                    if palw_fee_chain_drained_v1(carrier_chain.funding().as_ref()) {
+                    if self.key_input_reserved(tip) {
+                        // The confirmed tip now belongs to a separate ROLE
+                        // duty. Retain the persisted lineage for a reorg.
+                        carrier_chain.set_funding(self.resolve_fee_funding(session, palw_fee_funding_floor_v1()).await);
+                    } else if palw_fee_chain_drained_v1(carrier_chain.funding().as_ref()) {
                         info!(
                             "[{PALW_PANEL}] the carrier chain's change {}:{} holds under {} sompi — too little for a \
                              carrier; resolving funding afresh",
@@ -187,7 +191,7 @@ impl PalwPanelService {
             if let Some((lane_tip, _)) = readiness_lane.funding.clone() {
                 let pool = self.flow_context.mining_manager().clone();
                 let confirmed = session.get_virtual_utxo_entry(lane_tip).is_some();
-                let spent_in_pool = confirmed && pool.outpoint_is_spent_in_mempool(&lane_tip);
+                let spent_in_pool = confirmed && (pool.outpoint_is_spent_in_mempool(&lane_tip) || self.key_input_reserved(lane_tip));
                 let kept = confirmed
                     || pool
                         .has_transaction(lane_tip.transaction_id, kaspa_mining::model::tx_query::TransactionQuery::TransactionsOnly)
@@ -201,7 +205,7 @@ impl PalwPanelService {
                 if let Some((lane_tip, _)) = lane.funding.clone() {
                     let pool = self.flow_context.mining_manager().clone();
                     let confirmed = session.get_virtual_utxo_entry(lane_tip).is_some();
-                    let spent_in_pool = confirmed && pool.outpoint_is_spent_in_mempool(&lane_tip);
+                    let spent_in_pool = confirmed && (pool.outpoint_is_spent_in_mempool(&lane_tip) || self.key_input_reserved(lane_tip));
                     let kept = confirmed
                         || pool
                             .has_transaction(
@@ -502,6 +506,7 @@ impl PalwPanelService {
                 // it never replaces our stuck carrier — it waits for the next tick.
                 && !stuck_opened
                 && let Some((funding_outpoint, funding_entry)) = funding.clone()
+                && let Ok(lease) = self.hold_panel_funding(funding_outpoint)
             {
                 (*canonical_last_daa) = current_daa;
                 match self.build_canonical_claim(session, network_domain, bond, current_daa, funding_outpoint, &funding_entry).await {
@@ -510,7 +515,7 @@ impl PalwPanelService {
                             warn!("[{PALW_PANEL}] canonical native routing publication deferred: {why}");
                         } else {
                             // The accounting wire/signing reservation follows the actual outer TX through submission.
-                            let prepared_carrier = PreparedCarrierV1::new(tx, 0, current_daa);
+                            let prepared_carrier = PreparedCarrierV1::new(tx, 0, current_daa, lease);
                             let txid = prepared_carrier.id();
                             match self.submit_prepared_direct_v1(session, prepared_carrier).await {
                                 Ok(sent_carrier) => {
@@ -628,10 +633,11 @@ impl PalwPanelService {
                 }
                 if let Some(object) = registration.cloned_object()
                     && let Some((funding_outpoint, funding_entry)) = funding.clone()
+                    && let Ok(lease) = self.hold_panel_funding(funding_outpoint)
                 {
                     match self.build_class_registration_tx(&object, funding_outpoint, &funding_entry, current_daa) {
                         Ok(tx) => {
-                            let prepared_carrier = PreparedCarrierV1::new(tx, 0, current_daa);
+                            let prepared_carrier = PreparedCarrierV1::new(tx, 0, current_daa, lease);
                             let txid = prepared_carrier.id();
                             match self.submit_prepared_carrier_v1(session, prepared_carrier).await {
                                 Ok(sent_carrier) => {

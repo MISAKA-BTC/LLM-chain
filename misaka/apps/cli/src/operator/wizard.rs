@@ -2187,10 +2187,13 @@ impl<'a> Wizard<'a> {
             .collect();
         let bond_op = crate::bond::parse_outpoint(&bond.outpoint)
             .map_err(|e| Halt::Blocked(Finding::error("E-SETUP-BOND", exit::IDENTITY, e.msg)))?;
-        let (tx, fee, _) = crate::bond::capability_carrier(&self.node().nv, &key, &all, bond_op, &set).map_err(|e| {
+        let (tx, fee, _) = crate::bond::capability_carrier(&self.node().nv, &key, &all, bond_op, &set).await.map_err(|e| {
             Halt::Blocked(Finding::error("E-SETUP-CAPABILITY", exit::FUNDS, "The declaration could not be built").current(e.msg))
         })?;
         let txid = tx.id();
+        crate::wallet::ordinary_locks::signed(&self.node().nv, &tx).await.map_err(|e| {
+            Halt::Blocked(Finding::error("E-SETUP-CAPABILITY", exit::FUNDS, "Declaration funding unavailable").current(e.msg))
+        })?;
         self.node().client().submit_transaction((&tx).into(), false).await.map_err(|e| {
             Halt::Blocked(Finding::error("E-SETUP-CAPABILITY", exit::FUNDS, "The declaration was refused").current(e.to_string()))
         })?;

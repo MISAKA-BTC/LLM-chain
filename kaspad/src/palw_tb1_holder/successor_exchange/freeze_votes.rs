@@ -1,13 +1,13 @@
 //! A freeze can participate in peer exchange only after the original custody
 //! worker has durably reserved and signed the selected close on this view.
-use super::{RecoveryPurpose, TimedStream, handover_votes::read_record, retain_once};
+use super::{RecoveryPurpose, dial::{Dials, Push}, handover_votes::read_record, retain_once};
 use kaspa_consensus_core::{
     Hash64,
     palw_tb1::short_freeze::{CERTIFICATE_BYTES, ShortFreeze, VOTE_BYTES},
 };
 use std::{
     io::{self, Read},
-    net::{SocketAddr, TcpStream},
+    net::SocketAddr,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -26,6 +26,7 @@ pub(super) struct Exchange {
     ballots: std::collections::BTreeMap<(Hash64, u64), Ballot>,
     view: Option<(Hash64, u64)>,
     routes: std::collections::BTreeMap<Hash64, (usize, Instant)>,
+    dials: [Dials<Push>; 2],
 }
 
 impl Exchange {
@@ -85,43 +86,70 @@ impl Exchange {
         ballot.collect(&directory, keys, current)
     }
 
+    pub(super) fn cancel_original(&mut self) { self.dials[1] = Default::default(); }
+    pub(super) fn cancel_current(&mut self) { self.dials[0] = Default::default(); }
+    pub(super) fn reap(&mut self) { for dials in &mut self.dials { dials.reap(); } }
+    pub(super) fn finished(&self) -> bool { self.dials.iter().any(Dials::finished) }
+    pub(super) fn original_pending(&self) -> bool { self.dials[1].pending() }
+
     pub fn poll(
         &mut self,
         root: &Path,
+        native: &dyn kaspa_consensus_core::api::ConsensusApi,
         view: (Hash64, u64),
-        assignment: Hash64,
+        epoch: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch,
         seat: usize,
         peers: &[SocketAddr; 4],
-        keys: &[[u8; 2592]; 4],
         original: bool,
-        check: impl Fn(RecoveryPurpose) -> io::Result<()>,
+        resume_only: bool,
+        wake: &super::dial::Wake,
+        writes: &mut super::response::OneWay,
     ) -> io::Result<()> {
-        let prior = self.routes.get(&assignment).copied();
-        if prior.is_some_and(|(_, t)| t.elapsed() < Duration::from_secs(1)) {
-            return Ok(());
-        }
+        let assignment = epoch.assignment;
+        let dials = &mut self.dials[usize::from(original)];
         let routes = if original { 8 } else { 12 };
-        let next = (0..routes).find_map(|offset| {
-            let route = (prior.map_or(0, |(next, _)| next) + offset) % routes;
-            let purpose = RecoveryPurpose::ORDERED[route / 4];
-            let ballot = self.ballots.get(&(assignment, purpose.ordinal()))
-                .filter(|b| b.view == view && route % 4 != seat)?;
-            Some((route, ballot))
-        });
-        let Some((route, ballot)) = next else { return Ok(()) };
-        self.routes.insert(assignment, ((route + 1) % routes, Instant::now()));
+        dials.retain(|k, peer, address| k.assignment == assignment && k.import == view.1 && k.seat == seat
+            && k.route < routes && k.route % 4 == peer && peer != seat && peers[peer] == address);
+        let connected = dials.take(|_| true);
+        let prior = self.routes.get(&assignment).copied();
+        let route = if let Some(ready) = &connected {
+            ready.key.route
+        } else {
+            if resume_only || prior.is_some_and(|(_, t)| t.elapsed() < Duration::from_secs(1)) {
+                return Ok(());
+            }
+            let Some(route) = (0..routes).map(|offset| (prior.map_or(0, |(next, _)| next) + offset) % routes)
+                .find(|&route| route % 4 != seat && !dials.busy(route % 4) && !writes.busy(route % 4)
+                    && self.ballots.get(&(assignment, RecoveryPurpose::ORDERED[route / 4].ordinal()))
+                        .is_some_and(|b| b.view == view)) else { return Ok(()) };
+            route
+        };
         let peer = route % 4;
+        let Some(ballot) = self.ballots.get(&(assignment, RecoveryPurpose::ORDERED[route / 4].ordinal()))
+            .filter(|b| b.view == view) else { return Ok(()) };
+        let key = Push { assignment, import: view.1, seat, route, round: ballot.statement.round,
+            close: ballot.statement.close, freeze: Some(ballot.statement.freeze_id) };
         let directory = ballot.directory(root);
-        let current = || check(ballot.statement.purpose);
-        let quorum = ballot.collect(&directory, keys, &current);
+        let end = epoch.plan.rounds[route / 4].deadline_exclusive_daa;
+        let generation = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
+        let check = move |api: &dyn kaspa_consensus_core::api::ConsensusApi| {
+            super::Exchange::ballot_current(api, view.0, view.1, generation, end)
+        };
+        let current = || check(native);
+        let quorum = ballot.collect(&directory, &epoch.keys, &current);
         current()?;
         let timeout = Duration::from_millis(500);
-        let sent = super::timing::timed("freeze_vote_connect_write_us", ||
-            TcpStream::connect_timeout(&peers[peer], timeout).and_then(|s| TimedStream::new(s, timeout)).and_then(|mut stream| {
-                let (tag, id): (&[u8], &[u8]) = if original { (ORIGINAL_TAG, assignment.as_byte_slice()) } else { (TAG, &[][..]) };
-                super::write_checked_frame(&mut stream, [tag, id, &[seat as u8, peer as u8],
-                    ballot.statement.round.as_byte_slice(), &ballot.own_vote], current)
-            }));
+        let Some(ready) = connected else {
+            self.routes.insert(assignment, ((route + 1) % routes, Instant::now()));
+            return quorum.and(dials.start(key, peer, peers[peer], timeout, wake.clone()));
+        };
+        if ready.key != key { return quorum; }
+        let sent = super::timing::timed("freeze_vote_connect_write_us", || {
+            let stream = ready.stream(timeout)?;
+            let (tag, id): (&[u8], &[u8]) = if original { (ORIGINAL_TAG, assignment.as_byte_slice()) } else { (TAG, &[][..]) };
+            writes.dispatch(native, peer, stream, [tag, id, &[seat as u8, peer as u8],
+                ballot.statement.round.as_byte_slice(), &ballot.own_vote], check)
+        });
         quorum.and(sent)
     }
 }

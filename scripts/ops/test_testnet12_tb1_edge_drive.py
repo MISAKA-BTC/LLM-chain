@@ -95,7 +95,10 @@ class DriveTest(unittest.TestCase):
         d.cuts.pair.first_final_receipt = event
         d.fleet.after = dict(genesis='bb'*64)
         d.horizon.observe.return_value = True
-        d.step(None)
+        with patch('testnet12_tb1_producer_snapshot.observe',return_value={'allStable':False}) as probe:
+            d.step(None)
+        probe.assert_called_once_with(d.fleet,self.child)
+        self.assertEqual(drive.progress.document(d.path/'first-final-producers.json'),{'allStable':False})
         self.assertEqual(drive.progress.document(d.path/'first-final-receipt.json'),
                          dict(event,genesis='bb'*64))
         self.assertFalse((d.path/'seventh.json').exists())
@@ -203,3 +206,47 @@ class ReadyEvidenceTests(unittest.TestCase):
         self.assertFalse(self.evidence.inspect(dict(sink='tip'),self.obs,None))
         with self.assertRaisesRegex(ValueError,'invalid Ready slot'):
             self.add(4,0)
+
+
+class ReadyCollectionTest(unittest.TestCase):
+    def run_trace(self, observations, *, revoke=False, changed=False, samples=None):
+        f=Mock()
+        point=dict(sink='a')
+        f.fleet.return_value=point
+        initial=dict(transactionId='a',tag='TB1RDY03')
+        batch=dict(transactionId='a',transactions=[initial])
+        times=iter(observations)
+        now=0
+        def read():
+            nonlocal now
+            now,ids,hub=next(times)
+            rows={k:dict(initial,transactionId=k) for k in ids}
+            f.pending.return_value=dict(batch,transactions=[rows[k] for k in sorted(rows)])
+            if changed:
+                f.pending.return_value=batch
+            return rows,set(),set(hub)
+        f._observed.side_effect=read
+        return drive.collect(f,point,batch,lambda:None,lambda:revoke and now>0,
+                             clock=lambda:now,sleep=lambda _:None,samples=samples)
+
+    def test_complete_before_cutoff_can_finish_quiet_check(self):
+        samples=[]
+        got=self.run_trace([(3,'a','a'),(6,'ab','ab'),(9,'ab','ab'),(9.5,'ab','ab')],samples=samples)
+        self.assertEqual([r['transactionId'] for r in got['transactions']],['a','b'])
+        self.assertEqual([s['growth'] for s in samples],[0,1,0,0])
+        self.assertEqual(samples[-1]['elapsedMs'],9500)
+
+    def test_late_arrival_or_late_hub_cannot_extend_cutoff(self):
+        for trace in ([(9,'a','a')],[(6,'ab','ab'),(9,'abc','abc')],
+                      [(6,'ab','a'),(9,'ab','ab')],[(6,'ab','ab'),(9,'ab','a')],
+                      [(6,'ab','ab'),(12.5,'ab','ab')]):
+            with self.subTest(trace=trace),self.assertRaises(TimeoutError):
+                self.run_trace(trace)
+
+    def test_guard_and_final_read_still_required(self):
+        with self.assertRaisesRegex(ValueError,'outstanding permit'):
+            self.run_trace([(6,'ab','ab')],revoke=True)
+        with self.assertRaisesRegex(ValueError,'changed final'):
+            self.run_trace([(6,'ab','ab'),(10,'ab','ab')],changed=True)
+        with self.assertRaisesRegex(ValueError,'missing or changed'):
+            self.run_trace([(6,'ab','ab'),(7,'a','a')])

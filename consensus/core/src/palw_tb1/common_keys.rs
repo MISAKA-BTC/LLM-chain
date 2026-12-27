@@ -155,6 +155,10 @@ impl CommonDutyKeyBinding {
     pub fn check_selection(&self, state: &PalwChainStateV2, network: Hash64, daa: u64) -> Result<(), &'static str> {
         let duty =
             state.tb1_common_service_duty(self.assignment).map_err(|_| "invalid common duty state")?.ok_or("missing selected duty")?;
+        if let Some(locked) = state.tb1_role_key_lock(self.assignment).map_err(|_| "invalid ROLE key commitments")?
+            && !super::common_role::intent::matches(self, &locked) {
+            return Err("selected keys differ from pre-draw ROLE consent");
+        }
         if let Some(committed) = state.tb1_initial_successor_keys(self.assignment).map_err(|_| "invalid recovered key commitments")? {
             if committed.get(usize::from(self.seat)) != Some(&self.successor_key_commitment()) {
                 return Err("successor key material differs from the authorized recovery");

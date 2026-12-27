@@ -134,9 +134,19 @@ pub(super) struct SignedRetry {
     tip: Option<Hash64>,
     attempts: usize,
     due: Option<std::time::Instant>,
+    // Unsigned, parent-specific source offers do not use the signed retry budget.
+    source_due: Option<(Hash64, std::time::Instant)>,
 }
 
 impl SignedRetry {
+    pub(super) fn await_source(&mut self, tip: Hash64, now: std::time::Instant) {
+        self.source_due = Some((tip, now + Duration::from_secs(5)));
+    }
+
+    pub(super) fn take_source_due(&mut self, tip: Hash64, now: std::time::Instant) -> bool {
+        self.source_due.take_if(|(parent, due)| *parent == tip && now >= *due).is_some()
+    }
+
     pub(super) fn await_selected(&mut self, tip: Hash64, code: i32, now: std::time::Instant) -> bool {
         // A consensus duplicate can precede a committed receipt. Pending
         // Court review has the same disposition. Only a new tip can resolve
@@ -209,6 +219,7 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
         if last_tip == Some(tip) {
             tokio::time::sleep(Duration::from_millis(500)).await;
             if revisit_after_pin(waiting_for_pin, || selector.waiting_for_miner(node.params.genesis.hash))?
+                || retry.take_source_due(tip, std::time::Instant::now())
                 || (saved.is_some() && retry.take_due(tip, std::time::Instant::now()))
             {
                 // Re-fetch the tip and its authenticated carriage, including
@@ -218,6 +229,7 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
             continue;
         }
         retry.due = None;
+        retry.source_due = None;
         let (view, head) = selected_carriage(&node, tip).await?;
         last_tip = Some(tip);
         if head.daa_score >= until {
@@ -735,6 +747,22 @@ mod short_close_tests {
                 assert_ne!(claim_review_error(check(tip, 21).unwrap_err()).code, crate::exit::NOT_READY);
             }
         }
+    }
+
+    #[test]
+    fn unsigned_source_review_is_paced_parent_bound_and_separate_from_submission() {
+        let mut retry = SignedRetry::default();
+        let now = std::time::Instant::now();
+        let tip = Hash64::from_u64_word(1);
+        let due = now + Duration::from_secs(5);
+        retry.await_source(tip, now);
+        assert!(!retry.take_due(tip, due));
+        assert!(!retry.take_source_due(tip, due - Duration::from_millis(1)));
+        assert!(!retry.take_source_due(Hash64::from_u64_word(2), due));
+        assert!(retry.take_source_due(tip, due));
+        assert!(!retry.take_source_due(tip, due));
+        assert!(retry.await_selected(tip, crate::exit::CONNECTION, due));
+        assert!(retry.take_due(tip, due + Duration::from_secs(2)));
     }
 
     #[test]

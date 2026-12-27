@@ -44,9 +44,13 @@ pub(crate) fn status(state: &PalwChainStateV2, tip: Hash64, daa: u64) -> io::Res
         return Err(missing());
     }
     let deadline = plan.rounds[2].deadline_exclusive_daa;
+    // This upper bound concerns this cohort only. Independent leases and
+    // a pending successor remain separate barriers to a planned outage.
+    let exchange_end = plan.rounds.iter().map(|r| r.deadline_exclusive_daa).max().ok_or_else(missing)?;
     let mut status = json!({
         "assignment":assignment, "generation":generation, "startBlock":block, "authority":authority,
         "roleRound":round, "roleDeadlineExclusiveDaa":deadline, "keysRegistered":current_keys,
+        "exchangeUntilExclusiveDaa":exchange_end,
         "execWindow": {
             "freezeBlue": exec.vss_and_freeze_blue[5],
             "releaseFromDaa": exec.release_from_daa,

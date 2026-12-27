@@ -75,7 +75,7 @@ impl VerifiedMinimalApprovalV1 {
 #[derive(Clone)]
 pub struct VerifiedMinimalUpdateV1 { parent: Hash64, update: MinimalUpdate }
 #[derive(Clone)]
-enum MinimalUpdate { Work(ReviewRecord), Replay(ReplayRecord), Fault(fault::FaultRecord) }
+enum MinimalUpdate { Work(ReviewRecord), Replay(ReplayRecord), Fault(fault::FaultRecord, crate::palw_tb1::qf1_terminal_carrier::Qf1FilingSource) }
 
 fn work_from_route(route: &PalwKernelRouteStateV1, claim: Hash64) -> io::Result<Option<ReviewRecord>> {
     let Some(row): Option<ReviewRecord> = read(route,key(WORK,claim))? else { return Ok(None); };
@@ -212,6 +212,20 @@ mod snapshot;
 pub use snapshot::{derive_candidate_snapshot,verify_candidate_snapshot};
 pub(in crate::palw_state_v2) use snapshot::{retain_candidate_snapshot,candidate_snapshot_row_growth};
 mod admission;
+mod window;
+
+pub(super) fn review_fits(
+    lease_version: u16, policy: &MinimalReviewPolicyV1, freeze_ms: u64, deadline_ms: u64, daa: u64, deadline_daa: u64,
+) -> bool {
+    let window = window::ReviewWindow {
+        certificate_ms: policy.randomness.certificate_end_ms,
+        response_ms: policy.response_timeout_ms,
+        replacements: policy.max_replacements,
+        startup_ms: policy.supply.startup_timeout_ms,
+    };
+    window.fits(crate::palw_fast_final600::cycle::CycleLeaseV1::resident_version(lease_version), freeze_ms, deadline_ms, daa, deadline_daa)
+}
+
 pub use admission::verify_admission;
 pub(in crate::palw_state_v2) use admission::{bind,advance,active_load};
 mod validation;
@@ -228,7 +242,7 @@ crate::palw_native_resource_v1::native_struct!(ReplayRecord;lease,claim,role,all
 crate::palw_native_resource_v1::wire::wire_struct!(ReplayRecord;Hash64,Hash64,ReviewRoleV1,Hash64,Vec<u8>,PalwBlockContextV2,u64);
 crate::palw_native_resource_v1::native_struct!(ApprovalRecord;lease,receipt,clock_ms);
 crate::palw_native_resource_v1::wire::wire_struct!(ApprovalRecord;Hash64,MinimalProvisionalApprovalV1,u64);
-impl NativeHeapV1 for MinimalUpdate { fn native_heap_v1(&self,path:&str)->NativeCoverageV1{match self { Self::Work(r)=>r.native_heap_v1(path),Self::Replay(r)=>r.native_heap_v1(path),Self::Fault(r)=>r.native_heap_v1(path) }} }
+impl NativeHeapV1 for MinimalUpdate { fn native_heap_v1(&self,path:&str)->NativeCoverageV1{match self { Self::Work(r)=>r.native_heap_v1(path),Self::Replay(r)=>r.native_heap_v1(path),Self::Fault(r,_)=>r.native_heap_v1(path) }} }
 crate::palw_native_resource_v1::native_struct!(VerifiedMinimalUpdateV1;parent,update);
 
 /// Preview exact owned frame growth before an automatic transition. A lack of

@@ -9,6 +9,8 @@ pub enum UtxoInquirerError {
     TxFromCoinbase,
     #[error("Transaction not found at given accepting daa score")]
     NoTxAtScore,
+    #[error("More than {1} retained chain blocks at DAA score {0}")]
+    TooManyBlocksAtScore(u64, usize),
     #[error("Transaction was found but not standard")]
     NonStandard,
     #[error("No transaction specified")]
@@ -33,6 +35,8 @@ pub enum UtxoInquirerError {
     MissingHashAtIndex(u64),
     #[error("Did not find acceptance data for chain block {0}")]
     MissingAcceptanceDataForChainBlock(BlockHash),
+    #[error("Inconsistent transaction acceptance data for block {0}")]
+    InvalidAcceptanceData(BlockHash),
     #[error("Did not find utxo entry for outpoint {0}")]
     MissingUtxoEntryForOutpoint(TransactionOutpoint),
     #[error("Did not find queried transactions in acceptance data: {0:?}")]

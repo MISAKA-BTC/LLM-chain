@@ -16,7 +16,7 @@ struct Record{
     action:Hash64,binding:Hash64,offer:Hash64,lease:Hash64,allocation:Hash64,input:TransactionOutpoint,
     input_sompi:u64,service_sompi:u64,fee_sompi:u64,signed_bytes:u64,admitted_daa:u64,
 }
-pub(super) struct Policy{terms:Terms,id:Hash64,successors:Option<super::super::successor_scope::Scope>,rows:BTreeMap<Hash64,Record>,fees:u64,service:u64,inputs:u64,bytes:u64,pub cursor:Option<Hash64>}
+pub(super) struct Policy{live_inputs:crate::palw_tb1_holder::fee_scope::Lease,terms:Terms,id:Hash64,successors:Option<(u16,super::super::successor_scope::Scope)>,rows:BTreeMap<Hash64,Record>,fees:u64,service:u64,inputs:u64,bytes:u64}
 fn hash(b:&[u8])->Hash64{Hash64::from_bytes(*blake2b_simd::blake2b(b).as_array())}
 fn hex<const N:usize>(s:&str)->io::Result<[u8;N]>{
     if s.len()!=2*N||!s.bytes().all(|b|b.is_ascii_hexdigit()){return Err(invalid("invalid minimal payment authority key/signature"));}
@@ -40,7 +40,7 @@ impl Policy{
             .map(|raw|serde_json::from_slice::<SignedSuccessors>(&raw)).transpose()?;
         if let Some(s)=&successors {
             s.terms.scope.validate()?;
-            if s.terms.version!=3||s.terms.genesis!=signed.terms.genesis||s.terms.profile!=signed.terms.profile||s.terms.base_policy!=id {
+            if !matches!(s.terms.version,3|4)||s.terms.genesis!=signed.terms.genesis||s.terms.profile!=signed.terms.profile||s.terms.base_policy!=id {
                 return Err(invalid("payment successor scope changes its original finite payer policy"));
             }
             let body=borsh::to_vec(&s.terms)?;
@@ -50,7 +50,7 @@ impl Policy{
         }
         // Keep the original ID and every prior debit; the extension cannot
         // replenish a consumed action, service, input, fee or byte allowance.
-        let mut me=Self{terms:signed.terms,id,successors:successors.map(|s|s.terms.scope),rows:BTreeMap::new(),fees:0,service:0,inputs:0,bytes:0,cursor:None};
+        let mut me=Self{live_inputs:crate::palw_tb1_holder::fee_scope::Lease::ordinary(genesis, [])?,terms:signed.terms,id,successors:successors.map(|s|(s.terms.version,s.terms.scope)),rows:BTreeMap::new(),fees:0,service:0,inputs:0,bytes:0};
         let mut missing=false;
         for i in 0..me.terms.maximum_actions{
             match bounded_packet(&root.join(format!("minimal-payment-reservation-{id}-{i}")),2048)?{
@@ -58,16 +58,19 @@ impl Policy{
                     let row:Record=borsh::from_slice(&raw)?;me.check_new(&row)?;me.add(row);},None=>missing=true,
             }
         }
+        me.live_inputs.extend(me.rows.values().map(|row| row.input))?;
         Ok(Some(me))
     }
+    pub(super) fn payer(&self) -> Hash64 { self.terms.payer }
     pub(super) fn cap(&self)->u64{self.terms.maximum_fee_per_action_sompi}
     pub(super) fn check_params(&self,params:&Params)->io::Result<()>{self.terms.params(params)}
     pub(super) fn permits(&self,native:&dyn kaspa_consensus_core::api::ConsensusApi,tip:Hash64,epoch:u64,lease:Hash64)->io::Result<bool>{
         if self.terms.leases.contains(&lease){return Ok(true);}
-        self.successors.as_ref().map(|s|s.permits(native,tip,epoch,self.terms.profile,lease)).transpose().map(|v|v.unwrap_or(false))
+        self.successors.as_ref().map(|(version,s)|s.permits_version(native,tip,epoch,self.terms.profile,lease,*version)).transpose().map(|v|v.unwrap_or(false))
     }
     pub(super) fn source_busy(&self,action:Hash64,input:TransactionOutpoint)->bool{
-        self.rows.values().any(|r|r.action!=action&&r.input==input)
+        crate::palw_tb1_holder::fee_scope::key_in_use(self.terms.genesis, input)
+            || self.rows.values().any(|r|r.action!=action&&r.input==input)
     }
     pub(super) fn action(&self,offer:Hash64,allocation:Hash64)->Hash64{
         hash(&borsh::to_vec(&(DOMAIN,self.id,offer,allocation)).expect("fixed payment action"))
@@ -102,6 +105,7 @@ impl Policy{
             return if &row==old{Ok(action)}else{Err(invalid("SigningStateUncertain: minimal payment changes original reserved envelope"))};
         }
         self.check_new(&row)?;
+        self.live_inputs.extend([row.input])?;
         super::super::retain_once(root,&format!("minimal-payment-reservation-{}-{}",self.id,self.rows.len()),&borsh::to_vec(&row)?)?;
         self.add(row);Ok(action)
     }

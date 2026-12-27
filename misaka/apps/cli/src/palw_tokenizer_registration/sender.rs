@@ -222,12 +222,14 @@ pub(super) async fn run(ctx: &Ctx, payload: &Path, saved_quote: &Path, keys: Key
         .iter()
         .find(|(_, entry)| entry.amount > fee)
         .ok_or_else(|| input_error("no spendable UTXO covers the complete priced fee"))?;
+    crate::wallet::ordinary_locks::lifecycle(&nv, [*outpoint]).await?;
     let tx = key.build_palw_tokenizer_registration_tx(&wire, *outpoint, entry, fee).map_err(input_error)?;
     if submit {
         let fresh = admission(&nv, &wire, &policy).await?;
         if fresh.observation != read.observation || fresh.charge != read.charge || fresh.slot != read.slot {
             return Err(input_error("accepted parent, quote or reservation changed before submission; retry from the new view"));
         }
+        crate::wallet::ordinary_locks::lifecycle_signed(&nv, &tx).await?;
         let submitted_id = nv.client.submit_transaction(tx.as_ref().into(), false).await.map_err(|e| {
             CliError::connection(format!(
                 "submission result unknown for transaction {}: {e}; inspect its mempool/accepted state before retrying",

@@ -22,7 +22,7 @@ fn rule(error: RuleError)->PalwLocalTransitionFaultV1 {
 }
 
 impl VirtualStateProcessor {
-    fn gc2_executed_evm_root_v1(&self, block:BlockHash)->Result<Option<Hash64>,PalwLocalTransitionFaultV1>{
+    pub(super) fn gc2_executed_evm_root_v1(&self, block:BlockHash)->Result<Option<Hash64>,PalwLocalTransitionFaultV1>{
         let header=self.headers_store.get_header(block).map_err(local)?;
         if block==self.genesis.hash || header.daa_score<self.evm_activation_daa_score{return Ok(None)}
         let root=self.evm_header_store.get(block).map_err(local)?.commitment_root();
@@ -39,6 +39,12 @@ impl VirtualStateProcessor {
     pub(crate) fn gc2_checked_market_publication_v1(
         &self, profile: Gc2Profile,
     ) -> std::io::Result<(BlockHash, BlockHash, Option<kaspa_consensus_core::evm::CanonicalEvmHeads>)> {
+        self.gc2_check_publication_index_v1(profile, None, 0)
+    }
+
+    pub(super) fn gc2_check_publication_index_v1(
+        &self, profile: Gc2Profile, restored: Option<kaspa_consensus_core::palw_gc2::credit::observed::ObservedCreditIndex>, unpublished: u32,
+    ) -> std::io::Result<(BlockHash, BlockHash, Option<kaspa_consensus_core::evm::CanonicalEvmHeads>)> {
         use std::io::{Error,ErrorKind};
         use crate::consensus::reader_store_io_error;
         let pending=|why:String|Error::new(ErrorKind::WouldBlock,why);
@@ -50,9 +56,13 @@ impl VirtualStateProcessor {
             let confirmed=row.confirmed_head().ok_or_else(||pending("GC2 confirmed publication unavailable".into()))?;
             self.gc2_verified_bootstrap_v1(profile)?;
             let tip=self.gc2_virtual_ledger_tip_v1(&state).map_err(|why|pending(why.to_string()))?;
-            let parent=self.palw_historical_state_checked_v1(tip)?;
+            let capture = if restored.is_some() { Some(self.palw_historical_view_checked_v1()?) } else { None };
+            let parent=self.palw_certificate_state_v1(tip, capture)?;
             if parent.committed_root()!=row.parent_palw_commitment{return Err(invalid("GC2 published native parent commitment differs"))}
-            let observed=self.gc2_observed_index_v1(profile)?;
+            let observed = match restored {
+                Some(index) => index,
+                None => self.gc2_observed_index_v1(profile)?,
+            };
             let index=observed.checked_index().map_err(|error|pending(format!("GC2 observed index: {error:?}")))?;
             let root=index.root().map_err(|_|invalid("GC2 observed index encoding failed"))?;
             let (selected,frontier)=self.gc2_credit_heads_v1(profile,index,root)?;
@@ -73,7 +83,10 @@ impl VirtualStateProcessor {
             }
             self.check_palw_historical_state_v1(&parent)?;
             let archive=self.gc2_certificate_archive.lock();
-            if self.lkg_virtual_state.load_versioned().0!=generation || archive.metadata_count(profile).map_err(reader_store_io_error)? as usize!=observed.len(){
+            if self.lkg_virtual_state.load_versioned().0 != generation
+                || archive.metadata_count(profile).map_err(reader_store_io_error)?.checked_sub(unpublished).map(|n| n as usize) != Some(observed.len())
+                || (unpublished > 0 && archive.pending_count(profile).map_err(reader_store_io_error)? != unpublished)
+                || (unpublished == 0 && archive.publication_pending(profile).map_err(reader_store_io_error)?) {
                 return Err(pending("GC2 publication changed while checking its heads".into()));
             }
             Ok((tip,confirmed,expected))
@@ -95,15 +108,24 @@ impl VirtualStateProcessor {
         let mut tips=tips;
         // Lane tips can hide an ordinary body tip. They are never candidates
         // for a ledger link or a provisional chain distance.
-        if profile.manifest().exec_annex.is_some() {
+        let isolated = profile.manifest().exec_annex.is_some();
+        if isolated || profile.exec_annex_activation_daa().is_some() {
+            // Preserve the old isolated order. A prospective public contract
+            // must not reorder pre-cut tips when replaying its predecessor.
+            let mut normalize = isolated;
             for tip in &mut tips {
                 let h = self.headers_store.get_header(*tip).map_err(local)?;
-                if h.pow_algo_id == kaspa_consensus_core::pow_layer0::POW_ALGO_ID_PALW_ROUND_V1 {
+                if h.pow_algo_id == kaspa_consensus_core::pow_layer0::POW_ALGO_ID_PALW_ROUND_V1
+                    && (isolated || profile.exec_annex_at(h.daa_score))
+                {
                     *tip = self.ghostdag_store.get_selected_parent(*tip).map_err(local)?;
+                    normalize = true;
                 }
             }
-            tips.sort_unstable();
-            tips.dedup();
+            if normalize {
+                tips.sort_unstable();
+                tips.dedup();
+            }
         }
         // A challenger does not first need to win the global credit comparison
         // to have its ordinary bodies executed and published C1 frames observed.
@@ -181,7 +203,7 @@ impl VirtualStateProcessor {
         }
         let (native,next,diff,sidecar,parent_evm,confirmed_evm)=choice.ok_or_else(||local("GC2 has no verified active ledger descendant of the secure head"))?;
         let tip=sidecar.base.ledger_tip;
-        let market_stop = self.market_stop_record_v1(profile, old.and_then(|row| row.confirmed_head()), confirmed, native.state())
+        let market_stop = self.market_stop_record_v1(profile, old.and_then(|row| row.confirmed_head()), previous.daa_score, confirmed, native.state())
             .map_err(local)?;
         let path=self.ledger_chain_path_v1(previous_tip,tip)?;
         let notify_path=self.notification_root.has_subscription(EventType::VirtualChainChanged);
@@ -201,6 +223,7 @@ impl VirtualStateProcessor {
         let mut selected=self.selected_chain_store.write();
         let mut native_store=self.palw_state_v2_store.write();
         let mut batch=WriteBatch::default();
+        archive.stage_publication(&mut batch, profile).map_err(local)?;
         market_safety::stage(&mut batch, market_stop);
         let pending=writer.state.stage_gc2_batch(&mut batch,next.clone(),profile,sidecar).map_err(local)?;
         let _tip_write=native_store.set_tip_batch_tracked_v1(&mut batch,tip,native.state()).map_err(local)?;
@@ -223,7 +246,7 @@ impl VirtualStateProcessor {
         // legacy indexed writers have staged cache entries. Never serve them
         // as a successful generation or continue after a failed durable write.
         self.write_pruning_import_barrier(batch);
-        writer.state.publish_gc2_committed(pending).expect("GC2 durable virtual publication must rebind its committed bytes");
+        writer.state.publish_gc2_committed(pending,!path.removed.is_empty()).expect("GC2 durable virtual publication must rebind its committed bytes");
         if self.native_redemption_params_v33.native_pq_launch().is_some() && let Some(owners)=self.pq_deposit_owners.lock().as_mut(){owners.apply(&diff);}
         drop(evm_store);drop(native_store);drop(selected);drop(writer);drop(archive);drop(_pruning);
         self.notification_root.notify(Notification::NewBlockTemplate(NewBlockTemplateNotification{})).expect("open notifications");

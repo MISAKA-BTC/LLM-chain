@@ -67,7 +67,7 @@ impl Profile {
         let Ok(migration) = mdc::history::migration(network, self) else { return false };
         self.fits_with_history(l, migration)
     }
-    fn fits_with_history(self, l: MarketLimitsV1, migration: bool) -> bool {
+    pub(crate) fn fits_with_history(self, l: MarketLimitsV1, migration: bool) -> bool {
         let Some(total) = self.budget_with_history(self.max_orders.into(), migration) else { return false };
         let Some(fixed) = self.budget_with_history(0, migration) else { return false };
         let Some(one) = self.budget_with_history(1, migration) else { return false };

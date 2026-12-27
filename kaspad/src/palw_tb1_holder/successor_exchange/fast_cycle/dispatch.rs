@@ -85,6 +85,67 @@ fn retain_outbox(root: &Path, pending: &Pending, next_index: usize, maximum_acti
     Ok(next_index + 1)
 }
 
+// One visit per action at a selected tip, including after the prior cursor
+// was retired. A restored journal can be larger than the active packet cap.
+fn dispatch_pass(pending: &BTreeMap<Hash64, Pending>, last: Option<Hash64>) -> Vec<Hash64> {
+    use std::ops::Bound::{Excluded, Unbounded};
+    let start = last.map_or(Unbounded, Excluded);
+    pending
+        .range((start, Unbounded))
+        .chain(last.into_iter().flat_map(|action| pending.range(..=action)))
+        .take(64)
+        .map(|(&action, _)| action)
+        .collect()
+}
+
+/// This observation can only preserve a cache or a transient dialogue.
+/// Unknown ancestry discards both. It never grants dispatch or proves
+/// acceptance. A missing current endpoint is a global retry, not a fork.
+pub(super) fn extends_selection(
+    native: &dyn ConsensusApi,
+    previous: (Hash64, u64),
+    current: (Hash64, u64),
+    resident: bool,
+) -> io::Result<bool> {
+    if previous.1 != current.1 {
+        return Ok(false);
+    }
+    if resident {
+        return match native.palw_gc2_checked_ancestor_v1(previous.0, current.0) {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock && previous.0 != current.0 => {
+                // An unavailable link or a bounded walk in progress cannot
+                // distinguish a replacement branch from a pruned old tip.
+                if !native.palw_gc2_checked_ancestor_v1(current.0, current.0)? {
+                    return Err(bad("resident history rejected its own current endpoint"));
+                }
+                Ok(false)
+            }
+            result => result,
+        };
+    }
+    match native.is_chain_ancestor_of(previous.0, current.0) {
+        Ok(extends) => Ok(extends),
+        Err(ConsensusError::HeaderNotFound(hash) | ConsensusError::BlockNotFound(hash) | ConsensusError::MissingData(hash))
+            if hash == previous.0 && hash != current.0 => Ok(false),
+        Err(error) => Err(io::Error::other(error)),
+    }
+}
+
+// A record-local history wait spends one visit. A moving selected tip or
+// import epoch still aborts the whole pass, including a prior Ready result.
+fn dispatch_status(
+    result: io::Result<PacketDispositionV1>,
+    current: impl FnOnce() -> io::Result<()>,
+) -> io::Result<PacketDispositionV1> {
+    match result {
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+            current()?;
+            Ok(PacketDispositionV1::Waiting)
+        }
+        result => result,
+    }
+}
+
 impl ActiveWorker {
     pub(super) fn restore_outbox(&mut self) -> io::Result<()> {
         let terms = &self.authority.terms;
@@ -94,6 +155,7 @@ impl ActiveWorker {
             terms.maximum_signed_bytes,
             terms.first_sequence..terms.end_sequence_exclusive,
         )?;
+        self.authority.check_restored(&pending)?;
         if outbox_count < self.outbox_count {
             return Err(bad("SigningStateUncertain: resident outbox lost retained actions"));
         }
@@ -101,7 +163,8 @@ impl ActiveWorker {
         // passed validation. A bad suffix cannot discard the previous view.
         self.pending = pending;
         self.outbox_count = outbox_count;
-        self.next_packet = 0;
+        // Keep the rotation hint only. Repeated gaps followed by outbox
+        // restores must not restart every bounded scan at the first key.
         // Native accepted/expired observations are reversible, never authority
         // to remove an immutable signed packet from future branch recovery.
         Ok(())
@@ -111,12 +174,15 @@ impl ActiveWorker {
     /// pruning import moves to another branch, even without a process restart.
     pub(super) fn reconcile_selection(&mut self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64) -> io::Result<()> {
         view::current(native, tip, epoch)?;
-        if let Some((previous, previous_epoch)) = self.last_selection {
-            let extends = previous_epoch == epoch
-                && native.is_chain_ancestor_of(previous, tip).map_err(io::Error::other)?;
-            if !extends {
-                self.restore_outbox()?;
-            }
+        if let Some(previous) = self.last_selection
+            && !extends_selection(
+                native,
+                previous,
+                (tip, epoch),
+                self.params.palw_resident_service_v3.is_some_and(|at| native.get_virtual_daa_score() >= at),
+            )?
+        {
+            self.restore_outbox()?;
         }
         view::current(native, tip, epoch)?;
         self.last_selection = Some((tip, epoch));
@@ -150,38 +216,52 @@ impl ActiveWorker {
             &row.payload,
         )
     }
-    fn reconciled(&mut self, row: &Pending, tip: Hash64, status: PacketDispositionV1) -> io::Result<()> {
+    fn reconciled(&mut self, action: Hash64, tip: Hash64, status: PacketDispositionV1) -> io::Result<()> {
         let evidence = match status {
             PacketDispositionV1::Accepted { block } => (1u8, block),
             PacketDispositionV1::Expired => (2u8, tip),
             _ => return Err(bad("pending payload has no native disposition")),
         };
-        let name = format!("fast-cycle-outbox-first-observation-{}", row.action);
+        let name = format!("fast-cycle-outbox-first-observation-{action}");
         if bounded_packet(&self.root.join(&name), 65)?.is_none() {
             retain_once(&self.root, &name, &borsh::to_vec(&evidence)?)?;
         }
-        self.pending.remove(&row.action);
+        self.pending.remove(&action);
         Ok(())
     }
     pub(super) fn next_dispatch(&mut self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64) -> io::Result<Option<Pending>> {
         self.reconcile_selection(native, tip, epoch)?;
         self.authority.check_dispatch(native.get_virtual_daa_score())?;
-        // One bounded turn also drains stale entries restored after restart.
-        for _ in 0..64 {
-            if self.pending.is_empty() {
-                return Ok(None);
-            }
-            let index = self.next_packet % self.pending.len();
-            let row = self.pending.values().nth(index).cloned().ok_or_else(|| bad("resident outbox cursor changed"))?;
-            self.next_packet = index + 1;
-            match self.disposition(native, tip, epoch, &row)? {
-                PacketDispositionV1::Ready => return Ok(Some(row)),
-                PacketDispositionV1::Accepted { block } => self.reconciled(&row, tip, PacketDispositionV1::Accepted { block })?,
-                PacketDispositionV1::Expired => self.reconciled(&row, tip, PacketDispositionV1::Expired)?,
+        let capacity = self.authority.terms.maximum_pending_packets as usize;
+        let mut selected = None;
+        let previous = self.last_packet;
+        for action in dispatch_pass(&self.pending, previous) {
+            // Don't wrap a cleanup probe past the previous stop. A failed
+            // disposition gets its own normal turn and cannot turn a second
+            // pass into a permanent barrier for the preceding ready row.
+            if selected.is_some() && Some(action) == previous { break; }
+            let row = self.pending.get(&action).ok_or_else(|| bad("resident outbox cursor changed"))?;
+            // A restart or branch change reloads even old, settled packets.
+            // Under pressure keep the first send turn, but use the rest of
+            // this same bounded pass to recover room for the next round.
+            if selected.is_none() { self.last_packet = Some(action); }
+            let status = dispatch_status(self.disposition(native, tip, epoch, row), || view::current(native, tip, epoch))?;
+            match status {
+                PacketDispositionV1::Ready => {
+                    selected.get_or_insert(action);
+                }
+                status @ (PacketDispositionV1::Accepted { .. } | PacketDispositionV1::Expired) => {
+                    self.reconciled(action, tip, status)?;
+                }
                 PacketDispositionV1::Waiting => {}
             }
+            if selected.is_some() && self.pending.len() < capacity { break; }
         }
-        Ok(None)
+        let Some(action) = selected else { return Ok(None) };
+        view::current(native, tip, epoch)?;
+        self.authority.check_dispatch(native.get_virtual_daa_score())?;
+        let row = self.pending.get(&action).ok_or_else(|| bad("resident dispatch lost selected packet"))?;
+        Ok(Some(row.clone()))
     }
 }
 
@@ -233,6 +313,21 @@ mod tests {
     }
 
     #[test]
+    fn waiting_packets_are_checked_once_and_retirement_preserves_the_next_turn() {
+        let mut rows: BTreeMap<_, _> = (0..70).map(packet).map(|row| (row.action, row)).collect();
+        let ordered: Vec<_> = rows.keys().copied().collect();
+        let pass = dispatch_pass(&rows, None);
+        assert_eq!(pass, ordered[..64]);
+        let last = *pass.last().unwrap();
+        rows.remove(&last);
+        let resumed = dispatch_pass(&rows, Some(last));
+        assert_eq!(&resumed[..6], &ordered[64..]);
+        assert_eq!(&resumed[6..], &ordered[..58]);
+        rows.retain(|id, _| *id == ordered[0]);
+        assert_eq!(dispatch_pass(&rows, Some(ordered[0])), vec![ordered[0]]);
+    }
+
+    #[test]
     fn action_limit_allows_exact_recovery_but_never_a_second_signature() {
         let root = tempfile::tempdir().unwrap();
         let original = packet(4);
@@ -268,4 +363,49 @@ mod tests {
         assert!(load_outbox(root.path(), 2, 1024, 4..6).is_err());
     }
 
+    #[test]
+    fn resident_ancestry_gap_discards_cache_and_socket_only_with_a_live_endpoint() {
+        struct History {
+            edge: io::Result<bool>,
+            endpoint: io::Result<bool>,
+        }
+        impl ConsensusApi for History {
+            fn palw_gc2_checked_ancestor_v1(&self, low: Hash64, high: Hash64) -> io::Result<bool> {
+                assert_eq!(high, Hash64::from_u64_word(12));
+                let result = if low == high { &self.endpoint } else { &self.edge };
+                result.as_ref().copied().map_err(|e| io::Error::from(e.kind()))
+            }
+        }
+
+        let old = (Hash64::from_u64_word(11), 2);
+        let now = (Hash64::from_u64_word(12), 2);
+        let wait = || Err(io::Error::from(io::ErrorKind::WouldBlock));
+        let history = History { edge: wait(), endpoint: Ok(true) };
+        assert!(!extends_selection(&history, old, now, true).unwrap());
+        for edge in [true, false] {
+            let reader = History { edge: Ok(edge), endpoint: wait() };
+            assert_eq!(extends_selection(&reader, old, now, true).unwrap(), edge);
+            assert!(!extends_selection(&reader, old, (now.0, 3), true).unwrap());
+        }
+        let unavailable = History { edge: wait(), endpoint: wait() };
+        for from in [old, now] {
+            assert_eq!(extends_selection(&unavailable, from, now, true).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        }
+        let broken = History { edge: Err(io::ErrorKind::InvalidData.into()), endpoint: Ok(true) };
+        assert_eq!(extends_selection(&broken, old, now, true).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        let broken_tip = History { edge: wait(), endpoint: Err(io::ErrorKind::PermissionDenied.into()) };
+        assert_eq!(extends_selection(&broken_tip, old, now, true).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn history_wait_does_not_cancel_a_ready_sibling_but_stale_views_and_bad_records_abort() {
+        use PacketDispositionV1::{Ready, Waiting};
+        let wait = || Err(io::Error::from(io::ErrorKind::WouldBlock));
+        assert_eq!(dispatch_status(wait(), || Ok(())).unwrap(), Waiting);
+        assert_eq!(dispatch_status(Ok(Ready), || panic!("already checked")).unwrap(), Ready);
+        assert_eq!(dispatch_status(wait(), || Err(io::ErrorKind::WouldBlock.into())).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        for kind in [io::ErrorKind::InvalidData, io::ErrorKind::PermissionDenied, io::ErrorKind::NotFound] {
+            assert_eq!(dispatch_status(Err(kind.into()), || panic!("hard failure")).unwrap_err().kind(), kind);
+        }
+    }
 }

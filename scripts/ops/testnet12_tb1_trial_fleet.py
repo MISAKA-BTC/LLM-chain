@@ -97,7 +97,7 @@ def verify_selected_body(body, point):
 
 
 PAID_TAGS = frozenset(('TB1EXC01 FOW1MP01 TB1PAY01 TB1PNC01 TB1ORG01 MOE2REF1 MOE2REF2 '
-                       'FOW1PR01 G14SUP02 TB1RPL01 G14LOT01 FOW1FN01 TB1QFW01').split())
+                       'FOW1PR01 G14SUP02 TB1RPL01 G14LOT01 FOW1FN01 TB1QFW01 MOE3PAY1').split())
 
 
 MODEL_PREFIXES = (bytes.fromhex('0100af0100'), bytes.fromhex('01008c'), b'MAD2AU01', b'MAD2BD01',

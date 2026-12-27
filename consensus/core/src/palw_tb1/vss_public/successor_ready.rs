@@ -25,6 +25,9 @@ pub struct CommonVssEpoch {
 }
 
 impl CommonVssEpoch {
+    /// Selected key certification, distinct from the later handover block.
+    pub fn authority_block(&self) -> Option<Hash64> { self.authority_block }
+
     /// The original assignment selects the publication gate across restarts and reorgs.
     pub fn requires_short_freeze(&self, params: &crate::config::params::Params) -> io::Result<bool> {
         let Some(original) = self.capacity_policy else { return Ok(false) };

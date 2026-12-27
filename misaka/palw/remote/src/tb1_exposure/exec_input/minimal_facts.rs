@@ -5,16 +5,148 @@ use kaspa_consensus_core::{Hash64,api::ConsensusApi,palw_fast_worker_v1::minimal
     palw_qf1::TreeKind,palw_tb1::panel_material::PublicOpening,
     palw_minimal_review_v1::court::{self,WorkFactsCaseV1,WorkFactsEvidenceV1}};
 use std::{io,path::Path};
-#[derive(Clone,Default)]
-pub struct Cursor{facts:Hash64,stage:u8,index:u64,route:usize,first:u32}
+// Local progress is bound to the selected Original, not just the signed CCU
+// values: a replacement source can have identical facts but different openings.
+#[derive(Clone, Default)]
+pub struct Cursor {
+    source: Option<[Hash64; 5]>,
+    stage: usize,
+    done: [bool; 3],
+    index: u64,
+    route: usize,
+    first: u32,
+    answer_gap: Option<u64>,
+    route_gap: Option<(usize, u32)>,
+    attempted: [bool; 3],
+    retry_gap: [bool; 3],
+    gap_resolved: [bool; 3],
+    waiting_for_opening: bool,
+}
 pub enum Probe{Proof(Vec<u8>),Request(PublicOpening),Waiting,Complete}
-impl Cursor{pub fn complete(&self)->bool{self.stage==3}}
+
+impl Cursor {
+    pub fn complete(&self) -> bool { self.done.iter().all(|done| *done) }
+
+    // Only a local ordering hint is discarded on saturation. No missing
+    // coordinate is treated as examined, acknowledged or served.
+    pub fn reclaimable(&self) -> bool {
+        // Under pressure, allow each lane at least one opportunity before
+        // yielding. Otherwise every re-admission can hit the same first gap.
+        self.complete() || (self.waiting_for_opening && self.attempted.iter().all(|seen| *seen))
+    }
+
+    fn bind(&mut self, source: [Hash64; 5], start: usize) {
+        if self.source != Some(source) {
+            *self = Self { source: Some(source), stage: start, ..Self::default() };
+        }
+    }
+
+    // Alternate the current descent with the first pending coordinate. An
+    // outer Trace response can unlock its tile long before a large sweep ends.
+    // Re-read that coordinate on the selected parent, not from the old quote.
+    fn step(&mut self, probe: impl FnOnce(&mut Self) -> io::Result<Probe>) -> io::Result<Probe> {
+        let stage = self.stage;
+        if self.retry_gap[stage] {
+            let mut gap = self.clone();
+            match stage {
+                1 => gap.index = self.answer_gap.ok_or_else(|| invalid("lost pending answer probe"))?,
+                2 => (gap.route, gap.first) = self.route_gap.ok_or_else(|| invalid("lost pending route probe"))?,
+                _ => return Err(invalid("no pending coordinate for this lane")),
+            }
+            let result = probe(&mut gap)?;
+            if !matches!(result, Probe::Proof(_)) {
+                self.retry_gap[stage] = false;
+                self.waiting_for_opening = matches!(result, Probe::Request(_));
+                self.gap_resolved[stage] = !self.waiting_for_opening;
+                self.rotate();
+            }
+            return Ok(result);
+        }
+        let result = probe(self)?;
+        self.schedule(result)
+    }
+
+    fn schedule(&mut self, result: Probe) -> io::Result<Probe> {
+        // Look for independently available evidence behind a gap, without
+        // spending the payer's grant on every absent position in the sweep.
+        let earlier_gap = match self.stage {
+            1 => self.answer_gap.is_some(),
+            2 => self.route_gap.is_some(),
+            _ => false,
+        };
+        self.advance(&result)?;
+        if self.complete() { return Ok(Probe::Complete) }
+        if earlier_gap && matches!(result, Probe::Request(_)) { return Ok(Probe::Waiting) }
+        Ok(result)
+    }
+
+    fn advance(&mut self, result: &Probe) -> io::Result<()> {
+        if matches!(result, Probe::Proof(_)) { return Ok(()) }
+        self.attempted[self.stage] = true;
+        self.waiting_for_opening = matches!(result, Probe::Request(_));
+        if self.waiting_for_opening {
+            match self.stage {
+                1 => {
+                    self.answer_gap.get_or_insert(self.index);
+                    self.index = self.index.checked_add(1).ok_or_else(|| invalid("answer probe cursor overflow"))?;
+                }
+                2 => {
+                    self.route_gap.get_or_insert((self.route, self.first));
+                    self.first = self.first.checked_add(64).ok_or_else(|| invalid("route probe cursor overflow"))?;
+                }
+                _ => {}
+            }
+        }
+        self.retry_gap[self.stage] = !self.gap_resolved[self.stage] && match self.stage {
+            1 => self.answer_gap.is_some(),
+            2 => self.route_gap.is_some(),
+            _ => false,
+        };
+        self.rotate();
+        Ok(())
+    }
+
+    fn rotate(&mut self) {
+        for _ in 0..3 {
+            self.stage = (self.stage + 1) % 3;
+            if !self.done[self.stage] { break }
+        }
+    }
+
+    // One gap per lane suffices. Each sweep restarts at its earliest missing
+    // coordinate, so unbounded absent data never creates an unbounded queue.
+    fn end_answers(&mut self) {
+        self.gap_resolved[1] = false;
+        if let Some(index) = self.answer_gap.take() { self.index = index; }
+        else { self.done[1] = true; }
+    }
+
+    fn end_routes(&mut self) {
+        self.gap_resolved[2] = false;
+        if let Some((route, first)) = self.route_gap.take() {
+            self.route = route;
+            self.first = first;
+        } else { self.done[2] = true; }
+    }
+}
+
+// A journaled request is only a restart scheduling hint. Check every lane,
+// including that request, against the newly selected Original.
+fn resume_lane(counts: [u64; 4], previous: Option<PublicOpening>) -> usize {
+    match previous {
+        Some(q) if q.tree == TreeKind::Answer && q.index.checked_add(1) == Some(counts[1]) => 1,
+        Some(q) if q.tree == TreeKind::Trace && q.tile.is_none() && q.index.checked_add(1) == Some(counts[3]) => 1,
+        Some(q) if q.tree == TreeKind::Answer => 2,
+        _ => 0,
+    }
+}
 fn headers(w:&FactsWorkV1,out:&mut Vec<u8>){for(count,root)in w.history.counts.iter().zip(w.history.roots){out.extend(count.to_le_bytes());out.extend(root.as_byte_slice());}}
 fn descriptor(w:&FactsWorkV1,out:&mut Vec<u8>){
     let base=w.history.decoder.spec.encode();out.extend((base.len()as u32).to_le_bytes());out.extend((w.history.frame.len()as u32).to_le_bytes());
     out.extend(base);out.extend(&w.history.frame);
 }
 pub fn verify_packet(native:&dyn ConsensusApi,tip:Hash64,w:&FactsWorkV1,payload:&[u8])->io::Result<bool>{
+    if w.parent != tip { return Err(io::ErrorKind::WouldBlock.into()) }
     let case=WorkFactsCaseV1::decode(payload)?;
     if case.claim!=w.claim{return Err(invalid("objective packet changes selected Claim"))}
     let mut valid=false;native.palw_tb1_read_schedule_state(tip,tip,&mut|state|{
@@ -30,7 +162,18 @@ fn prove(native:&dyn ConsensusApi,tip:Hash64,w:&FactsWorkV1,evidence:WorkFactsEv
     Ok(if verify_packet(native,tip,w,&bytes)?{Probe::Proof(bytes)}else{Probe::Waiting})
 }
 pub fn poll(native:&dyn ConsensusApi,tip:Hash64,w:&FactsWorkV1,cursor:&mut Cursor,directory:&Path)->io::Result<Probe>{
-    if cursor.facts!=w.facts.id(){*cursor=Cursor{facts:w.facts.id(),..Default::default()}}
+    poll_after_request(native, tip, w, cursor, directory, None)
+}
+
+pub fn poll_after_request(native: &dyn ConsensusApi, tip: Hash64, w: &FactsWorkV1,
+    cursor: &mut Cursor, directory: &Path, previous: Option<PublicOpening>) -> io::Result<Probe> {
+    if w.parent != tip { return Err(io::ErrorKind::WouldBlock.into()) }
+    cursor.bind([w.claim, w.offer, w.lease, w.history.original_block, w.facts.id()], resume_lane(w.history.counts, previous));
+    if cursor.complete() { return Ok(Probe::Complete) }
+    cursor.step(|probe| poll_one(native, tip, w, probe, directory))
+}
+
+fn poll_one(native:&dyn ConsensusApi,tip:Hash64,w:&FactsWorkV1,cursor:&mut Cursor,directory:&Path)->io::Result<Probe>{
     let h=&w.history;
     match cursor.stage{
         0=>{
@@ -46,11 +189,11 @@ pub fn poll(native:&dyn ConsensusApi,tip:Hash64,w:&FactsWorkV1,cursor:&mut Curso
             }
             let mut opening=b"PALWEND1".to_vec();headers(w,&mut opening);descriptor(w,&mut opening);opening.extend(records);opening.extend(paths);
             let result=prove(native,tip,w,WorkFactsEvidenceV1::Terminal{opening})?;
-            if !matches!(result,Probe::Proof(_)){cursor.stage=1}
+            if !matches!(result,Probe::Proof(_)){cursor.done[0]=true}
             Ok(result)
         },
         1=>{
-            if h.eos.is_none()||cursor.index.saturating_add(1)>=h.counts[1]{cursor.stage=2;return Ok(Probe::Waiting)}
+            if h.eos.is_none()||cursor.index.saturating_add(1)>=h.counts[1]{cursor.end_answers();return Ok(Probe::Waiting)}
             let q=PublicOpening{tree:TreeKind::Answer,index:cursor.index,tile:None};
             let Some((record,path))=acquire(native,tip,w.claim,h,Some(directory),q)? else{return Ok(Probe::Request(q))};
             let chosen=u32::from_le_bytes(record.as_slice().try_into().map_err(|_|invalid("invalid committed answer token"))?);
@@ -66,7 +209,7 @@ pub fn poll(native:&dyn ConsensusApi,tip:Hash64,w:&FactsWorkV1,cursor:&mut Curso
         },
         2=>{
             use kaspa_consensus_core::palw_qf1::{hex64_terminal::MAX_READOUT_OPENING_BYTES,hex64_tiles::greedy::DecisionLogits};
-            let Some(route)=w.facts.routes.get(cursor.route) else{cursor.stage=3;return Ok(Probe::Complete)};
+            let Some(route)=w.facts.routes.get(cursor.route) else{cursor.end_routes();return Ok(Probe::Waiting)};
             if cursor.first as usize>=route.indices.len(){cursor.route+=1;cursor.first=0;return Ok(Probe::Waiting)}
             let mut program=b"PALWLOG1".to_vec();descriptor(w,&mut program);program.extend(w.program.as_slice());
             if program.len()>MAX_READOUT_OPENING_BYTES{return Err(io::Error::new(io::ErrorKind::Unsupported,"registered route program exceeds the existing local Court proof bound"))}
@@ -105,9 +248,120 @@ pub fn requested_coordinate(payload:&[u8],claim:Hash64)->io::Result<PublicOpenin
     Ok(PublicOpening{tree,index,tile})
 }
 
+/// The native quote may first require publishing the authenticated outer
+/// Trace row, even when the auditor already has that row in local storage.
+pub fn check_request_quote(payload: &[u8], claim: Hash64, missing: PublicOpening) -> io::Result<()> {
+    let quoted = requested_coordinate(payload, claim)?;
+    if quoted == missing || (missing.tree == TreeKind::Trace && missing.tile.is_some()
+        && quoted == (PublicOpening { tile: None, ..missing })) {
+        return Ok(());
+    }
+    Err(invalid("objective request changed the missing coordinate"))
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn authenticated_parent_unlocks_tile_before_sweep_end_without_stalling_other_coordinates() {
+        let mut c = Cursor { stage: 2, done: [true, true, false], route: 5, first: 64, ..Default::default() };
+        let outer = PublicOpening { tree: TreeKind::Trace, index: 7, tile: None };
+        let tile = PublicOpening { tile: Some(66), ..outer };
+        let request = |q| move |probe: &mut Cursor| {
+            assert_eq!((probe.route, probe.first), (5, 64));
+            Ok(Probe::Request(q))
+        };
+        assert!(matches!(c.step(request(outer)).unwrap(), Probe::Request(q) if q == outer));
+        assert!(matches!(c.step(request(tile)).unwrap(), Probe::Request(q) if q == tile));
+        assert!(matches!(c.step(|probe| {
+            assert_eq!(probe.first, 128);
+            Ok(Probe::Request(PublicOpening { tile: Some(99), ..outer }))
+        }).unwrap(), Probe::Waiting));
+        // An available earlier tile is retried without losing the forward sweep.
+        let proof = |probe: &mut Cursor| {
+            assert_eq!(probe.first, 64);
+            Ok(Probe::Proof(vec![9]))
+        };
+        assert!(matches!(c.step(proof).unwrap(), Probe::Proof(_)));
+        assert!(matches!(c.step(proof).unwrap(), Probe::Proof(_)));
+        assert_eq!(c.first, 192);
+        assert!(!c.complete());
+    }
+
+    #[test]
+    fn missing_terminal_does_not_hide_interior_or_route_faults() {
+        let mut c = Cursor::default();
+        let last = PublicOpening { tree: TreeKind::Trace, index: 9, tile: None };
+        assert!(matches!(c.schedule(Probe::Request(last)).unwrap(), Probe::Request(q) if q == last));
+        assert!(!c.reclaimable() && !c.complete());
+        assert_eq!(c.stage, 1);
+        let answer = PublicOpening { tree: TreeKind::Answer, index: 0, tile: None };
+        assert!(matches!(c.schedule(Probe::Request(answer)).unwrap(), Probe::Request(_)));
+        assert_eq!((c.stage, c.index), (2, 1));
+        let tile = PublicOpening { tree: TreeKind::Trace, index: 0, tile: Some(10) };
+        c.schedule(Probe::Request(tile)).unwrap();
+        assert_eq!((c.stage, c.first), (0, 64));
+        assert!(c.reclaimable() && !c.complete());
+        c.schedule(Probe::Request(last)).unwrap();
+        assert!(matches!(c.schedule(Probe::Proof(vec![9])).unwrap(), Probe::Proof(_)));
+        assert_eq!((c.stage, c.index), (1, 1)); // retry the exact fault
+        let later = PublicOpening { index: 1, ..answer };
+        assert!(matches!(c.schedule(Probe::Request(later)).unwrap(), Probe::Waiting));
+        assert_eq!((c.stage, c.index), (2, 2));
+        assert!(matches!(c.schedule(Probe::Proof(vec![3])).unwrap(), Probe::Proof(_)));
+        assert_eq!((c.stage, c.first), (2, 64));
+    }
+
+    #[test]
+    fn sweeps_return_to_first_missing_opening_before_local_completion() {
+        let mut c = Cursor { stage: 1, done: [true, false, false], index: 3, route: 7, first: 64, ..Default::default() };
+        c.schedule(Probe::Request(PublicOpening { tree: TreeKind::Answer, index: 3, tile: None })).unwrap();
+        c.schedule(Probe::Request(PublicOpening { tree: TreeKind::Trace, index: 7, tile: Some(8) })).unwrap();
+        c.end_answers();
+        assert_eq!(c.index, 3);
+        c.schedule(Probe::Waiting).unwrap();
+        c.end_routes();
+        assert_eq!((c.route, c.first), (7, 64));
+        c.schedule(Probe::Waiting).unwrap();
+        assert_eq!(c.done, [true, false, false]);
+        c.end_answers();
+        c.schedule(Probe::Waiting).unwrap();
+        assert_eq!(c.stage, 2);
+        c.end_routes();
+        assert!(matches!(c.schedule(Probe::Waiting).unwrap(), Probe::Complete));
+    }
+
+    #[test]
+    fn restart_only_rotates_priority_and_replacement_original_resets_equal_facts() {
+        let h = Hash64::from_u64_word;
+        let mut source = [h(1), h(2), h(3), h(4), h(5)];
+        let mut c = Cursor::default();
+        let q = PublicOpening { tree: TreeKind::Answer, index: 7, tile: None };
+        c.bind(source, resume_lane([1, 8, 1, 9], Some(q)));
+        assert_eq!((c.stage, c.done), (1, [false; 3]));
+        c.index = 3;
+        c.done = [true; 3];
+        c.bind(source, 0);
+        assert!(c.complete());
+        source[3] = h(99);
+        c.bind(source, 0);
+        assert_eq!((c.stage, c.index, c.done), (0, 0, [false; 3]));
+        assert!(!c.reclaimable());
+    }
+
+    #[test]
+    fn nested_quote_may_require_exact_public_parent_only() {
+        let claim = Hash64::from_u64_word(7);
+        let q = PublicOpening { tree: TreeKind::Trace, index: 4, tile: Some(2) };
+        let parent = PublicOpening { tile: None, ..q };
+        let quote = |coord| PublicOpening::retained_batch(claim, &[coord]).unwrap();
+        assert!(check_request_quote(&quote(q), claim, q).is_ok());
+        assert!(check_request_quote(&quote(parent), claim, q).is_ok());
+        assert!(check_request_quote(&quote(q), claim, parent).is_err());
+        assert!(check_request_quote(&quote(PublicOpening { index: 5, ..parent }), claim, q).is_err());
+        assert!(check_request_quote(&quote(PublicOpening { tile: Some(3), ..q }), claim, q).is_err());
+    }
+
     #[test]
     fn acquisition_restores_exact_claim_and_nested_coordinate_only(){
         let claim=Hash64::from_u64_word(7);

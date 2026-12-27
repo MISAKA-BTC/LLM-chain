@@ -36,6 +36,13 @@ enum PermitWire {
         revocable_coinbase_only_sink: BlockHash,
         daa: u64,
     },
+    // An observation constraint, never a parent selector. A legacy reader
+    // must reject this even when it tolerates unknown fields.
+    MergeCoinbaseOnly {
+        merge_coinbase_only_sink: BlockHash,
+        other_parent: BlockHash,
+        daa: u64,
+    },
     CoinbaseOnly {
         coinbase_only_sink: BlockHash,
         daa: u64,
@@ -57,6 +64,7 @@ pub(super) struct HistoricalHeartbeatPermit {
     pub(super) transaction_id: Option<TransactionId>,
     pub(super) require_local_paid_packet: bool,
     pub(super) coinbase_only: bool,
+    merge_parent: Option<BlockHash>,
     revocable: bool,
     role_keys: Vec<(TransactionId, TransactionHash)>,
     ready_batch: Vec<(TransactionId, TransactionHash)>,
@@ -68,7 +76,7 @@ impl TryFrom<PermitWire> for HistoricalHeartbeatPermit {
     fn try_from(value: PermitWire) -> Result<Self, Self::Error> {
         let empty = |sink, daa| Self {
             sink, daa, transaction_id: None, require_local_paid_packet: false,
-            coinbase_only: false, revocable: false, role_keys: Vec::new(), ready_batch: Vec::new(),
+            coinbase_only: false, merge_parent: None, revocable: false, role_keys: Vec::new(), ready_batch: Vec::new(),
         };
         Ok(match value {
             PermitWire::ReadyBatch { ready_batch_sink, daa, transaction_id, ready_batch } => {
@@ -94,6 +102,12 @@ impl TryFrom<PermitWire> for HistoricalHeartbeatPermit {
             PermitWire::RevocableCoinbaseOnly { revocable_coinbase_only_sink, daa } => Self {
                 coinbase_only: true, revocable: true, ..empty(revocable_coinbase_only_sink, daa)
             },
+            PermitWire::MergeCoinbaseOnly { merge_coinbase_only_sink: sink, other_parent, daa } => {
+                if sink == other_parent || sink == BlockHash::default() || other_parent == BlockHash::default() {
+                    return Err("two distinct nonzero parent hashes required");
+                }
+                Self { coinbase_only: true, merge_parent: Some(other_parent), ..empty(sink, daa) }
+            }
             PermitWire::CoinbaseOnly { coinbase_only_sink, daa } => Self {
                 coinbase_only: true, ..empty(coinbase_only_sink, daa)
             },
@@ -124,6 +138,17 @@ impl HistoricalHeartbeatPermit {
 
     pub(super) fn single_use(&self) -> bool {
         self.role_key_choice() || self.ready_batch()
+    }
+
+    pub(super) fn journal_once(&self) -> bool {
+        self.single_use() || self.merge_parent.is_some()
+    }
+
+    pub(super) fn matches_parents(&self, parents: &[BlockHash]) -> bool {
+        match self.merge_parent {
+            Some(side) => parents.len() == 2 && parents.contains(&self.sink) && parents.contains(&side),
+            None => parents == [self.sink],
+        }
     }
 
     fn allows_ready_rows(&self, rows: &[Transaction]) -> bool {
@@ -194,6 +219,14 @@ impl HistoricalHeartbeatPermit {
         &self, paid_devnet: bool, selected: BlockHash, daa: u64,
         parents: &[BlockHash], transactions: &[Transaction], evm: &EvmExecutionPayload,
     ) -> bool {
+        if self.merge_parent.is_some() {
+            // Inspect the unchanged native template. Do not rebuild, filter
+            // transactions, inject a parent, or displace an existing duty.
+            return paid_devnet && selected == self.sink && daa == self.daa
+                && self.allows_body(parents, transactions, evm)
+                && evm == &EvmExecutionPayload::default()
+                && coinbase_payload_extra_data(&transactions[0].payload).is_some_and(|extra| palw_coinbase_marker(extra).is_none());
+        }
         if !self.single_use() {
             return self.allows_body(parents, transactions, evm);
         }
@@ -242,7 +275,7 @@ impl HistoricalHeartbeatPermit {
 
     fn allows_body(&self, parents: &[BlockHash], transactions: &[Transaction], evm: &EvmExecutionPayload) -> bool {
         !self.coinbase_only
-            || (parents == [self.sink]
+            || (self.matches_parents(parents)
                 && matches!(transactions, [tx] if tx.is_coinbase() && tx.inputs.is_empty())
                 && evm.transactions.is_empty()
                 && evm.system_ops.is_empty())
@@ -779,6 +812,43 @@ mod tests {
         }
         for value in [json!({"daa":1}), json!({"coinbaseOnlySink":BlockHash::default()}), json!({"coinbaseOnlySink":true,"daa":1})] {
             assert!(serde_json::from_value::<HistoricalHeartbeatPermit>(value).is_err());
+        }
+    }
+
+    #[test]
+    fn exact_merge_observes_only_the_native_two_parent_coinbase() {
+        let sink = BlockHash::from_u64_word(10);
+        let side = BlockHash::from_u64_word(11);
+        let other = BlockHash::from_u64_word(12);
+        let wire = json!({"mergeCoinbaseOnlySink":sink,"otherParent":side,"daa":91});
+        let permit: HistoricalHeartbeatPermit = serde_json::from_value(wire.clone()).unwrap();
+        assert!(permit.coinbase_only && permit.journal_once() && !permit.single_use() && !permit.filters_transactions());
+        let mut tx = Transaction::new(TX_VERSION, vec![], vec![], 0, SUBNETWORK_ID_COINBASE, 0, vec![]);
+        let evm = EvmExecutionPayload::default();
+        for n in [0, kaspa_consensus_core::coinbase::COINBASE_PAYLOAD_FIXED_PREFIX_LEN + 64] {
+            tx.payload = vec![0; n];
+            assert!(!permit.allows_template(true, sink, 91, &[side, sink], std::slice::from_ref(&tx), &evm));
+        }
+        tx.payload = vec![0; kaspa_consensus_core::coinbase::COINBASE_PAYLOAD_FIXED_PREFIX_LEN];
+        let body = std::slice::from_ref(&tx);
+        for parents in [[side, sink], [sink, side]] {
+            assert!(permit.allows_template(true, sink, 91, &parents, body, &evm));
+            assert!(!permit.allows_template(false, sink, 91, &parents, body, &evm));
+            assert!(!permit.allows_template(true, side, 91, &parents, body, &evm));
+            assert!(!permit.allows_template(true, sink, 92, &parents, body, &evm));
+            assert!(!permit.allows_template(true, sink, 91, &parents, &[], &evm));
+            assert!(!permit.allows_template(true, sink, 91, &parents, &[tx.clone(), key_tx(0)], &evm));
+            assert!(!permit.allows_template(true, sink, 91, &parents, body,
+                &EvmExecutionPayload { transactions: vec![vec![1]], ..evm.clone() }));
+        }
+        for parents in [&[sink][..], &[side, side], &[sink, sink], &[sink, other], &[sink, side, other]] {
+            assert!(!permit.allows_template(true, sink, 91, parents, body, &evm));
+        }
+        for (key, value) in [("otherParent", json!(sink)), ("otherParent", json!(BlockHash::default())),
+                             ("sink", json!(sink)), ("coinbaseOnlySink", json!(sink)), ("transactionId", json!(other))] {
+            let mut bad = wire.clone();
+            bad[key] = value;
+            assert!(serde_json::from_value::<HistoricalHeartbeatPermit>(bad).is_err());
         }
     }
 

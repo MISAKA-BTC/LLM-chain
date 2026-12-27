@@ -10,6 +10,7 @@ from testnet12_public_fence_preflight import require
 import testnet12_tb1_isolated_publication as publication
 import testnet12_selected_carrier as carrier
 import testnet12_tb1_trial_edge as edge
+import testnet12_tb1_start_receipt as restart
 from testnet12_tb1_trial_fleet import _transaction, reviewed, verify_selected_body
 from testnet12_tb1_trial_vss import ready_snapshot
 from testnet12_tb1_trial_progress import document
@@ -105,6 +106,8 @@ class RoundCapture:
         self.predecessor = self.certified = None
         self.fleet.edge_current = self.fleet.edge_joint = self.fleet.edge_expected = None
         self.certified_view = None
+        self.certificate_child = None
+        self.start_keys = set()
         self.joint_assignment = self.joint_block = None
         self.arm_role_freeze()
         if self.balances is not None:
@@ -212,6 +215,7 @@ class RoundCapture:
                 'missing accepted successor keys or certificate')
         self.certified = certified
         self.certified_view = committee
+        self.certificate_child = point
         self.save(certified['generation'], 'certified', dict(selected=selected, committee=committee, acceptedAt=point))
 
     def observe(self, point, view, receipts):
@@ -261,6 +265,14 @@ class RoundCapture:
                         self.proposal = publication.successor_proposal(
                             self.manifest, self.fleet.after, current,
                             dict(predecessor=self.predecessor, records=self.records))
+                        rules = self.fleet.after.get('tb1Generation', {}).get('rules', {})
+                        if 'restart' in rules:
+                            receipt = restart.capture(self.fleet, self.predecessor, current, self.records,
+                                                      self.certificate_child, self.point, point)
+                            require(receipt['consumptionKey'] not in self.start_keys, 'repeated TB1 consumption key')
+                            self.save(number, 'restart', dict(selected=point, receipt=receipt))
+                            self.start_keys.add(receipt['consumptionKey'])
+                        self.certificate_child = None
                         if 'edge_commitments' in self.fleet.after.get('tb1Generation', {}).get('rules', {}):
                             require(not accepted_opening and self.certified_view is not None
                                     and self.certified_view['currentGeneration'] == self.predecessor,

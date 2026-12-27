@@ -98,13 +98,13 @@ impl SchedulePolicy {
 impl PalwChainStateV2 {
     /// Older reservations keep their full original stock. Allocate the
     /// SCHEDULE partition only once they fit in the adopted remainder.
-    pub fn can_record_schedule_history(&self, policy: &SchedulePolicy) -> io::Result<bool> {
+    pub fn can_record_schedule_history(&self, policy: &SchedulePolicy, tb1_partition: Option<[u64; 6]>) -> io::Result<bool> {
         use crate::palw_tb1::stage_capacity;
+        let partition = tb1_partition.ok_or_else(|| io::Error::other("missing adopted SCHEDULE capacity"))?;
+        let remaining = stage_capacity::Resources(partition).subtract(policy.schedule_partition)
+            .ok_or_else(|| io::Error::other("SCHEDULE exceeds adopted TB1 partition"))?;
         if self.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, NEXT.to_vec()))) { return Ok(true); }
         if self.last_point().is_none() { return Ok(false); }
-        let Some(remaining) = stage_capacity::TESTNET12_INITIAL_POLICY.partition.subtract(policy.schedule_partition) else {
-            return Ok(false);
-        };
         stage_capacity::existing_duties_fit(self, remaining)
     }
     pub fn has_schedule_anchor(&self, anchor: Hash64) -> bool {
@@ -130,7 +130,7 @@ impl PalwChainStateV2 {
 
 pub(super) fn retain(b: &mut TransitionBuilder<'_>, parent: &PalwChainStateV2, block: Hash64, policy: &SchedulePolicy) -> Result<(), PalwStateV2Error> {
     let invalid = PalwStateV2Error::DeltaMismatch("invalid SCHEDULE acceptance history ring");
-    if !parent.can_record_schedule_history(policy).map_err(|_| PalwStateV2Error::NativeContextUnavailable(
+    if !parent.can_record_schedule_history(policy, b.extras.exec_schedule_tb1_partition).map_err(|_| PalwStateV2Error::NativeContextUnavailable(
         crate::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable))? {
         return if b.extras.schedule_acceptance.is_none() && b.extras.schedule_plan_acceptance.is_none() && b.extras.schedule_checkpoints.is_empty()
             { Ok(()) } else { Err(invalid) };

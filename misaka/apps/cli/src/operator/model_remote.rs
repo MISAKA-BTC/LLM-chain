@@ -438,18 +438,24 @@ pub(crate) async fn relay(
     for url in urls {
         let reply = match crate::operator::snapshot::connect_to(network, Some(url), timeout).await {
             Err((u, e)) => Reply::Unreachable(format!("{u}: {e}")),
-            Ok(node) => match node.client().submit_transaction(tx.as_ref().into(), false).await {
-                Ok(id) => Reply::Accepted(id),
-                Err(e) => {
-                    let text = e.to_string();
-                    // Our own bytes already held (an earlier send, another relay's gossip): idempotent success.
-                    if text.contains("already") && text.contains(&expected.to_string()) {
-                        Reply::AlreadyKnown(expected)
-                    } else {
-                        Reply::Refused(text)
+            Ok(node) => {
+                if let Err(e) = crate::wallet::ordinary_locks::lifecycle_signed(&node.nv, tx).await {
+                    Reply::Refused(e.msg)
+                } else {
+                    match node.client().submit_transaction(tx.as_ref().into(), false).await {
+                        Ok(id) => Reply::Accepted(id),
+                        Err(e) => {
+                            let text = e.to_string();
+                            // Our own bytes already held (an earlier send, another relay's gossip): idempotent success.
+                            if text.contains("already") && text.contains(&expected.to_string()) {
+                                Reply::AlreadyKnown(expected)
+                            } else {
+                                Reply::Refused(text)
+                            }
+                        }
                     }
                 }
-            },
+            }
         };
         replies.push((url.clone(), reply));
     }

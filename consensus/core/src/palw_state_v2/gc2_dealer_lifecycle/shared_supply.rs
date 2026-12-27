@@ -315,6 +315,20 @@ fn check_shared_policy(state: &PalwChainStateV2, policy: &FundingPolicy,
 /// Physical ceiling for every booking on the selected-edge trial, including
 /// the first one. The caller supplies no capacity or retention estimate.
 impl PalwChainStateV2 {
+    /// Existing GC2 and TB1 stock only. Fast Court accounts for its own
+    /// reservations and winner material separately on the same selected state.
+    pub(crate) fn fast_job_shared_stock(&self, daa: u64) -> io::Result<(u128, u64)> {
+        self.kernel_route().ok_or_else(|| invalid("missing FastJob shared stock ledger"))?;
+        let dealers = DealerCalendar::load(self, None)?;
+        // DAA and blue progress independently. Preserve all reachable future
+        // peaks and open cases, including those beyond the new job's deadline.
+        let tb1 = SelectedRangeReader::new(self)?.upper(daa, u64::MAX)?[5];
+        let retained = u128::from(dealers.retained)
+            .checked_add(u128::from(tb1))
+            .ok_or_else(|| invalid("FastJob shared retained byte count overflows"))?;
+        Ok((retained, dealers.stock_cap))
+    }
+
     /// Static ceiling for the private genesis inspector. This has no
     /// selected view and must never be used for live admission.
     #[cfg(feature = "private-integration-config")]
@@ -1124,6 +1138,50 @@ mod conditional_capacity_tests {
         assert!(!claim_order_possible(100, 200, 207));
         assert!(!claim_order_possible(200, 200, 208));
         assert!(!claim_order_possible(1, u64::MAX - 2, u64::MAX));
+    }
+
+    #[test]
+    fn fast_job_stock_requires_both_ledgers_and_protects_future_tb1_phases() {
+        use crate::palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1};
+        use crate::palw_tb1::{
+            rebootstrap::{RecoveryPlan, RecoveryRound},
+            stage_capacity::{ACTIVE, Policy, RECORD, Reservation, Resources},
+        };
+        let h = Hash64::from_u64_word;
+        let mut state = PalwChainStateV2::genesis();
+        state.last_point = Some(PalwBlockContextV2 { block: h(3), blue_score: 9, daa_score: 10, subsidy: 0 });
+        assert!(state.fast_job_shared_stock(10).is_err());
+        state.kernel_route = Some(PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default()));
+        let cap = supply_for_state(&state).unwrap().retained_bytes;
+        assert_eq!(state.fast_job_shared_stock(10).unwrap(), (0, cap));
+        assert!(state.fast_job_shared_stock(9).is_err());
+
+        let id = h(4);
+        state.kernel_route.as_mut().unwrap().aux.insert((TABLE, ACTIVE.to_vec()), borsh::to_vec(&vec![id]).unwrap());
+        assert!(state.fast_job_shared_stock(10).is_err());
+        let plan = RecoveryPlan {
+            suite: h(5), roster: h(6),
+            rounds: std::array::from_fn(|_| RecoveryRound {
+                vss_and_freeze_blue: [10, 11, 12, 13, 14, 17],
+                release_from_daa: 20, deadline_exclusive_daa: 26, freeze_policy: h(7),
+            }),
+        };
+        let policy = Policy {
+            partition: Resources([100; 6]), phases: [[Resources([2, 3, 4, 5, 6, 1]); 9]; 3],
+            max_open_assignments: 2, short_freeze: false, authenticated_handover: false, original_window: false,
+        };
+        let row = Reservation::make(&policy, id, &plan, 9, 10, 30, 1).unwrap();
+        state.kernel_route.as_mut().unwrap().aux.insert((TABLE, key(RECORD, id)), borsh::to_vec(&row).unwrap());
+        // Each of three purposes can hold one blue phase, two future DAA
+        // phases and its evidence at once. DAA advancing alone cannot free blue.
+        assert_eq!(state.fast_job_shared_stock(10).unwrap(), (12, cap));
+        assert_eq!(state.fast_job_shared_stock(26).unwrap(), (6, cap));
+        assert_eq!(state.fast_job_shared_stock(30).unwrap(), (3, cap));
+        let open = crate::palw_state_v2::bmr1::common_tb1::OPEN_CASE;
+        state.kernel_route.as_mut().unwrap().aux.insert((TABLE, key(open, id)), Vec::new());
+        assert_eq!(state.fast_job_shared_stock(u64::MAX).unwrap(), (6, cap));
+        state.kernel_route.as_mut().unwrap().aux.insert((TABLE, key(FUNDING_KEY, h(8))), Vec::new());
+        assert!(state.fast_job_shared_stock(10).is_err());
     }
 
     #[test]

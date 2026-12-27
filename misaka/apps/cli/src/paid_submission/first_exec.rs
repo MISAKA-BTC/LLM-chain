@@ -52,8 +52,11 @@ pub(super) fn review_verified(
     pinned: Hash64,
     close_daa: u64,
     rows: &BTreeMap<u64, ExecRegistration<'_>>,
+    fresh: bool,
 ) -> CliResult {
-    if !active(params, close_daa) {
+    // New shared carriers need the same aggregate preview as a single
+    // registration. A retained packet keeps its original review boundary.
+    if !fresh && !active(params, close_daa) {
         return Ok(());
     }
     // Native FastJob transfers its existing offer via FFEXE002. The
@@ -64,11 +67,13 @@ pub(super) fn review_verified(
     if !rows.values().any(|row| matches!(row.profile, ExecRegistrationProfile::RegisteredPaidHex64 { .. })) {
         return Ok(());
     }
-    let fence = params.palw_first_lead_t12.as_ref().ok_or_else(|| error("missing first EXEC fence"))?;
     let point = selected.last_point().ok_or_else(|| error("missing paid EXEC parent"))?;
     let anchor = prepared.last_point().ok_or_else(|| error("missing paid EXEC preparation parent"))?;
-    misaka_cli::paid_registration::check_first_exec_parent(fence, selected.bond_budget(), point.daa_score, close_daa)
-        .map_err(error)?;
+    if active(params, close_daa) {
+        let fence = params.palw_first_lead_t12.as_ref().ok_or_else(|| error("missing first EXEC fence"))?;
+        misaka_cli::paid_registration::check_first_exec_parent(fence, selected.bond_budget(), point.daa_score, close_daa)
+            .map_err(error)?;
+    }
     let budget = selected.bond_budget().ok_or_else(|| error("missing paid EXEC budget"))?;
     let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
         return Err(error("missing paid EXEC rules"));
@@ -84,6 +89,7 @@ pub(super) fn review_verified(
         if (quote.model, quote.artifact_root, quote.plan) != (row.class_id, row.model_root, Moe2WorkerPlan::Moe3Atoms)
             || !(row.open_daa..row.deadline_exclusive_daa).contains(&close_daa)
             || quote.deadline < row.deadline_exclusive_daa
+            || (fresh && !(quote.valid_from..=quote.deadline).contains(&close_daa))
             || !row.ticket_qualified_panel
             || selected
                 .bond(&quote.funding_bond)
@@ -92,11 +98,15 @@ pub(super) fn review_verified(
             return Err(error("paid EXEC differs from its signed funding, model or original deadline"));
         }
         for (state, daa) in [(prepared, preparation_daa), (selected, close_daa)] {
-            if !state.model_mining_authorized_at_cut(quote.model, daa, cut)
+            if (fresh && !state.common_model_authorized(quote.model))
+                || !state.model_mining_authorized_at_cut(quote.model, daa, cut)
                 || state.moe3_market(quote.model).is_none()
                 || !state.effective_admission_receipt_at_cut(quote.model, daa, cut).is_some_and(|(id, decision)| {
                     id == accepted
                         && decision.yes
+                        && (!fresh || (decision.proposal.model == row.class_id
+                            && kaspa_consensus_core::palw_tb1::mad2_admission::registration::active_kernel(params, daa)
+                                == Some(decision.proposal.kernel_contract)))
                         && decision.proposal.descriptor == descriptor
                         && decision.proposal.artifact_root == quote.artifact_root
                 })
@@ -179,7 +189,7 @@ pub(super) async fn review_saved(
             return Err(error("saved EXEC differs from the selected rounds or original PANEL window"));
         }
     }
-    review_verified(&node.params, selected, &prepared.state, header.daa_score, pinned, daa, &rows)
+    review_verified(&node.params, selected, &prepared.state, header.daa_score, pinned, daa, &rows, false)
 }
 
 #[cfg(test)]

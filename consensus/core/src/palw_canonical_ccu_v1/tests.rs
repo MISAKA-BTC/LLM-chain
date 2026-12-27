@@ -387,3 +387,9 @@ mod additional_regressions {
         assert!(model.check_program(&policy, &changed).is_err());
     }
 }
+
+pub(super) fn genesis_work_fixture() -> (ModelWorkProfileV1, CanonicalMeterPolicyV1, Vec<u8>) {
+    let p = program();
+    let meter = policy(&p);
+    (model(&p, &meter), meter, p.encode())
+}

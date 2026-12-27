@@ -2382,12 +2382,9 @@ pub struct GetPalwProducerFactsResponse {
     pub bond_accuser_exposure: String,
     /// **Every outpoint a wallet must not spend**, `txid:index` with a 128-hex transaction id.
     ///
-    /// Two sources, deliberately in ONE list so a wallet cannot read half of it (audit3 H3, H12):
-    /// PALW bond collateral locked by consensus, and the outpoints this NODE has reserved to fund
-    /// the lifecycle objects its own panel carries (`--palw-fee-outpoint` and every rolling
-    /// successor). The second is node-local — the chain has no opinion about which of a producer's
-    /// outputs its panel intends to spend — and it is exactly what `wallet send` selects, because
-    /// it sits at the producer's pay address beside its mining rewards.
+    /// Unified wallet exclusion set (audit3 H3, H12). Includes consensus collateral,
+    /// this node's rolling panel fees and every exclusive service input below.
+    /// The node-local entries can change without a change of selected tip or DAA.
     ///
     /// Answered whenever this is a `ConsensusV2` network, INCLUDING for a request that names no
     /// class — a wallet needs this and has no class id to offer. `get_stake_bonds` reads the DNS
@@ -2395,6 +2392,10 @@ pub struct GetPalwProducerFactsResponse {
     /// input selector that exists to skip it, and it sits at the producer's own pay address by
     /// construction, usually as the largest output there.
     pub locked_bond_outpoints: Vec<String>,
+    /// Version 10. Subset that must never be reused as ordinary panel fees,
+    /// even if a registry lookup reports no bond. Older writers omit it.
+    #[serde(default)]
+    pub exclusive_fee_outpoints: Vec<String>,
 }
 
 impl Serializer for GetPalwProducerFactsResponse {
@@ -2408,7 +2409,9 @@ impl Serializer for GetPalwProducerFactsResponse {
         // `locked_bond_outpoints` (audit3 H3). Every version is a strict suffix, so an older
         // reader stops where its version ended and this reader tolerates an older writer by
         // leaving the later fields at their defaults — additive, never re-ordered.
-        store!(u16, &9, writer)?;
+        // Version 10 appends the exclusive subset. Keep the full exclusion
+        // list in its v2 position for readers that stop at an older suffix.
+        store!(u16, &10, writer)?;
         store!(bool, &self.available, writer)?;
         store!(String, &self.chain_point, writer)?;
         store!(u64, &self.daa_score, writer)?;
@@ -2442,6 +2445,7 @@ impl Serializer for GetPalwProducerFactsResponse {
         store!(String, &self.bond_committed, writer)?;
         store!(u64, &self.bond_producer_floor_shortfall, writer)?;
         store!(String, &self.bond_accuser_exposure, writer)?;
+        store!(Vec<String>, &self.exclusive_fee_outpoints, writer)?;
         Ok(())
     }
 }
@@ -2502,6 +2506,7 @@ impl Deserializer for GetPalwProducerFactsResponse {
         } else {
             (bond_reserved_exposure.clone(), 0, "0".to_string())
         };
+        let exclusive_fee_outpoints = if version >= 10 { load!(Vec<String>, reader)? } else { Vec::new() };
         Ok(Self {
             available,
             chain_point,
@@ -2536,6 +2541,7 @@ impl Deserializer for GetPalwProducerFactsResponse {
             bond_committed,
             bond_producer_floor_shortfall,
             bond_accuser_exposure,
+            exclusive_fee_outpoints,
         })
     }
 }

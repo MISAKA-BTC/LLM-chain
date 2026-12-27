@@ -1,0 +1,124 @@
+//! Local lifetime capacity only. A hold has no assignment, payer binding,
+//! continuation index, pending spend, or signed change output.
+use super::*;
+
+#[derive(Default)]
+pub(super) struct Usage {
+    pub(super) actions: usize,
+    pub(super) fees: u64,
+    pub(super) input: u64,
+    pub(super) bytes: u64,
+}
+
+impl Policy {
+    fn held_keys(&self) -> impl Iterator<Item = &Reservation> {
+        self.journal.key_holds.values().map(|(_, q)| q).filter(|q| !self.has_reservation(q.action))
+    }
+
+    // Saturation is conservative for selector hints. Admission uses checked
+    // sums over the exact rows in check_budget.
+    pub(super) fn usage(&self, except: Option<Hash64>) -> Usage {
+        let mut used =
+            Usage { actions: self.reservations.len(), fees: self.reserved_fees, input: self.reserved_input, bytes: self.signed_bytes };
+        for q in self.held_keys().filter(|q| Some(q.action) != except) {
+            used.actions = used.actions.saturating_add(1);
+            used.fees = used.fees.saturating_add(q.fee_sompi);
+            used.input = used.input.saturating_add(q.input_sompi);
+            used.bytes = used.bytes.saturating_add(q.signed_bytes);
+        }
+        used
+    }
+
+    pub(super) fn check_budget<'a>(&self, fresh: impl Iterator<Item = &'a Reservation>) -> io::Result<()> {
+        let mut count = self.reservations.len();
+        let mut fees = self.reserved_fees;
+        let mut input = self.reserved_input;
+        let mut bytes = self.signed_bytes;
+        let exhausted = || invalid("FundingAuthorityExhausted: autonomous policy finite budget is exhausted");
+        let mut charge = |record: &Reservation| -> io::Result<()> {
+            count = count.checked_add(1).filter(|n| *n <= self.terms.maximum_actions as usize).ok_or_else(exhausted)?;
+            fees = fees.checked_add(record.fee_sompi).filter(|n| *n <= self.terms.maximum_total_fees_sompi).ok_or_else(exhausted)?;
+            input = input
+                .checked_add(record.input_sompi)
+                .filter(|n| *n <= self.terms.maximum_reserved_input_sompi)
+                .ok_or_else(exhausted)?;
+            bytes = bytes.checked_add(record.signed_bytes).filter(|n| *n <= self.terms.maximum_signed_bytes).ok_or_else(exhausted)?;
+            Ok(())
+        };
+        for q in self.held_keys() {
+            charge(q)?;
+        }
+        for record in fresh {
+            if let Some((_, q)) = self.journal.key_holds.get(&record.action) {
+                // The real KEY has its own view and binding but must cost
+                // exactly what was included above. Do not add it twice.
+                if self.has_reservation(record.action)
+                    || record.sources != q.sources
+                    || record.source_class != q.source_class
+                    || record.fee_sompi != q.fee_sompi
+                    || record.input_sompi != q.input_sompi
+                    || record.signed_bytes != q.signed_bytes
+                {
+                    return Err(invalid("successor payment differs from its enrollment budget"));
+                }
+            } else {
+                charge(record)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(in crate::palw_tb1_holder) fn has_enrollment_budget(&self, key: Hash64) -> bool {
+        self.journal.key_holds.contains_key(&key)
+    }
+
+    // Do not let an interrupted or replaced JOIN journal reach the owner's
+    // duty signature. Recheck again under the ordinary payer publication lease.
+    pub(in crate::palw_tb1_holder) fn check_key_quote(&self, root: &Path, quote: &Reservation) -> io::Result<()> {
+        self.check_unsigned_cost(quote)?;
+        if self.has_enrollment_budget(quote.action) {
+            let _lease = self.journal.acquire(root)?;
+            self.journal.check(root, self.id, std::slice::from_ref(quote))?;
+            if root.join(format!("autonomous-reservation-{}-{}", self.id, self.reservations.len())).try_exists()? {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_hold(&self, join: &Reservation, key: &Reservation) -> io::Result<()> {
+        if self.journal.key_pool.enrollments.get(&join.action) != Some(&key.action)
+            || !self.journal.key_pool.is_key_action(key.action)
+            || self.journal.key_holds.contains_key(&key.action)
+            || !group::ordinary(std::slice::from_ref(join))
+            || join.binding == digest(&[])
+            || key.binding != digest(&[])
+            || join.selected_tip != key.selected_tip
+            || join.import_epoch != key.import_epoch
+            || join.admitted_daa != key.admitted_daa
+        {
+            return Err(invalid("invalid enrollment and elected KEY budget pairing"));
+        }
+        self.check_enrollment_pair(join, key)
+    }
+
+    pub(super) fn check_real_payment(&self, record: &Reservation) -> io::Result<()> {
+        if self.journal.key_pool.is_key_action(record.action) && record.binding == digest(&[]) {
+            return Err(invalid("an unsigned KEY quote cannot become a payment"));
+        }
+        Ok(())
+    }
+
+    pub(in crate::palw_tb1_holder) fn reserve_enrollment(
+        &mut self,
+        root: &Path,
+        config: &Config,
+        join: Reservation,
+        key: Option<Reservation>,
+    ) -> io::Result<()> {
+        if !self.journal.key_pool.enrollments.contains_key(&join.action) {
+            return Err(invalid("missing enrollment payer authority"));
+        }
+        self.reserve_one(root, config, join, key)
+    }
+}

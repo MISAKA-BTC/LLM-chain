@@ -393,6 +393,7 @@ pub struct Projection {
     coinbase_maturity: u64,
     release_index: bool,
     restart: bool,
+    intent_bytes: u64,
 }
 
 /// Called outside the state reader. Use the same selected-parent
@@ -621,8 +622,9 @@ fn replay_lanes<'a>(
     let (paid, rejected) = if admitted { (paid, rejected) } else { (None, true) };
     let release_index = params.palw_common_role_release_v2.is_some();
     let restart = rules.restart.is_some();
+    let intent_bytes = rules.intent_bytes(receipt.selected.max_candidates);
     let fits = super::storage_room(checkpoint.book(), &funding, paid.as_ref(), admitting, |body| {
-        Projection::projected_charge(body).is_some_and(|bytes|
+        Projection::projected_charge(body).and_then(|bytes| bytes.checked_add(intent_bytes)).is_some_and(|bytes|
             capacity.reserves_generation_booking(receipt.selected.max_candidates, release_index, restart, bytes))
     }).map_err(|_| invalid())?;
     let (paid, rejected) = if fits { (paid, rejected) } else { (None, true) };
@@ -686,7 +688,7 @@ fn replay_lanes<'a>(
         before: checkpoint, receipt, book, progress, terms, paid_owner, import_epoch: epoch, admission_generation: None,
         follow_plan: rules.follow_plan, service_cursor: (parent, edge),
         coinbase_maturity: params.coinbase_spend_maturity(),
-        capacity: Box::new(capacity.clone()), release_index, restart,
+        capacity: Box::new(capacity.clone()), release_index, restart, intent_bytes,
     })
 }
 
@@ -865,7 +867,8 @@ impl Projection {
     }
 
     pub(crate) fn booking_fits(&self, bytes: u64) -> bool {
-        self.capacity.reserves_generation_booking(self.receipt.selected.max_candidates, self.release_index, self.restart, bytes)
+        bytes.checked_add(self.intent_bytes).is_some_and(|total|
+            self.capacity.reserves_generation_booking(self.receipt.selected.max_candidates, self.release_index, self.restart, total))
     }
 
     pub(crate) fn stored_terms(&self) -> io::Result<super::book::reopen::Terms> {

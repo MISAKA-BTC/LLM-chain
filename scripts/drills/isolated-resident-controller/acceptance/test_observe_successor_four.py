@@ -721,6 +721,73 @@ class RestartReceiptTests(unittest.TestCase):
             local.rpc_identity(node,{"p2pId":"other-after","serverVersion":"fixture"})
 
 class CurrentJournalTests(unittest.TestCase):
+    def test_payment_journals_are_append_only_and_do_not_create_jobs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cfg,old,_,_,_=restart_fixture(directory)
+            cfg["plannedRestarts"]=[]
+            root=Path(cfg["nodes"][0]["custodyRoot"])
+            local=m.LocalProvenance(cfg)
+            names=[f"autonomous-{kind}-{h(1)}-0" for kind in ("income","reservation","commit-v1")]
+            names.extend([f"autonomous-policy-{h(1)}", f"autonomous-reinvested-{h(2)}",
+                          f"funded-action-{h(3)}.intent", f"funded-action-{h(3)}.signed"])
+            with mock.patch.object(m,"process_identity",side_effect=lambda n:old[n["name"]]):
+                local.check(0)
+                for name in names:
+                    (root/name).write_bytes(b"fixture")
+                local.check(1)
+                current=local.check(2)["node1"]["currentImmutableJournals"]
+                for name in names:
+                    self.assertEqual((current[name]["firstSeenRound"],current[name]["lastSeenRound"]),(1,2))
+                self.assertFalse(local.job_provenance)
+                (root/names[0]).unlink()
+                with self.assertRaisesRegex(m.Refusal,"disappeared"):
+                    local.check(3)
+
+    def test_identical_payment_reservation_replaced_after_observation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cfg,old,_,_,_=restart_fixture(directory)
+            cfg["plannedRestarts"]=[]
+            local=m.LocalProvenance(cfg)
+            path=Path(cfg["nodes"][0]["custodyRoot"])/f"autonomous-reservation-{h(3)}-12"
+            path.write_bytes(b"fixture")
+            with mock.patch.object(m,"process_identity",side_effect=lambda n:old[n["name"]]):
+                local.check(0)
+                tmp=path.with_name("replacement")
+                tmp.write_bytes(path.read_bytes())
+                tmp.replace(path)
+                with self.assertRaisesRegex(m.Refusal,"inode changed"):
+                    local.check(1)
+
+    def test_restart_receipt_must_keep_income_on_both_sides(self):
+        for missing in ("before","after",None):
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as directory:
+                cfg,old,new,_,publish=restart_fixture(directory)
+                node=cfg["nodes"][0]
+                name=f"autonomous-income-{h(7)}-0"
+                path=Path(node["custodyRoot"])/name
+                path.write_bytes(b"fixture")
+                local=m.LocalProvenance(cfg)
+                with mock.patch.object(m,"process_identity",side_effect=lambda n:old[n["name"]]):
+                    local.check(0)
+                def record(op,before,after):
+                    for stage,doc in (("before",before),("after",after)):
+                        if stage!=missing:
+                            doc["protected"][node["custodyRoot"]][name]=dict(bytes=7,sha256=hashlib.sha256(b"fixture").hexdigest())
+                publish(record)
+                def authorize():
+                    return local.restart_authority.authorize(node,old["node1"],new["node1"],"old-peer-1",local.immutable)
+                if missing:
+                    with self.assertRaises(m.Refusal):
+                        authorize()
+                else:
+                    self.assertEqual(authorize()["actionId"],"reopen-01")
+
+    def test_payment_observer_does_not_expand_to_private_or_mutable_files(self):
+        for name in (f"autonomous-income-{h(1)}-00", f"autonomous-income-{h(1)}-0.tmp",
+                     f"funded-action-{h(2)}.seed", f"funded-action-{h(2)}.signed.tmp",
+                     ".autonomous-reservations.lock","autonomous-operation-policy-v1.json"):
+            self.assertIsNone(m.IMMUTABLE_JOURNAL.fullmatch(name))
+
     def test_actual_current_inode_and_digest_are_retained(self):
         with tempfile.TemporaryDirectory() as directory:
             path=Path(directory)/"resident-duty-key-authority-v1";path.write_bytes(b"public-only")

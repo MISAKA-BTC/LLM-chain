@@ -1,5 +1,7 @@
+mod acceptance;
+
 use async_trait::async_trait;
-use kaspa_addresses::{Address, AddressError};
+use kaspa_addresses::Address;
 use kaspa_consensus_core::BlockHash; // PR-9.5e: block ids (block_hash, accepting_block) are Hash64
 use kaspa_consensus_core::{
     ChainPath,
@@ -248,27 +250,6 @@ impl ConsensusConverter {
         RpcTransactionOutput { value: output.value, script_public_key: output.script_public_key.clone(), verbose_data }
     }
 
-    pub async fn get_virtual_chain_accepted_transaction_ids(
-        &self,
-        consensus: &ConsensusProxy,
-        chain_path: &ChainPath,
-        merged_blocks_limit: Option<usize>,
-    ) -> RpcResult<Vec<RpcAcceptedTransactionIds>> {
-        let acceptance_data = consensus.async_get_blocks_acceptance_data(chain_path.added.clone(), merged_blocks_limit).await.unwrap();
-        Ok(chain_path
-            .added
-            .iter()
-            .zip(acceptance_data.iter())
-            .map(|(hash, block_data)| RpcAcceptedTransactionIds {
-                accepting_block_hash: hash.to_owned(),
-                accepted_transaction_ids: block_data
-                    .iter()
-                    .flat_map(|x| x.accepted_transactions.iter().map(|tx| tx.transaction_id))
-                    .collect(),
-            })
-            .collect())
-    }
-
     fn adapt_header_to_header_with_verbosity(
         &self,
         verbosity: &RpcHeaderVerbosity,
@@ -350,14 +331,9 @@ impl ConsensusConverter {
             } else {
                 Default::default()
             },
-            script_public_key_address: if verbosity.include_script_public_key_address.unwrap_or(false) {
-                Some(
-                    extract_script_pub_key_address(&utxo.script_public_key, self.config.prefix())
-                        .map_err(|_| AddressError::InvalidAddress)?,
-                )
-            } else {
-                Default::default()
-            },
+            script_public_key_address: acceptance::address(
+                &utxo.script_public_key, self.config.prefix(), verbosity.include_script_public_key_address,
+            ),
         })
     }
 
@@ -411,14 +387,9 @@ impl ConsensusConverter {
             } else {
                 Default::default()
             },
-            script_public_key_address: if verbosity.include_script_public_key_address.unwrap_or(false) {
-                Some(
-                    extract_script_pub_key_address(&output.script_public_key, self.config.prefix())
-                        .map_err(|_| AddressError::InvalidAddress)?,
-                )
-            } else {
-                Default::default()
-            },
+            script_public_key_address: acceptance::address(
+                &output.script_public_key, self.config.prefix(), verbosity.include_script_public_key_address,
+            ),
         })
     }
 
@@ -569,7 +540,11 @@ impl ConsensusConverter {
         merged_block_data: &MergesetBlockAcceptanceData,
         verbosity: &RpcTransactionVerbosity,
     ) -> RpcResult<Vec<RpcOptionalTransaction>> {
-        let merged_block_timestamp = consensus.async_get_header(merged_block_data.block_hash).await?.timestamp;
+        let origin = merged_block_data.block_hash;
+        let merged_block_timestamp = consensus.async_get_header(origin).await?.timestamp;
+        let filter = tx_ids.as_ref().map(|ids| ids.iter().copied().collect::<std::collections::HashSet<_>>());
+        let mut expected = merged_block_data.accepted_transactions.iter()
+            .filter(|entry| filter.as_ref().is_none_or(|set| set.contains(&entry.transaction_id)));
 
         let txs = consensus
             .async_get_transactions_by_block_acceptance_data(
@@ -584,58 +559,42 @@ impl ConsensusConverter {
             )
             .await?;
 
-        Ok(match txs {
+        // The complete original group is passed to consensus, even for
+        // filtered reads. Never look up a carrier by its tx ID alone.
+        let mut converted = Vec::new();
+        let mut push = |tx: &Transaction, row: RpcOptionalTransaction| -> RpcResult<()> {
+            let entry = expected.next().ok_or_else(acceptance::inconsistent)?;
+            acceptance::check_origin(entry, origin, tx, &row, verbosity)?;
+            if !row.is_empty() {
+                converted.push(row);
+            }
+            Ok(())
+        };
+        match txs {
             TransactionQueryResult::Transaction(txs) => {
-                let mut converted = Vec::with_capacity(txs.len());
-
                 for tx in txs.iter() {
-                    converted.push({
-                        let rpc_tx = self
-                            .convert_transaction_with_verbosity(
-                                consensus,
-                                tx,
-                                Some(merged_block_data.block_hash),
-                                merged_block_timestamp,
-                                verbosity,
-                            )
-                            .await?;
-
-                        if rpc_tx.is_empty() {
-                            continue;
-                        };
-
-                        rpc_tx
-                    });
+                    let row = self.convert_transaction_with_verbosity(
+                        consensus, tx, Some(origin), merged_block_timestamp, verbosity,
+                    ).await?;
+                    push(tx, row)?;
                 }
-
-                converted
             }
             TransactionQueryResult::SignableTransaction(txs) => {
-                let mut converted = Vec::with_capacity(txs.len());
-
                 for tx in txs.iter() {
-                    converted.push({
-                        let rpc_tx = self
-                            .convert_signable_transaction_with_verbosity(
-                                consensus,
-                                tx,
-                                Some(merged_block_data.block_hash),
-                                merged_block_timestamp,
-                                verbosity,
-                            )
-                            .await?;
-
-                        if rpc_tx.is_empty() {
-                            continue;
-                        };
-
-                        rpc_tx
-                    });
+                    if tx.entries.len() != tx.tx.inputs.len() {
+                        return Err(acceptance::inconsistent());
+                    }
+                    let row = self.convert_signable_transaction_with_verbosity(
+                        consensus, tx, Some(origin), merged_block_timestamp, verbosity,
+                    ).await?;
+                    push(tx.tx.as_ref(), row)?;
                 }
-
-                converted
             }
-        })
+        }
+        if expected.next().is_some() {
+            return Err(acceptance::inconsistent());
+        }
+        Ok(converted)
     }
 
     async fn get_mergeset_accepted_transactions_with_verbosity(
@@ -667,27 +626,14 @@ impl ConsensusConverter {
         Ok(mergeset_accepted_transactions)
     }
 
-    pub async fn get_chain_blocks_accepted_transactions(
+    pub(crate) async fn accepted_transactions_for_page(
         &self,
         consensus: &ConsensusProxy,
         verbosity: &RpcAcceptanceDataVerbosity,
-        chain_path: &ChainPath,
-        merged_blocks_limit: Option<usize>,
+        page: &acceptance::AcceptancePage,
     ) -> RpcResult<Vec<RpcChainBlockAcceptedTransactions>> {
-        if verbosity.accepting_chain_header_verbosity.is_none() && verbosity.mergeset_block_acceptance_data_verbosity.is_none() {
-            // specified verbosity doesn't need acceptance data
-            return Ok(Vec::new());
-        }
-
-        let chain_block_mergeset_acceptance_data_vec =
-            consensus.async_get_blocks_acceptance_data(chain_path.added.clone(), merged_blocks_limit).await.unwrap();
-        let mut rpc_acceptance_data =
-            Vec::<RpcChainBlockAcceptedTransactions>::with_capacity(chain_block_mergeset_acceptance_data_vec.len());
-
-        // for each chain block
-        for (accepting_chain_hash, chain_block_mergeset_acceptance_data) in
-            chain_path.added.iter().zip(chain_block_mergeset_acceptance_data_vec.iter())
-        {
+        let mut rpc_acceptance_data = Vec::with_capacity(page.groups.len());
+        for (accepting_chain_hash, chain_block_mergeset_acceptance_data) in page.delta.added.iter().zip(&page.groups) {
             // accepting chain block header is always needed to populate transactions
             let accepting_chain_header = consensus.async_get_header(*accepting_chain_hash).await?;
 

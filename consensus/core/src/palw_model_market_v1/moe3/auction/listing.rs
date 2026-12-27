@@ -205,13 +205,30 @@ impl Book {
     }
     /// Indicative only. Aggregate publication deliberately has no order IDs.
     pub fn indication(&self, policy: Policy, market: MarketAmounts, creator: Creator) -> Result<(Option<u32>, u64), Refusal> {
-        if !policy.valid(self.rules) {
+        Self::indication_from_levels(self.rules, policy, market, creator, self.totals())
+    }
+
+    /// Read-only publication uses the same price selection as a full book.
+    /// The caller removes expired volume from a validated reservation index.
+    pub(crate) fn indication_from_levels(
+        rules: Rules,
+        policy: Policy,
+        market: MarketAmounts,
+        creator: Creator,
+        levels: &BTreeMap<u32, (u64, u64)>,
+    ) -> Result<(Option<u32>, u64), Refusal> {
+        rules.validate()?;
+        if !policy.valid(rules) || levels.len() > rules.max_orders as usize {
             return Err(InvalidMarket);
         }
-        if self.orders.is_empty() {
+        if levels.is_empty() {
             return Ok((None, 0));
         }
-        let c = engine::select_band(market, self.rules, creator, self.totals(), policy.low, policy.high)?;
+        let mut left = rules.max_lots;
+        for &(bids, asks) in levels.values() {
+            left = left.checked_sub(bids).and_then(|n| n.checked_sub(asks)).ok_or(InvalidMarket)?;
+        }
+        let c = engine::select_band(market, rules, creator, levels, policy.low, policy.high)?;
         let n = c.m + c.n;
         Ok(((n > 0).then_some(c.tick), n))
     }

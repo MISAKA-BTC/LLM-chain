@@ -26,6 +26,7 @@ pub struct RpcCoreMock {
     ctl: RpcCtl,
     core_notifier: Arc<RpcCoreNotifier>,
     _sync_receiver: Receiver<()>,
+    palw_view: std::sync::Mutex<Option<(GetServerInfoResponse, GetSinkResponse, GetPalwProducerFactsResponse)>>,
 }
 
 impl RpcCoreMock {
@@ -42,7 +43,11 @@ impl RpcCoreMock {
             policies,
             Some(sync_sender),
         ));
-        Self { core_notifier, _sync_receiver: sync_receiver, ctl: RpcCtl::new() }
+        Self { core_notifier, _sync_receiver: sync_receiver, ctl: RpcCtl::new(), palw_view: Default::default() }
+    }
+
+    pub fn set_palw_view(&self, info: GetServerInfoResponse, sink: GetSinkResponse, facts: GetPalwProducerFactsResponse) {
+        *self.palw_view.lock().unwrap() = Some((info, sink, facts));
     }
 
     pub fn core_notifier(&self) -> Arc<RpcCoreNotifier> {
@@ -121,7 +126,16 @@ impl RpcApi for RpcCoreMock {
         _connection: Option<&DynRpcConnection>,
         _request: GetServerInfoRequest,
     ) -> RpcResult<GetServerInfoResponse> {
-        Err(RpcError::NotImplemented)
+        self.palw_view.lock().unwrap().as_ref().map(|view| view.0.clone()).ok_or(RpcError::NotImplemented)
+    }
+
+    async fn get_palw_producer_facts_call(
+        &self, _connection: Option<&DynRpcConnection>, request: GetPalwProducerFactsRequest,
+    ) -> RpcResult<GetPalwProducerFactsResponse> {
+        if !request.class_id.is_empty() || request.with_bond {
+            return Ok(GetPalwProducerFactsResponse::default());
+        }
+        Ok(self.palw_view.lock().unwrap().as_ref().map(|view| view.2.clone()).unwrap_or_default())
     }
 
     async fn get_system_info_call(
@@ -173,7 +187,7 @@ impl RpcApi for RpcCoreMock {
     }
 
     async fn get_sink_call(&self, _connection: Option<&DynRpcConnection>, _request: GetSinkRequest) -> RpcResult<GetSinkResponse> {
-        Err(RpcError::NotImplemented)
+        self.palw_view.lock().unwrap().as_ref().map(|view| view.1.clone()).ok_or(RpcError::NotImplemented)
     }
 
     async fn get_mempool_entry_call(

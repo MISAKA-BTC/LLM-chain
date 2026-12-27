@@ -153,7 +153,7 @@ pub(super) fn review(
                 .ok_or_else(|| fail("Job profile inactive at selected tip"))?;
             t.review.check_policy(&profile.review.ok_or_else(|| fail("missing minimal review policy"))?).map_err(fail)?;
             if b.jobs_per_cycle > profile.max_jobs_per_cycle
-                || b.job.class_id != profile.job_class
+                || !profile.permits_job_class(b.job.class_id)
                 || b.job.gc2.resource_envelope != profile.capacity_commitment
                 || state.bond(&b.job.quote.funding_bond).is_none_or(|bond| bond.pubkey.as_slice() != signed.keys[1])
                 || state.bond(&t.review.miner_bond).is_none()

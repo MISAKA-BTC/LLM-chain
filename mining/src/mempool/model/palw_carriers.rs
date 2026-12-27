@@ -421,6 +421,12 @@ impl PalwCarrierIndexV1 {
         self.update_readiness(id, |readiness| readiness.ready = true);
     }
 
+    /// Re-admission of a detached parent removes this proof from the
+    /// eligible frontier until its last parent leaves the pool again.
+    pub(crate) fn set_waiting(&mut self, id: &TransactionId) {
+        self.update_readiness(id, |readiness| readiness.ready = false);
+    }
+
     fn update_readiness(&mut self, id: &TransactionId, update: impl FnOnce(&mut PalwReadinessEntryV1)) {
         let Some(entry) = self.entries.get_mut(id) else { return };
         let (order, key) = (entry.order, entry.lane_key.clone());

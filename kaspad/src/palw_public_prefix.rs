@@ -33,18 +33,17 @@ pub(super) enum PrefixScheduleV1 {
 
 #[derive(Default)]
 pub(super) struct PrefixCacheGcV1 {
-    after: Option<(u64, Hash64)>,
-    irreversible_daa: u64,
-    queued: std::collections::VecDeque<kaspa_consensus_core::palw_prefix_history_v1::PalwStagedCacheLeaseV1>,
+    after: crate::palw_flat_public_source::CacheGcCursorV1,
 }
 
 impl PrefixCacheGcV1 {
     pub(super) async fn tick_v1(
         &mut self,
+        manager: &std::sync::Arc<kaspa_consensusmanager::ConsensusManager>,
         session: &kaspa_consensusmanager::ConsensusProxy,
         directory: &std::path::Path,
     ) -> Result<(), String> {
-        let _scratch = crate::palw_memory_ledger::host_ledger_v1()
+        let scratch = crate::palw_memory_ledger::host_ledger_v1()
             .reserve(
                 crate::palw_memory_ledger::PalwMemoryReservationKeyV1 {
                     role: "public-prefix-cache-gc",
@@ -54,37 +53,25 @@ impl PrefixCacheGcV1 {
                 1_048_576,
             )
             .map_err(|e| e.to_string())?;
-        if self.queued.is_empty() {
-            let after = self.after;
-            let page = session.clone().spawn_blocking(move |c| c.palw_staged_cache_gc_page_v1(after, 64)).await?;
-            if page.leases.len() > 64 {
-                return Err("native cache GC metadata exceeds bounded page".into());
-            }
-            self.after = page.next;
-            self.irreversible_daa = page.irreversible_daa;
-            self.queued.extend(page.leases);
-        }
-        let Some(lease) = self.queued.pop_front() else { return Ok(()) };
-        if self.irreversible_daa < lease.material_until_daa {
-            return Ok(());
-        }
+        let after = self.after;
+        let manager = manager.clone();
         let directory = directory.to_path_buf();
-        let worker_lease = lease;
-        let irreversible = self.irreversible_daa;
-        let done = tokio::task::spawn_blocking(move || {
-            gc_prefix_cache_v1(&directory, worker_lease.seed_id, worker_lease.material_until_daa, irreversible)
-        })
-        .await
-        .map_err(|e| format!("bounded public cache GC worker failed: {e}"))??;
-        if done {
-            let accepted = session.clone().spawn_blocking(move |c| c.palw_staged_cache_gc_ack_v1(lease)).await?;
-            if !accepted {
-                self.after = None;
-            }
-        }
-        // An incomplete lease remains native and is revisited on the next metadata scan.
-        // Do not hold one large scope ahead of all later eligible paid scopes forever.
-        Ok(())
+        let (next, result) = session.clone().spawn_blocking(move |c| {
+            let _scratch = scratch;
+            crate::palw_flat_public_source::gc_one_v1(
+                &manager,
+                c,
+                || {
+                    let page = c.palw_staged_cache_gc_page_v1(after, 1)?;
+                    Ok((page.pruning_block, page.irreversible_daa, page.leases, page.next))
+                },
+                |lease| lease.check_v1().map(|()| lease.material_until_daa),
+                |lease, daa| gc_prefix_cache_v1(&directory, lease.seed_id, lease.material_until_daa, daa),
+                |lease| c.palw_staged_cache_gc_ack_v1(lease),
+            )
+        }).await;
+        self.after = next;
+        result
     }
 }
 
@@ -665,6 +652,44 @@ mod tests {
     use super::*;
     use kaspa_consensus_core::palw_backend::PalwExecutionBackendV1;
     use kaspa_consensus_core::palw_prefix_public_source_v1::{PalwPrefixPublicPendingV1, PalwPrefixPublicSourceV1};
+    #[tokio::test]
+    async fn prefix_gc_rechecks_exact_owner_and_only_acknowledges_the_last_slice() {
+        use kaspa_consensus_core::palw_prefix_history_v1::{PalwStagedCacheGcPageV1, PalwStagedCacheLeaseV1};
+        use std::sync::Arc;
+        let native = Arc::new(crate::palw_flat_public_source::gc_fixture_v1::Native::default());
+        let manager = Arc::new(kaspa_consensusmanager::ConsensusManager::from_consensus(native.clone()));
+        let session = manager.consensus().unguarded_session();
+        let dir = tempfile::tempdir().unwrap();
+        let seed_id = Hash64::from_u64_word(5);
+        let scope = dir.path().join(format!("history-{seed_id}"));
+        let records = scope.join("records");
+        std::fs::create_dir_all(&records).unwrap();
+        for n in 0..65 {
+            std::fs::write(records.join(n.to_string()), b"record").unwrap();
+        }
+        let page = |owner| PalwStagedCacheGcPageV1 {
+            pruning_block: Hash64::from_u64_word(3),
+            irreversible_daa: 201,
+            leases: vec![PalwStagedCacheLeaseV1 {
+                claim: Hash64::from_u64_word(4), owner, reserved_daa: 100, seed_id, material_until_daa: 200,
+            }],
+            next: None,
+        };
+        let grant = page(bond(1));
+        let mut gc = PrefixCacheGcV1::default();
+        native.staged.lock().unwrap().extend([grant.clone(), page(bond(2))]);
+        gc.tick_v1(&manager, &session, dir.path()).await.unwrap();
+        assert_eq!(std::fs::read_dir(&records).unwrap().count(), 65);
+        native.staged.lock().unwrap().extend([grant.clone(), grant.clone()]);
+        gc.tick_v1(&manager, &session, dir.path()).await.unwrap();
+        assert_eq!(std::fs::read_dir(&records).unwrap().count(), 1);
+        assert!(native.acknowledgements.lock().unwrap().is_empty());
+        native.staged.lock().unwrap().extend([grant.clone(), grant]);
+        gc.tick_v1(&manager, &session, dir.path()).await.unwrap();
+        assert!(!scope.exists());
+        assert_eq!(*native.acknowledgements.lock().unwrap(), vec![seed_id]);
+    }
+
     fn bond(n: u64) -> PalwBondKeyV2 {
         PalwBondKeyV2(kaspa_consensus_core::tx::TransactionOutpoint {
             transaction_id: kaspa_consensus_core::tx::TransactionId::from_u64_word(n),

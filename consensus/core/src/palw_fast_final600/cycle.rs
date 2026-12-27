@@ -13,6 +13,8 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use serde::{Deserialize, Serialize};
 use sha3::{Digest, Sha3_512};
 use std::io;
+use crate::config::params::Params;
+pub mod certified;
 
 pub const LEASE_TAG: &[u8; 8] = b"TB1CYL01";
 pub const OWNER_DOMAIN: &[u8] = b"MISAKA/PALW/FastFinal600/cycle-lease/owner/v1";
@@ -96,36 +98,101 @@ pub struct CycleLeaseV1 {
     pub coverage_until_ms: u64,
 }
 
+/// The sequence schedule must move forward across ROLE handovers. A gap is
+/// allowed (no intake). Within a term several disjoint grants can be prepared
+/// in either order. Never consult the current ROLE to interpret an old grant.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub(crate) struct ResidentIntake {
+    first: u64,
+    end: u64,
+    pub(crate) epoch: u64,
+    pub(crate) assignment: Hash64,
+}
+
+impl ResidentIntake {
+    pub(crate) fn precedes(self, next: Self) -> bool {
+        self.end <= next.first
+            && self.epoch <= next.epoch
+            && (self.epoch == next.epoch) == (self.assignment == next.assignment)
+    }
+}
+
 impl CycleLeaseV1 {
     pub const INDEPENDENT: u16 = 2;
 
-    pub fn independent(&self) -> bool { self.version == Self::INDEPENDENT }
+    pub const RESIDENT: u16 = 3;
+
+    /// Separate owner/worker consent to start preparation at a selected
+    /// successor certificate. Never grants Job intake before handover.
+    pub const CERTIFIED_SUCCESSOR: u16 = 4;
+    pub const fn resident_version(version: u16) -> bool {
+        matches!(version, Self::RESIDENT | Self::CERTIFIED_SUCCESSOR)
+    }
+    pub const fn resident(&self) -> bool { Self::resident_version(self.version) }
+    pub fn independent(&self) -> bool { self.version == Self::INDEPENDENT || self.resident() }
 
     pub fn owner_domain(&self) -> &'static [u8] {
-        if self.independent() { b"MISAKA/PALW/TB1/independent/owner/v2" } else { OWNER_DOMAIN }
+        match self.version {
+            Self::RESIDENT => b"MISAKA/PALW/TB1/resident/owner/v3",
+            Self::CERTIFIED_SUCCESSOR => b"MISAKA/PALW/TB1/certified/owner/v4",
+            Self::INDEPENDENT => b"MISAKA/PALW/TB1/independent/owner/v2",
+            _ => OWNER_DOMAIN,
+        }
     }
     pub fn worker_domain(&self) -> &'static [u8] {
-        if self.independent() { b"MISAKA/PALW/TB1/independent/worker/v2" } else { WORKER_DOMAIN }
+        match self.version {
+            Self::RESIDENT => b"MISAKA/PALW/TB1/resident/worker/v3",
+            Self::CERTIFIED_SUCCESSOR => b"MISAKA/PALW/TB1/certified/worker/v4",
+            Self::INDEPENDENT => b"MISAKA/PALW/TB1/independent/worker/v2",
+            _ => WORKER_DOMAIN,
+        }
     }
 
-    /// For sequence n the intake closes 60s before EXEC. The last minute
-    /// belongs to n+1, even when neither of its dealers has finished yet.
+    // V2 and V3 have separate half-open intakes. A later cut does not relax
+    // the selected Ready, stable freeze, share or publication requirements.
+    pub const RESIDENT_CLOSE_LEAD_MS: u64 = 30_000;
+
+    fn independent_cut(version: u16, start: u64) -> Result<u64, &'static str> {
+        let lead = match version {
+            Self::INDEPENDENT => 60_000,
+            Self::RESIDENT | Self::CERTIFIED_SUCCESSOR => Self::RESIDENT_CLOSE_LEAD_MS,
+            _ => return Err("no independent intake for this lease version"),
+        };
+        start.checked_sub(lead).ok_or("independent intake underflow")
+    }
+
     pub fn intake_cut(&self, profile: &FastFinalProfileV1, n: u64) -> Result<u64, &'static str> {
         let start = profile.cycle_start(n)?;
-        if self.independent() { start.checked_sub(60_000).ok_or("independent intake underflow") }
-        else { Ok(self.phases.absolute(start)?[0]) }
+        if self.version == 1 { return Ok(self.phases.absolute(start)?[0]); }
+        Self::independent_cut(self.version, start)
     }
 
     pub fn intake_sequence(profile: &FastFinalProfileV1, clock: ConsensusTimeMs) -> Result<u64, &'static str> {
+        Self::intake_sequence_for(Self::INDEPENDENT, profile, clock)
+    }
+
+    pub fn intake_sequence_for(version: u16, profile: &FastFinalProfileV1, clock: ConsensusTimeMs) -> Result<u64, &'static str> {
         let current = profile.cycle_at(clock).ok_or("intake before origin")?;
         let next = current.checked_add(1).ok_or("intake sequence overflow")?;
-        let cut = profile.cycle_start(next)?.checked_sub(60_000).ok_or("intake underflow")?;
+        let cut = Self::independent_cut(version, profile.cycle_start(next)?)?;
         let n = next.checked_add(u64::from(clock.0 >= cut)).ok_or("intake overflow")?;
         profile.cycle_start(n)?;
         Ok(n)
     }
 
+    pub(crate) fn resident_intake(&self) -> Option<ResidentIntake> {
+        self.resident().then_some(ResidentIntake {
+            first: self.first_sequence,
+            end: self.end_sequence_exclusive,
+            epoch: self.role_epoch,
+            assignment: self.role_assignment,
+        })
+    }
+
     pub fn conflicts(&self, other: &Self) -> bool {
+        if let (Some(a), Some(b)) = (self.resident_intake(), other.resident_intake()) {
+            return !(a.precedes(b) || b.precedes(a));
+        }
         (self.independent() || other.independent() || self.role_assignment == other.role_assignment)
             && self.first_sequence < other.end_sequence_exclusive && other.first_sequence < self.end_sequence_exclusive
     }
@@ -135,13 +202,19 @@ impl CycleLeaseV1 {
     pub const PAYLOAD_BYTES: usize = Self::SIGNED_BYTES + 8 * crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN;
 
     pub fn id(&self) -> Hash64 {
-        Hash64::from_bytes(
-            Sha3_512::new()
-                .chain_update(b"MISAKA/PALW/FastFinal600/cycle-lease/id/v1")
-                .chain_update(borsh::to_vec(self).expect("fixed cycle lease"))
-                .finalize()
-                .into(),
-        )
+        let domain: &[u8] = if self.version == Self::CERTIFIED_SUCCESSOR {
+            b"MISAKA/PALW/TB1/certified/lease/v4"
+        } else if self.version == Self::RESIDENT {
+            b"MISAKA/PALW/TB1/resident/lease/v3"
+        } else {
+            b"MISAKA/PALW/FastFinal600/cycle-lease/id/v1"
+        };
+        let mut hash = Sha3_512::new().chain_update(domain);
+        if self.resident() {
+            hash.update(Self::RESIDENT_CLOSE_LEAD_MS.to_le_bytes());
+        }
+        hash.update(borsh::to_vec(self).expect("fixed cycle lease"));
+        Hash64::from_bytes(hash.finalize().into())
     }
 
     /// The intent preimage excludes both derived identifiers. Thus owner consent
@@ -180,6 +253,7 @@ impl CycleLeaseV1 {
         let last_start = profile.cycle_start(last)?;
         if (self.version != 1 && !self.independent())
             || (self.independent() && (profile.review.is_none() || self.phases != PreparationPhasesV1::CANDIDATE))
+            || (self.resident() && self.role_epoch == 0)
             || self.profile != profile.id()
             || self.network != profile.network
             || [self.source_anchor, self.role_assignment, self.funding_intent, self.capacity_reservation].contains(&Hash64::default())
@@ -229,6 +303,7 @@ impl VerifiedCycleConsent {
 /// Recheck the original duties against a selected state at the actual
 /// inclusion clock. This never proves that a signed source is an ancestor.
 pub(crate) fn check_selected_duty(
+    params: Option<&Params>, admission: Option<(u64, u64)>,
     profile: &FastFinalProfileV1,
     state: &PalwChainStateV2,
     clock: ConsensusTimeMs,
@@ -237,16 +312,22 @@ pub(crate) fn check_selected_duty(
     let invalid = |why| io::Error::new(io::ErrorKind::InvalidData, why);
     lease.validate(profile).map_err(invalid)?;
     let point = state.last_point().ok_or_else(|| invalid("cycle lease lacks selected parent"))?;
-    let epoch = crate::palw_tb1::vss_public::successor_ready::CommonVssEpoch::from_state(state)?
-        .ok_or_else(|| invalid("cycle lease lacks authorized ROLE epoch"))?;
+    if lease.version == CycleLeaseV1::CERTIFIED_SUCCESSOR {
+        let params = params.ok_or_else(|| invalid("certified lease requires the selected network parameters"))?;
+        certified::check_selected(params, state, lease, admission)?;
+    } else {
+        let epoch = crate::palw_tb1::vss_public::successor_ready::CommonVssEpoch::from_state(state)?
+            .ok_or_else(|| invalid("cycle lease lacks authorized ROLE epoch"))?;
+        if epoch.assignment != lease.role_assignment || epoch.epoch_number != lease.role_epoch {
+            return Err(invalid("cycle lease scope differs from selected ROLE"));
+        }
+    }
     let duty = state
         .tb1_common_service_duty(lease.role_assignment)
         .map_err(io::Error::other)?
         .ok_or_else(|| invalid("cycle lease lacks funded ROLE duty"))?;
     let first_phase = lease.phases.absolute(profile.cycle_start(lease.first_sequence).map_err(invalid)?).map_err(invalid)?[0];
     if !profile.active_at(point.daa_score)
-        || epoch.assignment != lease.role_assignment
-        || epoch.epoch_number != lease.role_epoch
         || duty.service_until_exclusive != lease.original_service_until_exclusive_daa
         || duty.evidence_until_exclusive != lease.original_evidence_until_exclusive_daa
         || point.daa_score >= duty.service_until_exclusive
@@ -271,6 +352,7 @@ pub(crate) fn check_selected_duty(
 /// Validate an unsigned proposal at its authenticated source before owners
 /// authorize it. The caller must separately recheck current funds/capacity.
 pub(crate) fn check_source_unsigned(
+    params: Option<&Params>,
     profile: &FastFinalProfileV1,
     state: &PalwChainStateV2,
     clock: ConsensusTimeMs,
@@ -279,7 +361,7 @@ pub(crate) fn check_source_unsigned(
     if state.last_point().is_none_or(|point| point.block != lease.source_anchor) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "cycle lease source state mismatch"));
     }
-    check_selected_duty(profile, state, clock, lease)
+    check_selected_duty(params, None, profile, state, clock, lease)
 }
 
 /// Verify a new scope against its exact already accepted source. Existing
@@ -290,6 +372,13 @@ pub fn verify_consent(
     clock: ConsensusTimeMs,
     payload: &[u8],
 ) -> io::Result<VerifiedCycleConsent> {
+    verify_consent_at(None, profile, state, clock, payload)
+}
+
+pub(crate) fn verify_consent_at(
+    params: Option<&Params>, profile: &FastFinalProfileV1, state: &PalwChainStateV2,
+    clock: ConsensusTimeMs, payload: &[u8],
+) -> io::Result<VerifiedCycleConsent> {
     use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
     let invalid = |why| io::Error::new(io::ErrorKind::InvalidData, why);
     if payload.len() != CycleLeaseV1::PAYLOAD_BYTES || !payload.starts_with(LEASE_TAG) {
@@ -298,7 +387,7 @@ pub fn verify_consent(
     let (message, proofs) = payload.split_at(CycleLeaseV1::SIGNED_BYTES);
     let lease: CycleLeaseV1 =
         borsh::from_slice(&message[LEASE_TAG.len()..]).map_err(|_| invalid("invalid repeated-cycle lease encoding"))?;
-    check_source_unsigned(profile, state, clock, &lease)?;
+    check_source_unsigned(params, profile, state, clock, &lease)?;
     let duty = state.tb1_common_service_duty(lease.role_assignment).map_err(io::Error::other)?
         .ok_or_else(|| invalid("cycle lease lacks funded ROLE duty"))?;
     let signature_bytes = crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN;
@@ -352,8 +441,15 @@ impl CyclePlanV1 {
     pub fn independent(lease: &CycleLeaseV1, n: u64) -> Result<Self, &'static str> {
         if !lease.independent() || !lease.admits_sequence(n) { return Err("outside independent duty"); }
         let id = lease.id();
+        let domain: &[u8] = if lease.version == CycleLeaseV1::CERTIFIED_SUCCESSOR {
+            b"MISAKA/PALW/TB1/certified/profile/v4"
+        } else if lease.version == CycleLeaseV1::RESIDENT {
+            b"MISAKA/PALW/TB1/resident/profile/v3"
+        } else {
+            b"MISAKA/PALW/TB1/independent/profile/v2"
+        };
         let context = |purpose: &[u8]| Hash64::from_bytes(Sha3_512::new()
-            .chain_update(b"MISAKA/PALW/TB1/independent/profile/v2")
+            .chain_update(domain)
             .chain_update(lease.profile.as_byte_slice()).chain_update(id.as_byte_slice())
             .chain_update(n.to_le_bytes()).chain_update(purpose).finalize().into());
         Ok(Self { version: Self::INDEPENDENT, lease: id, cycle_sequence: n, source_anchor: lease.source_anchor,

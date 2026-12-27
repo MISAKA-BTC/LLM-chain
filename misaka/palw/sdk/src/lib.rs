@@ -43,6 +43,7 @@
 #![cfg_attr(test, allow(warnings))]
 pub mod chain_registered;
 pub mod qf1_local;
+pub mod paid_court;
 /// RFC-0002 Phase F (F10): `palw-class check-architecture` — IR and legacy verdicts for a config.
 pub mod check_architecture;
 pub mod class_manifest;
@@ -681,6 +682,11 @@ pub mod tokenizer_registration;
 pub mod batch_plain_output_v2;
 
 pub mod moe3_position;
+pub mod moe3_settlement;
+#[cfg(feature = "native-rpc")]
+pub mod service_income;
+#[cfg(feature = "native-rpc")]
+pub mod resident_job;
 
 #[cfg(unix)]
 pub mod external_fulfillment;

@@ -3,6 +3,12 @@
 //! the carrier chain or the receipt collector. All original nested loops remain.
 use super::*;
 
+/// A debounce is a local hint on the selected clock. A stamp in the future
+/// after rollback cannot postpone an outstanding disclosure or Court move.
+pub(super) fn retry_wait_v1(at: u64, now: u64, interval: u64) -> bool {
+    at <= now && now < at.saturating_add(interval)
+}
+
 pub(super) struct CourtProgressRefsV1<'a> {
     pub(super) pool_books: &'a mut PoolBooksV1,
     pub(super) own_executions: &'a mut HashMap<Hash64, Vec<u8>>,
@@ -82,7 +88,7 @@ impl PalwPanelService {
         // still holds a borrow of `materials` (audit3 S-01).
         let mut pull_for_close: Vec<Hash64> = Vec::new();
         let mut request_court_material = |claim: Hash64| {
-            if requested.get(&claim).is_none_or(|at| current_daa >= at.saturating_add(25)) {
+            if requested.get(&claim).is_none_or(|at| !retry_wait_v1(*at, current_daa, 25)) {
                 requested.insert(claim, current_daa);
                 pull_for_close.push(claim);
             }
@@ -100,7 +106,7 @@ impl PalwPanelService {
         for duty in &court_duties {
             let move_round = court_move_round_v1(duty);
             if let Some(sent_daa) = court_outbox.submitted_at(&(duty.session_id, move_round, duty.i_am_responder))
-                && current_daa < sent_daa.saturating_add(COURT_MOVE_REPLAN_DAA)
+                && retry_wait_v1(*sent_daa, current_daa, COURT_MOVE_REPLAN_DAA)
             {
                 continue;
             }
@@ -1100,7 +1106,7 @@ impl PalwPanelService {
                                         .filter(|i| {
                                             requested_intervals
                                                 .get(&(duty.claim_id, *i))
-                                                .is_none_or(|at| current_daa >= at.saturating_add(25))
+                                                .is_none_or(|at| !retry_wait_v1(*at, current_daa, 25))
                                         })
                                         .collect();
                                     if !fresh.is_empty() {
@@ -1385,7 +1391,7 @@ impl PalwPanelService {
             let busy = |key: &(Hash64, u32, bool)| {
                 history_unavailable.contains(&key.0)
                     || court_outbox.pending().iter().any(|(sid, round, responder, _)| (*sid, *round, *responder) == *key)
-                    || court_outbox.submitted_at(key).is_some_and(|at| current_daa < at.saturating_add(COURT_MOVE_REPLAN_DAA))
+                    || court_outbox.submitted_at(key).is_some_and(|at| retry_wait_v1(*at, current_daa, COURT_MOVE_REPLAN_DAA))
             };
             let tick = held_court::palw_held_moves_v1(&held_host, held_court, &held_duties, current_daa, busy);
             for why in tick.stalls {
@@ -1449,7 +1455,7 @@ impl PalwPanelService {
             }
             let key = (duty.claim_id, duty.missing_event_index, true);
             if let Some(sent_daa) = court_outbox.submitted_at(&key)
-                && current_daa < sent_daa.saturating_add(COURT_MOVE_REPLAN_DAA)
+                && retry_wait_v1(*sent_daa, current_daa, COURT_MOVE_REPLAN_DAA)
             {
                 continue;
             }
@@ -1591,7 +1597,7 @@ impl PalwPanelService {
         if !disclosure_retain.is_empty() {
             self.foreign_pinned.lock().unwrap().extend(disclosure_retain.iter().copied());
         }
-        da_flat_sent.retain(|_, sent| current_daa < sent.saturating_add(COURT_MOVE_REPLAN_DAA));
+        da_flat_sent.retain(|_, sent| retry_wait_v1(*sent, current_daa, COURT_MOVE_REPLAN_DAA));
         // An answer still queued (the fee UTXO was busy) whose unit no open session demands of
         // this node any more — another discloser answered it, or its session closed — is one the
         // fold refuses (`DaUnitAlreadyAnswered`, `DaUnitNotDemanded`): it leaves the queue unsent,
@@ -1749,28 +1755,23 @@ impl PalwPanelService {
                             }
                         }
                     }
-                    // Asked again next tick, soonest deadline first again.
-                    Err(PalwDaClaimHoldV1::Ledger(why)) => {
-                        *court_stalls.entry("the memory ledger cannot cover a data-availability answer").or_default() += 1;
-                        crate::palw_backends::note_throttled_v1("panel-da-answer-ledger", || {
-                            format!("[{PALW_PANEL}] claim {claim}: the data-availability answer waits — {why}")
-                        });
-                    }
-                    // Tried again a re-plan later, not every tick: building the material may have
-                    // replayed the claim's whole job, and one that does not reproduce the roots
-                    // will not on the next tick either.
-                    Err(PalwDaClaimHoldV1::Material(why)) => {
+                    Err(hold) => {
+                        let (why, provider_requested) = match hold {
+                            PalwDaClaimHoldV1::Ledger(why) => {
+                                *court_stalls.entry("the memory ledger cannot cover a data-availability answer").or_default() += 1;
+                                crate::palw_backends::note_throttled_v1("panel-da-answer-ledger", || {
+                                    format!("[{PALW_PANEL}] claim {claim}: the data-availability answer waits — {why}")
+                                });
+                                continue;
+                            }
+                            PalwDaClaimHoldV1::Material(why) => (why, false),
+                            PalwDaClaimHoldV1::ProviderMaterial(why) => (why, true),
+                        };
                         warn!(
                             "[{PALW_PANEL}] claim {claim}: cannot answer {} unit(s) of an open data-availability session as \
                              {role:?}: {why}",
                             duties.len()
                         );
-                        let provider_requested = self
-                            .provider_court_request
-                            .lock()
-                            .unwrap()
-                            .as_ref()
-                            .is_some_and(|(requested, carrier, _)| *requested == claim && *carrier == duties[0].accepted_block);
                         for duty in &duties {
                             let key = disclosure_keys[&(duty.claim_id, duty.unit)];
                             if provider_requested {
@@ -1783,6 +1784,12 @@ impl PalwPanelService {
                             duties.len();
                     }
                 }
+            }
+            if self.has_evidence_providers() {
+                let request = court_outbox.next_provider_request(&disclosure.duties, &disclosure_keys, current_daa, |claim, carrier| {
+                    self.provider_claim_roots(network_domain, claim, Some(carrier))
+                });
+                *self.provider_court_request.lock().unwrap() = request;
             }
         }
 

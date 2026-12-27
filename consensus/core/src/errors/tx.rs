@@ -323,6 +323,11 @@ pub enum TxRuleError {
     #[error("a kernel route carrier the acceptance gate refuses: {0}")]
     PalwKernelRouteRefused(String),
 
+    /// Selected enrollment state and fee shape can change across a reorg.
+    /// Relay policy must not punish the peer for a tip-relative refusal.
+    #[error("ROLE control does not fit the selected duty or payment envelope")]
+    PalwRoleCarrierRefused,
+
     /// **MSK-26A (2026-09 pre-freeze security review): a DNS slashing / precommit evidence whose
     /// attestation signatures do not verify against the accused bond's registered validator key at
     /// this node's tip.** A NODE policy, not a consensus rule: the block-validity own-body genuineness

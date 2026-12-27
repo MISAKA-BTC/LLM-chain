@@ -40,6 +40,8 @@
 #![allow(warnings)]
 #[path = "rail_answer_accounting/mod.rs"]
 mod rail_answer_accounting;
+#[path = "rail_payments/mod.rs"]
+mod rail_payments;
 mod rail_protected_publisher;
 
 use std::collections::VecDeque;
@@ -654,7 +656,12 @@ fn main() {
         )
     })
     .unwrap_or_else(|| die("the worker result's prompt ids do not commit to the job under either prompt-id form".into()));
-    let chain_price = chain_fp_price(&rpc_runtime(), quote_endpoint, &commitment, &result.prompt_token_ids, &result.output_token_ids)
+    if funding_outpoint == commitment.job.executor_bond {
+        die("the executor bond cannot pay the carrier fee".into());
+    }
+    let payment_runtime = rpc_runtime();
+    let payment_node = try_rpc_connect(&payment_runtime, quote_endpoint).unwrap_or_else(|why| die(why));
+    let chain_price = price_on_node(&payment_runtime, &payment_node, &commitment, &result.prompt_token_ids, &result.output_token_ids)
         .unwrap_or_else(|why| die(format!("native answer-aware price unavailable; nothing signed: {why}")));
     if !chain_price.priced {
         die(format!("the chain would refuse this commitment: {}", chain_price.refusal));
@@ -670,6 +677,18 @@ fn main() {
     if let Err(g) = misaka_palw_remote::verify::signing_gate_v1(mode, accept_unverified) {
         die(format!("nothing was signed: {g}"));
     }
+    // Watcher change, operator-provided inputs and discovered inputs all pass
+    // through this same gate. Keep the quote connection open for the signer.
+    let refresh_payment = || {
+        let locks = payment_runtime
+            .block_on(kaspa_rpc_core::payment_locks::read_payment_locks(&payment_node))
+            .map_err(|e| format!("payment preflight deferred: {e}"))?;
+        rail_payments::check_quote(&locks, &chain_price, funding_outpoint, commitment.job.executor_bond)
+            .map_err(|e| format!("payment preflight deferred: {e}"))
+    };
+    refresh_payment().unwrap_or_else(|e| die(e));
+    let checked_signer = rail_payments::CheckedSigner { inner: signer, refresh: &refresh_payment };
+    let signer: &dyn MessageSigner = &checked_signer;
     // The protected route is explicit until its draft policy is adopted. The
     // same worker/result gate above and the same submit path below own the claim.
     if (protected_publisher_config.is_some() || protected_material_path.is_some())
@@ -962,6 +981,11 @@ fn main() {
         die(format!("--funding-amount {funding_amount} does not cover the fee {fee}"));
     }
     let (tx, _accounting_wire_and_signing_lease) = build(fee);
+    let _ = payment_runtime.block_on(payment_node.disconnect());
+    // Reject an unexpected builder input before exporting or relaying the signed bytes.
+    if !matches!(tx.inputs.as_slice(), [input] if input.previous_outpoint == funding_outpoint) {
+        die("the signed carrier does not spend the checked fee input".into());
+    }
 
     let tx_path = PathBuf::from(format!("{}.commitment-tx.borsh", stem.display()));
     let tx_bytes = borsh::to_vec(&tx).unwrap_or_else(|e| die(format!("cannot serialize the transaction: {e}")));
@@ -1224,7 +1248,15 @@ fn submit_through_the_one_path(
         };
         let done = misaka_palw_fp_submit::submit_fp_commitment(&client, tx, staging)
             .await
-            .unwrap_or_else(|e| die(format!("the commitment was not submitted: {e}")));
+            .unwrap_or_else(|e| {
+                if matches!(&e, misaka_palw_fp_submit::FpSubmitError::ReceiptMismatch { .. }) {
+                    die(e.to_string());
+                }
+                if matches!(&e, misaka_palw_fp_submit::FpSubmitError::Rpc { .. }) {
+                    die(format!("payment preflight deferred: {e}"));
+                }
+                die(format!("the commitment was not submitted: {e}"))
+            });
         let _ = client.disconnect().await;
         RailSubmitted {
             txid: done.txid,
@@ -1250,8 +1282,18 @@ impl misaka_palw_remote::relay::RelayNode for WrpcRelayNode<'_> {
     fn submit_raw_tx(&self, tx: &kaspa_consensus_core::tx::Transaction) -> misaka_palw_remote::relay::Reply {
         use kaspa_rpc_core::api::rpc::RpcApi;
         use misaka_palw_remote::relay::Reply;
+        // Each relay has its own reservations. Only a local failure *before*
+        // the submit call is Held. Remote rejection strings never grant a retry.
         let expected = misaka_palw_remote::relay::tx_id_of_bytes(tx);
-        match self.runtime.block_on(self.client.submit_transaction(kaspa_rpc_core::RpcTransaction::from(tx), false)) {
+        let wire = kaspa_rpc_core::RpcTransaction::from(tx);
+        let locks = match self.runtime.block_on(kaspa_rpc_core::payment_locks::read_payment_locks(&self.client)) {
+            Ok(locks) => locks,
+            Err(e) => return Reply::Held(e.to_string()),
+        };
+        if let Err(e) = locks.check(tx.inputs.iter().map(|input| input.previous_outpoint)) {
+            return Reply::Held(e.to_string());
+        }
+        match self.runtime.block_on(self.client.submit_transaction(wire, false)) {
             Ok(id) => Reply::Accepted(id),
             // A node answers "already known" as an error naming the id. Believed only when it names OUR id: a node cannot make us
             // count a success for bytes it did not hold by saying a sentence.
@@ -1475,6 +1517,7 @@ fn track_and_resubmit(a: &ResubmitArgs<'_>) {
             "decision": format!("{:?}", step.decision),
             "outcome": format!("{:?}", step.outcome),
             "sent": step.sent.iter().map(|(relay, outcome)| format!("{relay}: {outcome:?}")).collect::<Vec<_>>(),
+            "held_before_send": step.held,
             "acked_by": step.acked_by,
             "attempts": state.attempts.iter().map(|x| format!("{} @ DAA {}", x.relay, x.acked_at_daa)).collect::<Vec<_>>(),
             "suspects": state.suspects,
@@ -1975,8 +2018,20 @@ fn chain_fp_price(
     prompt_token_ids: &[u32],
     answer_token_ids: &[u32],
 ) -> Result<kaspa_rpc_core::GetPalwFreePromptPriceResponse, String> {
-    use kaspa_rpc_core::api::rpc::RpcApi;
     let client = try_rpc_connect(runtime, endpoint)?;
+    let price = price_on_node(runtime, &client, commitment, prompt_token_ids, answer_token_ids);
+    let _ = runtime.block_on(client.disconnect());
+    price
+}
+
+fn price_on_node(
+    runtime: &tokio::runtime::Runtime,
+    client: &kaspa_wrpc_client::KaspaRpcClient,
+    commitment: &PalwFreePromptCommitmentV3,
+    prompt_token_ids: &[u32],
+    answer_token_ids: &[u32],
+) -> Result<kaspa_rpc_core::GetPalwFreePromptPriceResponse, String> {
+    use kaspa_rpc_core::api::rpc::RpcApi;
     let bond = commitment.job.executor_bond;
     // Bound the new quote workspace before cloning/serializing the literal input and answer.
     let _lease = kaspa_consensus_core::palw_native_resource_v1::reserve_native_requests_v1(
@@ -2002,7 +2057,6 @@ fn chain_fp_price(
         work_leaves: commitment.work_leaves,
         bond: format!("{}:{}", bond.transaction_id, bond.index),
     }));
-    let _ = runtime.block_on(client.disconnect());
     let quote = answer.map_err(|why| why.to_string())?;
     rail_answer_accounting::check_native_quote_v1(&quote, commitment.job.network_domain)?;
     Ok(quote)
@@ -2370,6 +2424,9 @@ mod watch {
         if [
             "cannot reach",
             "redemption provider unavailable",
+            "payment preflight deferred",
+            "transaction spends an exclusive local service input",
+            "local service input protection unavailable",
             "connection",
             "timed out",
             "timeout",
@@ -2622,6 +2679,22 @@ mod watch {
         let Some((outpoint, amount, source)) = pick_funding(config, runtime, client, key, &info, &state, quiet)? else {
             return Ok(());
         };
+        // Both previous change and explicit operator funds bypass automatic
+        // selection. A reservation must not consume a job attempt or mutate
+        // the saved source while the watcher waits for it to clear.
+        let (id, index) = outpoint.split_once(':').ok_or("invalid watcher fee input")?;
+        let point = kaspa_consensus_core::tx::TransactionOutpoint::new(
+            id.parse().map_err(|_| "invalid watcher fee id")?,
+            index.parse().map_err(|_| "invalid watcher fee index")?,
+        );
+        if point == commitment.job.executor_bond {
+            return Err("the executor bond cannot pay the carrier fee".into());
+        }
+        let locks = runtime.block_on(kaspa_rpc_core::payment_locks::read_payment_locks(client)).map_err(|e| e.to_string())?;
+        if locks.network_id != info.network_id || locks.check([point]).is_err() {
+            quiet.say("funding", "holding the job until the selected payment input is available on this network".to_string());
+            return Ok(());
+        }
         quiet.clear("funding");
 
         // 5. The one-shot run, as its own process.
@@ -3070,6 +3143,8 @@ mod watch {
                 Failure::Funding
             );
             assert_eq!(classify("transaction abc is an orphan where orphan is disallowed"), Failure::Funding);
+            assert_eq!(classify("cannot build the commitment transaction: payment preflight deferred: unavailable"), Failure::Transient);
+            assert_eq!(classify("transaction spends an exclusive local service input"), Failure::Transient);
             assert_eq!(
                 classify(
                     "the commitment was not submitted: this commitment's anchor is DAA 1 and it expired at 3001; the chain is at 4000"

@@ -1,8 +1,11 @@
 from hashlib import sha256
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+import testnet12_tb1_edge_restart as restart
+from testnet12_tb1_trial_progress import issue_once
 
 from test_testnet12_tb1_edge_standby import Standby, fixture
 from testnet12_mad2_payments import canonical, retained
@@ -11,6 +14,42 @@ from testnet12_tb1_edge_source import settings
 
 
 class Restart(TestCase):
+    def test_join_rechecks_paid_policy_on_all_eight(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        policy = dict(genesis='ab'*64, baseDaa=1, longDaa=600, withoutAnchorDaa=600)
+        issue_once(root/'opening.json',dict(coinbaseSpendPolicy=policy))
+        ref = dict(sink='tip',daa=150,virtual=151)
+        view = dict(selectedTip='tip',initialRecovery=dict(state='authorized'),currentGeneration=dict(keysRegistered=4))
+        peers = [Mock(identity=str(i),policy=policy) for i in range(8)]
+        def rpc(peer, method, params):
+            if method == 'getConnectedPeerInfo':
+                return dict(peerInfo=[dict(id='0')])
+            if method == 'getBlockDagInfo':
+                return dict(sink='tip', virtualDaaScore=151)
+            if method == 'getUtxosByAddresses':
+                return dict(entries=[])
+            self.assertEqual((method,params),('getPalwFenceSchedule',dict(view='fence-schedule',key='')))
+            doc = dict(kind='palwFenceSchedule',network='devnet-1',version=1,nowDaa=151,coinbaseSpendPolicy=peer.policy)
+            return dict(available=True,found=True,nowDaa=151,viewJson=json.dumps(doc))
+        for peer in peers:
+            peer.call.side_effect = lambda method,params,p=peer: rpc(p,method,params)
+        self.enterContext(patch.object(restart.local,'peer',lambda cfg,i: peers[i]))
+        self.enterContext(patch.object(restart.local,'identity',lambda p,n: p.identity))
+        self.enterContext(patch.object(restart,'sample',return_value=(0,True,ref,True)))
+        self.enterContext(patch.object(restart,'read_view',return_value=view))
+        def join(previous):
+            return restart.join(root,dict(addresses=[]),b'',dict(genesis=policy['genesis']),ref,{},lambda:None,
+                                previous,check_policy=True)
+        self.assertEqual(join(['0','1','2','3'])['coinbaseSpendPolicy'],policy)
+        self.assertEqual(join([])['coinbaseSpendPolicy'],policy)
+        peers[-1].policy = dict(policy,longDaa=601,withoutAnchorDaa=601)
+        with self.assertRaisesRegex(ValueError,'unexpected paid coinbase policy'):
+            join([])
+        peers[-1].policy = policy
+        (root/'opening.json').write_bytes(canonical(dict(coinbaseSpendPolicy=dict(policy,baseDaa=True))))
+        with self.assertRaisesRegex(ValueError,'changed paid opening policy'):
+            join([])
+
     def test_full_inventory(self):
         fx = Standby()
         fx.setUp()
@@ -41,6 +80,14 @@ class Restart(TestCase):
                 self.assertEqual('MISAKA_MOE3_SOURCE_REQUEST' in env,i==0)
                 self.assertEqual(env.get('MISAKA_PRIVATE_SOURCE_ONLY'),'1' if i==0 else None)
                 self.assertIn('--palw-tb1-custody-dir=/private/holder-'+str(i),args)
+                self.assertNotIn('MISAKA_PRIVATE_FLOOR_PARENT',env)
+                path='/private/run/floor-parent'
+                gated_args,gated=settings(Path('/private'),{},i,1,dict(launch,floorParent=path))
+                self.assertEqual(gated_args.count('--palw-moe3-source-only'), int(i==0))
+                self.assertNotIn('MISAKA_PRIVATE_SOURCE_ONLY',gated)
+                self.assertEqual(gated.get('MISAKA_PRIVATE_FLOOR_PARENT'),path if i==0 else None)
+            with self.assertRaisesRegex(ValueError,'foreign private turn'):
+                settings(Path('/private'),{},0,1,dict(launch,floorParent='/elsewhere'))
 
 
 class PortRestart(TestCase):

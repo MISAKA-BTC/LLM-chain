@@ -2,13 +2,10 @@
 use kaspa_consensus_core::{Hash64, palw_state_v2::{PalwBondKeyV2, moe3_order::{Order, Side}}};
 use serde::Deserialize;
 
-pub fn atoms(value: &str) -> Result<u128, &'static str> {
-    if value.is_empty() || value.len() > 39 || (value.len() > 1 && value.starts_with('0'))
-        || !value.bytes().all(|b| b.is_ascii_digit()) {
-        return Err("expected canonical unsigned decimal atoms");
-    }
-    value.parse().map_err(|_| "POSITION atoms exceed u128")
-}
+#[cfg(feature = "native-rpc")]
+pub mod holdings;
+
+pub use kaspa_consensus_core::palw_market_observation_v1::atoms;
 
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "camelCase", deny_unknown_fields)]
@@ -59,10 +56,17 @@ pub async fn read_position(
     client: &impl kaspa_rpc_core::api::rpc::RpcApi,
     request: kaspa_rpc_core::GetMoe3PositionRequest,
 ) -> Result<kaspa_rpc_core::GetMoe3PositionResponse, kaspa_rpc_core::error::RpcError> {
-    use kaspa_rpc_core::error::{DiagnosticCode, RetryClass, RpcDiagnostic, RpcError};
     let parent = request.parent.parse::<Hash64>().ok();
     let model = request.model.parse::<Hash64>().ok();
     let response = client.get_moe3_position_call(None, request).await?;
+    checked_position_response(parent, model, response)
+}
+
+#[cfg(feature = "native-rpc")]
+fn checked_position_response(
+    parent: Option<Hash64>, model: Option<Hash64>, response: kaspa_rpc_core::GetMoe3PositionResponse,
+) -> Result<kaspa_rpc_core::GetMoe3PositionResponse, kaspa_rpc_core::error::RpcError> {
+    use kaspa_rpc_core::error::{DiagnosticCode, RetryClass, RpcDiagnostic, RpcError};
     let root = response.root.parse::<Hash64>().ok();
     let invalid = |reason: &str| {
         let mut diagnostic = RpcDiagnostic::new(DiagnosticCode::Corrupt, RetryClass::AfterRecovery, reason.into());
@@ -70,30 +74,19 @@ pub async fn read_position(
         diagnostic.root = root;
         RpcError::Diagnostic(Box::new(diagnostic))
     };
-    if parent.is_none() || response.parent.parse::<Hash64>().ok() != parent
-        || model.is_none() || response.model.parse::<Hash64>().ok() != model
-        || root.is_none() {
+    let (Some(selected), Some(state_root)) = (parent, root) else {
+        return Err(invalid("MOE3 response has an invalid root or parent"));
+    };
+    if selected == Hash64::default() || state_root == Hash64::default() || response.parent.parse::<Hash64>().ok() != parent
+        || model.is_none() || response.model.parse::<Hash64>().ok() != model {
         return Err(invalid("MOE3 response has an invalid root or differs from the requested parent or model"));
     }
     let quantity = |field: &str| atoms(field).map_err(invalid);
     let balance = quantity(&response.balance_atoms)?;
     quantity(&response.allowance_atoms)?;
     if let Some(report) = &response.settlement {
-        use kaspa_consensus_core::market_external_v1::PositionStatus;
-        let settled = report.settled_atoms.as_deref().map(quantity).transpose()?;
-        let external = quantity(&report.external_atoms)?;
-        let valid = match report.status {
-            PositionStatus::Pending => report.settled.is_none() && settled.is_none(),
-            PositionStatus::SafetyStop => report.safe.is_none() && report.settled.is_none() && settled.is_none(),
-            PositionStatus::Provisional => report.safe.is_some() && settled.is_some()
-                && report.settled.is_some_and(|p| Some(p.block) != parent),
-            PositionStatus::Settled => report.safe.is_some() && settled == Some(balance)
-                && report.settled.is_some_and(|p| Some(p.block) == parent && Some(p.root) == root),
-        };
-        if !valid || report.profile == Hash64::default() || external > balance.min(settled.unwrap_or_default())
-            || [report.safe, report.settled].into_iter().flatten().any(|p| p.block == Hash64::default() || p.root == Hash64::default()) {
-            return Err(invalid("inconsistent POSITION settlement or external amount"));
-        }
+        use kaspa_consensus_core::market_external_v1::PrefixView;
+        report.validate_position_v1(PrefixView { block: selected, root: state_root }, balance).map_err(invalid)?;
     }
     let market = market_amounts(&response).map_err(invalid)?;
     if balance > market.holders {
@@ -108,6 +101,33 @@ pub async fn read_position(
 mod market_tests {
     use super::*;
     use kaspa_rpc_core::GetMoe3PositionResponse;
+
+    #[test]
+    fn selected_position_preserves_legacy_and_refuses_unbacked_withdrawal() {
+        use kaspa_consensus_core::market_external_v1::{PositionSettlement, PositionStatus, PrefixView};
+        use kaspa_rpc_core::error::{DiagnosticCode, RpcError};
+        let h = Hash64::from_u64_word;
+        let check = |r| checked_position_response(Some(h(1)), Some(h(2)), r);
+        let mut response = GetMoe3PositionResponse {
+            parent: h(1).to_string(), model: h(2).to_string(), root: h(3).to_string(),
+            quantity_profile: "MOE3".into(), decimals: 8, balance_atoms: "2".into(),
+            allowance_atoms: "3".into(), next_nonce: "1".into(), inventory_atoms: "1".into(),
+            holder_atoms: "3".into(), retired_atoms: "1".into(), issued_atoms: "5".into(),
+            real_sompi: "0".into(), virtual_sompi: "1".into(), seed_floor_sompi: "0".into(),
+            settlement: None,
+        };
+        assert!(check(response.clone()).unwrap().settlement.is_none());
+        let old = PrefixView { block: h(5), root: h(6) };
+        response.settlement = Some(PositionSettlement {
+            profile: h(4), safe: Some(old), settled: Some(old), settled_atoms: Some("1".into()),
+            external_atoms: "0".into(), status: PositionStatus::Provisional,
+        });
+        assert!(check(response.clone()).is_ok());
+        // Even the minimum of current and settled balances cannot authorize redemption.
+        response.settlement.as_mut().unwrap().external_atoms = "1".into();
+        let Err(RpcError::Diagnostic(d)) = check(response) else { panic!("missing corruption diagnostic") };
+        assert_eq!((d.code, d.parent, d.root), (DiagnosticCode::Corrupt, Some(h(1)), Some(h(3))));
+    }
 
     #[test]
     fn live_quote_requires_curve_inventory_and_cash_backing() {

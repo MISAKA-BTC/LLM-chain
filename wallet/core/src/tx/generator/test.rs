@@ -523,6 +523,56 @@ fn testnet_12_generator_constructs_pq_payment_from_network_defaults() -> Result<
 }
 
 #[tokio::test]
+async fn palw_explicit_inputs_recheck_node_reservations_without_a_new_tip() -> Result<()> {
+    use crate::{rpc::DynRpcApi, tests::RpcCoreMock};
+    use kaspa_rpc_core::{GetPalwProducerFactsResponse, GetServerInfoResponse, GetSinkResponse};
+    use std::sync::{Arc, atomic::Ordering};
+
+    let network = NetworkId::with_suffix(NetworkType::Testnet, 12);
+    let pending = generator(network, &[50.0], &[], None, Fees::sender(Kaspa(1.0)), &[(output_address, Kaspa(20.0))])?
+        .generate_transaction()?.unwrap();
+    assert!(pending.source_utxo_context().is_none());
+    let point = pending.transaction().inputs[0].previous_outpoint;
+    let sink = kaspa_hashes::Hash64::from_u64_word(717);
+    let node = Arc::new(RpcCoreMock::new());
+    let rpc: Arc<DynRpcApi> = node.clone();
+    let publish = |network_id, locked: bool, daa_score| {
+        let info = GetServerInfoResponse {
+            rpc_api_version: 1, rpc_api_revision: 0, server_version: "wallet-mock".into(),
+            network_id, has_utxo_index: false, is_synced: true, virtual_daa_score: 200,
+        };
+        let points = if locked { vec![format!("{}:{}", point.transaction_id, point.index)] } else { vec![] };
+        let facts = GetPalwProducerFactsResponse {
+            available: true, chain_point: sink.to_string(), daa_score,
+            locked_bond_outpoints: points.clone(), exclusive_fee_outpoints: points, ..Default::default()
+        };
+        node.set_palw_view(info, GetSinkResponse { sink }, facts);
+    };
+
+    assert!(pending.check_inputs_for_rpc(&rpc).await.is_err());
+    publish(network, false, 200);
+    pending.check_inputs_for_rpc(&rpc).await?;
+    // A detached address sweep also belongs to a wallet connection. Even
+    // a successful RPC read cannot commit a transaction after a rebind.
+    assert!(matches!(
+        pending.try_submit_guarded(&rpc, || Err(Error::StaleUtxoObservation)).await,
+        Err(Error::StaleUtxoObservation)
+    ));
+    assert!(!pending.inner.is_submitted.load(Ordering::SeqCst));
+    publish(network, true, 200);
+    assert!(pending.check_inputs_for_rpc(&rpc).await.is_err());
+    assert!(pending.try_submit(&rpc).await.is_err());
+    assert!(!pending.inner.is_submitted.load(Ordering::SeqCst));
+    publish(NetworkId::new(NetworkType::Devnet), false, 200);
+    assert!(pending.check_inputs_for_rpc(&rpc).await.is_err());
+    publish(network, false, 201);
+    assert!(pending.check_inputs_for_rpc(&rpc).await.is_err());
+    publish(network, false, 200);
+    pending.check_inputs_for_rpc(&rpc).await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn palw_reserving_an_outgoing_input_cannot_debit_an_unrelated_utxo() -> Result<()> {
     use crate::utxo::{OutgoingTransaction, UtxoContext, UtxoContextBinding, UtxoProcessor};
 

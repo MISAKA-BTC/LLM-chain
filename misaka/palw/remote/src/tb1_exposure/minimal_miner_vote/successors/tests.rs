@@ -21,6 +21,25 @@ fn fixture(owner_key: &MLDSA87VerificationKey) -> (Params, MinimalMinerSettingsV
 }
 
 #[test]
+fn miner_extension_requires_a_fresh_signature_and_active_v4_fence() {
+    let key = ml_dsa_87::generate_key_pair([17; 32]);
+    let (params, cfg, raw, mut terms) = fixture(&key.verification_key);
+    let sign = |t: &MinerSuccessorTermsV3| SignedMinerSuccessorsV3 {
+        terms: t.clone(), verification_key_hex: hex(key.verification_key.as_slice()),
+        signature_hex: hex(ml_dsa_87::sign(&key.signing_key, &borsh::to_vec(t).unwrap(), MINER_SUCCESSOR_DOMAIN, [0; 32]).unwrap().as_slice()),
+    };
+    let mut old = sign(&terms);
+    old.terms.version = 4;
+    assert!(old.verify(&key.verification_key).is_err());
+    terms.version = 4;
+    let signed = sign(&terms);
+    signed.verify(&key.verification_key).unwrap();
+    assert!(signed.terms.check_context(&params, &cfg, &raw, 11).is_err());
+    terms.version = 5;
+    assert!(terms.validate().is_err());
+}
+
+#[test]
 fn successor_permission_requires_the_original_owner_and_exact_signed_scope() {
     let key = ml_dsa_87::generate_key_pair([9; 32]);
     let (_, _, _, terms) = fixture(&key.verification_key);

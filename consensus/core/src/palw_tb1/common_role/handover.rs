@@ -26,6 +26,16 @@ pub struct ScheduleOpening {
 }
 
 impl ScheduleOpening {
+    fn has_activation_lead(&self, blue: u64, daa: u64) -> bool {
+        self.rounds.iter().all(|r| r.vss_and_freeze_blue[0].saturating_sub(blue) >= 2 && daa < r.release_from_daa)
+    }
+
+    /// A pending V4 lease and CHO cannot share their lifecycle carrier.
+    /// Even if DAA stays constant H must be at least one selected Blue later.
+    pub(crate) fn can_follow_lease(&self, lease_blue: u64, first_daa: u64) -> bool {
+        lease_blue.checked_add(1).is_some_and(|blue| self.has_activation_lead(blue, first_daa))
+    }
+
     pub fn commitment(&self) -> Hash64 {
         digest(b"MISAKA/TB1/common-role/rolling-schedule/v1", &borsh::to_vec(self).expect("fixed-size schedule"))
     }
@@ -271,7 +281,7 @@ impl Handover {
             || daa < old_end
             || daa < freeze.terms.service_from_daa
             || daa >= freeze.terms.service_until_exclusive
-            || schedule.rounds.iter().any(|r| r.vss_and_freeze_blue[0].saturating_sub(blue) < 2 || daa >= r.release_from_daa)
+            || !schedule.has_activation_lead(blue, daa)
         {
             return Ok(None);
         }
@@ -313,6 +323,19 @@ mod tests {
         rounds[1].release_from_daa = 52;
         rounds[2].freeze_policy = Hash64::default();
         ScheduleOpening { rounds, blue_stride: 20, daa_stride: 10 }
+    }
+
+    #[test]
+    fn certified_carrier_leaves_a_distinct_handover_before_every_exchange() {
+        let mut schedule = opening();
+        assert!(schedule.has_activation_lead(8, 50));
+        assert!(schedule.can_follow_lease(7, 50));
+        assert!(!schedule.can_follow_lease(8, 50));
+        assert!(!schedule.can_follow_lease(11, 50));
+        assert!(!schedule.can_follow_lease(7, 51));
+        assert!(!schedule.can_follow_lease(u64::MAX, 50));
+        schedule.rounds[1].vss_and_freeze_blue[0] = 9;
+        assert!(!schedule.can_follow_lease(7, 50));
     }
 
     #[cfg(feature = "private-integration-config")]

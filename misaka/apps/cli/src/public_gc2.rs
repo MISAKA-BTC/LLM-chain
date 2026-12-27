@@ -1,10 +1,10 @@
-//! Offline assembly of an explicit public T12 activation. This command does
+//! Offline assembly of an explicit public T12 or Mainnet activation. This command does
 //! not audit databases, install a profile, connect to a node or open a signer.
 use crate::{CliError, CliResult, OutputFormat, exit, node::Ctx};
 use clap::Subcommand;
 use kaspa_consensus_core::{
     Hash64,
-    config::params::{OverrideParams, Params},
+    config::params::{OverrideParams, Params, mainnet_shipped_params},
     network::{NetworkId, NetworkType},
     palw_fast_final600::FastFinalProfileV1,
     palw_gc2::{
@@ -35,7 +35,7 @@ pub(crate) enum PublicGc2Cmd {
         #[arg(long)]
         input: PathBuf,
     },
-    /// Encode explicit MSKT12C1 fields against --override-params-file and the audited native parent.
+    /// Encode explicit T12 or Mainnet Court fields against --override-params-file and the audited native parent.
     EncodeCourt {
         /// Strict JSON of the reviewed Court, shared supply, cycle, I17 and predecessor pins.
         #[arg(long)]
@@ -46,7 +46,7 @@ pub(crate) enum PublicGc2Cmd {
         #[arg(long)]
         out: PathBuf,
     },
-    /// Prepare a Court-only predecessor from MSKT12C1 and the exact historical --override-params-file.
+    /// Prepare a Court-only predecessor from the reviewed descriptor and exact historical --override-params-file.
     PrepareCourt {
         #[arg(long)]
         descriptor: PathBuf,
@@ -55,6 +55,16 @@ pub(crate) enum PublicGc2Cmd {
         parent_carriage: PathBuf,
         #[arg(long)]
         out: PathBuf,
+    },
+    /// Inspect a Mainnet v4 opening against the selected parent. Writes no configuration.
+    MdcFunding {
+        #[arg(long)]
+        manifest: PathBuf,
+        /// Use a zero funding_calendar_id to request its reviewed value, or provide the exact ID.
+        #[arg(long)]
+        rules: PathBuf,
+        #[arg(long)]
+        parent_carriage: PathBuf,
     },
     /// Prepare a complete prospective override from explicit reviewed inputs.
     /// Global --override-params-file must name the historical configuration.
@@ -75,16 +85,27 @@ pub(crate) enum PublicGc2Cmd {
         #[arg(long)]
         out: PathBuf,
     },
-    /// Encode explicitly reviewed public Minimal fields as canonical MSKT12M1 bytes.
-    EncodeMinimal {
+    /// Check Mainnet Minimal v3 fields and the selected P2 parent without writing an override.
+    InspectMarketExec {
+        /// Same JSON fields as encode-minimal.
         #[arg(long)]
         input: PathBuf,
         #[arg(long)]
+        parent_carriage: PathBuf,
+    },
+    /// Encode explicitly reviewed public Minimal fields as canonical network-specific bytes.
+    EncodeMinimal {
+        #[arg(long)]
+        input: PathBuf,
+        /// Required on Mainnet with the historical P2 --override-params-file.
+        #[arg(long)]
+        parent_carriage: Option<PathBuf>,
+        #[arg(long)]
         out: PathBuf,
     },
-    /// Append a reviewed public Minimal descriptor to its exact public P2 V2 configuration.
+    /// Append a reviewed public Minimal descriptor to its exact public P2 configuration.
     PrepareMinimal {
-        /// Canonical MSKT12M1 binary carrying the reviewed pins and original policy.
+        /// Canonical network-specific Minimal binary carrying the reviewed pins and original policy.
         #[arg(long)]
         descriptor: PathBuf,
         /// Required on the staged path. Supply the Minimal adoption parent's canonical post-state.
@@ -199,6 +220,10 @@ struct CourtInput {
     shared: SharedInput,
     profile: FastFinalProfileV1,
     schedule: SchedulePolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    market: Option<kaspa_consensus_core::palw_gc2::mainnet_market::MarketV1>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    responsibility_profile: Option<Hash64>,
 }
 
 impl From<PublicCourtActivationV1> for CourtInput {
@@ -207,7 +232,7 @@ impl From<PublicCourtActivationV1> for CourtInput {
             version: v.version, network: v.network, genesis: v.genesis, activation_daa: v.activation_daa,
             adoption_anchor: v.adoption_anchor, prior_params_id: v.prior_params_id,
             prior_schedule_id: v.prior_schedule_id, prior_identity_id: v.prior_identity_id, recovery_ruleset: v.recovery_ruleset,
-            court: v.court, shared: v.shared.into(), profile: v.profile, schedule: v.schedule,
+            court: v.court, shared: v.shared.into(), profile: v.profile, schedule: v.schedule, market: v.market, responsibility_profile: v.responsibility_profile,
         }
     }
 }
@@ -221,7 +246,7 @@ fn court_fields(bytes: &[u8]) -> Result<PublicCourtActivationV1, CliError> {
         version: v.version, network: v.network, genesis: v.genesis, activation_daa: v.activation_daa,
         adoption_anchor: v.adoption_anchor, prior_params_id: v.prior_params_id,
         prior_schedule_id: v.prior_schedule_id, prior_identity_id: v.prior_identity_id, recovery_ruleset: v.recovery_ruleset,
-        court: v.court, shared: v.shared.into(), profile: v.profile, schedule: v.schedule,
+        court: v.court, shared: v.shared.into(), profile: v.profile, schedule: v.schedule, market: v.market, responsibility_profile: v.responsibility_profile,
     })
 }
 
@@ -295,20 +320,103 @@ fn sha256(bytes: &[u8]) -> String {
     faster_hex::hex_string(&Sha256::digest(bytes))
 }
 
-fn historical_params(ctx: &Ctx) -> Result<(Params, Option<Value>), CliError> {
+fn mainnet(params: &Params) -> bool {
+    params.net == NetworkId::new(NetworkType::Mainnet)
+}
+
+fn public_base(ctx: &Ctx) -> Result<Params, CliError> {
     let network = NetworkId::from_str(&ctx.network).map_err(error)?;
-    if network != NetworkId::with_suffix(NetworkType::Testnet, 12)
-        || ctx.paid_devnet.is_some() || ctx.palw_drill_genesis_salt.is_some()
-    {
-        return Err(error("public GC2 preparation requires ordinary testnet-12 without a drill or paid-devnet profile"));
+    if ctx.paid_devnet.is_some() || ctx.palw_drill_genesis_salt.is_some() {
+        return Err(error("public GC2 cannot use a drill or paid-devnet profile"));
     }
-    // This offline command reads an exact historical file under its own bound.
-    // Inspect resolves runtime rules only after applying the complete input.
-    let base = Params::from(network);
+    if network == NetworkId::with_suffix(NetworkType::Testnet, 12) {
+        return Ok(Params::from(network));
+    }
+    if network != NetworkId::new(NetworkType::Mainnet) {
+        return Err(error("public GC2 requires ordinary testnet-12 or mainnet"));
+    }
+    // A runtime override must never provide the paid Genesis or governance.
+    let shipped = mainnet_shipped_params();
+    let card = shipped.mainnet_paid_tb1_profile()
+        .ok_or_else(|| error("the shipped Mainnet Genesis has no paid TB1 contract"))?;
+    if !shipped.autonomous_model_governance_at(card.activation_daa) {
+        return Err(error("the shipped Mainnet Genesis lacks autonomous model governance"));
+    }
+    shipped.validate_palw_v2().map_err(error)?;
+    Ok(shipped)
+}
+
+fn check_generation(params: &Params, daa: u64) -> CliResult {
+    if mainnet(params) && (!params.autonomous_model_governance_at(daa)
+        || params.mainnet_tb1_generation_profile_at(daa).is_none())
+    {
+        return Err(error("Mainnet requires funded autonomous TB1 generation handover at the adoption parent"));
+    }
+    Ok(())
+}
+
+fn public_export(params: &Params) -> OverrideParams {
+    let mut export = OverrideParams::from(params.clone());
+    if mainnet(params) {
+        // The paid contract comes from Genesis. Replaying common_duty as an
+        // override would install the T12-only recovery cut on Mainnet.
+        export.palw_common_duty = None;
+        if let Some(parent) = export.palw_public_gc2_predecessor.as_mut() {
+            parent.palw_common_duty = None;
+        }
+    }
+    export
+}
+
+// Rebuild only the permitted layers on the shipped root. The complete export
+// comparison includes the nested predecessor, so a T12 or unrelated override
+// cannot hide in a layer discarded by the ordinary overlay reader.
+fn resolve_public_input(base: Params, input: OverrideParams, raw: &Value) -> Result<Params, CliError> {
+    if !mainnet(&base) { return base.override_params(input).map_err(error); }
+    let generation = input.palw_tb1_generation.ok_or_else(|| error("missing Mainnet TB1 generation contract"))?;
+    let mut expected = mainnet_shipped_params();
+    // Generic native experiment overlays may reset historical fences. Reopen
+    // just the authenticated generation and each explicitly pinned successor.
+    if expected.palw_tb1_generation.is_some_and(|installed| installed != generation)
+        || base.palw_tb1_generation.is_some_and(|installed| installed != generation)
+        || base.palw_public_court.is_some_and(|old| Some(old) != input.palw_public_court)
+        || base.palw_public_gc2.is_some_and(|old| old.public_activation() != input.palw_public_gc2
+            || old.public_minimal_activation().is_some_and(|m| Some(m) != input.palw_public_minimal_gc2))
+    {
+        return Err(error("cannot replace an installed Mainnet contract"));
+    }
+    expected.palw_tb1_generation = Some(generation);
+    expected.validate_palw_v2().map_err(error)?;
+    check_generation(&expected, generation.activation_daa)?;
+    if let Some(stage) = input.palw_public_court {
+        if !stage.is_mainnet() { return Err(error("expected Mainnet Court")); }
+        expected.install_public_court_activation(stage).map_err(error)?;
+    }
+    if let Some(activation) = input.palw_public_gc2 {
+        if !activation.is_mainnet() || expected.palw_public_court.is_none() || activation.adoption_v2.is_none() {
+            return Err(error("Mainnet P2 requires a prior Mainnet Court and staged adoption"));
+        }
+        expected.install_public_gc2_profile(activation, expected.clone()).map_err(error)?;
+    }
+    if let Some(minimal) = input.palw_public_minimal_gc2 {
+        if !minimal.is_mainnet() { return Err(error("expected Mainnet Minimal")); }
+        expected.install_public_minimal_activation(minimal).map_err(error)?;
+    }
+    let export = serde_json::to_value(public_export(&expected)).map_err(error)?;
+    let only_generation = expected.palw_public_court.is_none() && *raw == json!({"palw_tb1_generation":generation});
+    if !only_generation && *raw != export {
+        return Err(error("Mainnet preparation accepts only the shipped Genesis, generation and exact Court/P2/Minimal chain"));
+    }
+    expected.validate_palw_v2().map_err(error)?;
+    Ok(expected)
+}
+
+fn historical_params(ctx: &Ctx) -> Result<(Params, Option<Value>), CliError> {
+    let base = public_base(ctx)?;
     let (params, source) = if let Some(path) = ctx.override_params_file.as_deref() {
         let (overrides, bytes) = read_json::<OverrideParams>(path, OVERRIDE_BYTES)?;
-        (base.override_params(overrides).map_err(error)?,
-            Some(json!({"path":path, "sha256":sha256(&bytes)})))
+        let params = resolve_public_input(base, overrides, &serde_json::from_slice(&bytes).map_err(error)?)?;
+        (params, Some(json!({"path":path, "sha256":sha256(&bytes)})))
     } else { (base, None) };
     params.validate_palw_v2().map_err(error)?;
     Ok((params, source))
@@ -318,6 +426,7 @@ fn check_parent(
     prior: &Params, path: &Path, anchor: CapacityAnchorV1,
     check: impl FnOnce(&PalwChainStateV2) -> std::io::Result<()>,
 ) -> Result<Value, CliError> {
+    check_generation(prior, anchor.daa_score)?;
     let PalwConsensusMode::ConsensusV2(bundle) = &prior.palw_consensus_mode else {
         return Err(error("native PALW consensus is required for adoption"));
     };
@@ -347,6 +456,9 @@ fn staged_parent(
     prior: &Params, path: Option<&Path>, anchor: Option<CapacityAnchorV1>,
     check: impl FnOnce(&PalwChainStateV2) -> std::io::Result<()>,
 ) -> Result<Option<Value>, CliError> {
+    if mainnet(prior) && prior.palw_public_court.is_none_or(|stage| !stage.is_mainnet()) {
+        return Err(error("Mainnet requires an adopted Mainnet Court predecessor"));
+    }
     match (prior.palw_public_court, path) {
         (None, None) => Ok(None),
         (None, Some(_)) => Err(error("--parent-carriage requires an existing public Court predecessor")),
@@ -365,7 +477,7 @@ fn court_report(configured: &Params, artifact: Value, carriage: &Path) -> Result
     let stage = configured.palw_public_court.ok_or_else(|| error("missing public Court descriptor"))?;
     let parent = check_parent(prior, carriage, stage.adoption_anchor, |state| stage.check_adoption_parent(state))?;
     Ok(json!({
-        "ok":true, "scope":"offline-public-testnet-12-court-predecessor", "artifact":artifact,
+        "ok":true, "scope":format!("offline-public-{}-court-predecessor", configured.net), "artifact":artifact,
         "publicCourtActivation":court_view(stage)?, "parentCarriageInput":parent,
         "consensusParamsId":configured.consensus_params_id(), "consensusScheduleId":configured.consensus_schedule_id(),
         "consensusIdentityId":configured.consensus_identity_id(),
@@ -376,7 +488,7 @@ fn court_report(configured: &Params, artifact: Value, carriage: &Path) -> Result
 
 fn assemble_court(ctx: &Ctx, input: &Path, carriage: &Path, out: &Path, encode: bool) -> CliResult {
     if ctx.override_params_file.is_none() {
-        return Err(error("public Court requires --override-params-file naming the exact historical T12 configuration"));
+        return Err(error("public Court requires --override-params-file naming the exact historical public configuration"));
     }
     let (mut prior, previous) = historical_params(ctx)?;
     let raw = read_bounded(input, MAX_COURT_BYTES as u64)?;
@@ -384,15 +496,16 @@ fn assemble_court(ctx: &Ctx, input: &Path, carriage: &Path, out: &Path, encode: 
         court_fields(&raw)?
     } else {
         let value = PublicCourtActivationV1::from_bytes(&raw).map_err(error)?;
-        if value.to_bytes().map_err(error)? != raw { return Err(error("noncanonical MSKT12C1")); }
+        if value.to_bytes().map_err(error)? != raw { return Err(error("noncanonical public Court descriptor")); }
         value
     };
+    if stage.is_mainnet() != mainnet(&prior) { return Err(error("Court network differs from the selected network")); }
     stage.validate_against_params(&prior).map_err(error)?;
     prior.install_public_court_activation(stage).map_err(error)?;
     let (action, bytes) = if encode {
         ("encode-court", stage.to_bytes().map_err(error)?)
     } else {
-        let mut bytes = serde_json::to_vec_pretty(&OverrideParams::from(prior.clone())).map_err(error)?;
+        let mut bytes = serde_json::to_vec_pretty(&public_export(&prior)).map_err(error)?;
         bytes.push(b'\n');
         if bytes.len() as u64 > OVERRIDE_BYTES { return Err(error("complete override exceeds the CLI output bound")); }
         ("prepare-court", bytes)
@@ -408,6 +521,19 @@ fn install(
 ) -> Result<Params, CliError> {
     if prior.palw_public_gc2.is_some() || prior.public_gc2_predecessor().is_some() {
         return Err(error("prepare needs the historical configuration before public GC2 activation"));
+    }
+    if activation.is_mainnet() != mainnet(&prior) {
+        return Err(error("P2 network differs from the selected network"));
+    }
+    if mainnet(&prior) {
+        let stage = prior.palw_public_court.ok_or_else(|| error("Mainnet P2 requires a Court predecessor"))?;
+        if !stage.is_mainnet() || activation.adoption_v2.is_none() || schedule.is_some_and(|policy| policy != stage.schedule) {
+            return Err(error("Mainnet P2 requires the exact staged Court and its original I17 schedule"));
+        }
+        let mut configured = prior.clone();
+        configured.install_public_gc2_profile(activation, prior).map_err(error)?;
+        configured.validate_palw_v2().map_err(error)?;
+        return Ok(configured);
     }
     let mut input = OverrideParams::from(prior.clone());
     input.palw_public_gc2 = Some(activation);
@@ -492,7 +618,7 @@ fn report(configured: &Params, artifact: Value) -> Result<Value, CliError> {
     let (period, width) = activation.calendar();
     let minimal = configured.palw_public_gc2.and_then(|profile| profile.public_minimal_activation());
     Ok(json!({
-        "ok":true, "scope":"offline-public-testnet-12-configuration", "artifact":artifact,
+        "ok":true, "scope":format!("offline-public-{}-configuration", configured.net), "artifact":artifact,
         "consensusParamsId":configured.consensus_params_id(), "consensusScheduleId":configured.consensus_schedule_id(),
         "consensusIdentityId":configured.consensus_identity_id(),
         "predecessor":{
@@ -526,6 +652,16 @@ fn print_report(ctx: &Ctx, report: Value) -> CliResult {
     Ok(())
 }
 
+fn read_public_inputs(manifest: &Path, rules: &Path) -> Result<(IsolatedGc2Manifest, Vec<u8>, RulesInput, Vec<u8>), CliError> {
+    let manifest_bytes = read_bounded(manifest, MAX_MANIFEST_BYTES as u64)?;
+    let decoded = IsolatedGc2Manifest::from_bytes(&manifest_bytes).map_err(error)?;
+    if decoded.to_bytes().map_err(error)? != manifest_bytes {
+        return Err(error("manifest is not canonically encoded"));
+    }
+    let (rules_input, rules_bytes) = read_json::<RulesInput>(rules, RULES_BYTES)?;
+    Ok((decoded, manifest_bytes, rules_input, rules_bytes))
+}
+
 pub(crate) fn run(ctx: &Ctx, command: PublicGc2Cmd) -> CliResult {
     match command {
         PublicGc2Cmd::MeasureCourt { input } => {
@@ -538,26 +674,53 @@ pub(crate) fn run(ctx: &Ctx, command: PublicGc2Cmd) -> CliResult {
         }
         PublicGc2Cmd::EncodeCourt { input, parent_carriage, out } => assemble_court(ctx, &input, &parent_carriage, &out, true),
         PublicGc2Cmd::PrepareCourt { descriptor, parent_carriage, out } => assemble_court(ctx, &descriptor, &parent_carriage, &out, false),
+        PublicGc2Cmd::MdcFunding { manifest, rules, parent_carriage } => {
+            use kaspa_consensus_core::palw_gc2::public_activation::MAINNET_MDC_VERSION;
+            let (prior, source) = historical_params(ctx)?;
+            if !mainnet(&prior) || ctx.override_params_file.is_none() {
+                return Err(error("MDC inspection requires the Mainnet Court configuration"));
+            }
+            let (decoded, manifest_bytes, input, rules_bytes) = read_public_inputs(&manifest, &rules)?;
+            if input.version != MAINNET_MDC_VERSION { return Err(error("expected P2 v4")); }
+            let mut adoption = input.adoption_v2.ok_or_else(|| error("missing adoption parent"))?;
+            let id = PublicAdoptionV2::mainnet_mdc_funding_calendar_id(adoption.calendar, decoded.dealer.capacity_policy,
+                decoded.network, decoded.genesis, adoption.adoption_parent, decoded.activation_daa)
+                .map_err(|e| error(format!("missing or mismatched MDC release opening: {e:?}")))?;
+            if adoption.funding_calendar_id != Hash64::default() && adoption.funding_calendar_id != id {
+                return Err(error("supplied funding calendar differs from the approved opening"));
+            }
+            adoption.funding_calendar_id = id;
+            let activation = PublicActivationV1 {
+                version: input.version, manifest: decoded, adoption_v2: Some(adoption), rules: input.into(),
+            };
+            activation.validate_against_base(&prior).map_err(|e| error(format!("Mainnet P2: {e:?}")))?;
+            let parent = check_parent(&prior, &parent_carriage, adoption.adoption_parent,
+                |state| activation.check_adoption_parent(state))?;
+            print_report(ctx, json!({
+                "scope":"offline-mainnet-mdc-review", "fundingCalendarId":id,
+                "finder40ActivationDaa":activation.manifest.activation_daa,
+                "responsibilityProfile":prior.palw_public_court.and_then(|s| s.responsibility_profile),
+                "activation":activation.view().map_err(error)?, "parentCarriageInput":parent,
+                "historicalConfigInput":source, "manifestSha256":sha256(&manifest_bytes), "rulesSha256":sha256(&rules_bytes),
+            }))
+        }
         PublicGc2Cmd::Prepare { manifest, rules, schedule_policy, parent_carriage, out } => {
             if ctx.override_params_file.is_none() {
-                return Err(error("prepare requires global --override-params-file naming the exact historical T12 configuration"));
+                return Err(error("prepare requires global --override-params-file naming the exact historical public configuration"));
             }
             let (prior, prior_input) = historical_params(ctx)?;
-            let manifest_bytes = read_bounded(&manifest, MAX_MANIFEST_BYTES as u64)?;
-            let decoded = IsolatedGc2Manifest::from_bytes(&manifest_bytes).map_err(error)?;
-            if decoded.to_bytes().map_err(error)? != manifest_bytes {
-                return Err(error("manifest is not canonically encoded"));
-            }
-            let (rules_input, rules_bytes) = read_json::<RulesInput>(&rules, RULES_BYTES)?;
+            let (decoded, manifest_bytes, rules_input, rules_bytes) = read_public_inputs(&manifest, &rules)?;
             let schedule = schedule_policy.as_deref().map(|path| read_json::<SchedulePolicy>(path, RULES_BYTES)).transpose()?;
             let schedule_source = schedule.as_ref().map(|(_, bytes)| json!({
                 "path":schedule_policy, "sha256":sha256(bytes),
             }));
             let activation = PublicActivationV1 { version:rules_input.version, manifest:decoded, adoption_v2: rules_input.adoption_v2, rules:rules_input.into() };
+            if activation.is_mainnet() != mainnet(&prior) { return Err(error("P2 network differs from the selected network")); }
+            if mainnet(&prior) { activation.validate_against_base(&prior).map_err(|e| error(format!("Mainnet P2: {e:?}")))?; }
             let parent = staged_parent(&prior, parent_carriage.as_deref(), activation.adoption_v2.map(|a| a.adoption_parent),
                 |state| activation.check_adoption_parent(state))?;
             let configured = install(prior, activation, schedule.map(|(policy, _)| policy))?;
-            let mut bytes = serde_json::to_vec_pretty(&OverrideParams::from(configured.clone())).map_err(error)?;
+            let mut bytes = serde_json::to_vec_pretty(&public_export(&configured)).map_err(error)?;
             bytes.push(b'\n');
             if bytes.len() as u64 > OVERRIDE_BYTES { return Err(error("complete override exceeds the CLI output bound")); }
             let output = report(&configured, json!({
@@ -569,26 +732,56 @@ pub(crate) fn run(ctx: &Ctx, command: PublicGc2Cmd) -> CliResult {
             save_new(&out, &bytes)?;
             print_report(ctx, output)
         }
-        PublicGc2Cmd::EncodeMinimal { input, out } => {
+        PublicGc2Cmd::InspectMarketExec { input, parent_carriage } => {
+            let (prior, source) = historical_params(ctx)?;
+            if !mainnet(&prior) || ctx.override_params_file.is_none() {
+                return Err(error("market EXEC inspection requires the Mainnet P2 configuration"));
+            }
             let fields = read_bounded(&input, MAX_MINIMAL_BYTES as u64)?;
             let value = PublicMinimalActivationV1::from_fields_json(&fields).map_err(error)?;
+            let holds = value.market_exec_holds(&prior).map_err(error)?;
+            let history = prior.palw_public_gc2.as_ref().ok_or_else(|| error("missing public P2"))?.manifest().history;
+            let lane = prior.palw_execution_lane_at(value.activation_daa).map_or(0, |lane| lane.max_per_mergeset);
+            let parent = check_parent(&prior, &parent_carriage, value.adoption_anchor,
+                |state| value.check_adoption_parent(state))?;
+            print_report(ctx, json!({
+                "action": "inspect-market-exec", "descriptor": value.view().map_err(error)?,
+                "input": {"path": input, "sha256": sha256(&fields)}, "previousConfigInput": source,
+                "parentCarriageInput": parent, "releaseHolds": holds, "activationPerformed": false,
+                "directExecHistoryLimit": history.direct_exec_limit(), "laneMergeLimit": lane,
+                "bootstrapAuditPerformed": false, "productionMeasured": false,
+            }))
+        }
+        PublicGc2Cmd::EncodeMinimal { input, parent_carriage, out } => {
+            let (prior, previous) = historical_params(ctx)?;
+            let fields = read_bounded(&input, MAX_MINIMAL_BYTES as u64)?;
+            let value = PublicMinimalActivationV1::from_fields_json(&fields).map_err(error)?;
+            if value.is_mainnet() != mainnet(&prior) { return Err(error("Minimal network differs from the selected network")); }
+            let parent = if mainnet(&prior) || parent_carriage.is_some() {
+                value.validate_against_params(&prior).map_err(error)?;
+                staged_parent(&prior, parent_carriage.as_deref(), Some(value.adoption_anchor),
+                    |state| value.check_adoption_parent(state))?
+            } else { None };
             let bytes = value.to_bytes().map_err(error)?;
             save_new(&out, &bytes)?;
             print_report(ctx, json!({"action":"encode-minimal","path":out,"sha256":sha256(&bytes),
                 "input":{"path":input,"sha256":sha256(&fields)},"descriptor":value.view().map_err(error)?,
+                "previousConfigInput":previous,"parentCarriageInput":parent,
                 "bootstrapAuditPerformed":false,"activationPerformed":false}))
         }
         PublicGc2Cmd::PrepareMinimal { descriptor, parent_carriage, out } => {
             if ctx.override_params_file.is_none() {
-                return Err(error("prepare-minimal requires the exact public P2 V2 configuration via --override-params-file"));
+                return Err(error("prepare-minimal requires the exact public P2 configuration via --override-params-file"));
             }
             let (mut prior, prior_input) = historical_params(ctx)?;
             let input = read_bounded(&descriptor, MAX_MINIMAL_BYTES as u64)?;
             let value = PublicMinimalActivationV1::from_bytes(&input).map_err(error)?;
+            if value.is_mainnet() != mainnet(&prior) { return Err(error("Minimal network differs from the selected network")); }
+            if mainnet(&prior) { value.validate_against_params(&prior).map_err(error)?; }
             let parent = staged_parent(&prior, parent_carriage.as_deref(), Some(value.adoption_anchor),
                 |state| value.check_adoption_parent(state))?;
             prior.install_public_minimal_activation(value).map_err(error)?;
-            let mut bytes = serde_json::to_vec_pretty(&OverrideParams::from(prior.clone())).map_err(error)?;
+            let mut bytes = serde_json::to_vec_pretty(&public_export(&prior)).map_err(error)?;
             bytes.push(b'\n');
             if bytes.len() as u64 > OVERRIDE_BYTES { return Err(error("complete override exceeds the CLI output bound")); }
             let output = report(&prior, json!({
@@ -606,10 +799,10 @@ pub(crate) fn run(ctx: &Ctx, command: PublicGc2Cmd) -> CliResult {
                 return Err(error("inspect requires a complete public override with an explicit historical predecessor"));
             }
             let input_value = serde_json::from_slice::<Value>(&bytes).map_err(error)?;
-            let configured = base.override_params(overrides).map_err(error)?.validated_runtime_params().map_err(error)?;
+            let configured = resolve_public_input(base, overrides, &input_value)?.validated_runtime_params().map_err(error)?;
             // Compare with the fully resolved export, so ignored keys or a
             // partial overlay cannot masquerade as the prepared complete file.
-            if input_value != serde_json::to_value(OverrideParams::from(configured.clone())).map_err(error)? {
+            if input_value != serde_json::to_value(public_export(&configured)).map_err(error)? {
                 return Err(error("input is not a canonical complete override; prepare it through this command"));
             }
             let artifact = json!({"action":"inspect", "path":input, "sha256":sha256(&bytes), "baseConfigInput":base_input});
@@ -627,6 +820,50 @@ pub(crate) fn run(ctx: &Ctx, command: PublicGc2Cmd) -> CliResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn market_exec_inspection_requires_parent_and_has_no_output_path() {
+        #[derive(clap::Parser)]
+        struct Args {
+            #[command(subcommand)]
+            command: PublicGc2Cmd,
+        }
+        use clap::Parser;
+        let args = ["misaka", "inspect-market-exec", "--input", "terms", "--parent-carriage", "parent"];
+        assert!(matches!(Args::try_parse_from(args).unwrap().command, PublicGc2Cmd::InspectMarketExec { .. }));
+        assert!(Args::try_parse_from(&args[..4]).is_err());
+        assert!(Args::try_parse_from(args.into_iter().chain(["--out", "config"])).is_err());
+    }
+
+    #[test]
+    fn mainnet_never_uses_the_legacy_unstaged_parent_or_t12_generation() {
+        let main = mainnet_shipped_params();
+        let t12 = kaspa_consensus_core::config::params::palw_t12_shipped_params();
+        assert!(staged_parent(&main, None, None, |_| panic!("no parent")).is_err());
+        assert!(staged_parent(&t12, None, None, |_| panic!("no parent")).unwrap().is_none());
+        let mut mixed = OverrideParams::from(t12);
+        mixed.palw_tb1_generation = None;
+        let raw = serde_json::to_value(&mixed).unwrap();
+        assert!(resolve_public_input(main, mixed, &raw).is_err());
+    }
+
+    #[test]
+    fn public_preparation_rejects_drills_and_unfunded_mainnet() {
+        let mut ctx = Ctx {
+            output: OutputFormat::Json, network: "mainnet".into(), rpc: None, node_grpc: None,
+            evm_rpc: String::new(), timeout_secs: 1, quiet: true, override_params_file: None,
+            palw_drill_genesis_salt: None, paid_devnet: None,
+        };
+        if mainnet_shipped_params().mainnet_paid_tb1_profile().is_none() {
+            assert!(public_base(&ctx).is_err());
+        }
+        ctx.palw_drill_genesis_salt = Some("test".into());
+        assert!(public_base(&ctx).is_err());
+        ctx.network = "testnet-12".into();
+        assert!(public_base(&ctx).is_err());
+        ctx.palw_drill_genesis_salt = None;
+        assert!(public_base(&ctx).is_ok());
+    }
 
     #[test]
     fn court_estimate_accounts_for_competing_stock_and_never_grants_a_reservation() {
@@ -668,6 +905,9 @@ mod tests {
             action: PublicGc2Cmd,
         }
 
+        let inspect = ["gc2-activation", "mdc-funding", "--manifest", "m", "--rules", "r"];
+        assert!(Command::try_parse_from(inspect).is_err());
+        assert!(Command::try_parse_from(inspect.into_iter().chain(["--parent-carriage", "checkpoint"])).is_ok());
         for (action, source) in [("encode-court", "--input"), ("prepare-court", "--descriptor")] {
             let args = ["gc2-activation", action, source, "terms", "--out", "output"];
             assert!(Command::try_parse_from(args).is_err());

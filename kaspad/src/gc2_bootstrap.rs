@@ -11,6 +11,8 @@ use std::{collections::{BTreeMap,BTreeSet},fs,io,path::{Component,Path,PathBuf}}
 #[derive(Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
 struct Inputs {
+    #[serde(default)] adoption: Option<gc2_bootstrap::Adoption>,
+    #[serde(default)] export:Option<gc2_bootstrap::recovery::Export>,
     #[serde(default)] inventory_report:Option<PathBuf>,
     version:u16, journal_baseline:PathBuf,journal_baseline_sha256:String,sources:[Source;4],
 }
@@ -79,6 +81,46 @@ impl Output{
         Ok(())
     }
 }
+fn check_inventory_version(version:u16, post:Option<bool>, export:bool, activate:bool) -> Result<(),String> {
+    if !matches!((version,post),(1,None)|(2,Some(false))|(3,Some(true))) {
+        return Err("GC2 inventory v1 is original, v2 requires predecessor adoption, v3 requires pinned recovery".into());
+    }
+    if export && (activate || version!=1) {
+        return Err("generation export requires a read-only v1 inventory".into());
+    }
+    Ok(())
+}
+
+// Shared by both launchers, populated only by an in-process activating audit.
+// This list is not a trust anchor. It can only veto deletion or reuse.
+static AUDIT_PATHS: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
+
+pub(crate) fn validate_custody_paths(
+    params: &Params, args: &crate::args::Args, db: &Path, network: &Path, standby: Option<&Path>, transfer: Option<[PathBuf; 3]>,
+) -> io::Result<()> {
+    if params.isolated_gc2_profile().is_none() {
+        return Ok(());
+    }
+    let mut paths = AUDIT_PATHS.get().cloned().unwrap_or_default();
+    paths.push(network.join("palw-panel"));
+    paths.extend(standby.map(Path::to_owned));
+    paths.extend(transfer.into_iter().flatten());
+    paths.extend([
+        args.palw_tb1_duty_transfer.as_deref(),
+        args.palw_tb1_holder_dir.as_deref(),
+        args.palw_tb1_enroll_dir.as_deref(),
+        args.palw_court_worker_dir.as_deref(),
+        args.palw_evidence_provider_dir.as_deref(),
+        args.palw_redemption_auth_dir.as_deref(),
+        args.palw_canonical_capture_dir.as_deref(),
+        args.palw_host_ledger_dir.as_deref(),
+        #[cfg(feature = "private-integration-config")]
+        args.private_extra_tb1_holder_dir.as_deref(),
+    ].into_iter().flatten().map(PathBuf::from));
+    gc2_bootstrap::recovery::check_managed_paths(params, db, &paths)?;
+    gc2_bootstrap::recovery::check_managed_paths(params, &network.join(kaspa_utils::storage_budget::STORAGE_TMP_DIR), &paths)
+}
+
 pub fn audit(
     configured:&Params,profile:Gc2Profile,path:&Path,pin:&str,activate:bool,
 )->Result<Vec<AuditReport>,String>{
@@ -88,7 +130,7 @@ pub fn audit(
     } else { configured };
     let raw=read_pinned_bytes(path,pin,128<<10)?;
     let input:Inputs=serde_json::from_slice(&raw).map_err(|e|e.to_string())?;
-    if input.version!=1{return Err("unknown four-DB inventory version".into())}
+    check_inventory_version(input.version,input.adoption.as_ref().map(|a|a.post_activation()),input.export.is_some(),activate)?;
     let output=RefCell::new(match &input.inventory_report{
         Some(path)=>Output::File(fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(|e|format!("create inventory report {}: {e}",path.display()))?),
         None=>Output::Stderr(io::stderr()),
@@ -104,7 +146,7 @@ pub fn audit(
         Ok(prior)
     })();
     let chain=kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(legacy.net.to_string().as_bytes(),Some(legacy.genesis.hash));
-    gc2_bootstrap::audit_four_with_inventory(configured,profile,&input.sources,activate,
+    let reports = gc2_bootstrap::audit_with_adoption(configured,profile,&input.sources,activate,input.adoption.as_ref(),
         |index,dir,checkpoint|{
             let prior=prior.as_ref().map_err(bad)?;
             let entries=prior.journals.get(&(index+1).to_string()).ok_or_else(||bad("original journal inventory missing"))?;
@@ -132,12 +174,51 @@ pub fn audit(
                 "journalBytes":archive.journal.bytes,"journalDigest":archive.journal.digest,
                 "tileBytes":archive.tiles.as_ref().map(|r|r.bytes),"tileDigest":archive.tiles.as_ref().map(|r|r.digest)}))?;
             Ok(archive.commitment())
-        }, &mut crate::palw_panel::gc2_predecessor_capture::OriginalCaptureReader,|event|output.borrow_mut().emit(&event)).map_err(|e|e.to_string())
+        }, &mut crate::palw_panel::gc2_predecessor_capture::OriginalCaptureReader,|event|output.borrow_mut().emit(&event)).map_err(|e|e.to_string())?;
+    if activate {
+        let mut protected = gc2_bootstrap::recovery::audit_paths(&input.sources);
+        protected.extend([path.to_owned(), input.journal_baseline]);
+        protected.extend(input.inventory_report);
+        AUDIT_PATHS.set(protected).map_err(|_| "GC2 bootstrap paths already installed")?;
+    }
+    if configured.isolated_gc2_profile().is_some() {
+        export_candidate(configured,input.export)?;
+    }
+    Ok(reports)
+}
+
+fn export_candidate(params:&Params,export:Option<gc2_bootstrap::recovery::Export>)->Result<(),String>{
+    if let Some(export)=export {
+        let profile=params.isolated_gc2_profile().ok_or("GC2 export requires installed profile")?;
+        let digest=export.candidate(params,profile).map_err(|e|e.to_string())?;
+        eprintln!("GC2 candidate inventory SHA256 {digest} (not adopted)");
+    }
+    Ok(())
+}
+
+pub fn export_after_audit(params:&Params,path:&Path,pin:&str)->Result<(),String>{
+    let raw=read_pinned_bytes(path,pin,128<<10)?;
+    let input:Inputs=serde_json::from_slice(&raw).map_err(|e|e.to_string())?;
+    check_inventory_version(input.version,input.adoption.as_ref().map(|a|a.post_activation()),input.export.is_some(),false)?;
+    export_candidate(params,input.export)
 }
 
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn inventory_modes_never_downgrade_or_install_export_candidates() {
+        for v in 0..=4 {
+            for kind in [None,Some(false),Some(true)] {
+                let valid = (v==1 && kind.is_none()) || (v==2 && kind==Some(false)) || (v==3 && kind==Some(true));
+                for activate in [true,false] {
+                    assert_eq!(check_inventory_version(v,kind,false,activate).is_ok(),valid);
+                    assert_eq!(check_inventory_version(v,kind,true,activate).is_ok(),valid && v==1 && !activate);
+                }
+            }
+        }
+    }
+
     #[test]
     fn public_bootstrap_refuses_drill_before_any_key_export() {
         for requested in 0..3 {

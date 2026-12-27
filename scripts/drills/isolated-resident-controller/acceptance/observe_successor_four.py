@@ -42,6 +42,8 @@ SETTINGS = frozenset(("fast-cycle-worker-policy-v1.json", "fast-review-randomnes
     "autonomous-minimal-original-template-v3.json"))
 H = r"[0-9a-f]{128}"
 IMMUTABLE_JOURNAL = re.compile(r"(?:fast-cycle-authority|resident-job-template-authority|resident-cycle-lease-authority-v1|"
+    r"autonomous-(?:policy|reinvested)-"+H+r"|funded-action-"+H+r"\.(?:intent|signed)|"
+    r"autonomous-(?:income|reservation|commit-v1)-"+H+r"-(?:0|[1-9][0-9]*)|"
     r"fast-cycle-(?:round|action)-"+H+r"-[0-9]+|fast-review-round-v2-"+H+r"-[0-9]+|"
     r"fast-review-randomness-authority-v2-"+H+r"|resident-cycle-lease-"+H+r"-[0-9]+\.(?:intent|consent)|"
     r"resident-duty-key-authority-v1|resident-duty-key-"+H+r"-[0-9]+\.(?:intent|packet)|"
@@ -838,8 +840,16 @@ def checked_view(response, kind, tip, cfg):
     raw = response.get("viewJson")
     require(isinstance(raw, str) and len(raw.encode()) <= 512 << 10, "bounded native viewJson missing")
     value = strict_json(raw)
-    require(isinstance(value, dict) and value.get("version") == 1 and value.get("kind") == kind,
-            "required minimal-resident native view schema is missing or different")
+    income = kind == "resident-service-income-v2"
+    version = 2 if income else 1
+    require(isinstance(value, dict) and type(value.get("version")) is int and value["version"] == version
+            and value.get("kind") == kind, "required minimal-resident native view schema is missing or different")
+    if income:
+        require(len(raw.encode()) <= 128 << 10 and value.get("spendingAuthorized") is False
+                and "walletReview" not in value and value.get("network", "devnet-1") == "devnet-1",
+                "expected read-only Devnet service income")
+        require(isinstance(value.get("virtualGeneration"), str), "missing native payment generation")
+        integer(value["virtualGeneration"])
     require(value.get("readOnly") is True, "unexpected observation capability")
     require(value.get("selectedBlock") == tip, "native view belongs to another selected block")
     for field in ("selectedBlock", "nativePostStateRoot"):

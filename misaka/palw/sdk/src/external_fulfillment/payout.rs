@@ -1,4 +1,4 @@
-//! Isolated paid-P2 LMC. Provision a single private journal for the signing
+//! LMC payout under the adopted P2 policy. Provision a single private journal for the signing
 //! authorities, outside node DB, snapshot and IBD trees. Never initialize it
 //! during recovery. A missing, torn or stale generation requires reconciliation.
 use super::save;
@@ -46,6 +46,20 @@ impl Attempt {
     fn dispatch_may_have_started(&self) -> bool {
         self.sent_ms.is_some()
     }
+
+    fn checked_transaction(&self, policy: &PayoutPolicy, row: Option<LockRow>) -> io::Result<Transaction> {
+        let (id, bytes) = self.signed.as_ref().ok_or(InvalidData)?;
+        let tx: Transaction = borsh::from_slice(bytes)?;
+        if tx.id() != *id || borsh::to_vec(&tx)? != *bytes {
+            return Err(InvalidData.into());
+        }
+        self.intent.verify(&tx, policy, row)?;
+        let change = tx.outputs.get(1).map_or(0, |o| o.value);
+        if self.intent.entries[1].amount.checked_sub(change) != Some(self.intent.fee) {
+            return Err(InvalidData.into());
+        }
+        Ok(tx)
+    }
 }
 
 #[derive(BorshSerialize, BorshDeserialize)]
@@ -63,6 +77,24 @@ struct Record {
 struct Book {
     policy: PayoutPolicy,
     records: Vec<Record>,
+}
+
+/// Offline policy lookup only. A public Minimal contract can start later
+/// than the transaction schedule. Each reader must also check its actual
+/// selected and protected points before its snapshot can authorize signing.
+pub fn configured_policy(params: &Params) -> Option<PayoutPolicy> {
+    use kaspa_consensus_core::palw_state_v2::gc2_protocol_profile::MinimalContract;
+    let contract = MinimalContract::configured(params.isolated_gc2_profile()?)?;
+    let tx = params.palw_tx_profile?;
+    let at = tx.activation_daa.max(contract.activation_daa);
+    params.market_external_payout_policy(at).filter(|p| {
+        p.valid()
+            && p.genesis == params.genesis.hash
+            && p.activation_daa == tx.activation_daa
+            && p.network == contract.network
+            && p.genesis == contract.genesis
+            && tx.matches_schedule(&contract.schedule)
+    })
 }
 
 pub struct Journal {
@@ -121,11 +153,10 @@ impl Journal {
         persist(dir, &guard, &Book { policy, records: vec![] })?;
         File::open(dir.canonicalize()?.parent().ok_or(InvalidInput)?)?.sync_all()
     }
-    pub fn open(dir: &Path, policy: PayoutPolicy, plan: Plan, now: u64) -> io::Result<Self> {
-        if !policy.matches(&plan.request) || now == 0 {
+    fn load(dir: &Path, policy: PayoutPolicy) -> io::Result<(File, Book)> {
+        if !policy.valid() {
             return Err(InvalidInput.into());
         }
-        Query::decode(&Query { tip: policy.genesis, request: plan.request, funding: plan.funding, previous: None }.encode()?)?;
         let guard = lock(dir)?;
         if dir.join("safety-stop").try_exists()? {
             return Err(io::Error::new(InvalidData, "payout journal safety stop"));
@@ -141,14 +172,58 @@ impl Journal {
             }
             borsh::from_slice(&bytes)
         };
-        let mut book = load().inspect_err(|_| {
+        let book = load().inspect_err(|_| {
             let _ = save(&guard, &dir.join("safety-stop"), &policy.id());
         })?;
         if book.policy != policy {
             return Err(InvalidInput.into());
         }
+        Ok((guard, book))
+    }
+
+    /// Reopen one pinned request without creating or rebinding a plan. The
+    /// ordinary exclusive guard and durable safety-stop rules still apply.
+    pub fn existing(dir: &Path, policy: PayoutPolicy, request_id: Hash64) -> io::Result<Self> {
+        let (guard, book) = Self::load(dir, policy)?;
+        let mut found = None;
+        for (i, r) in book.records.iter().enumerate() {
+            if r.plan.request.id()? != request_id {
+                continue;
+            }
+            if found.replace(i).is_some() || !policy.matches(&r.plan.request) {
+                return Err(InvalidData.into());
+            }
+            Query::decode(&Query { tip: policy.genesis, request: r.plan.request, funding: r.plan.funding, previous: None }.encode()?)?;
+        }
+        let index = found.ok_or(io::ErrorKind::NotFound)?;
+        Ok(Self { dir: dir.into(), guard, book, index, created_here: false })
+    }
+
+    pub fn open(dir: &Path, policy: PayoutPolicy, plan: Plan, now: u64) -> io::Result<Self> {
+        if !policy.matches(&plan.request) || now == 0 {
+            return Err(InvalidInput.into());
+        }
+        Query::decode(&Query { tip: policy.genesis, request: plan.request, funding: plan.funding, previous: None }.encode()?)?;
+        let (guard, mut book) = Self::load(dir, policy)?;
         let previous_len = book.records.len();
-        let index = if let Some(i) = book.records.iter().position(|r| r.plan == plan) {
+        let index = if let Some(i) = book.records.iter().position(|r| r.plan.request == plan.request) {
+            let previous = &mut book.records[i];
+            if previous.plan != plan {
+                // A reorg can move a deposit to another accepting block.
+                // Only its observation coordinates may be corrected, before
+                // the very first durable intent. The next dispatch persists
+                // them only after the usual four-reader funding checks.
+                if previous.plan.funding.map(|f| f.point) != plan.funding.map(|f| f.point)
+                    || previous.lock.is_some()
+                    || previous.protected.is_some()
+                    || previous.pay.is_some()
+                    || previous.received.is_some()
+                    || previous.settled.is_some()
+                {
+                    return Err(io::Error::new(InvalidInput, "payout plan already bound to its original funding"));
+                }
+                previous.plan = plan;
+            }
             i
         } else {
             if book.records.len() >= policy.max_rows as usize
@@ -177,15 +252,37 @@ impl Journal {
     fn commit(&self) -> io::Result<()> {
         persist(&self.dir, &self.guard, &self.book)
     }
+    fn latest_settlement(&self) -> Option<(u64, Prefix)> {
+        self.book.records.iter().filter_map(|r| r.settled).max_by_key(|v| v.0)
+    }
+
     pub fn query(&self, tip: Hash64) -> Query {
         let r = self.row();
         Query {
             tip,
             request: r.plan.request,
             funding: r.plan.funding,
-            previous: r.settled.map(|v| v.1).or(r.protected.map(|v| v.2)).or_else(|| r.lock.as_ref().map(|v| v.intent.prefix)),
+            previous: r
+                .settled
+                .map(|v| v.1)
+                .or(r.protected.map(|v| v.2))
+                .or_else(|| r.lock.as_ref().map(|v| v.intent.prefix))
+                .or_else(|| self.latest_settlement().map(|v| v.1)),
         }
     }
+    /// Concurrently prepared requests can have an older signed opening.
+    /// Check the most recent completed payout too, using the same bounded
+    /// single-anchor query. Never replace the original request's opening.
+    pub fn settlement_check(&self, tip: Hash64) -> Option<Query> {
+        let mut query = self.query(tip);
+        let (_, prior) = self.latest_settlement()?;
+        if query.previous == Some(prior) {
+            return None;
+        }
+        query.previous = Some(prior);
+        Some(query)
+    }
+
     pub fn stop<T>(&self) -> io::Result<T> {
         save(&self.guard, &self.dir.join("safety-stop"), &self.row().plan.request.id()?)?;
         Err(io::Error::new(InvalidData, "payout history contradiction or SafetyFault, manual reconciliation required"))
@@ -196,16 +293,69 @@ impl Journal {
         let sent = |a: &Option<Attempt>| a.as_ref().and_then(|s| s.sent_ms);
         let elapsed = r.received.map(|v| v.0.checked_sub(r.first_ms).ok_or(InvalidData)).transpose()?;
         Ok(serde_json::json!({"requestId":r.plan.request.id()?,"sourceId":r.plan.request.source,"policy":self.book.policy.id(),
+            "destination":r.plan.request.destination,"owner":r.plan.request.owner,"asset":r.plan.request.asset,
+            "nonce":r.plan.request.nonce.to_string(),"genesis":r.plan.request.genesis,
             "amountSompi":r.plan.request.amount.to_string(),"firstRequestMs":r.first_ms,"lockTx":tx(&r.lock),"lockDispatchMs":sent(&r.lock),
             "lockFee":r.lock.as_ref().map(|a|a.intent.fee),"protectedAllMs":r.protected.map(|v|v.0),
             "protectedBlock":r.protected.map(|v|v.2.block),"protectedRoot":r.protected.map(|v|v.2.root),
             "payoutTx":tx(&r.pay),"payoutDispatchMs":sent(&r.pay),"payoutFee":r.pay.as_ref().map(|a|a.intent.fee),
-            "payoutDispatchUnconfirmed":r.received.is_none() && r.pay.as_ref().is_some_and(Attempt::dispatch_may_have_started),
+            "payoutDispatchUnconfirmed":r.received.is_none() && r.settled.is_none() && r.pay.as_ref().is_some_and(Attempt::dispatch_may_have_started),
+            "protectedWithoutLiveRecipientObservation":r.settled.is_some() && r.received.is_none(),
             "recipientAllMs":r.received.map(|v|v.0),"elapsedMs":elapsed,"payoutProtectedAllMs":r.settled.map(|v|v.0),
             "recipientBlock":r.received.map(|v|v.1.paid.map(|p|p.block)),
             "settlementBlock":r.settled.map(|v|v.1.block),"settlementRoot":r.settled.map(|v|v.1.root),
             "externalUseAuthorized":false}))
     }
+    /// Reconcile four independently pinned publications without dispatching,
+    /// changing a plan, or treating a missing recipient UTXO as a live receipt.
+    /// A durable contradiction is handled just as in advance().
+    pub fn inspection(&self, readings: &[Response; 4]) -> io::Result<serde_json::Value> {
+        use serde_json::json;
+        if self.dir.join("safety-stop").try_exists()? {
+            return Err(InvalidData.into());
+        }
+        let plan = self.row().plan;
+        let pins = plan.funding.map(|f| {
+            json!({"transactionId":f.point.transaction_id,"index":f.point.index,
+            "acceptingBlock":f.accepting_block})
+        });
+        let mut doc = json!({"requestId":plan.request.id()?,"network":plan.request.network,"genesis":plan.request.genesis,
+            "policy":plan.request.policy,"sourceId":plan.request.source,"asset":plan.request.asset,"owner":plan.request.owner,
+            "escrow":self.book.policy.escrow,"destination":plan.request.destination,"amountSompi":plan.request.amount.to_string(),
+            "nonce":plan.request.nonce.to_string(),"source":pins[0],"lockFeeInput":pins[1],"payoutFeeInput":pins[2],
+            "externalUseAuthorized":false,"fourReaderAgreement":false,"status":"pending"});
+        let Some(s) = self.agreement(readings)? else { return Ok(doc) };
+        doc["fourReaderAgreement"] = json!(true);
+        doc["prefix"] = json!({"block":s.prefix.block,"root":s.prefix.root});
+        if let Some(row) = s.row {
+            if row.paid.is_none() && self.verify_lock(row).is_err() {
+                return self.stop();
+            }
+            doc["lock"] = json!({"transactionId":row.intent_tx,"index":0,"feeSompi":row.fee.to_string(),
+                "acceptingBlock":row.block,"acceptingDaa":row.daa.to_string(),"protected":s.lock_protected,
+                "escrowLive":s.escrow.is_some()});
+            doc["status"] = json!(if s.lock_protected { "lockProtected" } else { "lockObserved" });
+            if let Some(paid) = row.paid {
+                if self.verify_payment(row).is_err() {
+                    return self.stop();
+                }
+                doc["payment"] = json!({"transactionId":paid.tx,"index":0,"feeSompi":paid.fee.to_string(),
+                    "acceptingBlock":paid.block,"acceptingDaa":paid.daa.to_string(),"protected":s.payment_protected,
+                    "signedPrefix":{"block":paid.prefix.block,"root":paid.prefix.root},"recipientLive":s.recipient.is_some()});
+                doc["status"] = json!(if s.payment_protected {
+                    "payoutProtected"
+                } else if s.recipient.is_some() {
+                    "recipientObserved"
+                } else {
+                    "awaitingPayoutProtection"
+                });
+            }
+        } else {
+            doc["status"] = json!("lockNotObserved");
+        }
+        Ok(doc)
+    }
+
     /// Only pass responses from four distinct pinned local readers, after
     /// checking query echoes, mempool conflicts, profile and import generation.
     pub fn advance(&mut self, params: &Params, readings: &[Response; 4], keys: [&ValidatorKey; 2], now: u64) -> io::Result<Action> {
@@ -213,8 +363,7 @@ impl Journal {
             return Err(InvalidData.into());
         }
         let policy = self.book.policy;
-        if !params.is_paid_devnet()
-            || params.market_external_payout_policy(policy.activation_daa) != Some(policy)
+        if configured_policy(params) != Some(policy)
             || keys.map(|k| kaspa_hashes::blake2b_512_address_payload(k.public_key())) != [policy.owner, policy.escrow]
         {
             return Err(InvalidInput.into());
@@ -223,6 +372,7 @@ impl Journal {
         let r = self.row();
         if [
             Some(r.first_ms),
+            self.latest_settlement().map(|v| v.0),
             r.lock.as_ref().and_then(|a| a.sent_ms),
             r.protected.map(|v| v.0),
             r.pay.as_ref().and_then(|a| a.sent_ms),
@@ -240,22 +390,7 @@ impl Journal {
         if let Some(row) = s.row
             && row.paid.is_some()
         {
-            let r = &mut self.book.records[self.index];
-            if s.recipient.is_none() && r.received.is_none() {
-                return Ok(Action::Held);
-            }
-            if r.settled.is_some() {
-                return Ok(Action::Settled);
-            }
-            if r.received.is_some() && !s.payment_protected {
-                return Ok(Action::Received);
-            }
-            r.received.get_or_insert((now, row));
-            if s.payment_protected {
-                r.settled.get_or_insert((now, s.prefix));
-            }
-            self.commit()?;
-            return Ok(if s.payment_protected { Action::Settled } else { Action::Received });
+            return self.record_payment(s, row, now);
         }
         if !s.available {
             return Ok(Action::Held);
@@ -265,6 +400,9 @@ impl Journal {
         let intent = if let Some(row) = s.row {
             if !s.lock_protected {
                 return Ok(Action::Held);
+            }
+            if self.verify_lock(row).is_err() {
+                return self.stop();
             }
             let Some(locked) = s.escrow.clone() else { return Ok(Action::Held) };
             let prefix = r.protected.map_or(s.prefix, |v| v.2);
@@ -302,6 +440,92 @@ impl Journal {
         };
         self.dispatch(intent, s.row, keys[usize::from(s.row.is_some())], now)
     }
+    // Called only after four matching observations and reconciliation.
+    // A recipient may spend output zero before the first poll. The protected
+    // native payment and the persisted, verified transaction then establish
+    // delivery without inventing a live UTXO observation or authorizing use.
+    fn record_payment(&mut self, s: &Snapshot, row: LockRow, now: u64) -> io::Result<Action> {
+        let r = self.row();
+        if !s.payment_protected && s.recipient.is_none() && r.received.is_none() {
+            return Ok(Action::Held);
+        }
+        if s.row != Some(row) || !s.lock_protected || self.verify_payment(row).is_err() {
+            return self.stop();
+        }
+        if r.settled.is_some() {
+            return Ok(Action::Settled);
+        }
+        if r.received.is_some() && !s.payment_protected {
+            return Ok(Action::Received);
+        }
+        let r = &mut self.book.records[self.index];
+        if s.recipient.is_some() {
+            r.received.get_or_insert((now, row));
+        }
+        if s.payment_protected {
+            r.settled = Some((now, s.prefix));
+        }
+        self.commit()?;
+        Ok(if s.payment_protected { Action::Settled } else { Action::Received })
+    }
+
+    fn verify_lock(&self, row: LockRow) -> io::Result<()> {
+        use kaspa_consensus_core::market_external_v2::LOCK_TAG;
+        let r = self.row();
+        let lock = r.lock.as_ref().ok_or(InvalidData)?;
+        if !lock.dispatch_may_have_started()
+            || row.block == Hash64::default()
+            || row.daa < self.book.policy.activation_daa
+            || row.request != r.plan.request
+            || row.fee != lock.intent.fee
+        {
+            return Err(InvalidData.into());
+        }
+        let intent = lock.checked_transaction(&self.book.policy, None)?;
+        let request: Request = borsh::from_slice(intent.payload.strip_prefix(LOCK_TAG).ok_or(InvalidData)?)?;
+        let [source, fee, _] = r.plan.funding.map(|f| f.point);
+        if request != r.plan.request
+            || intent.id() != row.intent_tx
+            || Point::new(row.source_tx, row.source_index) != source
+            || Point::new(row.fee_tx, row.fee_index) != fee
+            || intent.inputs[0].previous_outpoint != source
+            || intent.inputs[1].previous_outpoint != fee
+        {
+            return Err(InvalidData.into());
+        }
+        Ok(())
+    }
+
+    fn verify_payment(&self, row: LockRow) -> io::Result<()> {
+        use kaspa_consensus_core::market_external_v2::Payout;
+        self.verify_lock(row)?;
+        let r = self.row();
+        let (_, locked, prefix) = r.protected.ok_or(InvalidData)?;
+        let payment = row.paid.ok_or(InvalidData)?;
+        let pay = r.pay.as_ref().ok_or(InvalidData)?;
+        if !pay.dispatch_may_have_started()
+            || locked != (LockRow { paid: None, ..row })
+            || payment.prefix != prefix
+            || pay.intent.prefix != prefix
+            || payment.daa <= row.daa
+            || payment.block == row.block
+            || payment.block == Hash64::default()
+            || [row.block, payment.block].contains(&prefix.block)
+        {
+            return Err(InvalidData.into());
+        }
+        let sent = pay.checked_transaction(&self.book.policy, Some(locked))?;
+        if sent.id() != payment.tx
+            || payment.fee != pay.intent.fee
+            || Point::new(payment.fee_tx, payment.fee_index) != r.plan.funding[2].point
+            || Payout::parse(&sent.payload)?.prefix != prefix
+            || sent.inputs[1].previous_outpoint != r.plan.funding[2].point
+        {
+            return Err(InvalidData.into());
+        }
+        Ok(())
+    }
+
     fn agreement<'a>(&self, readings: &'a [Response; 4]) -> io::Result<Option<&'a Snapshot>> {
         if readings.contains(&Response::SafetyStop) {
             return self.stop();
@@ -316,6 +540,19 @@ impl Journal {
     }
     fn reconcile(&self, s: &Snapshot) -> io::Result<()> {
         let r = self.row();
+        if s.prefix.block == Hash64::default()
+            || s.prefix.root == Hash64::default()
+            || ((s.lock_protected || s.escrow.is_some()) && s.row.is_none())
+            || (s.available && s.row.is_some_and(|row| !s.lock_protected || row.paid.is_some()))
+            || [r.protected.map(|v| v.2), r.settled.map(|v| v.1), r.lock.as_ref().map(|a| a.intent.prefix)]
+                .into_iter()
+                .flatten()
+                .any(|p| p.block == s.prefix.block && p.root != s.prefix.root)
+            || (s.payment_protected && (!s.lock_protected || s.row.and_then(|v| v.paid).is_none()))
+            || (s.recipient.is_some() && s.row.and_then(|v| v.paid).is_none())
+        {
+            return self.stop();
+        }
         if let Some((_, protected, _)) = r.protected {
             if !s.lock_protected
                 || s.row.map(|mut v| {
@@ -335,6 +572,15 @@ impl Journal {
                 a.as_ref().is_some_and(|v| v.intent.fee == fee && v.signed.as_ref().is_some_and(|b| b.0 == tx))
             };
             if row.request != r.plan.request
+                || row.block == Hash64::default()
+                || row.daa < self.book.policy.activation_daa
+                || !r.lock.as_ref().is_some_and(Attempt::dispatch_may_have_started)
+                || s.escrow.as_ref().is_some_and(|e| {
+                    e.is_coinbase
+                        || e.block_daa_score != row.daa
+                        || u128::from(e.amount) != row.request.amount
+                        || e.script_public_key != self.book.policy.escrow_script()
+                })
                 || Point::new(row.source_tx, row.source_index) != source
                 || Point::new(row.fee_tx, row.fee_index) != fee
                 || !matches(&r.lock, row.intent_tx, row.fee)
@@ -345,6 +591,10 @@ impl Journal {
             }
             if let Some(p) = row.paid {
                 if !matches(&r.pay, p.tx, p.fee)
+                    || !r.pay.as_ref().is_some_and(Attempt::dispatch_may_have_started)
+                    || p.daa <= row.daa
+                    || p.block == row.block
+                    || [row.block, p.block].contains(&p.prefix.block)
                     || !s.lock_protected
                     || r.protected.map(|v| v.2) != Some(p.prefix)
                     || Point::new(p.fee_tx, p.fee_index) != pay
@@ -373,11 +623,7 @@ impl Journal {
             if old.intent != intent {
                 return self.stop();
             }
-            let Some((id, bytes)) = &old.signed else { return self.stop() };
-            let tx: Transaction = borsh::from_slice(bytes)?;
-            if tx.id() != *id || borsh::to_vec(&tx)? != *bytes || intent.verify(&tx, &policy, row).is_err() {
-                return self.stop();
-            }
+            let Ok(tx) = old.checked_transaction(&policy, row) else { return self.stop() };
             // The same marker survives both a crash before RPC and a lost
             // submission response. Current UTXOs and an empty local mempool
             // cannot distinguish them. Keep polling without another submit.

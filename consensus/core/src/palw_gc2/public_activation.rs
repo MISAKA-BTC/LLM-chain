@@ -1,4 +1,4 @@
-//! Explicit public testnet-12 adoption of the existing P2, KEY06 and PLAN6
+//! Versioned public adoption of the existing P2, KEY06 and PLAN6
 //! contracts. This module supplies no deployment height, cohort or capacity.
 //! The configured capability and its reversible native row use identical bytes.
 use super::{
@@ -14,10 +14,26 @@ use crate::{
 };
 use borsh::{BorshDeserialize, BorshSerialize};
 use std::io;
+use crate::palw_state_v2::moe3_order::batch::mdc::history;
 
 pub const MAGIC: &[u8; 8] = b"MSKT12G1";
 pub const VERSION: u16 = 1;
 pub const VERSION_V2: u16 = 2;
+pub const MAINNET_VERSION: u16 = 3;
+pub const MAINNET_MDC_VERSION: u16 = 4;
+const MDC_MAGIC: &[u8; 8] = b"MSKMNG04";
+const MDC_DOMAIN: &[u8] = b"MISAKA/mainnet/TB1-GC2/public-activation/v4";
+const MAINNET_MAGIC: &[u8; 8] = b"MSKMNG03";
+const MAINNET_DOMAIN: &[u8] = b"MISAKA/mainnet/TB1-GC2/public-activation/v3";
+
+/// The full network and authenticated Genesis are checked again against Params.
+/// No suffix, rehearsal Genesis or legacy T12 identifier selects this contract.
+pub(crate) fn mainnet_scope(network: Hash64, genesis: Hash64) -> bool {
+    genesis != Hash64::default() && genesis != PALW_T12_GENESIS.hash
+        && network == crate::palw_attempt_v2::palw_network_domain_v2_for(
+            NetworkId::new(NetworkType::Mainnet).to_string().as_bytes(), Some(genesis))
+}
+
 const MAGIC_V2: &[u8; 8] = b"MSKT12G2";
 const DOMAIN_V2: &[u8] = b"MISAKA/testnet-12/TB1-GC2/public-activation/v2";
 
@@ -55,6 +71,26 @@ pub struct PublicAdoptionV2 {
 }
 
 impl PublicAdoptionV2 {
+    pub fn mainnet_funding_calendar_id(
+        calendar: PublicCalendarV2, original_policy: Hash64, network: Hash64, genesis: Hash64,
+    ) -> Result<Hash64, ProfileError> {
+        if !mainnet_scope(network, genesis) { return Err(ProfileError::Network); }
+        commitment(b"MISAKA/mainnet/GC2/funding-calendar/v3", &(network, genesis, calendar.id()?, original_policy))
+            .map_err(Into::into)
+    }
+
+    /// Court fixes the market limits before the last pre-cut block exists.
+    /// P2 binds the full opening to that block without changing the old calendar.
+    pub fn mainnet_mdc_funding_calendar_id(
+        calendar: PublicCalendarV2, original_policy: Hash64, network: Hash64, genesis: Hash64,
+        parent: super::capacity_v1::CapacityAnchorV1, activation_daa: u64,
+    ) -> Result<Hash64, ProfileError> {
+        let base = Self::mainnet_funding_calendar_id(calendar, original_policy, network, genesis)?;
+        let digest = history::approved_opening(network, parent.block, parent.palw_state, activation_daa)
+            .map_err(|_| ProfileError::Bootstrap)?;
+        Ok(commitment(b"MISAKA/mainnet/GC2/funding-calendar/v4", &(base, digest))?)
+    }
+
     /// Bind the existing raw funding-policy ID to the named public grid without
     /// altering the underlying fee, carrier, or retained V1 policy bytes.
     pub fn funding_calendar_id(calendar: PublicCalendarV2, original_policy: Hash64) -> Result<Hash64, ProfileError> {
@@ -96,7 +132,7 @@ impl BorshSerialize for PublicActivationV1 {
         (self.version, self.manifest, self.rules).serialize(writer)?;
         match (self.version, self.adoption_v2) {
             (VERSION, None) => Ok(()),
-            (VERSION_V2, Some(adoption)) => adoption.serialize(writer),
+            (VERSION_V2 | MAINNET_VERSION | MAINNET_MDC_VERSION, Some(adoption)) => adoption.serialize(writer),
             _ => Err(invalid("version and calendar extension differ")),
         }
     }
@@ -105,19 +141,32 @@ impl BorshSerialize for PublicActivationV1 {
 impl BorshDeserialize for PublicActivationV1 {
     fn deserialize_reader<R: io::Read>(reader: &mut R) -> io::Result<Self> {
         let version = u16::deserialize_reader(reader)?;
-        if !matches!(version, VERSION | VERSION_V2) { return Err(invalid("unknown version")); }
+        if !matches!(version, VERSION | VERSION_V2 | MAINNET_VERSION | MAINNET_MDC_VERSION) { return Err(invalid("unknown version")); }
         let manifest = IsolatedGc2Manifest::deserialize_reader(reader)?;
         let rules = PublicServiceRulesV1::deserialize_reader(reader)?;
-        let adoption_v2 = if version == VERSION_V2 { Some(PublicAdoptionV2::deserialize_reader(reader)?) } else { None };
+        let adoption_v2 = if version != VERSION { Some(PublicAdoptionV2::deserialize_reader(reader)?) } else { None };
         Ok(Self { version, manifest, rules, adoption_v2 })
     }
 }
 
 fn invalid(why: impl std::fmt::Debug) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, format!("invalid public T12 GC2 activation: {why:?}"))
+    io::Error::new(io::ErrorKind::InvalidData, format!("invalid public GC2 activation: {why:?}"))
 }
 
 impl PublicActivationV1 {
+    pub fn is_mainnet(&self) -> bool {
+        matches!(self.version, MAINNET_VERSION | MAINNET_MDC_VERSION) && mainnet_scope(self.manifest.network, self.manifest.genesis)
+    }
+
+    fn magic(&self) -> &'static [u8; 8] {
+        match self.version {
+            MAINNET_MDC_VERSION => MDC_MAGIC,
+            MAINNET_VERSION => MAINNET_MAGIC,
+            VERSION_V2 => MAGIC_V2,
+            _ => MAGIC,
+        }
+    }
+
     pub fn calendar(&self) -> (u8, u64) {
         match self.adoption_v2 {
             Some(adoption) => (adoption.calendar.period, adoption.calendar.width),
@@ -129,16 +178,25 @@ impl PublicActivationV1 {
         self.manifest.validate()?;
         let r = &self.rules;
         let s = &r.shared;
-        if !matches!(self.version, VERSION | VERSION_V2) || r.version != self.version || self.manifest.version != 2 || self.manifest.exec_annex.is_some()
+        if !matches!(self.version, VERSION | VERSION_V2 | MAINNET_VERSION | MAINNET_MDC_VERSION) || r.version != self.version || self.manifest.version != 2 || self.manifest.exec_annex.is_some()
             || r.default_rules_version != crate::palw_tb1::split_contract::default_schedule::RULES_VERSION
         {
             return Err(ProfileError::Version);
         }
         match (self.version, self.adoption_v2) {
             (VERSION, None) => (),
-            (VERSION_V2, Some(a)) => {
+            (VERSION_V2 | MAINNET_VERSION | MAINNET_MDC_VERSION, Some(a)) => {
                 let anchor = a.adoption_parent;
-                if a.funding_calendar_id != PublicAdoptionV2::funding_calendar_id(a.calendar, self.manifest.dealer.capacity_policy)?
+                let funding = if self.version == MAINNET_MDC_VERSION {
+                    PublicAdoptionV2::mainnet_mdc_funding_calendar_id(a.calendar, self.manifest.dealer.capacity_policy,
+                        self.manifest.network, self.manifest.genesis, anchor, self.manifest.activation_daa)?
+                } else if self.version == MAINNET_VERSION {
+                    PublicAdoptionV2::mainnet_funding_calendar_id(a.calendar, self.manifest.dealer.capacity_policy,
+                        self.manifest.network, self.manifest.genesis)?
+                } else {
+                    PublicAdoptionV2::funding_calendar_id(a.calendar, self.manifest.dealer.capacity_policy)?
+                };
+                if a.funding_calendar_id != funding
                     || s.positions > a.calendar.max_positions
                 {
                     return Err(ProfileError::Limits);
@@ -152,7 +210,9 @@ impl PublicActivationV1 {
             }
             _ => return Err(ProfileError::Version),
         }
-        if self.manifest.genesis != PALW_T12_GENESIS.hash
+        if matches!(self.version, MAINNET_VERSION | MAINNET_MDC_VERSION) {
+            if !self.is_mainnet() { return Err(ProfileError::Network); }
+        } else if self.manifest.genesis != PALW_T12_GENESIS.hash
             || self.manifest.network != crate::palw_attempt_v2::palw_network_domain_v2_for(
                 NetworkId::with_suffix(NetworkType::Testnet, 12).to_string().as_bytes(), Some(PALW_T12_GENESIS.hash))
         {
@@ -203,12 +263,30 @@ impl PublicActivationV1 {
 
     /// Compare two independently validated descriptors. This relationship is
     /// identical in configured admission, native adoption and snapshot import.
+    pub(super) fn matches_mdc_stage(&self, stage: &super::public_court_activation_v1::PublicCourtActivationV1) -> bool {
+        let mdc = self.version == MAINNET_MDC_VERSION;
+        if mdc != (stage.version == super::public_court_activation_v1::MAINNET_MDC_VERSION) {
+            return false;
+        }
+        if !mdc {
+            return stage.market.is_none_or(|market| market.book.mdc.is_none());
+        }
+        let (Some(market), Some(adoption)) = (stage.market, self.adoption_v2) else { return false };
+        let parent = adoption.adoption_parent;
+        stage.network == self.manifest.network
+            && market.book.mdc == Some(crate::palw_state_v2::moe3_order::batch::mdc::Trial::MAINNET_V4)
+            && market.book.activation_daa == self.manifest.activation_daa
+            && matches!(history::migration(stage.network, market.book), Ok(true))
+            && history::approved_opening(stage.network, parent.block, parent.palw_state, self.manifest.activation_daa).is_ok()
+    }
+
     pub(crate) fn validate_court_stage(
         &self, stage: &super::public_court_activation_v1::PublicCourtActivationV1,
     ) -> Result<(), ProfileError> {
         let parent = self.adoption_v2.ok_or(ProfileError::Version)?.adoption_parent;
         let at = self.manifest.activation_daa;
-        if stage.profile.activation_daa != at || parent.daa_score < stage.activation_daa
+        if !self.matches_mdc_stage(stage) || stage.is_mainnet() != self.is_mainnet() || stage.network != self.manifest.network || stage.genesis != self.manifest.genesis
+            || stage.profile.activation_daa != at || parent.daa_score < stage.activation_daa
             || self.manifest.bootstrap.daa_score < stage.activation_daa
             || self.rules.shared != stage.shared || self.rules.court != (CourtPolicy { from_daa: at, ..stage.court })
         {
@@ -223,7 +301,10 @@ impl PublicActivationV1 {
     /// by silently clearing unrelated future schedules or trying fallback IDs.
     pub fn validate_against_base(&self, base: &Params) -> Result<(), ProfileError> {
         self.validate()?;
-        if base.net != NetworkId::with_suffix(NetworkType::Testnet, 12)
+        let network = if self.is_mainnet() { NetworkId::new(NetworkType::Mainnet) } else { NetworkId::with_suffix(NetworkType::Testnet, 12) };
+        if base.net != network
+            || (self.is_mainnet() && (base.palw_public_court.is_none()
+                || base.mainnet_tb1_generation_profile_at(self.manifest.bootstrap.daa_score).is_none()))
             || base.genesis.hash != self.manifest.genesis || base.is_paid_devnet()
         {
             return Err(ProfileError::Network);
@@ -289,6 +370,14 @@ impl PublicActivationV1 {
         // predecessor remains the exact retained object and is never inferred
         // by clearing prospective fields from the running configuration.
         let mut preserved = current.clone();
+        if let Some(at) = current.palw_certified_successor_v4 {
+            if !self.is_mainnet() || base.palw_certified_successor_v4.is_some()
+                || !current.certified_successor_v4_active_at(at)
+            {
+                return Err(ProfileError::LegacyRules);
+            }
+            preserved.palw_certified_successor_v4 = None;
+        }
         // The four-DB audit calls this directly. Admit the later ROLE fence
         // only if it authenticates this exact installed GC2 configuration.
         if let Some(release) = preserved.palw_common_role_release_v2.take() {
@@ -299,6 +388,27 @@ impl PublicActivationV1 {
         if let Some(stage) = base.palw_public_court {
             if current.palw_fast_final600 != Some(stage.profile) || current.palw_exec_schedule != Some(stage.schedule) {
                 return Err(ProfileError::LegacyRules);
+            }
+            if self.is_mainnet() {
+                if current.palw_resident_service_v3 != Some(stage.profile.activation_daa)
+                    || current.palw_genesis_work_v1 != base.mainnet_genesis_work_inventory()
+                    || base.palw_resident_service_v3.is_some() || base.palw_genesis_work_v1.is_some()
+                {
+                    return Err(ProfileError::LegacyRules);
+                }
+                if let Some(market) = stage.market {
+                    if !market.matches(current) || base.palw_tx_profile.is_some() || base.palw_batch_auction.is_some()
+                        || base.palw_moe3_market_burn_v2.is_some() || base.palw_moe3_burn_only.is_some()
+                    {
+                        return Err(ProfileError::LegacyRules);
+                    }
+                    preserved.palw_tx_profile = None;
+                    preserved.palw_batch_auction = None;
+                    preserved.palw_moe3_market_burn_v2 = None;
+                    preserved.palw_moe3_burn_only = None;
+                }
+                preserved.palw_resident_service_v3 = None;
+                preserved.palw_genesis_work_v1 = None;
             }
             preserved.palw_fast_final600 = base.palw_fast_final600;
         }
@@ -329,24 +439,24 @@ impl PublicActivationV1 {
 
     pub fn id(&self) -> Result<Hash64, ProfileError> {
         self.validate()?;
-        Ok(commitment(if self.version == VERSION_V2 { DOMAIN_V2 } else { DOMAIN }, self)?)
+        Ok(commitment(match self.version { MAINNET_MDC_VERSION => MDC_DOMAIN, MAINNET_VERSION => MAINNET_DOMAIN, VERSION_V2 => DOMAIN_V2, _ => DOMAIN }, self)?)
     }
 
     pub fn to_bytes(&self) -> io::Result<Vec<u8>> {
         self.validate().map_err(invalid)?;
-        let mut bytes = if self.version == VERSION_V2 { MAGIC_V2 } else { MAGIC }.to_vec();
+        let mut bytes = self.magic().to_vec();
         bytes.extend(borsh::to_vec(self)?);
         if bytes.len() > MAX_BYTES { return Err(invalid("activation exceeds its wire bound")); }
         Ok(bytes)
     }
 
     pub fn from_bytes(bytes: &[u8]) -> io::Result<Self> {
-        if bytes.len() > MAX_BYTES || !(bytes.starts_with(MAGIC) || bytes.starts_with(MAGIC_V2)) {
+        if bytes.len() > MAX_BYTES || !(bytes.starts_with(MAGIC) || bytes.starts_with(MAGIC_V2) || bytes.starts_with(MAINNET_MAGIC) || bytes.starts_with(MDC_MAGIC)) {
             return Err(invalid("wrong framing or excessive activation bytes"));
         }
         let value: Self = borsh::from_slice(&bytes[MAGIC.len()..])?;
         value.validate().map_err(invalid)?;
-        if (value.version == VERSION_V2) != bytes.starts_with(MAGIC_V2) { return Err(invalid("framing and body version differ")); }
+        if !bytes.starts_with(value.magic()) { return Err(invalid("framing and body version differ")); }
         Ok(value)
     }
 
@@ -371,12 +481,18 @@ impl PublicActivationV1 {
         {
             return Err(invalid("selected parent differs from public adoption anchor"));
         }
+        if self.version == MAINNET_MDC_VERSION {
+            self.validate().map_err(invalid)?;
+            history::check_adoption_parent(state, self.manifest.activation_daa).map_err(invalid)?;
+        }
         self.check_unsigned_successor(state)
     }
 
     fn check_unsigned_successor(&self, state: &PalwChainStateV2) -> io::Result<()> {
         if let Some(stage) = state.gc2_public_court()? {
             self.validate_court_stage(&stage).map_err(invalid)?;
+        } else if self.is_mainnet() {
+            return Err(invalid("Mainnet P2 requires its selected Court predecessor"));
         }
         let (assignment, generation, successor) = unsigned_successor(state)?;
         if (assignment, generation, successor) != (self.rules.predecessor_assignment, self.rules.predecessor_generation, self.rules.first_assignment) {
@@ -406,9 +522,16 @@ impl PublicActivationV1 {
                 "ioAvailable": self.rules.shared.io_available, "transportAvailable": self.rules.shared.transport_available,
             },
             "canonicalHex": faster_hex::hex_string(&bytes),
-            "scope": "public testnet-12 P2/KEY06/PLAN6; explicit activation; original contracts retain their signed terms",
+            "scope": if self.is_mainnet() { "Mainnet P2/KEY06/PLAN6 with selected Court" }
+                else { "public testnet-12 P2/KEY06/PLAN6; explicit activation; original contracts retain their signed terms" },
         });
         if let Some(adoption) = self.adoption_v2 {
+            if self.version == MAINNET_MDC_VERSION {
+                let parent = adoption.adoption_parent;
+                let digest = history::approved_opening(self.manifest.network, parent.block, parent.palw_state,
+                    self.manifest.activation_daa).map_err(invalid)?;
+                view["mdcOpeningId"] = serde_json::json!(digest);
+            }
             view["adoptionV2"] = serde_json::to_value(adoption).map_err(invalid)?;
             view["calendarId"] = serde_json::json!(adoption.calendar.id().map_err(invalid)?);
         }

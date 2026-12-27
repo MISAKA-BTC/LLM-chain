@@ -68,6 +68,7 @@ fn exec_native_group_checks_every_mass_axis_utxo_and_duplicate_input() {
     assert!(!native_group_fits(&rows, &params, &reserved, &mut utxo));
     let mut duplicate = b.clone();
     duplicate.inputs[0].previous_outpoint = a.inputs[0].previous_outpoint;
+    duplicate.finalize();
     assert!(!native_group_fits(&[&a, &duplicate], &params, &HashSet::new(), &mut utxo));
 
     let calculator = MassCalculator::new_with_consensus_params(&params);
@@ -182,4 +183,63 @@ fn legacy_nonpaid_close_keeps_its_original_producer_path() {
     let mut trailing = tx.clone();
     trailing.payload.push(0);
     assert!(!has_legacy_nonpaid_exec(&trailing, &palw_t12_shipped_params()));
+}
+
+#[test]
+fn paid_exec_rechecks_witness_and_protected_inputs_after_refill() {
+    let group = [row(EXEC_CLOSE_CARRIER_TAG, 1), row(BALLOT_PROGRAM_TAG, 2), row(panel_payee::TAG, 3)];
+    let bond = TransactionOutpoint::new(Hash64::from_u64_word(40), 1);
+    let packet = PaidExecTemplatePacket::from_members(&group.iter().collect::<Vec<_>>(), HashSet::from([bond]));
+    let mut alternative = group[1].clone();
+    alternative.inputs[0].signature_script.push(9);
+    alternative.finalize();
+    assert_eq!(alternative.id(), group[1].id());
+    assert!(!packet.all_members_present(&[&group[0], &group[1], &group[2], &alternative]));
+    assert!(!packet.all_members_present(&[&group[0], &group[1], &group[2], &group[0]]));
+    let ordinary = row(b"separate", 8);
+    assert!(packet.all_members_present(&[&ordinary, &group[2], &group[1], &group[0]]));
+    for point in [bond, group[0].inputs[0].previous_outpoint] {
+        let mut competing = row(b"competing", 9);
+        competing.inputs[0].previous_outpoint = point;
+        competing.finalize();
+        let mut txs = group.to_vec();
+        txs.push(competing);
+        txs.push(ordinary.clone());
+        assert!(!packet.complete(&txs));
+        let mut fees = vec![1, 2, 3, 4, 5];
+        packet.remove_if_incomplete(&mut txs, &mut fees);
+        assert_eq!(txs, [ordinary.clone()]);
+        assert_eq!(fees, [5]);
+    }
+    let mut txs = vec![group[0].clone(), ordinary.clone(), alternative, group[2].clone()];
+    let mut fees = vec![1, 2, 3, 4];
+    packet.remove_if_incomplete(&mut txs, &mut fees);
+    assert_eq!(txs, [ordinary]);
+    assert_eq!(fees, [2]);
+}
+
+#[test]
+fn paid_exec_cannot_depend_on_unconfirmed_change_in_either_order() {
+    let mut params = palw_t12_shipped_params();
+    params.max_block_mass = u64::MAX / 4;
+    let close = row(EXEC_CLOSE_CARRIER_TAG, 1);
+    let mut program = row(BALLOT_PROGRAM_TAG, 2);
+    program.inputs[0].previous_outpoint = TransactionOutpoint::new(close.id(), 0);
+    program.finalize();
+    for rows in [[&close, &program], [&program, &close]] {
+        assert!(!native_group_fits(&rows, &params, &HashSet::new(), &mut utxo));
+    }
+}
+
+#[test]
+fn paid_exec_defers_stale_slot_before_charging_the_next_jobs_signature_budget() {
+    assert!(paid_window_fits(10, 19, 10..20, 10..=20, Some(19)));
+    assert!(paid_window_fits(19, 19, 10..20, 10..=20, None));
+    assert!(!paid_window_fits(9, 19, 10..20, 9..=20, None));
+    assert!(!paid_window_fits(20, 19, 10..20, 10..=20, None));
+    assert!(!paid_window_fits(10, 20, 10..20, 10..=20, None));
+    assert!(!paid_window_fits(10, 19, 10..20, 11..=20, None));
+    assert!(!paid_window_fits(10, 19, 10..20, 10..=19, None));
+    assert!(!paid_window_fits(10, 19, 10..20, 10..=20, Some(18)));
+    assert!(!paid_window_fits(19, 18, 10..20, 10..=20, Some(18)));
 }

@@ -88,7 +88,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 input.compare_replay(other)?;
             }
             let opening = input.opening;
-            let limit = input.profile.mdc.ok_or("missing MDC profile")?.supply_limit;
+            let terms = input.profile.mdc.ok_or("missing MDC profile")?;
+            let mainnet_terms = kaspa_consensus_core::palw_state_v2::moe3_order::batch::mdc::Trial::MAINNET_V4;
+            let limit = terms.supply_limit;
             let sources = input.sources.len();
             let digest = state.mdc24_migration_digest(input)?;
             let remaining = limit
@@ -98,6 +100,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             (
                 Some(digest),
                 Some(json!({
+                    "matchesMainnetV4MonetaryTerms":terms == mainnet_terms,
+                    "supplyLimitSompi":limit.to_string(), "maturityDaa":terms.maturity_daa,
                     "cutMs":opening.cut_ms, "sourceCount":sources, "issuedSompi":opening.issued_total.to_string(),
                     "issued30dSompi":(opening.issued_total-opening.issued_before_window).to_string(),
                     "reserved30dSompi":opening.reserved_window.to_string(), "outstandingSompi":opening.outstanding.to_string(),

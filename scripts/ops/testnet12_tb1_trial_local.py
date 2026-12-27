@@ -36,7 +36,11 @@ HOST = '127.0.0.1'
 
 
 def space(root):
-    require(shutil.disk_usage(root).free >= 12*(1 << 30), 'below 12 GiB stop threshold')
+    free = shutil.disk_usage(root).free
+    if free < 12*(1 << 30):
+        error = ValueError('below 12 GiB stop threshold')
+        error.free_bytes = free
+        raise error
 
 
 def binaries(build):
@@ -109,15 +113,20 @@ def first_candidate():
                 descriptor=digest(src['descriptor']), programDisclosureHex=src['programDisclosureHex'])
 
 
+def inspect_genesis(root, node, profile, *extra):
+    # Match the supervised node's main stack even from an ordinary Mac shell.
+    argv = [*node_stack_prefix(), node, '--print-paid-devnet-genesis', *profile, *extra]
+    return decode(subprocess.check_output(argv, cwd=root, env=environment(root), timeout=120))
+
+
 def inspect_listing(root, cfg, after):
     """Only the verified node which will run this session may project its MAD2 opening."""
     from testnet12_tb1_edge_model_gate import check_deferred_listing, digest
     check_deferred_listing(after)
     candidate = first_candidate()
     node = Path(cfg['build']['directory'])/'bin'/NODE
-    result = decode(subprocess.check_output(
-        [node, '--print-paid-devnet-genesis', *cfg['profile'], *cfg['extra'],
-         '--tb1-first-listing', canonical(candidate).decode()], cwd=root, env=environment(root), timeout=120))
+    result = inspect_genesis(root, node, cfg['profile'], *cfg['extra'],
+                             '--tb1-first-listing', canonical(candidate).decode())
     opening = result.pop('firstListing', None)
     require(canonical(result) == canonical(after) and isinstance(opening, dict), 'wrong first listing node or profile')
     wire = bytes.fromhex(''.join(candidate[k] for k in ('classId', 'inventoryRoot', 'container', 'programDisclosureHex')))
@@ -183,8 +192,7 @@ def prepare(root, build, trial_file, activation, base, *, edge_spec=None, first_
     require(artifacts['commit'] in version.split(), 'CLI commit mismatch')
 
     def inspect(*extra):
-        return decode(subprocess.check_output([build/'bin'/NODE, '--print-paid-devnet-genesis', *profile, *extra],
-                                              cwd=root, env=env, timeout=120))
+        return inspect_genesis(root, build/'bin'/NODE, profile, *extra)
 
     before = inspect()
     if first_exec_v4:

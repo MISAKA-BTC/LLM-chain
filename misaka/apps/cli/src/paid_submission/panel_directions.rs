@@ -227,6 +227,12 @@ pub(super) async fn warm(signers: &mut [Signer], registration: &Path) -> CliResu
     Ok(())
 }
 
+/// Only cancel unopened waiting payees before deferring an unsigned job.
+/// No exchange has started. Funding pins and signing journals stay intact.
+pub(super) fn drop_warm_sessions(signers: &mut [Signer]) {
+    for signer in signers { drop(signer.session.take()); }
+}
+
 pub(super) fn check_sessions(signers: &mut [Signer]) -> CliResult {
     for child in signers.iter_mut().filter_map(|s| s.session.as_mut()) {
         payee_session::alive(child)?;
@@ -380,6 +386,36 @@ fn add_direction(
     Ok(())
 }
 
+fn planned_payees(state: &PalwChainStateV2, daa: u64, signers: &[Signer]) -> Result<Vec<panel_payee::Payee>, CliError> {
+    let mut planned = Vec::with_capacity(signers.len());
+    for signer in signers {
+        let bond = PalwBondKeyV2(signer.bond);
+        let row = state.bond(&bond).filter(|row| row.registered_daa <= daa)
+            .ok_or_else(|| error("missing PANEL payee bond at EXEC close"))?;
+        planned.push((signer.actor, bond, row.payout_payload));
+    }
+    Ok(planned)
+}
+
+// A merge changes the freeze. No individual draft direction can be
+// carried over. The producer needs the entire selected set before signing.
+pub(super) fn check_shared_plan(
+    state: &PalwChainStateV2, daa: u64, candidates: &[(Hash64, u64)], signers: &[Signer],
+) -> CliResult {
+    check_shared_payees(candidates, planned_payees(state, daa, signers)?)
+}
+
+fn check_shared_payees(candidates: &[(Hash64, u64)], planned: Vec<panel_payee::Payee>) -> CliResult {
+    let mut verified = Vec::new();
+    for payee in planned {
+        add_direction(candidates, &mut verified, payee)?;
+    }
+    if verified.len() != candidates.len() {
+        return Err(error("shared EXEC needs a funded signer for every selected PANEL candidate"));
+    }
+    Ok(())
+}
+
 fn check_planned_payees(
     candidates: &[(Hash64, u64)],
     mut retained: Vec<panel_payee::Payee>,
@@ -411,13 +447,7 @@ pub(super) fn check_before_registration(
     let policy = public_panel_policy(params, daa).map_err(error)?;
     let freeze: Hash64 = serde_json::from_value(report["freeze"].clone()).map_err(error)?;
     let verified = panel_payee::verify_payloads(state, chain, &freeze.as_bytes(), daa, retained.iter().copied()).map_err(error)?;
-    let mut planned = Vec::with_capacity(signers.len());
-    for signer in signers {
-        let bond = PalwBondKeyV2(signer.bond);
-        let row = state.bond(&bond).filter(|row| row.registered_daa <= daa)
-            .ok_or_else(|| error("missing PANEL payee bond at EXEC close"))?;
-        planned.push((signer.actor, bond, row.payout_payload));
-    }
+    let planned = planned_payees(state, daa, signers)?;
     check_planned_payees(&policy.candidates, verified, planned, actors)
 }
 
@@ -458,6 +488,23 @@ fn check_draw_payees(candidates: &[(Hash64, u64)], executor: Hash64, producer: H
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_preflight_cannot_count_an_individual_draft_payee() {
+        let [a, b, c] = [1, 2, 3].map(Hash64::from_u64_word);
+        let candidates = [(a, 1), (b, 1), (c, 1)];
+        let bond = |n| PalwBondKeyV2(TransactionOutpoint::new(a, n));
+        let planned = vec![(a, bond(1), a), (b, bond(2), b)];
+        assert!(check_shared_payees(&candidates, planned.clone()).is_err());
+        for third in [(a, bond(3), c), (c, bond(2), c)] {
+            let mut duplicate = planned.clone();
+            duplicate.push(third);
+            assert!(check_shared_payees(&candidates, duplicate).is_err());
+        }
+        let mut all = planned;
+        all.push((c, bond(3), c));
+        assert!(check_shared_payees(&candidates, all).is_ok());
+    }
 
     #[test]
     fn individual_preflight_combines_retained_directions_and_planned_signers() {

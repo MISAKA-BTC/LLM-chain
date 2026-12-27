@@ -55,6 +55,12 @@ impl DecoderWork {
         ))
     }
 
+    /// Input is fixed at construction. A local checkpoint can rebind it
+    /// without allocating an executor or evaluating any decoder positions.
+    pub fn input_commitment(&self) -> Result<(u64, Hash64), String> {
+        Ok((self.trees[0].leaf_count(), self.root(1)?))
+    }
+
     pub fn position(&mut self, pos: u32, tiles: u64, root: Hash64, readout: Option<(u64, &[u8])>) -> Result<(), String> {
         if pos != self.positions || tiles == 0 || readout.is_some() != (pos >= self.input_len - 1) {
             return Err("unexpected decoder work position".into());

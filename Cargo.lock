@@ -3923,6 +3923,7 @@ dependencies = [
  "rand 0.8.6",
  "rand_distr 0.4.3",
  "rayon",
+ "reqwest",
  "rocksdb",
  "secp256k1",
  "serde",

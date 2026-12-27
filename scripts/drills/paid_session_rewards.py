@@ -392,7 +392,8 @@ def trace_source_requests(publications, producer_lines, installed=()):
     pattern = re.compile(
         r'\[palw-producer\] award_source phase=(\w+) parent=([0-9a-f]{128}) claim=([0-9a-f]{128}) '
         r'reservation=([0-9a-f]{128}) contract=(Legacy|Expiry|Deferred) '
-        r'bucket=(?:None|Some\(([0-9]{1,20})\)) block=(?:None|Some\(([0-9a-f]{128})\))$')
+        r'bucket=(?:None|Some\(([0-9]{1,20})\)) block=(?:None|Some\(([0-9a-f]{128})\))'
+        r'(?: template=([0-9a-f]{128}))?$')
     pre_draw = ('read', 'funding_checked', 'zero_issuance')
     draws = ('class_lost', 'network_check_error', 'network_lost', 'draw_won')
     blocks = ('submitting', 'submitted', 'external_selected')
@@ -404,9 +405,10 @@ def trace_source_requests(publications, producer_lines, installed=()):
         if not match:
             malformed += 1
             continue
-        phase, parent, claim, reservation, contract, bucket, block = match.groups()
+        phase, parent, claim, reservation, contract, bucket, block, template = match.groups()
         if (phase not in pre_draw + draws + blocks or (bucket is None) != (phase in pre_draw)
                 or (block is not None) != (phase in blocks) or (bucket and int(bucket) >= 2**64)
+                or (template is not None and (bucket is None or int(bucket) >= 1 << 42))
                 or block == '0'*128):
             malformed += 1
             continue
@@ -417,11 +419,20 @@ def trace_source_requests(publications, producer_lines, installed=()):
             continue
         recorded += 1
         require(recorded <= 16384, 'excessive source observations')
-        row['events'].append(dict(line=line_number, phase=phase, contract=contract,
-                                  bucket=None if bucket is None else int(bucket), block=block))
+        event = dict(line=line_number, phase=phase, contract=contract,
+                     bucket=None if bucket is None else int(bucket), block=block)
+        if template is not None:
+            event['template'] = template
+        row['events'].append(event)
 
     for row in requests.values():
         phases = [event['phase'] for event in row['events']]
         row['phaseCounts'] = {phase: phases.count(phase) for phase in pre_draw + draws + blocks}
+        # A bucket is local to a template. Never infer distinct jobs or
+        # independent lotteries from a legacy log or a count of draws.
+        tagged = [(e['template'],e['bucket']) for e in row['events'] if e['phase'] in draws and 'template' in e]
+        if tagged:
+            row['drawCoordinates'] = dict(observed=len(tagged), distinct=len(set(tagged)),
+                repeated=len(tagged)-len(set(tagged)), untagged=sum(row['phaseCounts'][p] for p in draws)-len(tagged))
     return dict(diagnosticOnly=True, qualification=False, settlement=None, selectedAward=None,
                 requests=list(requests.values()), unmatchedProducerRows=unmatched, malformedProducerRows=malformed)

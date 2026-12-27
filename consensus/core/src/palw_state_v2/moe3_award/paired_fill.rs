@@ -166,8 +166,14 @@ fn stage_full_source_fill(
     {
         return Err(bad("v5 settlement priced a different source or market"));
     }
-    let mut receipt = plan.receipt_after;
+    // Apply from the selected, unfilled receipt. The plan's terminal
+    // amounts are an expectation, never an input that can be paid again.
+    let mut receipt = builder.state.moe3_award_receipt(claim).ok_or(bad("v5 settlement lost the opening award"))?;
+    receipt.bft_paid = plan.receipt_after.bft_paid;
     install_market(builder, candidate, &mut receipt, quote)?;
+    if receipt != plan.receipt_after {
+        return Err(bad("v5 settlement differs from the quoted award"));
+    }
     for (payee, amount) in plan.service_payments {
         builder.add_panel_payout(payee, amount)?;
     }

@@ -139,10 +139,12 @@ pub async fn deposit_lock(
     }
     let timeout_daa_score = nv.virtual_daa.saturating_add(timeout_daa_delta);
     let fundings: Vec<(TransactionOutpoint, UtxoEntry)> = selected.iter().map(|u| (u.outpoint, u.entry.clone())).collect();
+    crate::wallet::ordinary_locks::check(&nv, None, fundings.iter().map(|(point, _)| *point)).await?;
     let tx = key
         .build_funded_deposit_lock_tx_multi(amount_sompi, destination.bytes, timeout_daa_score, claim_tip_sompi, &fundings, fee_sompi)
         .map_err(|e| generic(format!("build deposit-lock: {e}")))?;
     let txid = if yes {
+        crate::wallet::ordinary_locks::signed(&nv, &tx).await?;
         Some(
             nv.client
                 .submit_transaction(RpcTransaction::from(&tx), false)

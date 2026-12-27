@@ -66,7 +66,7 @@ fn read_bytes(path: &Path, limit: usize) -> Result<Option<Vec<u8>>, CliError> {
     Ok(Some(bytes))
 }
 
-pub(super) fn read<T: DeserializeOwned>(path: &Path, limit: usize) -> Result<Option<T>, CliError> {
+pub(crate) fn read<T: DeserializeOwned>(path: &Path, limit: usize) -> Result<Option<T>, CliError> {
     read_bytes(path, limit)?.map(|bytes| serde_json::from_slice(&bytes).map_err(error)).transpose()
 }
 
@@ -90,7 +90,7 @@ pub(super) fn retain<T: Serialize>(path: &Path, value: &T, limit: usize) -> CliR
     }
 }
 
-fn private_directory(path: &Path) -> CliResult {
+pub(crate) fn private_directory(path: &Path) -> CliResult {
     match fs::DirBuilder::new().mode(0o700).create(path) {
         Ok(()) => {
             if let Some(parent) = path.parent() { File::open(parent).and_then(|f| f.sync_all()).map_err(error)?; }
@@ -128,7 +128,7 @@ pub(crate) struct Pending {
 impl Journal {
     /// A retained outer reservation proves the scope was already fsynced.
     /// Its absence is data loss, never evidence that signing did not begin.
-    pub(super) fn resume(directory: &Path, binding: Hash64) -> Result<Self, CliError> {
+    pub(crate) fn resume(directory: &Path, binding: Hash64) -> Result<Self, CliError> {
         let metadata = directory.symlink_metadata().map_err(error)?;
         if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 {
             return Err(error("protected stop: reserved signing directory is absent or invalid"));

@@ -653,6 +653,20 @@ pub(crate) async fn submit_move(
         return Ok(());
     }
     let txid = tx.id();
+    crate::wallet::ordinary_locks::signed(nv, &tx).await?;
+    send_move(nv, &tx).await?;
+    match ctx.output {
+        OutputFormat::Json => println!(
+            "{}",
+            serde_json::json!({ "ok": true, "submitted": true, "txid": txid.to_string(), "fee_sompi": fee, "move": what })
+        ),
+        _ => println!("submitted {txid} — {what} (fee {fee} sompi); the fold applies it in the block that accepts the carrier"),
+    }
+    Ok(())
+}
+
+pub(crate) async fn send_move(nv: &crate::wallet::NodeView, tx: &kaspa_consensus_core::tx::Transaction) -> CliResult {
+    let txid = tx.id();
     // Record the first attempt even if the RPC response is lost. No raw
     // transaction, keys, signature, or quote is written to the timing stream.
     if tx.payload.starts_with(kaspa_consensus_core::palw_state_v2::moe3_order::TAG)
@@ -669,17 +683,11 @@ pub(crate) async fn submit_move(
             }
         }
     }
-    nv.client
-        .submit_transaction((&tx).into(), false)
+    let actual = nv.client
+        .submit_transaction(tx.into(), false)
         .await
         .map_err(|e| CliError::rpc(&e, CliError::new(exit::GENERIC, format!("submit the carrier {txid}: {e}"))))?;
-    match ctx.output {
-        OutputFormat::Json => println!(
-            "{}",
-            serde_json::json!({ "ok": true, "submitted": true, "txid": txid.to_string(), "fee_sompi": fee, "move": what })
-        ),
-        _ => println!("submitted {txid} — {what} (fee {fee} sompi); the fold applies it in the block that accepts the carrier"),
-    }
+    if actual != txid { return Err(CliError::generic("node acknowledged a different transaction ID")); }
     Ok(())
 }
 
@@ -758,6 +766,7 @@ pub async fn seed(ctx: &Ctx, ks: &crate::keys::KeySource, line_id: &str, msk_tex
         ));
     }
     let sink = TransactionOutput::new(msk_seed, palw_model_sink_spk_v1(&line));
+    crate::wallet::ordinary_locks::check(&nv, None, funding.iter().map(|(point, _)| *point)).await?;
     let (tx, fee) = build_move_carrier_multi(&key, &nv, &object, &funding, vec![sink])?;
     if ctx.output != OutputFormat::Json {
         println!("seed {} into line {line}", msk(msk_seed));
@@ -915,6 +924,7 @@ pub async fn buy(ctx: &Ctx, ks: &crate::keys::KeySource, line_id: &str, msk_text
         .find(|(_, e)| e.amount > msk_in.saturating_add(kaspa_pq_validator_core::PALW_TX_FEE_FLOOR_SOMPI))
         .ok_or_else(|| CliError::new(exit::GENERIC, format!("no mature, unbonded UTXO at {addr} holds {} plus a fee", msk(msk_in))))?;
     let sink = TransactionOutput::new(msk_in, palw_model_sink_spk_v1(&line));
+    crate::wallet::ordinary_locks::check(&nv, None, [outpoint]).await?;
     let (tx, fee) = build_move_carrier(&key, &nv, &object, outpoint, &entry, vec![sink])?;
     if ctx.output != OutputFormat::Json {
         println!("buy {} of line {line}", msk(msk_in));
@@ -1059,6 +1069,7 @@ pub async fn sell(
         .into_iter()
         .next()
         .ok_or_else(|| CliError::new(exit::GENERIC, format!("no mature, unbonded UTXO at {addr} to fund the carrier")))?;
+    crate::wallet::ordinary_locks::check(&nv, None, [outpoint]).await?;
     let (tx, fee) = build_move_carrier(&key, &nv, &object, outpoint, &entry, Vec::new())?;
     if ctx.output != OutputFormat::Json {
         let terms = line_row(&nv, &line).await;

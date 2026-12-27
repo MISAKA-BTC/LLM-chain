@@ -333,6 +333,55 @@ CLIはwork順に正規化してcredit_setを導出する。freezeに `credit_set
 GにはSCHEDULE policyのgenerationを指定する。台帳は受理時に正規枝の予約状態、slot窓終了、
 または失効・無効化の原因を照合する。両コマンドともRPC接続・鍵・署名を要しない。
 
+<a id="schedule-handoff"></a>
+### EXEC_TX予約の自動引渡し
+
+同じ `misaka mining prepare-schedule-reservation` で、REQUEST.json の `freeze` と同じ階層に
+`automatic` を指定すると同期済みノードに接続する。手動の `credits` と `tx_budgets` は省略する。
+`automatic.assignment` は既存の役務割当ID、`automatic.count` は先頭回で使う生成権の件数。
+任意の `automatic.following` は追加する回の `freeze` と `count` を持つオブジェクトの配列。
+同一世代・同一回の重複は拒否する。`--candidate-policy` には発効済みの日程を指定し、
+`--output-dir` は当該Holderの既存の `approved-ASSIGNMENT` とする。手数料計画に当該packetの承認が必要。
+このコマンドが作るものは未署名のファイルであり、稼働中のHolderが受理すれば既存の承認範囲で署名と支出が発生し得る。
+
+<a id="exec-reservation-ranges"></a>
+#### 予約する生成権の指定
+
+EXEC_TX v2 で承認済みの集合を指定するには、先頭回の `automatic.approved_ranges` または
+各回の `automatic.following[i].approved_ranges` を使う。以下は各回の設定の抜粋。
+B は同じ予算ID（128桁の16進数）に置き換える。
+
+```json
+{
+  "count": 3,
+  "approved_ranges": [
+    {"budget": "B", "first": 0, "end_exclusive": 1},
+    {"budget": "B", "first": 2, "end_exclusive": 4}
+  ]
+}
+```
+
+この例では番号0、2、3を予約する。再編で1が空いても代用しない。末尾は含めず、複数予算を
+指定しても合計を `count` と一致させる。範囲の重複、別の回との二重指定、計画の上限超過、
+承認済みの集合との不一致は拒否する。指定のない回は失効の早い単一予算から順に探す。
+ほかの有効な回に明示した生成権はこの自動選択から外す。指定自体に台帳を拘束する効力はない。
+オフラインで同じ集合を準備する場合は最上位の `tx_budgets` に同じ配列を指定する。
+
+CLIは承認済みアンカーの全計画と保持履歴を同時に照合する。予約前に元の委員と鍵、
+計画の `reservation_intent`、生成権、制御枠を除いた利用可能枠を確認する。
+選択先端が変わった読取りは破棄し、次の巡回で取得し直す。再起動時に既存ファイルを置き換えない。
+再編で条件を失った回は元の期限内だけ待機する。ほかの回に同じ生成権を流用しない。
+
+| 出力 | 判定 |
+| --- | --- |
+| `staged` | 当該packetを書き出した。Holderの取込みと署名はこの時点では未確認。 |
+| `handoffWaiting` | `waiting` は全待機件数、`awaitingSchedule` は日程待ちの件数。`recheckingRounds`（既存ファイルの再確認）、`awaitingSlots`（枠）、`awaitingPermits`（生成権）、`awaitingReservation`（予約条件）はそれぞれ [世代, 回] の配列。 |
+| `handoffComplete` / `handoffPartial` / `handoffExpired` | 全件引渡し又は凍結済み、一部期限切れ、全件期限切れを区別する。`staged` は最終巡回の新規引渡し、`recovered` は同巡回の再確認済み、`frozen` は選択台帳で凍結済み。`handedOffOrFrozen` はその合計。 |
+
+残り枠と公開先行期間が等しい場合、現在の時計より前の未使用の制御枠で凍結でき、
+最早公開時点から先行期間を確保できるときだけ候補に残す。Holderは署名前に実際の候補の
+Blue・DAAと元の日程を再照合する。実際の署名・費用はHolderのjournalで確認する。凍結後の公開、割当の使用、EXECの配信と市場の正規取込みは別に追跡する。
+
 ### SCHEDULE割当を使うPXE2 producer
 
 役務Bondの通常nodeは、TX候補とSLICE候補について同じnative readerから署名できるroundを読む。

@@ -187,45 +187,79 @@ pub(crate) fn gc_shared_claim_v1(dir: &Path, claim: Hash64, material_until: u64,
     }
 }
 
-/// Service-wide, keyless retirement of claim-scoped shared public material. One native page of
-/// at most 64 expiry rows is read at a time; metadata is acknowledged only after the files are
-/// gone, and a refused ACK (a changed union) restarts the bounded scan.
+pub(crate) type CacheGcCursorV1 = Option<(u64, Hash64)>;
+type CacheGcPageV1<L> = (Hash64, u64, Vec<L>, CacheGcCursorV1);
+
+/// Only the cursor survives between ticks. An expired lease is frozen by the
+/// native store, but a database swap can replace it with a protected lease.
+/// Re-read exactly one row inside the active database and pruning guards.
+/// No worker queue, await or manager re-entry separates that read from unlink.
+pub(crate) fn gc_one_v1<L: Copy + Eq>(
+    manager: &kaspa_consensusmanager::ConsensusManager,
+    consensus: &dyn kaspa_consensus_core::api::ConsensusApi,
+    read: impl Fn() -> Result<CacheGcPageV1<L>, String>,
+    deadline: impl FnOnce(L) -> Result<u64, String>,
+    remove: impl FnOnce(L, u64) -> Result<bool, String>,
+    acknowledge: impl FnOnce(L) -> Result<bool, String>,
+) -> (CacheGcCursorV1, Result<(), String>) {
+    let (point, daa, rows, next) = match read() {
+        Ok(page) => page,
+        Err(error) => return (None, Err(error)),
+    };
+    let lease = match rows.as_slice() {
+        [] => return (next, Ok(())),
+        [lease] => *lease,
+        _ => return (None, Err("native cache GC page exceeds one requested row".into())),
+    };
+    let confirmed = manager.try_current_cache_gc_v1(consensus, || -> Result<bool, String> {
+        let (current, irreversible, live, _) = read()?;
+        if point != current || daa != irreversible || live.as_slice() != [lease] || irreversible <= deadline(lease)? {
+            return Ok(false);
+        }
+        if remove(lease, irreversible)? {
+            return acknowledge(lease);
+        }
+        // An incomplete scope remains eligible on the next sweep. Let later
+        // scopes advance even if one directory takes many bounded slices.
+        Ok(true)
+    });
+    match confirmed {
+        Some(Ok(true)) => (next, Ok(())),
+        Some(Err(error)) => (next, Err(error)),
+        None | Some(Ok(false)) => (None, Ok(())),
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct SharedClaimCacheGcV1 {
-    after: Option<(u64, Hash64)>,
-    irreversible_daa: u64,
-    queued: std::collections::VecDeque<kaspa_consensus_core::palw_prefix_history_v1::PalwSharedClaimCacheLeaseV1>,
+    after: CacheGcCursorV1,
 }
 
 impl SharedClaimCacheGcV1 {
-    pub(crate) async fn tick_v1(&mut self, session: &kaspa_consensusmanager::ConsensusProxy, directory: &Path) -> Result<(), String> {
-        if self.queued.is_empty() {
-            let after = self.after;
-            let page = session.clone().spawn_blocking(move |c| c.palw_shared_claim_cache_gc_page_v1(after, 64)).await?;
-            if page.leases.len() > 64 {
-                return Err("native shared cache GC metadata exceeds bounded page".into());
-            }
-            self.after = page.next;
-            self.irreversible_daa = page.irreversible_daa;
-            self.queued.extend(page.leases);
-        }
-        let Some(lease) = self.queued.pop_front() else { return Ok(()) };
-        if self.irreversible_daa <= lease.material_until_daa {
-            return Ok(());
-        }
+    pub(crate) async fn tick_v1(
+        &mut self,
+        manager: &std::sync::Arc<kaspa_consensusmanager::ConsensusManager>,
+        session: &kaspa_consensusmanager::ConsensusProxy,
+        directory: &Path,
+    ) -> Result<(), String> {
+        let after = self.after;
+        let manager = manager.clone();
         let directory = directory.to_path_buf();
-        let irreversible = self.irreversible_daa;
-        let done =
-            tokio::task::spawn_blocking(move || gc_shared_claim_v1(&directory, lease.claim, lease.material_until_daa, irreversible))
-                .await
-                .map_err(|e| format!("bounded shared cache GC worker failed: {e}"))??;
-        if done {
-            let accepted = session.clone().spawn_blocking(move |c| c.palw_shared_claim_cache_gc_ack_v1(lease)).await?;
-            if !accepted {
-                self.after = None;
-            }
-        }
-        Ok(())
+        let (next, result) = session.clone().spawn_blocking(move |c| {
+            gc_one_v1(
+                &manager,
+                c,
+                || {
+                    let page = c.palw_shared_claim_cache_gc_page_v1(after, 1)?;
+                    Ok((page.pruning_block, page.irreversible_daa, page.leases, page.next))
+                },
+                |lease| lease.check_v1().map(|()| lease.material_until_daa),
+                |lease, daa| gc_shared_claim_v1(&directory, lease.claim, lease.material_until_daa, daa),
+                |lease| c.palw_shared_claim_cache_gc_ack_v1(lease),
+            )
+        }).await;
+        self.after = next;
+        result
     }
 }
 
@@ -262,8 +296,88 @@ impl Drop for PartialV1 {
 }
 
 #[cfg(test)]
+pub(crate) mod gc_fixture_v1 {
+    use super::*;
+    use kaspa_consensus_core::palw_prefix_history_v1::*;
+    use std::{collections::VecDeque, sync::Mutex};
+
+    #[derive(Default)]
+    pub(crate) struct Native {
+        pub shared: Mutex<VecDeque<PalwSharedClaimCacheGcPageV1>>,
+        pub staged: Mutex<VecDeque<PalwStagedCacheGcPageV1>>,
+        pub acknowledgements: Mutex<Vec<Hash64>>,
+    }
+
+    impl kaspa_consensusmanager::ConsensusCtl for Native {
+        fn start(&self) -> Vec<std::thread::JoinHandle<()>> { vec![] }
+        fn stop(&self) {}
+        fn make_active(&self) {}
+    }
+
+    impl kaspa_consensus_core::api::ConsensusApi for Native {
+        fn palw_shared_claim_cache_gc_page_v1(
+            &self, _: CacheGcCursorV1, limit: usize,
+        ) -> Result<PalwSharedClaimCacheGcPageV1, String> {
+            assert_eq!(limit, 1);
+            self.shared.lock().unwrap().pop_front().ok_or_else(|| "IBD in progress".into())
+        }
+
+        fn palw_staged_cache_gc_page_v1(
+            &self, _: CacheGcCursorV1, limit: usize,
+        ) -> Result<PalwStagedCacheGcPageV1, String> {
+            assert_eq!(limit, 1);
+            self.staged.lock().unwrap().pop_front().ok_or_else(|| "IBD in progress".into())
+        }
+
+        fn palw_shared_claim_cache_gc_ack_v1(&self, lease: PalwSharedClaimCacheLeaseV1) -> Result<bool, String> {
+            self.acknowledgements.lock().unwrap().push(lease.claim);
+            Ok(true)
+        }
+
+        fn palw_staged_cache_gc_ack_v1(&self, lease: PalwStagedCacheLeaseV1) -> Result<bool, String> {
+            self.acknowledgements.lock().unwrap().push(lease.seed_id);
+            Ok(true)
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn shared_gc_rechecks_point_clock_and_reprotection_before_unlink() {
+        use kaspa_consensus_core::palw_prefix_history_v1::{PalwSharedClaimCacheGcPageV1, PalwSharedClaimCacheLeaseV1};
+        use std::sync::Arc;
+        let native = Arc::new(gc_fixture_v1::Native::default());
+        let manager = Arc::new(kaspa_consensusmanager::ConsensusManager::from_consensus(native.clone()));
+        let session = manager.consensus().unguarded_session();
+        let dir = tempfile::tempdir().unwrap();
+        let claim = Hash64::from_u64_word(7);
+        let path = path_v1(dir.path(), claim);
+        std::fs::write(&path, b"protected").unwrap();
+        let page = |block, irreversible_daa, material_until_daa| PalwSharedClaimCacheGcPageV1 {
+            pruning_block: Hash64::from_u64_word(block),
+            irreversible_daa,
+            leases: vec![PalwSharedClaimCacheLeaseV1 { claim, material_until_daa }],
+            next: None,
+        };
+        let grant = page(1, 201, 200);
+        let mut gc = SharedClaimCacheGcV1::default();
+        for current in [page(2, 201, 200), page(1, 200, 200), page(1, 201, 250), page(1, 201, 199)] {
+            native.shared.lock().unwrap().extend([grant.clone(), current]);
+            gc.tick_v1(&manager, &session, dir.path()).await.unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), b"protected");
+            assert!(native.acknowledgements.lock().unwrap().is_empty());
+        }
+        native.shared.lock().unwrap().push_back(grant.clone());
+        assert!(gc.tick_v1(&manager, &session, dir.path()).await.is_err());
+        assert!(path.exists());
+        native.shared.lock().unwrap().extend([grant.clone(), grant]);
+        gc.tick_v1(&manager, &session, dir.path()).await.unwrap();
+        assert!(!path.exists());
+        assert_eq!(*native.acknowledgements.lock().unwrap(), vec![claim]);
+    }
+
     #[test]
     fn shared_projection_gc_needs_strictly_irreversible_expiry_and_is_idempotent() {
         let directory = tempfile::tempdir().unwrap();

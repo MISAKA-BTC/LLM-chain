@@ -12,7 +12,7 @@ use crate::{
     config::params::Params,
     palw_fast_final600::{
         ConsensusTimeMs, FastFinalProfileV1,
-        cycle::{CycleLeaseV1, verify_consent, check_source_unsigned, check_selected_duty, LEASE_TAG},
+        cycle::{CycleLeaseV1, verify_consent_at, check_source_unsigned, check_selected_duty, LEASE_TAG},
     },
     palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1, NativeWireShapeV1},
     palw_tb1::stage_capacity::Resources,
@@ -21,8 +21,32 @@ use crate::{
 use borsh::{BorshDeserialize, BorshSerialize};
 use std::{collections::BTreeSet, io};
 mod stock;
+mod history;
+pub use history::selected_ancestor;
+
+/// Local admission diagnostics only. A held lease remains ineligible.
+/// Neither this type nor the worker's retry policy changes the signed fold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum LeaseCapacityHold {
+    #[error("cycle lease preflight lacks current native work headroom")]
+    Work,
+    #[error("cycle range or common native capacity already reserved")]
+    Range,
+    #[error("independent lease cannot hold its own rows and one EXEC/PANEL preparation")]
+    Preparation,
+    #[error("cycle source cannot reserve the additional owner-authorized amount")]
+    Collateral,
+}
+
+impl LeaseCapacityHold {
+    fn refusal(self) -> io::Error {
+        io::Error::new(io::ErrorKind::InvalidData, self)
+    }
+}
+
 mod protected;
 mod capacity_review;
+mod intake_restore;
 pub use capacity_review::native_capacity_review_v1;
 pub use stock::retained_stock;
 pub use protected::{ReviewCourtStockKindV1, available_retained_stock};
@@ -292,6 +316,7 @@ pub fn verify_admission(
     native: &dyn ConsensusApi,
     state: &PalwChainStateV2,
     accepted_block: Hash64,
+    accepted_blue: u64,
     accepted_daa: u64,
     payload: &[u8],
     unspent: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<u64>,
@@ -300,7 +325,7 @@ pub fn verify_admission(
         return Err(invalid("invalid repeated-cycle lease frame"));
     }
     let lease: CycleLeaseV1 = borsh::from_slice(&payload[LEASE_TAG.len()..CycleLeaseV1::SIGNED_BYTES])?;
-    project_admission(params, native, state, accepted_block, accepted_daa, &lease, Some(payload), unspent)
+    project_admission(params, native, state, accepted_block, (accepted_blue, accepted_daa), &lease, Some(payload), unspent)
 }
 
 /// Perform the same source/current-duty/funds/capacity admission projection
@@ -310,11 +335,12 @@ pub fn preflight_unsigned(
     native: &dyn ConsensusApi,
     state: &PalwChainStateV2,
     lease: &CycleLeaseV1,
+    candidate_blue: u64,
     candidate_daa: u64,
     unspent: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<u64>,
 ) -> io::Result<()> {
     let placeholder = state.last_point().ok_or_else(|| invalid("cycle lease needs selected native parent"))?.block;
-    let projected = project_admission(params, native, state, placeholder, candidate_daa, lease, None, unspent)?;
+    let projected = project_admission(params, native, state, placeholder, (candidate_blue, candidate_daa), lease, None, unspent)?;
     check_preparation_headroom(state, &projected.receipt)
 }
 
@@ -322,7 +348,7 @@ pub fn preflight_unsigned(
 /// retain their admission rules. Every actual start rechecks live availability.
 fn check_preparation_headroom(state: &PalwChainStateV2, row: &FastCycleLeaseReceipt) -> io::Result<()> {
     if row.lease.independent() && row.lease.resources.0[5] < stock::first_preparation_stock(state, row)? {
-        return Err(invalid("independent lease cannot hold its own rows and one EXEC/PANEL preparation"));
+        return Err(LeaseCapacityHold::Preparation.refusal());
     }
     Ok(())
 }
@@ -332,14 +358,15 @@ fn project_admission(
     native: &dyn ConsensusApi,
     state: &PalwChainStateV2,
     accepted_block: Hash64,
-    accepted_daa: u64,
+    scores: (u64, u64),
     lease: &CycleLeaseV1,
     payload: Option<&[u8]>,
     mut unspent: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<u64>,
 ) -> io::Result<VerifiedLeaseAdmission> {
     let point = state.last_point().ok_or_else(|| invalid("cycle lease needs selected native parent"))?;
-    if lease.independent() && !params.is_paid_devnet() {
-        return Err(invalid("independent lease requires isolated paid devnet"));
+    let (_, accepted_daa) = scores;
+    if !params.admits_new_cycle_version(lease.version, accepted_daa) {
+        return Err(invalid("cycle lease version is not active at native acceptance"));
     }
     let profile = params.palw_fast_final600_at(accepted_daa).ok_or_else(|| invalid("inactive native cycle profile"))?;
     let policy = params.palw_exec_schedule.ok_or_else(|| invalid("missing funded cycle carrier policy"))?;
@@ -358,11 +385,11 @@ fn project_admission(
             return Err(invalid("cycle lease source differs from authenticated selected history"));
         }
         if let Some(payload) = payload {
-            if *verify_consent(&profile, source, clock, payload)?.lease() != lease {
+            if *verify_consent_at(Some(params), &profile, source, clock, payload)?.lease() != lease {
                 return Err(invalid("cycle consent differs from projected body"));
             }
         } else {
-            check_source_unsigned(&profile, source, clock, &lease)?;
+            check_source_unsigned(Some(params), &profile, source, clock, &lease)?;
         }
         source_checked = true;
         Ok(())
@@ -370,7 +397,7 @@ fn project_admission(
     if lease.source_anchor == point.block {
         check_source(state)?;
     } else {
-        if !native.is_chain_ancestor_of(lease.source_anchor, point.block).map_err(io::Error::other)? {
+        if !selected_ancestor(native, lease.version, lease.source_anchor, point.block)? {
             return Err(invalid("cycle lease source is not in selected history"));
         }
         native.palw_tb1_read_schedule_state(point.block, lease.source_anchor, &mut check_source)?;
@@ -378,7 +405,7 @@ fn project_admission(
     if !source_checked { return Err(io::ErrorKind::WouldBlock.into()); }
     // Ownership and service eligibility are still current at inclusion; a
     // historical signature cannot revive a replaced or expired ROLE.
-    check_selected_duty(&profile, state, clock, &lease)?;
+    check_selected_duty(Some(params), Some(scores), &profile, state, clock, &lease)?;
     let duty = state
         .tb1_common_service_duty(lease.role_assignment)
         .map_err(io::Error::other)?
@@ -401,23 +428,34 @@ fn project_admission(
             if !palw_bond_may_take_work_v2(backing, bundle.state.min_collateral_sompi)
                 || unsigned_current_work_headroom(params, state, &bond, accepted_daa)?
                     < u128::from(lease.per_seat_exposure_sompi) {
-                return Err(invalid("cycle lease preflight lacks current native work headroom"));
+                return Err(LeaseCapacityHold::Work.refusal());
             }
         }
         lot_indices[seat] = source.sequence.checked_add(1).ok_or_else(|| invalid("cycle lot index overflow"))?;
         if backing.operator_id != owner
             || source.owner != owner
             || source.funding != bond
-            || source.reserved.checked_add(lease.per_seat_exposure_sompi).is_none_or(|n| n > backing.collateral)
         {
+            return Err(invalid("cycle source cannot reserve the additional owner-authorized amount"));
+        }
+        let required = source.reserved.checked_add(lease.per_seat_exposure_sompi)
+            .ok_or_else(|| invalid("cycle source cannot reserve the additional owner-authorized amount"))?;
+        if required > backing.collateral {
+            if payload.is_none() {
+                return Err(LeaseCapacityHold::Collateral.refusal());
+            }
             return Err(invalid("cycle source cannot reserve the additional owner-authorized amount"));
         }
     }
     check_lease_carriage(params, &lease)?;
-    if point.block != policy.plan_anchor && !native.is_chain_ancestor_of(policy.plan_anchor, point.block).map_err(io::Error::other)? {
-        return Err(invalid("cycle schedule anchor is not in selected history"));
-    }
-    let plans = SchedulePlan::read_all(native, &policy, point.block)?;
+    let plans = if lease.resident() {
+        SchedulePlan::read_all_resident(native, &policy, point.block)?
+    } else {
+        if point.block != policy.plan_anchor && !native.is_chain_ancestor_of(policy.plan_anchor, point.block).map_err(io::Error::other)? {
+            return Err(invalid("cycle schedule anchor is not in selected history"));
+        }
+        SchedulePlan::read_all(native, &policy, point.block)?
+    };
     if plans.is_empty() {
         return Err(invalid("cycle admission lacks authenticated SCHEDULE plans"));
     }
@@ -425,6 +463,9 @@ fn project_admission(
     let max_live =
         params.palw_tb1_stage_capacity_policy().ok_or_else(|| invalid("missing native TB1 capacity profile"))?.max_open_assignments;
     if !state.fast_cycle_resources_fit(&lease, available, max_live)? || state.fast_cycle_lease(lease.id())?.is_some() {
+        if payload.is_none() {
+            return Err(LeaseCapacityHold::Range.refusal());
+        }
         return Err(invalid("cycle range or common native capacity already reserved"));
     }
     let receipt = FastCycleLeaseReceipt {
@@ -616,6 +657,11 @@ pub(super) fn sweep(builder: &mut TransitionBuilder<'_>, daa: u64, elapsed_clock
             || protected::remaining(&builder.state,id).map_err(|_|INVALID)? != 0 {
             continue;
         }
+        // Closing the last lease disables the recurring fee sweep. Preserve
+        // outstanding service payments and any still-live release material.
+        if lease.resident() && resident_service_outstanding(&builder.state, id)? {
+            continue;
+        }
         let expected = due(&lease);
         let stored: Option<Hash64> = builder.state.kernel_route.as_ref().ok_or(INVALID)?.aux_row(TABLE, &expected);
         if stored != Some(id) {
@@ -777,6 +823,9 @@ pub(super) fn validate_state(state: &PalwChainStateV2) -> Result<(), PalwStateV2
     if found != active {
         return Err(INVALID);
     }
+    // A lease-changing delta and a full restore must enforce the same
+    // bounded live conflicts as an ordinary delta with no lease changes.
+    validate_live(state)?;
     stock::validate_snapshot(state)
 }
 
@@ -805,6 +854,11 @@ fn validate_live(state: &PalwChainStateV2) -> Result<(), PalwStateV2Error> {
     Ok(())
 }
 
+fn resident_service_outstanding(state: &PalwChainStateV2, lease: Hash64) -> Result<bool, PalwStateV2Error> {
+    Ok(state.minimal_review_fees_active_for_lease(lease).map_err(|_| INVALID)?
+        || state.fast_vss_active().map_err(|_| INVALID)?.iter().any(|cycle| cycle.plan.lease == lease))
+}
+
 fn check_released_horizons(state: &PalwChainStateV2, row: &FastCycleLeaseReceipt) -> Result<(), PalwStateV2Error> {
     if row.released_seats == 0 {
         return Ok(());
@@ -813,6 +867,7 @@ fn check_released_horizons(state: &PalwChainStateV2, row: &FastCycleLeaseReceipt
     let elapsed = state.selected_rate_clock_ms().map_err(|_| INVALID)?.ok_or(INVALID)?;
     if point.daa_score < row.lease.original_evidence_until_exclusive_daa
         || row.elapsed_clock(elapsed).map_err(|_| INVALID)?.0 < row.lease.coverage_until_ms
+        || (row.lease.resident() && resident_service_outstanding(state, row.id())?)
     {
         return Err(INVALID);
     }

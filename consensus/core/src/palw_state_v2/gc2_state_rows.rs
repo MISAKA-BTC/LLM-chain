@@ -47,16 +47,16 @@ wire_struct!(super::gc2_protocol_profile::ProtocolProfileRow; u16, IsolatedGc2Ma
 use crate::palw_gc2::public_activation::{PublicActivationV1, PublicServiceRulesV1};
 wire_struct!(PublicServiceRulesV1; u16, Hash64, Hash64, u64, u64,
     crate::palw_tb1::winner_clock::Policy, calendar::SharedSupply);
-use crate::palw_gc2::public_activation::{PublicAdoptionV2, PublicCalendarV2, VERSION, VERSION_V2};
+use crate::palw_gc2::public_activation::{PublicAdoptionV2, PublicCalendarV2, VERSION, VERSION_V2, MAINNET_VERSION, MAINNET_MDC_VERSION};
 wire_struct!(PublicCalendarV2; u64, u64, u8, u32, u32, u16);
 wire_struct!(PublicAdoptionV2; PublicCalendarV2, kaspa_hashes::Hash, CapacityAnchorV1, Hash64);
 impl NativeWireScanV1 for PublicActivationV1 {
     fn scan_native_wire_v1<R: Read>(frame: &mut NativeWireReaderV1<R>) -> io::Result<NativeWireShapeV1> {
         frame.step()?;
         let version = frame.short()?;
-        if !matches!(version, VERSION | VERSION_V2) { return Err(io::Error::new(io::ErrorKind::InvalidData, "unknown public activation row")); }
+        if !matches!(version, VERSION | VERSION_V2 | MAINNET_VERSION | MAINNET_MDC_VERSION) { return Err(io::Error::new(io::ErrorKind::InvalidData, "unknown public activation row")); }
         let shape = IsolatedGc2Manifest::scan_native_wire_v1(frame)?.merge(PublicServiceRulesV1::scan_native_wire_v1(frame)?)?;
-        if version == VERSION_V2 { shape.merge(PublicAdoptionV2::scan_native_wire_v1(frame)?) } else { Ok(shape) }
+        if version != VERSION { shape.merge(PublicAdoptionV2::scan_native_wire_v1(frame)?) } else { Ok(shape) }
     }
 }
 use crate::palw_gc2::capacity_v1::{CapacityAnchorV1, IsolatedCapacityV1};
@@ -84,15 +84,35 @@ impl NativeWireScanV1 for PublicCourtActivationV1 {
     fn scan_native_wire_v1<R: Read>(frame: &mut NativeWireReaderV1<R>) -> io::Result<NativeWireShapeV1> {
         frame.step()?;
         frame.step()?; // u16 version
-        if frame.short()? != public_court_activation_v1::VERSION {
+        let version = frame.short()?;
+        if !matches!(version, public_court_activation_v1::VERSION | public_court_activation_v1::MAINNET_VERSION | public_court_activation_v1::MAINNET_MARKET_VERSION | public_court_activation_v1::MAINNET_MDC_VERSION) {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "unknown public Court activation row"));
         }
         let mut shape = NativeWireShapeV1::default();
         macro_rules! fields {
             ($($ty:ty),*) => { $(shape = shape.merge(<$ty>::scan_native_wire_v1(frame)?)?;)* };
         }
-        fields!(Hash64, Hash64, u64, CapacityAnchorV1, kaspa_hashes::Hash, kaspa_hashes::Hash, kaspa_hashes::Hash, kaspa_hashes::Hash,
+        if version != public_court_activation_v1::VERSION {
+            let mut network = [0u8; 64];
+            let mut genesis = [0u8; 64];
+            frame.step()?;
+            frame.read_exact(&mut network)?;
+            frame.step()?;
+            frame.read_exact(&mut genesis)?;
+            if !crate::palw_gc2::public_activation::mainnet_scope(Hash64::from_bytes(network), Hash64::from_bytes(genesis)) {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid Mainnet Court domain"));
+            }
+        } else {
+            fields!(Hash64, Hash64);
+        }
+        fields!(u64, CapacityAnchorV1, kaspa_hashes::Hash, kaspa_hashes::Hash, kaspa_hashes::Hash, kaspa_hashes::Hash,
             crate::palw_tb1::winner_clock::Policy, calendar::SharedSupply, crate::palw_fast_final600::FastFinalProfileV1, SchedulePolicy);
+        if matches!(version, public_court_activation_v1::MAINNET_MARKET_VERSION | public_court_activation_v1::MAINNET_MDC_VERSION) {
+            fields!(crate::palw_gc2::mainnet_market::MarketV1);
+            if version == public_court_activation_v1::MAINNET_MDC_VERSION {
+                fields!(Hash64);
+            }
+        }
         Ok(shape)
     }
 }

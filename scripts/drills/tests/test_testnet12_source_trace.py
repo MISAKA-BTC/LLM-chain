@@ -63,6 +63,23 @@ class SourceTraceTest(unittest.TestCase):
         path.write_text(json.dumps(packet))
         return path
 
+    def test_same_bucket_on_different_templates_and_unlabelled_history(self):
+        self.install()
+        self.stdout.write_text(publication())
+        log = ''
+        for key in ['a1'*64,'a2'*64,'a1'*64,None]:
+            line = producer('class_lost',bucket=0)
+            log += line if key is None else line.rstrip()+' template='+key+'\n'
+        self.node.write_text(log)
+        result = report(self.runtime)
+        row, = result['requests']
+        self.assertEqual(row['drawCoordinates'],dict(observed=3,distinct=2,repeated=1,untagged=1))
+        self.assertNotIn('template',row['events'][-1])
+        self.assertFalse(result['qualification'])
+        for invalid in (producer('read'),producer('draw_won',bucket=1<<42)):
+            self.node.write_text(invalid.rstrip()+' template='+'ff'*64+'\n')
+            self.assertEqual(report(self.runtime)['malformedProducerRows'],1)
+
     def test_published_then_multiple_draws_and_submission_are_diagnostics(self):
         self.install()
         self.stdout.write_text('unrelated\n'+publication()+publication(outcome='source_request_allowance_exhausted'))

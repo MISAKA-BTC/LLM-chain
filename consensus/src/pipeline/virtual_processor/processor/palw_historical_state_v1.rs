@@ -1,5 +1,6 @@
 //! Detached, exact-point historical reads. No producer/template/sink memo is
 //! read, evicted or populated. Local capture metadata never contributes work.
+mod recovery;
 use super::*;
 use crate::{
     consensus::reader_store_io_error,
@@ -162,8 +163,17 @@ impl VirtualStateProcessor {
     /// promotes a raw decoded carriage, candidate declaration or current sink
     /// into authority for another requested historical point.
     pub(crate) fn palw_historical_state_checked_v1(&self, target: BlockHash) -> io::Result<PalwHistoricalStateV1> {
+        self.palw_certificate_state_v1(target, None)
+    }
+
+    /// Only the authenticated archive rebuilder may request synchronous
+    /// continuation. Public lookups retain their single-slice read policy.
+    pub(super) fn palw_certificate_state_v1(
+        &self, target: BlockHash, restore: Option<PalwHistoricalViewV1>,
+    ) -> io::Result<PalwHistoricalStateV1> {
         let key = self.palw_historical_key_checked_v1(target)?;
-        let result = self.palw_historical_load_detached_v1(key);
+        if restore.is_some_and(|view| key.view != view) { return Err(pending("certificate history generation changed")); }
+        let result = self.palw_historical_load_detached_v1(key, restore.is_some());
         // Recheck even after a failed load, so an import change does not become
         // a false corruption verdict on a mixed generation.
         if self.palw_historical_key_checked_v1(target)? != key {
@@ -172,7 +182,7 @@ impl VirtualStateProcessor {
         result
     }
 
-    fn palw_historical_load_detached_v1(&self, key: HistoricalStateKeyV1) -> io::Result<PalwHistoricalStateV1> {
+    fn palw_historical_load_detached_v1(&self, key: HistoricalStateKeyV1, restore: bool) -> io::Result<PalwHistoricalStateV1> {
         let params = self.palw_state_params_v2.as_ref().ok_or_else(|| pending("historical native parameters unavailable"))?;
         let expected_root = key.root.ok_or_else(|| pending("requested historical post-root is not retained"))?;
         if key.target != self.genesis.hash {
@@ -193,18 +203,28 @@ impl VirtualStateProcessor {
                 }
                 if tip == key.target {
                     state
+                } else if restore {
+                    let working = state.try_clone_v1().map_err(|error|pending(error.to_string()))?;
+                    let result = self.replay_archived_state_v1(&detached, key, tip, working);
+                    Arc::new(match result {
+                        Ok(state) => state,
+                        Err(err) if matches!(err.get_ref().and_then(|e|e.downcast_ref::<PalwStateWalkError>()),
+                            Some(PalwStateWalkError::MissingDelta(_) | PalwStateWalkError::NoAnchor)) =>
+                            self.palw_historical_from_pruning_v1(&detached, key, true)?,
+                        Err(err) => return Err(err),
+                    })
                 } else {
                     let path = self.gc2_chain_path_checked_v1(tip, key.target, false)?;
                     let working = state.try_clone_v1().map_err(|error| pending(error.to_string()))?;
                     Arc::new(match walk_chain_path_retained_v1(&detached, params, working, &path.removed, &path.added) {
                         Ok(state) => state,
                         Err(PalwStateWalkError::MissingDelta(_)) | Err(PalwStateWalkError::NoAnchor) =>
-                            self.palw_historical_from_pruning_v1(&detached, key)?,
+                            self.palw_historical_from_pruning_v1(&detached, key, restore)?,
                         Err(error) => return Err(walk_error(error)),
                     })
                 }
             }
-            None => Arc::new(self.palw_historical_from_pruning_v1(&detached, key)?),
+            None => Arc::new(self.palw_historical_from_pruning_v1(&detached, key, restore)?),
         };
         if state.last_point().map(|point| point.block) != Some(key.target)
             && !(key.target == self.genesis.hash && state.last_point().is_none())
@@ -213,7 +233,11 @@ impl VirtualStateProcessor {
         }
         state.check_gc2_configured_state(&self.native_redemption_params_v33)
             .map_err(invalid)?;
-        self.check_minimal_gc2_activation_history_v1(&state)?;
+        if restore {
+            self.restore_minimal_gc2_activation_history_v1(&state)?;
+        } else {
+            self.check_minimal_gc2_activation_history_v1(&state)?;
+        }
         if state.state_root() != expected_root {
             return Err(invalid("historical restored native root differs from retained target root"));
         }
@@ -232,7 +256,7 @@ impl VirtualStateProcessor {
     }
 
     fn palw_historical_from_pruning_v1(
-        &self, detached: &DbPalwStateV2Store, key: HistoricalStateKeyV1,
+        &self, detached: &DbPalwStateV2Store, key: HistoricalStateKeyV1, restore: bool,
     ) -> io::Result<NativeChainStateV1> {
         let params = self.palw_state_params_v2.as_ref().ok_or_else(|| pending("historical native parameters unavailable"))?;
         let (at, state) = detached.load_pruning_snapshot_retained_v1(params).map_err(reader_store_io_error)?
@@ -241,6 +265,7 @@ impl VirtualStateProcessor {
             return Err(pending("historical pruning snapshot identity changed while loading"));
         }
         if at == key.target { return Ok(state); }
+        if restore { return self.replay_archived_state_v1(detached, key, at, state); }
         let path = self.gc2_chain_path_checked_v1(at, key.target, false)?;
         walk_chain_path_retained_v1(detached, params, state, &path.removed, &path.added).map_err(walk_error)
     }

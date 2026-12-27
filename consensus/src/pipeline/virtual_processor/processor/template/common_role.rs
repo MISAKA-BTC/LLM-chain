@@ -153,6 +153,7 @@ impl RoleSelection {
     fn requires_singleton(&self, tx: &Transaction) -> bool {
         if self.booking_parent.is_some() && tx.payload.starts_with(booking::TAG) { return true; }
         common_keys::is_binding(&tx.payload)
+            || kaspa_consensus_core::palw_tb1::common_role::intent::is_control(&tx.payload)
             || [
                 common_rebootstrap::TAG,
                 common_rebootstrap::KEY_BOUND_TAG,
@@ -182,6 +183,10 @@ impl RoleSelection {
     /// Apply on the first selection and every refill. A missing or
     /// unreadable parent defers the control without evicting it on reorg.
     pub(super) fn deferred_at(&self, tx: &Transaction, parent: Option<&PalwChainStateV2>, unpaid_joint: Option<Hash64>) -> bool {
+        use kaspa_consensus_core::palw_tb1::common_role::intent;
+        if tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && intent::is_control(&tx.payload) {
+            return !self.active || !parent.is_some_and(|s| intent::pending(s, &tx.payload).unwrap_or(false));
+        }
         if let Some(tip) = self.booking_parent
             && tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
             && let Some(body) = tx.payload.strip_prefix(booking::TAG)

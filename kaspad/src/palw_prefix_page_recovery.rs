@@ -212,7 +212,9 @@ pub(super) fn gc_expired_seed_v1(directory: &Path, seed: Hash64, material_until:
     }
     let scope = directory.join(format!("history-{seed}"));
     if let Some(workers) = REPLAYS.get() {
-        let mut workers = workers.lock().map_err(|_| "public recovery registry poisoned")?;
+        // Recovery may itself need native reads. Never wait for it while a
+        // bounded GC slice pins the current consensus and pruning session.
+        let mut workers = workers.try_lock().map_err(|_| "public recovery registry busy or poisoned")?;
         if let Ok(scope) = fs::canonicalize(&scope) {
             workers.retain(|w| w.directory != scope);
         }

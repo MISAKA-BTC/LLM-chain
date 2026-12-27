@@ -73,6 +73,7 @@ impl Policy {
         }
         let mut packet = vec![0; common_keys::PAYLOAD_LEN];
         packet[..8].copy_from_slice(common_keys::TAG);
+        let generation = native.palw_producer_read_generation_v1();
         let selected = self.selected_payments(native)?;
         let mut exposure = Exposure::default();
         for r in self.reservations.values() {
@@ -86,21 +87,33 @@ impl Policy {
                 || native.palw_bond_payout_payload_v2(kaspa_consensus_core::palw_state_v2::PalwBondKeyV2(point)).is_some() {
                 continue;
             }
-            let Some(entry) = native.get_virtual_utxo_entry(point) else { continue };
+            let Some(entry) = available_source(native, tip, epoch, true, native.get_checked_virtual_utxo_entry_v1(point))?
+                else { continue };
+            if self.change.contains(point)
+                && available_source(native, tip, epoch, true, native.get_checked_selected_utxo_entry_v1(point))?.as_ref() != Some(&entry)
+            {
+                continue;
+            }
             if entry.is_coinbase || kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_payload(&entry.script_public_key)
                 != Some(self.terms.payer) || exposure.admit(FeeUse::Successor, entry.amount, terms.maximum_pending_actions,
                     terms.maximum_pending_input_sompi, terms.protected_input_sompi).is_err() {
                 continue;
             }
             let cost = PacketCost::single(&packet, cap.min(self.terms.maximum_fee_per_action_sompi));
-            if !cost.affordable(config, point, &entry, self.terms.maximum_reserved_input_sompi.saturating_sub(self.reserved_input))? {
+            if !cost.affordable(config, point, &entry, self.terms.maximum_reserved_input_sompi.saturating_sub(self.usage(None).input))? {
                 continue;
             }
             let prepared = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
                 config, payer, point, &entry, packet.clone(), cap).map_err(io::Error::other)?;
             let quote = reservation(Hash64::default(), &[], &[(point, entry)], SourceClass::SpendableNative,
                 &prepared, tip, epoch, daa)?;
-            if self.check_new(&quote).is_ok() { return Ok(quote.fee_sompi); }
+            if self.check_new(&quote).is_ok() {
+                super::super::super::handover_votes::current(native, tip, epoch)?;
+                if native.palw_producer_read_generation_v1() != generation || native.is_consensus_in_transitional_ibd_state() {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                return Ok(quote.fee_sompi);
+            }
         }
         Err(io::Error::new(io::ErrorKind::WouldBlock, "no independent successor input within the current fee and reservation limits"))
     }
@@ -108,6 +121,13 @@ impl Policy {
     // A crash after the owner key is used but before the payer intent
     // exists cannot silently offer the same input to another action. The
     // already fsynced reservation count advances only with the exact row.
+    pub(super) fn key_root_allowed(&self, point: TransactionOutpoint, split: bool) -> io::Result<bool> {
+        if self.has_continuation() {
+            return Ok(lane(self.source_root(point)?.index as usize, self.terms.authorized_sources.len())? == FeeUse::Successor);
+        }
+        Ok(!split || self.from_seat_source(point)?)
+    }
+
     fn next_pin(&self) -> String {
         format!("tb1-source-v1-{}-{}", self.id, self.reservations.len())
     }
@@ -130,12 +150,14 @@ impl Policy {
         }
         let Some((action, point, amount)) = self.pending_pin(root)? else { return Ok(()) };
         if next >= self.terms.maximum_actions as usize || action == Hash64::default() || amount == 0
-            || self.has_reservation(action) || self.reservations.values().any(|row| row.sources.contains(&point))
+            || !self.journal.key_pool.permits(action, point)
+            || self.has_reservation(action) || self.reserved_sources.contains_key(&point)
             || (!self.terms.authorized_sources.contains(&point) && !self.change.contains(point))
         {
             return Err(invalid("SigningStateUncertain: pending TB1 source differs from its original scope"));
         }
         for name in [
+            format!("role-enrollment-{action}.borsh"),
             format!("funded-action-{action}.intent"), format!("funded-action-{action}.signed"),
             format!("resident-duty-key-funded-{action}.borsh"), format!("resident-role-funded-{action}.borsh"),
         ] {
@@ -154,22 +176,28 @@ impl Policy {
         action: Hash64,
         purpose: FeeUse,
     ) -> io::Result<Option<HashSet<TransactionOutpoint>>> {
+        self.role_sources_for(root, action, purpose, None)
+    }
+
+    fn role_sources_for(&self, root: &Path, action: Hash64, purpose: FeeUse, preview: Option<Hash64>)
+        -> io::Result<Option<HashSet<TransactionOutpoint>>> {
         let Some(grant) = &self.continuation else { return Ok(None) };
         let pin = if let Some(prior) = self.reservations.get(&action) {
             grant.recheck(prior)?;
-            None
+            let [point] = prior.sources.as_slice() else { return Err(invalid("invalid TB1 reservation source count")) };
+            Some((action, *point, prior.input_sompi))
         } else {
-            self.pending_pin(root)?
+            // Only the dedicated read-only quote may look past its own
+            // interrupted JOIN pin. The regular selection path still blocks.
+            self.pending_pin(root)?.filter(|(id, _, _)| preview != Some(*id))
         };
         if pin.is_some_and(|(id, _, _)| id != action) {
             return Err(io::Error::new(io::ErrorKind::WouldBlock, "TB1 payer input pinned before owner signature"));
         }
         let mut eligible = HashSet::new();
         let roots = &self.terms.authorized_sources;
-        let used: HashSet<_> =
-            self.reservations.values().filter(|r| r.action != action).flat_map(|r| r.sources.iter().copied()).collect();
         for point in roots.iter().copied().chain(self.change.points()) {
-            if used.contains(&point) || pin.is_some_and(|(_, p, _)| p != point) {
+            if self.reserved_sources.get(&point).is_some_and(|owner| *owner != action) || pin.is_some_and(|(_, p, _)| p != point) {
                 continue;
             }
             if lane(self.source_root(point)?.index as usize, roots.len())? == purpose {
@@ -185,24 +213,57 @@ impl Policy {
     pub(in crate::palw_tb1_holder) fn available_role_sources(
         &self, root: &Path, native: &dyn ConsensusApi, action: Hash64, purpose: FeeUse,
     ) -> io::Result<Option<HashSet<TransactionOutpoint>>> {
-        let Some(mut eligible) = self.role_sources(root, action, purpose)? else { return Ok(None) };
+        let Some(eligible) = self.role_sources(root, action, purpose)? else { return Ok(None) };
+        self.filter_role_sources(native, action, purpose, eligible)
+    }
+
+    pub(in crate::palw_tb1_holder) fn enrollment_preview(
+        &self, root: &Path, native: &dyn ConsensusApi, join: Hash64, key: Hash64,
+    ) -> io::Result<Option<HashSet<TransactionOutpoint>>> {
+        if self.journal.key_pool.enrollments.get(&join) != Some(&key)
+            || self.has_reservation(join) != self.has_enrollment_budget(key) || self.has_reservation(key) {
+            return Err(invalid("unexpected KEY preview for enrollment"));
+        }
+        let Some(mut eligible) = self.role_sources_for(root, key, FeeUse::Successor, Some(join))? else { return Ok(None) };
+        eligible.retain(|p| self.journal.key_pool.permits(key, *p));
+        self.filter_role_sources(native, key, FeeUse::Successor, eligible)
+    }
+
+    fn filter_role_sources(&self, native: &dyn ConsensusApi, action: Hash64, purpose: FeeUse,
+        mut eligible: HashSet<TransactionOutpoint>) -> io::Result<Option<HashSet<TransactionOutpoint>>> {
         if self.has_reservation(action) || eligible.is_empty() {
             return Ok(Some(eligible));
         }
+        let generation = native.palw_producer_read_generation_v1();
         let selected = self.selected_payments(native)?;
         let mut exposure = Exposure::default();
         for prior in self.reservations.values() {
             exposure.add(prior, selected.contains(&prior.action))?;
         }
         let mut blocked = None;
-        eligible.retain(|point| {
-            let Some(entry) = native.get_virtual_utxo_entry(*point) else { return false };
+        let candidates = std::mem::take(&mut eligible);
+        let mut pending = false;
+        for point in candidates {
+            // role_sources already narrowed a pinned action to its sole
+            // input. A temporary miss never authorizes a different lane.
+            let entry = match native.get_checked_virtual_utxo_entry_v1(point) {
+                Ok(Some(entry)) => entry,
+                Ok(None) => continue,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => { pending = true; continue; }
+                Err(e) => return Err(e),
+            };
             if let Err(reason) = self.check_role_room(&exposure, purpose, entry.amount) {
                 blocked = Some(reason);
-                return false;
+                continue;
             }
-            true
-        });
+            eligible.insert(point);
+        }
+        if generation != native.palw_producer_read_generation_v1()
+            || native.is_consensus_in_transitional_ibd_state()
+            || pending && (eligible.is_empty() || generation.is_none())
+        {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         if eligible.is_empty() && let Some(reason) = blocked {
             return Err(reason);
         }
@@ -252,24 +313,32 @@ impl Policy {
         let before = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
         let selected = self.selected_payments(native)?;
         let mut exposure = Exposure {
-            remaining_lifetime_fees_sompi: self.terms.maximum_total_fees_sompi.saturating_sub(self.reserved_fees),
+            remaining_lifetime_fees_sompi: self.remaining_fees_after(0),
             ..Default::default()
         };
-        let mut taken = HashSet::new();
         for r in self.reservations.values() {
             exposure.add(r, selected.contains(&r.action))?;
-            taken.extend(r.sources.iter().copied());
         }
         // A diagnostic snapshot of the UTXO view, never an admission
         // source. Native locks, mempool conflicts and quotes still apply.
-        let mut unreserved = [0u64; 2];
+        let mut unreserved = [Some(0u64); 2];
         for source in self.terms.authorized_sources.iter().copied().chain(self.change.points()) {
-            if taken.contains(&source) {
+            if self.reserved_sources.contains_key(&source) {
                 continue;
             }
-            if let Some(entry) = native.get_virtual_utxo_entry(source) {
-                let bucket = usize::from(self.change.contains(source));
-                unreserved[bucket] = unreserved[bucket].checked_add(entry.amount).ok_or_else(|| invalid("TB1 balance overflow"))?;
+            let bucket = usize::from(self.change.contains(source));
+            match native.get_checked_virtual_utxo_entry_v1(source) {
+                Ok(Some(entry)) => {
+                    if let Some(total) = unreserved[bucket] {
+                        unreserved[bucket] = Some(total.checked_add(entry.amount).ok_or_else(|| invalid("TB1 balance overflow"))?);
+                    }
+                }
+                Ok(None) if source != point => (),
+                Ok(None) => return Err(io::ErrorKind::WouldBlock.into()),
+                // A partial diagnostic total is unknown, never zero. Do not
+                // pin the requested input itself on an incomplete lookup.
+                Err(e) if source != point && e.kind() == io::ErrorKind::WouldBlock => unreserved[bucket] = None,
+                Err(e) => return Err(e),
             }
         }
         let daa = native.get_virtual_daa_score();

@@ -1,6 +1,7 @@
 //! Ordered terminal Court writes for the existing private MOE2 candidate path.
 pub(super) mod split_cases;
 mod shared_openings;
+pub(super) use shared_openings::check_fast_material_bytes;
 mod supplier_turn;
 mod shared_parameters;
 mod split_duties;
@@ -45,7 +46,7 @@ pub(crate) fn common_keys_row(assignment: Hash64, seat: u8) -> Vec<u8> {
 
 const HOLDER_LEASE_PREFIX: &[u8] = b"TB1/holder-lease/v1/";
 use crate::palw_tb1::vss_public::successor_ready::JointReadyReceipt;
-use crate::palw_tb1::common_role::{CommonRoleAssignment, CommonRoleFreeze, CommonRoleSeat, CommonRoleTerms};
+use crate::palw_tb1::common_role::{CommonRoleAssignment, CommonRoleFreeze, CommonRoleSeat, CommonRoleTerms, intent as role_intent};
 use crate::palw_tb1::common_role::handover;
 use crate::palw_tb1::stage_capacity;
 const COMMON_ROLE_FREEZE: &[u8; 8] = b"TB1CRF01";
@@ -184,6 +185,7 @@ impl NativeWireScanV1 for review::Action {
 use crate::palw_tb1::mad2_admission::retirement;
 wire_struct!(CommonRoleTerms; Hash64, Hash64, u64, u64, u64, u64, u32);
 wire_struct!(CommonRoleSeat; Hash64, PalwBondKeyV2);
+wire_struct!(role_intent::Entry; CommonRoleSeat, [Hash64; 4], bool);
 wire_struct!(CommonRoleFreeze; Hash64, Hash64, Hash64, Hash64, Hash64, u8, CommonRoleTerms, Vec<CommonRoleSeat>);
 wire_struct!(CommonRoleAssignment; Hash64, Hash64, Hash64, Hash64, [CommonRoleSeat; 4]);
 wire_struct!(super::moe3_migration::Progress; Hash64, Hash64, bool, Option<Hash64>, u64);
@@ -253,7 +255,7 @@ pub(super) const CLOCKS: &[u8; 8] = b"G14CLK01";
 use crate::palw_tb1::panel_material::MaterialPayment;
 wire_struct!(MaterialPayment; Hash64, crate::tx::TransactionOutpoint, Hash64, u64);
 const REFERENCE_PAYMENT: &[u8; 8] = b"G14RFee1";
-const MATERIAL_PAYMENT: &[u8; 8] = b"G14MPAY1";
+pub(super) const MATERIAL_PAYMENT: &[u8; 8] = b"G14MPAY1";
 const SPLIT_FILING_CONTRACT: &[u8; 8] = crate::palw_tb1::exec_registration::SPLIT_FILING_TAG;
 pub(super) const POST_FINAL_SUBJECT: &[u8; 8] = b"G14PFID1";
 pub(super) const POST_FINAL_CONTRACT: &[u8; 8] = b"G14PFIN1";
@@ -486,7 +488,7 @@ pub(super) const CLAIM_SERVICE_RATE: &[u8; 8] = b"G14VCLM1";
 const COVERED_MATERIAL_SERVICE: &[u8; 8] = b"G14MSRV2";
 const MATERIAL_SERVICE: &[u8; 8] = b"G14MSRV1";
 const MATERIAL_RESERVED_UNTIL: &[u8; 8] = b"G14MRSV1";
-const MATERIAL_PENDING: &[u8; 8] = b"G14MPND1";
+pub(super) const MATERIAL_PENDING: &[u8; 8] = b"G14MPND1";
 const SUPPLIER_TERMS: &[u8;8] = b"G14SCNT1";
 use crate::palw_tb1::material_supplier::{SupplierFunding, SupplierTerms};
 const SUPPLIER_CHANGE: &[u8;8] = b"G14SCH02";
@@ -495,6 +497,20 @@ const SUPPLIER_FUNDING: &[u8;8] = b"G14SFND2";
 const SUPPLIER_DEFAULT_DUE: &[u8;8] = b"G14SDUE2";
 const SUPPLIER_DEFAULT: &[u8;8] = b"G14SDEF2";
 impl PalwStateCarriageV2 {
+    /// A resident snapshot without any unclocked receipts needs no
+    /// additional state materialization for legacy source collection.
+    pub fn qf1_needs_legacy_scan_v1(&self) -> std::io::Result<bool> {
+        let Some(route) = &self.kernel_route else { return Ok(false) };
+        for ((_, key), _) in route.aux.range((TABLE, vec![b'R'])..(TABLE, vec![b'S'])) {
+            let id = Hash64::try_from_slice(&key[1..]).map_err(|_| std::io::ErrorKind::InvalidData)?;
+            if !route.aux.contains_key(&(TABLE,public_key(CLOCKS,id)))
+                || !route.aux.contains_key(&(TABLE,public_key(SOURCE_CLOSE,id))) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// For a carriage already authenticated against its stored root.
     pub fn qf1_collect_source_hashes(&self, hashes: &mut crate::BlockHashSet) -> std::io::Result<()> {
         collect_source_hashes(self.kernel_route.as_ref(), hashes)
@@ -554,7 +570,7 @@ const MATERIAL_EMPTY_BLOCK: &[u8;8] = b"G14MEB01";
 // The original interval and any supplier-attribution evidence stay immutable.
 const REQUEST_RETRY: &[u8;8] = b"G14MRTY1";
 const REQUEST_TURN: &[u8;8] = b"G14MTRN1";
-const REQUEST_AT: &[u8;8] = b"G14MQAT1";
+pub(super) const REQUEST_AT: &[u8;8] = b"G14MQAT1";
 const MATERIAL_DUE: &[u8;8] = b"G14MDUE1";
 pub(super) const HARD_DUE: &[u8;8] = b"G14HARD1";
 const HARD_CLOSED: &[u8; 8] = b"G14HEND1";
@@ -1625,6 +1641,12 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     if key.strip_prefix(crate::palw_tb1::short_freeze::TAG.as_slice()).is_some_and(|id| id.len() == 64) {
         return <[Hash64; 3]>::scan_native_wire_v1(frame);
     }
+    if key.strip_prefix(role_intent::ROSTER.as_slice()).is_some_and(|id| id.len() == 64) {
+        return Vec::<role_intent::Entry>::scan_native_wire_v1(frame);
+    }
+    if key.strip_prefix(role_intent::LOCK.as_slice()).is_some_and(|id| id.len() == 64) {
+        return <[Hash64; 4]>::scan_native_wire_v1(frame);
+    }
     if key.strip_prefix(COMMON_ROLE_FREEZE.as_slice()).is_some_and(|id| id.len() == 64) {
         return CommonRoleFreeze::scan_native_wire_v1(frame);
     }
@@ -1748,6 +1770,7 @@ pub enum Qf1TerminalUpdate {
     AdmissionBallot { vote: VerifiedBallot, track_generation: bool },
     CommonRecovery(Box<crate::palw_tb1::common_rebootstrap::CommonRecoveryReceipt>, Box<stage_capacity::Allocation>, Option<Box<crate::palw_tb1::common_rebootstrap::KeyBoundRecovery>>),
     ShortFreeze(Box<crate::palw_tb1::short_freeze::VerifiedFreeze>),
+    RoleIntent(Box<role_intent::Verified>),
     CommonDutyKeys(Box<crate::palw_tb1::common_keys::VerifiedCommonDutyKeys>),
     MinimalOperatorRegistration(Box<super::minimal_operator::VerifiedOperatorRegistrationV1>),
     MinimalReview(Box<super::minimal_review::VerifiedMinimalUpdateV1>),
@@ -2072,6 +2095,17 @@ impl PalwChainStateV2 {
             .map(|bytes| borsh::from_slice(bytes)).transpose()
     }
 
+    pub(crate) fn tb1_role_intents(&self, round: Hash64) -> std::io::Result<Option<Vec<role_intent::Entry>>> {
+        self.kernel_route.as_ref().and_then(|route| route.aux.get(&(TABLE, public_key(role_intent::ROSTER, round))))
+            .map(|bytes| borsh::from_slice(bytes)).transpose()
+    }
+
+    /// Commitments in elected seat order. A lock never substitutes for a binding.
+    pub fn tb1_role_key_lock(&self, assignment: Hash64) -> std::io::Result<Option<[Hash64; 4]>> {
+        self.kernel_route.as_ref().and_then(|route| route.aux.get(&(TABLE, public_key(role_intent::LOCK, assignment))))
+            .map(|bytes| borsh::from_slice(bytes)).transpose()
+    }
+
     pub fn tb1_common_role_freeze(&self, round: Hash64) -> std::io::Result<Option<CommonRoleFreeze>> {
         self.kernel_route.as_ref().and_then(|route| route.aux.get(&(TABLE, public_key(COMMON_ROLE_FREEZE, round))))
             .map(|bytes| borsh::from_slice(bytes)).transpose()
@@ -2334,7 +2368,12 @@ impl PalwChainStateV2 {
                 self.qf1_material_required_at_tip(claim)? || self.qf1_has_source_body(block)
             } else {
                 let end = if self.qf1_split_open(claim) { self.qf1_hard_end(claim) } else { self.qf1_filing_end(claim) };
-                daa < end.unwrap_or(deadline)
+                // Discovery must retain a Fast Original through preparation,
+                // its full public window and pending follow-up. This is a
+                // scheduling hint. Each carrier checks its own authority.
+                daa < end.unwrap_or(deadline) || self.fast_court_window(claim)?.is_some_and(|window| {
+                    !window.terminal && (window.opened_ms.is_none() || window.hard_open())
+                })
             };
             if available { result.push((claim, block)); }
             last = Some(claim);
@@ -2551,6 +2590,12 @@ impl PalwChainStateV2 {
         self.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, public_key(SOURCE_META, hash))))
     }
 
+    /// Physical extent and reference count in this exact native generation.
+    /// This is not an authenticated opening or a provider availability result.
+    pub fn qf1_source_extent_v1(&self, hash: Hash64) -> std::io::Result<Option<(u64,u64)>> {
+        self.source_body_metadata(hash)
+    }
+
     fn source_body_metadata(&self, hash: Hash64) -> std::io::Result<Option<(u64, u64)>> {
         let key = public_key(SOURCE_META, hash);
         let Some(raw) = self.kernel_route.as_ref().and_then(|route| route.aux.get(&(TABLE, key))) else { return Ok(None) };
@@ -2563,22 +2608,19 @@ impl PalwChainStateV2 {
         let Some(route) = &self.kernel_route else { return Ok(None) };
         let Some((len, _)) = self.source_body_metadata(hash)? else { return Ok(None) };
         let invalid = || std::io::Error::from(std::io::ErrorKind::InvalidData);
+        let ticket = crate::palw_native_resource_v1::reserve_native_pending_requests_v1(len)
+            .map_err(|why| std::io::Error::new(std::io::ErrorKind::WouldBlock,why.to_string()))?;
         let mut bytes = Vec::new();
+        bytes.try_reserve_exact(usize::try_from(len).map_err(|_| invalid())?).map_err(std::io::Error::other)?;
         let mut remaining = len;
         for i in 0..len.div_ceil(SOURCE_PART_BYTES as u64) {
             let part = route.aux.get(&(TABLE, source_part_key(hash, i))).ok_or_else(invalid)?;
             if part.len() as u64 != remaining.min(SOURCE_PART_BYTES as u64) { return Err(invalid()); }
             remaining -= part.len() as u64;
-            bytes.try_reserve(part.len()).map_err(std::io::Error::other)?;
             bytes.extend_from_slice(part);
         }
-        let (header, txs): (crate::header::Header, Vec<crate::tx::Transaction>) = borsh::from_slice(&bytes)?;
-        let block = crate::block::Block::new(header, txs);
-        crate::palw_tb1::verify_accepted_body(&block, hash).map_err(|error| match error {
-            crate::palw_native_resource_v1::NativeDecodeErrorV1::Resource(why) => std::io::Error::other(why.to_string()),
-            crate::palw_native_resource_v1::NativeDecodeErrorV1::Decode(()) => invalid(),
-        })?;
-        Ok(Some(block))
+        if let Some(owner)=&ticket {owner.materialized_v1();}
+        crate::block::BlockTransactionsV3::decode_court_source_v1(&bytes, hash).map(Some)
     }
 
     pub fn qf1_source_close(&self, original: Hash64) -> Option<Hash64> {
@@ -4133,7 +4175,7 @@ impl Qf1TerminalUpdate {
             route.aux.contains_key(&(TABLE, public_key(WINNER_TRACE_DESCRIPTOR, claim))));
         match self {
             Self::CommonAuthority { .. } | Self::CommonOpening(..) | Self::CommonDecision(_)
-            | Self::CommonConflict(_) | Self::CommonRecovery(..) | Self::CommonDutyKeys(_) | Self::ShortFreeze(_)
+            | Self::CommonConflict(_) | Self::CommonRecovery(..) | Self::RoleIntent(_) | Self::CommonDutyKeys(_) | Self::ShortFreeze(_)
             | Self::MinimalOperatorRegistration(_) | Self::MinimalReview(_) | Self::FastCycleLease(_) | Self::FastJobOffer(_) | Self::FastCyclePacket(_) | Self::FastCyclePublication(_) | Self::FastExecClose(_)
             | Self::SelectedJoint(_) | Self::CommonJointReady(..) | Self::CommonRoleFreeze(_) | Self::SelectedRoleFreeze(_) | Self::CommonHandover(..)
             | Self::CommonReleaseConflict(_) | Self::CommonRoleAssignment(..) | Self::CohortAuthorization(_) => common,
@@ -4306,6 +4348,7 @@ pub(super) fn fold_terminal_court(
             return builder.write_kernel_row_encoded_v1(TABLE, &super::moe3_award::row(b'f', &plan.period.to_be_bytes()), Some(&(authority, plan)));
         }
         Qf1TerminalUpdate::CommonOpening(p, opening) if builder.extras.private_common_admission => {
+            super::common_admission::check_fold_addition(builder, p.model, point.daa_score)?;
             if let Some(window) = builder.extras.model_evidence_window_daa {
                 let end = p.deadline_exclusive.checked_add(window).ok_or(mismatch("invalid MAD2 evidence deadline"))?;
                 builder.write_kernel_row_encoded_v1(TABLE, &[super::common_admission::EVIDENCE_END, point.block.as_byte_slice()].concat(), Some(&end))?;
@@ -4333,6 +4376,9 @@ pub(super) fn fold_terminal_court(
             return super::common_admission::record_conflict(builder, point, &vote);
         }
         Qf1TerminalUpdate::CommonDecision(vote) if builder.extras.private_common_admission => {
+            if vote.yes {
+                super::common_admission::check_fold_addition(builder, vote.proposal.model, point.daa_score)?;
+            }
             if builder.extras.model_review_limit_daa.is_some() {
                 let authority = builder.state.frozen_admission_authority(vote.anchor).ok_or(mismatch("missing frozen MAD2 authority"))?;
                 let witness = crate::palw_tb1::mad2_quorum::Witness::decode(vote.witness()).ok_or(mismatch("missing verified MAD2 rows"))?;
@@ -4483,6 +4529,11 @@ pub(super) fn fold_terminal_court(
         }
         Qf1TerminalUpdate::FastExecClose(verified) => {
             return super::fast_jobs::execution::bind(builder, point, &verified);
+        }
+        Qf1TerminalUpdate::RoleIntent(verified) => {
+            let (round, rows) = verified.take(&builder.state, selected_parent, point.block, point.blue_score, point.daa_score)
+                .map_err(|_| mismatch("stale TB1 consent"))?;
+            return builder.write_kernel_row_encoded_v1(TABLE, &public_key(role_intent::ROSTER, round), Some(&rows));
         }
         Qf1TerminalUpdate::CommonDutyKeys(verified) => {
             let binding = verified.binding();
@@ -4651,6 +4702,10 @@ pub(super) fn fold_terminal_court(
                     return Err(mismatch("TB1 decision outside the original ROLE result"));
                 }
                 builder.write_kernel_row_encoded_v1(TABLE, &public_key(handover::generation::ROW, assignment.freeze), Some(row.as_ref()))?;
+            }
+            if let Some(rows) = builder.state.tb1_role_intents(assignment.round).map_err(|_| mismatch("invalid TB1 roster"))? {
+                let keys = role_intent::lock(&rows, &assignment.seats).map_err(|_| mismatch("missing selected TB1 consent"))?;
+                builder.write_kernel_row_encoded_v1(TABLE, &public_key(role_intent::LOCK, assignment.freeze), Some(&keys))?;
             }
             let seats = assignment.seats.map(|s| (s.operator, s.bond));
             super::bmr1::common_tb1::bind(builder, point, assignment.freeze, &seats,

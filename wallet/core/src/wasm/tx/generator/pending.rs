@@ -85,6 +85,8 @@ impl PendingTransaction {
         self.inner.utxo_entries().values().map(|utxo_entry| JsValue::from(utxo_entry.clone())).collect()
     }
 
+    /// Synchronous signing uses cached locks for a context and has no live
+    /// lock view for explicit UTXOs. Use createInputSignatureChecked online.
     /// Creates and returns a signature for the input at the specified index.
     #[wasm_bindgen(js_name = createInputSignature)]
     pub fn create_input_signature(
@@ -108,6 +110,7 @@ impl PendingTransaction {
         self.inner.fill_input(input_index.into(), signature_script.try_as_vec_u8()?)
     }
 
+    /// Synchronous signing cannot fetch new node reservations. Use signInputChecked online.
     /// Signs the input at the specified index with the supplied private key
     /// and an optional SighashType.
     #[wasm_bindgen(js_name = signInput)]
@@ -117,6 +120,7 @@ impl PendingTransaction {
         Ok(())
     }
 
+    /// Synchronous signing cannot fetch new node reservations. Use signChecked online.
     /// Signs transaction with supplied [`Array`] or [`PrivateKey`] or an array of
     /// raw private key bytes (encoded as `Uint8Array` or as hex strings)
     pub fn sign(&self, js_value: PrivateKeyArrayT, check_fully_signed: Option<bool>) -> Result<()> {
@@ -126,12 +130,41 @@ impl PendingTransaction {
                 .map(PrivateKey::try_owned_from)
                 .collect::<std::result::Result<Vec<_>, kaspa_wallet_keys::error::Error>>()?;
             let mut keys = keys.iter().map(|key| key.secret_bytes()).collect::<Vec<_>>();
-            self.inner.try_sign_with_keys(&keys, check_fully_signed)?;
+            let result = self.inner.try_sign_with_keys(&keys, check_fully_signed);
             keys.zeroize();
-            Ok(())
+            result
         } else {
             Err(Error::custom("Please supply an array of keys"))
         }
+    }
+
+    /// Refresh the bound node's reservations before creating a signature.
+    #[wasm_bindgen(js_name = createInputSignatureChecked)]
+    pub async fn create_input_signature_checked(
+        &self, rpc: &RpcClient, input_index: u8, private_key: &PrivateKey, sighash_type: Option<SighashType>,
+    ) -> Result<HexString> {
+        self.check_node(rpc).await?;
+        self.create_input_signature(input_index, private_key, sighash_type)
+    }
+
+    /// Refresh the bound node's reservations before signing this input.
+    #[wasm_bindgen(js_name = signInputChecked)]
+    pub async fn sign_input_checked(
+        &self, rpc: &RpcClient, input_index: u8, private_key: &PrivateKey, sighash_type: Option<SighashType>,
+    ) -> Result<()> {
+        self.check_node(rpc).await?;
+        self.sign_input(input_index, private_key, sighash_type)
+    }
+
+    /// Check every input on the intended submission node, then sign.
+    /// Explicit UTXOs use the supplied RPC. A live context requires its own RPC.
+    /// Submission repeats the check even at the same tip.
+    #[wasm_bindgen(js_name = signChecked)]
+    pub async fn sign_checked(
+        &self, rpc: &RpcClient, js_value: PrivateKeyArrayT, check_fully_signed: Option<bool>,
+    ) -> Result<()> {
+        self.check_node(rpc).await?;
+        self.sign(js_value, check_fully_signed)
     }
 
     /// Submit transaction to the supplied [`RpcClient`]
@@ -188,6 +221,13 @@ impl PendingTransaction {
     pub fn serialize_to_json_safe(&self) -> Result<String> {
         Ok(string::SerializableTransaction::from_cctx_transaction(&self.inner.transaction(), self.inner.utxo_entries())?
             .serialize_to_json()?)
+    }
+}
+
+impl PendingTransaction {
+    async fn check_node(&self, client: &RpcClient) -> Result<()> {
+        let rpc: Arc<DynRpcApi> = client.client().clone();
+        self.inner.check_inputs_for_rpc(&rpc).await
     }
 }
 

@@ -96,7 +96,9 @@ function response(method, params, inputs) {
             factsReads++;
             return {
                 available: mode !== 'unknown', chainPoint: sink(), daaScore: score,
-                lockedBondOutpoints: mode === 'reserved' ? inputs.map(row => key(row.outpoint)) : [],
+                lockedBondOutpoints: mode === 'reserved' || mode === 'exclusive' ? inputs.map(row => key(row.outpoint)) : [],
+                // Keep the old response shape in all other modes.
+                ...(mode === 'exclusive' ? {exclusiveFeeOutpoints: inputs.map(row => key(row.outpoint))} : {}),
                 classId: '', artifactRoot: '', classTarget: '0', pwu: 0, isBaseClass: false,
                 minTraceRetentionDaa: 0, epochIndex: 0, epochBudgetBlocks: 0, epochProducedBlocks: 0,
                 bondKnown: false, bondRegisteredPubkey: '', bondOperatorId: '', bondCollateral: 0,
@@ -228,7 +230,7 @@ async function connect(inputs, initialScore, onEvent = () => {}, entriesPerScan 
     await processor.start();
     await rpc.connect({strategy: api.ConnectStrategy.Fallback, url: endpoint, timeoutDuration: 3000});
     await until(() => connected);
-    return {processor, accounts, api};
+    return {processor, accounts, api, rpc};
 }
 
 function counters() {
@@ -268,8 +270,14 @@ async function checkGeneration(api, ctx, input, age, previousGenerator) {
     if (previousGenerator) {
         // A previously valid iterator must read the new maturity and lock state.
         assert(age === 99 || mode !== 'clear');
-        await refused(() => previousGenerator.next(), 'Insufficient funds');
-        await refused(() => previousGenerator.next(), 'generator failed; create a new generator');
+        if (mode === 'unknown') {
+            // Refresh fails before advancing the iterator. A retry must re-read the node.
+            for (let i = 0; i < 2; i++)
+                await refused(() => previousGenerator.next(), 'PALW collateral status is unavailable for the selected ledger');
+        } else {
+            await refused(() => previousGenerator.next(), 'Insufficient funds');
+            await refused(() => previousGenerator.next(), 'generator failed; create a new generator');
+        }
     }
     if (age < 100 || mode !== 'clear') {
         const reason = mode === 'unknown'
@@ -312,11 +320,34 @@ async function checkGeneration(api, ctx, input, age, previousGenerator) {
     check(ctx, input, age);
 }
 
+async function checkSameTipReservation(api, rpc, ctx, input) {
+    const params = payment(api, ctx, input);
+    const pending = await new api.Generator(params).next();
+    const view = sink();
+    const reads = factsReads;
+    const expected = 'transaction input (' + input.outpoint.transactionId + ', ' + input.outpoint.index
+        + ') is locked by PALW or reserved by the node';
+    // No notification, no signer and no actual submission. Both operations
+    // must stop at the remote input check even with a prepared transaction.
+    mode = 'exclusive';
+    try {
+        await refused(() => pending.signChecked(rpc, []), expected);
+        await refused(() => pending.submit(rpc), expected);
+        assert(factsReads >= reads + 2);
+        assert.equal(pending.transaction.inputs[0].signatureScript?.length ?? 0, 0);
+    } finally {
+        mode = 'clear';
+    }
+    const next = await new api.Generator(params).next();
+    assert.equal(next.id, pending.id);
+    assert.equal(sink(), view);
+}
+
 async function run() {
     const inputs = browser ? await (await fetch('./cases.json')).json() : fixture();
     assert.equal(inputs.length, 3);
     assert.equal(new Set(inputs.map(row => key(row.outpoint))).size, 3);
-    const {accounts, api} = await connect(inputs, score);
+    const {accounts, api, rpc} = await connect(inputs, score);
     phase = 'initial-99';
     for (const [i, context] of accounts.entries()) {
         await context.trackAddresses([inputs[i].address], BigInt(score));
@@ -330,6 +361,7 @@ async function run() {
         transitions.push(['clear', 100], ['unknown', 100], ['clear', 100],
             ['reserved', 100], ['clear', 100], ['clear', 99]);
     }
+    let checkedReservation = false;
     let invalidated = 0;
     for (const [state, age] of transitions) {
         const stale = !legacy && mode === 'clear' && score === 30723 && (age < 100 || state !== 'clear')
@@ -356,12 +388,17 @@ async function run() {
         if (!legacy) {
             for (const [i, ctx] of accounts.entries()) {
                 await checkGeneration(api, ctx, inputs[i], age, stale[i]);
+                if (!checkedReservation && mode === 'clear' && age === 100) {
+                    await checkSameTipReservation(api, rpc, ctx, inputs[i]);
+                    checkedReservation = true;
+                }
             }
         }
         assert.equal(daaEvents, previous.daaEvents + 1);
         assert.equal(scans, 3);
         invalidated += stale.length;
     }
+    assert.equal(checkedReservation, !legacy);
     assert.equal(invalidated, legacy ? 0 : 21);
     return {outputs: inputs.length, notifications: daaEvents, factsReads, modes, legacy, invalidated};
 }

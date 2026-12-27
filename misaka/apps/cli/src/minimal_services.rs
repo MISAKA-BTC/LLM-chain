@@ -64,6 +64,7 @@ fn save(file:&mut std::fs::File,tx:&Transaction)->Result<(),CliError>{
 }
 async fn submit(nv:&NodeView,tx:&Transaction,enabled:bool)->Result<(),CliError>{
     if !enabled{return Ok(())}
+    crate::wallet::ordinary_locks::lifecycle_signed(nv, tx).await?;
     let id=nv.client.submit_transaction(tx.into(),false).await.map_err(|e|CliError::connection(format!(
         "submission result unknown for transaction {}: {e}; inspect the saved transaction before retrying",tx.id())))?;
     if id!=tx.id(){return Err(fail("submission returned another transaction identity"))}

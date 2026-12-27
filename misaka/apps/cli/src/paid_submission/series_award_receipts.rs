@@ -1,19 +1,23 @@
 //! Verify receipts for the local paid series without signing or relying on worker logs.
 use super::super::{
-    PaidCheckpointPin, SignedStage, check_paid_profile, contains_signed_group, error, qf1_source_body,
+    PaidCheckpointPin, SignedStage, check_paid_profile, contains_signed_group, error,
     selected_carriage, worker_sink,
 };
 use super::{ArchiveBinding, ArchiveDelivery, JobGuard, MinerInputs, Series, follow_on, registration_resume, signing_journal};
 use crate::{CliError, CliResult, node::Ctx, wallet};
 use kaspa_consensus_core::{
-    Hash64, hashing::tx::hash,
+    Hash64, block::Block, hashing::tx::hash, palw_state_v2::PalwChainStateV2,
     palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
     palw_tb1::exec_close_carrier::{EXEC_CLOSE_CARRIER_TAG, ExecCloseCarrier},
     palw_tb1::qf1_original_carrier::TAG, tx::Transaction,
 };
 use serde_json::{Value, json};
-use kaspa_rpc_core::api::rpc::RpcApi;
+use kaspa_rpc_core::{RpcBlock, api::rpc::RpcApi};
+use misaka_palw_sdk::state_carriage_rpc::read_with_transport_retry;
 use std::{collections::HashSet, os::unix::fs::MetadataExt, path::Path};
+
+#[path = "series_award_receipts/payments.rs"]
+mod payments;
 
 fn check_authority(saved: &Value, genesis: Hash64, manifest: Hash64, count: usize) -> CliResult {
     if saved["version"] != 1 || saved["genesis"] != json!(genesis) || saved["manifest"] != json!(manifest)
@@ -25,11 +29,131 @@ fn check_authority(saved: &Value, genesis: Hash64, manifest: Hash64, count: usiz
     Ok(())
 }
 
+// Only the core's selected Minimal projection supplies these fields. A
+// debit scheduled for the next block is distinct from a committed debit,
+// and neither alone proves the recipient spent or even received a UTXO.
+fn include_minimal_issuance(
+    settlement: &mut Value, facts: &Value, claim: Hash64, model: Hash64, block: Hash64, deferred: bool,
+) -> CliResult {
+    let Some(issued) = facts.get("minimalIssuance") else { return Ok(()) };
+    if deferred || issued["claim"] != json!(claim) || issued["model"] != json!(model)
+        || issued["awardBlock"] != json!(block) || issued["marketTerminal"] != settlement["marketTerminalBlock"]
+    {
+        return Err(error("Minimal issuance differs from selected claim, model, award or market"));
+    }
+    settlement["maturityBlock"] = issued["awardBlock"].clone();
+    settlement["maturityDaa"] = issued["issuanceDaa"].clone();
+    for key in ["actualIssuedSompi", "nominalSompi", "coinbasePending", "serviceDebitPending",
+        "marketReserveDebitPending", "pendingServiceDebitSompi", "pendingMarketReserveDebitSompi",
+        "serviceDebitSompi", "marketReserveDebitSompi", "expiryBurnSompi", "expectedCustody"]
+    {
+        settlement[key] = issued[key].clone();
+    }
+    Ok(())
+}
+
+// This exception is confined to a read-only review. Workers still require
+// the complete accepted body before taking any action.
+async fn review_source(node: &wallet::NodeView, state: &PalwChainStateV2, expected: Hash64) -> Result<Option<Block>, CliError> {
+    if let Some(body) = state.qf1_retained_source_body(expected).map_err(error)? {
+        return Ok(Some(body));
+    }
+    let rpc = read_with_transport_retry(|| node.client.get_block(expected, true)).await.map_err(error)?;
+    checked_source(rpc, expected)
+}
+
+fn checked_source(rpc: RpcBlock, expected: Hash64) -> Result<Option<Block>, CliError> {
+    if rpc.header.hash != expected || rpc.verbose_data.as_ref().is_some_and(|v| v.hash != expected) {
+        return Err(error("reward source metadata differs from the selected block"));
+    }
+    if rpc.verbose_data.as_ref().is_some_and(|v| v.is_header_only) {
+        if !rpc.transactions.is_empty() || !rpc.evm_payload.is_empty()
+            || rpc.verbose_data.as_ref().is_some_and(|v| !v.transaction_ids.is_empty())
+        {
+            return Err(error("header-only reward source carries body data"));
+        }
+        // RpcHeader conversion recomputes the hash from the wire fields.
+        let header = kaspa_consensus_core::header::Header::try_from(rpc.header).map_err(error)?;
+        if header.hash != expected {
+            return Err(error("header-only reward source differs from the selected block"));
+        }
+        return Ok(None);
+    }
+    if rpc.transactions.is_empty() {
+        return Err(error("reward source omitted the requested transactions"));
+    }
+    let block = Block::try_from(rpc).map_err(error)?;
+    kaspa_consensus_core::palw_tb1::verify_accepted_body(&block, expected)
+        .map_err(|why| error(format!("invalid QF1 source body: {why:?}")))?;
+    Ok(Some(block))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn h(id: u64) -> Hash64 { Hash64::from_u64_word(id) }
+
+    #[test]
+    fn only_an_explicit_header_only_reply_for_the_exact_selected_source_can_defer() {
+        let mut header = kaspa_consensus_core::header::Header::from_precomputed_hash(Hash64::default(), vec![h(1)]);
+        header.finalize();
+        let expected = header.hash;
+        let metadata = kaspa_rpc_core::RpcBlockVerboseData {
+            hash: expected, selected_parent_hash: h(1), is_chain_block: false, blue_score: 0, difficulty: 1.0,
+            transaction_ids: vec![], is_header_only: true, children_hashes: vec![], merge_set_blues_hashes: vec![],
+            merge_set_reds_hashes: vec![], palw_merge_view: None, block_kind: String::new(), lane_class: String::new(), exec: None,
+        };
+        let rpc = RpcBlock { header: header.into(), transactions: vec![], verbose_data: Some(metadata), evm_payload: vec![] };
+        assert!(checked_source(rpc.clone(), expected).unwrap().is_none());
+        assert!(checked_source(rpc.clone(), h(7)).is_err());
+        let mut forged = rpc.clone();
+        forged.header.nonce ^= 1;
+        assert!(checked_source(forged, expected).is_err());
+        let mut stale = rpc.clone();
+        stale.verbose_data.as_mut().unwrap().hash = h(2);
+        assert!(checked_source(stale, expected).is_err());
+        let mut empty = rpc.clone();
+        empty.verbose_data.as_mut().unwrap().is_header_only = false;
+        assert!(checked_source(empty.clone(), expected).is_err());
+        empty.verbose_data = None;
+        assert!(checked_source(empty, expected).is_err());
+        let mut mixed = rpc;
+        mixed.evm_payload.push(1);
+        assert!(checked_source(mixed, expected).is_err());
+    }
+
+    #[test]
+    fn minimal_series_keeps_pending_source_debits_distinct_from_selected_debits() {
+        let mut settlement = json!({"marketTerminalBlock":h(4),"serviceDebitSompi":null});
+        let original = settlement.clone();
+        include_minimal_issuance(&mut settlement,&json!({"status":"matured"}),h(1),h(2),h(3),true).unwrap();
+        assert_eq!(settlement,original);
+        let mut facts = json!({"minimalIssuance":{
+            "claim":h(1),"model":h(2),"awardBlock":h(3),"marketTerminal":h(4),
+            "issuanceDaa":"9007199254740993","nominalSompi":"9007199254740999","actualIssuedSompi":"9007199254740997",
+            "serviceDebitPending":false,"serviceDebitSompi":"2","marketReserveDebitPending":true,
+            "pendingMarketReserveDebitSompi":"9007199254740995","marketReserveDebitSompi":null
+        }});
+        let merge = |settlement: &mut Value, facts: &Value| include_minimal_issuance(settlement,facts,h(1),h(2),h(3),false);
+        assert!(include_minimal_issuance(&mut settlement,&facts,h(1),h(2),h(3),true).is_err());
+        assert!(include_minimal_issuance(&mut settlement,&facts,h(1),h(5),h(3),false).is_err());
+        merge(&mut settlement,&facts).unwrap();
+        assert_eq!(settlement["maturityBlock"],json!(h(3)));
+        assert_eq!(settlement["maturityDaa"],"9007199254740993");
+        assert_eq!(settlement["actualIssuedSompi"],"9007199254740997");
+        assert_eq!(settlement["pendingMarketReserveDebitSompi"],"9007199254740995");
+        assert!(settlement["marketReserveDebitSompi"].is_null());
+        let pending = facts.clone();
+        facts["minimalIssuance"]["marketReserveDebitPending"] = json!(false);
+        facts["minimalIssuance"]["marketReserveDebitSompi"] = json!("9007199254740995");
+        facts["minimalIssuance"]["pendingMarketReserveDebitSompi"] = Value::Null;
+        merge(&mut settlement,&facts).unwrap();
+        assert_eq!(settlement["marketReserveDebitSompi"],"9007199254740995");
+        assert!(settlement["pendingMarketReserveDebitSompi"].is_null());
+        merge(&mut settlement,&pending).unwrap();
+        assert!(settlement["marketReserveDebitSompi"].is_null());
+    }
 
     #[test]
     fn reward_authority_rejects_a_different_manifest_genesis_or_job_count() {
@@ -77,6 +201,33 @@ mod tests {
     }
 
     #[test]
+    fn absent_successor_keeps_local_reference_without_selecting_or_replacing_it() {
+        let root=tempfile::tempdir().unwrap();
+        let state=kaspa_consensus_core::palw_state_v2::PalwChainStateV2::genesis();
+        let selector=super::super::Assignment::Successor{successor_of:h(2)};
+        let registration=root.path().join("registration.json");
+        let name=blake2b_simd::blake2b(b"registration.json").to_hex();
+        let path=root.path().join(format!(".palw-successor-{name}.json"));
+        let bytes=serde_json::to_vec(&json!({"genesis":h(1),"predecessor":h(2),"assignment":h(3),"authority":h(4)})).unwrap();
+        std::fs::write(&path,&bytes).unwrap();
+        assert_eq!(retained_assignment(&state,h(1),selector,&registration,None).unwrap(),(h(3),false));
+        assert!(retained_assignment(&state,h(5),selector,&registration,None).is_err());
+        assert_eq!(std::fs::read(path).unwrap(),bytes);
+        assert!(!registration.exists());
+    }
+
+    #[test]
+    fn series_cannot_attribute_one_consumption_or_outpoint_to_two_claims() {
+        let mut seen=Seen::default();
+        let point=kaspa_consensus_core::tx::TransactionOutpoint::new(h(1),0);
+        seen.economic_source(h(2),h(3),Some(point)).unwrap();
+        assert!(seen.economic_source(h(4),h(5),Some(point)).is_err());
+        assert!(seen.economic_source(h(4),h(3),None).is_err());
+        assert!(seen.economic_source(h(2),h(5),None).is_err());
+        assert!(seen.economic_source(h(4),h(5),None).is_ok());
+    }
+
+    #[test]
     fn missing_original_is_not_a_claim_or_a_confirmed_miss() {
         assert_eq!(missing_status(false, false, false).ok(), Some("missingOriginal"));
         assert_eq!(missing_status(true, false, false).ok(), Some("missRecorded"));
@@ -92,9 +243,22 @@ struct Seen {
     reservations: HashSet<Hash64>,
     slots: HashSet<(Hash64, u64)>,
     assignments: HashSet<Hash64>,
+    awards: HashSet<Hash64>,
+    work: HashSet<Hash64>,
+    funding: HashSet<kaspa_consensus_core::tx::TransactionOutpoint>,
 }
 
 impl Seen {
+    fn economic_source(&mut self, award: Hash64, work: Hash64, funding: Option<kaspa_consensus_core::tx::TransactionOutpoint>) -> CliResult {
+        if self.awards.contains(&award) || self.work.contains(&work) || funding.is_some_and(|point| self.funding.contains(&point)) {
+            return Err(error("duplicate award block, consumed Work or funding output across selected Claims"));
+        }
+        self.awards.insert(award);
+        self.work.insert(work);
+        if let Some(point) = funding { self.funding.insert(point); }
+        Ok(())
+    }
+
     fn record(&mut self, job: Moe2AwardReference, assignment: Hash64) -> CliResult {
         if !self.claims.insert(job.claim) { return Err(error("duplicate paid Claim in reward series")); }
         if !self.reservations.insert(job.reservation) { return Err(error("duplicate paid reservation in reward series")); }
@@ -132,6 +296,32 @@ async fn check_reward_peer(node: &wallet::NodeView, expected: Option<&str>) -> C
     Ok(())
 }
 
+// Local authority is immutable. A detached successor is usable only to
+// locate its original journal, never as evidence of a selected registration.
+pub(super) fn retained_assignment(
+    state:&kaspa_consensus_core::palw_state_v2::PalwChainStateV2, genesis:Hash64,
+    selector:super::Assignment, registration:&Path, pin:Option<&super::AssignmentPin>,
+) -> Result<(Hash64,bool),CliError> {
+    let assignment = match selector {
+        super::Assignment::Exact(id) => id,
+        super::Assignment::Successor{..} => selector.recorded_successor(genesis,registration)?
+            .ok_or_else(||error("missing retained successor for reward journal"))?,
+    };
+    if pin.is_some_and(|p|p.assignment!=assignment) {
+        return Err(error("retained reward selector differs from local job binding"));
+    }
+    if let super::Assignment::Successor{successor_of}=selector
+        && state.tb1_cohort_successor(successor_of).map_err(error)?.is_none_or(|[id,_,_]|id!=assignment) {
+        return Ok((assignment,false));
+    }
+    if pin.is_some() && state.tb1_cohort_authority(assignment).map_err(error)?.is_none() {
+        return Ok((assignment,false));
+    }
+    let checked=super::checked_assignment(state,genesis,selector,registration,pin)?;
+    if checked!=assignment { return Err(error("reward assignment changed during inspection")); }
+    Ok((checked,true))
+}
+
 /// Re-read every local signed Original at a stable selected point. Missing
 /// receipts stay pending so a previous positive observation cannot hide a reorg.
 pub(super) async fn inspect(
@@ -142,7 +332,10 @@ pub(super) async fn inspect(
     outbox: &Path,
     checkpoint: PaidCheckpointPin,
     expected_peer: Option<&str>,
+    service_recipient: Option<Hash64>,
+    service_successor: &[String],
 ) -> CliResult {
+    let mut review = payments::Review::new(service_recipient, service_successor, series.assignments.len())?;
     let authority = signing_journal::read::<Value>(&outbox.join("miner-series-authority.json"), 1 << 20)?;
     if let Some(saved) = &authority {
         check_authority(saved, series.genesis, manifest, series.assignments.len())?;
@@ -176,12 +369,12 @@ pub(super) async fn inspect(
             Err(e) => return Err(error(e)),
         };
         if !present {
-            if pin.is_some() {
+            let selected = if pin.is_some() {
                 let selector = authorization.assignment.resolve(index, &prior)?;
-                super::checked_assignment(&view.state, series.genesis, selector, &directory.join("registration.json"), pin.as_ref())?;
-            }
+                Some(retained_assignment(&view.state, series.genesis, selector, &directory.join("registration.json"), pin.as_ref())?.1)
+            } else { None };
             let status = missing_status(miss, expired, archive.is_some())?;
-            jobs.push(json!({"index":index,"selector":authorization.assignment,"status":status}));
+            jobs.push(json!({"index":index,"selector":authorization.assignment,"status":status,"assignmentReconciled":selected}));
             prior.push(pin);
             continue;
         }
@@ -189,7 +382,7 @@ pub(super) async fn inspect(
         let saved = authority.as_ref().ok_or_else(|| error("paid Original lacks its miner series authority"))?;
         let selector = authorization.assignment.resolve(index, &prior)?;
         let registration = directory.join("registration.json");
-        let assignment = super::checked_assignment(&view.state, series.genesis, selector, &registration, pin.as_ref())?;
+        let (assignment,selected) = retained_assignment(&view.state, series.genesis, selector, &registration, pin.as_ref())?;
         prior.push(pin);
         let miner = base.join(&authorization.mine_request);
         let signers = authorization.panel_signers.as_ref().map(|p| base.join(p));
@@ -257,14 +450,17 @@ pub(super) async fn inspect(
             slot_attempt.check_recorded(&registration)?;
         }
         let mut observation = json!({"index":index,"selector":authorization.assignment,"assignment":assignment,
+            "assignmentReconciled":selected,"containerAttempt":faster_hex::hex_string(&job.attempt),
             "originalSha256":digest,"claim":job.claim,"reservation":job.reservation,"close":job.close,
             "slot":job.slot,"registrationTxHash":registration_tx,"certificate":attempt.certificate,"expiryRecorded":expired});
         let Some((original, _)) = view.state.qf1_original_receipt(job.claim) else {
             observation["status"] = json!("awaitingOriginal");
             jobs.push(observation);
-            results.push(json!({"claim": job.claim, "status": "awaitingOriginal"}));
+            results.push(json!({"claim":job.claim,"status":"awaitingOriginal","index":index,
+                "resumeCondition":if selected {"selected-original"} else {"retained-assignment-reconciliation"}}));
             continue;
         };
+        if !selected {return Err(error("selected Original has no matching selected assignment"));}
         let (receipt, certificate) = view.state.read_certified_exec(view.parent, job.close).map_err(error)?;
         if receipt.selected_parent() != signed.pinned_block || receipt.preparation_for(job.close) != Some(proposed.preparation)
             || view.state.tb1_common_preparation_assignment(proposed.preparation) != Some(assignment)
@@ -276,26 +472,48 @@ pub(super) async fn inspect(
         {
             return Err(error("selected paid reward differs from its assignment, slot or certified registration"));
         }
-        let close = qf1_source_body(&node, &view.state, job.close).await?;
-        let matches = if authorization.shared_exec {
-            ExecCloseCarrier::from_block(&close, usize::from(u16::MAX), limit)
-                .map_err(|e| error(format!("invalid selected reward EXEC: {e:?}")))?
-                .contains_signed_slot(&proposed, job.slot)
-        } else {
-            receipt.freeze_id == proposed.closure.commitment(signed.pinned_block) && contains_signed_group(&close.transactions, &group)
-        };
-        if !matches { return Err(error("selected EXEC does not contain the authorized registration")); }
-        let body = qf1_source_body(&node, &view.state, original).await?;
-        if !contains_signed_group(&body.transactions, &original_group)
-            || Moe2AwardReference::from_transactions(body.transactions.iter()).ok() != Some(job) {
-            return Err(error(
-                "selected Original differs from this miner's saved group",
-            ));
+        // Verify both available halves even if the other one was pruned.
+        // An unavailable body cannot mask a conflicting signed group.
+        if !authorization.shared_exec && receipt.freeze_id != proposed.closure.commitment(signed.pinned_block) {
+            return Err(error("selected EXEC differs from the authorized commitment"));
         }
+        let close = review_source(&node, &view.state, job.close).await?;
+        if let Some(block) = &close {
+            let matches = if authorization.shared_exec {
+                ExecCloseCarrier::from_block(block, usize::from(u16::MAX), limit)
+                    .map_err(|e| error(format!("invalid selected reward EXEC: {e:?}")))?
+                    .contains_signed_slot(&proposed, job.slot)
+            } else {
+                contains_signed_group(&block.transactions, &group)
+            };
+            if !matches { return Err(error("selected EXEC does not contain the authorized registration")); }
+        }
+        let body = review_source(&node, &view.state, original).await?;
+        if let Some(block) = &body
+            && (!contains_signed_group(&block.transactions, &original_group)
+                || Moe2AwardReference::from_transactions(block.transactions.iter()).ok() != Some(job))
+        {
+            return Err(error("selected Original differs from this miner's saved group"));
+        }
+        let award = view.state.moe3_award_receipt(job.claim);
+        if let Some(receipt) = &award {
+            seen.economic_source(receipt.block, receipt.work, view.state.moe3_issued_funding(job.claim).map(|f| f.outpoint))?;
+        }
+        let (Some(close), Some(body)) = (&close, &body) else {
+            if let Some(review) = &mut review { review.defer_source(&view.state, job.claim)?; }
+            let missing = [close.is_none().then_some(job.close), body.is_none().then_some(original)]
+                .into_iter().flatten().collect::<Vec<_>>();
+            observation["status"] = json!("awaitingOriginal");
+            observation["headerOnlySources"] = json!(missing);
+            jobs.push(observation);
+            results.push(json!({"index":index,"claim":job.claim,"status":"awaitingOriginal",
+                "headerOnlySources":missing,"resumeCondition":"repeat-review-with-retained-or-archival-bodies"}));
+            continue;
+        };
         // Display the full-width GC2 identity only after the saved group has a
         // selected receipt and its immutable source reauthenticates the body.
         // Public work proposals and local journal labels cannot fill these fields.
-        let carrier = kaspa_consensus_core::palw_tb1::qf1_original_carrier::Qf1OriginalCarrier::from_block(&body)
+        let carrier = kaspa_consensus_core::palw_tb1::qf1_original_carrier::Qf1OriginalCarrier::from_block(body)
             .map_err(|_| error("selected Original carrier is malformed"))?;
         let final_marker = view.state.qf1_final_attempt_owner_for(job).map_err(error)?;
         let finalized = final_marker.map(|id| view.state.fow1_public_final_receipt(&id.as_bytes())
@@ -307,24 +525,47 @@ pub(super) async fn inspect(
                 .map_err(|why| error(why.reason()))?;
             let chain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
                 node.params.net.to_string().as_bytes(), Some(node.params.genesis.hash));
-            let (carrier, registration, _, _) = authenticate_certified_original(&chain.as_bytes(), &view.state, source, &close, &body)
+            let (carrier, registration, _, _) = authenticate_certified_original(&chain.as_bytes(), &view.state, source, close, body)
                 .map_err(error)?;
             let terms = registration.gc2_terms.ok_or_else(|| error("GC2 selected body lacks its original registration"))?;
             let annex = carrier.gc2.as_ref().ok_or_else(|| error("GC2 selected body lacks its full-width binding"))?;
             let ExecRegistrationProfile::RegisteredPaidHex64 { descriptor, .. } = registration.profile
                 else { return Err(error("GC2 selected body has no registered decoder")); };
             let g14 = view.state.gc2_selected_original_receipt(job.claim).map_err(error)?;
-            if g14.is_some_and(|g| g.original_block != original || g.execution_context != annex.binding.execution_context)
-                || finalized.as_ref().is_some_and(|r| g14.is_none_or(|g| g.g14_block != r.approval)) {
-                return Err(error("G14 or Final belongs to a different selected Original"));
-            }
+            // New contracts use their native two-seat approval and Final.
+            // Never accept an older G14 marker as a substitute for either.
+            let minimal = if terms.version == kaspa_consensus_core::palw_gc2::registration::MINIMAL_REVIEW_VERSION {
+                let checked = view.state.verified_minimal_approval(job.claim).map_err(error)?;
+                let approval = checked.as_ref().map(|a| a.receipt());
+                let native = view.state.minimal_native_final_receipt(job.claim).map_err(error)?;
+                if g14.is_some() || native.as_ref().map(|f| f.subject()) != final_marker
+                    || native.as_ref().is_some_and(|f| f.claim() != job.claim || f.work() != annex.binding.work_key)
+                    || approval.is_some_and(|a| a.claim != job.claim || a.original_block != original
+                        || a.work_key != annex.binding.work_key || a.model != registration.class_id)
+                    || finalized.as_ref().is_some_and(|r| approval.is_none_or(|a| a.accepted.block != r.approval))
+                {
+                    return Err(error("Minimal approval or Final differs from the registered Original"));
+                }
+                approval.map(|a|json!({"id":a.id(),"acceptedBlock":a.accepted.block,
+                    "g14Approval":a.approval_ids[0],"gateCApproval":a.approval_ids[1],
+                    "finalBlock":native.as_ref().map(|f| f.block())}))
+            } else {
+                if g14.is_some_and(|g| g.original_block != original || g.execution_context != annex.binding.execution_context)
+                    || finalized.as_ref().is_some_and(|r| g14.is_none_or(|g| g.g14_block != r.approval)) {
+                    return Err(error("G14 or Final belongs to a different selected Original"));
+                }
+                None
+            };
             json!({"ticket":faster_hex::hex_string(carrier.ticket()),"g14Block":g14.map(|g|g.g14_block),
-                "g14Approval":g14.map(|g|g.g14_approval),"finalMarker":final_marker,
+                "g14Approval":g14.map(|g|g.g14_approval),"finalMarker":final_marker,"minimalApproval":minimal,
                 "finalDaa":finalized.as_ref().map(|r|r.final_daa.to_string()),
                 "protocolProfile":terms.protocol_profile,"modelClass":registration.class_id,"modelRoot":registration.model_root,
                 "decoder":descriptor,"canonicalAttempt":annex.binding.attempt,"executionContext":annex.binding.execution_context,
                 "workKey":annex.binding.work_key,"inputSeedBits":512})
         } else { Value::Null };
+        observation["originalBlock"]=json!(original);
+        observation["finalMarker"]=json!(final_marker);
+        observation["finalDaa"]=json!(finalized.as_ref().map(|r|r.final_daa.to_string()));
         if let Some((expires_at, released)) = super::super::selected_award::selected_release(&view, &job)? {
             observation["status"] = json!("unawardedReservationReleased");
             jobs.push(observation);
@@ -333,21 +574,27 @@ pub(super) async fn inspect(
                 "gc2Execution":gc2_execution}));
             continue;
         }
-        let Some(receipt) = view.state.moe3_award_receipt(job.claim) else {
+        let Some(receipt) = award else {
             observation["status"] = json!("awaitingAward");
             jobs.push(observation);
             results.push(
-                json!({"claim": job.claim, "originalBlock": original, "status": "awaitingAward", "gc2Execution":gc2_execution}),
+                json!({"claim":job.claim,"originalBlock":original,"status":"awaitingAward","gc2Execution":gc2_execution,
+                    "finalMarker":final_marker,"resumeCondition":if finalized.is_some() {"selected-award"} else {"selected-final"}}),
             );
             continue;
         };
         let finalized = finalized.ok_or_else(|| error("selected award lacks this Original's Final"))?;
-        super::super::selected_award::verify_receipt(&view.state, &job, &finalized, &receipt)?;
+        let permit=super::super::selected_award::verify_receipt(&view.state, &job, &finalized, &receipt)?;
+        let economics=super::super::selected_award::selected_economics(&view.state,&job,&receipt,view.parent_daa)?;
+        let allocation = misaka_palw_sdk::moe3_position::holdings::award_allocation(
+            &view.state, job.claim, receipt.model, receipt.miner,
+        ).map_err(error)?;
         let gc2_reward = view.state.moe3_gc2_award_observation(job.claim).map_err(error)?;
         if gc2_execution.is_null() == gc2_reward.is_some() {
             return Err(error("reward evidence and selected Original disagree on the contract version"));
         }
-        let settlement = if gc2_reward.is_some() {
+        let terminal=view.state.moe3_market_terminal_block(job.claim).map_err(error)?;
+        let settlement = if let Some(facts) = gc2_reward.as_ref() {
             let custody = view.state.moe3_deferred_custody_view(job.claim).map_err(error)?;
             let pos = match view.state.moe3_position_view(receipt.model, finalized.payout, finalized.payout, Some(receipt.miner)) {
                 Ok(p) => {
@@ -361,7 +608,7 @@ pub(super) async fn inspect(
                 Err(e) => return Err(error(e)),
             };
             let retention = view.state.gc2_trace_retention(job.claim, view.parent_daa).map_err(error)?;
-            Some(json!({"ticketConsumed":true, "sourceBlock":receipt.source, "marketTerminalBlock":receipt.market_terminal,
+            let mut fields = json!({"ticketConsumed":permit.is_some(), "sourceBlock":receipt.source, "marketTerminalBlock":terminal,
                 "maturityBlock":custody.as_ref().and_then(|c|c.maturity).map(|m|m.block),
                 "maturityDaa":custody.as_ref().and_then(|c|c.maturity).map(|m|m.daa.to_string()),
                 "serviceDebitSompi":custody.as_ref().and_then(|c|c.service).map(|d|d.debit.to_string()),
@@ -369,31 +616,41 @@ pub(super) async fn inspect(
                 "grossAtoms":receipt.gross_atoms.to_string(),"lpAtoms":receipt.lp_atoms.to_string(),"minerAtoms":receipt.miner_atoms.to_string(),
                 "position":pos,"traceCertifiedBlock":retention.and_then(|r|r.certified_block),
                 "traceCertifiedDaa":retention.and_then(|r|r.certified_daa).map(|d|d.to_string()),
-                "traceUntilExclusiveDaa":retention.and_then(|r|r.until_exclusive_daa).map(|d|d.to_string())}))
+                "traceUntilExclusiveDaa":retention.and_then(|r|r.until_exclusive_daa).map(|d|d.to_string())});
+            include_minimal_issuance(&mut fields, facts, job.claim, receipt.model, receipt.block, custody.is_some())?;
+            Some(fields)
         } else { None };
+        if let Some(review) = &mut review {
+            review.award(&view.state, job.claim, receipt.model, receipt.reservation, receipt.work, receipt.block)?;
+        }
         observation["status"] = json!("awarded");
         jobs.push(observation);
         results.push(json!({
-            "gc2Reward": gc2_reward, "gc2Settlement":settlement,
+            "gc2Reward": gc2_reward, "gc2Settlement":settlement,"selectedEconomics":economics,
+            "index":index,"finalMarker":final_marker,"finalDaa":finalized.final_daa.to_string(),
             "claim": job.claim, "originalBlock": original, "status": "awarded", "awardBlock": receipt.block,
             "payout": finalized.payout, "positionAtoms": receipt.miner_atoms.to_string(),
-            "awardSompi": receipt.coinbase.to_string(), "marketTerminal": receipt.market_terminal, "gc2Execution":gc2_execution,
+            "awardSompi": receipt.coinbase.to_string(), "awardSompiBasis":"nominalCoinbase", "marketTerminal":terminal,
+            "positionAllocation":allocation,
+            "gc2Execution":gc2_execution,
         }));
     }
     anchor.check(&node).await?;
     check_reward_peer(&node, expected_peer).await?;
-    if worker_sink(&node).await? != tip {
-        return Err(error(
-            "selected tip changed during paid reward confirmation",
-        ));
-    }
-    println!(
-        "{}",
-        json!({"genesis": series.genesis, "sink": tip, "stateRoot": view.committed_root, "stateParent":view.parent,
+    // The selected sink can advance during a long series inspection. The
+    // award cut remains pinned, while the service UTXO read uses one fresh
+    // publication. Never merge data from a dropped parent or an old run.
+    let mut report = json!({"genesis": series.genesis, "sink": tip, "stateRoot": view.committed_root, "stateParent":view.parent,
             "stateParentDaa":view.parent_daa.to_string(),"innerStateRoot":view.state_root,"claims": results,
             "seriesManifest":manifest,"seriesAuthorityPresent":authority.is_some(),"seriesJobs":jobs,
             "profileChecked":true,"isolatedGc2Profile":node.params.isolated_gc2_profile().map(|profile| profile.id()),
-            "activeInputProfile":if node.params.isolated_gc2_profile_at(view.parent_daa).is_some() { "gc2-byte64-v1" } else { "original-contract" }})
-    );
+            "activeInputProfile":if node.params.isolated_gc2_profile_at(view.parent_daa).is_some() { "gc2-byte64-v1" } else { "original-contract" }});
+    if let Some(review) = review {
+        report["serviceIncome"] = review.inspect(&node, tip, view.parent, view.committed_root).await?;
+        anchor.check(&node).await?;
+        check_reward_peer(&node, expected_peer).await?;
+    }
+    super::super::selected_carriage_header(&node, tip, view.parent, view.committed_root).await?;
+    println!("{report}");
     Ok(())
 }

@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 /// parent, its balances, or the normal authorization checks.
 pub const LISTING_VIEW: &str = "moe3-listing-v1";
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SelectedListing {
     pub selected: Hash64,
@@ -25,12 +25,62 @@ fn phase_name(c: Listing) -> &'static str {
     }
 }
 
+// The signer projects its committed parent to the selected quote. Relay and
+// selection already own that post-state. Both use the identical phase rules.
+fn clock_accepts_order(r: &Route, clock: Listing, order: Order, daa: u64) -> ResultV<bool> {
+    let (period, cancel, expiry) = match order.side {
+        Side::Limit { period, expires_ms, .. } => (period, false, Some(expires_ms)),
+        Side::Replace { period, expires_ms, .. } if period != CONTINUOUS => (period, true, Some(expires_ms)),
+        Side::Cancel { period, .. } => (period, true, None),
+        _ => return Ok(false),
+    };
+    let elapsed = clock.elapsed();
+    if slot(clock) != period
+        || matches!(clock.phase(), Phase::Closed(_))
+        || (cancel && !matches!(clock.phase(), Phase::Open(_) | Phase::Continuous))
+        || expiry.is_some_and(|e| e < elapsed)
+    {
+        return Ok(false);
+    }
+    // An expired listing reservation remains cancellable until the lock.
+    // Continuous expiry releases it before any new cancellation can run.
+    if let Side::Replace { target, .. } | Side::Cancel { target, period: CONTINUOUS, .. } = order.side {
+        let Some(raw) = r.aux.get(&(TABLE, index(OPEN, target))) else { return Ok(false) };
+        let row = decode(raw)?;
+        if row.0.0 != order.model || row.0.2 != period || row.1.3 < elapsed || row.2.0 < daa
+            || matches!(order.side, Side::Replace { buy, .. } if buy != row.0.3)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 impl PalwChainStateV2 {
+    /// Bounded lookups on the selected native owner only. No price indication,
+    /// history replay or RPC serialization during transaction selection.
+    pub(in crate::palw_state_v2::moe3_order) fn selected_listing_accepts(
+        &self,
+        profile: Profile,
+        order: Order,
+        daa: u64,
+    ) -> ResultV<bool> {
+        if !listing_terms_fit(profile, order, daa) {
+            return Ok(false);
+        }
+        let r = db(self)?;
+        let (start, now, saved): Clock = r.aux_row(TABLE, CLOCK).ok_or_else(bad)?;
+        if saved != profile || !profile.valid() {
+            return Err(bad());
+        }
+        let Some((clock, _)) = state(r, order.model, now.checked_sub(start).ok_or_else(bad)?)? else { return Ok(false) };
+        clock_accepts_order(r, clock, order, daa)
+    }
+
     pub fn selected_listing(&self, params: &crate::config::params::Params, model: Hash64) -> ResultV<SelectedListing> {
         let point = self.last_point().ok_or_else(bad)?;
         let (_, _, p): Clock = db(self)?.aux_row(TABLE, CLOCK).ok_or_else(bad)?;
-        if !params.is_paid_devnet()
-            || params.palw_batch_auction != Some(p)
+        if params.palw_market_book_at(point.daa_score) != Some(p)
             || !p.valid()
             || p.listing.is_none()
             || point.daa_score < p.activation_daa
@@ -55,35 +105,33 @@ impl PalwChainStateV2 {
         if saved != profile || profile.listing.is_none() || !profile.valid() {
             return Err(bad());
         }
+        if !listing_terms_fit(profile, order, daa) {
+            return Ok(false);
+        }
         let Some((old, _)) = state(r, order.model, now.checked_sub(start).ok_or_else(bad)?)? else { return Ok(false) };
-        let (period, cancel, expiry) = match order.side {
-            Side::Limit { period, expires_ms, .. } => (period, false, Some(expires_ms)),
-            Side::Replace { period, expires_ms, .. } if period != CONTINUOUS => (period, true, Some(expires_ms)),
-            Side::Cancel { period, .. } => (period, true, None),
-            _ => return Ok(false),
-        };
         let elapsed = latest["elapsedMs"].as_u64().ok_or_else(bad)?;
         let observed = old.opened.checked_add(elapsed).ok_or_else(bad)?;
         if observed < old.observed || observed - old.observed > profile.max_step_ms {
             return Ok(false);
         }
-        // A listing reservation remains cancellable until the lock, even
-        // if it can no longer execute. Continuous expiry releases it first.
-        let target = match order.side {
-            Side::Replace { target, .. } | Side::Cancel { target, period: CONTINUOUS, .. } => Some(target),
-            _ => None,
-        };
-        if let Some(id) = target {
-            let Some(raw) = r.aux.get(&(TABLE, index(OPEN, id))) else { return Ok(false) };
-            let row = decode(raw)?;
-            if row.0.0 != order.model || row.0.2 != period || row.1.3 < elapsed || row.2.0 < daa {
+        let next = old.advance(observed, |_| None).map_err(|_| bad())?;
+        if !clock_accepts_order(r, next, order, daa)? {
+            return Ok(false);
+        }
+        let period = slot(next);
+        let can_cancel = matches!(next.phase(), Phase::Open(_) | Phase::Continuous);
+        if next.settled < ROUNDS {
+            let policy = profile.listing.ok_or_else(bad)?;
+            if latest["priceBand"] != json!([policy.low, policy.high])
+                || latest["referenceTick"] != json!(policy.reference)
+                || latest["round"] != json!(next.settled)
+                || latest["closeMs"].as_u64() != Some(next.opened + (u64::from(next.settled) + 1) * ROUND_MS)
+                || latest.get("cutoffElapsedMs") != Some(&json!(next.cutoff))
+            {
                 return Ok(false);
             }
         }
-        let next = old.advance(observed, |_| None).map_err(|_| bad())?;
-        let can_cancel = matches!(next.phase(), Phase::Open(_) | Phase::Continuous);
         Ok(slot(old) == period
-            && slot(next) == period
             && latest["burnOnly"].as_bool() == Some(burn_only_book(r))
             && latest["model"] == json!(old.model)
             && latest["listingBlock"] == json!(old.listing)
@@ -95,10 +143,7 @@ impl PalwChainStateV2 {
             && latest["signedPeriod"] == json!(period.to_string())
             && latest["phase"] == phase_name(next)
             && latest["clockAllowsCancel"].as_bool() == Some(can_cancel)
-            && latest["clockAllowsOrders"].as_bool() == Some(true)
-            && !matches!(next.phase(), Phase::Closed(_))
-            && (!cancel || can_cancel)
-            && expiry.is_none_or(|e| e >= elapsed))
+            && latest["clockAllowsOrders"].as_bool() == Some(true))
     }
 
     /// Selected, provisional market data. The listing quote is an aggregate
@@ -123,32 +168,13 @@ impl PalwChainStateV2 {
             return Ok(info);
         }
         if c.settled < ROUNDS {
-            let mut who = None;
-            let mut book = restored(model, c, p)?;
-            for (i, (k, raw)) in entries(r, OPEN).enumerate() {
-                if i >= p.max_orders as usize {
-                    return Err(bad());
-                }
-                let row = decode(raw)?;
-                if row.0.0 == model {
-                    if who.replace(creator(row)).is_some_and(|v| v != creator(row)) {
-                        return Err(bad());
-                    }
-                    // An earlier expiry is still reserved but cannot execute.
-                    if row.1.3 >= (u64::from(c.settled) + 1) * ROUND_MS {
-                        restore_order(&mut book, c, p, id(k)?, row)?;
-                    }
-                }
-            }
-            let creator = who.unwrap_or(Creator::Genesis);
+            let (creator, tick, lots) = indication::selected(self, c, p)?;
             info["round"] = json!(c.settled);
             info["roundNumber"] = json!(c.settled + 1);
             info["closeMs"] = json!(c.opened + (u64::from(c.settled) + 1) * ROUND_MS);
             info["cutoffElapsedMs"] = json!(c.cutoff);
             info["priceBand"] = json!([policy.low, policy.high]);
             info["referenceTick"] = json!(policy.reference);
-            let market = self.read_moe3_market(model)?.ok_or_else(bad)?;
-            let (tick, lots) = book.indication(policy, market, creator).map_err(|_| bad())?;
             info["indication"] = json!({"tick":tick,"lots":lots,"priceSompi":tick.map(|k|u64::from(k)*creator.fees(100).net)});
         } else {
             let levels = reservations::continuous_depth(self, model, p.rules())?;
@@ -162,48 +188,156 @@ impl PalwChainStateV2 {
         Ok(info)
     }
 }
-pub(in crate::palw_state_v2::moe3_order::batch) fn order_view(r: &Route, key: Hash64) -> ResultV<Option<Value>> {
-    let Some(((model, owner, buy, tick), (lots, filled, gross, cash, atoms), (burn, leg, rank, end))) =
-        read::<History>(r, HISTORY, key)?
-    else {
-        return Ok(None);
+// The resident snapshot uses decimal strings. Preserve the older numeric
+// fields in auction_status, including the side-specific gross fee basis.
+fn amount(n: u64, text: bool) -> Value {
+    if text { json!(n.to_string()) } else { json!(n) }
+}
+
+fn continuous_row(r: &Route, p: Profile, key: Hash64, history: History, text: bool) -> ResultV<(Value, Creator)> {
+    let rate = audit::history_terms(r, p, key, history)?;
+    let ((model, owner, buy, tick), (lots, filled, gross, cash, atoms), (burn, leg, priority, end)) = history;
+    let item = if end == 0 {
+        let row = read::<Pending>(r, OPEN, key)?.ok_or_else(bad)?;
+        Some(continuous::resting(r, key, row)?)
+    } else {
+        if r.aux.contains_key(&(TABLE, index(RANK, key))) {
+            return Err(bad());
+        }
+        None
     };
-    let (_, _, p): Clock = r.aux_row(TABLE, CLOCK).ok_or_else(bad)?;
-    let status = order_status(end, filled)?;
-    let mut v = json!({"status":status,"model":model,"owner":owner,"buy":buy,"tick":tick,"lots":lots,"filledLots":filled,
-        "grossSompi":gross,"releasedSompi":cash,"releasedAtoms":atoms.to_string(),"burnSompi":burn,"creatorSompi":leg,
-        "priority":rank,"settlement":"provisional","remainingLots":0});
-    if let Some(row) = read::<Pending>(r, OPEN, key)? {
-        let item = continuous::resting(r, key, row)?;
-        let held = item.held(p.rules()).map_err(|_| bad())?;
-        v["remainingLots"] = json!(item.left);
-        v["heldSompi"] = json!(held.sompi);
-        v["heldAtoms"] = json!(held.atoms.to_string());
-        v["expiresMs"] = json!(item.order.expires_ms);
-        v["deadlineDaa"] = json!(item.deadline);
-    } else if end == 0 {
+    let held = item.map(|v| v.held(p.rules())).transpose().map_err(|_| bad())?.unwrap_or_default();
+    let cancel = read::<(Hash64, Hash64)>(r, CANCEL, key)?;
+    let fee = burn.checked_add(leg).ok_or_else(bad)?;
+    let unfilled = lots.checked_sub(filled).ok_or_else(bad)?;
+    let improvement = if buy {
+        let paid_limit = filled.checked_mul(u64::from(tick) * 100).ok_or_else(bad)?;
+        let refund = paid_limit.checked_sub(gross).ok_or_else(bad)?;
+        if refund > cash {
+            return Err(bad());
+        }
+        refund
+    } else {
+        0
+    };
+    let num = |n| amount(n, text);
+    let mut result = json!({
+        "orderId":key,"model":model,"owner":owner,"buy":buy,"status":order_status(end,filled)?,
+        "tick":num(u64::from(tick)),"lots":num(lots),"filledLots":num(filled),"lotAtoms":p.lot_atoms.to_string(),
+        "remainingLots":num(item.map_or(0,|v|v.left)),"unfilledLots":num(unfilled),
+        "heldSompi":num(held.sompi),"heldAtoms":held.atoms.to_string(),
+        "releasedSompi":num(cash),"releasedAtoms":atoms.to_string(),"priceImprovementSompi":num(improvement),
+        "grossSompi":num(gross),"burnSompi":num(burn),"creatorSompi":num(leg),"feeSompi":num(fee),
+        "sellerNetSompi":(!buy).then(||num(rate.fees(gross).net)),
+        "priority":num(priority),"settlement":"provisional"
+    });
+    result["expiresMs"] = json!(item.map(|v| num(v.order.expires_ms)));
+    result["deadlineDaa"] = json!(item.map(|v| num(v.deadline)));
+    result["maxFeeSompi"] = json!(item.map(|v| num(v.order.max_fee)));
+    result["cancelBlock"] = json!(cancel.map(|v| v.0));
+    result["cancelTransaction"] = json!(cancel.map(|v| v.1));
+    Ok((result, rate))
+}
+
+type IndexedFill = (Hash64, Hash64, u64, u32, TradeRow);
+
+// Verify the two indexed observations before disclosing the counterparty.
+// A seller's actual charge is a cumulative difference. Never round the fee
+// again per leg, even if the incoming order was a buy.
+fn checked_fill(r: &Route, p: Profile, order: Hash64, history: History, suffix: &[u8], raw: &[u8]) -> ResultV<IndexedFill> {
+    let other = id(suffix)?;
+    if other == order
+        || r.aux.get(&(TABLE, [TRADE, other.as_byte_slice(), order.as_byte_slice()].concat())).map(Vec::as_slice) != Some(raw)
+    {
         return Err(bad());
     }
-    // Return a bounded prefix and say when more history is retained.
+    let peer = read::<History>(r, HISTORY, other)?.ok_or_else(bad)?;
+    let row: IndexedFill = borsh::from_slice(raw).map_err(|_| bad())?;
+    let (_, taker, no, n, f) = row;
+    let (maker_id, taker_id, price) = if history.2.2 < peer.2.2 { (order, other, history.0.3) } else { (other, order, peer.0.3) };
+    let (bid, ask) = if history.0.2 { (history.0, peer.0) } else { (peer.0, history.0) };
+    if bid.0 != ask.0
+        || !bid.2
+        || ask.2
+        || bid.1 == ask.1
+        || (f.buyer, f.seller) != (bid.1, ask.1)
+        || history.2.2 == peer.2.2
+        || (f.maker, taker, f.tick, no) != (maker_id, taker_id, price, history.2.2.max(peer.2.2))
+        || n >= p.listing.ok_or_else(bad)?.max_matches
+        || price > bid.3
+        || price < ask.3
+        || f.lots == 0
+        || f.lots > history.1.1.min(peer.1.1)
+        || f.lots.checked_mul(100 * u64::from(price)) != Some(f.paid)
+        || f.proceeds.checked_add(f.burn).and_then(|n| n.checked_add(f.creator)) != Some(f.paid)
+    {
+        return Err(bad());
+    }
+    Ok(row)
+}
+
+fn fill_details(rate: Creator, row: IndexedFill, text: bool) -> ResultV<Value> {
+    let (_, _, seq, index, trade) = row;
+    let buyer = rate.fees(trade.paid);
+    let seller_burn = trade.burn.checked_sub(buyer.burn).ok_or_else(bad)?;
+    let seller_creator = trade.creator.checked_sub(buyer.registrant).ok_or_else(bad)?;
+    let registered = matches!(rate, Creator::LegacyRegistered);
+    if !(buyer.net / 20..=buyer.net.div_ceil(20)).contains(&seller_burn)
+        || (registered && !(buyer.net / 100..=buyer.net.div_ceil(100)).contains(&seller_creator))
+        || (!registered && seller_creator != 0)
+    {
+        return Err(bad());
+    }
+    let num = |n| amount(n, text);
+    Ok(json!({"tradeSequence":num(seq),"tradeIndex":num(u64::from(index)),
+        "priceSompi":num(u64::from(trade.tick)*rate.fees(100).net),"buyerCostPerLotSompi":num(u64::from(trade.tick)*100),
+        "sellerGrossSompi":num(buyer.net),"buyerBurnSompi":num(buyer.burn),"buyerCreatorSompi":num(buyer.registrant),
+        "sellerBurnSompi":num(seller_burn),"sellerCreatorSompi":num(seller_creator)}))
+}
+
+pub(in crate::palw_state_v2::moe3_order::batch) fn order_view(r: &Route, key: Hash64) -> ResultV<Option<Value>> {
+    let Some(history) = read::<History>(r, HISTORY, key)? else { return Ok(None) };
+    let (_, _, p): Clock = r.aux_row(TABLE, CLOCK).ok_or_else(bad)?;
+    let (mut v, rate) = continuous_row(r, p, key, history, false)?;
+    // The index is ordered by counterparty. Only a complete bounded result
+    // is a chronological history. The two ordering keys identify each fill.
     let prefix = index(TRADE, key);
     let mut fills = vec![];
+    let (mut lots, mut gross, mut net) = (0u64, 0u64, 0u64);
+    let mut truncated = false;
     for ((t, k), raw) in r.aux.range((TABLE, prefix.clone())..) {
         if *t != TABLE || !k.starts_with(&prefix) {
             break;
         }
         if fills.len() == p.max_orders as usize {
-            v["fillsTruncated"] = json!(true);
+            truncated = true;
             break;
         }
-        let (block, taker, no, n, f): (Hash64, Hash64, u64, u32, TradeRow) = borsh::from_slice(raw).map_err(|_| bad())?;
-        fills.push((
-            (no, n),
-            json!({"block":block,"taker":taker,"maker":f.maker,"tick":f.tick,"lots":f.lots,
-            "costSompi":f.paid,"sellerNetSompi":f.proceeds,"burnSompi":f.burn,"creatorSompi":f.creator}),
-        ));
+        let row = checked_fill(r, p, key, history, &k[prefix.len()..], raw)?;
+        let (block, taker, no, n, f) = row;
+        lots = lots.checked_add(f.lots).ok_or_else(bad)?;
+        gross = gross.checked_add(if history.0.2 { f.paid } else { rate.fees(f.paid).net }).ok_or_else(bad)?;
+        net = net.checked_add(f.proceeds).ok_or_else(bad)?;
+        let mut detail = fill_details(rate, row, false)?;
+        let fields = json!({"block":block,"taker":taker,"maker":f.maker,"tick":f.tick,"lots":f.lots,
+            "costSompi":f.paid,"sellerNetSompi":f.proceeds,"burnSompi":f.burn,"creatorSompi":f.creator});
+        detail.as_object_mut().ok_or_else(bad)?.extend(fields.as_object().ok_or_else(bad)?.clone());
+        fills.push(((no, n), detail));
+    }
+    if !truncated && ((lots, gross) != (history.1.1, history.1.2) || (!history.0.2 && net != rate.fees(gross).net)) {
+        return Err(bad());
+    }
+    if truncated {
+        if lots >= history.1.1 || gross >= history.1.2 {
+            return Err(bad());
+        }
+        v["fillsTruncated"] = json!(true);
     }
     fills.sort_by_key(|v| v.0);
-    v["fills"] = json!(fills.into_iter().map(|x| x.1).collect::<Vec<_>>());
+    if fills.windows(2).any(|w| w[0].0 == w[1].0) {
+        return Err(bad());
+    }
+    v["fills"] = Value::Array(fills.into_iter().map(|x| x.1).collect());
     Ok(Some(v))
 }
 
@@ -217,6 +351,33 @@ fn order_status(end: u8, filled: u64) -> ResultV<&'static str> {
         4 => "self-match-prevented",
         _ => return Err(bad()),
     })
+}
+
+/// The one-maker drill needs the actual counterpart, not an inferred price
+/// match. Inspect at most two adjacent entries and the mirrored trade row.
+/// Multi-fill orders retain their cumulative view without a single counterparty.
+fn single_fill(r: &Route, p: Profile, order: Hash64, history: History, rate: Creator) -> ResultV<Option<(Value, Value)>> {
+    let filled = history.1.1;
+    let prefix = index(TRADE, order);
+    let mut rows = r.aux.range((TABLE, prefix.clone())..).take_while(|((t, key), _)| *t == TABLE && key.starts_with(&prefix));
+    let Some(((_, key), raw)) = rows.next() else { return if filled == 0 { Ok(None) } else { Err(bad()) } };
+    if filled == 0 {
+        return Err(bad());
+    }
+    if rows.next().is_some() {
+        return Ok(None);
+    }
+    let row = checked_fill(r, p, order, history, &key[prefix.len()..], raw)?;
+    let (block, taker, _, _, trade) = row;
+    let gross = if history.0.2 { trade.paid } else { rate.fees(trade.paid).net };
+    if trade.lots != filled || history.1.2 != gross || (!history.0.2 && rate.fees(gross).net != trade.proceeds) {
+        return Err(bad());
+    }
+    // Existing clients compare the exact, symmetric singleFill object.
+    let legacy = json!({"block":block,"maker":trade.maker,"taker":taker,"tick":trade.tick.to_string(),"lots":trade.lots.to_string(),
+        "costSompi":trade.paid.to_string(),"sellerNetSompi":trade.proceeds.to_string(),
+        "burnSompi":trade.burn.to_string(),"creatorSompi":trade.creator.to_string()});
+    Ok(Some((legacy, fill_details(rate, row, true)?)))
 }
 
 impl PalwChainStateV2 {
@@ -233,32 +394,19 @@ impl PalwChainStateV2 {
         let Some(history) = read::<History>(r, HISTORY, order)? else {
             return Ok(None);
         };
-        audit::history_terms(r, p, order, history)?;
-        let ((model, owner, buy, tick), (lots, filled, gross, cash, atoms), (burn, creator, _, end)) = history;
-        let (remaining, held_cash, held_atoms, expires, deadline) = if end == 0 {
-            let row = read::<Pending>(r, OPEN, order)?.ok_or_else(bad)?;
-            let item = continuous::resting(r, order, row)?;
-            let held = item.held(p.rules()).map_err(|_| bad())?;
-            (item.left, held.sompi, held.atoms, Some(item.order.expires_ms.to_string()), Some(item.deadline.to_string()))
-        } else {
-            if r.aux.contains_key(&(TABLE, index(RANK, order))) {
-                return Err(bad());
-            }
-            (0, 0, 0, None, None)
-        };
-        // The wallet row was already debited on placement. Per-order holds
-        // are separate and must not be subtracted from the wallet again.
+        let (mut row, rate) = continuous_row(r, p, order, history, true)?;
+        let (model, owner, _, _) = history.0;
+        // Placement already debited the wallet. An outstanding reservation
+        // is not a second deduction from the selected wallet balance.
         let wallet: u128 = self.position_value(&wallet_position(model, owner))?;
-        Ok(Some(json!({
-            "orderId":order,"model":model,"owner":owner,"buy":buy,"status":order_status(end,filled)?,
-            "tick":tick.to_string(),"lots":lots.to_string(),"filledLots":filled.to_string(),
-            "remainingLots":remaining.to_string(),"lotAtoms":p.lot_atoms.to_string(),
-            "heldSompi":held_cash.to_string(),"heldAtoms":held_atoms.to_string(),
-            "releasedSompi":cash.to_string(),"releasedAtoms":atoms.to_string(),
-            "grossSompi":gross.to_string(),"burnSompi":burn.to_string(),"creatorSompi":creator.to_string(),
-            "expiresMs":expires,"deadlineDaa":deadline,"marketElapsedMs":elapsed.to_string(),
-            "marketOriginElapsedMs":start.to_string(),"marketMaxStepMs":p.max_step_ms.to_string(),"marketLagMs":lag.to_string(),
-            "walletAtoms":wallet.to_string(),"settlement":"provisional"
-        })))
+        let (fill, details) = single_fill(r, p, order, history, rate)?.unwrap_or_default();
+        row["singleFill"] = fill;
+        row["singleFillDetails"] = details;
+        row["marketElapsedMs"] = json!(elapsed.to_string());
+        row["marketOriginElapsedMs"] = json!(start.to_string());
+        row["marketMaxStepMs"] = json!(p.max_step_ms.to_string());
+        row["marketLagMs"] = json!(lag.to_string());
+        row["walletAtoms"] = json!(wallet.to_string());
+        Ok(Some(row))
     }
 }

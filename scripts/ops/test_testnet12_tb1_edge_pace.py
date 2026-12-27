@@ -51,3 +51,20 @@ class TimingTest(unittest.TestCase):
         self.assertFalse(row['qualification'])
         self.sample(250, 276, 1450)
         self.assertIsNone(self.rows['pace-250.json']['projectedPrepareElapsedMs'])
+
+    @patch('testnet12_tb1_edge_runtime.SETUP_SECONDS', 3000)
+    def test_paired_measurement_is_a_snapshot_not_a_grant(self):
+        counts = dict(commands=0, advanceMs=0)
+        self.pace = DrivePace(10,7165,self.rows.__setitem__,setup_clock=counts)
+        self.sample(0,153,1050)
+        counts.update(commands=200,advanceMs=6000000)
+        self.sample(100,203,1200)
+        self.assertEqual(self.rows['pace-0.json']['pairedClock']['commands'],0)
+        current=self.rows['pace-100.json']
+        self.assertEqual(current['pairedClock'],counts)
+        self.assertEqual(current['remainingMeanMsPerDaaExclusive'],dict(numerator=1800000,denominator=1251))
+        self.assertFalse(current['qualification'])
+        self.sample(200,1000,3000)
+        self.assertIsNone(self.rows['pace-200.json']['remainingMeanMsPerDaaExclusive'])
+        self.sample(300,1454,3100)
+        self.assertIsNone(self.rows['pace-300.json']['remainingMeanMsPerDaaExclusive'])

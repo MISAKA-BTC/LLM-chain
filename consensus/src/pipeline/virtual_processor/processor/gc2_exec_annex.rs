@@ -1,5 +1,9 @@
 //! Isolated GC2 EXEC_TX. A lane block is an independently checked attachment.
 //! Only its ordinary importing block can publish an accepted link.
+mod frontier;
+mod rotation;
+pub(super) use rotation::Cursor as AnnexCursor;
+
 use super::*;
 use kaspa_consensus_core::{
     palw_exec_v2::PalwExecV2Envelope,
@@ -97,7 +101,7 @@ impl VirtualStateProcessor {
             || palw_exec_v2_anchor_split(prefix).map_err(invalid)?.1.is_some()
             || anchor.count as usize != anchor.heads.len()
         {
-            return Err(invalid("GC2 PXA2 outside the ordinary isolated TX contract"));
+            return Err(invalid("GC2 PXA2 outside the ordinary GC2 TX contract"));
         }
         let lane = self.palw_execution_lane_at(daa).ok_or_else(|| invalid("no EXEC lane"))?;
         if anchor.heads.len() as u64 > lane.max_per_mergeset {
@@ -211,18 +215,27 @@ impl VirtualStateProcessor {
         }
         let parent = header.gc2_extension.security_parent;
         let raw = self.gc2_effective_order(profile, parent, header.direct_parents()).ok()?;
+        let lane = self.palw_execution_lane_at(header.daa_score)?;
+        let (limit, hops) = frontier::trial_bounds(profile.manifest().history, raw.blocks().len(), lane.max_per_mergeset, |count| {
+            raw.annex_path_budget(profile, count)
+        })?;
+        let span = lane.schedule_span_daa_at(header.daa_score);
+        let page = self.annex_frontier(state, profile, parent, hops, header.daa_score, span)?;
+        let mut tips = page.tips();
+        if tips.len() == 0 {
+            page.finish(&self.gc2_annex_cursor, 0);
+            return None;
+        }
         let reverse = warm.utxo_diff.clone().to_reversed();
         let mut members = Vec::new();
         let mut chosen = None;
-        let limit = self.palw_execution_lane_at(header.daa_score)?.max_per_mergeset.min(PALW_EXEC_V2_MAX_HEADS as u64) as usize;
-        let tips = self.palw_exec_v2_lane_tips(4 * PALW_EXEC_V2_MAX_HEADS, |h| state.exec_v2_anchored_v1(&h));
-        let candidates = tips.into_iter().filter_map(|hash| {
+        let candidates = tips.by_ref().filter_map(|hash| {
             let h = self.headers_store.get_header(hash).ok()?;
             let e = PalwExecV2Envelope::decode(&h.palw_commitment).ok()?;
             let p = e.tx_permit?;
             let key = PalwExecV2MemberKeyV1::Tx { round: p.round, permit_index: p.permit_index };
             let priority = self.block_transactions_store.get(hash).ok()
-                .and_then(|body| exec_tip_selection::single_limit(e.anchor, &body));
+                .and_then(|body| exec_tip_selection::limit_batch(e.anchor, &body, profile.manifest().history.max_accepted_transactions));
             Some((PalwExecV2MemberV1 { hash, key }, priority))
         });
         exec_tip_selection::prioritize(candidates, limit, |member| {
@@ -245,13 +258,14 @@ impl VirtualStateProcessor {
             kaspa_consensus_core::blockhash::BlockHashes::make_mut(&mut view.mergeset_reds)
                 .extend(order.exec_blocks().iter().copied());
             let Ok(Some(v)) = self.palw_round_verdicts_v1(state, &view, header.daa_score) else { return false };
-            if v.scheduled.len() != heads.len() || heads.iter().any(|id| !v.permitted.contains(id)) {
+            if !exec_tip_selection::scheduled_heads(&heads, v.scheduled.iter().map(|row| row.block()), |id| v.permitted.contains(id)) {
                 return false;
             }
             chosen = Some(bytes);
             members = closure.members;
             true
         });
+        page.finish(&self.gc2_annex_cursor, tips.len());
         chosen
     }
 }

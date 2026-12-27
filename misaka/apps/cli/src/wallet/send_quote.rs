@@ -59,7 +59,7 @@ pub(super) struct Plan {
     pub(super) funding: Vec<(TransactionOutpoint, UtxoEntry)>,
 }
 
-fn signature_size_only() -> Result<Vec<u8>, CliError> {
+pub(crate) fn signature_size_only() -> Result<Vec<u8>, CliError> {
     let mut signature = vec![0; MLDSA87_SIG_LEN + 1];
     signature[MLDSA87_SIG_LEN] = SIG_HASH_ALL.to_u8();
     // These are deliberately invalid placeholders; only their fixed sizes enter
@@ -234,6 +234,7 @@ pub(super) async fn prepare(
         || nv.client.get_server_info().await.map_err(error)?.virtual_daa_score != nv.virtual_daa {
         return Err(error("selected wallet view changed during quotation; request a fresh quote"));
     }
+    ordinary_locks::check(nv, Some((before, nv.virtual_daa)), funding.iter().map(|(point, _)| *point)).await?;
     let quote = Quote {
         version: 1, purpose: "ordinary-wallet-unsigned-send".into(),
         genesis: nv.params.genesis.hash,
@@ -253,6 +254,10 @@ pub(super) async fn prepare(
 }
 
 impl Quote {
+    pub(super) fn view(&self) -> (Hash64, u64) {
+        (self.checkpoint, self.virtual_daa_score)
+    }
+
     pub(super) fn permitted(&self) -> bool {
         self.fee_sompi <= self.maximum_fee_sompi && self.max_block_mass > 0
             && [self.compute_mass, self.transient_mass, self.storage_mass].iter().all(|m| *m <= self.max_block_mass)

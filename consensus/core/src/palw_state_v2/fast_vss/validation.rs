@@ -1,5 +1,12 @@
 use super::*;
 
+// A selected child strictly advances Blue. It may leave both DAA and
+// consensus time unchanged. Multiple cuts can refer to one and the same
+// parent, but then every recorded coordinate must agree.
+fn no_later_than(a: PhaseCutV1, b: PhaseCutV1) -> bool {
+    a == b || (a.block != b.block && a.blue_score < b.blue_score && a.daa_score <= b.daa_score && a.clock_ms <= b.clock_ms)
+}
+
 fn owner(state: &PalwChainStateV2, k: &[u8], raw: &[u8]) -> io::Result<Hash64> {
     if release::owns(k) {
         return release::owner(state, k, raw);
@@ -55,6 +62,14 @@ fn check_cycle(state: &PalwChainStateV2, row: &CycleVssStateV1) -> io::Result<()
     let point = state.last_point().ok_or_else(|| invalid("cycle snapshot lacks native selected point"))?;
     let elapsed = state.selected_rate_clock_ms()?.ok_or_else(|| invalid("cycle snapshot lacks native clock"))?;
     let now = profile.consensus_time(elapsed).map_err(invalid)?.0;
+    let resident = lease.lease.resident();
+    let tip = PhaseCutV1::at(*point, ConsensusTimeMs(now));
+    if resident && (row.initialized.daa_score < lease.accepted_daa
+        || row.initialized.clock_ms < lease.accepted_clock_ms
+        || !no_later_than(row.initialized, tip))
+    {
+        return Err(invalid("resident preparation is outside the selected lease history"));
+    }
     let start = row.ready_deadline(state)?;
     let boundaries = row.phase_bounds(state)?;
     if row.initialized.block == Hash64::default()
@@ -77,6 +92,7 @@ fn check_cycle(state: &PalwChainStateV2, row: &CycleVssStateV1) -> io::Result<()
                     || cut.block == Hash64::default()
                     || cut.blue_score > point.blue_score
                     || cut.daa_score > point.daa_score
+                    || (resident && (!no_later_than(*cut, tip) || previous.is_some_and(|p| !no_later_than(p, *cut))))
                     || cut.clock_ms > boundaries[i + 1]
                     || now <= boundaries[i + 1]
                     || previous
@@ -119,6 +135,18 @@ fn check_cycle(state: &PalwChainStateV2, row: &CycleVssStateV1) -> io::Result<()
             if !state.fast_vss_packets(round.id(), false)?.is_empty() || !state.fast_vss_packets(round.id(), true)?.is_empty() {
                 return Err(invalid("reclaimed cycle still owns public payload rows"));
             }
+        }
+    }
+    if resident && let Some(outcome) = row.outcome {
+        let at = match outcome {
+            PreparationOutcomeV1::Ready(ready) => ready.accepted,
+            PreparationOutcomeV1::Failed(failed) => failed,
+        };
+        if !no_later_than(row.initialized, at)
+            || row.cuts[4].is_none_or(|cut| !no_later_than(cut, at))
+            || !no_later_than(at, tip)
+        {
+            return Err(invalid("resident outcome disagrees with preparation, cut or selected tip"));
         }
     }
     match row.outcome {
@@ -194,6 +222,17 @@ fn check_packet(state: &PalwChainStateV2, k: &[u8], packet: &AcceptedCyclePacket
     let bounds = row.phase_bounds(state)?;
     let before = row.cuts[phase as usize].ok_or_else(|| invalid("packet's preceding phase cut is unavailable"))?;
     let point = state.last_point().ok_or_else(|| invalid("packet snapshot lacks selected point"))?;
+    if lease.lease.resident() {
+        let now = state.selected_rate_clock_ms()?.ok_or_else(|| invalid("packet snapshot lacks selected clock"))?;
+        let tip = PhaseCutV1::at(*point, lease.elapsed_clock(now)?);
+        if !no_later_than(before, packet.accepted)
+            || !no_later_than(row.initialized, packet.accepted)
+            || !no_later_than(packet.accepted, tip)
+            || row.cuts[phase as usize + 1].is_some_and(|cut| !no_later_than(packet.accepted, cut))
+        {
+            return Err(invalid("resident packet disagrees with its selected phase history"));
+        }
+    }
     if packet.accepted.block == Hash64::default()
         || packet.accepted.blue_score <= before.blue_score
         || packet.accepted.blue_score > point.blue_score
@@ -490,4 +529,21 @@ fn check_clock_delta(delta: &PalwStateDeltaV2) -> Result<(), PalwStateV2Error> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn resident_cuts_allow_shared_parent_and_sparse_blue_but_not_mixed_coordinates() {
+    let a = PhaseCutV1 { block: Hash64::from_u64_word(17), blue_score: 10, daa_score: 9, clock_ms: 200 };
+    let b = PhaseCutV1 { block: Hash64::from_u64_word(18), blue_score: 17, ..a };
+    assert!(no_later_than(a, a) && no_later_than(a, b));
+    assert!(!no_later_than(b, a));
+    for invalid in [
+        PhaseCutV1 { block: a.block, ..b },
+        PhaseCutV1 { blue_score: a.blue_score, ..b },
+        PhaseCutV1 { daa_score: a.daa_score - 1, ..b },
+        PhaseCutV1 { clock_ms: a.clock_ms - 1, ..b },
+        PhaseCutV1 { daa_score: a.daa_score + 1, ..a },
+    ] {
+        assert!(!no_later_than(a, invalid));
+    }
 }

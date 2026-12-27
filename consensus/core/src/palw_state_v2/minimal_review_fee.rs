@@ -13,6 +13,8 @@ use crate::{Hash64,api::ConsensusApi,config::params::Params,hashing::tx::hash,
 use borsh::{BorshDeserialize,BorshSerialize};
 use std::{collections::BTreeMap,io};
 mod payment;
+mod scan;
+pub use scan::{FeeScanCandidate, FeeScanPage, FeeScanPosition};
 mod validation;
 mod intake;
 pub(super) mod ownership;

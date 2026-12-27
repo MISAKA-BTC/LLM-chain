@@ -13,6 +13,7 @@ mod audit;
 mod codec;
 mod continuous;
 mod independent;
+mod indication;
 pub(super) use continuous::{execute, preview};
 mod view;
 pub(super) use view::order_view;
@@ -118,6 +119,39 @@ fn state(r: &Route, model: Hash64, now: u64) -> ResultV<Option<State>> {
 fn slot(c: Listing) -> u64 {
     if c.settled == ROUNDS { CONTINUOUS } else { ROUND_BASE + u64::from(c.settled) }
 }
+/// Static part of local signing, relay and template selection. Defer orders
+/// that cannot fit even the first instant of their signed phase. Never infer
+/// a market clock or the final DAA of a round from local time.
+pub(in crate::palw_state_v2::moe3_order) fn listing_terms_fit(p: Profile, order: Order, daa: u64) -> bool {
+    use crate::palw_model_market_v1::moe3::auction::listing::SWITCH_MS;
+    let Some(policy) = p.listing else { return false };
+    if daa < p.activation_daa || order.deadline < daa || order.bond.is_some() {
+        return false;
+    }
+    let (period, nonce, limit) = match order.side {
+        Side::Replace { period: CONTINUOUS, .. } => return false,
+        Side::Limit { period, tick, lots, expires_ms, nonce, .. } | Side::Replace { period, tick, lots, expires_ms, nonce, .. } => {
+            (period, nonce, Some((tick, lots, expires_ms)))
+        }
+        Side::Cancel { period, nonce, .. } => (period, nonce, None),
+        _ => return false,
+    };
+    let start = if period == CONTINUOUS {
+        SWITCH_MS
+    } else if (ROUND_BASE..ROUND_BASE + u64::from(ROUNDS)).contains(&period) {
+        (period - ROUND_BASE) * ROUND_MS
+    } else {
+        return false;
+    };
+    nonce != u64::MAX
+        && limit.is_none_or(|(tick, lots, expires)| {
+            expires >= start
+                && (1..=p.max_lots).contains(&lots)
+                && (1..=p.max_tick).contains(&tick)
+                && (period == CONTINUOUS || (policy.low..=policy.high).contains(&tick))
+        })
+}
+
 impl PalwChainStateV2 {
     pub fn market_phase(&self, model: Hash64) -> ResultV<Option<(u64, u64, bool, bool)>> {
         let Some(now) = self.batch_elapsed_ms()? else { return Ok(None) };
@@ -147,12 +181,6 @@ fn restore_order(book: &mut Book, mut start: Listing, p: Profile, key: Hash64, r
 fn creator(row: Pending) -> Creator {
     if row.2.1 { Creator::LegacyRegistered } else { Creator::Genesis }
 }
-fn drop_reservation(b: &mut TransitionBuilder<'_>, p: Profile, key: Hash64, row: Pending) -> ResultV<()> {
-    let delta = reservations::plan(&b.state, p, row, false)?.ok_or_else(bad)?;
-    reservations::apply(b, delta)?;
-    b.write_kernel_row(TABLE, index(OPEN, key), None)
-}
-
 pub(super) fn advance(b: &mut TransitionBuilder<'_>, ctx: &PalwBlockContextV2, p: Profile, now: u64) -> ResultV<()> {
     let r = db(&b.state)?;
     let mut updates = BTreeMap::new();
@@ -218,18 +246,22 @@ pub(super) fn advance(b: &mut TransitionBuilder<'_>, ctx: &PalwBlockContextV2, p
         }
         Some((book, *who))
     })?;
+    // All due auctions and expired continuous orders share the same
+    // global order count and may share a cash owner. Use the validated
+    // OPEN rows above, in expiry then model/order-ID order. No fresh scan
+    // or per-order write of a shared index is needed at the boundary.
+    for (book, _) in closing.values() {
+        reservations::verify_levels(&b.state, book)?;
+    }
+    let retiring = releases.iter().chain(groups.values().flat_map(|(rows, _, _)| rows));
+    let holds = reservations::plan_execution(&b.state, p, retiring.map(|&(_, row)| (row, 0)), None)?;
     drop(groups);
+    reservations::apply(b, holds)?;
     for (key, row) in releases {
-        continuous::release(b, ctx, p, key, row, 3)?;
+        continuous::finish_release(b, ctx, p, key, row, 3)?;
     }
     for (model, (old, next)) in updates {
         if let Some((book, who)) = closing.remove(&model) {
-            reservations::verify_levels(&b.state, &book)?;
-            for &key in book.orders().keys() {
-                let row = read::<Pending>(db(&b.state)?, OPEN, key)?.ok_or_else(bad)?;
-                let patch = reservations::plan(&b.state, p, row, false)?.ok_or_else(bad)?;
-                reservations::apply(b, patch)?;
-            }
             close(b, ctx, model, book, who, next.elapsed(), Some(next))?;
         }
         if next.settled == ROUNDS {
@@ -360,4 +392,4 @@ pub(in crate::palw_state_v2) fn fold_orders(
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::palw_state_v2::moe3_order) mod tests;

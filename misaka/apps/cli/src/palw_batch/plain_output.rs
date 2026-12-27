@@ -172,6 +172,7 @@ pub(crate) async fn open_plain_output_v2(
         return Err(refused("plain Output FullIds accepted state or reservation changed before submission; retry"));
     }
     if submit {
+        crate::wallet::ordinary_locks::lifecycle_signed(&nv, &tx).await?;
         nv.client.submit_transaction(tx.as_ref().into(), false).await.map_err(|err| refused(err.to_string()))?;
     }
     println!(
@@ -263,6 +264,7 @@ async fn fund_plain_control(
     if maximum_fee.is_some_and(|limit| fee > limit) {
         return Err(refused(format!("plain Output fee {fee} exceeds the maximum fee")));
     }
+    crate::wallet::ordinary_locks::lifecycle(nv, [outpoint]).await?;
     let tx = key.build_palw_batch_plain_output_tx_v2(wire, outpoint, &entry, fee).map_err(refused)?;
     Ok((tx, fee, rent))
 }
@@ -286,6 +288,7 @@ async fn send_plain_control(
         return Err(refused("plain Output accepted state or reservation changed before submission; retry"));
     }
     if submit {
+        crate::wallet::ordinary_locks::lifecycle_signed(&nv, &tx).await?;
         nv.client.submit_transaction(tx.as_ref().into(), false).await.map_err(|err| refused(err.to_string()))?;
     }
     let view: serde_json::Value = serde_json::from_str(&raw).map_err(|err| refused(err.to_string()))?;

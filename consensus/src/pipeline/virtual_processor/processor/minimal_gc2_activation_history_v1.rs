@@ -53,6 +53,7 @@ impl VirtualStateProcessor {
     /// native continuation before their resolver is available. Normal reader,
     /// cache and template APIs use the one-slice entry above.
     pub(crate) fn restore_minimal_gc2_activation_history_v1(&self, state: &PalwChainStateV2) -> io::Result<()> {
+        state.check_cycle_intake_history(&self.native_redemption_params_v33)?;
         self.minimal_gc2_activation_history_in_capture_v1(state, true)
     }
 
@@ -76,11 +77,8 @@ impl VirtualStateProcessor {
                 Ok::<_, io::Error>(header)
             };
             let top = read(tip.block)?;
-            let parent = read(a.block)?;
             if (top.daa_score, top.blue_score) != (tip.daa_score, tip.blue_score)
-                || (parent.daa_score, parent.blue_score) != (a.daa_score, a.blue_score)
                 || self.gc2_palw_inner_root_checked_v1(tip.block)? != root
-                || self.gc2_palw_inner_root_checked_v1(a.block)? != a.palw_state
             {
                 return Err(invalid("public Court checkpoint or anchor does not match retained native history"));
             }
@@ -99,6 +97,33 @@ impl VirtualStateProcessor {
                 }
                 edge.block
             } else { tip.block };
+            // The predecessor DBs checked the exact Court edge up to B.
+            // Only a pruned import that can join its legacy suffix to B may
+            // use that opening. The P2 suffix above still needs every link.
+            let scope = view.chain_history_scope_v1();
+            if scope.import_epoch != 0
+                && let Some(profile) = params.isolated_gc2_profile().filter(|p| p.public_activation().is_some())
+            {
+                let b = profile.manifest().bootstrap;
+                if read(scope.pruning_point)?.blue_score >= b.blue_score && tip.blue_score >= b.blue_score {
+                    let proof = self.gc2_verified_bootstrap_v1(profile)?;
+                    let header = read(b.block)?;
+                    if !proof.includes_court_v1(&stage)
+                        || (header.daa_score, header.blue_score) != (b.daa_score, b.blue_score)
+                        || self.gc2_palw_inner_root_checked_v1(b.block)? != proof.inner_root_v1()
+                        || !self.gc2_is_chain_ancestor_inner_checked_v1(b.block, legacy_tip)?
+                    {
+                        return Err(invalid("public Court history does not join the locally audited GC2 bootstrap"));
+                    }
+                    return Ok(());
+                }
+            }
+            let parent = read(a.block)?;
+            if (parent.daa_score, parent.blue_score) != (a.daa_score, a.blue_score)
+                || self.gc2_palw_inner_root_checked_v1(a.block)? != a.palw_state
+            {
+                return Err(invalid("public Court anchor does not match retained native history"));
+            }
             let successor = self.reachability_service.try_selected_child(legacy_tip, a.block).map_err(reachability_error)?;
             let child = read(successor)?;
             stage.check_child_daa(child.daa_score)?;
@@ -124,6 +149,7 @@ impl VirtualStateProcessor {
     }
 
     fn minimal_gc2_activation_history_in_capture_v1(&self, state: &PalwChainStateV2, restore: bool) -> io::Result<()> {
+        state.check_genesis_work_history(&self.native_redemption_params_v33)?;
         self.check_public_court_history_v1(state, restore)?;
         let configured = self.native_redemption_params_v33.isolated_gc2_profile();
         let retained = state.gc2_minimal_contract().map_err(invalid)?;

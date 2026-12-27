@@ -468,6 +468,7 @@ async fn carry(ctx: &Ctx, nv: &NodeView, key: &ValidatorKey, object: &PalwConsen
             ),
         )
     })?;
+    crate::wallet::ordinary_locks::check(nv, None, [outpoint]).await?;
     let (tx, fee) =
         crate::palw_fp::build_carrier_v1(key, nv, object, outpoint, &entry).map_err(|e| CliError::new(exit::GENERIC, e))?;
     if rent > 0 && ctx.output != OutputFormat::Json {

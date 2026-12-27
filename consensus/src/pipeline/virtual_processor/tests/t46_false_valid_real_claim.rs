@@ -3406,10 +3406,22 @@ fn court_fraud_with_reporter_share(h: H) {
             .expect("reporter's output in the coinbase");
         let outpoint = TransactionOutpoint::new(coinbase.id(), index.try_into().unwrap());
         let mut utxos = UtxoDiff::default();
-        utxos.add_transaction(&ValidatedTransaction::new_coinbase(&coinbase), coinbase_daa).unwrap();
+        // The coinbase is accepted in its child's mergeset. A detach and
+        // re-acceptance can therefore change maturity without changing its id.
+        let first_acceptance = coinbase_daa + 1;
+        let accepted = ValidatedTransaction::new_coinbase(&coinbase);
+        utxos.add_transaction(&accepted, first_acceptance).unwrap();
+        assert_eq!(utxos.add[&outpoint].block_daa_score, first_acceptance);
+        let detached = utxos.with_diff(&utxos.as_reversed()).unwrap();
+        assert_eq!(detached, UtxoDiff::default());
+        utxos = detached;
+        let accepted_daa = first_acceptance + 1;
+        utxos.add_transaction(&accepted, accepted_daa).unwrap();
         let entry = utxos.add.get(&outpoint).expect("coinbase creates the reporter UTXO").clone();
         assert!(entry.is_coinbase && entry.amount == output.value);
-        let mature = coinbase_daa + h.config.params.coinbase_maturity();
+        assert_eq!(entry.block_daa_score, accepted_daa);
+        assert_eq!(entry.script_public_key, script);
+        let mature = accepted_daa + h.config.params.coinbase_maturity();
         let mut spend = Transaction::new(
             crate::constants::TX_VERSION, vec![TransactionInput::new(outpoint, vec![], 0, 1)],
             vec![TransactionOutput::new(award - 1, script.clone())], 0,
@@ -3424,7 +3436,7 @@ fn court_fraud_with_reporter_share(h: H) {
         assert_eq!(validated.calculated_fee, 1);
         utxos.add_transaction(&validated, mature).unwrap();
         assert!(matches!(validate(&utxos, mature), Err(TxRuleError::MissingTxOutpoints)));
-        eprintln!("Court reporter outpoint {outpoint}, award {award}, coinbase DAA {coinbase_daa}, spend DAA {mature}");
+        eprintln!("Court reporter outpoint {outpoint}, award {award}, coinbase DAA {coinbase_daa}, accepted DAA {accepted_daa}, spend DAA {mature}");
     }
     h.restarts(point.block, &walk.state);
     let (queued, delta) = h.carry(&mut walk, vec![]);

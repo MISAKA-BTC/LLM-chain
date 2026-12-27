@@ -88,6 +88,22 @@ impl UtxoDiff {
         amount_after(outpoint)
     }
 
+    /// Recover the entire selected entry, including its original DAA and
+    /// script. A replacement can occur in both sides of the virtual diff.
+    pub fn entry_before<E>(
+        &self,
+        outpoint: &TransactionOutpoint,
+        entry_after: impl FnOnce(&TransactionOutpoint) -> Result<Option<UtxoEntry>, E>,
+    ) -> Result<Option<UtxoEntry>, E> {
+        if let Some(previous) = self.remove.get(outpoint) {
+            return Ok(Some(previous.clone()));
+        }
+        if self.add.contains_key(outpoint) {
+            return Ok(None);
+        }
+        entry_after(outpoint)
+    }
+
     pub fn to_reversed(self) -> Self {
         Self::new(self.remove, self.add)
     }
@@ -311,12 +327,17 @@ mod tests {
         assert_eq!(diff.amount_before(&point, |_| Ok::<_, ()>(Some(7))), Ok(Some(7)));
         assert_eq!(diff.amount_before(&point, |_| Err("unavailable")), Err("unavailable"));
 
+        assert_eq!(diff.entry_before(&point, |_| Err("read error")), Err("read error"));
+        let parent_entry = |diff: &UtxoDiff| diff.entry_before::<()>(&point, |_| panic!("unexpected store read")).unwrap();
         let parent_amount = |diff: &UtxoDiff| diff.amount_before::<()>(&point, |_| panic!("unexpected store read")).unwrap();
         diff.add.insert(point, UtxoEntry::new(3, ScriptPublicKey::default(), 2, false));
         assert_eq!(parent_amount(&diff), None);
+        assert_eq!(parent_entry(&diff), None);
         diff.remove.insert(point, UtxoEntry::new(7, ScriptPublicKey::default(), 1, false));
         assert_eq!(parent_amount(&diff), Some(7));
+        assert_eq!(parent_entry(&diff), Some(UtxoEntry::new(7, ScriptPublicKey::default(), 1, false)));
         diff.add.remove(&point);
+        assert_eq!(parent_entry(&diff), Some(UtxoEntry::new(7, ScriptPublicKey::default(), 1, false)));
         assert_eq!(parent_amount(&diff), Some(7));
     }
 

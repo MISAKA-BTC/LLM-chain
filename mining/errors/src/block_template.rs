@@ -3,6 +3,8 @@ use thiserror::Error;
 
 #[derive(Error, Debug, Clone)]
 pub enum BuilderError {
+    #[error("the local realtime EXEC template builder is busy")]
+    ExecBuilderBusy,
     #[error("local template capacity unavailable: {0}")]
     LocalNativeCapacityUnavailable(#[from] kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1),
     /// A consensus rule error

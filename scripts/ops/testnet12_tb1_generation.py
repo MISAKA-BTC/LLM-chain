@@ -41,6 +41,8 @@ def review(proposal, terms, rules, identity, profile, *, indexed):
         p: dict(vssAndFreezeBlue=cuts) for p, cuts in zip(PURPOSES, rules["blue_after_result"], strict=True)
     }))
     minimum = tb.public_evidence_bytes(maximum)["ROLE"] + DECISION_BYTES + 207*indexed + RESTART_BYTES*("restart" in rules)
+    if rules.get("candidate_intent", False):
+        minimum += 2 * (1 + 4 + 8 + 64 + 4) + 4 + maximum * (132 + 4 * 64 + 1) + 4 * 64
     limit = profile["phases"]["ROLE"][8][5]
     require(minimum <= limit, "generation evidence exceeds ROLE reservation")
     raw = tb.digest(terms["next_suite"], 64) + tb.digest(terms["next_schedule"], 64) + struct.pack(

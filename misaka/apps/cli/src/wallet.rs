@@ -25,7 +25,9 @@ use kaspa_wrpc_client::{
 };
 use serde_json::json;
 
+pub(crate) mod ordinary_locks;
 mod send_quote;
+pub(crate) use send_quote::signature_size_only;
 
 use crate::keys::KeySource;
 use crate::node::Ctx;
@@ -53,24 +55,15 @@ pub(crate) struct Funding {
     /// list is a union (see [`LockedOutpoints`]), and the registry decides which member is a bond;
     /// the rest is [`Funding::reserved`].
     pub(crate) bonded: bool,
-    /// **Held back by this node's own PALW panel, and NOT a bond** (audit3 H12): the outpoint the
-    /// panel funds its lifecycle carriers from — its `--palw-fee-outpoint` or a rolling successor,
-    /// i.e. output 0 of the panel's last carrier. The node lists it beside consensus-locked
-    /// collateral, and reading the whole list as `bonded` labelled bond 7's 99.96 BILI fee change
-    /// "locked bond collateral — NOT spendable" through the node hosting bond 7's panel, while bonds
-    /// 2 and 5's identical change read "mature", and `model add` under bond 7's key found nothing to
-    /// fund its carrier (testnet-12, 2026-09-23).
-    ///
-    /// A generic spender still leaves it alone ([`Funding::selectable`]): `wallet send` moving it
-    /// to another address is what left a panel unable to pay for a court move. A carrier filed
-    /// through `palw_fp::submit_objects` (`model add`) may take it last
-    /// (`palw_fp::lifecycle_candidates_v1`), because its change comes back here.
+    /// Local service funding, separate from registered collateral. Ordinary
+    /// spenders must leave it alone. Lifecycle callers can reuse panel float
+    /// only after checking the dedicated fee subset separately.
     pub(crate) reserved: bool,
 }
 
 impl Funding {
     /// May a spender that moves value away — `wallet send`, consolidate, a stake, a deposit —
-    /// select this output? Mature, not a bond's collateral, and not this node's panel's funding.
+    /// select this output? Only mature, unbonded outputs without a service reservation.
     pub(crate) fn selectable(&self) -> bool {
         self.mature && !self.bonded && !self.reserved
     }
@@ -159,7 +152,12 @@ pub(crate) fn chain_params(
         .map_err(|e| CliError::new(exit::CONFIG, format!("--palw-drill-genesis-salt: {e}")))?;
     let params = if let Some(path) = &ctx.override_params_file {
         if network.is_mainnet() {
-            return Err(CliError::new(exit::CONFIG, "mainnet does not support --override-params-file".to_string()));
+            if salt.is_some() || ctx.network != network.to_string() {
+                return Err(CliError::new(exit::NETWORK_MISMATCH, "Mainnet activation cannot use a drill or another network"));
+            }
+            let configured = kaspa_consensus_core::config::params::mainnet_activation::load(params, path)
+                .map_err(|e| CliError::new(exit::CONFIG, format!("invalid Mainnet public activation: {e}")))?;
+            return Ok((configured, None));
         }
         let file = std::fs::File::open(path).map_err(|e| CliError::new(exit::CONFIG, format!("opening {}: {e}", path.display())))?;
         let overrides = serde_json::from_reader(file).map_err(|e| CliError::new(exit::CONFIG, format!("reading {}: {e}", path.display())))?;
@@ -201,7 +199,8 @@ pub(crate) async fn check_node_genesis(
 }
 
 pub(crate) fn native_import_status_required(params: &Params) -> bool {
-    params.palw_dns_retirement.as_ref().is_some_and(|f| f.activation != kaspa_consensus_core::config::params::ForkActivation::never())
+    params.mainnet_paid_tb1_profile().is_some()
+        || params.palw_dns_retirement.as_ref().is_some_and(|f| f.activation != kaspa_consensus_core::config::params::ForkActivation::never())
 }
 
 /// A matching genesis cannot authorize choosing funds or signing over a
@@ -232,6 +231,13 @@ pub(crate) fn node_genesis_verdict(
     salt: Option<&kaspa_consensus_core::config::drill::PalwDrillSaltV1>,
     status: &kaspa_rpc_core::GetPalwNodeStatusResponse,
 ) -> Result<(), CliError> {
+    if params.mainnet_paid_tb1_profile().is_some()
+        && (status.genesis_hash != params.genesis.hash.to_string() || !status.drill_salt_id.is_empty()
+            || status.consensus_params_id != params.consensus_params_id().to_string()
+            || status.consensus_schedule_id != params.consensus_schedule_id().to_string())
+    {
+        return Err(CliError::new(exit::NETWORK_MISMATCH, "Mainnet node and signing contract differ"));
+    }
     kaspa_consensus_core::config::drill::palw_node_genesis_verdict_v1(params, salt, &status.genesis_hash, &status.drill_salt_id)
         .map_err(|why| CliError::new(exit::NETWORK_MISMATCH, why))
 }
@@ -417,7 +423,8 @@ async fn utxo_vesting(nv: &NodeView, address: &Address, utxos: &[Funding]) -> Op
 /// So the predicate below is `locks`, read back: skip a bond that is releasable at the node's
 /// current DAA, exclude every other one.
 async fn locked_bond_outpoints(nv: &NodeView) -> Result<LockedOutpoints, CliError> {
-    let mut out = LockedOutpoints::default();
+    let view = ordinary_locks::view(nv).await?;
+    let mut stake_bonds = std::collections::HashSet::new();
     let mut cursor: Option<String> = None;
     let mut pov = None;
     let mut cursors = std::collections::HashSet::new();
@@ -468,10 +475,10 @@ async fn locked_bond_outpoints(nv: &NodeView) -> Result<LockedOutpoints, CliErro
             if !points.insert(outpoint) {
                 return Err(CliError::new(exit::GENERIC, "bond pagination repeated an outpoint"));
             }
-            if bond_is_releasable(&b, nv.virtual_daa) {
+            if bond_is_releasable(&b, nv.virtual_daa.min(view.1)) {
                 continue;
             }
-            out.stake_bonds.insert(outpoint);
+            stake_bonds.insert(outpoint);
         }
         match continuation {
             Some(next) => cursor = Some(next),
@@ -491,62 +498,34 @@ async fn locked_bond_outpoints(nv: &NodeView) -> Result<LockedOutpoints, CliErro
     //
     // An empty class id asks only this question, which is what a wallet can answer with: it has no
     // class id to offer.
-    let palw = nv
-        .client
-        .get_palw_producer_facts(String::new(), String::new(), 0, false)
-        .await
-        .map_err(|e| {
-            CliError::new(
-                exit::GENERIC,
-                format!(
-                    "getPalwProducerFacts: {e} — refusing to select inputs without knowing which outputs this node has reserved: PALW bond collateral (spending it disqualifies the carrying block) and the panel's own fee outpoint (spending it leaves the node unable to answer a court, which costs the bond)"
-                ),
-            )
-        })?;
-    for outpoint in &palw.locked_bond_outpoints {
-        // Same fail-closed contract as the DNS half above: a shape this wallet cannot read is an
-        // error, never a silent pass.
-        let parsed = parse_outpoint_str(outpoint).ok_or_else(|| {
-            CliError::new(
-                exit::GENERIC,
-                format!(
-                    "getPalwProducerFacts returned locked bond outpoint '{outpoint}', which is not 'txid_hex:index' — \
-                     refusing to select inputs against a bond set this wallet cannot read"
-                ),
-            )
-        })?;
-        out.palw.insert(parsed);
-    }
-    Ok(out)
+    let palw = ordinary_locks::read(nv, Some(view)).await?;
+    Ok(LockedOutpoints { stake_bonds, palw })
 }
 
 /// **The node's must-not-spend set, kept by where each outpoint came from** — because only one of
 /// the sources is a bond.
-#[derive(Default)]
 pub(crate) struct LockedOutpoints {
     /// DNS StakeBonds whose collateral consensus still locks (`getStakeBonds`): bonds by construction.
     stake_bonds: std::collections::HashSet<TransactionOutpoint>,
-    /// `getPalwProducerFacts.locked_bond_outpoints`, which is deliberately ONE list of two things
-    /// (`rpc/core` documents it): PALW collateral consensus locks, and the outpoints this node's
-    /// panel reserved to fund its carriers. The wire cannot say which is which; the registry can.
-    palw: std::collections::HashSet<TransactionOutpoint>,
+    /// PALW collateral, panel float and dedicated service payments. Ordinary payments
+    /// exclude them all. Lifecycle callers also check the exclusive subset before use.
+    palw: ordinary_locks::Locks,
 }
 
 /// **`(bonded, reserved)` for one outpoint: only a registered bond outpoint is bonded.**
 ///
 /// `registered` is the PALW registry's answer for an outpoint in the PALW half — `Some(true)` a
 /// bond is registered there, `Some(false)` the registry answered and holds none (so the node listed
-/// it as its panel's reservation), `None` it could not be asked. Unanswered fails closed: a member
+/// it as a local reservation), `None` it could not be asked. Unanswered fails closed: a member
 /// of the must-not-spend list the wallet cannot classify stays bonded.
 ///
-/// What it replaces read every member of the union as bonded, and the union's reserved members are
-/// exactly one node's panel's fee change: output 0 of a lifecycle carrier, at the key that panel
-/// signs with. So the same output read "[bonded]" or "mature" depending on which node was asked.
+/// The classification is only for wallet display and ordinary spending.
+/// Reusing a reservation for any carrier requires a separate permission check.
 pub(crate) fn classify_locked(outpoint: &TransactionOutpoint, locks: &LockedOutpoints, registered: Option<bool>) -> (bool, bool) {
     if locks.stake_bonds.contains(outpoint) {
         return (true, false);
     }
-    if !locks.palw.contains(outpoint) {
+    if !locks.palw.0.locked.contains(outpoint) {
         return (false, false);
     }
     match registered {
@@ -559,8 +538,8 @@ pub(crate) fn classify_locked(outpoint: &TransactionOutpoint, locks: &LockedOutp
 /// state, or the call failed.
 async fn palw_bond_registered(nv: &NodeView, outpoint: &TransactionOutpoint) -> Option<bool> {
     let bond = format!("{}:{}", outpoint.transaction_id, outpoint.index);
-    let read = nv.client.get_palw_claims(bond, "seat".to_string(), false, 1).await.ok()?;
-    read.available.then_some(read.bond_known)
+    let read = nv.client.get_palw_claims(bond.clone(), "seat".to_string(), false, 1).await.ok()?;
+    (read.available && read.bond == bond && read.role == "seat").then_some(read.bond_known)
 }
 
 /// `PalwSpendLocks::locks` read back: the collateral is free exactly when the bond is effectively
@@ -597,6 +576,8 @@ fn wallet_page_next(
 
 pub(crate) async fn page_all(nv: &NodeView, address: &Address) -> Result<Vec<Funding>, CliError> {
     let locks = locked_bond_outpoints(nv).await?;
+    let script = pay_to_address_script(address);
+    let maturity_daa = nv.virtual_daa.min(locks.palw.0.daa_score);
     let mut out = Vec::new();
     let mut cursor = String::new();
     let mut cursors = std::collections::HashSet::new();
@@ -609,6 +590,9 @@ pub(crate) async fn page_all(nv: &NodeView, address: &Address) -> Result<Vec<Fun
             .map_err(|e| CliError::new(exit::GENERIC, format!("getUtxosByAddressPage: {e}")))?;
         let continuation = wallet_page_next(&cursor, &resp.next_cursor, resp.entries.len(), &mut cursors)?;
         for e in resp.entries {
+            if e.address.as_ref().is_some_and(|a| a != address) || e.utxo_entry.script_public_key != script {
+                return Err(CliError::generic("wallet page contains a foreign payment output"));
+            }
             let amount = e.utxo_entry.amount;
             // Both gates, as the node applies them. The confirmed anchor is not exposed over RPC,
             // so `None` is passed: that only ever makes this stricter than the node, which is the
@@ -617,7 +601,7 @@ pub(crate) async fn page_all(nv: &NodeView, address: &Address) -> Result<Vec<Fun
             let mature = is_spendable_settled(
                 e.utxo_entry.is_coinbase,
                 e.utxo_entry.block_daa_score,
-                nv.virtual_daa,
+                maturity_daa,
                 nv.coinbase_maturity,
                 nv.settlement_long_maturity_daa,
                 None,
@@ -628,7 +612,7 @@ pub(crate) async fn page_all(nv: &NodeView, address: &Address) -> Result<Vec<Fun
             }
             // The PALW half is a union; the registry is asked about the members at THIS address
             // only — usually none, at most a bond and its panel's fee change.
-            let registered = if locks.palw.contains(&outpoint) && !locks.stake_bonds.contains(&outpoint) {
+            let registered = if locks.palw.0.locked.contains(&outpoint) && !locks.stake_bonds.contains(&outpoint) {
                 palw_bond_registered(nv, &outpoint).await
             } else {
                 None
@@ -641,6 +625,7 @@ pub(crate) async fn page_all(nv: &NodeView, address: &Address) -> Result<Vec<Fun
             None => break,
         }
     }
+    ordinary_locks::check_scan(nv, &locks.palw, &out).await?;
     Ok(out)
 }
 
@@ -721,8 +706,7 @@ pub async fn utxo_list(ctx: &Ctx, address: Option<&str>, ks: &KeySource, recent:
     // and no line anywhere saying the gap is a bond.
     let mut bonded_n = 0usize;
     let mut bonded_sum = 0u64;
-    // And this node's panel's funding is reported as what it is: an ordinary output the panel will
-    // spend, not collateral (testnet-12, 2026-09-23 — see `Funding::reserved`).
+    // Panel float and dedicated service funding are both reserved.
     let mut reserved_n = 0usize;
     let mut reserved_sum = 0u64;
     let mut imm_cb_daa: Option<(u64, u64)> = None; // (min, max) block daa of immature coinbase
@@ -792,7 +776,7 @@ pub async fn utxo_list(ctx: &Ctx, address: Option<&str>, ks: &KeySource, recent:
             }
             if reserved_n > 0 {
                 println!(
-                    "  reserved   : {reserved_n}  ({} BILI)  [this node's PALW panel funds its carriers from it — not a bond; `wallet send` leaves it to the panel, `model add` may fund a carrier from it last]",
+                    "  reserved   : {reserved_n}  ({} BILI)  [reserved for PALW services, unavailable to ordinary payments]",
                     sompi_to_msk(reserved_sum)
                 );
             }
@@ -851,7 +835,7 @@ fn newest_outputs(utxos: &[Funding], n: usize) -> Vec<&Funding> {
 }
 
 /// What an output is besides its amount: coinbase, not yet spendable, locked collateral, or held by
-/// this node's panel.
+/// this node's PALW services.
 fn output_marks(u: &Funding) -> Vec<&'static str> {
     let mut marks = Vec::new();
     if u.entry.is_coinbase {
@@ -959,26 +943,37 @@ pub async fn consolidate(
         let fee = estimate_fee(&key, &nv.params, n, true);
         let fundings: Vec<(TransactionOutpoint, UtxoEntry)> = chunk.iter().map(|u| (u.outpoint, u.entry.clone())).collect();
         let sum: u64 = chunk.iter().map(|u| u.amount).sum();
-        let tx = key
-            .build_funded_consolidate_tx(&fundings, fee, nv.params.storage_mass_parameter)
-            .map_err(|e| CliError::new(exit::GENERIC, format!("build consolidate #{i}: {e}")))?;
-        let txid = if submit {
-            match nv.client.submit_transaction(RpcTransaction::from(&tx), false).await {
-                Ok(txid) => Some(txid.to_string()),
-                Err(e) => {
-                    failed_chunk_len = n;
-                    let submitted: Vec<_> = planned.iter().filter_map(|(_, _, _, _, txid)| txid.as_deref()).collect();
-                    let mut msg = format!("submit consolidate #{i}: {e}");
-                    if !submitted.is_empty() {
-                        msg.push_str("; successfully submitted txids before failure: ");
-                        msg.push_str(&submitted.join(", "));
-                    }
-                    submit_error = Some(msg);
-                    break;
-                }
+        // A new reservation can arrive while an earlier chunk is in flight.
+        // Preserve the successfully submitted prefix on a lock refusal too.
+        let attempt: Result<Option<String>, CliError> = async {
+            ordinary_locks::check(&nv, None, fundings.iter().map(|(point, _)| *point)).await?;
+            let tx = key
+                .build_funded_consolidate_tx(&fundings, fee, nv.params.storage_mass_parameter)
+                .map_err(|e| CliError::generic(format!("build consolidate #{i}: {e}")))?;
+            if !submit {
+                return Ok(None);
             }
-        } else {
-            None
+            ordinary_locks::signed(&nv, &tx).await?;
+            let id = nv.client.submit_transaction(RpcTransaction::from(&tx), false).await
+                .map_err(|e| CliError::new(exit::TX_REJECTED, format!("submit consolidate #{i}: {e}")))?;
+            let ack = kaspa_rpc_core::payment_locks::payment_receipt(tx.id(), id)
+                .map_err(|e| CliError::connection(e.to_string()))?;
+            Ok(Some(ack.to_string()))
+        }.await;
+        let txid = match attempt {
+            Ok(id) => id,
+            Err(e) if !submit => return Err(e),
+            Err(e) => {
+                failed_chunk_len = n;
+                let submitted: Vec<_> = planned.iter().filter_map(|(_, _, _, _, txid)| txid.as_deref()).collect();
+                let mut msg = e.msg;
+                if !submitted.is_empty() {
+                    msg.push_str("; successfully submitted txids before failure: ");
+                    msg.push_str(&submitted.join(", "));
+                }
+                submit_error = Some(msg);
+                break;
+            }
         };
         planned.push((n, sum, fee, sum - fee, txid));
         if submit && sleep_ms > 0 && mature.len() >= 2 && planned.len() < max_txs_per_run {
@@ -1094,6 +1089,7 @@ pub async fn send(
         return Err(CliError::new(exit::GENERIC, format!("--to is a {:?} address but --network is {}", to_addr.prefix, ctx.network)));
     }
     let recipient_spk = pay_to_address_script(&to_addr);
+    let pin = reviewed.as_ref().map(send_quote::Quote::view);
     let (fundings, fee, change, amount_sompi) = if let Some(expected) = reviewed {
         if from_addr.to_string() != expected.from {
             return Err(CliError::new(exit::GENERIC, "signing key differs from the reviewed send payer"));
@@ -1112,13 +1108,18 @@ pub async fn send(
             .ok_or_else(|| CliError::new(exit::GENERIC, "send amount and fee overflow"))?;
         (fundings, fee, change, amount_sompi)
     };
+    ordinary_locks::check(&nv, pin, fundings.iter().map(|(point, _)| *point)).await?;
     let tx = key
         .build_funded_send_tx(recipient_spk, amount_sompi, &fundings, fee, nv.params.storage_mass_parameter)
         .map_err(|e| CliError::new(exit::GENERIC, format!("build send: {e}")))?;
     let submit = yes && !dry_run;
     let txid = if submit {
-        Some(nv.client.submit_transaction(RpcTransaction::from(&tx), false).await
-            .map_err(|e| CliError::new(exit::TX_REJECTED, format!("submit send: {e}")))?.to_string())
+        ordinary_locks::check(&nv, pin, tx.inputs.iter().map(|i| i.previous_outpoint)).await?;
+        let actual = nv.client.submit_transaction(RpcTransaction::from(&tx), false).await
+            .map_err(|e| CliError::new(exit::TX_REJECTED, format!("submit send: {e}")))?;
+        let ack = kaspa_rpc_core::payment_locks::payment_receipt(tx.id(), actual)
+            .map_err(|e| CliError::connection(e.to_string()))?;
+        Some(ack.to_string())
     } else { None };
     match ctx.output {
         OutputFormat::Json => println!("{}", json!({
@@ -1320,8 +1321,16 @@ mod locked_outpoint_tests {
         let collateral = op(0x6d69, 7);
         let fee_change = op(0xec22, 0);
         let stake_bond = op(0x5a, 0);
-        let locks =
-            LockedOutpoints { stake_bonds: [stake_bond].into_iter().collect(), palw: [collateral, fee_change].into_iter().collect() };
+        let locks = LockedOutpoints {
+            stake_bonds: [stake_bond].into_iter().collect(),
+            palw: ordinary_locks::Locks(kaspa_rpc_core::payment_locks::PaymentLocks {
+                network_id: NetworkId::with_suffix(kaspa_consensus_core::network::NetworkType::Testnet, 12),
+                sink: collateral.transaction_id,
+                daa_score: 11,
+                locked: [collateral, fee_change].into_iter().collect(),
+                exclusive: Default::default(),
+            }),
+        };
         assert_eq!(classify_locked(&collateral, &locks, Some(true)), (true, false), "the registered bond is bonded");
         assert_eq!(classify_locked(&fee_change, &locks, Some(false)), (false, true), "the panel's fee change is reserved, not a bond");
         assert_eq!(classify_locked(&op(0xec23, 0), &locks, None), (false, false), "an output 0 nothing lists is ordinary");

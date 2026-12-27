@@ -11,6 +11,9 @@ from testnet12_public_fence_preflight import require, uint
 from testnet12_selected_carrier import transaction_hash
 
 
+SOURCE_ONLY = '--palw-moe3-source-only'
+
+
 def retention_room(volume, quote):
     """Mirror the unbudgeted native check, never replace the per-attempt quote."""
     total = volume.f_blocks * volume.f_frsize
@@ -22,10 +25,12 @@ def retention_room(volume, quote):
                 missingBytes=max(0, reserve + quote - free), signingAuthorized=False)
 
 
-def check_retention(path):
+def check_retention(path, *, record=None):
     # Actual attempted SmolLM2 quote on the isolated 5d04 build. Different
     # Jobs and concurrent holds are checked afresh by the producer itself.
     room = retention_room(os.statvfs(path), 9_770_922)
+    if record is not None:
+        retained(record, canonical(room))
     require(not room['missingBytes'], f'isolated source would hold before inference: {room}')
     return room
 
@@ -91,11 +96,36 @@ def source(root, pin, *, create=False):
     return dict(sourceProducer=0,sourceDirectory=str(queue),argv=args)
 
 
+def private_award_turn(initial_scope):
+    """Only the pinned first paid Devnet uses a gated private source carrier."""
+    from testnet12_tb1_edge_worker.scope import FIRST_TURNS, AWARD
+    if initial_scope is None:
+        require(not FIRST_TURNS, 'missing first source scope')
+        return False
+    require(FIRST_TURNS and initial_scope == AWARD == os.getenv('RETRY_SCOPE'),
+            'unexpected private source scope')
+    return True
+
+
 def settings(root,cfg,i,origin,launch):
     args,env = local.launch_settings(root,cfg,i,origin)
     args.append('--palw-tb1-custody-dir='+str(root/f'holder-{i}'))
     if i==0:
+        require('initialScope' not in launch or 'floorParent' in launch, 'missing private turn gate')
+        require(not any(a.partition('=')[0] == SOURCE_ONLY for a in launch['argv'])
+                and 'MISAKA_PRIVATE_SOURCE_ONLY' not in env and 'MISAKA_PRIVATE_FLOOR_PARENT' not in env,
+                'conflicting source settings')
         args.extend(launch['argv'])
         env['MISAKA_MOE3_SOURCE_REQUEST'] = launch['sourceDirectory']
-        env['MISAKA_PRIVATE_SOURCE_ONLY'] = '1'
+        if 'floorParent' in launch:
+            # The shared flag requires FastFinal600. The fixed private build
+            # has a separate queue reader for the original G1 contract.
+            if private_award_turn(launch.get('initialScope')):
+                env['MISAKA_PRIVATE_SOURCE_ONLY'] = '1'
+            else:
+                args.append(SOURCE_ONLY)
+            require(launch['floorParent']==str(root/'run/floor-parent'), 'foreign private turn path')
+            env['MISAKA_PRIVATE_FLOOR_PARENT'] = launch['floorParent']
+        else:
+            env['MISAKA_PRIVATE_SOURCE_ONLY'] = '1'
     return args,env

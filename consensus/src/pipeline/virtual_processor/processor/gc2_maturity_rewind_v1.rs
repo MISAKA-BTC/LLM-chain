@@ -118,7 +118,7 @@ impl VirtualStateProcessor {
             // snapshot paths. A first bounded attempt uses this turn's I/O;
             // an older target continues from the verified candidate parent.
             if *budget != limits.max_parent_reads {
-                let _ = self.gc2_resolve_sender.try_send(VirtualStateProcessingMessage::ReevaluateGc2);
+                self.request_gc2_resolution();
                 return Err(pending("GC2 monetary anchor starts in its next full history slice"));
             }
             *budget = 0;
@@ -156,7 +156,7 @@ impl VirtualStateProcessor {
         })?;
         self.check_palw_historical_view_v1(&view)?;
         if !complete {
-            let _ = self.gc2_resolve_sender.try_send(VirtualStateProcessingMessage::ReevaluateGc2);
+            self.request_gc2_resolution();
             return Err(pending("GC2 monetary anchor rewind continues in its next bounded slice"));
         }
         let header = self.headers_store.get_header(anchor).map_err(reader_store_io_error)?;
@@ -289,7 +289,7 @@ impl VirtualStateProcessor {
                 if let Some(owner)=&ticket{owner.materialized_v1()}
                 let used=cache.tick;
                 cache.source_search.insert(key,Entry{value,used,_ticket:ticket});
-                if continue_search{let _=self.gc2_resolve_sender.try_send(VirtualStateProcessingMessage::ReevaluateGc2);}
+                if continue_search{self.request_gc2_resolution();}
                 Ok(None)
             },
         }

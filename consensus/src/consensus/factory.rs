@@ -1,3 +1,5 @@
+mod gc2_execution;
+mod gc2_recovery;
 use super::utxo_set_override::{set_genesis_utxo_commitment_from_config, set_initial_utxo_set};
 use super::{Consensus, ctl::Ctl};
 use crate::{model::stores::U64Key, pipeline::ProcessingCounters};
@@ -139,6 +141,10 @@ impl MultiConsensusManagementStore {
 
     /// The entry type signifies whether the returned entry is an existing/new consensus
     pub fn active_consensus_entry(&mut self) -> StoreResult<ConsensusEntryType> {
+        let owner = self.metadata.read()?;
+        if owner.props.contains_key(gc2_recovery::PENDING) || owner.props.contains_key(gc2_recovery::CHECKING) {
+            return Err(StoreError::LocalResourceUnavailable("GC2 recovery owns the pending generation".into()));
+        }
         let mut metadata = self.metadata.read()?;
         match metadata.current_consensus_key {
             Some(key) => Ok(ConsensusEntryType::Existing(self.entries.read(key.into())?)),
@@ -161,6 +167,12 @@ impl MultiConsensusManagementStore {
     }
 
     pub fn save_new_active_consensus(&mut self, entry: ConsensusEntry) -> StoreResult<()> {
+        let current = self.metadata.read()?;
+        if current.props.contains_key(gc2_recovery::PENDING) || current.props.contains_key(gc2_recovery::VERIFIED)
+            || current.props.contains_key(gc2_recovery::CHECKING)
+        {
+            return Err(StoreError::LocalResourceUnavailable("GC2 recovery owns generation publication".into()));
+        }
         let key = entry.key;
         if self.entries.has(key.into())? {
             return Err(StoreError::KeyAlreadyExists(format!("{key}")));
@@ -181,6 +193,11 @@ impl MultiConsensusManagementStore {
 
     fn allocate_staging_entry(&mut self, root: Option<&std::path::Path>) -> StoreResult<ConsensusEntry> {
         let mut metadata = self.metadata.read()?;
+        if metadata.props.contains_key(gc2_recovery::VERIFIED) || metadata.props.contains_key(gc2_recovery::PENDING)
+            || metadata.props.contains_key(gc2_recovery::CHECKING)
+        {
+            return Err(StoreError::LocalResourceUnavailable("cannot replace a GC2 adoption with a peer generation".into()));
+        }
         if metadata.staging_consensus_key.is_some() {
             return Err(StoreError::DataInconsistency("previous staging consensus still registered".into()));
         }
@@ -210,6 +227,12 @@ impl MultiConsensusManagementStore {
     }
 
     pub fn commit_staging_consensus(&mut self) -> StoreResult<()> {
+        let current = self.metadata.read()?;
+        if current.props.contains_key(gc2_recovery::PENDING) || current.props.contains_key(gc2_recovery::VERIFIED)
+            || current.props.contains_key(gc2_recovery::CHECKING)
+        {
+            return Err(StoreError::LocalResourceUnavailable("GC2 recovery owns generation publication".into()));
+        }
         self.metadata.update(DirectDbWriter::new(&self.db), |mut data| {
             assert!(data.staging_consensus_key.is_some());
             data.current_consensus_key = data.staging_consensus_key.take();
@@ -229,6 +252,10 @@ impl MultiConsensusManagementStore {
     }
 
     pub fn cancel_staging_consensus(&mut self) -> StoreResult<()> {
+        let owner = self.metadata.read()?;
+        if owner.props.contains_key(gc2_recovery::PENDING) || owner.props.contains_key(gc2_recovery::CHECKING) {
+            return Err(StoreError::LocalResourceUnavailable("GC2 recovery owns the pending generation".into()));
+        }
         self.metadata.update(DirectDbWriter::new(&self.db), |mut data| {
             data.staging_consensus_key = None;
             data
@@ -237,9 +264,16 @@ impl MultiConsensusManagementStore {
     }
 
     fn finish_generation_removal(&mut self, key: u64, mut metadata: MultiConsensusMetadata) -> StoreResult<()> {
+        let retirement = gc2_recovery::retired_owner(&metadata)?;
+        if metadata.current_consensus_key == Some(key) || retirement.is_some_and(|owner| owner != key) {
+            return Err(StoreError::DataInconsistency("consensus generation is not releasable".into()));
+        }
         let mut batch = WriteBatch::default();
         self.entries.delete(BatchDbWriter::new(&mut batch), key.into())?;
-        if metadata.staging_consensus_key == Some(key) {
+        if retirement.is_some() {
+            metadata.props.remove(gc2_recovery::RETIRING);
+            self.metadata.write(BatchDbWriter::new(&mut batch), &metadata)?;
+        } else if metadata.staging_consensus_key == Some(key) {
             metadata.staging_consensus_key = None;
             self.metadata.write(BatchDbWriter::new(&mut batch), &metadata)?;
         }
@@ -343,6 +377,11 @@ impl MultiConsensusManagementStore {
 /// Select obsolete generations only after reading the entire management inventory.
 fn orphan_consensus_dirs(root: &std::path::Path, store: &MultiConsensusManagementStore) -> Result<Vec<PathBuf>, Box<dyn Error>> {
     let metadata = store.metadata.read()?;
+    if metadata.props.contains_key(gc2_recovery::PENDING) || metadata.props.contains_key(gc2_recovery::VERIFIED)
+        || metadata.props.contains_key(gc2_recovery::RETIRING)
+    {
+        return Ok(vec![]);
+    }
     let Some(active) = metadata.current_consensus_key else { return Ok(vec![]) };
     let mut known = HashMap::new();
     for row in store.entries.iterator() {
@@ -478,7 +517,15 @@ impl Factory {
             #[cfg(test)]
             retained_fixture_clock_v1: None,
         };
-        factory.delete_inactive_consensus_entries();
+        // Recovery owns its pending slot and only reclaims the previous
+        // generation after a complete cold open and durable publication.
+        let ordinary = factory.management_store.read().metadata.read().is_ok_and(|meta|
+            !meta.props.contains_key(gc2_recovery::VERIFIED) && !meta.props.contains_key(gc2_recovery::PENDING)
+            && !meta.props.contains_key(gc2_recovery::CHECKING) && !meta.props.contains_key(gc2_recovery::DISCARD)
+            && !meta.props.contains_key(gc2_recovery::RETIRING));
+        if ordinary && !crate::model::stores::gc2_bootstrap::recovery::using_pinned_generation(&factory.config.params) {
+            factory.delete_inactive_consensus_entries();
+        }
         factory
     }
 
@@ -563,6 +610,13 @@ impl Factory {
     fn remove_unused_generations(&self, include_inactive: bool) -> Result<(), Box<dyn Error>> {
         let mut store = self.management_store.write();
         let metadata = store.metadata.read()?;
+        if metadata.props.contains_key(gc2_recovery::PENDING) || metadata.props.contains_key(gc2_recovery::CHECKING)
+            || metadata.props.contains_key(gc2_recovery::DISCARD) || metadata.props.contains_key(gc2_recovery::VERIFIED)
+            || metadata.props.contains_key(gc2_recovery::RETIRING)
+        {
+            // Only the recovery journal may remove its named generation.
+            return Ok(());
+        }
         let mut keys = Vec::new();
         for row in store.entries.iterator() {
             let (key, entry) = row?;
@@ -649,7 +703,12 @@ impl ConsensusFactory for Factory {
 
         let mut config = self.config.clone();
         let mut is_new_consensus = false;
-        let entry = match self.management_store.write().active_consensus_entry().unwrap() {
+        let recovery = self.recovery_import()?;
+        let selected = match &recovery {
+            Some(import) => ConsensusEntryType::Existing(import.entry.clone()),
+            None => self.management_store.write().active_consensus_entry().unwrap(),
+        };
+        let entry = match selected {
             ConsensusEntryType::Existing(entry) => {
                 config.process_genesis = false;
                 entry
@@ -663,16 +722,28 @@ impl ConsensusFactory for Factory {
         };
 
         let dir = self.db_root_dir.join(entry.directory_name.clone());
-        let db = kaspa_database::prelude::ConnBuilder::default()
-            .with_db_path(dir)
+        let open = || kaspa_database::prelude::ConnBuilder::default()
+            .with_db_path(dir.clone())
             .with_parallelism(self.db_parallelism)
-            .with_files_limit(self.fd_budget / 2) // active and staging consensuses should have equal budgets
+            .with_files_limit(self.fd_budget / 2)
             .with_preset(self.rocksdb_preset)
             .with_wal_dir(self.wal_dir.clone())
             .with_cache_budget(self.consensus_cache_budget())
             .with_storage_bounds(self.consensus_storage_bounds())
-            .build()
-            .unwrap();
+            .try_build()
+            .map_err(|e|kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<ConsensusEntry>(
+                "active generation open", &e.to_string()));
+        let mut db = open()?;
+        if let Some(import) = &recovery {
+            import.read(self, &db)?;
+            // Republish only a generation reopened from disk. No staged
+            // cache, cursor, or volatile row should stand in for a WAL read.
+            drop(db);
+            db = open()?;
+            import.reopened(self, &db)?;
+        } else if crate::model::stores::gc2_bootstrap::recovery::using_pinned_generation(&self.config.params) {
+            self.recheck_verified_owner(entry.key, &db)?;
+        }
         self.track_generation(entry.key, &db);
         Self::register_low_space_flush(&db);
 
@@ -689,6 +760,17 @@ impl ConsensusFactory for Factory {
         )?);
 
         self.attach_exec_carrier_reader(&consensus)?;
+        if let Some(import) = &recovery {
+            import.commit(self, &db, &consensus)?;
+        } else if let Some(profile) = self.config.params.isolated_gc2_profile()
+            && let Some(generation) = crate::model::stores::gc2_bootstrap::recovery::configured(profile) {
+            gc2_execution::check(&consensus)
+                .map_err(|e|kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<ConsensusEntry>(
+                    "verified GC2 executable state", &e.to_string()))?;
+            consensus.virtual_processor.verify_recovery_v1(profile, generation.block(), None, Some(&consensus.pruning_processor))
+                .map_err(|e|kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<ConsensusEntry>(
+                    "verified GC2 cold reopen", &e.to_string()))?;
+        }
 
         // We write the new active entry only once the instance was created successfully.
         // This way we can safely avoid processing genesis in future process runs

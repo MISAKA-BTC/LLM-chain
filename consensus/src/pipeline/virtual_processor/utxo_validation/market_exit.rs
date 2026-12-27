@@ -148,7 +148,7 @@ impl ExitGate {
                     }
                     Ok(None) => return false,
                     Err(why) => {
-                        unavailable = Some(NativeCoverageV1::unsupported::<Self>("isolated payout history", &why.to_string()));
+                        unavailable = Some(NativeCoverageV1::unsupported::<Self>("market payout history", &why.to_string()));
                         return false;
                     }
                 }
@@ -165,9 +165,21 @@ impl ExitGate {
                 {
                     return false;
                 }
-                let Ok(lock) = AcceptedLock::open(policy, tx) else { return false };
-                if !lock.admits(state, prior, staged).unwrap_or(false) {
-                    return false;
+                let lock = match admission(AcceptedLock::open(policy, tx)) {
+                    Ok(Some(lock)) => lock,
+                    Ok(None) => return false,
+                    Err(why) => {
+                        unavailable = Some(NativeCoverageV1::unsupported::<Self>("market lock verification", &why.to_string()));
+                        return false;
+                    }
+                };
+                match lock.admits(state, prior, staged) {
+                    Ok(true) => {}
+                    Ok(false) => return false,
+                    Err(why) => {
+                        unavailable = Some(NativeCoverageV1::unsupported::<Self>("market lock state", &why.to_string()));
+                        return false;
+                    }
                 }
                 staged.push(lock);
                 return true;
@@ -178,7 +190,7 @@ impl ExitGate {
                 || current_market
                     && Order::accepted_for_market(
                         tx, processor.genesis.hash, true,
-                        processor.native_redemption_params_v33.palw_batch_auction.filter(|p| score >= p.activation_daa),
+                        processor.native_redemption_params_v33.palw_market_book_at(score),
                     )
                         .and_then(|order| order.buy_deposit())
                         .is_some_and(|(_, gross, _)| u128::from(gross) >= held)
@@ -214,9 +226,39 @@ pub(super) fn touches_payout(tx: &ValidatedTransaction<'_>, policy: PayoutPolicy
     touches_payout_raw(tx.tx, tx.entries.iter(), policy)
 }
 
+// Only a malformed or unauthorized signed event is a negative decision.
+// Local capacity or an unavailable state must retry the complete fold.
+fn admission<T>(result: std::io::Result<T>) -> std::io::Result<Option<T>> {
+    use std::io::ErrorKind::{InvalidData, InvalidInput, PermissionDenied};
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if matches!(error.kind(), InvalidInput | InvalidData | PermissionDenied) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 impl VirtualStateProcessor {
-    pub(crate) fn market_payout_candidate_v2(tx: &MutableTransaction, p: PayoutPolicy) -> bool {
-        touches_payout_raw(&tx.tx, tx.entries.iter().flatten(), p)
+    // A virtual acceptance may already have spent a selected pending lock.
+    // Reopen the original protected prefix and both authenticated inputs.
+    pub(in crate::pipeline::virtual_processor) fn check_virtual_market_payout_v2(
+        &self, p: PayoutPolicy, tx: &ValidatedTransaction<'_>, state: &PalwChainStateV2, daa: u64,
+    ) -> std::io::Result<()> {
+        use std::io::{Error, ErrorKind};
+        let parent = state.last_point().ok_or(ErrorKind::InvalidData)?.block;
+        let params = &self.native_redemption_params_v33;
+        let rules = params.palw_tx_profile_at(daa).ok_or(ErrorKind::InvalidData)?;
+        if params.market_external_payout_policy(daa) != Some(p) { return Err(ErrorKind::InvalidData.into()); }
+        let gate = ExitGate::prepare(self, parent, Some(state), params.isolated_gc2_profile_at(daa), rules.market.max_blocks)
+            .map_err(|why| Error::new(ErrorKind::WouldBlock, why.to_string()))?;
+        let confirmed = gate.confirmed.ok_or(ErrorKind::InvalidData)?;
+        if self.open_market_payout_v2(p, tx, state, confirmed, &[], &[])?.is_none() {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn market_payout_candidate_v2<T: AsRef<Transaction>>(tx: &MutableTransaction<T>, p: PayoutPolicy) -> bool {
+        touches_payout_raw(tx.tx.as_ref(), tx.entries.iter().flatten(), p)
     }
 
     /// The composed view has already checked current ownership and absence
@@ -241,8 +283,17 @@ impl VirtualStateProcessor {
         let params = &self.native_redemption_params_v33;
         let Some(profile) = params.isolated_gc2_profile_at(point.daa_score) else { return Ok(None) };
         let Some(tx_profile) = params.palw_tx_profile_at(point.daa_score) else { return Ok(None) };
-        if tx_profile.external_payout != Some(p) || latest.gc2_consensus_fault_receipt(profile.id())?.is_some() {
+        if tx_profile.external_payout != Some(p)
+            || params.market_external_payout_policy(point.daa_score) != Some(p)
+            || latest.gc2_consensus_fault_receipt(profile.id())?.is_some()
+        {
             return Ok(None);
+        }
+        if params.net.is_mainnet() {
+            latest.check_gc2_protocol_profile(Some(profile))?;
+            if latest.gc2_public_court()? != params.palw_public_court {
+                return Err(InvalidData.into());
+            }
         }
         let target = if raw.payload.starts_with(market_external_v2::PAY_TAG) {
             let Ok(pay) = Payout::parse(&raw.payload) else { return Ok(None) };
@@ -276,12 +327,19 @@ impl VirtualStateProcessor {
                     let opening = state.last_point().ok_or(InvalidData)?;
                     if opening.block != target
                         || params.market_external_payout_policy(opening.daa_score) != Some(p)
+                        || params.isolated_gc2_profile_at(opening.daa_score) != Some(profile)
                         || state.gc2_consensus_fault_receipt(profile.id())?.is_some()
                         || (0..2).any(|i| tx.utxo(i).is_none_or(|e| e.block_daa_score >= opening.daa_score))
                     {
                         return Ok(None);
                     }
-                    let Ok(event) = AcceptedPayout::open(p, tx, latest, state) else { return Ok(None) };
+                    if params.net.is_mainnet() {
+                        state.check_gc2_protocol_profile(Some(profile))?;
+                        if state.gc2_public_court()? != params.palw_public_court {
+                            return Err(InvalidData.into());
+                        }
+                    }
+                    let Some(event) = admission(AcceptedPayout::open(p, tx, latest, state))? else { return Ok(None) };
                     self.check_palw_historical_state_v1(&historical)?;
                     return Ok(event.admits(latest, prior, batch)?.then_some(event));
                 }
@@ -301,4 +359,58 @@ impl VirtualStateProcessor {
             Ok(None)
         })
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_consensus_core::{
+        Hash64, market_external_v2::Request,
+        subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+        tx::{TransactionInput, TransactionOutpoint, TransactionOutput},
+    };
+
+    #[test]
+    fn borrowed_template_lock_preserves_both_inputs_but_never_grants_unsigned_authority() {
+        let h = Hash64::from_u64_word;
+        let policy = PayoutPolicy {
+            network: h(1), genesis: h(2), tx_profile: h(3), activation_daa: 10, service: h(4), asset: h(5),
+            destination: h(6), escrow: h(7), owner: h(8), max_amount: 100, max_lock_fee: 3, max_payout_fee: 4,
+            max_pending: 1, max_rows: 1, max_bytes: 4096,
+        };
+        let source = TransactionOutpoint::new(h(9), 0);
+        let request = Request {
+            network: policy.network, genesis: policy.genesis, owner: policy.owner, asset: policy.asset, amount: 100,
+            destination: policy.destination, nonce: 1, source: Request::source_id(&source), policy: policy.id(),
+        };
+        let owner = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&policy.owner.as_bytes());
+        let tx = Transaction::new(
+            0,
+            vec![TransactionInput::new(source, vec![], 0, 1), TransactionInput::new(TransactionOutpoint::new(h(10), 1), vec![], 0, 1)],
+            vec![TransactionOutput::new(100, policy.escrow_script())],
+            0,
+            SUBNETWORK_ID_PALW_LIFECYCLE,
+            0,
+            request.payload().unwrap(),
+        );
+        let mut row = MutableTransaction::with_entries(&tx, vec![
+            UtxoEntry::new(100, owner.clone(), 11, false), UtxoEntry::new(3, owner, 11, false),
+        ]);
+        assert!(VirtualStateProcessor::market_payout_candidate_v2(&row, policy));
+        assert_eq!(policy.inspect(&row.as_verifiable()).unwrap(), request);
+        assert!(policy.open(&row.as_verifiable()).is_err());
+        row.entries[1] = None;
+        assert!(VirtualStateProcessor::market_payout_candidate_v2(&row, policy));
+        assert!(!row.is_verifiable());
+    }
+}
+
+#[test]
+fn external_restore_local_pressure_is_not_a_negative_authorization() {
+    use std::io::ErrorKind;
+    for kind in [ErrorKind::WouldBlock, ErrorKind::OutOfMemory, ErrorKind::Interrupted] {
+        assert_eq!(admission::<()>(Err(kind.into())).unwrap_err().kind(), kind);
+    }
+    assert!(admission::<()>(Err(ErrorKind::PermissionDenied.into())).unwrap().is_none());
+    assert_eq!(admission(Ok(17)).unwrap(), Some(17));
 }

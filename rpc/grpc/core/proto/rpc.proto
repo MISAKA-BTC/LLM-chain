@@ -1427,6 +1427,8 @@ message GetPalwProducerFactsResponseMessage {
   string bondCommitted = 31;
   uint64 bondProducerFloorShortfall = 32;
   string bondAccuserExposure = 33;
+  // Subset of lockedBondOutpoints excluded even for ordinary panel fees.
+  repeated string exclusiveFeeOutpoints = 34;
   RPCError error = 1000;
 }
 

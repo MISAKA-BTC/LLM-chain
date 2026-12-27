@@ -1278,6 +1278,8 @@ pub(super) struct PalwFraudFilerBookV1 {
     discovery_after: Option<(u64, Hash64)>,
     deferred_candidates: usize,
     read_at: Option<u64>,
+    read_sink: Option<Hash64>,
+    history_retry: bool,
     running: Option<PalwFraudFilerReplayV1>,
     /// `(claim, unit) → authenticated answer`, only the binding and consecutive ranges this localizer reads.
     pub(super) answers: BTreeMap<(Hash64, PalwDaUnitV1), PalwDaBuiltAnswerV1>,
@@ -1509,6 +1511,15 @@ impl PalwFraudFilerBookV1 {
     /// Whether the chain should be read again at `now_daa`.
     pub(super) fn stale(&self, now_daa: u64) -> bool {
         self.read_at != Some(now_daa)
+    }
+
+    /// A selected block can change while DAA stays fixed. A partial page,
+    /// unavailable body or refused local scratch reservation needs another
+    /// bounded turn even when the selected block itself has not changed.
+    fn read_turn_v1(&self, now_daa: u64, sink: Hash64) -> (bool, bool) {
+        let discover = self.stale(now_daa) || self.read_sink != Some(sink);
+        let history = discover || self.history_retry || self.walk.is_some_and(|w| w.next.is_some() || w.incomplete);
+        (discover, history)
     }
 
     /// Mismatched runs held now.
@@ -1799,6 +1810,7 @@ impl PalwFraudFilerBookV1 {
             self.walked_to = Some(walk.anchor_daa);
         }
         self.walk = Some(walk);
+        self.history_retry = false;
         for (key, answer) in answers {
             if self.cases.get(&key.0).is_some_and(|case| {
                 case.pursued()
@@ -2965,7 +2977,7 @@ pub(super) fn palw_fraud_filer_execute_v1(
 }
 
 impl PalwPanelService {
-    /// **The filer's half of the tick** (the module's header): read the candidates and the accepted answers once a DAA, poll and judge
+    /// Read candidates on selected-view changes and at most one accepted history page per tick. Poll and judge
     /// the replay in flight, start the next one where the seat's slots have room, and step every pursued case through the engine —
     /// each item asked of the fold or built by the one builder, queued on the court lane dated now.
     #[allow(clippy::too_many_arguments)]
@@ -3011,7 +3023,9 @@ impl PalwPanelService {
             return;
         }
         book.network_form = Some(params.palw_prompt_ids_form_at(current_daa));
-        if book.stale(current_daa) {
+        let sink = session.with_consensus_api_v1(|c| c.get_sink());
+        let (discover, history_due) = book.read_turn_v1(current_daa, sink);
+        if discover {
             let targets = self.config.public_claims.clone();
             book.target_claims = targets.iter().copied().collect();
             let candidates = session
@@ -3024,7 +3038,12 @@ impl PalwPanelService {
                     }
                 })
                 .await;
+            if !session.with_consensus_api_v1(|c| self.consensus_manager.is_current_consensus_v1(c) && c.get_sink() == sink) {
+                book.read_at = None;
+                return;
+            }
             let invalidated = book.refresh(candidates, current_daa);
+            book.read_sink = Some(sink);
             if book.deferred_candidates != 0 {
                 crate::palw_backends::note_throttled_v1("public-filer-discovery-cap", || {
                     format!(
@@ -3043,6 +3062,8 @@ impl PalwPanelService {
                 let operator = palw_operator_da::palw_operator_registrations_v1(params).iter().any(|(bond, _)| *bond == bond_key);
                 book.role = Some(if operator { PalwFilerRoleV1::Operator } else { PalwFilerRoleV1::PublicBond });
             }
+        }
+        if history_due {
             if let Some(floor) = book.walk_floor() {
                 let wanted: BTreeMap<Hash64, Hash64> = book
                     .cases
@@ -3147,6 +3168,7 @@ impl PalwPanelService {
                         book.walked(walk, reset, answers);
                     }
                     Err(why) => {
+                        book.history_retry = true;
                         warn!("[{PALW_PANEL}] the fraud filer's public history page is unavailable: {why}; watermark unchanged")
                     }
                 }
@@ -9631,6 +9653,30 @@ pub(super) mod tests {
         assert_eq!(book.walk_floor(), Some(1_000 - PALW_FRAUD_FILER_WALK_MARGIN_DAA_V1));
         book.judge(Hash64::from_u64_word(3), Ok(run(Hash64::from_u64_word(1), Hash64::default())));
         assert_eq!(book.walk_floor(), Some(300), "an older pursuit walks back to its acceptance");
+    }
+
+    #[test]
+    fn a_fixed_daa_does_not_stall_history_or_hide_a_selected_branch_change() {
+        let mut book = PalwFraudFilerBookV1::default();
+        let sink = Hash64::from_u64_word(1_000);
+        let other = Hash64::from_u64_word(1_001);
+        assert_eq!(book.read_turn_v1(500, sink), (true, true));
+        book.refresh(vec![candidate(3, 300, false)], 500);
+        book.read_sink = Some(sink);
+        let page = PalwFraudFilerWalkV1 { floor: 300, anchor: sink, anchor_daa: 500, next: Some(other), incomplete: false };
+        book.walked(page, false, vec![]);
+        assert_eq!(book.read_turn_v1(500, sink), (false, true));
+        book.walked(PalwFraudFilerWalkV1 { next: Some(sink), incomplete: true, ..page }, false, vec![]);
+        assert_eq!(book.read_turn_v1(500, sink), (false, true));
+        assert_eq!((book.walked_from, book.walked_to), (None, None));
+        book.walked(PalwFraudFilerWalkV1 { next: None, ..page }, false, vec![]);
+        assert_eq!(book.read_turn_v1(500, sink), (false, false));
+        assert_eq!(book.read_turn_v1(500, other), (true, true));
+        assert_eq!(book.read_turn_v1(499, sink), (true, true));
+        book.history_retry = true;
+        assert_eq!(book.read_turn_v1(500, sink), (false, true));
+        book.walked(PalwFraudFilerWalkV1 { next: None, ..page }, false, vec![]);
+        assert_eq!(book.read_turn_v1(500, sink), (false, false));
     }
 
     #[test]

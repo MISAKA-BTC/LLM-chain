@@ -889,6 +889,41 @@ impl DbPalwStateV2Store {
         .ok_or_else(|| StoreError::DataInconsistency(format!("missing Court {label}")))
     }
 
+    /// Under pruning exclusion. Evaluate pending duties on a verified
+    /// state even if an older contract has no native source extent.
+    pub(crate) fn visit_legacy_court_v1(
+        &self, params:&PalwStateParamsV2, snapshot:Option<BlockHash>,
+        visit:impl FnOnce(&PalwChainStateV2)->std::io::Result<()>,
+    )->StoreResult<()> {
+        let fault=|e:std::io::Error|match e.kind(){
+            std::io::ErrorKind::InvalidData=>StoreError::DataInconsistency(e.to_string()),
+            _=>StoreError::LocalResourceUnavailable(e.to_string()),
+        };
+        self.with_pinned_tip_v1(snapshot.is_some(), |record| {
+            if snapshot.is_some_and(|at|at!=record.block){
+                return Err(StoreError::DataInconsistency("legacy Court point changed".into()));
+            }
+            if snapshot.is_some(){
+                let cached=self.pruning_snapshot_cache.lock().clone();
+                if let Some((block,root,digest,carriage))=cached
+                    && (block,root)==(record.block,record.state_root)
+                    && wire_digest(record.carriage_borsh)==digest
+                    && !carriage.qf1_needs_legacy_scan_v1().map_err(fault)? {
+                    return Ok(());
+                }
+            }else{
+                let cached=self.tip_cache.lock().clone();
+                if let Some((block,root,digest,state))=cached
+                    && (block,root)==(record.block,record.state_root)
+                    && wire_digest(record.carriage_borsh)==digest {
+                    return visit(&state).map_err(fault);
+                }
+            }
+            let state=self.materialize_native_fields_v1(record.block,record.state_root,record.carriage_borsh,params,"legacy Court")?;
+            visit(&state).map_err(fault)
+        })?.ok_or_else(||StoreError::DataInconsistency("missing legacy Court pin generation".into()))
+    }
+
     /// Under pruning exclusion, project the other row's pins and relinquish
     /// its decode lease only if the cache is still its sole owner. Never wait
     /// on a loader, or hash, project or drop a native owner under its mutex.

@@ -5,9 +5,17 @@ use super::*;
 use libcrux_ml_dsa::ml_dsa_87;
 
 pub(super) fn joint_ready_fixture() -> (PalwChainStateV2, Hash64) {
+    joint_ready_with(independent_fixture)
+}
+
+pub(super) fn joint_ready_with(
+    grant: impl FnOnce([[u8; 2592]; 4]) -> (
+        crate::palw_state_v2::PalwStateParamsV2, PalwChainStateV2, Hash64, crate::palw_state_v2::PalwTransitionExtrasV1,
+    ),
+) -> (PalwChainStateV2, Hash64) {
     let actors: [_; 4] = std::array::from_fn(|i| ml_dsa_87::generate_key_pair([33 + i as u8; 32]));
     let keys: [[u8; 2592]; 4] = std::array::from_fn(|i| actors[i].verification_key.as_slice().try_into().unwrap());
-    let (params, mut state, lease, extras) = independent_fixture(keys);
+    let (params, mut state, lease, extras) = grant(keys);
     let duty = state.fast_cycle_lease(lease).unwrap().unwrap();
     let start = duty.profile.cycle_start(102).unwrap() - duty.profile.origin_ms - duty.lease.phases.lead_ms;
     // Cross multiple phase boundaries at once. No polling at an exact Blue.

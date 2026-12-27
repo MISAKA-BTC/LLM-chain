@@ -89,6 +89,9 @@ impl Publication {
     }
 
     pub(in crate::palw_heartbeat_miner) fn record_child(&self, path: &Path, parent: Hash64, child: Hash64) -> io::Result<()> {
+        if let Some(guard) = &self.relay {
+            guard.reserve(parent, child)?;
+        }
         if !self.is_first() {
             return super::super::submitted_child::write(path, parent.as_bytes(), child.as_bytes());
         }
@@ -150,7 +153,7 @@ mod tests {
             transaction_hashes: [h(7), h(8)],
             fee_inputs: [TransactionOutpoint::new(h(9), 0), TransactionOutpoint::new(h(9), 1)],
         };
-        Publication { path: Default::default(), first: Some(first), epoch: 3, digest: blake2b_simd::blake2b(b"first") }
+        Publication { relay: None, path: Default::default(), first: Some(first), epoch: 3, digest: blake2b_simd::blake2b(b"first") }
     }
 
     // The callback models the result of the native template checks, not

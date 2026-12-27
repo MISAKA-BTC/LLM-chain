@@ -732,6 +732,7 @@ impl PalwPanelService {
         carrier: &mut CarrierBookMutV1<'_>,
     ) -> bool {
         let Some((funding_outpoint, funding_entry)) = carrier.funding().clone() else { return false };
+        let Ok(lease) = self.hold_panel_funding(funding_outpoint) else { return false };
         let Some((work, finished_daa)) = st.ready.pop_front() else { return false };
         // The drill lie follows its claim: if this is the faulted run, a claim not carried is a lie not told.
         let lying = matches!(st.lie, PalwImproveLieV1::Pending { job } if job == work.task.job_id);
@@ -789,7 +790,7 @@ impl PalwPanelService {
                 return false;
             }
         };
-        let prepared_carrier = PreparedCarrierV1::new(tx, 0, current_daa);
+        let prepared_carrier = PreparedCarrierV1::new(tx, 0, current_daa, lease);
         let txid = prepared_carrier.id();
         match self.submit_prepared_direct_v1(session, prepared_carrier).await {
             Ok(sent_carrier) => {

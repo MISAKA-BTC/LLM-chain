@@ -288,7 +288,7 @@ impl Command {
                 reg.verify(&payload, daa)
                     .ok_or_else(|| error("invalid registration"))?;
                 check().await?;
-                if node.params.is_paid_devnet() {
+                if review.first_launch() {
                     return review.fund(payload,&funding,&out,false,submit).await;
                 }
                 let input = spendable_fee_input(&node, &funding).await?;

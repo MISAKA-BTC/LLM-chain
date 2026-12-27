@@ -100,11 +100,12 @@ impl DealerCustody<'_> {
         let cuts = std::array::from_fn(|i| accepted.cuts[i].map_or(Hash64::default(), |c| c.block));
         let payloads: Vec<_> = round.public.iter().map(|r| r.payload.as_slice()).collect();
         let mut packets = Vec::new();
+        let independent = snapshot.lease.lease.independent();
         for dealer in 0..4 {
             if phase < 3 {
-                let messages = self.with_holder(dealer, storage, |holder, coeff| {
+                let Some(messages) = self.inspect_holder(dealer, storage, independent, |holder, coeff| {
                     holder.fast_cycle_messages(&snapshot.holder_keys, self.round, cuts, phase as u8, &payloads, coeff)
-                })?;
+                })? else { continue };
                 for message in messages {
                     let placeholder = [message.as_slice(), &[0; 4627]].concat();
                     let slot = crypto::inspect_public(&placeholder)?.slot;
@@ -124,7 +125,7 @@ impl DealerCustody<'_> {
                 }
                 let Some(end) = round.ends.as_ref().and_then(|e| e[dealer]) else { continue };
                 let consistent = accepted.cuts[3].ok_or_else(|| invalid("cycle Ready has no accepted Consistent cut"))?;
-                let Some((share, local_end)) = self.with_holder(dealer, storage, |holder, _| {
+                let Some(Some((share, local_end))) = self.inspect_holder(dealer, storage, independent, |holder, _| {
                     holder.fast_cycle_ready(&snapshot.holder_keys, self.round, cuts, consistent.blue_score, &payloads)
                 })?
                 else {

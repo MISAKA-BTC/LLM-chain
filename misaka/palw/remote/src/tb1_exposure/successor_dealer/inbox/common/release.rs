@@ -309,6 +309,14 @@ impl CommonRoleJournals {
             && epoch.keys.get(seat)?.as_slice() == journal.key.as_slice()).then_some(seat)
     }
 
+    /// Resume only the named cohort. The holder still has to check the
+    /// selected epoch and its original seat before using either journal.
+    pub fn mining_cohort(&self, id: Hash64) -> Option<(Hash64, usize, [Hash64; 2])> {
+        let journals = self.journals.get(&id)?;
+        if journals.len() != 3 || journals[0].1.key.len() != 2592 { return None; }
+        Some((id, journals[0].1.slot as usize, [journals[0].0, journals[1].0]))
+    }
+
     /// Process at most one durable cohort per worker tick. Legacy single-ROLE
     /// manifests carry no mining journal and never become mining authority.
     pub fn next_mining_cohort(&self, after: Option<Hash64>) -> Option<(Hash64, usize, [Hash64; 2])> {

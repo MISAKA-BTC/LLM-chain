@@ -40,6 +40,8 @@ use std::{
 
 use super::frontier::Frontier;
 
+mod elected_keys;
+
 /// Pool of transactions to be included in a block template
 ///
 /// ### Rust rewrite notes
@@ -76,6 +78,9 @@ pub(crate) struct TransactionsPool {
 
     /// Close/program/payee tags are discovery only; the template authenticates the full group.
     paid_exec_rows: [BTreeSet<(u64, TransactionId)>; 3],
+
+    /// Indexed only while the row has no in-pool parents.
+    elected_keys: elected_keys::Index,
 
     /// Transactions dependencies formed by inputs present in pool - ancestor relations.
     parent_transactions: TransactionsEdges,
@@ -149,6 +154,7 @@ impl TransactionsPool {
             all_transactions: MempoolTransactionCollection::default(),
             funded_original_rows: std::array::from_fn(|_| BTreeSet::new()),
             paid_exec_rows: std::array::from_fn(|_| BTreeSet::new()),
+            elected_keys: Default::default(),
             parent_transactions: TransactionsEdges::default(),
             chained_transactions: TransactionsEdges::default(),
             ready_transactions: Frontier::new(target_time_per_block),
@@ -206,21 +212,36 @@ impl TransactionsPool {
         assert!(!self.all_transactions.contains_key(&id), "transaction {id} to be added already exists in the transactions pool");
         assert!(transaction.mtx.is_fully_populated(), "transaction {id} to be added in the transactions pool is not fully populated");
 
-        // Create the bijective parent/chained relations.
-        // This concerns only the parents of the added transaction.
-        // The transactions chained to the added transaction cannot be stored
-        // here yet since, by definition, they would have been orphans.
+        // Link both directions. After a reorg an accepted transaction can
+        // return while a previously promoted child is still in the pool.
         let parents = self.get_parent_transaction_ids_in_pool(&transaction.mtx);
         let ready = parents.is_empty();
         self.parent_transactions.insert(id, parents.clone());
         if parents.is_empty() {
             self.ready_transactions.insert((&transaction).into());
+            self.elected_keys.insert(&transaction.mtx.tx);
         }
         for parent_id in parents {
             let entry = self.chained_transactions.entry(parent_id).or_default();
             entry.insert(id);
         }
 
+        // Use the outpoint index, not a scan of all pooled transactions.
+        // A child may consume multiple outputs of the same returning parent.
+        for index in 0..transaction.mtx.tx.outputs.len() {
+            let point = TransactionOutpoint::new(id, index as u32);
+            let Some(&child) = self.utxo_set.get_outpoint_owner_id(&point) else { continue };
+            let Some(parents) = self.parent_transactions.get_mut(&child) else { continue };
+            if parents.insert(id) {
+                self.chained_transactions.entry(id).or_default().insert(child);
+                if parents.len() == 1 {
+                    let row = self.all_transactions.get(&child).expect("child with indexed parents");
+                    self.ready_transactions.remove(&row.into());
+                    self.elected_keys.remove(&row.mtx.tx);
+                    self.palw_carriers.set_waiting(&child);
+                }
+            }
+        }
         self.utxo_set.add_transaction(&transaction.mtx);
         self.estimated_size += transaction_size;
 
@@ -292,6 +313,7 @@ impl TransactionsPool {
                     if parents.is_empty() {
                         let tx = self.all_transactions.get(chain).unwrap();
                         self.ready_transactions.insert(tx.into());
+                        self.elected_keys.insert(&tx.mtx.tx);
                         // M1: a proof whose parent left can now be mined, so it may lead.
                         self.palw_carriers.set_ready(chain);
                     }
@@ -305,6 +327,7 @@ impl TransactionsPool {
         let removed_tx = self.all_transactions.remove(transaction_id).ok_or(RuleError::RejectMissingTransaction(*transaction_id))?;
 
         self.ready_transactions.remove(&(&removed_tx).into());
+        self.elected_keys.remove(&removed_tx.mtx.tx);
         if let Some(role) = local_original_template_role(&removed_tx.mtx.tx) {
             self.funded_original_rows[role as usize].remove(&(removed_tx.added_at_daa_score, *transaction_id));
         }
@@ -327,10 +350,6 @@ impl TransactionsPool {
         self.palw_market_carriers.remove(transaction_id);
         self.native_carriers.remove(transaction_id);
 
-        // TODO: consider using `self.parent_transactions.get(transaction_id)`
-        // The tradeoff to consider is whether it might be possible that a parent tx exists in the pool
-        // however its relation as parent is not registered. This can supposedly happen in rare cases where
-        // the parent was removed w/o redeemers and then re-added
         let parent_ids = self.get_parent_transaction_ids_in_pool(&removed_tx.mtx);
 
         // Remove the transaction from the mempool UTXO set
@@ -1657,6 +1676,222 @@ mod palw_carrier_lane_tests {
         let (size, id) = (mtx.mempool_estimated_bytes(), mtx.id());
         pool.add_transaction(mtx, 0, Priority::Low, size).unwrap();
         id
+    }
+
+    mod elected_key_tests {
+        use super::*;
+        use kaspa_consensus_core::palw_tb1::common_keys::{self, CommonDutyKeyBinding};
+
+        fn assignment() -> Hash64 {
+            Hash64::from_u64_word(127)
+        }
+
+        // These rows exercise discovery and refill only. A tag never confers an
+        // election, and the template must still authenticate the full payload.
+        fn key(parent: TransactionId, seat: u8, tag: &[u8; 8], mass: u64) -> MutableTransaction {
+            let binding = CommonDutyKeyBinding {
+                network: Hash64::from_u64_word(1),
+                assignment: assignment(),
+                operator: Hash64::from_u64_word(2),
+                bond: PalwBondKeyV2(TransactionOutpoint::new(Hash64::from_u64_word(3), 0)),
+                seat,
+                signing_key: [4; 2592],
+                channels: [5, 6, 7].map(Hash64::from_u64_word),
+            };
+            let mut payload = tag.to_vec();
+            payload.extend(borsh::to_vec(&binding).unwrap());
+            let length = if tag == common_keys::SCHEDULE_TAG {
+                common_keys::SCHEDULE_PAYLOAD_LEN
+            } else {
+                common_keys::PAYLOAD_LEN
+            };
+            payload.resize(length, 0);
+            let spk = ScriptPublicKey::from_vec(0, vec![0x51]);
+            let input = TransactionInput::new(TransactionOutpoint::new(parent, 0), vec![1], 0, 1);
+            let tx = Transaction::new(
+                TX_VERSION,
+                vec![input],
+                vec![TransactionOutput::new(999, spk.clone())],
+                0,
+                SUBNETWORK_ID_PALW_LIFECYCLE,
+                0,
+                payload,
+            );
+            let mut row = MutableTransaction::with_entries(
+                Arc::new(tx),
+                vec![UtxoEntry::new(1000, spk, 0, false)],
+            );
+            row.calculated_fee = Some(1);
+            row.calculated_non_contextual_masses = Some(NonContextualMasses::new(mass, mass));
+            row
+        }
+
+        #[test]
+        fn candidates_rotate_by_selected_seat_and_skip_other_formats() {
+            let mut pool = pool(false);
+            let mut expected = HashSet::new();
+            for n in 1..=10 {
+                let tag = if n % 2 == 0 {
+                    common_keys::TAG
+                } else {
+                    common_keys::SCHEDULE_TAG
+                };
+                expected.insert(add(&mut pool, key(Hash64::from_u64_word(n), 0, tag, 100)));
+            }
+            add(
+                &mut pool,
+                key(Hash64::from_u64_word(11), 0, common_keys::EVENT_TAG, 100),
+            );
+            add(
+                &mut pool,
+                key(Hash64::from_u64_word(12), 0, common_keys::SPLIT_TAG, 100),
+            );
+            add(
+                &mut pool,
+                key(Hash64::from_u64_word(13), 4, common_keys::TAG, 100),
+            );
+            let seat_two = add(
+                &mut pool,
+                key(Hash64::from_u64_word(14), 2, common_keys::TAG, 100),
+            );
+            assert!(pool.elected_key_candidates(assignment(), 4).is_empty());
+            assert!(pool.elected_key_candidates(Hash64::default(), 0).is_empty());
+            for _ in 0..5 {
+                let batch = pool.elected_key_candidates(assignment(), 0);
+                assert_eq!(batch.len(), 2);
+                for candidate in batch {
+                    assert!(expected.remove(&candidate.id()));
+                }
+                let other = pool.elected_key_candidates(assignment(), 2);
+                assert_eq!(other.len(), 1);
+                assert_eq!(other[0].id(), seat_two);
+            }
+            assert!(expected.is_empty());
+        }
+
+        #[test]
+        fn stalled_ready_rows_do_not_pin_the_scan_window() {
+            let mut pool = pool(false);
+            let mut ids: Vec<_> = (1..=9)
+                .map(|n| add(&mut pool, key(Hash64::from_u64_word(n), 1, common_keys::TAG, 100)))
+                .collect();
+            ids.sort();
+            for id in &ids[..8] {
+                pool.all_transactions.get_mut(id).unwrap().mtx.calculated_fee = None;
+            }
+            assert!(pool.elected_key_candidates(assignment(), 1).is_empty());
+            assert!(pool.has_elected_key_rows(assignment(), 1));
+            let batch = pool.elected_key_candidates(assignment(), 1);
+            assert_eq!(batch.len(), 1);
+            assert_eq!(batch[0].id(), ids[8]);
+            pool.all_transactions.get_mut(&ids[8]).unwrap().mtx.calculated_fee = None;
+            assert!(pool.build_selector_with_elected_key(None, None, &batch[0]).is_none());
+        }
+
+        #[test]
+        fn key_tracks_parent_reappearance_and_removal() {
+            let mut pool = pool(false);
+            let parent = add(&mut pool, mtx(SUBNETWORK_ID_NATIVE, vec![], 1000, 100, 1));
+            let id = add(&mut pool, key(parent, 1, common_keys::SCHEDULE_TAG, 100));
+            assert!(pool.elected_key_candidates(assignment(), 1).is_empty());
+            let original = pool.remove_transaction(&parent).unwrap();
+            let candidate = pool.elected_key_candidates(assignment(), 1).pop().unwrap();
+            assert_eq!(candidate.id(), id);
+            assert_eq!(add(&mut pool, original.mtx), parent);
+            assert!(pool.elected_key_candidates(assignment(), 1).is_empty());
+            assert!(
+                pool.build_selector_with_elected_key(None, None, &candidate)
+                    .is_none()
+            );
+            pool.remove_transaction(&parent).unwrap();
+            assert!(
+                pool.build_selector_with_elected_key(None, None, &candidate)
+                    .is_some()
+            );
+            pool.remove_transaction(&id).unwrap();
+            assert!(pool.elected_key_candidates(assignment(), 1).is_empty());
+            assert!(
+                pool.build_selector_with_elected_key(None, None, &candidate)
+                    .is_none()
+            );
+        }
+
+        #[test]
+        fn unchanged_id_cannot_substitute_new_signature_or_storage_mass() {
+            let mut pool = pool(false);
+            let id = add(
+                &mut pool,
+                key(Hash64::from_u64_word(99), 3, common_keys::TAG, 100),
+            );
+            let original = pool.elected_key_candidates(assignment(), 3).pop().unwrap();
+            let row = pool.all_transactions.get(&id).unwrap();
+            row.mtx.tx.set_mass(5);
+            assert_eq!(original.mass(), 0);
+            assert!(
+                pool.build_selector_with_elected_key(None, None, &original)
+                    .is_none()
+            );
+            row.mtx.tx.set_mass(0);
+            let mut removed = pool.remove_transaction(&id).unwrap();
+            Arc::make_mut(&mut removed.mtx.tx).inputs[0].signature_script[0] ^= 1;
+            assert!(removed.mtx.tx.id_is_current());
+            assert_eq!(add(&mut pool, removed.mtx), id);
+            assert!(
+                pool.build_selector_with_elected_key(None, None, &original)
+                    .is_none()
+            );
+            let updated = pool.elected_key_candidates(assignment(), 3).pop().unwrap();
+            assert!(
+                pool.build_selector_with_elected_key(None, None, &updated)
+                    .is_some()
+            );
+        }
+
+        #[test]
+        fn key_yields_to_h1_and_returns_mass_for_refill() {
+            let mut pool = pool(true);
+            let id = add(
+                &mut pool,
+                key(Hash64::from_u64_word(99), 0, common_keys::TAG, BLOCK_MASS),
+            );
+            let high_fee = add(
+                &mut pool,
+                mtx(SUBNETWORK_ID_NATIVE, vec![], 200, BLOCK_MASS, 100_000),
+            );
+            let candidate = pool.elected_key_candidates(assignment(), 0).pop().unwrap();
+            let h1 = add(&mut pool, carrier(4, 100, 1));
+            assert!(
+                pool.build_selector_with_elected_key(None, None, &candidate)
+                    .is_none()
+            );
+            pool.remove_transaction(&h1).unwrap();
+            let mut selector = pool
+                .build_selector_with_elected_key(None, None, &candidate)
+                .unwrap();
+            assert_eq!(
+                selector.select_transactions(),
+                vec![candidate.as_ref().clone()]
+            );
+            selector.reject_selection_for_refill(id);
+            let refill = selector.select_transactions();
+            assert_eq!(refill.len(), 1);
+            assert_eq!(refill[0].id(), high_fee);
+            assert!(selector.select_transactions().is_empty());
+            add(
+                &mut pool,
+                key(
+                    Hash64::from_u64_word(100),
+                    1,
+                    common_keys::TAG,
+                    BLOCK_MASS + 1,
+                ),
+            );
+            let oversized = pool.elected_key_candidates(assignment(), 1).pop().unwrap();
+            assert!(
+                pool.build_selector_with_elected_key(None, None, &oversized)
+                    .is_none()
+            );
+        }
     }
 
     #[test]

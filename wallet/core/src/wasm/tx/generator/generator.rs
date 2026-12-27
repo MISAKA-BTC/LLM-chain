@@ -135,7 +135,7 @@ extern "C" {
 ///
 /// let pendingTransaction;
 /// while(pendingTransaction = await generator.next()) {
-///     await pendingTransaction.sign(privateKeys);
+///     await pendingTransaction.signChecked(rpc, privateKeys);
 ///     await pendingTransaction.submit(rpc);
 /// }
 ///
@@ -227,6 +227,7 @@ impl Generator {
 
     /// Generate next transaction
     pub async fn next(&self) -> Result<JsValue> {
+        self.refresh_inputs().await?;
         if let Some(transaction) = self.inner.generate_transaction().transpose() {
             let transaction = PendingTransaction::from(transaction?);
             Ok(transaction.into())
@@ -237,7 +238,10 @@ impl Generator {
 
     pub async fn estimate(&self) -> Result<GeneratorSummary> {
         let mut stream = self.inner.stream();
-        while stream.try_next().await?.is_some() {}
+        loop {
+            self.refresh_inputs().await?;
+            if stream.try_next().await?.is_none() { break; }
+        }
         Ok(self.summary())
     }
 
@@ -247,6 +251,22 @@ impl Generator {
 }
 
 impl Generator {
+    // An explicit list has no associated node until checked signing or
+    // submission. A context must still belong to the original connection.
+    pub(crate) async fn refresh_inputs(&self) -> Result<()> {
+        if let Some(source) = self.inner.source_utxo_context() {
+            let processor = source.processor();
+            processor.refresh_palw_locks().await?;
+            if !source.network_matches_processor()
+                || processor.network_id()? != self.inner.network_id()
+                || Some(processor.utxo_observation_generation()) != self.inner.source_utxo_generation()
+            {
+                return Err(Error::StaleUtxoObservation);
+            }
+        }
+        Ok(())
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = Result<native::PendingTransaction>> {
         self.inner.iter()
     }

@@ -3,6 +3,7 @@
 pub mod mdc;
 pub mod venue;
 mod reservations;
+mod checkpoint;
 pub mod resources;
 mod status;
 use super::*;
@@ -206,6 +207,12 @@ fn pending(state: &PalwChainStateV2) -> impl Iterator<Item = (&(u8, Vec<u8>), &V
             .take_while(|((t, k), _)| *t == TABLE && k.starts_with(OPEN))
     })
 }
+/// Sell reservations have already left the wallet. This bounded index
+/// lookup reconciles the owner's holdings without debiting the wallet again.
+pub fn reserved_wallet_atoms(state: &PalwChainStateV2, model: Hash64, owner: Hash64) -> Result<u128, PalwStateV2Error> {
+    reservations::balances(state, model, owner).map(|(_, atoms)| atoms)
+}
+
 pub(super) fn open_count(state: &PalwChainStateV2) -> usize {
     reservations::count(state)
 }
@@ -953,6 +960,20 @@ mod tests {
             borsh::to_vec(&100u128).unwrap(),
         );
         state.kernel_route = Some(route);
+        state.check_market_checkpoint_v1(None).unwrap();
+        let mut fragmented = state.clone();
+        let bond = PalwBondKeyV2(crate::tx::TransactionOutpoint::new(h(31), 2));
+        let account = (TABLE, position(model, bond));
+        let balances = &mut fragmented.kernel_route.as_mut().unwrap().aux;
+        balances.insert((TABLE, wallet_position(model, b)), borsh::to_vec(&60u128).unwrap());
+        balances.insert(account.clone(), borsh::to_vec(&40u128).unwrap());
+        fragmented.check_position_supply().unwrap();
+        // Each owner is below the cap individually, but together they exceed it.
+        fragmented.kernel_route.as_mut().unwrap().aux.insert(account, borsh::to_vec(&41u128).unwrap());
+        assert!(fragmented.check_position_supply().is_err());
+        let mut orphan = state.clone();
+        orphan.kernel_route.as_mut().unwrap().aux.insert((TABLE, wallet_position(h(91), b)), borsh::to_vec(&1u128).unwrap());
+        assert!(orphan.check_position_supply().is_err());
         let before = state.state_root();
         let profile = Profile {
             activation_daa: 10,
@@ -1004,6 +1025,19 @@ mod tests {
         advance_at(&mut builder, &point, profile, 127).unwrap();
         accept_order(&mut builder, &point, limit(false, 2, 0), b, h(51)).unwrap();
         assert_eq!(builder.state.moe3_wallet_atoms(model, b), 98);
+        builder.state.check_position_supply().unwrap();
+        assert!(builder.state.check_market_checkpoint_v1(None).is_err());
+        // Sell locks are debited at acceptance. Queries must not deduct them again.
+        assert_eq!(builder.state.moe3_position_view(model, b, a, None).unwrap().balance, 98);
+        for free in [99u128, u128::MAX] {
+            let mut broken = builder.state.clone();
+            broken.kernel_route.as_mut().unwrap().aux.insert(
+                (TABLE, wallet_position(model, b)),
+                borsh::to_vec(&free).unwrap(),
+            );
+            assert!(broken.check_position_supply().is_err());
+            assert_eq!(broken.moe3_position_view(model, b, a, None).err().unwrap().kind(), std::io::ErrorKind::InvalidData);
+        }
         let preview = |ord| {
             builder
                 .state
@@ -1028,6 +1062,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(builder.state.moe3_wallet_atoms(model, b), 100);
+        assert_eq!(builder.state.moe3_position_view(model, b, a, None).unwrap().balance, 100);
         accept_order(&mut builder, &point, limit(false, 1, 2), b, h(53)).unwrap();
         accept_order(&mut builder, &point, limit(true, 2, 0), a, h(54)).unwrap();
         advance_at(&mut builder, &point, profile, 126 + PERIOD_MS).unwrap();
@@ -1094,6 +1129,22 @@ mod tests {
         let seller = model_payout_key(12, 0, &model, &b, b"moe3-batch-sell");
         assert_eq!(builder.state.pending_payout(&seller).unwrap().amount, 9025);
         assert_eq!(builder.state.mdc_trial().unwrap().unwrap().credit().0, 0);
+        builder.state.check_position_supply().unwrap();
+        let mut selected = builder.state.clone();
+        selected.last_point = Some(end);
+        let cursor = crate::palw_state_v2::exec_carrier::CURSOR;
+        let put_clock = |s: &mut PalwChainStateV2, now: u64| {
+            s.kernel_route.as_mut().unwrap().aux.insert((TABLE, cursor.to_vec()), borsh::to_vec(&(2u8, end.block, 0u64, now, true)).unwrap());
+        };
+        put_clock(&mut selected, 127 + PERIOD_MS + 1);
+        selected.check_market_checkpoint_v1(Some(profile)).unwrap();
+        assert!(selected.check_market_checkpoint_v1(Some(Profile { activation_daa: 9, ..profile })).is_err());
+        put_clock(&mut selected, 126 + PERIOD_MS);
+        assert!(selected.check_market_checkpoint_v1(Some(profile)).is_err());
+        selected.last_point.as_mut().unwrap().daa_score = 11;
+        assert!(mdc::history::validate_state(&selected).is_err());
+        mdc::pending::check(&builder.state, end, &builder.entries[split..]).unwrap();
+        assert!(mdc::pending::check(&builder.state, PalwBlockContextV2 { block: h(99), ..end }, &builder.entries[split..]).is_err());
         let closed = builder.state.auction_orders(&ids).unwrap();
         assert_eq!(closed["orders"][h(54).to_string()]["filledLots"], 1);
         assert_eq!(closed["orders"][h(53).to_string()]["clearing"], closed["orders"][h(54).to_string()]["clearing"]);
@@ -1102,6 +1153,10 @@ mod tests {
         }
         let mut with_bound = extras.clone();
         with_bound.batch_protected_before = Some(13);
+        let future = PalwTransitionExtrasV1 { batch_protected_before: Some(15), ..with_bound.clone() };
+        let mut invalid = TransitionBuilder::new(&builder.state, &params, false, false, false, false, &future);
+        assert!(mdc::mature(&mut invalid, profile.mdc.unwrap(), PERIOD_MS, 14).is_err());
+        assert!(invalid.entries.is_empty());
         let mut resumed = TransitionBuilder::new(
             &builder.state,
             &params,
@@ -1120,6 +1175,8 @@ mod tests {
         let tick = crate::palw_model_market_v1::moe3::mdc24::TICK;
         advance_at(&mut resumed, &mature, profile, 127 + PERIOD_MS + tick).unwrap();
         let mdc = resumed.state.mdc_trial().unwrap().unwrap();
+        mdc::pending::check(&resumed.state, mature, &resumed.entries).unwrap();
+        assert!(mdc::pending::check(&resumed.state, PalwBlockContextV2 { daa_score: 13, ..mature }, &resumed.entries).is_err());
         assert_eq!(mdc.credit().0, 780);
         assert_eq!(mdc.extra(), 0);
         let next = PalwBlockContextV2 {

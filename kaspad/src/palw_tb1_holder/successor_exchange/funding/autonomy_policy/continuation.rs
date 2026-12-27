@@ -82,7 +82,9 @@ impl Grant {
         Ok(())
     }
 
-    fn active(&self) -> io::Result<()> {
+    pub(super) fn relay_scope(&self) -> Hash64 { self.id }
+
+    pub(super) fn active(&self) -> io::Result<()> {
         self.latch_stop()?;
         if bounded_packet(&self.root.join(REVOKED), 64)?.is_some()
             || bounded_packet(&self.root.join("autonomous-operation-policy-v1.json"), MAX_POLICY_BYTES)?
@@ -95,7 +97,7 @@ impl Grant {
         Ok(())
     }
 
-    fn window(&self, daa: u64) -> io::Result<()> {
+    pub(super) fn window(&self, daa: u64) -> io::Result<()> {
         if !(self.terms.not_before_daa..self.terms.expires_daa).contains(&daa) {
             return Err(invalid("PolicyExpired: outside TB1 continuation window"));
         }

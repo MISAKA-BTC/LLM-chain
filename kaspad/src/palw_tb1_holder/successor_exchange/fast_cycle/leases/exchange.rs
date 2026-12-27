@@ -1,8 +1,18 @@
 use super::*;
-fn write_frame(stream:&mut impl Write,proof:&Consent)->io::Result<()> {
-    let raw=borsh::to_vec(proof)?;
-    if raw.len()>MAX_CONSENT{return Err(bad("lease consent frame exceeds finite wire bound"));}
-    stream.write_all(&(raw.len()as u32).to_be_bytes())?;stream.write_all(&raw)
+fn encode_consent(proof: &Consent) -> io::Result<Vec<u8>> {
+    let raw = borsh::to_vec(proof)?;
+    if raw.len() > MAX_CONSENT { return Err(bad("lease consent frame exceeds finite wire bound")); }
+    Ok(raw)
+}
+// Keep only the exact clock and branch, never the owner keys or context.
+fn check_send(context: &native::Context, tip: Hash64, epoch: u64)
+    -> impl Fn(&dyn ConsensusApi) -> io::Result<()> + Send + Sync + 'static
+{
+    let (clock, daa) = (context.clock, context.daa);
+    move |api| {
+        view::current(api, tip, epoch)?;
+        clock.recheck(api, Some(daa))
+    }
 }
 fn read_frame(stream:&mut impl Read)->io::Result<Consent> {
     let mut prefix=[0u8;4];stream.read_exact(&mut prefix)?;
@@ -29,15 +39,51 @@ impl LeaseSource {
         retain_once(&self.root,&name,&borsh::to_vec(&(binding,now))?)?;Ok(true)
     }
     pub fn poll(&mut self,native:&dyn ConsensusApi,params:&Params,tip:Hash64,epoch:u64,
-        settings:&Settings,key:&MLDSA87KeyPair,new_payload_allowed:bool)->io::Result<()> {
-        let Some((attempt,context))=self.draft_native(native,params,tip,epoch)? else{return Ok(())};
-        if self.has_current_lease(native,tip,epoch,attempt.lease.role_assignment)?{return Ok(());}
+        settings:&Settings,key:&MLDSA87KeyPair,new_payload_allowed:bool, wake: &super::super::super::dial::Wake)->io::Result<()> {
+        let request = certified::Request::Poll { fresh: new_payload_allowed };
+        let Some((attempt,context))=self.draft_native(native,params,tip,epoch,request)? else {
+            // No selected mandate can consume the reply. No retry debit is released.
+            self.turns.clear_exchange();
+            self.dials = Default::default();
+            let _ = self.replies.take();
+            return Ok(());
+        };
+        if attempt.lease.version != CycleLeaseV1::CERTIFIED_SUCCESSOR
+            && self.exchange_blocked(native, params, tip, epoch, &attempt.lease)? {
+            self.dials = Default::default();
+            let _ = self.replies.take();
+            return Ok(());
+        }
         let fresh = !self.attempts.iter().any(|a| a.lease.role_assignment == attempt.lease.role_assignment);
         if fresh && !new_payload_allowed { return Ok(()); }
         if attempt.lease.independent() && !self.terms.allows(context.daa, fresh) { return Ok(()); }
         let Some(local) = self.sign(native, tip, epoch, &attempt, &context, key)? else { return Ok(()) };
         self.retain_peer(&local,&context)?;
         if attempt.seat!=0{return Ok(());}
+        let lease = attempt.lease.id();
+        let turn = self.turns.exchange(epoch, lease, attempt.lease.version == CycleLeaseV1::CERTIFIED_SUCCESSOR);
+        let _ = self.replies.take_if(|(import, id, _)| !turn.retained(*import, *id));
+        if let Some(reply) = self.replies.take_if(|(import, id, _)| turn.current(*import, *id)) {
+            let (import, lease, seat) = reply.key;
+            if import == epoch && lease == attempt.lease.id() {
+                match reply.bytes {
+                    Ok(raw) => {
+                        let proof: Consent = borsh::from_slice(&raw)?;
+                        if proof.attempt.lease != attempt.lease || usize::from(proof.attempt.seat) != seat {
+                            return Err(bad("peer returned consent for another lease or seat"));
+                        }
+                        // The current native draft supplied the keys. Funding
+                        // reopens all eight signatures and its own candidate.
+                        context.recheck(native, tip, epoch)?;
+                        self.retain_peer(&proof, &context)?;
+                        context.recheck(native, tip, epoch)?;
+                    }
+                    Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                        | io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe) => (),
+                    Err(e) => return Err(e),
+                }
+            }
+        }
         let peers=match settings {
             Settings::Pinned(p)if p.successor==attempt.lease.role_assignment&&p.slot==0=>p.peers,
             Settings::Follow(p)=>p.route(&context.workers,key.verification_key.as_slice())?
@@ -45,35 +91,63 @@ impl LeaseSource {
             _=>return Err(bad("lease collector has no authorized peer route")),
         };
         super::super::super::check_peers(&peers)?;
-        for _ in 0..3 {
-            let seat=1+self.next_peer%3;self.next_peer=(self.next_peer+1)%3;
+        // Keep the other generation in its original bounded seat. Its
+        // address, ancestry, payload binding and permit are checked when
+        // that exact lease is chosen again, never under this committee.
+        self.dials.retain(|(import, _, id, _), peer, addr| {
+            turn.retained(import, id) && (!turn.current(import, id) || peers[peer] == addr)
+        });
+        let mut connected = self.dials.take(|(import, _, id, _)| turn.current(import, id));
+        let count = if connected.is_some() { 1 } else { 3 };
+        for _ in 0..count {
+            let seat = if let Some(ready) = &connected {
+                ready.peer
+            } else {
+                let seat = 1 + self.next_peer % 3;
+                self.next_peer = (self.next_peer + 1) % 3;
+                seat
+            };
+            if self.replies.busy(seat) || self.dials.busy(seat) { continue; }
             let name=self.peer_name(attempt.lease.id(),seat as u8);
             if let Some(raw)=bounded_packet(&self.root.join(name),MAX_CONSENT)? {
                 let saved:Consent=borsh::from_slice(&raw)?;native::verify_seat(&saved,&context)?;
                 if saved.attempt.lease!=attempt.lease||usize::from(saved.attempt.seat)!=seat{return Err(bad("retained peer consent changes lease or seat"));}
                 continue;
             }
+            let payload = encode_consent(&local)?;
+            let binding = digest(&payload);
             context.recheck(native, tip, epoch)?;
-            if !self.reserve_exchange(attempt.lease.id(),seat,&borsh::to_vec(&local)?)?{continue;}
-            let socket=match TcpStream::connect_timeout(&peers[seat],Duration::from_secs(2)) {
-                Ok(socket)=>socket,Err(e)if matches!(e.kind(),io::ErrorKind::ConnectionRefused|io::ErrorKind::TimedOut|io::ErrorKind::WouldBlock)=>return Ok(()),
-                Err(e)=>return Err(e),
-            };
-            let mut stream=TimedStream::new(socket,Duration::from_secs(2))?;
+            let timeout = Duration::from_secs(2);
+            if let Some(mut ready) = connected.take() {
+                let (_, parent, _, expected) = ready.key;
+                if !selected_ancestor(native, attempt.lease.version, parent, tip)? {
+                    return Ok(());
+                }
+                context.recheck(native, tip, epoch)?;
+                if binding != expected { return Err(bad("lease consent changed during connect")); }
+                let permit = ready.permit.take().ok_or_else(|| bad("lease connection lost reply reservation"))?;
+                let stream = match ready.stream(timeout) {
+                    Ok(s) => s,
+                    Err(e) if matches!(e.kind(), io::ErrorKind::ConnectionRefused | io::ErrorKind::TimedOut
+                        | io::ErrorKind::WouldBlock) => return Ok(()),
+                    Err(e) => return Err(e),
+                };
+                let len = (payload.len() as u32).to_be_bytes();
+                return self.replies.dispatch(native, stream, [TAG, &len, &payload],
+                    Some((seat, (epoch, lease, seat), permit)), check_send(&context, tip, epoch));
+            }
+            let permit = super::super::super::response::Frame::Length { max: MAX_CONSENT, allow_empty: false }.reserve()?;
+            if !self.reserve_exchange(lease, seat, &payload)? { continue; }
             context.recheck(native, tip, epoch)?;
-            stream.write_all(TAG)?;write_frame(&mut stream,&local)?;
-            let proof=read_frame(&mut stream)?;
-            // Retain valid immutable peer bytes even when the selected tip moves
-            // during transport. Native lineage and funding are rechecked before use.
-            if proof.attempt.lease!=attempt.lease||usize::from(proof.attempt.seat)!=seat{return Err(bad("peer returned consent for another lease or seat"));}
-            self.retain_peer(&proof,&context)?;return Ok(());
+            return self.dials.start_reserved((epoch, tip, lease, binding), seat, peers[seat], timeout, wake.clone(), Some(permit));
         }
         Ok(())
     }
     pub fn receive(&mut self,native:&dyn ConsensusApi,params:&Params,tip:Hash64,epoch:u64,
-        key:&MLDSA87KeyPair,new_payload_allowed:bool,stream:&mut TimedStream)->io::Result<()> {
-        let peer=read_frame(stream)?;
-        let Some((local,context))=self.draft_native(native,params,tip,epoch)? else{return Err(io::ErrorKind::WouldBlock.into())};
+        key:&MLDSA87KeyPair,new_payload_allowed:bool,mut stream:TimedStream)->io::Result<()> {
+        let peer=read_frame(&mut stream)?;
+        let request = certified::Request::Reply { assignment: peer.attempt.lease.role_assignment, fresh: new_payload_allowed };
+        let Some((local,context))=self.draft_native(native,params,tip,epoch,request)? else{return Err(io::ErrorKind::WouldBlock.into())};
         if peer.attempt.seat!=0||local.seat==0||peer.attempt.lease!=local.lease {
             return Err(bad("lease exchange does not match the native collector and local seat"));
         }
@@ -81,7 +155,8 @@ impl LeaseSource {
         if !new_payload_allowed&&!self.attempts.iter().any(|a|a.lease.role_assignment==local.lease.role_assignment){return Err(io::ErrorKind::WouldBlock.into());}
         let response = self.sign(native, tip, epoch, &local, &context, key)?.ok_or(io::ErrorKind::WouldBlock)?;
         self.retain_peer(&peer,&context)?;self.retain_peer(&response,&context)?;
-        context.recheck(native, tip, epoch)?;
-        write_frame(stream,&response)
+        let payload = encode_consent(&response)?;
+        let len = (payload.len() as u32).to_be_bytes();
+        self.replies.dispatch(native, stream, [&len, &payload], None, check_send(&context, tip, epoch))
     }
 }

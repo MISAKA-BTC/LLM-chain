@@ -100,9 +100,7 @@ impl Gateway {
                     }
                     MinimalReviewPoll::Approved(vote) => vote,
                 };
-                let mut frame = b"MNR3".to_vec();
-                frame.extend_from_slice(&(vote.payload.len() as u32).to_le_bytes());
-                frame.extend_from_slice(&vote.payload);
+                let frame = super::minimal_wire::Kind::Approval.encode(&vote.payload, 0)?;
                 if let Some(work) = prepare(&self.root, &self.collectors, frame, native, tip, epoch, |bytes| {
                     self.authority.reserve_minimal_send(&self.root, bytes, kaspa_core::time::unix_now())
                 })? {
@@ -110,6 +108,9 @@ impl Gateway {
                 }
             }
         }
+        // Only use an idle turn, after all selected roles and any retained
+        // delivery. An unallocated candidate never enters the signature path.
+        self.authority.preload_minimal(native, params, tip, epoch, &self.root)?;
         Ok(None)
     }
 }

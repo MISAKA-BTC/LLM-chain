@@ -28,6 +28,15 @@ pub(in crate::palw_state_v2) fn failure_from_route(route:&PalwKernelRouteStateV1
         ||row.original_admission!=work.as_ref().map(|w|w.set.source.original_admission)
         ||row.closed_ms<snapshot.original_deadline_ms&&row.closed.daa_score<=snapshot.original_deadline_daa
         ||route.aux.contains_key(&(TABLE,key(supply::READY,claim))){return Err(invalid("failed Job changes native source, finite deadline or unresolved obligations"));}
+    // A release cannot precede work, approvals or an actual judgement.
+    // DAA equality alone cannot establish ordering or branch identity.
+    let before_close = |p, ms| super::validation::point_at_or_before(p,row.closed) && ms<=row.closed_ms
+        && (p.block!=row.closed.block || ms==row.closed_ms);
+    if work.as_ref().is_some_and(|w|!before_close(w.set.frozen_at,w.frozen_clock_ms))
+        || approval.as_ref().is_some_and(|a|!before_close(a.receipt.accepted,a.clock_ms))
+        || fault.as_ref().is_some_and(|f|!before_close(f.accepted,f.clock_ms)) {
+        return Err(invalid("failed Job closure precedes its own evidence"));
+    }
     let valid=match row.kind {
         MinimalFailureKindV1::UnapprovedDeadline=>approval.is_none()&&fault.is_none()&&row.evidence.is_none(),
         MinimalFailureKindV1::ObjectiveFalseCcu=>fault.as_ref().is_some_and(|f|row.evidence==Some(f.fault.id())),
@@ -106,15 +115,13 @@ pub(super) fn validate_row(state:&PalwChainStateV2,k:&[u8],raw:&[u8])->io::Resul
     let offer=state.minimal_review_original_offer(row.claim)?.ok_or_else(||invalid("failed Job lost original signed Offer"))?;
     let terms=offer.offer.review.as_ref().ok_or_else(||invalid("legacy Job cannot use minimal failure release"))?;
     if row!=expected||row.offer!=offer.id()||row.lease!=offer.offer.lease||row.snapshot!=terms.candidate_snapshot
-        ||state.last_point().is_none_or(|p|row.closed.blue_score>p.blue_score)
-        ||state.fast_court_window(row.claim)?.is_none_or(|w|row.closed_ms>w.selected_ms)
+        ||state.last_point().is_none_or(|p|!super::validation::point_at_or_before(row.closed,*p))
+        ||state.fast_court_window(row.claim)?.is_none_or(|w|row.closed_ms>w.selected_ms
+            || (state.last_point()==Some(&row.closed)&&row.closed_ms!=w.selected_ms))
         ||state.fast_payload_pins(row.claim)?.is_none_or(|p|!clear(p)) {
         return Err(invalid("failed Job release changes its signed contract or unresolved duties"));
     }
     Ok(true)
-}
-pub(super) fn check_new(k:&[u8],raw:&[u8],point:PalwBlockContextV2)->io::Result<()> {
-    if k.starts_with(FAILED)&&borsh::from_slice::<FailedMinimalReviewV1>(raw)?.closed!=point{return Err(invalid("failed Job accepting block differs"));}Ok(())
 }
 crate::palw_native_resource_v1::native_enum!(MinimalFailureKindV1;UnapprovedDeadline,ObjectiveFalseCcu,SupplyNotEstablished);
 impl NativeWireScanV1 for MinimalFailureKindV1 {

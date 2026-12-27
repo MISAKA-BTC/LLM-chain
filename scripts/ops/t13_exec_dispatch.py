@@ -10,7 +10,9 @@ import re
 MAX = (1 << 64) - 1
 MARK = 'TX09_EXEC_POLL '
 TERMINAL = {'submitted', 'past-clock', 'production-error'}
-OUTCOMES = TERMINAL | {'empty-unsigned', 'changed-parent', 'changed-daa', 'view-unavailable',
+UNSIGNED = {'empty-unsigned', 'deferred-unsigned'}
+CHANGED = {'changed-parent', 'changed-daa', 'changed-generation'}
+OUTCOMES = TERMINAL | UNSIGNED | CHANGED | {'slice-slot', 'view-unavailable',
                        'no-tx-permit', 'other-bond', 'already-used', 'plan-mismatch'}
 PROFILE = ('genesisMs', 'originMs', 'execMask', 'lifetime')
 
@@ -70,9 +72,46 @@ def validate(row):
         raise ValueError('inconsistent rate clock or slot')
 
 
+def check_wake(row, prev):
+    """Accept legacy streams, but do not infer demand from a missing snapshot."""
+    if ('wake' in row) != ('arrivals' in row) or prev and ('wake' in row) != ('wake' in prev):
+        raise ValueError('mixed or partial wake evidence')
+    if 'wake' not in row:
+        return 'unobserved'
+    counters = row['arrivals']
+    if type(counters) is not list or len(counters) != 3 or not all(map(uint, counters)):
+        raise ValueError('expected high, low and template revision')
+    if prev is None or row['round'] != prev['round']:
+        allowed = ('initial',)
+    elif any(row[k] != prev[k] for k in ('parent', 'daa')):
+        allowed = ('new-view',)
+    elif prev['outcome'] in CHANGED:
+        allowed = ('retry-changed',)
+    elif prev['outcome'] == 'view-unavailable':
+        allowed = ('retry-view',)
+    elif prev['outcome'] in UNSIGNED:
+        allowed = ('candidate-lost',)
+        if counters != prev['arrivals']:
+            allowed += ('demand',)
+    else:
+        allowed = ()
+    if row['wake'] not in allowed:
+        raise ValueError('inconsistent wake reason or unchanged demand')
+    if row['wake'] == 'demand' and counters[:2] == prev['arrivals'][:2]:
+        return 'template-only'
+    return row['wake']
+
+
 def audit(lines):
     prev = None
-    counts, clocks = Counter(), Counter()
+    counts, clocks, wakes = Counter(), Counter(), Counter()
+    outcomes_by_round, clocks_by_round = Counter(), Counter()
+
+    def close_round(last):
+        # Use the last observation, never multiply an empty slot by its retries.
+        outcomes_by_round[last['outcome']] += 1
+        clocks_by_round[last['clock'] if last['stable'] else 'unstable'] += 1
+
     rounds = gaps = unstable = after_empty = fresh_view = submissions_after_empty = 0
     for number, line in enumerate(lines, 1):
         if 'TX09_CLOCK_UNAVAILABLE realtime EXEC poll' in line:
@@ -82,6 +121,7 @@ def audit(lines):
         try:
             row = json.loads(line.split(MARK, 1)[-1], object_pairs_hook=unique)
             validate(row)
+            wakes[check_wake(row, prev)] += 1
             if prev:
                 if any(row[k] != prev[k] for k in PROFILE):
                     raise ValueError('profile changed')
@@ -91,6 +131,7 @@ def audit(lines):
                 if row['read'] != 1:
                     raise ValueError('missing first attempt')
                 if prev:
+                    close_round(prev)
                     gaps += row['round'] - prev['round'] - 1
                 rounds += 1
                 saw_empty = retried_view = False
@@ -99,13 +140,18 @@ def audit(lines):
                     raise ValueError('missing, repeated or sealed attempt')
                 if any(row[k] != prev[k] for k in ('parent', 'daa')):
                     fresh_view += 1
-                elif prev['outcome'] == 'empty-unsigned':
+                elif prev['outcome'] in UNSIGNED:
                     after_empty += 1
+                elif prev['outcome'] in CHANGED:
+                    # Legacy producers cannot issue this retry. Require
+                    # explicit evidence even if the preceding pair matches.
+                    if row.get('wake') != 'retry-changed':
+                        raise ValueError('missing interrupted lookup evidence')
                 elif prev['outcome'] != 'view-unavailable' or retried_view:
                     raise ValueError('unexpected same-view retry')
                 if prev['outcome'] == 'view-unavailable':
                     retried_view = True
-            if row['outcome'] == 'empty-unsigned':
+            if row['outcome'] in UNSIGNED:
                 saw_empty = True
             if saw_empty and row['outcome'] == 'submitted':
                 submissions_after_empty += 1
@@ -117,10 +163,12 @@ def audit(lines):
             raise ValueError(f'line {number} {exc}') from exc
     if not prev:
         raise ValueError('no realtime EXEC polls')
+    close_round(prev)
     return dict(profile={k: prev[k] for k in PROFILE}, polls=sum(counts.values()), observedRounds=rounds,
+                lastOutcomeByRound=dict(outcomes_by_round), lastClockByRound=dict(clocks_by_round),
                 unobservedRounds=gaps, unstable=unstable, outcomes=dict(counts), clockSamples=dict(clocks),
                 sameViewRetriesAfterEmpty=after_empty, viewChangesWithinRound=fresh_view,
-                submittedAfterEmptyWithinRound=submissions_after_empty)
+                submittedAfterEmptyWithinRound=submissions_after_empty, wakeReasons=dict(wakes))
 
 
 if __name__ == '__main__':

@@ -57,17 +57,28 @@ impl PaidExecTemplatePacket {
 
     pub fn member_ids(&self) -> &[TransactionId] { &self.member_ids }
 
-    pub fn contains(&self, tx: &Transaction) -> bool { self.members.contains(&hash(tx)) }
+    pub fn contains(&self, tx: &Transaction) -> bool {
+        self.member_ids.iter().position(|&id| id == tx.id())
+            .is_some_and(|index| hash(tx) == self.members[index])
+    }
 
+    /// The secondary selector is unfiltered. Other offers can still be
+    /// deferred by permits(), but every selected id must have one witness.
     pub fn all_members_present(&self, txs: &[&Transaction]) -> bool {
-        self.member_ids.iter().zip(&self.members).all(|(id, expected)| txs.iter().any(|tx| tx.id() == *id && hash(tx) == *expected))
+        let mut seen = HashSet::new();
+        for &tx in txs {
+            if self.member_ids.contains(&tx.id()) && (!seen.insert(tx.id()) || !self.contains(tx)) {
+                return false;
+            }
+        }
+        seen.len() == self.members.len()
     }
 
     pub fn complete(&self, txs: &[Transaction]) -> bool {
         let mut seen = HashSet::new();
-        for tx in txs.iter().filter(|tx| exec_template_role(tx).is_some()) {
-            let digest = hash(tx);
-            if !self.members.contains(&digest) || !seen.insert(digest) { return false; }
+        for tx in txs {
+            if !Self::permits(Some(self), tx) { return false; }
+            if exec_template_role(tx).is_some() && !seen.insert(tx.id()) { return false; }
         }
         seen.len() == self.members.len()
     }
@@ -80,7 +91,10 @@ impl PaidExecTemplatePacket {
         let mut index = 0;
         let mut retained = 0;
         txs.retain(|tx| {
-            let keep = !self.contains(tx);
+            // A displaced member may have the same id and a different
+            // signature. Do not leave an orphan auxiliary or a conflicting
+            // protected spend in this primary slot after the last refill.
+            let keep = exec_template_role(tx).is_none() && Self::permits(Some(self), tx);
             if keep { fees[retained] = fees[index]; retained += 1; }
             index += 1;
             keep
@@ -109,6 +123,17 @@ pub fn has_legacy_nonpaid_exec(tx: &Transaction, params: &Params) -> bool {
         }))
 }
 
+// Mirror the paid window checks in moe2_exec_close before charging
+// signature work. One stale slot defers its entire close, not another Job.
+fn paid_window_fits(
+    daa: u64, panel_release: u64, registration: std::ops::Range<u64>,
+    quote: std::ops::RangeInclusive<u64>, last_final: Option<u64>,
+) -> bool {
+    registration.contains(&daa) && panel_release < registration.end
+        && quote.contains(&daa) && *quote.end() >= registration.end
+        && last_final.is_none_or(|last| daa <= last && panel_release <= last)
+}
+
 fn payee_options<'a>(
     rows: &[&'a Transaction], state: &PalwChainStateV2, actors: &[Hash64],
     chain: &[u8; 64], freeze: &[u8; 64], daa: u64, work: &mut usize,
@@ -127,6 +152,20 @@ fn payee_options<'a>(
     choices.iter().all(|options| !options.is_empty()).then_some(choices)
 }
 
+/// Receipt readers must not look up old fee inputs in the current UTXO set:
+/// a successful carrier has already spent them. Share only the structural checks.
+pub(super) fn distinct_paid_inputs(rows: &[&Transaction], protected: &HashSet<TransactionOutpoint>) -> bool {
+    let mut inputs = HashSet::new();
+    let ids: HashSet<_> = rows.iter().map(|tx| tx.id()).collect();
+    ids.len() == rows.len() && rows.iter().all(|tx| {
+        tx.id_is_current() && !tx.inputs.is_empty() && tx.inputs.iter().all(|input| {
+            !protected.contains(&input.previous_outpoint)
+                && !ids.contains(&input.previous_outpoint.transaction_id)
+                && inputs.insert(input.previous_outpoint)
+        })
+    })
+}
+
 /// Re-check native availability at the pinned view and bound each independent
 /// Mass axis. Ordinary transaction validation, including native signatures and
 /// the committed storage Mass, is performed by the template caller first.
@@ -135,13 +174,10 @@ fn native_group_fits(
     lookup_utxo: &mut impl FnMut(&TransactionOutpoint) -> Option<UtxoEntry>,
 ) -> bool {
     let calculator = MassCalculator::new_with_consensus_params(params);
-    let mut inputs = HashSet::new();
-    let mut ids = HashSet::new();
+    if !distinct_paid_inputs(rows, protected_inputs) { return false; }
     let mut totals = [0u64; 3];
     for &tx in rows {
-        if !ids.insert(tx.id()) || tx.inputs.is_empty()
-            || tx.inputs.iter().any(|input| protected_inputs.contains(&input.previous_outpoint)
-                || !inputs.insert(input.previous_outpoint) || lookup_utxo(&input.previous_outpoint).is_none()) { return false; }
+        if tx.inputs.iter().any(|input| lookup_utxo(&input.previous_outpoint).is_none()) { return false; }
         let masses = calculator.calc_non_contextual_masses(tx);
         for (total, mass) in totals.iter_mut().zip([masses.compute_mass, masses.transient_mass, tx.mass()]) {
             let Some(sum) = total.checked_add(mass) else { return false };
@@ -199,6 +235,7 @@ pub fn select_paid_exec_packet<'a>(
         if !epoch.has_selected_joint() && !r.accepts_exec_close_at(blue, daa) { continue; }
         let Some(rounds) = state.tb1_prepared_mining_pair(close.preparation, parent).ok().flatten() else { continue };
         if close.qualified_rounds.as_bytes() != rounds.commitment() || close.closure.round.id() != rounds.exec().id() { continue; }
+        let mut registrations = BTreeSet::new();
         let mut descriptors = BTreeSet::new();
         let mut protected_inputs = HashSet::new();
         let mut paid = true;
@@ -210,6 +247,13 @@ pub fn select_paid_exec_packet<'a>(
                 _ => { paid = false; break },
             };
             let Some(quote) = row.quote else { paid = false; break };
+            if !registrations.insert(row.key) || !paid_window_fits(
+                daa, rounds.panel().release_from_daa, row.open_daa..row.deadline_exclusive_daa,
+                quote.valid_from..=quote.deadline, row.post_final.map(|terms| terms.last_final_daa),
+            ) {
+                paid = false;
+                break;
+            }
             descriptors.insert(descriptor);
             protected_inputs.insert(quote.funding_bond.0);
         }

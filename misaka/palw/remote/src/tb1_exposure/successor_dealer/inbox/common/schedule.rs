@@ -80,10 +80,27 @@ pub fn transfer(
     storage: &[u8; 32],
     stream: &mut (impl Read + Write),
 ) -> io::Result<()> {
+    finished(advance_transfer(root, round, channel_keys, cross, sender, recipient, seat, channel, storage, stream, None)?)
+}
+
+pub fn advance_transfer(
+    root: &Path,
+    round: &ScheduleRound,
+    channel_keys: &[[u8; 2592]; 4],
+    cross: Option<usize>,
+    sender: usize,
+    recipient: usize,
+    seat: usize,
+    channel: &MLDSA87KeyPair,
+    storage: &[u8; 32],
+    stream: &mut (impl Read + Write),
+    progress: Option<CommonProgress>,
+) -> io::Result<Option<CommonProgress>> {
     let source = channel_keys.get(sender).ok_or_else(|| invalid("invalid SCHEDULE sender"))?;
     let dest = channel_keys.get(recipient).ok_or_else(|| invalid("invalid SCHEDULE recipient"))?;
-    transfer_bound(
+    advance_checked(
         &custody(root, round),
+        round.round_ref(),
         round.round_ref(),
         cross,
         sender,
@@ -93,6 +110,8 @@ pub fn transfer(
         channel,
         storage,
         stream,
+        None,
+        progress,
     )
 }
 

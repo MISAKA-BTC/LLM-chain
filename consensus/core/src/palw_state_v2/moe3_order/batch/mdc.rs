@@ -4,7 +4,7 @@
 //! an exact selected-clock prefix sum. A separately pinned migration adds
 //! predecessor windows and debts without changing fresh trial encodings.
 mod rolling;
-pub(in crate::palw_state_v2) mod history;
+pub(crate) mod history;
 pub use history::input::{LegacyAward, MigrationReplay};
 use super::*;
 use crate::palw_kernel_route_v1::PalwKernelRouteStateV1;
@@ -13,6 +13,7 @@ use crate::palw_model_market_v1::moe3::mdc24::{BurnId, Ledger, Profile as Budget
 use crate::palw_state_v2::moe3_award::AwardReceipt;
 use kaspa_hashes::blake2b_512_keyed;
 pub(super) use rolling::room;
+pub(in crate::palw_state_v2) mod pending;
 const PENDING: &[u8] = b"MOE3/batch/v1/unconfirmed/";
 const EVENTS: &[u8] = b"MOE3/batch/v1/accounting/";
 const MAX_EVENTS: u32 = 4096;
@@ -31,6 +32,17 @@ pub struct Trial {
 native_struct!(Trial;base_30_days,supply_limit,max_events,maturity_daa);
 crate::palw_native_resource_v1::wire::wire_struct!(Trial;u64,u64,u32,u64);
 impl Trial {
+    /// RFC-0016. Gross lifetime issuance includes imported rewards and
+    /// reservations. Burn never replenishes this cap. Settlement protection
+    /// is required independently of the two-score maturity floor.
+    pub const MAINNET_V4: Self = Self {
+        base_30_days: crate::palw_model_market_v1::moe3::mdc24::opening::BASE_30_DAYS,
+        supply_limit: crate::constants::MAX_SOMPI - crate::config::premine::MISAKA_PREMINE_CAP_SOMPI,
+        max_events: 0,
+        maturity_daa: 2,
+    };
+
+
     /// Zero was invalid in v4 and is reserved to the digest-pinned v5 wrapper.
     pub fn rolling(self) -> bool {
         self.max_events == 0
@@ -63,7 +75,7 @@ pub(super) fn scan<R: io::Read>(key: &[u8], frame: &mut NativeWireReaderV1<R>) -
     }
 }
 
-fn rows<'a>(route: &'a PalwKernelRouteStateV1, prefix: &'static [u8]) -> impl Iterator<Item = (&'a [u8], &'a [u8])> {
+pub(super) fn rows<'a>(route: &'a PalwKernelRouteStateV1, prefix: &'static [u8]) -> impl Iterator<Item = (&'a [u8], &'a [u8])> {
     route
         .aux
         .range((TABLE, prefix.to_vec())..)
@@ -113,6 +125,25 @@ fn apply_event(route: &PalwKernelRouteStateV1, ledger: &mut Ledger, event: Event
     Ok(())
 }
 
+// v4 fixed events and rolling splits must describe the same actual issue.
+// The live writer installs its receipt after reserving the debit, so this
+// belongs to replay of completed records, not to append().
+fn verify_debit(r: &PalwKernelRouteStateV1, debit: Debit) -> Result<(), PalwStateV2Error> {
+    let ((id, work, ticket, payee), (model, amount, cap)) = debit;
+    let bad = DeltaMismatch("MDC debit does not match committed award");
+    let claim: Hash64 = r.aux_row(TABLE, &row(b's', id.as_byte_slice())).ok_or_else(|| bad.clone())?;
+    let award: AwardReceipt = r.aux_row(TABLE, &row(b'r', claim.as_byte_slice())).ok_or_else(|| bad.clone())?;
+    let actual = crate::palw_state_v2::moe3_award::minimal_review::issued(r, claim, &award).map_err(DeltaMismatch)?;
+    if actual != amount || award.check_conservation().is_err()
+        || r.aux_row::<Hash64>(TABLE, &row(b'w', work.as_byte_slice())) != Some(claim)
+        || (award.source, award.work, award.reservation, award.model, award.coinbase) != (id, work, ticket, model, cap)
+        || recipient(&award.miner)? != payee
+    {
+        return Err(bad);
+    }
+    Ok(())
+}
+
 fn replay(route: &PalwKernelRouteStateV1, trial: Trial, now: u64) -> Result<(Ledger, u32), PalwStateV2Error> {
     let mut ledger = trial.open()?;
     let mut n = 0u32;
@@ -121,6 +152,9 @@ fn replay(route: &PalwKernelRouteStateV1, trial: Trial, now: u64) -> Result<(Led
             return Err(DeltaMismatch("MDC event order"));
         }
         let event: Event = borsh::from_slice(raw).map_err(|_| DeltaMismatch("MDC event decode"))?;
+        if let Some(debit) = event.2 {
+            verify_debit(route, debit)?;
+        }
         apply_event(route, &mut ledger, event)?;
         n += 1;
     }
@@ -221,6 +255,9 @@ pub(super) fn mature(builder: &mut TransitionBuilder<'_>, trial: Trial, now: u64
     let Some(bound) = builder.extras.batch_protected_before else {
         return Ok(());
     };
+    if bound > daa {
+        return Err(DeltaMismatch("MDC protection is ahead of selected DAA"));
+    }
     let r = route(&builder.state)?;
     let mut ready = Vec::new();
     for (i, (k, raw)) in rows(r, PENDING).enumerate() {

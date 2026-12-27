@@ -107,6 +107,11 @@ BFTとCourtが同じ資金を参照する場合も、native順序・remaining lo
 
 **設計採択・未発効。** 発効境界以後に新規受理する契約に適用する。受付時の契約版で配分率を固定し、旧版の49%・51%で受理済みの責任は分割回収、再編、履歴再生でも元の率で精算する。同一違反の回収途中で率を切り替えない。
 
+<a id="finder40-mainnet-v4"></a>
+**Mainnetの発効点（2026-12-27 決定）**　[RFC-0016 §12](0016-position-market-and-rewards.md#mdc24-mainnet-v4)と同じP2 v4のHを使う。先行Court v4は市場条件の直後に64バイトの `responsibility_profile` を持ち、先行ParamsのBMR1責任方針IDと一致させる。v1〜v3の符号化は変更しない。網・genesis・方針・Hが一致した選択枝で、受理DAAがH以上の新規責任だけに40/60を固定する。DAAがHを飛び越した場合も同じ比較を使う。
+
+QF1は元の原資予約の受理DAA（Fast Jobは元Offer）、producerはClaim受理DAA、TB1・GC2役務は責任予約の受理DAAで決める。後から選出される同一契約の役務は元の率を継承する。受付と同じjournalでHと受理DAAを記録する。Court単独、既存Testnet、旧版、H未満の責任には新しい印を付けない。裁定日・回収日・再起動日で再計算しない。復元時は同じ選択枝のCourtとP2に照合する。恒久廃止の対象資産100% burnには適用しない。
+
 ### 7.1 原資と条件
 
 正規Courtで個別offenceが成立し、元の責任上限内で**実際に回収できたMISAKAのpenalty**だけをSとする。単なる告発、未決・却下・虚偽case、未回収債権、quote額、未発行取消、POSITION時価、BFT廃止burnはSに含めない。元の返還元本や未使用escrow返金はpenaltyとは区別する。

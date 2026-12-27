@@ -8,8 +8,9 @@ use crate::palw_vesting_v1::palw_reporter_payout_key_v1;
 type Checked<T> = Result<T, PalwStateV2Error>;
 
 fn bind_at_acceptance(b: &mut TransitionBuilder<'_>, tag: u8, id: Hash64, accepted: u64) -> Checked<()> {
+    let fence = accepting_fence(b)?;
     let Some(policy) = b.extras.bmr1_policy.filter(|p| accepted >= p.from_daa) else { return Ok(()) };
-    bind_split(b, tag, id, accepted, policy.id(), APPROVED_FINDER40)
+    bind_split(b, tag, id, accepted, policy.id(), fence)
 }
 
 pub(in crate::palw_state_v2) fn bind_service(b: &mut TransitionBuilder<'_>, id: Hash64, accepted: u64) -> Checked<()> {
@@ -33,14 +34,23 @@ pub(super) fn records(route: &PalwKernelRouteStateV1, prefix: Vec<u8>) -> impl I
         .map(move |((_, k), v)| Ok((Hash64::from_bytes(k[offset..].try_into().map_err(|_| INVALID)?), v.as_slice())))
 }
 
+impl PalwChainStateV2 {
+    /// Full selected-branch audit for startup and imports, outside the per-block path.
+    pub fn check_bmr1_recoveries_v1(&self) -> Result<(), PalwStateV2Error> {
+        validate_recoveries(self)
+    }
+}
+
 pub(in crate::palw_state_v2) fn validate_recoveries(state: &PalwChainStateV2) -> Checked<()> {
-    audit(state, APPROVED_FINDER40)
+    let public = state.gc2_public_activation().map_err(|_| INVALID)?;
+    let stage = state.gc2_public_court().map_err(|_| INVALID)?;
+    audit(state, finder40_fence(stage.as_ref(), public.as_ref())?)
 }
 
 // Reveals use the submitter's own slot. The commitment sweep protects
 // that slot until the pending reward closes, even after the usual TTL.
 // Immediate priority awards and closed rewards have no such guarantee.
-fn check_reveal(state: &PalwChainStateV2, receipt: RecoveryReceipt, owner: Hash64, winner: PalwRewardWinnerV1) -> Checked<()> {
+fn check_reveal(state: &PalwChainStateV2, kind: PalwOffenceKindV1, receipt: RecoveryReceipt, owner: Hash64, winner: PalwRewardWinnerV1) -> Checked<()> {
     let prior = state.reporter_commitment_of(&winner.commitment, &winner.reporter).ok_or(INVALID)?;
     let reporter = state.bond(&winner.reporter).ok_or(INVALID)?;
     if receipt.evidence == Hash64::default()
@@ -52,7 +62,7 @@ fn check_reveal(state: &PalwChainStateV2, receipt: RecoveryReceipt, owner: Hash6
         || prior.committed_daa != winner.committed_daa
         || reporter.registered_daa > winner.committed_daa
         || reporter.payout_payload != winner.payload
-        || !submitted(state, receipt, winner.reporter)?
+        || !submitted(state, receipt, winner.reporter, kind)?
     {
         return Err(INVALID);
     }
@@ -283,6 +293,7 @@ pub(super) fn audit(state: &PalwChainStateV2, fence: Option<Finder40Fence>) -> C
         }
     }
 
+    work_filing::audit_filings(state, route)?;
     // A post-Final producer's lot receipt describes the debit. Only its
     // corresponding new-contract payment enters the combined counters.
     let mut debits = Debits::new(route)?;
@@ -330,6 +341,9 @@ pub(super) fn audit(state: &PalwChainStateV2, fence: Option<Finder40Fence>) -> C
         let lot = debits.record(state, r.funding, r.lot, r.opening_sequence, r.principal_debit)?;
         let service = consumed.kind == PalwOffenceKindV1::Tb1ReleaseConflict;
         let split = if service { service_split(route, r.claim) } else { split_from_route(route, r.claim) }.map_err(|_| INVALID)?;
+        if consumed.kind == PalwOffenceKindV1::CourtConviction && split == CourtSplit::Finder40 {
+            work_filing::check_receipt(state, r)?;
+        }
         if consumed.claim_id != r.claim
             || consumed.collected != r.principal_debit
             || consumed.accused != r.funding.0
@@ -345,7 +359,11 @@ pub(super) fn audit(state: &PalwChainStateV2, fence: Option<Finder40Fence>) -> C
             return Err(INVALID);
         }
         if let Some(winner) = pending.and_then(|p| p.best) {
-            check_reveal(state, r, lot.owner, winner)?;
+            check_reveal(state, consumed.kind, r, lot.owner, winner)?;
+            if consumed.kind == PalwOffenceKindV1::CourtConviction && split == CourtSplit::Finder40
+                && !independent(state, id, r.claim, winner.reporter)? {
+                return Err(INVALID);
+            }
         }
         // GC2 P2 has an independent ordered archive reader. A QF1 Panel's
         // legacy predecessor is exactly the Miner of this same filing.

@@ -113,6 +113,8 @@ impl AcceptedJobOfferV1 {
 }
 #[derive(Clone)]
 pub struct VerifiedJobAdmission {
+    // Private, ephemeral, bound to receipt.accepted and expected_parent.
+    shared_job_capacity: bool,
     expected_parent: Hash64,
     receipt: AcceptedJobOfferV1,
     capital: u64,
@@ -169,16 +171,21 @@ impl PalwChainStateV2 {
         Ok(stored)
     }
 
-    /// Shared by assignment, unsigned preflight, selected acceptance and replay.
-    /// For an independent intake only the one contractual sequence can win.
+    /// Fresh assignment, unsigned preflight and selected acceptance. A V4
+    /// preparation receipt alone cannot open the Job window.
     pub fn fast_job_window(&self, duty: &super::fast_cycle::FastCycleLeaseReceipt,
+        sequence: u64, clock: ConsensusTimeMs, blue: u64, daa: u64) -> io::Result<bool> {
+        Ok(self.fast_job_window_terms(duty, sequence, clock, blue, daa)? && self.fast_job_authority_active(&duty.lease)?)
+    }
+
+    fn fast_job_window_terms(&self, duty: &super::fast_cycle::FastCycleLeaseReceipt,
         sequence: u64, clock: ConsensusTimeMs, blue: u64, daa: u64) -> io::Result<bool> {
         let lease = &duty.lease;
         if !lease.admits_sequence(sequence) || clock.0 >= lease.intake_cut(&duty.profile, sequence).map_err(invalid)? {
             return Ok(false);
         }
         if !lease.independent() { return Ok(true); }
-        if crate::palw_fast_final600::cycle::CycleLeaseV1::intake_sequence(&duty.profile, clock).map_err(invalid)? != sequence
+        if crate::palw_fast_final600::cycle::CycleLeaseV1::intake_sequence_for(lease.version, &duty.profile, clock).map_err(invalid)? != sequence
             || daa >= lease.original_service_until_exclusive_daa { return Ok(false); }
         let Some(ready) = self.fast_vss_ready(duty.id(), sequence)? else { return Ok(false); };
         let refs = crate::palw_fast_final600::cycle::CyclePlanV1::independent(lease, sequence)
@@ -310,7 +317,8 @@ pub fn verify_admission(
     let (receipt,capital,ask,review_snapshot,review_fee)=project_offer(
         params,native,state,point,body,candidate_spends,unspent,locked)?;
     receipt.validate()?;
-    let proof=VerifiedJobAdmission{expected_parent: state.last_point().ok_or_else(||invalid("missing Job parent"))?.block,receipt,capital,ask,review_snapshot,review_fee};
+    let shared_job_capacity = crate::palw_tb1::common_role::handover::generation::shared_job_capacity_at(params, point.daa_score);
+    let proof=VerifiedJobAdmission{shared_job_capacity,expected_parent: state.last_point().ok_or_else(||invalid("missing Job parent"))?.block,receipt,capital,ask,review_snapshot,review_fee};
     check_initial_stock(state,&proof)?;
     Ok(proof)
 }
@@ -319,6 +327,8 @@ pub fn verify_admission(
 /// Invalid contracts, missing proofs and arithmetic faults remain errors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ClaimCapacityHold {
+    #[error("selected ROLE keys pending: assignment={assignment} edge={edge} seat_mask={pending:#06b}")]
+    ElectedKeys { assignment: Hash64, edge: u8, pending: u8 },
     #[error("legacy Court marker held; wait for selected release")]
     Legacy,
     #[error("Court phases full: used={used} limit={limit} need=1; wait for selected release")]
@@ -327,6 +337,8 @@ pub enum ClaimCapacityHold {
     Service { scope: &'static str, compute: u64, transient: u64, verification: u64 },
     #[error("insufficient winner material stock: missing={bytes} bytes")]
     Material { bytes: u128 },
+    #[error("insufficient shared Court/TB1/GC2 material stock: missing={bytes} bytes")]
+    SharedMaterial { bytes: u128 },
     #[error("original lease has no room for protected fault and terminal receipts: lease={lease} retained={retained} review={review}")]
     Lease { lease: Hash64, retained: u64, review: u64 },
     #[error("FastJob reward capacity unavailable: {reason}")]
@@ -440,12 +452,14 @@ pub fn preflight_unsigned(
     policy.check_native_terms(body.job.court,body.job.local,body.job.split,policy.per_turn).map_err(invalid)?;
     // Identical configured native slice to PalwTransitionExtrasV1 at acceptance.
     // No signature/admission receipt is synthesized and no capacity is reserved.
-    let supply=params.palw_winner_service_capacity_at(point.daa_score)
-        .ok_or_else(||invalid("missing actual native Court supply"))?;
-    // Check count before sizing the book: a full phase table would
-    // otherwise fail free_phase() as an invalid row and stall the worker.
-    if let Some(hold) = super::court6h::job_capacity_hold(state,point.daa_score,policy,supply).map_err(io::Error::other)? {
-        return Err(hold.into_error());
+    // Shared profiles already checked count, service and both ceilings
+    // in project_offer, before free_phase can reject a full book.
+    if !crate::palw_tb1::common_role::handover::generation::shared_job_capacity_at(params, point.daa_score) {
+        let supply=params.palw_winner_service_capacity_at(point.daa_score)
+            .ok_or_else(||invalid("missing actual native Court supply"))?;
+        if let Some(hold) = super::court6h::job_capacity_hold(state,point.daa_score,policy,supply).map_err(io::Error::other)? {
+            return Err(hold.into_error());
+        }
     }
     check_initial_stock_parts(state,&row,snapshot.as_ref(),fee.as_ref()).map_err(unsigned_hold)?;
     let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
@@ -474,11 +488,24 @@ fn project_offer(
     let parent=state.last_point().ok_or_else(||invalid("job queue lacks native parent"))?;
     let profile=params.palw_fast_final600_at(point.daa_score).ok_or_else(||invalid("inactive job offer profile"))?;
     body.validate(&profile)?;
+    // This is the shared unsigned/signed entry point. Existing leases,
+    // accepted work and their subsequent transitions do not come through it.
+    if let Some(hold) = crate::palw_tb1::common_role::handover::generation::key_intake::protected_at(
+        params, state, native, point.daa_score,
+    ).map_err(io::Error::other)? {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, ClaimCapacityHold::ElectedKeys {
+            assignment: hold.assignment, edge: hold.edge, pending: hold.pending,
+        }));
+    }
+    if let Some(hold) = state.fast_job_shared_capacity_hold(params, point.daa_score)? {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, hold));
+    }
     let lease = state.fast_cycle_lease(body.lease)?.ok_or_else(|| invalid("job queue lacks accepted cycle lease"))?;
     if !lease.review_window_possible(&body, point.daa_score)? {
         return Err(io::Error::new(io::ErrorKind::InvalidData, ClaimCapacityHold::ReviewWindow));
     }
-    let public = if body.version == 2 && params.genesis.hash == crate::config::genesis::PALW_T12_GENESIS.hash {
+    let public = if body.version == 2 && (params.genesis.hash == crate::config::genesis::PALW_T12_GENESIS.hash
+        || params.palw_public_gc2.is_some()) {
         let descriptor = params.isolated_gc2_profile().and_then(|p| p.public_minimal_activation_at(point.daa_score))
             .ok_or_else(|| invalid("public Minimal Job requires its explicitly activated native contract"))?;
         if params.palw_exec_schedule != Some(descriptor.schedule) || profile != descriptor.profile
@@ -500,6 +527,11 @@ fn project_offer(
         if at.block != body.source_anchor || at.blue_score > parent.blue_score || at.daa_score > parent.daa_score {
             return Err(invalid("Job source differs from its signed selected ancestor"));
         }
+        // A pre-handover economic snapshot cannot be held for submission
+        // after activation. The current parent is checked again below.
+        if !source.fast_job_authority_active(&lease.lease)? {
+            return Err(invalid("Job source precedes or differs from its activated successor"));
+        }
         if let Some(descriptor) = public {
             if at.daa_score < descriptor.activation_daa
                 || source.gc2_minimal_contract()? != Some(super::gc2_protocol_profile::MinimalContract::Public(descriptor)) {
@@ -520,7 +552,10 @@ fn project_offer(
     };
     if body.source_anchor == parent.block { check_source(state)?; }
     else {
-        if !native.is_chain_ancestor_of(body.source_anchor, parent.block).map_err(io::Error::other)? {
+        // Preserve WouldBlock for an unavailable retained link on a V3 retry.
+        // A known competing branch remains an invalid source.
+        let selected = super::fast_cycle::selected_ancestor(native, lease.lease.version, body.source_anchor, parent.block)?;
+        if !selected {
             return Err(invalid("Job source anchor is outside selected history"));
         }
         native.palw_tb1_read_schedule_state(parent.block, body.source_anchor, &mut check_source)?;
@@ -542,6 +577,18 @@ fn project_offer(
     let fee = unspent(&input).ok_or_else(|| invalid("job Original fee source is not actually unspent"))?;
     let funding = state.bond(&body.job.quote.funding_bond).ok_or_else(|| invalid("job reward bond is absent"))?;
     let funding_coin = unspent(&body.job.quote.funding_bond.0).ok_or_else(|| invalid("job reward collateral is spent"))?;
+    if lease.lease.resident() {
+        // The immutable snapshot alone cannot establish that the same Miner
+        // still has live collateral at the actual parent.
+        let snapshot = review_snapshot.as_ref().ok_or_else(|| invalid("resident Job lacks its Miner snapshot"))?;
+        let miner = state.bond(&snapshot.miner_bond).ok_or_else(|| invalid("resident Job lost its Miner bond"))?;
+        let input = snapshot.miner_bond.0;
+        if candidate_spends(&input) || miner.pubkey.as_slice() != snapshot.miner_signing_key.as_slice()
+            || unspent(&input).is_none_or(|coin| coin.amount < miner.collateral)
+        {
+            return Err(invalid("resident Job Miner collateral is spent or differs from the selected authority"));
+        }
+    }
     let payer = fee_payer(&body.original_fee.payer_key);
     let route = state.kernel_route.as_ref().ok_or_else(|| invalid("job queue lacks native reservation table"))?;
     let global = collection::global_ids(state, &profile, body.cycle_sequence)?;
@@ -551,7 +598,8 @@ fn project_offer(
         || lease.lease.profile != profile.id()
         || !lease.lease.admits_sequence(body.cycle_sequence)
         || !state.fast_job_window(&lease, body.cycle_sequence, clock, point.blue_score, point.daa_score)?
-        || (lease.lease.independent() && (!params.is_paid_devnet() || body.version != 2 || !global.is_empty()
+        || !params.admits_new_cycle_version(lease.lease.version, point.daa_score)
+        || (lease.lease.independent() && (body.version != 2 || !global.is_empty()
             || state.fast_vss_ready(body.lease, body.cycle_sequence)?.is_none_or(|ready|
                 !(body.job.earliest_open_daa..=body.job.latest_open_daa).contains(&ready.accepted.daa_score))
             || route.aux.contains_key(&(TABLE, key(ASSIGNED, body.job.id())))))
@@ -734,7 +782,7 @@ pub(super) fn bind(
         (Some(_), Some(fee)) => super::minimal_review_fee::bind_reserve(builder, point, fee)?,
         _ => return Err(INVALID),
     }
-    super::court6h::reserve_job_capacity(builder, point, offer)?;
+    super::court6h::reserve_job_capacity(builder, point, offer, proof.shared_job_capacity)?;
     write(builder, offer.lease, collection::collect_key(offer.lease, offer.cycle_sequence, id), Some(&id))?;
     write(builder, offer.lease, collection::global_offer_key(offer.profile, offer.cycle_sequence, id), Some(&id))?;
     write(builder, offer.lease, key(FUNDING, row.reward_reservation), Some(&id))?;
@@ -815,7 +863,12 @@ pub(super) fn sweep(
             && !row.original_fee_released
             && clock.0 > start.checked_add(ORIGINAL_WINDOW_MS[1]).ok_or(INVALID)?
         {
-            write::<Hash64>(builder, row.offer.lease, fee_key(row.offer.original_fee.input), None)?;
+            // Expiry only releases this Job's own still-held input. Match
+            // the same live owner required by the actual Original debit.
+            let input = fee_key(row.offer.original_fee.input);
+            let owner = builder.state.kernel_route.as_ref().and_then(|route| route.aux.get(&(TABLE, input.clone()))).ok_or(INVALID)?;
+            if borsh::from_slice::<Hash64>(owner).map_err(|_| INVALID)? != id { return Err(INVALID); }
+            write::<Hash64>(builder, row.offer.lease, input, None)?;
             funding::expire_pending(builder, &row)?;
             row.original_fee_released = true;
             changed = true;
@@ -890,6 +943,7 @@ crate::palw_native_resource_v1::native_struct!(PalwBudgetAskV1;block_units,rewar
 
 mod collection;
 mod intake;
+mod authority;
 pub(in crate::palw_state_v2) use collection::freeze_due;
 mod validation;
 pub use validation::retained_bytes;
@@ -934,6 +988,15 @@ mod reward_tests {
         let err = result.unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
         *err.get_ref().unwrap().downcast_ref::<ClaimCapacityHold>().unwrap()
+    }
+
+    #[test]
+    fn elected_key_hold_is_retryable_only_before_signing() {
+        let reason = ClaimCapacityHold::ElectedKeys { assignment: h(21), edge: 5, pending: 8 };
+        let signed = io::Error::new(io::ErrorKind::InvalidData, reason);
+        assert_eq!(signed.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(hold(Err(unsigned_hold(signed))), reason);
+        assert_eq!(unsigned_hold(io::Error::other("history unavailable")).kind(), io::ErrorKind::Other);
     }
 
     #[test]

@@ -13,6 +13,7 @@ from testnet12_mad2_handoff import OrdinaryReview, same
 from testnet12_mad2_payments import canonical, document, require
 from testnet12_mad2_window_worker import Reader, tip
 from testnet12_ordinary_service import PORTS, observation
+from testnet12_tb1_maintenance import require_quiet
 from testnet12_ordinary_launcher import live_arguments, NEW
 
 
@@ -45,6 +46,8 @@ def guard(unit, state, before, reader, mode):
     require(mode == "inspect" or request["point"] is not None, "missing stop point")
     initial = generation(unit)
     point = check(unit, state, before, reader, request["point"])
+    if mode == "stop":
+        require_quiet(reader.rpc, expected=point, owner=reader.who)
     token = sha256(canonical([unit, state, binding, point, mode, initial])).hexdigest()
     start = time.monotonic()
     emit(dict(unit=unit, binding=binding, point=point, token=token, generation=initial))
@@ -52,6 +55,7 @@ def guard(unit, state, before, reader, mode):
         return
     require(mode == "stop" and receive() == dict(stop=token), "missing stop acknowledgement")
     check(unit, state, before, reader, point)
+    require_quiet(reader.rpc, expected=point, owner=reader.who)
     require(generation(unit) == initial, "changed start before stop")
     require(time.monotonic()-start < 5, "expired stop acknowledgement")
     boot = initial["bootSha256"]

@@ -1,5 +1,5 @@
 """Read-only adapter for worker_path.followers and PairCuts. No launch, RPC or signing."""
-from .scope import layout, ONE
+from .scope import layout, ONE, source_plan
 from copy import deepcopy
 from hashlib import blake2b, sha256, sha3_512
 from pathlib import Path
@@ -11,7 +11,7 @@ import time
 from . import worker_path as w
 from testnet12_tb1_trial_limits import DRIVE_SECONDS
 from testnet12_public_fence_preflight import require, unique_object, uint, digest64
-from testnet12_tb1_trial_paid import packet_rows
+from testnet12_tb1_trial_paid import AWARD, packet_rows
 
 GROUPS = {
     'EXEC': ['TB1EXC01','FOW1MP01','TB1PAY01','TB1PAY01','TB1PAY01'],
@@ -99,6 +99,26 @@ class Pins:
         return raw
 
     def guard(self):
+        # On Darwin the kernel can reject symlinks in every directory component.
+        # Use a fresh descriptor for each group, never a cache across guard calls.
+        if not hasattr(os, 'O_NOFOLLOW_ANY') or len(self.pins) < 8:
+            return self._individual_guard()
+        groups = {}
+        for path, (signature, _) in self.pins.items():
+            groups.setdefault(path.parent, []).append((path.name, signature))
+        for parent, entries in groups.items():
+            fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW_ANY)
+            try:
+                for name, signature in entries:
+                    row = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                    require(stat.S_ISREG(row.st_mode) and metadata(row) == signature,
+                            'retained input or output changed')
+                require(parent.resolve(strict=True) == parent and os.path.samestat(os.fstat(fd), parent.lstat()),
+                        'retained directory changed')
+            finally:
+                os.close(fd)
+
+    def _individual_guard(self):
         for path,(signature,_) in self.pins.items():
             require(path.resolve()==path and metadata(path.lstat())==signature,'retained input or output changed')
 
@@ -185,6 +205,11 @@ class Observer:
             dict(assignment=j['assignment'],minerPath=j['mine_request'],provider=j['panel_archive_provider'],
                  registration=journal_digest(files[Path(j['request'])]),miner=journal_digest(files[Path(j['mine_request'])]),
                  signers=journal_digest(files[Path(j['panel_signers'])])) for j in rows])
+        # Only a fresh award plan has an award continuation. Inspection
+        # scopes stop at their original cut even if a worker wrote a packet.
+        self.continuous = getattr(supervisor.rounds.fleet,'source_turns',False) is True
+        require(not self.continuous or source_plan(supervisor.plan),
+                'source turns cannot extend an inspection scope')
         self.jobs=tuple(Job(self,i,generation+i,j,workers[1+5*i:6+5*i],deepcopy(source),
                             deepcopy(inspection['jobs'][i]),panel[i]) for i,j in enumerate(rows))
         require(not os.path.lexists(self.root/'miner-series-authority.json') and
@@ -261,6 +286,8 @@ class Job:
         self.fees={'EXEC':[reg['close_funding'],reg['program_funding']]+[load(a['funding']) for a in self.signers],
                    'Original':miner['operation']['fees']+[miner['operation']['supplier']['publication_fee']],
                    'PANEL':[panel[2]]}
+        self.award = None
+        self.award_block = None
         for worker in followers:
             req=load(worker['request']['path'])
             op=req['operation']
@@ -269,6 +296,13 @@ class Job:
                 self.paths['G14'].append(p)
                 self.actor[p]=next(a for a in self.signers if a['bond']==op['responsibility']['bond'])
                 self.fees[p]=op['fees']+[op['responsibility']['fee']]
+            if op['stage']=='award' and session.continuous:
+                require(self.award is None and worker['node']==0
+                        and worker['watchUntilDaa']==reg['quote']['deadline']+1,
+                        'duplicate or changed award watcher')
+                self.award=op['source_authority']
+                self.paths['Award']=[p]
+                self.fees['Award']=op['fees']
             if op['stage']=='final':
                 self.paths['Final'].append(p)
                 self.fees['Final']=op['fees']
@@ -391,7 +425,8 @@ class Job:
     def stage_at(self,purpose,point):
         s=self.session
         read=s.pins.read
-        require(purpose==list(GROUPS)[len(self.done)] and digest64(point['sink']) and digest64(point['parent'])
+        steps = list(GROUPS) + (['Award'] if self.award else [])
+        require(self.award_block is None and len(self.done)<len(steps) and purpose==steps[len(self.done)] and digest64(point['sink']) and digest64(point['parent'])
                 and all(uint(point[k]) for k in ('daa','blue','virtual')) and point['daa']<=point['virtual'],
                 'wrong worker stage or selection')
         if purpose=='Original':
@@ -410,9 +445,13 @@ class Job:
         expected={'genesis','pinned_block','source_parent','transactions'}
         if purpose in ('G14','Final','PANEL'):
             expected.add({'G14':'g14_approval','Final':'public_final','PANEL':'common_panel_close'}[purpose])
+        producer=None
+        if purpose=='Award':
+            expected.add('expected_producer_peer')
+            producer=self.award['expected_producer_peer']
         require(set(stage)==expected,'unexpected SignedStage metadata')
-        rows,ref=packet_rows(stage,purpose,point,s.genesis,self.done.get('EXEC'),self.job_ref)
-        require([row['tag'] for row in rows.values()]==GROUPS[purpose],'different native paid carrier group')
+        rows,ref=packet_rows(stage,purpose,point,s.genesis,self.done.get('EXEC'),self.job_ref,producer=producer)
+        require([row['tag'] for row in rows.values()]==(AWARD if purpose=='Award' else GROUPS[purpose]),'different native paid carrier group')
         items=[bytes.fromhex(t['payload']) for t in stage['transactions']]
         fees=self.fees[path if purpose=='G14' else purpose]
         for tx,grant in zip(stage['transactions'],fees,strict=True):
@@ -449,6 +488,11 @@ class Job:
                     and lot[676:3268]==reply[8:2600] and any(lot[-9254:-4627]) and any(lot[-4627:]),
                     'G14 output, claim, actor or liability mismatch')
             self.replay_path=path
+        elif purpose=='Award':
+            original=parse(read(self.paths['Original'][0]))
+            require(items[1].hex()==original['transactions'][1]['payload']
+                    and items[2][8:]==b''.join(t.to_bytes(4,'little') for t in self.geometry['jobTokenIds']),
+                    'changed award registration or prompt disclosure')
         elif purpose=='Final':
             require(items[0]==b'FOW1FN01' and items[2][8:]==b''.join(
                 t.to_bytes(4,'little') for t in self.geometry['jobTokenIds']),'wrong Final prompt disclosure')
@@ -490,7 +534,10 @@ class Job:
         require(self.session.supervisor.reconcile(self.index,deepcopy(old),deepcopy(row),deepcopy(result)) is True,
                 'shared ledger did not reconcile')
         self.session.guard()
-        self.done[purpose]=sink
+        if purpose=='Award':
+            self.award_block=sink
+        else:
+            self.done[purpose]=sink
         if purpose=='Original':
             self.job_ref=ref
         self.reviewed=False

@@ -130,6 +130,7 @@ def _check_source(static, manifest, raw, launch, p):
     if layout(plan) == ONE:
         from .first_window import active_at
         require(current and active_at(n) is not None, 'single Final requires activated private EXEC')
+        require(raw == w.encode(plan), 'first worker requires exact approved plan bytes')
     require(not current or 'maximumRequestsTotal' in plan, 'missing shared request limit')
     if current or 'fundingSplitFeeUpperBound' in plan['money']:
         require(same(plan['money'].get('fundingSplitFeeUpperBound'), p['chain']['maximumSplitFeeSompi']),
@@ -251,6 +252,9 @@ def connection(*, point, report_pin, report, funding_plan, started, plan_bytes, 
             'handoff not at the early capital child')
     _check_source(static, manifest, plan_bytes, launch_base, p)
     bindings, panel = _inventory(static, manifest, models, public, p, report, coins)
+    if layout(static['plan']) == ONE:
+        from testnet12_tb1_first_inventory import check_worker
+        check_worker(static, p, report, point['daa'], coins, bindings, panel)
     bridge = dict(static=static, launch_base=launch_base, final_node=final_node, model_rows=models,
                   panel=panel, verified_public=public, cwd=Path(static['root']), funding_plan=p,
                   report=report, report_pin=report_pin, observe=observe, selected_committee=selected_committee)

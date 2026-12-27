@@ -4,6 +4,7 @@ mod native_heap;
 pub mod history;
 pub mod control;
 pub mod tx_budget;
+pub mod throughput;
 pub(crate) mod restore;
 
 use super::*;
@@ -238,9 +239,28 @@ pub(super) fn cursor_clock_for_block(bytes: &[u8], block: Hash64) -> std::io::Re
 }
 
 impl InclusionWindow {
-    pub fn permits_signing_slot(self, slot: u64, lifetime: u64) -> bool {
-        let current_slot = self.rate_clock_ms / UAI1_CARRIER_SLOT_MS_V1;
+    fn live_at(clock_ms: u64, slot: u64, lifetime: u64) -> bool {
+        let current_slot = clock_ms / UAI1_CARRIER_SLOT_MS_V1;
         current_slot.checked_sub(slot).is_some_and(|age| age <= lifetime)
+    }
+
+    pub fn permits_signing_slot(self, slot: u64, lifetime: u64) -> bool {
+        Self::live_at(self.rate_clock_ms, slot, lifetime)
+    }
+
+    /// Local producer gate before a slot is reserved. A regular EXEC must
+    /// already fit the next merge and be signable at its physical anchor.
+    /// An annex is signed at the sink itself for a later control carrier.
+    /// Actual acceptance always rechecks the authenticated merge window.
+    pub fn permits_exec_candidate(self, slot: u64, anchor_ms: u64, annex: bool, policy: &SchedulePolicy) -> bool {
+        if !policy.exec_slot(slot) || !Self::live_at(anchor_ms, slot, policy.permit_lifetime_slots) {
+            return false;
+        }
+        if annex {
+            anchor_ms == self.rate_clock_ms
+        } else {
+            self.admits_merged_slot(slot, policy)
+        }
     }
 
     pub fn admits_merged_slot(self, slot: u64, policy: &SchedulePolicy) -> bool {
@@ -611,14 +631,18 @@ fn distinct_schedule_blocks(freeze: Hash64, publication: Hash64, carrier: Hash64
 }
 
 fn future_schedule(first_slot: u64, carrier: &UnifiedCarrierV1, publication_lead_slots: u64) -> bool {
+    future_slots(first_slot, carrier.global_slot, carrier.rate_clock_slot(), publication_lead_slots)
+}
+
+fn future_slots(first_slot: u64, freeze_slot: u64, clock_slot: u64, publication_lead_slots: u64) -> bool {
     // Even an immediate publication cannot precede the current branch clock,
     // and its carrier must occupy a later signed slot than the freeze.
-    let Some(publication) = carrier.global_slot.checked_add(1) else { return false };
-    first_slot > carrier.rate_clock_slot()
+    let Some(publication) = freeze_slot.checked_add(1) else { return false };
+    first_slot > clock_slot
         && PublicationTiming {
-            freeze_signed_slot: carrier.global_slot,
+            freeze_signed_slot: freeze_slot,
             publication_signed_slot: publication,
-            publication_clock_slot: publication.max(carrier.rate_clock_slot()),
+            publication_clock_slot: publication.max(clock_slot),
         }.admits(first_slot, publication_lead_slots)
 }
 
@@ -1138,6 +1162,43 @@ mod schedule_binding_tests {
         assert!(window.permits_signing_slot(8, 2));
         assert!(!window.permits_signing_slot(7, 2));
         assert!(!window.permits_signing_slot(11, u64::MAX));
+    }
+
+    #[test]
+    fn ordinary_exec_requires_both_the_physical_clock_and_a_later_control_slot() {
+        let (_, activation) = crate::palw_gc2::minimal_activation_v1::fixture();
+        let policy = SchedulePolicy {
+            permit_lifetime_slots: 3,
+            exec_slot_mask: (1 << 8) | (1 << 9) | (1 << 11) | (1 << 12),
+            ..activation.schedule
+        };
+        let window = InclusionWindow { accepting_slot: 10, rate_clock_ms: 11_999 };
+        assert_eq!(policy.control_slot(window.rate_clock_ms), Some(10));
+        let anchor = 9_000;
+        let rounds = policy.signing_rounds(policy.rate_clock.origin_ms(), anchor, window.rate_clock_ms, Some(7)).unwrap();
+        assert_eq!(rounds, vec![8, 9]);
+        for slot in rounds {
+            assert!(window.permits_exec_candidate(slot, anchor, false, &policy));
+        }
+        assert!(window.permits_signing_slot(11, policy.permit_lifetime_slots));
+        assert!(!window.permits_exec_candidate(11, 11_999, false, &policy));
+        assert!(!window.permits_exec_candidate(9, 8_999, false, &policy));
+        assert!(!window.permits_exec_candidate(8, 12_000, false, &policy));
+        let expired = InclusionWindow { rate_clock_ms: 12_000, ..window };
+        assert!(!expired.permits_exec_candidate(8, anchor, false, &policy));
+    }
+
+    #[test]
+    fn annex_exec_can_sign_now_but_cannot_merge_into_an_earlier_control_slot() {
+        let (_, activation) = crate::palw_gc2::minimal_activation_v1::fixture();
+        let policy = SchedulePolicy { permit_lifetime_slots: 2, exec_slot_mask: 1 << 11, ..activation.schedule };
+        let window = InclusionWindow { accepting_slot: 10, rate_clock_ms: 11_999 };
+        assert!(window.permits_exec_candidate(11, window.rate_clock_ms, true, &policy));
+        assert!(!window.admits_merged_slot(11, &policy));
+        assert!(!window.permits_exec_candidate(11, 11_998, true, &policy));
+        assert!(!window.permits_exec_candidate(10, window.rate_clock_ms, true, &policy));
+        let next = InclusionWindow { accepting_slot: 12, rate_clock_ms: 12_000 };
+        assert!(next.admits_merged_slot(11, &policy));
     }
 
     #[test]

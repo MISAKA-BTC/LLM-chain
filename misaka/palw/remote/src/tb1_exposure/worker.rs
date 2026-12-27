@@ -63,7 +63,21 @@ impl BootstrapReleaseDuty {
         key: &MLDSA87KeyPair,
         storage: &[u8; 32],
     ) -> io::Result<()> {
-        link.transfer_bootstrap(stream, &mut self.journal, plan, params, key, storage)
+        if self.advance_vss(link, None, stream, plan, params, key, storage)?.is_some() {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(())
+    }
+
+    /// The caller owns a single TCP connection until the result is None.
+    /// Drop the returned continuation if that connection or assignment ends.
+    pub fn advance_vss(
+        &mut self, link: &super::vss_link::BootstrapVssLink,
+        progress: Option<super::vss_link::BootstrapProgress>,
+        stream: &mut (impl io::Read + io::Write),
+        plan: &Tb1BootstrapPlan, params: &Params, key: &MLDSA87KeyPair, storage: &[u8; 32],
+    ) -> io::Result<Option<super::vss_link::BootstrapProgress>> {
+        link.advance_bootstrap(progress, stream, &mut self.journal, plan, params, key, storage)
     }
 
     /// The callback acknowledges only after durable delivery. Branch observation

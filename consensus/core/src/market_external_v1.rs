@@ -109,9 +109,82 @@ pub enum PositionStatus {
     SafetyStop,
 }
 
+impl PositionSettlement {
+    /// Validate the current native POSITION report, without treating it as
+    /// authorization to spend. This version projects one confirmed prefix
+    /// for both safe and settled. There is no external POSITION redemption
+    /// contract, and no proof of intervening debits or holds on this wire.
+    pub fn validate_position_v1(&self, latest: PrefixView, balance: u128) -> Result<(), &'static str> {
+        let empty = Hash64::default();
+        if self.profile == empty || latest.block == empty || latest.root == empty
+            || self.safe.is_some_and(|p| p.block == empty || p.root == empty)
+        {
+            return Err("missing POSITION profile or publication identity");
+        }
+        if self.external_atoms != "0" {
+            return Err("POSITION redemption unavailable under this protocol");
+        }
+        let amount = self.settled_atoms.as_deref().map(|text| {
+            if text.is_empty() || text.len() > 39 || !text.bytes().all(|b| b.is_ascii_digit())
+                || (text.len() > 1 && text.starts_with('0'))
+            {
+                return Err("noncanonical settled POSITION amount");
+            }
+            text.parse::<u128>().map_err(|_| "settled POSITION amount overflow")
+        }).transpose()?;
+        let ok = match self.status {
+            PositionStatus::SafetyStop => self.safe.is_none() && self.settled.is_none() && amount.is_none(),
+            PositionStatus::Pending => self.settled.is_none() && amount.is_none()
+                && self.safe.is_none_or(|p| p.block != latest.block),
+            PositionStatus::Provisional => self.safe == self.settled
+                && self.settled.is_some_and(|p| p.block != latest.block) && amount.is_some(),
+            PositionStatus::Settled => self.safe == Some(latest) && self.settled == Some(latest) && amount == Some(balance),
+        };
+        ok.then_some(()).ok_or("inconsistent POSITION status, prefix or balance")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn position_requires_matching_prefix_status_and_canonical_atoms() {
+        let h = Hash64::from_u64_word;
+        let latest = PrefixView { block: h(1), root: h(2) };
+        let old = PrefixView { block: h(3), root: h(4) };
+        let mut report = PositionSettlement {
+            profile: h(5),
+            safe: Some(latest),
+            settled: Some(latest),
+            settled_atoms: Some("9".into()),
+            external_atoms: "0".into(),
+            status: PositionStatus::Settled,
+        };
+        assert!(report.validate_position_v1(latest, 9).is_ok());
+        assert!(report.validate_position_v1(latest, 8).is_err());
+        report.safe = Some(PrefixView { root: old.root, ..latest });
+        assert!(report.validate_position_v1(latest, 9).is_err());
+        report.status = PositionStatus::Provisional;
+        report.settled = Some(old);
+        assert!(report.validate_position_v1(latest, 9).is_err());
+        report.safe = Some(old);
+        // A debit after the prefix may leave less in the current wallet.
+        assert!(report.validate_position_v1(latest, 3).is_ok());
+        for invalid in ["09", "+9", "", "340282366920938463463374607431768211456"] {
+            report.settled_atoms = Some(invalid.into());
+            assert!(report.validate_position_v1(latest, 3).is_err());
+        }
+        report.status = PositionStatus::Pending;
+        report.settled_atoms = None;
+        assert!(report.validate_position_v1(latest, 3).is_err());
+        report.settled = None;
+        assert!(report.validate_position_v1(latest, 3).is_ok());
+        report.status = PositionStatus::SafetyStop;
+        assert!(report.validate_position_v1(latest, 3).is_err());
+        report.safe = None;
+        assert!(report.validate_position_v1(latest, 3).is_ok());
+    }
 
     #[test]
     fn provisional_recredit_cannot_fund_external_spend() {

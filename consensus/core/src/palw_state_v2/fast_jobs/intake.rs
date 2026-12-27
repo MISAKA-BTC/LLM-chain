@@ -1,4 +1,4 @@
-//! Necessary conditions for the isolated, independently prepared lease.
+//! Necessary conditions for an independently prepared lease.
 //! Later stages still check the actual clocks and signed terms.
 use super::*;
 use crate::palw_state_v2::fast_cycle::FastCycleLeaseReceipt;
@@ -20,6 +20,15 @@ impl FastCycleLeaseReceipt {
         let start = self.profile.cycle_start(offer.cycle_sequence).map_err(invalid)?;
         let earliest = start.checked_add(ORIGINAL_WINDOW_MS[0]).ok_or_else(|| invalid("Original clock overflow"))?;
         let panel = start.checked_add(ORIGINAL_WINDOW_MS[1]).ok_or_else(|| invalid("PANEL clock overflow"))?;
+        // V3 protects a late Original as well. Frozen Work is rechecked
+        // against its actual native admission time, which can be later still.
+        if self.lease.resident()
+            && !super::super::minimal_review::review_fits(
+                self.lease.version, &policy, panel, terms.original_deadline_ms, daa, terms.original_deadline_daa,
+            )
+        {
+            return Ok(false);
+        }
         Ok(daa < terms.original_deadline_daa
             && daa < offer.job.deadline_exclusive_daa
             && panel < terms.original_deadline_ms

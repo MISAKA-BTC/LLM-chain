@@ -54,6 +54,7 @@ use std::{
 use tokio::{sync::broadcast, time::sleep};
 
 use super::compact_headers::compact_headers;
+use super::gc2_bootstrap::{Checkpoint, Fence as Gc2BootstrapFence};
 use super::{HeadersChunk, IBD_BATCH_SIZE, PruningPointUtxosetChunkStream, order::ParentFirstHeaders, progress::ProgressReporter};
 type BlockBody = Vec<Transaction>;
 
@@ -62,7 +63,7 @@ async fn receive_pruning_trusted_data(route: &mut IncomingRoute) -> Result<kaspa
 }
 
 /// A missing header in the local import context cannot select a fence or a time baseline.
-async fn import_context_header(consensus: &ConsensusProxy, hash: BlockHash) -> Result<Arc<Header>, ProtocolError> {
+pub(super) async fn import_context_header(consensus: &ConsensusProxy, hash: BlockHash) -> Result<Arc<Header>, ProtocolError> {
     consensus.async_get_header(hash).await.map_err(|error| {
         PruningImportError::PruningPointImportContextUnavailable(hash, format!("IBD chain header: {error}")).into()
     })
@@ -140,6 +141,7 @@ const VALIDATED_CANDIDATE_RECHECK: Duration = Duration::from_secs(3);
 /// Flow for managing IBD - Initial Block Download
 pub struct IbdFlow {
     pub(super) ctx: FlowContext,
+    pub(super) checkpoint: Checkpoint,
     pub(super) router: Arc<Router>,
     pub(super) incoming_route: IncomingRoute,
     challenger_proof_route: IncomingRoute,
@@ -222,6 +224,7 @@ impl IbdFlow {
         let challenger_receiver = ctx.subscribe_challenger_nominations();
         let handoff_receiver = ctx.subscribe_ibd_handoffs();
         Self {
+            checkpoint: Checkpoint::for_params(&ctx.config.params),
             ctx,
             router,
             incoming_route,
@@ -243,9 +246,39 @@ impl IbdFlow {
 
     async fn start_impl(&mut self) -> Result<(), ProtocolError> {
         let params = &self.ctx.config.params;
-        let refill_originals = !self.ctx.config.is_archival
-            && (params.private_tb1_panel_policy().is_some() || params.palw_full_protocol_v1_fence().is_some());
+        let refill_originals = (!self.ctx.config.is_archival || self.checkpoint.enabled())
+            && params.palw_tb1_panel_policy_at(u64::MAX - 1).is_some();
+        let checkpoint = self.checkpoint;
+        let has_gc2 = checkpoint.enabled();
         loop {
+            if has_gc2 && let Err(hold) = self.checkpoint.ready(&self.ctx.consensus().unguarded_session()) {
+                if self.ctx.consensus().unguarded_session().with_consensus_api_v1(|api| api.gc2_checkpoint_window_open_v1()) {
+                    // A bounded ancestry walk or a concurrent publication can
+                    // require another local slice. Never mix a partial reply
+                    // with the next request, even when the clock is still open.
+                    tokio::select! {
+                        _ = tokio::time::sleep(VALIDATED_CANDIDATE_RECHECK) => continue,
+                        reply = self.incoming_route.recv() => {
+                            if reply.is_none() { return Ok(()); }
+                            return Err(hold);
+                        }
+                    }
+                }
+                // An expired local adoption cannot be renewed by a new
+                // locator, another peer, or a retry timer. The replacement
+                // is installed at restart. Drain outstanding replies without
+                // ever reusing a partial stream or disconnecting the peer.
+                warn!("IBD paused until restart with a fresh local checkpoint: {hold}");
+                self.native_capacity_retry_v1 = None;
+                self.prepared_utxo_import_v1 = None;
+                loop {
+                    tokio::select! {
+                        reply = self.incoming_route.recv() => if reply.is_none() { return Ok(()) },
+                        proof = self.challenger_proof_route.recv() => if proof.is_none() { return Ok(()) },
+                        relay = self.relay_receiver.recv() => if relay.is_err() { return Ok(()) },
+                    }
+                }
+            }
             if refill_originals {
                 // A cold peer can already share our sink. The idle recheck below also wakes us
                 // after an overlapping pruning import, without requiring another announcement.
@@ -254,15 +287,39 @@ impl IbdFlow {
                 let pinned_session = &session;
                 let policy = &ctx.config.params;
                 let flow = &mut *self;
-                ctx.qf1_cold_material.refill(&session, |tip| async move {
+                let refill = ctx.qf1_cold_material.refill(&session, |tip| async move {
                     // Use the selected tip of the same stable import view as the material inventory.
                     let daa = pinned_session.async_get_header(tip).await?.daa_score;
                     if policy.palw_tb1_panel_policy_at(daa).is_none() {
+                        if checkpoint.enabled() {
+                            // A pre-policy sink still needs a stable empty
+                            // inventory. Do not consume the later refill.
+                            if let Err(error) = pinned_session.clone().spawn_blocking(move |api| {
+                                api.palw_qf1_missing_original_page(tip, None)
+                            }).await {
+                                debug!("GC2 pre-policy Court inventory deferred: {error}");
+                            }
+                        }
                         return Ok(false);
                     }
-                    flow.sync_qf1_original_material(pinned_session, tip).await?;
+                    match flow.sync_qf1_original_material(pinned_session, tip).await {
+                        // GC2 requests one hash at a time. This particular
+                        // error is raised before sending or after dequeue,
+                        // so there is no pending body to mix with normal IBD.
+                        // Keep the peer and retry on the next idle tick.
+                        Err(ProtocolError::LocalNativeResourceUnavailable(why)) if checkpoint.enabled() => {
+                            debug!("GC2 cold Court refill deferred: {why}");
+                            return Ok(false);
+                        }
+                        other => other?,
+                    }
+                    checkpoint.ready(pinned_session)?;
                     Ok(true)
-                }).await?;
+                }).await;
+                if has_gc2 && self.checkpoint.ready(&session).is_err() {
+                    continue;
+                }
+                refill?;
             }
             // Two things can wake this flow. Its peer offering a chain to sync from, or a
             // nomination to go check what some peer is claiming. Only one IBD runs at a time, but
@@ -370,6 +427,11 @@ impl IbdFlow {
                 }
 
                 let outcome = self.ibd(relay_header.clone()).await;
+                let outcome = if has_gc2 {
+                    self.checkpoint.ready(&self.ctx.consensus().unguarded_session()).and(outcome)
+                } else {
+                    outcome
+                };
                 self.native_capacity_retry_v1 = None;
                 // The permit covered exactly this attempt, and so did the hold on the review.
                 if self.active_recovery_permit.is_some() {
@@ -399,6 +461,12 @@ impl IbdFlow {
                         // (audit3 H2/H9).
                         self.ctx.clear_sidecar_shortfalls();
                         self.report_unresolved_candidates();
+                        if has_gc2 && let Err(hold) = self.checkpoint.ready(&self.ctx.consensus().unguarded_session()) {
+                            if self.ctx.finish_ibd_after_local_resource_failure() {
+                                return Err(hold);
+                            }
+                            continue;
+                        }
                         self.ctx.finish_ibd_after_success(POST_IBD_CANDIDATE_REVIEW);
                         record_stage(
                             RecoveryStage::IbdStartedForPreferredCandidate,
@@ -1369,6 +1437,7 @@ impl IbdFlow {
     }
 
     async fn authorize_commit(&self, staging: &ConsensusProxy) -> Result<(), ProtocolError> {
+        self.checkpoint.ready(staging)?;
         let tip = staging.async_get_header_download_hint().await;
         let staged_blue_work = staging.async_get_header(tip).await?.blue_work;
 
@@ -1442,6 +1511,7 @@ impl IbdFlow {
                 format!("adoption verdict on VERIFIED tip work: {}", describe_comparison(staged_blue_work, incumbent.blue_work)),
             );
 
+            self.checkpoint.ready(staging)?;
             match authorize_candidate_adoption(&state, &validation_permit, &validated, &incumbent) {
                 Ok(adoption) => {
                     // Re-checked against the incumbent read a moment ago, so a permit cannot outlive
@@ -1519,6 +1589,7 @@ impl IbdFlow {
             }
         }
 
+        self.checkpoint.ready(staging)?;
         let verdict = {
             let registry = self.ctx.ibd_candidates().read();
             // Record the comparison here, where it is actually decided.
@@ -1677,6 +1748,7 @@ impl IbdFlow {
     async fn ibd(&mut self, relay_header: Arc<Header>) -> Result<(), ProtocolError> {
         let mut session = self.ctx.consensus().session().await;
 
+        self.checkpoint.ready(&session)?;
         // Claim a recovery permit up front when this peer serves the chain this node has reserved.
         //
         // It used to be requested only on the finality-conflict branch of `determine_ibd_type`, but
@@ -1695,6 +1767,8 @@ impl IbdFlow {
         }
 
         let negotiation_output = self.negotiate_missing_syncer_chain_segment(&session).await?;
+        self.checkpoint.ready(&session)?;
+        let gc2 = Gc2BootstrapFence::configured(&self.ctx.config.params);
         let ibd_type = self
             .determine_ibd_type(
                 &session,
@@ -1722,6 +1796,13 @@ impl IbdFlow {
         match ibd_type {
             IbdType::Sync { highest_known_syncer_chain_hash, is_utxo_stable, is_pp_anticone_synced } => {
                 let pruning_point = session.async_pruning_point().await;
+                if let Some(fence) = gc2
+                    && (!is_utxo_stable || !is_pp_anticone_synced)
+                {
+                    fence.check_incumbent(&session).await?;
+                    let header = import_context_header(&session, pruning_point).await?;
+                    fence.check_header(&header, negotiation_output.syncer_pruning_point, &relay_header)?;
+                }
 
                 info!("syncing ahead from current pruning point");
                 // Following IBD catchup a new pruning point is designated and finalized in consensus. Blocks from its anticone (including itself)
@@ -1754,7 +1835,7 @@ impl IbdFlow {
                         // Rotate the epoch before clearing the UTXO stream;
                         // the authenticated sidecars remain keyed to this point.
                         info!("Reusing verified sidecars for pruning import at {} after a local resource refusal", pruning_point);
-                        session.async_begin_pruning_point_import(pruning_point).await?
+                        self.checkpoint.import(&session, pruning_point, move |api| api.begin_pruning_point_import(pruning_point)).await?
                     } else {
                         self.prepare_pruning_point_sidecars(&session, pruning_point).await?
                     };
@@ -1770,10 +1851,13 @@ impl IbdFlow {
                 .await?;
             }
             IbdType::DownloadHeadersProof => {
+                if let Some(fence) = gc2 {
+                    fence.check_incumbent(&session).await?;
+                }
                 drop(session); // Avoid holding the previous consensus throughout the staging IBD
                 let staging =
                     self.ctx.consensus_manager.new_staging_consensus().map_err(ProtocolError::LocalNativeCapacityUnavailable)?;
-                match self.ibd_with_headers_proof(&staging, negotiation_output.syncer_virtual_selected_parent, &relay_header).await {
+                match self.ibd_with_headers_proof(&staging, &negotiation_output, &relay_header).await {
                     Ok(prepared_import) => {
                         // The commit barrier. Everything above this line is reversible by
                         // cancelling staging; nothing below it is.
@@ -1808,19 +1892,24 @@ impl IbdFlow {
                         };
                         let committed = spawn_blocking(move || {
                             staging.commit_if(|active| {
-                                let Some(permit) = permit else {
-                                    return true; // no adoption decision rode on the defender
-                                };
-                                // Blocking session: this runs inside spawn_blocking, under the
-                                // manager's write lock, so it must not await.
+                                // A fresh staging database cannot speak for the incumbent.
+                                // This applies even when no recovery permit was requested.
                                 let session = active.unguarded_session_blocking();
-                                let tip = session.get_header_download_hint();
-                                match session.get_header(tip) {
-                                    Ok(h) => permit.still_applies(&state_now, &ChainTip { tip, blue_work: h.blue_work }),
-                                    // Unreadable defender: refuse. Committing on a reading that
-                                    // failed is how a permit gets applied to a chain nobody checked.
-                                    Err(_) => false,
+                                if let Some(fence) = gc2
+                                    && !session.gc2_pruned_bootstrap_allowed_v1(fence.block)
+                                {
+                                    return false;
                                 }
+                                if let Some(permit) = permit {
+                                    let tip = session.get_header_download_hint();
+                                    let Ok(h) = session.get_header(tip) else { return false };
+                                    if !permit.still_applies(&state_now, &ChainTip { tip, blue_work: h.blue_work }) {
+                                        return false;
+                                    }
+                                }
+                                // Recheck after the potentially slow defender
+                                // reads, while still under the manager lock.
+                                gc2.is_none() || session.gc2_checkpoint_ready_v1().is_ok()
                             })
                         })
                         .await
@@ -1828,9 +1917,9 @@ impl IbdFlow {
                         if let Err(staging) = committed {
                             staging.cancel();
                             self.ctx.chain_participation().end_decision();
+                            self.checkpoint.ready(&self.ctx.consensus().unguarded_session())?;
                             return Err(ProtocolError::Other(
-                                "the incumbent chain moved between earning the adoption permit and the swap; refusing to \
-                                 replace it on a stale comparison",
+                                "the incumbent adoption or GC2 bootstrap check no longer permits the staging swap",
                             ));
                         }
                         // From here the node runs the new chain regardless of what the rest of the
@@ -1900,6 +1989,7 @@ impl IbdFlow {
 
         // Following IBD we revalidate orphans since many of them might have been processed during the IBD
         // or are now processable
+        self.checkpoint.ready(&session)?;
         let (queued_hashes, virtual_processing_tasks) = self.ctx.revalidate_orphans(&session).await;
         let mut unorphaned_hashes = Vec::with_capacity(queued_hashes.len());
         let results = join_all(virtual_processing_tasks).await;
@@ -1916,7 +2006,7 @@ impl IbdFlow {
             n => info!("IBD post processing: unorphaned {} blocks ...{}", n, unorphaned_hashes.last().unwrap()),
         }
 
-        Ok(())
+        self.checkpoint.ready(&session)
     }
 
     async fn determine_ibd_type(
@@ -1926,23 +2016,21 @@ impl IbdFlow {
         highest_known_syncer_chain_hash: Option<BlockHash>,
         syncer_pruning_point: BlockHash,
     ) -> Result<IbdType, ProtocolError> {
-        if let Some(profile)=self.ctx.config.params.isolated_gc2_profile() {
-            let local_daa=consensus.async_get_sink_daa_score_timestamp().await.daa_score;
-            if profile.active_at(relay_header.daa_score) || profile.active_at(local_daa) {
-                // No post-activation pruned checkpoint is adopted by this profile.
-                // A locator only starts ordinary header/body downloads; every block
-                // and its SecurityParent/credit history still passes native execution.
-                let checkpoint=profile.manifest().bootstrap.block;
-                let stable=consensus.async_is_pruning_utxoset_stable().await;
-                let anticone=consensus.async_is_pruning_point_anticone_fully_synced().await;
-                if !stable || !anticone {
-                    return Err(PruningImportError::PruningPointImportContextUnavailable(checkpoint,
-                        "GC2 archival replay needs a complete local starting state".into()).into());
-                }
-                let locator=if let Some(shared)=highest_known_syncer_chain_hash {shared}
-                    else if consensus.async_get_block_status(checkpoint).await.is_some_and(|s|s.has_block_body()) {checkpoint}
-                    else {profile.manifest().genesis};
-                return Ok(IbdType::Sync{highest_known_syncer_chain_hash:locator,is_utxo_stable:stable,is_pp_anticone_synced:anticone});
+        let mut highest_known_syncer_chain_hash = highest_known_syncer_chain_hash;
+        if let Some(fence) = Gc2BootstrapFence::configured(&self.ctx.config.params) {
+            if let Some(route) = fence.select(consensus, relay_header, highest_known_syncer_chain_hash, syncer_pruning_point).await? {
+                return Ok(route);
+            }
+            // A partially downloaded header chain above the anchor has no
+            // accepted GC2 links to query yet. Both nodes already know the
+            // advertised anchor in this case. Use that actual shared header.
+            if syncer_pruning_point == fence.block
+                && highest_known_syncer_chain_hash.is_some()
+                && consensus.async_get_block_status(fence.block).await.is_some_and(|s| s.has_block_header())
+            {
+                let header = import_context_header(consensus, fence.block).await?;
+                fence.check_header(&header, syncer_pruning_point, relay_header)?;
+                highest_known_syncer_chain_hash = Some(fence.block);
             }
         }
         if let Some(highest_known_syncer_chain_hash) = highest_known_syncer_chain_hash {
@@ -2075,7 +2163,17 @@ impl IbdFlow {
 
         // This function's main effect is to confirm the syncer's pruning point can be finalized into the consensus, and to update
         // all the relevant stores
-        consensus.async_intrusive_pruning_point_update(syncer_pp, syncer_sink).await?;
+        if let Some(fence) = Gc2BootstrapFence::configured(&self.ctx.config.params) {
+            let header = import_context_header(consensus, syncer_pp).await?;
+            fence.check_header(&header, syncer_pp, relay_header)?;
+            fence.check_incumbent(consensus).await?;
+        }
+        let checkpoint = self.checkpoint;
+        consensus.clone().spawn_blocking(move |api| {
+            checkpoint.check(api)?;
+            api.intrusive_pruning_point_update(syncer_pp, syncer_sink)?;
+            Ok::<_, ProtocolError>(())
+        }).await?;
 
         // A sanity check to confirm that following the intrusive addition of new pruning points,
         // the latest pruning point still correctly agrees with the DAG data,
@@ -2092,16 +2190,30 @@ impl IbdFlow {
     async fn ibd_with_headers_proof(
         &mut self,
         staging: &StagingConsensus,
-        syncer_virtual_selected_parent: BlockHash,
+        negotiation: &ChainNegotiationOutput,
         relay_header: &Arc<Header>,
     ) -> Result<PruningImportSessionV1, ProtocolError> {
         info!("Starting IBD with headers proof with peer {}", self.router);
+        let syncer_virtual_selected_parent = negotiation.syncer_virtual_selected_parent;
 
         let staging_session = staging.session().await;
 
-        let pruning_point = self.sync_and_validate_pruning_proof(&staging_session, relay_header).await?;
+        let pruning_point = self
+            .sync_and_validate_pruning_proof(&staging_session, relay_header, negotiation.syncer_pruning_point)
+            .await?;
         self.sync_headers(&staging_session, syncer_virtual_selected_parent, pruning_point, relay_header).await?;
+        self.checkpoint.ready(&staging_session)?;
         staging_session.async_validate_pruning_points(syncer_virtual_selected_parent).await?;
+        if let Some(fence) = Gc2BootstrapFence::configured(&self.ctx.config.params) {
+            let established = staging_session.async_pruning_point().await;
+            if established != pruning_point {
+                return Err(PruningImportError::PruningPointImportContextUnavailable(
+                    pruning_point, "staging GC2 bootstrap differs from the validated proof".into(),
+                ).into());
+            }
+            let header = import_context_header(&staging_session, established).await?;
+            fence.check_header(&header, negotiation.syncer_pruning_point, relay_header)?;
+        }
         // The third guard of the same family, and the same exception applies.
         //
         // It requires the incoming chain's tip to be at least ten minutes newer than the local one —
@@ -2120,6 +2232,7 @@ impl IbdFlow {
         // barrier. So the comparison had nothing to compare and fell through. Import here, into
         // STAGING, and the challenger becomes a real value.
         let import_session = self.prepare_pruning_point_sidecars(&staging_session, pruning_point).await?;
+        self.checkpoint.ready(&staging_session)?;
         self.validate_staging_palw_order(&self.ctx.consensus().session().await, &staging_session).await?;
         Ok(import_session)
     }
@@ -2286,6 +2399,7 @@ impl IbdFlow {
         &mut self,
         staging: &ConsensusProxy,
         relay_header: &Arc<Header>,
+        advertised_pruning_point: BlockHash,
     ) -> Result<BlockHash, ProtocolError> {
         // Normal IBD closes the connection on timeout. Its outstanding pull
         // cannot survive into a retry, unlike a cancelled challenger request.
@@ -2298,7 +2412,7 @@ impl IbdFlow {
             self.header_format,
             Instant::now() + budget,
             budget,
-            || Ok(()),
+            || self.checkpoint.ready(staging),
         )
         .await?;
         info!(
@@ -2341,7 +2455,12 @@ impl IbdFlow {
             })
             .await?;
 
-        let proof_pruning_point = proof[0].last().expect("was just ensured by validation").hash;
+        self.checkpoint.ready(staging)?;
+        let proof_header = proof[0].last().expect("was just ensured by validation");
+        if let Some(fence) = Gc2BootstrapFence::configured(&self.ctx.config.params) {
+            fence.check_header(proof_header, advertised_pruning_point, relay_header)?;
+        }
+        let proof_pruning_point = proof_header.hash;
 
         if proof_pruning_point == self.ctx.config.genesis.hash {
             return Err(ProtocolError::Other("the proof pruning point is the genesis block"));
@@ -2435,6 +2554,7 @@ impl IbdFlow {
 
         let mut entries = vec![pruning_point_entry];
         while let Some(entry) = entry_stream.next().await? {
+            self.checkpoint.ready(staging)?;
             entries.push(entry);
         }
         // Create a topologically ordered vector of  trusted blocks - the pruning point and its anticone,
@@ -2445,6 +2565,8 @@ impl IbdFlow {
             self.router, validation_started.elapsed().as_millis(), validated.is_ok());
         let trusted_set = validated?;
 
+        self.checkpoint.ready(staging)?;
+        let checkpoint = self.checkpoint;
         let apply_started = Instant::now();
         let applied = if self.ctx.config.enable_sanity_checks {
             let con = self.ctx.consensus().unguarded_session_blocking();
@@ -2452,7 +2574,9 @@ impl IbdFlow {
                 .clone()
                 .spawn_blocking(move |c| {
                     let ref_proof = proof.clone();
+                    checkpoint.check(c)?;
                     c.apply_pruning_proof(proof, &trusted_set)?;
+                    checkpoint.check(c)?;
                     c.import_pruning_points(pruning_points)?;
 
                     info!("Building the proof which was just applied (sanity test)");
@@ -2483,7 +2607,9 @@ impl IbdFlow {
             staging
                 .clone()
                 .spawn_blocking(move |c| {
+                    checkpoint.check(c)?;
                     c.apply_pruning_proof(proof, &trusted_set)?;
+                    checkpoint.check(c)?;
                     c.import_pruning_points(pruning_points)?;
                     Result::<_, ProtocolError>::Ok(trusted_set)
                 })
@@ -2511,8 +2637,10 @@ impl IbdFlow {
                 last_index = i;
             }
             // TODO (relaxed): queue and join in batches
+            self.checkpoint.ready(staging)?;
             staging.validate_and_insert_trusted_block(tb).virtual_state_task.await?;
         }
+        self.checkpoint.ready(staging)?;
         staging.async_clear_body_missing_anticone_set().await;
         info!("Done processing trusted blocks");
         Ok(proof_pruning_point)
@@ -2525,6 +2653,7 @@ impl IbdFlow {
         highest_known_syncer_chain_hash: BlockHash,
         relay_header: &Arc<Header>,
     ) -> Result<(), ProtocolError> {
+        self.checkpoint.ready(consensus)?;
         let highest_shared_header_score = consensus.async_get_header(highest_known_syncer_chain_hash).await?.daa_score;
         let mut progress_reporter = ProgressReporter::new(highest_shared_header_score, relay_header.daa_score, "block headers");
 
@@ -2544,26 +2673,28 @@ impl IbdFlow {
         let mut parents_first = ParentFirstHeaders::new();
 
         if let Some(chunk) = chunk_stream.next().await? {
+            self.checkpoint.ready(consensus)?;
             let (mut prev_daa_score, mut prev_timestamp) = {
                 let last_header = chunk.last().expect("chunk is never empty");
                 (last_header.daa_score, last_header.timestamp)
             };
-            let mut prev_jobs: Vec<BlockValidationFuture> = parents_first
-                .admit(consensus, chunk)
-                .await
+            let admitted = parents_first.admit(consensus, chunk).await;
+            self.checkpoint.ready(consensus)?;
+            let mut prev_jobs: Vec<BlockValidationFuture> = admitted
                 .into_iter()
                 .map(|h| consensus.validate_and_insert_block(Block::from_header_arc(h)).virtual_state_task)
                 .collect();
 
             while let Some(chunk) = chunk_stream.next().await? {
+                self.checkpoint.ready(consensus)?;
                 storage_intake_open()?;
                 let (current_daa_score, current_timestamp) = {
                     let last_header = chunk.last().expect("chunk is never empty");
                     (last_header.daa_score, last_header.timestamp)
                 };
-                let current_jobs = parents_first
-                    .admit(consensus, chunk)
-                    .await
+                let admitted = parents_first.admit(consensus, chunk).await;
+                self.checkpoint.ready(consensus)?;
+                let current_jobs = admitted
                     .into_iter()
                     .map(|h| consensus.validate_and_insert_block(Block::from_header_arc(h)).virtual_state_task)
                     .collect();
@@ -2579,6 +2710,7 @@ impl IbdFlow {
 
             // Anything still held waits for a parent the syncer never sent: hand it over anyway, so
             // consensus refuses it exactly as it would have (`MissingParents`).
+            self.checkpoint.ready(consensus)?;
             prev_jobs.extend(
                 parents_first
                     .drain()
@@ -2598,6 +2730,7 @@ impl IbdFlow {
             )));
         }
 
+        self.checkpoint.ready(consensus)?;
         self.sync_missing_relay_past_headers(consensus, syncer_virtual_selected_parent, relay_header.hash).await?;
 
         // Before any body is downloaded — a header-only chain moves no sink.
@@ -2746,6 +2879,9 @@ impl IbdFlow {
                 violation.checkpoint
             ));
         }
+        if self.checkpoint.enabled() && let Err(hold) = self.checkpoint.ready(&self.ctx.consensus().unguarded_session()) {
+            return hold;
+        }
         warn!(
             "IBD: refusing the {} from peer {}: {}. Banning the peer's IP; the ban is persisted and survives a restart. \
              (Node-side checkpoint: if the checkpoint itself is wrong, fix --checkpoint / PALW_T12_IBD_CHECKPOINTS, then \
@@ -2791,7 +2927,7 @@ impl IbdFlow {
         pruning_point: BlockHash,
     ) -> Result<PruningImportSessionV1, ProtocolError> {
         // A fresh epoch rejects delayed writes from any earlier attempt.
-        let import_session = consensus.async_begin_pruning_point_import(pruning_point).await?;
+        let import_session = self.checkpoint.import(consensus, pruning_point, move |api| api.begin_pruning_point_import(pruning_point)).await?;
         if pruning_point != self.ctx.config.genesis.hash {
             // Serve the small sidecars first. One large PALW snapshot can consume
             // the donor's per-peer allowance for the rest of the window.
@@ -2809,13 +2945,17 @@ impl IbdFlow {
         consensus: &ConsensusProxy,
         import_session: PruningImportSessionV1,
     ) -> Result<(), ProtocolError> {
+        if let Some(fence) = Gc2BootstrapFence::configured(&self.ctx.config.params) {
+            // In proof mode this is now the newly committed active instance.
+            fence.check_incumbent(consensus).await?;
+        }
         self.prepared_utxo_import_v1 = Some((consensus.weak_consensus_api_v1(), import_session));
-        consensus.async_clear_pruning_utxo_set_for_session(import_session).await?;
+        self.checkpoint.import(consensus, import_session.point, move |api| api.clear_pruning_utxo_set_for_session(import_session)).await?;
         self.sync_pruning_point_utxoset(consensus, import_session).await?;
         // Only if the function has reached here (utxoset + EVM + overlay all imported), is the utxo "final"
         // The target may have changed after virtual/head commit released its pruning
         // guard. Refuse completion unless UTXO and all sidecars share this generation.
-        consensus.async_complete_pruning_point_import_for_session(import_session).await?;
+        self.checkpoint.import(consensus, import_session.point, move |api| api.complete_pruning_point_import_for_session(import_session)).await?;
         self.prepared_utxo_import_v1 = None;
         // Once a new utxoset is stored, the utxoindex needs to be resynced as well. This happens through the reset handler mechanism.
         let consensus_manager = self.ctx.consensus_manager.clone();
@@ -2856,6 +2996,7 @@ impl IbdFlow {
         let mut parents_first = ParentFirstHeaders::new();
         let mut ordered = parents_first.admit(consensus, chunk).await;
         ordered.extend(parents_first.drain());
+        self.checkpoint.ready(consensus)?;
         let jobs: Vec<BlockValidationFuture> =
             ordered.into_iter().map(|h| consensus.validate_and_insert_block(Block::from_header_arc(h)).virtual_state_task).collect();
         try_join_all(jobs).await?;
@@ -2911,21 +3052,18 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
         let mut chunk_stream = PruningPointUtxosetChunkStream::new(&self.router, &mut self.incoming_route);
         let mut multiset = MuHash::new_with_scheme(scheme);
         while let Some(chunk) = chunk_stream.next(pruning_point).await? {
-            multiset = consensus
-                .clone()
-                .spawn_blocking(move |c| {
-                    c.append_imported_pruning_point_utxos_for_session(import_session, &chunk, &mut multiset)?;
-                    Ok::<_, kaspa_consensus_core::errors::pruning::PruningImportError>(multiset)
-                })
-                .await?;
+            multiset = self.checkpoint.import(consensus, pruning_point, move |api| {
+                api.append_imported_pruning_point_utxos_for_session(import_session, &chunk, &mut multiset)?;
+                Ok(multiset)
+            }).await?;
         }
         let first = multiset.clone();
-        match consensus.clone().spawn_blocking(move |c| c.import_pruning_point_utxo_set_for_session(import_session, first)).await {
+        match self.checkpoint.import(consensus, pruning_point, move |api| api.import_pruning_point_utxo_set_for_session(import_session, first)).await {
             Ok(()) => {}
             Err(kaspa_consensus_core::errors::pruning::PruningImportError::MissingPqPruningParent(point, parent)) if point == pruning_point => {
                 let body = self.request_pq_pruning_parent(consensus, parent).await?;
                 let lease = self.native_palw_receive_lease_v1.take();
-                consensus.clone().spawn_blocking(move |c| {
+                self.checkpoint.import(consensus, pruning_point, move |c| {
                     let _lease = lease;
                     c.import_pruning_utxos_with_pq_parent(import_session, multiset, body)
                 }).await?;
@@ -2977,10 +3115,9 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
             .map_err(|_| ProtocolError::Other("invalid EVM execution header in PruningPointEvmState"))?;
         let snapshot: kaspa_consensus_core::evm::EvmStateSnapshot = borsh::from_slice(&msg.evm_state_snapshot)
             .map_err(|_| ProtocolError::Other("invalid EVM state snapshot in PruningPointEvmState"))?;
-        consensus
-            .clone()
-            .spawn_blocking(move |c| c.import_pruning_point_evm_state_for_session(import_session, header, snapshot))
-            .await?;
+        self.checkpoint.import(consensus, pruning_point, move |api| {
+            api.import_pruning_point_evm_state_for_session(import_session, header, snapshot)
+        }).await?;
         info!("imported the EVM state of the pruning point {}", pruning_point);
         Ok(())
     }
@@ -3018,10 +3155,9 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
         }
         let snapshot: kaspa_consensus_core::dns_finality::OverlaySnapshot = borsh::from_slice(&msg.overlay_snapshot)
             .map_err(|_| ProtocolError::Other("invalid overlay snapshot in PruningPointOverlaySnapshot"))?;
-        consensus
-            .clone()
-            .spawn_blocking(move |c| c.import_pruning_point_overlay_snapshot_for_session(import_session, snapshot))
-            .await?;
+        self.checkpoint.import(consensus, pruning_point, move |api| {
+            api.import_pruning_point_overlay_snapshot_for_session(import_session, snapshot)
+        }).await?;
         info!("imported the overlay snapshot of the pruning point {}", pruning_point);
         Ok(())
     }
@@ -3172,15 +3308,12 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
         let pruning_point = import_session.point;
         let complete = self.router.properties().protocol_version >= crate::flow_context::PROTOCOL_VERSION_PALW_SNAPSHOT_COMPRESSED;
         let receive_lease = self.native_palw_receive_lease_v1.take();
-        consensus
-            .clone()
-            .spawn_blocking(move |c| {
-                // Keep the decoded snapshot charged while the blocking importer owns it,
-                // including when its async waiter is cancelled.
-                let _receive_lease = receive_lease;
-                c.import_pruning_point_palw_snapshot_for_session(import_session, carriage, declarations, complete)
-            })
-            .await?;
+        self.checkpoint.import(consensus, pruning_point, move |api| {
+            // Keep the decoded snapshot charged while the blocking importer
+            // owns it, including when its async waiter is cancelled.
+            let _receive_lease = receive_lease;
+            api.import_pruning_point_palw_snapshot_for_session(import_session, carriage, declarations, complete)
+        }).await?;
         info!("imported PALW state and validated class material for pruning point {}", pruning_point);
         Ok(())
     }
@@ -3193,6 +3326,7 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
         } else {
             self.sync_missing_trusted_bodies_full_blocks(consensus, diesembodied_hashes).await?;
         }
+        self.checkpoint.ready(consensus)?;
         consensus.async_clear_body_missing_anticone_set().await;
         Ok(())
     }
@@ -3230,6 +3364,7 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
                 // TODO (relaxed): sending ghostdag data may be redundant, especially when the headers were already verified.
                 // Consider sending empty ghostdag data, simplifying a great deal. The result should be the same -
                 // a trusted task is sent, however the header is already verified, and hence only the block body will be verified.
+                self.checkpoint.ready(consensus)?;
                 jobs.push(
                     consensus
                         .validate_and_insert_trusted_block(TrustedBlock::new(block, consensus.async_get_ghostdag_data(hash).await?))
@@ -3241,31 +3376,90 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
         Ok(())
     }
     async fn sync_qf1_original_material(&mut self, consensus: &ConsensusProxy, tip: BlockHash) -> Result<(), ProtocolError> {
-        let mut after = None;
+        self.checkpoint.ready(consensus)?;
+        let mut after = if self.checkpoint.enabled() {
+            consensus.clone().spawn_blocking(move |c| c.gc2_material_resume_v1(tip)).await
+                .map_err(|error| ProtocolError::LocalNativeResourceUnavailable(format!("QF1 Original resume: {error}")))?
+        } else {
+            None
+        };
+        let mut passes = 0;
         loop {
-            let (missing, next) = consensus.clone().spawn_blocking(move |c| c.palw_qf1_missing_original_page(tip, after)).await
+            self.checkpoint.ready(consensus)?;
+            let checkpoint = self.checkpoint;
+            let (scope, (missing, next)) = consensus.clone().spawn_blocking(move |c| {
+                let scope = checkpoint.enabled().then(|| c.gc2_material_scope_v1(tip)).transpose()?;
+                let page = c.palw_qf1_missing_original_page(tip, after)?;
+                if let Some(expected) = scope {
+                    // A concurrent recheck can revoke a previously verified
+                    // prefix. The last page alone never completes an import.
+                    let terminal = page.0.is_empty() && page.1.is_none();
+                    if c.gc2_material_scope_v1(tip)? != expected || (terminal && c.gc2_material_refill_needed_v1(expected.0)) {
+                        return Err(std::io::Error::from(std::io::ErrorKind::WouldBlock));
+                    }
+                }
+                Ok((scope, page))
+            }).await
                 .map_err(|error| ProtocolError::LocalNativeResourceUnavailable(format!("QF1 Original inventory: {error}")))?;
+            // A legacy EXEC becomes discoverable only after retrieving
+            // the authenticated Original. Reopen this same page after
+            // each batch, including the last one, before advancing.
+            if missing.is_empty() {
+                if next.is_none() { return Ok(()); }
+                if next <= after { return Err(ProtocolError::LocalNativeResourceUnavailable("nonadvancing Court inventory".into())); }
+                after = next;
+                passes = 0;
+                continue;
+            }
+            if passes >= 2 {
+                return Err(ProtocolError::LocalNativeResourceUnavailable("Court source pair remains incomplete after refill".into()));
+            }
+            passes += 1;
             // Each retained Claim may need both its Original and its EXEC close.
-            for chunk in missing.chunks(IBD_BATCH_SIZE) {
+            // Leave no outstanding GC2 replies when a local hold intervenes.
+            for chunk in missing.chunks(if self.checkpoint.enabled() { 1 } else { IBD_BATCH_SIZE }) {
+                storage_intake_open()?;
+                self.checkpoint.ready(consensus)?;
+                use kaspa_consensus_core::api::gc2_fetch::Step;
+                // GC2 requests are serialized one source per message. Keep
+                // the guard in the flow across send, receive and native I/O.
+                let mut attempt = scope.and_then(|(epoch, _)| {
+                    let [(claim, source)] = chunk else { return None };
+                    consensus.with_consensus_api_v1(|c| c.gc2_material_fetch_v1(epoch, tip, *claim, *source))
+                });
                 self.router.enqueue(make_message!(Payload::RequestIbdBlocks, RequestIbdBlocksMessage {
                     hashes: chunk.iter().map(|(_, hash)| hash.into()).collect()
                 })).await?;
                 for &(claim, expected) in chunk {
+                    if let Some(a) = &attempt { a.step(Step::AwaitingBody); }
                     let msg = dequeue_with_timeout!(self.incoming_route, Payload::IbdBlock)?;
+                    if let Some(a) = &attempt { a.step(Step::CheckingBody); }
                     let block: Block = Versioned(self.header_format, msg).try_into()?;
                     if block.hash() != expected || block.is_header_only() {
                         return Err(ProtocolError::Other("incorrect QF1 Original body"));
                     }
                     crate::evm_payload_delivery::check_delivered_evm_payload(&block)?;
-                    consensus.clone().spawn_blocking(move |c| c.palw_qf1_import_original(tip, claim, block)).await
+                    self.checkpoint.ready(consensus)?;
+                    if let Some(a) = &attempt { a.step(Step::Importing); }
+                    consensus.clone().spawn_blocking(move |c| {
+                        if let Some(expected) = scope {
+                            c.gc2_checkpoint_ready_v1()?;
+                            if c.gc2_material_scope_v1(tip)? != expected { return Err(std::io::ErrorKind::WouldBlock.into()); }
+                        }
+                        if !kaspa_utils::storage_budget::global_writable() { return Err(std::io::ErrorKind::WouldBlock.into()); }
+                        c.palw_qf1_import_original(tip, claim, block)?;
+                        if let Some(expected) = scope && c.gc2_material_scope_v1(tip)? != expected {
+                            return Err(std::io::ErrorKind::WouldBlock.into());
+                        }
+                        Ok::<(),std::io::Error>(())
+                    }).await
                         .map_err(|error| match error.kind() {
                             std::io::ErrorKind::InvalidData => ProtocolError::OtherOwned(format!("invalid QF1 Original: {error}")),
                             _ => ProtocolError::LocalNativeResourceUnavailable(format!("QF1 Original import: {error}")),
                         })?;
+                    if let Some(a) = attempt.take() { a.confirm(); }
                 }
             }
-            if next.is_none() { return Ok(()); }
-            after = next;
         }
     }
 
@@ -3299,6 +3493,7 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
                 // TODO (relaxed): sending ghostdag data may be redundant, especially when the headers were already verified.
                 // Consider sending empty ghostdag data, simplifying a great deal. The result should be the same -
                 // a trusted task is sent, however the header is already verified, and hence only the block body will be verified.
+                self.checkpoint.ready(consensus)?;
                 jobs.push(
                     consensus
                         .validate_and_insert_trusted_block(TrustedBlock::new(block, consensus.async_get_ghostdag_data(hash).await?))
@@ -3422,6 +3617,7 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
             crate::evm_payload_delivery::check_delivered_evm_payload(&block)?;
             current_daa_score = block.header.daa_score;
             current_timestamp = block.header.timestamp;
+            self.checkpoint.ready(consensus)?;
             jobs.push(consensus.validate_and_insert_block(block).virtual_state_task);
         }
         Ok(QueueChunkOutput { jobs, daa_score: current_daa_score, timestamp: current_timestamp })
@@ -3459,6 +3655,7 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
             crate::evm_payload_delivery::check_delivered_evm_payload(&block)?;
             current_daa_score = block.header.daa_score;
             current_timestamp = block.header.timestamp;
+            self.checkpoint.ready(consensus)?;
             jobs.push(consensus.validate_and_insert_block(block).virtual_state_task);
         }
         Ok(QueueChunkOutput { jobs, daa_score: current_daa_score, timestamp: current_timestamp })

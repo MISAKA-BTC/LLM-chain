@@ -6,7 +6,7 @@ use futures_util::{StreamExt, stream};
 use kaspa_consensus_core::{Hash64, api::ConsensusApi, palw_fast_worker_v1::current};
 use std::{io, net::SocketAddr, path::Path, time::Duration};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::AsyncReadExt,
     net::TcpStream,
 };
 
@@ -56,8 +56,19 @@ impl Progress {
 
 async fn send(peer: SocketAddr, frame: &[u8], check: &impl Fn() -> io::Result<()>) -> io::Result<()> {
     let mut socket = TcpStream::connect(peer).await?;
-    check()?;
-    socket.write_all(frame).await?;
+    // Recheck *after* each wait. A large owner upload may span many
+    // writable events, all covered by one durable attempt and deadline.
+    let mut rest = frame;
+    while !rest.is_empty() {
+        socket.writable().await?;
+        check()?;
+        match socket.try_write(rest) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => rest = &rest[n..],
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => continue,
+            Err(e) => return Err(e),
+        }
+    }
     // Prior collectors can close without a receipt. They remain eligible for
     // the original bounded retries; a successful write is not an ACK.
     if socket.read_u8().await? != RETAINED {
@@ -68,9 +79,10 @@ async fn send(peer: SocketAddr, frame: &[u8], check: &impl Fn() -> io::Result<()
 
 async fn fanout<F: Future<Output = io::Result<()>>>(
     peers: &[SocketAddr],
+    budget: Duration,
     send: impl Fn(SocketAddr) -> F,
 ) -> Vec<(SocketAddr, io::Result<()>)> {
-    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    let deadline = tokio::time::Instant::now() + budget;
     stream::iter(peers.iter().copied())
         .map(|peer| {
             let task = send(peer);
@@ -103,7 +115,7 @@ pub(super) fn prepare(
 ) -> io::Result<Option<Delivery>> {
     if peers.is_empty()
         || peers.len() > MAX_PEERS
-        || frame.len() > 8192
+        || (frame.len() > 8192 && super::minimal_wire::Kind::from_frame(&frame).is_err())
         || peers.iter().enumerate().any(|(i, p)| !p.ip().is_loopback() || p.port() == 0 || peers[..i].contains(p))
     {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -134,7 +146,14 @@ impl Delivery {
         check()?;
         // No task per collector, detached socket, per-peer frame copy or
         // concurrent journal mutation. One permit terminates within one window.
-        let results = fanout(&self.pending, |peer| send(peer, &self.frame, &check)).await;
+        let budget = if self.frame.len() > 8192 {
+            // Previously unsupported material may use the whole listener
+            // window. The existing small-packet paths keep their 250 ms.
+            Duration::from_secs(2)
+        } else {
+            TIMEOUT
+        };
+        let results = fanout(&self.pending, budget, |peer| send(peer, &self.frame, &check)).await;
         check()?;
         let manager = manager.clone();
         tokio::task::spawn_blocking(move || {
@@ -175,7 +194,7 @@ impl Delivery {
 mod tests {
     use super::super::successor_exchange::funding::action_journal::{SendPermit, reserve_worker_send};
     use super::*;
-    use tokio::net::TcpListener;
+    use tokio::{io::AsyncWriteExt, net::TcpListener};
 
     async fn collector(listener: &TcpListener, expected: &[u8]) -> std::time::Instant {
         let (mut socket, _) = listener.accept().await.unwrap();
@@ -231,7 +250,7 @@ mod tests {
                 assert!(finished);
                 slow_done.set(false);
                 let next = std::time::Instant::now();
-                let (results, (parallel, finished)) = tokio::join!(fanout(&peers, transmit), measure());
+                let (results, (parallel, finished)) = tokio::join!(fanout(&peers, TIMEOUT, transmit), measure());
                 if delay_ms != 0 {
                     assert!(!finished);
                 }
@@ -265,7 +284,7 @@ mod tests {
         };
         assert_eq!(reserve_worker_send(root, &frame, 0).unwrap(), SendPermit::Ready);
         let (outcomes, _, _) = tokio::join!(
-            fanout(&peers, |p| send(p, &frame, &|| Ok(()))),
+            fanout(&peers, TIMEOUT, |p| send(p, &frame, &|| Ok(()))),
             async {
                 let (mut socket, _) = first.accept().await.unwrap();
                 let mut bytes = vec![0; frame.len()];
@@ -285,7 +304,7 @@ mod tests {
         assert_eq!(reserve_worker_send(root, &frame, 1000).unwrap(), SendPermit::Ready);
         let retry: Vec<_> = peers.iter().copied().filter(|p| !saved.retained.contains(p)).collect();
         assert_eq!(retry, &peers[..1]);
-        let (results, _) = tokio::join!(fanout(&retry, |p| send(p, &frame, &|| Ok(()))), collector(&first, &frame));
+        let (results, _) = tokio::join!(fanout(&retry, TIMEOUT, |p| send(p, &frame, &|| Ok(()))), collector(&first, &frame));
         work.state = saved;
         work.record(results).unwrap();
         assert_eq!(Progress::load(root, &frame, h(2), 2, |_, _| false).unwrap().retained, peers);
@@ -311,7 +330,7 @@ mod tests {
     #[tokio::test]
     async fn timeout_cancels_only_the_unresponsive_peer() {
         let peers = ["127.0.0.1:1".parse().unwrap(), "127.0.0.1:2".parse().unwrap()];
-        let results = fanout(&peers, |peer| async move {
+        let results = fanout(&peers, TIMEOUT, |peer| async move {
             if peer.port() == 1 {
                 std::future::pending::<()>().await
             }

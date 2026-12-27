@@ -140,6 +140,59 @@ impl PalwChainStateV2 {
     }
 }
 
+// A V4 Ready can predate handover. For EXEC the unique Job is required
+// even when only previewing freeze or inspecting a retained publication.
+// Later rotation does not revoke a Job admitted during the original term.
+// PANEL and review use independent_panel / check_scope and their Original.
+fn successor_exec_job(
+    state: &PalwChainStateV2, cycle: &CycleVssStateV1, purpose: u8, bound: Option<&FastRoundFreezeReceiptV1>,
+) -> io::Result<()> {
+    use crate::palw_fast_final600::cycle::CycleLeaseV1;
+    use crate::palw_state_v2::fast_jobs::JobPhaseV1;
+    if cycle.plan.version != CyclePlanV1::INDEPENDENT || purpose != 0 {
+        return Ok(());
+    }
+    let lease = state.fast_cycle_lease(cycle.plan.lease)?.ok_or_else(|| invalid("EXEC freeze lost lease"))?;
+    if lease.lease.version != CycleLeaseV1::CERTIFIED_SUCCESSOR {
+        return Ok(());
+    }
+    let mismatch = || invalid("certified successor EXEC requires its one admitted Job");
+    let queue = state.fast_cycle_queue(cycle.plan.lease, cycle.plan.cycle_sequence)?.ok_or_else(mismatch)?;
+    let [id] = queue.inner_offer_ids.as_slice() else { return Err(mismatch()) };
+    let job = state.fast_cycle_offer(*id)?.ok_or_else(mismatch)?;
+    if job.offer.cycle_sequence != cycle.plan.cycle_sequence || !state.fast_job_window_at_acceptance(&lease, &job)? {
+        return Err(mismatch());
+    }
+    let Some(freeze) = bound else {
+        return if matches!(job.phase, JobPhaseV1::Queued) { Ok(()) } else { Err(mismatch()) };
+    };
+    let exec = state.fast_exec_close_for_cycle(cycle.id())?.ok_or_else(mismatch)?;
+    if !matches!(job.phase, JobPhaseV1::ExecBound { close, slot: 0, .. } if close == freeze.close.block)
+        || exec.close.rows.len() != 1 || exec.close.rows[0].offer != *id
+        || exec.lease != cycle.plan.lease || exec.accepted.block != freeze.close.block
+        || exec.close.round != freeze.round || exec.freeze != freeze.freeze || exec.close.consumer_root() != freeze.consumer_root
+    {
+        return Err(mismatch());
+    }
+    Ok(())
+}
+
+#[test]
+fn certified_successor_can_prepare_both_rounds_without_opening_job_or_exec_freeze() {
+    use crate::palw_fast_final600::cycle::CycleLeaseV1;
+    use crate::palw_state_v2::fast_cycle::tests::lease_fixture;
+    let (state, lease) = super::independent_tests::joint_ready_with(|keys| lease_fixture(keys, CycleLeaseV1::CERTIFIED_SUCCESSOR));
+    let duty = state.fast_cycle_lease(lease).unwrap().unwrap();
+    let cycle = state.fast_vss_cycle(cycle_id(lease, 103)).unwrap().unwrap();
+    let ready = cycle.ready().unwrap();
+    let at = ready.accepted;
+    assert_ne!(ready.rounds[0].round, ready.rounds[1].round);
+    assert!(!state.fast_job_authority_active(&duty.lease).unwrap());
+    assert!(!state.fast_job_window(&duty, 103, ConsensusTimeMs(at.clock_ms), at.blue_score + 1, at.daa_score).unwrap());
+    assert!(successor_exec_job(&state, &cycle, 0, None).is_err());
+    assert!(state.fast_vss_freeze(ready.rounds[0].round).unwrap().is_none());
+}
+
 /// Scope-only native freeze validation shared by EXEC registration and PANEL
 /// consumer owners. Their checked update seals this result only after checking
 /// the actual full registered job or selected Original set.
@@ -158,6 +211,7 @@ pub fn verify_freeze_scope(
         return Err(invalid("review scope requires its native candidate-bound freeze transition"));
     }
     let ready = cycle.ready().ok_or_else(|| invalid("freeze lacks complete accepted joint Ready"))?;
+    successor_exec_job(state, &cycle, purpose, None)?;
     let clock = super::super::fast_jobs::inclusion_clock(params, native, state, &cycle.profile)?;
     let lease = state.fast_cycle_lease(cycle.plan.lease)?.ok_or_else(|| invalid("freeze lost signed lease"))?;
     let start = cycle.profile.cycle_start(cycle.plan.cycle_sequence).map_err(invalid)?;
@@ -285,6 +339,7 @@ fn scope(state: &PalwChainStateV2, round: Hash64) -> io::Result<(CycleVssStateV1
     let freeze = state.fast_vss_freeze(round)?.ok_or_else(|| invalid("cycle publication lacks accepted freeze"))?;
     let row = state.fast_vss_cycle(freeze.cycle)?.ok_or_else(|| invalid("publication lost cycle"))?;
     let ready = row.ready().ok_or_else(|| invalid("publication lost complete Ready"))?;
+    successor_exec_job(state, &row, freeze.purpose, Some(&freeze))?;
     let qualified = ready.rounds[freeze.purpose as usize];
     if qualified.round != round || qualified.qual_root != freeze.qual_root || row.reclaimed_at.is_some() {
         return Err(invalid("publication differs from original native qualification"));
@@ -346,6 +401,7 @@ pub fn publication_window(
         return Err(invalid("publication window differs from native freeze"));
     }
     let lease = state.fast_cycle_lease(cycle.plan.lease)?.ok_or_else(|| invalid("publication window lost lease"))?;
+    successor_exec_job(state, cycle, freeze.purpose, Some(freeze))?;
     let service = lease.lease.original_service_until_exclusive_daa;
     if cycle.plan.version == 2 {
         let scope = review::check_scope(state, cycle)?;
@@ -579,6 +635,7 @@ pub(super) fn validate(state: &PalwChainStateV2, signatures: bool) -> io::Result
         }
         let cycle = state.fast_vss_cycle(freeze.cycle)?.ok_or_else(|| invalid("freeze has no original cycle"))?;
         let ready = cycle.ready().ok_or_else(|| invalid("freeze has no original Ready"))?;
+        successor_exec_job(state, &cycle, freeze.purpose, Some(&freeze))?;
         let q = ready.rounds[freeze.purpose as usize];
         let now = cycle
             .profile
@@ -826,6 +883,10 @@ pub(super) fn finish_delta(state: &PalwChainStateV2, delta: &PalwStateDeltaV2) -
         let expected_clock = original.profile.consensus_time(new_elapsed).map_err(|_| INVALID)?.0;
         if k.starts_with(FREEZE) {
             let row: FastRoundFreezeReceiptV1 = borsh::from_slice(raw).map_err(|_| INVALID)?;
+            if original.lease.version == crate::palw_fast_final600::cycle::CycleLeaseV1::CERTIFIED_SUCCESSOR {
+                let cycle = state.fast_vss_cycle(row.cycle).map_err(|_| INVALID)?.ok_or(INVALID)?;
+                successor_exec_job(state, &cycle, row.purpose, Some(&row)).map_err(|_| INVALID)?;
+            }
             if row.selected_parent != parent.block || row.close != PhaseCutV1::at(delta.point, ConsensusTimeMs(expected_clock)) {
                 return Err(INVALID);
             }

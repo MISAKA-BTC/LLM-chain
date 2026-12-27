@@ -175,6 +175,42 @@ fn public_crossing_fixture() -> (PalwStateParamsV2, PalwChainStateV2, Gc2Profile
 }
 
 #[test]
+fn mainnet_market_minimal_restores_only_its_selected_court_and_undo_removes_exec() {
+    use crate::palw_gc2::mainnet_contract_tests::{chain, market_exec_chain};
+    let (params, mut parent, _, _) = public_crossing_fixture();
+    let (stage, public, mut value) = market_exec_chain();
+    let base = Gc2Profile::from_public_activation(public).unwrap();
+    let anchor = value.adoption_anchor;
+    parent.last_point = Some(PalwBlockContextV2 { block: anchor.block, daa_score: anchor.daa_score,
+        blue_score: anchor.blue_score, subsidy: 0 });
+    let route = parent.kernel_route.as_mut().unwrap();
+    route.aux.insert((TABLE, PROFILE_KEY.to_vec()), borsh::to_vec(&ProtocolProfileRow { version: 1, manifest: public.manifest }).unwrap());
+    route.aux.insert((TABLE, PUBLIC_ACTIVATION_KEY.to_vec()), borsh::to_vec(&public).unwrap());
+    route.aux.insert((TABLE, PUBLIC_COURT_KEY.to_vec()), borsh::to_vec(&stage).unwrap());
+    route.aux.insert((TABLE, crate::palw_state_v2::exec_carrier::CURSOR.to_vec()),
+        borsh::to_vec(&(2u8, anchor.block, 0u64, 7u64, false)).unwrap());
+    value.common.adoption_anchor.palw_state = parent.state_root();
+    let profile = base.with_public_minimal_and_court(value, Some(&stage)).unwrap();
+    let point = PalwBlockContextV2 { block: Hash64::from_u64_word(9801), daa_score: value.activation_daa,
+        blue_score: anchor.blue_score + 1, subsidy: 0 };
+    let extras = PalwTransitionExtrasV1::default();
+    let mut builder = TransitionBuilder::new(&parent, &params, false, false, false, false, &extras);
+    fold_capacity(&mut builder, &parent, &point, Some(profile)).unwrap();
+    builder.entries.push(PalwDeltaEntryV2::LastPoint { old: parent.last_point().copied(), new: Some(point) });
+    let delta = PalwStateDeltaV2 { point, entries: builder.entries };
+    let child = apply_delta_v2(&parent, &delta, &params).unwrap();
+    child.check_gc2_protocol_profile(Some(profile)).unwrap();
+    assert!(child.check_gc2_protocol_profile(Some(base)).is_err());
+    let mut swapped = child.clone();
+    swapped.kernel_route.as_mut().unwrap().aux.insert((TABLE, PUBLIC_COURT_KEY.to_vec()), borsh::to_vec(&chain().0).unwrap());
+    assert!(swapped.gc2_minimal_contract().is_err());
+    let restored = revert_delta_v2(&child, &delta, &params).unwrap();
+    assert_eq!(restored.state_root(), parent.state_root());
+    assert!(restored.gc2_minimal_contract().unwrap().is_none());
+    assert_eq!(apply_delta_v2(&restored, &delta, &params).unwrap().state_root(), child.state_root());
+}
+
+#[test]
 fn public_minimal_crossing_replays_original_parent_without_rewriting_prior_obligations() {
     use crate::palw_state_v2::{
         PalwBondKeyV2, exec_carrier::{self, ConsumedCredit, CreditHold}, moe3_award::{AwardReceipt, row},

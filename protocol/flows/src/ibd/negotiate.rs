@@ -53,6 +53,7 @@ impl IbdFlow {
         let mut negotiation_zoom_counts = 0;
         let mut initial_locator_len = locator_hashes.len();
         loop {
+            self.checkpoint.ready(consensus)?;
             let mut lowest_unknown_syncer_chain_hash: Option<BlockHash> = None;
             let mut current_highest_known_syncer_chain_hash: Option<BlockHash> = None;
             for &syncer_chain_hash in locator_hashes.iter() {

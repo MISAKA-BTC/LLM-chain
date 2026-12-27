@@ -17,6 +17,8 @@ pub enum Reply {
     Accepted(Hash64),
     /// The node already holds it (a previous send, or another relay); carries the id the node holds.
     AlreadyKnown(Hash64),
+    /// A local preflight prevented dispatch. Never infer this from a peer's rejection text.
+    Held(String),
     /// A named refusal (mass, fee, orphan, double spend...). Not evidence of tampering.
     Refused(String),
     /// No answer (connection, timeout).
@@ -27,6 +29,7 @@ pub enum Reply {
 pub enum NodeOutcome {
     Accepted,
     AlreadyKnown,
+    Held(String),
     Refused(String),
     /// The node answered success for an id that is not ours: it relayed something else, or lied.
     Tampered {
@@ -75,6 +78,7 @@ pub fn fan_out_verdict(expected: Hash64, replies: Vec<(String, Reply)>, min_acce
                 Reply::Accepted(id) if id == expected => NodeOutcome::Accepted,
                 Reply::AlreadyKnown(id) if id == expected => NodeOutcome::AlreadyKnown,
                 Reply::Accepted(id) | Reply::AlreadyKnown(id) => NodeOutcome::Tampered { returned: id },
+                Reply::Held(why) => NodeOutcome::Held(why),
                 Reply::Refused(why) => NodeOutcome::Refused(why),
                 Reply::Unreachable(why) => NodeOutcome::Unreachable(why),
             };
@@ -155,6 +159,9 @@ pub fn check_fp_carrier_v1(tx: &Transaction) -> Result<CheckedFpCarrierV1, Strin
     let payload: PalwFpCommitmentTxPayloadV3 =
         borsh::from_slice(&tx.payload).map_err(|e| format!("the payload does not decode: {e}"))?;
     let claim_id = payload.claim_id();
+    if tx.inputs.iter().any(|input| input.previous_outpoint == payload.commitment.job.executor_bond) {
+        return Err("the carrier spends its own executor bond".into());
+    }
     let executor_pubkey = payload.commitment.job.executor_pubkey.clone();
     if !matches!(
         kaspa_txscript::verify_mldsa87_with_context(
@@ -369,6 +376,17 @@ mod tests {
     }
 
     #[test]
+    fn a_local_hold_is_not_a_relay_ack_even_when_another_node_accepts() {
+        let expected = Hash64::from_u64_word(9);
+        let replies = vec![("first".into(), Reply::Held("reserved".into())), ("next".into(), Reply::AlreadyKnown(expected))];
+        let Err(RelayFailure::TooFew { report, .. }) = fan_out_verdict(expected, replies, 2) else {
+            panic!("only one relay acknowledged");
+        };
+        assert_eq!(report.successes, 1);
+        assert!(matches!(&report.per_node[0].1, NodeOutcome::Held(_)));
+    }
+
+    #[test]
     fn a_relay_forwards_a_carrier_it_did_not_sign_and_refuses_one_that_cannot_stand() {
         let (tx, entry) = fp_carrier(50_000_000);
         let checked = check_fp_carrier_v1(&tx).expect("a well-formed carrier");
@@ -387,6 +405,10 @@ mod tests {
         let mut bad = tx.clone();
         let mut payload: kaspa_consensus_core::palw_freeprompt_v3::PalwFpCommitmentTxPayloadV3 =
             borsh::from_slice(&bad.payload).unwrap();
+        let mut spending_bond = tx.clone();
+        spending_bond.inputs[0].previous_outpoint = payload.commitment.job.executor_bond;
+        spending_bond.finalize();
+        assert!(check_fp_carrier_v1(&spending_bond).unwrap_err().contains("executor bond"));
         payload.signature[10] ^= 1;
         bad.payload = borsh::to_vec(&payload).unwrap();
         bad.finalize();

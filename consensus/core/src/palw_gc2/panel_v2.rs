@@ -254,6 +254,14 @@ pub fn check_registered_descriptor(
     let ExecRegistrationProfile::RegisteredPaidHex64 { accepted, descriptor, .. } = row.profile else {
         return Err(invalid("P2 requires the original registered HEX64 program"));
     };
+    if let Some(genesis) = state.genesis_work_for_intake(row.class_id, accepted, descriptor, daa)? {
+        if genesis.program_disclosure != disclosure || genesis.model.artifact != row.model_root
+            || state.verified_model_work(params, row.class_id, accepted, daa)?.is_none()
+        {
+            return Err(invalid("P2 disclosure differs from the selected genesis contract"));
+        }
+        return Ok(());
+    }
     let (block, decision) = state.effective_admission_receipt_at_cut(row.class_id, daa, params.palw_current_protocol_cut())
         .ok_or_else(|| invalid("P2 admitted model is absent at the selected point"))?;
     if !decision.yes || block != accepted || decision.proposal.descriptor != descriptor

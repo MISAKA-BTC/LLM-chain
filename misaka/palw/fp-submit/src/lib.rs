@@ -43,8 +43,8 @@
 //! **The shape that makes the ordering testable.** Everything that can be decided from local
 //! bytes is decided in [`plan_submission`], which is a pure function; the ordering itself is
 //! [`execute_handoff`], which takes the broadcast as a [`FpBroadcast`] rather than an `RpcApi`.
-//! `submit_fp_commitment` is the thin wrapper that gives it a node. A test can therefore drive the
-//! SHIPPED ordering — stage, broadcast, rename — with a broadcaster that fails on demand, without
+//! The node and test adapters share the same handoff. The former preserves typed preflight
+//! failures. A test can drive staging and renaming with a broadcaster that fails on demand, without
 //! a chain, a model or a key.
 //!
 //! **What this crate does NOT do.** It does not build or sign the commitment transaction — that is
@@ -57,6 +57,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 
 use kaspa_addresses::Address;
+use kaspa_consensus_core::network::NetworkId;
 use kaspa_consensus_core::palw_freeprompt_v3::{
     PALW_FP_CAPTURE_V1_MAGIC, PALW_FP_MATERIAL_V1_MAGIC, PalwFpCommitmentTxPayloadV3, fp_claim_id_v3, palw_fp_capture_encode_v1,
     palw_fp_material_encode_v1,
@@ -64,7 +65,11 @@ use kaspa_consensus_core::palw_freeprompt_v3::{
 use kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_FP_COMMITMENT;
 use kaspa_consensus_core::tx::{Transaction, TransactionOutpoint, UtxoEntry};
 use kaspa_hashes::Hash64;
-use kaspa_rpc_core::{RpcTransaction, api::rpc::RpcApi};
+use kaspa_rpc_core::{
+    RpcTransaction,
+    api::rpc::RpcApi,
+    payment_locks::{PaymentLocks, read_payment_locks},
+};
 
 /// The suffix the gateway renames a lapsed outbox commitment to (ADR-0077 SA-1b). Spelled here
 /// because both ends of the loop must agree on it: the gateway writes it, and
@@ -75,6 +80,11 @@ pub const EXPIRED_SUFFIX: &str = ".expired";
 /// a silent default, and nothing that could be checked before a fee is spent is checked after.
 #[derive(Debug)]
 pub enum FpSubmitError {
+    /// The signed transaction no longer matches the local submission plan.
+    PlanMismatch,
+    /// The node returned success for a different transaction. Do not treat
+    /// this as proof of rejection or delete the original staged material.
+    ReceiptMismatch { expected: String },
     /// The transaction is not a free-prompt commitment. Refused rather than handed to the node:
     /// this path exists for one kind of transaction, and submitting another under its name would
     /// put a spend on chain that the operator asked for by accident.
@@ -175,6 +185,10 @@ impl std::fmt::Display for FpSubmitError {
                 f,
                 "{} was retired by the gateway's anchor sweep; it is evidence of work, not a submittable commitment",
                 path.display()
+            ),
+            Self::PlanMismatch => write!(f, "signed carrier does not match its submission plan"),
+            Self::ReceiptMismatch { expected } => write!(
+                f, "unconfirmed submission of {expected}: unexpected transaction id in receipt; reconcile the original carrier before retry"
             ),
             Self::Io { what, error } => write!(f, "{what}: {error}"),
             Self::Rejected { txid, error, already_spent } => {
@@ -450,6 +464,9 @@ pub struct SubmissionPlan {
 /// the material encoding, the DSL's claim binding. Pure: no file is written, no fee is spent, and
 /// every error here is a fact about the bytes rather than about the chain.
 pub fn plan_submission(tx: &Transaction, staging: &FpStaging<'_>, chain_daa: u64) -> Result<SubmissionPlan, FpSubmitError> {
+    if !tx.id_is_current() {
+        return Err(FpSubmitError::PlanMismatch);
+    }
     let (payload, claim_id) = decode_commitment_payload(tx)?;
     if tx.payload.starts_with(b"FPA1") {
         let view = kaspa_consensus_core::palw_fp_answer_accounting_v1::palw_fp_answer_envelope_view_v1(
@@ -532,20 +549,74 @@ pub trait FpBroadcast {
 /// caller that matters.
 pub struct NodeBroadcast<'a>(pub &'a dyn RpcApi);
 
-impl FpBroadcast for NodeBroadcast<'_> {
-    async fn broadcast(&self, tx: &Transaction) -> Result<String, String> {
-        self.0.submit_transaction(RpcTransaction::from(tx), false).await.map(|id| id.to_string()).map_err(|e| e.to_string())
+fn payment_error(error: impl ToString) -> FpSubmitError {
+    FpSubmitError::Rpc { call: "getPalwProducerFacts", error: error.to_string() }
+}
+
+fn rejected(txid: String, error: String) -> FpSubmitError {
+    let already_spent = error.contains("already spent");
+    FpSubmitError::Rejected { txid, error, already_spent }
+}
+
+fn check_payment(
+    locks: &PaymentLocks,
+    tx: &Transaction,
+    network: Option<NetworkId>,
+    expiry: Option<AnchorExpiry>,
+) -> Result<(), FpSubmitError> {
+    if network.is_some_and(|expected| expected != locks.network_id) {
+        return Err(payment_error("payment node changed networks during handoff"));
+    }
+    if let Some(expiry) = expiry {
+        expiry.check(locks.daa_score)?;
+    }
+    locks.check(tx.inputs.iter().map(|input| input.previous_outpoint)).map_err(payment_error)
+}
+
+impl NodeBroadcast<'_> {
+    // This future first runs *after* staging. A lock can appear during file I/O
+    // without changing the sink or DAA. Recheck the original expiry as well.
+    async fn checked(
+        &self,
+        tx: &Transaction,
+        network: Option<NetworkId>,
+        expiry: Option<AnchorExpiry>,
+    ) -> Result<String, FpSubmitError> {
+        let wire = RpcTransaction::from(tx);
+        let locks = read_payment_locks(self.0).await.map_err(payment_error)?;
+        check_payment(&locks, tx, network, expiry)?;
+        self.0.submit_transaction(wire, false).await.map(|id| id.to_string()).map_err(|e| rejected(tx.id().to_string(), e.to_string()))
     }
 }
 
-/// **The order, and nothing else.** Stage every file under `.partial`; broadcast; rename on
-/// acceptance, remove on refusal. A failure at each step leaves exactly one consistent world — no
-/// file and no claim; a `.partial` and no claim; the claim and its material.
+impl FpBroadcast for NodeBroadcast<'_> {
+    async fn broadcast(&self, tx: &Transaction) -> Result<String, String> {
+        self.checked(tx, None, None).await.map_err(|e| match e {
+            FpSubmitError::Rejected { error, .. } => error,
+            other => other.to_string(),
+        })
+    }
+}
+
+/// Stage every file under `.partial`, broadcast, and publish only on a matching
+/// receipt. An inconsistent success reply leaves the pending files for reconciliation.
 pub async fn execute_handoff(
     plan: &SubmissionPlan,
     tx: &Transaction,
     retention_dir: Option<&Path>,
     broadcaster: impl FpBroadcast,
+) -> Result<FpSubmitted, FpSubmitError> {
+    if !tx.id_is_current() || tx.id().to_string() != plan.txid || decode_commitment_payload(tx)?.1 != plan.claim_id {
+        return Err(FpSubmitError::PlanMismatch);
+    }
+    handoff_with(plan, retention_dir, async { broadcaster.broadcast(tx).await.map_err(|error| rejected(plan.txid.clone(), error)) })
+        .await
+}
+
+async fn handoff_with(
+    plan: &SubmissionPlan,
+    retention_dir: Option<&Path>,
+    broadcast: impl Future<Output = Result<String, FpSubmitError>>,
 ) -> Result<FpSubmitted, FpSubmitError> {
     let mut staged_material = None;
     let mut staged_answer = None;
@@ -585,9 +656,10 @@ pub async fn execute_handoff(
         }
     }
 
-    let submitted = match broadcaster.broadcast(tx).await {
-        Ok(id) => id,
-        Err(text) => {
+    let submitted = match broadcast.await {
+        Ok(id) if id == plan.txid => id,
+        Ok(_) => return Err(FpSubmitError::ReceiptMismatch { expected: plan.txid.clone() }),
+        Err(error) => {
             // The staged files are not a claim's material if the claim never reached the chain.
             if let Some(material) = staged_material {
                 material.discard();
@@ -598,8 +670,8 @@ pub async fn execute_handoff(
             if let Some(dsl) = staged_dsl {
                 dsl.discard();
             }
-            let already_spent = text.contains("already spent");
-            return Err(FpSubmitError::Rejected { txid: plan.txid.clone(), error: text, already_spent });
+            // A changed reservation is a preflight failure, not a node refusal.
+            return Err(error);
         }
     };
 
@@ -630,28 +702,27 @@ pub async fn read_chain_daa(client: &dyn RpcApi) -> Result<u64, FpSubmitError> {
 
 /// **Submit one free-prompt commitment and stage its material in the same step.**
 ///
-/// Plan (pure), then execute (the ordering). The node is asked for its own DAA first, so the
-/// SA-1(b) freshness check is made against the chain and not against the caller's last read.
+/// Plan locally using the node's current DAA. Recheck the real inputs and
+/// original expiry after planning, then again after staging before submission.
+/// Both checked reads apply even to manual submissions with no expiry.
 pub async fn submit_fp_commitment(
     client: &dyn RpcApi,
     tx: &Transaction,
     staging: FpStaging<'_>,
 ) -> Result<FpSubmitted, FpSubmitError> {
-    let chain_daa = match staging.expiry {
-        Some(_) => read_chain_daa(client).await?,
-        // No anchor policy declared: nothing reads this, and asking the node for a number the
-        // caller said it does not use would be a round trip that changes no decision.
-        None => 0,
-    };
+    let chain_daa = if staging.expiry.is_some() { read_chain_daa(client).await? } else { 0 };
     let plan = plan_submission(tx, &staging, chain_daa)?;
-    execute_handoff(&plan, tx, staging.retention_dir, NodeBroadcast(client)).await
+    let locks = read_payment_locks(client).await.map_err(payment_error)?;
+    check_payment(&locks, tx, None, staging.expiry)?;
+    let sender = NodeBroadcast(client);
+    handoff_with(&plan, staging.retention_dir, sender.checked(tx, Some(locks.network_id), staging.expiry)).await
 }
 
 // -------------------------------------------------------------------------------------------
 // Funding: the three filters, in one place
 // -------------------------------------------------------------------------------------------
 
-/// The maturity facts a funding decision needs, read from the node once per selection.
+/// The caller's maturity policy. Its DAA must agree with the node at selection.
 ///
 /// Both coinbase gates, because a wallet that checks only the maturity floor offers money the node
 /// refuses (ADR-0018): on testnet-11 the floor is 1 and settlement is 600, so every coinbase
@@ -673,17 +744,11 @@ pub struct FpFunding {
 
 /// **Every outpoint at this address that must not be spent, as the NODE reports it.**
 ///
-/// Two sources in one list (audit3 H3/H12): PALW bond collateral consensus still locks, and the
-/// outpoints this node's own panel has reserved to fund the lifecycle objects it carries. A
-/// gateway that spends the first destroys the backing of the very claim it is submitting; one that
-/// spends the second wedges its node's panel. Asked with an EMPTY class id, which is the request
-/// shape that means "I have no class to name, give me the set".
+/// Read the complete classless union from the intended payment node, including
+/// collateral, rolling panel funds and dedicated role fees. An unavailable or
+/// inconsistent snapshot must never be treated as an empty set.
 pub async fn locked_outpoints(client: &dyn RpcApi) -> Result<HashSet<TransactionOutpoint>, FpSubmitError> {
-    let facts = client
-        .get_palw_producer_facts(String::new(), String::new(), 0, false)
-        .await
-        .map_err(|e| FpSubmitError::Rpc { call: "getPalwProducerFacts", error: e.to_string() })?;
-    parse_locked_outpoints(&facts.locked_bond_outpoints)
+    Ok(read_payment_locks(client).await.map_err(payment_error)?.locked)
 }
 
 /// The parse, separated so the "a short list is worse than no list" rule is testable: an entry
@@ -716,15 +781,16 @@ async fn mempool_view(
     use kaspa_consensus_core::tx::{TransactionInput, TransactionOutput};
     let mut spent = HashSet::new();
     let mut change = Vec::new();
-    let entries = match client.get_mempool_entries_by_addresses(vec![address.clone()], false, false).await {
-        Ok(entries) => entries,
-        // A node without a mempool index answers nothing rather than lying; the caller's other two
-        // filters still apply and the worst case is the retry this function exists to avoid.
-        Err(_) => return Ok((spent, change)),
-    };
+    let entries = client
+        .get_mempool_entries_by_addresses(vec![address.clone()], false, false)
+        .await
+        .map_err(|e| FpSubmitError::Rpc { call: "getMempoolEntriesByAddresses", error: e.to_string() })?;
     let my_spk = kaspa_txscript::pay_to_address_script(address);
     let mut seen: BTreeSet<kaspa_consensus_core::tx::TransactionId> = Default::default();
     for by_address in entries {
+        if &by_address.address != address {
+            return Err(FpSubmitError::Rpc { call: "getMempoolEntriesByAddresses", error: "mismatched funding address".into() });
+        }
         for entry in by_address.sending.iter().chain(by_address.receiving.iter()) {
             let rtx = &entry.transaction;
             let inputs: Vec<TransactionInput> = rtx
@@ -796,11 +862,15 @@ pub async fn select_funding_where(
     policy: FpFundingPolicy,
     keep: impl Fn(&FpFunding) -> bool,
 ) -> Result<FpFunding, FpSubmitError> {
-    let locked = locked_outpoints(client).await?;
-    let (pending_spent, pending_change) = mempool_view(client, address).await?;
-
+    let initial = read_payment_locks(client).await.map_err(payment_error)?;
+    if kaspa_addresses::Prefix::from(initial.network_id) != address.prefix || initial.daa_score != policy.virtual_daa {
+        return Err(payment_error("funding address or maturity policy does not match the selected view"));
+    }
+    let my_script = kaspa_txscript::pay_to_address_script(address);
     let mut candidates: Vec<FpFunding> = Vec::new();
     let mut cursor = String::new();
+    let mut cursors = HashSet::new();
+    let mut indexed = HashSet::new();
     loop {
         let page = client
             .get_utxos_by_address_page(address.clone(), cursor.clone(), 1000)
@@ -808,7 +878,13 @@ pub async fn select_funding_where(
             .map_err(|e| FpSubmitError::Rpc { call: "getUtxosByAddressPage", error: e.to_string() })?;
         for e in page.entries {
             let outpoint: TransactionOutpoint = e.outpoint.into();
-            if locked.contains(&outpoint) || pending_spent.contains(&outpoint) {
+            if e.address.as_ref().is_some_and(|a| a != address)
+                || e.utxo_entry.script_public_key != my_script
+                || !indexed.insert(outpoint)
+            {
+                return Err(FpSubmitError::Rpc { call: "getUtxosByAddressPage", error: "foreign or repeated funding output".into() });
+            }
+            if initial.locked.contains(&outpoint) {
                 continue;
             }
             if !kaspa_pq_validator_core::is_spendable_settled(
@@ -826,11 +902,34 @@ pub async fn select_funding_where(
         if page.next_cursor.is_empty() {
             break;
         }
+        if !cursors.insert(page.next_cursor.clone()) {
+            return Err(FpSubmitError::Rpc { call: "getUtxosByAddressPage", error: "repeated funding page cursor".into() });
+        }
         cursor = page.next_cursor;
     }
-    candidates.extend(pending_change.into_iter().filter(|c| !pending_spent.contains(&c.outpoint) && !locked.contains(&c.outpoint)));
+    // Read pending spends as late as possible. A change output already in the
+    // index must not re-enter through the mempool after failing maturity.
+    let (pending_spent, pending_change) = mempool_view(client, address).await?;
+    candidates.extend(pending_change.into_iter().filter(|c| !indexed.contains(&c.outpoint)));
+    let current = read_payment_locks(client).await.map_err(payment_error)?;
+    filter_candidates(&mut candidates, &initial, &current, &pending_spent)?;
     choose_funding(candidates, must_exceed, &keep)
         .ok_or_else(|| FpSubmitError::NoFunding { address: address.to_string(), need: must_exceed })
+}
+
+fn filter_candidates(
+    candidates: &mut Vec<FpFunding>,
+    initial: &PaymentLocks,
+    current: &PaymentLocks,
+    pending_spent: &HashSet<TransactionOutpoint>,
+) -> Result<(), FpSubmitError> {
+    if !initial.same_view(current) {
+        return Err(payment_error("chain view changed while scanning funding, retry selection"));
+    }
+    candidates.retain(|c| {
+        !initial.locked.contains(&c.outpoint) && !current.locked.contains(&c.outpoint) && !pending_spent.contains(&c.outpoint)
+    });
+    Ok(())
 }
 
 /// The choice itself, once the three filters have run: the caller's `keep`, then largest first,
@@ -1252,6 +1351,93 @@ mod tests {
         assert!(matches!(plan_submission(&nested, &FpStaging::default(), 0), Err(FpSubmitError::UndecodablePayload(_))));
     }
 
+    fn snapshot() -> PaymentLocks {
+        PaymentLocks {
+            network_id: NetworkId::new(kaspa_consensus_core::network::NetworkType::Devnet),
+            sink: Hash64::from_u64_word(30),
+            daa_score: 121,
+            locked: HashSet::new(),
+            exclusive: HashSet::new(),
+        }
+    }
+
+    #[test]
+    fn page_scan_rejects_a_changed_parent_daa_or_network() {
+        let initial = snapshot();
+        let mut changed_parent = snapshot();
+        changed_parent.sink = Hash64::from_u64_word(31);
+        let mut changed_daa = snapshot();
+        changed_daa.daa_score -= 1;
+        let mut changed_network = snapshot();
+        changed_network.network_id = NetworkId::new(kaspa_consensus_core::network::NetworkType::Mainnet);
+        for current in [changed_parent, changed_daa, changed_network] {
+            assert!(matches!(filter_candidates(&mut Vec::new(), &initial, &current, &HashSet::new()), Err(FpSubmitError::Rpc { .. })));
+        }
+    }
+
+    #[test]
+    fn unchanged_view_filters_reservations_on_indexed_outputs_and_change() {
+        let mut rows = (0..5)
+            .map(|index| FpFunding {
+                outpoint: TransactionOutpoint::new(Hash64::from_u64_word(19), index),
+                entry: UtxoEntry::new(1000 - u64::from(index), Default::default(), 0, index < 2),
+            })
+            .collect::<Vec<_>>();
+        let mut initial = snapshot();
+        let mut current = snapshot();
+        initial.locked.insert(rows[0].outpoint);
+        current.locked.insert(rows[1].outpoint);
+        current.locked.insert(rows[2].outpoint);
+        current.exclusive.insert(rows[2].outpoint);
+        let spent = HashSet::from([rows[3].outpoint]);
+        filter_candidates(&mut rows, &initial, &current, &spent).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].outpoint.index, 4);
+    }
+
+    #[test]
+    fn lock_after_staging_cancels_all_files_before_submission_and_allows_retry() {
+        let (_, bytes) = sample_payload();
+        let mut tx = commitment_tx(bytes, SUBNETWORK_ID_PALW_FP_COMMITMENT);
+        let second = TransactionOutpoint::new(Hash64::from_u64_word(65), 1);
+        tx.inputs.push(TransactionInput::new(second, vec![], 0, 1));
+        tx.finalize();
+        let dir = tempdir("late-lock");
+        let ids = [42u32; 16];
+        let staging = FpStaging { retention_dir: Some(&dir), output_token_ids: Some(&ids), ..Default::default() };
+        let clean = snapshot();
+        let plan = plan_submission(&tx, &staging, clean.daa_score).unwrap();
+        check_payment(&clean, &tx, None, None).unwrap();
+        let outcome = futures::executor::block_on(handoff_with(&plan, Some(&dir), async {
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+            let mut changed = snapshot();
+            changed.locked.insert(second);
+            changed.exclusive.insert(second);
+            check_payment(&changed, &tx, Some(clean.network_id), None)?;
+            panic!("a reserved second input reached the broadcaster");
+        }));
+        assert!(matches!(outcome, Err(FpSubmitError::Rpc { .. })));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        check_payment(&clean, &tx, Some(clean.network_id), None).unwrap();
+        let retry = futures::executor::block_on(execute_handoff(&plan, &tx, Some(&dir), Accept)).unwrap();
+        assert_eq!(retry.txid, tx.id().to_string());
+        assert!(retry.answer_path.unwrap().is_file());
+        assert!(retry.material_path.unwrap().is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn broadcast_checks_original_network_and_expiry_even_after_the_files_are_ready() {
+        let tx = commitment_tx(Vec::new(), SUBNETWORK_ID_PALW_FP_COMMITMENT);
+        let mut current = snapshot();
+        let expiry = Some(AnchorExpiry::new(120, 1));
+        check_payment(&current, &tx, Some(current.network_id), expiry).unwrap();
+        let foreign = NetworkId::new(kaspa_consensus_core::network::NetworkType::Mainnet);
+        assert!(matches!(check_payment(&current, &tx, Some(foreign), expiry), Err(FpSubmitError::Rpc { .. })));
+        current.daa_score += 1;
+        assert!(matches!(check_payment(&current, &tx, Some(current.network_id), expiry), Err(FpSubmitError::AnchorExpired { .. })));
+    }
+
     /// **ADR-0077 SA-1(b): a queued commitment expires with its anchor.** At the deadline it is
     /// still fresh; one DAA past it nothing is staged, nothing is broadcast, and the error names
     /// all three numbers.
@@ -1354,6 +1540,35 @@ mod tests {
     /// **The handoff ordering, driven on the shipped path.** Accepted: the material takes its real
     /// name. Refused: nothing is left behind — not the real name and not the partial — and the
     /// mempool-collision reason is recognised so a caller can retry instead of re-running the model.
+    #[test]
+    fn changed_carrier_or_foreign_ack_cannot_publish_material() {
+        struct Foreign;
+        impl FpBroadcast for Foreign {
+            async fn broadcast(&self, _: &Transaction) -> Result<String, String> {
+                Ok(Hash64::from_u64_word(91).to_string())
+            }
+        }
+
+        let (_, bytes) = sample_payload();
+        let tx = commitment_tx(bytes, SUBNETWORK_ID_PALW_FP_COMMITMENT);
+        let dir = tempdir("wrong-receipt");
+        let staging = FpStaging { retention_dir: Some(&dir), ..Default::default() };
+        let plan = plan_submission(&tx, &staging, 0).unwrap();
+        let mut changed = tx.clone();
+        changed.inputs[0].previous_outpoint.index = 1;
+        assert!(matches!(plan_submission(&changed, &staging, 0), Err(FpSubmitError::PlanMismatch)));
+        changed.finalize();
+        let send = futures::executor::block_on(execute_handoff(&plan, &changed, Some(&dir), Accept));
+        assert!(matches!(send, Err(FpSubmitError::PlanMismatch)));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        let result = futures::executor::block_on(execute_handoff(&plan, &tx, Some(&dir), Foreign));
+        assert!(matches!(result, Err(FpSubmitError::ReceiptMismatch { expected }) if expected == plan.txid));
+        let (name, data) = plan.material.as_ref().unwrap();
+        assert!(!dir.join(name).exists());
+        assert_eq!(std::fs::read(dir.join(format!("{name}.partial"))).unwrap().as_slice(), data.as_slice());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn the_handoff_stages_then_broadcasts_then_renames() {
         let (payload, bytes) = sample_payload();

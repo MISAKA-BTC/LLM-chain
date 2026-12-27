@@ -17,7 +17,7 @@ pub(super) fn prepare(
     miner_slot: Option<u64>,
     terms: impl serde::Serialize,
     inputs: impl IntoIterator<Item = TransactionOutpoint>,
-    resume: bool,
+    resume: impl Into<super::grant_book::Mode>,
 ) -> Result<super::grant_book::Preparation, CliError> {
     let root = root()?;
     prepare_at(&root, genesis, journal, assignment, miner_slot, terms, inputs, resume)
@@ -31,7 +31,7 @@ pub(super) fn prepare_at(
     miner_slot: Option<u64>,
     terms: impl serde::Serialize,
     inputs: impl IntoIterator<Item = TransactionOutpoint>,
-    resume: bool,
+    resume: impl Into<super::grant_book::Mode>,
 ) -> Result<super::grant_book::Preparation, CliError> {
     let directory = journal.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let path = directory.canonicalize().map_err(error)?.join(journal.file_name().ok_or_else(|| error("missing EXEC journal name"))?);

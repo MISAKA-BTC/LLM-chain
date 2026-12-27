@@ -348,6 +348,23 @@ mod tests {
     }
 
     #[test]
+    fn first_lead_t12_census_never_inherits_a_genesis_bootstrap_debit() {
+        let p = palw_t12_shipped_params();
+        let PalwConsensusMode::ConsensusV2(bundle) = &p.palw_consensus_mode else { panic!() };
+        let mirror = bundle.state.bond_budget().unwrap();
+        let mut book = PalwBondBudgetStateV1::new(ORIGIN, &mirror.policy);
+        book.roll_epoch_v3(mirror.allocation_at(FROM).unwrap(), FIRST, FROM, |_| (0, false), &BTreeMap::new(), |_, a| a, &mut vec![]);
+        let card = Policy {
+            activation: ORIGIN, epoch_daa: SPAN, epoch_reward_limit: 100, dedicated_leads: 1,
+            dedicated_reward: 5, lead_reward: 5, lifetime_daa: SPAN, budget_digest: mirror.policy.digest(),
+        };
+        for migration in [fence(&p), exec_fence(&p, FROM)] {
+            assert!(ordinary_bootstrap(Some(card), Some(migration), &book, FROM, h(1), |_| None).unwrap().is_none());
+        }
+        assert!(ordinary_bootstrap(Some(card), None, &book, FROM, h(1), |_| Some(1)).unwrap().is_some());
+    }
+
+    #[test]
     fn first_lead_t12_v4_preserves_v3_wire_and_binds_the_entire_history() {
         let p = palw_t12_shipped_params();
         let old = Testnet12Fence { activation_daa: FROM - 1, ..fence(&p) };
@@ -521,6 +538,10 @@ mod tests {
                 prior_schedule: base.consensus_schedule_id(),
                 genesis: base.genesis.hash,
                 activation_daa: at + delay,
+                candidate_intent: false,
+                bounded_role_controls: false,
+                protected_key_intake: false,
+                shared_job_capacity: false,
                 edge_commitments: None,
                 follow_plan: None,
                 receipt_calendar: false,
@@ -675,6 +696,10 @@ mod tests {
                 prior_params: base.consensus_params_id(),
                 prior_schedule: base.consensus_schedule_id(),
                 activation_daa: f.activation_daa + delay,
+                candidate_intent: false,
+                bounded_role_controls: false,
+                protected_key_intake: false,
+                shared_job_capacity: false,
                 edge_commitments: None,
                 follow_plan: None,
                 receipt_calendar: false,

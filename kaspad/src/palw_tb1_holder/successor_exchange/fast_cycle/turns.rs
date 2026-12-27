@@ -1,0 +1,355 @@
+//! Local scheduling only. A turn never changes the selected lease, round,
+//! deadline, custody reservation or admission decision.
+use super::{BTreeMap, Hash64};
+use std::{collections::BTreeSet, io, thread};
+
+// Lease consent has its own key-use journal. Allow one outstanding exchange
+// alongside intake, never carry a thread or a selected view across polls.
+pub(super) fn sources(
+    both: bool,
+    succession: impl FnOnce() -> io::Result<()> + Send,
+    intake: impl FnOnce() -> io::Result<()>,
+) -> (io::Result<()>, io::Result<()>) {
+    if !both {
+        return (succession(), intake());
+    }
+    thread::scope(|scope| {
+        let exchange = thread::Builder::new().name("tb1-lease".into()).spawn_scoped(scope, succession);
+        let job = intake();
+        let lease = exchange.and_then(|worker| worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)));
+        (lease, job)
+    })
+}
+
+// All lanes have already run. An earlier wait must not mask a later
+// corruption, and an error must never trigger another attempt here.
+pub(super) fn combine<const N: usize>(lanes: [io::Result<()>; N]) -> io::Result<()> {
+    let mut wait = Ok(());
+    for result in lanes {
+        if let Err(error) = result {
+            if error.kind() != io::ErrorKind::WouldBlock {
+                return Err(error);
+            }
+            if wait.is_ok() {
+                wait = Err(error);
+            }
+        }
+    }
+    wait
+}
+
+/// Defer only a read-only snapshot wait, before consuming replies, signing,
+/// reserving or sending. If no lease did work, preserve the original wait.
+#[derive(Default)]
+pub(super) struct LeaseReads(Option<io::Error>);
+
+impl LeaseReads {
+    pub(super) fn probe<T>(
+        &mut self,
+        snapshot: io::Result<T>,
+        current: impl FnOnce() -> io::Result<()>,
+        poll: impl FnOnce(&T) -> io::Result<bool>,
+    ) -> io::Result<bool> {
+        match snapshot {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                current()?;
+                self.0.get_or_insert(error);
+                Ok(false)
+            }
+            Err(error) => Err(error),
+            Ok(view) => {
+                let acted = poll(&view)?;
+                if acted {
+                    self.0 = None;
+                }
+                Ok(acted)
+            }
+        }
+    }
+
+    pub(super) fn finish(self) -> io::Result<()> {
+        self.0.map_or(Ok(()), Err)
+    }
+}
+
+/// At a handover a retained lease can have no live rounds (e.g. Ready
+/// waiting for a freeze). Allow one extra read in that case, never a
+/// second transfer, reservation or signing attempt. Rotate by identity so
+/// insertion or removal of a lease cannot repeatedly select the same row.
+pub(super) fn visit(
+    selected: &BTreeSet<Hash64>,
+    last: &mut Option<Hash64>,
+    mut poll: impl FnMut(Hash64) -> io::Result<bool>,
+) -> io::Result<()> {
+    use std::ops::Bound::{Excluded, Unbounded};
+
+    if selected.is_empty() {
+        *last = None;
+        return Ok(());
+    }
+    for _ in 0..selected.len().min(2) {
+        let next = (*last).and_then(|prior| selected.range((Excluded(prior), Unbounded)).next());
+        let Some(&lease) = next.or_else(|| selected.first()) else { break };
+        *last = Some(lease);
+        if poll(lease)? {
+            break;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+pub(super) struct Turns {
+    leases: BTreeMap<Hash64, LeaseTurns>,
+}
+
+#[derive(Default)]
+struct LeaseTurns {
+    obligations: Option<Hash64>,
+    preparations: Option<Hash64>,
+    consecutive_obligations: u8,
+    routes: BTreeMap<Hash64, usize>,
+}
+
+impl Turns {
+    pub(super) fn retain(&mut self, selected: &BTreeSet<Hash64>) {
+        self.leases.retain(|lease, _| selected.contains(lease));
+    }
+
+    // Rotate by stable round identity, not by position in a changing snapshot.
+    // The oldest cursor is just a hint; removal of its row must not stall work.
+    pub(super) fn select(&mut self, lease: Hash64, rounds: impl Iterator<Item = (Hash64, bool)>) -> Option<(usize, Hash64, usize)> {
+        self.select_available(lease, rounds, |_| true)
+    }
+
+    // A missing channel opening excludes its whole purpose for this probe.
+    // Preserve the skipped rounds' peer cursors for when the source returns.
+    pub(super) fn select_available(
+        &mut self,
+        lease: Hash64,
+        rounds: impl Iterator<Item = (Hash64, bool)>,
+        available: impl Fn(usize) -> bool,
+    ) -> Option<(usize, Hash64, usize)> {
+        let state = self.leases.entry(lease).or_default();
+        let mut eligible = BTreeMap::new();
+        for (index, (round, obligation)) in rounds.enumerate() {
+            eligible.insert(round, (index, obligation));
+        }
+        state.routes.retain(|round, _| eligible.contains_key(round));
+        eligible.retain(|_, (index, _)| available(*index));
+        let next = |priority, last: Option<Hash64>| {
+            eligible
+                .iter()
+                .filter(|(_, (_, duty))| *duty == priority)
+                .map(|(&round, &(index, _))| (index, round))
+                .min_by_key(|&(_, round)| (Some(round) <= last, round))
+        };
+        let due = next(true, state.obligations);
+        let prep = next(false, state.preparations);
+        // Spend at most one round per poll. A continuous series of frozen
+        // releases gets the first two turns but cannot starve future Ready.
+        let (index, round) = match (due, prep) {
+            (Some(duty), Some(_)) if state.consecutive_obligations < 2 => {
+                state.consecutive_obligations += 1;
+                state.obligations = Some(duty.1);
+                duty
+            }
+            (_, Some(preparation)) => {
+                state.consecutive_obligations = 0;
+                state.preparations = Some(preparation.1);
+                preparation
+            }
+            (Some(duty), None) => {
+                state.consecutive_obligations = 0;
+                state.obligations = Some(duty.1);
+                duty
+            }
+            (None, None) => return None,
+        };
+        Some((index, round, state.routes.get(&round).copied().unwrap_or_default()))
+    }
+
+    pub(super) fn advance(&mut self, lease: Hash64, round: Hash64, route: usize) {
+        if let Some(state) = self.leases.get_mut(&lease) {
+            state.routes.insert(round, route);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Hash64 as H;
+    use super::*;
+
+    #[test]
+    fn waiting_snapshot_yields_in_the_same_turn_and_gets_revisited() {
+        let mut ids = [H::from_u64_word(1), H::from_u64_word(2)];
+        ids.sort();
+        let [old, new] = ids;
+        let selected = BTreeSet::from(ids);
+        let mut last = None;
+        for waiting in [true, true, false] {
+            let mut reads = LeaseReads::default();
+            let mut actions = vec![];
+            let mut inspected = vec![];
+            visit(&selected, &mut last, |lease| {
+                inspected.push(lease);
+                let read = if lease == old && waiting { Err(io::ErrorKind::WouldBlock.into()) } else { Ok(lease) };
+                reads.probe(read, || Ok(()), |id| {
+                    actions.push(*id);
+                    Ok(true)
+                })
+            })
+            .unwrap();
+            reads.finish().unwrap();
+            if waiting {
+                assert_eq!(inspected, [old, new]);
+                assert_eq!(actions, [new]);
+            } else {
+                assert_eq!(inspected, [old]);
+                assert_eq!(actions, [old]);
+            }
+        }
+    }
+
+    #[test]
+    fn snapshot_wait_never_crosses_a_stale_view_corruption_or_attempt() {
+        let selected = BTreeSet::from([H::from_u64_word(1), H::from_u64_word(2)]);
+        let wait = || io::Error::from(io::ErrorKind::WouldBlock);
+        for (read, current, expected) in [
+            (Err(wait()), Err(wait()), io::ErrorKind::WouldBlock),
+            (Err(wait()), Err(io::ErrorKind::InvalidData.into()), io::ErrorKind::InvalidData),
+            (Err(io::ErrorKind::InvalidData.into()), Ok(()), io::ErrorKind::InvalidData),
+            (Ok(()), Ok(()), io::ErrorKind::WouldBlock),
+        ] {
+            let mut first = Some((read, current));
+            let mut reads = LeaseReads::default();
+            let error = visit(&selected, &mut None, |_| {
+                let (read, current) = first.take().expect("must stop after one visit");
+                reads.probe(read, || current, |_| Err(wait()))
+            })
+            .unwrap_err();
+            assert_eq!(error.kind(), expected);
+        }
+    }
+
+    #[test]
+    fn idle_sibling_preserves_wait_and_later_hard_error_wins() {
+        let mut reads = LeaseReads::default();
+        let wait = |why: &'static str| io::Error::new(io::ErrorKind::WouldBlock, why);
+        assert!(!reads.probe(Err(wait("snapshot")), || Ok(()), |_: &()| unreachable!()).unwrap());
+        assert!(!reads.probe(Ok(()), || unreachable!(), |_| Ok(false)).unwrap());
+        assert_eq!(combine([reads.finish(), Err(wait("another"))]).unwrap_err().to_string(), "snapshot");
+        let hard = io::Error::new(io::ErrorKind::InvalidData, "invalid consent");
+        assert_eq!(combine([Err(wait("pending")), Ok(()), Err(hard)]).unwrap_err().to_string(), "invalid consent");
+        combine([Ok(()), Ok(())]).unwrap();
+    }
+
+    #[test]
+    fn idle_predecessor_yields_to_preparation_without_a_second_action() {
+        let mut last = None;
+        let mut ids = [H::from_u64_word(1), H::from_u64_word(2)];
+        ids.sort();
+        let [old, new] = ids;
+        let selected = BTreeSet::from([old, new]);
+        let mut visited = vec![];
+        visit(&selected, &mut last, |lease| {
+            visited.push(lease);
+            Ok(lease == new)
+        })
+        .unwrap();
+        assert_eq!(visited, [old, new]);
+        // Once a freeze arrives the previous lease still gets its turn.
+        let error = visit(&selected, &mut last, |lease| {
+            assert_eq!(lease, old);
+            Err(io::ErrorKind::WouldBlock.into())
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        visit(&selected, &mut last, |lease| {
+            assert_eq!(lease, new);
+            Ok(true)
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn changing_lease_set_rotates_by_identity_and_bounds_empty_reads() {
+        let mut ids = [H::from_u64_word(1), H::from_u64_word(2), H::from_u64_word(3)];
+        ids.sort();
+        let [a, b, c] = ids;
+        let mut last = Some(a);
+        let mut seen = vec![];
+        for selected in [BTreeSet::from([b, c]), BTreeSet::from([a, b, c]), BTreeSet::from([a])] {
+            visit(&selected, &mut last, |lease| {
+                seen.push(lease);
+                Ok(false)
+            })
+            .unwrap();
+        }
+        assert_eq!(seen, [b, c, a, b, a]);
+        visit(&BTreeSet::new(), &mut last, |_| unreachable!()).unwrap();
+        assert!(last.is_none());
+    }
+
+    #[test]
+    fn waiting_for_successor_peers_cannot_prevent_job_intake() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (lease, job) = sources(
+            true,
+            move || {
+                rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
+                Err(io::ErrorKind::WouldBlock.into())
+            },
+            || {
+                tx.send(()).unwrap();
+                Ok(())
+            },
+        );
+        assert_eq!(lease.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        job.unwrap();
+        let (lease, job) = sources(true, || Ok(()), || Err(io::ErrorKind::WouldBlock.into()));
+        lease.unwrap();
+        assert_eq!(job.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn alternating_leases_visit_both_purposes_and_every_peer_after_failure() {
+        let mut turns = Turns::default();
+        let leases = [H::from_u64_word(1), H::from_u64_word(2)];
+        let rounds = [(H::from_u64_word(3), true), (H::from_u64_word(4), true)];
+        let mut attempts = BTreeSet::new();
+        for _ in 0..6 {
+            for lease in leases {
+                let (_, round, route) = turns.select(lease, rounds.into_iter()).unwrap();
+                // Even when the first peer is down it consumed a turn.
+                turns.advance(lease, round, route + 1);
+                assert!(attempts.insert((lease, round, route % 3)));
+            }
+        }
+        assert_eq!(attempts.len(), 12);
+        turns.retain(&BTreeSet::from([leases[1]]));
+        assert_eq!(turns.leases.len(), 1);
+        assert_eq!(turns.select(leases[0], rounds.into_iter()).unwrap().2, 0);
+    }
+
+    #[test]
+    fn stalled_release_does_not_starve_another_job_or_lookahead() {
+        let mut turns = Turns::default();
+        let h = H::from_u64_word;
+        let lease = h(1);
+        let mut rounds = [(h(10), true), (h(11), true), (h(12), false), (h(13), false)];
+        let mut attempts = BTreeMap::new();
+        for i in 0..6 {
+            rounds.reverse();
+            let (index, round, _) = turns.select(lease, rounds.into_iter()).unwrap();
+            assert_eq!(rounds[index], (round, i % 3 != 2));
+            *attempts.entry(round).or_insert(0) += 1;
+            turns.advance(lease, round, 1);
+        }
+        assert_eq!(attempts, BTreeMap::from([(h(10), 2), (h(11), 2), (h(12), 1), (h(13), 1)]));
+        assert!(turns.select(lease, std::iter::empty()).is_none());
+        assert!(turns.leases[&lease].routes.is_empty());
+        assert_eq!(turns.select(lease, [(h(13), false)].into_iter()), Some((0, h(13), 0)));
+    }
+}

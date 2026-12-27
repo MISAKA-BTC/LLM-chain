@@ -1,7 +1,7 @@
 //! Read-only projection of the ordinary native capacity owners. This is not
 //! an admission token: the next Job/lease still uses its normal exact checks.
 use super::*;
-use crate::palw_tb1::{stage_capacity, winner_capacity::ServiceVector};
+use crate::palw_tb1::{common_role::handover::generation::shared_job_capacity_at, stage_capacity, winner_capacity::ServiceVector};
 use serde_json::{Value, json};
 
 fn resources(value: Resources) -> [String; 6] {
@@ -12,24 +12,41 @@ fn service(value: ServiceVector) -> Value {
         "transientMass": value.transient_mass.to_string(),
         "verificationUnits": value.verification_units.to_string()})
 }
-fn material_breakdown(all: (u128, u128), minimal: (u128, u128)) -> io::Result<Value> {
+fn material_breakdown(
+    all: (u128, u128), minimal: (u128, u128), shared: Option<(u128, u64)>,
+) -> io::Result<Value> {
     let other = (all.0.checked_sub(minimal.0), all.1.checked_sub(minimal.1));
     let (Some(other_pending), Some(other_assigned)) = other else {
         return Err(invalid("native minimal Court material exceeds its encompassing total"));
     };
     let total = all.0.checked_add(all.1).ok_or_else(|| invalid("native winner material sum overflow"))?;
     let minimal_total = minimal.0.checked_add(minimal.1).ok_or_else(|| invalid("native minimal material sum overflow"))?;
-    Ok(json!({
+    let mut material = json!({
         "winnerMaterialBytes": {"registered": all.0.to_string(), "assigned": all.1.to_string(), "total": total.to_string()},
         "minimalCourtStockBytes": {"pending": minimal.0.to_string(), "assigned": minimal.1.to_string(), "total": minimal_total.to_string()},
         "otherWinnerMaterialBytes": {"registered": other_pending.to_string(), "assigned": other_assigned.to_string()},
         "otherWinnerMaterialSource": "native total less minimal Court shares; includes legacy winners, permanent faults and signer recovery"
-    }))
+    });
+    if let Some((retained, limit)) = shared {
+        // The minimal Court shares are already included in the winner total.
+        let used = retained.checked_add(total).ok_or_else(|| invalid("native shared Job stock overflow"))?;
+        let limit = u128::from(limit);
+        material["sharedJobStockBytes"] = json!({
+            "tb1AndGc2": retained.to_string(), "winner": total.to_string(),
+            "used": used.to_string(), "limit": limit.to_string(),
+            "remaining": limit.saturating_sub(used).to_string(), "overage": used.saturating_sub(limit).to_string(),
+        });
+    }
+    Ok(material)
 }
 fn court(state: &PalwChainStateV2, params: &Params, daa: u64) -> io::Result<Value> {
     let (legacy, marker) = state.fast_court_legacy_service(daa).map_err(invalid)?;
     let (owners, reserved) = state.fast_court_reserved_service()?;
-    let material = material_breakdown(state.winner_work_material_totals(daa).map_err(invalid)?, state.fast_court_reserved_stock()?)?;
+    let material = material_breakdown(
+        state.winner_work_material_totals(daa).map_err(invalid)?,
+        state.fast_court_reserved_stock()?,
+        shared_job_capacity_at(params, daa).then(|| state.fast_job_shared_stock(daa)).transpose()?,
+    )?;
     Ok(json!({
         "evaluationDaa": daa,
         "nativeServiceSupply": params.palw_winner_service_capacity_at(daa).map(service),
@@ -113,10 +130,14 @@ fn schedule_usage(
         "unavailable": ["SCHEDULE is configured but not active at the candidate DAA"]
     });
     if daa < policy.activation_daa { return Ok(Some(view)); }
-    if point.block != policy.plan_anchor && !native.is_chain_ancestor_of(policy.plan_anchor, point.block).map_err(io::Error::other)? {
-        return Err(invalid("native SCHEDULE anchor is outside the selected history"));
-    }
-    let plans = SchedulePlan::read_all(native, &policy, point.block)?;
+    let plans = if params.resident_service_v3_active_at(daa) {
+        SchedulePlan::read_all_resident(native, &policy, point.block)?
+    } else {
+        if point.block != policy.plan_anchor && !native.is_chain_ancestor_of(policy.plan_anchor, point.block).map_err(io::Error::other)? {
+            return Err(invalid("native SCHEDULE anchor is outside the selected history"));
+        }
+        SchedulePlan::read_all(native, &policy, point.block)?
+    };
     if plans.is_empty() {
         view["unavailable"] = json!(["No authenticated SCHEDULE plans; no admission residual is reported"]);
         return Ok(Some(view));
@@ -215,6 +236,7 @@ mod tests {
         let params = &crate::config::params::TESTNET_PARAMS;
         let held = court(&state, params, 10).unwrap();
         assert_eq!(held["legacyMarkerHeld"], false);
+        assert!(held["material"].get("sharedJobStockBytes").is_none());
         assert_eq!(held["material"]["winnerMaterialBytes"]["registered"], "123");
         assert_eq!(court(&state, params, 18).unwrap()["material"]["winnerMaterialBytes"]["registered"], "123");
         assert_eq!(court(&state, params, 19).unwrap()["material"]["winnerMaterialBytes"]["registered"], "0");
@@ -233,10 +255,34 @@ mod tests {
         assert_eq!(state.kernel_route, before);
     }
     #[test]
+    fn shared_job_stock_counts_minimal_once_and_preserves_prior_fields() {
+        let old = material_breakdown((10, 20), (3, 5), None).unwrap();
+        assert!(old.get("sharedJobStockBytes").is_none());
+        for (limit, remaining, overage) in [(38, "1", "0"), (37, "0", "0"), (36, "0", "1")] {
+            let mut value = material_breakdown((10, 20), (3, 5), Some((7, limit))).unwrap();
+            let shared = value.as_object_mut().unwrap().remove("sharedJobStockBytes").unwrap();
+            assert_eq!(value, old);
+            assert_eq!(shared, json!({
+                "tb1AndGc2": "7", "winner": "30", "used": "37", "limit": limit.to_string(),
+                "remaining": remaining, "overage": overage,
+            }));
+        }
+    }
+    #[test]
+    fn shared_job_stock_preserves_wide_totals_and_rejects_overflow() {
+        let max = u128::from(u64::MAX);
+        let value = material_breakdown((0, 1), (0, 1), Some((max, u64::MAX))).unwrap();
+        let shared = &value["sharedJobStockBytes"];
+        assert_eq!(shared["used"], (max + 1).to_string());
+        assert_eq!(shared["remaining"], "0");
+        assert_eq!(shared["overage"], "1");
+        assert!(material_breakdown((1, 0), (0, 0), Some((u128::MAX, u64::MAX))).is_err());
+    }
+    #[test]
     fn capacity_review_material_subset_and_overflow_fail_instead_of_reporting_free() {
-        assert!(material_breakdown((0, 1), (1, 0)).is_err());
-        assert!(material_breakdown((u128::MAX, 1), (0, 0)).is_err());
-        let value = material_breakdown((u128::MAX, 0), (0, 0)).unwrap();
+        assert!(material_breakdown((0, 1), (1, 0), None).is_err());
+        assert!(material_breakdown((u128::MAX, 1), (0, 0), None).is_err());
+        let value = material_breakdown((u128::MAX, 0), (0, 0), None).unwrap();
         assert_eq!(value["winnerMaterialBytes"]["total"], u128::MAX.to_string());
     }
 }

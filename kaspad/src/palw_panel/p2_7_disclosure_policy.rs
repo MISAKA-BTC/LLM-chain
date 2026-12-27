@@ -61,6 +61,74 @@ fn the_producer_answers_at_once_and_a_covering_signer_after_its_turn() {
     );
 }
 
+#[test]
+fn an_unadmitted_provider_request_does_not_starve_a_second_claim_at_the_same_daa() {
+    let first = duty(PalwDisclosureRoleV1::Producer, 0, PalwDaUnitV1::Event { row: 0, tile: 0 }, 101, 20);
+    let mut second = first.clone();
+    second.claim_id = Hash64::from_u64_word(51);
+    second.accepted_block = Hash64::from_u64_word(52);
+    second.deadline_daa = 102;
+    let first_key = palw_disclosure_queue_key_v1(&first);
+    let second_key = da_answer_chunks::queue_key_v2(&second, None);
+    assert_ne!(second_key.0, second.claim_id, "a multipart stage uses a digest");
+    let keys = [((first.claim_id, first.unit), first_key), ((second.claim_id, second.unit), second_key)].into_iter().collect();
+    let roots = misaka_palw_remote::evidence::ClaimRoots {
+        network_domain: Hash64::from_u64_word(8),
+        trace_root: first.trace_root,
+        output_root: Hash64::from_u64_word(9),
+        execution_root: first.execution_root,
+        trace_chunk_count: 1,
+        retention_deadline: 200,
+    };
+    let duties = [first, second];
+    let mut outbox = CourtOutboxV1::default();
+    outbox.mark_provider_material_miss(first_key, 100);
+    outbox.mark_provider_material_miss(second_key, 100);
+    let next = |outbox: &CourtOutboxV1| outbox.next_provider_request(&duties, &keys, 100, |_, _| Some(roots));
+    // Busy seat HTTP slot: no admitted fetch and no material replay on this tick.
+    assert_eq!(next(&outbox).unwrap().claim, duties[0].claim_id);
+    assert!(outbox.disclosure_waits_for_retry(&first_key, 100, || false));
+    let admitted = next(&outbox).unwrap();
+    assert_eq!(admitted.carrier, duties[0].accepted_block);
+    outbox.provider_fetch_started(admitted, 100);
+    // First failure or an occupied slot cannot consume the other claim's retry window.
+    let later = next(&outbox).unwrap();
+    assert_eq!(later.carrier, duties[1].accepted_block);
+    outbox.provider_fetch_started(later, 100);
+    assert!(next(&outbox).is_none());
+    assert!(outbox.disclosure_waits_for_retry(&second_key, 100, || false));
+    assert!(!outbox.disclosure_waits_for_retry(&second_key, 100, || true));
+    assert!(!outbox.disclosure_waits_for_retry(&second_key, 99, || false), "rollback reopens the native read");
+
+    // Only a live matching obligation can initiate another fetch.
+    outbox.mark_provider_material_miss(first_key, 100);
+    outbox.mark_provider_material_miss(second_key, 100);
+    let request = outbox.next_provider_request(&duties, &keys, 100, |claim, _| {
+        let mut current = roots;
+        if claim == duties[0].claim_id {
+            current.trace_root = Hash64::from_u64_word(50);
+        }
+        Some(current)
+    }).unwrap();
+    assert_eq!(request.claim, duties[1].claim_id, "a stale root cannot block another claim");
+    assert!(outbox.next_provider_request(&[], &keys, 100, |_, _| Some(roots)).is_none());
+    assert!(outbox.next_provider_request(&duties, &keys, 99, |_, _| Some(roots)).is_none());
+    assert!(outbox.next_provider_request(&duties, &keys, 103, |_, _| Some(roots)).is_none());
+    let last = outbox.next_provider_request(&duties, &keys, 102, |_, _| Some(roots)).unwrap();
+    assert_eq!(last.claim, duties[1].claim_id);
+    assert_eq!(last.deadline_daa, 102);
+}
+
+#[test]
+fn court_transport_debounce_never_waits_on_a_future_stamp_after_rollback() {
+    for wait in [COURT_MOVE_REPLAN_DAA, 25] {
+        assert!(!court_progress::retry_wait_v1(500, 499, wait));
+        assert!(court_progress::retry_wait_v1(500, 500, wait));
+        assert!(court_progress::retry_wait_v1(500, 500 + wait - 1, wait));
+        assert!(!court_progress::retry_wait_v1(500, 500 + wait, wait));
+    }
+}
+
 /// A floor free-prompt claim the fixture backend ran: the backend, the claim's facts, its job and
 /// prompt, and the honest capture.
 fn fp_claim() -> (

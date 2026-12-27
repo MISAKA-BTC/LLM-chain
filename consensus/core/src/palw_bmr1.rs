@@ -325,8 +325,6 @@ pub struct Finder40Fence {
     pub activation_daa: u64,
 }
 
-pub const APPROVED_FINDER40: Option<Finder40Fence> = None;
-
 /// Bound by the original contract, never selected by the recovery date.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CourtSplit {

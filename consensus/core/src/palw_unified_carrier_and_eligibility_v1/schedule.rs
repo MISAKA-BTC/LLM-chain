@@ -2,6 +2,7 @@
 //! verification inputs. The TB1 suite owns the wire codec and publication gate.
 pub mod allocation;
 pub mod checkpoint;
+mod publication_order;
 pub mod meter;
 mod plan;
 pub use plan::{CHANNEL_DOMAIN, SEAT_DOMAIN, SchedulePlan, SchedulePlanBody, ScheduleLimits};
@@ -350,7 +351,9 @@ pub const SCHEDULE_FREEZE_TAG: &[u8; 8] = b"TB1SFS01";
 
 type FreezeKeys = [libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey; 4];
 
-fn valid_schedule_vote(keys: &FreezeKeys, freeze: Hash64, seat: usize, vote: &[u8]) -> bool {
+/// Verify a single reply before caching it in the holder. Aggregation
+/// still validates the complete selected roster and freeze independently.
+pub fn valid_schedule_vote(keys: &FreezeKeys, freeze: Hash64, seat: usize, vote: &[u8]) -> bool {
     vote.len() == crate::palw_tb1::short_freeze::VOTE_BYTES && usize::from(vote[0]) == seat
         && keys.get(seat).is_some_and(|key| crate::palw_tb1::signatures::verify(
             key, &vote[1..], freeze.as_byte_slice(), SCHEDULE_FREEZE_DOMAIN))

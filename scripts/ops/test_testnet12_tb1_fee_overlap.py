@@ -34,6 +34,7 @@ class Handoff(TestCase):
         owner['candidate']['approvedPlanSha256'] = sha256(owner['plan_bytes']).hexdigest()
         p = args['funding_plan']
         fleet = SimpleNamespace(peers=[object() for _ in range(8)])
+        fleet.source_turns=self._testMethodName.startswith('test_paired_')
         owner['funds'] = c.FeeViews(fleet, p, args['report'], args['report_pin'])
         self.point = dict(sink=h(900), blue=524, daa=261, virtual=262, parent=h(899))
         committee = dict(selectedTip=h(900), selectedTipBlueScore=524, nowDaa=261,
@@ -85,6 +86,60 @@ class Handoff(TestCase):
         self.assertEqual(len(self.g.claimed), 18)
         self.assertTrue(self.g.pairs[1].isdisjoint(self.g.claimed))
         self.reject(self.phase('EXEC'), 'repeated payment')
+
+    def ready_for_award(self):
+        self.g(self.point, self.keys)
+        self.g(self.point, self.keys)
+        self.g.requests=lambda:1
+        for stage in guard.STAGES:
+            self.g(self.point, self.phase(stage))
+        return self.phase('Award')
+
+    def test_paired_late_reserved_award(self):
+        payment=self.ready_for_award()
+        self.peers[-1]['reserved']=[c.funding.out(*payment[-1])]
+        self.reject(payment,'COMPETING_reserved')
+        self.assertTrue(set(payment).isdisjoint(self.g.claimed))
+
+    def test_paired_eighth_peer_locked_award(self):
+        payment=self.ready_for_award()
+        self.peers[-1]['locked']=[c.funding.out(*payment[0])]
+        self.reject(payment,'COMPETING_locked')
+
+    def test_paired_new_delegation_before_panel(self):
+        for _ in range(2):
+            self.g(self.point,self.keys)
+        for stage in ('EXEC','Original'):
+            self.g(self.point,self.phase(stage))
+        payment=self.phase('PANEL')
+        self.observe.return_value['aux'][guard._owner_key(payment[0])]=b'other'
+        self.reject(payment,'SUPPLIER_ALREADY_ASSIGNED')
+
+    def test_paired_exact_award_grants_after_final(self):
+        payment=self.ready_for_award()
+        self.assertEqual(len(payment),3)
+        self.g.rounds.committee['currentGeneration']=dict(generation=7)
+        self.observe.return_value['aux']={}
+        self.g(self.point,payment)
+        self.assertEqual(len(self.g.claimed),21)
+        self.assertTrue(self.g.pairs[1].isdisjoint(self.g.claimed))
+        self.reject(payment,'repeated payment')
+
+    def test_paired_premature_award(self):
+        self.g(self.point,self.keys)
+        self.g(self.point,self.keys)
+        self.g.requests=lambda:1
+        self.reject(self.phase('Award'),'premature award payment')
+
+    def test_paired_no_source(self):
+        self.g(self.point,self.keys)
+        self.g(self.point,self.keys)
+        for stage in guard.STAGES:
+            self.g(self.point,self.phase(stage))
+        self.reject(self.phase('Award'),'premature award payment')
+
+    def test_no_award_on_legacy_driver(self):
+        self.assertNotIn((0,'Award'),self.g.phases.values())
 
     def test_reject_third_inventory(self):
         for _ in range(2):

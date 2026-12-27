@@ -3,9 +3,11 @@
 use super::{Order, POSITION_TAG, Side, TABLE, TAG};
 use crate::{
     BlockHash, Hash64,
+    palw_native_resource_v1::NativeChainStateV1,
     palw_state_v2::{PalwDeltaEntryV2, PalwStateDeltaV2},
     tx::Transaction,
 };
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, borsh::BorshSerialize, borsh::BorshDeserialize)]
 #[serde(deny_unknown_fields)]
@@ -69,7 +71,10 @@ pub fn accounting_root(state: &super::PalwChainStateV2) -> Option<Hash64> {
 
 pub fn is_order(tx: &Transaction) -> bool {
     tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
-        && (tx.payload.starts_with(TAG) || tx.payload.starts_with(POSITION_TAG) || tx.payload.starts_with(super::batch::TAG))
+        && (tx.payload.starts_with(TAG)
+            || tx.payload.starts_with(POSITION_TAG)
+            || tx.payload.starts_with(super::CLAIM_TAG)
+            || tx.payload.starts_with(super::batch::TAG))
 }
 
 #[derive(Clone, Copy)]
@@ -82,7 +87,7 @@ struct Charge {
 impl Charge {
     // This only meters traffic. The ordinary accepted_at + fold still check
     // signatures, inputs, deposits, original price limits and allowance.
-    fn parse(tx: &Transaction, genesis: Hash64) -> Option<Self> {
+    fn parse(tx: &Transaction, genesis: Hash64) -> Option<(Self, Order)> {
         use crate::mldsa87_primitives::{MLDSA87_PUBKEY_LEN, MLDSA87_SIGNATURE_LEN, push_data2};
         let (tag, payload) = tx.payload.split_at_checked(TAG.len())?;
         let order: Order = borsh::from_slice(payload).ok()?;
@@ -98,14 +103,37 @@ impl Charge {
         let (other, third) = match order.side {
             Side::TransferFrom { owner, recipient, .. } => (Some(owner), Some(recipient)),
             Side::Approve { spender, .. } => (Some(spender), None),
+            // Migration consumes the old holder record and credits the payer's wallet.
+            Side::ClaimLegacy => (Some(crate::palw_model_market_v1::palw_model_holder_of_pubkey_v1(key)), None),
             Side::Transfer { recipient, .. } => (Some(recipient), None),
             _ => (None, None),
         };
-        Some(Self {
+        let charge = Self {
             model: order.model,
             accounts: [Some(signer), other, third],
-            cash: matches!(order.side, Side::Buy { .. } | Side::Sell { .. } | Side::Limit { .. } | Side::Replace { .. } | Side::Cancel { .. }),
-        })
+            cash: matches!(
+                order.side,
+                Side::Buy { .. } | Side::Sell { .. } | Side::Limit { .. } | Side::Replace { .. } | Side::Cancel { .. }
+            ),
+        };
+        Some((charge, order))
+    }
+}
+
+/// Only successful local candidates occupy this list. Accepted history
+/// remains charged until the protected checkpoint advances, even when an
+/// order has since filled or been cancelled.
+struct ListingCandidate {
+    model: Hash64,
+    owner: Hash64,
+    nonce: u64,
+    target: Option<Hash64>,
+}
+
+impl ListingCandidate {
+    fn conflicts(&self, other: &Self) -> bool {
+        (self.model, self.owner, self.nonce) == (other.model, other.owner, other.nonce)
+            || (self.target.is_some() && self.target == other.target)
     }
 }
 
@@ -113,6 +141,9 @@ impl Charge {
 /// They never undercount an account, grow with chain length or change validity.
 pub struct MarketWindowV1 {
     pub checkpoint: MarketCheckpointV1,
+    // Share the native owner, including its allocation lease, for one selection.
+    // The settled checkpoint alone cannot tell whether a round is still open.
+    selected: Option<Arc<NativeChainStateV1>>,
     limits: MarketLimitsV1,
     accounts: [u64; 256],
     models: [u64; 256],
@@ -123,12 +154,57 @@ pub struct MarketWindowV1 {
     keys: u64,
     disk: u64,
     template_started: bool,
+    candidates: Vec<ListingCandidate>,
+}
+
+/// Accepted suffix only. No pending mempool holds or candidate charges.
+/// Account/model counters are conservative hash buckets, never balances.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MarketCapacityV1 {
+    pub checkpoint: MarketCheckpointV1,
+    pub latest_root: Hash64,
+    pub suffix_blocks: u64,
+    pub market_blocks: u64,
+    pub orders: u64,
+    pub cash_flows: u64,
+    pub delta_bytes: u64,
+    pub changed_keys: u64,
+    pub disk_bytes: u64,
+    pub peak_account_bucket: u64,
+    pub peak_model_bucket: u64,
+    pub carriers: Option<crate::palw_state_v2::exec_carrier::throughput::CarrierCounts>,
 }
 
 impl MarketWindowV1 {
+    pub fn accepted_capacity(
+        &self, suffix_blocks: u64, latest_root: Hash64,
+        carriers: Option<crate::palw_state_v2::exec_carrier::throughput::CarrierCounts>,
+    ) -> Option<MarketCapacityV1> {
+        if self.template_started || suffix_blocks < self.blocks || suffix_blocks > self.limits.max_blocks
+            || latest_root == Hash64::default() || (suffix_blocks == 0 && latest_root != self.checkpoint.state_root)
+        {
+            return None;
+        }
+        Some(MarketCapacityV1 {
+            checkpoint: self.checkpoint, latest_root, suffix_blocks, market_blocks: self.blocks,
+            orders: self.orders, cash_flows: self.cash, delta_bytes: self.bytes, changed_keys: self.keys, disk_bytes: self.disk,
+            peak_account_bucket: *self.accounts.iter().max()?, peak_model_bucket: *self.models.iter().max()?, carriers,
+        })
+    }
+
+
     pub fn new(limits: MarketLimitsV1, checkpoint: MarketCheckpointV1) -> Option<Self> {
+        Self::with_selected_tip(limits, checkpoint, None)
+    }
+
+    pub fn with_selected_tip(
+        limits: MarketLimitsV1,
+        checkpoint: MarketCheckpointV1,
+        selected: Option<Arc<NativeChainStateV1>>,
+    ) -> Option<Self> {
         limits.valid().then_some(Self {
             checkpoint,
+            selected,
             limits,
             accounts: [0; 256],
             models: [0; 256],
@@ -139,10 +215,15 @@ impl MarketWindowV1 {
             keys: 0,
             disk: 0,
             template_started: false,
+            candidates: Vec::new(),
         })
     }
 
     fn charge(&mut self, order: Charge, reserve: bool) -> bool {
+        self.charge_if(order, reserve, || true)
+    }
+
+    fn charge_if(&mut self, order: Charge, reserve: bool, reserve_payout: impl FnOnce() -> bool) -> bool {
         let l = self.limits;
         let model = order.model.as_byte_slice()[0] as usize;
         let slots = order.accounts.map(|id| id.map(|h| h.as_byte_slice()[0] as usize));
@@ -153,7 +234,14 @@ impl MarketWindowV1 {
         {
             return false;
         }
+        let prior = (self.blocks, self.bytes, self.keys, self.disk);
         if reserve && !self.record_usage(!self.template_started, l.reserve_bytes_per_order, l.reserve_keys_per_order) {
+            return false;
+        }
+        // Check the payout only after all cheap local bounds. Its refusal
+        // restores the provisional counters before another order is tried.
+        if !reserve_payout() {
+            (self.blocks, self.bytes, self.keys, self.disk) = prior;
             return false;
         }
         self.template_started |= reserve;
@@ -171,11 +259,86 @@ impl MarketWindowV1 {
     }
 
     pub fn record_accepted(&mut self, tx: &Transaction, genesis: Hash64) -> bool {
-        !is_order(tx) || Charge::parse(tx, genesis).is_none_or(|order| self.charge(order, false))
+        !is_order(tx) || Charge::parse(tx, genesis).is_none_or(|(charge, _)| self.charge(charge, false))
     }
 
     pub fn reserve_template_order(&mut self, tx: &Transaction, genesis: Hash64) -> bool {
-        !is_order(tx) || Charge::parse(tx, genesis).is_some_and(|order| self.charge(order, true))
+        !is_order(tx) || Charge::parse(tx, genesis).is_some_and(|(charge, _)| self.charge(charge, true))
+    }
+
+    /// Local candidate screening only. Never reclassify a historical order
+    /// or spend a provisional slot on a limit outside the signed phase.
+    pub fn reserve_template_order_at(
+        &mut self,
+        tx: &Transaction,
+        genesis: Hash64,
+        daa: u64,
+        batch: Option<super::batch::Profile>,
+    ) -> bool {
+        self.reserve_template_order_if(tx, genesis, daa, batch, || true)
+    }
+
+    /// The payout check must leave its own counter untouched on refusal.
+    /// A successful payout reservation is the last fallible operation.
+    pub fn reserve_template_order_if(
+        &mut self,
+        tx: &Transaction,
+        genesis: Hash64,
+        daa: u64,
+        batch: Option<super::batch::Profile>,
+        reserve_payout: impl FnOnce() -> bool,
+    ) -> bool {
+        if !is_order(tx) {
+            return reserve_payout();
+        }
+        let Some((charge, order)) = Charge::parse(tx, genesis) else { return false };
+        if order.tag() != super::batch::TAG {
+            return self.charge_if(charge, true, reserve_payout);
+        }
+        let Some(profile) = batch.filter(|p| p.activation_daa <= daa && p.valid()) else { return false };
+        if profile.listing.is_none() {
+            return !matches!(order.side, Side::Replace { .. }) && self.charge_if(charge, true, reserve_payout);
+        }
+        let Some(owner) = charge.accounts[0] else { return false };
+        let Some(tip) = self.selected.as_ref() else { return false };
+        let (nonce, target) = match order.side {
+            Side::Limit { nonce, .. } => (nonce, None),
+            Side::Cancel { nonce, target, period } | Side::Replace { nonce, target, period, .. } => {
+                if !tip.batch_order_owned_by(order.model, target, owner, period) {
+                    return false;
+                }
+                (nonce, Some(target))
+            }
+            _ => return false,
+        };
+        // A preceding order in the same effective block may advance the
+        // nonce. An already consumed nonce can never become valid here.
+        let candidate = ListingCandidate { model: order.model, owner, nonce, target };
+        if self.candidates.len() >= profile.max_orders as usize
+            || self.candidates.iter().any(|reserved| reserved.conflicts(&candidate))
+            || !tip.moe3_next_nonce(order.model, owner).is_ok_and(|next| nonce >= next)
+            || !tip.selected_listing_accepts(profile, order, daa).unwrap_or(false)
+        {
+            return false;
+        }
+        // Allocate only after suffix replay. The native fold admits at most
+        // max_orders listing actions, including continuous cancellations.
+        // No allocation or other fallible work follows payout reservation.
+        if self.candidates.is_empty() {
+            let free = self.limits.max_ram_bytes.saturating_sub(size_of::<Self>() as u64);
+            let capacity = u64::from(profile.max_orders)
+                .min(self.limits.max_orders - self.orders)
+                .min(self.limits.max_cash_flows - self.cash)
+                .min(free / size_of::<ListingCandidate>() as u64);
+            if capacity == 0 || self.candidates.try_reserve_exact(capacity as usize).is_err() {
+                return false;
+            }
+        }
+        if self.candidates.len() == self.candidates.capacity() || !self.charge_if(charge, true, reserve_payout) {
+            return false;
+        }
+        self.candidates.push(candidate);
+        true
     }
 
     fn record_usage(&mut self, block: bool, bytes: u64, keys: u64) -> bool {
@@ -254,6 +417,21 @@ mod tests {
     }
 
     #[test]
+    fn capacity_distinguishes_full_suffix_and_candidate_reservations() {
+        let checkpoint = MarketCheckpointV1 { profile:h(1),block:h(2),state_root:h(3),utxo_root:h(4),evm_root:h(5),accounting:h(6) };
+        let mut window = MarketWindowV1::new(limits(),checkpoint).unwrap();
+        assert!(window.accepted_capacity(0, h(9), None).is_none());
+        assert!(window.accepted_capacity(0, h(3), None).is_some());
+        assert!(window.record_usage(true, 16, 1));
+        assert!(window.accepted_capacity(0, h(3), None).is_none());
+        assert!(window.accepted_capacity(3, h(9), None).is_none());
+        let full=window.accepted_capacity(2, h(9), None).unwrap();
+        assert_eq!((full.suffix_blocks,full.market_blocks,full.delta_bytes,full.disk_bytes),(2,1,16,16));
+        assert!(window.charge(Charge {model:h(9),accounts:[Some(h(1)),None,None],cash:true},true));
+        assert!(window.accepted_capacity(2, h(9), None).is_none());
+    }
+
+    #[test]
     fn tx08_reservation_is_atomic_and_branch_local() {
         let checkpoint =
             MarketCheckpointV1 { profile: h(1), block: h(2), state_root: h(3), utxo_root: h(4), evm_root: h(5), accounting: h(6) };
@@ -273,6 +451,174 @@ mod tests {
         assert!(next.charge(charge, true));
         assert_eq!((next.blocks, next.orders, next.bytes), (1, 1, 256));
         assert!(MarketWindowV1::new(MarketLimitsV1 { max_ram_bytes: 1, ..limits() }, checkpoint).is_none());
+    }
+
+    #[test]
+    fn listing_template_reserves_only_eligible_orders_and_rolls_back_payout_refusal() {
+        use crate::{
+            mldsa87_primitives::{MLDSA87_PUBKEY_LEN, MLDSA87_SIGNATURE_LEN},
+            palw_model_market_v1::moe3::auction::listing::{ROUND_MS, SWITCH_MS},
+            palw_state_v2::moe3_order::batch::{
+                Profile,
+                venue::{CONTINUOUS, Policy, ROUND_BASE},
+            },
+            subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+            tx::{TransactionInput, TransactionOutpoint},
+        };
+        let checkpoint =
+            MarketCheckpointV1 { profile: h(1), block: h(2), state_root: h(3), utxo_root: h(4), evm_root: h(5), accounting: h(6) };
+        let p = Profile {
+            activation_daa: 10,
+            max_step_ms: 500,
+            lot_atoms: 1,
+            max_tick: 150,
+            max_orders: 8,
+            max_lots: 50,
+            mdc: None,
+            listing: Some(Policy { low: 95, reference: 100, high: 105, max_matches: 4 }),
+        };
+        // Metering fixture only. Neither relay authentication nor spending
+        // authority is inferred from the push-data shape.
+        let mut script = Vec::new();
+        for n in [MLDSA87_SIGNATURE_LEN + 1, MLDSA87_PUBKEY_LEN] {
+            script.extend([0x4d, n as u8, (n >> 8) as u8]);
+            script.resize(script.len() + n, 0);
+        }
+        let tx = |side| {
+            let input = TransactionInput::new(TransactionOutpoint::new(h(9), 0), script.clone(), 0, 1);
+            let order = Order { genesis: h(1), model: h(7), bond: None, deadline: 20, side };
+            Transaction::new(0, vec![input], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, order.payload())
+        };
+        let last = ROUND_BASE + 39;
+        let bid =
+            |period, tick, expires_ms| tx(Side::Limit { period, buy: true, tick, lots: 1, max_fee: 10000, expires_ms, nonce: 0 });
+        let cancel = tx(Side::Cancel { period: last, target: h(11), nonce: 1 });
+        let window_at = |elapsed, next: u64, limits| {
+            let owner = kaspa_hashes::blake2b_512_address_payload(&[0; MLDSA87_PUBKEY_LEN]);
+            let mut state = crate::palw_state_v2::moe3_order::batch::venue::tests::metering_tip(h(7), p, elapsed, owner);
+            if next != 0 {
+                let key = super::super::account_key(b'N', h(7), owner);
+                state.kernel_route.as_mut().unwrap().aux.insert((TABLE, key), borsh::to_vec(&next).unwrap());
+            }
+            let tip = Arc::new(NativeChainStateV1::from_owner_reserved_v1(state, None));
+            MarketWindowV1::with_selected_tip(limits, checkpoint, Some(tip)).unwrap()
+        };
+        let at = |elapsed| window_at(elapsed, 0, MarketLimitsV1 { max_orders: 1, ..limits() });
+        let start = 39 * ROUND_MS;
+        let mut window = at(start + 599_999);
+        for (order, daa) in [
+            (bid(last, 94, SWITCH_MS), 20),
+            (bid(last, 106, SWITCH_MS), 20),
+            (bid(last + 1, 100, SWITCH_MS), 20),
+            (bid(last, 100, 39 * ROUND_MS - 1), 20),
+            (bid(CONTINUOUS, 70, SWITCH_MS - 1), 20),
+            (
+                tx(Side::Replace {
+                    target: h(11),
+                    buy: false,
+                    period: CONTINUOUS,
+                    tick: 100,
+                    lots: 1,
+                    max_fee: 10000,
+                    expires_ms: SWITCH_MS,
+                    nonce: 1,
+                }),
+                20,
+            ),
+            (cancel.clone(), 21),
+        ] {
+            assert!(!window.reserve_template_order_if(&order, h(1), daa, Some(p), || panic!("premature payout reservation")));
+        }
+        let valid = bid(last, 95, SWITCH_MS);
+        for book in [None, Some(Profile { activation_daa: 21, ..p }), Some(Profile { lot_atoms: 0, ..p })] {
+            assert!(!window.reserve_template_order_if(&valid, h(1), 20, book, || panic!("unavailable book charged")));
+        }
+        let previous = Some(Profile { listing: None, ..p });
+        let replacement = tx(Side::Replace {
+            target: h(11), buy: false, period: 0, tick: 100, lots: 1, max_fee: 10000, expires_ms: SWITCH_MS, nonce: 1,
+        });
+        assert!(!window.reserve_template_order_if(&replacement, h(1), 20, previous, || panic!("legacy replacement charged")));
+        assert!(at(start).reserve_template_order_at(&bid(0, 100, SWITCH_MS), h(1), 20, previous));
+        let mut attempted = false;
+        assert!(!window.reserve_template_order_if(&valid, h(1), 20, Some(p), || {
+            attempted = true;
+            false
+        }));
+        assert!(attempted);
+        assert_eq!((window.blocks, window.bytes, window.disk, window.keys, window.orders, window.cash), (0, 0, 0, 0, 0, 0));
+        assert!(window.candidates.is_empty());
+        assert!(!window.template_started);
+        assert!(window.reserve_template_order_at(&cancel, h(1), 20, Some(p)));
+        assert!(!window.reserve_template_order_if(&valid, h(1), 20, Some(p), || panic!("full template")));
+        assert_eq!((window.blocks, window.orders, window.cash), (1, 1, 1));
+        let mut locked = at(start + 600_000);
+        assert!(!locked.reserve_template_order_if(&cancel, h(1), 20, Some(p), || panic!("locked cancel charged")));
+        assert!(!locked.reserve_template_order_at(&bid(last, 105, start + 599_999), h(1), 20, Some(p)));
+        assert!(locked.reserve_template_order_at(&bid(last, 105, start + 600_000), h(1), 20, Some(p)));
+        assert!(at(start + 749_999).reserve_template_order_at(&valid, h(1), 20, Some(p)));
+        assert!(!at(start + 750_000).reserve_template_order_at(&valid, h(1), 20, Some(p)));
+        let continuous = bid(CONTINUOUS, 70, SWITCH_MS);
+        assert!(!at(start).reserve_template_order_at(&continuous, h(1), 20, Some(p)));
+        let mut next = at(SWITCH_MS);
+        assert!(!next.reserve_template_order_if(&valid, h(1), 20, Some(p), || panic!("old round charged")));
+        assert!(next.reserve_template_order_at(&continuous, h(1), 20, Some(p)));
+        assert!(!at(SWITCH_MS + 1).reserve_template_order_at(&continuous, h(1), 20, Some(p)));
+
+        // Leave room for two orders so neither quota nor a failed payout
+        // can mask a duplicate nonce or a second action on the same lock.
+        let replace = |buy, nonce| tx(Side::Replace {
+            target: h(11), buy, period: last, tick: 100, lots: 1, max_fee: 10000, expires_ms: SWITCH_MS, nonce,
+        });
+        let mut selection = window_at(start, 0, limits());
+        for invalid in [
+            tx(Side::Cancel { period: last, target: h(12), nonce: 1 }),
+            tx(Side::Cancel { period: last, target: h(99), nonce: 1 }),
+            replace(false, 1),
+        ] {
+            assert!(!selection.reserve_template_order_if(&invalid, h(1), 20, Some(p), || panic!("invalid target reserved")));
+        }
+        assert!(!selection.reserve_template_order_if(&valid, h(1), 20, Some(p), || false));
+        assert!(selection.reserve_template_order_at(&valid, h(1), 20, Some(p)));
+        for duplicate in [valid.clone(), bid(last, 96, SWITCH_MS)] {
+            assert!(!selection.reserve_template_order_if(&duplicate, h(1), 20, Some(p), || panic!("nonce charged twice")));
+        }
+        assert!(selection.reserve_template_order_at(&cancel, h(1), 20, Some(p)));
+        assert_eq!((selection.orders, selection.bytes, selection.keys, selection.cash, selection.candidates.len()), (2, 512, 8, 2, 2));
+        let mut consumed = window_at(start, 1, limits());
+        assert!(!consumed.reserve_template_order_if(&valid, h(1), 20, Some(p), || panic!("consumed nonce")));
+        assert!(consumed.reserve_template_order_at(&cancel, h(1), 20, Some(p)));
+        assert!(!consumed.reserve_template_order_if(&replace(true, 2), h(1), 20, Some(p), || panic!("target reserved twice")));
+        assert_eq!((consumed.orders, consumed.cash, consumed.candidates.len()), (1, 1, 1));
+        // A replacement and a previously consumed nonce are eligible again
+        // if the selected branch no longer contains the competing actions.
+        let mut restored = window_at(start, 0, limits());
+        assert!(restored.reserve_template_order_at(&valid, h(1), 20, Some(p)));
+        assert!(restored.reserve_template_order_at(&replace(true, 1), h(1), 20, Some(p)));
+        // A tight memory limit can admit one action without allocating
+        // the entire configured order cap or touching another payout.
+        let one = (size_of::<MarketWindowV1>() + size_of::<ListingCandidate>()) as u64;
+        let mut small = window_at(start, 0, MarketLimitsV1 { max_ram_bytes: one, ..limits() });
+        assert!(small.reserve_template_order_at(&valid, h(1), 20, Some(p)));
+        assert!(!small.reserve_template_order_if(&cancel, h(1), 20, Some(p), || panic!("candidate RAM exceeded")));
+        let mut book = window_at(SWITCH_MS, 0, limits());
+        assert!(book.reserve_template_order_at(&continuous, h(1), 20, Some(p)));
+        assert!(!book.reserve_template_order_if(&continuous, h(1), 20, Some(p), || panic!("continuous order repeated")));
+
+        let mut missing = MarketWindowV1::new(limits(), checkpoint).unwrap();
+        assert!(!missing.reserve_template_order_at(&valid, h(1), 20, Some(p)));
+        assert!(!at(start).reserve_template_order_at(&valid, h(1), 20, Some(Profile { max_step_ms: 501, ..p })));
+        let claim = tx(Side::ClaimLegacy);
+        let mut migrated = MarketWindowV1::new(MarketLimitsV1 { max_orders: 1, ..limits() }, checkpoint).unwrap();
+        assert!(is_order(&claim));
+        let (charge, _) = Charge::parse(&claim, h(1)).unwrap();
+        assert_eq!(charge.accounts[1], Some(crate::palw_model_market_v1::palw_model_holder_of_pubkey_v1(&[0; MLDSA87_PUBKEY_LEN])));
+        assert!(migrated.record_accepted(&claim, h(1)));
+        assert_eq!((migrated.orders, migrated.cash), (1, 0));
+        assert!(!migrated.reserve_template_order_if(&claim, h(1), 20, None, || panic!("claim bypassed window")));
+        // Historical resources are still charged without the new template filter.
+        let mut replay = MarketWindowV1::new(limits(), checkpoint).unwrap();
+        assert!(replay.record_accepted(&bid(last, 94, SWITCH_MS), h(1)));
+        assert_eq!(replay.orders, 1);
     }
 
     /// Native fold regression. The buy's accepted input and the second

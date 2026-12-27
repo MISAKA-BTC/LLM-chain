@@ -376,6 +376,7 @@ pub(crate) async fn gen_claim_files(ctx: &Ctx, key: &crate::keys::KeySource, a: 
     if funding.amount <= fee {
         return Err(CliError::new(exit::GENERIC, format!("the funding holds {} sompi, under its {fee} sompi fee", funding.amount)));
     }
+    crate::wallet::ordinary_locks::lifecycle(&nv, [outpoint]).await?;
     let tx = key
         .build_gen_commitment_tx(payload, outpoint, &funding, fee)
         .map_err(|e| CliError::new(exit::GENERIC, format!("build the commitment: {e}")))?;

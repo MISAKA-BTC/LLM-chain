@@ -241,6 +241,7 @@ pub(crate) async fn open(
         if read_quote(&nv, request).await? != (now, raw) {
             return Err(refused("the Batch Open reservation or selected tip changed before submission"));
         }
+        crate::wallet::ordinary_locks::lifecycle_signed(&nv, &tx).await?;
         nv.client.submit_transaction(tx.as_ref().into(), false).await.map_err(|e| refused(e.to_string()))?;
     }
     println!(
@@ -397,6 +398,7 @@ pub(crate) async fn respond(
         if read_quote(&nv, request).await? != (now, raw) {
             return Err(refused("the Batch response reservation or selected tip changed before submission"));
         }
+        crate::wallet::ordinary_locks::lifecycle_signed(&nv, &tx).await?;
         nv.client.submit_transaction(tx.as_ref().into(), false).await.map_err(|e| refused(e.to_string()))?;
     }
     println!(
@@ -438,6 +440,7 @@ pub(crate) async fn verify_numerical(
         if read_quote(&nv, request).await? != (now, raw) {
             return Err(refused("the numerical verification reservation or selected tip changed before submission"));
         }
+        crate::wallet::ordinary_locks::lifecycle_signed(&nv, &tx).await?;
         nv.client.submit_transaction(tx.as_ref().into(), false).await.map_err(|err| refused(err.to_string()))?;
     }
     println!(
@@ -519,6 +522,7 @@ pub(crate) async fn convict_numerical(
         if read_quote(&nv, request).await? != (now, raw) {
             return Err(refused("the numerical finding or selected tip changed before submission"));
         }
+        crate::wallet::ordinary_locks::lifecycle_signed(&nv, &tx).await?;
         nv.client.submit_transaction(tx.as_ref().into(), false).await.map_err(|err| refused(err.to_string()))?;
     }
     println!(
@@ -598,6 +602,7 @@ async fn fund_control(
     if maximum_fee.is_some_and(|limit| fee > limit) {
         return Err(refused(format!("Batch control fee {fee} exceeds the maximum fee")));
     }
+    crate::wallet::ordinary_locks::lifecycle(nv, [outpoint]).await?;
     let tx = key.build_palw_batch_court_tx(wire, outpoint, &entry, fee).map_err(refused)?;
     Ok((tx, fee, rent))
 }
@@ -744,6 +749,7 @@ pub(crate) async fn stop(
         if read_quote(&nv, request).await? != (now, raw) {
             return Err(refused("the Batch Stop reservation or selected tip changed before submission"));
         }
+        crate::wallet::ordinary_locks::lifecycle_signed(&nv, &tx).await?;
         nv.client.submit_transaction(tx.as_ref().into(), false).await.map_err(|why| refused(why.to_string()))?;
     }
     println!(

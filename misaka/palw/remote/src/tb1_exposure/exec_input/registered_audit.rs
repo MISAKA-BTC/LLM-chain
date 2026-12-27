@@ -52,15 +52,17 @@ pub(crate) fn replay_selected_gc2_match(
 /// numerical replay that reproduced all four Original roots and its Ticket.
 pub(crate) fn replay_selected_minimal_facts(
     model: &Path, work: &kaspa_consensus_core::palw_fast_worker_v1::minimal_review::ReplayWorkV1,
+    prepared: &mut Option<misaka_palw_tir_exec::node::TirArtifactV1>,
 ) -> io::Result<Option<kaspa_consensus_core::palw_canonical_ccu_v1::CanonicalExecutionFactsV1>> {
-    replay_minimal_content(model,&work.history,&work.context,&work.subject,work.original_block,work.claim,work.meter)
+    replay_minimal_content(model,prepared,&work.history,&work.context,&work.subject,work.original_block,work.claim,work.meter)
 }
 pub(crate) fn replay_minimal_original_facts(model:&Path,
     work:&kaspa_consensus_core::palw_fast_worker_v1::minimal_review::OriginalReplayWorkV1,
 )->io::Result<Option<kaspa_consensus_core::palw_canonical_ccu_v1::CanonicalExecutionFactsV1>>{
-    replay_minimal_content(model,&work.history,&work.context,&work.subject,work.original_block,work.claim,work.meter)
+    replay_minimal_content(model,&mut None,&work.history,&work.context,&work.subject,work.original_block,work.claim,work.meter)
 }
-fn replay_minimal_content(model:&Path,history:&kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::HistoryWork,
+fn replay_minimal_content(model:&Path,prepared:&mut Option<misaka_palw_tir_exec::node::TirArtifactV1>,
+    history:&kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::HistoryWork,
     context:&kaspa_consensus_core::palw_gc2::WorkContext,subject:&kaspa_consensus_core::palw_gc2::CertificationSubject,
     original_block:Hash64,claim:Hash64,meter_policy:kaspa_consensus_core::palw_canonical_ccu_v1::CanonicalMeterPolicyV1,
 )->io::Result<Option<kaspa_consensus_core::palw_canonical_ccu_v1::CanonicalExecutionFactsV1>>{
@@ -74,12 +76,24 @@ fn replay_minimal_content(model:&Path,history:&kaspa_consensus_core::palw_tb1::q
     kaspa_consensus_core::palw_gc2::work_weight(&context.ticket_target, &subject.ticket)
         .map_err(|_| invalid("minimal replay Ticket misses original frozen target"))?;
     let input = history.selected_gc2_replay_tokens(subject.attempt, subject.work_key)?;
-    let artifact = crate::registered_artifact::open_selected(model, context.network_id, history.decoder.class_id, context.model_artifact)?;
-    let spec = DecoderSpec::from_artifact(&artifact, history.limit, history.eos).map_err(invalid)?;
-    spec.verify_registered_frame(&artifact, &history.decoder.class_id.to_string(),
+    // Keep the authenticated container in the caller's single slot. A
+    // rebuilt meter and a complete numerical replay are required on every job.
+    if prepared.is_none() {
+        *prepared = Some(crate::registered_artifact::open_selected(
+            model, context.network_id, history.decoder.class_id, context.model_artifact,
+        )?);
+    }
+    let artifact = prepared.as_ref().ok_or_else(|| invalid("missing selected artifact"))?;
+    artifact.check_weights_unmodified().map_err(invalid)?;
+    if artifact.class().map_err(invalid)?.class_id(&context.model_artifact) != history.decoder.class_id
+        || artifact.inventory_root().map_err(invalid)?.0 != context.model_artifact {
+        return Err(invalid("prepared artifact differs from selected replay"));
+    }
+    let spec = DecoderSpec::from_artifact(artifact, history.limit, history.eos).map_err(invalid)?;
+    spec.verify_registered_frame(artifact, &history.decoder.class_id.to_string(),
         &context.model_descriptor.as_bytes(), &history.frame).map_err(invalid)?;
     let meter = CheckedTirMeterV1::compile(&artifact.plan().program.encode(), meter_policy)?;
-    let replay = discovery::replay_live_original_with_meter(&artifact, history, subject.original_id, input, &meter)?;
+    let replay = discovery::replay_live_original_with_meter(artifact, history, subject.original_id, input, &meter)?;
     if !replay.matches_original(subject.original_id, original_block) { return Ok(None) }
     replay.canonical_facts().cloned().map(Some).ok_or_else(|| invalid("successful minimal replay lost observed canonical facts"))
 }

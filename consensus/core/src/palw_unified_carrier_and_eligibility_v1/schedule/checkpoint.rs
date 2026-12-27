@@ -255,6 +255,7 @@ impl ScheduleBatch<'_> {
             publication_slot: window.accepting_slot,
             clock_slot,
         };
+        p.checked_window(self.freeze, &cut, policy.publication_lead_slots)?;
         Ok(VerifiedCheckpoint {
             key: publication_key(cut.generation, cut.round),
             row: borsh::to_vec(&p)?,
@@ -304,7 +305,12 @@ impl PublishedSchedule {
         {
             return Err(invalid("certificate outside signed anchor"));
         }
-        p.verify_opening(state.kernel_route_state_v1().ok_or_else(|| invalid("missing SCHEDULE route"))?, &freeze, &cut)?;
+        let timing = p.verify_opening(
+            state.kernel_route_state_v1().ok_or_else(|| invalid("missing SCHEDULE route"))?,
+            &freeze,
+            &cut,
+            policy.publication_lead_slots,
+        )?;
         let seed = ScheduleSeed {
             reconstructed: super::ReconstructedSeed {
                 round: p.round_ref,
@@ -317,25 +323,52 @@ impl PublishedSchedule {
             certificate_block: certificate,
             certificate_id: p.marker,
         };
-        let timing = PublicationTiming {
-            freeze_signed_slot: cut.freeze_slot,
-            publication_signed_slot: p.publication_slot,
-            publication_clock_slot: p.clock_slot,
-        };
-        if !timing.admits(freeze.first_slot, policy.publication_lead_slots) {
-            return Err(invalid("retained SCHEDULE publication is too late"));
-        }
         Self::from_inventory(state, policy, freeze, freeze_block, seed, timing).map(Some)
     }
 }
 
 impl Publication {
+    pub(crate) fn checked_window(
+        &self,
+        freeze: &super::ScheduleFreeze,
+        cut: &Cut,
+        lead: u64,
+    ) -> io::Result<PublicationTiming> {
+        let p = self;
+        let timing = PublicationTiming {
+            freeze_signed_slot: cut.freeze_slot,
+            publication_signed_slot: p.publication_slot,
+            publication_clock_slot: p.clock_slot,
+        };
+        if !timing.admits(freeze.first_slot, lead)
+            || (p.generation, p.round) != (cut.generation, cut.round)
+            || (p.generation, p.round) != (freeze.generation, freeze.round)
+            || p.round_ref != cut.round_ref
+            || p.blue <= cut.freeze_blue
+            || p.block == cut.freeze
+            || p.stable_at <= cut.freeze_blue
+            || p.stable_at >= cut.release_from
+            || !(cut.release_from..cut.release_end).contains(&p.accepted_at)
+            || !(cut.release_from..cut.release_end).contains(&p.blue)
+            || p.accepted_at >= p.blue
+            || p.stable_packet.len() != 72 + 3 * crate::palw_tb1::short_freeze::VOTE_BYTES
+            || !p.stable_packet.starts_with(super::SCHEDULE_FREEZE_TAG)
+            || p.release_packet.len() > 20_472
+            || !p.release_packet.starts_with(b"TB1REL01")
+        {
+            return Err(invalid("retained SCHEDULE publication differs from its round, clock or packet bounds"));
+        }
+        Ok(timing)
+    }
+
     pub(crate) fn verify_opening(
         &self,
         route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
         freeze: &super::ScheduleFreeze,
         cut: &Cut,
-    ) -> io::Result<()> {
+        lead: u64,
+    ) -> io::Result<PublicationTiming> {
+        let timing = self.checked_window(freeze, cut, lead)?;
         let p = self;
         let mut keys = Vec::with_capacity(4);
         for seat in 0..4 {
@@ -343,7 +376,7 @@ impl Publication {
             let binding: crate::palw_tb1::common_keys::CommonDutyKeyBinding = route
                 .aux_row(TABLE, &common_keys_row(cut.assignment, seat))
                 .ok_or_else(|| invalid("missing original common duty key"))?;
-            if binding.assignment != cut.assignment || binding.seat != seat {
+            if binding.assignment != cut.assignment || binding.seat != seat || binding.network != freeze.network {
                 return Err(invalid("wrong retained duty key index"));
             }
             keys.push(libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey::new(binding.signing_key));
@@ -372,7 +405,7 @@ impl Publication {
         if marker != p.marker.as_bytes() || actual_seed != p.seed {
             return Err(invalid("retained SCHEDULE certificate or seed mismatch"));
         }
-        Ok(())
+        Ok(timing)
     }
 }
 

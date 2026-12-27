@@ -55,6 +55,13 @@ TB1の通常交代・非常復旧、資本配賦、Job、Ticket、Claim、G14、
 
 [Mainnet初回公開の必須3条件](rfc/0020-devnet-release-and-migration.md#autonomy-gates)は、実受理に基づくTB1日程、停止・満了時に事前認証の範囲内で再開する自律復旧、Job開始前の全資源の一括審査と予約である。復旧のために新規投票、管理者による時刻変更、抽選のやり直しを要求する構成は不合格とする。必要な権限が失われた場合は該当する新規受付だけを止め、既存の義務と独立案件を保護する。
 
+<a id="palw-network-parity"></a>
+### 3網で共通のPALW合意処理（P0・Mainnet初回必須）
+
+Devnet・Testnet・Mainnetは同じ配布バイナリを起動設定で切り替え、同じ契約に同じ状態遷移と会計規則を適用する。Devnet専用の業務ロジックを廃止し、[網固有の識別・認可・発効境界](rfc/0001-principles-and-governance.md#network-profile)を保つ。
+
+隔離Devnetで公開履歴の進み方を再現し、公開版と同じ予約・収録処理を通す。新規TB1は初回から後継まで固定Blueへの依存を解消し、既存契約とT12のG1-316は元の規則を守る。網間の状態遷移・会計の同値を含む[必須7項目](rfc/0020-devnet-release-and-migration.md#palw-network-parity)を検査する。初回Finalと世代交代は別に判定する。設計採択だけで実装完了・実証合格・公開発効を認めない。
+
 ## 3. モデル追加はBFTのみ
 
 新規モデルの正式追加は、共通技術互換と有効なBFT YES定足数に基づく。kernel自動解析のPASS、timeout、別経路のfallbackでは追加しない。BFT採否に数学的証明・品質証明・費用測定の提出を必須としない。未評価はUNKNOWNとして保持する。

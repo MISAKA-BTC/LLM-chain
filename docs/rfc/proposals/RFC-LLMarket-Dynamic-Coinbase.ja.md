@@ -1,6 +1,6 @@
-# RFC提案 — LLMarket Market-Driven Dynamic Coinbase（MDC-24）
+# RFC-0016 技術付録 — LLMarket Market-Driven Dynamic Coinbase（MDC-24）
 
-2026-12-19・**PROPOSED_DESIGN_NOT_ACTIVATED**。対象は[LLMmodel NFT市場](../0016-position-market-and-rewards.md#llmarket-nft-market-performance)と通常Coinbaseの発行予算。係数・金額・時計・失効期間はTestnetで比較する初期案である。
+2026-12-19起案、2026-12-27に**§1〜3の整数計算を採択・公開未発効**。対象は[LLMmodel NFT市場](../0016-position-market-and-rewards.md#llmarket-nft-market-performance)と通常Coinbaseの発行予算。適用値と移行条件は[RFC-0016 §12](../0016-position-market-and-rewards.md#mdc24-mainnet-v4)を優先する。§4以降は統合条件、試算、保護案と公開判定の記録である。
 
 ## 目的と経済循環
 

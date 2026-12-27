@@ -10,6 +10,10 @@ pub(crate) struct Inner {
     /// Time, in milliseconds, at which the cache was last updated
     last_update_time: u64,
 
+    // Only the holder of ordinary_turn can arm publication. An admission
+    // can disarm that particular build without waiting for the builder.
+    publish_for: Option<VirtualStateApproxId>,
+
     /// The optional template
     block_template: Option<Arc<BlockTemplate>>,
 
@@ -20,23 +24,36 @@ pub(crate) struct Inner {
 impl Inner {
     pub(crate) fn new(cache_lifetime: Option<u64>) -> Self {
         let cache_lifetime = cache_lifetime.unwrap_or(DEFAULT_CACHE_LIFETIME);
-        Self { last_update_time: 0, block_template: None, cache_lifetime }
+        Self { publish_for: None, last_update_time: 0, block_template: None, cache_lifetime }
     }
 
     pub(crate) fn clear(&mut self) {
         self.block_template = None;
     }
 
-    pub(crate) fn get_immutable_cached_template(&mut self) -> Option<Arc<BlockTemplate>> {
+    fn retire_expired(&mut self) {
         let now = unix_now();
         // We verify that `now > last update` in order to avoid theoretic clock change bugs
         if now.checked_sub(self.last_update_time).is_none_or(|elapsed| elapsed > self.cache_lifetime) {
             // An unusable cache entry must release its retained reservation
             // before the replacement template asks for capacity.
             self.clear();
-            None
+        }
+    }
+
+    pub(crate) fn get_immutable_cached_template(&mut self) -> Option<Arc<BlockTemplate>> {
+        self.retire_expired();
+        self.block_template.clone()
+    }
+
+    fn observe(&mut self, view: &VirtualStateApproxId) {
+        if self.publish_for.as_ref().is_some_and(|pending| pending != view) {
+            self.publish_for = None;
+        }
+        if self.block_template.as_ref().is_some_and(|template| &template.to_virtual_state_approx_id() != view) {
+            self.clear();
         } else {
-            self.block_template.clone()
+            self.retire_expired();
         }
     }
 
@@ -49,12 +66,43 @@ impl Inner {
 }
 
 pub(crate) struct BlockTemplateCache {
+    ordinary_turn: Mutex<()>,
+    exec_turn: Mutex<()>,
     inner: Mutex<Inner>,
+}
+
+// Serialization is per lane. Neither the pool nor consensus is consulted
+// under inner. There is exactly one ordinary writer from lock to commit,
+// so invalidation needs no wrapping generation or unbounded tombstones.
+pub(crate) struct OrdinaryBuild<'a> {
+    _turn: MutexGuard<'a, ()>,
+    inner: &'a Mutex<Inner>,
+}
+
+impl OrdinaryBuild<'_> {
+    pub(crate) fn get_immutable_cached_template(&self) -> Option<Arc<BlockTemplate>> {
+        self.inner.lock().get_immutable_cached_template()
+    }
+
+    // Local bypass (e.g. a PANEL marker) cannot re-arm an invalidated build.
+    pub(crate) fn discard(&self) {
+        self.inner.lock().clear();
+    }
+
+    pub(crate) fn set_immutable_cached_template(self, template: BlockTemplate) -> Arc<BlockTemplate> {
+        let mut inner = self.inner.lock();
+        if inner.publish_for.take() == Some(template.to_virtual_state_approx_id()) {
+            inner.set_immutable_cached_template(template)
+        } else {
+            // Only the caller that started this build may keep its result.
+            Arc::new(template)
+        }
+    }
 }
 
 impl BlockTemplateCache {
     pub(crate) fn new(cache_lifetime: Option<u64>) -> Self {
-        Self { inner: Mutex::new(Inner::new(cache_lifetime)) }
+        Self { ordinary_turn: Mutex::new(()), exec_turn: Mutex::new(()), inner: Mutex::new(Inner::new(cache_lifetime)) }
     }
 
     // Invalidate the cached template so a freshly admitted tx is included on the next
@@ -65,16 +113,25 @@ impl BlockTemplateCache {
     // selection-loop classifier and picks up the fresh shard instead of serving a
     // stale template for up to the cache lifetime.
     pub(crate) fn clear(&self) {
-        self.inner.lock().clear();
+        let mut inner = self.inner.lock();
+        inner.publish_for = None;
+        inner.clear();
     }
 
-    pub(crate) fn lock(&self, virtual_state_approx_id: VirtualStateApproxId) -> MutexGuard<'_, Inner> {
-        let mut guard = self.inner.lock();
-        if guard.block_template.as_ref().is_some_and(|template| template.to_virtual_state_approx_id() != virtual_state_approx_id) {
-            // If the VirtualStateApproxId is different from ours, our template is likely expired and we should clear it
-            guard.clear();
-        }
-        guard
+    pub(crate) fn lock(&self, view: VirtualStateApproxId) -> OrdinaryBuild<'_> {
+        let turn = self.ordinary_turn.lock();
+        let mut inner = self.inner.lock();
+        inner.observe(&view);
+        inner.publish_for = Some(view);
+        OrdinaryBuild { _turn: turn, inner: &self.inner }
+    }
+
+    // No backlog of expired rounds. A live ordinary template keeps its own
+    // resource reservation, an expired or displaced one must release it.
+    pub(crate) fn try_exec(&self, view: VirtualStateApproxId) -> Option<MutexGuard<'_, ()>> {
+        let turn = self.exec_turn.try_lock()?;
+        self.inner.lock().observe(&view);
+        Some(turn)
     }
 }
 
@@ -110,6 +167,42 @@ mod owner_lifetime_tests {
         // u64::MAX is strictly after every practical unix millisecond clock.
         cache.cache_lifetime = 0;
         cache.last_update_time = if rollback { u64::MAX } else { 0 };
+    }
+
+    #[test]
+    fn exec_turn_cannot_replace_the_ordinary_cache_or_queue_behind_it() {
+        let cache = BlockTemplateCache::new(Some(u64::MAX));
+        let id = || template().to_virtual_state_approx_id();
+        let first = cache.lock(id()).set_immutable_cached_template(template());
+        let ordinary = cache.lock(id());
+        let exec = cache.try_exec(id()).unwrap();
+        assert!(cache.try_exec(id()).is_none());
+        assert!(Arc::ptr_eq(&ordinary.get_immutable_cached_template().unwrap(), &first));
+        drop(exec);
+        assert!(cache.try_exec(id()).is_some());
+        // Admission retires the cached owner immediately, including while
+        // the ordinary builder still holds its turn.
+        cache.clear();
+        assert_eq!(Arc::strong_count(&first), 1);
+        ordinary.discard();
+        cache.clear();
+        let stale = ordinary.set_immutable_cached_template(template());
+        assert_eq!(Arc::strong_count(&stale), 1);
+        assert!(cache.lock(id()).get_immutable_cached_template().is_none());
+        let fresh = cache.lock(id()).set_immutable_cached_template(template());
+        assert_eq!(Arc::strong_count(&fresh), 2);
+    }
+
+    #[test]
+    fn changed_exec_view_revokes_slow_ordinary_writer_even_after_return_to_same_parent() {
+        let cache = BlockTemplateCache::new(Some(u64::MAX));
+        let id = || template().to_virtual_state_approx_id();
+        let ordinary = cache.lock(id());
+        let other = VirtualStateApproxId::new(13, 0.into(), kaspa_consensus_core::BlockHash::from_u64_word(47));
+        drop(cache.try_exec(other).unwrap());
+        drop(cache.try_exec(id()).unwrap());
+        drop(ordinary.set_immutable_cached_template(template()));
+        assert!(cache.lock(id()).get_immutable_cached_template().is_none());
     }
 
     #[test]

@@ -122,7 +122,7 @@ def first_paid_window(geometry, submitted_daa, openings, *, guard_daa):
                 launchAuthorized=False, signingAuthorized=False)
 
 
-def wall_projection(samples, *, prepare_daa, terminal_daa, setup_ms, drive_ms, saved_ms=0):
+def wall_projection(samples, *, prepare_daa, terminal_daa, setup_ms, drive_ms, saved_ms=0, recorded_prepare_daa=None):
     """Estimate wall time from one continuous drive, without projecting authority.
 
     Assume the observed selected DAA rate persists. Only savings from work
@@ -134,13 +134,15 @@ def wall_projection(samples, *, prepare_daa, terminal_daa, setup_ms, drive_ms, s
     require(all(count(v) for v in (prepare_daa, terminal_daa, setup_ms, drive_ms, saved_ms))
             and 0 < prepare_daa < terminal_daa and 0 < setup_ms < drive_ms and len(samples) >= 2,
             'invalid forecast inputs')
+    recorded = prepare_daa if recorded_prepare_daa is None else recorded_prepare_daa
+    require(count(recorded) and recorded>0, 'invalid observed preparation target')
     first, last = samples[0], samples[-1]
     require(first['steps'] == 0 and first['fromTip'] == first['tip']
             and saved_ms <= first['elapsedMs'], 'missing preparation baseline')
     prev = None
     for row in samples:
         require(row['diagnosticOnly'] is True and row['qualification'] is False
-                and row['prepareDaa'] == prepare_daa
+                and row['prepareDaa'] == recorded
                 and all(count(row[k]) for k in ('elapsedMs','daa','steps','deltaDaa','intervalMs')),
                 'wrong timing evidence')
         if prev is not None:
@@ -160,6 +162,10 @@ def wall_projection(samples, *, prepare_daa, terminal_daa, setup_ms, drive_ms, s
         eta = last['elapsedMs'] - saved_ms + ((daa-last['daa'])*elapsed + progress-1)//progress
         return dict(status='budgetRisk' if eta >= limit else 'estimateOnly', estimateMs=eta)
 
-    return dict(prepare=milestone(prepare_daa,setup_ms), terminal=milestone(terminal_daa,drive_ms),
+    result = dict(prepare=milestone(prepare_daa,setup_ms), terminal=milestone(terminal_daa,drive_ms),
                 lastDaa=last['daa'], savedMs=saved_ms, launchAuthorized=False, signingAuthorized=False,
                 qualification=False)
+    if recorded_prepare_daa is not None:
+        result.update(recordedPrepareDaa=recorded, targetPrepareDaa=prepare_daa, targetTerminalDaa=terminal_daa,
+                      observedElapsedMs=elapsed,observedAdvanceDaa=progress)
+    return result

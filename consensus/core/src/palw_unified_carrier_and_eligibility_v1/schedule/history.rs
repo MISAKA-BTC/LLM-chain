@@ -93,8 +93,28 @@ impl ScheduleRound {
     pub fn find_certificate_batch(
         &self, native: &dyn ConsensusApi, parent: Hash64, certificate_blue: u64, marker: Option<&[u8; 64]>,
         prepared: &SchedulePreparation<'_>, timing: ScheduleTimingPlan, limits: PublicationLimits,
-        max_blocks: usize, mut remaining_entries: usize, mut candidate_checks: usize,
+        max_blocks: usize, remaining_entries: usize, candidate_checks: usize,
     ) -> io::Result<Option<FoundBatch>> {
+        self.find_verified_batch(native, parent, certificate_blue, marker, prepared, timing, limits,
+            max_blocks, remaining_entries, candidate_checks).map(|entry| entry.map(|(batch, _)| batch))
+    }
+
+    /// Use the exact marker already reconstructed by the bounded search.
+    /// This never returns a seed or skips the accepting block's verification.
+    pub fn find_template_marker(
+        &self, native: &dyn ConsensusApi, parent: Hash64, certificate_blue: u64,
+        prepared: &SchedulePreparation<'_>, timing: ScheduleTimingPlan, limits: ScheduleLimits,
+    ) -> io::Result<Option<ScheduleTemplateMarker>> {
+        self.find_verified_batch(native, parent, certificate_blue, None, prepared, timing, limits.publication(),
+            usize::try_from(limits.max_span).unwrap_or(usize::MAX), limits.max_entries as usize, limits.max_entries as usize)
+            .map(|entry| entry.map(|(_, verified)| verified))
+    }
+
+    fn find_verified_batch(
+        &self, native: &dyn ConsensusApi, parent: Hash64, certificate_blue: u64, marker: Option<&[u8; 64]>,
+        prepared: &SchedulePreparation<'_>, timing: ScheduleTimingPlan, limits: PublicationLimits,
+        max_blocks: usize, mut remaining_entries: usize, mut candidate_checks: usize,
+    ) -> io::Result<Option<(FoundBatch, ScheduleTemplateMarker)>> {
         let freeze = &prepared.freeze;
         let block = prepared.freeze_block;
         let invalid = |why| Error::new(ErrorKind::InvalidData, why);
@@ -121,7 +141,7 @@ impl ScheduleRound {
                     let found = FoundBatch { stability, carrier, transaction: tx.id(), accepted_in };
                     let batch = found.batch(freeze, block, self.suite, timing);
                     match batch.template_marker(native, parent, certificate_blue, prepared, limits) {
-                        Ok(verified) if marker.is_none() || verified.for_candidate(parent, certificate_blue) == marker => result = Some(found),
+                        Ok(verified) if marker.is_none() || verified.for_candidate(parent, certificate_blue) == marker => result = Some((found, verified)),
                         Ok(_) => (),
                         Err(err) if err.kind() == ErrorKind::InvalidData => (),
                         Err(err) => return Err(err),

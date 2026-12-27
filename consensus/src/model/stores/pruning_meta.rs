@@ -45,6 +45,13 @@ impl PruningMetaStores {
         self.utxoset_position_access.write(BatchDbWriter::new(batch), &pruning_utxoset_position)
     }
 
+    // A batch writer can have populated caches before a failed DB write.
+    // Resume from RocksDB after any uncertain outcome, under the same guard.
+    pub(crate) fn invalidate_serving_cache(&mut self) {
+        self.utxoset_position_access.invalidate_cache();
+        self.utxo_set = self.utxo_set.clone_with_new_cache(CachePolicy::Empty);
+    }
+
     /// Flip the sync flag in the same batch as your other writes
     pub fn set_pruning_utxoset_stable_flag(&mut self, batch: &mut WriteBatch, stable: bool) -> StoreResult<()> {
         self.utxoset_stable_flag_access.write(BatchDbWriter::new(batch), &stable)
@@ -90,6 +97,12 @@ impl PruningMetaStores {
         self.body_missing_anticone_blocks.read().optional().unwrap().unwrap_or(vec![])
     }
 
+    /// A missing marker keeps the historical empty default. Unreadable
+    /// markers cannot establish completion of a GC2 replay import.
+    pub(crate) fn try_is_anticone_fully_synced(&self) -> StoreResult<bool> {
+        Ok(self.body_missing_anticone_blocks.read_with(Vec::is_empty).optional()?.unwrap_or(true))
+    }
+
     // check if there are any body missing blocks remaining in the anticone of the current pruning point
     pub fn is_anticone_fully_synced(&self) -> bool {
         self.get_body_missing_anticone().is_empty()
@@ -105,6 +118,25 @@ mod tests {
     use super::*;
     use kaspa_consensus_core::pruning::PruningImportSessionV1;
     use kaspa_database::{create_temp_db, prelude::ConnBuilder};
+
+    #[test]
+    fn checked_anticone_distinguishes_absent_incomplete_and_unreadable_markers() {
+        let (_lifetime, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+        let mut meta = PruningMetaStores::new(db.clone(), CachePolicy::Empty);
+        assert!(meta.try_is_anticone_fully_synced().unwrap());
+        for missing in [vec![BlockHash::from_u64_word(17)], vec![]] {
+            let expected = missing.is_empty();
+            let mut batch = WriteBatch::default();
+            meta.set_body_missing_anticone(&mut batch, missing).unwrap();
+            db.write(batch).unwrap();
+            meta = PruningMetaStores::new(db.clone(), CachePolicy::Empty);
+            assert_eq!(meta.try_is_anticone_fully_synced().unwrap(), expected);
+        }
+        let key: Vec<u8> = DatabaseStorePrefixes::BodyMissingAnticone.into();
+        db.put(key, [0xff]).unwrap();
+        let reopened = PruningMetaStores::new(db.clone(), CachePolicy::Empty);
+        assert!(reopened.try_is_anticone_fully_synced().is_err());
+    }
 
     #[test]
     fn cached_empty_import_epoch_is_replaced_and_survives_store_reopen() {

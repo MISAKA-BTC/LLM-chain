@@ -3,6 +3,9 @@
 use super::*;
 #[path = "court6h_scope_review.rs"]
 mod scope_review;
+#[path = "court6h_shared_stock.rs"]
+mod shared_stock;
+use crate::palw_tb1::common_role::handover::generation::shared_job_capacity_at;
 use crate::palw_fast_final600::offer::JobOfferV1;
 use crate::palw_state_v2::fast_jobs::{ClaimCapacityHold, JobPhaseV1};
 use crate::palw_tb1::winner_capacity::{ServiceVector, fast_court::FastCourtPolicyV1};
@@ -137,6 +140,12 @@ pub(in crate::palw_state_v2) fn job_capacity_hold(
 fn projected_hold(
     state: &PalwChainStateV2, daa: u64, policy: FastCourtPolicyV1, native: ServiceVector, jobs: usize,
 ) -> Result<Option<ClaimCapacityHold>, PalwStateV2Error> {
+    projected_hold_at(state, daa, policy, native, jobs, false)
+}
+
+fn projected_hold_at(
+    state: &PalwChainStateV2, daa: u64, policy: FastCourtPolicyV1, native: ServiceVector, jobs: usize, shared: bool,
+) -> Result<Option<ClaimCapacityHold>, PalwStateV2Error> {
     if jobs == 0 || jobs > MAX_ACTIVE_SCAN { return Err(bad("invalid Job projection size")); }
     policy.validate().map_err(bad)?;
     let (count, used) = state.fast_court_reserved_service().map_err(bad)?;
@@ -162,6 +171,15 @@ fn projected_hold(
             }));
         }
     }
+    if shared {
+        return shared_stock::material_hold(
+            state.winner_work_material_totals(daa).map_err(bad)?,
+            state.fast_job_shared_stock(daa).map_err(bad)?,
+            policy.work_material_cap().map_err(bad)?,
+            policy.network_stock_bytes,
+            jobs,
+        );
+    }
     let bytes = state.winner_material_shortfall(
         daa, std::iter::repeat_n(policy.work_material_cap().map_err(bad)?, jobs), Some(policy.network_stock_bytes),
     ).map_err(bad)?;
@@ -182,6 +200,7 @@ pub(in crate::palw_state_v2) fn reserve_job_capacity(
     b: &mut TransitionBuilder<'_>,
     point: &PalwBlockContextV2,
     offer: &JobOfferV1,
+    shared: bool,
 ) -> Result<(), PalwStateV2Error> {
     let accepted =
         b.state.fast_cycle_offer(offer.id()).map_err(bad)?.ok_or_else(|| bad("Court capacity needs accepted signed offer"))?;
@@ -193,7 +212,15 @@ pub(in crate::palw_state_v2) fn reserve_job_capacity(
     let policy = lease.profile.court;
     policy.check_native_terms(offer.job.court, offer.job.local, offer.job.split, policy.per_turn).map_err(bad)?;
     let native = b.extras.winner_service_capacity.ok_or_else(|| bad("missing actual native Court supply"))?;
-    super::check_job_capacity(&b.state, point.daa_score, policy, native)?;
+    // Re-evaluate on this ordered prefix, immediately before inserting
+    // the one ACTIVE record. A parent preview is never a capacity grant.
+    if shared {
+        if let Some(hold) = projected_hold_at(&b.state, point.daa_score, policy, native, 1, true)? {
+            return Err(bad(hold));
+        }
+    } else {
+        super::check_job_capacity(&b.state, point.daa_score, policy, native)?;
+    }
     let record=prospective_book(&b.state,point,offer).map_err(bad)?;
     let route = b.state.kernel_route.as_ref().ok_or_else(|| bad("missing route"))?;
     if read::<Book>(route, BOOK, offer.id()).map_err(bad)?.is_some() {
@@ -274,7 +301,8 @@ impl PalwChainStateV2 {
             return Err(io::Error::new(io::ErrorKind::WouldBlock, format!("cycle occupancy {used}/{limit}, requested {jobs}")));
         }
         let native = params.palw_winner_service_capacity_at(daa).ok_or_else(invalid)?;
-        match projected_hold(self, daa, profile.court, native, jobs).map_err(io::Error::other)? {
+        match projected_hold_at(self, daa, profile.court, native, jobs, shared_job_capacity_at(params, daa))
+            .map_err(io::Error::other)? {
             None => Ok(used),
             Some(ClaimCapacityHold::Count { used, limit }) => Err(io::Error::new(io::ErrorKind::WouldBlock,
                 format!("Court phases {used}/{limit}, requested {jobs}"))),
@@ -495,6 +523,27 @@ mod capacity_preflight_tests {
         let mut state = PalwChainStateV2::genesis();
         state.kernel_route = Some(route);
         state
+    }
+
+    #[test]
+    fn selected_batch_respects_inherited_shared_limit_and_releases_only_after_deadline() {
+        let policy = crate::palw_tb1::winner_capacity::fast_court::test_policy();
+        let native = policy.aggregate_per_interval;
+        let bytes = policy.work_material_cap().unwrap();
+        let limit = crate::palw_gc2::shared_court_schedule::SHARED_SUPPLY.retained_bytes;
+        // The old service window elapsed, but its material still owns all
+        // except one share under the smaller shared ceiling.
+        assert!(limit + bytes <= policy.network_stock_bytes);
+        let mut state = legacy_window(5, 9, 18, limit - bytes);
+        assert!(projected_hold_at(&state, 10, policy, native, 1, true).is_err());
+        assert_eq!(projected_hold(&state, 10, policy, native, 2).unwrap(), None);
+        state.last_point = Some(PalwBlockContextV2 { block: Hash64::from_u64_word(3), blue_score: 9, daa_score: 10, subsidy: 0 });
+        let before = state.kernel_route.clone();
+        assert_eq!(projected_hold_at(&state, 10, policy, native, 1, true).unwrap(), None);
+        assert_eq!(projected_hold_at(&state, 18, policy, native, 2, true).unwrap(),
+            Some(ClaimCapacityHold::SharedMaterial { bytes: bytes.into() }));
+        assert_eq!(projected_hold_at(&state, 19, policy, native, 2, true).unwrap(), None);
+        assert_eq!(state.kernel_route, before);
     }
 
     #[test]

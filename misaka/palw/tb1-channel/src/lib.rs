@@ -10,6 +10,9 @@ use sha3::{Digest, Sha3_512};
 use std::io::{self, Read, Write};
 use zeroize::Zeroizing;
 
+mod progress;
+pub use progress::Progress;
+
 const DOMAIN: &[u8] = b"MISAKA/private/TB1/VSS/channel/v1";
 const COMMON_SIGN_CONTEXT: &[u8] = b"MISAKA/TB1/common/channel/ML-DSA-87/v1";
 const SIGN_CONTEXT: &[u8] = b"MISAKA/TB1/VSS/channel/v1";
@@ -160,36 +163,13 @@ impl Record {
         sender: &K,
         recipient: &K::Public,
         body: &[u8],
-        signature_context: &[u8],
+        signature_context: &'static [u8],
     ) -> io::Result<()> {
-        if body.len() != self.bytes {
-            return Err(invalid("VSS body length differs from record"));
-        }
-        let context = self.context(K::public_bytes(sender.local_public()), K::public_bytes(recipient));
-        let pk = MlKem768PublicKey::from(read::<PK>(stream)?);
-        let offer = digest(&[b"offer", &context, pk.as_slice()]);
-        K::verify(stream, recipient, &offer, signature_context)?;
-        if !mlkem768::validate_public_key(&pk) {
-            return Err(invalid("invalid TB1 ML-KEM public key"));
-        }
-        let (ct, secret) = mlkem768::encapsulate(&pk, random()?);
-        let transcript = digest(&[b"exchange", &offer, ct.as_slice()]);
-        let keys = Keys::new(secret, &transcript)?;
-        stream.write_all(ct.as_slice())?;
-        sender.write_signature(stream, &transcript, signature_context)?;
-        stream.flush()?;
-        hmac::verify(&keys.confirm, &transcript, &read::<CONFIRM>(stream)?)
-            .map_err(|_| invalid("TB1 receiver key confirmation failed"))?;
-        let mut encrypted = Zeroizing::new(body.to_vec());
-        // This fresh encapsulation supplies a one-record traffic key. Retrying
-        // the same Record runs the handshake again; this key is never retained.
-        keys.traffic
-            .seal_in_place_append_tag(aead::Nonce::assume_unique_for_key([0; 12]), aead::Aad::from(transcript), &mut *encrypted)
-            .map_err(|_| invalid("TB1 encryption failed"))?;
-        stream.write_all(&encrypted)?;
-        stream.flush()?;
-        let receipt = digest(&[b"accepted", &transcript, body]);
-        hmac::verify(&keys.confirm, &receipt, &read::<CONFIRM>(stream)?).map_err(|_| invalid("TB1 record acknowledgement failed"))
+        if body.len() != self.bytes { return Err(invalid("VSS body length differs from record")); }
+        let state = Progress::begin(self, sender, recipient, Some(Zeroizing::new(body.to_vec())), signature_context)?;
+        let pending = state.run(self, stream, sender, recipient, |_| Err(invalid("unexpected delivery on TB1 sender")))?;
+        if pending.is_some() { return Err(io::ErrorKind::WouldBlock.into()); }
+        Ok(())
     }
 
     /// A new ephemeral KEM key binds every call, including retries. The
@@ -220,31 +200,16 @@ impl Record {
         recipient: &K,
         sender: &K::Public,
         accept: impl FnOnce(&[u8]) -> io::Result<T>,
-        signature_context: &[u8],
+        signature_context: &'static [u8],
     ) -> io::Result<T> {
-        let context = self.context(K::public_bytes(sender), K::public_bytes(recipient.local_public()));
-        let kem = mlkem768::generate_key_pair(random()?);
-        let offer = digest(&[b"offer", &context, kem.pk()]);
-        stream.write_all(kem.pk())?;
-        recipient.write_signature(stream, &offer, signature_context)?;
-        stream.flush()?;
-        let ct = MlKem768Ciphertext::from(read::<CT>(stream)?);
-        let transcript = digest(&[b"exchange", &offer, ct.as_slice()]);
-        K::verify(stream, sender, &transcript, signature_context)?;
-        let keys = Keys::new(mlkem768::decapsulate(kem.private_key(), &ct), &transcript)?;
-        stream.write_all(hmac::sign(&keys.confirm, &transcript).as_ref())?;
-        stream.flush()?;
-        let mut sealed = Zeroizing::new(vec![0; self.bytes + aead::AES_256_GCM.tag_len()]);
-        stream.read_exact(&mut sealed)?;
-        keys.traffic
-            .open_in_place(aead::Nonce::assume_unique_for_key([0; 12]), aead::Aad::from(transcript), &mut sealed)
-            .map_err(|_| invalid("TB1 data authentication failed"))?;
-        sealed.truncate(self.bytes);
-        let accepted = accept(&sealed)?;
-        let receipt = digest(&[b"accepted", &transcript, &sealed]);
-        stream.write_all(hmac::sign(&keys.confirm, &receipt).as_ref())?;
-        stream.flush()?;
-        Ok(accepted)
+        let state = Progress::begin(self, recipient, sender, None, signature_context)?;
+        let mut delivered = None;
+        let pending = state.run(self, stream, recipient, sender, |body| {
+            delivered = Some(accept(body)?);
+            Ok(())
+        })?;
+        if pending.is_some() { return Err(io::ErrorKind::WouldBlock.into()); }
+        delivered.ok_or_else(|| invalid("missing TB1 record delivery"))
     }
 }
 

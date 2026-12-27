@@ -250,7 +250,7 @@ pub struct FactsWorkV1{
     pub program:std::sync::Arc<Vec<u8>>,
 }
 impl FactsWorkV1{
-    pub fn read(params:&crate::config::params::Params,state:&PalwChainStateV2,claim:Hash64,candidate_daa:u64,
+    pub fn read(params:&crate::config::params::Params,native:&dyn crate::api::ConsensusApi,state:&PalwChainStateV2,claim:Hash64,candidate_daa:u64,
         original:&Block,close:&Block)->io::Result<Option<Self>>{
         if state.minimal_work_fault(claim)?.is_some()||state.minimal_failed_review(claim)?.is_some()
             ||state.fast_final_payload_release(claim)?.is_some(){return Ok(None)}
@@ -260,12 +260,9 @@ impl FactsWorkV1{
         let offer=state.minimal_review_original_offer(claim)?.ok_or_else(||invalid("CCU evidence lost original offer"))?;
         let lease=state.fast_cycle_lease(offer.offer.lease)?.ok_or_else(||invalid("CCU evidence lost original lease"))?;
         if params.palw_fast_final600_at(candidate_daa).is_none_or(|p|p.id()!=offer.offer.profile){return Ok(None)}
-        let now=lease.profile.origin_ms.checked_add(state.selected_rate_clock_ms()?.ok_or(io::ErrorKind::WouldBlock)?)
-            .ok_or_else(||invalid("CCU evidence selected clock overflow"))?;
-        let allowed=match state.fast_public_window(claim)?{
-            Some(window)=>window.contains(now)||state.fast_court_window(claim)?.is_some_and(|w|w.noticed&&w.filing_open()),
-            None=>now<set.original_deadline_ms&&candidate_daa<=set.original_deadline_daa,
-        };
+        let now=crate::palw_state_v2::fast_jobs::inclusion_clock(params,native,state,&lease.profile)?.0;
+        let allowed=state.fast_court_window(claim)?.is_some_and(|w|
+            w.work_facts_open_at(now,candidate_daa,set.original_deadline_ms,set.original_deadline_daa));
         if !allowed||candidate_daa>=lease.lease.original_evidence_until_exclusive_daa{return Ok(None)}
         let facts=state.minimal_review_facts(claim)?.ok_or_else(||invalid("CCU evidence lost original signed facts"))?;
         let checked=state.verify_retained_canonical_job_work(claim,&facts)?;

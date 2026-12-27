@@ -1150,6 +1150,9 @@ async fn register_remote(
     };
     let min = remote_args.min_agree().min(urls.len());
     let timeout = Duration::from_secs(walk.ctx.timeout_secs.clamp(2, 15));
+    crate::wallet::ordinary_locks::lifecycle_signed(&walk.node.nv, &tx).await.map_err(|e| {
+        Halt::Blocked(Finding::error("E-FUNDS-UNREAD", exit::FUNDS, "Registration funding unavailable").current(e.msg))
+    })?;
     let report = remote::relay(&walk.profile.network, &urls, &tx, min, timeout).await.map_err(|e| {
         Halt::Blocked(Finding::error("E-RELAY", exit::COMPONENT_DOWN, "Too few nodes took the signed carrier").current(e))
     })?;

@@ -86,6 +86,7 @@ mod bond_declarations;
 mod market_exit;
 #[cfg(feature = "private-integration-config")]
 pub(crate) mod recovery_funds;
+pub(super) mod moe3_debits;
 mod fast_job;
 mod review_fee;
 use kaspa_consensus_core::palw_state_v2::gc2_dealer_publication::{Gc2StageDebit,VerifiedGc2StageTransfer};
@@ -1463,8 +1464,7 @@ impl VirtualStateProcessor {
         ctx.batch_protected_before = None;
         // Open the same selected ancestor as the external cash gate, including
         // on blocks without a cash spend. A local publication stop is not a vote.
-        if self.native_redemption_params_v33.palw_batch_auction
-            .is_some_and(|p| p.mdc.is_some() && pov_daa_score >= p.activation_daa)
+        if self.native_redemption_params_v33.palw_market_book_at(pov_daa_score).is_some_and(|p| p.mdc.is_some())
             && let Some(policy) = self.native_redemption_params_v33.palw_tx_profile_at(pov_daa_score)
         {
             let gate = market_exit::ExitGate::prepare(self, selected_parent, case_source_state, gc2, policy.market.max_blocks)?;
@@ -1638,7 +1638,7 @@ impl VirtualStateProcessor {
             // Reserve before accepting a deposit. A skipped buy contributes no fee, input spend,
             // output or MuHash. Transactions in one body are already validated as independent.
             let mut body_slots = available_refund_slots;
-            let batch_active=self.native_redemption_params_v33.palw_batch_auction.filter(|p|pov_daa_score>=p.activation_daa);
+            let batch_active=self.native_redemption_params_v33.palw_market_book_at(pov_daa_score);
             if current_market && validated_transactions.iter().any(|(tx, _)| buy_candidate(tx.tx, self.genesis.hash)
                 || (batch_active.is_some() && tx.tx.payload.starts_with(kaspa_consensus_core::palw_state_v2::moe3_order::batch::TAG))) {
                 let state = case_source_state.ok_or_else(|| NativeCoverageV1::unsupported::<Self>("MOE3 refund admission", "selected PALW state unavailable"))?;
@@ -2242,20 +2242,15 @@ impl VirtualStateProcessor {
         self.apply_slashing_side_effects(ctx, selected_parent_utxo_view, selected_parent_bond_view, pov_daa_score);
         // The selected parent's award coinbase enters this mergeset. A market fill
         // or expiry can spend the change from the service debit in the same transition.
-        let service = ctx.moe3_service_debit.map(|d| (d.reference, d.source_daa, d.outpoint, d.input_sompi, d.service_sompi, d.market_input()));
         let fail = |why: &str| NativeCoverageV1::unsupported::<Self>("MOE3 issued funding", why);
-        let market = ctx.moe3_market_burn.map(|b| {
-            if b.deadline >= pov_daa_score || b.claim != b.reference.claim { return Err(fail("invalid MOE3 expiry authority")); }
-            Ok((b.reference, b.source_daa, b.outpoint, b.input_sompi, b.burned_sompi, b.remainder_output()))
-        }).transpose()?;
-        let reserves = ctx.moe3_reserve_debits.iter().map(|r| (r.reference, r.source_daa, r.outpoint, r.input_sompi, r.reserve_sompi, r.remainder_output()));
-        for (reference, source_daa, input, input_sompi, debit, change) in service.into_iter().chain(reserves).chain(market) {
+        let debits = moe3_debits::ordered(
+            ctx.moe3_service_debit, &ctx.moe3_reserve_debits, ctx.moe3_market_burn, pov_daa_score,
+        ).map_err(fail)?;
+        for debit in debits {
+            let (input, change) = (debit.input, debit.change);
             let composed = selected_parent_utxo_view.compose(&ctx.mergeset_diff);
             let entry = composed.get(&input).ok_or_else(|| fail("reserved coinbase output missing"))?;
-            if !self.native_redemption_params_v33.moe3_market_burn_active(source_daa)
-                || !entry.is_coinbase || entry.amount != input_sompi || debit == 0 || debit > entry.amount
-                || entry.amount.checked_sub(debit) != Some(change.map_or(0, |(_, value)| value))
-                || entry.script_public_key != kaspa_consensus_core::palw_state_v2::moe3_award::source_script(self.genesis.hash, reference, true) {
+            if !self.native_redemption_params_v33.moe3_market_burn_active(debit.source_daa) || !debit.matches(self.genesis.hash, &entry) {
                 return Err(fail("debit differs from its bound coinbase output"));
             }
             if change.is_some_and(|(out, _)| composed.get(&out).is_some()) { return Err(fail("duplicate MOE3 funding remainder")); }
@@ -3005,13 +3000,7 @@ impl VirtualStateProcessor {
             .ok_or(PrivateMoe2AwardMalformed("MOE3 source subsidy already allocated"))?};
         let actual=minimal.as_ref().map_or(c,|q|q.issued_sompi);
         let coinbase = txs.first().filter(|tx| tx.is_coinbase()).ok_or(PrivateMoe2AwardMalformed("MOE3 award coinbase absent"))?;
-        let mut deposits = coinbase.outputs.iter().enumerate().filter(|(_, out)| out.script_public_key == script && out.value >= actual);
-        let (index, output) = deposits.next().ok_or(PrivateMoe2AwardMalformed("MOE3 source output missing"))?;
-        let index = u32::try_from(index).map_err(|_| PrivateMoe2AwardMalformed("MOE3 funding output index overflow"))?;
-        let funding = TransactionOutpoint::new(coinbase.id(), index);
-        if deposits.next().is_some() {
-            return Err(PrivateMoe2AwardMalformed("MOE3 source requires one identifiable funded output"));
-        }
+        let (funding, output_value) = moe3_debits::award_output(coinbase, &script, actual).map_err(PrivateMoe2AwardMalformed)?;
         reference.check_parent_unspent(parent).map_err(PrivateMoe2AwardMalformed)?;
         reference.check_parent_reservation(parent, header.daa_score).map_err(PrivateMoe2AwardMalformed)?;
         let (slot, price) = self.read_private_moe2_reserved_terms(parent_hash, source)?;
@@ -3033,7 +3022,7 @@ impl VirtualStateProcessor {
                 .map_err(Self::minimal_reward_error_v1)?
                 .ok_or(PrivateMoe2AwardMalformed("minimal award lacks authenticated confirmation proof"))?)
         }else{None};
-        Award::from_work(parent, &anchor, slot, c, funding, output.value, expiry_burn, &work,
+        Award::from_work(parent, &anchor, slot, c, funding, output_value, expiry_burn, &work,
             self.native_redemption_params_v33.palw_current_protocol_cut(),minimal_proof.as_ref())
             .map(Some).map_err(PrivateMoe2AwardMalformed)
     }
@@ -3447,6 +3436,10 @@ impl VirtualStateProcessor {
             self.qf1_source_transactions(hash).map(|body| kaspa_consensus_core::block::Block::from_arcs(header, body)));
         match local {
             Err(missing @ StoreError::KeyNotFound(_)) => state.qf1_retained_source_body(hash)
+                .and_then(|row| match row {
+                    Some(body) => Ok(Some(body)),
+                    None => crate::model::stores::qf1_legacy::read(&self.db, hash),
+                })
                 .map_err(|e| match e.kind() {
                     std::io::ErrorKind::InvalidData => StoreError::DataInconsistency(e.to_string()),
                     _ => StoreError::LocalResourceUnavailable(e.to_string()),
@@ -3459,7 +3452,11 @@ impl VirtualStateProcessor {
         -> Result<kaspa_consensus_core::block::BlockTransactionsV3, kaspa_database::prelude::StoreError> {
         match self.block_transactions_store.get(hash) {
             Err(missing @ kaspa_database::prelude::StoreError::KeyNotFound(_)) =>
-                self.qf1_source_bodies.read().get(&hash).map(|row| row.2.clone()).ok_or(missing),
+                crate::model::stores::qf1_legacy::read(&self.db,hash)
+                        .map_err(|e| match e.kind() {
+                            std::io::ErrorKind::InvalidData => kaspa_database::prelude::StoreError::DataInconsistency(e.to_string()),
+                            _ => kaspa_database::prelude::StoreError::LocalResourceUnavailable(e.to_string()),
+                        })?.map(|body|body.transactions).ok_or(missing),
             other => other,
         }
     }
@@ -3508,9 +3505,6 @@ impl VirtualStateProcessor {
                         NativeDecodeErrorV1::Resource(why) => PalwLocalTransitionFaultV1::Resource(why),
                         NativeDecodeErrorV1::Decode(()) => PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::StoreUnreadable),
                     })?
-            }
-            Err(error @ kaspa_database::prelude::StoreError::KeyNotFound(_)) => {
-                Some(self.qf1_imported_material.read().get(&public.original_block).ok_or_else(|| read_fault("body", error))?.1)
             }
             Err(error) => return Err(read_fault("body", error)),
         };

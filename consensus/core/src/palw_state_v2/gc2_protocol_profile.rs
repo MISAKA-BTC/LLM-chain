@@ -38,6 +38,10 @@ pub(crate) fn read_public_activation(
     let activation: PublicActivationV1 = borsh::from_slice(raw)?;
     activation.validate().map_err(|_| invalid())?;
     if read(route)?.map(|row| row.manifest) != Some(activation.manifest) { return Err(invalid()) }
+    if activation.is_mainnet() {
+        let stage = public_court::read_stage(route)?.ok_or_else(invalid)?;
+        activation.validate_court_stage(&stage).map_err(|_| invalid())?;
+    }
     Ok(Some(activation))
 }
 
@@ -126,6 +130,9 @@ pub(crate) fn read_minimal_contract(route: &crate::palw_kernel_route_v1::PalwKer
     let value = MinimalContract::decode(PUBLIC_MINIMAL_KEY, raw)?;
     let MinimalContract::Public(descriptor) = value else { return Err(invalid()); };
     descriptor.validate_for_public(&public)?;
+    if descriptor.version == crate::palw_gc2::public_minimal_activation_v1::MAINNET_EXEC_VERSION {
+        descriptor.check_exec_market(&public, public_court::read_stage(route)?.as_ref())?;
+    }
     Ok(Some(value))
 }
 
@@ -272,12 +279,15 @@ pub(super) fn validate_snapshot(
     let public = read_public_activation(route)?;
     read_capacity(route)?;
     read_minimal_contract(route)?;
-    if let Some(stage) = public_court::read_stage(route)? {
+    let court = public_court::read_stage(route)?;
+    if public.is_some_and(|a| a.is_mainnet()) && court.is_none() { return Err(invalid()); }
+    if let Some(stage) = court {
         if profile.is_some() {
             public.ok_or_else(invalid)?.validate_court_stage(&stage).map_err(|_| invalid())?;
         }
     }
-    if profile.is_some_and(|row| row.manifest.genesis == crate::config::genesis::PALW_T12_GENESIS.hash)
+    if profile.is_some_and(|row| row.manifest.genesis == crate::config::genesis::PALW_T12_GENESIS.hash
+        || crate::palw_gc2::public_activation::mainnet_scope(row.manifest.network, row.manifest.genesis))
         && public.is_none()
     {
         return Err(invalid());

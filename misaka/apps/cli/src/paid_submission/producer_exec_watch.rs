@@ -13,7 +13,7 @@ use kaspa_consensus_core::{
     tx::{Transaction, TransactionOutpoint},
 };
 use kaspa_rpc_core::api::rpc::RpcApi;
-use misaka_cli::paid_hex64::{Funding, read};
+use misaka_cli::paid_hex64::{Funding, read, exec_payment::{self, Payment}};
 use misaka_palw_sdk::state_carriage_rpc::read_with_transport_retry;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
@@ -105,6 +105,15 @@ struct Inputs {
     panel_fees: HashSet<TransactionOutpoint>,
     signer_digest: Hash64,
     digest: Hash64,
+}
+
+pub(super) fn direct_inputs(
+    funding: &Path, signers: &Path,
+) -> Result<(Hash64, Funding, Vec<panel_directions::Signer>), CliError> {
+    let (inputs, fee, group) = Inputs::snapshot(
+        funding.canonicalize().map_err(error)?, signers.canonicalize().map_err(error)?, None,
+    )?;
+    Ok((inputs.digest, fee, group))
 }
 
 impl Inputs {
@@ -247,11 +256,36 @@ pub(super) struct AssemblyGrant<'a> {
     attempt_path: &'a Path,
     plan_path: &'a Path,
     original: Option<&'a AssemblyPlan>,
-    watch_until_daa: u64,
+    pub(super) watch_until_daa: u64,
 }
 
 impl AssemblyGrant<'_> {
-    pub(super) fn resuming(&self) -> bool { self.original.is_some() }
+    // Version 2 always journals the producer intent before committing
+    // inventory. A crash with just the plan and scope is still unsigned.
+    // Once a completed fee exists, lost holds may never be reconstructed.
+    pub(super) fn inventory_mode(&self) -> Result<super::super::grant_book::Mode, CliError> {
+        use super::super::grant_book::Mode;
+        let Some(plan) = self.original else { return Ok(Mode::Fresh) };
+        if plan.version == 1 { return Ok(Mode::LegacyReplay); }
+        if plan.version != 2 { return Err(error("unknown shared EXEC assembly plan version")); }
+        let dir = self.attempt_path.with_file_name("signing");
+        let reserved = optional_json::<Attempt>(self.attempt_path, 8192)?.is_some();
+        if !reserved && !dir.try_exists().map_err(error)? { return Ok(Mode::Fresh); }
+        for entry in fs::read_dir(&dir).map_err(error)? {
+            if entry.map_err(error)?.file_name() == "scope.json" { continue; }
+            if !reserved { return Err(error("protected stop: shared EXEC signing stages lost their attempt")); }
+            signing_journal::Journal::resume(&dir, signing_journal::digest(plan)?)?;
+            for part in ["intent", "completed"] {
+                let file = dir.join(format!("producer-fee.{part}.json"));
+                if !file.symlink_metadata().map_err(error)?.is_file() {
+                    return Err(error("protected stop: incomplete shared EXEC producer fee"));
+                }
+            }
+            // The exact request and result must still pass Journal::inspect.
+            return Ok(Mode::Held);
+        }
+        Ok(Mode::Fresh)
+    }
 
     pub(super) fn assignment(&self) -> Hash64 { self.schedule.assignment }
 
@@ -287,7 +321,8 @@ impl AssemblyGrant<'_> {
             return Err(error("protected stop: legacy EXEC attempt has no staged signing plan; recover its original completed packet"));
         }
         let plan = AssemblyPlan {
-            version:1, params:params.consensus_params_id(), consensus_schedule:params.consensus_schedule_id(),
+            version:self.original.map_or(2, |plan|plan.version),
+            params:params.consensus_params_id(), consensus_schedule:params.consensus_schedule_id(),
             isolated_profile:params.isolated_gc2_profile().map(|profile| profile.id()), blue, daa,
             watch_until_daa:self.watch_until_daa, attempt:attempt.clone(), stages:stages.to_vec(),
         };
@@ -319,7 +354,7 @@ fn check_plan(
     plan: &AssemblyPlan, attempt: Option<&Attempt>, schedule: &Schedule, inputs: &Inputs,
     params: &kaspa_consensus_core::config::params::Params, until: u64,
 ) -> CliResult {
-    if plan.version != 1 || plan.params != params.consensus_params_id()
+    if !matches!(plan.version, 1 | 2) || plan.params != params.consensus_params_id()
         || plan.consensus_schedule != params.consensus_schedule_id()
         || plan.isolated_profile != params.isolated_gc2_profile().map(|profile| profile.id())
         || plan.watch_until_daa != until || plan.attempt.genesis != params.genesis.hash
@@ -409,8 +444,8 @@ fn restore_packet(
 
 async fn accepted_close(
     node: &wallet::NodeView, view: &PalwStateCarriageVerifiedV1, schedule: &Schedule,
-    attempt: &Attempt, stage: &SignedStage, completed: Option<Hash64>,
-) -> Result<Option<Hash64>, CliError> {
+    attempt: &Attempt, stage: &SignedStage, completed: Option<Hash64>, tip: Hash64,
+) -> Result<Option<(Hash64, Payment)>, CliError> {
     let indexed = view.state.tb1_short_freeze(schedule.round_ref).map_err(error)?.map(|[_, block, _]| block);
     let mut candidates = Vec::new();
     if let Some(block) = completed { candidates.push(block); }
@@ -444,7 +479,8 @@ async fn accepted_close(
             ExecCloseCarrier::read_accepted_registration(&body, &receipt, *slot)
                 .map_err(|e| error(format!("selected EXEC registration: {e:?}")))?;
         }
-        return Ok(Some(block));
+        let payment = exec_payment::observe(&node.client, &node.params, &view.state, &body, tip).await.map_err(error)?;
+        return Ok(Some((block, payment)));
     }
     Ok(None)
 }
@@ -457,7 +493,7 @@ fn status(last: &mut Option<(Hash64, &'static str)>, tip: Hash64, assignment: As
 }
 
 async fn run_grant(
-    ctx: &Ctx, node: &wallet::NodeView, grant: &Grant, inputs: &Inputs, inbox: &Path, directory: &Path,
+    ctx: &Ctx, node: &mut wallet::NodeView, grant: &Grant, inputs: &Inputs, inbox: &Path, directory: &Path,
     checkpoint: Option<PaidCheckpoint>, resolved: &mut HashSet<Hash64>, observed: &mut [Observed],
     reserved: &HashSet<TransactionOutpoint>,
 ) -> CliResult {
@@ -551,10 +587,20 @@ async fn run_grant(
             }
         }
         if let (Some(schedule), Some(attempt), Some(stage)) = (&schedule, &attempt, &saved) {
-            if let Some(close) = accepted_close(node, view, schedule, attempt, stage, completed).await? {
+            if let Some((close, payment)) = accepted_close(node, view, schedule, attempt, stage, completed, tip).await? {
                 if worker_sink(node).await? != tip { continue; }
                 if completed.is_some_and(|prior| prior != close) {
                     return Err(error("selected EXEC close replaced the previously observed receipt; preserve the original freeze"));
+                }
+                if payment != Payment::Accepted {
+                    status(&mut last_status, tip, grant.assignment, payment.reason());
+                    if header.daa_score >= grant.watch_until_daa || view.parent_daa >= schedule.deadline_daa {
+                        return Err(error(format!("{} at EXEC observation deadline; preserve the signed packet", payment.reason())));
+                    }
+                    // A selected close awaiting payment history may never
+                    // fall through into the submission branch.
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    continue;
                 }
                 pin_json(&completion_path, &close)?;
                 println!("{}", serde_json::json!({"outcome":"shared_exec_accepted","assignment":schedule.assignment,
@@ -611,6 +657,20 @@ async fn run_grant(
                             plan_path:&plan_path, original:plan.as_ref(), watch_until_daa:grant.watch_until_daa };
                         let result = assemble_stages(node, tip, stages,
                             &inputs.funding, &inputs.signers, &packet, Some(&guard)).await;
+                        if let Ok(super::Assembly::Wait(reason)) = &result {
+                            // V2 can have a durable plan but no producer intent. Preserve that
+                            // exact plan and retry the funding review within its original window.
+                            if !plan.as_ref().is_some_and(|p|p.version==2)
+                                && (plan.is_some() || attempt.is_some() || attempt_path.try_exists().map_err(error)?
+                                    || plan_path.try_exists().map_err(error)?) {
+                                return Err(error("protected stop: shared EXEC wait cannot replace a saved signing plan"));
+                            }
+                            status(&mut last_status, tip, grant.assignment, *reason);
+                            // A pending spend can disappear at an unchanged parent.
+                            // Re-enter the original schedule and watch limits.
+                            tokio::time::sleep(Duration::from_millis(500)).await;
+                            continue;
+                        }
                         if let Err(e) = result {
                             // Before a durable plan, a moving parent is a wait. A retained
                             // plan or reservation never authorizes a replacement freeze.
@@ -658,11 +718,19 @@ async fn audit_observed(
 ) -> CliResult {
     for observation in observed {
         let current = accepted_close(node, view, &observation.schedule, &observation.attempt,
-            &observation.stage, Some(observation.close)).await?;
-        if current.is_some_and(|close| close != observation.close) {
+            &observation.stage, Some(observation.close), tip).await?;
+        if current.is_some_and(|(close, _)| close != observation.close) {
             return Err(error("observed EXEC receipt was replaced by another close; retain the original outbox"));
         }
-        let present = current == Some(observation.close);
+        if let Some((_, payment @ (Payment::HistoryUnavailable | Payment::SelectionChanged | Payment::WaitingForChild))) = current {
+            // A missing read cannot revoke an earlier observation, nor can it
+            // count as the successful last observation of the entire session.
+            if daa >= observation.watch_until_daa && worker_sink(node).await? == tip {
+                return Err(error(format!("{} at EXEC watch limit; keep the original grant", payment.reason())));
+            }
+            continue;
+        }
+        let present = current == Some((observation.close, Payment::Accepted));
         if present != observation.present {
             println!("{}", serde_json::json!({"outcome":"shared_exec_observation_changed","assignment":observation.schedule.assignment,
                 "close":observation.close,"present":present,"finalized":false,"sink":tip,
@@ -688,6 +756,7 @@ async fn watch_observed(
             if let Some(anchor) = checkpoint { anchor.check(node).await?; }
             if worker_sink(node).await? != tip { continue; }
             audit_observed(node, &view, header.daa_score, tip, observed).await?;
+            if worker_sink(node).await? != tip { continue; }
             if observed.iter().all(|entry| header.daa_score >= entry.watch_until_daa) {
                 println!("{}", serde_json::json!({"outcome":"shared_exec_watch_complete","sink":tip,
                     "observed":observed.len(),"finalized":false}));
@@ -703,7 +772,7 @@ async fn run_session(
     ctx: &Ctx, manifest_bytes: &[u8], manifest: &Manifest, inputs: &[Inputs], inbox: &Path,
     root: &Path, checkpoint_pin: Option<PaidCheckpointPin>, mut reserved: HashSet<TransactionOutpoint>,
 ) -> CliResult {
-    let node = wallet::connect(ctx).await?;
+    let mut node = wallet::connect(ctx).await?;
     let result = async {
         check_paid_profile(&node).await?;
         if node.params.genesis.hash != manifest.genesis { return Err(error("EXEC manifest belongs to another genesis")); }
@@ -729,7 +798,7 @@ async fn run_session(
             let directory = root.join(grant.assignment.directory_name());
             fs::create_dir_all(&directory).map_err(error)?;
             File::open(root).and_then(|parent| parent.sync_all()).map_err(error)?;
-            run_grant(ctx, &node, grant, inputs, inbox, &directory, checkpoint, &mut resolved, &mut observed, &reserved).await?;
+            run_grant(ctx, &mut node, grant, inputs, inbox, &directory, checkpoint, &mut resolved, &mut observed, &reserved).await?;
             if let Some(close) = optional_json::<Hash64>(&directory.join("accepted.json"), 1024)? {
                 let schedule = optional_json(&directory.join("schedule.json"), 4096)?
                     .ok_or_else(|| error("observed EXEC has no original schedule"))?;
@@ -920,6 +989,25 @@ mod tests {
     }
 
     #[test]
+    fn fresh_shared_exec_checks_program_witness_but_a_saved_plan_keeps_its_original() {
+        let point = TransactionOutpoint::new(Hash64::from_u64_word(8), 0);
+        let mut wire = program(1, point);
+        let first = Transaction::try_from(wire.clone()).unwrap();
+        wire.inputs[0].signature_script = vec![1];
+        let changed = Transaction::try_from(wire).unwrap();
+        assert_eq!(first.id(), changed.id());
+        let mut programs = std::collections::BTreeMap::new();
+        let select = super::super::select_program;
+        let descriptor = select(&mut programs, &first).unwrap();
+        let check = super::super::check_program_witnesses;
+        assert!(check(&programs, &[vec![first.clone(), first.clone()]]).is_ok());
+        assert!(check(&programs, &[vec![first.clone()], vec![changed.clone()]]).is_err());
+        assert!(check(&programs, &[vec![changed.clone()], vec![first.clone()]]).is_err());
+        assert!(select(&mut programs, &changed).is_ok());
+        assert!(std::ptr::eq(programs[&descriptor], &first));
+    }
+
+    #[test]
     fn exec_pending_plan_reserves_only_canonical_program_inputs_before_other_jobs() {
         let (_, _, _, mut plan) = plan_fixture();
         let dir = tempfile::tempdir().unwrap();
@@ -984,6 +1072,32 @@ mod tests {
         assert!(check_plan(&replacement, None, &schedule, &inputs, &params, 35).is_err());
         assert!(check_plan(&plan, None, &schedule, &inputs, &params, 36).is_err());
         inputs.digest = Hash64::from_u64_word(97);
+        assert!(check_plan(&plan, None, &schedule, &inputs, &params, 35).is_err());
+    }
+
+    #[test]
+    fn interrupted_manifest_plan_never_restores_an_ambiguous_signing_intent() {
+        use super::super::super::grant_book::Mode;
+        let (params, schedule, inputs, mut plan) = plan_fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let attempt_path = dir.path().join("attempt.json");
+        let plan_path = dir.path().join("assembly-plan.json");
+        let reserved = HashSet::from([inputs.fee]);
+        let request = serde_json::json!({"fee":inputs.fee,"payload":plan.attempt.carrier});
+        let grant = AssemblyGrant { schedule:&schedule, inputs:&inputs, reserved:&reserved, attempt_path:&attempt_path,
+            plan_path:&plan_path, original:Some(&plan), watch_until_daa:35 };
+        assert!(grant.inventory_mode().unwrap()==Mode::LegacyReplay);
+        plan.version = 2;
+        check_plan(&plan, Some(&plan.attempt), &schedule, &inputs, &params, 35).unwrap();
+        let grant = AssemblyGrant { schedule:&schedule, inputs:&inputs, reserved:&reserved, attempt_path:&attempt_path,
+            plan_path:&plan_path, original:Some(&plan), watch_until_daa:35 };
+        assert!(grant.inventory_mode().unwrap()==Mode::Fresh);
+        let journal = signing_journal::Journal::open(&dir.path().join("signing"),signing_journal::digest(&plan).unwrap()).unwrap();
+        pin_json(&attempt_path,&plan.attempt).unwrap();
+        assert!(grant.inventory_mode().unwrap()==Mode::Fresh);
+        drop(journal.begin::<kaspa_rpc_core::RpcTransaction>("producer-fee",&request,512 << 10).unwrap());
+        assert!(grant.inventory_mode().is_err());
+        plan.version = 3;
         assert!(check_plan(&plan, None, &schedule, &inputs, &params, 35).is_err());
     }
 

@@ -239,6 +239,6 @@ impl PalwChainStateV2 {
             let claim=Hash64::from_bytes(key[prefix.len()..].try_into().map_err(|_|bad("invalid forfeiture UTXO Claim key"))?);
             self.check_moe3_maturity_utxo(claim,genesis,&mut lookup)?;
         }
-        Ok(())
+        super::immediate_custody::check_restored(self, genesis, &mut lookup)
     }
 }

@@ -175,3 +175,102 @@ fn queue_drain_workspace_is_shared_by_rehearsal_and_actual_fold_with_replay_undo
     assert!(b.entries.is_empty());
     assert_eq!(c.outstanding(), (0, 0));
 }
+
+#[test]
+fn payout_replay_checks_complete_ordered_prefix_and_allows_recredit() {
+    let source = source();
+    let p = params();
+    let point = ctx(1, 100, 1);
+    let (after, delta) = apply_palw_transition_v2(&source, &p, &point, &[], None).unwrap();
+    let drains: Vec<_> = delta.entries.iter().enumerate().filter_map(|(index, entry)| {
+        matches!(entry, PalwDeltaEntryV2::Payout { old: Some(_), new: None, .. }).then_some(index)
+    }).collect();
+    assert_eq!(drains.len(), PALW_V2_MAX_PAYOUTS_PER_BLOCK);
+    // A retained intermediate view need not yet have consumed the entire prefix.
+    apply_delta_prefix_v2(&source, &delta, drains[0] + 1, &p).unwrap();
+
+    // Reordering independent deletions preserves the root but changes the
+    // correspondence between receipt and coinbase output index.
+    let mut changed = delta.clone();
+    changed.entries.swap(drains[0], drains[1]);
+    assert!(apply_delta_v2(&source, &changed, &p).is_err());
+    assert!(revert_delta_v2(&after, &changed, &p).is_err());
+    changed = delta.clone();
+    changed.entries.remove(drains[0]);
+    assert!(apply_delta_v2(&source, &changed, &p).is_err());
+    let (&tail, &unpaid) = source.pending_payouts_iter().nth(PALW_V2_MAX_PAYOUTS_PER_BLOCK).unwrap();
+    changed = delta.clone();
+    changed.entries.push(PalwDeltaEntryV2::Payout { key: tail, old: Some(unpaid), new: None });
+    assert!(apply_delta_v2(&source, &changed, &p).is_err());
+
+    let (&key, &row) = source.pending_payouts_iter().next().unwrap();
+    let fresh = PalwPayoutV2 { amount: row.amount + 100, ..row };
+    let mut credited = delta;
+    credited.entries.insert(drains.last().copied().unwrap() + 1, PalwDeltaEntryV2::Payout { key, old: None, new: Some(fresh) });
+    let child = apply_delta_v2(&source, &credited, &p).unwrap();
+    assert_eq!(child.pending_payout(&key), Some(&fresh));
+    assert_eq!(revert_delta_v2(&child, &credited, &p).unwrap(), source);
+    credited.entries.push(PalwDeltaEntryV2::Payout { key, old: Some(fresh), new: None });
+    assert!(apply_delta_v2(&source, &credited, &p).is_err());
+    assert!(revert_delta_v2(&after, &credited, &p).is_err());
+}
+
+#[test]
+fn payout_replay_requires_exact_deferred_refund_handoff() {
+    use crate::palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1};
+    use crate::palw_state_v2::block_preparation::queue_drain_workspace_v2::check_replayed_payouts;
+    use misaka_palw_kernel::rows::LedgerScalarsV1;
+
+    let p = params();
+    let extras = PalwTransitionExtrasV1::default();
+    let point = ctx(1, 100, 1);
+    let mut parent = PalwChainStateV2::genesis();
+    let txid = h64(701);
+    let refund = palw_model_refund_payout_key_v1(&txid);
+    let row = PalwPayoutV2 { payload: h64(702), amount: 73 };
+    let mut route = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h64(1), h64(2)), None, LedgerScalarsV1 { daa: 7, burned: 0 });
+    let key = [moe3_order::DEFERRED, &42u64.to_be_bytes(), txid.as_byte_slice()].concat();
+    route.aux.insert((qf1_terminal_court::TABLE, key), borsh::to_vec(&row).unwrap());
+    route.aux.insert((qf1_terminal_court::TABLE, moe3_order::DEFERRED_COUNT.to_vec()), borsh::to_vec(&1u32).unwrap());
+    parent.kernel_route = Some(route);
+    let mut builder = TransitionBuilder::new(&parent, &p, false, false, false, false, &extras);
+    moe3_order::drain_refunds(&mut builder).unwrap();
+    assert_eq!(builder.state.pending_payout(&refund), Some(&row));
+    let mut delta = PalwStateDeltaV2 { point, entries: builder.entries };
+    delta.entries.push(PalwDeltaEntryV2::LastPoint { old: None, new: Some(point) });
+    check_replayed_payouts(&parent, &delta).unwrap();
+    let index = delta.entries.iter().position(|entry| matches!(entry, PalwDeltaEntryV2::Payout { .. })).unwrap();
+    let mut reservation = delta.clone();
+    reservation.entries.remove(index);
+    for entry in &mut reservation.entries {
+        if let PalwDeltaEntryV2::KernelRouteRow { old, new, .. } = entry {
+            std::mem::swap(old, new);
+        }
+    }
+    check_replayed_payouts(&PalwChainStateV2::genesis(), &reservation).unwrap();
+    for (key, queued) in [
+        (refund, PalwPayoutV2 { amount: row.amount + 1, ..row }),
+        (refund, PalwPayoutV2 { payload: h64(703), ..row }),
+        (palw_model_refund_payout_key_v1(&h64(704)), row),
+    ] {
+        let mut changed = delta.clone();
+        changed.entries[index] = PalwDeltaEntryV2::Payout { key, old: None, new: Some(queued) };
+        assert!(check_replayed_payouts(&parent, &changed).is_err());
+    }
+    let mut missing_count = delta.clone();
+    missing_count.entries.retain(|entry| !matches!(
+        entry, PalwDeltaEntryV2::KernelRouteRow { key, .. } if key.as_slice() == moe3_order::DEFERRED_COUNT
+    ));
+    assert!(check_replayed_payouts(&parent, &missing_count).is_err());
+    let mut wrong_count = delta.clone();
+    for entry in &mut wrong_count.entries {
+        if let PalwDeltaEntryV2::KernelRouteRow { key, new, .. } = entry
+            && key.as_slice() == moe3_order::DEFERRED_COUNT
+        {
+            *new = Some(borsh::to_vec(&2u32).unwrap());
+        }
+    }
+    assert!(check_replayed_payouts(&parent, &wrong_count).is_err());
+    delta.entries.remove(index);
+    assert!(check_replayed_payouts(&parent, &delta).is_err());
+}

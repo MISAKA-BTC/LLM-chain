@@ -208,6 +208,8 @@ pub enum ResubmitDecision {
     Settled(TrackState),
     /// Send the same bytes through `relay`.
     Resend { relay: String, reason: ResendReason },
+    /// At least one candidate was held locally before any dispatch to it. Retry on a later poll.
+    Held,
     /// Nobody independent answered: nothing can be confirmed or refuted, so nothing is sent.
     Blind,
     /// Every relay has been tried (or the resend budget is spent) and the carrier is not confirmed. `swallowed` is the relay this very
@@ -294,6 +296,8 @@ pub struct ResubmitStep {
     pub decision: ResubmitDecision,
     /// Every relay asked in this step, with what it said. Empty when nothing was sent.
     pub sent: Vec<(String, NodeOutcome)>,
+    /// No packet left this process for these relays. Never counted as a failed attempt or ACK.
+    pub held: Vec<(String, String)>,
     /// The relay whose ACK is now the plan's current attempt, if this step made one.
     pub acked_by: Option<String>,
     /// The decision after the sends: `Exhausted` when every candidate refused.
@@ -317,7 +321,13 @@ pub fn step_resubmit_v1(
     }
     let decision = decide_resubmit_v1(state, observations)?;
     let now = median_daa(observations).unwrap_or(0);
-    let mut step = ResubmitStep { decision: decision.clone(), sent: Vec::new(), acked_by: None, outcome: decision.clone() };
+    let mut step = ResubmitStep {
+        decision: decision.clone(),
+        sent: Vec::new(),
+        held: Vec::new(),
+        acked_by: None,
+        outcome: decision.clone(),
+    };
     let first = match &decision {
         ResubmitDecision::Confirmed => {
             state.ever_seen = true;
@@ -325,9 +335,8 @@ pub fn step_resubmit_v1(
         }
         ResubmitDecision::SendFirst { relay } => relay.clone(),
         ResubmitDecision::Resend { relay, reason } => {
-            match reason {
-                ResendReason::Swallowed { relay: swallower } => state.mark_suspect(swallower),
-                ResendReason::DroppedAfterSeen => state.resends_after_seen += 1,
+            if let ResendReason::Swallowed { relay: swallower } = reason {
+                state.mark_suspect(swallower);
             }
             relay.clone()
         }
@@ -340,6 +349,14 @@ pub fn step_resubmit_v1(
         }
         _ => return Ok(step),
     };
+    // Spend the retry budget once per step with an actual dispatch, even on refusal.
+    // A temporary local hold must not exhaust it while the original bytes remain retryable.
+    let mut charge_resend = matches!(&decision, ResubmitDecision::Resend { reason: ResendReason::DroppedAfterSeen, .. });
+    let mut dispatched = |state: &mut ResubmitStateV1| {
+        if std::mem::take(&mut charge_resend) {
+            state.resends_after_seen += 1;
+        }
+    };
     // Try the chosen relay, then the rest of the candidates in preference order.
     let mut order = vec![first.clone()];
     order.extend(state.candidates(state.attempts.last().map(|a| a.relay.as_str())).into_iter().filter(|r| *r != first));
@@ -347,6 +364,7 @@ pub fn step_resubmit_v1(
         let Some(node) = nodes.iter().find(|n| n.node_id() == relay) else { continue };
         match broadcast_signed_tx(tx, funding, &[*node], 1) {
             Ok(report) => {
+                dispatched(state);
                 let outcome = report.per_node.into_iter().next().map(|(_, o)| o).unwrap_or(NodeOutcome::Accepted);
                 step.sent.push((relay.clone(), outcome));
                 state.attempts.push(ResubmitAttemptV1 { relay: relay.clone(), acked_at_daa: now });
@@ -359,12 +377,21 @@ pub fn step_resubmit_v1(
                 // Refused, tampered with the id or silent: this relay is spent, the next one is tried.
                 let outcome =
                     report.per_node.into_iter().next().map(|(_, o)| o).unwrap_or(NodeOutcome::Unreachable("no reply".to_string()));
+                if let NodeOutcome::Held(why) = outcome {
+                    step.held.push((relay, why));
+                    continue;
+                }
+                dispatched(state);
                 step.sent.push((relay.clone(), outcome));
                 state.mark_suspect(&relay);
             }
         }
     }
-    step.outcome = ResubmitDecision::Exhausted { tried: state.relays.clone(), swallowed: None };
+    step.outcome = if step.held.is_empty() {
+        ResubmitDecision::Exhausted { tried: state.relays.clone(), swallowed: None }
+    } else {
+        ResubmitDecision::Held
+    };
     Ok(step)
 }
 
@@ -457,6 +484,52 @@ mod tests {
                 })
                 .collect()
         }
+    }
+
+    struct Held(&'static str);
+
+    impl RelayNode for Held {
+        fn node_id(&self) -> &str {
+            self.0
+        }
+        fn submit_raw_tx(&self, _: &Transaction) -> Reply {
+            Reply::Held("reserved".into())
+        }
+    }
+
+    #[test]
+    fn local_hold_keeps_route_and_ack_budget_then_retries_same_carrier() {
+        let mut state = plan(&["a", "b"], 10);
+        state.attempts.push(ResubmitAttemptV1 { relay: "a".into(), acked_at_daa: 950 });
+        state.ever_seen = true;
+        state.resends_after_seen = RESUBMIT_MAX_RESENDS_V1 - 1;
+        let before = state.clone();
+        let poll = all(1_000, &[("observer", false)]);
+        let step = step_resubmit_v1(&mut state, &carrier(), None, &poll, &[&Held("a"), &Held("b")]).unwrap();
+        assert_eq!(step.outcome, ResubmitDecision::Held);
+        assert!(step.sent.is_empty() && step.acked_by.is_none());
+        assert_eq!(step.held.len(), 2);
+        assert_eq!(state, before);
+
+        let net = SimNet::new(&["b"]);
+        let b = SimRelay { id: "b", net: &net, swallows: false, refuses: false };
+        let next = step_resubmit_v1(&mut state, &carrier(), None, &poll, &[&b]).unwrap();
+        assert_eq!(next.acked_by.as_deref(), Some("b"));
+        assert_eq!(state.resends_after_seen, RESUBMIT_MAX_RESENDS_V1);
+    }
+
+    #[test]
+    fn hold_skips_one_peer_but_real_refusal_still_spends_that_peer() {
+        let net = SimNet::new(&["c"]);
+        let b = SimRelay { id: "b", net: &net, swallows: false, refuses: true };
+        let c = SimRelay { id: "c", net: &net, swallows: false, refuses: false };
+        let mut state = plan(&["a", "b", "c"], 10);
+        let step = step_resubmit_v1(&mut state, &carrier(), None, &all(1_000, &[("observer", false)]), &[&Held("a"), &b, &c]).unwrap();
+        assert_eq!(step.acked_by.as_deref(), Some("c"));
+        assert_eq!(state.suspects, names(&["b"]));
+        assert_eq!(step.held, vec![("a".to_string(), "reserved".to_string())]);
+        assert_eq!(step.sent.len(), 2);
+        assert_eq!(state.attempts.len(), 1);
     }
 
     #[test]

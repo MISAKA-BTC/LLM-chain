@@ -39,13 +39,15 @@ MainnetのBFT決議はモデル追加と停止に限定します。[PALW自律�
 
 [最小検証GC2](0011-gate-c-and-consensus-credit.md#最小検証gc2の新規契約2026-12-09採択)はG14・独立Gate C各1席、6時間の公開反証、600秒の開始周期と平均600秒に1件の自然当選を用いる。[RFC-0013 §10](0013-model-work-accounting.md#10-最小検証gc2のモデル別targetとjob報酬)に、モデル別targetとJob毎のCCU比による報酬原資を定める。公開profileは未発効。
 
+## Mainnet P2 v4（採択・公開未発効）
+
+- [MDC-24の経済条件](0016-position-market-and-rewards.md#mdc24-mainnet-v4)・[個別Courtの40/60発効点](0017-model-stop-and-retirement.md#finder40-mainnet-v4)
+
 ## レビュー中の横断RFC変更提案
 
 - [低活動時の報酬成熟](0015-dag-blocks-and-settlement.md#low-activity-settlement)、[初回配賦](0012-bonds-budgets-and-slashing.md#initial-allocation)、[受入試験](0020-devnet-release-and-migration.md#reward-allocation-tests)（提案・未発効）
 
 - TB1の[日程・時計・世代交代](0006-tb1-randomness-and-release.md#tb1-generation-clock)、[初回起動・停止後の自律復旧](0006-tb1-randomness-and-release.md#tb1-autonomous-recovery)、[署名済み取引の共通管理](0019-clients-rpc-and-diagnostics.md#signed-action-recovery)、[受入試験](0020-devnet-release-and-migration.md#tb1-recovery-tests)（構造採択・公開未発効）
-
-- [LLMmodel NFT市場の売買手数料Burnに連動する動的Coinbase（MDC-24）](proposals/RFC-LLMarket-Dynamic-Coinbase.ja.md)（提案・未発効）
 
 - [Ticket・Finalの最大間隔600秒とCourt資料の6時間上限](proposals/RFC-600s-Final-Court6h.ja.md)
 - [通常経路で無人循環する採掘ネットワーク](proposals/RFC-Autonomous-Mining-Network.ja.md)

@@ -63,6 +63,21 @@ impl AggregateInput {
     }
 }
 
+// A read-only diagnostic may encounter a future job before the first
+// concrete candidate. Resolve only those relative minimum horizons once
+// the common clock is known. Never move an exact signed deadline.
+fn set_minimum_horizons(
+    demands: &mut [AggregateInput], minimums: &[(usize, u64)], (blue, daa): (u64, u64),
+) -> Result<(), CliError> {
+    for &(idx, hard) in minimums {
+        let demand = demands.get_mut(idx).ok_or_else(|| error("missing finite-series minimum demand"))?;
+        demand.last_hard = daa.checked_add(hard).ok_or_else(|| error("finite-series minimum horizon overflows"))?;
+        demand.candidate_blue = blue;
+        demand.candidate_daa = daa;
+    }
+    Ok(())
+}
+
 fn capacity_refusal(reason: &str) -> bool {
     matches!(reason,
         "insufficient winner material stock"
@@ -84,7 +99,86 @@ fn sum_stock(inputs: &[AggregateInput]) -> Result<u64,CliError> {
         .ok_or_else(||error("finite-series material sum overflows")))
 }
 
+// Different selectors can name the same assignment. Keep expired and
+// disconnected pins in the inventory, even for jobs with no Original.
+fn unique_assignment(
+    assigned:&mut std::collections::HashSet<Hash64>, selected:Option<Hash64>, retained:Option<Hash64>,
+)->Result<(),CliError> {
+    if let Some(pin)=retained && selected.is_some_and(|id|id!=pin) {
+        return Err(error("selected assignment differs from the retained series slot"));
+    }
+    if let Some(id)=retained.or(selected) && !assigned.insert(id) {
+        return Err(error("two finite series slots name the same selected or retained assignment"));
+    }
+    Ok(())
+}
+
+// Registration may have been reserved, partially signed or sealed before
+// registration.json is published. A changed cwd can change its journal digest,
+// so check for any registration journal in this dedicated job directory.
+fn unstarted(directory: &std::path::Path) -> Result<bool, CliError> {
+    match directory.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        Err(e) => return Err(error(e)),
+        Ok(meta) if !meta.is_dir() => return Err(error("invalid finite-series job directory")),
+        Ok(_) => {}
+    }
+    // If the directory is too large to inspect, retain the old conservative
+    // demand instead of treating an incomplete scan as absence of a journal.
+    const MAX_ENTRIES: usize = 256;
+    for (index, entry) in std::fs::read_dir(directory).map_err(error)?.enumerate() {
+        if index >= MAX_ENTRIES { return Ok(false); }
+        let name = entry.map_err(error)?.file_name();
+        if matches!(name.as_encoded_bytes(), b"registration.json" | b"original.json" | b"expired.json" | b"original.json.miss.json")
+            || name.as_encoded_bytes().starts_with(b".palw-attempt-")
+            || name.as_encoded_bytes().starts_with(b".palw-registration-")
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn has_native_demand(quote: &Value) -> bool {
+    quote["completeP2PopulationVerified"] == true && quote["courtBucketAtParent"]["nativeAggregateInput"].is_object()
+}
+
+// Aggregate quotes have to describe a single candidate. A stale peer
+// requires a fresh pass; a mismatch inside one quote is never a retry.
+fn same_candidate(
+    quote: &Value, parent: Hash64, head: Hash64, clock: (u64, u64), candidate: Option<(u64, u64)>,
+) -> Result<bool, CliError> {
+    if quote["point"] != json!(parent) || quote["freezeParent"] != json!(head)
+        || quote["candidateBlue"].as_u64() != Some(clock.0) || quote["candidateDaa"].as_u64() != Some(clock.1)
+    {
+        return Err(error("finite-series aggregate input differs from its native quote"));
+    }
+    Ok(candidate.is_none_or(|expected| expected == clock))
+}
+
+// Only an unavailable peer can yield. Ready peers still compete for shared
+// capacity. A changed template invalidates the entire pass, and malformed
+// quotes, missing authorizations and ambiguous journals never enable deferral.
+fn defer_peer(signer: Option<usize>, index: usize, quote: &Value, directory: &std::path::Path) -> Result<bool, CliError> {
+    if signer.is_none_or(|at| at == index)
+        || !matches!(quote["status"].as_str(), Some(
+            "model-intake-paused" | "model-paused-at-preparation"
+            | "awaiting-selected-PREPARED" | "registration-window-closed"
+            | "candidate-outside-registration-window" | "awaiting-actual-close-candidate"
+            | "awaiting-original-owner-opening" | "awaiting-exec-template-room"
+            | "awaiting-selected-allocation" | "awaiting-selected-model" | "court-capacity-refused"
+        ))
+    {
+        return Ok(false);
+    }
+    unstarted(directory)
+}
+
 impl SeriesCapacity {
+    pub(super) fn independent_pipeline(&self, version: Option<u8>) -> bool {
+        self.jobs.len() > 1 && super::super::miner_series::independent_jobs(version, self.jobs.iter().map(|job| job.selector))
+    }
+
     pub(in crate::paid_submission) fn new(genesis: Hash64, jobs: Vec<CapacityJob>) -> Arc<Self> {
         Arc::new(Self { genesis, jobs })
     }
@@ -117,18 +211,30 @@ impl SeriesCapacity {
 
     pub(in crate::paid_submission) async fn evaluate(&self,node:&wallet::NodeView,
         view:&PalwStateCarriageVerifiedV1,head:&kaspa_rpc_core::RpcHeader,
-        current:Option<(usize,&Value)>,
+        current:Option<(usize,&Value,Option<u8>)>,
     )->Result<CapacityObservation,CliError> {
         if node.params.genesis.hash!=self.genesis { return Err(error("finite-series capacity genesis differs")); }
         let profile=node.params.isolated_gc2_profile_at(head.daa_score)
             .filter(|p|p.manifest().version==2).ok_or_else(||error("finite-series capacity needs the selected P2 profile"))?;
+        if current.is_some_and(|(at,_,_)|at >= self.jobs.len()) {
+            return Err(error("follow-on candidate is outside its finite-series inventory"));
+        }
+        // Older profiles without native aggregate quotes keep the full check.
+        // The current demand is decoded and checked against its actual clock
+        // below, even if a deferred job occurs earlier in manifest order.
+        let independent_signer=current.and_then(|(at,quote,version)|
+            (self.independent_pipeline(version) && has_native_demand(quote)).then_some(at));
+        let mut deferred=Vec::new();
         let mut reports=Vec::new();
         let mut prior=Vec::new();
+        let mut assigned=std::collections::HashSet::new();
         let mut demands=Vec::new();
+        let mut minimums=Vec::new();
         let mut unresolved=0usize;
         let mut expired=0usize;
+        let mut misses=0usize;
         let mut refused=None;
-        let mut candidate=current.map(|(_,q)|Ok::<_,CliError>((
+        let mut candidate=current.map(|(_,q,_)|Ok::<_,CliError>((
             q["candidateBlue"].as_u64().ok_or_else(||error("current native quote lacks blue"))?,
             q["candidateDaa"].as_u64().ok_or_else(||error("current native quote lacks DAA"))?,
         ))).transpose()?;
@@ -140,8 +246,42 @@ impl SeriesCapacity {
                     .map_err(error)?.map(|r|r[0]),
                 Err(_)=>None,
             };
+            unique_assignment(&mut assigned,resolved,retained.as_ref().map(|pin|pin.assignment))?;
+            let signing=current.is_some_and(|(at,_,_)|at==index);
+            if signing && (resolved.is_none() || job.directory.join("original.json").try_exists().map_err(error)?
+                || job.directory.join("registration.json").try_exists().map_err(error)?) {
+                return Err(error("fresh follow-on quote cannot replace an unresolved or retained signed job"));
+            }
+            if let SeriesAssignment::Selected(Assignment::Exact(id)) = job.selector
+                && let Some(miss) = super::super::MinerTicketMiss::read(
+                    &super::super::registration_resume::miss_path(&job.directory.join("original.json")))?
+            {
+                if signing || job.directory.join("original.json").try_exists().map_err(error)?
+                    || job.directory.join("expired.json").try_exists().map_err(error)?
+                {
+                    return Err(error("finite-series Ticket miss conflicts with another outcome or fresh signature"));
+                }
+                let inputs = super::reload_series(&job.request, &job.miner, job.signers.as_deref(), &job.pins)?;
+                if input_binding(&inputs)? != job.input { return Err(error("finite-series capacity authorization changed")); }
+                let selected = super::super::miner_series::selected_miss::reconcile(
+                    node, view, id, retained.as_ref(), &job.directory, &job.miner, &inputs, &miss,
+                ).await?;
+                if let Some(accounting) = selected {
+                    prior.push(retained);
+                    misses += 1;
+                    reports.push(json!({"job":index,"status":"selected-ticket-miss","accounting":accounting}));
+                    continue;
+                }
+                // Never infer release from a local file on a detached branch.
+                return Ok(CapacityObservation { no_known_overcommit:false, report:json!({
+                    "status":"ticket-miss-reconciliation-pending","job":index,"stateParent":view.parent,
+                    "resumeCondition":"selected EXEC and native reservation or closed empty intake",
+                    "fullSeriesAdmissionProven":false,"currentNativeAdmissionStillRequired":true,
+                    "reservationsCreated":0,"signatures":0,
+                }) });
+            }
             prior.push(retained);
-            if let Some((intake,original))=self.retained_original(job,node,view,current.is_some_and(|(at,_)|index<at)).await? {
+            if let Some((intake,original))=self.retained_original(job,node,view,current.is_some_and(|(at,_,version)|super::check_pipeline_peer(at,index,version))).await? {
                 let status = if intake == super::PriorIntake::ClosedEmpty {
                     expired += 1;
                     "expired-empty-intake"
@@ -154,21 +294,46 @@ impl SeriesCapacity {
             let inputs=super::reload_series(&job.request,&job.miner,job.signers.as_deref(),&job.pins)?;
             if input_binding(&inputs)?!=job.input { return Err(error("finite-series capacity authorization changed")); }
             let saved_registration=job.directory.join("registration.json").try_exists().map_err(error)?;
-            let quote=if let Some((at,quote))=current.filter(|(at,_)|*at==index) {
+            let quote=if let Some((at,quote,_))=current.filter(|(at,_,_)|*at==index) {
                 let _=at; quote.clone()
             } else if saved_registration {
                 json!({"status":"retained-registration-requires-normal-resume"})
             } else { super::registration_quote(node,view,head,resolved,&inputs).await? };
-            if quote["completeP2PopulationVerified"]==true && quote["courtBucketAtParent"]["nativeAggregateInput"].is_object() {
+            if quote["status"] == "registration-template-changed" {
+                // Do not substitute a lower bound for a lost candidate in
+                // the aggregate pre-signature check. Retry on a fresh view.
+                return Ok(CapacityObservation { no_known_overcommit: false, report: json!({
+                    "status":"registration-template-changed", "job":index, "stateParent":view.parent,
+                    "fullSeriesAdmissionProven":false, "currentNativeAdmissionStillRequired":true,
+                    "reservationsCreated":0, "signatures":0,
+                }) });
+            }
+            if has_native_demand(&quote) {
                 let input:AggregateInput=serde_json::from_value(quote["courtBucketAtParent"]["nativeAggregateInput"].clone()).map_err(error)?;
                 if input.stock_bytes==0 || input.service.verification_units==0 {
                     return Err(error("exact native P2 quote has empty aggregate demand"));
                 }
                 let clock=(input.candidate_blue,input.candidate_daa);
-                if candidate.is_some_and(|c|c!=clock) { unresolved+=1; }
+                if !same_candidate(&quote, view.parent, head.hash, clock, candidate)? {
+                    return Ok(CapacityObservation { no_known_overcommit:false, report:json!({
+                        "status":"registration-template-changed","job":index,"stateParent":view.parent,
+                        "expectedCandidate":candidate,"observedCandidate":clock,"resumeCondition":"refresh all native quotes",
+                        "fullSeriesAdmissionProven":false,"currentNativeAdmissionStillRequired":true,
+                        "reservationsCreated":0,"signatures":0,
+                    }) });
+                }
                 candidate.get_or_insert(clock);
                 reports.push(json!({"job":index,"status":"exact-current-native-demand","quote":quote}));
                 demands.push(input);
+                continue;
+            }
+            if !saved_registration && defer_peer(independent_signer,index,&quote,&job.directory)? {
+                unresolved+=1;
+                deferred.push(index);
+                reports.push(json!({"job":index,"status":"independent-unsigned-deferred",
+                    "selectedAssignment":resolved,"originalQuote":quote,
+                    "capacityAccounting":"no concurrent close; existing native reservations remain charged",
+                    "resumeCondition":"recheck this assignment on its own next unsigned admission"}));
                 continue;
             }
             if quote["status"]=="court-capacity-refused"
@@ -196,9 +361,9 @@ impl SeriesCapacity {
             let shared=node.params.palw_post_final_policy_at(head.daa_score).and_then(|p|p.deferred_award)
                 .filter(|p|p.from_daa<=head.daa_score).ok_or_else(||error("finite-series Court calendar is inactive"))?;
             let (period,width)=shared.marker_calendar(&node.params,clock).map_err(error)?;
-            let (blue,daa)=candidate.unwrap_or((head.blue_score,head.daa_score));
-            demands.push(AggregateInput { candidate_blue:blue,candidate_daa:daa,stock_bytes:minimum.material_bytes,
-                last_hard:daa.checked_add(clock.hard).ok_or_else(||error("finite-series minimum horizon overflows"))?,
+            minimums.push((demands.len(), clock.hard));
+            demands.push(AggregateInput { candidate_blue:0,candidate_daa:0,stock_bytes:minimum.material_bytes,
+                last_hard:0,
                 // One nonzero native carrier is a strict lower bound; no actual
                 // group is admitted using these deliberately incomplete peaks.
                 service:ServiceVector { compute_mass:1,transient_mass:1,verification_units:minimum.verification_units },
@@ -208,6 +373,7 @@ impl SeriesCapacity {
                 "omitted":"actual work, population metadata, fault stock, carrier peaks and exact stage deadlines"}));
         }
         let (blue,daa)=candidate.unwrap_or((head.blue_score,head.daa_score));
+        set_minimum_horizons(&mut demands, &minimums, (blue,daa))?;
         let requested=sum_stock(&demands)?;
         let (unassigned,assigned)=view.state.winner_work_material_totals(daa).map_err(error)?;
         let stock_limit=node.params.palw_winner_material_stock_at(daa);
@@ -235,6 +401,20 @@ impl SeriesCapacity {
                 }
             }
         }
+        // Other quote/source lookups may have yielded while a peer started.
+        // Reconcile on a fresh pass instead of proceeding with a stale omission.
+        for &index in &deferred {
+            if !unstarted(&self.jobs[index].directory)? {
+                refused=Some("independent peer started during capacity preflight".into());
+                break;
+            }
+        }
+        if let Some((index,_,_))=current {
+            let directory=&self.jobs[index].directory;
+            super::super::registration_resume::check_empty_outcome(&directory.join("original.json"))?;
+            super::super::check_new_miner_output(&directory.join("expired.json"))?;
+            super::super::check_new_miner_output(&directory.join("registration.json"))?;
+        }
         let known_fit=refused.is_none();
         Ok(CapacityObservation { no_known_overcommit:known_fit, report:json!({
             "stateParent":view.parent,"stateParentDaa":view.parent_daa,"stateRoot":view.state_root,
@@ -242,9 +422,14 @@ impl SeriesCapacity {
             "requestedBytes":requested,"unassignedBytes":unassigned.to_string(),"assignedBytes":assigned.to_string(),
             "limitBytes":stock_limit,"prospectivePhases":phases,"refusal":refused,
             "status":if !known_fit {"prospective-set-refused"} else if unresolved>0 {"future-demands-pending"} else {"exact-prospective-set-fits"},
-            "fullSeriesAdmissionProven":known_fit && unresolved==0 && expired==0,
+            "selectedTicketMisses":misses,
+            "fullSeriesAdmissionProven":known_fit && unresolved==0 && expired==0 && misses==0,
             "currentNativeAdmissionStillRequired":true,"reservationsCreated":0,"signatures":0,
-            "interpretation":"same selected parent; future lower bounds can reject a known overcommit but cannot certify future jobs",
+            "interpretation":if deferred.is_empty() {
+                "same selected parent; future lower bounds can reject a known overcommit but cannot certify future jobs"
+            } else {
+                "same selected parent; unavailable unsigned peers must repeat native admission before signing"
+            },
         })})
     }
 }
@@ -252,11 +437,99 @@ impl SeriesCapacity {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn same_daa_does_not_authorize_combining_two_blue_candidates() {
+        let parent = Hash64::from_u64_word(10);
+        let head = Hash64::from_u64_word(11);
+        let quote = json!({"point":parent,"freezeParent":head,"candidateBlue":13,"candidateDaa":8});
+        let check = |other| same_candidate(&quote, parent, head, (13,8), other).unwrap();
+        assert!(check(None));
+        assert!(check(Some((13,8))));
+        assert!(!check(Some((14,8))));
+        assert!(!check(Some((13,9))));
+        assert!(same_candidate(&quote, head, parent, (13,8), None).is_err());
+        assert!(same_candidate(&quote, parent, head, (12,8), None).is_err());
+        assert!(same_candidate(&quote, parent, head, (13,7), None).is_err());
+    }
+
+    #[test]
+    fn aliases_cannot_reissue_a_disconnected_or_expired_series_assignment() {
+        let h=Hash64::from_u64_word;
+        let mut ids=std::collections::HashSet::new();
+        unique_assignment(&mut ids,None,None).unwrap();
+        unique_assignment(&mut ids,None,Some(h(1))).unwrap();
+        assert!(unique_assignment(&mut ids,Some(h(1)),None).is_err());
+        assert!(unique_assignment(&mut ids,Some(h(2)),Some(h(3))).is_err());
+        unique_assignment(&mut ids,Some(h(2)),Some(h(2))).unwrap();
+        assert!(unique_assignment(&mut ids,None,Some(h(2))).is_err());
+    }
+    #[test]
+    fn only_an_unavailable_unsigned_independent_peer_yields() {
+        let dir = tempfile::tempdir().unwrap();
+        let peer = dir.path().join("later");
+        for status in ["court-capacity-refused", "model-intake-paused", "registration-window-closed",
+            "awaiting-selected-PREPARED", "awaiting-selected-allocation"] {
+            let quote = json!({"status":status});
+            assert!(defer_peer(Some(0), 1, &quote, &peer).unwrap());
+            assert!(defer_peer(Some(1), 0, &quote, &peer).unwrap());
+            assert!(!defer_peer(Some(0), 0, &quote, &peer).unwrap());
+            assert!(!defer_peer(None, 1, &quote, &peer).unwrap());
+        }
+        for status in ["registration-template-changed", "native-unsigned-admission-quote",
+            "missing-owner-opening-output-path", "retained-registration-requires-normal-resume", "unknown"] {
+            assert!(!defer_peer(Some(0), 1, &json!({"status":status}), &peer).unwrap());
+        }
+    }
+
+    #[test]
+    fn lower_bound_or_missing_native_aggregate_never_enables_deferral() {
+        let mut quote = json!({"completeP2PopulationVerified":false,
+            "courtBucketAtParent":{"nativeAggregateInput":{"stockBytes":1}}});
+        assert!(!has_native_demand(&quote));
+        quote["completeP2PopulationVerified"] = json!(true);
+        assert!(has_native_demand(&quote));
+        quote["courtBucketAtParent"]["nativeAggregateInput"] = Value::Null;
+        assert!(!has_native_demand(&quote));
+    }
+
+    #[test]
+    fn partial_or_recovered_registration_cannot_be_omitted_as_unsigned() {
+        let quote = json!({"status":"court-capacity-refused"});
+        for marker in ["registration.json", "original.json", "expired.json", "original.json.miss.json",
+            ".palw-attempt-old.outcome.json", ".palw-attempt-old.json", ".palw-registration-old.reserved",
+            ".palw-registration-old.stages", ".palw-registration-old.json"] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join(".follow-on-assignment.json"), b"pin").unwrap();
+            assert!(defer_peer(Some(0), 1, &quote, dir.path()).unwrap());
+            let path = dir.path().join(marker);
+            if marker.ends_with(".stages") { std::fs::create_dir(path).unwrap(); }
+            else { std::fs::write(path, b"retained").unwrap(); }
+            assert!(!unstarted(dir.path()).unwrap(), "{marker}");
+            assert!(!defer_peer(Some(0), 1, &quote, dir.path()).unwrap(), "{marker}");
+        }
+    }
     fn demand(bytes:u64)->AggregateInput {
         AggregateInput { candidate_blue:1,candidate_daa:1,stock_bytes:bytes,last_hard:2,
             service:ServiceVector { compute_mass:1,transient_mass:1,verification_units:1 },
             period:8,width:10,planned_close:None,stages:None }
     }
+    #[test]
+    fn unresolved_horizons_use_the_first_real_candidate_in_either_order() {
+        for idx in [0usize,1] {
+            let mut batch = [demand(10), demand(20)];
+            let exact = &mut batch[1-idx];
+            exact.candidate_blue = 30;
+            exact.candidate_daa = 23;
+            exact.last_hard = 37;
+            set_minimum_horizons(&mut batch, &[(idx, 5)], (30,23)).unwrap();
+            assert_eq!(batch[idx].last_hard, 28);
+            assert_eq!(batch[1-idx].last_hard, 37);
+            assert!(batch.iter().all(|d| (d.candidate_blue,d.candidate_daa) == (30,23)));
+            assert_eq!(sum_stock(&batch).unwrap(),30);
+        }
+        assert!(set_minimum_horizons(&mut [demand(5)], &[(0, 2)], (3, u64::MAX-1)).is_err());
+    }
+
     #[test]
     fn finite_stock_keeps_each_pool_and_checks_overflow() {
         assert_eq!(sum_stock(&vec![demand(180_577_897);4]).unwrap(),722_311_588);

@@ -224,6 +224,37 @@ fn refusal_preserves_the_active_instance_and_success_transfers_workers() {
 }
 
 #[test]
+fn cache_gc_refuses_a_busy_or_replaced_consensus_and_releases_the_pin_after_one_operation() {
+    let run = Running::start();
+    let old = run.manager.consensus().unguarded_session();
+    let retire = || old.with_consensus_api_v1(|api| run.manager.try_current_cache_gc_v1(api, || 7));
+    // Brief manager writes also occur on the service thread during startup
+    // and when joining the previous instance. Deferral is legitimate then.
+    let eventually = |attempt: &dyn Fn() -> Option<u8>| {
+        let start = std::time::Instant::now();
+        loop {
+            if let Some(value) = attempt() {
+                return value;
+            }
+            assert!(start.elapsed() < LIMIT, "active consensus did not accept bounded cache retirement");
+            thread::yield_now();
+        }
+    };
+    let busy = run.manager.inner.write();
+    assert_eq!(retire(), None);
+    drop(busy);
+    assert_eq!(eventually(&retire), 7);
+    let staging = run.manager.new_staging_consensus().unwrap();
+    assert!(staging.commit_if(|_| true).is_ok());
+    assert_eq!(retire(), None);
+    let current = run.manager.consensus().unguarded_session();
+    assert_eq!(eventually(&|| current.with_consensus_api_v1(|api| run.manager.try_current_cache_gc_v1(api, || 8))), 8);
+    run.manager.clone().stop();
+    assert_eq!(current.with_consensus_api_v1(|api| run.manager.try_current_cache_gc_v1(api, || 9)), None);
+    run.join(0, 1);
+}
+
+#[test]
 fn reset_handler_cannot_allocate_a_generation_during_previous_cleanup() {
     struct Reset(std::sync::Weak<ConsensusManager>, Arc<AtomicUsize>);
     impl crate::ConsensusResetHandler for Reset {

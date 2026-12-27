@@ -73,7 +73,9 @@ impl Candidate {
         Ok(self)
     }
 }
-struct Score{root:Hash64,after:Option<BlockHash>,current:Option<Candidate>,best:SecurityAnchorOrder,confirmed:BlockHash,done:bool}
+#[path = "gc2_score_history.rs"]
+mod score_history;
+use score_history::Score;
 #[derive(Default)]
 pub(super) struct Gc2Walks{
     scope:Option<(Hash64,PalwHistoricalViewV1)>,ticks:u64,routes:BTreeMap<Key,Entry>,score:Option<Score>
@@ -83,13 +85,153 @@ impl Gc2Walks{
         if self.scope!=Some((profile.id(),view)){*self=Self{scope:Some((profile.id(),view)),..Default::default()};}
     }
 }
+#[derive(Debug)]
+struct ScoreContinuation;
+impl std::fmt::Display for ScoreContinuation {
+    fn fmt(&self, out:&mut std::fmt::Formatter<'_>)->std::fmt::Result {
+        out.write_str("GC2 credit history continues in the next bounded slice")
+    }
+}
+impl std::error::Error for ScoreContinuation {}
+
+/// A single pair of endpoints owns a cursor. A new certificate (or a paid
+/// release lookup for the same certificate) starts a distinct walk at zero.
+fn resume_route<T>(
+    scope: kaspa_consensus_core::api::ChainHistoryScopeV1,
+    mut guard: impl FnMut() -> io::Result<()>,
+    mut read: impl FnMut() -> io::Result<T>,
+) -> io::Result<T> {
+    let mut progress = 0;
+    loop {
+        guard()?;
+        match read() {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                let Some(next) = e.get_ref().and_then(|x| x.downcast_ref::<Gc2RouteContinuationV1>())
+                    .filter(|c| c.scope == scope && c.progress > progress) else { return Err(e) };
+                progress = next.progress;
+                std::thread::yield_now();
+            }
+            result => {
+                guard()?;
+                return result;
+            }
+        }
+    }
+}
+
 impl VirtualStateProcessor {
+    pub(super) fn gc2_recovery_guard_v1(&self, view: PalwHistoricalViewV1) -> io::Result<()> {
+        if self.is_consensus_exiting.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        crate::model::stores::gc2_bootstrap::freshness::ready(&self.native_redemption_params_v33, true)?;
+        self.check_palw_historical_view_v1(&view)
+    }
+
+    pub(super) fn gc2_recovery_distance_v1(
+        &self, profile: Gc2Profile, view: PalwHistoricalViewV1, anchor: BlockHash, high: BlockHash,
+    ) -> io::Result<u64> {
+        resume_route(view.chain_history_scope_v1(), || self.gc2_recovery_guard_v1(view),
+            || self.gc2_route_captured_v1(profile, anchor, high, false, view))?
+            .distance.ok_or_else(||invalid("GC2 historical point is outside the adopted route"))
+    }
+
+    pub(super) fn gc2_certificate_ancestor_v1(
+        &self, restore: Option<PalwHistoricalViewV1>, low: BlockHash, high: BlockHash,
+    ) -> io::Result<bool> {
+        let read = || self.gc2_is_chain_ancestor_inner_checked_v1(low, high);
+        match restore {
+            Some(view) => resume_route(view.chain_history_scope_v1(), || self.gc2_recovery_guard_v1(view), read),
+            None => read(),
+        }
+    }
+
+    /// Only before workers start. Retry a typed native continuation, never a
+    /// missing source, capacity, signature, or I/O failure. All sources must
+    /// remain in the same physical generation for the entire verification.
+    pub(crate) fn verify_recovery_v1(
+        &self, profile: Gc2Profile, checkpoint: BlockHash, previous: Option<(BlockHash,BlockHash)>,
+        reopening: Option<&crate::pipeline::pruning_processor::processor::PruningProcessor>,
+    ) -> io::Result<()> {
+        let view = self.palw_historical_view_checked_v1()?;
+        let guard = || self.gc2_recovery_guard_v1(view);
+        let (_,state,sidecar) = self.lkg_virtual_state.load_gc2_versioned();
+        let row = sidecar.ok_or_else(||unavailable("missing GC2 recovery publication"))?;
+        row.check_view(profile,&state).map_err(reader_store_io_error)?;
+        let confirmed = row.confirmed_head().ok_or_else(||invalid("unconfirmed recovery publication"))?;
+        let require = |low,high| {
+            let route = resume_route(view.chain_history_scope_v1(), guard, || self.gc2_route_v1(profile,low,high,false))?;
+            if route.distance.is_some() { Ok(()) } else { Err(invalid("recovery changes accepted GC2 ancestry")) }
+        };
+        require(profile.manifest().bootstrap.block,checkpoint)?;
+        require(checkpoint,row.ledger_tip)?;
+        let served = view.chain_history_scope_v1().pruning_point;
+        if served != self.genesis.hash {
+            require(served,row.ledger_tip)?;
+            if self.native_redemption_params_v33.palw_tx_profile_at(state.daa_score).is_some() {
+                require(served,confirmed)?;
+            }
+        }
+        require(row.secure_head,row.ledger_tip)?;
+        if let Some((old_tip,old_confirmed))=previous {
+            require(old_tip,checkpoint)?;
+            require(old_confirmed,confirmed)?;
+        }
+        let unpublished = self.gc2_certificate_archive.lock().pending_count(profile).map_err(reader_store_io_error)?;
+        if unpublished > 0 {
+            if reopening.is_none() { return Err(invalid("unpublished observations in GC2 recovery source")); }
+            // Only a previously VERIFIED local DB can contain new, durable
+            // observations between two publications. Authenticate all of them
+            // before independently reconstructing the old published subset.
+            let all = self.gc2_restore_index_v1(profile, view, false)?;
+            let full = all.checked_index().map_err(|why|invalid(format!("GC2 pending credit: {why:?}")))?;
+            full.root().map_err(|why|invalid(format!("GC2 pending credit root: {why:?}")))?;
+            if all.len() != self.gc2_certificate_archive.lock().metadata_count(profile).map_err(reader_store_io_error)? as usize {
+                return Err(invalid("GC2 recovery observations changed during startup"));
+            }
+        }
+        let observed = self.gc2_restore_index_v1(profile, view, unpublished > 0)?;
+        let index = observed.checked_index().map_err(|why|invalid(format!("GC2 recovery credit: {why:?}")))?;
+        let root = index.root().map_err(|why|invalid(format!("GC2 recovery credit root: {why:?}")))?;
+        if root!=row.certified_index {return Err(invalid("reconstructed GC2 certificate index differs"));}
+        loop {
+            guard()?;
+            match self.gc2_credit_heads_v1(profile,index,root) {
+                Ok(heads) if heads==(row.secure_head,confirmed) => break,
+                Ok(_) => return Err(invalid("reconstructed GC2 credit heads differ")),
+                Err(e) if e.get_ref().is_some_and(|x|x.is::<ScoreContinuation>()) => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        // The scan can evict an older route from the bounded LRU. Restore
+        // this exact pair again before the final publication read.
+        require(row.secure_head,row.ledger_tip)?;
+        self.gc2_check_publication_index_v1(profile, Some(observed), unpublished)?;
+        // Drop the observed certificate index before materializing another
+        // native state. Revalidate the separately served point on cold reopen.
+        if let Some(processor) = reopening {
+            // The original pinned page hashes no longer describe a live DB.
+            // Open its current physical table against the accepted ledger.
+            guard()?;
+            let header = self.headers_store.get_header(row.ledger_tip).map_err(reader_store_io_error)?;
+            crate::model::stores::gc2_bootstrap::recovery::verify_utxos(
+                &self.db, &self.native_redemption_params_v33, &state, &header,
+            )?;
+            guard()?;
+            processor.recover_gc2_serving()?;
+        }
+        self.validate_recovery_pruning_v1(served)?;
+        // resume_stored_bodies drives the regular resolver even when only
+        // the archive changed. This reader cannot publish credit.
+        guard()
+    }
+
     fn gc2_walk_retry_v1(&self)->io::Error{
-        let _=self.gc2_resolve_sender.try_send(VirtualStateProcessingMessage::ReevaluateGc2);
-        unavailable("GC2 authenticated history continues in the next bounded slice")
+        self.request_gc2_resolution();
+        io::Error::new(io::ErrorKind::WouldBlock,ScoreContinuation)
     }
     fn gc2_route_retry_v1(&self, progress: u64, view: PalwHistoricalViewV1) -> io::Error {
-        let _ = self.gc2_resolve_sender.try_send(VirtualStateProcessingMessage::ReevaluateGc2);
+        self.request_gc2_resolution();
         io::Error::new(io::ErrorKind::WouldBlock, Gc2RouteContinuationV1 { progress, scope: view.chain_history_scope_v1() })
     }
     pub(super) fn gc2_route_v1(&self,profile:Gc2Profile,low:BlockHash,high:BlockHash,declared:bool)->io::Result<Relation>{
@@ -166,29 +308,15 @@ impl VirtualStateProcessor {
         let view=self.palw_historical_view_checked_v1()?;
         let mut guard=self.gc2_ancestry.lock();guard.start(profile,view);
         if guard.score.as_ref().is_none_or(|s|s.root!=root){
-            guard.score=Some(Score{root,after:None,current:None,best:SecurityAnchorOrder{anchor:bootstrap,score:index.own(bootstrap)},confirmed:bootstrap,done:false});
+            guard.score = Some(Score::new(root, bootstrap, index.own(bootstrap),
+                profile.manifest().certification.max_observed_certificates));
         }
         let score=guard.score.as_mut().expect("initialized");
-        for _ in 0..profile.manifest().history.max_parent_reads{
-            if score.done{break;}
-            if score.current.is_none(){
-                let Some(anchor)=index.next_credited_anchor(score.after) else{score.done=true;break;};
-                score.after=Some(anchor);
-                if anchor==bootstrap{continue;}
-                score.current=Some(Candidate{anchor,at:anchor,cycle:Cycle::new(anchor),score:Uint512::ZERO,depth:0,confirmed:None});
-            }
-            let lane=score.current.expect("started above");
-            let own=index.own(lane.at);
-            if lane.at==bootstrap{
-                let (sum,overflow)=lane.score.overflowing_add(own);if overflow{return Err(invalid("GC2 credit score overflow"))}
-                let order=SecurityAnchorOrder{anchor:lane.anchor,score:sum};
-                if order.compare(&score.best).is_gt(){score.best=order;score.confirmed=lane.confirmed.unwrap_or(bootstrap);}
-                score.current=None;continue;
-            }
-            if lane.at == self.genesis.hash {
-                return Err(invalid("GC2 credit history ended before the adopted bootstrap"));
-            }
-            let next = lane.advance(
+        for _ in 0..profile.manifest().history.max_parent_reads {
+            if score.result().is_some() { break; }
+            score.step(bootstrap, self.genesis.hash,
+                |after| index.next_credited_anchor(after), |at| index.own(at),
+                |lane, own| lane.advance(
                 own,
                 u64::from(profile.manifest().confirmation_depth),
                 profile.confirmation_work(),
@@ -200,17 +328,37 @@ impl VirtualStateProcessor {
                     Ok(link.parent())
                 },
                 |block| self.gc2_security_parent_inner_checked_v1(block),
-            )?;
-            score.current = Some(next);
+            ))?;
         }
         self.check_palw_historical_view_v1(&view)?;
-        if score.done{Ok((score.best.anchor,score.confirmed))}else{Err(self.gc2_walk_retry_v1())}
+        score.result().ok_or_else(|| self.gc2_walk_retry_v1())
     }
 }
 
 #[cfg(test)]
 mod credit_transition_tests {
     use super::*;
+
+    #[test]
+    fn cold_certificate_route_retries_only_advancing_same_generation() {
+        use kaspa_consensus_core::api::ChainHistoryScopeV1;
+        let scope = ChainHistoryScopeV1 { import_epoch: 4, pruning_point: BlockHash::from_u64_word(9) };
+        let slice = |epoch, progress| io::Error::new(io::ErrorKind::WouldBlock,
+            Gc2RouteContinuationV1 { scope: ChainHistoryScopeV1 { import_epoch: epoch, ..scope }, progress });
+        for start in [600, 1] {
+            let mut sequence = [Err(slice(4,start)), Err(slice(4,start+1)), Ok(73)].into_iter();
+            assert_eq!(resume_route(scope, || Ok(()), || sequence.next().unwrap()).unwrap(), 73);
+        }
+        for error in [slice(4,4), slice(4,3), slice(5,6), unavailable("missing archive"), invalid("bad frame")] {
+            let mut sequence = [Err(slice(4,4)), Err(error), Ok(())].into_iter();
+            assert!(resume_route(scope, || Ok(()), || sequence.next().unwrap()).is_err());
+            assert_eq!(sequence.len(),1);
+        }
+        let mut guards = [Ok(()),Err(unavailable("expired"))].into_iter();
+        let mut sequence = [Err(slice(4,1)),Ok(())].into_iter();
+        assert!(resume_route(scope, || guards.next().unwrap(), || sequence.next().unwrap()).is_err());
+        assert_eq!(sequence.len(),1);
+    }
 
     #[test]
     fn first_certified_work_crosses_two_pre_activation_parents_without_crediting_them() {

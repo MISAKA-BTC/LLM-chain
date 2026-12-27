@@ -1,11 +1,60 @@
 """The component check must fail closed on a changed ledger, count or tail."""
 import copy
+import json
 from pathlib import Path
 import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from compare_market_load import evaluate
+from compare_market_load import evaluate, main, provenance, sha
+
+
+class BuildRecord(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.binary = self.root / "core"
+        self.binary.write_bytes(b"old")
+        self.build = self.root / "build.json"
+        self.build.write_text(json.dumps(dict(pin="a"*40, tree="b"*40)))
+        core = dict(sha256=sha(self.binary), bytes=3)
+        (self.root / "artifacts.json").write_text(json.dumps(dict(kaspa_consensus_core=core)))
+
+    def test_source_requires_matching_record(self):
+        with patch("compare_market_load.subprocess.check_output", side_effect=["c"*40, "c"*40, "b"*40]):
+            self.assertIsNone(provenance(self.binary, None)["source"])
+            report = provenance(self.binary, self.root)
+        self.assertEqual((report["source"], report["runner_head"]), ("a"*40, "c"*40))
+        self.assertEqual(report["build_sha256"], sha(self.build))
+
+    def test_wrong_tree_or_same_size_different_binary(self):
+        with patch("compare_market_load.subprocess.check_output", return_value="c"*40):
+            with self.assertRaisesRegex(ValueError, "tree"):
+                provenance(self.binary, self.root)
+            self.binary.write_bytes(b"new")
+            with self.assertRaisesRegex(ValueError, "binary"):
+                provenance(self.binary, self.root)
+
+    def test_recheck_after_fast_arm(self):
+        out = self.root / "run"
+
+        def simulate(binary, directory, arm, contract):
+            if arm == "prepare":
+                with (directory / "test.signatures").open("wb") as stream:
+                    stream.truncate(9600*4627)
+            if arm == "fast":
+                binary.write_bytes(b"new")
+
+        with patch.object(sys, "argv", ["compare_market_load", str(self.binary), str(out)]), \
+                patch("compare_market_load.platform.platform", return_value="fixture"), \
+                patch("compare_market_load.subprocess.check_output", return_value="c"*40), \
+                patch("compare_market_load.run", side_effect=simulate):
+            with self.assertRaisesRegex(ValueError, "inputs changed"):
+                main()
+        self.assertFalse((out / "report.json").exists())
 
 
 class Gates(unittest.TestCase):

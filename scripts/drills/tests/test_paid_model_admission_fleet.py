@@ -362,6 +362,51 @@ class FleetTests(unittest.TestCase):
                 self.assertEqual(result["hex64Compatibility"], "not_checked")
                 self.assertFalse(result["complete"])
 
+    def test_eight_all_read_and_inference_separate(self):
+        peers = [Peer(i) for i in range(8)]
+        peers[-1].epoch += 1
+        result = inspect_fleet(peers, h(2), IDS, MANIFEST)
+        self.assertTrue(result["complete"])
+        self.assertEqual(result["observerCount"], 8)
+        self.assertEqual(result["paidExecution"], "not_checked")
+        self.assertEqual(result["settlement"], "not_checked")
+        for peer in peers:
+            self.assertEqual(peer.seen, [""] + IDS)
+
+    def test_eight_cross_group_mismatch(self):
+        for case in ("identity", "virtual", "import", "header"):
+            with self.subTest(case=case):
+                peers = [Peer(i) for i in range(8)]
+                if case == "identity":
+                    peers[-1].index = 0
+                elif case == "virtual":
+                    for peer in peers[4:]:
+                        peer.virtual += 1
+                elif case == "import":
+                    def changing():
+                        peers[-1].epoch += 1
+                        return {}
+                    peers[-1].responses[IDS[3]] = changing
+                else:
+                    for peer in peers[4:]:
+                        def other(method, params=None, call=peer.call):
+                            row = call(method, params)
+                            if method == "getBlock":
+                                row["block"]["header"]["blueScore"] += 1
+                            return row
+                        peer.call = other
+                with self.assertRaises(ValueError):
+                    inspect_fleet(peers, h(2), IDS, MANIFEST)
+
+    def test_no_union_of_partial_model_sets(self):
+        peers = [Peer(i) for i in range(8)]
+        peers[-1].classes.pop(0)
+        peers[0].responses[IDS[1]]["model"]["containerBinding"] = None
+        result = inspect_fleet(peers, h(2), IDS, MANIFEST)
+        self.assertFalse(result["complete"])
+        self.assertEqual(result["registeredCount"], 6)
+        self.assertEqual(result["paidAdmissionCount"], 4)
+
     def test_four_or_first_four_of_eight_local_nodes(self):
         with tempfile.TemporaryDirectory() as tmp:
             nodes = []
@@ -373,6 +418,12 @@ class FleetTests(unittest.TestCase):
                 self.assertEqual(observer_ports(nodes[:count]), list(range(21000, 21004)))
             with self.assertRaises(ValueError):
                 observer_ports(nodes[:5])
+            self.assertEqual(observer_ports(nodes, eight=True), list(range(21000, 21008)))
+            with self.assertRaises(ValueError):
+                observer_ports(nodes[:4], eight=True)
+            nodes[-1]["argv"] = nodes[0]["argv"]
+            with self.assertRaises(ValueError):
+                observer_ports(nodes, eight=True)
             nodes[-1]["ports"]["json"] = 21000
             with self.assertRaises(ValueError):
                 observer_ports(nodes)

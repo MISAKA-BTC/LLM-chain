@@ -2433,11 +2433,13 @@ mod amendment_1 {
         let hash = source.hash();
         let bytes = borsh::to_vec(&(source.header.as_ref(), source.transactions.as_slice())).unwrap();
         let check_body = |state: &PalwChainStateV2| {
+            assert_eq!(state.qf1_source_extent_v1(hash).unwrap(),Some((bytes.len() as u64,1)));
             let body = state.qf1_retained_source_body(hash).unwrap().unwrap();
             assert_eq!(borsh::to_vec(&(body.header.as_ref(), body.transactions.as_slice())).unwrap(), bytes);
         };
         retain_source_body(&mut b, hash, &bytes).unwrap();
         retain_source_body(&mut b, hash, &bytes).unwrap();
+        assert_eq!(b.state.qf1_source_extent_v1(hash).unwrap(),Some((bytes.len() as u64,2)));
         release_source_body(&mut b, hash).unwrap();
         check_body(&b.state);
         let carriage = borsh::to_vec(&PalwStateCarriageV2::from_state(&b.state)).unwrap();
@@ -2454,6 +2456,7 @@ mod amendment_1 {
         check_body(&reverted);
         let swept = apply_delta_v2(&reverted, &delta, &p).unwrap();
         assert_eq!(swept.state_root(), gc.state.state_root());
+        assert_eq!(swept.qf1_source_extent_v1(hash).unwrap(),None);
         assert!(swept.qf1_retained_source_body(hash).unwrap().is_none());
     }
 

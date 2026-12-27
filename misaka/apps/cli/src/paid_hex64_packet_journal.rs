@@ -138,6 +138,33 @@ pub(super) fn once(
 mod tests {
     use super::*;
     #[test]
+    fn final_recovery_preserves_first_review_and_rejects_another_approval() {
+        let root = tempfile::tempdir().unwrap();
+        let scope = serde_json::json!({"registration":1,"slot":2,"role":"public-final"});
+        let request = |approval| serde_json::json!({"approval":approval,"marker":7,"fees":[1,2,3]});
+        let packet = serde_json::json!({"parent":22,"transactions":[1,2,3]});
+        once(root.path(), &scope, &request(5), || Ok(packet.clone())).unwrap();
+        assert_eq!(once(root.path(), &scope, &request(5), || panic!("no new signature")).unwrap(), packet);
+        assert!(once(root.path(), &scope, &request(6), || panic!("new approval cannot replace the old request")).is_err());
+    }
+
+    #[test]
+    fn award_restart_before_outbox_reuses_review_and_rejects_other_work_or_funds() {
+        let root = tempfile::tempdir().unwrap();
+        let scope = serde_json::json!({"network":1,"registration":2,"slot":3,"role":"moe3-award"});
+        let request = serde_json::json!({"claim":4,"reservation":5,"work":6,"close":7,"certificate":8,
+            "expectedProducerPeer":"peer","reference":"r","disclosure":"job","fees":[9,10,11]});
+        let signed = serde_json::json!({"review":{"source":12,"parent":13},"transactions":["a","b","c"]});
+        once(root.path(), &scope, &request, || Ok(signed.clone())).unwrap();
+        assert_eq!(once(root.path(), &scope, &request, || panic!("duplicate award signature")).unwrap(),signed);
+        for field in ["claim","reservation","work","close","certificate","expectedProducerPeer","reference","disclosure","fees"] {
+            let mut changed=request.clone();
+            changed[field]=serde_json::Value::Null;
+            assert!(once(root.path(), &scope, &changed, || panic!("changed authority")).is_err());
+        }
+    }
+
+    #[test]
     fn ordinary_original_restart_before_outbox_save_keeps_each_slot_independent() {
         let root = tempfile::tempdir().unwrap();
         let scope = |slot: u64| serde_json::json!({"network":1,"registration":2,"slot":slot,"role":"original"});

@@ -36,17 +36,32 @@ fn retain(file:tempfile::NamedTempFile,root:&Path,name:&str)->io::Result<()>{
     }
     File::open(root)?.sync_all()
 }
-pub(super) fn run(root:&Path,scope:Hash64,model:&Path,w:&ProducerWorkV1,cap:u64,
-    observation:&crate::tb1_exposure::runtime_events::Observation)->io::Result<Numerical>{
-    use kaspa_consensus_core::palw_tb1::qf1_original_carrier::signing_id;
+pub(super) fn load(model:&Path,w:&ProducerWorkV1)->io::Result<misaka_palw_tir_exec::node::TirArtifactV1>{
     let r=ExecRegistration::inspect_context(&w.context).map_err(|_|invalid("invalid producer execution context"))?;
     let artifact=crate::registered_artifact::open_selected(model,w.offer.offer.network,r.class_id,r.model_root)?;
+    artifact.check_weights_unmodified().map_err(invalid)?;
+    Ok(artifact)
+}
+pub(super) fn run(root:&Path,scope:Hash64,model:&Path,w:&ProducerWorkV1,cap:u64,
+    observation:&crate::tb1_exposure::runtime_events::Observation,ready:super::preparation::Prepared)->io::Result<Numerical>{
+    use kaspa_consensus_core::palw_tb1::qf1_original_carrier::signing_id;
+    let r=ExecRegistration::inspect_context(&w.context).map_err(|_|invalid("invalid producer execution context"))?;
+    let artifact=ready.reopen(model,w)?;
     if artifact.header().layout.as_slice()!=w.layout||artifact.class().map_err(invalid)?!=w.class{
         return Err(invalid("producer artifact differs from actual registered TIR"))
     }
     let(inventory,leaves)=artifact.inventory_root().map_err(invalid)?;
     if inventory!=r.model_root||leaves!=w.runtime.spec().inventory_leaves{return Err(invalid("producer actual weights differ from frozen model"))}
     artifact.check_weights_unmodified().map_err(invalid)?;
+    // Use the same artifact-derived decoder, tokenizer and frame as full G14 replay.
+    let spec = misaka_palw_tir_exec::node::decoder_spec::DecoderSpec::from_artifact(
+        &artifact, r.decode_tokens, w.runtime.spec().eos,
+    ).map_err(invalid)?;
+    if spec.encode() != w.base {
+        return Err(invalid("producer decoder differs from selected base"));
+    }
+    spec.verify_registered_frame(&artifact, &r.class_id.to_string(), &w.offer.offer.job.descriptor.as_bytes(), &w.frame)
+        .map_err(invalid)?;
     let source=DecoderReadout::resolve(artifact.plan()).map_err(invalid)?;
     let tokens=w.input.tokens();let(&first,rest)=tokens.split_first().ok_or_else(||invalid("empty native producer input"))?;
     let attempt=w.input.container_label();let descriptor=w.offer.offer.job.descriptor;
@@ -89,6 +104,11 @@ pub(super) fn run(root:&Path,scope:Hash64,model:&Path,w:&ProducerWorkV1,cap:u64,
     w.runtime.check_work_counts(body.counts).map_err(|e|invalid(format!("producer counts: {e:?}")))?;
     artifact.check_weights_unmodified().map_err(invalid)?;
     inference.finish("ok",None,None);
+    // No decoder or mapped weights are needed for durable journal writes.
+    // Keep the worker and its writer reserved until publication completes.
+    drop(exec);
+    drop(readout);
+    drop(artifact);
     let encoded=borsh::to_vec(&body)?;
     let slot=w.proposal.context().map_err(|e|invalid(format!("{e:?}")))?.exec_slot;
     let claim=signing_id(&w.offer.offer.network.as_bytes(),&r.key,slot,&attempt,encoded.as_slice().try_into().map_err(invalid)?);
@@ -112,7 +132,8 @@ pub(super) fn run(root:&Path,scope:Hash64,model:&Path,w:&ProducerWorkV1,cap:u64,
     retain_once(root,&format!("minimal-original-{scope}.numerical"),&borsh::to_vec(&result)?)?;
     Ok(result)
 }
-pub(super) fn sign(w:&ProducerWorkV1,n:&Numerical,prompt:&[u32],keys:&[ml_dsa_87::MLDSA87KeyPair;3],
+pub(super) fn sign(w:&ProducerWorkV1,n:&Numerical,binding:kaspa_consensus_core::palw_gc2::runtime::OriginalBinding,
+    prompt:&[u32],keys:&[ml_dsa_87::MLDSA87KeyPair;3],
     supplier:SupplierTerms,funding:SupplierFunding,supplier_actor:Hash64)->io::Result<PreparedOriginalV2>{
     use kaspa_consensus_core::palw_tb1::{qf1_original_carrier::signing_id,exec_registration::{producer_consent_message,producer_consent_payload,PRODUCER_CONSENT_DOMAIN},
         fast_court_consent::{DutyTermsV1,DutyRoleV1,DOMAIN},material_supplier::FUNDED_DOMAIN};
@@ -132,14 +153,13 @@ pub(super) fn sign(w:&ProducerWorkV1,n:&Numerical,prompt:&[u32],keys:&[ml_dsa_87
     let cycle=r.fast_final.ok_or_else(||invalid("minimal Original lost original FastFinal terms"))?;
     let sign=|key:usize,message:&[u8],domain:&[u8]|ml_dsa_87::sign(&keys[key].signing_key,message,domain,[0;32])
         .map_err(|_|invalid("Original purpose signature failed"));
+    let msg=binding.message().map_err(|e|invalid(format!("{e:?}")))?;
+    let opening=JobTokenOpening::from_tokens(prompt).map_err(invalid)?;
     let signature=sign(0,n.claim.as_byte_slice(),LOCAL_ORIGINAL_DOMAIN)?;
     let mut original=n.body.publication_payload(&signature);
-    let binding=w.runtime.proposed_original_binding(&w.input,n.claim,n.body.counts,n.body.roots,n.body.ticket)
-        .map_err(|e|invalid(format!("Original full-width binding: {e:?}")))?;
-    let msg=binding.message().map_err(|e|invalid(format!("{e:?}")))?;
     let signature=sign(0,msg.as_byte_slice(),ORIGINAL_BINDING_DOMAIN)?;
     OriginalAnnex{binding,signature:signature.as_slice().try_into().map_err(invalid)?,
-        job_tokens:Some(JobTokenOpening::from_tokens(prompt).map_err(invalid)?)}.append_to(&mut original);
+        job_tokens:Some(opening)}.append_to(&mut original);
     let consent=sign(1,&producer_consent_message(&chain,&r.key,slot.slot),PRODUCER_CONSENT_DOMAIN)?;
     let producer=producer_consent_payload(&w.producer,&consent);
     let duty=DutyTermsV1::new(cycle,Hash64::from_bytes(r.key),n.claim,DutyRoleV1::Miner,w.producer_operator,

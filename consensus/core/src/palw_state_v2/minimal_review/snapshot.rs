@@ -87,11 +87,14 @@ pub(in crate::palw_state_v2) fn retain_candidate_snapshot(
     }
     write(builder, row.lease, key(SNAPSHOT, row.id()), Some(row))
 }
-pub(super) fn check_retained_snapshot(state: &PalwChainStateV2, row: &MinimalCandidateSnapshotV1) -> io::Result<()> {
+pub(super) fn check_retained_snapshot(
+    state: &PalwChainStateV2, row: &MinimalCandidateSnapshotV1,
+) -> io::Result<super::super::fast_cycle::FastCycleLeaseReceipt> {
     row.validate()?;
     let lease = state.fast_cycle_lease(row.lease)?.ok_or_else(|| invalid("snapshot lost native profile lease"))?;
     if row.network != lease.profile.network || row.profile != lease.profile.id() || lease.profile.review != Some(row.policy)
         || row.parent.blue_score > state.last_point().ok_or_else(|| invalid("missing selected state point"))?.blue_score
     { return Err(invalid("candidate snapshot changes its historical native scope")); }
-    state.verify_retained_minimal_candidates(row)
+    state.verify_retained_minimal_candidates(row)?;
+    Ok(lease)
 }

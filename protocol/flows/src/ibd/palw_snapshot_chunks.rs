@@ -181,6 +181,7 @@ impl IbdFlow {
         let start_index = receiver.as_ref().map_or(0, SnapshotReceiver::next_index);
         let max_chunks = crate::palw_gossip::PALW_PRUNING_STATE_MAX_BYTES.div_ceil(crate::palw_snapshot_chunks::CHUNK_BYTES);
         for index in start_index..max_chunks as u32 {
+            self.checkpoint.ready(consensus)?;
             self.router
                 .enqueue(make_message!(
                     Payload::RequestPruningPointPalwState,
@@ -203,6 +204,7 @@ impl IbdFlow {
                 Ok(None) => return Err(ProtocolError::ConnectionClosed),
                 Err(_) => return Err(ProtocolError::Timeout(timeout)),
             };
+            self.checkpoint.ready(consensus)?;
             let msg = match payload {
                 Some(Payload::PruningPointPalwRowStream(_)) => {
                     return Err(ProtocolError::Other("row generations require bounded codec2 chunk replies"));
@@ -279,6 +281,7 @@ impl IbdFlow {
         if !receiver.complete() {
             return Err(ProtocolError::Other("PALW chunked snapshot ended early"));
         }
+        self.checkpoint.ready(consensus)?;
         let expected_root = expected_row_root;
         let strict_raw =
             codec == 0 && self.router.properties().protocol_version >= crate::flow_context::PROTOCOL_VERSION_PALW_SNAPSHOT_COMPRESSED;

@@ -2,20 +2,52 @@
 //! common TB1 worker and listener. No configured genesis or inactive grant
 //! can provision a polynomial, read a key, or dial a peer.
 
-use super::{Settings, TimedStream, handover_votes, read_key};
+use super::{dial::{Dials, Wake}, Settings, TimedStream, handover_votes, read_key};
 use kaspa_consensus_core::{Hash64, api::ConsensusApi, config::params::Params, palw_state_v2::gc2_dealer_reader::DealerGrant};
 use libcrux_ml_dsa::ml_dsa_87;
 use misaka_palw_remote::tb1_exposure::successor_dealer::common::gc2::{DealerCustody, DealerPlan};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{self, Read, Write},
-    net::{SocketAddr, TcpStream},
+    net::SocketAddr,
     path::Path,
     time::Duration,
 };
 
 pub(super) const TAG: &[u8; 4] = b"TGC3";
 pub(super) const CROSS_TAG: &[u8; 4] = b"TGC4";
+pub(super) const PUBLIC_TAG: &[u8; 4] = quorum::TAG;
+pub(super) const BALLOT_TAG: &[u8; 4] = c1::TAG;
+
+// Copy only the public wire limits and profile identity to the listener.
+// A match here does not establish authorization or an active grant.
+#[derive(Clone, Copy)]
+#[cfg_attr(test, derive(Default))]
+pub(super) struct PushPolicy {
+    profile: Option<Hash64>,
+    ballot: bool,
+}
+
+impl PushPolicy {
+    pub(super) fn extent(&self, tag: &[u8; 4], bytes: &[u8]) -> io::Result<(usize, bool)> {
+        let ballot = tag == BALLOT_TAG;
+        let Some(id) = self.profile.filter(|_| !ballot || self.ballot) else {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        };
+        let base = if ballot { 4 + 2 * 64 } else { 4 + 3 * 64 + 3 + 4 };
+        if bytes.len() < base { return Ok((base, false)); }
+        if &bytes[4..68] != id.as_byte_slice() { return Err(io::ErrorKind::InvalidData.into()); }
+        let n = if ballot {
+            c1::VOTE_BYTES
+        } else {
+            let n = u32::from_le_bytes(bytes[base - 4..base].try_into().unwrap()) as usize;
+            if !(1..=quorum::MAX_FRAME).contains(&n) { return Err(io::ErrorKind::InvalidData.into()); }
+            n
+        };
+        Ok((base + n, true))
+    }
+}
+
 pub(super) fn handles(tag: &[u8; 4]) -> bool {
     tag == TAG || tag == CROSS_TAG || tag == quorum::TAG || tag == c1::TAG
 }
@@ -24,8 +56,34 @@ type View = (Hash64, u64);
 pub(super) mod c1;
 mod publication;
 mod quorum;
+mod transport;
+mod private;
+
+#[derive(Clone, Copy)]
+struct ExchangeRoute {
+    view: View,
+    round: Hash64,
+    anchor: Hash64,
+    seat: usize,
+    dealer: Option<usize>,
+    sender: usize,
+    recipient: usize,
+}
+
+fn same_history(native: &dyn ConsensusApi, old: View, view: View) -> io::Result<bool> {
+    Ok(old.1 == view.1 && (old.0 == view.0 || native.is_chain_ancestor_of(old.0, view.0).map_err(io::Error::other)?))
+}
+
+fn wire_id(bytes: &[u8]) -> Hash64 {
+    Hash64::from_bytes(*blake2b_simd::blake2b(bytes).as_array())
+}
 
 pub(super) struct Worker {
+    wake: Wake,
+    private_dials: Dials<ExchangeRoute>,
+    sessions: transport::Sessions,
+    public_dials: Dials<quorum::Gossip>,
+    ballot_dials: Dials<c1::Ballot>,
     network: Option<(Hash64, Hash64)>,
     profile: Option<kaspa_consensus_core::palw_gc2::profile::Gc2Profile>,
     view: Option<View>,
@@ -43,10 +101,16 @@ pub(super) struct Worker {
 }
 
 impl Worker {
-    pub(super) fn new(params: &Params) -> Self {
+    pub(super) fn push_policy(&self) -> PushPolicy {
+        PushPolicy { profile: self.network.and(self.profile).map(|p| p.id()), ballot: self.c1_params.is_some() }
+    }
+
+    pub(super) fn new(params: &Params, wake: Wake) -> Self {
         let profile = params.isolated_gc2_profile();
         let enabled = profile.is_some_and(|p| params.is_paid_devnet() || p.public_activation_id().is_some());
         Self {
+            sessions: Default::default(),
+            wake, private_dials: Default::default(), public_dials: Default::default(), ballot_dials: Default::default(),
             network: enabled.then(|| {
                 let genesis = params.genesis.hash;
                 let domain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
@@ -69,6 +133,25 @@ impl Worker {
             gossip_cursor: 0,
             public_done: BTreeSet::new(),
         }
+    }
+
+    pub(super) fn reap(&mut self) {
+        self.private_dials.reap();
+        self.public_dials.reap();
+        self.ballot_dials.reap();
+    }
+
+    pub(super) fn cancel_sessions(&mut self) {
+        self.sessions = Default::default();
+        self.private_dials = Default::default();
+        self.public_dials = Default::default();
+        self.ballot_dials = Default::default();
+    }
+
+    pub(super) fn pause_sessions(&mut self) { self.sessions.pause(); }
+    pub(super) fn resume_sessions(&mut self) -> bool { self.sessions.resume() }
+    pub(super) fn drain_receipts(&mut self, native: &dyn ConsensusApi, view: View) {
+        self.sessions.drain_receipts(native, view);
     }
 
     pub(super) fn active(&self) -> bool {
@@ -94,6 +177,7 @@ impl Worker {
             && (old.1 != view.1 || !native.is_chain_ancestor_of(old.0, view.0).map_err(io::Error::other)?)
         {
             self.completed.clear();
+            self.cancel_sessions();
         }
         handover_votes::current(native, view.0, view.1)?;
         let mut selected = None;
@@ -135,54 +219,24 @@ impl Worker {
     }
 
     pub(super) fn poll(&mut self, native: &dyn ConsensusApi, view: View, root: &Path, settings: &Settings) -> io::Result<()> {
+        // Clear obsolete sockets before reserving a fresh C1 relay. The
+        // paid ballot still gets a turn if dealer history is unavailable.
+        let selected = self.read_selected(native, view);
         let c1 = self.poll_c1(native, view, root, settings);
-        self.read_selected(native, view)?;
+        selected?;
         if self.grants.is_empty() {
+            self.sessions.clear_dealers();
+            self.private_dials = Default::default();
+            self.public_dials = Default::default();
             return c1;
         }
         let header = native.get_header(view.0).map_err(io::Error::other)?;
         // Local public and network exchange work have independent cursors.
         // A missing public slot cannot starve another original's private route.
         let public = self.poll_public(native, view, root, settings, header.blue_score);
-        let private = self.poll_private(native, view, root, settings, header.blue_score);
+        let private = self.poll_private(native, view, root, settings, header.blue_score, header.daa_score);
         let gossip = self.poll_gossip(native, view, root, settings);
         public.and(private).and(gossip).and(c1)
-    }
-
-    fn poll_private(&mut self, native: &dyn ConsensusApi, view: View, root: &Path, settings: &Settings, blue: u64) -> io::Result<()> {
-        let private = || self.grants.iter().filter(|grant| (grant.exchange_from_blue..grant.exchange_until_blue).contains(&blue));
-        if private().next().is_none() {
-            return Ok(());
-        }
-        let Some(keys) = LocalKeys::load_for(root, private(), settings)? else { return Ok(()) };
-        let mut routes = Vec::new();
-        for grant in private() {
-            let Some((seat, peers)) = keys.route(settings, grant)? else { continue };
-            let round = grant.round.round_ref()?;
-            for (cross_dealer, sender, recipient, peer) in routes_for(seat) {
-                if !self.completed.get(&round).is_some_and(|done| done.contains(&(cross_dealer, sender, recipient))) {
-                    routes.push((grant, round, seat, peers[peer], cross_dealer, sender, recipient));
-                }
-            }
-        }
-        super::timing::sample("gc2_queued_routes", routes.len() as u128);
-        if routes.is_empty() {
-            return Ok(());
-        }
-        let (grant, round, seat, peer, cross_dealer, sender, recipient) = routes[self.cursor % routes.len()];
-        self.cursor = self.cursor.wrapping_add(1);
-        let mut stream = TimedStream::new(TcpStream::connect_timeout(&peer, TIMEOUT)?, TIMEOUT)?;
-        stream.write_all(if cross_dealer.is_some() { CROSS_TAG } else { TAG })?;
-        let profile = self.profile.ok_or_else(|| io::Error::other("GC2 profile became unavailable"))?.id();
-        stream.write_all(profile.as_byte_slice())?;
-        stream.write_all(round.as_byte_slice())?;
-        stream.write_all(&[sender as u8, recipient as u8])?;
-        if let Some(dealer) = cross_dealer {
-            stream.write_all(&[dealer as u8])?;
-        }
-        keys.transfer(native, view, root, profile, grant, seat, cross_dealer, sender, recipient, &mut stream)?;
-        self.completed.entry(round).or_default().insert((cross_dealer, sender, recipient));
-        Ok(())
     }
 
     pub(super) fn receive(
@@ -192,7 +246,7 @@ impl Worker {
         root: &Path,
         settings: &Settings,
         tag: &[u8; 4],
-        stream: &mut TimedStream,
+        mut stream: TimedStream,
     ) -> io::Result<()> {
         if tag == c1::TAG {
             return self.receive_c1(native, view, root, settings, stream);
@@ -202,7 +256,7 @@ impl Worker {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "GC2 dealer exchange is inactive"));
         }
         if tag == quorum::TAG {
-            return self.receive_public(native, view, root, settings, stream);
+            return self.receive_public(native, view, root, settings, &mut stream);
         }
         let mut profile = [0; 64];
         let mut round = [0; 64];
@@ -234,17 +288,20 @@ impl Worker {
         }
         let grant = selected.ok_or_else(|| io::Error::other("unknown or expired GC2 round"))?;
         let header = native.get_header(view.0).map_err(io::Error::other)?;
-        if !(grant.exchange_from_blue..grant.exchange_until_blue).contains(&header.blue_score) {
+        if !private::open(grant, header.blue_score, header.daa_score) {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "GC2 private exchange window has closed"));
         }
         let keys = LocalKeys::load_for(root, std::iter::once(grant), settings)?
             .ok_or_else(|| io::Error::other("no GC2 local dealer for selected round"))?;
-        let (seat, _) = keys.route(settings, grant)?.ok_or_else(|| io::Error::other("no GC2 transport route"))?;
+        let (seat, peers) = keys.route(settings, grant)?.ok_or_else(|| io::Error::other("no GC2 transport route"))?;
         let [sender, recipient] = route.map(usize::from);
         if !valid_route(sender, recipient, seat, true) {
             return Err(io::Error::other("invalid GC2 dealer route"));
         }
-        keys.transfer(native, view, root, profile, grant, seat, cross_dealer, sender, recipient, stream)
+        let peer = sender.min(recipient);
+        let key = ExchangeRoute { view, round, anchor: grant.authority_anchor, seat, dealer: cross_dealer, sender, recipient };
+        let item = transport::Private::incoming(key, peer, peers[peer], stream);
+        self.advance_private(native, view, root, settings, &keys, item)
     }
 }
 
@@ -309,44 +366,6 @@ impl LocalKeys {
         Ok(Some((seat, peers)))
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn transfer(
-        &self,
-        native: &dyn ConsensusApi,
-        view: View,
-        root: &Path,
-        profile: Hash64,
-        grant: &DealerGrant,
-        seat: usize,
-        cross_dealer: Option<usize>,
-        sender: usize,
-        recipient: usize,
-        stream: &mut TimedStream,
-    ) -> io::Result<()> {
-        handover_votes::current(native, view.0, view.1)?;
-        let head = native.get_header(view.0).map_err(io::Error::other)?;
-        if !valid_route(sender, recipient, seat, false)
-            || !(grant.exchange_from_blue..grant.exchange_until_blue).contains(&head.blue_score)
-            || head.daa_score >= grant.round.release_from_daa
-        {
-            return Err(io::Error::other("GC2 dealer exchange is outside its selected window"));
-        }
-        let holder_keys = grant.holder_verification_keys();
-        let plan = DealerPlan {
-            protocol_profile: profile,
-            round: &grant.round,
-            exchange_until_blue: grant.exchange_until_blue,
-            roster_keys: &holder_keys,
-            channel_keys: &grant.channel_keys,
-        };
-        let custody = DealerCustody::prepare(root, &plan, seat, head.blue_score, &self.storage)?;
-        handover_votes::current(native, view.0, view.1)?;
-        if let Some(dealer) = cross_dealer {
-            custody.transfer_cross_check(head.blue_score, dealer, sender, recipient, &self.channel, &self.storage, stream)
-        } else {
-            custody.transfer_dealer_pair(head.blue_score, sender, recipient, &self.channel, &self.storage, stream)
-        }
-    }
 }
 
 /// Reuse the single bounded poll. Dealer pairs and all four dealers' cross-checks

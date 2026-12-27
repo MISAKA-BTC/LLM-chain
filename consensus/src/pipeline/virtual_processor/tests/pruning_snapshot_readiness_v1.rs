@@ -120,6 +120,57 @@ async fn pruning_snapshot_readiness_fault_preserves_body_delta_and_same_point_re
 }
 
 #[tokio::test]
+async fn served_payout_uses_its_own_body_before_and_after_delta_collection() {
+    let mut ctx = context();
+    for _ in 0..3 {
+        ctx.build_block_template_row(0..1).validate_and_insert_row().await.assert_valid_utxo_tip();
+    }
+    let vp = ctx.consensus.virtual_processor();
+    let (point, state) = vp.palw_v2_reader_state(vp.palw_state_params_v2.as_ref().unwrap()).unwrap().unwrap();
+    let parent = vp.headers_store.get_header(point).unwrap().direct_parents()[0];
+    assert_ne!(parent, vp.genesis.hash);
+    assert_eq!(vp.check_served_payouts_v1(parent, &state).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+    vp.check_served_payouts_v1(point, &state).unwrap();
+    vp.capture_pruning_point_palw_state(point).unwrap();
+    let mut batch = rocksdb::WriteBatch::default();
+    vp.palw_state_v2_store.write().delete_delta_batch(&mut batch, point).unwrap();
+    vp.db.write(batch).unwrap();
+    vp.check_served_payouts_v1(point, &state).unwrap();
+    let mut batch = rocksdb::WriteBatch::default();
+    vp.block_transactions_store.delete_batch(&mut batch, point).unwrap();
+    vp.db.write(batch).unwrap();
+    assert!(vp.check_served_payouts_v1(point, &state).is_err());
+}
+
+#[tokio::test]
+async fn payout_restore_checks_installed_acceptance_even_at_a_pruned_checkpoint() {
+    use crate::model::stores::virtual_state::VirtualStateStoreReader;
+    let mut ctx = context();
+    for _ in 0..3 {
+        ctx.build_block_template_row(0..1).validate_and_insert_row().await.assert_valid_utxo_tip();
+    }
+    let vp = ctx.consensus.virtual_processor();
+    let (point, state) = vp.palw_v2_reader_state(vp.palw_state_params_v2.as_ref().unwrap()).unwrap().unwrap();
+    assert_eq!(point, ctx.consensus.get_sink());
+    let check = || {
+        let stores = vp.virtual_stores.read();
+        let installed = stores.state.get().unwrap();
+        vp.check_selected_payouts_v1(point, Some(&state), &stores.utxo_set, &installed).unwrap();
+        let mut duplicate = (*installed).clone();
+        let id = duplicate.accepted_tx_ids[0];
+        duplicate.accepted_tx_ids.push(id);
+        let result = vp.check_selected_payouts_v1(point, Some(&state), &stores.utxo_set, &duplicate);
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+    };
+    check();
+    vp.capture_pruning_point_palw_state(point).unwrap();
+    let mut batch = rocksdb::WriteBatch::default();
+    vp.palw_state_v2_store.write().delete_delta_batch(&mut batch, point).unwrap();
+    vp.db.write(batch).unwrap();
+    check();
+}
+
+#[tokio::test]
 async fn pruning_snapshot_readiness_reuses_cold_exact_snapshot_after_partial_prune() {
     let mut ctx = context();
     for _ in 0..3 {
@@ -677,13 +728,71 @@ async fn check_periodic_prefix_gc(wait_for_worker: bool) {
     vp.pruning_point_store.write().set_retention_period_root(&mut batch, point).unwrap();
     vp.pruning_meta_stores.write().set_utxoset_position(&mut batch, point).unwrap();
     vp.db.write(batch).unwrap();
-    assert_eq!(vp.gc_expired_prefix_history().unwrap(), 0, "unfinished pruning checkpoint");
+    use kaspa_consensus_core::palw_prefix_history_v1::{PalwSharedClaimCacheLeaseV1, PalwStagedCacheLeaseV1};
+    let staged = PalwStagedCacheLeaseV1 {
+        claim: point,
+        owner: PalwBondKeyV2(TransactionOutpoint::new(point, 0)),
+        reserved_daa: 0,
+        seed_id: point,
+        material_until_daa: daa - 1,
+    };
+    let shared = PalwSharedClaimCacheLeaseV1 { claim: point, material_until_daa: daa - 1 };
+    let held = || {
+        assert_eq!(vp.gc_expired_prefix_history().unwrap(), 0);
+        assert!(vp.palw_staged_cache_gc_page_v1_impl(None, 64).is_err());
+        assert!(vp.palw_shared_claim_cache_gc_page_v1_impl(None, 64).is_err());
+        assert!(vp.palw_staged_cache_gc_ack_v1_impl(staged).is_err());
+        assert!(vp.palw_shared_claim_cache_gc_ack_v1_impl(shared).is_err());
+    };
+    held(); // The proposed point is not a completed retention checkpoint.
+
+    // A time-based retention root can lag a perfectly stable pruning point.
+    // The archive must keep the entire page even when caches are eligible.
+    let older = points[1];
+    assert!(vp.headers_store.get_daa_score(older).unwrap() < daa);
     let mut batch = rocksdb::WriteBatch::default();
+    vp.pruning_point_store.write().set_retention_period_root(&mut batch, older).unwrap();
+    vp.pruning_point_store.write().set_retention_checkpoint(&mut batch, older).unwrap();
+    vp.db.write(batch).unwrap();
+    assert_eq!(vp.gc_expired_prefix_history().unwrap(), 0);
+    assert_eq!(vp.palw_staged_cache_gc_page_v1_impl(None, 64).unwrap().irreversible_daa, daa);
+    assert_eq!(vp.palw_shared_claim_cache_gc_page_v1_impl(None, 64).unwrap().pruning_block, point);
+
+    let mut batch = rocksdb::WriteBatch::default();
+    vp.pruning_point_store.write().set_retention_period_root(&mut batch, point).unwrap();
     vp.pruning_point_store.write().set_retention_checkpoint(&mut batch, point).unwrap();
     vp.db.write(batch).unwrap();
     let busy = vp.pruning_import_session_lock.lock();
-    assert_eq!(vp.gc_expired_prefix_history().unwrap(), 0);
+    held();
     drop(busy);
+
+    // An older UTXO position or a new point without its exact PALW snapshot
+    // cannot authorize any deletion even with matching retention markers.
+    for (proposed, position) in [(point, older), (points[4], points[4]), (point, point)] {
+        let mut batch = rocksdb::WriteBatch::default();
+        vp.pruning_point_store.write().set_batch(&mut batch, proposed, 1).unwrap();
+        vp.pruning_meta_stores.write().set_utxoset_position(&mut batch, position).unwrap();
+        vp.db.write(batch).unwrap();
+        if proposed != point || position != point {
+            held();
+        }
+    }
+
+    // Simulate restart after persisting an unfinished UTXO import. The
+    // in-process import lock alone cannot detect this stored generation.
+    let mut import = vp.pruning_meta_stores.read().import_session().unwrap();
+    for (started, imported) in [(true, false), (false, true), (false, false)] {
+        import.utxos_started = started;
+        import.utxos_imported = imported;
+        let mut batch = rocksdb::WriteBatch::default();
+        vp.pruning_meta_stores.write().set_import_session(&mut batch, &import).unwrap();
+        vp.db.write(batch).unwrap();
+        if started || imported {
+            held();
+        }
+    }
+    assert!(vp.palw_staged_cache_gc_ack_v1_impl(staged).unwrap());
+    assert!(vp.palw_shared_claim_cache_gc_ack_v1_impl(shared).unwrap());
     let before = vp.palw_state_v2_store.read().tip_record().unwrap().unwrap().state_root;
     assert_eq!(vp.gc_expired_prefix_history().unwrap(), 64);
     if wait_for_worker {

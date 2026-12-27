@@ -203,6 +203,7 @@ pub(super) async fn submit(
             return Err(error("PALW_OBJECT_PIN_STALE_BEFORE_SIGNING: reviewed tip changed; no signature was made"));
         }
         duplicate_gate(&nv, object, allow_duplicate).await?;
+        let reporter_clock = super::court_reward::review(&nv, [object], Some(reviewed_tip)).await?;
         let candidates = candidates_v1(&nv, &payer, false, true).await?;
         let (_, funding) = select_first_carrier_input(candidates, Some(point))
             .ok_or_else(|| error(format!("requested fee outpoint {point} is unavailable at {payer}")))?;
@@ -211,6 +212,8 @@ pub(super) async fn submit(
             || nv.client.get_sink().await.map_err(error)?.sink != reviewed_tip {
             return Err(error("PALW_OBJECT_PIN_STALE_BEFORE_SIGNING: reviewed lifecycle funding view changed; no signature was made"));
         }
+        super::court_reward::current(&nv, reporter_clock).await?;
+        crate::wallet::ordinary_locks::check(&nv, Some((reviewed_tip, server.virtual_daa_score)), [point]).await?;
         retain_signed(&journal, &request, &nv.params, object, &funding, server.virtual_daa_score,
             |fee| key.build_palw_lifecycle_tx(object, point, &funding, fee).map_err(error))?
     };
@@ -220,6 +223,8 @@ pub(super) async fn submit(
     if yes {
         known = restore(&nv, &request, &packet, &tx, &payer).await?;
         if !known {
+            super::court_reward::review(&nv, [object], Some(reviewed_tip)).await?;
+            crate::wallet::ordinary_locks::signed(&nv, &tx).await?;
             let actual = nv.client.submit_transaction(RpcTransaction::from(&tx), false).await.map_err(|e| {
                 error(format!("lifecycle carrier retained in {}: {e}; reuse only its original signed bytes", directory.display()))
             })?;

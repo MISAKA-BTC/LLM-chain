@@ -238,22 +238,27 @@ impl OrphanPool {
         remove_redeemers: bool,
     ) -> RuleResult<Vec<MempoolTransaction>> {
         let removed_transaction_id = removed_transaction.id();
+        // A full-pool parent isn't itself in the orphan graph, so a
+        // graph-only lookup can leave its stale UTXO in a partial orphan.
+        self.forget_parent_outputs(removed_transaction_id, removed_transaction.mtx.tx.outputs.len());
         if remove_redeemers {
             return self.remove_redeemers_of(&removed_transaction_id);
         }
+        Ok(vec![])
+    }
 
+    pub(crate) fn forget_parent_outputs(&mut self, removed_transaction_id: TransactionId, outputs: usize) {
         let mut outpoint = TransactionOutpoint::new(removed_transaction_id, 0);
-        for i in 0..removed_transaction.mtx.tx.outputs.len() {
+        for i in 0..outputs {
             outpoint.index = i as u32;
             if let Some(orphan) = self.outpoint_orphan_mut(&outpoint) {
                 for (i, input) in orphan.mtx.tx.inputs.iter().enumerate() {
-                    if input.previous_outpoint.transaction_id == removed_transaction_id {
+                    if input.previous_outpoint == outpoint {
                         orphan.mtx.entries[i] = None;
                     }
                 }
             }
         }
-        Ok(vec![])
     }
 
     fn get_random_low_priority_orphan(&self) -> Option<&MempoolTransaction> {

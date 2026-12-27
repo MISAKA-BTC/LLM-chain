@@ -18,13 +18,15 @@ pub(crate) fn sign_or_restore(
     genesis: Hash64,
     job: Hash64,
     sequence: u64,
+    resident: bool,
     inputs: [TransactionOutpoint; 3],
     terms: impl serde::Serialize,
     sign: impl FnOnce() -> Result<Transaction, CliError>,
 ) -> Result<Transaction, CliError> {
     let binding = digest(&(STEP, genesis, job, sequence, inputs, terms))?;
-    let bytes =
-        retain(&grant_inventory::root()?, output, genesis, job, sequence, inputs, binding, || borsh::to_vec(&sign()?).map_err(error))?;
+    let bytes = retain(&grant_inventory::root()?, output, genesis, job, assignment_slot(resident, sequence), inputs, binding, || {
+        borsh::to_vec(&sign()?).map_err(error)
+    })?;
     let tx: Transaction = borsh::from_slice(&bytes).map_err(error)?;
     if !tx.id_is_current()
         || tx.inputs.len() != 1
@@ -36,12 +38,19 @@ pub(crate) fn sign_or_restore(
     Ok(tx)
 }
 
+// A resident assignment is unique by StaticJobV1::id, including across
+// committee and sequence changes. Keep the old per-sequence grant for
+// pre-resident contracts. The signed binding always includes the sequence.
+fn assignment_slot(resident: bool, sequence: u64) -> Option<u64> {
+    (!resident).then_some(sequence)
+}
+
 fn retain(
     root: &Path,
     output: &Path,
     genesis: Hash64,
     job: Hash64,
-    sequence: u64,
+    slot: Option<u64>,
     inputs: [TransactionOutpoint; 3],
     binding: Hash64,
     sign: impl FnOnce() -> Result<Vec<u8>, CliError>,
@@ -59,7 +68,7 @@ fn retain(
     if exists && saved.is_none() {
         return Err(error("existing Job output has no matching original journal"));
     }
-    let prepared = grant_inventory::prepare_at(root, genesis, output, job, Some(sequence), binding, inputs, saved.is_some())?;
+    let prepared = grant_inventory::prepare_at(root, genesis, output, job, slot, binding, inputs, saved.is_some())?;
     let bytes = match saved {
         Some(bytes) => {
             prepared.commit().map_err(error)?;
@@ -98,8 +107,8 @@ mod tests {
         let path = tmp.path().join("job");
         let h = Hash64::from_u64_word;
         let inputs = [1, 2, 3].map(|n| TransactionOutpoint::new(h(n), 0));
-        let retry = || retain(&root, &path, h(4), h(5), 1, inputs, h(6), || panic!("cannot sign again"));
-        retain(&root, &path, h(4), h(5), 1, inputs, h(6), || Ok(vec![1, 2, 3])).unwrap();
+        let retry = || retain(&root, &path, h(4), h(5), Some(1), inputs, h(6), || panic!("cannot sign again"));
+        retain(&root, &path, h(4), h(5), Some(1), inputs, h(6), || Ok(vec![1, 2, 3])).unwrap();
         std::fs::remove_file(&path).unwrap();
         assert_eq!(retry().unwrap(), vec![1, 2, 3]);
         assert_eq!(retry().unwrap(), vec![1, 2, 3]);
@@ -108,7 +117,32 @@ mod tests {
         }
         std::fs::write(&path, [9]).unwrap();
         assert!(retry().is_err());
-        assert!(retain(&root, &path, h(4), h(5), 1, inputs, h(7), || panic!()).is_err());
+        assert!(retain(&root, &path, h(4), h(5), Some(1), inputs, h(7), || panic!()).is_err());
+    }
+
+    #[test]
+    fn resident_restart_excludes_redraw_even_with_another_carrier_and_fee_inputs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("book");
+        let h = Hash64::from_u64_word;
+        let inputs = |base: u64| [0, 1, 2].map(|i| TransactionOutpoint::new(h(base + i), 0));
+        let first = tmp.path().join("first");
+        let later = tmp.path().join("later");
+        retain(&root, &first, h(4), h(5), assignment_slot(true, 1), inputs(1), h(6), || Ok(vec![4])).unwrap();
+        std::fs::remove_file(&first).unwrap();
+        assert!(retain(&root, &later, h(4), h(5), assignment_slot(true, 2), inputs(10), h(7), || panic!("redraw")).is_err());
+        assert_eq!(retain(&root, &first, h(4), h(5), assignment_slot(true, 1), inputs(1), h(6), || panic!("resign")).unwrap(), [4]);
+        // Opening the second journal fixed its scope, even though the
+        // duplicate assignment was rejected before reserving its inputs.
+        let scope = tmp.path().join("later.job-signatures/scope.json");
+        let pin = std::fs::read(&scope).unwrap();
+        assert!(retain(&root, &later, h(4), h(8), assignment_slot(true, 2), inputs(10), h(9), || panic!("rebound journal")).is_err());
+        assert_eq!(std::fs::read(scope).unwrap(), pin);
+        assert!(!later.exists());
+        // A distinct assignment can use those untouched inputs in its own journal.
+        let next = tmp.path().join("next");
+        assert_eq!(retain(&root, &next, h(4), h(8), assignment_slot(true, 2), inputs(10), h(9), || Ok(vec![5])).unwrap(), [5]);
+        assert_eq!(assignment_slot(false, 2), Some(2));
     }
 
     #[test]
@@ -118,8 +152,8 @@ mod tests {
         let path = tmp.path().join("job");
         let h = Hash64::from_u64_word;
         let inputs = [1, 2, 3].map(|n| TransactionOutpoint::new(h(n), 0));
-        assert!(retain(&root, &path, h(4), h(5), 1, inputs, h(6), || Err(error("interrupted"))).is_err());
-        assert!(retain(&root, &path, h(4), h(5), 1, inputs, h(6), || panic!()).is_err());
+        assert!(retain(&root, &path, h(4), h(5), Some(1), inputs, h(6), || Err(error("interrupted"))).is_err());
+        assert!(retain(&root, &path, h(4), h(5), Some(1), inputs, h(6), || panic!()).is_err());
         assert!(!path.exists());
     }
 }

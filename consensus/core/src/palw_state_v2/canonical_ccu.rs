@@ -57,26 +57,58 @@ impl NativeModelWorkOpeningV1 {
     }
     fn decoder(&self, state: &PalwChainStateV2) -> io::Result<RegisteredDecoder> {
         if !self.registered_hex64 { return Err(io::Error::new(io::ErrorKind::Unsupported, "CCU Job requires a registered decoder contract")); }
-        let (layout, base, frame) = crate::palw_tb1::mad2_admission::registration::split_hex64_program(&self.program_disclosure)
-            .ok_or_else(|| invalid("invalid retained decoder disclosure"))?;
-        let record = state.tir_class_v1(&self.proposal.model).ok_or_else(|| invalid("missing retained TIR model"))?;
-        record.check_program_v1().map_err(invalid)?;
-        let mut reader = NativeWireReaderV1::new(layout, layout.len() as u64);
-        crate::palw_tir_class_v1::PalwTirLayoutV1::scan_native_wire_v1(&mut reader)?;
-        if reader.remaining() != 0 { return Err(invalid("trailing decoder layout")); }
-        let class = crate::palw_tir_class_v1::PalwTirClassV1 {
-            version: crate::palw_tir_class_v1::PALW_TIR_CLASS_VERSION_V1,
-            program: record.program.as_ref().clone(),
-            layout: borsh::from_slice(layout)?,
-            tokenizer_id: record.tokenizer_id,
-        };
-        if class.layout_digest() != record.layout_digest
-            || record.tokenizer_id != self.body.model.tokenizer {
-            return Err(invalid("retained decoder differs from admitted model layout"));
-        }
-        DecoderSpec::open_registered(&self.proposal.descriptor.as_bytes(), base, frame,
-            self.proposal.model, self.proposal.artifact_root, &class).map_err(io::Error::other)
+        registered_decoder(state, &self.body.model, &self.program_disclosure)
     }
+}
+
+fn registered_decoder(
+    state: &PalwChainStateV2, model: &crate::palw_canonical_ccu_v1::ModelWorkProfileV1, disclosure: &[u8],
+) -> io::Result<RegisteredDecoder> {
+    let (layout, base, frame) = crate::palw_tb1::mad2_admission::registration::split_hex64_program(disclosure)
+        .ok_or_else(|| invalid("invalid retained decoder disclosure"))?;
+    let record = state.tir_class_v1(&model.model).ok_or_else(|| invalid("missing retained TIR model"))?;
+    record.check_program_v1().map_err(invalid)?;
+    let mut reader = NativeWireReaderV1::new(layout, layout.len() as u64);
+    crate::palw_tir_class_v1::PalwTirLayoutV1::scan_native_wire_v1(&mut reader)?;
+    if reader.remaining() != 0 { return Err(invalid("trailing decoder layout")); }
+    let class = crate::palw_tir_class_v1::PalwTirClassV1 {
+        version: crate::palw_tir_class_v1::PALW_TIR_CLASS_VERSION_V1,
+        program: record.program.as_ref().clone(),
+        layout: borsh::from_slice(layout)?,
+        tokenizer_id: record.tokenizer_id,
+    };
+    if class.layout_digest() != record.layout_digest
+        || record.tokenizer_id != model.tokenizer {
+        return Err(invalid("retained decoder differs from admitted model layout"));
+    }
+    DecoderSpec::open_registered(&model.descriptor.as_bytes(), base, frame,
+        model.model, model.artifact, &class).map_err(io::Error::other)
+}
+
+mod genesis;
+pub use genesis::GenesisWorkV1;
+pub(super) use genesis::activate as activate_genesis_work;
+
+pub(crate) enum RetainedWork {
+    Decision(NativeModelWorkOpeningV1),
+    Genesis(GenesisWorkV1, RegisteredDecoder),
+}
+
+impl RetainedWork {
+    fn decoder(&self, state: &PalwChainStateV2) -> io::Result<RegisteredDecoder> {
+        match self {
+            Self::Decision(row) => row.decoder(state),
+            Self::Genesis(_, decoder) => Ok(decoder.clone()),
+        }
+    }
+
+    pub(crate) fn disclosure(&self) -> &[u8] {
+        match self {
+            Self::Decision(row) => &row.program_disclosure,
+            Self::Genesis(row, _) => &row.program_disclosure,
+        }
+    }
+
 }
 impl PalwChainStateV2 {
     /// Resolve a CCU-wrapped proposal only through its exact native BFT opening.
@@ -102,7 +134,15 @@ impl PalwChainStateV2 {
     /// generation. Existing signed contracts retain their original obligations.
     pub(crate) fn retained_model_work(
         &self, model: Hash64, decision: Hash64, profile: &FastFinalProfileV1,
-    ) -> io::Result<(VerifiedModelWorkV1, NativeModelWorkOpeningV1)> {
+    ) -> io::Result<(VerifiedModelWorkV1, RetainedWork)> {
+        if let Some(row) = self.genesis_work(model)? && row.id() == decision {
+            row.check_profile(profile)?;
+            let decoder = row.check_selected(self)?;
+            let verified = VerifiedModelWorkV1 {
+                model: row.model, policy: row.meter, decision, generation: 1, opening: row.registration,
+            };
+            return Ok((verified, RetainedWork::Genesis(row, decoder)));
+        }
         let vote = self.common_admission_decision(decision).ok_or_else(|| invalid("missing native CCU BFT decision"))?;
         if !vote.yes || vote.proposal.model != model { return Err(invalid("CCU work requires the original BFT YES")); }
         let opening = self.canonical_model_opening(vote.anchor)?.ok_or_else(|| invalid("BFT decision has no canonical meter opening"))?;
@@ -121,7 +161,7 @@ impl PalwChainStateV2 {
             model: opening.body.model, policy, decision,
             generation: vote.proposal.generation, opening: vote.anchor,
         };
-        Ok((verified, opening))
+        Ok((verified, RetainedWork::Decision(opening)))
     }
 
     /// Original immutable model bytes, checked against the retained native BFT
@@ -129,7 +169,9 @@ impl PalwChainStateV2 {
     pub fn canonical_model_work_opening(
         &self, model: Hash64, decision: Hash64, profile: &FastFinalProfileV1,
     ) -> io::Result<NativeModelWorkOpeningV1> {
-        let (_, opening) = self.retained_model_work(model, decision, profile)?;
+        let (_, RetainedWork::Decision(opening)) = self.retained_model_work(model, decision, profile)? else {
+            return Err(invalid("genesis work does not carry a BFT opening"));
+        };
         opening.decoder(self)?;
         Ok(opening)
     }
@@ -140,6 +182,17 @@ impl PalwChainStateV2 {
         &self, params: &Params, model: Hash64, decision: Hash64, daa: u64,
     ) -> io::Result<Option<VerifiedModelWorkV1>> {
         let Some(profile) = params.palw_fast_final600_at(daa).filter(|p| p.meter.is_some()) else { return Ok(None); };
+        if let Some(row) = self.genesis_work(model)? {
+            if !params.resident_service_v3_active_at(daa) || !row.bound_at(self, daa) || row.id() != decision
+                || !self.model_mining_authorized_at_cut(model, daa, params.palw_current_protocol_cut())
+                || params.palw_genesis_work_v1.as_ref().is_none_or(|rows| {
+                    rows.binary_search_by_key(&model, |entry| entry.model.model).ok().is_none_or(|i| rows[i] != row)
+                })
+            {
+                return Ok(None);
+            }
+            return self.retained_model_work(model, decision, &profile).map(|(work, _)| Some(work));
+        }
         let Some((current, vote)) = self.effective_admission_receipt_at_cut(model, daa, params.palw_current_protocol_cut()) else { return Ok(None); };
         if current != decision || !vote.yes || self.common_admission_conflict(vote.anchor).is_some()
             || !self.model_mining_authorized_at_cut(model, daa, params.palw_current_protocol_cut()) {
@@ -292,6 +345,13 @@ pub(super) fn validate_state(state: &PalwChainStateV2) -> io::Result<()> {
     let Some(route) = &state.kernel_route else { return Ok(()); };
     for ((table, k), raw) in &route.aux {
         if !k.starts_with(PREFIX) { continue; }
+        if *table == TABLE && genesis::is_row(k) {
+            let row = genesis::decode(k, raw)?;
+            if state.last_point().is_none_or(|p| p.daa_score < row.activation_daa) {
+                return Err(invalid("genesis model work before activation"));
+            }
+            continue;
+        }
         if *table != TABLE || !k.starts_with(OPENING) || k.len() != OPENING.len() + 64 {
             return Err(invalid("unknown canonical CCU state row"));
         }
@@ -325,7 +385,19 @@ pub(super) fn check_delta(delta: &PalwStateDeltaV2) -> Result<(), PalwStateV2Err
     for entry in &delta.entries {
         let PalwDeltaEntryV2::KernelRouteRow { table, key: k, old, new } = entry else { continue; };
         if !k.starts_with(PREFIX) { continue; }
-        if *table != TABLE || !k.starts_with(OPENING) || old.is_some() { return Err(INVALID); }
+        if *table != TABLE || old.is_some() { return Err(INVALID); }
+        if genesis::is_row(k) {
+            let row = genesis::decode(k, new.as_ref().ok_or(INVALID)?).map_err(|_| INVALID)?;
+            let mut points = delta.entries.iter().filter_map(|entry| match entry {
+                PalwDeltaEntryV2::LastPoint {old,new} => Some((old,new)),
+                _ => None,
+            });
+            let Some((old, new)) = points.next() else { return Err(INVALID); };
+            if points.next().is_some() || *new != Some(delta.point) || delta.point.daa_score < row.activation_daa
+                || old.is_some_and(|p| p.daa_score >= row.activation_daa) { return Err(INVALID); }
+            continue;
+        }
+        if !k.starts_with(OPENING) { return Err(INVALID); }
         let row: NativeModelWorkOpeningV1 = borsh::from_slice(new.as_ref().ok_or(INVALID)?).map_err(|_| INVALID)?;
         row.validate().map_err(|_| INVALID)?;
         if *k != key(row.accepted.block) || row.accepted != delta.point { return Err(INVALID); }
@@ -333,6 +405,7 @@ pub(super) fn check_delta(delta: &PalwStateDeltaV2) -> Result<(), PalwStateV2Err
     Ok(())
 }
 pub(crate) fn scan_row<R: io::Read>(key: &[u8], reader: &mut NativeWireReaderV1<R>) -> io::Result<NativeWireShapeV1> {
+    if genesis::is_row(key) { return genesis::scan(key, reader); }
     if !key.starts_with(OPENING) || key.len() != OPENING.len() + 64 { return Err(invalid("unknown CCU model row")); }
     NativeModelWorkOpeningV1::scan_native_wire_v1(reader)
 }

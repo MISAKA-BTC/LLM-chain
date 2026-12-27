@@ -817,15 +817,21 @@ impl PalwKernelRouteStateV1 {
     /// Applied to serialized checkpoints and to typed pruning carriages before the import batch.
     pub(crate) fn check_moe3_snapshot(
         &self,
-        selected: Option<(&BTreeMap<Hash64, crate::palw_state_v2::PalwPayoutV2>, Option<Hash64>)>,
+        selected: Option<(&BTreeMap<Hash64, crate::palw_state_v2::PalwPayoutV2>, Option<&crate::palw_state_v2::PalwBlockContextV2>)>,
     ) -> std::io::Result<()> {
         crate::palw_state_v2::exec_carrier::restore::check_snapshot(self)?;
         crate::palw_state_v2::moe3_award::check_maturity_snapshot(self)?;
         crate::palw_state_v2::qf1_terminal_court::check_winner_stock_snapshot(self)?;
         crate::palw_state_v2::moe3_award::validate_winner_permits(self, None)
             .map_err(|why| std::io::Error::new(std::io::ErrorKind::InvalidData, why))?;
-        crate::palw_state_v2::external_lock::check_snapshot(self)?;
-        crate::palw_state_v2::external_payout::check_snapshot(self)?;
+        if let Some((_, tip)) = selected {
+            crate::palw_state_v2::external_lock::check_selected_snapshot(self, tip)?;
+            crate::palw_state_v2::external_payout::check_selected_snapshot(self, tip)?;
+        } else {
+            crate::palw_state_v2::external_lock::check_snapshot(self)?;
+            crate::palw_state_v2::external_payout::check_snapshot(self)?;
+        }
+        let selected = selected.map(|(payments, tip)| (payments, tip.map(|p| p.block)));
         crate::palw_state_v2::moe3_order::check_refund_snapshot(self, selected.map(|(payouts, _)| payouts))?;
         let aux = &self.aux;
         use crate::palw_state_v2::moe3_award::market_expiry as expiry;

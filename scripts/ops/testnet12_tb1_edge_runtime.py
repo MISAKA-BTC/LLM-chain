@@ -40,12 +40,42 @@ def single_writer(directory):
         os.close(fd)
 
 
+def heartbeat_step(point, stamp, *, first):
+    """Plan one bounded command for a linear pre-award private heartbeat.
+
+    The next header can already advance DAA when the selected parent holds
+    the slot. Otherwise the new reference needs one interval, measured from
+    its header, not from a previous command. Only the miner decides eligibility.
+    """
+    from testnet12_public_fence_preflight import digest64
+    interval = progress.HEARTBEAT_INTERVAL_MS
+    daa, virtual, header = (point[k] for k in ('daa', 'virtual', 'timestamp'))
+    require(all(uint(v) for v in (stamp, daa, virtual, header)) and type(first) is bool
+            and uint(point['algo']) and point['algo'] == 8
+            and digest64(point['sink']) and digest64(point['parent']) and point['sink'] != point['parent']
+            and point['parents'] == [point['parent']] and daa <= virtual <= daa + 1,
+            'not a linear heartbeat observation')
+    next_slot = header + interval
+    if virtual > daa and first:
+        # Wake the miner once without charging another full 120 s.
+        target = stamp + 1
+    elif virtual == daa and stamp < next_slot:
+        target = min(stamp + interval, next_slot)
+    else:
+        target = stamp + interval
+    require(uint(target) and uint(next_slot) and stamp < target <= stamp + interval,
+            'bad heartbeat command')
+    return target, virtual == daa and target < next_slot
+
+
 class Controller:
     def __init__(self, root, after, origin, initial, guard):
         self.root = root
         self.path = root/'run'/'clock'
         self.origin = origin
         self.stamp = initial['timestampMs']
+        self.setup_clock = dict(commands=0, wakeups=0, intermediate=0, advanceMs=0,
+                                barrierNs=0, ceilingWaitNs=0, submissionWaitNs=0)
         self.genesis = after['genesis']
         self.guard = guard
         self.journal = self.path.with_name('heartbeat-permit.submitted-child')
@@ -75,14 +105,37 @@ class Controller:
                             for name in ('STOP','STOP-DRIVE'))
                 and not any(os.path.lexists(self.root/d/'stopped.json') for d in ('run','runtime')),'stopped or changed private clock')
 
+    def paired_tick(self, stop, point):
+        from testnet12_tb1_edge_model_gate import PREPARE
+        require(self.fleet.source_turns is True, 'wrong clock profile')
+        if point['daa'] >= PREPARE or point['algo'] != 8:
+            return self.tick(stop)
+        target, intermediate = heartbeat_step(point, self.stamp,
+                                             first=getattr(self, '_woken', None) != point['sink'])
+        previous = self.stamp
+        if self._tick(stop, target, intermediate, record=True):
+            counts = self.setup_clock
+            counts['commands'] += 1
+            counts['wakeups'] += int(point['virtual'] > point['daa'] and
+                                     getattr(self, '_woken', None) != point['sink'])
+            counts['intermediate'] += int(intermediate)
+            counts['advanceMs'] += target - previous
+            self._woken = point['sink']
+
     def tick(self, stop):
+        self._tick(stop, self.stamp+progress.HEARTBEAT_INTERVAL_MS, False)
+
+    def _tick(self, stop, target, intermediate, *, record=False):
         self.check()
-        target = self.stamp+progress.HEARTBEAT_INTERVAL_MS
+        require(uint(target) and self.stamp < target <= self.stamp + progress.HEARTBEAT_INTERVAL_MS,
+                'clock step outside the original interval')
+        waiting = time.monotonic_ns()
         while self.limit()<=target+1000:
             self.check()
             if stop():
                 return
             time.sleep(.05)
+        ceiling_wait = time.monotonic_ns() - waiting
         pointer = self.journal.lstat() if os.path.lexists(self.journal) else None
         if stop():
             return
@@ -90,14 +143,27 @@ class Controller:
             self.check()
             if stop():
                 return
+            require(target+1000 < self.limit(), 'private clock ceiling regressed during validation')
             os.replace(tmp,self.path)
             self.stamp = target
             sync_directory(self.path.parent)
+        before_ack = time.monotonic_ns()
         self.fleet.barrier(target)
+        after_ack = time.monotonic_ns()
+        if record:
+            self.setup_clock['barrierNs'] += after_ack - before_ack
+            self.setup_clock['ceilingWaitNs'] += ceiling_wait
+        if intermediate:
+            # Return through advance_pass for another permit, pool and
+            # submission check before any further clock write.
+            return True
         until = time.monotonic()+1.1
         while pointer is not None and time.monotonic()<until and os.path.samestat(pointer,self.journal.lstat()):
             self.check()
             time.sleep(.1)
+        if record:
+            self.setup_clock['submissionWaitNs'] += time.monotonic_ns() - after_ack
+        return True
 
 
 @contextmanager
@@ -180,6 +246,11 @@ def bind_nodes(root, active, extra_base, observed, *, funded_sha256=None):
     from testnet12_tb1_edge_source import source, settings
     from testnet12_lifecycle_preflight import check_source_environment
     launch = source(root,funded_sha256) if funded_sha256 is not None else None
+    if active.get('sourceTurns') is True:
+        require(launch is not None, 'source turn without funded worker')
+        launch['floorParent'] = str(root/'run/floor-parent')
+        if 'initialScope' in active:
+            launch['initialScope'] = active['initialScope']
     for i,pid in enumerate(active['pids']):
         require(type(pid) is int and pid>1,'invalid observer pid')
         if launch is None:
@@ -189,6 +260,11 @@ def bind_nodes(root, active, extra_base, observed, *, funded_sha256=None):
             argv,_ = settings(root,cfg,i,observed['origin'],launch)
             actual = subprocess.check_output(['ps','eww','-p',str(pid),'-o','command='],text=True,timeout=10).split()
             check_source_environment(launch,i,actual)
+            turns = [v for v in actual if v.startswith(('MISAKA_PRIVATE_FLOOR_PARENT=', 'MISAKA_PRIVATE_SOURCE_ONLY='))]
+            expected = ['MISAKA_PRIVATE_SOURCE_ONLY=1'] if i==0 and ('floorParent' not in launch or 'initialScope' in launch) else []
+            if i==0 and 'floorParent' in launch:
+                expected.append('MISAKA_PRIVATE_FLOOR_PARENT='+launch['floorParent'])
+            require(sorted(turns)==sorted(expected), 'live private payment producer gate changed')
             require([a for a in actual if a.startswith('--palw-')] == [a for a in argv if a.startswith('--palw-')],
                     'running PALW flags differ from isolated launch')
         require(progress.document(root/'runtime'/f'node-{i+1}.json')==dict(pid=pid,argv=argv),
@@ -199,7 +275,7 @@ def bind_nodes(root, active, extra_base, observed, *, funded_sha256=None):
 
 
 def supervise(root, *, commit, genesis, extra_base, funded_sha256, duties_sha256, watch,
-              worker_context, prepare, register, room, horizon_factory):
+              worker_context, prepare=None, register, room, horizon_factory, paired_resources=None, first_resources=None):
     """Bind one existing paid authorization to the same eight live approval processes.
 
     The worker context owns shutdown and the exit receipt. Close it before
@@ -213,11 +289,45 @@ def supervise(root, *, commit, genesis, extra_base, funded_sha256, duties_sha256
     private_directory(logs)
     active_path = logs/'active.json'
     active = progress.document(active_path)
+    from testnet12_tb1_edge_worker.scope import PAIRED, FIRST_MODE, AWARD, first_active
+    first = os.getenv('RETRY_SCOPE') == FIRST_MODE
+    require(active.get('initialScope') == (FIRST_MODE if first else None), 'changed first observer mode')
+    require((active.get('sourceTurns') is True)==(os.getenv('RETRY_SCOPE') in (PAIRED,AWARD)),
+            'paired scope changed after restart')
+    require(first == (first_resources is not None), 'wrong first resource profile')
+    if first:
+        from testnet12_tb1_first_setup import FirstResources, FirstPreparation, FirstParent, FirstWatch
+        from testnet12_tb1_edge_worker.paired_horizon import FirstHorizon
+        require(prepare is None and paired_resources is None and type(first_resources) is FirstResources
+                and first_resources.watch is watch and type(watch) is FirstWatch
+                and horizon_factory is FirstHorizon and INITIAL_OBSERVATION is True
+                and first_active(active), 'unbound initial setup')
+    elif active.get('sourceTurns') is True:
+        require(prepare is None and paired_resources is not None and paired_resources.watch is watch,
+                'paired restart requires session-bound resources')
+    else:
+        require(callable(prepare) and paired_resources is None, 'wrong single-job preparation')
     report = progress.read(logs/'observer-report.json',private=True)
     observed = progress.decode(report)
     started = watch.authority.started
+    def check_plan():
+        if first:
+            from pathlib import Path
+            from testnet12_tb1_first_inventory import check_active, restart_binding
+            data = progress.document(root/'after.json')
+            require(data['genesis'] == genesis and data['build']['sourceCommit'] == commit,
+                    'different first runtime identity')
+            check_active(root, active, restart_binding(Path(active['verification']['path']),root,data))
+        elif active.get('sourceTurns') is True:
+            from pathlib import Path
+            from testnet12_tb1_trial_source import verification_binding
+            plan = active['verification']
+            require(verification_binding(Path(plan['path']),root,genesis,commit)==plan,
+                    'changed paired verification plan')
+    check_plan()
+    setup_limit = min(SETUP_SECONDS,3000) if first or active.get('sourceTurns') is True else SETUP_SECONDS
     require(__debug__ and watch.root==root and watch.guard() is True and watch.authority.check_setup()
-            and isfinite(started) and 0<started<=time.monotonic()<started+SETUP_SECONDS and isfinite(active['end'])
+            and isfinite(started) and 0<started<=time.monotonic()<started+setup_limit and isfinite(active['end'])
             and len(set(active['pids']))==8 and active['peers']==observed['peers']
             and sha256(report).hexdigest()==active['verified'],'different paid approval or observer')
     deadline = min(started+DRIVE_SECONDS,active['end']-45)
@@ -243,7 +353,7 @@ def supervise(root, *, commit, genesis, extra_base, funded_sha256, duties_sha256
     def guard():
         outer()
         if drive is None or drive.cuts is None:
-            require(time.monotonic()<started+SETUP_SECONDS and watch.guard() is True,'paid preparation stopped')
+            require(time.monotonic()<started+setup_limit and watch.guard() is True,'paid preparation stopped')
         else:
             drive.cuts.guard()
 
@@ -251,17 +361,31 @@ def supervise(root, *, commit, genesis, extra_base, funded_sha256, duties_sha256
                    initial=observed['initial'],guard=guard,commit=commit,genesis=genesis) as control:
         bind_nodes(root,active,extra_base,observed,funded_sha256=funded_sha256)
         fleet = control.fleet
+        fleet.source_turns = active.get('sourceTurns') is True
         drive = EdgeDrive(root,fleet,control.check,funded_sha256=funded_sha256,
                           duties_sha256=duties_sha256,observed=observed)
         drive.pace_report = DrivePace(started, deadline,
                                       lambda name, row: retained(drive.path/name, canonical(row)),
-                                      initial=INITIAL_OBSERVATION)
+                                      initial=INITIAL_OBSERVATION,
+                                      setup_clock=control.setup_clock if fleet.source_turns else None)
         with ExitStack() as paid_stack:
             with worker_context(drive,deadline) as worker:
                 control.check()
                 register(started=started,fleet=fleet,rounds=drive.rounds,worker=worker,guard=outer,deadline=deadline)
-                prep = prepare(fleet,drive.rounds,drive.balances.owners,watch,control.check)
-                result = drive.run(prep=prep,stack=paid_stack,tick=control.tick,pace=ExchangePace(),
+                if fleet.source_turns and not first:
+                    from testnet12_tb1_edge_worker.paired_parent import Parent
+                    drive.paired_parent = Parent(drive,worker,watch,deadline,outer,active)
+                    from testnet12_tb1_paired_setup import Preparation
+                    prep = Preparation(drive,watch,paired_resources)
+                elif first:
+                    drive.first_parent = FirstParent(drive,worker,watch,deadline,outer,active)
+                    prep = FirstPreparation(drive,watch,first_resources)
+                else:
+                    prep = prepare(fleet,drive.rounds,drive.balances.owners,watch,control.check)
+                def paired_tick(stop):
+                    return control.paired_tick(stop, drive.rounds.point)
+                advance = paired_tick if fleet.source_turns and not first else control.tick
+                result = drive.run(prep=prep,stack=paid_stack,tick=advance,pace=ExchangePace(),
                                    room=room,deadline=deadline,outer_guard=outer,horizon_factory=horizon_factory)
         from testnet12_tb1_trial_pair import SingleJobSession
         if isinstance(drive.cuts, SingleJobSession) or (drive.cuts is not None and getattr(drive.cuts,'initial_window',False) is True):
@@ -270,12 +394,20 @@ def supervise(root, *, commit, genesis, extra_base, funded_sha256, duties_sha256
                     and result.get('workerStopSha256'), 'incomplete initial shutdown audit')
         else:
             require(drive.finished and result.get('sessionComplete') is True,'incomplete paid shutdown audit')
+        check_plan()
+        if fleet.source_turns and not first:
+            drive.paired_parent.publish(result)
+        elif first:
+            require(type(drive.cuts) is SingleJobSession and result['sessionComplete'] is False
+                    and result['firstObservationComplete'] is True, 'first drive changed scope')
+            drive.first_parent.publish(result)
         return result
 
 
 class DrivePace:
     """Read-only timing of this isolated profile. Never supply a clock or an admission."""
-    def __init__(self, started, deadline, emit, *, initial=False):
+    def __init__(self, started, deadline, emit, *, initial=False, setup_clock=None):
+        self.setup_clock = setup_clock
         self.initial = initial
         self.started = started
         self.deadline = deadline
@@ -309,11 +441,20 @@ class DrivePace:
         # Initial preparation must start on the selected Joint Ready child,
         # strictly before virtual DAA 276. This is a limit, never a ready event.
         target = 275 if self.initial else PREPARE
+        extra = {}
+        if self.setup_clock is not None:
+            # Only the paired pre-bind clock is measured. Keep immutable
+            # snapshots even when the next sample reuses the same counters.
+            margin = SETUP_SECONDS*1000-elapsed
+            left = target - point['daa']
+            extra['pairedClock'] = dict(self.setup_clock)
+            extra['remainingMeanMsPerDaaExclusive'] = (
+                dict(numerator=margin, denominator=left) if margin > 0 and left > 0 else None)
         self.emit(f'pace-{step}.json', dict(
             fromGeneration=prior, generation=generation, steps=step-count, elapsedMs=elapsed,
             intervalMs=dt, fromTip=start['sink'], tip=point['sink'], blue=point['blue'],
             daa=point['daa'], deltaDaa=delta, simulatedMs=point['timestamp']-start['timestamp'],
             setupRemainingMs=SETUP_SECONDS*1000-elapsed, driveRemainingMs=int((self.deadline-now)*1000),
             prepareDaa=target, projectedPrepareElapsedMs=forecast(target),
-            diagnosticOnly=True, qualification=False))
+            diagnosticOnly=True, qualification=False, **extra))
         self.anchor = dict(point), generation, step, elapsed

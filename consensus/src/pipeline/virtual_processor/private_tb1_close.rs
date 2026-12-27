@@ -363,16 +363,33 @@ fn markerless_role_control(txs: &[kaspa_consensus_core::tx::Transaction]) -> boo
         handover::TAG => body.len() == 64 + handover::authorization::OPENING_BYTES,
         short_freeze::TAG => payload.len() == short_freeze::CERTIFICATE_BYTES,
         common_keys::SCHEDULE_TAG => payload.len() == common_keys::SCHEDULE_PAYLOAD_LEN,
-        _ => common_keys::is_binding(payload) && payload.len() == common_keys::PAYLOAD_LEN,
+        _ => kaspa_consensus_core::palw_tb1::common_role::intent::framed(payload)
+            || (common_keys::is_binding(payload) && payload.len() == common_keys::PAYLOAD_LEN),
     }
+}
+
+// A new lease has to keep the same real collateral as its VSS and
+// publication packets. A parent lookup alone can still see a same-block debit.
+fn cycle_backing_after_inputs(
+    transactions: &[kaspa_consensus_core::tx::Transaction],
+    source: &kaspa_consensus_core::tx::TransactionOutpoint,
+    unspent: impl FnOnce(&kaspa_consensus_core::tx::TransactionOutpoint) -> Option<u64>,
+) -> Option<u64> {
+    if transactions.iter().any(|tx| tx.inputs.iter().any(|input| input.previous_outpoint == *source)) {
+        return None;
+    }
+    unspent(source)
 }
 
 impl VirtualStateProcessor {
     pub(super) fn tb1_role_occupies_marker(&self, template: &kaspa_consensus_core::block::BlockTemplate) -> bool {
         let daa = template.block.header.daa_score;
-        self.genesis.hash == kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash
-            && self.native_redemption_params_v33.palw_tb1_common_roles_active_at(daa)
-            && self.native_redemption_params_v33.isolated_gc2_profile_at(daa).is_none()
+        let params = &self.native_redemption_params_v33;
+        let legacy = self.genesis.hash == kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash
+            && params.isolated_gc2_profile_at(daa).is_none();
+        use kaspa_consensus_core::palw_tb1::common_role::funded;
+        params.palw_tb1_common_roles_active_at(daa)
+            && (legacy || (funded::active(params, daa) && template.block.transactions.iter().any(funded::relevant)))
             && markerless_role_control(&template.block.transactions)
     }
 
@@ -553,7 +570,7 @@ impl VirtualStateProcessor {
     /// share holders and spend validators. It can progress on a heartbeat
     /// before there is any scheduled permit to spend.
     pub(super) fn schedule_certificate_template_marker(
-        &self, parent: Hash64, blue: u64,
+        &self, parent: Hash64, blue: u64, daa: u64,
         policy: &kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy,
     ) -> Result<Option<[u8; 64]>, RuleError> {
         use kaspa_consensus_core::{
@@ -568,28 +585,30 @@ impl VirtualStateProcessor {
             }
         };
         let parent_state = self.tb1_template_parent_state(parent)?;
+        if !parent_state.has_schedule_anchor(policy.plan_anchor) { return Ok(None); }
         let native = CloseHistory(self, Some(&parent_state));
-        for plan in SchedulePlan::read_all(&native, policy, parent).map_err(history_error)? {
+        let plans = SchedulePlan::read_all(&native, policy, parent).map_err(history_error)?;
+        let elapsed = self.exec_rate_clock_ms(parent, policy)
+            .map_err(|_| RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable))?;
+        for index in policy.publication_order(&plans, &parent_state, parent, elapsed, blue, daa).map_err(history_error)? {
+            let plan = &plans[index];
             let round = plan.round();
             let timing = plan.timing();
-            if !(timing.release_from..timing.deadline_exclusive).contains(&blue) { continue; }
-            let Some((at, freeze)) = parent_state.pending_schedule_freeze(round.generation, round.round)
-                .map_err(history_error)? else { continue; };
-            if parent_state.schedule_certificate_block(round.generation, round.round).map_err(history_error)?.is_some() { continue; }
             let keys = plan.retained_keys(&parent_state).map_err(history_error)?;
             let coordinates = Tb1BootstrapPlan::coordinates();
             let roster = Tb1Roster { coordinates: &coordinates, holder_keys: &keys, f: 1 };
             let round_ref = round.round_ref().as_bytes();
             let Some(prepared) = plan.retained_preparation(&parent_state, roster, &round_ref).map_err(history_error)? else { continue };
             let limits = plan.limits();
-            let found = round.find_certificate_batch(&native, parent, blue, None, &prepared, timing,
-                limits.publication(), usize::try_from(limits.max_span).unwrap_or(usize::MAX),
-                limits.max_entries as usize, limits.max_entries as usize).map_err(history_error)?;
-            if let Some(found) = found {
-                let candidate = found.batch(&freeze, at, round.suite, timing)
-                    .template_marker(&native, parent, blue, &prepared, limits.publication()).map_err(history_error)?;
-                return Ok(candidate.for_candidate(parent, blue).copied());
-            }
+            // Same per-round exclusion as checkpoint capture: a rejected
+            // batch is local to its round. Never turn a store fault into absence.
+            let candidate = match round.find_template_marker(&native, parent, blue, &prepared, timing, limits) {
+                Ok(Some(candidate)) => candidate,
+                Ok(None) => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::InvalidData => continue,
+                Err(e) => return Err(history_error(e)),
+            };
+            if let Some(marker) = candidate.for_candidate(parent, blue) { return Ok(Some(*marker)); }
         }
         Ok(None)
     }
@@ -1373,6 +1392,19 @@ impl VirtualStateProcessor {
                 &self.native_redemption_params_v33,&CloseHistory(self,Some(state)),state,point,candidate);
             return Ok(private_tb1_evidence_result(checked)?.map(|p|Qf1TerminalUpdate::FastExecClose(Box::new(p))));
         }
+        // Check the funded carrier against the same input view used for
+        // this candidate, before reducing it to amounts for the bond checks.
+        use kaspa_consensus_core::palw_tb1::common_role::funded;
+        let params = &self.native_redemption_params_v33;
+        let daa = candidate.header.daa_score;
+        if funded::active(params, daa) {
+            for tx in candidate.transactions.iter().filter(|tx| funded::relevant(tx)) {
+                if !funded::permits(params, state, daa, tx, &mut lookup)
+                    .map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable))? {
+                    return Ok(None);
+                }
+            }
+        }
         let mut unspent = |point: &kaspa_consensus_core::tx::TransactionOutpoint| lookup(point).map(|entry| entry.amount);
         if let Some(tx) = candidate.transactions.iter().find(|tx|
             tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
@@ -1387,8 +1419,7 @@ impl VirtualStateProcessor {
                 blue_score: candidate.header.blue_score, subsidy: self.coinbase_manager.calc_block_subsidy(candidate.header.daa_score) };
             let checked = kaspa_consensus_core::palw_state_v2::minimal_operator::verify_admission(
                 &self.native_redemption_params_v33,state,point,&tx.payload,
-                |source| if candidate.transactions.iter().any(|tx|tx.inputs.iter().any(|input|input.previous_outpoint==*source))
-                    {None} else {unspent(source)});
+                |source| cycle_backing_after_inputs(&candidate.transactions, source, &mut unspent));
             return Ok(private_tb1_evidence_result(checked)?
                 .map(|receipt| Qf1TerminalUpdate::MinimalOperatorRegistration(Box::new(receipt))));
         }
@@ -1406,7 +1437,7 @@ impl VirtualStateProcessor {
             let point = PalwBlockContextV2 { block: candidate.hash(), daa_score: candidate.header.daa_score,
                 blue_score: candidate.header.blue_score, subsidy: self.coinbase_manager.calc_block_subsidy(candidate.header.daa_score) };
             let checked = kaspa_consensus_core::palw_state_v2::minimal_review::verify_admission(
-                &self.native_redemption_params_v33,&CloseHistory(self,Some(state)),state,point,&tx.payload);
+                &self.native_redemption_params_v33,&CloseHistory(self,Some(state)),state,point,tx,&mut lookup);
             return Ok(private_tb1_evidence_result(checked)?
                 .map(|receipt| Qf1TerminalUpdate::MinimalReview(Box::new(receipt))));
         }
@@ -1424,8 +1455,7 @@ impl VirtualStateProcessor {
                 blue_score: candidate.header.blue_score, subsidy: self.coinbase_manager.calc_block_subsidy(candidate.header.daa_score) };
             let checked = kaspa_consensus_core::palw_state_v2::fast_vss::verify_packet(
                 &self.native_redemption_params_v33, &CloseHistory(self, Some(state)), state, point, &tx.payload,
-                |source| if candidate.transactions.iter().any(|tx|tx.inputs.iter().any(|input|input.previous_outpoint==*source))
-                    {None} else {unspent(source)});
+                |source| cycle_backing_after_inputs(&candidate.transactions, source, &mut unspent));
             return Ok(private_tb1_evidence_result(checked)?
                 .map(|receipt| Qf1TerminalUpdate::FastCyclePacket(Box::new(receipt))));
         }
@@ -1444,8 +1474,7 @@ impl VirtualStateProcessor {
                 blue_score: candidate.header.blue_score, subsidy: self.coinbase_manager.calc_block_subsidy(candidate.header.daa_score) };
             let checked = kaspa_consensus_core::palw_state_v2::fast_vss::verify_publication(
                 &self.native_redemption_params_v33, &CloseHistory(self, Some(state)), state, point, &tx.payload,
-                |source| if candidate.transactions.iter().any(|tx|tx.inputs.iter().any(|input|input.previous_outpoint==*source))
-                    {None} else {unspent(source)});
+                |source| cycle_backing_after_inputs(&candidate.transactions, source, &mut unspent));
             return Ok(private_tb1_evidence_result(checked)?
                 .map(|receipt| Qf1TerminalUpdate::FastCyclePublication(Box::new(receipt))));
         }
@@ -1466,7 +1495,8 @@ impl VirtualStateProcessor {
                 { return Ok(None); }
                 let checked = kaspa_consensus_core::palw_state_v2::fast_cycle::verify_admission(
                     &self.native_redemption_params_v33, &CloseHistory(self, Some(state)), state,
-                    candidate.hash(), candidate.header.daa_score, &tx.payload, &mut unspent);
+                    candidate.hash(), candidate.header.blue_score, candidate.header.daa_score, &tx.payload,
+                    |source| cycle_backing_after_inputs(&candidate.transactions, source, &mut unspent));
                 return Ok(private_tb1_evidence_result(checked)?
                     .map(|receipt| Qf1TerminalUpdate::FastCycleLease(Box::new(receipt))));
             }
@@ -1528,6 +1558,18 @@ impl VirtualStateProcessor {
                     .and_then(|tx| coinbase_payload_extra_data(&tx.payload)).and_then(palw_coinbase_marker);
                 if marker != Some(pair.commitment()) { return Ok(None); }
                 return Ok(Some(Qf1TerminalUpdate::CommonJointReady(Box::new(ready), Hash64::from_bytes(pair.commitment()))));
+            }
+            use kaspa_consensus_core::palw_tb1::common_role::intent;
+            if let Some(tx) = candidate.transactions.iter().find(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
+                && intent::is_control(&tx.payload)) {
+                if tx.inputs.is_empty() || candidate.transactions.iter().filter(|row| row.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE).count() != 1
+                    || state.last_point().is_none_or(|point| point.block != parent) {
+                    return Ok(None);
+                }
+                let checked = intent::verify(&self.native_redemption_params_v33, state, self.palw_network_domain_v2(),
+                    candidate.hash(), candidate.header.blue_score, candidate.header.daa_score, &tx.payload,
+                    |source| cycle_backing_after_inputs(&candidate.transactions, source, &mut unspent));
+                return Ok(private_tb1_evidence_result(checked)?.map(|row| Qf1TerminalUpdate::RoleIntent(Box::new(row))));
             }
             let mut packets = candidate.transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE);
             if let Some(tx) = packets.find(|tx| common_keys::is_binding(&tx.payload)) {
@@ -2074,7 +2116,22 @@ mod role_marker_tests {
     }
 
     #[test]
+    fn cycle_backing_excludes_debits_even_after_the_lease() {
+        use kaspa_consensus_core::{Hash64, tx::{TransactionInput, TransactionOutpoint}};
+        let backing = TransactionOutpoint::new(Hash64::from_bytes([1; 64]), 0);
+        let change = TransactionOutpoint::new(backing.transaction_id, 1);
+        let lease = control(kaspa_consensus_core::palw_fast_final600::cycle::LEASE_TAG.to_vec());
+        let debit = Transaction::new(0, vec![TransactionInput::new(backing, vec![], 0, 0)], vec![], 0, SUBNETWORK_ID_NATIVE, 0, vec![]);
+        for transactions in [[lease.clone(), debit.clone()], [debit, lease]] {
+            assert_eq!(super::cycle_backing_after_inputs(&transactions, &backing, |_| panic!("spent")), None);
+            assert_eq!(super::cycle_backing_after_inputs(&transactions, &change, |_| Some(9)), Some(9));
+            assert_eq!(super::cycle_backing_after_inputs(&transactions, &change, |_| None), None);
+        }
+    }
+
+    #[test]
     fn role_and_handover_keep_the_marker_empty_with_native_payments() {
+        use kaspa_consensus_core::palw_tb1::common_role::intent;
         // Shape fixtures exercise template dispatch only, never admission.
         for (tag, len) in [
             (b"TB1CRF01", 8 + 64 + 2 * 64 + 4 * 8 + 4),
@@ -2082,6 +2139,8 @@ mod role_marker_tests {
             (short_freeze::TAG, short_freeze::CERTIFICATE_BYTES),
             (handover::authorization::TAG, handover::authorization::CERTIFICATE_BYTES),
             (handover::TAG, 8 + 64 + handover::authorization::OPENING_BYTES),
+            (intent::JOIN, intent::JOIN_LEN),
+            (intent::WITHDRAW, intent::WITHDRAW_LEN),
             (common_keys::TAG, common_keys::PAYLOAD_LEN),
             (common_keys::SPLIT_TAG, common_keys::PAYLOAD_LEN),
             (common_keys::EVENT_TAG, common_keys::PAYLOAD_LEN),

@@ -5,6 +5,8 @@
 
 pub mod descriptor;
 pub mod kind;
+mod payment;
+use payment::PaymentSession;
 #[cfg(feature = "legacy-secp256k1")]
 pub mod pskb;
 pub mod variants;
@@ -332,7 +334,8 @@ pub trait Account: AnySync + Send + Sync + 'static {
     ) -> Result<(GeneratorSummary, Vec<kaspa_hashes::Hash64>)> {
         let keydata = self.prv_key_data(wallet_secret).await?;
         let signer = Arc::new(Signer::new(self.clone().as_dyn_arc(), keydata, payment_secret));
-        self.utxo_context().processor().refresh_palw_locks().await?;
+        let session = PaymentSession::new(self.utxo_context())?;
+        session.refresh().await?;
         let settings = GeneratorSettings::try_new_with_account(
             self.clone().as_dyn_arc(),
             PaymentDestination::Change,
@@ -342,20 +345,7 @@ pub trait Account: AnySync + Send + Sync + 'static {
         )?;
         let generator = Generator::try_new(settings, Some(signer), Some(abortable))?;
 
-        let mut stream = generator.stream();
-        let mut ids = vec![];
-        while let Some(transaction) = stream.try_next().await? {
-            self.utxo_context().processor().refresh_palw_locks().await?;
-            transaction.try_sign()?;
-            ids.push(transaction.try_submit(&self.wallet().rpc_api()).await?);
-
-            if let Some(notifier) = notifier.as_ref() {
-                notifier(&transaction);
-            }
-            yield_executor().await;
-        }
-
-        Ok((generator.summary(), ids))
+        session.send(generator, notifier).await
     }
 
     /// Send funds to a [`PaymentDestination`] comprised of one or multiple [`PaymentOutputs`](crate::tx::PaymentOutputs)
@@ -374,26 +364,14 @@ pub trait Account: AnySync + Send + Sync + 'static {
         let keydata = self.prv_key_data(wallet_secret).await?;
         let signer = Arc::new(Signer::new(self.clone().as_dyn_arc(), keydata, payment_secret));
 
-        self.utxo_context().processor().refresh_palw_locks().await?;
+        let session = PaymentSession::new(self.utxo_context())?;
+        session.refresh().await?;
         let settings =
             GeneratorSettings::try_new_with_account(self.clone().as_dyn_arc(), destination, fee_rate, priority_fee_sompi, payload)?;
 
         let generator = Generator::try_new(settings, Some(signer), Some(abortable))?;
 
-        let mut stream = generator.stream();
-        let mut ids = vec![];
-        while let Some(transaction) = stream.try_next().await? {
-            self.utxo_context().processor().refresh_palw_locks().await?;
-            transaction.try_sign()?;
-            ids.push(transaction.try_submit(&self.wallet().rpc_api()).await?);
-
-            if let Some(notifier) = notifier.as_ref() {
-                notifier(&transaction);
-            }
-            yield_executor().await;
-        }
-
-        Ok((generator.summary(), ids))
+        session.send(generator, notifier).await
     }
 
     #[cfg(feature = "legacy-secp256k1")]
@@ -461,14 +439,21 @@ pub trait Account: AnySync + Send + Sync + 'static {
         payment_secret: Option<Secret>,
         abortable: &Abortable,
     ) -> Result<Bundle, Error> {
-        self.utxo_context().processor().refresh_palw_locks().await?;
+        let session = PaymentSession::for_bundle(self.utxo_context(), self.wallet().network_id()?)?;
+        if let Some(session) = &session {
+            session.refresh().await?;
+        }
         let settings =
             GeneratorSettings::try_new_with_account(self.clone().as_dyn_arc(), destination, fee_rate, priority_fee_sompi, payload)?;
         let keydata = self.prv_key_data(wallet_secret).await?;
         let signer = Arc::new(PSKBSigner::new(self.clone().as_dyn_arc(), keydata, payment_secret));
         let generator = Generator::try_new(settings, None, Some(abortable))?;
         let pskt_generator = PSKTGenerator::new(generator, signer, self.wallet().address_prefix()?);
-        bundle_from_pskt_generator(pskt_generator).await
+        let bundle = bundle_from_pskt_generator(pskt_generator).await?;
+        if let Some(session) = &session {
+            session.check_bundle(&bundle).await?;
+        }
+        Ok(bundle)
     }
 
     #[cfg(feature = "legacy-secp256k1")]
@@ -479,10 +464,12 @@ pub trait Account: AnySync + Send + Sync + 'static {
         payment_secret: Option<Secret>,
         sign_for_address: Option<&Address>,
     ) -> Result<Bundle, Error> {
+        let network_id = self.wallet().network_id()?;
+        let session = PaymentSession::for_bundle(self.utxo_context(), network_id)?;
         let keydata = self.prv_key_data(wallet_secret).await?;
-        let signer = Arc::new(PSKBSigner::new(self.clone().as_dyn_arc(), keydata.clone(), payment_secret.clone()));
-
-        let network_id = self.wallet().clone().network_id()?;
+        let signer = Arc::new(
+            PSKBSigner::new(self.clone().as_dyn_arc(), keydata.clone(), payment_secret.clone()).with_session(session),
+        );
         let (derivation_path, key_fingerprint) = if self.account_kind() == KEYPAIR_ACCOUNT_KIND {
             // let secret_key = keydata.as_secret_key(payment_secret.as_ref())?.ok_or(Error::Custom(format!("Private key not found for account")))?;
             // (None, secp256k1::PublicKey::from_secret_key_global(&secret_key).fingerprint())
@@ -497,35 +484,33 @@ pub trait Account: AnySync + Send + Sync + 'static {
             (Some(derivation_path), Some(key_fingerprint))
         };
 
-        let processor = self.utxo_context().processor();
-        processor.refresh_palw_locks().await?;
-        processor.check_palw_inputs(bundle.iter().flat_map(|row| row.inputs.iter().map(|input| input.previous_outpoint)))?;
-        match pskb_signer_for_address(bundle, signer, network_id, sign_for_address, derivation_path, key_fingerprint).await {
-            Ok(signer) => Ok(signer),
-            Err(e) => Err(Error::from(e.to_string())),
-        }
+        pskb_signer_for_address(bundle, signer, network_id, sign_for_address, derivation_path, key_fingerprint).await
     }
 
     // PR-9.5f: collects submitted txids, which are now Hash64.
     #[cfg(feature = "legacy-secp256k1")]
     async fn pskb_broadcast(self: Arc<Self>, bundle: &Bundle) -> Result<Vec<kaspa_hashes::Hash64>, Error> {
-        let mut ids = Vec::new();
+        pskb::check_broadcast_bundle(bundle)?;
+        let session = PaymentSession::new(self.utxo_context())?;
+        session.check_bundle(bundle).await?;
+        let mut payments = Vec::new();
         let mut stream = bundle_to_finalizer_stream(bundle);
 
+        // Resolve scripts, amounts and every extraction error before sending
+        // the first transaction. The network can still reject a later one.
         while let Some(result) = stream.next().await {
-            match result {
-                Ok(pskt) => {
-                    let change = self.change_address()?;
-                    let transaction =
-                        pskt_to_pending_transaction(pskt, self.wallet().network_id()?, change, self.utxo_context().clone().into())?;
-                    log_info!("Submitting to rpc");
-                    ids.push(transaction.try_submit(&self.wallet().rpc_api()).await?);
-                    log_info!("Submitted to rpc");
-                }
-                Err(e) => {
-                    log_info!("Error processing a PSKT from bundle: {:?}", e);
-                }
-            }
+            session.ensure_current()?;
+            payments.push(pskt_to_pending_transaction(
+                result?,
+                session.network,
+                self.change_address()?,
+                Some(self.utxo_context().clone()),
+            )?);
+        }
+        session.check_bundle(bundle).await?;
+        let mut ids = Vec::with_capacity(payments.len());
+        for transaction in payments {
+            ids.push(session.submit(&transaction).await?);
         }
         Ok(ids)
     }
@@ -562,7 +547,8 @@ pub trait Account: AnySync + Send + Sync + 'static {
         let final_transaction_destination = PaymentDestination::from(PaymentOutput::new(destination_address, transfer_amount_sompi));
         let final_transaction_payload = None;
 
-        self.utxo_context().processor().refresh_palw_locks().await?;
+        let session = PaymentSession::new(self.utxo_context())?;
+        session.refresh().await?;
         let settings = GeneratorSettings::try_new_with_account(
             self.clone().as_dyn_arc(),
             final_transaction_destination,
@@ -574,20 +560,7 @@ pub trait Account: AnySync + Send + Sync + 'static {
 
         let generator = Generator::try_new(settings, Some(signer), Some(abortable))?;
 
-        let mut stream = generator.stream();
-        let mut ids = vec![];
-        while let Some(transaction) = stream.try_next().await? {
-            self.utxo_context().processor().refresh_palw_locks().await?;
-            transaction.try_sign()?;
-            ids.push(transaction.try_submit(&self.wallet().rpc_api()).await?);
-
-            if let Some(notifier) = notifier.as_ref() {
-                notifier(&transaction);
-            }
-            yield_executor().await;
-        }
-
-        Ok((generator.summary(), ids))
+        session.send(generator, notifier).await
     }
 
     async fn estimate(
@@ -704,7 +677,11 @@ pub trait DerivationCapableAccount: Account {
         let change_address_keypair =
             derivation.get_range_with_keys(true, change_address_index..change_address_index + 1, false, &xkey).await?;
 
-        let rpc = self.wallet().rpc_api();
+        let session = sweep.then(|| PaymentSession::new(self.utxo_context())).transpose()?;
+        let rpc = match &session {
+            Some(session) => session.rpc.clone(),
+            None => self.wallet().try_rpc_api().ok_or(Error::NotConnected)?,
+        };
         let notifier = notifier.as_ref();
 
         let mut index: usize = start;
@@ -721,7 +698,7 @@ pub trait DerivationCapableAccount: Account {
             let last = (index + window) as u32;
             index = last as usize;
 
-            let (mut keys, addresses) = if sweep {
+            let (keys, addresses) = if sweep {
                 let mut keypairs = derivation.get_range_with_keys(false, first..last, true, &xkey).await?;
                 let change_keypairs = derivation.get_range_with_keys(true, first..last, true, &xkey).await?;
                 keypairs.extend(change_keypairs);
@@ -742,7 +719,14 @@ pub trait DerivationCapableAccount: Account {
                 (vec![], addresses)
             };
 
+            let keys = Zeroizing::new(keys);
+            if let Some(session) = &session {
+                session.ensure_current()?;
+            }
             let utxos = rpc.get_utxos_by_addresses(addresses.clone()).await?;
+            if let Some(session) = &session {
+                session.ensure_current()?;
+            }
             let mut balance = 0;
             let utxos = utxos
                 .iter()
@@ -769,14 +753,14 @@ pub trait DerivationCapableAccount: Account {
 
             if balance > 0 {
                 aggregate_balance += balance;
-                if sweep {
-                    let processor = self.utxo_context().processor();
-                    let locks = processor.refresh_palw_locks().await?;
+                if let Some(session) = &session {
+                    session.refresh().await?;
+                    let locks = self.utxo_context().processor().palw_locks()?;
                     let utxos = utxos.into_iter().filter(move |entry| {
                         locks.as_ref().is_none_or(|locks| !locks.contains(&entry.outpoint().into()))
                     });
                     let settings = GeneratorSettings::try_new_with_iterator(
-                        self.wallet().network_id()?,
+                        session.network,
                         Box::new(utxos),
                         None,
                         change_address.clone(),
@@ -793,10 +777,9 @@ pub trait DerivationCapableAccount: Account {
 
                     let mut stream = generator.stream();
                     while let Some(transaction) = stream.try_next().await? {
-                        processor.refresh_palw_locks().await?;
-                        transaction.check_palw_inputs(processor)?;
-                        transaction.try_sign_with_keys(&keys, None)?;
-                        let id = transaction.try_submit(&rpc).await?;
+                        session.before_sign(&transaction).await?;
+                        transaction.try_sign_with_keys(keys.as_slice(), None)?;
+                        let id = session.submit(&transaction).await?;
                         if let Some(notifier) = notifier {
                             notifier(index, aggregate_utxo_count, balance, Some(id));
                         }
@@ -817,8 +800,6 @@ pub trait DerivationCapableAccount: Account {
                 }
                 yield_executor().await;
             }
-
-            keys.zeroize();
         }
 
         if index > last_notification

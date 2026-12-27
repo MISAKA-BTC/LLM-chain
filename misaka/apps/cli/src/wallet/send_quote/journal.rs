@@ -87,6 +87,7 @@ pub(in crate::wallet) async fn send(
     let scope = digest(&("ordinary-wallet-send-v1", q.genesis, q.exact_outpoint))?;
     let journal = Journal::open(&directory, scope)?;
     let saved = journal.inspect::<Packet>(STAGE, &q, LIMIT)?;
+    let pin = saved.is_none().then(|| q.view());
     let (tx, known) = if let Some(packet) = saved {
         let tx = packet.transaction(&q, &nv.params)?;
         let known = restore(&nv, &q, payment, &tx).await?;
@@ -109,6 +110,7 @@ pub(in crate::wallet) async fn send(
         (stored.transaction(&q, &nv.params)?, false)
     };
     if !known {
+        ordinary_locks::check(&nv, pin, tx.inputs.iter().map(|i| i.previous_outpoint)).await?;
         let actual = nv.client.submit_transaction(RpcTransaction::from(&tx), false).await
             .map_err(|e| CliError::new(exit::TX_REJECTED, format!("wallet send saved in {}: {e}", directory.display())))?;
         if actual != tx.id() { return Err(error("node returned a different wallet transaction ID")); }

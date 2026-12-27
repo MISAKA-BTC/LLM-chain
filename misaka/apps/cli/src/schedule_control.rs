@@ -44,14 +44,14 @@ struct Credit {
     purpose: ExecPurpose,
 }
 
-fn opening(mut request: Request, policy: &SchedulePolicy) -> Result<ReserveOpening, CliError> {
-    let mut members = BTreeMap::new();
-    for row in request.credits {
-        if members.insert(row.work, row.purpose).is_some() {
-            return Err(error("duplicate work in SCHEDULE reservation"));
-        }
-    }
-    for range in request.tx_budgets {
+// Manual preparation and automatic replay must construct byte-identical
+// sets. Neither the order of ranges nor the order of budgets is signed.
+fn extend_tx_ranges(
+    members: &mut BTreeMap<Hash64, ExecPurpose>,
+    ranges: Vec<TxRange>,
+    policy: &SchedulePolicy,
+) -> CliResult {
+    for range in ranges {
         if range.first >= range.end_exclusive {
             return Err(error("empty EXEC_TX permit range"));
         }
@@ -64,6 +64,17 @@ fn opening(mut request: Request, policy: &SchedulePolicy) -> Result<ReserveOpeni
             }
         }
     }
+    Ok(())
+}
+
+fn opening(mut request: Request, policy: &SchedulePolicy) -> Result<ReserveOpening, CliError> {
+    let mut members = BTreeMap::new();
+    for row in request.credits {
+        if members.insert(row.work, row.purpose).is_some() {
+            return Err(error("duplicate work in SCHEDULE reservation"));
+        }
+    }
+    extend_tx_ranges(&mut members, request.tx_budgets, policy)?;
     // The supplied root, when present, is an assertion about the canonical set.
     let asserted = request.freeze.remove("credit_set").map(serde_json::from_value::<Hash64>).transpose().map_err(error)?;
     request.freeze.insert("credit_set".into(), serde_json::to_value(Hash64::default()).map_err(error)?);

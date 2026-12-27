@@ -52,6 +52,9 @@ pub(crate) mod validate_and_insert_transaction;
 pub(crate) struct Mempool {
     config: Arc<Config>,
     transaction_pool: TransactionsPool,
+    // A builder holds the template cache lock, so an admission can be
+    // visible here before it can publish the producer wake-up.
+    pub(crate) order_admissions: u64,
     orphan_pool: OrphanPool,
     accepted_transactions: AcceptedTransactions,
     counters: Arc<MiningCounters>,
@@ -68,7 +71,7 @@ impl Mempool {
         // TKR1 source partitions. These are uncalibrated node-local limits.
         let tokenizer_registration_work = Mutex::new(TokenizerRegistrationLocalWorkV1::new(512, 64));
         let batch_plain_output_work = Mutex::new(BatchPlainOutputLocalWorkV2::new(512, 64));
-        Self { config, transaction_pool, orphan_pool, accepted_transactions, counters, tokenizer_registration_work, batch_plain_output_work }
+        Self { config, transaction_pool, order_admissions: 0, orphan_pool, accepted_transactions, counters, tokenizer_registration_work, batch_plain_output_work }
     }
 
     pub(crate) fn get_transaction(&self, transaction_id: &TransactionId, query: TransactionQuery) -> Option<MutableTransaction> {
@@ -80,6 +83,12 @@ impl Mempool {
             transaction = self.orphan_pool.get(transaction_id);
         }
         transaction.map(|x| x.mtx.clone())
+    }
+
+    /// All unlocked validation/sweep reads clone the pooled Arc. Reject
+    /// a detached instance even if its replacement has the same txid.
+    pub(crate) fn still_pooled(&self, tx: &Arc<kaspa_consensus_core::tx::Transaction>) -> bool {
+        self.transaction_pool.get(&tx.id()).is_some_and(|row| Arc::ptr_eq(&row.mtx.tx, tx))
     }
 
     pub(crate) fn has_transaction(&self, transaction_id: &TransactionId, query: TransactionQuery) -> bool {
@@ -99,6 +108,22 @@ impl Mempool {
     /// transaction whose parent never arrives never spends anything.
     pub(crate) fn outpoint_is_spent(&self, outpoint: &TransactionOutpoint) -> bool {
         self.transaction_pool.get_outpoint_owner_id(outpoint).is_some()
+    }
+
+    /// Snapshot the accepted spend under a single read lock, never an
+    /// orphan. An inconsistent index must not look like an available input.
+    pub(crate) fn accepted_spend(
+        &self,
+        outpoint: &TransactionOutpoint,
+    ) -> Result<Option<kaspa_consensus_core::tx::Transaction>, TransactionId> {
+        let Some(owner) = self.transaction_pool.get_outpoint_owner_id(outpoint) else { return Ok(None) };
+        let tx = self.transaction_pool.get(owner).ok_or(*owner)?.mtx.tx.as_ref();
+        if tx.id() != *owner || !tx.inputs.iter().any(|input| input.previous_outpoint == *outpoint) {
+            return Err(*owner);
+        }
+        // TransactionMass has interior mutability. Keep a deep snapshot so
+        // later pool updates cannot change bytes during signature validation.
+        Ok(Some(tx.clone()))
     }
 
     /// A replay of an already signed local transaction can use the same pooled
@@ -212,6 +237,25 @@ impl Mempool {
         self.transaction_pool.build_selector_with_funded_original(latest_ready_epoch, native, packet)
     }
 
+
+    pub(crate) fn elected_key_candidates(
+        &self,
+        assignment: kaspa_consensus_core::Hash64,
+        seat: u8,
+    ) -> (bool, Vec<Arc<kaspa_consensus_core::tx::Transaction>>) {
+        // A page can be empty while a later page has a ready payment.
+        let pool = &self.transaction_pool;
+        (pool.has_elected_key_rows(assignment, seat), pool.elected_key_candidates(assignment, seat))
+    }
+
+    pub(crate) fn build_selector_with_elected_key(
+        &self,
+        latest_ready_epoch: Option<u64>,
+        native: Option<&kaspa_consensus_core::palw_native_carrier_index_v22::NativeCarriageSnapshotV22>,
+        key: &kaspa_consensus_core::tx::Transaction,
+    ) -> Option<Box<dyn TemplateTransactionSelector>> {
+        self.transaction_pool.build_selector_with_elected_key(latest_ready_epoch, native, key)
+    }
 
     pub(crate) fn paid_exec_candidates(&self) -> Vec<Arc<kaspa_consensus_core::tx::Transaction>> {
         self.transaction_pool.paid_exec_candidates()

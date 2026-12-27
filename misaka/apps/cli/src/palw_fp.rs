@@ -27,6 +27,8 @@ use std::path::Path;
 
 #[cfg(unix)]
 mod object_journal;
+#[cfg(unix)]
+mod court_reward;
 
 /// Submit the rail's `*.commitment-tx.borsh`.
 pub async fn submit(
@@ -214,7 +216,11 @@ pub async fn submit(
     };
 
     let nv = connect(ctx).await?;
-    let submitted = nv.client.submit_transaction(RpcTransaction::from(&tx), false).await.map_err(|e| {
+    let submitted = async {
+        crate::wallet::ordinary_locks::lifecycle_signed(&nv, &tx).await?;
+        nv.client.submit_transaction(RpcTransaction::from(&tx), false).await
+            .map_err(|e| CliError::generic(format!("submit {txid}: {e}")))
+    }.await.inspect_err(|_| {
         // The staged file is not a claim's material if the claim never reached the chain.
         if let Some((partial, _, answer, dsl)) = &staged {
             let _ = std::fs::remove_file(partial);
@@ -225,7 +231,6 @@ pub async fn submit(
                 let _ = std::fs::remove_file(dsl_partial);
             }
         }
-        CliError::new(exit::GENERIC, format!("submit {txid}: {e}"))
     })?;
 
     // Accepted: the obligation is real, so the file takes its real name.
@@ -471,6 +476,11 @@ pub async fn submit_objects_with_funding_and_journal(
         kaspa_consensus_core::palw_lifecycle_objects_v2::palw_lifecycle_object_may_ride_v2(&object)
             .map_err(|why| CliError::new(exit::GENERIC, format!("{}: {why}", path.display())))?;
         let summary = match &object {
+            // A preview must never print the unopened salt or the full signature.
+            PalwConsensusObjectV2::ReporterCommitted { commitment, reporter, .. } =>
+                format!("ReporterCommitted {commitment} by {reporter:?}"),
+            PalwConsensusObjectV2::ReporterRevealed { offence_key, reporter, .. } =>
+                format!("ReporterRevealed {offence_key} by {reporter:?}"),
             PalwConsensusObjectV2::FamilyCertified { evidence } => {
                 // Graded here before a fee is spent: the chain would refuse the same bytes, and
                 // a refused object is a dropped carrier — the fee gone, nothing recorded.
@@ -568,6 +578,8 @@ pub async fn submit_objects_with_funding_and_journal(
         Ok(())
     };
     check_tip().await?;
+    #[cfg(unix)]
+    let reporter_clock = court_reward::review(&nv, objects.iter().map(|(_,object,_)|object), reviewed_tip).await?;
     // **Before any funding is chosen or any carrier built**: a class registration the registry already holds is refused by name.
     if objects.iter().any(|(_, object, _)| registration_identity_v1(object).is_some()) {
         let rows: Option<Vec<misaka_palw_remote::register::RegistryRowV1>> = nv.client.get_palw_classes().await.ok().map(|t| {
@@ -607,6 +619,13 @@ pub async fn submit_objects_with_funding_and_journal(
     let mut funding_entry = first_entry;
     let mut carriers = Vec::with_capacity(objects.len());
     for (path, object, summary) in &objects {
+        #[cfg(unix)]
+        court_reward::current(&nv, reporter_clock).await?;
+        if fee_outpoint.is_none() {
+            crate::wallet::ordinary_locks::lifecycle(&nv, [funding_outpoint]).await?;
+        } else {
+            crate::wallet::ordinary_locks::check(&nv, None, [funding_outpoint]).await?;
+        }
         let (tx, compute_mass, fee) = build_carrier_priced_v1(&key, &nv, object, funding_outpoint, &funding_entry)
             .map_err(|e| CliError::new(exit::GENERIC, format!("{}: {e}", path.display())))?;
         let change = tx.outputs.first().ok_or_else(|| CliError::new(exit::GENERIC, "the carrier has no change output".to_string()))?;
@@ -675,10 +694,18 @@ pub async fn submit_objects_with_funding_and_journal(
             })
         );
     }
+    let reporter_node = &nv;
     let submitted = broadcast_carrier_batch_v1(&carriers, maximum_total_fee_sompi, |(path, summary, tx, _, fee)| async move {
         // A funding UTXO the mempool already holds a spend of (an earlier burst's change not yet
         // in a block) is not a failure of the object: say what to do instead of a bare reject.
         check_tip().await?;
+        #[cfg(unix)]
+        court_reward::current(reporter_node, reporter_clock).await?;
+        if fee_outpoint.is_none() {
+            crate::wallet::ordinary_locks::lifecycle_signed(reporter_node, tx).await?;
+        } else {
+            crate::wallet::ordinary_locks::signed(reporter_node, tx).await?;
+        }
         sender.submit_transaction(tx.as_ref().into(), false).await.map_err(|e| {
             let text = e.to_string();
             if text.contains("already spent") {
@@ -735,7 +762,7 @@ pub(crate) async fn spendable_candidates_v1(
 /// **[`spendable_candidates_v1`] with this node's panel reservation admitted LAST** — for a
 /// lifecycle carrier, whose only outflow is its own fee.
 ///
-/// The reservation (`Funding::reserved`) is the output this node's panel funds its own carriers
+/// A dedicated service payment is always excluded. The panel float funds its own carriers
 /// from, and it sits at the panel key's address. A carrier built here spends it into a change
 /// output at the SAME address, which the panel's funding scan picks up once the carrier is mined
 /// (while it is pending, the panel's mempool check skips the spent outpoint), so the panel keeps
@@ -774,12 +801,31 @@ async fn candidates_v1(
     admit_reserved: bool,
     confirmed_only: bool,
 ) -> Result<Vec<(kaspa_consensus_core::tx::TransactionOutpoint, kaspa_consensus_core::tx::UtxoEntry)>, CliError> {
+    candidate_read(nv, addr, admit_reserved, confirmed_only, confirmed_only).await
+}
+
+/// Orders may spend unconfirmed change, but cannot choose funding while
+/// the mempool's competing spends are unknown.
+pub(crate) async fn position_candidates(
+    nv: &crate::wallet::NodeView,
+    addr: &kaspa_addresses::Address,
+) -> Result<Vec<(kaspa_consensus_core::tx::TransactionOutpoint, kaspa_consensus_core::tx::UtxoEntry)>, CliError> {
+    candidate_read(nv, addr, false, false, true).await
+}
+
+async fn candidate_read(
+    nv: &crate::wallet::NodeView,
+    addr: &kaspa_addresses::Address,
+    admit_reserved: bool,
+    confirmed_only: bool,
+    require_pool: bool,
+) -> Result<Vec<(kaspa_consensus_core::tx::TransactionOutpoint, kaspa_consensus_core::tx::UtxoEntry)>, CliError> {
     use kaspa_consensus_core::tx::UtxoEntry;
     let all = crate::wallet::page_all(nv, addr).await?;
     let mut pending_spent: std::collections::HashSet<kaspa_consensus_core::tx::TransactionOutpoint> = Default::default();
     let mut pending_change: Vec<(kaspa_consensus_core::tx::TransactionOutpoint, UtxoEntry)> = Vec::new();
     let pending = nv.client.get_mempool_entries_by_addresses(vec![addr.clone()], confirmed_only, false).await;
-    if confirmed_only && let Err(error) = &pending {
+    if require_pool && let Err(error) = &pending {
         return Err(CliError::generic(format!("cannot check the requested fee outpoint against the mempool: {error}")));
     }
     if let Ok(entries) = pending {
@@ -840,6 +886,10 @@ async fn candidates_v1(
     if !confirmed_only {
         candidates.extend(pending_change.into_iter().filter(|(outpoint, _)| !pending_spent.contains(outpoint)));
     }
+    // Include unconfirmed change, which never passed through page_all. A
+    // dedicated service payment cannot use the historical panel exception.
+    let locks = crate::wallet::ordinary_locks::read(nv, None).await?;
+    candidates.retain(|(point, _)| locks.permits(*point, admit_reserved && reserved.contains(point)));
     // Largest first — and a reservation, where admitted, only after everything else.
     candidates.sort_by(|a, b| reserved.contains(&a.0).cmp(&reserved.contains(&b.0)).then_with(|| b.1.amount.cmp(&a.1.amount)));
     Ok(candidates)

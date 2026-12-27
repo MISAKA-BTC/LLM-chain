@@ -335,6 +335,27 @@ fn independent_round_intake_and_consent_never_alias_legacy() {
     assert!(plan.round_refs(&old, &profile).is_err());
     assert!(CyclePlanV1 { source_anchor: h(999), ..plan }.round_refs(&lease, &profile).is_err());
     assert!(CyclePlanV1::independent(&lease, 3).is_err());
+    let mut resident = CycleLeaseV1 { version: CycleLeaseV1::RESIDENT, ..lease };
+    assert!(resident.validate(&profile).is_err());
+    resident.seal_intents();
+    resident.validate(&profile).unwrap();
+    let resident_cut = resident.intake_cut(&profile, 2).unwrap();
+    assert_eq!(cut + 30_000, resident_cut);
+    for (t, expected) in [(cut, 2), (resident_cut - 1, 2), (resident_cut, 3), (resident_cut + 1, 3)] {
+        assert_eq!(CycleLeaseV1::intake_sequence_for(resident.version, &profile, ConsensusTimeMs(t)), Ok(expected));
+    }
+    assert!(CycleLeaseV1::intake_sequence_for(4, &profile, ConsensusTimeMs(cut)).is_err());
+    assert_ne!(resident.id(), lease.id());
+    assert_ne!(resident.capacity_reservation, lease.capacity_reservation);
+    assert_ne!(resident.funding_intent, lease.funding_intent);
+    assert!(resident.conflicts(&lease));
+    assert!(plan.round_refs(&resident, &profile).is_err());
+    let v3 = CyclePlanV1::independent(&resident, 2).unwrap();
+    assert!(v3.round_refs(&lease, &profile).is_err());
+    let pair = v3.round_refs(&resident, &profile).unwrap();
+    assert_ne!(pair[0].id(), pair[1].id());
+    assert_ne!(pair[0].id(), refs[0].id());
+    assert_ne!(pair[1].id(), refs[1].id());
     let other = CycleLeaseV1 { role_assignment: h(999), ..old };
     assert!(!old.conflicts(&other));
     assert!(lease.conflicts(&other) && other.conflicts(&lease));
@@ -393,7 +414,12 @@ pub(crate) fn independent_fixture(keys: [[u8; 2592]; 4]) ->
 
 pub(crate) fn lease_fixture(keys: [[u8; 2592]; 4], version: u16) ->
     (PalwStateParamsV2, PalwChainStateV2, Hash64, PalwTransitionExtrasV1) {
-    let (p, mut parent, mut verified, extras) = fixture();
+    lease_fixture_with_profile(keys, version, |_| {})
+}
+
+pub(crate) fn lease_fixture_with_profile(keys: [[u8; 2592]; 4], version: u16, update: impl FnOnce(&mut FastFinalProfileV1)) ->
+    (PalwStateParamsV2, PalwChainStateV2, Hash64, PalwTransitionExtrasV1) {
+    let (p, mut parent, mut verified, extras) = fixture_with_profile(update);
     let profile = verified.receipt.profile;
     let lease = &mut verified.receipt.lease;
     lease.version = version;
@@ -421,4 +447,75 @@ pub(crate) fn lease_fixture(keys: [[u8; 2592]; 4], version: u16) ->
     (p, state, id, extras)
 }
 
+#[test]
+fn restored_resident_preparation_must_reach_its_own_terminal_before_lease_release() {
+    use crate::palw_fast_final600::EXECUTION_CYCLE_MS;
+    use crate::palw_state_v2::fast_vss;
+    let keys = std::array::from_fn(|i| [71 + i as u8; 2592]);
+    let (p, parent, id, extras) = lease_fixture(keys, CycleLeaseV1::RESIDENT);
+    let duty = parent.fast_cycle_lease(id).unwrap().unwrap();
+    let elapsed = 100 * EXECUTION_CYCLE_MS + 10;
+    let end = duty.lease.coverage_until_ms - duty.profile.origin_ms;
+    let mut b = TransitionBuilder::new(&parent, &p, false, false, false, false, &extras);
+    fast_vss::advance(&mut b, &point(122, 122), elapsed).unwrap();
+    let (mut held, _) = finish(b, point(122, 122), elapsed);
+    let encoded = borsh::to_vec(&held.kernel_route.as_ref().unwrap().aux).unwrap();
+    held.kernel_route.as_mut().unwrap().aux = borsh::from_slice(&encoded).unwrap();
+    fast_vss::validate_restored_state(&held).unwrap();
+    validate_state(&held).unwrap();
+    let cycle = held.fast_vss_active().unwrap().pop().unwrap();
+    assert_eq!(cycle.plan.lease, id);
+    assert!(cycle.outcome.is_none());
+    let mut b = TransitionBuilder::new(&held, &p, false, false, false, false, &extras);
+    sweep(&mut b, 300, end).unwrap();
+    assert_eq!(b.state.fast_cycle_lease(id).unwrap().unwrap().released_seats, 0);
+    // Cross the original cuts on the next selected block with no Ready
+    // messages. The ordinary VSS owner, not the clock alone, records failure.
+    fast_vss::advance(&mut b, &point(300, 300), end).unwrap();
+    sweep(&mut b, 300, end).unwrap();
+    let (after, delta) = finish(b, point(300, 300), end);
+    let replay = apply_delta_v2(&held, &delta, &p).unwrap();
+    assert_eq!(replay.state_root(), after.state_root());
+    assert!(replay.fast_cycle_lease(id).unwrap().unwrap().closed());
+    let terminal = replay.fast_vss_cycle(cycle.id()).unwrap().unwrap();
+    assert!(terminal.outcome.is_some() && terminal.ready().is_none() && terminal.reclaimed_at.is_some());
+    let prior = revert_delta_v2(&replay, &delta, &p).unwrap();
+    assert_eq!(prior.state_root(), held.state_root());
+    assert_eq!(prior.fast_vss_active().unwrap(), vec![cycle]);
+}
+
 mod independent_admission;
+
+// This fixture starts after lease admission. No handover receipt is
+// installed. Preparation has its own reservation and never opens intake.
+#[test]
+fn certified_lease_prepares_before_activation_without_creating_a_job_or_releasing_its_hold() {
+    use crate::palw_fast_final600::EXECUTION_CYCLE_MS;
+    use crate::palw_state_v2::fast_vss;
+    let keys = std::array::from_fn(|i| [71 + i as u8; 2592]);
+    let (p, parent, id, extras) = lease_fixture(keys, CycleLeaseV1::CERTIFIED_SUCCESSOR);
+    let duty = parent.fast_cycle_lease(id).unwrap().unwrap();
+    assert!(!parent.fast_job_authority_active(&duty.lease).unwrap());
+    let elapsed = 100 * EXECUTION_CYCLE_MS + 10;
+    let mut b = TransitionBuilder::new(&parent, &p, false, false, false, false, &extras);
+    fast_vss::advance(&mut b, &point(122, 122), elapsed).unwrap();
+    let (prepared, delta) = finish(b, point(122, 122), elapsed);
+    let sequence = duty.lease.first_sequence;
+    let (plan, rounds) = prepared.fast_vss_plan(id, sequence).unwrap().unwrap();
+    assert_eq!(plan.source_anchor, duty.lease.source_anchor);
+    assert_ne!(rounds[0].id(), rounds[1].id());
+    assert!(prepared.fast_cycle_collected_offers(id, sequence).unwrap().is_empty());
+    assert!(prepared.fast_cycle_queue(id, sequence).unwrap().is_none());
+    assert!(!prepared.fast_job_authority_active(&duty.lease).unwrap());
+    assert!(fast_vss::prepared_stock(&prepared, id).unwrap() > 0);
+    let replay = apply_delta_v2(&parent, &delta, &p).unwrap();
+    assert_eq!(replay.state_root(), prepared.state_root());
+    assert_eq!(revert_delta_v2(&replay, &delta, &p).unwrap().state_root(), parent.state_root());
+    let mut b = TransitionBuilder::new(&prepared, &p, false, false, false, false, &extras);
+    let end = duty.lease.coverage_until_ms - duty.profile.origin_ms;
+    sweep(&mut b, 300, end).unwrap();
+    assert_eq!(b.state.fast_cycle_lease(id).unwrap().unwrap().released_seats, 0);
+    fast_vss::advance(&mut b, &point(300, 300), end).unwrap();
+    sweep(&mut b, 300, end).unwrap();
+    assert!(b.state.fast_cycle_lease(id).unwrap().unwrap().closed());
+}

@@ -24,6 +24,8 @@ pub(super) struct FundingJournal {
     root: PathBuf,
     plan: Hash64,
     policy: Mutex<Option<Policy>>,
+    sources: Vec<TransactionOutpoint>,
+    live_inputs: Option<super::fee_scope::Lease>,
 }
 
 fn bad(why: impl std::fmt::Display) -> io::Error {
@@ -49,8 +51,8 @@ impl FundingJournal {
     pub(super) fn new(root: &Path, manifest: &[u8], sources: impl IntoIterator<Item = TransactionOutpoint>) -> io::Result<Self> {
         let mut sources: Vec<_> = sources.into_iter().collect();
         sources.sort_by_key(|point| (point.transaction_id, point.index));
-        let plan = autonomy_policy::plan_id(&borsh::to_vec(&(b"ready-fees-v1".as_slice(), manifest, sources))?);
-        Ok(Self { root: root.to_owned(), plan, policy: Mutex::new(None) })
+        let plan = autonomy_policy::plan_id(&borsh::to_vec(&(b"ready-fees-v1".as_slice(), manifest, &sources))?);
+        Ok(Self { root: root.to_owned(), plan, policy: Mutex::new(None), sources, live_inputs: None })
     }
 
     pub(super) fn bind(&mut self, params: &Params, payer: &ml_dsa_87::MLDSA87VerificationKey) -> io::Result<()> {
@@ -61,8 +63,20 @@ impl FundingJournal {
         if let Some(policy) = &policy {
             policy.check_configured(params)?;
         }
+        let live = super::fee_scope::Lease::ordinary(params.genesis.hash, self.sources.iter().copied())?;
         *self.policy.get_mut().map_err(|_| bad("operation policy lock is poisoned"))? = policy;
+        self.live_inputs = Some(live);
         Ok(())
+    }
+
+    /// Both supplier funding and ordinary retries may use derived inputs.
+    /// Register the complete pair before signing either member.
+    pub(super) fn include_pair(&mut self, genesis: Hash64, pair: [TransactionOutpoint; 2]) -> io::Result<()> {
+        if pair[0] == pair[1] {
+            return Err(bad("holder pair repeats a payment source"));
+        }
+        let lease = self.live_inputs.as_mut().ok_or_else(|| bad("holder fee plan is not bound"))?;
+        lease.extend_for(genesis, pair)
     }
 
     /// Supplier inputs have a separate native restricted-use quote. All other
@@ -80,6 +94,9 @@ impl FundingJournal {
         cap: u64,
         supplier_fee: Option<u64>,
     ) -> io::Result<Transaction> {
+        if self.live_inputs.as_ref().is_none_or(|scope| !scope.contains(config.params.genesis.hash, point)) {
+            return Err(bad("holder input is outside its live fee plan"));
+        }
         let (status, _) = native.pruning_import_status().map_err(io::Error::other)?;
         let epoch = status.epoch;
         current(native, tip, epoch)?;
@@ -180,5 +197,36 @@ impl FundingJournal {
 
     pub(super) fn reserve_send(&self, transactions: &[&Transaction], now_ms: u64) -> io::Result<action_journal::SendPermit> {
         action_journal::reserve_batch(&self.root, transactions, now_ms)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::palw_tb1_holder::fee_scope::Lease;
+
+    #[test]
+    fn ready_manifest_and_retry_pair_cannot_alias_a_key_input() {
+        let mut params = kaspa_consensus_core::config::params::palw_t12_shipped_params();
+        params.palw_fast_final600 = None;
+        let g = params.genesis.hash;
+        let payer = ml_dsa_87::generate_key_pair([23; 32]);
+        let root = tempfile::tempdir().unwrap();
+        let point = |i| TransactionOutpoint::new(Hash64::from_u64_word(73002), i);
+        let [a, b, c] = [0, 1, 2].map(point);
+        let mut worker = FundingJournal::new(root.path(), b"ready", [a]).unwrap();
+        let owner = Lease::open(g, [a], [a]).unwrap();
+        assert!(worker.bind(&params, &payer.verification_key).is_err());
+        drop(owner);
+        worker.bind(&params, &payer.verification_key).unwrap();
+        assert!(Lease::open(g, [a], [a]).is_err());
+        let owner = Lease::open(g, [c], [c]).unwrap();
+        assert!(worker.include_pair(g, [b, c]).is_err());
+        assert!(Lease::open(g, [b], [b]).is_ok());
+        drop(owner);
+        worker.include_pair(g, [b, c]).unwrap();
+        assert!(Lease::open(g, [c], [c]).is_err());
+        drop(worker);
+        assert!(Lease::open(g, [a, b, c], [a, b, c]).is_ok());
     }
 }

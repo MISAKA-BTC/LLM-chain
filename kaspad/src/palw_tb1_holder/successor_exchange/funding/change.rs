@@ -64,7 +64,7 @@ impl Policy {
 
     fn change_candidate(&self, action: Hash64, tx: &Transaction) -> io::Result<Candidate> {
         let parent = self.reservations.get(&action).ok_or_else(|| invalid("change origin has no reserved action"))?;
-        if tx.inputs.len() != parent.sources.len()
+        if !tx.id_is_current() || tx.inputs.len() != parent.sources.len()
             || tx.inputs.iter().map(|input| input.previous_outpoint).ne(parent.sources.iter().copied())
             || tx.outputs.len() != 1
             || tx.outputs[0].value == 0
@@ -135,6 +135,7 @@ impl Policy {
         for candidate in self.change.candidates.values() {
             let tx = signed(root, candidate.parent_action)?
                 .ok_or_else(|| invalid("SigningStateUncertain: change origin bytes are missing"))?;
+            super::super::action_journal::require_original(root, candidate.parent_action, candidate.parent_binding, &tx)?;
             if self.change_candidate(candidate.parent_action, &tx)? != *candidate {
                 return Err(invalid("SigningStateUncertain: retained change ancestry differs"));
             }
@@ -152,14 +153,17 @@ impl Policy {
                 continue;
             }
             if let Some(tx) = signed(root, action)? {
+                let record = self.reservations.get(&action).ok_or_else(|| invalid("missing restored change action"))?;
+                super::super::action_journal::require_original(root, action, record.binding, &tx)?;
                 self.note_signed_change(root, action, &tx)?;
             }
         }
         Ok(())
     }
 
-    /// Called before exposing signed bytes. A candidate grants no permission to
-    /// spend until the same output is observed in the stable own native UTXO set.
+    /// Record local change before primary dispatch. An approved KEY relay may
+    /// already hold the original. Reopening repairs the private receipt first.
+    /// No spend is allowed until the output is seen in the stable own UTXO set.
     pub(in crate::palw_tb1_holder) fn note_signed_change(&mut self, root: &Path, action: Hash64, tx: &Transaction) -> io::Result<()> {
         let Some(authority) = self.terms.confirmed_change else { return Ok(()) };
         let candidate = self.change_candidate(action, tx)?;
@@ -179,6 +183,32 @@ impl Policy {
         self.add_change(candidate)
     }
 
+    pub(in crate::palw_tb1_holder::successor_exchange::funding) fn reuses_source(&self, point: TransactionOutpoint) -> bool {
+        self.change.contains(point) || self.income.preview_or_proof(point).is_some()
+    }
+
+    pub(in crate::palw_tb1_holder::successor_exchange::funding) fn spends_change(&self, tx: &Transaction) -> bool {
+        tx.inputs.iter().any(|input| self.change.contains(input.previous_outpoint))
+    }
+
+    // Ordinary and multi-input change require the original signed bytes,
+    // including the witness, even without ROLE continuation.
+    pub(in crate::palw_tb1_holder::successor_exchange::funding) fn check_change_send(
+        &self, root: &Path, tx: &Transaction, daa: u64,
+    ) -> io::Result<()> {
+        if !self.spends_change(tx) { return Ok(()) }
+        if !tx.id_is_current() || !(self.terms.not_before_daa..=self.terms.drain_until_daa).contains(&daa) {
+            return Err(invalid("change send outside its original authorization"));
+        }
+        let mut matches = self.reservations.values().filter(|row|
+            tx.inputs.iter().map(|input| input.previous_outpoint).eq(row.sources.iter().copied()));
+        let row = matches.next().ok_or_else(|| invalid("SigningStateUncertain: missing change reservation"))?;
+        if matches.next().is_some() {
+            return Err(invalid("SigningStateUncertain: multiple actions claim the same change"));
+        }
+        super::super::action_journal::require_original(root, row.action, row.binding, tx)
+    }
+
     pub(in crate::palw_tb1_holder) fn authorize_change_sources(
         &self,
         root: &Path,
@@ -189,6 +219,18 @@ impl Policy {
         coins: &[(TransactionOutpoint, UtxoEntry)],
     ) -> io::Result<()> {
         super::super::super::handover_votes::current(native, tip, epoch)?;
+        let generation = if coins.iter().any(|(p, _)| self.change.contains(*p)) {
+            Some(native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?)
+        } else { None };
+        let current = || -> io::Result<()> {
+            super::super::super::handover_votes::current(native, tip, epoch)?;
+            if generation.is_some() && (native.is_consensus_in_transitional_ibd_state()
+                || native.get_checked_sink_v1().map_err(io::Error::other)? != tip
+                || native.palw_producer_read_generation_v1() != generation) {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            Ok(())
+        };
         for (point, entry) in coins {
             if self.terms.authorized_sources.contains(point) || self.income.owns(*point, entry.amount, coins.len()) {
                 continue;
@@ -215,23 +257,29 @@ impl Policy {
                 if ancestor.source_class == SourceClass::EarnedServiceIncome {
                     let root_point = *ancestor.sources.first().ok_or_else(|| invalid("missing earned change root"))?;
                     let proof = self.income.proof(root_point).ok_or_else(|| invalid("missing earned change origin proof"))?;
-                    if !kaspa_consensus_core::palw_autonomous_income::recheck_spent_origin(native, &config.params, tip, proof)? {
+                    if !self.spent_income_selected(native, config, tip, proof)? {
                         return Err(io::Error::new(io::ErrorKind::WouldBlock, "earned change origin is not selected"));
                     }
                 }
                 for point in &ancestor.sources {
+                    if native.get_checked_virtual_utxo_entry_v1(*point)?.is_some()
+                        || native.get_checked_selected_utxo_entry_v1(*point)?.is_some()
+                    {
+                        return Err(io::Error::new(io::ErrorKind::WouldBlock, "change ancestor remains unspent"));
+                    }
                     if let Some(prior) = self.change.candidates.get(&(point.transaction_id, point.index)) {
                         pending.push(prior.parent_action);
                     }
                 }
             }
             let tx = signed(root, candidate.parent_action)?.ok_or_else(|| invalid("missing signed change transaction"))?;
+            super::super::action_journal::require_original(root, candidate.parent_action, parent.binding, &tx)?;
             if self.change_candidate(candidate.parent_action, &tx)? != *candidate
                 || entry.is_coinbase
                 || entry.amount != candidate.amount
                 || tx.outputs[0].script_public_key != entry.script_public_key
-                || native.get_virtual_utxo_entry(*point).as_ref() != Some(entry)
-                || parent.sources.iter().any(|source| native.get_virtual_utxo_entry(*source).is_some())
+                || native.get_checked_virtual_utxo_entry_v1(*point)?.as_ref() != Some(entry)
+                || native.get_checked_selected_utxo_entry_v1(*point)?.as_ref() != Some(entry)
             {
                 return Err(io::Error::new(
                     io::ErrorKind::WouldBlock,
@@ -240,11 +288,18 @@ impl Policy {
             }
             let mut state_root = None;
             native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
-                state_root = Some(state.state_root());
+                if state_root.replace(state.state_root()).is_some() {
+                    return Err(invalid("repeated change state observation"));
+                }
                 Ok(())
             })?;
             let state_root = state_root.ok_or(io::ErrorKind::WouldBlock)?;
-            super::super::super::handover_votes::current(native, tip, epoch)?;
+            current()?;
+            if parent.source_class == SourceClass::EarnedServiceIncome {
+                // The bounded observation queue may still be processing older
+                // spends. Capture this payment before its only change is reused.
+                self.reinvestment_evidence(root, parent, &tx, Some((tip, state_root, epoch)))?;
+            }
             let observation_id = digest(&borsh::to_vec(&(b"MISAKA/change-observation/v1".as_slice(), self.id, point))?);
             let name = format!("autonomous-change-observed-{observation_id}");
             // Preserve the first accepted observation; it is evidence only.
@@ -254,7 +309,7 @@ impl Policy {
                 super::super::super::retain_once(root, &name, &raw)?;
             }
         }
-        super::super::super::handover_votes::current(native, tip, epoch)
+        current()
     }
 }
 
@@ -263,40 +318,67 @@ impl Policy {
     /// not of the corresponding ROLE services. A vanished output alone is
     /// never positive evidence. Rebuild even after a payment-only reorg.
     pub(super) fn selected_payments(&self, native: &dyn ConsensusApi) -> io::Result<HashSet<Hash64>> {
+        if self.change.candidates.is_empty() { return Ok(HashSet::new()) }
+        let generation = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
+        let result = self.read_payments(native);
+        if native.palw_producer_read_generation_v1() != Some(generation) || native.is_consensus_in_transitional_ibd_state() {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        result
+    }
+
+    fn read_payments(&self, native: &dyn ConsensusApi) -> io::Result<HashSet<Hash64>> {
         let mut selected = HashSet::new();
         let mut roots = HashSet::new();
         for candidate in self.change.candidates.values() {
-            let Some(entry) = native.get_virtual_utxo_entry(candidate.point) else { continue };
-            if entry.is_coinbase
-                || entry.amount != candidate.amount
-                || kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_payload(&entry.script_public_key)
-                    != Some(self.terms.change_recipient)
-            {
-                return Err(invalid("SigningStateUncertain: selected TB1 change differs"));
+            // Never discount a partially checked chain. An unavailable
+            // ancestor leaves the entire chain charged to pending exposure,
+            // without discarding confirmations on independent roots.
+            let (root, chain) = match self.payment_chain(native, candidate) {
+                Ok(Some(chain)) => chain,
+                Ok(None) => continue,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                Err(e) => return Err(e),
+            };
+            if !roots.insert(root) || chain.iter().any(|action| selected.contains(action)) {
+                return Err(invalid("SigningStateUncertain: overlapping selected TB1 payment chains"));
             }
-            let mut child = candidate;
-            loop {
-                let parent = self.reservations.get(&child.parent_action).ok_or_else(|| invalid("missing TB1 change reservation"))?;
-                let [input] = parent.sources.as_slice() else { return Err(invalid("unexpected multi-input TB1 change")) };
-                if parent.binding != child.parent_binding
-                    || !selected.insert(parent.action)
-                    || native.get_virtual_utxo_entry(*input).is_some()
-                {
-                    return Err(invalid("SigningStateUncertain: contradictory TB1 payment ancestry"));
-                }
-                if self.terms.authorized_sources.contains(input) {
-                    if !roots.insert(*input) {
-                        return Err(invalid("two live TB1 change chains for one root"));
-                    }
-                    break;
-                }
-                child = self
-                    .change
-                    .candidates
-                    .get(&(input.transaction_id, input.index))
-                    .ok_or_else(|| invalid("unknown TB1 change ancestor"))?;
-            }
+            selected.extend(chain);
         }
         Ok(selected)
+    }
+
+    fn payment_chain(
+        &self, native: &dyn ConsensusApi, candidate: &Candidate,
+    ) -> io::Result<Option<(TransactionOutpoint, HashSet<Hash64>)>> {
+        let Some(entry) = native.get_checked_virtual_utxo_entry_v1(candidate.point)? else { return Ok(None) };
+        if entry.is_coinbase
+            || entry.amount != candidate.amount
+            || kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_payload(&entry.script_public_key)
+                != Some(self.terms.change_recipient)
+        {
+            return Err(invalid("SigningStateUncertain: selected TB1 change differs"));
+        }
+        if native.get_checked_selected_utxo_entry_v1(candidate.point)?.as_ref() != Some(&entry) {
+            return Ok(None);
+        }
+        let mut child = candidate;
+        let mut chain = HashSet::new();
+        loop {
+            let parent = self.reservations.get(&child.parent_action).ok_or_else(|| invalid("missing TB1 change reservation"))?;
+            let [input] = parent.sources.as_slice() else { return Err(invalid("unexpected multi-input TB1 change")) };
+            if parent.binding != child.parent_binding
+                || !chain.insert(parent.action)
+                || native.get_checked_virtual_utxo_entry_v1(*input)?.is_some()
+                || native.get_checked_selected_utxo_entry_v1(*input)?.is_some()
+            {
+                return Err(invalid("SigningStateUncertain: contradictory TB1 payment ancestry"));
+            }
+            if self.terms.authorized_sources.contains(input) {
+                return Ok(Some((*input, chain)));
+            }
+            child = self.change.candidates.get(&(input.transaction_id, input.index))
+                .ok_or_else(|| invalid("unknown TB1 change ancestor"))?;
+        }
     }
 }

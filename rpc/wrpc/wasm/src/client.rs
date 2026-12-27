@@ -342,6 +342,109 @@ impl RpcClient {
         self.inner.client.network_id()
     }
 
+    /// Read the selected and protected results of one MOE3 order. Supply the
+    /// trusted JSON exported by the local CLI, never a contract from the peer.
+    /// A previous anchor requires both block and root. Returns JSON text with
+    /// decimal strings. This method cannot authorize an external withdrawal.
+    #[wasm_bindgen(js_name = getMoe3OrderSettlement)]
+    pub async fn get_moe3_order_settlement(
+        &self,
+        contract: String,
+        order: String,
+        previous_block: Option<String>,
+        previous_root: Option<String>,
+    ) -> std::result::Result<String, JsValue> {
+        use kaspa_rpc_core::error::{DiagnosticCode, RetryClass, RpcDiagnostic, RpcError};
+        let failure = |e: RpcError| JsValue::from_str(&e.wrpc_message());
+        let network = self.network_id().ok_or_else(|| {
+            failure(RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
+                DiagnosticCode::InvalidRequest, RetryClass::Never, "configure the wallet network first".into(),
+            ))))
+        })?;
+        let result = kaspa_rpc_core::market_order::read_order_json(
+            self.client().as_ref(), network, &contract, &order, previous_block.as_deref(), previous_root.as_deref(),
+        ).await.map_err(failure)?;
+        if self.network_id() != Some(network) {
+            return Err(failure(RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
+                DiagnosticCode::Conflict, RetryClass::Replan, "wallet network changed during order read".into(),
+            )))));
+        }
+        Ok(result)
+    }
+
+    /// Read an order and optionally its replaced order at one publication.
+    /// Supply a trusted local contract. Save nextCheckpoint only after
+    /// consuming both comparisons. On null or error keep the old string.
+    #[wasm_bindgen(js_name = getMoe3OrderUpdate)]
+    pub async fn get_moe3_order_update(
+        &self,
+        contract: String,
+        order: String,
+        replaced: Option<String>,
+        checkpoint: Option<String>,
+    ) -> std::result::Result<String, JsValue> {
+        use kaspa_rpc_core::{
+            api::rpc::RpcApi,
+            error::{DiagnosticCode, RetryClass, RpcDiagnostic, RpcError},
+            market_order::OrderUpdate,
+        };
+        let failure = |e: RpcError| JsValue::from_str(&e.wrpc_message());
+        let network = self.network_id().ok_or_else(|| {
+            failure(RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
+                DiagnosticCode::InvalidRequest, RetryClass::Never, "configure the wallet network first".into(),
+            ))))
+        })?;
+        let update = OrderUpdate::parse(network, &contract, &order, replaced.as_deref(), checkpoint.as_deref()).map_err(failure)?;
+        let client = self.client();
+        let endpoint = client.url();
+        let tip = client.get_sink().await.map_err(failure)?.sink;
+        let (primary, old) = futures::try_join!(
+            update.read(client.as_ref(), tip, false),
+            update.read(client.as_ref(), tip, true),
+        ).map_err(failure)?;
+        if client.get_sink().await.map_err(failure)?.sink != tip || self.network_id() != Some(network) || client.url() != endpoint {
+            return Err(failure(RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
+                DiagnosticCode::Conflict, RetryClass::Replan, "wallet endpoint, network or market tip changed during order update".into(),
+            )))));
+        }
+        update.finish(tip, primary, old).map_err(failure)
+    }
+
+    /// Read a selected service payment and, optionally, its direct spend on
+    /// the specified successor Job offer. Pin the JSON contract exported by
+    /// the trusted local `misaka palw service-income-contract` command. Do not
+    /// substitute rules supplied by the queried peer.
+    ///
+    /// Use lowercase hex IDs for the Claim, recipient payload and optional
+    /// successor offer. The result is JSON text. Preserve decimal strings.
+    /// This observation does not establish wallet spendability, authorize
+    /// reinvestment, sign a transaction or submit a Job.
+    #[wasm_bindgen(js_name = getPalwServiceIncome)]
+    pub async fn get_palw_service_income(
+        &self,
+        contract: String,
+        claim: String,
+        recipient: String,
+        successor: Option<String>,
+    ) -> std::result::Result<String, JsValue> {
+        use kaspa_rpc_core::error::{DiagnosticCode, RetryClass, RpcDiagnostic, RpcError};
+        let failure = |e: RpcError| JsValue::from_str(&e.wrpc_message());
+        let network = self.network_id().ok_or_else(|| {
+            failure(RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
+                DiagnosticCode::InvalidRequest, RetryClass::Never, "configure the wallet network first".into(),
+            ))))
+        })?;
+        let result = kaspa_rpc_core::service_income::read_income_json(
+            self.client().as_ref(), network, &contract, &claim, &recipient, successor.as_deref(),
+        ).await.map_err(failure)?;
+        if self.network_id() != Some(network) {
+            return Err(failure(RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
+                DiagnosticCode::Conflict, RetryClass::Replan, "wallet network changed during service income read".into(),
+            )))));
+        }
+        Ok(result)
+    }
+
     /// Set the resolver for the RPC client.
     /// This setting will take effect on the next connection.
     #[wasm_bindgen(js_name = setResolver)]

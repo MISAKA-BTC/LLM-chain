@@ -8,6 +8,7 @@ use crate::{
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::Transaction,
 };
 use crate::palw_state_v2::fast_vss::{CycleVssStateV1, FastCertificateReceiptV1, VerifiedFastFreezeV1};
+mod accepted_transactions;
 pub const TAG: &[u8;8] = b"FFEXE002";
 const CLOSE: &[u8] = b"FastJob/v1/exec-close-v2/";
 const CYCLE_CLOSE: &[u8] = b"FastJob/v1/exec-cycle-v2/";
@@ -124,14 +125,14 @@ fn build(
         state.verify_retained_fast_job_economics(&offer.job,offer.source_anchor,accepted.accepted,&cycle.profile)?;
         let (_,opening)=state.retained_model_work(offer.job.class_id,offer.job.accepted_model,&cycle.profile)?;
         if !state.model_mining_authorized_at_cut(offer.job.class_id,close_daa,params.palw_current_protocol_cut())
-            || !state.effective_admission_receipt_at_cut(offer.job.class_id,close_daa,params.palw_current_protocol_cut())
-                .is_some_and(|(id,vote)|id==offer.job.accepted_model&&vote.yes&&vote.proposal.descriptor==offer.job.descriptor) {
+            || !state.effective_paid_model_is(offer.job.class_id,offer.job.accepted_model,offer.job.descriptor,
+                close_daa,params.palw_current_protocol_cut()) {
             return Err(invalid("EXEC model no longer has the exact effective authorization"));
         }
         let context=registration::from_frozen_offer(params,offer,terms(state,&cycle,offer)?,&ready,close_daa)?;
         let mut disclosure=BALLOT_PROGRAM_TAG.to_vec();
         disclosure.extend_from_slice(offer.job.descriptor.as_byte_slice());
-        disclosure.extend_from_slice(&opening.program_disclosure);
+        disclosure.extend_from_slice(opening.disclosure());
         if programs.insert(offer.job.descriptor,disclosure.clone()).is_some_and(|old|old!=disclosure) {
             return Err(invalid("conflicting EXEC program disclosures"));
         }
@@ -245,8 +246,11 @@ pub(in crate::palw_state_v2) fn bind(b:&mut TransitionBuilder<'_>,point:&PalwBlo
 pub(super) fn owns_key(k:&[u8])->bool{k.starts_with(CLOSE)||k.starts_with(CYCLE_CLOSE)||k.starts_with(SOURCE)}
 fn route_close(route:&crate::palw_kernel_route_v1::PalwKernelRouteStateV1,close:Hash64)->io::Result<Option<AcceptedExecCloseV2>>{
     let Some(raw)=route.aux.get(&(TABLE,key(CLOSE,close))) else{return Ok(None)};
+    decode_receipt(raw,close).map(Some)
+}
+fn decode_receipt(raw:&[u8],close:Hash64)->io::Result<AcceptedExecCloseV2>{
     // Scan extents before any retained Vec is materialized on restore.
-    let mut wire=NativeWireReaderV1::new(raw.as_slice(),raw.len() as u64);
+    let mut wire=NativeWireReaderV1::new(raw,raw.len() as u64);
     AcceptedExecCloseV2::scan_native_wire_v1(&mut wire)?;
     if wire.remaining()!=0{return Err(invalid("trailing native EXEC receipt bytes"));}
     let row:AcceptedExecCloseV2=borsh::from_slice(raw)?;
@@ -256,7 +260,7 @@ fn route_close(route:&crate::palw_kernel_route_v1::PalwKernelRouteStateV1,close:
         || row.close.rows.iter().any(|r|r.context.is_empty()||r.context.len()>MAX_CONTEXT) {
         return Err(invalid("invalid native EXEC receipt"));
     }
-    Ok(Some(row))
+    Ok(row)
 }
 impl PalwChainStateV2 {
     pub fn fast_exec_close(&self,close:Hash64)->io::Result<Option<AcceptedExecCloseV2>>{
@@ -295,13 +299,21 @@ impl PalwChainStateV2 {
     pub fn execution_close_known(&self,close:Hash64)->io::Result<bool>{
         Ok(self.fast_exec_close(close)?.is_some()||self.tb1_exec_close_receipt(close).is_some())
     }
+    /// The caller supplies the authenticated source body. A missing native
+    /// receipt must never fall through to a legacy registration for a Fast Job.
+    pub(super) fn fast_exec_context<'b>(&self, block: &'b Block, slot: u64) -> io::Result<Option<&'b [u8]>> {
+        let Some(receipt) = self.fast_exec_close(block.hash())? else { return Ok(None) };
+        let mut carriers = block.transactions.iter()
+            .filter(|t| t.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && t.payload.starts_with(TAG));
+        let tx = carriers.next().ok_or_else(|| invalid("native EXEC carrier body unavailable"))?;
+        if carriers.next().is_some() || tx.payload != receipt.close.encode()? {
+            return Err(invalid("native EXEC body differs"));
+        }
+        context_at(&tx.payload, slot).map(Some)
+    }
     pub fn execution_registration<'b>(&self,block:&'b Block,slot:u64)
         ->io::Result<(&'b [u8],ExecRegistration<'b>,[u8;64])>{
-        if let Some(receipt)=self.fast_exec_close(block.hash())?{
-            let mut carriers=block.transactions.iter().filter(|t|t.subnetwork_id==SUBNETWORK_ID_PALW_LIFECYCLE&&t.payload.starts_with(TAG));
-            let tx=carriers.next().ok_or_else(||invalid("native EXEC carrier body unavailable"))?;
-            if carriers.next().is_some()||tx.payload!=receipt.close.encode()? {return Err(invalid("native EXEC body differs"));}
-            let context=context_at(&tx.payload,slot)?;
+        if let Some(context)=self.fast_exec_context(block,slot)?{
             let row=ExecRegistration::inspect_context(context).map_err(|_|invalid("invalid native EXEC registration"))?;
             let funding=Moe2ExecSlot::consent_ref(row.key,slot);
             return Ok((context,row,funding));
@@ -496,17 +508,43 @@ pub(super) fn validate_state(state:&PalwChainStateV2)->io::Result<()>{
     }
     Ok(())
 }
-pub(super) fn check_delta(state:&PalwChainStateV2,delta:&PalwStateDeltaV2,revert:bool)->Result<(),PalwStateV2Error>{
+/// Snapshot reverse edge. validate_close checks every slot of each persisted
+/// frame, but cannot find an ExecBound Job whose entire frame is missing.
+pub(super) fn has_bound_close(
+    route:&crate::palw_kernel_route_v1::PalwKernelRouteStateV1, lease:Hash64, sequence:u64, close:Hash64,
+)->bool{
+    let cycle=super::super::fast_vss::cycle_id(lease,sequence);
+    route.aux.contains_key(&(TABLE,key(CLOSE,close)))
+        && route.aux.get(&(TABLE,key(CYCLE_CLOSE,cycle))).is_some_and(|raw|raw.as_slice()==close.as_byte_slice())
+}
+
+pub(super) fn check_delta(
+    state:&PalwChainStateV2,delta:&PalwStateDeltaV2,revert:bool,
+    moved:&std::collections::BTreeMap<u64,(Hash64,Hash64)>,
+)->Result<(),PalwStateV2Error>{
+    // Compare the forward write set even on undo. A later restored state
+    // cannot recover which source openings were omitted by a partial delta.
+    let mut writes=std::collections::BTreeMap::new();
     for entry in &delta.entries{
         let PalwDeltaEntryV2::KernelRouteRow{table:TABLE,key:k,old,new}=entry else{continue};
         if !owns_key(k){continue}
-        if old.is_some()||new.is_none(){return Err(INVALID)}
-        if let Some(suffix)=k.strip_prefix(CLOSE){
-            let row:AcceptedExecCloseV2=borsh::from_slice(new.as_ref().ok_or(INVALID)?).map_err(|_|INVALID)?;
-            if suffix!=delta.point.block.as_byte_slice()||row.accepted!=delta.point
-                || (!revert&&state.last_point().map(|p|p.block)!=Some(row.close.parent)){return Err(INVALID)}
-        }
+        if old.is_some()||writes.insert(k.as_slice(),new.as_deref().ok_or(INVALID)?).is_some(){return Err(INVALID)}
     }
+    if writes.is_empty() && moved.is_empty(){return Ok(())}
+    let raw=writes.remove(key(CLOSE,delta.point.block).as_slice()).ok_or(INVALID)?;
+    let row=decode_receipt(raw,delta.point.block).map_err(|_|INVALID)?;
+    if row.accepted!=delta.point || row.close.rows.len()!=moved.len()
+        || (!revert&&state.last_point().map(|p|p.block)!=Some(row.close.parent))
+        || writes.remove(key(CYCLE_CLOSE,row.close.cycle).as_slice())!=Some(delta.point.block.as_byte_slice().as_slice())
+    {return Err(INVALID)}
+    for slot in 0..row.close.rows.len(){
+        let expected=source_row(&row,slot).map_err(|_|INVALID)?;
+        let raw=writes.remove(source_read_key(expected.registration).as_slice()).ok_or(INVALID)?;
+        if moved.get(&expected.slot)!=Some(&(expected.offer,expected.reservation))
+            || raw.len()>SOURCE_READ_MAX || borsh::from_slice::<ExecSourceV2>(raw).map_err(|_|INVALID)?!=expected
+        {return Err(INVALID)}
+    }
+    if !writes.is_empty(){return Err(INVALID)}
     Ok(())
 }
 pub(super) fn retained_bytes(state:&PalwChainStateV2,lease:Hash64)->io::Result<u64>{
@@ -574,6 +612,77 @@ mod tests {
         assert_eq!(borsh::object_length(&cert).unwrap() as u64,certificate.position());
         assert!(source.position()+certificate.position()<=EXTRA_SOURCE_READ_MAX as u64);
     }
+    #[test]
+    fn restored_original_parent_reads_the_exact_exec_slot_without_a_live_tip() {
+        use super::super::funding::{QuoteScope, registration};
+        use crate::palw_state_v2::fast_cycle::tests::lease_fixture;
+        use crate::palw_fast_final600::cycle::CycleLeaseV1;
+        struct History(Hash64, Hash64);
+        impl ConsensusApi for History {
+            fn palw_gc2_checked_ancestor_v1(&self, low: Hash64, high: Hash64) -> io::Result<bool> {
+                Ok((low, high) == (self.0, self.1))
+            }
+        }
+        // As for CloseHistory, there is no virtual-tip registration API.
+        // This fixture exercises the byte reader before Job semantic checks.
+        let h = Hash64::from_u64_word;
+        let (_, mut state, lease, _) = lease_fixture(std::array::from_fn(|i| [71 + i as u8; 2592]), CycleLeaseV1::RESIDENT);
+        let close = frame();
+        let mut tx = Transaction::default();
+        tx.subnetwork_id = SUBNETWORK_ID_PALW_LIFECYCLE;
+        tx.payload = close.encode().unwrap();
+        tx.finalize();
+        let mut header = crate::header::Header::from_precomputed_hash(h(1), vec![close.parent]);
+        header.hash_merkle_root = crate::merkle::calc_hash_merkle_root(std::iter::once(&tx));
+        header.daa_score = 126;
+        header.blue_score = 126;
+        header.finalize();
+        let block = Block::new(header, vec![tx]);
+        assert!(crate::palw_tb1::verify_accepted_body(&block, block.hash()).is_ok());
+        let at = h(130);
+        state.set_last_point_for_tests(Some(PalwBlockContextV2 {block: at, daa_score: 130, blue_score: 130, subsidy: 0}));
+        let history = History(block.hash(), at);
+        let accepted = PalwBlockContextV2 {block: block.hash(), daa_score: 126, blue_score: 126, subsidy: 0};
+        let mut receipt = AcceptedExecCloseV2 { close, accepted, lease, ready: h(6), freeze: h(7), clock_ms: 10 };
+        let k = (TABLE, key(CLOSE, block.hash()));
+        state.kernel_route.as_mut().unwrap().aux.insert(k.clone(), borsh::to_vec(&receipt).unwrap());
+        let encoded = borsh::to_vec(&state.kernel_route.as_ref().unwrap().aux).unwrap();
+        state.kernel_route.as_mut().unwrap().aux = borsh::from_slice(&encoded).unwrap();
+        let read = |s: &PalwChainStateV2, history: &History, slot| registration(history, s, &block, slot, QuoteScope::SelectedParent);
+        assert_eq!(read(&state, &history, 1).unwrap(), [3, 4, 5]);
+        assert!(registration(&history, &state, &block, 1, QuoteScope::LiveTip).is_err());
+        assert!(read(&state, &History(block.hash(), h(999)), 1).is_err());
+        assert!(read(&state, &history, 2).is_err());
+        receipt.close.rows[1].context[0] ^= 1;
+        state.kernel_route.as_mut().unwrap().aux.insert(k.clone(), borsh::to_vec(&receipt).unwrap());
+        assert!(read(&state, &history, 1).is_err());
+        state.kernel_route.as_mut().unwrap().aux.remove(&k);
+        assert_eq!(read(&state, &history, 1).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn fast_job_snapshot_needs_both_native_close_and_exact_cycle_pointer() {
+        use crate::palw_state_v2::fast_cycle::tests::lease_fixture;
+        use crate::palw_fast_final600::cycle::CycleLeaseV1;
+        let h = Hash64::from_u64_word;
+        let (_, mut state, lease, _) = lease_fixture(std::array::from_fn(|i| [71 + i as u8; 2592]), CycleLeaseV1::RESIDENT);
+        let route = state.kernel_route.as_mut().unwrap();
+        let cycle = crate::palw_state_v2::fast_vss::cycle_id(lease, 102);
+        let pointer = (TABLE, key(CYCLE_CLOSE, cycle));
+        let receipt = (TABLE, key(CLOSE, h(13)));
+        route.aux.insert(pointer.clone(), borsh::to_vec(&h(13)).unwrap());
+        assert!(!has_bound_close(route, lease, 102, h(13)));
+        // Presence of the receipt is the reverse edge. Its complete body
+        // and every offered slot are separately checked by validate_close.
+        route.aux.insert(receipt, vec![1]);
+        assert!(has_bound_close(route, lease, 102, h(13)));
+        assert!(!has_bound_close(route, lease, 103, h(13)));
+        route.aux.insert(pointer.clone(), borsh::to_vec(&h(14)).unwrap());
+        assert!(!has_bound_close(route, lease, 102, h(13)));
+        route.aux.remove(&pointer);
+        assert!(!has_bound_close(route, lease, 102, h(13)));
+    }
+
     #[test]
     fn bounded_exec_frame_preserves_exact_slot_bytes() {
         let wire=frame().encode().unwrap();

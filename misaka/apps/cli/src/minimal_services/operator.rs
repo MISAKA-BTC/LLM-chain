@@ -51,6 +51,7 @@ pub(crate) async fn run(ctx:&Ctx,a:OperatorArgs)->CliResult{
     let fee=price(&nv,point,&entry,&unsigned_payload,a.max_fee)?;
     let fresh=preflight(ctx,a.pinned_block,&bytes,&body).await?;
     if fresh.0!=observation||fresh.1!=bond_public{return Err(fail("enrollment parent or ownership moved before signing"))}
+    crate::wallet::ordinary_locks::lifecycle(&nv, [point]).await?;
     let message=body.message().map_err(fail)?;
     let operator_sig=operator_key.sign_with_context(&message,operator::OPERATOR_DOMAIN);
     let bond_sig=bond_key.sign_with_context(&message,operator::BOND_DOMAIN);

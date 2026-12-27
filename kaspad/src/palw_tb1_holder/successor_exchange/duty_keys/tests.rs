@@ -196,7 +196,7 @@ fn ordinary_t12_rejects_other_networks_profiles_and_reused_keys() {
     assert!(ordinary_scope(&params, terms.profile, 24_618));
     check_profile(&params, &terms).unwrap();
     assert!(check_profile(&kaspa_consensus_core::config::params::DEVNET_PARAMS, &terms).is_err());
-    for version in [1, 2, 4] {
+    for version in [1, 2, 4, 5, 6] {
         let other = DutyKeyPolicyTermsV1 { version, ..terms.clone() };
         assert!(check_profile(&params, &other).is_err());
     }
@@ -209,6 +209,72 @@ fn ordinary_t12_rejects_other_networks_profiles_and_reused_keys() {
     assert!(check_profile(&params, &DutyKeyPolicyTermsV1 { consensus_schedule: kaspa_hashes::Hash::default(), ..terms.clone() }).is_err());
     params.palw_tb1_common_capacity = None;
     assert!(!ordinary_scope(&params, terms.profile, terms.not_before_daa));
+}
+
+#[test]
+fn mainnet_mandate_uses_public_key02_without_isolated_fees_or_schedules() {
+    let mut w = worker(Path::new("."));
+    w.terms.version = 5;
+    assert!(w.terms.public_key02() && w.original_binding() && w.staged_duty());
+    assert!(!w.isolated_generation() && !w.uses_v7_fee_pools());
+    assert!(w.check_shape(&intent(4, 8, 1)).is_err());
+    assert!(!w.staged_scope(w.terms.not_before_daa));
+    assert!(check_profile(&w.params, &w.terms).is_err());
+    assert!(w.check_signing_window(w.terms.not_before_daa, false, false).is_err());
+}
+
+#[test]
+fn scheduled_mainnet_intent_cannot_downgrade_or_refresh_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = worker(dir.path());
+    w.terms.version = 6;
+    w.id = w.terms.id().unwrap();
+    assert!(w.staged_duty() && !w.original_binding() && !w.isolated_generation());
+    let scheduled = intent(4, 8, 1);
+    let legacy = Intent { terms: Hash64::default(), proposal: vec![], ..scheduled.clone() };
+    assert!(w.check_shape(&legacy).is_err());
+    assert!(w.check_shape(&scheduled).is_ok());
+    assert!(w.check_signing_window(6, false, false).is_err());
+    assert!(w.check_signing_window(10, true, false).is_err());
+    assert!(w.check_signing_window(10, false, true).is_ok());
+    assert!(w.check_signing_window(20, true, true).is_err());
+    assert!(check_profile(&w.params, &w.terms).is_err());
+    w.reserve_intent(&scheduled, 6).unwrap();
+    w.intents.clear();
+    w.restore_intents().unwrap();
+    let mut other = scheduled.clone();
+    other.proposal[0] ^= 1;
+    assert!(w.reserve_intent(&other, 7).is_err());
+    assert_eq!(w.intents, vec![scheduled]);
+}
+
+#[test]
+fn scheduled_exchange_pins_proposal_channels_and_original_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let scheduled = intent(4, 8, 1);
+    let body = [7; common_keys::BODY_LEN];
+    let prefix = [body.as_slice(), &scheduled.proposal, &[3; 4627]].concat();
+    let channels = vec![9; 3 * common_keys::CHANNEL_ROW];
+    let mut request = [b"TB1KPF06".as_slice(), &prefix, &channels].concat();
+    let mut packet = [common_keys::SCHEDULE_TAG.as_slice(), &prefix, &[4; 4627], &channels].concat();
+    assert_eq!(packet.len(), scheduled.wire_format().1);
+    let parsed = scheduled.public_request(&request).unwrap();
+    assert!(parsed.matches(&packet));
+    let path = dir.path().join("message");
+    std::fs::write(&path, body).unwrap();
+    assert!(parsed.check_journal(&path).is_err());
+    std::fs::write(&path, [body.as_slice(), scheduled.terms.as_byte_slice()].concat()).unwrap();
+    parsed.check_journal(&path).unwrap();
+    for offset in [0, 8, 8 + body.len(), 8 + body.len() + scheduled.proposal.len(), packet.len() - 1] {
+        packet[offset] ^= 1;
+        assert!(!parsed.matches(&packet));
+        packet[offset] ^= 1;
+    }
+    request[8 + body.len()] ^= 1;
+    assert!(scheduled.public_request(&request).is_err());
+    request[8 + body.len()] ^= 1;
+    request[..8].copy_from_slice(b"TB1KPF01");
+    assert!(scheduled.public_request(&request).is_err());
 }
 
 #[test]
@@ -317,7 +383,7 @@ fn ordinary_t12_started_key02_requires_the_original_packet_without_reopening_key
     assert!(error.to_string().contains("SigningStateUncertain"));
     assert_eq!(restarted.intents, vec![original.clone()]);
     let other = Intent { seat: 1, ..original.clone() };
-    restarted.check_unsigned_key02(&other).unwrap();
+    restarted.check_unsigned_public(&other).unwrap();
     assert!(restarted.reserve_intent(&other, 32_102).is_err());
 
     let path = restarted.name(0, "packet");
@@ -334,10 +400,10 @@ fn ordinary_t12_owner_checks_the_retained_request_before_signing() {
     let dir = tempfile::tempdir().unwrap();
     let mut source = ordinary_worker(dir.path());
     let other = ordinary_worker(dir.path());
-    let guard = source.lock_key02().unwrap();
-    assert_eq!(other.lock_key02().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    let guard = source.lock_public_binding().unwrap();
+    assert_eq!(other.lock_public_binding().unwrap_err().kind(), io::ErrorKind::WouldBlock);
     drop(guard);
-    assert!(other.lock_key02().unwrap().is_some());
+    assert!(other.lock_public_binding().unwrap().is_some());
 
     let original = Intent { terms: Hash64::default(), proposal: Vec::new(), ..intent(4, 8, 1) };
     let index = source.reserve_intent(&original, 32_101).unwrap();
@@ -592,4 +658,59 @@ fn isolated_316_six_role_windows_restore_exactly_six_bindings_through_g7() {
     let extra = Intent { terms: Hash64::default(), proposal: vec![], ..intent(27, 10, 7) };
     assert!(w.reserve_intent(&extra, 5 + 6 * 316).is_err());
     assert_eq!(w.intents.len(), 6);
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn scheduled_pending_owner_keeps_the_proposal_and_original_key_proofs_across_restart() {
+    use kaspa_consensus_core::{palw_state_v2::PalwBondKeyV2, tx::TransactionOutpoint};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let open = || {
+        let mut w = worker(root);
+        w.terms.version = 6;
+        w.id = w.terms.id().unwrap();
+        w
+    };
+    let mut w = open();
+    let i = intent(4, 8, 1);
+    let slot = w.reserve_intent(&i, 6).unwrap();
+    let binding = CommonDutyKeyBinding {
+        network: h(9), assignment: i.assignment, seat: i.seat, operator: h(11),
+        bond: PalwBondKeyV2(TransactionOutpoint::new(h(12), 0)), signing_key: w.keys[1], channels: w.terms.channels,
+    };
+    let body: [u8; common_keys::BODY_LEN] = borsh::to_vec(&binding).unwrap().try_into().unwrap();
+    let consent = common_keys::BindingConsent::Schedule(i.terms);
+    let message = consent.message(&body);
+    let signer = ml_dsa_87::generate_key_pair([42; 32]);
+    let proof = ml_dsa_87::sign(&signer.signing_key, &message, consent.worker_domain(), [0; 32]).unwrap();
+    let mut request = [b"TB1KPF06".as_slice(), &body, &i.proposal, proof.as_slice()].concat();
+    for (seed, domain) in [43u8, 44, 45].into_iter().zip(common_keys::CHANNEL_DOMAINS) {
+        let pair = ml_dsa_87::generate_key_pair([seed; 32]);
+        let signature = ml_dsa_87::sign(&pair.signing_key, &body, domain, [0; 32]).unwrap();
+        request.extend_from_slice(pair.verification_key.as_slice());
+        request.extend_from_slice(signature.as_slice());
+    }
+    let pin = format!("common-role-keys-{}-{}", i.assignment, i.seat);
+    retain_once(root, &pin, &message).unwrap();
+    w.stage_owner(slot, &i, OwnerMode::Local, &request).unwrap();
+    drop(w);
+    let mut restored = open();
+    restored.restore_intents().unwrap();
+    let original = restored.pending_owner(slot, &i, OwnerMode::Local).unwrap().unwrap();
+    let parsed = i.public_request(&original).unwrap();
+    let checked = CommonDutyKeyBinding::verify_possessions_for(parsed.body, parsed.possession, parsed.channels, parsed.consent).unwrap();
+    assert_eq!(checked, binding);
+    let pending = root.join(restored.name(slot, "owner-pending"));
+    let mut wrong = original.clone();
+    wrong[8 + common_keys::BODY_LEN] ^= 1;
+    std::fs::write(&pending, &wrong).unwrap();
+    assert!(open().restore_intents().is_err());
+    std::fs::write(&pending, &original).unwrap();
+    std::fs::write(root.join(&pin), body).unwrap();
+    assert!(open().restore_intents().is_err());
+    std::fs::write(root.join(pin), message.as_ref()).unwrap();
+    restored.begin_owner(slot, &i, OwnerMode::Local, &original).unwrap();
+    restored.check_owner_request(slot, &i, &checked, &original).unwrap();
+    assert!(restored.signing_record(&i, 7, true).is_err());
 }

@@ -1044,6 +1044,7 @@ pub(crate) async fn court_close(ctx: &Ctx, ks: &KeySource, args: CourtCloseArgs<
     // re-filing it is a `CourtCloseChunkDuplicate` and a wasted carrier.
     let mut carriers = Vec::with_capacity(plan.parts.len() - first_part);
     for (offset, part) in plan.parts.iter().enumerate().skip(first_part).filter(|(offset, _)| to_send.contains(offset)) {
+        crate::wallet::ordinary_locks::check(&nv, None, [funding_outpoint]).await?;
         let (tx, fee) = crate::palw_fp::build_carrier_v1(&key, &nv, part, funding_outpoint, &funding_entry)
             .map_err(|e| CliError::new(exit::GENERIC, format!("part {} of {}: {e}", offset + 1, plan.parts.len())))?;
         let change = tx.outputs.first().ok_or_else(|| CliError::new(exit::GENERIC, "the carrier has no change output".to_string()))?;
@@ -1094,6 +1095,7 @@ pub(crate) async fn court_close(ctx: &Ctx, ks: &KeySource, args: CourtCloseArgs<
         // whose response is lost is exactly the case a resume must not forget. A recorded carrier
         // the chain never saw costs one re-send; an unrecorded one that landed costs a duplicate
         // the chain refuses by name and a whole group that can never complete.
+        crate::wallet::ordinary_locks::signed(&nv, tx).await?;
         record_part_v1(&mut journal, &journal_file, &plan, &ctx.network, &addr.to_string(), *offset as u8, tx.id(), *fee)?;
         if let Err(e) = nv.client.submit_transaction(tx.as_ref().into(), false).await {
             let why = e.to_string();

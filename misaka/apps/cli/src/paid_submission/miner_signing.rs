@@ -46,6 +46,27 @@ impl Registration {
         Ok(())
     }
 
+    // The full report is retained separately. A compact pin also commits
+    // the unused fee ceilings, supplier response stock and schedule, so a
+    // replay cannot manufacture a replacement hold after a lost grant book.
+    pub(super) fn bind_inventory(
+        path: &Path, pin: &mut Value, inventory: Hash64, replay: bool,
+    ) -> Result<super::grant_book::Mode, CliError> {
+        use super::grant_book::Mode;
+        if replay {
+            let saved = signing_journal::read::<Value>(&path.with_extension("reserved"), 4096)?
+                .ok_or_else(|| error("missing protected miner reservation"))?;
+            let Some(prior) = saved["pin"].get("paymentInventoryV1") else {
+                return Ok(Mode::LegacyReplay);
+            };
+            if *prior != json!(inventory) {
+                return Err(error("paid registration payment inventory or fee authorization changed"));
+            }
+        }
+        pin["paymentInventoryV1"] = json!(inventory);
+        Ok(if replay { Mode::Held } else { Mode::Fresh })
+    }
+
     pub(super) fn reserve(path: &Path, pin: &Value, report: &Value) -> Result<(Self, Option<Value>), CliError> {
         // The existing journal's filename already commits to genesis, assignment,
         // route, working directory, authorization files and signer list.
@@ -86,6 +107,29 @@ impl Registration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn miner_inventory_requires_its_original_hold_but_preserves_old_packets() {
+        use super::super::grant_book::Mode;
+        let tmp = tempfile::tempdir().unwrap();
+        let h = Hash64::from_u64_word;
+        let base = json!({"parent":h(1),"slot":1});
+        let path = tmp.path().join("miner.json");
+        let inventory = |cap| digest(&("payment",h(3),cap)).unwrap();
+        let mut pin = base.clone();
+        assert!(Registration::bind_inventory(&path,&mut pin,inventory(10),false).unwrap()==Mode::Fresh);
+        Registration::reserve(&path,&pin,&base).unwrap().0.complete(&json!({"signed":true})).unwrap();
+        let mut replay = base.clone();
+        assert!(Registration::bind_inventory(&path,&mut replay,inventory(11),true).is_err());
+        assert!(Registration::bind_inventory(&path,&mut replay,inventory(10),true).unwrap()==Mode::Held);
+        assert_eq!(replay,pin);
+        let old = tmp.path().join("legacy.json");
+        Registration::reserve(&old,&base,&base).unwrap().0.complete(&json!({"signed":true})).unwrap();
+        let mut legacy = base.clone();
+        assert!(Registration::bind_inventory(&old,&mut legacy,inventory(10),true).unwrap()==Mode::LegacyReplay);
+        assert_eq!(legacy,base);
+        assert_eq!(Registration::reserve(&old,&legacy,&base).unwrap().1,Some(json!({"signed":true})));
+    }
 
     #[test]
     fn fresh_panel_pins_survive_restart_and_reject_replacement() {

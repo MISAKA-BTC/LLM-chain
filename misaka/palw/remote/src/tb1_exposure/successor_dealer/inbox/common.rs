@@ -1,6 +1,11 @@
 //! Common-duty private exchange: immutable encrypted records scoped to the assigned cohort and purpose.
 use super::*;
 pub mod edge;
+pub use misaka_palw_tb1_channel::Progress as CommonProgress;
+
+fn finished(state: Option<CommonProgress>) -> io::Result<()> {
+    if state.is_some() { Err(io::ErrorKind::WouldBlock.into()) } else { Ok(()) }
+}
 use libcrux_ml_dsa::ml_dsa_87::{MLDSA87KeyPair, MLDSA87VerificationKey};
 use kaspa_consensus_core::{
     Hash64,
@@ -165,6 +170,24 @@ pub fn transfer(
     stream: &mut (impl Read + Write),
     current: impl Fn() -> io::Result<()>,
 ) -> io::Result<()> {
+    finished(advance_transfer(root, epoch, purpose, cross_dealer, sender, recipient, local, keys, own, storage, stream, current, None)?)
+}
+
+pub fn advance_transfer(
+    root: &Path,
+    epoch: &CommonVssEpoch,
+    purpose: RecoveryPurpose,
+    cross_dealer: Option<usize>,
+    sender: usize,
+    recipient: usize,
+    local: usize,
+    keys: [MLDSA87VerificationKey; 2],
+    own: &MLDSA87KeyPair,
+    storage: &[u8; 32],
+    stream: &mut (impl Read + Write),
+    current: impl Fn() -> io::Result<()>,
+    progress: Option<CommonProgress>,
+) -> io::Result<Option<CommonProgress>> {
     let dealer = cross_dealer.unwrap_or(sender);
     if dealer >= 4 || sender >= 4 || recipient >= 4 || sender == recipient || (local != sender && local != recipient) {
         return Err(invalid("invalid common duty private route"));
@@ -176,28 +199,24 @@ pub fn transfer(
         }
     }
     let round = epoch.round_ref(purpose);
-    transfer_checked(&directory(root, epoch), round, round, cross_dealer, sender, recipient, local, keys, own, storage, stream, Some(&current))
+    advance_checked(&directory(root, epoch), round, round, cross_dealer, sender, recipient, local, keys, own, storage, stream, Some(&current), progress)
 }
 
-fn transfer_bound(
-    dir: &Path, round: Hash64, cross_dealer: Option<usize>, sender: usize, recipient: usize, local: usize,
-    keys: [MLDSA87VerificationKey;2], own: &MLDSA87KeyPair, storage: &[u8;32], stream: &mut (impl Read + Write),
-) -> io::Result<()> {
-    transfer_bound_in_scope(dir, round, round, cross_dealer, sender, recipient, local, keys, own, storage, stream)
-}
-
-fn transfer_bound_in_scope(
-    dir: &Path, round: Hash64, wire_scope: Hash64, cross_dealer: Option<usize>, sender: usize, recipient: usize, local: usize,
-    keys: [MLDSA87VerificationKey; 2], own: &MLDSA87KeyPair, storage: &[u8; 32], stream: &mut (impl Read + Write),
-) -> io::Result<()> {
-    transfer_checked(dir, round, wire_scope, cross_dealer, sender, recipient, local, keys, own, storage, stream, None)
-}
-
+#[cfg(test)]
 fn transfer_checked(
     dir: &Path, round: Hash64, wire_scope: Hash64, cross_dealer: Option<usize>, sender: usize, recipient: usize, local: usize,
     keys: [MLDSA87VerificationKey; 2], own: &MLDSA87KeyPair, storage: &[u8; 32], stream: &mut (impl Read + Write),
     common_view: Option<&dyn Fn() -> io::Result<()>>,
 ) -> io::Result<()> {
+    finished(advance_checked(dir, round, wire_scope, cross_dealer, sender, recipient, local, keys, own, storage, stream, common_view, None)?)
+}
+
+fn advance_checked(
+    dir: &Path, round: Hash64, wire_scope: Hash64, cross_dealer: Option<usize>, sender: usize, recipient: usize, local: usize,
+    keys: [MLDSA87VerificationKey; 2], own: &MLDSA87KeyPair, storage: &[u8; 32], stream: &mut (impl Read + Write),
+    common_view: Option<&dyn Fn() -> io::Result<()>>,
+    progress: Option<CommonProgress>,
+) -> io::Result<Option<CommonProgress>> {
     let dealer = cross_dealer.unwrap_or(sender);
     if dealer >= 4 || sender >= 4 || recipient >= 4 || sender == recipient || (local != sender && local != recipient) {
         return Err(invalid("invalid private VSS route"));
@@ -215,7 +234,9 @@ fn transfer_checked(
         0,
         1,
     )?;
-    if local == sender {
+    let sending = local == sender;
+    if let Some(current) = common_view { current()?; }
+    record.advance_common(progress, stream, own, &keys[usize::from(sending)], sending, || {
         let mut body = Zeroizing::new(Vec::new());
         if cross {
             for v in cross_values(pair(&dir, round, dealer, sender, storage)?, recipient) {
@@ -229,22 +250,20 @@ fn transfer_checked(
             }
         }
         if let Some(current) = common_view { current()?; }
-        record.send_common(stream, own, &keys[1], &body)
-    } else {
+        Ok(body)
+    }, |body| {
         let out = entry(&dir, round, if cross { b"cross" } else { b"row" }, dealer, recipient, sender);
-        record.receive_common(stream, own, &keys[0], |body| {
-            if let Some(current) = common_view {
-                return receipt::accept(&out, storage, body, cross, current);
-            }
-            // Separate schedule and GC2 custody retain their existing
-            // lifecycles and single-file storage format.
-            if cross {
-                save(&out, storage, body, decode_fields::<2>(body)?)
-            } else {
-                save(&out, storage, body, decode_fields::<4>(body)?)
-            }
-        })
-    }
+        if let Some(current) = common_view {
+            return receipt::accept(&out, storage, body, cross, current);
+        }
+        // Separate schedule and GC2 custody retain their existing
+        // lifecycles and single-file storage format.
+        if cross {
+            save(&out, storage, body, decode_fields::<2>(body)?)
+        } else {
+            save(&out, storage, body, decode_fields::<4>(body)?)
+        }
+    })
 }
 
 fn inputs(dir: &Path, round: Hash64, dealer: usize, holder: usize, storage: &[u8; 32]) -> io::Result<HolderInputs> {

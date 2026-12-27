@@ -105,29 +105,20 @@ async fn yield_transaction_task() -> Result<()> {
 #[wasm_bindgen(js_name=createTransactions)]
 pub async fn create_transactions_js(settings: IGeneratorSettingsObject) -> Result<ICreateTransactions> {
     let generator = Generator::ctor(settings)?;
-    if is_web() {
-        // yield after each generated transaction if operating in the browser
-        let mut stream = generator.stream();
-        let mut transactions = vec![];
-        while let Some(transaction) = stream.try_next().await? {
-            transactions.push(PendingTransaction::from(transaction));
-            yield_transaction_task().await?;
-        }
-        let transactions = Array::from_iter(transactions.into_iter().map(JsValue::from)); //.collect::<Array>();
-        let summary = JsValue::from(generator.summary());
-        let object = ICreateTransactions::default();
-        object.set("transactions", &transactions)?;
-        object.set("summary", &summary)?;
-        Ok(object)
-    } else {
-        let transactions = generator.iter().map(|r| r.map(PendingTransaction::from)).collect::<Result<Vec<_>>>()?;
-        let transactions = Array::from_iter(transactions.into_iter().map(JsValue::from)); //.collect::<Array>();
-        let summary = JsValue::from(generator.summary());
-        let object = ICreateTransactions::default();
-        object.set("transactions", &transactions)?;
-        object.set("summary", &summary)?;
-        Ok(object)
+    let mut stream = generator.stream();
+    let mut transactions = vec![];
+    loop {
+        generator.refresh_inputs().await?;
+        let Some(transaction) = stream.try_next().await? else { break };
+        transactions.push(PendingTransaction::from(transaction));
+        if is_web() { yield_transaction_task().await?; }
     }
+    let transactions = Array::from_iter(transactions.into_iter().map(JsValue::from));
+    let summary = JsValue::from(generator.summary());
+    let object = ICreateTransactions::default();
+    object.set("transactions", &transactions)?;
+    object.set("summary", &summary)?;
+    Ok(object)
 }
 
 /// Helper function that creates an estimate using the transaction {@link Generator}
@@ -137,16 +128,11 @@ pub async fn create_transactions_js(settings: IGeneratorSettingsObject) -> Resul
 #[wasm_bindgen(js_name=estimateTransactions)]
 pub async fn estimate_transactions_js(settings: IGeneratorSettingsObject) -> Result<GeneratorSummary> {
     let generator = Generator::ctor(settings)?;
-    if is_web() {
-        // yield after each generated transaction if operating in the browser
-        let mut stream = generator.stream();
-        while stream.try_next().await?.is_some() {
-            yield_transaction_task().await?;
-        }
-        Ok(generator.summary())
-    } else {
-        // use iterator to aggregate all transactions
-        generator.iter().collect::<Result<Vec<_>>>()?;
-        Ok(generator.summary())
+    let mut stream = generator.stream();
+    loop {
+        generator.refresh_inputs().await?;
+        if stream.try_next().await?.is_none() { break; }
+        if is_web() { yield_transaction_task().await?; }
     }
+    Ok(generator.summary())
 }

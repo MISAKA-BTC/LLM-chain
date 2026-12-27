@@ -9,10 +9,12 @@ use misaka_palw_remote::tb1_exposure::resident_authority::{
     authority_id, CycleLeasePolicyTermsV1 as Terms, SignedCycleLeasePolicyV1 as SignedPolicy,
     CYCLE_LEASE_ID_DOMAIN, CYCLE_LEASE_OWNER_DOMAIN as OWNER_POLICY, CYCLE_LEASE_WORKER_DOMAIN as WORKER_POLICY,
 };
+use kaspa_consensus_core::palw_state_v2::fast_cycle::selected_ancestor;
 mod native;
+mod certified;
 mod exchange;
 pub(super) const TAG: &[u8; 4] = b"FCL2";
-const MAX_CONSENT: usize = Terms::CONSENT_BYTES;
+pub(super) const MAX_CONSENT: usize = Terms::CONSENT_BYTES;
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 struct Attempt { lease: CycleLeaseV1, seat: u8 }
@@ -32,7 +34,9 @@ pub(super) struct LeaseSource {
     owner: MLDSA87KeyPair,
     attempts: Vec<Attempt>,
     next_peer: usize,
-    next_attempt: usize,
+    turns: certified::Turns,
+    pub(super) dials: super::super::dial::Dials<(u64, Hash64, Hash64, Hash64)>,
+    pub(super) replies: super::super::response::Replies<(u64, Hash64, usize)>,
 }
 fn hex<const N:usize>(s:&str)->io::Result<[u8;N]> {
     if s.len()!=N*2 { return Err(bad("lease policy hexadecimal extent differs")); }
@@ -63,7 +67,7 @@ impl LocalLeaseTerms for Terms {
     fn validate(&self, params:&Params, worker:&MLDSA87VerificationKey)->io::Result<()> {
         self.check_finite()?;
         let profile=params.palw_fast_final600.ok_or_else(||bad("lease policy lacks native profile"))?;
-        if !(self.version==1 || (self.version==CycleLeaseV1::INDEPENDENT && params.is_paid_devnet())) || self.genesis!=params.genesis.hash || self.profile!=profile.id()
+        if !params.admits_new_cycle_version(self.version, self.not_before_daa) || self.genesis!=params.genesis.hash || self.profile!=profile.id()
             || self.consensus_params!=params.consensus_params_id() || self.consensus_schedule!=params.consensus_schedule_id()
             || self.worker!=key_id(worker.as_slice())
         {
@@ -91,6 +95,15 @@ impl LocalLeaseTerms for Terms {
     }
 }
 impl LeaseSource {
+    // A reorg can replace both the certificate and the assignment. A V4
+    // mandate still grants only one statement for that generation.
+    fn reserved_generation(&self, lease: &CycleLeaseV1) -> Option<usize> {
+        self.attempts.iter().position(|a| {
+            a.lease.role_assignment == lease.role_assignment
+                || (self.terms.version == CycleLeaseV1::CERTIFIED_SUCCESSOR && a.lease.role_epoch == lease.role_epoch)
+        })
+    }
+
     pub fn open(root:&Path,params:&Params,worker:&MLDSA87VerificationKey)->io::Result<Option<Self>> {
         let Some(raw)=bounded_packet(&root.join("resident-cycle-lease-policy-v1.json"),65536)? else{return Ok(None)};
         let signed:SignedPolicy=serde_json::from_slice(&raw)?;
@@ -106,14 +119,14 @@ impl LeaseSource {
         retain_once(root,"resident-cycle-lease-authority-v1",id.as_byte_slice())?;
         let owner=ml_dsa_87::generate_key_pair(misaka_palw_remote::tb1_exposure::common_keys::read_operator_seed(&root.join("resident-cycle-owner-87.seed"))?);
         if owner.verification_key.as_slice()!=owner_public.as_slice() {return Err(bad("lease runtime key differs from its explicit owner"));}
-        let mut me=Self{root:root.into(),terms:signed.terms,id,owner,attempts:Vec::new(),next_peer:0,next_attempt:0};
+        let mut me=Self{root:root.into(),terms:signed.terms,id,owner,attempts:Vec::new(),next_peer:0,turns:Default::default(),dials:Default::default(),replies:Default::default()};
         let mut gap=false;
         for i in 0..me.terms.maximum_leases {
             let Some(raw)=bounded_packet(&root.join(format!("resident-cycle-lease-{id}-{i}.intent")),2048)? else{gap=true;continue};
             if gap {return Err(bad("SigningStateUncertain: lease authority journal has a gap"));}
             let attempt:Attempt=borsh::from_slice(&raw)?;
             me.terms.check_attempt(&attempt)?;
-            if me.attempts.iter().any(|a|a.lease.role_assignment==attempt.lease.role_assignment) {
+            if me.reserved_generation(&attempt.lease).is_some() {
                 return Err(bad("SigningStateUncertain: repeated generation in lease authority journal"));
             }
             me.attempts.push(attempt);
@@ -122,9 +135,9 @@ impl LeaseSource {
     }
     fn reserve(&mut self,attempt:&Attempt,daa:u64)->io::Result<usize> {
         self.terms.check_attempt(attempt)?;
-        if let Some((i,old))=self.attempts.iter().enumerate().find(|(_,a)|a.lease.role_assignment==attempt.lease.role_assignment) {
+        if let Some(i) = self.reserved_generation(&attempt.lease) {
             self.terms.time(daa,false)?;
-            return if old==attempt {Ok(i)} else{Err(bad("SigningStateUncertain: lease proposal changed after owner reservation"))};
+            return if &self.attempts[i]==attempt {Ok(i)} else{Err(bad("SigningStateUncertain: lease proposal changed after owner reservation"))};
         }
         self.terms.time(daa,true)?;
         if self.attempts.len()>=usize::from(self.terms.maximum_leases) {return Err(bad("finite lease count exhausted"));}
@@ -159,6 +172,7 @@ impl LeaseSource {
                 .map_err(|_|bad("lease worker consent failed"))?.as_ref()};
         native::verify_seat(&proof,context)?;
         retain_once(&self.root,&name,&borsh::to_vec(&proof)?)?;
+        context.recheck(native, tip, epoch)?;
         Ok(Some(proof))
     }
     fn peer_name(&self,lease:Hash64,seat:u8)->String {format!("resident-cycle-lease-peer-{}-{lease}-{seat}",self.id)}
@@ -167,13 +181,10 @@ impl LeaseSource {
         retain_once(&self.root,&self.peer_name(proof.attempt.lease.id(),proof.attempt.seat),&borsh::to_vec(proof)?)
     }
     pub fn fundable(&mut self,native:&dyn ConsensusApi,params:&Params,tip:Hash64,epoch:u64)->io::Result<Option<LeasePacket>> {
-        if self.attempts.is_empty() {return Ok(None);}
-        self.next_attempt%=self.attempts.len();
-        let attempt=self.attempts[self.next_attempt].clone();self.next_attempt=(self.next_attempt+1)%self.attempts.len();
-        // All eight signatures are required. One existing holder packages their
-        // exact consent; it has no power to select roles or weaken a threshold.
-        if attempt.seat!=0 {return Ok(None);}
-        let Some(context)=self.live_context(native,params,tip,epoch,&attempt)? else{return Ok(None)};
+        // Only the selected generation can fund a lease. Reopen its exact
+        // retained consent without polling past generations one at a time.
+        // All eight signatures are still verified below.
+        let Some((attempt, context)) = self.live_collector(native, params, tip, epoch)? else { return Ok(None) };
         let mut payload=attempt.lease.message();
         for seat in 0..4u8 {
             let Some(raw)=bounded_packet(&self.root.join(self.peer_name(attempt.lease.id(),seat)),MAX_CONSENT)? else{return Ok(None)};

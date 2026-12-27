@@ -28,7 +28,7 @@ pub struct MinerSuccessorTermsV3 {
 impl MinerSuccessorTermsV3 {
     pub fn validate(&self) -> io::Result<()> {
         self.scope.validate()?;
-        if self.version != 3
+        if !matches!(self.version, 3 | 4)
             || [self.genesis, self.profile, self.owner, self.worker_configuration].contains(&Hash64::default())
             || self.consensus_params == kaspa_hashes::Hash::default()
             || self.consensus_schedule == kaspa_hashes::Hash::default()
@@ -39,7 +39,8 @@ impl MinerSuccessorTermsV3 {
     }
     fn check_context(&self, params: &Params, cfg: &MinimalMinerSettingsV2, raw: &[u8], daa: u64) -> io::Result<()> {
         self.validate()?;
-        if self.genesis != params.genesis.hash || self.genesis != cfg.genesis
+        if (self.version == 4 && !params.certified_successor_v4_active_at(daa))
+            || self.genesis != params.genesis.hash || self.genesis != cfg.genesis
             || self.consensus_params != params.consensus_params_id()
             || self.consensus_schedule != params.consensus_schedule_id()
             || self.profile != cfg.profile || self.owner != cfg.owner
@@ -89,7 +90,7 @@ impl Permission {
     pub(super) fn permits(&self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64, owner: &OwnerScopeV1) -> io::Result<bool> {
         if owner.profile != self.terms.profile
             || kaspa_hashes::blake2b_512_address_payload(&owner.owner) != self.terms.owner
-            || !self.terms.scope.permits(native, tip, epoch, owner.profile, owner.lease)? {
+            || !self.terms.scope.permits_version(native, tip, epoch, owner.profile, owner.lease, self.terms.version)? {
             return Ok(false);
         }
         let mut allowed = None;

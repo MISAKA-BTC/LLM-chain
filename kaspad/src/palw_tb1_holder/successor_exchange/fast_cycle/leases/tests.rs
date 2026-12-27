@@ -25,7 +25,7 @@ fn attempt(t:&Terms,assignment:u64)->Attempt {
 }
 fn source(root:&Path,t:Terms)->LeaseSource {
     LeaseSource{root:root.into(),terms:t,id:Hash64::from_u64_word(30),owner:ml_dsa_87::generate_key_pair([7;32]),
-        attempts:Vec::new(),next_peer:0,next_attempt:0}
+        attempts:Vec::new(),next_peer:0,turns:Default::default(),dials:Default::default(),replies:Default::default()}
 }
 #[test]
 fn resumed_lease_drain_keeps_the_original_source_and_does_not_replenish_owner_budget() {
@@ -63,8 +63,8 @@ fn peer_consent_binds_both_native_keys_to_the_exact_lease_and_seat() {
 }
 
 #[test]
-fn consent_frame_and_exchange_budget_match_both_lease_versions() {
-    for version in [1, CycleLeaseV1::INDEPENDENT] {
+fn consent_frame_and_exchange_budget_match_all_lease_versions() {
+    for version in [1, CycleLeaseV1::INDEPENDENT, CycleLeaseV1::RESIDENT, CycleLeaseV1::CERTIFIED_SUCCESSOR] {
         let mut t = terms();
         t.version = version;
         let consent = Consent { attempt: attempt(&t, 50), owner_signature: [0; 4627], worker_signature: [0; 4627] };
@@ -143,4 +143,421 @@ fn independent_candidate_controls_both_sides_of_lease_expiry_and_recovery() {
     assert_eq!(resumed.reserve(&original, score(19, 19)).unwrap(), 0);
     assert_eq!(std::fs::read(file).unwrap(), frozen);
     assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+}
+
+#[test]
+fn collector_follows_selected_assignment_across_handover_and_rollback() {
+    let root = tempfile::tempdir().unwrap();
+    let t = terms();
+    let mut worker = source(root.path(), t.clone());
+    let predecessor = attempt(&t, 50);
+    let successor = attempt(&t, 51);
+    worker.attempts = vec![predecessor.clone(), successor.clone()];
+    let selected = |id| worker.collector(Hash64::from_u64_word(id));
+    assert_eq!(selected(51), Some(&successor));
+    assert!(selected(52).is_none());
+    assert_eq!(selected(50), Some(&predecessor));
+    assert_eq!(selected(51), Some(&successor));
+    worker.attempts[1].seat = 1;
+    assert!(worker.collector(Hash64::from_u64_word(51)).is_none());
+    assert_eq!(worker.attempts.len(), 2);
+}
+
+#[test]
+fn resident_successor_uses_only_unclaimed_sequences_at_the_activation_anchor() {
+    let mut terms = terms();
+    terms.version = CycleLeaseV1::RESIDENT;
+    let mut old = attempt(&terms, 50).lease;
+    old.role_epoch = 1;
+    old.seal_intents();
+    let mut later = attempt(&terms, 51).lease;
+    later.role_epoch = 2;
+    later.first_sequence = 8;
+    later.end_sequence_exclusive = 12;
+    later.seal_intents();
+    let mut candidate = attempt(&terms, 52).lease;
+    candidate.role_epoch = 3;
+    candidate.seal_intents();
+    let assignment = candidate.role_assignment;
+    assert!(old.conflicts(&candidate));
+    for prior in [[old, later], [later, old]] {
+        let narrowed = native::successor_scope(&terms, assignment, 3, prior.iter()).unwrap();
+        assert_eq!(narrowed.first_sequence, 12);
+        assert_eq!(narrowed.end_sequence_exclusive, terms.end_sequence_exclusive);
+        assert_eq!(narrowed.cycles_per_lease, terms.cycles_per_lease);
+        let mut proposal = candidate;
+        proposal.first_sequence = narrowed.first_sequence;
+        proposal.end_sequence_exclusive = proposal.first_sequence + narrowed.cycles_per_lease;
+        proposal.seal_intents();
+        assert!(!prior.iter().any(|r| r.conflicts(&proposal)));
+        assert_ne!(proposal.funding_intent, candidate.funding_intent);
+        assert_ne!(proposal.capacity_reservation, candidate.capacity_reservation);
+        terms.check_attempt(&Attempt { lease: proposal, seat: 0 }).unwrap();
+    }
+    assert_eq!(terms.first_sequence, 4);
+    assert!(native::successor_scope(&terms, assignment, 2, [later].iter()).is_none());
+    assert!(native::successor_scope(&terms, later.role_assignment, 3, [later].iter()).is_none());
+    let mut exhausted = terms.clone();
+    exhausted.end_sequence_exclusive = 12;
+    assert!(native::successor_scope(&exhausted, assignment, 3, [later].iter()).is_none());
+    let initial = native::successor_scope(&terms, terms.initial_assignment, 3, [later].iter()).unwrap();
+    assert_eq!(initial.first_sequence, 4);
+    terms.version = CycleLeaseV1::INDEPENDENT;
+    assert_eq!(native::successor_scope(&terms, assignment, 3, [later].iter()).unwrap().first_sequence, 4);
+}
+
+#[test]
+fn independent_resident_range_is_not_an_exchange_receipt_for_this_policy() {
+    let mut t = terms();
+    t.version = CycleLeaseV1::RESIDENT;
+    let mut previous = attempt(&t, 50);
+    previous.lease.role_epoch = 4;
+    previous.lease.seal_intents();
+    let mut authorized = previous.clone();
+    authorized.lease.first_sequence = previous.lease.end_sequence_exclusive;
+    authorized.lease.end_sequence_exclusive = authorized.lease.first_sequence + t.cycles_per_lease;
+    authorized.lease.seal_intents();
+    assert_ne!(previous.lease.id(), authorized.lease.id());
+    assert!(!native::blocks_exchange(&authorized.lease, &previous.lease));
+    assert!(native::blocks_exchange(&authorized.lease, &authorized.lease));
+    let mut overlap = previous.lease;
+    overlap.end_sequence_exclusive += 1;
+    overlap.seal_intents();
+    assert!(native::blocks_exchange(&authorized.lease, &overlap));
+    let mut reversed = previous.lease;
+    reversed.role_assignment = Hash64::from_u64_word(77);
+    reversed.role_epoch += 1;
+    reversed.seal_intents();
+    assert!(native::blocks_exchange(&authorized.lease, &reversed));
+    for version in [1, CycleLeaseV1::INDEPENDENT] {
+        let old = CycleLeaseV1 { version, ..previous.lease };
+        assert!(native::blocks_exchange(&authorized.lease, &old));
+        assert!(native::blocks_exchange(&CycleLeaseV1 { version, ..authorized.lease }, &old));
+    }
+
+    // An existing local intent remains exclusive even when both leases
+    // could coexist on the native ledger.
+    let dir = tempfile::tempdir().unwrap();
+    let mut owner = source(dir.path(), t);
+    assert_eq!(owner.reserve(&authorized, 5).unwrap(), 0);
+    assert!(owner.reserve(&previous, 6).is_err());
+    assert_eq!(owner.reserve(&authorized, 10).unwrap(), 0);
+    assert_eq!(owner.attempts, [authorized]);
+}
+
+#[test]
+fn expired_resident_lease_yields_publication_until_the_original_cut_is_selected_again() {
+    let mut t = terms();
+    t.version = CycleLeaseV1::RESIDENT;
+    let lease = attempt(&t, 50).lease;
+    let first_start = 2_400_000;
+    let deadline = first_start - lease.phases.lead_ms;
+    for (clock, expected) in [(deadline, true), (deadline + 1, false), (deadline - 1, true)] {
+        assert_eq!(native::within_preparation(&lease, first_start, clock).unwrap(), expected);
+    }
+    assert!(native::within_preparation(&lease, lease.phases.lead_ms - 1, 0).is_err());
+}
+
+#[test]
+fn only_selected_resident_receipt_skips_source_and_reorg_reopens_it() {
+    let root = tempfile::tempdir().unwrap();
+    let mut t = terms();
+    t.version = CycleLeaseV1::RESIDENT;
+    let mut worker = source(root.path(), t.clone());
+    let mut old = attempt(&t, 5);
+    old.lease.role_epoch = 1;
+    old.lease.seal_intents();
+    let lease = old.lease.clone();
+    worker.attempts.push(old);
+    let h = Hash64::from_u64_word;
+    assert!(!worker.already_selected(h(6), 2, h(20), 0, |_| panic!("other assignment")).unwrap());
+    assert!(worker.already_selected(h(5), 1, h(10), 0, |id| {
+        assert_eq!(id, lease.id());
+        Ok(Some(lease.clone()))
+    }).unwrap());
+    assert!(!worker.already_selected(h(5), 1, h(10), 0, |_| Ok(None)).unwrap());
+    assert_eq!(worker.attempts[0].lease, lease);
+}
+
+#[test]
+fn resident_receipt_cannot_alias_a_different_source_epoch_seat_or_contract() {
+    let root = tempfile::tempdir().unwrap();
+    let mut t = terms();
+    t.version = CycleLeaseV1::RESIDENT;
+    let mut worker = source(root.path(), t.clone());
+    let old = attempt(&t, 5);
+    let lease = old.lease.clone();
+    worker.attempts.push(old);
+    let h = Hash64::from_u64_word;
+    for (epoch, anchor, seat) in [(0, 11, 0), (1, 10, 0), (0, 10, 1)] {
+        assert!(worker.already_selected(h(5), epoch, h(anchor), seat, |_| Ok(Some(lease.clone()))).is_err());
+    }
+    let mut other = lease.clone();
+    other.end_sequence_exclusive -= 1;
+    other.seal_intents();
+    assert!(worker.already_selected(h(5), 0, h(10), 0, |_| Ok(Some(other))).is_err());
+    assert_eq!(worker.attempts[0].lease, lease);
+}
+
+#[test]
+fn certified_consent_needs_both_new_domains_and_never_rebases_a_saved_attempt() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut policy = terms();
+    policy.version = CycleLeaseV1::CERTIFIED_SUCCESSOR;
+    let mut worker = source(dir.path(), policy.clone());
+    let mut proposal = attempt(&policy, 5);
+    proposal.lease.role_epoch = 2;
+    proposal.lease.seal_intents();
+    let lease = proposal.lease;
+    let keys: [MLDSA87KeyPair; 4] = std::array::from_fn(|i| ml_dsa_87::generate_key_pair([12 + i as u8; 32]));
+    let owners: [MLDSA87KeyPair; 4] = std::array::from_fn(|i| ml_dsa_87::generate_key_pair([20 + i as u8; 32]));
+    let context = native::Context {
+        daa: 5, clock: IntakeClock::legacy(Hash64::default()),
+        owners: owners.each_ref().map(|k| *k.verification_key.as_ref()),
+        workers: keys.each_ref().map(|k| *k.verification_key.as_ref()),
+    };
+    let sign = |owner: &[u8], operational: &[u8]| Consent {
+        attempt: proposal.clone(),
+        owner_signature: *ml_dsa_87::sign(&owners[0].signing_key, &lease.message(), owner, [0; 32]).unwrap().as_ref(),
+        worker_signature: *ml_dsa_87::sign(&keys[0].signing_key, &lease.message(), operational, [0; 32]).unwrap().as_ref(),
+    };
+    let old = CycleLeaseV1 { version: CycleLeaseV1::RESIDENT, ..lease };
+    native::verify_seat(&sign(lease.owner_domain(), lease.worker_domain()), &context).unwrap();
+    assert!(native::verify_seat(&sign(old.owner_domain(), lease.worker_domain()), &context).is_err());
+    assert!(native::verify_seat(&sign(lease.owner_domain(), old.worker_domain()), &context).is_err());
+
+    assert_eq!(worker.reserve(&proposal, 5).unwrap(), 0);
+    let path = dir.path().join(format!("resident-cycle-lease-{}-0.intent", worker.id));
+    let raw = std::fs::read(&path).unwrap();
+    let mut restored = source(dir.path(), policy);
+    restored.attempts.push(borsh::from_slice(&raw).unwrap());
+    let mut fork = proposal.clone();
+    fork.lease.source_anchor = Hash64::from_u64_word(41);
+    fork.lease.seal_intents();
+    assert!(restored.reserve(&fork, 6).is_err());
+    assert_eq!(restored.reserve(&proposal, 15).unwrap(), 0);
+    assert_eq!(restored.attempts.len(), 1);
+    assert_eq!(std::fs::read(path).unwrap(), raw);
+}
+
+#[test]
+fn certified_successor_starts_after_all_prior_resident_ranges() {
+    let mut policy = terms();
+    policy.version = CycleLeaseV1::CERTIFIED_SUCCESSOR;
+    let mut prior = attempt(&policy, 5).lease;
+    prior.version = CycleLeaseV1::RESIDENT;
+    prior.role_epoch = 1;
+    prior.seal_intents();
+    let mut next = attempt(&policy, 6).lease;
+    next.role_epoch = 2;
+    next.seal_intents();
+    assert!(native::blocks_exchange(&next, &prior));
+    let facts = view::lease_source::CycleLeaseSourceFactsV1 {
+        source_anchor: next.source_anchor,
+        source_daa_score: 5,
+        source_cycle_sequence: 1,
+        role_assignment: next.role_assignment,
+        role_epoch: next.role_epoch,
+        operational_keys: next.operational_keys,
+        original_service_until_exclusive_daa: next.original_service_until_exclusive_daa,
+        original_evidence_until_exclusive_daa: next.original_evidence_until_exclusive_daa,
+    };
+    let first = view::lease_source::certified_start_floor(&facts, &[prior]).unwrap();
+    assert_eq!(first, prior.end_sequence_exclusive);
+    assert!(native::successor_scope(&policy, next.role_assignment, 2, [&prior].into_iter()).is_none());
+    next.first_sequence = first;
+    next.end_sequence_exclusive = first + policy.cycles_per_lease;
+    next.seal_intents();
+    assert!(!native::blocks_exchange(&next, &prior));
+    // Even a pre-resident lease at the tip can veto this grant, never shift it.
+    let mut other = prior;
+    other.version = CycleLeaseV1::INDEPENDENT;
+    other.end_sequence_exclusive += 1;
+    other.seal_intents();
+    assert!(native::blocks_exchange(&next, &other));
+    assert_eq!(next.first_sequence, first);
+}
+
+#[test]
+fn certified_drafting_defers_conflicts_but_preserves_snapshot_errors() {
+    let h = Hash64::from_u64_word;
+    let pending = (5, h(31), h(7), 3, 1, Some(h(32)));
+    let active = (5, h(21), h(6), 2, 0, Some(h(22)));
+    let mut policy = terms();
+    policy.version = CycleLeaseV1::CERTIFIED_SUCCESSOR;
+    let mut proposed = attempt(&policy, 7).lease;
+    proposed.role_epoch = 3;
+    proposed.seal_intents();
+    let mut prior = attempt(&policy, 5).lease;
+    prior.role_epoch = 1;
+    prior.seal_intents();
+    let selected = certified::first_eligible(vec![pending, active], |t| {
+        if t == pending && native::blocks_exchange(&proposed, &prior) { return Ok(None); }
+        Ok(Some(t))
+    }).unwrap();
+    assert_eq!(selected, Some(active));
+    let expiry = proposed.phases.lead_ms + 10;
+    let selected = certified::first_eligible(vec![pending, active], |t| {
+        let start = if t == pending { expiry } else { expiry + 1 };
+        Ok(native::within_preparation(&proposed, start, 11)?.then_some(t))
+    }).unwrap();
+    assert_eq!(selected, Some(active));
+    for kind in [io::ErrorKind::WouldBlock, io::ErrorKind::InvalidData] {
+        let err = certified::first_eligible(vec![pending, active], |t| {
+            assert_eq!(t, pending);
+            Err::<Option<()>, _>(io::Error::from(kind))
+        }).unwrap_err();
+        assert_eq!(err.kind(), kind);
+    }
+}
+
+#[test]
+fn certified_collector_skips_an_incomplete_successor_without_rebinding() {
+    use certified::Request;
+    let dir = tempfile::tempdir().unwrap();
+    let mut policy = terms();
+    policy.version = CycleLeaseV1::CERTIFIED_SUCCESSOR;
+    let mut worker = source(dir.path(), policy.clone());
+    let active = attempt(&policy, 5);
+    let mut pending = attempt(&policy, 6);
+    pending.lease.role_epoch = 1;
+    pending.lease.first_sequence = 8;
+    pending.lease.end_sequence_exclusive = 12;
+    pending.lease.seal_intents();
+    assert!(!worker.certified_intent_ready(Request::Collect, &pending).unwrap());
+    assert!(!worker.certified_intent_ready(Request::Poll { fresh: false }, &pending).unwrap());
+    let peer = Request::Reply { assignment: active.lease.role_assignment, fresh: true };
+    assert!(!worker.certified_intent_ready(peer, &pending).unwrap());
+    assert!(worker.certified_intent_ready(peer, &active).unwrap());
+    worker.reserve(&active, 5).unwrap();
+    worker.reserve(&pending, 5).unwrap();
+    for seat in 0..4 {
+        // Presence only makes the collector selectable, never fundable.
+        std::fs::write(dir.path().join(worker.peer_name(active.lease.id(), seat)), []).unwrap();
+    }
+    assert!(!worker.certified_intent_ready(Request::Collect, &pending).unwrap());
+    assert!(worker.certified_intent_ready(Request::Collect, &active).unwrap());
+    let mut rebound = pending.clone();
+    rebound.lease.first_sequence += 1;
+    rebound.lease.seal_intents();
+    assert!(worker.certified_intent_ready(Request::Collect, &rebound).is_err());
+    assert!(worker.certified_intent_ready(Request::Poll { fresh: true }, &rebound).is_err());
+    assert_eq!(worker.attempts, [active, pending]);
+}
+
+#[test]
+fn certified_reorg_cannot_replace_the_assignment_in_a_reserved_generation() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut policy = terms();
+    policy.version = CycleLeaseV1::CERTIFIED_SUCCESSOR;
+    let mut worker = source(dir.path(), policy.clone());
+    let mut original = attempt(&policy, 5);
+    original.lease.role_epoch = 3;
+    original.lease.seal_intents();
+    assert_eq!(worker.reserve(&original, 5).unwrap(), 0);
+    let mut replacement = original.clone();
+    replacement.lease.role_assignment = Hash64::from_u64_word(70);
+    replacement.lease.source_anchor = Hash64::from_u64_word(71);
+    replacement.lease.seal_intents();
+    assert!(worker.certified_intent_ready(certified::Request::Poll { fresh: true }, &replacement).is_err());
+    assert!(worker.reserve(&replacement, 6).is_err());
+    assert_eq!(worker.reserve(&original, 6).unwrap(), 0);
+    assert_eq!(worker.attempts, [original]);
+}
+
+#[test]
+fn certified_poll_and_submission_rotate_independently_even_after_a_failed_read() {
+    use certified::{Request, Turns};
+    let h = Hash64::from_u64_word;
+    let pending = (5, h(31), h(7), 3, 0, Some(h(32)));
+    let active = (5, h(21), h(6), 2, 0, Some(h(22)));
+    let mut turns = Turns::default();
+    let poll = Request::Poll { fresh: true };
+    for (request, expected) in [
+        (poll, pending),
+        (Request::Collect, pending),
+        (Request::Poll { fresh: false }, active),
+        (Request::Collect, active),
+        (poll, pending),
+        (Request::Collect, pending),
+    ] {
+        let mut targets = [pending, active];
+        turns.order(request, &mut targets);
+        // The first historical lookup failed: the current pass must stop.
+        let result = certified::first_eligible(targets.to_vec(), |target| {
+            assert_eq!(target, expected);
+            Err::<Option<()>, _>(io::ErrorKind::WouldBlock.into())
+        });
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        let mut reply = [pending];
+        turns.order(Request::Reply { assignment: pending.2, fresh: false }, &mut reply);
+        assert_eq!(reply, [pending]);
+    }
+    let mut only = [active];
+    turns.order(poll, &mut only);
+    turns.order(poll, &mut only);
+    assert_eq!(only, [active]);
+}
+
+#[test]
+fn certified_socket_turn_preserves_only_the_other_bounded_lease_until_reselection() {
+    let mut turns = certified::Turns::default();
+    let h = Hash64::from_u64_word;
+    let (active, pending, stale) = (h(1), h(2), h(3));
+    let first = turns.exchange(7, pending, true);
+    assert!(first.current(7, pending));
+    assert!(!first.retained(7, active));
+    let second = turns.exchange(7, active, true);
+    assert!(second.retained(7, pending));
+    assert!(!second.current(7, pending));
+    assert!(!second.retained(6, pending));
+    assert!(!second.retained(7, stale));
+    let resumed = turns.exchange(7, pending, true);
+    assert!(resumed.current(7, pending));
+    assert!(resumed.retained(7, active));
+    assert!(!resumed.current(7, active));
+    // No other committee selected: reclaim any stale occupied seat.
+    assert!(!turns.exchange(7, pending, true).retained(7, active));
+    let imported = turns.exchange(8, active, true);
+    assert!(!imported.retained(7, active));
+    assert!(!imported.retained(8, pending));
+    turns.clear_exchange();
+    assert!(!turns.exchange(8, pending, true).retained(8, active));
+    assert!(!turns.exchange(8, active, false).retained(8, pending));
+}
+
+#[test]
+fn resumed_complete_successor_yields_exchange_to_active_without_releasing_its_intent() {
+    use certified::Request;
+    let dir = tempfile::tempdir().unwrap();
+    let mut policy = terms();
+    policy.version = CycleLeaseV1::CERTIFIED_SUCCESSOR;
+    let mut original = source(dir.path(), policy.clone());
+    let active = attempt(&policy, 5);
+    let mut pending = attempt(&policy, 6);
+    pending.lease.role_epoch = 1;
+    pending.lease.first_sequence = 8;
+    pending.lease.end_sequence_exclusive = 12;
+    pending.lease.seal_intents();
+    for attempt in [&active, &pending] {
+        original.reserve(attempt, 5).unwrap();
+    }
+    let mut reopened = source(dir.path(), policy);
+    for index in 0..2 {
+        let path = dir.path().join(format!("resident-cycle-lease-{}-{index}.intent", original.id));
+        reopened.attempts.push(borsh::from_slice(&std::fs::read(path).unwrap()).unwrap());
+    }
+    let poll = Request::Poll { fresh: false };
+    for seat in 0..4 {
+        assert!(reopened.certified_intent_ready(poll, &pending).unwrap());
+        // Availability hints only. Empty content cannot provide signatures.
+        std::fs::write(dir.path().join(reopened.peer_name(pending.lease.id(), seat)), []).unwrap();
+    }
+    assert!(!reopened.certified_intent_ready(poll, &pending).unwrap());
+    assert!(reopened.certified_intent_ready(Request::Collect, &pending).unwrap());
+    assert!(reopened.certified_intent_ready(poll, &active).unwrap());
+    assert!(!reopened.certified_intent_ready(Request::Collect, &active).unwrap());
+    assert_eq!(reopened.reserve(&pending, 19).unwrap(), 1);
+    assert!(reopened.reserve(&pending, 20).is_err());
+    assert_eq!(reopened.attempts, original.attempts);
 }

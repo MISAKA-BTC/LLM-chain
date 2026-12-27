@@ -81,7 +81,10 @@ def review_plan(item):
  need(a['inputPath']==p['minimalDescriptor']['path'] and a['inputSha256']==p['minimalDescriptor']['sha256'],'native parser input differs')
  need(old['genesis']==new['genesis']==d['genesis'] and old['consensusParamsId']==d['prior_params_id'] and old['consensusScheduleId']==d['prior_schedule_id'],'exact native predecessor differs')
  need(old['isolatedGc2']['profileId']==new['isolatedGc2']['profileId']==d['base_profile_id'],'base P2 identity differs')
- need(a['baseProfileId']==d['base_profile_id'] and a['adoptionAnchor']==d['adoption_anchor'] and a['activationDaa']==d['activation_daa'] and a['archivalRequired'] and not a['publicDeployment'],'native descriptor review differs')
+ need(a['baseProfileId']==d['base_profile_id'] and a['adoptionAnchor']==d['adoption_anchor'] and a['activationDaa']==d['activation_daa'] and not a['publicDeployment'],'native descriptor review differs')
+ if not a['archivalRequired']:
+  recovery=a['postActivationRecovery']
+  need(a['prunedImportSupported'] and a['acceptsPostActivationSnapshot'] and recovery['inventoryVersion']==3 and recovery['requiresLocalFourDbAudit'] and recovery['requiresIndependentPin'] and recovery['requiresFullSuffix'] and recovery['requiresFreshAdoption'] and not recovery['acceptsPeerCheckpoint'],'unrecognized GC2 recovery capability')
  need(new['build']['privateIntegrationConfig'] and new['build']['privateIntegrationClock'],'required native build capabilities missing')
  commit=q['sourceCommit'];built=new['build']['sourceCommit']
  need(re.fullmatch('[0-9a-f]{40}',commit) and built==commit,'native build must embed the exact qualified full commit')

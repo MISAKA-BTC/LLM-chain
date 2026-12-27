@@ -202,6 +202,8 @@ class EdgeDrive:
                 time.sleep(.25)
                 continue
             lane = self.prep.lane if self.cuts is None else None
+            if getattr(self, 'delivery_only', False):
+                require(batch is None, 'new carrier during service delivery')
             if not batch:
                 if not paid and self.pending is None and self.ready_evidence.inspect(point, observed, self.path):
                     wait_until = time.monotonic()+PROPAGATION_SECONDS
@@ -214,7 +216,13 @@ class EdgeDrive:
                     time.sleep(.25)
                     continue
                 return (None,{}) if paid else None
-            batch = collect(f,point,batch,self.guard,lambda:os.path.lexists(self.permit))
+            samples = []
+            try:
+                batch = collect(f,point,batch,self.guard,lambda:os.path.lexists(self.permit),samples=samples)
+            finally:
+                if samples:
+                    retained(self.path/f"arrival-{point['blue']}-{time.monotonic_ns()}.json",
+                             canonical(dict(parent=point['sink'],samples=samples,signingAuthorized=False)))
             pool = f.peers[0].call('getMempoolEntries',dict(includeOrphanPool=True,filterTransactionPool=False))
             txs = {x['transaction']['verboseData']['transactionId']:x['transaction']
                    for x in pool['mempoolEntries'] if progress.non_orphan(x)}
@@ -294,10 +302,20 @@ class EdgeDrive:
             if previous:
                 self.cuts.accepted(old,child,receipt)
                 pair = self.cuts.pair
+                if pair is not None and getattr(self.fleet,'source_turns',False) is True:
+                    from testnet12_tb1_award_accounting import final_cut
+                    for job in pair.jobs.values():
+                        if job.done.get('Final') == old['sink']:
+                            claim = job.job_ref[:64].hex()
+                            baseline = final_cut(self.fleet, child, claim)
+                            retained(self.path/f'pre-award-{claim}.json', canonical(baseline))
+                            job.pre_award = baseline
                 observed = pair.first_final_receipt if pair is not None else None
                 if observed and observed['acceptingBlock'] == child['sink']:
                     retained(self.path/'first-final-receipt.json',canonical(
                         dict(observed, genesis=self.fleet.after['genesis'])))
+                    from testnet12_tb1_producer_snapshot import observe
+                    retained(self.path/'first-final-producers.json', canonical(observe(self.fleet,child)))
             if not self.horizon.observe(old,child,receipt):
                 self.incomplete = True
             elif previous and isinstance(self.cuts, SingleJobSession) and not self.incomplete:
@@ -321,7 +339,9 @@ class EdgeDrive:
         # paid_transition.predecessor rechecks every selected child from
         # the first paid opening through bind, including empty carriers.
         waiting = self.cuts is not None and current == self.cuts.first and self.cuts.pair is None
-        if waiting or previous or following or number!=current or self.steps%20==0:
+        award_path = (isinstance(self.cuts,SingleJobSession) and getattr(self.fleet,'source_turns',False)
+                      and getattr(self.cuts,'award_start',None) is not None)
+        if waiting or previous or following or number!=current or self.steps%20==0 or award_path:
             retained(self.path/f"view-{child['blue']}.json",canonical(dict(row=child,view=view)))
         self.guard()
         self.steps += 1
@@ -334,7 +354,11 @@ class EdgeDrive:
         self.prep = prep
         self.incomplete = False
         def attach(point):
-            runtime,self.finish,self.result = stack.enter_context(prep.attach(point))
+            if getattr(self.fleet,'source_turns',False) is True and not hasattr(self,'first_parent'):
+                context = self.paired_parent.attach(point,prep)
+            else:
+                context = prep.attach(point)
+            runtime,self.finish,self.result = stack.enter_context(context)
             owner = runtime.owner
             owner.install_guard(outer_guard)
             owner.protect_role(self.balances.owners)
@@ -355,13 +379,18 @@ class EdgeDrive:
                               terminal=generation==7 and self.pending is None and not self.seventh)
             single = isinstance(self.cuts, SingleJobSession)
             if self.cuts and (single or self.cuts.initial_window is True):
-                if self.cuts.initial_window:
-                    from testnet12_tb1_edge_worker.scope import ONE
+                from testnet12_tb1_edge_worker.scope import ONE, FIRST_TURNS
+                pair = self.cuts.pair
+                after_final = single and FIRST_TURNS and pair and pair.first_final_receipt
+                if after_final:
+                    from testnet12_tb1_first_award import check_turn
+                    check_turn(self.cuts,point,generation)
+                elif self.cuts.initial_window:
                     last = self.cuts.owner.plan['jobs'][0]['watchWindow']['latestPossibleFinalDaa'] if (
                         single and self.cuts.shape == ONE) else 292
                     require(generation==1 and point['daa']<=last+1,'initial cycle exhausted')
-                pair = self.cuts.pair
-                if pair and pair.first_final_receipt and self.pending is None:
+                if (pair and pair.first_final_receipt and self.pending is None
+                        and (not after_final or self.cuts.complete)):
                     require(not self.incomplete and self.horizon.status(0).status=='receipt-clock-fits'
                             and pair.first_final_receipt['generation']==(self.cuts.first if single else generation),
                             'unverified first cycle')
@@ -369,6 +398,8 @@ class EdgeDrive:
                         require(self.cuts.complete, 'incomplete single-Job receipts')
                     else:
                         require(self.horizon.status(1).status=='unregistered','unexpected paired obligation')
+                    if after_final:
+                        self.delivery_clock = tick, pace, deadline
                     self.finish(self.cuts,point,self.rounds.committee)
                     self.finished = True
                     return self.result
@@ -379,6 +410,9 @@ class EdgeDrive:
                 if self.cuts and self.cuts.complete:
                     require(not self.incomplete and self.horizon.receipts_complete(),
                             'incomplete paid receipt evidence')
+                    if getattr(self.fleet,'source_turns',False) is True:
+                        from testnet12_tb1_trial_source import finish_pair
+                        finish_pair(self.cuts,self.path,point)
                     self.finish(self.cuts,point,self.rounds.committee)
                     self.finished = True
                     return self.result
@@ -398,11 +432,16 @@ class EdgeDrive:
             self.step(tick)
 
 
-def collect(fleet, point, batch, guard, permit_present, clock=time.monotonic, sleep=time.sleep):
+def collect(fleet, point, batch, guard, permit_present, clock=time.monotonic, sleep=time.sleep, *, samples=None):
     initial=batch["transactions"]
     if not any(r["tag"]=="TB1RDY03" for r in initial) or permit_present():
         return batch
+    # Stop admitting new originals at 9s. A complete snapshot observed
+    # before that boundary may finish its quiet check on the same parent.
     first=changed=clock()
+    cutoff=first+9
+    quiet=3.5
+    complete=False
     known={r["transactionId"]:deepcopy(r) for r in initial}
     if len(known)!=len(initial):
         raise ValueError("duplicate Ready original")
@@ -410,9 +449,13 @@ def collect(fleet, point, batch, guard, permit_present, clock=time.monotonic, sl
         guard()
         if permit_present() or fleet.fleet(synced=True)!=point:
             raise ValueError("changed parent or outstanding permit")
+        start=clock()
         seen,_,hub=fleet._observed()
         now=clock()
-        if now-first>=9:
+        if samples is not None:
+            samples.append(dict(elapsedMs=int((now-first)*1000),readMs=int((now-start)*1000),
+                                seen=len(seen),hub=len(hub),growth=len(seen)-len(known)))
+        if now>=cutoff+quiet or (now>=cutoff and (not complete or known!=seen or set(known)!=hub)):
             raise TimeoutError("unstable Ready arrivals before permit")
         if any(seen.get(k)!=v for k,v in known.items()):
             raise ValueError("missing or changed Ready original")
@@ -421,7 +464,8 @@ def collect(fleet, point, batch, guard, permit_present, clock=time.monotonic, sl
             known=deepcopy(seen)
         # A quiet period is pacing only. Do not assume 16 signatures or count
         # the batch as eligible. Re-run the full ordinary proposal checks.
-        if set(known)==hub and now-changed>=3.5:
+        complete=set(known)==hub
+        if complete and now-changed>=quiet:
             current=fleet.pending(point,anchor=batch["transactionId"])
             if current is None or current!=dict(batch,transactions=[known[k] for k in sorted(known)]):
                 raise ValueError("changed final Ready snapshot")

@@ -1,8 +1,9 @@
 //! First isolated MinimalGC2 activation over one unchanged native P2 capability.
 //! The operator supplies every policy value. No preset, historical signature,
 //! Original, GC2 confirmation threshold or pre-existing schedule is rewritten.
-//! This private runtime requires explicit archival retention. Pruned import or
-//! restore cannot synthesize a missing adopted native root/accepted-link owner.
+//! A pruned reader may replay from the audited predecessor or open a pinned
+//! logical generation. Both routes require the accepted history and original
+//! certificates. The peer pruning protocol cannot authorize a later origin.
 use super::{capacity_v1::CapacityAnchorV1, profile::IsolatedGc2Manifest};
 use crate::{
     Hash64, config::params::Params, palw_fast_final600::FastFinalProfileV1,
@@ -215,7 +216,7 @@ impl IsolatedMinimalActivationV1 {
     }
 
     pub fn view(&self) -> io::Result<serde_json::Value> {
-        Ok(serde_json::json!({
+        let mut view = serde_json::json!({
             "version": self.version, "activationId": self.id()?, "network": self.network,
             "genesis": self.genesis, "baseProfileId": self.base_profile_id,
             "activationDaa": self.activation_daa, "adoptionAnchor": self.adoption_anchor,
@@ -223,9 +224,29 @@ impl IsolatedMinimalActivationV1 {
             "priorIdentityId": self.prior_identity_id, "minimalProfileId": self.profile.id(),
             "carrierPolicyId": Params::fast_final600_schedule_id(&self.schedule),
             "canonicalBytes": borsh::object_length(self)?, "publicDeployment": false,
-            "archivalRequired": true, "prunedImportSupported": false,
-        }))
+            "preActivationReplay": {
+                "syncOnly": true, "requiresLocalFourDbAudit": true,
+                "requiresFullSuffix": true, "acceptsPostActivationSnapshot": false
+            },
+        });
+        append_recovery_capability(&mut view);
+        Ok(view)
     }
+}
+
+/// Diagnostic only. Neither rendering a public descriptor nor accepting a
+/// file supplies the process-local adoption required to restore a generation.
+pub(super) fn append_recovery_capability(view: &mut serde_json::Value) {
+    view["archivalRequired"] = false.into();
+    view["prunedImportSupported"] = true.into();
+    view["acceptsPostActivationSnapshot"] = true.into();
+    view["postActivationRecovery"] = serde_json::json!({
+        "inventoryVersion": 3, "requiresLocalFourDbAudit": true,
+        "requiresIndependentPin": true, "requiresFullSuffix": true,
+        "acceptsPeerCheckpoint": false, "requiresGenerationLocalWal": true,
+        "requiresFreshAdoption": true, "transfer": "logicalPages",
+        "sources": ["local", "https"]
+    });
 }
 
 /// The optional v4/v5/v6 wrapper is itself digest-pinned. The embedded v2/v3
@@ -298,7 +319,15 @@ impl Params {
         let mut prior = self.clone();
         #[cfg(feature = "private-integration-config")]
         if let Some(profile) = prior.isolated_gc2.filter(|p| p.minimal_activation().is_some()) {
+            prior.palw_certified_successor_v4 = None;
             prior.isolated_gc2 = Some(profile.without_minimal_activation());
+            // Only a new admitted-classes descriptor binds a V3 fence at
+            // the same cut. Do not strip unrelated predecessor commitments.
+            if let Some(stage) = profile.minimal_activation()
+                && stage.profile.uses_admitted_classes()
+                && prior.palw_resident_service_v3 == Some(stage.activation_daa) {
+                prior.palw_resident_service_v3 = None;
+            }
             prior.palw_fast_final600 = None;
             prior.palw_exec_schedule = None;
             if let Some(market) = prior.palw_batch_auction
@@ -316,7 +345,9 @@ impl Params {
 
     pub(crate) fn validate_isolated_minimal_activation(&self) -> Result<(), String> {
         let Some(value) = self.isolated_gc2_profile().and_then(|p| p.minimal_activation()) else {
-            if self.palw_tx_profile.is_some() { return Err("EXEC_TX requires a pinned isolated MinimalGC2 descriptor".into()); }
+            if self.palw_tx_profile.is_some_and(|tx| self.mainnet_market_at(tx.activation_daa).is_none()) {
+                return Err("EXEC_TX requires isolated MinimalGC2 or the exact Mainnet market and public P2".into());
+            }
             return Ok(());
         };
         if self.palw_fast_final600 != Some(value.profile) || self.palw_exec_schedule != Some(value.schedule) {
@@ -370,6 +401,12 @@ impl Params {
             value.validate_candidate(self, tx)?;
             let mut configured = self.clone();
             configured.isolated_gc2 = Some(base.with_minimal_activation(value).map_err(|e| e.to_string())?);
+            if value.profile.uses_admitted_classes() {
+                if configured.palw_resident_service_v3.is_some() {
+                    return Err("admitted classes cannot replace a prior service contract".into());
+                }
+                configured.palw_resident_service_v3 = Some(value.activation_daa);
+            }
             configured.palw_fast_final600 = Some(value.profile);
             configured.palw_exec_schedule = Some(value.schedule);
             configured.palw_tx_profile = tx;

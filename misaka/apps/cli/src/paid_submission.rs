@@ -1,4 +1,6 @@
 //! Persist the exact fee-paying signatures before the first RPC send.
+#[cfg(unix)]
+pub(crate) mod role_intent;
 pub(crate) mod binding;
 mod model_review;
 mod reviewed_pin;
@@ -198,7 +200,7 @@ pub fn save(path: &Path, pinned_block: Hash64, params: &kaspa_consensus_core::co
     write_new_json(path, &stage)
 }
 
-fn write_new_json(path: &Path, value: &impl Serialize) -> CliResult {
+pub(crate) fn write_new_json(path: &Path, value: &impl Serialize) -> CliResult {
     persist_new(path, |file| serde_json::to_writer(file, value).map_err(error))
 }
 
@@ -967,6 +969,7 @@ pub async fn fund_tb1_role_freeze(ctx: &Ctx, pinned: Hash64, terms: Option<&Path
     if !response.available || !response.found || response.now_daa != head.daa_score {
         return Err(error("ROLE Ready cut unavailable at the pinned DAA"));
     }
+    kaspa_consensus_core::palw_tb1::common_role::intent::check_quorum(&node.params,&view.state,&source,&terms,clock.1).map_err(error)?;
     let cut = qualified_ready_cut(&response.view_json, pinned, "ROLE", round)?;
     let mut payload = b"TB1CRF01".to_vec();
     payload.extend_from_slice(cut.as_byte_slice());
@@ -998,8 +1001,13 @@ async fn save_tb1_control(
         return Err(error("fee output is a registered bond or the selected tip changed"));
     }
     let amount = input.output.value;
+    let entry = kaspa_consensus_core::tx::UtxoEntry::new(amount, input.output.script_public_key.clone(), input.accepting_daa, false);
     let transaction = misaka_cli::paid_hex64::fund(&Config::new(node.params.clone()), input, payload).map_err(error)?;
     let native = Transaction::try_from(transaction.clone()).map_err(error)?;
+    if kaspa_consensus_core::palw_tb1::common_role::intent::is_control(&native.payload) {
+        let (_, (_, daa)) = reviewed.ok_or_else(|| error("missing ROLE candidate clock"))?;
+        kaspa_consensus_core::palw_tb1::common_role::funded::check_payment(&node.params, daa, &native, &entry, true).map_err(error)?;
+    }
     let change = native.outputs.first().ok_or_else(|| error("missing TB1 control change"))?.value;
     let fee = amount.checked_sub(change).ok_or_else(|| error("invalid TB1 control change"))?;
     save(output, pinned, &node.params, &serde_json::json!({"point":view.parent,"transactions":[transaction]}))?;
@@ -1261,10 +1269,12 @@ pub async fn review_g14_claim(ctx: &Ctx, pinned: Hash64, claim: Hash64, require_
     } else {
         None
     };
+    let court_receipts = misaka_palw_sdk::paid_court::selected_court(&view.state, claim).map_err(error)?;
     selected_carriage_header(&node, pinned, view.parent, view.committed_root).await?;
     println!("{}", serde_json::json!({
         "pinnedBlock": pinned, "stateParent": view.parent, "stateParentDaa": view.parent_daa,
         "palwCommitment": view.committed_root, "parentStateRoot": view.state_root, "claim": claim,
+        "courtReceipts":court_receipts,
         "original": original.map(|(block, deadline)| serde_json::json!({"block": block, "deadlineDaa": deadline})),
         "originalAdmissionDaa": admission_daa,
         "panel": panel, "approvalBlock": view.state.qf1_panel_approval_block(claim), "courtOutcome": court, "publicFinalReceipt": final_receipt,
@@ -1611,7 +1621,7 @@ pub async fn review_tb1_key_terms(
     };
     let binding_funding = if let Some(path) = funding {
         let input = spendable_fee_input(&node, path).await?;
-        Some(misaka_cli::paid_hex64::quote_tb1_key_binding(&node.params, &view.state, &input, reviewed.is_some()).map_err(error)?)
+        Some(misaka_cli::paid_hex64::quote_selected_tb1_key_binding(&node.params, &view.state, assignment, &input, reviewed.is_some()).map_err(error)?)
     } else { None };
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("selected tip changed during unsigned binding review"));
@@ -1650,12 +1660,15 @@ pub async fn prove_tb1_keys(
         if split_terms != Some(reviewed.terms) { return Err(error("default successor proposal requires its explicitly reviewed terms digest")); }
         Some(reviewed)
     } else { None };
-    if reviewed.is_some() && funding.is_none() {
-        return Err(error("default proposal proofs require --funding for unsigned fee preflight before the signature journal is locked"));
+    if funding.is_none() && (reviewed.is_some() || (
+        kaspa_consensus_core::palw_tb1::common_role::funded::active(&node.params, view.state.last_point().ok_or_else(||error("missing selected ROLE state"))?.daa_score)
+        && view.state.tb1_role_key_lock(assignment).map_err(error)?.is_some()
+    )) {
+        return Err(error("scheduled or bounded ROLE proofs require --funding before the signature journal is locked"));
     }
     let binding_funding = if let Some(path) = funding {
         let input = spendable_fee_input(&node, path).await?;
-        Some(misaka_cli::paid_hex64::quote_tb1_key_binding(&node.params, &view.state, &input, reviewed.is_some()).map_err(error)?)
+        Some(misaka_cli::paid_hex64::quote_selected_tb1_key_binding(&node.params, &view.state, assignment, &input, reviewed.is_some()).map_err(error)?)
     } else { None };
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("selected tip changed during binding fee preflight; no signature was made"));
@@ -1802,6 +1815,7 @@ async fn checked_source_template(node: &wallet::NodeView, sink: Hash64, original
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CourtFilingKind {
     PaidSplit,
+    RetainedOpening,
     SuppliedOpening,
     Parameter,
     VerdictEvidence,
@@ -1812,8 +1826,11 @@ fn court_filing_kind(payload: &[u8]) -> Option<CourtFilingKind> {
     if payload.starts_with(kaspa_consensus_core::palw_tb1::split_filing::TAG) { return Some(CourtFilingKind::PaidSplit); }
     if payload.starts_with(PARAMETER_TAG) { return Some(CourtFilingKind::Parameter); }
     if payload.starts_with(TAG) { return Some(CourtFilingKind::VerdictEvidence); }
-    payload.strip_prefix(PUBLIC_END_REQUEST_TAG).filter(|body| body.get(64) == Some(&0x83))
-        .map(|_| CourtFilingKind::SuppliedOpening)
+    match payload.strip_prefix(PUBLIC_END_REQUEST_TAG)?.get(64)? {
+        0x82 | 0x84 => Some(CourtFilingKind::RetainedOpening),
+        0x83 => Some(CourtFilingKind::SuppliedOpening),
+        _ => None,
+    }
 }
 
 // These are the only paid claim groups whose members must all travel
@@ -1951,7 +1968,7 @@ pub async fn mine_assignment(
     ctx: &Ctx, assignment: assignment::Assignment, request: &Path, mine_request: &Path, registration_output: &Path, original_output: &Path, panel_signers: Option<&Path>,
 ) -> CliResult {
     let inputs = MinerInputs::load(request, mine_request, panel_signers)?;
-    mine_authorized_assignment(ctx, assignment, mine_request, registration_output, original_output, inputs, None, None).await
+    mine_authorized_assignment(ctx, assignment, mine_request, registration_output, original_output, inputs, None, None, None).await
 }
 
 enum ExecDraftRoute {
@@ -2160,6 +2177,7 @@ impl PaidCheckpoint {
 async fn mine_authorized_assignment(
     ctx: &Ctx, selector: assignment::Assignment, mine_request: &Path, registration_output: &Path, original_output: &Path, inputs: MinerInputs, series: Option<(Hash64, &mut std::collections::HashSet<Hash64>, Option<PaidCheckpointPin>)>,
     guard: Option<&follow_on::JobGuard>,
+    mut paused_inputs: Option<&mut Option<(MinerInputs, std::time::Duration)>>,
 ) -> CliResult {
     if registration_output == original_output { return Err(error("registration and Original require distinct packet paths")); }
     let MinerInputs { registration_bytes, miner_bytes, signer_bytes, intent, miner, mut signers, route } = inputs;
@@ -2180,10 +2198,29 @@ async fn mine_authorized_assignment(
     let mut last_view = None;
     let mut prepared = None;
     let mut reserved_parent = None;
+    let mut deferred = None;
     loop {
+        if let Some((assignment, reason, delay_ms)) = deferred.take() {
+            let slot = paused_inputs.as_deref_mut().ok_or_else(|| error("unsigned job lacks an independent peer"))?;
+            if guard.is_none() || reserved_parent.is_some() || selector != assignment::Assignment::Exact(assignment) {
+                return Err(error("cannot defer a dependent or reserved miner registration"));
+            }
+            // Do not carry model, template, selected snapshot or a warm
+            // signing process into the next turn. Preserve all input pins.
+            if let Some(group) = signers.as_deref_mut() { panel_directions::drop_warm_sessions(group); }
+            println!("{}", serde_json::json!({"outcome":"independent_job_deferred","assignment":assignment,
+                "reason":reason,"retryAfterMs":delay_ms,"deadlineExclusiveDaa":intent.deadline(),"newSignatures":0}));
+            let _ = node.client.disconnect().await;
+            *slot = Some((MinerInputs { registration_bytes, miner_bytes, signer_bytes, intent, miner, signers, route },
+                std::time::Duration::from_millis(delay_ms)));
+            return Ok(());
+        }
         let observed = worker_view(&node).await?;
         let tip = observed.tip;
-        if last_view.as_ref() == Some(&observed) {
+        // A role's signed opening, PLAN/DEAL or public fee grant can arrive
+        // without a new block. Watch missing paths only, at most twice a
+        // second, before repeating the expensive selected-state checks.
+        if last_view.as_ref() == Some(&observed) && !guard.map(follow_on::JobGuard::records_arrived).transpose()?.unwrap_or(false) {
             tokio::time::sleep(std::time::Duration::from_millis(poll_ms)).await;
             continue;
         }
@@ -2201,7 +2238,7 @@ async fn mine_authorized_assignment(
                     if let Some((_, seen, _)) = series.take() && !seen.insert(saved) {
                         return Err(error("two miner series entries resolve to the same certified assignment"));
                     }
-                    return registration_resume::drive(ctx, &node, stage, selector, saved, registration_output, miner, original_output, checkpoint, &route).await;
+                    return registration_resume::drive(ctx, &node, stage, selector, saved, registration_output, miner, original_output, checkpoint, &route, None).await;
                 }
             }
             // A lost successor must not retire a previously saved outcome.
@@ -2228,7 +2265,7 @@ async fn mine_authorized_assignment(
         }
         let journal = journal.as_deref().expect("initialized registration journal");
         if let Some(stage) = registration_resume::restore(journal, registration_output)? {
-            return registration_resume::drive(ctx, &node, stage, selector, assignment, registration_output, miner, original_output, checkpoint, &route).await;
+            return registration_resume::drive(ctx, &node, stage, selector, assignment, registration_output, miner, original_output, checkpoint, &route, None).await;
         }
         registration_resume::check_empty_outcome(original_output)?;
         if reserved_parent.is_none() {
@@ -2265,12 +2302,93 @@ async fn mine_authorized_assignment(
             // again. Its authorization remains consumed on every other parent.
             continue;
         }
+        // This callback exists only before signing and only for an explicit
+        // overlap grant. A replay or reserved packet keeps its original turn.
+        let can_defer = miner_series::unsigned_turn(selector, assignment, paused_inputs.is_some(), guard.is_some(), reserved_parent);
+        let mut defer = |reason: &'static str, delay_ms: u64| {
+            if can_defer { deferred = Some((assignment, reason, delay_ms)); }
+            can_defer
+        };
+        let mut paused = None;
+        if reserved_parent.is_none() {
+            paused = intent.paused_model(&node.params, &view.state, head.daa_score);
+            // Reopening at the tip cannot repair an ineligible PREPARED
+            // snapshot. Scope this observation to the exact selected block.
+            if paused.is_none() && let Some(ready) = &ready {
+                if prepared.as_ref().map(|(block, _)| *block) != Some(ready.block) {
+                    let (snapshot, header) = selected_carriage(&node, ready.block).await?;
+                    if snapshot.parent != ready.parent { return Err(error("joint Ready parent differs from PREPARED ledger")); }
+                    prepared = Some((ready.block, (snapshot.state, header.daa_score)));
+                }
+                if let Some((_, (state, daa))) = &prepared {
+                    paused = intent.paused_model(&node.params, state, *daa);
+                }
+            }
+        }
+        if let Some(paused) = paused {
+            // Stop applies to new intake only. Signed registrations and
+            // in-progress signing journals have already taken their own path.
+            if let Some(ready) = &ready
+                && let Some(pair) = view.state.tb1_prepared_mining_pair(ready.block, view.parent).map_err(error)?
+                && !misaka_cli::paid_registration::edge::registration_open(&view.state,ready.block,&pair,head.blue_score,head.daa_score).map_err(error)?
+            {
+                if worker_sink(&node).await? != tip { continue; }
+                return Err(expired_mining_window("exec_close", serde_json::json!(assignment), &head, view.parent,
+                    Some(pair.exec().close_blue_score), Some(pair.exec().release_from_daa)));
+            }
+            if let Some(guard) = guard && guard.stop_while_paused(&node, &view, tip).await? { return Ok(()); }
+            if worker_sink(&node).await? != tip { continue; }
+            if let Some(group) = signers.as_deref_mut() { panel_directions::drop_warm_sessions(group); }
+            inputs_checked = false;
+            println!("{}", serde_json::json!({"outcome":"model_intake_paused","model":paused,"assignment":assignment,
+                "stateAt":view.parent,"deadlineExclusiveDaa":intent.deadline(),"newSignatures":0,
+                "deferredToIndependentJob":can_defer}));
+            if defer("model-paused", 500) { continue; }
+            // Discard the old preload and check all bindings again at resume.
+            model = None;
+            poll_ms = 500;
+            continue;
+        }
+        if can_defer && ready.is_none() {
+            // A role file for an unprepared assignment may still point at
+            // a different selected generation. No new signature is possible.
+            // Keep watching the target without asking its peers to wait for
+            // opening, payment, model or capacity checks for this assignment.
+            if let Some(guard) = guard && guard.stop_while_paused(&node, &view, tip).await? { return Ok(()); }
+            defer("joint-ready", 500);
+            continue;
+        }
         let fresh_admission = if let Some(guard) = guard {
             guard.at_parent(&node, &view, &head, Some(assignment), true).await?
         } else {
             follow_on::Decision::Admit
         };
         if fresh_admission == follow_on::Decision::Stop { return Ok(()); }
+        if fresh_admission == follow_on::Decision::Wait && ready.is_some() && reserved_parent.is_none() {
+            // Missing role records, fee shortages and holds must not start
+            // heavy model verification or a payee process. Keep checking the
+            // registration deadline even if those prerequisites never arrive.
+            if let Some(ready) = &ready {
+                if view.state.tb1_common_preparation_assignment(ready.block) != Some(assignment) {
+                    return Err(error("joint Ready differs from the selected common PREPARED assignment"));
+                }
+                let pair = view.state.tb1_prepared_mining_pair(ready.block, view.parent).map_err(error)?
+                    .ok_or_else(|| error("missing qualified pair for selected common PREPARED"))?;
+                if !misaka_cli::paid_registration::edge::registration_open(&view.state,ready.block,&pair,head.blue_score,head.daa_score).map_err(error)? {
+                    if worker_sink(&node).await? != tip { continue; }
+                    return Err(expired_mining_window("exec_close", serde_json::json!(assignment), &head, view.parent,
+                        Some(pair.exec().close_blue_score), Some(pair.exec().release_from_daa)));
+                }
+                poll_ms = if pair.exec().close_blue_score.saturating_sub(head.blue_score) <= 4 { 20 } else { 500 };
+            }
+            if !defer("parent-prerequisites", poll_ms) {
+                // The final peer in the queue can be waiting on a released
+                // wallet hold or a service record at this exact same tip.
+                last_view = None;
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
+            continue;
+        }
         if !inputs_checked {
             checked_miner_job(&intent, &miner)?;
             if let Some(ref mut group) = signers {
@@ -2296,10 +2414,12 @@ async fn mine_authorized_assignment(
                         return Err(expired_mining_window("exec_close", serde_json::json!(assignment), &head, view.parent,
                             Some(pair.exec().close_blue_score), Some(pair.exec().release_from_daa)));
                     }
+                    defer("model-admission", 500);
                     continue;
                 }
                 Err(e) if e.is::<misaka_cli::paid_hex64::ModelFetchPending>() => {
                     eprintln!("{e}");
+                    if defer("model-download", 1000) { continue; }
                     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                     last_view = None;
                     continue;
@@ -2331,13 +2451,17 @@ async fn mine_authorized_assignment(
         let Some(candidate) = exec_candidate(&node, &head, intent.close_fee(), &observed).await? else {
             // A cached template can lag the new virtual parents. Retry at
             // the normal cadence even if the next DAG sample is identical.
+            if defer("exec-candidate", poll_ms) { continue; }
             last_view = None;
             tokio::time::sleep(std::time::Duration::from_millis(poll_ms)).await;
             continue;
         };
         let (blue, daa) = candidate.clock;
         let Some(admission) = misaka_cli::paid_registration::edge::review(&node.client, &node.params,
-            &view.state, ready.block, &rounds, &head, blue, daa).await.map_err(error)? else { continue };
+            &view.state, ready.block, &rounds, &head, blue, daa).await.map_err(error)? else {
+            defer("registration-edge", poll_ms);
+            continue;
+        };
         if let Some(anchor) = checkpoint {
             anchor.check(&node).await?;
             if worker_sink(&node).await? != tip { continue; }
@@ -2345,6 +2469,12 @@ async fn mine_authorized_assignment(
         // A series can remain connected across many maturity boundaries.
         // exec_candidate verified the synchronized virtual DAA and parent set.
         node.virtual_daa = daa;
+        if reserved_parent.is_none() && intent.paused_model(&node.params, &view.state, daa).is_some() {
+            if defer("candidate-model-paused", 500) { continue; }
+            model = None;
+            prepared = None;
+            continue;
+        }
         if reserved_parent.is_none() {
             // Every new registration, including a single Job, must leave its
             // Original, supplier replies and collateral independently usable.
@@ -2361,7 +2491,17 @@ async fn mine_authorized_assignment(
             let fees: Vec<_> = follow_on::authorized_fees(&intent, &miner, signers.as_deref())?
                 .into_iter().map(|(_, fee)| fee).collect();
             misaka_cli::paid_hex64::check_fee_inputs(&view.state, &fees).map_err(error)?;
-            let held = fee_inputs_hold(&node, &fees).await?;
+            let mut unpaid: Vec<_> = fees.iter().map(|fee| fee.point).collect();
+            unpaid.extend(miner.public_funding().map_err(error)?.replies.into_iter().flatten());
+            let held = if admission::has_reservation(&view.state, &unpaid).map_err(error)? {
+                // The native check is over the whole set. Do not attribute
+                // a group conflict to a particular input without evidence.
+                Some((None, "a fee or supplier response is reserved on the selected branch"))
+            } else if let Some(point) = follow_on::response_hold(&node, &view.state, &miner).await? {
+                Some((Some(point), "supplier bond or response input unavailable"))
+            } else {
+                fee_inputs_hold(&node, &fees).await?.map(|(point, why)| (Some(point), why))
+            };
             if worker_view(&node).await? != observed { continue; }
             if let Some((point, reason)) = held {
                 println!("{}", serde_json::json!({"outcome":"job_funding_pending","assignment":assignment,
@@ -2390,10 +2530,12 @@ async fn mine_authorized_assignment(
                 Ok(quote) => quote,
                 Err(e) if e.is::<misaka_cli::paid_registration::AllocationPending>() => {
                     eprintln!("{e}");
+                    defer("capital-allocation", poll_ms);
                     continue;
                 }
                 Err(e) if e.is::<misaka_cli::paid_hex64::ModelFetchPending>() => {
                     eprintln!("{e}");
+                    if defer("model-download", 1000) { continue; }
                     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                     last_view = None;
                     continue;
@@ -2408,6 +2550,7 @@ async fn mine_authorized_assignment(
                             "privateKeyReads":0, "signatures":0,
                             "nextAction":"wait for native capacity with unchanged signed policy and fee grants"
                         }));
+                        defer("court-capacity", poll_ms);
                         continue;
                     }
                     return Err(error(refusal));
@@ -2417,13 +2560,17 @@ async fn mine_authorized_assignment(
                 follow_on::Decision::Stop => return Ok(()),
                 follow_on::Decision::Wait => {
                     // Wallet reservations can clear without a new DAG tip.
+                    if defer("pre-signature-prerequisites", 500) { continue; }
                     last_view = None;
                     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
                     continue;
                 }
                 follow_on::Decision::Admit => {}
             }
-            if worker_view(&node).await? != observed { continue; }
+            if worker_view(&node).await? != observed {
+                defer("changed-candidate", poll_ms);
+                continue;
+            }
         }
         miner.check_supplier_sequence(&node.params, &view.state, daa).map_err(error)?;
         if let Some(ref mut group) = signers { panel_directions::check_sessions(group)?; }
@@ -2434,6 +2581,7 @@ async fn mine_authorized_assignment(
         // consume a reservation for a candidate that already disappeared.
         let Some((_, template)) = exec_template(&node, &head, intent.close_fee(), &observed).await?
             .filter(|(fresh, _)| *fresh == candidate) else {
+            if defer("changed-template", poll_ms) { continue; }
             last_view = None;
             tokio::time::sleep(std::time::Duration::from_millis(poll_ms)).await;
             continue;
@@ -2444,6 +2592,7 @@ async fn mine_authorized_assignment(
         let mut reserved = None;
         if admission.selected() && misaka_cli::paid_registration::edge::review(&node.client, &node.params,
             &view.state, ready.block, &rounds, &head, blue, daa).await.map_err(error)? != Some(admission) {
+            if defer("changed-registration-edge", poll_ms) { continue; }
             last_view = None;
             continue;
         }
@@ -2461,9 +2610,7 @@ async fn mine_authorized_assignment(
                     if !shared_exec {
                         let extra = follow_on::panel_fee_quotes(&node, &view, signers.as_deref()).map_err(|e| e.msg)?;
                         follow_on::check_quote_group_mass(&node.params, report, &extra).map_err(|e| e.msg)?;
-                        if node.params.net.to_string() == "testnet-12" {
-                            misaka_cli::paid_registration::template_mass::registration(&node.params, &template, report, &extra)?;
-                        }
+                        misaka_cli::paid_registration::template_mass::registration(&node.params, &template, report, &extra)?;
                         if node.params.isolated_gc2_profile_at(daa).is_none()
                             && report["requiresPanelPayees"].as_bool() == Some(true)
                         {
@@ -2475,10 +2622,23 @@ async fn mine_authorized_assignment(
                     }
                 }
                 let fees = follow_on::authorized_fees(&intent, &miner, signers.as_deref()).map_err(|e| e.msg)?;
-                let inputs = fees.into_iter().map(|(_, fee)| fee.point)
-                    .chain(miner.public_funding()?.replies.into_iter().flatten());
+                let c1 = match guard {
+                    Some(guard) => guard.reserve_c1_input(journal, &mut pin, reserved_parent.is_some()).map_err(|e| e.msg)?,
+                    None => None,
+                };
+                let stock = miner.public_funding()?;
+                let inventory = signing_journal::digest(&(
+                    node.params.consensus_params_id(), node.params.consensus_schedule_id(),
+                    node.params.isolated_gc2_profile().map(|p| p.id()),
+                    fees.iter().map(|(role, fee)| (role, fee.point, fee.accepting_daa, fee.approved_fee_cap(), &fee.output))
+                        .collect::<Vec<_>>(),
+                    stock.replies, stock.reply_ceiling, c1,
+                )).map_err(|e| e.msg)?;
+                let mode = miner_signing::Registration::bind_inventory(journal, &mut pin, inventory, reserved_parent.is_some())
+                    .map_err(|e| e.msg)?;
+                let inputs = fees.into_iter().map(|(_, fee)| fee.point).chain(stock.replies.into_iter().flatten()).chain(c1);
                 let prepared = grant_inventory::prepare(node.params.genesis.hash, journal, assignment, Some(intent.slot()),
-                    (&pin, report), inputs, reserved_parent.is_some()).map_err(|e| e.msg)?;
+                    (&pin, report), inputs, mode).map_err(|e| e.msg)?;
                 let (stage, saved) = miner_signing::Registration::reserve(journal, &pin, report).map_err(|e| e.msg)?;
                 prepared.commit()?;
                 reserved = Some(stage);
@@ -2490,16 +2650,19 @@ async fn mine_authorized_assignment(
                 // free this same candidate, even without a DAG change.
                 println!("{}", serde_json::json!({"outcome":"exec_template_occupied","reason":e.to_string(),
                     "assignment":assignment,"sink":tip,"candidateBlue":blue,"candidateDaa":daa,"newSignatures":0}));
+                if reserved.is_none() && defer("template-mass", poll_ms) { continue; }
                 last_view = None;
                 tokio::time::sleep(std::time::Duration::from_millis(poll_ms)).await;
                 continue;
             }
             Err(e) if e.is::<misaka_cli::paid_registration::AllocationPending>() => {
                 eprintln!("{e}");
+                if reserved.is_none() { defer("capital-allocation", poll_ms); }
                 continue;
             }
             Err(e) if e.is::<misaka_cli::paid_hex64::ModelFetchPending>() => {
                 eprintln!("{e}");
+                if reserved.is_none() && defer("model-download", 1000) { continue; }
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                 last_view = None;
                 continue;
@@ -2517,6 +2680,7 @@ async fn mine_authorized_assignment(
                 }));
                 // The normal loop revalidates the checkpoint and window on a
                 // different selected parent. A refusal is not an expiry.
+                if reserved.is_none() { defer("court-capacity", poll_ms); }
                 continue;
             }
         };
@@ -2553,7 +2717,7 @@ async fn mine_authorized_assignment(
         }
         let stage = registration_resume::restore(journal, registration_output)?
             .ok_or_else(|| error("signed registration journal missing after save"))?;
-        return registration_resume::drive(ctx, &node, stage, selector, assignment, registration_output, miner, original_output, checkpoint, &route).await;
+        return registration_resume::drive(ctx, &node, stage, selector, assignment, registration_output, miner, original_output, checkpoint, &route, None).await;
     }
 }
 
@@ -2576,19 +2740,21 @@ impl MinerTicketMiss {
 
 /// Follow one locally signed EXEC registration through the ordinary paid miner.
 pub async fn follow_registration(ctx: &Ctx, registration: &Path, authorization: misaka_cli::paid_hex64::MinerAuthorization, output: &Path, shared_exec: bool) -> CliResult {
-    let stage = serde_json::from_reader(File::open(registration).map_err(error)?).map_err(error)?;
-    follow_registration_stage(ctx, stage, registration, authorization, output, None, shared_exec).await
+    let stage = signing_journal::read(registration, 64 << 20)?.ok_or_else(||error("missing signed registration"))?;
+    follow_registration_stage(ctx, stage, registration, authorization, output, None, shared_exec, None).await
 }
 
 fn exec_publication_expired(committed_daa: u64, deadline_exclusive: u64, has_certificate: bool) -> bool {
     !has_certificate && committed_daa >= deadline_exclusive
 }
 
-async fn follow_registration_stage(ctx: &Ctx, stage: SignedStage, registration: &Path, authorization: misaka_cli::paid_hex64::MinerAuthorization, output: &Path, checkpoint: Option<PaidCheckpoint>, shared_exec: bool) -> CliResult {
+async fn follow_registration_stage(ctx: &Ctx, stage: SignedStage, registration: &Path, authorization: misaka_cli::paid_hex64::MinerAuthorization, output: &Path, checkpoint: Option<PaidCheckpoint>, shared_exec: bool,
+    mut turn: Option<&mut registration_resume::SignedTurn>,
+) -> CliResult {
     use kaspa_consensus_core::palw_tb1::exec_close_carrier::{EXEC_CLOSE_CARRIER_TAG, ExecCloseCarrier};
     use misaka_cli::paid_hex64::{fetch_authenticated_body, mine_selected_registration_timed};
 
-    let saved: Option<SignedStage> = signing_journal::read(output, 64 << 20)?;
+    let mut saved: Option<SignedStage> = signing_journal::read(output, 64 << 20)?;
     let node = wallet::connect(ctx).await?;
     check_paid_profile(&node).await?;
     if stage.genesis != node.params.genesis.hash {
@@ -2604,6 +2770,8 @@ async fn follow_registration_stage(ctx: &Ctx, stage: SignedStage, registration: 
     let signed_hash = hash(tx);
     let slot = authorization.slot();
     let slot_id = registration_resume::slot_attempt_id(&close, slot)?;
+    let outcome = registration_resume::outcome_path(registration, stage.genesis, slot_id, slot);
+    registration_resume::check_outcome_guards(registration,stage.genesis,signed_hash,slot_id,slot)?;
     let miss_file = registration_resume::miss_path(output);
     let miss_path = miss_file.as_path();
     let mut last_tip = None;
@@ -2611,9 +2779,13 @@ async fn follow_registration_stage(ctx: &Ctx, stage: SignedStage, registration: 
     let mut timing_start = None;
     let mut timed_attempt = false;
     'selected: loop {
+        if turn.as_deref_mut().is_some_and(registration_resume::SignedTurn::yield_before_scan) {
+            let _ = node.client.disconnect().await;
+            return Ok(());
+        }
         let tip = worker_sink(&node).await?;
         if last_tip == Some(tip) {
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            if registration_resume::idle(&node, turn.as_deref_mut(), 500).await { return Ok(()); }
             continue;
         }
         let (view, header) = selected_carriage(&node, tip).await?;
@@ -2703,6 +2875,8 @@ async fn follow_registration_stage(ctx: &Ctx, stage: SignedStage, registration: 
             let slot_binding = registration_resume::CertifiedAttempt { registration_tx: slot_id, ..binding };
             binding.check_recorded(registration)?;
             slot_binding.check_recorded(registration)?;
+            binding.restore_outcome(registration,slot_id,output)?;
+            if saved.is_none() { saved = signing_journal::read(output,64 << 20)?; }
             let miss = MinerTicketMiss::read(miss_path)?;
             if saved.is_some() || miss.is_some() {
                 binding.require_pair(registration, slot_id)?;
@@ -2728,7 +2902,11 @@ async fn follow_registration_stage(ctx: &Ctx, stage: SignedStage, registration: 
                 if (original.genesis, reference.close, reference.slot) != (stage.genesis, child, slot) {
                     return Err(error("saved Original differs from this registration"));
                 }
-                return follow_original_stage(ctx, original, Some(cert.certificate()), checkpoint, None).await;
+                if let Some(turn) = turn.as_deref_mut() {
+                    turn.hold(registration, &binding, slot_id)?;
+                    turn.original(&original)?;
+                }
+                return follow_original_stage(ctx, original, Some(cert.certificate()), checkpoint, None, turn).await;
             }
             if registered.ticket_qualified_panel {
                 let end = IntakeEnd::for_contract(selected, header.blue_score, header.daa_score, rounds.panel().close_blue_score,
@@ -2760,13 +2938,26 @@ async fn follow_registration_stage(ctx: &Ctx, stage: SignedStage, registration: 
                 let identity = Hash64::from_bytes(kaspa_consensus_core::palw_model_market_v1::moe2::settlement::
                     Moe2ExecSlot::consent_ref(registered.key, slot));
                 if !claim_service_ready(&node, &header, "original", identity).await? {
-                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    if registration_resume::idle(&node, turn.as_deref_mut(), 500).await { return Ok(()); }
                     last_tip = None;
                     continue 'selected;
                 }
             }
             if shared_exec {
                 authorization.check_proposed_slot(&node.params, &view.state, &close).map_err(error)?;
+            }
+            // Do not reserve a fresh mining attempt on an unpaid close. A
+            // resumed signed outcome has already returned above. Preparation
+            // rechecks this independently for the direct CLI and after I/O.
+            if waiting_attempt.is_none() {
+                use misaka_cli::paid_hex64::exec_payment::{self, Payment};
+                let payment = exec_payment::observe(&node.client, &node.params, &view.state, &body, tip).await.map_err(error)?;
+                if payment != Payment::Accepted {
+                    eprintln!("{}", payment.reason());
+                    last_tip = (payment == Payment::Incomplete).then_some(tip);
+                    if registration_resume::idle(&node, turn.as_deref_mut(), 500).await { return Ok(()); }
+                    continue 'selected;
+                }
             }
             let mut timing = timing_start.take().map(|(_, clock)| clock);
             if waiting_attempt.is_some() {
@@ -2777,39 +2968,60 @@ async fn follow_registration_stage(ctx: &Ctx, stage: SignedStage, registration: 
                 slot_binding.reserve(registration)?;
                 binding.reserve(registration)?;
             }
+            if let Some(turn) = turn.as_deref_mut() { turn.hold(registration, &binding, slot_id)?; }
             let packet = match mine_selected_registration_timed(&node.client, &node.params, &view.state, authorization.clone(), &header, body, timing.as_mut()).await {
                 Ok(packet) => packet,
-                Err(e) if e.is::<misaka_cli::paid_hex64::CandidateTipChanged>() => continue 'selected,
+                Err(e) if e.is::<misaka_cli::paid_hex64::CandidateTipChanged>() => {
+                    if let Some(turn) = turn.as_deref_mut().filter(|turn| turn.has_peer) {
+                        turn.retry = Some(std::time::Duration::from_millis(20));
+                        let _ = node.client.disconnect().await;
+                        return Ok(());
+                    }
+                    waiting_attempt = Some(binding);
+                    last_tip = None;
+                    continue 'selected;
+                }
+                Err(e) if e.is::<misaka_cli::paid_hex64::exec_payment::PaymentHold>() => {
+                    eprintln!("{e}");
+                    waiting_attempt = Some(binding);
+                    last_tip = None;
+                    if registration_resume::idle(&node, turn.as_deref_mut(), 500).await { return Ok(()); }
+                    continue 'selected;
+                }
                 Err(e) if e.is::<misaka_cli::paid_hex64::MiningTemporarilyPaused>() || e.is::<PanelClockWait>() || e.is::<FinalClockWait>() => {
                     waiting_attempt = Some(binding);
                     // Keep the certified binding. The template clock can move
                     // even while the selected sink remains unchanged.
-                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    if registration_resume::idle(&node, turn.as_deref_mut(), 500).await { return Ok(()); }
                     last_tip = None;
                     continue 'selected;
                 }
                 Err(e) if e.is::<misaka_cli::paid_hex64::ModelFetchPending>() => {
                     eprintln!("{e}");
-                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    if registration_resume::idle(&node, turn.as_deref_mut(), 1000).await { return Ok(()); }
                     last_tip = None;
                     continue 'selected;
                 }
                 Err(e) => return Err(error(e)),
             };
             binding.require_pair(registration, slot_id)?;
-            save(output, tip, &node.params, &packet)?;
+            registration_resume::check_empty_outcome(output)?;
+            save(&outcome, tip, &node.params, &packet)?;
             if packet["result"]["outcome"].as_str() == Some("ticket_misses_target") {
                 let mut ticket = [0; 32];
                 let encoded = packet["result"]["ticket"].as_str().ok_or_else(|| error("missing miner ticket"))?;
                 faster_hex::hex_decode(encoded.as_bytes(), &mut ticket).map_err(error)?;
                 let miss = MinerTicketMiss { genesis: stage.genesis, registration_tx: signed_hash, close: child,
                     certificate: cert.certificate(), slot, ticket };
-                write_new_json(miss_path, &miss)?;
+                write_new_json(&outcome, &miss)?;
+                binding.restore_outcome(registration,slot_id,output)?;
                 println!("{packet}");
                 return Ok(());
             }
-            let original = serde_json::from_reader(File::open(output).map_err(error)?).map_err(error)?;
-            return follow_original_stage(ctx, original, Some(cert.certificate()), checkpoint, timing).await;
+            binding.restore_outcome(registration,slot_id,output)?;
+            let original = signing_journal::read(output,64 << 20)?.ok_or_else(||error("missing retained Original"))?;
+            if let Some(turn) = turn.as_deref_mut() { turn.original(&original)?; }
+            return follow_original_stage(ctx, original, Some(cert.certificate()), checkpoint, timing, turn).await;
         }
         // A funded registration cannot produce a Ticket after the original
         // EXEC publication window closes without a certified registration.
@@ -2848,7 +3060,7 @@ fn contains_signed_group(block: &[Transaction], expected: &[Transaction]) -> boo
 /// exact signed group. A tip body can already carry it one header before that.
 pub async fn follow_original(ctx: &Ctx, path: &Path) -> CliResult {
     let stage = serde_json::from_reader(File::open(path).map_err(error)?).map_err(error)?;
-    follow_original_stage(ctx, stage, None, None, None).await
+    follow_original_stage(ctx, stage, None, None, None, None).await
 }
 
 /// Only the post-tip native state can price a conditional claim. A carriage opened by
@@ -2963,7 +3175,9 @@ fn require_empty_intake(
 }
 
 async fn follow_original_stage(ctx: &Ctx, stage: SignedStage, registered_certificate: Option<Hash64>, checkpoint: Option<PaidCheckpoint>,
-    mut timing: Option<misaka_cli::paid_hex64::worker_timing::WorkerTiming>) -> CliResult {
+    mut timing: Option<misaka_cli::paid_hex64::worker_timing::WorkerTiming>,
+    mut turn: Option<&mut registration_resume::SignedTurn>,
+) -> CliResult {
     use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
     use kaspa_consensus_core::palw_tb1::qf1_original_carrier::{Qf1OriginalAdmission, TAG};
 
@@ -3005,11 +3219,15 @@ async fn follow_original_stage(ctx: &Ctx, stage: SignedStage, registered_certifi
     let chain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
         node.params.net.to_string().as_bytes(), Some(stage.genesis),
     );
-    let mut last_tip = None;
+    let mut last_tip = turn.as_deref_mut().and_then(|turn| turn.original_tip.take());
     loop {
+        if turn.as_deref_mut().is_some_and(|t| t.yield_before_original(last_tip)) {
+            let _ = node.client.disconnect().await;
+            return Ok(());
+        }
         let tip = worker_sink(&node).await?;
         if last_tip == Some(tip) {
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            if registration_resume::idle(&node, turn.as_deref_mut(), 500).await { return Ok(()); }
             continue;
         }
         if let Some(anchor) = checkpoint {
@@ -3083,7 +3301,7 @@ async fn follow_original_stage(ctx: &Ctx, stage: SignedStage, registered_certifi
             if paused || !service_ready {
                 // Keep the original packet, certificate and acceptance pin.
                 // Reopen the receipt before every wait or send, even at this tip.
-                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                if registration_resume::idle(&node, turn.as_deref_mut(), 500).await { return Ok(()); }
                 last_tip = None;
                 continue;
             }
@@ -3093,7 +3311,7 @@ async fn follow_original_stage(ctx: &Ctx, stage: SignedStage, registered_certifi
                     if let Some(clock) = timing.as_mut() { clock.submitted(); }
                 }
                 Ok(Submission::WaitFinalClock) => {
-                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    if registration_resume::idle(&node, turn.as_deref_mut(), 500).await { return Ok(()); }
                     last_tip = None;
                     continue;
                 }
@@ -3102,7 +3320,7 @@ async fn follow_original_stage(ctx: &Ctx, stage: SignedStage, registered_certifi
                     let wait = panel_close.and_then(|close| PanelClockWait::new(header.blue_score, clock, close))
                         .ok_or_else(|| error("candidate differs from the reviewed PANEL window"))?;
                     review_pause(clock, Some(wait))?;
-                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    if registration_resume::idle(&node, turn.as_deref_mut(), 500).await { return Ok(()); }
                     last_tip = None;
                     continue;
                 }
@@ -3425,11 +3643,11 @@ fn await_panel_clock(
     reviewed_tip == sink && panel_close.and_then(|close| PanelClockWait::new(tip_blue, clock, close)).is_some()
 }
 
-// G14 and Final review is bound to the Court state and candidate DAA.
+// G14, Final and Court reviews are bound to the selected state and candidate DAA.
 // Blue may advance independently. Never substitute the quote expiry here.
 fn check_claim_send_clock(reviewed: (Hash64, u64), template_daa: u64, current: (Hash64, u64)) -> CliResult {
     if reviewed.1 != template_daa || reviewed != current {
-        return Err(carrier_unconfirmed("G14 or Final parent or DAA changed before submission; reconcile the saved signed group"));
+        return Err(carrier_unconfirmed("G14, Final or Court parent or DAA changed before submission; reconcile the saved signed group"));
     }
     Ok(())
 }
@@ -3543,6 +3761,15 @@ async fn submit_connected(
         }
     }
     let mut reviewed_tb1 = None;
+    use kaspa_consensus_core::palw_tb1::common_role::intent;
+    if let Some(tx) = native.iter().find(|tx| intent::is_control(&tx.payload)) {
+        if native.len()!=1 || tx.inputs.is_empty() || worker_sink(node).await? != stage.pinned_block {
+            return Err(error("ROLE consent requires a single funded carrier at its selected parent"));
+        }
+        let (block,checked)=reviewed_tb1_template(node,&head,tx).await?;
+        intent::review_packet(&node.params,&view.state,block.header.blue_score,block.header.daa_score,&tx.payload).map_err(error)?;
+        reviewed_tb1=Some((checked,head.clone()));
+    }
     use kaspa_consensus_core::palw_tb1::common_keys;
     if let Some(tx) = native.iter().find(|tx| common_keys::is_binding(&tx.payload)) {
         let expected_len = if tx.payload.starts_with(common_keys::SCHEDULE_TAG) {
@@ -3832,12 +4059,13 @@ async fn submit_connected(
         panel_material::{OriginalMaterial, PublicMaterialTerms},
         qf1_terminal_carrier::{ParameterPiece, Qf1TerminalCarrier},
     };
+    let mut court_pair = false;
     if let Some((carrier, kind)) = native.iter().find_map(|tx| court_filing_kind(&tx.payload).map(|kind| (tx, kind))) {
         use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardSource;
         let reference = Moe2AwardSource::from_transactions(&native).map_err(|e| error(e.reason()))?.reference;
         if kind != CourtFilingKind::VerdictEvidence || view.state.qf1_deadlines(reference.claim).is_some() {
             let pair: &[Transaction; 2] = native.as_slice().try_into().map_err(|_| error("expected funded Court carrier and reference"))?;
-            if kind != CourtFilingKind::VerdictEvidence
+            if !matches!(kind, CourtFilingKind::VerdictEvidence | CourtFilingKind::RetainedOpening)
                 && (pair[0].id() != carrier.id() || pair[1].payload.as_slice() != reference.encode().as_slice()) {
                 return Err(error("signed Court group differs from its carrier and Original reference"));
             }
@@ -3848,6 +4076,7 @@ async fn submit_connected(
             let clock = live.state.qf1_deadlines(reference.claim);
             if clock != view.state.qf1_deadlines(reference.claim)
                 || Some(receipt) != view.state.qf1_original_receipt(reference.claim)
+                || live.state.fast_public_window(reference.claim).map_err(error)? != view.state.fast_public_window(reference.claim).map_err(error)?
                 || (kind != CourtFilingKind::VerdictEvidence && !node.params.palw_final_material_validation_at(daa))
                 || node.params.palw_tb1_panel_policy_at(daa).is_none()
                 || live.state.qf1_court_outcome(reference.claim) == Some(kaspa_consensus_core::palw_state_v2::Qf1CourtOutcome::Refuted) {
@@ -3867,6 +4096,12 @@ async fn submit_connected(
                     let entries = wallet::page_all(&node, &address).await?;
                     kaspa_consensus_core::palw_tb1::split_filing::can_submit_pair(&node.params, domain, &live.state, daa,
                         &original, &close, pair, |input| entries.iter().find(|e| e.outpoint == *input && e.selectable()).map(|e| e.entry.clone()))
+                }
+                CourtFilingKind::RetainedOpening => {
+                    let other = if pair[0].id() == carrier.id() { &pair[1] } else { &pair[0] };
+                    misaka_palw_sdk::paid_court::retained_request_eligible(
+                        &node.params, &live.state, reference.claim, &original, daa, &carrier.payload, &other.payload,
+                    ).map_err(error)?
                 }
                 CourtFilingKind::SuppliedOpening => {
                     let terms = PublicMaterialTerms::selected(&live.state, domain, reference.claim)
@@ -3891,6 +4126,9 @@ async fn submit_connected(
             if dag.sink != tip || dag.virtual_daa_score != daa {
                 return Err(error("Court branch or inclusion clock changed during review; retry the signed stage"));
             }
+            if claim_review.is_some() { return Err(error("conflicting Court and G14 groups")); }
+            claim_review = Some((header, carrier, daa, None));
+            court_pair = true;
         }
     }
     use kaspa_consensus_core::palw_tb1::panel_material::{REQUEST_TAG, PUBLIC_END_REQUEST_TAG};
@@ -3906,8 +4144,8 @@ async fn submit_connected(
     let mut replies = native.iter().filter(|tx| tx.payload.starts_with(REPLY_TAG));
     if let Some(reply) = replies.next() {
         use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardSource;
-        if replies.next().is_some() {
-            return Err(error("multiple Court material replies in one signed group"));
+        if replies.next().is_some() || native.len() != 2 || claim_review.is_some() {
+            return Err(error("expected one Court material reply and its reference"));
         }
         let (actor, _) = reply.payload[REPLY_TAG.len()..].split_first_chunk::<64>().ok_or_else(|| error("missing Court material actor"))?;
         let actor = Hash64::from_bytes(*actor);
@@ -3922,15 +4160,19 @@ async fn submit_connected(
         let current = live.state.qf1_pending_material_case_at(reference.claim, actor, daa).map_err(error)?
             .ok_or_else(|| error("material request is closed or its reply deadline has passed"))?;
         if current.request_block() != expected.request_block() || current.attempt() != reference.attempt
-            || live.state.qf1_original_receipt(reference.claim) != view.state.qf1_original_receipt(reference.claim) {
+            || live.state.qf1_original_receipt(reference.claim) != view.state.qf1_original_receipt(reference.claim)
+            || live.state.fast_public_window(reference.claim).map_err(error)? != view.state.fast_public_window(reference.claim).map_err(error)? {
             return Err(error("material reply differs from the selected request or Original"));
         }
         if !live.state.qf1_check_material_reply_payload(reference.claim, actor, daa, &reply.payload).map_err(error)? {
             return Err(error("signed material opening differs from the selected Trace request"));
         }
-        if worker_sink(&node).await? != tip {
-            return Err(error("selected tip changed during material reply review; retry the signed packet"));
+        let dag = worker_dag(&node).await?;
+        if dag.sink != tip || dag.virtual_daa_score != daa {
+            return Err(error("selected tip or inclusion clock changed during material reply review; retry the signed packet"));
         }
+        claim_review = Some((header, reply, daa, None));
+        court_pair = true;
     }
     use kaspa_consensus_core::palw_tb1::qf1_work_carrier::{FINAL_TAG, work_disclosure};
     if let Some(terms) = stage.public_final { terms.check_group(&native).map_err(error)?; }
@@ -4069,7 +4311,7 @@ async fn submit_connected(
     }
     // Never fill in missing claim group members after a partial selected spend.
     // Reconcile once before the first send, including retries of the original pin.
-    let atomic_group = native.iter().any(|tx| claim_group_marker(&tx.payload));
+    let atomic_group = court_pair || native.iter().any(|tx| claim_group_marker(&tx.payload));
     let acceptance_pin = review.unwrap_or(&stage).pinned_block;
     let review_parent = review.filter(|saved| atomic_group
         && saved.genesis == kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash
@@ -4555,13 +4797,16 @@ mod tests {
     }
 
     #[test]
-    fn only_supplied_openings_use_the_split_witness_review() {
+    fn retained_batches_and_ranges_are_requoted_separately_from_supplied_openings() {
         use kaspa_consensus_core::palw_tb1::{panel_material::PUBLIC_END_REQUEST_TAG, qf1_terminal_carrier::{PARAMETER_TAG, TAG}};
         let mut request = [PUBLIC_END_REQUEST_TAG.as_slice(), &[0; 64]].concat();
         assert_eq!(court_filing_kind(&request), None);
-        for mode in [0x82, 0x83, 0x84] {
+        for (mode, expected) in [
+            (1, None), (2, None), (0x80, None), (0x82, Some(CourtFilingKind::RetainedOpening)),
+            (0x83, Some(CourtFilingKind::SuppliedOpening)), (0x84, Some(CourtFilingKind::RetainedOpening)),
+        ] {
             request.push(mode);
-            assert_eq!(court_filing_kind(&request), (mode == 0x83).then_some(CourtFilingKind::SuppliedOpening));
+            assert_eq!(court_filing_kind(&request), expected);
             request.pop();
         }
         assert_eq!(court_filing_kind(PARAMETER_TAG), Some(CourtFilingKind::Parameter));

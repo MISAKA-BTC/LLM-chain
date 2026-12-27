@@ -223,33 +223,81 @@ impl PendingTransaction {
         Ok(())
     }
 
+    /// Check the actual RPC destination immediately before an online signing
+    /// operation or submission. A local reservation can change at a fixed sink
+    /// and DAA, so a previous successful check never grants a later spend.
+    pub async fn check_inputs_for_rpc(&self, rpc: &Arc<DynRpcApi>) -> Result<()> {
+        use crate::utxo::palw_locks::{PalwLocks, requires_palw_locks, unavailable};
+        let network = self.generator().network_id();
+        if let Some(context) = self.source_utxo_context() {
+            let processor = context.processor();
+            let bound = || !requires_palw_locks(network) || processor.try_rpc_api().is_some_and(|api| Arc::ptr_eq(&api, rpc));
+            if !bound() {
+                return Err(Error::Custom("use the RPC bound to the PALW wallet".into()));
+            }
+            processor.refresh_palw_locks().await?;
+            if !bound() { return Err(Error::StaleUtxoObservation); }
+            return self.check_context_palw_inputs();
+        }
+        // Explicit UTXO lists (including address sweeps) do not carry an
+        // account processor. Read only from the supplied node, without
+        // publishing this view to an unrelated account or holding a tx lock.
+        if requires_palw_locks(network) {
+            let tip = rpc.get_sink().await?.sink;
+            let facts = rpc.get_palw_producer_facts(String::new(), String::new(), 0, false).await?;
+            let info = rpc.get_server_info().await?;
+            if info.network_id != network || !info.is_synced || rpc.get_sink().await?.sink != tip {
+                return Err(unavailable());
+            }
+            let locks = PalwLocks::parse(facts, tip, info.virtual_daa_score)?;
+            let signable = self.inner.signable_tx.lock()?;
+            locks.check(signable.tx.inputs.iter().map(|input| input.previous_outpoint))?;
+        }
+        Ok(())
+    }
+
     /// Submit the transaction on the supplied rpc.
     pub async fn try_submit(&self, rpc: &Arc<DynRpcApi>) -> Result<RpcTransactionId> {
-        let rpc_transaction: RpcTransaction = self.rpc_transaction();
+        self.try_submit_guarded(rpc, || Ok(())).await
+    }
+
+    // An address scan constructs explicit transactions without an embedded
+    // processor. Give the originating account one last generation check after
+    // the remote lock read and before changing submission state.
+    pub(crate) async fn try_submit_guarded(
+        &self,
+        rpc: &Arc<DynRpcApi>,
+        ensure_current: impl FnOnce() -> Result<()>,
+    ) -> Result<RpcTransactionId> {
+        self.check_inputs_for_rpc(rpc).await?;
+        let rpc_transaction: RpcTransaction = {
+            let signed = self.inner.signable_tx.lock()?;
+            if signed.tx.id() != self.id() || !signed.tx.id_is_current() {
+                return Err(Error::Custom("signed payment id changed before submission".into()));
+            }
+            signed.tx.as_ref().into()
+        };
+        let receipt = |actual| kaspa_rpc_core::payment_locks::payment_receipt(self.id(), actual);
 
         // if we are running under UtxoProcessor
         if let Some(utxo_context) = self.inner.generator.source_utxo_context() {
             // lock UtxoProcessor notification ingest
             let processor = utxo_context.processor();
-            if processor.requires_palw_locks()
-                && !processor.try_rpc_api().is_some_and(|bound| Arc::ptr_eq(&bound, rpc))
-            {
-                return Err(Error::Custom("submit with the RPC bound to the PALW wallet".into()));
-            }
-            processor.refresh_palw_locks().await?;
             let _lock = processor.notification_lock().await;
             self.check_context_palw_inputs()?;
             let generation = self.generator().source_utxo_generation().ok_or(Error::StaleUtxoObservation)?;
+            ensure_current()?;
             self.mark_submitted()?;
             let submission = utxo_context.register_outgoing_transaction(self, generation).inspect_err(|_| {
                 self.inner.is_submitted.store(false, Ordering::SeqCst);
             })?;
-            let result = rpc.submit_transaction(rpc_transaction, false).await.map_err(Error::from);
+            let result = rpc.submit_transaction(rpc_transaction, false).await.and_then(receipt).map_err(Error::from);
             utxo_context.finish_outgoing_transaction(submission, result).await
         } else {
             // No UtxoProcessor present (API etc)
+            ensure_current()?;
             self.mark_submitted()?;
-            Ok(rpc.submit_transaction(rpc_transaction, false).await?)
+            Ok(rpc.submit_transaction(rpc_transaction, false).await.and_then(receipt)?)
         }
     }
 

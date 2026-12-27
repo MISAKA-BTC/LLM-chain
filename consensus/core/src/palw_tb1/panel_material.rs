@@ -265,6 +265,29 @@ impl PublicOpening {
         Some(packet)
     }
 
+    /// Decode the exact retained public request for a client-side re-quote.
+    /// Legacy and supplied packets have different eligibility rules. A range
+    /// must not silently turn into a different batch before signature review.
+    pub fn read_retained_batch(original: Hash64, packet: &[u8]) -> Option<Vec<Self>> {
+        let (&mode, data) = packet.strip_prefix(PUBLIC_END_REQUEST_TAG.as_slice())?
+            .strip_prefix(original.as_byte_slice())?.split_first()?;
+        let items = match mode {
+            0x82 => Self::read_batch(original, data)?,
+            0x84 => Self::read_range(original, data)?,
+            _ => return None,
+        };
+        // Existing clients may send consecutive positions as a full batch.
+        // Preserve that accepted encoding as well as compact ranges.
+        let encoded = if mode == 0x82 {
+            let mut full = Self::encode_batch(original, &items)?;
+            full[PUBLIC_END_REQUEST_TAG.len() + 64] = mode;
+            full
+        } else {
+            Self::retained_batch(original, &items)?
+        };
+        (encoded.as_slice() == packet).then_some(items)
+    }
+
     fn read_range(original: Hash64, bytes: &[u8]) -> Option<Vec<Self>> {
         let (&count, first) = bytes.split_first()?;
         let count = usize::from(count);
@@ -960,5 +983,33 @@ mod winner_reply_capacity_tests {
             assert_eq!(case.check_winner_reply(actor, spec, &payload).is_some(), len == MAX_TRACE_RECORD_BYTES);
             assert_eq!(payload.len() <= material_reply_max_bytes(0), len == MAX_TRACE_RECORD_BYTES);
         }
+    }
+}
+
+#[cfg(test)]
+mod retained_request_tests {
+    use super::*;
+
+    #[test]
+    fn retained_request_roundtrips_only_its_claim_and_canonical_coordinate_form() {
+        let claim = Hash64::from_bytes([5; 64]);
+        let at = |index, tile| PublicOpening { tree: TreeKind::Trace, index, tile };
+        for items in [vec![at(4, None), at(9, None)], vec![at(4, None), at(5, None)],
+            vec![at(8, Some(1)), at(8, Some(2))]] {
+            let mut packet = PublicOpening::retained_batch(claim, &items).unwrap();
+            assert_eq!(PublicOpening::read_retained_batch(claim, &packet).as_ref(), Some(&items));
+            assert!(PublicOpening::read_retained_batch(Hash64::default(), &packet).is_none());
+            packet.push(0);
+            assert!(PublicOpening::read_retained_batch(claim, &packet).is_none());
+        }
+        let consecutive = [at(3, None), at(4, None)];
+        let mut full = PublicOpening::encode_batch(claim, &consecutive).unwrap();
+        for mode in [0x80, 0x82, 0x83, 0x84] {
+            full[PUBLIC_END_REQUEST_TAG.len() + 64] = mode;
+            assert_eq!(PublicOpening::read_retained_batch(claim, &full), (mode == 0x82).then(|| consecutive.to_vec()));
+        }
+        let mut overflow = PublicOpening::retained_batch(claim, &[at(3, Some(u32::MAX))]).unwrap();
+        overflow[PUBLIC_END_REQUEST_TAG.len() + 64..][..2].copy_from_slice(&[0x84, 2]);
+        assert!(PublicOpening::read_retained_batch(claim, &overflow).is_none());
     }
 }

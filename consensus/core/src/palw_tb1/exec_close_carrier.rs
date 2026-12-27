@@ -17,6 +17,7 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature;
 use std::collections::BTreeMap;
 
+mod accepted_packet;
 pub mod template_packet;
 
 pub const EXEC_CLOSE_CARRIER_TAG: &[u8; 8] = b"TB1EXC01";
@@ -559,6 +560,15 @@ impl<'a> ExecCloseCarrier<'a> {
             });
         }
         rows.sort_unstable_by_key(|row| row.slot);
+        if rows.windows(2).any(|pair| pair[0].slot == pair[1].slot) {
+            return Err(ExecCloseCarrierError::SlotOrder);
+        }
+        // As in ExecInputSetBinding::verify, a second slot cannot
+        // reserve the same registration, even with a new funding ref.
+        let mut registrations = std::collections::BTreeSet::new();
+        if rows.iter().any(|row| !registrations.insert(registration_key(row.context))) {
+            return Err(ExecCloseCarrierError::Registration(ExecRegistrationError::Duplicate));
+        }
         let mut closure = first.closure;
         Self::encode_signed_batch(&mut closure, first.preparation, first.qualified_rounds, &rows, max_records, max_bytes)
     }
@@ -760,6 +770,17 @@ mod registered_hex64_policy_tests {
         assert_eq!(sorted.registration_count(), 2);
         assert!(batch.contains_signed_slot(&sorted, 0));
         assert!(batch.contains_signed_slot(&sorted, 1));
+
+        // Slots 1 and 2 in this synthetic calendar fixture deliberately
+        // carry the same context. They cannot form a paid shared close.
+        let mut repeated = closure;
+        let repeated = ExecCloseCarrier::encode_signed_batch(&mut repeated, preparation, qualified, &rows[2..], 3, 100_000).unwrap();
+        let duplicated = [
+            ExecCloseCarrier::decode(one_payload, 3, 100_000).unwrap(),
+            ExecCloseCarrier::decode(&repeated, 3, 100_000).unwrap(),
+        ];
+        assert_eq!(ExecCloseCarrier::merge_signed_registrations(&duplicated, 3, 100_000),
+            Err(ExecCloseCarrierError::Registration(ExecRegistrationError::Duplicate)));
 
         let non_single = ExecCloseCarrier::decode(&two, 3, 100_000).unwrap();
         assert!(ExecCloseCarrier::merge_signed_registrations(&[non_single], 3, 100_000).is_err());

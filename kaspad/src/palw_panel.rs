@@ -3082,6 +3082,8 @@ pub(crate) enum PalwDaClaimHoldV1 {
     /// class does not resolve, or the task died: asked again a re-plan later, since a replay that
     /// did not reproduce the roots will not on the next tick either.
     Material(String),
+    /// A validated attempt can use the shared provider slot once admitted.
+    ProviderMaterial(String),
 }
 
 /// [`offload`] for a shared backend — the executor's kept instance ([`PalwPanelService::executor_backend_v1`])
@@ -4636,7 +4638,7 @@ pub struct PalwPanelService {
     pending_provider_http: Arc<std::sync::Mutex<Option<PendingProviderMaterialV1>>>,
     // A metadata-only request from this tick's Court pass. Seat pulls get
     // first use of the single HTTP slot before this request is dispatched.
-    provider_court_request: std::sync::Mutex<Option<(Hash64, Hash64, misaka_palw_remote::evidence::ClaimRoots)>>,
+    provider_court_request: std::sync::Mutex<Option<court_outbox::ProviderRequestV1>>,
     /// The claims the panel's last tick held live (its duties, court duties and disputes): their
     /// files in `retention/foreign/` are out of the sweep's reach, age and count alike
     /// ([`prune_foreign_retention_v1`]).
@@ -6152,7 +6154,8 @@ impl PalwPanelService {
             }
         };
         let usable = |outpoint: &TransactionOutpoint, entry: &UtxoEntry| {
-            palw_fee_funding_usable_v1(outpoint, entry, pov_daa, spend_maturity, self.bond, &locked)
+            !self.key_input_reserved(*outpoint)
+                && palw_fee_funding_usable_v1(outpoint, entry, pov_daa, spend_maturity, self.bond, &locked)
         };
         let is_free =
             |o: &TransactionOutpoint| !main.contains(o) && !self.flow_context.mining_manager().outpoint_is_spent_in_mempool(o);
@@ -6170,7 +6173,7 @@ impl PalwPanelService {
                 }
             }
         }
-        scan.found
+        scan.found.filter(|(point, _)| !self.key_input_reserved(*point))
     }
 
     /// [`Self::carry_readiness_proof_v1`] on either chain: the main one (`lane: false`, whose change is
@@ -6244,7 +6247,7 @@ impl PalwPanelService {
             return None;
         }
         let minimum = palw_carrier_fees::palw_lifecycle_funding_minimum_v2(&self.consensus_config.params, object, current_daa);
-        if carrier.funding().as_ref().is_none_or(|(_, entry)| entry.amount < minimum) {
+        if carrier.funding().as_ref().is_none_or(|(point, entry)| self.key_input_reserved(*point) || entry.amount < minimum) {
             if let Some(next) = self.resolve_fee_funding(session, minimum).await {
                 carrier.set_funding(Some(next));
             } else {
@@ -6346,6 +6349,7 @@ impl PalwPanelService {
         let input = late.tx.inputs[0].previous_outpoint;
         let Some(entry) = session.get_virtual_utxo_entry(input) else { return false };
         let late_feerate = late.calculated_feerate().unwrap_or(0.0);
+        let Ok(lease) = self.hold_panel_funding(input) else { return false };
         let tx = match self.build_lifecycle_tx_priced_v1(&duty.object, input, &entry, &[], Some(late_feerate)) {
             Ok(tx) => tx,
             Err(e) => {
@@ -6353,7 +6357,7 @@ impl PalwPanelService {
                 return false;
             }
         };
-        let prepared_carrier = PreparedCarrierV1::new(tx, 0, current_daa);
+        let prepared_carrier = PreparedCarrierV1::new(tx, 0, current_daa, lease);
         let txid = prepared_carrier.id();
         match self.submit_prepared_replacement_v1(session, prepared_carrier).await {
             Ok((sent_carrier, replaced)) => {
@@ -6420,6 +6424,7 @@ impl PalwPanelService {
             return None;
         }
         let input = late.tx.inputs[0].previous_outpoint;
+        if self.key_input_reserved(input) { return None; }
         let entry = session.get_virtual_utxo_entry(input)?;
         let feerate = late.calculated_feerate().unwrap_or(0.0);
         crate::palw_backends::note_throttled_v1("panel-stuck-carrier-opened", || {
@@ -6759,7 +6764,8 @@ impl PalwPanelService {
             }
         };
         let usable = |outpoint: &TransactionOutpoint, entry: &UtxoEntry| {
-            palw_fee_funding_usable_v1(outpoint, entry, pov_daa, spend_maturity, self.bond, &locked)
+            !self.key_input_reserved(*outpoint)
+                && palw_fee_funding_usable_v1(outpoint, entry, pov_daa, spend_maturity, self.bond, &locked)
         };
         // Only ours are off-limits to a wallet (audit3 H12): the reservation exists because this
         // panel might spend the outpoint, and one it cannot sign for it will never spend.
@@ -6866,7 +6872,7 @@ impl PalwPanelService {
             }
         }
         let PalwFeeFundingScanV1 { found, under_script, busy, unripe, dust, .. } = scan;
-        if let Some((outpoint, entry)) = found {
+        if let Some((outpoint, entry)) = found.filter(|(point, _)| !self.key_input_reserved(*point)) {
             if let Some(consented) = self.config.fee_outpoint.as_deref() {
                 // T12-046: the operator named WHICH output funds carriers; this one is not it nor its
                 // remembered change, so say so where they will look — it is their balance.
@@ -9106,6 +9112,10 @@ impl PalwPanelService {
             // Funding first, then the carrier: what a bond NEEDS is a chain fact, but what a
             // carrier can HOLD depends on the UTXO paying for it, and only one of those two
             // numbers can be decided without the other.
+            let lease = match self.hold_panel_funding(funding_outpoint) {
+                Ok(value) => value,
+                Err(why) => { complain(why); continue; }
+            };
             let (collateral, tx) = match self.build_registration_carrier(sized, funding_outpoint, &funding) {
                 Ok(built) => built,
                 Err(why) => {
@@ -9114,7 +9124,13 @@ impl PalwPanelService {
                 }
             };
             let txid = tx.id();
-            match self.flow_context.submit_rpc_transaction(&session, tx, Orphan::Forbidden).await {
+            if let Err(why) = lease.check(self.consensus_config.params.genesis.hash, &tx.inputs) {
+                complain(why);
+                continue;
+            }
+            let submitted = self.flow_context.submit_rpc_transaction(&session, tx, Orphan::Forbidden).await;
+            drop(lease);
+            match submitted {
                 Ok(()) => {
                     // **"Accepted" is a local fact, so say whose.** `submit_rpc_transaction`
                     // returns `Ok` when THIS node's mempool admitted the carrier and queued it for
@@ -9326,10 +9342,10 @@ impl PalwPanelService {
             if !self.consensus_config.params.palw_staged_public_court_v1_active_at(session.get_virtual_daa_score()) {
                 continue;
             }
-            if let Err(why) = gc.tick_v1(&session, &self.config.retention_dir.join("public-prefix-owned")).await {
+            if let Err(why) = gc.tick_v1(&self.consensus_manager, &session, &self.config.retention_dir.join("public-prefix-owned")).await {
                 debug!("[{PALW_PANEL}] keyless public cache retirement remains pending: {why}");
             }
-            if let Err(why) = shared_gc.tick_v1(&session, &self.config.retention_dir).await {
+            if let Err(why) = shared_gc.tick_v1(&self.consensus_manager, &session, &self.config.retention_dir).await {
                 debug!("[{PALW_PANEL}] keyless shared public material retirement remains pending: {why}");
             }
         }
@@ -9714,12 +9730,12 @@ impl PalwPanelService {
             let tick_read = tick_inputs::PanelTickReadV1::new(&session, bond_key, network_domain, current_daa);
             if self.consensus_config.params.palw_staged_public_court_v1_active_at(current_daa)
                 && let Err(why) =
-                    public_prefix_cache_gc.tick_v1(&session, &self.config.retention_dir.join("public-prefix-owned")).await
+                    public_prefix_cache_gc.tick_v1(&self.consensus_manager, &session, &self.config.retention_dir.join("public-prefix-owned")).await
             {
                 debug!("[{PALW_PANEL}] bounded public cache retirement remains pending: {why}");
             }
             if self.consensus_config.params.palw_staged_public_court_v1_active_at(current_daa)
-                && let Err(why) = public_shared_cache_gc.tick_v1(&session, &self.config.retention_dir).await
+                && let Err(why) = public_shared_cache_gc.tick_v1(&self.consensus_manager, &session, &self.config.retention_dir).await
             {
                 debug!("[{PALW_PANEL}] bounded shared public material retirement remains pending: {why}");
             }
@@ -10557,10 +10573,16 @@ impl PalwPanelService {
             )
             .await;
             let court_request = self.provider_court_request.lock().unwrap().take();
-            if let Some((claim, carrier, roots)) = court_request
-                && self.provider_claim_roots(roots.network_domain, claim, Some(carrier)) == Some(roots)
-            {
-                self.queue_provider_http_fetch(claim, roots, Some(carrier));
+            if let Some(request) = court_request {
+                let now = session.get_virtual_daa_score();
+                if (current_daa..=request.deadline_daa).contains(&now)
+                    && Self::provider_claim_roots_in_v1(&session, request.roots.network_domain, request.claim, Some(request.carrier))
+                        == Some(request.roots)
+                    && session.with_consensus_api_v1(|api| self.consensus_manager.is_current_consensus_v1(api))
+                    && self.queue_provider_fetch(request.claim, request.roots, Some(request.carrier))
+                {
+                    court_outbox.provider_fetch_started(request, now);
+                }
             }
             tick_guard.phase("duty-sweep");
             // --- the seat's re-send: its own receipts, while their panels stand (fix (4)) ---
@@ -13827,6 +13849,7 @@ impl PalwPanelService {
                 && ready.roots.trace_root == first.trace_root)
                 .then_some(ready)
         });
+        let tried_provider = provider.is_some();
         let result = offload_shared(backend, move |b| {
             let (provider_roots, provider_bytes, _provider_admission) = match provider {
                 Some(ready) => (Some(ready.roots), Some(ready.material.bytes), ready.material.http_admission),
@@ -13856,13 +13879,14 @@ impl PalwPanelService {
         let (built, _held_for_the_answers, provider_roots) = match result {
             Ok(result) => result,
             Err(why) => {
-                if !self.config.evidence_provider_http.is_empty()
+                if !tried_provider
+                    && self.has_evidence_providers()
                     && let Some(carrier) = court_carrier
                     && let Some(roots) = self.provider_claim_roots(network_domain, claim, Some(carrier))
                     && roots.execution_root == first.execution_root
                     && roots.trace_root == first.trace_root
                 {
-                    self.provider_court_request.lock().unwrap().get_or_insert((claim, carrier, roots));
+                    return Err(PalwDaClaimHoldV1::ProviderMaterial(why));
                 }
                 return Err(PalwDaClaimHoldV1::Material(why));
             }
@@ -15574,11 +15598,12 @@ impl PalwPanelService {
     }
 
     /// Reserve before spawning so even a saturated blocking executor queues
-    /// at most one HTTP job. Its result holds the slot until it is consumed.
-    fn spawn_provider_http_fetch<T: Send + 'static>(
+    /// at most one provider job. Its result holds the slot until it is consumed.
+    fn spawn_provider_fetch<T: Send + 'static>(
         &self,
         claim: Hash64,
         roots: misaka_palw_remote::evidence::ClaimRoots,
+        court_directories: Vec<PathBuf>,
         finish: impl FnOnce(Result<FetchedProviderMaterialV1, String>) -> T + Send + 'static,
     ) -> Result<(std::time::Instant, tokio::task::JoinHandle<T>), String> {
         use kaspa_core::memory_budget::{MemoryClass, global_memory_budget};
@@ -15595,32 +15620,38 @@ impl PalwPanelService {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
         let task = tokio::task::spawn_blocking(move || {
             finish(
-                misaka_palw_remote::transport::fetch_verifier_http_material_v1(&endpoints, claim, &roots, &limits, deadline)
-                    .map(|(bytes, report)| FetchedProviderMaterialV1 { bytes, report, http_admission: Some((lease, permit)) })
-                    .map_err(|error| error.to_string()),
+                misaka_palw_remote::transport::fetch_verifier_court_material_v1(
+                    &court_directories, &endpoints, claim, &roots, &limits, deadline,
+                )
+                .map(|(bytes, report)| FetchedProviderMaterialV1 { bytes, report, http_admission: Some((lease, permit)) })
+                .map_err(|error| error.to_string()),
             )
         });
         Ok((deadline, task))
     }
 
-    fn queue_provider_http_fetch(
+    fn queue_provider_fetch(
         &self,
         claim: Hash64,
         roots: misaka_palw_remote::evidence::ClaimRoots,
         court_carrier: Option<kaspa_consensus_core::BlockHash>,
-    ) {
+    ) -> bool {
         let pending = self.pending_provider_http.clone();
-        if let Err(why) = self.spawn_provider_http_fetch(claim, roots, move |result| match result {
+        // Seat pulls already tried the directory route before entering this slot.
+        let directories = if court_carrier.is_some() { self.config.evidence_provider_dirs.clone() } else { Vec::new() };
+        if let Err(why) = self.spawn_provider_fetch(claim, roots, directories, move |result| match result {
             Ok(material) => {
                 let mut pending = pending.lock().unwrap();
                 debug_assert!(pending.is_none(), "the HTTP admission owns the single-flight slot");
                 *pending =
                     Some(PendingProviderMaterialV1 { claim, roots, material, court_carrier, ready_at: std::time::Instant::now() });
             }
-            Err(why) => debug!("[{PALW_PANEL}] claim {claim}: no HTTP evidence-provider material ({why})"),
+            Err(why) => debug!("[{PALW_PANEL}] claim {claim}: no evidence-provider material ({why})"),
         }) {
-            debug!("[{PALW_PANEL}] claim {claim}: HTTP evidence-provider fetch skipped ({why})");
+            debug!("[{PALW_PANEL}] claim {claim}: evidence-provider fetch skipped ({why})");
+            return false;
         }
+        true
     }
 
     /// A verified provider copy enters the same seat pool and re-execution
@@ -15656,7 +15687,7 @@ impl PalwPanelService {
 
         // The P2P request has already been dispatched. Do not wait on HTTP
         // here: one silent endpoint must not delay later duties in the tick.
-        self.queue_provider_http_fetch(claim, roots, None);
+        self.queue_provider_fetch(claim, roots, None);
     }
 
     /// Fetch and stage a TIR frame original for the existing custodian.
@@ -15676,7 +15707,7 @@ impl PalwPanelService {
             Ok(material) => material,
             Err(why) if self.config.evidence_provider_http.is_empty() => return Err(why),
             Err(_) => {
-                let (deadline, mut task) = self.spawn_provider_http_fetch(claim, roots, |result| result)?;
+                let (deadline, mut task) = self.spawn_provider_fetch(claim, roots, Vec::new(), |result| result)?;
                 let material = match tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), &mut task).await {
                     Ok(result) => result.map_err(|error| error.to_string())??,
                     Err(_) => {

@@ -65,7 +65,13 @@ fn mdc24_authenticated_cut_debt_replay_and_exact_clock() {
     assert!(Book::authenticate(missing, missing.digest().unwrap()).is_err());
     let incomplete = Manifest { retired: &[], ..m };
     assert!(Book::authenticate(incomplete, incomplete.digest().unwrap()).is_err());
+    let blank = Manifest { network: Hash64::default(), ..m };
+    assert!(Book::authenticate(blank, blank.digest().unwrap()).is_err());
     let book = Book::authenticate(m, digest).unwrap();
+    assert_eq!(book.opening_id(h(1), h(2), h(3), 10).unwrap(), digest);
+    for (network, parent, root, at) in [(4, 2, 3, 10), (1, 4, 3, 10), (1, 2, 4, 10), (1, 2, 3, 11)] {
+        assert!(book.opening_id(h(network), h(parent), h(root), at).is_err());
+    }
     assert!(book.check_anchor(h(2), h(3), Profile { max_step_ms: TICK - 1, ..profile() }, cut).is_err());
     assert!(book.check_anchor(h(2), h(4), profile(), cut).is_err());
     assert!(book.check_anchor(h(2), h(3), profile(), cut + 1).is_err());
@@ -161,7 +167,7 @@ fn mdc24_ibd_carriage_preserves_credit_and_rejects_unapproved_opening() {
         let receipt: Receipt = ((h(7), h(8), 0, h(9)), (100, 1, 0, 900, 30), h(10));
         b.write_kernel_row_encoded_v1(TABLE, &index(CLOSE, id), Some(&receipt)).unwrap();
         enqueue(b, trial, 10, id, 900).unwrap();
-        mature(b, trial, PERIOD_MS, 12).unwrap();
+        mature(b, trial, PERIOD_MS, 13).unwrap();
         let clock: Clock = (1, 1 + PERIOD_MS + TICK, p);
         b.write_kernel_row_encoded_v1(TABLE, CLOCK, Some(&clock)).unwrap();
         let root = b.state.state_root();

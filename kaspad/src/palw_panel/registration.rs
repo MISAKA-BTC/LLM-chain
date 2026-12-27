@@ -194,10 +194,12 @@ impl ClassRegistrationV1 {
             } else if let Some((funding_outpoint, funding_entry)) =
                 service.resolve_fee_funding(session, palw_fee_funding_floor_v1()).await
             {
-                if let Some(object) = self.object.clone() {
+                if let Some(object) = self.object.clone()
+                    && let Ok(lease) = service.hold_panel_funding(funding_outpoint)
+                {
                     match service.build_class_registration_tx(&object, funding_outpoint, &funding_entry, current_daa) {
                         Ok(tx) => {
-                            let prepared_carrier = PreparedCarrierV1::new(tx, 0, current_daa);
+                            let prepared_carrier = PreparedCarrierV1::new(tx, 0, current_daa, lease);
                             let txid = prepared_carrier.id();
                             match service.submit_prepared_direct_v1(session, prepared_carrier).await {
                                 Ok(sent_carrier) => {

@@ -1,0 +1,276 @@
+//! Bounded local scheduling offsets. Nothing here can recreate a trial,
+//! reserve funds or make a window eligible. The caller always derives the
+//! active ordinal range from the current chain and the original template.
+use super::{Hash64, PREPARED_CYCLES_AHEAD, bad, bounded_packet, dispatch::Lane};
+use borsh::{BorshDeserialize, BorshSerialize};
+use std::{
+    fs,
+    io::{self, Write},
+    ops::Range,
+    path::{Path, PathBuf},
+};
+
+const WIDTH: usize = PREPARED_CYCLES_AHEAD as usize + 2;
+const LIMIT: usize = 512;
+
+#[derive(Default, Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
+pub(super) struct Window {
+    start: u64,
+    end: u64,
+    pub(super) slots: [u64; WIDTH],
+    pub(super) next_sequence: u64,
+    pub(super) pending: u64,
+    pub(super) signed: u64,
+    pub(super) lane: Lane,
+}
+
+impl Window {
+    fn matches(&self, range: &Range<u64>) -> bool {
+        (self.start, self.end) == (range.start, range.end)
+    }
+
+    fn valid(&self, count: u64, slots: u64) -> bool {
+        if slots == 0 || self.start >= self.end || self.end > count || self.start % slots != 0 || self.end % slots != 0 {
+            return false;
+        }
+        let width = (self.end - self.start) / slots;
+        width <= WIDTH as u64
+            && self.next_sequence < width
+            && (self.start..=self.end).contains(&self.pending)
+            && (self.start..=self.end).contains(&self.signed)
+            && self.slots.iter().enumerate().all(|(i, &n)| if i < width as usize { n < slots } else { n == 0 })
+    }
+}
+
+#[derive(Default, Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
+struct Positions {
+    active: Window,
+    prior: Option<Window>,
+}
+
+#[derive(Default)]
+pub(super) struct Progress {
+    current: Positions,
+    saved: Positions,
+}
+
+fn path(root: &Path, template: Hash64) -> PathBuf {
+    root.join(format!("resident-job-turns-{template}.cursor"))
+}
+
+impl Progress {
+    pub(super) fn open(root: &Path, template: Hash64, count: u64, slots: u64) -> io::Result<Self> {
+        let location = path(root, template);
+        match fs::symlink_metadata(&location) {
+            Ok(m) if !m.is_file() => return Err(bad("invalid Job cursor path")),
+            Ok(m) if m.len() > LIMIT as u64 => return Ok(Self::default()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(e),
+            _ => (),
+        }
+        if let Some(raw) = bounded_packet(&location, LIMIT)?
+            && let Ok((1u8, id, current)) = borsh::from_slice::<(u8, Hash64, Positions)>(&raw)
+            && id == template
+            && current.active.valid(count, slots)
+            && current
+                .prior
+                .is_none_or(|prior| prior.valid(count, slots) && !prior.matches(&(current.active.start..current.active.end)))
+        {
+            return Ok(Self { current, saved: current });
+        }
+        Ok(Self::default())
+    }
+
+    pub(super) fn active(&mut self) -> &mut Window {
+        &mut self.current.active
+    }
+
+    // On A -> B -> A reuse A's turn. If windows overlap, the most recent
+    // per-sequence offset wins, even when that sequence changed index.
+    pub(super) fn select(&mut self, range: Range<u64>, slots: u64) -> io::Result<()> {
+        let old = self.current.active;
+        if old.matches(&range) && old.valid(range.end, slots) {
+            return Ok(());
+        }
+        let mut next = self.current.prior.filter(|w| w.matches(&range)).unwrap_or(Window {
+            start: range.start,
+            end: range.end,
+            pending: range.start,
+            signed: range.start,
+            ..Window::default()
+        });
+        if !next.valid(range.end, slots) {
+            return Err(bad("invalid Job cursor window"));
+        }
+        let step = usize::try_from(slots).map_err(|_| bad("Job cursor slot width exceeds local index"))?;
+        for start in (old.start.max(range.start)..old.end.min(range.end)).step_by(step) {
+            next.slots[((start - range.start) / slots) as usize] = old.slots[((start - old.start) / slots) as usize];
+        }
+        self.current = Positions { active: next, prior: (old.start < old.end).then_some(old) };
+        Ok(())
+    }
+
+    fn save(&mut self, root: &Path, template: Hash64) -> io::Result<()> {
+        if self.current == self.saved {
+            return Ok(());
+        }
+        let location = path(root, template);
+        match fs::symlink_metadata(&location) {
+            Ok(m) if !m.is_file() => return Err(bad("invalid Job cursor path")),
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => (),
+        }
+        let bytes = borsh::to_vec(&(1u8, template, self.current))?;
+        if bytes.len() > LIMIT {
+            return Err(bad("Job cursor exceeds storage bound"));
+        }
+        let mut file = tempfile::NamedTempFile::new_in(root)?;
+        file.write_all(&bytes)?;
+        file.as_file().sync_all()?;
+        file.persist(location).map_err(|e| e.error)?;
+        fs::File::open(root)?.sync_all()?;
+        self.saved = self.current;
+        Ok(())
+    }
+
+    // An error can follow a durable intent. Preserve it and never retry
+    // another signature in this pass, even if writing the hint also fails.
+    pub(super) fn finish<T>(&mut self, root: &Path, template: Hash64, result: io::Result<T>) -> io::Result<T> {
+        if let Err(error) = self.save(root, template) {
+            if result.is_ok() {
+                return Err(error);
+            }
+            kaspa_core::warn!("[palw-tb1-holder] Job cursor: {error}");
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{pending_pass, rotate, source_slots};
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn sparse_funding_reaches_late_slots_after_restarts_and_return_to_prior_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let template = Hash64::from_u64_word(97);
+        let mut seen = BTreeSet::new();
+        for visit in 0..3 {
+            let mut scan = Progress::open(root, template, 262, 131).unwrap();
+            scan.select(0..131, 131).unwrap();
+            let slots = source_slots(scan.active().slots[0], 131).collect::<Vec<_>>();
+            assert_eq!(slots.len(), 64);
+            assert_eq!(slots[0], visit * 64);
+            for slot in slots {
+                scan.active().slots[0] = (slot + 1) % 131;
+                seen.insert(slot);
+            }
+            if visit == 1 {
+                let error = scan.finish::<()>(root, template, Err(io::ErrorKind::WouldBlock.into())).unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+            } else {
+                scan.finish(root, template, Ok(None::<u64>)).unwrap();
+            }
+            let mut other = Progress::open(root, template, 262, 131).unwrap();
+            other.select(131..262, 131).unwrap();
+            assert_eq!(other.active().slots[0], visit);
+            other.active().slots[0] += 1;
+            other.finish(root, template, Ok(())).unwrap();
+        }
+        assert_eq!(seen.len(), 131);
+    }
+
+    #[test]
+    fn two_held_quotes_and_retained_lanes_resume_at_independent_positions() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let id = Hash64::from_u64_word(99);
+        let mut progress = Progress::default();
+        progress.select(100..300, 100).unwrap();
+        let turn = progress.active();
+        for refused in source_slots(turn.slots[0], 100).take(2) {
+            turn.slots[0] = refused + 1;
+        }
+        turn.slots[1] = 77;
+        turn.next_sequence = 1;
+        turn.signed = 164;
+        turn.pending = 108;
+        turn.lane = Lane::Signed;
+        progress.finish(root, id, Ok(())).unwrap();
+        let mut reopened = Progress::open(root, id, 400, 100).unwrap();
+        reopened.select(100..300, 100).unwrap();
+        let restored = *reopened.active();
+        assert_eq!(source_slots(restored.slots[0], 100).next(), Some(2));
+        assert_eq!(restored.next_sequence, 1);
+        assert_eq!(restored.lane, Lane::Signed);
+        assert_eq!(rotate(100..300, restored.signed)[0].start, 164);
+        let pending: BTreeSet<_> = (0..400).collect();
+        assert_eq!(pending_pass(&pending, 100..300, restored.pending), (108..116).collect::<Vec<_>>());
+
+        // The same sequence has moved from the second to the first position.
+        reopened.select(200..400, 100).unwrap();
+        assert_eq!(reopened.active().slots[0], 77);
+        reopened.active().slots[0] = 81;
+        reopened.select(100..300, 100).unwrap();
+        assert_eq!(reopened.active().slots[0], 2);
+        assert_eq!(reopened.active().slots[1], 81);
+        assert_eq!(reopened.active().pending, 108);
+        reopened.select(0..100, 100).unwrap();
+        reopened.select(300..400, 100).unwrap();
+        reopened.select(100..300, 100).unwrap();
+        assert_eq!(reopened.active().slots[0], 0);
+        assert_eq!(reopened.active().pending, 100);
+    }
+
+    #[test]
+    fn malformed_or_foreign_hint_cannot_expand_the_live_template() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let id = Hash64::from_u64_word(10);
+        let location = path(root, id);
+        let mut scan = Progress::default();
+        scan.select(10..20, 10).unwrap();
+        let pos = scan.current;
+        let verify = |bytes: Vec<u8>| {
+            fs::write(&location, bytes).unwrap();
+            assert_eq!(Progress::open(root, id, 30, 10).unwrap().current, Positions::default());
+        };
+        verify(vec![0; LIMIT + 1]);
+        verify(vec![1, 2]);
+        verify(borsh::to_vec(&(2u8, id, pos)).unwrap());
+        verify(borsh::to_vec(&(1u8, Hash64::from_u64_word(11), pos)).unwrap());
+        verify(borsh::to_vec(&(1u8, id, Positions { prior: Some(pos.active), ..pos })).unwrap());
+        for active in [
+            Window { signed: 21, ..pos.active },
+            Window { pending: 9, ..pos.active },
+            Window { next_sequence: 1, ..pos.active },
+            Window { slots: [10; WIDTH], ..pos.active },
+            Window { start: 11, ..pos.active },
+            Window { end: 40, ..pos.active },
+        ] {
+            verify(borsh::to_vec(&(1u8, id, Positions { active, ..pos })).unwrap());
+        }
+        assert!(scan.select(0..10, 0).is_err());
+        assert!(scan.select(0..(WIDTH as u64 + 1) * 10, 10).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_hint_cannot_replace_a_journal_or_mask_a_signing_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let id = Hash64::from_u64_word(42);
+        let journal = root.join("retained");
+        fs::write(&journal, b"original").unwrap();
+        std::os::unix::fs::symlink(&journal, path(root, id)).unwrap();
+        assert!(Progress::open(root, id, 30, 10).is_err());
+        let mut scan = Progress::default();
+        scan.select(0..10, 10).unwrap();
+        let error = scan.finish::<()>(root, id, Err(io::ErrorKind::PermissionDenied.into())).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read(journal).unwrap(), b"original");
+    }
+}

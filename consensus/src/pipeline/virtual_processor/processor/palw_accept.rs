@@ -4239,6 +4239,9 @@ impl VirtualStateProcessor {
         if point == self.genesis.hash && state.last_point().is_none() {
             return Ok(());
         }
+        kaspa_consensus_core::config::params::pq_fence::mainnet::check_restored_state(
+            &self.native_redemption_params_v33, point, state,
+        ).map_err(|why| NativeCoverageV1::unsupported::<Self>("restored Mainnet Falcon registry", why))?;
         #[cfg(feature = "private-integration-config")]
         if self.native_redemption_params_v33.is_paid_devnet() {
             self.native_redemption_params_v33.check_paid_falcon_restore(state)
@@ -4400,6 +4403,8 @@ impl VirtualStateProcessor {
             // The UTXO candidate owner attaches this once, alongside its accepted order.
             exec_carrier: None,
             exec_schedule_policy,
+            exec_schedule_tb1_partition: exec_schedule_policy.and_then(|_| self.native_redemption_params_v33
+                .palw_tb1_stage_capacity_policy().map(|stage| stage.partition.0)),
             testnet_winner_contracts: testnet_common_tb1
                 && self.native_redemption_params_v33.palw_ticket_qualified_panel_active_at(daa_score),
             private_common_admission: common_admission && point.block != self.genesis.hash,
@@ -4427,6 +4432,7 @@ impl VirtualStateProcessor {
             common_admission_from_daa: self.common_admission_from_daa_v1(),
             t12_model_authority_cut: self.native_redemption_params_v33.palw_t12_model_authority.map(|f| f.activation_daa),
             autonomous_genesis_models: if common_admission { self.autonomous_genesis_models.clone() } else { None },
+            genesis_work_v1: self.native_redemption_params_v33.palw_genesis_work_v1.clone(),
             model_review_limit_daa: governance.map(|p| p.max_retirement_review_daa),
             model_evidence_window_daa: governance.map(|p| p.evidence_window_daa),
             common_admission_kernel: common_admission.then(|| kaspa_consensus_core::palw_tb1::mad2_admission::registration::active_kernel(&self.native_redemption_params_v33, daa_score)).flatten(),

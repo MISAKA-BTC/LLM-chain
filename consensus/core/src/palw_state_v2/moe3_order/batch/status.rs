@@ -13,8 +13,8 @@ impl PalwChainStateV2 {
                 .map_err(|_| DeltaMismatch("bad auction clock"))?;
         value["burnOnly"] = json!(burn_only_book(route));
         if profile.listing.is_some() {
-            value["period"]=Value::Null;
-            value["contract"]=json!("listing-clob-v1");
+            value["period"] = Value::Null;
+            value["contract"] = json!("listing-clob-v1");
         }
         let migration = mdc::history::migration(Hash64::from_bytes(route.header.policy.network_domain), profile)?;
         value["reservedBudget"] = json!(profile.budget_with_history(open_count(self) as u64, migration));
@@ -28,7 +28,7 @@ impl PalwChainStateV2 {
                 "reserved30d":held,"issued30d":paid});
         }
         if let Some(id) = id {
-            value["order"] = self.auction_order_row(id)?;
+            value["order"] = self.auction_order_row(profile, id)?;
         }
         Ok(value)
     }
@@ -36,7 +36,10 @@ impl PalwChainStateV2 {
     /// Read the requested rows against one clock and one replay of the MDC ledger.
     /// The caller must still verify that every order belongs to the same clearing.
     pub fn auction_orders(&self, ids: &[Hash64]) -> Result<Value, PalwStateV2Error> {
-        let raw = self.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, CLOCK.to_vec())))
+        let raw = self
+            .kernel_route
+            .as_ref()
+            .and_then(|r| r.aux.get(&(TABLE, CLOCK.to_vec())))
             .ok_or(DeltaMismatch("missing auction clock"))?;
         let (_, _, p): Clock = borsh::from_slice(raw).map_err(|_| DeltaMismatch("bad auction clock"))?;
         if ids.is_empty() || ids.len() > p.max_orders as usize || ids.iter().collect::<BTreeSet<_>>().len() != ids.len() {
@@ -47,33 +50,63 @@ impl PalwChainStateV2 {
             "maxOrders":p.max_orders,"maxLots":p.max_lots});
         let mut orders = serde_json::Map::new();
         for &id in ids {
-            orders.insert(id.to_string(), self.auction_order_row(id)?);
+            orders.insert(id.to_string(), self.auction_order_row(p, id)?);
         }
+        self.round_seller_totals(ids, &mut orders)?;
         snapshot["orders"] = Value::Object(orders);
         Ok(snapshot)
     }
 
-    fn auction_order_row(&self, id: Hash64) -> Result<Value, PalwStateV2Error> {
+    /// One order under the exact book installed on this selected state.
+    /// No full-board scan, MDC replay, or substitution of today's profile.
+    pub fn checked_auction_order(&self, expected: Profile, id: Hash64) -> Result<Value, PalwStateV2Error> {
         let route = self.kernel_route.as_ref().ok_or(DeltaMismatch("missing auction state"))?;
-        if let Some(result)=venue::order_view(route,id)? {return Ok(result);}
+        let (start, current, saved): Clock = route.aux_row(TABLE, CLOCK).ok_or(DeltaMismatch("missing auction clock"))?;
+        if !expected.valid() || saved != expected || start > current || id == Hash64::default() {
+            return Err(DeltaMismatch("order query differs from selected book"));
+        }
+        self.auction_order_row(saved, id)
+    }
+
+    fn auction_order_row(&self, p: Profile, id: Hash64) -> Result<Value, PalwStateV2Error> {
+        let route = self.kernel_route.as_ref().ok_or(DeltaMismatch("missing auction state"))?;
+        if let Some(result) = venue::order_view(route, id)? {
+            return Ok(result);
+        }
         let row = |prefix: &[u8]| route.aux.get(&(TABLE, index(prefix, id)));
         let corrupt = || DeltaMismatch("inconsistent auction result");
         Ok(match (row(OPEN), row(CANCEL), row(FILL)) {
             (None, None, None) => json!({"status":"not-found"}),
             (Some(raw), None, None) => {
-                let ((model, owner, period, buy), (tick, lots, max_fee, expires), (deadline, registered)) = decode(raw)?;
+                let pending = decode(raw)?;
+                let ((model, owner, period, buy), (tick, lots, max_fee, expires), (deadline, registered)) = pending;
+                if period == venue::CONTINUOUS && p.listing.is_some() {
+                    return Err(corrupt());
+                }
+                let held = limit(pending).reservation(p.rules()).map_err(|_| corrupt())?;
                 // Report the actual origin even when the book no longer pays a creator.
                 let registered = if burn_only_book(route) {
-                    if registered { return Err(corrupt()); }
+                    if registered {
+                        return Err(corrupt());
+                    }
                     self.class(&model).ok_or_else(corrupt)?.registrant_bond.is_some()
-                } else { registered };
+                } else {
+                    registered
+                };
                 let (cash, atoms) = reservations::balances(self, model, owner)?;
                 json!({"ownerReservedSompi":cash.to_string(),"ownerReservedModelAtoms":atoms.to_string(),"status":"open","model":model,"owner":owner,"period":period,"buy":buy,"tick":tick,
-                    "lots":lots,"maxFeeSompi":max_fee,"expiresMs":expires,"deadlineDaa":deadline,"registered":registered})
+                    "lots":lots,"maxFeeSompi":max_fee,"expiresMs":expires,"deadlineDaa":deadline,"registered":registered,
+                    "orderId":id,"settlement":"provisional","lotAtoms":p.lot_atoms.to_string(),"filledLots":0,
+                    "remainingLots":lots,"unfilledLots":lots,"heldSompi":held.sompi,"heldAtoms":held.atoms.to_string(),
+                    "releasedSompi":0,"releasedAtoms":"0","feeSompi":0})
             }
             (None, Some(raw), None) => {
                 let (block, tx): (Hash64, Hash64) = borsh::from_slice(raw).map_err(|_| corrupt())?;
-                json!({"status":"cancelled","block":block,"cancelTransaction":tx})
+                // Historical auction CANCEL retained only these two identities.
+                // No order quantity, refund or signed expiry can be recovered.
+                json!({"status":"cancelled","block":block,"cancelBlock":block,"cancelTransaction":tx,"orderId":id,
+                    "remainingLots":0,"heldSompi":0,"heldAtoms":"0","feeSompi":0,"settlement":"provisional",
+                    "releasedSompi":null,"releasedAtoms":null,"unfilledLots":null,"expiresMs":null,"deadlineDaa":null})
             }
             (None, None, Some(raw)) => {
                 let ((receipt, owner, buy), (lots, filled, sompi, atoms)): Outcome = borsh::from_slice(raw).map_err(|_| corrupt())?;
@@ -83,13 +116,95 @@ impl PalwChainStateV2 {
                 if receipt_id(block, model, period, root) != receipt || filled > lots || (buy && atoms != 0) || (!buy && sompi != 0) {
                     return Err(corrupt());
                 }
-                json!({"status":"closed","owner":owner,"buy":buy,"lots":lots,"filledLots":filled,
-                    "releasedSompi":sompi,"releasedAtoms":atoms.to_string(),"clearing":{
-                        "receipt":receipt,"block":block,"model":model,"period":period,"priceSompi":price,
-                        "crossedLots":matched,"poolLots":pool,"burnSompi":burn,"creatorSompi":creator,
-                        "inputRoot":root,"fillsRoot":fills}})
+                let rate = auction_rate(route, model);
+                let unit = rate.fees(100).net;
+                let tick = price / unit;
+                if price % unit != 0
+                    || lots == 0
+                    || lots > p.max_lots
+                    || tick > u64::from(p.max_tick)
+                    || (filled != 0 && price == 0)
+                    || (p.listing.is_some() && period >= u64::from(crate::palw_model_market_v1::moe3::auction::listing::ROUNDS))
+                    || (!buy && Some(atoms) != u128::from(lots - filled).checked_mul(p.lot_atoms))
+                {
+                    return Err(corrupt());
+                }
+                let gross = filled.checked_mul(if buy { tick * 100 } else { price }).ok_or_else(corrupt)?;
+                let fees = rate.fees(gross);
+                // Sellers settle once per owner/round. A per-order floor
+                // can differ from the actual marginal fee by one sompi.
+                let exact = buy
+                    || matched.checked_add(pool) == Some(filled)
+                    || (gross % 20 == 0 && (rate != Creator::LegacyRegistered || gross % 100 == 0));
+                let mut result = json!({"status":"closed","owner":owner,"buy":buy,"lots":lots,"filledLots":filled,
+                    "model":model,"orderId":id,"remainingLots":0,"unfilledLots":lots-filled,"heldSompi":0,"heldAtoms":"0",
+                    "lotAtoms":p.lot_atoms.to_string(),"settlement":"provisional","expiresMs":null,"deadlineDaa":null,
+                    "priceSompi":(filled>0).then_some(price),"grossSompi":gross,
+                    "feeScope":if buy {"order"}else{"owner-round"},"feeSompi":exact.then_some(gross-fees.net),
+                    "burnSompi":exact.then_some(fees.burn),"creatorSompi":exact.then_some(fees.registrant),
+                    "sellerNetSompi":(!buy && exact).then_some(fees.net),
+                    "releasedSompi":sompi,"releasedAtoms":atoms.to_string()});
+                result["clearing"] = json!({"receipt":receipt,"block":block,"model":model,"period":period,"priceSompi":price,
+                    "crossedLots":matched,"poolLots":pool,"burnSompi":burn,"creatorSompi":creator,
+                    "inputRoot":root,"fillsRoot":fills});
+                if buy {
+                    let reserve = gross.checked_add(sompi).ok_or_else(corrupt)?;
+                    let scale = lots.checked_mul(100).ok_or_else(corrupt)?;
+                    let limit = reserve / scale;
+                    if reserve % scale != 0 || limit == 0 || limit > u64::from(p.max_tick) || (filled > 0 && limit < tick) {
+                        return Err(corrupt());
+                    }
+                    result["priceImprovementSompi"] = json!(filled * 100 * limit - gross);
+                }
+                result
             }
             _ => return Err(corrupt()),
         })
+    }
+
+    // The FILL index is keyed by order, not owner. A bounded multi-order
+    // request can prove it has every fill of a round by its clearing volumes.
+    // Never search the whole historical book to complete a partial request.
+    fn round_seller_totals(&self, ids: &[Hash64], rows: &mut serde_json::Map<String, Value>) -> Result<(), PalwStateV2Error> {
+        let bad = || DeltaMismatch("inconsistent auction owner totals");
+        let route = self.kernel_route.as_ref().ok_or_else(bad)?;
+        let mut rounds = BTreeMap::<Hash64, (u64, u64)>::new();
+        let mut sales = BTreeMap::<(Hash64, Hash64), u64>::new();
+        let mut sellers = Vec::new();
+        for &id in ids {
+            let Some(raw) = route.aux.get(&(TABLE, index(FILL, id))) else { continue };
+            let ((receipt, owner, buy), (_, filled, _, _)): Outcome = borsh::from_slice(raw).map_err(|_| bad())?;
+            let ((_, model, _, _), (price, _, _, _, _), _): Receipt = route.aux_row(TABLE, &index(CLOSE, receipt)).ok_or_else(bad)?;
+            let round = rounds.entry(receipt).or_default();
+            let side = if buy { &mut round.0 } else { &mut round.1 };
+            *side = side.checked_add(filled).ok_or_else(bad)?;
+            if buy || filled == 0 {
+                continue;
+            }
+            let total = sales.entry((receipt, owner)).or_default();
+            *total = total.checked_add(filled.checked_mul(price).ok_or_else(bad)?).ok_or_else(bad)?;
+            sellers.push((id, receipt, owner, model));
+        }
+        for (id, receipt, owner, model) in sellers {
+            let (_, (_, matched, pool, _, _), _): Receipt = route.aux_row(TABLE, &index(CLOSE, receipt)).ok_or_else(bad)?;
+            let (bids, asks) = rounds[&receipt];
+            if bids.min(asks) != matched || bids.abs_diff(asks) != pool {
+                continue;
+            }
+            let gross = sales[&(receipt, owner)];
+            let fees = auction_rate(route, model).fees(gross);
+            let row = rows.get_mut(&id.to_string()).ok_or_else(bad)?;
+            row["ownerRoundSale"] = json!({"grossSompi":gross,"burnSompi":fees.burn,"creatorSompi":fees.registrant,
+                "feeSompi":gross-fees.net,"sellerNetSompi":fees.net});
+        }
+        Ok(())
+    }
+}
+
+fn auction_rate(route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1, model: Hash64) -> Creator {
+    if burn_only_book(route) || route.aux.contains_key(&(TABLE, key(b'z', model.as_byte_slice()))) {
+        Creator::Genesis
+    } else {
+        Creator::LegacyRegistered
     }
 }

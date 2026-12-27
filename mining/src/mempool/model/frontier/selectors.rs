@@ -210,6 +210,13 @@ impl TemplateTransactionSelector for SequenceSelector {
     }
 
     fn reject_selection(&mut self, tx_id: TransactionId) {
+        self.reject_selection_for_refill(tx_id);
+        self.overall_rejections += 1;
+    }
+
+    // Policy deferrals free occupation exactly once, without counting a
+    // valid transaction against the build's validation-failure threshold.
+    fn reject_selection_for_refill(&mut self, tx_id: TransactionId) {
         // Lazy-create the map only when there are actual rejections
         let selected_map =
             self.selected_map.get_or_insert_with(|| self.selected_vec.iter().map(|tx| (tx.tx_id, (tx.mass, tx.is_shard))).collect());
@@ -222,7 +229,6 @@ impl TemplateTransactionSelector for SequenceSelector {
         if is_shard {
             self.shard_cap.release(mass);
         }
-        self.overall_rejections += 1;
     }
 
     fn is_successful(&self) -> bool {

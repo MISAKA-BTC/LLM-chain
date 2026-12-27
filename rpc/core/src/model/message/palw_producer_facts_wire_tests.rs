@@ -31,6 +31,7 @@ fn v4_response() -> GetPalwProducerFactsResponse {
         // "defaulted" — the field's own default is false and a lost field would pass silently.
         fp_decode_rules_armed: true,
         locked_bond_outpoints: vec![format!("{}:0", "aa".repeat(64)), format!("{}:7", "bb".repeat(64))],
+        exclusive_fee_outpoints: vec![format!("{}:7", "bb".repeat(64))],
         // Version 5 and 6 fields, non-default so a lost field cannot pass as a carried one.
         palw_retention_dir: "/var/lib/misaka/palw".to_string(),
         panel_da_armed: true,
@@ -65,6 +66,7 @@ fn the_producer_facts_survive_the_borsh_round_trip() {
     assert!(back.fp_decode_constraint_armed, "ADR-0096 D8: an entrance that loses this serves a committed format nobody replays");
     assert!(back.prompt_ids_merkle && !back.class_prompt_ids_merkle, "ADR-0118 D3: the class's form is its own field");
     assert_eq!(back.locked_bond_outpoints, response.locked_bond_outpoints, "the must-not-spend set must not shorten");
+    assert_eq!(back.exclusive_fee_outpoints, response.exclusive_fee_outpoints);
     assert_eq!(back.class_target, response.class_target);
     assert_eq!(back.bond_exposure_ceiling, response.bond_exposure_ceiling);
     assert_eq!(back.not_ready_reason, response.not_ready_reason);
@@ -199,4 +201,35 @@ fn a_version_three_writer_reads_as_decode_rules_dormant() {
         (r.bond_reserved_exposure.as_str(), 0, "0"),
         "a pre-P6 peer: its one ledger, no floor, no accuser ledger"
     );
+}
+
+#[test]
+fn exclusive_fee_suffix_keeps_legacy_wallet_union_and_rejects_truncation() {
+    let response = v4_response();
+    let mut bytes = Vec::new();
+    Serializer::serialize(&response, &mut bytes).unwrap();
+    let mut suffix = Vec::new();
+    store!(Vec<String>, &response.exclusive_fee_outpoints, &mut suffix).unwrap();
+    assert!(bytes.ends_with(&suffix));
+    bytes.truncate(bytes.len() - suffix.len());
+    assert!(<GetPalwProducerFactsResponse as Deserializer>::deserialize(&mut bytes.as_slice()).is_err());
+    let mut old = Vec::new();
+    store!(u16, &9, &mut old).unwrap();
+    let prefix = old.len();
+    old.extend_from_slice(&bytes[prefix..]);
+    let back = <GetPalwProducerFactsResponse as Deserializer>::deserialize(&mut old.as_slice()).unwrap();
+    assert_eq!(back.locked_bond_outpoints, response.locked_bond_outpoints);
+    assert_eq!(back.bond_accuser_exposure, response.bond_accuser_exposure);
+    assert!(back.exclusive_fee_outpoints.is_empty());
+}
+
+#[test]
+fn exclusive_fee_json_is_optional_on_old_nodes() {
+    let original = v4_response();
+    let mut json = serde_json::to_value(&original).unwrap();
+    assert_eq!(json["exclusiveFeeOutpoints"][0], original.exclusive_fee_outpoints[0]);
+    json.as_object_mut().unwrap().remove("exclusiveFeeOutpoints");
+    let back: GetPalwProducerFactsResponse = serde_json::from_value(json).unwrap();
+    assert!(back.exclusive_fee_outpoints.is_empty());
+    assert_eq!(back.locked_bond_outpoints, original.locked_bond_outpoints);
 }

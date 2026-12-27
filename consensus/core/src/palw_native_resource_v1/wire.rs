@@ -613,3 +613,10 @@ impl NativeWireScanV1 for crate::tx::ScriptPublicKey {
         u16::scan_native_wire_v1(reader)?.merge(Vec::<u8>::scan_native_wire_v1(reader)?)
     }
 }
+
+// Whole Court preimages use the Borsh layouts of the accepted transactions,
+// including the persisted (separately rechecked) ID and atomic mass.
+wire_struct!(crate::tx::TransactionInput; crate::tx::TransactionOutpoint, Vec<u8>, u64, u8);
+wire_struct!(crate::tx::TransactionOutput; u64, crate::tx::ScriptPublicKey);
+wire_struct!(crate::tx::Transaction; u16, Vec<crate::tx::TransactionInput>, Vec<crate::tx::TransactionOutput>,
+    u64, crate::subnets::SubnetworkId, u64, Vec<u8>, crate::tx::TransactionMass, crate::Hash64);

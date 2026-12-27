@@ -14,6 +14,7 @@ import subprocess as sp
 import time
 
 import testnet12_stopped_db_backup as cold
+from testnet12_tb1_maintenance import MaintenanceHold, before_build_stop
 
 
 def state(unit):
@@ -26,6 +27,19 @@ def build(unit, command, cancelled):
     original = state(unit)
     print(unit, 'prior state', original, flush=True)
     cold.require(original in ('active', 'inactive'), 'unstable service')
+    # Outside the recovery block: a refused stop must not issue even
+    # an idempotent start, including when the RPC projection is missing.
+    if original == 'active':
+        if cancelled:
+            return 128 + cancelled[0]
+        try:
+            before_build_stop(unit)
+        except Exception as error:
+            reason = str(error) if isinstance(error, MaintenanceHold) else type(error).__name__
+            print(unit, 'maintenance deferred before stop:', reason, flush=True)
+            return os.EX_TEMPFAIL
+        if cancelled:
+            return 128 + cancelled[0]
     try:
         if original == 'active':
             sp.run(['systemctl', 'stop', unit], check=True)

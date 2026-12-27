@@ -8,6 +8,9 @@ use crate::{
 };
 use std::io;
 
+mod selection;
+pub use selection::ReservablePermits;
+
 pub(in crate::palw_state_v2) const PREFIX: &[u8] = b"EXEC/tx-budget/v2/";
 
 pub(in crate::palw_state_v2) const COUNT: &[u8] = b"EXEC/tx-budget-count/v2";
@@ -50,15 +53,25 @@ pub(in crate::palw_state_v2) struct Budget {
 crate::palw_native_resource_v1::wire::wire_struct!(Budget;
     Hash64, Hash64, Hash64, PalwBondKeyV2, Hash64, Hash64, u64, u64, u64, u64);
 
+/// Index lookup only. The result does not attest issuance or eligibility.
+pub fn permit_budget_id(id: Hash64) -> Hash64 {
+    child_id(id, u16::MAX)
+}
+
 /// The high 496 bits index a budget. The remaining 16 bits are the big-endian
 /// child number. Allocation and credit-set v2 commit all 64 bytes.
 pub fn permit_id(budget: Hash64, index: u16, allocation: Hash64) -> Option<Hash64> {
     if budget.as_byte_slice()[62..] != [0xff, 0xff] || index >= tx_policy(allocation)?.0 {
         return None;
     }
+    Some(child_id(budget, index))
+}
+
+// Inputs already checked by permit_id or the bounded local inventory.
+fn child_id(budget: Hash64, index: u16) -> Hash64 {
     let mut bytes = budget.as_bytes();
     bytes[62..].copy_from_slice(&index.to_be_bytes());
-    Some(Hash64::from_bytes(bytes))
+    Hash64::from_bytes(bytes)
 }
 
 fn row(id: Hash64) -> Vec<u8> {
@@ -120,7 +133,10 @@ pub(super) fn owner(route: &PalwKernelRouteStateV1, id: Hash64, purpose: ExecPur
 impl Budget {
     fn verify(&self, state: &PalwChainStateV2) -> io::Result<Hash64> {
         let contract = state.gc2_minimal_contract()?.ok_or_else(invalid)?;
-        let policy = contract.schedule;
+        self.verify_with_policy(state, &contract.schedule)
+    }
+
+    fn verify_with_policy(&self, state: &PalwChainStateV2, policy: &SchedulePolicy) -> io::Result<Hash64> {
         if policy.purpose_domain != self.profile
             || policy.allocation_policy != self.allocation
             || self.issued.checked_add(policy.credit_lifetime_daa) != Some(self.expiry)
@@ -174,13 +190,22 @@ impl Budget {
     }
 
     fn live(&self, state: &PalwChainStateV2) -> bool {
-        state.model_safety_predecessor(self.model).map(|(_, n)| n) == Some(self.safety)
+        self.checked_live(state).unwrap_or(false)
+    }
+
+    fn checked_live(&self, state: &PalwChainStateV2) -> io::Result<bool> {
+        Ok(state.model_safety_predecessor(self.model).map(|(_, n)| n) == Some(self.safety)
             && state.model_burn_receipt(self.model).map_or(0, |r| r.generation()) == self.pause
             && !state.common_model_stopped(self.model)
-            && state.fast_final_contract_exists(self.claim).unwrap_or(false)
-            && state.fast_final_provisional_award_allowed(self.claim).unwrap_or(false)
-            && state.minimal_failed_review(self.claim).is_ok_and(|r| r.is_none())
-            && state.minimal_work_fault(self.claim).is_ok_and(|r| r.is_none())
+            && state.fast_final_contract_exists(self.claim)?
+            && state.fast_final_provisional_award_allowed(self.claim)?
+            && state.minimal_failed_review(self.claim)?.is_none()
+            && state.minimal_work_fault(self.claim)?.is_none())
+    }
+
+    fn producer_active(&self, state: &PalwChainStateV2, daa: u64, cut: Option<u64>) -> bool {
+        state.model_mining_authorized_at_cut(self.model, daa, cut)
+            && state.bond(&self.miner).is_some_and(|m| m.status == PalwBondStatusV2::Active)
     }
 }
 
@@ -293,39 +318,58 @@ impl PalwChainStateV2 {
     /// Cap observation cost before walking the table. Never truncate a response
     /// since a partial inventory cannot demonstrate exhaustion.
     pub fn exec_tx_budget_claims_bounded(&self, maximum_sources: u64) -> io::Result<Vec<Hash64>> {
-        let Some(route) = &self.kernel_route else { return Ok(Vec::new()) };
+        let mut live = Vec::new();
+        self.visit_live_tx_budgets(maximum_sources, None, |_, _, b, _| {
+            live.try_reserve(1).map_err(io::Error::other)?;
+            live.push((b.expiry, b.claim));
+            Ok(())
+        })?;
+        live.sort_unstable();
+        Ok(live.into_iter().map(|(_, claim)| claim).collect())
+    }
+
+    // Read the adopted contract once for an immutable snapshot. Callers
+    // must discard their local accumulation on any error, never return
+    // a prefix of the authenticated inventory as a complete result.
+    fn visit_live_tx_budgets(
+        &self,
+        maximum_sources: u64,
+        selected: Option<&SchedulePolicy>,
+        mut visit: impl FnMut(&PalwKernelRouteStateV1, u64, &Budget, Hash64) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let Some(route) = &self.kernel_route else { return Ok(()) };
         let expected = source_count(route)?;
+        let mut rows = route.aux.range((TABLE, PREFIX.to_vec())..).take_while(|((table, k), _)| *table == TABLE && k.starts_with(PREFIX));
         if expected == 0 {
-            return Ok(Vec::new());
+            return if rows.next().is_some() { Err(invalid()) } else { Ok(()) };
         }
         let policy = self.gc2_minimal_contract()?.ok_or_else(invalid)?.schedule;
+        if selected.is_some_and(|configured| *configured != policy) {
+            return Err(invalid());
+        }
         if expected > maximum_sources || expected > limit(&policy) || tx_policy(policy.allocation_policy).is_none() {
             return Err(invalid());
         }
         let daa = self.last_point().ok_or_else(invalid)?.daa_score;
         let mut count = 0;
-        let mut live = Vec::new();
-        for ((table, k), raw) in route.aux.range((TABLE, PREFIX.to_vec())..) {
-            if *table != TABLE || !k.starts_with(PREFIX) {
-                break;
-            }
+        for ((_, k), raw) in rows {
             count += 1;
             if count > expected {
                 return Err(invalid());
             }
             let b: Budget = borsh::from_slice(raw)?;
-            if b.issued <= daa && daa <= b.expiry && b.live(self) {
-                if *k != row(b.verify(self)?) {
+            if b.issued <= daa && daa <= b.expiry && b.checked_live(self)? {
+                let id = b.verify_with_policy(self, &policy)?;
+                if *k != row(id) {
                     return Err(invalid());
                 }
-                live.push((b.expiry, b.claim));
+                visit(route, daa, &b, id)?;
             }
         }
         if count != expected {
             return Err(invalid());
         }
-        live.sort_unstable();
-        Ok(live.into_iter().map(|(_, claim)| claim).collect())
+        Ok(())
     }
 
     pub fn exec_tx_budget(&self, claim: Hash64, policy: &SchedulePolicy) -> io::Result<Option<BudgetView>> {
@@ -339,7 +383,7 @@ impl PalwChainStateV2 {
         }
         let daa = self.last_point().ok_or_else(invalid)?.daa_score;
         let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
-        let live = b.live(self);
+        let live = b.checked_live(self)?;
         let mut view = BudgetView {
             budget: id,
             final_id: b.final_id,
@@ -391,8 +435,7 @@ impl PalwChainStateV2 {
                 || daa > b.expiry
                 || self.exec_credit_terminal(id)
                 || !b.live(self)
-                || !self.model_mining_authorized_at_cut(b.model, daa, cut)
-                || self.bond(&b.miner).is_none_or(|m| m.status != PalwBondStatusV2::Active)
+                || !b.producer_active(self, daa, cut)
             {
                 return Err(bad);
             }

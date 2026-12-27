@@ -71,6 +71,8 @@ const ONE_GIGABYTE: f64 = 1_000_000_000.0;
 
 use crate::args::{Args, NodeProfile, VPS_8GB_MIN_SYSTEM_MEMORY_BYTES};
 
+use kaspa_consensus_core::config::params::mainnet_activation;
+
 const DEFAULT_DATA_DIR: &str = "datadir";
 const CONSENSUS_DB: &str = "consensus";
 const UTXOINDEX_DB: &str = "utxoindex";
@@ -604,12 +606,17 @@ pub(crate) fn create_core_with_runtime_inner(
     let params = {
         let params: Params = private_config.as_ref().map(|config| config.params.clone()).unwrap_or_else(|| network.into());
         match &args.override_params_file {
-            Some(path) => {
-                if network.is_mainnet() {
-                    println!("Overriding params on mainnet is not allowed.");
+            Some(path) if network.is_mainnet() => {
+                if private_config.is_some() || args.palw_drill_genesis_salt.is_some() || args.palw_drill_write_keyring.is_some() {
+                    eprintln!("Mainnet public activation cannot use a private configuration or drill");
                     exit(1);
                 }
-
+                mainnet_activation::load(params, std::path::Path::new(path)).unwrap_or_else(|err| {
+                    eprintln!("Invalid Mainnet public activation: {err}");
+                    exit(1);
+                })
+            }
+            Some(path) => {
                 let file_content = fs::read_to_string(path).unwrap_or_else(|err| {
                     println!("Failed to read override params file '{}': {}", path, err);
                     exit(1);
@@ -718,6 +725,37 @@ pub(crate) fn create_core_with_runtime_inner(
         }
     }
 
+    let gc2_recovery = kaspa_consensus::model::stores::gc2_bootstrap::recovery::using_pinned_generation(&config.params);
+    if gc2_recovery && (args.reset_db || args.palw_verified_resync || config.is_archival || wal_dir.is_some()) {
+        eprintln!("GC2 recovery requires the incumbent DB, pruning and a generation-local WAL. Reset and separate resync cannot be combined with recovery.");
+        exit(1);
+    }
+
+    // Private runners can add a holder after parsing. Reject a mixed role
+    // before opening any custody, even for a caller bypassing the CLI.
+    let tb1_duty_transfer = args.palw_tb1_duty_transfer.as_deref().map(|spec| {
+        args.check_tb1_duty_transfer().unwrap_or_else(|error| panic!("invalid TB1 duty transfer: {error}"));
+        crate::palw_tb1_holder::DutyTransfer::open(&config.params, std::path::Path::new(spec))
+            .unwrap_or_else(|error| panic!("could not pin TB1 duty transfer: {error}"))
+    });
+    let tb1_standby = args.palw_tb1_standby.as_deref().map(|spec| {
+        assert!(args.palw_tb1_holder_dir.is_none() && args.palw_tb1_enroll_dir.is_none() && args.palw_court_worker_dir.is_none(),
+            "a standby must not start another custody service");
+        #[cfg(feature = "private-integration-config")]
+        assert!(args.private_extra_tb1_holder_dir.is_none(), "standby conflicts with a second holder");
+        crate::palw_tb1_holder::Standby::open(&config.params, spec)
+            .unwrap_or_else(|error| panic!("could not pin TB1 standby: {error}"))
+    });
+    let app_dir = get_app_dir_from_args(args);
+    let db_dir = app_dir.join(network.to_prefixed()).join(DEFAULT_DATA_DIR);
+    if let Err(error) = crate::gc2_bootstrap::validate_custody_paths(
+        &config.params, args, &db_dir, &app_dir.join(network.to_prefixed()),
+        tb1_standby.as_ref().map(|standby| standby.root()),
+        tb1_duty_transfer.as_ref().map(|transfer| transfer.protected_paths()),
+    ) {
+        eprintln!("GC2 storage separation check failed before opening writable databases: {error}");
+        exit(1);
+    }
     let court_worker = args.palw_court_worker_dir.as_ref().map(|dir| {
         crate::palw_tb1_holder::ConfiguredHolder::open_public(&config.params, std::path::Path::new(dir))
             .unwrap_or_else(|error| panic!("could not start configured public Court worker: {error}"))
@@ -726,8 +764,6 @@ pub(crate) fn create_core_with_runtime_inner(
         crate::palw_tb1_holder::ConfiguredHolder::open(&config.params, std::path::Path::new(dir))
             .unwrap_or_else(|error| panic!("could not start configured TB1 holder: {error}"))
     });
-    let app_dir = get_app_dir_from_args(args);
-    let db_dir = app_dir.join(network.to_prefixed()).join(DEFAULT_DATA_DIR);
     // ADR-0152 §8.2 (P2-12): the app-directory guard again, before any database opens — for an
     // entry point that reached here without `create_core`'s pre-flight. A drill never opens a
     // directory holding another node's data, and a public node never opens a drill's.
@@ -891,6 +927,10 @@ pub(crate) fn create_core_with_runtime_inner(
             .unwrap_or_else(|e| panic!("could not resume verified resync: {e}"))
     };
 
+    if gc2_recovery && resync_aside.is_some() {
+        eprintln!("GC2 recovery held while another verified resync owns the prior generation.");
+        exit(1);
+    }
     let consensus_db_dir = db_dir.join(CONSENSUS_DB);
     let utxoindex_db_dir = db_dir.join(UTXOINDEX_DB);
     let meta_db_dir = db_dir.join(META_DB);
@@ -925,10 +965,11 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
         log_dir: runtime.log_dir.as_ref().map(PathBuf::from),
         wal_dir: wal_dir.clone(),
         #[cfg(unix)]
-        qf1_holder_dir: args.palw_tb1_holder_dir.as_ref().map(PathBuf::from),
+        qf1_holder_dir: args.palw_tb1_holder_dir.as_ref().map(PathBuf::from)
+            .or_else(|| tb1_standby.as_ref().map(|s| s.root().to_owned())),
     };
     let storage_budget = match crate::storage_capacity::storage_budget_config(
-        args.storage_cap_bytes,
+        args.effective_storage_cap(&config),
         args.storage_safety_margin_bytes,
         &args.storage_category_budgets,
         storage_root.clone(),
@@ -1032,6 +1073,10 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
                 if headers_store.has(config.genesis.hash).unwrap() {
                     debug!("Genesis is found in active consensus DB. No action needed.");
                 } else {
+                    if gc2_recovery {
+                        eprintln!("GC2 recovery held. The incumbent genesis is missing. Existing data has been preserved.");
+                        exit(1);
+                    }
                     let msg = "Genesis not found in active consensus DB. This happens when Testnets are restarted and your database needs to be fully deleted. Do you confirm the delete? (y/n)";
                     get_user_approval_or_exit(msg, args.yes);
 
@@ -1464,7 +1509,7 @@ Do you confirm? (y/n)";
         mining_rule_engine.clone(),
     ));
     info!("PALW storage runtime: peer={} genesis={} params={} archival={} storage_cap_bytes={:?}",
-        flow_context.node_id, config.params.genesis.hash, config.params.consensus_params_id(), config.is_archival, args.storage_cap_bytes);
+        flow_context.node_id, config.params.genesis.hash, config.params.consensus_params_id(), config.is_archival, args.effective_storage_cap(&config));
     if let Some(aside) = resync_aside {
         flow_context.begin_verified_resync(crate::palw_verified_resync::confirmed_reporter(resync_report_path.clone(), aside));
     }
@@ -1545,6 +1590,12 @@ Do you confirm? (y/n)";
             exit(1);
         })
     });
+    let realtime_exec = args.palw_exec_realtime && palw_duty_plan.round_lane.is_ok()
+        && config.params.palw_exec_payload_v2_fence().is_some()
+        && config.params.palw_winner_schedule_policy().is_some();
+    if args.palw_exec_realtime && !realtime_exec {
+        warn!("--palw-exec-realtime inactive: no eligible bonded lane, EXEC v2 fence or validated schedule");
+    }
     let palw_producer_service = if args.palw_produce {
         // **A producer with no way to carry a lifecycle object must not start** (audit M2-10).
         //
@@ -1732,6 +1783,7 @@ Do you confirm? (y/n)";
                         // **DRILL ONLY** (`--palw-drill-floor-ignore-policy`): refused off a salted chain by `validate_args`
                         // and again here, on the chain this node RUNS — the floor producer then draws floor attempts the fold
                         // refuses (ADR-0165), which on public testnet-12 would only be burning its own blocks.
+                        moe3_source_only: args.palw_moe3_source_only,
                         drill_floor_ignore_policy: match args.palw_drill_floor_ignore_policy {
                             true if config.palw_drill_genesis_salt.is_none() || !palw_private_drill => {
                                 panic!("--palw-drill-floor-ignore-policy is a drill and is a salted testnet-12 drill only")
@@ -1806,7 +1858,7 @@ Do you confirm? (y/n)";
                     flow_context.clone(),
                     config.clone(),
                 );
-                if config.params.is_paid_devnet() && args.palw_heartbeat_miner_address.is_some()
+                if (config.params.is_paid_devnet() || realtime_exec) && args.palw_heartbeat_miner_address.is_some()
                     && config.params.palw_heartbeat_lane_fence().is_some()
                 {
                     producer.local_publish = Some(Default::default());
@@ -1862,7 +1914,7 @@ Do you confirm? (y/n)";
                 flow_context.clone(),
             );
             heartbeat.local_publish = palw_producer_service.as_ref().and_then(|producer| producer.local_publish.clone())
-                .or_else(|| config.params.palw_tx_profile.map(|_| Default::default()));
+                .or_else(|| (realtime_exec || config.params.palw_tx_profile.is_some()).then(Default::default));
             Some(Arc::new(heartbeat))
         }
         (Some(_), None) => {
@@ -1899,11 +1951,8 @@ Do you confirm? (y/n)";
                 mining_manager.clone(),
                 flow_context.clone(),
             );
-            #[cfg(feature = "private-integration-config")]
-            if args.paid_exec_realtime && args.paid_devnet_manifest_selected && config.params.is_paid_devnet() {
-                service.realtime = true;
-            }
-            if config.params.palw_tx_profile.is_some() {
+            service.realtime = realtime_exec;
+            if realtime_exec || config.params.palw_tx_profile.is_some() {
                 service.local_publish = palw_heartbeat_miner_service.as_ref().and_then(|h| h.local_publish.clone());
             }
             Some(Arc::new(service))
@@ -2050,6 +2099,10 @@ Do you confirm? (y/n)";
             mining_rule_engine.clone(),
         )
         .with_palw_class_ledger_provider(palw_class_ledger_provider)
+        .with_local_fee_inputs(kaspa_rpc_service::local_fee_inputs::LocalFeeInputs {
+            snapshot: crate::palw_tb1_holder::exclusive_fee_inputs,
+            hold: crate::palw_tb1_holder::hold_rpc_inputs,
+        })
         .with_uncapped_storage_usage(uncapped_storage_usage.clone()),
     );
     let grpc_service_broadcasters: usize = 3; // TODO: add a command line argument or derive from other arg/config/host-related fields
@@ -2077,6 +2130,12 @@ Do you confirm? (y/n)";
     }
     if let Some(worker) = court_worker {
         async_runtime.register(Arc::new(worker.service(consensus_manager.clone(), config.clone(), flow_context.clone())));
+    }
+    if let Some(transfer) = tb1_duty_transfer {
+        async_runtime.register(Arc::new(transfer.service(consensus_manager.clone())));
+    }
+    if let Some(standby) = tb1_standby {
+        async_runtime.register(Arc::new(standby.service(consensus_manager.clone(), config.clone(), flow_context.clone())));
     }
     if let Some(holder) = tb1_holder {
         async_runtime.register(Arc::new(holder.service(consensus_manager.clone(), config.clone(), flow_context.clone())));

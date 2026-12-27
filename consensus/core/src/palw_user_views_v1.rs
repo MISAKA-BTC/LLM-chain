@@ -140,6 +140,14 @@ pub fn palw_fence_schedule_json_v1(params: &Params, now_daa: u64) -> Value {
     json!({
         "version": PALW_USER_VIEW_VERSION_V1,
         "kind": "palwFenceSchedule",
+        // The resident selector does not assume DNS acceleration. This is a
+        // clock policy only, not the status of a payment, Court or settlement.
+        "coinbaseSpendPolicy": {
+            "genesis": params.genesis.hash.to_string(),
+            "baseDaa": params.coinbase_maturity(),
+            "longDaa": params.coinbase_settlement_long_maturity_daa(),
+            "withoutAnchorDaa": params.coinbase_spend_maturity(),
+        },
         "network": params.net.to_string(),
         "nowDaa": now_daa,
         "fenceCount": fences.len(),
@@ -1137,6 +1145,22 @@ mod tests {
         assert_eq!(status["ready"], false);
         assert_eq!(status["splitWitness"]["dedicatedPaidCaseQuota"], true);
         assert_eq!(status["splitWitness"]["guaranteedAfterUnrelatedCapacityUse"], false);
+    }
+
+    #[test]
+    fn fence_schedule_reports_the_live_unaccelerated_coinbase_age() {
+        for params in [crate::config::params::DEVNET_PARAMS, palw_t12_shipped_params()] {
+            let doc = palw_fence_schedule_json_v1(&params, 29);
+            let policy = &doc["coinbaseSpendPolicy"];
+            assert_eq!(policy["genesis"], params.genesis.hash.to_string());
+            assert_eq!(policy["baseDaa"], params.coinbase_maturity());
+            assert_eq!(policy["longDaa"], params.coinbase_settlement_long_maturity_daa());
+            let wait = params.coinbase_maturity().max(params.coinbase_settlement_long_maturity_daa());
+            assert_eq!(policy["withoutAnchorDaa"], wait);
+            assert!(wait > 0);
+            assert!(!crate::dns_finality::coinbase_spend_settled(29, 28 + wait, wait, None));
+            assert!(crate::dns_finality::coinbase_spend_settled(29, 29 + wait, wait, None));
+        }
     }
 
     #[test]

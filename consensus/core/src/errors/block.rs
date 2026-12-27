@@ -422,6 +422,10 @@ pub enum RuleError {
     #[error("{0} non-coinbase transactions (out of {1}) are invalid in UTXO context")]
     InvalidTransactionsInUtxoContext(usize, usize),
 
+    /// Local unsigned work only. Never a received block or transaction verdict.
+    #[error("the realtime EXEC round expired during template selection")]
+    LocalExecTemplateExpired,
+
     #[error("invalid transactions in new block template")]
     InvalidTransactionsInNewBlock(HashMap<TransactionId, TxRuleError>),
 

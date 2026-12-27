@@ -1,4 +1,5 @@
 //! Bind custody keys to one already-assigned duty using its existing bond owner.
+pub mod intent;
 use super::successor_dealer::common::retain_once;
 use std::{fs::OpenOptions, io::{self, Read}, os::unix::fs::{MetadataExt, OpenOptionsExt}};
 use kaspa_consensus_core::{
@@ -193,6 +194,22 @@ pub fn authorize_checked_key02(
     authorize_proofs(params, state, assignment, seat, &owner, Some(owner_journal), proofs, None, None, None, before_sign)
 }
 
+/// Keep the last-moment recheck on both public contracts. A schedule
+/// requires all three inputs from the same reviewed obligation.
+pub fn authorize_checked_public(
+    params: &Params, state: &PalwChainStateV2, assignment: Hash64, seat: u8,
+    owner_seed: &Path, owner_journal: &Path, proofs: &[u8],
+    schedule: Option<(Hash64, &DefaultScheduleProposal, &PalwChainStateV2)>,
+    before_sign: impl FnOnce(&CommonDutyKeyBinding) -> io::Result<()>,
+) -> Result<Vec<u8>, Box<dyn Error>> {
+    let Some((terms, proposal, source)) = schedule else {
+        return authorize_checked_key02(params, state, assignment, seat, owner_seed, owner_journal, proofs, before_sign);
+    };
+    let owner = selected_owner(state, assignment, seat, owner_seed)?;
+    authorize_proofs(params, state, assignment, seat, &owner, Some(owner_journal), proofs,
+        Some(terms), Some(proposal), Some(source), before_sign)
+}
+
 /// Compare a retained TB1KPF01 request with a natively verified KEY02.
 /// The only additional field after the worker signature is the owner's signature.
 pub fn matches_key02_request(proofs: &[u8], packet: &[u8]) -> bool {
@@ -236,7 +253,9 @@ fn authorize_proofs(
     Ok(wire)
 }
 
-fn open_key_proofs<'a>(
+/// Parse the exact transport envelope. Verify all possessions and the native
+/// schedule separately before treating the request as authenticated.
+pub fn open_key_proofs<'a>(
     proofs: &'a [u8], consent: BindingConsent, proposal: Option<&DefaultScheduleProposal>,
 ) -> Result<(&'a [u8; BODY_LEN], &'a [u8; 4627], &'a [u8]), Box<dyn Error>> {
     let schedule = proposal.map(borsh::to_vec).transpose()?.unwrap_or_default();

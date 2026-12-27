@@ -395,3 +395,49 @@ fn first_exec_bulk_openings_use_one_carried_price_and_seven_new_prices_in_order(
     }
     assert!(plans_match(&b, e + 1, 2160));
 }
+
+#[test]
+fn first_exec_checkpoint_binds_simultaneous_listings_and_their_gross_transfer() {
+    let (_, mut b) = book();
+    let epoch = b.header.allocation.unwrap().index;
+    let (a, z) = (h(71).min(h(72)), h(71).max(h(72)));
+    // Same selected opening, inverse arrival order. Only one full price.
+    for id in [z, a] {
+        on_opening(&mut b, id, 1, &mut vec![]).unwrap();
+    }
+    fund(&mut b, 7, true);
+    assert!(matches(&b, a, 5));
+    assert_eq!(entry(&b, z).unwrap().capital as u64, 2);
+    assert!(plans_match(&b, epoch, 1500));
+
+    let valid = b.clone();
+    for (id, capital, rank) in [
+        (z, (5u128 << 64) | 6, 8),
+        (z, (4u128 << 64) | 2, 8),
+        (z, (5u128 << 64) | 2, WAIT_READY),
+        (a, (5u128 << 64) | 5, epoch + 1),
+        (a, (5u128 << 64) | 5, epoch - 2),
+    ] {
+        let mut wrong = valid.clone();
+        let mut r = entry(&wrong, id).unwrap();
+        r.capital = capital;
+        r.epoch = rank;
+        put_row(&mut wrong, key(id), r, &mut vec![]);
+        assert!(!plans_match(&wrong, epoch, 1500));
+    }
+
+    mark_used(&mut b, a, epoch, &mut vec![]);
+    let used = entry(&b, a).unwrap();
+    assert!(plans_match(&b, epoch, 1500));
+    put_row(&mut b, key(h(73)), used, &mut vec![]);
+    assert!(!plans_match(&b, epoch, 1500));
+
+    let (_, mut b) = book();
+    plan_opening(&mut b, a, h(81), 2000, &mut vec![]).unwrap();
+    fund(&mut b, 5, true);
+    reject_plan(&mut b, a, h(81), &mut vec![]).unwrap();
+    assert!(plans_match(&b, epoch, 1500));
+    assert_eq!(deduction(&b, epoch), 0);
+    b.header.allocation.as_mut().unwrap().accrued_sompi = 4;
+    assert!(!plans_match(&b, epoch, 1500));
+}

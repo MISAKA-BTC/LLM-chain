@@ -9,6 +9,7 @@ use std::io;
 use kaspa_consensus_core::palw_state_v2::{PalwChainStateV2, fast_cycle::FastCycleLeaseReceipt};
 pub mod legacy;
 pub mod duty_keys;
+pub mod enrollment;
 fn bad(s:impl std::fmt::Display)->io::Error {io::Error::new(io::ErrorKind::InvalidData,s.to_string())}
 pub fn authority_id(domain:&[u8],body:&[u8])->Hash64 {
     Hash64::from_bytes(*blake2b_simd::blake2b(&[domain,body].concat()).as_array())
@@ -36,7 +37,8 @@ pub struct CycleLeasePolicyTermsV1 {
     pub worker: Hash64,
     pub initial_assignment: Hash64,
     pub initial_authority: Hash64,
-    /// Explicit accepted post-activation parent for the initial generation only.
+    /// V4 pins the certificate block of the initial successor. Older
+    /// policies still use the explicit post-activation source.
     pub initial_source_anchor: Hash64,
     pub maximum_successor_generations: u16,
     pub not_before_daa: u64,
@@ -129,6 +131,19 @@ pub struct SuccessorScopeV3 {
     pub first_sequence:u64,
     pub end_sequence_exclusive:u64,
 }
+#[test]
+fn old_scope_never_permits_a_certified_lease_and_new_scope_requires_one() {
+    for version in [1, 2, 3] {
+        assert!(SuccessorScopeV3::permits_lease_version(3, version));
+        assert!(!SuccessorScopeV3::permits_lease_version(4, version));
+    }
+    assert!(!SuccessorScopeV3::permits_lease_version(3, 4));
+    assert!(SuccessorScopeV3::permits_lease_version(4, 4));
+    for unsupported in [0, 5, u16::MAX] {
+        assert!(!SuccessorScopeV3::permits_lease_version(unsupported, 4));
+        assert!(!SuccessorScopeV3::permits_lease_version(4, unsupported));
+    }
+}
 impl SuccessorScopeV3 {
     pub fn validate(&self)->io::Result<()> {
         if [self.initial_assignment,self.initial_authority].contains(&Hash64::default())
@@ -137,13 +152,26 @@ impl SuccessorScopeV3 {
             return Err(io::Error::new(io::ErrorKind::InvalidData,"successor scope lacks an exact finite native lineage"));
         }Ok(())
     }
+    fn permits_lease_version(policy: u16, lease: u16) -> bool {
+        match policy {
+            3 => matches!(lease, 1 | CycleLeaseV1::INDEPENDENT | CycleLeaseV1::RESIDENT),
+            4 => lease == CycleLeaseV1::CERTIFIED_SUCCESSOR,
+            _ => false,
+        }
+    }
     pub fn permits(&self,native:&dyn ConsensusApi,tip:Hash64,epoch:u64,profile:Hash64,lease:Hash64)->io::Result<bool> {
+        self.permits_version(native,tip,epoch,profile,lease,3)
+    }
+    // The outer publication, payment or miner extension signs the policy
+    // version. A V3 extension never follows an unlisted V4 duty.
+    pub fn permits_version(&self,native:&dyn ConsensusApi,tip:Hash64,epoch:u64,profile:Hash64,lease:Hash64,version:u16)->io::Result<bool> {
         self.validate()?;kaspa_consensus_core::palw_fast_worker_v1::current(native,tip,epoch)?;
         let mut found=None;
         native.palw_tb1_read_schedule_state(tip,tip,&mut|state|{
             if found.is_some(){return Err(io::Error::new(io::ErrorKind::InvalidData,"successor scope callback repeated"));}
             let Some(row)=state.fast_cycle_lease(lease)? else{found=Some(false);return Ok(())};
-            found=Some(row.profile.id()==profile&&row.lease.first_sequence>=self.first_sequence
+            found=Some(Self::permits_lease_version(version,row.lease.version)
+                &&row.profile.id()==profile&&row.lease.first_sequence>=self.first_sequence
                 &&row.lease.end_sequence_exclusive<=self.end_sequence_exclusive
                 &&successor_generation(state,self.initial_assignment,self.initial_authority,
                     row.lease.role_assignment,self.maximum_successor_generations)?.is_some());Ok(())
@@ -224,7 +252,7 @@ impl CycleLeasePolicyTermsV1 {
     pub const CONSENT_BYTES: usize = CycleLeaseV1::WIRE_BYTES + 1 + 2 * 4627;
 
     pub fn check_finite(&self)->io::Result<()> {
-        if !matches!(self.version,1|CycleLeaseV1::INDEPENDENT)||[self.genesis,self.profile,self.owner,self.worker,self.initial_assignment,self.initial_authority,self.initial_source_anchor].contains(&Hash64::default())
+        if !matches!(self.version,1|CycleLeaseV1::INDEPENDENT|CycleLeaseV1::RESIDENT|CycleLeaseV1::CERTIFIED_SUCCESSOR)||[self.genesis,self.profile,self.owner,self.worker,self.initial_assignment,self.initial_authority,self.initial_source_anchor].contains(&Hash64::default())
             ||self.not_before_daa>=self.expires_daa||self.expires_daa>self.drain_until_daa||self.drain_until_daa==u64::MAX
             ||self.first_sequence>=self.end_sequence_exclusive||self.end_sequence_exclusive==u64::MAX
             ||self.cycles_per_lease==0||self.cycles_per_lease>kaspa_consensus_core::palw_fast_final600::cycle::MAX_LEASE_CYCLES
@@ -296,6 +324,7 @@ impl JobTemplateV2 {
                         || lease.lease.role_assignment != assignment || lease.lease.role_epoch != epoch.epoch_number
                         || !lease.lease.admits_sequence(sequence) { continue; }
                     if generation == 0 && lease.id() != self.base.lease { continue; }
+                    if !state.fast_job_authority_active(&lease.lease)? { continue; }
                     if selected.replace(lease).is_some() {
                         return Err(bad("native successor has ambiguous authorized cycle leases"));
                     }
@@ -396,23 +425,74 @@ pub use kaspa_consensus_core::palw_fast_worker_v1::lease_source::CycleLeaseSourc
 pub struct InitialLeasePreviewV1 {
     pub profile:kaspa_consensus_core::palw_fast_final600::FastFinalProfileV1,
     pub policy:CycleLeasePolicyTermsV1,pub source:CycleLeaseSourceFactsV1,
+    /// Only a V4 preview carries this observation. The native reader and CLI
+    /// independently reconstruct it from the certificate's selected state.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "read_certified_floor")]
+    pub certified_start_floor: Option<u64>,
     #[serde(default)] pub derived_lease:Option<CycleLeaseV1>,
 }
+
+fn read_certified_floor<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<u64>, D::Error> {
+    // An omitted legacy field is valid, but explicit null must never be
+    // silently reinterpreted as a missing field in an older document.
+    <u64 as Deserialize>::deserialize(input).map(Some)
+}
+
 impl CycleLeasePolicyTermsV1 {
     /// A deterministic preview, never native acceptance. The resident obtains
     /// these facts through its authenticated historical-state callback.
     pub fn from_source(&self,profile:&kaspa_consensus_core::palw_fast_final600::FastFinalProfileV1,
         source:&CycleLeaseSourceFactsV1)->io::Result<Option<CycleLeaseV1>> {
+        self.derive_lease(profile, source, None)
+    }
+
+    /// Use the authenticated certificate floor, never a later tip's free range.
+    pub fn from_certified_source(
+        &self,
+        profile: &kaspa_consensus_core::palw_fast_final600::FastFinalProfileV1,
+        source: &CycleLeaseSourceFactsV1,
+        start_floor: u64,
+    ) -> io::Result<Option<CycleLeaseV1>> {
+        self.derive_lease(profile, source, Some(start_floor))
+    }
+
+    fn lease_window(&self, sequence: u64, certified_floor: Option<u64>) -> io::Result<Option<(u64, u64)>> {
+        let earliest = sequence.checked_add(kaspa_consensus_core::palw_fast_final600::PREPARED_CYCLES_AHEAD + 2)
+            .ok_or_else(|| bad("lease sequence overflow"))?;
+        let floor = match (self.version, certified_floor) {
+            (CycleLeaseV1::CERTIFIED_SUCCESSOR, Some(n)) if n >= earliest && n != u64::MAX => n,
+            (CycleLeaseV1::CERTIFIED_SUCCESSOR, _) => return Err(bad("invalid or missing certificate sequence floor")),
+            (_, Some(_)) => return Err(bad("legacy lease cannot use a certificate sequence floor")),
+            (_, None) => earliest,
+        };
+        let first = floor.max(self.first_sequence);
+        if self.version == CycleLeaseV1::CERTIFIED_SUCCESSOR && first >= self.end_sequence_exclusive {
+            return Ok(None);
+        }
+        let end = first.checked_add(self.cycles_per_lease)
+            .ok_or_else(|| bad("lease cycle range overflow"))?.min(self.end_sequence_exclusive);
+        Ok((first < end).then_some((first, end)))
+    }
+
+    fn derive_lease(
+        &self,
+        profile: &kaspa_consensus_core::palw_fast_final600::FastFinalProfileV1,
+        source: &CycleLeaseSourceFactsV1,
+        certified_floor: Option<u64>,
+    ) -> io::Result<Option<CycleLeaseV1>> {
         self.check_finite()?;
         if profile.id()!=self.profile||!profile.active_at(source.source_daa_score)||source.source_anchor==Hash64::default()
             ||source.original_service_until_exclusive_daa>self.maximum_service_until_daa
             ||source.original_evidence_until_exclusive_daa>self.maximum_evidence_until_daa {
             return Err(bad("lease source differs from adopted profile, active time or original retention authority"));
         }
-        let first=source.source_cycle_sequence.checked_add(kaspa_consensus_core::palw_fast_final600::PREPARED_CYCLES_AHEAD+2)
-            .ok_or_else(||bad("lease sequence overflow"))?.max(self.first_sequence);
-        let end=first.checked_add(self.cycles_per_lease).ok_or_else(||bad("lease cycle range overflow"))?.min(self.end_sequence_exclusive);
-        if first>=end{return Ok(None)}
+        if self.version == CycleLeaseV1::CERTIFIED_SUCCESSOR
+            && ((source.role_assignment == self.initial_assignment) != (source.source_anchor == self.initial_source_anchor)
+                || source.role_epoch == 0 || source.source_daa_score >= source.original_service_until_exclusive_daa)
+        {
+            return Err(bad("certified lease source changes its signed initial assignment, certificate or service horizon"));
+        }
+        let Some((first, end)) = self.lease_window(source.source_cycle_sequence, certified_floor)? else { return Ok(None) };
         let mut lease=CycleLeaseV1{version:self.version,network:profile.network,profile:profile.id(),source_anchor:source.source_anchor,
             role_assignment:source.role_assignment,role_epoch:source.role_epoch,first_sequence:first,end_sequence_exclusive:end,
             operational_keys:source.operational_keys,funding_intent:Default::default(),capacity_reservation:Default::default(),
@@ -422,12 +502,18 @@ impl CycleLeasePolicyTermsV1 {
         lease.seal_intents();lease.validate(profile).map_err(bad)?;Ok(Some(lease))
     }
 }
+#[cfg(test)]
+mod certified_preview;
+
 impl InitialLeasePreviewV1 {
     pub fn lease(&self)->io::Result<CycleLeaseV1> {
         if self.source.source_anchor!=self.policy.initial_source_anchor||self.source.role_assignment!=self.policy.initial_assignment {
             return Err(bad("initial lease preview changes the explicitly signed initial source or assignment"));
         }
-        let lease=self.policy.from_source(&self.profile,&self.source)?.ok_or_else(||bad("initial lease leaves its finite sequence allowance"))?;
+        let lease = match self.certified_start_floor {
+            Some(floor) => self.policy.from_certified_source(&self.profile, &self.source, floor),
+            None => self.policy.from_source(&self.profile, &self.source),
+        }?.ok_or_else(|| bad("initial lease leaves its finite sequence allowance"))?;
         if self.derived_lease.is_some_and(|given|given!=lease){return Err(bad("initial lease preview changes its deterministically derived native body"));}
         Ok(lease)
     }

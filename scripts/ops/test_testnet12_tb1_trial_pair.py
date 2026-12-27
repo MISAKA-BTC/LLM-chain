@@ -410,7 +410,17 @@ class PairTest(unittest.TestCase):
         gen = self.x.fleet.after['genesis']
         approved = 'f'*64
         owner = SimpleNamespace(candidate=dict(genesis=gen,approvedPlanSha256=approved), accepted=[{}])
-        session = SimpleNamespace(pair=self.c, owner=owner, shape=ONE)
+        events = []
+        session = SimpleNamespace(pair=self.c, owner=owner, shape=ONE,
+                                  guard=lambda: events.append('guard'))
+        def observe(directory, fleet, stage, claim, child, pins):
+            self.assertEqual(directory, root)
+            self.assertIs(fleet, self.x.fleet)
+            self.assertEqual(claim, self.c.cuts[1].job_ref[:64].hex())
+            self.assertEqual(child['sink'], selected[owner.accepted[0][stage]])
+            self.assertEqual(list(pins), events[1::3])
+            events.append(stage)
+            return dict(pins, **{stage: 'a'*64})
         accept = self.c.accepted
         selected = {}
         root = self.p.directory
@@ -424,7 +434,8 @@ class PairTest(unittest.TestCase):
                 retained(root/f"receipts-{block['blue']}.json",canonical(receipt))
                 retained(root/f"body-{block['blue']}.json",canonical(dict(
                     selected=block,block=self.x.blocks[block_id])))
-                proof.capture(root,session,block,child,receipt)
+                with patch('testnet12_tb1_first_court.capture', side_effect=observe):
+                    proof.capture(root,session,block,child,receipt)
                 path = root/f'first-job-{name}.json'
                 status = proof.replay(path,session.checkpoint_sha,genesis=gen,plan_sha=approved,selected=selected)
                 self.assertEqual(status['observed'],name)
@@ -472,6 +483,9 @@ class PairTest(unittest.TestCase):
         self.step()
         self.assertEqual(list(owner.accepted[0]),list(proof.STAGES))
         self.assertEqual(len(selected),5)
+        stages = ['Original', 'G14', 'Final']
+        self.assertEqual(events, [event for stage in stages for event in ('guard',stage,'guard')])
+        self.assertEqual(list(session.court_pins), stages)
 
     def test_single_missing_reconciliation_stops_before_final(self):
         self.run_to_panel(1)

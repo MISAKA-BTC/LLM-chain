@@ -8,6 +8,34 @@ impl Params {
     /// Recompute from the supplied Params in standalone DB/archive readers so
     /// an unchecked prior_params_id can never authorize material on its own.
     pub fn consensus_params_id_at_role_cut(&self, write_daa: u64) -> Hash {
+        if self.palw_certified_successor_v4.is_some_and(|at| write_daa < at) {
+            let mut prior = self.clone();
+            prior.palw_certified_successor_v4 = None;
+            return prior.consensus_params_id_at_role_cut(write_daa);
+        }
+        // Mainnet installs ROLE before Court, then P2 with its resident
+        // policies. Walk back the actual descriptors in the reverse order.
+        if let Some(court) = self.palw_public_court.filter(|s| s.is_mainnet()) {
+            if write_daa < court.activation_daa && let Some(prior) = self.public_court_predecessor() {
+                return prior.consensus_params_id_at_role_cut(write_daa);
+            }
+            if let Some(p) = self.palw_public_gc2 {
+                if write_daa < p.manifest().activation_daa && let Some(prior) = self.public_gc2_predecessor() {
+                    return prior.consensus_params_id_at_role_cut(write_daa);
+                }
+                if p.public_minimal_activation().is_some_and(|a| write_daa < a.activation_daa)
+                    && let Some(prior) = self.public_minimal_predecessor() {
+                    return prior.consensus_params_id();
+                }
+            }
+            return self.consensus_params_id();
+        }
+        if self.palw_resident_service_v3.is_some_and(|at| write_daa < at) {
+            let mut prior = self.clone();
+            prior.palw_resident_service_v3 = None;
+            prior.palw_genesis_work_v1 = None;
+            return prior.consensus_params_id_at_role_cut(write_daa);
+        }
         if self.palw_t12_model_authority.is_some_and(|s| write_daa < s.activation_daa) {
             let mut prior = self.clone();
             prior.palw_t12_model_authority = None;
@@ -101,9 +129,21 @@ impl Params {
         self.palw_t12_model_authority = None;
         self.palw_first_lead_t12 = None;
         self.palw_tb1_generation = None;
+        if self.palw_certified_successor_v4 == Some(u64::MAX) {
+            self.palw_certified_successor_v4 = None;
+        }
+        if self.palw_resident_service_v3 == Some(u64::MAX) {
+            self.palw_resident_service_v3 = None;
+            self.palw_genesis_work_v1 = None;
+        }
         self.palw_mad2_first = None;
         self.palw_mad2_first_predecessor = None;
-        if self.palw_public_court.take().is_some() {
+        if let Some(stage) = self.palw_public_court.take() {
+            // The schedule below is erased before normal TX normalization.
+            // Its prospective Mainnet attachment must leave with it.
+            if stage.market.is_some() && self.palw_tx_profile.is_some_and(|tx|tx.activation_daa == u64::MAX) {
+                self.palw_tx_profile = None;
+            }
             self.palw_public_court_predecessor = None;
             self.palw_fast_final600 = None;
             self.palw_exec_schedule = None;
@@ -1355,6 +1395,9 @@ impl Params {
             palw_exec_schedule,
             palw_tx_profile: _,
             palw_fast_final600,
+            palw_resident_service_v3,
+            palw_certified_successor_v4,
+            palw_genesis_work_v1: _, // bound to the resident fence
             palw_winner_material_stock_bytes: _,
             palw_ticket_qualified_panel_v1,
             palw_batch_auction,
@@ -1947,6 +1990,12 @@ impl Params {
             // Also advertised to the fork-id gate; absent on every shipped preset.
             ("utxo_commitment_v2", *utxo_commitment_v2),
         ];
+        if let Some(daa) = *palw_resident_service_v3 {
+            fences.push(("palw_resident_service_v3", Some(ForkActivation::new(daa))));
+        }
+        if let Some(daa) = *palw_certified_successor_v4 {
+            fences.push(("palw_certified_successor_v4", Some(ForkActivation::new(daa))));
+        }
         // A successor adds its fence only when installed. Empty presets keep their
         // original schedule and legacy iteration order.
         if let Some(value) = self.palw_public_gc2.and_then(|p| p.public_minimal_activation()) {
@@ -2033,6 +2082,21 @@ impl Params {
             h.write(cap.compute_mass.to_le_bytes());
             h.write(cap.transient_mass.to_le_bytes());
             h.write(cap.verification_units.to_le_bytes());
+        }
+        if let Some(rows) = &self.palw_genesis_work_v1 {
+            h.write(b"MISAKA/CanonicalCCU/genesis-catalog/v1");
+            h.write((rows.len() as u64).to_le_bytes());
+            for row in rows.iter() { h.write(row.id().as_byte_slice()); }
+        }
+        if let Some(daa) = self.palw_certified_successor_v4 {
+            h.write(b"MISAKA/PALW/TB1/certified-successor/v4");
+            h.write(crate::palw_fast_final600::cycle::CycleLeaseV1::CERTIFIED_SUCCESSOR.to_le_bytes());
+            h.write(daa.to_le_bytes());
+        }
+        if let Some(daa) = self.palw_resident_service_v3 {
+            h.write(b"MISAKA/PALW/TB1/resident/v3");
+            h.write(crate::palw_fast_final600::cycle::CycleLeaseV1::RESIDENT_CLOSE_LEAD_MS.to_le_bytes());
+            h.write(daa.to_le_bytes());
         }
         if let Some(profile) = self.palw_fast_final600 {
             h.write(b"palw_fast_final600_court6h_v1");
@@ -3573,6 +3637,9 @@ impl Params {
             palw_exec_schedule,
             palw_tx_profile,
             palw_fast_final600,
+            palw_resident_service_v3,
+            palw_certified_successor_v4,
+            palw_genesis_work_v1: _, // bound to the resident fence
             palw_winner_material_stock_bytes: _,
             palw_ticket_qualified_panel_v1,
             palw_batch_auction,
@@ -4745,6 +4812,12 @@ impl Params {
         {
             fork(at, visit);
         }
+        if let Some(daa) = palw_resident_service_v3.as_mut() {
+            visit(daa);
+        }
+        if let Some(daa) = palw_certified_successor_v4.as_mut() {
+            visit(daa);
+        }
         if let Some(profile) = palw_fast_final600.as_mut() {
             visit(&mut profile.activation_daa);
         }
@@ -5383,6 +5456,9 @@ impl Params {
             palw_exec_schedule: _,
             palw_tx_profile: _,
             palw_fast_final600: _,
+            palw_resident_service_v3: _, // hash_winner_terms
+            palw_certified_successor_v4: _, // hash_winner_terms
+            palw_genesis_work_v1: _, // hash_winner_terms
             palw_winner_material_stock_bytes,
             palw_ticket_qualified_panel_v1,
             palw_batch_auction,

@@ -7,6 +7,7 @@ EXEC = frozenset(('TB1EXC01', 'FOW1MP01', 'TB1PAY01'))
 PANEL = frozenset(('TB1PNC01',))
 CLOSE = {'EXEC':'TB1EXC01', 'PANEL':'TB1PNC01', 'Original':'TB1ORG01', 'G14':'TB1RPL01', 'Final':'FOW1FN01'}
 PAID = fleet.PAID_TAGS
+AWARD = ['MOE3PAY1', 'MOE2REF2', 'TB1QFW01']
 
 
 def cut_at(before, rounds):
@@ -33,7 +34,7 @@ def initial_job_reference(raw, claim, exec_block):
     return raw[8:240]
 
 
-def packet_rows(stage, purpose, point, genesis, exec_close, job_ref):
+def packet_rows(stage, purpose, point, genesis, exec_close, job_ref, *, producer=None):
     """Recompute IDs and witnesses from the existing CLI SignedStage in memory."""
     required = {'genesis', 'pinned_block', 'source_parent', 'transactions'}
     terms = {'G14':'g14_approval', 'Final':'public_final'}.get(purpose)
@@ -43,6 +44,11 @@ def packet_rows(stage, purpose, point, genesis, exec_close, job_ref):
             and stage['genesis'] == genesis and stage['pinned_block'] == point['sink']
             and stage['source_parent'] == point['parent'] and point['sink'] != point['parent'],
             'wrong paid worker generation, parent or stage')
+    if purpose == 'Award':
+        require(producer and stage.get('expected_producer_peer') == producer
+                and set(stage) == required | {'expected_producer_peer'}
+                and point['algo'] in (6, 9) and point['transactions'] == 1,
+                'wrong producer, source or award metadata')
     if purpose == 'PANEL':
         require(digest64(exec_close) and stage.get('common_panel_close') == exec_close,
                 'PANEL is not bound to the accepted EXEC')
@@ -61,10 +67,18 @@ def packet_rows(stage, purpose, point, genesis, exec_close, job_ref):
         spent.update(row['inputs'])
         rows[txid] = row
         tags.append(row['tag'])
-    require(tags and tags[0] == CLOSE[purpose] and tags.count(tags[0]) == 1
+    first = AWARD[0] if purpose == 'Award' else CLOSE[purpose]
+    require(tags and tags[0] == first and tags.count(tags[0]) == 1
             and all(k.split(':')[0] not in rows for k in spent), 'incomplete or dependent worker close')
     ref = None
-    if purpose == 'EXEC':
+    if purpose == 'Award':
+        require(tags == AWARD and stage['transactions'][0]['payload'] == b'MOE3PAY1'.hex(),
+                'unexpected award carrier group')
+        raw = fleet.carrier.raw(stage['transactions'][1]['payload'])
+        ref = raw[8:240]
+        require(len(raw) > 240 and len(ref) == 232 and ref == job_ref and raw[104:168].hex() == exec_close,
+                'award differs from accepted Original')
+    elif purpose == 'EXEC':
         require(set(tags) <= EXEC and 'FOW1MP01' in tags, 'incomplete worker EXEC')
     elif purpose == 'PANEL':
         require(tags == ['TB1PNC01'], 'unexpected PANEL group')
@@ -103,6 +117,10 @@ class PaidCuts:
         self.rows, self.edges = {}, {}
         self.exec_close = None
         self.attempted = set()
+        # The five signed service cuts retain their original clock history.
+        # Track economic award edges independently of that history.
+        self.award_edges = {}
+        self.award_block = None
 
 
     @property
@@ -110,7 +128,7 @@ class PaidCuts:
         return self.done == CLOSE.keys()
 
     def accepted(self, receipt, child):
-        entry = self.edges.get(receipt['includedBlock'])
+        entry = self.edges.get(receipt['includedBlock']) or self.award_edges.get(receipt['includedBlock'])
         if not entry:
             return
         purpose, members, block, ref = entry
@@ -123,7 +141,11 @@ class PaidCuts:
                         and actual[k]['receipt']['acceptingBlock'] == child['sink']
                         and actual[k]['receipt']['sources'] == [block['sink']] for k,v in members.items()),
                 'paid group acceptance pending')
-        self.done.add(purpose)
+        if purpose=='Award':
+            require(self.complete and self.award_block is None, 'repeated award or missing Final')
+            self.award_block=block['sink']
+        else:
+            self.done.add(purpose)
         if purpose == 'Original':
             self.job_ref = ref
         if purpose == 'EXEC':

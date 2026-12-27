@@ -625,7 +625,7 @@ pub async fn capability(
         ));
     }
 
-    let (tx, fee, funding) = capability_carrier(&nv, &key, &all, bond_outpoint, &classes)?;
+    let (tx, fee, funding) = capability_carrier(&nv, &key, &all, bond_outpoint, &classes).await?;
     let txid = tx.id();
 
     let listed: Vec<String> = classes.iter().map(|c| c.to_string()).collect();
@@ -662,6 +662,7 @@ pub async fn capability(
         return Ok(());
     }
 
+    crate::wallet::ordinary_locks::signed(&nv, &tx).await?;
     nv.client
         .submit_transaction(tx.as_ref().into(), false)
         .await
@@ -680,7 +681,7 @@ pub async fn capability(
 /// `misaka mining setup` can submit it without either printing the other's lines.
 ///
 /// Returns the carrier, its fee and the outpoint it spends.
-pub(crate) fn capability_carrier(
+pub(crate) async fn capability_carrier(
     nv: &NodeView,
     key: &kaspa_pq_validator_core::ValidatorKey,
     all: &[crate::wallet::Funding],
@@ -701,6 +702,7 @@ pub(crate) fn capability_carrier(
         ));
     }
     let bond = PalwBondKeyV2(bond_outpoint);
+    crate::wallet::ordinary_locks::check(nv, None, [funding.outpoint]).await?;
     let message = kaspa_consensus_core::palw_state_v2::palw_bond_capability_message_v2(network_domain(nv), &bond, classes);
     let signature = key
         .sign_with_context(message.as_byte_slice(), kaspa_consensus_core::palw_state_v2::PALW_BOND_CAPABILITY_V2_MLDSA87_CONTEXT)
@@ -1111,6 +1113,7 @@ pub async fn retire(ctx: &Ctx, ks: &KeySource, bond_arg: Option<&str>, class_id:
     let signature = key.sign_with_context(message.as_byte_slice(), PALW_BOND_RETIREMENT_V2_MLDSA87_CONTEXT).to_vec();
 
     let object = PalwConsensusObjectV2::BondRetireRequested { bond, signature };
+    crate::wallet::ordinary_locks::check(&nv, None, [funding.outpoint]).await?;
     let tx = key
         .build_palw_lifecycle_tx(&object, funding.outpoint, &funding.entry, fee)
         .map_err(|e| CliError::new(exit::GENERIC, format!("build the retirement carrier: {e}")))?;
@@ -1139,6 +1142,7 @@ pub async fn retire(ctx: &Ctx, ks: &KeySource, bond_arg: Option<&str>, class_id:
         return Ok(());
     }
 
+    crate::wallet::ordinary_locks::signed(&nv, &tx).await?;
     let rpc_tx: kaspa_rpc_core::RpcTransaction = (&tx).into();
     nv.client.submit_transaction(rpc_tx, false).await.map_err(|e| CliError::new(exit::GENERIC, format!("submitTransaction: {e}")))?;
     if ctx.output == OutputFormat::Human {

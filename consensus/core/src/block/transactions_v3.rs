@@ -58,6 +58,28 @@ impl<'a> IntoIterator for &'a BlockTransactionsV3 {
     }
 }
 impl BlockTransactionsV3 {
+    /// Scan lengths before constructing a historical body. The local
+    /// ticket follows the transactions through every shared owner.
+    pub fn decode_court_source_v1(bytes: &[u8], hash: crate::BlockHash) -> std::io::Result<super::Block> {
+        use crate::palw_native_resource_v1::{NativeDecodeErrorV1, preflight_native_value_v1, reserve_native_pending_requests_v1};
+        use std::io::{Error, ErrorKind};
+        type Source = (crate::header::Header, Vec<Transaction>);
+        let pending = |why: NativeCoverageV1| Error::new(ErrorKind::WouldBlock, why.to_string());
+        let shape = preflight_native_value_v1::<Source>(bytes, bytes.len() as u64)?;
+        let request = shape.logical_requests_v1().checked_mul(2).and_then(|n| n.checked_add(4096))
+            .ok_or(ErrorKind::InvalidData)?;
+        let lease = reserve_native_pending_requests_v1(request).map_err(pending)?;
+        let (header, txs): Source = borsh::from_slice(bytes)?;
+        if txs.is_empty() || !txs.iter().all(Transaction::id_is_current) { return Err(ErrorKind::InvalidData.into()); }
+        let body = Self::retained_v3(txs, CoinbaseAllocationV2::from_decoded_court_v1(lease)).map_err(pending)?;
+        let block = super::Block::from_arcs(Arc::new(header), body);
+        crate::palw_tb1::verify_accepted_body(&block, hash).map_err(|e| match e {
+            NativeDecodeErrorV1::Decode(()) => Error::from(ErrorKind::InvalidData),
+            NativeDecodeErrorV1::Resource(why) => pending(why),
+        })?;
+        Ok(block)
+    }
+
     pub(super) fn retained_v3(transactions: Vec<Transaction>, allocation: CoinbaseAllocationV2) -> Result<Self, NativeCoverageV1> {
         let allocation = Self::prepare_allocation_v3(allocation)?;
         Ok(Self::from_prepared_v3(transactions, allocation))
@@ -120,6 +142,21 @@ mod tests {
             0,
             vec![1, 2, 3],
         )
+    }
+
+    #[test]
+    fn retained_court_rejects_stale_id_before_using_the_committed_body() {
+        let block = Block::from(&crate::config::genesis::SIMNET_GENESIS);
+        let encode = |txs: &[Transaction]| borsh::to_vec(&(block.header.as_ref(), txs)).unwrap();
+        let valid = encode(&block.transactions);
+        assert!(BlockTransactionsV3::decode_court_source_v1(&valid, block.hash()).is_ok());
+        assert!(BlockTransactionsV3::decode_court_source_v1(&valid[..valid.len()-1], block.hash()).is_err());
+        let mut wrong = valid.clone();
+        *wrong.last_mut().unwrap() ^= 1; // cached transaction ID is outside the Merkle preimage
+        assert!(BlockTransactionsV3::decode_court_source_v1(&wrong, block.hash()).is_err());
+        let mut short = borsh::to_vec(block.header.as_ref()).unwrap();
+        short.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert!(BlockTransactionsV3::decode_court_source_v1(&short, block.hash()).is_err());
     }
 
     #[test]

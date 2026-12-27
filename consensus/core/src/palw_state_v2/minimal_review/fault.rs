@@ -1,11 +1,21 @@
 //! Ordinary objective CCU Court receipt and individually funded recovery.
 use super::*;
 use crate::palw_offence_v1::PalwOffenceKindV1;
-use crate::palw_minimal_review_v1::court::{self,WorkFactsCaseV1,WorkFactsFaultReceiptV1,IndividualWorkFaultV1,WorkFaultActorV1};
+use crate::palw_minimal_review_v1::court::{self,WorkFactsCaseV1,WorkFactsFaultReceiptV1,IndividualWorkFaultV1};
 pub(super) const FAULT:&[u8]=b"MinimalReview/v2/work-fault/";
 #[derive(Clone,Debug,BorshSerialize,BorshDeserialize)]
 pub(super) struct FaultRecord {pub lease:Hash64,pub case:WorkFactsCaseV1,pub fault:WorkFactsFaultReceiptV1,
     pub actors:Vec<IndividualWorkFaultV1>,pub accepted:PalwBlockContextV2,pub clock_ms:u64}
+// Derive the full set before any debit. Only an actual signed approval
+// already present in this selected prefix can add a reviewer's liability.
+fn responsible(state:&PalwChainStateV2,proof:&court::VerifiedWorkFactsFaultV1)
+    ->io::Result<Vec<court::VerifiedIndividualWorkFaultV1>>{
+    let mut actors=vec![court::attribute_native_miner_fault(state,proof)?];
+    for role in [ReviewRoleV1::G14,ReviewRoleV1::GateC] {
+        if let Some(actor)=court::attribute_native_replay_fault(state,role,proof)?{actors.push(actor);}
+    }
+    Ok(actors)
+}
 pub(super) fn verify(params:&Params,native:&dyn ConsensusApi,state:&PalwChainStateV2,point:PalwBlockContextV2,payload:&[u8])->io::Result<FaultRecord>{
     let case=WorkFactsCaseV1::decode(payload)?;
     let work=state.minimal_work_record(case.claim)?.ok_or_else(||invalid("CCU proof has no actual signed Original facts"))?;
@@ -13,18 +23,13 @@ pub(super) fn verify(params:&Params,native:&dyn ConsensusApi,state:&PalwChainSta
     validate_work(state,&work)?;
     let lease=state.fast_cycle_lease(work.lease)?.ok_or_else(||invalid("CCU proof lost original service scope"))?;
     let now=super::super::fast_jobs::inclusion_clock(params,native,state,&lease.profile)?.0;
-    let allowed=match state.fast_public_window(case.claim)? {
-        Some(w)=>w.contains(now)||state.fast_court_window(case.claim)?.is_some_and(|w|w.noticed&&w.filing_open()),
-        None=>now<work.set.original_deadline_ms&&point.daa_score<=work.set.original_deadline_daa,
-    };
+    let allowed=state.fast_court_window(case.claim)?.is_some_and(|w|
+        w.work_facts_open_at(now,point.daa_score,work.set.original_deadline_ms,work.set.original_deadline_daa));
     if !allowed{return Err(invalid("CCU evidence has no timely original or pending public opportunity"));}
     let checked=state.verify_canonical_job_work(params,case.claim,&work.facts)?;
     let proof=court::verify_native_work_facts_fault(state,&checked,&work.facts,&case.evidence)?
         .ok_or_else(||invalid("CCU disclosure does not prove a contradiction"))?;
-    let mut actors=vec![*court::attribute_native_miner_fault(state,&proof)?.receipt()];
-    for role in [ReviewRoleV1::G14,ReviewRoleV1::GateC] {
-        if let Some(p)=court::attribute_native_replay_fault(state,role,&proof)?{actors.push(*p.receipt());}
-    }
+    let actors=responsible(state,&proof)?.iter().map(|a|*a.receipt()).collect::<Vec<_>>();
     Ok(FaultRecord{lease:work.lease,case,fault:*proof.receipt(),actors,accepted:point,clock_ms:now})
 }
 impl PalwChainStateV2 {
@@ -36,22 +41,24 @@ impl PalwChainStateV2 {
         }Ok(Some(row.fault))
     }
 }
-pub(super) fn bind(b:&mut TransitionBuilder<'_>,point:&PalwBlockContextV2,row:&FaultRecord)->Result<(),PalwStateV2Error>{
+pub(super) fn bind(b:&mut TransitionBuilder<'_>,point:&PalwBlockContextV2,row:&FaultRecord,
+    source:crate::palw_tb1::qf1_terminal_carrier::Qf1FilingSource)->Result<(),PalwStateV2Error>{
     if row.accepted!=*point||b.state.minimal_work_fault(row.case.claim).map_err(|_|INVALID)?.is_some(){return Err(INVALID)}
     let work=b.state.minimal_work_record(row.case.claim).map_err(|_|INVALID)?.ok_or(INVALID)?;
     let checked=b.state.verify_retained_canonical_job_work(row.case.claim,&work.facts).map_err(|_|INVALID)?;
     let proof=court::verify_native_work_facts_fault(&b.state,&checked,&work.facts,&row.case.evidence).map_err(|_|INVALID)?.ok_or(INVALID)?;
-    if proof.receipt()!=&row.fault||row.lease!=work.lease{return Err(INVALID)}
+    if proof.receipt()!=&row.fault||row.lease!=work.lease
+        || admission::context_clock(b,point,work.lease)?!=row.clock_ms
+        || b.state.fast_court_window(row.case.claim).map_err(|_|INVALID)?.is_none_or(|w|
+            !w.work_facts_open_at(row.clock_ms,point.daa_score,work.set.original_deadline_ms,work.set.original_deadline_daa))
+        {return Err(INVALID)}
+    let attributed=responsible(&b.state,&proof).map_err(|_|INVALID)?;
+    if attributed.iter().map(|a|a.receipt()).ne(row.actors.iter()){return Err(INVALID)}
     super::super::fast_cycle::consume_review_court_stock(b,row.lease,work.offer,super::super::fast_cycle::ReviewCourtStockKindV1::Fault)?;
     super::super::court6h::reserve_court_turn(b,point,row.case.claim)?;
-    for actor in &row.actors {
-        let attributed=match actor.actor {
-            WorkFaultActorV1::Miner=>court::attribute_native_miner_fault(&b.state,&proof).map_err(|_|INVALID)?,
-            WorkFaultActorV1::G14=>court::attribute_native_replay_fault(&b.state,ReviewRoleV1::G14,&proof).map_err(|_|INVALID)?.ok_or(INVALID)?,
-            WorkFaultActorV1::GateC=>court::attribute_native_replay_fault(&b.state,ReviewRoleV1::GateC,&proof).map_err(|_|INVALID)?.ok_or(INVALID)?,
-        };
-        if attributed.receipt()!=actor{return Err(INVALID)}
-        super::super::bmr1::qf1::collect_minimal_work_fault(b,point,&attributed,row.fault.evidence,point.daa_score)?;
+    super::super::bmr1::qf1::bind_work_filing(b,row.case.claim,point.block,row.fault.id(),row.fault.evidence,source)?;
+    for actor in &attributed {
+        super::super::bmr1::qf1::collect_minimal_work_fault(b,point,actor,row.fault.evidence,point.daa_score)?;
     }
     write(b,row.lease,key(FAULT,row.case.claim),Some(row))?;
     if b.state.kernel_route.as_ref().ok_or(INVALID)?.aux.contains_key(&(TABLE,key(supply::SUPPLY_ACTIVE,row.case.claim))){
@@ -69,13 +76,35 @@ fn check_record(state:&PalwChainStateV2,row:&FaultRecord)->io::Result<()> {
     let checked=state.verify_retained_canonical_job_work(row.case.claim,&work.facts)?;
     let proof=court::verify_native_work_facts_fault(state,&checked,&work.facts,&row.case.evidence)?
         .ok_or_else(||invalid("saved CCU disclosure is not a contradiction"))?;
-    let mut actors=vec![*court::attribute_native_miner_fault(state,&proof)?.receipt()];
-    for role in [ReviewRoleV1::G14,ReviewRoleV1::GateC] {
-        if let Some(p)=court::attribute_native_replay_fault(state,role,&proof)?{actors.push(*p.receipt());}
-    }
+    let actors=responsible(state,&proof)?.iter().map(|a|*a.receipt()).collect::<Vec<_>>();
     if row.case.version!=VERSION || row.accepted.block==Hash64::default() || row.lease!=work.lease || row.fault!=*proof.receipt() || actors!=row.actors
         || row.accepted.blue_score<=work.set.frozen_at.blue_score || row.clock_ms<work.frozen_clock_ms
         || state.last_point().is_none_or(|p|row.accepted.blue_score>p.blue_score){return Err(invalid("retained CCU judgement changes its original evidence or actors"));}
+    let window=state.fast_court_window(row.case.claim)?.ok_or_else(||invalid("CCU judgement lost its original contract"))?;
+    // A later terminal closes new filings. It cannot erase an earlier
+    // timely judgement or retroactively turn a late one into a timely one.
+    let timely=match state.fast_public_window(row.case.claim)? {
+        None=>row.clock_ms<work.set.original_deadline_ms&&row.accepted.daa_score<=work.set.original_deadline_daa,
+        Some(open)=>window.filing_time_in_range(row.clock_ms)
+            && super::validation::point_at_or_before(open.opened,row.accepted),
+    };
+    if !timely || row.clock_ms>window.selected_ms
+        || row.accepted.daa_score<work.set.frozen_at.daa_score
+        || state.last_point().is_none_or(|tip|!super::validation::point_at_or_before(row.accepted,*tip)
+            || (row.accepted.block==tip.block&&row.clock_ms!=window.selected_ms))
+        || state.fast_final_court_terminal(row.case.claim)?.is_some_and(|t|
+            t.kind!=super::super::court6h::CourtTerminalKindV1::ClosedRefuted||t.closed_ms<row.clock_ms)
+        || state.minimal_failed_review(row.case.claim)?.is_some_and(|failed|failed.closed_ms<row.clock_ms
+            || !super::validation::point_at_or_before(row.accepted,failed.closed)) {
+        return Err(invalid("CCU judgement is outside its original filing or recovery interval"));
+    }
+    let route=state.kernel_route.as_ref().ok_or_else(||invalid("missing CCU judgement route"))?;
+    for role in [ReviewRoleV1::G14,ReviewRoleV1::GateC] {
+        let replay:Option<ReplayRecord>=read(route,role_key(REPLAY,row.case.claim,role))?;
+        if replay.is_some_and(|r|r.accepted_ms>row.clock_ms||!super::validation::point_at_or_before(r.accepted,row.accepted)){
+            return Err(invalid("CCU judgement precedes an attributed review signature"));
+        }
+    }
     let original=state.gc2_original_source(row.case.claim)?.ok_or_else(||invalid("CCU judgement source missing"))?;
     for actor in &actors {
         let offence=super::super::bmr1::qf1::minimal_work_offence_id(actor);
@@ -108,9 +137,6 @@ pub(super) fn validate_row(state:&PalwChainStateV2,k:&[u8],raw:&[u8])->io::Resul
     if k!=key(FAULT,row.case.claim){return Err(invalid("CCU judgement key differs"));}
     check_record(state,&row)?;Ok(true)
 }
-pub(super) fn check_new(k:&[u8],raw:&[u8],point:PalwBlockContextV2)->io::Result<()> {
-    if k.starts_with(FAULT)&&borsh::from_slice::<FaultRecord>(raw)?.accepted!=point{return Err(invalid("CCU judgement changes accepting block"));}Ok(())
-}
 crate::palw_native_resource_v1::native_struct!(FaultRecord;lease,case,fault,actors,accepted,clock_ms);
 crate::palw_native_resource_v1::wire::wire_struct!(FaultRecord;Hash64,WorkFactsCaseV1,WorkFactsFaultReceiptV1,Vec<IndividualWorkFaultV1>,PalwBlockContextV2,u64);
 
@@ -120,19 +146,37 @@ impl PalwChainStateV2 {
         let Some(route)=&self.kernel_route else{return Ok(None)};
         let Some(row):Option<FaultRecord>=read(route,key(FAULT,claim))? else{return Ok(None)};
         if !row.actors.iter().any(|a|super::super::bmr1::qf1::minimal_work_offence_id(a)==offence){return Ok(None)}
-        let Some(who)=self.bond(&reporter) else{return Ok(Some(false))};
-        let Some(group)=self.minimal_operator_control_group(reporter)? else{return Ok(Some(false))};
+        self.independent_work_reporter(claim,&row.actors,reporter).map(Some)
+    }
+
+    /// Derive the pre-disclosure targets with the same attribution and
+    /// independence checks as the eventual signed carrier and reveal.
+    pub(in crate::palw_state_v2) fn minimal_work_filing_actors(
+        &self, proof:&court::VerifiedWorkFactsFaultV1, reporter:Option<PalwBondKeyV2>,
+    )->io::Result<Vec<IndividualWorkFaultV1>> {
+        let actors=responsible(self,proof)?.iter().map(|a|*a.receipt()).collect::<Vec<_>>();
+        if let Some(who)=reporter
+            && !self.independent_work_reporter(proof.receipt().source.claim,&actors,who)? {
+            return Ok(Vec::new());
+        }
+        Ok(actors)
+    }
+
+    fn independent_work_reporter(&self,claim:Hash64,actors:&[IndividualWorkFaultV1],reporter:PalwBondKeyV2)
+        ->io::Result<bool>{
+        let Some(who)=self.bond(&reporter) else{return Ok(false)};
+        let Some(group)=self.minimal_operator_control_group(reporter)? else{return Ok(false)};
         let work=self.minimal_work_record(claim)?.ok_or_else(||invalid("CCU reporter lost exact signed work"))?;
-        for actor in &row.actors {
-            if actor.responsibility_source==reporter || actor.operator==who.operator_id {return Ok(Some(false))}
-            let Some(other)=self.bond(&actor.responsibility_source) else{return Ok(Some(false))};
+        for actor in actors {
+            if actor.responsibility_source==reporter || actor.operator==who.operator_id {return Ok(false)}
+            let Some(other)=self.bond(&actor.responsibility_source) else{return Ok(false)};
             if other.pubkey==who.pubkey||other.payout_payload==who.payout_payload
-                ||self.minimal_operator_control_group(actor.responsibility_source)?==Some(group){return Ok(Some(false))}
+                ||self.minimal_operator_control_group(actor.responsibility_source)?==Some(group){return Ok(false)}
             if let Some(candidate)=work.set.candidates.iter().find(|c|c.operator_id==actor.operator) {
-                if who.pubkey.as_slice()==candidate.signing_key||who.payout_payload==candidate.payout_payload{return Ok(Some(false))}
+                if who.pubkey.as_slice()==candidate.signing_key||who.payout_payload==candidate.payout_payload{return Ok(false)}
             }
         }
-        Ok(Some(true))
+        Ok(true)
     }
     /// The exact once-only offences for an already accepted objective proof.
     pub fn minimal_work_fault_decision(&self,claim:Hash64)->io::Result<Option<PalwBlockContextV2>>{

@@ -207,11 +207,18 @@ impl PalwChainStateV2 {
         {
             return false;
         }
-        let Some((block, vote)) = self.effective_admission_receipt_at_cut(model, daa, cut) else { return false };
-        if block != accepted || !vote.yes || vote.proposal.model != model || vote.proposal.artifact_root != artifact
-            || vote.proposal.descriptor != descriptor || self.common_admission_conflict(vote.anchor).is_some()
-        {
-            return false;
+        match self.genesis_work_for_intake(model, accepted, descriptor, daa) {
+            Err(_) => return false,
+            Ok(Some(row)) if row.model.artifact != artifact => return false,
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                let Some((block, vote)) = self.effective_admission_receipt_at_cut(model, daa, cut) else { return false };
+                if block != accepted || !vote.yes || vote.proposal.model != model || vote.proposal.artifact_root != artifact
+                    || vote.proposal.descriptor != descriptor || self.common_admission_conflict(vote.anchor).is_some()
+                {
+                    return false;
+                }
+            }
         }
         let safety: Option<(Hash64, u64, u64)> =
             self.kernel_route.as_ref().and_then(|r| r.aux_row(TABLE, &key(b's', &model.as_bytes())));
@@ -478,6 +485,30 @@ impl PalwChainStateV2 {
         }
     }
 
+    /// RFC-0007: shared preflight for an addition proposal or a new YES.
+    /// A pending request cannot replace the selected authorization, even with
+    /// a different descriptor. Keep this out of replay, NO and evidence paths.
+    /// Success here grants no right to mine or to sign.
+    pub fn preflight_model_addition(
+        &self, params: &crate::config::params::Params, model: Hash64, daa: u64,
+    ) -> Result<(), &'static str> {
+        if !params.autonomous_model_governance_at(daa) { return Ok(()); }
+        self.check_new_model_addition(model, daa, params.palw_current_protocol_cut())
+    }
+
+    fn check_new_model_addition(&self, model: Hash64, daa: u64, cut: Option<u64>) -> Result<(), &'static str> {
+        if self.common_model_stopped(model) {
+            return Err("model addition cannot override a selected stop or retirement");
+        }
+        if self.model_authorized_at_cut(model, daa, cut) {
+            return Err("existing model authorization cannot be replaced by a new addition vote");
+        }
+        if self.moe3_legacy_market_pending(model) {
+            return Err("model addition cannot replace an unfinished market migration");
+        }
+        Ok(())
+    }
+
     /// Generation permitted by the selected branch when opening a new model proposal.
     pub fn next_admission_generation(&self, model: Hash64, daa: u64) -> Option<u64> {
         let route = self.kernel_route.as_ref()?;
@@ -568,6 +599,7 @@ impl PalwChainStateV2 {
             return Some((control.marker, Qf1TerminalUpdate::ModelSafety(control)));
         }
         if let Some(p) = mad2_admission::opening(txs, authority, daa) {
+            self.preflight_model_addition(params, p.model, daa).ok()?;
             let seen: Option<Hash64> = route.aux_row(TABLE, &key(b'l', &p.proposal_id.as_bytes()));
             if profile.is_some_and(|profile| p.deadline_exclusive > profile.service_until_exclusive) || seen.is_some() || self.retired_artifact(p.artifact_root) || self.bmr1_retirement(p.model).is_some() {
                 return None;
@@ -591,6 +623,11 @@ impl PalwChainStateV2 {
         if current && let Some((_, first)) = self.first_admission_decision(vote.anchor) {
             if first.proposal != vote.proposal || first.yes == vote.yes { return None; }
             return Some((vote.marker, Qf1TerminalUpdate::CommonConflict(Box::new(vote))));
+        }
+        // Preserve opposite-vote evidence above, including against an already
+        // effective YES. Only a new affirmative decision confers authority.
+        if vote.yes {
+            self.preflight_model_addition(params, vote.proposal.model, daa).ok()?;
         }
         if mad2_admission::registration::active_kernel(params, daa) != Some(vote.proposal.kernel_contract) {
             return None;
@@ -782,6 +819,22 @@ pub(super) fn apply_registration(
     }
     builder.write_kernel_row(TABLE, key(b'v', &model.as_bytes()), Some(borsh::to_vec(&block).expect("decision pointer")))?;
     builder.write_kernel_row(TABLE, key(b'o', &model.as_bytes()), None)
+}
+
+/// The selected fold must reach the same decision even for an update
+/// imported from another producer. The autonomous genesis list is attached
+/// by the native processor only under the Mainnet addition/stop contract.
+pub(super) fn check_fold_addition(
+    builder: &TransitionBuilder<'_>, model: Hash64, daa: u64,
+) -> Result<(), PalwStateV2Error> {
+    if let Some(genesis) = &builder.extras.autonomous_genesis_models {
+        if genesis.iter().any(|(id, _)| *id == model) {
+            return Err(PalwStateV2Error::DeltaMismatch("genesis model cannot be added a second time"));
+        }
+        builder.state.check_new_model_addition(model, daa, builder.extras.current_protocol_cut)
+            .map_err(PalwStateV2Error::DeltaMismatch)?;
+    }
+    Ok(())
 }
 
 pub(super) fn record_opening(

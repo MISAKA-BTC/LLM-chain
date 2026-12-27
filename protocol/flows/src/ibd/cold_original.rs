@@ -1,4 +1,4 @@
-//! Restore the in-memory QF1 Original cache of a reopened Pruned consensus.
+//! Verify and replenish a reopened consensus’s retained Original and EXEC sources.
 use kaspa_consensus_core::{BlockHash, api::ConsensusApi};
 use kaspa_consensusmanager::ConsensusProxy;
 use kaspa_p2p_lib::common::ProtocolError;
@@ -18,10 +18,12 @@ impl ColdOriginalRefill {
         let Ok(mut completed) = self.0.try_lock() else { return Ok(()) };
         let instance = session.weak_consensus_api_v1();
         let Some(view) = stable_view(session).await? else { return Ok(()) };
-        if completed.as_ref().is_some_and(|(previous, epoch)| previous.ptr_eq(&instance) && *epoch == view.0) {
+        if completed.as_ref().is_some_and(|(previous, epoch)| previous.ptr_eq(&instance) && *epoch == view.0)
+            && !session.with_consensus_api_v1(|api| api.gc2_material_refill_needed_v1(view.0)) {
             return Ok(());
         }
-        if download(view.1).await? && stable_view(session).await? == Some(view) {
+        if download(view.1).await? && stable_view(session).await? == Some(view)
+            && !session.with_consensus_api_v1(|api| api.gc2_material_refill_needed_v1(view.0)) {
             *completed = Some((instance, view.0));
         }
         Ok(())
@@ -47,8 +49,11 @@ mod tests {
     use std::sync::{Arc, Mutex as State};
 
     #[derive(Default)]
-    struct View(State<(PruningImportSessionStateV1, bool)>, State<BlockHash>);
+    struct View(State<(PruningImportSessionStateV1, bool)>, State<BlockHash>, State<bool>);
     impl ConsensusApi for View {
+        fn gc2_material_refill_needed_v1(&self, _: u64) -> bool {
+            *self.2.lock().unwrap()
+        }
         fn get_sink(&self) -> BlockHash {
             *self.1.lock().unwrap()
         }
@@ -118,7 +123,14 @@ mod tests {
         view.0.lock().unwrap().0.epoch += 1;
         refill.refill(&session, |_| async { runs += 1; Ok(true) }).await.unwrap();
         assert_eq!(runs, 2);
-        let replacement = Arc::new(View(State::new(view.pruning_import_status().unwrap()), State::new(view.get_sink())));
+        *view.2.lock().unwrap() = true;
+        refill.refill(&session, |_| async {
+            *view.2.lock().unwrap() = false;
+            runs += 1;
+            Ok(true)
+        }).await.unwrap();
+        assert_eq!(runs, 3);
+        let replacement = Arc::new(View(State::new(view.pruning_import_status().unwrap()), State::new(view.get_sink()),State::new(false)));
         let new_session = ConsensusProxy::new_without_session_guard(replacement);
         refill
             .refill(&new_session, |_| async {
@@ -127,6 +139,6 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(runs, 3);
+        assert_eq!(runs, 4);
     }
 }

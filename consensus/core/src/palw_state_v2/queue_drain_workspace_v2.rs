@@ -62,3 +62,85 @@ pub(in crate::palw_state_v2) fn drain_consumed_queues_v2(
     }
     Ok(())
 }
+
+/// Full journal replay only. A row's old value alone cannot distinguish a
+/// deletion in the payable prefix from one in the unpaid tail. On disconnect
+/// the parent is available only after undo, so both directions use it here.
+/// The same key may be credited again *after* the drain in the same block.
+pub(in crate::palw_state_v2) fn check_replayed_payouts(
+    parent: &PalwChainStateV2,
+    delta: &PalwStateDeltaV2,
+) -> Result<(), PalwStateV2Error> {
+    if !delta.entries.iter().rev().any(|entry| matches!(entry, PalwDeltaEntryV2::LastPoint { new: Some(_), .. })) {
+        // A component journal without a point transition is not a block.
+        return Ok(());
+    }
+    let mismatch = PalwStateV2Error::DeltaMismatch("payout journal differs from selected parent coinbase prefix");
+    let mut expected_count_change = None;
+    let mut payable = parent.pending_payouts_iter().take(PALW_V2_MAX_PAYOUTS_PER_BLOCK);
+    for (i, entry) in delta.entries.iter().enumerate() {
+        match entry {
+            PalwDeltaEntryV2::Payout { key, old: Some(row), new: None } => {
+                if payable.next() != Some((key, row)) {
+                    return Err(mismatch);
+                }
+            }
+            PalwDeltaEntryV2::KernelRouteRow { table: qf1_terminal_court::TABLE, key, old, new }
+                if key.as_slice() == moe3_order::DEFERRED_COUNT =>
+            {
+                let before = refund_count(old.as_deref())?;
+                let after = refund_count(new.as_deref())?;
+                if expected_count_change.take() != Some(after - before) {
+                    return Err(PalwStateV2Error::DeltaMismatch("funded refund count changed without its reservation"));
+                }
+            }
+            PalwDeltaEntryV2::KernelRouteRow { table: qf1_terminal_court::TABLE, key, old, new }
+                if key.starts_with(moe3_order::DEFERRED) =>
+            {
+                let bad = PalwStateV2Error::DeltaMismatch("deferred refund differs from its queued payment");
+                let suffix = &key[moe3_order::DEFERRED.len()..];
+                if expected_count_change.is_some() || suffix.len() != 8 + 64 {
+                    return Err(bad);
+                }
+                let (bytes, change) = match (old, new) {
+                    (Some(bytes), None) => (bytes, -1),
+                    (None, Some(bytes)) => (bytes, 1),
+                    _ => return Err(bad),
+                };
+                let txid = Hash64::from_slice(&suffix[8..]);
+                let refund = palw_model_refund_payout_key_v1(&txid);
+                let row: PalwPayoutV2 = borsh::from_slice(bytes).map_err(|_| bad.clone())?;
+                if row.amount == 0 || parent.pending_payout(&refund).is_some() {
+                    return Err(bad);
+                }
+                // A retirement transfers one immutable obligation immediately
+                // into the queue. It is not a coinbase payout in this block.
+                if change < 0 && !matches!(
+                    delta.entries[..i].last(),
+                    Some(PalwDeltaEntryV2::Payout { key, old: None, new: Some(queued) }) if *key == refund && *queued == row
+                ) {
+                    return Err(bad);
+                }
+                expected_count_change = Some(change);
+            }
+            _ => {}
+        }
+    }
+    if expected_count_change.is_some() {
+        return Err(PalwStateV2Error::DeltaMismatch("missing funded refund count update"));
+    }
+    if payable.next().is_some() {
+        return Err(mismatch);
+    }
+    Ok(())
+}
+
+fn refund_count(bytes: Option<&[u8]>) -> Result<i64, PalwStateV2Error> {
+    // Zero is represented by deleting the counter, as in the snapshot reader.
+    let Some(bytes) = bytes else { return Ok(0) };
+    borsh::from_slice::<u32>(bytes)
+        .ok()
+        .filter(|count| *count > 0 && *count as usize <= PALW_V2_MAX_PENDING_PAYOUTS)
+        .map(i64::from)
+        .ok_or(PalwStateV2Error::DeltaMismatch("invalid funded refund count"))
+}

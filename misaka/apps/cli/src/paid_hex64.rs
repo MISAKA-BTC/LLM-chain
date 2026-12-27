@@ -5,7 +5,9 @@ use std::io::Read;
 #[path = "paid_hex64_packet_journal.rs"]
 mod packet_journal;
 mod canonical_work;
+mod court_reporter;
 pub mod original_window;
+pub mod exec_payment;
 mod fresh;
 pub(crate) use fresh::{FreshCandidate, check_fresh_candidate_disclosure, parse_fresh_candidate};
 use misaka_palw_remote::registered_artifact;
@@ -231,7 +233,18 @@ impl SupplierOffer {
 #[derive(Clone, Deserialize)]
 #[serde(tag = "stage", rename_all = "snake_case", deny_unknown_fields)]
 enum Operation {
-    MaterialRequestStatus { claim: Hash64, actor: Hash64 },
+    MaterialRequest {
+        claim: Hash64,
+        #[serde(default)]
+        original_block: SourceBody,
+        openings: Vec<kaspa_consensus_core::palw_tb1::panel_material::PublicOpening>,
+        fees: [Funding; 2],
+    },
+    MaterialRequestStatus {
+        claim: Hash64,
+        actor: Hash64,
+        opening: Option<kaspa_consensus_core::palw_tb1::panel_material::PublicOpening>,
+    },
     MaterialReply { claim: Hash64, actor: Hash64, request_block: Hash64, payload: PathBuf, fees: [Funding; 2] },
     Challenge {
         original_block: SourceBody,
@@ -957,7 +970,11 @@ pub async fn prepare_online(
     client: &kaspa_wrpc_client::KaspaRpcClient, params: &Params, state: &PalwChainStateV2,
     path: &Path, header: &kaspa_rpc_core::RpcHeader,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    prepare_online_request(client, params, state, path, header, Request::load(path)?, None).await
+    let bytes = read(path, 64 << 10)?;
+    if serde_json::from_slice::<serde_json::Value>(&bytes)?.get("court_reporter").is_some() {
+        return court_reporter::prepare(client, params, state, header.hash, &bytes).await;
+    }
+    prepare_online_request(client, params, state, path, header, serde_json::from_slice(&bytes)?, None).await
 }
 
 /// The miner's local authorization selects a slot and funding. The selected close
@@ -1363,8 +1380,14 @@ async fn prepare_online_request(
     timing: Option<&mut worker_timing::WorkerTiming>,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     request.online = true;
+    if let Operation::MaterialRequest { claim, original_block, .. } = &mut request.operation
+        && matches!(original_block, SourceBody::Discover)
+    {
+        let (block_hash, _) = state.qf1_original_receipt(*claim).ok_or("missing selected Original")?;
+        *original_block = SourceBody::Selected { block_hash };
+    }
     match &mut request.operation {
-        Operation::Replay { original_block, .. } | Operation::Challenge { original_block, .. }
+        Operation::MaterialRequest { original_block, .. } | Operation::Replay { original_block, .. } | Operation::Challenge { original_block, .. }
         | Operation::Final { original_block, .. } => {
             // Both bodies are bound to this selected snapshot. Limit concurrency
             // to these two reads and preserve close-first validation errors.
@@ -1400,7 +1423,8 @@ async fn prepare_online_request(
     let template_fee = match &request.operation {
         Operation::Mine { fees, .. } | Operation::Original { fees, .. } | Operation::Final { fees, .. }
         | Operation::Award { fees, .. } => Some(&fees[0]),
-        Operation::Replay { fees, .. } | Operation::Challenge { fees, .. } | Operation::MaterialReply { fees, .. } => Some(&fees[0]),
+        Operation::MaterialRequest { fees, .. } | Operation::Replay { fees, .. }
+        | Operation::Challenge { fees, .. } | Operation::MaterialReply { fees, .. } => Some(&fees[0]),
         _ => None,
     };
     let clock = if let Some(fee) = template_fee {
@@ -1505,7 +1529,8 @@ async fn prepare_with_tip(
     let chain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash)).as_bytes();
     let fees: &[Funding] = match &request.operation {
         Operation::MaterialRequestStatus { .. } => &[],
-        Operation::MaterialReply { fees, .. } | Operation::Challenge { fees, .. } | Operation::Replay { fees, .. } => fees,
+        Operation::MaterialRequest { fees, .. } | Operation::MaterialReply { fees, .. }
+        | Operation::Challenge { fees, .. } | Operation::Replay { fees, .. } => fees,
         Operation::Mine { fees, .. } | Operation::Original { fees, .. } | Operation::Final { fees, .. } | Operation::Award { fees, .. } => fees,
     };
     let reply_claim = match &request.operation { Operation::MaterialReply { claim, .. } => Some(*claim), _ => None };
@@ -1527,14 +1552,39 @@ async fn prepare_with_tip(
             Qf1OriginalAdmission::check_certified_slot_open(state, close.hash(), request.slot, earliest_blue)?;
         }
     }
-    let (receipt, cert) = state.read_certified_exec(point.block, close.hash())?;
-    let (context, registration, _) =
-        ExecCloseCarrier::read_accepted_registration(&close, &receipt, request.slot).map_err(|_| "invalid certified EXEC slot")?;
+    // Public Court operations consume an already authenticated Original.
+    // A native close has its own receipt and certificate, never a TB1 seed.
+    let court_operation = matches!(&request.operation, Operation::MaterialRequest { .. }
+        | Operation::MaterialRequestStatus { .. } | Operation::MaterialReply { .. } | Operation::Challenge { .. });
+    let (context, registration, cert) = if court_operation && state.fast_exec_close(close.hash())?.is_some() {
+        state.fast_exec_certificate(close.hash())?.ok_or("missing native EXEC certificate")?;
+        let (context, registration, _) = state.execution_registration(&close, request.slot)?;
+        if registration.gc2_terms.is_none() || registration.fast_final.is_none() {
+            return Err("native Court source lacks the original signed Fast GC2 terms".into());
+        }
+        (context, registration, None)
+    } else {
+        let (receipt, cert) = state.read_certified_exec(point.block, close.hash())?;
+        let (context, registration, _) = ExecCloseCarrier::read_accepted_registration(&close, &receipt, request.slot)
+            .map_err(|_| "invalid certified EXEC slot")?;
+        (context, registration, Some(cert))
+    };
     let ExecRegistrationProfile::RegisteredPaidHex64 { descriptor, accepted, source } = registration.profile else {
         return Err("slot has no registered HEX64 job".into());
     };
     if state.tb1_hex64_descriptor(close.hash(), accepted) != Some(descriptor) {
         return Err("registration differs from the certified descriptor".into());
+    }
+    if preparing_original {
+        // Both direct requests and assignment followers pass here. An
+        // offline close file cannot attest to the next selected child's fees.
+        let (client, tip) = online.ok_or("new paid HEX64 inference requires live selected EXEC payment history")?;
+        let payment = exec_payment::observe(client, params, state, &close, tip.hash).await?;
+        match payment {
+            exec_payment::Payment::Accepted => {}
+            exec_payment::Payment::SelectionChanged => return Err(CandidateTipChanged.into()),
+            hold => return Err(exec_payment::PaymentHold(hold).into()),
+        }
     }
     let slot = Moe2ExecSlot {
         registration: registration.key,
@@ -1550,7 +1600,7 @@ async fn prepare_with_tip(
     }).transpose()?;
     let gc2_selected_original = if gc2_profile.is_some() && !preparing_original {
         Some(match &request.operation {
-            Operation::Replay { original_block, .. } | Operation::Challenge { original_block, .. }
+            Operation::MaterialRequest { original_block, .. } | Operation::Replay { original_block, .. } | Operation::Challenge { original_block, .. }
             | Operation::Final { original_block, .. } | Operation::Award { original_block, .. } => original_block.clone().open(state)?,
             Operation::MaterialRequestStatus { claim, .. } | Operation::MaterialReply { claim, .. } => {
                 let (block, _) = state.qf1_original_receipt(*claim).ok_or("missing selected GC2 Original")?;
@@ -1614,7 +1664,7 @@ async fn prepare_with_tip(
         }
     } else {
         if gc2_proposal.is_some() { return Err("legacy registration cannot consume a GC2 proposal".into()); }
-        attempt(context, &cert.beacon_seed())?
+        attempt(context, &cert.as_ref().ok_or("legacy work requires a TB1 certificate")?.beacon_seed())?
     };
     if preparing_original {
         let funding = Moe2AwardReference::for_slot(Hash64::default(), attempt, &slot);
@@ -1626,20 +1676,66 @@ async fn prepare_with_tip(
         }
     }
     let config = Config::new(params.clone());
-    if let Operation::MaterialRequestStatus { claim, actor } | Operation::MaterialReply { claim, actor, .. } = &request.operation {
+    if let Operation::MaterialRequest { claim, original_block, openings, fees: [a, b] } = request.operation {
+        use kaspa_consensus_core::palw_tb1::panel_material::PublicOpening;
+        if online.is_none() { return Err("paid public requests require a live inclusion clock".into()); }
+        let original = match gc2_selected_original {
+            Some(original) => original,
+            None => original_block.open(state)?,
+        };
+        let source = Moe2AwardSource::from_transactions(original.transactions.iter()).map_err(|e| e.reason())?;
+        source.reference.check_execution_slot(claim, attempt, &slot)?;
+        if !registration.ticket_qualified_panel || !state.qf1_panel_intake_slot_matches(close.hash(), request.slot, claim, original.hash()) {
+            return Err("request is not bound to the selected winning Original".into());
+        }
+        if gc2_profile.is_none() { authenticate_certified_original(&chain, state, source, &close, &original)?; }
+        let [packet, reference] = misaka_palw_sdk::paid_court::retained_request(params, state, claim, &original, intake_daa, &openings)?
+            .ok_or("no eligible missing public coordinates at this inclusion clock")?;
+        let funded = PublicOpening::read_retained_batch(claim, &packet).ok_or("invalid native public request quote")?;
+        let positions: Vec<_> = funded.iter().map(|item| serde_json::json!({
+            "tree":item.tree,"index":item.index,"tile":item.tile,"actor":item.key(claim),
+        })).collect();
+        let txs = [fund(&config, a, packet)?, fund(&config, b, reference)?];
+        return Ok(serde_json::json!({"point":point.block,"claim":claim,"originalBlock":original.hash(),"reviewDaa":intake_daa,
+            "fastCourtWindow":state.fast_court_window(claim)?,"fundedOpenings":positions,"transactions":txs}));
+    }
+    if let Operation::MaterialRequestStatus { claim, actor, .. } | Operation::MaterialReply { claim, actor, .. } = &request.operation {
         use kaspa_consensus_core::palw_tb1::panel_material::{MAX_TRACE_PATH_DEPTH, material_reply_marker, material_reply_max_bytes};
         let (claim, actor) = (*claim, *actor);
-        let case = state.qf1_pending_material_case_at(claim, actor, intake_daa)?.ok_or("no live material request")?;
+        let pending = state.qf1_pending_material_case_at(claim, actor, intake_daa)?;
         let (block, original_deadline) = state.qf1_original_receipt(claim).ok_or("missing selected Original")?;
         let reference = Moe2AwardReference::for_slot(claim, attempt, &slot);
-        if !registration.ticket_qualified_panel || case.attempt() != attempt
+        if !registration.ticket_qualified_panel || pending.as_ref().is_some_and(|case| case.attempt() != attempt)
             || !state.qf1_panel_intake_slot_matches(close.hash(), request.slot, claim, block)
         {
             return Err("material request differs from selected winner or EXEC slot".into());
         }
+        if let Operation::MaterialRequestStatus { opening: Some(position), .. } = &request.operation {
+            if position.wire_index().is_none() || position.key(claim) != actor {
+                return Err("material status coordinates differ from request key".into());
+            }
+            if pending.is_none() {
+                let reply = state.qf1_public_opening_reply_block(claim, *position);
+                let retained = state.qf1_retained_opening(claim, *position);
+                let evidence = if let Some((record, path)) = retained {
+                    Some(serde_json::json!({"record":hex(record),"path":hex(path.as_ref())}))
+                } else if let (Some(hash), Some((client, _))) = (reply, online) {
+                    let body = fetch_authenticated_body(client, hash).await?;
+                    let (record, path) = state.qf1_answered_public_opening(claim, &body, *position)
+                        .ok_or("selected reply does not open the requested coordinate")?;
+                    Some(serde_json::json!({"record":hex(record),"path":hex(path)}))
+                } else { None };
+                return Ok(serde_json::json!({"point":point.block,"claim":claim,"originalBlock":block,"actor":actor,
+                    "reviewDaa":intake_daa,"pending":false,"requestRecorded":state.qf1_material_request_exists(claim,actor),
+                    "replyBlock":reply,"opening":evidence,"supplierDefaultDecision":state.qf1_supplier_default_decision(claim,actor),
+                    "fastCourtWindow":state.fast_court_window(claim)?}));
+            }
+        }
+        let case = pending.ok_or("no live material request")?;
         let (trace_root, trace_count) = case.trace_commitment();
         let mut output = serde_json::json!({"point":point.block,"claim":claim,"originalBlock":block,"actor":actor,"request":case.request_block(),
             "descriptor":descriptor,"attempt":hex(&attempt),"traceRoot":trace_root,"traceCount":trace_count,
+            "pending":true,"fastCourtWindow":state.fast_court_window(claim)?,
             "traceIndex":case.trace_index(),"deadline":original_deadline,"requestDeadline":case.deadline(),"reviewDaa":intake_daa});
         if let Some((first, through)) = state.qf1_material_request_turn(claim, actor) {
             let retry = state.qf1_material_retry_turn(claim, actor);
@@ -1699,13 +1795,22 @@ async fn prepare_with_tip(
             palw_qf1::{hex64_terminal, hex64_tiles},
             palw_tb1::qf1_terminal_carrier::{Qf1TerminalCarrier, Qf1TerminalRelation},
         };
-        let original = original_block.open(state)?;
+        let original = match gc2_selected_original {
+            Some(original) => original,
+            None => original_block.open(state)?,
+        };
         let reference =
             Moe2AwardSource::from_transactions(original.transactions.iter()).map_err(|_| "missing Original reference")?.reference;
         reference.check_execution_slot(reference.claim, attempt, &slot)?;
         let (block, deadline) = state.qf1_original_receipt(reference.claim).ok_or("missing admitted Original")?;
-        let filing_end = (if state.qf1_split_open(reference.claim) {state.qf1_hard_end(reference.claim)} else {state.qf1_filing_end(reference.claim)}).ok_or("missing Court filing window")?;
-        if block != original.hash() || !(registration.open_daa..filing_end).contains(&intake_daa)
+        let fast = state.fast_court_window(reference.claim)?;
+        let split = state.qf1_split_open(reference.claim);
+        let filing_end = if fast.is_some() { None } else if split {
+            state.qf1_hard_end(reference.claim)
+        } else { state.qf1_filing_end(reference.claim) };
+        let open = if split { state.qf1_hard_open_at(reference.claim, intake_daa) }
+            else { state.qf1_filing_open_at(reference.claim, intake_daa) };
+        if block != original.hash() || intake_daa < registration.open_daa || !open
             || state.qf1_court_outcome(reference.claim) == Some(kaspa_consensus_core::palw_state_v2::Qf1CourtOutcome::Refuted) {
             return Err("challenge outside admitted Original or window".into());
         }
@@ -1715,7 +1820,7 @@ async fn prepare_with_tip(
         }
         let ticket = body.body.last_chunk::<32>().ok_or("short Original ticket")?;
         let (relation, disclosure) = evidence.disclosure()?;
-        if relation != Qf1TerminalRelation::TirLane && state.qf1_filing_end(reference.claim).is_none_or(|end| intake_daa >= end) {
+        if relation != Qf1TerminalRelation::TirLane && !state.qf1_filing_open_at(reference.claim, intake_daa) {
             return Err("ordinary Court filing window has ended".into());
         }
         if matches!(relation, Qf1TerminalRelation::TirLane | Qf1TerminalRelation::ExecInput) {
@@ -1739,7 +1844,7 @@ async fn prepare_with_tip(
             let final_filing = payload.starts_with(kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::TAG);
             let txs = [fund(&config, a, payload)?, fund(&config, b, reference_payload)?];
             return Ok(serde_json::json!({"point":point.block,"originalBlock":block,"claim":reference.claim,
-                "deadline":deadline,"filingEndExclusive":filing_end,"finalFiling":final_filing,"transactions":txs}));
+                "deadline":deadline,"filingEndExclusive":filing_end,"fastCourtWindow":fast,"finalFiling":final_filing,"transactions":txs}));
         }
         let payload = Qf1TerminalCarrier { relation, original_block: block, disclosure: &disclosure }
             .encode()
@@ -1796,11 +1901,12 @@ async fn prepare_with_tip(
             let notice = encode_panel_mismatch(&signer.verification_key, relation, observation, &sig);
             let txs = [fund(&config, a, notice)?, fund(&config, b, reference.encode().to_vec())?];
             return Ok(serde_json::json!({"point":point.block,"claim":reference.claim,"originalBlock":block,
-                "deadline":deadline,"filingEndExclusive":filing_end,"observation":observation,"noticeMarker":hex(&marker),"transactions":txs}));
+                "deadline":deadline,"filingEndExclusive":filing_end,"fastCourtWindow":fast,"observation":observation,"noticeMarker":hex(&marker),"transactions":txs}));
         }
         let txs = [fund(&config, a, payload)?, fund(&config, b, reference.encode().to_vec())?];
-        return Ok(serde_json::json!({"point":point.block,"originalBlock":block,"claim":reference.claim,"deadline":deadline,"filingEndExclusive":filing_end,"transactions":txs}));
+        return Ok(serde_json::json!({"point":point.block,"originalBlock":block,"claim":reference.claim,"deadline":deadline,"filingEndExclusive":filing_end,"fastCourtWindow":fast,"transactions":txs}));
     }
+    let cert = cert.ok_or("non-Court operation requires a TB1 certificate")?;
     let disclosed_ids = match &request.operation {
         Operation::Final { job_token_ids, .. } | Operation::Award { job_token_ids, .. } => job_token_ids.as_deref(),
         _ => None,
@@ -1850,16 +1956,34 @@ async fn prepare_with_tip(
             let (client, _) = online.ok_or("pinned award requires an online producer")?;
             SourceAuthority::verify_producer(client, params, peer, source.hash()).await?;
         }
-        let txs = [
-            fund(&config, a, moe3_award::TAG.to_vec())?,
-            fund(&config, b, job.reference.encode_with_registration(context).map_err(|_| "invalid signed registration")?)?,
-            fund(&config, c, disclosure)?,
-        ];
-        let txids = txs.iter().cloned().map(kaspa_consensus_core::tx::Transaction::try_from)
-            .collect::<Result<Vec<_>, _>>()?.iter().map(|tx| tx.id()).collect::<Vec<_>>();
+        // A different eligible subsidy parent may carry exactly the same
+        // signed group. Keep the first review for acceptance reconciliation,
+        // and recheck the live source/window above on every preparation.
+        let directory = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let reference = job.reference.encode_with_registration(context).map_err(|_| "invalid signed registration")?;
+        let scope = serde_json::json!({"network":Hash64::from_bytes(chain),"registration":Hash64::from_bytes(registration.key),
+            "slot":request.slot,"role":"moe3-award"});
+        let authority = serde_json::json!({"params":params.consensus_params_id(),"schedule":params.consensus_schedule_id(),
+            "claim":job.reference.claim,"reservation":job.reference.reservation,"work":work,
+            "close":close.hash(),"certificate":cert.certificate(),"expectedProducerPeer":producer_peer,
+            "reference":Hash64::from_bytes(*blake2b_simd::blake2b(&reference).as_array()),
+            "disclosure":Hash64::from_bytes(*blake2b_simd::blake2b(&disclosure).as_array()),
+            "fees":[packet_journal::funding_pin(&a)?,packet_journal::funding_pin(&b)?,packet_journal::funding_pin(&c)?]});
+        let signed = packet_journal::once(directory, &scope, &authority, || {
+            let txs = [
+                fund(&config, a, moe3_award::TAG.to_vec())?,
+                fund(&config, b, reference)?,
+                fund(&config, c, disclosure)?,
+            ];
+            let txids = txs.iter().cloned().map(kaspa_consensus_core::tx::Transaction::try_from)
+                .collect::<Result<Vec<_>, _>>()?.iter().map(|tx| tx.id()).collect::<Vec<_>>();
+            Ok(serde_json::json!({"review":{"source":source.hash(),"parent":point.block},
+                "transactionIds":txids,"transactions":txs}))
+        })?;
         return Ok(serde_json::json!({"point":point.block,"close":close.hash(),"certificate":cert.certificate(),
             "slot":request.slot,"attempt":hex(&attempt),"descriptor":descriptor,"result":{"source":source.hash(),"expectedProducerPeer":producer_peer,
-            "sourceParent":point.block,"reviewDaa":award_daa,"claim":job.reference.claim,"work":work,"transactionIds":txids,"transactions":txs}}));
+            "sourceParent":point.block,"reviewDaa":award_daa,"claim":job.reference.claim,"work":work,
+            "firstAwardReview":signed["review"],"transactionIds":signed["transactionIds"],"transactions":signed["transactions"]}}));
     }
     if let Operation::Final { original_block, fees: [a, b, c], .. } = request.operation {
         use kaspa_consensus_core::palw_tb1::qf1_work_carrier::{FINAL_TAG, TAG};
@@ -1874,13 +1998,29 @@ async fn prepare_with_tip(
         original_window::require_follow(state, online, source.reference,
             clock.earliest_blue.ok_or("missing Final candidate Blue")?, intake_daa, true).await?;
         let terms = kaspa_consensus_core::palw_tb1::qf1_work_carrier::FinalPacketTerms::from_review(state, source.reference, intake_daa, marker)?;
-        let txs = [
-            fund(&config, a, FINAL_TAG.to_vec())?,
-            fund(&config, b, source.reference.encode().to_vec())?,
-            fund(&config, c, disclosure)?,
-        ];
-        return Ok(serde_json::json!({"point":point.block,"close":close.hash(),"certificate":cert.certificate(),"slot":request.slot,
-            "attempt":hex(&attempt),"descriptor":descriptor,"reviewDaa":intake_daa,"result":{"claim":source.reference.claim,"marker":hex(&marker),"publicFinal":terms,"transactions":txs}}));
+        // The outbox can be lost after the last randomized fee signature.
+        // Record the same registration role before signing, independently of
+        // the output filename. Every recovery still runs the live review above.
+        let directory = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let scope = serde_json::json!({"network":Hash64::from_bytes(chain),"registration":Hash64::from_bytes(registration.key),
+            "slot":request.slot,"role":"public-final"});
+        let authority = serde_json::json!({"claim":source.reference.claim,"terms":terms,"original":original.hash(),
+            "params":params.consensus_params_id(),"schedule":params.consensus_schedule_id(),"certificate":cert.certificate(),
+            "approval":state.qf1_panel_approval_block(source.reference.claim),
+            "reference":Hash64::from_bytes(*blake2b_simd::blake2b(&source.reference.encode()).as_array()),
+            "disclosure":Hash64::from_bytes(*blake2b_simd::blake2b(&disclosure).as_array()),
+            "fees":[packet_journal::funding_pin(&a)?,packet_journal::funding_pin(&b)?,packet_journal::funding_pin(&c)?]});
+        let signed = packet_journal::once(directory, &scope, &authority, || {
+            let txs = [
+                fund(&config, a, FINAL_TAG.to_vec())?,
+                fund(&config, b, source.reference.encode().to_vec())?,
+                fund(&config, c, disclosure)?,
+            ];
+            Ok(serde_json::json!({"parent":point.block,"transactions":txs}))
+        })?;
+        return Ok(serde_json::json!({"point":signed["parent"],"close":close.hash(),"certificate":cert.certificate(),"slot":request.slot,
+            "attempt":hex(&attempt),"descriptor":descriptor,"reviewDaa":intake_daa,"result":{"claim":source.reference.claim,
+            "marker":hex(&marker),"publicFinal":terms,"transactions":signed["transactions"]}}));
     }
     let open_execution = || -> Result<_, Box<dyn std::error::Error>> {
         let (layout, base, frame) = kaspa_consensus_core::palw_qf1::certified_hex64_program(&close, descriptor)?;
@@ -1944,7 +2084,8 @@ async fn prepare_with_tip(
     };
     let mine = matches!(&request.operation, Operation::Mine { .. });
     let packet = match request.operation {
-        Operation::MaterialRequestStatus { .. } | Operation::MaterialReply { .. } | Operation::Challenge { .. } | Operation::Final { .. } | Operation::Award { .. } => unreachable!("Final returned before inference"),
+        Operation::MaterialRequest { .. } | Operation::MaterialRequestStatus { .. } | Operation::MaterialReply { .. }
+        | Operation::Challenge { .. } | Operation::Final { .. } | Operation::Award { .. } => unreachable!("Final returned before inference"),
         Operation::Mine { owner_seed, producer_seed, producer_bond, supplier, fees: [a, b, c] }
         | Operation::Original { owner_seed, producer_seed, producer_bond, supplier, fees: [a, b, c] } => 'candidate: {
             let owner = ml_dsa_87::generate_key_pair(seed(&owner_seed)?);
@@ -2427,6 +2568,7 @@ pub fn prepare_proposal_at(
     if !registration::registered_hex64_active(params, intake_daa) {
         return Err("registered HEX64 admission is inactive on the selected network".into());
     }
+    state.preflight_model_addition(params, candidate.class_id, intake_daa)?;
     let authority = state.mad2_admission_authority().ok_or("MAD2 authority is not enrolled")?;
     let bound = palw_tir_bound_container_v1(state, candidate.class_id).ok_or("class has no bound container")?;
     let mut wire = vec![0; candidate.program_disclosure_hex.len() / 2];
@@ -2670,7 +2812,20 @@ pub fn prepare_tb1_key_binding_from_proofs_with_proposal(
 pub fn quote_tb1_key_binding(
     params: &Params, state: &PalwChainStateV2, funding: &Funding, has_proposal: bool,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    use kaspa_consensus_core::palw_tb1::common_keys::{PAYLOAD_LEN, SCHEDULE_PAYLOAD_LEN, TAG, SCHEDULE_TAG};
+    quote_binding(params, state, None, funding, has_proposal)
+}
+
+/// Selected duty review, including the funded control contract before opening any signing journal.
+pub fn quote_selected_tb1_key_binding(
+    params: &Params, state: &PalwChainStateV2, assignment: Hash64, funding: &Funding, has_proposal: bool,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    quote_binding(params, state, Some(assignment), funding, has_proposal)
+}
+
+fn quote_binding(
+    params: &Params, state: &PalwChainStateV2, assignment: Option<Hash64>, funding: &Funding, has_proposal: bool,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    use kaspa_consensus_core::palw_tb1::{common_keys::{PAYLOAD_LEN, SCHEDULE_PAYLOAD_LEN, TAG, SCHEDULE_TAG}, common_role::funded};
     if state.bond(&PalwBondKeyV2(funding.point)).is_some() { return Err("use a separate fee UTXO outside registered bonds".into()); }
     let mut packet = vec![0; if has_proposal { SCHEDULE_PAYLOAD_LEN } else { PAYLOAD_LEN }];
     packet[..8].copy_from_slice(if has_proposal { SCHEDULE_TAG } else { TAG });
@@ -2678,6 +2833,12 @@ pub fn quote_tb1_key_binding(
     let quote = kaspa_pq_validator_core::palw_carrier::quote_holder_carrier(
         &Config::new(params.clone()), funding.point, &entry, &packet, funding.fee_cap, 0,
     )?;
+    if let Some(id) = assignment
+        && funded::active(params, state.last_point().ok_or("missing selected ROLE state")?.daa_score)
+        && state.tb1_role_key_lock(id)?.is_some()
+        && !funded::quote_fits(params, &packet, quote.compute_mass, quote.transient_mass, quote.storage_mass) {
+        return Err("elected ROLE key does not fit the approved carrier limits".into());
+    }
     Ok(serde_json::json!({"fundingOutpoint":funding.point,"payloadBytes":packet.len(),"feeSompi":quote.fee_sompi,
         "feeCapSompi":funding.fee_cap,"changeSompi":quote.change_sompi,"computeMass":quote.compute_mass,
         "transientMass":quote.transient_mass,"storageMass":quote.storage_mass,"signatures":0,"fundsCommitted":false}))
@@ -2690,7 +2851,8 @@ fn fund_tb1_binding(
     if state.bond(&kaspa_consensus_core::palw_state_v2::PalwBondKeyV2(funding.point)).is_some() {
         return Err("use a separate fee UTXO outside registered bonds".into());
     }
-    let quote = quote_tb1_key_binding(params, state, &funding, has_proposal)?;
+    let quote = quote_selected_tb1_key_binding(params, state, assignment, &funding, has_proposal)?;
+    let entry = UtxoEntry::new(funding.output.value, funding.output.script_public_key.clone(), funding.accepting_daa, false);
     let point = state.last_point().ok_or("missing selected TB1 state")?;
     let input = funding.point;
     let amount = funding.output.value;
@@ -2700,6 +2862,10 @@ fn fund_tb1_binding(
     }
     let transaction = fund(&Config::new(params.clone()), funding, wire)?;
     let tx = kaspa_consensus_core::tx::Transaction::try_from(transaction.clone())?;
+    if !kaspa_consensus_core::palw_tb1::common_role::funded::permits(params, state, point.daa_score, &tx,
+        |p| (*p == input).then_some(entry))? {
+        return Err("funded ROLE key differs from the selected carrier limits".into());
+    }
     let change = tx.outputs.first().ok_or("missing TB1 binding change")?.value;
     let fee = amount.checked_sub(change).ok_or("invalid TB1 binding change")?;
     if Some(fee) != quote["feeSompi"].as_u64() { return Err("signed TB1 binding differs from its unsigned fee quote".into()); }
@@ -2777,6 +2943,20 @@ pub fn hex(bytes: &[u8]) -> String {
 mod miner_funding_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn public_request_uses_distinct_fee_inputs_and_native_opening_coordinates() {
+        let claim = Hash64::from_u64_word(3);
+        let point = |i| TransactionOutpoint::new(Hash64::from_u64_word(i), 0);
+        let script = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&[1; 64]);
+        let funding = |i| json!({"point":point(i),"output":{"value":5_000_000_000u64,"scriptPublicKey":script},
+            "accepting_daa":1,"payer_seed":"unused","fee_cap":100_000_000});
+        let request: Request = serde_json::from_value(json!({"slot":0,"operation":{"stage":"material_request",
+            "claim":claim,"openings":[{"tree":"trace","index":3,"tile":4}],"fees":[funding(1),funding(1)]}})).unwrap();
+        let Operation::MaterialRequest { original_block: SourceBody::Discover, openings, fees, .. } = request.operation else { panic!() };
+        assert_eq!(openings[0].wire_index(), Some((3u64 << 32) | 4));
+        assert!(check_stage_inputs(&PalwChainStateV2::genesis(), &fees, None).is_err());
+    }
 
     #[test]
     fn merge_candidate_alone_cannot_expire_a_paid_original() {

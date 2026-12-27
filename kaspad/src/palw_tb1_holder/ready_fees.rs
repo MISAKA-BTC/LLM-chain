@@ -722,6 +722,7 @@ impl ReadyFees {
             if contract.inputs.iter().any(|point| native.palw_bond_payout_payload_v2(PalwBondKeyV2(*point)).is_some()) {
                 return Ok(None);
             }
+            self.operation.include_pair(config.params.genesis.hash, contract.inputs)?;
             answer.retry_inputs = Some((tip, contract.inputs));
             return Ok(Some([
                 self.operation.fund(native, config, tip, &self.payer, a, &first, reply, self.cap, Some(contract.fees[0]))?,
@@ -870,6 +871,7 @@ impl ReadyFees {
             answer.retry_inputs = Some((tip, [change[0].0, change[1].0]));
             change
         };
+        self.operation.include_pair(config.params.genesis.hash, [a, b])?;
         Ok(Some([
             self.fund_unbonded(native, config, tip, a, &first, reply)?,
             self.fund_unbonded(native, config, tip, b, &second, reference.to_vec())?,
@@ -1119,6 +1121,7 @@ impl ReadyFees {
             plan.retry_inputs = Some((tip, [change[0].0, change[1].0]));
             change
         };
+        self.operation.include_pair(config.params.genesis.hash, [a, b])?;
         Ok(Some([
             self.fund_unbonded(native, config, tip, a, &input, packet)?,
             self.fund_unbonded(native, config, tip, b, &reference_input, reference)?,

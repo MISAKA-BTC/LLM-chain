@@ -34,6 +34,18 @@ class GenerationTest(TestCase):
         expected = hashlib.sha3_512(b"MISAKA/TB1/selected-generation/restart/v1" + calendar
                                    + struct.pack("<3Q", 4, 8, 100)).hexdigest()
         self.assertEqual(g.rule_id(v), expected)
+        enrolled = hashlib.sha3_512(b"MISAKA/TB1/selected-generation/intent/v1" + calendar).digest()
+        self.assertEqual(g.rule_id(dict(v, candidate_intent=True)), hashlib.sha3_512(
+            b"MISAKA/TB1/selected-generation/restart/v1" + enrolled + struct.pack("<3Q", 4, 8, 100)).hexdigest())
+        self.assertEqual(g.rule_id(dict(v, candidate_intent=False)), expected)
+        bounded = hashlib.sha3_512(b"MISAKA/TB1/selected-generation/funded-controls/v1" + enrolled).digest()
+        self.assertEqual(g.rule_id(dict(v, candidate_intent=True, bounded_role_controls=True)), hashlib.sha3_512(
+            b"MISAKA/TB1/selected-generation/restart/v1" + bounded + struct.pack("<3Q", 4, 8, 100)).hexdigest())
+        self.assertEqual(g.rule_id(dict(v, bounded_role_controls=False)), expected)
+        for change in (dict(candidate_intent=1), dict(candidate_intent=True, receipt_calendar=False),
+                       dict(bounded_role_controls=True), dict(candidate_intent=True, bounded_role_controls=1)):
+            with self.assertRaises(ValueError):
+                g.rule_id(dict(v, **change))
         self.assertEqual(g.RESTART_BYTES, 450)
         for change in (dict(from_offset=3), dict(until_offset=101), dict(normal_until_offset=True),
                        dict(extra=1), dict(from_offset=100)):

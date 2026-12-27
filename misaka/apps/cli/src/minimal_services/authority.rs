@@ -1,6 +1,7 @@
 //! Reviewable preparation and purpose-specific signing of finite local mandates.
 use super::*;
 mod parallel_jobs;
+mod certified;
 use borsh::BorshSerialize;
 use serde::{Serialize,Deserialize,de::DeserializeOwned};
 use misaka_palw_remote::tb1_exposure::{
@@ -58,7 +59,7 @@ enum Command {
         #[arg(long)] out:PathBuf,
         #[arg(long)] json:bool,
     },
-    /// Sign only this custodian's part of a prepared public Testnet12 v3 duty policy.
+    /// Sign only this custodian's part of a prepared public KEY02 or KEY06 duty policy.
     SignDutyPart {
         #[arg(long)] prepared: PathBuf,
         #[arg(long, value_enum)] role: DutyRole,
@@ -185,12 +186,12 @@ fn draft(kind:Kind,v:&Value,offer:Option<&JobOfferV1>,context:Option<(kaspa_hash
         },
         Kind::PublicationSuccessors=>{
             let t:PublicationSuccessorTermsV3=from(v)?;t.scope.validate().map_err(fail)?;
-            if t.version!=3||[t.genesis,t.profile,t.base_configuration].contains(&Hash64::default()){return Err(fail("publication extension lacks exact original configuration"));}
+            if !matches!(t.version,3|4)||[t.genesis,t.profile,t.base_configuration].contains(&Hash64::default()){return Err(fail("publication extension lacks exact original configuration"));}
             normal(&t,PUBLICATION_SUCCESSOR_DOMAIN,vec![PUBLICATION_SUCCESSOR_DOMAIN],vec![Explicit],vec!["existing publication fee payer"])?
         },
         Kind::PaymentSuccessors=>{
             let t:PaymentSuccessorTermsV3=from(v)?;t.scope.validate().map_err(fail)?;
-            if t.version!=3||[t.genesis,t.profile,t.base_policy].contains(&Hash64::default()){return Err(fail("payment extension lacks exact original policy"));}
+            if !matches!(t.version,3|4)||[t.genesis,t.profile,t.base_policy].contains(&Hash64::default()){return Err(fail("payment extension lacks exact original policy"));}
             normal(&t,PAYMENT_SUCCESSOR_DOMAIN,vec![PAYMENT_SUCCESSOR_DOMAIN],vec![Explicit],vec!["existing service fee payer"])?
         },
         Kind::MinerSuccessors=>{
@@ -307,16 +308,23 @@ fn signed_bytes(kind:Kind,d:&Draft,keys:&[[u8;2592]],signatures:&[[u8;4627]])->R
 fn save_bytes(path:&Path,bytes:&[u8])->Result<(),CliError>{
     let mut file=create_output(path)?;file.write_all(bytes).map_err(fail)?;file.sync_all().map_err(fail)
 }
-fn show(ctx:&Ctx,json:bool,kind:Kind,d:&Draft,path:&Path,verified:bool){
-    emit(ctx,json,serde_json::json!({"version":1,"kind":kind,"authorityId":d.id,"terms":d.terms,
+fn show(ctx:&Ctx,json:bool,kind:Kind,d:&Draft,path:&Path,verified:bool,preview:Option<Value>){
+    let mut report=serde_json::json!({"version":1,"kind":kind,"authorityId":d.id,"terms":d.terms,
         "signerRoles":d.roles,"path":path.display().to_string(),"signaturesVerified":verified,
-        "nativeAdmissionConfirmed":false,"runtimeConfigurationInstalled":false}),|v|
-        format!("Authority: {}\nKind: {:?}\nSigner order: {}\nFile: {}\nSignatures verified: {}\nNative ownership, accepted lineage, time and unspent inputs are rechecked by the ordinary worker.\n{}\n",
+        "nativeAdmissionConfirmed":false,"runtimeConfigurationInstalled":false});
+    let mut scope=String::new();
+    if let Some(preview)=preview {
+        scope=format!("Certificate {} at {}. Lease preparation only. This preview grants no Job intake.\n",
+            preview["certificateRelation"].as_str().unwrap_or_default(),preview["selectedBlock"].as_str().unwrap_or_default());
+        report["certifiedLeasePreview"]=preview;
+    }
+    emit(ctx,json,report,|v|
+        format!("Authority: {}\nKind: {:?}\nSigner order: {}\nFile: {}\nSignatures verified: {}\n{scope}Native ownership, accepted lineage, time and unspent inputs are rechecked by the ordinary worker.\n{}\n",
             d.id,kind,d.roles.join(", "),path.display(),verified,serde_json::to_string_pretty(&v["terms"]).unwrap_or_default()));
 }
 async fn native_job(ctx:&Ctx,offer:&JobOfferV1,keys:Option<&[[u8;2592]]>)->Result<(),CliError>{
     let bytes=body(offer)?;
-    super::job::prepared(ctx,offer.source_anchor,&bytes,offer).await?;
+    super::job::prepared(ctx,None,offer.source_anchor,&bytes,offer).await?;
     if let Some(keys)=keys {
         let nv=crate::wallet::connect(ctx).await?;
         let owner=super::job::reward_owner(&nv,offer).await?;
@@ -346,6 +354,17 @@ fn check_duty_context(ctx: &Ctx, kind: Kind, draft: &Draft) -> Result<(), CliErr
         if terms.version == 4 {
             let params = ctx.paid_devnet.as_deref().ok_or_else(|| fail("isolated duty requires a pinned paid devnet"))?;
             terms.check_isolated_generation(params, terms.not_before_daa).map_err(fail)?;
+        } else if matches!(terms.version, 5 | 6) {
+            use kaspa_consensus_core::network::{NetworkId, NetworkType};
+            if ctx.network != "mainnet" || !ctx.paid_network_selected() || ctx.paid_devnet.is_some() {
+                return Err(fail("the v5 or v6 duty mandate requires the public Mainnet context"));
+            }
+            let (params, _) = crate::wallet::chain_params(ctx, NetworkId::new(NetworkType::Mainnet))?;
+            if terms.version == 6 {
+                terms.check_mainnet_schedule(&params, terms.not_before_daa).map_err(fail)?;
+            } else {
+                terms.check_mainnet_generation(&params, terms.not_before_daa).map_err(fail)?;
+            }
         } else if ctx.paid_devnet.as_ref().is_some_and(|p| p.palw_tb1_generation.is_some()) {
             return Err(fail("isolated generation requires a dedicated v4 duty mandate"));
         }
@@ -379,8 +398,8 @@ struct PublicDuty(Draft);
 
 impl PublicDuty {
     fn prepared(p: Prepared) -> Result<Self, CliError> {
-        if p.version != 1 || p.kind != Kind::DutyKeys || p.source_offer_hex.is_some() || p.terms["version"] != 3 {
-            return Err(fail("separate signatures require a prepared public Testnet12 v3 duty policy"));
+        if p.version != 1 || p.kind != Kind::DutyKeys || p.source_offer_hex.is_some() || !matches!(p.terms["version"].as_u64(), Some(3 | 5 | 6)) {
+            return Err(fail("separate signatures require a prepared public KEY02 or KEY06 duty policy"));
         }
         // Rebuild both identities and domains from the existing finite policy.
         // A caller cannot supply a signing context or arbitrary message bytes.
@@ -473,13 +492,14 @@ pub(crate) async fn run(ctx:&Ctx,args:AuthorityArgs)->CliResult{
             if kind!=Kind::JobTemplate&&offer.is_some(){return Err(fail("--offer applies only to a Job template"));}
             let d=draft(kind,&terms,offer.as_ref(),settings_context(consensus_params,consensus_schedule)?)?;
             check_duty_context(ctx, kind, &d)?;
+            let preview=certified::preflight(ctx, kind, &d).await?;
             if let Some(offer)=&offer {native_job(ctx,offer,None).await?;}
             let bytes=if d.domains.is_empty(){d.body.clone()}else{
                 serde_json::to_vec_pretty(&Prepared{version:1,kind,terms:d.terms.clone(),source_offer_hex,
                     canonical_body_hex:faster_hex::hex_string(&d.body),authority_id:d.id}).map_err(fail)?
             };
             if d.domains.is_empty()&&bytes.len()>document_limit(kind){return Err(fail("prepared settings exceed the runtime file bound"));}
-            save_bytes(&out,&bytes)?;show(ctx,json,kind,&d,&out,false);Ok(())
+            save_bytes(&out,&bytes)?;show(ctx,json,kind,&d,&out,false,preview);Ok(())
         },
         Command::Sign{prepared,key_file,out,json}=>{
             let raw=crate::natural_target::read_bounded(&prepared,MAX_DOCUMENT*3)?;
@@ -489,12 +509,13 @@ pub(crate) async fn run(ctx:&Ctx,args:AuthorityArgs)->CliResult{
             if p.version!=1||p.authority_id!=d.id||p.canonical_body_hex!=faster_hex::hex_string(&d.body)||d.domains.is_empty(){
                 return Err(fail("prepared authority changed or is an unsigned configuration"));
             }
+            let preview=certified::preflight(ctx, p.kind, &d).await?;
             let keys=key_file.iter().map(|path|misaka_palw_remote::tb1_exposure::common_keys::read_operator_seed(path).map(ValidatorKey::from_seed).map_err(fail)).collect::<Result<Vec<_>,_>>()?;
             let public=keys.iter().map(|k| <[u8;2592]>::try_from(k.public_key()).map_err(fail)).collect::<Result<Vec<_>,_>>()?;check_keys(&d,&public)?;
             if let Some(offer)=&offer {native_job(ctx,offer,Some(&public)).await?;}
             let signatures=keys.iter().zip(&d.domains).map(|(k,domain)|k.sign_with_context(&d.body,domain)).collect::<Vec<_>>();
             verify(&d,&public,&signatures)?;
-            save_bytes(&out,&signed_bytes(p.kind,&d,&public,&signatures)?)?;show(ctx,json,p.kind,&d,&out,true);Ok(())
+            save_bytes(&out,&signed_bytes(p.kind,&d,&public,&signatures)?)?;show(ctx,json,p.kind,&d,&out,true,preview);Ok(())
         },
         Command::SignDutyPart { prepared, role, key_file, out, json } => {
             let duty = PublicDuty::read(ctx, &prepared)?;
@@ -513,7 +534,7 @@ pub(crate) async fn run(ctx:&Ctx,args:AuthorityArgs)->CliResult{
             let duty = PublicDuty::read(ctx, &prepared)?;
             let bytes = duty.combine(&owner_part, &worker_part)?;
             save_bytes(&out, &bytes)?;
-            show(ctx, json, Kind::DutyKeys, &duty.0, &out, true);
+            show(ctx, json, Kind::DutyKeys, &duty.0, &out, true, None);
             Ok(())
         }
         Command::Inspect{kind,input,public_key_file,consensus_params,consensus_schedule,json}=>{
@@ -538,7 +559,7 @@ pub(crate) async fn run(ctx:&Ctx,args:AuthorityArgs)->CliResult{
             // Runtime worker/producer identities bind the exact existing bytes,
             // including whitespace. Inspection never substitutes reserialization.
             if let Some(actual)=settings_identity(kind,&raw){d.id=actual;}
-            if unsigned{show(ctx,json,kind,&d,&input,false);return Ok(())}
+            if unsigned{show(ctx,json,kind,&d,&input,false,None);return Ok(())}
             if kind==Kind::DutyKeys {
                 let _:schema::duty_keys::SignedDutyKeyPolicyV1=serde_json::from_slice(&raw).map_err(fail)?;
             }
@@ -555,7 +576,7 @@ pub(crate) async fn run(ctx:&Ctx,args:AuthorityArgs)->CliResult{
                 _=>(vec![key_hex(&v["verification_key_hex"])?],vec![proof(&v["signature_hex"])?]),
             };
             if !supplied.is_empty()&&supplied!=public{return Err(fail("embedded authority keys differ from requested public keys"));}
-            verify(&d,&public,&proofs)?;show(ctx,json,kind,&d,&input,true);Ok(())
+            verify(&d,&public,&proofs)?;show(ctx,json,kind,&d,&input,true,None);Ok(())
         },
     }
 }
@@ -659,6 +680,31 @@ mod tests {
         let mut request = prepared();
         request.terms["expires_daa"] = serde_json::json!(201);
         assert!(PublicDuty::prepared(request).is_err());
+    }
+
+    #[test]
+    fn mainnet_duty_parts_commit_to_the_distinct_version_and_native_capacity() {
+        use schema::duty_keys::SignedDutyKeyPolicyV1;
+        let (owner, worker, keys, mut terms) = duty_fixture();
+        terms["version"] = serde_json::json!(5);
+        let duty = PublicDuty::prepared(prepared_duty(terms)).unwrap();
+        let host = tempfile::tempdir().unwrap();
+        let a = host.path().join("owner.json");
+        let b = host.path().join("worker.json");
+        duty.sign_part(DutyRole::Owner, &owner, &a).unwrap();
+        duty.sign_part(DutyRole::Worker, &worker, &b).unwrap();
+        let raw = duty.combine(&a, &b).unwrap();
+        let mut policy: SignedDutyKeyPolicyV1 = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(policy.verify().unwrap(), keys);
+        policy.terms.profile = Hash64::from_u64_word(99);
+        assert!(policy.verify().is_err());
+        policy.terms.profile = Hash64::from_u64_word(4);
+        policy.terms.version = 6;
+        assert!(policy.verify().is_err());
+        let scheduled = PublicDuty::prepared(prepared_duty(serde_json::to_value(&policy.terms).unwrap())).unwrap();
+        assert!(scheduled.combine(&a, &b).is_err());
+        policy.terms.version = 1;
+        assert!(policy.verify().is_err());
     }
 
     #[test]

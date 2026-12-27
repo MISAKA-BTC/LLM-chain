@@ -93,8 +93,8 @@ impl<'a> Mailboxes<'a> {
         })
     }
 
-    // The miner owns this watch for one bounded nonce search. Outside
-    // public T12 only an empty ordinary template can be interrupted.
+    // The miner owns this watch for one bounded nonce search. Packet
+    // authority is profile-specific; refresh and final view checks are shared.
     pub(super) fn for_grind(
         params: &kaspa_consensus_core::config::params::Params,
         daa: u64,

@@ -47,7 +47,10 @@ pub(super) async fn verify_socket_evidence(
         Default::default(),
         kaspa_utils::sysinfo::SystemInfo::default(),
         rules,
-    ));
+    ).with_local_fee_inputs(kaspa_rpc_service::local_fee_inputs::LocalFeeInputs {
+        snapshot: crate::palw_tb1_holder::exclusive_fee_inputs,
+        hold: crate::palw_tb1_holder::hold_rpc_inputs,
+    }));
     let notified = notify.clone();
     let notify_task = tokio::spawn(async move { notified.start().await.unwrap() });
     let running = core.clone();
@@ -76,6 +79,22 @@ pub(super) async fn verify_socket_evidence(
     .await
     .expect("a real bounded gRPC connection completes");
     let pinned = chain.tc.get_sink();
+    // No wallet, signature, spend or block is needed for this observation.
+    // Do not assert that other concurrent tests have empty local lock sets.
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let index = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let input = kaspa_consensus_core::tx::TransactionOutpoint::new(claim, u32::MAX - index);
+    let wire = format!("{}:{}", input.transaction_id, input.index);
+    let owner = crate::palw_tb1_holder::fixture_key_input(config.params.genesis.hash, input).unwrap();
+    let locked = client.get_palw_producer_facts(String::new(), String::new(), 0, false).await.unwrap();
+    assert!(locked.available && locked.exclusive_fee_outpoints.contains(&wire));
+    assert!(locked.locked_bond_outpoints.contains(&wire));
+    drop(owner);
+    let free = client.get_palw_producer_facts(String::new(), String::new(), 0, false).await.unwrap();
+    assert!(free.available && !free.exclusive_fee_outpoints.contains(&wire));
+    assert!(!free.locked_bond_outpoints.contains(&wire));
+    assert_eq!(locked.chain_point, free.chain_point);
+    assert_eq!(locked.daa_score, free.daa_score);
     let response = client
         .get_palw_state_proof(GetPalwStateProofRequest { block_hash: pinned.to_string(), collection: "claims".to_string() })
         .await

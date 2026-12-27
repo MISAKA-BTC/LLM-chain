@@ -46,7 +46,7 @@ def verify_coins(peer, ref, expected):
     return observed
 
 
-def join(root,cfg,wire,n,ref,expected,guard,previous):
+def join(root,cfg,wire,n,ref,expected,guard,previous,check_policy):
     deadline = time.monotonic()+240
     def check():
         guard()
@@ -87,9 +87,16 @@ def join(root,cfg,wire,n,ref,expected,guard,previous):
         from smol_admission_carriers import point
         coins = [sorted(p.call('getUtxosByAddresses',dict(addresses=cfg['addresses']))['entries'],
                         key=lambda c:point(c['outpoint'])) for p in peers]
+        report = dict(peers=ids,row=ref,view=views[0],coins=coins[0],splits=splits[0],epochs=[s[0] for s in first])
+        if check_policy:
+            from testnet12_tb1_service_payments import paid_opening_policy
+            policy = paid_opening_policy(peers, ref, n['genesis'], 8)
+            require(canonical(policy) == canonical(document(root/'opening.json').get('coinbaseSpendPolicy')),
+                    'changed paid opening policy')
+            report['coinbaseSpendPolicy'] = policy
         check()
         require(splits.count(splits[0])==8 and coins.count(coins[0])==8 and first==observe(),'inconsistent restart balances')
-        return dict(peers=ids,row=ref,view=views[0],coins=coins[0],splits=splits[0],epochs=[s[0] for s in first])
+        return report
 
 
 def await_restart_ports(cfg, guard, *, clock=time.monotonic, sleep=time.sleep):
@@ -114,7 +121,7 @@ def await_restart_ports(cfg, guard, *, clock=time.monotonic, sleep=time.sleep):
 
 
 @contextmanager
-def observers(root, *, extra_base, funded_sha256, watch, restart):
+def observers(root, *, extra_base, funded_sha256, watch, restart, source_turns=False, verification=None):
     """First call while the initial four run. Second call after clean shutdown and key installation."""
     require(__debug__ and watch.root==root and watch.guard() is True and watch.authority.check_setup(),
             'missing preparation authority')
@@ -125,7 +132,32 @@ def observers(root, *, extra_base, funded_sha256, watch, restart):
     require(document(root/'standby/inventory.json')['row']==ref and initial['genesis']==n['genesis'],
             'different final split')
     expected = inventory(root,funded_sha256)
+    require(type(source_turns) is bool and (not source_turns or restart), 'invalid source handoff mode')
+    from testnet12_tb1_edge_worker.scope import PAIRED, FIRST_MODE, AWARD
+    first = restart and os.getenv('RETRY_SCOPE') == FIRST_MODE
+    check_policy = os.getenv('RETRY_SCOPE') in (PAIRED,AWARD)
+    require((restart and os.getenv('RETRY_SCOPE') in (PAIRED,AWARD))==source_turns
+            and (source_turns or first or verification is None),'different paired source profile')
+    if first:
+        from testnet12_tb1_first_inventory import restart_binding
+        binding = restart_binding(verification, root, n)
+        require(TOTAL_SECONDS == 7200 and time.monotonic() < watch.authority.started+3000,
+                'expired first preparation')
+    elif source_turns:
+        from testnet12_tb1_edge_worker.paired_parent import require_profile
+        from testnet12_tb1_trial_source import verification_binding
+        require_profile()
+        binding = verification_binding(verification,root,n['genesis'],cfg['build']['commit'])
+        require(TOTAL_SECONDS<=7200 and time.monotonic()<watch.authority.started+3000,
+                'expired preparation or unsupported private scope')
+    if source_turns:
+        gate = root/'run/floor-parent'
+        require(not any(gate.parent.glob('floor-parent*')), 'prior floor turn requires reconciliation')
     launch = source(root,funded_sha256)
+    if source_turns:
+        launch['floorParent'] = str(gate)
+        if first:
+            launch['initialScope'] = FIRST_MODE
     origin = initial['originMs']
     stamp = document(root/'run/clock')
     end = watch.authority.started+TOTAL_SECONDS
@@ -136,6 +168,8 @@ def observers(root, *, extra_base, funded_sha256, watch, restart):
         with single_writer(root/'run') as lock:
             def guard():
                 lock()
+                if source_turns or first:
+                    require(time.monotonic()<watch.authority.started+3000, 'preparation expired')
                 local.space(root)
                 require(watch.guard() is True and watch.authority.check_setup() and time.monotonic()<end-45
                         and not os.path.lexists(root/'run/heartbeat-permit.json')
@@ -148,7 +182,7 @@ def observers(root, *, extra_base, funded_sha256, watch, restart):
                         and document(root/'readers/stopped.json')==dict(exits=[0]*4,issues=[])
                         and (root/'run/heartbeat-permit.submitted-child').read_bytes().hex()==ref['parent']+ref['sink'],
                         'unconfirmed initial shutdown')
-                retained(logs/'retention-room.json',canonical(check_retention(root/'node-1/db')))
+                check_retention(root/'node-1/db',record=logs/'retention-room.json')
                 install(root,cfg,wire,n,ref,stamp)
                 retries = await_restart_ports(cfg,guard)
                 retained(logs/'port-check.json',canonical(dict(retries=retries,qualification=False)))
@@ -167,14 +201,22 @@ def observers(root, *, extra_base, funded_sha256, watch, restart):
                                          stdin=subprocess.DEVNULL,stdout=out,stderr=subprocess.STDOUT)
                     active.append(p)
                 retained(logs/f'node-{i+1}.json',canonical(dict(pid=p.pid,argv=args)))
-            report = join(root,cfg,wire,n,ref,expected,guard,[] if restart else initial['peers'])
+            report = join(root,cfg,wire,n,ref,expected,guard,[] if restart else initial['peers'],check_policy)
             report.update(origin=origin,initial=stamp)
             retained(logs/'observer-report.json',canonical(report))
             if restart:
                 old = document(root/'readers/observer-report.json')
+                if check_policy:
+                    require(canonical(report['coinbaseSpendPolicy']) == canonical(old['coinbaseSpendPolicy']),
+                            'changed coinbase policy on restart')
                 require(all(report[k]==old[k] for k in ('view','row','coins','splits','origin','initial')),'changed after restart')
                 record = dict(pids=[p.pid for p in active],end=end,peers=report['peers'],
                               verified=sha256(canonical(report)).hexdigest())
+                if source_turns:
+                    record.update(sourceTurns=True,verification=binding)
+                if first:
+                    require(restart_binding(verification,root,n) == binding, 'changed first plan on restart')
+                    record.update(initialScope=FIRST_MODE,verification=binding)
                 bind_nodes(root,record,extra_base,report,funded_sha256=funded_sha256)
                 retained(logs/'active.json',canonical(record))
             guard()

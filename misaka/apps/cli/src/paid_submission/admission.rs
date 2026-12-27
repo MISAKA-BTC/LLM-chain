@@ -24,6 +24,19 @@ pub(super) fn stage_inputs<T: Copy + Eq + Hash>(
     Ok(())
 }
 
+/// A fresh grant cannot spend an escrow, a reserved market exit, or
+/// another native duty's fee. Keep all lock reads on one selected state.
+pub(super) fn has_reservation(
+    state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+    points: &[kaspa_consensus_core::tx::TransactionOutpoint],
+) -> std::io::Result<bool> {
+    let mut reserved = state.external_payout_conflicts(points)?;
+    for point in points {
+        reserved |= state.external_payout_reserved(point)?;
+    }
+    Ok(reserved)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

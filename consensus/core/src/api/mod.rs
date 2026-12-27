@@ -217,6 +217,7 @@ pub struct PalwModelVersionReadV1 {
 
 pub mod args;
 pub mod counters;
+pub mod gc2_fetch;
 pub mod stats;
 
 pub type BlockValidationFuture = BoxFuture<'static, BlockProcessResult<BlockStatus>>;
@@ -712,6 +713,10 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported,"native common carrier reader unavailable"))
     }
 
+    /// Optional local SCHEDULE publication on an otherwise unmarked PALW
+    /// attempt, before drawing work. Never change an already signed body.
+    fn palw_prepare_schedule_attempt_v1(&self, _template: &mut BlockTemplate) {}
+
     /// Candidate common-profile rounds attached to this sink's physical
     /// signing anchor. None selects the pre-activation worker contract.
     fn palw_schedule_signing_rounds(&self, _tip: BlockHash) -> std::io::Result<Option<Vec<u64>>> { Ok(None) }
@@ -1137,6 +1142,19 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
+    /// One authenticated market generation, selected block and protected prefix.
+    /// Read-only even when no external lock or withdrawal policy exists.
+    fn palw_order_publication_v1(&self) -> std::io::Result<(u64, BlockHash, BlockHash)> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Diagnostic rebuild against one checked publication. Never reserves orders.
+    fn palw_market_capacity_v1(
+        &self, _publication: (u64, BlockHash, BlockHash),
+    ) -> std::io::Result<crate::palw_state_v2::moe3_order::provisional::MarketCapacityV1> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     fn moe3_position_view(
         &self, _parent: BlockHash, _model: Hash64, _owner: Hash64, _spender: Hash64,
         _bond: Option<crate::palw_state_v2::PalwBondKeyV2>,
@@ -1330,6 +1348,15 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
+    /// Owner funding preview on the same selected history and candidate
+    /// generation. Does not sign, reserve or accept a review.
+    fn palw_minimal_review_funding_room_v1(
+        &self, _tip: BlockHash, _checked: &crate::palw_canonical_ccu_v1::VerifiedCanonicalJobWorkV1,
+        _body: &crate::palw_minimal_review_v1::miner::MinimalMinerAdmissionV1,
+    ) -> std::io::Result<bool> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     fn palw_fast_exec_close_v2(&self, _tip: BlockHash, _cycle: Hash64)
         -> std::io::Result<Option<crate::palw_state_v2::fast_jobs::execution::PreparedExecCloseV2>> {
         Err(std::io::ErrorKind::Unsupported.into())
@@ -1413,6 +1440,14 @@ pub trait ConsensusApi: Send + Sync {
     fn palw_minimal_pending_review_fees_v1(&self, _tip: Hash64, _after: Option<Hash64>, _limit: u32)
         -> std::io::Result<Vec<(Hash64, Hash64)>> {
         Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Optional block-local discovery for the checked allocation post-state.
+    /// Return its recorded root and ordered service debit claims. Only absence
+    /// of a retained delta permits the bounded historical lookup instead.
+    fn palw_autonomous_income_claims_v1(&self, _state: &crate::palw_state_v2::PalwChainStateV2)
+        -> std::io::Result<Option<(BlockHash, Vec<BlockHash>)>> {
+        Ok(None)
     }
 
     fn palw_autonomous_service_income_v1(&self, _tip: BlockHash, _allocation: BlockHash, _recipient: Hash64)
@@ -2018,6 +2053,20 @@ pub trait ConsensusApi: Send + Sync {
     /// be substituted with raw GHOSTDAG in an authority-bearing read.
     fn get_checked_sink_v1(&self) -> ConsensusResult<BlockHash> { Ok(self.get_sink()) }
 
+    /// Unsupported is reserved for a confirmed inactive annex. Unknown state
+    /// must never cause eager removal of unaccepted transactions.
+    fn palw_exec_mempool_tip_v1(&self) -> std::io::Result<(u64, BlockHash)> {
+        Err(std::io::ErrorKind::WouldBlock.into())
+    }
+
+    /// Visit non-coinbase transactions in acceptance order. Discard staged
+    /// changes on any error or if the pinned generation has changed.
+    fn palw_exec_mempool_transactions_v1(&self, _accepting: BlockHash,
+        _visit: &mut dyn FnMut(&Transaction) -> std::io::Result<()>) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::WouldBlock.into())
+    }
+
+
     fn get_sink(&self) -> BlockHash {
         unimplemented!()
     }
@@ -2178,6 +2227,18 @@ pub trait ConsensusApi: Send + Sync {
         unimplemented!()
     }
 
+    /// Selected ledger after the sink, before its virtual merge set. Callers
+    /// pin the publication generation and tip across all related lookups.
+    fn get_checked_selected_utxo_entry_v1(&self, _outpoint: TransactionOutpoint) -> std::io::Result<Option<UtxoEntry>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Only a missing key is absence. A storage failure cannot establish that
+    /// an accepted payment has consumed this input.
+    fn get_checked_virtual_utxo_entry_v1(&self, _outpoint: TransactionOutpoint) -> std::io::Result<Option<UtxoEntry>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     /// Point lookup of a single outpoint in the virtual UTXO set (kaspa-pq EVM
     /// Lane §9.2: a depositor submits a lock outpoint; the node resolves the
     /// `EVM_DEPOSIT_LOCK` entry to build + validate a `DepositClaim`). `None` if
@@ -2243,6 +2304,63 @@ pub trait ConsensusApi: Send + Sync {
 
     fn validate_pruning_proof(&self, proof: &PruningPointProof, proof_metadata: &PruningProofMetadata) -> PruningImportResult<()> {
         unimplemented!()
+    }
+
+    /// Only distinguishes retryable history reads from a closed adoption
+    /// window. Never authorizes incoming work or publication by itself.
+    fn gc2_checkpoint_window_open_v1(&self) -> bool { false }
+
+    /// Local operating policy only. Never use this result in consensus validity.
+    fn gc2_checkpoint_ready_v1(&self) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Signing and external settlement additionally wait for durable
+    /// observations to reach the ordinary virtual publication. IBD still
+    /// needs the checkpoint gate alone to fetch missing history.
+    /// The process-local virtual generation must match at both ends of
+    /// a read, including a same-tip change in authenticated observations.
+    fn gc2_publication_ready_v1(&self) -> std::io::Result<u64> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Revisiting the same import on another peer is necessary when
+    /// a later authenticated inventory found a missing local preimage.
+    fn gc2_material_refill_needed_v1(&self, _epoch:u64) -> bool { false }
+
+    /// Observe one attempt to retrieve a selected Original or EXEC. The
+    /// guard tracks cancellation, without keeping the consensus DB alive.
+    fn gc2_material_fetch_v1(&self, _epoch:u64, _tip:BlockHash, _claim:BlockHash, _source:BlockHash) -> Option<gc2_fetch::Attempt> {
+        None
+    }
+
+    /// A retry hint only. A worker may resume before a previously
+    /// incomplete page, never after it. The terminal read must still
+    /// check for a complete scan in the current selected generation.
+    fn gc2_material_resume_v1(&self, _tip: BlockHash) -> std::io::Result<Option<BlockHash>> {
+        Ok(None)
+    }
+
+    /// Scope replies to one local import and selected branch, even if a
+    /// reorg ends at the original tip. This conveys no release authority.
+    fn gc2_material_scope_v1(&self, _tip: BlockHash) -> std::io::Result<(u64, u64)> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Page of current retention obligations. Never a release authorization.
+    fn gc2_material_status_v1(&self, _cursor:&str) -> std::io::Result<(u64,serde_json::Value)> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Local progress only. Does not confer a checkpoint capability.
+    fn gc2_sync_status_v1(&self) -> std::io::Result<(u64, serde_json::Value)> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Only a local, independently audited GC2 adoption can authorize the
+    /// pruned predecessor. This cannot authorize a post-activation import.
+    fn gc2_pruned_bootstrap_allowed_v1(&self, _point: BlockHash) -> bool {
+        false
     }
 
     fn apply_pruning_proof(&self, proof: PruningPointProof, trusted_set: &[TrustedBlock]) -> PruningImportResult<()> {

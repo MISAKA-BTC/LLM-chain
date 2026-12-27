@@ -270,6 +270,7 @@ async fn top_up_carrier(
         ));
     }
     let sink = TransactionOutput::new(amount, palw_activation_sink_spk_v1(class));
+    crate::wallet::ordinary_locks::check(nv, None, funding.iter().map(|(point, _)| *point)).await?;
     let (tx, fee) = build_move_carrier_multi(key, nv, &object, &funding, vec![sink])?;
     Ok((tx, fee, addr.to_string()))
 }

@@ -24,6 +24,9 @@ const SERVICE_CURSOR: &[u8] = b"fast600/court-service-cursor/v1";
 const MAX_ACTIVE_SCAN: usize = 256;
 #[path = "court6h_job_capacity.rs"]
 mod job_capacity;
+#[path = "court6h_timing.rs"]
+mod timing;
+pub(super) use timing::DeltaTime;
 #[path = "court6h_material.rs"]
 mod material;
 pub(super) use job_capacity::{release_job_capacity, reserve_job_capacity, job_capacity_row_growth, check_job_capacity, job_capacity_hold};
@@ -105,7 +108,23 @@ impl FastCourtWindowV1 {
             && self.notice_end_ms.is_some_and(|end| self.selected_ms < end)
     }
     pub fn filing_open(self) -> bool {
-        self.public_open() || !self.terminal && self.noticed && self.filing_end_ms.is_some_and(|end| self.selected_ms < end)
+        self.filing_open_at(self.selected_ms)
+    }
+    /// Admission uses the candidate carrier time. The selected parent may
+    /// still be inside the filing period when its successor is outside.
+    pub(crate) fn filing_open_at(self, now: u64) -> bool {
+        !self.terminal && self.filing_time_in_range(now)
+    }
+    pub(super) fn filing_time_in_range(self, now: u64) -> bool {
+        self.opened_ms.is_some_and(|start| start <= now)
+            && self.notice_end_ms.is_some_and(|end| now < end
+                || self.noticed && self.filing_end_ms.is_some_and(|limit| now < limit))
+    }
+    pub(crate) fn work_facts_open_at(self, now: u64, daa: u64, deadline_ms: u64, deadline_daa: u64) -> bool {
+        !self.terminal && match self.opened_ms {
+            None => now < deadline_ms && daa <= deadline_daa,
+            Some(_) => self.filing_open_at(now),
+        }
     }
     pub fn hard_open(self) -> bool {
         !self.terminal && (self.filing_open() || self.unresolved)
@@ -1024,7 +1043,9 @@ pub(super) fn validate_completed_state(state: &PalwChainStateV2) -> io::Result<(
     }
     if let Some(raw) = route.aux.get(&(TABLE, CLOCK.to_vec())) {
         let clock: Clock = borsh::from_slice(raw)?;
-        if state.last_point().map(|p| p.block) != Some(clock.block) {
+        if state.last_point().map(|p| p.block) != Some(clock.block)
+            || state.selected_rate_clock_ms()?.is_some_and(|elapsed| elapsed != clock.elapsed_ms)
+        {
             return Err(invalid());
         }
     }

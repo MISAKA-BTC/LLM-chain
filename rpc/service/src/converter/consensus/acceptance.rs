@@ -1,0 +1,254 @@
+//! Ordinary V1/V2 chain reads must describe one selected prefix. Consensus
+//! authenticates the complete merge order, including empty groups and EXEC.
+use super::*;
+use kaspa_consensus_core::{api::ConsensusApi, hashing, merkle::chained_accepted_id_root};
+use std::collections::HashSet;
+
+pub(super) fn inconsistent() -> RpcError {
+    RpcError::General("virtual chain acceptance differs from its committed prefix".into())
+}
+
+// A valid script need not encode a standalone address. Preserve the
+// accepted output and its script class even when no address is available.
+pub(super) fn address(
+    script: &kaspa_consensus_core::tx::ScriptPublicKey,
+    prefix: kaspa_addresses::Prefix,
+    requested: Option<bool>,
+) -> Option<Address> {
+    requested.filter(|&yes| yes).and_then(|_| extract_script_pub_key_address(script, prefix).ok())
+}
+
+pub(super) fn check_origin(
+    entry: &kaspa_consensus_core::acceptance_data::AcceptedTxEntry,
+    origin: BlockHash,
+    tx: &Transaction,
+    row: &RpcOptionalTransaction,
+    verbosity: &RpcTransactionVerbosity,
+) -> RpcResult<()> {
+    if tx.id() != entry.transaction_id || tx.is_coinbase() != (entry.index_within_block == 0) {
+        return Err(inconsistent());
+    }
+    if let Some(fields) = &verbosity.verbose_data_verbosity {
+        let data = row.verbose_data.as_ref().ok_or_else(inconsistent)?;
+        if data.transaction_id != fields.include_transaction_id.unwrap_or_default().then_some(entry.transaction_id)
+            || data.block_hash != fields.include_block_hash.unwrap_or_default().then_some(origin)
+            || data.hash != fields.include_hash.unwrap_or_default().then(|| hash(tx))
+        {
+            return Err(inconsistent());
+        }
+    }
+    Ok(())
+}
+
+fn header(api: &dyn ConsensusApi, block: BlockHash) -> RpcResult<Arc<Header>> {
+    let h = api.get_header(block)?;
+    if h.hash != block || h.check_gc2_extension_shape().is_err() || hashing::header::hash(&h) != block {
+        return Err(inconsistent());
+    }
+    Ok(h)
+}
+
+fn path(api: &dyn ConsensusApi, start: BlockHash, limit: usize, confirmations: u64) -> RpcResult<ChainPath> {
+    if api.is_consensus_in_transitional_ibd_state() {
+        return Err(RpcError::ConsensusInTransitionalIbdState);
+    }
+    let mut delta = api.get_virtual_chain_from_block(start, Some(limit))?;
+    if confirmations > 0 && !delta.added.is_empty() {
+        let sink = api.get_checked_sink_v1()?;
+        if !api.is_chain_ancestor_of(*delta.added.last().ok_or_else(inconsistent)?, sink)? {
+            return Err(RpcError::General("selected chain changed during confirmation check, retry".into()));
+        }
+        let score = header(api, sink)?.blue_score;
+        while let Some(&block) = delta.added.last() {
+            // Preserve the existing strict Blue-score cut. A DAA plateau
+            // does not imply zero or additional confirmations.
+            if score.saturating_sub(header(api, block)?.blue_score) > confirmations {
+                break;
+            }
+            delta.added.pop();
+        }
+    }
+    Ok(delta)
+}
+
+fn same_prefix(before: &ChainPath, after: &ChainPath) -> bool {
+    before.removed == after.removed && after.added.starts_with(&before.added)
+}
+
+fn check_groups(groups: &AcceptanceData, parent: BlockHash, parent_root: BlockHash, expected_root: BlockHash) -> RpcResult<()> {
+    let first = groups.first().ok_or_else(inconsistent)?;
+    if first.block_hash != parent || first.accepted_transactions.first().map(|e| e.index_within_block) != Some(0) {
+        return Err(inconsistent());
+    }
+    let mut blocks = HashSet::with_capacity(groups.len());
+    let mut ids = HashSet::new();
+    for (i, group) in groups.iter().enumerate() {
+        if !blocks.insert(group.block_hash) {
+            return Err(inconsistent());
+        }
+        let mut previous = None;
+        for entry in &group.accepted_transactions {
+            if (i != 0 && entry.index_within_block == 0)
+                || previous.is_some_and(|p| p >= entry.index_within_block)
+                || !ids.insert(entry.transaction_id)
+            {
+                return Err(inconsistent());
+            }
+            previous = Some(entry.index_within_block);
+        }
+    }
+    // The chained root sorts IDs. It is a membership check only. Never
+    // use its sorted leaves in the RPC or infer order from that root.
+    if chained_accepted_id_root(parent_root, ids.into_iter().collect()) != expected_root {
+        return Err(inconsistent());
+    }
+    Ok(())
+}
+
+pub(crate) struct AcceptancePage {
+    start: BlockHash,
+    confirmations: u64,
+    pub(super) delta: ChainPath,
+    pub(super) groups: Vec<Arc<AcceptanceData>>,
+}
+
+impl ConsensusConverter {
+    pub(crate) async fn acceptance_page(
+        &self,
+        session: &ConsensusProxy,
+        start: BlockHash,
+        min_confirmation_count: Option<u64>,
+        include_data: bool,
+    ) -> RpcResult<AcceptancePage> {
+        let limit = (self.config.mergeset_size_limit_history().upper_bound() * 10) as usize;
+        let confirmations = min_confirmation_count.unwrap_or_default();
+        session.clone().spawn_blocking(move |api| AcceptancePage::read(api, start, limit, confirmations, include_data)).await
+    }
+}
+
+impl AcceptancePage {
+    fn read(api: &dyn ConsensusApi, start: BlockHash, limit: usize, confirmations: u64, include_data: bool) -> RpcResult<Self> {
+        let delta = path(api, start, limit, confirmations)?;
+        if !include_data {
+            return Ok(Self { start, confirmations, delta, groups: Vec::new() });
+        }
+        Self::load(api, start, confirmations, delta, Some(limit))
+    }
+
+    fn load(
+        api: &dyn ConsensusApi,
+        start: BlockHash,
+        confirmations: u64,
+        mut delta: ChainPath,
+        limit: Option<usize>,
+    ) -> RpcResult<Self> {
+        let mut groups = Vec::new();
+        if !delta.added.is_empty() {
+            groups = api.get_blocks_acceptance_data(&delta.added, limit)?;
+            // The consensus limit is in entire groups. A shorter page
+            // may end only between two accepting chain blocks.
+            if groups.is_empty() || groups.len() > delta.added.len() {
+                return Err(inconsistent());
+            }
+            delta.added.truncate(groups.len());
+            let join = match delta.removed.last() {
+                Some(&last) => api.get_selected_parent_hash(last)?,
+                None => start,
+            };
+            let mut parent = header(api, join)?;
+            for (&block, group) in delta.added.iter().zip(&groups) {
+                let accepting = header(api, block)?;
+                check_groups(group, parent.hash, parent.accepted_id_merkle_root, accepting.accepted_id_merkle_root)?;
+                parent = accepting;
+            }
+        }
+        Ok(AcceptancePage { start, confirmations, delta, groups })
+    }
+
+    // Retain the converter API for callers that already obtained a chain path.
+    async fn from_path(session: &ConsensusProxy, chain: &ChainPath, limit: Option<usize>) -> RpcResult<Self> {
+        let delta = ChainPath { added: chain.added.clone(), removed: chain.removed.clone() };
+        session
+            .clone()
+            .spawn_blocking(move |api| {
+                if api.is_consensus_in_transitional_ibd_state() {
+                    return Err(RpcError::ConsensusInTransitionalIbdState);
+                }
+                let start = match delta.removed.first() {
+                    Some(&from) => from,
+                    None => api.get_selected_parent_hash(*delta.added.first().ok_or_else(inconsistent)?)?,
+                };
+                Self::load(api, start, 0, delta, limit)
+            })
+            .await
+    }
+
+    pub(crate) fn ids(&self) -> Vec<RpcAcceptedTransactionIds> {
+        self.delta
+            .added
+            .iter()
+            .zip(&self.groups)
+            .map(|(&block, groups)| RpcAcceptedTransactionIds {
+                accepting_block_hash: block,
+                accepted_transaction_ids: groups
+                    .iter()
+                    .flat_map(|g| g.accepted_transactions.iter().map(|e| e.transaction_id))
+                    .collect(),
+            })
+            .collect()
+    }
+
+    pub(crate) async fn finish(self, session: &ConsensusProxy) -> RpcResult<ChainPath> {
+        let Self { start, confirmations, delta, .. } = self;
+        session
+            .clone()
+            .spawn_blocking(move |api| {
+                // A busy EXEC chain can extend during conversion. Require the
+                // returned prefix and all detachments, not a stationary sink.
+                let current = path(api, start, delta.added.len().max(1), confirmations)?;
+                if !same_prefix(&delta, &current) {
+                    return Err(RpcError::General("selected chain changed during acceptance read, retry".into()));
+                }
+                Ok(delta)
+            })
+            .await
+    }
+}
+
+impl ConsensusConverter {
+    pub async fn get_virtual_chain_accepted_transaction_ids(
+        &self,
+        consensus: &ConsensusProxy,
+        chain_path: &ChainPath,
+        merged_blocks_limit: Option<usize>,
+    ) -> RpcResult<Vec<RpcAcceptedTransactionIds>> {
+        if chain_path.added.is_empty() {
+            return Ok(Vec::new());
+        }
+        let page = AcceptancePage::from_path(consensus, chain_path, merged_blocks_limit).await?;
+        let result = page.ids();
+        page.finish(consensus).await?;
+        Ok(result)
+    }
+
+    pub async fn get_chain_blocks_accepted_transactions(
+        &self,
+        consensus: &ConsensusProxy,
+        verbosity: &RpcAcceptanceDataVerbosity,
+        chain_path: &ChainPath,
+        merged_blocks_limit: Option<usize>,
+    ) -> RpcResult<Vec<RpcChainBlockAcceptedTransactions>> {
+        if chain_path.added.is_empty()
+            || (verbosity.accepting_chain_header_verbosity.is_none() && verbosity.mergeset_block_acceptance_data_verbosity.is_none())
+        {
+            return Ok(Vec::new());
+        }
+        let page = AcceptancePage::from_path(consensus, chain_path, merged_blocks_limit).await?;
+        let result = self.accepted_transactions_for_page(consensus, verbosity, &page).await?;
+        page.finish(consensus).await?;
+        Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests;

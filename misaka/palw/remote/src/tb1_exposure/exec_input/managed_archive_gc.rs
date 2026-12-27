@@ -336,7 +336,11 @@ fn validate_plan(a: &Archive, p: &Plan, proof: &ReleaseProof, raw: &[u8], inv: &
     Ok(())
 }
 
-pub(super) fn run(a: &Archive, proof: ReleaseProof) -> io::Result<GcReceipt> {
+pub(super) fn run_checked(
+    a: &Archive,
+    proof: ReleaseProof,
+    mut read: impl FnMut() -> io::Result<ReleaseProof>,
+) -> io::Result<GcReceipt> {
     proof.validate(a.claim, a.genesis)?;
     let _guard = a.lock()?;
     let raw = inventory_bytes(&a.inventory_at(&a.dir)?)?;
@@ -344,6 +348,17 @@ pub(super) fn run(a: &Archive, proof: ReleaseProof) -> io::Result<GcReceipt> {
     if inventory_bytes(&a.inventory_at(&a.cold)?)? != raw {
         return Err(invalid("managed GC backup inventory changed"));
     }
+    let mut recheck = || {
+        let latest = read()?;
+        latest.validate(a.claim, a.genesis)?;
+        if latest.release_id != proof.release_id || latest.rollback_floor != proof.rollback_floor {
+            return Err(invalid("native release changed during managed GC"));
+        }
+        if inventory_bytes(&a.inventory_at(&a.dir)?)? != raw || inventory_bytes(&a.inventory_at(&a.cold)?)? != raw {
+            return Err(invalid("managed GC inventories changed during release"));
+        }
+        Ok(latest)
+    };
     let hot: Option<Plan> = read_json(&a.dir.join(marker(a)))?;
     let cold: Option<Plan> = read_json(&a.cold.join(marker(a)))?;
     if hot.is_some() && cold.is_some() && hot != cold {
@@ -354,8 +369,10 @@ pub(super) fn run(a: &Archive, proof: ReleaseProof) -> io::Result<GcReceipt> {
         None => prepare(a, &proof, &raw, &inv)?,
     };
     validate_plan(a, &plan, &proof, &raw, &inv)?;
+    recheck()?;
     persist(&a.dir, &marker(a), &plan)?;
     persist(&a.cold, &marker(a), &plan)?;
+    recheck()?;
     let retirement = PayloadRetirementV1::from_release(a.genesis, &proof.payload_release, plan.inventory_digest.clone())?;
     for dir in [&a.dir, &a.cold] {
         persist(dir, &payload_retirement::filename(a.claim), &retirement)?;
@@ -376,6 +393,7 @@ pub(super) fn run(a: &Archive, proof: ReleaseProof) -> io::Result<GcReceipt> {
                     _ => return Err(invalid("retired payload reappeared after completed GC")),
                 }
             }
+            recheck()?;
             save_observation(&a.cold, &done_marker(a), &done)?;
             return Ok(done);
         }
@@ -400,7 +418,7 @@ pub(super) fn run(a: &Archive, proof: ReleaseProof) -> io::Result<GcReceipt> {
     }
     for c in &plan.copies {
         match regular(&location(a, c.location).join(&c.entry.name)) {
-            Ok(file) if file.metadata()?.nlink() != remaining[&(c.device, c.inode)] => {
+            Ok(file) if Some(file.metadata()?.nlink()) != remaining.get(&(c.device, c.inode)).copied() => {
                 return Err(invalid("a legacy or unmanaged hardlink now pins this payload"));
             }
             Ok(_) => (),
@@ -417,8 +435,21 @@ pub(super) fn run(a: &Archive, proof: ReleaseProof) -> io::Result<GcReceipt> {
                     return Err(invalid("GC file identity changed after marking"));
                 }
                 check(&path, &c.entry)?;
-                drop(file);
+                recheck()?;
+                let links = remaining.get_mut(&(c.device, c.inode)).ok_or_else(|| invalid("unmarked managed GC copy"))?;
+                let current = regular(&path)?.metadata()?;
+                if (current.dev(), current.ino()) != (c.device, c.inode)
+                    || current.len() != c.entry.bytes
+                    || current.nlink() != *links
+                    || (current.mtime(), current.mtime_nsec()) != (m.mtime(), m.mtime_nsec())
+                {
+                    return Err(invalid("managed copy or shared ownership changed before deletion"));
+                }
                 fs::remove_file(path)?;
+                *links = links.checked_sub(1).ok_or_else(|| invalid("managed GC reference underflow"))?;
+                if file.metadata()?.nlink() != *links {
+                    return Err(invalid("shared ownership changed during deletion"));
+                }
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
             Err(e) => return Err(e),
@@ -427,6 +458,10 @@ pub(super) fn run(a: &Archive, proof: ReleaseProof) -> io::Result<GcReceipt> {
     for dir in [&a.dir, &a.cold] {
         File::open(dir)?.sync_all()?;
     }
+    if remaining.values().any(|&n| n != 0) {
+        return Err(invalid("managed GC copy disappeared during deletion"));
+    }
+    let proof = recheck()?;
     let allocated_bytes_before =
         unique.values().try_fold(0u64, |n, b| n.checked_add(*b)).ok_or_else(|| invalid("GC byte count overflow"))?;
     let completed_wall_ms =
@@ -477,6 +512,7 @@ pub(super) fn run(a: &Archive, proof: ReleaseProof) -> io::Result<GcReceipt> {
             physical_gc_done: capacity_observed(payload, retained, v.available_before, after),
         });
     }
+    recheck()?;
     receipt.physical_gc_done = receipt.volumes.iter().all(|v| v.physical_gc_done);
     save_observation(&a.dir, &done_marker(a), &receipt)?;
     save_observation(&a.cold, &done_marker(a), &receipt)?;
@@ -487,6 +523,10 @@ pub(super) fn run(a: &Archive, proof: ReleaseProof) -> io::Result<GcReceipt> {
 mod tests {
     use super::*;
     use kaspa_consensus_core::palw_state_v2::court6h::{CourtTerminalKindV1, CourtTerminalReceiptV1, FinancialDispositionV1};
+
+    fn run(a: &Archive, proof: ReleaseProof) -> io::Result<GcReceipt> {
+        run_checked(a, proof.clone(), || Ok(proof.clone()))
+    }
 
     fn fixture() -> ([tempfile::TempDir; 2], Archive, ReleaseProof) {
         let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
@@ -545,6 +585,51 @@ mod tests {
         };
         (dirs, a, proof)
     }
+    #[test]
+    fn changed_release_after_inventory_or_partial_unlink_stops_until_reconfirmed() {
+        for interrupt_at in [1, 2, 3, 4] {
+            let (_dirs, a, proof) = fixture();
+            let mut calls = 0;
+            let result = run_checked(&a, proof.clone(), || {
+                calls += 1;
+                let mut current = proof.clone();
+                current.release = calls != interrupt_at;
+                Ok(current)
+            });
+            assert!(result.is_err());
+            assert_eq!(calls, interrupt_at);
+            assert!(!a.dir.join(done_marker(&a)).exists());
+            let retained =
+                [&a.dir, &a.cold].into_iter().flat_map(|dir| names(a.claim).map(|name| dir.join(name))).filter(|p| p.exists()).count();
+            assert!(retained >= 5);
+            if interrupt_at <= 3 {
+                assert_eq!(retained, 6);
+            }
+            assert_eq!(run(&a, proof.clone()).unwrap().release_id, proof.release_id);
+        }
+    }
+
+    #[test]
+    fn a_link_created_during_the_last_authority_read_pins_the_marked_copy() {
+        let (_dirs, a, proof) = fixture();
+        let mut calls = 0;
+        let result = run_checked(&a, proof.clone(), || {
+            calls += 1;
+            if calls == 3 {
+                let plan: Plan = read_json(&a.dir.join(marker(&a)))?.unwrap();
+                let first = &plan.copies[0];
+                fs::hard_link(location(&a, first.location).join(&first.entry.name), a.dir.join("new-owner"))?;
+            }
+            Ok(proof.clone())
+        });
+        assert!(result.is_err());
+        assert!(a.dir.join("new-owner").exists());
+        assert!(!a.dir.join(done_marker(&a)).exists());
+        for name in names(a.claim) {
+            assert!(a.dir.join(&name).exists() && a.cold.join(name).exists());
+        }
+    }
+
     #[test]
     fn physical_observation_accounts_for_retained_metadata_but_requires_real_free_space() {
         assert!(capacity_observed(100, 20, 1000, 1080));

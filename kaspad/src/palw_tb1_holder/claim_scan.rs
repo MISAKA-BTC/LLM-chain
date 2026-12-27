@@ -25,6 +25,7 @@ pub(super) enum Lane {
     Archive,
     Collector,
     Credit,
+    ExecClose,
 }
 
 impl Lane {
@@ -40,6 +41,7 @@ impl Lane {
             Self::Archive => "archive",
             Self::Collector => "collector",
             Self::Credit => "credit",
+            Self::ExecClose => "exec-close",
         }
     }
     fn file(self) -> String {
@@ -95,6 +97,13 @@ mod tests {
         let load = |lane: Lane, scope, tip| lane.load(root, scope, tip, |a, b| a == h(2) && b == h(3)).unwrap();
         Lane::Final.save(root, h(1), h(2), Some(h(4))).unwrap();
         Lane::Supply.save(root, h(1), h(2), Some(h(5))).unwrap();
+        Lane::Job.save(root, h(1), h(2), Some(h(6))).unwrap();
+        Lane::ExecClose.save(root, h(1), h(2), Some(h(7))).unwrap();
+        assert_eq!(load(Lane::ExecClose, h(1), h(3)), Some(h(7)));
+        assert_eq!(load(Lane::ExecClose, h(1), h(9)), None);
+        assert_eq!(load(Lane::ExecClose, h(8), h(2)), None);
+        Lane::ExecClose.save(root, h(1), h(2), None).unwrap();
+        assert_eq!(load(Lane::Job, h(1), h(3)), Some(h(6)));
         assert_eq!(load(Lane::Final, h(1), h(2)), Some(h(4)));
         assert_eq!(load(Lane::Final, h(1), h(3)), Some(h(4)));
         assert_eq!(load(Lane::Final, h(6), h(3)), None);

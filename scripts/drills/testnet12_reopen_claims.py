@@ -12,7 +12,8 @@ from paid_devnet_resume import wire_bytes
 from protected_claim_observation import hash64, read_claim_detail, require, unsigned
 
 
-def _parent_rows(rpc, tip, collection):
+def parent_opening(rpc, tip, collection):
+    """Return canonical bytes only after verifying the selected parent collection."""
     reply = rpc.call("getPalwStateProof", dict(blockHash=tip["block"], collection=collection))
     require(reply["available"] is True and reply["collection"] == collection and
             reply["header"]["hash"] == reply["blockHash"] == tip["block"], "wrong parent opening")
@@ -35,10 +36,15 @@ def _parent_rows(rpc, tip, collection):
         for raw in (key, value):
             root.update(struct.pack("<Q", len(raw)))
             root.update(raw)
-        rows[key] = sha256(value).hexdigest()
+        rows[key] = value
     start = offsets[collection]
     require(pre[start:start + 64] == root.digest(), "parent collection mismatch")
     return root.hexdigest(), rows
+
+
+def _parent_rows(rpc, tip, collection):
+    root, rows = parent_opening(rpc, tip, collection)
+    return root, {key: sha256(value).hexdigest() for key, value in rows.items()}
 
 
 def _view(reply, kind, now, missing, name):

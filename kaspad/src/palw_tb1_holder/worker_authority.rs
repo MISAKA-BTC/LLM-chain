@@ -133,6 +133,19 @@ impl Authority {
         })
     }
 
+    pub(super) fn preload_minimal(
+        &self, native: &dyn ConsensusApi, params: &Params, tip: Hash64, epoch: u64, root: &Path,
+    ) -> io::Result<()> {
+        let Some(policy) = &self.policy else { return Ok(()) };
+        let terms = &policy.terms;
+        if terms.version == 2 && policy.duties.len() < terms.maximum_duties as usize
+            && (policy.duties.len() as u64 + 1).checked_mul(terms.wire_bytes()).is_some_and(|n| n <= terms.maximum_signed_bytes)
+        {
+            misaka_palw_remote::tb1_exposure::minimal_review_vote::preload::poll(native, params, tip, epoch, root, terms)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn poll_minimal(
         &mut self, native: &dyn ConsensusApi, params: &Params, tip: Hash64,
         claim: Hash64, role: kaspa_consensus_core::palw_minimal_review_v1::ReviewRoleV1, root: &Path,
@@ -163,12 +176,14 @@ impl Authority {
     }
     pub(super) fn reserve_miner_send(&self,root:&Path,payload:&[u8],now:u64)->io::Result<bool>{
         let policy=self.policy.as_ref().ok_or_else(||invalid("Original accounting retry lacks authority"))?;
-        if policy.terms.version!=3||payload.len()as u64>policy.terms.wire_bytes(){return Err(invalid("Original accounting retry changes purpose or bound"));}
+        if policy.terms.version!=3||payload.len()as u64>policy.terms.wire_bytes()
+            || super::minimal_wire::Kind::from_frame(payload)? != super::minimal_wire::Kind::Miner{return Err(invalid("Original accounting retry changes purpose or bound"));}
         Ok(action_journal::reserve_worker_send(root,payload,now)?==action_journal::SendPermit::Ready)
     }
     pub(super) fn reserve_minimal_send(&self, root: &Path, payload: &[u8], now: u64) -> io::Result<bool> {
         let policy = self.policy.as_ref().ok_or_else(|| invalid("minimal retry lacks signed authority"))?;
-        if policy.terms.version != 2 || payload.len() as u64 > policy.terms.wire_bytes() {
+        if policy.terms.version != 2 || payload.len() as u64 > policy.terms.wire_bytes()
+            || super::minimal_wire::Kind::from_frame(payload)? != super::minimal_wire::Kind::Approval {
             return Err(invalid("minimal retry has different purpose or exceeds byte authority"));
         }
         Ok(action_journal::reserve_worker_send(root, payload, now)? == action_journal::SendPermit::Ready)

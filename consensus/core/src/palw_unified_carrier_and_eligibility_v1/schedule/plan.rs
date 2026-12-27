@@ -5,6 +5,7 @@ use super::{SchedulePolicy, SchedulePreparation, ScheduleRound, ScheduleTimingPl
 use crate::{
     Hash64,
     api::ConsensusApi,
+    palw_native_carriage_v22::NativeCarriageMassParamsV22,
     palw_state_v2::PalwChainStateV2,
     palw_tb1::{
         bootstrap::Tb1BootstrapPlan,
@@ -127,6 +128,30 @@ impl SchedulePlanBody {
         Ok((round, timing))
     }
 
+    /// Checks that survive policy rotation. Older acceptance projections
+    /// have no anchor score, so only a recorded score can constrain exchange.
+    pub(crate) fn checked_opening(&self, anchor_blue: Option<u64>) -> io::Result<(ScheduleRound, ScheduleTimingPlan)> {
+        let (round, timing) = self.round_opening()?;
+        let exchange_through = timing.exchange_through;
+        let deadline_exclusive = timing.deadline_exclusive;
+        if [self.network, self.roster, self.suite, self.assignment, self.cohort_authority, self.reservation_intent].contains(&Hash64::default())
+            || anchor_blue.is_some_and(|blue| blue >= exchange_through)
+            || self.limits.max_span < deadline_exclusive - exchange_through
+            || self.limits.max_entries < self.limits.max_ready
+            || self.limits.max_entries < 96
+            || self.limits.max_ready < 16
+            || self.limits.max_release_message < (4 + 3 * 64 + 8 + 4 * 70)
+            || (self.limits.max_matrix_cells as usize)
+                < 4 * crate::palw_tb1::reconstruction::matrix_cells(1, 1, 4)
+                    .map_err(|_| invalid("invalid four-seat SCHEDULE reconstruction dimensions"))?
+            || self.channel_keys.contains(&[0; 2592])
+            || self.channel_keys.iter().collect::<BTreeSet<_>>().len() != 4
+        {
+            return Err(invalid("SCHEDULE plan does not fit the configured clock, roster or limits"));
+        }
+        Ok((round, timing))
+    }
+
     pub(crate) fn decode_funded(payload: &[u8]) -> io::Result<(Self, &[u8])> {
         let raw = payload.strip_prefix(TAG).ok_or_else(|| invalid("invalid SCHEDULE plan tag"))?;
         let split = raw.len().checked_sub(8 * SIGNATURE_BYTES).ok_or_else(|| invalid("incomplete SCHEDULE plan"))?;
@@ -227,24 +252,10 @@ impl SchedulePlan {
     }
 
     fn from_body(body: SchedulePlanBody, votes: Vec<u8>, anchor_blue: u64, policy: &SchedulePolicy) -> io::Result<Self> {
-        let (round, timing) = body.round_opening()?;
-        let exchange_through = timing.exchange_through;
-        let deadline_exclusive = timing.deadline_exclusive;
+        let (round, timing) = body.checked_opening(Some(anchor_blue))?;
         if body.carrier_network != policy.carrier_network
             || body.policy_generation != policy.generation
-            || [body.network, body.roster, body.suite, body.assignment, body.cohort_authority, body.reservation_intent].contains(&Hash64::default())
-            || anchor_blue >= exchange_through
-            || u64::from(policy.history_blocks) < deadline_exclusive - exchange_through
-            || body.limits.max_span < deadline_exclusive - exchange_through
-            || body.limits.max_entries < body.limits.max_ready
-            || body.limits.max_entries < 96
-            || body.limits.max_ready < 16
-            || body.limits.max_release_message < (4 + 3 * 64 + 8 + 4 * 70)
-            || (body.limits.max_matrix_cells as usize)
-                < 4 * crate::palw_tb1::reconstruction::matrix_cells(1, 1, 4)
-                    .map_err(|_| invalid("invalid four-seat SCHEDULE reconstruction dimensions"))?
-            || body.channel_keys.contains(&[0; 2592])
-            || body.channel_keys.iter().collect::<BTreeSet<_>>().len() != 4
+            || u64::from(policy.history_blocks) < timing.deadline_exclusive - timing.exchange_through
             || body.evidence_until_exclusive_daa <= policy.activation_daa
         {
             return Err(invalid("SCHEDULE plan does not fit the configured clock, roster or limits"));
@@ -286,30 +297,99 @@ impl SchedulePlan {
     }
 
     pub fn read_all(native: &dyn ConsensusApi, policy: &SchedulePolicy, parent: Hash64) -> io::Result<Vec<Self>> {
+        Self::read_plans(native, policy, parent, false)
+    }
+
+    pub(crate) fn read_all_resident(native: &dyn ConsensusApi, policy: &SchedulePolicy, parent: Hash64) -> io::Result<Vec<Self>> {
+        Self::read_plans(native, policy, parent, true)
+    }
+
+    fn read_plans(native: &dyn ConsensusApi, policy: &SchedulePolicy, parent: Hash64, resident: bool) -> io::Result<Vec<Self>> {
         if policy.plan_anchor == Hash64::default() {
             return Err(invalid("missing approved SCHEDULE plan anchor"));
+        }
+        // A retained score does not certify selection. Preserve a missing
+        // link as WouldBlock even when the score comes from the header.
+        if resident && parent != policy.plan_anchor && !native.palw_gc2_checked_ancestor_v1(policy.plan_anchor, parent)? {
+            return Err(invalid("cycle schedule anchor is not in selected history"));
         }
         let anchor_blue = match native.palw_schedule_plan_blue_at(parent, policy.plan_anchor)? {
             Some(blue) => blue,
             None => {
-                if parent != policy.plan_anchor && !native.is_chain_ancestor_of(policy.plan_anchor, parent).map_err(io::Error::other)? {
+                if !resident && parent != policy.plan_anchor && !native.is_chain_ancestor_of(policy.plan_anchor, parent).map_err(io::Error::other)? {
                     return Ok(Vec::new());
                 }
-                let header = native.get_header(policy.plan_anchor).map_err(io::Error::other)?;
+                let header = match native.get_header(policy.plan_anchor) {
+                    Err(crate::errors::consensus::ConsensusError::HeaderNotFound(hash))
+                        if resident && hash == policy.plan_anchor => return Err(io::ErrorKind::WouldBlock.into()),
+                    result => result.map_err(io::Error::other)?,
+                };
                 if crate::hashing::header::hash(&header) != policy.plan_anchor { return Err(invalid("SCHEDULE plan anchor header differs")); }
                 header.blue_score
             }
         };
         let mut remaining = policy.max_plan_entries as usize;
+        Self::collect_plans(policy, anchor_blue, |visit| {
+            super::visit_schedule_plan_carriers_at(native, policy.plan_anchor, &mut remaining, |_, tx| visit(tx.payload))
+        }, || native.palw_schedule_mass_parameters())
+    }
+
+    /// Read-only planning from a selected post-state. Check the whole pinned
+    /// calendar, including plans outside the operator's requested windows.
+    /// Consumption still requires the holder's live anchor, roster and UTXOs.
+    pub fn read_retained(
+        state: &PalwChainStateV2,
+        policy: &SchedulePolicy,
+        mass: NativeCarriageMassParamsV22,
+    ) -> io::Result<Vec<Self>> {
+        if policy.plan_anchor == Hash64::default() {
+            return Err(invalid("missing approved SCHEDULE plan anchor"));
+        }
+        let parent = state.last_point().ok_or_else(|| invalid("missing selected SCHEDULE point"))?.block;
+        let blue = state.schedule_plan_blue_at(parent, policy.plan_anchor)?
+            .ok_or_else(|| invalid("missing selected SCHEDULE anchor"))?;
+        let projection = state.retained_schedule_plans(policy.plan_anchor)?
+            .ok_or_else(|| invalid("missing funded SCHEDULE plan projection"))?;
+        Self::from_projection(projection, policy, blue, mass)
+    }
+
+    fn from_projection(
+        projection: crate::palw_state_v2::exec_carrier::history::ScheduleAcceptance,
+        policy: &SchedulePolicy,
+        blue: u64,
+        mass: NativeCarriageMassParamsV22,
+    ) -> io::Result<Vec<Self>> {
+        // The scan bound counts every accepted transaction, including the
+        // non-plan rows deliberately omitted from the retained payloads.
+        if projection.entries > u64::from(policy.max_plan_entries) || projection.rows.len() as u64 > projection.entries {
+            return Err(invalid("SCHEDULE acceptance count exceeds plan scan bounds"));
+        }
+        Self::collect_plans(policy, blue, |visit| {
+            for (_, _, _, packet) in projection.rows {
+                if !packet.starts_with(TAG) {
+                    return Err(invalid("invalid retained SCHEDULE plan tag"));
+                }
+                visit(&packet)?;
+            }
+            Ok(())
+        }, || Ok(mass))
+    }
+
+    fn collect_plans(
+        policy: &SchedulePolicy,
+        anchor_blue: u64,
+        scan: impl FnOnce(&mut dyn FnMut(&[u8]) -> io::Result<()>) -> io::Result<()>,
+        mass: impl FnOnce() -> io::Result<NativeCarriageMassParamsV22>,
+    ) -> io::Result<Vec<Self>> {
         let mut plans = BTreeMap::<(u64, u64), Self>::new();
         let mut material_bytes = 0u64;
-        super::visit_schedule_plan_carriers_at(native, policy.plan_anchor, &mut remaining, |_, tx| {
-            if tx.payload.starts_with(TAG) {
+        scan(&mut |payload| {
+            if payload.starts_with(TAG) {
                 material_bytes = material_bytes
-                    .checked_add(tx.payload.len() as u64)
+                    .checked_add(payload.len() as u64)
                     .filter(|&bytes| bytes <= policy.schedule_partition.0[5])
                     .ok_or_else(|| invalid("SCHEDULE plan packets exceed reserved stock"))?;
-                let plan = Self::decode(&tx.payload, anchor_blue, policy)?;
+                let plan = Self::decode(payload, anchor_blue, policy)?;
                 match plans.entry((plan.body.generation, plan.body.round)) {
                     std::collections::btree_map::Entry::Vacant(entry) => {
                         entry.insert(plan);
@@ -326,7 +406,7 @@ impl SchedulePlan {
         })?;
         let plans: Vec<_> = plans.into_values().collect();
         check_plan_calendar(&plans, anchor_blue, policy)?;
-        let native_mass = native.palw_schedule_mass_parameters()?;
+        let native_mass = mass()?;
         for p in &plans {
             p.check_carriage(&native_mass)?;
         }
@@ -539,3 +619,6 @@ fn check_plan_calendar(plans: &[SchedulePlan], anchor_blue: u64, policy: &Schedu
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod retained_tests;

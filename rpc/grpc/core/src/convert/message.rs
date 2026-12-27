@@ -425,6 +425,7 @@ from!(item: RpcResult<&kaspa_rpc_core::GetPalwProducerFactsResponse>, protowire:
         bond_claim_exposure: item.bond_claim_exposure.clone(),
         not_ready_reason: item.not_ready_reason.clone(),
         locked_bond_outpoints: item.locked_bond_outpoints.clone(),
+        exclusive_fee_outpoints: item.exclusive_fee_outpoints.clone(),
         fp_certified: item.fp_certified,
         fp_quanta_per_canonical_job: item.fp_quanta_per_canonical_job,
         fp_max_quanta_per_receipt: item.fp_max_quanta_per_receipt,
@@ -2952,6 +2953,7 @@ try_from!(item: &protowire::GetPalwProducerFactsResponseMessage, RpcResult<kaspa
         bond_claim_exposure: item.bond_claim_exposure.clone(),
         not_ready_reason: item.not_ready_reason.clone(),
         locked_bond_outpoints: item.locked_bond_outpoints.clone(),
+        exclusive_fee_outpoints: item.exclusive_fee_outpoints.clone(),
         fp_certified: item.fp_certified,
         fp_quanta_per_canonical_job: item.fp_quanta_per_canonical_job,
         fp_max_quanta_per_receipt: item.fp_max_quanta_per_receipt,
@@ -5189,6 +5191,7 @@ mod palw_producer_facts_tests {
             not_ready_reason: "the bond's exposure ceiling leaves no room for another claim".to_string(),
             // audit3 H3: the set a wallet must have before it selects inputs.
             locked_bond_outpoints: vec![format!("{}:0", "aa".repeat(64)), format!("{}:7", "bb".repeat(64))],
+            exclusive_fee_outpoints: vec![format!("{}:7", "bb".repeat(64))],
             panel_da_armed: true,
             // ADR-0118 Decision 3: the held-on-flat pair — the network flat, the class Merkle — so
             // a conversion that dropped the class bit, or read the network's into it, fails below.
@@ -5259,6 +5262,7 @@ mod palw_producer_facts_tests {
             back.locked_bond_outpoints, response.locked_bond_outpoints,
             "the locked-collateral set must survive the wire — a wallet that loses it selects a bonded input"
         );
+        assert_eq!(back.exclusive_fee_outpoints, response.exclusive_fee_outpoints);
         assert!(back.fp_certified, "a gateway that loses fp_certified cannot say why its commitment is unsubmittable");
         assert_eq!(back.fp_quanta_per_canonical_job, response.fp_quanta_per_canonical_job);
         assert_eq!(back.fp_max_quanta_per_receipt, response.fp_max_quanta_per_receipt);

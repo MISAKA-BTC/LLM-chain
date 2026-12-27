@@ -24,7 +24,8 @@ fn bounded_hex(doc: &Value, field: &str, limit: usize) -> Result<Vec<u8>, CliErr
     faster_hex::hex_decode(encoded.as_bytes(), &mut bytes).map_err(fail)?;
     Ok(bytes)
 }
-pub(crate) fn checked_prepared(doc: &Value, tip: Hash64, draft: &JobOfferV1) -> Result<Vec<u8>, CliError> {
+fn checked_prepared(doc: &Value, tip: Hash64, draft: &JobOfferV1)
+    -> Result<(Vec<u8>, kaspa_consensus_core::palw_state_v2::PalwBlockContextV2), CliError> {
     let bytes = bounded_hex(doc, "canonicalOfferHex", MAX_BODY_BYTES)?;
     let prepared: JobOfferV1 = decode(&bytes)?;
     let snapshot_bytes = bounded_hex(doc, "canonicalSnapshotHex", 8192 + MAX_CANDIDATES * 4096)?;
@@ -35,14 +36,15 @@ pub(crate) fn checked_prepared(doc: &Value, tip: Hash64, draft: &JobOfferV1) -> 
     terms.candidate_snapshot = snapshot.id();
     terms.validate().map_err(fail)?;
     let terms = *terms;
-    if prepared != expected || snapshot.parent.block != tip || snapshot.parent.block != terms.snapshot_parent
+    if prepared != expected || draft.source_anchor != tip || snapshot.network != draft.network || snapshot.profile != draft.profile
+        || snapshot.parent.block != tip || snapshot.parent.block != terms.snapshot_parent
         || snapshot.job_scope != draft.job.id() || snapshot.lease != draft.lease
         || snapshot.model != draft.job.class_id || snapshot.execution_contract != draft.job.gc2.rule
         || snapshot.miner_bond != terms.miner_bond || snapshot.policy.id() != terms.policy
         || snapshot.original_deadline_ms != terms.original_deadline_ms || snapshot.original_deadline_daa != terms.original_deadline_daa
         || doc["version"] != 1 || doc["selectedBlock"] != tip.to_string()
         || doc["inputOffer"] != draft.id().to_string() || doc["preparedOffer"] != prepared.id().to_string()
-        || doc["candidateSnapshot"] != snapshot.id().to_string() || doc["candidateDaa"].as_u64().is_none()
+        || doc["candidateSnapshot"] != snapshot.id().to_string() || doc["candidateDaa"].as_u64().is_none_or(|daa| daa < snapshot.parent.daa_score)
         || doc["candidateCount"].as_u64() != Some(snapshot.candidates.len() as u64)
         || doc["network"] != snapshot.network.to_string() || doc["profile"] != snapshot.profile.to_string()
         || doc["policy"] != snapshot.policy.id().to_string()
@@ -57,7 +59,54 @@ pub(crate) fn checked_prepared(doc: &Value, tip: Hash64, draft: &JobOfferV1) -> 
             || row["controlGroup"] != c.control_group.to_string() || row["roleMask"].as_u64() != Some(u64::from(c.role_mask))) {
         return Err(fail("candidate summary differs from canonical snapshot"));
     }
+    Ok((bytes, snapshot.parent))
+}
+
+fn local_params(ctx: &Ctx) -> Result<kaspa_consensus_core::config::params::Params, CliError> {
+    let network = ctx.network.parse().map_err(fail)?;
+    crate::wallet::chain_params(ctx, network).map(|(params, _)| params)
+}
+
+/// Match the exact prepared offer at the same parent. Never accept a
+/// caller-provided resident observation or replace an unavailable cycle.
+pub(crate) async fn observe(
+    ctx: &Ctx, node: Option<&crate::wallet::NodeView>, doc: &mut Value, tip: Hash64, draft: &JobOfferV1,
+) -> Result<Vec<u8>, CliError> {
+    let (bytes, parent) = checked_prepared(doc, tip, draft)?;
+    let daa = doc["candidateDaa"].as_u64().ok_or_else(|| fail("missing Job admission DAA"))?;
+    if doc.get("residentIntake").is_some() { return Err(fail("unexpected embedded intake view")); }
+    let local;
+    let params = if let Some(nv) = node { &nv.params } else {
+        local = local_params(ctx)?;
+        &local
+    };
+    if params.resident_service_v3_active_at(daa) {
+        let prepared: JobOfferV1 = decode(&bytes)?;
+        let checked = if let Some(nv) = node {
+            misaka_palw_sdk::resident_job::intake(&nv.client, params, &prepared, &parent, daa).await
+        } else {
+            let reader = crate::palw_derived::connect(ctx).await?;
+            let result = misaka_palw_sdk::resident_job::intake(&reader.client, params, &prepared, &parent, daa).await;
+            let _ = reader.client.disconnect().await;
+            result
+        };
+        doc["residentIntake"] = checked.map_err(fail)?;
+    }
     Ok(bytes)
+}
+
+pub(crate) async fn status(ctx: &Ctx, block: Hash64, path: &Path, json: bool) -> CliResult {
+    if block == Hash64::default() { return Err(fail("nonzero committing block required")); }
+    let offer: JobOfferV1 = decode(&crate::natural_target::read_bounded(path, MAX_BODY_BYTES)?)?;
+    if offer.version != 2 { return Err(fail("prepared v2 Job required")); }
+    let params = local_params(ctx)?;
+    let reader = crate::palw_derived::connect(ctx).await?;
+    let result = misaka_palw_sdk::resident_job::accepted(&reader.client, &params, block, &offer).await;
+    let _ = reader.client.disconnect().await;
+    emit(ctx, json, result.map_err(fail)?, |v| format!(
+        "Committed parent: {}\nAccepted offer: {}\nOriginal lease: {}\nSequence: {}\nPhase: {}\n",
+        text(&v["observedParent"]), text(&v["offer"]), text(&v["lease"]), text(&v["sequence"]), v["phase"]));
+    Ok(())
 }
 
 pub(crate) async fn prepare(ctx: &Ctx, tip: Hash64, path: &Path, output: &Path, json: bool) -> CliResult {
@@ -71,8 +120,8 @@ pub(crate) async fn prepare(ctx: &Ctx, tip: Hash64, path: &Path, output: &Path, 
     let key = format!("{tip}/{}", faster_hex::hex_string(&bytes));
     let (available, found, raw) = crate::palw_status::status_view(ctx, "minimal-review-candidate-snapshot-v1", key).await?;
     if !available || !found { return Err(fail("native candidate snapshot unavailable at this parent")); }
-    let doc: Value = serde_json::from_str(&raw).map_err(fail)?;
-    let prepared = checked_prepared(&doc, tip, &draft)?;
+    let mut doc: Value = serde_json::from_str(&raw).map_err(fail)?;
+    let prepared = observe(ctx, None, &mut doc, tip, &draft).await?;
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)] {

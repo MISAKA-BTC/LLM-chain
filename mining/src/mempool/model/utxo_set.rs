@@ -25,21 +25,16 @@ impl MempoolUtxoSet {
 
     pub(crate) fn add_transaction(&mut self, transaction: &MutableTransaction) {
         let transaction_id = transaction.id();
-        let mut outpoint = TransactionOutpoint::new(transaction_id, 0);
-
-        for (i, input) in transaction.tx.inputs.iter().enumerate() {
-            outpoint.index = i as u32;
-
-            // Delete the output this input spends, in case it was created by mempool.
-            // If the outpoint doesn't exist in self.pool_unspent_outputs - this means
-            // it was created in the DAG (a.k.a. in consensus).
-            self.pool_unspent_outputs.remove(&outpoint);
+        for input in &transaction.tx.inputs {
+            self.pool_unspent_outputs.remove(&input.previous_outpoint);
 
             self.outpoint_owner_id.insert(input.previous_outpoint, transaction_id);
         }
 
         for (i, output) in transaction.tx.outputs.iter().enumerate() {
             let outpoint = TransactionOutpoint::new(transaction_id, i as u32);
+            // A surviving child already owns this output on parent re-entry.
+            if self.outpoint_owner_id.contains_key(&outpoint) { continue; }
             let entry = UtxoEntry::new(output.value, output.script_public_key.clone(), UNACCEPTED_DAA_SCORE, false);
             self.pool_unspent_outputs.insert(outpoint, entry);
         }

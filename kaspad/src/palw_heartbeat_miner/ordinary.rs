@@ -1,7 +1,13 @@
-//! Public Testnet-12 local mining checks. They do not change peer block acceptance.
+//! Shared local heartbeat mining checks. They do not change peer block acceptance.
 use kaspa_consensus_core::{
     BlockHash, BlockHashSet, api::ConsensusApi, hashing::tx::hash, subnets::SUBNETWORK_ID_NATIVE, tx::Transaction,
 };
+
+/// Keep legacy Testnet-12 coverage. The normal V2 decision does not depend
+/// on the network name, the presence of a test clock or a local producer.
+pub(super) fn guard_view(v2: bool, legacy_t12: bool, isolated_gc2: bool) -> bool {
+    (v2 || legacy_t12) && !isolated_gc2
+}
 
 /// A solution may finish in the last nonce window after the parent changed.
 /// Pin the direct parents and the producer view to one published generation.
@@ -16,7 +22,8 @@ pub(super) fn current(
 ) -> bool {
     let Some(generation) = api.palw_producer_read_generation_v1() else { return false };
     let parents = api.get_virtual_parents();
-    parents.len() == direct.len()
+    parents.contains(&selected)
+        && parents.len() == direct.len()
         && parents == direct.iter().copied().collect::<BlockHashSet>()
         && api.palw_producer_view_current_v1(selected, daa, epoch)
         && active()
@@ -60,6 +67,16 @@ mod tests {
     use kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE;
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    #[test]
+    fn all_v2_dag_views_are_guarded_including_private_permits() {
+        for legacy_t12 in [false, true] {
+            assert!(guard_view(true, legacy_t12, false));
+            assert!(!guard_view(true, legacy_t12, true));
+            assert_eq!(guard_view(false, legacy_t12, false), legacy_t12);
+            assert!(!guard_view(false, legacy_t12, true));
+        }
+    }
+
     struct Reader {
         generation: AtomicU64,
         parents: BlockHashSet,
@@ -93,6 +110,8 @@ mod tests {
             api.generation.fetch_add(2, Ordering::Relaxed);
             true
         }));
+        let missing = Reader { generation: AtomicU64::new(9), parents: [side].into_iter().collect() };
+        assert!(!current(&missing, tip, &[side], 12, 3, || true));
         struct Unknown;
         impl ConsensusApi for Unknown {}
         assert!(!current(&Unknown, tip, &[tip, side], 12, 3, || true));

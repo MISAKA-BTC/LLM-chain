@@ -82,6 +82,7 @@ pub(super) fn check_probe(route:&PalwKernelRouteStateV1,row:&ProbeRecord)->io::R
         ||row.case.attempt!=crate::palw_gc2::container_attempt_label(original.subject.attempt)
         ||row.case.root!=original.subject.roots[slot]||row.case.count!=original.subject.counts[slot]||row.case.index!=position.index
         ||row.clock_ms<start||row.clock_ms>=end||row.accepted.blue_score<=approval.receipt.accepted.blue_score
+        ||row.accepted.daa_score<approval.receipt.accepted.daa_score
         ||row.opening.len() as u64>p.max_probe_bytes||row.payment.fee==0||row.reference.fee==0
         ||row.payment.input==row.reference.input||row.payment.transaction==row.reference.transaction
         ||row.payment.fee.checked_add(row.reference.fee).is_none_or(|f|f>p.max_probe_fee_sompi)
@@ -129,7 +130,10 @@ pub(in crate::palw_state_v2) fn authenticated_supply_from_route(route:&PalwKerne
     for position in positions {
         let p:ProbeRecord=read(route,probe_key(claim,position.key(claim)))?.ok_or_else(||invalid("supply start omits a selected root probe"))?;
         check_probe(route,&p)?;ids.push(p.id());latest=latest.max(p.clock_ms);last_block|=p.accepted==row.opened;
-        if p.accepted.blue_score>row.opened.blue_score{return Err(invalid("supply start predates actual publication"));}
+        if !super::validation::point_at_or_before(p.accepted,row.opened)
+            || (p.accepted==row.opened && p.clock_ms!=row.opened_ms) {
+            return Err(invalid("supply start predates actual publication or changes its accepting clock"));
+        }
     }
     if row.version!=VERSION||row.claim!=claim||row.lease!=work.lease||row.approval!=approval.receipt.id()
         ||row.original_block!=work.set.source.original_block||row.probes!=ids||row.opened_ms!=latest||!last_block {
@@ -164,11 +168,6 @@ pub(super) fn validate_row(route:&PalwKernelRouteStateV1,k:&[u8],raw:&[u8])->io:
     }else if k.starts_with(READY){let row:NativeSupplyStartV1=borsh::from_slice(raw)?;
         if k!=key(READY,row.claim){return Err(invalid("supply start row key changed"));}authenticated_supply_from_route(route,row.claim)?.ok_or_else(||invalid("missing native supply"))?;Ok(true)
     }else{Ok(false)}
-}
-pub(super) fn check_new(k:&[u8],raw:&[u8],point:PalwBlockContextV2)->io::Result<()> {
-    if k.starts_with(PROBE)&&borsh::from_slice::<ProbeRecord>(raw)?.accepted!=point{return Err(invalid("supply probe accepting block changed"));}
-    if k.starts_with(READY)&&borsh::from_slice::<NativeSupplyStartV1>(raw)?.opened!=point{return Err(invalid("supply start accepting block changed"));}
-    Ok(())
 }
 crate::palw_native_resource_v1::native_struct!(ProbeRecord;lease,claim,approval,actor,case,opening,payment,reference,accepted,clock_ms);
 crate::palw_native_resource_v1::wire::wire_struct!(ProbeRecord;Hash64,Hash64,Hash64,Hash64,PanelMaterialCase,Vec<u8>,MaterialPayment,MaterialPayment,PalwBlockContextV2,u64);

@@ -1,4 +1,4 @@
-"""Inventory BASE and six model classes on four paused, isolated paid Devnet peers.
+"""Inventory BASE and six model classes on four or eight paused, isolated paid Devnet peers.
 
 Use the paid_devnet_resume directory and repeat --model-id seven times. Exit 0
 requires seven registrations and six active, authorized, bound TIR models.
@@ -6,6 +6,7 @@ BASE is tracked for recovery only. The RPC cannot establish HEX64 decoder
 compatibility. Allocation and Job execution are not tested.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 import hashlib
 import json
@@ -270,45 +271,72 @@ def summarize(readings, committees):
                 allSixPaidAdmissions=paid == 6, complete=registered == 7 and base_observed and paid == 6)
 
 
+def admission_pin(peers, block, manifest, map_peers):
+    """Bracket all model reads, including when the second group is still catching up."""
+    first = pin(peers[:4], block, manifest, map_peers=map_peers)
+    if len(peers) == 4:
+        return first
+    last = pin(peers[4:], block, manifest, map_peers=map_peers)
+    nodes = first["nodes"] + last["nodes"]
+    require(len({node["peer"] for node in nodes}) == 8, "duplicate node identity")
+    require(first["checkpoint"] == last["checkpoint"], "different eight-node checkpoints")
+    require(len({n["virtualDaa"] for n in nodes}) == 1, "different virtual DAA")
+    return dict(last, nodes=nodes)
+
+
 def inspect_fleet(peers, block, models, manifest):
     ids = expected_ids(models)
-    before = pin(peers, block, manifest)
-    cp = before["checkpoint"]
-    virtual = before["nodes"][0]["virtualDaa"]
-    point = dict(block=block, daa=cp["daa"], virtualDaa=virtual,
-                 nowDaa=max(virtual, min(cp["daa"] + 1, 2**64 - 1)))
+    require(len(peers) in (4, 8), "expected four or eight observers")
     committees, readings = [], {model: [] for model in ids}
-    for peer in peers:
+
+    def read_peer(peer):
         table = read(read_classes, peer, point)
         committee = read(read_admission, peer, "", point)
-        committees.append(committee)
+        results = {}
         for model in ids:
             reg = read(registration, table, model, point)
             admission = read(read_admission, peer, model, point)
-            readings[model].append(dict(status=verdict(reg, admission, committee),
-                                        registration=reg, admission=admission))
-    after = pin(peers, block, manifest)
+            results[model] = dict(status=verdict(reg, admission, committee),
+                                  registration=reg, admission=admission)
+        return committee, results
+
+    with ExitStack() as stack:
+        # One request at a time per connection. Keep the existing four-peer path serial.
+        mapper = map if len(peers) == 4 else stack.enter_context(ThreadPoolExecutor(8)).map
+        before = admission_pin(peers, block, manifest, mapper)
+        cp = before["checkpoint"]
+        virtual = before["nodes"][0]["virtualDaa"]
+        point = dict(block=block, daa=cp["daa"], virtualDaa=virtual,
+                     nowDaa=max(virtual, min(cp["daa"] + 1, 2**64 - 1)))
+        for committee, results in mapper(read_peer, peers):
+            committees.append(committee)
+            for model in ids:
+                readings[model].append(results[model])
+        after = admission_pin(peers, block, manifest, mapper)
     require(before["checkpoint"] == after["checkpoint"] and before["nodes"] == after["nodes"],
             "checkpoint, peer or import generation changed")
-    return dict(identity=before, finishedAt=after["observedAt"], point=point, committees=committees,
+    return dict(identity=before, observerCount=len(peers), paidExecution="not_checked",
+                settlement="not_checked", finishedAt=after["observedAt"], point=point, committees=committees,
                 **summarize(readings, committees))
 
 
-def observer_ports(nodes):
+def observer_ports(nodes, *, eight=False):
     require(isinstance(nodes, list) and len(nodes) in (4, 8), "expected four or eight configured nodes")
     ports = [node["ports"]["json"] for node in nodes]
     require(all(type(p) is int and 0 < p < 65536 for p in ports) and len(set(ports)) == len(nodes),
             "expected distinct local ports")
     stores = set()
-    for node in nodes[:4]:
+    count = 8 if eight else 4
+    require(len(nodes) >= count, "missing configured observers")
+    for node in nodes[:count]:
         appdir, = [arg.split("=", 1)[1] for arg in node["argv"] if arg.startswith("--appdir=")]
         info = Path(appdir).stat()
         stores.add((info.st_dev, info.st_ino))
-    require(len(stores) == 4, "observers share a data directory")
-    return ports[:4]
+    require(len(stores) == count, "observers share a data directory")
+    return ports[:count]
 
 
-def inspect_directory(directory, block, models):
+def inspect_directory(directory, block, models, *, eight=False):
     ids = expected_ids(models)
     hash64(block)
     local = json.loads((directory / "local-nodes.json").read_bytes())
@@ -317,7 +345,7 @@ def inspect_directory(directory, block, models):
     require(network == manifest["network"] == "devnet-1", "expected isolated paid Devnet")
     require(hashlib.sha256(Path(wire).read_bytes()).hexdigest() == digest == manifest["manifestSha256"],
             "paid genesis manifest pin differs")
-    ports = observer_ports(local["node"])
+    ports = observer_ports(local["node"], eight=eight)
     with ExitStack() as stack:
         peers = [stack.enter_context(closing(PaidPeerRpc("127.0.0.1", port, timeout=10))) for port in ports]
         return dict(manifest=digest, **inspect_fleet(peers, block, ids, manifest))
@@ -328,9 +356,10 @@ def main():
     parser.add_argument("directory", type=Path)
     parser.add_argument("--block", required=True, type=hash64)
     parser.add_argument("--model-id", "--model", action="append", required=True, type=hash64)
+    parser.add_argument("--eight", action="store_true", help="require all eight isolated peers")
     args = parser.parse_args()
     try:
-        report = inspect_directory(args.directory, args.block, args.model_id)
+        report = inspect_directory(args.directory, args.block, args.model_id, eight=args.eight)
     except (ValueError, KeyError, TypeError, OSError, RuntimeError) as exc:
         parser.error(str(exc))
     print(json.dumps(report, indent=2))

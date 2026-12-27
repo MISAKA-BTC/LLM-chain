@@ -10,6 +10,10 @@ fn key() -> [u8; 1] {
     [u8::from(DatabaseStorePrefixes::Gc2MarketSafetyStopV1)]
 }
 
+fn protection_at<T>(current: u64, previous: Option<u64>, active: impl Fn(u64) -> Option<T>) -> Option<T> {
+    active(current).or_else(|| previous.and_then(active))
+}
+
 impl VirtualStateProcessor {
     pub(crate) fn market_safety_stopped_v1(&self) -> io::Result<bool> {
         // A damaged record is still a stop and may never be overwritten.
@@ -23,11 +27,17 @@ impl VirtualStateProcessor {
         &self,
         profile: Gc2Profile,
         previous: Option<BlockHash>,
+        previous_daa: u64,
         confirmed: BlockHash,
         state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
     ) -> io::Result<Option<Vec<u8>>> {
         let Some(point) = state.last_point() else { return Ok(None) };
-        let Some(tx) = self.native_redemption_params_v33.palw_tx_profile_at(point.daa_score) else { return Ok(None) };
+        // A reorg below the activation boundary must still fence a conflicting
+        // settlement published under the previous active contract.
+        let params = &self.native_redemption_params_v33;
+        let Some(tx) = protection_at(point.daa_score, previous.map(|_| previous_daa), |daa| params.palw_tx_profile_at(daa)) else {
+            return Ok(None);
+        };
         if self.market_safety_stopped_v1()? {
             return Ok(None);
         }
@@ -84,6 +94,12 @@ impl Drop for ReceiptGuard {
 }
 
 impl VirtualStateProcessor {
+    // Check before entering any outer availability guard too. A receipt
+    // callback already holds the publication and source-inventory locks.
+    pub(crate) fn issuing_market_receipt_v1(&self) -> bool {
+        ISSUING_RECEIPT.get()
+    }
+
     /// Authenticate the complete publication before taking the short final
     /// guard. No guard is held during credit reconstruction or history reads.
     /// The archive only grows, so equality with its pre-validation extent
@@ -93,6 +109,18 @@ impl VirtualStateProcessor {
         expected: Option<(u64, BlockHash, BlockHash)>,
         action: &mut dyn FnMut() -> io::Result<()>,
     ) -> io::Result<(u64, BlockHash, BlockHash)> {
+        self.checked_market_observation_v1(expected, Some(action))
+    }
+
+    pub(crate) fn checked_order_publication_v1(&self) -> io::Result<(u64, BlockHash, BlockHash)> {
+        self.checked_market_observation_v1(None, None)
+    }
+
+    fn checked_market_observation_v1(
+        &self,
+        expected: Option<(u64, BlockHash, BlockHash)>,
+        action: Option<&mut dyn FnMut() -> io::Result<()>>,
+    ) -> io::Result<(u64, BlockHash, BlockHash)> {
         use crate::model::stores::virtual_state::VirtualStateStoreReader;
         use io::ErrorKind;
         if ISSUING_RECEIPT.get() {
@@ -101,18 +129,30 @@ impl VirtualStateProcessor {
         let params = &self.native_redemption_params_v33;
         let (generation, state, sidecar) = self.lkg_virtual_state.load_gc2_versioned();
         let policy = params.palw_tx_profile_at(state.daa_score).ok_or(ErrorKind::Unsupported)?;
-        let (network, genesis) = match (policy.external_lock, policy.external_payout) {
-            (Some(v1), None) if v1.profile_id() == policy.id() => (v1.network, v1.genesis),
-            (None, Some(v2)) if v2.profile_id() == policy.id() => (v2.network, v2.genesis),
+        let (network, genesis) = match (action.is_some(), policy.external_lock, policy.external_payout) {
+            (false, _, _) if params.palw_market_book_at(state.daa_score).is_some() => (
+                kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
+                    params.net.to_string().as_bytes(), Some(params.genesis.hash),
+                ),
+                params.genesis.hash,
+            ),
+            (true, Some(v1), None) if v1.profile_id() == policy.id() && params.market_lock_policy_at(state.daa_score) == Some(v1) => {
+                (v1.network, v1.genesis)
+            }
+            (true, None, Some(v2)) if v2.profile_id() == policy.id() && params.market_external_payout_policy(state.daa_score) == Some(v2) => {
+                (v2.network, v2.genesis)
+            }
             _ => return Err(ErrorKind::Unsupported.into()),
         };
         let profile = params.isolated_gc2_profile_at(state.daa_score).ok_or(ErrorKind::Unsupported)?;
-        if !params.is_paid_devnet() || profile.manifest().version != 2 {
+        let approved_mainnet = params.net.is_mainnet() && profile.public_activation().is_some_and(|p| p.is_mainnet());
+        if !(params.is_paid_devnet() || approved_mainnet) || profile.manifest().version != 2 {
             return Err(ErrorKind::Unsupported.into());
         }
         if self.market_safety_stopped_v1()?
             || !policy.valid()
             || network != profile.manifest().network
+            || genesis != params.genesis.hash
             || genesis != profile.manifest().genesis
         {
             return Err(ErrorKind::InvalidData.into());
@@ -134,10 +174,13 @@ impl VirtualStateProcessor {
         if point.block != tip
             || point.daa_score < policy.activation_daa
             || params.palw_tx_profile_at(point.daa_score) != Some(policy)
+            || params.isolated_gc2_profile_at(point.daa_score) != Some(profile)
+            || (action.is_some() && policy.external_payout.is_some_and(|p| params.market_external_payout_policy(point.daa_score) != Some(p)))
+            || (action.is_none() && params.palw_market_book_at(point.daa_score) != params.palw_market_book_at(state.daa_score))
         {
             return Err(ErrorKind::WouldBlock.into());
         }
-        native.state().check_gc2_protocol_profile(Some(profile))?;
+        native.state().check_gc2_configured_state(params)?;
         if native.state().gc2_consensus_fault_receipt(profile.id())?.is_some() || native.committed_root() != row.parent_palw_commitment
         {
             return Err(ErrorKind::InvalidData.into());
@@ -169,11 +212,27 @@ impl VirtualStateProcessor {
         {
             return Err(ErrorKind::InvalidData.into());
         }
+        let Some(action) = action else { return Ok(published) };
         // One invocation only. An ambiguous I/O result must be reconciled by
         // the receiver journal, never retried inside the consensus guard.
         ISSUING_RECEIPT.set(true);
         let _receipt = ReceiptGuard;
         action()?;
         Ok(published)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::protection_at;
+
+    #[test]
+    fn protected_head_conflict_survives_a_reorg_below_activation() {
+        let active = |daa| (daa >= 20).then_some(daa);
+        assert_eq!(protection_at(19, None, active), None);
+        assert_eq!(protection_at(19, Some(18), active), None);
+        assert_eq!(protection_at(20, Some(19), active), Some(20));
+        assert_eq!(protection_at(19, Some(20), active), Some(20));
+        assert_eq!(protection_at(21, Some(20), active), Some(21));
     }
 }

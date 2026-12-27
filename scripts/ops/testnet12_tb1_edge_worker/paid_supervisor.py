@@ -3,7 +3,7 @@
 External preflight supplies the authenticated fee inventory, protected outpoints,
 live worker preparation, monitoring and activation. No I/O or signing here.
 """
-from .scope import layout, ONE
+from .scope import layout, ONE, source_plan
 from copy import deepcopy
 from functools import wraps
 from hashlib import sha256
@@ -13,7 +13,7 @@ from . import paid_provider as provider
 from .paid_observer import Observer, GROUPS, parse, same, fee_check, w
 from testnet12_tb1_trial_limits import SETUP_SECONDS, DRIVE_SECONDS
 from testnet12_public_fence_preflight import require, digest64, uint
-from testnet12_tb1_trial_paid import packet_rows
+from testnet12_tb1_trial_paid import AWARD, packet_rows
 from testnet12_tb1_trial_progress import verify_child
 
 # Single next paid isolation, independent of public policy and ROLE-only trials.
@@ -107,6 +107,7 @@ class Supervisor:
         self.inputs=set()
         self.members=set()
         self.blocks=set()
+        self.awards={}
         self.refs={}
         self.total={'worker':0,'provider':0}
         self.reserved={'worker':0,'provider':0}
@@ -238,6 +239,9 @@ class Supervisor:
                     ==getattr(self,'first_child',point)['parent']
                 and same(getattr(self,'last_cut',point),point)
                 and rounds.fleet.after['genesis']==self.candidate['genesis'],'wrong or repeated opening')
+        if getattr(rounds.fleet,'source_turns',False) is True:
+            require(source_plan(self.plan) and self.generation==(1 if self.shape==ONE else 5)
+                    and time.monotonic()<self.started+3000, 'unapproved or expired source turn preparation')
         self.rounds=rounds
         self._selected(point)
         inputs,options=self.prepare(rounds,deepcopy(point))
@@ -301,12 +305,12 @@ class Supervisor:
                                      accepting_daa=coin['blockDaaScore'],payer_seed=payer,fee_cap=cap)
         require(len(grants)==self.shape.inputs,'missing or duplicate grants')
         for i,job in enumerate(self.observer.jobs):
-            for stage in STAGES:
+            for stage in self._stages():
                 groups=[job.fees[stage]] if stage!='G14' else [job.fees[p] for p in job.paths['G14']]
-                approved={k for k,(slot,name,*_) in inventory.items() if slot==i and name in STAGES[stage]}
+                approved={k for k,(slot,name,*_) in inventory.items() if slot==i and name in self._stages()[stage]}
                 require(len(groups)==(3 if stage=='G14' else 1)
                         and all({w.point(g['point']) for g in group}==approved
-                                and len(group)==len(approved)==len(GROUPS[stage])
+                                and len(group)==len(approved)==len(AWARD if stage=='Award' else GROUPS[stage])
                                 and all(same(grants[w.point(g['point'])],g) for g in group)
                                 for group in groups),'worker fee owner or stage differs')
 
@@ -314,13 +318,18 @@ class Supervisor:
         # This is an in-process handoff, never a replacement for selected ledger admission.
         self.inventory, self.grants = inventory, grants
 
+    def _stages(self):
+        if not self.observer.continuous or not source_plan(self.plan):
+            return STAGES
+        return dict(STAGES, Award=('award',))
+
     def _keys(self,i,purpose):
-        return {k for k,(slot,stage,*_) in self.inventory.items() if slot==i and stage in STAGES[purpose]}
+        return {k for k,(slot,stage,*_) in self.inventory.items() if slot==i and stage in self._stages()[purpose]}
 
     def _window(self,i,purpose,p,stage):
         role=self.roles[i]
         job=self.observer.jobs[i]
-        deadline=role['quoteDeadline']+1 if purpose=='Final' else role['deadlineExclusive']
+        deadline=role['quoteDeadline']+1 if purpose in ('Final','Award') else role['deadlineExclusive']
         if purpose in ('EXEC','Original','PANEL'):
             cur=self.rounds.generation
             require(self.rounds.predecessor is None and self.rounds.committee['currentGeneration']==cur
@@ -348,6 +357,11 @@ class Supervisor:
                     require(clock['PANEL']['releaseFromDaa']==role['window']['panelReleaseDaa'],
                             'PANEL calendar mismatch')
                     deadline=min(deadline,job.panel[0])
+        elif purpose=='Award':
+            require(job.award and job.award['expected_producer_peer']==self.rounds.fleet.ids[0]
+                    and stage['expected_producer_peer']==self.rounds.fleet.ids[0]
+                    and job.reg['quote']['deadline']+1==deadline and 'Final' in self.accepted[i],
+                    'different award watcher or missing Final')
         else:
             terms=stage['public_final' if purpose=='Final' else 'g14_approval']
             deadline=min(deadline,terms['deadlineExclusive'])
@@ -358,16 +372,18 @@ class Supervisor:
     def review(self,index,purpose,point,stage):
         self.guard()
         i=index
-        require(self.bound and uint(i) and i<self.shape.jobs and i not in self.pending
-                and list(STAGES)[len(self.accepted[i])]==purpose,'wrong or repeated Job stage')
+        require(self.bound and uint(i) and i<self.shape.jobs and i not in self.pending and i not in self.awards
+                and len(self.accepted[i])<len(self._stages())
+                and list(self._stages())[len(self.accepted[i])]==purpose,'wrong or repeated Job stage')
         self._selected(point)
         job=self.observer.jobs[i]
         require(not job.reviewed and same(job.stage_at(purpose,deepcopy(point)),stage),
                 'unobserved or changed worker packet')
         deadline=self._window(i,purpose,point,stage)
         rows,ref=packet_rows(stage,purpose,point,self.candidate['genesis'],
-                             self.accepted[i].get('EXEC'),self.refs.get(i))
-        require(self.members.isdisjoint(rows) and [m['tag'] for m in rows.values()]==GROUPS[purpose]
+                             self.accepted[i].get('EXEC'),self.refs.get(i),
+                             producer=self.rounds.fleet.ids[0] if purpose=='Award' else None)
+        require(self.members.isdisjoint(rows) and [m['tag'] for m in rows.values()]==(AWARD if purpose=='Award' else GROUPS[purpose])
                 and job.pending==(purpose,point,rows,ref),'reused or foreign carrier')
         if purpose=='Original':
             require(int.from_bytes(ref[160:168],'big')==i and
@@ -406,7 +422,7 @@ class Supervisor:
         verify_child(p,old,transactions=old['transactions'])
         verify_child(old,row,transactions=row['transactions'])
         sink=old['sink']
-        require(digest64(sink) and sink not in self.blocks and len({p['sink'],sink,row['sink']})==3
+        require(digest64(sink) and sink not in self.blocks and sink not in self.awards.values() and len({p['sink'],sink,row['sink']})==3
                 and p['blue']<old['blue']<row['blue'] and old['daa']<deadline
                 and old['transactions']>=1+len(rows) and result['includedBlock']==sink
                 and result['matchingSyncedPeers']==8 and result['resendAuthorized'] is False
@@ -424,8 +440,11 @@ class Supervisor:
             seen.add(k)
         self._selected(row)
         self.guard()
-        self.blocks.add(sink)
-        self.accepted[i][purpose]=sink
+        if purpose=='Award':
+            self.awards[i]=sink
+        else:
+            self.blocks.add(sink)
+            self.accepted[i][purpose]=sink
         if purpose=='Original':
             self.refs[i]=ref
         self.reserved[group]-=amount

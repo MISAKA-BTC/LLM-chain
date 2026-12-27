@@ -71,9 +71,26 @@ impl Preparation {
     pub(super) fn commit(self) -> io::Result<()> {
         if let Some((pending, committed)) = self.publish {
             fs::rename(pending, committed)?;
-            self.dir.sync_all()?;
         }
-        Ok(())
+        // A previous process may have exited between rename and fsync.
+        // Observing a complete set of hard links is not a durability barrier.
+        self.dir.sync_all()
+    }
+}
+
+/// Legacy journals predate the shared book and may need their first hold.
+/// New journals carry an explicit inventory pin. Never issue a replacement
+/// hold for them, even if the entire book has disappeared.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    Fresh,
+    LegacyReplay,
+    Held,
+}
+
+impl From<bool> for Mode {
+    fn from(resume: bool) -> Self {
+        if resume { Self::LegacyReplay } else { Self::Fresh }
     }
 }
 
@@ -82,7 +99,8 @@ impl Preparation {
 /// The only commit point is the rename after ALL links are durable. Holding
 /// the same shard lock proves that an uncommitted link is from a dead writer.
 /// No network, signing or inference work is performed under these locks.
-pub(super) fn prepare(root: &Path, owner: [u8; 64], keys: &[[u8; 64]], resume: bool) -> io::Result<Preparation> {
+pub(super) fn prepare(root: &Path, owner: [u8; 64], keys: &[[u8; 64]], mode: impl Into<Mode>) -> io::Result<Preparation> {
+    let mode = mode.into();
     if keys.is_empty() || keys.len() > 64 || keys.windows(2).any(|p| p[0] >= p[1]) {
         return Err(invalid());
     }
@@ -108,7 +126,7 @@ pub(super) fn prepare(root: &Path, owner: [u8; 64], keys: &[[u8; 64]], resume: b
     let committed = root.join(format!("{}.held", name(&owner)));
     let entries: Vec<_> = keys.iter().map(|id| root.join(name(id))).collect();
     if let Some((held, id)) = record(&committed)? {
-        if !resume || id != owner || held.metadata()?.nlink() != (keys.len() + 1) as u64 {
+        if mode == Mode::Fresh || id != owner || held.metadata()?.nlink() != (keys.len() + 1) as u64 || record(&pending)?.is_some() {
             return Err(invalid());
         }
         for entry in &entries {
@@ -117,6 +135,9 @@ pub(super) fn prepare(root: &Path, owner: [u8; 64], keys: &[[u8; 64]], resume: b
             }
         }
         return Ok(Preparation { dir, _locks: locks, publish: None });
+    }
+    if mode == Mode::Held {
+        return Err(invalid());
     }
     // An existing authorization has precedence even if its origin was a
     // different parent, or if the original carrier has since been orphaned.
@@ -139,9 +160,12 @@ pub(super) fn prepare(root: &Path, owner: [u8; 64], keys: &[[u8; 64]], resume: b
         Some((file, id)) if id == owner && file.metadata()?.nlink() == 1 => (),
         Some(_) => return Err(invalid()),
         None => {
-            let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&pending)?;
+            // Do not expose a short owner record if power is lost during
+            // write. No key link can point to the private staging file.
+            let mut file = tempfile::NamedTempFile::new_in(root)?;
             file.write_all(&owner)?;
-            file.sync_all()?;
+            file.as_file().sync_all()?;
+            file.persist_noclobber(&pending).map_err(|e| e.error)?;
         }
     }
     dir.sync_all()?;
@@ -158,6 +182,23 @@ mod tests {
 
     fn reserve(root: &Path, owner: [u8; 64], keys: &[[u8; 64]], resume: bool) -> io::Result<()> {
         prepare(root, owner, keys, resume)?.commit()
+    }
+
+    #[test]
+    fn strict_replay_never_promotes_a_dead_writer_or_rebuilds_a_lost_book() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("book");
+        let keys = [[11; 64], [12; 64]];
+        let owner = [22; 64];
+        assert!(prepare(&root, owner, &keys, Mode::Held).is_err());
+        drop(prepare(&root, owner, &keys, Mode::Fresh).unwrap());
+        assert!(prepare(&root, owner, &keys, Mode::Held).is_err());
+        reserve(&root, owner, &keys, false).unwrap();
+        prepare(&root, owner, &keys, Mode::Held).unwrap().commit().unwrap();
+        fs::rename(&root, dir.path().join("prior")).unwrap();
+        assert!(prepare(&root, owner, &keys, Mode::Held).is_err());
+        assert!(!root.join(name(&keys[0])).exists());
+        assert!(!root.join(format!("{}.pending", name(&owner))).exists());
     }
 
     #[test]

@@ -64,7 +64,14 @@ impl TryFrom<&[u8]> for UtxoKey {
         // implementing the inverse logic of `AsRef`.
         let mut bytes = [0; UTXO_KEY_SIZE];
         bytes[..slice.len()].copy_from_slice(slice);
-        Ok(Self(bytes))
+        let key = Self(bytes);
+        // A padded index would introduce a second physical key for the
+        // same outpoint. Point reads cannot see this alias, but a table
+        // scan would otherwise add both rows to the commitment.
+        if key.as_ref() != slice {
+            return Err("noncanonical UTXO output index");
+        }
+        Ok(key)
     }
 }
 
@@ -187,6 +194,19 @@ impl UtxoSetStore for DbUtxoSetStore {
 mod tests {
     use super::*;
     use itertools::Itertools;
+
+    #[test]
+    fn utxo_index_padding_cannot_alias_a_live_outpoint() {
+        for index in [0u32, 1, 255, 256, 65535, 65536] {
+            let key = UtxoKey::from(TransactionOutpoint::new(Hash64::from_u64_word(7), index));
+            let mut raw = key.as_ref().to_vec();
+            assert_eq!(UtxoKey::try_from(raw.as_slice()).unwrap(), key);
+            while raw.len() < UTXO_KEY_SIZE {
+                raw.push(0);
+                assert!(UtxoKey::try_from(raw.as_slice()).is_err());
+            }
+        }
+    }
 
     #[test]
     fn test_utxo_key_conversion() {

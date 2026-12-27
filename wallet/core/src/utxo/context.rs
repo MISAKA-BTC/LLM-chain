@@ -4,6 +4,8 @@
 //! generation of address-related events and balance tracking.
 //!
 
+mod service_income;
+
 use crate::encryption::sha256_hash;
 use crate::events::Events;
 use crate::imports::*;

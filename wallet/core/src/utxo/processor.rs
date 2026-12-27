@@ -297,11 +297,7 @@ impl UtxoProcessor {
         points: impl IntoIterator<Item = kaspa_consensus_core::tx::TransactionOutpoint>,
     ) -> Result<()> {
         if let Some(locks) = self.palw_locks()? {
-            for point in points {
-                if locks.contains(&point) {
-                    return Err(Error::Custom(format!("transaction input {point} is locked by PALW or reserved by the node")));
-                }
-            }
+            locks.check(points)?;
         }
         Ok(())
     }
@@ -1441,6 +1437,43 @@ mod dns_observation_generation_tests {
         processor.try_set_network_id(&other).unwrap();
         assert_eq!(processor.network_id().unwrap(), other);
         assert_ne!(processor.utxo_observation_generation(), generation);
+    }
+
+    #[tokio::test]
+    async fn palw_refresh_replaces_or_invalidates_same_tip_reservations() {
+        use kaspa_consensus_core::tx::TransactionOutpoint;
+        use kaspa_rpc_core::{GetPalwProducerFactsResponse, GetServerInfoResponse, GetSinkResponse};
+
+        let network = NetworkId::with_suffix(NetworkType::Testnet, 12);
+        let node = Arc::new(crate::tests::RpcCoreMock::new());
+        let processor = UtxoProcessor::new(Some(node.clone().into()), Some(network), None, Some(Channel::unbounded()));
+        processor.mock_set_connected(true);
+        processor.inner.current_daa_score.store(1_600, Ordering::SeqCst);
+        let sink = TransactionId::from_bytes([8; 64]);
+        let point = TransactionOutpoint::new(TransactionId::from_bytes([9; 64]), 1);
+        let publish = |locked: bool, dedicated: bool| {
+            let info = GetServerInfoResponse {
+                rpc_api_version: 1, rpc_api_revision: 0, server_version: "wallet-mock".into(),
+                network_id: network, has_utxo_index: true, is_synced: true, virtual_daa_score: 1_600,
+            };
+            let points = vec![format!("{}:{}", point.transaction_id, point.index)];
+            let facts = GetPalwProducerFactsResponse {
+                available: true, chain_point: sink.to_string(), daa_score: 1_600,
+                locked_bond_outpoints: if locked { points.clone() } else { vec![] },
+                exclusive_fee_outpoints: if dedicated { points } else { vec![] },
+                ..Default::default()
+            };
+            node.set_palw_view(info, GetSinkResponse { sink }, facts);
+        };
+        for reserved in [false, true, false] {
+            publish(reserved, reserved);
+            processor.refresh_palw_locks().await.unwrap();
+            assert_eq!(processor.check_palw_inputs([point]).is_err(), reserved);
+        }
+        publish(false, true);
+        assert!(processor.refresh_palw_locks().await.is_err());
+        assert!(processor.palw_locks().is_err());
+        assert!(processor.check_palw_inputs([point]).is_err());
     }
 
     #[tokio::test]

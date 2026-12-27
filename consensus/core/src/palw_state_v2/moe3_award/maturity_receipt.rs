@@ -354,15 +354,22 @@ pub(super) mod restore_tests {
     use std::collections::BTreeMap;
 
     pub(in crate::palw_state_v2::moe3_award) fn fixture(expiry:bool)->(crate::palw_kernel_route_v1::PalwKernelRouteStateV1,Hash64,LockedAward,AwardReceipt,IssuedFunding,MaturityReceipt){
-        let h=Hash64::from_u64_word;
-        let claim=h(1);
+        fixture_at(expiry,Hash64::from_u64_word(1),0)
+    }
+
+    // Separate identities for unrelated prior awards in the long-history reader regression.
+    pub(in crate::palw_state_v2::moe3_award) fn fixture_at(expiry:bool,claim:Hash64,offset:u64)
+        ->(crate::palw_kernel_route_v1::PalwKernelRouteStateV1,Hash64,LockedAward,AwardReceipt,IssuedFunding,MaturityReceipt){
+        let h=|n:u64|Hash64::from_u64_word(offset+n);
         let source=h(2);
         let model=h(3);
         let source_root=h(4);
         let reservation_bytes=borsh::to_vec(&(source,source_root,100u128,100u64,
             vec![(model,1u128)],None::<BTreeMap<(u8,Hash64),u128>>)).unwrap();
         let digest=blake2b_simd::Params::new().hash_length(64).key(b"MISAKA/private/MOE3/reservation/v1").hash(&reservation_bytes);
-        let funding=IssuedFunding{outpoint:TransactionOutpoint::new(h(5),1),output_value:107,attempt:[6;32],
+        let mut attempt=[6;32];
+        if offset!=0 {attempt[..8].copy_from_slice(&offset.to_be_bytes());}
+        let funding=IssuedFunding{outpoint:TransactionOutpoint::new(h(5),1),output_value:107,attempt,
             source_daa:11,expiry_close_slot:expiry.then_some((h(7),2))};
         let receipt=AwardReceipt{source,block:h(8),work:h(9),model,reservation:h(10),
             miner:PalwBondKeyV2(TransactionOutpoint::new(h(11),0)),coinbase:100,purchase:70,lp_cash:20,panel:5,bft:5,

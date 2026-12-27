@@ -109,6 +109,27 @@ mod tests {
     }
 
     #[test]
+    fn leased_carrier_requires_the_same_network_and_exactly_the_selected_input() {
+        use kaspa_consensus_core::tx::TransactionInput;
+
+        let genesis = TransactionId::from_u64_word(730141);
+        let point = initial().unwrap().0;
+        let lease = PanelFundingV1 {
+            point,
+            genesis,
+            _claim: crate::palw_tb1_holder::hold_panel_inputs(genesis, [point]).unwrap(),
+        };
+        let input = TransactionInput::new(point, vec![], 1, 0);
+        let other = TransactionInput::new(TransactionOutpoint::new(point.transaction_id, point.index + 1), vec![], 1, 0);
+        assert!(lease.check(genesis, std::slice::from_ref(&input)).is_ok());
+        assert!(lease.check(TransactionId::from_u64_word(730142), std::slice::from_ref(&input)).is_err());
+        assert!(lease.check(genesis, &[]).is_err());
+        assert!(lease.check(genesis, std::slice::from_ref(&other)).is_err());
+        assert!(lease.check(genesis, &[input.clone(), input.clone()]).is_err());
+        assert!(lease.check(genesis, &[input, other]).is_err());
+    }
+
+    #[test]
     fn held_tick_and_refused_spend_do_not_erase_the_persistent_tip_or_free_its_slot() {
         let mut chain = CarrierChainV1::default();
         chain.set_funding(initial());
@@ -155,9 +176,31 @@ mod tests {
     }
 }
 
+/// A live ordinary claim prevents a new ROLE key contract from taking this
+/// input between selection, signing and asynchronous mempool admission.
+/// This claim never grants spending rights or replaces a native lock check.
+pub(super) struct PanelFundingV1 {
+    point: TransactionOutpoint,
+    genesis: kaspa_consensus_core::Hash64,
+    _claim: crate::palw_tb1_holder::PanelInputLease,
+}
+
+impl PanelFundingV1 {
+    pub(super) fn check(&self, genesis: kaspa_consensus_core::Hash64, inputs: &[kaspa_consensus_core::tx::TransactionInput]) -> Result<(), String> {
+        if self.genesis != genesis
+            || !matches!(inputs, [input] if input.previous_outpoint == self.point)
+            || crate::palw_tb1_holder::dedicated_role_key_input(genesis, self.point)
+        {
+            return Err("panel carrier no longer matches its live funding input".into());
+        }
+        Ok(())
+    }
+}
+
 /// Built transaction plus the exact change snapshot the old caller held across submission.
 /// Its existence says nothing about submission or native acceptance.
 pub(super) struct PreparedCarrierV1 {
+    lease: PanelFundingV1,
     tx: kaspa_consensus_core::tx::Transaction,
     change: CarrierChangeV1,
 }
@@ -169,7 +212,7 @@ struct CarrierChangeV1 {
     daa: u64,
 }
 impl PreparedCarrierV1 {
-    pub(super) fn new(tx: kaspa_consensus_core::tx::Transaction, index: u32, daa: u64) -> Self {
+    pub(super) fn new(tx: kaspa_consensus_core::tx::Transaction, index: u32, daa: u64, lease: PanelFundingV1) -> Self {
         let txid = tx.id();
         let output = tx.outputs[index as usize].clone();
         // The book may already have advanced by the time submission returns.
@@ -178,7 +221,7 @@ impl PreparedCarrierV1 {
             [input] => Some(input.previous_outpoint),
             _ => None,
         };
-        Self { tx, change: CarrierChangeV1 { previous, txid, index, output, daa } }
+        Self { lease, tx, change: CarrierChangeV1 { previous, txid, index, output, daa } }
     }
     pub(super) fn id(&self) -> TransactionId {
         self.change.txid
@@ -201,6 +244,21 @@ impl SubmittedCarrierV1 {
     }
 }
 impl super::PalwPanelService {
+    pub(super) fn key_input_reserved(&self, point: TransactionOutpoint) -> bool {
+        crate::palw_tb1_holder::dedicated_role_key_input(self.consensus_config.params.genesis.hash, point)
+    }
+
+    pub(super) fn hold_panel_funding(&self, point: TransactionOutpoint) -> Result<PanelFundingV1, String> {
+        let genesis = self.consensus_config.params.genesis.hash;
+        let claim = crate::palw_tb1_holder::hold_panel_inputs(genesis, [point]).map_err(|error| {
+            crate::palw_backends::note_throttled_v1("panel-funding-conflict", || {
+                format!("panel funding waits for the selected input: {error}")
+            });
+            error.to_string()
+        })?;
+        Ok(PanelFundingV1 { point, genesis, _claim: claim })
+    }
+
     /// A mempool submission only supplies the link. The RPC must independently
     /// observe a live descendant before omitting a spent ancestor from its reply.
     fn record_submitted_fee_link(&self, change: CarrierChangeV1) -> SubmittedCarrierV1 {
@@ -218,7 +276,8 @@ impl super::PalwPanelService {
         entry: &UtxoEntry,
         daa: u64,
     ) -> Result<PreparedCarrierV1, String> {
-        self.build_lifecycle_tx(object, outpoint, entry).map(|tx| PreparedCarrierV1::new(tx, 0, daa))
+        let lease = self.hold_panel_funding(outpoint)?;
+        self.build_lifecycle_tx(object, outpoint, entry).map(|tx| PreparedCarrierV1::new(tx, 0, daa, lease))
     }
 
     pub(super) fn prepare_native_payload_carrier_v1(
@@ -230,8 +289,9 @@ impl super::PalwPanelService {
         let kp = self.keypair.as_ref().ok_or("no signing key")?;
         let daa = self.consensus_manager.consensus().unguarded_session().get_virtual_daa_score();
         if self.strict_carrier.is_some() { return Err("native payload lane is outside strict lifecycle authority".into()); }
+        let lease = self.hold_panel_funding(outpoint)?;
         super::palw_carrier_fees::build_native_payload_carrier_v1(&self.consensus_config, kp, payload.to_vec(), outpoint, entry, None)
-            .map(|tx| PreparedCarrierV1::new(tx, 0, daa))
+            .map(|tx| PreparedCarrierV1::new(tx, 0, daa, lease))
     }
     /// Retain the existing drill filter and stuck-tip replacement door.
     pub(super) async fn submit_prepared_carrier_v1(
@@ -248,7 +308,8 @@ impl super::PalwPanelService {
         prepared: PreparedCarrierV1,
         guard: Option<kaspa_mining::manager::LocalTransactionSubmissionGuard>,
     ) -> Result<SubmittedCarrierV1, String> {
-        let PreparedCarrierV1 { tx, change } = prepared;
+        let PreparedCarrierV1 { tx, change, lease } = prepared;
+        lease.check(self.consensus_config.params.genesis.hash, &tx.inputs)?;
         self.submit_carrier_v1(session, tx, guard).await?;
         Ok(self.record_submitted_fee_link(change))
     }
@@ -259,7 +320,9 @@ impl super::PalwPanelService {
         session: &kaspa_consensusmanager::ConsensusProxy,
         prepared: PreparedCarrierV1,
     ) -> Result<SubmittedCarrierV1, kaspa_p2p_lib::common::ProtocolError> {
-        let PreparedCarrierV1 { tx, change } = prepared;
+        let PreparedCarrierV1 { tx, change, lease } = prepared;
+        lease.check(self.consensus_config.params.genesis.hash, &tx.inputs)
+            .map_err(kaspa_p2p_lib::common::ProtocolError::OtherOwned)?;
         self.flow_context.submit_rpc_transaction(session, tx, kaspa_mining::mempool::tx::Orphan::Forbidden).await?;
         Ok(self.record_submitted_fee_link(change))
     }
@@ -270,7 +333,9 @@ impl super::PalwPanelService {
         prepared: PreparedCarrierV1,
     ) -> Result<(SubmittedCarrierV1, std::sync::Arc<kaspa_consensus_core::tx::Transaction>), kaspa_p2p_lib::common::ProtocolError>
     {
-        let PreparedCarrierV1 { tx, change } = prepared;
+        let PreparedCarrierV1 { tx, change, lease } = prepared;
+        lease.check(self.consensus_config.params.genesis.hash, &tx.inputs)
+            .map_err(kaspa_p2p_lib::common::ProtocolError::OtherOwned)?;
         let replaced = self.flow_context.submit_rpc_transaction_replacement(session, tx).await?;
         Ok((self.record_submitted_fee_link(change), replaced))
     }

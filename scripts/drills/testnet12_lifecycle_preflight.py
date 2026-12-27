@@ -268,7 +268,7 @@ def check_supplier_fees(worker, plan, bindings):
     path = checked_file(worker['manifest'])
     series = read(path)
     count = 2
-    if plan.get('observation') == 'isolated-first-final-v1':
+    if 'observation' in plan:
         from testnet12_tb1_edge_worker.scope import layout
         count = layout(plan).jobs
     require(series['genesis'] == plan['genesis'] and len(series['assignments']) == count, 'wrong supplier series')
@@ -284,7 +284,7 @@ def check_supplier_fees(worker, plan, bindings):
                     == integer(plan['jobs'][slot]['supplierMaxUntilExclusive'], 'approved supplier deadline', 1)
                 and integer(supplier['principal'], 'supplier principal', 1) == plan['liability']['supplierPerJob']
                 and integer(supplier['maximum_total_fee'], 'supplier total', 1) <= plan['liability']['supplierResponseFeesMaxEach'],
-                'supplier terms differ from two-job funding')
+                'supplier terms differ from approved funding')
         for index, (source, fee) in enumerate(zip(inputs, fees)):
             key = point(source)
             binding = bindings.get(key)
