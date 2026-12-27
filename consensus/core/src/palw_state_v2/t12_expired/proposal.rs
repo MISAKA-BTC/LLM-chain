@@ -1,0 +1,273 @@
+//! New one-term proposal, evaluated on a disposable transition builder.
+//! The old assignment, certified successor slot and initial recovery are immutable.
+use super::{Incident, TABLE, invalid, selected};
+use crate::{
+    Hash64,
+    config::params::Params,
+    palw_mode_v2::PalwConsensusMode,
+    palw_state_v2::{
+        PalwBlockContextV2, PalwChainStateV2, PalwTransitionExtrasV1, TransitionBuilder, bmr1::common_tb1,
+        qf1_terminal_court::commit_stage_allocation,
+    },
+    palw_tb1::{
+        common_keys::{BODY_LEN, CHANNEL_ROW, CommonDutyKeyBinding, channel_commitment},
+        common_rebootstrap::CommonRecovery,
+        common_role::funded_common_candidates,
+        signatures,
+        stage_capacity::Allocation,
+    },
+    tx::TransactionOutpoint,
+};
+use borsh::BorshSerialize;
+use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
+use sha3::{Digest, Sha3_512};
+use std::io;
+
+pub(super) const OWNER: &[u8] = b"MISAKA/T12/expired-keys/owner/v1";
+const ID: &[u8] = b"MISAKA/T12/expired-keys/contract/v1";
+const RECORD: &[u8] = b"TB1/T12/expired-keys/review/v1/";
+const SIG: usize = 4627;
+const PACKET: usize = BODY_LEN + 2 * SIG + 3 * CHANNEL_ROW;
+
+/// The candidate rule digest is externally pinned in a future versioned
+/// profile, never inferred from a proposal by its submitter.
+#[derive(Clone, BorshSerialize)]
+pub struct Draft {
+    pub incident: Hash64,
+    pub rules: Hash64,
+    pub fence: u64,
+    pub enrollment_end: u64,
+    pub terms: CommonRecovery,
+    pub keys: [Hash64; 4],
+}
+impl Draft {
+    /// Fix the new calendar before any signatures. A later inclusion cannot
+    /// slide a deadline. No owner, role order, or credential is caller-selected.
+    pub fn derive(
+        incident: &Incident,
+        rule: Hash64,
+        fence: u64,
+        origin: u64,
+        blue: u64,
+        anchor: Hash64,
+        keys: [Hash64; 4],
+    ) -> io::Result<Self> {
+        let mut t = incident.initial.clone();
+        let plus = |d| origin.checked_add(d).ok_or_else(invalid);
+        let first_blue = t.plan.rounds[0].vss_and_freeze_blue[0].checked_sub(135).ok_or_else(invalid)?;
+        let old = t.valid_from_daa;
+        if rule == Hash64::default()
+            || fence < 36852
+            || origin < fence
+            || blue <= first_blue
+            || anchor == Hash64::default()
+            || anchor == t.stable_anchor
+            || plus(776).is_err()
+        {
+            return Err(invalid());
+        }
+        t.predecessor = incident.id;
+        t.generation = 3;
+        t.valid_from_daa = origin;
+        t.deadline_exclusive_daa = plus(16)?;
+        t.stable_anchor = anchor;
+        for r in &mut t.plan.rounds {
+            for cut in &mut r.vss_and_freeze_blue {
+                *cut = blue.checked_add(cut.checked_sub(first_blue).ok_or_else(invalid)?).ok_or_else(invalid)?;
+            }
+            r.release_from_daa = plus(r.release_from_daa.checked_sub(old).ok_or_else(invalid)?)?;
+            r.deadline_exclusive_daa = plus(r.deadline_exclusive_daa.checked_sub(old).ok_or_else(invalid)?)?;
+        }
+        let mut following = t.terms.clone();
+        following.service_from_daa = plus(316)?;
+        following.service_until_exclusive = plus(632)?;
+        following.evidence_until_exclusive = plus(776)?;
+        // G1 commits to a template, the next ROLE to the generation rule.
+        following.next_schedule = incident.generation_rule;
+        t.plan.rounds[2].freeze_policy = following.policy_root();
+        t.terms.service_from_daa = plus(16)?;
+        t.terms.service_until_exclusive = plus(316)?;
+        t.terms.evidence_until_exclusive = plus(460)?;
+        t.terms.next_schedule = CommonRecovery::schedule(&t.plan);
+        Ok(Self { incident: incident.id, rules: rule, fence, enrollment_end: plus(16)?, terms: t, keys })
+    }
+
+    pub fn id(&self) -> io::Result<Hash64> {
+        Ok(Hash64::from_bytes(Sha3_512::new().chain_update(ID).chain_update(borsh::to_vec(self)?).finalize().into()))
+    }
+
+    pub(super) fn check(&self, incident: &Incident, rule: Hash64, at: &PalwBlockContextV2) -> io::Result<Hash64> {
+        let t = &self.terms;
+        let a = t.valid_from_daa;
+        let plus = |offset| a.checked_add(offset).ok_or_else(invalid);
+        // The failed G2 service is never displaced. Its evidence tail may
+        // overlap and must remain fully backed throughout its original life.
+        if rule == Hash64::default()
+            || self.rules != rule
+            || self.incident != incident.id
+            || self.fence < 36852
+            || self.fence >= self.enrollment_end
+            || self.enrollment_end != plus(16)?
+            || self.fence > a
+            || !(a..self.enrollment_end).contains(&at.daa_score)
+            || plus(776).is_err()
+            || t.deadline_exclusive_daa != self.enrollment_end
+            || t.generation != 3
+            || t.predecessor != incident.id
+            || t.seats != incident.initial.seats
+            || t.genesis != incident.initial.genesis
+            || t.ruleset != incident.initial.ruleset
+            || t.stable_anchor == Hash64::default()
+            || t.stable_anchor == incident.initial.stable_anchor
+            || t.plan.suite != incident.initial.plan.suite
+            || t.plan.roster != CommonRecovery::roster(&t.seats)
+            || t.terms.next_suite != t.plan.suite
+            || t.terms.next_schedule != CommonRecovery::schedule(&t.plan)
+            || t.terms.exposure_sompi != incident.initial.terms.exposure_sompi
+            || t.terms.max_candidates != incident.initial.terms.max_candidates
+            || t.terms.service_from_daa != self.enrollment_end
+            || t.terms.service_until_exclusive != plus(316)?
+            || t.terms.evidence_until_exclusive != plus(460)?
+            || self.keys.iter().enumerate().any(|(i, k)| *k == Hash64::default() || self.keys[..i].contains(k))
+            || t.plan.rounds.iter().any(|r| r.vss_and_freeze_blue[0].saturating_sub(at.blue_score) < 2)
+        {
+            return Err(invalid());
+        }
+        t.plan.commitments().map_err(io::Error::other)?;
+        self.id()
+    }
+}
+
+/// Local result only. It cannot be decoded as a transaction, a signed
+/// handover, or an enabled role. No delta escapes the review.
+#[derive(Debug, Eq, PartialEq)]
+pub struct Review {
+    pub contract: Hash64,
+    pub parent: Hash64,
+    pub candidate: Hash64,
+    pub reserved_until: u64,
+}
+
+/// One complete proof per seat in canonical order. No fallback to a
+/// previous owner authorization, a worker signature or a BFT decision.
+pub(super) fn verify_keys(incident: &Incident, draft: &Draft, id: Hash64, owners: [&[u8]; 4], packets: [&[u8]; 4]) -> io::Result<()> {
+    let mut used = incident.old_keys.clone();
+    for pk in owners {
+        let key: &[u8; 2592] = pk.try_into().map_err(|_| invalid())?;
+        if *key == [0; 2592] || !used.insert(channel_commitment(key)) {
+            return Err(invalid());
+        }
+    }
+    for (i, packet) in packets.iter().enumerate() {
+        if packet.len() != PACKET {
+            return Err(invalid());
+        }
+        let (body, rest) = packet.split_first_chunk::<BODY_LEN>().ok_or_else(invalid)?;
+        let (possession, rest) = rest.split_first_chunk::<SIG>().ok_or_else(invalid)?;
+        let (signature, channels) = rest.split_at(SIG);
+        let row: CommonDutyKeyBinding = borsh::from_slice(body)?;
+        let seat = draft.terms.seats[i];
+        if row.assignment != id
+            || row.network != incident.network
+            || usize::from(row.seat) != i
+            || row.operator != seat.operator
+            || row.bond != seat.bond
+            || row.signing_key == [0; 2592]
+            || row.successor_key_commitment() != draft.keys[i]
+            || !used.insert(channel_commitment(&row.signing_key))
+            || row.channels.iter().any(|k| *k == Hash64::default() || !used.insert(*k))
+        {
+            return Err(invalid());
+        }
+        let owner = MLDSA87VerificationKey::new(owners[i].try_into().map_err(|_| invalid())?);
+        if !signatures::verify(&owner, signature, body, OWNER) {
+            return Err(invalid());
+        }
+        CommonDutyKeyBinding::verify_possessions(body, possession, channels).map_err(io::Error::other)?;
+    }
+    Ok(())
+}
+
+/// Separate from all public admission paths. Check a complete T12 proposal
+/// using the native funds and capacity writers on an isolated state copy.
+/// Approval, stable-history validation and admission are NOT outputs.
+pub fn review(
+    params: &Params,
+    state: &PalwChainStateV2,
+    at: &PalwBlockContextV2,
+    extras: &PalwTransitionExtrasV1,
+    rule: Hash64,
+    draft: &Draft,
+    packets: [&[u8]; 4],
+    mut unspent: impl FnMut(&TransactionOutpoint) -> Option<u64>,
+) -> io::Result<Review> {
+    let incident = selected(params, state)?.ok_or_else(invalid)?;
+    let p = state.last_point().ok_or_else(invalid)?;
+    let id = draft.check(&incident, rule, at)?;
+    let t = &draft.terms;
+    if at.block == Hash64::default()
+        || at.block == p.block
+        || at.blue_score <= p.blue_score
+        || at.daa_score < p.daa_score
+        || !params.palw_tb1_generation.is_some_and(|r| r.public_edge_contract(params))
+        || state.tb1_common_service_duty(id).map_err(io::Error::other)?.is_some()
+        || state.tb1_cohort_authority(id)?.is_some()
+        || state.tb1_stage_reservation(id)?.is_some()
+    {
+        return Err(invalid());
+    }
+    crate::palw_tb1::common_rebootstrap::review_edge_calendar(t, params, at.blue_score).map_err(io::Error::other)?;
+    t.terms.check_release_storage_at(params, at.daa_score).map_err(io::Error::other)?;
+    let eligible = funded_common_candidates(params, state, t.terms.exposure_sompi, t.terms.max_candidates, &mut unspent)
+        .map_err(io::Error::other)?;
+    let mut owners: [&[u8]; 4] = [&[]; 4];
+    for (i, seat) in t.seats.iter().enumerate() {
+        if !eligible.contains(seat) {
+            return Err(invalid());
+        }
+        let bond = state.bond(&seat.bond).ok_or_else(invalid)?;
+        if bond.operator_id != seat.operator {
+            return Err(invalid());
+        }
+        owners[i] = &bond.pubkey;
+    }
+    let allocation = Allocation::check(params, state, id, &t.plan, at.blue_score, at.daa_score, t.terms.evidence_until_exclusive)?
+        .ok_or_else(invalid)?;
+    verify_keys(&incident, draft, id, owners, packets)?;
+    let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { return Err(invalid()) };
+    let mut b = TransitionBuilder::try_new(state, &bundle.state, false, false, false, false, extras).map_err(io::Error::other)?;
+    common_tb1::bind(
+        &mut b,
+        at,
+        id,
+        &t.seats.map(|s| (s.operator, s.bond)),
+        t.terms.service_until_exclusive,
+        t.terms.evidence_until_exclusive,
+        t.terms.exposure_sompi,
+    )
+    .map_err(io::Error::other)?;
+    commit_stage_allocation(&mut b, at, id, &allocation).map_err(io::Error::other)?;
+    for i in 0..4 {
+        if !b.state.tb1_mining_duty_backed(id, i, at.daa_score, &mut unspent).map_err(io::Error::other)? {
+            return Err(invalid());
+        }
+    }
+    record(&mut b, &incident, id, at.block)?;
+    Ok(Review { contract: id, parent: p.block, candidate: at.block, reserved_until: t.terms.evidence_until_exclusive })
+}
+
+pub(super) fn record(b: &mut TransitionBuilder<'_>, incident: &Incident, id: Hash64, block: Hash64) -> io::Result<()> {
+    let key = incident.consumption_key();
+    let record = [RECORD, id.as_byte_slice()].concat();
+    let rows = &b.state.kernel_route.as_ref().ok_or_else(invalid)?.aux;
+    if id == Hash64::default()
+        || block == Hash64::default()
+        || rows.contains_key(&(TABLE, key.clone()))
+        || rows.contains_key(&(TABLE, record.clone()))
+        || b.state.tb1_cohort_successor(incident.authority)?.is_some()
+    {
+        return Err(invalid());
+    }
+    b.write_kernel_row_encoded_v1(TABLE, &record, Some(&(incident.id, incident.authority, block))).map_err(io::Error::other)?;
+    b.write_kernel_row_encoded_v1(TABLE, &key, Some(&id)).map_err(io::Error::other)
+}

@@ -1,6 +1,16 @@
 //! One-time testnet-12 recovery into the common duty system when no predecessor ROLE seed exists.
 mod g1;
 
+/// Calendar validation only. Does not restore the one-use recovery right.
+pub(crate) fn review_edge_calendar(terms: &CommonRecovery, params: &Params, blue: u64) -> Result<(), &'static str> {
+    let rules = params.palw_tb1_generation.ok_or("missing T12 clock rules")?;
+    if !rules.public_edge_contract(params) || terms.valid_from_daa < rules.activation_daa ||
+        terms.valid_from_daa.checked_add(776).is_none() {
+        return Err("unsupported T12 calendar");
+    }
+    g1::check(terms, params, blue)
+}
+
 use super::{
     bootstrap::Tb1BootstrapPlan,
     common_role::{CommonRoleSeat, CommonRoleTerms, funded_common_candidates},

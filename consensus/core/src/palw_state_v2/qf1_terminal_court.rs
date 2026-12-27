@@ -4105,7 +4105,7 @@ pub(super) fn fold_model_burns(
     Ok(())
 }
 
-fn commit_stage_allocation(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2, assignment: Hash64,
+pub(super) fn commit_stage_allocation(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2, assignment: Hash64,
     allocation: &stage_capacity::Allocation) -> Result<(), PalwStateV2Error> {
     let mismatch = PalwStateV2Error::DeltaMismatch("stale TB1 stage reservation");
     let reservation = &allocation.reservation;

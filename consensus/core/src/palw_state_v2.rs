@@ -12027,6 +12027,8 @@ mod mad2_first;
 pub mod gc2_certification;
 pub mod court6h;
 pub mod fast_cycle;
+/// Unactivated Testnet12 missing-key recovery review.
+pub mod t12_expired;
 pub mod fast_jobs;
 pub mod minimal_selection;
 pub mod minimal_review;
