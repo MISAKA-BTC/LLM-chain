@@ -26825,6 +26825,16 @@ impl PalwStateCarriageV2 {
 
 impl borsh::BorshDeserialize for PalwStateCarriageV2 {
     fn deserialize_reader<R: std::io::Read>(reader: &mut R) -> std::io::Result<Self> {
+        Self::decode_with_route(reader, crate::palw_kernel_route_v1::PalwKernelRouteStateV1::deserialize_reader)
+    }
+}
+
+impl PalwStateCarriageV2 {
+    fn decode_with_route<R: std::io::Read>(
+        reader: &mut R,
+        route: fn(&mut R) -> std::io::Result<crate::palw_kernel_route_v1::PalwKernelRouteStateV1>,
+    ) -> std::io::Result<Self> {
+        use borsh::BorshDeserialize;
         let legacy = PalwStateCarriageV2Legacy::deserialize_reader(reader)?;
         // The tails, in order: ADR-0087's (`0x87`) then ADR-0088's (`0x88`), each optional. A
         // tag out of order or unknown is refused rather than misread.
@@ -27303,7 +27313,7 @@ impl borsh::BorshDeserialize for PalwStateCarriageV2 {
                 }
                 crate::palw_kernel_route_v1::PALW_CARRIAGE_KERNEL_ROUTE_TAIL_V1 if !seen_kernel_route => {
                     seen_kernel_route = true;
-                    kernel_route = Some(crate::palw_kernel_route_v1::PalwKernelRouteStateV1::deserialize_reader(reader)?);
+                    kernel_route = Some(route(reader)?);
                 }
                 crate::palw_constraint_stream_carriage_v1::PALW_CONSTRAINT_STREAM_TAIL_V1 if !seen_staged_courts => {
                     seen_staged_courts = true;

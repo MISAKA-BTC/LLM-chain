@@ -75,6 +75,7 @@ impl Chain {
     pub(in crate::palw_state_v2::t12_expired::enrollment) fn exercise(
         mut self,
         params: &Params,
+        configured: &Params,
         draft: &Draft,
         after: PalwChainStateV2,
     ) {
@@ -124,7 +125,11 @@ impl Chain {
         assert_eq!(result.assignment, draft.id().unwrap());
         assert_eq!(result.activation, self.blocks[4].hash());
         let contract = ReviewContract::decode(draft.rules, draft.fence, draft.id().unwrap(), &borsh::to_vec(draft).unwrap()).unwrap();
-        for (i, state) in self.states.iter().enumerate().skip(1) {
+        for (i, state) in self.states.iter().enumerate() {
+            local::exercise(params, configured, state, i);
+            if i == 0 {
+                continue;
+            }
             let source = state.last_point().unwrap().block;
             let route = state.kernel_route.as_ref().unwrap();
             let bytes = borsh::to_vec(route).unwrap();

@@ -340,11 +340,15 @@ impl NativeWirePreflightV1 {
 /// Scan one exact carriage frame, including every optional tagged tail, and
 /// explicitly size the private native tables its restore rebuilds.
 pub fn preflight_native_carriage_v1(reader: impl Read, bytes: u64) -> io::Result<NativeWirePreflightV1> {
+    preflight_carriage_route_v1::<crate::palw_kernel_route_v1::PalwKernelRouteStateV1>(reader, bytes)
+}
+
+pub(crate) fn preflight_carriage_route_v1<Route: NativeWireScanV1>(reader: impl Read, bytes: u64) -> io::Result<NativeWirePreflightV1> {
     if cfg!(not(target_pointer_width = "64")) {
         return Err(io::Error::new(io::ErrorKind::Unsupported, "native BTree wire layout profile only covers 64-bit targets"));
     }
     let mut reader = NativeWireReaderV1::new(reader, bytes);
-    let (shape, counts) = crate::palw_state_v2::scan_carriage_native_wire_v1(&mut reader)?;
+    let (shape, counts) = crate::palw_state_v2::scan_carriage_native_wire_v1::<_, Route>(&mut reader)?;
     if reader.remaining() != 0 {
         return Err(wire_bad("native carriage preflight frame did not end exactly"));
     }

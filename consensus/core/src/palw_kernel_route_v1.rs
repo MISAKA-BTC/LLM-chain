@@ -712,18 +712,18 @@ fn update_derived_index<T: Ord>(index: &mut std::collections::BTreeSet<T>, previ
 
 impl BorshDeserialize for PalwKernelRouteStateV1 {
     fn deserialize_reader<R: std::io::Read>(reader: &mut R) -> std::io::Result<Self> {
-        Self::decode_route::<_, false>(reader)
+        Self::decode_route::<_, false, false>(reader)
     }
 }
 
-impl BorshDeserialize for crate::palw_state_v2::t12_expired::SavedRoute {
+impl<const REQUIRED: bool> BorshDeserialize for crate::palw_state_v2::t12_expired::SavedRoute<REQUIRED> {
     fn deserialize_reader<R: std::io::Read>(reader: &mut R) -> std::io::Result<Self> {
-        PalwKernelRouteStateV1::decode_route::<_, true>(reader).map(Self)
+        PalwKernelRouteStateV1::decode_route::<_, true, REQUIRED>(reader).map(Self)
     }
 }
 
 impl PalwKernelRouteStateV1 {
-    fn decode_route<R: std::io::Read, const ENROLLMENT: bool>(reader: &mut R) -> std::io::Result<Self> {
+    fn decode_route<R: std::io::Read, const ENROLLMENT: bool, const REQUIRED: bool>(reader: &mut R) -> std::io::Result<Self> {
         let mut incident = crate::palw_state_v2::t12_expired::IncidentFrames::default();
         fn positive_blob<R: std::io::Read>(reader: &mut R, cap: usize) -> std::io::Result<Vec<u8>> {
             let length = u32::deserialize_reader(reader)? as usize;
@@ -822,7 +822,7 @@ impl PalwKernelRouteStateV1 {
             positive_gate_c_schedule_v2,
             ledger_cache: KernelLedgerCacheV1::default(),
         };
-        if ENROLLMENT { incident.finish()?; }
+        if ENROLLMENT { incident.finish(REQUIRED)?; }
         route.check_pq_accounts()?;
         route.check_moe3_snapshot(None)?;
         Ok(route)

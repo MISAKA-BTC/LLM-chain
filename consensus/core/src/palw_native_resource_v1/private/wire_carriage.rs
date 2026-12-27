@@ -1,7 +1,7 @@
 //! Generated manual carriage field/tail dispatch. Core manual decoder remains authority.
 use super::*;
 use crate::palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1, NativeWireShapeV1};
-pub(crate) fn scan_carriage_native_wire_v1<R: std::io::Read>(
+pub(crate) fn scan_carriage_native_wire_v1<R: std::io::Read, Route: NativeWireScanV1>(
     reader: &mut NativeWireReaderV1<R>,
 ) -> std::io::Result<(NativeWireShapeV1, Vec<(&'static str, u64, u64)>)> {
     let mut sum = NativeWireShapeV1::default();
@@ -581,7 +581,7 @@ pub(crate) fn scan_carriage_native_wire_v1<R: std::io::Read>(
                 counts.push(("panel_v3", shape.outer_entries, shape.collection_entries));
             }
             crate::palw_kernel_route_v1::PALW_CARRIAGE_KERNEL_ROUTE_TAIL_V1 => {
-                let shape = <crate::palw_kernel_route_v1::PalwKernelRouteStateV1 as NativeWireScanV1>::scan_native_wire_v1(reader)?;
+                let shape = Route::scan_native_wire_v1(reader)?;
                 sum = sum.merge(shape)?;
                 counts.push(("kernel_route", shape.outer_entries, shape.collection_entries));
             }

@@ -4,12 +4,12 @@ use super::super::{CONSUMED, Incident, origin::START, proposal::RECORD};
 use super::*;
 use crate::palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1, NativeWireShapeV1};
 
-const PREFIX: &[u8] = b"TB1/T12/expired-keys/";
+pub(super) const PREFIX: &[u8] = b"TB1/T12/expired-keys/";
 pub(super) const OPEN_BYTES: usize = 3 * 8 + (64 + 3 * 8) + 64 + 4 * (64 + 8) + 2 * 64;
 
 // Keep the existing T + 32 / T + 64 byte namespaces even when the
 // beginning of a historical digest happens to contain this ASCII prefix.
-fn incident_key(k: &[u8]) -> bool {
+pub(super) fn incident_key(k: &[u8]) -> bool {
     !matches!(k.len(), 33 | 65) && k.starts_with(PREFIX)
 }
 
@@ -49,8 +49,9 @@ impl IncidentFrames {
         *flags |= bit;
         Ok(Some(value))
     }
-    pub(crate) fn finish(&self) -> io::Result<()> {
+    pub(crate) fn finish(&self, required: bool) -> io::Result<()> {
         match (self.slots, self.markers) {
+            (0, 0) if !required => Ok(()),
             (0, _) => Err(invalid()),
             (_, 0) | (15, 7) => Ok(()),
             _ => Err(invalid()),

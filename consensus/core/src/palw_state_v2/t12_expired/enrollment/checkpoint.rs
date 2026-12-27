@@ -10,7 +10,7 @@ use crate::{
     palw_tb1::common_role::handover::generation::edge_contract::anchor::initial,
 };
 
-pub(crate) struct SavedRoute(pub(crate) Route);
+pub(crate) struct SavedRoute<const REQUIRED: bool = true>(pub(crate) Route);
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum RestoredEnrollment {
@@ -21,7 +21,7 @@ pub enum RestoredEnrollment {
 
 // Compare by streaming without constructing a second serialized route.
 // This detects non-canonical input order, including outside table 212.
-struct Compare<'a>(&'a [u8]);
+pub(super) struct Compare<'a>(pub(super) &'a [u8]);
 impl io::Write for Compare<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.0 = self.0.strip_prefix(bytes).ok_or_else(invalid)?;
@@ -35,7 +35,7 @@ impl io::Write for Compare<'_> {
 pub(super) fn decode<T>(bytes: &[u8], check: impl FnOnce(&Route) -> io::Result<T>) -> io::Result<T> {
     let preflight = preflight_native_value_v1::<SavedRoute>(bytes, bytes.len() as u64)?;
     let _lease = reserve_native_requests_v1(preflight.logical_requests_v1()).map_err(io::Error::other)?;
-    let SavedRoute(route) = borsh::from_slice(bytes)?;
+    let SavedRoute(route) = borsh::from_slice::<SavedRoute>(bytes)?;
     let mut expected = Compare(bytes);
     route.serialize(&mut expected)?;
     if !expected.0.is_empty() {

@@ -28,6 +28,8 @@ pub(super) mod native;
 pub use fold::CheckedEnrollment;
 pub(super) mod capacity;
 mod checkpoint;
+mod local;
+pub use local::restore_local_state;
 pub(super) mod history;
 mod rows;
 pub use checkpoint::RestoredEnrollment;
@@ -605,7 +607,7 @@ pub(super) fn exercise(params: &Params, incident: &super::Incident, draft: &Draf
         all.opening(&close).unwrap(),
         all.close(&close).unwrap(),
     );
-    chain.exercise(params, draft, restored);
+    chain.exercise(params, &configured, draft, restored);
     let reused = tx(2, verified.close_frame().unwrap());
     assert!(all.close(&reused).is_err());
     let mut wrong = close.clone();
