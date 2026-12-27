@@ -8739,3 +8739,9 @@ LLMarket 56909e71ef、Studio a79f6e5e6c と既存作業差分。[通常操作と
 ### 2026-12-27　T13　独立Jobの受付と全RFC実装見積もり
 
 基点ce5271af8b、実装b48e4d7a16。[実装見積もりと後続Jobの判定](docs/maintenance/t13-integration-status.md#implementation-estimate)。同一親で全需要の容量検査後、個別EXECの独立当番と必須需要を再計算し、署名前に再照合する。Rust 3ファイルの構文、差分空白と参照先を確認。回帰4件を追加。型検査・試験・ビルドは未実施。実動担当の固定版で全46項目を判定する。証跡は ../evidence/integrated-jobs02/。合成例のGPT API review 1件完答、入力235、出力1,287、推定0.053360米ドル。既存予約の維持と同じ供給の重複計上防止、原本の再照合を採用。
+
+### 2026-12-27　T13　同じ受理ブロックに含まれるPOSITION直接移転
+
+基点0371cea48a、LLMarket ab55aee259、Studio 195662390d。[統合記録](docs/maintenance/t13-integration-status.md#統合後のposition連続移転)。受理ID全件・署名済み原本・前後の状態・通番増分から、同一口座間の直接移転を取引別に照合。注文混在などは未判定。合意処理、送金、発効条件は変更していない。Rust回帰3件を追加しCLI候補検査とStudio回帰を更新。RustとTypeScriptの構文、差分空白を確認。型検査、実行試験、ビルド、公開操作なし。実動担当は固定版で全46項目を扱う。
+
+合成例のGPT API review 1件完答。入力SHA-256 ee1f3dad1f011cc0079fd13ce30bf550de1f3f96b6da5ed67ff30eb504468646、入力280・出力1901、推定0.078280米ドル。候補全件の照合、重複・桁あふれの境界を採用。通番はモデル別のため別モデルの合算を除外。証跡は ../evidence/integrated-market03/。
