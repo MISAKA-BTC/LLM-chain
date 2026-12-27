@@ -260,3 +260,35 @@ fn review_external_unsigned_seats() {
     std::io::Read::read_to_end(&mut std::io::Read::take(file, 41729), &mut data).unwrap();
     preview_test(&data);
 }
+
+#[test]
+fn pinned_scope_recognizes_original_bond_owner_and_only_the_new_keys() {
+    use super::super::EnrollmentFence;
+    use crate::{mldsa87_primitives::mldsa87_key_id, palw_tb1::common_keys::CommonDutyKeyBinding};
+    let prior = params();
+    let mut state = public_rows();
+    let incident = selected(&prior, &state).unwrap().unwrap();
+    let (draft, _, packets) = signed_test_material(&incident);
+    add_genesis_owners(&prior, &mut state, &draft);
+    let id = draft.id().unwrap();
+    let params = EnrollmentFence::candidate(&prior, &state, draft.fence, id, &borsh::to_vec(&draft).unwrap()).unwrap();
+    let fence = params.palw_t12_enrollment.as_ref().unwrap();
+    assert!(fence.holder_scope(&prior, Hash64::default(), None).is_err());
+    assert!(fence.holder_scope(&params, Hash64::default(), None).unwrap().is_none());
+    for (i, packet) in packets.iter().enumerate() {
+        let row: CommonDutyKeyBinding = borsh::from_slice(&packet[..BODY_LEN]).unwrap();
+        let owner = mldsa87_key_id(&state.bond(&row.bond).unwrap().pubkey);
+        let keys = Some((&row.signing_key, row.channels));
+        assert!(fence.holder_scope(&params, Hash64::default(), keys).is_err());
+        let scope = fence.holder_scope(&params, owner, keys).unwrap().unwrap();
+        assert_eq!(scope.seat as usize, i);
+        assert_eq!(scope.assignment, id);
+        assert_eq!((scope.service_from, scope.service_until, scope.evidence_until), (40016, 40316, 40460));
+        assert!(scope.matches_worker(&row.signing_key, row.channels));
+        let mut channels = row.channels;
+        channels.swap(0, 1);
+        assert!(!scope.matches_worker(&row.signing_key, channels));
+        let other: CommonDutyKeyBinding = borsh::from_slice(&packets[(i + 1) % 4][..BODY_LEN]).unwrap();
+        assert!(!scope.matches_worker(&other.signing_key, other.channels));
+    }
+}
