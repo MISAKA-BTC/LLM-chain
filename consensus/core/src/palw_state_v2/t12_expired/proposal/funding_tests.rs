@@ -14,7 +14,7 @@ fn h(n: u64) -> Hash64 {
     Hash64::from_u64_word(n)
 }
 fn blocks() -> (PalwBlockContextV2, PalwBlockContextV2) {
-    let point = |n| PalwBlockContextV2 { block: h(1000 + n), daa_score: 40000 + n, blue_score: 150000 + n, subsidy: 0 };
+    let point = |n: u64| PalwBlockContextV2 { block: h(1000 + n), daa_score: 40000 + n, blue_score: 150000 + n, subsidy: 0 };
     (point(4), point(5))
 }
 fn bond(pubkey: Vec<u8>, operator_id: Hash64, collateral: u64) -> PalwBondStateV2 {
