@@ -1489,7 +1489,8 @@ impl Exchange {
     ) -> io::Result<ml_dsa_87::MLDSA87VerificationKey> {
         use kaspa_consensus_core::{palw_tb1::common_keys::{CommonDutyKeyBinding, channel_commitment},
             subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
-        let commitment = epoch.channels[seat][purpose.ordinal() as usize];
+        let channels = epoch.channels.get(seat).ok_or(io::ErrorKind::InvalidInput)?;
+        let commitment = channels[purpose.ordinal() as usize];
         let cache = format!("channel-{commitment}.pub");
         let read = |name: &str| -> io::Result<Option<[u8; 2592]>> {
             match read_configuration(&self.root.join(name)) {
@@ -1530,9 +1531,11 @@ impl Exchange {
             return Err(io::Error::other("missing selected TB1 key block"));
         }
         let key = block.transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE)
-            .find_map(|tx| CommonDutyKeyBinding::open_selected_channel(&tx.payload, epoch.assignment, seat as u8, purpose, commitment))
+            .find_map(|tx| CommonDutyKeyBinding::open_role_channel(&tx.payload, epoch.assignment, seat as u8, purpose, &epoch.keys[seat], channels))
             .ok_or_else(|| io::Error::other("selected TB1 channel opening unavailable"))?;
+        handover_votes::current(native, view.0, view.1)?;
         retain_once(&self.root, &cache, &key)?;
+        handover_votes::current(native, view.0, view.1)?;
         Ok(ml_dsa_87::MLDSA87VerificationKey::new(key))
     }
 

@@ -251,6 +251,27 @@ impl CommonDutyKeyBinding {
     /// checks it against the selected epoch, including the channel commitment.
     pub fn open_selected_channel(payload: &[u8], assignment: Hash64, seat: u8, purpose: super::rebootstrap::RecoveryPurpose,
         expected: Hash64) -> Option<[u8; 2592]> {
+        Self::open_matching_channel(payload, assignment, seat, purpose, expected, |_| true)
+    }
+
+    /// Cold holder path after checking the selected key block. A cycle lease
+    /// exposes EXEC/PANEL only, while a full epoch also binds ROLE. This opens
+    /// public bytes and does not validate a new registration or grant authority.
+    pub fn open_role_channel(
+        payload: &[u8], assignment: Hash64, seat: u8, purpose: super::rebootstrap::RecoveryPurpose,
+        signer: &[u8; 2592], channels: &[Hash64],
+    ) -> Option<[u8; 2592]> {
+        if seat >= 4 || !matches!(channels.len(), 2 | 3) { return None; }
+        let expected = *channels.get(purpose.ordinal() as usize)?;
+        Self::open_matching_channel(payload, assignment, seat, purpose, expected, |binding| {
+            &binding.signing_key == signer && binding.channels.starts_with(channels)
+        })
+    }
+
+    fn open_matching_channel(
+        payload: &[u8], assignment: Hash64, seat: u8, purpose: super::rebootstrap::RecoveryPurpose,
+        expected: Hash64, matches: impl FnOnce(&Self) -> bool,
+    ) -> Option<[u8; 2592]> {
         if !is_binding(payload) { return None; }
         let (body, rest) = payload.get(TAG.len()..)?.split_first_chunk::<BODY_LEN>()?;
         let binding: Self = borsh::from_slice(body).ok()?;
@@ -259,7 +280,7 @@ impl CommonDutyKeyBinding {
         } else { rest };
         let index = purpose.ordinal() as usize;
         if binding.assignment != assignment || binding.seat != seat || binding.channels[index] != expected
-            || rest.len() != 4627 + 4627 + 3 * CHANNEL_ROW {
+            || rest.len() != 4627 + 4627 + 3 * CHANNEL_ROW || !matches(&binding) {
             return None;
         }
         let start = 4627 + 4627 + index * CHANNEL_ROW;
@@ -359,6 +380,48 @@ impl CommonDutyKeyBinding {
 mod tests {
     use super::*;
     use crate::tx::TransactionOutpoint;
+    #[test]
+    fn cold_channel_openings_bind_all_four_holders_and_only_their_selected_purposes() {
+        use crate::palw_tb1::rebootstrap::RecoveryPurpose;
+        let id = Hash64::from_u64_word;
+        for seat in 0u8..4 {
+            let keys = [1, 2, 3].map(|n| [seat * 3 + n; 2592]);
+            let binding = CommonDutyKeyBinding {
+                network: id(1), assignment: id(2), operator: id(3),
+                bond: PalwBondKeyV2(TransactionOutpoint::new(id(4), seat.into())),
+                seat, signing_key: [seat + 1; 2592], channels: keys.each_ref().map(channel_commitment),
+            };
+            for tag in [TAG, SPLIT_TAG, EVENT_TAG, SCHEDULE_TAG] {
+                let mut payload = tag.to_vec();
+                payload.extend(borsh::to_vec(&binding).unwrap());
+                if tag == SCHEDULE_TAG { payload.resize(payload.len() + PROPOSAL_BYTES, 0); }
+                payload.resize(payload.len() + 2 * 4627, 0);
+                for key in &keys {
+                    payload.extend_from_slice(key);
+                    payload.resize(payload.len() + CHANNEL_ROW - key.len(), 0);
+                }
+                for purpose in RecoveryPurpose::ORDERED {
+                    let index = purpose.ordinal() as usize;
+                    let open = |data: &[u8], key: &[u8; 2592], channels: &[Hash64]| {
+                        CommonDutyKeyBinding::open_role_channel(data, binding.assignment, seat, purpose, key, channels)
+                    };
+                    let signer = &binding.signing_key;
+                    assert_eq!(open(&payload, signer, &binding.channels), Some(keys[index]));
+                    assert_eq!(open(&payload, signer, &binding.channels[..2]), (index < 2).then_some(keys[index]));
+                    assert_eq!(open(&payload, &[99; 2592], &binding.channels), None);
+                    let mut changed = binding.channels;
+                    changed[(index + 1) % 3] = id(999);
+                    assert_eq!(open(&payload, signer, &changed), None);
+                    assert_eq!(open(&payload[1..], signer, &binding.channels), None);
+                }
+                // A Testnet12 incident packet is not a T13 KEY registration.
+                payload[..TAG.len()].copy_from_slice(b"T12XKP01");
+                assert!(CommonDutyKeyBinding::open_role_channel(&payload, binding.assignment, seat,
+                    RecoveryPurpose::ORDERED[0], &binding.signing_key, &binding.channels).is_none());
+            }
+        }
+    }
+
     #[test]
     fn owner_and_operational_signatures_cover_assignment_and_all_purposes() {
         let id = Hash64::from_u64_word;

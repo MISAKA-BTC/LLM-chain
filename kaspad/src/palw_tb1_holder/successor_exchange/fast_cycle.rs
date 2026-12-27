@@ -224,15 +224,17 @@ impl ActiveWorker {
                         .iter()
                         .filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE)
                         .find_map(|tx| {
-                            CommonDutyKeyBinding::open_selected_channel(
+                            CommonDutyKeyBinding::open_role_channel(
                                 &tx.payload,
                                 snapshot.lease.lease.role_assignment,
                                 seat as u8,
                                 legacy_purpose,
-                                commitment,
+                                &snapshot.holder_keys[seat],
+                                &snapshot.channel_commitments[seat],
                             )
                         })
                         .ok_or_else(|| bad("new cycle channel opening is unavailable"))?;
+                    view::current(native, snapshot.tip, snapshot.import_epoch)?;
                     retain_once(&self.root, &cache, &key)?;
                     key
                 }
