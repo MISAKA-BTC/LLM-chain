@@ -8735,3 +8735,7 @@ LLMarket 56909e71ef、Studio a79f6e5e6c と既存作業差分。[通常操作と
 [統合記録と残件](docs/maintenance/t13-integration-status.md)。基点4d0869d75f、ソース01318bab7a。T12専用の発効条件を分離し、通信鍵の照合を通常役務と独立ラウンドに反映。Devnetのissued37対象22件、復元N190、型検査で判明した共有容量と承認原本の修正を照合。履歴読取の回帰N191〜196とcold_channel_openings_bind_all_four_holders_and_only_their_selected_purposesを追加。A09、B04・B05、C03〜05を含む全46項目は固定版で別途実施。今回のビルド・実行結果なし。署名・実資金操作・配備・公開設定変更なし。
 
 作業証跡は統合worktreeの ../evidence/integrated-rpc01/。合成例のGPT APIレビュー2件完答、合計2,852トークン、推定0.097792米ドル。経路の取得元・同一先端への復帰・取込境界・複数要求と用途の区別を回帰条件に採用。これらの助言を試験証跡や独立監査と扱わない。
+
+### 2026-12-27　T13　独立Jobの受付と全RFC実装見積もり
+
+基点ce5271af8b、実装b48e4d7a16。[実装見積もりと後続Jobの判定](docs/maintenance/t13-integration-status.md#implementation-estimate)。同一親で全需要の容量検査後、個別EXECの独立当番と必須需要を再計算し、署名前に再照合する。Rust 3ファイルの構文、差分空白と参照先を確認。回帰4件を追加。型検査・試験・ビルドは未実施。実動担当の固定版で全46項目を判定する。証跡は ../evidence/integrated-jobs02/。合成例のGPT API review 1件完答、入力235、出力1,287、推定0.053360米ドル。既存予約の維持と同じ供給の重複計上防止、原本の再照合を採用。

@@ -2,6 +2,27 @@
 
 2026-12-27 JST。対象は本体・最小GC2復元・クライアントの3担当。実装入口、静的確認、実行結果、公開可否を区別する。**ソースを統合済み。Mainnet公開判定は保留。** [原則](../PRINCIPLES.md)、[20 RFC](../rfc/README.md)、[20 ADR](../adr/README.md)を適用し、[実装入口の一覧](t13-rfc-implementation.md)と併読する。
 
+<a id="implementation-estimate"></a>
+## 12月27日　通常経路の実装見積もり
+
+LLMarket `b48e4d7a16` とStudio `b4da89485c` が対象。[20 RFCの管理表](t13-rfc-implementation.md)のRust参照先56ファイルと統合記録から、**実装進度を約6割**と見積もる。これは今回の静的調査用の目安であり、合意・契約・公開条件には使わない。
+
+各RFCを等しく4点満点で扱う。1点は実装入口と設定、2点は主要規則と状態処理、3点は主要な通常の呼出経路まで接続、4点は採択済み範囲の通常経路、旧契約、失敗時処理、復元までの実装確認。提案のみのMWA1や未採択のEXEC増枠を追加要件に数えない。規模や依存リスクの差があるため、要件単位の完成率、残工数、試験合格率、公開可能性はこの点数から換算しない。
+
+| 段階 | RFC | 根拠・留保 | 小計 |
+|---|---|---|---|
+| 3点 | 0002、0003、0004、0007、0008、0009、0010、0013、0017、0018 | 実行・Job入力・Ticket、登録・G14・Court・資料供給、仕事量・停止・Pruned復元に通常の呼出経路がある。全モデル、全世代、分岐時の同一性や旧債務までの網羅は未確認。 | 30 |
+| 2点 | 0001、0005、0006、0011、0012、0014、0015、0016、0019 | 移行時の鍵復旧、QF1の公開資格、世代をまたぐ乱数供給、契約別GC2認証、同時予約、実時間搬送、決済から次Jobへの循環、市場とクライアントの整合に接続・確認が残る。 | 18 |
+| 1点 | 0020 | [配布設定](../../consensus/core/src/config/params.rs)のMAINNET_PARAMSでは有償TB1や世代設定が未指定。確定した初期値、実履歴に基づく移行、発効条件が残る。 | 1 |
+
+合計49 / 80点。統合版の型検査と実行は別途必要。別会期の成功、回帰関数の件数、APIレビューは加点していない。
+
+### 独立した後続Jobの容量判定
+
+[受付前の再計算](../../misaka/apps/cli/src/paid_submission/follow_on_capacity.rs)は、明示的なpipeline_version 1、全件が固定割当、個別EXEC、同じ候補の正確な需要が揃い下限見積もりがない場合に限定する。合計が容量不足のときに別の未着手Jobを次の当番へ送り、当番と保留できない全需要を同じ選択状態で再計算する。共同EXEC、単なる見積もり、従来の直列契約をこの処理で分割しない。割当・支払・署名済み予約やCourt期限は変更しない。
+
+[署名前](../../misaka/apps/cli/src/paid_submission.rs)に保留したJobの記録と実際の需要を再照合する。aggregateAttempt、prospectiveJobs、deferredJobsで初回の合算結果と今回の負担を区別する。保留を含む判定では全件の成功を表示しない。B04・B05で最後の枠の競合、部分署名、再起動、再編、不足解消後の再開を観測する。C05の実再投資は別判定。
+
 ## 12月27日の追加統合
 
 LLMarketのソースは `01318bab7a`、Studioは `b4da89485c`。前回の記録版 `4d0869d75f` との差は31ファイル。元の作業場所の試験結果と今回の差分の合否を区別する。
@@ -37,7 +58,7 @@ LLMarketのソースは `01318bab7a`、Studioは `b4da89485c`。前回の記録�
 |---|---|---|
 | P0　長い履歴のRPC（修正済み・未実行） | [受理ページ](../../rpc/service/src/converter/consensus/acceptance.rs)の旧版で read と finish が同じ開始点で経路を2回要求していた。[GC2の分割再開](../../consensus/src/pipeline/virtual_processor/processor/gc2_history_checked_v1/rpc.rs)は完了時に読取位置を消費する。ページが上限まで埋まり、1回の親読取上限を超える場合、再確認が保留となり、再要求で最初の照会が再び進捗を消費する恐れがある。静的指摘。 | V1で確認数0、受理IDなし、追加履歴がページ上限超過、V2で同じ長さの完全な群を試す。安定した世代・選択枝・取込epoch・保持境界では有限回で返却し、変化時には取り外し全件と接頭辞を再検査する。 |
 | P0　再試行理由の伝達（RPC修正済み） | [Consensus](../../consensus/src/consensus/mod.rs)の is_chain_ancestor_of、受理ページの枝変更、[RPC診断](../../rpc/core/src/error.rs)で失われていた履歴の種類を保持するよう変更した。 | 保留、資源不足、取込世代変更、確定破損をCLI・Studio・Walletから区別する。欠損を支払済みや残高ゼロにしない。 |
-| P0　複数Jobの独立進行 | [一括の容量判定](../../misaka/apps/cli/src/paid_submission/follow_on_capacity.rs)の不足で[後続Job](../../misaka/apps/cli/src/paid_submission/follow_on.rs)も待つ場合がある。新規Job単体の予算保留とは別経路。 | 署名済み・未決の予約を全て差し引き、共同枠の超過を避けつつ独立して収まるJobが進めるかを判定する。B04・B05で競合と再起動を含める。 |
+| P0　複数Jobの独立進行（個別EXECの受付を修正） | [一括の容量判定](../../misaka/apps/cli/src/paid_submission/follow_on_capacity.rs)と[後続Job](../../misaka/apps/cli/src/paid_submission/follow_on.rs)の署名前照合を接続。 | B04・B05で複数ホストの競合と再起動を含める。共同EXECは生成担当の一括検査を維持。 |
 | P0　クライアントの資産照合 | [クライアント担当の残件](t13-client-operations.md)と[Walletの保全範囲](t13-client-wallet.md)に個別の移転・復旧記録、旧P2予約、複数端末の排他が残る。 | 複数操作を元取引、口座、nonce、受理位置と実効量へ対応付ける。Falcon復旧・旧資産移行の受領、外部履行提供者とStudioの照合を接続する。読取設定を署名権に使わない。 |
 
 ## RFC別の現在地
