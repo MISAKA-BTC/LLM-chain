@@ -1,10 +1,10 @@
 //! An accepted ID alone does not mean the POSITION operation took effect.
 //! For the current contract, only fold_position and batch::apply can advance
-//! a model/signer nonce. Isolate one possible writer before checking the rows.
+//! a model/signer nonce. Account for every possible writer before checking the rows.
 use super::*;
 use kaspa_consensus_core::{merkle::chained_accepted_id_root, tx::PopulatedTransaction};
-use misaka_palw_sdk::moe3_position::movement::MovementRows;
-use std::collections::BTreeSet;
+use misaka_palw_sdk::moe3_position::movement::{MAX_TRANSFERS, MovementRows};
+use std::collections::{BTreeMap, BTreeSet};
 
 // These are observation budgets only. Larger merges keep the ordinary receipt.
 pub(super) const MAX_IDS: usize = 65_536;
@@ -14,10 +14,9 @@ fn unknown(reason: &str) -> Value {
     json!({"status":reason,"confirmed":null})
 }
 
-fn competing(payload: &[u8], order: Order) -> bool {
-    let Some(bytes) = payload.get(8..) else { return false };
-    let Ok(other) = borsh::from_slice::<Order>(bytes) else { return false };
-    other.genesis == order.genesis && other.model == order.model && other.payload() == payload
+fn candidate(payload: &[u8], order: Order) -> Option<Order> {
+    let other = borsh::from_slice::<Order>(payload.get(8..)?).ok()?;
+    (other.genesis == order.genesis && other.model == order.model && other.payload() == payload).then_some(other)
 }
 
 fn checked_ids(parent_root: Hash64, root: Hash64, ids: &[Hash64], target: Hash64) -> Result<BTreeSet<Hash64>, CliError> {
@@ -30,13 +29,18 @@ fn checked_ids(parent_root: Hash64, root: Hash64, ids: &[Hash64], target: Hash64
     Ok(set)
 }
 
+enum Observation {
+    Unavailable(&'static str),
+    Candidates(BTreeMap<Hash64, Order>),
+}
+
 /// The chained root commits a sorted set, not application order. Inspect
 /// authenticated bodies for all accepted IDs, including potential same-ID
 /// occurrences with a different witness in another merged body.
-async fn isolated(
+async fn accepted_orders(
     node: &NodeView, parent: Hash64, header: &kaspa_rpc_core::RpcHeader, ids: &[Hash64],
     source: Hash64, original: &Transaction, order: Order,
-) -> Result<Option<&'static str>, CliError> {
+) -> Result<Observation, CliError> {
     let rpc = node.client.get_block(header.hash, false).await.map_err(rpc_failure)?;
     let verified = kaspa_consensus_core::header::Header::try_from(&rpc.header).map_err(rpc_failure)?;
     let details = rpc.verbose_data.ok_or_else(|| error("missing POSITION merge set"))?;
@@ -54,17 +58,17 @@ async fn isolated(
         return Err(error("POSITION source not in accepting merge set"));
     }
     if sources.len() > MAX_BODIES || sources.len() as u64 > node.params.mergeset_size_limit_history().upper_bound() {
-        return Ok(Some("merge-review-limit"));
+        return Ok(Observation::Unavailable("merge-review-limit"));
     }
     let pending: BTreeSet<_> = ids.iter().copied().collect();
     let expected = borsh::to_vec(original).map_err(error)?;
     let mut seen = BTreeSet::new();
     let mut parent_root = None;
-    let mut competitor = false;
+    let mut candidates = BTreeMap::from([(original.id(), order)]);
     let mut observed_original = false;
     for block in sources {
         let Ok(body) = misaka_cli::paid_hex64::fetch_authenticated_body(&node.client, block).await else {
-            return Ok(Some("merge-body-unavailable"));
+            return Ok(Observation::Unavailable("merge-body-unavailable"));
         };
         if block == parent {
             if body.transactions.first().is_none_or(|tx| !tx.is_coinbase() || Some(&tx.id()) != ids.first()) {
@@ -82,8 +86,13 @@ async fn isolated(
                     return Err(error("same POSITION ID has a different signature in the merge set"));
                 }
                 observed_original |= block == source;
-            } else if competing(&tx.payload, order) {
-                competitor = true;
+            } else if let Some(other) = candidate(&tx.payload, order) {
+                // One ID can occur in multiple merged bodies. Its payload is
+                // committed by the ID. Count the accepted action only once.
+                candidates.insert(tx.id(), other);
+                if candidates.len() > MAX_TRANSFERS {
+                    return Ok(Observation::Unavailable("movement-review-limit"));
+                }
             }
             seen.insert(tx.id());
         }
@@ -93,7 +102,7 @@ async fn isolated(
     if !observed_original || !accepted.is_subset(&seen) {
         return Err(error("incomplete POSITION acceptance bodies"));
     }
-    Ok(competitor.then_some("another-market-action"))
+    Ok(Observation::Candidates(candidates))
 }
 
 pub(super) async fn effect(
@@ -128,9 +137,10 @@ pub(super) async fn effect(
         return Ok(unknown("prior-account-unavailable"));
     };
     drop(prior);
-    if let Some(reason) = isolated(node, parent, &header, ids, source, tx, order).await? {
-        return Ok(unknown(reason));
-    }
+    let candidates = match accepted_orders(node, parent, &header, ids, source, tx, order).await? {
+        Observation::Unavailable(reason) => return Ok(unknown(reason)),
+        Observation::Candidates(candidates) => candidates,
+    };
     let Ok((post, _)) = crate::paid_submission::selected_carriage(node, child).await else {
         return Ok(unknown("post-carriage-unavailable"));
     };
@@ -142,7 +152,13 @@ pub(super) async fn effect(
     let Ok(after) = MovementRows::read(&post.state, review.payer, order) else {
         return Ok(unknown("post-account-unavailable"));
     };
-    let mut result = before.compare_isolated(after, daa);
+    let mut result = if candidates.len() == 1 {
+        before.compare_isolated(after, daa)
+    } else if let Some(group) = before.compare_transfer_group(after, daa, tx.id(), &candidates) {
+        group
+    } else {
+        return Ok(unknown("another-market-action"));
+    };
     result["prior"] = json!({"block":parent,"root":old_root,"committedBy":accepting});
     result["accepted"] = json!({"block":accepting,"root":post.state_root,"committedBy":child,
         "daa":daa.to_string(),"transaction":tx.id(),"signedHash":hash(tx),
@@ -169,7 +185,7 @@ mod tests {
     }
 
     #[test]
-    fn same_market_order_or_second_transfer_blocks_individual_attribution() {
+    fn same_market_candidates_include_orders_approvals_and_transfers() {
         let original = Order { genesis:h(1), model:h(5), bond:None, deadline:30,
             side:Side::Transfer { recipient:h(6), atoms:13, nonce:7 } };
         for side in [
@@ -179,8 +195,8 @@ mod tests {
             Side::TransferFrom { owner:h(10), recipient:h(9), atoms:13, nonce:7 },
         ] {
             let same = Order { side, ..original };
-            assert!(competing(&same.payload(), original));
-            assert!(!competing(&Order { model:h(99), ..same }.payload(), original));
+            assert_eq!(candidate(&same.payload(), original), Some(same));
+            assert_eq!(candidate(&Order { model:h(99), ..same }.payload(), original), None);
         }
     }
 
