@@ -185,7 +185,11 @@ impl Draft {
         public: &[PublicSeat<'_>; 4],
     ) -> io::Result<Self> {
         use super::{EnrollmentFence, proposal};
-        use crate::palw_state_v2::palw_operator_id_v2;
+        use crate::{
+            palw_mode_v2::PalwConsensusMode,
+            palw_state_v2::{PalwConsensusObjectV2, palw_operator_id_v2},
+        };
+        let PalwConsensusMode::ConsensusV2(bundle) = &prior.palw_consensus_mode else { return Err(invalid()) };
         let incident = selected(prior, state)?.ok_or_else(invalid)?;
         let draft = Self::derive(
             &incident,
@@ -200,7 +204,15 @@ impl Draft {
         let mut audit = Parts::from_parent(state, &incident, &draft, id)?;
         for (i, input) in public.iter().enumerate() {
             let seat = incident.original_owners()[i];
-            if palw_operator_id_v2(audit.owners[i]) != seat.operator || input.channels.iter().any(|k| **k == [0; 2592]) {
+            // All original seats are genesis Bonds. Ownership and the
+            // registered operator are distinct fields of the same record.
+            let registered = bundle.genesis_objects.iter().any(|event| {
+                matches!(event,
+                PalwConsensusObjectV2::BondRegistered { bond, pubkey, operator_pubkey, .. }
+                if *bond == seat.bond && pubkey.as_slice()==audit.owners[i]
+                    && palw_operator_id_v2(operator_pubkey)==seat.operator)
+            });
+            if !registered || input.channels.iter().any(|k| **k == [0; 2592]) {
                 return Err(invalid());
             }
             let binding = CommonDutyKeyBinding {

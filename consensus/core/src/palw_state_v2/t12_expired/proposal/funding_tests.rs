@@ -195,6 +195,12 @@ fn preview_test(data: &[u8]) {
     let id = checked.id().unwrap();
     assert_eq!(id, old.id().unwrap());
     assert_eq!(Parts::from_parent(&state, &incident, &checked, id).unwrap().received(), [false; 4]);
+    let mut swapped = state.clone();
+    let other = swapped.bonds.get(&checked.terms.seats[1].bond).unwrap().pubkey.clone();
+    let own = swapped.bonds.get(&checked.terms.seats[0].bond).unwrap().pubkey.clone();
+    swapped.bonds.get_mut(&checked.terms.seats[0].bond).unwrap().pubkey = other;
+    swapped.bonds.get_mut(&checked.terms.seats[1].bond).unwrap().pubkey = own;
+    assert!(preview(&swapped, &keys).is_err());
     keys.swap(1, 3);
     assert!(preview(&state, &keys).is_err());
     keys.swap(1, 3);

@@ -86,6 +86,7 @@ impl Chain {
         let mut header = Header::from_precomputed_hash(Hash64::default(), vec![prev.block]);
         header.daa_score = prev.daa_score + n % 2;
         header.blue_score = prev.blue_score + if n == 3 { 3 } else { 1 };
+        header.pow_algo_id = crate::palw_heartbeat_v1::PALW_HEARTBEAT_ALGO_ID;
         header.palw_state_root = root(parent, params);
         let mut payload = vec![0; crate::coinbase::COINBASE_PAYLOAD_FIXED_PREFIX_LEN];
         payload.push(n as u8);
