@@ -81,7 +81,9 @@ fn close(
     rows::check(&b.state, draft, Some(incident))?;
     let id = review.contract;
     let keyed = |prefix: &[u8]| [prefix, id.as_byte_slice()].concat();
-    let mut keys = vec![incident.consumption_key(), keyed(RECORD)];
+    // proposal::record appends the contract reference before consuming
+    // the old authority. Keep the actual delta order, not key sort order.
+    let mut keys = vec![keyed(RECORD), incident.consumption_key()];
     for i in 0..4 {
         keys.push(common_keys_row(id, i));
         keys.push(common_key_point_row(id, i));
@@ -106,8 +108,8 @@ fn seal(
     // After the financial prefix the only permitted writes are the exact
     // new receipt, or the twelve append-only origin records in native order.
     for (entry, expected) in b.entries[boundary..].iter().zip(keys) {
-        if !matches!(entry,Entry::KernelRouteRow{table:TABLE,key,old:None,new:Some(_)} if key==&expected) {
-            return Err(invalid());
+        if !matches!(entry, Entry::KernelRouteRow { table: TABLE, key, old: None, new: Some(_) } if key == &expected) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected T12 enrollment journal order or overwrite"));
         }
     }
     let prior = slots(state, draft)?;
@@ -287,5 +289,30 @@ pub(in crate::palw_state_v2::t12_expired) fn test_funded(
     let (review, b) = trial.apply(packets, Some(opening)).unwrap();
     let (result, checked) = close(set, params, &selected, at, &active, draft.rules, &tx, read, incident).unwrap();
     assert_eq!(result, EnrollmentReview::Close(review));
+    // Changing a receipt in a same-height prefix is not a new opening.
+    let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { panic!() };
+    let mut stale = TransitionBuilder::new(&selected, &bundle.state, false, false, false, false, &active);
+    let first = (TABLE, key(incident.id, 0));
+    let row = stale.state.kernel_route.as_mut().unwrap().aux.get_mut(&first).unwrap();
+    row[HEADER + 10] ^= 1;
+    assert!(checked.clone().fold(&mut stale, Some(parent.block), at).is_err());
+    assert!(stale.entries.is_empty());
+    assert!(stale.state.tb1_stage_reservation(id).unwrap().is_none());
+    // A new competing financial reservation changes the native journal.
+    // The outer transition drops the whole failed builder.
+    let mut conflict = TransitionBuilder::new(&selected, &bundle.state, false, false, false, false, &active);
+    crate::palw_state_v2::bmr1::common_tb1::bind(
+        &mut conflict,
+        at,
+        h(445),
+        &draft.terms.seats.map(|s| (s.operator, s.bond)),
+        40020,
+        40060,
+        1,
+    )
+    .unwrap();
+    assert!(checked.clone().fold(&mut conflict, Some(parent.block), at).is_err());
+    assert!(conflict.state.tb1_cohort_authority(id).unwrap().is_none());
+    assert!(selected.tb1_stage_reservation(id).unwrap().is_none());
     test_fold(params, &selected, at, &active, checked, &b.entries);
 }
