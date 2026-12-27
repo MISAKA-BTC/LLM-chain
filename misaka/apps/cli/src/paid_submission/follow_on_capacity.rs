@@ -16,6 +16,7 @@ use std::{path::PathBuf, sync::Arc};
 
 pub(in crate::paid_submission) struct CapacityJob {
     selector: SeriesAssignment,
+    shared_exec: bool,
     directory: PathBuf,
     request: PathBuf,
     miner: PathBuf,
@@ -27,7 +28,7 @@ impl CapacityJob {
     pub(in crate::paid_submission) fn new(selector: SeriesAssignment, directory: PathBuf,
         request: PathBuf, miner: PathBuf, signers: Option<PathBuf>, inputs: &MinerInputs,
     ) -> Result<Self, CliError> {
-        Ok(Self { selector, directory, request, miner, signers, pins: super::panel_pins(inputs)?, input: input_binding(inputs)? })
+        Ok(Self { selector, shared_exec: inputs.route.shared(), directory, request, miner, signers, pins: super::panel_pins(inputs)?, input: input_binding(inputs)? })
     }
 }
 
@@ -37,7 +38,37 @@ pub(in crate::paid_submission) struct CapacityObservation {
     /// This only permits continuing to the exact current-job admission check.
     /// It never asserts that unresolved future jobs have obtained reservations.
     pub no_known_overcommit: bool,
+    pub peers: DeferredPeers,
     pub report: Value,
+}
+
+// Lives only for this turn, inside the series outbox lease. No persistent
+// permission is inferred from a previous preview, including after restart.
+#[derive(Default)]
+pub(in crate::paid_submission) struct DeferredPeers {
+    directories: Vec<PathBuf>,
+    demand: Option<Value>,
+}
+
+impl DeferredPeers {
+    pub(in crate::paid_submission) fn check(&self) -> Result<(), CliError> {
+        for dir in &self.directories {
+            if !unstarted(dir)? {
+                return Err(error("deferred follow-on peer started; reconcile the series before signing"));
+            }
+        }
+        Ok(())
+    }
+
+    pub(in crate::paid_submission) fn check_report(&self, report: &Value) -> Result<(), CliError> {
+        self.check()?;
+        if let Some(expected) = &self.demand
+            && (!has_native_demand(report) || expected != &report["courtBucketAtParent"]["nativeAggregateInput"])
+        {
+            return Err(error("current native demand changed after the independent capacity check"));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -156,8 +187,8 @@ fn same_candidate(
     Ok(candidate.is_none_or(|expected| expected == clock))
 }
 
-// Only an unavailable peer can yield. Ready peers still compete for shared
-// capacity. A changed template invalidates the entire pass, and malformed
+// These unavailable peers yield before aggregation. Ready peers are
+// priced together first. A changed template invalidates the pass. Malformed
 // quotes, missing authorizations and ambiguous journals never enable deferral.
 fn defer_peer(signer: Option<usize>, index: usize, quote: &Value, directory: &std::path::Path) -> Result<bool, CliError> {
     if signer.is_none_or(|at| at == index)
@@ -172,6 +203,43 @@ fn defer_peer(signer: Option<usize>, index: usize, quote: &Value, directory: &st
         return Ok(false);
     }
     unstarted(directory)
+}
+
+const SLOT_LIMIT: &str = "finite prospective set exceeds the native sixteen-slot admission bound";
+
+fn retry_ready_set(reason: Option<&str>, minimums: usize, shared_exec: bool) -> bool {
+    minimums == 0 && !shared_exec && reason.is_some_and(|why| why == SLOT_LIMIT || capacity_refusal(why))
+}
+
+struct Preview {
+    bytes: u64,
+    phases: Option<Vec<(u8, u8, u64)>>,
+    refused: Option<String>,
+}
+
+// Only a diagnosed capacity refusal can trigger a second preview. Every
+// started peer stays in the charged set. Never guess a demand from a lower
+// bound or split an EXEC that the producer must price as a whole.
+fn retry_independent(
+    signer: usize, exact_jobs: &[usize], demands: &[AggregateInput],
+    mut unreserved: impl FnMut(usize) -> Result<bool, CliError>,
+    mut preview: impl FnMut(&[AggregateInput]) -> Result<Preview, CliError>,
+) -> Result<Option<(Preview, Vec<usize>)>, CliError> {
+    if exact_jobs.len() != demands.len() || !exact_jobs.contains(&signer) || !unreserved(signer)? {
+        return Ok(None);
+    }
+    let mut keep = Vec::new();
+    let mut deferred = Vec::new();
+    for (&index, demand) in exact_jobs.iter().zip(demands) {
+        if index != signer && unreserved(index)? {
+            deferred.push(index);
+        } else {
+            keep.push(demand.clone());
+        }
+    }
+    if deferred.is_empty() { return Ok(None); }
+    let turn = preview(&keep)?;
+    Ok(Some((turn, deferred)))
 }
 
 impl SeriesCapacity {
@@ -229,6 +297,7 @@ impl SeriesCapacity {
         let mut prior=Vec::new();
         let mut assigned=std::collections::HashSet::new();
         let mut demands=Vec::new();
+        let mut demand_jobs=Vec::new();
         let mut minimums=Vec::new();
         let mut unresolved=0usize;
         let mut expired=0usize;
@@ -273,7 +342,7 @@ impl SeriesCapacity {
                     continue;
                 }
                 // Never infer release from a local file on a detached branch.
-                return Ok(CapacityObservation { no_known_overcommit:false, report:json!({
+                return Ok(CapacityObservation { peers: DeferredPeers::default(), no_known_overcommit:false, report:json!({
                     "status":"ticket-miss-reconciliation-pending","job":index,"stateParent":view.parent,
                     "resumeCondition":"selected EXEC and native reservation or closed empty intake",
                     "fullSeriesAdmissionProven":false,"currentNativeAdmissionStillRequired":true,
@@ -302,7 +371,7 @@ impl SeriesCapacity {
             if quote["status"] == "registration-template-changed" {
                 // Do not substitute a lower bound for a lost candidate in
                 // the aggregate pre-signature check. Retry on a fresh view.
-                return Ok(CapacityObservation { no_known_overcommit: false, report: json!({
+                return Ok(CapacityObservation { peers: DeferredPeers::default(), no_known_overcommit: false, report: json!({
                     "status":"registration-template-changed", "job":index, "stateParent":view.parent,
                     "fullSeriesAdmissionProven":false, "currentNativeAdmissionStillRequired":true,
                     "reservationsCreated":0, "signatures":0,
@@ -315,7 +384,7 @@ impl SeriesCapacity {
                 }
                 let clock=(input.candidate_blue,input.candidate_daa);
                 if !same_candidate(&quote, view.parent, head.hash, clock, candidate)? {
-                    return Ok(CapacityObservation { no_known_overcommit:false, report:json!({
+                    return Ok(CapacityObservation { peers: DeferredPeers::default(), no_known_overcommit:false, report:json!({
                         "status":"registration-template-changed","job":index,"stateParent":view.parent,
                         "expectedCandidate":candidate,"observedCandidate":clock,"resumeCondition":"refresh all native quotes",
                         "fullSeriesAdmissionProven":false,"currentNativeAdmissionStillRequired":true,
@@ -324,6 +393,7 @@ impl SeriesCapacity {
                 }
                 candidate.get_or_insert(clock);
                 reports.push(json!({"job":index,"status":"exact-current-native-demand","quote":quote}));
+                demand_jobs.push(index);
                 demands.push(input);
                 continue;
             }
@@ -361,6 +431,7 @@ impl SeriesCapacity {
             let shared=node.params.palw_post_final_policy_at(head.daa_score).and_then(|p|p.deferred_award)
                 .filter(|p|p.from_daa<=head.daa_score).ok_or_else(||error("finite-series Court calendar is inactive"))?;
             let (period,width)=shared.marker_calendar(&node.params,clock).map_err(error)?;
+            demand_jobs.push(index);
             minimums.push((demands.len(), clock.hard));
             demands.push(AggregateInput { candidate_blue:0,candidate_daa:0,stock_bytes:minimum.material_bytes,
                 last_hard:0,
@@ -374,33 +445,59 @@ impl SeriesCapacity {
         }
         let (blue,daa)=candidate.unwrap_or((head.blue_score,head.daa_score));
         set_minimum_horizons(&mut demands, &minimums, (blue,daa))?;
-        let requested=sum_stock(&demands)?;
         let (unassigned,assigned)=view.state.winner_work_material_totals(daa).map_err(error)?;
         let stock_limit=node.params.palw_winner_material_stock_at(daa);
-        if !demands.is_empty() {
-            if let Err(reason)=view.state.check_winner_material_stock(daa,demands.iter().map(|d|d.stock_bytes),stock_limit) {
-                if capacity_refusal(reason) { refused=Some(reason.to_owned()); } else { return Err(error(reason)); }
-            }
-        }
-        let mut phases=None;
-        if !demands.is_empty() && refused.is_none() {
-            if demands.len()>16 {
-                refused=Some("finite prospective set exceeds the native sixteen-slot admission bound".into());
-            } else {
-                let cap=node.params.palw_winner_service_capacity_at(daa).ok_or_else(||error("missing adopted finite-series service capacity"))?;
-                let planned=node.params.palw_prospective_court_close_bound(&view.state,blue,daa).map_err(error)?;
-                let partition=if planned.is_some(){None}else{node.params.palw_shared_winner_mass_at(daa)};
-                let cap=view.state.winner_service_room_at(blue,daa,cap,partition).map_err(error)?;
-                let slots=demands.iter().map(|d|(d.last_hard,d.service,d.period,d.width)).collect::<Vec<_>>();
-                let stages=demands.iter().map(AggregateInput::stages).collect::<Vec<_>>();
-                let planned=demands.iter().filter_map(|d|d.planned_close).chain(planned).max();
-                match view.state.preview_shared_court_admission(blue,daa,cap,requested,&slots,&stages,planned) {
-                    Ok(value)=>phases=Some(value),
-                    Err(reason) if capacity_refusal(reason)=>refused=Some(reason.to_owned()),
-                    Err(reason)=>return Err(error(reason)),
+        let preview = |demands: &[AggregateInput], mut refused: Option<String>| -> Result<Preview, CliError> {
+            let requested = sum_stock(demands)?;
+            if !demands.is_empty() {
+                if let Err(reason)=view.state.check_winner_material_stock(daa,demands.iter().map(|d|d.stock_bytes),stock_limit) {
+                    if capacity_refusal(reason) { refused=Some(reason.to_owned()); } else { return Err(error(reason)); }
                 }
             }
+            let mut phases=None;
+            if !demands.is_empty() && refused.is_none() {
+                if demands.len()>16 {
+                    refused=Some(SLOT_LIMIT.into());
+                } else {
+                    let cap=node.params.palw_winner_service_capacity_at(daa).ok_or_else(||error("missing adopted finite-series service capacity"))?;
+                    let planned=node.params.palw_prospective_court_close_bound(&view.state,blue,daa).map_err(error)?;
+                    let partition=if planned.is_some(){None}else{node.params.palw_shared_winner_mass_at(daa)};
+                    let cap=view.state.winner_service_room_at(blue,daa,cap,partition).map_err(error)?;
+                    let slots=demands.iter().map(|d|(d.last_hard,d.service,d.period,d.width)).collect::<Vec<_>>();
+                    let stages=demands.iter().map(AggregateInput::stages).collect::<Vec<_>>();
+                    let planned=demands.iter().filter_map(|d|d.planned_close).chain(planned).max();
+                    match view.state.preview_shared_court_admission(blue,daa,cap,requested,&slots,&stages,planned) {
+                        Ok(value)=>phases=Some(value),
+                        Err(reason) if capacity_refusal(reason)=>refused=Some(reason.to_owned()),
+                        Err(reason)=>return Err(error(reason)),
+                    }
+                }
+            }
+            Ok(Preview { bytes: requested, phases, refused })
+        };
+        let mut chosen = preview(&demands, refused)?;
+        let mut aggregate = None;
+        let mut ready_deferred = Vec::new();
+        if let Some(at) = independent_signer
+            && retry_ready_set(chosen.refused.as_deref(), minimums.len(), self.jobs.iter().any(|job| job.shared_exec))
+            && let Some((turn, others)) = retry_independent(at, &demand_jobs, &demands,
+                |index| unstarted(&self.jobs[index].directory), |subset| preview(subset, None))?
+        {
+            aggregate = Some(json!({"requestedBytes":chosen.bytes, "refusal":chosen.refused,
+                "exactJobs":demand_jobs,"heldForSeparateTurn":others}));
+            chosen = turn;
+            for &index in &others {
+                let row = reports.get_mut(index).filter(|r| r["job"].as_u64()==Some(index as u64))
+                    .ok_or_else(|| error("missing independently deferred native quote"))?;
+                row["status"] = json!("independent-ready-deferred");
+                row["resumeCondition"] = json!("fresh turn with selected reservations and original deadlines");
+            }
+            unresolved += others.len();
+            deferred.extend_from_slice(&others);
+            demand_jobs.retain(|index| !others.contains(index));
+            ready_deferred = others;
         }
+        let Preview { bytes: requested, phases, mut refused } = chosen;
         // Other quote/source lookups may have yielded while a peer started.
         // Reconcile on a fresh pass instead of proceeding with a stale omission.
         for &index in &deferred {
@@ -416,11 +513,18 @@ impl SeriesCapacity {
             super::super::check_new_miner_output(&directory.join("registration.json"))?;
         }
         let known_fit=refused.is_none();
-        Ok(CapacityObservation { no_known_overcommit:known_fit, report:json!({
+        let peers = DeferredPeers {
+            directories: deferred.iter().map(|&i| self.jobs[i].directory.clone()).collect(),
+            demand: current.filter(|_| !deferred.is_empty())
+                .map(|(_,quote,_)| quote["courtBucketAtParent"]["nativeAggregateInput"].clone()),
+        };
+        Ok(CapacityObservation { peers, no_known_overcommit:known_fit, report:json!({
+            "aggregateAttempt":aggregate,"independentlyDeferredReadyJobs":ready_deferred,
+            "deferredJobs":deferred,"currentJob":current.map(|(index,_,_)|index),
             "stateParent":view.parent,"stateParentDaa":view.parent_daa,"stateRoot":view.state_root,
             "candidateBlue":blue,"candidateDaa":daa,"jobs":reports,"unresolvedJobs":unresolved,
             "requestedBytes":requested,"unassignedBytes":unassigned.to_string(),"assignedBytes":assigned.to_string(),
-            "limitBytes":stock_limit,"prospectivePhases":phases,"refusal":refused,
+            "limitBytes":stock_limit,"prospectivePhases":phases,"prospectiveJobs":demand_jobs,"refusal":refused,
             "status":if !known_fit {"prospective-set-refused"} else if unresolved>0 {"future-demands-pending"} else {"exact-prospective-set-fits"},
             "selectedTicketMisses":misses,
             "fullSeriesAdmissionProven":known_fit && unresolved==0 && expired==0 && misses==0,
@@ -428,7 +532,7 @@ impl SeriesCapacity {
             "interpretation":if deferred.is_empty() {
                 "same selected parent; future lower bounds can reject a known overcommit but cannot certify future jobs"
             } else {
-                "same selected parent; unavailable unsigned peers must repeat native admission before signing"
+                "same selected parent; deferred unsigned peers must repeat native admission before signing"
             },
         })})
     }
@@ -513,6 +617,78 @@ mod tests {
             service:ServiceVector { compute_mass:1,transient_mass:1,verification_units:1 },
             period:8,width:10,planned_close:None,stages:None }
     }
+    #[test]
+    fn only_complete_individual_native_capacity_refusals_can_split() {
+        for reason in [SLOT_LIMIT, "insufficient winner material stock", "no distinct Court phases meet all slot deadlines"] {
+            assert!(retry_ready_set(Some(reason), 0, false));
+            assert!(!retry_ready_set(Some(reason), 1, false));
+            assert!(!retry_ready_set(Some(reason), 0, true));
+        }
+        assert!(!retry_ready_set(None, 0, false));
+        assert!(!retry_ready_set(Some("invalid paid dealer calendar"), 0, false));
+        assert!(!retry_ready_set(Some("registration-template-changed"), 0, false));
+    }
+
+    #[test]
+    fn ready_jobs_take_separate_turns_without_spending_the_same_room() {
+        // Non-contiguous indices: an already selected job and a paused job
+        // are not present in this vector. Their native charges remain live.
+        let jobs = [1, 4];
+        let batch = [demand(4), demand(4)];
+        let check = |booked: u64, rows: &[AggregateInput]| -> Result<Preview, CliError> {
+            let bytes = sum_stock(rows)?;
+            let refused = (booked + bytes > 10).then(|| "insufficient winner material stock".to_owned());
+            Ok(Preview { bytes, phases: None, refused })
+        };
+        assert!(check(3, &batch).unwrap().refused.is_some());
+        for signer in jobs {
+            let retry = |booked| retry_independent(signer, &jobs, &batch, |_| Ok(true), |rows| check(booked, rows));
+            let (turn, deferred) = retry(3).unwrap().unwrap();
+            assert!(turn.refused.is_none());
+            assert_eq!(turn.bytes, 4);
+            assert_eq!(deferred, vec![if signer == 1 { 4 } else { 1 }]);
+            assert!(retry(7).unwrap().unwrap().0.refused.is_some());
+        }
+    }
+
+    #[test]
+    fn partial_and_signed_peers_retain_stock_service_and_deadlines_across_repricing() {
+        let jobs = [0, 2, 3, 5];
+        let mut batch = [demand(3), demand(7), demand(4), demand(11)];
+        batch[3].last_hard = 99;
+        batch[3].service.verification_units = 401;
+        let (turn, deferred) = retry_independent(3, &jobs, &batch, |i| Ok(i == 0 || i == 3), |rows| {
+            assert_eq!(rows.iter().map(|r| r.stock_bytes).collect::<Vec<_>>(), [7, 4, 11]);
+            assert_eq!((rows[2].last_hard, rows[2].service.verification_units), (99, 401));
+            Ok(Preview { bytes: sum_stock(rows)?, phases: None, refused: Some("still full".into()) })
+        }).unwrap().unwrap();
+        assert_eq!(deferred, [0]);
+        assert_eq!(turn.bytes, 22);
+        assert!(turn.refused.is_some());
+        for signer in [0, 6] {
+            assert!(retry_independent(signer, &jobs, &batch, |i| Ok(i != 0), |_| unreachable!()).unwrap().is_none());
+        }
+        assert!(retry_independent(3, &jobs, &batch, |i| Ok(i == 3), |_| unreachable!()).unwrap().is_none());
+        assert!(retry_independent(3, &jobs, &batch, |_| Ok(true), |_| Err(error("invalid calendar"))).is_err());
+    }
+
+    #[test]
+    fn deferred_check_rejects_new_journals_and_changed_native_demand_before_reservation() {
+        let dir = tempfile::tempdir().unwrap();
+        let quote = json!({"completeP2PopulationVerified":true,"courtBucketAtParent":{
+            "nativeAggregateInput":{"candidateBlue":3,"candidateDaa":2,"stockBytes":4}}});
+        let guard = DeferredPeers { directories: vec![dir.path().to_owned()],
+            demand: Some(quote["courtBucketAtParent"]["nativeAggregateInput"].clone()) };
+        guard.check_report(&quote).unwrap();
+        let mut changed = quote.clone();
+        changed["courtBucketAtParent"]["nativeAggregateInput"]["candidateBlue"] = json!(4);
+        assert!(guard.check_report(&changed).is_err());
+        assert!(guard.check_report(&Value::Null).is_err());
+        std::fs::write(dir.path().join(".palw-registration-peer.reserved"), b"held").unwrap();
+        assert!(guard.check().is_err());
+        assert!(guard.check_report(&quote).is_err());
+    }
+
     #[test]
     fn unresolved_horizons_use_the_first_real_candidate_in_either_order() {
         for idx in [0usize,1] {

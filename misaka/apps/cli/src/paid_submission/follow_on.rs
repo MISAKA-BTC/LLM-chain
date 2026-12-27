@@ -374,6 +374,12 @@ pub(super) struct Target {
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub(super) enum Decision { Admit, Wait, Stop }
 
+pub(super) enum SignReview {
+    Admit(capacity::DeferredPeers),
+    Wait,
+    Stop,
+}
+
 pub(super) struct Observation { pub decision:Decision, pub complete:bool, pub terminal:bool, pub report:Value }
 
 impl Observation {
@@ -735,7 +741,7 @@ impl JobGuard {
     /// Call again immediately before the first registration signature. It never
     /// runs on an already signed journal's ordinary resume path.
     pub(super) async fn before_sign(&self,node:&wallet::NodeView,view:&PalwStateCarriageVerifiedV1,
-        head:&kaspa_rpc_core::RpcHeader,assignment:Hash64,quote:&Value)->Result<Decision,CliError> {
+        head:&kaspa_rpc_core::RpcHeader,assignment:Hash64,quote:&Value)->Result<SignReview,CliError> {
         let inputs=reload_series(&self.request,&self.mine_request,self.panel_signers.as_deref(),&self.pins)?;
         if input_binding(&inputs)?!=self.initial {return Err(error("finite job authorization files or public job opening changed"));}
         let candidate=quote["candidateDaa"].as_u64().ok_or_else(||error("missing unsigned follow-on candidate DAA"))?;
@@ -743,22 +749,26 @@ impl JobGuard {
             println!("{}",json!({"outcome":"follow_on_spending_closed","job":self.index,"candidateDaa":candidate,
                 "untilDaa":self.target.goal.until_daa,"registrationDeadlineExclusiveDaa":inputs.intent.deadline(),
                 "newSignatures":0,"alreadySignedDuties":"normal-resume"}));
-            return Ok(Decision::Stop);
+            return Ok(SignReview::Stop);
         }
         // Legacy exact assignments can lack a successor authority. A pin,
         // once present, must always agree with the selected branch.
         let pin=Self::recorded_assignment(&self.directory,self.target.genesis)?;
         if pin.as_ref().is_some_and(|pin|pin.assignment!=assignment)
             || view.state.tb1_cohort_authority(assignment).map_err(error)?!=pin.map(|pin|pin.authority) {
-            return Ok(Decision::Wait);
+            return Ok(SignReview::Wait);
         }
         let decision=self.at_parent(node,view,head,Some(assignment),true).await?;
-        if decision!=Decision::Admit {return Ok(decision);}
+        match decision {
+            Decision::Admit => {}
+            Decision::Wait => return Ok(SignReview::Wait),
+            Decision::Stop => return Ok(SignReview::Stop),
+        }
         let capacity=self.series_capacity.as_ref().ok_or_else(||error("finite job lacks its whole-manifest capacity inventory"))?
             .evaluate(node,view,head,Some((self.index,quote,self.target.goal.pipeline_version))).await?;
         println!("{}",json!({"outcome":"follow_on_capacity_preflight","job":self.index,
             "capacity":capacity.report,"currentNativeQuoteRequired":true,"newSignatures":0}));
-        if !capacity.no_known_overcommit { return Ok(Decision::Wait); }
+        if !capacity.no_known_overcommit { return Ok(SignReview::Wait); }
         let opening_path=inputs.intent.opening_path().ok_or_else(||error("missing P2 opening path"))?;
         let opening:misaka_cli::paid_registration::p2_opening::SignedOpening=serde_json::from_slice(
             &read(opening_path,misaka_cli::paid_registration::p2_opening::MAX_OPENING_BYTES).map_err(error)?).map_err(error)?;
@@ -772,7 +782,7 @@ impl JobGuard {
         // PLAN/DEAL are already paid. C1 and supplier responses must still
         // be independently spendable when the close is signed.
         let mut fees: Vec<_> = public_fees(&inputs)?.into_iter().map(|(_, fee)| fee).collect();
-        let Some(c1)=public_fee(&self.base.join(&self.role.ordinary_c1_funding))? else {return Ok(Decision::Wait)};
+        let Some(c1)=public_fee(&self.base.join(&self.role.ordinary_c1_funding))? else {return Ok(SignReview::Wait)};
         fees.push(c1.clone());
         misaka_cli::paid_hex64::check_fee_inputs(&view.state,&fees).map_err(error)?;
         let mut unpaid:Vec<_>=fees.iter().map(|fee|fee.point).collect();
@@ -780,18 +790,18 @@ impl JobGuard {
         if super::admission::has_reservation(&view.state, &unpaid).map_err(error)? {
             println!("{}",json!({"outcome":"follow_on_reserved_input","job":self.index,"selectedParent":view.parent,
                 "newSignatures":0,"resumeCondition":"existing native reservation released on the selected branch"}));
-            return Ok(Decision::Wait);
+            return Ok(SignReview::Wait);
         }
         if let Some(point)=response_hold(node,&view.state,&inputs.miner).await? {
             println!("{}",json!({"outcome":"follow_on_supplier_funding_pending","job":self.index,"point":point,
                 "selectedParent":view.parent,"newSignatures":0,"resumeCondition":"selected supplier bond and both response inputs spendable"}));
-            return Ok(Decision::Wait);
+            return Ok(SignReview::Wait);
         }
         if let Some((point, reason)) = super::fee_inputs_hold(node, &fees).await? {
             println!("{}",json!({"outcome":"follow_on_funding_pending","job":self.index,
                 "point":point,"selectedParent":view.parent,"reason":reason,"newSignatures":0,
                 "resumeCondition":"same approved input selectable on the synchronized parent"}));
-            return Ok(Decision::Wait);
+            return Ok(SignReview::Wait);
         }
         let extra=panel_fee_quotes(node,view,inputs.signers.as_deref())?;
         check_quote_group_mass(&node.params,quote,&extra)?;
@@ -799,7 +809,7 @@ impl JobGuard {
         if !ready {
             println!("{}",json!({"outcome":"follow_on_candidate_prerequisites_pending","job":self.index,
                 "selectedParent":view.parent,"candidateDaa":candidate,"prerequisites":details,"newSignatures":0}));
-            return Ok(Decision::Wait);
+            return Ok(SignReview::Wait);
         }
         if details["registrationSlot"]!=quote["fundingConsent"] || details["openingDigest"]!=quote["p2OpeningDigest"]
             || !details["fees"].as_array().is_some_and(|rows|rows.contains(&fee_description("ordinary-c1",&c1))) {
@@ -808,8 +818,9 @@ impl JobGuard {
         self.series_funding.as_ref().ok_or_else(||error("missing follow-on funding inventory"))?
             .independent(&view.state,self.target.goal.claim)?;
         signing_journal::retain(&self.directory.join(".follow-on-inputs.json"),&self.initial,64<<10)?;
-        if super::worker_sink(node).await?!=head.hash {return Ok(Decision::Wait);}
-        Ok(Decision::Admit)
+        if super::worker_sink(node).await?!=head.hash {return Ok(SignReview::Wait);}
+        capacity.peers.check()?;
+        Ok(SignReview::Admit(capacity.peers))
     }
 
     pub(super) async fn prerequisites(&self,node:&wallet::NodeView,view:&PalwStateCarriageVerifiedV1,

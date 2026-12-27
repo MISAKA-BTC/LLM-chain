@@ -2521,6 +2521,7 @@ async fn mine_authorized_assignment(
         let opening = misaka_cli::paid_registration::p2_opening::selected(
             &node.client, &node.params, &rounds, request.opening_path(),
         ).await.map_err(error)?;
+        let mut deferred_peers = None;
         if let Some(guard) = guard {
             let opening = opening.as_ref().ok_or_else(|| error("follow-on requires its retained original P2 opening"))?;
             let unsigned = misaka_cli::paid_registration::RegistrationIntent::from_bytes(&registration_bytes)
@@ -2557,15 +2558,15 @@ async fn mine_authorized_assignment(
                 }
             };
             match guard.before_sign(&node, &view, &head, assignment, &unsigned).await? {
-                follow_on::Decision::Stop => return Ok(()),
-                follow_on::Decision::Wait => {
+                follow_on::SignReview::Stop => return Ok(()),
+                follow_on::SignReview::Wait => {
                     // Wallet reservations can clear without a new DAG tip.
                     if defer("pre-signature-prerequisites", 500) { continue; }
                     last_view = None;
                     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
                     continue;
                 }
-                follow_on::Decision::Admit => {}
+                follow_on::SignReview::Admit(peers) => deferred_peers = Some(peers),
             }
             if worker_view(&node).await? != observed {
                 defer("changed-candidate", poll_ms);
@@ -2586,6 +2587,9 @@ async fn mine_authorized_assignment(
             tokio::time::sleep(std::time::Duration::from_millis(poll_ms)).await;
             continue;
         };
+        // No grant or signing record can be opened against a peer omission
+        // that stopped being valid during template or wallet reads.
+        if let Some(peers) = &deferred_peers { peers.check()?; }
         let grants = signers.iter_mut().flatten().map(panel_directions::Signer::reserve_funding)
             .collect::<Result<Vec<_>, _>>()?;
         miner_signing::Registration::bind_panel(journal, &mut pin, &grants, reserved_parent.is_some())?;
@@ -2620,6 +2624,9 @@ async fn mine_authorized_assignment(
                             ).map_err(|e| e.msg)?;
                         }
                     }
+                }
+                if let Some(peers) = &deferred_peers {
+                    peers.check_report(report).map_err(|e| e.msg)?;
                 }
                 let fees = follow_on::authorized_fees(&intent, &miner, signers.as_deref()).map_err(|e| e.msg)?;
                 let c1 = match guard {
