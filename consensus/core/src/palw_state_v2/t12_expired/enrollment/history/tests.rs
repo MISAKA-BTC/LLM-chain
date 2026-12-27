@@ -1,0 +1,163 @@
+//! Native API fixture only. Blocks include the signed test carriers and
+//! actual roots from the ledger fixture, not public spends or mined blocks.
+use super::*;
+use crate::{
+    ChainPath,
+    acceptance_data::{AcceptanceData, AcceptedTxEntry, MergesetBlockAcceptanceData},
+    block::Block,
+    errors::{consensus::ConsensusResult, pruning::PruningImportResult},
+    header::Header,
+    pruning::PruningImportSessionStateV1,
+    subnets::SUBNETWORK_ID_COINBASE,
+};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
+
+#[derive(Default)]
+pub(in crate::palw_state_v2::t12_expired::enrollment) struct Chain {
+    blocks: Vec<Block>,
+    states: Vec<PalwChainStateV2>,
+    accepted: Vec<AcceptanceData>,
+    unstable: Option<Hash64>,
+    detached: Option<Hash64>,
+    generation: AtomicU64,
+}
+impl Chain {
+    fn index(&self, id: Hash64) -> usize {
+        self.blocks.iter().position(|b| b.hash() == id).unwrap()
+    }
+
+    pub(in crate::palw_state_v2::t12_expired::enrollment) fn append(
+        &mut self,
+        params: &Params,
+        parent: &PalwChainStateV2,
+        tx: Option<Transaction>,
+    ) -> PalwBlockContextV2 {
+        let prev = *parent.last_point().unwrap();
+        self.states.push(parent.clone());
+        let n = self.states.len() as u64;
+        let mut header = Header::from_precomputed_hash(Hash64::default(), vec![prev.block]);
+        header.daa_score = prev.daa_score + n % 2;
+        header.blue_score = prev.blue_score + if n == 3 { 3 } else { 1 };
+        header.palw_state_root = root(parent, params);
+        let mut txs = vec![Transaction::new(TX_VERSION, vec![], vec![], 0, SUBNETWORK_ID_COINBASE.clone(), 0, vec![n as u8])];
+        txs.extend(tx);
+        header.hash_merkle_root = crate::merkle::calc_hash_merkle_root(txs.iter());
+        let mut data = Vec::new();
+        if let Some(p) = self.blocks.last() {
+            assert_eq!(p.hash(), prev.block);
+            let ids: Vec<_> = p.transactions.iter().map(|tx| tx.id()).collect();
+            header.accepted_id_merkle_root = crate::merkle::chained_accepted_id_root(p.header.accepted_id_merkle_root, ids.clone());
+            data.push(MergesetBlockAcceptanceData {
+                block_hash: p.hash(),
+                accepted_transactions: ids
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, id)| AcceptedTxEntry { transaction_id: id, index_within_block: i as u32 })
+                    .collect(),
+            });
+        }
+        header.finalize();
+        let at = PalwBlockContextV2 { block: header.hash, blue_score: header.blue_score, daa_score: header.daa_score, subsidy: 0 };
+        self.accepted.push(data);
+        self.blocks.push(Block::new(header, txs));
+        at
+    }
+
+    pub(in crate::palw_state_v2::t12_expired::enrollment) fn exercise(
+        mut self,
+        params: &Params,
+        draft: &Draft,
+        after: PalwChainStateV2,
+    ) {
+        let check = |c: &Self| review_selected_start(c, params, c.get_sink(), draft.rules, draft);
+        self.states.push(after.clone());
+        assert_eq!(check(&self).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        self.states.pop();
+        let tip = self.append(params, &after, None);
+        let mut live = after;
+        live.last_point = Some(tip);
+        self.states.push(live);
+        let result = check(&self).unwrap();
+        assert_eq!(result.assignment, draft.id().unwrap());
+        assert_eq!(result.activation, self.blocks[4].hash());
+        assert!(!result.exec_ready);
+        for i in 0..5 {
+            self.accepted[i + 1][0].accepted_transactions[1].index_within_block = 2;
+            assert!(check(&self).is_err());
+            self.accepted[i + 1][0].accepted_transactions[1].index_within_block = 1;
+        }
+        self.detached = Some(self.blocks[0].hash());
+        assert!(check(&self).is_err());
+        self.detached = None;
+        self.unstable = Some(self.blocks[3].hash());
+        assert!(check(&self).is_err());
+        self.unstable = None;
+        self.states[2].last_point.as_mut().unwrap().subsidy += 1;
+        assert!(check(&self).is_err());
+        self.states[2].last_point.as_mut().unwrap().subsidy -= 1;
+        self.generation.store(1, Ordering::SeqCst);
+        assert_eq!(check(&self).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    }
+}
+
+impl ConsensusApi for Chain {
+    fn get_sink(&self) -> Hash64 {
+        self.blocks.last().unwrap().hash()
+    }
+    fn palw_producer_read_generation_v1(&self) -> Option<u64> {
+        let n = self.generation.load(Ordering::SeqCst);
+        if n > 0 {
+            self.generation.fetch_add(1, Ordering::SeqCst);
+        }
+        Some(n)
+    }
+    fn pruning_import_status(&self) -> PruningImportResult<(PruningImportSessionStateV1, bool)> {
+        Ok((Default::default(), true))
+    }
+    fn is_consensus_in_transitional_ibd_state(&self) -> bool {
+        false
+    }
+    fn palw_tb1_recovery_anchor(&self, tip: Hash64, anchor: Hash64) -> io::Result<(Hash64, bool)> {
+        Ok((proposal::anchor(), tip == self.get_sink() && anchor == proposal::anchor()))
+    }
+    fn palw_tb1_batch_parent_stable(&self, tip: Hash64, parent: Hash64, anchor: Hash64, purpose: RecoveryPurpose) -> io::Result<bool> {
+        Ok(tip == self.get_sink()
+            && anchor == proposal::anchor()
+            && matches!(purpose, RecoveryPurpose::Role)
+            && Some(parent) != self.unstable)
+    }
+    fn palw_tb1_read_schedule_state(
+        &self,
+        tip: Hash64,
+        block: Hash64,
+        visit: &mut dyn FnMut(&PalwChainStateV2) -> io::Result<()>,
+    ) -> io::Result<()> {
+        assert_eq!(tip, self.get_sink());
+        visit(self.states.iter().find(|s| s.last_point().unwrap().block == block).unwrap())
+    }
+    fn get_header(&self, id: Hash64) -> ConsensusResult<Arc<Header>> {
+        Ok(self.blocks[self.index(id)].header.clone())
+    }
+    fn get_block(&self, id: Hash64) -> ConsensusResult<Block> {
+        Ok(self.blocks[self.index(id)].clone())
+    }
+    fn get_selected_parent_hash(&self, id: Hash64) -> ConsensusResult<Hash64> {
+        Ok(self.get_header(id)?.direct_parents()[0])
+    }
+    fn is_chain_ancestor_of(&self, low: Hash64, high: Hash64) -> ConsensusResult<bool> {
+        Ok(self.index(low) <= self.index(high))
+    }
+    fn get_virtual_chain_from_block(&self, low: Hash64, limit: Option<usize>) -> ConsensusResult<ChainPath> {
+        assert_eq!(limit, Some(1));
+        Ok(ChainPath {
+            removed: self.detached.filter(|id| *id == low).into_iter().collect(),
+            added: vec![self.blocks[self.index(low) + 1].hash()],
+        })
+    }
+    fn get_block_acceptance_data(&self, id: Hash64) -> ConsensusResult<Arc<AcceptanceData>> {
+        Ok(Arc::new(self.accepted[self.index(id)].clone()))
+    }
+}

@@ -143,7 +143,7 @@ fn read(params: &Params, state: &PalwChainStateV2, assignment: Hash64) -> io::Re
     Ok((anchor, terms, certificate))
 }
 
-pub(super) fn at<T>(native: &dyn ConsensusApi, tip: Hash64, block: Hash64, read: impl Fn(&PalwChainStateV2) -> io::Result<T>) -> io::Result<T> {
+pub(crate) fn at<T>(native: &dyn ConsensusApi, tip: Hash64, block: Hash64, read: impl Fn(&PalwChainStateV2) -> io::Result<T>) -> io::Result<T> {
     let mut result = None;
     native.palw_tb1_read_schedule_state(tip, block, &mut |state| {
         if result.is_some() || state.last_point().is_none_or(|p| p.block != block) {
@@ -181,7 +181,7 @@ fn child_clock(source: (u64, u64), child: (u64, u64), tip: (u64, u64), child_is_
 
 // Native acceptance data supplies position and attribution. The header
 // commits the sorted IDs (including the selected parent's coinbase).
-pub(super) fn check_acceptance(
+pub(crate) fn check_acceptance(
     data: &AcceptanceData,
     source: Hash64,
     index: u32,
@@ -481,7 +481,7 @@ pub(super) fn live_source(
     Ok(Some(carrier))
 }
 
-pub(super) fn accepting_child(source: Hash64, removed: &[Hash64], added: &[Hash64]) -> io::Result<Hash64> {
+pub(crate) fn accepting_child(source: Hash64, removed: &[Hash64], added: &[Hash64]) -> io::Result<Hash64> {
     if !removed.is_empty() || added.is_empty() { return Err(io::ErrorKind::WouldBlock.into()); }
     let [child] = added else { return Err(invalid()) };
     if [Hash64::default(), source].contains(child) { return Err(invalid()); }

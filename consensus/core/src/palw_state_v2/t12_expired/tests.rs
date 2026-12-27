@@ -146,6 +146,18 @@ fn draft_is_fresh_bounded_pinned_and_cannot_spend_the_partial_fixture() {
     assert_ne!(id, incident.initial.assignment());
     assert!(draft.check(&incident, h(99), &point(40015)).is_ok());
     assert!(draft.check(&incident, h(99), &point(40016)).is_err());
+    // Re-sealing a different PANEL schedule or successor policy must
+    // never turn those into the signed EDGE-316 policy.
+    for lane in [1, 2] {
+        let mut shifted = draft.clone();
+        if lane == 1 {
+            shifted.terms.plan.rounds[lane].release_from_daa += 1;
+        } else {
+            shifted.terms.plan.rounds[lane].freeze_policy = h(734);
+        }
+        shifted.terms.terms.next_schedule = crate::palw_tb1::common_rebootstrap::CommonRecovery::schedule(&shifted.terms.plan);
+        assert!(shifted.check(&incident, h(99), &point(40000)).is_err());
+    }
     let mut wrong = draft.clone();
     wrong.terms.seats.swap(0, 1);
     assert!(wrong.check(&incident, h(99), &point(40000)).is_err());

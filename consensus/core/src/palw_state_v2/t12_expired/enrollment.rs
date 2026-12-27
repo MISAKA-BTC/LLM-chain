@@ -22,6 +22,8 @@ use crate::{
 use borsh::{BorshDeserialize, BorshSerialize};
 use std::io;
 
+pub(super) mod history;
+
 const SEAT: &[u8] = b"TB1/T12/expired-keys/seat/v1/";
 // At most four rows in this incident, independent of the number of submitted
 // drafts. The contract is in the signed packet; changing it cannot create a
@@ -405,11 +407,26 @@ pub(super) fn exercise(params: &Params, incident: &super::Incident, draft: &Draf
     young.block_daa_score = 40000;
     assert!(check_payment(params, &at(6), &plan, 4, &close, young).is_err());
     let mut accepted = [false; 4];
+    // Exercise the post-admission ledger boundary with test keys and
+    // synthetic collateral only. No claim of public UTXO ownership.
+    let t = &draft.terms;
+    let history = super::tests::public_rows().kernel_route.unwrap().aux;
+    parent.kernel_route.as_mut().unwrap().aux.extend(history.clone());
+    let template = parent.bonds.values().next().unwrap().clone();
+    for (i, seat) in t.seats.iter().enumerate() {
+        let mut bond = template.clone();
+        bond.operator_id = seat.operator;
+        bond.pubkey = owners[i].to_vec();
+        bond.collateral = 1_000_000_000;
+        bond.payout_payload = seat.operator;
+        assert!(parent.bonds.insert(seat.bond, bond).is_none());
+    }
+    let mut chain = history::tests::Chain::default();
     let start = parent.state_root();
     let mut changes = Vec::new();
     for (offset, i) in [2usize, 3, 0, 1].into_iter().enumerate() {
-        let next = at(1 + offset as u64);
         let original = part(i, i as u64);
+        let next = chain.append(params, &parent, Some(original.clone()));
         validate(&original, i).unwrap();
         assert!(validate(&original, (i + 1) % 4).is_err());
         let mut b = TransitionBuilder::new(&parent, &policy, false, false, false, false, &extras);
@@ -429,7 +446,7 @@ pub(super) fn exercise(params: &Params, incident: &super::Incident, draft: &Draf
         assert_eq!(replay.state_root(), after.state_root());
         assert_eq!(read(&replay).unwrap().parts.received(), accepted);
         let mut retry = TransitionBuilder::new(&replay, &policy, false, false, false, false, &extras);
-        let later = at(2 + offset as u64);
+        let later = PalwBlockContextV2 { blue_score: next.blue_score + 1, ..at(2 + offset as u64) };
         assert_eq!(
             read(&replay).unwrap().stage(&mut retry, &later, &original).unwrap(),
             EnrollmentReview::AlreadySelected { seat: i as u8 }
@@ -448,17 +465,18 @@ pub(super) fn exercise(params: &Params, incident: &super::Incident, draft: &Draf
     }
     let all = read(&parent).unwrap();
     assert_eq!(all.close(&close).unwrap(), verified.packets().unwrap());
-    super::origin::exercise(
+    let activation = chain.append(params, &parent, Some(close.clone()));
+    let restored = super::origin::exercise(
         params,
         incident,
         draft,
         &parent,
-        at(5),
+        activation,
         verified.reference().unwrap(),
         all.opening(&close).unwrap(),
         all.close(&close).unwrap(),
-        owners,
     );
+    chain.exercise(params, draft, restored);
     let reused = tx(2, verified.close_frame().unwrap());
     assert!(all.close(&reused).is_err());
     let mut wrong = close.clone();

@@ -137,6 +137,13 @@ impl Draft {
         {
             return Err(invalid());
         }
+        // A recomputed schedule hash alone does not require the approved
+        // spacing of all three rounds or the downstream ROLE policy.
+        let blue = t.plan.rounds[0].vss_and_freeze_blue[0].checked_sub(135).ok_or_else(invalid)?;
+        let canonical = Self::derive(incident, rule, self.fence, a, blue, anchor(), self.keys)?;
+        if borsh::to_vec(&canonical)? != borsh::to_vec(self)? {
+            return Err(invalid());
+        }
         t.plan.commitments().map_err(io::Error::other)?;
         self.id()
     }
@@ -195,6 +202,14 @@ pub(super) fn pinned<T>(
     check: impl FnOnce() -> io::Result<T>,
 ) -> io::Result<T> {
     let parent = state.last_point().ok_or_else(invalid)?.block;
+    pinned_tip(native, parent, check)
+}
+
+pub(super) fn pinned_tip<T>(
+    native: &dyn crate::api::ConsensusApi,
+    parent: Hash64,
+    check: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
     let pin = || -> io::Result<_> {
         let (status, good) = native.pruning_import_status().map_err(io::Error::other)?;
         if !good

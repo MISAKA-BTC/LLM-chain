@@ -17,6 +17,11 @@ use crate::{
 use sha3::{Digest, Sha3_512};
 use std::io;
 
+pub(super) fn stored(state: &PalwChainStateV2, id: Hash64) -> io::Result<(PalwBlockContextV2, Opening)> {
+    let bytes = state.kernel_route.as_ref().ok_or_else(invalid)?.aux.get(&(TABLE, key(START, id))).ok_or_else(invalid)?;
+    borsh::from_slice(bytes)
+}
+
 const START: &[u8] = b"TB1/T12/expired-keys/start/v1/";
 fn key(prefix: &[u8], id: Hash64) -> Vec<u8> {
     [prefix, id.as_byte_slice()].concat()
@@ -130,7 +135,7 @@ pub(super) fn connect(
 // Only invoked with the verified issue, selected carriers and approved-by-
 // construction parameters of this local review. A stored marker by itself is
 // never a sufficient authorization.
-fn read(
+pub(super) fn read(
     state: &PalwChainStateV2,
     params: &Params,
     incident: &Incident,
@@ -215,8 +220,7 @@ pub(super) fn exercise(
     refs: [Hash64; 5],
     opening: Opening,
     packets: [&[u8]; 4],
-    owners: [&[u8]; 4],
-) {
+) -> PalwChainStateV2 {
     use crate::palw_state_v2::{
         apply_delta_v2,
         bmr1::common_tb1,
@@ -232,20 +236,7 @@ pub(super) fn exercise(
     let (policy, _, _, extras) = fixture();
     let id = draft.id().unwrap();
     let t = &draft.terms;
-    // Exercise the post-admission ledger boundary with test keys and
-    // synthetic collateral only. No claim of public UTXO ownership.
-    let mut parent = parent.clone();
     let history = super::tests::public_rows().kernel_route.unwrap().aux;
-    parent.kernel_route.as_mut().unwrap().aux.extend(history.clone());
-    let template = parent.bonds.values().next().unwrap().clone();
-    for (i, seat) in t.seats.iter().enumerate() {
-        let mut bond = template.clone();
-        bond.operator_id = seat.operator;
-        bond.pubkey = owners[i].to_vec();
-        bond.collateral = 1_000_000_000;
-        bond.payout_payload = seat.operator;
-        assert!(parent.bonds.insert(seat.bond, bond).is_none());
-    }
     let allocation = Allocation::review(params, &parent, id, &t.plan, at.blue_score, at.daa_score, t.terms.evidence_until_exclusive)
         .unwrap()
         .unwrap();
@@ -304,7 +295,7 @@ pub(super) fn exercise(
             holder_masks: [7; 4],
         }),
     };
-    let mut s = restored;
+    let mut s = restored.clone();
     let k = (TABLE, key(b"TB1/common-joint-ready/v2/", id));
     s.kernel_route.as_mut().unwrap().aux.insert(k.clone(), borsh::to_vec(&ready).unwrap());
     assert!(!again(&s, start - 1).unwrap().exec_ready);
@@ -313,4 +304,5 @@ pub(super) fn exercise(
     ready.rounds[1].round = result.rounds[2];
     s.kernel_route.as_mut().unwrap().aux.insert(k, borsh::to_vec(&ready).unwrap());
     assert!(again(&s, start).is_err());
+    restored
 }
