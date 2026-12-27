@@ -8751,3 +8751,11 @@ LLMarket 56909e71ef、Studio a79f6e5e6c と既存作業差分。[通常操作と
 基点f627637aae、LLMarket 075c904e33、Studio 4a7c01ef3b。[統合記録](docs/maintenance/t13-integration-status.md#mixed-actions)。署名原本と受理元・受理先に基づく通番の判定、注文台帳との照合を追加。異なる宛先、通番競合、履歴不足、取消の原本と受理ブロック、変更の両側、再編の回帰を追加。Rust 4件・TypeScript 2件のファイルの構文と差分空白を確認。型検査、回帰実行、ビルド、全46項目の実動は別担当。合意処理、公開設定、資産操作の変更なし。
 
 合成例のGPT API review 1件完答。入力SHA-256 d840afde7ea953efa796e6ecbddc1db44326339bf8da2fca6d71340346666ed8、入力263・出力1514、推定0.062664米ドル。通番一致の必要性、種別をまたぐ競合、逆行時の保留を採用。証跡は ../evidence/integrated-market04/。
+
+### 2026-12-27　T13　統合後の担当別Goalと後継委任の並行通信
+
+統合基点79663c7f69。[Codex②の実装Goal](docs/maintenance/t13-gc2-integration-goal.md)は最小GC2・Pruned IBD・保存復元・同期RPC。[Codex③の実装Goal](docs/maintenance/t13-client-integration-goal.md)はクライアント・外部RPC・SDKとStudio 4a7c01ef3b。専用ブランチにソースだけを展開。統合ブランチが本体を担当し、各担当のローカルコミットと未接続事項を確認して統合する。Devnet固定版、進行中のビルド、共有元の差分は変更しない。
+
+RFC-0006・0014、実装8b456a5236。Job受付と後継同意が並行するとき、[後継用スレッド](kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/turns.rs)でTokioの実行環境を引き継いでいなかった。有限の送信試行を保存した後で接続開始に失敗し得る静的指摘。親の既存Handleを後継処理の期間だけ使用し、委任・秘密資料・公開票の各経路で実行環境と相手枠の空きを試行記録より先に確認する。接続開始時も再確認し、送信時の選択状態、署名、通信期限、原本と試行上限を維持。過去の試行を巻き戻さない。
+
+parallel_lease_connect_uses_the_holders_runtime_and_keeps_intake_independent、absent_runtime_stops_before_a_finite_attempt_and_job_intake_still_runsを追加。直列・並行の両方で親と同じランタイム、接続先、接続の一回取得、競合時の保留、実行環境欠落時に試行を消費しないことを対象とする。Rust 5ファイルの構文と差分空白を確認。型検査・実行・全46項目の検証は別担当。署名・配備・公開発効なし。合成例によるGPT API review 1件完答、入力169・出力821、推定0.034192米ドル。親の実行環境を引き継ぐ助言を採用。入力ハッシュと採否は ../evidence/integrated-tb105/notes.md。
