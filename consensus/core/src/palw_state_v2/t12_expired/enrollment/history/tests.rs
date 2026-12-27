@@ -178,3 +178,54 @@ impl ConsensusApi for Chain {
         Ok(Arc::new(self.accepted[self.index(id)].clone()))
     }
 }
+
+// A verifier knows only the selected state and one live fee input.
+pub(in crate::palw_state_v2::t12_expired::enrollment) struct WireView {
+    parent: PalwChainStateV2,
+    source: TransactionOutpoint,
+    entry: UtxoEntry,
+    pub(in crate::palw_state_v2::t12_expired::enrollment) locked: bool,
+}
+impl WireView {
+    pub(in crate::palw_state_v2::t12_expired::enrollment) fn new(
+        parent: &PalwChainStateV2,
+        tx: &Transaction,
+        entry: &UtxoEntry,
+    ) -> Self {
+        Self { parent: parent.clone(), source: tx.inputs[0].previous_outpoint, entry: entry.clone(), locked: false }
+    }
+}
+impl ConsensusApi for WireView {
+    fn get_sink(&self) -> Hash64 {
+        self.parent.last_point().unwrap().block
+    }
+    fn pruning_import_status(&self) -> PruningImportResult<(PruningImportSessionStateV1, bool)> {
+        Ok((Default::default(), true))
+    }
+    fn is_consensus_in_transitional_ibd_state(&self) -> bool {
+        false
+    }
+    fn palw_tb1_recovery_anchor(&self, tip: Hash64, anchor: Hash64) -> io::Result<(Hash64, bool)> {
+        Ok((proposal::anchor(), tip == self.get_sink() && anchor == proposal::anchor()))
+    }
+    fn palw_tb1_read_schedule_state(
+        &self,
+        tip: Hash64,
+        block: Hash64,
+        visit: &mut dyn FnMut(&PalwChainStateV2) -> io::Result<()>,
+    ) -> io::Result<()> {
+        assert_eq!((tip, block), (self.get_sink(), self.get_sink()));
+        visit(&self.parent)
+    }
+    fn palw_locked_bond_outpoints_with_point_v1(
+        &self,
+    ) -> Result<(Hash64, u64, Vec<TransactionOutpoint>), crate::palw_state_v2::PalwStateV2Error> {
+        Ok((self.get_sink(), self.parent.last_point().unwrap().daa_score, if self.locked { vec![self.source] } else { vec![] }))
+    }
+    fn get_virtual_utxo_entry(&self, point: TransactionOutpoint) -> Option<UtxoEntry> {
+        (self.source == point).then(|| self.entry.clone())
+    }
+    fn palw_bond_payout_payload_v2(&self, _: crate::palw_state_v2::PalwBondKeyV2) -> Option<Hash64> {
+        None
+    }
+}

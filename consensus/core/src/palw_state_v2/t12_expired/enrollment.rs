@@ -23,6 +23,8 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use std::io;
 
 pub(super) mod history;
+mod wire;
+pub use wire::ReviewContract;
 
 const SEAT: &[u8] = b"TB1/T12/expired-keys/seat/v1/";
 // At most four rows in this incident, independent of the number of submitted
@@ -213,34 +215,11 @@ fn check_payment(
     tx: &Transaction,
     entry: UtxoEntry,
 ) -> io::Result<()> {
-    let payment = Payment::from_tx(tx)?;
-    let cost = plan.costs.get(index).ok_or_else(invalid)?;
-    if plan.ids[index] != payment.tx
-        || cost.payload != tx.payload.len() as u64
+    let expected = plan.costs.get(index).ok_or_else(invalid)?;
+    if plan.ids[index] != tx.id()
         || plan.parent.daa_score > parent.daa_score
         || plan.parent.blue_score > parent.blue_score
-        || entry.block_daa_score > plan.parent.daa_score
-        || (entry.is_coinbase
-            && !crate::dns_finality::coinbase_spend_settled(
-                entry.block_daa_score,
-                plan.parent.daa_score,
-                params.coinbase_spend_maturity(),
-                None,
-            ))
-        || entry.script_public_key != tx.outputs[0].script_public_key
-        || cost.fee == 0
-        || entry.amount.checked_sub(tx.outputs[0].value) != Some(cost.fee)
-        || tx.mass() != cost.storage
-    {
-        return Err(invalid());
-    }
-    let calc = crate::mass::MassCalculator::new_with_consensus_params(params);
-    let mass = calc.calc_non_contextual_masses(tx);
-    let populated = PopulatedTransaction::new(tx, vec![entry]);
-    if mass.compute_mass != cost.compute
-        || mass.transient_mass != cost.transient
-        || calc.calc_contextual_masses(&populated).is_none_or(|m| m.storage_mass != cost.storage)
-        || crate::mldsa87_primitives::authenticated_first_payer(&populated).is_none()
+        || wire::measure(params, &plan.parent, tx, entry)? != *expected
     {
         return Err(invalid());
     }
@@ -261,18 +240,41 @@ pub fn review_carrier(
     plan: &Transport,
     tx: &Transaction,
 ) -> io::Result<EnrollmentReview> {
+    review_at_tip(native, params, state, at, extras, rule, draft, Some(plan), tx)
+}
+
+// Only wallet preflight may report an already selected receipt as a no-op.
+// A block candidate must have an independent, currently unspent input.
+fn review_at_tip(
+    native: &dyn crate::api::ConsensusApi,
+    params: &Params,
+    state: &PalwChainStateV2,
+    at: &PalwBlockContextV2,
+    extras: &PalwTransitionExtrasV1,
+    rule: Hash64,
+    draft: &Draft,
+    wallet: Option<&Transport>,
+    tx: &Transaction,
+) -> io::Result<EnrollmentReview> {
     pinned(native, state, || {
         let set = Enrollment::restore(state, Parts::open(params, state, rule, draft, at)?)?;
         let parent = state.last_point().ok_or_else(invalid)?;
-        if draft.id()? != plan.reference[0]
-            || (plan.parent.block != parent.block
-                && !native.is_chain_ancestor_of(plan.parent.block, parent.block).map_err(io::Error::other)?)
-            || set.receipts.iter().enumerate().any(|(i, r)| r.is_some_and(|r| r.payment.tx != plan.ids[i]))
-        {
-            return Err(invalid());
+        if let Some(plan) = wallet {
+            if draft.id()? != plan.reference[0]
+                || (plan.parent.block != parent.block
+                    && !native.is_chain_ancestor_of(plan.parent.block, parent.block).map_err(io::Error::other)?)
+                || set.receipts.iter().enumerate().any(|(i, r)| r.is_some_and(|r| r.payment.tx != plan.ids[i]))
+            {
+                return Err(invalid());
+            }
         }
         let index = if tx.payload.starts_with(CLOSE) {
-            if set.parts.reference()? != plan.reference {
+            if let Some(plan) = wallet {
+                if set.parts.reference()? != plan.reference {
+                    return Err(invalid());
+                }
+            }
+            if tx.payload.len() != CLOSE.len() + DRAFT + 320 {
                 return Err(invalid());
             }
             4
@@ -286,7 +288,7 @@ pub fn review_carrier(
             if let Some(receipt) = set.receipts[i] {
                 // A selected input has already been spent. Only a byte-identical
                 // local observation is a no-op; it cannot authorize submission.
-                if Payment::from_tx(tx)? != receipt.payment {
+                if wallet.is_none() || Payment::from_tx(tx)? != receipt.payment {
                     return Err(invalid());
                 }
                 return Ok(EnrollmentReview::AlreadySelected { seat: row.seat });
@@ -307,18 +309,12 @@ pub fn review_carrier(
             Ok((daa, native.get_virtual_utxo_entry(source).ok_or_else(invalid)?))
         };
         let before = read()?;
-        check_payment(params, parent, plan, index, tx, before.1.clone())?;
-        let result = if index == 4 {
-            let packets = set.close(tx)?;
-            EnrollmentReview::Close(review_inner(params, state, at, extras, rule, draft, packets, Some(set.opening(tx)?), |p| {
-                native.get_virtual_utxo_entry(*p).map(|e| e.amount)
-            })?)
+        if let Some(plan) = wallet {
+            check_payment(params, parent, plan, index, tx, before.1.clone())?;
         } else {
-            let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { return Err(invalid()) };
-            let mut b =
-                TransitionBuilder::try_new(state, &bundle.state, false, false, false, false, extras).map_err(io::Error::other)?;
-            set.stage(&mut b, at, tx)?
-        };
+            wire::measure(params, parent, tx, before.1.clone())?;
+        }
+        let result = set.trial(params, state, at, extras, rule, tx, |p| native.get_virtual_utxo_entry(*p).map(|e| e.amount))?;
         if read()? != before {
             return Err(io::ErrorKind::WouldBlock.into());
         }
@@ -421,6 +417,18 @@ pub(super) fn exercise(params: &Params, incident: &super::Incident, draft: &Draf
         bond.payout_payload = seat.operator;
         assert!(parent.bonds.insert(seat.bond, bond).is_none());
     }
+    let descriptor = borsh::to_vec(draft).unwrap();
+    let id = draft.id().unwrap();
+    let decode = |bytes: &[u8]| ReviewContract::decode(draft.rules, draft.fence, id, bytes);
+    assert!(ReviewContract::decode(h(42), draft.fence, id, &descriptor).is_err());
+    assert!(ReviewContract::decode(draft.rules, draft.fence + 1, id, &descriptor).is_err());
+    assert!(ReviewContract::decode(draft.rules, draft.fence, h(42), &descriptor).is_err());
+    assert!(decode(&descriptor[1..]).is_err());
+    let mut altered = descriptor.clone();
+    *altered.last_mut().unwrap() ^= 1;
+    assert!(decode(&altered).is_err());
+    assert!(decode(&[descriptor.as_slice(), &[0]].concat()).is_err());
+    let contract = decode(&descriptor).unwrap();
     let mut chain = history::tests::Chain::default();
     let start = parent.state_root();
     let mut changes = Vec::new();
@@ -439,6 +447,19 @@ pub(super) fn exercise(params: &Params, incident: &super::Incident, draft: &Draf
         accepted[i] = true;
         let status = read(&parent).unwrap().stage(&mut b, &next, &original).unwrap();
         assert_eq!(status, EnrollmentReview::Part { seat: i as u8, received: accepted });
+        // A verifier with no wallet and no Transport sees the same transition.
+        let parent_id = parent.last_point().unwrap().block;
+        let mut view = history::tests::WireView::new(&parent, &original, &entry);
+        let check = |v: &history::tests::WireView, t: &Transaction| contract.review_wire(v, params, parent_id, &next, &extras, t);
+        assert_eq!(check(&view, &original).unwrap(), status);
+        view.locked = true;
+        assert!(check(&view, &original).is_err());
+        view.locked = false;
+        let mut altered = original.clone();
+        altered.inputs[0].signature_script[100] ^= 1;
+        altered.finalize();
+        assert!(check(&view, &altered).is_err());
+        assert!(check(&view, &close).is_err());
         let other = part((i + 1) % 4, 9);
         assert!(read(&parent).unwrap().stage(&mut b, &next, &other).is_err());
         let (after, delta) = finish(b, next, 11 + offset as u64);
@@ -451,6 +472,8 @@ pub(super) fn exercise(params: &Params, incident: &super::Incident, draft: &Draf
             read(&replay).unwrap().stage(&mut retry, &later, &original).unwrap(),
             EnrollmentReview::AlreadySelected { seat: i as u8 }
         );
+        let view = history::tests::WireView::new(&replay, &original, &entry);
+        assert!(contract.review_wire(&view, params, next.block, &later, &extras, &original).is_err());
         let mut changed = original.clone();
         changed.inputs[0].signature_script[100] ^= 1;
         changed.finalize();
@@ -466,6 +489,9 @@ pub(super) fn exercise(params: &Params, incident: &super::Incident, draft: &Draf
     let all = read(&parent).unwrap();
     assert_eq!(all.close(&close).unwrap(), verified.packets().unwrap());
     let activation = chain.append(params, &parent, Some(close.clone()));
+    let view = history::tests::WireView::new(&parent, &close, &entry);
+    // Fee data alone cannot prove four fresh collateral lots.
+    assert!(contract.review_wire(&view, params, parent.last_point().unwrap().block, &activation, &extras, &close).is_err());
     let restored = super::origin::exercise(
         params,
         incident,

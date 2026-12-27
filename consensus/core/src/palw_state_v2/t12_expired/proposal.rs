@@ -35,7 +35,7 @@ pub(super) const PACKET: usize = BODY_LEN + 2 * SIG + 3 * CHANNEL_ROW;
 
 /// The candidate rule digest is externally pinned in a future versioned
 /// profile, never inferred from a proposal by its submitter.
-#[derive(Clone, BorshSerialize)]
+#[derive(Clone, BorshSerialize, borsh::BorshDeserialize)]
 pub struct Draft {
     pub incident: Hash64,
     pub rules: Hash64,
