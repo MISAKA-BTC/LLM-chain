@@ -164,3 +164,58 @@ pub(super) fn packet_id(id: Hash64, i: usize, packet: &[u8]) -> Hash64 {
             .into(),
     )
 }
+
+/// Public inputs only, in the original four-seat order. The independent
+/// commitment binds the operator, Bond, seat and purpose order from custody.
+pub struct PublicSeat<'a> {
+    pub commitment: Hash64,
+    pub signing: &'a [u8; 2592],
+    pub channels: [&'a [u8; 2592]; 3],
+}
+
+impl Draft {
+    /// Read-only review before freezing a proposed profile. No proof of
+    /// possession, owner consent, fee reservation or assignment is produced.
+    pub fn preview(
+        prior: &Params,
+        state: &PalwChainStateV2,
+        fence: u64,
+        origin: u64,
+        blue: u64,
+        public: &[PublicSeat<'_>; 4],
+    ) -> io::Result<Self> {
+        use super::{EnrollmentFence, proposal};
+        use crate::palw_state_v2::palw_operator_id_v2;
+        let incident = selected(prior, state)?.ok_or_else(invalid)?;
+        let draft = Self::derive(
+            &incident,
+            EnrollmentFence::rule_id(),
+            fence,
+            origin,
+            blue,
+            proposal::anchor(),
+            public.each_ref().map(|p| p.commitment),
+        )?;
+        let id = draft.id()?;
+        let mut audit = Parts::from_parent(state, &incident, &draft, id)?;
+        for (i, input) in public.iter().enumerate() {
+            let seat = incident.original_owners()[i];
+            if palw_operator_id_v2(audit.owners[i]) != seat.operator || input.channels.iter().any(|k| **k == [0; 2592]) {
+                return Err(invalid());
+            }
+            let binding = CommonDutyKeyBinding {
+                network: incident.network,
+                assignment: id,
+                seat: i as u8,
+                operator: seat.operator,
+                bond: seat.bond,
+                signing_key: *input.signing,
+                channels: input.channels.map(|k| channel_commitment(k)),
+            };
+            audit.exclude_selected_keys(i, &borsh::to_vec(&binding)?)?;
+        }
+        // Reuse the actual release validation. Discard the candidate Params.
+        EnrollmentFence::candidate(prior, state, fence, id, &borsh::to_vec(&draft)?)?;
+        Ok(draft)
+    }
+}

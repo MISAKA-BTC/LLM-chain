@@ -26,7 +26,7 @@ pub use enrollment::native::{EnrollmentFault, NativeEnrollment, native_enrollmen
 pub use enrollment::{
     CheckedEnrollment, EnrollmentReview, RestoredEnrollment, ReviewContract, check_local_relay, restore_local_state, review_carrier,
 };
-pub(crate) use enrollment::{IncidentFrames, SavedRoute};
+pub(crate) use enrollment::{IncidentFrames, SavedRoute, check_pinned_rpc, decode_pinned_rpc};
 pub use fence::EnrollmentFence;
 pub(crate) use fence::apply_release;
 mod origin;
@@ -35,7 +35,7 @@ pub(crate) use origin::VerifiedStart;
 pub(crate) use origin::{check_joint_window, selected_epoch, selected_paid_ready};
 mod parts;
 mod transport;
-pub use parts::Parts;
+pub use parts::{Parts, PublicSeat};
 pub use transport::{Cost, FeeInput, Transport};
 mod proposal;
 pub use proposal::{Draft, FundingReview, Review, review};

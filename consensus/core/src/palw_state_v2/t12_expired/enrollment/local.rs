@@ -25,7 +25,22 @@ fn decode(bytes: &[u8]) -> io::Result<PalwStateCarriageV2> {
     Ok(carriage)
 }
 
-fn check(params: &Params, block: Hash64, state: &PalwChainStateV2) -> io::Result<()> {
+// RPC clients opt into the incident grammar only with the exact compiled
+// profile. The caller must still verify both roots and the selected point.
+pub(crate) fn decode_pinned_rpc(
+    params: &Params,
+    block: Hash64,
+    bytes: &[u8],
+) -> io::Result<(PalwStateCarriageV2, Option<crate::palw_native_resource_v1::NativeDemandLeaseV1>)> {
+    if params.palw_t12_enrollment.is_none() || !profile(params) {
+        return Err(invalid());
+    }
+    let frame = preflight_carriage_route_v1::<LocalRoute>(bytes, bytes.len() as u64)?;
+    let lease = reserve_native_wire_v1(block, &frame).map_err(|_| io::Error::other("T12 RPC restore exceeds native resources"))?;
+    Ok((decode(bytes)?, lease))
+}
+
+pub(crate) fn check(params: &Params, block: Hash64, state: &PalwChainStateV2) -> io::Result<()> {
     let fence = params.palw_t12_enrollment.as_ref().ok_or_else(invalid)?;
     let Some(route) = state.kernel_route.as_ref() else { return Ok(()) };
     let present = route

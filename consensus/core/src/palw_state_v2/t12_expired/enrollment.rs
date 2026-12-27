@@ -32,6 +32,7 @@ pub(super) mod capacity;
 mod checkpoint;
 mod local;
 pub use local::restore_local_state;
+pub(crate) use local::{check as check_pinned_rpc, decode_pinned_rpc};
 pub(super) mod history;
 mod rows;
 pub use checkpoint::RestoredEnrollment;

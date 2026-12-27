@@ -29,6 +29,47 @@ impl Chain {
     pub(in crate::palw_state_v2::t12_expired::enrollment) fn candidate(&self) -> &Block {
         self.blocks.last().unwrap()
     }
+    fn verify_rpc(&self, prior: &Params, active: &Params) {
+        use crate::{
+            palw_fork_choice_commitment_v1::PalwForkChoiceOpeningV1, palw_state_carriage_rpc_v1::*, palw_state_v2::PalwStateCarriageV2,
+        };
+        // Four partial enrollment cuts and the closed contract. Genesis of
+        // the synthetic history has no authenticated incoming parent header.
+        assert_eq!(self.blocks.len(), 6);
+        for i in 1..self.blocks.len() {
+            let state = &self.states[i];
+            let bytes = borsh::to_vec(&PalwStateCarriageV2::from_state(state)).unwrap();
+            let mut page = PalwStateCarriagePageV1 {
+                header: (*self.blocks[i].header).clone(),
+                parent_header: (*self.blocks[i - 1].header).clone(),
+                fork_choice: PalwForkChoiceOpeningV1::of(state),
+                state_root: Hash64::default(),
+                total_bytes: bytes.len() as u64,
+                offset: 0,
+                bytes: Vec::new(),
+            };
+            let read = |params: &Params, first: &PalwStateCarriagePageV1, bytes: &[u8]| {
+                let mut reader = PalwStateCarriageAssemblerV1::new(self.blocks[i].hash(), first, first.total_bytes)?;
+                let mut part = first.clone();
+                for chunk in bytes.chunks(8192) {
+                    part.offset = reader.cursor();
+                    part.bytes = chunk.to_vec();
+                    reader.push(&part)?;
+                }
+                reader.finish(params)
+            };
+            let verified = read(active, &page, &bytes).unwrap_or_else(|e| panic!("RPC cut {i}: {e}"));
+            assert_eq!(verified.parent, self.blocks[i - 1].hash());
+            assert_eq!(verified.state_root, state.state_root());
+            assert_eq!(verified.carriage, bytes);
+            drop(verified);
+            assert!(read(prior, &page, &bytes).is_err());
+            assert!(read(active, &page, &bytes[1..]).is_err());
+            page.fork_choice.as_mut().unwrap().inner_root = Hash64::default();
+            assert!(read(active, &page, &bytes).is_err());
+        }
+    }
+
     fn index(&self, id: Hash64) -> usize {
         self.blocks.iter().position(|b| b.hash() == id).unwrap()
     }
@@ -111,6 +152,7 @@ impl Chain {
         assert!(matches!(project(&self),Err(e) if e.kind()==io::ErrorKind::WouldBlock));
         self.states.pop();
         let tip = self.append(params, &after, None);
+        self.verify_rpc(params, configured);
         let mut live = after;
         live.last_point = Some(tip);
         self.states.push(live);

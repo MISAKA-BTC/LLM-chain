@@ -30,14 +30,7 @@ fn bond(pubkey: Vec<u8>, operator_id: Hash64, collateral: u64) -> PalwBondStateV
     }
 }
 
-#[test]
-fn genesis_owners_can_review_capacity_but_test_keys_cannot_consent_for_them() {
-    let params = params();
-    let (parent, at) = blocks();
-    let mut state = public_rows();
-    state.last_point = Some(parent);
-    let incident = selected(&params, &state).unwrap().unwrap();
-    let (draft, _, proofs) = signed_test_material(&incident);
+fn add_genesis_owners(params: &Params, state: &mut PalwChainStateV2, draft: &Draft) -> std::collections::BTreeMap<PalwBondKeyV2, u64> {
     let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { panic!() };
     let mut inputs = std::collections::BTreeMap::new();
     for seat in &draft.terms.seats {
@@ -58,6 +51,18 @@ fn genesis_owners_can_review_capacity_but_test_keys_cannot_consent_for_them() {
         state.bonds.insert(seat.bond, row);
         inputs.insert(seat.bond, collateral);
     }
+    inputs
+}
+
+#[test]
+fn genesis_owners_can_review_capacity_but_test_keys_cannot_consent_for_them() {
+    let params = params();
+    let (parent, at) = blocks();
+    let mut state = public_rows();
+    state.last_point = Some(parent);
+    let incident = selected(&params, &state).unwrap().unwrap();
+    let (draft, _, proofs) = signed_test_material(&incident);
+    let inputs = add_genesis_owners(&params, &mut state, &draft);
     let extras = PalwTransitionExtrasV1 {
         common_role_release_v2: params.palw_common_role_release_v2_active_at(at.daa_score),
         ..Default::default()
@@ -154,4 +159,85 @@ fn consent_lots_reservation_and_start_commit_or_rollback_together() {
     assert_eq!(back.state_root(), root);
     assert!(back.tb1_cohort_authority(id).unwrap().is_none());
     assert_eq!(apply_delta_v2(&back, &delta, policy).unwrap().state_root(), after.state_root());
+}
+
+fn preview_test(data: &[u8]) {
+    use super::super::{Parts, PublicSeat};
+    let prior = params();
+    let mut state = public_rows();
+    let incident = selected(&prior, &state).unwrap().unwrap();
+    assert_eq!(data.len(), 4 * (64 + 4 * 2592));
+    let mut keys: [PublicSeat<'_>; 4] = std::array::from_fn(|i| {
+        let frame = &data[i * (64 + 4 * 2592)..];
+        let key = |n: usize| frame[64 + n * 2592..64 + (n + 1) * 2592].try_into().unwrap();
+        PublicSeat {
+            commitment: Hash64::from_bytes(frame[..64].try_into().unwrap()),
+            signing: key(0),
+            channels: std::array::from_fn(|j| key(1 + j)),
+        }
+    });
+    // Deliberately synthetic calendar, no public activation point.
+    let old = Draft::derive(
+        &incident,
+        super::super::EnrollmentFence::rule_id(),
+        40000,
+        40000,
+        150000,
+        anchor(),
+        keys.each_ref().map(|k| k.commitment),
+    )
+    .unwrap();
+    let preview = |s: &PalwChainStateV2, k: &[PublicSeat<'_>; 4]| Draft::preview(&prior, s, 40000, 40000, 150000, k);
+    assert!(preview(&state, &keys).is_err());
+    add_genesis_owners(&prior, &mut state, &old);
+    let root = state.state_root();
+    let checked = preview(&state, &keys).unwrap();
+    let id = checked.id().unwrap();
+    assert_eq!(id, old.id().unwrap());
+    assert_eq!(Parts::from_parent(&state, &incident, &checked, id).unwrap().received(), [false; 4]);
+    keys.swap(1, 3);
+    assert!(preview(&state, &keys).is_err());
+    keys.swap(1, 3);
+    keys[0].channels.swap(0, 1);
+    assert!(preview(&state, &keys).is_err());
+    keys[0].channels.swap(0, 1);
+    keys[3].signing = keys[0].signing;
+    assert!(preview(&state, &keys).is_err());
+    assert_eq!(root, state.state_root());
+}
+
+#[test]
+fn review_unsigned_seats_against_original_bonds() {
+    use crate::palw_tb1::common_keys::{CommonDutyKeyBinding, channel_commitment};
+    let incident = selected(&params(), &public_rows()).unwrap().unwrap();
+    let mut data = Vec::new();
+    for (i, seat) in incident.original_owners().iter().enumerate() {
+        let pk = |j: usize| -> [u8; 2592] {
+            libcrux_ml_dsa::ml_dsa_87::generate_key_pair([(i * 4 + j + 1) as u8; 32]).verification_key.as_slice().try_into().unwrap()
+        };
+        let b = CommonDutyKeyBinding {
+            network: incident.network,
+            assignment: Hash64::default(),
+            seat: i as u8,
+            bond: seat.bond,
+            operator: seat.operator,
+            signing_key: pk(0),
+            channels: std::array::from_fn(|j| channel_commitment(&pk(1 + j))),
+        };
+        data.extend_from_slice(b.successor_key_commitment().as_byte_slice());
+        for j in 0..4 {
+            data.extend_from_slice(&pk(j));
+        }
+    }
+    preview_test(&data);
+}
+
+#[test]
+#[ignore = "offline operator review with four public key sets, no private keys"]
+fn review_external_unsigned_seats() {
+    let path = std::env::var_os("T12_PUBLIC_SEAT_FIXTURE").unwrap();
+    let file = std::fs::File::open(path).unwrap();
+    let mut data = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::Read::take(file, 41729), &mut data).unwrap();
+    preview_test(&data);
 }
