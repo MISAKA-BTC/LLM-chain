@@ -328,6 +328,11 @@ impl CommonDutySettings {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct OverrideParams {
+    /// Select a compiled and independently reviewed release by contract ID.
+    /// The overlay carries no calendar, keys or transaction body for this rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palw_t12_enrollment_id: Option<crate::Hash64>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub palw_common_duty: Option<CommonDutySettings>,
 
@@ -440,6 +445,7 @@ impl From<Params> for OverrideParams {
             palw_tb1_generation: p.palw_tb1_generation,
             palw_first_lead_t12: p.palw_first_lead_t12,
             palw_t12_g14_roles: p.palw_t12_g14_roles,
+            palw_t12_enrollment_id: p.palw_t12_enrollment.as_ref().map(|f| f.id()),
             palw_t12_model_authority: p.palw_t12_model_authority,
             palw_mad2_first: p.palw_mad2_first,
             palw_public_court: p.palw_public_court,
@@ -7208,6 +7214,7 @@ impl Params {
             return Err("cannot reconfigure a pinned T12 enrollment".into());
         }
         let release = overrides.palw_common_duty.and_then(|duty| duty.common_role_release_v2);
+        let enrollment_id = overrides.palw_t12_enrollment_id;
         let roles = overrides.palw_t12_g14_roles.or(self.palw_t12_g14_roles);
         if self.palw_t12_g14_roles.is_some() && roles != self.palw_t12_g14_roles {
             return Err("cannot replace an installed Testnet12 G14 role fence".into());
@@ -7738,6 +7745,10 @@ impl Params {
         configured.palw_t12_g14_roles = roles;
         if roles.is_some() || generation.is_some() || first_lead.is_some() || authority.is_some() {
             configured.validate_palw_v2().map_err(|error| error.to_string())?;
+        }
+        if let Some(id) = enrollment_id {
+            return crate::palw_state_v2::t12_expired::apply_release(&configured, id)
+                .map_err(|why|format!("unavailable or inconsistent T12 enrollment release: {why}"));
         }
         Ok(configured)
     }

@@ -3,6 +3,8 @@
 use super::*;
 use crate::palw_state_v2::PalwBlockContextV2;
 use std::sync::Arc;
+mod release;
+pub(crate) use release::apply_release;
 
 pub struct EnrollmentFence {
     contract: Hash64,
@@ -46,12 +48,16 @@ impl EnrollmentFence {
             return Err(invalid());
         }
         let incident = selected(prior, state)?.ok_or_else(invalid)?;
+        Self::from_calendar(prior, (&incident).into(), fence, id, bytes)
+    }
+
+    fn from_calendar(prior: &Params, calendar: proposal::Calendar<'_>, fence: u64, id: Hash64, bytes: &[u8]) -> io::Result<Params> {
         let checked = ReviewContract::decode(Self::rule_id(), fence, id, bytes)?;
         let draft = &checked.draft;
         let blue = draft.terms.plan.rounds[0].vss_and_freeze_blue[0].checked_sub(135).ok_or_else(invalid)?;
         let start =
             PalwBlockContextV2 { block: Hash64::default(), daa_score: draft.terms.valid_from_daa, blue_score: blue, subsidy: 0 };
-        if draft.check(&incident, Self::rule_id(), &start)? != id {
+        if draft.check_calendar(calendar, Self::rule_id(), &start)? != id {
             return Err(invalid());
         }
         crate::palw_tb1::common_rebootstrap::review_edge_calendar(&draft.terms, prior, blue).map_err(io::Error::other)?;

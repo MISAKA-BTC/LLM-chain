@@ -28,6 +28,7 @@ pub use enrollment::{
 };
 pub(crate) use enrollment::{IncidentFrames, SavedRoute};
 pub use fence::EnrollmentFence;
+pub(crate) use fence::apply_release;
 mod origin;
 pub use origin::ServiceReview;
 pub(crate) use origin::VerifiedStart;

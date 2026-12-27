@@ -44,11 +44,37 @@ pub struct Draft {
     pub terms: CommonRecovery,
     pub keys: [Hash64; 4],
 }
+// The calendar is public source data, not evidence of custody or of a
+// selected branch. No authority or owner credentials can be built from it.
+#[derive(Clone, Copy)]
+pub(super) struct Calendar<'a> {
+    pub id: Hash64,
+    pub initial: &'a CommonRecovery,
+    pub generation_rule: Hash64,
+}
+impl<'a> From<&'a Incident> for Calendar<'a> {
+    fn from(incident: &'a Incident) -> Self {
+        Self { id: incident.id, initial: &incident.initial, generation_rule: incident.generation_rule }
+    }
+}
+
 impl Draft {
     /// Fix the new calendar before any signatures. A later inclusion cannot
     /// slide a deadline. No owner, role order, or credential is caller-selected.
     pub fn derive(
         incident: &Incident,
+        rule: Hash64,
+        fence: u64,
+        origin: u64,
+        blue: u64,
+        anchor: Hash64,
+        keys: [Hash64; 4],
+    ) -> io::Result<Self> {
+        Self::derive_calendar(incident.into(), rule, fence, origin, blue, anchor, keys)
+    }
+
+    fn derive_calendar(
+        incident: Calendar<'_>,
         rule: Hash64,
         fence: u64,
         origin: u64,
@@ -101,6 +127,10 @@ impl Draft {
     }
 
     pub(super) fn check(&self, incident: &Incident, rule: Hash64, at: &PalwBlockContextV2) -> io::Result<Hash64> {
+        self.check_calendar(incident.into(), rule, at)
+    }
+
+    pub(super) fn check_calendar(&self, incident: Calendar<'_>, rule: Hash64, at: &PalwBlockContextV2) -> io::Result<Hash64> {
         let t = &self.terms;
         let a = t.valid_from_daa;
         let plus = |offset| a.checked_add(offset).ok_or_else(invalid);
@@ -140,7 +170,7 @@ impl Draft {
         // A recomputed schedule hash alone does not require the approved
         // spacing of all three rounds or the downstream ROLE policy.
         let blue = t.plan.rounds[0].vss_and_freeze_blue[0].checked_sub(135).ok_or_else(invalid)?;
-        let canonical = Self::derive(incident, rule, self.fence, a, blue, anchor(), self.keys)?;
+        let canonical = Self::derive_calendar(incident, rule, self.fence, a, blue, anchor(), self.keys)?;
         if borsh::to_vec(&canonical)? != borsh::to_vec(self)? {
             return Err(invalid());
         }
