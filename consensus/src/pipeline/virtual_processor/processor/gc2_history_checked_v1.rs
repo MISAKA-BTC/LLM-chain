@@ -95,6 +95,10 @@ impl VirtualStateProcessor {
         crate::model::stores::gc2_bootstrap::installed(profile)
     }
 
+    pub(crate) fn checked_history_scope_v1(&self) -> io::Result<kaspa_consensus_core::api::ChainHistoryScopeV1> {
+        Ok(self.palw_historical_view_checked_v1()?.chain_history_scope_v1())
+    }
+
     pub(crate) fn gc2_checked_history_read_v1<T>(&self, read: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
         let view = self.palw_historical_view_checked_v1()?;
         let result = read();

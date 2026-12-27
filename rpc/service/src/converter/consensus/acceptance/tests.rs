@@ -97,7 +97,7 @@ fn reorg_page_keeps_the_join_and_acceptance_order_or_returns_the_read_error() {
     assert_eq!(page.delta.removed, vec![h(11), h(10)]);
     assert_eq!(page.groups[0].len(), 3);
     assert_eq!(page.ids()[0].accepted_transaction_ids, vec![h(8), h(1)]);
-    let mut next = path(&db, h(11), 3, 0).unwrap();
+    let mut next = path(&db, h(11), 3, 0, None).unwrap();
     assert!(same_prefix(&page.delta, &next));
     next.added[0] = h(99);
     assert!(!same_prefix(&page.delta, &next));
@@ -173,8 +173,99 @@ fn confirmation_cut_uses_the_same_selected_branch_and_blue_score() {
     sink.blue_score = 13;
     sink.finalize();
     let mut db = Chain { sink: Arc::new(sink), added: Arc::new(block), on_chain: true };
-    assert_eq!(path(&db, h(1), 1, 2).unwrap().added, vec![db.added.hash]);
-    assert!(path(&db, h(1), 1, 3).unwrap().added.is_empty());
+    assert_eq!(path(&db, h(1), 1, 2, None).unwrap().added, vec![db.added.hash]);
+    assert!(path(&db, h(1), 1, 3, None).unwrap().added.is_empty());
     db.on_chain = false;
-    assert!(path(&db, h(1), 1, 2).is_err());
+    assert!(path(&db, h(1), 1, 2, None).is_err());
+}
+
+struct LongPage {
+    view: VirtualChainStampV1,
+    calls: std::sync::atomic::AtomicUsize,
+    headers: Vec<Arc<Header>>,
+    data: Vec<Arc<AcceptanceData>>,
+    removed: Vec<BlockHash>,
+    importing: bool,
+}
+
+impl LongPage {
+    fn new() -> Self {
+        let mut join = Header::from_precomputed_hash(h(0), vec![h(90)]);
+        join.finalize();
+        let mut headers = vec![Arc::new(join)];
+        let mut data = vec![];
+        for n in 1..=20 {
+            let parent = headers.last().unwrap();
+            let mut child = Header::from_precomputed_hash(h(0), vec![parent.hash]);
+            child.blue_score = n;
+            child.accepted_id_merkle_root = chained_accepted_id_root(parent.accepted_id_merkle_root, vec![h(n)]);
+            child.finalize();
+            data.push(Arc::new(vec![group(parent.hash, vec![entry(n, 0)])]));
+            headers.push(Arc::new(child));
+        }
+        let view = VirtualChainStampV1 {
+            generation: 7,
+            sink: headers.last().unwrap().hash,
+            history: kaspa_consensus_core::api::ChainHistoryScopeV1 { import_epoch: 1, pruning_point: h(90) },
+            retention_root: h(89),
+        };
+        Self { view, headers, data, calls: Default::default(), removed: vec![], importing: false }
+    }
+}
+
+impl ConsensusApi for LongPage {
+    fn is_consensus_in_transitional_ibd_state(&self) -> bool { self.importing }
+    fn virtual_chain_stamp_v1(&self) -> ConsensusResult<Option<VirtualChainStampV1>> { Ok(Some(self.view)) }
+    fn get_virtual_chain_from_block(&self, from: BlockHash, limit: Option<usize>) -> ConsensusResult<ChainPath> {
+        assert_eq!(from, self.headers[0].hash);
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let added = self.headers.iter().skip(1).take(limit.unwrap()).map(|row| row.hash).collect();
+        Ok(ChainPath { added, removed: self.removed.clone() })
+    }
+    fn get_header(&self, block: BlockHash) -> ConsensusResult<Arc<Header>> {
+        self.headers.iter().find(|row| row.hash == block).cloned().ok_or(ConsensusError::HeaderNotFound(block))
+    }
+    fn get_blocks_acceptance_data(&self, blocks: &[BlockHash], _: Option<usize>) -> ConsensusResult<Vec<Arc<AcceptanceData>>> {
+        Ok(self.data[..blocks.len()].to_vec())
+    }
+}
+
+#[test]
+fn stable_full_page_uses_one_walk_with_or_without_groups_and_with_blue_cut() {
+    for include_data in [false, true] {
+        for (confirmations, count) in [(0, 4), (1, 4), (16, 3), (20, 0)] {
+            let db = LongPage::new();
+            let page = AcceptancePage::read(&db, db.headers[0].hash, 4, confirmations, include_data).unwrap();
+            assert_eq!(page.ids().len(), if include_data { count } else { 0 });
+            assert_eq!(page.finish_read(&db).unwrap().added.len(), count);
+            assert_eq!(db.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        }
+    }
+}
+
+#[test]
+fn page_rechecks_supplied_paths_and_aba_but_never_crosses_import_or_retention() {
+    for change in 0..8 {
+        let mut db = LongPage::new();
+        let mut page = AcceptancePage::read(&db, db.headers[0].hash, 4, 0, true).unwrap();
+        match change {
+            0 => { page.origin.read_here = false; page.delta.added[0] = h(77); }
+            1 => { db.view.generation += 2; db.removed.push(h(88)); }
+            2 => db.view.history.import_epoch += 1,
+            3 => db.view.history.pruning_point = h(22),
+            4 => db.view.retention_root = h(23),
+            5 => db.importing = true,
+            6 => { db.view.generation += 1; db.view.sink = h(32); }
+            _ => { db.view.generation += 1; db.headers.swap(1, 2); }
+        }
+        let result = page.finish_read(&db);
+        match change {
+            5 => assert!(matches!(result, Err(RpcError::ConsensusInTransitionalIbdState))),
+            6 => assert_eq!(result.unwrap().added.len(), 4),
+            _ => assert!(matches!(result, Err(RpcError::ConsensusError(ConsensusError::History(
+                kaspa_consensus_core::errors::consensus::HistoryReadV1::GenerationChanged, _
+            ))))),
+        }
+        assert_eq!(db.calls.load(std::sync::atomic::Ordering::SeqCst), if matches!(change, 2..=5) { 1 } else { 2 });
+    }
 }

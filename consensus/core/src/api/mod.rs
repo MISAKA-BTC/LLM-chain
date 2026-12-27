@@ -240,6 +240,16 @@ pub struct ChainHistoryScopeV1 {
     pub pruning_point: BlockHash,
 }
 
+/// Local identity of one checked chain publication and its readable history.
+/// Only comparable within a single consensus session. Never a wire cursor.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct VirtualChainStampV1 {
+    pub generation: u64,
+    pub sink: BlockHash,
+    pub history: ChainHistoryScopeV1,
+    pub retention_root: BlockHash,
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub enum ChainAncestorSliceV1 {
     Complete(bool),
@@ -2183,6 +2193,12 @@ pub trait ConsensusApi: Send + Sync {
 
     fn estimate_block_count(&self) -> BlockCount {
         unimplemented!()
+    }
+
+    /// A matching pair brackets a path read on this session. Backends without
+    /// a publication counter must return None and let callers re-read the path.
+    fn virtual_chain_stamp_v1(&self) -> ConsensusResult<Option<VirtualChainStampV1>> {
+        Ok(None)
     }
 
     /// Gets the virtual chain paths from `low` to the `sink` hash, or until `chain_path_added_limit` is reached

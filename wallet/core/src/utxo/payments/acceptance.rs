@@ -20,7 +20,7 @@ fn origin(payment: &Payment, data: &RpcOptionalTransactionVerboseData) -> Result
 }
 
 async fn check_source(rpc: &DynRpcApi, payment: &Payment, source: TransactionId) -> Result<()> {
-    let raw = rpc.get_block(source, true).await.map_err(|_| Error::PaymentHistoryUnavailable("paymentSourceMissing"))?;
+    let raw = rpc.get_block(source, true).await.map_err(|e| super::payment_history_failure(e, "paymentSourceMissing"))?;
     if raw.header.hash != source {
         return Err(mismatch());
     }
@@ -35,7 +35,7 @@ async fn check_source(rpc: &DynRpcApi, payment: &Payment, source: TransactionId)
 }
 
 async fn parent(rpc: &DynRpcApi, block: TransactionId, selected: bool) -> Result<TransactionId> {
-    let raw = rpc.get_block(block, false).await.map_err(|_| Error::PaymentHistoryUnavailable("selectedParentMissing"))?;
+    let raw = rpc.get_block(block, false).await.map_err(|e| super::payment_history_failure(e, "selectedParentMissing"))?;
     let header = Header::try_from(&raw.header).map_err(|_| mismatch())?;
     let verbose = raw.verbose_data.ok_or_else(mismatch)?;
     if raw.header.hash != block || header.hash != block || verbose.hash != block || verbose.is_chain_block != selected
@@ -49,7 +49,7 @@ async fn parent(rpc: &DynRpcApi, block: TransactionId, selected: bool) -> Result
 
 async fn details(rpc: &DynRpcApi, from: TransactionId) -> Result<Details> {
     rpc.get_virtual_chain_from_block_v2(from, Some(RpcDataVerbosityLevel::Low), Some(0)).await
-        .map_err(|_| Error::PaymentHistoryUnavailable("selectedDetailsMissing"))
+        .map_err(|e| super::payment_history_failure(e, "selectedDetailsMissing"))
 }
 
 impl State {

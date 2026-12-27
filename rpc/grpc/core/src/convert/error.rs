@@ -34,3 +34,27 @@ impl From<&protowire::RpcError> for RpcError {
         decode().map_or(Self::PrimitiveToEnumConversionError, |detail| Self::Diagnostic(Box::new(detail)))
     }
 }
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+    use kaspa_consensus_core::errors::consensus::{ConsensusError, HistoryReadV1::*};
+
+    #[test]
+    fn history_causes_survive_grpc_without_extending_the_wire_enums() {
+        for kind in [Continue, Memory, Storage, Source, GenerationChanged, Interrupted, InvalidData, Unavailable] {
+            let local = RpcError::from(ConsensusError::History(kind, "same message".into()));
+            let mut wire = protowire::RpcError::from(&local);
+            wire.message.clear();
+            let remote = RpcError::from(&wire);
+            assert_eq!(remote.history_read_v1(), Some(kind));
+            let d = remote.diagnostic().unwrap();
+            match kind {
+                GenerationChanged => assert_eq!((d.code, d.retry), (DiagnosticCode::Conflict, RetryClass::Replan)),
+                InvalidData => assert_eq!((d.code, d.retry), (DiagnosticCode::Corrupt, RetryClass::AfterRecovery)),
+                Continue => assert_eq!((d.code, d.retry), (DiagnosticCode::NativeUnavailable, RetryClass::AfterStateChange)),
+                _ => assert_eq!((d.code, d.retry), (DiagnosticCode::NativeUnavailable, RetryClass::AfterRecovery)),
+            }
+        }
+    }
+}

@@ -6273,6 +6273,25 @@ impl ConsensusApi for Consensus {
         BlockCount { header_count, block_count }
     }
 
+    fn virtual_chain_stamp_v1(&self) -> ConsensusResult<Option<kaspa_consensus_core::api::VirtualChainStampV1>> {
+        use kaspa_consensus_core::{api::VirtualChainStampV1, errors::consensus::HistoryReadV1};
+        if self.config.params.isolated_gc2_profile().is_none() {
+            return Ok(None);
+        }
+        let _guard = self.pruning_lock.blocking_read();
+        // Bracket the checked sink with stable import metadata. A publication
+        // away from and back to the same sink still advances the generation.
+        let scope = || self.virtual_processor.checked_history_scope_v1().map_err(VirtualStateProcessor::history_read_error_v1);
+        let history = scope()?;
+        let (generation, sink, _) = self.checked_sink_generation_v1()?;
+        let retention_root = self.pruning_point_store.read().retention_period_root()
+            .map_err(reader_store_io_error).map_err(VirtualStateProcessor::history_read_error_v1)?;
+        if scope()? != history || self.lkg_virtual_state.load_versioned().0 != generation {
+            return Err(ConsensusError::History(HistoryReadV1::GenerationChanged, "chain changed during page capture".into()));
+        }
+        Ok(Some(VirtualChainStampV1 { generation, sink, history, retention_root }))
+    }
+
     fn get_virtual_chain_from_block(&self, low: BlockHash, chain_path_added_limit: Option<usize>) -> ConsensusResult<ChainPath> {
         // Calculate chain changes between the given `low` and the current sink hash (up to `limit` amount of block hashes).
         // Note:
@@ -8431,8 +8450,8 @@ impl ConsensusApi for Consensus {
         let _guard = self.pruning_lock.blocking_read();
         self.validate_block_exists(low)?;
         self.validate_block_exists(high)?;
-        self.virtual_processor.gc2_is_chain_ancestor_of_v1(low, high)
-            .map_err(|e| ConsensusError::GeneralOwned(format!("native semantic chain read: {e}")))
+        self.virtual_processor.gc2_is_chain_ancestor_checked_v1(low, high)
+            .map_err(VirtualStateProcessor::history_read_error_v1)
     }
 
     // max_blocks has to be greater than the merge set size limit

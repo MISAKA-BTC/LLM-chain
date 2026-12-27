@@ -1,7 +1,7 @@
 //! Ordinary V1/V2 chain reads must describe one selected prefix. Consensus
 //! authenticates the complete merge order, including empty groups and EXEC.
 use super::*;
-use kaspa_consensus_core::{api::ConsensusApi, hashing, merkle::chained_accepted_id_root};
+use kaspa_consensus_core::{api::{ConsensusApi, VirtualChainStampV1}, hashing, merkle::chained_accepted_id_root};
 use std::collections::HashSet;
 
 pub(super) fn inconsistent() -> RpcError {
@@ -48,16 +48,34 @@ fn header(api: &dyn ConsensusApi, block: BlockHash) -> RpcResult<Arc<Header>> {
     Ok(h)
 }
 
-fn path(api: &dyn ConsensusApi, start: BlockHash, limit: usize, confirmations: u64) -> RpcResult<ChainPath> {
+fn changed() -> RpcError {
+    use kaspa_consensus_core::errors::consensus::{ConsensusError, HistoryReadV1};
+    ConsensusError::History(HistoryReadV1::GenerationChanged, "selected history changed during acceptance read".into()).into()
+}
+
+fn snapshot(api: &dyn ConsensusApi) -> RpcResult<Option<VirtualChainStampV1>> {
     if api.is_consensus_in_transitional_ibd_state() {
         return Err(RpcError::ConsensusInTransitionalIbdState);
     }
+    Ok(api.virtual_chain_stamp_v1()?)
+}
+
+fn path(api: &dyn ConsensusApi, start: BlockHash, limit: usize, confirmations: u64,
+    stamp: Option<VirtualChainStampV1>) -> RpcResult<ChainPath> {
     let mut delta = api.get_virtual_chain_from_block(start, Some(limit))?;
     if confirmations > 0 && !delta.added.is_empty() {
-        let sink = api.get_checked_sink_v1()?;
-        if !api.is_chain_ancestor_of(*delta.added.last().ok_or_else(inconsistent)?, sink)? {
-            return Err(RpcError::General("selected chain changed during confirmation check, retry".into()));
-        }
+        // A bracketed path already proves membership up to its checked sink.
+        // Do not start a second, potentially multi-slice ancestry walk.
+        let sink = if let Some(view) = stamp {
+            if snapshot(api)? != stamp { return Err(changed()); }
+            view.sink
+        } else {
+            let sink = api.get_checked_sink_v1()?;
+            if !api.is_chain_ancestor_of(*delta.added.last().ok_or_else(inconsistent)?, sink)? {
+                return Err(changed());
+            }
+            sink
+        };
         let score = header(api, sink)?.blue_score;
         while let Some(&block) = delta.added.last() {
             // Preserve the existing strict Blue-score cut. A DAA plateau
@@ -105,7 +123,22 @@ fn check_groups(groups: &AcceptanceData, parent: BlockHash, parent_root: BlockHa
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+struct PageOrigin {
+    stamp: Option<VirtualChainStampV1>,
+    read_here: bool,
+}
+
+impl PageOrigin {
+    fn check_scope(&self, current: Option<VirtualChainStampV1>) -> RpcResult<()> {
+        let scope = |v: VirtualChainStampV1| (v.history, v.retention_root);
+        if self.stamp.map(scope) != current.map(scope) { return Err(changed()); }
+        Ok(())
+    }
+}
+
 pub(crate) struct AcceptancePage {
+    origin: PageOrigin,
     start: BlockHash,
     confirmations: u64,
     pub(super) delta: ChainPath,
@@ -128,15 +161,17 @@ impl ConsensusConverter {
 
 impl AcceptancePage {
     fn read(api: &dyn ConsensusApi, start: BlockHash, limit: usize, confirmations: u64, include_data: bool) -> RpcResult<Self> {
-        let delta = path(api, start, limit, confirmations)?;
+        let origin = PageOrigin { stamp: snapshot(api)?, read_here: true };
+        let delta = path(api, start, limit, confirmations, origin.stamp)?;
         if !include_data {
-            return Ok(Self { start, confirmations, delta, groups: Vec::new() });
+            return Ok(Self { origin, start, confirmations, delta, groups: Vec::new() });
         }
-        Self::load(api, start, confirmations, delta, Some(limit))
+        Self::load(api, origin, start, confirmations, delta, Some(limit))
     }
 
     fn load(
         api: &dyn ConsensusApi,
+        origin: PageOrigin,
         start: BlockHash,
         confirmations: u64,
         mut delta: ChainPath,
@@ -162,7 +197,7 @@ impl AcceptancePage {
                 parent = accepting;
             }
         }
-        Ok(AcceptancePage { start, confirmations, delta, groups })
+        Ok(AcceptancePage { origin, start, confirmations, delta, groups })
     }
 
     // Retain the converter API for callers that already obtained a chain path.
@@ -171,14 +206,12 @@ impl AcceptancePage {
         session
             .clone()
             .spawn_blocking(move |api| {
-                if api.is_consensus_in_transitional_ibd_state() {
-                    return Err(RpcError::ConsensusInTransitionalIbdState);
-                }
+                let origin = PageOrigin { stamp: snapshot(api)?, read_here: false };
                 let start = match delta.removed.first() {
                     Some(&from) => from,
                     None => api.get_selected_parent_hash(*delta.added.first().ok_or_else(inconsistent)?)?,
                 };
-                Self::load(api, start, 0, delta, limit)
+                Self::load(api, origin, start, 0, delta, limit)
             })
             .await
     }
@@ -198,20 +231,27 @@ impl AcceptancePage {
             .collect()
     }
 
+    fn finish_read(self, api: &dyn ConsensusApi) -> RpcResult<ChainPath> {
+        let Self { origin, start, confirmations, delta, .. } = self;
+        let now = snapshot(api)?;
+        origin.check_scope(now)?;
+        // The bounded GC2 reader consumes its completed walk. Reading it a
+        // second time on a stable publication can starve every subsequent
+        // retry. Only a path fetched inside this bracket qualifies for reuse.
+        if origin.read_here && now.is_some() && origin.stamp == now {
+            return Ok(delta);
+        }
+        // Includes supplied paths, backends without a stamp, tip growth and
+        // ABA. Accept an extension only with all detachments and the same prefix.
+        let current = path(api, start, delta.added.len().max(1), confirmations, now)?;
+        if !same_prefix(&delta, &current) || snapshot(api)? != now {
+            return Err(changed());
+        }
+        Ok(delta)
+    }
+
     pub(crate) async fn finish(self, session: &ConsensusProxy) -> RpcResult<ChainPath> {
-        let Self { start, confirmations, delta, .. } = self;
-        session
-            .clone()
-            .spawn_blocking(move |api| {
-                // A busy EXEC chain can extend during conversion. Require the
-                // returned prefix and all detachments, not a stationary sink.
-                let current = path(api, start, delta.added.len().max(1), confirmations)?;
-                if !same_prefix(&delta, &current) {
-                    return Err(RpcError::General("selected chain changed during acceptance read, retry".into()));
-                }
-                Ok(delta)
-            })
-            .await
+        session.clone().spawn_blocking(move |api| self.finish_read(api)).await
     }
 }
 

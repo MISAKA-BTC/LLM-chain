@@ -3,7 +3,7 @@
 //!
 
 use kaspa_consensus_core::{
-    errors::header::CompressedParentsError, subnets::SubnetworkConversionError, tx::TransactionId,
+    errors::{consensus::{ConsensusError, HistoryReadV1}, header::CompressedParentsError}, subnets::SubnetworkConversionError, tx::TransactionId,
     utxo::utxo_inquirer::UtxoInquirerError,
 };
 use kaspa_utils::networking::IpAddress;
@@ -267,10 +267,45 @@ impl From<serde_wasm_bindgen::Error> for RpcError {
 pub type RpcResult<T> = std::result::Result<T, crate::RpcError>;
 
 
+// Keep existing V1 diagnostic codes and wire layouts. The source key is
+// stable across transports and does not depend on localized display text.
+fn history_diagnostic(kind: HistoryReadV1) -> (DiagnosticCode, RetryClass, &'static str) {
+    use HistoryReadV1::*;
+    match kind {
+        Continue => (DiagnosticCode::NativeUnavailable, RetryClass::AfterStateChange, "history.v1.continue"),
+        Memory => (DiagnosticCode::NativeUnavailable, RetryClass::AfterRecovery, "history.v1.memory"),
+        Storage => (DiagnosticCode::NativeUnavailable, RetryClass::AfterRecovery, "history.v1.storage"),
+        Source => (DiagnosticCode::NativeUnavailable, RetryClass::AfterRecovery, "history.v1.source"),
+        GenerationChanged => (DiagnosticCode::Conflict, RetryClass::Replan, "history.v1.generation"),
+        Interrupted => (DiagnosticCode::NativeUnavailable, RetryClass::AfterRecovery, "history.v1.interrupted"),
+        InvalidData => (DiagnosticCode::Corrupt, RetryClass::AfterRecovery, "history.v1.invalid"),
+        Unavailable => (DiagnosticCode::NativeUnavailable, RetryClass::AfterRecovery, "history.v1.unavailable"),
+    }
+}
+
 impl RpcError {
+    /// A read diagnostic never authorizes replay of a write or release of a payment lock.
+    pub fn history_read_v1(&self) -> Option<HistoryReadV1> {
+        use HistoryReadV1::*;
+        match self {
+            Self::ConsensusError(ConsensusError::History(kind, _)) => Some(*kind),
+            Self::Diagnostic(d) if d.sources.len() == 1 => {
+                [Continue, Memory, Storage, Source, GenerationChanged, Interrupted, InvalidData, Unavailable]
+                    .into_iter().find(|kind| history_diagnostic(*kind) == (d.code, d.retry, d.sources[0].as_str()))
+            }
+            _ => None,
+        }
+    }
+
     pub fn diagnostic(&self) -> Option<RpcDiagnostic> {
         let (code, retry) = match self {
             Self::Diagnostic(detail) => return Some((**detail).clone()),
+            Self::ConsensusError(ConsensusError::History(kind, _)) => {
+                let (code, retry, key) = history_diagnostic(*kind);
+                let mut detail = RpcDiagnostic::new(code, retry, self.to_string());
+                detail.sources.push(key.into());
+                return Some(detail);
+            }
             Self::SubmitBlockError(SubmitBlockRejectReason::RouteIsFull) => (DiagnosticCode::RouteIsFull, RetryClass::AfterRecovery),
             Self::ConsensusInTransitionalIbdState => (DiagnosticCode::NativeUnavailable, RetryClass::AfterStateChange),
             Self::UnsupportedFeature | Self::NotImplemented => (DiagnosticCode::Unsupported, RetryClass::Never),
@@ -296,5 +331,27 @@ impl RpcError {
         }
         let envelope = serde_json::from_str::<Envelope>(message).ok()?;
         Some(Self::Diagnostic(Box::new(envelope.detail)))
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+
+    #[test]
+    fn history_causes_survive_wrpc_without_interpreting_display_strings() {
+        use HistoryReadV1::*;
+        for kind in [Continue, Memory, Storage, Source, GenerationChanged, Interrupted, InvalidData, Unavailable] {
+            let local = RpcError::from(ConsensusError::History(kind, "same message".into()));
+            let wire = local.wrpc_message();
+            let decoded = RpcError::from_wrpc_message(&wire).unwrap();
+            assert_eq!(decoded.history_read_v1(), Some(kind));
+            let mut detail = decoded.diagnostic().unwrap();
+            detail.message = "unrelated".into();
+            assert_eq!(RpcError::Diagnostic(Box::new(detail.clone())).history_read_v1(), Some(kind));
+            detail.retry = RetryClass::Never;
+            assert_eq!(RpcError::Diagnostic(Box::new(detail)).history_read_v1(), None);
+        }
+        assert_eq!(RpcError::General("history.v1.continue".into()).history_read_v1(), None);
     }
 }

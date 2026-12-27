@@ -18,6 +18,21 @@ use kaspa_rpc_core::{GetVirtualChainFromBlockResponse, payment_locks::read_payme
 use kaspa_wrpc_client::KaspaRpcClient;
 use std::{collections::HashSet, sync::Arc};
 
+fn payment_history_failure(err: kaspa_rpc_core::RpcError, fallback: &'static str) -> Error {
+    use kaspa_consensus_core::errors::consensus::HistoryReadV1::*;
+    Error::PaymentHistoryUnavailable(match err.history_read_v1() {
+        Some(Continue) => "selectedHistoryPending",
+        Some(Memory) => "selectedHistoryMemory",
+        Some(Storage) => "selectedHistoryStorage",
+        Some(Source) => "selectedHistorySource",
+        Some(GenerationChanged) => "selectedHistoryChanged",
+        Some(Interrupted) => "selectedHistoryInterrupted",
+        Some(InvalidData) => "selectedHistoryInvalid",
+        Some(Unavailable) => "selectedHistoryUnavailable",
+        None => fallback,
+    })
+}
+
 const MAX_ROWS: usize = 2048;
 const MAX_PAGES: usize = 32;
 
@@ -381,7 +396,7 @@ pub(super) async fn reconcile(processor: &UtxoProcessor) -> Result<State> {
         let page = rpc
             .get_virtual_chain_from_block(from, true, Some(0))
             .await
-            .map_err(|_| Error::PaymentHistoryUnavailable("selectedPageMissing"))?;
+            .map_err(|e| payment_history_failure(e, "selectedPageMissing"))?;
         state.verify_page(rpc.as_ref(), from, tip, &page).await?;
         current()?;
         state.apply(page, daa, tip, &mut seen).map_err(|_| Error::PaymentHistoryUnavailable("selectedPageMismatch"))?;
@@ -471,6 +486,18 @@ mod tests {
 
     fn hash(n: u8) -> TransactionId {
         TransactionId::from_bytes([n; 64])
+    }
+
+    #[test]
+    fn history_diagnostics_leave_payment_outcomes_unknown_with_distinct_causes() {
+        use kaspa_consensus_core::errors::consensus::{ConsensusError, HistoryReadV1::*};
+        let mut reasons = HashSet::new();
+        for kind in [Continue, Memory, Storage, Source, GenerationChanged, Interrupted, InvalidData, Unavailable] {
+            let err = kaspa_rpc_core::RpcError::from(ConsensusError::History(kind, "same message".into()));
+            let Error::PaymentHistoryUnavailable(reason) = payment_history_failure(err, "unknown") else { panic!() };
+            assert_ne!(reason, "unknown");
+            assert!(reasons.insert(reason));
+        }
     }
 
     #[test]

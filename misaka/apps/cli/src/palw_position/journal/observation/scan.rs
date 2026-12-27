@@ -121,11 +121,17 @@ pub(super) async fn walk(
             if history.pages >= MAX_PAGES {
                 return Err(error("POSITION history exceeds the page budget; acceptance unknown, preserve the original packet"));
             }
-            let (ids, page) = tokio::try_join!(
-                node.client.get_virtual_chain_from_block(cursor, true, Some(0)),
-                node.client.get_virtual_chain_from_block_v2(cursor, Some(RpcDataVerbosityLevel::Low), Some(0)),
-            )
-            .map_err(rpc_failure)?;
+            // Both projections use one resumable history walk. Concurrent
+            // requests can cancel each other on a busy reader or continuation.
+            let ids = node.client.get_virtual_chain_from_block(cursor, true, Some(0)).await.map_err(rpc_failure)?;
+            if !node.client.same_read_session(session) {
+                return Err(changed(tip));
+            }
+            let page = node.client.get_virtual_chain_from_block_v2(cursor, Some(RpcDataVerbosityLevel::Low), Some(0))
+                .await.map_err(rpc_failure)?;
+            if !node.client.same_read_session(session) {
+                return Err(changed(tip));
+            }
             if ids.removed_chain_block_hashes.as_slice() != page.removed_chain_block_hashes.as_slice()
                 || ids.added_chain_block_hashes.as_slice() != page.added_chain_block_hashes.as_slice()
                 || (history.pages != 0 && !ids.removed_chain_block_hashes.is_empty())

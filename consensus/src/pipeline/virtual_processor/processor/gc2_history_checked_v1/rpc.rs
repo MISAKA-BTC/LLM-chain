@@ -159,13 +159,59 @@ struct Entry {
     used: std::time::Instant,
 }
 
+// Wallet and POSITION read IDs and full groups separately. Without a
+// second delivery, either request could consume the other's last slice.
+// Retain at most one *completed*, bounded public path, never transaction
+// bodies, caller input, an unbounded repair, or a partially verified walk.
+struct PairedPage {
+    query: Query,
+    sink: BlockHash,
+    generation: u64,
+    saved: std::time::Instant,
+    bytes: u64,
+    result: LedgerChainPathV1,
+}
+
+impl PairedPage {
+    fn copy(query: Query, sink: BlockHash, generation: u64, path: &ChainPath) -> Option<Self> {
+        query.retention?;
+        query.limit?;
+        let bytes = path.added.len().checked_add(path.removed.len())?
+            .checked_mul(std::mem::size_of::<BlockHash>())?
+            .checked_add(std::mem::size_of::<Self>())?;
+        let bytes = u64::try_from(bytes).ok()?;
+        // Optional reuse is never a reason to fail an already verified read.
+        let owner = reserve_native_pending_requests_v1(bytes).ok()?;
+        let copy = |rows: &[BlockHash]| {
+            let mut out = Vec::new();
+            out.try_reserve_exact(rows.len()).ok()?;
+            out.extend_from_slice(rows);
+            Some(out)
+        };
+        let path = ChainPath { added: copy(&path.added)?, removed: copy(&path.removed)? };
+        if let Some(lease) = &owner { lease.materialized_v1(); }
+        Some(Self { query, sink, generation, saved: std::time::Instant::now(), bytes,
+            result: LedgerChainPathV1 { path, _owner: owner } })
+    }
+}
+
 #[derive(Default)]
 pub(in super::super) struct ReaderPaths {
     scope: Option<(Option<Hash64>, ChainHistoryScopeV1)>,
     entries: [Option<Entry>; 11],
+    paired: Option<PairedPage>,
 }
 impl ReaderPaths {
+    fn take_paired(&mut self, query: Query, sink: BlockHash, generation: u64) -> Option<LedgerChainPathV1> {
+        let page = self.paired.as_ref()?;
+        if page.generation != generation || page.sink != sink || page.query != query {
+            return None;
+        }
+        self.paired.take().map(|p| p.result)
+    }
+
     fn expire(&mut self) {
+        if self.paired.as_ref().is_some_and(|p| p.saved.elapsed().as_secs() >= 300) { self.paired = None; }
         for entry in &mut self.entries {
             if entry.as_ref().is_some_and(|e| e.used.elapsed().as_secs() >= 300) { *entry = None; }
         }
@@ -204,10 +250,11 @@ impl VirtualStateProcessor {
         let cache = self.gc2_reader_paths.try_lock()?;
         let count = cache.entries.iter().flatten().count();
         let bytes = cache.entries.iter().flatten().fold(0u64, |n, e| n.saturating_add(e.walk.charged));
+        let bytes = bytes.saturating_add(cache.paired.as_ref().map_or(0, |p| p.bytes));
         let scope = cache.scope.map(|(_, view)| view);
         Some(serde_json::json!({
             "detached": self.palw_history_replays.status(),
-            "active":count, "slots":cache.entries.len(), "vectorReservationBytes":bytes,
+            "active":count, "pairedPage":cache.paired.is_some(), "slots":cache.entries.len(), "vectorReservationBytes":bytes,
             "importEpoch":scope.map(|v| v.import_epoch), "pruningPoint":scope.map(|v| v.pruning_point)
         }))
     }
@@ -224,9 +271,24 @@ impl VirtualStateProcessor {
         );
         let mut paths = self.gc2_reader_paths.try_lock().ok_or_else(|| pending("GC2 history reader busy"))?;
         let bound_target = (retention.is_none() && limit.is_none()).then_some(to);
-        let index = paths.select((profile.map(|p| p.id()), view.chain_history_scope_v1()), query, bound_target)
-            .ok_or_else(|| pending("history reader slots busy"))?;
+        // select invalidates the paired page on profile/epoch/pruning changes,
+        // even if all ordinary slots are already occupied by other queries.
+        let index = paths.select((profile.map(|p| p.id()), view.chain_history_scope_v1()), query, bound_target);
+        let generation = retention.and(limit).map(|_| self.lkg_virtual_state.load_versioned().0);
+        if let Some(version) = generation {
+            self.check_shutdown_boundary().map_err(|_| Error::from(ErrorKind::Interrupted))?;
+            if let Some(page) = paths.take_paired(query, to, version) {
+                self.check_palw_historical_view_v1(&view)?;
+                return Ok(page);
+            }
+            // Do not starve fresh walks with a stale reservation.
+            if paths.paired.as_ref().is_some_and(|p| p.generation != version || p.sink != to) {
+                paths.paired = None;
+            }
+        }
+        let index = index.ok_or_else(|| pending("history reader slots busy"))?;
         let slot = &mut paths.entries[index];
+        let resumed = slot.is_some();
         if slot.as_ref().is_none_or(|e| e.query != query || e.bound_target != bound_target) {
             if let Some(root) = retention {
                 let header = self.headers_store.get_header(from).map_err(reader_store_io_error)?;
@@ -286,7 +348,16 @@ impl VirtualStateProcessor {
             return Err(e);
         }
         match result {
-            Ok(true) => Ok(slot.take().expect("completed reader slot").walk.finish()),
+            Ok(true) => {
+                let result = slot.take().expect("completed reader slot").walk.finish();
+                if resumed && let Some(version) = generation
+                    && self.lkg_virtual_state.load_versioned().0 == version
+                {
+                    paths.paired = None;
+                    paths.paired = PairedPage::copy(query, to, version, &result.path);
+                }
+                Ok(result)
+            }
             Ok(false) => Err(pending(HistoricalPathTooLong)),
             Err(e) => {
                 if obsolete || matches!(e.kind(), ErrorKind::Interrupted | ErrorKind::InvalidData) { *slot = None; }
@@ -416,6 +487,44 @@ mod tests {
         cache.entries[0].as_mut().unwrap().used -= std::time::Duration::from_secs(301);
         cache.expire();
         assert!(cache.entries[0].is_none());
+    }
+
+    #[test]
+    fn paired_rpc_page_delivers_only_a_completed_identical_public_query_once() {
+        let q = Query { from: h(22), retention: Some(h(1)), limit: Some(3) };
+        let mut walk = Delta::new(q.from, h(20)).unwrap();
+        let mut slices = 0;
+        loop {
+            let mut budget = 3;
+            slices += 1;
+            if walk.advance(q, h(20), &mut budget, ancestor, parent).unwrap() { break; }
+            assert!(slices < 8);
+        }
+        assert_eq!(slices, 7);
+        let path = walk.finish();
+        let scope = (Some(h(42)), ChainHistoryScopeV1 { import_epoch: 1, pruning_point: h(1) });
+        let mut cache = ReaderPaths::default();
+        assert_eq!(cache.select(scope, q, None), Some(0));
+        let save = || PairedPage::copy(q, h(20), 7, &path.path);
+        cache.paired = save();
+        for other in [Query { from: h(21), ..q }, Query { limit: Some(2), ..q }, Query { retention: Some(h(3)), ..q }] {
+            assert!(cache.take_paired(other, h(20), 7).is_none());
+        }
+        assert!(cache.take_paired(q, h(19), 7).is_none());
+        assert!(cache.take_paired(q, h(20), 8).is_none());
+        let second = cache.take_paired(q, h(20), 7).unwrap();
+        assert_eq!(second.removed, vec![h(22), h(21)]);
+        assert_eq!(second.added, vec![h(2), h(3), h(4)]);
+        assert!(cache.take_paired(q, h(20), 7).is_none());
+        cache.paired = save();
+        cache.paired.as_mut().unwrap().saved -= std::time::Duration::from_secs(301);
+        cache.expire();
+        assert!(cache.paired.is_none());
+        cache.paired = save();
+        assert_eq!(cache.select((scope.0, ChainHistoryScopeV1 { import_epoch: 2, ..scope.1 }), q, None), Some(0));
+        assert!(cache.paired.is_none());
+        assert!(PairedPage::copy(Query { retention: None, ..q }, h(20), 7, &path.path).is_none());
+        assert!(PairedPage::copy(Query { limit: None, ..q }, h(20), 7, &path.path).is_none());
     }
 
     #[test]
