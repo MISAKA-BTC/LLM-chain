@@ -8771,3 +8771,9 @@ parallel_lease_connect_uses_the_holders_runtime_and_keeps_intake_independent、a
 基点7de3b7eb5f、実装9faec50aa2。[実装管理表](docs/maintenance/t13-rfc-implementation.md)に通常経路と実証条件を追記。[起点照合の回帰4件](kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/leases/origins.rs)で候補の順序と履歴取得箇所、最初の待機理由と後続エラー、訪問開始と世代の境界、単独候補・名指し・旧版・先端の扱いを対象とした。Rust 5ファイルの構文と差分空白を確認。型検査、実行、全46項目の実証は別担当。公開操作なし。
 
 合成例によるGPT API review 1件完答、入力214・出力783、推定0.033032米ドル。訪問開始と終了後の区別、再照合と先行待ちの保全を採用。ハッシュと採否は ../evidence/integrated-tb107/notes.md。
+
+### 2026-12-27　T13　役務収入の再投資と釣銭の復元
+
+基点2ffa971bdd、実装edbb9d7510。[実装管理表](docs/maintenance/t13-rfc-implementation.md)と[実証手順](docs/devnet/t13-market-rewards.md#income-observation-recovery)を追記。支出の両台帳照合、個別待ちと世代変更、独立した2件目の進行、予約と署名原本、釣銭観測の入替え、署名原本欠落時の再起動を回帰6件に追加。Rust 6ファイルの構文・差分空白を確認。型検査・実行と全46項目は別担当。対象は既存の役務収入の認可範囲。自然受賞から採掘報酬の決済、全モデルの無人後続Jobは未実証。公開操作なし。
+
+合成例のGPT API review 1件完答、入力199・出力867、推定0.036272米ドル。個別照会の範囲と世代変更の境界、両台帳の一致・不一致の回帰を採用。ハッシュと採否は ../evidence/integrated-income08/notes.md。

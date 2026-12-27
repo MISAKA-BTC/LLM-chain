@@ -1580,3 +1580,9 @@ API review、gpt-6.3-astra high、合成例、完了。入力・出力・出力�
 [委任候補の選択](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/leases/native.rs)から[起点照合](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/leases/origins.rs)へ接続。選択状態で認証されたV4の異なる2割当を同じDAAで巡回するとき、先端とは異なる起点の祖先照合または履歴を開く処理が訪問開始前にWouldBlockを返した場合、選択先端・取込世代・仮想候補世代とBlue/DAAを再照合する。一致時にもう一方を同じ巡回で照合できる。対象は同意の収集と送信準備。採用は最大1件。どちらも選べないときは最初の待ちを返し、未処理の通信を候補なしとして破棄しない。
 
 名指しの返信、旧版、単独候補、先端自身の読取、履歴の訪問開始後と署名記録の異常は迂回しない。後の候補の異常を先の待ちで隠さない。委任を決定する証明、原期限、所有者と役務鍵、署名と送信の上限、合意と発効条件を維持する。実証担当は現任・後継を入れ替えて各起点の欠落と復帰、読取中の再編・同期切替、両方の待ちと再開時の通信・署名試行数を確認する。
+
+### 2026-12-27　RFC-0015・0019　役務収入の支出確認と釣銭の復元
+
+[支出の観測](../../kaspad/src/palw_tb1_holder/successor_exchange/funding/income.rs)では同一巡回で最大2件を扱う。[元入力・釣銭の照合](../../kaspad/src/palw_tb1_holder/successor_exchange/funding/income_coins.rs)の4照会に限り、一時待ちの前後で先端、取込世代、公開世代、同期状態を再確認できれば独立した次の支出を照合できる。未確認の支出は残し、この待ちには履歴の優先枠を与えない。両台帳で元入力が消費済み、同じ釣銭が現存し署名済み取引の支払先と金額が一致してから従来の原資・履歴照合に進む。
+
+[署名記録](../../kaspad/src/palw_tb1_holder/successor_exchange/funding/action_journal.rs)の読取を[釣銭の復元](../../kaspad/src/palw_tb1_holder/successor_exchange/funding/change.rs)と再投資の観測で共有する。予約だけの段階と片方だけが残った署名記録を区別し、署名開始記録との対応、原本の検査値・符号化・取引IDを照合。初回の釣銭観測は版、認可、元支払いへの対応を検査し、再編後も上書きしない。保存記録のI/O待ちを個別UTXO待ちとして扱わない。署名と再送条件・支出認可・合意の発効条件は維持する。[実証の引継ぎ](../devnet/t13-market-rewards.md#income-observation-recovery)。
