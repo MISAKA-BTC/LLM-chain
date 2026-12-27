@@ -7,8 +7,8 @@ use super::*;
 /// For comparison on an unmodified T12 parent only. This is neither an
 /// adoption record nor authority to dispatch the experimental tags.
 pub struct ReviewContract {
-    pub(super) draft: Draft,
-    pub(super) rule: Hash64,
+    pub(in crate::palw_state_v2::t12_expired) draft: Draft,
+    pub(in crate::palw_state_v2::t12_expired) rule: Hash64,
 }
 
 impl ReviewContract {

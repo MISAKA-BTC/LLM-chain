@@ -18,7 +18,7 @@ fn h(n: u64) -> Hash64 {
 fn point(n: u64) -> PalwBlockContextV2 {
     PalwBlockContextV2 { block: h(n), daa_score: n, blue_score: 150000, subsidy: 0 }
 }
-fn params() -> Params {
+pub(super) fn params() -> Params {
     let mut overlay: OverrideParams = serde_json::from_slice(include_bytes!("../../palw_tb1/common_rebootstrap/g1/rc3.json")).unwrap();
     let mut edge: Rules = serde_json::from_slice(include_bytes!("../../palw_tb1/common_rebootstrap/g1/edge316.json")).unwrap();
     edge.activation_daa = 36205;
@@ -171,11 +171,7 @@ fn draft_is_fresh_bounded_pinned_and_cannot_spend_the_partial_fixture() {
     assert_eq!(selected(&p, &s).unwrap().unwrap().id(), incident.id());
 }
 
-#[test]
-fn every_new_owner_worker_and_channel_is_mandatory_for_this_draft() {
-    let p = params();
-    let s = public_rows();
-    let incident = selected(&p, &s).unwrap().unwrap();
+pub(super) fn signed_test_material(incident: &Incident) -> (Draft, [Vec<u8>; 4], Vec<Vec<u8>>) {
     let keys: Vec<_> = (1u8..=20).map(|n| ml_dsa_87::generate_key_pair([n; 32])).collect();
     let owners: [&[u8]; 4] = std::array::from_fn(|i| keys[i].verification_key.as_slice());
     let pk = |i: usize| -> [u8; 2592] { keys[i].verification_key.as_slice().try_into().unwrap() };
@@ -192,7 +188,7 @@ fn every_new_owner_worker_and_channel_is_mandatory_for_this_draft() {
         }
     });
     let draft = Draft::derive(
-        &incident,
+        incident,
         h(99),
         40000,
         40000,
@@ -216,6 +212,17 @@ fn every_new_owner_worker_and_channel_is_mandatory_for_this_draft() {
         }
         proofs.push(bytes);
     }
+    (draft, owners.map(|key| key.to_vec()), proofs)
+}
+
+#[test]
+fn every_new_owner_worker_and_channel_is_mandatory_for_this_draft() {
+    let p = params();
+    let s = public_rows();
+    let incident = selected(&p, &s).unwrap().unwrap();
+    let (draft, test_owners, mut proofs) = signed_test_material(&incident);
+    let id = draft.id().unwrap();
+    let owners = test_owners.each_ref().map(Vec::as_slice);
     let verify = |proofs: &[Vec<u8>], contract| {
         proposal::verify_keys(&incident, &draft, contract, owners, std::array::from_fn(|i| proofs[i].as_slice()))
     };

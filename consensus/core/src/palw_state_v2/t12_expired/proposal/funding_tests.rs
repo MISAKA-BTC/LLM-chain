@@ -1,0 +1,156 @@
+//! Never use T12 private keys. Check financial headroom with the original
+//! genesis identities separately from an entirely test-owned signing set.
+use super::super::{
+    enrollment::Opening,
+    tests::{params, public_rows, signed_test_material},
+};
+use super::*;
+use crate::palw_state_v2::{
+    PalwBondKeyV2, PalwBondStateV2, PalwBondStatusV2, PalwConsensusObjectV2, apply_delta_v2, fast_cycle::tests::finish,
+    palw_operator_id_v2, revert_delta_v2,
+};
+
+fn h(n: u64) -> Hash64 {
+    Hash64::from_u64_word(n)
+}
+fn blocks() -> (PalwBlockContextV2, PalwBlockContextV2) {
+    let point = |n| PalwBlockContextV2 { block: h(1000 + n), daa_score: 40000 + n, blue_score: 150000 + n, subsidy: 0 };
+    (point(4), point(5))
+}
+fn bond(pubkey: Vec<u8>, operator_id: Hash64, collateral: u64) -> PalwBondStateV2 {
+    PalwBondStateV2 {
+        pubkey,
+        operator_id,
+        collateral,
+        slashed: 0,
+        status: PalwBondStatusV2::Active,
+        registered_daa: 1,
+        payout_payload: operator_id,
+        capable_classes: Default::default(),
+    }
+}
+
+#[test]
+fn genesis_owners_can_review_capacity_but_test_keys_cannot_consent_for_them() {
+    let params = params();
+    let (parent, at) = blocks();
+    let mut state = public_rows();
+    state.last_point = Some(parent);
+    let incident = selected(&params, &state).unwrap().unwrap();
+    let (draft, _, proofs) = signed_test_material(&incident);
+    let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { panic!() };
+    let mut inputs = std::collections::BTreeMap::new();
+    for seat in &draft.terms.seats {
+        let (pubkey, collateral, payout) = bundle
+            .genesis_objects
+            .iter()
+            .find_map(|obj| {
+                if let PalwConsensusObjectV2::BondRegistered { bond, pubkey, collateral, payout_payload, .. } = obj {
+                    if *bond == seat.bond {
+                        return Some((pubkey.clone(), *collateral, *payout_payload));
+                    }
+                }
+                None
+            })
+            .expect("original T12 owner registration");
+        let mut row = bond(pubkey, seat.operator, collateral);
+        row.payout_payload = payout;
+        state.bonds.insert(seat.bond, row);
+        inputs.insert(seat.bond, collateral);
+    }
+    let extras = PalwTransitionExtrasV1 {
+        common_role_release_v2: params.palw_common_role_release_v2_active_at(at.daa_score),
+        ..Default::default()
+    };
+    let root = state.state_root();
+    let read = |out: &TransactionOutpoint| inputs.get(&PalwBondKeyV2(*out)).copied();
+    let trial = prepare(&params, &state, &at, &extras, &incident, draft.rules, &draft, read).unwrap();
+    assert_eq!(trial.result.held_after, [100_000_000; 4]);
+    assert_eq!(trial.result.eligible_candidates, 4);
+    assert!(trial.apply(std::array::from_fn(|i| proofs[i].as_slice()), None).is_err());
+    for missing in &draft.terms.seats {
+        assert!(
+            prepare(&params, &state, &at, &extras, &incident, draft.rules, &draft, |out| {
+                let amount = read(out)?;
+                if out == &missing.bond.0 { amount.checked_sub(1) } else { Some(amount) }
+            })
+            .is_err()
+        );
+    }
+    assert_eq!(state.state_root(), root);
+}
+
+#[test]
+fn consent_lots_reservation_and_start_commit_or_rollback_together() {
+    let params = params();
+    let (parent, at) = blocks();
+    let mut state = public_rows();
+    state.last_point = Some(parent);
+    let mut synthetic = selected(&params, &state).unwrap().unwrap();
+    // Use a different incident, owners, operators and outpoints. This
+    // exercises the post-recognition layer only, never the public trigger.
+    synthetic.id = h(890);
+    synthetic.authority = h(891);
+    let amount = 10_000_000_000_000u64;
+    for (i, seat) in synthetic.initial.seats.iter_mut().enumerate() {
+        let key = libcrux_ml_dsa::ml_dsa_87::generate_key_pair([i as u8 + 1; 32]);
+        let pk = key.verification_key.as_slice().to_vec();
+        seat.operator = palw_operator_id_v2(&pk);
+        seat.bond = PalwBondKeyV2(TransactionOutpoint::new(h(400 + i as u64), 0));
+        state.bonds.insert(seat.bond, bond(pk, seat.operator, amount));
+    }
+    synthetic.initial.plan.roster = CommonRecovery::roster(&synthetic.initial.seats);
+    let (draft, _, proofs) = signed_test_material(&synthetic);
+    let id = draft.id().unwrap();
+    let extras = PalwTransitionExtrasV1 {
+        common_role_release_v2: params.palw_common_role_release_v2_active_at(at.daa_score),
+        ..Default::default()
+    };
+    let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { panic!() };
+    let policy = &bundle.state;
+    let seats = draft.terms.seats.map(|seat| (seat.operator, seat.bond));
+    let read = |out: &TransactionOutpoint| seats.iter().any(|s| &s.1.0 == out).then_some(amount);
+    let packets = std::array::from_fn(|i| proofs[i].as_slice());
+    let opening = Opening {
+        parent: parent.block,
+        points: std::array::from_fn(|i| (h(1001 + i as u64), 150001 + i as u64)),
+        tx: h(970),
+        full: h(971),
+    };
+    assert!(review_inner(&params, &state, &at, &extras, draft.rules, &draft, packets, Some(opening), read).is_err());
+    // Retain an older duty across this term. The new one needs fresh room.
+    let mut before = TransitionBuilder::new(&state, policy, false, false, false, false, &extras);
+    common_tb1::bind(&mut before, &parent, h(902), &seats, 40018, 40048, 100_000_000).unwrap();
+    let state = before.state;
+    let root = state.state_root();
+    let attempt = || prepare(&params, &state, &at, &extras, &synthetic, draft.rules, &draft, read);
+    let mut missing = packets;
+    missing[3] = &[];
+    assert!(attempt().unwrap().apply(missing, Some(opening)).is_err());
+    let wrong = Opening { parent: h(900), ..opening };
+    assert!(attempt().unwrap().apply(packets, Some(wrong)).is_err());
+    assert_eq!(root, state.state_root());
+    assert!(state.tb1_common_service_duty(id).unwrap().is_none());
+    assert!(state.tb1_stage_reservation(id).unwrap().is_none());
+    let trial = attempt().unwrap();
+    assert_eq!(trial.result.already_held, [100_000_000; 4]);
+    assert_eq!(trial.result.held_after, [200_000_000; 4]);
+    let reservation = trial.result.reservation;
+    let (review, builder) = trial.apply(packets, Some(opening)).unwrap();
+    let service = review.service.unwrap();
+    assert_eq!(service.assignment, id);
+    assert!(!service.exec_ready);
+    let (after, delta) = finish(builder, at, 15);
+    let replay = apply_delta_v2(&state, &delta, policy).unwrap();
+    assert_eq!(after.state_root(), replay.state_root());
+    assert_eq!(replay.tb1_stage_reservation(id).unwrap().unwrap().id(), reservation);
+    assert_eq!(replay.tb1_cohort_authority(id).unwrap(), Some(service.authority));
+    for i in 0..4 {
+        assert!(replay.tb1_mining_duty_backed(id, i, at.daa_score, read).unwrap());
+        assert!(replay.tb1_mining_duty_backed(h(902), i, at.daa_score, read).unwrap());
+    }
+    let back = revert_delta_v2(&replay, &delta, policy).unwrap();
+    assert_eq!(back.state_root(), root);
+    assert!(back.tb1_cohort_authority(id).unwrap().is_none());
+    assert_eq!(apply_delta_v2(&back, &delta, policy).unwrap().state_root(), after.state_root());
+}

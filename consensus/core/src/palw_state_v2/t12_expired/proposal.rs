@@ -246,14 +246,58 @@ pub(super) fn review_inner(
     mut unspent: impl FnMut(&TransactionOutpoint) -> Option<u64>,
 ) -> io::Result<Review> {
     let incident = selected(params, state)?.ok_or_else(invalid)?;
+    let prepared = prepare(params, state, at, extras, &incident, rule, draft, &mut unspent)?;
+    let (result, _) = prepared.apply(packets, close)?;
+    Ok(result)
+}
+
+/// Diagnostic results only. Possession of this value cannot authorize
+/// a service, reserve a UTXO or replace an owner's consent.
+#[derive(Debug, Eq, PartialEq)]
+pub struct FundingReview {
+    pub contract: Hash64,
+    pub parent: Hash64,
+    pub eligible_candidates: usize,
+    pub exposure_per_bond: u64,
+    pub already_held: [u64; 4],
+    pub held_after: [u64; 4],
+    pub evidence_until_exclusive: u64,
+    pub reservation: Hash64,
+}
+
+// Never expose the trial ledger to a caller. Any error drops all four lots,
+// the reservation and all changes to the release index together.
+struct Prepared<'a> {
+    builder: TransitionBuilder<'a>,
+    params: &'a Params,
+    incident: &'a Incident,
+    draft: &'a Draft,
+    at: &'a PalwBlockContextV2,
+    owners: [&'a [u8]; 4],
+    result: FundingReview,
+}
+
+fn prepare<'a>(
+    params: &'a Params,
+    state: &'a PalwChainStateV2,
+    at: &'a PalwBlockContextV2,
+    extras: &'a PalwTransitionExtrasV1,
+    incident: &'a Incident,
+    rule: Hash64,
+    draft: &'a Draft,
+    mut unspent: impl FnMut(&TransactionOutpoint) -> Option<u64>,
+) -> io::Result<Prepared<'a>> {
     let p = state.last_point().ok_or_else(invalid)?;
-    let id = draft.check(&incident, rule, at)?;
+    let id = draft.check(incident, rule, at)?;
     let t = &draft.terms;
     if at.block == Hash64::default()
         || at.block == p.block
         || p.daa_score < draft.fence
         || at.blue_score <= p.blue_score
         || at.daa_score < p.daa_score
+        || extras.common_role_release_v2 != params.palw_common_role_release_v2_active_at(at.daa_score)
+        || state.tb1_common_joint_ready(id)?.is_some()
+        || t.seats.iter().enumerate().any(|(i, s)| t.seats[..i].iter().any(|old| old.bond == s.bond || old.operator == s.operator))
         || !params.palw_tb1_generation.is_some_and(|r| r.public_edge_contract(params))
         || state.tb1_common_service_duty(id).map_err(io::Error::other)?.is_some()
         || state.tb1_cohort_authority(id)?.is_some()
@@ -278,7 +322,6 @@ pub(super) fn review_inner(
     }
     let allocation = Allocation::check(params, state, id, &t.plan, at.blue_score, at.daa_score, t.terms.evidence_until_exclusive)?
         .ok_or_else(invalid)?;
-    let reference = verify_keys(&incident, draft, id, owners, packets)?;
     let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { return Err(invalid()) };
     let mut b = TransitionBuilder::try_new(state, &bundle.state, false, false, false, false, extras).map_err(io::Error::other)?;
     common_tb1::bind(
@@ -297,17 +340,77 @@ pub(super) fn review_inner(
             return Err(invalid());
         }
     }
-    record(&mut b, &incident, reference, at.block)?;
-    let service =
-        close.map(|opening| super::origin::connect(&mut b, params, &incident, draft, at, reference, opening, packets)).transpose()?;
-    Ok(Review {
+    let already_held = t.seats.map(|seat| state.bmr1_source(seat.bond).map_or(0, |s| s.reserved));
+    let mut held_after = [0; 4];
+    for (i, seat) in t.seats.iter().enumerate() {
+        let source = b.state.bmr1_source(seat.bond).ok_or_else(invalid)?;
+        if Some(source.reserved) != already_held[i].checked_add(t.terms.exposure_sompi) {
+            return Err(invalid());
+        }
+        held_after[i] = source.reserved;
+    }
+    let reservation = b.state.tb1_stage_reservation(id)?.ok_or_else(invalid)?;
+    if reservation.assignment != id || reservation.accepted_blue != at.blue_score || reservation.accepted_daa != at.daa_score {
+        return Err(invalid());
+    }
+    reservation.check_plan_intervals(&t.plan, t.terms.evidence_until_exclusive)?;
+    let result = FundingReview {
         contract: id,
         parent: p.block,
-        candidate: at.block,
-        reserved_until: t.terms.evidence_until_exclusive,
-        reference,
-        service,
-    })
+        eligible_candidates: eligible.len(),
+        exposure_per_bond: t.terms.exposure_sompi,
+        already_held,
+        held_after,
+        evidence_until_exclusive: t.terms.evidence_until_exclusive,
+        reservation: reservation.id(),
+    };
+    Ok(Prepared { builder: b, params, incident, draft, at, owners, result })
+}
+
+impl<'a> Prepared<'a> {
+    fn apply(self, packets: [&[u8]; 4], close: Option<super::enrollment::Opening>) -> io::Result<(Review, TransitionBuilder<'a>)> {
+        let Self { builder: mut b, params, incident, draft, at, owners, result } = self;
+        let id = result.contract;
+        let reference = verify_keys(incident, draft, id, owners, packets)?;
+        record(&mut b, incident, reference, at.block)?;
+        let service = close
+            .map(|opening| super::origin::connect(&mut b, params, incident, draft, at, reference, opening, packets))
+            .transpose()?;
+        Ok((
+            Review {
+                contract: id,
+                parent: result.parent,
+                candidate: at.block,
+                reserved_until: result.evidence_until_exclusive,
+                reference,
+                service,
+            },
+            b,
+        ))
+    }
+}
+
+/// Pre-signature preflight. The parent and all balances are read directly
+/// from the node. Repeat on the accepting branch even after a positive result.
+impl super::ReviewContract {
+    pub fn review_funding(
+        &self,
+        native: &dyn crate::api::ConsensusApi,
+        params: &Params,
+        parent: Hash64,
+        at: &PalwBlockContextV2,
+        extras: &PalwTransitionExtrasV1,
+    ) -> io::Result<FundingReview> {
+        use crate::palw_tb1::common_role::handover::generation::edge_contract::anchor::initial;
+        pinned_tip(native, parent, || {
+            let state = initial::at(native, parent, parent, |s| Ok(s.clone()))?;
+            let incident = selected(params, &state)?.ok_or_else(invalid)?;
+            let trial = prepare(params, &state, at, extras, &incident, self.rule, &self.draft, |out| {
+                native.get_virtual_utxo_entry(*out).map(|e| e.amount)
+            })?;
+            Ok(trial.result)
+        })
+    }
 }
 
 pub(super) fn record(b: &mut TransitionBuilder<'_>, incident: &Incident, reference: [Hash64; 5], block: Hash64) -> io::Result<()> {
@@ -330,3 +433,6 @@ pub(super) fn record(b: &mut TransitionBuilder<'_>, incident: &Incident, referen
         .map_err(io::Error::other)?;
     b.write_kernel_row_encoded_v1(TABLE, &key, Some(&id)).map_err(io::Error::other)
 }
+
+#[cfg(test)]
+mod funding_tests;
