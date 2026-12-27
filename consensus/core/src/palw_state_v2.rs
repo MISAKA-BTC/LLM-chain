@@ -16416,6 +16416,9 @@ fn apply_palw_transition_v7_inner(
         _ => None,
     };
     if let Some(court) = private_qf1_court {
+        if let Qf1TerminalUpdate::T12Enrollment(checked) = &court {
+            checked.check_parent(parent)?;
+        }
         if let Qf1TerminalUpdate::SelectedJoint(checked) = &court {
             checked.check_parent(parent).map_err(|_| PalwStateV2Error::DeltaMismatch("Joint parent changed"))?;
         }

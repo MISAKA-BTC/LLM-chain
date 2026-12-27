@@ -1766,6 +1766,7 @@ pub enum Qf1TerminalUpdate {
     HolderLeaseExpire(Hash64),
     Recovery(Box<RecoveryReceipt>),
     CommonJointReady(Box<JointReadyReceipt>, Hash64),
+    T12Enrollment(super::t12_expired::CheckedEnrollment),
     SelectedJoint(Box<handover::generation::edge_contract::anchor::observed_joint::CheckedJoint>),
     JointReady(Box<JointReadyReceipt>),
     CommonRoleFreeze(Box<CommonRoleFreeze>),
@@ -4141,7 +4142,7 @@ impl Qf1TerminalUpdate {
             Self::CommonAuthority { .. } | Self::CommonOpening(..) | Self::CommonDecision(_)
             | Self::CommonConflict(_) | Self::CommonRecovery(..) | Self::CommonDutyKeys(_) | Self::ShortFreeze(_)
             | Self::MinimalOperatorRegistration(_) | Self::MinimalReview(_) | Self::FastCycleLease(_) | Self::FastJobOffer(_) | Self::FastCyclePacket(_) | Self::FastCyclePublication(_) | Self::FastExecClose(_)
-            | Self::SelectedJoint(_) | Self::CommonJointReady(..) | Self::CommonRoleFreeze(_) | Self::SelectedRoleFreeze(_) | Self::CommonHandover(..)
+            | Self::T12Enrollment(_) | Self::SelectedJoint(_) | Self::CommonJointReady(..) | Self::CommonRoleFreeze(_) | Self::SelectedRoleFreeze(_) | Self::CommonHandover(..)
             | Self::CommonReleaseConflict(_) | Self::CommonRoleAssignment(..) | Self::CohortAuthorization(_) => common,
             Self::ExecClose(receipt, roots, decisions, _) => winners && roots.is_some() && !decisions.is_empty()
                 && state.tb1_common_preparation_assignment(receipt.preparation).is_some()
@@ -4281,6 +4282,7 @@ pub(super) fn fold_terminal_court(
         }
     }
     let (ruling, resolves, relation, filing) = match update {
+        Qf1TerminalUpdate::T12Enrollment(checked) => return checked.fold(builder, selected_parent, point),
         Qf1TerminalUpdate::SplitFiling(part) => {
             let Some((ruling, filing)) = split_cases::fold(builder, selected_parent, point, *part)? else { return Ok(()) };
             (ruling, false, Some(Qf1TerminalRelation::TirLane), Some(filing))

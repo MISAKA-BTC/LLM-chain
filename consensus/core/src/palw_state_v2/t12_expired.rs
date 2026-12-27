@@ -21,7 +21,7 @@ use std::{collections::BTreeSet, io};
 
 mod enrollment;
 pub use enrollment::history::{review_joint_template, review_selected_start};
-pub use enrollment::{EnrollmentReview, ReviewContract, review_carrier};
+pub use enrollment::{CheckedEnrollment, EnrollmentReview, ReviewContract, review_carrier};
 mod origin;
 pub use origin::ServiceReview;
 pub(crate) use origin::VerifiedStart;

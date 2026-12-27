@@ -23,6 +23,8 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use std::io;
 
 mod block;
+pub(super) mod fold;
+pub use fold::CheckedEnrollment;
 pub(super) mod capacity;
 pub(super) mod history;
 mod rows;
@@ -336,7 +338,6 @@ pub(super) fn exercise(params: &Params, incident: &super::Incident, draft: &Draf
             fast_cycle::tests::{finish, fixture},
             revert_delta_v2,
         },
-        tx::{TransactionInput, TransactionOutput},
     };
     let (policy, mut parent, _, extras) = fixture();
     let h = Hash64::from_u64_word;
@@ -349,10 +350,6 @@ pub(super) fn exercise(params: &Params, incident: &super::Incident, draft: &Draf
     };
     // Test-only fee key and outputs with the observed T12 sizes. Use the
     // native input verifier, not a mocked signature or a dummy payer script.
-    use crate::hashing::{
-        sighash::{Mldsa87SigHashReusedValuesUnsync, calc_mldsa87_signature_hash},
-        sighash_type::SIG_HASH_ALL,
-    };
     use libcrux_ml_dsa::ml_dsa_87;
     let signer = ml_dsa_87::generate_key_pair([91; 32]);
     let public = signer.verification_key.as_slice();
@@ -370,29 +367,7 @@ pub(super) fn exercise(params: &Params, incident: &super::Incident, draft: &Draf
             |m| Some((10 * m + 10 * m / 4).max(250000)),
         )
         .unwrap();
-    let tx = |n: u64, payload: Vec<u8>| {
-        let cost = plan.costs[if payload.starts_with(PART) { 0 } else { 4 }];
-        let input = TransactionInput::new(point(n), vec![], MAX_TX_IN_SEQUENCE_NUM, 1);
-        let output = TransactionOutput::new(entry.amount - cost.fee, entry.script_public_key.clone());
-        let mut tx = Transaction::new(TX_VERSION, vec![input], vec![output], 0, SUBNETWORK_ID_PALW_LIFECYCLE.clone(), 0, payload);
-        tx.set_mass(cost.storage);
-        let digest = calc_mldsa87_signature_hash(
-            &PopulatedTransaction::new(&tx, vec![entry.clone()]),
-            0,
-            SIG_HASH_ALL,
-            &Mldsa87SigHashReusedValuesUnsync::new(),
-        );
-        let sig = ml_dsa_87::sign(&signer.signing_key, digest.as_byte_slice(), b"kaspa-pq-v2/tx/mldsa87", [0; 32]).unwrap();
-        let mut script = vec![0x4d];
-        script.extend(((sig.as_slice().len() + 1) as u16).to_le_bytes());
-        script.extend(sig.as_slice());
-        script.extend([SIG_HASH_ALL.to_u8(), 0x4d]);
-        script.extend((public.len() as u16).to_le_bytes());
-        script.extend(public);
-        tx.inputs[0].signature_script = script;
-        tx.finalize();
-        tx
-    };
+    let tx = |n, payload| fee_tx(n, payload, &plan, &entry);
     let part = |i: usize, n: u64| tx(n, [PART.as_slice(), verified.packets().unwrap()[i]].concat());
     let close = tx(4, verified.close_frame().unwrap());
     let validate = |tx: &Transaction, index| check_payment(params, &at(6), &plan, index, tx, entry.clone());
@@ -463,7 +438,13 @@ pub(super) fn exercise(params: &Params, incident: &super::Incident, draft: &Draf
         assert!(historical(true, &next, candidate, &unspent).is_err());
         unspent.insert(original.inputs[0].previous_outpoint, entry.clone());
         assert!(historical(false, &next, candidate, &unspent).is_err());
-        assert_eq!(historical(true, &next, candidate, &unspent).unwrap(), status);
+        let (review, checked) = contract
+            .checked_block(&history::tests::Ancestry(parent_id, true), params, &parent, parent_id, &next, candidate, &extras, &unspent)
+            .unwrap();
+        assert_eq!(review, status);
+        let mut enabled = extras.clone();
+        enabled.testnet_common_tb1 = true;
+        fold::test_fold(params, &parent, &next, &enabled, checked, &b.entries);
         if offset == 0 {
             let mut ctx = next;
             ctx.daa_score += 1;
@@ -573,4 +554,40 @@ pub(super) fn exercise(params: &Params, incident: &super::Incident, draft: &Draf
         parent = apply_delta_v2(&parent, delta, &policy).unwrap();
     }
     assert_eq!(read(&parent).unwrap().close(&close).unwrap(), verified.packets().unwrap());
+}
+
+#[cfg(test)]
+fn fee_tx(n: u64, payload: Vec<u8>, plan: &Transport, entry: &UtxoEntry) -> Transaction {
+    use crate::{
+        hashing::{
+            sighash::{Mldsa87SigHashReusedValuesUnsync, calc_mldsa87_signature_hash},
+            sighash_type::SIG_HASH_ALL,
+        },
+        tx::{TransactionInput, TransactionOutput},
+    };
+    use libcrux_ml_dsa::ml_dsa_87;
+    let signer = ml_dsa_87::generate_key_pair([91; 32]);
+    let public = signer.verification_key.as_slice();
+    let point = |n: u64| TransactionOutpoint::new(Hash64::from_u64_word(900 + n), 0);
+    let cost = plan.costs[if payload.starts_with(PART) { 0 } else { 4 }];
+    let input = TransactionInput::new(point(n), vec![], MAX_TX_IN_SEQUENCE_NUM, 1);
+    let output = TransactionOutput::new(entry.amount - cost.fee, entry.script_public_key.clone());
+    let mut tx = Transaction::new(TX_VERSION, vec![input], vec![output], 0, SUBNETWORK_ID_PALW_LIFECYCLE.clone(), 0, payload);
+    tx.set_mass(cost.storage);
+    let digest = calc_mldsa87_signature_hash(
+        &PopulatedTransaction::new(&tx, vec![entry.clone()]),
+        0,
+        SIG_HASH_ALL,
+        &Mldsa87SigHashReusedValuesUnsync::new(),
+    );
+    let sig = ml_dsa_87::sign(&signer.signing_key, digest.as_byte_slice(), b"kaspa-pq-v2/tx/mldsa87", [0; 32]).unwrap();
+    let mut script = vec![0x4d];
+    script.extend(((sig.as_slice().len() + 1) as u16).to_le_bytes());
+    script.extend(sig.as_slice());
+    script.extend([SIG_HASH_ALL.to_u8(), 0x4d]);
+    script.extend((public.len() as u16).to_le_bytes());
+    script.extend(public);
+    tx.inputs[0].signature_script = script;
+    tx.finalize();
+    tx
 }

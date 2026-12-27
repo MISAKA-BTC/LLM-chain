@@ -267,7 +267,7 @@ pub struct FundingReview {
 
 // Never expose the trial ledger to a caller. Any error drops all four lots,
 // the reservation and all changes to the release index together.
-struct Prepared<'a> {
+pub(super) struct Prepared<'a> {
     builder: TransitionBuilder<'a>,
     params: &'a Params,
     incident: &'a Incident,
@@ -275,9 +275,32 @@ struct Prepared<'a> {
     at: &'a PalwBlockContextV2,
     owners: [&'a [u8]; 4],
     result: FundingReview,
+    pub(super) allocation: Allocation,
 }
 
-fn prepare<'a>(
+pub(super) fn reserve(
+    b: &mut TransitionBuilder<'_>,
+    at: &PalwBlockContextV2,
+    id: Hash64,
+    draft: &Draft,
+    allocation: &Allocation,
+) -> io::Result<()> {
+    let t = &draft.terms;
+    common_tb1::bind(
+        b,
+        at,
+        id,
+        &t.seats.map(|s| (s.operator, s.bond)),
+        t.terms.service_until_exclusive,
+        t.terms.evidence_until_exclusive,
+        t.terms.exposure_sompi,
+    )
+    .map_err(io::Error::other)?;
+    commit_stage_allocation(b, at, id, allocation).map_err(io::Error::other)?;
+    Ok(())
+}
+
+pub(super) fn prepare<'a>(
     params: &'a Params,
     state: &'a PalwChainStateV2,
     at: &'a PalwBlockContextV2,
@@ -325,17 +348,7 @@ fn prepare<'a>(
     }
     let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { return Err(invalid()) };
     let mut b = TransitionBuilder::try_new(state, &bundle.state, false, false, false, false, extras).map_err(io::Error::other)?;
-    common_tb1::bind(
-        &mut b,
-        at,
-        id,
-        &t.seats.map(|s| (s.operator, s.bond)),
-        t.terms.service_until_exclusive,
-        t.terms.evidence_until_exclusive,
-        t.terms.exposure_sompi,
-    )
-    .map_err(io::Error::other)?;
-    commit_stage_allocation(&mut b, at, id, &allocation).map_err(io::Error::other)?;
+    reserve(&mut b, at, id, draft, &allocation)?;
     for i in 0..4 {
         if !b.state.tb1_mining_duty_backed(id, i, at.daa_score, &mut unspent).map_err(io::Error::other)? {
             return Err(invalid());
@@ -365,12 +378,16 @@ fn prepare<'a>(
         evidence_until_exclusive: t.terms.evidence_until_exclusive,
         reservation: reservation.id(),
     };
-    Ok(Prepared { builder: b, params, incident, draft, at, owners, result })
+    Ok(Prepared { allocation, builder: b, params, incident, draft, at, owners, result })
 }
 
 impl<'a> Prepared<'a> {
-    fn apply(self, packets: [&[u8]; 4], close: Option<super::enrollment::Opening>) -> io::Result<(Review, TransitionBuilder<'a>)> {
-        let Self { builder: mut b, params, incident, draft, at, owners, result } = self;
+    pub(super) fn apply(
+        self,
+        packets: [&[u8]; 4],
+        close: Option<super::enrollment::Opening>,
+    ) -> io::Result<(Review, TransitionBuilder<'a>)> {
+        let Self { allocation: _, builder: mut b, params, incident, draft, at, owners, result } = self;
         let id = result.contract;
         let reference = verify_keys(incident, draft, id, owners, packets)?;
         record(&mut b, incident, reference, at.block)?;

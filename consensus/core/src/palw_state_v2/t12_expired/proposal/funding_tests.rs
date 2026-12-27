@@ -122,6 +122,7 @@ fn consent_lots_reservation_and_start_commit_or_rollback_together() {
     let mut before = TransitionBuilder::new(&state, policy, false, false, false, false, &extras);
     common_tb1::bind(&mut before, &parent, h(902), &seats, 40018, 40048, 100_000_000).unwrap();
     let state = before.state;
+    super::super::enrollment::fold::test_funded(&params, &state, &at, &extras, &synthetic, &draft, packets, read);
     let root = state.state_root();
     let attempt = || prepare(&params, &state, &at, &extras, &synthetic, draft.rules, &draft, read);
     let mut missing = packets;

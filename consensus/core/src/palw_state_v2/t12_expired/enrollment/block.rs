@@ -37,6 +37,22 @@ impl ReviewContract {
         extras: &PalwTransitionExtrasV1,
         inputs: &impl UtxoView,
     ) -> io::Result<EnrollmentReview> {
+        self.checked_block(history, params, state, selected_parent, at, block, extras, inputs).map(|(review, _)| review)
+    }
+
+    // No external constructor. Dispatch must use a separately pinned active
+    // profile, never a descriptor supplied by the transaction or wallet.
+    pub(super) fn checked_block(
+        &self,
+        history: &dyn ConsensusApi,
+        params: &Params,
+        state: &PalwChainStateV2,
+        selected_parent: Hash64,
+        at: &PalwBlockContextV2,
+        block: &Block,
+        extras: &PalwTransitionExtrasV1,
+        inputs: &impl UtxoView,
+    ) -> io::Result<(EnrollmentReview, CheckedEnrollment)> {
         let parent = state.last_point().ok_or_else(invalid)?;
         let header = &block.header;
         if parent.block != selected_parent
@@ -79,7 +95,7 @@ impl ReviewContract {
         capacity::carrier(params, state, at, tx)?;
         wire::measure(params, parent, tx, entry)?;
         let set = Enrollment::restore(state, Parts::open(params, state, self.rule, &self.draft, at)?)?;
-        set.trial(params, state, at, extras, self.rule, tx, |out| {
+        fold::verify(set, params, state, at, extras, self.rule, tx, |out| {
             if spent.binary_search_by_key(&order(out), order).is_ok() { None } else { inputs.get(out).map(|u| u.amount) }
         })
     }
