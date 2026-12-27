@@ -8,7 +8,7 @@ use kaspa_consensus_core::{
         PalwModelRegistryFoldV1, PalwRegistryGlobalsV1, PalwSeatReadinessRowV1, palw_readiness_landing_spans_v1,
         palw_readiness_row_is_fresh_v1,
     },
-    palw_readiness_escalation_v1::{PalwReadinessCarrierV1, palw_readiness_row_urgency_v1},
+    palw_readiness_escalation_v1::{palw_gated_carrier_object_of_tx_v1, palw_readiness_row_urgency_v1},
     palw_state_v2::PalwChainStateV2,
     palw_tb1::{
         rebootstrap::RecoveryPurpose,
@@ -64,9 +64,16 @@ pub(super) fn renewable(tx: &Transaction, state: &PalwChainStateV2, now: u64, fo
     if !fold.readiness_v2_active {
         return false;
     }
-    let Some(c) = PalwReadinessCarrierV1::of_tx(tx) else { return false };
-    c.proof_version == 2
-        && state.seat_readiness(&c.bond, &c.class_id).is_some_and(|row| slack(row, c.span, now, fold.span_daa, &fold.globals))
+    use kaspa_consensus_core::{
+        palw_artifact::reconstruct_artifact_multiproof_root_v1, palw_state_v2::PalwConsensusObjectV2::SeatReadinessProvedV2,
+    };
+    let Some(SeatReadinessProvedV2 { bond, class_id, span, proof, .. }) = palw_gated_carrier_object_of_tx_v1(tx) else { return false };
+    // A proof for a separate model-line root can be its FIRST proof even
+    // when the same seat has a fresh row for the registered artifact.
+    let Some(class) = state.class(&class_id) else { return false };
+    state.improvement_composite_class(&class_id).is_none()
+        && state.seat_readiness(&bond, &class_id).is_some_and(|row| slack(row, span, now, fold.span_daa, &fold.globals))
+        && reconstruct_artifact_multiproof_root_v1(&proof).is_ok_and(|root| root == class.artifact_root)
 }
 
 pub(super) fn prefer<E>(
