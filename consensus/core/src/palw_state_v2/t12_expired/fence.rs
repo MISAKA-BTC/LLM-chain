@@ -68,6 +68,46 @@ impl EnrollmentFence {
             && self.checked.draft.id().ok() == Some(self.contract)
     }
 
+    /// This assignment was not certified by an ordinary predecessor.
+    /// Enter the signed fixed calendar only after the selected child of
+    /// the fifth transaction, and check live backing outside state callbacks.
+    pub(crate) fn verify_live_service(&self, params: &Params, native: &dyn crate::api::ConsensusApi, tip: Hash64) -> io::Result<()> {
+        use crate::palw_tb1::common_role::handover::generation::edge_contract::anchor::initial;
+        if params.palw_t12_enrollment.as_ref().is_none_or(|pin| pin.id() != self.id()) || !profile(params) {
+            return Err(invalid());
+        }
+        let generation = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
+        proposal::pinned_tip(native, tip, || {
+            let epoch = initial::at(native, tip, tip, |s| {
+                let point = s.last_point().ok_or_else(invalid)?;
+                if point.daa_score < self.activation()
+                    || point.daa_score >= self.checked.draft.terms.terms.service_until_exclusive
+                    || s.tb1_current_common_handover()?.is_some()
+                {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                selected_epoch(s, None)?.ok_or_else(invalid)
+            })?;
+            if epoch.assignment != self.id() || epoch.activated_at == tip {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            let service = review_selected_start(native, params, tip, self.checked.rule, &self.checked.draft)?;
+            if service.assignment != epoch.assignment
+                || service.activation != epoch.activated_at
+                || service.key_blocks != epoch.key_blocks
+                || Some(service.authority) != epoch.authority_id
+                || !epoch.authenticated_at(native, tip)?
+                || !native.palw_schedule_service_backed(tip, self.id())?
+            {
+                return Err(invalid());
+            }
+            if native.palw_producer_read_generation_v1() != Some(generation) {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            Ok(())
+        })
+    }
+
     pub(super) fn terms(&self) -> &ReviewContract {
         &self.checked
     }

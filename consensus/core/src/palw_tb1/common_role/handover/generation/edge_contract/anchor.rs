@@ -1026,6 +1026,13 @@ fn from_selected_inner(
     use super::book::branch::{Branch, Prefix};
     let Some(rules) = handover::generation::Rules::edge_profile(params) else { return Ok(None) };
     let epoch = stable(native, tip)?;
+    // A T12 replacement has its own four owner approvals and no normal
+    // predecessor edge. A failed check must never fall through to G1.
+    if let Some(fence) = params.palw_t12_enrollment.as_ref().filter(|f| f.id() == assignment) {
+        fence.verify_live_service(params, native, tip)?;
+        if stable(native, tip)? != epoch { return Err(io::ErrorKind::WouldBlock.into()); }
+        return Ok(None);
+    }
     let mut live_initial = None;
     let mut snapshot = None;
     native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {

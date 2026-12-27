@@ -23,6 +23,7 @@ pub(in crate::palw_state_v2::t12_expired::enrollment) struct Chain {
     unstable: Option<Hash64>,
     detached: Option<Hash64>,
     generation: AtomicU64,
+    backed: Option<Hash64>,
 }
 impl Chain {
     pub(in crate::palw_state_v2::t12_expired::enrollment) fn candidate(&self) -> &Block {
@@ -93,14 +94,33 @@ impl Chain {
         for tx in txs {
             assert!(borsh::object_length(tx).unwrap() + 4 <= tx.payload.len() + 8192);
         }
+        use crate::palw_tb1::common_role::handover::generation::edge_contract::anchor;
+        let id = draft.id().unwrap();
+        let active = crate::palw_state_v2::t12_expired::EnrollmentFence::candidate(
+            params,
+            &self.states[0],
+            draft.fence,
+            id,
+            &borsh::to_vec(draft).unwrap(),
+        )
+        .unwrap();
+        let project = |c: &Self| anchor::from_selected(&active, c, c.get_sink(), id);
         self.states.push(after.clone());
         assert_eq!(check(&self).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(matches!(project(&self),Err(e) if e.kind()==io::ErrorKind::WouldBlock));
         self.states.pop();
         let tip = self.append(params, &after, None);
         let mut live = after;
         live.last_point = Some(tip);
         self.states.push(live);
         let result = check(&self).unwrap();
+        assert!(project(&self).is_err());
+        self.backed = Some(id);
+        assert!(project(&self).unwrap().is_none());
+        assert!(anchor::from_selected(params, &self, self.get_sink(), id).is_err());
+        self.backed = None;
+        assert!(project(&self).is_err());
+        self.backed = Some(id);
         assert_eq!(result.assignment, draft.id().unwrap());
         assert_eq!(result.activation, self.blocks[4].hash());
         let contract = ReviewContract::decode(draft.rules, draft.fence, draft.id().unwrap(), &borsh::to_vec(draft).unwrap()).unwrap();
@@ -156,6 +176,7 @@ impl Chain {
             self.accepted[i + 1][0].accepted_transactions[1].index_within_block = 1;
         }
         self.detached = Some(self.blocks[0].hash());
+        assert!(project(&self).is_err());
         assert!(check(&self).is_err());
         self.detached = None;
         self.unstable = Some(self.blocks[3].hash());
@@ -195,11 +216,15 @@ impl Chain {
         }
         assert_eq!(check(&self).unwrap(), result);
         self.generation.store(1, Ordering::SeqCst);
+        assert!(matches!(project(&self),Err(e) if e.kind()==io::ErrorKind::WouldBlock));
         assert_eq!(check(&self).unwrap_err().kind(), io::ErrorKind::WouldBlock);
     }
 }
 
 impl ConsensusApi for Chain {
+    fn palw_schedule_service_backed(&self, tip: Hash64, assignment: Hash64) -> io::Result<bool> {
+        Ok(tip == self.get_sink() && self.backed == Some(assignment))
+    }
     fn get_sink(&self) -> Hash64 {
         self.blocks.last().unwrap().hash()
     }
