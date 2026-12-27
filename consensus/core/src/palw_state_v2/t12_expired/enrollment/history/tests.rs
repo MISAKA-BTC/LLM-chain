@@ -30,19 +30,21 @@ impl Chain {
         self.blocks.last().unwrap()
     }
     fn verify_rpc(&self, prior: &Params, active: &Params) {
-        use crate::{
-            palw_fork_choice_commitment_v1::PalwForkChoiceOpeningV1, palw_state_carriage_rpc_v1::*, palw_state_v2::PalwStateCarriageV2,
-        };
+        use crate::{palw_fork_choice_commitment_v1::PalwForkChoiceOpeningV1, palw_state_carriage_rpc_v1::*};
         // Four partial enrollment cuts and the closed contract. Genesis of
         // the synthetic history has no authenticated incoming parent header.
         assert_eq!(self.blocks.len(), 6);
         for i in 1..self.blocks.len() {
             let state = &self.states[i];
-            let bytes = borsh::to_vec(&PalwStateCarriageV2::from_state(state)).unwrap();
+            let bytes = palw_state_carriage_bytes_v1(state).unwrap();
             let mut page = PalwStateCarriagePageV1 {
                 header: (*self.blocks[i].header).clone(),
                 parent_header: (*self.blocks[i - 1].header).clone(),
-                fork_choice: PalwForkChoiceOpeningV1::of(state),
+                fork_choice: if state.state_root() != self.blocks[i].header.palw_state_root {
+                    PalwForkChoiceOpeningV1::of(state)
+                } else {
+                    None
+                },
                 state_root: Hash64::default(),
                 total_bytes: bytes.len() as u64,
                 offset: 0,
@@ -65,6 +67,10 @@ impl Chain {
             drop(verified);
             assert!(read(prior, &page, &bytes).is_err());
             assert!(read(active, &page, &bytes[1..]).is_err());
+            let mut corrupt = bytes.clone();
+            *corrupt.last_mut().unwrap() ^= 1;
+            assert!(read(active, &page, &corrupt).is_err());
+            page.fork_choice = PalwForkChoiceOpeningV1::of(state);
             page.fork_choice.as_mut().unwrap().inner_root = Hash64::default();
             assert!(read(active, &page, &bytes).is_err());
         }
