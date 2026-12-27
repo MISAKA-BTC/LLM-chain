@@ -282,6 +282,16 @@ impl IbdFlow {
         let expected_root = expected_row_root;
         let strict_raw =
             codec == 0 && self.router.properties().protocol_version >= crate::flow_context::PROTOCOL_VERSION_PALW_SNAPSHOT_COMPRESSED;
+        // Only the preflighted transport can carry the pinned T12 contract.
+        // Old raw replies keep their original grammar. Data from the peer
+        // never selects the incident, the activation or the expected keys.
+        let receiver = if expected_root.is_some() || strict_raw || codec != 0 {
+            let grammar = kaspa_consensus_core::palw_state_v2::t12_expired::SnapshotCodec::for_network(&self.ctx.config.params)
+                .map_err(|why| ProtocolError::LocalNativeResourceUnavailable(format!("PALW snapshot profile: {why}")))?;
+            receiver.with_network_codec(grammar)
+        } else {
+            receiver
+        };
         let (snapshot, native_lease, inventory) = kaspa_consensusmanager::spawn_blocking(move || match expected_root {
             Some(root) => receiver
                 .decode_row_generation_with_native_lease(root)

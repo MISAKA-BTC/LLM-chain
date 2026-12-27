@@ -204,6 +204,26 @@ impl<T: Clone + NativeHeapV1> NativeRetainedV1<T> {
     }
 }
 impl NativeRetainedV1<crate::palw_state_v2::PalwStateCarriageV2> {
+    /// Same ownership as try_restore_checked_v1, with peer enrollment verification.
+    #[allow(clippy::too_many_arguments)]
+    pub fn try_restore_peer_snapshot_v1(
+        self,
+        network: &crate::config::params::Params,
+        point: crate::BlockHash,
+        params: &crate::palw_state_v2::PalwStateParamsV2,
+        expected_root: Option<crate::Hash64>,
+        uncertified_weightless: bool,
+        canonical_work_daa: Option<u64>,
+        check: impl FnOnce(&crate::palw_state_v2::PalwChainStateV2) -> Result<(), crate::palw_state_v2::PalwStateV2Error>,
+    ) -> Result<super::NativeChainStateV1, NativeStateMutationErrorV1> {
+        let Self { value, _lease } = self;
+        let restored = super::restore::restore_peer_snapshot_v1(
+            network, point, value, params, expected_root, uncertified_weightless, canonical_work_daa, check,
+        );
+        drop(_lease);
+        restored
+    }
+
     /// Consume a reserved typed carriage and keep its existing ownership until
     /// restoration and the canonical row-inventory check both finish. `check`
     /// may reuse the restoration root workspace, not allocate an unbounded job.

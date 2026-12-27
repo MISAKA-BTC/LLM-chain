@@ -21,6 +21,7 @@ use std::{collections::BTreeSet, io};
 
 mod enrollment;
 mod fence;
+pub use enrollment::SnapshotCodec;
 pub use enrollment::history::{review_joint_template, review_selected_start};
 pub use enrollment::native::{EnrollmentFault, NativeEnrollment, native_enrollment};
 pub use enrollment::{

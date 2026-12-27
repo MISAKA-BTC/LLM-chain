@@ -359,6 +359,12 @@ pub(crate) fn preflight_carriage_route_v1<Route: NativeWireScanV1>(reader: impl 
 /// native Borsh decoding. Class bytes are parsed using their real admission
 /// type, rather than accepting an opaque length as its native demand.
 pub fn preflight_native_snapshot_v1(reader: impl Read, total: u64) -> io::Result<NativeWirePreflightV1> {
+    preflight_snapshot_route_v1::<crate::palw_kernel_route_v1::PalwKernelRouteStateV1>(reader, total)
+}
+
+pub(crate) fn preflight_snapshot_route_v1<Route: NativeWireScanV1>(
+    reader: impl Read, total: u64,
+) -> io::Result<NativeWirePreflightV1> {
     let mut reader = NativeWireReaderV1::new(reader, total);
     if reader.short()? != 1 {
         return Err(wire_bad("unknown native snapshot envelope"));
@@ -369,7 +375,7 @@ pub fn preflight_native_snapshot_v1(reader: impl Read, total: u64) -> io::Result
     if state_bytes == 0 || state_bytes > reader.remaining().saturating_sub(4) {
         return Err(wire_bad("native state frame exceeds snapshot"));
     }
-    let mut preflight = preflight_native_carriage_v1((&mut reader).take(state_bytes), state_bytes)?;
+    let mut preflight = preflight_carriage_route_v1::<Route>((&mut reader).take(state_bytes), state_bytes)?;
     let count = reader.word()? as u64;
     if count > reader.remaining() / 68 {
         return Err(wire_bad("native declaration count exceeds remaining snapshot"));

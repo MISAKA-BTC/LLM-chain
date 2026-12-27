@@ -176,6 +176,7 @@ impl Chain {
         let contract = ReviewContract::decode(draft.rules, draft.fence, draft.id().unwrap(), &borsh::to_vec(draft).unwrap()).unwrap();
         for (i, state) in self.states.iter().enumerate() {
             local::exercise(params, configured, state, i);
+            snapshot::exercise(params, configured, state, i);
             if i == 0 {
                 continue;
             }

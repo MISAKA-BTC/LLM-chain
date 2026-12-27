@@ -60,7 +60,29 @@ fn restore_with_reservation_v1(
         canonical_work_daa,
         enabled,
         reserve,
+        None,
         |_| Ok(()),
+    )
+}
+
+/// Peer import, including the row-stream inventory pass. Keep a single
+/// reservation across typed restoration, profile checks and the caller's
+/// authenticated inventory check. The normal direct API stays strict.
+#[allow(clippy::too_many_arguments)]
+pub fn restore_peer_snapshot_v1(
+    network: &crate::config::params::Params,
+    point: crate::BlockHash,
+    carriage: PalwStateCarriageV2,
+    params: &PalwStateParamsV2,
+    expected_root: Option<crate::Hash64>,
+    uncertified_weightless: bool,
+    canonical_work_daa: Option<u64>,
+    check: impl FnOnce(&crate::palw_state_v2::PalwChainStateV2) -> Result<(), PalwStateV2Error>,
+) -> Result<NativeChainStateV1, NativeStateMutationErrorV1> {
+    restore_with_reservation_and_check_v1(
+        point, carriage, params, expected_root, uncertified_weightless, canonical_work_daa,
+        native_logical_admission_enabled_v1() || native_resource_admission_enabled_v1(),
+        reserve_native_requests_v1, Some(network), check,
     )
 }
 
@@ -84,13 +106,14 @@ pub(super) fn restore_checked_v1(
         canonical_work_daa,
         native_logical_admission_enabled_v1() || native_resource_admission_enabled_v1(),
         reserve_native_requests_v1,
+        None,
         check,
     )
 }
 
 #[allow(clippy::too_many_arguments)]
 fn restore_with_reservation_and_check_v1(
-    _point: crate::BlockHash,
+    point: crate::BlockHash,
     carriage: PalwStateCarriageV2,
     params: &PalwStateParamsV2,
     expected_root: Option<crate::Hash64>,
@@ -98,8 +121,12 @@ fn restore_with_reservation_and_check_v1(
     canonical_work_daa: Option<u64>,
     enabled: bool,
     reserve: impl FnOnce(u64) -> Result<Option<NativeDemandLeaseV1>, NativeCoverageV1>,
+    network: Option<&crate::config::params::Params>,
     check: impl FnOnce(&crate::palw_state_v2::PalwChainStateV2) -> Result<(), PalwStateV2Error>,
 ) -> Result<NativeChainStateV1, NativeStateMutationErrorV1> {
+    use crate::palw_state_v2::t12_expired::SnapshotCodec;
+    let codec = network.map(SnapshotCodec::for_network).transpose()
+        .map_err(|e| NativeDecodeErrorV1::Resource(restore_fault_v1(e)))?.unwrap_or_default();
     let mut lease = None;
     let mut codec_lease = None;
     let mut consistency_lease = None;
@@ -138,8 +165,13 @@ fn restore_with_reservation_and_check_v1(
         if canonical.len() != bytes {
             return Err(NativeDecodeErrorV1::Resource(restore_fault_v1("canonical length changed during borrowed serialization")));
         }
-        let shape = preflight_native_carriage_v1(canonical.as_slice(), bytes as u64)
-            .map_err(|e| NativeDecodeErrorV1::Resource(restore_fault_v1(e)))?;
+        let shape = if codec.pinned() {
+            super::wire::preflight_carriage_route_v1::<crate::palw_state_v2::t12_expired::SavedRoute<false>>(
+                canonical.as_slice(), bytes as u64,
+            )
+        } else {
+            preflight_native_carriage_v1(canonical.as_slice(), bytes as u64)
+        }.map_err(|e| NativeDecodeErrorV1::Resource(restore_fault_v1(e)))?;
         let restore = shape.memory_requests_v1().map_err(|e| NativeDecodeErrorV1::Resource(restore_fault_v1(e)))?;
         ticket.grow_pending_memory_v1(restore).map_err(NativeDecodeErrorV1::Resource)?;
     }
@@ -147,6 +179,9 @@ fn restore_with_reservation_and_check_v1(
         PalwStateV2Error::NativeResource(why) => NativeDecodeErrorV1::Resource(why),
         other => NativeDecodeErrorV1::Decode(other),
     })?;
+    if let Some(network) = network {
+        codec.validate(network, point, &state).map_err(NativeDecodeErrorV1::Decode)?;
+    }
     check(&state).map_err(|e| match e {
         PalwStateV2Error::NativeResource(why) => NativeDecodeErrorV1::Resource(why),
         other => NativeDecodeErrorV1::Decode(other),

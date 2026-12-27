@@ -33,6 +33,8 @@ pub use relay::check_local_relay;
 pub(super) mod capacity;
 mod checkpoint;
 mod local;
+mod snapshot;
+pub use snapshot::SnapshotCodec;
 pub use local::restore_local_state;
 pub(crate) use local::{check as check_pinned_rpc, decode_pinned_rpc};
 pub(super) mod history;
@@ -159,12 +161,18 @@ impl<'a> Enrollment<'a> {
     }
 
     fn restore(state: &PalwChainStateV2, parts: Parts<'a>) -> io::Result<Self> {
+        rows::check(state, parts.draft, None)?;
+        Self::verify_rows(state, parts)
+    }
+
+    // Only after checking the exact open/closed row set. A closed set can
+    // be inspected on import but can never feed a second opening.
+    fn verify_rows(state: &PalwChainStateV2, parts: Parts<'a>) -> io::Result<Self> {
         let parent = parts.parent.ok_or_else(invalid)?;
         if state.last_point() != Some(&parent) || parts.received() != [false; 4] {
             return Err(invalid());
         }
         let rows = &state.kernel_route.as_ref().ok_or_else(invalid)?.aux;
-        rows::check(state, parts.draft, None)?;
         let mut set = Self { parts, receipts: [None; 4] };
         for i in 0..4 {
             let Some(row) = rows.get(&(TABLE, key(set.parts.draft.incident, i as u8))) else { continue };

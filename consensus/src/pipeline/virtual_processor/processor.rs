@@ -7944,13 +7944,15 @@ impl VirtualStateProcessor {
         // Direct callers may supply a typed carriage without the protocol-107
         // receiver's decode lease. Reserve canonical intake and actual schema
         // reconstruction before into_state, then retain its owner to commit.
-        let state = kaspa_consensus_core::palw_native_resource_v1::restore_native_carriage_v1(
+        let state = kaspa_consensus_core::palw_native_resource_v1::restore_peer_snapshot_v1(
+            &self.native_redemption_params_v33,
             pruning_point,
             carriage,
             params,
             flat_check,
             self.palw_uncertified_weightless_at(witness_daa),
             self.palw_canonical_work_daa,
+            |_| Ok(()),
         )
         .map_err(|e| match e {
             kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::Resource(why) => {
