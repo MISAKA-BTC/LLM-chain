@@ -1,4 +1,4 @@
-//! Selected-parent replay for the proposed T12 enrollment. This is the
+//! Selected-parent replay for the proposed T12 enrollment. The
 //! local review also checks the live payer. Native spend validation remains mandatory.
 //! There is no admission dispatch, signer or published profile here.
 use super::{
@@ -65,6 +65,13 @@ struct Receipt {
     payment: Payment,
 }
 const HEADER: usize = 64 + 8 + 8 + 64 + 64 + 68;
+#[derive(Clone, Copy, BorshSerialize, BorshDeserialize, Debug, Eq, PartialEq)]
+pub(super) struct Opening {
+    pub(super) parent: Hash64,
+    pub(super) points: [(Hash64, u64); 4],
+    pub(super) tx: Hash64,
+    pub(super) full: Hash64,
+}
 struct Enrollment<'a> {
     parts: Parts<'a>,
     receipts: [Option<Receipt>; 4],
@@ -171,6 +178,17 @@ impl<'a> Enrollment<'a> {
         let value = [body.as_slice(), packet].concat();
         b.write_kernel_row(TABLE, k, Some(value)).map_err(io::Error::other)?;
         Ok(EnrollmentReview::Part { seat: row.seat, received: self.parts.received() })
+    }
+
+    fn opening(&self, tx: &Transaction) -> io::Result<Opening> {
+        self.close(tx)?;
+        let [Some(a), Some(b), Some(c), Some(d)] = self.receipts else { return Err(invalid()) };
+        Ok(Opening {
+            parent: self.parts.parent.ok_or_else(invalid)?.block,
+            points: [a, b, c, d].map(|r| (r.block, r.blue)),
+            tx: tx.id(),
+            full: crate::hashing::tx::hash(tx),
+        })
     }
 
     fn close(&self, tx: &Transaction) -> io::Result<[&[u8]; 4]> {
@@ -290,7 +308,7 @@ pub fn review_carrier(
         check_payment(params, parent, plan, index, tx, before.1.clone())?;
         let result = if index == 4 {
             let packets = set.close(tx)?;
-            EnrollmentReview::Close(review_inner(params, state, at, extras, rule, draft, packets, |p| {
+            EnrollmentReview::Close(review_inner(params, state, at, extras, rule, draft, packets, Some(set.opening(tx)?), |p| {
                 native.get_virtual_utxo_entry(*p).map(|e| e.amount)
             })?)
         } else {
@@ -430,6 +448,17 @@ pub(super) fn exercise(params: &Params, incident: &super::Incident, draft: &Draf
     }
     let all = read(&parent).unwrap();
     assert_eq!(all.close(&close).unwrap(), verified.packets().unwrap());
+    super::origin::exercise(
+        params,
+        incident,
+        draft,
+        &parent,
+        at(5),
+        verified.reference().unwrap(),
+        all.opening(&close).unwrap(),
+        all.close(&close).unwrap(),
+        owners,
+    );
     let reused = tx(2, verified.close_frame().unwrap());
     assert!(all.close(&reused).is_err());
     let mut wrong = close.clone();

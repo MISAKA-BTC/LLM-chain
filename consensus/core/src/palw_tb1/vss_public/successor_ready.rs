@@ -80,7 +80,7 @@ impl CommonVssEpoch {
                 return Err(io::Error::other("selected TB1 handover round mismatch"));
             }
             let epoch =
-                Self::load(state, receipt.epoch_number, receipt.assignment, receipt.plan.clone(), &receipt.seats, Some(&receipt))?;
+                Self::load(state, receipt.epoch_number, receipt.assignment, receipt.plan.clone(), &receipt.seats, Some(&receipt), None)?;
             return epoch.map(Some).ok_or_else(|| io::Error::other("selected TB1 handover lost its bound custody"));
         }
         Self::initial(state)
@@ -91,7 +91,7 @@ impl CommonVssEpoch {
             if receipt.round() != round {
                 return Err(io::Error::other("common handover index mismatch"));
             }
-            return Self::load(state, receipt.epoch_number, receipt.assignment, receipt.plan.clone(), &receipt.seats, Some(&receipt));
+            return Self::load(state, receipt.epoch_number, receipt.assignment, receipt.plan.clone(), &receipt.seats, Some(&receipt), None);
         }
         Ok(Self::initial(state)?.filter(|e| e.round_ref(RecoveryPurpose::Role) == round))
     }
@@ -99,7 +99,18 @@ impl CommonVssEpoch {
     fn initial(state: &PalwChainStateV2) -> io::Result<Option<Self>> {
         let Some(receipt) = state.tb1_common_initial_recovery()? else { return Ok(None) };
         let assignment = receipt.terms.assignment();
-        Self::load(state, receipt.terms.generation, assignment, receipt.terms.plan, &receipt.terms.seats, None)
+        Self::load(state, receipt.terms.generation, assignment, receipt.terms.plan, &receipt.terms.seats, None, None)
+    }
+
+    // Only reachable from the isolated review of a complete, unactivated
+    // T12 opening. No assignment accepted by the old paths is reinterpreted.
+    pub(crate) fn for_reviewed_start(
+        state: &PalwChainStateV2,
+        start: &crate::palw_state_v2::t12_expired::VerifiedStart<'_>,
+    ) -> io::Result<Self> {
+        let terms = start.terms();
+        Self::load(state, terms.generation, start.assignment(), terms.plan.clone(), &terms.seats, None, Some(start))?
+            .ok_or_else(|| io::Error::other("reviewed T12 role lost its bound custody"))
     }
 
     fn load(
@@ -109,6 +120,7 @@ impl CommonVssEpoch {
         plan: RecoveryPlan,
         seats: &[CommonRoleSeat; 4],
         opening: Option<&crate::palw_tb1::common_role::handover::Handover>,
+        review: Option<&crate::palw_state_v2::t12_expired::VerifiedStart<'_>>,
     ) -> io::Result<Option<Self>> {
         let Some(duty) = state.tb1_common_service_duty(assignment).map_err(io::Error::other)? else { return Ok(None) };
         let mut keys = [[0; 2592]; 4];
@@ -144,9 +156,13 @@ impl CommonVssEpoch {
             None => None,
         };
         let authority_id = state.tb1_cohort_authority(assignment)?;
-        let authority_block = match authority_id {
-            None => None,
-            Some(id) => Some(Self::verify_authority(state, opening, assignment, capacity_policy, &commitments, id)?),
+        let authority_block = match (authority_id, review) {
+            (None, None) => None,
+            (Some(id), None) => Some(Self::verify_authority(state, opening, assignment, capacity_policy, &commitments, id)?),
+            (Some(id), Some(start)) if opening.is_none() => {
+                Some(start.verify(assignment, capacity_policy, &commitments, &key_blocks, id)?)
+            }
+            _ => return Err(io::Error::other("ambiguous or missing T12 authority")),
         };
         let event_service = state.tb1_event_service(assignment)?;
         let mut epoch = Self {
@@ -161,7 +177,7 @@ impl CommonVssEpoch {
             key_blocks,
             authority_id,
             authority_block,
-            activated_at: opening.map_or(activated_at, |h| h.block),
+            activated_at: review.map_or_else(|| opening.map_or(activated_at, |h| h.block), |s| s.block()),
         };
         if opening.is_some() && let Some(ready) = state.tb1_common_joint_ready(assignment)?
             && !ready.matches_common(&epoch) {

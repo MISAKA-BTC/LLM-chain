@@ -29,7 +29,7 @@ pub(super) fn anchor() -> Hash64 {
 
 pub(super) const OWNER: &[u8] = b"MISAKA/T12/expired-keys/owner/v1";
 const ID: &[u8] = b"MISAKA/T12/expired-keys/contract/v1";
-const RECORD: &[u8] = b"TB1/T12/expired-keys/review/v1/";
+pub(super) const RECORD: &[u8] = b"TB1/T12/expired-keys/review/v1/";
 pub(super) const SIG: usize = 4627;
 pub(super) const PACKET: usize = BODY_LEN + 2 * SIG + 3 * CHANNEL_ROW;
 
@@ -151,6 +151,8 @@ pub struct Review {
     pub candidate: Hash64,
     pub reserved_until: u64,
     pub reference: [Hash64; 5],
+    /// Only a separate close with all four selected originals can populate this.
+    pub service: Option<super::ServiceReview>,
 }
 
 /// One complete proof per seat in canonical order. No fallback to a
@@ -184,7 +186,7 @@ pub fn review(
     packets: [&[u8]; 4],
     unspent: impl FnMut(&TransactionOutpoint) -> Option<u64>,
 ) -> io::Result<Review> {
-    pinned(native, state, || review_inner(params, state, at, extras, rule, draft, packets, unspent))
+    pinned(native, state, || review_inner(params, state, at, extras, rule, draft, packets, None, unspent))
 }
 
 pub(super) fn pinned<T>(
@@ -225,6 +227,7 @@ pub(super) fn review_inner(
     rule: Hash64,
     draft: &Draft,
     packets: [&[u8]; 4],
+    close: Option<super::enrollment::Opening>,
     mut unspent: impl FnMut(&TransactionOutpoint) -> Option<u64>,
 ) -> io::Result<Review> {
     let incident = selected(params, state)?.ok_or_else(invalid)?;
@@ -280,7 +283,16 @@ pub(super) fn review_inner(
         }
     }
     record(&mut b, &incident, reference, at.block)?;
-    Ok(Review { contract: id, parent: p.block, candidate: at.block, reserved_until: t.terms.evidence_until_exclusive, reference })
+    let service =
+        close.map(|opening| super::origin::connect(&mut b, params, &incident, draft, at, reference, opening, packets)).transpose()?;
+    Ok(Review {
+        contract: id,
+        parent: p.block,
+        candidate: at.block,
+        reserved_until: t.terms.evidence_until_exclusive,
+        reference,
+        service,
+    })
 }
 
 pub(super) fn record(b: &mut TransitionBuilder<'_>, incident: &Incident, reference: [Hash64; 5], block: Hash64) -> io::Result<()> {

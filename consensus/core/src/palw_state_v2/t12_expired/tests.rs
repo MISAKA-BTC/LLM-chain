@@ -29,7 +29,7 @@ fn decode(s: &str) -> Vec<u8> {
     assert!(s.is_ascii() && s.len() % 2 == 0);
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
 }
-fn public_rows() -> PalwChainStateV2 {
+pub(super) fn public_rows() -> PalwChainStateV2 {
     let src: serde_json::Value = serde_json::from_slice(include_bytes!("public-36537.json")).unwrap();
     let mut s = PalwChainStateV2::genesis();
     s.last_point = Some(PalwBlockContextV2 {
@@ -149,13 +149,13 @@ fn draft_is_fresh_bounded_pinned_and_cannot_spend_the_partial_fixture() {
     let mut wrong = draft.clone();
     wrong.terms.seats.swap(0, 1);
     assert!(wrong.check(&incident, h(99), &point(40000)).is_err());
-    assert!(proposal::review_inner(&p, &s, &point(40000), &Default::default(), h(99), &draft, [&[]; 4], |_| None).is_err());
+    assert!(proposal::review_inner(&p, &s, &point(40000), &Default::default(), h(99), &draft, [&[]; 4], None, |_| None).is_err());
     let mut bad = draft.clone();
     bad.terms.stable_anchor = h(502);
     assert!(bad.check(&incident, h(99), &point(40000)).is_err());
     let mut ready = s.clone();
     ready.last_point.as_mut().unwrap().daa_score = 40000;
-    assert!(proposal::review_inner(&p, &ready, &point(40000), &Default::default(), h(99), &draft, [&[]; 4], |_| None).is_err());
+    assert!(proposal::review_inner(&p, &ready, &point(40000), &Default::default(), h(99), &draft, [&[]; 4], None, |_| None).is_err());
     assert_eq!(selected(&p, &s).unwrap().unwrap().id(), incident.id());
 }
 

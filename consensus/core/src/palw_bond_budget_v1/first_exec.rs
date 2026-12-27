@@ -181,6 +181,15 @@ fn current_ready(state: &PalwChainStateV2, now: u64) -> std::io::Result<bool> {
     } else {
         return Ok(false);
     };
+    ready_for(state, now, id, &plan)
+}
+
+pub(crate) fn ready_for(
+    state: &PalwChainStateV2,
+    now: u64,
+    id: Hash64,
+    plan: &crate::palw_tb1::rebootstrap::RecoveryPlan,
+) -> std::io::Result<bool> {
     let exec = &plan.rounds[0];
     Ok(now < exec.release_from_daa
         && state.last_point().is_some_and(|pt| pt.blue_score < exec.vss_and_freeze_blue[5])

@@ -21,6 +21,9 @@ use std::{collections::BTreeSet, io};
 
 mod enrollment;
 pub use enrollment::{EnrollmentReview, review_carrier};
+mod origin;
+pub use origin::ServiceReview;
+pub(crate) use origin::VerifiedStart;
 mod parts;
 mod transport;
 pub use parts::Parts;
