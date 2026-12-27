@@ -8745,3 +8745,9 @@ LLMarket 56909e71ef、Studio a79f6e5e6c と既存作業差分。[通常操作と
 基点0371cea48a、LLMarket ab55aee259、Studio 195662390d。[統合記録](docs/maintenance/t13-integration-status.md#統合後のposition連続移転)。受理ID全件・署名済み原本・前後の状態・通番増分から、同一口座間の直接移転を取引別に照合。注文混在などは未判定。合意処理、送金、発効条件は変更していない。Rust回帰3件を追加しCLI候補検査とStudio回帰を更新。RustとTypeScriptの構文、差分空白を確認。型検査、実行試験、ビルド、公開操作なし。実動担当は固定版で全46項目を扱う。
 
 合成例のGPT API review 1件完答。入力SHA-256 ee1f3dad1f011cc0079fd13ce30bf550de1f3f96b6da5ed67ff30eb504468646、入力280・出力1901、推定0.078280米ドル。候補全件の照合、重複・桁あふれの境界を採用。通番はモデル別のため別モデルの合算を除外。証跡は ../evidence/integrated-market03/。
+
+### 2026-12-27　T13　受理群での混在操作と注文・取消の個別照合
+
+基点f627637aae、LLMarket 075c904e33、Studio 4a7c01ef3b。[統合記録](docs/maintenance/t13-integration-status.md#mixed-actions)。署名原本と受理元・受理先に基づく通番の判定、注文台帳との照合を追加。異なる宛先、通番競合、履歴不足、取消の原本と受理ブロック、変更の両側、再編の回帰を追加。Rust 4件・TypeScript 2件のファイルの構文と差分空白を確認。型検査、回帰実行、ビルド、全46項目の実動は別担当。合意処理、公開設定、資産操作の変更なし。
+
+合成例のGPT API review 1件完答。入力SHA-256 d840afde7ea953efa796e6ecbddc1db44326339bf8da2fca6d71340346666ed8、入力263・出力1514、推定0.062664米ドル。通番一致の必要性、種別をまたぐ競合、逆行時の保留を採用。証跡は ../evidence/integrated-market04/。
