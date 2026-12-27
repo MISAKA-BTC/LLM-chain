@@ -6,6 +6,8 @@ mod reviewed_pin;
 pub(crate) mod model_stop;
 pub(crate) mod model_metadata;
 mod tb1_binding_journal;
+#[cfg(unix)]
+pub(crate) mod replacement;
 mod mad2_first_journal;
 pub(crate) use reviewed_pin::ReviewedBlock;
 pub(crate) mod capital;

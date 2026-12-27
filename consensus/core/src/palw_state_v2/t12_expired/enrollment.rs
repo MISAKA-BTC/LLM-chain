@@ -23,6 +23,7 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use std::io;
 
 mod block;
+pub mod consent;
 pub(super) mod fold;
 pub(super) mod native;
 mod relay;

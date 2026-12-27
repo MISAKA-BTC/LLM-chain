@@ -162,20 +162,15 @@ fn consent_lots_reservation_and_start_commit_or_rollback_together() {
 }
 
 fn preview_test(data: &[u8]) {
-    use super::super::{Parts, PublicSeat};
+    use super::super::{
+        EnrollmentFence, Parts,
+        consent::{SeatReview, public_roster},
+    };
     let prior = params();
     let mut state = public_rows();
     let incident = selected(&prior, &state).unwrap().unwrap();
-    assert_eq!(data.len(), 4 * (64 + 4 * 2592));
-    let mut keys: [PublicSeat<'_>; 4] = std::array::from_fn(|i| {
-        let frame = &data[i * (64 + 4 * 2592)..];
-        let key = |n: usize| frame[64 + n * 2592..64 + (n + 1) * 2592].try_into().unwrap();
-        PublicSeat {
-            commitment: Hash64::from_bytes(frame[..64].try_into().unwrap()),
-            signing: key(0),
-            channels: std::array::from_fn(|j| key(1 + j)),
-        }
-    });
+    let mut keys = public_roster(data).unwrap();
+    assert!(public_roster(&data[1..]).is_err());
     // Deliberately synthetic calendar, no public activation point.
     let old = Draft::derive(
         &incident,
@@ -195,6 +190,24 @@ fn preview_test(data: &[u8]) {
     let id = checked.id().unwrap();
     assert_eq!(id, old.id().unwrap());
     assert_eq!(Parts::from_parent(&state, &incident, &checked, id).unwrap().received(), [false; 4]);
+    let configured = EnrollmentFence::candidate(&prior, &state, 40000, id, &borsh::to_vec(&checked).unwrap()).unwrap();
+    let (parent, at) = blocks();
+    let mut live = state.clone();
+    let open = |p: &Params, s: &PalwChainStateV2, pt: &PalwBlockContextV2, c, seat| SeatReview::open(p, s, pt, c, seat, data).is_ok();
+    assert!(!open(&configured, &live, &at, id, 0));
+    live.last_point = Some(parent);
+    assert!(!open(&prior, &live, &at, id, 0));
+    assert!(!open(&configured, &live, &at, h(42), 0));
+    assert!(!open(&configured, &live, &at, id, 4));
+    assert!(!open(&configured, &live, &parent, id, 0));
+    assert!(!open(&configured, &live, &PalwBlockContextV2 { daa_score: 40016, ..at }, id, 0));
+    for i in 0..4 {
+        let r = SeatReview::open(&configured, &live, &at, id, i, data).unwrap();
+        assert_eq!(r.incident(), incident.id());
+        assert_eq!(r.owner(), live.bond(&checked.terms.seats[i as usize].bond).unwrap().pubkey.as_slice());
+        assert!(r.check_possessions(&[]).is_err());
+        assert!(r.complete(&[], &[]).is_err());
+    }
     let mut swapped = state.clone();
     let other = swapped.bonds.get(&checked.terms.seats[1].bond).unwrap().pubkey.clone();
     let own = swapped.bonds.get(&checked.terms.seats[0].bond).unwrap().pubkey.clone();
