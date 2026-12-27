@@ -11,6 +11,7 @@ use misaka_palw_remote::tb1_exposure::resident_authority::{
 };
 use kaspa_consensus_core::palw_state_v2::fast_cycle::selected_ancestor;
 mod native;
+mod origins;
 mod certified;
 mod exchange;
 mod lanes;

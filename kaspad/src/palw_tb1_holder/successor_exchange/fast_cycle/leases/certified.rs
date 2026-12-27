@@ -39,8 +39,8 @@ impl Turns {
                 std::mem::swap(first, second);
             }
         }
-        // A failed historical read still ends this pass. On the next pass
-        // that source cannot always go first while the other is live.
+        // Rotate the first probe even when a wait or a failed view
+        // check prevents that source from producing a draft.
         *last = targets.first().map(|target| target.2);
     }
 

@@ -123,9 +123,9 @@ impl LeaseSource {
         if self.terms.version == CycleLeaseV1::CERTIFIED_SUCCESSOR {
             self.turns.order(request, &mut selected);
         }
-        certified::first_eligible(selected, |target| {
+        origins::Origins::select(self.terms.version, request, selected, |origins, target| {
             let Some((attempt, context)) = self.eligible_draft(request, target, || {
-                self.draft_target(native, params, tip, import, clock, target)
+                self.draft_target(native, params, tip, import, clock, target, origins)
             })? else {
                 return Ok(None);
             };
@@ -141,15 +141,15 @@ impl LeaseSource {
 
     fn draft_target(
         &self, native: &dyn ConsensusApi, params: &Params, tip: Hash64, import: u64,
-        clock: IntakeClock, target: certified::Target,
+        clock: IntakeClock, target: certified::Target, origins: &mut origins::Origins,
     ) -> io::Result<Option<(Attempt, Context)>> {
         let (daa,source,assignment,generation,seat,certificate) = target;
-        if CycleLeaseV1::resident_version(self.terms.version) && !selected_ancestor(native, self.terms.version, source, tip)? {
-            return Ok(None);
-        }
-        let mut result=None;let mut called=false;
-        native.palw_tb1_read_schedule_state(tip,source,&mut|state|{
-            if called{return Err(bad("lease source callback repeated"));}called=true;
+        let mut result = None;
+        let recheck = || {
+            view::current(native, tip, import)?;
+            clock.recheck(native, Some(daa))
+        };
+        origins.read(native, tip, source, recheck, |state| {
             let (workers, owners, profile, facts, certified_scope) = if let Some(authority) = certificate {
                 let row = view::lease_source::read_certified(native, params, state, source)?;
                 if row.authority != authority { return Err(bad("changed successor authority at the original certificate")); }
@@ -185,9 +185,6 @@ impl LeaseSource {
             let attempt=Attempt{lease,seat:seat as u8};self.terms.check_attempt(&attempt)?;
             result=Some((attempt,Context{daa,clock,owners,workers}));Ok(())
         })?;
-        view::current(native,tip,import)?;
-        if !called{return Err(io::ErrorKind::WouldBlock.into());}
-        clock.recheck(native, Some(daa))?;
         Ok(result)
     }
     // A retained attempt is only a lookup key. draft_native authenticates

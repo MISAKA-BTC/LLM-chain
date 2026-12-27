@@ -483,7 +483,7 @@ fn certified_poll_and_submission_rotate_independently_even_after_a_failed_read()
     ] {
         let mut targets = [pending, active];
         turns.order(request, &mut targets);
-        // The first historical lookup failed: the current pass must stop.
+        // An unclassified wait must still stop the current pass.
         let result = certified::first_eligible(targets.to_vec(), |target| {
             assert_eq!(target, expected);
             Err::<Option<()>, _>(io::ErrorKind::WouldBlock.into())
