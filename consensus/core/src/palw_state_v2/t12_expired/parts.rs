@@ -20,7 +20,7 @@ use std::{collections::BTreeSet, io};
 
 /// Only one contract, four fixed-size public packets, canonical seat order.
 pub struct Parts<'a> {
-    draft: &'a Draft,
+    pub(super) draft: &'a Draft,
     id: Hash64,
     network: Hash64,
     owners: [&'a [u8]; 4],

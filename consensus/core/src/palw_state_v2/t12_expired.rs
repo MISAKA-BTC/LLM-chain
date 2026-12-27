@@ -20,7 +20,9 @@ use sha3::{Digest, Sha3_512};
 use std::{collections::BTreeSet, io};
 
 mod parts;
+mod transport;
 pub use parts::Parts;
+pub use transport::{Cost, FeeInput, Transport};
 mod proposal;
 pub use proposal::{Draft, Review, review};
 #[cfg(test)]

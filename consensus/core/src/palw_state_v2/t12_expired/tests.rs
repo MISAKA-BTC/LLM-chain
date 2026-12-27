@@ -229,6 +229,7 @@ fn every_new_owner_worker_and_channel_is_mandatory_for_this_draft() {
         restored.insert(i, packet).unwrap();
     }
     assert_eq!(restored.reference().unwrap(), canonical);
+    transport_checks(&p, &restored, canonical);
     let mut other = draft.clone();
     other.rules = h(100);
     let mut next = Parts::new(&incident, &other, other.id().unwrap(), owners).unwrap();
@@ -274,4 +275,62 @@ fn new_duty_never_borrows_an_existing_hold_and_reverts_all_four_lots() {
     assert_eq!(back.state_root(), parent.state_root());
     assert_eq!(back.tb1_common_service_duty(h(50)).unwrap().unwrap(), prior);
     assert!(back.tb1_common_service_duty(h(77)).unwrap().is_none());
+}
+
+fn transport_checks(params: &Params, parts: &Parts<'_>, reference: [Hash64; 5]) {
+    use crate::{
+        mldsa87_primitives::p2pkh_mldsa87_spk,
+        tx::{TransactionOutpoint, UtxoEntry},
+    };
+    let funding: [FeeInput; 5] = std::array::from_fn(|i| FeeInput {
+        point: TransactionOutpoint::new(h(500 + i as u64), 0),
+        payer: h(100 + i as u64),
+        cap: 652062,
+    });
+    let lookup = |point: &TransactionOutpoint| {
+        let payer = funding.iter().find(|f| f.point == *point)?.payer;
+        Some(UtxoEntry::new(6_081_608_351, p2pkh_mldsa87_spk(payer.as_byte_slice()), 36500, false))
+    };
+    // Existing holder relay quote. Compare against the accepted KEY02
+    // payment on T12, not a new fee schedule.
+    let quote = |compute: u64| Some((10 * compute + 10 * compute / 4).max(250000));
+    let preview = |inputs, cap| parts.preview_transport(params, inputs, cap, lookup, quote);
+    let receipt = preview(funding, u64::MAX).unwrap();
+    assert_eq!(receipt.reference, reference);
+    for c in receipt.costs[..4].iter() {
+        assert_eq!((c.payload, c.compute, c.transient, c.fee), (33964, 52165, 165820, 652062));
+    }
+    let close = receipt.costs[4];
+    assert_eq!((close.payload, close.compute, close.fee), (2180, 20381, 254762));
+    assert_eq!(receipt.total_fee, 2863010);
+    assert_eq!(preview(funding, receipt.total_fee).unwrap(), receipt);
+    assert!(preview(funding, receipt.total_fee - 1).is_err());
+    for i in 0..5 {
+        let mut bad = funding;
+        bad[i].cap = receipt.costs[i].fee - 1;
+        assert!(preview(bad, u64::MAX).is_err());
+        bad = funding;
+        bad[i].payer = h(91);
+        assert!(preview(bad, u64::MAX).is_err());
+        bad = funding;
+        bad[i] = bad[(i + 1) % 5];
+        assert!(preview(bad, u64::MAX).is_err());
+        assert!(parts.preview_transport(params, funding, u64::MAX, |p| lookup(p).filter(|_| *p != funding[i].point), quote).is_err());
+    }
+    assert!(
+        parts
+            .preview_transport(
+                params,
+                funding,
+                u64::MAX,
+                |p| {
+                    let mut e = lookup(p)?;
+                    e.amount = 652063;
+                    Some(e)
+                },
+                quote
+            )
+            .is_err()
+    );
+    assert!(parts.preview_transport(params, funding, u64::MAX, lookup, |_| Some(0)).is_err());
 }
