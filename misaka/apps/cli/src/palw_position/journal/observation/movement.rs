@@ -3,7 +3,7 @@
 //! a model/signer nonce. Account for every possible writer before checking the rows.
 use super::*;
 use kaspa_consensus_core::{merkle::chained_accepted_id_root, tx::PopulatedTransaction};
-use misaka_palw_sdk::moe3_position::movement::{MAX_TRANSFERS, MovementRows};
+use misaka_palw_sdk::moe3_position::movement::{ActionRows, MAX_TRANSFERS};
 use std::collections::{BTreeMap, BTreeSet};
 
 // These are observation budgets only. Larger merges keep the ordinary receipt.
@@ -127,13 +127,18 @@ pub(super) async fn effect(
     if !node.params.palw_common_admission_active_at(daa) || !node.params.palw_current_protocol_active_at(daa) {
         return Ok(unknown("movement-contract-inactive"));
     }
+    if matches!(order.side, Side::Limit { .. } | Side::Cancel { .. } | Side::Replace { .. })
+        && node.params.palw_market_book_at(daa).is_none()
+    {
+        return Ok(unknown("order-contract-inactive"));
+    }
     let populated = PopulatedTransaction::new(tx, review.inputs.iter().map(|(_, e)| e.clone()).collect());
     if tx.payload != order.payload() || tx.id() != review.txid || order.genesis != node.params.genesis.hash
         || Order::accepted_for_market(&populated, order.genesis, true, node.params.palw_market_book_at(daa)).is_none()
     {
         return Err(error("POSITION original is not authenticated under the accepting contract"));
     }
-    let Ok(before) = MovementRows::read(&prior.state, review.payer, order) else {
+    let Ok(before) = ActionRows::read(&prior.state, review.payer, order) else {
         return Ok(unknown("prior-account-unavailable"));
     };
     drop(prior);
@@ -149,21 +154,74 @@ pub(super) async fn effect(
     {
         return Err(error("POSITION committing child does not authenticate this acceptance"));
     }
-    let Ok(after) = MovementRows::read(&post.state, review.payer, order) else {
+    let Ok(after) = ActionRows::read(&post.state, review.payer, order) else {
         return Ok(unknown("post-account-unavailable"));
     };
-    let mut result = if candidates.len() == 1 {
-        before.compare_isolated(after, daa)
-    } else if let Some(group) = before.compare_transfer_group(after, daa, tx.id(), &candidates) {
-        group
-    } else {
-        return Ok(unknown("another-market-action"));
+    let Some(mut result) = before.compare(after, daa, tx.id(), &candidates) else {
+        return Ok(unknown("inconsistent-action-rows"));
     };
+    if result.get("nonceUse").is_some() {
+        result["nonceUse"]["source"] = json!(source);
+        result["nonceUse"]["sourceIndex"] = json!(history.source_index);
+    }
     result["prior"] = json!({"block":parent,"root":old_root,"committedBy":accepting});
     result["accepted"] = json!({"block":accepting,"root":post.state_root,"committedBy":child,
         "daa":daa.to_string(),"transaction":tx.id(),"signedHash":hash(tx),
         "acceptedIdRoot":header.accepted_id_merkle_root,"groupSize":ids.len()});
     Ok(result)
+}
+
+/// Called only after next_order_checkpoint has validated the documents,
+/// their common publication and the selected tip. The old auction format
+/// retains a cancellation ID but no amount. Do not synthesize a refund.
+pub(super) fn link_order(
+    effect: &mut Value, order: Order, payer: Hash64, txid: Hash64,
+    current: &Value, replaced: Option<&Value>,
+) -> CliResult {
+    if effect.get("nonceUse").is_none() { return Ok(()); }
+    let accepting = &effect["accepted"]["block"];
+    let matches_row = |doc: &Value, id: Hash64, cancellation: bool| -> Result<Option<bool>, CliError> {
+        let row = &doc["latest"]["row"];
+        if row.is_null() || row["status"] == "not-found" { return Ok(None); }
+        if row["orderId"] != json!(id) {
+            return Err(error("POSITION order ID differs from signed action"));
+        }
+        if cancellation {
+            if row["status"] != "cancelled" || row["cancelTransaction"] != json!(txid) {
+                // Another owner may have placed the target of a failed cancellation.
+                return Ok(Some(false));
+            }
+            if &row["cancelBlock"] != accepting {
+                return Err(error("POSITION cancellation has a different accepting block"));
+            }
+        }
+        if (row.get("model").is_some() && row["model"] != json!(order.model))
+            || (row.get("owner").is_some() && row["owner"] != json!(payer))
+        {
+            return Err(error("POSITION order belongs to a different model or payer"));
+        }
+        Ok(Some(true))
+    };
+    let primary = match order.side {
+        Side::Cancel { target, .. } => matches_row(current, target, true)?,
+        Side::Limit { .. } | Side::Replace { .. } => matches_row(current, txid, false)?,
+        _ => return Err(error("unexpected POSITION action for order comparison")),
+    };
+    let secondary = if let Side::Replace { target, .. } = order.side {
+        let old = replaced.ok_or_else(|| error("missing replaced POSITION order"))?;
+        let cancelled = matches_row(old, target, true)?;
+        if primary == Some(true) && cancelled == Some(false) {
+            return Err(error("replacement did not cancel the signed original order"));
+        }
+        cancelled
+    } else { primary };
+    for found in [primary, secondary].into_iter().flatten() {
+        if effect["nonceUse"]["consumed"].as_bool().is_some_and(|used| used != found) {
+            return Err(error("POSITION order record conflicts with the selected nonce transition"));
+        }
+    }
+    effect["orderRecordMatch"] = json!(primary.and(secondary));
+    Ok(())
 }
 
 #[cfg(test)]
@@ -219,5 +277,45 @@ mod tests {
         history.append(&next, &stamp()).unwrap();
         assert_eq!(history.acceptance_ids, Some(vec![h(20), h(3), h(30)]));
         assert_eq!(history.acceptance_child, Some(h(11)));
+    }
+
+    fn cancellation(id: Hash64, tx: Hash64, block: Hash64) -> Value {
+        json!({"latest":{"row":{"status":"cancelled","orderId":id,"cancelTransaction":tx,"cancelBlock":block}}})
+    }
+
+    #[test]
+    fn cancellation_needs_the_exact_transaction_and_accepting_block() {
+        let order = Order { genesis:h(1), model:h(5), bond:None, deadline:30,
+            side:Side::Cancel { target:h(8), period:2, nonce:3 } };
+        let mut effect = json!({"accepted":{"block":h(3)},"nonceUse":{"consumed":true}});
+        let check = |e: &mut Value, doc: Value| link_order(e, order, h(4), h(2), &doc, None);
+        check(&mut effect, cancellation(h(8), h(2), h(3))).unwrap();
+        assert_eq!(effect["orderRecordMatch"], true);
+        assert!(effect.get("releasedAtoms").is_none());
+        for doc in [cancellation(h(9), h(2), h(3)), cancellation(h(8), h(1), h(3)), cancellation(h(8), h(2), h(4))] {
+            assert!(check(&mut effect, doc).is_err());
+        }
+        effect["nonceUse"]["consumed"] = Value::Null;
+        check(&mut effect, cancellation(h(8), h(1), h(3))).unwrap();
+        assert_eq!(effect["orderRecordMatch"], false);
+        check(&mut effect, json!({"latest":null})).unwrap();
+        assert!(effect["orderRecordMatch"].is_null());
+    }
+
+    #[test]
+    fn replacement_requires_the_new_order_and_the_prior_cancellation_together() {
+        let order = Order { genesis:h(1), model:h(5), bond:None, deadline:30, side:Side::Replace {
+            target:h(8), buy:false, period:2, tick:4, lots:1, max_fee:2, expires_ms:1000, nonce:3 } };
+        let mut effect = json!({"accepted":{"block":h(3)},"nonceUse":{"consumed":true}});
+        let new = json!({"latest":{"row":{"status":"open","orderId":h(2),"owner":h(4),"model":h(5)}}});
+        let old = cancellation(h(8), h(2), h(3));
+        link_order(&mut effect, order, h(4), h(2), &new, Some(&old)).unwrap();
+        assert_eq!(effect["orderRecordMatch"], true);
+        assert!(link_order(&mut effect, order, h(6), h(2), &new, Some(&old)).is_err());
+        assert!(link_order(&mut effect, order, h(4), h(2), &new, None).is_err());
+        link_order(&mut effect, order, h(4), h(2), &new, Some(&json!({"latest":null}))).unwrap();
+        assert!(effect["orderRecordMatch"].is_null());
+        effect["nonceUse"]["consumed"] = json!(false);
+        assert!(link_order(&mut effect, order, h(4), h(2), &new, Some(&json!({"latest":null}))).is_err());
     }
 }

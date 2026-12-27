@@ -368,10 +368,13 @@ pub(super) async fn observe(
         };
         let mut movement = misaka_palw_sdk::moe3_position::movement::read_movement(&node.client, tip, r.payer, order)
             .await.map_err(rpc_failure)?;
+        let mut order_observation = None;
         if let Some((_, accounts)) = &mut movement {
             let effect = movement::effect(node, r, order, tx, &h).await?;
             accounts["effectConfirmed"] = effect["confirmed"].clone();
             accounts["effectObservation"] = effect;
+        } else if order_id.is_some() {
+            order_observation = Some(movement::effect(node, r, order, tx, &h).await?);
         }
         let acceptance = match (h.accepted, h.source_index) {
             (Some((accepting, source)), Some(source_index)) => Some(Acceptance { accepting, source, source_index }),
@@ -410,9 +413,14 @@ pub(super) async fn observe(
             return Err(error("accepted POSITION packet still has an unspent original input"));
         }
         let change = compare_acceptance(prior, acceptance, path.as_ref(), tip)?;
-        if let Some((_, accounts)) = &mut movement && matches!(change, "historyUnavailable" | "removed") {
-            accounts["effectConfirmed"] = Value::Null;
-            accounts["effectObservation"] = json!({"status":change,"confirmed":null});
+        if matches!(change, "historyUnavailable" | "removed") {
+            let unavailable = json!({"status":change,"confirmed":null});
+            if let Some((_, accounts)) = &mut movement {
+                accounts["effectConfirmed"] = Value::Null;
+                accounts["effectObservation"] = unavailable;
+            } else if order_observation.is_some() {
+                order_observation = Some(unavailable);
+            }
         }
         let next = match (order_id, settlement.as_ref()) {
             (Some(id), Some(doc)) => misaka_palw_sdk::moe3_settlement::next_order_checkpoint(
@@ -421,6 +429,9 @@ pub(super) async fn observe(
             (None, None) => movement.as_ref().map(|(root, _)| comparison::Update::Movement((tip, *root))),
             _ => return Err(error("missing POSITION settlement result")),
         };
+        if let (Some(effect), Some(doc)) = (&mut order_observation, &settlement) {
+            movement::link_order(effect, order, r.payer, stamp.txid, doc, replaced.as_ref())?;
+        }
         let next = next.filter(|_| change != "historyUnavailable");
         let mut result = json!({"operation":stamp.operation,"genesis":r.genesis,"network":r.network,"txid":stamp.txid,
             "signedHash":stamp.signed_hash,"feeSompi":r.fee,"submission":stage,"mempool":pool,
@@ -434,6 +445,8 @@ pub(super) async fn observe(
             "settlementOrder":order_id,"settlement":settlement,"readOnly":true,"resendAuthorized":false});
         if let Some((_, accounts)) = movement {
             result["movement"] = accounts;
+        } else if let Some(effect) = order_observation {
+            result["orderObservation"] = effect;
         }
         if let Some(old) = replaced {
             result["replacedOrder"] = json!(replaced_id);

@@ -1,6 +1,8 @@
 //! A selected transfer carrier may be a no-op under the original nonce or
 //! funding conditions. Report its terms and the current accounts separately.
+mod action;
 mod group;
+pub use action::ActionRows;
 pub use group::MAX_TRANSFERS;
 use super::*;
 use kaspa_consensus_core::market_external_v1::PositionSettlement;
