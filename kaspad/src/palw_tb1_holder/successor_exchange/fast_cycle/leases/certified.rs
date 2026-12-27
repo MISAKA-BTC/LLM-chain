@@ -67,6 +67,10 @@ pub(super) struct ExchangeTurn {
 }
 
 impl ExchangeTurn {
+    pub(super) fn overlapping(&self) -> bool {
+        self.other.is_some()
+    }
+
     pub(super) fn current(&self, epoch: u64, lease: Hash64) -> bool {
         self.epoch == epoch && self.lease == lease
     }

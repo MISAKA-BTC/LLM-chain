@@ -13,6 +13,7 @@ use kaspa_consensus_core::palw_state_v2::fast_cycle::selected_ancestor;
 mod native;
 mod certified;
 mod exchange;
+mod lanes;
 mod records;
 pub(super) const TAG: &[u8; 4] = b"FCL2";
 pub(super) const MAX_CONSENT: usize = Terms::CONSENT_BYTES;
@@ -28,16 +29,25 @@ pub(in crate::palw_tb1_holder::successor_exchange) struct LeasePacket {
     pub lease: CycleLeaseV1,
     pub payload: Vec<u8>,
 }
+// A physical I/O lane never identifies a seat on the wire or in storage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct CollectorPeer {
+    epoch: u64,
+    lease: Hash64,
+    seat: usize,
+    address: SocketAddr,
+}
+
 pub(super) struct LeaseSource {
     root: PathBuf,
     terms: Terms,
     id: Hash64,
     owner: MLDSA87KeyPair,
     attempts: Vec<Attempt>,
-    next_peer: usize,
+    cursors: lanes::Cursors,
     turns: certified::Turns,
-    pub(super) dials: super::super::dial::Dials<(u64, Hash64, Hash64, Hash64)>,
-    pub(super) replies: super::super::response::Replies<(u64, Hash64, usize)>,
+    pub(super) dials: super::super::dial::Dials<(CollectorPeer, Hash64, Hash64)>,
+    pub(super) replies: super::super::response::Replies<CollectorPeer>,
 }
 fn hex<const N:usize>(s:&str)->io::Result<[u8;N]> {
     if s.len()!=N*2 { return Err(bad("lease policy hexadecimal extent differs")); }
@@ -120,7 +130,7 @@ impl LeaseSource {
         retain_once(root,"resident-cycle-lease-authority-v1",id.as_byte_slice())?;
         let owner=ml_dsa_87::generate_key_pair(misaka_palw_remote::tb1_exposure::common_keys::read_operator_seed(&root.join("resident-cycle-owner-87.seed"))?);
         if owner.verification_key.as_slice()!=owner_public.as_slice() {return Err(bad("lease runtime key differs from its explicit owner"));}
-        let mut me=Self{root:root.into(),terms:signed.terms,id,owner,attempts:Vec::new(),next_peer:0,turns:Default::default(),dials:Default::default(),replies:Default::default()};
+        let mut me=Self{root:root.into(),terms:signed.terms,id,owner,attempts:Vec::new(),cursors:Default::default(),turns:Default::default(),dials:Default::default(),replies:Default::default()};
         let mut gap=false;
         for i in 0..me.terms.maximum_leases {
             let Some(raw)=bounded_packet(&root.join(format!("resident-cycle-lease-{id}-{i}.intent")),2048)? else{gap=true;continue};

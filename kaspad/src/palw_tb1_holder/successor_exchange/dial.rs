@@ -79,6 +79,10 @@ impl<K: Copy> Dials<K> {
         self.lanes.iter().flatten().any(|a| a.task.is_finished())
     }
 
+    pub(super) fn lane_key(&self, lane: usize) -> Option<K> {
+        self.lanes.get(lane)?.as_ref().map(|attempt| attempt.key)
+    }
+
     pub(super) fn pending(&self) -> bool {
         self.lanes.iter().any(Option::is_some)
     }

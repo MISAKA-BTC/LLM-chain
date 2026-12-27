@@ -93,6 +93,14 @@ fn resume_tail(stream: &mut TimedStream, tail: &mut Tail, check: impl Fn() -> io
 }
 
 impl<K> Replies<K> {
+    // Observe both a partial request and its subsequent reader. A completed
+    // reader still owns the lane until the holder takes its response.
+    pub(in crate::palw_tb1_holder::successor_exchange) fn lane_key(&self, lane: usize) -> Option<&K> {
+        self.lanes.get(lane)?.as_ref().map(|p| &p.key).or_else(|| {
+            self.sending.iter().filter_map(|s| s.expect.as_ref()).find(|(p, ..)| *p == lane).map(|(_, key, _)| key)
+        })
+    }
+
     pub(super) fn writing(&self, peer: usize) -> bool {
         self.sending.iter().any(|s| s.expect.as_ref().is_some_and(|(p, ..)| *p == peer))
     }
@@ -204,6 +212,7 @@ mod tests {
             expect: Some((peer, 9, Frame::Fixed(1).reserve().unwrap())),
         });
         assert!(replies.busy(peer) && replies.lanes[peer].is_none());
+        assert_eq!(replies.lane_key(peer), Some(&9));
         receiver
     }
 
@@ -215,6 +224,8 @@ mod tests {
         let _live = partial(&mut replies, 1, cut + Duration::from_secs(5));
         replies.pause_writes_at(cut);
         assert!(!replies.busy(0) && replies.busy(1));
+        assert_eq!(replies.lane_key(0), None);
+        assert_eq!(replies.lane_key(1), Some(&9));
         assert!(replies.lanes.iter().all(Option::is_none));
         let mut bytes = Vec::new();
         expired.read_to_end(&mut bytes).unwrap();
@@ -237,7 +248,9 @@ mod tests {
                 peer
             };
             assert!(replies.sending.is_empty());
+            assert_eq!(replies.lane_key(0), Some(&9));
             let lane = replies.lanes[0].take().expect("complete request must start its reader");
+            assert_eq!(replies.lane_key(0), None);
             let mut frame = [0; 3];
             peer.read_exact(&mut frame).unwrap();
             assert_eq!(&frame, b"ABC");

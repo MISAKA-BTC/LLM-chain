@@ -25,7 +25,7 @@ fn attempt(t:&Terms,assignment:u64)->Attempt {
 }
 fn source(root:&Path,t:Terms)->LeaseSource {
     LeaseSource{root:root.into(),terms:t,id:Hash64::from_u64_word(30),owner:ml_dsa_87::generate_key_pair([7;32]),
-        attempts:Vec::new(),next_peer:0,turns:Default::default(),dials:Default::default(),replies:Default::default()}
+        attempts:Vec::new(),cursors:Default::default(),turns:Default::default(),dials:Default::default(),replies:Default::default()}
 }
 #[test]
 fn resumed_lease_drain_keeps_the_original_source_and_does_not_replenish_owner_budget() {
@@ -621,4 +621,33 @@ fn certified_idle_exchange_skips_only_its_own_history_before_drafting() {
     changed.lease.seal_intents();
     assert!(worker.eligible_draft(Request::Collect, target, || Ok(Some((changed, ())))).is_err());
     assert_eq!(worker.attempts, [saved]);
+}
+
+#[tokio::test]
+async fn separate_collectors_use_the_signed_seat_not_the_transport_slot() {
+    use std::net::TcpListener;
+    let dir = tempfile::tempdir().unwrap();
+    let mut worker = source(dir.path(), terms());
+    let h = Hash64::from_u64_word;
+    let (a,b) = (TcpListener::bind("127.0.0.1:0").unwrap(), TcpListener::bind("127.0.0.1:0").unwrap());
+    let prior = CollectorPeer { epoch: 11, lease:h(1), seat:1, address:a.local_addr().unwrap() };
+    let next = CollectorPeer { lease:h(2), address:b.local_addr().unwrap(), ..prior };
+    let budget = Duration::from_secs(2);
+    let wake = super::super::super::dial::Wake::default();
+    for (peer, lane) in [(prior,1), (next,2)] {
+        let turn = worker.turns.exchange(11, peer.lease, true);
+        assert_eq!(worker.free_lane(peer, &turn), Some(lane));
+        worker.dials.start_reserved((peer,h(3),h(4)),lane,peer.address,budget,wake.clone(),None).unwrap();
+        assert_eq!(worker.free_lane(peer, &turn), None);
+        tokio::time::timeout(budget, wake.notified()).await.unwrap();
+    }
+    let turn = worker.turns.exchange(11, prior.lease, true);
+    assert!(worker.free_lane(next, &turn).is_none());
+    for (peer, lane) in [(next,2), (prior,1)] {
+        let ready = worker.dials.take(|(p, ..)| p == peer).unwrap();
+        assert_eq!((ready.key.0.seat, ready.peer, ready.address), (1,lane,peer.address));
+        ready.stream(budget).unwrap();
+        assert!(worker.dials.lane_key(lane).is_none());
+    }
+    assert!(!worker.dials.pending());
 }
