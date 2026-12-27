@@ -1,4 +1,5 @@
 //! Candidate snapshots for the common-duty successor of the first testnet-12 ROLE round.
+pub mod calendar;
 pub mod handover;
 
 use super::{

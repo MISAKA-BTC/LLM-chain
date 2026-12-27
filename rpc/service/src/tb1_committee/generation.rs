@@ -13,16 +13,8 @@ pub(crate) fn status(state: &PalwChainStateV2, tip: Hash64, daa: u64) -> io::Res
     if state.last_point().is_none_or(|p| p.block != tip || p.daa_score != daa) {
         return Err(missing());
     }
-    let (assignment, generation, block, plan) = match state.tb1_current_common_handover()? {
-        Some(round) => {
-            let accepted = state.tb1_common_handover(round)?.filter(|r| r.round() == round).ok_or_else(missing)?;
-            (accepted.assignment, accepted.epoch_number, accepted.block, accepted.plan)
-        }
-        None => {
-            let first = state.tb1_common_initial_recovery()?.ok_or_else(missing)?;
-            (first.terms.assignment(), first.terms.generation, first.block, first.terms.plan)
-        }
-    };
+    use kaspa_consensus_core::palw_tb1::common_role::calendar::SelectedCalendar;
+    let SelectedCalendar { assignment, generation, block, plan } = SelectedCalendar::current(state)?.ok_or_else(missing)?;
     let round = common_round_ref(assignment, RecoveryPurpose::Role);
     let key_count = |id| -> io::Result<usize> {
         let mut count = 0;

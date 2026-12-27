@@ -2008,20 +2008,11 @@ fn selected_unready_exec(
     parent: Hash64,
     assignment: Hash64,
 ) -> Result<Option<kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryRound>, CliError> {
-    use kaspa_consensus_core::palw_tb1::{rebootstrap::RecoveryPurpose, vss_public::successor_ready::common_round_ref};
-    let role = common_round_ref(assignment, RecoveryPurpose::Role);
-    let plan = if let Some(handover) = state.tb1_common_handover(role).map_err(error)? {
-        if handover.assignment != assignment || handover.round() != role {
-            return Err(error("unprepared EXEC handover differs from the selected assignment"));
-        }
-        handover.plan
-    } else if let Some(initial) = state.tb1_common_initial_recovery().map_err(error)?
-        .filter(|receipt| receipt.terms.assignment() == assignment)
-    {
-        initial.terms.plan
-    } else {
+    use kaspa_consensus_core::palw_tb1::common_role::calendar::SelectedCalendar;
+    let Some(calendar) = SelectedCalendar::for_assignment(state, assignment).map_err(error)? else {
         return Ok(None);
     };
+    let plan = calendar.plan;
     if state.last_point().map(|p| p.block) != Some(parent) {
         return Err(error("unprepared EXEC state differs from the selected parent"));
     }

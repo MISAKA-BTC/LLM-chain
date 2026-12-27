@@ -428,7 +428,22 @@ pub(super) fn exercise(
     let start = draft.enrollment_end;
     assert_eq!(again(&restored, start).unwrap(), result);
     use crate::palw_tb1::common_role::RoleSource;
+    use crate::palw_tb1::common_role::calendar::SelectedCalendar;
+    let initial_id = incident.initial.assignment();
+    let calendar = |s: &PalwChainStateV2| SelectedCalendar::current(s).unwrap().unwrap();
+    let by_id = |s: &PalwChainStateV2, assignment| SelectedCalendar::for_assignment(s, assignment).unwrap();
     assert!(selected_epoch(parent, None).unwrap().is_none());
+    assert_eq!(calendar(parent).assignment, initial_id);
+    assert!(by_id(parent, id).is_none());
+    let selected = calendar(&restored);
+    assert_eq!((selected.assignment, selected.generation, selected.block), (id, 3, at.block));
+    assert_eq!(borsh::to_vec(&selected.plan).unwrap(), borsh::to_vec(&t.plan).unwrap());
+    assert_eq!(by_id(&restored, id).unwrap().plan.rounds[0].release_from_daa, t.plan.rounds[0].release_from_daa);
+    assert_eq!(
+        by_id(&restored, initial_id).unwrap().plan.rounds[0].release_from_daa,
+        incident.initial.plan.rounds[0].release_from_daa
+    );
+    assert!(by_id(&restored, h(9191)).is_none());
     let current = CommonVssEpoch::from_state(&restored).unwrap().unwrap();
     assert_eq!(current.assignment, id);
     assert_eq!(current.activated_at, at.block);
@@ -468,11 +483,16 @@ pub(super) fn exercise(
         assert!(broken.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, k)).is_some());
         assert!(again(&broken, start).is_err());
         assert!(CommonVssEpoch::from_state(&broken).is_err());
+        assert!(SelectedCalendar::current(&broken).is_err());
+        assert!(SelectedCalendar::for_assignment(&broken, id).is_err());
     }
     let reverted = revert_delta_v2(&restored, &delta, &policy).unwrap();
+    assert_eq!(calendar(&reverted).assignment, initial_id);
+    assert!(by_id(&reverted, id).is_none());
     assert_eq!(reverted.state_root(), parent.state_root());
     assert!(selected_epoch(&reverted, None).unwrap().is_none());
     let replayed = apply_delta_v2(&reverted, &delta, &policy).unwrap();
+    assert_eq!(calendar(&replayed).assignment, id);
     assert_eq!(CommonVssEpoch::from_state(&replayed).unwrap().unwrap().assignment, id);
     assert!(again(&reverted, start).is_err());
     // Model only the retained Ready index, not dealer participation. A
