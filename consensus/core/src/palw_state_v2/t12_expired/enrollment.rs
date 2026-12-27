@@ -1,8 +1,8 @@
 //! Selected-parent replay for the proposed T12 enrollment. This is the
-//! receipt layer *after* native spend validation, not a payment verifier.
+//! local review also checks the live payer. Native spend validation remains mandatory.
 //! There is no admission dispatch, signer or published profile here.
 use super::{
-    Draft, Parts, Review, TABLE, invalid,
+    Draft, Parts, Review, TABLE, Transport, invalid,
     proposal::{PACKET, pinned, review_inner},
     transport::{CLOSE, DRAFT, PART},
 };
@@ -17,7 +17,7 @@ use crate::{
         winner_capacity::funded_control_envelope,
     },
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
-    tx::{Transaction, TransactionOutpoint},
+    tx::{PopulatedTransaction, Transaction, TransactionOutpoint, UtxoEntry},
 };
 use borsh::{BorshDeserialize, BorshSerialize};
 use std::io;
@@ -182,6 +182,51 @@ impl<'a> Enrollment<'a> {
     }
 }
 
+// Do not derive a fresh quote from the new parent after the first spend.
+// The preflight covers all five originals. Check the input on this branch
+// again immediately before and after verification.
+fn check_payment(
+    params: &Params,
+    parent: &PalwBlockContextV2,
+    plan: &Transport,
+    index: usize,
+    tx: &Transaction,
+    entry: UtxoEntry,
+) -> io::Result<()> {
+    let payment = Payment::from_tx(tx)?;
+    let cost = plan.costs.get(index).ok_or_else(invalid)?;
+    if plan.ids[index] != payment.tx
+        || cost.payload != tx.payload.len() as u64
+        || plan.parent.daa_score > parent.daa_score
+        || plan.parent.blue_score > parent.blue_score
+        || entry.block_daa_score > plan.parent.daa_score
+        || (entry.is_coinbase
+            && !crate::dns_finality::coinbase_spend_settled(
+                entry.block_daa_score,
+                plan.parent.daa_score,
+                params.coinbase_spend_maturity(),
+                None,
+            ))
+        || entry.script_public_key != tx.outputs[0].script_public_key
+        || cost.fee == 0
+        || entry.amount.checked_sub(tx.outputs[0].value) != Some(cost.fee)
+        || tx.mass() != cost.storage
+    {
+        return Err(invalid());
+    }
+    let calc = crate::mass::MassCalculator::new_with_consensus_params(params);
+    let mass = calc.calc_non_contextual_masses(tx);
+    let populated = PopulatedTransaction::new(tx, vec![entry]);
+    if mass.compute_mass != cost.compute
+        || mass.transient_mass != cost.transient
+        || calc.calc_contextual_masses(&populated).is_none_or(|m| m.storage_mass != cost.storage)
+        || crate::mldsa87_primitives::authenticated_first_payer(&populated).is_none()
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 /// Review a carrier against the four selected receipts only. The profile must
 /// supply the draft independently of the carrier. Never use the return value
 /// as authorization to dispatch, sign or change the selected state.
@@ -193,23 +238,76 @@ pub fn review_carrier(
     extras: &PalwTransitionExtrasV1,
     rule: Hash64,
     draft: &Draft,
+    plan: &Transport,
     tx: &Transaction,
-    unspent: impl FnMut(&TransactionOutpoint) -> Option<u64>,
 ) -> io::Result<EnrollmentReview> {
     pinned(native, state, || {
         let set = Enrollment::restore(state, Parts::open(params, state, rule, draft, at)?)?;
-        if tx.payload.starts_with(CLOSE) {
-            let packets = set.close(tx)?;
-            return review_inner(params, state, at, extras, rule, draft, packets, unspent).map(EnrollmentReview::Close);
+        let parent = state.last_point().ok_or_else(invalid)?;
+        if draft.id()? != plan.reference[0]
+            || (plan.parent.block != parent.block
+                && !native.is_chain_ancestor_of(plan.parent.block, parent.block).map_err(io::Error::other)?)
+            || set.receipts.iter().enumerate().any(|(i, r)| r.is_some_and(|r| r.payment.tx != plan.ids[i]))
+        {
+            return Err(invalid());
         }
-        let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { return Err(invalid()) };
-        let mut b = TransitionBuilder::try_new(state, &bundle.state, false, false, false, false, extras).map_err(io::Error::other)?;
-        set.stage(&mut b, at, tx)
+        let index = if tx.payload.starts_with(CLOSE) {
+            if set.parts.reference()? != plan.reference {
+                return Err(invalid());
+            }
+            4
+        } else {
+            let packet = tx.payload.strip_prefix(PART).filter(|p| p.len() == PACKET).ok_or_else(invalid)?;
+            let row: CommonDutyKeyBinding = borsh::from_slice(&packet[..BODY_LEN])?;
+            let i = usize::from(row.seat);
+            if i >= 4 {
+                return Err(invalid());
+            }
+            if let Some(receipt) = set.receipts[i] {
+                // A selected input has already been spent. Only a byte-identical
+                // local observation is a no-op; it cannot authorize submission.
+                if Payment::from_tx(tx)? != receipt.payment {
+                    return Err(invalid());
+                }
+                return Ok(EnrollmentReview::AlreadySelected { seat: row.seat });
+            }
+            i
+        };
+        let source = Payment::from_tx(tx)?.input;
+        let read = || -> io::Result<_> {
+            let (point, daa, locked) = native.palw_locked_bond_outpoints_with_point_v1().map_err(io::Error::other)?;
+            if point != parent.block
+                || daa < parent.daa_score
+                || locked.contains(&source)
+                || state.bond(&crate::palw_state_v2::PalwBondKeyV2(source)).is_some()
+                || native.palw_bond_payout_payload_v2(crate::palw_state_v2::PalwBondKeyV2(source)).is_some()
+            {
+                return Err(invalid());
+            }
+            Ok((daa, native.get_virtual_utxo_entry(source).ok_or_else(invalid)?))
+        };
+        let before = read()?;
+        check_payment(params, parent, plan, index, tx, before.1.clone())?;
+        let result = if index == 4 {
+            let packets = set.close(tx)?;
+            EnrollmentReview::Close(review_inner(params, state, at, extras, rule, draft, packets, |p| {
+                native.get_virtual_utxo_entry(*p).map(|e| e.amount)
+            })?)
+        } else {
+            let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { return Err(invalid()) };
+            let mut b =
+                TransitionBuilder::try_new(state, &bundle.state, false, false, false, false, extras).map_err(io::Error::other)?;
+            set.stage(&mut b, at, tx)?
+        };
+        if read()? != before {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(result)
     })
 }
 
 #[cfg(test)]
-pub(super) fn exercise(incident: &super::Incident, draft: &Draft, owners: [&[u8]; 4], verified: &Parts<'_>) {
+pub(super) fn exercise(params: &Params, incident: &super::Incident, draft: &Draft, owners: [&[u8]; 4], verified: &Parts<'_>) {
     use crate::{
         mldsa87_primitives::p2pkh_mldsa87_spk,
         palw_state_v2::{
@@ -228,26 +326,74 @@ pub(super) fn exercise(incident: &super::Incident, draft: &Draft, owners: [&[u8]
         p.parent = state.last_point().copied();
         Enrollment::restore(state, p)
     };
-    // Synthetic outer spend after the native validation boundary. All inner
-    // owner, worker and channel signatures are checked afresh on every read.
+    // Test-only fee key and outputs with the observed T12 sizes. Use the
+    // native input verifier, not a mocked signature or a dummy payer script.
+    use crate::hashing::{
+        sighash::{Mldsa87SigHashReusedValuesUnsync, calc_mldsa87_signature_hash},
+        sighash_type::SIG_HASH_ALL,
+    };
+    use libcrux_ml_dsa::ml_dsa_87;
+    let signer = ml_dsa_87::generate_key_pair([91; 32]);
+    let public = signer.verification_key.as_slice();
+    let payer = kaspa_hashes::blake2b_512_address_payload(public);
+    let entry = UtxoEntry::new(6_081_608_351, p2pkh_mldsa87_spk(payer.as_byte_slice()), 21213, true);
+    let point = |n: u64| TransactionOutpoint::new(h(900 + n), 0);
+    let inputs = std::array::from_fn(|i| super::FeeInput { point: point(i as u64), payer, cap: 652062 });
+    let plan = verified
+        .preview_transport(
+            params,
+            || verified.parent,
+            inputs,
+            2863010,
+            |_| Some(entry.clone()),
+            |m| Some((10 * m + 10 * m / 4).max(250000)),
+        )
+        .unwrap();
     let tx = |n: u64, payload: Vec<u8>| {
-        let input = TransactionInput::new(
-            TransactionOutpoint::new(h(900 + n), 0),
-            vec![1; funded_control_envelope().max_signature_script_bytes as usize],
-            MAX_TX_IN_SEQUENCE_NUM,
-            1,
+        let cost = plan.costs[if payload.starts_with(PART) { 0 } else { 4 }];
+        let input = TransactionInput::new(point(n), vec![], MAX_TX_IN_SEQUENCE_NUM, 1);
+        let output = TransactionOutput::new(entry.amount - cost.fee, entry.script_public_key.clone());
+        let mut tx = Transaction::new(TX_VERSION, vec![input], vec![output], 0, SUBNETWORK_ID_PALW_LIFECYCLE.clone(), 0, payload);
+        tx.set_mass(cost.storage);
+        let digest = calc_mldsa87_signature_hash(
+            &PopulatedTransaction::new(&tx, vec![entry.clone()]),
+            0,
+            SIG_HASH_ALL,
+            &Mldsa87SigHashReusedValuesUnsync::new(),
         );
-        let output = TransactionOutput::new(10000, p2pkh_mldsa87_spk(&[1; 64]));
-        Transaction::new(TX_VERSION, vec![input], vec![output], 0, SUBNETWORK_ID_PALW_LIFECYCLE.clone(), 0, payload)
+        let sig = ml_dsa_87::sign(&signer.signing_key, digest.as_byte_slice(), b"kaspa-pq-v2/tx/mldsa87", [0; 32]).unwrap();
+        let mut script = vec![0x4d];
+        script.extend(((sig.as_slice().len() + 1) as u16).to_le_bytes());
+        script.extend(sig.as_slice());
+        script.extend([SIG_HASH_ALL.to_u8(), 0x4d]);
+        script.extend((public.len() as u16).to_le_bytes());
+        script.extend(public);
+        tx.inputs[0].signature_script = script;
+        tx.finalize();
+        tx
     };
     let part = |i: usize, n: u64| tx(n, [PART.as_slice(), verified.packets().unwrap()[i]].concat());
     let close = tx(4, verified.close_frame().unwrap());
+    let validate = |tx: &Transaction, index| check_payment(params, &at(6), &plan, index, tx, entry.clone());
+    validate(&close, 4).unwrap();
+    let mut changed = close.clone();
+    changed.outputs[0].value -= 1;
+    changed.finalize();
+    assert!(validate(&changed, 4).is_err());
+    let changed = close.clone();
+    changed.set_mass(close.mass() + 1);
+    assert!(validate(&changed, 4).is_err());
+    let mut young = entry.clone();
+    young.block_daa_score = 40000;
+    assert!(check_payment(params, &at(6), &plan, 4, &close, young).is_err());
     let mut accepted = [false; 4];
     let start = parent.state_root();
     let mut changes = Vec::new();
     for (offset, i) in [2usize, 3, 0, 1].into_iter().enumerate() {
         let next = at(1 + offset as u64);
         let original = part(i, i as u64);
+        validate(&original, i).unwrap();
+        assert!(validate(&original, (i + 1) % 4).is_err());
         let mut b = TransitionBuilder::new(&parent, &policy, false, false, false, false, &extras);
         assert!(read(&parent).unwrap().close(&close).is_err());
         assert!(read(&parent).unwrap().stage(&mut b, &at(16), &original).is_err());
@@ -274,6 +420,7 @@ pub(super) fn exercise(incident: &super::Incident, draft: &Draft, owners: [&[u8]
         changed.inputs[0].signature_script[100] ^= 1;
         changed.finalize();
         assert_eq!(changed.id(), original.id());
+        assert!(validate(&changed, i).is_err());
         assert!(read(&replay).unwrap().stage(&mut retry, &later, &changed).is_err());
         assert!(read(&replay).unwrap().stage(&mut retry, &later, &part(i, 13)).is_err());
         assert!(retry.entries.is_empty());

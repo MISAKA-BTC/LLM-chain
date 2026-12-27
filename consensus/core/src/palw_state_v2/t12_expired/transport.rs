@@ -36,6 +36,9 @@ pub struct Cost {
 
 #[derive(Debug, Eq, PartialEq)]
 pub struct Transport {
+    // Pinned unsigned IDs commit to the packet, named input and change.
+    // Signature bytes and contextual mass must still be checked separately.
+    pub(super) ids: [Hash64; 5],
     pub parent: PalwBlockContextV2,
     pub reference: [Hash64; 5],
     pub costs: [Cost; 5],
@@ -100,6 +103,7 @@ impl Parts<'_> {
         let native = NativeCarriageMassParamsV22::from_consensus_params(params);
         let mut costs = Vec::with_capacity(5);
         let mut total_fee = 0u64;
+        let mut ids = [Hash64::default(); 5];
         for (payload, f) in self.frames()?.into_iter().zip(funding) {
             let entry = available(&f.point).ok_or_else(invalid)?;
             let spk = p2pkh_mldsa87_spk(f.payer.as_byte_slice());
@@ -131,6 +135,7 @@ impl Parts<'_> {
             let input = TransactionInput::new(f.point, vec![0; env.max_signature_script_bytes as usize], MAX_TX_IN_SEQUENCE_NUM, 1);
             let output = TransactionOutput::new(entry.amount - fee, spk);
             let tx = Transaction::new(TX_VERSION, vec![input], vec![output], 0, SUBNETWORK_ID_PALW_LIFECYCLE.clone(), 0, payload);
+            ids[costs.len()] = tx.id();
             let populated = PopulatedTransaction::new(&tx, vec![entry]);
             let storage = crate::mass::MassCalculator::new_with_consensus_params(params)
                 .calc_contextual_masses(&populated)
@@ -143,6 +148,6 @@ impl Parts<'_> {
         if current() != Some(parent) {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        Ok(Transport { parent, reference: self.reference()?, costs: costs.try_into().map_err(|_| invalid())?, total_fee })
+        Ok(Transport { ids, parent, reference: self.reference()?, costs: costs.try_into().map_err(|_| invalid())?, total_fee })
     }
 }
