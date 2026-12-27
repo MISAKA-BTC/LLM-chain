@@ -138,6 +138,25 @@ impl DbUtxoSetStore {
         })
     }
 
+    /// Compare physical rows under the source and destination guards.
+    /// On success the source iterator is already at the first uncopied row.
+    /// A mismatch or either iterator failing never authorizes a skip.
+    pub(crate) fn verify_import_prefix(
+        &self,
+        source: &mut impl Iterator<Item = Result<(TransactionOutpoint, Arc<UtxoEntry>), Box<dyn Error>>>,
+        exiting: &std::sync::atomic::AtomicBool,
+    ) -> Result<bool, Box<dyn Error>> {
+        for item in self.iterator() {
+            if exiting.load(std::sync::atomic::Ordering::Acquire) {
+                return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
+            }
+            let copied = item?;
+            let Some(expected) = source.next().transpose()? else { return Ok(false) };
+            if copied != expected { return Ok(false); }
+        }
+        Ok(true)
+    }
+
     /// Stage one bounded import page without ever inserting speculative
     /// entries into the shared cache. The exclusive caller may replay the
     /// identical puts after either a missing or a lost acknowledgement.
@@ -228,6 +247,37 @@ mod tests {
             assert_eq!(reader.iterator().count(), 2);
             for key in [a, b] { assert_eq!(UtxoSetStoreReader::get(&reader, key).unwrap().as_ref(), &new); }
         }
+    }
+
+    #[test]
+    fn virtual_copy_resume_requires_an_exact_ordered_prefix_and_both_readers() {
+        use kaspa_database::{create_temp_db, prelude::ConnBuilder};
+        use std::sync::atomic::AtomicBool;
+        let (_life, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+        let mut source = DbUtxoSetStore::new(db.clone(), CachePolicy::Empty, vec![31]);
+        let mut copied = DbUtxoSetStore::new(db.clone(), CachePolicy::Empty, vec![32]);
+        let rows: Vec<_> = (0..4u32).map(|i| (
+            TransactionOutpoint::new(Hash64::from_u64_word(1), i),
+            UtxoEntry::new(10 + u64::from(i), Default::default(), 8, false),
+        )).collect();
+        source.write_many(&rows).unwrap();
+        let running = AtomicBool::new(false);
+        for count in 0..=rows.len() {
+            copied.clear().unwrap();
+            copied.write_many(&rows[..count]).unwrap();
+            let mut remaining = source.iterator();
+            assert!(copied.verify_import_prefix(&mut remaining, &running).unwrap());
+            assert_eq!(remaining.count(), rows.len() - count);
+        }
+        assert!(copied.verify_import_prefix(&mut source.iterator(), &AtomicBool::new(true)).is_err());
+        assert!(!copied.verify_import_prefix(&mut source.iterator().take(3), &running).unwrap());
+        let mut failed = std::iter::once(Err(std::io::Error::from(std::io::ErrorKind::Other).into()));
+        assert!(copied.verify_import_prefix(&mut failed, &running).is_err());
+        copied.write_many(&[(rows[1].0, rows[2].1.clone())]).unwrap();
+        assert!(!copied.verify_import_prefix(&mut source.iterator(), &running).unwrap());
+        copied.clear().unwrap();
+        copied.write_many(&rows[1..]).unwrap();
+        assert!(!copied.verify_import_prefix(&mut source.iterator(), &running).unwrap());
     }
 
     #[test]

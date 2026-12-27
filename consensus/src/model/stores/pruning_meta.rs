@@ -21,6 +21,9 @@ pub struct PruningMetaStores {
     // Local fence, distinct from the last value read from RocksDB. An
     // unacknowledged write may already be visible to a subsequent read.
     import_sync_unconfirmed: bool,
+    // A local hint to compare the partial virtual copy with the verified
+    // source. Never an authorization to skip rows, never reused on reopen.
+    pub(crate) copy_owner: parking_lot::Mutex<Option<kaspa_consensus_core::pruning::PruningImportSessionV1>>,
     body_missing_anticone_blocks: CachedDbItem<Vec<BlockHash>>,
 }
 
@@ -34,6 +37,7 @@ impl PruningMetaStores {
             // uses [60, 1], preserving old DBs and scarce top-level prefixes.
             import_session_access: CachedDbItem::new(db.clone(), vec![DatabaseStorePrefixes::PruningUtxosetSyncFlag as u8, 1]),
             import_sync_unconfirmed: false,
+            copy_owner: Default::default(),
             body_missing_anticone_blocks: CachedDbItem::new(db.clone(), DatabaseStorePrefixes::BodyMissingAnticone.into()),
         }
     }
@@ -126,6 +130,7 @@ impl PruningMetaStores {
             return Err(error);
         }
         if let Some(state) = session {
+            *self.copy_owner.get_mut() = None;
             self.import_session_access.cache_committed(state.clone());
         }
         if let Some(point) = position {

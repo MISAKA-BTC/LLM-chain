@@ -298,9 +298,15 @@ mod tests {
             assert!(!same_utxo_step(h(2), &error));
             let protocol = ProtocolError::from(error);
             assert!(protocol.is_local_native_resource_unavailable());
+            assert!(!protocol.can_send_outgoing_message());
         }
         assert!(!same_utxo_step(h(1), &PruningImportError::PruningPointImportContextUnavailable(h(1), "same message".into())));
         assert!(!same_utxo_step(h(1), &PruningImportError::PruningValidationInterrupted));
+        let invalid = PruningImportError::PruningUtxoLocalDataInvalid(h(1), "same message".into());
+        assert!(!same_utxo_step(h(1), &invalid));
+        let invalid = ProtocolError::from(invalid);
+        assert!(!invalid.is_local_native_resource_unavailable());
+        assert!(!invalid.can_send_outgoing_message());
     }
 
     fn fixture() -> (Fence, Header) {

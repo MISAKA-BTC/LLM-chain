@@ -32,6 +32,19 @@ impl Wake {
         PalwLocalTransitionFaultV1::Context(Fault::StoreUnreadable)
     }
 
+    pub(super) fn history_fault(&self, error: std::io::Error) -> PalwLocalTransitionFaultV1 {
+        use crate::model::stores::gc2_bootstrap::recovery::availability::Wait;
+        use kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1 as Fault;
+        if Wait::classify(&error).is_some() {
+            self.retry_read.store(true, Ordering::Release);
+        }
+        if error.kind() == std::io::ErrorKind::InvalidData {
+            kaspa_core::warn!("Invalid GC2 history before virtual publication: {error}");
+            return PalwLocalTransitionFaultV1::Context(Fault::StoreUnreadable);
+        }
+        super::gc2_virtual_v1::local(error)
+    }
+
     pub(super) fn require_storage(&self) -> Result<(), kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1> {
         if kaspa_utils::storage_budget::global_writable() { return Ok(()); }
         self.retry_read.store(true, Ordering::Release);
@@ -106,6 +119,13 @@ mod tests {
         let _ = wake.read_fault(StoreError::LocalResourceUnavailable("reservation".into()));
         assert_eq!(wake.retry_delay(&mut delay), Some(Duration::from_millis(250)));
         assert_eq!(wake.retry_delay(&mut delay), None);
+        use std::io::{Error, ErrorKind};
+        let _ = wake.history_fault(Error::from(ErrorKind::StorageFull));
+        assert_eq!(wake.retry_delay(&mut delay), Some(Duration::from_millis(250)));
+        for kind in [ErrorKind::WouldBlock, ErrorKind::InvalidData, ErrorKind::Interrupted] {
+            let _ = wake.history_fault(Error::from(kind));
+            assert_eq!(wake.retry_delay(&mut delay), None);
+        }
     }
 
     #[test]

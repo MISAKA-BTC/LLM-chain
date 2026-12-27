@@ -174,7 +174,11 @@ impl ProtocolError {
     }
 
     pub fn can_send_outgoing_message(&self) -> bool {
-        !matches!(self, Self::ConnectionClosed | Self::OutgoingRouteCapacityReached(_) | Self::LocalTransportCapacityUnavailable(_))
+        !matches!(
+            self,
+            Self::ConnectionClosed | Self::OutgoingRouteCapacityReached(_) | Self::LocalTransportCapacityUnavailable(_)
+                | Self::PruningImportError(PruningImportError::PruningUtxoLocalDataInvalid(..) | PruningImportError::PruningUtxoResourceWait(..))
+        )
     }
 
     pub fn to_reject_message(&self) -> String {

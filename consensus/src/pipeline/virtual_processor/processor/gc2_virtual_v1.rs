@@ -96,9 +96,10 @@ impl VirtualStateProcessor {
 
     pub(super) fn resolve_gc2_virtual_v1(&self, virtual_read:RwLockUpgradableReadGuard<'_,VirtualStores>,
         previous:Arc<VirtualState>, profile:Gc2Profile, tips:Vec<BlockHash>)->Result<(),PalwLocalTransitionFaultV1>{
+        use crate::model::stores::gc2_bootstrap::recovery::availability::Wait;
         self.check_shutdown_boundary()?;
         self.gc2_wake.require_storage()?;
-        let adoption=self.gc2_verified_bootstrap_v1(profile).map_err(local)?;
+        let adoption=self.gc2_verified_bootstrap_v1(profile).map_err(|e| self.gc2_wake.history_fault(e))?;
         let manifest=profile.manifest();
         if adoption.profile_id()!=profile.id() || adoption.commitments()!=&manifest.bootstrap {
             return Err(local("GC2 native adoption differs from manifest"));
@@ -116,11 +117,11 @@ impl VirtualStateProcessor {
             // must not reorder pre-cut tips when replaying its predecessor.
             let mut normalize = isolated;
             for tip in &mut tips {
-                let h = self.headers_store.get_header(*tip).map_err(local)?;
+                let h = self.headers_store.get_header(*tip).map_err(|e| self.gc2_wake.read_fault(e))?;
                 if h.pow_algo_id == kaspa_consensus_core::pow_layer0::POW_ALGO_ID_PALW_ROUND_V1
                     && (isolated || profile.exec_annex_at(h.daa_score))
                 {
-                    *tip = self.ghostdag_store.get_selected_parent(*tip).map_err(local)?;
+                    *tip = self.ghostdag_store.get_selected_parent(*tip).map_err(|e| self.gc2_wake.read_fault(e))?;
                     normalize = true;
                 }
             }
@@ -137,14 +138,15 @@ impl VirtualStateProcessor {
         tips.sort_unstable_by_key(|id|(Some(*id)!=priority,*id));
         for &tip in &tips {
             self.check_shutdown_boundary()?;
-            if self.statuses_store.read().get(tip).map_err(local)?!=kaspa_consensus_core::blockstatus::BlockStatus::StatusUTXOPendingVerification {
+            if self.statuses_store.read().get(tip).map_err(|e| self.gc2_wake.read_fault(e))?!=kaspa_consensus_core::blockstatus::BlockStatus::StatusUTXOPendingVerification {
                 continue;
             }
-            let header=self.headers_store.get_header(tip).map_err(local)?;
+            let header=self.headers_store.get_header(tip).map_err(|e| self.gc2_wake.read_fault(e))?;
             if !profile.active_at(header.daa_score){continue;}
             match self.gc2_route_v1(profile,manifest.bootstrap.block,tip,true) {
                 Ok(route) if route.distance.is_some()=>(),
                 Ok(_)=>continue,
+                Err(error) if Wait::classify(&error).is_some() => return Err(self.gc2_wake.history_fault(error)),
                 Err(error)=>{debug!("GC2 pending declared ancestry for {tip}: {error}");continue;}
             }
             let mut diff=previous.utxo_diff.clone().to_reversed();
@@ -156,15 +158,15 @@ impl VirtualStateProcessor {
                 Err(why)=>{debug!("GC2 challenger {tip} awaits ordinary local execution: {why}");}
             }
         }
-        let observed=self.gc2_observed_index_v1(profile).map_err(local)?;
+        let observed=self.gc2_observed_index_v1(profile).map_err(|e| self.gc2_wake.history_fault(e))?;
         let max_scratch=(observed.len() as u64).checked_add(tips.len() as u64+2)
             .and_then(|n|n.checked_mul(768)).and_then(|n|n.checked_add(4096)).ok_or_else(||local("GC2 selection scratch overflow"))?;
-        let _scratch=kaspa_consensus_core::palw_native_resource_v1::reserve_native_pending_requests_v1(max_scratch)?;
+        let _scratch=kaspa_consensus_core::palw_native_resource_v1::reserve_native_pending_requests_v1(max_scratch).map_err(|e| self.gc2_wake.reservation_fault(e))?;
         let index=observed.checked_index().map_err(|why|local(format!("GC2 observed credits: {why:?}")))?;
         let certified_index=index.root().map_err(|why|local(format!("GC2 credit root: {why:?}")))?;
-        let (winner,confirmed)=self.gc2_credit_heads_v1(profile,index,certified_index).map_err(local)?;
+        let (winner,confirmed)=self.gc2_credit_heads_v1(profile,index,certified_index).map_err(|e| self.gc2_wake.history_fault(e))?;
         let ledger_store=DbGc2LedgerStore::new(self.db.clone());
-        let old=ledger_store.virtual_record().map_err(local)?;
+        let old=ledger_store.virtual_record().map_err(|e| self.gc2_wake.read_fault(e))?;
         let generation=old.map_or(Some(1),|r|r.generation.checked_add(1)).ok_or_else(||local("GC2 virtual generation exhausted"))?;
         // Provisional preference uses distance above the already chosen secure head.
         // Ties use native hash order. It contributes zero security weight.
@@ -174,6 +176,7 @@ impl VirtualStateProcessor {
             if provisional.iter().any(|&(_,id)|id==tip){continue;}
             let path=match self.gc2_route_v1(profile,winner,tip,true){
                 Ok(path)=>path,
+                Err(error) if Wait::classify(&error).is_some() => return Err(self.gc2_wake.history_fault(error)),
                 Err(error) if tip!=winner && matches!(error.kind(),std::io::ErrorKind::InvalidData
                     |std::io::ErrorKind::WouldBlock|std::io::ErrorKind::NotFound)=>continue,
                 Err(error)=>return Err(local(error)),
@@ -186,12 +189,12 @@ impl VirtualStateProcessor {
             let mut diff=previous.utxo_diff.clone().to_reversed();
             let mut bonds=self.initial_active_bond_view();
             let tip=self.calculate_utxo_state_relatively_inner_v1(&virtual_read,&mut diff,&mut bonds,previous_tip,candidate,true)?;
-            if tip!=candidate || !self.gc2_is_chain_ancestor_inner_checked_v1(winner,tip).map_err(local)?{continue}
-            let native=self.palw_historical_state_checked_v1(tip).map_err(local)?;
+            if tip!=candidate || !self.gc2_is_chain_ancestor_inner_checked_v1(winner,tip).map_err(|e| self.gc2_wake.history_fault(e))?{continue}
+            let native=self.palw_historical_state_checked_v1(tip).map_err(|e| self.gc2_wake.history_fault(e))?;
             let (parents,raw)=self.gc2_parallel_parents(profile,&native,
                 provisional.iter().map(|&(_,id)|id))?;
             if !profile.active_at(self.window_manager.block_daa_window(&raw).map_err(local)?.daa_score){continue}
-            let multiset=self.utxo_multisets_store.get(tip).map_err(local)?;
+            let multiset=self.utxo_multisets_store.get(tip).map_err(|e| self.gc2_wake.read_fault(e))?;
             let parent_utxo=multiset.clone().finalize();
             let parent_evm=self.gc2_executed_evm_root_v1(tip)?;
             let confirmed_evm=self.gc2_executed_evm_root_v1(confirmed)?;
@@ -211,15 +214,15 @@ impl VirtualStateProcessor {
         let path=self.ledger_chain_path_v1(previous_tip,tip)?;
         let notify_path=self.notification_root.has_subscription(EventType::VirtualChainChanged);
         let acceptance=if notify_path{Some(path.added.iter().map(|id|self.acceptance_data_store.get(*id))
-            .collect::<Result<Vec<_>,_>>().map_err(local)?)}else{None};
-        let sink_blue=self.headers_store.get_header(tip).map_err(local)?.blue_score;
+            .collect::<Result<Vec<_>,_>>().map_err(|e| self.gc2_wake.read_fault(e))?)}else{None};
+        let sink_blue=self.headers_store.get_header(tip).map_err(|e| self.gc2_wake.read_fault(e))?.blue_score;
         self.check_shutdown_boundary()?;
         let _pruning=self.pruning_lock.blocking_read();
-        self.check_palw_historical_state_v1(&native).map_err(local)?;
+        self.check_palw_historical_state_v1(&native).map_err(|e| self.gc2_wake.history_fault(e))?;
         // Archive insertions and verified snapshots share this lock. An archive
         // insertion during candidate work invalidates this complete calculation.
         let archive=self.gc2_certificate_archive.lock();
-        if archive.metadata_count(profile).map_err(local)? as usize != observed.len(){
+        if archive.metadata_count(profile).map_err(|e| self.gc2_wake.read_fault(e))? as usize != observed.len(){
             return Err(local("GC2 certificate archive advanced during selection"));
         }
         self.gc2_wake.require_storage()?;

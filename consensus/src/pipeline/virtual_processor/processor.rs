@@ -480,6 +480,9 @@ fn pruning_utxo_io_fault(point: BlockHash, stage: &str, error: std::io::Error) -
     use crate::model::stores::gc2_bootstrap::recovery::availability::Wait;
     use kaspa_consensus_core::errors::consensus::HistoryReadV1;
     let reason = format!("UTXO {stage}: {error}");
+    if error.kind() == std::io::ErrorKind::InvalidData {
+        return PruningImportError::PruningUtxoLocalDataInvalid(point, reason);
+    }
     match Wait::classify(&error) {
         Some(Wait::Memory) => PruningImportError::PruningUtxoResourceWait(point, HistoryReadV1::Memory, reason),
         Some(Wait::Storage) => PruningImportError::PruningUtxoResourceWait(point, HistoryReadV1::Storage, reason),
@@ -2073,7 +2076,7 @@ impl VirtualStateProcessor {
         let failure = |error| pruning_utxo_store_fault(point, "deposit index", error);
         let scan = |error| pruning_utxo_io_fault(point, "copied UTXO scan",
             crate::model::stores::gc2_bootstrap::recovery::availability::iterator(error));
-        let mismatch = || PruningImportError::PruningPointImportContextUnavailable(
+        let mismatch = || PruningImportError::PruningUtxoLocalDataInvalid(
             point, "persisted virtual UTXO rows differ from authenticated staging".into(),
         );
         store.clear().map_err(failure)?;
@@ -7445,10 +7448,26 @@ impl VirtualStateProcessor {
             #[cfg(any(test, feature = "private-integration-config"))]
             self.pruning_import_crash_checkpoint("utxo-before-virtual-copy");
             *self.pq_deposit_owners.lock() = None;
-            virtual_write.utxo_set.clear().map_err(|error| unavailable("virtual clear", error))?;
-            #[cfg(any(test, feature = "private-integration-config"))]
-            self.pruning_import_crash_checkpoint("utxo-after-virtual-clear");
-            for chunk in &pruning_meta_read.utxo_set.iterator().chunks(1000) {
+            let owner = pruning_meta_read.import_session().map_err(|e| unavailable("copy owner", e))?.active;
+            let mut source = pruning_meta_read.utxo_set.iterator();
+            let resume = owner.is_some() && *pruning_meta_read.copy_owner.lock() == owner;
+            if resume {
+                match virtual_write.utxo_set.verify_import_prefix(&mut source, &self.is_consensus_exiting) {
+                    Ok(true) => {}
+                    Ok(false) => return Err(PruningImportError::PruningUtxoLocalDataInvalid(
+                        new_pruning_point, "partial virtual copy differs from the verified source".into(),
+                    )),
+                    Err(_) if self.is_consensus_exiting.load(Ordering::Acquire) =>
+                        return Err(PruningImportError::PruningValidationInterrupted),
+                    Err(error) => return Err(scan(error)),
+                }
+            } else {
+                virtual_write.utxo_set.clear().map_err(|error| unavailable("virtual clear", error))?;
+                *pruning_meta_read.copy_owner.lock() = owner;
+                #[cfg(any(test, feature = "private-integration-config"))]
+                self.pruning_import_crash_checkpoint("utxo-after-virtual-clear");
+            }
+            for chunk in &source.chunks(1000) {
                 if self.is_consensus_exiting.load(Ordering::Acquire) {
                     return Err(PruningImportError::PruningValidationInterrupted);
                 }

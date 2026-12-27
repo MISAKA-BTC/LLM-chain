@@ -497,6 +497,15 @@ impl IbdFlow {
                             self.ctx.finish_ibd_after_local_resource_failure();
                             return Err(e);
                         }
+                        if matches!(&e, ProtocolError::PruningImportError(PruningImportError::PruningUtxoLocalDataInvalid(..))) {
+                            self.prepared_utxo_import_v1 = None;
+                            self.native_capacity_retry_v1 = None;
+                            let held = self.ctx.finish_ibd_after_failure_kind(false);
+                            warn!("Local UTXO import inconsistency (active generation held: {held}): {e}");
+                            // Discard the half-consumed stream without a peer
+                            // reject or a capacity retry against local damage.
+                            return Err(e);
+                        }
                         if e.is_local_native_resource_unavailable() {
                             if self.ctx.finish_ibd_after_local_resource_failure() {
                                 return Err(e);

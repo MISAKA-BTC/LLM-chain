@@ -21,7 +21,7 @@
 | 起動時の旧DB補完、取込開始、段階更新、完了 | [PruningMetaStores](../../consensus/src/model/stores/pruning_meta.rs) は永続化後にキャッシュを更新。結果不明ならキャッシュを破棄し再同期まで配信を抑止。安定印がない場合に補完できるのは取込履歴のないepoch 0のみ | 完了済みepochと配信位置。N179–182 |
 | 役務支払と仮想状態再開 | [支払読取](../../consensus/core/src/palw_autonomous_income/credit.rs) は get_block_status_checked_v1 で欠損・拒否・不整合を区別。起動時の保存先端、仮想解決前の読取予約、GC2書込み前の容量停止は[仮想worker](../../consensus/src/pipeline/virtual_processor/processor/gc2_history_notifications.rs)で250ミリ秒から最大30秒の間隔で再確認。通常入力と終了通知を優先 | 未決行、仮想親、未公開認証。N183、N185 |
 | Pruning起点の移動 | [commit_move](../../consensus/src/model/stores/pruning.rs)で履歴標本、起点、保持根を同期書込み。失敗時はDBを再読、未完の配信位置や削除があればWAL同期後に再開。無通信時も未完処理を確認 | 起点番号、配信UTXO位置、削除済み範囲。N184 |
-| IbdFlow::sync_pruning_point_utxoset | [replayable_utxo](../../protocol/flows/src/ibd/gc2_bootstrap.rs) は同じ起点の PruningUtxoResourceWait のMemory・Storageだけを再試行。毎回採択条件とセッションを確認し、切断・期限切れ・別epochでは打切り。消費したPQ前身は改めて取得・認証。上限1,000行の[ページ](../../consensus/src/model/stores/utxo_set.rs)を予約してputし、受信チャンク単位でMuHashを前進。仮想コピーの再試行は認証済み取込表の再検査から。コピー後は元表を格納順に全行比較して預入索引を再構築。状態とMuHashは同じ同期バッチで確定 | 完了印、預入索引、同一選択点での全UTXO。N186–189 |
+| IbdFlow::sync_pruning_point_utxoset | [replayable_utxo](../../protocol/flows/src/ibd/gc2_bootstrap.rs) は同じ起点の PruningUtxoResourceWait のMemory・Storageだけを再試行。毎回採択条件とセッションを確認し、切断・期限切れ・別epochでは打切り。消費したPQ前身は改めて取得・認証。上限1,000行の[ページ](../../consensus/src/model/stores/utxo_set.rs)を予約してputし、受信チャンク単位でMuHashを前進。仮想コピーは取込表を再認証し、同一セッションの保存先が取込表の先頭から完全一致すれば次の行から書き込む。PruningUtxoLocalDataInvalid は容量再試行とpeerへの拒否通知を抑止し、未完の配信を止める。コピー後は元表を格納順に全行比較して預入索引を再構築。状態とMuHashは同じ同期バッチで確定 | 完了印、預入索引、同一選択点での全UTXO。N186–190 |
 
 ### 呼出側への契約
 
@@ -54,7 +54,7 @@
 | 0015 | validate_maturity_cold_start_v1、受賞本文、報酬frontier、支払元と子の承認 | 受賞→成熟→UTXO→再投資を分離。N13–14、N131、N170–172、N178、N183、R15–16 |
 | 0016 | check_snapshot、mdc::pending、MOE3 FIFO、POSITION、MDC-24旧債務 | 約定順、原発行ID、取消、丸め、釣銭、未決残高。N85–91、R17–27 |
 | 0017 | bmr1_restore、停止・解除・廃止時の担保と未確定報酬 | 対象と保護対象の分離、undo後の再拘束。N104–110、R43 |
-| 0018 | 目録、Pruned IBD、起点、選択・仮想・配信用UTXO、世代別GC。§3は提案 | MuHashとPALW root、全件照合、再開と容量。N101–103、N132–133、N145–169、N179–182、N184–189、R80–81 |
+| 0018 | 目録、Pruned IBD、起点、選択・仮想・配信用UTXO、世代別GC。§3は提案 | MuHashとPALW root、全件照合、再開と容量。N101–103、N132–133、N145–169、N179–182、N184–190、R80–81 |
 | 0019 | getPalwFenceSchedule、gc2-sync、gc2-materials、起動観測 | 保留・取得中・公開済みの区別。N64–66、N73–74、N129、N153 |
 | 0020 | audit_with_adoption、公開profileの設定と同一選択枝の照合 | 独立採択と発効が必要。N02–03、N24、N62、N64–65、R81。公開発効と公開再現は保留 |
 
@@ -67,7 +67,7 @@
 
 ### 実装と検証の区分
 
-- 追補46の200件に新規67件、既存3件を追加し、計270件の関数名・属性・パッケージを照合した。対象Rust 66ファイルは構文の読取りのみ。型検査・実行・実DB変更なし。
+- 追補46の200件に新規68件、既存3件を追加し、計271件の関数名・属性・パッケージを照合した。対象Rust 66ファイルは構文の読取りのみ。型検査・実行・実DB変更なし。
 - 同期結果が不明な場合に複数索引の既存キャッシュをそのまま配信できない。GC2の複合公開や一部のsidecarで使う write_pruning_import_barrier は、容量停止を事前に確認できた経路と区別し、実際の同期書込み失敗時に処理を停止する。ここでの復旧はコールド再読を要する。プロセス内で自律再開できる範囲に含めない。再開を拡張する際は各索引の公開を同期後に移し、同一世代の前後像を照合する。結果不明の一括書込みを無条件に再送しない。
 - 受信中のUTXOチャンクは接続と同一セッションの間だけ再利用する。プロセス終了後に途中のMuHashを信用しない。採択目録のページ保存と通常IBDのストリームを区別する。
 

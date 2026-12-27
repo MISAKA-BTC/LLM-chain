@@ -135,6 +135,11 @@ pub enum PruningImportError {
     #[error("PQ pruning point {0} needs the authenticated state at selected parent {1}")]
     MissingPqPruningParent(BlockHash, BlockHash),
 
+    /// A verified local input or its persisted copy failed a structural
+    /// check. This is not evidence against the remote pruning proof.
+    #[error("inconsistent local pruning data at {0}: {1}")]
+    PruningUtxoLocalDataInvalid(BlockHash, String),
+
     /// A local wait before the current UTXO step was acknowledged. Reuse
     /// only the same session and input, never a completed import.
     #[error("UTXO import at {0} waiting for {1:?}: {2}")]
