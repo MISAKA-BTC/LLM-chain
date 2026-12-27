@@ -95,7 +95,7 @@ impl Checkpoint {
     }
 }
 
-fn same_utxo_step(point: BlockHash, error: &PruningImportError) -> bool {
+pub(super) fn same_utxo_step(point: BlockHash, error: &PruningImportError) -> bool {
     use kaspa_consensus_core::errors::consensus::HistoryReadV1::{Memory, Storage};
     matches!(error, PruningImportError::PruningUtxoResourceWait(target, Memory | Storage, _) if *target == point)
 }

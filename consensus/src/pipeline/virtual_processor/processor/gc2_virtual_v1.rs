@@ -97,6 +97,7 @@ impl VirtualStateProcessor {
     pub(super) fn resolve_gc2_virtual_v1(&self, virtual_read:RwLockUpgradableReadGuard<'_,VirtualStores>,
         previous:Arc<VirtualState>, profile:Gc2Profile, tips:Vec<BlockHash>)->Result<(),PalwLocalTransitionFaultV1>{
         self.check_shutdown_boundary()?;
+        self.gc2_wake.require_storage()?;
         let adoption=self.gc2_verified_bootstrap_v1(profile).map_err(local)?;
         let manifest=profile.manifest();
         if adoption.profile_id()!=profile.id() || adoption.commitments()!=&manifest.bootstrap {
@@ -221,6 +222,7 @@ impl VirtualStateProcessor {
         if archive.metadata_count(profile).map_err(local)? as usize != observed.len(){
             return Err(local("GC2 certificate archive advanced during selection"));
         }
+        self.gc2_wake.require_storage()?;
         let mut writer=RwLockUpgradableReadGuard::upgrade(virtual_read);
         let mut selected=self.selected_chain_store.write();
         let mut native_store=self.palw_state_v2_store.write();

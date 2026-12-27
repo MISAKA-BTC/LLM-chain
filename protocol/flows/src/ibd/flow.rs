@@ -3104,12 +3104,35 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
         }).await {
             Ok(()) => {}
             Err(kaspa_consensus_core::errors::pruning::PruningImportError::MissingPqPruningParent(point, parent)) if point == pruning_point => {
-                let body = self.request_pq_pruning_parent(consensus, parent).await?;
-                let lease = self.native_palw_receive_lease_v1.take();
-                self.checkpoint.import(consensus, pruning_point, move |c| {
-                    let _lease = lease;
-                    c.import_pruning_utxos_with_pq_parent(import_session, multiset, body)
-                }).await?;
+                // A received parent owns a single decoding lease. Never clone
+                // the carriage across retries or reuse a consumed reservation.
+                let mut delay = Duration::from_secs(1);
+                loop {
+                    let (state, stable) = self.checkpoint.import(consensus, pruning_point, |api| api.pruning_import_status()).await?;
+                    if stable || state.epoch != import_session.epoch || state.active != Some(import_session)
+                        || !state.utxos_started || state.utxos_imported
+                    {
+                        return Err(PruningImportError::PruningPointImportGenerationMismatch(
+                            pruning_point, "PQ predecessor requested outside active UTXO import".into(),
+                        ).into());
+                    }
+                    let body = self.request_pq_pruning_parent(consensus, parent).await?;
+                    let lease = self.native_palw_receive_lease_v1.take();
+                    let next = multiset.clone();
+                    match self.checkpoint.import(consensus, pruning_point, move |c| {
+                        let _lease = lease;
+                        c.import_pruning_utxos_with_pq_parent(import_session, next, body)
+                    }).await {
+                        Ok(()) => break,
+                        Err(error) if super::gc2_bootstrap::same_utxo_step(pruning_point, &error) => {
+                            warn!("Deferring UTXO finalization with PQ predecessor: {error}");
+                            tokio::time::sleep(delay).await;
+                            if self.router.is_closed() { return Err(error.into()); }
+                            delay = (delay * 2).min(Duration::from_secs(30));
+                        }
+                        Err(error) => return Err(error.into()),
+                    }
+                }
             }
             Err(other) => return Err(other.into()),
         }

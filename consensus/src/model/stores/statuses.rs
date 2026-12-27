@@ -95,3 +95,31 @@ impl StatusesStore for DbStatusesStore {
         self.access.delete(DirectDbWriter::new(&self.db), hash)
     }
 }
+
+#[test]
+fn pruning_status_and_multiset_become_visible_together_after_page_commit() {
+    use super::utxo_multisets::{DbUtxoMultisetsStore, UtxoMultisetsStoreReader};
+    use kaspa_database::{create_temp_db, prelude::ConnBuilder};
+    use kaspa_muhash::MuHash;
+    let (_life, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+    let mut statuses = DbStatusesStore::new(db.clone(), CachePolicy::Count(4));
+    let sets = DbUtxoMultisetsStore::new(db.clone(), CachePolicy::Count(4));
+    let point = BlockHash::from_u64_word(102);
+    statuses.set(point, BlockStatus::StatusUTXOPendingVerification).unwrap();
+    let mut set = MuHash::new();
+    set.add_element(b"imported");
+    for committed in [false, true] {
+        let mut batch = WriteBatch::default();
+        sets.stage_import(&mut batch, point, set.clone()).unwrap();
+        statuses.stage_import(&mut batch, point, BlockStatus::StatusUTXOValid).unwrap();
+        if !committed {
+            drop(batch);
+            assert_eq!(statuses.get(point).unwrap(), BlockStatus::StatusUTXOPendingVerification);
+            assert!(matches!(sets.get(point), Err(StoreError::KeyNotFound(_))));
+            continue;
+        }
+        db.write(batch).unwrap();
+        assert_eq!(statuses.get(point).unwrap(), BlockStatus::StatusUTXOValid);
+        assert_eq!(sets.get(point).unwrap().finalize(), set.finalize());
+    }
+}

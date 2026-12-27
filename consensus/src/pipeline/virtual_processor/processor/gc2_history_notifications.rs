@@ -32,6 +32,14 @@ impl Wake {
         PalwLocalTransitionFaultV1::Context(Fault::StoreUnreadable)
     }
 
+    pub(super) fn require_storage(&self) -> Result<(), kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1> {
+        if kaspa_utils::storage_budget::global_writable() { return Ok(()); }
+        self.retry_read.store(true, Ordering::Release);
+        Err(kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<VirtualStateProcessor>(
+            "GC2 publication", "storage budget paused before staging",
+        ))
+    }
+
     pub(super) fn reservation_fault(
         &self, reason: kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1,
     ) -> PalwLocalTransitionFaultV1 {

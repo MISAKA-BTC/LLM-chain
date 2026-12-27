@@ -454,6 +454,24 @@ fn exec_v2_test_admitted_classes_v1(daa_score: u64) -> Vec<kaspa_hashes::Hash64>
     classes
 }
 
+fn reserve_import_page<T: serde::Serialize>(
+    point: BlockHash, page: &[T],
+) -> PruningImportResult<Option<kaspa_consensus_core::palw_native_resource_v1::NativeDemandLeaseV1>> {
+    use crate::model::stores::gc2_bootstrap::recovery::availability;
+    if !kaspa_utils::storage_budget::global_writable() {
+        return Err(pruning_utxo_io_fault(point, "page", availability::Wait::Storage.error("storage budget paused")));
+    }
+    // Wire rows already belong to the stream. Charge the serialized
+    // WriteBatch, its growth and the per-key prefix/length overhead.
+    let bytes = bincode::serialized_size(page).ok()
+        .and_then(|n| n.checked_mul(3))
+        .and_then(|n| n.checked_add((page.len() as u64).checked_mul(96)?))
+        .and_then(|n| n.checked_add(4096))
+        .ok_or_else(|| PruningImportError::PruningPointImportContextUnavailable(point, "UTXO page size overflow".into()))?;
+    kaspa_consensus_core::palw_native_resource_v1::reserve_native_pending_requests_v1(bytes)
+        .map_err(|error| pruning_utxo_io_fault(point, "page reservation", availability::native(error)))
+}
+
 fn pruning_utxo_store_fault(point: BlockHash, stage: &str, error: StoreError) -> PruningImportError {
     pruning_utxo_io_fault(point, stage, crate::consensus::reader_store_io_error(error))
 }
@@ -3810,6 +3828,9 @@ impl VirtualStateProcessor {
         gc2_observed:Vec<crate::model::stores::gc2_certificates::PreparedSelectedGc2Frame>,
         gc2_debits:Vec<kaspa_consensus_core::palw_state_v2::gc2_dealer_publication::Gc2StageDebit>,
     ) -> Result<Option<evm::CommittedEvmObservationV3>, kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1> {
+        if gc2_link.is_some() || !gc2_observed.is_empty() || !gc2_debits.is_empty() {
+            self.gc2_wake.require_storage()?;
+        }
         // Carriage source/serialization storage stays reserved until the batch
         // commit even though the staged records move into their store writer.
         let _native_class_carriages = palw_v2_staged.as_mut().and_then(|staged| staged.class_carriages.lease.take());
@@ -7125,9 +7146,11 @@ impl VirtualStateProcessor {
         // page of this immutable chunk is visible. Replaying a prefix after
         // an ambiguous write replaces the same keys with identical values.
         for page in chunk.chunks(1000) {
+            let lease = reserve_import_page(target, page)?;
             let mut batch = WriteBatch::default();
             meta.utxo_set.stage_import_page(&mut batch, page.iter().map(|(o, e)| (*o, Arc::new(e.clone()))))
                 .map_err(|error| pruning_utxo_store_fault(target, "staging append", error))?;
+            if let Some(owner) = &lease { owner.materialized_v1(); }
             self.db.write(batch).map_err(|error| pruning_utxo_store_fault(target, "append", error.into()))?;
         }
         multiset.try_combine(&inner).map_err(|why| {
@@ -7357,6 +7380,10 @@ impl VirtualStateProcessor {
             None
         };
 
+        if !kaspa_utils::storage_budget::global_writable() {
+            return Err(pruning_utxo_io_fault(new_pruning_point, "before copy",
+                crate::model::stores::gc2_bootstrap::recovery::availability::Wait::Storage.error("storage budget paused")));
+        }
         {
             // Persist incomplete recovery with the position BEFORE a virtual UTXO copy.
             let pruning_point_read = self.pruning_point_store.read();
@@ -7426,9 +7453,11 @@ impl VirtualStateProcessor {
                     return Err(PruningImportError::PruningValidationInterrupted);
                 }
                 let rows = chunk.map(|row| row.map_err(scan)).collect::<PruningImportResult<Vec<_>>>()?;
+                let lease = reserve_import_page(new_pruning_point, &rows)?;
                 let mut batch = WriteBatch::default();
                 virtual_write.utxo_set.stage_import_page(&mut batch, rows.into_iter())
                     .map_err(|error| unavailable("virtual page", error))?;
+                if let Some(owner) = &lease { owner.materialized_v1(); }
                 self.db.write(batch).map_err(|error| unavailable("virtual copy", error.into()))?;
                 #[cfg(any(test, feature = "private-integration-config"))]
                 self.pruning_import_crash_checkpoint("utxo-mid-virtual-copy");
