@@ -28,9 +28,36 @@ fn carrier(
     id: Hash64,
     full: Hash64,
 ) -> io::Result<Carrier> {
+    let (parent, before, after, tx) = included(native, tip, source, |block| {
+        let mut found = block.transactions.iter().enumerate().filter(|(_, t)| t.id() == id);
+        let (index, tx) = found.next().ok_or_else(invalid)?;
+        if found.next().is_some()
+            || block.header.blue_score != blue
+            || block.header.daa_score != daa
+            || Payment::from_tx(tx)?.full != full
+        {
+            return Err(invalid());
+        }
+        Ok((index, tx.clone()))
+    })?;
+    Ok(Carrier { parent, before, after, tx })
+}
+
+fn included<T>(
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    source: Hash64,
+    select: impl FnOnce(&crate::block::Block) -> io::Result<(usize, T)>,
+) -> io::Result<(Hash64, Hash64, Hash64, T)> {
     if tip == source {
         return Err(io::ErrorKind::WouldBlock.into());
     }
+    let block = native.get_block(source).map_err(io::Error::other)?;
+    crate::palw_tb1::verify_accepted_body(&block, source).map_err(|e| match e {
+        crate::palw_native_resource_v1::NativeDecodeErrorV1::Decode(()) => invalid(),
+        crate::palw_native_resource_v1::NativeDecodeErrorV1::Resource(r) => io::Error::other(r.to_string()),
+    })?;
+    let coinbase = block.transactions.first().filter(|tx| tx.is_coinbase() && tx.id_is_current()).ok_or_else(invalid)?;
     let path = native.get_virtual_chain_from_block(source, Some(1)).map_err(io::Error::other)?;
     let child = initial::accepting_child(source, &path.removed, &path.added)?;
     let header = native.get_header(child).map_err(io::Error::other)?;
@@ -41,40 +68,32 @@ fn carrier(
         || !header.direct_parents().contains(&source)
         || native.get_selected_parent_hash(child).map_err(io::Error::other)? != source
         || (child != tip && !native.is_chain_ancestor_of(child, tip).map_err(io::Error::other)?)
-        || header.blue_score <= blue
-        || header.daa_score < daa
+        || header.blue_score <= block.header.blue_score
+        || header.daa_score < block.header.daa_score
         || !native.palw_tb1_batch_parent_stable(tip, parent, proposal::anchor(), RecoveryPurpose::Role)?
     {
         return Err(invalid());
     }
-    let block = native.get_block(source).map_err(io::Error::other)?;
-    crate::palw_tb1::verify_accepted_body(&block, source).map_err(|e| match e {
-        crate::palw_native_resource_v1::NativeDecodeErrorV1::Decode(()) => invalid(),
-        crate::palw_native_resource_v1::NativeDecodeErrorV1::Resource(r) => io::Error::other(r.to_string()),
-    })?;
-    let coinbase = block.transactions.first().filter(|tx| tx.is_coinbase() && tx.id_is_current()).ok_or_else(invalid)?;
-    let mut found = block.transactions.iter().enumerate().filter(|(_, t)| t.id() == id);
-    let (index, tx) = found.next().ok_or_else(invalid)?;
-    if found.next().is_some()
-        || !block.header.direct_parents().contains(&parent)
-        || block.header.blue_score != blue
-        || block.header.daa_score != daa
-        || Payment::from_tx(tx)?.full != full
-    {
+
+    if !block.header.direct_parents().contains(&parent) {
         return Err(invalid());
     }
+    let (index, value) = select(&block)?;
+    let tx = block.transactions.get(index).filter(|tx| tx.id_is_current()).ok_or_else(invalid)?;
     let data = native.get_block_acceptance_data(child).map_err(io::Error::other)?;
     initial::check_acceptance(
         &data,
         source,
         index.try_into().map_err(io::Error::other)?,
-        id,
+        tx.id(),
         coinbase.id(),
         block.header.accepted_id_merkle_root,
         header.accepted_id_merkle_root,
     )?;
-    Ok(Carrier { parent, before: block.header.palw_state_root, after: header.palw_state_root, tx: tx.clone() })
+    Ok((parent, block.header.palw_state_root, header.palw_state_root, value))
 }
+
+mod joint;
 
 fn check_seat(
     native: &dyn ConsensusApi,
@@ -182,6 +201,35 @@ pub fn review_selected_start(
     rule: Hash64,
     draft: &Draft,
 ) -> io::Result<ServiceReview> {
+    with_start(native, params, tip, rule, draft, |result| Ok(result.review))
+}
+
+/// Preview the marker for a prospective Joint template on the exact selected
+/// parent. This does not admit the candidate, issue credentials or fund a job.
+pub fn review_joint_template(
+    native: &dyn ConsensusApi,
+    params: &Params,
+    tip: Hash64,
+    rule: Hash64,
+    draft: &Draft,
+    header: &crate::header::Header,
+) -> io::Result<Option<Hash64>> {
+    with_start(native, params, tip, rule, draft, |result| {
+        if result.ready.is_some() {
+            return Err(invalid());
+        }
+        Ok(joint::reconstruct(native, params, tip, tip, &result.epoch, draft, header, None)?.map(|(_, marker)| marker))
+    })
+}
+
+fn with_start<T>(
+    native: &dyn ConsensusApi,
+    params: &Params,
+    tip: Hash64,
+    rule: Hash64,
+    draft: &Draft,
+    check: impl FnOnce(origin::Resolved) -> io::Result<T>,
+) -> io::Result<T> {
     let generation = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
     proposal::pinned_tip(native, tip, || {
         let id = draft.id()?;
@@ -196,7 +244,7 @@ pub fn review_selected_start(
             if s.tb1_stage_reservation(id)?.ok_or_else(invalid)?.id() != prior.reservation {
                 return Err(invalid());
             }
-            origin::read(s, params, &prior.incident, draft, &at, prior.refs, opening, point.daa_score)
+            origin::resolve(s, params, &prior.incident, draft, &at, prior.refs, opening, point.daa_score)
         };
         initial::at(native, tip, at.block, |s| {
             if s.last_point() != Some(&at) || root(s, params) != close.after || s.tb1_common_joint_ready(id)?.is_some() {
@@ -205,10 +253,14 @@ pub fn review_selected_start(
             verify(s)
         })?;
         let result = initial::at(native, tip, tip, verify)?;
+        if let Some(ready) = &result.ready {
+            joint::accepted(native, params, tip, &result.epoch, ready, result.review.prepared.ok_or_else(invalid)?, draft)?;
+        }
+        let answer = check(result)?;
         if native.palw_producer_read_generation_v1() != Some(generation) {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        Ok(result)
+        Ok(answer)
     })
 }
 

@@ -10,8 +10,9 @@ use crate::{
     palw_tb1::{
         common_keys::{BODY_LEN, CommonDutyKeyBinding},
         common_rebootstrap::CommonRecovery,
+        qualification::QualifiedExecPanel,
         rebootstrap::RecoveryPurpose,
-        vss_public::successor_ready::CommonVssEpoch,
+        vss_public::successor_ready::{CommonVssEpoch, JointReadyReceipt},
     },
 };
 use sha3::{Digest, Sha3_512};
@@ -34,6 +35,10 @@ pub struct ServiceReview {
     pub activation: Hash64,
     pub key_blocks: [Hash64; 4],
     pub rounds: [Hash64; 3],
+    /// Marker of the qualified EXEC and PANEL pair, never a job approval.
+    pub prepared: Option<Hash64>,
+    /// The selected preparation is still in its original time window.
+    /// Does not establish payer eligibility, free capacity or job admission.
     pub exec_ready: bool,
 }
 
@@ -132,10 +137,15 @@ pub(super) fn connect(
     read(&b.state, params, incident, draft, at, refs, opening, at.daa_score)
 }
 
-// Only invoked with the verified issue, selected carriers and approved-by-
-// construction parameters of this local review. A stored marker by itself is
-// never a sufficient authorization.
-pub(super) fn read(
+pub(super) struct Resolved {
+    pub(super) review: ServiceReview,
+    pub(super) epoch: CommonVssEpoch,
+    pub(super) ready: Option<JointReadyReceipt>,
+}
+
+// Only the five-carrier review and tests inspect the in-memory projection.
+// The selected-history entry point additionally replays the VSS transcripts.
+fn read(
     state: &PalwChainStateV2,
     params: &Params,
     incident: &Incident,
@@ -145,6 +155,19 @@ pub(super) fn read(
     opening: Opening,
     now: u64,
 ) -> io::Result<ServiceReview> {
+    Ok(resolve(state, params, incident, draft, at, refs, opening, now)?.review)
+}
+
+pub(super) fn resolve(
+    state: &PalwChainStateV2,
+    params: &Params,
+    incident: &Incident,
+    draft: &Draft,
+    at: &PalwBlockContextV2,
+    refs: [Hash64; 5],
+    opening: Opening,
+    now: u64,
+) -> io::Result<Resolved> {
     let terms = &draft.terms;
     let id = draft.check(incident, draft.rules, at)?;
     let policy = params.palw_tb1_stage_capacity_policy().ok_or_else(invalid)?.id();
@@ -193,21 +216,39 @@ pub(super) fn read(
     if epoch.epoch_number != 3
         || !epoch.uses_authenticated_policy(Some(policy))?
         || rounds.iter().enumerate().any(|(i, r)| *r == Hash64::default() || rounds[..i].contains(r))
-        || state.tb1_common_joint_ready(id)?.is_some_and(|ready| !ready.matches_common(&epoch))
+        || state.tb1_generation_decision(id)?.is_some()
+        || state.tb1_common_handover(rounds[2])?.is_some()
     {
         return Err(invalid());
     }
-    let exec_ready = now >= terms.terms.service_from_daa
+    let ready = state.tb1_common_joint_ready(id)?;
+    let prepared = if let Some(joint) = &ready {
+        if [Hash64::default(), at.block, joint.parent].contains(&joint.block) || joint.parent == Hash64::default() {
+            return Err(invalid());
+        }
+        let pair = QualifiedExecPanel::from_common_ready(state, &epoch, joint)?;
+        let marker = Hash64::from_bytes(pair.commitment());
+        if state.common_prepared_row(joint.block)? != Some([id, rounds[2], marker]) {
+            return Err(invalid());
+        }
+        Some(marker)
+    } else {
+        None
+    };
+    let exec_ready = prepared.is_some()
+        && now >= terms.terms.service_from_daa
         && now < duty.service_until_exclusive
         && first_exec::ready_for(state, now, epoch.assignment, &epoch.plan)?;
-    Ok(ServiceReview {
+    let review = ServiceReview {
         assignment: epoch.assignment,
         authority: auth,
         activation: epoch.activated_at,
         key_blocks: epoch.key_blocks,
         rounds,
+        prepared,
         exec_ready,
-    })
+    };
+    Ok(Resolved { review, epoch, ready })
 }
 
 #[cfg(test)]
@@ -298,6 +339,18 @@ pub(super) fn exercise(
     let mut s = restored.clone();
     let k = (TABLE, key(b"TB1/common-joint-ready/v2/", id));
     s.kernel_route.as_mut().unwrap().aux.insert(k.clone(), borsh::to_vec(&ready).unwrap());
+    assert!(again(&s, start).is_err());
+    let epoch = resolve(&restored, params, incident, draft, &at, refs, opening, start).unwrap().epoch;
+    let marker = Hash64::from_bytes(QualifiedExecPanel::from_common_ready(&s, &epoch, &ready).unwrap().commitment());
+    let prep = (TABLE, key(b"TB1/common-prepared/v2/", ready.block));
+    for bad in
+        [[id, result.rounds[2], h(91)], [id, result.rounds[0], marker], [incident.initial.assignment(), result.rounds[2], marker]]
+    {
+        s.kernel_route.as_mut().unwrap().aux.insert(prep.clone(), borsh::to_vec(&bad).unwrap());
+        assert!(again(&s, start).is_err());
+    }
+    s.kernel_route.as_mut().unwrap().aux.insert(prep, borsh::to_vec(&[id, result.rounds[2], marker]).unwrap());
+    assert_eq!(again(&s, start).unwrap().prepared, Some(marker));
     assert!(!again(&s, start - 1).unwrap().exec_ready);
     assert!(again(&s, start).unwrap().exec_ready);
     assert!(!again(&s, t.plan.rounds[0].release_from_daa).unwrap().exec_ready);

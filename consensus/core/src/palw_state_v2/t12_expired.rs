@@ -20,7 +20,7 @@ use sha3::{Digest, Sha3_512};
 use std::{collections::BTreeSet, io};
 
 mod enrollment;
-pub use enrollment::history::review_selected_start;
+pub use enrollment::history::{review_joint_template, review_selected_start};
 pub use enrollment::{EnrollmentReview, review_carrier};
 mod origin;
 pub use origin::ServiceReview;

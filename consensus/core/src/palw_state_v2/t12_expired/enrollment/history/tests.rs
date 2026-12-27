@@ -84,6 +84,23 @@ impl Chain {
         assert_eq!(result.assignment, draft.id().unwrap());
         assert_eq!(result.activation, self.blocks[4].hash());
         assert!(!result.exec_ready);
+        assert!(result.prepared.is_none());
+        let mut next = Header::from_precomputed_hash(Hash64::default(), vec![tip.block]);
+        next.daa_score = tip.daa_score;
+        next.blue_score = tip.blue_score + 1;
+        next.finalize();
+        let preview = |header: &Header| review_joint_template(&self, params, tip.block, draft.rules, draft, header);
+        assert_eq!(preview(&next).unwrap(), None);
+        let wrong = Header::from_precomputed_hash(Hash64::default(), vec![result.activation]);
+        assert!(preview(&wrong).is_err());
+        next.daa_score = draft.terms.plan.rounds[0].release_from_daa;
+        next.blue_score = draft.terms.plan.rounds[0].vss_and_freeze_blue[4] + 1;
+        next.finalize();
+        assert_eq!(preview(&next).unwrap(), None);
+        // A plausible prospective score cannot replace missing native cuts.
+        next.daa_score -= 1;
+        next.finalize();
+        assert_eq!(preview(&next).unwrap(), None);
         for i in 0..5 {
             self.accepted[i + 1][0].accepted_transactions[1].index_within_block = 2;
             assert!(check(&self).is_err());
