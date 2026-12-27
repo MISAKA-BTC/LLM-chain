@@ -241,6 +241,35 @@ fn fund_order(
     Ok((plan.sign(params, key, order)?, plan.fee))
 }
 
+pub(crate) async fn account(ctx: &Ctx, model: Hash64, owner: Hash64, bond: Option<&str>) -> CliResult {
+    let bond = bond.map(crate::bond::parse_outpoint).transpose()?.map(PalwBondKeyV2);
+    let node = crate::wallet::connect(ctx).await?;
+    for _ in 0..2 {
+        let tip = sink(&node).await?;
+        // The activation boundary belongs to this header, even if the
+        // wallet's last virtual DAA sample is already one block newer.
+        let rpc = node.client.get_block(tip, false).await.map_err(rpc_failure)?.header;
+        let declared = rpc.hash;
+        let header = kaspa_consensus_core::header::Header::try_from(rpc).map_err(rpc_failure)?;
+        if tip == Hash64::default() || declared != tip || header.hash != tip {
+            return Err(CliError::generic("POSITION account header differs from the selected tip"));
+        }
+        // Use the same checked state carriage, wallet, sell reservations and
+        // protected settlement as position-holdings. A changed tip invalidates
+        // the complete read even if the new branch reports the same balance.
+        misaka_palw_sdk::moe3_settlement::OrderContract::from_params(&node.params, header.daa_score)
+            .map_err(CliError::generic)?;
+        let read = misaka_palw_sdk::moe3_position::holdings::read_holdings(
+            &node.client, &node.params, tip, model, owner, bond, None,
+        ).await;
+        if sink(&node).await? != tip { continue; }
+        let doc = read.map_err(CliError::generic)?;
+        println!("{doc}");
+        return Ok(());
+    }
+    Err(CliError::generic("POSITION account view changed, repeat the read"))
+}
+
 pub(crate) async fn holdings(
     ctx: &Ctx, model: Hash64, owner: Hash64, bond: Option<&str>, claim: Option<Hash64>,
 ) -> CliResult {
@@ -840,15 +869,25 @@ pub(crate) async fn market_capacity(ctx: &Ctx, claim: Option<Hash64>) -> CliResu
 }
 
 pub(crate) async fn service_income(ctx: &Ctx, claim: Hash64, recipient: Hash64, successor: Option<Hash64>) -> CliResult {
-    use misaka_palw_sdk::service_income::{Query, WalletEntry, read_service_income};
     let node = crate::wallet::connect(ctx).await?;
-    let q = Query { tip: sink(&node).await?, claim, recipient, successor };
+    let (income, review) = review_service(&node, sink(&node).await?, claim, recipient, successor).await?;
+    let mut doc = income.document().clone();
+    doc["walletReview"] = review;
+    println!("{doc}");
+    Ok(())
+}
+
+pub(crate) async fn review_service(
+    node: &NodeView, tip: Hash64, claim: Hash64, recipient: Hash64, successor: Option<Hash64>,
+) -> Result<(misaka_palw_sdk::service_income::Income, Value), CliError> {
+    use misaka_palw_sdk::service_income::{Query, WalletEntry, read_service_income};
+    let q = Query { tip, claim, recipient, successor };
     let error = |e: std::io::Error| CliError::generic(e.to_string());
     let income = read_service_income(&node.client, &node.params, q).await.map_err(error)?;
     let script = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&recipient.as_bytes());
     let address = kaspa_txscript::extract_script_pub_key_address(&script, node.params.prefix())
         .map_err(|e| CliError::generic(e.to_string()))?;
-    let outputs = crate::wallet::page_all(&node, &address).await?;
+    let outputs = crate::wallet::page_all(node, &address).await?;
     let pending = node.client.get_mempool_entries_by_addresses(vec![address], true, false).await.map_err(rpc_failure)?;
     let lookup = |point: TransactionOutpoint| {
         outputs.iter().find(|u| u.outpoint == point).map(|u| {
@@ -868,10 +907,7 @@ pub(crate) async fn service_income(ctx: &Ctx, claim: Hash64, recipient: Hash64, 
     }
     income.recheck(&node.client, &node.params).await.map_err(error)?;
     review["virtualDaa"] = Value::String(node.virtual_daa.to_string());
-    let mut doc = income.document().clone();
-    doc["walletReview"] = review;
-    println!("{doc}");
-    Ok(())
+    Ok((income, review))
 }
 
 pub(crate) async fn position_receipt(

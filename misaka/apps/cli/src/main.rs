@@ -3290,6 +3290,17 @@ enum PalwCmd {
         #[arg(long)]
         yes: bool,
     },
+    /// Show selected wallet, bond, open-order locks and protected POSITION amounts without signing.
+    PositionAccount {
+        #[arg(long)]
+        model: kaspa_consensus_core::Hash64,
+        /// Native payout address payload.
+        #[arg(long)]
+        owner: kaspa_consensus_core::Hash64,
+        /// Optional miner bond in TXID:INDEX form.
+        #[arg(long)]
+        bond: Option<String>,
+    },
     /// Reconcile a model's released wallet POSITION, sell reservations and optional miner award.
     PositionHoldings {
         #[arg(long)]
@@ -5771,6 +5782,8 @@ async fn run_cli() -> std::process::ExitCode {
             let side = kaspa_consensus_core::palw_state_v2::moe3_order::Side::TransferFrom { owner, recipient, atoms, nonce };
             Box::pin(async move { palw_position::trade(ctx, &key.source(), &model, bond.as_deref(), side, deadline, yes).await })
         }
+        Command::Palw(PalwCmd::PositionAccount { model, owner, bond }) =>
+            Box::pin(async move { palw_position::account(ctx, model, owner, bond.as_deref()).await }),
         Command::Palw(PalwCmd::PositionHoldings { model, owner, bond, claim }) =>
             Box::pin(async move { palw_position::holdings(ctx, model, owner, bond.as_deref(), claim).await }),
         Command::Palw(PalwCmd::ServiceIncomeContract) => Box::pin(palw_position::service_income_contract(ctx)),
@@ -6336,6 +6349,20 @@ mod cli_surface_tests {
             Cli::try_parse_from(["misaka", "bond", "status", "--bond", &outpoint, "--class-id", &class]).is_ok(),
             "an explicit diagnostic class remains accepted"
         );
+    }
+
+    #[test]
+    fn position_account_is_a_keyless_read_with_local_rules() {
+        let model = kaspa_consensus_core::Hash64::from_u64_word(1);
+        let owner = kaspa_consensus_core::Hash64::from_u64_word(2);
+        let (m, o) = (model.to_string(), owner.to_string());
+        let args = ["misaka", "palw", "position-account", "--model", &m, "--owner", &o];
+        let parsed = Cli::try_parse_from(args).expect("keyless POSITION account");
+        assert!(matches!(parsed.command, Command::Palw(PalwCmd::PositionAccount { model: a, owner: b, bond: None })
+            if a == model && b == owner));
+        for extra in [["--key-file", "secret"], ["--daa", "0"], ["--claim", &m]] {
+            assert!(Cli::try_parse_from(args.into_iter().chain(extra)).is_err());
+        }
     }
 
     #[test]

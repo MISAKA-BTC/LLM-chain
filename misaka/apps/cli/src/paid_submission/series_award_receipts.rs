@@ -18,6 +18,8 @@ use std::{collections::HashSet, os::unix::fs::MetadataExt, path::Path};
 
 #[path = "series_award_receipts/payments.rs"]
 mod payments;
+#[path = "series_award_receipts/progress.rs"]
+mod progress;
 
 fn check_authority(saved: &Value, genesis: Hash64, manifest: Hash64, count: usize) -> CliResult {
     if saved["version"] != 1 || saved["genesis"] != json!(genesis) || saved["manifest"] != json!(manifest)
@@ -640,15 +642,20 @@ pub(super) async fn inspect(
     // The selected sink can advance during a long series inspection. The
     // award cut remains pinned, while the service UTXO read uses one fresh
     // publication. Never merge data from a dropped parent or an old run.
+    let service = if let Some(review) = review {
+        let service = review.inspect(&node, tip, view.parent, view.committed_root).await?;
+        anchor.check(&node).await?;
+        check_reward_peer(&node, expected_peer).await?;
+        Some(service)
+    } else { None };
+    progress::attach(&mut jobs, &results, service.as_ref())?;
     let mut report = json!({"genesis": series.genesis, "sink": tip, "stateRoot": view.committed_root, "stateParent":view.parent,
             "stateParentDaa":view.parent_daa.to_string(),"innerStateRoot":view.state_root,"claims": results,
             "seriesManifest":manifest,"seriesAuthorityPresent":authority.is_some(),"seriesJobs":jobs,
             "profileChecked":true,"isolatedGc2Profile":node.params.isolated_gc2_profile().map(|profile| profile.id()),
             "activeInputProfile":if node.params.isolated_gc2_profile_at(view.parent_daa).is_some() { "gc2-byte64-v1" } else { "original-contract" }});
-    if let Some(review) = review {
-        report["serviceIncome"] = review.inspect(&node, tip, view.parent, view.committed_root).await?;
-        anchor.check(&node).await?;
-        check_reward_peer(&node, expected_peer).await?;
+    if let Some(service) = service {
+        report["serviceIncome"] = service;
     }
     super::super::selected_carriage_header(&node, tip, view.parent, view.committed_root).await?;
     println!("{report}");

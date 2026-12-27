@@ -23,7 +23,88 @@ pub use workflow_rpc::client::{
 use workflow_serializer::prelude::*;
 type RpcClientNotifier = Arc<Notifier<Notification, ChannelConnection>>;
 
+/// Opaque connection identity for a multi-call observation. Holding this
+/// token retains neither the socket nor any endpoint credentials.
+#[derive(Clone)]
+pub struct ReadSession {
+    connection: Arc<()>,
+    read: Option<(String,Arc<()>)>,
+}
+
+#[derive(Default)]
+struct CurrentReads {
+    connection: Arc<()>,
+    latest: std::collections::BTreeMap<String,std::sync::Weak<()>>,
+}
+
+#[derive(Default)]
+struct SessionClock(Mutex<CurrentReads>);
+
+impl SessionClock {
+    fn invalidate(&self) {
+        *self.0.lock().unwrap() = CurrentReads::default();
+    }
+
+    fn capture(&self) -> ReadSession {
+        ReadSession { connection: self.0.lock().unwrap().connection.clone(), read: None }
+    }
+
+    fn begin(&self, key: &str) -> Option<ReadSession> {
+        if key.is_empty() || key.len()>768 { return None; }
+        let mut state = self.0.lock().unwrap();
+        state.latest.retain(|_, weak| weak.strong_count() != 0);
+        if state.latest.len() >= 128 && !state.latest.contains_key(key) { return None; }
+        let id = Arc::new(());
+        state.latest.insert(key.to_owned(), Arc::downgrade(&id));
+        Some(ReadSession { connection: state.connection.clone(), read: Some((key.to_owned(),id)) })
+    }
+
+    fn current(&self, session: &ReadSession) -> bool {
+        let state=self.0.lock().unwrap();
+        Arc::ptr_eq(&state.connection, &session.connection) && session.read.as_ref().is_none_or(|(key,id)| {
+            state.latest.get(key).and_then(std::sync::Weak::upgrade).is_some_and(|active|Arc::ptr_eq(&active,id))
+        })
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn superseded_market_observations_never_reappear_after_cancellation() {
+    let clock=SessionClock::default();
+    let first=clock.begin("order/1").unwrap();
+    let other=clock.begin("order/2").unwrap();
+    let newest=clock.begin("order/1").unwrap();
+    assert!(!clock.current(&first) && clock.current(&other) && clock.current(&newest));
+    drop(newest);
+    assert!(!clock.current(&first));
+    let jobs:Vec<_>=(0..127).map(|n| clock.begin(&format!("job/{n}")).unwrap()).collect();
+    assert!(clock.begin("job/127").is_none());
+    assert!(clock.begin("job/1").is_some());
+    drop(jobs);
+    assert!(clock.begin("job/127").is_some());
+    assert!(!clock.current(&first) && clock.current(&other));
+    clock.invalidate();
+    assert!(!clock.current(&other));
+}
+
+#[cfg(test)]
+#[test]
+fn same_url_reconnect_cannot_revive_an_inflight_read_session() {
+    let clock = SessionClock::default();
+    let first = clock.capture();
+    assert!(clock.current(&first));
+    clock.invalidate();
+    let offline = clock.capture();
+    clock.invalidate();
+    let reopened = clock.capture();
+    assert!(!clock.current(&first));
+    assert!(!clock.current(&offline));
+    assert!(clock.current(&reopened));
+    assert!(!SessionClock::default().current(&reopened));
+}
+
 struct Inner {
+    read_clock: SessionClock,
     rpc_client: Arc<RpcClient<RpcApiOps>>,
     notification_relay_channel: Channel<Notification>,
     notification_intake_channel: Mutex<Channel<Notification>>,
@@ -112,6 +193,7 @@ impl Inner {
             encoding,
             wrpc_ctl_multiplexer,
             rpc_ctl,
+            read_clock: SessionClock::default(),
             service_ctl: DuplexChannel::unbounded(),
             background_services_running: Arc::new(AtomicBool::new(false)),
             connect_guard: async_lock::Mutex::new(()),
@@ -157,6 +239,7 @@ impl Inner {
 
     fn set_default_url(&self, url: Option<&str>) {
         *self.default_url.lock().unwrap() = url.map(String::from);
+        self.read_clock.invalidate();
     }
 
     fn current_url(&self) -> Option<String> {
@@ -165,6 +248,7 @@ impl Inner {
 
     fn set_current_url(&self, url: Option<&str>) {
         *self.current_url.lock().unwrap() = url.map(String::from);
+        self.read_clock.invalidate();
     }
 
     fn resolver(&self) -> Option<Resolver> {
@@ -359,6 +443,23 @@ impl KaspaRpcClient {
         Ok(())
     }
 
+    /// Capture before the first call, then check again before using the
+    /// response. A resolver can reconnect to the very same URL.
+    pub fn read_session(&self) -> ReadSession {
+        self.inner.read_clock.capture()
+    }
+
+    /// Start a display read for a bounded, public subject identifier.
+    /// Starting a newer read invalidates only the same subject, even when
+    /// that newer read is subsequently cancelled or fails.
+    pub fn begin_observation(&self, key: &str) -> Option<ReadSession> {
+        self.inner.read_clock.begin(key)
+    }
+
+    pub fn same_read_session(&self, session: &ReadSession) -> bool {
+        self.is_connected() && self.inner.read_clock.current(session)
+    }
+
     pub fn is_connected(&self) -> bool {
         self.inner.rpc_client.is_connected()
     }
@@ -373,6 +474,7 @@ impl KaspaRpcClient {
 
     pub fn set_resolver(&self, resolver: Resolver) -> Result<()> {
         self.inner.resolver.lock().unwrap().replace(resolver);
+        self.inner.read_clock.invalidate();
         Ok(())
     }
 
@@ -382,6 +484,7 @@ impl KaspaRpcClient {
 
     pub fn set_network_id(&self, network_id: &NetworkId) -> Result<()> {
         self.inner.network_id.lock().unwrap().replace(*network_id);
+        self.inner.read_clock.invalidate();
         Ok(())
     }
 
@@ -418,6 +521,7 @@ impl KaspaRpcClient {
 
     /// Stop background RPC services.
     pub async fn stop(&self) -> Result<()> {
+        self.inner.read_clock.invalidate();
         if self.inner.background_services_running.load(Ordering::SeqCst) {
             self.stop_rpc_ctl_service().await?;
             self.stop_notifier().await?;
@@ -478,6 +582,7 @@ impl KaspaRpcClient {
     /// This method stops background RPC services and disconnects
     /// from the RPC endpoint.
     pub async fn disconnect(&self) -> Result<()> {
+        self.inner.read_clock.invalidate();
         let _guard = self.inner.disconnect_guard.lock().await;
 
         self.inner.rpc_client.shutdown().await?;
@@ -580,9 +685,11 @@ impl KaspaRpcClient {
                         if let Ok(msg) = msg {
                             match msg {
                                 WrpcCtl::Connect => {
+                                    inner.read_clock.invalidate();
                                     inner.rpc_ctl.signal_open().await.expect("(KaspaRpcClient) rpc_ctl.signal_open() error");
                                 }
                                 WrpcCtl::Disconnect => {
+                                    inner.read_clock.invalidate();
                                     inner.rpc_ctl.signal_close().await.expect("(KaspaRpcClient) rpc_ctl.signal_close() error");
                                 }
                             }

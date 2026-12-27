@@ -1,6 +1,8 @@
 use crate::imports::*;
 use kaspa_consensus_core::tx::TransactionOutpoint;
+#[cfg(test)]
 use kaspa_rpc_core::GetPalwProducerFactsResponse;
+use kaspa_rpc_core::payment_locks::PaymentLocks;
 
 pub(crate) fn requires_palw_locks(network: NetworkId) -> bool {
     match network.network_type() {
@@ -20,6 +22,11 @@ pub(crate) struct PalwLocks {
 }
 
 impl PalwLocks {
+    pub(crate) fn from_checked(view: PaymentLocks, held: impl IntoIterator<Item = TransactionOutpoint>) -> Self {
+        Self { outpoints: view.locked.into_iter().chain(held).collect() }
+    }
+
+    #[cfg(test)]
     pub(crate) fn parse(facts: GetPalwProducerFactsResponse, sink: TransactionId, daa: u64) -> Result<Self> {
         if !facts.available
             || !facts.class_id.is_empty()

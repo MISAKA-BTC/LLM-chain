@@ -191,6 +191,17 @@ impl UtxoContext {
         Ok(array.unchecked_into())
     }
 
+    /// JSON recovery observation for one exact locally submitted transaction.
+    /// The response excludes signed bytes and never authorizes another spend.
+    #[wasm_bindgen(js_name = paymentStatus)]
+    pub async fn payment_status(&self, transaction_id: String) -> Result<String> {
+        if transaction_id.len() != 128 || !self.inner().network_matches_processor() {
+            return Err(Error::StaleUtxoObservation);
+        }
+        let id = transaction_id.parse().map_err(|_| Error::custom("invalid payment transaction ID"))?;
+        self.processor().payment_status(id).await
+    }
+
     #[wasm_bindgen(js_name = observePalwServiceIncome)]
     pub async fn observe_palw_service_income(
         &self,

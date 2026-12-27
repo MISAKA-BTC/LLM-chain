@@ -227,8 +227,9 @@ impl PendingTransaction {
     /// operation or submission. A local reservation can change at a fixed sink
     /// and DAA, so a previous successful check never grants a later spend.
     pub async fn check_inputs_for_rpc(&self, rpc: &Arc<DynRpcApi>) -> Result<()> {
-        use crate::utxo::palw_locks::{PalwLocks, requires_palw_locks, unavailable};
+        use crate::utxo::palw_locks::{requires_palw_locks, unavailable};
         let network = self.generator().network_id();
+        let session = crate::utxo::payments::session_guard(rpc);
         if let Some(context) = self.source_utxo_context() {
             let processor = context.processor();
             let bound = || !requires_palw_locks(network) || processor.try_rpc_api().is_some_and(|api| Arc::ptr_eq(&api, rpc));
@@ -236,6 +237,7 @@ impl PendingTransaction {
                 return Err(Error::Custom("use the RPC bound to the PALW wallet".into()));
             }
             processor.refresh_palw_locks().await?;
+            session()?;
             if !bound() { return Err(Error::StaleUtxoObservation); }
             return self.check_context_palw_inputs();
         }
@@ -243,15 +245,17 @@ impl PendingTransaction {
         // account processor. Read only from the supplied node, without
         // publishing this view to an unrelated account or holding a tx lock.
         if requires_palw_locks(network) {
-            let tip = rpc.get_sink().await?.sink;
-            let facts = rpc.get_palw_producer_facts(String::new(), String::new(), 0, false).await?;
-            let info = rpc.get_server_info().await?;
-            if info.network_id != network || !info.is_synced || rpc.get_sink().await?.sink != tip {
+            let held = crate::utxo::payments::held(network).await?;
+            let locks = kaspa_rpc_core::payment_locks::read_payment_locks(rpc.as_ref()).await?;
+            session()?;
+            if locks.network_id != network {
                 return Err(unavailable());
             }
-            let locks = PalwLocks::parse(facts, tip, info.virtual_daa_score)?;
             let signable = self.inner.signable_tx.lock()?;
             locks.check(signable.tx.inputs.iter().map(|input| input.previous_outpoint))?;
+            if signable.tx.inputs.iter().any(|input| held.contains(&input.previous_outpoint)) {
+                return Err(Error::custom("input already reserved by a signed payment"));
+            }
         }
         Ok(())
     }
@@ -267,37 +271,85 @@ impl PendingTransaction {
     pub(crate) async fn try_submit_guarded(
         &self,
         rpc: &Arc<DynRpcApi>,
-        ensure_current: impl FnOnce() -> Result<()>,
+        ensure_current: impl Fn() -> Result<()>,
     ) -> Result<RpcTransactionId> {
+        use crate::utxo::{palw_locks::requires_palw_locks, payments};
+        let network = self.generator().network_id();
+        let journaled = requires_palw_locks(network);
+        let session = payments::session_guard(rpc);
         self.check_inputs_for_rpc(rpc).await?;
-        let rpc_transaction: RpcTransaction = {
-            let signed = self.inner.signable_tx.lock()?;
-            if signed.tx.id() != self.id() || !signed.tx.id_is_current() {
-                return Err(Error::Custom("signed payment id changed before submission".into()));
-            }
-            signed.tx.as_ref().into()
+        let signed = self.transaction();
+        if signed.id() != self.id() || !signed.id_is_current() {
+            return Err(Error::Custom("signed payment id changed before submission".into()));
+        }
+        let rpc_transaction = RpcTransaction::from(&signed);
+        let context = self.source_utxo_context().as_ref();
+        ensure_current()?;
+        session()?;
+        if journaled {
+            payments::prepare(network, signed.clone(), rpc).await?;
+        }
+        // Only one writer may dispatch. A cancellation from here on leaves
+        // a durable, ambiguous reservation, never a newly signable input.
+        let _lock = match context {
+            Some(ctx) => Some(ctx.processor().notification_lock().await),
+            None => None,
         };
-        let receipt = |actual| kaspa_rpc_core::payment_locks::payment_receipt(self.id(), actual);
-
-        // if we are running under UtxoProcessor
-        if let Some(utxo_context) = self.inner.generator.source_utxo_context() {
-            // lock UtxoProcessor notification ingest
-            let processor = utxo_context.processor();
-            let _lock = processor.notification_lock().await;
-            self.check_context_palw_inputs()?;
-            let generation = self.generator().source_utxo_generation().ok_or(Error::StaleUtxoObservation)?;
+        let ready = async {
+            if journaled {
+                // The journal contains our own claim now. Check the node's
+                // latest exclusions directly, without masking other holds.
+                let view = kaspa_rpc_core::payment_locks::read_payment_locks(rpc.as_ref()).await?;
+                if view.network_id != network || context.is_some_and(|ctx| ctx.processor().current_daa_score() != Some(view.daa_score)) {
+                    return Err(Error::StaleUtxoObservation);
+                }
+                view.check(signed.inputs.iter().map(|input| input.previous_outpoint))?;
+            }
             ensure_current()?;
-            self.mark_submitted()?;
-            let submission = utxo_context.register_outgoing_transaction(self, generation).inspect_err(|_| {
-                self.inner.is_submitted.store(false, Ordering::SeqCst);
-            })?;
-            let result = rpc.submit_transaction(rpc_transaction, false).await.and_then(receipt).map_err(Error::from);
-            utxo_context.finish_outgoing_transaction(submission, result).await
-        } else {
-            // No UtxoProcessor present (API etc)
-            ensure_current()?;
-            self.mark_submitted()?;
-            Ok(rpc.submit_transaction(rpc_transaction, false).await.and_then(receipt)?)
+            session()?;
+            if self.transaction() != signed {
+                return Err(Error::custom("signed payment changed before dispatch"));
+            }
+            if let Some(ctx) = context {
+                let generation = self.generator().source_utxo_generation().ok_or(Error::StaleUtxoObservation)?;
+                if !ctx.network_matches_processor()
+                    || (journaled && !ctx.processor().try_rpc_api().is_some_and(|api| Arc::ptr_eq(&api, rpc)))
+                {
+                    return Err(Error::StaleUtxoObservation);
+                }
+                self.mark_submitted()?;
+                ctx.register_outgoing_transaction(self, generation).map(Some).inspect_err(|_| {
+                    self.inner.is_submitted.store(false, Ordering::SeqCst);
+                })
+            } else {
+                self.mark_submitted()?;
+                Ok(None)
+            }
+        }.await;
+        let submission = match ready {
+            Ok(submission) => submission,
+            Err(error) => {
+                // No call to submit_transaction has occurred.
+                if journaled { payments::finish(network, self.id(), true).await?; }
+                return Err(error);
+            }
+        };
+        let result = rpc.submit_transaction(rpc_transaction, false).await
+            .and_then(|actual| kaspa_rpc_core::payment_locks::payment_receipt(self.id(), actual))
+            .map_err(Error::from);
+        let result = if journaled { session().and(result) } else { result };
+        if journaled {
+            let rejected = matches!(&result, Err(Error::KaspaRpcClientResult(kaspa_rpc_core::RpcError::RejectedTransaction(id, _))) if *id == self.id());
+            if (result.is_ok() || rejected)
+                && let Err(error) = payments::finish(network, self.id(), rejected).await
+            {
+                // The dispatch record survives and preserves the lock.
+                log_warn!("Payment {} requires receipt reconciliation: {error}", self.id());
+            }
+        }
+        match (context, submission) {
+            (Some(ctx), Some(submission)) => ctx.finish_outgoing_transaction(submission, result).await,
+            _ => result,
         }
     }
 

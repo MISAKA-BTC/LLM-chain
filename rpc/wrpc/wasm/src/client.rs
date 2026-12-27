@@ -32,6 +32,17 @@ use workflow_wasm::callback;
 use workflow_wasm::extensions::ObjectExtension;
 pub use workflow_wasm::serde::to_value;
 
+fn begin_palw_read(client: &KaspaRpcClient, lane: &str, ids: &[&str]) -> std::result::Result<ReadSession, JsValue> {
+    use kaspa_rpc_core::error::{DiagnosticCode, RetryClass, RpcDiagnostic, RpcError};
+    let failure = |code, retry, text: &str| JsValue::from_str(
+        &RpcError::Diagnostic(Box::new(RpcDiagnostic::new(code, retry, text.into()))).wrpc_message());
+    if ids.iter().any(|s| s.len() != 128 || !s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))) {
+        return Err(failure(DiagnosticCode::InvalidRequest, RetryClass::Never, "invalid observation subject"));
+    }
+    client.begin_observation(&format!("{lane}/{}", ids.join("/"))).ok_or_else(||
+        failure(DiagnosticCode::RouteIsFull, RetryClass::AfterRecovery, "market observation capacity unavailable"))
+}
+
 declare! {
     IRpcConfig,
     r#"
@@ -356,6 +367,7 @@ impl RpcClient {
     ) -> std::result::Result<String, JsValue> {
         use kaspa_rpc_core::error::{DiagnosticCode, RetryClass, RpcDiagnostic, RpcError};
         let failure = |e: RpcError| JsValue::from_str(&e.wrpc_message());
+        let session = begin_palw_read(self.client(), "order", &[&order])?;
         let network = self.network_id().ok_or_else(|| {
             failure(RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
                 DiagnosticCode::InvalidRequest, RetryClass::Never, "configure the wallet network first".into(),
@@ -364,9 +376,9 @@ impl RpcClient {
         let result = kaspa_rpc_core::market_order::read_order_json(
             self.client().as_ref(), network, &contract, &order, previous_block.as_deref(), previous_root.as_deref(),
         ).await.map_err(failure)?;
-        if self.network_id() != Some(network) {
+        if self.network_id() != Some(network) || !self.client().same_read_session(&session) {
             return Err(failure(RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
-                DiagnosticCode::Conflict, RetryClass::Replan, "wallet network changed during order read".into(),
+                DiagnosticCode::Conflict, RetryClass::Replan, "wallet connection or network changed during order read".into(),
             )))));
         }
         Ok(result)
@@ -389,6 +401,7 @@ impl RpcClient {
             market_order::OrderUpdate,
         };
         let failure = |e: RpcError| JsValue::from_str(&e.wrpc_message());
+        let session = begin_palw_read(self.client(), "order", &[&order])?;
         let network = self.network_id().ok_or_else(|| {
             failure(RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
                 DiagnosticCode::InvalidRequest, RetryClass::Never, "configure the wallet network first".into(),
@@ -396,13 +409,9 @@ impl RpcClient {
         })?;
         let update = OrderUpdate::parse(network, &contract, &order, replaced.as_deref(), checkpoint.as_deref()).map_err(failure)?;
         let client = self.client();
-        let endpoint = client.url();
         let tip = client.get_sink().await.map_err(failure)?.sink;
-        let (primary, old) = futures::try_join!(
-            update.read(client.as_ref(), tip, false),
-            update.read(client.as_ref(), tip, true),
-        ).map_err(failure)?;
-        if client.get_sink().await.map_err(failure)?.sink != tip || self.network_id() != Some(network) || client.url() != endpoint {
+        let (primary, old) = update.read_pair(client.as_ref(), tip).await.map_err(failure)?;
+        if client.get_sink().await.map_err(failure)?.sink != tip || self.network_id() != Some(network) || !client.same_read_session(&session) {
             return Err(failure(RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
                 DiagnosticCode::Conflict, RetryClass::Replan, "wallet endpoint, network or market tip changed during order update".into(),
             )))));
@@ -429,6 +438,7 @@ impl RpcClient {
     ) -> std::result::Result<String, JsValue> {
         use kaspa_rpc_core::error::{DiagnosticCode, RetryClass, RpcDiagnostic, RpcError};
         let failure = |e: RpcError| JsValue::from_str(&e.wrpc_message());
+        let session = begin_palw_read(self.client(), "income", &[&claim,&recipient])?;
         let network = self.network_id().ok_or_else(|| {
             failure(RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
                 DiagnosticCode::InvalidRequest, RetryClass::Never, "configure the wallet network first".into(),
@@ -437,9 +447,9 @@ impl RpcClient {
         let result = kaspa_rpc_core::service_income::read_income_json(
             self.client().as_ref(), network, &contract, &claim, &recipient, successor.as_deref(),
         ).await.map_err(failure)?;
-        if self.network_id() != Some(network) {
+        if self.network_id() != Some(network) || !self.client().same_read_session(&session) {
             return Err(failure(RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
-                DiagnosticCode::Conflict, RetryClass::Replan, "wallet network changed during service income read".into(),
+                DiagnosticCode::Conflict, RetryClass::Replan, "wallet connection or network changed during service income read".into(),
             )))));
         }
         Ok(result)

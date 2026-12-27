@@ -1,0 +1,140 @@
+//! Join already verified observations for display. Rebuild this projection
+//! on every review. No values here authorize a spend or survive a branch change.
+use super::{CliError, CliResult, Value, error, json};
+use std::collections::BTreeMap;
+
+fn index<'a>(rows: &'a [Value], key: &str) -> Result<BTreeMap<&'a str, &'a Value>, CliError> {
+    let mut result = BTreeMap::new();
+    for row in rows {
+        let id = row[key].as_str().ok_or_else(|| error("missing selected reward identity"))?;
+        if result.insert(id, row).is_some() {
+            return Err(error("duplicate selected reward observation"));
+        }
+    }
+    Ok(result)
+}
+
+pub(super) fn attach(jobs: &mut [Value], rewards: &[Value], service: Option<&Value>) -> CliResult {
+    let mut rewards = index(rewards, "claim")?;
+    let review = service.filter(|s| s["status"] == "observed").unwrap_or(&Value::Null);
+    let mut shares = index(review["claims"].as_array().map(Vec::as_slice).unwrap_or_default(), "claim")?;
+    let payments = index(review["verifiedPayments"].as_array().map(Vec::as_slice).unwrap_or_default(), "incomeId")?;
+
+    for job in jobs {
+        job["milestones"] = Value::Null;
+        let Some(claim) = job["claim"].as_str() else { continue };
+        let reward = rewards.remove(claim).ok_or_else(|| error("series Claim has no reward observation"))?;
+        if job["status"] != reward["status"] {
+            return Err(error("series Job and reward status disagree"));
+        }
+        let economics = &reward["selectedEconomics"];
+        let custody = &economics["deferredCustody"];
+        // Minimal immediate issuance has no deferred custody. Historical
+        // contracts without either receipt cannot prove a maturity block.
+        let maturity = if custody.is_object() { custody } else { &reward["gc2Settlement"] };
+        let share = shares.remove(claim).unwrap_or(&Value::Null);
+        let payment = match share["incomeId"].as_str() {
+            Some(id) => *payments.get(id).ok_or_else(|| error("missing verified payment for service Claim"))?,
+            None => &Value::Null,
+        };
+        if !payment.is_null() && (share["sourceLive"] != payment["sourceLive"] || reward["awardBlock"].is_null()) {
+            return Err(error("service payment differs from the selected award or live output"));
+        }
+        // One indivisible output can serve several models. Only a matched
+        // nomination for this Claim attests direct reinvestment by this model.
+        let spend = if let Some(offer) = share["verifiedSuccessor"].as_str() {
+            let direct = &payment["directSpend"];
+            if payment["sourceLive"] != false
+                || direct["offer"] != offer
+                || direct["class"] != economics["model"]
+                || direct["job"].is_null()
+                || direct["acceptingBlock"].is_null()
+            {
+                return Err(error("successor differs from the selected service spend"));
+            }
+            direct
+        } else {
+            &Value::Null
+        };
+        // Keep the award cut and the descendant service cut separate. Use
+        // receipt identifiers instead of duplicating amounts across shares.
+        let milestones = json!({
+            "finalMarker":job["finalMarker"], "finalDaa":job["finalDaa"], "awardBlock":reward["awardBlock"],
+            "custodyPhase":custody["phase"], "rewardStatus":reward["gc2Reward"]["status"],
+            "maturityBlock":maturity["maturityBlock"], "maturityDaa":maturity["maturityDaa"],
+            "quoteDeadlineDaa":economics["quoteDeadlineDaa"], "liabilityUntilDaa":economics["liabilityUntilDaa"],
+            "resumeCondition":reward["resumeCondition"],
+            "service":{
+                "selectedBlock":review["selectedBlock"], "recipient":review["recipient"], "status":share["status"],
+                "incomeId":share["incomeId"], "paymentAcceptingBlock":payment["paymentAcceptingBlock"],
+                "sourceLive":payment["sourceLive"], "reinvestmentTxid":spend["transactionId"],
+                "successorOffer":spend["offer"], "successorJob":spend["job"],
+                "successorAcceptingBlock":spend["acceptingBlock"], "successorAcceptingDaa":spend["acceptingDaa"],
+                "resumeCondition":service.map(|s| &s["resumeCondition"])
+            }
+        });
+        job["milestones"] = milestones;
+    }
+    if !rewards.is_empty() || !shares.is_empty() {
+        return Err(error("unmatched selected reward or service Claim"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_claim_keeps_distinct_award_and_service_cuts_and_drops_both_after_reorg() {
+        let mut jobs = vec![
+            json!({"claim":"a","status":"awarded","finalMarker":"final","finalDaa":"9007199254740993"}),
+            json!({"claim":"b","status":"awarded"}),
+            json!({"status":"notStarted"}),
+        ];
+        let rewards = ["b", "a"].map(|claim| {
+            json!({"claim":claim,"status":"awarded","awardBlock":claim,
+            "selectedEconomics":{"model":"m","deferredCustody":{"phase":"matured","maturityBlock":"mature"}}})
+        });
+        let service = json!({"status":"observed","selectedBlock":"later","claims":[
+            {"claim":"a","incomeId":"pool","sourceLive":false,"verifiedSuccessor":"offer"},
+            {"claim":"b","incomeId":"pool","sourceLive":false}],
+            "verifiedPayments":[{"incomeId":"pool","sourceLive":false,"paymentAcceptingBlock":"paid",
+                "directSpend":{"offer":"offer","job":"job","class":"m","transactionId":"tx","acceptingBlock":"accepted"}}]});
+        attach(&mut jobs, &rewards, Some(&service)).unwrap();
+        let first = &jobs[0]["milestones"];
+        assert_eq!(first["finalDaa"], "9007199254740993");
+        assert_eq!(first["maturityBlock"], "mature");
+        assert_eq!(first["service"]["reinvestmentTxid"], "tx");
+        assert_eq!(first["service"]["successorJob"], "job");
+        assert_eq!(jobs[1]["milestones"]["service"]["paymentAcceptingBlock"], "paid");
+        assert!(jobs[1]["milestones"]["service"]["successorJob"].is_null());
+        assert!(jobs[2]["milestones"].is_null());
+
+        let pending = json!({"status":"publicationChanged","resumeCondition":"repeat-service-review"});
+        attach(&mut jobs, &rewards, Some(&pending)).unwrap();
+        assert!(jobs[0]["milestones"]["service"]["paymentAcceptingBlock"].is_null());
+        assert_eq!(jobs[0]["milestones"]["service"]["resumeCondition"], "repeat-service-review");
+        let waiting = ["a", "b"].map(|claim| json!({"claim":claim,"status":"awaitingAward"}));
+        jobs[0]["status"] = json!("awaitingAward");
+        jobs[1]["status"] = json!("awaitingAward");
+        attach(&mut jobs, &waiting, None).unwrap();
+        assert!(jobs[0]["milestones"]["maturityBlock"].is_null());
+        assert!(jobs[0]["milestones"]["service"]["reinvestmentTxid"].is_null());
+        assert!(attach(&mut jobs, &waiting, Some(&service)).is_err());
+    }
+
+    #[test]
+    fn minimal_issuance_needs_no_deferred_lock_and_missing_legacy_maturity_stays_unknown() {
+        let mut jobs = vec![json!({"claim":"x","status":"awarded"})];
+        let mut row = json!({"claim":"x","status":"awarded","awardBlock":"issued",
+            "gc2Settlement":{"maturityBlock":"issued","maturityDaa":"9007199254740995"}});
+        attach(&mut jobs, std::slice::from_ref(&row), None).unwrap();
+        assert!(jobs[0]["milestones"]["custodyPhase"].is_null());
+        assert_eq!(jobs[0]["milestones"]["maturityDaa"], "9007199254740995");
+        row["gc2Settlement"] = Value::Null;
+        attach(&mut jobs, std::slice::from_ref(&row), None).unwrap();
+        assert!(jobs[0]["milestones"]["maturityDaa"].is_null());
+        assert!(attach(&mut jobs, &[row.clone(), row], None).is_err());
+    }
+}

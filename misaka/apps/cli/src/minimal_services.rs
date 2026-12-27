@@ -94,6 +94,12 @@ pub(crate) async fn quote(ctx:&Ctx,a:QuoteArgs)->CliResult{
         if q.parent!=a.pinned_block||q.instruction.offer!=a.offer||q.instruction.allocation!=a.allocation
             ||q.transaction_fee_sompi!=a.transaction_fee||q.service_sompi==0||q.change_sompi==0
             ||q.service_sompi.checked_add(q.change_sompi).and_then(|n|n.checked_add(q.transaction_fee_sompi))!=Some(q.input_amount)
+            ||d["payment"]["claim"]!=q.instruction.claim.to_string()
+            ||d["payment"]["role"]!=format!("{:?}",q.instruction.role)
+            ||d["payment"]["position"]!=q.instruction.position
+            ||d["payment"]["sequence"]!=q.instruction.sequence
+            ||d["payment"]["inputAmountSompi"]!=q.input_amount.to_string()
+            ||d["payment"]["massEstimateOnly"]!=(a.transaction_fee==0)
             ||d["payment"]["serviceSompi"]!=q.service_sompi.to_string()
             ||d["payment"]["changeSompi"]!=q.change_sompi.to_string()
             ||d["payment"]["recipient"]!=q.recipient.to_string()
@@ -117,9 +123,20 @@ pub(crate) struct PendingArgs {
 }
 pub(crate) async fn pending(ctx:&Ctx,a:PendingArgs)->CliResult{
     if a.limit==0{return Err(fail("--limit must be positive"))}
-    let (_,d)=document(ctx,"minimal-review-fees-v2",format!("{}/{}/{}",a.pinned_block,
+    let (found,mut d)=document(ctx,"minimal-review-fees-v2",format!("{}/{}/{}",a.pinned_block,
         a.after.map_or_else(||"-".into(),|x|x.to_string()),a.limit),a.pinned_block,2).await?;
+    check_pending(&a,found,&d)?;
+    d["found"]=found.into();
+    d["resumeCondition"]=Value::String(if found {"review-fee-at-same-parent"} else {"repeat-after-selected-state-change"}.into());
+    emit(ctx,a.json,d,|v|format!("Selected parent: {}\nPending earned payments: {}\nNext allocation cursor: {}\n",
+        a.pinned_block,v["pending"].as_array().map_or(0,Vec::len),text(&v["nextAfter"])));
+    Ok(())
+}
+fn check_pending(a:&PendingArgs,found:bool,d:&Value)->CliResult {
     let rows=d["pending"].as_array().ok_or_else(||fail("pending fee response lacks bounded rows"))?;
+    if found==rows.is_empty() || d.get("nextAfter").is_none() {
+        return Err(fail("pending fee response is incomplete or disagrees with its presence flag"))
+    }
     if rows.len()>a.limit as usize||d["paid"]!=false{return Err(fail("pending fee response exceeds requested bound"))}
     let mut previous=a.after;
     for row in rows {
@@ -132,7 +149,24 @@ pub(crate) async fn pending(ctx:&Ctx,a:PendingArgs)->CliResult{
     if d["nextAfter"]!=rows.last().map_or(Value::Null,|r|r["allocation"].clone()){
         return Err(fail("pending fee cursor differs from returned allocations"))
     }
-    emit(ctx,a.json,d,|v|format!("Selected parent: {}\nPending earned payments: {}\nNext allocation cursor: {}\n",
-        a.pinned_block,v["pending"].as_array().map_or(0,Vec::len),text(&v["nextAfter"])));
     Ok(())
+}
+
+#[cfg(test)]
+mod fee_tests {
+    use super::*;
+
+    #[test]
+    fn missing_or_conflicting_fee_page_never_reports_no_work() {
+        let h = Hash64::from_u64_word;
+        let args = PendingArgs { pinned_block:h(1), after:None, limit:1, json:true };
+        let empty = serde_json::json!({"pending":[],"paid":false,"nextAfter":null});
+        assert!(check_pending(&args,false,&empty).is_ok());
+        assert!(check_pending(&args,true,&empty).is_err());
+        assert!(check_pending(&args,false,&serde_json::json!({"pending":[],"paid":false})).is_err());
+        let rows = serde_json::json!({"pending":[{"offer":h(2),"allocation":h(3)}],"paid":false,"nextAfter":h(3)});
+        assert!(check_pending(&args,true,&rows).is_ok());
+        assert!(check_pending(&args,false,&rows).is_err());
+        assert!(check_pending(&PendingArgs { after:Some(h(3)), ..args },true,&rows).is_err());
+    }
 }

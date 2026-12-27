@@ -636,8 +636,8 @@ async fn t12_wallet_025_local_change_survives_rollback_but_ordinary_readdition_w
     context.insert(input.clone(), BORN, true).await?;
     let submission = context.register_outgoing_transaction(&pending, processor.utxo_observation_generation())?;
     context.finish_outgoing_transaction(submission, Ok(id)).await?;
-    context.handle_utxo_removed(vec![input.clone()], BORN).await?;
     let events = processor.multiplexer().channel();
+    context.handle_utxo_removed(vec![input.clone()], BORN).await?;
     let maturities = || {
         let mut kinds = Vec::new();
         while let Ok(event) = events.receiver.try_recv() {
@@ -648,6 +648,11 @@ async fn t12_wallet_025_local_change_survives_rollback_but_ordinary_readdition_w
         }
         kinds
     };
+    assert!(maturities().is_empty(), "an input removal does not identify its spender");
+    let mut foreign = change.entry();
+    foreign.amount += 1;
+    assert!(context.handle_utxo_added(vec![foreign.into()], BORN).await.is_err());
+    assert!(maturities().is_empty());
     context.handle_utxo_added(vec![change.clone()], BORN).await?;
     assert_eq!(maturities(), [TransactionKind::Change]);
     assert_eq!(processor.outgoing().get(&id).unwrap().acceptance_daa_score(), BORN);

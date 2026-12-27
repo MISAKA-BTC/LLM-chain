@@ -316,12 +316,14 @@ impl UtxoProcessor {
             locks.take();
             (*generation, self.inner.palw_lock_revision.load(Ordering::SeqCst), daa, rpc)
         };
-        let before = rpc.get_sink().await?.sink;
-        let facts = rpc.get_palw_producer_facts(String::new(), String::new(), 0, false).await?;
-        if rpc.get_sink().await?.sink != before {
+        let session = crate::utxo::payments::session_guard(&rpc);
+        let held = crate::utxo::payments::held(self.network_id()?).await?;
+        let view = kaspa_rpc_core::payment_locks::read_payment_locks(rpc.as_ref()).await?;
+        session()?;
+        if view.network_id != self.network_id()? || view.daa_score != daa {
             return Err(palw_locks::unavailable());
         }
-        let locks = Arc::new(PalwLocks::parse(facts, before, daa)?);
+        let locks = Arc::new(PalwLocks::from_checked(view, held));
         self.with_utxo_observation_generation(generation, || {
             let mut current = self.inner.palw_locks.lock().unwrap();
             if self.current_daa_score() != Some(daa) || self.inner.palw_lock_revision.load(Ordering::SeqCst) != revision {
@@ -355,6 +357,17 @@ impl UtxoProcessor {
     }
 
     async fn refresh_palw_balances(&self) {
+        if self.requires_palw_locks() {
+            let generation = self.utxo_observation_generation();
+            match crate::utxo::payments::reconcile(self).await {
+                Ok(state) => {
+                    if let Err(error) = self.apply_selected_payments(&state, generation) {
+                        log_trace!("Payment selection changed: {error}");
+                    }
+                }
+                Err(error) => log_trace!("Waiting for selected payment history: {error}"),
+            }
+        }
         let result = self.refresh_palw_locks().await;
         if let Err(error) = result {
             log_trace!("PALW collateral refresh: {error}");
@@ -614,6 +627,42 @@ impl UtxoProcessor {
         }
 
         Ok(())
+    }
+
+    fn apply_selected_payments(&self, state: &crate::utxo::payments::State, generation: u64) -> Result<()> {
+        self.with_utxo_observation_generation(generation, || {
+            let outgoing = self.outgoing().iter().map(|row| row.value().clone()).collect::<Vec<_>>();
+            for tx in outgoing {
+                if !tx.journaled() || !tx.originating_context().network_matches_processor() {
+                    continue;
+                }
+                let Some(accepted) = state.acceptance(tx.id()) else { continue };
+                let previous = tx.acceptance_daa_score();
+                if previous == accepted.unwrap_or_default() {
+                    continue;
+                }
+                let context = tx.originating_context();
+                let inputs = tx.utxo_entries().values().cloned().collect::<Vec<_>>();
+                if previous != 0 {
+                    let record = crate::storage::TransactionRecord::new_reorg(context, tx.id(), &inputs);
+                    self.try_notify(Events::Reorg { record })?;
+                    tx.tag_as_accepted_at_daa_score(0);
+                }
+                if let Some(daa) = accepted {
+                    use crate::storage::TransactionRecord;
+                    let record = if tx.is_batch() {
+                        TransactionRecord::new_batch(context, &tx, Some(daa))?
+                    } else if tx.destination_context().is_some() {
+                        TransactionRecord::new_transfer_outgoing(context, &tx, Some(daa), &inputs)?
+                    } else {
+                        TransactionRecord::new_outgoing(context, &tx, Some(daa))?
+                    };
+                    self.try_notify(Events::Maturity { record })?;
+                    tx.tag_as_accepted_at_daa_score(daa);
+                }
+            }
+            Ok(())
+        })
     }
 
     async fn handle_outgoing(&self, current_daa_score: u64, generation: u64) -> Result<()> {

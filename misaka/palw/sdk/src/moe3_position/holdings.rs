@@ -145,6 +145,7 @@ pub async fn read_holdings(
     bond: Option<PalwBondKeyV2>,
     claim: Option<Hash64>,
 ) -> Result<Value, String> {
+    let session = client.read_session();
     let view = crate::state_carriage_rpc::fetch_state_carriage_v1(client, params, tip).await?;
     let state = &view.state;
     let block = client.get_block(tip, false).await.map_err(reason)?;
@@ -202,8 +203,23 @@ pub async fn read_holdings(
         None
     };
     let admitted = state.model_mining_authorized_at_cut(model, view.parent_daa, params.palw_current_protocol_cut());
+    // Equal sink hashes alone do not rule out republication at a newer
+    // protected prefix. Re-read both accounts after the committed-state work.
+    let again = account(client, tip, model, owner, None).await?;
+    check_account(&again, &released, profile)?;
+    if again.root != live.root || again.settlement != live.settlement {
+        return Err("wallet POSITION publication changed during review".into());
+    }
+    if let Some((b, balance, settlement)) = &held {
+        let again = account(client, tip, model, owner, Some(*b)).await?;
+        if again.root != live.root || &again.settlement != settlement || again.balance_atoms != balance.to_string()
+            || again.next_nonce != live.next_nonce || market_amounts(&again)? != released.market
+        {
+            return Err("bond POSITION publication changed during review".into());
+        }
+    }
     let current = client.get_palw_acceptance_reads(Default::default()).await.map_err(reason)?;
-    if !current.available || current.sink != tip.to_string() || current.virtual_daa < header.daa_score {
+    if !client.same_read_session(&session) || !current.available || current.sink != tip.to_string() || current.virtual_daa < header.daa_score {
         return Err("POSITION tip changed during account review".into());
     }
     let book = params.palw_market_book_at(current.virtual_daa);
@@ -213,7 +229,7 @@ pub async fn read_holdings(
     let capacity = book.map(|p| book_capacity(released.balance, p.lot_atoms, p.max_lots)).transpose()?;
     Ok(json!({
         "version":1,"readOnly":true,"orderAuthorized":false,"model":model,"owner":owner,"decimals":8,
-        "genesis":params.genesis.hash,"committedBlock":view.parent,"committedDaa":view.parent_daa.to_string(),
+        "network":params.net.to_string(),"genesis":params.genesis.hash,"committedBlock":view.parent,"committedDaa":view.parent_daa.to_string(),
         "committedRoot":view.state_root,"selectedBlock":tip,"selectedDaa":header.daa_score.to_string(),
         "selectedRoot":live.root,"virtualDaa":current.virtual_daa.to_string(),
         "committedMdc24":mdc,"award":award,"nextNonce":live.next_nonce,

@@ -1,6 +1,13 @@
 use super::*;
 use kaspa_consensus_core::{network::EndpointKind, palw_market_observation_v1::{Anchor, OrderCheckpoint}};
 
+// A missing observation in v1/v2 is distinct from an observed absence.
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Observation {
+    selected: Option<Acceptance>,
+}
+
 // Keep no amounts, URLs, visible rows or transactions. This file is a
 // comparison hint only. It is never opened by the signer or the dispatcher.
 #[derive(Serialize, Deserialize, PartialEq)]
@@ -10,11 +17,22 @@ struct Record {
     anchor: Option<Anchor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     checkpoint: Option<OrderCheckpoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    observation: Option<Observation>,
     check: Hash64,
 }
 
 impl Record {
     fn checksum(&self, scope: Hash64) -> Result<Hash64, CliError> {
+        if let Some(observation) = self.observation {
+            let point = self.checkpoint.ok_or_else(|| error("missing POSITION snapshot"))?;
+            if Some(point.anchor()) != self.anchor || observation.selected.is_some_and(|a| {
+                a.source_index == 0 || a.source == Hash64::default() || a.accepting == Hash64::default()
+            }) {
+                return Err(error("inconsistent POSITION acceptance record"));
+            }
+            return digest(&("position-comparison-v3", scope, self.revision, point, observation));
+        }
         match &self.checkpoint {
             Some(point) if Some(point.anchor()) == self.anchor => {
                 digest(&("position-comparison-v2", scope, self.revision, point))
@@ -63,11 +81,13 @@ fn lock(path: &Path) -> Result<File, CliError> {
     Ok(guard)
 }
 
-fn publish(guard: &File, path: &Path, scope: Hash64, checkpoint: Option<OrderCheckpoint>) -> CliResult {
+fn publish(guard: &File, path: &Path, scope: Hash64, checkpoint: Option<OrderCheckpoint>,
+    observation: Option<Observation>,
+) -> CliResult {
     let mut file = tempfile::NamedTempFile::new_in(path.parent().ok_or_else(|| error("missing comparison parent"))?).map_err(error)?;
     let revision = digest(&file.path().as_os_str().as_encoded_bytes())?;
     let mut value = Record {
-        revision, anchor: checkpoint.map(|p| p.anchor()), checkpoint, check: Hash64::default(),
+        revision, anchor: checkpoint.map(|p| p.anchor()), checkpoint, observation, check: Hash64::default(),
     };
     value.check = value.checksum(scope)?;
     serde_json::to_writer(file.as_file_mut(), &value).map_err(error)?;
@@ -99,13 +119,22 @@ impl Comparison {
         self.prior.as_ref().and_then(|r| r.checkpoint)
     }
 
-    pub(super) fn commit(self, next: Option<OrderCheckpoint>) -> CliResult {
+    pub(super) fn previous_acceptance(&self) -> Option<Option<Acceptance>> {
+        self.prior.as_ref().and_then(|r| r.observation).map(|o| o.selected)
+    }
+
+    pub(super) fn commit(
+        self, next: Option<OrderCheckpoint>, selected: Option<Acceptance>, deliver: impl FnOnce() -> CliResult,
+    ) -> CliResult {
         let guard = lock(&self.path)?;
         if read::<Record>(&self.path, 4096)? != self.prior {
             return Err(error("another POSITION read or reset changed the previous observation"));
         }
+        // Never print a stale comparison after another reader committed
+        // or forgot it. A broken pipe must not consume a reorg notification.
+        deliver()?;
         if next.is_some() {
-            publish(&guard, &self.path, self.scope, next)?;
+            publish(&guard, &self.path, self.scope, next, Some(Observation { selected }))?;
         }
         Ok(())
     }
@@ -121,7 +150,7 @@ pub(in crate::palw_position) fn forget(ctx: &Ctx, operation: Hash64) -> CliResul
     let guard = lock(&path)?;
     // A fresh empty revision prevents a late, initially empty reader from
     // recreating an observation after a concurrent reset.
-    publish(&guard, &path, Hash64::default(), None)?;
+    publish(&guard, &path, Hash64::default(), None, None)?;
     println!("{}", json!({"operation":operation,"settlementForgotten":true,"localOnly":true}));
     Ok(())
 }
@@ -153,7 +182,18 @@ mod tests {
         let point: OrderCheckpoint = serde_json::from_value(json!({
             "anchor":[h(5),h(6)],"scope":h(7),"primary":h(8),"replaced":null
         })).unwrap();
-        legacy.commit(Some(point)).unwrap();
+        assert_eq!(legacy.previous_acceptance(), None);
+        let accepted = Acceptance { accepting: h(9), source: h(10), source_index: 2 };
+        legacy.commit(Some(point), Some(accepted), || Ok(())).unwrap();
+        assert_eq!(read_cursor().previous_acceptance(), Some(Some(accepted)));
+        assert!(read_cursor().commit(Some(point), None, || Err(error("broken pipe"))).is_err());
+        read_cursor().commit(None, None, || Ok(())).unwrap();
+        assert_eq!(read_cursor().previous_acceptance(), Some(Some(accepted)));
+        let mut downgraded = read_cursor().prior.unwrap();
+        downgraded.observation = None;
+        assert!(downgraded.validate(scope).is_err());
+        read_cursor().commit(Some(point), None, || Ok(())).unwrap();
+        assert_eq!(read_cursor().previous_acceptance(), Some(None));
         let current = read_cursor();
         assert_eq!(current.checkpoint(), Some(point));
         let mut changed = read_cursor().prior.unwrap();
@@ -161,9 +201,9 @@ mod tests {
         assert!(changed.validate(scope).is_err());
         {
             let guard = lock(&path).unwrap();
-            publish(&guard, &path, Hash64::default(), None).unwrap();
+            publish(&guard, &path, Hash64::default(), None, None).unwrap();
         }
-        assert!(current.commit(Some(point)).is_err());
+        assert!(current.commit(Some(point), None, || panic!("stale publication")).is_err());
         assert_eq!(read_cursor().previous(anchor), None);
     }
 }

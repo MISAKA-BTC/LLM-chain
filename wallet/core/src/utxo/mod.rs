@@ -8,6 +8,7 @@ pub mod context;
 pub mod iterator;
 pub mod outgoing;
 pub(crate) mod palw_locks;
+pub(crate) mod payments;
 pub mod pending;
 pub mod processor;
 pub mod reference;

@@ -199,6 +199,14 @@ struct Stamp {
     txid: Hash64,
     signed_hash: Hash64,
 }
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Acceptance {
+    accepting: Hash64,
+    source: Hash64,
+    source_index: u32,
+}
+
 impl Stamp {
     fn new(operation: Hash64, review: &Review, tx: &Transaction) -> Result<Self, CliError> {
         Ok(Self { operation, review: digest(review)?, txid: tx.id(), signed_hash: hash(tx) })
@@ -366,9 +374,10 @@ pub(super) async fn receipt(ctx: &Ctx, id: Hash64, remember: bool) -> CliResult 
     let original = review.root.map(|root| (review.parent, root));
     let previous = cursor.as_ref().map_or(original, |record| record.previous(original));
     let saved = cursor.as_ref().and_then(comparison::Comparison::checkpoint);
-    let result = observation::observe(&node, &review, order, &stamp, stage, &tx, previous, saved.as_ref()).await;
+    let prior = cursor.as_ref().and_then(comparison::Comparison::previous_acceptance);
+    let result = observation::observe(&node, &review, order, &stamp, stage, &tx, previous, saved.as_ref(), prior).await;
     let _ = node.client.disconnect().await;
-    let (mut result, next) = result?;
+    let (mut result, next, selected) = result?;
     if let Some(cursor) = cursor {
         result["comparisonCheckpoint"] = json!({
             "previous":previous, "next":next.map(|p| p.anchor()), "retainedPrevious":next.is_none(),
@@ -377,9 +386,10 @@ pub(super) async fn receipt(ctx: &Ctx, id: Hash64, remember: bool) -> CliResult 
         // Do not advance past a removed fill if the consumer never receives
         // its comparison. A failed publication can be read again.
         use std::io::Write;
-        let mut out = std::io::stdout().lock();
-        writeln!(out, "{result}").and_then(|_| out.flush()).map_err(error)?;
-        cursor.commit(next)?;
+        cursor.commit(next, selected, || {
+            let mut out = std::io::stdout().lock();
+            writeln!(out, "{result}").and_then(|_| out.flush()).map_err(error)
+        })?;
     } else {
         println!("{result}");
     }

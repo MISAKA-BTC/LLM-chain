@@ -1,0 +1,274 @@
+//! Per-network signed outbox. CAS is also required across SDK instances.
+//! A failed write prevents dispatch. A damaged record never means "empty".
+use super::{Error, NetworkId, Result, State};
+use sha2::{Digest, Sha256};
+
+const MAX_BYTES: usize = 16 * 1024 * 1024;
+
+pub(super) fn encode(state: &State) -> Result<Vec<u8>> {
+    let mut bytes = borsh::to_vec(state)?;
+    if bytes.len() > MAX_BYTES - 32 {
+        return Err(Error::custom("signed payment recovery store full"));
+    }
+    bytes.extend_from_slice(&Sha256::digest(&bytes));
+    Ok(bytes)
+}
+
+pub(super) fn decode(bytes: &[u8], network: NetworkId) -> Result<State> {
+    let bad = || Error::custom("invalid signed payment recovery store");
+    if !(32..=MAX_BYTES).contains(&bytes.len()) {
+        return Err(bad());
+    }
+    let (data, digest) = bytes.split_at(bytes.len() - 32);
+    if &Sha256::digest(data)[..] != digest {
+        return Err(bad());
+    }
+    let state: State = borsh::from_slice(data)?;
+    if state.network != network.to_string() || state.version != 1 || state.revision == 0 {
+        return Err(bad());
+    }
+    state.validate()?;
+    Ok(state)
+}
+
+pub(super) async fn load(network: NetworkId) -> Result<State> {
+    #[cfg(target_arch = "wasm32")]
+    if !workflow_core::runtime::is_node() {
+        return browser(network, None).await;
+    }
+    let dir = directory(network)?;
+    let rev = disk::revision(&dir)?;
+    if rev == 0 {
+        return Ok(State::empty(network));
+    }
+    let state = decode(&disk::read(&dir.join(format!("{rev}.payment")))?, network)?;
+    if rev != state.revision {
+        return Err(Error::StaleUtxoObservation);
+    }
+    Ok(state)
+}
+
+pub(super) async fn save(network: NetworkId, state: &mut State) -> Result<()> {
+    state.validate()?;
+    state.revision = state.revision.checked_add(1).ok_or(Error::StaleUtxoObservation)?;
+    let bytes = encode(state)?;
+    #[cfg(target_arch = "wasm32")]
+    if !workflow_core::runtime::is_node() {
+        return browser(network, Some((state.revision, bytes))).await.map(|_| ());
+    }
+    let dir = directory(network)?;
+    let rev = state.revision;
+    if disk::revision(&dir)? != rev - 1 {
+        return Err(Error::StaleUtxoObservation);
+    }
+    // Only one writer can link the next generation. A late writer must
+    // recheck the head even if that generation has already been collected.
+    let tmp = dir.join(format!("{}.tmp", rand::random::<u128>()));
+    let result = disk::publish(&dir, &tmp, &dir.join(format!("{rev}.payment")), &bytes);
+    disk::remove(&tmp);
+    result?;
+    if disk::revision(&dir)? != rev {
+        return Err(Error::StaleUtxoObservation);
+    }
+    if rev > 2 {
+        disk::remove(&dir.join(format!("{}.payment", rev - 2)));
+    }
+    Ok(())
+}
+
+fn directory(network: NetworkId) -> Result<std::path::PathBuf> {
+    let root = workflow_store::fs::resolve_path(crate::storage::local::default_storage_folder())
+        .map_err(|_| Error::custom("invalid payment recovery path"))?;
+    Ok(root.join(format!("payment-v1-{network}")))
+}
+
+fn number(name: &str) -> Result<u64> {
+    if !name.ends_with(".payment") {
+        return Ok(0);
+    }
+    let rev = name.trim_end_matches(".payment").parse::<u64>().map_err(|_| Error::StaleUtxoObservation)?;
+    if rev == 0 || name != format!("{rev}.payment") {
+        return Err(Error::StaleUtxoObservation);
+    }
+    Ok(rev)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod disk {
+    use super::*;
+    use std::{
+        fs,
+        io::{Read, Write},
+        path::Path,
+    };
+
+    pub(super) fn revision(dir: &Path) -> Result<u64> {
+        let entries = match fs::read_dir(dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            result => result?,
+        };
+        let mut rev = 0;
+        for file in entries {
+            rev = rev.max(number(&file?.file_name().to_string_lossy())?);
+        }
+        Ok(rev)
+    }
+
+    pub(super) fn read(file: &Path) -> Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        fs::File::open(file)?.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    pub(super) fn publish(dir: &Path, tmp: &Path, file: &Path, bytes: &[u8]) -> Result<()> {
+        let mut folder = fs::DirBuilder::new();
+        let mut options = fs::OpenOptions::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+            folder.mode(0o700);
+            options.mode(0o600);
+        }
+        folder.recursive(true).create(dir)?;
+        let mut out = options.create_new(true).write(true).open(tmp)?;
+        out.write_all(bytes)?;
+        out.sync_all()?;
+        fs::hard_link(tmp, file)?;
+        #[cfg(unix)]
+        {
+            fs::File::open(dir)?.sync_all()?;
+            if let Some(root) = dir.parent() {
+                fs::File::open(root)?.sync_all()?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn remove(path: &Path) {
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+mod disk {
+    use super::*;
+    use js_sys::{Object, Reflect, Uint8Array};
+    use std::path::Path;
+    use wasm_bindgen::prelude::*;
+    use workflow_node::fs;
+
+    #[wasm_bindgen]
+    extern "C" {
+        type FileSystem;
+        #[wasm_bindgen(method, catch, js_name = linkSync)]
+        fn link(this: &FileSystem, from: &str, to: &str) -> std::result::Result<(), JsValue>;
+        #[wasm_bindgen(method, catch, js_name = openSync)]
+        fn open(this: &FileSystem, path: &str, flags: &str) -> std::result::Result<i32, JsValue>;
+        #[wasm_bindgen(method, catch, js_name = fsyncSync)]
+        fn sync(this: &FileSystem, fd: i32) -> std::result::Result<(), JsValue>;
+        #[wasm_bindgen(method, catch, js_name = closeSync)]
+        fn close(this: &FileSystem, fd: i32) -> std::result::Result<(), JsValue>;
+    }
+
+    fn failure(_: JsValue) -> Error {
+        Error::custom("signed payment recovery filesystem unavailable")
+    }
+    fn path(file: &Path) -> Result<&str> {
+        file.to_str().ok_or(Error::StaleUtxoObservation)
+    }
+
+    pub(super) fn revision(dir: &Path) -> Result<u64> {
+        let dir = path(dir)?;
+        if !fs::exists_sync(dir).map_err(failure)? {
+            return Ok(0);
+        }
+        let entries = workflow_node::require("fs");
+        let read = Reflect::get(&entries, &"readdirSync".into()).map_err(failure)?.dyn_into::<js_sys::Function>().map_err(failure)?;
+        let mut rev = 0;
+        for file in js_sys::Array::from(&read.call1(&entries, &dir.into()).map_err(failure)?).iter() {
+            rev = rev.max(number(&file.as_string().ok_or(Error::StaleUtxoObservation)?)?);
+        }
+        Ok(rev)
+    }
+
+    pub(super) fn read(file: &Path) -> Result<Vec<u8>> {
+        let file = path(file)?;
+        let size = Reflect::get(&fs::stat_sync(file).map_err(failure)?, &"size".into()).map_err(failure)?;
+        if size.as_f64().is_none_or(|n| n > MAX_BYTES as f64) {
+            return Err(Error::StaleUtxoObservation);
+        }
+        Ok(Uint8Array::new(&fs::read_file_sync(file, Object::new()).map_err(failure)?).to_vec())
+    }
+
+    pub(super) fn publish(dir: &Path, tmp: &Path, file: &Path, bytes: &[u8]) -> Result<()> {
+        let module: FileSystem = workflow_node::require("fs").unchecked_into();
+        let opts = Object::new();
+        Reflect::set(&opts, &"mode".into(), &0o700.into()).map_err(failure)?;
+        Reflect::set(&opts, &"recursive".into(), &true.into()).map_err(failure)?;
+        fs::mkdir_sync(path(dir)?, opts).map_err(failure)?;
+        let opts = Object::new();
+        Reflect::set(&opts, &"mode".into(), &0o600.into()).map_err(failure)?;
+        Reflect::set(&opts, &"flag".into(), &"wx".into()).map_err(failure)?;
+        fs::write_file_sync(path(tmp)?, Uint8Array::from(bytes).into(), opts).map_err(failure)?;
+        let sync = |name| {
+            let fd = module.open(name, "r").map_err(failure)?;
+            let synced = module.sync(fd).map_err(failure);
+            module.close(fd).map_err(failure)?;
+            synced
+        };
+        sync(path(tmp)?)?;
+        module.link(path(tmp)?, path(file)?).map_err(failure)?;
+        sync(path(dir)?)?;
+        if let Some(root) = dir.parent() {
+            sync(path(root)?)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn remove(file: &Path) {
+        if let Some(name) = file.to_str() {
+            let _ = fs::unlink_sync(name);
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn browser(network: NetworkId, write: Option<(u64, Vec<u8>)>) -> Result<State> {
+    use indexed_db_futures::prelude::*;
+    use js_sys::Uint8Array;
+    use wasm_bindgen::prelude::*;
+    use workflow_core::task::call_async_no_send;
+    call_async_no_send!(async move {
+        let failed = |_| Error::custom("signed payment recovery database unavailable");
+        let mut req = IdbDatabase::open_u32("wallet-payments-v1", 1).map_err(failed)?;
+        req.set_on_upgrade_needed(Some(|event: &IdbVersionChangeEvent| -> std::result::Result<(), JsValue> {
+            event.db().create_object_store("payments")?;
+            Ok(())
+        }));
+        let db = req.await.map_err(failed)?;
+        let mode = if write.is_some() { IdbTransactionMode::Readwrite } else { IdbTransactionMode::Readonly };
+        let tx = db.transaction_on_one_with_mode("payments", mode).map_err(failed)?;
+        let store = tx.object_store("payments").map_err(failed)?;
+        let key = network.to_string();
+        let current = match store.get_owned(&key).map_err(failed)?.await.map_err(failed)? {
+            None => State::empty(network),
+            Some(raw) => {
+                let array = raw.dyn_into::<Uint8Array>().map_err(|_| Error::StaleUtxoObservation)?;
+                if array.length() as usize > MAX_BYTES {
+                    return Err(Error::StaleUtxoObservation);
+                }
+                decode(&array.to_vec(), network)?
+            }
+        };
+        if let Some((rev, bytes)) = write {
+            if current.revision.checked_add(1) != Some(rev) {
+                return Err(Error::StaleUtxoObservation);
+            }
+            store.put_key_val_owned(key.as_str(), &Uint8Array::from(bytes.as_slice())).map_err(failed)?;
+        }
+        drop(store);
+        tx.await.into_result().map_err(failed)?;
+        db.close();
+        Ok(current)
+    })
+}

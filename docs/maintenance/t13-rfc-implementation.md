@@ -1379,6 +1379,13 @@ RFC-0018 §3の提案、任意peerによる発効後の起点選択、未確定�
 
 [追加の試験手順](../devnet/t13-market-rewards.md#selected-miss-capacity)。回帰コード12件を追加。型検査・実行・公開網の再現は未確認。
 
+<a id="t13-client-integration"></a>
+### T13 クライアント統合　RFC-0016・0019 §§1、5、9–10
+
+- [通常wRPC](../../rpc/wrpc/client/src/client.rs)はURLが同一の再接続を区別する。WASMの注文と役務収入は同一対象への新しい要求開始で古い応答を破棄。進行中の対象を最大128個とし、対話の識別子は外部へ渡さない。
+- [注文差替](../../rpc/core/src/market_order.rs)はサーバの単一読取枠に合わせ、2件を直列で取得し新注文を再読込。両注文の公開世代・選択点・保護点が一致するまでcheckpointを更新しない。[POSITION資産](../../misaka/palw/sdk/src/moe3_position/holdings.rs)はnetworkを追加し、wallet・bondの残高と保護接頭辞、接続世代を再照合。
+- 同じURLへの再接続・古い要求・128枠・中断を same_url_reconnect_cannot_revive_an_inflight_read_session と superseded_market_observations_never_reappear_after_cancellation に追加。実行未検証。GPT API review high、93396d2b8ad63712101f9ae579517e5f5aa3dc4502d7e7a2625ba3905e13ef86、入力221・出力1461（うち推論149）、完答。同じtipでの公開変更、旧応答・中断の照合を採用。
+
 <a id="rounds31"></a>
 ### 2026-12-27　RFC-0006・0014・0019　委任交代と並行Claimの照合（rounds31）
 

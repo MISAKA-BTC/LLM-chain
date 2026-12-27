@@ -11,6 +11,8 @@ pub(crate) struct JobArgs {
     /// Signs both the complete fee consent and the ordinary carrier.
     #[arg(long)] pub payer_key_file:PathBuf,
     #[arg(long,value_name="TXID:INDEX")] pub fee_input:String,
+    /// Require --fee-input to be a verified service payment for this Claim and the prepared Job's model.
+    #[arg(long)] pub reinvest_claim:Option<Hash64>,
     #[arg(long)] pub max_fee:u64,
     #[arg(long)] pub out:PathBuf,
     #[arg(long)] pub submit:bool,
@@ -32,7 +34,30 @@ pub(super) async fn reward_owner(nv:&NodeView,offer:&JobOfferV1)->Result<[u8;259
     if !facts.bond_known{return Err(fail("native reward responsibility Bond is unavailable"))}
     hex(&Value::String(facts.bond_registered_pubkey),2592)?.try_into().map_err(|_|fail("native reward owner key extent differs"))
 }
+// Keep the old journal encoding for ordinary Job offers. A service
+// payment, including its complete pooled output, has an explicit binding.
+#[cfg(unix)]
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum FundingTerms<T> {
+    Ordinary(T),
+    Reinvestment { terms: T, claim: Hash64, income: Hash64 },
+}
+
+fn check_selection(state: &Value, wallet: &Value, claim: Hash64, model: Hash64, profile: Hash64, recipient: Hash64) -> Result<Hash64, CliError> {
+    if wallet["sourceSelectable"] != true || state["sourceLive"] != true
+        || state["claim"] != claim.to_string() || state["class"] != model.to_string()
+        || state["protocolProfile"] != profile.to_string() || state["recipient"] != recipient.to_string() || !state.get("directSpend").is_some_and(Value::is_null)
+    {
+        return Err(fail("the named service payment is unavailable or differs from the Job model, Claim or payer"));
+    }
+    state["incomeId"].as_str().and_then(|id| id.parse::<Hash64>().ok()).filter(|i| *i != Hash64::default())
+        .ok_or_else(|| fail("missing service payment identity"))
+}
+
 pub(crate) async fn run(ctx:&Ctx,a:JobArgs)->CliResult{
+    #[cfg(not(unix))]
+    if a.reinvest_claim.is_some() { return Err(fail("service reinvestment requires a durable local Job journal")); }
     let bytes=crate::natural_target::read_bounded(&a.offer,MAX_BODY_BYTES)?;
     let offer:JobOfferV1=decode(&bytes)?;
     let review=offer.review.as_ref().ok_or_else(||fail("v2 Job review terms are missing"))?;
@@ -51,10 +76,26 @@ pub(crate) async fn run(ctx:&Ctx,a:JobArgs)->CliResult{
         &[offer.original_fee.input,review.fee_input,offer.job.quote.funding_bond.0,review.miner_bond.0]).await?;
     let unsigned_payload=offer.payload([&[0;4627];3]).map_err(fail)?;
     let fee=price(&nv,point,&entry,&unsigned_payload,a.max_fee)?;
+    let investment = if let Some(claim) = a.reinvest_claim {
+        let recipient = Hash64::from_bytes(payer.reward_spk_payload());
+        let (income, wallet) = crate::palw_position::review_service(&nv, a.pinned_block, claim, recipient, None).await?;
+        let id = check_selection(&income.document()["state"], &wallet, claim, offer.job.class_id, offer.job.gc2.protocol_profile, recipient)?;
+        let source = income.source();
+        if source.point != point || source.amount != entry.amount || source.daa != entry.block_daa_score
+            || source.coinbase != entry.is_coinbase || fee >= source.amount
+            || nv.virtual_daa.checked_sub(source.daa).is_none_or(|age| age < nv.params.coinbase_maturity())
+        {
+            return Err(fail("service income differs from the named fee input, has no change or has not matured"));
+        }
+        Some((claim, id, income))
+    } else { None };
     if prepared(ctx,Some(&nv),a.pinned_block,&bytes,&offer).await?!=observation||reward_owner(&nv,&offer).await?!=reward_public{
         return Err(fail("Job candidate snapshot or reward owner changed before signing"))
     }
     crate::wallet::ordinary_locks::lifecycle(&nv, [point]).await?;
+    if let Some((_, _, income)) = &investment {
+        income.recheck(&nv.client, &nv.params).await.map_err(fail)?;
+    }
     let message=offer.message().map_err(fail)?;let domains=offer.signature_domains().map_err(fail)?;
     let sign = || -> Result<Transaction,CliError> {
         let consent=[owner.sign_with_context(&message,domains[0]),reward.sign_with_context(&message,domains[1]),
@@ -62,10 +103,18 @@ pub(crate) async fn run(ctx:&Ctx,a:JobArgs)->CliResult{
         payer.build_minimal_review_job_tx(&offer,[&consent[0],&consent[1],&consent[2]],&reward_public,point,&entry,fee).map_err(fail)
     };
     #[cfg(unix)]
+    let binding = {
+        let terms = (offer.id(),a.pinned_block,offer.lease,point,&entry,fee,a.max_fee,reward_public.as_slice());
+        match &investment {
+            None => FundingTerms::Ordinary(terms),
+            Some((claim, id, _)) => FundingTerms::Reinvestment { terms, claim:*claim, income:*id },
+        }
+    };
+    #[cfg(unix)]
     let tx = crate::paid_submission::manual_job::sign_or_restore(
         &a.out,nv.params.genesis.hash,offer.job.id(),offer.cycle_sequence,observation.get("residentIntake").is_some(),
         [point,offer.original_fee.input,review.fee_input],
-        (offer.id(),a.pinned_block,offer.lease,point,&entry,fee,a.max_fee,reward_public.as_slice()),sign,
+        binding,sign,
     )?;
     #[cfg(not(unix))]
     let tx = { let tx=sign()?; save(&mut output,&tx)?; tx };
@@ -85,6 +134,34 @@ pub(crate) async fn run(ctx:&Ctx,a:JobArgs)->CliResult{
     if a.submit&&(prepared(ctx,Some(&nv),a.pinned_block,&bytes,&offer).await?!=observation||reward_owner(&nv,&offer).await?!=reward_public){
         return Err(fail("Job parent changed; saved transaction was not submitted"))
     }
+    if let Some((claim, id, income)) = &investment {
+        if tx.inputs.len() != 1 || tx.inputs[0].previous_outpoint != point || tx.outputs.len() != 1
+            || tx.outputs[0].script_public_key != entry.script_public_key
+            || tx.outputs[0].value.checked_add(fee) != Some(entry.amount)
+        {
+            return Err(fail("signed Job does not return the exact service payment change to its payer"));
+        }
+        let mut unsigned = tx.clone();
+        unsigned.inputs[0].signature_script.clear();
+        unsigned.finalize();
+        kaspa_pq_validator_core::palw_carrier::verify_retained_funded_transaction(
+            unsigned, vec![entry.clone()], &tx,
+        ).map_err(fail)?;
+        if a.submit {
+            income.recheck(&nv.client, &nv.params).await.map_err(fail)?;
+            crate::wallet::ordinary_locks::lifecycle_signed(&nv, &tx).await?;
+            #[cfg(unix)]
+            {
+                let mut dir = a.out.as_os_str().to_owned();
+                dir.push(".job-signatures");
+                let dispatch = serde_json::json!({"claim":claim,"income":id,"offer":offer.id(),"txid":tx.id()});
+                // An uncertain RPC outcome is never authorization to publish again.
+                crate::paid_submission::write_new_json(&Path::new(&dir).join("service-dispatch.json"), &dispatch)
+                    .map_err(|e|fail(format!("Job dispatch already recorded or unavailable: {}. Check palw service-income --claim {claim} --recipient {} --successor {}",
+                        e.msg,Hash64::from_bytes(payer.reward_spk_payload()),offer.id())))?;
+            }
+        }
+    }
     submit(&nv,&tx,a.submit).await?;
     let mut report=serde_json::json!({"version":2,"kind":"minimal-review-job","selectedBlock":a.pinned_block,
         "offer":offer.id(),"candidateSnapshot":review.candidate_snapshot,"transaction":tx.id(),"feeSompi":fee.to_string(),
@@ -96,10 +173,50 @@ pub(crate) async fn run(ctx:&Ctx,a:JobArgs)->CliResult{
         "reimbursement":"min(original nominal reward / 20, actual service payments accepted by the signed cutoff)",
         "transactionFeesReimbursed":false,"lateServicePaymentsReimbursed":false,
         "savedTransaction":a.out.display().to_string(),"submitted":a.submit,"acceptanceConfirmed":false});
+    if let Some((claim, id, income)) = &investment {
+        report["reinvestment"] = serde_json::json!({"claim":claim, "incomeId":id,
+            "recipient":Hash64::from_bytes(payer.reward_spk_payload()),"successor":offer.id(),
+            "paymentSompi":income.source().amount.to_string(),"changeSompi":tx.outputs[0].value.to_string(),
+            "acceptanceConfirmed":false,"resumeCondition":"verify-service-income-with-successor"});
+    }
     if let Some(intake)=observation.get("residentIntake"){report["residentIntake"]=intake.clone();}
     emit(ctx,a.json,report,
         |d|format!("Signed Job: {}\nFrozen candidates: {}\nTransaction: {}\nCarrier fee: {} sompi\nFixed role fees: {:?} sompi\nFixed replacement fees: {:?} sompi\nService budget: {} sompi; transaction cap: {} sompi\nFee finalization DAA: {}\nReimbursement after maturity: min(original reward / 20, actual service payments by cutoff). Transaction fees and late payments remain payer costs.\nSaved transaction: {}\nSubmitted: {}\nNative admission is not yet confirmed.\n",
             offer.id(),review.candidate_snapshot,text(&d["transaction"]),fee,review.role_fee_sompi,review.replacement_fee_sompi,
             review.fee_maximum_sompi,review.fee_transaction_maximum_sompi,review.fee_finalization_daa,a.out.display(),a.submit));
     let _=nv.client.disconnect().await;Ok(())
+}
+
+#[cfg(test)]
+mod income_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reinvestment_requires_an_unspent_selectable_payment_from_the_same_job_class_and_profile() {
+        let h = Hash64::from_u64_word;
+        let state = json!({"claim":h(1),"class":h(2),"protocolProfile":h(3),"recipient":h(4),
+            "incomeId":h(5),"directSpend":null,"sourceLive":true});
+        let wallet = json!({"sourceSelectable":true});
+        let check = |row:&Value, view:&Value| check_selection(row,view,h(1),h(2),h(3),h(4));
+        assert_eq!(check(&state,&wallet).unwrap(),h(5));
+        for field in ["claim","class","protocolProfile","recipient","incomeId","sourceLive","directSpend"] {
+            let mut changed = state.clone();
+            changed.as_object_mut().unwrap().remove(field);
+            assert!(check(&changed,&wallet).is_err());
+        }
+        assert!(check(&state,&json!({"sourceSelectable":false})).is_err());
+        assert!(check(&state,&Value::Null).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ordinary_job_binding_is_wire_compatible_and_cannot_replace_reinvestment() {
+        let terms = (7, "terms");
+        let original = serde_json::to_vec(&terms).unwrap();
+        assert_eq!(serde_json::to_vec(&FundingTerms::Ordinary(terms)).unwrap(), original);
+        let h = Hash64::from_u64_word;
+        let investment = FundingTerms::Reinvestment { terms, claim:h(1), income:h(2) };
+        assert_ne!(serde_json::to_vec(&investment).unwrap(), original);
+    }
 }

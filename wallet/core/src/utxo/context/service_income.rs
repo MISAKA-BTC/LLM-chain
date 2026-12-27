@@ -35,6 +35,7 @@ impl UtxoContext {
         let contract = IncomeContract::from_trusted_json(contract, network)?;
         let daa = processor.current_daa_score().ok_or(Error::NotConnected)?;
         let rpc = processor.try_rpc_api().ok_or(Error::NotConnected)?;
+        let session = crate::utxo::payments::session_guard(&rpc);
         let tip = rpc.get_sink().await?.sink;
         let key = match successor {
             Some(offer) => format!("{tip}/{claim}/{recipient}/job/{offer}"),
@@ -52,8 +53,7 @@ impl UtxoContext {
         // Use this connection's observations without replacing the processor's
         // selection cache. In particular a local outgoing hold can precede
         // mempool admission and is independent of the node's PALW locks.
-        let facts = rpc.get_palw_producer_facts(String::new(), String::new(), 0, false).await?;
-        let locks = PalwLocks::parse(facts, tip, daa)?;
+        let held = crate::utxo::payments::held(network).await?;
         let pending = rpc.get_mempool_entries_by_addresses(vec![address.clone()], true, false).await?;
         if pending.iter().any(|group| group.address != address) {
             return Err(Error::StaleUtxoObservation);
@@ -71,6 +71,13 @@ impl UtxoContext {
         {
             return Err(Error::StaleUtxoObservation);
         }
+
+        let view = kaspa_rpc_core::payment_locks::read_payment_locks(rpc.as_ref()).await?;
+        if view.network_id != network || view.daa_score != daa || view.sink != tip {
+            return Err(Error::StaleUtxoObservation);
+        }
+        let locks = PalwLocks::from_checked(view, []);
+        session()?;
 
         // Connection replacement and local reservations are serialized by
         // the processor. Never hold either wallet lock while awaiting RPC.
@@ -100,7 +107,7 @@ impl UtxoContext {
                 {
                     return Err(Error::StaleUtxoObservation);
                 }
-                let outgoing = context.reserved_for_submission(entry)
+                let outgoing = held.contains(&output.point) || context.reserved_for_submission(entry)
                     || processor.outgoing().iter().any(|row| row.value().utxo_entries().contains_key(&id));
                 Ok(json!({
                     "transactionId": output.point.transaction_id, "index": output.point.index,
@@ -110,6 +117,9 @@ impl UtxoContext {
                         && !context.stasis.contains_key(&id) && !context.pending.contains_key(&id),
                     "palwLockedOrReserved": locks.contains(&output.point),
                     "walletOutgoing": outgoing, "pendingSpend": pending_spend,
+                    "ordinaryWalletSelectable": !outgoing && !pending_spend && !locks.contains(&output.point)
+                        && context.mature.iter().any(|current| current.id_as_ref() == &id)
+                        && self.spendable_with_locks(&context, entry, Some(&locks)),
                 }))
             };
             let source_wallet = observe(source, source_pending)?;

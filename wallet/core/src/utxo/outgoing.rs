@@ -50,6 +50,24 @@ impl OutgoingTransaction {
         Arc::ptr_eq(&self.inner, &other.inner)
     }
 
+    pub(crate) fn journaled(&self) -> bool {
+        self.originating_context().processor().requires_palw_locks()
+            && self.pending_transaction().inner.is_submitted.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn verify_outputs(&self, entries: &[UtxoEntryReference]) -> crate::result::Result<()> {
+        let tx = self.pending_transaction().transaction();
+        for entry in entries {
+            let index = entry.id_as_ref().index as usize;
+            if entry.is_coinbase() || entry.transaction_id() != self.id() || !tx.outputs.get(index).is_some_and(|output| {
+                output.value == entry.amount() && output.script_public_key == entry.script_public_key()
+            }) {
+                return Err(Error::StaleUtxoObservation);
+            }
+        }
+        Ok(())
+    }
+
     pub fn payment_value(&self) -> Option<u64> {
         self.inner.pending_transaction.payment_value()
     }

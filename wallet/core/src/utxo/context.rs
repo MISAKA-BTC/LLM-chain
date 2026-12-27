@@ -104,8 +104,7 @@ pub struct Context {
     /// All UTXOs in possession of this context instance
     pub(crate) map: AHashMap<UtxoEntryId, UtxoEntryReference>,
     /// Outgoing transactions that have not yet been confirmed.
-    /// Confirmation occurs when the transaction UTXOs are
-    /// removed from the context by the UTXO change notification.
+    /// PALW payments require their transaction ID in selected acceptance data.
     pub(crate) outgoing: AHashMap<TransactionId, OutgoingTransaction>,
     /// Total balance of all UTXOs in this context (mature, pending)
     balance: Option<Balance>,
@@ -999,6 +998,9 @@ impl UtxoContext {
             // get outgoing transaction from the processor in case the transaction
             // originates from a different [`Account`] represented by a different [`UtxoContext`].
             let outgoing_transaction = self.processor().outgoing().get(&txid).map(|row| row.value().clone());
+            if let Some(outgoing) = &outgoing_transaction {
+                outgoing.verify_outputs(&utxos)?;
+            }
             let force_maturity_if_outgoing = outgoing_transaction.is_some();
             let is_batch = outgoing_transaction.as_ref().map_or_else(|| false, |tx| tx.is_batch());
             if !is_batch {
@@ -1031,6 +1033,9 @@ impl UtxoContext {
             // originates from a different [`Account`] represented by a different [`UtxoContext`].
             let outgoing_transaction = self.processor().outgoing().get(&txid).map(|row| row.value().clone());
 
+            if let Some(outgoing) = &outgoing_transaction {
+                outgoing.verify_outputs(&utxos)?;
+            }
             let force_maturity_if_outgoing = outgoing_transaction.is_some();
             let is_coinbase_stasis =
                 utxos.first().map(|utxo| matches!(utxo.maturity(&params, current_daa_score), Maturity::Stasis)).unwrap_or_default();
@@ -1046,7 +1051,12 @@ impl UtxoContext {
             }
 
             if let Some(outgoing_transaction) = outgoing_transaction {
-                accepted_outgoing_transactions.insert(outgoing_transaction.clone());
+                if !outgoing_transaction.journaled() {
+                    accepted_outgoing_transactions.insert(outgoing_transaction.clone());
+                }
+                if outgoing_transaction.is_batch() && outgoing_transaction.journaled() {
+                    continue;
+                }
                 if outgoing_transaction.is_batch() {
                     let record = TransactionRecord::new_batch(self, &outgoing_transaction, Some(current_daa_score))?;
                     self.processor().notify(Events::Maturity { record }).await?;
@@ -1084,7 +1094,9 @@ impl UtxoContext {
         let mut accepted_outgoing_transactions = HashSet::<OutgoingTransaction>::new();
         for utxo in &utxos {
             for outgoing_transaction in outgoing_transactions.iter() {
-                if outgoing_transaction.utxo_entries().contains_key(&utxo.id()) {
+                // Removal can be a competing spend or reorg. Only a selected
+                // transaction ID can settle a PALW wallet's outgoing record.
+                if !self.processor().requires_palw_locks() && outgoing_transaction.utxo_entries().contains_key(&utxo.id()) {
                     accepted_outgoing_transactions.insert((*outgoing_transaction).clone());
                 }
             }

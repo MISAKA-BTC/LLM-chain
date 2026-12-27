@@ -226,6 +226,25 @@ impl OrderUpdate {
         read_pinned(client, &self.contract, tip, id, self.saved.map(|s| s.anchor())).await.map(Some)
     }
 
+    /// The server has one resident observation permit. Parallel requests
+    /// for both sides of the replacement would compete for that permit.
+    /// Bracket the old order with a fresh read of the primary. Also compare
+    /// their full publication identities in finish before moving the cursor.
+    pub async fn read_pair(
+        &self, client: &(impl crate::api::rpc::RpcApi + ?Sized), tip: Hash64,
+    ) -> Result<(Option<Value>, Option<Value>), crate::error::RpcError> {
+        use crate::error::{DiagnosticCode, RetryClass, RpcDiagnostic, RpcError};
+        let primary = self.read(client, tip, false).await?;
+        let old = self.read(client, tip, true).await?;
+        if old.is_some() && primary != self.read(client, tip, false).await? {
+            let mut d = RpcDiagnostic::new(DiagnosticCode::Conflict, RetryClass::Replan,
+                "replacement changed while reading its original order".into());
+            d.parent = Some(tip);
+            return Err(RpcError::Diagnostic(Box::new(d)));
+        }
+        Ok((primary, old))
+    }
+
     pub fn finish(&self, tip: Hash64, primary: Option<Value>, old: Option<Value>) -> Result<String, crate::error::RpcError> {
         use crate::error::{DiagnosticCode, RetryClass, RpcDiagnostic, RpcError};
         let invalid = |why: &str| {
