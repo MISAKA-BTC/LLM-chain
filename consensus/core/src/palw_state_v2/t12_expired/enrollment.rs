@@ -23,6 +23,7 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use std::io;
 
 mod block;
+pub(super) mod capacity;
 pub(super) mod history;
 mod rows;
 mod wire;
@@ -312,6 +313,7 @@ fn review_at_tip(
             Ok((daa, native.get_virtual_utxo_entry(source).ok_or_else(invalid)?))
         };
         let before = read()?;
+        capacity::carrier(params, state, at, tx)?;
         if let Some(plan) = wallet {
             check_payment(params, parent, plan, index, tx, before.1.clone())?;
         } else {

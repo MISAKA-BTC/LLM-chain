@@ -5,7 +5,7 @@ use super::*;
 use crate::palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1, NativeWireShapeV1};
 
 const PREFIX: &[u8] = b"TB1/T12/expired-keys/";
-const OPEN_BYTES: usize = (64 + 3 * 8) + 64 + 4 * (64 + 8) + 2 * 64;
+pub(super) const OPEN_BYTES: usize = (64 + 3 * 8) + 64 + 4 * (64 + 8) + 2 * 64;
 
 fn scan<R: io::Read>(k: &[u8], frame: &mut NativeWireReaderV1<R>) -> io::Result<NativeWireShapeV1> {
     if k.strip_prefix(SEAT).is_some_and(|tail| tail.len() == 65 && tail[64] < 4) {

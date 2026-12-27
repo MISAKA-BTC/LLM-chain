@@ -76,6 +76,21 @@ impl Chain {
         after: PalwChainStateV2,
     ) {
         let check = |c: &Self| review_selected_start(c, params, c.get_sink(), draft.rules, draft);
+        let rows = after
+            .kernel_route
+            .as_ref()
+            .unwrap()
+            .aux
+            .iter()
+            .filter(|((table, key), _)| *table == TABLE && key.starts_with(b"TB1/T12/expired-keys/"))
+            .map(|((_, key), value)| 9 + key.len() + value.len())
+            .sum::<usize>();
+        assert_eq!(rows, capacity::ROWS);
+        let txs: Vec<_> = self.blocks.iter().flat_map(|block| block.transactions.iter().skip(1)).collect();
+        assert_eq!(txs.len(), 5);
+        for tx in txs {
+            assert!(borsh::object_length(tx).unwrap() + 4 <= tx.payload.len() + 8192);
+        }
         self.states.push(after.clone());
         assert_eq!(check(&self).unwrap_err().kind(), io::ErrorKind::WouldBlock);
         self.states.pop();

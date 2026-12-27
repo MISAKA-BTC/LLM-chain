@@ -96,7 +96,8 @@ impl Parts<'_> {
                 return Err(invalid());
             }
         }
-        let mut room = params.palw_tb1_stage_capacity_policy().ok_or_else(invalid)?.partition;
+        let stage = params.palw_tb1_stage_capacity_policy().ok_or_else(invalid)?;
+        let mut room = stage.partition;
         if let Some(policy) = params.palw_winner_schedule_policy() {
             room = room.subtract(policy.schedule_partition).ok_or_else(invalid)?;
         }
@@ -124,9 +125,7 @@ impl Parts<'_> {
             let len = payload.len() as u64;
             let env = NativeCarrierEnvelopeV22 { max_payload_bytes: len, ..funded_control_envelope() };
             let mass = native.non_contextual_envelope(&env).map_err(io::Error::other)?;
-            if mass.compute_mass > room.0[0] || mass.transient_mass > room.0[1] || len > room.0[4] {
-                return Err(invalid());
-            }
+            super::enrollment::capacity::preview(stage, room, mass.compute_mass, mass.transient_mass, payload.len())?;
             let fee = quote(mass.compute_mass).ok_or_else(invalid)?;
             total_fee = total_fee.checked_add(fee).ok_or_else(invalid)?;
             if fee == 0 || fee > f.cap || total_fee > total_cap || fee >= entry.amount {

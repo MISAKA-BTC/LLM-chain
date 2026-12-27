@@ -307,6 +307,9 @@ fn prepare<'a>(
     }
     crate::palw_tb1::common_rebootstrap::review_edge_calendar(t, params, at.blue_score).map_err(io::Error::other)?;
     t.terms.check_release_storage_at(params, at.daa_score).map_err(io::Error::other)?;
+    let allocation = Allocation::check(params, state, id, &t.plan, at.blue_score, at.daa_score, t.terms.evidence_until_exclusive)?
+        .ok_or_else(invalid)?;
+    super::enrollment::capacity::opening(params, state, at, &allocation.reservation)?;
     let eligible = funded_common_candidates(params, state, t.terms.exposure_sompi, t.terms.max_candidates, &mut unspent)
         .map_err(io::Error::other)?;
     let mut owners: [&[u8]; 4] = [&[]; 4];
@@ -320,8 +323,6 @@ fn prepare<'a>(
         }
         owners[i] = &bond.pubkey;
     }
-    let allocation = Allocation::check(params, state, id, &t.plan, at.blue_score, at.daa_score, t.terms.evidence_until_exclusive)?
-        .ok_or_else(invalid)?;
     let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { return Err(invalid()) };
     let mut b = TransitionBuilder::try_new(state, &bundle.state, false, false, false, false, extras).map_err(io::Error::other)?;
     common_tb1::bind(

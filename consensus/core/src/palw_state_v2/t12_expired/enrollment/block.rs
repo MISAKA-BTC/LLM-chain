@@ -2,17 +2,11 @@
 //! No tip, mempool, wallet, wall clock or mutable RPC-derived UTXO source.
 //! The caller must supply the same DAG parent, pre-spend UTXO view and
 //! subsidy as the native block processor. This is not an admission token.
-use super::super::{Cost, proposal};
+use super::super::proposal;
 use super::*;
 use crate::{
-    api::ConsensusApi,
-    block::Block,
-    palw_fork_choice_rule_e_leaf_v3::palw_committed_state_root_v2,
-    palw_tb1::{
-        rebootstrap::RecoveryPurpose,
-        stage_capacity::{Resources, SelectedPositionBounds, SelectedRangeReader},
-    },
-    utxo::utxo_view::UtxoView,
+    api::ConsensusApi, block::Block, palw_fork_choice_rule_e_leaf_v3::palw_committed_state_root_v2,
+    palw_tb1::rebootstrap::RecoveryPurpose, utxo::utxo_view::UtxoView,
 };
 
 fn carrier(block: &Block) -> io::Result<&Transaction> {
@@ -29,39 +23,6 @@ fn carrier(block: &Block) -> io::Result<&Transaction> {
         return Err(invalid());
     }
     Ok(tx)
-}
-
-// The prior generation retains the entire booked envelope even when its
-// holders did not publish. Do not loan back missing or disputed history.
-fn available(params: &Params, state: &PalwChainStateV2, at: &PalwBlockContextV2) -> io::Result<Resources> {
-    let mut room = params.palw_tb1_stage_capacity_policy().ok_or_else(invalid)?.partition;
-    if let Some(policy) = params.palw_winner_schedule_policy() {
-        room = room.subtract(policy.schedule_partition).ok_or_else(invalid)?;
-    }
-    if let Some(shared) = params.palw_shared_winner_mass_at(at.daa_score) {
-        if room.0[..2] != shared {
-            return Err(invalid());
-        }
-        let cap = params.palw_winner_service_capacity_at(at.daa_score).ok_or_else(invalid)?;
-        let remaining = state.tb1_unlent_mass(at.daa_score, cap, shared).map_err(io::Error::other)?;
-        room.0[..2].copy_from_slice(&remaining);
-    }
-    let used = SelectedRangeReader::new(state)?.upper_at(SelectedPositionBounds {
-        blue_min: at.blue_score,
-        blue_max: at.blue_score,
-        daa_min: at.daa_score,
-        daa_max: at.daa_score,
-    })?;
-    room.subtract(Resources(used)).ok_or_else(invalid)
-}
-
-fn fits(room: Resources, cost: Cost) -> io::Result<()> {
-    // Only physical carriage. Verifier, I/O and persistent stock require
-    // their own adopted charges before any public enablement.
-    if cost.compute > room.0[0] || cost.transient > room.0[1] || cost.payload > room.0[4] {
-        return Err(invalid());
-    }
-    Ok(())
 }
 
 impl ReviewContract {
@@ -115,28 +76,11 @@ impl ReviewContract {
             return Err(invalid());
         }
         let entry = inputs.get(&source).ok_or_else(invalid)?;
-        let cost = wire::measure(params, parent, tx, entry)?;
-        fits(available(params, state, at)?, cost)?;
+        capacity::carrier(params, state, at, tx)?;
+        wire::measure(params, parent, tx, entry)?;
         let set = Enrollment::restore(state, Parts::open(params, state, self.rule, &self.draft, at)?)?;
         set.trial(params, state, at, extras, self.rule, tx, |out| {
             if spent.binary_search_by_key(&order(out), order).is_ok() { None } else { inputs.get(out).map(|u| u.amount) }
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn carrier_never_borrows_a_missing_compute_transient_or_payload_unit() {
-        let cost = Cost { compute: 52165, transient: 165820, payload: 33964, storage: 0, fee: 652062 };
-        let room = Resources([cost.compute, cost.transient, 0, 0, cost.payload, 0]);
-        fits(room, cost).unwrap();
-        for index in [0, 1, 4] {
-            let mut busy = room;
-            busy.0[index] -= 1;
-            assert!(fits(busy, cost).is_err());
-        }
     }
 }
