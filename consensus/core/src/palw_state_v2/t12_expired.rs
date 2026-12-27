@@ -1,5 +1,5 @@
-//! RFC-0006: an incident-specific T12 contract review. No transaction tag,
-//! authorization, wall clock, preset, or write path on the public network.
+//! RFC-0006: an incident-specific T12 contract. Requires a separately
+//! pinned profile that is absent from all shipped network configurations.
 //! A historical ROLE failure is not authority to use another owner's Bond.
 use super::{
     PalwChainStateV2,
@@ -20,9 +20,11 @@ use sha3::{Digest, Sha3_512};
 use std::{collections::BTreeSet, io};
 
 mod enrollment;
+mod fence;
 pub use enrollment::history::{review_joint_template, review_selected_start};
 pub use enrollment::{CheckedEnrollment, EnrollmentReview, RestoredEnrollment, ReviewContract, review_carrier};
 pub(crate) use enrollment::{IncidentFrames, SavedRoute};
+pub use fence::EnrollmentFence;
 mod origin;
 pub use origin::ServiceReview;
 pub(crate) use origin::VerifiedStart;
@@ -67,6 +69,11 @@ impl Incident {
 }
 
 fn profile(params: &Params) -> bool {
+    if let Some(fence) = &params.palw_t12_enrollment {
+        let mut prior = params.clone();
+        prior.palw_t12_enrollment = None;
+        return fence.valid_prior(&prior);
+    }
     params.is_palw_testnet12_genesis()
         && params.consensus_params_id().to_string() == PRIOR_PARAMS
         && params.consensus_schedule_id().to_string() == PRIOR_SCHEDULE

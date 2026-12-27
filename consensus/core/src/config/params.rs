@@ -2675,6 +2675,8 @@ pub struct Params {
     pub isolated_gc2: Option<crate::palw_gc2::profile::Gc2Profile>,
     /// Validated public T12 capability, supplied only through explicit adoption.
     pub palw_public_gc2: Option<crate::palw_gc2::profile::Gc2Profile>,
+    /// Separately pinned T12 incident. No generic override or shipped preset selects it.
+    pub palw_t12_enrollment: Option<std::sync::Arc<crate::palw_state_v2::t12_expired::EnrollmentFence>>,
     pub palw_tb1_generation: Option<crate::palw_tb1::common_role::handover::generation::Rules>,
     pub palw_first_lead_t12: Option<crate::palw_bond_budget_v1::first_lead::Testnet12Fence>,
     pub palw_t12_g14_roles: Option<crate::palw_tb1::panel_policy::t12_roles::Fence>,
@@ -7202,6 +7204,9 @@ impl Params {
     }
 
     pub fn override_params(mut self, overrides: OverrideParams) -> Result<Self, String> {
+        if self.palw_t12_enrollment.is_some() {
+            return Err("cannot reconfigure a pinned T12 enrollment".into());
+        }
         let release = overrides.palw_common_duty.and_then(|duty| duty.common_role_release_v2);
         let roles = overrides.palw_t12_g14_roles.or(self.palw_t12_g14_roles);
         if self.palw_t12_g14_roles.is_some() && roles != self.palw_t12_g14_roles {
@@ -7461,6 +7466,7 @@ impl Params {
             palw_winner_difficulty: overrides.palw_common_duty.map(|p| p.difficulty()).or(self.palw_winner_difficulty),
             palw_exec_schedule: overrides.palw_exec_schedule.or(self.palw_exec_schedule),
             palw_tx_profile: overrides.palw_tx_profile.or(self.palw_tx_profile),
+            palw_t12_enrollment: None,
             palw_tb1_generation: None,
             palw_first_lead_t12: None,
             palw_t12_g14_roles: None,
@@ -8766,6 +8772,7 @@ pub const MAINNET_PARAMS: Params = Params {
     palw_winner_difficulty: None,
     palw_exec_schedule: None,
     palw_tx_profile: None,
+    palw_t12_enrollment: None,
     palw_tb1_generation: None,
     palw_first_lead_t12: None,
     palw_t12_g14_roles: None,
@@ -9196,6 +9203,7 @@ pub const TESTNET_PARAMS: Params = Params {
     palw_winner_difficulty: None,
     palw_exec_schedule: None,
     palw_tx_profile: None,
+    palw_t12_enrollment: None,
     palw_tb1_generation: None,
     palw_first_lead_t12: None,
     palw_t12_g14_roles: None,
@@ -9608,6 +9616,7 @@ pub const SIMNET_PARAMS: Params = Params {
     palw_winner_difficulty: None,
     palw_exec_schedule: None,
     palw_tx_profile: None,
+    palw_t12_enrollment: None,
     palw_tb1_generation: None,
     palw_first_lead_t12: None,
     palw_t12_g14_roles: None,
@@ -15458,6 +15467,7 @@ pub const DEVNET_PARAMS: Params = Params {
     palw_winner_difficulty: None,
     palw_exec_schedule: None,
     palw_tx_profile: None,
+    palw_t12_enrollment: None,
     palw_tb1_generation: None,
     palw_first_lead_t12: None,
     palw_t12_g14_roles: None,

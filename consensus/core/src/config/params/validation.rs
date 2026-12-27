@@ -239,6 +239,14 @@ impl Params {
     // The runtime PQ descriptor is verified below against this same exact
     // predecessor. Never mix a later pin into older capability hashes.
     pub(super) fn validate_public_predecessor_pins(&self) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
+        if let Some(fence) = self.palw_t12_enrollment.as_ref() {
+            let mut prior = self.clone();
+            prior.palw_t12_enrollment = None;
+            if !fence.valid_prior(&prior) {
+                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("invalid T12 enrollment predecessor"));
+            }
+            return prior.validate_public_predecessor_pins();
+        }
         if self.is_palw_testnet12_genesis() && self.t12_pq_rules.is_some() && self.evm_pq_launch.is_some() {
             return self.before_t12_pq().validate_public_predecessor_pins();
         }

@@ -42,7 +42,7 @@ impl ReviewContract {
 
     // No external constructor. Dispatch must use a separately pinned active
     // profile, never a descriptor supplied by the transaction or wallet.
-    pub(super) fn checked_block(
+    pub(in crate::palw_state_v2::t12_expired) fn checked_block(
         &self,
         history: &dyn ConsensusApi,
         params: &Params,

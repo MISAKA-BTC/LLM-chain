@@ -189,7 +189,7 @@ pub(super) fn signed_test_material(incident: &Incident) -> (Draft, [Vec<u8>; 4],
     });
     let draft = Draft::derive(
         incident,
-        h(99),
+        EnrollmentFence::rule_id(),
         40000,
         40000,
         150000,

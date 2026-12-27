@@ -1731,8 +1731,36 @@ impl VirtualStateProcessor {
                 Err(e) => return Ok(PalwCandidateResultV3::Refused { stage: "MOE3", why: e.to_string() }),
             }
         };
+        // Resolve only an explicitly configured T12 contract. Templates and
+        // received bodies use the same selected-parent history and inputs.
+        let enrollment = if !projecting && let Some(fence) = self.native_redemption_params_v33.palw_t12_enrollment.as_ref()
+            .filter(|f| point.daa_score >= f.activation())
+        {
+            let missing = || PalwLocalTransitionFaultV1::Context(
+                kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+            );
+            let candidate = if let Some(input) = template_state.as_ref() {
+                input.candidate.clone()
+            } else {
+                kaspa_consensus_core::block::Block::from_arcs(header.clone(), self.block_transactions_store.get(current).map_err(|_| missing())?)
+            };
+            let funding = selected_parent_utxo_view.compose(&ctx.mergeset_diff);
+            match self.with_carrier_history(state, |history| {
+                fence.resolve(history, &self.native_redemption_params_v33, state, selected_parent, &point, &candidate, &transition_extras, &funding)
+            }) {
+                Ok(update) => update,
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::InvalidData | std::io::ErrorKind::InvalidInput) =>
+                    return Ok(PalwCandidateResultV3::Refused { stage: "T12 enrollment", why: e.to_string() }),
+                Err(_) => return Err(missing()),
+            }
+        } else { None };
         let private_qf1_court = if projecting {
             None
+        } else if let Some(update) = enrollment {
+            if moe3.is_some() || exec_receipt.is_some() {
+                return Ok(PalwCandidateResultV3::Refused { stage: "T12 enrollment", why: "conflicting MOE3 or EXEC close".into() });
+            }
+            Some(update)
         } else if let Some(award) = moe3 {
             if exec_receipt.is_some() {
                 return Ok(PalwCandidateResultV3::Refused { stage: "MOE3", why: "conflicting EXEC close".into() });
