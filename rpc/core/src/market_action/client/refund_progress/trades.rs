@@ -75,13 +75,15 @@ pub(crate) async fn trade_payments(
             }
             .await;
             match result {
-                Ok(rows) => {
-                    for due in rows {
+                Ok(block) => {
+                    for due in block.payments {
                         if !keys.insert((hash(&due["allocationBlock"])?, hash(&due["payoutKey"])?)) {
                             return Err(corrupt());
                         }
                         payments.push(due);
                     }
+                    unknown.extend(block.unobserved);
+                    if block.stop { break; }
                 }
                 Err(e) => {
                     let Some(reason) = unavailable(&e) else { return Err(e) };
@@ -96,19 +98,42 @@ pub(crate) async fn trade_payments(
     }
     let mut result = json!({"kind":"moe3-order-payments-v1","orderId":order,"tip":tip,"virtualGeneration":generation.to_string(),
         "importEpoch":publication.epoch.map(|n|n.to_string()),"payments":payments,"unobserved":unknown,"externalWithdrawalAuthorized":false});
-    if result["payments"].as_array().is_some_and(|p| p.len() > 64)
-        || result["unobserved"].as_array().is_some_and(|p| p.len() > 64)
-        || result.to_string().len() > 192 * 1024
-    {
-        result["payments"] = json!([]);
-        result["unobserved"] = json!([{"block":null,"reason":"displayLimit"}]);
-    }
+    limit_report(&mut result, 192 * 1024)?;
     Ok(result)
+}
+
+// Keep a prefix of whole, independently verified events. Neither a member
+// list nor a queue proof may be split to fit in the response. The marker
+// keeps this partial report out of the next payment checkpoint.
+fn limit_report(result: &mut Value, limit: usize) -> RpcResult<()> {
+    let size = result.to_string().len();
+    if size <= limit && result["payments"].as_array().is_some_and(|v| v.len() <= 64)
+        && result["unobserved"].as_array().is_some_and(|v| v.len() <= 64)
+    {
+        return Ok(());
+    }
+    result["unobserved"] = json!([{"block":null,"reason":"displayLimit"}]);
+    let mut bytes = result.to_string().len();
+    let payments = result["payments"].as_array_mut().ok_or_else(corrupt)?;
+    while bytes > limit || payments.len() > 64 {
+        let removed = payments.pop().ok_or_else(corrupt)?;
+        bytes -= removed.to_string().len() + usize::from(!payments.is_empty());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn report_bound_keeps_whole_verified_events_and_marks_the_gap() {
+        let first = json!({"sequence":"1","members":[{"sompi":"9007199254740993"}]});
+        let mut report = json!({"payments":[first,{"sequence":"2","members":["x".repeat(512)]}],"unobserved":[]});
+        let expected = json!({"payments":[first],"unobserved":[{"block":null,"reason":"displayLimit"}]});
+        limit_report(&mut report, expected.to_string().len()).unwrap();
+        assert_eq!(report, expected);
+    }
+
     #[test]
     fn placement_is_not_a_later_maker_fill_or_cancellation() {
         let h = Hash64::from_u64_word;

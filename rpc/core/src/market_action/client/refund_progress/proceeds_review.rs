@@ -80,7 +80,7 @@ fn improvement(row: &Value, p: &Payment) -> RpcResult<()> {
     Ok(())
 }
 
-fn sold(row: &Value, p: &Payment, item: Item) -> RpcResult<u64> {
+fn sold(row: &Value, p: &Payment, item: Item, sequence: u64, indices: &mut BTreeSet<u64>) -> RpcResult<u64> {
     if row["orderId"] != json!(item.order) {
         return Err(corrupt());
     }
@@ -103,7 +103,9 @@ fn sold(row: &Value, p: &Payment, item: Item) -> RpcResult<u64> {
         if f["taker"] != json!(p.event) {
             continue;
         }
-        if f["block"] != json!(p.block) {
+        // A single taker has one rank across every member of a pooled
+        // seller credit. Each fill position belongs to one order only.
+        if f["block"] != json!(p.block) || n(&f["tradeSequence"])? != sequence || !indices.insert(n(&f["tradeIndex"])?) {
             return Err(corrupt());
         }
         gross = gross.checked_add(n(&f["sellerGrossSompi"])?).ok_or_else(corrupt)?;
@@ -121,6 +123,7 @@ async fn verify_items(
     contract: &OrderContract,
     source: &Origin,
     doc: &Value,
+    sequence: u64,
 ) -> RpcResult<BTreeMap<Hash64, u64>> {
     let q = source.request;
     let p = &source.payment;
@@ -134,6 +137,7 @@ async fn verify_items(
         return Ok(BTreeMap::from([(q.order, p.row.amount)]));
     }
     let mut members = BTreeMap::new();
+    let mut indices = BTreeSet::new();
     let mut total = 0u64;
     for &item in &p.items {
         let other;
@@ -141,12 +145,14 @@ async fn verify_items(
             doc
         } else {
             other = read_pinned(client, contract, q.tip, item.order, None).await?;
-            if other["generation"] != doc["generation"] || other["latest"]["root"] != doc["latest"]["root"] {
+            if other["generation"] != doc["generation"] || other["daa"] != doc["daa"]
+                || other["latest"]["root"] != doc["latest"]["root"] || other["latest"]["elapsedMs"] != doc["latest"]["elapsedMs"]
+            {
                 return Err(changed());
             }
             &other
         };
-        let value = sold(orders(selected, p)?, p, item)?;
+        let value = sold(orders(selected, p)?, p, item, sequence, &mut indices)?;
         if members.insert(item.order, value).is_some() {
             return Err(corrupt());
         }
@@ -253,6 +259,37 @@ fn distribution(data: &Origin, sequence: u64, amounts: BTreeMap<Hash64, u64>, ro
     Ok(due)
 }
 
+#[derive(Default)]
+pub(super) struct BlockRead {
+    pub(super) payments: Vec<Value>,
+    pub(super) unobserved: Vec<Value>,
+    pub(super) stop: bool,
+}
+
+impl BlockRead {
+    fn record(&mut self, split: bool, block: Hash64, leg: Leg, sequence: u64, result: RpcResult<Value>) -> RpcResult<()> {
+        match result {
+            Ok(due) => self.payments.push(due),
+            Err(e) => {
+                // Single-event blocks preserve the old block-level diagnostic.
+                // A conflict, corruption or connection error invalidates the
+                // entire read, including any earlier successful siblings.
+                let Leg::Continuous { taker } = leg else { return Err(e) };
+                let Some(reason) = unavailable(&e).filter(|_| split) else { return Err(e) };
+                self.stop = reason == "unsupported";
+                // Old consumers interpret a populated block as no observed
+                // payments anywhere in that block. Keep that field empty.
+                self.unobserved.push(if self.stop {
+                    json!({"block":null,"reason":reason})
+                } else {
+                    json!({"block":null,"reason":reason,"allocationBlock":block,"event":taker,"sequence":sequence.to_string()})
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(super) async fn block_payments(
     client: &(impl RpcApi + ?Sized),
     contract: &OrderContract,
@@ -262,56 +299,121 @@ pub(super) async fn block_payments(
     generation: u64,
     daa: u64,
     budget: &mut Budget,
-) -> RpcResult<Vec<Value>> {
-    let row = &doc["latest"]["row"];
-    let mut results = Vec::new();
-    for (leg, sequence) in events(row, q.start)? {
-        if budget.events >= 64 {
-            return Err(missing());
-        }
-        budget.events += 1;
-        let query = Source { tip: q.tip, block: q.start, order: q.transaction, leg };
-        let data = origin(client, query, daa).await?;
-        if data.epoch != epoch || data.generation != generation {
-            return Err(changed());
-        }
-        if q.start == q.tip && doc["latest"]["root"] != json!(data.after) {
-            return Err(corrupt());
-        }
-        let (parent, h, child) = super::orders::headers(client, q, daa, data.parent, data.commitments()).await?;
-        let p = &data.payment;
-        if p.daa != h.daa_score {
-            return Err(corrupt());
-        }
-        budget.items = budget.items.checked_add(p.items.len()).ok_or_else(corrupt)?;
-        if budget.items > 512 {
-            return Err(missing());
-        }
-        let members = verify_items(client, contract, &data, doc).await?;
-        let mut due = distribution(&data, sequence, members, row)?;
-        let route = Route { tip: q.tip, parent, accepting: q.start, child, transaction: p.key, signer: p.row.payload, trade: true };
-        let cut = Cut { epoch, generation, root: data.after };
-        let mut pages = 64 - budget.pages_read;
-        let progress = follow_with_budget(client, route, cut, daa, h.blue_score, &due, &mut pages).await;
-        budget.pages_read = 64 - pages;
-        match progress {
-            Ok(value) => due["progress"] = value,
-            Err(e) => {
-                let Some(reason) = unavailable(&e) else { return Err(e) };
-                due["reason"] = json!(reason);
-            }
-        }
-        if origin(client, query, daa).await? != data {
-            return Err(changed());
-        }
-        results.push(due);
+) -> RpcResult<BlockRead> {
+    let schedule = events(&doc["latest"]["row"], q.start)?;
+    let split = schedule.len() > 1;
+    let mut results = BlockRead::default();
+    for (leg, sequence) in schedule {
+        // No individual item or queue page budget is reset on a gap.
+        let result = if budget.events < 64 {
+            budget.events += 1;
+            event_payment(client, contract, doc, q, epoch, generation, daa, budget, leg, sequence).await
+        } else {
+            Ok(None)
+        };
+        let Some(result) = result.transpose() else {
+            results.unobserved.push(json!({"block":null,"reason":"displayLimit"}));
+            results.stop = true;
+            break;
+        };
+        results.record(split, q.start, leg, sequence, result)?;
+        if results.stop { break; }
     }
     Ok(results)
+}
+
+async fn event_payment(
+    client: &(impl RpcApi + ?Sized),
+    contract: &OrderContract,
+    doc: &Value,
+    q: Request,
+    epoch: u64,
+    generation: u64,
+    daa: u64,
+    budget: &mut Budget,
+    leg: Leg,
+    sequence: u64,
+) -> RpcResult<Option<Value>> {
+    let row = &doc["latest"]["row"];
+    let query = Source { tip: q.tip, block: q.start, order: q.transaction, leg };
+    let data = origin(client, query, daa).await?;
+    if data.epoch != epoch || data.generation != generation {
+        return Err(changed());
+    }
+    if q.start == q.tip && doc["latest"]["root"] != json!(data.after) {
+        return Err(corrupt());
+    }
+    let (parent, h, child) = super::orders::headers(client, q, daa, data.parent, data.commitments()).await?;
+    let p = &data.payment;
+    if p.daa != h.daa_score {
+        return Err(corrupt());
+    }
+    budget.items = budget.items.checked_add(p.items.len()).ok_or_else(corrupt)?;
+    if budget.items > 512 {
+        return Ok(None);
+    }
+    let members = verify_items(client, contract, &data, doc, sequence).await?;
+    let mut due = distribution(&data, sequence, members, row)?;
+    let route = Route { tip: q.tip, parent, accepting: q.start, child, transaction: p.key, signer: p.row.payload, trade: true };
+    let cut = Cut { epoch, generation, root: data.after };
+    let mut pages = 64 - budget.pages_read;
+    let progress = follow_with_budget(client, route, cut, daa, h.blue_score, &due, &mut pages).await;
+    budget.pages_read = 64 - pages;
+    match progress {
+        Ok(value) => due["progress"] = value,
+        Err(e) => {
+            let Some(reason) = unavailable(&e) else { return Err(e) };
+            due["reason"] = json!(reason);
+        }
+    }
+    if origin(client, query, daa).await? != data {
+        return Err(changed());
+    }
+    Ok(Some(due))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_middle_taker_keeps_verified_siblings_but_conflicts_abort_the_read() {
+        let h = Hash64::from_u64_word;
+        let leg = |n| Leg::Continuous { taker:h(n) };
+        let first = json!({"event":h(3),"progress":null,"reason":"historyUnavailable"});
+        let last = json!({"event":h(5),"progress":{"status":"coinbaseQueue"}});
+        let mut block = BlockRead::default();
+        block.record(true,h(1),leg(3),7,Ok(first.clone())).unwrap();
+        block.record(true,h(1),leg(4),8,Err(missing())).unwrap();
+        assert!(!block.stop);
+        block.record(true,h(1),leg(5),9,Ok(last.clone())).unwrap();
+        assert_eq!(block.payments, vec![first,last]);
+        assert_eq!(block.unobserved, vec![json!({"block":null,"reason":"historyUnavailable",
+            "allocationBlock":h(1),"event":h(4),"sequence":"8"})]);
+        for error in [changed(), corrupt(), RpcError::General("disconnected".into())] {
+            assert!(block.record(true,h(1),leg(6),10,Err(error)).is_err());
+        }
+        assert!(block.record(false,h(1),leg(6),10,Err(missing())).is_err());
+        assert!(block.record(false,h(1),Leg::Auction,0,Err(missing())).is_err());
+    }
+
+    #[test]
+    fn pooled_sales_need_a_common_taker_rank_and_distinct_fill_positions() {
+        let h = Hash64::from_u64_word;
+        let a = Item { order:h(1),lots:1,gross:95 };
+        let b = Item { order:h(2),lots:1,gross:95 };
+        let p = Payment {block:h(3),daa:10,leg:Leg::Continuous{taker:h(4)},model:h(5),event:h(4),key:h(6),move_index:None,
+            row:PalwPayoutV2{payload:h(7),amount:180},items:vec![a,b]};
+        let row = |id: Hash64, rank: &str, index: &str| json!({"orderId":id,"fills":[{
+            "block":h(3),"taker":h(4),"tradeSequence":rank,"tradeIndex":index,"lots":"1",
+            "sellerGrossSompi":"95","sellerNetSompi":"90"}]});
+        let mut seen = BTreeSet::new();
+        assert_eq!(sold(&row(a.order,"9","0"),&p,a,9,&mut seen).unwrap(),90);
+        assert!(sold(&row(b.order,"8","1"),&p,b,9,&mut seen).is_err());
+        assert!(sold(&row(b.order,"9","0"),&p,b,9,&mut seen).is_err());
+        // Fills at intervening indices may pay a different seller.
+        assert_eq!(sold(&row(b.order,"9","2"),&p,b,9,&mut seen).unwrap(),90);
+    }
 
     #[test]
     fn each_taker_has_one_sequence_even_after_several_fills_in_one_block() {
