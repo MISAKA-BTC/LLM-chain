@@ -277,11 +277,22 @@ fn poll_inner(native:&dyn ConsensusApi,params:&Params,tip:Hash64,root:&Path,
     let Some(job) = fixed.or_else(|| dynamic.as_ref().map(|selected| &selected.job)) else { return Ok(None) };
     let candidate_clock=native.palw_tb1_candidate_clock(tip)?;
     let candidate_daa=daa.max(candidate_clock.1);
-    let Some(work)=native.palw_minimal_producer_work_v1(tip,offer,&job.prompt)? else{return Ok(None)};
-    if keys[0].verification_key.as_slice()!=work.offer.offer.job.owner||keys[1].verification_key.as_slice()!=work.producer_key{
-        return Err(invalid("production keys differ from original Job and producer Bond"))
-    }
-    let (terms,funding,supplier_actor)=supplier(native,params,tip,candidate_daa,&work,job,&keys[2])?;
+    let current_view = || {
+        kaspa_consensus_core::palw_fast_worker_v1::current(native,tip,epoch)?;
+        if native.palw_tb1_candidate_clock(tip)? != candidate_clock || native.get_virtual_daa_score() > candidate_daa {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        preparation::same_generation(generation,native.palw_producer_read_generation_v1())
+    };
+    let read_work = || preparation::checked_read(&current_view, || {
+        let Some(work)=native.palw_minimal_producer_work_v1(tip,offer,&job.prompt)? else{return Ok(None)};
+        if keys[0].verification_key.as_slice()!=work.offer.offer.job.owner||keys[1].verification_key.as_slice()!=work.producer_key{
+            return Err(invalid("production keys differ from original Job and producer Bond"))
+        }
+        let (terms,funding,supplier_actor)=supplier(native,params,tip,candidate_daa,&work,job,&keys[2])?;
+        Ok(Some((work,terms,funding,supplier_actor)))
+    });
+    let Some((work,terms,funding,supplier_actor))=read_work()? else{return Ok(None)};
     let registration=ExecRegistration::inspect_context(&work.context).map_err(|_|invalid("invalid retained producer context"))?;
     let registration_id=Hash64::from_bytes(registration.key);
     let binding=hash(&borsh::to_vec(&(authority,&work.context,work.input.context_id(),work.input.canonical_attempt(),work.input.work_key(),
@@ -317,12 +328,8 @@ fn poll_inner(native:&dyn ConsensusApi,params:&Params,tip:Hash64,root:&Path,
     let output_name=format!("minimal-original-{scope}.outcome");
     let original_deadline = registration.deadline_exclusive_daa;
     let check_open = || {
-        kaspa_consensus_core::palw_fast_worker_v1::current(native,tip,epoch)?;
-        if native.palw_tb1_candidate_clock(tip)? != candidate_clock || native.get_virtual_daa_score() > candidate_daa {
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
-        original_open(candidate_daa, &auth.terms, original_deadline)?;
-        preparation::same_generation(generation,native.palw_producer_read_generation_v1())
+        current_view()?;
+        original_open(candidate_daa, &auth.terms, original_deadline)
     };
     if let Some(bytes)=optional_file(&root.join(&output_name),usize::try_from(packet_bound.checked_add(97).ok_or_else(||invalid("outcome envelope overflow"))?).map_err(invalid)?)?{
         let prior:Outcome=borsh::from_slice(&bytes)?;
@@ -408,8 +415,7 @@ fn poll_inner(native:&dyn ConsensusApi,params:&Params,tip:Hash64,root:&Path,
     // exact selection. Never charge a second full decoder lease on resume.
     let identity=preparation::Key::new(root,root.join(&cfg.model),epoch,binding,&work);
     drop(work);
-    let Some(work)=native.palw_minimal_producer_work_v1(tip,offer,&job.prompt)? else{return Ok(None)};
-    let (terms,funding,supplier_actor)=supplier(native,params,tip,candidate_daa,&work,job,&keys[2])?;
+    let Some((work,terms,funding,supplier_actor))=read_work()? else{return Ok(None)};
     let again=hash(&borsh::to_vec(&(authority,&work.context,work.input.context_id(),work.input.canonical_attempt(),work.input.work_key(),
         work.producer,work.producer_lot,work.producer_principal,&terms,&funding,supplier_actor))?);
     if again!=binding || identity!=preparation::Key::new(root,root.join(&cfg.model),epoch,again,&work) {
