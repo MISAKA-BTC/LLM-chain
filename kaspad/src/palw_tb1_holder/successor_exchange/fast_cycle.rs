@@ -135,9 +135,9 @@ impl ActiveWorker {
             return Ok(None);
         }
         let key = ml_dsa_87::generate_key_pair(read_key(&root.join("common-87-keys/common-signing-87.seed"))?);
-        let authority =
+        let mut authority =
             authority::Authority::open(root, params, &key.verification_key)?.ok_or_else(|| bad("missing cycle worker policy"))?;
-        let jobs = jobs::JobSource::open(root, params, &authority)?;
+        let jobs = jobs::JobSource::open(root, params, &mut authority)?;
         let leases = leases::LeaseSource::open(root, params, &key.verification_key)?;
         let storage = zeroize::Zeroizing::new(read_key(&root.join("common-87-keys/storage.key"))?);
         let mut worker = Self {
