@@ -29,6 +29,10 @@
 
 差分・Rust構文と仮マージを静的確認。型検査、ビルド、回帰実行、[次会期全46項目](docs/devnet/verification-46.md)の実測は統合担当へ引き継ぐ。T13と有償Mainnetの配布値は承認待ち。公開発効・配備・実マージは行っていない。
 
+## 2026-12-28　T13 上場受付・独立乱数・連続市場　Codex④
+
+専用 `codex/t13-listing`、基点 `09f5b18ec7`、実装 `e54313cd82` と `da7c2ca9de`。[元ID別の市場台帳・35件の回帰定義・統合手順](docs/maintenance/t13-listing-handoff.md) に発効、独立供給、凍結・価格・予約、選択履歴の復元、暫定撤回、D04の再現条件を記録。①の起動検査と供給検査を仮マージで照合。型検査、一括ビルド、[隔離会期全46項目](docs/devnet/verification-46.md)の実証は別担当。REVIEW_HOLD維持。
+
 ## 2026-12-28　T13 市場会計・報酬配分・MDC-24　Codex④
 
 専用 `codex/t13-market-accounting`。統合基点 `22484895e3`、実装 `a1ad93ea95bfd006796f4624a7c2f4ab1023c8ce`。[市場会計の実装台帳と引継ぎ](docs/maintenance/t13-market-accounting-handoff.md)に担当7行、起源・残余・退役・発行履歴の照合、全20 RFC・ADR、回帰、全46項目への引継ぎを記録。型検査、ビルド、実動合否、公開履歴の承認は別判定。
