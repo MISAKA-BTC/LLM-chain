@@ -47,6 +47,7 @@ impl VirtualStateProcessor {
             // during an active preparation or an outstanding early job.
             if count.is_none() {
                 if !native.state().fast_vss_active().map_err(local)?.is_empty()
+                    || !native.state().fast_listing_active().map_err(local)?.is_empty()
                     || !native.state().fast_cycle_pending_jobs().map_err(local)?.is_empty() {
                     return Ok(one());
                 }

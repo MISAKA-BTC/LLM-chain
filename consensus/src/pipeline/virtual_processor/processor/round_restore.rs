@@ -22,7 +22,15 @@ use std::{io::{self, ErrorKind}, sync::atomic::Ordering};
 fn invalid(reason: &'static str) -> io::Error { io::Error::new(ErrorKind::InvalidData, reason) }
 fn pending(reason: impl ToString) -> io::Error { io::Error::new(ErrorKind::WouldBlock, reason.to_string()) }
 
-type Event = (u64, BlockHash, Option<u64>, Option<NativeDemandLeaseV1>);
+#[derive(Clone, Copy)]
+enum CutClock {
+    Schedule(u64),
+    // Exact market steps are checked against the CLOCK delta in supply::replay_clock.
+    // They can lag SCHEDULE and must never reset its running timestamp maximum.
+    Listing(u64),
+}
+
+type Event = (u64, BlockHash, Option<CutClock>, Option<NativeDemandLeaseV1>);
 
 struct History<'a> {
     vp: &'a VirtualStateProcessor,
@@ -47,7 +55,7 @@ impl History<'_> {
     /// Older source anchors may be below the pruning point. Require the
     /// carrier whenever retained, including any equal-DAA block above it.
     fn remember(
-        &mut self, hash: BlockHash, blue: Option<u64>, daa: Option<u64>, clock: Option<u64>,
+        &mut self, hash: BlockHash, blue: Option<u64>, daa: Option<u64>, clock: Option<CutClock>,
     ) -> io::Result<Option<u64>> {
         if self.vp.is_consensus_exiting.load(Ordering::Acquire) { return Err(ErrorKind::Interrupted.into()); }
         let Some(header) = self.vp.headers_store.get_header(hash).optional().map_err(reader_store_io_error)? else {
@@ -77,7 +85,7 @@ impl History<'_> {
     fn admission(
         &mut self, anchor: BlockHash, block: BlockHash, blue: Option<u64>, daa: u64, clock: u64, body: &[u8], signatures: usize,
     ) -> io::Result<()> {
-        if let Some(at) = self.remember(block, blue, Some(daa), Some(clock))? {
+        if let Some(at) = self.remember(block, blue, Some(daa), Some(CutClock::Schedule(clock)))? {
             if self.remember(anchor, None, None, None)?.is_some_and(|source| source >= at) {
                 return Err(invalid("cycle consent source does not precede its carrier"));
             }
@@ -87,7 +95,11 @@ impl History<'_> {
     }
 
     fn cut(&mut self, at: PhaseCutV1, parent: Option<BlockHash>, packet: Option<&[u8]>) -> io::Result<()> {
-        if self.remember(at.block, Some(at.blue_score), Some(at.daa_score), Some(at.clock_ms))?.is_some() {
+        self.timed_cut(at, parent, packet, CutClock::Schedule)
+    }
+
+    fn timed_cut(&mut self, at: PhaseCutV1, parent: Option<BlockHash>, packet: Option<&[u8]>, mode: fn(u64) -> CutClock) -> io::Result<()> {
+        if self.remember(at.block, Some(at.blue_score), Some(at.daa_score), Some(mode(at.clock_ms)))?.is_some() {
             if let Some(expected) = parent && self.floor.parent(self.vp, at.block)? != expected {
                 return Err(invalid("cycle freeze or certificate changed its security parent"));
             }
@@ -115,9 +127,12 @@ fn walk(
     mut read: impl FnMut(BlockHash) -> io::Result<(u64, u64)>,
     mut parent: impl FnMut(BlockHash) -> io::Result<BlockHash>,
 ) -> io::Result<()> {
-    events.sort_unstable_by_key(|row| row.0);
+    // We pop from the end. Establish the raw bound before checking
+    // capped publications in that same block, regardless of input order.
+    events.sort_unstable_by_key(|row| (row.0, matches!(row.2, Some(CutClock::Schedule(_)))));
     let mut maximum = 0;
     let mut child_blue = None;
+    let mut listing = None;
     while !events.is_empty() {
         let (score, timestamp) = read(block)?;
         if let Some(child) = child_blue {
@@ -129,10 +144,19 @@ fn walk(
             if (*blue, *expected) != (score, block) {
                 return Err(invalid("cycle acceptance is not on the restored selected branch"));
             }
-            if let Some(earlier) = *when {
-                check_clock(earlier, maximum, clock)?;
-                clock = earlier;
-                maximum = 0;
+            match *when {
+                Some(CutClock::Schedule(earlier)) => {
+                    check_clock(earlier, maximum, clock)?;
+                    clock = earlier;
+                    maximum = 0;
+                }
+                Some(CutClock::Listing(at)) => {
+                    if at > clock || listing.is_some_and(|(b, later)| at > later || (b == block && at != later)) {
+                        return Err(invalid("listing publication clock differs from selected order"));
+                    }
+                    listing = Some((block, at));
+                }
+                None => {}
             }
             events.pop();
         }
@@ -153,7 +177,8 @@ impl VirtualStateProcessor {
     pub(super) fn check_selected_rounds_v1(&self, state: &PalwChainStateV2) -> io::Result<()> {
         let leases = state.fast_cycle_leases()?;
         let jobs = state.fast_cycle_pending_jobs()?;
-        let cycles = state.fast_vss_active()?;
+        let mut cycles = state.fast_vss_active()?;
+        cycles.extend(state.fast_listing_active()?);
         if leases.is_empty() && jobs.is_empty() && cycles.is_empty() { return Ok(()); }
         let tip = state.last_point().ok_or_else(|| invalid("missing cycle checkpoint"))?;
         let params = &self.native_redemption_params_v33;
@@ -205,18 +230,24 @@ impl VirtualStateProcessor {
                         history.cut(packet.accepted, None, Some(&packet.payload))?;
                     }
                 }
+                let mode: fn(u64) -> CutClock = if cycle.plan.listing_pair().is_some() {
+                    CutClock::Listing
+                } else {
+                    CutClock::Schedule
+                };
+                let mut publish = |at, parent, body: Option<&[u8]>| history.timed_cut(at, parent, body, mode);
                 if let Some(row) = state.fast_vss_freeze(id)? {
-                    history.cut(row.close, Some(row.selected_parent), None)?;
+                    publish(row.close, Some(row.selected_parent), None)?;
                 }
                 if let Some(row) = state.fast_vss_short_freeze(id)? {
-                    history.cut(row.accepted, None, Some(&row.payload))?;
+                    publish(row.accepted, None, Some(&row.payload))?;
                 }
                 for row in state.fast_vss_releases(id)? {
-                    history.cut(row.accepted, None, Some(&row.payload))?;
+                    publish(row.accepted, None, Some(&row.payload))?;
                 }
                 if let Some(row) = state.fast_vss_certificate(id)? {
                     let result = fast_cycle_release::ReconstructedCycleSeedV1 { release_root: row.release_root, seed: row.seed };
-                    history.cut(row.accepted, Some(row.parent),
+                    publish(row.accepted, Some(row.parent),
                         Some(&fast_cycle_release::certificate_payload(id, row.close, row.freeze, result)))?;
                 }
             }
@@ -259,10 +290,42 @@ mod tests {
     }
 
     #[test]
+    fn listing_cuts_keep_their_own_clock_and_selected_carrier() {
+        use CutClock::{Listing, Schedule};
+        let h = BlockHash::from_u64_word;
+        let run = |block, first, second, raw| {
+            let events = vec![
+                (1, h(1), Some(Schedule(raw)), None),
+                (2, block, Some(Listing(first)), None),
+                (3, h(3), Some(Listing(second)), None),
+            ];
+            walk(events, h(3), 200, |at| {
+                Ok(if at == h(3) { (3, 230) } else if at == h(2) { (2, 200) } else { (1, 100) })
+            }, |at| Ok(if at == h(3) { h(2) } else { h(1) }))
+        };
+        run(h(2), 90, 110, 100).unwrap();
+        assert!(run(h(9), 90, 110, 100).is_err());
+        assert!(run(h(2), 111, 110, 100).is_err());
+        assert!(run(h(2), 90, 201, 100).is_err());
+        assert!(run(h(2), 90, 110, 201).is_err());
+    }
+
+    #[test]
+    fn listing_publication_cannot_exceed_its_same_block_schedule() {
+        use CutClock::{Listing, Schedule};
+        let h = BlockHash::from_u64_word;
+        for pair in [[Schedule(100), Listing(101)], [Listing(101), Schedule(100)], [Listing(99), Listing(98)]] {
+            let events = pair.into_iter().map(|cut| (1, h(1), Some(cut), None)).collect();
+            assert!(walk(events, h(2), 200, |at| Ok(if at == h(2) { (2, 300) } else { (1, 200) }), |_| Ok(h(1))).is_err());
+        }
+    }
+
+    #[test]
     fn round_restore_rejects_sibling_and_skipped_blue_but_allows_several_same_block_cuts() {
         let h = BlockHash::from_u64_word;
         let run = |score, cut, time| {
-            let events = vec![(score, cut, Some(time), None), (70, h(1), Some(110), None), (88, h(3), Some(170), None)];
+            let events = vec![(score, cut, Some(CutClock::Schedule(time)), None),
+                (70, h(1), Some(CutClock::Schedule(110)), None), (88, h(3), Some(CutClock::Schedule(170)), None)];
             walk(events, h(3), 170, |at| {
                 if at == h(3) { Ok((88, 200)) } // the tip timestamp belongs to the next block
                 else if at == h(2) { Ok((81, 170)) }

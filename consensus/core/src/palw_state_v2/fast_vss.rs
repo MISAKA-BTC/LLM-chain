@@ -244,7 +244,8 @@ impl PalwChainStateV2 {
     pub fn fast_vss_active(&self) -> io::Result<Vec<CycleVssStateV1>> {
         self.active_group(ACTIVE,256)
     }
-    pub(crate) fn fast_listing_active(&self)->io::Result<Vec<CycleVssStateV1>>{
+    /// Listing preparations share selected-history checks, never Job eligibility.
+    pub fn fast_listing_active(&self) -> io::Result<Vec<CycleVssStateV1>> {
         self.active_group(LISTING_ACTIVE,MAX_MARKET_ROWS)
     }
     fn active_group(&self,prefix:&[u8],maximum:usize)->io::Result<Vec<CycleVssStateV1>>{
