@@ -27,7 +27,7 @@ use kaspa_consensus_core::{
     palw_fast_final600::cycle::CycleLeaseV1,
     palw_fast_worker_v1::{self as view, CycleSnapshotV1, FastCycleSnapshotV1, RoundSnapshotV1},
     palw_tb1::{
-        common_keys::{CommonDutyKeyBinding, channel_commitment},
+        common_keys::channel_commitment,
         fast_cycle_vss as crypto,
         rebootstrap::RecoveryPurpose,
     },
@@ -91,21 +91,35 @@ pub(super) struct Pending {
     pub name: String,
     pub payload: Vec<u8>,
 }
-// Only get_block's explicit absence of this historical body permits a
-// request. Keep the previous independent-round wait when recovery is off.
-fn wait_for_channel(
-    error: ConsensusError,
-    tip: Hash64,
+// Only read_role's explicit absence permits a request. Keep independent
+// scheduling separate from the result of the request itself.
+fn resolve_channel(
+    read: io::Result<Option<[u8; 2592]>>,
     query: ChannelQuery,
     independent: bool,
+    defer: impl FnOnce(io::Error) -> io::Result<()>,
     request: impl FnOnce(ChannelQuery) -> io::Result<bool>,
-) -> io::Result<()> {
-    if matches!(&error, ConsensusError::BlockNotFound(hash) if *hash == query.block && *hash != tip)
-        && (request(query)? || independent)
-    {
-        return Ok(());
+) -> io::Result<Option<[u8; 2592]>> {
+    use kaspa_consensus_core::errors::consensus::HistoryReadV1;
+    match read {
+        Ok(Some(key)) => Ok(Some(key)),
+        Ok(None) => {
+            if request(query)? || independent {
+                Ok(None)
+            } else {
+                Err(io::Error::other(ConsensusError::BlockNotFound(query.block)))
+            }
+        }
+        Err(error) if independent && error.kind() == io::ErrorKind::WouldBlock => {
+            if matches!(error.get_ref().and_then(|e| e.downcast_ref::<ConsensusError>()),
+                Some(ConsensusError::History(HistoryReadV1::GenerationChanged, _))) {
+                return Err(error);
+            }
+            defer(error)?;
+            Ok(None)
+        }
+        Err(error) => Err(error),
     }
-    Err(io::Error::other(error))
 }
 
 struct ActiveWorker {
@@ -184,64 +198,41 @@ impl ActiveWorker {
     fn channels(
         &self, native: &dyn ConsensusApi, settings: &Settings, snapshot: &FastCycleSnapshotV1, purpose: usize,
     ) -> io::Result<Option<[[u8; 2592]; 4]>> {
-        self.channels_from(native, settings, snapshot, purpose, turns::OpeningTurn::default())
+        self.channels_from(native, settings, snapshot, purpose, turns::OpeningTurn::default(), Err)
     }
     fn channels_from(
         &self, native: &dyn ConsensusApi, settings: &Settings, snapshot: &FastCycleSnapshotV1, purpose: usize,
-        turn: turns::OpeningTurn,
+        turn: turns::OpeningTurn, mut defer: impl FnMut(io::Error) -> io::Result<()>,
     ) -> io::Result<Option<[[u8; 2592]; 4]>> {
         if purpose >= snapshot.channel_commitments[0].len() {
             return Err(bad("cycle channel purpose outside original lease"));
         }
-        let legacy_purpose = RecoveryPurpose::ORDERED[purpose];
         let keys = turn.load(|seat| {
             let commitment = snapshot.channel_commitments[seat][purpose];
             let cache = format!("channel-{commitment}.pub");
             let bytes = match read_configuration(&self.root.join(&cache)) {
                 Ok(bytes) => bytes,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    let block = match native.get_block(snapshot.key_blocks[seat]) {
-                        Ok(block) => block,
-                        Err(error) => {
-                            let query = ChannelQuery {
-                                assignment: snapshot.lease.lease.role_assignment,
-                                seat: seat as u8,
-                                purpose: purpose as u8,
-                                commitment,
-                                block: snapshot.key_blocks[seat],
-                            };
-                            wait_for_channel(error, snapshot.tip, query, snapshot.lease.lease.independent(), |q| {
-                                // Derive destinations from the lease's original roster.
-                                // Incoming route bytes never supply a key or address.
-                                let local = self.seat(snapshot).ok_or_else(|| bad("lost original cycle seat"))?;
-                                let peers = self.peers(settings, snapshot, local)?;
-                                view::current(native, snapshot.tip, snapshot.import_epoch)?;
-                                settings.request_channel(q, snapshot.import_epoch, peers, local)
-                            })?;
-                            // The common exit rechecks selection after either
-                            // a queued request or a fully assembled roster.
-                            kaspa_core::debug!("[palw-tb1-holder] waiting for channel opening {} seat={seat} purpose={purpose}", query.block);
-                            return Ok(None);
-                        }
+                    let query = ChannelQuery {
+                        assignment: snapshot.lease.lease.role_assignment,
+                        seat: seat as u8,
+                        purpose: purpose as u8,
+                        commitment,
+                        block: snapshot.key_blocks[seat],
                     };
-                    if block.hash() != snapshot.key_blocks[seat] {
-                        return Err(bad("new cycle lost original channel opening block"));
-                    }
-                    let key = block
-                        .transactions
-                        .iter()
-                        .filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE)
-                        .find_map(|tx| {
-                            CommonDutyKeyBinding::open_role_channel(
-                                &tx.payload,
-                                snapshot.lease.lease.role_assignment,
-                                seat as u8,
-                                legacy_purpose,
-                                &snapshot.holder_keys[seat],
-                                &snapshot.channel_commitments[seat],
-                            )
-                        })
-                        .ok_or_else(|| bad("new cycle channel opening is unavailable"))?;
+                    let read = super::channel_recovery::read_role(
+                        native, snapshot.tip, query, &snapshot.holder_keys[seat], &snapshot.channel_commitments[seat],
+                    );
+                    let Some(key) = resolve_channel(read, query, snapshot.lease.lease.independent(), &mut defer, |q| {
+                        // Only the lease's original roster supplies destinations.
+                        let local = self.seat(snapshot).ok_or_else(|| bad("lost original cycle seat"))?;
+                        let peers = self.peers(settings, snapshot, local)?;
+                        view::current(native, snapshot.tip, snapshot.import_epoch)?;
+                        settings.request_channel(q, snapshot.import_epoch, peers, local)
+                    })? else {
+                        kaspa_core::debug!("[palw-tb1-holder] waiting for channel opening {} seat={seat} purpose={purpose}", query.block);
+                        return Ok(None);
+                    };
                     view::current(native, snapshot.tip, snapshot.import_epoch)?;
                     retain_once(&self.root, &cache, &key)?;
                     key
@@ -408,17 +399,18 @@ impl ActiveWorker {
             let (index, id, route) = candidate;
             let (cycle, purpose, round) = rounds[index];
             // A missing Original view is specific to this frozen PANEL.
-            // Only a read wait before channel recovery or a debit may yield.
+            // Only a read wait before a peer request or a debit may yield.
             let mut missing_channels = false;
             let read = DutyWindow::read(native, snapshot, cycle, round, &self.authority);
-            let acted = windows.probe(read, || view::current(native, snapshot.tip, snapshot.import_epoch), |window| {
+            let current = || view::current(native, snapshot.tip, snapshot.import_epoch);
+            let acted = windows.probe_with_reads(read, current, |window, reads| {
                 if !window.open(native)? { return Ok(false); }
                 let turn = if snapshot.lease.lease.independent() && settings.recovers_channels() {
                     self.turns.next_opening(lease, purpose)?
                 } else {
                     turns::OpeningTurn::default()
                 };
-                let Some(keys) = self.channels_from(native, settings, snapshot, purpose, turn)? else {
+                let Some(keys) = self.channels_from(native, settings, snapshot, purpose, turn, |wait| reads.defer(wait, current))? else {
                     missing_channels = true;
                     return Ok(false);
                 };
@@ -885,30 +877,53 @@ mod tests {
     fn only_the_original_historical_registration_can_request_a_channel() {
         let h = Hash64::from_u64_word;
         let query = ChannelQuery { assignment: h(1), seat: 2, purpose: 1, commitment: h(3), block: h(4) };
-        for (error, tip) in [
-            (ConsensusError::BlockNotFound(h(5)), h(6)),
-            (ConsensusError::BlockNotFound(h(4)), h(4)),
-            (ConsensusError::InvalidBlock(h(4)), h(6)),
-            (ConsensusError::MissingData(h(4)), h(6)),
-            (ConsensusError::General("read failure"), h(6)),
-        ] {
-            assert!(wait_for_channel(error, tip, query, true, |_| panic!("unrelated fetch")).is_err());
-        }
         for independent in [false, true] {
             let wait = |enabled| {
                 let mut sent = None;
-                let result = wait_for_channel(ConsensusError::BlockNotFound(h(4)), h(6), query, independent, |q| {
+                let result = resolve_channel(Ok(None), query, independent, |_| panic!("not a read wait"), |q| {
                     sent = Some(q);
                     Ok(enabled)
                 });
                 assert_eq!(sent, Some(query));
                 result
             };
-            assert!(wait(true).is_ok());
+            assert_eq!(wait(true).unwrap(), None);
             assert_eq!(wait(false).is_ok(), independent);
-            let stale = wait_for_channel(ConsensusError::BlockNotFound(h(4)), h(6), query, independent,
+            let stale = resolve_channel(Ok(None), query, independent, |_| panic!("request cannot yield"),
                 |_| Err(io::ErrorKind::WouldBlock.into()));
             assert_eq!(stale.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            let ready = resolve_channel(Ok(Some([9; 2592])), query, independent, |_| unreachable!(), |_| unreachable!());
+            assert_eq!(ready.unwrap(), Some([9; 2592]));
+        }
+    }
+
+    #[test]
+    fn only_an_independent_local_read_can_yield_to_a_sibling_before_request() {
+        use kaspa_consensus_core::errors::consensus::HistoryReadV1 as H;
+        let h = Hash64::from_u64_word;
+        let query = ChannelQuery { assignment: h(1), seat: 2, purpose: 1, commitment: h(3), block: h(4) };
+        let pending = |kind| Err(ConsensusError::History(kind, "waiting".into()).into_history_io_v1());
+        for kind in [H::GenerationChanged, H::Interrupted, H::InvalidData] {
+            assert!(resolve_channel(pending(kind), query, true, |_| unreachable!(), |_| unreachable!()).is_err());
+        }
+        assert!(resolve_channel(pending(H::Storage), query, false, |_| unreachable!(), |_| unreachable!()).is_err());
+        // Non-poll callers have no other candidate and must propagate the wait.
+        assert!(resolve_channel(pending(H::Storage), query, true, Err, |_| unreachable!()).is_err());
+        for (stable, sibling) in [(false, false), (true, false), (true, true)] {
+            let mut windows = turns::LeaseReads::default();
+            let first = windows.probe_with_reads(Ok(()), || unreachable!(), |_, reads| {
+                let opening = resolve_channel(pending(H::Memory), query, true, |err| reads.defer(err, || {
+                    if stable { Ok(()) } else { Err(io::Error::new(io::ErrorKind::WouldBlock, "stale")) }
+                }), |_| unreachable!())?;
+                Ok(opening.is_some())
+            });
+            if !stable {
+                assert_eq!(first.unwrap_err().to_string(), "stale");
+                continue;
+            }
+            assert!(!first.unwrap());
+            assert_eq!(windows.probe(Ok(()), || unreachable!(), |_| Ok(sibling)).unwrap(), sibling);
+            assert_eq!(windows.finish().is_ok(), sibling);
         }
     }
 

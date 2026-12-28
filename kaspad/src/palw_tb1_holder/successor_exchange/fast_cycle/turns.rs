@@ -57,15 +57,33 @@ impl LeaseReads {
         current: impl FnOnce() -> io::Result<()>,
         poll: impl FnOnce(&T) -> io::Result<bool>,
     ) -> io::Result<bool> {
+        self.probe_with_reads(snapshot, current, |view, _| poll(view))
+    }
+
+    // Only call at a read boundary. A wait returned by the subsequent
+    // action (including a request to a peer) always propagates directly.
+    pub(super) fn defer(&mut self, error: io::Error, current: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+        if error.kind() != io::ErrorKind::WouldBlock {
+            return Err(error);
+        }
+        current()?;
+        self.0.get_or_insert(error);
+        Ok(())
+    }
+
+    pub(super) fn probe_with_reads<T>(
+        &mut self,
+        snapshot: io::Result<T>,
+        current: impl FnOnce() -> io::Result<()>,
+        poll: impl FnOnce(&T, &mut Self) -> io::Result<bool>,
+    ) -> io::Result<bool> {
         match snapshot {
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                current()?;
-                self.0.get_or_insert(error);
+            Err(error) => {
+                self.defer(error, current)?;
                 Ok(false)
             }
-            Err(error) => Err(error),
             Ok(view) => {
-                let acted = poll(&view)?;
+                let acted = poll(&view, self)?;
                 if acted {
                     self.0 = None;
                 }

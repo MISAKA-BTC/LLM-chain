@@ -22,7 +22,7 @@ fn invalid() -> io::Error {
 }
 
 impl Query {
-    fn valid(self) -> bool {
+    pub(super) fn valid(self) -> bool {
         self.seat < 4
             && usize::from(self.purpose) < RecoveryPurpose::ORDERED.len()
             && ![self.assignment, self.commitment, self.block].contains(&Hash64::default())

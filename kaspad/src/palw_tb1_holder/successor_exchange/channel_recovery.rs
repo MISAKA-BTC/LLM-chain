@@ -2,6 +2,7 @@
 //! the normal selected worker can enqueue demand. No credentials, private
 //! state or authority are sent to a peer or a network thread.
 mod body;
+pub(super) use body::read_role;
 mod prefetch;
 mod incoming;
 mod query;

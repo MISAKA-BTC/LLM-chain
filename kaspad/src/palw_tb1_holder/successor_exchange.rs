@@ -1496,8 +1496,7 @@ impl Exchange {
         epoch: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch,
         purpose: RecoveryPurpose, seat: usize, view: (Hash64, u64), peers: [SocketAddr; 4], local: usize,
     ) -> io::Result<ml_dsa_87::MLDSA87VerificationKey> {
-        use kaspa_consensus_core::{palw_tb1::common_keys::{CommonDutyKeyBinding, channel_commitment},
-            subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
+        use kaspa_consensus_core::{errors::consensus::ConsensusError, palw_tb1::common_keys::channel_commitment};
         let channels = epoch.channels.get(seat).ok_or(io::ErrorKind::InvalidInput)?;
         let commitment = channels[purpose.ordinal() as usize];
         let cache = format!("channel-{commitment}.pub");
@@ -1520,28 +1519,19 @@ impl Exchange {
             && channel_commitment(&key) == commitment {
             return Ok(ml_dsa_87::MLDSA87VerificationKey::new(key));
         }
-        let block = match native.get_block(epoch.key_blocks[seat]) {
-            Ok(block) => block,
-            Err(error @ kaspa_consensus_core::errors::consensus::ConsensusError::BlockNotFound(hash))
-                if hash == epoch.key_blocks[seat] && hash != view.0 && self.settings.recovers_channels() =>
-            {
+        let query = channel_recovery::Query {
+            assignment: epoch.assignment, seat: seat as u8, purpose: purpose.ordinal() as u8, commitment,
+            block: epoch.key_blocks[seat],
+        };
+        let Some(key) = channel_recovery::read_role(native, view.0, query, &epoch.keys[seat], channels)? else {
+            if self.settings.recovers_channels() {
                 handover_votes::current(native, view.0, view.1)?;
-                let query = channel_recovery::Query {
-                    assignment: epoch.assignment, seat: seat as u8, purpose: purpose.ordinal() as u8, commitment, block: hash,
-                };
                 if self.settings.request_channel(query, view.1, peers, local)? {
                     return Err(io::ErrorKind::WouldBlock.into());
                 }
-                return Err(io::Error::other(error));
             }
-            Err(error) => return Err(io::Error::other(error)),
+            return Err(io::Error::other(ConsensusError::BlockNotFound(query.block)));
         };
-        if block.hash() != epoch.key_blocks[seat] {
-            return Err(io::Error::other("missing selected TB1 key block"));
-        }
-        let key = block.transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE)
-            .find_map(|tx| CommonDutyKeyBinding::open_role_channel(&tx.payload, epoch.assignment, seat as u8, purpose, &epoch.keys[seat], channels))
-            .ok_or_else(|| io::Error::other("selected TB1 channel opening unavailable"))?;
         handover_votes::current(native, view.0, view.1)?;
         retain_once(&self.root, &cache, &key)?;
         handover_votes::current(native, view.0, view.1)?;
