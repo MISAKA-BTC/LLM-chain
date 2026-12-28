@@ -77,6 +77,8 @@ mod exec_refill;
 mod template_pool;
 mod pool_view;
 mod admission;
+#[cfg(feature = "evm")]
+mod pq_work;
 #[cfg(test)]
 mod parent_admission_tests;
 pub(crate) use pool_view::PoolView;
@@ -99,6 +101,8 @@ pub struct MiningManager {
     // kaspa-pq EVM Lane v0.4 (§15/§16): the EVM tx pool, SEPARATE from the UTXO
     // mempool (§14.1 budget isolation). Fills the node's own template payload.
     evm_mempool: RwLock<crate::evm_mempool::EvmMempool>,
+    #[cfg(feature = "evm")]
+    pq_work: pq_work::Work,
     // §8.2 / §16: the miner's declared EVM coinbase (`--evm-fee-recipient`) —
     // claims the priority fees of this node's own payload txs on acceptance.
     // Zero (None) burns nothing but credits the zero address; set it on miners.
@@ -378,7 +382,10 @@ impl MiningManager {
         // by `evm_tx_admission_receiver()`. Dropping the initial receiver is fine —
         // `send` with no receivers is a harmless `Err` we ignore at the fire site.
         let (evm_tx_admission_tx, _) = broadcast::channel(EVM_TX_ADMISSION_CHANNEL_CAP);
-        Self { consensus_owner: None, template_revision: Default::default(), selected_acceptance: Default::default(), selected_profile: Default::default(), original_turn: Default::default(), config, block_template_cache, mempool, evm_mempool, evm_fee_recipient, counters, evm_tx_admission_tx }
+        Self { consensus_owner: None, template_revision: Default::default(), selected_acceptance: Default::default(), selected_profile: Default::default(), original_turn: Default::default(), config, block_template_cache, mempool, evm_mempool,
+            #[cfg(feature = "evm")]
+            pq_work: Default::default(),
+            evm_fee_recipient, counters, evm_tx_admission_tx }
     }
 
     /// kaspa-pq EVM Lane v0.4 (§16): admit a raw EIP-2718 EVM transaction into
@@ -2243,13 +2250,27 @@ impl MiningManagerProxy {
     ) -> Result<kaspa_hashes::EvmH256, crate::evm_mempool::EvmMempoolError> {
         use crate::evm_mempool::EvmMempoolError;
         let daa = context.daa;
-        let (info, permit) = checked_pq_admission(api, view, &raw, context, sender_state, |permit, context| {
+        let selected = PoolView::at_generation(api, view.generation);
+        if raw.len() > kaspa_consensus_core::pq_accounts::call_limit() {
+            return Err(EvmMempoolError::Inadmissible("PQ envelope exceeds the payload budget".into()));
+        }
+        // Keep the lease through insertion, including the last generation check.
+        let (info, permit, _lease) = checked_pq_admission(api, view, &raw, context, sender_state, |permit, context| {
+            let lease = self.inner.pq_work.begin(&context, raw.len())?;
+            let hash = kaspa_evm::tx::tx_hash(&raw);
+            let duplicate = self.inner.evm_mempool.read().current_pq_duplicate(hash, &raw, permit, sender_state, unix_now() / 1000);
+            if !selected.current(&self.inner) {
+                return Err(EvmMempoolError::StateUnavailable("EVM publication changed before verification".into()));
+            }
+            if let Some(reason) = duplicate {
+                return Err(reason);
+            }
             let info = kaspa_evm::tx::admit_pq_tx_info(&raw, |owner, sender| {
                 (permit.binding() == (owner, sender)).then_some(context)
             }).map_err(|e| EvmMempoolError::Inadmissible(e.to_string()))?;
-            Ok((info, permit))
+            Ok((info, permit, lease))
         })?;
-        self.inner.insert_evm(raw, info, sender_state, Some(PoolView::at_generation(api, view.generation)), Some((permit, daa)))
+        self.inner.insert_evm(raw, info, sender_state, Some(selected), Some((permit, daa)))
     }
 
     /// The legacy decision and any RPC balance were read before decoding.
@@ -3221,6 +3242,42 @@ mod evm_selected_pending_tests {
             None, Some((permit, 12)),
         ).unwrap();
         (manager, branch, sender, hash)
+    }
+
+    #[cfg(feature = "evm")]
+    #[test]
+    fn current_pq_duplicate_never_renews_or_reuses_a_sibling_authority() {
+        use crate::evm_mempool::{EvmMempoolError, EVM_MEMPOOL_TX_TTL_SECS};
+        let (manager, mut branch, _, hash) = pending();
+        let pool = manager.evm_mempool.read();
+        let now = unix_now() / 1000;
+        let mut raw = pool.get_raw(&hash).unwrap();
+        let permit = Permit::for_context(&branch.context(), &raw).unwrap();
+        assert_eq!(pool.current_pq_duplicate(hash, &raw, permit, None, now), Some(EvmMempoolError::Duplicate(hash)));
+        assert!(matches!(pool.current_pq_duplicate(hash, &raw, permit, Some((5, 0)), now), Some(EvmMempoolError::Unaffordable { .. })));
+        assert_eq!(pool.current_pq_duplicate(hash, &raw, permit, None, now + EVM_MEMPOOL_TX_TTL_SECS + 1), None);
+        branch.key += 1;
+        assert_eq!(pool.current_pq_duplicate(hash, &raw, Permit::for_context(&branch.context(), &raw).unwrap(), None, now), None);
+        raw.push(1);
+        assert_eq!(pool.current_pq_duplicate(hash, &raw, permit, None, now), None);
+    }
+
+    #[cfg(feature = "evm")]
+    #[test]
+    fn busy_pq_sender_is_retryable_without_touching_selected_pending() {
+        use crate::evm_mempool::EvmMempoolError;
+        let (manager, branch, _, hash) = pending();
+        let proxy = MiningManagerProxy::new(Arc::new(manager));
+        let raw = proxy.inner.evm_mempool.read().get_raw(&hash).unwrap();
+        let view = branch.pq_evm_pool_view(&[]).unwrap().unwrap();
+        let _lease = proxy.inner.pq_work.begin(&branch.context(), raw.len()).unwrap();
+        for state in [None, Some((5, u128::MAX))] {
+            assert!(matches!(
+                proxy.submit_pq_evm_transaction(&branch, &view, raw.clone(), branch.context(), state),
+                Err(EvmMempoolError::StateUnavailable(_))
+            ));
+        }
+        assert_eq!(proxy.inner.evm_mempool.read().get_raw(&hash), Some(raw));
     }
 
     impl kaspa_consensusmanager::ConsensusCtl for Branch {

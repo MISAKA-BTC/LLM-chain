@@ -91,6 +91,17 @@ pub struct PendingEvmTx {
 }
 
 impl PendingEvmTx {
+    // Same EIP-1559 up-front gas reservation the selector deducts.
+    fn check_gas_reservation(&self, balance: u128) -> Result<(), EvmMempoolError> {
+        if balance < (self.gas_limit as u128).saturating_mul(self.max_fee_per_gas) {
+            return Err(EvmMempoolError::Unaffordable {
+                reason: "committed balance below the up-front gas reservation",
+                hash: self.hash,
+            });
+        }
+        Ok(())
+    }
+
     /// The miner's effective per-gas tip at `base_fee` (EIP-1559): `min(priority,
     /// max_fee − base_fee)`. A high-`max_fee` zero-tip tx scores 0 here, so it can
     /// never outrank a paying tx in template selection.
@@ -360,6 +371,25 @@ impl EvmMempool {
         self.txs.contains_key(hash)
     }
 
+    /// Only after the current nonce and deadline check. A stale authority,
+    /// unknown hash, changed witness or expired pool row requires full admission.
+    /// This lookup cannot insert, renew TTL or return an acceptance.
+    #[cfg(feature = "evm")]
+    pub(crate) fn current_pq_duplicate(
+        &self, hash: EvmH256, raw: &[u8], permit: Permit, state: Option<(u64, u128)>, now: u64,
+    ) -> Option<EvmMempoolError> {
+        let tx = self.txs.get(&hash)?;
+        if self.permits.get(&hash) != Some(&permit) || tx.raw.as_slice() != raw
+            || now.saturating_sub(tx.added_at) > EVM_MEMPOOL_TX_TTL_SECS
+        {
+            return None;
+        }
+        if let Some((_, balance)) = state && let Err(error) = tx.check_gas_reservation(balance) {
+            return Some(error);
+        }
+        Some(EvmMempoolError::Duplicate(hash))
+    }
+
     /// Lookup only. Callers still need to reconcile this sender before serving bytes.
     pub(crate) fn pending_sender(&self, hash: &EvmH256) -> Option<EvmAddress> {
         self.txs.get(hash).map(|tx| tx.sender)
@@ -578,15 +608,7 @@ impl EvmMempool {
             if (!is_replacement || authority.is_some()) && let Some(reason) = nonce_refusal(tx.nonce, state_nonce) {
                 return Err(EvmMempoolError::Unaffordable { reason, hash: tx.hash });
             }
-            // Same EIP-1559 up-front gas reservation the selector deducts (value
-            // transfers ignored ⇒ lenient: never rejects a tx execution would accept).
-            let gas_reservation = (tx.gas_limit as u128).saturating_mul(tx.max_fee_per_gas);
-            if balance < gas_reservation {
-                return Err(EvmMempoolError::Unaffordable {
-                    reason: "committed balance below the up-front gas reservation",
-                    hash: tx.hash,
-                });
-            }
+            tx.check_gas_reservation(balance)?;
         }
         let hash = self.insert_checked(tx, stale)?;
         if let Some((permit, _)) = authority {
