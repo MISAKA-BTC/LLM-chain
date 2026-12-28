@@ -18,7 +18,7 @@ use kaspa_consensus_core::{
 use kaspa_consensus_notify::{root::ConsensusNotificationRoot, service::NotifyService};
 use kaspa_core::{chain_participation::ChainParticipationGate, core::Core, debug, info, warn};
 use kaspa_core::{kaspad_env::version, task::tick::TickService};
-use kaspa_database::prelude::{CachePolicy, RocksDbPreset};
+use kaspa_database::prelude::RocksDbPreset;
 use kaspa_grpc_server::service::GrpcService;
 use kaspa_notify::{address::tracker::Tracker, subscription::context::SubscriptionContext};
 use kaspa_p2p_lib::Hub;
@@ -31,12 +31,12 @@ use kaspa_utils_tower::counters::TowerConnectionCounters;
 
 use kaspa_addressmanager::AddressManager;
 use kaspa_consensus::{
-    consensus::factory::MultiConsensusManagementStore, model::stores::headers::DbHeadersStore, pipeline::monitor::ConsensusMonitor,
-};
-use kaspa_consensus::{
-    consensus::factory::{Factory as ConsensusFactory, LATEST_DB_VERSION, PRE_GC2_COMPACTION_DB_VERSION, PRE_GC2_HEADER_DB_VERSION, UNTAGGED_UTXO_STATE_DB_VERSION},
+    consensus::factory::{
+        Factory as ConsensusFactory, LATEST_DB_VERSION, MultiConsensusManagementStore, PRE_GC2_COMPACTION_DB_VERSION,
+        PRE_GC2_HEADER_DB_VERSION, UNTAGGED_UTXO_STATE_DB_VERSION,
+    },
     params::{OverrideParams, Params},
-    pipeline::ProcessingCounters,
+    pipeline::{ProcessingCounters, monitor::ConsensusMonitor},
 };
 use kaspa_consensusmanager::ConsensusManager;
 use kaspa_core::task::runtime::AsyncRuntime;
@@ -1037,11 +1037,9 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
             exit(1);
         });
 
-    // Check the writer format before genesis inspection or any automatic
-    // reset/deletion path. An unsupported version is never a reason to delete
-    // or relabel data: only v8 through v11 can enter the normal startup path.
-    // The v8 → v9 transition only tags future accumulator rows; the v8 rows
-    // remain readable and no consensus or UTXO database is rewritten here.
+    // Reject unsupported formats before inspecting consensus files. For existing
+    // generations, verify the active genesis and obtain any mode-change consent
+    // before making the management version incompatible with older binaries.
     {
         let mut management = MultiConsensusManagementStore::open_for_startup(meta_db.clone(), &consensus_db_dir)
             .unwrap_or_else(|error| {
@@ -1060,10 +1058,20 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
             );
             exit(1);
         }
-        let upgraded = management.prepare_writable_version().unwrap_or_else(|error| {
-            println!("Cannot durably prepare the node database writer version: {error}. Startup stopped before consensus writes.");
-            exit(1);
-        });
+        let upgraded = management
+            .prepare_writable_for_startup(&consensus_db_dir, config.genesis.hash, wal_dir.as_deref(), |previously_archival| {
+                if previously_archival && !config.is_archival {
+                    get_user_approval_or_exit(
+                        "--archival is set to false although the node was previously archival. Proceeding may delete archived data. Do you confirm? (y/n)",
+                        args.yes,
+                    );
+                }
+                Ok(())
+            })
+            .unwrap_or_else(|error| {
+                eprintln!("Cannot verify the active generation or prepare the node database writer version: {error}. Startup stopped before consensus writes.");
+                exit(1);
+            });
         if upgraded {
             info!(
                 "Node database metadata upgraded from version {version} to {LATEST_DB_VERSION}; \
@@ -1071,55 +1079,6 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
                  Keep the latest independent signature and exposure journals."
             );
         }
-    }
-
-    // A missing genesis can also mean an interrupted import or the wrong
-    // network directory. Never reinterpret it as consent to delete generations.
-    let management = MultiConsensusManagementStore::open_existing(meta_db.clone());
-    if let Some(dir_name) = management.active_consensus_dir_name().unwrap_or_else(|error| {
-        eprintln!("Cannot identify the active consensus directory: {error}. Existing data has been preserved.");
-        exit(1);
-    }) {
-        let active_dir = consensus_db_dir.join(dir_name);
-        if !fs::symlink_metadata(&active_dir).is_ok_and(|stat| stat.is_dir()) {
-            eprintln!("Active consensus directory is unavailable or is a link. Existing data has been preserved.");
-            exit(1);
-        }
-        let consensus_db = kaspa_database::prelude::ConnBuilder::default()
-            .with_create_if_missing(false)
-            .with_db_path(active_dir)
-            .with_files_limit(1)
-            .with_preset(rocksdb_preset)
-            .with_wal_dir(wal_dir.clone())
-            .with_cache_budget(cache_budget)
-            .try_build()
-            .unwrap_or_else(|error| {
-                eprintln!("Cannot open the active generation for genesis inspection: {error}. Existing data has been preserved.");
-                exit(1);
-            });
-        let headers_store = DbHeadersStore::new(consensus_db, CachePolicy::Empty, CachePolicy::Empty);
-        match headers_store.has(config.genesis.hash) {
-            Ok(true) => debug!("Genesis is found in active consensus DB. No action needed."),
-            Ok(false) => {
-                eprintln!("Genesis not found in active consensus DB. Verify the network and generation or restore a matching stopped backup. Existing data has been preserved.");
-                exit(1);
-            }
-            Err(error) => {
-                eprintln!("Cannot inspect the active genesis: {error}. Existing data has been preserved.");
-                exit(1);
-            }
-        }
-    }
-    let previously_archival = management.is_archival_node().unwrap_or_else(|error| {
-        eprintln!("Cannot verify the previous archival mode: {error}. Existing data has been preserved.");
-        exit(1);
-    });
-    drop(management);
-    if !args.archival && previously_archival {
-        get_user_approval_or_exit(
-            "--archival is set to false although the node was previously archival. Proceeding may delete archived data. Do you confirm? (y/n)",
-            args.yes,
-        );
     }
 
     let connect_peers = args.connect_peers.iter().map(|x| x.normalize(config.default_p2p_port())).collect::<Vec<_>>();
