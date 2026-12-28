@@ -132,20 +132,22 @@ fn compare(rows: [&Value; 3]) -> Value {
             }
         }
     }
-    let registries = rows.map(|r| {
-        let values: Vec<_> = r["claims"]
-            .as_array()?
-            .iter()
-            .map(|claim| {
-                let registry = &claim["gc2Execution"]["registryAtParent"];
-                registry.is_object().then(|| json!({"claim":claim["claim"],"registry":registry}))
-            })
-            .collect::<Option<_>>()?;
-        Some(Value::Array(values))
-    });
-    let registry = match &registries {
-        [Some(a), Some(b), Some(c)] => section([a, b, c]),
-        _ => "unobserved",
+    let observations = |field: &str| {
+        let values = rows.map(|r| {
+            let values: Vec<_> = r["claims"]
+                .as_array()?
+                .iter()
+                .map(|claim| {
+                    let observation = &claim["gc2Execution"][field];
+                    observation.is_object().then(|| json!({"claim":claim["claim"],"observation":observation}))
+                })
+                .collect::<Option<_>>()?;
+            Some(Value::Array(values))
+        });
+        match &values {
+            [Some(a), Some(b), Some(c)] => section([a, b, c]),
+            _ => "unobserved",
+        }
     };
     let target = if rows.iter().all(|r| r["targetConfigured"] == false) {
         "notRequested"
@@ -154,7 +156,8 @@ fn compare(rows: [&Value; 3]) -> Value {
     } else {
         section(rows.map(|r| &r["target"]))
     };
-    json!({"scope":scope,"status":"sameSnapshot","modelRegistry":registry,"jobsAndDuties":section(jobs.each_ref()),
+    json!({"scope":scope,"status":"sameSnapshot","modelRegistry":observations("registryAtParent"),
+        "executionContracts":observations("executionContract"),"jobsAndDuties":section(jobs.each_ref()),
         "claimsAndRewards":section(rows.map(|r| &r["claims"])),"followOnTarget":target,
         "servicePayments":compare_service(rows.map(|r| &r["serviceIncome"]))})
 }
@@ -260,6 +263,23 @@ mod tests {
             "serviceIncome":{"recipient":"r","status":"observed","selectedBlock":"later","selectedDaa":"9007199254740996",
                 "nativePostStateRoot":"u","importEpoch":n.to_string(),"virtualGeneration":(n+7).to_string(),
                 "verifiedPayments":[{"incomeId":"i","sourceLive":true,"importEpoch":n.to_string()}]}})
+    }
+
+    #[test]
+    fn matching_registry_does_not_substitute_for_the_original_execution_rule() {
+        let mut a = report(1);
+        let mut b = report(2);
+        let mut c = report(3);
+        for row in [&mut a, &mut b] {
+            row["claims"][0]["gc2Execution"]["executionContract"] = json!({"rule":"old"});
+        }
+        assert_eq!(compare([&a, &b, &c])["executionContracts"], "unobserved");
+        c["claims"][0]["gc2Execution"]["executionContract"] = json!({"rule":"new"});
+        let different = compare([&a, &b, &c]);
+        assert_eq!(different["modelRegistry"], "sameObservation");
+        assert_eq!(different["executionContracts"], "differentObservation");
+        c["claims"][0]["gc2Execution"]["executionContract"]["rule"] = json!("old");
+        assert_eq!(compare([&a, &b, &c])["executionContracts"], "sameObservation");
     }
 
     #[test]
