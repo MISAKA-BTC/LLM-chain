@@ -2,6 +2,7 @@
 //! immutable event rows and each nonce step, including intermediate
 //! changes to one account within a block. No scan of unrelated history.
 use super::*;
+mod book;
 
 const INVALID: PalwStateV2Error = DeltaMismatch("market delta does not match its selected block");
 type Checked<T> = Result<T, PalwStateV2Error>;
@@ -19,6 +20,7 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn check(
     point: PalwBlockContextV2,
     entries: &[PalwDeltaEntryV2],
 ) -> Checked<()> {
+    let mut releases = book::Releases::default();
     for entry in entries {
         let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old, new } = entry else { continue };
         if !key.starts_with(b"MOE3") {
@@ -30,6 +32,7 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn check(
             if key.len() != 128 || prev.checked_add(1) != Some(record::<u64>(new)?) {
                 return Err(INVALID);
             }
+            releases.nonce(key)?;
             continue;
         }
         if let Some(key) = key.strip_prefix(b"MOE3A") {
@@ -39,11 +42,15 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn check(
             }
             continue;
         }
-        if let Some(key) = key.strip_prefix(CLOSE) {
-            let ((block, model, period, root), _, _): Receipt = record(new)?;
+        if let Some(key) = key.strip_prefix(OPEN) {
+            releases.open(child, point, hash(key)?, old, new)?;
+        } else if let Some(key) = key.strip_prefix(CLOSE) {
+            let close: Receipt = record(new)?;
+            let (block, model, period, root) = close.0;
             if old.is_some() || block != point.block || receipt_id(block, model, period, root) != hash(key)? {
                 return Err(INVALID);
             }
+            releases.close(hash(key)?, close)?;
         } else if let Some(key) = key.strip_prefix(CANCEL) {
             let (block, tx): (Hash64, Hash64) = record(new)?;
             let target = hash(key)?;
@@ -56,10 +63,13 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn check(
             {
                 return Err(INVALID);
             }
+            releases.cancel(target, tx)?;
         } else if let Some(key) = key.strip_prefix(FILL) {
-            let ((receipt, _, _), _): Outcome = record(new)?;
+            let outcome: Outcome = record(new)?;
+            let receipt = outcome.0.0;
             let r = child.kernel_route.as_ref().ok_or(INVALID)?;
-            let ((block, model, period, root), _, _): Receipt = r.aux_row(TABLE, &index(CLOSE, receipt)).ok_or(INVALID)?;
+            let close: Receipt = r.aux_row(TABLE, &index(CLOSE, receipt)).ok_or(INVALID)?;
+            let (block, model, period, root) = close.0;
             let order = hash(key)?;
             if old.is_some()
                 || block != point.block
@@ -68,11 +78,12 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn check(
             {
                 return Err(INVALID);
             }
+            releases.fill(order, outcome, close)?;
         } else {
             venue::check_replayed_trade(child, point, key, old, new)?;
         }
     }
-    Ok(())
+    releases.finish()
 }
 
 #[cfg(test)]
@@ -97,16 +108,20 @@ mod tests {
             old: a.map(|v| borsh::to_vec(&v).unwrap()),
             new: Some(borsh::to_vec(&b).unwrap()),
         };
+        let pending: Pending = ((h(5), h(6), venue::ROUND_BASE, true), (101, 2, 2000, 10000), (20, false));
         let entries = vec![
             nonce(None, 1),
-            nonce(Some(1), 2),
+            PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: index(OPEN, h(8)), old: Some(borsh::to_vec(&pending).unwrap()), new: None },
             PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: cancel, old: None, new: Some(body) },
+            nonce(Some(1), 2),
         ];
         let persisted: Vec<PalwDeltaEntryV2> = borsh::from_slice(&borsh::to_vec(&entries).unwrap()).unwrap();
         check(&child, point, &persisted).unwrap();
         assert!(check(&child, PalwBlockContextV2 { block: h(11), ..point }, &persisted).is_err());
         assert!(check(&child, point, &[nonce(None, 2)]).is_err());
         assert!(check(&child, point, &[nonce(Some(u64::MAX), 0)]).is_err());
+        assert!(check(&child, point, &persisted[2..]).is_err());
+        assert!(check(&child, point, &persisted[..3]).is_err());
         let root = child.state_root();
         for row in persisted.iter().rev() {
             apply_delta_entry(&mut child, row, true).unwrap();
@@ -117,5 +132,19 @@ mod tests {
         }
         check(&child, point, &persisted).unwrap();
         assert_eq!(child.state_root(), root);
+
+        let mut replacement = persisted;
+        let replace = |id, owner| {
+            let mut next = pending;
+            next.0.1 = owner;
+            next.1.0 = 99;
+            PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: index(OPEN, id), old: None, new: Some(borsh::to_vec(&next).unwrap()) }
+        };
+        replacement.insert(3, replace(h(9), h(6)));
+        check(&child, point, &replacement).unwrap();
+        replacement[3] = replace(h(9), h(7));
+        assert!(check(&child, point, &replacement).is_err());
+        replacement[3] = replace(h(12), h(6));
+        assert!(check(&child, point, &replacement).is_err());
     }
 }

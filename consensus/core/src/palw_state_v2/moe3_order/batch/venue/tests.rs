@@ -305,6 +305,35 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         let before = fork.state.state_root();
         let cut = fork.entries.len();
         advance_selected(&views, &mut fork, &ctx(13), p, 500 + ROUND_MS).unwrap();
+        // The same authenticated receipt can have several fills. Verify the
+        // old reservation bytes even though none survive in the child book.
+        let journal = &fork.entries[cut..];
+        let replay = |delta: &[PalwDeltaEntryV2]| checkpoint::check_replay(&fork.state, ctx(13), delta);
+        replay(journal).unwrap();
+        let copy = || borsh::from_slice::<Vec<PalwDeltaEntryV2>>(&borsh::to_vec(&journal).unwrap()).unwrap();
+        let mut missing = copy();
+        missing.retain(|e| !matches!(e, PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, .. } if key.starts_with(CLOSE)));
+        assert!(replay(&missing).is_err());
+        for (prefix, order) in [(OPEN, h(702)), (FILL, h(700)), (CLOSE, h(0))] {
+            let mut changed = copy();
+            for e in &mut changed {
+                let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old, new } = e else { continue };
+                if prefix == OPEN && *key == index(OPEN, order) {
+                    let mut row = decode(old.as_deref().unwrap()).unwrap();
+                    row.1.0 -= 1;
+                    *old = Some(borsh::to_vec(&row).unwrap());
+                } else if prefix == FILL && *key == index(FILL, order) {
+                    let mut row: Outcome = borsh::from_slice(new.as_deref().unwrap()).unwrap();
+                    row.1.3 += 1;
+                    *new = Some(borsh::to_vec(&row).unwrap());
+                } else if prefix == CLOSE && key.starts_with(CLOSE) {
+                    let mut row: Receipt = borsh::from_slice(new.as_deref().unwrap()).unwrap();
+                    row.1.1 += 1;
+                    *new = Some(borsh::to_vec(&row).unwrap());
+                }
+            }
+            assert!(replay(&changed).is_err());
+        }
         let validate = |s: &PalwChainStateV2| check_snapshot(db(s).unwrap(), &BTreeSet::new(), None).unwrap();
         validate(&fork.state);
         let r = db(&fork.state).unwrap();
@@ -346,7 +375,9 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         // The pool can sell a lot even with no matched user pair.
         let mut fork = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
         accept_order(&mut fork, &ctx(12), limit(ROUND_BASE, true, 105, 1, 0), a, h(703)).unwrap();
+        let cut = fork.entries.len();
         advance_selected(&views, &mut fork, &ctx(13), p, 500 + ROUND_MS).unwrap();
+        checkpoint::check_replay(&fork.state, ctx(13), &fork.entries[cut..]).unwrap();
         let r = db(&fork.state).unwrap();
         let ((receipt, _, _), _): Outcome = read(r, FILL, h(703)).unwrap().unwrap();
         let close: Receipt = read(r, CLOSE, receipt).unwrap().unwrap();
@@ -413,6 +444,7 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         assert!(fork.state.preview_batch_limit(p, change(h(51), false, 3, 1), s, 13, Some(1)).unwrap().is_some());
         accept_order(&mut fork, &ctx(13), change(h(51), false, 3, 1), s, h(61)).unwrap();
         accept_order(&mut fork, &ctx(13), change(h(52), true, 2, 1), a, h(62)).unwrap();
+        checkpoint::check_replay(&fork.state, ctx(13), &fork.entries).unwrap();
         assert_eq!(open_count(&fork.state), 2);
         assert_eq!(fork.state.moe3_wallet_atoms(model, s), 97);
         assert!(fork.state.batch_order_owned_by(model, h(61), s, last));
@@ -835,6 +867,7 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         assert!(b.state.selected_listing_accepts(p, cancel, 16).unwrap());
         let mut fork = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
         advance_selected(&views, &mut fork, &ctx(17), p, 500 + SWITCH_MS + 30_001).unwrap();
+        checkpoint::check_replay(&fork.state, ctx(17), &fork.entries).unwrap();
         assert!(!b.state.listing_clock_allows(p, cancel, 17, &fork.state.listing_status(model).unwrap()).unwrap());
         assert!(!fork.state.selected_listing_accepts(p, cancel, 17).unwrap());
     }
@@ -937,6 +970,7 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         assert!(fork.state.checked_resting_bid(p, model, s, h(610)).unwrap().is_none());
         assert!(fork.state.checked_resting_bid(p, h(99), a, h(610)).unwrap().is_none());
         accept_order(&mut fork, &ctx(16), limit(CONTINUOUS, false, 75, 1, 3), s, h(611)).unwrap();
+        checkpoint::check_replay(&fork.state, ctx(16), &fork.entries).unwrap();
         let root = fork.state.state_root();
         let later = fork.state.checked_auction_order(p, h(610)).unwrap();
         assert_eq!(later["executionSplit"], serde_json::json!({
@@ -953,6 +987,7 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
             advance_selected(&views, &mut closing, &ctx(18), p, 501 + SWITCH_MS).unwrap();
             let cancel = order(Side::Cancel { period: CONTINUOUS, target: h(610), nonce: 2 });
             accept_order(&mut closing, &ctx(18), cancel, a, h(612)).unwrap();
+            checkpoint::check_replay(&closing.state, ctx(18), &closing.entries).unwrap();
             let queue = palw_model_refund_payout_key_v1(&h(610));
             assert_eq!(closing.state.pending_payout(&queue).unwrap().amount, 8000);
             let closed = closing.state.checked_auction_order(p, h(610)).unwrap();
