@@ -350,6 +350,7 @@ impl Factory {
             bind_checked(db, token)?;
             let mut props = meta.props;
             trust::stage(&self.config.params, &mut props, true, |_, _| Err(invalid("cannot replace a live origin on reopen")))?;
+            trust::published(&self.config.params)?;
             Ok(())
         }).map_err(hold)
     }
@@ -837,6 +838,7 @@ impl Import {
             if publish {
                 store.recovery_batch(&after, None).map_err(availability::completed)?;
             }
+            trust::published(&factory.config.params)?;
             Ok(())
         }).map_err(hold)?;
         if let Some(prior) = &self.prior {
