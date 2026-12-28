@@ -46,6 +46,14 @@ pub enum Command {
     },
     /// Verify a detached freeze or recovery packet on the authenticated parent. Never sends.
     ReviewEmergency(account::Emergency),
+    /// Find retained operation IDs offline, without a key or RPC call.
+    Operations {
+        #[arg(long)]
+        owner: Hash64,
+        /// Last operation on the preceding page, in ascending hexadecimal order.
+        #[arg(long)]
+        after: Option<Hash64>,
+    },
     /// Inspect the original invocation without a signing key or submission authority.
     Receipt(outbox::Receipt),
     /// Fund a dual-authorized wallet auth assemble packet before Falcon enrollment.
@@ -175,6 +183,7 @@ impl Command {
                 println!("{}", faster_hex::hex_string(key.public()));
                 return Ok(());
             }
+            Self::Operations { owner, after } => return outbox::list_operations(ctx, *owner, *after),
             Self::Status { owner, .. } => *owner,
             Self::Receipt(receipt) => Some(receipt.owner),
             Self::ReviewEmergency(packet) => Some(packet.owner),
@@ -305,7 +314,7 @@ impl Command {
         };
         let check = || review.unchanged(&selected);
         match self {
-            Self::Generate { .. } | Self::Status { .. } | Self::Account(_) | Self::Receipt(_) | Self::ReviewEmergency(_) => unreachable!(),
+            Self::Generate { .. } | Self::Operations { .. } | Self::Status { .. } | Self::Account(_) | Self::Receipt(_) | Self::ReviewEmergency(_) => unreachable!(),
             Self::Prepare {
                 public, expires, ..
             } => {
@@ -397,15 +406,21 @@ impl Command {
                     }
                     Some(row)
                 } else { None };
+                let claim = migration::Claim::direct(destination, &data, value)?;
+                let migration = match claim {
+                    Some(claim) => Some(claim.review(&review, &selected).await?),
+                    None => None,
+                };
                 let recheck = || async {
                     if let Some(receiver) = &recipient {
                         review.unchanged(receiver).await?;
                     }
+                    if let Some(claim) = &claim
+                        && Some(claim.review(&review, &selected).await?) != migration
+                    {
+                        return Err(error("legacy POSITION changed during claim review"));
+                    }
                     check().await
-                };
-                let migration = match &m.legacy_position {
-                    Some(claim) => Some(claim.review(&review, &selected).await?),
-                    None => None,
                 };
                 let request = EvmRequest {
                     nonce: m.nonce,
@@ -433,7 +448,7 @@ impl Command {
                 let summary = || json!({
                     "nonce":m.nonce, "selected":pinned, "daa":daa, "owner":owner,
                     "nonceDecimal":m.nonce.to_string(), "expiresDaa":m.expires.to_string(),
-                    "legacyPosition":migration, "destination":faster_hex::hex_string(&destination),
+                    "legacyPosition":migration.map(|row|row.display(pinned)), "destination":faster_hex::hex_string(&destination),
                     "recipientOwner":m.recipient_owner, "valueWeiHex":faster_hex::hex_string(&value),
                     "recipientGeneration":recipient.as_ref().and_then(|r|r.account).map(|a|a.generation.to_string()),
                     "accountGeneration":account.generation.to_string(),"falconGeneration":prior.map(|b| b.generation.to_string()),
@@ -487,6 +502,7 @@ impl Command {
                     authority: selected.account.ok_or_else(|| error("missing reviewed Falcon authority"))?,
                     recipient: recipient.as_ref().and_then(|row| row.account.map(|a| (row.owner, a))),
                     expires: m.expires,
+                    position: migration,
                 });
                 let ledger = if let Some(row) = &recipient {
                     outbox::Outbox::open(
@@ -570,6 +586,13 @@ mod tests {
             let base = ["falcon", cmd, "--owner", owner.as_str()];
             Wallet::try_parse_from(base.into_iter().chain(args.iter().copied()))
         };
+        assert!(parse("operations", &[]).is_ok());
+        assert!(parse("operations", &["--after", &owner]).is_ok());
+        assert!(Wallet::try_parse_from(["falcon", "operations"]).is_err());
+        for flag in ["--remember", "--submit", "--resume", "--continue-funding"] {
+            assert!(parse("operations", &[flag]).is_err());
+        }
+        assert!(parse("operations", &["--secret", "key"]).is_err());
         assert!(parse("status", &["--at", &owner]).is_ok());
         assert!(Wallet::try_parse_from(["falcon", "status", "--at", &owner]).is_err());
         assert!(parse("receipt", &["--operation", &owner, "--remember"]).is_ok());

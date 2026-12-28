@@ -108,6 +108,28 @@ fn check_freeze_transition(prior: Option<Freeze>, current: Option<Freeze>, paren
     }
 }
 
+// Projection of a verified LMCAUTH1 tag 2 candidate only. The frozen
+// registry remains authoritative. There is no recovery window or fee grant
+// in this command and it does not install a successor.
+fn recovery_candidate(
+    network: Hash64, owner: Hash64, old: Authority, freeze: Freeze, daa: u64, keys: &[u8],
+) -> Result<serde_json::Value, CliError> {
+    use misaka_pq_auth::account::AccountPolicy;
+    if freeze.decision == Hash64::default() || freeze.boundary > daa {
+        return Err(error("recovery candidate needs an effective committed freeze"));
+    }
+    let prior = AccountPolicy {
+        owner, generation:old.generation, key_commitment:old.key_commitment, require_both_for_spend:old.dual_required,
+    };
+    let (next, _) = AccountPolicy::prepare(network, owner, Some(&prior), keys, old.dual_required)
+        .ok_or_else(|| error("invalid recovery candidate generation or keys"))?;
+    Ok(json!({"operation":"recover","priorGeneration":old.generation.to_string(),"preservesDualPolicy":true,
+        "freezeDecision":freeze.decision, "freezeEffectiveDaa":freeze.boundary.to_string(),
+        "candidateGeneration":next.generation.to_string(), "candidateKeyCommitment":next.key_commitment,
+        "candidateDualRequired":next.require_both_for_spend,
+        "verificationScope":"legacyAccountCommandOnly","independentOwnerRecoveryVerified":null}))
+}
+
 impl Emergency {
     pub(super) async fn inspect(&self, review: &Review<'_>) -> CliResult {
         if self.owner != review.owner || review.view.parent_daa < review.launch.activation_daa {
@@ -143,6 +165,7 @@ impl Emergency {
                     let header = kaspa_consensus_core::header::Header::try_from(&parent.header).map_err(error)?;
                     let chunks = votes.chunks_exact(1 + 29_792);
                     if !chunks.remainder().is_empty() || header.hash != signed_parent || parent.header.hash != signed_parent
+                        || kaspa_consensus_core::hashing::header::hash(&header) != signed_parent
                         || !parent.verbose_data.is_some_and(|v| v.hash == signed_parent && v.is_chain_block)
                         || record.boundary != boundary || record.decision != decision
                         || !context.authorizes_mldsa_freeze(header.daa_score, boundary,
@@ -170,8 +193,10 @@ impl Emergency {
                 }
                 registry.pq_account_command(review.daa, &body, |_| Ok(false)).map_err(error)?;
                 let old = latest.account.ok_or_else(|| error("missing pre-enrolled recovery policy"))?;
-                json!({"operation":"recover","priorGeneration":old.generation.to_string(),"preservesDualPolicy":true,
-                    "verificationScope":"legacyAccountCommandOnly","independentOwnerRecoveryVerified":null})
+                let freeze = Freeze::read(registry, &review.launch).map_err(error)?
+                    .ok_or_else(|| error("missing committed freeze for this recovery candidate"))?;
+                let start = 74 + KEY_PAIR_BYTES + 29_792;
+                recovery_candidate(latest.network, self.owner, old, freeze, review.daa, &body[start..start+KEY_PAIR_BYTES])?
             }
             _ => return Err(error("supply exactly one freeze certificate or recovery payload")),
         };
@@ -606,6 +631,26 @@ impl Review<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detached_recovery_candidate_keeps_the_frozen_policy_and_never_implies_activation() {
+        let h = Hash64::from_u64_word;
+        let freeze = Freeze { signed_parent:h(1), decision:h(2), roster_generation:3, boundary:9_007_199_254_740_993 };
+        let current = Authority { generation:u64::MAX-1, key_commitment:h(5), dual_required:true, falcon:None };
+        let keys = vec![19;KEY_PAIR_BYTES];
+        let inspect = |a,daa,k:&[u8]| recovery_candidate(h(6), h(7), a, freeze, daa, k);
+        assert!(inspect(current,freeze.boundary-1,&keys).is_err());
+        assert!(inspect(current,freeze.boundary,&keys[1..]).is_err());
+        assert!(inspect(Authority { generation:u64::MAX, ..current },freeze.boundary,&keys).is_err());
+        let doc = inspect(current,freeze.boundary,&keys).unwrap();
+        assert_eq!(doc["freezeDecision"],json!(freeze.decision));
+        assert_eq!(doc["freezeEffectiveDaa"],"9007199254740993");
+        assert_eq!(doc["candidateGeneration"],u64::MAX.to_string());
+        assert_eq!(doc["candidateDualRequired"],true);
+        assert!(doc["independentOwnerRecoveryVerified"].is_null());
+        let other = inspect(current,freeze.boundary,&vec![20;KEY_PAIR_BYTES]).unwrap();
+        assert_ne!(doc["candidateKeyCommitment"],other["candidateKeyCommitment"]);
+    }
 
     #[test]
     fn new_freeze_requires_its_signed_parent_and_future_boundary_but_committed_freeze_survives() {

@@ -1,8 +1,11 @@
 //! One original per genesis, full owner and operation sequence. The parent,
 //! transport, candidate bytes and deadline bind the review, not the slot.
 mod carrier;
+mod delivery;
 pub(super) use carrier::CarrierReview;
 mod inventory;
+mod operations;
+pub(super) use operations::list_operations;
 pub(in crate::paid_submission) use inventory::{account_fee_holds, account_slots};
 mod receipt;
 pub use receipt::Receipt;
@@ -34,6 +37,8 @@ pub(super) struct CallReview {
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub(super) recipient: Option<(Hash64, Authority)>,
     pub(super) expires: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) position: Option<migration::Inventory>,
 }
 
 impl CallReview {
@@ -142,7 +147,8 @@ fn status(directory: &Path, binding: Hash64) -> Result<&'static str, CliError> {
     let dispatch = marker("dispatch.json")?;
     let observed = marker("observed-delivery.json")?;
     let attempt = read::<Attempt>(&directory.join("attempt.json"), 4096)?;
-    if attempt.as_ref().is_some_and(|a| !dispatch || a.binding != binding || a.attempt != 1 || a.remaining != 0) {
+    if attempt.as_ref().is_some_and(|a| !dispatch || a.binding != binding || a.attempt != 1 || a.remaining != 0
+        || [a.selected, a.parent, a.root].contains(&Hash64::default())) {
         return Err(error("invalid account dispatch attempt"));
     }
     match (marker("ready.json")?, dispatch, marker("ack.json")?) {
@@ -222,6 +228,19 @@ impl Outbox {
             }
             let (original, header) = selected_carriage(review.node, prior.selected).await?;
             intent.slot_hold = prior.slot_hold;
+            if let Some(current) = &mut intent.call_review
+                && let Some(position) = current.position
+            {
+                let model = position.model();
+                if !original.state.moe3_legacy_market_migrated(model) || original.state.moe3_legacy_market_pending(model) {
+                    return Err(error("original legacy POSITION market was not ready"));
+                }
+                current.position = position.restore(
+                    prior.call_review.and_then(|c| c.position),
+                    original.state.model_position(&model, &position.holder),
+                    prior.selected == review.pinned,
+                )?;
+            }
             if prior.call_review.is_none() {
                 intent.call_review = None;
             }
@@ -305,7 +324,14 @@ impl Outbox {
         Ok((bytes, missing))
     }
 
+    fn writer(&self) -> Result<File, CliError> {
+        let file = File::options().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY).open(&self.directory).map_err(error)?;
+        misaka_input_reservations::shared::lock_payment_writer(&file).map_err(|_| error("account operation busy"))?;
+        Ok(file)
+    }
+
     pub(super) fn retain(&self, sign: impl FnOnce() -> Result<Vec<u8>, CliError>) -> Result<Vec<u8>, CliError> {
+        let _guard = self.writer()?;
         if !self.resumed {
             let Step::Fresh(pending) = self.journal.begin::<String>("signed", &self.intent, LIMIT)? else {
                 return Err(error("account signature already recorded"));
@@ -335,7 +361,7 @@ impl Outbox {
     pub(super) fn check_funding(&self, payload: &[u8]) -> CliResult {
         let binding = self.binding(&faster_hex::hex_string(payload))?;
         if self.intent.kind != Kind::Possession || self.intent.slot_hold != Some(1)
-            || self.delivery(binding)? != "signed-no-dispatch-evidence"
+            || status(&self.directory, binding)? != "signed-no-dispatch-evidence"
             || read::<Hash64>(&self.directory.join("funding-ready.json"), 4096)? != Some(binding)
             || read::<Hash64>(&self.directory.join("funding-claimed.json"), 4096)?.is_some()
         {
@@ -361,7 +387,8 @@ impl Outbox {
         let guard = File::open(&self.directory).map_err(error)?;
         misaka_input_reservations::shared::lock_payment_writer(&guard).map_err(|_| error("Falcon funding busy"))?;
         self.check_funding(payload)?;
-        self.verify_slot_at(root)?;
+        let binding = self.binding(&faster_hex::hex_string(payload))?;
+        self.consume_at(root, digest(&(binding, carrier))?)?;
         write_new_json(&self.directory.join("funding-claimed.json"), &carrier)?;
         std::fs::remove_file(self.directory.join("funding-ready.json")).map_err(error)?;
         guard.sync_all().map_err(error)
@@ -376,6 +403,10 @@ impl Outbox {
         {
             return Err(error("Falcon registration lacks its original funding link"));
         }
+        if let Some(id) = claimed {
+            let (payload, _) = self.read_original()?;
+            self.check_funding_consumption(self.binding(&faster_hex::hex_string(&payload))?, id)?;
+        }
         Ok(())
     }
 
@@ -388,6 +419,7 @@ impl Outbox {
     }
 
     pub(super) fn grant(&self, bytes: &[u8]) -> Result<Hash64, CliError> {
+        let _guard = self.writer()?;
         if self.intent.kind == Kind::Possession {
             return Err(error("a Falcon possession proof has no dispatch grant"));
         }
@@ -416,7 +448,7 @@ impl Outbox {
     }
 
     pub(super) fn delivery(&self, binding: Hash64) -> Result<&'static str, CliError> {
-        status(&self.directory, binding)
+        self.delivery_at(&crate::paid_submission::grant_inventory::root()?, binding)
     }
 
     pub(super) async fn check_call_history(
@@ -439,7 +471,15 @@ impl Outbox {
     // Endpoint-specific comparisons may change after a reorg. The fact
     // that these exact bytes were seen is never a new right to send them.
     fn remember_delivery(&self, binding: Hash64) -> CliResult {
-        self.delivery(binding)?;
+        self.remember_delivery_at(&crate::paid_submission::grant_inventory::root()?, binding)
+    }
+
+    fn remember_delivery_at(&self, root: &Path, binding: Hash64) -> CliResult {
+        let (original, _) = self.read_original()?;
+        if self.binding(&faster_hex::hex_string(&original))? != binding {
+            return Err(error("observed delivery differs from saved account bytes"));
+        }
+        self.retain_consumption(root, binding)?;
         crate::paid_submission::signing_journal::retain(&self.directory.join("observed-delivery.json"), &binding, 4096)?;
         // Retire the unused grant only after the durable observation. A
         // crash on either side of removal must keep the call ineligible.
@@ -460,8 +500,7 @@ impl Outbox {
             }
             receipt::check_saved_history(&self.directory, binding, self.intent.endpoint)?;
         }
-        self.intent.hold(false)?;
-        claim(&self.directory, binding)?;
+        self.claim_at(&crate::paid_submission::grant_inventory::root()?, binding)?;
         write_new_json(&self.directory.join("attempt.json"), &Attempt {
             binding, selected:review.pinned, root:review.view.state_root, parent:review.view.parent, attempt:1, remaining:0,
         })
@@ -471,6 +510,11 @@ impl Outbox {
         let guard = File::open(&self.directory).map_err(error)?;
         misaka_input_reservations::shared::lock_payment_writer(&guard)
             .map_err(|_| error("account acknowledgement busy; inspect original operation"))?;
+        self.require_completed(binding)?;
+        let attempt = read::<Attempt>(&self.directory.join("attempt.json"), 4096)?;
+        if attempt.is_none_or(|row| row.binding != binding) {
+            return Err(error("account acknowledgement lost its original dispatch"));
+        }
         write_new_json(&self.directory.join("ack.json"), &binding)
     }
 }
@@ -554,6 +598,11 @@ mod tests {
         assert!(ledger.claim_funding_at(&root,&raw,h(12)).is_err());
         std::fs::remove_file(directory.join("funding-claimed.json")).unwrap();
         assert!(ledger.claim_funding_at(&root,&raw,h(12)).is_err());
+        // Restoring the complete pre-fee directory cannot restore the opportunity.
+        let binding = ledger.binding(&faster_hex::hex_string(&raw)).unwrap();
+        write_new_json(&directory.join("funding-ready.json"), &binding).unwrap();
+        assert!(ledger.claim_funding_at(&root,&raw,h(12)).is_err());
+        assert!(ledger.claim_funding_at(&root,&raw,h(13)).is_err());
         assert!(!directory.join("ready.json").exists());
     }
 
@@ -598,12 +647,13 @@ mod tests {
         assert_eq!(restored.retain(|| panic!("unexpected signature")).unwrap(), raw);
         assert_eq!(restored.grant(&raw).unwrap(), binding);
         assert!(claim(&dir, binding).is_err());
-        restored.remember_delivery(binding).unwrap();
-        restored.remember_delivery(binding).unwrap();
-        assert_eq!(restored.delivery(binding).unwrap(), "dispatch-outcome-unknown");
-        assert!(restored.remember_delivery(h(99)).is_err());
+        let root = tmp.path().join("book");
+        restored.remember_delivery_at(&root, binding).unwrap();
+        restored.remember_delivery_at(&root, binding).unwrap();
+        assert_eq!(restored.delivery_at(&root, binding).unwrap(), "dispatch-outcome-unknown");
+        assert!(restored.remember_delivery_at(&root, h(99)).is_err());
         restored.acknowledge(binding).unwrap();
-        assert_eq!(restored.delivery(binding).unwrap(), "rpc-acknowledged");
+        assert_eq!(restored.delivery_at(&root, binding).unwrap(), "rpc-acknowledged");
         assert!(claim(&dir, binding).is_err());
     }
 
@@ -612,7 +662,7 @@ mod tests {
         let h = Hash64::from_u64_word;
         let authority = Authority { generation:9_007_199_254_740_993, key_commitment:h(1), dual_required:false, falcon:Some((7,h(2))) };
         let recipient = Authority { generation:5, key_commitment:h(4), dual_required:true, falcon:None };
-        let mut saved = CallReview { authority, recipient:Some((h(3),recipient)), expires:u64::MAX - 1 };
+        let mut saved = CallReview { authority, recipient:Some((h(3),recipient)), expires:u64::MAX - 1, position:None };
         let mut call = EvmRequest {
             nonce:8, destination:Some([7; 20]), value:[8; 32], gas_limit:55_123, max_fee:u128::MAX,
             priority_fee:999, data:&[],

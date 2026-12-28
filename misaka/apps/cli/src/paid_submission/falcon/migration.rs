@@ -7,7 +7,7 @@ use kaspa_consensus_core::{
 };
 use serde_json::Value;
 
-#[derive(serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Claim {
     model: Hash64,
@@ -38,8 +38,70 @@ impl Call {
     }
 }
 
+// The writer transfers all remaining whole units. The signed payload binds
+// model and recipient only, so store the observed quantity in the local review.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Inventory {
+    claim: Claim,
+    pub(super) holder: Hash64,
+    pub(super) whole: u64,
+    root: Hash64,
+}
+
+impl Inventory {
+    pub(super) fn model(self) -> Hash64 { self.claim.model }
+
+    pub(super) fn display(self, selected: Hash64) -> Value {
+        json!({
+            "model":self.claim.model, "requestedRecipient":self.claim.recipient, "holder":self.holder,
+            "allRemainingAtExecution":true, "observedWhole":self.whole.to_string(),
+            "selected":selected, "inventoryRoot":self.root, "creditedAtoms":null
+        })
+    }
+
+    pub(super) fn matches(self, call: &EvmRequest<'_>, holder: Hash64) -> bool {
+        self.whole > 0 && self.root != Hash64::default() && self.holder == holder
+            && call.destination == Some(MISAKA_MODEL_WRITER.as_bytes()) && call.value == [0;32]
+            && call.data == send_action_claim_legacy_position_calldata(&self.claim.model, &self.claim.recipient).as_slice()
+    }
+
+    pub(super) fn restore(self, previous: Option<Self>, original_whole: u64, same_tip: bool) -> Result<Option<Self>, CliError> {
+        if self.whole == 0 || self.whole != original_whole
+            || previous.is_some_and(|old| old.claim != self.claim || old.holder != self.holder || old.whole != self.whole
+                || old.root == Hash64::default() || same_tip && old.root != self.root)
+        {
+            return Err(error("legacy POSITION inventory differs from the original review"));
+        }
+        // Keep the original root, or the exact earlier encoding that did
+        // not store the additional inventory. Never synthesize a past root.
+        Ok(previous)
+    }
+}
+
 impl Claim {
-    pub(super) async fn review(&self, review: &account::Review<'_>, row: &Snapshot) -> Result<Value, CliError> {
+    // Accept the same canonical writer packet whether the manifest used
+    // legacyPosition or supplied its calldata directly.
+    pub(super) fn direct(destination: [u8;20], data: &[u8], value: [u8;32]) -> Result<Option<Self>, CliError> {
+        if destination != MISAKA_MODEL_WRITER.as_bytes() {
+            return Ok(None);
+        }
+        let sample = send_action_claim_legacy_position_calldata(&Hash64::default(), &Hash64::default());
+        let Some(fields) = data.strip_prefix(&sample[..72]) else { return Ok(None) };
+        let bad = || error("invalid direct legacy POSITION claim");
+        let (model, tail) = fields.split_first_chunk::<64>().ok_or_else(bad)?;
+        let (recipient, _) = tail.split_first_chunk::<64>().ok_or_else(bad)?;
+        let model = Hash64::from_bytes(*model);
+        let recipient = Hash64::from_bytes(*recipient);
+        if value != [0;32] || [model,recipient].contains(&Hash64::default())
+            || data != send_action_claim_legacy_position_calldata(&model, &recipient).as_slice()
+        {
+            return Err(bad());
+        }
+        Ok(Some(Self { model, recipient }))
+    }
+
+    pub(super) async fn review(&self, review: &account::Review<'_>, row: &Snapshot) -> Result<Inventory, CliError> {
         let fences = review.node.params.palw_evm_market_fences_at(review.daa);
         let parent = &review.view.state;
         let holder = evm_holder_v1(EVM_CHAIN_ID, &row.address);
@@ -54,11 +116,7 @@ impl Claim {
         if !detail.positions.iter().any(|p| p.model == self.model && p.whole == whole && p.market_migrated && !p.market_pending) {
             return Err(error("legacy POSITION inventory changed after the authenticated parent"));
         }
-        Ok(json!({
-            "model":self.model, "requestedRecipient":self.recipient, "holder":holder,
-            "allRemainingAtExecution":true, "observedWhole":whole.to_string(),
-            "selected":review.pinned, "inventoryRoot":detail.state_root, "creditedAtoms":null
-        }))
+        Ok(Inventory { claim:*self, holder, whole, root:detail.state_root })
     }
 }
 
@@ -73,6 +131,39 @@ pub(super) fn matches_expiry(raw: &[u8], expires: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raw_and_typed_legacy_claims_share_review_and_cannot_resume_after_an_inventory_change() {
+        let h = Hash64::from_u64_word;
+        let writer = MISAKA_MODEL_WRITER.as_bytes();
+        let data = send_action_claim_legacy_position_calldata(&h(3), &h(4));
+        let claim = Claim { model:h(3), recipient:h(4) };
+        assert_eq!(Claim::direct(writer, &data, [0;32]).unwrap(), Some(claim));
+        assert_eq!(Claim::direct([17;20], &data, [0;32]).unwrap(), None);
+        assert!(Claim::direct(writer, &data, [1;32]).is_err());
+        assert!(Claim::direct(writer, &data[..199], [0;32]).is_err());
+        let mut dirty = data.clone();
+        *dirty.last_mut().unwrap() = 1;
+        assert!(Claim::direct(writer, &dirty, [0;32]).is_err());
+        let original = Inventory { claim, holder:h(5), whole:45, root:h(6) };
+        let current = Inventory { root:h(7), ..original };
+        assert_eq!(current.restore(Some(original),45,false).unwrap(), Some(original));
+        assert!(current.restore(Some(original),45,true).is_err());
+        assert_eq!(current.restore(None,45,true).unwrap(), None);
+        assert!(current.restore(None,44,false).is_err());
+        assert!(current.restore(Some(Inventory { whole:44, ..original }),45,false).is_err());
+        assert!(current.restore(Some(Inventory { holder:h(8), ..original }),45,false).is_err());
+        let call = EvmRequest {
+            nonce:1, destination:Some(writer), value:[0;32], gas_limit:50_000,
+            max_fee:11, priority_fee:1, data:&data,
+        };
+        assert!(original.matches(&call,h(5)));
+        assert!(!original.matches(&call,h(9)));
+        let wrong = Inventory { claim:Claim { recipient:h(9), ..claim }, ..original };
+        assert!(!wrong.matches(&call,h(5)));
+        assert_eq!(original.display(h(8))["observedWhole"],"45");
+        assert!(original.display(h(8))["creditedAtoms"].is_null());
+    }
 
     #[test]
     fn legacy_call_selects_only_the_canonical_writer_and_exact_deadline() {
