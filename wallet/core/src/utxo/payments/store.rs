@@ -49,6 +49,11 @@ pub(super) async fn load(network: NetworkId) -> Result<State> {
     }
     #[cfg(any(unix, target_arch = "wasm32"))]
     disk::check_seal(&dir, &path, rev, &bytes)?;
+    // Another writer may have advanced the journal while the former
+    // primary and seal were still retained as the previous generation.
+    if disk::revision(&dir)? != rev {
+        return Err(Error::StaleUtxoObservation);
+    }
     Ok(state)
 }
 

@@ -90,6 +90,7 @@ fn rows(
         block: if post { h(10) } else { h(6) },
         daa: if post { 20 } else { 19 },
         profile: Some(profile()),
+        foreign: ForeignWriters::default(),
         action: ActionRows::fixture(order, signer, next, movement),
         book,
         balances: Some(Balances::fixture(next, signer, h(4), source, dest, allowance)),
@@ -443,4 +444,143 @@ fn replacement_then_cancellation_separates_the_two_listing_reservations() {
     assert_eq!(a["heldAtoms"], "0");
     assert_eq!(a["auctionClose"]["transaction"], json!(h(8)));
     assert!(run(h(8)).is_null());
+}
+
+fn cross_rows(source: u128) -> (AssetRows, AssetRows) {
+    // First, one lot as taker for 9,700. Later a foreign sell gives
+    // this same resting buy one more lot at its own 10,000 limit.
+    let transfer = order(Side::Transfer { recipient: h(4), atoms: 9, nonce: 6 });
+    let group = BTreeMap::from([(h(5), limit(true, CONTINUOUS, 5)), (h(7), transfer)]);
+    let mut foreign = ForeignWriters::default();
+    foreign.observe(transfer, h(3), h(40), limit(false, CONTINUOUS, 6), h(30));
+    let prior = Book(BTreeMap::from([(h(5), json!({"status":"not-found"})), (h(40), json!({"status":"not-found"}))]));
+    let mut before = rows(false, &group, 5, prior, source, 0, 0);
+    let mut buy = partial(h(5));
+    let immediate =
+        json!({"block":h(10),"taker":h(5),"maker":h(55),"tradeSequence":4,"tradeIndex":0,"lots":1,"tick":97,"costSompi":9700});
+    let delayed =
+        json!({"block":h(10),"taker":h(40),"maker":h(5),"tradeSequence":5,"tradeIndex":0,"lots":1,"tick":100,"costSompi":10000});
+    buy["fills"] = json!([immediate, delayed]);
+    let mut sell = partial(h(40));
+    for (key, value) in [
+        ("owner", json!(h(30))),
+        ("buy", json!(false)),
+        ("priority", json!(5)),
+        ("filledLots", json!(1)),
+        ("remainingLots", json!(4)),
+        ("unfilledLots", json!(4)),
+        ("grossSompi", json!(9500)),
+        ("heldSompi", json!(0)),
+        ("priceImprovementSompi", json!(0)),
+        ("releasedSompi", json!(0)),
+        ("heldAtoms", json!("12")),
+        ("fills", json!([delayed])),
+    ] {
+        sell[key] = value;
+    }
+    let mut budget = 3;
+    for (row, id) in [(&mut buy, h(5)), (&mut sell, h(40))] {
+        book::retain_links(row, &mut budget);
+        book::compact_fills(row, id);
+        assert!(row.get("fills").is_none());
+    }
+    assert_eq!(budget, 0);
+    let post = Book(BTreeMap::from([(h(5), buy), (h(40), sell)]));
+    let mut after = rows(true, &group, 7, post, source + 6 - 9, 9, 0);
+    before.foreign = foreign.clone();
+    after.foreign = foreign;
+    (before, after)
+}
+
+#[test]
+fn resting_buy_credits_only_taker_lots_before_a_mixed_transfer() {
+    let (first, last) = cross_rows(6);
+    let out = first.compare(last, point()).unwrap();
+    assert_eq!(out["assetEffect"]["effectiveAtoms"], "9");
+    assert_eq!(out["before"]["sourceAtoms"], "6");
+    assert_eq!(out["after"]["sourceAtoms"], "3");
+    assert_eq!(out["nonceUse"]["writers"].as_array().unwrap().len(), 2);
+    // 5 + 3 < 9. The final balance is consistent with a payment funded
+    // by the later seller, but we have no intermediate transfer position.
+    let (first, last) = cross_rows(5);
+    assert!(first.compare(last, point()).unwrap()["assetEffect"].is_null());
+    let (first, mut last) = cross_rows(6);
+    *last.balances.as_mut().unwrap().wallet(h(3)).unwrap() = 6;
+    assert!(first.compare(last, point()).unwrap()["assetEffect"].is_null());
+}
+
+#[test]
+fn mixed_maker_credit_needs_complete_mirrors_and_no_unexplained_writer() {
+    let unknown = |(first, last): (AssetRows, AssetRows)| {
+        let out = first.compare(last, point()).unwrap();
+        assert_eq!(out["interferingWriter"], true);
+        assert!(out["assetEffect"].is_null());
+    };
+    for (field, bad) in [
+        ("block", json!(h(11))),
+        ("maker", json!(h(6))),
+        ("taker", json!(h(41))),
+        ("tradeSequence", json!(4)),
+        ("tradeIndex", json!(1)),
+        ("costSompi", json!(9999)),
+        ("lots", json!(2)),
+    ] {
+        let (first, mut last) = cross_rows(6);
+        last.book.0.get_mut(&h(40)).unwrap()["tradeLinks"][0][field] = bad;
+        unknown((first, last));
+    }
+    let (first, mut last) = cross_rows(6);
+    last.book.0.remove(&h(40));
+    unknown((first, last));
+    let (first, mut last) = cross_rows(6);
+    last.book.0.get_mut(&h(5)).unwrap()["fillsTruncated"] = json!(true);
+    unknown((first, last));
+    let (first, mut last) = cross_rows(6);
+    let legs = &mut last.book.0.get_mut(&h(5)).unwrap()["tradeLinks"];
+    let duplicate = legs[0].clone();
+    legs[1] = duplicate;
+    unknown((first, last));
+    for (id, other, payer) in [
+        (h(40), limit(false, CONTINUOUS, 6), h(31)),
+        (h(51), order(Side::Transfer { recipient: h(4), atoms: 1, nonce: 6 }), h(42)),
+    ] {
+        let (mut first, mut last) = cross_rows(6);
+        first.foreign.observe(first.scope.1, h(3), id, other, payer);
+        last.foreign = first.foreign.clone();
+        unknown((first, last));
+    }
+}
+
+#[test]
+fn later_limit_priority_can_establish_a_maker_fill_before_a_transfer() {
+    let run = |second_priority, sale_sequence| {
+        let (first, last) = cross_rows(5);
+        let mut prior = first.book;
+        let mut post = last.book;
+        let mut group = first.scope.2;
+        group.insert(h(51), limit(true, CONTINUOUS, 6));
+        group.insert(h(7), order(Side::Transfer { recipient: h(4), atoms: 9, nonce: 7 }));
+        prior.0.insert(h(51), json!({"status":"not-found"}));
+        let mut new = open(h(51), true);
+        new.as_object_mut().unwrap().remove("period");
+        new["priority"] = json!(second_priority);
+        new["status"] = json!("resting");
+        new["priceImprovementSompi"] = json!(0);
+        new["grossSompi"] = json!(0);
+        post.0.insert(h(51), new);
+        post.0.get_mut(&h(40)).unwrap()["priority"] = json!(sale_sequence);
+        post.0.get_mut(&h(40)).unwrap()["tradeLinks"][0]["tradeSequence"] = json!(sale_sequence);
+        post.0.get_mut(&h(5)).unwrap()["tradeLinks"][1]["tradeSequence"] = json!(sale_sequence);
+        let mut a = rows(false, &group, 5, prior, 5, 0, 0);
+        let mut b = rows(true, &group, 8, post, 2, 9, 0);
+        a.foreign = first.foreign;
+        b.foreign = last.foreign;
+        a.compare(b, point()).unwrap()["assetEffect"].clone()
+    };
+    assert_eq!(run(6, 5)["effectiveAtoms"], "9");
+    // If the sale followed the second buy, nonce 7 alone cannot place
+    // the transfer after that sale. Equal or regressing priorities fail.
+    assert!(run(5, 6).is_null());
+    assert!(run(5, 5).is_null());
+    assert!(run(3, 5).is_null());
 }

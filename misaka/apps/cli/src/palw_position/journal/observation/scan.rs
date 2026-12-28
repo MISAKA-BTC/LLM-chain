@@ -23,7 +23,9 @@ async fn ancestry(node: &NodeView, id: Hash64) -> Result<(bool, Hash64), CliErro
     let rpc = node.client.get_block(id, false).await.map_err(rpc_failure)?;
     let header = kaspa_consensus_core::header::Header::try_from(&rpc.header).map_err(rpc_failure)?;
     let details = rpc.verbose_data.ok_or_else(|| error("missing POSITION chain membership"))?;
-    if id == Hash64::default() || rpc.header.hash != id || header.hash != id || details.hash != id {
+    if id == Hash64::default() || rpc.header.hash != id || header.hash != id || details.hash != id
+        || kaspa_consensus_core::hashing::header::hash(&header) != id
+    {
         return Err(error("POSITION history header identity mismatch"));
     }
     if header.version == kaspa_consensus_core::header::GC2_HEADER_VERSION
@@ -176,34 +178,7 @@ pub(super) async fn walk(
 // The former accepting block can itself be many pages from the new tip.
 // Failure to prove its withdrawal does not authorize a new comparison.
 pub(super) async fn withdrawal(node: &NodeView, from: Hash64, tip: Hash64) -> Option<IdPage> {
-    let mut path = IdPage::new(vec![], vec![], vec![]);
-    let mut seen = std::collections::BTreeSet::new();
-    let mut cursor = from;
-    for i in 0..MAX_PAGES {
-        let ids = node.client.get_virtual_chain_from_block(cursor, false, Some(0)).await.ok()?;
-        bound(i, seen.len(), &ids).ok()?;
-        if !ids.accepted_transaction_ids.is_empty()
-            || (i == 0 && ids.removed_chain_block_hashes.first() != Some(&from))
-            || (i != 0 && !ids.removed_chain_block_hashes.is_empty())
-            || ids
-                .removed_chain_block_hashes
-                .iter()
-                .chain(&ids.added_chain_block_hashes)
-                .any(|&h| h == Hash64::default() || !seen.insert(h))
-        {
-            return None;
-        }
-        cursor = *ids.added_chain_block_hashes.last()?;
-        path.removed_chain_block_hashes.extend(ids.removed_chain_block_hashes);
-        path.added_chain_block_hashes.extend(ids.added_chain_block_hashes);
-        if cursor == tip {
-            return Some(path);
-        }
-        if seen.contains(&tip) {
-            return None;
-        }
-    }
-    None
+    kaspa_rpc_core::market_action::ActionCheckpoint::withdrawal_path(&node.client, from, tip).await.ok()
 }
 
 #[cfg(test)]

@@ -88,8 +88,14 @@ pub(super) fn auction_pairs(before: &AssetRows, after: &AssetRows, point: AssetP
 }
 
 impl Book {
-    pub(super) fn read(state: &PalwChainStateV2, profile: Option<Profile>, candidates: &BTreeMap<Hash64, Order>) -> Self {
+    pub(super) fn read(
+        state: &PalwChainStateV2,
+        profile: Option<Profile>,
+        candidates: &BTreeMap<Hash64, Order>,
+        keep_links: bool,
+    ) -> Self {
         let mut rows = Self::default();
+        let mut link_budget = if keep_links { 2 * MAX_TRANSFERS } else { 0 };
         let Some(profile) = profile else { return rows };
         for (&id, order) in candidates {
             let (new, old) = match order.side {
@@ -103,8 +109,11 @@ impl Book {
                     continue;
                 }
                 if let Ok(mut row) = state.checked_auction_order(profile, key) {
-                    // checked_auction_order validated both trade indexes. Retain
-                    // only the cumulative fields, never a partial list of fills.
+                    // Keep complete, bounded links only for new orders.
+                    // Missing details inhibit attribution, never truncate a sum.
+                    if keep_links && new == Some(key) {
+                        retain_links(&mut row, &mut link_budget);
+                    }
                     compact_fills(&mut row, key);
                     rows.0.insert(key, row);
                 }
@@ -309,6 +318,17 @@ fn prevention(row: &Value, book: Profile, order: Order, payer: Hash64, id: Hash6
         }),
         ..Amounts::default()
     })
+}
+
+pub(super) fn retain_links(row: &mut Value, budget: &mut usize) {
+    if row["fillsTruncated"] == true {
+        return;
+    }
+    let Some(links) = row["fills"].as_array() else { return };
+    if links.len() <= MAX_TRANSFERS && links.len() <= *budget {
+        *budget -= links.len();
+        row["tradeLinks"] = Value::Array(links.clone());
+    }
 }
 
 // A taker receives its complete purchase during placement only if every
