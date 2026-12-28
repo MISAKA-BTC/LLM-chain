@@ -523,12 +523,7 @@ impl PalwRoundProducerService {
             .map(|binding| binding.marker()).ok_or("SCHEDULE permit has the wrong purpose")).transpose()?;
         let extra = marker.map(|id| id.to_vec()).unwrap_or_default();
         let data = MinerData::new(payout.clone(), extra);
-        let revalidate = |cache: &mut realtime::Recent| {
-            cache.revalidate_checked(
-                |hash| session.with_consensus_api_v1(|api| realtime::candidate_status(api, hash)),
-                interrupted,
-            )
-        };
+        let carrier_status = |hash| session.with_consensus_api_v1(|api| realtime::candidate_status(api, hash));
         let built = if let (Some(cache), Some(end)) = (recent.as_deref_mut(), deadline) {
             self.check_current_round(round, end)?;
             let plan = scheduled.ok_or("realtime EXEC requires a selected permit")?;
@@ -537,7 +532,7 @@ impl PalwRoundProducerService {
             // An unreadable local carrier authorizes no exclusions. Preserve
             // the original evidence and try the unfiltered selector once.
             let mut unfiltered = realtime::Recent::default();
-            let verified = match revalidate(cache) {
+            let verified = match cache.revalidate_checked(carrier_status, interrupted) {
                 Ok(_) => cache,
                 Err(Interrupted::CandidateStatus) => &mut unfiltered,
                 Err(reason) => return Ok(Production::InterruptedUnsigned(reason)),
@@ -563,13 +558,13 @@ impl PalwRoundProducerService {
             if template.selected_parent_hash != plan.selected_parent {
                 return Ok(Production::InterruptedUnsigned(Interrupted::Parent));
             }
-            let checked = revalidate(cache);
-            let lost = match cache.status_for_body(checked, &template.block.transactions, refill_deferred,
-                || std::time::Instant::now() < end) {
-                Ok(lost) => lost,
+            let (lost, mut partial) = match cache.revalidate_for_body(
+                carrier_status, interrupted, &template.block.transactions, refill_deferred, || std::time::Instant::now() < end,
+            ) {
+                Ok(result) => result,
                 Err(reason) => return Ok(Production::InterruptedUnsigned(reason)),
             };
-            let Some(dropped) = cache.filter_while(
+            let Some(dropped) = partial.as_mut().unwrap_or(cache).filter_while(
                 plan.selected_parent, round, &mut template.block.transactions, &mut template.calculated_fees,
                 || std::time::Instant::now() < end,
             )? else {

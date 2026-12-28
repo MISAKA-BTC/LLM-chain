@@ -448,6 +448,13 @@ pub(super) struct Recent {
 
 type StatusRead = Result<Option<BlockStatus>, Interrupted>;
 
+enum CarrierRead {
+    Complete { lost: bool },
+    // No persistent cache mutation on a partial read. Include confirmed
+    // losses here too: release them only on a complete observation.
+    Pending { unconfirmed: Vec<Hash64> },
+}
+
 // The optional store reader distinguishes an unknown block from an I/O
 // error. Never promote a failed read to evidence of loss or validity.
 pub(super) fn candidate_status(api: &dyn ConsensusApi, hash: Hash64) -> StatusRead {
@@ -471,58 +478,80 @@ impl Recent {
 
     // Status reads can span a publication change. Discard all staged
     // observations if the view moved, including a successful "not found".
-    pub(super) fn revalidate_checked(
+    fn inspect(
         &mut self,
         mut status: impl FnMut(Hash64) -> StatusRead,
         mut interrupted: impl FnMut() -> Option<Interrupted>,
-    ) -> Result<bool, Interrupted> {
-        self.revalidate(|hash| {
-            let result = status(hash);
+    ) -> Result<CarrierRead, Interrupted> {
+        let mut unconfirmed = Vec::new();
+        let mut waiting = false;
+        for block in &self.blocks {
+            let result = status(block.candidate);
             if let Some(reason) = interrupted() { return Err(reason); }
-            result
-        })
+            match result {
+                Ok(Some(s)) if s.is_utxo_valid_or_pending() => continue,
+                Ok(_) => {}
+                // A temporary miss cannot hide a later bad read or a
+                // generation change. At most two carriers, each read once.
+                Err(Interrupted::CandidateStatus) => waiting = true,
+                Err(reason) => return Err(reason),
+            }
+            unconfirmed.push(block.candidate);
+        }
+        if waiting {
+            return Ok(CarrierRead::Pending { unconfirmed });
+        }
+        // Losing only a redundant carrier must not consume an unsigned retry.
+        let lost = self.blocks.iter().filter(|b| unconfirmed.contains(&b.candidate)).any(|b| {
+            b.orders.iter().any(|(id, held)| !self.blocks.iter().any(|other| {
+                !unconfirmed.contains(&other.candidate) && other.orders.get(id) == Some(held)
+            }))
+        });
+        self.blocks.retain(|b| !unconfirmed.contains(&b.candidate));
+        Ok(CarrierRead::Complete { lost })
     }
 
-    // Only a temporary read failure in our duplicate cache can be irrelevant.
-    // Never use that result to defer a transaction, reopen an empty slot or
-    // authorize any dependency on an unverified carrier. The ordinary selector
-    // still validates the complete body against the selected state.
-    pub(super) fn status_for_body(
-        &self,
-        checked: Result<bool, Interrupted>,
+    pub(super) fn revalidate_checked(
+        &mut self,
+        status: impl FnMut(Hash64) -> StatusRead,
+        interrupted: impl FnMut() -> Option<Interrupted>,
+    ) -> Result<bool, Interrupted> {
+        match self.inspect(status, interrupted)? {
+            CarrierRead::Complete { lost } => Ok(lost),
+            CarrierRead::Pending { .. } => Err(Interrupted::CandidateStatus),
+        }
+    }
+
+    // A partial read never authorizes refill exclusions, reopens an empty
+    // slot or releases a hold. For an unfiltered, independent body the
+    // ordinary dependency filter may still use positively checked carriers.
+    pub(super) fn revalidate_for_body(
+        &mut self,
+        status: impl FnMut(Hash64) -> StatusRead,
+        interrupted: impl FnMut() -> Option<Interrupted>,
         body: &[Transaction],
         refill_deferred: bool,
         mut open: impl FnMut() -> bool,
-    ) -> Result<bool, Interrupted> {
-        if checked != Err(Interrupted::CandidateStatus) || refill_deferred || body.len() <= 1 {
-            return checked;
+    ) -> Result<(bool, Option<Self>), Interrupted> {
+        let unconfirmed = match self.inspect(status, interrupted)? {
+            CarrierRead::Complete { lost } => return Ok((lost, None)),
+            CarrierRead::Pending { unconfirmed } => unconfirmed,
+        };
+        if refill_deferred || body.len() <= 1 {
+            return Err(Interrupted::CandidateStatus);
         }
-        let cached = |id: &Hash64| self.blocks.iter().any(|block| block.orders.contains_key(id));
+        let uncertain = |id: &Hash64| self.blocks.iter().any(|b| unconfirmed.contains(&b.candidate) && b.orders.contains_key(id));
         for tx in &body[1..] {
             if !open() { return Err(Interrupted::Expired); }
-            if cached(&tx.id()) { return checked; }
+            if uncertain(&tx.id()) { return Err(Interrupted::CandidateStatus); }
             for input in &tx.inputs {
                 if !open() { return Err(Interrupted::Expired); }
-                if cached(&input.previous_outpoint.transaction_id) { return checked; }
+                if uncertain(&input.previous_outpoint.transaction_id) { return Err(Interrupted::CandidateStatus); }
             }
         }
-        if open() { Ok(false) } else { Err(Interrupted::Expired) }
-    }
-
-    // Local acceptance is provisional. Recheck at most two local candidates
-    // before deferring anything, including after a same-sink IBD handover.
-    fn revalidate(&mut self, mut status: impl FnMut(Hash64) -> StatusRead) -> Result<bool, Interrupted> {
-        // Stage every observation before changing any hold. In particular
-        // a failed second read cannot forget a previously deferred order.
-        let mut lost = Vec::new();
-        for block in &self.blocks {
-            if !status(block.candidate)?.is_some_and(BlockStatus::is_utxo_valid_or_pending) {
-                lost.push((block.candidate, block.orders.clone()));
-            }
-        }
-        self.blocks.retain(|b| !lost.iter().any(|(candidate, _)| *candidate == b.candidate));
-        // Losing only a redundant carrier must not consume an unsigned retry.
-        Ok(lost.iter().any(|(_, orders)| orders.iter().any(|(id, held)| !self.blocks.iter().any(|b| b.orders.get(id) == Some(held)))))
+        if !open() { return Err(Interrupted::Expired); }
+        let blocks = self.blocks.iter().filter(|b| !unconfirmed.contains(&b.candidate)).cloned().collect();
+        Ok((false, Some(Self { blocks, scope: None })))
     }
 
     pub(super) fn retain_live(&mut self, parent: Hash64, round: u64) {
@@ -712,6 +741,10 @@ impl Recent {
 
 #[cfg(test)]
 impl Recent {
+    fn revalidate(&mut self, status: impl FnMut(Hash64) -> StatusRead) -> Result<bool, Interrupted> {
+        self.revalidate_checked(status, || None)
+    }
+
     fn refill(&mut self, parent: Hash64, round: u64) -> impl Fn(Hash64, &[Transaction]) -> BTreeSet<Hash64> + Send + 'static + use<> {
         self.refill_while(parent, round, || true)
     }
@@ -746,6 +779,14 @@ mod tests {
         let data = Order { genesis: hash(1), model: hash(2), bond: None, deadline: 100, side };
         let input = TransactionInput::new(TransactionOutpoint::new(hash(n), 0), vec![1], 0, 1);
         Transaction::new(0, vec![input], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, data.payload())
+    }
+
+    fn two_carriers() -> Recent {
+        let mut recent = Recent::default();
+        for n in [1u8, 2] {
+            recent.submitted(Submitted::capture(hash(n), hash(9), 9 + u64::from(n), &[coinbase(), order(n, false)]));
+        }
+        recent
     }
 
     // Canonical input layout for local dependency hints only. These bytes
@@ -1320,33 +1361,87 @@ mod tests {
 
     #[test]
     fn transient_carrier_read_allows_only_an_independent_unfiltered_body() {
-        let mut recent = Recent::default();
-        for n in [1u8, 2] {
-            recent.submitted(Submitted::capture(hash(n), hash(9), 9 + u64::from(n), &[coinbase(), order(n, false)]));
-        }
-        let checked = recent.revalidate_checked(
-            |id| if id == hash(1) { Ok(None) } else { Err(Interrupted::CandidateStatus) },
-            || None,
-        );
-        assert_eq!(checked, Err(Interrupted::CandidateStatus));
-        let fresh = [coinbase(), order(4, false), order(5, true)];
-        assert_eq!(recent.status_for_body(checked, &fresh, false, || true), Ok(false));
-        assert_eq!(recent.status_for_body(checked, &fresh, true, || true), checked);
-        assert_eq!(recent.status_for_body(checked, &fresh[..1], false, || true), checked);
-        assert_eq!(recent.status_for_body(checked, &fresh, false, || false), Err(Interrupted::Expired));
-        for n in [1u8, 2] {
-            let old = order(n, false);
-            let mut child = order(6, false);
-            child.inputs[0].previous_outpoint.transaction_id = old.id();
-            child.finalize();
-            assert_eq!(recent.status_for_body(checked, &[coinbase(), child], false, || true), checked);
-            assert_eq!(recent.status_for_body(checked, &[coinbase(), old], false, || true), checked);
+        let mut recent = two_carriers();
+        for first in [Ok(None), Err(Interrupted::CandidateStatus)] {
+            let status = |id| if id == hash(1) { first } else { Err(Interrupted::CandidateStatus) };
+            assert_eq!(recent.revalidate_checked(status, || None), Err(Interrupted::CandidateStatus));
+            let mut check = |body: &[Transaction], refill, open| {
+                recent.revalidate_for_body(status, || None, body, refill, || open).map(|(lost, _)| lost)
+            };
+            let fresh = [coinbase(), order(4, false), order(5, true)];
+            let wait = Err(Interrupted::CandidateStatus);
+            assert_eq!(check(&fresh, false, true), Ok(false));
+            assert_eq!(check(&fresh, true, true), wait);
+            assert_eq!(check(&fresh[..1], false, true), wait);
+            assert_eq!(check(&fresh, false, false), Err(Interrupted::Expired));
+            for n in [1u8, 2] {
+                let old = order(n, false);
+                assert_eq!(check(&[coinbase(), spends(6, &old, false)], false, true), wait);
+                assert_eq!(check(&[coinbase(), old], false, true), wait);
+            }
         }
         assert_eq!(recent.blocks.len(), 2);
         recent.retain_live(hash(9), 13);
         assert_eq!(recent.blocks.len(), 1);
         recent.retain_live(hash(9), 14);
         assert!(recent.blocks.is_empty());
+    }
+
+    #[test]
+    fn unrelated_read_wait_keeps_only_verified_repeat_out_of_a_mixed_template() {
+        for pending in [1u8, 2] {
+            let mut recent = two_carriers();
+            let valid = 3 - pending;
+            let read = |id| if id == hash(pending) {
+                Err(Interrupted::CandidateStatus)
+            } else {
+                Ok(Some(BlockStatus::StatusUTXOValid))
+            };
+            let repeat = order(valid, false);
+            let fresh = order(7, false);
+            let mut body = vec![coinbase(), repeat.clone(), fresh.clone()];
+            let mut fees = vec![11, 13];
+            let mut seen = Vec::new();
+            let (lost, snapshot) = recent.revalidate_for_body(
+                |id| { seen.push(id); read(id) }, || None, &body, false, || true,
+            ).unwrap();
+            assert_eq!(seen, [hash(1), hash(2)]);
+            assert!(!lost);
+            let mut filter = snapshot.unwrap();
+            assert_eq!(filter.filter(hash(9), 12, &mut body, &mut fees), Ok(1));
+            assert_eq!(body, vec![coinbase(), fresh]);
+            assert_eq!(fees, vec![13]);
+            let child = spends(7, &repeat, true);
+            let mut package = vec![coinbase(), repeat, child];
+            assert_eq!(filter.filter(hash(9), 12, &mut package, &mut vec![11, 13]), Ok(0));
+            for blocked in [order(pending, false), spends(8, &order(pending, false), true)] {
+                let mixed = [coinbase(), order(valid, false), blocked];
+                assert_eq!(recent.revalidate_for_body(read, || None, &mixed, false, || true).err(), Some(Interrupted::CandidateStatus));
+            }
+            assert_eq!(recent.revalidate_for_body(read, || None, &body, true, || true).err(), Some(Interrupted::CandidateStatus));
+            assert_eq!(recent.blocks.len(), 2);
+            assert_eq!(recent.blocks[0].round, 10);
+            assert_eq!(recent.blocks[1].round, 11);
+        }
+    }
+
+    #[test]
+    fn temporary_first_read_never_masks_a_later_error_or_publication_change() {
+        let mut recent = two_carriers();
+        let body = [coinbase(), order(8, false)];
+        for reason in [Interrupted::Unavailable, Interrupted::Publication, Interrupted::Expired, Interrupted::Parent, Interrupted::Daa] {
+            let mut checks = [None, Some(reason)].into_iter();
+            let outcome = recent.revalidate_for_body(
+                |id| if id == hash(1) { Err(Interrupted::CandidateStatus) } else { Ok(None) },
+                || checks.next().unwrap(), &body, false, || true,
+            );
+            assert_eq!(outcome.err(), Some(reason));
+            assert_eq!(recent.blocks.len(), 2);
+        }
+        let read = |id| if id == hash(1) { Err(Interrupted::CandidateStatus) } else { Err(Interrupted::Unavailable) };
+        assert_eq!(recent.revalidate_checked(read, || None), Err(Interrupted::Unavailable));
+        assert_eq!(recent.revalidate_for_body(read, || None, &body, false, || true).err(), Some(Interrupted::Unavailable));
+        assert_eq!(recent.blocks.len(), 2);
     }
 
     #[test]
@@ -1358,10 +1453,11 @@ mod tests {
         for kind in [H::InvalidData, H::GenerationChanged, H::Interrupted, H::Source] {
             assert_eq!(candidate_status_error(ConsensusError::History(kind, String::new())), Interrupted::Unavailable);
         }
-        let recent = Recent::default();
+        let mut recent = two_carriers();
         for reason in [Interrupted::Parent, Interrupted::Daa, Interrupted::Publication, Interrupted::MissingPermitView,
             Interrupted::Unavailable, Interrupted::Expired] {
-            assert_eq!(recent.status_for_body(Err(reason), &[coinbase(), order(1, false)], false, || true), Err(reason));
+            let result = recent.revalidate_for_body(|_| Err(reason), || None, &[coinbase(), order(7, false)], false, || true);
+            assert_eq!(result.err(), Some(reason));
         }
     }
 
