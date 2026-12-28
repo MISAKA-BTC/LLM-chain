@@ -545,6 +545,8 @@ pub(super) async fn observe(
             .map_err(error)?;
         let refund = kaspa_rpc_core::market_action::ActionCheckpoint::export_refund(&node.params, r.payer, tx, &result)
             .map_err(error)?;
+        let ordered = kaspa_rpc_core::market_action::ActionCheckpoint::export_ordered(&node.params, r.payer, tx, &result)
+            .map_err(error)?;
         result["actionPublication"] = Value::Null;
         if let (Some(raw), Some(epoch)) = (refund.as_ref().or(checkpoint.as_ref()), import) {
             let pin = kaspa_rpc_core::market_action::ActionCheckpoint::parse(raw, node.params.net, stamp.txid).map_err(error)?;
@@ -581,8 +583,17 @@ pub(super) async fn observe(
                     if let (Some(steps), Some(daa)) = (local_steps, view.selected_daa())
                         && !result["orderObservation"]["assetEffect"].is_null()
                     {
-                        match pin.confirm_order_steps(&node.client, &steps, &doc, daa).await {
-                            Ok(()) => result["orderObservation"]["orderSteps"] = steps,
+                        // A complete nonce sequence may have a legacy action too. Keep
+                        // the stronger local sequence when pinning intermediate effects.
+                        let ordered_pin = ordered.as_deref().map(|raw| {
+                            kaspa_rpc_core::market_action::ActionCheckpoint::parse(raw, node.params.net, stamp.txid)
+                        }).transpose().map_err(error)?;
+                        let steps_pin = ordered_pin.as_ref().unwrap_or(&pin);
+                        match steps_pin.confirmed_order_steps_checkpoint(&node.client, &steps, &doc, daa).await {
+                            Ok(raw) => {
+                                result["orderObservation"]["orderSteps"] = steps;
+                                result["stepsActionCheckpoint"] = json!(raw);
+                            }
                             Err(e) if e.diagnostic().is_some_and(|d| d.code == DiagnosticCode::Conflict) && pass == 0 => continue,
                             Err(e) if e.diagnostic().is_some_and(|d| matches!(d.code, DiagnosticCode::Conflict | DiagnosticCode::Corrupt))
                                 || kaspa_wrpc_client::error::rpc_error_is_connection_loss(&e) => return Err(rpc_failure(e)),
@@ -614,8 +625,6 @@ pub(super) async fn observe(
             continue;
         }
         if checkpoint.is_some() {
-            let ordered = kaspa_rpc_core::market_action::ActionCheckpoint::export_ordered(&node.params, r.payer, tx, &result)
-                .map_err(error)?;
             if let Some(raw) = ordered {
                 result["orderedActionCheckpoint"] = json!(raw);
             }
