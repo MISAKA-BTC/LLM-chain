@@ -1952,3 +1952,10 @@ RFC・ADR 0004、0008、0011、0014〜0016、0018〜0020。混在移転、PANEL�
 - RFC-0005・0006・0014　`89cde7c3ab` でEXECの旧走査から予約・提出まで候補の変更を再確認。予約済みの署名権は再利用しない。TB1は旧委任中も予定された発効境界を候補の時計で照合する。QF1常駐評価は選択先端・取込・公表世代と現用インスタンスの変更時に古い評価の起動を見送る。REVIEW_HOLDを維持する。
 
 [②の次の担当と受入条件](t13-codex2-material-retention-goal.md)・[実証担当への引継ぎ](../devnet/t13-market-rewards.md#market-77)。
+
+<a id="integration-78"></a>
+## 2026-12-28　統合78　現用インスタンスとEVMの保留取引
+
+本体 `48bcc796cf`。[daemon](../../kaspad/src/daemon.rs)で現用の合意管理を[MiningManager](../../mining/src/manager.rs)に結合する。[管理側](../../components/consensusmanager/src/lib.rs)で現用インスタンスを照合し、切替・pruningと競合する場合は更新を保留する。挿入、失効除去、テンプレートの手数料と入金請求の再判定、[キャッシュ](../../mining/src/cache.rs)の再使用で別DBの同じ世代番号を区別する。[pendingの応答](../../kaspad/src/eth_rpc/pending.rs)は取込epochも照合する。[P2P](../../protocol/flows/src/flowcontext/evm_transactions.rs)の確定点は送信キュー登録。既に登録した通信の取消しは含まない。PQ未設定網の遅延告知は従来の条件を維持する。eth_getLogs・eth_feeHistoryでpendingをlatestへ変換する既存仕様の扱いは③と確認する。
+
+[全20 RFCの分担と完了判定](t13-rfc-closure.md)に要件単位の判定方法を追加。②の復元、④の発効を通しても①・③の通常呼出側に残件があれば統合完了としない。

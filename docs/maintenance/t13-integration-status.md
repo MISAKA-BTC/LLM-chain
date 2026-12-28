@@ -1,18 +1,20 @@
 # T13　統合状況と残件
 
-**2026-12-28　統合77**　LLMarket `89cde7c3ab`、Studio `0bf6aa8`。[通常経路の変更](t13-rfc-implementation.md#integration-77)と[実測の引継ぎ](../devnet/t13-market-rewards.md#market-77)。
+**2026-12-28　統合78**　LLMarket `48bcc796cf`、Studio `0bf6aa8`。[通常経路の変更](t13-rfc-implementation.md#integration-78)と[実測の引継ぎ](../devnet/t13-market-rewards.md#market-78)。
 
-[②の次の担当](t13-codex2-material-retention-goal.md)はRFC-0018の共有資料、保持期限と中断後の回収。①はTB1・EXEC・市場・EVM保留処理と統合、③はクライアントと外部RPCを担当する。
+[全20 RFCの最終分担と完了条件](t13-rfc-closure.md) ／ [② 資産・Court・供給・全体復元](t13-codex2-closure-goal.md) ／ [④ 実行・資格・認証・全体発効](t13-codex4-closure-goal.md)。②の[共有資料](t13-codex2-material-retention-goal.md)は新しいGoalに含める。
 
-## 統合76時点の実装進捗　57 / 80点（71.25%）
+## 統合78の静的評価
 
-採択済みの20 RFCを[従来と同じ基準](#implementation-estimate)で各4点満点とした静的な見積もり。統合75から据え置き。全20件の内訳は次のとおり。
+従来の[4点法](#implementation-estimate)で3点以上のRFCは **18 / 20件（90%）**。これは主要な通常経路に接続したと評価した文書の割合。旧契約・失敗処理・復元の網羅まで含めた点数は **58 / 80点（72.5%）**。各文書の分量は異なる。採択済み要件ごとの実装率、残工数、実動合格率、公開可否は未確定。RFC-0013は提案の境界を扱い、MWA1の採用を意味しない。
 
 | 段階 | RFC | 件数 | 小計 |
 |---|---|---:|---:|
 | 4点　通常経路・旧契約・失敗処理・復元まで採択範囲を網羅確認 | なし | 0 | 0 |
-| 3点　主要な通常経路に接続 | 0002、0003、0004、0006、0007、0008、0009、0010、0011、0012、0013、0014、0015、0016、0017、0018、0019 | 17 | 51 |
-| 2点　主要規則と状態処理を実装 | 0001、0005、0020 | 3 | 6 |
+| 3点　主要な通常経路に接続 | 0002、0003、0004、0006、0007、0008、0009、0010、0011、0012、0013、0014、0015、0016、0017、0018、0019、0020 | 18 | 54 |
+| 2点　主要規則と状態処理を実装 | 0001、0005 | 2 | 4 |
+
+統合76の57点からRFC-0020を2点から3点に変更した。[通常起動](../../kaspad/src/daemon.rs)の `startup::configured` と `prepare` から[事前判定](../../kaspad/src/daemon/startup.rs)の `readiness::evaluate`・`require_requested`、[Factory](../../consensus/src/consensus/factory.rs)の `prepare_writable_for_startup` と `require_history` を確認した。公開実値の承認と配布は別判定。RFC-0001と0005の据置きは採択範囲の接続確認が残るため。未採択の公開復旧契約やREVIEW_HOLDの解除を実装完了の要件に加えない。
 
 RFC-0012は②の[一括予約と復元](t13-job-resources-handoff.md)を受け、2点から3点へ変更。[Job選択と再開](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/jobs.rs)の `supply_once` から[共有予約](../../kaspad/src/palw_tb1_holder/successor_exchange/funding/job_resources.rs)の `acquire`・`Attempt::commit`・`recheck`、起動時の `prepared`・`restore` への接続を確認。独立ホストでは共有台帳への加入または支出権限の分離が必要。旧契約別の回収、全中断点と物理資源の復元までの網羅確認は保留。
 
@@ -23,7 +25,7 @@ RFC-0012は②の[一括予約と復元](t13-job-resources-handoff.md)を受け�
 
 前回の担当指示　[② 同一Genesisの復旧履歴とIBD](t13-codex2-recovery-history-goal.md)／[④ 起動・発効・網設定の整合](t13-codex4-launch-readiness-goal.md)。①はTB1・EXEC・市場・EVM保留処理と統合、③はクライアントと外部RPCを担当する。
 
-各RFCの重みは同じ。71.25%を要件件数、残り工数、実動合格率、公開可能性には換算しない。毎秒EXECの実受理、自然受賞から決済・再投資・後続Jobまでの同一会期での継続は未実証。
+毎秒EXECの実受理、自然受賞から決済・再投資・後続Jobまでの同一会期での継続は未実証。
 
 統合76で③の[複数支払人・PANEL・外部履行照会](t13-client-shared-writers.md)まで取り込み、取引プールの親変更時の再検査を単件・一括・孤児昇格に接続。外部業者による実際の履行、連続再編時の再告知と実受理、同時負荷時の遅延は未確認。
 

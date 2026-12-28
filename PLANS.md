@@ -9144,3 +9144,9 @@ Rust本体29・Studio 3ファイルの構文を確認。Rust回帰コードの�
 本体 `ad8213dfd4` → `bc338d062c` → `a5c6984dfe` → `a39fdc8a0f` → `89cde7c3ab`。④の `54be88967c` と②の `a9b2e96a7f` を含む。[実装と残件](docs/maintenance/t13-rfc-implementation.md#integration-77)、[実証引継ぎ](docs/devnet/t13-market-rewards.md#market-77)、[②の共有資料・回収Goal](docs/maintenance/t13-codex2-material-retention-goal.md)。②の次の担当は指示書作成まで。独立復旧V2の公開化とT12からの移行は含めない。
 
 変更したRust 75ファイルを構文解析し差分を静的確認。型検査・ビルド・試験実行・実DB・署名・支出・公開操作・pushなし。主担当と子担当3名のGPT API reviewは公開用合成例4件完了、入力769、出力5,689（うち推論1,231）、計6,458トークン、推定USD 0.233712。採否は `../evidence/integrated-operations77/notes.md`。
+
+## 2026-12-28　統合78　EVMの保留処理と20 RFCの最終分担
+
+本体 `e765c2875e` → `48bcc796cf`。②の `a9b2e96a7f` と④の `54be88967c` の包含を確認。[実装](docs/maintenance/t13-rfc-implementation.md#integration-78)と[全46項目への追記](docs/devnet/t13-market-rewards.md#market-78)。変更Rust 13ファイルの構文・差分を静的確認。新規回帰コード14件。型検査・ビルド・試験実行・実DB操作・署名・支出・公開操作・pushなし。GPT API reviewは合成例3件、入力615、出力6925（うち推論1096）、計7540トークン、推定USD 0.281920。採否は `../evidence/integrated-operations78/notes.md`。
+
+[全20 RFCの完了条件](docs/maintenance/t13-rfc-closure.md)、[② 資産と全体復元](docs/maintenance/t13-codex2-closure-goal.md)、[④ 実行と全体発効](docs/maintenance/t13-codex4-closure-goal.md)を作成。①は0006・0014〜0016と統合、③は0019を担当する。主要経路への接続18/20、従来見積もり58/80、要件単位の実装率は未集計。依頼文の作成と担当の着手・完了は区別する。
