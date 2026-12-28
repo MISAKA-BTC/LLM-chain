@@ -354,7 +354,7 @@ pub(super) fn historical_authority(
 /// authorize a fresh account packet or exempt a registered fee payer.
 fn first_launch_matches(params: &kaspa_consensus_core::config::params::Params, launch: LaunchRules) -> bool {
     use kaspa_consensus_core::{
-        config::{genesis::PALW_T12_GENESIS, params::pq_fence},
+        config::genesis::PALW_T12_GENESIS,
         pq_accounts::wallet::Reader,
     };
     if params.genesis.hash == PALW_T12_GENESIS.hash || params.t12_pq_rules.is_some() {
@@ -364,13 +364,21 @@ fn first_launch_matches(params: &kaspa_consensus_core::config::params::Params, l
         // The isolated native reader shares this packet and has no EVM schedule.
         return params.is_paid_devnet() && Reader::Native.launch(params) == Some(launch);
     }
-    reader_launch(params) == Some(launch)
-        && (params.is_paid_devnet() || pq_fence::mainnet::checked(params) == Ok(Some(launch)))
+    // For a public launch the network selector below performs the
+    // approved-card check. An isolated Falcon profile also needs its reader.
+    if params.is_paid_devnet() {
+        return reader_launch(params) == Some(launch);
+    }
+    params.evm_pq_launch == Some(launch)
 }
 
 impl Review<'_> {
     pub(super) fn first_launch(&self) -> bool {
-        first_launch_matches(&self.node.params, self.launch)
+        if !first_launch_matches(&self.node.params, self.launch) {
+            return false;
+        }
+        let params = &self.node.params;
+        params.is_paid_devnet() || (params.net.is_mainnet() && reader_launch(params) == Some(self.launch))
     }
 
     /// The server's post-state is additional refusal evidence only. Verify
@@ -749,8 +757,9 @@ mod tests {
         assert!(!first_launch_matches(&legacy, launch));
         let mut other = DEVNET_PARAMS;
         launch.falcon.as_mut().unwrap().genesis = other.genesis.hash;
-        other.evm_pq_launch = Some(launch);
         assert!(!first_launch_matches(&other, launch));
+        other.evm_pq_launch = Some(launch);
+        assert_ne!(reader_launch(&other), Some(launch));
         other.t12_pq_rules = Some(Hash64::from_u64_word(7));
         assert!(!first_launch_matches(&other, launch));
         launch.falcon = None;
