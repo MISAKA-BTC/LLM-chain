@@ -225,8 +225,9 @@ impl ConsensusApi for LongPage {
     fn get_header(&self, block: BlockHash) -> ConsensusResult<Arc<Header>> {
         self.headers.iter().find(|row| row.hash == block).cloned().ok_or(ConsensusError::HeaderNotFound(block))
     }
-    fn get_blocks_acceptance_data(&self, blocks: &[BlockHash], _: Option<usize>) -> ConsensusResult<Vec<Arc<AcceptanceData>>> {
-        Ok(self.data[..blocks.len()].to_vec())
+    fn get_blocks_acceptance_data(&self, blocks: &[BlockHash], limit: Option<usize>) -> ConsensusResult<Vec<Arc<AcceptanceData>>> {
+        // Each accepting block in this fixture carries one merge group.
+        Ok(self.data[..blocks.len().min(limit.unwrap_or(usize::MAX))].to_vec())
     }
 }
 
@@ -276,6 +277,13 @@ fn failed_acceptance_reads_require_the_original_stamp_even_at_the_same_tip() {
     let mut db = LongPage::new();
     let page = AcceptancePage::read(&db, db.headers[0].hash, 20, 0, true).unwrap();
     let origin = page.origin;
+    let supplied = PageOrigin { read_here: false, ..origin };
+    let load = |limit| {
+        let delta = ChainPath { added: vec![db.headers[1].hash], removed: vec![] };
+        AcceptancePage::load(&db, supplied, db.headers[0].hash, 0, delta, Some(limit))
+    };
+    assert_eq!(load(0).err().unwrap().history_read_v1(), Some(H::Unavailable));
+    assert_eq!(load(1).unwrap().groups.len(), 1);
     let source = || origin.required(ConsensusError::MissingData(h(3)).into());
     assert_eq!(origin.failure(&db, source()).history_read_v1(), Some(H::Source));
     assert_eq!(origin.failure(&db, inconsistent()).history_read_v1(), Some(H::InvalidData));

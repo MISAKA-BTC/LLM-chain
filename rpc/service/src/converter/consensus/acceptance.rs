@@ -213,6 +213,15 @@ impl AcceptancePage {
             groups = api.get_blocks_acceptance_data(&delta.added, limit)?;
             // The consensus limit is in entire groups. A shorter page
             // may end only between two accepting chain blocks.
+            // A caller-supplied budget can be smaller than the first
+            // complete mergeset. Do not publish a detach-only result or
+            // diagnose corruption solely from this bounded empty page.
+            if groups.is_empty() && limit.is_some() && !origin.read_here {
+                use kaspa_consensus_core::errors::consensus::{ConsensusError, HistoryReadV1};
+                return Err(ConsensusError::History(
+                    HistoryReadV1::Unavailable, "no complete acceptance group within supplied merge limit".into(),
+                ).into());
+            }
             if groups.is_empty() || groups.len() > delta.added.len() {
                 return Err(inconsistent());
             }
