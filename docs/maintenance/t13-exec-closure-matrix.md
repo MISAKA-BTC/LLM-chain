@@ -58,3 +58,12 @@
 ## 統合86　v7の発行時点と発効境界
 
 `dd7303e270` の[版付き条件](../../consensus/core/src/palw_tx_profile/market_1.rs)は600枠の旧版から区別する。[発行](../../consensus/core/src/palw_state_v2/exec_carrier/tx_budget/origin.rs)は正規Finalと実供給による公開窓開始の双方が揃った遷移で一度。[消費・失効の復元](../../consensus/core/src/palw_state_v2/exec_carrier/tx_budget/disposition.rs)と同じ原期限を適用する。[④への引継ぎ](t13-codex4-listing-goal.md)の供給契約が未接続でv7の起動を保留しているため、発行条件の行は実装残を維持する。
+
+<a id="exec-88"></a>
+## 統合88　0014/発行と一回性/公開値
+
+`8a4962a49b`。実装残を維持。[④の上場供給](t13-codex4-listing-goal.md#resume-88)を含む通常起動の統合が必要。v7を単独で有効化しない。
+
+- 発行・再生で予算の期限と選択元の予定表を照合。予約・使用時の所有者と有効枠、取消後の再使用禁止、失効後の解除を区別する。`t13_budget_requires_original_schedule_and_cannot_be_reissued_at_maturity` と `tx_spend_journal_requires_live_owner_and_eligible_slot_through_last_daa` を追加。
+- 全網で時計と1予定表の収録・保持容量を照合。凍結と公開の最短位置、保護枠、復元時の重複と公開記録を再検査。`market_freeze_and_publication_use_real_turns_across_the_mask_boundary` と `market_snapshot_keeps_unconsumed_slots_reserved_across_rounds` を追加。
+- 署名前のv7 EXEC取引選択だけをBASE復旧待機から切り離した。BASEとHeartbeatは直近4位置まで同じ選択履歴で判定する。履歴不整合・加算不能は保留。EXEC生成workerで240秒超過を警告し次の対象読取で再照合する。`market_exec_selection_never_inherits_a_base_cooldown_or_bypasses_its_own_floor` と `stalled_clock_forces_one_fresh_lookup_without_granting_a_permit` などを追加。実行結果は未取得。

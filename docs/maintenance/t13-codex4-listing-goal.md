@@ -2,7 +2,29 @@
 
 T13新規Genesisを前提に、RFC-0016 §11.7の `T13-MARKET-1` を、独立乱数の事前割当から、受付終了、価格帯、清算、連続板、選択履歴の復元、外部観測まで通常経路に実装する。①が追加したv7の発効保留を、必要な契約が揃ったときだけ通る実検査に置き換える。担当する市場側の未接続を解消し、回帰コード・静的照合・引継ぎ・ローカルコミットまで完了する。
 
-## 作業の基準
+<a id="resume-88"></a>
+## 統合88からの継続指示
+
+**Goal**　進行中の `codex/t13-listing` を継続し、T13の上場受付から連続板への移行までを、専用乱数・市場会計・復元・観測が同じ選択履歴で一致する状態に仕上げる。既存の未コミット差分と未追跡ファイルを保全し、下記の初回作成手順は繰り返さない。
+
+[統合87](t13-integration-status.md#progress-87)時点の接続待ち70件、実装残31件のうち、④の対象は下表の5行。会計7件は互換確認に限る。①のEXEC発行・共通予定表、②の共通DB・同期、③の利用者画面を重複実装しない。
+
+| 元台帳の行 | ④が納品するもの | 残る判定 |
+|---|---|---|
+| 0016/11.7/受付終了 | 9窓の独立割当・凍結・解放、欠落と取得待ちの区別、価格帯、40回清算とCLOBへの一回の移行 | ①が起動条件と統合 |
+| 0016/11.6.5/所有者別予約 | 複数市場で同一原資の過剰予約を防ぎ、部分約定・複数取消・支払枠不足後の拘束額を照合 | ②がDB復元と照合 |
+| 0016/11.6.6/一括保存 | 注文・抽選・約定・清算・残高を同一の履歴差分で保存し、中断時に部分適用しない | ②が昇格・再開と照合 |
+| 0016/暫定/連鎖撤回 | 同高再編で依存する後続注文も戻し、旧枝の署名記録を残す。撤回と二重返金防止をRPCで区別 | ②が復元、③が表示を照合 |
+| 0016/11.6.8/同時負荷 | 市場別の受付・保留・約定・取消・残高反映の時点、拒否理由、集計手順とD04の固定負荷条件を引き継ぐ | 実測は検証担当。接続だけで合格にしない |
+
+### ①との接続で優先する境界
+
+- ①の `8a4962a49b` を含む最新統合版との仮マージ時に `params/validation.rs` と `palw_tx_profile/market_1.rs` を関数単位で照合する。①の `check_t13_market_1_startup` による時計・容量・発効の検査と、④の `check_market_1_supply` による専用供給の検査を両方維持する。呼出し順や間接再帰も点検する。
+- 公開Courtのみ、P2で市場条件を固定する中間状態、後続Minimalを備えた起動時の検査を分ける。中間状態の検査で実運転用のMinimalを先に要求しない。中間状態を通過しても本番の供給・発行を許可しない。隔離版は元の同時発効条件を保持する。設定欠落・混在・旧版の再生を回帰に含める。
+- 特に [check_opening](../../consensus/core/src/config/params/mainnet_activation.rs) はP2の時点から `t13_market_1_at(daa)` を市場契約と比較する。④の作業中の読取で `check_market_1_supply(true)` を常に要求すると、後続Minimalを構成する前にこの照合が失敗し得る。構成中と起動時の双方を呼出元から追い、P2単独の構成成功、供給未設定での起動拒否、正規の後続Minimalでの判定を回帰に含める。
+- 新規の独立乱数の供給者が実運転まで接続されない場合は起動保留を維持し、不足している入口を明記する。実装済みとした各行には通常の呼出元、永続化先、復元後の観測値、回帰名を付ける。最新①との仮マージ結果、共有ファイルの注意点、担当外の依存を引継ぎ文書に残す。
+
+## 作業の基準（初回）
 
 - 統合元は `/Users/wata/.codex/worktrees/llmarket-t13-integrated/LLMarket` の `codex/t13-integrated`。実装基点 `1981328f7906820761cab333c519a765c5dedddf` を含む最新統合版から、専用worktree `/Users/wata/.codex/worktrees/llmarket-t13-listing/LLMarket`、専用ブランチ `codex/t13-listing` で開始する。既存なら所有者と差分を確認して保全する。開始HEADと共有ファイルの分担を記録する。
 - [原則](../PRINCIPLES.md)、[RFC-0016 §11.7](../rfc/0016-position-market-and-rewards.md#auction-controls)・[ADR-0016](../adr/0016-position-economics-and-permanent-liquidity.md)、[RFC-0006](../rfc/0006-tb1-randomness-and-release.md)・[ADR-0006](../adr/0006-threshold-randomness-and-custody.md)、[RFC-0014](../rfc/0014-exec-schedule-and-capacity.md#t13-exec-issuance)、[RFC-0018](../rfc/0018-storage-pruning-and-ibd.md#t13-market-envelope)、[RFC-0020](../rfc/0020-devnet-release-and-migration.md#t13-tx-acceptance)を適用する。

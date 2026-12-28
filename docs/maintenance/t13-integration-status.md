@@ -1,5 +1,10 @@
 # T13　統合状況と残件
 
+<a id="progress-88"></a>
+## 2026-12-28　統合88の静的確認
+
+LLMarket `8a4962a49b`、Studio `e3250e7`。[EXECの追加実装](t13-rfc-implementation.md#integration-88)と[④への継続Goal](t13-codex4-listing-goal.md#resume-88)。集計は[統合87](#progress-87)と同じ1,196件中、実装確認1,095件、接続待ち70件、実装残31件、仕様決定待ち0件。④への分担は市場の実装残1件と接続待ち4件の範囲内。v7起動と同時負荷の実測を未達として維持する。
+
 <a id="progress-87"></a>
 ## 2026-12-28　統合87の静的確認
 

@@ -2069,3 +2069,8 @@ T13新規Genesis向けの静的照合。対象はLLMarket `984af4148e..d2ce646c8
 - ② `ba55d5c465`、`a553f715dd` を `7ff3d760c5`、`4c0c9610e2` に統合。①の `9955561a5f` で[返却先照会](../../rpc/grpc/core/src/convert/message.rs)の誤幅・不正文字を拒否。回帰は `utxo_return_address_requires_a_full_transaction_id`。[要件別の再集計](t13-recovery-review-87.md)と[引継ぎ](t13-recovery-closure-handoff.md)を照合した。追加のCourt処理や資料役務の終端判定は通常の一括反映まで未接続の箇所が残る。
 - ③ LLMarket `69ae8ea45f`、`06fb2c9d8c` とStudio `722ffc4`、`6f77a61` を統合。取消の[原本](../../rpc/core/src/market_order/cancellation.rs)、[支払予約](../../misaka/apps/cli/src/market_payout/dispatch/inventory/escrow.rs)、[受領時の再計算](../../misaka/apps/cli/src/paid_submission/falcon/outbox/receipt/estimate.rs)とStudioの表示を含む。外部履行の公開条件と実測は保留する。
 - ④の[上場受付](t13-codex4-listing-goal.md)は別作業。発効条件、供給契約、公開設定を本統合で変更していない。
+
+<a id="integration-88"></a>
+## 統合88　EXEC供給と④の上場受付
+
+`78e1812cef` → `8a4962a49b`。[RFC-0014の実装と回帰](t13-exec-closure-matrix.md#exec-88)と[④の担当境界](t13-codex4-listing-goal.md#resume-88)。16ファイルをRust構文解析し、新規回帰12件の定義を確認。GPT APIは4件完了、合計6,534トークン。内訳・ハッシュ・採否は作業環境の `../evidence/integrated-operations88/` に保存。型検査・実動・公開判定は未実施。

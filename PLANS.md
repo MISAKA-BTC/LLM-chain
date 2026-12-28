@@ -9247,3 +9247,7 @@ LLMarket 22484895e3 → 78588359f5 → 1b9775a2cf → 60ec533674 → 95d54742b1�
 ## 2026-12-28　統合87　T13の未署名候補・受賞・クライアント
 
 [実装記録](docs/maintenance/t13-rfc-implementation.md#integration-87)、[要件別集計](docs/maintenance/t13-integration-status.md#progress-87)、[全46項目への追加条件](docs/devnet/t13-market-rewards.md#market-87)。①の3コミットはRust 13本に新規回帰10件を定義。統合範囲でLLMarketのRust 71本・Python 4本・CJS 1本、StudioのRust 3本・TS/TSX 4本の構文と差分を照合した。主担当・子3担当の合成例によるGPT API review 4件完了、計6,562トークン、推定$0.241392。担当別送信ハッシュ、採否、使用量は `../evidence/integrated-operations87/` に保存。型検査、ビルド、試験実行、実DB、署名・送金、公開発効、配備、pushは行っていない。REVIEW_HOLD維持。
+
+## 2026-12-28　統合88　上場受付とEXECの分担
+
+[④の継続Goal](docs/maintenance/t13-codex4-listing-goal.md#resume-88)で市場5行の分担と起動時の照合を指定。[①の実装記録](docs/maintenance/t13-rfc-implementation.md#integration-88)、[集計](docs/maintenance/t13-integration-status.md#progress-88)、[次回の観測](docs/devnet/t13-market-rewards.md#market-88)。①の実装は `8a4962a49b`。④の作業中ファイルは未統合。上場供給の保留とREVIEW_HOLDを維持。
