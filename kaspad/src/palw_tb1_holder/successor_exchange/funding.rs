@@ -253,7 +253,7 @@ impl Fees {
             rows.push((e.assignment, e.packet, point));
         }
         let payer = libcrux_ml_dsa::ml_dsa_87::generate_key_pair(read_key(&custody.join("ready-fee.seed"))?);
-        let policy = autonomy_policy::Policy::open(journal, genesis, plan_id, &payer.verification_key)?;
+        let policy = autonomy_policy::Policy::mount(journal, genesis, plan_id, &payer.verification_key)?;
         if policy.as_ref().is_some_and(|p| p.has_continuation() && (!split_role || !p.supports_three_lanes())) {
             return Err(invalid("TB1 continuation requires the isolated split fee token"));
         }

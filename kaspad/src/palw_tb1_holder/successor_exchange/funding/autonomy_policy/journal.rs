@@ -48,6 +48,7 @@ pub(super) struct Journal {
     // layouts. Retain the actual file identity for every action in either.
     pub(super) key_pool: super::key_pool::Pool,
     // Reconstructed from the actual approved roots and journal at open.
+    pub(super) debits: Option<crate::palw_tb1_holder::fee_scope::Debits>,
     pub(super) live_inputs: Option<crate::palw_tb1_holder::fee_scope::Lease>,
     // Index of the originating JOIN, not the future payment's index.
     pub(super) key_holds: BTreeMap<Hash64, (usize, Reservation)>,

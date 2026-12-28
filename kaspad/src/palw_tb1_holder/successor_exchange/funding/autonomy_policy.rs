@@ -203,7 +203,20 @@ fn verified_payer(raw: &[u8], genesis: Hash64, payer: &ml_dsa_87::MLDSA87Verific
 }
 
 impl Policy {
-    pub(in crate::palw_tb1_holder) fn open(
+    /// Install the restored monetary journal before exposing a worker to
+    /// any dispatch turn, including reads of earned income and change.
+    pub(in crate::palw_tb1_holder) fn mount(
+        root: &Path, genesis: Hash64, plan: Hash64,
+        payer: &libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey,
+    ) -> io::Result<Option<Self>> {
+        let Some(mut policy) = Self::open(root, genesis, plan, payer)? else { return Ok(None) };
+        let mut debits = crate::palw_tb1_holder::fee_scope::Debits::new(genesis, root)?;
+        debits.book(policy.reservations.values().flat_map(|r| r.sources.iter().map(move |&p| (p, r.action, r.binding))))?;
+        policy.journal.debits = Some(debits);
+        Ok(Some(policy))
+    }
+
+    pub(super) fn open(
         root: &Path,
         genesis: Hash64,
         fee_plan: Hash64,
@@ -362,6 +375,9 @@ impl Policy {
         // can be published. Keep the exclusion on an uncertain write.
         if let Some(scope) = &mut self.journal.live_inputs {
             scope.extend(fresh.iter().flat_map(|record| record.sources.iter().copied()))?;
+        }
+        if let Some(debits) = &mut self.journal.debits {
+            debits.book(fresh.iter().flat_map(|r| r.sources.iter().map(move |&p| (p, r.action, r.binding))))?;
         }
         if let Some(grant) = &self.continuation {
             grant.retain(fresh[0].action)?;
@@ -595,7 +611,9 @@ impl Policy {
         // A tip/import pair can survive publication of a different virtual
         // UTXO set. Do not turn that transition into a local funding miss.
         let view = source_view::SourceView::open(native, tip, epoch, fresh, cost.selected_job)?;
-        let unavailable = |point| spent(point) || cost.pending_sources.is_some_and(|used| used.contains(&point));
+        let busy = self.journal.debits.as_ref().map(|d| d.probe(action));
+        let unavailable = |point| spent(point) || busy.as_ref().is_some_and(|check| check(point))
+            || cost.pending_sources.is_some_and(|used| used.contains(&point));
         let bound_income = prior.as_ref().is_some_and(|r| r.source_class == SourceClass::EarnedServiceIncome);
         if fresh || bound_income {
             if self.permits_income() && !self.journal.key_pool.is_key_action(action) {
