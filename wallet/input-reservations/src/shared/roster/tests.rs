@@ -129,8 +129,10 @@ fn failed_scan_leaves_legacy_payer_writable_and_only_a_successful_scan_freezes_d
 fn old(home: &Path, book: &Path, header: Header, slot: u8) -> io::Result<()> {
     private(home)?;
     private(&home.join(PIN))?;
-    let pin =
-        Pin { path: book.canonicalize()?, header, slot, member: random_id()?, wallet_directories: vec![], payout_journals: vec![] };
+    let pin = Pin {
+        path: book.canonicalize()?, header, slot, member: random_id()?,
+        wallet_directories: vec![], payout_journals: vec![], resident_digest: None,
+    };
     put(&home.join(PIN), "pin.json", &pin)?;
     check_pin(home, true)?;
     put(book, &format!("joining-{slot}"), &pin.member)?;
@@ -171,7 +173,18 @@ fn existing_roster_stays_frozen_until_its_last_member_rejoins() -> io::Result<()
     assert!(occupied(&b, &[19; 64]).is_err());
     assert!(m.occupied(h(19)).is_err());
     assert_eq!(resident_status(&b)?, ResidentStatus::Joining);
-    assert!(enroll(&b, &book, header.book, 1, |_| panic!("never re-mirror released accounts"))?);
+    let check = |key| {
+        enroll(&b, &book, header.book, 1, |_| {
+            Ok(vec![AccountSlot {
+                owner: Hash64::from_bytes([18; 64]),
+                key: Hash64::from_bytes([key; 64]),
+                predates_inventory: true,
+            }])
+        })
+    };
+    assert!(check(20).is_err());
+    assert!(!book.join(name(&[20; 64])).exists());
+    assert!(check(19)?);
     assert_eq!(bytes, fs::read(book.join(ROSTER))?);
     assert!(occupied(&b, &[19; 64])?);
     m.check_resident(&r, h(1), h(2), &[group(0, 5)?])?;
@@ -229,4 +242,65 @@ fn last_member_checks_earlier_shared_inputs_before_any_client_may_spend() -> io:
     assert!(resident_status(&a).is_err());
     assert!(resident(&a, &book, id, 0, &r, &[5]).is_err());
     Ok(())
+}
+
+#[test]
+fn pin_or_first_legacy_claim_already_binds_the_initial_resident_scan() -> io::Result<()> {
+    for legacy in [false, true] {
+        let tmp = tempfile::tempdir()?;
+        let [a, b, r, book] = ["a", "b", "r", "book"].map(|s| tmp.path().join(s));
+        let header = initialize(&book, 2)?;
+        private(&r)?;
+        let mut pin: Pin = if legacy {
+            old(&a, &book, header, 0)?;
+            old(&b, &book, header, 1)?;
+            get(&a.join(PIN).join("pin.json"))?.unwrap()
+        } else {
+            private(&a)?;
+            private(&a.join(PIN))?;
+            Pin {
+                path: book.canonicalize()?, header, slot: 0, member: random_id()?,
+                wallet_directories: vec![], payout_journals: vec![], resident_digest: None,
+            }
+        };
+        let dirs = validate_paths(&a, &pin.path, std::slice::from_ref(&r))?;
+        let inventory = scan(&a, &pin, &dirs, |_| {
+            Ok(vec![ResidentInventory { root: r.clone(), genesis: h(1), policy: h(2), groups: vec![group(0, 5)?] }])
+        })?;
+        if legacy {
+            put(&book, &claim(0), &(pin.member, inventory.digest()?))?;
+        } else {
+            pin.resident_digest = Some(inventory.digest()?);
+            put(&a.join(PIN), "pin.json", &pin)?;
+        }
+        assert!(!book.join(BARRIER).exists());
+        assert!(enroll_with_residents(&a, &book, header.book, 0, &[], &[], |_| Ok(vec![]), |_, _| Ok(vec![]),
+            &[], |_| Ok(vec![])).is_err());
+        assert!(resident(&a, &book, header.book, 0, &r, &[7]).is_err());
+        assert!(!resident(&a, &book, header.book, 0, &r, &[5])?);
+        assert!(enroll(&b, &book, header.book, 1, |_| Ok(vec![]))?);
+    }
+    Ok(())
+}
+
+#[test]
+fn simultaneous_loss_of_both_item_links_does_not_free_a_sealed_input() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let [a, b, r, book] = ["a", "b", "r", "book"].map(|s| tmp.path().join(s));
+    let id = initialize(&book, 2)?.book;
+    private(&r)?;
+    assert!(!resident(&a, &book, id, 0, &r, &[5])?);
+    assert!(enroll(&b, &book, id, 1, |_| Ok(vec![]))?);
+    let key = input_key(h(1), TransactionOutpoint::new(h(3), 0))?;
+    let label = name(&key.as_bytes());
+    fs::remove_file(book.join(&label))?;
+    fs::remove_file(book.join(index::DIR).join(&label))?;
+    assert!(occupied(&b, &key.as_bytes())?);
+    assert!(Membership::open(&b)?.unwrap().resident_busy(key)?);
+    for mode in [Mode::Fresh, Mode::LegacyReplay] {
+        assert!(prepare(&b, [12; 64], &[key.as_bytes()], mode).is_err());
+    }
+    assert!(!book.join(label).exists());
+    assert!(resident_status(&a).is_err());
+    prepare(&b, [13; 64], &[[99; 64]], Mode::Fresh)?.commit()
 }

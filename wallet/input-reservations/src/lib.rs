@@ -74,7 +74,9 @@ fn with_book<T: Default>(root: &Path, inspect: impl FnOnce(&Path) -> io::Result<
 fn occupied_at(path: &Path, key: &[u8; 64]) -> io::Result<bool> {
     match path.join(name(key)).symlink_metadata() {
         Ok(_) => Ok(true),
-        Err(e) if e.kind() == ErrorKind::NotFound => index::occupied(path, key),
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            Ok(index::occupied(path, key)? || shared::sealed_resident_keys(path, std::slice::from_ref(key))?)
+        }
         Err(e) => Err(e),
     }
 }
@@ -314,6 +316,11 @@ fn prepare_locked(
             }
             abandoned.push(entry);
         }
+    }
+    // One snapshot lookup per proposed set. The initial resident keys
+    // cannot be freed by simultaneous loss of primary and index links.
+    if shared::sealed_resident_keys(root, keys)? {
+        return Err(invalid());
     }
     for entry in abandoned {
         fs::remove_file(entry)?;

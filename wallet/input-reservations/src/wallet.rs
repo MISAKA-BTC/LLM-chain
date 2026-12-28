@@ -80,9 +80,12 @@ impl WalletHold {
         existing(path)?.sync_all()
     }
 
-    /// Enrollment already owns the local book exclusively.
-    pub(super) fn verify_local(&self, root: &Path) -> io::Result<()> {
-        prepare_inner(root, self.owner, &self.keys, Mode::Held)?.commit()
+    /// Enrollment already holds the home and volume locks. Use the
+    /// wallet's exact saved-set semantics, including protected saves whose
+    /// matching revision and seal have both been validated by payment_store.
+    pub(super) fn verify_enrollment(&self, root: &Path, book: Option<(&Path, Hash64)>) -> io::Result<()> {
+        let (path, owner) = book.map_or((root, self.owner), |(path, member)| (path, shared::scoped(member, self.owner)));
+        prepare_inner(path, owner, &self.keys, Mode::Held)?.commit()
     }
 
     pub fn prepare(&self, root: &Path, mode: Mode) -> io::Result<Preparation> {
@@ -165,6 +168,29 @@ mod tests {
         assert_eq!(reserved(&root, h(2), points)?, points);
         hold()?.release_rejected(&root)?;
         assert!(reserved(&root, h(2), points)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_roster_upgrade_requires_the_current_shared_wallet_owner() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = temp.path().join("home");
+        let book = temp.path().join("book");
+        private(&book)?;
+        let hold = WalletHold::new(temp.path(), h(1), h(2), h(3), [TransactionOutpoint::new(h(4), 0)])?;
+        hold.prepare(&home, Mode::Fresh)?.commit()?;
+        // A frozen local copy is not evidence of a current payment.
+        assert!(hold.verify_enrollment(&home, Some((&book, h(5)))).is_err());
+        assert!(!book.join(name(&hold.keys[0])).exists());
+        let owner = shared::scoped(h(5), hold.owner);
+        let mut pending = prepare_inner(&book, owner, &hold.keys, Mode::Fresh)?;
+        pending.protect_wallet_save()?;
+        drop(pending);
+        assert!(hold.verify_enrollment(&home, Some((&book, h(6)))).is_err());
+        hold.verify_enrollment(&home, Some((&book, h(5))))?;
+        assert!(book.join(format!("{}.held", name(&owner))).exists());
+        fs::remove_file(book.join(name(&hold.keys[0])))?;
+        assert!(hold.verify_enrollment(&home, Some((&book, h(5)))).is_err());
         Ok(())
     }
 

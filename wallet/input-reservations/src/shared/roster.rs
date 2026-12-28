@@ -4,6 +4,7 @@
 use super::*;
 use kaspa_consensus_core::tx::TransactionOutpoint;
 use std::os::unix::ffi::OsStrExt;
+pub(super) mod sealed;
 
 const ROOT: &str = "resident-root-v1-";
 const FREEZE: &str = "resident-inventory-v1.json";
@@ -246,6 +247,11 @@ impl Freeze {
         if self.member != pin.member || self.home != Directory::read(home)? || self.volume != Directory::read(&pin.path)? {
             return Err(waiting());
         }
+        if let Some(expected) = pin.resident_digest
+            && self.digest()? != expected
+        {
+            return Err(waiting());
+        }
         Ok(())
     }
 }
@@ -359,7 +365,6 @@ pub(super) fn stage(
     dirs: BTreeSet<Directory>,
     mut scan: Scan,
 ) -> io::Result<Scan> {
-    scan.freeze.check(home, pin)?;
     let root = home.join(PIN);
     let done = get::<Receipt>(&pin.path.join(receipt(pin.slot)))?;
     let frozen = get::<(Hash64, Hash64)>(&pin.path.join(claim(pin.slot)))?;
@@ -367,12 +372,21 @@ pub(super) fn stage(
     if sealed.is_some() && done.is_none() || done.is_some_and(|r| Some(r.claim) != frozen) {
         return Err(waiting());
     }
-    bind(&pin.path, BARRIER, &pin.header, sealed.is_none() && frozen.is_none())?;
+    // A pre-roster pin has no local digest. Make the first shared write
+    // the exact slot claim. All readers already reject claims without a
+    // barrier. A retry after either write can only finish this inventory.
+    let installing = done.is_none() && sealed.is_none();
+    if installing {
+        scan.freeze.check(home, pin)?;
+        bind(&pin.path, &claim(pin.slot), &(pin.member, scan.digest()?), true)?;
+        existing(&pin.path)?.sync_all()?;
+    }
+    bind(&pin.path, BARRIER, &pin.header, installing)?;
     existing(&pin.path)?.sync_all()?;
     let plan = "resident-paths-v1.json";
     match load::<BTreeSet<Directory>>(&root.join(plan))? {
         Some(saved) if saved == dirs => (),
-        None if frozen.is_none() && serde_json::to_vec(&dirs)?.len() <= MAX_BYTES as usize => put(&root, plan, &dirs)?,
+        None if installing && serde_json::to_vec(&dirs)?.len() <= MAX_BYTES as usize => put(&root, plan, &dirs)?,
         _ => return Err(waiting()),
     }
     match load::<Freeze>(&root.join(FREEZE))? {
@@ -389,12 +403,12 @@ pub(super) fn stage(
             }
             scan.freeze = old;
         }
-        None if frozen.is_none() && serde_json::to_vec(&scan.freeze)?.len() <= MAX_BYTES as usize => put(&root, FREEZE, &scan.freeze)?,
+        None if installing && serde_json::to_vec(&scan.freeze)?.len() <= MAX_BYTES as usize => put(&root, FREEZE, &scan.freeze)?,
         _ => return Err(waiting()),
     }
     existing(&root)?.sync_all()?;
     let key = (pin.member, scan.freeze.digest()?);
-    bind(&pin.path, &claim(pin.slot), &key, done.is_none())?;
+    bind(&pin.path, &claim(pin.slot), &key, false)?;
     existing(&pin.path)?.sync_all()?;
     Ok(scan)
 }
@@ -433,6 +447,10 @@ fn update(hash: &mut blake2b_simd::State, owner: &[u8; 64], keys: &[Hash64]) -> 
 
 impl Receipt {
     fn verify(&self, path: &Path, slot: u8) -> io::Result<()> {
+        self.visit(path, slot, |grant| grant.verify_bounded(path, grant.owner.as_bytes(), LIMIT))
+    }
+
+    fn visit(&self, path: &Path, slot: u8, mut checked: impl FnMut(&RequiredHold) -> io::Result<()>) -> io::Result<()> {
         let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path.join(members(slot)))?;
         let meta = file.metadata()?;
         if !meta.is_file()
@@ -449,7 +467,10 @@ impl Receipt {
             reader.read_exact(&mut owner)?;
             let keys = index::enrollment_keys(path, &owner)?;
             update(&mut hash, &owner, &keys)?;
-            RequiredHold { owner: Hash64::from_bytes(owner), keys }.verify_bounded(path, owner, LIMIT)?;
+            if keys.len() > LIMIT {
+                return Err(invalid());
+            }
+            checked(&RequiredHold { owner: Hash64::from_bytes(owner), keys })?;
         }
         if self.digest.as_bytes() != *hash.finalize().as_array() {
             return Err(invalid());
@@ -459,6 +480,10 @@ impl Receipt {
 }
 
 impl Scan {
+    pub(super) fn digest(&self) -> io::Result<Hash64> {
+        self.freeze.digest()
+    }
+
     // An empty policy can itself conflict with a prior slot. Catch this
     // before pinning a new home to a roster it could never finish joining.
     pub(super) fn check_new_home(&self, home: &Path, pin: &Pin) -> io::Result<()> {
@@ -535,6 +560,10 @@ fn frozen(home: &Path, pin: &Pin) -> io::Result<Freeze> {
     Ok(frozen)
 }
 
+pub(super) fn unsealed(path: &Path) -> io::Result<bool> {
+    Ok(get::<Hash64>(&path.join(SEALED))?.is_none())
+}
+
 pub(super) fn legacy(home: &Path, pin: &Pin) -> io::Result<bool> {
     Ok(get::<Header>(&pin.path.join(BARRIER))?.is_none() && ready(home, pin, false)?)
 }
@@ -542,7 +571,7 @@ pub(super) fn legacy(home: &Path, pin: &Pin) -> io::Result<bool> {
 pub(super) fn ready(home: &Path, pin: &Pin, install: bool) -> io::Result<bool> {
     let seal = get::<Hash64>(&pin.path.join(SEALED))?;
     if get::<Header>(&pin.path.join(BARRIER))?.is_none() {
-        if seal.is_some() || load::<Freeze>(&home.join(PIN).join(FREEZE))?.is_some() {
+        if pin.resident_digest.is_some() || seal.is_some() || load::<Freeze>(&home.join(PIN).join(FREEZE))?.is_some() {
             return Err(waiting());
         }
         for slot in 0..pin.header.homes {

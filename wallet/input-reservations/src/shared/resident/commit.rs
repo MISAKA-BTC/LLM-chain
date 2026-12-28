@@ -29,7 +29,9 @@ impl Membership {
             if index::occupied(&t.path, &key)? {
                 return Ok(true);
             }
-            let Some((file, id)) = record(&t.path.join(name(&key)))? else { return Ok(false) };
+            let Some((file, id)) = record(&t.path.join(name(&key)))? else {
+                return sealed_resident_keys(&t.path, &[key]);
+            };
             let pending = t.path.join(format!("{}.pending", name(&id)));
             Ok(!same(&file, &pending)?
                 || record(&pending.with_extension("held"))?.is_some()
@@ -104,6 +106,9 @@ impl Membership {
                     return Ok(false);
                 }
                 if recover {
+                    if sealed_resident_keys(&t.path, &keys)? {
+                        return Err(invalid());
+                    }
                     Preparation {
                         dir,
                         _locks: locks,
@@ -115,9 +120,17 @@ impl Membership {
                     prepare_locked(&t.path, owner, &keys, Mode::Fresh, dir, locks)?
                 }
             };
+            // The marker must precede the local image. A crashed writer
+            // cannot tell RepairLinks on a different host it needs the
+            // prepared inode. This marker does not grant any spend right.
+            let marked = resident_stage(&t.path, &owner, prepared.publish.is_some())?;
             stage()?;
             prepared.commit()?;
             group.verify_bounded(&t.path, owner, 192)?;
+            if marked {
+                fs::remove_file(t.path.join(format!("resident-stage-{}", name(&owner))))?;
+                t.guard.sync_all()?;
+            }
             Ok(true)
         })
     }
@@ -147,6 +160,21 @@ mod tests {
         assert!(!b.commit_resident(&g, false, || panic!("competing grant must not be staged"))?);
         a.hold(&g, true)
     }
+    #[test]
+    fn repair_from_another_home_preserves_the_private_recovery_preparation() -> io::Result<()> {
+        let (dir, a, _, g) = setup()?;
+        assert!(a.commit_resident(&g, false, || Err(ErrorKind::Interrupted.into())).is_err());
+        let path = dir.path().join("book").join(name(&g.keys[0].as_bytes()));
+        let inode = path.symlink_metadata()?.ino();
+        let home = dir.path().join("b");
+        drop(prepare(&home, [51; 64], &[[43; 64]], Mode::Fresh)?);
+        assert_eq!(repair_links(&home)?.discarded_preparations, 1);
+        assert_eq!(path.symlink_metadata()?.ino(), inode);
+        assert!(a.commit_resident(&g, true, || Ok(()))?);
+        assert_eq!(path.symlink_metadata()?.ino(), inode);
+        a.hold(&g, true)
+    }
+
     #[test]
     fn another_home_can_win_only_before_the_pending_rename() -> io::Result<()> {
         let (_dir, a, b, g) = setup()?;
