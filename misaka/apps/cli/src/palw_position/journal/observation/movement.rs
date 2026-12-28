@@ -63,6 +63,17 @@ fn original_at(
     Ok(source == block)
 }
 
+// Legacy merge-set metadata can omit a direct EXEC source. This is a
+// missing observation, not evidence that an accepted Original was withdrawn.
+// A current, complete source list contradicting the accepted page is an error.
+fn missing_source(gc2: bool, ordered: bool) -> Result<Observation, CliError> {
+    if gc2 && !ordered {
+        Ok(Observation::Unavailable("legacy-merge-coverage-unavailable"))
+    } else {
+        Err(error("incomplete POSITION acceptance bodies"))
+    }
+}
+
 /// The chained root commits a sorted set, not application order. Inspect
 /// authenticated bodies for all accepted IDs, including potential same-ID
 /// occurrences with a different witness in another merged body.
@@ -99,7 +110,7 @@ async fn accepted_orders(
         old
     });
     if !sources.contains(&source) {
-        return Err(error("POSITION source not in accepting merge set"));
+        return missing_source(gc2, ordered);
     }
     if sources.len() > MAX_BODIES || !ordered && sources.len() as u64 > node.params.mergeset_size_limit_history().upper_bound()
         || node.params.isolated_gc2_profile_at(header.daa_score).is_some_and(|profile| {
@@ -179,8 +190,11 @@ async fn accepted_orders(
     }
     let accepted = checked_ids(parent_root.ok_or_else(|| error("missing selected POSITION parent"))?,
         header.accepted_id_merkle_root, ids, original.id())?;
-    if !observed_original || !accepted.is_subset(&seen) {
-        return Err(error("incomplete POSITION acceptance bodies"));
+    if !observed_original {
+        return Err(error("missing signed POSITION original at its exact location"));
+    }
+    if !accepted.is_subset(&seen) {
+        return missing_source(gc2, ordered);
     }
     // A matching ID somewhere in the merge set cannot stand in for the
     // actual accepted occurrence. Legacy omissions remain unknown.
@@ -359,6 +373,13 @@ pub(super) fn link_order(
 mod tests {
     use super::*;
     use super::super::tests::{h, page, stamp};
+
+    #[test]
+    fn legacy_gc2_merge_metadata_cannot_disprove_a_missing_exec_source() {
+        assert!(matches!(missing_source(true, false), Ok(Observation::Unavailable("legacy-merge-coverage-unavailable"))));
+        assert!(missing_source(true, true).is_err());
+        assert!(missing_source(false, false).is_err());
+    }
 
     #[test]
     fn a_copy_does_not_replace_the_exact_original_source_index_or_signed_bytes() {
