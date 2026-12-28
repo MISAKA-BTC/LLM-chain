@@ -121,12 +121,14 @@ impl AssetRows {
         let mut foreign = foreign.clone();
         let movement = matches!(order.side, Side::Transfer { .. } | Side::TransferFrom { .. } | Side::Approve { .. });
         foreign.conflict |= movement && foreign.positions.overlaps(signer, candidates);
-        let all = foreign.orders(candidates);
-        let mut book = Book::read(state, profile, all.as_ref().unwrap_or(candidates), all.is_some());
         let balances = (movement && !foreign.conflict).then(|| Balances::read(state, signer, candidates)).flatten();
         let shared = foreign.conflict.then(|| foreign.positions.read(state, signer, order, candidates)).flatten();
+        // A shared replay also needs the original sell and both sides of
+        // its fills. Do not expand the book for an incomplete payer set.
+        let all = (balances.is_some() || shared.is_some()).then(|| foreign.orders(candidates)).flatten();
+        let mut book = Book::read(state, profile, all.as_ref().unwrap_or(candidates), all.is_some());
         let point = state.last_point().ok_or_else(|| std::io::Error::other("missing POSITION checkpoint"))?;
-        if balances.is_some()
+        if (balances.is_some() || shared.is_some())
             && let Some(profile) = profile
             && let Some(keys) = foreign.maker_keys(candidates, &book, point.block)
         {
@@ -169,7 +171,7 @@ impl AssetRows {
     pub fn read_predecessor(&self, state: &PalwChainStateV2) -> std::io::Result<Self> {
         let (signer, order, candidates) = &self.scope;
         let mut prior = Self::read_with_writers(state, self.profile, *signer, *order, candidates, &self.foreign)?;
-        if self.balances.is_some()
+        if (self.balances.is_some() || self.shared.is_some())
             && let Some(profile) = self.profile
             && let Some(keys) = self.foreign.maker_keys(candidates, &self.book, self.block)
         {

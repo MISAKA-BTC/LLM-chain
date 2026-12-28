@@ -67,10 +67,38 @@ impl Packet {
 impl Positions {
     pub(super) fn overlaps(&self, signer: Hash64, local: &BTreeMap<Hash64, Order>) -> bool {
         self.packets.values().any(|p| {
-            p.payer != signer
-                && matches!(p.order.side, Side::Transfer { .. } | Side::TransferFrom { .. } | Side::Approve { .. })
-                && local.values().any(|&o| AssetRows::possible_writer(o, signer, p.order, Some(p.payer)))
+            if p.payer == signer {
+                return false;
+            }
+            match p.order.side {
+                Side::Transfer { .. } | Side::TransferFrom { .. } | Side::Approve { .. } => {
+                    local.values().any(|&o| AssetRows::possible_writer(o, signer, p.order, Some(p.payer)))
+                }
+                // A seller can also receive our transfer or own its source.
+                // Replay the full reservation against that same wallet.
+                Side::Limit { period: CONTINUOUS, buy: false, .. } => local.values().any(|o| match o.side {
+                    Side::Transfer { recipient, .. } => p.payer == recipient,
+                    Side::TransferFrom { owner, recipient, .. } => p.payer == owner || p.payer == recipient,
+                    _ => false,
+                }),
+                _ => false,
+            }
         })
+    }
+
+    // The body scan and the fill reader must describe exactly the same
+    // sells. A foreign nonce cannot supply a missing maker or its price.
+    pub(super) fn matches_sellers(&self, signer: Hash64, sales: &BTreeMap<Hash64, (Hash64, Order)>) -> bool {
+        let mut count = 0;
+        for (id, p) in &self.packets {
+            if p.payer != signer && matches!(p.order.side, Side::Limit { period: CONTINUOUS, buy: false, .. }) {
+                if p.order.bond.is_some() || sales.get(id) != Some(&(p.payer, p.order)) {
+                    return false;
+                }
+                count += 1;
+            }
+        }
+        count == sales.len()
     }
 
     fn complete(&self, signer: Hash64, target: Order, local: &BTreeMap<Hash64, Order>) -> bool {
@@ -84,7 +112,9 @@ impl Positions {
                     && (p.order.model, p.order.genesis) == (target.model, target.genesis)
                     && (matches!(p.order.side, Side::Transfer { .. } | Side::TransferFrom { .. } | Side::Approve { .. })
                         || p.payer == signer
-                            && matches!(p.order.side, Side::Limit { .. } | Side::Replace { .. } | Side::Cancel { .. }))
+                            && matches!(p.order.side, Side::Limit { .. } | Side::Replace { .. } | Side::Cancel { .. })
+                        || p.payer != signer && p.order.bond.is_none()
+                            && matches!(p.order.side, Side::Limit { period: CONTINUOUS, buy: false, .. }))
             })
     }
 
@@ -173,7 +203,7 @@ impl AssetRows {
         let mut balances = self.shared.clone()?;
         let mut result = None;
         let listing = self.profile.is_some_and(|profile| profile.listing.is_some());
-        let mut credits = cross::Credits::default();
+        let mut credits = self.foreign.shared_credits(self, after, point)?;
         for (id, p) in positions.schedule(self.block, listing)? {
             balances.advance(*signer, p.payer, action(p.order.side)?.1)?;
             match p.order.side {
@@ -186,11 +216,14 @@ impl AssetRows {
                         result = Some(amounts);
                     }
                 }
+                Side::Limit { period: CONTINUOUS, buy: false, .. } if p.payer != *signer => {
+                    credits.apply_sale(id, p.payer, *signer, &mut balances)?;
+                }
                 _ if p.payer == *signer => self.apply_book(after, point, pairs, &mut balances, &mut credits, id, p.order)?,
                 _ => return None,
             }
         }
-        (&balances == after.shared.as_ref()?).then_some(())?;
+        (credits.sales_complete() && &balances == after.shared.as_ref()?).then_some(())?;
         result
     }
 }
