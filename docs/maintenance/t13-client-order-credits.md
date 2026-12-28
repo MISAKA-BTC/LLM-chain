@@ -52,3 +52,15 @@
 |採掘 tests|`0a10a8b205e878bc6e8ef81d9adb36cbe49f4ffd40cd3ba0b46003ae40c3c011`|155／6,897（2,887）|混在受賞、期限、再編の回帰|
 |Wallet review|`810fd62155adb6dfa392ea54b627636891046d6dbfb9c438968de4a0cb864d0c`|134／4,242（158）|受領・ログの照合と拒否の分離|
 |Studio review|`0555eb56faf6b44495b42e64699331fc0cecdca2a77c9de3eb1e40fba17fc9cb`|130／3,432（149）|異なる観測と復旧候補の混同防止|
+
+## 本体担当との境界　注文返金以外の市場支払
+
+[支払キー生成](../../consensus/core/src/palw_state_v2/moe3_order.rs)の `model_payout_key` は本体内部。公開済みの `sell_payout_key` と `order_creator_keys` は下表の用途に流用できない。[連続板](../../consensus/core/src/palw_state_v2/moe3_order/batch/venue/continuous.rs)と[上場清算](../../consensus/core/src/palw_state_v2/moe3_order/batch.rs)の既存書込と同じ入力を公開読取で照合する必要がある。
+
+|本体での用途|キーのholder|支払先と金額の単位|
+|---|---|---|
+|moe3-clob-improvement|買い注文ID|買い手、当該移動で解放された現金。自己対当防止による解放を含む場合は内訳を保持|
+|moe3-clob-sell|売り手|同一移動内の所有者ごとの合計|
+|moe3-batch-sell|売り手|当該清算内の所有者ごとの合計|
+
+必要な読取は選択ブロック、前後の状態root、DAA、モデル、元注文または清算レシート、所有者、該当する移動番号、用途、支払キー、受取人、総額、内訳の対象注文IDと数量。移動番号は受理取引のindexや約定番号と同一とは限らない。本体が既存遷移に基づく対応を公開できる場合は、合意書込を変えずその読取を利用する。クライアント側では元の受理・清算資料で内訳と合計を再照合してから支払列と受理履歴をたどる。旧版・資料不足・複数候補は支払不明とする。
