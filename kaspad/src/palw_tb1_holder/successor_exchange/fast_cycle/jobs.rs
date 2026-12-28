@@ -1101,9 +1101,21 @@ fn selected_offer_ready(
         return Err(io::ErrorKind::WouldBlock.into());
     }
     if !result { return Ok(None); }
-    if admission.candidate_daa().is_some_and(|daa| params.resident_service_v3_active_at(daa))
-        && !JobFunding::selected_inputs(native, body)? { return Ok(None); }
-    let checked = review_preflight(body.version, body.review.is_some(), || native.palw_fast_job_preflight_v1(tip, body))?;
+    let resident = admission.candidate_daa().is_some_and(|daa| params.resident_service_v3_active_at(daa));
+    if resident && !JobFunding::selected_inputs(native, body)? { return Ok(None); }
+    let checked = review_preflight(body.version, body.review.is_some(), || native.palw_fast_job_preflight_v1(tip, body));
+    let checked = ancestry::retained_preflight(checked, resident, || {
+        // A checked link need not imply that the historical post-state
+        // has been restored. Probe outside the borrowed parent callback.
+        ancestry::source_available(body.source_anchor, tip, || {
+            view::current(native, tip, epoch)?;
+            admission.recheck(native, None)
+        }, |visit| {
+            native.palw_tb1_read_schedule_state(tip, body.source_anchor, &mut |state| {
+                visit(state.last_point().map(|point| point.block))
+            })
+        })
+    })?;
     view::current(native, tip, epoch)?;
     admission.recheck(native, None)?;
     Ok(checked.then_some(admission))
