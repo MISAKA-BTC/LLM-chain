@@ -95,3 +95,7 @@ GPT API は clients50/position 担当 tests、GPT-6.3 Astra high。合成例の�
 ### 2026-12-28　Codex③　clients59
 
 混在取引の同一通番を注文原本で照合。非消費の買い注文の返金債務と入金を別判定。Studioでモデル承認、失効、未取得を分離。[変更順、受入手順と残件](t13-client-indexed-orders.md)。実行検証は未実施。
+
+### 2026-12-28　Codex③　clients60
+
+非消費の指値買い・差替に対する返金待ちから選択枝のcoinbase受理までを照合。同額の重複、繰越、支払枝の変更を区別する。[変更順、受入手順と残件](t13-client-refund-payments.md)。実行検証は未実施。
