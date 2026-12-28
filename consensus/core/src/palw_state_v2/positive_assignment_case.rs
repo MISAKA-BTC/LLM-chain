@@ -1739,6 +1739,43 @@ fn case_replay_body_limits_v2(
     }
 }
 
+/// The source-service payee and the worker reward payee have different
+/// origins. Re-read the latter from the bond in the Result prefix.
+fn check_replayed_worker_receipt_v2(
+    state: &PalwChainStateV2,
+    backing: &NativeCommittedAssignedCaseV2,
+    finish: Option<AcceptedMaterial>,
+) -> Result<(), PalwStateV2Error> {
+    use misaka_palw_positive_contract::assignment::rows::{AssignmentSettlementFundingV2, AssignmentSettlementLegV2};
+    use crate::palw_positive_assignment_funds_v2::{native_assignment_outpoint_v2, relay_origin_precedes_v2};
+    let a = backing.assignment();
+    let id = a.id();
+    let NativeRowBody::AssignmentFunding(f) = required(state, NativeRowKey::AssignmentFunding(id))? else {
+        return Err(refuse("missing poster funding"));
+    };
+    let party = misaka_palw_positive_contract::identity::principal(&a.worker_key);
+    let key = NativeRowKey::AssignmentSettlement { assignment: id, leg: AssignmentSettlementLegV2::WorkerPayment, party, ordinal: 0 };
+    let Some(value) = PositiveRowsV2::new(state).read(key).map_err(refuse)? else {
+        return if f.worker.paid == 0 { Ok(()) } else { Err(missing()) };
+    };
+    let NativeRowBody::AssignmentSettlement(s) = value.body else { return Err(refuse("worker settlement key")) };
+    let original = backing.records().first().ok_or_else(missing)?.carriage().prefix_state().map_err(|_| missing())?;
+    let worker = original.bond(&PalwBondKeyV2(native_assignment_outpoint_v2(a.bundle.terms.worker))).ok_or_else(missing)?;
+    let route = state.kernel_route_state_v1().ok_or_else(missing)?;
+    super::validate_assignment_once_reference_v2(&route.aux, &s).map_err(refuse)?;
+    if worker.pubkey.as_slice() != a.worker_key.as_slice()
+        || s.funding != AssignmentSettlementFundingV2::Poster
+        || s.recipient != Digest(worker.payout_payload.as_bytes())
+        || s.amount != a.bundle.terms.worker_reward
+        || s.amount != f.worker.paid
+        || Some(s.receipt) != finish
+        || !relay_origin_precedes_v2(s.receipt.origin, s.origin)
+    {
+        return Err(refuse("settled worker differs from Result payout or replayed Finish"));
+    }
+    Ok(())
+}
+
 /// Replay the arithmetic projection in event order against actual native
 /// pre-event role state. Source and certification reconcile separately.
 fn replay_assigned_court_history_v2(
@@ -1918,6 +1955,7 @@ fn replay_assigned_court_history_v2(
     }
     check_replayed_court_projection_v2(state, &rooted.case, &machine)?;
     machine.check_selected_source_receipts_v2(state, backing.assignment(), rooted)?;
+    check_replayed_worker_receipt_v2(state, backing, machine.accepted_finish)?;
     Ok(machine)
 }
 

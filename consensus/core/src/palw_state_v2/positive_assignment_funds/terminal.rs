@@ -2,6 +2,7 @@
 //! originals. This module has no decoder, activation switch or signing API.
 //! The legacy Op12 verifier must never infer closure from an empty receipt list.
 use super::*;
+mod prior;
 use crate::palw_positive_assignment_funds_v2::{AssignmentFeeScheduleV2, relay_origin_precedes_v2 as precedes};
 use misaka_palw_positive_contract::rows::BalanceLeg;
 
@@ -397,10 +398,8 @@ impl Account<'_> {
         {
             return None;
         }
-        let worker = Digest(kaspa_hashes::blake2b_512_address_payload(&a.worker_key).as_bytes());
-        if matches!(self.outcome, Outcome::Success(dest) if dest!=worker) {
-            return None;
-        }
+        // at_close checks the approved worker bond payout in the Result
+        // prefix. It can differ from the source provider's key-derived script.
         let used = match (a.status, rows.read(NativeRowKey::AssignmentUse(id)).ok()?.map(|v| v.body)) {
             (AssignmentStatusV2::Consumed { case, result }, Some(NativeRowBody::AssignmentUse(u)))
                 if u.assignment == id && u.case == case && u.result == result =>
@@ -690,7 +689,6 @@ pub(super) struct Closed<'a> {
     pub consumed: Option<&'a NativeCommittedAssignedCaseV2>,
     pub open: &'a crate::palw_positive_assignment_material_v2::AssignmentAdmissionMaterialV2,
     pub accounts: &'a [Account<'a>],
-    pub issued: &'a [Issued],
 }
 
 fn locked_input(
@@ -792,6 +790,8 @@ impl Closed<'_> {
         // the key order of the bond map, determines the op13 positions.
         let mut joins = Vec::new();
         joins.try_reserve_exact(joined.len()).ok()?;
+        let provider = misaka_palw_positive_contract::identity::principal(&row.worker_key);
+        let recipient = Digest(kaspa_hashes::blake2b_512_address_payload(&row.worker_key).as_bytes());
         let ordered = joined.iter().map(|account| {
             let NativeRowBody::FundingRelayAuthorization(auth) = rows
                 .read(NativeRowKey::FundingRelayAuthorization { funding: account.current, purpose: Purpose::ProverJoin })
@@ -808,11 +808,13 @@ impl Closed<'_> {
             if funds.current_outpoint != Some(account.current) || funds.original_outpoint != account.original {
                 return None;
             }
+            prior::fixed_units(account.service, funds.funding_origin, provider, recipient, window)?;
             joins.push(funds.original_outpoint);
             Some(funds.funding_origin)
         });
         rows.check_assignment_projection_v2(&rooted, p, self.open.native_assignment_journal_storage_limit_v2(), ordered).ok()?;
-        let payments = close_accounts(self.accounts, self.issued, window, case, &joins)?;
+        let issued = self.prior_payments(&rooted, window)?;
+        let payments = close_accounts(self.accounts, &issued, window, case, &joins)?;
         for account in self.accounts {
             let (template, signature) = account.selected_relay(self.prefix)?;
             template.verify(&signature).ok()?;
