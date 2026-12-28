@@ -134,7 +134,7 @@ impl AssetRows {
         let mut foreign = foreign.clone();
         let movement = matches!(order.side, Side::Transfer { .. } | Side::TransferFrom { .. } | Side::Approve { .. });
         foreign.conflict |= movement && foreign.positions.overlaps(signer, candidates);
-        let shared = (movement && (foreign.conflict || foreign.has_sells()))
+        let shared = (movement && (foreign.conflict || foreign.has_sells() || foreign.positions.mixed_candidates(signer, candidates)))
             .then(|| foreign.positions.read(state, signer, order, candidates))
             .flatten();
         let all = if shared.is_some() { Some(foreign.positions.orders()) } else { foreign.orders(candidates) };
@@ -216,7 +216,11 @@ impl AssetRows {
         {
             return None;
         }
-        let ordered = if interference { Vec::new() } else { self.resolve_writers(&mut after, p, allow_partial)? };
+        let (ordered, foreign_ties) = if interference {
+            (Vec::new(), false)
+        } else {
+            self.resolve_writers(&mut after, p, allow_partial)?
+        };
         let (signer, order, candidates) = &self.scope;
         let credits = self.foreign.credits(&self, &after, p);
         let overlap = credits.is_none();
@@ -236,7 +240,7 @@ impl AssetRows {
         let (kind, nonce, cancelled) = action(order.side)?;
         let placement = matches!(order.side, Side::Limit { .. } | Side::Replace { .. });
         let pairs = book::auction_pairs(&self, &after, p);
-        let amounts = if partial && !placement && cancelled.is_none() {
+        let amounts = if (partial || (foreign_ties && overlap)) && !placement && cancelled.is_none() {
             self.replay_alternatives(&after, p, &pairs)
         } else if overlap {
             self.replay_shared(&after, p, &pairs)

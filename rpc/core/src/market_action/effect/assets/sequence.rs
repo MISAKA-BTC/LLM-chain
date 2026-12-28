@@ -107,6 +107,15 @@ impl Positions {
         })
     }
 
+    // Even independent foreign packets are part of the complete ordered
+    // snapshot used when a local movement has more than one predecessor.
+    pub(super) fn mixed_candidates(&self, signer: Hash64, local: &BTreeMap<Hash64, Order>) -> bool {
+        let mut seen = BTreeSet::new();
+        self.verified.is_some()
+            && self.packets.values().any(|p| p.payer != signer)
+            && local.values().any(|o| action(o.side).is_some_and(|(_, n, _)| !seen.insert(n)))
+    }
+
     fn complete(&self, signer: Hash64, target: Order, local: &BTreeMap<Hash64, Order>) -> bool {
         matches!(target.side, Side::Transfer { .. } | Side::TransferFrom { .. } | Side::Approve { .. })
             && !self.unavailable
@@ -135,10 +144,10 @@ impl Positions {
         Balances::read_for(state, target.model, signer, self.packets.values().map(|p| (p.payer, p.order)))
     }
 
-    // Every packet must have consumed its own unique nonce below. Therefore
-    // one payer's nonces also constrain the order of entire, contiguous bodies.
-    // A GC2 acceptance has an additional, independently reopened order.
-    // Without it retain the partial order and reject dependent ties.
+    // Only an independently reopened GC2 order may contain competing
+    // candidates. For legacy reads every packet must consume a unique
+    // nonce, so one payer can constrain the order of contiguous bodies.
+    // Reject dependent ties in that partial order.
     fn schedule(&self, parent: Hash64, listing: bool, trades: &cross::Execution) -> Option<Vec<(Hash64, Packet)>> {
         // venue::ordered lifts continuous cancellations ahead of all other
         // actions while retaining the original order within each phase.

@@ -15,27 +15,34 @@ pub(super) fn replay(
     if rows.len() > MAX_TRANSFERS || end.next.checked_sub(start.next)? > rows.len() as u64 {
         return None;
     }
-    // minimum[i] is the lowest next nonce from which the suffix can
-    // finish. Every larger value through end.next is also feasible.
-    let mut minimum = vec![end.next; rows.len() + 1];
+    // Each payer has an independent counter, but all payers can write
+    // the same balances. The minimum for the suffix after a packet only
+    // needs to be stored for the payer of that packet. Other payers'
+    // suffixes did not change. Never walk a range supplied by the peer.
+    let mut minimum_after = vec![0; rows.len()];
+    let mut needed = BTreeMap::new();
     let mut seen = BTreeSet::new();
     let mut ambiguous = BTreeSet::new();
-    for (i, (_, p)) in rows.iter().enumerate().rev() {
+    let mut ids = BTreeSet::new();
+    for (i, (id, p)) in rows.iter().enumerate().rev() {
         let n = action(p.order.side)?.1;
-        minimum[i] = minimum[i + 1];
-        if p.payer == signer {
-            if !(start.next..end.next).contains(&n) {
-                return None;
-            }
-            if !seen.insert(n) {
-                ambiguous.insert(n);
-            }
-            if n.checked_add(1)? == minimum[i] {
-                minimum[i] = n;
-            }
+        let first = start.nonce(signer, p.payer)?;
+        let limit = end.nonce(signer, p.payer)?;
+        if !ids.insert(*id) || !(first..limit).contains(&n) {
+            return None;
+        }
+        if !seen.insert((p.payer, n)) {
+            ambiguous.insert((p.payer, n));
+        }
+        let next = needed.entry(p.payer).or_insert(limit);
+        minimum_after[i] = *next;
+        if n.checked_add(1)? == *next {
+            *next = n;
         }
     }
-    if minimum[0] != start.next || ambiguous.is_empty() {
+    if !ids.contains(&point.transaction) || ambiguous.is_empty()
+        || needed.iter().any(|(&payer, &n)| start.nonce(signer, payer) != Some(n))
+    {
         return None;
     }
     let mut states = BTreeSet::from([start]);
@@ -43,9 +50,9 @@ pub(super) fn replay(
     for (i, &(id, p)) in rows.iter().enumerate() {
         let nonce = action(p.order.side)?.1;
         let local = p.payer == signer;
-        let optional = local && ambiguous.contains(&nonce);
+        let optional = ambiguous.contains(&(p.payer, nonce));
         let movement = matches!(p.order.side, Side::Transfer { .. } | Side::TransferFrom { .. } | Side::Approve { .. });
-        // Each book transition and each foreign nonce must be fixed.
+        // Each book transition must have its own authenticated row.
         // No alternative may create a discretionary fill or reservation.
         if (optional && !movement) || (id == point.transaction && (!local || optional || !movement)) {
             return None;
@@ -62,10 +69,11 @@ pub(super) fn replay(
         for mut balances in states {
             // Prune only by the remaining nonce interval. Invalid arithmetic
             // on a feasible path invalidates attribution for the whole read.
-            if optional && balances.next >= minimum[i + 1] {
+            let next = balances.nonce(signer, p.payer)?;
+            if optional && next >= minimum_after[i] {
                 successors.insert(balances.clone());
             }
-            if !local || (balances.next == nonce && nonce.checked_add(1)? >= minimum[i + 1]) {
+            if next == nonce && nonce.checked_add(1)? >= minimum_after[i] {
                 balances.advance(signer, p.payer, nonce)?;
                 if let Some((effect, legs)) = &book {
                     effect.adjust_hold(balances.wallet(p.payer)?)?;
