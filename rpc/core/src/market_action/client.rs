@@ -3,7 +3,7 @@
 //! crosses the wire. A reported delta must also match the local receipt.
 use super::*;
 use crate::{
-    GetPalwFenceScheduleRequest, RpcResult,
+    GetPalwFenceScheduleRequest, GetVirtualChainFromBlockResponse as PathPage, RpcResult,
     api::rpc::RpcApi,
     error::{DiagnosticCode, RetryClass, RpcDiagnostic, RpcError},
     market_order::{Publication, Unique},
@@ -398,6 +398,29 @@ impl ActionCheckpoint {
         Ok(())
     }
 
+    // The accepting block and transaction location are immutable. Its
+    // selected child may change without removing that acceptance. Compare
+    // all original rows and terms, allowing only the new committing hash.
+    fn reopened(&self, q: Query, snapshot: Snapshot, effect: &Value) -> RpcResult<Value> {
+        if q != (Query { tip: q.tip, child: q.child, ..self.original }) || Query::decode(&q.encode().map_err(|_| corrupt())?).is_err() {
+            return Err(corrupt());
+        }
+        let mut doc = self.project(q.tip, snapshot).map_err(|_| corrupt())?;
+        if q.child != self.original.child {
+            doc["previousCommittingChild"] = json!(self.original.child);
+            doc["committedBy"] = json!(q.child);
+            if !doc["assetEffect"].is_null() {
+                doc["assetEffect"]["committedBy"] = json!(q.child);
+            }
+        }
+        // No data in the original receipt means unknown, even if a newer
+        // reader now offers a plausible allocation for the same nonce.
+        if !doc["assetEffect"].is_null() && &doc["assetEffect"] != effect {
+            return Err(if effect.is_null() { missing() } else { corrupt() });
+        }
+        Ok(doc)
+    }
+
     fn project(&self, tip: Hash64, s: Snapshot) -> io::Result<Value> {
         let q = self.original;
         let (kind, nonce) = terms(self.order.side).ok_or(InvalidInput)?;
@@ -469,10 +492,76 @@ async fn header(client: &(impl RpcApi + ?Sized), block: Hash64) -> RpcResult<(bo
     let raw = client.get_block(block, false).await?;
     let h = kaspa_consensus_core::header::Header::try_from(&raw.header).map_err(|_| corrupt())?;
     let details = raw.verbose_data.ok_or_else(missing)?;
-    if raw.header.hash != block || kaspa_consensus_core::hashing::header::hash(&h) != block || details.hash != block {
+    if raw.header.hash != block || kaspa_consensus_core::hashing::header::hash(&h) != block || details.hash != block
+        || (h.version == kaspa_consensus_core::header::GC2_HEADER_VERSION
+            && h.gc2_extension.security_parent != details.selected_parent_hash)
+    {
         return Err(corrupt());
     }
     Ok((details.is_chain_block, details.selected_parent_hash, raw.header))
+}
+
+// A path can span several capped replies. Reject a second removal, a gap,
+// a repeated block, or a tip that appeared before the end of the last page.
+fn withdrawal_page(
+    path: &mut PathPage, seen: &mut std::collections::BTreeSet<Hash64>, page: PathPage, from: Hash64, tip: Hash64,
+) -> RpcResult<Hash64> {
+    let first = path.removed_chain_block_hashes.is_empty();
+    let cursor = page.added_chain_block_hashes.last().copied().ok_or_else(missing)?;
+    if seen.len().saturating_add(page.removed_chain_block_hashes.len()).saturating_add(page.added_chain_block_hashes.len()) > 262_144 {
+        return Err(missing());
+    }
+    if !page.accepted_transaction_ids.is_empty()
+        || (first && page.removed_chain_block_hashes.first() != Some(&from))
+        || (!first && !page.removed_chain_block_hashes.is_empty())
+        || page.removed_chain_block_hashes.iter().chain(&page.added_chain_block_hashes)
+            .any(|&id| id == Hash64::default() || !seen.insert(id))
+        || (cursor != tip && seen.contains(&tip))
+    {
+        return Err(changed());
+    }
+    path.removed_chain_block_hashes.extend(page.removed_chain_block_hashes);
+    path.added_chain_block_hashes.extend(page.added_chain_block_hashes);
+    Ok(cursor)
+}
+
+impl ActionCheckpoint {
+    /// Shared by the local signed journal and portable receipt reader.
+    /// Call within a pinned read session and recheck the sink before use.
+    pub async fn withdrawal_path(
+        client: &(impl RpcApi + ?Sized), from: Hash64, tip: Hash64,
+    ) -> RpcResult<PathPage> {
+        let mut path = PathPage::new(vec![], vec![], vec![]);
+        let mut seen = std::collections::BTreeSet::new();
+        let mut cursor = from;
+        for _ in 0..256 {
+            let page = client.get_virtual_chain_from_block(cursor, false, Some(0)).await?;
+            let first = page.added_chain_block_hashes.first().copied().ok_or_else(missing)?;
+            // A page token is not evidence of continuity. Verify the
+            // security parent of the first added block at every boundary.
+            let join = if cursor == from {
+                let last = page.removed_chain_block_hashes.last().copied().ok_or_else(changed)?;
+                let (selected, parent, _) = header(client, last).await?;
+                if selected { return Err(changed()); }
+                parent
+            } else { cursor };
+            cursor = withdrawal_page(&mut path, &mut seen, page, from, tip)?;
+            let (selected, parent, _) = header(client, first).await?;
+            if !selected || parent != join || !header(client, cursor).await?.0 {
+                return Err(changed());
+            }
+            if cursor == tip {
+                if header(client, from).await?.0 { return Err(changed()); }
+                return Ok(path);
+            }
+        }
+        Err(missing())
+    }
+}
+
+fn same_snapshot(first: &(Snapshot, Value), last: &(Snapshot, Value), epoch: u64) -> RpcResult<()> {
+    if first.0.epoch != epoch || first != last { return Err(changed()); }
+    Ok(())
 }
 
 /// The transport owner also checks connection lifetime and latest-request
@@ -489,38 +578,43 @@ pub async fn read_action(client: &(impl RpcApi + ?Sized), pin: &ActionCheckpoint
     {
         return Err(changed());
     }
-    let q = Query { tip, ..pin.original };
+    let mut q = Query { tip, ..pin.original };
     let (live, _, sink) = header(client, tip).await?;
     if !live {
         return Err(changed());
     }
     let (selected, parent, a) = header(client, q.accepting).await?;
+    // Even a withdrawal must refer to the *original* acceptance. A
+    // different header or parent is evidence of an inconsistent record.
+    if parent != q.parent || a.palw_state_root != pin.record.before_commitment
+        || a.daa_score != pin.daa || a.accepted_id_merkle_root != pin.record.accepted_id_root
+    {
+        return Err(corrupt());
+    }
     let doc = if !selected {
         // A missing block, changed tip, or missing child alone is insufficient
         // evidence that the former acceptance was withdrawn.
-        let path = client.get_virtual_chain_from_block(q.accepting, false, Some(0)).await?;
-        if path.removed_chain_block_hashes.first() != Some(&q.accepting)
-            || path.added_chain_block_hashes.last() != Some(&tip)
-            || path.added_chain_block_hashes.contains(&q.accepting)
-            || path.removed_chain_block_hashes.contains(&tip)
-            || header(client, q.accepting).await?.0
-        {
-            return Err(changed());
-        }
+        ActionCheckpoint::withdrawal_path(client, q.accepting, tip).await?;
         json!({"kind":VIEW,"network":publication.network.to_string(),"genesis":genesis,"tip":tip,
             "status":"previousAcceptanceRemoved","previousAccepting":q.accepting,"transaction":q.transaction,
-            "signedHash":q.signed_hash,"importEpoch":epoch.to_string(),"assetEffect":null,"settlement":null,
+            "signedHash":q.signed_hash,"importEpoch":epoch.to_string(),"virtualGeneration":null,"assetEffect":null,"settlement":null,
             "readOnly":true,"resendAuthorized":false,"externalWithdrawalAuthorized":false})
     } else {
+        if q.accepting == tip { return Err(missing()); }
+        if q.child != tip && tip != pin.original.tip {
+            // Follow the selected acceptance itself. The former committing
+            // child may have been pruned or detached. It is not the source.
+            let page = client.get_virtual_chain_from_block(q.accepting, false, Some(0)).await?;
+            if !page.removed_chain_block_hashes.is_empty() || !page.accepted_transaction_ids.is_empty() {
+                return Err(changed());
+            }
+            q.child = page.added_chain_block_hashes.first().copied().ok_or_else(missing)?;
+        }
         let (child_selected, accepted, child) = header(client, q.child).await?;
-        if parent != q.parent || !child_selected || accepted != q.accepting {
+        if !child_selected || accepted != q.accepting {
             return Err(changed());
         }
-        if a.palw_state_root != pin.record.before_commitment
-            || child.palw_state_root != pin.record.after_commitment
-            || a.daa_score != pin.daa
-            || a.accepted_id_merkle_root != pin.record.accepted_id_root
-        {
+        if child.palw_state_root != pin.record.after_commitment {
             return Err(corrupt());
         }
         let key = q.encode().map_err(|_| corrupt())?;
@@ -535,17 +629,15 @@ pub async fn read_action(client: &(impl RpcApi + ?Sized), pin: &ActionCheckpoint
         let body = Block::try_from(raw).map_err(|_| corrupt())?;
         verify_accepted_body(&body, q.source).map_err(|_| corrupt())?;
         let tx = body.transactions.get(q.index as usize).ok_or_else(corrupt)?;
-        if q.order(tx, genesis).map_err(|_| corrupt())? != pin.order {
+        if q.order(tx, genesis).map_err(|_| corrupt())? != pin.order
+            || body.transactions.iter().filter(|tx| tx.id() == q.transaction).count() != 1
+        {
             return Err(corrupt());
         }
         drop(body);
-        if read_snapshot(client, &key, sink.daa_score).await? != first {
-            return Err(changed());
-        }
-        if !pin.record.asset_effect.is_null() && first.1 != pin.record.asset_effect {
-            return Err(if first.1.is_null() { missing() } else { corrupt() });
-        }
-        pin.project(tip, first.0).map_err(|_| corrupt())?
+        let last = read_snapshot(client, &key, sink.daa_score).await?;
+        same_snapshot(&first, &last, epoch)?;
+        pin.reopened(q, first.0, &first.1)?
     };
     if Publication::read(client, tip).await? != publication || client.get_sink().await?.sink != tip {
         return Err(changed());
@@ -624,6 +716,67 @@ mod tests {
     fn parse(record: &Record) -> io::Result<ActionCheckpoint> {
         ActionCheckpoint::parse(&serde_json::to_string(record)?, record.network, h(8))
     }
+    #[test]
+    fn a_new_committing_child_preserves_the_exact_acceptance_and_original_pin() {
+        let (mut record, s) = fixture();
+        let pin = parse(&record).unwrap();
+        let q = Query { tip:h(34), child:h(33), ..pin.original };
+        let mut effect = record.asset_effect.clone();
+        effect["committedBy"] = json!(q.child);
+        let view = pin.reopened(q, s, &effect).unwrap();
+        assert_eq!(view["previousCommittingChild"],json!(pin.original.child));
+        assert_eq!(view["committedBy"],json!(q.child));
+        assert_eq!(view["assetEffect"],effect);
+        assert_eq!(pin.record.asset_effect,record.asset_effect);
+        assert!(pin.reopened(q, s, &record.asset_effect).is_err());
+        assert!(pin.reopened(q, Snapshot { before:Accounts { balance:1, ..s.before }, ..s }, &effect).is_err());
+        for changed in [
+            Query { accepting:h(90), ..q }, Query { source:h(90), ..q },
+            Query { index:q.index+1, ..q }, Query { signed_hash:h(90), ..q },
+        ] {
+            assert!(pin.reopened(changed,s,&effect).is_err());
+        }
+        // A more capable peer cannot backfill an unknown local verdict.
+        record.asset_effect = Value::Null;
+        let unknown = parse(&record).unwrap().reopened(q,s,&effect).unwrap();
+        assert!(unknown["assetEffect"].is_null());
+        assert!(unknown["assetEffectSource"].is_null());
+    }
+
+    #[test]
+    fn same_selected_action_still_rejects_a_new_generation_epoch_or_effect() {
+        let (record, s) = fixture();
+        let first = (s,record.asset_effect.clone());
+        assert!(same_snapshot(&first, &first, s.epoch).is_ok());
+        assert!(same_snapshot(&first, &first, s.epoch + 1).is_err());
+        for changed in [
+            (Snapshot { generation:s.generation-1, ..s },record.asset_effect.clone()),
+            (Snapshot { epoch:s.epoch+1, ..s },record.asset_effect.clone()),
+            (s,Value::Null),
+        ] {
+            assert!(same_snapshot(&first,&changed,s.epoch).is_err());
+        }
+    }
+
+    #[test]
+    fn withdrawal_needs_complete_pages_without_a_second_fork_or_duplicate() {
+        let mut path = PathPage::new(vec![],vec![],vec![]);
+        let mut seen = std::collections::BTreeSet::new();
+        let start = PathPage::new(vec![h(9),h(8)],vec![h(11),h(12)],vec![]);
+        assert_eq!(withdrawal_page(&mut path,&mut seen,start,h(9),h(15)).unwrap(),h(12));
+        for bad in [
+            PathPage::new(vec![h(12)],vec![h(15)],vec![]),
+            PathPage::new(vec![],vec![h(11),h(15)],vec![]),
+            PathPage::new(vec![],vec![h(15),h(16)],vec![]),
+            PathPage::new(vec![],vec![],vec![]),
+        ] {
+            assert!(withdrawal_page(&mut path.clone(),&mut seen.clone(),bad,h(9),h(15)).is_err());
+        }
+        let end = PathPage::new(vec![],vec![h(13),h(14),h(15)],vec![]);
+        assert_eq!(withdrawal_page(&mut path,&mut seen,end,h(9),h(15)).unwrap(),h(15));
+        assert_eq!(path.added_chain_block_hashes,vec![h(11),h(12),h(13),h(14),h(15)]);
+    }
+
     #[test]
     fn action_checkpoint_binds_both_roots_signature_location_and_exact_atoms() {
         let (mut record, s) = fixture();

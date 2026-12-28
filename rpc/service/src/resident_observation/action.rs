@@ -7,15 +7,23 @@ use kaspa_consensus_core::{
 };
 use kaspa_rpc_core::market_action::{
     Accounts, Query, Snapshot,
-    effect::{AssetPoint, AssetRows, MAX_TRANSFERS},
+    effect::{AssetPoint, AssetRows, ForeignWriters, MAX_TRANSFERS},
     possible_payer,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, ErrorKind};
 
+fn check_generation(expected: u64, observed: Option<u64>) -> io::Result<()> {
+    if observed != Some(expected) {
+        return Err(pending("POSITION virtual generation changed or unavailable"));
+    }
+    Ok(())
+}
+
 pub(super) fn observe(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64) -> io::Result<(Snapshot, Value)> {
     let publication @ (generation, selected, confirmed) = api.palw_order_publication_v1()?;
+    check_generation(generation, api.palw_producer_read_generation_v1())?;
     if selected != q.tip || !api.palw_gc2_checked_ancestor_v1(confirmed, q.tip)? {
         return Err(pending("selected POSITION publication changed"));
     }
@@ -24,15 +32,20 @@ pub(super) fn observe(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: 
     if api.palw_order_publication_v1()? != publication {
         return Err(pending("market publication changed"));
     }
+    check_generation(generation, api.palw_producer_read_generation_v1())?;
     result
 }
 
 fn read(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, generation: u64) -> io::Result<(Snapshot, Value)> {
     let a = api.get_header(q.accepting).map_err(other)?;
+    let child = api.get_header(q.child).map_err(other)?;
     let daa = a.daa_score;
     let profile = params.isolated_gc2_profile_at(daa).ok_or(ErrorKind::Unsupported)?;
     if a.hash != q.accepting
         || hash(&a) != q.accepting
+        || child.hash != q.child || hash(&child) != q.child
+        || (a.version == kaspa_consensus_core::header::GC2_HEADER_VERSION && a.gc2_extension.security_parent != q.parent)
+        || (child.version == kaspa_consensus_core::header::GC2_HEADER_VERSION && child.gc2_extension.security_parent != q.accepting)
         || !params.palw_current_protocol_active_at(daa)
         || !params.palw_common_admission_active_at(daa)
     {
@@ -44,7 +57,7 @@ fn read(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, generatio
     {
         return Err(pending("selected POSITION branch changed"));
     }
-    let (candidates, interference) =
+    let (candidates, foreign) =
         candidates(api, q, params, a.accepted_id_merkle_root, profile.manifest().history)?;
     let order = *candidates.get(&q.transaction).ok_or_else(|| bad("original market order missing"))?;
     let book = params.palw_market_book_at(daa);
@@ -65,13 +78,13 @@ fn read(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, generatio
             if state.gc2_consensus_fault_receipt(profile.id())?.is_some() {
                 return Err(bad("market history safety stop"));
             }
-            Ok((Accounts::selected(state, q.signer, order)?, AssetRows::read(state, book, q.signer, order, &candidates)?))
+            Ok((Accounts::selected(state, q.signer, order)?, AssetRows::read_with_writers(state, book, q.signer, order, &candidates, &foreign)?))
         })
     };
     let (before, first) = at(q.parent)?;
     let (after, last) = at(q.accepting)?;
     let report = first
-        .compare_writers(
+        .compare(
             last,
             AssetPoint {
                 transaction: q.transaction,
@@ -84,7 +97,6 @@ fn read(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, generatio
                 after_root: after.root,
                 daa,
             },
-            interference,
         )
         .ok_or_else(|| bad("inconsistent POSITION action states"))?;
     let snapshot = Snapshot { epoch, generation, daa, accepted_root: a.accepted_id_merkle_root, before, after };
@@ -99,7 +111,7 @@ fn candidates(
     params: &Params,
     root: Hash64,
     limits: HistoryLimits,
-) -> io::Result<(BTreeMap<Hash64, Order>, bool)> {
+) -> io::Result<(BTreeMap<Hash64, Order>, ForeignWriters)> {
     let genesis = params.genesis.hash;
     let mut ids = BTreeMap::new();
     let mut locations = BTreeSet::new();
@@ -153,7 +165,7 @@ fn candidates(
     let mut original = None;
     let mut rows = BTreeMap::new();
     let mut keep = BTreeSet::new();
-    let mut interference = false;
+    let mut foreign = ForeignWriters::default();
     let mut matched = 0usize;
     for source in std::iter::once(q.source).chain(sources) {
         let body = api.get_block(source).map_err(other)?;
@@ -190,10 +202,10 @@ fn candidates(
                 let key = possible_payer(tx);
                 // Only exclude an ID if every occurrence had a canonical
                 // foreign key. Foreign credits still inhibit attribution.
-                if key.is_none_or(|payer| payer == q.signer) {
-                    keep.insert(id);
+                if let Some(payer) = key.filter(|k| *k != q.signer) {
+                    foreign.observe(*target, q.signer, id, candidate, payer);
                 } else {
-                    interference |= AssetRows::possible_writer(*target, q.signer, candidate, key);
+                    keep.insert(id);
                 }
             }
             if rows.len() > MAX_TRANSFERS {
@@ -205,7 +217,7 @@ fn candidates(
         return Err(bad("POSITION accepted ID missing at its exact location"));
     }
     rows.retain(|id, _| keep.contains(id));
-    Ok((rows, interference))
+    Ok((rows, foreign))
 }
 
 fn check_original(q: Query, source: Hash64, index: usize, original: &[u8], occurrence: &[u8]) -> io::Result<()> {
@@ -236,6 +248,13 @@ mod tests {
             model: h(8),
             signer: h(9),
         }
+    }
+
+    #[test]
+    fn stable_action_tip_still_needs_the_same_live_virtual_generation() {
+        assert!(check_generation(u64::MAX, Some(u64::MAX)).is_ok());
+        assert!(check_generation(u64::MAX, Some(u64::MAX - 1)).is_err());
+        assert!(check_generation(0, None).is_err());
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //! a model/signer nonce. Account for every possible writer before checking the rows.
 use super::*;
 use kaspa_consensus_core::{merkle::chained_accepted_id_root, tx::PopulatedTransaction};
-use misaka_palw_sdk::moe3_position::movement::{AssetPoint, AssetRows, MAX_TRANSFERS};
+use misaka_palw_sdk::moe3_position::movement::{AssetPoint, AssetRows, ForeignWriters, MAX_TRANSFERS};
 use std::collections::{BTreeMap, BTreeSet};
 use kaspa_rpc_core::market_action::possible_payer;
 
@@ -32,7 +32,7 @@ fn checked_ids(parent_root: Hash64, root: Hash64, ids: &[Hash64], target: Hash64
 
 enum Observation {
     Unavailable(&'static str),
-    Candidates(BTreeMap<Hash64, Order>, bool),
+    Candidates(BTreeMap<Hash64, Order>, ForeignWriters),
 }
 
 // Only the canonical first key can authenticate under accepted_for_market.
@@ -105,7 +105,7 @@ async fn accepted_orders(
     let mut candidates = BTreeMap::from([(original.id(), order)]);
     let mut witnesses = BTreeMap::<Hash64, Witnesses>::new();
     let mut observed_original = false;
-    let mut interference = false;
+    let mut foreign = ForeignWriters::default();
     for block in sources {
         let Ok(body) = misaka_cli::paid_hex64::fetch_authenticated_body(&node.client, block).await else {
             return Ok(Observation::Unavailable("merge-body-unavailable"));
@@ -132,8 +132,8 @@ async fn accepted_orders(
                 witnesses.entry(tx.id()).or_default().observe(exact, payer, key);
                 // Excluding a foreign nonce does not exclude writes into
                 // our wallet, the recipient or an observed allowance.
-                if key.is_some_and(|k| k != payer) && AssetRows::possible_writer(order, payer, other, key) {
-                    interference = true;
+                if let Some(seller) = key.filter(|k| *k != payer) {
+                    foreign.observe(order, payer, tx.id(), other, seller);
                 }
                 if candidates.len() > MAX_TRANSFERS {
                     return Ok(Observation::Unavailable("movement-review-limit"));
@@ -158,7 +158,7 @@ async fn accepted_orders(
         }
     }
     candidates.retain(|id, _| witnesses.get(id).is_none_or(Witnesses::keep));
-    Ok(Observation::Candidates(candidates, interference))
+    Ok(Observation::Candidates(candidates, foreign))
 }
 
 pub(super) async fn effect(
@@ -194,12 +194,12 @@ pub(super) async fn effect(
     {
         return Err(error("POSITION original is not authenticated under the accepting contract"));
     }
-    let (candidates, interference) = match accepted_orders(node, parent, &header, ids, source, tx, order, review.payer, history).await? {
+    let (candidates, foreign) = match accepted_orders(node, parent, &header, ids, source, tx, order, review.payer, history).await? {
         Observation::Unavailable(reason) => return Ok(unknown(reason)),
-        Observation::Candidates(candidates, interference) => (candidates, interference),
+        Observation::Candidates(candidates, foreign) => (candidates, foreign),
     };
     let profile = node.params.palw_market_book_at(daa);
-    let Ok(before) = AssetRows::read(&prior.state, profile, review.payer, order, &candidates) else {
+    let Ok(before) = AssetRows::read_with_writers(&prior.state, profile, review.payer, order, &candidates, &foreign) else {
         return Ok(unknown("prior-account-unavailable"));
     };
     let before_commitment = prior.committed_root;
@@ -216,7 +216,7 @@ pub(super) async fn effect(
     {
         return Err(error("POSITION committing child does not authenticate this acceptance"));
     }
-    let Ok(after) = AssetRows::read(&post.state, profile, review.payer, order, &candidates) else {
+    let Ok(after) = AssetRows::read_with_writers(&post.state, profile, review.payer, order, &candidates, &foreign) else {
         return Ok(unknown("post-account-unavailable"));
     };
     let point = AssetPoint {
@@ -224,7 +224,7 @@ pub(super) async fn effect(
         source_index: history.source_index.ok_or_else(|| error("missing signed POSITION source index"))?,
         accepting, committed_by: child, before_root: old_root, after_root: post.state_root, daa,
     };
-    let Some(mut result) = before.compare_writers(after, point, interference) else {
+    let Some(mut result) = before.compare(after, point) else {
         return Ok(unknown("inconsistent-action-rows"));
     };
     if result.get("nonceUse").is_some() {

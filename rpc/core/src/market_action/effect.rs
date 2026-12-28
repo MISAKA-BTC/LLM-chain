@@ -1,7 +1,7 @@
 //! Project accepted effects from authenticated before and after rows.
 mod action;
 mod assets;
-pub use assets::{AssetPoint, AssetRows};
+pub use assets::{AssetPoint, AssetRows, ForeignWriters};
 mod group;
 pub use action::ActionRows;
 pub use group::MAX_TRANSFERS;

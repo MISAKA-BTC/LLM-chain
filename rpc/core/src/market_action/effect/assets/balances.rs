@@ -42,6 +42,10 @@ impl Balances {
         Some(b)
     }
 
+    pub(super) fn observes(&self, owner: Hash64) -> bool {
+        self.atoms.keys().any(|&(id, _)| id == owner)
+    }
+
     pub(super) fn wallet(&mut self, id: Hash64) -> Option<&mut u128> {
         self.atoms.get_mut(&(id, None))
     }

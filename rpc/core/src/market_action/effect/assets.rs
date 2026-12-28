@@ -9,8 +9,10 @@ use kaspa_consensus_core::{
 use std::collections::BTreeMap;
 mod balances;
 mod book;
+mod cross;
 use balances::Balances;
 use book::Book;
+pub use cross::ForeignWriters;
 
 /// Verified by the caller against the signed packet, its unique position in
 /// the source body and two adjacent selected carriages, in one read session.
@@ -35,6 +37,7 @@ pub struct AssetRows {
     daa: u64,
     profile: Option<Profile>,
     action: ActionRows,
+    foreign: ForeignWriters,
     book: Book,
     balances: Option<Balances>,
 }
@@ -95,11 +98,26 @@ impl AssetRows {
         order: Order,
         candidates: &BTreeMap<Hash64, Order>,
     ) -> std::io::Result<Self> {
+        Self::read_with_writers(state, profile, signer, order, candidates, &ForeignWriters::default())
+    }
+
+    /// Retain potentially overlapping foreign sells for a checked join
+    /// against the new resting orders. Never use a foreign signer's nonce
+    /// to complete this signer's action interval.
+    pub fn read_with_writers(
+        state: &PalwChainStateV2,
+        profile: Option<Profile>,
+        signer: Hash64,
+        order: Order,
+        candidates: &BTreeMap<Hash64, Order>,
+        foreign: &ForeignWriters,
+    ) -> std::io::Result<Self> {
         if candidates.len() > MAX_TRANSFERS {
             return Err(std::io::Error::other("POSITION observation budget exceeded"));
         }
         let action = ActionRows::read(state, signer, order)?;
-        let book = Book::read(state, profile, candidates);
+        let all = foreign.orders(candidates);
+        let book = Book::read(state, profile, all.as_ref().unwrap_or(candidates), all.is_some());
         let balances = matches!(order.side, Side::Transfer { .. } | Side::TransferFrom { .. } | Side::Approve { .. })
             .then(|| Balances::read(state, signer, candidates))
             .flatten();
@@ -111,6 +129,7 @@ impl AssetRows {
             daa: point.daa_score,
             profile,
             action,
+            foreign: foreign.clone(),
             book,
             balances,
         })
@@ -167,6 +186,8 @@ impl AssetRows {
         {
             return None;
         }
+        let credits = self.foreign.credits(&self, &after, p);
+        let interference = interference || credits.is_none();
         let mut report = self.action.compare_writers(after.action, p.daa, p.transaction, candidates, interference)?;
         // Positive nonce evidence is necessary, never sufficient. In particular
         // a duplicate candidate cannot inherit another packet's effect.
@@ -180,7 +201,7 @@ impl AssetRows {
         let amounts = if placement || cancelled.is_some() {
             self.book.change(&after.book, self.profile, *signer, *order, p.transaction, p, &pairs)
         } else {
-            self.replay(&after, p, &pairs)
+            self.replay(&after, p, &pairs, credits?)
         };
         if let Some(a) = amounts {
             report["assetEffect"] = json!({
@@ -217,7 +238,7 @@ impl AssetRows {
     // In a mixed group all candidates must exhaust this signer's unique
     // nonce interval. Reconstruct debits, credits and allowances separately.
     // A conflicting candidate or an unexplained write leaves the effect unknown.
-    fn replay(&self, after: &Self, p: AssetPoint, pairs: &book::Pairs) -> Option<Amounts> {
+    fn replay(&self, after: &Self, p: AssetPoint, pairs: &book::Pairs, mut credits: cross::Credits) -> Option<Amounts> {
         let (signer, _, candidates) = &self.scope;
         let mut balances = self.balances.clone()?;
         let end = after.balances.as_ref()?;
@@ -252,6 +273,13 @@ impl AssetRows {
                     // A maker may fill later in this very group. Never invent
                     // an intra-group credit at placement time.
                     let wallet = balances.wallet(*signer)?;
+                    if let Side::Limit {
+                        period: kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::CONTINUOUS, ..
+                    } = order.side
+                    {
+                        let priority = after.book.0.get(&id)?["priority"].as_u64()?;
+                        *wallet = wallet.checked_add(credits.before_limit(priority)?)?;
+                    }
                     *wallet = wallet.checked_add(a.released.unwrap_or(0))?.checked_sub(a.reserved_atoms.unwrap_or(0))?;
                     // The residual is credited after the full reservation
                     // debit in this action, not before the funding check.
@@ -259,13 +287,18 @@ impl AssetRows {
                         *wallet = wallet.checked_add(returned)?;
                     }
                     if a.reserved_sompi.is_some() && a.filled.is_some_and(|n| n != 0) {
-                        if !after.book.taker_only(id, p.accepting) {
-                            return None;
-                        }
-                        *wallet = wallet.checked_add(a.filled?)?;
+                        let available = credits.at_placement(id, a.filled?, after.book.taker_only(id, p.accepting))?;
+                        *wallet = wallet.checked_add(available)?;
                     }
                 }
             }
+        }
+        // Reconcile remaining credits at the final root only. If an earlier
+        // step needed any such credit, the checked debit above already failed.
+        let later = credits.deferred()?;
+        if later != 0 {
+            let wallet = balances.wallet(*signer)?;
+            *wallet = wallet.checked_add(later)?;
         }
         if &balances != end {
             return None;
