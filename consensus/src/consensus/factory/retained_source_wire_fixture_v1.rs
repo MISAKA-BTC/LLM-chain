@@ -88,7 +88,7 @@ impl Factory {
             RocksDbPreset::Default,
             None,
             Some(DEFAULT_PRESET_CONSENSUS_BLOCK_CACHE_BYTES),
-        );
+        ).expect("inspect prepared retained fixture before writer admission");
         let directory = factory.management_store.read().active_consensus_dir_name().unwrap().expect("existing-only fixture bootstrap");
         assert!(factory.db_root_dir.join(directory).join("CURRENT").is_file());
         // cfg(test)-only field, default None for normal Factory::new; actual

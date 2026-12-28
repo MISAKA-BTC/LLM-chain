@@ -133,6 +133,44 @@ pub(super) fn retired_owner(meta: &MultiConsensusMetadata) -> StoreResult<Option
     Ok(Some(key))
 }
 
+// Before upgrading an interrupted transfer, require its original owners
+// and a usable local adoption. Do not resume or discard any pages here.
+pub(super) fn preflight_upgrade(
+    meta: &MultiConsensusMetadata, active: Option<&DB>, config: &Config,
+    root: &std::path::Path, external_wal: bool,
+) -> io::Result<()> {
+    checking(meta).map_err(availability::completed)?;
+    retired_owner(meta).map_err(availability::completed)?;
+    if meta.props.get(DISCARD).is_some_and(|record| {
+        meta.props.get(PENDING) != Some(record) || meta.props.contains_key(RETIRING)
+    }) {
+        return Err(invalid("invalid GC2 discard intent"));
+    }
+    if let Some(token) = meta.props.get(PENDING) {
+        let key = meta.staging_consensus_key.ok_or_else(|| invalid("recovery intent without staging owner"))?;
+        if key != meta.max_key_used || meta.current_consensus_key.is_some_and(|prior| prior >= key)
+            || !valid_intent(key, token) {
+            return Err(invalid("invalid GC2 pending generation"));
+        }
+    }
+    if let Some(token) = meta.props.get(VERIFIED) {
+        let key = meta.current_consensus_key.ok_or_else(|| invalid("missing verified GC2 owner"))?;
+        if !valid_intent(key, token) || token.len() <= 72 {
+            return Err(invalid("invalid verified GC2 generation"));
+        }
+        bind_checked(active.ok_or_else(|| invalid("missing active GC2 database"))?, token)?;
+    }
+    let (profile, generation) = config.params.isolated_gc2_profile()
+        .and_then(|p| configured(p).map(|g| (p, g)))
+        .ok_or_else(|| invalid("GC2 recovery requires independently adopted generation before upgrade"))?;
+    if config.is_archival || external_wal {
+        return Err(invalid("GC2 portable import requires pruning and generation-local WAL"));
+    }
+    generation.check_config(&config.params, profile)?;
+    generation.check_destination(root)?;
+    freshness::ready(&config.params, true)
+}
+
 // The management writer rereads durable metadata and syncs the WAL
 // before returning it. A failed sync can have committed either image.
 // No change to another property, owner or version may be overwritten.
@@ -153,7 +191,10 @@ fn invalid(why: &'static str) -> io::Error {
 }
 
 fn read_incumbent(dir: &std::path::Path) -> io::Result<Arc<DB>> {
-    let db = read_local(dir)?;
+    check_incumbent(read_local(dir)?)
+}
+
+fn check_incumbent(db: Arc<DB>) -> io::Result<Arc<DB>> {
     if db.get_pinned([DatabaseStorePrefixes::Gc2MarketSafetyStopV1 as u8]).map_err(availability::database)?.is_some() {
         return Err(io::Error::other("prior market safety stop remains in force"));
     }
@@ -161,6 +202,10 @@ fn read_incumbent(dir: &std::path::Path) -> io::Result<Arc<DB>> {
 }
 
 fn read_local(dir: &std::path::Path) -> io::Result<Arc<DB>> {
+    read_local_with_wal(dir, None)
+}
+
+pub(super) fn read_local_with_wal(dir: &std::path::Path, wal: Option<&std::path::Path>) -> io::Result<Arc<DB>> {
     match fs::symlink_metadata(dir) {
         Ok(info) if info.is_dir() => (),
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
@@ -169,6 +214,15 @@ fn read_local(dir: &std::path::Path) -> io::Result<Arc<DB>> {
     let guard = kaspa_utils::fd_budget::acquire_guard(32).map_err(|e| Wait::Storage.error(e))?;
     let mut options = rocksdb::Options::default();
     options.set_max_open_files(32);
+    options.create_if_missing(false);
+    if let Some(base) = wal {
+        // Match ConnBuilder's per-generation WAL path without creating it.
+        let path = base.join(dir.file_name().ok_or_else(|| invalid("missing generation name"))?);
+        if !fs::symlink_metadata(&path)?.is_dir() {
+            return Err(invalid("invalid generation WAL directory"));
+        }
+        options.set_wal_dir(path);
+    }
     let inner = rocksdb::DBWithThreadMode::<rocksdb::MultiThreaded>::open_for_read_only(&options, dir, false).map_err(availability::database)?;
     Ok(Arc::new(DB::new(inner, guard)))
 }
@@ -181,7 +235,34 @@ fn discard_copy(
     entry: &ConsensusEntry,
     token: &[u8],
     detached: bool,
-    mut authorize: impl FnMut() -> io::Result<()>,
+    authorize: impl FnMut() -> io::Result<()>,
+) -> io::Result<()> {
+    discard_bound(root, entry, token, detached, token.len() == 72, authorize, |path| {
+        let staged = read_incumbent(path)?;
+        bind_checked(&staged, token).map(|_| ())
+    })
+}
+
+// Ordinary IBD has no recovery pin. The switch recorded the old DB's
+// identity while its live handle was still held by ConsensusManager.
+pub(super) fn discard_retired(
+    root: &std::path::Path, entry: &ConsensusEntry, id: &[u8], wal: Option<&std::path::Path>,
+) -> io::Result<()> {
+    let mut record = super::retirement_key(entry.key);
+    record.extend_from_slice(&entry.creation_timestamp.to_le_bytes());
+    record.extend_from_slice(id);
+    discard_bound(root, entry, &record, true, false, || Ok(()), |path| {
+        let db = check_incumbent(read_local_with_wal(path, wal)?)?;
+        if db.get_db_identity().map_err(availability::database)?.as_slice() != id {
+            return Err(invalid("retired consensus directory was replaced"));
+        }
+        Ok(())
+    })
+}
+
+fn discard_bound(
+    root: &std::path::Path, entry: &ConsensusEntry, token: &[u8], detached: bool, allow_empty: bool,
+    mut authorize: impl FnMut() -> io::Result<()>, check: impl FnOnce(&std::path::Path) -> io::Result<()>,
 ) -> io::Result<()> {
     use sha2::{Digest, Sha256};
     let original = root.join(&entry.directory_name);
@@ -198,14 +279,12 @@ fn discard_copy(
         return Err(invalid("GC2 discard path collision"));
     }
     if live {
-        if token.len() == 72 && fs::read_dir(&original)?.next().transpose()?.is_none() {
+        if allow_empty && fs::read_dir(&original)?.next().transpose()?.is_none() {
             authorize()?;
             fs::remove_dir(&original)?;
             return fs::File::open(root).and_then(|dir| dir.sync_all());
         }
-        let staged = read_incumbent(&original)?;
-        bind_checked(&staged, token)?;
-        drop(staged);
+        check(&original)?;
         authorize()?;
         fs::rename(&original, &trash)?;
         fs::File::open(root).and_then(|dir| dir.sync_all())?;

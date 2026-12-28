@@ -101,8 +101,12 @@ fn assert_metadata_identity(before: &V8Metadata, after: &V8Metadata) {
 }
 
 fn factory_for_version_test(db: Arc<DB>, root: PathBuf) -> Factory {
+    try_factory_for_version_test(db, root).expect("factory startup refused")
+}
+
+fn try_factory_for_version_test(db: Arc<DB>, root: PathBuf) -> Result<Factory, StoreError> {
     let (tx, _rx) = async_channel::unbounded();
-    Factory::new(
+    Factory::try_new(
         db,
         &Config::new(kaspa_consensus_core::config::params::DEVNET_PARAMS),
         root,
@@ -116,6 +120,78 @@ fn factory_for_version_test(db: Arc<DB>, root: PathBuf) -> Factory {
         None,
         None,
     )
+}
+
+fn seed_active_genesis(root: &Path, wrong_network: bool) {
+    use kaspa_consensus::model::stores::headers::{DbHeadersStore, HeaderStore};
+    use kaspa_consensus_core::config::params::{DEVNET_PARAMS, TESTNET_PARAMS};
+    use kaspa_database::prelude::CachePolicy;
+    let params = if wrong_network { TESTNET_PARAMS } else { DEVNET_PARAMS };
+    let db = ConnBuilder::default().with_files_limit(16).with_db_path(root.join("consensus-002")).build().unwrap();
+    let headers = DbHeadersStore::new(db.clone(), CachePolicy::Empty, CachePolicy::Empty);
+    headers.insert(params.genesis.hash, Arc::new((&params.genesis).into()), 0).unwrap();
+    db.flush_wal(true).unwrap();
+}
+
+#[test]
+fn startup_rejects_missing_wrong_or_corrupt_active_genesis_without_changing_a_management_byte() {
+    for version in [8, 9, 10, 11] {
+        let temp = kaspa_database::utils::get_kaspa_tempdir();
+        let root = temp.path().join("generations");
+        let db = ConnBuilder::default().with_files_limit(16).with_db_path(temp.path().join("management")).build().unwrap();
+        seed_v8_inventory(&db);
+        set_fixture_version(&db, version);
+        let before = raw_management_rows(&db);
+        let rejected = || {
+            assert!(try_factory_for_version_test(db.clone(), root.clone()).is_err());
+            assert_eq!(raw_management_rows(&db), before);
+        };
+        rejected();
+        assert!(!root.exists());
+        seed_active_genesis(&root, true);
+        rejected();
+        let dir = root.join("consensus-002");
+        fs::rename(&dir, root.join("other-network")).unwrap();
+        seed_active_genesis(&root, false);
+        let hash = kaspa_consensus_core::config::params::DEVNET_PARAMS.genesis.hash;
+        let key = DbKey::new(DatabaseStorePrefixes::CompressedHeaders.as_ref(), hash);
+        let edit = |value: &[u8]| {
+            let active = ConnBuilder::default().with_files_limit(16).with_db_path(dir.clone()).build().unwrap();
+            let old = active.get(key.as_ref()).unwrap().unwrap();
+            active.put(key.as_ref(), value).unwrap();
+            old
+        };
+        let raw = edit(&[0xff]);
+        rejected();
+        edit(&raw);
+        let mut expected = before;
+        let bytes = expected.get_mut(&metadata_key()).unwrap();
+        let end = bytes.len();
+        bytes[end - 4..].copy_from_slice(&LATEST_DB_VERSION.to_le_bytes());
+        for _ in 0..2 {
+            drop(factory_for_version_test(db.clone(), root.clone()));
+            assert_eq!(raw_management_rows(&db), expected);
+        }
+    }
+}
+
+#[test]
+fn interrupted_legacy_recovery_requires_its_original_owner_before_upgrade() {
+    for version in [8, 9, 10] {
+        let temp = kaspa_database::utils::get_kaspa_tempdir();
+        let root = temp.path().join("generations");
+        let db = ConnBuilder::default().with_files_limit(16).with_db_path(temp.path().join("management")).build().unwrap();
+        let mut seed = seed_v8_inventory(&db);
+        seed.version = version;
+        seed_active_genesis(&root, false);
+        let mut mismatched = 2u64.to_le_bytes().to_vec();
+        mismatched.extend_from_slice(&[b'f'; 64]);
+        seed.props.insert(b"gc2/recovery/pending/v1".to_vec(), mismatched);
+        db.put(metadata_key(), bincode::serialize(&seed).unwrap()).unwrap();
+        let before = raw_management_rows(&db);
+        assert!(try_factory_for_version_test(db.clone(), root.clone()).is_err());
+        assert_eq!(raw_management_rows(&db), before);
+    }
 }
 
 #[test]
@@ -311,10 +387,11 @@ fn v11_upgrade_interruption_and_factory_retry_preserve_every_generation_and_prop
         let path = PathBuf::from(path);
         let db = ConnBuilder::default().with_files_limit(16).with_db_path(path.join("management"))
             .with_create_if_missing(false).build().unwrap();
-        let mut store = MultiConsensusManagementStore::open_for_startup(db, &path.join("generations")).unwrap();
+        let store = MultiConsensusManagementStore::open_for_startup(db.clone(), &path.join("generations")).unwrap();
         assert!(store.should_upgrade().unwrap());
         if std::env::var_os(PHASE).is_some() {
-            assert!(store.prepare_writable_version().unwrap());
+            let _factory = factory_for_version_test(db.clone(), path.join("generations"));
+            assert_eq!(store.version().unwrap(), LATEST_DB_VERSION);
         }
         // No database drop, clean close or explicit flush outside the real gate.
         std::process::exit(42);
@@ -336,6 +413,7 @@ fn v11_upgrade_interruption_and_factory_retry_preserve_every_generation_and_prop
             fs::create_dir_all(&dir).unwrap();
             fs::write(dir.join("retained"), [key as u8; 64]).unwrap();
         }
+        seed_active_genesis(&root, false);
         let journals = temp.path().join("independent");
         fs::create_dir(&journals).unwrap();
         fs::write(journals.join("signed"), [7; 64]).unwrap();

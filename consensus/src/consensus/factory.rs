@@ -147,22 +147,27 @@ impl MultiConsensusManagementStore {
                 return Err(StoreError::DataInconsistency("missing metadata for registered generations".into()));
             }
             if let Some(root) = root {
-                let unavailable = |error: std::io::Error| StoreError::LocalResourceUnavailable(error.to_string());
-                match fs::read_dir(root) {
-                    Ok(entries) => {
-                        for entry in entries {
-                            if entry.map_err(unavailable)?.file_name().to_string_lossy().starts_with("consensus-") {
-                                return Err(StoreError::DataInconsistency("missing metadata for existing consensus directory".into()));
-                            }
-                        }
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-                    Err(error) => return Err(unavailable(error)),
-                }
+                Self::check_empty_root(root)?;
             }
             store.persist_metadata(&MultiConsensusMetadata::default())?;
         }
         Ok(store)
+    }
+
+    fn check_empty_root(root: &std::path::Path) -> StoreResult<()> {
+        let unavailable = |error: std::io::Error| StoreError::LocalResourceUnavailable(error.to_string());
+        match fs::read_dir(root) {
+            Ok(entries) => {
+                for entry in entries {
+                    if entry.map_err(unavailable)?.file_name().to_string_lossy().starts_with("consensus-") {
+                        return Err(StoreError::DataInconsistency("existing consensus directory without a registered active generation".into()));
+                    }
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(unavailable(error)),
+        }
+        Ok(())
     }
 
     /// Read an existing management database without initializing missing metadata.
@@ -462,6 +467,21 @@ impl MultiConsensusManagementStore {
         }
         let mut after = before.clone();
         after.current_consensus_key = after.staging_consensus_key.take();
+        // Publish retirement in the same synced image as the switch. A
+        // missing live identity is never reconstructed from the directory.
+        let generations = Generations::shared(&self.db);
+        let live = generations.live.lock();
+        if let Some(owner) = live.get(&active).filter(|o| o.strong_count() != 0)
+            && let Some(id) = owner.identity.as_deref()
+        {
+            let prior = self.checked_entry(active).map_err(completed)?;
+            let permit = retirement_key(active);
+            if active >= key || after.props.contains_key(&permit) {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid prior generation retirement").into());
+            }
+            after.props.insert(permit, retirement_record(&prior, key, id));
+        }
+        drop(live);
         if let Err(error) = self.persist_metadata(&after) {
             // A failed acknowledgment is not evidence of rollback. Re-read
             // without the cache and synchronize the WAL under the same lock.
@@ -512,11 +532,14 @@ impl MultiConsensusManagementStore {
         }
         let mut batch = WriteBatch::default();
         self.entries.delete(BatchDbWriter::new(&mut batch), key.into())?;
+        let removed_permit = metadata.props.remove(&retirement_key(key)).is_some();
         if retirement.is_some() {
             metadata.props.remove(gc2_recovery::RETIRING);
             self.metadata.stage_write(BatchDbWriter::new(&mut batch), &metadata)?;
         } else if metadata.staging_consensus_key == Some(key) {
             metadata.staging_consensus_key = None;
+            self.metadata.stage_write(BatchDbWriter::new(&mut batch), &metadata)?;
+        } else if removed_permit {
             self.metadata.stage_write(BatchDbWriter::new(&mut batch), &metadata)?;
         }
         self.write_generation_batch(batch)
@@ -568,7 +591,47 @@ impl MultiConsensusManagementStore {
         self.validate_inventory(&metadata)
     }
 
-    /// Establish the durable writer format before opening a consensus instance.
+    // Normal daemon and direct Factory startup use the same generation lock
+    // through read-only inspection and writer admission. A key hit alone does
+    // not establish that the stored header decodes to the configured genesis.
+    fn prepare_startup_writer(
+        &mut self, root: &std::path::Path, config: &Config, wal: Option<&std::path::Path>,
+    ) -> StoreResult<bool> {
+        use crate::model::stores::headers::{DbHeadersStore, HeaderStoreReader};
+        let _generation = self.generation_guard();
+        let meta = self.readable_metadata()?;
+        self.validate_inventory_for_open(&meta, meta.version == LATEST_DB_VERSION)?;
+        let active = if let Some(key) = meta.current_consensus_key {
+            let entry = self.checked_entry(key)?;
+            let db = gc2_recovery::read_local_with_wal(&root.join(&entry.directory_name), wal)
+                .map_err(|e| StoreError::LocalResourceUnavailable(format!("cannot inspect active generation {key}: {e}")))?;
+            let headers = DbHeadersStore::new(db.clone(), CachePolicy::Empty, CachePolicy::Empty);
+            let genesis = headers.get_header(config.params.genesis.hash)?;
+            if genesis.as_ref() != &kaspa_consensus_core::header::Header::from(&config.params.genesis) {
+                return Err(StoreError::DataInconsistency("active generation genesis differs from configured network".into()));
+            }
+            Some(db)
+        } else {
+            if !meta.recovery_owns_generation() {
+                if meta.staging_consensus_key.is_some() {
+                    return Err(StoreError::DataInconsistency("no active generation for staging inventory".into()));
+                }
+                Self::check_empty_root(root)?;
+            }
+            None
+        };
+        if meta.version < LATEST_DB_VERSION && meta.recovery_owns_generation() {
+            gc2_recovery::preflight_upgrade(&meta, active.as_deref(), config, root, wal.is_some())
+                .map_err(|e| StoreError::LocalResourceUnavailable(format!("cannot admit GC2 recovery upgrade: {e}")))?;
+        }
+        if self.current_metadata()? != meta {
+            return Err(StoreError::DataInconsistency("generation changed during startup inspection".into()));
+        }
+        self.prepare_writable_version()
+    }
+
+    /// Low-level format sync for an already inspected inventory. Normal startup
+    /// must call prepare_startup_writer under the generation lock instead.
     /// Returns true only for a supported metadata-only v8/v9/v10 -> v11 upgrade.
     /// No consensus generation, UTXO state, entry or property is rewritten.
     pub fn prepare_writable_version(&mut self) -> StoreResult<bool> {
@@ -625,36 +688,53 @@ impl MultiConsensusManagementStore {
 // with many generations. A later pass starts with the remaining inventory.
 const MAX_GENERATION_REMOVALS: usize = 16;
 
-/// Select obsolete generations only after reading the entire management inventory.
-fn orphan_consensus_dirs(root: &std::path::Path, store: &MultiConsensusManagementStore) -> Result<Vec<PathBuf>, Box<dyn Error>> {
-    let _generation = store.generation_guard();
-    let metadata = store.writer_metadata()?;
-    if metadata.recovery_owns_generation() {
-        return Ok(vec![]);
+// Ordinary retirement is distinct from GC2's pinned recovery journal.
+// Only a successful staging switch can issue a permit. Legacy inactive
+// rows and unregistered directories have no such authority.
+fn retirement_key(key: u64) -> Vec<u8> {
+    let mut name = b"consensus/retired/v1/".to_vec();
+    name.extend_from_slice(&key.to_le_bytes());
+    name
+}
+
+fn retirement_record(entry: &ConsensusEntry, successor: u64, identity: &[u8]) -> Vec<u8> {
+    let mut record = successor.to_le_bytes().to_vec();
+    record.extend_from_slice(&entry.creation_timestamp.to_le_bytes());
+    record.extend_from_slice(identity);
+    record
+}
+
+fn retired_identity<'a>(meta: &'a MultiConsensusMetadata, entry: &ConsensusEntry) -> StoreResult<&'a [u8]> {
+    let bad = || StoreError::DataInconsistency("unconfirmed consensus generation retirement".into());
+    let active = meta.current_consensus_key.ok_or_else(bad)?;
+    let record = meta.props.get(&retirement_key(entry.key)).ok_or_else(bad)?;
+    if !(17..=144).contains(&record.len()) || meta.recovery_owns_generation()
+        || meta.staging_consensus_key == Some(entry.key) {
+        return Err(bad());
     }
-    let Some(active) = metadata.current_consensus_key else { return Ok(vec![]) };
-    store.validate_inventory(&metadata)?;
-    if !fs::symlink_metadata(root.join(format!("consensus-{active:03}")))?.is_dir() {
-        return Err("active consensus directory unavailable".into());
+    let successor = u64::from_le_bytes(record[..8].try_into().map_err(|_| bad())?);
+    if entry.key >= successor || successor > active || record[8..16] != entry.creation_timestamp.to_le_bytes() {
+        return Err(bad());
     }
-    let mut orphans = Vec::new();
-    for entry in fs::read_dir(root)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
-        let Some(key) = name.strip_prefix("consensus-").and_then(|n| n.parse::<u64>().ok()) else { continue };
-        if key < active
-            && name == format!("consensus-{key:03}")
-            && !store.entries.has(key.into())?
-            && entry.file_type()?.is_dir()
-        {
-            orphans.push(entry.path());
-            if orphans.len() == MAX_GENERATION_REMOVALS {
-                break;
-            }
+    Ok(&record[16..])
+}
+
+struct LiveGeneration {
+    lifetime: std::sync::Weak<()>,
+    identity: Option<Vec<u8>>,
+}
+
+impl LiveGeneration {
+    fn new(db: &DB) -> Self {
+        Self {
+            lifetime: db.open_lifetime(),
+            identity: db.get_db_identity().ok().filter(|id| (1..=128).contains(&id.len())),
         }
     }
-    Ok(orphans)
+
+    fn strong_count(&self) -> usize {
+        self.lifetime.strong_count()
+    }
 }
 
 // A controller can outlive its Factory. Keep only weak DB close markers,
@@ -662,7 +742,7 @@ fn orphan_consensus_dirs(root: &std::path::Path, store: &MultiConsensusManagemen
 #[derive(Default)]
 struct Generations {
     opening: parking_lot::ReentrantMutex<()>,
-    live: parking_lot::Mutex<std::collections::BTreeMap<u64, std::sync::Weak<()>>>,
+    live: parking_lot::Mutex<std::collections::BTreeMap<u64, LiveGeneration>>,
 }
 
 impl Generations {
@@ -726,6 +806,27 @@ impl Factory {
         wal_dir: Option<PathBuf>,
         cache_budget: Option<usize>,
     ) -> Self {
+        Self::try_new(
+            management_db, config, db_root_dir, db_parallelism, notification_root, counters,
+            tx_script_cache_counters, fd_budget, mining_rules, rocksdb_preset, wal_dir, cache_budget,
+        ).expect("cannot validate consensus startup or prepare database writer")
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn try_new(
+        management_db: Arc<DB>,
+        config: &Config,
+        db_root_dir: PathBuf,
+        db_parallelism: usize,
+        notification_root: Arc<ConsensusNotificationRoot>,
+        counters: Arc<ProcessingCounters>,
+        tx_script_cache_counters: Arc<TxScriptCacheCounters>,
+        fd_budget: i32,
+        mining_rules: Arc<MiningRules>,
+        rocksdb_preset: RocksDbPreset,
+        wal_dir: Option<PathBuf>,
+        cache_budget: Option<usize>,
+    ) -> StoreResult<Self> {
         assert!(fd_budget > 0, "fd_budget has to be positive");
         let mut config = config.clone();
         // kaspa-pq (audit L-01): bake the genesis premine (15B KAS single-key ML-DSA-87
@@ -766,17 +867,19 @@ impl Factory {
         rocksdb_preset: RocksDbPreset,
         wal_dir: Option<PathBuf>,
         cache_budget: Option<usize>,
-    ) -> Self {
+    ) -> StoreResult<Self> {
         assert!(fd_budget > 0, "fd_budget has to be positive");
         config.process_genesis = false;
         let generations = Generations::shared(&management_db);
-        let mut management_store = MultiConsensusManagementStore::open_for_startup(management_db, &db_root_dir)
-            .expect("cannot validate consensus management inventory");
-        // The daemon is not the only caller. Guard direct Factory users before
-        // archival metadata, generation cleanup or any consensus writer starts.
-        management_store.prepare_writable_version().expect("cannot prepare consensus database writer version");
+        let _opening = generations.opening.try_lock()
+            .ok_or_else(|| StoreError::LocalResourceUnavailable("generation open in progress".into()))?;
+        let mut management_store = MultiConsensusManagementStore::open_for_startup(management_db, &db_root_dir)?;
+        if management_store.prepare_startup_writer(&db_root_dir, &config, wal_dir.as_deref())? {
+            kaspa_core::info!("Consensus management metadata upgraded to v{LATEST_DB_VERSION}. Retain the stopped pre-upgrade backup and the latest independent signature and exposure journals.");
+        }
+        drop(_opening);
         let management_store = Arc::new(RwLock::new(management_store));
-        Self {
+        Ok(Self {
             management_store,
             config,
             db_root_dir,
@@ -793,7 +896,7 @@ impl Factory {
             generations,
             #[cfg(test)]
             retained_fixture_clock_v1: None,
-        }
+        })
         // The active open owns mode publication and inactive cleanup. A
         // completed version write alone does not validate the active DB.
     }
@@ -833,37 +936,16 @@ impl Factory {
         }
     }
 
-    /// **Reclaim before use, for consensus directories** (G14 capacity lane): delete `consensus-NNN`
-    /// directories no metadata entry names any more — left by a crash between a directory's removal
-    /// and its entry's, or by an interrupted reset. Never a directory any entry names (active,
-    /// staging, or an inactive one the factory's own post-commit / startup deletion owns — that one
-    /// may still be open while a commit drops it), and never a directory whose key is not below the
-    /// active key (a consensus being created right now registers its entry only once it opened).
-    /// Returns the bytes freed.
+    /// Capacity pressure cannot authorize staging cancellation or archival
+    /// cleanup. Reuse the ordinary registered retirement path without ever
+    /// interpreting a directory listing or a missing row as deletion rights.
     pub fn reclaim_obsolete_consensus_dirs(&self) -> u64 {
-        let Some(_opening) = self.generations.opening.try_lock() else { return 0 };
-        let store = self.management_store.read();
-        let _generation = store.generation_guard();
-        let paths = match orphan_consensus_dirs(&self.db_root_dir, &store) {
-            Ok(paths) => paths,
-            Err(error) => {
-                warn!("[storage] cannot verify obsolete consensus generations: {error}");
-                return 0;
-            }
-        };
-        let mut freed = 0u64;
-        for path in paths {
-            let bytes = kaspa_utils::storage_budget::disk_usage(&path);
-            match fs::remove_dir_all(&path) {
-                Ok(()) => {
-                    warn!(
-                        "[storage] removed orphaned consensus directory {} ({bytes} bytes; no metadata entry names it)",
-                        path.display()
-                    );
-                    freed = freed.saturating_add(bytes);
-                }
-                Err(e) => warn!("[storage] cannot remove orphaned consensus directory {}: {e}", path.display()),
-            }
+        if self.config.is_archival {
+            return 0;
+        }
+        let mut freed = 0;
+        if let Err(error) = self.cleanup_pass(true, true, Some(&mut freed)) {
+            warn!("[storage] cannot finish consensus retirement: {error}");
         }
         freed
     }
@@ -871,7 +953,7 @@ impl Factory {
     fn track_generation(&self, key: u64, db: &kaspa_database::prelude::DB) {
         let mut generations = self.generations.live.lock();
         generations.retain(|_, lifetime| lifetime.strong_count() != 0);
-        generations.insert(key, db.open_lifetime());
+        generations.insert(key, LiveGeneration::new(db));
     }
 
     /// Inventory the management DB before touching a generation. A failed removal
@@ -881,10 +963,23 @@ impl Factory {
     }
 
     fn cleanup_generations(&self, include_inactive: bool, preserve_staging: bool) -> Result<(), Box<dyn Error>> {
+        self.cleanup_pass(include_inactive, preserve_staging, None)
+    }
+
+    fn cleanup_pass(
+        &self, include_inactive: bool, preserve_staging: bool, mut reclaimed: Option<&mut u64>,
+    ) -> Result<(), Box<dyn Error>> {
         let _opening = self.generations.opening.try_lock().ok_or("generation open in progress")?;
-        let mut store = self.management_store.write();
+        let mut store = if reclaimed.is_some() {
+            self.management_store.try_write().ok_or("generation management busy")?
+        } else {
+            self.management_store.write()
+        };
         let _generation = store.generation_guard();
         let metadata = store.writer_metadata()?;
+        if reclaimed.is_some() && metadata.is_archival_node {
+            return Ok(());
+        }
         if metadata.recovery_owns_generation() {
             // Only the recovery journal may remove its named generation.
             return Ok(());
@@ -900,7 +995,9 @@ impl Factory {
             }
             let staging = metadata.staging_consensus_key == Some(key);
             staging_seen |= staging;
-            if staging || include_inactive {
+            if (staging && !preserve_staging)
+                || (!staging && include_inactive && metadata.props.contains_key(&retirement_key(key)))
+            {
                 if keys.len() == MAX_GENERATION_REMOVALS {
                     remaining = true;
                 } else {
@@ -912,7 +1009,9 @@ impl Factory {
             // Reopening the active generation is not a cancellation decision.
             // Only explicit replacement/cancellation may reclaim the old stage.
             store.validate_inventory(&metadata)?;
-            return Ok(());
+            if reclaimed.is_none() {
+                return Ok(());
+            }
         }
         let Some(active) = metadata.current_consensus_key else {
             if metadata.staging_consensus_key.is_none() && store.entries.iterator().next().is_none() {
@@ -946,6 +1045,18 @@ impl Factory {
                 return Err(format!("consensus generation {key} is still open").into());
             }
             let dir = self.db_root_dir.join(format!("consensus-{key:03}"));
+            if metadata.staging_consensus_key != Some(key) {
+                let current = store.writer_metadata()?;
+                let entry = store.checked_entry(key)?;
+                let id = retired_identity(&current, &entry)?;
+                let bytes = reclaimed.as_ref().map_or(0, |_| kaspa_utils::storage_budget::disk_usage(&dir));
+                gc2_recovery::discard_retired(&self.db_root_dir, &entry, id, self.wal_dir.as_deref())?;
+                store.finish_generation_removal(key, current)?;
+                if let Some(total) = reclaimed.as_deref_mut() {
+                    *total = total.saturating_add(bytes);
+                }
+                continue;
+            }
             match fs::symlink_metadata(&dir) {
                 Ok(stat) if !stat.is_dir() => return Err(format!("invalid generation directory {}", dir.display()).into()),
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
@@ -964,7 +1075,9 @@ impl Factory {
             // cleanup pass still has managed predecessors to retire.
             return Err("more inactive generations remain for the next cleanup pass".into());
         }
-        self.release_staging_reservation();
+        if reclaimed.is_none() {
+            self.release_staging_reservation();
+        }
         Ok(())
     }
 
@@ -1274,7 +1387,7 @@ mod g14_orphan_dir_tests {
         assert!(std::thread::spawn(move || second.begin_open().is_err()).join().unwrap());
         drop(opening);
         let held = ConnBuilder::default().with_files_limit(16).with_db_path(temp.path().join("held")).build().unwrap();
-        first.live.lock().insert(2, held.open_lifetime());
+        first.live.lock().insert(2, LiveGeneration::new(&held));
         drop((first, db));
         let db = open();
         let reopened = Generations::shared(&db);
@@ -1385,7 +1498,13 @@ mod g14_orphan_dir_tests {
         let mut store = factory.management_store.write();
         let ConsensusEntryType::New(active) = store.active_consensus_entry().unwrap() else { panic!("expected empty store") };
         let active_dir = root.join(&active.directory_name);
-        fs::create_dir_all(&active_dir).unwrap();
+        {
+            use crate::model::stores::headers::{DbHeadersStore, HeaderStore};
+            let db = ConnBuilder::default().with_files_limit(16).with_db_path(active_dir.clone()).build().unwrap();
+            let headers = DbHeadersStore::new(db, CachePolicy::Empty, CachePolicy::Empty);
+            let genesis = &factory.config.params.genesis;
+            headers.insert(genesis.hash, Arc::new(genesis.into()), 0).unwrap();
+        }
         fs::write(active_dir.join("claim"), b"pending").unwrap();
         store.save_new_active_consensus(active).unwrap();
         let staging = store.new_staging_consensus_entry().unwrap();
@@ -1469,90 +1588,133 @@ mod g14_orphan_dir_tests {
         assert_eq!(fs::read(active_dir.join("claim")).unwrap(), b"pending");
     }
 
-    #[test]
-    fn orphan_collection_respects_the_batch_limit_and_rechecks_registered_owners() {
+    fn cleanup_factory(temp: &std::path::Path) -> Factory {
         use kaspa_database::prelude::ConnBuilder;
-        let temp = kaspa_database::utils::get_kaspa_tempdir();
-        let root = temp.path().join("generations");
-        let db = ConnBuilder::default().with_files_limit(16).with_db_path(temp.path().join("meta")).build().unwrap();
-        let mut store = MultiConsensusManagementStore::new(db);
-        for _ in 0..MAX_GENERATION_REMOVALS + 5 {
-            let ConsensusEntryType::New(entry) = store.active_consensus_entry().unwrap() else { panic!() };
-            fs::create_dir_all(root.join(&entry.directory_name)).unwrap();
-        }
-        let ConsensusEntryType::New(active) = store.active_consensus_entry().unwrap() else { panic!() };
-        let active_dir = root.join(&active.directory_name);
-        fs::create_dir_all(&active_dir).unwrap();
-        store.save_new_active_consensus(active).unwrap();
-        let first = orphan_consensus_dirs(&root, &store).unwrap();
-        assert_eq!(first.len(), MAX_GENERATION_REMOVALS);
-        for dir in first {
-            assert_ne!(dir, active_dir);
-            fs::remove_dir(dir).unwrap();
-        }
-        assert_eq!(orphan_consensus_dirs(&root, &store).unwrap().len(), 5);
-        fs::remove_dir(active_dir).unwrap();
-        assert!(orphan_consensus_dirs(&root, &store).is_err());
+        let db = ConnBuilder::default().with_files_limit(16).with_db_path(temp.join("management")).build().unwrap();
+        let (tx, _rx) = async_channel::unbounded();
+        Factory::new(
+            db, &Config::new(kaspa_consensus_core::config::params::DEVNET_PARAMS),
+            temp.join("generations"), 1, Arc::new(ConsensusNotificationRoot::new(tx)),
+            Default::default(), Default::default(), 32, Arc::new(MiningRules::default()),
+            RocksDbPreset::Default, None, None,
+        )
     }
 
     #[test]
-    fn only_unnamed_consensus_dirs_below_the_active_key_are_orphans() {
-        use kaspa_database::prelude::{ConnBuilder, DbKey};
+    fn orphan_collection_respects_the_batch_limit_and_rechecks_registered_owners() {
         let temp = kaspa_database::utils::get_kaspa_tempdir();
-        let root = temp.path().join("generations");
-        let db = ConnBuilder::default().with_files_limit(16).with_db_path(temp.path().join("management")).build().unwrap();
-        let (tx, _rx) = async_channel::unbounded();
-        let factory = Factory::new(
-            db.clone(),
-            &Config::new(kaspa_consensus_core::config::params::DEVNET_PARAMS),
-            root.clone(),
-            1,
-            Arc::new(ConsensusNotificationRoot::new(tx)),
-            Default::default(),
-            Default::default(),
-            32,
-            Arc::new(MiningRules::default()),
-            RocksDbPreset::Default,
-            None,
-            None,
-        );
+        let factory = cleanup_factory(temp.path());
+        let root = &factory.db_root_dir;
         let mut store = factory.management_store.write();
-        let ConsensusEntryType::New(first) = store.active_consensus_entry().unwrap() else { panic!("expected empty store") };
-        store.save_new_active_consensus(first.clone()).unwrap();
-        let second = store.new_staging_consensus_entry().unwrap();
-        store.commit_staging_consensus().unwrap();
-        store.new_staging_consensus_entry().unwrap();
-        store.commit_staging_consensus().unwrap();
-        let staging = store.new_staging_consensus_entry().unwrap();
-        store.delete_entry(first).unwrap();
-        for name in ["consensus-001", "consensus-002", "consensus-003", "consensus-004", "consensus-005", "consensus-01", "other"] {
-            fs::create_dir_all(root.join(name)).unwrap();
+        let ConsensusEntryType::New(mut active) = store.active_consensus_entry().unwrap() else { panic!() };
+        store.save_new_active_consensus(active.clone()).unwrap();
+        // Simulate completed directory removals with the final metadata batch
+        // still pending. The old rows require explicit retirement records.
+        for _ in 0..MAX_GENERATION_REMOVALS + 5 {
+            let next = store.new_staging_consensus_entry().unwrap();
+            store.commit_staging_consensus().unwrap();
+            let mut meta = store.writer_metadata().unwrap();
+            meta.props.insert(retirement_key(active.key), retirement_record(&active, next.key, b"fixture"));
+            store.persist_metadata(&meta).unwrap();
+            active = next;
         }
-        fs::write(root.join("consensus-000"), b"file").unwrap();
-        assert_eq!(orphan_consensus_dirs(&root, &store).unwrap(), vec![root.join("consensus-001")]);
-        let entry_key = DbKey::new(DatabaseStorePrefixes::ConsensusEntries.as_ref(), U64Key::from(second.key));
-        let old_file = root.join("consensus-001/obsolete");
-        let kept_file = root.join("consensus-002/retained");
-        fs::write(&old_file, vec![1; 16_384]).unwrap();
-        fs::write(&kept_file, b"pending claim").unwrap();
-        db.put(entry_key.as_ref(), [0xff]).unwrap();
+        let active_dir = root.join(&active.directory_name);
+        fs::create_dir_all(&active_dir).unwrap();
         drop(store);
-        assert_eq!(factory.reclaim_obsolete_consensus_dirs(), 0);
-        assert!(old_file.exists());
-        assert_eq!(fs::read(&kept_file).unwrap(), b"pending claim");
+        assert!(factory.remove_unused_generations(true).is_err());
+        assert_eq!(factory.management_store.read().current_metadata().unwrap().props.len(), 5);
+        fs::remove_dir(&active_dir).unwrap();
+        assert!(factory.remove_unused_generations(true).is_err());
+        assert_eq!(factory.management_store.read().current_metadata().unwrap().props.len(), 5);
+        fs::create_dir(&active_dir).unwrap();
+        factory.remove_unused_generations(true).unwrap();
+        assert!(factory.management_store.read().current_metadata().unwrap().props.is_empty());
+        assert!(active_dir.is_dir());
+    }
+
+    #[test]
+    fn unregistered_older_generation_is_never_a_capacity_permit() {
+        let temp = kaspa_database::utils::get_kaspa_tempdir();
+        let factory = cleanup_factory(temp.path());
         let mut store = factory.management_store.write();
-        store.entries.write(DirectDbWriter::new(&db), second.key.into(), second).unwrap();
-        assert_eq!(orphan_consensus_dirs(&root, &store).unwrap(), vec![root.join("consensus-001")]);
-        store.delete_entry(staging.clone()).unwrap();
+        let ConsensusEntryType::New(first) = store.active_consensus_entry().unwrap() else { panic!() };
+        store.save_new_active_consensus(first.clone()).unwrap();
+        let active = store.new_staging_consensus_entry().unwrap();
+        store.commit_staging_consensus().unwrap();
+        let old = factory.db_root_dir.join(&first.directory_name);
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("claim"), b"unknown owner").unwrap();
+        for name in ["consensus-000", "consensus-01", "consensus-003", "other"] {
+            fs::create_dir(factory.db_root_dir.join(name)).unwrap();
+        }
+        fs::create_dir(factory.db_root_dir.join(active.directory_name)).unwrap();
+        drop(store);
+        // Even an inactive legacy row without a switch record is insufficient.
+        factory.remove_unused_generations(true).unwrap();
+        assert_eq!(factory.reclaim_obsolete_consensus_dirs(), 0);
+        factory.management_store.write().delete_entry(first).unwrap();
+        assert_eq!(factory.reclaim_obsolete_consensus_dirs(), 0);
+        factory.remove_unused_generations(true).unwrap();
+        assert_eq!(fs::read(old.join("claim")).unwrap(), b"unknown owner");
+        for name in ["consensus-000", "consensus-01", "consensus-003", "other"] {
+            assert!(factory.db_root_dir.join(name).is_dir());
+        }
+    }
+
+    #[test]
+    fn capacity_requires_synced_retirement_registered_identity_and_last_reader_release() {
+        use kaspa_database::prelude::ConnBuilder;
+        let temp = kaspa_database::utils::get_kaspa_tempdir();
+        let factory = cleanup_factory(temp.path());
+        let root = &factory.db_root_dir;
+        let mut store = factory.management_store.write();
+        let ConsensusEntryType::New(first) = store.active_consensus_entry().unwrap() else { panic!() };
+        let old = root.join(&first.directory_name);
+        let open = || ConnBuilder::default().with_files_limit(16).with_db_path(old.clone()).build().unwrap();
+        let held = open();
+        factory.track_generation(first.key, &held);
+        store.save_new_active_consensus(first.clone()).unwrap();
+        let active = store.new_staging_consensus_entry().unwrap();
+        let current_dir = root.join(&active.directory_name);
+        fs::create_dir(&current_dir).unwrap();
+        store.commit_staging_owner(Some(&current_dir)).unwrap();
+        let staging = store.new_staging_consensus_entry().unwrap();
+        let stage_dir = root.join(&staging.directory_name);
+        fs::create_dir(&stage_dir).unwrap();
+        let db = store.db.clone();
+        let meta = store.writer_metadata().unwrap();
+        assert_eq!(retired_identity(&meta, &first).unwrap(), held.get_db_identity().unwrap().as_slice());
         drop(store);
         assert_eq!(factory.reclaim_obsolete_consensus_dirs(), 0);
-        assert!(old_file.exists());
-        factory.management_store.write().entries.write(DirectDbWriter::new(&db), staging.key.into(), staging).unwrap();
-        let allocated = kaspa_utils::storage_budget::disk_usage(&old_file);
-        assert_eq!(factory.reclaim_obsolete_consensus_dirs(), allocated);
-        assert!(!root.join("consensus-001").exists());
-        assert_eq!(fs::read(kept_file).unwrap(), b"pending claim");
-        assert!(root.join("consensus-004").is_dir());
+        drop(held);
+        let mut recovering = meta.clone();
+        recovering.props.insert(gc2_recovery::PENDING.to_vec(), vec![1]);
+        factory.management_store.read().persist_metadata(&recovering).unwrap();
+        assert_eq!(factory.reclaim_obsolete_consensus_dirs(), 0);
+        factory.management_store.read().persist_metadata(&meta).unwrap();
+        for entry in [&first, &active, &staging] {
+            let key = DbKey::new(DatabaseStorePrefixes::ConsensusEntries.as_ref(), entry.key.to_le_bytes());
+            let raw = db.get(key.as_ref()).unwrap().unwrap();
+            db.delete(key.as_ref()).unwrap();
+            assert_eq!(factory.reclaim_obsolete_consensus_dirs(), 0);
+            db.put(key.as_ref(), [0xff]).unwrap();
+            assert_eq!(factory.reclaim_obsolete_consensus_dirs(), 0);
+            db.put(key.as_ref(), raw).unwrap();
+            assert!(old.is_dir());
+        }
+        let saved = root.join("preserved-old");
+        fs::rename(&old, &saved).unwrap();
+        drop(open());
+        assert_eq!(factory.reclaim_obsolete_consensus_dirs(), 0);
+        fs::rename(&old, root.join("replacement")).unwrap();
+        fs::rename(saved, &old).unwrap();
+        let bytes = kaspa_utils::storage_budget::disk_usage(&old);
+        assert_eq!(factory.reclaim_obsolete_consensus_dirs(), bytes);
+        assert!(!old.exists());
+        assert!(current_dir.is_dir() && stage_dir.is_dir());
+        let store = factory.management_store.read();
+        assert!(!store.current_metadata().unwrap().props.contains_key(&retirement_key(first.key)));
+        assert!(!store.entries.has(first.key.into()).unwrap());
     }
 }
 
