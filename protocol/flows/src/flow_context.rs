@@ -2747,6 +2747,19 @@ impl FlowContext {
         epoch: u64,
         pair: [Transaction; 2],
     ) -> std::io::Result<()> {
+        self.submit_qf1_material_pair_in_view(session, tip, epoch, None, pair).await
+    }
+
+    /// A locally replayed approval also pins the virtual publication which
+    /// supplied its assignment and deadline. Check both members independently.
+    pub async fn submit_qf1_material_pair_in_view(
+        &self,
+        session: &ConsensusProxy,
+        tip: BlockHash,
+        epoch: u64,
+        generation: Option<u64>,
+        pair: [Transaction; 2],
+    ) -> std::io::Result<()> {
         use kaspa_mining::model::tx_query::TransactionQuery;
         use std::io;
         let pool = self.mining_manager();
@@ -2776,6 +2789,9 @@ impl FlowContext {
                 Ok(Box::new(move |api| {
                     if api.get_sink() != tip || !manager.is_current_consensus_v1(api) {
                         return Err("PANEL material selected parent changed".into());
+                    }
+                    if generation.is_some() && api.palw_producer_read_generation_v1() != generation {
+                        return Err("PANEL material publication changed".into());
                     }
                     Ok(())
                 }))

@@ -467,6 +467,11 @@ impl ReadyFees {
             return Err(invalid("oversized Ready fee specification"));
         }
         let spec: Funding = serde_json::from_slice(&bytes)?;
+        if spec.panel_material.as_ref().is_some_and(|row| row.evaluation_approval_fees.is_some())
+            && spec.material_only_genesis.is_none_or(|genesis| genesis == Hash64::default())
+        {
+            return Err(invalid("evaluation approval requires a dedicated holder bound to a genesis"));
+        }
         let mut seen = HashSet::new();
         let mut points = [[None; 4]; 2];
         let mut parse = |text: &str| {

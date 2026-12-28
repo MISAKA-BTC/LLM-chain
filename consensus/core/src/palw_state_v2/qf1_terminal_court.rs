@@ -1067,6 +1067,21 @@ pub(super) mod post_final_tests {
     }
 
     #[test]
+    fn evaluation_approval_is_not_a_paid_final_and_damage_does_not_reopen_signing() {
+        let (mut state, _) = selected_anchor_fixture();
+        let claim = Hash64::from_u64_word(800);
+        let vote = Hash64::from_u64_word(801);
+        let row = (TABLE, key(b'A', &claim.as_bytes()));
+        assert_eq!(state.qf1_panel_approval_checked(claim).unwrap(), None);
+        state.kernel_route.as_mut().unwrap().aux.insert(row.clone(), borsh::to_vec(&vote).unwrap());
+        assert_eq!(state.qf1_panel_approval_checked(claim).unwrap(), Some(vote));
+        assert!(state.qf1_g14_final_position(claim).is_err());
+        assert!(state.qf1_v5_release_court_ready(claim, 14).is_err());
+        state.kernel_route.as_mut().unwrap().aux.insert(row, vec![1]);
+        assert!(state.qf1_panel_approval_checked(claim).is_err());
+    }
+
+    #[test]
     fn g14_clock_excludes_self_and_checks_ordinal_owner_after_reorg() {
         let h = Hash64::from_u64_word;
         let (mut state, _) = selected_anchor_fixture();

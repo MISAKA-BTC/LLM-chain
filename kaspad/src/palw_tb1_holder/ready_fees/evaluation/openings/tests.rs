@@ -74,6 +74,8 @@ fn opening_inputs_are_independent_and_the_verifier_must_match_the_fee_plan() {
     assert!(fees.approval_points().is_none());
     let mut funded = plan.clone();
     funded["panel_material"]["evaluation_approval_fees"] = json!([format!("{}:6", h(9)), format!("{}:7", h(9))]);
+    assert!(open(&funded).is_err());
+    funded["material_only_genesis"] = json!(h(99));
     let approval = open(&funded).unwrap().unwrap();
     assert_eq!(approval.approval_points().unwrap().map(|p| p.index), [6, 7]);
     use crate::palw_tb1_holder::ready_fees::MaterialTask;

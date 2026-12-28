@@ -833,6 +833,11 @@ impl HolderService {
                 if points.iter().all(|point| flow.mining_manager().outpoint_is_spent_in_mempool(point)) {
                     return Ok(None);
                 }
+                let generation = if matches!(task, MaterialTask::EvaluationApproval) {
+                    Some(api.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?)
+                } else {
+                    None
+                };
                 let pair = match task {
                     MaterialTask::Request => fees.material_pair(api, &config, tip)?,
                     MaterialTask::EvaluationApproval => {
@@ -847,17 +852,20 @@ impl HolderService {
                 }) || api.is_consensus_in_transitional_ibd_state() {
                     return Ok(None);
                 }
+                if generation.is_some() && api.palw_producer_read_generation_v1() != generation {
+                    return Ok(None);
+                }
                 // Journal the pair once on the blocking worker before any socket exposure.
                 match fees.reserve_funded_send(&[&pair[0], &pair[1]], kaspa_core::time::unix_now(), tip)? {
-                    successor_exchange::SendPermit::Ready => Ok(Some((tip, status.epoch, pair))),
+                    successor_exchange::SendPermit::Ready => Ok(Some((tip, status.epoch, generation, pair))),
                     successor_exchange::SendPermit::Backoff => Ok(None),
                     successor_exchange::SendPermit::Exhausted => Err(io::Error::other("RetryBudgetExhausted: material duty retained")),
                 }
             })
             .await?;
-        let Some((tip, epoch, pair)) = prepared else { return Ok(()) };
+        let Some((tip, epoch, generation, pair)) = prepared else { return Ok(()) };
         // The flow checks selected tip/import again after the durable send reservation.
-        self.flow.submit_qf1_material_pair(&session, tip, epoch, pair).await
+        self.flow.submit_qf1_material_pair_in_view(&session, tip, epoch, generation, pair).await
     }
 
     async fn announce_on_connect(&self, notice: reconnect::Notice, pending: &mut reconnect::Pending) {
