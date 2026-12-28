@@ -760,6 +760,31 @@ mod tests {
     }
 
     #[test]
+    fn retained_order_record_is_part_of_the_original_writer_digest() {
+        let (mut record, s) = fixture();
+        record.asset_effect = Value::Null;
+        let rows = json!([
+            {"transaction":h(8),"source":h(5),"sourceIndex":1,"rank":0,"nonce":"7","priorityCancel":false,"applied":false},
+            {"transaction":h(19),"source":h(5),"sourceIndex":2,"rank":0,"nonce":"7","priorityCancel":false,"applied":true,
+             "orderRecord":{"kind":"cancel","orderId":h(88)}}
+        ]);
+        let raw = parse(&record).unwrap().with_ordered_rows(&rows).unwrap();
+        let pin = ActionCheckpoint::parse(&raw, record.network, h(8)).unwrap();
+        let mut reply = json!({"orderedWriters":rows,"assetEffect":null});
+        let view = pin.reopen_answer(pin.original,s,&reply).unwrap();
+        assert_eq!(view["nonceConsumedByOriginal"],false);
+        assert!(view["assetEffect"].is_null());
+        reply["orderedWriters"][1]["orderRecord"]["orderId"] = json!(h(89));
+        assert!(pin.reopen_answer(pin.original,s,&reply).is_err());
+        reply["orderedWriters"][1].as_object_mut().unwrap().remove("orderRecord");
+        assert!(pin.reopen_answer(pin.original,s,&reply).is_err());
+        reply["orderedWriters"][0]["orderRecord"] = json!({"kind":"limit","orderId":h(8)});
+        reply["orderedWriters"][0]["applied"] = json!(true);
+        reply["orderedWriters"][1]["applied"] = json!(false);
+        assert!(parse(&record).unwrap().with_ordered_rows(&reply["orderedWriters"]).is_err());
+    }
+
+    #[test]
     fn ordered_wallet_receipt_requires_the_exact_local_sequence_after_reopen() {
         let (mut record, s) = fixture();
         let writer = |tx, slot, nonce, applied| json!({"transaction":h(tx),"source":h(5),"sourceIndex":slot,"rank":0,
