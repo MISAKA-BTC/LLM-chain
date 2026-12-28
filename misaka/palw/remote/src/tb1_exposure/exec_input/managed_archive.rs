@@ -90,7 +90,7 @@ fn still_pinned(path: &Path, before: &fs::Metadata) -> io::Result<()> {
 }
 fn copy_to(source: &Path, dest: &Path, expected: Option<&Entry>) -> io::Result<(u64, String)> {
     let dir = dest.parent().ok_or_else(|| invalid("missing archive directory"))?;
-    use kaspa_utils::storage_budget::{StorageCategory, reserve_global, volume_free_bytes};
+    use kaspa_utils::storage_budget::{LocalVolumeHold, StorageCategory, reserve_global};
     let mut input = regular(source)?;
     let pinned = input.metadata()?;
     if pinned.len() == 0 || expected.is_some_and(|e| e.bytes != pinned.len()) {
@@ -125,11 +125,12 @@ fn copy_to(source: &Path, dest: &Path, expected: Option<&Entry>) -> io::Result<(
     let charge = pinned.len().checked_add(8192).ok_or_else(|| invalid("archive allocation overflow"))?;
     let mut reservation =
         reserve_global(StorageCategory::PalwRetained, charge).map_err(|e| io::Error::new(io::ErrorKind::WouldBlock, e))?;
-    if let Some(r) = &reservation {
+    let _local = if let Some(r) = &reservation {
         r.check_fresh_allocation(dir).map_err(|e| io::Error::new(io::ErrorKind::WouldBlock, e))?;
-    } else if volume_free_bytes(dir).is_none_or(|bytes| bytes < charge) {
-        return Err(io::Error::new(io::ErrorKind::WouldBlock, "archive destination space unavailable"));
-    }
+        None
+    } else {
+        Some(LocalVolumeHold::acquire(dir, charge, Default::default())?)
+    };
     let mut tmp = NamedTempFile::new_in(dir)?;
     let (bytes, digest) = hash_pinned(&mut input, tmp.as_file_mut(), &pinned)?;
     if expected.is_some_and(|e| e.bytes != bytes || e.digest != digest) {

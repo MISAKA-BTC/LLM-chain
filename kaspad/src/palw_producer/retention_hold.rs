@@ -1,81 +1,12 @@
 //! Process-local producer holds. Other processes may consume space during a draw,
 //! so resample at each write and still require durable publication to succeed.
-use kaspa_utils::storage_budget::{self, StorageCategory, StorageReservation};
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-    sync::Mutex,
-};
-
-#[cfg(unix)]
-type Volume = u64;
-#[cfg(not(unix))]
-type Volume = std::ffi::OsString;
-
-fn volume(dir: &Path) -> Result<Volume, String> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        dir.metadata().map(|m| m.dev()).map_err(|e| e.to_string())
-    }
-    #[cfg(not(unix))]
-    {
-        let path = dir.canonicalize().map_err(|e| e.to_string())?;
-        path.components().next().map(|c| c.as_os_str().to_owned()).ok_or_else(|| "missing retention volume".into())
-    }
-}
-
-static PENDING: Mutex<BTreeMap<Volume, u64>> = Mutex::new(BTreeMap::new());
-
-struct LocalHold {
-    volume: Volume,
-    bytes: u64,
-}
-
-impl LocalHold {
-    fn resize(&mut self, bytes: u64, space: impl FnOnce() -> Option<(u64, u64)>) -> Result<(), String> {
-        let mut pending = PENDING.lock().map_err(|_| "retention ledger unavailable")?;
-        let (free, total) = space().ok_or("cannot measure retention volume")?;
-        let requested = pending
-            .get(&self.volume)
-            .copied()
-            .unwrap_or_default()
-            .checked_sub(self.bytes)
-            .and_then(|n| n.checked_add(bytes))
-            .ok_or("retention reservation overflow")?;
-        if !super::unbudgeted_attempt_storage_available(free, total, requested) {
-            return Err(format!(
-                "retention volume insufficient: free={free} pending_including_attempt={requested} reserve={}",
-                crate::palw_retention::retention_reserve_bytes_v1(total)
-            ));
-        }
-        pending.insert(self.volume.clone(), requested);
-        self.bytes = bytes;
-        Ok(())
-    }
-
-    fn release(&mut self, bytes: u64) {
-        let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(total) = pending.get_mut(&self.volume) {
-            *total -= bytes;
-            self.bytes -= bytes;
-            if *total == 0 {
-                pending.remove(&self.volume);
-            }
-        }
-    }
-}
-
-impl Drop for LocalHold {
-    fn drop(&mut self) {
-        self.release(self.bytes);
-    }
-}
+use kaspa_utils::storage_budget::{self, LocalVolumeHold, StorageCategory, StorageReservation};
+use std::path::{Path, PathBuf};
 
 pub(super) struct AttemptStorage {
     dir: PathBuf,
     budget: Option<StorageReservation>,
-    local: Option<LocalHold>,
+    local: Option<LocalVolumeHold>,
 }
 
 fn check_margin(dir: &Path, reservation: &StorageReservation) -> Result<(), String> {
@@ -94,9 +25,7 @@ impl AttemptStorage {
             check_margin(dir, reservation)?;
             None
         } else {
-            let mut hold = LocalHold { volume: volume(dir)?, bytes: 0 };
-            hold.resize(quote, || crate::palw_retention::volume_space_v1(dir))?;
-            Some(hold)
+            Some(LocalVolumeHold::acquire(dir, quote, crate::palw_retention::RETENTION_MARGIN).map_err(|e| e.to_string())?)
         };
         Ok(Self { dir: dir.to_owned(), budget, local })
     }
@@ -112,10 +41,7 @@ impl AttemptStorage {
             check_margin(&self.dir, reservation)?;
         }
         if let Some(hold) = &mut self.local {
-            if volume(&self.dir)? != hold.volume {
-                return Err("retention volume changed during execution".into());
-            }
-            hold.resize(hold.bytes.max(bytes), || crate::palw_retention::volume_space_v1(&self.dir))?;
+            hold.ensure(bytes).map_err(|e| e.to_string())?;
         }
         let result = publish();
         if let Some(reservation) = &mut self.budget {
@@ -123,7 +49,7 @@ impl AttemptStorage {
             reservation.handoff_retained(bytes);
         }
         if let Some(hold) = &mut self.local {
-            hold.release(bytes);
+            hold.finish_write(bytes);
         }
         result
     }
@@ -172,30 +98,5 @@ mod tests {
         assert_eq!(budget.snapshot().reserved[category.index()], 128);
         budget.refresh_measurement();
         assert_eq!(budget.snapshot().reserved[category.index()], 0);
-    }
-
-    #[test]
-    fn concurrent_attempts_preserve_margin_and_release_refused_growth() {
-        #[cfg(unix)]
-        let id = u64::MAX;
-        #[cfg(not(unix))]
-        let id = Volume::from("test-retention-volume");
-        let total = 100 << 30;
-        let floor = crate::palw_retention::retention_reserve_bytes_v1(total);
-        let free = || Some((floor + 100, total));
-        let mut first = LocalHold { volume: id.clone(), bytes: 0 };
-        let mut second = LocalHold { volume: id, bytes: 0 };
-        first.resize(80, free).unwrap();
-        assert!(second.resize(21, free).is_err());
-        second.resize(20, free).unwrap();
-        assert!(first.resize(81, free).is_err());
-        assert!(first.resize(u64::MAX, free).is_err());
-        assert!(first.resize(80, || None).is_err());
-        assert!(first.resize(80, || Some((floor + 99, total))).is_err());
-        assert_eq!(first.bytes, 80);
-        first.release(50);
-        first.resize(30, || Some((floor + 50, total))).unwrap();
-        drop(first);
-        second.resize(100, free).unwrap();
     }
 }

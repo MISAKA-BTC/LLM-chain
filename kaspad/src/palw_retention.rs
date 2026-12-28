@@ -347,8 +347,13 @@ pub(crate) fn ensure_retained_replay<T>(
 
 /// **The free space the space rule keeps**: `max(8 GiB, 5 % of the volume)`.
 pub(crate) fn retention_reserve_bytes_v1(total_bytes: u64) -> u64 {
-    PALW_RETENTION_MIN_FREE_BYTES.max(total_bytes / 1000 * PALW_RETENTION_MIN_FREE_PERMILLE)
+    RETENTION_MARGIN.bytes(total_bytes)
 }
+
+pub(crate) const RETENTION_MARGIN: kaspa_utils::storage_budget::VolumeMargin = kaspa_utils::storage_budget::VolumeMargin {
+    minimum: PALW_RETENTION_MIN_FREE_BYTES,
+    permille: PALW_RETENTION_MIN_FREE_PERMILLE as u16,
+};
 
 /// What one retained claim — its `.material` and `.answer`, or one foreign copy — costs, and what it is.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -1,5 +1,5 @@
 use kaspa_hashes::Hash64;
-use kaspa_utils::storage_budget::{StorageBudget, StorageCategory, volume_free_bytes};
+use kaspa_utils::storage_budget::{LocalVolumeHold, StorageBudget, StorageCategory, allocated_bytes};
 use std::{io, path::Path, sync::Arc};
 
 pub(super) fn persist_end(directory: &Path, original: Hash64, wire: &[u8], budget: Option<&Arc<StorageBudget>>) -> io::Result<()> {
@@ -38,24 +38,31 @@ pub(super) fn persist_end(directory: &Path, original: Hash64, wire: &[u8], budge
     if existing()? {
         return holder.sync_all();
     }
-    let _reservation = if let Some(budget) = budget {
+    let bytes = wire.len() as u64;
+    let defer = |error| io::Error::new(io::ErrorKind::WouldBlock, format!("QF1 holder volume: {error}"));
+    let (mut reservation, _local) = if let Some(budget) = budget {
         // Include completed writes by other processes before admitting this write.
         budget.refresh_measurement();
-        let bytes = wire.len() as u64;
-        let free = volume_free_bytes(directory)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "cannot measure QF1 holder volume"))?;
-        if free.saturating_sub(budget.config().physical_margin_bytes) < bytes {
-            return Err(io::Error::new(io::ErrorKind::WouldBlock, "insufficient space on QF1 holder volume"));
-        }
-        Some(budget.reserve(StorageCategory::PalwRetained, bytes).map_err(|error| io::Error::new(io::ErrorKind::WouldBlock, error))?)
+        let hold = budget.reserve(StorageCategory::PalwRetained, bytes).map_err(defer)?;
+        hold.check_fresh_allocation(directory).map_err(defer)?;
+        (Some(hold), None)
     } else {
-        None
+        (None, Some(LocalVolumeHold::acquire(directory, bytes, Default::default())?))
     };
     let mut pending = tempfile::NamedTempFile::new_in(directory)?;
     pending.write_all(wire)?;
     pending.as_file().sync_all()?;
+    let actual = allocated_bytes(&pending.as_file().metadata()?);
+    if let Some(hold) = &mut reservation {
+        hold.ensure(actual).map_err(defer)?;
+    }
     match pending.persist_noclobber(&path) {
-        Ok(_) => (),
+        Ok(_) => {
+            // Keep the publication charged even if the directory sync fails.
+            if let Some(hold) = &mut reservation {
+                hold.handoff_retained(actual);
+            }
+        }
         Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists && existing()? => (),
         Err(e) => return Err(e.error),
     }
@@ -178,14 +185,27 @@ mod tests {
         let original = Hash64::from_bytes([7; 64]);
         let mut config = StorageBudgetConfig::for_cap(dir.path().into(), 1 << 20);
         config.physical_margin_bytes = 0;
-        config.budgets[StorageCategory::PalwRetained.index()] = 1;
+        let category = StorageCategory::PalwRetained;
+        let allowance = 64 * 1024;
+        config.budgets[category.index()] = allowance;
+        config.qf1_holder_dir = Some(dir.path().into());
         let budget = StorageBudget::new(config);
         budget.refresh();
         let save = |wire: &[u8]| persist_end(dir.path(), original, wire, Some(&budget));
-        assert_eq!(save(b"xx").unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(save(&vec![1; allowance as usize + 1]).unwrap_err().kind(), io::ErrorKind::WouldBlock);
         assert_eq!(dir.path().read_dir().unwrap().count(), 0);
         save(b"x").unwrap();
-        let _held = budget.reserve(StorageCategory::PalwRetained, 1).unwrap();
+        let actual = allocated_bytes(&std::fs::metadata(dir.path().join(format!("{original}.end"))).unwrap());
+        assert_eq!(budget.snapshot().reserved[category.index()], actual);
+        budget.refresh_measurement();
+        let scanned = budget.snapshot();
+        assert_eq!(scanned.reserved[category.index()], 0);
+        assert_eq!(scanned.scanned[category.index()], actual);
+        let _held = budget.reserve(category, allowance).unwrap();
+        assert_eq!(
+            persist_end(dir.path(), Hash64::from_bytes([9; 64]), b"z", Some(&budget)).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
         save(b"x").unwrap();
         assert_eq!(save(b"y").unwrap_err().kind(), io::ErrorKind::InvalidData);
         assert_eq!(std::fs::read(dir.path().join(format!("{original}.end"))).unwrap(), b"x");
