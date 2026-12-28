@@ -1126,21 +1126,29 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         // The existing maker must be removed before the cross. Cancelling
         // a same-block order cannot consume its owner's nonce.
         let mut fork = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
-        let act = |order, payer, n| AcceptedOrder(AuthenticatedAction::Trade { order, payer, txid: h(n) });
+        // Two transaction carriers share the book. The third source
+        // cannot cancel the maker or spend the same buyer nonce first.
+        let sources = Sources::Merged(BTreeSet::from([h(2002), h(2003)]));
+        let act = |order, payer, n, source| {
+            AcceptedOrder(AuthenticatedAction::Trade { order, payer, txid: h(n) }, None).with_source(h(source))
+        };
         let instructions = [
-            act(limit(CONTINUOUS, true, 70, 1, 2), a, 70),
-            act(order(Side::Cancel { target: h(70), period: CONTINUOUS, nonce: 2 }), a, 71),
-            act(order(Side::Cancel { target: h(55), period: CONTINUOUS, nonce: 3 }), s, 72),
-            act(limit(CONTINUOUS, false, 71, 1, 4), s, 73),
+            act(limit(CONTINUOUS, true, 70, 1, 2), a, 74, 2001),
+            act(limit(CONTINUOUS, true, 70, 1, 2), a, 70, 2003),
+            act(order(Side::Cancel { target: h(55), period: CONTINUOUS, nonce: 3 }), s, 75, 2001),
+            act(order(Side::Cancel { target: h(70), period: CONTINUOUS, nonce: 2 }), a, 71, 2003),
+            act(order(Side::Cancel { target: h(55), period: CONTINUOUS, nonce: 3 }), s, 72, 2002),
+            act(limit(CONTINUOUS, false, 71, 1, 4), s, 73, 2002),
         ];
-        let mut seen = vec![];
-        let mut cache = Books::new();
-        for item in ordered(&instructions) {
-            let AuthenticatedAction::Trade { order, payer, txid } = item.0 else { panic!() };
-            seen.push(txid);
-            accept_cached(&mut fork, &ctx(18), order, payer, txid, &mut cache).unwrap();
-        }
-        assert_eq!(seen, [h(71), h(72), h(70), h(73)]);
+        let seen: Vec<_> = ordered(&instructions).map(|item| {
+            let AuthenticatedAction::Trade { txid, .. } = item.0 else { panic!() };
+            txid
+        }).collect();
+        assert_eq!(seen, [h(75), h(71), h(72), h(74), h(70), h(73)]);
+        fold_with_sources(&mut fork, &ctx(18), &instructions, &sources).unwrap();
+        let returned = fork.state.pending_payout(&palw_model_refund_payout_key_v1(&h(74))).unwrap();
+        assert_eq!((returned.payload, returned.amount), (a, 7_000));
+        assert!(fork.state.pending_payout(&palw_model_refund_payout_key_v1(&h(75))).is_none());
         assert_eq!(fork.state.auction_status(Some(h(55))).unwrap()["order"]["status"], "cancelled");
         let cancelled = fork.state.continuous_order_snapshot(p, h(55), u64::MAX).unwrap().unwrap();
         assert_eq!(cancelled["status"], "cancelled");

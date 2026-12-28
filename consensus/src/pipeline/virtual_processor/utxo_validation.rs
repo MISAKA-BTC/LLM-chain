@@ -2036,7 +2036,7 @@ impl VirtualStateProcessor {
                             NativeCoverageV1::unsupported::<Self>("MOE3 buy deposit", "accepted deposit missing"))?;
                         ctx.multiset_hash.remove_utxo(&outpoint, &entry);
                     }
-                    ctx.private_moe3_orders.push(order);
+                    ctx.private_moe3_orders.push(order.with_source(merged_block));
                 }
                 if self.native_redemption_params_v33.native_pq_launch().is_some_and(|rules| pov_daa_score >= rules.activation_daa)
                     && validated_tx.tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE

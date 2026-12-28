@@ -723,7 +723,7 @@ mod tests {
                 order: Order { genesis: h(1), model, bond: None, deadline: 12, side },
                 payer,
                 txid: h(idx as u64 + 100),
-            })
+            }, None)
         };
         for i in 0..orders.len() {
             fold(&mut builder, &point, action(i)).unwrap();
@@ -760,7 +760,7 @@ mod tests {
             order: Order { genesis: h(1), model: first, bond: None, deadline: 12, side: orders[0].2 },
             payer: c,
             txid: h(200),
-        });
+        }, None);
         fold(&mut branch, &point, competitor).unwrap();
         fold(&mut branch, &point, action(0)).unwrap();
         assert_eq!(branch.state.moe3_wallet_atoms(first, a), 0);

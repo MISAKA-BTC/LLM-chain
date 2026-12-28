@@ -387,6 +387,19 @@ pub(in crate::palw_state_v2) fn fold_orders(
     ctx: &PalwBlockContextV2,
     orders: &[AcceptedOrder],
 ) -> ResultV<()> {
+    if orders.is_empty() {
+        return Ok(());
+    }
+    let sources = Sources::at(b.extras, ctx.daa_score);
+    fold_with_sources(b, ctx, orders, &sources)
+}
+
+fn fold_with_sources(
+    b: &mut TransitionBuilder<'_>,
+    ctx: &PalwBlockContextV2,
+    orders: &[AcceptedOrder],
+    sources: &Sources,
+) -> ResultV<()> {
     if let Some(p) = b.extras.batch_auction.filter(|p| p.listing.is_some()) {
         let mut books = Books::new();
         let mut remaining = p.max_orders;
@@ -406,14 +419,22 @@ pub(in crate::palw_state_v2) fn fold_orders(
                     }
                 }
                 remaining -= 1;
-                apply_cached(b, ctx, order, payer, txid, &mut books)?;
+                apply_cached(b, ctx, order, payer, txid, sources.permits(a.1), &mut books)?;
             } else {
                 fold(b, ctx, a)?;
             }
         }
     } else {
+        // Keep the legacy ordering and per-order book. Reuse the same
+        // permit index even if the listing profile has not started.
         for &a in orders {
-            fold(b, ctx, a)?;
+            if let AuthenticatedAction::Trade { order, payer, txid } = a.0
+                && order.tag() == TAG
+            {
+                apply_cached(b, ctx, order, payer, txid, sources.permits(a.1), &mut Books::new())?;
+            } else {
+                fold(b, ctx, a)?;
+            }
         }
     }
     Ok(())

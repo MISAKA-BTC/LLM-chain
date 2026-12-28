@@ -4,6 +4,8 @@ pub mod mdc;
 pub mod venue;
 mod reservations;
 mod seller;
+mod sources;
+use sources::Sources;
 pub use seller::SellerLeg;
 mod checkpoint;
 pub mod resources;
@@ -489,8 +491,10 @@ pub(super) fn apply(
     order: Order,
     payer: Hash64,
     txid: Hash64,
+    source: Option<Hash64>,
 ) -> Result<(), PalwStateV2Error> {
-    apply_cached(builder,ctx,order,payer,txid,&mut Default::default())
+    let sources = Sources::at(builder.extras, ctx.daa_score);
+    apply_cached(builder, ctx, order, payer, txid, sources.permits(source), &mut Default::default())
 }
 
 fn apply_cached(
@@ -499,16 +503,10 @@ fn apply_cached(
     order: Order,
     payer: Hash64,
     txid: Hash64,
+    permitted: bool,
     books: &mut venue::Books,
 ) -> Result<(), PalwStateV2Error> {
-    let exec = builder
-        .extras
-        .exec_carrier
-        .as_ref()
-        .and_then(|r| r.as_ref().ok())
-        .and_then(|c| c.spend())
-        .is_some_and(|s| s.purpose == crate::palw_unified_carrier_and_eligibility_v1::schedule::ExecPurpose::Transactions);
-    if !exec {
+    if !permitted {
         return refund(
             builder,
             ctx,
