@@ -22,6 +22,9 @@ mod duties;
 pub(super) mod original;
 #[path = "series_award_receipts/payments.rs"]
 mod payments;
+#[path = "series_award_receipts/peers.rs"]
+mod peers;
+pub(super) use peers::inspect;
 #[path = "series_award_receipts/progress.rs"]
 mod progress;
 #[path = "series_award_receipts/successor.rs"]
@@ -339,7 +342,7 @@ fn missing_status(miss: bool, expired: bool, archive_pending: bool) -> Result<&'
 
 async fn check_reward_peer(node: &wallet::NodeView, expected: Option<&str>) -> CliResult {
     if let Some(peer) = expected {
-        if peer.is_empty() || node.client.get_info().await.map_err(error)?.p2p_id != peer {
+        if peer.is_empty() || node.client.get_info().await.map_err(|e| CliError::rpc(&e, error(&e)))?.p2p_id != peer {
             return Err(error("paid reward endpoint differs from the reviewed observer"));
         }
     }
@@ -421,7 +424,7 @@ async fn read_target(
 
 /// Re-read every local signed Original at a stable selected point. Missing
 /// receipts stay pending so a previous positive observation cannot hide a reorg.
-pub(super) async fn inspect(
+async fn inspect_one(
     ctx: &Ctx,
     series: &Series,
     manifest_path: &Path,
@@ -432,7 +435,7 @@ pub(super) async fn inspect(
     expected_peer: Option<&str>,
     service_recipient: Option<Hash64>,
     service_successor: &[String],
-) -> CliResult {
+) -> Result<Value, CliError> {
     let base = manifest_path.parent().unwrap_or(Path::new("."));
     let mut review = payments::Review::new(service_recipient, service_successor, series.assignments.len())?;
     let authority = signing_journal::read::<Value>(&outbox.join("miner-series-authority.json"), 1 << 20)?;
@@ -696,7 +699,20 @@ pub(super) async fn inspect(
                 }
                 None
             };
-            json!({"ticket":faster_hex::hex_string(carrier.ticket()),"g14Block":g14.map(|g|g.g14_block),
+            // Keep current registry facts separate from the decoder and
+            // authorization carried by this historical signed Original.
+            let model = registration.class_id;
+            let cut = node.params.palw_current_protocol_cut();
+            let registry = view.state.class(&model).map(|row| {
+                let yes = view.state.effective_admission_receipt_at_cut(model, view.parent_daa, cut)
+                    .filter(|(_, d)| d.yes && d.proposal.model == model && d.proposal.artifact_root == row.artifact_root)
+                    .map(|(block, _)| block);
+                json!({"model":model,"parent":view.parent,"root":view.state_root,"daa":view.parent_daa.to_string(),
+                    "registeredDaa":row.registered_daa.to_string(),"artifactRoot":row.artifact_root,"effectiveYesBlock":yes,
+                    "stopped":view.state.common_model_stopped(model),"bmr1Retired":view.state.bmr1_retirement(model).is_some(),
+                    "miningAuthorized":view.state.model_mining_authorized_at_cut(model, view.parent_daa, cut)})
+            });
+            json!({"registryAtParent":registry,"ticket":faster_hex::hex_string(carrier.ticket()),"g14Block":g14.map(|g|g.g14_block),
                 "g14Approval":g14.map(|g|g.g14_approval),"finalMarker":final_marker,"minimalApproval":minimal,
                 "finalDaa":finalized.as_ref().map(|r|r.final_daa.to_string()),
                 "protocolProfile":terms.protocol_profile,"modelClass":registration.class_id,"modelRoot":registration.model_root,
@@ -840,6 +856,5 @@ pub(super) async fn inspect(
     }
     report["importEpoch"] = json!(import.map(|n|n.to_string()));
     report["virtualGeneration"] = json!(publication.virtual_generation().map(|n|n.to_string()));
-    println!("{report}");
-    Ok(())
+    Ok(report)
 }

@@ -1220,9 +1220,12 @@ enum MiningCmd {
         /// Review this outbox's selected reward receipts without signing or submitting.
         #[arg(long, conflicts_with = "inspect_authority", requires = "checkpoint")]
         inspect_rewards: bool,
-        /// Bind a four-peer read to the P2P identity observed on the matching JSON endpoint.
+        /// Bind this reward read to the expected P2P identity of the primary node.
         #[arg(long, requires = "inspect_rewards")]
         expected_reward_peer: Option<String>,
+        /// Compare two more independent wRPC readers with the primary --rpc. Repeat exactly twice.
+        #[arg(long, requires_all = ["inspect_rewards", "expected_reward_peer", "manifest_sha256"], value_name = "PEER=ENDPOINT")]
+        compare_reward_peer: Vec<String>,
         /// Also check native service payments for this recipient, independently of the miner's POSITION.
         #[arg(long, requires = "inspect_rewards")]
         service_recipient: Option<kaspa_consensus_core::Hash64>,
@@ -4971,8 +4974,8 @@ async fn run_cli() -> std::process::ExitCode {
             paid_submission::panel_directions::sign(ctx, &authority).await
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::MinePaidSeries { manifest, manifest_sha256, outbox, inspect_authority, inspect_rewards, expected_reward_peer, service_recipient, service_successor, quote, checkpoint }) => Box::pin(async move {
-            paid_submission::miner_series::run(ctx, &manifest, manifest_sha256.as_deref(), &outbox, inspect_authority, inspect_rewards, expected_reward_peer.as_deref(), service_recipient, &service_successor, quote, checkpoint).await
+        Command::Mining(MiningCmd::MinePaidSeries { manifest, manifest_sha256, outbox, inspect_authority, inspect_rewards, expected_reward_peer, compare_reward_peer, service_recipient, service_successor, quote, checkpoint }) => Box::pin(async move {
+            paid_submission::miner_series::run(ctx, &manifest, manifest_sha256.as_deref(), &outbox, inspect_authority, inspect_rewards, expected_reward_peer.as_deref(), &compare_reward_peer, service_recipient, &service_successor, quote, checkpoint).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::MinePaidAssignment { assignment, request, mine_request, registration_output, original_output, panel_signers }) => Box::pin(async move {

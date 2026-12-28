@@ -625,7 +625,7 @@ fn target_binding(manifest_sha256: &str, genesis: Hash64, target: Option<&Target
 
 pub(crate) async fn run(
     ctx: &Ctx, manifest: &Path, manifest_sha256: Option<&str>, outbox: &Path, inspect_authority: bool, inspect_rewards: bool, expected_reward_peer: Option<&str>,
-    service_recipient: Option<Hash64>, service_successor: &[String], quote_only: bool,
+    compare_reward_peer: &[String], service_recipient: Option<Hash64>, service_successor: &[String], quote_only: bool,
     checkpoint: Option<PaidCheckpointPin>,
 ) -> CliResult {
     let bytes = misaka_cli::paid_hex64::read(manifest, 4 << 20).map_err(error)?;
@@ -637,10 +637,13 @@ pub(crate) async fn run(
     if !inspect_rewards && (service_recipient.is_some() || !service_successor.is_empty()) {
         return Err(error("service income is available only during read-only reward inspection"));
     }
+    if !compare_reward_peer.is_empty() && (!inspect_rewards || manifest_sha256.is_none()) {
+        return Err(error("three-peer comparison requires a pinned read-only reward inspection"));
+    }
     if inspect_rewards {
         let checkpoint = checkpoint.ok_or_else(|| error("reward review requires an authorized checkpoint"))?;
         return award_receipts::inspect(ctx, &series, manifest, signing_journal::digest(&bytes)?, &follow_on::sha(&bytes),
-            outbox, checkpoint, expected_reward_peer, service_recipient, service_successor).await;
+            outbox, checkpoint, expected_reward_peer, compare_reward_peer, service_recipient, service_successor).await;
     }
     let root = outbox.canonicalize().map_err(error)?;
     if series.assignments.iter().any(|job| matches!(job.assignment, SeriesAssignment::Prior { .. })) {
