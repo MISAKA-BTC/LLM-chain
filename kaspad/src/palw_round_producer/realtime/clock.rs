@@ -1,6 +1,6 @@
 //! Negative preflight only. A current parent clock can rule out a slot,
 //! never grant one. Keep no read guard, permit or signing decision.
-use super::{Hash64, Interrupted, Owner, Publication, read_current};
+use super::{Hash64, Interrupted, Owner, Publication, checked_generation};
 use kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::{UAI1_CARRIER_SLOT_MS_V1, schedule::SchedulePolicy};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,14 +119,25 @@ impl Clock {
         read: impl FnOnce() -> T,
     ) -> Result<(Lookup<T>, Publication), Interrupted> {
         let prior = self.0.take().filter(|r| r.parent == parent && r.daa == daa && r.owner.ptr_eq(&owner));
-        let (clock, publication) = read_current(&mut live, &mut generation, |published| {
-            sample(prior.as_ref().filter(|r| r.publication == published).map(|r| r.elapsed))
-        })?;
+        let publication = Publication(checked_generation(&mut live, &mut generation)?);
+        let cached = prior.as_ref().filter(|r| r.publication == publication).map(|r| r.elapsed);
+        // With a matching cached value Sample::at only does local calendar
+        // arithmetic. Share its opening check with the permit read instead
+        // of reading the IBD stores and sink twice before the same I/O.
+        // On a miss, the clock may itself have loaded selected history, so
+        // recheck the publication between the two reads. Holds always need
+        // a closing check since no permit read will follow them.
+        let clock = sample(cached);
+        if clock.status != Status::InWindow || cached.is_none() || cached != clock.elapsed {
+            publication.recheck(&mut live, &mut generation)?;
+        } else if !live() {
+            return Err(Interrupted::Expired);
+        }
         let outcome = match clock.status {
             Status::Unavailable => return Err(Interrupted::MissingPermitView),
             Status::InWindow => {
-                // The post-clock check above also precedes this potentially
-                // expensive certificate lookup. Check again after it.
+                // A cached clock never substitutes for fresh permissions.
+                // Discard the entire result if the read straddles a change.
                 let result = read();
                 publication.recheck(live, generation)?;
                 Lookup::Checked(result, clock)
@@ -143,7 +154,7 @@ impl Clock {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{ConsensusApi, Dispatch};
+    use super::super::{ConsensusApi, Dispatch, read_current};
     use super::*;
     use std::{cell::Cell, sync::Arc};
 
@@ -251,6 +262,77 @@ mod tests {
             assert_eq!(matches!(result, Lookup::Checked((), _)), Arc::ptr_eq(source, &b));
         }
         assert_eq!(permits.get(), 2);
+    }
+
+    #[test]
+    fn cached_clock_brackets_each_permit_once_and_never_reuses_the_result() {
+        let ledger = owner();
+        let mut memo = Clock::default();
+        let parent = Hash64::from_u64_word(3);
+        let version = Cell::new(5);
+        let permits = Cell::new(0);
+        // Cold, cached on the next slot, cached but outside the clock,
+        // changed during the permit, then cold again on the new publication.
+        for (slot, hit, checks, changed, count) in
+            [(7, false, 3, false, 1), (8, true, 2, false, 2), (10, true, 2, false, 2), (9, true, 2, true, 3), (9, false, 3, false, 4)]
+        {
+            let mut reads = 0;
+            let result = memo.lookup(
+                Arc::downgrade(&ledger),
+                parent,
+                2,
+                || true,
+                || {
+                    reads += 1;
+                    Ok(version.get())
+                },
+                |cached| {
+                    assert_eq!(cached, hit.then_some(9000));
+                    at(slot, Some(cached.unwrap_or(9000)))
+                },
+                || {
+                    permits.set(permits.get() + 1);
+                    if changed {
+                        version.set(version.get() + 1);
+                    }
+                    permits.get()
+                },
+            );
+            assert_eq!(reads, checks);
+            assert_eq!(permits.get(), count);
+            if changed {
+                assert_eq!(result.err(), Some(Interrupted::Publication));
+                assert!(memo.0.is_none());
+            } else if slot == 10 {
+                assert!(matches!(result, Ok((Lookup::Held(Sample { status: Status::Ahead, .. }), _))));
+            } else {
+                assert!(matches!(result, Ok((Lookup::Checked(n, _), _)) if n == count));
+            }
+        }
+    }
+
+    #[test]
+    fn cached_classification_cannot_outlive_the_local_deadline() {
+        let ledger = owner();
+        let mut memo = Clock::default();
+        let parent = Hash64::from_u64_word(1);
+        let live = Cell::new(true);
+        memo.lookup(Arc::downgrade(&ledger), parent, 8, || true, || Ok(1), |_| at(7, Some(8000)), || ()).unwrap();
+        let result = memo.lookup(
+            Arc::downgrade(&ledger),
+            parent,
+            8,
+            || live.get(),
+            || Ok(1),
+            |cached| {
+                assert_eq!(cached, Some(8000));
+                live.set(false);
+                at(8, cached)
+            },
+            || panic!("permit read after the deadline"),
+        );
+        assert_eq!(result.err(), Some(Interrupted::Expired));
+        assert!(memo.0.is_none());
     }
 
     #[test]
