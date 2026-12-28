@@ -8804,3 +8804,7 @@ LLMarket 56909e71ef、Studio a79f6e5e6c と既存作業差分。[通常操作と
 ### 2026-12-28　Codex③　clients63　入金履歴・Falcon復元・外部Claim
 
 [専用版、通常入口、保存形式、受入手順と未実行の回帰](docs/maintenance/t13-client-restart-credits.md)。LLMarket `4a90e4b090` → `5c9d9dcf52` → `69fbd3794f` → `afcf894128` → `c8e3865af7`、Studio `b6250b1` → `8999bd9`。差替前後の受理出力を重複排除し、Wallet・WASMへ明示保存と再読込を接続。Falcon原本検索・共有消費、凍結後継候補と旧POSITION受領、Claimの送出前予約、古い成功・失敗の破棄を追加。未加入端末、全記録の同時巻戻し、認証済み独立復旧と一般移行、外部履行には依存が残る。差分・Rust構文・呼出元のみ静的確認。ビルド、型検査、回帰・実動、隔離全46項目、公開再現は未実施。
+
+### 2026-12-28　Codex③　clients64　選択板・通常支払・Original・役務収入
+
+[両専用版、実装入口、復元と回帰の対応表](docs/maintenance/t13-client-selected-book.md)。LLMarket `1cd0dc4e57` → `2f3a7270df` → `31278bd464`、Studio `d7337a0` → `837ca99` → `175b198`。選択口座と同じ公開世代の上場予想・連続板・所有者残量をRPC、SDK、Wallet、WASM、CLI、Studioに接続。Unix予約台帳で通常支払を一回消費し、署名済みOriginalの送信枠を再起動後に照合。役務の共有出力と個別持分を分け、同世代のWalletで再読。独立復旧と一般移行、履行原本、Pruned履歴は担当別の契約を要する。差分・Rust構文・呼出元を静的確認。ビルド、型検査、回帰、隔離全46項目の実測、公開再現は未実施。
