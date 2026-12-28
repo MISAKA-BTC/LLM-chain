@@ -81,6 +81,23 @@ fn site_debits_match_original_and_exclude_foreign_slots_after_restart() {
 }
 
 #[test]
+fn reverse_traffic_does_not_borrow_unused_forward_credit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("host");
+    init(&path, &inventory("a"));
+    let run = DeliveryRun::open_site(&path).unwrap();
+    let grant = run.reserve_at("m1", [1; 32], "p", false, 1, || Ok(120)).unwrap();
+    let mut m = Measurement::default();
+    m.http();
+    m.sent = 11;
+    m.received = 1;
+    assert!(grant.finish(m, true, 121).is_err());
+    let report = run.usage().unwrap();
+    assert_eq!(report["rows"][0]["observed"][0]["above_plan"], 1);
+    assert!(DeliveryRun::open_site(&path).unwrap().reserve_at("m1", [1; 32], "p", false, 1, || Ok(122)).is_err());
+}
+
+#[test]
 fn all_site_paths_preserve_physical_and_sequential_budgets() {
     let assess = |v: &Value| Site::validate(serde_json::from_value(v.clone()).unwrap());
     let good = inventory("a");

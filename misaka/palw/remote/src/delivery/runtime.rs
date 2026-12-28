@@ -57,6 +57,7 @@ struct Grant {
     upload: bool,
     launched: std::time::Instant,
     wire: u128,
+    site_reverse: Option<u64>,
     start: u64,
     end: u64,
     cap: usize,
@@ -239,11 +240,16 @@ impl DeliveryRun {
                         slot.sync_all()?;
                         File::open(&inv.directory)?.sync_all()?;
                     }
+                    let totals = usage::Totals::load(&mut slot, inv.hash, index, binding, uses)?;
+                    if inv.site.is_some() && totals.above_plan() {
+                        return Err(io::Error::other("site transfer exceeded its wire allowance"));
+                    }
                     chosen = Some((
                         index,
                         uses,
                         Grant {
-                            totals: usage::Totals::load(&mut slot, inv.hash, index, binding, uses)?,
+                            totals,
+                            site_reverse: inv.site.as_ref().map(|_| t.framing_and_openings),
                             ordinal: uses + 1,
                             lease: slot,
                             upload,
