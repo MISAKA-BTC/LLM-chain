@@ -30,14 +30,20 @@ use kaspa_consensus_core::palw_state_v2::{PalwBondKeyV2, PalwConsensusObjectV2};
 use kaspa_consensus_core::palw_tir_court_v1::{PALW_TIR_STEP_RUN_MAX_LEAVES_V1, PalwTirCourtRulesV1};
 use kaspa_consensus_core::palw_tir_one_move_v1::PalwTirOneMoveAccusationV1;
 use kaspa_consensus_core::palw_tir_shard_v1::{
-    PALW_RECEIPT_V4_MLDSA87_CONTEXT, PALW_TIR_SHARD_PLAN_MLDSA87_CONTEXT, PALW_TIR_SHARD_READINESS_MLDSA87_CONTEXT, PalwSeatReceiptV4,
-    palw_receipt_message_v4, palw_tir_shard_inventory_ranges_v1, palw_tir_shard_plan_message_v1, palw_tir_shard_readiness_leaves_v1,
-    palw_tir_shard_readiness_message_v1, palw_tir_shard_ready_class_v1,
+    PALW_RECEIPT_V4_MLDSA87_CONTEXT, PalwSeatReceiptV4, palw_receipt_message_v4,
+};
+#[cfg(feature = "private-integration-config")]
+use misaka_palw_sdk::lineages::tir::tir_shard_geometry_v1;
+#[cfg(feature = "private-integration-config")]
+use kaspa_consensus_core::palw_tir_shard_v1::{
+    PALW_TIR_SHARD_PLAN_MLDSA87_CONTEXT, PALW_TIR_SHARD_READINESS_MLDSA87_CONTEXT, palw_tir_shard_inventory_ranges_v1,
+    palw_tir_shard_plan_message_v1, palw_tir_shard_readiness_leaves_v1, palw_tir_shard_readiness_message_v1,
+    palw_tir_shard_ready_class_v1,
 };
 use kaspa_core::{info, warn};
 use misaka_palw_sdk::lineages::tir::{
     KernelBackendV1, TirBackendV1, TirCaptureV1, TirCellVerdictV1, TirFileMirrorV1, TirShardHoldingV1, fetch_shard_params_v1,
-    tir_kernel_backend_registered_v1, tir_kernel_backend_v1, tir_shard_cells_over_v1, tir_shard_cells_v1, tir_shard_geometry_v1,
+    tir_kernel_backend_registered_v1, tir_kernel_backend_v1, tir_shard_cells_over_v1, tir_shard_cells_v1,
     tir_shard_weight_bytes_v1, tir_verify_capture_cells_over_v1, tir_verify_capture_cells_v1,
 };
 
@@ -59,6 +65,7 @@ pub(crate) const PALW_TIR_SHARD_CELL_SCRATCH_BYTES_V1: u64 = 16 << 20;
 pub(crate) const PALW_TIR_SHARD_POOL_CLAIMS_V1: usize = 128;
 
 /// How many DAA an own possession proof or plan declaration is left alone after it was carried, before it is carried again.
+#[cfg(feature = "private-integration-config")]
 pub(crate) const PALW_TIR_SHARD_CARRY_REPLAN_DAA_V1: u64 = 30;
 
 // ---------------------------------------------------------------------------------------------
@@ -781,9 +788,12 @@ pub(crate) struct PalwTirShardBooksV1 {
     /// `(claim)` → the DAA a part was last carried.
     submitted: HashMap<Hash64, u64>,
     /// `(class, shard)` → the span a possession proof was last carried; the plan declaration's DAA by class.
+    #[cfg(feature = "private-integration-config")]
     carried_proof: HashMap<(Hash64, u16), (u64, u64)>,
+    #[cfg(feature = "private-integration-config")]
     carried_plan: HashMap<Hash64, u64>,
     /// When the registry was last read for the shard proofs (a read is a state walk: once every thirty seconds, as the flat proofs).
+    #[cfg(feature = "private-integration-config")]
     registry_read_at: Option<std::time::Instant>,
     /// The device was asked for and none was registered: said once.
     said_no_device: bool,
@@ -2245,6 +2255,7 @@ impl super::PalwPanelService {
     /// (`--palw-tir-shard-declare`, once per class, signed over `palw_tir_shard_plan_message_v1`) and, for each class with a plan this
     /// node holds the artifact of, each held shard's possession proof for the current span (the draw over the shard's own inventory
     /// rows, `palw_tir_shard_readiness_leaves_v1`). Throttled by [`PALW_TIR_SHARD_CARRY_REPLAN_DAA_V1`]; nothing in shadow mode.
+    #[cfg(feature = "private-integration-config")]
     pub(super) async fn tir_shard_objects_v1(
         &self,
         session: &kaspa_consensusmanager::ConsensusProxy,
@@ -2254,7 +2265,12 @@ impl super::PalwPanelService {
         books: &mut PalwTirShardBooksV1,
     ) -> Vec<(String, PalwConsensusObjectV2)> {
         let mut out = Vec::new();
-        if self.config.tir_shard_shadow || self.keypair.is_none() {
+        // A retained old plan is evidence, not authority to enrol a new
+        // issuer. Even a private binary must be on a historical fixture.
+        if crate::args::check_panel_producers(&self.consensus_config.params, true).is_err()
+            || self.config.tir_shard_shadow
+            || self.keypair.is_none()
+        {
             return out;
         }
         let plans = session.palw_tir_shard_plans_v1();
@@ -2354,6 +2370,7 @@ impl super::PalwPanelService {
 /// inventory rows, built into one multiproof against the registered root, signed under
 /// [`PALW_TIR_SHARD_READINESS_MLDSA87_CONTEXT`]. The leaf budget is the readiness proof's own (one carrier).
 #[allow(clippy::too_many_arguments)]
+#[cfg(feature = "private-integration-config")]
 pub(crate) fn tir_shard_readiness_object_v1(
     tir: &TirBackendV1,
     bond: PalwBondKeyV2,
