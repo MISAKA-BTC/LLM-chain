@@ -26,6 +26,7 @@ pub struct VerifiedBootstrapV1 {
     // Local, process-only preimage. An import cannot reconstruct or mint it.
     legacy: Arc<Params>,
     window: Option<Arc<freshness::Window>>,
+    anchor: Option<Arc<trust::Guard>>,
     pub(crate) recovery: Option<Arc<recovery::Generation>>,
     retained_originals: u64,
     retained_claim_captures: u64,
@@ -33,6 +34,7 @@ pub struct VerifiedBootstrapV1 {
 mod staged;
 pub mod recovery;
 pub(crate) mod freshness;
+pub mod trust;
 pub use freshness::Adoption;
 impl VerifiedBootstrapV1 {
     pub fn profile_id(&self)->Hash64{self.profile}
@@ -679,6 +681,7 @@ pub fn audit_with_adoption(
     mut emit:impl FnMut(InventoryEvent)->io::Result<()>,
 )->io::Result<Vec<AuditReport>> {
     let recovery = adoption.map(|policy|policy.generation(legacy, profile,sources)).transpose()?.flatten();
+    let anchor = trust::check_input(legacy, adoption.and_then(|a|a.trust.as_ref()), profile, recovery.is_some())?;
     let clock = adoption.map(|policy| policy.validate(legacy, profile)).transpose()?;
     if let Some(generation) = recovery.as_ref() {
         // A public launcher supplies the final profile already. An isolated
@@ -779,7 +782,7 @@ pub fn audit_with_adoption(
         let (commitments,inner_root)=common.ok_or_else(||unavailable("missing audited predecessor roots"))?;
         let proof=VerifiedBootstrapV1{
             profile:profile.id(), public_activation:profile.public_activation_id(), commitments, inner_root,
-            window, recovery, legacy:Arc::new(legacy.clone()), retained_originals:report.retained_originals,
+            window, anchor, recovery, legacy:Arc::new(legacy.clone()), retained_originals:report.retained_originals,
             retained_claim_captures:report.retained_claim_captures,
         };
         if let Err(duplicate) = VERIFIED.set(proof) && (duplicate.window.is_some() || installed(profile)?.inner_root_v1()!=inner_root) {

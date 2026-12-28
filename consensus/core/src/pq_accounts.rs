@@ -7,6 +7,7 @@ pub use misaka_pq_auth::account::AccountPolicy;
 use std::io::{Error, ErrorKind, Result};
 
 pub mod wallet;
+pub mod trust_anchor;
 pub mod pool;
 pub mod native;
 pub(crate) mod falcon;

@@ -21,6 +21,8 @@ pub struct Adoption {
     maximum_age_ms: u64,
     #[serde(default)]
     recovery: Option<super::recovery::Recovery>,
+    #[serde(default)]
+    pub(super) trust: Option<super::trust::Input>,
 }
 
 #[derive(Debug)]
@@ -32,7 +34,7 @@ pub(super) struct Window {
     held: AtomicBool,
 }
 
-fn now_ms() -> io::Result<u64> {
+pub(super) fn now_ms() -> io::Result<u64> {
     SystemTime::now().duration_since(UNIX_EPOCH).ok()
         .and_then(|d| u64::try_from(d.as_millis()).ok())
         .ok_or_else(|| unavailable("GC2 checkpoint clock unavailable"))
@@ -42,7 +44,13 @@ impl Adoption {
     pub fn post_activation(&self) -> bool { self.recovery.is_some() }
 
     pub(super) fn generation(&self, params:&Params, profile:Gc2Profile, sources:&[super::Source;4]) -> io::Result<Option<Arc<super::recovery::Generation>>> {
-        self.recovery.as_ref().map(|r| r.load(params,profile,self.block,sources).map(Arc::new)).transpose()
+        self.recovery.as_ref().map(|r| {
+            let mut generation = r.load(params, profile, self.block, sources)?;
+            if let Some(input) = &self.trust {
+                generation.protect_trust_input(input)?;
+            }
+            Ok(Arc::new(generation))
+        }).transpose()
     }
 
     pub(super) fn validate(&self, params: &Params, profile: Gc2Profile) -> io::Result<(Instant, u64)> {
@@ -90,6 +98,7 @@ impl Window {
 }
 
 pub(crate) fn ready(params: &Params, pruned: bool) -> io::Result<()> {
+    super::trust::ready(params, true)?;
     let Some(profile) = params.isolated_gc2_profile() else { return Ok(()) };
     let required = profile.public_activation_id().is_some() || (pruned && profile.manifest().version == 2);
     // An old isolated archival profile can have no adopted operational
@@ -110,7 +119,7 @@ mod tests {
         let policy=Adoption{
             network:"test".into(),genesis:Hash64::from_u64_word(1),profile:Hash64::from_u64_word(2),
             block:Hash64::from_u64_word(3),source:"operator".into(),procedure:"independent".into(),
-            maximum_age_ms:60000,recovery:None,
+            maximum_age_ms:60000,recovery:None,trust:None,
         };
         let start=Instant::now();
         assert!(policy.bind(now-60000,(start,now)).is_err());

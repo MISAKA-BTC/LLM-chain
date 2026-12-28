@@ -1,0 +1,219 @@
+//! RFC 0001 §11.8.1. An independent checkpoint constrains local adoption.
+//! None of these UTC observations participates in ledger execution.
+use crate::{Hash64, network::NetworkId};
+use borsh::{BorshDeserialize, BorshSerialize};
+use kaspa_hashes::Hash;
+use sha3::{Digest, Sha3_512};
+use std::io;
+
+pub const DAY_MS: u64 = 86_400_000;
+pub const MAX_AGE_MS: u64 = 7 * DAY_MS;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct Roots {
+    pub state: Hash64,
+    pub utxo: Hash64,
+    pub evm: Hash64,
+    pub authorization_index: Hash64,
+    pub liabilities: Hash64,
+    pub materials: Hash64,
+    pub policy: Hash64,
+}
+
+/// The timestamp of the protected block comes from its verified header,
+/// not an extra field supplied in the manifest. All seven roots are required,
+/// including any canonical empty roots for the applicable profile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct ManifestV1 {
+    pub version: u16,
+    pub network: NetworkId,
+    pub genesis: Hash64,
+    pub params: Hash,
+    pub generation: u64,
+    pub previous: Hash64,
+    pub block: Hash64,
+    pub position: u64,
+    pub daa: u64,
+    pub rate_clock_ms: u64,
+    pub roots: Roots,
+    pub verifier: u16,
+    pub issued_ms: u64,
+    pub expires_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Release {
+    pub network: NetworkId,
+    pub genesis: Hash64,
+    pub params: Hash,
+    pub verifier: u16,
+    pub digest: Hash64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decision {
+    First,
+    Resume,
+    Update,
+}
+
+fn invalid(reason: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, reason)
+}
+
+impl ManifestV1 {
+    pub fn decode(bytes: &[u8]) -> io::Result<Self> {
+        let row = Self::try_from_slice(bytes)?;
+        if row.version != 1
+            || borsh::to_vec(&row)? != bytes
+            || row.genesis == Hash64::default()
+            || row.block == Hash64::default()
+            || row.params == Hash::default()
+        {
+            return Err(invalid("unknown or incomplete bootstrap manifest"));
+        }
+        Ok(row)
+    }
+
+    pub fn digest(&self) -> io::Result<Hash64> {
+        Ok(Hash64::from_bytes(
+            Sha3_512::new().chain_update(b"MISAKA/T13/BOOTSTRAP/v1").chain_update(borsh::to_vec(self)?).finalize().into(),
+        ))
+    }
+
+    /// Only the two independent commitments authorize an input to the
+    /// history checker. Neither one substitutes for a checked branch.
+    pub fn check_pins(&self, release: Release, operator: Hash64) -> io::Result<()> {
+        if self.version != 1
+            || self.network != release.network
+            || self.genesis != release.genesis
+            || self.params != release.params
+            || self.verifier != release.verifier
+            || release.digest == Hash64::default()
+            || release.digest != operator
+            || self.digest()? != operator
+        {
+            return Err(invalid("bootstrap network, verifier or independent pins disagree"));
+        }
+        Ok(())
+    }
+
+    /// This structural check must be followed by authenticated ancestry,
+    /// execution and root checks on the actual staged database.
+    pub fn transition(&self, prior: Option<&Self>) -> io::Result<Decision> {
+        let Some(prior) = prior else {
+            if self.previous != Hash64::default() {
+                return Err(invalid("retrieve the missing prior bootstrap manifest"));
+            }
+            return Ok(Decision::First);
+        };
+        if self == prior {
+            return Ok(Decision::Resume);
+        }
+        if prior.network != self.network
+            || prior.genesis != self.genesis
+            || prior.generation.checked_add(1) != Some(self.generation)
+            || self.previous != prior.digest()?
+            || self.position < prior.position
+            || self.daa < prior.daa
+            || self.rate_clock_ms < prior.rate_clock_ms
+            || self.issued_ms < prior.issued_ms
+            || (self.position == prior.position && self.block != prior.block)
+            || (self.block == prior.block
+                && (self.position, self.daa, self.rate_clock_ms) != (prior.position, prior.daa, prior.rate_clock_ms))
+        {
+            return Err(invalid("bootstrap fork, skipped generation or regressed protected position"));
+        }
+        Ok(Decision::Update)
+    }
+
+    pub fn bootstrap_until(&self, authenticated_ms: u64, now_ms: u64, high_water_ms: u64, original_end_ms: u64) -> io::Result<u64> {
+        let issued_end = self.issued_ms.checked_add(MAX_AGE_MS).ok_or_else(|| invalid("bootstrap issue time overflow"))?;
+        let protected_end = authenticated_ms.checked_add(MAX_AGE_MS).ok_or_else(|| invalid("bootstrap protected time overflow"))?;
+        let end = self.expires_ms.min(issued_end).min(protected_end).min(original_end_ms);
+        if authenticated_ms == 0
+            || self.issued_ms < authenticated_ms
+            || self.issued_ms > now_ms
+            || now_ms < high_water_ms
+            || now_ms >= end
+        {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, "bootstrap clock or freshness unavailable"));
+        }
+        Ok(end)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::network::NetworkType;
+
+    fn fixture() -> ManifestV1 {
+        let h = Hash64::from_u64_word;
+        ManifestV1 {
+            version: 1,
+            network: NetworkId::with_suffix(NetworkType::Testnet, 13),
+            genesis: h(1),
+            params: Hash::from_u64_word(2),
+            generation: 5,
+            previous: Hash64::default(),
+            block: h(3),
+            position: 10,
+            daa: 11,
+            rate_clock_ms: 12,
+            roots: Roots {
+                state: h(4),
+                utxo: h(5),
+                evm: Hash64::default(),
+                authorization_index: h(6),
+                liabilities: h(7),
+                materials: h(8),
+                policy: h(9),
+            },
+            verifier: 1,
+            issued_ms: 101,
+            expires_ms: MAX_AGE_MS + 101,
+        }
+    }
+
+    #[test]
+    fn both_pins_cover_every_root_and_do_not_authorize_generation_jumps() {
+        let row = fixture();
+        let bytes = borsh::to_vec(&row).unwrap();
+        assert_eq!(ManifestV1::decode(&bytes).unwrap(), row);
+        assert!(ManifestV1::decode(&[bytes.as_slice(), &[0]].concat()).is_err());
+        assert!(ManifestV1::decode(&bytes[..bytes.len() - 1]).is_err());
+        let digest = row.digest().unwrap();
+        let release = Release { network: row.network, genesis: row.genesis, params: row.params, verifier: row.verifier, digest };
+        row.check_pins(release, digest).unwrap();
+        assert!(row.check_pins(release, Hash64::default()).is_err());
+        assert!(row.check_pins(Release { network: NetworkId::with_suffix(NetworkType::Testnet, 12), ..release }, digest).is_err());
+        let mut changed = row;
+        changed.roots.liabilities = Hash64::default();
+        assert!(changed.check_pins(release, digest).is_err());
+        assert!(changed.transition(Some(&row)).is_err());
+        assert_eq!(row.transition(None).unwrap(), Decision::First);
+        assert_eq!(row.transition(Some(&row)).unwrap(), Decision::Resume);
+        let next = ManifestV1 { generation: 6, previous: digest, ..row };
+        assert_eq!(next.transition(Some(&row)).unwrap(), Decision::Update);
+        assert!(next.transition(None).is_err());
+        assert!(ManifestV1 { generation: 7, ..next }.transition(Some(&row)).is_err());
+    }
+
+    #[test]
+    fn bootstrap_uses_both_exclusive_clocks_and_respects_the_original_deadline() {
+        let row = fixture();
+        let limit = MAX_AGE_MS + 100;
+        assert_eq!(row.bootstrap_until(100, limit - 1, 101, u64::MAX).unwrap(), limit);
+        for (header, now, prior, end) in [
+            (100, limit, 0, u64::MAX),
+            (102, 103, 0, limit),
+            (100, 100, 0, limit),
+            (100, 150, 151, limit),
+            (100, 150, 0, 150),
+            (0, 120, 0, limit),
+        ] {
+            assert!(row.bootstrap_until(header, now, prior, end).is_err());
+        }
+    }
+}

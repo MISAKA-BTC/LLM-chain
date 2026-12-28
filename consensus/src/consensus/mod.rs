@@ -6927,7 +6927,11 @@ impl ConsensusApi for Consensus {
 
     fn gc2_checkpoint_ready_v1(&self) -> std::io::Result<()> {
         use crate::model::stores::gc2_bootstrap;
-        gc2_bootstrap::freshness::ready(&self.config.params, !self.config.is_archival)?;
+        // A continuously verified view retains its ledger rules after
+        // bootstrap expiry. A safety hold still stops external publication.
+        if !gc2_bootstrap::trust::ready(&self.config.params, false)? {
+            gc2_bootstrap::freshness::ready(&self.config.params, !self.config.is_archival)?;
+        }
         if let Some(profile) = self.config.params.isolated_gc2_profile()
             && let Some(generation) = gc2_bootstrap::recovery::configured(profile)
         {

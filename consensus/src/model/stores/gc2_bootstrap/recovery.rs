@@ -313,6 +313,12 @@ pub fn using_pinned_generation(params: &Params) -> bool {
 }
 
 impl Generation {
+    pub(super) fn protect_trust_input(&mut self, input: &super::trust::Input) -> io::Result<()> {
+        separate(&input.evidence.canonicalize()?, &self.protected)?;
+        self.protected.extend([input.evidence.clone(), input.manifest.clone()]);
+        Ok(())
+    }
+
     pub(crate) fn check_destination(&self, root: &Path) -> io::Result<()> {
         separate(&root.canonicalize()?, &self.protected)
     }
@@ -476,10 +482,35 @@ fn roots(db: &Arc<DB>, params: &Params, profile: Gc2Profile) -> io::Result<Roots
     }
     let pruning_inner = match store.load_pruning_snapshot_retained_v1(&bundle.state).map_err(availability::completed)? {
         Some((at, state)) if at == pruning_point && state.last_point().is_some_and(|p| p.block == at) => {
-            materials(db, &state, params)?;
+            let retained = materials(db, &state, params)?.0;
+            if let Some(anchor) = super::trust::candidate(params)? {
+                // The separately served snapshot has its own protected
+                // position. Never substitute the newer live tip for it.
+                let roots = kaspa_consensus_core::pq_accounts::trust_anchor::Roots {
+                    state: palw_committed_state_root_v2(&state, params),
+                    utxo: pruning_utxo,
+                    evm: pp.evm_commitment_root,
+                    authorization_index: row.certified_index,
+                    liabilities: liability_stream(&state, None)?.0,
+                    materials: retained,
+                    policy: profile.id(),
+                };
+                let evm = if params.is_evm_active(pp.daa_score) {
+                    DbEvmHeaderStore::new(db.clone(), Empty).get(at).map_err(availability::completed)?.commitment_root()
+                } else {
+                    Hash64::default()
+                };
+                if anchor.block != at || anchor.position != pp.blue_score || anchor.daa != pp.daa_score
+                    || state.selected_rate_clock_ms()? != Some(anchor.rate_clock_ms)
+                    || anchor.roots != roots || evm != roots.evm || !profile.active_at(pp.daa_score)
+                {
+                    return Err(invalid("protected bootstrap position, clocks or roots differ"));
+                }
+                super::trust::checked_time(params, pp.timestamp)?;
+            }
             Some(state.state_root())
         }
-        None if pruning_point == params.genesis.hash => None,
+        None if pruning_point == params.genesis.hash && super::trust::candidate(params)?.is_none() => None,
         _ => return Err(invalid("PALW pruning snapshot unavailable at declared point")),
     };
     let (at, state) =
