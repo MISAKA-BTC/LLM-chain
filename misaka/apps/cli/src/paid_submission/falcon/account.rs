@@ -193,18 +193,29 @@ pub(super) async fn selected(
 pub(super) struct Window {
     pub(super) session: kaspa_wrpc_client::client::ReadSession,
     pub(super) epoch: Option<u64>,
+    pub(super) sample: kaspa_rpc_core::market_position::PositionPublication,
 }
 
 impl Window {
     pub(super) async fn start(node: &wallet::NodeView) -> Result<Self, CliError> {
         let session = node.client.read_session();
         let epoch = crate::palw_position::publication_epoch(node).await?;
-        Ok(Self { session, epoch })
+        let tip = node.client.get_sink().await.map_err(error)?.sink;
+        let sample = kaspa_rpc_core::market_position::PositionPublication::read(
+            &node.client, node.params.net, node.params.genesis.hash, tip,
+        ).await.map_err(error)?;
+        if !sample.matches_params(&node.params) || sample.import_epoch() != epoch || !node.client.same_read_session(&session) {
+            return Err(error("account publication differs from the selected profile"));
+        }
+        Ok(Self { session, epoch, sample })
     }
 
     pub(super) async fn check(&self, node: &wallet::NodeView, pinned: Hash64) -> CliResult {
         let server = node.client.get_server_info().await.map_err(error)?;
-        if !server.is_synced || server.network_id != node.params.net
+        let after = kaspa_rpc_core::market_position::PositionPublication::read(
+            &node.client, node.params.net, node.params.genesis.hash, pinned,
+        ).await.map_err(error)?;
+        if self.sample != after || !server.is_synced || server.network_id != node.params.net
             || self.epoch != crate::palw_position::publication_epoch(node).await?
             || node.client.get_sink().await.map_err(error)?.sink != pinned
             || !node.client.same_read_session(&self.session)
@@ -234,6 +245,9 @@ impl Review<'_> {
     /// The server's post-state is additional refusal evidence only. Verify
     /// authority independently against the header-authenticated parent.
     pub async fn current(&self, owner: Hash64) -> Result<Snapshot, CliError> {
+        if self.window.sample.virtual_generation().is_none() {
+            return Err(error("account publication generation unavailable; inspect status or receipt only"));
+        }
         let registry = self.view.state.kernel_route().ok_or_else(|| error("missing account registry"))?;
         let network = Hash64::from_bytes(registry.header.policy.network_domain);
         if self.view.parent_daa < self.launch.activation_daa || !registry.pq_normal_active(self.daa).map_err(error)? {
@@ -269,6 +283,9 @@ impl Review<'_> {
     }
 
     pub(super) async fn stable(&self) -> CliResult {
+        if self.window.sample.selected_daa().is_some_and(|daa| daa != self.daa) {
+            return Err(error("account publication differs from selected header clock"));
+        }
         self.window.check(self.node, self.pinned).await
     }
 
@@ -286,7 +303,8 @@ impl Review<'_> {
             &self.node.client, reader, self.node.params.genesis.hash, snapshot, block,
         ).await.map_err(error)?;
         if let Some(row) = &result
-            && (Some(row.import_epoch) != self.window.epoch || row.daa < self.launch.activation_daa || row.freeze.is_some_and(|f| {
+            && (!row.matches_publication(self.window.epoch, self.window.sample.virtual_generation())
+                || row.daa < self.launch.activation_daa || row.freeze.is_some_and(|f| {
                 let context = misaka_pq_auth::freeze::FreezeContext {
                     network:snapshot.network, parent:f.signed_parent, generation:self.launch.recovery_generation,
                     recovery_keys:self.launch.recovery_roster,
@@ -313,7 +331,8 @@ impl Review<'_> {
         let parent_active = self.view.parent_daa >= self.launch.activation_daa;
         let normal = registry.pq_normal_active(self.daa).map_err(error)?;
         let vacant = latest.enrollment_vacant(&self.launch) && !self.view.state.pq_position_or_settlement(latest.address);
-        let eligible = parent_active && normal && latest.normal_active && latest.account == prior;
+        let eligible = parent_active && normal && latest.normal_active && latest.account == prior
+            && self.window.sample.virtual_generation().is_some();
         let parent_freeze = kaspa_consensus_core::pq_accounts::wallet::Freeze::read(registry, &self.launch).map_err(error)?;
         let detail = self.detail(&latest, self.pinned).await?;
         if let (Some(prior), Some(post)) = (parent_freeze, detail.as_ref())
@@ -323,6 +342,8 @@ impl Review<'_> {
         }
         let status = json!({
             "assetDetail":detail.as_ref().map(|row| row.display()),
+            "importEpoch":self.window.epoch.map(|n|n.to_string()),
+            "virtualGeneration":self.window.sample.virtual_generation().map(|n|n.to_string()),
             "committedFreeze":parent_freeze.map(|f| json!({"decision":f.decision,"effectiveDaa":f.boundary.to_string(),
                 "signedParent":f.signed_parent,"rosterGeneration":f.roster_generation.to_string()})),
             "daa":self.daa.to_string(), "activationDaa":self.launch.activation_daa.to_string(),
@@ -403,6 +424,12 @@ impl Review<'_> {
         let config = Config::new(self.node.params.clone());
         let authority = self.current(self.owner).await?;
         self.stable().await?;
+        let generation = authority.account.map(|a| a.generation);
+        let sequence = if payload.starts_with(BIND) {
+            ("falcon-registration", generation, authority.account.and_then(|a| a.falcon.map(|b| b.0)))
+        } else {
+            ("account", generation, None)
+        };
         let saved = if exported {
             let stage: SignedStage = serde_json::from_slice(&paid_hex64::read(out, 2 << 20).map_err(error)?).map_err(error)?;
             if stage.genesis != self.node.params.genesis.hash
@@ -426,13 +453,14 @@ impl Review<'_> {
             prepared.verify_signed(&native).map_err(error)?;
             // Legacy packets have no one-time grant. Read them without creating
             // a new journal or inventing an unsent state.
-            if !submit {
+            if !submit && !outbox::Outbox::recorded(self, sequence)? {
                 self.unchanged(&authority).await?;
                 println!("{}", json!({
                     "selected":self.pinned, "owner":self.owner, "packet":out, "resumed":true,
                     "submitted":false, "transactionId":native.id(), "feeSompi":quote.fee_sompi,
                     "computeMass":quote.compute_mass,"transientMass":quote.transient_mass,"storageMass":quote.storage_mass,
-                    "originalSelected":stage.pinned_block,"originalParent":stage.source_parent,"submission":null
+                    "originalSelected":stage.pinned_block,"originalParent":stage.source_parent,"submission":null,
+                    "originalJournalMatched":null,"resendAuthorized":false
                 }));
                 return Ok(());
             }
@@ -446,15 +474,9 @@ impl Review<'_> {
         if !resume {
             wallet::ordinary_locks::check(self.node, None, [point]).await?;
         }
-        let generation = authority.account.map(|a| a.generation);
-        let sequence = if payload.starts_with(BIND) {
-            ("falcon-registration", generation, authority.account.and_then(|a| a.falcon.map(|b| b.0)))
-        } else {
-            ("account", generation, None)
-        };
         let terms = (authority.account, faster_hex::hex_string(&payload), payer, point, &input.output,
             input.accepting_daa, input.approved_fee_cap(), quote.fee_sompi);
-        let ledger = outbox::Outbox::open(self, outbox::Kind::Carrier(expected), sequence, terms, None, resume).await?;
+        let ledger = outbox::Outbox::open(self, outbox::Kind::Carrier(expected), sequence, terms, None, resume, None).await?;
         eprintln!("account operation {}", ledger.slot());
         ledger.reserve_input(point, resume)?;
         ledger.check_input(self, point).await?;
@@ -504,7 +526,7 @@ impl Review<'_> {
         }
         println!("{}", json!({
             "selected":self.pinned,"parent":self.view.parent,"owner":self.owner,"originalSelected":pin,"originalParent":parent,
-            "packet":out,"submitted":submit,"resumed":resume,"transactionId":id,"feeSompi":quote.fee_sompi,
+            "packet":out,"submitted":submit,"resumed":resume,"originalJournalMatched":true,"transactionId":id,"feeSompi":quote.fee_sompi,
             "computeMass":quote.compute_mass,"transientMass":quote.transient_mass,"storageMass":quote.storage_mass,
             "operation":ledger.slot(),"submission":ledger.delivery(binding)?
         }));

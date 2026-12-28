@@ -152,6 +152,7 @@ impl Review {
         award_tip: Hash64,
         parent: Hash64,
         root: Hash64,
+        import: Option<u64>,
         confirm_award: impl Fn() -> Check,
     ) -> Result<Value, CliError> {
         let mut status = "publicationChanged";
@@ -167,7 +168,7 @@ impl Review {
                 confirm_award(),
                 async {
                     match &result {
-                        Ok(Publication::Observed(_, Some(guard))) => guard.recheck(&node.client, &node.params).await.is_ok(),
+                        Ok(Publication::Observed(_, Some(guard))) => current(node, guard, import).await,
                         _ => true,
                     }
                 },
@@ -346,6 +347,31 @@ impl Review {
     }
 }
 
+// Awards use an immutable committed ancestor. The payment cut may be
+// newer but may not be re-labelled with a newer generation on the same tip.
+fn same_cut(doc: &Value, tip: Hash64, epoch: Option<u64>, generation: Option<u64>, daa: Option<u64>) -> bool {
+    doc["selectedBlock"] == json!(tip)
+        && epoch.is_some_and(|v| doc["importEpoch"] == v.to_string())
+        && generation.is_none_or(|v| doc["virtualGeneration"] == v.to_string())
+        && daa.is_none_or(|v| doc["selectedDaa"] == v.to_string())
+}
+
+/// The checkpoint and peer checks can themselves span another publication.
+/// Recheck one exact income from the common cut before joining any payments.
+/// Old readers without the cheap generation view still compare the entire
+/// authenticated payment document, including its import, root and generation.
+async fn current(node: &wallet::NodeView, income: &Income, import: Option<u64>) -> bool {
+    let Ok(tip) = worker_sink(node).await else { return false };
+    let doc = income.document();
+    if !same_cut(doc, tip, import, None, None) || income.recheck(&node.client, &node.params).await.is_err() {
+        return false;
+    }
+    let Ok(now) = misaka_palw_sdk::resident_job::live_publication(&node.client, &node.params, tip).await else { return false };
+    now.import_epoch() == import
+        && same_cut(doc, tip, import, now.virtual_generation(), now.selected_daa())
+        && worker_sink(node).await.ok() == Some(tip)
+}
+
 // Input and change are SDK-checked amounts for one accepted Job carrier
 // per distinct spent output. No fee is attributed to individual shares.
 // No verified spend means unknown, not a zero-cost successor.
@@ -437,6 +463,19 @@ mod tests {
             assert_eq!(report["spendingAuthorized"], false);
             assert_eq!(report["resumeCondition"], "repeat-service-review");
         }
+    }
+
+    #[test]
+    fn a_service_payment_cannot_carry_a_prior_generation_through_the_final_anchor_check() {
+        let doc = json!({"selectedBlock":h(2),"importEpoch":"7","selectedDaa":"22","virtualGeneration":"9007199254740993"});
+        let generation = Some(9_007_199_254_740_993);
+        assert!(same_cut(&doc,h(2),Some(7),generation,Some(22)));
+        assert!(same_cut(&doc,h(2),Some(7),None,None));
+        assert!(!same_cut(&doc,h(2),Some(7),Some(9_007_199_254_740_992),Some(22)));
+        assert!(!same_cut(&doc,h(2),Some(8),generation,Some(22)));
+        assert!(!same_cut(&doc,h(3),Some(7),generation,Some(22)));
+        assert!(!same_cut(&doc,h(2),Some(7),generation,Some(21)));
+        assert!(!same_cut(&doc,h(2),None,None,None));
     }
 
     #[test]

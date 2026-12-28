@@ -673,6 +673,8 @@ pub(crate) async fn run(
         if node.params.genesis.hash!=series.genesis {return Err(error("series quote genesis differs"));}
         let anchor=match checkpoint {Some(pin)=>Some(pin.open(&node).await?),None=>None};
         let tip=super::worker_sink(&node).await?;
+        let publication = misaka_palw_sdk::resident_job::live_publication(&node.client, &node.params, tip)
+            .await.map_err(error)?;
         let (view,head)=super::selected_carriage(&node,tip).await?;
         let series_capacity=series_capacity.or_else(|| node.params.isolated_gc2_profile_at(head.daa_score)
             .filter(|profile|profile.manifest().version==2)
@@ -719,7 +721,11 @@ pub(crate) async fn run(
                 return Err(error("public fee authorization changed during finite-series quote"));
             }
         }
-        if misaka_palw_sdk::resident_job::checked_import(&node.client, &node.params).await.map_err(error)? != import
+        let after = misaka_palw_sdk::resident_job::live_publication(&node.client, &node.params, tip)
+            .await.map_err(error)?;
+        publication.check_again(&after, head.daa_score, node.virtual_daa).map_err(error)?;
+        if publication.import_epoch() != import
+            || misaka_palw_sdk::resident_job::checked_import(&node.client, &node.params).await.map_err(error)? != import
             || super::worker_sink(&node).await? != tip
             || misaka_cli::paid_hex64::read(manifest, 4 << 20).map_err(error)? != bytes
             || !node.client.same_read_session(&session)
@@ -728,6 +734,7 @@ pub(crate) async fn run(
         }
         println!("{}",serde_json::json!({"outcome":"finite_series_unsigned_preflight","genesis":series.genesis,
             "sink":tip,"stateParent":view.parent,"stateParentDaa":view.parent_daa,"manifest":binding,
+            "importEpoch":import.map(|n|n.to_string()),"virtualGeneration":publication.virtual_generation().map(|n|n.to_string()),
             "target":target,"inputsOutsideTargetCustodyAndBonds":independent_inputs,
             "walletAvailability":"requires-fresh-pre-sign-review","fundingLimitSompi":funding_limit,"jobs":jobs,"capacity":capacity,"privateKeyReads":0,"signatures":0,"submitted":false}));
         return Ok(());

@@ -7,10 +7,11 @@ use kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::CONTINUOUS;
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct ForeignWriters {
-    conflict: bool,
+    pub(super) conflict: bool,
+    pub(super) positions: super::sequence::Positions,
     // None means the same ID was also found in another slot. Never use
     // iteration order of the merge set, hash order, or a foreign nonce.
-    positions: BTreeMap<Hash64, Option<(Hash64, usize)>>,
+    body_slots: BTreeMap<Hash64, Option<(Hash64, usize)>>,
     sells: BTreeMap<Hash64, (Hash64, Order)>,
 }
 
@@ -133,15 +134,15 @@ impl ForeignWriters {
     /// Observe every occurrence of each accepted candidate in authenticated
     /// merge bodies, including the requested transaction and duplicate IDs.
     pub fn observe_position(&mut self, id: Hash64, source: Hash64, index: usize) {
-        if self.positions.len() >= MAX_TRANSFERS && !self.positions.contains_key(&id) {
+        if self.body_slots.len() >= MAX_TRANSFERS && !self.body_slots.contains_key(&id) {
             self.conflict = true;
             return;
         }
-        self.positions.entry(id).and_modify(|slot| *slot = None).or_insert(Some((source, index)));
+        self.body_slots.entry(id).and_modify(|slot| *slot = None).or_insert(Some((source, index)));
     }
 
     fn precedes(&self, first: Hash64, second: Hash64) -> bool {
-        matches!((self.positions.get(&first),self.positions.get(&second)),
+        matches!((self.body_slots.get(&first),self.body_slots.get(&second)),
             (Some(Some((a, i))), Some(Some((b, j)))) if a == b && *a != Hash64::default() && *i > 0 && i < j)
     }
 
@@ -200,7 +201,7 @@ impl ForeignWriters {
     pub(super) fn credits(&self, before: &AssetRows, after: &AssetRows, p: AssetPoint) -> Option<Credits> {
         let mut credits = Credits::default();
         if self.conflict || self != &after.foreign
-            || self.positions.get(&p.transaction).copied().flatten()
+            || self.body_slots.get(&p.transaction).copied().flatten()
                 .is_some_and(|slot| slot != (p.source, p.source_index as usize))
         {
             return None;

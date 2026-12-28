@@ -18,7 +18,7 @@ use kaspa_consensus_core::{
     palw_tb1::fast_cycle_vss::QualifiedRoundV1,
     palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy,
 };
-use kaspa_rpc_core::{GetPalwFenceScheduleRequest, api::rpc::RpcApi};
+use kaspa_rpc_core::{GetPalwFenceScheduleRequest, api::rpc::RpcApi, market_position::PositionPublication};
 use kaspa_wrpc_client::KaspaRpcClient;
 use serde_json::{Value, json};
 use std::io;
@@ -153,8 +153,10 @@ fn free_cycle(state: &Value) -> io::Result<()> {
 async fn selected_header(client: &(impl RpcApi + ?Sized), tip: Hash64) -> io::Result<Header> {
     let block = client.get_block(tip, false).await.map_err(|e| io::Error::other(e.to_string()))?;
     let header = Header::try_from(&block.header).map_err(|e| io::Error::other(e.to_string()))?;
-    if kaspa_consensus_core::hashing::header::hash(&header) != tip
-        || block.verbose_data.as_ref().is_none_or(|v| v.hash != tip || !v.is_chain_block)
+    if block.header.hash != tip || kaspa_consensus_core::hashing::header::hash(&header) != tip
+        || block.verbose_data.as_ref().is_none_or(|v| v.hash != tip || !v.is_chain_block
+            || (header.version == kaspa_consensus_core::header::GC2_HEADER_VERSION
+                && header.gc2_extension.security_parent != v.selected_parent_hash))
     {
         return Err(bad("resident Job observation left the selected branch"));
     }
@@ -177,6 +179,24 @@ fn certified_role(state: &Value, original: &CycleLeaseV1) -> io::Result<Hash64> 
     }
     nonzero(&role["authority"])?;
     Ok(activation)
+}
+
+/// The lightweight publication is independent of book activation. It
+/// brackets mutable reads. A historical committed parent is not a live tip.
+pub async fn live_publication(
+    client: &(impl RpcApi + ?Sized), params: &Params, tip: Hash64,
+) -> io::Result<PositionPublication> {
+    let sample = PositionPublication::read(client, params.net, params.genesis.hash, tip)
+        .await.map_err(|e| io::Error::other(e.to_string()))?;
+    if !sample.matches_params(params) || (requires_epoch(params) && sample.import_epoch().is_none()) {
+        return Err(bad("resident observation differs from the configured Job publication"));
+    }
+    Ok(sample)
+}
+
+fn requires_epoch(params: &Params) -> bool {
+    params.mainnet_paid_tb1_profile().is_some() ||
+        params.palw_dns_retirement.as_ref().is_some_and(|f| f.activation != kaspa_consensus_core::config::params::ForkActivation::never())
 }
 
 /// Augment the native unsigned-offer preflight for a resident assignment.
@@ -202,6 +222,7 @@ pub async fn intake(
     {
         return Err(bad("resident Job clock differs from the carrier profile"));
     }
+    let publication = live_publication(client, params, tip).await?;
     let reply = client
         .get_palw_fence_schedule(GetPalwFenceScheduleRequest { view: VIEW.into(), key: format!("{tip}/{lease}/{sequence}") })
         .await
@@ -293,13 +314,17 @@ pub async fn intake(
     let r = ready(state, lease, sequence)?;
     let point = PhaseCutV1 { block: tip, blue_score: header.blue_score, daa_score: header.daa_score, clock_ms: previous };
     history(state, original.phases.absolute(start).map_err(bad)?, r.accepted, point)?;
-    if r.rounds.map(|q| q.round) != refs.map(|reference| reference.id())
+    let after = live_publication(client, params, tip).await?;
+    publication.check_again(&after, header.daa_score, candidate_daa).map_err(|e| io::Error::other(e.to_string()))?;
+    if import != publication.import_epoch()
+        || r.rounds.map(|q| q.round) != refs.map(|reference| reference.id())
         || !(offer.job.earliest_open_daa..=offer.job.latest_open_daa).contains(&r.accepted.daa_score)
         || client.get_sink().await.map_err(|e| io::Error::other(e.to_string()))?.sink != tip
     {
         return Err(bad("resident Ready outside original Job window or selected parent changed"));
     }
     Ok(json!({"selectedBlock":tip,"nativePostStateRoot":nonzero(&v["nativePostStateRoot"])?,"importEpoch":import.map(|v|v.to_string()),
+        "virtualGeneration":publication.virtual_generation().map(|n|n.to_string()),
         "lease":lease,"leaseVersion":original.version,"roleAssignment":original.role_assignment,"roleEpoch":original.role_epoch.to_string(),
         "sequence":sequence.to_string(),"cycle":cycle_id(lease,sequence),"ready":r.id(),"rounds":r.rounds.map(|q|q.round),
         "inclusionClockMs":clock.0.to_string(),"intakeCutMs":cut.to_string(),"candidateDaa":candidate_daa.to_string()}))
@@ -314,12 +339,20 @@ pub async fn checked_import(client: &KaspaRpcClient, params: &Params) -> io::Res
         || status.consensus_schedule_id != params.consensus_schedule_id().to_string()
         || (status.import_session_available && (!status.pruning_import_stable || !status.import_session_point.is_empty()
             || !matches!(status.import_session_phase.as_str(),"idle" | "legacy-stable")))
-        || (!status.import_session_available && (params.mainnet_paid_tb1_profile().is_some() ||
-            params.palw_dns_retirement.as_ref().is_some_and(|f|f.activation != kaspa_consensus_core::config::params::ForkActivation::never())))
+        || (!status.import_session_available && requires_epoch(params))
     {
         return Err(bad("waiting for the configured synchronized Job ledger"));
     }
     Ok(status.import_session_available.then_some(status.import_session_epoch))
+}
+
+fn pending_phase(phase: &JobPhaseV1, claim: Option<Hash64>) -> Option<(&'static str, &'static str)> {
+    match phase {
+        JobPhaseV1::Queued => Some(("job-queued", "observe-original-cycle-exec")),
+        JobPhaseV1::Unexecuted { .. } => Some(("job-unexecuted", "reconcile-original-reservation-and-fees")),
+        JobPhaseV1::ExecBound { .. } if claim.is_none() => Some(("original-unobserved", "observe-original-at-bound-exec-slot")),
+        JobPhaseV1::ExecBound { .. } => None,
+    }
 }
 
 /// Inspect the parent state committed by a selected block. A missing receipt
@@ -363,6 +396,7 @@ pub async fn accepted(client: &KaspaRpcClient, params: &Params, block: Hash64, o
         return Err(bad("accepted Job lost its original Ready"));
     }
     let mut duty_progress = None;
+    let mut selected_claim = None;
     let phase = match row.phase {
         JobPhaseV1::Queued => json!({"kind":"queued"}),
         JobPhaseV1::Unexecuted { block, clock_ms } => json!({"kind":"unexecuted","block":block,"clockMs":clock_ms.to_string()}),
@@ -371,6 +405,7 @@ pub async fn accepted(client: &KaspaRpcClient, params: &Params, block: Hash64, o
                 if state.minimal_review_original_offer(claim)?.as_ref() != Some(&row) {
                     return Err(bad("Original differs from this exact EXEC assignment"));
                 }
+                selected_claim = Some(claim);
                 duty_progress = selected_duty(state,claim,close,slot,reservation)?;
                 (Some(claim), state.minimal_native_final_receipt(claim)?.map(|r| r.id()))
             } else {
@@ -379,6 +414,9 @@ pub async fn accepted(client: &KaspaRpcClient, params: &Params, block: Hash64, o
             json!({"kind":"exec-bound","close":close,"slot":slot.to_string(),"reservation":reservation,"claim":claim,"historicalFinal":final_id})
         }
     };
+    let pending = pending_phase(&row.phase, selected_claim);
+    let wait = pending.map(|p| p.0).or_else(|| duty_progress.as_ref()?["waitReason"].as_str());
+    let resume = pending.map(|p| p.1).or_else(|| duty_progress.as_ref()?["resumeCondition"].as_str());
     // The selected tip may have advanced during the paged read. Recheck the
     // pinned child on the selected chain instead of requiring a stationary tip.
     if checked_import(client, params).await? != import || selected_header(client, block).await?.palw_state_root != view.committed_root
@@ -386,6 +424,7 @@ pub async fn accepted(client: &KaspaRpcClient, params: &Params, block: Hash64, o
         return Err(bad("resident Job connection, import or committing header changed"));
     }
     Ok(json!({"version":1,"kind":"accepted-review-job","duty":duty_progress,"importEpoch":import.map(|v|v.to_string()),
+        "waitReason":wait,"resumeCondition":resume,"resendAuthorized":false,
         "committedRoot":view.committed_root,"reservedRewardSompi":row.reserved_reward_sompi.to_string(),
         "rewardReservation":row.reward_reservation,"originalFeePaid":row.original_fee_paid,
         "originalFeeReleased":row.original_fee_released,
@@ -402,6 +441,17 @@ pub async fn accepted(client: &KaspaRpcClient, params: &Params, block: Hash64, o
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn job_waits_for_its_bound_original_without_redrawing_a_missing_claim() {
+        let h = Hash64::from_u64_word;
+        let phase = JobPhaseV1::ExecBound { close: h(1), slot: 2, reservation: h(3) };
+        assert_eq!(pending_phase(&phase, None).unwrap().0, "original-unobserved");
+        assert!(pending_phase(&phase, Some(h(4))).is_none());
+        assert_eq!(pending_phase(&JobPhaseV1::Queued, None).unwrap().0, "job-queued");
+        let closed = JobPhaseV1::Unexecuted { block: h(5), clock_ms: 6 };
+        assert_eq!(pending_phase(&closed, None).unwrap().1, "reconcile-original-reservation-and-fees");
+    }
+
     #[test]
     fn resident_lease_wire_requires_fixed_lowercase_hex_and_version() {
         let hex = "0300".to_owned() + &"00".repeat(CycleLeaseV1::WIRE_BYTES - 2);

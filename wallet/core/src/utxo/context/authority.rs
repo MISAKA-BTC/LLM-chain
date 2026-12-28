@@ -24,6 +24,36 @@ struct Contract {
     activation_daa: String,
     legacy_reserved: bool,
     falcon: Option<Boundary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recovery: Option<Recovery>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Recovery {
+    generation: String,
+    // Public, ordered 64-byte SLH verification keys in the trusted profile.
+    roster: Vec<Hash64>,
+}
+
+impl Recovery {
+    fn checked(&self) -> Result<(u64, Vec<[u8; 64]>)> {
+        let generation = number(&self.generation)?;
+        let keys = self.roster.iter().copied().map(Hash64::as_bytes).collect::<Vec<_>>();
+        if keys.contains(&[0; 64]) || !misaka_pq_auth::freeze::valid_roster(&keys) {
+            return Err(bad());
+        }
+        Ok((generation, keys))
+    }
+
+    fn matches(&self, network: Hash64, freeze: kaspa_consensus_core::pq_accounts::wallet::Freeze) -> Result<bool> {
+        let (generation, keys) = self.checked()?;
+        let context = misaka_pq_auth::freeze::FreezeContext {
+            network, parent:freeze.signed_parent, generation, recovery_keys:&keys,
+        };
+        Ok(freeze.roster_generation == generation && freeze.signed_parent != Hash64::default()
+            && context.message(freeze.boundary) == Some(freeze.decision))
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -50,6 +80,9 @@ impl Contract {
 
     fn check(&self, network: NetworkId, owner: Hash64) -> Result<Option<FalconSchedule>> {
         let activation = number(&self.activation_daa)?;
+        if let Some(profile) = &self.recovery {
+            profile.checked()?;
+        }
         if self.network != network || self.genesis == Hash64::default()
             || self.consensus_params_id == Hash::default() || self.consensus_schedule_id == Hash::default()
             || self.owner != owner || owner == Hash64::default() || activation == u64::MAX
@@ -133,6 +166,10 @@ impl UtxoContext {
             consensus_params_id: params.consensus_params_id(), consensus_schedule_id: params.consensus_schedule_id(),
             owner, activation_daa: launch.activation_daa.to_string(),
             legacy_reserved: launch.legacy_reserved.binary_search(&internal_address(domain, owner)).is_ok(),
+            recovery: Some(Recovery {
+                generation: launch.recovery_generation.to_string(),
+                roster: launch.recovery_roster.iter().copied().map(Hash64::from_bytes).collect(),
+            }),
             falcon: launch.falcon.map(|s| Boundary {
                 register_from: s.register_from.to_string(), spend_from: s.spend_from.to_string(),
                 generation: s.generation.to_string(), suite: s.suite,
@@ -158,7 +195,8 @@ impl UtxoContext {
     }
 
     async fn pq_observation(&self, trusted_contract: &str, owner: &str, block: Option<Hash64>) -> Result<String> {
-        if trusted_contract.len() > 4096 || owner.len() != 128 || block == Some(Hash64::default()) {
+        // Up to 64 public 128-character keys plus schedule and owner bindings.
+        if trusted_contract.len() > 16 * 1024 || owner.len() != 128 || block == Some(Hash64::default()) {
             return Err(bad());
         }
         let owner = owner.parse::<Hash64>().map_err(|_| bad())?;
@@ -187,9 +225,15 @@ impl UtxoContext {
             return Err(Error::StaleUtxoObservation);
         }
         let tip = rpc.get_sink().await?.sink;
-        let raw = rpc.get_block(tip, false).await?.header;
-        let header = Header::try_from(&raw)?;
-        if tip == Hash64::default() || raw.hash != tip || header.hash != tip {
+        let publication = kaspa_rpc_core::market_position::PositionPublication::read(rpc.as_ref(), network, contract.genesis, tip).await?;
+        let raw = rpc.get_block(tip, false).await?;
+        let header = Header::try_from(&raw.header)?;
+        if tip == Hash64::default() || raw.header.hash != tip || header.hash != tip
+            || kaspa_consensus_core::hashing::header::hash(&header) != tip
+            || !raw.verbose_data.is_some_and(|v| v.hash == tip && v.is_chain_block)
+            || publication.import_epoch() != Some(before.import_session_epoch)
+            || publication.selected_daa().is_some_and(|daa| daa != header.daa_score)
+        {
             return Err(Error::StaleUtxoObservation);
         }
         let request = GetPalwFenceScheduleRequest { view: contract.view.clone(), key: format!("{tip}:{owner}") };
@@ -204,22 +248,37 @@ impl UtxoContext {
         ).await.map_err(Error::custom)?;
         let activation = number(&contract.activation_daa)?;
         if block.is_some() && detail.is_none()
-            || detail.as_ref().is_some_and(|row| row.import_epoch != before.import_session_epoch
+            || detail.as_ref().is_some_and(|row| !row.matches_publication(publication.import_epoch(), publication.virtual_generation())
                 || row.daa < activation || row.freeze.is_some_and(|f| f.boundary <= activation))
         {
             return Err(Error::custom("selected PQ asset history unavailable or outside the pinned profile"));
         }
+        let freeze_match = match (&contract.recovery, detail.as_ref().and_then(|row| row.freeze)) {
+            (Some(profile), Some(freeze)) if profile.matches(contract.domain(), freeze)? => Some(true),
+            (Some(_), Some(_)) => return Err(Error::StaleUtxoObservation),
+            _ => None,
+        };
         let second = rpc.get_palw_fence_schedule(request).await?;
+        let again = kaspa_rpc_core::market_position::PositionPublication::read(rpc.as_ref(), network, contract.genesis, tip).await?;
         let after = rpc.get_palw_node_status().await?;
         contract.check_status(&after)?;
         let server = rpc.get_server_info().await?;
-        if contract.inspect(tip, header.daa_score, &second)? != result || !server.is_synced || server.network_id != network
+        if again != publication || contract.inspect(tip, header.daa_score, &second)? != result || !server.is_synced || server.network_id != network
             || rpc.get_sink().await?.sink != tip
         {
             return Err(Error::StaleUtxoObservation);
         }
-        result["assetDetail"] = json!(detail.map(|row| row.display()));
+        result["assetDetail"] = json!(detail.map(|row| {
+            let mut facts = row.display();
+            if row.freeze.is_some() && freeze_match != Some(true) {
+                facts["freeze"] = Value::Null;
+            }
+            facts
+        }));
+        result["freezeDecisionMatchesProfile"] = json!(freeze_match);
+        result["recoveryRosterGeneration"] = json!(contract.recovery.as_ref().map(|profile| &profile.generation));
         result["importEpoch"] = json!(after.import_session_epoch.to_string());
+        result["virtualGeneration"] = json!(publication.virtual_generation().map(|n|n.to_string()));
         result["headerPalwStateRoot"] = json!(header.palw_state_root);
         result["headerEvmCommitmentRoot"] = json!(header.evm_commitment_root);
         crate::misaka_preflight::check_read_bracket_v1(&Ok(before), &Ok(after)).map_err(|_| Error::StaleUtxoObservation)?;
@@ -234,12 +293,42 @@ mod tests {
     use kaspa_consensus_core::{evm::EvmAddress, network::NetworkType, pq_accounts::wallet::Authority};
 
     #[test]
+    fn freeze_decision_requires_the_trusted_roster_generation_parent_and_daa() -> Result<()> {
+        let h = Hash64::from_u64_word;
+        let generation = 9_007_199_254_740_993u64;
+        let mut profile = Recovery { generation:generation.to_string(), roster:(1..=4).map(h).collect() };
+        let (_, keys) = profile.checked()?;
+        let context = misaka_pq_auth::freeze::FreezeContext {
+            network:h(10), parent:h(11), generation, recovery_keys:&keys,
+        };
+        let decision = kaspa_consensus_core::pq_accounts::wallet::Freeze {
+            roster_generation:generation, signed_parent:h(11), boundary:120, decision:context.message(120).unwrap(),
+        };
+        assert!(profile.matches(h(10), decision)?);
+        assert!(!profile.matches(h(12), decision)?);
+        let mut other = decision;
+        other.boundary += 1;
+        assert!(!profile.matches(h(10), other)?);
+        other = decision;
+        other.signed_parent = h(13);
+        assert!(!profile.matches(h(10), other)?);
+        profile.generation = (generation - 1).to_string();
+        assert!(!profile.matches(h(10), decision)?);
+        profile.generation = generation.to_string();
+        profile.roster.swap(0, 1);
+        assert!(!profile.matches(h(10), decision)?);
+        profile.roster[0] = profile.roster[1];
+        assert!(profile.checked().is_err());
+        Ok(())
+    }
+
+    #[test]
     fn authority_keeps_full_generation_freeze_and_unknown_migration_across_reorg() -> Result<()> {
         let h = Hash64::from_u64_word;
         let contract = Contract {
             view: VIEW.into(), network: NetworkId::new(NetworkType::Mainnet), genesis: h(1),
             consensus_params_id: Hash::from(2u64), consensus_schedule_id: Hash::from(3u64), owner: h(4),
-            activation_daa: "100".into(), legacy_reserved: true,
+            activation_daa: "100".into(), legacy_reserved: true, recovery: None,
             falcon: Some(Boundary { register_from: "101".into(), spend_from: "102".into(), generation: "1".into(), suite: 1 }),
         };
         let mut row = Snapshot {

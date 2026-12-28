@@ -123,15 +123,15 @@ async fn accepted_orders(
             }
             if !pending.contains(&tx.id()) { continue; }
             if tx.id() == original.id() {
-                foreign.observe_position(tx.id(), block, index);
+                foreign.record_position(tx.id(), order, Some(payer), block, index);
                 observed_original |= original_at(source, source_index, block, index, &expected, &borsh::to_vec(tx).map_err(error)?)?;
             } else if let Some(other) = candidate(&tx.payload, order) {
                 // One ID can occur in multiple merged bodies. Its payload is
                 // committed by the ID. Count the accepted action only once.
-                foreign.observe_position(tx.id(), block, index);
                 candidates.insert(tx.id(), other);
                 let exact = history.accepted_witnesses.get(&tx.id()) == Some(&(block, hash(tx)));
                 let key = possible_payer(tx);
+                foreign.record_position(tx.id(), other, key, block, index);
                 witnesses.entry(tx.id()).or_default().observe(exact, payer, key);
                 // Excluding a foreign nonce does not exclude writes into
                 // our wallet, the recipient or an observed allowance.

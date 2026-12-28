@@ -536,7 +536,7 @@ pub(super) async fn inspect(
             let ExecRegistrationProfile::RegisteredPaidHex64 { descriptor, .. } = registration.profile
                 else { return Err(error("GC2 selected body has no registered decoder")); };
             let g14 = view.state.gc2_selected_original_receipt(job.claim).map_err(error)?;
-            // New contracts use their native two-seat approval and Final.
+            // Use the approval and Final required by the accepted registration version.
             // Never accept an older G14 marker as a substitute for either.
             let minimal = if terms.version == kaspa_consensus_core::palw_gc2::registration::MINIMAL_REVIEW_VERSION {
                 observation["reviewDuty"] = json!(misaka_palw_sdk::resident_job::selected_duty(
@@ -583,11 +583,12 @@ pub(super) async fn inspect(
         }
         let Some(receipt) = award else {
             observation["status"] = json!("awaitingAward");
-            jobs.push(observation);
+            let (reason, resume) = progress::award_wait(&observation["reviewDuty"], finalized.is_some());
             results.push(
                 json!({"claim":job.claim,"originalBlock":original,"status":"awaitingAward","gc2Execution":gc2_execution,
-                    "finalMarker":final_marker,"resumeCondition":if finalized.is_some() {"selected-award"} else {"selected-final"}}),
+                    "finalMarker":final_marker,"waitReason":reason,"resumeCondition":resume}),
             );
+            jobs.push(observation);
             continue;
         };
         let finalized = finalized.ok_or_else(|| error("selected award lacks this Original's Final"))?;
@@ -659,7 +660,7 @@ pub(super) async fn inspect(
         Ok(())
     };
     let service = if let Some(review) = review {
-        Some(review.inspect(&node, tip, view.parent, view.committed_root, confirm_award_cut).await?)
+        Some(review.inspect(&node, tip, view.parent, view.committed_root, import, confirm_award_cut).await?)
     } else {
         confirm_award_cut().await?;
         None

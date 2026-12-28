@@ -105,6 +105,12 @@ impl Migration {
 }
 
 impl Detail {
+    /// An older publisher may have no generation at all. Such a snapshot
+    /// cannot attest to a generation-bearing historical asset result.
+    pub fn matches_publication(&self, epoch: Option<u64>, generation: Option<u64>) -> bool {
+        epoch == Some(self.import_epoch) && generation == Some(self.virtual_generation)
+    }
+
     fn check(&self, view: &str, genesis: Hash64, subject: &Snapshot, header: &Header) -> Result<(), &'static str> {
         if self.view != view || self.genesis != genesis || self.selected != subject.selected
             || self.owner != subject.owner || self.address != subject.address || self.block != header.hash
@@ -158,7 +164,12 @@ pub async fn observe(
 ) -> Result<Option<Detail>, &'static str> {
     let view = match reader { Reader::Falcon => VIEW, Reader::Native => NATIVE_VIEW };
     let request = GetPalwFenceScheduleRequest { view:view.into(), key:format!("{}:{}:{block}",subject.selected,subject.owner) };
-    let Ok(first) = api.get_palw_fence_schedule(request.clone()).await else { return Ok(None) };
+    let first = match api.get_palw_fence_schedule(request.clone()).await {
+        Ok(reply) => reply,
+        Err(crate::error::RpcError::General(message) | crate::error::RpcError::RpcSubsystem(message))
+            if message.contains(&format!("unknown view '{view}' (fence-schedule,")) => return Ok(None),
+        Err(_) => return Err(INVALID),
+    };
     if !first.available || !first.found {
         return Ok(None);
     }
@@ -167,6 +178,9 @@ pub async fn observe(
         return Err(INVALID);
     }
     let header = Header::try_from(&raw.header).map_err(|_| INVALID)?;
+    if kaspa_consensus_core::hashing::header::hash(&header) != block {
+        return Err(INVALID);
+    }
     let decode = |reply: GetPalwFenceScheduleResponse| {
         if !reply.available || !reply.found || reply.view_json.len() > MAX_BYTES || reply.now_daa != header.daa_score || header.hash != block {
             return Err(INVALID);
@@ -207,6 +221,10 @@ mod tests {
             migrations:vec![],
         };
         assert!(detail.check(VIEW, h(5), &subject, &header).is_ok());
+        assert!(detail.matches_publication(Some(42), Some(9_007_199_254_740_993)));
+        assert!(!detail.matches_publication(Some(42), Some(9_007_199_254_740_992)));
+        assert!(!detail.matches_publication(Some(43), Some(9_007_199_254_740_993)));
+        assert!(!detail.matches_publication(Some(42), None));
         assert_eq!(detail.display()["importEpoch"], "42");
         assert_eq!(detail.display()["virtualGeneration"], "9007199254740993");
         assert_eq!(detail.display()["freeze"]["effective"], false);

@@ -281,7 +281,8 @@ pub(crate) async fn service_acceptance(
         _ => return Err(error("incomplete service acceptance")),
     };
     if report.get("policyObservation").is_some() && (report["policyObservation"]["tip"] != json!(tip)
-        || report["policyObservation"]["importEpoch"] != json!(epoch.map(|v|v.to_string()))) {
+        || report["policyObservation"]["importEpoch"] != json!(epoch.map(|v|v.to_string()))
+        || report["policyObservation"]["virtualGeneration"] != json!(view.virtual_generation().map(|v|v.to_string()))) {
         return Err(error("account snapshot changed during receipt read"));
     }
     if report["kind"] == "service-packet-receipt" && let Some(found) = selected {
