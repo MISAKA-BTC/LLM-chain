@@ -3605,7 +3605,7 @@ impl PalwProducerService {
             // exact-parent contract. Its external handoff never submits here.
             #[cfg(feature = "private-integration-config")]
             let local_turn = if let Some(gate) = &self.local_publish
-                && (facts.is_base_class || self.consensus_config.params.palw_tx_profile_at(facts.daa_score).is_some())
+                && (facts.is_base_class || gate.coordinates_at(params, facts.daa_score))
                 && award_export.is_none()
             {
                 let current = local_template_current(session, facts.chain_point, template.block.header.direct_parents());
@@ -3787,15 +3787,15 @@ impl PalwProducerService {
                 }).inspect_err(|_| retention_failure())?;
             }
             drop(storage);
-            // Take the ordinary market publication turn only after model
+            // Take the shared PALW/EXEC publication turn only after model
             // work, custody, retention and any drill wait. Check the import,
             // carrier and live authority after the preceding submit returns.
             #[cfg(not(feature = "private-integration-config"))]
             let local_turn = if let Some(gate) = &self.local_publish
-                && params.palw_tx_profile_at(facts.daa_score).is_some()
+                && gate.coordinates_at(params, facts.daa_score)
             {
                 Some(palw_until_exit_v1(&self.shutdown.listener, gate.ordinary()).await
-                    .ok_or_else(|| format!("{PALW_PRODUCER_EXITING}: waiting for market publication"))?)
+                    .ok_or_else(|| format!("{PALW_PRODUCER_EXITING}: waiting for shared publication"))?)
             } else {
                 None
             };

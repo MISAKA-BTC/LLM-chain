@@ -1074,7 +1074,7 @@ impl PalwHeartbeatMinerService {
         // Serialize only the final local publication, before any child journal.
         let local_turn = if let Some(gate) = &self.local_publish {
             let current = crate::palw_producer::local_template_current(session, parent, template.block.header.direct_parents());
-            let recover = self.flow_context.config.params.palw_tx_profile_at(template.block.header.daa_score).is_some();
+            let recover = gate.coordinates_at(&self.flow_context.config.params, template.block.header.daa_score);
             let publication = async {
                 if recover { gate.recovery(current).await } else { gate.enter(current).await }
             };

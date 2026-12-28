@@ -1477,7 +1477,8 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
         warn!("--palw-exec-realtime inactive: no eligible bonded lane, EXEC v2 fence or validated schedule");
     }
     let publication_lanes = crate::palw_producer::local_publish::Lanes::new(
-        realtime_exec || config.params.palw_tx_profile.is_some(),
+        config.params.palw_tx_profile.is_some(),
+        realtime_exec,
         args.palw_heartbeat_miner_address.is_some() && config.params.palw_heartbeat_lane_fence().is_some(),
         palw_duty_plan.round_lane.is_ok(),
         config.params.is_paid_devnet(),

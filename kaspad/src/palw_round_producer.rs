@@ -620,16 +620,20 @@ impl PalwRoundProducerService {
         let _turn = if let (Some(gate), Some(plan)) = (&self.local_publish, scheduled)
             && (recent.is_some() || self.flow_context.config.params.palw_tx_profile_at(adapted.block.header.daa_score).is_some())
         {
-            let current = async { session.async_get_sink().await == plan.selected_parent };
-            let wait = crate::palw_producer::palw_until_exit_v1(&self.shutdown.listener, gate.enter(current));
-            let guard = match deadline {
-                Some(end) => tokio::time::timeout_at(tokio::time::Instant::from_std(end), wait).await
-                    .map_err(|_| format!("{ROUND_PAST_THE_CLOCK_FLOOR}: publication turn unavailable before expiry"))?,
-                None => wait.await,
-            }.ok_or_else(|| format!("{}: waiting for EXEC publication", crate::palw_producer::PALW_PRODUCER_EXITING))?;
-            if guard.is_none() && unsigned.is_some() {
-                if let Some(reason) = interrupted() { return Ok(Production::InterruptedUnsigned(reason)); }
-                return Ok(Production::InterruptedUnsigned(Interrupted::Parent));
+            let turn = async {
+                if let Some(end) = deadline {
+                    // No blocking-pool sink task while holding the turn. The
+                    // pinned check below reads the authoritative sink, DAA,
+                    // generation and both clocks immediately after acquisition.
+                    gate.exec_before(end).await
+                } else {
+                    gate.enter(async { session.async_get_sink().await == plan.selected_parent }).await
+                }
+            };
+            let guard = crate::palw_producer::palw_until_exit_v1(&self.shutdown.listener, turn).await
+                .ok_or_else(|| format!("{}: waiting for EXEC publication", crate::palw_producer::PALW_PRODUCER_EXITING))?;
+            if guard.is_none() && deadline.is_some() {
+                return Ok(Production::InterruptedUnsigned(Interrupted::Expired));
             }
             Some(guard.ok_or("SCHEDULE parent changed before acquiring publication turn")?)
         } else { None };
@@ -1132,6 +1136,35 @@ mod tests {
         assert_eq!(last_global_slot(&path).unwrap(), Some(19));
         reserve_scheduled_round(&path, 10, 20, || Ok(())).unwrap();
         assert!(matches!(reserve_scheduled_round(&path, 10, 20, changed), Err(ReservationError::Closed(_))));
+    }
+
+    #[tokio::test]
+    async fn queued_exec_rechecks_both_clocks_and_the_pinned_view_after_a_local_winner() {
+        use crate::palw_producer::local_publish::Lanes;
+        use std::time::{Duration, Instant};
+        let lanes = Lanes::new(false, true, true, true, false);
+        let producer = lanes.producer.unwrap();
+        let exec = lanes.exec.unwrap();
+        let end = Instant::now() + Duration::from_secs(30);
+        for (same_round, now, reason) in [
+            (false, Ok(7), Interrupted::Expired),
+            (true, Ok(8), Interrupted::Publication),
+            (true, Err(Interrupted::Daa), Interrupted::Daa),
+            (true, Err(Interrupted::Parent), Interrupted::Parent),
+        ] {
+            let (_, publication) = realtime::read_current(|| true, || Ok(7), |_| ()).unwrap();
+            let winner = producer.ordinary().await;
+            let queued = exec.exec_before(end);
+            tokio::pin!(queued);
+            tokio::select! {
+                biased;
+                _ = &mut queued => panic!("EXEC passed the competing publisher"),
+                _ = std::future::ready(()) => {}
+            }
+            drop(winner);
+            let _turn = queued.await.unwrap();
+            assert_eq!(publication.recheck(|| same_round && Instant::now() < end, || now), Err(reason));
+        }
     }
 
     #[test]
