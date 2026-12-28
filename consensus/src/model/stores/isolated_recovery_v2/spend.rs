@@ -76,6 +76,7 @@ impl Journal {
         let mut replay = |branch: &mut Branch, rows: &[(Origin, &Transaction)]| -> io::Result<()> {
             for &(origin, tx) in rows {
                 let row = branch.advance(ledger, origin, tx, &mut verify)?;
+                self.match_original(origin, tx)?;
                 let saved = self.db.get_pinned(key(origin.accepting)).map_err(io::Error::other)?;
                 if saved.as_deref() != Some(row.as_slice())
                     || self.owner_link(origin.accepting)?.is_some()
@@ -101,7 +102,8 @@ impl Journal {
             return Err(invalid());
         }
         let mut batch = WriteBatch::default();
-        for (origin, _) in retired {
+        for &(origin, tx) in retired {
+            self.remove_original(&mut batch, origin, tx)?;
             batch.delete(key(origin.accepting));
             if batch.size_in_bytes() as u64 > plan.limit {
                 return Err(invalid());
@@ -120,6 +122,7 @@ impl Journal {
                 return Err(invalid());
             }
             let row = next.advance(ledger, origin, tx, &mut verify)?;
+            self.append_original(&mut batch, origin, tx)?;
             batch.put(key(id), row);
             if batch.size_in_bytes() as u64 > plan.limit {
                 return Err(invalid());

@@ -1,7 +1,9 @@
 //! RFC-0001 §11.5.1. A read-only public projection, never an input to replay.
 //! Keep the original signed sources and checkpoint bytes as the durable record.
 use super::*;
-use kaspa_consensus_core::pq_accounts::native::recovery_fee::transport_v2::owner::{Enrollment, Ledger, Receipt};
+use kaspa_consensus_core::pq_accounts::native::recovery_fee::transport_v2::owner::{
+    Enrollment, Ledger, OwnerObservation, OwnerRead, Receipt,
+};
 use kaspa_consensus_core::{header::Header, pq_accounts::native::recovery_fee::transport_v2::Selected};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -57,7 +59,7 @@ struct PublicHistory {
 
 pub(crate) struct OwnerHistory {
     pub receipts: Vec<Receipt>,
-    committed: Option<(Hash64, Option<u64>)>,
+    committed: Option<(Hash64, Option<u64>, OwnerObservation)>,
     // An unavailable projection is different from a verified empty branch.
     public: Option<PublicHistory>,
 }
@@ -115,14 +117,14 @@ impl OwnerHistory {
 
     /// Called only on read-only replay after checking the persisted payment
     /// suffix, journal tip and complete UTXO set. Never seal a proposed batch.
-    pub(super) fn seal(&mut self, tip: Hash64, spent_daa: Option<u64>) {
-        self.committed = Some((tip, spent_daa.or_else(|| self.receipts.last().map(|r| r.position().daa))));
+    pub(super) fn seal(&mut self, tip: Hash64, spent_daa: Option<u64>, observation: OwnerObservation) {
+        self.committed = Some((tip, spent_daa.or_else(|| self.receipts.last().map(|r| r.position().daa)), observation));
     }
 
     /// Capture a detached snapshot under the host's selected read guard.
     /// A descendant without a new payment can still change deadline status.
-    pub fn take_notices(&mut self, header: &Header, selected: &dyn Selected) -> io::Result<Snapshot> {
-        let (last, score) = self.committed.ok_or_else(invalid)?;
+    pub fn read_owner_at(&self, header: &Header, selected: &dyn Selected) -> io::Result<OwnerRead> {
+        let (last, score, observation) = self.committed.ok_or_else(invalid)?;
         if header.hash == Hash64::default()
             || selected.parent() != header.hash
             || score.is_some_and(|daa| daa > header.daa_score || (last == header.hash && daa != header.daa_score))
@@ -130,6 +132,11 @@ impl OwnerHistory {
         {
             return Err(invalid());
         }
+        observation.read_owner_at(header, selected)
+    }
+
+    pub fn take_notices(&mut self, header: &Header, selected: &dyn Selected) -> io::Result<Snapshot> {
+        self.read_owner_at(header, selected)?;
         Ok(Snapshot {
             schema: "isolated-owner-notices-v1",
             tip: header.hash,

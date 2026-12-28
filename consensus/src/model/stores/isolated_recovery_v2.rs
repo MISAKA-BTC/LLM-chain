@@ -3,6 +3,7 @@
 //! namespace. Local rows cannot authorize a vote or replace signature replay.
 mod history;
 mod notice;
+mod original;
 mod owner;
 mod registration;
 mod spend;
@@ -14,7 +15,6 @@ use super::utxo_set::{DbUtxoSetStore, UtxoSetStoreReader};
 use borsh::{BorshDeserialize, BorshSerialize};
 use kaspa_consensus_core::{
     Hash64,
-    hashing::tx::hash,
     pq_accounts::native::recovery_fee::transport_v2::{Effect, State},
     tx::Transaction,
     utxo::{utxo_collection::UtxoCollection, utxo_diff::UtxoDiff},
@@ -58,7 +58,7 @@ fn check(origin: Origin, tx: &Transaction, effect: &Effect) -> io::Result<()> {
         || origin.accepting == origin.parent
         || !effect.matches_origin(origin.parent, origin.carrier)
         || !tx.id_is_current()
-        || effect.signed_tx_hash != hash(tx)
+        || !effect.matches_transaction(tx)
         || effect.input().1.amount.checked_sub(effect.change().map_or(0, |(_, entry)| entry.amount)) != Some(effect.fee)
     {
         return Err(invalid());
@@ -100,11 +100,30 @@ impl Journal {
         {
             return Err(invalid());
         }
+        if header.previous.is_none()
+            && self.retains_originals()?
+            && effect.previous_state() != &State::new(effect.previous_state().nonce())
+        {
+            return Err(invalid());
+        }
+        self.check_original(header.origin, &effect)?;
         Ok((header, effect))
     }
 
     fn tip(&self) -> io::Result<Option<Hash64>> {
-        self.db.get_pinned(TIP).map_err(io::Error::other)?.map(|v| borsh::from_slice(&v)).transpose()
+        if let Some(bytes) = self.db.get_pinned(TIP).map_err(io::Error::other)? {
+            let tip: Hash64 = borsh::from_slice(&bytes)?;
+            if tip == Hash64::default() {
+                return Err(invalid());
+            }
+            return Ok(Some(tip));
+        }
+        // Losing the tip cannot turn a partially retained history into
+        // a fresh registration or permit a second initial fee.
+        for prefix in [RECORD, owner::OWNER, spend::SPEND, original::ORIGINAL] {
+            self.exact_keys(prefix, std::iter::empty())?;
+        }
+        Ok(None)
     }
 
     pub fn read(&self) -> io::Result<Option<(Hash64, State)>> {
@@ -125,7 +144,10 @@ impl Journal {
             return Err(invalid());
         }
         let previous = self.read()?;
-        if previous.as_ref().is_some_and(|(_, current)| current != state) || effect.previous_state() != state {
+        if previous.as_ref().is_some_and(|(_, current)| current != state)
+            || effect.previous_state() != state
+            || previous.is_none() && self.retains_originals()? && state != &State::new(state.nonce())
+        {
             return Err(invalid());
         }
         self.append(origin, tx, effect, previous.map(|(id, _)| id), WriteBatch::default(), limit)
@@ -148,6 +170,7 @@ impl Journal {
             return Err(invalid());
         }
         let row = encode(origin, previous, effect)?;
+        self.append_original(&mut batch, origin, tx)?;
         batch.put(row_key(origin.accepting), row);
         batch.put(TIP, borsh::to_vec(&origin.accepting)?);
         self.stage(batch, effect.previous_state().clone(), effect, false, limit)
@@ -170,6 +193,7 @@ impl Journal {
         if header.origin != origin || borsh::to_vec(&saved)? != borsh::to_vec(replay)? {
             return Err(invalid());
         }
+        self.remove_original(&mut batch, origin, tx)?;
         batch.delete(row_key(origin.accepting));
         if let Some(previous) = header.previous {
             if self.record(previous)?.1.accepted_state() != replay.previous_state() {

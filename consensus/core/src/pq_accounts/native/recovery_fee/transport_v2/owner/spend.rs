@@ -106,9 +106,11 @@ impl Ledger {
         let binding = self.spend_binding(params, policy, block, enrollment, key)?;
         let cache = Mldsa87SigHashReusedValuesUnsync::new();
         let mut digests = Vec::with_capacity(raw.inputs.len());
+        let mut seen = std::collections::HashSet::with_capacity(raw.inputs.len());
         for (index, input) in raw.inputs.iter().enumerate() {
             let entry = tx.utxo(index).ok_or_else(invalid)?;
-            if public_key(&input.signature_script)? != key
+            if !seen.insert(input.previous_outpoint)
+                || public_key(&input.signature_script)? != key
                 || p2pkh_mldsa87_payload(&entry.script_public_key) != Some(self.owner.original().owner)
                 || entry.amount > MAX_SOMPI
                 || entry.block_daa_score > block.accepting_daa
@@ -120,6 +122,11 @@ impl Ledger {
             let native = native::digest(enrollment.terms().network, tx, index, &cache);
             let preimage = [binding.as_byte_slice().as_slice(), native.as_byte_slice()].concat();
             digests.push(blake2b_512_keyed(DOMAIN, &preimage));
+        }
+        if block.selected.parent() != block.window.parent
+            || block.selected.active_successor(self.owner.original().owner)? != self.finalized()
+        {
+            return Err(invalid());
         }
         Ok(digests)
     }

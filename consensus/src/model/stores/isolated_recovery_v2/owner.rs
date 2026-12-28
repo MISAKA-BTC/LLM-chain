@@ -107,6 +107,7 @@ impl Journal {
             let link = ledger.history();
             let receipt = replay(&enrollment, &mut ledger, &mut funds, origin, tx)?;
             validate(origin, tx, &receipt)?;
+            self.match_original(origin, tx)?;
             self.match_row(origin, Some(previous), receipt.transport())?;
             let checkpoint = self.db.get_pinned(key(origin.accepting)).map_err(io::Error::other)?.ok_or_else(invalid)?;
             if receipt.links().0 != link
@@ -126,7 +127,7 @@ impl Journal {
             Ok(spent)
         })?;
         if batch.is_none() {
-            receipts.seal(spends.last().map_or(previous, |(origin, _)| origin.accepting), spent_daa);
+            receipts.seal(spends.last().map_or(previous, |(origin, _)| origin.accepting), spent_daa, ledger.observation()?);
         }
         Ok((ledger, coins, receipts, batch))
     }
