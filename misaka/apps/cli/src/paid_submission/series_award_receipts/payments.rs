@@ -40,7 +40,7 @@ struct Covered {
 type Coverage = HashMap<Hash64, Covered>;
 
 enum Publication {
-    Observed(Value),
+    Observed(Value, Option<Income>),
     Changed,
     Unverified,
 }
@@ -139,7 +139,7 @@ impl Review {
         award_tip: Hash64,
         parent: Hash64,
         root: Hash64,
-    ) -> Result<Value, CliError> {
+    ) -> Result<(Value, Option<Income>), CliError> {
         let mut status = "publicationChanged";
         for _ in 0..2 {
             let session = node.client.read_session();
@@ -158,18 +158,22 @@ impl Review {
             // Discard the entire attempt on a same-tip publication change.
             // Binding conflicts remain errors even if other awards succeed.
             status = match result? {
-                Publication::Observed(report) => return Ok(report),
+                Publication::Observed(report, guard) => return Ok((report, guard)),
                 Publication::Changed => "publicationChanged",
                 Publication::Unverified => "publicationUnverified",
             };
         }
         // Never discard a verified award or emit stale UTXOs just because
         // several EXEC blocks advanced while walking the service history.
-        Ok(json!({"recipient":self.recipient,"status":status,"selectedBlock":null,
+        Ok((self.pending(status), None))
+    }
+
+    pub(super) fn pending(&self, status: &str) -> Value {
+        json!({"recipient":self.recipient,"status":status,"selectedBlock":null,
             "unverifiedSuccessors":self.unresolved(&Coverage::new()),
             "verifiedPayments":null,"verifiedLivePaymentIds":null,"verifiedCarrierFeesSompi":null,
             "claims":null,"readOnly":true,
-            "spendingAuthorized":false,"resumeCondition":"repeat-service-review"}))
+            "spendingAuthorized":false,"resumeCondition":"repeat-service-review"})
     }
 
     async fn publication(&self, node: &wallet::NodeView, tip: Hash64) -> Result<Publication, CliError> {
@@ -235,13 +239,14 @@ impl Review {
         let publication = incomes.first().map(|i| i.document()).unwrap_or(&Value::Null);
         let outputs = incomes.iter().map(payment).collect::<Vec<_>>();
         let fees = carrier_fees(incomes.iter().filter_map(|income| income.change().map(|c| (income.source().amount, c.amount))))?;
-        Ok(Publication::Observed(json!({"recipient":self.recipient,"status":"observed","selectedBlock":tip,"claims":claims,
+        let report = json!({"recipient":self.recipient,"status":"observed","selectedBlock":tip,"claims":claims,
             "importEpoch":publication["importEpoch"], "virtualGeneration":publication["virtualGeneration"],
             "nativePostStateRoot":publication["nativePostStateRoot"],"selectedDaa":publication["selectedDaa"],
             "verifiedPayments":outputs,"verifiedCarrierFeesSompi":fees,
             "unverifiedSuccessors":self.unresolved(&covered),"readOnly":true,"spendingAuthorized":false,
             "verifiedLivePaymentIds":incomes.iter().filter(|i|live.contains(&i.source().point))
-                .map(|i|&i.document()["state"]["incomeId"]).collect::<Vec<_>>()})))
+                .map(|i|&i.document()["state"]["incomeId"]).collect::<Vec<_>>()});
+        Ok(Publication::Observed(report, incomes.into_iter().next()))
     }
 
     // A pruned local Claim cannot be treated as an unrelated external
@@ -320,6 +325,31 @@ impl Review {
     }
 }
 
+// Awards use an immutable committed ancestor. The payment cut may be
+// newer but may not be re-labelled with a newer generation on the same tip.
+fn same_cut(doc: &Value, tip: Hash64, epoch: Option<u64>, generation: Option<u64>, daa: Option<u64>) -> bool {
+    doc["selectedBlock"] == json!(tip)
+        && epoch.is_some_and(|v| doc["importEpoch"] == v.to_string())
+        && generation.is_none_or(|v| doc["virtualGeneration"] == v.to_string())
+        && daa.is_none_or(|v| doc["selectedDaa"] == v.to_string())
+}
+
+/// The checkpoint and peer checks can themselves span another publication.
+/// Recheck one exact income from the common cut before joining any payments.
+/// Old readers without the cheap generation view still compare the entire
+/// authenticated payment document, including its import, root and generation.
+pub(super) async fn current(node: &wallet::NodeView, income: &Income, import: Option<u64>) -> bool {
+    let Ok(tip) = worker_sink(node).await else { return false };
+    let doc = income.document();
+    if !same_cut(doc, tip, import, None, None) || income.recheck(&node.client, &node.params).await.is_err() {
+        return false;
+    }
+    let Ok(now) = misaka_palw_sdk::resident_job::live_publication(&node.client, &node.params, tip).await else { return false };
+    now.import_epoch() == import
+        && same_cut(doc, tip, import, now.virtual_generation(), now.selected_daa())
+        && worker_sink(node).await.ok() == Some(tip)
+}
+
 // Input and change are SDK-checked amounts for one accepted Job carrier
 // per distinct spent output. No fee is attributed to individual shares.
 // No verified spend means unknown, not a zero-cost successor.
@@ -359,6 +389,19 @@ mod tests {
     use kaspa_consensus_core::tx::TransactionOutpoint;
     fn h(id: u64) -> Hash64 {
         Hash64::from_u64_word(id)
+    }
+
+    #[test]
+    fn a_service_payment_cannot_carry_a_prior_generation_through_the_final_anchor_check() {
+        let doc = json!({"selectedBlock":h(2),"importEpoch":"7","selectedDaa":"22","virtualGeneration":"9007199254740993"});
+        let generation = Some(9_007_199_254_740_993);
+        assert!(same_cut(&doc,h(2),Some(7),generation,Some(22)));
+        assert!(same_cut(&doc,h(2),Some(7),None,None));
+        assert!(!same_cut(&doc,h(2),Some(7),Some(9_007_199_254_740_992),Some(22)));
+        assert!(!same_cut(&doc,h(2),Some(8),generation,Some(22)));
+        assert!(!same_cut(&doc,h(3),Some(7),generation,Some(22)));
+        assert!(!same_cut(&doc,h(2),Some(7),generation,Some(21)));
+        assert!(!same_cut(&doc,h(2),None,None,None));
     }
 
     #[test]

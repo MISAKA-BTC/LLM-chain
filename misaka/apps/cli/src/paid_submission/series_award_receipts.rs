@@ -536,7 +536,7 @@ pub(super) async fn inspect(
             let ExecRegistrationProfile::RegisteredPaidHex64 { descriptor, .. } = registration.profile
                 else { return Err(error("GC2 selected body has no registered decoder")); };
             let g14 = view.state.gc2_selected_original_receipt(job.claim).map_err(error)?;
-            // New contracts use their native two-seat approval and Final.
+            // Use the approval and Final required by the accepted registration version.
             // Never accept an older G14 marker as a substitute for either.
             let minimal = if terms.version == kaspa_consensus_core::palw_gc2::registration::MINIMAL_REVIEW_VERSION {
                 observation["reviewDuty"] = json!(misaka_palw_sdk::resident_job::selected_duty(
@@ -583,11 +583,12 @@ pub(super) async fn inspect(
         }
         let Some(receipt) = award else {
             observation["status"] = json!("awaitingAward");
-            jobs.push(observation);
+            let (reason, resume) = progress::award_wait(&observation["reviewDuty"], finalized.is_some());
             results.push(
                 json!({"claim":job.claim,"originalBlock":original,"status":"awaitingAward","gc2Execution":gc2_execution,
-                    "finalMarker":final_marker,"resumeCondition":if finalized.is_some() {"selected-award"} else {"selected-final"}}),
+                    "finalMarker":final_marker,"waitReason":reason,"resumeCondition":resume}),
             );
+            jobs.push(observation);
             continue;
         };
         let finalized = finalized.ok_or_else(|| error("selected award lacks this Original's Final"))?;
@@ -647,12 +648,21 @@ pub(super) async fn inspect(
     // The selected sink can advance during a long series inspection. The
     // award cut remains pinned, while the service UTXO read uses one fresh
     // publication. Never merge data from a dropped parent or an old run.
-    let service = if let Some(review) = review {
+    let mut service = if let Some(review) = &review {
         let service = review.inspect(&node, tip, view.parent, view.committed_root).await?;
         anchor.check(&node).await?;
         check_reward_peer(&node, expected_peer).await?;
         Some(service)
     } else { None };
+    super::super::selected_carriage_header(&node, tip, view.parent, view.committed_root).await?;
+    if let (Some(review), Some((report, Some(income)))) = (&review, &mut service)
+        && !payments::current(&node, income, import).await
+    {
+        *report = review.pending("publicationChanged");
+        // A failed live guard might be a reorg, not just a new publication.
+        super::super::selected_carriage_header(&node, tip, view.parent, view.committed_root).await?;
+    }
+    let service = service.map(|(report, _)| report);
     progress::attach(&mut jobs, &results, service.as_ref())?;
     let mut report = json!({"genesis": series.genesis, "sink": tip, "stateRoot": view.committed_root, "stateParent":view.parent,
             "stateParentDaa":view.parent_daa.to_string(),"innerStateRoot":view.state_root,"claims": results,
@@ -662,7 +672,6 @@ pub(super) async fn inspect(
     if let Some(service) = service {
         report["serviceIncome"] = service;
     }
-    super::super::selected_carriage_header(&node, tip, view.parent, view.committed_root).await?;
     if misaka_palw_sdk::resident_job::checked_import(&node.client,&node.params).await.map_err(error)? != import
         || !node.client.same_read_session(&session)
     {

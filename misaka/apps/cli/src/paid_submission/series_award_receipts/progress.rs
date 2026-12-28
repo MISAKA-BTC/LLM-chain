@@ -14,6 +14,15 @@ fn index<'a>(rows: &'a [Value], key: &str) -> Result<BTreeMap<&'a str, &'a Value
     Ok(result)
 }
 
+// Keep the legacy award stage for older readers. The actual blocking
+// duty determines the next observation, especially after a failed review.
+pub(super) fn award_wait(duty: &Value, finalized: bool) -> (Option<&str>, &str) {
+    if let (Some(reason), Some(resume)) = (duty["waitReason"].as_str(), duty["resumeCondition"].as_str()) {
+        return (Some(reason), resume);
+    }
+    (None, if finalized { "selected-award" } else { "selected-final" })
+}
+
 pub(super) fn attach(jobs: &mut [Value], rewards: &[Value], service: Option<&Value>) -> CliResult {
     let mut rewards = index(rewards, "claim")?;
     let review = service.filter(|s| s["status"] == "observed").unwrap_or(&Value::Null);
@@ -31,6 +40,8 @@ pub(super) fn attach(jobs: &mut [Value], rewards: &[Value], service: Option<&Val
         let duty = &job["reviewDuty"];
         if !duty.is_null() && (duty["claim"] != claim || duty["originalBlock"].is_null()
             || duty["originalBlock"] != job["originalBlock"] || duty["work"] != reward["gc2Execution"]["workKey"]
+            || duty["close"] != job["close"] || duty["reservation"] != job["reservation"]
+            || duty["slot"] != job["slot"].as_u64().map(|v|json!(v.to_string())).unwrap_or(Value::Null)
             || duty["finalBlock"] != reward["gc2Execution"]["minimalApproval"]["finalBlock"])
         {
             return Err(error("duty differs from the selected Original, work or Final"));
@@ -96,7 +107,7 @@ pub(super) fn attach(jobs: &mut [Value], rewards: &[Value], service: Option<&Val
             "custodyPhase":custody["phase"], "rewardStatus":reward["gc2Reward"]["status"],
             "maturityBlock":maturity["maturityBlock"], "maturityDaa":maturity["maturityDaa"],
             "quoteDeadlineDaa":economics["quoteDeadlineDaa"], "liabilityUntilDaa":economics["liabilityUntilDaa"],
-            "resumeCondition":reward["resumeCondition"],
+            "waitReason":reward["waitReason"],"resumeCondition":reward["resumeCondition"],
             "service":{
                 "importEpoch":review["importEpoch"],"virtualGeneration":review["virtualGeneration"],
                 "nativePostStateRoot":review["nativePostStateRoot"],"selectedBlock":review["selectedBlock"], "recipient":review["recipient"], "status":share["status"],
@@ -208,12 +219,23 @@ mod tests {
         assert!(attach(&mut jobs, &[row.clone(), row], None).is_err());
     }
     #[test]
+    fn failed_review_never_resumes_at_final_or_another_claim() {
+        let released = json!({"waitReason":"review-terminal","resumeCondition":"retain-original-and-reconcile-liabilities"});
+        assert_eq!(award_wait(&released, false), (Some("review-terminal"),"retain-original-and-reconcile-liabilities"));
+        let missing = json!({"waitReason":"old-incomplete"});
+        assert_eq!(award_wait(&missing, false), (None,"selected-final"));
+        assert_eq!(award_wait(&Value::Null, true), (None,"selected-award"));
+    }
+
+    #[test]
     fn duties_bind_one_original_and_do_not_survive_a_missing_publication() {
         let duty = json!({"claim":"a","work":"work","originalBlock":"source","finalBlock":null,
+            "close":"c","slot":"9007199254740993","reservation":"r",
             "originalDeadlineDaa":"18446744073709551615","waitReason":"review-approval"});
-        let mut job = json!({"claim":"a","originalBlock":"source","status":"awaitingAward","reviewDuty":duty});
+        let mut job = json!({"claim":"a","originalBlock":"source","status":"awaitingAward","reviewDuty":duty,
+            "close":"c","slot":9007199254740993u64,"reservation":"r"});
         let reward = json!({"claim":"a","status":"awaitingAward","gc2Execution":{"workKey":"work"}});
-        for key in ["claim","work","originalBlock","finalBlock"] {
+        for key in ["claim","work","originalBlock","finalBlock","close","slot","reservation"] {
             let mut mixed = job.clone();
             mixed["reviewDuty"][key] = json!("other");
             assert!(attach(std::slice::from_mut(&mut mixed),std::slice::from_ref(&reward),None).is_err());
