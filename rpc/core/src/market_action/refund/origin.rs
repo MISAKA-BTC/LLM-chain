@@ -5,6 +5,36 @@ use kaspa_consensus_core::palw_fork_choice_rule_e_leaf_v3::{PALW_FORK_CHOICE_LEA
 use payment::{Position, Request};
 use std::io::ErrorKind::{InvalidData, WouldBlock};
 
+pub const EXPIRY_VIEW: &str = "moe3-order-expiry-v1";
+
+/// Search results are hints. The candidate must be reopened as an
+/// actual adjacent state transition by the origin reader.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct ExpiryPage {
+    pub request: Request,
+    pub epoch: u64,
+    pub generation: u64,
+    pub block: Hash64,
+    pub found: bool,
+}
+
+impl ExpiryPage {
+    pub fn encode(self) -> io::Result<Value> {
+        Ok(json!({"kind":EXPIRY_VIEW,"page":hex::encode(borsh::to_vec(&self)?)}))
+    }
+    pub fn decode(doc: &Value) -> io::Result<Self> {
+        let raw = doc["page"].as_str().ok_or(InvalidData)?;
+        if raw.len() != 546 {
+            return Err(InvalidData.into());
+        }
+        let page: Self = borsh::from_slice(&hex::decode(raw).map_err(|_| InvalidData)?)?;
+        if page.encode()? != *doc || page.block == Hash64::default() || !page.found && page.block == page.request.start {
+            return Err(InvalidData.into());
+        }
+        Ok(page)
+    }
+}
+
 pub const VIEW: &str = "moe3-order-refund-origin-v1";
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -25,6 +55,7 @@ pub struct Origin {
     pub lots: u64,
     pub amount: u64,
     pub deferred: bool,
+    pub expiry: Option<(u64, u64, u64)>,
 }
 
 fn n(v: &Value) -> Option<u64> {
@@ -77,7 +108,20 @@ impl Origin {
         let cost = |lots: u64| lots.checked_mul(unit);
         let Some(held) = cost(self.lots) else { return false };
         let same = row["buy"] == self.buy && id(&row["owner"]) == Some(self.owner) && id(&row["model"]) == Some(self.model);
+        if (row["status"] == "expired") != self.expiry.is_some() {
+            return false;
+        }
         match row["status"].as_str() {
+            Some("expired") => {
+                same && self.buy
+                    && self.event == q.start
+                    && self.amount == held
+                    && row["cancelBlock"].is_null()
+                    && row["cancelTransaction"].is_null()
+                    && n(&row["tick"]) == Some(self.tick)
+                    && n(&row["unfilledLots"]) == Some(self.lots)
+                    && n(&row["releasedSompi"]).and_then(|s| s.checked_sub(n(&row["priceImprovementSompi"])?)) == Some(held)
+            }
             Some("cancelled") => {
                 if id(&row["cancelBlock"]) != Some(q.start)
                     || id(&row["cancelTransaction"]) != Some(self.event)
@@ -120,6 +164,7 @@ impl Origin {
         row: &Value,
         queued: Option<(PalwPayoutV2, Position)>,
         blue: u64,
+        expiry_clock: Option<(u64, u64)>,
     ) -> io::Result<Self> {
         if old["status"] == "not-found" {
             return Err(WouldBlock.into());
@@ -154,7 +199,22 @@ impl Origin {
             }
             _ => return Err(InvalidData.into()),
         };
-        let event = id(if closed { &row["clearing"]["receipt"] } else { &row["cancelTransaction"] }).ok_or(InvalidData)?;
+        let expiry = if row["status"] == "expired" {
+            let (daa, elapsed) = expiry_clock.ok_or(InvalidData)?;
+            let deadline = n(&old["deadlineDaa"]).ok_or(InvalidData)?;
+            let expires = n(&old["expiresMs"]).ok_or(InvalidData)?;
+            if old["status"] == "open" || daa <= deadline && elapsed <= expires {
+                return Err(InvalidData.into());
+            }
+            Some((deadline, expires, elapsed))
+        } else {
+            None
+        };
+        let event = if expiry.is_some() {
+            request.start
+        } else {
+            id(if closed { &row["clearing"]["receipt"] } else { &row["cancelTransaction"] }).ok_or(InvalidData)?
+        };
         let result = Self {
             request,
             epoch,
@@ -172,6 +232,7 @@ impl Origin {
             lots,
             amount,
             deferred,
+            expiry,
         };
         if !result.matches(row) {
             return Err(InvalidData.into());
@@ -205,6 +266,7 @@ mod tests {
             lots: 3,
             amount: 3000,
             deferred: true,
+            expiry: None,
         };
         let row = json!({"orderId":h(3),"status":"cancelled","cancelBlock":h(2),"cancelTransaction":h(7),"owner":h(9),
             "model":h(8),"buy":true,"tick":"10","unfilledLots":"3","releasedSompi":"3400","priceImprovementSompi":"400"});
@@ -235,6 +297,7 @@ mod tests {
                 &row,
                 Some((PalwPayoutV2 { payload, amount }, Position::Deferred(score))),
                 12,
+                None,
             )
         };
         assert_eq!(make(&old, h(9), 3000, 12).unwrap(), data);
@@ -253,6 +316,43 @@ mod tests {
             bad[k] = v;
             assert!(!data.matches(&bad))
         }
+    }
+
+    #[test]
+    fn expiry_needs_a_selected_edge_strictly_after_either_original_deadline() {
+        let (data, mut row) = sample();
+        row["status"] = json!("expired");
+        row["cancelBlock"] = Value::Null;
+        row["cancelTransaction"] = Value::Null;
+        let old = json!({"orderId":h(3),"status":"partial","owner":h(9),"model":h(8),"buy":true,"tick":10,
+            "remainingLots":3,"heldSompi":3000,"deadlineDaa":91,"expiresMs":200});
+        let make = |clock| {
+            Origin::new(
+                data.request,
+                11,
+                22,
+                h(4),
+                Opening { inner_root: h(5), leaf: vec![] },
+                Opening { inner_root: h(6), leaf: vec![] },
+                &old,
+                &row,
+                Some((PalwPayoutV2 { payload: h(9), amount: 3000 }, Position::Deferred(12))),
+                12,
+                clock,
+            )
+        };
+        assert!(make(None).is_err());
+        assert!(make(Some((91, 200))).is_err());
+        for clock in [(92, 200), (91, 201)] {
+            let edge = make(Some(clock)).unwrap();
+            assert_eq!(edge.event, data.request.start);
+            assert!(edge.matches(&row));
+            assert_eq!(edge.amount, 3000);
+        }
+        let page = ExpiryPage { request: data.request, epoch: 11, generation: 22, block: h(4), found: false };
+        assert_eq!(ExpiryPage::decode(&page.encode().unwrap()).unwrap(), page);
+        let stuck = ExpiryPage { block: data.request.start, ..page };
+        assert!(ExpiryPage::decode(&stuck.encode().unwrap()).is_err());
     }
 
     #[test]

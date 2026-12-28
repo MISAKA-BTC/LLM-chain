@@ -285,7 +285,7 @@ async fn follow(
 
 fn unavailable(e: &RpcError) -> Option<&'static str> {
     if matches!(e, RpcError::General(msg) | RpcError::RpcSubsystem(msg)
-        if msg.contains("unknown view 'moe3-order-refund-origin-v1' (fence-schedule,") || msg.contains("unknown view 'moe3-refund-payment-v1' (fence-schedule,"))
+        if msg.contains("unknown view 'moe3-order-expiry-v1' (fence-schedule,") || msg.contains("unknown view 'moe3-order-refund-origin-v1' (fence-schedule,") || msg.contains("unknown view 'moe3-refund-payment-v1' (fence-schedule,"))
     {
         return Some("unsupported");
     }
@@ -405,17 +405,17 @@ mod tests {
 
     #[test]
     fn order_route_checks_the_origin_root_and_stage_even_at_the_selected_tip() {
-        let (q,mut page,_)=sample();
-        let route=Route{child:None,tip:q.accepting,..Route::from(q)};
-        page.request.tip=route.tip;
+        let (q, mut page, _) = sample();
+        let route = Route { child: None, tip: q.accepting, ..Route::from(q) };
+        page.request.tip = route.tip;
         page.steps.truncate(1);
-        page.end=End::AtTip;
-        let check=|r,root,stage:Option<bool>|Cursor::new(route).check(&page,r,root,80,stage);
-        assert!(check(route,h(22),Some(true)).is_ok());
-        assert!(check(route,h(22),None).is_ok());
-        assert!(check(route,h(22),Some(false)).is_err());
-        assert!(check(route,h(26),Some(true)).is_err());
-        assert!(check(Route{transaction:h(88),..route},h(22),Some(true)).is_err());
+        page.end = End::AtTip;
+        let check = |r, root, stage: Option<bool>| Cursor::new(route).check(&page, r, root, 80, stage);
+        assert!(check(route, h(22), Some(true)).is_ok());
+        assert!(check(route, h(22), None).is_ok());
+        assert!(check(route, h(22), Some(false)).is_err());
+        assert!(check(route, h(26), Some(true)).is_err());
+        assert!(check(Route { transaction: h(88), ..route }, h(22), Some(true)).is_err());
     }
 
     #[test]

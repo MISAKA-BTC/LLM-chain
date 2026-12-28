@@ -1,6 +1,6 @@
 use super::*;
 use crate::market_order::Publication;
-use refund::origin::{Origin, VIEW as ORIGIN};
+use refund::origin::{EXPIRY_VIEW, ExpiryPage, Origin, VIEW as ORIGIN};
 
 fn number(v: &Value) -> RpcResult<u64> {
     v.as_str().and_then(|s| s.parse().ok()).ok_or_else(corrupt)
@@ -71,11 +71,52 @@ async fn origin(client: &(impl RpcApi + ?Sized), request: Request, daa: u64) -> 
     Ok(data)
 }
 
+async fn expiry(
+    client: &(impl RpcApi + ?Sized),
+    mut request: Request,
+    daa: u64,
+    epoch: u64,
+    generation: u64,
+) -> RpcResult<Request> {
+    let mut seen = BTreeSet::new();
+    for _ in 0..64 {
+        if !seen.insert(request.start) {
+            return Err(corrupt());
+        }
+        let reply = client
+            .get_palw_fence_schedule(GetPalwFenceScheduleRequest {
+                view: EXPIRY_VIEW.into(),
+                key: request.encode().map_err(|_| corrupt())?,
+            })
+            .await?;
+        if !reply.available || !reply.found {
+            return Err(missing());
+        }
+        if reply.now_daa != daa || reply.view_json.len() > 640 {
+            return Err(corrupt());
+        }
+        let Unique(doc) = serde_json::from_str(&reply.view_json).map_err(|_| corrupt())?;
+        let page = ExpiryPage::decode(&doc).map_err(|_| corrupt())?;
+        if page.request != request {
+            return Err(corrupt());
+        }
+        if page.epoch != epoch || page.generation != generation {
+            return Err(changed());
+        }
+        request.start = page.block;
+        if page.found {
+            return Ok(request);
+        }
+    }
+    Err(missing())
+}
+
 async fn from_order(client: &(impl RpcApi + ?Sized), doc: &Value, request: Request, epoch: Option<u64>) -> RpcResult<Value> {
     let row = &doc["latest"]["row"];
     let epoch = epoch.ok_or_else(missing)?;
     let generation = number(&doc["generation"])?;
     let daa = number(&doc["daa"])?;
+    let request = if row["status"] == "expired" { expiry(client, request, daa, epoch, generation).await? } else { request };
     let data = origin(client, request, daa).await?;
     if data.epoch != epoch || data.generation != generation {
         return Err(changed());
@@ -120,10 +161,17 @@ async fn from_order(client: &(impl RpcApi + ?Sized), doc: &Value, request: Reque
             signer: data.owner,
         };
         let cut = Cut { epoch, generation, root: data.after };
-        let due = json!({"cause":row["status"],"event":data.event,"model":data.model,"beforeRoot":data.before,
+        let mut due = json!({"cause":row["status"],"event":data.event,"model":data.model,"beforeRoot":data.before,
             "sompi":data.amount.to_string(),"allocationDaa":h.daa_score.to_string(),
             "stage":if data.deferred {"deferred"} else {"coinbaseQueue"},
             "limitTick":data.tick.to_string(),"reservedLots":data.lots.to_string()});
+        if let Some((deadline, expires, elapsed)) = data.expiry {
+            if h.daa_score <= deadline && elapsed <= expires {
+                return Err(corrupt());
+            }
+            due["expiry"] =
+                json!({"deadlineDaa":deadline.to_string(),"expiresMs":expires.to_string(),"elapsedMs":elapsed.to_string()});
+        }
         progress(client, route, cut, daa, h.blue_score, due).await?
     };
     if origin(client, request, daa).await? != data {
@@ -142,6 +190,7 @@ pub(crate) async fn order_payment(
 ) -> RpcResult<Value> {
     let row = &doc["latest"]["row"];
     let start = match row["status"].as_str() {
+        Some("expired") if row["buy"] == true => &doc["tip"],
         Some("cancelled") if row["buy"] != false => &row["cancelBlock"],
         Some("closed") if row["buy"] == true && number(&row["releasedSompi"])? != 0 => &row["clearing"]["block"],
         _ => return Ok(Value::Null),
@@ -149,8 +198,10 @@ pub(crate) async fn order_payment(
     let request =
         Request { tip, start: id(start).map_err(|_| corrupt())?, transaction: id(&doc["order"]).map_err(|_| corrupt())? };
     match from_order(client, doc, request, publication.epoch).await {
-        Err(e) if unavailable(&e).is_some() => Ok(json!({"orderId":request.transaction,"allocationBlock":request.start,
-            "cause":row["status"],"progress":null,"reason":unavailable(&e)})),
+        Err(e) if unavailable(&e).is_some() => {
+            Ok(json!({"orderId":request.transaction,"allocationBlock":(row["status"]!="expired").then_some(request.start),
+            "cause":row["status"],"progress":null,"reason":unavailable(&e)}))
+        }
         other => other,
     }
 }
