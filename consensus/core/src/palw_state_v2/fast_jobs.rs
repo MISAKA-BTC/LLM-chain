@@ -470,6 +470,40 @@ impl RewardReservation {
     }
 }
 
+// Both the single-offer quote and the pending-owner projection must
+// start from the same selected pool. Only the accepting fold may create
+// the first pool on an activation edge, or roll it into another epoch.
+fn selected_job_budget<'p, 's>(
+    params: &'p Params,
+    state: &'s PalwChainStateV2,
+    candidate_daa: u64,
+) -> io::Result<(&'s PalwBondBudgetStateV1, &'p PalwBondBudgetMirrorV1)> {
+    let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
+        return Err(invalid("missing FastJob consensus bundle"));
+    };
+    let mirror = bundle.state.bond_budget().ok_or_else(|| invalid("missing FastJob budget policy"))?;
+    let budget = state.bond_budget().ok_or_else(|| invalid("missing selected FastJob budget"))?;
+    let parent = state.last_point().ok_or_else(|| invalid("missing selected Job parent"))?;
+    check_parent_allocation(budget, mirror, bundle.state.first_exec_at(candidate_daa), parent.daa_score)?;
+    Ok((budget, mirror))
+}
+
+fn check_parent_allocation(
+    budget: &PalwBondBudgetStateV1,
+    mirror: &PalwBondBudgetMirrorV1,
+    active: Option<crate::palw_bond_budget_v1::first_exec::Schedule>,
+    parent_daa: u64,
+) -> io::Result<()> {
+    let Some(schedule) = active else { return Ok(()) };
+    if !schedule.active_at(parent_daa) {
+        return Err(ClaimCapacityHold::AllocationRoll.into_error());
+    }
+    if !crate::palw_bond_budget_v1::first_exec::current_pool(budget, mirror, parent_daa) {
+        return Err(invalid("missing selected first EXEC allocation"));
+    }
+    Ok(())
+}
+
 /// Read-only native funding, reward reservation, Court capacity and exact initial-byte preflight for
 /// one prospective Job at its exact selected source. This returns no admission
 /// token, reserves no funds and cannot prove a multi-Job or future horizon.
@@ -503,20 +537,7 @@ pub fn preflight_unsigned(
         }
     }
     check_initial_stock_parts(state,&row,snapshot.as_ref(),fee.as_ref()).map_err(unsigned_hold)?;
-    let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
-        return Err(invalid("missing FastJob consensus bundle"));
-    };
-    let mirror = bundle.state.bond_budget().ok_or_else(|| invalid("missing FastJob budget policy"))?;
-    let budget = state.bond_budget().ok_or_else(|| invalid("missing selected FastJob budget"))?;
-    if let Some(schedule) = bundle.state.first_exec_at(point.daa_score) {
-        let parent = state.last_point().ok_or_else(|| invalid("missing selected Job parent"))?;
-        if !schedule.active_at(parent.daa_score) {
-            return Err(ClaimCapacityHold::AllocationRoll.into_error());
-        }
-        if !crate::palw_bond_budget_v1::first_exec::current_pool(budget, mirror, parent.daa_score) {
-            return Err(invalid("missing selected first EXEC allocation"));
-        }
-    }
+    let (budget, mirror) = selected_job_budget(params, state, point.daa_score)?;
     RewardReservation::new(&row, row.id(), capital, ask).ok_or_else(|| invalid("FastJob deadline overflow"))?.preview(budget, mirror)
 }
 
@@ -1016,7 +1037,7 @@ impl NativeWireScanV1 for JobPhaseV1 {
 }
 crate::palw_native_resource_v1::native_struct!(AcceptedJobOfferV1;offer,accepted,accepted_clock_ms,reward_reservation,reserved_reward_sompi,fee_source_amount,fee_payer,phase,original_fee_paid,original_fee_released);
 crate::palw_native_resource_v1::wire::wire_struct!(AcceptedJobOfferV1;JobOfferV1,PalwBlockContextV2,u64,Hash64,u64,u64,Hash64,JobPhaseV1,Option<Hash64>,bool);
-crate::palw_native_resource_v1::native_struct!(VerifiedJobAdmission;shared_job_capacity,expected_parent,receipt,capital,ask,review_snapshot,review_fee);
+crate::palw_native_resource_v1::native_struct!(VerifiedJobAdmission;shared_job_capacity,expected_parent,registration_from,admission_block,receipt,capital,ask,review_snapshot,review_fee);
 
 crate::palw_native_resource_v1::native_struct!(PalwBudgetAskV1;block_units,reward_sompi,final_weight,liability_sompi);
 
@@ -1129,6 +1150,28 @@ mod reward_tests {
         let spent = budget.clone();
         assert!(matches!(hold(request.preview(&budget, &mirror)), ClaimCapacityHold::Reward { .. }));
         assert_eq!(budget, spent);
+    }
+
+    #[test]
+    fn unsigned_and_cumulative_admission_require_the_same_selected_first_pool() {
+        use crate::palw_bond_budget_v1::first_lead::Policy;
+        let (mirror, mut budget, request) = fixture();
+        let card = Policy {
+            activation: 0, epoch_daa: 720, epoch_reward_limit: 100, dedicated_leads: 1,
+            dedicated_reward: 5, lead_reward: 5, lifetime_daa: 720, budget_digest: mirror.policy.digest(),
+        };
+        let terms = first_exec::GenesisExec { activation_daa: request.daa, reward_sompi: 5, slots: 2 };
+        let active = Some(first_exec::Schedule::Genesis(terms, card));
+        check_parent_allocation(&budget, &mirror, None, request.daa - 1).unwrap();
+        assert_eq!(hold(check_parent_allocation(&budget, &mirror, active, request.daa - 1)), ClaimCapacityHold::AllocationRoll);
+        let err = check_parent_allocation(&budget, &mirror, active, request.daa).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        first_exec::prefunded_listing_for_test(&mut budget, request.model, 5);
+        let before = budget.clone();
+        check_parent_allocation(&budget, &mirror, active, request.daa).unwrap();
+        resources::check_rewards(&budget, &mirror, &[request]).unwrap();
+        assert!(check_parent_allocation(&budget, &mirror, active, 2160).is_err());
+        assert_eq!(before, budget);
     }
 
     #[test]

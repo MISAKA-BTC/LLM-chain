@@ -304,8 +304,7 @@ impl PalwChainStateV2 {
         let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
             return Err(invalid("missing FastJob consensus bundle"));
         };
-        let mirror = bundle.state.bond_budget().ok_or_else(|| invalid("missing FastJob budget policy"))?;
-        let budget = self.bond_budget().ok_or_else(|| invalid("missing selected FastJob budget"))?;
+        let (budget, mirror) = selected_job_budget(params, self, candidate_daa)?;
         let (lock_parent, _, locks) = native.palw_locked_bond_outpoints_with_point_v1().map_err(io::Error::other)?;
         if lock_parent != parent.block {
             return Err(io::ErrorKind::WouldBlock.into());
