@@ -1592,3 +1592,9 @@ API review、gpt-6.3-astra high、合成例、完了。入力・出力・出力�
 4c36e442cd。T13の明示設定で、[生成側の時計照合](../../kaspad/src/palw_round_producer/realtime/clock.rs)と[合意側の座標計算](../../consensus/src/consensus/exec_carrier.rs)が同じ exec_round_slot を使う。予定表と選択親の時計で対象外と判定できる枠は許可履歴を開かず保留する。合意インスタンス、親、候補DAA、公開世代が一致するときだけ直近の時計値を再利用する。期限と同期状態は毎回照合し、対象になり得る枠では従来の生成権確認を必ず行う。時計取得不能時は既存の読取待ちに戻す。
 
 [観測と再開条件](../devnet/t13-market-rewards.md#exec-clock-hold)。保護枠、選択時計が進まない区間、権利や収録容量の不足は引き続き供給を制約する。毎秒の連続生成は未達。公開発効条件、生成権、署名、合意時計は変更していない。
+
+### 2026-12-28　RFC-0014・0016　注文の再選択、予約と売り手支払い
+
+- ec483c16a9　[注文の連番と期](../../consensus/core/src/palw_state_v2/moe3_order/provisional.rs)を[EXEC補充](../../mining/src/manager/exec_refill.rs)と[最終候補](../../kaspad/src/palw_round_producer/realtime.rs)で共用。注文の期が一致しない連番で再選択しない。期を持たないPOSITION、UTXOの入力関係、連続板での取消優先を維持する。
+- 99522d60ea　[予約の変更](../../consensus/core/src/palw_state_v2/moe3_order/batch/reservations.rs)を注文ごとに4行と買い手用1行で検査し、成功時だけまとめて反映する。連続板では同じ期限走査中の検査済み時計を市場単位で共有する。旧契約、個別の期限、巻戻し順を維持する。性能は未実測。
+- 9b33d01652　[売り手支払](../../consensus/core/src/palw_state_v2/moe3_order/batch/seller.rs)をCourt市場v3・v4の清算記録と連続板の約定に結合。CLIの一括注文照会は選択したCourt・P2と注文板を照合し、新方式だけ sellerPayoutScheme に market-seller-v1 を返す。単独の旧市場には変更を遡及しない。同じDAAで旧キーが重なる条件は旧版で引き続き区別できない。公開発効・実支払・既存網での被害有無は未確認。[検証担当への引継ぎ](../devnet/t13-market-rewards.md#seller-payment-tail)。
