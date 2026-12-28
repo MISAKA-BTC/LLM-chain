@@ -8963,3 +8963,10 @@ LLMarketのRust 41ファイル・CJS 1ファイル、StudioのRust 2ファイル
 85414ac59d から 90a635bc7b、bc23eeead7、887e169758、6be1fda371。Studio 3842a4e は変更なし。[実装と制約](docs/maintenance/t13-rfc-implementation.md#integration-65)、[検証への引継ぎ](docs/devnet/t13-market-rewards.md#market-65)、[②向けのB04・B05・B08の分担](docs/maintenance/t13-job-resources-goal.md)。6c62364109 は統合済み。非支払資源と支払の一括確保を未接続とする。
 
 Rust 19ファイルの構文、差分を静的確認。test属性の純増14件。合成例のGPT APIは4件完了、入力1,130、出力4,679（推論944込み）、計5,809、推定0.196200米ドル。各SHA256と採否は ../evidence/integrated-operations65/ 配下の notes.md に保存。型検査、ビルド、回帰実行、実DB操作、署名、送金、公開発効、配備、pushなし。全20 RFCの採点は更新していない。
+
+## 2026-12-28　統合66とCodex④の再開
+
+基点2a807b6ce0。d277e9f415で[④の再開仕様](docs/maintenance/t13-model-first-exec-goal.md)を作成。前回の1191ab4899は統合済み。B01〜B03・B06は④、B04は②。両者の専用作業ツリーと③の変更は保持。
+[実装表](docs/maintenance/t13-rfc-implementation.md#integration-66)にプール1288928041、市場3454f83dd4、TB1配送8de0b5e72c、BASE起動75a736edbdを記録。[次会期の観測点](docs/devnet/t13-market-rewards.md#market-66)を追加。Rust16ファイルの構文と差分を静的確認。回帰コード10件追加。型検査、ビルド、試験実行、実DB、署名、資金操作、公開発効、配備、pushなし。公開値、QF1の保留、実動判定は変更なし。
+
+GPT APIの合成例レビューは主担当と子担当3名で4件完了。入力1,030、出力5,282（推論1,175を含む）、計6,312トークン、推定0.219520米ドル。プレビューの入力ハッシュと各担当の記録を照合。重複なし。採否は ../evidence/integrated-operations66/ の各 notes.md に保存。独立監査は未実施。
