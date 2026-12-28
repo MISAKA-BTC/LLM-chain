@@ -7,6 +7,17 @@
 
 ①のEXEC搬送・市場、②のJob資源予約、③の外部クライアントは変更対象外。公開保留を維持し、型検査・ビルド・全46項目の実動判定は統合後の別担当へ渡す。
 
+## 2026-12-28　T13 旧資産の移行と独立復旧　Codex②
+
+[担当仕様](docs/maintenance/t13-codex2-asset-recovery-goal.md)。分岐元 `codex/t13-integrated` の `9e92152c714c5015f433e372cc01d23c3df71023`、専用 `codex/t13-asset-recovery`。前回分と④を含む。RFC-0001 §10.3〜10.6・§11、RFC-0020 §11〜12と元契約を優先。通常UTXOのML-DSA-87とAccount/EVMのFalcon、隔離限定の親目録V1・復旧手数料V1・票搬送V2、旧契約精算を分ける。公開定義・値・資料がない入口は閉じて不足を記録する。
+
+| 担当 | 共有箇所・対象関数 | 接続と回帰 |
+|---|---|---|
+| 旧資産 | misaka/evm/core/src の pq_assets・eligible・register_for_mode、consensus/core の pq_fence/precut 以下の目録・移行 | 認証済み親、権利単位の本人同意と新鍵、無同意凍結・資料不足・一回移行 |
+| 所有者 | crypto/pq-auth/src/account の Terms::enroll・Selected::apply・recover、recovery_fee/transport_v2/owner、consensus/src/model/stores/isolated_recovery_v2 の Ledger・履歴・notice・spend | 停止、申請・取消・失効・確定、nonce・原期限・後継支出、保存と復元 |
+| 費用 | consensus/core の pq_accounts/native/recovery_fee（上記ownerを除く）の verify・apply、transaction_validator の隔離受付、virtual_processor/utxo_validation/recovery_funds の preflight | 所有者・支払者、入力拘束・釣銭・Mass・検証上限と費用の同時反映 |
+| 主担当 | consensus/core の pq_accounts・wallet・falcon・native、consensus/src の consensus/mod.rs 読取、virtual_processor の pq_enrollment・utxo_validation と選択受理・復元、必要な通常入口 | Falcon通常認可・移行受領・後継支出、選択親と状態root、統合確認、①③への引継ぎ。市場順序・GC2・外部RPCは維持 |
+
 ## 2026-12-28　T13 モデル認可と初回有償EXEC　Codex④
 
 専用 `codex/t13-model-first-exec` の基点 `d277e9f415` から実装終端 `725fb8b757`。[通常経路、保存・復元、回帰39件と引継ぎ](docs/maintenance/t13-model-first-exec-handoff.md)。Genesisと追加認可、登録待ち、同時上場、共同Ready、初回専用額・通常額の振替と一回消費、停止・復旧、再編とPruned IBDの履歴照合を対象とする。②の個別Job資源予約とは別に管理する。
