@@ -158,7 +158,7 @@ impl PalwPanelService {
                         let _execution = execution;
                         let mut found = None;
                         for path in paths {
-                            let Ok(material) = std::fs::read(&path) else { continue };
+                            let Ok(material) = crate::palw_retention::read_retained(&path) else { continue };
                             if let Ok(event) =
                                 backend.disclose_tir_selected_event_v1(&material, &header, coordinate.row, coordinate.tile, maximum)
                             {
@@ -256,7 +256,7 @@ impl PalwPanelService {
                     let (material, _) = palw_da_material_v1(
                         backend.as_ref(),
                         &claim_facts,
-                        paths.into_iter().filter_map(|p| std::fs::read(p).ok()),
+                        paths.into_iter().filter_map(|p| crate::palw_retention::read_retained(p).ok()),
                         |bytes| palw_da_keep_remade_v1(&foreign, &claim, bytes),
                     )?;
                     let capture = match &material {

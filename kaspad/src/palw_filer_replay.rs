@@ -1460,6 +1460,7 @@ impl PalwPanelService {
         materials: &HashMap<Hash64, Vec<Vec<u8>>>,
         current_daa: u64,
     ) -> Result<tokio::task::JoinHandle<PalwReplayRunV1>, PalwReplayStartV1> {
+        let reader = crate::palw_retention::pin_attempt_publication(duty.claim_id);
         let retained = self.config.retention_dir.join("foreign").join(format!("{}.material", duty.claim_id));
         let pool = materials.get(&duty.claim_id).map(Vec::as_slice).unwrap_or_default();
         let retained_exists = retained.is_file();
@@ -1532,6 +1533,7 @@ impl PalwPanelService {
         // this is traced rather than said: the run's outcome is what the operator reads.
         trace!("[{PALW_PANEL}] claim {claim_id}: a replay filer run starts off the loop (P2-8b)");
         Ok(tokio::task::spawn_blocking(move || {
+            let _reader = reader;
             palw_replay_filer_run_v1(
                 backend.as_ref(),
                 input,

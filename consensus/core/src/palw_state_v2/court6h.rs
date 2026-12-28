@@ -41,6 +41,41 @@ fn bad(why: impl std::fmt::Display) -> PalwStateV2Error {
 fn key(prefix: &[u8], claim: Hash64) -> Vec<u8> {
     [prefix, claim.as_byte_slice()].concat()
 }
+
+/// Reversible Original and Court journal rows still own their captures even
+/// on a sibling where the current selected ledger has no such Original.
+pub fn retained_claim_from_delta(table: u8, raw: &[u8]) -> io::Result<Option<Hash64>> {
+    if table != TABLE {
+        return Ok(None);
+    }
+    for prefix in [CONTRACT, FINAL, TERMINAL, RELEASE, PUBLIC_WINDOW, NOTICE, b"R"] {
+        if let Some(id) = raw.strip_prefix(prefix) {
+            return Ok(Some(Hash64::from_bytes(id.try_into().map_err(|_| invalid())?)));
+        }
+    }
+    Ok(None)
+}
+
+impl PalwChainStateV2 {
+    pub fn retained_original_checked(&self, claim: Hash64) -> io::Result<Option<(Hash64, u64)>> {
+        let Some(route) = self.kernel_route.as_ref() else { return Ok(None) };
+        read(route, b"R", claim)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn reversible_material_keys_include_original_and_release_but_exclude_clock() {
+    let id = Hash64::from_bytes([13; 64]);
+    for prefix in [CONTRACT, FINAL, TERMINAL, RELEASE, PUBLIC_WINDOW, NOTICE, b"R"] {
+        let encoded = key(prefix, id);
+        assert_eq!(retained_claim_from_delta(TABLE, &encoded).unwrap(), Some(id));
+        assert!(retained_claim_from_delta(TABLE, &encoded[..encoded.len() - 1]).is_err());
+        assert_eq!(retained_claim_from_delta(TABLE - 1, &encoded).unwrap(), None);
+    }
+    assert_eq!(retained_claim_from_delta(TABLE, CLOCK).unwrap(), None);
+}
+
 fn read<T: BorshDeserialize>(route: &PalwKernelRouteStateV1, prefix: &[u8], claim: Hash64) -> io::Result<Option<T>> {
     route.aux.get(&(TABLE, key(prefix, claim))).map(|raw| borsh::from_slice(raw)).transpose()
 }

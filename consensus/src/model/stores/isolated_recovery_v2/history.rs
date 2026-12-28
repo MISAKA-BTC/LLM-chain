@@ -79,7 +79,7 @@ impl Journal {
         source: RegisteredHistory<'_>,
         suffix: &[(Origin, &Transaction)],
         spends: &[(Origin, &Transaction)],
-        mut validate: impl FnMut(&State, &UtxoCollection, Origin, &Transaction) -> io::Result<Effect>,
+        mut validate: impl FnMut(&State, &UtxoCollection, Origin, &Transaction) -> io::Result<Replayed<Effect>>,
     ) -> io::Result<(Enrollment, State, UtxoCollection, repair::Audit)> {
         let sequence = self.db.latest_sequence_number();
         let prefix = source.committee;
@@ -99,7 +99,7 @@ impl Journal {
             if state.successor().is_some() || origin.accepting != origin.carrier || !is_frame(tx) {
                 return Err(invalid());
             }
-            let effect = validate(&state, &funds, origin, tx)?;
+            let effect = validate(&state, &funds, origin, tx)?.at(origin)?;
             check(origin, tx, &effect)?;
             audit.observe(self, origin, tx)?;
             self.match_row(origin, previous, &effect)?;
@@ -119,7 +119,7 @@ impl Journal {
     pub fn detach_registration(
         &mut self,
         source: RegisteredHistory<'_>,
-        validate: impl FnMut(&State, &UtxoCollection, Origin, &Transaction) -> io::Result<Effect>,
+        validate: impl FnMut(&State, &UtxoCollection, Origin, &Transaction) -> io::Result<Replayed<Effect>>,
         limit: u64,
     ) -> io::Result<WriteBatch> {
         let (_, _, current, audit) = self.replay_committee(source, &[], &[], validate)?;

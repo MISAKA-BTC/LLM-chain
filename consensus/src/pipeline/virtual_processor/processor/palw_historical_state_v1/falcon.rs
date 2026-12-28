@@ -92,10 +92,7 @@ pub(in super::super) fn walk_fault(error: io::Error) -> PalwStateWalkError {
 
 impl VirtualStateProcessor {
     pub(in super::super) fn falcon_history_profile_v1(&self) -> Option<LaunchRules> {
-        let params = &self.native_redemption_params_v33;
-        params.evm_pq_launch.filter(|rules| {
-            rules.falcon.is_some() && params.t12_pq_rules.is_none() && (params.is_paid_devnet() || params.net.is_mainnet())
-        })
+        kaspa_consensus_core::pq_accounts::fresh_falcon_profile(&self.native_redemption_params_v33)
     }
 
     pub(super) fn check_falcon_edge_v1(&self, parent: &NativeChainStateV1, at: BlockHash, delta: &PalwStateDeltaV2) -> io::Result<()> {

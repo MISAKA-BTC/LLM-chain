@@ -568,6 +568,68 @@ impl PalwChainStateV2 {
     pub fn monetary_material_recovery_needed_v1(&self, root: Hash64) -> bool {
         self.monetary_material_row_v1(root).is_some_and(|r| !r.healthy(self))
     }
+    // Restore the pending or queued leg from the monetary ledger, not a
+    // fee status bit. Coalesced recipient cash can contain unrelated claims.
+    fn check_finite_fee_backing(
+        &self,
+        owner: &PalwMonetaryMaterialRowV1,
+        provider: &PalwMonetaryMaterialProviderV1,
+        fee: &PalwMaterialFeeRowV2,
+    ) -> Result<(), crate::palw_state_v2::PalwStateV2Error> {
+        use crate::palw_bond_budget_v1::{PalwMaterialPaymentV1 as Payment, material_pending_id_v1, material_queue_receipt_id_v1};
+        let bad =
+            || crate::palw_state_v2::PalwStateV2Error::CarriageInconsistent("finite provider fee receipt or backing differs".into());
+        let book = self.material_monetary_ledger_v1().ok_or_else(bad)?;
+        let source = provider.fee_income;
+        let pending = book.material_income.get(&material_pending_id_v1(source));
+        let mut attributed = owner.queued_entitlements.iter().filter(|(_, id)| **id == source);
+        let queued = attributed.next();
+        if !provider.matches_material_income(fee.root)
+            || fee.amount == 0
+            || fee.horizon <= fee.accepted_daa
+            || fee.horizon == u64::MAX
+            || pending.is_some() != matches!(fee.status, PalwMaterialFeeStatusV2::Held)
+            || queued.is_some() != (matches!(fee.status, PalwMaterialFeeStatusV2::ProviderQueued) && !provider.fee_paid)
+            || attributed.next().is_some()
+        {
+            return Err(bad());
+        }
+        let material = match fee.status {
+            PalwMaterialFeeStatusV2::Held => {
+                let row = pending.ok_or_else(bad)?;
+                if row.payment != (Payment::Pending { income: source }) {
+                    return Err(bad());
+                }
+                row
+            }
+            PalwMaterialFeeStatusV2::RefundQueued { queue, receipt } => {
+                let row = book.material_income.get(&receipt).ok_or_else(bad)?;
+                let Payment::Queued { income: None, queue: Some(actual), queued_daa, paid_daa: None, release_daa: None } = row.payment
+                else {
+                    return Err(bad());
+                };
+                if actual != queue
+                    || fee.defaulted_daa.is_none_or(|at| at > queued_daa)
+                    || material_queue_receipt_id_v1(source, queue, queued_daa) != receipt
+                {
+                    return Err(bad());
+                }
+                row
+            }
+            PalwMaterialFeeStatusV2::ProviderQueued if !provider.fee_paid => {
+                // The enclosing covenant scan also checks the exact original
+                // income -> queued income -> receipt identity and payment state.
+                let (id, _) = queued.ok_or_else(bad)?;
+                book.material_income.get(id).ok_or_else(bad)?
+            }
+            _ => return Ok(()),
+        };
+        if material.root != Some(fee.root) || material.amount != fee.amount || material.accepted_daa != fee.accepted_daa {
+            return Err(bad());
+        }
+        Ok(())
+    }
+
     pub fn assert_monetary_material_consistency_v1(
         &self,
         params: &PalwStateParamsV2,
@@ -608,6 +670,7 @@ impl PalwChainStateV2 {
             {
                 return Err(bad("finite fee identity or lifecycle mismatch"));
             }
+            self.check_finite_fee_backing(&owner, provider, &fee)?;
         }
         let mut count = 0usize;
         for ((table, key), bytes) in &route.aux {

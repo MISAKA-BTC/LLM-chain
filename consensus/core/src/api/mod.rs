@@ -1621,6 +1621,18 @@ pub trait ConsensusApi: Send + Sync {
         Ok((pinned, None, "unattributed"))
     }
 
+    /// Local cache only. Under the manager's current-instance guard, after
+    /// a negative recheck, perform a short non-reentrant retirement. No
+    /// network, lock waits, journal sync or consensus calls in the callback.
+    fn palw_with_material_gc_cut_v1(
+        &self,
+        _selected: Option<(Hash64, u64)>,
+        _claims: &[Hash64],
+        _action: &mut dyn FnMut() -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     /// Coherent signed service terms, recovery state and native payment/tail
     /// authority. An unavailable view cannot discharge a provider obligation.
     fn palw_native_material_provider_authority_v3(

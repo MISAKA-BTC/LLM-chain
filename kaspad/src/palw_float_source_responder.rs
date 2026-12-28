@@ -160,9 +160,9 @@ impl PalwPanelService {
                         let binding = context.binding.clone();
                         let job = context.job.clone();
                         tokio::task::spawn_blocking(move || {
-                            use misaka_palw_base0::flat_public_source::{Base0OriginalCaptureFileV1, Base0OriginalCaptureRangeV1};
+                            use misaka_palw_base0::flat_public_source::Base0OriginalCaptureRangeV1;
                             for path in payloads {
-                                let Ok(source) = Base0OriginalCaptureFileV1::open_v1(&path) else { continue };
+                                let Ok(source) = crate::palw_retention::RetainedReader::open_v1(&path) else { continue };
                                 let Ok(source) = Base0OriginalCaptureRangeV1::fp_capture_v1(Arc::new(source), &job) else { continue };
                                 if let Ok(reader) = backend.open_float_public_source_v1(Arc::new(source), &binding) {
                                     return Ok((reader,memory));

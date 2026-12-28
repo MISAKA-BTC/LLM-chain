@@ -6,6 +6,7 @@ use crate::palw_kernel_route_v1::PalwKernelRouteStateV1 as Route;
 use std::{collections::BTreeMap, io};
 
 mod anchors;
+mod cases;
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "inconsistent QF1 Original, replay duty or pending obligation")
@@ -138,10 +139,19 @@ pub(super) fn validate_snapshot(route: &Route) -> io::Result<()> {
         let count = open.entry(ruling.original).or_default();
         *count = count.checked_add(1).ok_or_else(invalid)?;
     }
-    for (k, _) in rows(route, b"X", 65) {
+    for (k, raw) in rows(route, b"X", 65) {
+        cases::relation(raw)?;
         let marker = id(&k[1..])?;
         let ruling = route.aux_row::<Qf1TerminalRuling>(TABLE, &key(b'V', &marker.as_bytes())).ok_or_else(invalid)?;
         original(route, ruling.original)?;
+    }
+    for (k, raw) in rows(route, b"K", 65) {
+        let _: Qf1FilingSource = borsh::from_slice(raw)?;
+        let marker = id(&k[1..])?;
+        let ruling = route.aux_row::<Qf1TerminalRuling>(TABLE, &key(b'V', &marker.as_bytes())).ok_or_else(invalid)?;
+        if !ruling.refuted {
+            return Err(invalid());
+        }
     }
     for (k, raw) in rows(route, b"O", 65) {
         let status: CourtStatus = borsh::from_slice(raw)?;
@@ -155,9 +165,7 @@ pub(super) fn validate_snapshot(route: &Route) -> io::Result<()> {
     // A historical refutation need not have a paid filing. If a receipt
     // exists the Original must not restart in a non-refuted state.
     for (k, _) in rows(route, b"F", 65) {
-        if !route.aux_row::<CourtStatus>(TABLE, &key(b'O', &id(&k[1..])?.as_bytes())).is_some_and(|s| s.refuted) {
-            return Err(invalid());
-        }
+        checked_first_refutation(route, id(&k[1..])?).map_err(|_| invalid())?.ok_or_else(invalid)?;
     }
     // Old contracts without a counter continue to read the coordinates.
     for (k, raw) in rows(route, MATERIAL_PENDING, 72) {
@@ -200,6 +208,7 @@ pub(in crate::palw_state_v2) fn check_delta(
 
 fn replay(route: Option<&Route>, delta: &PalwStateDeltaV2) -> io::Result<anchors::Journal> {
     let mut anchors = anchors::Journal::default();
+    let mut cases = cases::Journal::default();
     let mut changes = BTreeMap::<Hash64, Change>::new();
     let point = &delta.point;
     for entry in &delta.entries {
@@ -207,6 +216,7 @@ fn replay(route: Option<&Route>, delta: &PalwStateDeltaV2) -> io::Result<anchors
         let before = old.as_deref();
         let after = new.as_deref();
         anchors.record(k, before, after)?;
+        cases.record(k, before, after)?;
         match (k.first().copied(), k.len()) {
             (Some(kind @ (b'R' | b'D' | b'A' | b'F')), 65) => {
                 if before.is_some() {
@@ -311,6 +321,7 @@ fn replay(route: Option<&Route>, delta: &PalwStateDeltaV2) -> io::Result<anchors
             return Err(invalid());
         }
     }
+    cases.check(route, point)?;
     Ok(anchors)
 }
 

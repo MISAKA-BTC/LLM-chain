@@ -1479,7 +1479,8 @@ impl VirtualStateProcessor {
             }
             RelayTargetV2::InitialCase { .. } => (NativeRowKey::Assignment(terms.assignment), None),
             RelayTargetV2::Continuation { .. }
-                if terms.funding_purpose == misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::CaseC =>
+                if terms.funding_purpose
+                    != misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::ProverJoin =>
             {
                 use misaka_palw_positive_contract::assignment::rows::AssignmentStatusV2;
                 let assignment_key = NativeRowKey::Assignment(terms.assignment);
@@ -1492,14 +1493,21 @@ impl VirtualStateProcessor {
                 else {
                     return Err(E::Invalid("continuation Assignment kind"));
                 };
-                let AssignmentStatusV2::Consumed { case, .. } = assignment.status else {
-                    return Err(E::Invalid("continuation Assignment was not consumed"));
+                let key = if terms.funding_purpose
+                    == misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::PosterA
+                {
+                    NativeRowKey::AssignmentFunding(terms.assignment)
+                } else {
+                    let AssignmentStatusV2::Consumed { case, .. } = assignment.status else {
+                        return Err(E::Invalid("continuation Assignment was not consumed"));
+                    };
+                    NativeRowKey::Funding(case)
                 };
                 if replay.case_contract_material != Some(assignment.admission_material) {
                     return Err(E::Invalid("continuation differs from its original Assignment material"));
                 }
                 continuation_assignment = Some(assignment);
-                (NativeRowKey::Funding(case), None)
+                (key, None)
             }
             _ => return Err(E::Unavailable("original relay payer contract owner")),
         };
@@ -1619,22 +1627,43 @@ impl VirtualStateProcessor {
                                 .and_then(RelayCaseHistoryRowV2::raw)
                                 .ok_or(E::Invalid("Case funding missing at successor registration"))?;
                             replay.charge(0, 8 * bytes.len() as u64)?;
-                            let NativeRowBody::Funding(account) = NativeRowValue::decode(&contract_key.1, bytes)
-                                .map_err(|_| E::Invalid("successor funding codec"))?
-                                .body
-                            else {
-                                return Err(E::Invalid("successor funding kind"));
-                            };
-                            if account.payer_key != authorization.payer_key {
-                                return Err(E::Invalid("successor payer differs from historical funding key"));
-                            }
-                            kaspa_consensus_core::palw_positive_assignment_funds_v2::check_case_relay_continuation_account_v2(
+                            if terms.funding_purpose
+                                == misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::PosterA
+                            {
+                                let NativeRowBody::AssignmentFunding(account) = NativeRowValue::decode(&contract_key.1, bytes)
+                                    .map_err(|_| E::Invalid("successor funding codec"))?
+                                    .body
+                                else {
+                                    return Err(E::Invalid("successor funding kind"));
+                                };
+                                if account.payer_key != authorization.payer_key {
+                                    return Err(E::Invalid("successor payer differs from historical funding key"));
+                                }
+                                kaspa_consensus_core::palw_positive_assignment_funds_v2::check_assignment_relay_continuation_account_v2(
                                 terms,
                                 assignment,
                                 &account,
                                 replay.origin,
                             )
-                            .map_err(|_| E::Invalid("successor differs from historical Case cursor"))?;
+                            .map_err(|_| E::Invalid("successor differs from historical Assignment cursor"))?;
+                            } else {
+                                let NativeRowBody::Funding(account) = NativeRowValue::decode(&contract_key.1, bytes)
+                                    .map_err(|_| E::Invalid("successor funding codec"))?
+                                    .body
+                                else {
+                                    return Err(E::Invalid("successor funding kind"));
+                                };
+                                if account.payer_key != authorization.payer_key {
+                                    return Err(E::Invalid("successor payer differs from historical funding key"));
+                                }
+                                kaspa_consensus_core::palw_positive_assignment_funds_v2::check_case_relay_continuation_account_v2(
+                                    terms,
+                                    assignment,
+                                    &account,
+                                    replay.origin,
+                                )
+                                .map_err(|_| E::Invalid("successor differs from historical Case cursor"))?;
+                            }
                         } else {
                             let raw = case_row
                                 .as_ref()

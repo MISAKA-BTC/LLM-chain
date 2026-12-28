@@ -587,7 +587,7 @@ impl super::PalwPanelService {
                     let mut built = palw_da_claim_answers_v1(
                         backend.as_ref(),
                         &facts,
-                        paths.iter().filter_map(|p| std::fs::read(p).ok()),
+                        paths.iter().filter_map(|p| crate::palw_retention::read_retained(p).ok()),
                         |bytes| palw_da_keep_remade_v1(&foreign, &claim, bytes),
                         &[unit],
                         0,

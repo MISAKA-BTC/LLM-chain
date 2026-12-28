@@ -1,4 +1,5 @@
 //! Selected-branch RFC-0007 opening, decision and registration rows.
+pub(super) mod retired_index;
 use super::qf1_terminal_court::{TABLE, key};
 use super::*;
 use crate::palw_model_market_v1::moe3::MarketAmounts;
@@ -131,11 +132,11 @@ impl Mad2SignedVote {
 
 impl PalwChainStateV2 {
     pub fn bmr1_retirement(&self, model: Hash64) -> Option<retirement::Record> {
-        self.kernel_route.as_ref()?.aux_row(TABLE, &retirement_key(b"BMR1/retired-model/", model))
+        self.kernel_route.as_ref()?.aux_row(TABLE, &retirement_key(retired_index::MODEL, model))
     }
 
     pub fn retired_artifact(&self, root: Hash64) -> bool {
-        self.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, retirement_key(b"BMR1/retired-root/", root))))
+        self.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, retirement_key(retired_index::ARTIFACT, root))))
     }
 
     pub fn retirement_review(&self, model: Hash64) -> Option<review::Record> {
@@ -1266,8 +1267,8 @@ pub(super) fn apply_retirement(
             ballot.receipts.unissued_budget_sompi)?;
     }
     builder.write_kernel_row(TABLE, key(b'n', &ballot.model.as_bytes()), None)?;
-    builder.write_kernel_row_encoded_v1(TABLE, &retirement_key(b"BMR1/retired-model/", ballot.model), Some(&record))?;
-    builder.write_kernel_row_encoded_v1(TABLE, &retirement_key(b"BMR1/retired-root/", ballot.artifact), Some(&ballot.model))
+    builder.write_kernel_row_encoded_v1(TABLE, &retirement_key(retired_index::MODEL, ballot.model), Some(&record))?;
+    builder.write_kernel_row_encoded_v1(TABLE, &retirement_key(retired_index::ARTIFACT, ballot.artifact), Some(&ballot.model))
 }
 
 pub(super) fn apply_safety(

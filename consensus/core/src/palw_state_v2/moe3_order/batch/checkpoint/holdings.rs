@@ -4,7 +4,7 @@
 use super::*;
 use crate::{
     palw_model_market_v1::PALW_MODEL_SUPPLY_UNITS_V1,
-    palw_state_v2::moe3_migration::{HISTORICAL, PENDING, Progress},
+    palw_state_v2::moe3_migration::{self, CURSOR, HISTORICAL, PENDING, Progress},
     palw_vesting_v1::{palw_reporter_payout_key_v1, palw_vesting_payout_key_v1},
 };
 
@@ -173,9 +173,16 @@ impl PalwChainStateV2 {
             }
         }
         if let Some(route) = &self.kernel_route {
+            if let Some(raw) = route.aux.get(&(TABLE, CURSOR.to_vec())) {
+                let last: Hash64 = borsh::from_slice(raw).map_err(|_| BAD)?;
+                if !self.moe3_legacy_market_pending(last) && !self.moe3_legacy_market_migrated(last) {
+                    return Err(BAD);
+                }
+            }
             for (key, raw) in mdc::rows(route, HISTORICAL) {
                 let model = Hash64::from_bytes(key.try_into().map_err(|_| BAD)?);
                 let old: crate::palw_model_market_v1::PalwModelMarketV1 = borsh::from_slice(raw).map_err(|_| BAD)?;
+                moe3_migration::check_historical_backing(old)?;
                 if !self.moe3_legacy_market_migrated(model)
                     || old.opened_daa > daa
                     || old.position_units.checked_add(old.retired_units).is_none_or(|n| n > PALW_MODEL_SUPPLY_UNITS_V1)
@@ -183,15 +190,20 @@ impl PalwChainStateV2 {
                     return Err(BAD);
                 }
             }
+            let mut pending = false;
             for (key, raw) in mdc::rows(route, PENDING) {
                 let model = Hash64::from_bytes(key.try_into().map_err(|_| BAD)?);
-                borsh::from_slice::<Progress>(raw).map_err(|_| BAD)?;
+                pending = true;
+                borsh::from_slice::<Progress>(raw).map_err(|_| BAD)?.check_holdings(self, model)?;
                 if self.moe3_legacy_market_migrated(model)
                     || self.moe3_market(model).is_some()
                     || self.bmr1_retirement(model).is_some()
                 {
                     return Err(BAD);
                 }
+            }
+            if pending {
+                moe3_migration::check_claim_cursors(self)?;
             }
         }
         // One pass in original (line,holder) order. The unredeemed part
@@ -224,21 +236,36 @@ impl PalwChainStateV2 {
         let mut held = 0u128;
         for (id, row) in &self.vesting {
             let total = row.total_sompi_u128();
+            // The same total can belong to a different Final. Compare the
+            // immutable fields copied by write_vesting_row_at_final while
+            // its claim is retained. A retired claim leaves its original
+            // payees in this row, never derived from today's bond registry.
+            let cap = row.escrowed_reward.checked_sub(row.buyback_bound).ok_or(INVALID)?;
             if *id != row.claim_id
-                || self.claim(id).is_some_and(|claim| !matches!(claim.phase, PalwClaimPhaseV2::Final { .. }))
+                || self.claim(id).is_some_and(|claim| {
+                    !matches!(claim.phase, PalwClaimPhaseV2::Final { final_daa } if final_daa == row.final_daa)
+                        || row.producer_bond != claim.bond
+                        || row.class_id != claim.class_id
+                        || row.execution_root != claim.execution_root
+                        || row.escrowed_reward != claim.escrowed_reward
+                })
                 || row.final_daa > daa
                 || row.expiry_daa < row.final_daa
                 || row.matured_at.is_some_and(|at| at < row.final_daa || at > daa)
-                || total > u128::from(row.escrowed_reward.saturating_sub(row.buyback_bound))
+                || total > u128::from(cap)
                 || self.pending_payout(&palw_vesting_payout_key_v1(id)).is_some()
             {
                 return Err(INVALID);
             }
             held = held.checked_add(total).ok_or(INVALID)?;
         }
-        for (_, row) in self.exec_v2_reward_vesting_iter_v1() {
+        for (id, row) in self.exec_v2_reward_vesting_iter_v1() {
             let total = row.total_sompi_u128();
-            if row.final_daa > daa || total > u128::from(row.allocation_sompi) {
+            if row.final_daa > daa
+                || row.final_daa > row.liability_until
+                || total > u128::from(row.allocation_sompi)
+                || self.vesting.get(id).is_some_and(|native| native.final_daa != row.final_daa)
+            {
                 return Err(INVALID);
             }
             held = held.checked_add(total).ok_or(INVALID)?;

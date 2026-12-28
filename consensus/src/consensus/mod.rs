@@ -611,6 +611,12 @@ impl Consensus {
             kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>("T12 PQ startup", why)
         };
         let mainnet_falcon = kaspa_consensus_core::config::params::pq_fence::mainnet::checked(params).map_err(invalid_pq)?.is_some();
+        if params.t12_pq_rules.is_none()
+            && params.evm_pq_launch.is_some_and(|p| p.falcon.is_some())
+            && kaspa_consensus_core::pq_accounts::fresh_falcon_profile(params).is_none()
+        {
+            return Err(invalid_pq("unapproved fresh Falcon profile"));
+        }
         if mainnet_falcon && !cfg!(feature = "evm") {
             return Err(invalid_pq("Mainnet Falcon requires the EVM executor"));
         }
@@ -4533,34 +4539,31 @@ impl ConsensusApi for Consensus {
         self.material_reorg_pinned(claim, recheck)
     }
 
+    fn palw_with_material_gc_cut_v1(
+        &self,
+        selected: Option<(Hash64, u64)>,
+        claims: &[Hash64],
+        action: &mut dyn FnMut() -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        self.with_material_gc_cut(selected, claims, action)
+    }
+
     fn palw_material_income_hold_until_v1(&self, claim: kaspa_hashes::Hash64) -> Option<u64> {
         let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &self.config.params.palw_consensus_mode
         else {
             return None;
         };
-        let before = self.lkg_virtual_state.load();
-        let active = self.config.params.palw_material_income_active_at(before.daa_score);
-        if !active {
+        let Ok((generation, tip, before)) = self.checked_sink_io_v1() else { return Some(u64::MAX) };
+        if !self.config.params.palw_material_income_active_at(before.daa_score) {
             return None;
         }
-        let complete = || {
-            self.virtual_processor
-                .pruning_import_status()
-                .ok()
-                .and_then(|(session, stable)| (stable && session.active.is_none()).then_some(session.epoch))
-        };
-        let import_before = complete();
-        let snapshot = self.virtual_processor.palw_v2_reader_state(&bundle.state);
-        let after = self.lkg_virtual_state.load();
-        // The general reader may return its old tip when reconstruction fails.
-        // That fallback, an import, or a changing generation cannot authorize
-        // irreversible file deletion. Preserve a healthy snapshot's real None.
+        let epoch = self.material_import_epoch().ok();
+        let snapshot = self.virtual_processor.palw_resident_at_v1(tip);
         palw_material_hold::material_hold_from_snapshot_v1(
-            active,
-            import_before.is_some()
-                && import_before == complete()
-                && before.ghostdag_data.selected_parent == after.ghostdag_data.selected_parent,
-            after.ghostdag_data.selected_parent,
+            true,
+            epoch.is_some() && epoch == self.material_import_epoch().ok()
+                && self.checked_sink_io_v1().is_ok_and(|(v, at, _)| (v, at) == (generation, tip)),
+            tip,
             snapshot,
             |state| state.material_income_hold_until_v1(&bundle.state, claim),
         )

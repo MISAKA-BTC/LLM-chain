@@ -1039,8 +1039,9 @@ fn r2_the_prune_keeps_a_live_liability_claims_files() {
     // Past SEAT-R the pins are the liabilities' too; below it, the live claims as always.
     let sweep = &source()[source().find_code("// R2: past SEAT-R also every claim this seat held a duty on").expect("the sweep")..];
     assert!(
-        sweep.contains_code("if seat_r {")
-            && sweep.contains_code("} else {\n                *self.foreign_pinned.lock().unwrap() = live.clone();")
+        sweep.contains_code("let mut next_pins = if seat_r {")
+            && sweep.contains_code("} else {\n            live.clone()\n        };")
+            && sweep.contains_code("self.foreign_pinned.lock().unwrap().replace(&next_pins);")
     );
 }
 

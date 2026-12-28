@@ -617,14 +617,9 @@ fn find_prover_step(
                 else {
                     return Err(refuse("joined prover has no actual separate purpose account"));
                 };
-                funding.validate_shape().map_err(refuse)?;
-                if funding.consent != *join
-                    || funding.payer_key != role.key
-                    || funding.payer_signature != role.signature
-                    || funding.funding_origin != role.origin
-                    || role.funding.is_none()
-                {
-                    return Err(refuse("joined role actual funding link"));
+                crate::palw_positive_assignment_funds_v2::check_join_owner_v2(a, &role, &funding).map_err(refuse)?;
+                if purpose != AssignedProverUseV2::Frame && funding.current_outpoint.is_none() {
+                    return Err(refuse("drained prover account cannot accept new work"));
                 }
                 (join.service_before_daa, join.max_submitted_bytes)
             }
@@ -710,6 +705,16 @@ impl NativeAssignedCourtV2 {
         };
         let outcome = match &body.operation {
             Op::WitnessCommit { witness, panel_signature, .. } => {
+                let NativeRowBody::Case(current) = required(state, NativeRowKey::Case(pin.case))? else {
+                    return Err(missing());
+                };
+                crate::palw_positive_assignment_funds_v2::remaining_assignment_attempts_v2(
+                    assignment.prover_consent.max_attempts,
+                    assignment.source_consent.budget.witness_attempts,
+                    current.service.budget.witness_attempts.min(material.positive_policy.max_attempts),
+                    current.usage.witness_attempts,
+                )
+                .map_err(refuse)?;
                 let step = find_prover_step(state, assignment, material, witness.author, origin, AssignedProverUseV2::Witness)?
                     .ok_or_else(missing)?;
                 let key = step.key;
@@ -1983,7 +1988,78 @@ fn qualify_checked_worker_payment_v2(
         max_history_frames: policy.max_history_frames,
         payload: transaction.payload.clone(),
     };
-    qualify_assignment_spend_v2(&authorization.before, &authorization, transaction, input_amounts, ctx.daa_score).map_err(refuse)
+    let plan = qualify_assignment_spend_v2(&authorization.before, &authorization, transaction, input_amounts, ctx.daa_score)
+        .map_err(refuse)?;
+    if backing.material().funding_relay.requires_relay() {
+        let predecessor = plan.old.current_outpoint.ok_or_else(missing)?;
+        use misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2;
+        let purpose = RelayFundingPurposeV2::PosterA;
+        let NativeRowBody::FundingRelayAuthorization(old) =
+            required(state, NativeRowKey::FundingRelayAuthorization { funding: predecessor, purpose })?
+        else {
+            return Err(missing());
+        };
+        let NativeRowBody::FundingRelayCustody(prior) =
+            required(state, NativeRowKey::FundingRelayCustody { funding: predecessor, purpose })?
+        else {
+            return Err(missing());
+        };
+        prior.check_pair(&old).map_err(refuse)?;
+        if old.terms.assignment != id
+            || old.payer_key != plan.old.payer_key
+            || old.terms.expected_amount != plan.old.remaining().map_err(refuse)?
+            || prior.binding.is_none_or(|b| {
+                b.original_contract != rooted.assignment.bundle.id()
+                    || b.original_funding != plan.old.original_outpoint
+                    || b.origin != plan.old.last_settlement.map_or(plan.old.funding_origin, |m| m.origin)
+            })
+        {
+            return Err(refuse("Assignment payment lost its bound current package"));
+        }
+        if let Some(funding) = plan.new.current_outpoint {
+            let NativeRowBody::FundingRelayAuthorization(auth) =
+                required(state, NativeRowKey::FundingRelayAuthorization { funding, purpose })?
+            else {
+                return Err(refuse("Assignment continuation needs an accepted PosterA successor relay"));
+            };
+            let NativeRowBody::FundingRelayCustody(next) = required(state, NativeRowKey::FundingRelayCustody { funding, purpose })?
+            else {
+                return Err(missing());
+            };
+            next.check_pair(&auth).map_err(refuse)?;
+            crate::palw_positive_assignment_funds_v2::check_assignment_relay_continuation_account_v2(
+                &auth.terms,
+                &rooted.assignment,
+                &plan.old,
+                auth.origin,
+            )
+            .map_err(refuse)?;
+            if auth.payer_key != plan.old.payer_key
+                || auth.origin.accepted_daa > ctx.daa_score
+                || next
+                    .retention_until_daa
+                    .checked_sub(auth.policy.rollback_margin_daa)
+                    .is_none_or(|d| d < rooted.assignment.bundle.terms.reserve_until_daa)
+            {
+                return Err(refuse("Assignment continuation custody or payer mismatch"));
+            }
+            check_worker_account_rotation_v2(
+                next.binding.is_some(),
+                auth.terms.expected_amount,
+                plan.continued_now,
+                ctx.daa_score,
+                auth.terms.funding_admission_before_daa,
+            )?;
+        }
+    }
+    Ok(plan)
+}
+
+fn check_worker_account_rotation_v2(bound: bool, expected: u64, amount: u64, now: u64, before: u64) -> Result<(), PalwStateV2Error> {
+    if bound || expected != amount || amount == 0 || now >= before {
+        return Err(refuse("Assignment continuation missing an unused matching PosterA registration"));
+    }
+    Ok(())
 }
 
 impl TransitionBuilder<'_> {
@@ -2380,6 +2456,14 @@ mod tests {
     use super::*;
     use crate::palw_staged_court_state_v1::PalwStagedCourtKeyV1 as K;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn worker_payment_cannot_leave_a_relay_required_assignment_without_current_custody() {
+        assert!(check_worker_account_rotation_v2(false, 10, 10, 9, 10).is_ok());
+        assert!(check_worker_account_rotation_v2(true, 10, 10, 9, 10).is_err());
+        assert!(check_worker_account_rotation_v2(false, 11, 10, 9, 10).is_err());
+        assert!(check_worker_account_rotation_v2(false, 10, 10, 10, 10).is_err());
+    }
 
     #[test]
     fn native_claim_job_lookup_tracks_repeated_jobs_and_delta_undo() {

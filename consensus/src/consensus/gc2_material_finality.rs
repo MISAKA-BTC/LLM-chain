@@ -76,3 +76,39 @@ mod tests {
         assert!(confirmed_path(b, b, b, |_, _| Ok(false)).is_err());
     }
 }
+
+impl Consensus {
+    /// Local captures can also back a QF1 Original. Its compact obligations
+    /// survive the bulk file. Compare the actual receipts, not just IDs or time.
+    pub(super) fn court_material_owed_v1(
+        &self,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        claim: BlockHash,
+    ) -> Result<bool, String> {
+        let fail = |e: std::io::Error| e.to_string();
+        let fast = state.fast_final_contract_exists(claim).map_err(fail)?;
+        let Some(origin) = state.retained_original_checked(claim).map_err(fail)? else {
+            return Ok(fast);
+        };
+        if state.qf1_material_required_at_tip(claim).map_err(fail)? {
+            return Ok(true);
+        }
+        let Some((_, _, committed)) = self.palw_finalized_committed_archive_state(|_| Ok(()))? else {
+            return Ok(true);
+        };
+        if committed.retained_original_checked(claim).map_err(fail)? != Some(origin)
+            || committed.fast_final_contract_exists(claim).map_err(fail)? != fast
+            || committed.qf1_material_required_at_tip(claim).map_err(fail)?
+        {
+            return Ok(true);
+        }
+        if !fast {
+            return Ok(false);
+        }
+        let release = state.fast_final_payload_release(claim).map_err(fail)?;
+        let failure = state.minimal_failed_review(claim).map_err(fail)?;
+        Ok(release.is_some() == failure.is_some()
+            || release != committed.fast_final_payload_release(claim).map_err(fail)?
+            || failure != committed.minimal_failed_review(claim).map_err(fail)?)
+    }
+}

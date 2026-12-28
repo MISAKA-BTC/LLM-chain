@@ -11,7 +11,7 @@ pub mod pool;
 pub mod native;
 pub(crate) mod falcon;
 mod history;
-pub use history::{check_falcon_history, has_authority_delta};
+pub use history::{check_falcon_history, check_fresh_falcon_restore, fresh_falcon_profile, has_authority_delta};
 pub use misaka_pq_auth::evm::falcon512::Schedule as FalconSchedule;
 
 pub use misaka_pq_auth::evm::{SpendContext, claimed_binding};

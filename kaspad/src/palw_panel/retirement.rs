@@ -260,20 +260,21 @@ impl PalwPanelService {
         // (13,995 DAA on testnet-12 past §4-quater, once the 2M row opens) outlives the directory's
         // age bound.
         // R2: past SEAT-R also every claim this seat held a duty on, until its retention horizon.
-        if seat_r {
+        let mut next_pins = if seat_r {
             retention_liabilities.retain(|_, horizon| *horizon >= current_daa);
             liabilities_unread.retain(|claim| retention_liabilities.contains_key(claim));
-            *self.foreign_pinned.lock().unwrap() = palw_seat_retention_pins_v1(&live, retention_liabilities, current_daa);
+            palw_seat_retention_pins_v1(&live, retention_liabilities, current_daa)
         } else {
-            *self.foreign_pinned.lock().unwrap() = live.clone();
-        }
+            live.clone()
+        };
         // P2-7: and every claim a live lock of this bond still answers for, or an open session
         // demands a unit of now (`disclosure_retain`, read off the chain's locks and sessions, so a
         // restart that forgot the duty book keeps them too — pinned already at the duty read, before
         // any seat duty could prune). Empty below `palw_rcore_plus`.
         if !court_progress.disclosure_retain.is_empty() {
-            self.foreign_pinned.lock().unwrap().extend(court_progress.disclosure_retain.iter().copied());
+            next_pins.extend(court_progress.disclosure_retain.iter().copied());
         }
+        self.foreign_pinned.lock().unwrap().replace(&next_pins);
         // H1's other half, past SEAT-R: the served openings of a claim no duty, court or dispute
         // names any more leave the pool. It admits no new `(claim, interval)` pair past its ceiling
         // and nothing else ever removed one, so a node stopped hearing openings — every re-ask of a

@@ -337,10 +337,17 @@ impl MaterialRecoveryAckOutboxV2 {
             || (!receipt.unused_native_session
                 && consents.iter().any(|consent| {
                     !completed.iter().any(|r| {
-                        r.intent.root == root
+                        r.version == 2
+                            && r.intent.version == 1
                             && r.intent.stored_consent == *consent
                             && r.intent.release_consent == *consent
-                            && r.intent.tail == receipt.tail_block
+                            && crate::monetary_material_gc::native_v4::receipt_matches_gc_intent_v4(
+                                receipt,
+                                r.intent.root,
+                                *consent,
+                                r.intent.tail,
+                                r.intent.release_block,
+                            )
                     })
                 }))
         {
@@ -581,12 +588,22 @@ mod tests {
                 root,
                 release_consent: consent,
                 tail: receipt.tail_block,
-                release_block: h(9),
+                release_block: receipt.release_block,
             },
             native_claims: vec![],
         }];
         let mut outbox = MaterialRecoveryAckOutboxV2::open(&file).unwrap();
         assert!(outbox.enqueue_after_durable_gc(h(10), &receipt, provider, &checkpoint, &[], &[], |_, _, _| Some(vec![1])).is_err());
+        let mut foreign = completed.clone();
+        foreign[0].intent.release_block = h(9);
+        assert!(
+            outbox
+                .enqueue_after_durable_gc(h(10), &receipt, provider, &checkpoint, &foreign, &[], |_, _, _| {
+                    panic!("same tail on another release must not authorize an ACK")
+                })
+                .is_err()
+        );
+        assert!(outbox.pending().next().is_none());
         let key = libcrux_ml_dsa::ml_dsa_87::generate_key_pair([4; 32]);
         let id = outbox
             .enqueue_after_durable_gc(h(10), &receipt, provider, &checkpoint, &completed, &[], |_, message, context| {

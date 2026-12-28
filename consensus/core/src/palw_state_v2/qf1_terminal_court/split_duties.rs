@@ -686,6 +686,7 @@ mod tests {
             old.assignment = parent.assignment;
             old.signing_key = keys[i].verification_key.as_slice().try_into().unwrap();
             put(route, common_keys_row(old.assignment, old.seat), &old);
+            put(route, common_key_point_row(old.assignment, old.seat), &(h(503), 100u64));
             put(route, common_keys_row(b.assignment, b.seat), b);
             put(route, common_key_point_row(b.assignment, b.seat), &(h(921), 123u64));
         }
@@ -754,6 +755,59 @@ mod tests {
             let mut altered = state.kernel_route().unwrap().clone();
             altered.aux.remove(&(TABLE, missing));
             assert!(super::super::restart_receipts::validate_snapshot(&altered).is_err());
+        }
+        // Before either window, this certificate is a pending right. The
+        // predecessor and its current allocation must already be recoverable.
+        let validate_pending = super::super::restart_receipts::validate_snapshot;
+        let pending = state.kernel_route().unwrap();
+        validate_pending(pending).unwrap();
+        let cert_point = PalwBlockContextV2 { block: row.certified_block, daa_score: row.certified_at, blue_score: 5200, subsidy: 0 };
+        let writes = [
+            row_key(ledger::ROW, key),
+            row_key(COHORT_CERTIFICATE, s.freeze),
+            row_key(auth::AUTHORITY, s.freeze),
+            row_key(auth::SUCCESSOR, s.parent_authority),
+        ].map(|key| PalwDeltaEntryV2::KernelRouteRow {
+            table: TABLE,
+            new: pending.aux.get(&(TABLE, key.clone())).cloned(),
+            old: None,
+            key,
+        });
+        let check = super::super::restart_receipts::check_start;
+        check(&state, cert_point, &writes).unwrap();
+        assert!(check(&state, PalwBlockContextV2 { block: h(998), ..cert_point }, &writes).is_err());
+        assert!(check(&state, PalwBlockContextV2 { daa_score: 2649, ..cert_point }, &writes).is_err());
+        for i in 0..writes.len() {
+            let mut torn = writes.to_vec();
+            torn.remove(i);
+            assert!(check(&state, cert_point, &torn).is_err());
+            if i != 0 {
+                assert!(check(&state, cert_point, &writes[..i]).is_err());
+            }
+        }
+        for missing in [
+            row_key(stage_capacity::RECORD, parent.assignment),
+            row_key(handover::RECORD, parent.round()),
+            stage_capacity::ACTIVE.to_vec(),
+            handover::CURRENT.to_vec(),
+            common_key_point_row(parent.assignment, 3),
+            common_key_point_row(s.freeze, 0),
+        ] {
+            let mut altered = pending.clone();
+            assert!(altered.aux.remove(&(TABLE, missing)).is_some());
+            assert!(validate_pending(&altered).is_err());
+        }
+        let mut stale = pending.clone();
+        put(&mut stale, stage_capacity::ACTIVE.to_vec(), &Vec::<Hash64>::new());
+        assert!(validate_pending(&stale).is_err());
+        let mut swapped = parent.clone();
+        swapped.seats.swap(1, 2);
+        let mut shifted = parent.clone();
+        shifted.epoch_number += 1;
+        for old in [swapped, shifted] {
+            let mut altered = pending.clone();
+            put(&mut altered, row_key(handover::RECORD, parent.round()), &old);
+            assert!(validate_pending(&altered).is_err());
         }
         for bad in [
             Record { certified_at: 2649, ..row },
@@ -826,6 +880,11 @@ mod tests {
             }
             let mut dropped = snapshot.clone();
             put(&mut dropped, stage_capacity::ACTIVE.to_vec(), &vec![s.freeze]);
+            // Removing both the index entry and the permanent receipt
+            // cannot alias expiry, even after the successor took over.
+            let mut erased = dropped.clone();
+            assert!(erased.aux.remove(&(TABLE, row_key(stage_capacity::RECORD, parent.assignment))).is_some());
+            assert!(validate(&erased).is_err());
             let mut dangling = snapshot.clone();
             put(&mut dangling, stage_capacity::ACTIVE.to_vec(), &extra);
             let accepted = [

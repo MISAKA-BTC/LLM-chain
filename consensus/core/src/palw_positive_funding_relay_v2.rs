@@ -173,7 +173,11 @@ pub fn pending_funding_relay_payer_scratch_v2(
     };
     let common = 4 * MAX_NATIVE_KEY_BYTES + 3 * size_of::<AssignmentNonceRow>();
     let case = MAX_NATIVE_ROW_BYTES + 4 * size_of::<AssignmentRow>();
-    let case = if terms.funding_purpose == RelayFundingPurposeV2::CaseC { case } else { 0 };
+    let case = if terms.funding_purpose == RelayFundingPurposeV2::CaseC || matches!(terms.target, RelayTargetV2::Continuation { .. }) {
+        case
+    } else {
+        0
+    };
     let continuation = if matches!(terms.target, RelayTargetV2::Continuation { .. }) { 2 * size_of::<NativeRowValue>() } else { 0 };
     (common + case + continuation) as u64
 }

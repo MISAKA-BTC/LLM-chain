@@ -13,7 +13,7 @@ pub(super) fn find_ids(
     // envelopes are absent, unreadable, or fail the signed output check.
     [own_answer, foreign_answer, own_capture, foreign_capture, replay]
         .into_iter()
-        .filter_map(|path| std::fs::read(path).ok())
+        .filter_map(|path| crate::palw_retention::read_retained(path).ok())
         .find_map(|bytes| verify(&bytes))
 }
 

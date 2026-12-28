@@ -2,7 +2,7 @@
 //! nothing here has been compiled or run).
 //!
 //! The covenant's deletion rule is unchanged: a retained bundle leaves the store only through
-//! [`DurableMonetaryMaterialProviderV1::gc_finalized`], whose witness must say that the accepted native release of exactly
+//! the provider's guarded snapshot publication, whose witness must say that the accepted native release of exactly
 //! `(root, consent, tail)` was carried by `release_block` and that both the release block and the tail are finalized on the
 //! current selected chain. This module only FINDS the candidate `(consent, tail, release_block)` and asks that witness:
 //!
@@ -51,6 +51,19 @@ pub trait MonetaryMaterialGcOracleV1 {
     fn chain_after(&mut self, low: BlockHash, limit: usize) -> Result<Vec<BlockHash>, String>;
     /// The physical-GC witness (`ConsensusApi::palw_monetary_material_release_finalized_v1` semantics).
     fn release_finalized(&mut self, root: Hash64, consent: Hash64, tail: Hash64, release_block: BlockHash) -> Result<bool, String>;
+    /// Native workers also own reversible, local claim pins. A remote
+    /// covenant-only oracle has no local node duties: its exact finalized
+    /// release witness remains mandatory, including on WAL replay.
+    fn references_clear(&mut self, _claims: &[Hash64]) -> Result<bool, String> {
+        Ok(true)
+    }
+
+    /// Guard only the final replacement, after the temporary file is synced.
+    /// Native workers must recheck the same selection and every shared scope.
+    fn publish_deletion(&mut self, _claims: &[Hash64], publish: &mut dyn FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+        publish()
+    }
+
     /// V2 authority is receipt PRESENCE in current native-finalized state,
     /// including the complete signed generation history. Legacy implementations
     /// return no authority, preserving their original witness semantics.
@@ -130,6 +143,7 @@ pub struct MonetaryGcTickReportV1 {
 }
 
 pub struct MonetaryMaterialGcJanitorV1 {
+    store_file: PathBuf,
     journal: PathBuf,
     intent: PathBuf,
     watches: BTreeMap<Hash64, MonetaryGcWatchV1>,
@@ -317,6 +331,7 @@ impl MonetaryMaterialGcJanitorV1 {
             Err(error) => return Err(error.to_string()),
         };
         Ok(Self {
+            store_file: store_file.to_path_buf(),
             journal,
             intent,
             watches,
@@ -365,6 +380,7 @@ impl MonetaryMaterialGcJanitorV1 {
         if bytes.len() as u64 > MONETARY_GC_MAX_JOURNAL_BYTES_V2 {
             return Err("provider GC journal publication exceeds cap".into());
         }
+        preflight_journal(&bytes)?;
         write_atomic(&self.journal, &bytes)
     }
 
@@ -387,16 +403,35 @@ impl MonetaryMaterialGcJanitorV1 {
             return Err("provider GC metadata receipt capacity requires acknowledgement".into());
         }
         let receipt = MonetaryGcCompletedV2 { version: 2, intent: intent.clone(), native_claims };
-        write_atomic(&self.intent, &borsh::to_vec(&receipt).map_err(|e| e.to_string())?)?;
-        if store.held_contracts().iter().any(|(consent, _)| *consent == intent.stored_consent) {
-            store.gc_finalized(
-                intent.root,
-                intent.stored_consent,
-                intent.release_consent,
-                intent.tail,
-                intent.release_block,
-                |root, consent, tail, block| oracle.release_finalized(root, consent, tail, block),
-            )?;
+        if self.completed.get(&intent.stored_consent).is_some_and(|prior| prior != &receipt) {
+            return Err("provider GC completion conflicts with saved intent".into());
+        }
+        if let Some(manifest) = store.retained_manifest(intent.stored_consent) {
+            // The native authority index excludes kernel, segmented and
+            // routed codecs. It must never stand in for *all* the pins.
+            use kaspa_consensus_core::palw_material_capacity_v1::PalwMaterialCodecV1;
+            if manifest.root != intent.root
+                || !manifest
+                    .scopes
+                    .iter()
+                    .filter(|s| s.codec == PalwMaterialCodecV1::NativeHeldComplete)
+                    .map(|s| s.claim)
+                    .eq(receipt.native_claims.iter().copied())
+            {
+                return Err("provider GC intent substitutes retained root or authority inventory".into());
+            }
+            let mut claims = manifest.scopes.iter().map(|s| s.claim).collect::<Vec<_>>();
+            if let Err(index) = claims.binary_search(&manifest.root) {
+                claims.insert(index, manifest.root);
+            }
+            if !oracle.references_clear(&claims)? {
+                return Ok(false);
+            }
+            write_atomic(&self.intent, &borsh::to_vec(&receipt).map_err(|e| e.to_string())?)?;
+            if !store.gc_under_guard(intent, &claims, oracle)? {
+                remove_durably(&self.intent)?;
+                return Ok(false);
+            }
         } else if !oracle.release_finalized(intent.root, intent.release_consent, intent.tail, intent.release_block)? {
             return Ok(false);
         }
@@ -412,8 +447,14 @@ impl MonetaryMaterialGcJanitorV1 {
             )? {
                 return Ok(false);
             }
-            self.completed.insert(intent.stored_consent, receipt);
-            self.persist()?;
+            let saved = self.completed.insert(intent.stored_consent, receipt);
+            if let Err(error) = self.persist() {
+                self.completed.remove(&intent.stored_consent);
+                if let Some(prior) = saved {
+                    self.completed.insert(intent.stored_consent, prior);
+                }
+                return Err(error);
+            }
             remove_durably(&self.intent)?;
         }
         Ok(gone)
@@ -426,6 +467,9 @@ impl MonetaryMaterialGcJanitorV1 {
         oracle: &mut impl MonetaryMaterialGcOracleV1,
     ) -> Result<MonetaryGcTickReportV1, String> {
         store.ensure_published_state_v4()?;
+        if store.file() != self.store_file {
+            return Err("provider GC journal belongs to another snapshot".into());
+        }
         let mut report = MonetaryGcTickReportV1::default();
         // 1. Replay an interrupted deletion first, under the same witness.
         match fs::metadata(&self.intent) {
@@ -495,6 +539,9 @@ impl MonetaryMaterialGcJanitorV1 {
             return Err("provider GC retained contract count exceeds journal capacity".into());
         }
         for (consent, root) in &held {
+            if self.watches.get(consent).is_some_and(|watch| watch.root != *root) {
+                return Err("provider GC saved watch substitutes retained root".into());
+            }
             self.watches.entry(*consent).or_insert_with(|| MonetaryGcWatchV1 {
                 stored_consent: *consent,
                 root: *root,
@@ -513,6 +560,31 @@ impl MonetaryMaterialGcJanitorV1 {
                 return Ok(report);
             }
         };
+        // Save all currently visible tails before spending the bounded
+        // finality budget. Otherwise an unseen short-lived row might vanish
+        // before its first turn and become permanently uncollectable.
+        let mut present = BTreeMap::new();
+        for row in &rows {
+            if present.insert(row.terms.root, row).is_some() {
+                return Err("provider GC duplicated covenant root".into());
+            }
+        }
+        for (consent, watch) in &mut self.watches {
+            if let Some(row) = present.get(&watch.root) {
+                if let Some(tail) = row.tail_block {
+                    let seen = (row.consent, tail);
+                    watch.observed.retain(|o| *o != seen);
+                    watch.observed.push(seen);
+                    if watch.observed.len() > MONETARY_GC_MAX_OBSERVATIONS_V1 {
+                        watch.observed.remove(0);
+                    }
+                }
+                watch.last_present = Some(point);
+                watch.scan_cursor = 0;
+                self.scan_anchors.remove(consent);
+                watch.pinned = None;
+            }
+        }
         let mut budget = self.witness_budget;
         let mut recovery_budget = self.witness_budget;
         let mut consents: Vec<Hash64> = self.watches.keys().copied().collect();
@@ -527,7 +599,7 @@ impl MonetaryMaterialGcJanitorV1 {
             store.ensure_published_state_v4()?;
             // Rotate after every inspected contract. A large/unfinalized first
             // contract may exhaust the budget but cannot starve later ones.
-            if budget == 0 {
+            if budget == 0 || recovery_budget == 0 {
                 self.next_contract = Some(consent);
                 break;
             }
@@ -538,12 +610,11 @@ impl MonetaryMaterialGcJanitorV1 {
                 .map(|(id, _)| *id)
                 .or_else(|| self.watches.keys().next().copied());
             let root = self.watches[&consent].root;
-            let recovery = if recovery_budget > 0 {
-                recovery_budget -= 1;
-                oracle.terminal_receipt(root, consent)
-            } else {
-                Ok(None)
-            };
+            if present.contains_key(&root) {
+                continue;
+            }
+            recovery_budget -= 1;
+            let recovery = oracle.terminal_receipt(root, consent);
             match recovery {
                 Ok(Some((_pin, receipt))) if receipt.covers(root, consent) => {
                     let intent = MonetaryGcIntentV1 {
@@ -563,10 +634,18 @@ impl MonetaryMaterialGcJanitorV1 {
                             report.deleted.push(consent);
                         }
                         Ok(false) => {
-                            self.watches.get_mut(&consent).unwrap().pinned = Some("terminal receipt changed before deletion".into());
+                            self.watches.get_mut(&consent).unwrap().pinned =
+                                Some("material still owed or terminal receipt changed".into());
+                            if self.intent.try_exists().map_err(|e| e.to_string())? {
+                                break;
+                            }
                         }
                         Err(e) => {
                             self.watches.get_mut(&consent).unwrap().pinned = Some(format!("terminal receipt deletion failed: {e}"));
+                            store.ensure_published_state_v4()?;
+                            if self.intent.try_exists().map_err(|e| e.to_string())? {
+                                break;
+                            }
                         }
                     }
                     continue;
@@ -582,21 +661,6 @@ impl MonetaryMaterialGcJanitorV1 {
                 Ok(None) => {}
             }
             let watch = self.watches.get_mut(&consent).expect("listed");
-            if let Some(row) = rows.iter().find(|row| row.terms.root == watch.root) {
-                if let Some(tail) = row.tail_block {
-                    let seen = (row.consent, tail);
-                    watch.observed.retain(|o| *o != seen);
-                    watch.observed.push(seen);
-                    if watch.observed.len() > MONETARY_GC_MAX_OBSERVATIONS_V1 {
-                        watch.observed.remove(0);
-                    }
-                }
-                watch.last_present = Some(point);
-                watch.scan_cursor = 0;
-                self.scan_anchors.remove(&consent);
-                watch.pinned = None;
-                continue;
-            }
             let Some(low) = watch.last_present else {
                 watch.pinned = Some("never observed accepted; absence cannot authorize deletion".into());
                 continue;
@@ -676,10 +740,17 @@ impl MonetaryMaterialGcJanitorV1 {
                     if let Some(watch) = self.watches.get_mut(&consent) {
                         watch.pinned = Some("the witness did not hold at deletion; retained".into());
                     }
+                    if self.intent.try_exists().map_err(|e| e.to_string())? {
+                        break;
+                    }
                 }
                 Err(error) => {
                     if let Some(watch) = self.watches.get_mut(&consent) {
                         watch.pinned = Some(format!("deletion failed; retained: {error}"));
+                    }
+                    store.ensure_published_state_v4()?;
+                    if self.intent.try_exists().map_err(|e| e.to_string())? {
+                        break;
                     }
                 }
             }
@@ -856,6 +927,12 @@ mod tests {
     fn typed_store(
         file: &Path,
     ) -> (DurableMonetaryMaterialProviderV1, PalwMonetaryMaterialRowV1, misaka_palw_kernel::ledger::KernelLedgerV1) {
+        typed_store_for(file, false)
+    }
+    fn typed_store_for(
+        file: &Path,
+        shared: bool,
+    ) -> (DurableMonetaryMaterialProviderV1, PalwMonetaryMaterialRowV1, misaka_palw_kernel::ledger::KernelLedgerV1) {
         use crate::monetary_gc_kernel_fixture::ledger_world::{World, position};
         use kaspa_consensus_core::{
             palw_material_capacity_v1::{PalwKernelMaterialBundleV1, PalwMaterialManifestV1},
@@ -871,15 +948,30 @@ mod tests {
             claim: Hash64::from_bytes(claim),
             positions: (0..made.trace.values.len()).map(|p| (0, p as u32, position(&made.trace, p as u32, |_| {}))).collect(),
         };
-        let scope = bundle.verify(&world.l, 1 << 24).unwrap();
         let root = bundle.claim;
-        let manifest = PalwMaterialManifestV1 { root, scopes: vec![scope] };
+        let mut bundles = vec![bundle];
+        let mut dependencies = vec![];
+        if shared {
+            let other_job = world.post_job(5, &[3, 17], 1, 0x72);
+            let other = world.honest(&other_job, 1);
+            let claim = Hash64::from_bytes(other.claim.id());
+            world.block(7, vec![other.tx]);
+            let positions: Vec<_> =
+                (0..other.trace.values.len()).map(|p| (0, p as u32, position(&other.trace, p as u32, |_| {}))).collect();
+            assert_ne!(claim, root);
+            assert_eq!(positions, bundles[0].positions, "identical original ranges in distinct claim scopes");
+            dependencies.push(claim);
+            bundles.push(PalwKernelMaterialBundleV1 { claim, positions });
+            bundles.sort_by_key(|bundle| bundle.claim);
+        }
+        let scopes = bundles.iter().map(|b| b.verify(&world.l, 1 << 24).unwrap()).collect();
+        let manifest = PalwMaterialManifestV1 { root, scopes };
         let provider = kaspa_consensus_core::palw_state_v2::PalwBondKeyV2(kaspa_consensus_core::tx::TransactionOutpoint::new(h(8), 0));
         let enrollment = PalwMonetaryMaterialEnrollmentV1 {
             terms: PalwMonetaryMaterialTermsV1 {
                 version: 1,
                 root,
-                dependencies: vec![],
+                dependencies,
                 exec_plan_root: None,
                 sponsor: provider,
                 nonce: h(90),
@@ -894,7 +986,7 @@ mod tests {
             offers: vec![PalwMonetaryMaterialOfferV1 { provider, collateral_sompi: 1, prepaid_fee_sompi: 1, signature: vec![] }],
         };
         let mut store = DurableMonetaryMaterialProviderV1::open(file, 1 << 24, 1 << 26, Some(&world.l), |_| None).unwrap();
-        store.prepare_material(provider, &enrollment, &[], &[bundle], &[], Some(&world.l), |_| None).unwrap();
+        store.prepare_material(provider, &enrollment, &[], &bundles, &[], Some(&world.l), |_| None).unwrap();
         let consent = enrollment.id();
         let row = PalwMonetaryMaterialRowV1 {
             terms: enrollment.terms,

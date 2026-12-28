@@ -95,6 +95,7 @@ fn producer_finder40_live_verdict_named_award_or_expiry_replays_once() {
         let totals = b.state.bmr1_supply_totals().unwrap();
         if new {
             let paid = if alias { 0 } else { expected };
+            assert_eq!(settled_amount(&b.state, id).unwrap(), Some(paid));
             assert_eq!(
                 (totals.finder_reserved, totals.finder_awarded, totals.court_burn),
                 (0, u128::from(paid), u128::from(collected - paid))
@@ -106,6 +107,9 @@ fn producer_finder40_live_verdict_named_award_or_expiry_replays_once() {
             assert!(accounting::audit(&duplicate, rule).is_err());
             if let Some(winner) = pending.best {
                 check_native_award(&b.state, id, winner, expected, point.daa_score, rule);
+                let mut late = b.state.clone();
+                late.bonds.get_mut(&challenger).unwrap().registered_daa = 23;
+                assert!(accounting::audit(&late, rule).is_err());
                 let mut historical = b.state.clone();
                 historical.bonds.remove(&accused);
                 historical.bonds.remove(&challenger);

@@ -53,6 +53,7 @@ mod projection_retry;
 mod retention_hold;
 mod retention_quote;
 use retention_hold::AttemptStorage;
+pub(crate) use retention_hold::reserve_panel_write;
 
 use std::sync::Arc;
 

@@ -26,9 +26,9 @@ use misaka_palw_positive_contract::{
             AssignmentStatusV2,
         },
     },
-    identity::Digest,
+    identity::{Digest, PrincipalId},
     native::{KERNEL_AUX_TABLE, NativeRowKey},
-    rows::{AcceptedMaterial, NativeRowBody, NativeRowValue},
+    rows::{AcceptedMaterial, NativeOutpoint, NativeRowBody, NativeRowValue},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,6 +103,25 @@ fn source_leg(row: &AssignmentFundingRow, leg: u8) -> Result<misaka_palw_positiv
     [row.worker, row.fee, row.capital, row.surplus].get(leg as usize).copied().ok_or_else(|| refused("unknown source leg"))
 }
 
+impl PalwSettlementObligationV1 {
+    /// The cursor is denominated in returned sompi for one original
+    /// funding leg, independent of the account's current UTXO or row key.
+    pub(crate) fn assignment_return_v2(
+        assignment: AssignmentId,
+        original: NativeOutpoint,
+        source: u8,
+        party: PrincipalId,
+        returned: u64,
+    ) -> Self {
+        let leg = if source == 2 { PalwSettlementLegV1::AssignmentCapitalReturn } else { PalwSettlementLegV1::AssignmentRefund };
+        let subject = palw_settlement_subject_v1(
+            b"assignment-return/v2",
+            &[&assignment.0.0, &original.transaction.0, &original.index.to_le_bytes(), &[source]],
+        );
+        Self::with_party(leg, subject, party.0.0, returned)
+    }
+}
+
 /// Service/worker/burn identity is independent of which funding account pays
 /// it. Refund tranches instead bind the original actual coin and previous
 /// refunded quantity. No caller-chosen settlement-row ordinal resets the once.
@@ -125,18 +144,17 @@ fn obligation(row: &AssignmentFundingRow, due: &AssignmentAuthorizedDueV2) -> Re
             0,
         ),
         L::CapitalReturn | L::Refund => {
-            let index = row.original_outpoint.index.to_le_bytes();
-            let source = [due.source_leg];
-            let subject = palw_settlement_subject_v1(
-                b"assignment-return/v2",
-                &[&row.assignment.0.0, &row.original_outpoint.transaction.0, &index, &source],
-            );
-            let leg = if due.kind == L::CapitalReturn {
-                PalwSettlementLegV1::AssignmentCapitalReturn
-            } else {
-                PalwSettlementLegV1::AssignmentRefund
-            };
-            (leg, subject, source_leg(row, due.source_leg)?.refunded)
+            let returned = source_leg(row, due.source_leg)?.refunded;
+            if (due.kind == L::CapitalReturn) != (due.source_leg == 2) {
+                return Err(refused("return does not match its original funding leg"));
+            }
+            return Ok(PalwSettlementObligationV1::assignment_return_v2(
+                row.assignment,
+                row.original_outpoint,
+                due.source_leg,
+                due.party,
+                returned,
+            ));
         }
     };
     Ok(PalwSettlementObligationV1::with_party(leg, subject, due.party.0.0, ordinal))
@@ -271,6 +289,7 @@ impl TransitionBuilder<'_> {
         if let Some(point) = new.current_outpoint {
             self.require_assignment_output_unlocked_v2(point)?;
         }
+        let successor = self.bind_poster_successor_v2(ctx, action, &rooted.assignment, plan)?;
         let checkpoint = self.try_checkpoint()?;
         let result = (|| {
             for due in &plan.authorization.dues {
@@ -309,6 +328,9 @@ impl TransitionBuilder<'_> {
                     return Err(refused("settlement key already exists"));
                 }
                 self.write_assignment_aux_v2(NativeRowBody::AssignmentSettlement(row))?;
+            }
+            if let Some((custody, _lease)) = successor {
+                self.write_assignment_aux_v2(NativeRowBody::FundingRelayCustody(custody))?;
             }
             self.write_assignment_aux_v2(NativeRowBody::AssignmentFunding(new))?;
             let mut assignment = rooted.assignment;
@@ -383,15 +405,15 @@ pub fn validate_assignment_once_reference_v2(
             if row.party != payer || row.recipient != refund {
                 return Err(AssignmentMoneyOwnerErrorV2::CurrentFunding);
             }
-            let index = original.index.to_le_bytes();
             (0u8..4).any(|source| {
-                let allowed = if row.leg == AssignmentSettlementLegV2::CapitalReturn { source == 2 } else { source != 2 };
-                allowed
-                    && marker.obligation.subject
-                        == palw_settlement_subject_v1(
-                            b"assignment-return/v2",
-                            &[&row.assignment.0.0, &original.transaction.0, &index, &[source]],
-                        )
+                marker.obligation
+                    == PalwSettlementObligationV1::assignment_return_v2(
+                        row.assignment,
+                        original,
+                        source,
+                        row.party,
+                        marker.obligation.ordinal,
+                    )
                     && marker.obligation.ordinal.checked_add(row.amount).is_some_and(|n| n <= legs[source as usize].refunded)
             })
         }

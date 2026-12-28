@@ -21,7 +21,7 @@ pub fn native_material_release_finalized_v4(
 }
 
 /// Consumer-side saved intent binding; this does not create receipt authority.
-pub(super) fn receipt_matches_gc_intent_v4(
+pub(crate) fn receipt_matches_gc_intent_v4(
     receipt: &PalwMaterialTerminalReceiptV2,
     root: Hash64,
     consent: Hash64,

@@ -1465,7 +1465,7 @@ impl PalwPanelService {
             }
             let held = self
                 .retained_capture(&duty.claim_id)
-                .or_else(|| std::fs::read(self.config.retention_dir.join("foreign").join(format!("{}.material", duty.claim_id))).ok());
+                .or_else(|| crate::palw_retention::read_retained(self.config.retention_dir.join("foreign").join(format!("{}.material", duty.claim_id))).ok());
             let bytes = match held {
                 Some(bytes) => bytes,
                 // **An attempt claim's pruned capture is re-made by replaying its block's job**
