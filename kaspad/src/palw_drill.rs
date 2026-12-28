@@ -2548,6 +2548,7 @@ mod tests {
             "--palw-drill-decode-rules-at=100",
             "--palw-drill-fp-v5-at=100",
             "--palw-drill-held-chunks-at=100",
+            #[cfg(feature = "private-integration-config")]
             "--palw-drill-improve-at=100",
         ] {
             let unsalted = parse(&["--testnet", "--netsuffix=12", flag]);
@@ -2555,14 +2556,14 @@ mod tests {
             assert!(refused.contains(flag) && refused.contains("--palw-drill-genesis-salt"), "{flag}: {refused}");
         }
         // The improvement fence alone is refused: its prerequisites are not in force.
-        let alone = parse(&[
+        let mut alone = parse(&[
             "--testnet",
             "--netsuffix=12",
             &format!("--palw-drill-genesis-salt={SALT}"),
             "--nodnsseed",
             "--addpeer=127.0.0.1:1",
-            "--palw-drill-improve-at=100",
         ]);
+        alone.palw_drill_improve_at = Some(100);
         let why = palw_drill_validate_args_v1(&alone).unwrap_err().to_string();
         assert!(why.contains("--palw-drill-improve-at"), "{why}");
         // The marker names the set and refuses another over a stored chain.
@@ -2834,6 +2835,7 @@ mod tests {
     /// the salt; with the salt it ARMS `palw_verification_vertex_v1` at its height and moves nothing else (its prerequisites are armed at
     /// the drill's genesis); the marker keeps it on a line of its own (`vertex_at=`, `none` where a marker written before it has none) and
     /// a stored chain is never reopened under another height; the keyring's manifest names it.
+    #[cfg(feature = "private-integration-config")]
     #[test]
     fn the_verification_vertex_is_a_drill_flag_of_its_own() {
         let a = salt();
