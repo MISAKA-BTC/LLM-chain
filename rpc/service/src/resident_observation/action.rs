@@ -6,7 +6,7 @@ use kaspa_consensus_core::{
     Hash64, merkle::chained_accepted_id_root, palw_gc2::{header::PinnedGc2Header, profile::Gc2Profile}, header::{Header, GC2_HEADER_VERSION}, palw_state_v2::moe3_order::Order,
 };
 use kaspa_rpc_core::market_action::{
-    Accounts, Query, Snapshot, sources::{self, Hint},
+    Accounts, Query, Snapshot, refund, sources::{self, Hint},
     effect::{AssetPoint, AssetRows, ForeignWriters, MAX_TRANSFERS},
     possible_payer,
 };
@@ -61,13 +61,13 @@ pub(super) fn source_hint(api: &dyn ConsensusApi, params: &Params, tip: Hash64, 
     })
 }
 
-pub(super) fn observe(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64) -> io::Result<(Snapshot, Value)> {
+pub(super) fn observe(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, include_refund: bool) -> io::Result<(Snapshot, Value)> {
     let publication @ (generation, selected, confirmed) = api.palw_order_publication_v1()?;
     check_generation(generation, api.palw_producer_read_generation_v1())?;
     if selected != q.tip || !api.palw_gc2_checked_ancestor_v1(confirmed, q.tip)? {
         return Err(pending("selected POSITION publication changed"));
     }
-    let result = read(api, params, q, epoch, generation);
+    let result = read(api, params, q, epoch, generation, include_refund);
     super::check_point(q.tip, api.get_checked_sink_v1().map_err(other)?, epoch, super::import_epoch(api)?)?;
     if api.palw_order_publication_v1()? != publication {
         return Err(pending("market publication changed"));
@@ -76,7 +76,7 @@ pub(super) fn observe(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: 
     result
 }
 
-fn read(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, generation: u64) -> io::Result<(Snapshot, Value)> {
+fn read(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, generation: u64, include_refund: bool) -> io::Result<(Snapshot, Value)> {
     let a = api.get_header(q.accepting).map_err(other)?;
     let child = api.get_header(q.child).map_err(other)?;
     let daa = a.daa_score;
@@ -118,27 +118,25 @@ fn read(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, generatio
             if state.gc2_consensus_fault_receipt(profile.id())?.is_some() {
                 return Err(bad("market history safety stop"));
             }
-            Ok((Accounts::selected(state, q.signer, order)?, AssetRows::read_with_writers(state, book, q.signer, order, &candidates, &foreign)?))
+            Ok((Accounts::selected(state, q.signer, order)?, AssetRows::read_with_writers(state, book, q.signer, order, &candidates, &foreign)?,
+                if include_refund { refund::Rows::read(state, q.transaction, order)? } else { None }))
         })
     };
-    let (before, first) = at(q.parent)?;
-    let (after, last) = at(q.accepting)?;
-    let report = first
-        .compare(
-            last,
-            AssetPoint {
-                transaction: q.transaction,
-                signed_hash: q.signed_hash,
-                source: q.source,
-                source_index: q.index,
-                accepting: q.accepting,
-                committed_by: q.child,
-                before_root: before.root,
-                after_root: after.root,
-                daa,
-            },
-        )
-        .ok_or_else(|| bad("inconsistent POSITION action states"))?;
+    let (before, first, prior_refund) = at(q.parent)?;
+    let (after, last, post_refund) = at(q.accepting)?;
+    let point = AssetPoint {
+        transaction: q.transaction,
+        signed_hash: q.signed_hash,
+        source: q.source,
+        source_index: q.index,
+        accepting: q.accepting,
+        committed_by: q.child,
+        before_root: before.root,
+        after_root: after.root,
+        daa,
+    };
+    let mut report = first.compare(last, point).ok_or_else(|| bad("inconsistent POSITION action states"))?;
+    refund::Rows::attach(prior_refund, post_refund, point, q.signer, &mut report)?;
     let snapshot = Snapshot { epoch, generation, daa, accepted_root: a.accepted_id_merkle_root, before, after };
     Ok((snapshot, report))
 }

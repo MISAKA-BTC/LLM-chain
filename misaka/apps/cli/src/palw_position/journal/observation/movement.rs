@@ -266,6 +266,8 @@ pub(super) async fn effect(
     let account = |state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2| {
         kaspa_rpc_core::market_action::Accounts::selected(state, review.payer, order).and_then(|row| row.encode()).ok()
     };
+    use kaspa_rpc_core::market_action::refund;
+    let prior_refund = refund::Rows::read(&prior.state,tx.id(),order).map_err(error)?;
     let first_account = account(&prior.state);
     drop(prior);
     let Ok((post, _)) = crate::paid_submission::selected_carriage(node, child).await else {
@@ -287,6 +289,8 @@ pub(super) async fn effect(
     let Some(mut result) = before.compare(after, point) else {
         return Ok(unknown("inconsistent-action-rows"));
     };
+    let post_refund = refund::Rows::read(&post.state,tx.id(),order).map_err(error)?;
+    refund::Rows::attach(prior_refund,post_refund,point,review.payer,&mut result).map_err(error)?;
     if result.get("nonceUse").is_some() {
         result["nonceUse"]["source"] = json!(source);
         result["nonceUse"]["sourceIndex"] = json!(history.source_index);

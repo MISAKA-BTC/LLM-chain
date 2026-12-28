@@ -35,6 +35,8 @@ struct Record {
     asset_effect: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ordered_digest: Option<Hash64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    funded_refund: Option<Value>,
 }
 
 pub struct ActionCheckpoint {
@@ -272,10 +274,31 @@ impl ActionCheckpoint {
             accepted_id_root: id(&at["acceptedIdRoot"])?,
             accepting_daa: at["daa"].as_str().ok_or(InvalidInput)?.into(),
             ordered_digest: None,
+            funded_refund: None,
             asset_effect: effect["assetEffect"].clone(),
         };
         let raw = serde_json::to_string(&record)?;
         Self::parse(&raw, params.net, q.transaction)?;
+        Ok(Some(raw))
+    }
+
+    /// Supplementary pin for an accepted bid that did not use its nonce.
+    /// The refund row names the historical obligation, not its later payout.
+    pub fn export_refund(params: &Params, signer: Hash64, tx: &Transaction, receipt: &Value) -> io::Result<Option<String>> {
+        let doc = &receipt["orderObservation"]["fundedRefund"];
+        if doc.is_null() { return Ok(None); }
+        let raw = match Self::export_ordered(params, signer, tx, receipt)? {
+            Some(raw) => raw,
+            None => match Self::export(params, signer, tx, receipt)? {
+                Some(raw) => raw,
+                None => return Ok(None),
+            }
+        };
+        let mut pin = Self::parse(&raw, params.net, tx.id())?;
+        pin.record.kind = refund::FORMAT.into();
+        pin.record.funded_refund = Some(doc.clone());
+        let raw = serde_json::to_string(&pin.record)?;
+        Self::parse(&raw, params.net, tx.id())?;
         Ok(Some(raw))
     }
 
@@ -286,7 +309,7 @@ impl ActionCheckpoint {
             return Err(InvalidInput.into());
         }
         let Unique(value) = serde_json::from_str(raw).map_err(|_| InvalidInput)?;
-        if value.get("orderedDigest").is_some_and(Value::is_null) {
+        if ["orderedDigest","fundedRefund"].iter().any(|&key|value.get(key).is_some_and(Value::is_null)) {
             return Err(InvalidInput.into());
         }
         let record: Record = serde_json::from_value(value).map_err(|_| InvalidInput)?;
@@ -298,7 +321,8 @@ impl ActionCheckpoint {
         let after = Accounts::decode(&record.after_account)?;
         let delegated = matches!(order.side, Side::TransferFrom { owner,.. } if owner != original.signer);
         let recipient = matches!(order.side, Side::Transfer { .. } | Side::TransferFrom { .. });
-        if !matches!((record.kind.as_str(), record.ordered_digest), (FORMAT, None) | (writers::ORDERED_FORMAT, Some(_)))
+        if !matches!((record.kind.as_str(), record.ordered_digest, record.funded_refund.is_some()),
+            (FORMAT, None, false) | (writers::ORDERED_FORMAT, Some(_), false) | (refund::FORMAT, _, true))
             || record.ordered_digest == Some(Hash64::default())
             || record.network != network
             || original.transaction != transaction
@@ -320,6 +344,14 @@ impl ActionCheckpoint {
             || terms(order.side).is_none()
         {
             return Err(InvalidInput.into());
+        }
+        if let Some(doc) = &record.funded_refund {
+            refund::check(doc, order, original.signer, transaction, original.accepting, after.root)?;
+            let (_, nonce) = terms(order.side).ok_or(InvalidInput)?;
+            if !record.asset_effect.is_null() || (record.ordered_digest.is_none()
+                && (before.signer_nonce..after.signer_nonce).contains(&nonce)) {
+                return Err(InvalidInput.into());
+            }
         }
         let pin = Self { record, original, order, daa };
         pin.validate_effect(before, after)?;
@@ -508,21 +540,25 @@ fn decode_snapshot(key: &str, view: &str, raw: &str) -> RpcResult<(Snapshot,Valu
         #[serde(rename = "assetEffect")]
         effect: Unique,
     }
-    if raw.len() > (if view == ORDERED_VIEW { 49152 } else { 12288 }) {
+    if raw.len() > (if view == VIEW { 12288 } else { 65536 }) {
         return Err(corrupt());
     }
     let Unique(mut doc) = serde_json::from_str(raw).map_err(|_| corrupt())?;
-    let rows = if view == ORDERED_VIEW {
+    let refund_row = if view == refund::VIEW {
+        Some(doc.as_object_mut().and_then(|m|m.remove("fundedRefund")).ok_or_else(corrupt)?)
+    } else { None };
+    let rows = if view == ORDERED_VIEW || view == refund::VIEW {
         Some(doc.as_object_mut().and_then(|m| m.remove("orderedWriters")).ok_or_else(corrupt)?)
     } else { None };
     let answer: Answer = serde_json::from_value(doc).map_err(|_| corrupt())?;
     if answer.kind != view || answer.key != key {
         return Err(corrupt());
     }
-    let effect = match rows {
+    let mut effect = match rows {
         Some(rows) => json!({"orderedWriters":rows,"assetEffect":answer.effect.0}),
         None => answer.effect.0,
     };
+    if let Some(row) = refund_row { effect["fundedRefund"] = row; }
     Ok((Snapshot::decode(&answer.observation).map_err(|_| corrupt())?, effect))
 }
 
@@ -586,12 +622,13 @@ fn same_snapshot(first: &(Snapshot, Value), last: &(Snapshot, Value), epoch: u64
 /// ordering. A failure never advances the cursor or retains a displayed delta.
 pub async fn read_action(client: &(impl RpcApi + ?Sized), pin: &ActionCheckpoint) -> RpcResult<Value> {
     let tip = client.get_sink().await?.sink;
-    let view = if pin.record.ordered_digest.is_some() { ORDERED_VIEW } else { VIEW };
+    let view = if pin.record.funded_refund.is_some() { refund::VIEW }
+        else if pin.record.ordered_digest.is_some() { ORDERED_VIEW } else { VIEW };
     let (genesis, params, schedule) = pin.identity();
     let publication = PositionPublication::read(client, pin.record.network, genesis, tip).await?;
     let epoch = publication.import_epoch().ok_or_else(missing)?;
     let generation = publication.virtual_generation();
-    if view == ORDERED_VIEW && (generation.is_none() || publication.selected_daa().is_none()) {
+    if view != VIEW && (generation.is_none() || publication.selected_daa().is_none()) {
         return Err(missing());
     }
     if publication.node().params != params.to_string() || publication.node().schedule != schedule.to_string()
@@ -606,7 +643,7 @@ pub async fn read_action(client: &(impl RpcApi + ?Sized), pin: &ActionCheckpoint
     let (selected, parent, a) = header(client, q.accepting).await?;
     // Even a withdrawal must refer to the *original* acceptance. A
     // different header or parent is evidence of an inconsistent record.
-    if (view == ORDERED_VIEW && a.version != kaspa_consensus_core::header::GC2_HEADER_VERSION)
+    if (pin.record.ordered_digest.is_some() && a.version != kaspa_consensus_core::header::GC2_HEADER_VERSION)
         || parent != q.parent || a.palw_state_root != pin.record.before_commitment
         || a.daa_score != pin.daa || a.accepted_id_merkle_root != pin.record.accepted_id_root
     {
@@ -730,6 +767,7 @@ mod tests {
             accepted_id_root: snapshot.accepted_root,
             accepting_daa: "49".into(),
             ordered_digest: None,
+            funded_refund: None,
             asset_effect: json!({"version":1,"kind":"transfer","source":q.source,"sourceIndex":1,"model":q.model,"nonce":"7",
                 "signer":q.signer,"transaction":q.transaction,"signedHash":q.signed_hash,"accepting":q.accepting,"committedBy":q.child,
                 "beforeRoot":before.root,"afterRoot":after.root,"effectiveAtoms":"9007199254740993","orderId":null,"cancelledOrderId":null,
@@ -757,6 +795,46 @@ mod tests {
         assert!(same_snapshot(&first,&changed,s.epoch,Some(s.generation)).is_err());
         let repeated = reply.to_string().replacen('{', "{\"orderedWriters\":[],", 1);
         assert!(decode_snapshot(&record.query,ORDERED_VIEW,&repeated).is_err());
+    }
+
+    #[test]
+    fn refund_pin_reopens_only_the_original_obligation_at_the_selected_root() {
+        let (mut record, mut snapshot) = fixture();
+        let q = Query::decode(&record.query).unwrap();
+        let order = Order { genesis:record.genesis,model:q.model,bond:None,deadline:48,
+            side:Side::Limit {buy:true,period:1,lots:5,tick:20,max_fee:90,expires_ms:1,nonce:7} };
+        record.order = hex::encode(order.payload());
+        snapshot.before.recipient = None;
+        snapshot.after = Accounts {root:snapshot.after.root,..snapshot.before};
+        record.before_account = snapshot.before.encode().unwrap();
+        record.after_account = snapshot.after.encode().unwrap();
+        record.asset_effect = Value::Null;
+        record.kind = refund::FORMAT.into();
+        let row = json!({"lots":"5","tick":"20","sompi":"10000","stage":"deferred","recipient":q.signer,
+            "transaction":q.transaction,"root":snapshot.after.root,"accepting":q.accepting,
+            "payoutKey":kaspa_consensus_core::palw_state_v2::palw_model_refund_payout_key_v1(&q.transaction)});
+        record.funded_refund = Some(row.clone());
+        let pin = parse(&record).unwrap();
+        let wire = json!({"kind":refund::VIEW,"key":record.query,"observation":snapshot.encode().unwrap(),
+            "assetEffect":null,"orderedWriters":null,"fundedRefund":row});
+        let (s,mut answer) = decode_snapshot(&record.query,refund::VIEW,&wire.to_string()).unwrap();
+        let doc = pin.reopen_answer(q,s,&answer).unwrap();
+        assert_eq!(doc["fundedRefund"],row);
+        assert_eq!(doc["nonceConsumedByOriginal"],false);
+        assert!(doc["assetEffect"].is_null() && doc["settlement"].is_null());
+        answer["fundedRefund"]["stage"]=json!("coinbaseQueue");
+        assert!(pin.reopen_answer(q,s,&answer).is_err());
+        answer["fundedRefund"]=Value::Null;
+        assert!(pin.reopen_answer(q,s,&answer).is_err());
+        let mut bad = row.clone();
+        bad["recipient"] = json!(h(51));
+        record.funded_refund = Some(bad);
+        assert!(parse(&record).is_err());
+        record.funded_refund = Some(row);
+        snapshot.after.signer_nonce = 8;
+        snapshot.after.owner_nonce = 8;
+        record.after_account = snapshot.after.encode().unwrap();
+        assert!(parse(&record).is_err());
     }
 
     #[test]

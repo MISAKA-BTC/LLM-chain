@@ -146,7 +146,35 @@ impl ActionCheckpoint {
     }
 
     pub(super) fn reopen_answer(&self, q: Query, snapshot: Snapshot, answer: &Value) -> RpcResult<Value> {
-        let Some(expected) = self.record.ordered_digest else { return self.reopened(q, snapshot, answer) };
+        if let Some(refund_row) = &self.record.funded_refund {
+            if answer["fundedRefund"].is_null() {
+                return Err(missing());
+            }
+            if &answer["fundedRefund"] != refund_row || !answer["assetEffect"].is_null() {
+                return Err(corrupt());
+            }
+            let mut doc = if self.record.ordered_digest.is_some() {
+                let verified = self.reopen_ordered(q, snapshot, answer)?;
+                if verified["nonceConsumedByOriginal"] != false {
+                    return Err(corrupt());
+                }
+                verified
+            } else {
+                self.reopened(q, snapshot, &Value::Null)?
+            };
+            doc["kind"] = json!(refund::VIEW);
+            doc["fundedRefund"] = refund_row.clone();
+            doc["nonceConsumedByOriginal"] = json!(false);
+            return Ok(doc);
+        }
+        if self.record.ordered_digest.is_none() {
+            return self.reopened(q, snapshot, answer);
+        }
+        self.reopen_ordered(q, snapshot, answer)
+    }
+
+    fn reopen_ordered(&self, q: Query, snapshot: Snapshot, answer: &Value) -> RpcResult<Value> {
+        let expected = self.record.ordered_digest.ok_or_else(corrupt)?;
         let rows = &answer["orderedWriters"];
         if rows.is_null() {
             return Err(missing());
