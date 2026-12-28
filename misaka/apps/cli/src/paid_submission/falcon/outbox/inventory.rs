@@ -79,6 +79,56 @@ fn fee_input(ledger: &Outbox) -> Result<Option<TransactionOutpoint>, CliError> {
     Ok(point)
 }
 
+impl Outbox {
+    pub(super) fn fee_verified(&self, root: &Path) -> Result<Option<bool>, CliError> {
+        if !matches!(self.intent.kind, Kind::Carrier(_)) {
+            return Ok(None);
+        }
+        let Some(point) = self.intent.carrier_review.as_ref().and_then(|r| r.point) else {
+            // Legacy catalogs lack the point. Receipt independently checks
+            // the actual carrier input even on these older journals.
+            return Ok((self.intent.slot_hold == Some(2)).then_some(false));
+        };
+        let hold = grant_inventory::client_hold(
+            self.intent.genesis, &self.directory, "pq-account-v1", self.intent.slot, digest(&self.intent)?, [point],
+        )?;
+        Ok(Some(hold.verify(root).is_ok()))
+    }
+
+    // Enrollment already owns the book. Derive the required sets without
+    // acquiring it recursively, never reconstruct an absent marker.
+    fn required_deliveries(&self, holds: &mut Vec<RequiredHold>) -> CliResult {
+        if self.intent.slot_hold != Some(2) || (self.intent.kind == Kind::Call && !self.intent.evm_endpoint) {
+            return Ok(());
+        }
+        let completed = match self.directory.join("signed.completed.json").symlink_metadata() {
+            Ok(m) if m.is_file() => true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            _ => return Err(error("invalid account completion stage")),
+        };
+        let claimed = read::<Hash64>(&self.directory.join("funding-claimed.json"),4096)?;
+        let mut delivery = false;
+        for name in ["ready.json", "funding-ready.json", "dispatch.json", "observed-delivery.json", "ack.json"] {
+            delivery |= read::<Hash64>(&self.directory.join(name),4096)?.is_some();
+        }
+        if !completed && !delivery && claimed.is_none() {
+            return Ok(());
+        }
+        let (raw, _) = self.read_original()?;
+        let binding = self.binding(&faster_hex::hex_string(&raw))?;
+        holds.push(self.preparation(binding)?);
+        if let Some(carrier) = claimed {
+            if self.intent.kind != Kind::Possession {
+                return Err(error("fee continuation on a non-possession operation"));
+            }
+            holds.push(self.consumption(digest(&(binding,carrier))?)?);
+        } else if matches!(status(&self.directory,binding)?, "dispatch-outcome-unknown" | "rpc-acknowledged") {
+            holds.push(self.consumption(binding)?);
+        }
+        Ok(())
+    }
+}
+
 pub(in crate::paid_submission) fn account_fee_holds(home: &Path) -> Result<Vec<RequiredHold>, CliError> {
     let mut holds = Vec::new();
     scan(home, |ledger| {
@@ -88,6 +138,7 @@ pub(in crate::paid_submission) fn account_fee_holds(home: &Path) -> Result<Vec<R
         if ledger.intent.slot_hold.is_some() {
             holds.push(RequiredHold { owner, keys:vec![key] });
         }
+        ledger.required_deliveries(&mut holds)?;
         if let Kind::Carrier(_) = ledger.intent.kind
             && let Some(point) = fee_input(&ledger)?
         {
@@ -121,7 +172,8 @@ mod tests {
         });
         let expected = Authority { generation:0, key_commitment:h(11), dual_required:false, falcon:None };
         let intent = Intent {
-            slot_hold:Some(1), call_review:None, carrier_review, slot:h(1), kind:Kind::Carrier(expected), evm_endpoint:false,
+            slot_hold:Some(if point.is_some() { 2 } else { 1 }), call_review:None, carrier_review, slot:h(1),
+            kind:Kind::Carrier(expected), evm_endpoint:false,
             committed_root:h(2), genesis:h(3), owner:h(4), terms:h(5), endpoint:h(6), profile:h(7),
             selected:h(8), parent:h(9), root:h(10), daa:11,
         };
@@ -141,7 +193,7 @@ mod tests {
         let book = initialize(&common,2).unwrap().book;
         let point = TransactionOutpoint::new(Hash64::from_u64_word(50),1);
         let ledger = journal(home, Some(point));
-        assert!(ledger.retain(|| Err(error("result unknown"))).is_err());
+        assert!(ledger.retain_at(&root, || Err(error("result unknown"))).is_err());
         let holds = account_fee_holds(home).unwrap();
         assert_eq!(holds.len(),2);
         holds[0].prepare(&root,Mode::Fresh).unwrap().commit().unwrap();
@@ -161,6 +213,78 @@ mod tests {
         std::fs::remove_file(common.join(input.to_string())).unwrap();
         assert!(join().is_err());
         assert!(!common.join(input.to_string()).exists());
+    }
+
+    #[test]
+    fn dispatch_requires_the_original_fee_and_enrollment_rechecks_both_delivery_markers() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let root = home.join("book");
+        let point = TransactionOutpoint::new(Hash64::from_u64_word(20),7);
+        let ledger = journal(home,Some(point));
+        let slot = account_fee_holds(home).unwrap().pop().unwrap();
+        slot.prepare(&root,Mode::Fresh).unwrap().commit().unwrap();
+        let tx = Transaction::new(0,vec![TransactionInput::new(point,vec![1],0,1)],vec![],0,SUBNETWORK_ID_NATIVE,0,vec![]);
+        let fee = grant_inventory::client_hold(
+            ledger.intent.genesis,&ledger.directory,"pq-account-v1",ledger.intent.slot,digest(&ledger.intent).unwrap(),[point],
+        ).unwrap();
+        fee.prepare(&root,Mode::Fresh).unwrap().commit().unwrap();
+        let bytes = ledger.retain_at(&root, || Ok(borsh::to_vec(&tx).unwrap())).unwrap();
+        let binding = ledger.grant(&bytes).unwrap();
+        let pending = account_fee_holds(home).unwrap();
+        assert_eq!(pending.len(),3);
+        let incomplete = home.join("restored");
+        for hold in &pending[..2] { hold.prepare(&incomplete,Mode::Fresh).unwrap().commit().unwrap(); }
+        assert_eq!(ledger.fee_verified(&incomplete).unwrap(),Some(false));
+        assert!(ledger.claim_at(&incomplete,binding).is_err());
+        assert!(!ledger.has_consumption(&incomplete).unwrap());
+        assert_eq!(ledger.fee_verified(&root).unwrap(),Some(true));
+        ledger.claim_at(&root,binding).unwrap();
+        let dispatched = account_fee_holds(home).unwrap();
+        assert_eq!(dispatched.len(),4);
+        for hold in &dispatched { hold.verify(&root).unwrap(); }
+        let key = ledger.preparation(binding).unwrap().keys[0];
+        std::fs::remove_file(root.join(key.to_string())).unwrap();
+        assert!(dispatched[1].verify(&root).is_err());
+        assert_eq!(ledger.dispatch_evidence(&root,binding),Some("consumed"));
+        assert!(ledger.claim_at(&root,binding).is_err());
+    }
+
+    #[test]
+    fn identical_external_carrier_retires_local_grant_only_on_explicit_remember() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let root = home.join("book");
+        let point = TransactionOutpoint::new(Hash64::from_u64_word(63),5);
+        let ledger = journal(home,Some(point));
+        let slot = account_fee_holds(home).unwrap().pop().unwrap();
+        slot.prepare(&root,Mode::Fresh).unwrap().commit().unwrap();
+        let tx = Transaction::new(0,vec![TransactionInput::new(point,vec![1],0,1)],vec![],0,SUBNETWORK_ID_NATIVE,0,vec![]);
+        let fee = grant_inventory::client_hold(
+            ledger.intent.genesis,&ledger.directory,"pq-account-v1",ledger.intent.slot,digest(&ledger.intent).unwrap(),[point],
+        ).unwrap();
+        fee.prepare(&root,Mode::Fresh).unwrap().commit().unwrap();
+        let bytes = ledger.retain_at(&root, || Ok(borsh::to_vec(&tx).unwrap())).unwrap();
+        let binding = ledger.grant(&bytes).unwrap();
+        let original = || json!({"kind":ledger.intent.kind, "submission":"signed-not-dispatched"});
+        assert!(original()["kind"].get("carrier").is_some());
+        let mut changed = tx.clone();
+        changed.inputs[0].signature_script[0] ^= 1;
+        assert_eq!(tx.id(),changed.id());
+        assert!(ledger.observe_carrier_at(&root,binding,&changed,&mut original(),true,false,true).is_err());
+        let mut report = original();
+        ledger.observe_carrier_at(&root,binding,&tx,&mut report,true,false,false).unwrap();
+        assert_eq!(report["localSubmission"],"signed-not-dispatched");
+        assert_eq!(report["submission"],"dispatch-outcome-unknown");
+        assert_eq!(report["deliveryObserved"],true);
+        assert!(!ledger.has_consumption(&root).unwrap());
+        let mut withdrawn = original();
+        ledger.observe_carrier_at(&root,binding,&tx,&mut withdrawn,false,true,true).unwrap();
+        assert_eq!(withdrawn["deliveryObserved"],false);
+        assert_eq!(withdrawn["dispatchEvidence"],"consumed");
+        assert!(ledger.claim_at(&root,binding).is_err());
+        assert!(!ledger.directory.join("dispatch.json").exists());
+        assert!(!ledger.directory.join("ack.json").exists());
     }
 
     #[test]

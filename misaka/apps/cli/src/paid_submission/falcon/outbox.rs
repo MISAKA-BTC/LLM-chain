@@ -9,6 +9,7 @@ pub(super) use operations::list_operations;
 pub(in crate::paid_submission) use inventory::{account_fee_holds, account_slots};
 mod receipt;
 pub use receipt::Receipt;
+pub(crate) use receipt::observe_carrier_delivery;
 use super::*;
 use crate::paid_submission::{
     signing_journal::{Journal, Step, digest, private_directory, read},
@@ -56,6 +57,7 @@ impl CallReview {
 #[serde(deny_unknown_fields)]
 struct Intent {
     // Absent in pre-enrollment journals. Omission preserves their scope digest.
+    // v1 pins the sequence. v2 also requires independent prepared bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     slot_hold: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -79,7 +81,7 @@ struct Intent {
 
 impl Intent {
     fn hold_ids(&self) -> Result<(Hash64,Hash64),CliError> {
-        if self.slot_hold.is_some_and(|v| v != 1) || [self.owner,self.slot,self.genesis].contains(&Hash64::default()) {
+        if self.slot_hold.is_some_and(|v| !matches!(v, 1 | 2)) || [self.owner,self.slot,self.genesis].contains(&Hash64::default()) {
             return Err(error("invalid account operation slot"));
         }
         let key = digest(&("pq-account-sequence-v1",self.genesis,self.owner,self.slot))?;
@@ -201,7 +203,7 @@ impl Outbox {
         let (root, slot) = Self::location(genesis, owner, sequence)?;
         let endpoint = review.node.client.url().ok_or_else(|| error("missing account endpoint"))?;
         let mut intent = Intent {
-            slot_hold:Some(1), call_review, carrier_review, slot, kind, evm_endpoint: evm.is_some(), committed_root: review.view.committed_root,
+            slot_hold:Some(2), call_review, carrier_review, slot, kind, evm_endpoint: evm.is_some(), committed_root: review.view.committed_root,
             genesis, owner, terms: digest(&terms)?, endpoint: digest(&(endpoint, evm))?,
             profile: digest(&(params.net.to_string(), params.consensus_params_id(), params.consensus_schedule_id()))?,
             selected: review.pinned, parent: review.view.parent, root: review.view.state_root, daa: review.daa,
@@ -220,7 +222,7 @@ impl Outbox {
             }
             let prior = read::<Intent>(&path, 4096)?.ok_or_else(|| error("original account review missing"))?;
             let journal = Journal::resume(&directory, digest(&prior)?)?;
-            if opening == Opening::ContinueFunding && (kind != Kind::Possession || prior.slot_hold != Some(1)) {
+            if opening == Opening::ContinueFunding && (kind != Kind::Possession || prior.slot_hold != Some(2)) {
                 return Err(error("legacy or unrelated account review cannot start a new fee signature"));
             }
             if prior.daa > review.daa || (review.launch.falcon.is_none() && prior.selected != review.pinned) {
@@ -331,17 +333,30 @@ impl Outbox {
     }
 
     pub(super) fn retain(&self, sign: impl FnOnce() -> Result<Vec<u8>, CliError>) -> Result<Vec<u8>, CliError> {
+        self.retain_at(&crate::paid_submission::grant_inventory::root()?, sign)
+    }
+
+    fn retain_at(&self, root: &Path, sign: impl FnOnce() -> Result<Vec<u8>, CliError>) -> Result<Vec<u8>, CliError> {
         let _guard = self.writer()?;
         if !self.resumed {
             let Step::Fresh(pending) = self.journal.begin::<String>("signed", &self.intent, LIMIT)? else {
                 return Err(error("account signature already recorded"));
             };
+            if self.intent.slot_hold == Some(2) {
+                self.verify_slot_at(root)?;
+                if self.has_consumption(root)? || self.fee_verified(root)? == Some(false) {
+                    return Err(error("account reservation changed before signing; inspect the original operation"));
+                }
+            }
             let hex = faster_hex::hex_string(&sign()?);
             let retained = Retained { version:1, binding:self.binding(&hex)?, hex };
             if serde_json::to_vec(&retained).map_err(error)?.len() > LIMIT {
                 return Err(error("account signature exceeds the local journal bound"));
             }
             write_new_json(&self.directory.join("signed-copy-v1.json"), &retained)?;
+            if self.intent.slot_hold == Some(2) && (self.intent.kind != Kind::Call || self.intent.evm_endpoint) {
+                self.prepare_original(root, retained.binding)?;
+            }
             if self.intent.kind == Kind::Possession {
                 // Only the original signer can create this right. The
                 // completed record remains mandatory before it can be used.
@@ -359,8 +374,13 @@ impl Outbox {
     // This is a one-use right to start the *first* fee signature. It
     // cannot submit the possession proof or replace a prior fee packet.
     pub(super) fn check_funding(&self, payload: &[u8]) -> CliResult {
+        self.check_funding_at(&crate::paid_submission::grant_inventory::root()?, payload)
+    }
+
+    fn check_funding_at(&self, root: &Path, payload: &[u8]) -> CliResult {
         let binding = self.binding(&faster_hex::hex_string(payload))?;
-        if self.intent.kind != Kind::Possession || self.intent.slot_hold != Some(1)
+        if self.intent.kind != Kind::Possession || self.intent.slot_hold != Some(2)
+            || self.dispatch_evidence(root, binding) != Some("prepared")
             || status(&self.directory, binding)? != "signed-no-dispatch-evidence"
             || read::<Hash64>(&self.directory.join("funding-ready.json"), 4096)? != Some(binding)
             || read::<Hash64>(&self.directory.join("funding-claimed.json"), 4096)?.is_some()
@@ -386,7 +406,7 @@ impl Outbox {
     fn claim_funding_at(&self, root: &Path, payload: &[u8], carrier: Hash64) -> CliResult {
         let guard = File::open(&self.directory).map_err(error)?;
         misaka_input_reservations::shared::lock_payment_writer(&guard).map_err(|_| error("Falcon funding busy"))?;
-        self.check_funding(payload)?;
+        self.check_funding_at(root, payload)?;
         let binding = self.binding(&faster_hex::hex_string(payload))?;
         self.consume_at(root, digest(&(binding, carrier))?)?;
         write_new_json(&self.directory.join("funding-claimed.json"), &carrier)?;
@@ -511,6 +531,11 @@ impl Outbox {
         misaka_input_reservations::shared::lock_payment_writer(&guard)
             .map_err(|_| error("account acknowledgement busy; inspect original operation"))?;
         self.require_completed(binding)?;
+        let root = crate::paid_submission::grant_inventory::root()?;
+        self.verify_slot_at(&root)?;
+        if self.dispatch_evidence(&root,binding) != Some("consumed") || self.fee_verified(&root)? == Some(false) {
+            return Err(error("account dispatch evidence changed before acknowledgement; inspect the original receipt"));
+        }
         let attempt = read::<Attempt>(&self.directory.join("attempt.json"), 4096)?;
         if attempt.is_none_or(|row| row.binding != binding) {
             return Err(error("account acknowledgement lost its original dispatch"));
@@ -575,19 +600,22 @@ mod tests {
         let root = tmp.path().join("book");
         let h = Hash64::from_u64_word;
         let intent = Intent {
-            slot_hold:Some(1), call_review:None, carrier_review:None, slot:h(1), kind:Kind::Possession, evm_endpoint:false,
+            slot_hold:Some(2), call_review:None, carrier_review:None, slot:h(1), kind:Kind::Possession, evm_endpoint:false,
             committed_root:h(2), genesis:h(3), owner:h(4), terms:h(5), endpoint:h(6), profile:h(7), selected:h(8), parent:h(9), root:h(10), daa:11,
         };
         let (owner,key) = intent.hold_ids().unwrap();
         let journal = Journal::open(&directory, digest(&intent).unwrap()).unwrap();
         write_new_json(&directory.join("review.json"), &intent).unwrap();
         let mut ledger = Outbox { directory:directory.clone(), intent, journal, resumed:false };
-        let raw = ledger.retain(|| Ok(vec![3,4])).unwrap();
+        prepare(&root,owner.as_bytes(),&[key.as_bytes()],Mode::Fresh).unwrap().commit().unwrap();
+        let raw = ledger.retain_at(&root, || Ok(vec![3,4])).unwrap();
         assert!(ledger.grant(&raw).is_err());
         ledger.resumed = true;
         assert_eq!(ledger.retain(|| panic!("must reuse possession")).unwrap(), raw);
-        assert!(ledger.claim_funding_at(&root,&raw,h(12)).is_err());
-        prepare(&root,owner.as_bytes(),&[key.as_bytes()],Mode::Fresh).unwrap().commit().unwrap();
+        let missing = tmp.path().join("missing");
+        assert!(ledger.claim_funding_at(&missing,&raw,h(12)).is_err());
+        prepare(&missing,owner.as_bytes(),&[key.as_bytes()],Mode::Fresh).unwrap().commit().unwrap();
+        assert!(ledger.claim_funding_at(&missing,&raw,h(12)).is_err());
         assert!(ledger.claim_funding_at(&root,&[3,5],h(12)).is_err());
         let stage = directory.join("signed.completed.json");
         let moved = directory.join("held-copy");

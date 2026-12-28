@@ -4,6 +4,7 @@ mod account;
 mod migration;
 mod outbox;
 pub(super) use outbox::{account_fee_holds, account_slots};
+pub(crate) use outbox::observe_carrier_delivery;
 #[cfg(feature = "paid-devnet")]
 pub(crate) mod native;
 use super::{error, save, selected_carriage, spendable_fee_input};
