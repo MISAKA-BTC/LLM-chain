@@ -368,6 +368,16 @@ T12固有の公開移行ゲートは対象外。以下は同じ義務に対す�
 
 - ② `172c2ecbdf` で `trust::current_anchor` が管理batch反映後と同一原本の再開検査後にだけ通知照合用の起点を返す。初回採用時に独立保全先へ印を残し、`stop_notice` で停止印へ移してから原因別に記録する。停止後も別の認証済み原因を保存し、同一記録の再受信は再送不要と返す。保全先欠落・中断・別内容への差し替えで停止を解除しない。回帰は `a_lost_record_or_an_interrupted_stop_never_reopens_and_distinct_causes_survive` と `a_missing_distribution_blocks_fresh_bootstrap_but_not_continuous_validation`。日次の配布元欠落は新規採用を保留する。全複製の同時巻戻しへの独立検知と再開承認、外部署名者への停止伝達は引き続き未確認。
 
+### §11.7.2 の通常経路と再開条件
+
+② `83799fa1a5`。起点 `a553f715dd`。① `8a4962a49b` との仮統合で、配達本文の照合後にブロック上限を検査する順序、既存の市場入力およびEVM署名のキャッシュを保つことを確認した。§11.7.1/資源・先取りの2行を引き続き実装残に分類する。
+
+- **既存の認可**　`registered_input` が登録済みUTXOの入力別に両方式の要否・旧署名長・sig_op_countを照合する。旧P2PKHでは `authenticated_payer_key_at` のキャッシュ外も同じ鍵・署名・sighash・`kaspa-pq-v2/tx/mldsa87` のまま `misaka_pq_auth::verify` の portable 検証を経由する。RPCと中継の `submit_pq_evm_transaction` は元のnonce・期限・重複判定に続き `Lease::check_envelope` により選択済み方式と実際の原本長を照合する。`checked_priority_fee` と `decode_pq_tx_to_env` から `evm_static` → `spend_shape` へ進み、EVM1/2の署名部分の長さを検証・実行・traceで共通に確認する。署名を省略する権限は生じない。
+- **ローカル制御**　`verification::with_slot` を ML・SLH・Falcon の個別検証で共有する。ANDは一方を解放して次を検査。並行4件・予約16 MiBを上限とし、空きが戻るまで待つ。PQ EVM受付は追加キューを設けず全体4件、現在の最重方式で144単位以内に収め、超過は再試行可能とする。他のネイティブ直接検証、送信peerを正規化した待機列全体の合算、実消費のピーク測定は別途必要。
+- **未発効のブロック上限**　`validate_palw_v2` と復元の `check_fresh_falcon_restore` が `scheduled` で網・Genesis・合意設定・開始DAA・版・旧形式の最大量を検査する。承認済み設定表は空。元のヘッダDAAに従う `validate_tx_in_header_context` と、候補・補充・代替候補・本文検証の `source_auth_meter` が `Block::reserve_native`、`reserve_system`、`reserve_existing_evm` を使う。候補の後続除外と本文の超過拒否を分離し、個別呼出し失敗・cache hitの予約を戻さない。EVMのDepositClaimとMarketSettleには独立の追加署名がない。対象は通常支出、口座管理、既存EVM署名、当該2種のシステム操作。未対応のPALW固有署名をゼロ換算しない。
+- **発効前に必要な処理**　既存EVM1/2はDとF003専用内数の署名欄がなく、30,000,000 gas と500,000 gasの検証料金だけでは8回以下を保証できない。失敗する呼出しの全入力長は成功時の正規長から導出できない。この共存条件では `scheduled` で発効を保留する。新規署名形式・用途別のドメインと発効条件の固定後に、署名対象Dの供給、gas控除直後の `Execution::charge` と取引終了時の `finish`、内部失敗時の全取引巻戻しとnonce・消費gas維持、実行・trace・履歴の同一適用が必要。残るPALW固有認可と選択順の複数搬送元の合算、既存正規義務の収容、装置別測定、実IBD・再編も未確認。
+- **回帰コード**　`source_cut_is_inclusive_and_replay_uses_the_original_header`、`inputs_and_body_share_counters_and_replay_cannot_refund_duplicate_keys`、`script_and_authority_are_charged_even_for_identical_inputs`、`v1_and_v2_have_distinct_static_costs_and_no_trailing_dynamic_fields`、`raw_shape_must_match_the_selected_lease_before_any_verification`、`all_leaf_verifiers_share_both_inclusive_local_bounds`、`release_never_reinterprets_wide_legacy_f003_as_zero`。構文・差分・呼出確認のみ。実行結果ではない。
+
 ### その他の確認条件
 
 - ④の発効条件はchain・Genesis・suite・費用上限・時点・許可code・監査等の確定時に同一候補で再照合。未承認の定数と信頼起点は補っていない。T12のmanifest・移行窓・roster・planを代用しない。付録Aの12観測は添付版に限る。NIST・EIP参照は実装の承認ではない。
@@ -390,3 +400,14 @@ T12固有の公開移行ゲートは対象外。以下は同じ義務に対す�
 隔離追加は入力159、出力8908（推論5880）、推定0.357592米ドル。玩具台帳の合成例を送信。事前プレビューで拒否された初稿は送信していない。
 
 合計入力630、出力25938（推論12287）、推定1.042560米ドル。うちTB1追加は入力240、出力4392（推論2238）、推定0.177600米ドル。実装案と別会話のレビューは倉庫の4名引継ぎの合成例を使用した。
+
+### §11.7.2 追加分のAgent Graph
+
+公開用の架空のページ処理とネスト上限だけを使った。各プレビューと承認送信のSHA256は一致。回答は別会話で、コードの自動実行・再送はない。
+
+| 工程・モデル | 入力SHA256 | 入力 | 出力（推論） | 完了・採否 |
+|---|---|---:|---:|---|
+| implement・gpt-6.3-astra xhigh | `55b896ce759c10e98a14f11db8fdecf01b63e20b844a06b135d68c6ba67256da` | 111 | 11021（8049） | 完了。候補ごとの予約量保持と固定順による再生を採用。単一整数への縮約は不採用 |
+| review・gpt-6.3-astra high | `4b1b7f785605d39fe8361f160edaf91b77a918d10ac1cc55864748f9877e15ec` | 128 | 4292（181） | 完了。正常長から失敗時の最大入力を求められない指摘を採用し旧契約の共存検査を維持 |
+
+追加分は入力239・出力15313（推論8230）、推定0.614432米ドル。直前の6件と合わせて8件、入力869・出力41251（推論20517）、推定1.656992米ドル。独立監査は未実施。
