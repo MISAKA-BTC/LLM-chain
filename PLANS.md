@@ -9265,3 +9265,7 @@ LLMarket 22484895e3 → 78588359f5 → 1b9775a2cf → 60ec533674 → 95d54742b1�
 ## 2026-12-28　T13 統合89
 
 [実装と確認範囲](docs/maintenance/t13-rfc-implementation.md#integration-89) ／ [分母と残件](docs/maintenance/t13-integration-status.md#progress-89) ／ [②向け分担案](docs/maintenance/t13-codex2-client-evidence-goal.md)。LLMarket b79cebac06、Studio 2d146aa。後続Job資源は試算まで。上場準備の選択履歴を追加照合し、未発効v7の同時保持容量を板IDに反映した。次回は[46行](docs/devnet/t13-market-rewards.md#market-89)を引き継ぐ。実動と公開承認は未判定。
+
+## 2026-12-28　T13統合90
+
+[②〜④の取込と固定版](docs/maintenance/t13-integration-status.md#progress-90) ／ [実装と残件](docs/maintenance/t13-rfc-implementation.md#integration-90) ／ [隔離試験の会期・ログ](docs/devnet/t13-market-rewards.md#market-90)。統合と隔離の作業場所を分離し、1fb6e06056の成果物を後続修正の証跡に流用しない。公開発効とREVIEW_HOLDは変更しない。

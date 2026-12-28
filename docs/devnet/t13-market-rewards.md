@@ -696,3 +696,12 @@ LLMarket 95d54742b1、Studio ae717af。今回の試験実行なし。次の隔�
 - B04・B08・C01〜C07では現Job、準備中、Readyを区別し、原資の打切り、担保、保管・通信予約、再編・再起動後の支払と巡回位置を突合する。試算と実決済・再投資・後続受理を別判定する。
 - D04・D11では同時保持量を含む新版の板IDと依存候補を再計算する。専用9枠、停止と再開、40回後の切替、採掘・EXEC併走時の実間隔と注文反映を計測する。市場時計が遅れる例を含め、原本と選択親、再読後の板・残高を照合する。
 - A13・B08・D07と該当する決済・クライアント項目では選択世代の変更、後継支出撤回、認証済み受領の有無と保全停止を照合する。隔離V2と隔離P2の対象外を公開合格にしない。
+
+<a id="market-90"></a>
+## 2026-12-28　統合90の隔離起動と全46行
+
+作業証跡の基点は統合worktreeの `../evidence/integrated-devnet90/`。初期3aff011f10は型検査で停止し、`result-initial.json` で全46行の理由と再開条件を記録。0a342202e3の計画は起動前に置換。固定候補は `1fb6e06056dc2322a7b5b14b8ab24116d59f1ac1`、専用checkoutは `../devnet-src90`。既存公開網のDB、鍵、旧会期の合否を使わない。
+
+- `check-a`〜`check-e` は型検査。最後は終了0、警告あり。対象は隔離node、CLI、tb1-isolated-split、verify-paid-devnet。workspace全体とRust回帰は含まない。オプションとCargo.lockのハッシュは各settings.jsonに保存。
+- `eight-1fb6e06056/plan.json` はA01〜D11の全46行を起動前に照合。ビルドは `build-a`、共有targetは `../cargo-devnet01`。成功時は4成果物の埋込commit、ABIとSHA256を照合してから同会期の8台をloopbackで起動。Archival 4台、Pruned設定4台。停止後の再読込と同一tip、原資、搬送状態を比較する。短い履歴の再起動だけでA01、pruning通過、初回Final、自然受賞、決済、再投資、無人継続を合格にしない。
+- `python-tests-eight.log` は226件合格。`studio-chrome6.types.exit` は0、`studio-chrome6.log` はStudio 5c027d9の326件合格。これらは実網試験の証跡に加算しない。

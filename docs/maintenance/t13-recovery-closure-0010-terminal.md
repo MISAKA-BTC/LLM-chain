@@ -57,3 +57,10 @@
 [Closed::payment](../../consensus/core/src/palw_state_v2/positive_assignment_funds/terminal.rs) はこの拘束から入力0の用途を導く。追加の拘束入力、重複、他のnative拘束との競合を拒否する。閉鎖時点のOpen、元の期間、UseとCase、退任者を含む役務数と資金口座の両方向の対応、各口のRと既払を照合し、全口分の支払を計算する。実支払時は指定の一口だけを現在の親で再照合する。各口の現入力と未払・実burn・返金の等式、他入力と釣銭・手数料の等式を分けて検査する。
 
 回帰 `selected_assignment_cursor_cannot_shadow_an_escrow_or_an_earlier_lock`、`final_relay_accepts_only_one_current_lock_at_input_zero`、`full_payment_never_converts_contract_burn_to_a_network_fee` は未実行。新版の両journalから初回終端の役務・既払・burn権限を復元するwriterと、Full検証後のUTXO・一回消費・原資別の確定を同じ差分に束ねる入口が未接続。`Closed` は内部照合用で、旧op12の受付条件を変えない。終了・全額の2行は実装残。
+
+<a id="close-90"></a>
+## 2026-12-28　消費済みAの成功対価
+
+c9770eae5e の [worker_at_assignment_close_v2](../../consensus/core/src/palw_state_v2/positive_assignment_case.rs) を [Closedの全口計算](../../consensus/core/src/palw_state_v2/positive_assignment_funds/terminal.rs) から呼び出す。閉鎖位置、選択親root、Open・Use・Case・Result・journal末尾を照合し、Courtを再生する。未決・資料欠落・未解決のfraud・追及期間内を返金に変換しない。成功時は元の登録から得た支払先と金額、不成立時はPの実決定を確認する。別の終局原本を要する判定にこの経路を流用しない。
+
+追加回帰 `all_account_close_requires_the_exact_decided_worker_leg` は判定の比較に限定。実行は後続候補で行う。op13の旧署名には前任と交代順がない。§11.1で未割当のwireとdomainを旧形式から推定せず、終了と全額支払の2行は引き続き実装残。

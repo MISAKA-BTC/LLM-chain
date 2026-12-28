@@ -2091,3 +2091,13 @@ T13新規Genesis向けの静的照合。対象はLLMarket `984af4148e..d2ce646c8
 - ② 63ca6b3ba3 までを b354ad6f1a に統合。[復旧台帳の未接続先](t13-recovery-closure-handoff.md)を維持。③ 1fbfb76168 とStudio 87922df までを b79cebac06 と2d146aa に統合。Genesis由来の規則と後続支払の照合を反映。[追加分担案](t13-codex2-client-evidence-goal.md)は未着手。
 - LLMarket 779d05f577 以降のRust 160ファイル、Studio e3250e7 以降のRust 8、TS/TSX 13の構文と差分を静的確認。型検査、ビルド、回帰実行、実DB、署名、資金・公開操作、pushは未実施。次回は[同一会期の46行](../devnet/t13-market-rewards.md#market-89)を維持する。
 - 統合①の合成例reviewは主担当、room、carrier、watchの各1件完了。入力787、出力7,880（うち推論1,959）、計8,667、推定0.321496米ドル。ハッシュと採否は作業領域の evidence/integrated-operations89 各担当のnotes.mdに記録。API回答の自動実行と独立監査扱いなし。
+
+<a id="integration-90"></a>
+## 2026-12-28　単独統合後の実装
+
+- 3348328632、4f6cd4595b。後続Jobの見積もりとworkerの受付でVSS・上場の既予約分を照合。後続の搬送UTXO、手数料、公開と保管の枠、利用済みと未使用の交換窓を順に突き合わせる。確保できた先頭区間と最初の不足を分ける。受賞監視は同じ高さの枝の差替えでも再確認する。最終Jobまでの支払原資の実拘束は未証明。
+- b2895a2b3f、188e372b7d、b4592e2171、1fb6e06056。Job目標、Genesisの分類とv7資源量、GC2同一公開世代、EVM入金、証拠、搬送、TB1とCLIの呼出先を修正。隔離向けの型検査記録は[統合90](../devnet/t13-market-rewards.md#market-90)。
+- b467a3558a、fe5e92e746、Studio 5c027d9。v6の注文ごとの仮拘束、解除、約定順と返金を区別。RPCの読取世代、tip、受理と効果を照合し、不一致の明細はCLIが確定扱いで出さない。Studioは注文の署名者、DAA、刻み、残額、後続のmaker受取を照合する。操作履歴への切替時に残高フォームが残った不具合を修正。旧応答で不足する明細を補完しない。
+- c9770eae5e。[RFC-0010終端の照合](t13-recovery-closure-0010-terminal.md#close-90)。全額支払には新契約の受付、役務明細・一回消費と実支出の同時保存が残る。
+
+[統合版の対応](t13-integration-status.md#progress-90)。作業中のRustの型検査と実動は固定候補と区別する。
