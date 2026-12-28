@@ -13,7 +13,9 @@ use std::{
 mod usage;
 pub(crate) use usage::Measurement;
 mod booking;
+mod observation;
 mod provider;
+pub use observation::{DeliveryTarget, DeliveryUsage, SlotUse};
 #[cfg(unix)]
 mod selected;
 #[cfg(test)]
@@ -42,6 +44,7 @@ struct Inventory {
     directory: PathBuf,
     plan: PathBuf,
     hash: [u8; 32],
+    floor: std::sync::Mutex<Vec<u8>>,
     transfers: Vec<Transfer>,
     lanes: Vec<u32>,
     lane: u32,
@@ -125,6 +128,7 @@ impl DeliveryRun {
                 plan,
                 hash,
                 transfers,
+                floor: Default::default(),
                 lanes,
                 lane: booking::PRODUCER,
                 #[cfg(unix)]
@@ -137,20 +141,7 @@ impl DeliveryRun {
     }
     fn read_spent(&self, clock: impl Fn() -> io::Result<u64>) -> io::Result<(File, Vec<u8>, u64)> {
         let inv = &self.0;
-        let mut spent = File::options().read(true).write(true).open(inv.directory.join("spent"))?;
-        spent.try_lock().map_err(io::Error::from)?;
-        let raw = bounded_file(&inv.plan)?;
-        let hash = if inv.lanes.is_empty() { digest(&raw) } else { booking::hash(&inv.plan, &raw)? };
-        if hash != inv.hash {
-            return Err(io::Error::other("delivery scope or plan changed"));
-        }
-        let mut data = vec![0; PREFIX + inv.transfers.len() * SLOT];
-        let mut stored = [0; 32];
-        spent.read_exact(&mut data)?;
-        spent.read_exact(&mut stored)?;
-        if spent.read(&mut [0])? != 0 || digest(&data) != stored || data[..32] != inv.hash {
-            return Err(io::Error::other("delivery usage checksum or original plan mismatch"));
-        }
+        let (spent, data) = inv.read_spent(true)?;
         let at = clock()?;
         if at < u64::from_le_bytes(data[32..PREFIX].try_into().unwrap()) {
             return Err(io::Error::other("delivery clock moved backwards"));
@@ -192,7 +183,8 @@ impl DeliveryRun {
                 }
             }
             let cap = t.canonical_bytes.min(t.peak.in_flight);
-            let eligible = matches && uses < t.attempts && cap >= required && (t.release_ms..end).contains(&at) && chosen.is_none();
+            let eligible =
+                matches && uses < t.attempts && cap >= required && (t.release_ms..end).contains(&at) && chosen.is_none();
             if !eligible && (uses == 0 || at < t.deadline_ms) {
                 continue;
             }
@@ -250,6 +242,7 @@ impl DeliveryRun {
         data[off + 4..off + SLOT].copy_from_slice(&binding);
         data[32..PREFIX].copy_from_slice(&at.to_le_bytes());
         save(&mut spent, &data)?;
+        inv.advance_floor(&data)?;
         grant.check(clock()?)?;
         Ok(grant)
     }

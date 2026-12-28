@@ -3,6 +3,8 @@
 //! ```text
 //!   palw-evidence delivery-usage --delivery-plan <json> [--delivery-job <selected offer id>]  read shared local counters
 //!   palw-evidence delivery-preflight --delivery-plan <json>  local limits only, also accepted on fetch, publish and artifact-fetch
+//!   palw-evidence delivery-usage --delivery-plan <existing> [--delivery-job OFFER [--delivery-reader N]] (--claim ID --roots FILE | --network-domain ID --class ID --artifact-root ID [--kernel-root ID])
+//!     Explicit resume on fetch, publish or artifact-fetch takes --resume-usage <usageDigest> and never initializes new counters.
 //!     An explicit execution plan uses absolute Unix ms and shares <json>.delivery-usage across all participants.
 //!     With --delivery-job <accepted offer id> artifact-hook, artifact-fetch and container-publish reopen only the selected Job.
 //!   palw-evidence serve   --root <dir> --listen 0.0.0.0:8088            a reference provider: verifies what it is given, serves the layout over HTTP
@@ -44,7 +46,7 @@
 use std::path::{Path, PathBuf};
 
 use kaspa_hashes::Hash64;
-use misaka_palw_remote::delivery::DeliveryRun;
+use misaka_palw_remote::delivery::{DeliveryRun, DeliveryTarget};
 use misaka_palw_remote::evidence::{ClaimRoots, EvidenceManifestV1, ManifestLimits};
 use misaka_palw_remote::transport::{
     EvidenceProvider, ProbeMode, ProviderSpecV1, check_availability_v1, fetch_claim_material_any, open_providers_v1,
@@ -60,6 +62,20 @@ fn hash(what: &str, v: &serde_json::Value) -> Hash64 {
     v.as_str().and_then(|s| s.parse::<Hash64>().ok()).unwrap_or_else(|| die(format!("{what} is not a 128-hex hash")))
 }
 
+// A post-I/O local failure cannot undo the verified result. Preserve it
+// without suggesting that an unrecorded operation is safe to repeat.
+fn include_usage(result: &mut serde_json::Value, usage: Option<std::io::Result<misaka_palw_remote::delivery::DeliveryUsage>>) {
+    match usage {
+        None => {}
+        Some(Ok(report)) => result["deliveryUsage"] = serde_json::json!(report),
+        Some(Err(e)) => {
+            eprintln!("delivery record unavailable after transfer: {e}");
+            result["deliveryUsage"] = serde_json::Value::Null;
+            result["retryAuthorized"] = false.into();
+        }
+    }
+}
+
 fn read_roots(path: &Path) -> ClaimRoots {
     let text = std::fs::read_to_string(path).unwrap_or_else(|e| die(format!("{}: {e}", path.display())));
     let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|e| die(format!("{}: {e}", path.display())));
@@ -68,7 +84,7 @@ fn read_roots(path: &Path) -> ClaimRoots {
         trace_root: hash("trace_root", &v["trace_root"]),
         output_root: hash("output_root", &v["output_root"]),
         execution_root: hash("execution_root", &v["execution_root"]),
-        trace_chunk_count: v["trace_chunk_count"].as_u64().unwrap_or_else(|| die("trace_chunk_count is not a number")) as u32,
+        trace_chunk_count: v["trace_chunk_count"].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or_else(|| die("trace_chunk_count is outside u32")),
         retention_deadline: v["retention_deadline"].as_u64().unwrap_or_else(|| die("retention_deadline is not a number")),
     }
 }
@@ -130,14 +146,21 @@ fn artifact_command(
     use misaka_palw_remote::public_material::*;
     let specs = providers_of(providers);
     let opened = match meter {
-        Some(run) => run.artifact(&specs, network_domain, class, artifact_root, kernel_root),
+        Some(_) => Vec::new(), // The checked fetch owns its metered providers.
         None => open_material_providers_v1(&specs),
     };
     let refs = material_refs(&opened);
     let seed = class;
     match command {
         "artifact-fetch" | "artifact-verify" | "artifact-hook" => {
-            let fetched = fetch_artifact_v1(&refs, network_domain, class, artifact_root, kernel_root, seed).unwrap_or_else(|e| die(e));
+            let (fetched, usage) = match meter {
+                Some(run) => {
+                    let (fetched, usage) = run.fetch_artifact(&specs, network_domain, class, artifact_root, kernel_root)
+                        .unwrap_or_else(|e| die(e));
+                    (fetched, Some(usage))
+                }
+                None => (fetch_artifact_v1(&refs, network_domain, class, artifact_root, kernel_root, seed).unwrap_or_else(|e| die(e)), None),
+            };
             let mut out = serde_json::json!({
                 "schema": "misaka.palw.artifact-fetch.v1",
                 "class": class.to_string(),
@@ -146,6 +169,7 @@ fn artifact_command(
                 "served_by": fetched.report.served_by.iter().collect::<std::collections::BTreeSet<_>>(),
                 "note": "every leaf checked against the class's artifact root at the coordinates its program fixes; LOCAL_OBSERVATION",
             });
+            include_usage(&mut out, usage);
             if let Some(kr) = kernel_root {
                 out["binding"] = match check_binding_v1(&fetched, kr).unwrap_or_else(|e| die(e)) {
                     kaspa_consensus_core::palw_public_material_v1::BindingCheckV1::Confirmed => {
@@ -235,7 +259,7 @@ fn main() {
                 "--delivery-job" if delivery_job.is_none() => {
                     delivery_job = Some(args.next().unwrap_or_else(|| die("missing selected offer")))
                 }
-                "--network-domain" => network_domain = args.next(),
+                "--network-domain" if network_domain.is_none() => network_domain = args.next(),
                 "--providers" => providers = args.next(),
                 "--max-container-bytes" => {
                     max_container_bytes = Some(byte_limit(args.next().unwrap_or_else(|| die("missing byte limit"))))
@@ -291,6 +315,8 @@ fn main() {
         );
         return;
     }
+    let mut resume_usage = None;
+    let mut observed_reader = None::<u32>;
     let (mut claim, mut roots, mut providers, mut out, mut from, mut root, mut listen) = (None, None, None, None, None, None, None);
     let (mut min_verified, mut min_copies, mut now_daa, mut max_store_gb) = (1usize, 2usize, None::<u64>, 64u64);
     let (mut file, mut into, mut network_domain) = (None::<PathBuf>, None::<PathBuf>, None::<String>);
@@ -298,10 +324,14 @@ fn main() {
     while let Some(flag) = args.next() {
         let mut value = |name: &str| args.next().unwrap_or_else(|| die(format!("{name} needs a value")));
         match flag.as_str() {
+            "--delivery-reader" if observed_reader.is_none() => {
+                observed_reader = Some(value("--delivery-reader").parse().unwrap_or_else(|_| die("invalid review turn")));
+            }
+            "--resume-usage" if resume_usage.is_none() => resume_usage = Some(value("--resume-usage")),
             "--delivery-plan" if delivery.is_none() => delivery = Some(PathBuf::from(value("--delivery-plan"))),
             "--delivery-job" if delivery_job.is_none() => delivery_job = Some(value("--delivery-job")),
-            "--claim" => claim = Some(value("--claim").to_ascii_lowercase()),
-            "--roots" => roots = Some(PathBuf::from(value("--roots"))),
+            "--claim" if claim.is_none() => claim = Some(value("--claim").to_ascii_lowercase()),
+            "--roots" if roots.is_none() => roots = Some(PathBuf::from(value("--roots"))),
             "--providers" => providers = Some(value("--providers")),
             "--out" => out = Some(PathBuf::from(value("--out"))),
             "--from" => from = Some(PathBuf::from(value("--from"))),
@@ -315,24 +345,54 @@ fn main() {
             "--max-container-bytes" => max_container_bytes = Some(byte_limit(value("--max-container-bytes"))),
             "--file" => file = Some(PathBuf::from(value("--file"))),
             "--into" => into = Some(PathBuf::from(value("--into"))),
-            "--network-domain" => network_domain = Some(value("--network-domain")),
-            "--class" => class = Some(value("--class")),
-            "--artifact-root" => artifact_root = Some(value("--artifact-root")),
-            "--kernel-root" => kernel_root = Some(value("--kernel-root")),
+            "--network-domain" if network_domain.is_none() => network_domain = Some(value("--network-domain")),
+            "--class" if class.is_none() => class = Some(value("--class")),
+            "--artifact-root" if artifact_root.is_none() => artifact_root = Some(value("--artifact-root")),
+            "--kernel-root" if kernel_root.is_none() => kernel_root = Some(value("--kernel-root")),
             "--max-store-gb" => {
                 max_store_gb = value("--max-store-gb").parse().unwrap_or_else(|_| die("--max-store-gb is not a number"))
             }
             other => die(format!("unknown flag {other}")),
         }
     }
+    if observed_reader.is_some() && (command != "delivery-usage" || delivery_job.is_none() || artifact_root.is_none()) {
+        die("--delivery-reader requires an exact resident artifact usage query");
+    }
+    if resume_usage.is_some() && (delivery.is_none() || !matches!(command.as_str(), "fetch" | "artifact-fetch" | "publish")) {
+        die("--resume-usage requires a metered transfer");
+    }
     if command == "delivery-usage" {
-        let path = delivery.unwrap_or_else(|| die("--delivery-plan is required"));
-        let report = match delivery_job {
-            Some(job) => selected_meter(&path, &job).usage(),
-            None => DeliveryRun::read_usage(&path),
+        let path = delivery.as_deref().unwrap_or_else(|| die("--delivery-plan is required"));
+        if claim.is_none() && roots.is_none() && network_domain.is_none() && class.is_none()
+            && artifact_root.is_none() && kernel_root.is_none() {
+            let report = match delivery_job {
+                Some(job) => selected_meter(path, &job).usage(),
+                None => DeliveryRun::read_usage(path),
+            }.unwrap_or_else(|e| die(e));
+            println!("{report}");
+            return;
         }
-        .unwrap_or_else(|e| die(e));
-        println!("{report}");
+        let target = match (claim.as_deref(), roots.as_deref(), network_domain.as_deref(), class.as_deref(), artifact_root.as_deref(), kernel_root.as_deref()) {
+            (Some(c), Some(r), None, None, None, None) => DeliveryTarget::Evidence(hex_arg("--claim", c), read_roots(r)),
+            (None, None, Some(n), Some(c), Some(a), kernel) => DeliveryTarget::Artifact(
+                hex_arg("--network-domain", n), hex_arg("--class", c), hex_arg("--artifact-root", a),
+                kernel.map(|k| hex_arg("--kernel-root", k))),
+            _ => die("specify one exact claim and roots file or one artifact identity"),
+        };
+        let usage = match delivery_job {
+            Some(job) => {
+                let run = selected_meter(path, &job);
+                #[cfg(unix)]
+                let run = match observed_reader {
+                    Some(n) => run.resume_reader(n).unwrap_or_else(|e| die(e)),
+                    None => run,
+                };
+                run.observe_usage(target)
+            }
+            None => DeliveryRun::inspect(path, target),
+        }.unwrap_or_else(|e| die(e));
+        println!("{}", serde_json::json!({"schema":"misaka.palw.delivery-usage.v1","usage":usage,
+            "readOnly":true,"currentAvailability":null,"deliveryConfirmed":false,"retryAuthorized":false}));
         return;
     }
     let mut meter = None;
@@ -341,12 +401,17 @@ fn main() {
             die("unexpected --delivery-job")
         }
         let path = delivery.unwrap_or_else(|| die("selected Job requires --delivery-plan"));
-        meter = Some(selected_meter(&path, &job));
+        let run = selected_meter(&path, &job);
+        if let Some(expected) = resume_usage { run.check_usage(&expected).unwrap_or_else(|e| die(e)); }
+        meter = Some(run);
     } else if let Some(path) = delivery {
         if !matches!(command.as_str(), "delivery-preflight" | "fetch" | "artifact-fetch" | "publish") {
             die("unexpected delivery plan");
         }
-        let (report, run) = DeliveryRun::prepare(&path, command == "delivery-preflight").unwrap_or_else(|e| die(e));
+        let (report, run) = match resume_usage {
+            Some(expected) => DeliveryRun::resume(&path, &expected).map(|(report, run)| (report, Some(run))),
+            None => DeliveryRun::prepare(&path, command == "delivery-preflight"),
+        }.unwrap_or_else(|e| die(e));
         meter = run;
         let encoded = serde_json::to_string(&report).unwrap_or_else(|e| die(e));
         if command == "delivery-preflight" {
@@ -422,27 +487,17 @@ fn main() {
             let manifest =
                 local.manifest_for(&claim).unwrap_or_else(|| die(format!("{} holds no manifest for claim {claim}", from.display())));
             let specs = providers_of(&need(&providers, "--providers"));
-            let opened = match &meter {
-                Some(run) => run.evidence(
-                    &specs,
-                    hex_arg("--claim", &claim),
-                    &ClaimRoots {
-                        network_domain: manifest.network_domain,
-                        trace_root: manifest.trace_root,
-                        output_root: manifest.output_root,
-                        execution_root: manifest.execution_root,
-                        trace_chunk_count: manifest.trace_chunk_count,
-                        retention_deadline: manifest.retention_until_daa,
-                    },
-                ),
-                None => open_providers_v1(&specs),
-            };
-            let refs: Vec<&dyn EvidenceProvider> = opened.iter().map(|b| b.as_ref()).collect();
-            let report = publish_from_provider_v1(&claim, &manifest, &local, &refs).unwrap_or_else(|e| die(e));
+            let (report, usage) = match &meter {
+                Some(run) => run.publish_evidence(&specs, hex_arg("--claim", &claim), &manifest, &local)
+                    .map(|(report, usage)| (report, Some(usage))),
+                None => {
+                    let opened = open_providers_v1(&specs);
+                    let refs: Vec<&dyn EvidenceProvider> = opened.iter().map(|b| b.as_ref()).collect();
+                    publish_from_provider_v1(&claim, &manifest, &local, &refs).map(|r| (r, None))
+                }
+            }.unwrap_or_else(|e| die(e));
             let ok = report.verified_copies() >= min_verified.max(1);
-            println!(
-                "{}",
-                serde_json::json!({
+            let mut result = serde_json::json!({
                     "schema": "misaka.palw.evidence-publish.v1",
                     "claim": claim,
                     "manifest_id": report.manifest_id.to_string(),
@@ -451,8 +506,9 @@ fn main() {
                     "per_provider": report.per_provider.iter().map(|o| serde_json::json!({ "provider": o.provider, "result": o.result.clone().map(|()| "read back and verified".to_string()).unwrap_or_else(|e| e) })).collect::<Vec<_>>(),
                     "safe_to_switch_off": ok,
                     "note": "an ACK is the provider's word; each copy above was read back and hashed against the manifest by this machine. nobody but you is slashed for withholding until a provider court is armed",
-                })
-            );
+            });
+            include_usage(&mut result, usage);
+            println!("{result}");
             if !ok {
                 std::process::exit(2);
             }
@@ -506,19 +562,24 @@ fn main() {
                 read_roots(&roots.unwrap_or_else(|| die("--roots <claim.json> is required: the claim's commitments from the chain")));
             let specs = providers_of(&need(&providers, "--providers"));
             let opened = match &meter {
-                Some(run) => run.evidence(&specs, hex_arg("--claim", &claim), &roots),
+                Some(_) => Vec::new(), // The checked fetch owns its metered providers.
                 None => open_providers_v1(&specs),
             };
             let refs: Vec<&dyn EvidenceProvider> = opened.iter().map(|b| b.as_ref()).collect();
             if command == "fetch" {
                 let out = out.unwrap_or_else(|| die("--out is required"));
-                match fetch_claim_material_any(&refs, &claim, &roots, &ManifestLimits::default(), claim.parse().unwrap_or_default()) {
-                    Ok((bytes, report)) => {
+                let fetched = match &meter {
+                    Some(run) => run.fetch_evidence(&specs, hex_arg("--claim", &claim), &roots)
+                        .map(|(bytes, report, usage)| (bytes, report, Some(usage))),
+                    None => fetch_claim_material_any(&refs, &claim, &roots, &ManifestLimits::default(), claim.parse().unwrap_or_default())
+                        .map(|(bytes, report)| (bytes, report, None)).map_err(|e| e.to_string()),
+                };
+                match fetched {
+                    Ok((bytes, report, usage)) => {
                         std::fs::write(&out, &bytes).unwrap_or_else(|e| die(format!("{}: {e}", out.display())));
-                        println!(
-                            "{}",
-                            serde_json::json!({ "schema": "misaka.palw.evidence-fetch.v1", "claim": claim, "bytes": bytes.len(), "out": out.display().to_string(), "served_by": report.served_by, "failed_attempts": report.failures.len(), "note": "every chunk verified against a manifest that agrees with the claim's roots; the Panel's own re-execution still judges the material" })
-                        );
+                        let mut result = serde_json::json!({ "schema": "misaka.palw.evidence-fetch.v1", "claim": claim, "bytes": bytes.len(), "out": out.display().to_string(), "served_by": report.served_by, "failed_attempts": report.failures.len(), "note": "every chunk verified against a manifest that agrees with the claim's roots; the Panel's own re-execution still judges the material" });
+                        include_usage(&mut result, usage);
+                        println!("{result}");
                     }
                     Err(e) => die(e),
                 }

@@ -238,6 +238,18 @@ async fn accepted_orders(
     Ok(Observation::Candidates(candidates, foreign))
 }
 
+pub(super) fn authenticate_original(
+    node: &NodeView, review: &Review, order: Order, tx: &Transaction, daa: u64,
+) -> CliResult {
+    let populated = PopulatedTransaction::new(tx, review.inputs.iter().map(|(_, e)| e.clone()).collect());
+    if possible_payer(tx) != Some(review.payer) || tx.payload != order.payload() || tx.id() != review.txid || order.genesis != node.params.genesis.hash
+        || Order::accepted_for_market(&populated, order.genesis, true, node.params.palw_market_book_at(daa)).is_none()
+    {
+        return Err(error("POSITION original is not authenticated under the accepting contract"));
+    }
+    Ok(())
+}
+
 pub(super) async fn effect(
     node: &NodeView, review: &Review, order: Order, tx: &Transaction, history: &History, view: &PositionPublication,
 ) -> Result<Value, CliError> {
@@ -258,12 +270,7 @@ pub(super) async fn effect(
     {
         return Ok(unknown("order-contract-inactive"));
     }
-    let populated = PopulatedTransaction::new(tx, review.inputs.iter().map(|(_, e)| e.clone()).collect());
-    if possible_payer(tx) != Some(review.payer) || tx.payload != order.payload() || tx.id() != review.txid || order.genesis != node.params.genesis.hash
-        || Order::accepted_for_market(&populated, order.genesis, true, node.params.palw_market_book_at(daa)).is_none()
-    {
-        return Err(error("POSITION original is not authenticated under the accepting contract"));
-    }
+    authenticate_original(node, review, order, tx, daa)?;
     let (candidates, foreign) = match accepted_orders(node, rpc, accepting, ids, source, tx, order, review.payer, history, view).await? {
         Observation::Unavailable(reason) => return Ok(unknown(reason)),
         Observation::Candidates(candidates, foreign) => (candidates, foreign),

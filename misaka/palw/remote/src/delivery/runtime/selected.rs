@@ -401,6 +401,26 @@ impl DeliveryRun {
         run.check_slot(&original, false)?;
         Ok(run)
     }
+    /// Only join local acquisition to an independently checked Job at
+    /// the child which committed the original execution close. The caller
+    /// rechecks the selected header, offer, lease and import over RPC.
+    pub fn inspect_selected_job(
+        path: &Path, genesis: Hash64, offer: &JobOfferV1, child: Hash64, reader: Option<u32>, kernel: Option<Hash64>,
+    ) -> io::Result<DeliveryUsage> {
+        let mut run = Self::resume_selected(path, offer.id())?;
+        if let Some(lane) = reader {
+            run = run.resume_reader(lane)?;
+        }
+        run.check_observed_child(genesis, child)?;
+        run.observe_usage(DeliveryTarget::Artifact(offer.network, offer.job.class_id, offer.job.model_root, kernel))
+    }
+    fn check_observed_child(&self, genesis: Hash64, child: Hash64) -> io::Result<()> {
+        let s = self.0.selected.as_ref().ok_or_else(invalid)?;
+        if s.original.genesis != genesis || s.child != child || child == Hash64::default() {
+            return Err(invalid());
+        }
+        Ok(())
+    }
     pub(crate) fn hook(&self, cmd: &mut std::process::Command) -> io::Result<()> {
         let selected = self.0.selected.as_ref().ok_or_else(invalid)?;
         selected.validate(self, &selected.original.job(), selected.binding())?;

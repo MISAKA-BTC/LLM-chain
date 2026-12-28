@@ -95,17 +95,36 @@ pub(crate) async fn observe(
     Ok(bytes)
 }
 
-pub(crate) async fn status(ctx: &Ctx, block: Hash64, path: &Path, json: bool) -> CliResult {
+mod artifact_usage;
+
+pub(crate) async fn status(
+    ctx: &Ctx, block: Hash64, path: &Path, plan: Option<&Path>, resident: Option<&Path>,
+    lane: Option<u32>, kernel: Option<Hash64>, json: bool,
+) -> CliResult {
     if block == Hash64::default() { return Err(fail("nonzero committing block required")); }
     let offer: JobOfferV1 = decode(&crate::natural_target::read_bounded(path, MAX_BODY_BYTES)?)?;
     if offer.version != 2 { return Err(fail("prepared v2 Job required")); }
     let params = local_params(ctx)?;
+    let target = artifact_usage::Target::new(&params, &offer, kernel);
+    if kernel.is_some() && plan.is_none() && resident.is_none() {
+        return Err(fail("artifact kernel pin requires an original delivery plan"));
+    }
+    let observe = || match resident {
+        Some(path) => artifact_usage::resident(path, &params, &offer, block, lane, kernel),
+        None => target.inspect(plan),
+    };
+    let before = observe()?;
     let reader = crate::palw_derived::connect(ctx).await?;
     let result = misaka_palw_sdk::resident_job::accepted(&reader.client, &params, block, &offer).await;
     let _ = reader.client.disconnect().await;
-    emit(ctx, json, result.map_err(fail)?, |v| format!(
-        "Committed parent: {}\nAccepted offer: {}\nOriginal lease: {}\nSequence: {}\nPhase: {}\n",
-        text(&v["observedParent"]), text(&v["offer"]), text(&v["lease"]), text(&v["sequence"]), v["phase"]));
+    let mut doc = result.map_err(fail)?;
+    let after = observe()?;
+    if before != after { return Err(fail("artifact counters or receipt changed during selected Job review")); }
+    doc["artifactDelivery"] = after;
+    emit(ctx, json, doc, |v| format!(
+        "Committed parent: {}\nAccepted offer: {}\nOriginal lease: {}\nSequence: {}\nPhase: {}\nArtifact plan scope: {}\nLocal artifact observation: {}\n",
+        text(&v["observedParent"]), text(&v["offer"]), text(&v["lease"]), text(&v["sequence"]), v["phase"],
+        text(&v["artifactDelivery"]["scope"]), text(&v["artifactDelivery"]["status"])));
     Ok(())
 }
 

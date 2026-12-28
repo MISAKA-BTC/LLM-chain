@@ -71,10 +71,22 @@ fn native_delivery_cannot_spend_a_forecast_or_reset_on_different_exec_or_model()
     let meter = reopen().unwrap();
     assert!(meter.check_asset(h(4), h(5), h(9)).is_err());
     meter.check_asset(h(4), h(5), h(6)).unwrap();
+    let target = DeliveryTarget::Artifact(h(4), h(5), h(6), None);
+    meter.check_observed_child(h(1), h(8)).unwrap();
+    assert!(meter.check_observed_child(h(1), h(12)).is_err());
+    assert!(meter.check_observed_child(h(2), h(8)).is_err());
+    let zero = meter.observe_usage(target).unwrap();
+    assert_eq!(zero.resident_lane.as_deref(), Some("producer"));
+    assert_eq!(zero.charged_attempts, "0");
+    assert!(meter.observe_usage(DeliveryTarget::Artifact(h(4), h(5), h(9), None)).is_err());
     let denied = |_: &mut Measurement| -> Result<(), Box<dyn std::error::Error>> { panic!("unexpected I/O") };
     assert!(meter.container("provider", false, 71, denied).is_err());
     assert!(meter.container::<()>("provider", false, 70, |_| Err("connection lost".into())).is_err());
     assert!(reopen().unwrap().container("provider", false, 70, denied).is_err());
+    assert!(reopen().unwrap().check_usage(&zero.usage_digest).is_err());
+    let lost = reopen().unwrap().observe_usage(target).unwrap();
+    assert_eq!(lost.charged_attempts, "1");
+    assert!(!lost.validated_fetch_observed && lost.verified_container_digest.is_none());
     reopen()
         .unwrap()
         .container("provider", true, 70, |m| {
@@ -123,12 +135,27 @@ fn selected_review_debits_only_its_own_turn_and_rechecks_four_roots() {
         let bytes = reader_bytes(selected.binding(), lane, &subject, Some(h(14 + u64::from(lane)))).unwrap();
         retain_once(run.directory(), &writer.lane_name(lane).unwrap(), &bytes).unwrap();
         let reader = reopen().resume_reader(lane).unwrap();
+        let target = DeliveryTarget::Artifact(h(4), h(5), h(6), None);
+        let before = reader.observe_usage(target).unwrap();
+        assert_eq!(before.charged_attempts, "0");
+        assert_eq!(before.resident_lane, Some(lane.to_string()));
+        assert!(before.verified_container_digest.is_none());
         reader
             .container("provider", false, 70, |m| {
                 m.received = 42;
                 Ok(())
             })
             .unwrap();
+        let file = h(20 + u64::from(lane));
+        reader.record_verified_container(h(4), h(5), h(6), file).unwrap();
+        let after = reopen().resume_reader(lane).unwrap().observe_usage(target).unwrap();
+        assert_eq!(after.charged_attempts, "1");
+        assert_eq!(after.verified_container_digest, Some(file));
+        assert_eq!(after.slots.len(), 1);
+        assert_eq!(after.slots[0].unmeasured_attempts, 0);
+        assert_eq!(after.slots[0].observed.as_ref().unwrap()[0]["forward_bytes"], "42");
+        assert!(!after.validated_fetch_observed);
+        assert!(reopen().observe_usage(target).unwrap().verified_container_digest.is_none());
         assert!(reopen().resume_reader(lane).unwrap().container::<()>("provider", false, 1, |_| panic!("turn crossed")).is_err());
     }
     writer.container("provider", false, 70, |_| Ok(())).unwrap();

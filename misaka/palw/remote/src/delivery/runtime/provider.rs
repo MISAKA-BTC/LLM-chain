@@ -1,6 +1,6 @@
 //! Endpoint adapters are installed only for an explicitly metered run.
 //! Keep the ordinary root, manifest, read-back and chunk validators.
-use super::{DeliveryRun, Grant, Measurement, digest, now};
+use super::{DeliveryRun, Grant, Measurement, now};
 use crate::{
     evidence::{
         ChunkProvider, ChunkReadError, ClaimRoots, EvidenceManifestV1, ManifestLimits, ProviderError,
@@ -179,19 +179,7 @@ impl EvidenceProvider for Directory {
 
 impl DeliveryRun {
     pub fn evidence(&self, specs: &[ProviderSpecV1], claim: Hash64, roots: &ClaimRoots) -> Vec<Box<dyn EvidenceProvider>> {
-        let binding = digest(
-            &borsh::to_vec(&(
-                0u8,
-                claim,
-                roots.network_domain,
-                roots.trace_root,
-                roots.output_root,
-                roots.execution_root,
-                roots.trace_chunk_count,
-                roots.retention_deadline,
-            ))
-            .expect("fixed claim identity"),
-        );
+        let binding = super::DeliveryTarget::Evidence(claim, *roots).binding();
         specs
             .iter()
             .map(|spec| -> Box<dyn EvidenceProvider> {
@@ -211,7 +199,7 @@ impl DeliveryRun {
         root: Hash64,
         kernel: Option<Hash64>,
     ) -> Vec<Box<dyn MaterialProvider>> {
-        let binding = digest(&borsh::to_vec(&(1u8, network, class, root, kernel)).expect("fixed artifact identity"));
+        let binding = super::DeliveryTarget::Artifact(network, class, root, kernel).binding();
         let job = root.to_string();
         #[cfg(unix)]
         let (job, binding) = match self.asset_slot(network, class, root) {

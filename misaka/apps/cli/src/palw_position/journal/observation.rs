@@ -3,6 +3,7 @@
 use super::*;
 mod scan;
 mod movement;
+mod cancellation;
 use kaspa_consensus_core::palw_market_observation_v1::{Anchor, OrderCheckpoint, check_order_publication};
 use kaspa_rpc_core::{
     GetPalwAcceptanceReadsRequest, GetPalwAcceptanceReadsResponse as Snapshot, GetVirtualChainFromBlockV2Response as Page,
@@ -605,6 +606,11 @@ pub(super) async fn observe(
             if let Some(raw) = refund {
                 result["refundActionCheckpoint"] = json!(raw);
             }
+        }
+        // The order-origin reader may have authenticated a cancellation
+        // even if a different writer or a missing carriage blocked replay.
+        if let Some(selected) = acceptance {
+            cancellation::attach(node, r, order, tx, stamp, selected, &mut result)?;
         }
         result["actionCheckpoint"] = json!(checkpoint);
         return Ok((result, next, acceptance));
