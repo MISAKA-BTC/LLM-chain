@@ -284,3 +284,29 @@ fn preflight_uses_the_same_live_request_and_lifetime_as_acceptance() {
         assert_eq!(preview, acceptance.map(|change| change.after.pending.unwrap().earliest));
     }
 }
+
+#[test]
+fn resolved_projection_rechecks_nonce_generation_and_original_window() {
+    let start = pos(1, 10);
+    let pending = accept(start, 13);
+    let resolved = roundtrip(pending, pos(2, 13), finish(start));
+    assert!(matches!(resolved.status_at(50), Ok(Status::Finalized { .. })));
+    for change in [
+        (|s: &mut State| s.next_nonce -= 1) as fn(&mut State),
+        |s| s.resolved.as_mut().unwrap().earliest -= 1,
+        |s| s.resolved.as_mut().unwrap().request.expires += 1,
+        |s| s.resolved.as_mut().unwrap().request.binding = id(8),
+        |s| s.successor.as_mut().unwrap().0 += 1,
+        |s| s.last.as_mut().unwrap().daa -= 1,
+        |s| s.last.as_mut().unwrap().daa = 19,
+        |s| s.last.as_mut().unwrap().block = id(1),
+    ] {
+        let mut damaged = resolved;
+        change(&mut damaged);
+        assert_eq!(damaged.status_at(50), Err(Error::Stale));
+    }
+    let cancelled = roundtrip(pending, Position { index: 1, ..start }, cancel(start));
+    assert!(matches!(cancelled.status_at(50), Ok(Status::Cancelled { .. })));
+    let stale = State { last: Some(start), ..cancelled };
+    assert_eq!(stale.status_at(50), Err(Error::Stale));
+}

@@ -7,12 +7,27 @@ use std::collections::BTreeSet;
 
 mod frame;
 mod read;
-pub use read::{OwnerObservation, OwnerRead, Retraction, Status, SuccessorReceipt};
+pub use read::{CredentialRead, OwnerObservation, OwnerRead, Retraction, Status, SuccessorReceipt};
 pub mod spend;
 pub use frame::{DOMAIN, is_frame, payload};
 pub use signed::{Enrollment, Terms};
 pub const REGISTRATION_KEY_BYTES: usize = KEY_PAIR_BYTES;
 pub const REGISTRATION_SLH_BYTES: usize = SIGNATURE_BYTES;
+
+/// Only structural checks are possible from an effect row alone. For a
+/// resolution, Ledger::apply also retrieves the exact original request.
+pub(super) fn matches_expiry(tx: &Transaction, expires: u64, accepting: Option<u64>) -> bool {
+    let Ok((_, action)) = frame::decode(&tx.payload) else { return false };
+    match action {
+        signed::Signed::Request { expires: deadline, .. } => expires == deadline,
+        signed::Signed::Cancel { id, accepted, .. } | signed::Signed::Finalize { id, accepted, .. } => {
+            id != Hash64::default()
+                && accepted.block != Hash64::default()
+                && accepted.daa < expires
+                && accepting.is_none_or(|daa| accepted.daa <= daa)
+        }
+    }
+}
 
 /// The host resolves this from the pre-freeze registry plus current health.
 /// A committee decision alone does not grant owner or sponsor permission.
@@ -84,6 +99,15 @@ fn check_decisions(params: &Params, policy: &Policy<'_>, block: &Block<'_>, stat
     {
         return Err(invalid());
     }
+    // A retained decision row cannot stand in for the selected paid votes.
+    for vote in freeze.votes.values().chain(activation.votes.values()) {
+        if !view.contains(vote.block)? {
+            return Err(invalid());
+        }
+    }
+    if view.parent() != block.window.parent {
+        return Err(invalid());
+    }
     Ok(())
 }
 
@@ -144,6 +168,10 @@ fn selected<'a>(
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ledger {
+    // Rebuilt from the authenticated handoff. This is in-memory state only.
+    genesis: Hash64,
+    payer: AccountPolicy,
+    initial_payer_nonce: u64,
     transport: State,
     grant: Grant,
     history: Option<Hash64>,
@@ -215,7 +243,33 @@ impl Ledger {
             return Err(invalid());
         }
         let owner = view.initial(grant.initial_nonce).map_err(|_| invalid())?;
-        Ok(Self { transport, grant, history: None, owner, operations: BTreeSet::new(), transactions: BTreeSet::new(), fees: 0 })
+        Ok(Self {
+            genesis: params.genesis.hash,
+            payer: policy.payer.account,
+            initial_payer_nonce: transport.nonce(),
+            transport,
+            grant,
+            history: None,
+            owner,
+            operations: BTreeSet::new(),
+            transactions: BTreeSet::new(),
+            fees: 0,
+        })
+    }
+
+    fn check_counters(&self) -> io::Result<()> {
+        let paid = u64::try_from(self.transactions.len()).map_err(|_| invalid())?;
+        let requests = self.owner.next_nonce().checked_sub(self.grant.initial_nonce).ok_or_else(invalid)?;
+        if self.operations.len() != self.transactions.len()
+            || self.initial_payer_nonce.checked_add(paid) != Some(self.payer_nonce())
+            || (paid == 0) != self.history.is_none()
+            || (paid == 0) != (self.fees == 0)
+            || requests > paid
+            || paid - requests > requests
+        {
+            return Err(invalid());
+        }
+        Ok(())
     }
 
     pub fn history(&self) -> Option<Hash64> {
@@ -263,8 +317,9 @@ impl Ledger {
         block: &Block<'_>,
         enrollment: &'a Enrollment,
     ) -> io::Result<signed::Selected<'a>> {
+        self.check_counters()?;
         let (view, initial) = selected(params, policy, block, &self.transport, enrollment)?;
-        if initial != self.grant {
+        if initial != self.grant || self.genesis != params.genesis.hash || self.payer != policy.payer.account {
             return Err(invalid());
         }
         Ok(view)
@@ -367,7 +422,7 @@ impl Ledger {
             required,
             signed_tx_hash: hash(&raw),
         };
-        if block.selected.parent() != block.window.parent || tx.tx().mass() != raw.mass() || hash(tx.tx()) != effect.signed_tx_hash {
+        if tx.tx().mass() != raw.mass() || !effect.matches_transaction(tx.tx()) || block.selected.parent() != block.window.parent {
             return Err(invalid());
         }
         // The local replay index binds the exact branch, fee transaction
@@ -400,7 +455,9 @@ impl Ledger {
         position: window::Position,
         receipt: &Receipt,
     ) -> io::Result<()> {
-        if receipt.position != position
+        self.check_counters()?;
+        if receipt.grant != self.grant
+            || receipt.position != position
             || !receipt.effect.matches_origin(parent, position.block)
             || self.history != Some(receipt.history)
             || self.fees != receipt.total

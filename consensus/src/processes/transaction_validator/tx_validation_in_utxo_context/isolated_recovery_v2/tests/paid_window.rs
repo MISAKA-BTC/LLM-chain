@@ -638,7 +638,9 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
             replay_full(journal, request_block, settlement_block, suffix, &[], None, &[]).map(|(ledger, coins, mut history, _)| {
                 let at = if suffix.len() > 1 { settlement_block } else { request_block };
                 let mut header = Header::from_precomputed_hash(at.block, vec![at.selected.parent()]);
-                let selected = View { parent: at.block, ..view };
+                let mut branch = (*view.history).clone();
+                branch.extend(suffix.iter().map(|(where_, _)| where_.accepting));
+                let selected = View { parent: at.block, history: &branch, successor: ledger.finalized(), ..view };
                 if !suffix.is_empty() {
                     header.daa_score = request_block.accepting_daa - 1;
                     assert!(history.take_notices(&header, &selected).is_err());
@@ -649,6 +651,39 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
                     assert!(history.take_notices(&other, &detached).is_err());
                 }
                 header.daa_score = at.accepting_daa;
+                let read = history.read_owner_at(&header, &selected).unwrap();
+                assert_eq!((read.genesis, read.owner, read.payer), (genesis, owner, payer.owner));
+                assert_eq!(
+                    (read.recovery_fees, read.payer_nonce, read.next_nonce),
+                    (ledger.fees(), ledger.payer_nonce(), ledger.owner().next_nonce())
+                );
+                assert_eq!(read.native_successor_active, ledger.finalized().is_some());
+                if suffix.len() == 2 {
+                    // The resolution and the application must both be selected.
+                    let detached = View { history: view.history, ..selected };
+                    assert!(history.read_owner_at(&header, &detached).is_err());
+                }
+                if suffix.len() == 1 {
+                    let revoked =
+                        View { registration: Some(owner::Registration { recovery_healthy: false, ..registration }), ..selected };
+                    let status = history.read_owner_at(&header, &revoked).unwrap();
+                    assert_eq!(status.status, read.status);
+                    assert!(!status.credentials.unwrap().recovery);
+                    assert!(status.credentials.unwrap().cancellation);
+                    let missing = View { registration: None, ..selected };
+                    assert!(history.read_owner_at(&header, &missing).is_err());
+                    let switched = View { registration: Some(owner::Registration { consent: h(800), ..registration }), ..selected };
+                    assert!(history.read_owner_at(&header, &switched).is_err());
+                    let tip = h(915);
+                    let descendant = View { parent: tip, ..selected };
+                    let mut quiet = Header::from_precomputed_hash(tip, vec![at.block]);
+                    quiet.daa_score = expires;
+                    assert!(matches!(history.read_owner_at(&quiet, &descendant).unwrap().status, owner::Status::Eligible(_)));
+                    quiet.daa_score += 1;
+                    let expired = history.read_owner_at(&quiet, &descendant).unwrap();
+                    assert!(matches!(expired.status, owner::Status::Expired(_)));
+                    assert_eq!((expired.recovery_fees, expired.next_nonce, expired.payer_nonce), (100_000, 8, 13));
+                }
                 let public = history.take_notices(&header, &selected).unwrap();
                 let snapshot = serde_json::to_value(&public).unwrap();
                 let events = snapshot["history"]["requests"].as_array().unwrap();
@@ -866,6 +901,10 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
                 let stale = View { successor, ..selected };
                 assert!(attempt(&ledger, &Block { selected: &stale, ..pay }, &transfer).is_err());
             }
+            let mut detached_request = chain.clone();
+            detached_request.remove(&accepted.block);
+            let detached = View { history: &detached_request, ..selected };
+            assert!(attempt(&ledger, &Block { selected: &detached, ..pay }, &transfer).is_err());
             let excluded = View { funds: &pending_funds, ..selected };
             assert!(attempt(&ledger, &Block { selected: &excluded, ..pay }, &transfer).is_err());
             let full = Reservations { court: policy.total, ..remaining };
@@ -910,6 +949,22 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
                 let current = View { parent: pay.block, ..selected };
                 let payment = history.last_successor_at(&paid, &current).unwrap().unwrap();
                 assert_eq!((payment.block, payment.txid, payment.active), (pay.block, transfer.id(), active));
+                let confirmed = history.read_owner_at(&paid, &current).unwrap();
+                assert_eq!(payment, spent.read_receipt());
+                let totals = history.successor_payments_at(&paid, &current).unwrap().unwrap();
+                assert_eq!((totals.first, totals.last, totals.count, totals.fees), (payment, payment, 1, 100_000));
+                assert_eq!((confirmed.recovery_fees, payment.fee), (200_000, 100_000));
+                assert_eq!((confirmed.payer_nonce, confirmed.next_nonce), (14, 8));
+                assert!(confirmed.native_successor_active && confirmed.matches_successor(&payment));
+                assert!(!confirmed.matches_successor(&owner::SuccessorReceipt { owner: h(912), ..payment }));
+                assert!(!confirmed.matches_successor(&owner::SuccessorReceipt { genesis: h(913), ..payment }));
+                let switched = spend::Active { key_commitment: h(914), ..active };
+                assert!(!confirmed.matches_successor(&owner::SuccessorReceipt { active: switched, ..payment }));
+                assert!(history.read_owner_at(&paid, &View { successor: Some(switched), ..current }).is_err());
+                // A disabled present-day key does not erase a previously authenticated fee.
+                let inactive = View { successor: None, ..current };
+                assert!(!history.read_owner_at(&paid, &inactive).unwrap().native_successor_active);
+                assert_eq!(history.last_successor_at(&paid, &inactive).unwrap(), Some(payment));
                 assert!(payment.retained(&current).unwrap());
                 assert!(!payment.retained(&selected).unwrap());
                 assert!(history.last_successor_at(&header, &selected).is_err());
@@ -932,15 +987,38 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
                 &reconnect,
                 &base.join("switch"),
                 |journal, current, change, views| {
-                    replay_full(journal, &block, &at, &suffix, current, change, views).map(|(state, coins, _, batch)| {
+                    replay_full(journal, &block, &at, &suffix, current, change, views).map(|(state, coins, history, batch)| {
                         assert_eq!(state, ledger);
+                        if batch.is_none() && !current.is_empty() {
+                            let (last, last_tx) = *current.last().unwrap();
+                            let mut chain = (*selected.history).clone();
+                            chain.extend(current.iter().map(|(o, _)| o.accepting));
+                            let post = View { parent: last.accepting, history: &chain, ..selected };
+                            let mut header = Header::from_precomputed_hash(last.accepting, vec![last.parent]);
+                            header.daa_score = views.iter().find(|v| v.block == last.accepting).unwrap().accepting_daa;
+                            let totals = history.successor_payments_at(&header, &post).unwrap().unwrap();
+                            assert_eq!(totals.first, spent.read_receipt());
+                            assert_eq!(totals.last.txid, last_tx.id());
+                            assert_eq!((totals.count, totals.fees), (current.len() as u64, current.len() as u64 * 100_000));
+                            assert_eq!((state.fees(), state.owner().next_nonce(), state.payer_nonce()), (200_000, 8, 14));
+                        }
                         (coins, batch)
                     })
                 },
             );
             let db = reconnect();
             assert_eq!(snapshot(&db), original);
-            assert_eq!(replay(&Journal::new(db), &suffix).unwrap().1, funds);
+            let journal = Journal::new(db);
+            assert_eq!(replay(&journal, &suffix).unwrap().1, funds);
+            let (restored, unspent, history, batch) = replay_full(&journal, &block, &at, &suffix, &[], None, &[]).unwrap();
+            assert!(batch.is_none());
+            assert_eq!((&restored, &unspent), (&ledger, &funds));
+            let mut header = Header::from_precomputed_hash(at.block, vec![parent_request]);
+            header.daa_score = at.accepting_daa;
+            let after = history.read_owner_at(&header, &selected).unwrap();
+            assert!(after.native_successor_active);
+            assert!(history.last_successor_at(&header, &selected).unwrap().is_none());
+            assert_eq!((after.recovery_fees, after.payer_nonce, after.next_nonce), (200_000, 14, 8));
         }
         {
             let db = reconnect();
