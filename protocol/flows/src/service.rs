@@ -94,13 +94,17 @@ impl AsyncService for P2pService {
             // network to be the only thing that moves pending transactions between nodes.
             let mut evm_relay = tokio::time::interval(crate::flow_context::EVM_RELAY_TICK);
             evm_relay.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            let shutdown_signal = shutdown_signal;
-            tokio::pin!(shutdown_signal);
-            loop {
-                tokio::select! {
-                    _ = &mut shutdown_signal => break,
-                    _ = evm_relay.tick() => self.flow_context.evm_relay_tick().await,
-                }
+            // A tick must not cancel an inventory read midway through a
+            // batch. Both loops end with the service, including while idle.
+            tokio::select! {
+                _ = shutdown_signal => {},
+                _ = self.flow_context.run_evm_inventories() => {},
+                _ = async {
+                    loop {
+                        evm_relay.tick().await;
+                        self.flow_context.evm_relay_tick().await;
+                    }
+                } => {},
             }
             // Important for cleanup of the P2P adaptor since we have a reference cycle:
             // flow ctx -> conn manager -> p2p adaptor -> flow ctx (as ConnectionInitializer)

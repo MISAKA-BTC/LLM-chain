@@ -816,7 +816,7 @@ pub struct FlowContextInner {
     shared_transaction_requests: Arc<Mutex<HashMap<TransactionId, RequestScopeMetadata>>>,
     // kaspa-pq EVM Lane §14.2: pending-EVM-tx gossip state, fully separate from
     // the UTXO tx spread (independent queue, longer batching interval).
-    evm_transactions_spread: AsyncRwLock<EvmTransactionsSpread>,
+    evm_transactions_spread: EvmTransactionsSpread,
     shared_evm_transaction_requests: Arc<Mutex<HashMap<EvmH256, RequestScopeMetadata>>>,
     // ADR-0115: ticks of the EVM relay's own clock (`evm_relay_tick`), independent of block arrival.
     evm_relay_ticks: AtomicU64,
@@ -1330,7 +1330,7 @@ impl FlowContext {
                 shared_block_requests: Arc::new(Mutex::new(HashMap::new())),
                 transactions_spread: Arc::new(AsyncRwLock::new(TransactionsSpread::new(hub.clone()))),
                 shared_transaction_requests: Arc::new(Mutex::new(HashMap::new())),
-                evm_transactions_spread: AsyncRwLock::new(EvmTransactionsSpread::new(hub.clone())),
+                evm_transactions_spread: EvmTransactionsSpread::new(),
                 shared_evm_transaction_requests: Arc::new(Mutex::new(HashMap::new())),
                 evm_relay_ticks: AtomicU64::new(0),
                 evm_deposit_claims_spread: AsyncRwLock::new(EvmDepositClaimsSpread::new(hub.clone())),
@@ -2373,12 +2373,9 @@ impl FlowContext {
         // TODO: Throttle these transactions as well if needed
         self.broadcast_transactions(transactions_to_broadcast, false).await;
 
-        // §14.2: pump the EVM-tx relay spread on the same per-block cadence as
-        // the UTXO spread. The EVM spread is otherwise submit-driven, so a
-        // low-rate submitter's burst tail would linger unsent until its next
-        // submit; this flushes anything whose batch interval has elapsed.
-        self.flush_evm_inventories(Some(consensus), std::iter::empty()).await;
-        // §14.2: pump the deposit-claim relay spread on the same cadence.
+        // EVM transaction inventory has its own service clock. Never wait
+        // here for a second selected-ledger read or low-priority EVM gossip.
+        // Deposit claims still flush on block arrival.
         self.evm_deposit_claims_spread.write().await.flush_due().await;
 
         if self.should_run_mempool_scanning_task().await {
@@ -2835,34 +2832,29 @@ impl FlowContext {
     /// the spread batches on a longer interval and its invs are shed (not
     /// disconnected) on receiver overflow.
     pub async fn broadcast_evm_transactions<I: IntoIterator<Item = EvmH256>>(&self, tx_hashes: I) {
-        self.flush_evm_inventories(None, tx_hashes).await
+        self.evm_transactions_spread.enqueue(tx_hashes);
     }
 
-    async fn flush_evm_inventories(
-        &self, existing: Option<&ConsensusProxy>, incoming: impl IntoIterator<Item = EvmH256>,
-    ) {
-        let batch = self.evm_transactions_spread.write().await.take_due(incoming);
-        let Some(batch) = batch else { return };
-        // A queued hash can outlive a Falcon key change or a reorg. Only
-        // recheck at the batch boundary. Never reacquire a held session.
-        let selected = if self.config.params.evm_pq_launch.is_some() {
-            let session;
-            let pinned = match existing {
-                Some(current) => current,
-                None => {
-                    session = self.consensus().session().await;
-                    &session
+    /// The P2P service polls this single consumer until shutdown. Reconcile
+    /// after dequeue, including after a failed read or consensus replacement.
+    pub(crate) async fn run_evm_inventories(&self) {
+        loop {
+            let batch = self.evm_transactions_spread.next_batch().await;
+            let selected = if self.config.params.evm_pq_launch.is_some() {
+                let session = self.consensus().session().await;
+                let hashes = self.mining_manager().clone().selected_evm_pending_hashes(&session).await;
+                match hashes {
+                    Ok(hashes) if session.with_consensus_api_v1(|api| self.consensus_manager.is_current_consensus_v1(api)) => Some(hashes),
+                    _ => {
+                        self.evm_transactions_spread.defer(batch);
+                        continue;
+                    }
                 }
+            } else {
+                None
             };
-            let Ok(hashes) = self.mining_manager().clone().selected_evm_pending_hashes(pinned).await else { return };
-            if !pinned.with_consensus_api_v1(|api| self.consensus_manager.is_current_consensus_v1(api)) {
-                return;
-            }
-            Some(hashes)
-        } else {
-            None
-        };
-        batch.send(selected).await
+            batch.send(&self.hub, selected).await;
+        }
     }
 
     #[cfg(feature = "evm")]
@@ -2981,14 +2973,13 @@ impl FlowContext {
 
     /// **ADR-0115: the EVM relay's own clock.** Called every [`EVM_RELAY_TICK`] by the P2P service,
     /// whether or not blocks arrive (on testnet-11 they are 15–60 minutes apart, and the relay used to
-    /// move only when one did). Every tick flushes what the spread has queued; every
+    /// move only when one did). The spread drains independently. Every
     /// [`EVM_REANNOUNCE_EVERY_TICKS`] ticks the pool is expired and pruned against the committed state
     /// and every pending hash is announced again to every EVM-relay peer. A peer asks only for the
     /// hashes it lacks, so an announcement a peer already heard costs 32 bytes and nothing else — and a
     /// producer that restarted, or connected after the first announcement, gets the transaction at the
     /// next round instead of never.
     pub async fn evm_relay_tick(&self) {
-        self.flush_evm_inventories(None, std::iter::empty()).await;
         let tick = self.evm_relay_ticks.fetch_add(1, Ordering::Relaxed) + 1;
         if !tick.is_multiple_of(EVM_REANNOUNCE_EVERY_TICKS) {
             return;

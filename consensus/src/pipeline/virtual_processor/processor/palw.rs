@@ -3764,9 +3764,25 @@ impl VirtualStateProcessor {
         &self,
         bond: &kaspa_consensus_core::palw_state_v2::PalwBondKeyV2,
     ) -> Option<kaspa_consensus_core::Hash64> {
-        let state_params = self.palw_state_params_v2.as_ref()?;
-        let (_, state) = self.palw_v2_reader_state(state_params).ok().flatten()?;
-        state.bond(bond).map(|b| b.payout_payload)
+        self.palw_checked_bond_payout_v2_impl(None, bond).ok().flatten()
+    }
+
+    pub(crate) fn palw_checked_bond_payout_v2_impl(
+        &self,
+        expected_parent: Option<BlockHash>,
+        bond: &kaspa_consensus_core::palw_state_v2::PalwBondKeyV2,
+    ) -> kaspa_consensus_core::errors::consensus::ConsensusResult<Option<kaspa_consensus_core::Hash64>> {
+        use kaspa_consensus_core::errors::consensus::{ConsensusError, HistoryReadV1 as H};
+        let params = self.palw_state_params_v2.as_ref()
+            .ok_or_else(|| ConsensusError::History(H::Unavailable, "missing PALW state parameters".into()))?;
+        let (parent, state) = self.palw_v2_reader_state(params)
+            .map_err(crate::consensus::reader_store_io_error)
+            .map_err(Self::history_read_error_v1)?
+            .ok_or_else(|| ConsensusError::History(H::Unavailable, "missing PALW payout state".into()))?;
+        if expected_parent.is_some_and(|expected| expected != parent) {
+            return Err(ConsensusError::History(H::GenerationChanged, "bond payout parent changed".into()));
+        }
+        Ok(state.bond(bond).map(|b| b.payout_payload))
     }
 
     /// The bond this key already registered, if any. See the trait doc: this is what keeps a

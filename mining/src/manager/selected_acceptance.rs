@@ -19,6 +19,13 @@ type Publication = (u64, BlockHash);
 // spender index even if this node never admitted the selected parent.
 type Accepted = (TransactionId, usize);
 
+// A changed pool dependency invalidates this order's validation only.
+// A lost publication or an expired slot still stops the whole page.
+pub(super) struct Readmission {
+    pub(super) deadline: Option<std::time::Instant>,
+    pub(super) parents_changed: bool,
+}
+
 // The outer loop checks the full (generation, sink) publication before
 // and after revalidation. A generation identifies one immutable publication.
 // Recheck it on both sides of contextual validation and immediately after
@@ -666,6 +673,7 @@ impl MiningManager {
                 }
             }
             check()?;
+            let mut retry = Readmission { deadline, parents_changed: false };
             let result = self.validate_and_insert_mutable_transaction_guarded(
                 consensus,
                 MutableTransaction::from_tx((*order.tx).clone()),
@@ -673,9 +681,16 @@ impl MiningManager {
                 Orphan::Forbidden,
                 RbfPolicy::Forbidden,
                 Some(guard.get_or_init(|| retry_guard(observed.0, deadline))),
-                deadline,
+                Some(&mut retry),
             );
             unchanged()?;
+            if retry.parents_changed {
+                // Keep the signed row and its original charge. Retry at most
+                // once per page without preventing unrelated readmissions.
+                check()?;
+                cursor.retry.rotate_left(1);
+                continue;
+            }
             // A transiently unreadable pin is not a terminal rejection,
             // even if the publication is readable again after unlocking.
             if matches!(&result, Err(MiningManagerError::LocalSubmissionWithheld(_))) {
@@ -1897,6 +1912,109 @@ mod tests {
             assert!(cursor.retry.is_empty());
             assert_eq!(cursor.bytes, baseline);
             assert!(manager.reconcile_selected(&consensus, &mut cursor, (5, h(2)), 8, |_| unreachable!()).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn readmission_rechecks_parent_sources_without_stalling_an_independent_order() {
+        use kaspa_consensus_core::{errors::tx::TxResult, mass::{ContextualMasses, NonContextualMasses}};
+
+        // Change only the pool while the detached cancel is outside its
+        // read lock. The selected generation and SecurityParent stay fixed.
+        struct Probe<'a> {
+            manager: &'a MiningManager,
+            native: &'a ConsensusMock,
+            parent: &'a Transaction,
+            child: TransactionId,
+            before: bool,
+            after: bool,
+        }
+        impl ConsensusApi for Probe<'_> {
+            fn palw_exec_mempool_tip_v1(&self) -> io::Result<Publication> { self.native.palw_exec_mempool_tip_v1() }
+            fn palw_producer_read_generation_v1(&self) -> Option<u64> { self.native.palw_producer_read_generation_v1() }
+            fn get_virtual_daa_score(&self) -> u64 { self.native.get_virtual_daa_score() }
+            fn get_sink_blue_score(&self) -> u64 { self.native.get_sink_blue_score() }
+            fn calculate_transaction_non_contextual_masses(&self, tx: &Transaction) -> NonContextualMasses {
+                self.native.calculate_transaction_non_contextual_masses(tx)
+            }
+            fn calculate_transaction_contextual_masses(&self, tx: &MutableTransaction) -> Option<ContextualMasses> {
+                self.native.calculate_transaction_contextual_masses(tx)
+            }
+            fn validate_mempool_transaction(&self, tx: &mut MutableTransaction, args: &TransactionValidationArgs) -> TxResult<()> {
+                let verdict = self.native.validate_mempool_transaction(tx, args);
+                if tx.id() == self.child {
+                    assert_eq!(verdict.is_ok(), self.before);
+                    if self.before {
+                        self.manager.mempool.try_write().unwrap()
+                            .remove_transaction(&self.parent.id(), false, TxRemovalReason::Muted, "").unwrap();
+                    }
+                    if self.after {
+                        let mut replacement = self.parent.clone();
+                        replacement.inputs[0].signature_script.push(0);
+                        replacement.finalize();
+                        assert_eq!(replacement.id(), self.parent.id());
+                        self.manager.validate_and_insert_transaction(
+                            self.native, replacement, Priority::High, Orphan::Forbidden, RbfPolicy::Forbidden,
+                        ).unwrap();
+                    }
+                }
+                verdict
+            }
+        }
+
+        for (before, after) in [(true, false), (true, true), (false, true)] {
+            let (manager, mut consensus, order, competitor) = fixture();
+            let child = cancel(&order);
+            let funding = Transaction::new(
+                TX_VERSION, vec![], vec![TransactionOutput::new(300 * SOMPI_PER_KASPA, op_true_script().0)],
+                0, SUBNETWORK_ID_NATIVE, 0, vec![],
+            );
+            let mut other = create_transaction(&funding, 100_000);
+            other.subnetwork_id = SUBNETWORK_ID_PALW_LIFECYCLE;
+            other.payload = TAG.to_vec();
+            other.finalize();
+            consensus.add_transaction(funding, 1);
+            for tx in [&order, &child, &other] {
+                manager.validate_and_insert_transaction(&consensus, tx.clone(), Priority::High, Orphan::Forbidden, RbfPolicy::Forbidden)
+                    .unwrap();
+            }
+            let mut cursor = Cursor::default();
+            consensus.selected_receipts.insert(h(2), vec![]);
+            consensus.selected_receipts.insert(h(3), vec![competitor, other.clone()]);
+            apply(&manager, &mut consensus, &mut cursor, 2, 1).unwrap();
+            let baseline = cursor.bytes;
+            apply(&manager, &mut consensus, &mut cursor, 3, 2).unwrap();
+            for tx in [&child, &other] {
+                consensus.set_status(
+                    tx.id(),
+                    Err(TxRuleError::LocalNativeStateContextUnavailable(
+                        kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+                    )),
+                );
+            }
+            assert_eq!(apply(&manager, &mut consensus, &mut cursor, 2, 1).unwrap(), vec![Arc::new(order.clone())]);
+            assert_eq!(cursor.retry.len(), 2);
+            assert_eq!(cursor.retry[0].tx.id(), child.id());
+            consensus.set_status(child.id(), Ok(()));
+            consensus.set_status(other.id(), Ok(()));
+            if !before {
+                manager.mempool.write().remove_transaction(&order.id(), false, TxRemovalReason::Muted, "").unwrap();
+            }
+            let probe = Probe { manager: &manager, native: &consensus, parent: &order, child: child.id(), before, after };
+            let relay = manager.reconcile_selected(&probe, &mut cursor, (2, h(2)), 8, |_| unreachable!()).unwrap();
+            assert_eq!(relay, vec![Arc::new(other)]);
+            assert_eq!(cursor.retry.len(), 1);
+            assert_eq!(cursor.retry[0].tx.as_ref(), &child);
+            assert_eq!(cursor.bytes, baseline + order_size(&child));
+            assert!(!manager.has_transaction(&child.id(), TransactionQuery::All));
+            if !after {
+                manager.validate_and_insert_transaction(&consensus, order, Priority::High, Orphan::Forbidden, RbfPolicy::Forbidden)
+                    .unwrap();
+            }
+            assert_eq!(apply(&manager, &mut consensus, &mut cursor, 2, 1).unwrap(), vec![Arc::new(child)]);
+            assert!(cursor.retry.is_empty());
+            assert_eq!(cursor.bytes, baseline);
+            assert!(apply(&manager, &mut consensus, &mut cursor, 2, 1).unwrap().is_empty());
         }
     }
 

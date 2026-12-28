@@ -13,19 +13,44 @@ pub(super) fn sources(
     if !both {
         return (succession(), intake());
     }
-    // The holder runs in spawn_blocking. A scoped OS thread does not
-    // inherit its Tokio context. Enter the SAME runtime for lease dials;
-    // the scope still joins only synchronous work, never socket completion.
-    let runtime = tokio::runtime::Handle::try_current().ok();
-    thread::scope(|scope| {
-        let exchange = thread::Builder::new().name("tb1-lease".into()).spawn_scoped(scope, move || {
-            let _entered = runtime.as_ref().map(|handle| handle.enter());
-            succession()
-        });
+    let mut unstarted = Some(succession);
+    let (exchange, job) = thread::scope(|scope| {
+        let exchange = thread::Builder::new().name("tb1-lease".into()).spawn_scoped(scope, lease_task(&mut unstarted));
         let job = intake();
-        let lease = exchange.and_then(|worker| worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)));
-        (lease, job)
-    })
+        let exchange = exchange.map(|worker| worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)));
+        (exchange, job)
+    });
+    (complete_succession(exchange, unstarted), job)
+}
+
+// A scoped thread does not inherit the holder's Tokio runtime. Capture
+// its handle here and enter it only in the worker. spawn_scoped drops
+// the task on failure, so borrow the poll until the thread starts.
+fn lease_task<F>(slot: &mut Option<F>) -> impl FnOnce() -> io::Result<()> + Send + '_
+where
+    F: FnOnce() -> io::Result<()> + Send,
+{
+    let runtime = tokio::runtime::Handle::try_current().ok();
+    move || {
+        let _entered = runtime.as_ref().map(|handle| handle.enter());
+        slot.take().expect("lease poll started twice")()
+    }
+}
+
+// Only failure to create the thread leaves the whole poll untouched.
+// A worker error (even WouldBlock) may follow a debit and must never retry.
+fn complete_succession(
+    exchange: io::Result<io::Result<()>>,
+    unstarted: Option<impl FnOnce() -> io::Result<()>>,
+) -> io::Result<()> {
+    match exchange {
+        Ok(result) => result,
+        Err(error) => {
+            let poll = unstarted.ok_or(error)?;
+            super::super::timing::sample("lease_thread_fallback_count", 1);
+            poll()
+        }
+    }
 }
 
 // All lanes have already run. An earlier wait must not mask a later
@@ -442,6 +467,31 @@ mod tests {
             connected.stream(budget).unwrap();
             assert!(!dials.pending());
         }
+    }
+
+    #[test]
+    fn failed_thread_creation_preserves_the_unstarted_lease_poll() {
+        let mut calls = 0;
+        let mut unstarted = Some(|| {
+            calls += 1;
+            Err(io::Error::other("lease read failed"))
+        });
+        // Reproduce the ownership effect of a rejected spawn without
+        // exhausting OS threads. The rejected closure must not run.
+        fn reject(_: impl FnOnce() -> io::Result<()>) -> io::Result<io::Result<()>> {
+            Err(io::ErrorKind::WouldBlock.into())
+        }
+        let exchange = reject(lease_task(&mut unstarted));
+        let error = complete_succession(exchange, unstarted).unwrap_err();
+        assert_eq!(error.to_string(), "lease read failed");
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn a_started_lease_wait_is_never_retried_as_a_spawn_failure() {
+        let wait = io::Error::new(io::ErrorKind::WouldBlock, "already reserved");
+        let result = complete_succession(Ok(Err(wait)), Some(|| -> io::Result<()> { panic!("second lease attempt") }));
+        assert_eq!(result.unwrap_err().to_string(), "already reserved");
     }
 
     #[test]

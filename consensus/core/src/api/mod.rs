@@ -3689,6 +3689,17 @@ pub trait ConsensusApi: Send + Sync {
         None
     }
 
+    /// Read the registered payout at the selected parent of an unsigned EXEC.
+    /// Only a successful read can establish that the bond is absent. The
+    /// legacy optional API cannot distinguish absence from an unreadable tip.
+    fn palw_checked_bond_payout_v2(
+        &self,
+        _parent: BlockHash,
+        _bond: crate::palw_state_v2::PalwBondKeyV2,
+    ) -> ConsensusResult<Option<Hash64>> {
+        Err(ConsensusError::History(crate::errors::consensus::HistoryReadV1::Unavailable, "checked bond payout unavailable".into()))
+    }
+
     /// **Does this chain already hold a bond registered by this key?**
     ///
     /// Asked before minting a new one. A bond LOCKS COLLATERAL, and its key is the carrier's own

@@ -971,6 +971,14 @@ impl ConsensusSessionOwned {
         self.consensus.palw_bond_payout_payload_v2(bond)
     }
 
+    pub fn palw_checked_bond_payout_v2(
+        &self,
+        parent: kaspa_consensus_core::BlockHash,
+        bond: kaspa_consensus_core::palw_state_v2::PalwBondKeyV2,
+    ) -> ConsensusResult<Option<Hash64>> {
+        self.consensus.palw_checked_bond_payout_v2(parent, bond)
+    }
+
     /// Root-exact owed material, including kernel-only source/reporter rights.
     pub fn palw_material_income_hold_until_v1(&self, claim: Hash64) -> Option<u64> {
         self.consensus.palw_material_income_hold_until_v1(claim)

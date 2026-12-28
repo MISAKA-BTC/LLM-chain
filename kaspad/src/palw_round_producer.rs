@@ -515,9 +515,14 @@ impl PalwRoundProducerService {
             // TX/SLICE journal without advancing the round journal.
             check_scheduled_round(journal, round, plan.slot)?;
         }
-        let payload = session.palw_bond_payout_payload_v2(bond);
-        if let Some(reason) = interrupted() { return Ok(Production::InterruptedUnsigned(reason)); }
-        let payload = payload.ok_or_else(|| "the bond is not registered on this node's chain".to_string())?;
+        let read = match unsigned {
+            Some((_, _, _, parent)) => session.palw_checked_bond_payout_v2(parent, bond),
+            None => Ok(session.palw_bond_payout_payload_v2(bond)),
+        };
+        let payload = match bond_payout(read, interrupted())? {
+            BondPayout::Registered(payload) => payload,
+            BondPayout::Interrupted(reason) => return Ok(Production::InterruptedUnsigned(reason)),
+        };
         let payout = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&payload.as_bytes());
         let marker = scheduled.map(|plan| plan.tx_binding()
             .map(|binding| binding.marker()).ok_or("SCHEDULE permit has the wrong purpose")).transpose()?;
@@ -936,6 +941,33 @@ fn checked_publication(before: u64, after: Option<u64>, current: bool) -> Result
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum BondPayout {
+    Registered(kaspa_consensus_core::Hash64),
+    Interrupted(Interrupted),
+}
+
+// Only before reservation. A temporary reader failure shares the permit
+// view's single retry. A missing bond in a complete view closes the round.
+fn bond_payout(
+    read: kaspa_consensus_core::errors::consensus::ConsensusResult<Option<kaspa_consensus_core::Hash64>>,
+    interrupted: Option<Interrupted>,
+) -> Result<BondPayout, String> {
+    use kaspa_consensus_core::errors::consensus::{ConsensusError, HistoryReadV1 as H};
+    if let Some(reason) = interrupted {
+        return Ok(BondPayout::Interrupted(reason));
+    }
+    match read {
+        Ok(Some(payload)) => Ok(BondPayout::Registered(payload)),
+        Ok(None) => Err("the bond is not registered on this node's chain".into()),
+        Err(ConsensusError::History(H::GenerationChanged, _)) => Ok(BondPayout::Interrupted(Interrupted::Parent)),
+        Err(ConsensusError::History(H::Memory | H::Storage | H::Source | H::Unavailable, _)) => {
+            Ok(BondPayout::Interrupted(Interrupted::Unavailable))
+        }
+        Err(error) => Err(format!("cannot read registered bond payout: {error}")),
+    }
+}
+
 // A missing native reader can cost the final unsigned probe even when
 // the selected parent is unchanged. Only a positive result authorizes work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1073,6 +1105,50 @@ impl AsyncService for PalwRoundProducerService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn payout_read_distinguishes_absence_corruption_and_stale_parent() {
+        use kaspa_consensus_core::errors::consensus::{ConsensusError, HistoryReadV1 as H};
+        let payload = kaspa_consensus_core::Hash64::from_u64_word(9);
+        assert_eq!(bond_payout(Ok(Some(payload)), None), Ok(BondPayout::Registered(payload)));
+        assert!(bond_payout(Ok(None), None).unwrap_err().contains("not registered"));
+        let error = |kind| Err(ConsensusError::History(kind, "payout".into()));
+        assert!(bond_payout(error(H::InvalidData), None).unwrap_err().contains("InvalidData"));
+        assert_eq!(bond_payout(error(H::GenerationChanged), None), Ok(BondPayout::Interrupted(Interrupted::Parent)));
+        // The closing check applies to positive and negative reads alike.
+        for read in [Ok(Some(payload)), Ok(None), error(H::Storage)] {
+            for reason in [Interrupted::Expired, Interrupted::Daa, Interrupted::Publication] {
+                assert_eq!(bond_payout(read.clone(), Some(reason)), Ok(BondPayout::Interrupted(reason)));
+            }
+        }
+    }
+
+    #[test]
+    fn unavailable_payout_shares_the_single_unsigned_permit_retry() {
+        use kaspa_consensus_core::errors::consensus::{ConsensusError, HistoryReadV1 as H};
+        let parent = kaspa_consensus_core::Hash64::from_u64_word(1);
+        let arrivals = (1, 2, 3);
+        for kind in [H::Memory, H::Storage, H::Source, H::Unavailable] {
+            let read = Err(ConsensusError::History(kind, "pending".into()));
+            let BondPayout::Interrupted(reason) = bond_payout(read, None).unwrap() else { panic!("unexpected payout") };
+            assert_eq!(reason, Interrupted::Unavailable);
+            for first in [Interrupted::MissingPermitView, reason] {
+                let mut dispatch = realtime::Dispatch::default();
+                let mut recent = realtime::Recent::default();
+                let mut last = 7;
+                for (attempt, failure) in [first, reason].into_iter().enumerate() {
+                    assert!(dispatch.poll(parent, 90, 8, last, arrivals));
+                    if attempt == 1 { assert_eq!(dispatch.wake(), "retry-view"); }
+                    let outcome = Ok(Production::InterruptedUnsigned(failure));
+                    assert_eq!(dispatch.finish(&outcome, arrivals, &mut recent, &mut last), "view-unavailable");
+                    assert_eq!(last, 7);
+                }
+                assert!(!dispatch.poll(parent, 90, 8, last, (2, 3, 4)));
+                assert_eq!(dispatch.reads(), 2);
+                assert!(dispatch.poll(parent, 90, 9, last, arrivals));
+            }
+        }
+    }
 
     fn facts_at(genesis_ms: u64, round: u64) -> RoundHeaderFacts {
         RoundHeaderFacts {

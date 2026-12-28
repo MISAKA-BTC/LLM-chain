@@ -1298,18 +1298,29 @@ impl MiningManager {
         orphan: Orphan,
         rbf_policy: RbfPolicy,
         guard: Option<&LocalTransactionSubmissionGuard>,
-        deadline: Option<std::time::Instant>,
+        readmission: Option<&mut selected_acceptance::Readmission>,
     ) -> MiningManagerResult<TransactionInsertion> {
+        let deadline = readmission.as_ref().and_then(|retry| retry.deadline);
         let exact = || guard.map(|guard| guard(consensus)).transpose().map_err(MiningManagerError::LocalSubmissionWithheld);
         drop(exact()?);
         let expired = || MiningManagerError::LocalSubmissionWithheld("market readmission deadline elapsed".into());
-        let TransactionPreValidation { mut transaction, feerate_threshold } = {
+        let (TransactionPreValidation { mut transaction, feerate_threshold }, parents) = {
             let pool = match deadline {
                 Some(end) => self.mempool.try_read_until(end).ok_or_else(expired)?,
                 None => self.mempool.read(),
             };
             if deadline.is_some_and(|end| std::time::Instant::now() >= end) { return Err(expired()); }
-            pool.pre_validate_and_populate_transaction(consensus, transaction, rbf_policy)?
+            let pre = pool.pre_validate_and_populate_transaction(consensus, transaction, rbf_policy)?;
+            // The selected publication pins ledger inputs only. A detached
+            // cancel can also spend a parent just restored from the FIFO.
+            // Pin the exact pool sources under the same lock as population.
+            let parents = readmission.map(|retry| {
+                let expected = pre.transaction.tx.inputs.iter()
+                    .map(|input| pool.pooled_witness(&input.previous_outpoint.transaction_id).cloned())
+                    .collect::<Vec<_>>();
+                (retry, expected)
+            });
+            (pre, parents)
         };
         let args = TransactionValidationArgs::new(feerate_threshold);
         // no lock on mempool
@@ -1322,6 +1333,13 @@ impl MiningManager {
             None => self.mempool.write(),
         };
         if deadline.is_some_and(|end| std::time::Instant::now() >= end) { return Err(expired()); }
+        if let Some((retry, expected)) = parents
+            && !pool_view::same_parents(&mempool, &transaction.tx, &expected)
+        {
+            // Discard both a stale success and a stale missing-input verdict.
+            retry.parents_changed = true;
+            return Err(MiningManagerError::LocalSubmissionWithheld("market input source changed".into()));
+        }
         if let Some(pin) = &pin {
             pin(consensus).map_err(MiningManagerError::LocalSubmissionWithheld)?;
         }
