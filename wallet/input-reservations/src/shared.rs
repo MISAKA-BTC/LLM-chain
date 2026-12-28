@@ -21,6 +21,8 @@ struct Pin {
     header: Header,
     slot: u8,
     member: Hash64,
+    #[serde(default)]
+    wallet_directories: Vec<PathBuf>,
 }
 
 pub(super) struct Target {
@@ -46,6 +48,15 @@ pub(super) fn lock(dir: &File, mode: libc::c_int) -> io::Result<()> {
     }
     Ok(())
 }
+/// Serialize payment journal publishers against one another and the
+/// enrollment reader. The caller keeps the directory descriptor open.
+pub fn lock_payment_writer(directory: &File) -> io::Result<()> {
+    if !directory.metadata()?.is_dir() {
+        return Err(invalid());
+    }
+    lock(directory, libc::LOCK_EX)
+}
+
 fn random_id() -> io::Result<Hash64> {
     let mut bytes = [0; 64];
     File::open("/dev/urandom")?.read_exact(&mut bytes)?;
@@ -180,6 +191,25 @@ pub fn enroll(
     slot: u8,
     account_slots: impl FnOnce(&Path) -> io::Result<Vec<AccountSlot>>,
 ) -> io::Result<bool> {
+    enroll_with_wallets(root, path, book, slot, &[], account_slots)
+}
+
+/// Wallet paths are storage parents containing payment-v1-NETWORK. They
+/// remain local and must be supplied unchanged on an interrupted enrollment.
+pub fn enroll_with_wallets(
+    root: &Path,
+    path: &Path,
+    book: Hash64,
+    slot: u8,
+    wallet_directories: &[PathBuf],
+    account_slots: impl FnOnce(&Path) -> io::Result<Vec<AccountSlot>>,
+) -> io::Result<bool> {
+    let mut wallet_directories = wallet_directories.to_vec();
+    wallet_directories.sort();
+    wallet_directories.dedup();
+    if wallet_directories.len() > 64 || wallet_directories.iter().any(|p| !p.is_absolute()) {
+        return Err(invalid());
+    }
     let local = private(root)?;
     lock(&local, libc::LOCK_EX)?;
     let shared = existing(path)?;
@@ -207,10 +237,22 @@ pub fn enroll(
         None
     };
     let pin = match previous {
-        Some(pin) if pin.path == path && pin.header == header && pin.slot == slot && pin.member != Hash64::default() => pin,
+        Some(pin) if pin.path == path && pin.header == header && pin.slot == slot && pin.member != Hash64::default()
+            && pin.wallet_directories == wallet_directories => {
+                if slot_owner.is_none() {
+                    payment_store::verify(root, &wallet_directories)?;
+                }
+                pin
+            }
         None if joining.is_none() => {
             standalone(root)?;
-            let pin = Pin { path, header, slot, member: random_id()? };
+            // Verify before freezing, so legacy wallets can still perform
+            // their selected-history migration. The home lock blocks saves.
+            payment_store::verify(root, &wallet_directories)?;
+            let pin = Pin { path, header, slot, member: random_id()?, wallet_directories };
+            if serde_json::to_vec(&pin)?.len() > 16384 {
+                return Err(invalid());
+            }
             private(&frozen)?;
             local.sync_all()?;
             put(&frozen, "pin.json", &pin)?;

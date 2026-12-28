@@ -34,7 +34,7 @@ impl State {
         }
         row.original = signed;
         row.phase = match (row.phase, phase) {
-            (Phase::SigningBound { genesis, .. }, Phase::Signed) => Phase::SignedBound(genesis),
+            (Phase::SigningBound { genesis, .. } | Phase::LegacySigningBound { genesis, .. }, Phase::Signed) => Phase::SignedBound(genesis),
             _ => phase,
         };
         Ok(())
@@ -76,14 +76,18 @@ impl SigningIntent {
         }
         view.check(unsigned.inputs.iter().map(|i| i.previous_outpoint))?;
         state.check_genesis(publication.genesis)?;
+        #[cfg(unix)]
+        state.verify_reservations(network, publication.genesis)?;
         state.reserve_signing(unsigned.clone(), view.sink, fee)?;
         state.rows.last_mut().ok_or(Error::StaleUtxoObservation)?.phase =
             Phase::SigningBound { fee, genesis: publication.genesis, sources };
         #[cfg(unix)]
-        let hold = state.reserve_last(network, publication.genesis)?;
+        {
+            let hold = state.reserve_last(network, publication.genesis)?;
+            store::save_reserved(network, &mut state, hold).await?;
+        }
+        #[cfg(not(unix))]
         store::save(network, &mut state).await?;
-        #[cfg(unix)]
-        hold.commit()?;
         Ok(Self { unsigned, network, fee, rpc: rpc.clone(), publication, current })
     }
 

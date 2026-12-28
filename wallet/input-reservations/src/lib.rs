@@ -17,6 +17,7 @@ use std::{
 
 pub mod shared;
 mod wallet;
+mod payment_store;
 pub use wallet::{WalletHold, input_key, reserved, root};
 
 fn invalid() -> io::Error {
@@ -103,9 +104,55 @@ pub struct Preparation {
     dir: File,
     _locks: Vec<File>,
     publish: Option<(PathBuf, PathBuf)>,
+    fresh_entries: Vec<PathBuf>,
 }
 
 impl Preparation {
+    /// Immediately before linking the new wallet revision, protect the
+    /// complete input set from stale pending-link collection. On restart
+    /// only the original owner can finish this rename, never a new writer.
+    pub fn protect_wallet_save(&mut self) -> io::Result<()> {
+        let (pending, _) = self.publish.as_mut().ok_or_else(invalid)?;
+        if pending.extension().and_then(|ext| ext.to_str()) != Some("pending") {
+            return Err(invalid());
+        }
+        let saving = pending.with_extension("wallet-saving");
+        if record(&saving)?.is_some() {
+            return Err(invalid());
+        }
+        fs::rename(&*pending, &saving)?;
+        *pending = saving;
+        self.dir.sync_all()
+    }
+
+    /// Withdraw only the fresh, unpublished links of a wallet which lost
+    /// the revision race. A protected save may already be visible on disk.
+    pub fn cancel_unpublished_wallet(self) -> io::Result<()> {
+        let (pending, _) = self.publish.ok_or_else(invalid)?;
+        if pending.extension().and_then(|ext| ext.to_str()) != Some("pending") || self.fresh_entries.is_empty() {
+            return Err(invalid());
+        }
+        let (file, owner) = record(&pending)?.ok_or_else(invalid)?;
+        if pending != pending.with_file_name(format!("{}.pending", name(&owner)))
+            || file.metadata()?.nlink() != self.fresh_entries.len() as u64 + 1
+            || record(&pending.with_extension("held"))?.is_some()
+            || record(&pending.with_extension("wallet-saving"))?.is_some()
+        {
+            return Err(invalid());
+        }
+        for entry in &self.fresh_entries {
+            if !same(&file, entry)? {
+                return Err(invalid());
+            }
+        }
+        for entry in self.fresh_entries {
+            fs::remove_file(entry)?;
+        }
+        self.dir.sync_all()?;
+        fs::remove_file(pending)?;
+        self.dir.sync_all()
+    }
+
     pub fn commit(self) -> io::Result<()> {
         if let Some((pending, committed)) = self.publish {
             fs::rename(pending, committed)?;
@@ -184,7 +231,16 @@ fn prepare_inner(root: &Path, owner: [u8; 64], keys: &[[u8; 64]], mode: Mode) ->
     let pending = root.join(format!("{}.pending", name(&owner)));
     let committed = root.join(format!("{}.held", name(&owner)));
     let entries: Vec<_> = keys.iter().map(|id| root.join(name(id))).collect();
-    if let Some((held, id)) = record(&committed)? {
+    // A wallet may already have durably published its payment revision.
+    // Never scavenge these links and never recreate even one of them.
+    let saving = pending.with_extension("wallet-saving");
+    let protected = record(&saving)?;
+    let regular = record(&committed)?;
+    let restoring = protected.is_some();
+    if restoring && (mode != Mode::Held || regular.is_some()) {
+        return Err(invalid());
+    }
+    if let Some((held, id)) = regular.or(protected) {
         if mode == Mode::Fresh
             || id != owner
             || held.metadata()?.nlink() != (keys.len() + 1) as u64
@@ -197,7 +253,8 @@ fn prepare_inner(root: &Path, owner: [u8; 64], keys: &[[u8; 64]], mode: Mode) ->
                 return Err(invalid());
             }
         }
-        return Ok(Preparation { dir, _locks: locks, publish: None });
+        let publish = restoring.then_some((saving, committed));
+        return Ok(Preparation { dir, _locks: locks, publish, fresh_entries: Vec::new() });
     }
     if mode == Mode::Held {
         return Err(invalid());
@@ -207,7 +264,9 @@ fn prepare_inner(root: &Path, owner: [u8; 64], keys: &[[u8; 64]], mode: Mode) ->
     let mut abandoned = Vec::new();
     for entry in &entries {
         if let Some((file, id)) = record(entry)? {
-            if same(&file, &root.join(format!("{}.held", name(&id))))? {
+            if same(&file, &root.join(format!("{}.held", name(&id))))?
+                || same(&file, &root.join(format!("{}.wallet-saving", name(&id))))?
+            {
                 return Err(io::Error::new(ErrorKind::AlreadyExists, "another paid EXEC already holds this input or slot"));
             }
             if !same(&file, &root.join(format!("{}.pending", name(&id))))? {
@@ -232,11 +291,12 @@ fn prepare_inner(root: &Path, owner: [u8; 64], keys: &[[u8; 64]], mode: Mode) ->
         }
     }
     dir.sync_all()?;
-    for entry in entries {
+    for entry in &entries {
         fs::hard_link(&pending, entry)?;
     }
     dir.sync_all()?;
-    Ok(Preparation { dir, _locks: locks, publish: Some((pending, committed)) })
+    let fresh_entries = if mode == Mode::Fresh { entries } else { Vec::new() };
+    Ok(Preparation { dir, _locks: locks, publish: Some((pending, committed)), fresh_entries })
 }
 
 #[cfg(test)]

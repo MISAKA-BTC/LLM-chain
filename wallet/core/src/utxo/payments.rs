@@ -130,6 +130,9 @@ enum Phase {
     SignedBound(TransactionId),
     DispatchBound(TransactionId),
     RpcReceivedBound(TransactionId),
+    // Older unsigned rows lack a source digest. Keep the mandatory local
+    // input rescan even after migration has pinned the reservation genesis.
+    LegacySigningBound { fee: u64, genesis: TransactionId },
 }
 
 impl Phase {
@@ -156,14 +159,14 @@ impl Phase {
 
     fn signing_fee(self) -> Option<u64> {
         match self {
-            Self::Signing { fee } | Self::SigningBound { fee, .. } => Some(fee),
+            Self::Signing { fee } | Self::SigningBound { fee, .. } | Self::LegacySigningBound { fee, .. } => Some(fee),
             _ => None,
         }
     }
 
     fn genesis(self) -> Option<TransactionId> {
         match self {
-            Self::SigningBound { genesis, .. } | Self::SignedBound(genesis)
+            Self::SigningBound { genesis, .. } | Self::LegacySigningBound { genesis, .. } | Self::SignedBound(genesis)
             | Self::DispatchBound(genesis) | Self::RpcReceivedBound(genesis) => Some(genesis),
             Self::Recovered { genesis, .. } => genesis,
             _ => None,
@@ -321,17 +324,19 @@ pub(crate) async fn prepare(network: NetworkId, tx: Transaction, rpc: &Arc<DynRp
     let mut state = store::load(network).await?;
     state.check_genesis(publication.genesis)?;
     #[cfg(unix)]
+    state.verify_reservations(network, publication.genesis)?;
+    #[cfg(unix)]
     let id = tx.id();
     state.add(tx, locks.sink)?;
     state.rows.last_mut().ok_or(Error::StaleUtxoObservation)?.phase = Phase::SignedBound(publication.genesis);
     #[cfg(unix)]
-    let hold = state.reserve_last(network, publication.genesis)?;
-    store::save(network, &mut state).await?;
-    #[cfg(unix)]
     {
-        hold.commit()?;
+        let hold = state.reserve_last(network, publication.genesis)?;
+        store::save_reserved(network, &mut state, hold).await?;
         state.check_hold(network, publication.genesis, id)?;
     }
+    #[cfg(not(unix))]
+    store::save(network, &mut state).await?;
     let row = state.rows.last_mut().ok_or(Error::StaleUtxoObservation)?;
     row.phase = row.phase.claim_dispatch()?;
     store::save(network, &mut state).await?;
@@ -391,6 +396,8 @@ pub(super) async fn reconcile(processor: &UtxoProcessor) -> Result<State> {
     };
     let publication = Publication::read(rpc.as_ref()).await?;
     state.check_genesis(publication.genesis)?;
+    #[cfg(unix)]
+    state.verify_reservations(network, publication.genesis)?;
     let info = rpc.get_server_info().await?;
     let tip = rpc.get_sink().await?.sink;
     let daa = info.virtual_daa_score;

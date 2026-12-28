@@ -60,6 +60,31 @@ impl WalletHold {
         Ok(Self { owner, keys })
     }
 
+    /// Pin membership once and synchronize once for an unchanged book.
+    /// This cannot create or renew an input or finish a pending writer.
+    pub fn verify_saved_set(root: &Path, holds: &[WalletHold]) -> io::Result<()> {
+        if holds.is_empty() {
+            return Ok(());
+        }
+        let home = existing(root)?;
+        shared::lock(&home, libc::LOCK_SH)?;
+        let target = shared::target(root)?;
+        let path = target.as_ref().map_or(root, |t| t.path.as_path());
+        for hold in holds {
+            let owner = target.as_ref().map_or(hold.owner, |t| t.owner(hold.owner));
+            let prepared = prepare_inner(path, owner, &hold.keys, Mode::Held)?;
+            if prepared.publish.is_some() {
+                prepared.commit()?;
+            }
+        }
+        existing(path)?.sync_all()
+    }
+
+    /// Enrollment already owns the local book exclusively.
+    pub(super) fn verify_local(&self, root: &Path) -> io::Result<()> {
+        prepare_inner(root, self.owner, &self.keys, Mode::Held)?.commit()
+    }
+
     pub fn prepare(&self, root: &Path, mode: Mode) -> io::Result<Preparation> {
         prepare_set(root, self.owner, &self.keys, mode)
     }
@@ -72,6 +97,9 @@ impl WalletHold {
         let target = shared::target(root)?;
         let (path, owner) = target.as_ref().map_or((root, self.owner), |t| (t.path.as_path(), t.owner(self.owner)));
         let held = prepare_inner(path, owner, &self.keys, Mode::Held)?;
+        if held.publish.is_some() {
+            return Err(invalid());
+        }
         for key in self.keys {
             fs::remove_file(path.join(name(&key)))?;
         }
@@ -113,6 +141,35 @@ mod tests {
         assert!(wallet()?.release_rejected(&left).is_err());
         prepare(&right, [9; 64], &[key], Mode::Held)?.commit()
     }
+    #[test]
+    fn interrupted_payment_cas_cannot_be_reclaimed_as_dead_pending() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("local");
+        let store = tmp.path().join("outbox");
+        let points = [TransactionOutpoint::new(h(1), 2), TransactionOutpoint::new(h(1), 3)];
+        let hold = || WalletHold::new(&store, h(2), h(3), h(4), points);
+        hold()?.prepare(&root, Mode::Fresh)?.cancel_unpublished_wallet()?;
+        assert!(reserved(&root, h(2), points)?.is_empty());
+        let mut reservation = hold()?.prepare(&root, Mode::Fresh)?;
+        reservation.protect_wallet_save()?;
+        assert!(reservation.cancel_unpublished_wallet().is_err());
+        let key = input_key(h(2), points[0])?.as_bytes();
+        assert!(prepare(&root, [8; 64], &[key], Mode::Fresh).is_err());
+        assert!(prepare(&root, [8; 64], &[key], Mode::LegacyReplay).is_err());
+        assert!(hold()?.prepare(&root, Mode::Fresh).is_err());
+        assert!(hold()?.prepare(&root, Mode::LegacyReplay).is_err());
+        assert!(hold()?.release_rejected(&root).is_err());
+        let partial = WalletHold::new(&store, h(2), h(3), h(4), [points[0]])?;
+        assert!(partial.prepare(&root, Mode::Held).is_err());
+        let changed = WalletHold::new(&store, h(2), h(7), h(4), points)?;
+        assert!(changed.prepare(&root, Mode::Held).is_err());
+        hold()?.prepare(&root, Mode::Held)?.commit()?;
+        assert_eq!(reserved(&root, h(2), points)?, points);
+        hold()?.release_rejected(&root)?;
+        assert!(reserved(&root, h(2), points)?.is_empty());
+        Ok(())
+    }
+
     #[test]
     fn wallet_resume_never_recreates_a_missing_hold_or_adopts_another_store() -> io::Result<()> {
         let tmp = tempfile::tempdir()?;

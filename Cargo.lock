@@ -6267,11 +6267,13 @@ name = "misaka-input-reservations"
 version = "1.1.0"
 dependencies = [
  "blake2b_simd",
+ "borsh",
  "dirs",
  "kaspa-consensus-core",
  "libc",
  "serde",
  "serde_json",
+ "sha2 0.10.8",
  "tempfile",
 ]
 

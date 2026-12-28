@@ -3,7 +3,7 @@ use crate::{
     paid_submission::{error, falcon, grant_inventory},
 };
 use kaspa_consensus_core::Hash64;
-use misaka_input_reservations::shared::{enroll, initialize};
+use misaka_input_reservations::shared::{enroll_with_wallets, initialize};
 use std::{io, path::PathBuf};
 
 #[derive(clap::Subcommand, Debug)]
@@ -23,6 +23,9 @@ pub(crate) enum Command {
         book: Hash64,
         #[arg(long)]
         slot: u8,
+        /// Include each custom native wallet storage root in addition to ~/.kaspa.
+        #[arg(long = "wallet-directory", value_name = "PATH")]
+        wallet_directories: Vec<PathBuf>,
     },
 }
 
@@ -32,8 +35,8 @@ pub(crate) fn run(command: Command) -> CliResult {
             let header = initialize(&directory, homes).map_err(error)?;
             serde_json::json!({"book":header.book,"homes":header.homes,"ready":false})
         }
-        Command::Join { directory, book, slot } => {
-            let ready = enroll(&grant_inventory::root()?, &directory, book, slot, |home| {
+        Command::Join { directory, book, slot, wallet_directories } => {
+            let ready = enroll_with_wallets(&grant_inventory::root()?, &directory, book, slot, &wallet_directories, |home| {
                 falcon::account_slots(home).map_err(|e| io::Error::other(e.msg))
             })
             .map_err(error)?;

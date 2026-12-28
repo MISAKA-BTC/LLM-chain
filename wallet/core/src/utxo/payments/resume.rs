@@ -34,7 +34,7 @@ impl Payment {
 
     pub(super) fn status(&self, state: &State, reason: Option<&str>) -> Result<String> {
         let phase = match self.phase {
-            Phase::Signing { .. } | Phase::SigningBound { .. } => "signingStateUncertain",
+            Phase::Signing { .. } | Phase::SigningBound { .. } | Phase::LegacySigningBound { .. } => "signingStateUncertain",
             Phase::Signed | Phase::SignedBound(_) => "signed",
             Phase::DispatchUnknown | Phase::DispatchBound(_) | Phase::Recovered { .. } => "dispatchUnknown",
             Phase::RpcReceived | Phase::RpcReceivedBound(_) => "rpcReceived",
@@ -71,13 +71,16 @@ impl Payment {
             "historyComplete": reason.is_none(),
             "holdReason": reason.or(intent_fee.as_ref().map(|_| "signingStateUncertain"))
                 .or(awaiting.then_some("dispatchUnknown")),
-            "resumeCondition": intent_fee.as_ref().map(|_| "locateSignedOriginalWithoutResigning")
+            "resumeCondition": reason.filter(|&r| r == "paymentReservationUnavailable")
+                .map(|_| "restoreOriginalInputReservation")
+                .or(intent_fee.as_ref().map(|_| "locateSignedOriginalWithoutResigning"))
                 .or(reason.map(|_| "synchronizeSelectedHistoryFromCursor"))
                 .or(awaiting.then_some("awaitSelectedOriginalWithoutResending")),
             "dispatch": phase, "localRecovery": recovery, "selectedBlock": selected.map(|(block,_)| block),
             "observedDaa": selected.map(|(_,daa)| daa.to_string()),
             "revokedBlock": self.revoked.filter(|_| reason.is_none()),
             "inputsHeld": true, "settled": null, "automaticRetry": false,
+            "reservationVerified": (state.version == 3 && reason.is_none()).then_some(true),
             "firstDispatchReviewable": self.ordinary_unsent() && reason.is_none(),
             "signedBorshSha256": signed_digest, "signingIntentFeeSompi": intent_fee, "outputs": outputs,
         })
