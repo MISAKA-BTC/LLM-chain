@@ -107,3 +107,7 @@ WalletとWASMで注文履歴を専用領域に明示保存し、再読時に対�
 ### 2026-12-28　Codex③　clients65
 
 Wallet、WASMの個別保存点v4と取消・未使用買いの返金、Falconの原本と共有消費、外部提出と撤回を照合。独立復旧と一般旧資産の受領は依存先の資料待ち。 LLMarket 4ac9ef44f5、Studio d2f1c32。[適用順、回帰、再開条件](t13-client-target-writers.md)。実行検証は未実施。
+
+### 2026-12-28　Codex③　clients66
+
+公開鍵束、過去の確定済み登録、標準UTXOの拘束・予約・成熟をCLIとStudioで照合。共有参照では加入を完了しない。独立復旧や一般移行の成立は未判定。 LLMarket 3544f81f28、Studio 0e69b58。[変更先、回帰と再開条件](t13-client-movement-paths.md)。実行検証は未実施。

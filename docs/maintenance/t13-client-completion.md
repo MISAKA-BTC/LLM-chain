@@ -117,3 +117,7 @@
 ### 2026-12-28　Codex③　clients65
 
 市場の一部通番の確定、Falconの外部提出、Original再選択、workerの遅延応答を更新。途中行、独立復旧と移行、外部履行、履歴保持は未判定。 LLMarket 4ac9ef44f5、Studio d2f1c32。[適用順、回帰、再開条件](t13-client-target-writers.md)。実行検証は未実施。
+
+### 2026-12-28　Codex③　clients66
+
+混在移転の全経路一致、登録・公開鍵束と通常UTXO、監視期限後のClaimと受賞原資を追加。独立復旧、一般移行、外部履行、履歴欠落は未判定。 LLMarket 3544f81f28、Studio 0e69b58。[変更先、回帰と再開条件](t13-client-movement-paths.md)。実行検証は未実施。
