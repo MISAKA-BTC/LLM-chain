@@ -258,12 +258,20 @@ fn supported_seat_mask(
     Ok(backed)
 }
 
+fn check_worker_stock(state: &PalwChainStateV2, lease: Hash64, stock: &LeaseStock, independent: bool) -> io::Result<()> {
+    let review = if independent { prepared::review_baseline(state, lease, stock)?.review } else { stock.review };
+    fast_cycle::check_review_batch_stock(state, lease, stock.bytes, review, stock.jobs)
+}
+
 fn check_batch_stock(state: &PalwChainStateV2, batch: &Batch) -> io::Result<()> {
     let mut proposed = None;
     for (&lease, stock) in &batch.stock {
         let duty = state.fast_cycle_lease(lease)?.ok_or_else(|| invalid("proposed Job lost its lease"))?;
         if duty.profile.review.is_some() {
-            fast_cycle::check_review_batch_stock(state, lease, stock.bytes, stock.review, stock.jobs).map_err(unsigned_hold)?;
+            // The review writer protects independent VSS and listing
+            // publications even before the first proposed Job. Keep the
+            // raw batch unchanged for the separate follow-on projection.
+            check_worker_stock(state, lease, stock, duty.lease.independent()).map_err(unsigned_hold)?;
             if proposed.is_none() || duty.lease.independent() {
                 proposed = Some(duty);
             }

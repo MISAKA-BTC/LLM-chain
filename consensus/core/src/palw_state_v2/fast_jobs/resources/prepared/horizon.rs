@@ -143,7 +143,7 @@ pub(super) fn release_support(
 // The review writer (minimal_review::can_retain) also protects outstanding
 // VSS and listing publication bytes under its own ceiling. Carry only their
 // remaining amounts into the baseline, once per lease, never per Job.
-pub(super) fn review_baseline(state: &PalwChainStateV2, lease: Hash64, stock: &LeaseStock) -> io::Result<LeaseStock> {
+pub(in super::super) fn review_baseline(state: &PalwChainStateV2, lease: Hash64, stock: &LeaseStock) -> io::Result<LeaseStock> {
     use crate::palw_state_v2::moe3_order::batch::venue::supply;
     let preparations = fast_vss::prepared_stock(state, lease)?;
     let publications = supply::reserved_bytes(state, lease)?;
@@ -206,6 +206,18 @@ mod tests {
         let base = review_baseline(&state, id, &current).unwrap();
         assert_eq!((base.bytes, base.review, base.jobs), (100, 5 + prepared, 1));
         assert_eq!(review_baseline(&parent, id, &current).unwrap().review, 5);
+        // The running worker and the later projection see the same review
+        // ceiling. Neither mutates the raw proposal or debits the lease twice.
+        let (fault, failure, _) = crate::palw_state_v2::minimal_review::protected_court_row_sizes().unwrap();
+        let used = crate::palw_state_v2::minimal_review::retained_bytes(&state, id).unwrap();
+        let limit = duty.profile.review.unwrap().max_retained_bytes;
+        let mut edge = LeaseStock { bytes: 100, review: limit - used - fault - failure - prepared, jobs: 1 };
+        check_worker_stock(&state, id, &edge, duty.lease.independent()).unwrap();
+        edge.review += 1;
+        let error = check_worker_stock(&state, id, &edge, duty.lease.independent()).unwrap_err();
+        assert_eq!(error.get_ref().and_then(|e| e.downcast_ref::<ClaimCapacityHold>()),
+            Some(&ClaimCapacityHold::Lease { lease: id, retained: 0, review: 1 }));
+        fast_cycle::check_review_batch_stock(&state, id, edge.bytes, edge.review, 1).unwrap();
         assert!(pending(&state, &duty, &active, 102, clock, 123, 123..=130).unwrap());
         assert!(state.fast_vss_ready(id, 102).unwrap().is_none());
         assert!(!pending(&state, &duty, &active, 103, clock, 123, 123..=130).unwrap());

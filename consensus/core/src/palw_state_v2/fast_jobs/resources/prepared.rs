@@ -2,6 +2,7 @@
 //! reservation. An estimate cannot invalidate the current checked offer.
 use super::*;
 mod horizon;
+pub(super) use horizon::review_baseline;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PreparedJobRoomV1 {
