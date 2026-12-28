@@ -112,11 +112,8 @@ fn check_role_source(native: &dyn ConsensusApi, point: TransactionOutpoint, entr
 }
 
 impl Fees {
-    fn reload_if_pending(&mut self) -> io::Result<()> {
+    fn reload_ordinary_if_pending(&mut self) -> io::Result<()> {
         if let Some(policy) = &mut self.policy {
-            policy.reload_if_pending(&self.journal)?;
-        }
-        if let Some(policy) = &mut self.minimal_payments {
             policy.reload_if_pending(&self.journal)?;
         }
         Ok(())
@@ -861,6 +858,10 @@ impl Exchange {
     )->io::Result<Option<Transaction>>{
         let Some(fees)=&mut self.fees else{return Ok(None)};
         let Some(policy)=&mut fees.minimal_payments else{return Ok(None)};
+        // This grant is independent of the ordinary payer. Recovery failure
+        // closes this turn only; Lane::run has already advanced the cursor.
+        policy.reload_if_pending(&fees.journal)?;
+        handover_votes::current(native, tip, epoch)?;
         policy.check_params(&config.params)?;
         let progress = fees.progress.as_mut().ok_or_else(|| invalid("missing payment scan position"))?;
         let view = (tip, epoch, native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?);
@@ -906,6 +907,7 @@ impl Exchange {
         let action=policy.reserve(&self.root,&config.params,lease,&quote,&binding,&prepared,native.get_virtual_daa_score(),native,tip,epoch)?;
         let tx=action_journal::sign_reserved(&self.root,action,&binding,&format!("minimal-review-payment-{action}.borsh"),
             &prepared,&fees.payer,||{
+                policy.verify_row(&self.root, action)?;
                 handover_votes::current(native,tip,epoch)?;
                 if spent(quote.input)||job_preflight::selected_coin(native, quote.input)?.as_ref()!=Some(&entry)
                     ||native.palw_minimal_review_fee_quote_v1(tip,offer,allocation,quote.transaction_fee_sompi)?.as_ref()!=Some(&quote){
@@ -914,6 +916,8 @@ impl Exchange {
                 job_preflight::check_publication(native, view)
             })?;
         quote.verify_transaction(&config.params,&kaspa_consensus_core::tx::PopulatedTransaction::new(&tx,vec![entry]))?;
+        policy.verify_row(&self.root, action)?;
+        policy.check_shared_send(&tx)?;
         job_preflight::check_publication(native, view)?;
         // Change remains under the original native fee lock; only the next actual debit
         // receipt can make it the source of a later earned-service quote.
@@ -1371,13 +1375,10 @@ impl Exchange {
         let tip = native.get_sink();
         let (status, _) = native.pruning_import_status().map_err(io::Error::other)?;
         handover_votes::current(native, tip, status.epoch)?;
-        // A failed append may be pending even when this process kept its
-        // lease. Reopen each payer from its own journal before using caches.
+        // Only the primary ordinary grant is shared by the lanes below.
+        // Each separate authority reloads on entry to its own turn.
         if let Some(fees) = &mut self.fees {
-            fees.reload_if_pending()?;
-        }
-        if let Some((_, fees)) = self.additional_successor.as_mut().and_then(|s| s.active.as_mut()) {
-            fees.reload_if_pending()?;
+            fees.reload_ordinary_if_pending()?;
         }
         handover_votes::current(native, tip, status.epoch)?;
         let owner_root = self.root.join("resident-duty-owner");
@@ -1536,6 +1537,10 @@ impl Exchange {
                 additional.restore(&self.root, &config.params)?;
             }
             let Some((worker, fees)) = &mut additional.active else { return Ok(None); };
+            // Keep a damaged successor journal inside the ROLE failure
+            // boundary. The main payer's distinct inputs remain eligible.
+            fees.reload_ordinary_if_pending()?;
+            handover_votes::current(native, tip, import)?;
             fees.observe_income(native, config, tip)?;
             self.funded_role_with(worker, fees, native, config, tip, import, spent)
         })();
@@ -2194,6 +2199,20 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn interrupted_minimal_payment_yields_to_an_independent_job_on_next_poll() {
+        use turns::Lane;
+        let mut next = Lane::Payment;
+        let mut visit = |lane| match lane {
+            Lane::Payment => Err(io::Error::new(io::ErrorKind::InvalidData, "pending payment image")),
+            Lane::Job => Ok(Some(lane)),
+            _ => Ok(None),
+        };
+        assert_eq!(next.run(&mut visit).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(next, Lane::Review);
+        assert_eq!(next.run(&mut visit).unwrap(), Some(Lane::Job));
+    }
 
     #[test]
     fn resident_final_checks_three_signed_carriers_on_each_mass_axis() {
