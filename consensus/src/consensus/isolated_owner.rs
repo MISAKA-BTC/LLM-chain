@@ -37,6 +37,33 @@ impl Consensus {
         Ok(())
     }
 
+    /// Do not hold virtual or pruning locks across replay, caller code or
+    /// historical reads. The private writer is exclusive and never calls
+    /// consensus inside its RocksDB write.
+    fn publish_owner_page(&self, expected: (u64, u64, Hash64, u64), db: &DB, batch: rocksdb::WriteBatch) -> io::Result<()> {
+        use std::sync::atomic::Ordering;
+        let _stores = self.virtual_stores.try_read().ok_or_else(missing)?;
+        let meta = self.pruning_meta_stores.try_read().ok_or_else(missing)?;
+        let session = meta.import_session().map_err(super::reader_store_io_error)?;
+        let (generation, tip, state) = self.checked_sink_io_v1()?;
+        if !self.processors_started.load(Ordering::Acquire)
+            || self.is_consensus_exiting.load(Ordering::Acquire)
+            || session.active.is_some()
+            || session.utxos_started
+            || session.utxos_imported
+            || !meta.try_pruning_utxoset_stable_flag().map_err(super::reader_store_io_error)?
+            || !meta.try_is_anticone_fully_synced().map_err(super::reader_store_io_error)?
+            || !kaspa_utils::storage_budget::global_writable()
+        {
+            return Err(missing());
+        }
+        exact_cut(expected, (generation, session.epoch, tip, state.daa_score), || {
+            let mut options = rocksdb::WriteOptions::default();
+            options.set_sync(true);
+            db.write_opt(batch, &options).map_err(io::Error::other)
+        })
+    }
+
     /// The caller locks the private history (including a retired suffix for
     /// Undo) and authenticates its order, reservations, grant, decisions and
     /// credential health independently. A public tip is never a private vote.
@@ -85,9 +112,42 @@ impl Consensus {
         };
         guard()?;
         let result = source.with_inputs(walk, |input| {
-            writer.step(&self.config.params, &self.services.transaction_validator, input, update, limit, &mut guard)
+            writer.step(&self.config.params, &self.services.transaction_validator, input, update, limit, &mut guard, |db, batch| {
+                self.publish_owner_page(publication, db, batch)
+            })
         });
-        guard()?;
+        // Stored was committed under the exact publication. Re-reading a
+        // newer tip here must not turn a successful undo into a second undo.
+        if !matches!(&result, Ok(Outcome::Stored)) {
+            guard()?;
+        }
         result
     }
+}
+
+fn exact_cut(
+    expected: (u64, u64, Hash64, u64),
+    current: (u64, u64, Hash64, u64),
+    write: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    if expected != current {
+        return Err(missing());
+    }
+    write()
+}
+
+#[test]
+fn private_page_never_commits_after_import_or_tip_return() {
+    let h = Hash64::from_u64_word;
+    let expected = (4, 5, h(6), 7);
+    for stale in [(6, 5, h(6), 7), (4, 6, h(6), 7), (4, 5, h(9), 7), (4, 5, h(6), 8)] {
+        assert_eq!(exact_cut(expected, stale, || panic!()).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    }
+    let mut writes = 0;
+    exact_cut(expected, expected, || {
+        writes += 1;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(writes, 1);
 }

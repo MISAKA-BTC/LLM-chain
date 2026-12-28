@@ -217,6 +217,7 @@ impl Writer {
         update: Update,
         limit: u64,
         mut guard: impl FnMut() -> io::Result<()>,
+        commit: impl FnOnce(&DB, WriteBatch) -> io::Result<()>,
     ) -> io::Result<Outcome> {
         let journal = &mut self.journal;
         let db = journal.db.clone();
@@ -241,11 +242,10 @@ impl Writer {
         if batch.size_in_bytes() as u64 > limit {
             return Err(missing());
         }
-        let mut options = rocksdb::WriteOptions::default();
-        options.set_sync(true);
         guard()?;
-        journal.db.write_opt(batch, &options).map_err(io::Error::other)?;
-        guard()?;
+        // The immutable private selection is still pinned by the caller.
+        // Enter the native publication guard only for the synchronous write.
+        commit(&journal.db, batch)?;
         Ok(Outcome::Stored)
     }
 }
