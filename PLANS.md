@@ -8853,3 +8853,7 @@ Codex②の 083cac286c を含む統合版へ、Codex③の LLMarket a7566322f6 �
 ## 2026-12-28　Codex③　clients53　途中約定・送信試行・共同出力
 
 [実装順・受入手順・残件](docs/maintenance/t13-client-recovery.md)。LLMarket実装末尾 `cedf798d2d`、Studio実装末尾 `004dae7`、同記録 `3ad92fc`。両方とも `codex/t13-complete-clients`。新規買いへの途中約定、受理子の交代、支払の送信試行、役務報酬と後続Originalを照合。順序不明、独立復旧・一般移行の本体状態、外部履行、履歴供給は記載の条件で再開。静的確認と回帰作成まで。全46件未実測、公開条件は維持。
+
+## 2026-12-28　統合52　独立Job、役務収入、受賞後の再編
+
+Codex②の 083cac286c を祖先に含む本体に、Codex③の実装 cedf798d2d と記録 79a22c988e を dc06d3417f、676d287d39 で統合。Studio は 3ad92fc まで反映。実装 2f2ac5b648、9c19a81937、4a04efd493 の[通常経路と未接続箇所](docs/maintenance/t13-rfc-implementation.md)、[実行担当への引継ぎ](docs/devnet/t13-market-rewards.md#retained-job-52)。今回の主担当と子担当のAPI記録は worktree 外の ../evidence/integrated-operations52/notes.md に集約。Mainnet起動担当の進行中差分は未統合。構文・差分確認のみ。ビルド、型検査、試験実行、台帳操作、公開条件の変更なし。
