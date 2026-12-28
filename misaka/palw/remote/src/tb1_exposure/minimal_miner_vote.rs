@@ -40,7 +40,7 @@ fn statement(native:&dyn ConsensusApi,tip:Hash64,epoch:u64,s:&OwnerScopeV1,facts
     kaspa_consensus_core::palw_fast_worker_v1::current(native,tip,epoch)?;row.ok_or(io::ErrorKind::WouldBlock.into())
 }
 pub use super::replay_slots::InstalledOwner;
-fn replay(native:&dyn ConsensusApi,tip:Hash64,s:&OwnerScopeV1,model:PathBuf,authority:&MinimalWorkerScopeV1)
+fn replay(native:&dyn ConsensusApi,tip:Hash64,root:&Path,s:&OwnerScopeV1,model:PathBuf,authority:&MinimalWorkerScopeV1)
     ->io::Result<Option<CanonicalExecutionFactsV1>>{
         use super::replay_slots::{Cache,Task,Next};
         static CACHE:Cache<Option<CanonicalExecutionFactsV1>>=Cache::new();
@@ -55,7 +55,10 @@ fn replay(native:&dyn ConsensusApi,tip:Hash64,s:&OwnerScopeV1,model:PathBuf,auth
             ||work.original_block!=s.original_block||work.context.registration_id!=s.registration_id||work.claim!=s.claim{
             return Err(invalid("owner replay source changed"));}
         kaspa_consensus_core::palw_fast_worker_v1::current(native,tip,authority.import_epoch)?;
-        CACHE.launch(permit,key,"palw-owner-ccu-replay",move||replay_minimal_original_facts(&model,&work))?;
+        let delivery=crate::delivery::DeliveryRun::selected_replay(root,native,tip,authority.import_epoch,
+            &work.context,&work.subject,work.original_block,None)?;
+        kaspa_consensus_core::palw_fast_worker_v1::current(native,tip,authority.import_epoch)?;
+        CACHE.launch(permit,key,"palw-owner-ccu-replay",move||replay_minimal_original_facts(&model,&work,delivery.as_ref()))?;
         Ok(None)
 }
 pub fn poll_local_miner_admission(native:&dyn ConsensusApi,params:&Params,tip:Hash64,claim:Hash64,root:&Path,
@@ -106,7 +109,7 @@ pub fn poll_local_miner_admission(native:&dyn ConsensusApi,params:&Params,tip:Ha
         recheck()?;return Ok(Some(SignedMinerAdmissionV1{claim,offer:scope.offer,payload}));
     }
     super::signed_original::unused(directory,&name,!super::signed_original::missing(&directory.join(format!("{name}.intent")))?)?;
-    let Some(facts)=replay(native,tip,&scope,root.join(&cfg.model),&authority)? else{return Ok(None)};
+    let Some(facts)=replay(native,tip,root,&scope,root.join(&cfg.model),&authority)? else{return Ok(None)};
     recheck()?;
     let row=statement(native,tip,epoch,&scope,&facts)?;let message=miner::miner_work_message(&row);
     let key=ml_dsa_87::generate_key_pair(read_operator_seed(&seed_path)?);

@@ -83,7 +83,7 @@ pub(super) struct Prepared {
     artifact: TirArtifactV1,
 }
 impl Prepared {
-    fn open(path: &Path, work: &ProducerWorkV1) -> io::Result<Self> {
+    fn open(path: &Path, work: &ProducerWorkV1, delivery: Option<&crate::delivery::DeliveryRun>) -> io::Result<Self> {
         // Missing local material still follows the ordinary, bounded operator
         // fetch policy. Acquired material needs a fresh selection and open.
         let before = Source::read(path, work)?;
@@ -92,7 +92,7 @@ impl Prepared {
             // absent file as invalid bytes, or conceal actual open errors.
             std::fs::symlink_metadata(path)?;
         }
-        let artifact = execution::load(path, work)?;
+        let artifact = execution::load(path, work, delivery)?;
         let source = before.ok_or(io::ErrorKind::WouldBlock)?;
         let ready = Self { source, artifact };
         ready.check(path, work)?;
@@ -214,11 +214,11 @@ impl Workers {
         }
         Pending::take(&mut self.loading, key)
     }
-    pub(super) fn load(&mut self, key: Key, work: ProducerWorkV1, writer: std::fs::File) -> io::Result<()> {
+    pub(super) fn load(&mut self, key: Key, work: ProducerWorkV1, writer: std::fs::File, delivery: Option<crate::delivery::DeliveryRun>) -> io::Result<()> {
         let path = key.path.clone();
         let job = std::thread::Builder::new().name("palw-original-model".into()).spawn(move || {
             let _writer = writer;
-            Prepared::open(&path, &work)
+            Prepared::open(&path, &work, delivery.as_ref())
         })?;
         self.loading = Some(Pending { key, hinted: false, yielded: false, job });
         Ok(())

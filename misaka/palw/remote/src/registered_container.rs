@@ -1,5 +1,6 @@
 //! Optional off-chain transport of a complete PALWTIR1. The operator chooses the provider and size
 //! limit. Neither this local binding nor a transport checksum supplies consensus evidence.
+use crate::delivery::DeliveryRun;
 use crate::transport::ProviderSpecV1;
 use kaspa_hashes::Hash64;
 use misaka_palw_tir_artifact::{file_digest_v1, open_artifact_file};
@@ -76,6 +77,25 @@ fn require_space(directory: &Path, length: u64) -> Result<()> {
         return Err("insufficient destination space for this container".into());
     }
     Ok(())
+}
+
+pub fn publish_selected(
+    source: &Path,
+    provider: &Path,
+    network: Hash64,
+    class: Hash64,
+    root: Hash64,
+    limit: u64,
+    meter: Option<&DeliveryRun>,
+) -> Result<PathBuf> {
+    let Some(meter) = meter else { return publish(source, provider, network, class, root, limit) };
+    meter.check_asset(network, class, root)?;
+    // One atomic directory publication includes both the bounded model and
+    // its binding. An existing destination must also pass the same read-back.
+    let amount = limit.checked_add(4096).ok_or("container publication bound overflow")?;
+    meter.container(&ProviderSpecV1::Dir(provider.to_owned()).id(), true, amount, || {
+        publish(source, provider, network, class, root, limit)
+    })
 }
 
 pub fn publish(source: &Path, provider: &Path, network: Hash64, class: Hash64, root: Hash64, limit: u64) -> Result<PathBuf> {
@@ -170,13 +190,24 @@ fn http_get(url: &str, out: &mut impl Write, limit: u64, range: Option<(u64, u64
     Ok(got)
 }
 
-fn get(provider: &ProviderSpecV1, path: &str, out: &mut impl Write, limit: u64, deadline: Instant) -> Result<u64> {
+fn metered(meter: Option<&DeliveryRun>, provider: &ProviderSpecV1, required: u64, read: impl FnOnce() -> Result<u64>) -> Result<u64> {
+    if let Some(meter) = meter { meter.container(&provider.id(), false, required, read) } else { read() }
+}
+
+fn get(
+    provider: &ProviderSpecV1,
+    path: &str,
+    out: &mut impl Write,
+    limit: u64,
+    deadline: Instant,
+    meter: Option<&DeliveryRun>,
+) -> Result<u64> {
     match provider {
-        ProviderSpecV1::Dir(dir) => copy_file(&dir.join(path), out, limit),
+        ProviderSpecV1::Dir(dir) => metered(meter, provider, limit, || copy_file(&dir.join(path), out, limit)),
         ProviderSpecV1::Http(base) => {
             let url = format!("{base}/{path}");
             if limit <= RANGE_BYTES {
-                return http_get(&url, out, limit, None, deadline);
+                return metered(meter, provider, limit, || http_get(&url, out, limit, None, deadline));
             }
             // The reference provider has a bounded request lifetime. Small ranges also work over
             // slower links; a static origin ignoring Range can return the complete first response.
@@ -184,8 +215,10 @@ fn get(provider: &ProviderSpecV1, path: &str, out: &mut impl Write, limit: u64, 
             while first < limit {
                 let size = RANGE_BYTES.min(limit - first);
                 let last = first + size - 1;
-                let maximum = if first == 0 { limit } else { size };
-                let n = http_get(&url, out, maximum, Some((first, last)), deadline)?;
+                // A bounded range may not silently become a whole-file
+                // attempt outside the original per-request allowance.
+                let maximum = if first == 0 && meter.is_none() { limit } else { size };
+                let n = metered(meter, provider, maximum, || http_get(&url, out, maximum, Some((first, last)), deadline))?;
                 if first == 0 && n == limit {
                     return Ok(n);
                 }
@@ -200,6 +233,20 @@ fn get(provider: &ProviderSpecV1, path: &str, out: &mut impl Write, limit: u64, 
 }
 
 pub fn fetch(providers: &[ProviderSpecV1], into: &Path, network: Hash64, class: Hash64, root: Hash64, limit: u64) -> Result<PathBuf> {
+    fetch_selected(providers, into, network, class, root, limit, None)
+}
+pub fn fetch_selected(
+    providers: &[ProviderSpecV1],
+    into: &Path,
+    network: Hash64,
+    class: Hash64,
+    root: Hash64,
+    limit: u64,
+    meter: Option<&DeliveryRun>,
+) -> Result<PathBuf> {
+    if let Some(meter) = meter {
+        meter.check_asset(network, class, root)?;
+    }
     let deadline = Instant::now() + Duration::from_secs(600);
     let relative = relative(network, class, root);
     fs::create_dir_all(into)?;
@@ -208,7 +255,7 @@ pub fn fetch(providers: &[ProviderSpecV1], into: &Path, network: Hash64, class: 
     for provider in providers {
         let attempt = (|| -> Result<()> {
             let mut json = Vec::new();
-            get(provider, &format!("{relative}/binding.json"), &mut json, 4096, deadline)?;
+            get(provider, &format!("{relative}/binding.json"), &mut json, 4096, deadline, meter)?;
             let binding: Binding = serde_json::from_slice(&json)?;
             if (binding.version, binding.network_domain, binding.class, binding.inventory) != (1, network, class, root)
                 || binding.bytes == 0
@@ -224,7 +271,7 @@ pub fn fetch(providers: &[ProviderSpecV1], into: &Path, network: Hash64, class: 
             }
             require_space(into, binding.bytes)?;
             let mut stage = NamedTempFile::new_in(into)?;
-            let got = get(provider, &format!("{relative}/model.palwtir"), &mut stage, binding.bytes, deadline)?;
+            let got = get(provider, &format!("{relative}/model.palwtir"), &mut stage, binding.bytes, deadline, meter)?;
             if got != binding.bytes || verify(stage.path(), network, class, root, limit)? != binding {
                 return Err("provider container differs from its verified binding".into());
             }
@@ -269,7 +316,7 @@ mod tests {
         assert_eq!(bytes, b"last");
         assert!(http_get(&url, &mut Vec::new(), 4, Some((RANGE_BYTES, final_byte + 1)), end).is_err());
         bytes.clear();
-        get(&ProviderSpecV1::Http(server.url()), &path, &mut bytes, body.len() as u64, end).unwrap();
+        get(&ProviderSpecV1::Http(server.url()), &path, &mut bytes, body.len() as u64, end, None).unwrap();
         assert_eq!(bytes, body);
         server.stop();
     }

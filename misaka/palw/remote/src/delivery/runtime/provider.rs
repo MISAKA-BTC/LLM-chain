@@ -169,10 +169,17 @@ impl DeliveryRun {
         kernel: Option<Hash64>,
     ) -> Vec<Box<dyn MaterialProvider>> {
         let binding = digest(&borsh::to_vec(&(1u8, network, class, root, kernel)).expect("fixed artifact identity"));
+        let job = root.to_string();
+        #[cfg(unix)]
+        let (job, binding) = match self.asset_slot(network, class, root) {
+            Ok(Some(slot)) => slot,
+            Ok(None) => (job, binding),
+            Err(_) => return Vec::new(),
+        };
         specs
             .iter()
             .map(|spec| -> Box<dyn MaterialProvider> {
-                let gate = Gate { run: self.clone(), job: root.to_string(), binding, peer: spec.id() };
+                let gate = Gate { run: self.clone(), job: job.clone(), binding, peer: spec.id() };
                 match spec {
                     ProviderSpecV1::Dir(path) => Box::new(Directory(gate, FsProvider::new(path))),
                     ProviderSpecV1::Http(_) => Box::new(gate.http()),
