@@ -4,7 +4,7 @@ use super::*;
 use crate::tb1_exposure::{qf1::Qf1Use, stable_import_epoch, verify_accepted_block};
 use kaspa_consensus_core::{block::Block, errors::consensus::ConsensusError};
 
-pub(super) fn history(error: ConsensusError) -> io::Error {
+pub(in crate::tb1_exposure::exec_input) fn history(error: ConsensusError) -> io::Error {
     match error {
         ConsensusError::BlockNotFound(_) | ConsensusError::MissingData(_) | ConsensusError::HeaderNotFound(_) => {
             io::Error::new(io::ErrorKind::WouldBlock, error)
@@ -14,7 +14,7 @@ pub(super) fn history(error: ConsensusError) -> io::Error {
     }
 }
 
-pub(super) fn body(native: &dyn ConsensusApi, hash: Hash64) -> io::Result<Block> {
+pub(in crate::tb1_exposure::exec_input) fn body(native: &dyn ConsensusApi, hash: Hash64) -> io::Result<Block> {
     let block = match native.get_block(hash) {
         Err(ConsensusError::BlockNotFound(missing)) if missing == hash => native.palw_qf1_source_body(hash),
         Err(ConsensusError::BlockNotFound(_)) => return Err(invalid("QF1 history returned another missing block")),

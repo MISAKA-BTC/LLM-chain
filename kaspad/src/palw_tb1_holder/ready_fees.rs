@@ -44,6 +44,8 @@ struct PanelMaterialFunding {
     history_filing_directory: Option<std::path::PathBuf>,
     /// Only an explicitly funded, named local evaluation. No public discovery.
     evaluation_filing_directory: Option<std::path::PathBuf>,
+    /// Optional dedicated inputs for two ordered public disclosures, never a filing fallback.
+    evaluation_opening_fees: Option<evaluation::openings::Fees>,
     #[serde(default)]
     public_request: bool,
     #[serde(default)]
@@ -360,6 +362,7 @@ struct PanelMaterial {
     replay_tip: Option<kaspa_consensus_core::Hash64>,
     public_scan: Option<public_scan::PublicScan>,
     spec: PanelMaterialFunding,
+    evaluation_openings: Option<evaluation::openings::Points>,
     next_fee_pairs: Vec<[TransactionOutpoint; 2]>,
     points: [TransactionOutpoint; 2],
     seat: Option<MLDSA87KeyPair>,
@@ -515,6 +518,7 @@ impl ReadyFees {
             .panel_material
             .map(|mut spec| -> io::Result<_> {
                 evaluation::bind(root, &mut spec)?;
+                let evaluation_openings = spec.evaluation_opening_fees.as_ref().map(|fees| fees.parse(&mut parse)).transpose()?;
                 if !spec.public_openings.is_empty()
                     && (!spec.public_request
                         || spec.after_public_last_chunk
@@ -556,6 +560,7 @@ impl ReadyFees {
                 };
                 let public_scan = spec.public_request.then(|| public_scan::PublicScan::new(root));
                 Ok(PanelMaterial {
+                    evaluation_openings,
                     matched: Default::default(),
                     replay: None,
                     local_replays: Default::default(),
@@ -653,6 +658,17 @@ impl ReadyFees {
             points,
             payer: ml_dsa_87::generate_key_pair(read_key(&root.join("ready-fee.seed"))?),
         }))
+    }
+
+    /// A resident verifier can only supply the one disclosure directory and
+    /// Claim explicitly configured by this independent fee payer.
+    pub(super) fn check_evaluation_target(&self, original: Hash64, dir: &Path) -> io::Result<()> {
+        if self.panel_material.as_ref().is_some_and(|plan| {
+            plan.spec.original == Some(original) && plan.spec.evaluation_filing_directory.as_deref() == Some(dir)
+        }) {
+            return Ok(());
+        }
+        Err(invalid("resident QF1 evaluation differs from the dedicated fee plan"))
     }
 
     pub(super) fn bind_operation_policy(&mut self, params: &Params) -> io::Result<()> {
@@ -918,6 +934,27 @@ impl ReadyFees {
         use kaspa_consensus_core::palw_tb1::panel_reply_carrier::actor_id;
         use misaka_palw_remote::tb1_exposure::exec_input::material_request::{EndOpening, end_material_request_for_draw};
         let Some(plan) = &mut self.panel_material else { return Ok(None) };
+        // Inspect the selected duty before choosing any payment source. An
+        // unfunded disclosure never consumes the two independent filing inputs.
+        if let Some(fees) = plan.evaluation_openings {
+            let epoch = self.material_view.as_ref().ok_or(io::ErrorKind::WouldBlock)?.1;
+            if let Some(request) = evaluation::openings::prepare(native, config, tip, epoch, &plan.spec, fees)? {
+                let [a, b] = request.points;
+                plan.retry_inputs = Some((tip, request.points));
+                let (Some(input), Some(reference_input)) = (selected_coin(native, a)?, selected_coin(native, b)?) else {
+                    return Ok(None);
+                };
+                request.view.check(native)?;
+                self.operation.include_pair(config.params.genesis.hash, [a, b])?;
+                let [packet, reference] = request.packets;
+                let first = self.fund_unbonded(native, config, tip, a, &input, packet)?;
+                request.view.check(native)?;
+                let second = self.fund_unbonded(native, config, tip, b, &reference_input, reference)?;
+                request.view.check(native)?;
+                return Ok(Some([first, second]));
+            }
+            plan.retry_inputs = None;
+        }
         let mut points = plan.points;
         if !plan.next_fee_pairs.is_empty() {
             let Some(next) = first_funded_pair(native, plan.points, &plan.next_fee_pairs)? else { return Ok(None) };

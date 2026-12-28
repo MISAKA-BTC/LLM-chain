@@ -12,7 +12,7 @@ use kaspa_consensus_core::{
 
 pub use kaspa_consensus_core::palw_qf1::terminal::TerminalOutcome;
 mod observation;
-use observation::{body as read_accepted_block, history};
+pub(super) use observation::{body as read_accepted_block, history};
 
 pub struct LocalTerminalCase<'i, 't> {
     pub(super) input: &'i DerivedExecInput<'t>,

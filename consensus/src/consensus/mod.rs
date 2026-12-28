@@ -3707,6 +3707,21 @@ impl ConsensusApi for Consensus {
         self.qf1_holder_history_pair(tip, claim, Some(&[]), evidence, payer)
     }
 
+    fn palw_qf1_evaluation_state(&self, tip: BlockHash, claim: BlockHash, actor: BlockHash)
+        -> std::io::Result<Option<Arc<kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1>>> {
+        use kaspa_consensus_core::palw_mode_v2::PalwConsensusMode;
+        use std::io::ErrorKind;
+        let PalwConsensusMode::ConsensusV2(bundle) = &self.config.params.palw_consensus_mode else {
+            return Err(ErrorKind::Unsupported.into());
+        };
+        let (at, state) = self.virtual_processor.palw_v2_reader_state(&bundle.state)
+            .map_err(reader_store_io_error)?.ok_or(ErrorKind::WouldBlock)?;
+        if at != tip || self.get_sink() != tip || state.last_point().is_none_or(|point| point.block != tip) {
+            return Err(ErrorKind::WouldBlock.into());
+        }
+        Ok((state.qf1_evaluation_actor(claim) == Some(actor)).then_some(state))
+    }
+
     fn palw_qf1_evaluation_filing(&self, tip: BlockHash, claim: BlockHash, evidence: &[u8])
         -> std::io::Result<Option<[Vec<u8>; 2]>> {
         self.qf1_holder_history_pair(tip, claim, None, evidence, None)

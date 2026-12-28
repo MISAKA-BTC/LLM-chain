@@ -1,5 +1,8 @@
 //! Non-paying replay and receipt-scoped handoff. The holder independently
 //! authenticates each filing and supplies its own explicit fee authority.
+pub mod registration;
+mod replay;
+pub use replay::ResidentReplay;
 use super::*;
 use super::{
     panel_cut::{EvaluationOutcome, actor_id},
@@ -76,6 +79,7 @@ pub struct EvaluationWorker<'a> {
     pub directory: &'a Path,
     pub key: &'a MLDSA87VerificationKey,
     pub paths: &'a Qf1WorkerPaths<'a>,
+    pub resident: Option<&'a ResidentReplay>,
     pub max_close_bytes: usize,
     pub max_blocks: usize,
 }
@@ -210,15 +214,17 @@ impl EvaluationWorker<'_> {
                 if !state.qf1_evaluation_reply_open(original) {
                     return Err(io::ErrorKind::WouldBlock.into());
                 }
-                branch.evaluate_native_worker(native, state, original, self.key, self.paths, deadline, evidence)?
+                match self.resident {
+                    Some(slot) => branch.evaluate_resident_worker(native, state, original, self.key, self.paths, deadline, evidence, slot)?,
+                    None => branch.evaluate_native_worker(native, state, original, self.key, self.paths, deadline, evidence)?,
+                }
             };
             live()?;
             match result {
                 EvaluationOutcome::ApprovalMessage(message) => return Ok(EvaluationProgress::ApprovalMessage(message)),
-                EvaluationOutcome::DirectCase { payload, .. } => {
-                    retain_once(&dir, &waiting, &duty)?;
-                    payload
-                }
+                // A direct disclosure needs no funded material request, even
+                // if the worker is interrupted before staging the candidate.
+                EvaluationOutcome::DirectCase { payload, .. } => payload,
                 EvaluationOutcome::NeedsOpening { original: target, block } => {
                     if (target, block) != (original, receipt) {
                         return Err(invalid("different QF1 mismatch receipt"));

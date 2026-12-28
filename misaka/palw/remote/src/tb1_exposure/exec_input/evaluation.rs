@@ -3,7 +3,7 @@
 use super::*;
 use std::time::Instant;
 use crate::tb1_exposure::{
-    exec_input::{check_audit_view, terminal_case::TerminalOutcome},
+    exec_input::{check_audit_view, evaluation_worker::ResidentReplay, terminal_case::TerminalOutcome},
     qf1::Qf1Use,
     stable_import_epoch,
 };
@@ -81,7 +81,7 @@ fn resolve(
 // Neither origin can choose a different actor, deadline, or Original.
 enum Replay<'a, 'b> {
     Local(&'a LocalInstance<'b>),
-    Worker(&'a Qf1WorkerPaths<'b>, Instant),
+    Worker(&'a Qf1WorkerPaths<'b>, Instant, Option<&'a ResidentReplay>),
 }
 
 fn independent_body(mut command: std::process::Command, deadline: Instant) -> io::Result<LocalOriginalBody> {
@@ -93,7 +93,7 @@ fn independent_body(mut command: std::process::Command, deadline: Instant) -> io
 
 impl Replay<'_, '_> {
     fn check_time(&self) -> io::Result<()> {
-        if let Self::Worker(_, deadline) = self
+        if let Self::Worker(_, deadline, _) = self
             && Instant::now() >= *deadline
         {
             return Err(io::ErrorKind::TimedOut.into());
@@ -101,10 +101,15 @@ impl Replay<'_, '_> {
         Ok(())
     }
 
-    fn produce(&self, native: &dyn ConsensusApi, input: &DerivedExecInput<'_>, view: &EvaluationView) -> io::Result<LocalOriginalBody> {
+    fn produce(&self, native: &dyn ConsensusApi, input: &DerivedExecInput<'_>, view: &EvaluationView, draw: &PanelReplayDuty, claimed: &LocalOriginalBody) -> io::Result<LocalOriginalBody> {
         match self {
             Self::Local(instance) => Ok(input.produce_qf1_original(native, instance, None).map_err(io::Error::other)?.body()),
-            Self::Worker(paths, deadline) => {
+            Self::Worker(paths, deadline, Some(slot)) => {
+                let body = slot.request(native, input, view.tip, view.epoch, draw, claimed, paths, *deadline)?;
+                input.checked_qf1_roots(&body)?;
+                Ok(body)
+            }
+            Self::Worker(paths, deadline, None) => {
                 self.check_time()?;
                 let mut tokens = tempfile::NamedTempFile::new()?;
                 serde_json::to_writer(tokens.as_file_mut(), input.tokens())?;
@@ -169,7 +174,7 @@ fn evaluate(
     };
     let body = read_claim()?;
     view.check(native)?;
-    let replay = run.produce(native, input, view)?;
+    let replay = run.produce(native, input, view, draw, &body)?;
     view.check(native)?;
     if matches!(run, Replay::Worker(..)) && read_claim()? != body {
         return Err(invalid("QF1 evaluation Original changed during worker replay"));
@@ -220,7 +225,7 @@ impl LocalReplayDraw {
         deadline: Instant,
         evidence: Option<Qf1TerminalCarrier<'_>>,
     ) -> io::Result<EvaluationOutcome> {
-        self.evaluate_published(native, input, key, Replay::Worker(paths, deadline), evidence)
+        self.evaluate_published(native, input, key, Replay::Worker(paths, deadline, None), evidence)
     }
 
     fn evaluate_published(
@@ -270,7 +275,15 @@ impl BranchExecInput<'_> {
         deadline: Instant,
         evidence: Option<Qf1TerminalCarrier<'_>>,
     ) -> io::Result<EvaluationOutcome> {
-        self.evaluate_native(native, state, original, key, Replay::Worker(paths, deadline), evidence)
+        self.evaluate_native(native, state, original, key, Replay::Worker(paths, deadline, None), evidence)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::tb1_exposure::exec_input) fn evaluate_resident_worker(
+        &self, native: &dyn ConsensusApi, state: &PalwChainStateV2, original: Hash64, key: &MLDSA87VerificationKey,
+        paths: &Qf1WorkerPaths<'_>, deadline: Instant, evidence: Option<Qf1TerminalCarrier<'_>>, slot: &ResidentReplay,
+    ) -> io::Result<EvaluationOutcome> {
+        self.evaluate_native(native, state, original, key, Replay::Worker(paths, deadline, Some(slot)), evidence)
     }
 
     fn evaluate_native(

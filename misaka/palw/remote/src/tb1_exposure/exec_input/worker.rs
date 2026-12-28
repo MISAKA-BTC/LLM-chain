@@ -48,9 +48,18 @@ pub(super) fn replay_body(mut command: Command, deadline: Instant) -> io::Result
     run(command, deadline)
 }
 
-pub(super) fn run<T: serde::de::DeserializeOwned>(mut command: Command, deadline: Instant) -> io::Result<T> {
+pub(super) fn run<T: serde::de::DeserializeOwned>(command: Command, deadline: Instant) -> io::Result<T> {
+    run_until(command, deadline, None)
+}
+
+pub(super) fn run_until<T: serde::de::DeserializeOwned>(
+    mut command: Command, deadline: Instant, cancelled: Option<&dyn Fn() -> bool>,
+) -> io::Result<T> {
     const MAX_BODY: usize = 4096;
     let remaining = || {
+        if cancelled.is_some_and(|stop| stop()) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero())
             .ok_or_else(|| io::Error::from(io::ErrorKind::TimedOut))
     };
@@ -64,7 +73,9 @@ pub(super) fn run<T: serde::de::DeserializeOwned>(mut command: Command, deadline
         let mut bytes = Vec::new();
         let mut buf = [0; 1024];
         loop {
-            let timeout = remaining()?.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as i32;
+            let left = remaining()?;
+            let wait = if cancelled.is_some() { left.min(Duration::from_millis(200)) } else { left };
+            let timeout = wait.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as i32;
             let mut fd = libc::pollfd { fd: reader.as_raw_fd(), events: libc::POLLIN, revents: 0 };
             // SAFETY: the reader owns this descriptor and poll receives one entry.
             let ready = unsafe { libc::poll(&mut fd, 1, timeout) };

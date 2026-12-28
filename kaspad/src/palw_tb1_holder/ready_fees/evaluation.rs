@@ -6,7 +6,14 @@ use kaspa_consensus_core::{palw_fast_worker_v1::current, palw_model_market_v1::m
 use misaka_palw_remote::tb1_exposure::exec_input::evaluation_filing::read;
 use std::{io, path::Path};
 
+pub(super) mod openings;
+
 pub(super) fn bind(root: &Path, spec: &mut PanelMaterialFunding) -> io::Result<()> {
+    if spec.evaluation_opening_fees.is_some()
+        && (spec.evaluation_filing_directory.is_none() || spec.retry_from_change || !spec.next_fee_pairs.is_empty() || spec.fee_pair_file.is_some())
+    {
+        return Err(invalid("evaluation openings require separate fixed inputs and a dedicated evaluation plan"));
+    }
     let Some(dir) = &mut spec.evaluation_filing_directory else { return Ok(()) };
     if dir.as_os_str().is_empty()
         || !spec.public_request

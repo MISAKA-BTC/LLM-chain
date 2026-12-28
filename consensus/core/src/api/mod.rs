@@ -1009,6 +1009,13 @@ pub trait ConsensusApi: Send + Sync {
     fn palw_qf1_history_filing_for(&self, tip: BlockHash, claim: BlockHash, evidence: &[u8], _payer: Option<BlockHash>)
         -> std::io::Result<Option<[Vec<u8>; 2]>> { self.palw_qf1_checked_history_filing(tip, claim, evidence) }
 
+    /// A retained, budgeted view for local evaluation only. Drop this
+    /// handle and the consensus session before running the replay process.
+    fn palw_qf1_evaluation_state(&self, _tip: BlockHash, _claim: BlockHash, _actor: BlockHash)
+        -> std::io::Result<Option<std::sync::Arc<crate::palw_native_resource_v1::NativeChainStateV1>>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     /// Preflight only for a separately configured non-paying G14 evaluation.
     /// Never fall back to a paid history filing or infer a funding authority.
     fn palw_qf1_evaluation_filing(&self, _tip: BlockHash, _claim: BlockHash, _evidence: &[u8])

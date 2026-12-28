@@ -31,6 +31,7 @@ pub use misaka_palw_remote::tb1_exposure::recovery_review::review_common_recover
 mod gateway_delivery;
 mod minimal_wire;
 mod material_lane;
+mod evaluation;
 mod gc2_panel_gateway;
 mod minimal_review_gateway;
 mod minimal_miner_gateway;
@@ -387,7 +388,7 @@ enum Worker {
     Minimal(minimal_review_gateway::Gateway),
     MinimalMiner(minimal_miner_gateway::Gateway),
     Bootstrap { release: Arc<Mutex<Holder>>, fees: Option<ReadyFees> },
-    Material { fees: ReadyFees },
+    Material { fees: ReadyFees, evaluation: Option<Arc<evaluation::Service>> },
 }
 
 impl ConfiguredHolder {
@@ -405,7 +406,7 @@ impl ConfiguredHolder {
                 "expected Court funding for this genesis and a replay model, held evidence, explicit public openings or material responses",
             ));
         }
-        Ok(Self { service_name: "palw-qf1-court-worker", worker: Worker::Material { fees }, managed_gc, _directory_lease: Some(file) })
+        Ok(Self { service_name: "palw-qf1-court-worker", worker: Worker::Material { evaluation: evaluation::Service::open(root, &fees, params)?, fees }, managed_gc, _directory_lease: Some(file) })
     }
 
     fn lease_directory(root: &Path) -> io::Result<std::fs::File> {
@@ -516,7 +517,7 @@ impl ConfiguredHolder {
                     "material-only holder requires its pinned PANEL genesis and material funding",
                 ));
             }
-            Worker::Material { fees: material }
+            Worker::Material { evaluation: evaluation::Service::open(root, &material, params)?, fees: material }
         } else {
             Worker::Bootstrap { release: Arc::new(Mutex::new(Holder::open_bootstrap(params, root, &fees)?)), fees }
         };
@@ -529,7 +530,7 @@ impl ConfiguredHolder {
         transactions: &[&kaspa_consensus_core::tx::Transaction],
     ) -> io::Result<successor_exchange::SendPermit> {
         let fees = match &self.worker {
-            Worker::Material { fees } => fees,
+            Worker::Material { fees, .. } => fees,
             Worker::Bootstrap { fees, .. } => fees.as_ref().ok_or(io::ErrorKind::NotFound)?,
             _ => return Err(io::ErrorKind::InvalidInput.into()),
         };
@@ -558,6 +559,11 @@ impl AsyncService for HolderService {
     }
     fn start(self: Arc<Self>) -> AsyncServiceFuture {
         Box::pin(async move {
+            let evaluation = match &self.holder.lock().unwrap().worker {
+                Worker::Material { evaluation, .. } => evaluation.clone(),
+                _ => None,
+            };
+            let evaluation_task = evaluation.map(|worker| tokio::spawn(worker.run(self.clone())));
             let gc_task = self.managed_gc.as_ref().map(|_| {
                 let service = self.clone();
                 tokio::spawn(async move { service.run_managed_gc().await })
@@ -607,7 +613,7 @@ impl AsyncService for HolderService {
                             Worker::Panel(panel) => {
                                 return (None, false, Vec::new(), None, panel.poll(api, &config.params, head.hash));
                             }
-                            Worker::Material { fees } => {
+                            Worker::Material { fees, .. } => {
                                 let tasks = holder_panel_policy_at(&config.params, head.daa_score)
                                     .filter(|_| collect_material)
                                     .map(|_| fees.material_tasks())
@@ -752,6 +758,9 @@ impl AsyncService for HolderService {
                 }
             }
             lane.drain().await;
+            if let Some(task) = evaluation_task {
+                task.await.map_err(|error| kaspa_core::task::service::AsyncServiceError::Service(format!("QF1 evaluation failed: {error}")))?;
+            }
             if let Some(task) = gc_task {
                 task.await.map_err(|error| kaspa_core::task::service::AsyncServiceError::Service(format!("managed archive task failed: {error}")))?;
             }
