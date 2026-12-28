@@ -319,4 +319,21 @@ mod tests {
         late.transfers[2].tail_ms = 20;
         assert!(preflight(late).is_err());
     }
+
+    #[test]
+    fn independent_limits_cover_handoffs_and_never_silently_drop_a_path() {
+        let mut separate = plan(Some(320_000));
+        separate.transfers = vec![transfer("a", 0, 100), transfer("b", 100, 200)];
+        let report = preflight(separate).unwrap();
+        let job = report.usage.iter().find(|u| matches!(&u.resource, Resource::Job(_))).unwrap();
+        assert_eq!((job.peak.ram, job.peak.connections, job.wire_bytes), (96, 1, 400));
+        let mut over = plan(None);
+        over.transfers[0].links = vec!["shared".into(); MAX_INCIDENCES - 1];
+        assert!(preflight(over).is_err());
+        let mut huge = plan(Some(u64::MAX));
+        huge.transfers[0].canonical_bytes = u64::MAX;
+        huge.transfers[0].framing_and_openings = u64::MAX;
+        huge.transfers[0].attempts = u32::MAX;
+        assert!(preflight(huge).unwrap().insufficient);
+    }
 }
