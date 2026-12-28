@@ -149,7 +149,7 @@ impl super::PalwChainStateV2 {
             None
         };
 
-        if let Some(award) = self.moe3_award_receipt(claim) {
+        if let Some(award) = self.confirmation_award(claim)? {
             let Some(view) = self.moe3_deferred_custody_view(claim).map_err(|_| InvalidData)? else { return Ok(None) };
             if view.phase != super::moe3_award::DeferredCustodyPhase::Locked
                 || view.worker_forfeiture.is_some()
@@ -161,11 +161,9 @@ impl super::PalwChainStateV2 {
             let route = self.kernel_route.as_ref().ok_or(InvalidData)?;
             let terms = super::qf1_terminal_court::deferred_award_contract(route, claim).ok_or(InvalidData)?;
             let funding = self.moe3_issued_funding(claim).ok_or(InvalidData)?;
-            if source.is_some_and(|s| {
-                s.reservation != award.reservation
-                    || s.subject.work_key != award.work
-                    || crate::palw_gc2::container_attempt_label(s.subject.attempt) != funding.attempt
-            }) {
+            // GC2 ownership includes the full source reservation, Work and
+            // Attempt checks in consumption_matches_source.
+            if !self.confirmation_owners_match(claim, &award, &funding)? {
                 return Err(InvalidData.into());
             }
             return Ok(Some(ConfirmationContext {
@@ -195,6 +193,10 @@ impl super::PalwChainStateV2 {
             slot: s.work.exec_slot,
             reservation: s.reservation,
         };
+        // A restored slot alone does not make a settled attempt reusable.
+        if self.moe3_work_consumed(s.subject.work_key) || reference.check_parent_unspent(self).is_err() {
+            return Err(InvalidData.into());
+        }
         let row = match reference.reservation_status(self, point.daa_score) {
             Ok(row) => row,
             Err((std::io::ErrorKind::TimedOut | std::io::ErrorKind::AlreadyExists, _)) => return Ok(None),

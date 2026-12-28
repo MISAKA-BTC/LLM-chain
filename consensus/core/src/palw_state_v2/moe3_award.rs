@@ -838,6 +838,36 @@ impl PalwChainStateV2 {
         self.kernel_route.as_ref()?.aux_row(TABLE, &row(b'r', claim.as_byte_slice()))
     }
 
+    /// A damaged award or orphaned custody record cannot reopen an unissued
+    /// purchase after a branch switch. Immediate awards may have no lock.
+    pub(super) fn confirmation_award(&self, claim: Hash64) -> std::io::Result<Option<AwardReceipt>> {
+        use std::io::ErrorKind::InvalidData;
+        let route = self.kernel_route.as_ref().ok_or(InvalidData)?;
+        let key = |kind| (TABLE, row(kind, claim.as_byte_slice()));
+        if let Some(raw) = route.aux.get(&key(b'r')) {
+            return borsh::from_slice(raw).map(Some).map_err(|_| InvalidData.into());
+        }
+        if route.aux.contains_key(&key(b'U')) || route.aux.contains_key(&key(b'L')) {
+            return Err(InvalidData.into());
+        }
+        Ok(None)
+    }
+
+    /// Reopen every reverse owner of a locked award on this selected state.
+    /// GC2 uses its full attempt key, even when the container label survives.
+    pub(super) fn confirmation_owners_match(
+        &self, claim: Hash64, award: &AwardReceipt, funding: &IssuedFunding,
+    ) -> std::io::Result<bool> {
+        let Some(route) = &self.kernel_route else { return Ok(false) };
+        for key in [row(b's', award.source.as_byte_slice()), funding_owner_key(funding.outpoint)] {
+            if route.aux_row::<Hash64>(TABLE, &key) != Some(claim) { return Ok(false); }
+        }
+        self.award_owns_consumption_at(claim, &funding.attempt, award.work, |source| Moe2AwardReference {
+            claim, attempt: funding.attempt, close: source.work.execution_anchor, slot: source.work.exec_slot,
+            reservation: award.reservation,
+        })
+    }
+
     pub fn moe3_position_atoms(&self, model: Hash64, miner: PalwBondKeyV2) -> u128 {
         self.kernel_route.as_ref().and_then(|r| r.aux_row(TABLE, &position(model, miner))).unwrap_or_default()
     }

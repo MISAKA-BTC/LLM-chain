@@ -1291,7 +1291,178 @@ fn pruned_minimal_budget_can_be_tuned_but_does_not_change_other_defaults() {
     assert_eq!(node_storage_cap(Some(0), false, true), Some(0));
 }
 
+// Resolve these before profile installation, including when the caller
+// supplies Args directly for enrollment or a startup preflight.
+pub(crate) fn has_drill_settings(args: &Args) -> bool {
+    args.has_retired_producer_options()
+        || args.palw_native_calibration_snapshot.is_some()
+        || args.palw_native_calibration_root.is_some()
+        || args.palw_native_calibration39_snapshot.is_some()
+        || args.palw_native_calibration39_root.is_some()
+        || args.palw_model_devnet_daa.is_some()
+        || args.palw_shard_court_devnet_daa.is_some()
+        || args.palw_held_context_devnet
+        || args.palw_execution_lane_devnet.is_some()
+        || args.palw_model_registry_devnet_daa.is_some()
+        || args.palw_economic_payout_devnet_daa.is_some()
+        || args.palw_work_target_devnet_daa.is_some()
+        || args.palw_single_lottery_devnet_daa.is_some()
+        || args.palw_readiness_v2_devnet_daa.is_some()
+        || args.palw_anchor_clock_devnet_daa.is_some()
+        || args.palw_artifact_root_ownership_devnet_daa.is_some()
+        || args.palw_canonical_work_devnet_daa.is_some()
+        || args.palw_admission_independence_devnet_daa.is_some()
+        || args.palw_fp_derived_work_devnet_daa.is_some()
+        || args.palw_devnet_floor_only
+        || args.palw_no_artifact_pin
+        || !args.palw_drill_kernel_inject.is_empty()
+        || args.palw_drill_kernel_flood != 0
+        || args.palw_drill_genesis_salt.is_some()
+        || args.palw_drill_manifest_ingress.is_some()
+        || args.palw_drill_protected_planning.is_some()
+        || args.palw_drill_write_keyring.is_some()
+        || args.palw_drill_fence_at.is_some()
+        || args.palw_drill_fence2_at.is_some()
+        || args.palw_drill_fence3_at.is_some()
+        || args.palw_drill_model_court_at.is_some()
+        || args.palw_drill_capacity_step2_at.is_some()
+        || args.palw_drill_capacity_network_room_at.is_some()
+        || args.palw_drill_capacity_network_verify_at.is_some()
+        || args.palw_drill_capacity_step3_at.is_some()
+        || args.palw_drill_capacity_rho100_at.is_some()
+        || args.palw_drill_capacity_step4_at.is_some()
+        || args.palw_drill_capacity_step5_at.is_some()
+        || args.palw_drill_capacity_emission_at.is_some()
+        || args.palw_drill_capacity_multi_claim_at.is_some()
+        || args.palw_drill_capacity_rho_breaker_at.is_some()
+        || args.palw_drill_tir_at.is_some()
+        || args.palw_drill_tir2_at.is_some()
+        || args.palw_drill_gen_at.is_some()
+        || args.palw_drill_useful_work_at.is_some()
+        || args.palw_drill_real_submit_delay_s.is_some()
+        || args.palw_drill_floor_ignore_policy
+        || args.palw_drill_anchor_duty_after_slots.is_some()
+        || args.palw_drill_decode_rules_at.is_some()
+        || args.palw_drill_fp_v5_at.is_some()
+        || args.palw_drill_fp_constraint_at.is_some()
+        || args.palw_drill_fp_prefix_at.is_some()
+        || args.palw_drill_fp_prefix_inherit_at.is_some()
+        || args.palw_drill_fp_tokenizer_at.is_some()
+        || args.palw_drill_fp_constraint2_at.is_some()
+        || args.palw_drill_adapter_at.is_some()
+        || args.palw_drill_held_chunks_at.is_some()
+        || args.palw_drill_witness_at.is_some()
+        || args.palw_drill_class_seating_at.is_some()
+        || args.palw_drill_panel_liveness_at.is_some()
+        || args.palw_drill_int11_at.is_some()
+        || args.palw_drill_int13_at.is_some()
+        || args.palw_drill_full_activation_at.is_some()
+        || args.palw_drill_fence4_at.is_some()
+        || args.palw_drill_tamper_leaf.is_some()
+        || args.palw_drill_tamper_boundary.is_some()
+        || args.palw_drill_tamper_fp_leaf.is_some()
+        || args.palw_drill_tamper_tir_frame.is_some()
+        || args.palw_drill_challenge_all
+        || args.palw_drill_answer_only
+        || args.palw_drill_refuse_leaf_evidence
+        || args.palw_drill_collude_with.is_some()
+        || args.palw_drill_withhold_held_da
+        || args.palw_drill_tamper_auto_leaf
+        || args.palw_drill_fault.is_some()
+        || args.palw_drill_sparse_fault_seed.is_some()
+        || args.palw_drill_fp_fault.is_some()
+        || args.palw_drill_withhold_all_da
+        || !args.palw_drill_extra_seat.is_empty()
+        || args.palw_drill_extra_seat_collude_with.is_some()
+}
+
+/// Only explicit historical fixture builds can request a retired producer.
+/// Shared evidence paths and existing debts are independent of these switches.
+pub(crate) fn check_panel_producers(p: &kaspa_consensus_core::config::params::Params, retired: bool) -> Result<(), String> {
+    check_producer_settings(p, retired, false)
+}
+
+fn check_producer_settings(
+    p: &kaspa_consensus_core::config::params::Params,
+    retired: bool,
+    installing_salt: bool,
+) -> Result<(), String> {
+    use kaspa_consensus_core::{config::params::{ForkActivation, t13}, palw_mode_v2::PalwConsensusMode};
+    if retired {
+        let fixture = match (p.net.network_type(), p.net.suffix) {
+            (NetworkType::Devnet | NetworkType::Simnet, None) => true,
+            (NetworkType::Testnet, Some(12)) => installing_salt || p.has_t12_drill_genesis_v1(),
+            _ => false,
+        };
+        if !cfg!(feature = "private-integration-config") || !fixture {
+            return Err("retired producer settings require a private historical drill".into());
+        }
+    }
+    if p.net.is_mainnet() || p.net == t13::NETWORK {
+        // The public model factory still pins the shared verification
+        // dependency at Genesis. It never schedules a legacy producer.
+        let retired_mirror = matches!(&p.palw_consensus_mode, PalwConsensusMode::ConsensusV2(bundle)
+            if bundle.state.improve_from_daa().is_some()
+                || bundle.state.vertex_from_daa().is_some()
+                || bundle.state.audit_mesh_from_daa().is_some()
+                || bundle.state.capped_from_daa().is_some()
+                || bundle.state.tir_shard_from_daa().is_some());
+        if retired_mirror
+            || p.palw_verification_v2.is_some_and(|f| f != ForkActivation::always())
+            || p.palw_shard_licensing.is_some()
+            || p.palw_verification_s2.is_some()
+            || p.palw_verification_s3.is_some()
+            || p.palw_tir_shard_v1.is_some()
+            || p.palw_verification_vertex_v1.is_some()
+            || p.palw_audit_mesh_v1.is_some()
+            || p.palw_capped_onboarding_v1.is_some()
+            || p.palw_improvement_v1.is_some()
+        {
+            return Err("public Genesis cannot install retired producer settings".into());
+        }
+    }
+    Ok(())
+}
+
 impl Args {
+    fn has_retired_producer_options(&self) -> bool {
+        self.palw_shard_licensing_devnet_daa.is_some()
+            || self.palw_verification_v2_devnet_daa.is_some()
+            || self.palw_verification_s3_devnet_daa.is_some()
+            || self.palw_verification_s2_devnet_daa.is_some()
+            || self.palw_improve_evaluate
+            || self.palw_tir_shard_declare.is_some()
+            || self.palw_vertex_full_refs
+            || self.palw_drill_vertex_at.is_some()
+            || self.palw_drill_audit_mesh_at.is_some()
+            || self.palw_drill_capped_at.is_some()
+            || self.palw_drill_improve_at.is_some()
+            || self.palw_drill_tir_shard_at.is_some()
+            || self.palw_drill_tamper_eval.is_some()
+            || self.palw_drill_vertex_equivocate_at.is_some()
+    }
+
+    /// A salted historical fixture changes its Genesis inside apply_to_config.
+    /// Only the installer may examine the pending salt. Consumers check the
+    /// actual installed Genesis, including on a direct worker launch.
+    pub(crate) fn check_install_inputs(&self, p: &kaspa_consensus_core::config::params::Params) -> Result<(), String> {
+        self.check_inputs(p, self.palw_drill_genesis_salt.is_some())
+    }
+
+    pub(crate) fn check_release_inputs(&self, p: &kaspa_consensus_core::config::params::Params) -> Result<(), String> {
+        self.check_inputs(p, false)
+    }
+
+    fn check_inputs(&self, p: &kaspa_consensus_core::config::params::Params, installing_salt: bool) -> Result<(), String> {
+        if [self.testnet, self.devnet, self.simnet].into_iter().filter(|on| *on).count() > 1 || self.network() != p.net {
+            return Err("requested network differs from the effective configuration".into());
+        }
+        if (p.net.is_mainnet() || p.net == kaspa_consensus_core::config::params::t13::NETWORK) && has_drill_settings(self) {
+            return Err("public Genesis release cannot use a private configuration or drill".into());
+        }
+        check_producer_settings(p, self.has_retired_producer_options(), installing_salt)
+    }
+
     pub(crate) fn effective_storage_cap(&self, config: &Config) -> Option<u64> {
         node_storage_cap(
             self.storage_cap_bytes,
@@ -1303,6 +1474,7 @@ impl Args {
     }
 
     pub fn apply_to_config(&self, config: &mut Config) {
+        self.check_install_inputs(&config.params).unwrap_or_else(|err| panic!("{err}"));
         config.utxoindex = self.utxoindex;
         config.disable_upnp = self.disable_upnp;
         config.unsafe_rpc = self.unsafe_rpc;
@@ -2789,17 +2961,6 @@ pub fn cli() -> Command {
                 ),
         )
         .arg(
-            Arg::new("palw-drill-tir-shard-at")
-                .long("palw-drill-tir-shard-at")
-                .require_equals(true)
-                .value_parser(clap::value_parser!(u64))
-                .help(
-                    "With --palw-drill-genesis-salt only: arm RFC-0006's layer-sharded panels (palw_tir_shard_v1) at this DAA on the \
-                     drill chain. Nothing else moves. Refused without the salt, at 0, at a height another fence uses, and unless the \
-                     fences validate_palw_v2 names (palw_tir_v1, palw_tir_fence2, palw_kary_court, ...) are in force at or below it.",
-                ),
-        )
-        .arg(
             Arg::new("palw-tir-shard-hold")
                 .long("palw-tir-shard-hold")
                 .require_equals(true)
@@ -4090,6 +4251,17 @@ a large RAM (~64GB) can set this value to ~3.0-4.0 and gain superior performance
     #[cfg(feature = "private-integration-config")]
     let cmd = cmd
         .arg(
+            Arg::new("palw-drill-tir-shard-at")
+                .long("palw-drill-tir-shard-at")
+                .require_equals(true)
+                .value_parser(clap::value_parser!(u64))
+                .help(
+                    "With --palw-drill-genesis-salt only: arm RFC-0006's layer-sharded panels (palw_tir_shard_v1) at this DAA on the \
+                     drill chain. Nothing else moves. Refused without the salt, at 0, at a height another fence uses, and unless the \
+                     fences validate_palw_v2 names (palw_tir_v1, palw_tir_fence2, palw_kary_court, ...) are in force at or below it.",
+                ),
+        )
+        .arg(
             Arg::new("palw-drill-vertex-equivocate-at")
                 .long("palw-drill-vertex-equivocate-at")
                 .require_equals(true)
@@ -4497,7 +4669,10 @@ impl Args {
             palw_drill_improve_at: m.get_one::<u64>("palw-drill-improve-at").copied(),
             #[cfg(not(feature = "private-integration-config"))]
             palw_drill_improve_at: None,
+            #[cfg(feature = "private-integration-config")]
             palw_drill_tir_shard_at: m.get_one::<u64>("palw-drill-tir-shard-at").copied(),
+            #[cfg(not(feature = "private-integration-config"))]
+            palw_drill_tir_shard_at: None,
             palw_tir_shard_hold: m.get_many::<u16>("palw-tir-shard-hold").map(|v| v.copied().collect()).unwrap_or_default(),
             #[cfg(feature = "private-integration-config")]
             palw_tir_shard_declare: m.get_one::<String>("palw-tir-shard-declare").cloned(),
@@ -5796,6 +5971,7 @@ mod producer_policy_cli_tests {
 fn retired_producer_options_belong_only_to_the_private_fixture_build() {
     let cmd = cli();
     for id in [
+        "palw-drill-tir-shard-at",
         "palw-drill-vertex-equivocate-at",
         "palw-drill-vertex-at",
         "palw-drill-audit-mesh-at",

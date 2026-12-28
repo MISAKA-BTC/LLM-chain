@@ -60,6 +60,7 @@ fn check_new_base(p: &Params) -> Result<(), String> {
         || p.palw_credit.is_some()
         || p.palw_claim_compact_v4.is_some()
         || p.palw_shard_licensing.is_some()
+        || p.palw_tir_shard_v1.is_some()
         || p.palw_verification_v2.is_some()
         || p.palw_verification_s2.is_some()
         || p.palw_verification_s3.is_some()
@@ -192,6 +193,10 @@ mod tests {
         p.palw_verification_s3 = Some(ForkActivation::new(20));
         assert!(check_new_base(&p).is_err());
         p.palw_verification_s3 = None;
+        assert!(check_new_base(&p).is_ok());
+        p.palw_tir_shard_v1 = Some(ForkActivation::new(21));
+        assert!(check_new_base(&p).is_err());
+        p.palw_tir_shard_v1 = None;
         p.palw_public_gc2_predecessor = Some(Box::new(super::super::TESTNET_PARAMS));
         assert!(check_new_base(&p).is_err());
     }

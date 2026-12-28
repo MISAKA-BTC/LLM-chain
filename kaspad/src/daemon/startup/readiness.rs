@@ -155,9 +155,7 @@ pub fn evaluate(args: &Args, config: &Config, point: Option<Selected>) -> Result
     use Stage::*;
     use Status::*;
     let p = &config.params;
-    if requested_network(args)? != p.net {
-        return Err("requested network differs from the effective configuration".into());
-    }
+    args.check_release_inputs(p)?;
     #[cfg(feature = "devnet-prealloc")]
     let preallocated = !config.initial_utxo_set.is_empty();
     #[cfg(not(feature = "devnet-prealloc"))]
@@ -635,6 +633,100 @@ mod tests {
             args.palw_drill_fence_at = Some(0);
             assert!(resolve(&args, None).err().unwrap().contains("drill"));
         }
+    }
+
+    #[test]
+    fn retired_producer_inputs_are_rejected_before_setters_or_worker_readiness() {
+        let legacy: [fn(&mut Args); 14] = [
+            |a| a.palw_shard_licensing_devnet_daa = Some(0),
+            |a| a.palw_verification_v2_devnet_daa = Some(1),
+            |a| a.palw_verification_s2_devnet_daa = Some(2),
+            |a| a.palw_verification_s3_devnet_daa = Some(3),
+            |a| a.palw_vertex_full_refs = true,
+            |a| a.palw_improve_evaluate = true,
+            |a| a.palw_tir_shard_declare = Some(String::new()),
+            |a| a.palw_drill_vertex_at = Some(1),
+            |a| a.palw_drill_vertex_equivocate_at = Some(1),
+            |a| a.palw_drill_improve_at = Some(1),
+            |a| a.palw_drill_tir_shard_at = Some(1),
+            |a| a.palw_drill_audit_mesh_at = Some(1),
+            |a| a.palw_drill_capped_at = Some(1),
+            |a| a.palw_drill_tamper_eval = Some(String::new()),
+        ];
+        let p = resolve(&Args::default(), None).unwrap();
+        let mut config = Config::new(p.clone());
+        let before = (config.utxoindex, p.consensus_params_id(), p.consensus_schedule_id());
+        for enable in legacy {
+            let mut args = Args::default();
+            args.utxoindex = !before.0;
+            enable(&mut args);
+            assert!(resolve(&args, None).is_err());
+            assert!(runtime_config(&args, p.clone()).is_err());
+            assert!(evaluate(&args, &config, None).is_err());
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| args.apply_to_config(&mut config))).is_err());
+            assert_eq!((config.utxoindex, config.params.consensus_params_id(), config.params.consensus_schedule_id()), before);
+            args.testnet = true;
+            args.testnet_suffix = 13;
+            assert!(resolve(&args, None).err().unwrap().contains("drill"));
+        }
+    }
+
+    #[test]
+    fn a_private_build_cannot_redirect_setters_to_a_public_or_paid_genesis() {
+        let mut dev = Args::default();
+        dev.devnet = true;
+        let public = Args::default();
+        let local = resolve(&dev, None).unwrap();
+        let shipped = resolve(&public, None).unwrap();
+        assert!(dev.check_release_inputs(&shipped).is_err());
+        assert!(public.check_release_inputs(&local).is_err());
+        dev.palw_improve_evaluate = true;
+        assert_eq!(dev.check_release_inputs(&local).is_ok(), cfg!(feature = "private-integration-config"));
+        #[cfg(feature = "private-integration-config")]
+        {
+            dev.paid_devnet_manifest_selected = true;
+            let mut paid = local;
+            paid.net = dev.network();
+            assert!(dev.check_release_inputs(&paid).is_err());
+        }
+    }
+
+    #[test]
+    fn direct_preflight_rejects_a_late_license_without_rewriting_the_shared_genesis_term() {
+        use kaspa_consensus_core::config::params::ForkActivation;
+        let args = Args::default();
+        let mut cfg = Config::new(resolve(&args, None).unwrap());
+        let at = ForkActivation::always();
+        cfg.params.palw_verification_v2 = Some(at);
+        args.check_release_inputs(&cfg.params).unwrap();
+        cfg.params.palw_verification_s2 = Some(at);
+        assert!(evaluate(&args, &cfg, None).unwrap_err().contains("retired"));
+        cfg.params.palw_verification_s2 = None;
+        cfg.params.palw_verification_v2 = Some(ForkActivation::new(17));
+        assert!(evaluate(&args, &cfg, None).unwrap_err().contains("retired"));
+        let mut historical = args;
+        historical.testnet = true;
+        historical.testnet_suffix = 12;
+        let old = resolve(&historical, None).unwrap();
+        historical.check_release_inputs(&old).unwrap();
+    }
+
+    #[test]
+    fn direct_panel_launch_needs_an_installed_fixture_and_preserves_history_only_inputs() {
+        use crate::args::check_panel_producers;
+        let mut args = Args::default();
+        let public = resolve(&args, None).unwrap();
+        assert!(check_panel_producers(&public, false).is_ok());
+        assert!(check_panel_producers(&public, true).is_err());
+        args.testnet = true;
+        args.testnet_suffix = 12;
+        let old = resolve(&args, None).unwrap();
+        assert!(check_panel_producers(&old, false).is_ok());
+        assert!(check_panel_producers(&old, true).is_err());
+        args.palw_drill_genesis_salt = Some("01".repeat(32));
+        args.palw_vertex_full_refs = true;
+        assert_eq!(args.check_install_inputs(&old).is_ok(), cfg!(feature = "private-integration-config"));
+        assert!(args.check_release_inputs(&old).is_err());
     }
 
     #[test]
