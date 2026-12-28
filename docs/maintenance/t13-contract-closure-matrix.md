@@ -1,6 +1,6 @@
 # T13 契約・発効・新規Genesisの実装台帳　Codex④
 
-基は `8b22eee2546959ab57eea52c2268e6e17d299a8d`、Δは[引継ぎの実装列](t13-contract-closure-handoff.md)。[担当仕様](t13-codex4-closure-goal.md)・[共通条件](t13-rfc-closure.md)は統合先 `5332e14bb7` の追補を含む。[原則](../PRINCIPLES.md)、[現行RFC](../rfc/README.md)と[同番号ADR](../adr/README.md)を適用した。確認は通常呼出しと回帰定義の静的照合に限る。実動・監査・公開許可は別判定。
+基は `8b22eee2546959ab57eea52c2268e6e17d299a8d`、Δは[引継ぎの実装列](t13-contract-closure-handoff.md)。[担当仕様](t13-codex4-closure-goal.md)・[共通条件](t13-rfc-closure.md)は統合先 `5332e14bb7` と `37f6e9dfac` の追補を含む。[原則](../PRINCIPLES.md)、[現行RFC](../rfc/README.md)と[同番号ADR](../adr/README.md)を適用した。確認は通常呼出しと回帰定義の静的照合に限る。実動・監査・公開許可は別判定。
 
 ## 主担当の採択義務
 
@@ -15,13 +15,13 @@
 | 0011 | 90 | 90 | 0 | 0 | 0 | [認証・反証・失権](t13-contract-closure-certification.md) |
 | 0013 | 25 | 25 | 0 | 0 | 0 | 下表。§10による最小GC2の計数・会計に限定 |
 | 0017 | 40 | 40 | 0 | 0 | 0 | [停止とBMR1](t13-contract-closure-models.md) |
-| 0020 | 67 | 65 | 0 | 2 | 0 | 共通の起動・配布・復元34件、§11.2の33対象 |
-| 合計 | 416 | 414 | 0 | 2 | 0 | 担当内の静的集計。20行の横断照合と各追補を加算しない |
+| 0020 | 68 | 68 | 0 | 0 | 0 | 共通の起動・配布・復元と受付35件、§11.2の33対象 |
+| 合計 | 417 | 417 | 0 | 0 | 0 | 担当内の静的集計。20行の横断照合と各追補を加算しない |
 
-担当内で特定した義務の集計であり、①の統合後の全件再照合が残る。特に次の2件は配布範囲と他担当の接続が未確定。
+統合82の集計時点では416件中414件。① `41125a0d82` で旧署名と生成口の2件を再照合し、外部から直接届く取引の同一受付を§11.3から1件追加した。生成経路を除いても他の実装から取引を受け取れるため、設定・発行機能の除去とは独立に検査する。10種の取引、14個の設定、各網、各入口、認証量の復元修正は個別に加算しない。
 
-- **0020/11.2/29**　④の初回Falconの受付は[適用表](t13-contract-closure-falcon.md)のとおり。②の契約と③のSDKに残るsession、permit、relay、bridge等の全selectorと旧権利の原本を①の配布一覧で照合し、新規EC認可がないことをもって解消する。
-- **0020/11.2/32**　④で旧preset・引数と後段設定を拒否。③のCLI・UI・SDKと①の両OSのfeature・依存・fixtureを照合し、現用の共通部と旧readerを区別して専用の新規生成口がないことを確認する。公開ビルド自体は別判定。
+- **0020/11.2/29**　[初回Falcon](t13-contract-closure-falcon.md)と[旧権限、proxy・relay・bridgeの拒否](t13-contract-closure-ec.md)。②の選択親、nonce、費用上限を同じ版で照合した。
+- **0020/11.2/32**　[公開版と既存債務の分離](t13-contract-closure-handoff.md#廃止対象の境界)。③のCLI・直接の資金手当と④の起動・設定・Panel・依存を照合した。配布物の一致、監査と実動は別工程。
 
 ### 分母から除いた範囲
 
@@ -84,6 +84,7 @@
 | 0020/10.2/省略禁止 | 有償QF1 | 固定frameと全segment | tir/exec::node::qf1 → worker | 再起動後も同じ入力上限 | 短縮不可 | `frame_budget_includes_all_segments_and_never_truncates_the_job` 境界超過拒否 | Δ 実装確認 |
 | 0020/10.3/有償経路 | 通常受付 | 元Ticketと計数 | qf1_terminal_carrier::replay → Original | 元登録のまま再送 | 再計算差異で未公開 | `replay_rejects_changed_ticket_or_count_without_publishing_an_original` 改変不可 | Δ 実装確認 |
 | 0020/11.3/新規発効 | T13初回のみ | 旧世代専用fenceと既設schedule | t13::check_new_base → assemble | 既受理の他網には適用しない | 将来の旧経路再開も拒否 | `t13_has_no_predecessor_or_retired_issuer` 新規の継承不可 | Δ 実装確認 |
+| 0020/11.3/同一受付 | 新規有償Genesis | 元のGenesis契約、wire版、旧発行10種 | lifecycleのheader context → template・block、受理列の抽出 → fold | 旧網の元の読取りとCourtは保全 | 旧発行は拒否、受理列からは除外 | `new_paid_genesis_refuses_licence_writers_but_retains_original_readers` 同じbytesの旧網再読、`paid_genesis_cannot_issue_legacy_licences_even_before_its_first_job` 発効前後も再開しない | 761c09a818 実装確認 |
 | 0020/11.4/原債務 | 同一網旧契約 | 受付blockと二つのID | network_history → require_history | 元契約列を保持 | 後付け発効拒否 | `restart_retains_each_prior_cut_and_rejects_retroactive_extensions` 履歴不変 | Δ 実装確認 |
 | 0020/11.5/現行Court | P2前段 | 初代・Court・P2の順 | resolve_bytes → install_public_court_activation | 先行設定のsnapshot保存 | Court単独はEXEC不可 | `court_alone_preserves_prior_clock_and_grants_no_market_or_cycle` 先取りなし | Δ 実装確認 |
 | 0020/12.1/公開識別 | T13とT12の分離 | 独立base、prefix、header | t13::approved → Release::check_base | 配布pin、履歴先頭 | 旧Genesis拒否 | `independent_header_excludes_every_shipped_predecessor` 全既存版拒否 | Δ 実装確認 |
@@ -141,10 +142,10 @@
 | 0020/11.2/26 モデル改善 | REMOVE/MOVE_SHARED/HISTORY/KEEP | 元版と受理点、参照先9/9件 | palw_improvement_v1とimprove_evaluate | 旧資料、共通数値計算 | 新規設定を拒否 | `t13_has_no_predecessor_or_retired_issuer` 新規設定を拒否 、原索引 `a_scheduled_fence_moves_the_ruleset_and_the_schedule_and_never_the_identity` | 基＋Δ 実装確認 |
 | 0020/11.2/27 旧private停止例外 | REMOVE/HISTORY/KEEP | 元版と受理点、参照先7/7件 | common_admission::selected_safety_head | 旧契約marker、原債務 | 正規の採択が必要 | `qf1_new_input_requires_the_selected_yes_and_compatible_kernel_at_the_same_daa` 正規の採択が必要 、原索引 `model_pause_v1_derives_distinct_authorization_and_blocks_stale_replay` | 基＋Δ 実装確認 |
 | 0020/11.2/28 対話二分探索 | REMOVE/HISTORY/KEEP | 元版と受理点、参照先8/8件 | 正規の局所反証と元窓 | 既係争と数値分割共通部 | 元役務を検査 | `two_full_signed_replays_bind_exact_original_roles_result_and_node_ccu` 元役務を検査 、原索引 `under_the_held_fence_the_panel_opens_no_bisection_and_accuses_with_the_carriage` | 基＋Δ 実装確認 |
-| 0020/11.2/29 EC認可 | REMOVE/HISTORY/KEEP | 元版と受理点、参照先6/6件 | pq_fence::mainnet::checked、reader_launch | 旧記録から新権限を作らない | 旧権限を拒否 | `first_launch_binds_boundaries_and_forbids_migration` 旧権限を拒否 、原索引 `protected_calls_use_runtime_hash_and_pq_asset_rules` | 基＋Δ 接続待ち |
+| 0020/11.2/29 EC認可 | REMOVE/HISTORY/KEEP | 元版と受理点、参照先6/6件 | pq_fence::mainnet::checked、reader_launch | 旧記録から新権限を作らない | 旧権限を拒否 | `first_launch_binds_boundaries_and_forbids_migration` 旧権限を拒否 、原索引 `protected_calls_use_runtime_hash_and_pq_asset_rules` | 41125a0d82 実装確認 |
 | 0020/11.2/30 Node全量TRACE | REMOVE/KEEP/HISTORY | 元版と受理点、参照先7/7件 | verify_retained_canonical_job_workの有界facts | 役務再実行用資料と未決証拠 | 唯一の実行 | `replay_rejects_changed_ticket_or_count_without_publishing_an_original` 唯一の実行 、原索引 `certified_trace_uses_first_threshold_block_across_repost_snapshot_and_reorg` | 基＋Δ 実装確認 |
 | 0020/11.2/31 旧設計本文 | REMOVE/KEEP/HISTORY | 元版と受理点、参照先10/10件 | docs/rfc、docs/adr、removal-manifest.json | 過去の実測証跡は保全 | 正本20組を静的照合 | `test_inline` と正本・履歴の目録照合 | 基＋Δ 実装確認 |
-| 0020/11.2/32 旧専用設定・UI・fixture | REMOVE/KEEP/MOVE_SHARED/HISTORY | 元版と受理点、参照先12/12件 | daemon/startup::has_drill_settings、wallet::chain_params | 既存履歴用・隔離専用入口 | 新規設定を拒否 | `test_public_graph_rejects_private_node_cli_and_worker_features` 公開featureへの混入拒否 | 基＋Δ 接続待ち |
+| 0020/11.2/32 旧専用設定・UI・fixture | REMOVE/KEEP/MOVE_SHARED/HISTORY | 元版と受理点、参照先12/12件 | Args::check_release_inputs → check_panel_producers、CLI・remote::bundle | 既存履歴用・隔離専用入口 | 新規設定を拒否 | `retired_producer_inputs_are_rejected_before_setters_or_worker_readiness` 設定・鍵読込前拒否、`test_public_graph_rejects_private_node_cli_and_worker_features` 隔離用feature拒否 | 41125a0d82 実装確認 |
 | 0020/11.2/33 V1 overlay | REMOVE/HISTORY/KEEP | 元版と受理点、参照先8/8件 | palw_creditとpalw_compute_overlay_retired_at | 旧発行履歴とUTXO | 新規設定を拒否 | `t13_has_no_predecessor_or_retired_issuer` 新規設定を拒否 、原索引 `a_palw_fence_is_validated_before_a_node_runs_it` | 基＋Δ 実装確認 |
 
 ## 全20 RFCの契約境界
@@ -158,7 +159,7 @@
 | 境界/0003/生成 | Jobごとの固定 | tokenizer、元入力、Stop | StaticJobV1 → exec_input | 再試行も同じdecoder | 途中切詰め拒否 | `frame_budget_includes_all_segments_and_never_truncates_the_job` 原長維持 | 基＋Δ 実装確認 |
 | 境界/0004/Ticket | 登録後にEXEC公開 | WorkKey・元乱数・一試行 | qf1_terminal_carrier → Original | 選択親と原Ticketを戻す | 別Ticket不可 | `replay_rejects_changed_ticket_or_count_without_publishing_an_original` 原試行一つ | 基＋Δ 実装確認 |
 | 境界/0005/QF1 | 評価専用と有償を区別 | モデル資格、評価権限、REVIEW_HOLD | evaluation_preflight → paid admission | 評価receiptを再分類しない | 評価だけでは受賞不可 | `local_replay_does_not_acquire_public_winner_terms` 資金循環なし | 基＋Δ 実装確認 |
-| 境界/0006/TB1 | 初代・後継・復旧 | 世代、選択辺、原署名、排他終端 | check_public_successor → selected_intent → epoch_start | 開始消費と任期を再読 | 別世代・期限後の通常開始拒否 | `public_successor_requires_intents_and_both_signed_windows_without_rewriting_legacy` 原窓厳守 | 基＋Δ 接続待ち（①） |
+| 境界/0006/TB1 | 初代・後継・復旧 | 世代、選択辺、原署名、排他終端 | check_public_successor → selected_intent → epoch_start | 開始消費と任期を再読 | 別世代・期限後の通常開始拒否 | `public_successor_requires_intents_and_both_signed_windows_without_rewriting_legacy` 原窓厳守 | 41125a0d82 実装確認（適用版。①の全席と将来枠は別） |
 | 境界/0007/認可 | Genesisか正規BFT採用後 | 登録ID、YES、技術互換 | canonical_registration_matches → common_model_authorized | check_autonomous_model_historyで再照合 | 原決議不一致拒否 | `autonomous_restore_binds_live_registration_to_selected_yes_and_conflict` 競合時保留 | 基＋Δ 実装確認 |
 | 境界/0008/G14 | 元Claim契約 | 標準1席、最小版の独立役務 | panel_policy → validate_allocation → verified_minimal_approval | 同一claimの原席・交代順を復元 | 同一支配拒否 | `independent_gate_c_order_excludes_the_selected_g14_control_group` 別役務 | 基＋Δ 実装確認 |
 | 境界/0009/Court | 公開反証・元期限 | 係争、資料、局所証拠 | check_parent → minimal_review::fault | undo後は元事件を再取得 | 認証と失権を分ける | `pending_material_or_refutation_holds_only_its_original_review_until_undo` 未決保留 | 基＋Δ 実装確認 |
@@ -167,7 +168,7 @@
 | 境界/0012/回収 | 新規40/60、旧契約は旧率 | 元offenceと実収額、複数立証者合計 | bind_court_split → reporter settlement | 元債務と未払trancheを再開 | 二重回収不可 | `token_source_helper_is_identical_to_native_court_split_at_boundaries` 適用版一致 | 基＋Δ 実装確認 |
 | 境界/0013/CCU | 最小版の§10のみ | 元target、予算、meter | verify_retained_canonical_job_work → minimal_review_nominal_reward | facts、lease、原snapshot | 不一致時は発行なし | `native_reward_is_checked_floor_without_difficulty_double_multiplier` 元式一回 | 基＋Δ 実装確認 |
 | 境界/0014/EXEC | 権限は採用時のschedule | RateClock、親、credit、control | realtime_exec_active_at → permits_exec_candidate | 元slotと消費済み許可を再照合 | Heartbeat単独でWorkなし | `ordinary_exec_requires_both_the_physical_clock_and_a_later_control_slot` 占有禁止 | 基＋Δ 実装確認 |
-| 境界/0015/受賞・決済 | 原Claimの受賞契約 | 自然当選、認証、後続Workと深さ | public_source_active → moe3_award → maturity_receipt | 元Ticket、確認点、UTXOを再読 | 新規約への遡及不可 | `gc2_maturity_does_not_promote_legacy_v5_at_current_gc2_profile` 元版維持 | 基＋Δ 接続待ち（①） |
+| 境界/0015/受賞・決済 | 原Claimの受賞契約 | 自然当選、認証、後続Workと深さ | public_source_active → moe3_award → maturity_receipt | 元Ticket、確認点、UTXOを再読 | 新規約への遡及不可 | `gc2_maturity_does_not_promote_legacy_v5_at_current_gc2_profile` 元版維持 | 41125a0d82 実装確認（適用版。①の全期間資金は別） |
 | 境界/0016/市場 | 採用後開設、上場40回後、MDC別発効 | 市場別時計、原注文、POSITION | venue::opened → advance → continuous、history::begin | 価格・予約・RUN・支払を逆順復元 | 予定だけで約定しない | `native_last_round_partial_fifo_restart_and_boundary_reorg` 境界で巻戻し | 基＋Δ 実装確認 |
 | 境界/0017/停止 | 一時停止・再開・恒久廃止 | モデル別停止ID、元owner、保護bond | selected_safety_head → common_model_mining_authorized | 停止連番・原資・既得権を再読 | 飛番・誤った解除拒否 | `malformed_safety_head_never_restarts_the_stop_sequence_or_enables_mining` 採掘停止を維持 | 基＋Δ 実装確認 |
 | 境界/0018/復元 | 同一網のPruned・Archival | Genesis、DB世代、履歴とcommitment | require_history → record_mainnet_history | 再開時と公開直前を照合 | 他世代と競合時は公開中止 | `staged_publication_rechecks_durable_history_and_genesis_under_the_owner_guard` 旧応答不可 | 基＋Δ 実装確認 |
