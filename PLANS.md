@@ -8861,3 +8861,7 @@ Codex②の 083cac286c を含む統合版へ、Codex③の LLMarket a7566322f6 �
 ## 2026-12-28　統合52　独立Job、役務収入、受賞後の再編
 
 Codex②の 083cac286c を祖先に含む本体に、Codex③の実装 cedf798d2d と記録 79a22c988e を dc06d3417f、676d287d39 で統合。Studio は 3ad92fc まで反映。実装 2f2ac5b648、9c19a81937、4a04efd493 の[通常経路と未接続箇所](docs/maintenance/t13-rfc-implementation.md)、[実行担当への引継ぎ](docs/devnet/t13-market-rewards.md#retained-job-52)。今回の主担当と子担当のAPI記録は worktree 外の ../evidence/integrated-operations52/notes.md に集約。Mainnet起動担当の進行中差分は未統合。構文・差分確認のみ。ビルド、型検査、試験実行、台帳操作、公開条件の変更なし。
+
+## 2026-12-28　統合53とCodex②の次のGoal
+
+基点 4b9d29a669。[②の分担と完了条件](docs/maintenance/t13-codex2-mining-goal.md)は 3a1ba01bc4 に保存。新しい専用worktreeで開始時点の統合HEADを使用する。①は 5a5dcfe679、3df6a4319a、b645f76330、b82ba18f96 を実装。④の 540a8c3476 と 1191ab4899、③の a8568bdce0 と c7ec5ada91、Studio 3daf0d6 を統合。[実装管理表](docs/maintenance/t13-rfc-implementation.md)と ../evidence/integrated-operations53/notes.md を参照。変更Rustは本体85、Studio 3ファイルを構文読込し差分検査。型検査・ビルド・試験・実台帳操作・配備は未実施。
