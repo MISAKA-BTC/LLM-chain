@@ -3,7 +3,7 @@ use crate::{
     paid_submission::{error, falcon, grant_inventory},
 };
 use kaspa_consensus_core::Hash64;
-use misaka_input_reservations::shared::{enroll_with_wallets, initialize};
+use misaka_input_reservations::shared::{enroll_with_journals, initialize};
 use std::{io, path::PathBuf};
 
 #[derive(clap::Subcommand, Debug)]
@@ -28,6 +28,9 @@ pub(crate) enum Command {
         /// Include each custom native wallet storage root in addition to ~/.kaspa.
         #[arg(long = "wallet-directory", value_name = "PATH")]
         wallet_directories: Vec<PathBuf>,
+        /// Include every older P2 journal in addition to automatically registered payouts.
+        #[arg(long = "payout-journal", value_name = "ABSOLUTE_DIRECTORY")]
+        payout_journals: Vec<PathBuf>,
     },
 }
 
@@ -41,10 +44,18 @@ pub(crate) fn run(command: Command) -> CliResult {
             let report = misaka_input_reservations::repair_links(&grant_inventory::root()?).map_err(error)?;
             serde_json::json!({"repair":report,"newSignatures":0,"resendAuthorized":false})
         }
-        Command::Join { directory, book, slot, wallet_directories } => {
-            let ready = enroll_with_wallets(&grant_inventory::root()?, &directory, book, slot, &wallet_directories, |home| {
-                falcon::account_slots(home).map_err(|e| io::Error::other(e.msg))
-            })
+        Command::Join { directory, book, slot, wallet_directories, payout_journals } => {
+            let payout_journals = payout_journals.into_iter().map(|path| {
+                if !path.is_absolute() {
+                    return Err(error("expected absolute payout journal directory"));
+                }
+                path.canonicalize().map_err(error)
+            }).collect::<Result<Vec<_>, _>>()?;
+            let ready = enroll_with_journals(
+                &grant_inventory::root()?, &directory, book, slot, &wallet_directories, &payout_journals,
+                |home| falcon::account_slots(home).map_err(|e| io::Error::other(e.msg)),
+                |home, paths| crate::market_payout::enrollment_holds(home, paths).map_err(|e| io::Error::other(e.msg)),
+            )
             .map_err(error)?;
             serde_json::json!({"book":book,"slot":slot,"ready":ready,"newSignatures":0})
         }

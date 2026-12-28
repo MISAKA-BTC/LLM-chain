@@ -5,6 +5,7 @@ use super::{error, signing_journal::digest};
 use crate::CliError;
 use kaspa_consensus_core::{Hash64, tx::TransactionOutpoint};
 use std::path::Path;
+use misaka_input_reservations::shared::RequiredHold;
 
 pub(super) fn root() -> Result<std::path::PathBuf, CliError> {
     misaka_input_reservations::root().map_err(error)
@@ -33,6 +34,14 @@ pub(super) fn prepare_at(
     inputs: impl IntoIterator<Item = TransactionOutpoint>,
     resume: impl Into<super::grant_book::Mode>,
 ) -> Result<super::grant_book::Preparation, CliError> {
+    inventory(genesis, journal, assignment, miner_slot, terms, inputs)?
+        .prepare(root, resume.into()).map_err(error)
+}
+
+fn inventory(
+    genesis: Hash64, journal: &Path, assignment: Hash64, miner_slot: Option<u64>,
+    terms: impl serde::Serialize, inputs: impl IntoIterator<Item = TransactionOutpoint>,
+) -> Result<RequiredHold, CliError> {
     let directory = journal.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let path = directory.canonicalize().map_err(error)?.join(journal.file_name().ok_or_else(|| error("missing EXEC journal name"))?);
     let mut keys = inputs.into_iter().map(|input| misaka_input_reservations::input_key(genesis, input).map_err(error)).collect::<Result<Vec<_>, _>>()?;
@@ -44,8 +53,7 @@ pub(super) fn prepare_at(
     keys.push(digest(&("EXEC/assignment/v1", genesis, assignment, miner_slot))?);
     keys.sort_unstable_by_key(|key| key.as_bytes());
     let owner = digest(&("EXEC/inventory/v1", genesis, path.as_os_str().as_encoded_bytes(), terms, &keys))?;
-    let ids: Vec<_> = keys.into_iter().map(Hash64::as_bytes).collect();
-    super::grant_book::prepare(root, owner.as_bytes(), &ids, resume).map_err(error)
+    Ok(RequiredHold { owner, keys })
 }
 
 fn held_at(root: &Path, genesis: Hash64, point: TransactionOutpoint) -> Result<bool, CliError> {
@@ -64,20 +72,26 @@ pub(crate) fn client_grant(
     inputs: impl IntoIterator<Item = TransactionOutpoint>, restoring: bool,
 ) -> Result<(), CliError> {
     use super::grant_book::Mode;
-    let assignment = digest(&("client-assignment-v1",purpose,operation))?;
     let mode = if restoring { Mode::Held } else { Mode::Fresh };
-    prepare(genesis,journal,assignment,None,binding,inputs,mode)?.commit().map_err(error)
+    client_hold(genesis, journal, purpose, operation, binding, inputs)?
+        .prepare(&root()?, mode).and_then(|prepared| prepared.commit()).map_err(error)
 }
 
-/// One atomic hold over legacy P2 funding, its nonce and the known escrow.
-/// This owner can never satisfy a live sender's route or escrow grant.
-pub(crate) fn protect_payout(
-    genesis: Hash64, journal: &Path, nonce: Hash64, binding: Hash64,
+/// Use exactly the same journal path, assignment and key order for a
+/// strict read, enrollment and the original reservation.
+pub(crate) fn client_held(
+    genesis: Hash64, journal: &Path, purpose: &str, operation: Hash64, binding: Hash64,
     inputs: impl IntoIterator<Item = TransactionOutpoint>,
-) -> Result<(), CliError> {
-    let assignment = digest(&("client-assignment-v1", "market-payout", nonce))?;
-    prepare(genesis, journal, assignment, None, binding, inputs, super::grant_book::Mode::LegacyReplay)?
-        .commit().map_err(error)
+) -> crate::CliResult {
+    client_hold(genesis, journal, purpose, operation, binding, inputs)?.verify(&root()?).map_err(error)
+}
+
+pub(crate) fn client_hold(
+    genesis: Hash64, journal: &Path, purpose: &str, operation: Hash64, binding: Hash64,
+    inputs: impl IntoIterator<Item = TransactionOutpoint>,
+) -> Result<RequiredHold, CliError> {
+    let assignment = digest(&("client-assignment-v1", purpose, operation))?;
+    inventory(genesis, journal, assignment, None, binding, inputs)
 }
 
 #[cfg(test)]

@@ -167,15 +167,23 @@ async fn observe(nv: &NodeView, dir: &Path, scope: Hash64, q: &Quote, tx: &Trans
     let session = nv.client.read_session();
     let status = state(&stored_handoff(dir,scope,q,tx)?)?;
     let destination = read::<Destination>(&dir.join("destination.json"),8192)?;
+    let binding = digest(q)?;
+    let verify = || crate::paid_submission::grant_inventory::client_held(
+        q.genesis,dir,STAGE,scope,binding,q.inputs.iter().map(|row|row.outpoint),
+    ).ok().map(|_| true);
+    let held = verify();
+    let endpoint = nv.client.url().filter(|s| !s.is_empty()).ok_or_else(||error("missing wallet receipt endpoint"))?;
+    let observer = digest(&("service-wrpc-v1",endpoint))?;
     let report = json!({"kind":"wallet-payment-receipt","readOnly":true,"submission":status,"operationId":scope,
         "network":nv.params.net.to_string(),"genesis":q.genesis,"originalParent":q.checkpoint,
+        "inputReservationVerified":held,"originalEndpointMatches":destination.as_ref().map(|d|d.endpoint_digest()==observer),
         "destinationDigest":destination.as_ref().map(Destination::endpoint_digest),
         "from":q.from,"to":q.to,"txid":tx.id(),"defaultAmount":scope!=scope_of(q)?,
         "amountSompi":q.amount_sompi.to_string(),"feeSompi":q.fee_sompi.to_string(),
         "changeSompi":q.change_sompi.to_string(),"resendAuthorized":false});
-    crate::palw_position::service_acceptance(nv,dir,scope,digest(q)?,q.checkpoint,tx,report,remember,|| {
+    crate::palw_position::service_acceptance(nv,dir,scope,binding,q.checkpoint,tx,report,remember,|| {
         let (_,retained,packet) = original(dir,Some(scope))?;
-        if &retained != q || packet.native_transaction_hex != Packet::new(tx)?.native_transaction_hex
+        if verify() != held || &retained != q || packet.native_transaction_hex != Packet::new(tx)?.native_transaction_hex
             || packet.transaction_id != tx.id() || state(&stored_handoff(dir,scope,q,tx)?)? != status
             || read::<Destination>(&dir.join("destination.json"),8192)? != destination
             || !nv.client.same_read_session(&session) {

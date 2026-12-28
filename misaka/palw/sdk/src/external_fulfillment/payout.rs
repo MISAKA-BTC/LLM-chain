@@ -15,7 +15,7 @@ use kaspa_rpc_core::market_payout::{Funding, Query, Response, Snapshot};
 use std::{
     fs::File,
     io::{
-        self,
+        self, Read,
         ErrorKind::{InvalidData, InvalidInput},
     },
     os::{
@@ -116,6 +116,13 @@ pub enum Stage {
     Signed { id: Hash64, hash: Hash64, handed_off: bool },
 }
 
+/// Enrollment inspects the sealed book while holding the same exclusive
+/// directory lock as the sender. It cannot export a signed transaction.
+pub struct ReservationInventory {
+    _guard: File,
+    pub rows: Vec<(Plan, [Stage; 2])>,
+}
+
 pub enum Action {
     Held,
     Submit(Transaction),
@@ -151,6 +158,31 @@ fn lock(dir: &Path) -> io::Result<File> {
     Ok(guard)
 }
 
+fn sealed_book(dir: &Path) -> io::Result<Book> {
+    fn bytes(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+        let file = File::options().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() || meta.permissions().mode() & 0o077 != 0 || meta.len() > limit {
+            return Err(InvalidData.into());
+        }
+        let mut data = Vec::new();
+        file.take(limit + 1).read_to_end(&mut data)?;
+        if data.len() as u64 != meta.len() {
+            return Err(InvalidData.into());
+        }
+        Ok(data)
+    }
+    let data = bytes(&dir.join("records"), MAX_BOOK)?;
+    if borsh::from_slice::<Hash64>(&bytes(&dir.join("seal"), 128)?)? != seal(&data) {
+        return Err(InvalidData.into());
+    }
+    let book: Book = borsh::from_slice(&data)?;
+    if !book.policy.valid() || book.records.len() > book.policy.max_rows as usize || data.len() as u64 > book.policy.max_bytes {
+        return Err(InvalidData.into());
+    }
+    Ok(book)
+}
+
 impl Journal {
     /// Explicit one-time provisioning. A pre-existing directory is never reused.
     pub fn initialize(dir: &Path, policy: PayoutPolicy) -> io::Result<()> {
@@ -170,24 +202,43 @@ impl Journal {
         if dir.join("safety-stop").try_exists()? {
             return Err(io::Error::new(InvalidData, "payout journal safety stop"));
         }
-        let load = || -> io::Result<Book> {
-            let path = dir.join("records");
-            if path.metadata()?.len() > MAX_BOOK {
-                return Err(InvalidData.into());
-            }
-            let bytes = std::fs::read(path)?;
-            if super::read::<Hash64>(&dir.join("seal"))? != Some(seal(&bytes)) {
-                return Err(InvalidData.into());
-            }
-            borsh::from_slice(&bytes)
-        };
-        let book = load().inspect_err(|_| {
+        let book = sealed_book(dir).inspect_err(|_| {
             let _ = save(&guard, &dir.join("safety-stop"), &policy.id());
         })?;
         if book.policy != policy {
             return Err(InvalidInput.into());
         }
         Ok((guard, book))
+    }
+
+    /// The embedded policy is evidence for local conflict detection only.
+    /// Publishing a new payment still requires configured_policy and the
+    /// live selected-state checks. This scan never creates or signs a row.
+    pub fn reservation_inventory(dir: &Path) -> io::Result<ReservationInventory> {
+        use std::collections::HashSet;
+        let guard = lock(dir)?;
+        match dir.join("safety-stop").symlink_metadata() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            _ => return Err(InvalidData.into()),
+        }
+        let book = sealed_book(dir)?;
+        let mut journal = Self { dir:dir.into(), guard, book, index:0, created_here:false };
+        let policy = journal.book.policy;
+        let mut nonces = HashSet::new();
+        let mut points = HashSet::new();
+        let mut rows = Vec::new();
+        for i in 0..journal.book.records.len() {
+            journal.index = i;
+            let plan = journal.row().plan;
+            if !policy.matches(&plan.request) || !nonces.insert(plan.request.nonce)
+                || plan.funding.iter().any(|f| !points.insert(f.point))
+            {
+                return Err(InvalidData.into());
+            }
+            Query::decode(&Query { tip:policy.genesis, request:plan.request, funding:plan.funding, previous:None }.encode()?)?;
+            rows.push((plan, journal.stages()?));
+        }
+        Ok(ReservationInventory { _guard:journal.guard, rows })
     }
 
     /// Reopen one pinned request without creating or rebinding a plan. The

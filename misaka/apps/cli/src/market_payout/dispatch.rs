@@ -1,6 +1,9 @@
 //! Additional client-side protection for the P2 signer's original destination,
 //! funding and transport evidence. The SDK book remains the sole issuer of
 //! signed packets. Reading a sidecar can never authorize a retry.
+mod inventory;
+pub(super) use inventory::protect_legacy;
+pub(crate) use inventory::enrollment_holds;
 use super::{CliError, CliResult, Hash64, Journal, Plan, SocketAddr, TransactionOutpoint, error};
 use crate::paid_submission::{
     grant_inventory::client_grant,
@@ -123,14 +126,20 @@ impl Guard {
     pub(super) fn before(&self, j: &Journal, lock: Option<Hash64>) -> CliResult {
         let stages = j.stages().map_err(error)?;
         let path = self.path("route");
+        let registered = self.check_modern()?;
         match read::<Route>(&path, 4096)? {
             Some(route) if route == self.route => self.original_inputs(true)?,
-            None if stages == [Stage::Absent; 2] && lock.is_none() => {
-                self.original_inputs(false)?;
+            None if !registered && stages == [Stage::Absent; 2] && lock.is_none() => {
+                // A crash can occur after committing this exact grant but
+                // before publishing its route. No signature exists yet.
+                if self.original_inputs(true).is_err() {
+                    self.original_inputs(false)?;
+                }
                 write_new_json(&path, &self.route)?;
             }
             _ => return Err(error("original payout route unavailable or changed; inspect the retained payout without signing")),
         }
+        self.remember()?;
         if let Some(id) = lock {
             let shot = read::<Shot>(&self.path("lock"), 8192)?.ok_or_else(|| error("missing original lock dispatch"))?;
             if shot.transaction != id || !shot.matches(self.route, false, stages[0]) {
@@ -154,7 +163,7 @@ impl Guard {
             attempt: 1,
             remaining: 0,
         };
-        if read::<Route>(&self.path("route"), 4096)? != Some(self.route)
+        if !self.check_modern()? || read::<Route>(&self.path("route"), 4096)? != Some(self.route)
             || !shot.matches(self.route, payout, j.stages().map_err(error)?[usize::from(payout)])
         {
             return Err(error("payout packet, original route or observer cut changed"));
@@ -183,43 +192,33 @@ impl Guard {
     }
 }
 
-/// Inspect the original sealed journal under its exclusive guard. This path
-/// only adds a hold. In particular it cannot recreate a missing route or shot.
-pub(super) fn protect_legacy(dir: &Path, book: &Journal, genesis: Hash64) -> Result<serde_json::Value, CliError> {
-    let query = book.query(genesis);
-    let req = query.request;
-    let request = req.id().map_err(error)?;
-    let dir = dir.canonicalize().map_err(error)?;
-    for suffix in ["route", "lock", "lock-ack", "pay", "pay-ack"] {
-        let path = dir.join(format!("client-v1-{request}-{suffix}.json"));
-        match path.symlink_metadata() {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(error(e)),
-            Ok(_) => return Err(error("modern payout evidence exists; preserve and inspect the original route")),
+fn shot(dir: &Path, request: Hash64, payout: bool, stage: Stage, route: Option<Route>) -> Result<(Option<Shot>, bool), CliError> {
+    let path = |suffix| dir.join(format!("client-v1-{request}-{suffix}.json"));
+    let (attempt, ack) = if payout { ("pay", "pay-ack") } else { ("lock", "lock-ack") };
+    let shot = read::<Shot>(&path(attempt), 8192)?;
+    let reply = read::<Shot>(&path(ack), 8192)?;
+    if reply.is_some() && reply != shot {
+        return Err(error("unmatched payout acknowledgment"));
+    }
+    if shot.is_some_and(|s| !route.is_some_and(|r| s.matches(r, payout, stage))) {
+        return Err(error("inconsistent payout dispatch evidence"));
+    }
+    Ok((shot, reply.is_some()))
+}
+
+pub(super) fn inspect_inputs(
+    dir: &Path, genesis: Hash64, policy: Hash64, request: Hash64,
+) -> Result<serde_json::Value, CliError> {
+    let scan = Journal::reservation_inventory(dir).map_err(error)?;
+    for &(plan, stages) in &scan.rows {
+        if plan.request.id().map_err(error)? == request && plan.request.genesis == genesis && plan.request.policy == policy {
+            let transport = transport(dir, &plan, stages, None)?;
+            return Ok(serde_json::json!({"requestId":request,"genesis":genesis,"policy":policy,"transport":transport,
+                "nonce":plan.request.nonce.to_string(),"paymentConfirmed":null,"externalFulfillment":null,
+                "resendAuthorized":false,"newSignatures":0}));
         }
     }
-    let [lock, pay] = book.stages().map_err(error)?;
-    let identity = |s: Stage| match s {
-        Stage::Absent => None,
-        Stage::Intent => Some(None),
-        Stage::Signed { id, hash, handed_off } => Some(Some((id, hash, handed_off))),
-    };
-    if lock == Stage::Absent || req.genesis != genesis {
-        return Err(error("no original payout intent in this journal"));
-    }
-    let escrow = match lock {
-        Stage::Signed { id, .. } => Some(TransactionOutpoint::new(id, 0)),
-        _ => None,
-    };
-    let funding = query.funding.map(|f| (f.point, f.accepting_block));
-    let binding = digest(&("legacy-payout-hold-v1", request, funding, lock == Stage::Intent,
-        pay == Stage::Intent, identity(lock), identity(pay)))?;
-    let nonce = digest(&("payout-nonce-v1", req.owner, req.policy, req.nonce))?;
-    crate::paid_submission::grant_inventory::protect_payout(
-        genesis, &dir, nonce, binding, funding.map(|f| f.0).into_iter().chain(escrow),
-    )?;
-    Ok(serde_json::json!({"requestId":request,"binding":binding,"fundingInputsHeld":3,"nonceHeld":true,
-        "escrowHeld":escrow,"resendAuthorized":false,"paymentConfirmed":null,"externalFulfillment":null}))
+    Err(error("missing matching original payout request"))
 }
 
 /// Report the saved sender's route even if the current readers differ.
@@ -231,35 +230,37 @@ pub(super) fn report(
     endpoints: &[SocketAddr],
     ids: &[String],
 ) -> Result<serde_json::Value, CliError> {
+    transport(dir, plan, j.stages().map_err(error)?, Some(Route::new(plan, endpoints, ids)?))
+}
+
+fn transport(dir: &Path, plan: &Plan, [lock, pay]: [Stage; 2], expected: Option<Route>) -> Result<serde_json::Value, CliError> {
     use serde_json::json;
-    let guard = Guard::new(dir, *plan, endpoints, ids)?;
-    let route = read::<Route>(&guard.path("route"), 4096)?;
-    if route.is_some_and(|r| r.version != 1 || r.request != guard.route.request || r.funding != guard.route.funding) {
+    let dir = dir.canonicalize().map_err(error)?;
+    let request = plan.request.id().map_err(error)?;
+    let funding = digest(&("payout-inputs-v1", plan.funding.map(|f| f.point)))?;
+    let route = read::<Route>(&dir.join(format!("client-v1-{request}-route.json")), 4096)?;
+    if route.is_some_and(|r| r.version != 1 || r.request != request || r.funding != funding || r.readers == Hash64::default()) {
         return Err(error("unrelated payout route record"));
     }
-    let [lock, pay] = j.stages().map_err(error)?;
     let stage = |payout: bool, stage: Stage| -> Result<serde_json::Value, CliError> {
-        let (attempt, ack) = if payout { ("pay", "pay-ack") } else { ("lock", "lock-ack") };
-        let shot = read::<Shot>(&guard.path(attempt), 8192)?;
-        let reply = read::<Shot>(&guard.path(ack), 8192)?;
-        if reply.is_some() && reply != shot {
-            return Err(error("unmatched payout acknowledgment"));
-        }
-        if let Some(s) = shot {
-            if !route.is_some_and(|r| s.matches(r, payout, stage)) {
-                return Err(error("inconsistent payout dispatch evidence"));
-            }
-        }
+        let (shot, acknowledged) = shot(&dir, request, payout, stage, route)?;
+        let (tx, hash) = match stage {
+            Stage::Signed { id, hash, .. } => (Some(id), Some(hash)),
+            _ => (None, None),
+        };
         let state = match stage {
             Stage::Absent => "notSigned",
             Stage::Intent => "signatureUnknown",
+            Stage::Signed { .. } if route.is_none() => "dispatchUnknown",
             Stage::Signed { handed_off: false, .. } => "signedNotDispatched",
-            Stage::Signed { handed_off: true, .. } if reply.is_some() => "rpcAcknowledged",
+            Stage::Signed { handed_off: true, .. } if acknowledged => "rpcAcknowledged",
             Stage::Signed { handed_off: true, .. } => "dispatchUnknown",
         };
-        Ok(json!({"state":state,"dispatch":shot,"resendAuthorized":false}))
+        Ok(json!({"state":state,"transaction":tx,"original":hash,"dispatch":shot,"resendAuthorized":false}))
     };
-    Ok(json!({"version":1,"sameRoute":route.map(|r|r==guard.route),"lock":stage(false,lock)?,"payout":stage(true,pay)?}))
+    let reservations = inventory::observation(&dir, *plan, [lock, pay], route)?;
+    Ok(json!({"version":1,"sameRoute":route.zip(expected).map(|(r,e)|r==e),"lock":stage(false,lock)?,
+        "payout":stage(true,pay)?,"reservations":reservations}))
 }
 
 #[cfg(test)]

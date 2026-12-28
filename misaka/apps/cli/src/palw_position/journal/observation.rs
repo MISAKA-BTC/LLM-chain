@@ -259,6 +259,13 @@ async fn pool_status(node: &NodeView, stamp: &Stamp, tx: &Transaction) -> Result
     Ok("same-signed-packet")
 }
 
+fn check_receipt_evidence(unused: bool, selected: bool, in_pool: bool, input_present: bool) -> CliResult {
+    if unused && (selected || in_pool) || selected && input_present {
+        return Err(error("signed packet conflicts with its dispatch or original inputs; preserve the journal and repeat the read"));
+    }
+    Ok(())
+}
+
 /// Service carriers use the same bounded history, witness check and durable
 /// comparison as POSITION. No market effects are inferred for these packets.
 pub(crate) async fn service_acceptance(
@@ -306,6 +313,8 @@ pub(crate) async fn service_acceptance(
             json!({"point":row.outpoint,"present":row.present})).collect::<Vec<_>>()}))
     };
     let first = node.client.get_palw_acceptance_reads(request.clone()).await.map_err(rpc_failure)?;
+    check_receipt_evidence(report["submission"] == "signed-not-dispatched", selected.is_some(),
+        pool == "same-signed-packet", first.available && first.outpoints.iter().any(|i| i.present))?;
     let clock = first.available.then_some(first.virtual_daa);
     let inputs = inspect(first)?;
     let path = match prior.flatten() {
@@ -448,18 +457,13 @@ pub(super) async fn observe(
             d.parent = Some(tip);
             return Err(rpc_failure(kaspa_rpc_core::RpcError::Diagnostic(Box::new(d))));
         }
-        if stage == "signed-not-dispatched" && (acceptance.is_some() || pool == "same-signed-packet") {
-            return Err(error("POSITION grant contradicts publication of the original packet. Preserve all records."));
-        }
         if let (Some((block, root)), Some((current, _))) = (previous, &movement)
             && block == tip && root != *current
         {
             return Err(error("POSITION account root changed at the same selected block"));
         }
         let remaining = first.outpoints.iter().filter(|row| row.present).count();
-        if remaining > 0 && h.accepted.is_some() {
-            return Err(error("accepted POSITION packet still has an unspent original input"));
-        }
+        check_receipt_evidence(stage == "signed-not-dispatched", acceptance.is_some(), pool == "same-signed-packet", remaining > 0)?;
         let change = compare_acceptance(prior, acceptance, path.as_ref(), tip)?;
         if matches!(change, "historyUnavailable" | "removed") {
             let unavailable = json!({"status":change,"confirmed":null});
@@ -554,6 +558,16 @@ mod tests {
     use kaspa_rpc_core::{
         RpcChainBlockAcceptedTransactions, RpcOptionalHeader, RpcOptionalTransaction, RpcOptionalTransactionVerboseData,
     };
+    #[test]
+    fn receipt_does_not_advance_past_conflicting_inputs_or_an_unused_dispatch() {
+        for (unused, selected, pool, present) in [(true,true,false,false), (true,false,true,false), (false,true,false,true)] {
+            assert!(check_receipt_evidence(unused,selected,pool,present).is_err());
+        }
+        for (unused, selected, pool, present) in [(true,false,false,true), (false,false,false,false), (false,true,false,false)] {
+            assert!(check_receipt_evidence(unused,selected,pool,present).is_ok());
+        }
+    }
+
     #[test]
     fn orders_and_replacements_must_share_the_receipt_generation_and_selected_clock() {
         let row = json!({"daa":"13","generation":"9007199254740993"});
