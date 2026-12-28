@@ -9243,3 +9243,7 @@ LLMarket 22484895e3 → 78588359f5 → 1b9775a2cf → 60ec533674 → 95d54742b1�
 ## 2026-12-28　統合86　市場会計・搬送・復元
 
 [統合記録](docs/maintenance/t13-rfc-implementation.md#integration-86)と[④の追加担当](docs/maintenance/t13-codex4-listing-goal.md)。LLMarket `b59b5c2695..1981328f79` のRust 99本・JS 3本、Studio `a869dd1..c76b36d` のRust 1本・TS/TSX 5本の構文と差分を静的確認。主担当と子3担当のGPT API計4件12,585トークン、推定$0.480648。採否・ハッシュは `../evidence/integrated-operations86/`。実動、型検査、ビルド、実DB、署名・支出、配備、公開発効、pushなし。REVIEW_HOLD維持。
+
+## 2026-12-28　統合87　T13の未署名候補・受賞・クライアント
+
+[実装記録](docs/maintenance/t13-rfc-implementation.md#integration-87)、[要件別集計](docs/maintenance/t13-integration-status.md#progress-87)、[全46項目への追加条件](docs/devnet/t13-market-rewards.md#market-87)。①の3コミットはRust 13本に新規回帰10件を定義。統合範囲でLLMarketのRust 71本・Python 4本・CJS 1本、StudioのRust 3本・TS/TSX 4本の構文と差分を照合した。主担当・子3担当の合成例によるGPT API review 4件完了、計6,562トークン、推定$0.241392。担当別送信ハッシュ、採否、使用量は `../evidence/integrated-operations87/` に保存。型検査、ビルド、試験実行、実DB、署名・送金、公開発効、配備、pushは行っていない。REVIEW_HOLD維持。

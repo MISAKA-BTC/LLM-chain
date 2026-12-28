@@ -2059,3 +2059,13 @@ LLMarketに② `ad2d1dc6db`、③ `cfb0b566fd`、④ `334fbad491` まで統合�
 - `115a41e2b7` と `c17d950513` で④の実装・引継ぎ、`0ef984a91c` で開設履歴を補強。`da1662db13` と `077a3f5b90` は②の `5e3d0b34a5` まで、`1981328f79` とStudio `c76b36d` は③の `eee119ed44` と `dbd4e40` まで。
 - `dd7303e270` は明示のTX拡張（Borsh 3/4）、Minimal v7、隔離ラッパーv7。網・Genesis・板をTXと日程へ結合。旧v6・旧600枠と混同しない。発行と実供給の前後、失効済み子の復元、14資源上限と同時予約を接続。資源のホスト横断集計と再試行の累積は未完。
 - [現行の上場処理](../../consensus/core/src/palw_state_v2/moe3_order/batch/venue.rs)にはv6用の欠落扱いしかない。RFC-0016 §11.7.2に従い[起動時検査](../../consensus/core/src/config/params/validation.rs)でv7を拒否。独立供給・凍結・価格帯・表示が揃うまで発効しない。[④向けの追加Goal](t13-codex4-listing-goal.md)に実検査への差替えを含める。
+
+<a id="integration-87"></a>
+## 2026-12-28　統合87　後続Job・受賞権利・復元・クライアント
+
+T13新規Genesis向けの静的照合。対象はLLMarket `984af4148e..d2ce646c82`、Studio `c76b36d..e3250e7`。[集計](t13-integration-status.md#progress-87) ／ [次回の検証](../devnet/t13-market-rewards.md#market-87)。
+
+- ① `17d89f2fb6` は通常の未署名候補で競合する手数料入力を先送りし、将来分の独立搬送入力と転送計画を照合する。`a51a69cdbf` はGC2のWork消費、復元後の元Attemptとclose・slot、非選択Minimalの全額留保を補強。[決済台帳](t13-settlement-closure-matrix.md#settlement-87)に観測項目と回帰名を記載。窓外の将来役務と最後の報酬決済は未確認。
+- ② `ba55d5c465`、`a553f715dd` を `7ff3d760c5`、`4c0c9610e2` に統合。①の `9955561a5f` で[返却先照会](../../rpc/grpc/core/src/convert/message.rs)の誤幅・不正文字を拒否。回帰は `utxo_return_address_requires_a_full_transaction_id`。[要件別の再集計](t13-recovery-review-87.md)と[引継ぎ](t13-recovery-closure-handoff.md)を照合した。追加のCourt処理や資料役務の終端判定は通常の一括反映まで未接続の箇所が残る。
+- ③ LLMarket `69ae8ea45f`、`06fb2c9d8c` とStudio `722ffc4`、`6f77a61` を統合。取消の[原本](../../rpc/core/src/market_order/cancellation.rs)、[支払予約](../../misaka/apps/cli/src/market_payout/dispatch/inventory/escrow.rs)、[受領時の再計算](../../misaka/apps/cli/src/paid_submission/falcon/outbox/receipt/estimate.rs)とStudioの表示を含む。外部履行の公開条件と実測は保留する。
+- ④の[上場受付](t13-codex4-listing-goal.md)は別作業。発効条件、供給契約、公開設定を本統合で変更していない。

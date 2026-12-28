@@ -10,9 +10,9 @@
 | 要件ID・根拠節・版 | 採択状態・対象網・受付境界 | 入力・権限・時計・上限 | 通常入口→消費先 | 保存・undo・再開 | 外部観測と拒否理由 | 回帰名と期待値 | 実装commit・判定・残件 |
 |---|---|---|---|---|---|---|---|
 | 0015/1/DAG権限 | 採択・T13新規 | 正規仕事と親状態、BFTは採否等のみ | PALW枝選択→secure_head | 同じ履歴で再構成 | 独立票による拒否を許さない | 全旧anchor入口の拒否は未照合 | 基・接続待ち。④の新規網設定と旧readerを突合 |
-| 0015/2/当選権利 | 最小検証・発効後 | 元Claim・Ticket・期限・権利 | next_award→preview→moe3_award::apply | 元予約とWorkの再照合 | 期限・席・宛先不一致を拒否 | award_cannot_outlive_either_original_deadline_or_borrow_a_sibling_window で期限超過拒否 | 基・接続待ち。④の自然当選・凍結target全分岐を突合 |
+| 0015/2/当選権利 | 最小検証・発効後 | 元Claim・Ticket・期限・権利 | next_award→preview→moe3_award::apply | 元予約とWorkの再照合 | 期限・席・宛先不一致を拒否 | award_cannot_outlive_either_original_deadline_or_borrow_a_sibling_window で期限超過拒否 | a51a69cdbf・実装確認。受付時のTicket・凍結target、元期限と選択親を再照合 |
 | 0015/3/受理伝播 | 採択・通常受理 | 署名原本と親 | producer→submit_block_call・P2P→選択 | 受理済み再送と再選択を区別 | submit応答で支払扱いしない | concurrent_ordinary_deliveries_commit_one_body_and_retry_remains_idempotent で同時再送、別原本の拒否も別途定義 | 83・実装確認。RPCとP2Pの通常受理、3peer実測は未実施 |
-| 0015/4/一回性 | 採択・並行枝 | Work・予約・消費キー | apply→moe3_award_owns_consumption | 旧枝を戻し新枝で再計算 | 別予約の消費は監視で拒否 | mdc24_gc2_issuance_restores_only_its_full_width_attempt_across_reorg で元Attemptを復元 | 基・接続待ち。RED・mergeset全組合せ |
+| 0015/4/一回性 | 採択・並行枝 | Work・予約・消費キー | apply→moe3_award_owns_consumption | 旧枝を戻し新枝で再計算 | 別予約の消費は監視で拒否 | mdc24_gc2_issuance_restores_only_its_full_width_attempt_across_reorg で元Attemptを復元 | a51a69cdbf・実装確認。別Attemptによる同Work再使用と非選択原資の解放を拒否 |
 | 0015/5/包含境界 | 繰延契約 | 受賞位置・後続Work・深度 | advance_deferred_maturity_with_gc2→settlement_candidate_with_evidence | 親の認証済み位置を再読 | 未到達は拘束継続 | candidate_only_frontier_progress_cannot_release_source で候補だけの前進拒否 | 基・実装確認 |
 | 0015/6/取消 | 元契約継続 | conviction・未払分・責任 | worker_forfeiture→原資消費 | 失権分のみ復元 | LP・役務分の過剰焼却を拒否 | worker_forfeiture_uses_one_exact_utxo_effect_and_reorg で原資復元 | 基・接続待ち。市場を含む改変deltaの両方向拒否 |
 | 0015/7・9/外部残高 | 採択・native/EVM | selected-parent・同一source | EVM再生→native決済 | 正規順の巻戻し | pendingを確定扱いしない | mergeset遅延と残高の組合せ未照合 | 基・接続待ち。②③と統合 |
@@ -33,7 +33,7 @@
 | 0015/低活動/確認探索 | 最小検証の新規原資 | 同一Final・親・取込世代・公開世代 | palw_minimal_reward_source_watch_v1 → minimal_reward_source_proof_inner_v1 | 再起動時は原本から再探索、競合時は古い探索位置を破棄 | 規則待ち、探索中、資料・容量待ち、後続不足を区別 | a_late_source_probe_never_replaces_a_newer_page_or_an_evicted_scope で後発の位置を保全 | 0d85abaf0e・実装確認 |
 | 0015/低活動/見積り | 同契約の選択済み原本 | 仕事・試行・別anchor・原期限・枝 | minimal_follow_on_watch → Projection::finish → watch_reward | 仮見積りを永続化せず、再編後は再読 | retainedGap と projectedGap を分離、観測超過時は不足量を出さない | in_flight_jobs_change_only_the_purchase_projection_and_must_be_reobserved で進行中分は確定量に含めない | 0d85abaf0e・実装確認 |
 | 0015/低活動/優先処理 | 有限の許可済み最小検証Job | 原許可の期限・件数・別々の料金上限・残量 | take_follow_on_turn → follow_on_policy → funded_fast_job | 元の署名原本、予約、支出と同一の通常処理 | 1回の巡回でJobを重複処理しない | idle_group_can_advance_but_never_repeat_or_starve_a_funded_job_turn と follow_on_capacity_never_borrows_an_earlier_payment_or_another_fee_limit で一回性と上限を照合 | 775ee2566a・実装確認 |
-| 0015/低活動/後続Job | 採択・未発効 | 独立原資・役務・上限・原期限 | funded_fast_job → follow_on、watch → matches_unissued | 共有仮予約・確定済み入力と選択親を再照合 | 未認証量・見込額を支出に使わない | marginal_authority_deducts_the_quote_and_never_borrows_a_reward で現Jobを先に控除 | 78588359f5 実装残。準備済み周期の配賦余力、担保負債、支払入力を照合。末尾までの独立原資・役務と保管は未完 |
+| 0015/低活動/後続Job | 採択・未発効 | 独立原資・役務・上限・原期限 | funded_fast_job → follow_on、watch → matches_unissued | 共有仮予約・確定済み入力と選択親を再照合 | 未認証量・見込額を支出に使わない | marginal_authority_deducts_the_quote_and_never_borrows_a_reward で現Jobを先に控除 | 17d89f2fb6・実装残。複数周期の搬送費、役務と資料計画を照合。窓外の役務・実保管と終端原資は未確認 |
 | 0015/低活動/再投資 | 最小検証の適格BFT収入 | 支払権限・実UTXO・一回キー | observe_income→observe_reinvestment→observe_spends→observe_job_payment | 支出撤回と履歴未取得を再判定 | accepted・unconfirmed・unavailableを区別 | returned_input_revokes_the_job_while_missing_history_remains_unknown で再編と不足を区別 | 基・実装確認 |
 | 0015/EXEC/暫定履歴 | 採択・発効後 | ExecutionAnchor・正規仕事 | 認証済み索引→confirmation_frontier | 失効枠は再利用禁止、suffix再生 | EXEC数・DAA単独の成熟拒否 | confirmation_counts_distinct_positive_anchors_and_later_work_only で後続限定 | 84・接続待ち。搬送履歴・重複・撤回を照合。市場の連続した保護範囲と個別の支出条件を引き続き照合 |
 | 0015/EXEC/外部履行 | TX-07は隔離P2限定 | 固有要求ID・原資・保護prefix | 要求拘束→履行前再検査 | 深いreorgでは既払い記録を維持して停止 | 未決・不明時は払出不可 | 外部受領証と再送の全経路未照合 | 基・接続待ち。隔離条件を公開へ転用しない |
@@ -77,3 +77,29 @@
 - preparedWithFees は同一役務の見積りと手数料入力対が合う周期数。explicitCarrierSequenceAtQuote は別途、現Jobと異なる搬送費入力を照合できた周期を示す。値なしの場合は根拠不足。全額不足を示さない。将来の収録、原資予約、認証、支払を保証せず、terminalFundingProven=false を維持する。
 - 回帰定義は later_jobs_cannot_reuse_the_first_exec_allocation、later_jobs_charge_each_prior_offer_and_the_current_offer_once、hidden_shadow_conflict_invalidates_only_the_future_estimate、partial_fee_scan_only_invalidates_the_unread_horizon、direct_carrier_needs_the_same_ready_sequence_and_unclaimed_input、projected_next_carrier_uses_a_separate_source_and_remaining_joint_authority。
 - [EXEC搬送の再照合](t13-settlement-dag-84.md)に別署名、複数の搬送元、依存注文の扱いを記録した。決済済み残高と外部履行は別に判定する。
+
+<a id="settlement-87"></a>
+## 統合87　受賞原資と後続Job
+
+28件中15件を実装確認、接続待ち12件、実装残1件。静的確認の対象は元IDごとの通常経路。全分岐の実動合格は未判定。
+
+- `0015/2`　[受賞要求](../../kaspad/src/palw_tb1_holder/successor_exchange/resident_mining/award.rs)から[入場時の原本](../../consensus/core/src/palw_tb1/qf1_original_carrier.rs)を照合。最小検証の資格を持つ登録は署名時のtargetでTicketを照合し、旧契約を現行targetで再抽選しない。[ブロック受付](../../consensus/src/pipeline/virtual_processor/utxo_validation.rs)は宣言額・未発行額・原資出力・親の予約・Workと確認条件を検査し、[受賞会計](../../consensus/core/src/palw_state_v2/moe3_award.rs)で発行時の参照を保持する。
+- `0015/4`　[原資要求前](../../consensus/core/src/palw_model_market_v1/moe2/award_reference.rs)にGC2の完全なAttemptとWorkの両方を検査。MOE2・MOE3のどちらが先に消費した場合も同Workの再使用を拒否する。[復元時](../../consensus/core/src/palw_state_v2/gc2_original_receipt/consumed_owner.rs)は発行行があれば元Attemptと記録対象版のclose・slotを再照合。[Coinbaseの生成と照合](../../consensus/src/processes/coinbase.rs)は支払対象のMinimal宣言で非選択BlueとREDの全額留保を確認。選択親の留保は元の宣言額以内に限る。ローカルの留保投影不整合は処理を止めて再取得する。手数料と旧契約の配分は維持。
+- 回帰追加は `only_the_selected_minimal_source_can_release_subsidy_after_a_parent_change`、`gc2_consumption_rechecks_the_issued_close_and_slot_independently_of_market_rows`。宣言と留保、選択親変更、旧枝から復元した原本を照合する。
+
+### 後続Jobの範囲
+
+[通常の未署名候補選択](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/jobs.rs)は競合する手数料対を価格照会前に除外する。同一周期内の再試行では、別workerの予約済み候補を最大16枠先読みして飛ばす。署名済み原本の再送、現用の一括予約、署名前の再照合は維持する。
+
+[見積もり](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/jobs/follow_on.rs)は、最大16枠の手数料検査と、[明示原資の先頭16点](../../kaspad/src/palw_tb1_holder/successor_exchange/funding/job_preflight/next_carrier.rs)の検査を区別する。既存拘束と今回分を含めて候補順に入力額、料金、件数、署名量を累積する。最大組合せの探索は行わない。現在の仮予約を含む共有台帳で最大48入力をまとめて再照合し、先の候補が競合したら後続の搬送見積もりを切り離す。
+
+| 観測項目 | 範囲 |
+|---|---|
+| explicitCarrierSequencesAtQuote | 現時点の原資と手数料を照合した候補列。未準備の将来周期を含み得る |
+| preparedWithExplicitCarriers | 同じ役務のReady、担保、保管・検証余力、発注権限を照合できた周期 |
+| preparedWithDeliveryPlan | さらに[資料計画](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/jobs/delivery.rs)の同一テンプレート・番号、各交代分の範囲、元の期限、競合する転送量を照合した周期。計画未設定は不明 |
+| newDepthBeyondDeliveryPlan | 上記の計画でも賄えない確認深度。認証済みWork量は別に判定 |
+
+新規回帰は `fresh_job_retry_skips_shared_holds_without_changing_sequence_or_reusing_a_trial`、`projected_job_prefix_charges_every_cost_and_rejects_held_or_replayed_inputs`、`projected_carriers_require_bounded_ordered_unique_trials_before_probing`、`projected_carriers_stop_at_first_gap_and_discard_a_failed_read`、`carrier_prefix_cannot_reassign_removed_fees_or_count_aliased_sources`、`fee_and_carrier_inventory_is_one_bounded_read`、`later_delivery_cannot_reuse_an_earlier_ordinal_or_miss_its_own_cut`。
+
+今回の署名に先立つ見積もりで、将来のUTXO・役務・資料保管・収録枠を確保しない。各発注で元の権限と実際の選択状態を再読する。後続の仕事が新しい発行債務を生む場合に、最後の決済を保証できない。terminalFundingProven=false を維持する。

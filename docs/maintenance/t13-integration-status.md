@@ -1,5 +1,23 @@
 # T13　統合状況と残件
 
+<a id="progress-87"></a>
+## 2026-12-28　統合87の静的確認
+
+LLMarket `d2ce646c82`、Studio `e3250e7`。[通常経路と残件](t13-rfc-implementation.md#integration-87) ／ [決済](t13-settlement-closure-matrix.md#settlement-87) ／ [②の照合](t13-recovery-review-87.md)。
+
+| 集計した台帳 | 対象 | 実装確認 | 実装残 | 接続待ち | 仕様決定待ち |
+|---|---:|---:|---:|---:|---:|
+| ① [TB1](t13-tb1-closure-matrix.md)・[EXEC](t13-exec-closure-matrix.md)・[決済](t13-settlement-closure-matrix.md)・[市場](t13-market-closure-matrix.md)の分解済み要件 | 81 | 62 | 3 | 16 | 0 |
+| ② [口座](t13-recovery-closure-0001.md)・[Court](t13-recovery-closure-0009.md)・[資料](t13-recovery-closure-0010.md)・[担保](t13-recovery-closure-0012.md)・[保存](t13-recovery-closure-0018.md) | 686 | 608 | 27 | 51 | 0 |
+| ③ [clients70の操作別受入表](t13-client-execution-contracts.md)のみ | 12 | 8 | 1 | 3 | 0 |
+| ④ [契約・発効の主担当10 RFC](t13-contract-closure-matrix.md) | 417 | 417 | 0 | 0 | 0 |
+| 台帳行の合計 | 1196 | 1095 | 31 | 70 | 0 |
+
+**静的確認率は1,095/1,196件（91.6%）。** RFC-0001の10件とRFC-0015の2件を接続待ちから移した。①③の範囲は分解済みの要件に限る。追加差分や引継ぎの数を件数に加算しない。実動合格と公開可否は未判定。
+
+- ①の実装残は最後のJobの原資・役務・保管、毎秒EXECの発行と制御枠、④に分担した上場受付の3件。市場の新規v7は引き続き起動保留。
+- ②の実装残27件は通常認可3、Court 14、資料8、担保1、保存1。③の実装残1件は[モデル別規則の更新](t13-client-execution-contracts.md)。全体で実装残31件、接続待ち70件。
+
 <a id="progress-86"></a>
 ## 2026-12-28　統合86の静的確認
 
