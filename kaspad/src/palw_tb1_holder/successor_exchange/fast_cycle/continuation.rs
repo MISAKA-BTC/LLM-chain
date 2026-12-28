@@ -33,6 +33,41 @@ pub(super) enum Source {
     Resume(Box<Conversation>),
 }
 
+// A connected socket owns the ordinary turn unless the pre-write phase
+// explicitly yields it. WouldBlock alone could also follow a durable debit,
+// a partial write, or a selection change.
+#[derive(Default)]
+pub(super) enum DialTurn {
+    #[default]
+    Taken,
+    Parked,
+    Expired,
+}
+
+impl DialTurn {
+    fn yields(&self, result: &io::Result<()>) -> bool {
+        match (self, result) {
+            (Self::Expired, Ok(())) => true,
+            (Self::Parked, Err(e)) => e.kind() == io::ErrorKind::WouldBlock,
+            _ => false,
+        }
+    }
+
+    pub(super) fn finish(
+        self,
+        dial: io::Result<()>,
+        current: impl FnOnce() -> io::Result<()>,
+        other: impl FnOnce() -> io::Result<bool>,
+    ) -> io::Result<()> {
+        if !self.yields(&dial) {
+            return dial;
+        }
+        current()?;
+        // An idle sibling cannot clear a parked socket's history wait.
+        if other()? { Ok(()) } else { dial }
+    }
+}
+
 // Each purpose gets its own peer lanes. The route (including full
 // round ID) is fixed before taking ownership of a stream.
 #[derive(Default)]
@@ -173,6 +208,7 @@ impl Sessions {
     // but must never advance its anchor, offset or original dispatch cut.
     fn after_read<T>(
         &mut self,
+        turn: &mut DialTurn,
         source: Source,
         tip: Hash64,
         epoch: u64,
@@ -201,6 +237,7 @@ impl Sessions {
                                 return Err(bad("duplicate outstanding private connection"));
                             }
                             *lane = Some(Box::new(dial));
+                            *turn = DialTurn::Parked;
                         }
                         _ => {}
                     }
@@ -253,6 +290,7 @@ impl ActiveWorker {
         epoch: u64,
         settings: &Settings,
         source: Source,
+        turn: &mut DialTurn,
     ) -> io::Result<()> {
         let (key, peer, address, outgoing) = match &source {
             Source::Dial(dial) => (dial.key, dial.peer, dial.address, true),
@@ -264,7 +302,7 @@ impl ActiveWorker {
         }
         let result = view::read_for_route(native, &self.params, tip, epoch, route.lease, route.sequence, route.purpose, route.round);
         let Some((source, snapshot)) = self.sessions.after_read(
-            source, tip, epoch, result,
+            turn, source, tip, epoch, result,
             |previous, next| dispatch::extends_selection(native, (previous, import), (next, epoch), resident),
             || view::current(native, tip, epoch),
         )? else { return Ok(()) };
@@ -304,11 +342,14 @@ impl ActiveWorker {
         // cutoff. A completed lookup with an expired duty retires this route.
         let result = DutyWindow::read(native, &snapshot, cycle, round).map(Some);
         let Some((source, window)) = self.sessions.after_read(
-            source, tip, epoch, result,
+            turn, source, tip, epoch, result,
             |previous, next| dispatch::extends_selection(native, (previous, import), (next, epoch), resident),
             || view::current(native, tip, epoch),
         )? else { return Ok(()) };
-        if !window.open(native)? { return Ok(()); }
+        if !window.open(native)? {
+            *turn = DialTurn::Expired;
+            return Ok(());
+        }
         let Some(channels) = self.channels(native, settings, &snapshot, purpose)? else { return Ok(()) };
         window.check(native)?;
         self.authority.round(&self.root, snapshot.point.daa_score, route.lease, claim, &round.round)?;
@@ -442,15 +483,57 @@ mod waits {
     }
 
     #[test]
+    fn only_a_confirmed_pre_write_hold_or_expiration_can_yield_the_dial_turn() {
+        use io::ErrorKind::{InvalidData, WouldBlock};
+        let wait = || Err(io::Error::from(WouldBlock));
+        let taken = |turn: DialTurn, result| turn.finish(result, || panic!("no extra lookup"), || panic!("no fallback"));
+        taken(DialTurn::Taken, Ok(())).unwrap();
+        assert_eq!(taken(DialTurn::Taken, wait()).unwrap_err().kind(), WouldBlock);
+        assert_eq!(taken(DialTurn::Parked, Err(InvalidData.into())).unwrap_err().kind(), InvalidData);
+        assert_eq!(taken(DialTurn::Expired, wait()).unwrap_err().kind(), WouldBlock);
+
+        for (turn, dial) in [(DialTurn::Parked, wait()), (DialTurn::Expired, Ok(()))] {
+            let stale = turn.finish(dial, wait, || panic!("selection changed"));
+            assert_eq!(stale.unwrap_err().kind(), WouldBlock);
+        }
+        let idle = DialTurn::Parked.finish(wait(), || Ok(()), || Ok(false));
+        assert_eq!(idle.unwrap_err().kind(), WouldBlock);
+        let bad_sibling = DialTurn::Parked.finish(wait(), || Ok(()), || Err(InvalidData.into()));
+        assert_eq!(bad_sibling.unwrap_err().kind(), InvalidData);
+    }
+
+    #[test]
+    fn dial_fallback_skips_its_round_and_preserves_the_peer_cursor() {
+        let h = Hash64::from_u64_word;
+        let lease = h(1);
+        let ids = [(h(2), true), (h(3), false)];
+        let mut turns = turns::Turns::default();
+        let (_, held, _) = turns.select(lease, ids.into_iter()).unwrap();
+        turns.advance(lease, held, 7);
+        for (turn, dial) in [(DialTurn::Parked, Err(io::ErrorKind::WouldBlock.into())), (DialTurn::Expired, Ok(()))] {
+            let mut called = false;
+            turn.finish(dial, || Ok(()), || {
+                called = true;
+                let next = turns.select_available(lease, ids.into_iter(), |index| ids[index].0 != held);
+                assert_eq!(next, Some((1, h(3), 0)));
+                Ok(true)
+            }).unwrap();
+            assert!(called);
+        }
+        assert_eq!(turns.select(lease, ids.into_iter()), Some((0, held, 7)));
+    }
+
+    #[test]
     fn connected_vote_keeps_its_permit_and_cut_across_a_view_wait() {
         let mut sessions = Sessions::default();
         let began = Instant::now();
         let (dial, mut receiver) = connected(1, began);
         let key = dial.key;
+        let mut turn = DialTurn::default();
         let pending = sessions.after_read::<()>(
-            Source::Dial(dial), key.tip, key.import, Err(io::ErrorKind::WouldBlock.into()), |_, _| panic!(), || Ok(()),
+            &mut turn, Source::Dial(dial), key.tip, key.import, Err(io::ErrorKind::WouldBlock.into()), |_, _| panic!(), || Ok(()),
         );
-        assert_eq!(pending.err().unwrap().kind(), io::ErrorKind::WouldBlock);
+        assert!(turn.yields(&pending.map(|_| ())));
         assert!(sessions.waiting_for_view(1));
         assert!(!sessions.waiting_for_view(2));
         let (other, _peer) = dialogue(1, 2, began + Duration::from_secs(30));
@@ -458,7 +541,7 @@ mod waits {
         assert!(matches!(sessions.take(|_| true), Some(Source::Resume(_))));
         let source = sessions.take(|_| true).unwrap();
         let Some((Source::Dial(dial), ())) =
-            sessions.after_read(source, key.tip, key.import, Ok(Some(())), |_, _| panic!(), || panic!()).unwrap()
+            sessions.after_read(&mut DialTurn::default(), source, key.tip, key.import, Ok(Some(())), |_, _| panic!(), || panic!()).unwrap()
         else { panic!() };
         assert_eq!(dial.key.route.id().unwrap(), key.route.id().unwrap());
         assert_eq!((dial.key.vote, dial.key.claim), (key.vote, key.claim));
@@ -487,7 +570,7 @@ mod waits {
         for next in [h(10), h(11), h(12)] {
             let mut checked = false;
             let result = sessions.after_read::<()>(
-                source, next, key.import, Err(io::ErrorKind::WouldBlock.into()),
+                &mut DialTurn::default(), source, next, key.import, Err(io::ErrorKind::WouldBlock.into()),
                 |old, tip| {
                     assert_eq!((old, tip), (h(10), next));
                     checked = true;
@@ -506,7 +589,7 @@ mod waits {
         }
         // A fork at the next lookup cannot reuse the parked connection.
         let result = sessions.after_read::<()>(
-            source, h(14), key.import, Err(io::ErrorKind::WouldBlock.into()),
+            &mut DialTurn::default(), source, h(14), key.import, Err(io::ErrorKind::WouldBlock.into()),
             |old, _| { assert_eq!(old, h(10)); Ok(false) }, || panic!(),
         );
         assert_eq!(result.err().unwrap().kind(), io::ErrorKind::WouldBlock);
@@ -529,7 +612,7 @@ mod waits {
             let start = [TAG.as_slice(), &body[..1]].concat();
             item.stream.write_all(&start).unwrap();
             let result = sessions.after_read::<()>(
-                Source::Resume(Box::new(item)), h(11), 7, Err(io::ErrorKind::WouldBlock.into()),
+                &mut DialTurn::default(), Source::Resume(Box::new(item)), h(11), 7, Err(io::ErrorKind::WouldBlock.into()),
                 |_, _| match case { 0 => panic!(), 1 => Err(io::ErrorKind::WouldBlock.into()), _ => Ok(true) },
                 || if case == 2 { Err(io::ErrorKind::WouldBlock.into()) } else { Ok(()) },
             );
@@ -589,11 +672,13 @@ mod waits {
                 drop(dial);
                 Connected::for_test(key, 2, addr, Err(io::ErrorKind::ConnectionRefused.into()), began)
             } else { dial };
+            let mut turn = DialTurn::default();
             let result = sessions.after_read::<()>(
-                Source::Dial(dial), tip, epoch, Err(error.into()), |_, _| Ok(false),
+                &mut turn, Source::Dial(dial), tip, epoch, Err(error.into()), |_, _| Ok(false),
                 || if case == 4 { Err(WouldBlock.into()) } else { Ok(()) },
             );
-            assert_eq!(result.err().unwrap().kind(), error);
+            assert_eq!(result.as_ref().err().unwrap().kind(), error);
+            assert_eq!(turn.yields(&result.map(|_| ())), case >= 5);
             if case >= 5 {
                 assert!(sessions.waiting_for_view(2));
                 let now = if case == 5 { began + super::super::super::dealer_routes::SOCKET_TIMEOUT } else { began };
@@ -620,12 +705,14 @@ mod waits {
         let (second, _other) = dialogue(1, 1, cut);
         sessions.put(second).unwrap();
         let first = sessions.take(|_| true).unwrap();
-        let wait = sessions.after_read::<()>(first, key.tip, key.import, Err(io::ErrorKind::WouldBlock.into()), |_, _| panic!(), || Ok(()));
-        assert_eq!(wait.err().unwrap().kind(), io::ErrorKind::WouldBlock);
+        let mut turn = DialTurn::default();
+        let wait = sessions.after_read::<()>(&mut turn, first, key.tip, key.import, Err(io::ErrorKind::WouldBlock.into()), |_, _| panic!(), || Ok(()));
+        assert_eq!(wait.as_ref().err().unwrap().kind(), io::ErrorKind::WouldBlock);
+        assert!(!turn.yields(&wait.map(|_| ())));
         let Some(Source::Resume(other)) = sessions.take(|_| true) else { panic!() };
         assert_eq!(other.key.route.purpose, 1);
         let source = sessions.take(|_| true).unwrap();
-        let Some((Source::Resume(mut resumed), ())) = sessions.after_read(source, key.tip, key.import, Ok(Some(())), |_, _| panic!(), || panic!()).unwrap()
+        let Some((Source::Resume(mut resumed), ())) = sessions.after_read(&mut DialTurn::default(), source, key.tip, key.import, Ok(Some(())), |_, _| panic!(), || panic!()).unwrap()
         else { panic!() };
         assert_eq!(resumed.key.claim, key.claim);
         assert_eq!(resumed.key.route.id().unwrap(), key.route.id().unwrap());
@@ -654,7 +741,7 @@ mod waits {
             let mut sessions = Sessions::default();
             let (item, _receiver) = dialogue(0, 2, cut);
             let result = sessions.after_read::<()>(
-                Source::Resume(Box::new(item)), Hash64::from_u64_word(tip), import, Err(kind.into()), |_, _| Ok(false),
+                &mut DialTurn::default(), Source::Resume(Box::new(item)), Hash64::from_u64_word(tip), import, Err(kind.into()), |_, _| Ok(false),
                 || if current { Ok(()) } else { Err(WouldBlock.into()) },
             );
             assert_eq!(result.err().unwrap().kind(), kind);

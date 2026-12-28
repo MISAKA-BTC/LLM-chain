@@ -290,7 +290,7 @@ impl ActiveWorker {
         view::current(native, tip, epoch)?;
         let authority = &self.authority.terms;
         let reserved = self.authority.reserved_leases();
-        let selected = leases
+        let selected: std::collections::BTreeSet<_> = leases
             .iter()
             .filter(|r| {
                 round_window::service_turn(
@@ -317,24 +317,47 @@ impl ActiveWorker {
         // One existing conversation and one ordinary scheduling turn.
         // A slow peer never monopolizes subsequent cycle preparation.
         let resumed = match self.sessions.take(|k| k.import == epoch && selected.contains(&k.route.lease)) {
-            Some(source) => self.resume_private(native, tip, epoch, settings, source),
+            Some(source) => self.resume_private(native, tip, epoch, settings, source, &mut continuation::DialTurn::default()),
             None => Ok(()),
         };
-        if let Some(connected) = self.dials.take(|_| true) {
-            let dial = self.resume_private(native, tip, epoch, settings, continuation::Source::Dial(connected));
-            return turns::combine([resumed, dial]);
-        }
+        let scheduled = if let Some(connected) = self.dials.take(|_| true) {
+            let round = connected.key.route.round;
+            let mut turn = continuation::DialTurn::default();
+            let dial = self.resume_private(native, tip, epoch, settings, continuation::Source::Dial(connected), &mut turn);
+            turn.finish(dial, || view::current(native, tip, epoch), || {
+                self.poll_selected(native, tip, epoch, settings, &selected, Some(round))
+            })
+        } else {
+            self.poll_selected(native, tip, epoch, settings, &selected, None).map(|_| ())
+        };
+        turns::combine([resumed, scheduled])
+    }
+
+    fn poll_selected(
+        &mut self,
+        native: &dyn ConsensusApi,
+        tip: Hash64,
+        epoch: u64,
+        settings: &Settings,
+        selected: &std::collections::BTreeSet<Hash64>,
+        excluded: Option<Hash64>,
+    ) -> io::Result<bool> {
         let mut last = self.last_lease;
         let mut reads = turns::LeaseReads::default();
         let mut windows = turns::LeaseReads::default();
-        let result = turns::visit(&selected, &mut last, |lease| {
+        let mut acted = false;
+        let result = turns::visit(selected, &mut last, |lease| {
             let snapshot = view::read_for_poll(native, &self.params, tip, epoch, lease);
-            reads.probe(snapshot, || view::current(native, tip, epoch), |snapshot| {
-                self.poll_lease(native, settings, lease, snapshot.as_ref(), &mut windows)
-            })
+            acted = reads.probe(snapshot, || view::current(native, tip, epoch), |snapshot| {
+                self.poll_lease(native, settings, lease, snapshot.as_ref(), &mut windows, excluded)
+            })?;
+            // The dial already used one lookup. Give only one more lease
+            // and one different round a chance, even if they are idle.
+            Ok(acted || excluded.is_some())
         });
         self.last_lease = last;
-        turns::combine([resumed, result, reads.finish(), windows.finish()])
+        turns::combine([result, reads.finish(), windows.finish()])?;
+        Ok(acted)
     }
 
     fn poll_lease(
@@ -344,6 +367,7 @@ impl ActiveWorker {
         lease: Hash64,
         snapshot: Option<&FastCycleSnapshotV1>,
         windows: &mut turns::LeaseReads,
+        excluded: Option<Hash64>,
     ) -> io::Result<bool> {
         let Some((snapshot, seat)) = snapshot.and_then(|s| self.seat(s).map(|seat| (s, seat))) else {
             let _ = self.short_replies.take_if(|key| key.route.lease == lease);
@@ -367,7 +391,11 @@ impl ActiveWorker {
             let obligation = round.freeze.is_some() || cycle.review.is_some() || cycle.queue.is_some() || !cycle.offers.is_empty();
             (round.round.id(), obligation)
         });
-        let Some(first) = self.turns.select(lease, candidates()) else { return Ok(false) };
+        let first = match excluded {
+            Some(id) => self.turns.select_available(lease, candidates(), |i| rounds[i].2.round.id() != id),
+            None => self.turns.select(lease, candidates()),
+        };
+        let Some(first) = first else { return Ok(false) };
         let peers = self.peers(settings, snapshot, seat)?;
         // An idle round must not take the sole transfer opportunity from a
         // different round. Probe at most one other candidate. No retry after
@@ -398,7 +426,7 @@ impl ActiveWorker {
                 Ok(result? || !snapshot.lease.lease.independent())
             })?;
             if acted { return Ok(true); }
-            if attempt == 1 {
+            if excluded.is_some() || attempt == 1 {
                 break;
             }
             view::current(native, snapshot.tip, snapshot.import_epoch)?;
