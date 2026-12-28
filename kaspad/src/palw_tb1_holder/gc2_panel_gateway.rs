@@ -1,5 +1,5 @@
 //! Independent selected P2 replay. The operator need not hold any TB1 dealer seat.
-use super::gateway_delivery::{Delivery, prepare};
+use super::gateway_delivery::{Delivery, Publication, prepare};
 use super::*;
 use kaspa_consensus_core::Hash64;
 
@@ -100,6 +100,7 @@ impl Gateway {
         kaspa_consensus_core::palw_fast_worker_v1::current(native, tip, epoch)?;
         lane.save(&self.root, self.profile, tip, next)?;
         for slot in slots {
+            let publication = Publication::capture(native, tip, epoch)?;
             let Some(vote) = self.authority.poll(native, params, tip, slot, &self.root)? else {
                 continue;
             };
@@ -107,7 +108,7 @@ impl Gateway {
             frame.extend_from_slice(self.profile.as_byte_slice());
             frame.extend_from_slice(slot.as_byte_slice());
             borsh::to_writer(&mut frame, &vote)?;
-            return prepare(&self.root, &self.collectors, frame, native, tip, epoch, |_| {
+            return prepare(&self.root, &self.collectors, frame, native, publication, |_| {
                 self.authority.reserve_send(&self.root, self.profile, slot, &vote, kaspa_core::time::unix_now())
             });
         }

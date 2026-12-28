@@ -679,7 +679,7 @@ impl AsyncService for HolderService {
                     }
                 }
                 if let Some(delivery) = delivery {
-                    if let Err(e) = delivery.send(&self.manager).await {
+                    if let Err(e) = delivery.send(&self.manager, instance).await {
                         warn!("[palw-tb1-holder] gateway delivery: {e}");
                     }
                 }

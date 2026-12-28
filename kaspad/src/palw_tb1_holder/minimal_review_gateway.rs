@@ -1,6 +1,6 @@
 //! A replay requires a selected role allocation. Gate C is queried only
 //! for compatibility with contracts that actually carry that allocation.
-use super::gateway_delivery::{Delivery, prepare};
+use super::gateway_delivery::{Delivery, Publication, prepare};
 use super::*;
 use kaspa_consensus_core::{
     Hash64, palw_minimal_review_v1::{MinimalCandidateSetV1, ReviewRoleV1}, palw_state_v2::PalwChainStateV2,
@@ -160,6 +160,7 @@ impl Gateway {
             // The probe authorizes nothing. The ordinary worker rereads the
             // selected seat, clocks, signed policy and exact journal bytes.
             for role in roles? {
+                let publication = Publication::capture(native, tip, epoch)?;
                 let vote = match self.authority.poll_minimal(native, params, tip, claim, role, &self.root)? {
                     MinimalReviewPoll::Pending => continue,
                     MinimalReviewPoll::Mismatch { diagnostic, first_observation, persistence_error } => {
@@ -179,7 +180,7 @@ impl Gateway {
                     MinimalReviewPoll::Approved(vote) => vote,
                 };
                 let frame = super::minimal_wire::Kind::Approval.encode(&vote.payload, 0)?;
-                if let Some(work) = prepare(&self.root, &self.collectors, frame, native, tip, epoch, |bytes| {
+                if let Some(work) = prepare(&self.root, &self.collectors, frame, native, publication, |bytes| {
                     self.authority.reserve_minimal_send(&self.root, bytes, kaspa_core::time::unix_now())
                 })? {
                     return Ok(Some(work));
