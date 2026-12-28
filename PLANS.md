@@ -9170,3 +9170,7 @@ Rust 14ファイル、+836/−115、新規回帰定義16件。構文解析と差
 [実装と統合経緯](docs/maintenance/t13-rfc-implementation.md#integration-80) ／ [実証引継ぎ](docs/devnet/t13-market-rewards.md#market-80)。LLMarket `775ee2566a`、Studio `ee743ab`。③の固定済み `4a58421d82` と `10e9de4` を統合した。②④の進行中の変更と③の後続作業は別管理。
 
 統合79からの差分はLLMarket Rust 67ファイル、新規回帰定義47件、削除なし。Studio Rust 5、TS/TSX 11ファイル。構文と差分、CJS 1件の構文を確認。型検査、ビルド、試験実行、実DB、ノード、署名、支出、公開発効、配備、pushは行っていない。主担当と子担当3名のGPT API reviewは合成例4件完了。入力916、出力5,776（推論1,526を含む）、計6,692トークン、推定USD 0.238368。採否と個別の送信ハッシュは `../evidence/integrated-operations80/notes.md` から参照。
+
+## 2026-12-28　統合80後の②④への追加Goal
+
+[②の復元・精算](docs/maintenance/t13-codex2-closure-goal.md)と[④の契約・発効](docs/maintenance/t13-codex4-closure-goal.md)を既存作業の継続用に改訂。[共通条件と競合](docs/maintenance/t13-rfc-closure.md#handoff-80)に① `c465013d89`、② `5493c1c009`、④ `1196ed0017` の静的照合を記録。②④間のFalconの競合2箇所は未解消。指示書のみ、実マージ・実行・公開操作・他チャットへの送信なし。合成例のGPT API review 4件、入力835、出力5037（推論894を含む）、計5872トークン、推定USD 0.208160。採否は `../evidence/integrated-operations81/notes.md`。

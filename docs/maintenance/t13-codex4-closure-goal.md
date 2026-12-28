@@ -6,9 +6,18 @@ LLMarket T13新規Genesisで、RFC-0002・0003・0004・0005・0007・0008・001
 
 ## 開始位置と並行作業
 
-- 統合元 `/Users/wata/.codex/worktrees/llmarket-t13-integrated/LLMarket`。本指示書を含む最新 `codex/t13-integrated` から `codex/t13-contract-closure`、専用 `/Users/wata/.codex/worktrees/llmarket-t13-contract-closure/LLMarket` を作成する。既存の場合は担当・差分を確認。旧作業を保全する。
+- 専用作業先 `/Users/wata/.codex/worktrees/llmarket-t13-contract-closure/LLMarket`、`codex/t13-contract-closure`。確認時点の先端は `1196ed0017`。その後のコミットと未コミット差分を保全し、現在の続きから進める。新規分岐・巻戻し・再実装は不要。統合先は `/Users/wata/.codex/worktrees/llmarket-t13-integrated/LLMarket` の `codex/t13-integrated`。
 - [初期登録と初回配賦](t13-model-first-exec-handoff.md)、[QF1](t13-qf1-eligibility-handoff.md)、[creditと成熟](t13-credit-finality-handoff.md)、[3網の起動・発効](t13-launch-readiness-handoff.md)、[採掘と決済](t13-mining-cycle-handoff.md)を開始点にする。既存の入口を最新ソースの実際の呼出元から確認する。
 - 子担当Aは実行契約とTicket、Bは資格・モデル停止、CはG14・credit・失権を分担する。④自身が網ごとの発効条件と全20行の照合、共通の版選択、統合を受け持つ。
+
+## 統合80以降の優先作業
+
+[共通の受渡しと集計](t13-rfc-closure.md#handoff-80)を適用する。②と競合したFalconの適用表と期待値を先に確定し、共通判定と2呼出元は②に一本化する。以下は着手順。後述の全範囲を維持し、既に直った項目は最新コードで消費先と回帰を照合する。
+
+1. **TB1の通常経路**　担当台帳 `t13-contract-closure-role.md` の§9.2・9.4.2・9.5・9.6を再点検する。初回と後継で同じ選択辺の情報を①のholderが取得できるようにする。候補・控えの意思、委任、役務資格、署名済み日程、通常開始・再提示・期限後復旧の適用版と排他的終端を照合する。②の消費記録と①の再提示で同じキーを使う。現在の容量検査と将来枠の予約成立を区別し、未承認の公開値や隔離用権限は補わない。
+2. **認証量から後続Jobまで**　`t13-contract-closure-quantity.md` を基に、標準G14・繰延GC2・最小GC2の対象Claim、Ticket、選択親、認証済み深度・Work、不足量、元期限を①の資金計画に渡す。探索途中、進行中Job、Heartbeatを確定量に含めない。②のCourt・後発反証・再編から資格撤回と再判定までを追う。最終Jobの原資と発注判断は①が担当する。
+3. **3網の適用版**　GC2 annex・PXE2・SCHEDULE・取引予算を同じGenesisと発効履歴で照合する。制御枠を維持し、未確定値、別網、履歴欠落を区別する。MDC-24、MOE3、上場から連続板、Slash、Falcon、モデル停止の前後で既存債務が元契約に残ることを回帰化する。承認済み設定を受けた通常経路と未承認設定の拒否を対にする。
+4. **残件の再判定**　実行・モデル・認証の各台帳と0013・0020を照合し、0005など複数担当の境界で重複・漏れを取り除く。①の通常worker、②の復元、③の表示で版や拒否理由が異なる場合、担当の設定解決・契約選択・消費先を修正し、共有箇所は担当間で接続を確認する。
 
 ## 実装する範囲
 
