@@ -181,6 +181,11 @@ pub fn observe(
         "expiryPolicy":terms.expiry_policy
     });
     let comparison = json!({
+        "geometry":{
+            "seedTokens":kaspa_consensus_core::palw_gc2::runtime::SEED_TOKENS,
+            "jobTokens":registration.job_tokens,"decodeTokens":registration.decode_tokens,
+            "maxPositions":registration.max_positions,"maxLeaves":registration.max_leaves.to_string()
+        },
         "currentArtifact":current_artifact, "retainedDecision":retained.map(|d|decision(accepted,d)),
         "currentDecision":current.map(|(block,d)|decision(block,d)),"currentRule":current_rule,
         "currentConflict":conflict,"stopped":stopped,"retired":retired,"miningAuthorized":mining,

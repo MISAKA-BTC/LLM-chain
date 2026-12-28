@@ -1256,7 +1256,22 @@ fn prepare_reserved<P: Into<Option<Hash64>>>(
         "fundsCommitted":false,"difficultySnapshot":difficulty,"targetHex":faster_hex::hex_string(&target),
         "executorActor":kaspa_consensus_core::palw_tb1::panel_reply_carrier::actor_id(&owner_public),
         "requiresPanelPayees":requires_panel_payees,"ticketQualifiedPanel":ticket_qualified_panel});
-    if let Some(contract) = execution_contract { report["executionContract"] = contract; }
+    if let Some(mut contract) = execution_contract {
+        // gc2_registration_preimage has already derived the native terms
+        // from the opened class, base and frame. This checks input geometry,
+        // not the correctness of a later inference or a custom backend.
+        let Qf1Use::RegisteredHex64 { decoder, .. } = mode else { return Err("GC2 requires HEX64".into()); };
+        let tokens = u32::try_from(job_tokens.len())?;
+        let required = decoder.required_trace_capacity(tokens, true);
+        if !decoder.accepts_exec(vocab, max_positions, tokens, request.decode_limit) || required > request.max_leaves {
+            return Err("ContractBindingMismatch: decoder does not fit the registered trace".into());
+        }
+        contract["nativePreview"] = serde_json::json!({
+            "termsDerived":true,"requiredLeaves":required.to_string(),
+            "reservedBytes":reserved_material_bytes.ok_or("missing GC2 material reservation")?.to_string()
+        });
+        report["executionContract"] = contract;
+    }
     if let Some(preview) = funding_preview { report["fundingAtParent"] = preview; }
     if let Some(preview) = p2_demand {
         report["p2ReservationDemand"] = serde_json::to_value(preview)?;
