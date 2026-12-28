@@ -183,7 +183,7 @@ fn position(state: &PalwChainStateV2, chain: &[u8; 64], m: Manifest, p: SplitFil
     }
 }
 
-fn judge_native_v1(
+pub(crate) fn judge_native_v1(
     chain: &[u8; 64],
     state: &PalwChainStateV2,
     origin: &Block,

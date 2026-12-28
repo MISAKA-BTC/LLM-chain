@@ -25,6 +25,17 @@ pub(crate) fn matches_source(route: &PalwKernelRouteStateV1, source: &super::Ori
         || source.reservation != reference.reservation
         || crate::palw_gc2::container_attempt_label(source.subject.attempt) != reference.attempt
     { return Err(invalid()); }
+    // Some archive readers reconstruct the reference from the Original
+    // itself. Independently check the retained issue against that reference,
+    // including a versioned close/slot after the market retry was retired.
+    // This also protects immediate reads between a reorg and the next scan.
+    use super::super::moe3_award::{IssuedFunding, row};
+    if let Some(bytes) = route.aux.get(&(TABLE, row(b'U', reference.claim.as_byte_slice()))) {
+        let issued: IssuedFunding = borsh::from_slice(bytes)?;
+        if issued.attempt != reference.attempt || issued.expiry_close_slot.is_some_and(|pair| pair != (reference.close, reference.slot)) {
+            return Err(invalid());
+        }
+    }
     let Some(raw) = route.aux.get(&(TABLE, key(source.subject.attempt))) else { return Ok(false) };
     if raw.len() != 128 { return Err(invalid()); }
     let owner: (Hash64, Hash64) = borsh::from_slice(raw)?;
@@ -100,6 +111,17 @@ mod tests {
         legacy.check_parent_unspent(&state).unwrap();
         state.private_moe2_attempt_uses.insert(label, h(89));
         assert!(legacy.check_parent_unspent(&state).is_err());
+        gc2.check_parent_unspent(&state).unwrap();
+        // A sibling award with a distinct attempt can own the same Work.
+        // Replacing the selected branch must remove only the active owner's guard.
+        let work = source.subject.work_key;
+        state.private_moe2_work_uses.insert(work, h(90));
+        assert!(gc2.check_parent_unspent(&state).is_err());
+        state.private_moe2_work_uses.remove(&work);
+        let work_row = (TABLE, super::super::super::moe3_award::row(b'w', work.as_byte_slice()));
+        state.kernel_route.as_mut().unwrap().aux.insert(work_row.clone(), borsh::to_vec(&h(91)).unwrap());
+        assert!(gc2.check_parent_unspent(&state).is_err());
+        state.kernel_route.as_mut().unwrap().aux.remove(&work_row);
         gc2.check_parent_unspent(&state).unwrap();
         let wrong_slot = Moe2AwardReference { slot: 4, ..gc2 };
         assert!(wrong_slot.check_parent_unspent(&state).is_err());

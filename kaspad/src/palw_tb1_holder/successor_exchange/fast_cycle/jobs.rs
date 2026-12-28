@@ -280,6 +280,25 @@ fn source_slots(start: u64, count: u64) -> impl Iterator<Item = u64> {
     (start..count).chain(0..start).take(64)
 }
 
+// A competing worker may already own several adjacent fee pairs. Probe
+// only a bounded prefix of the same unsigned sequence before the retry.
+// This is an exclusion hint. Never select, reserve or sign from this list.
+fn busy_alternatives(
+    tried: u64, slots: u64, mut available: impl FnMut(u64) -> bool,
+) -> io::Result<Vec<u64>> {
+    let slot = tried.checked_rem(slots).ok_or_else(|| bad("empty Job slot range"))?;
+    let first = tried - slot;
+    let mut busy = Vec::new();
+    for next in source_slots((slot + 1) % slots, slots).take(16) {
+        let ordinal = first.checked_add(next).ok_or_else(|| bad("Job retry ordinal overflow"))?;
+        if ordinal == tried || available(ordinal) {
+            break;
+        }
+        busy.push(ordinal);
+    }
+    Ok(busy)
+}
+
 impl JobSource {
     pub(super) fn protects_source(&self, point: TransactionOutpoint) -> bool {
         self.terms.original_fee_inputs.contains(&point)
@@ -508,6 +527,18 @@ impl JobSource {
         admission: &mut IntakeClock, funding: Option<&JobFunding<'_>>, skip: Option<u64>,
     ) -> io::Result<Option<(Trial, Option<measurement::Probe>)>> {
         view::current(native, tip, epoch)?;
+        // Keep cross-host wallet reads outside the native schedule reader.
+        // Reopen the same intake view below before using any of these hints.
+        let busy = match (skip, funding, &self.minimal) {
+            (Some(tried), Some(payer), Some(template)) if admission.candidate_daa().is_some() => {
+                busy_alternatives(tried, self.terms.jobs_per_cycle, |ordinal| {
+                    let index = ordinal as usize;
+                    !self.trials.contains_key(&ordinal)
+                        && payer.available_fee_pair(self.terms.original_fee_inputs[index], template.review_fee_inputs[index])
+                })?
+            }
+            _ => Vec::new(),
+        };
         let mut proposal = None;
         let mut called = false;
         native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
@@ -572,7 +603,7 @@ impl JobSource {
                     self.progress.active().slots[index] = (slot + 1) % count;
                     let ordinal = ordinal(self.terms.first_sequence, self.terms.end_sequence_exclusive,
                         self.terms.jobs_per_cycle, sequence, slot)?;
-                    if skip == Some(ordinal) || self.trials.contains_key(&ordinal) { continue; }
+                    if skip == Some(ordinal) || busy.contains(&ordinal) || self.trials.contains_key(&ordinal) { continue; }
                     let review = self.minimal.as_ref().map(|m| (m.review_fee_inputs[ordinal as usize], m.review.fee_maximum_sompi));
                     // A virtual-only pair cannot pass the payer's selected-input
                     // check. Skip it before spending either expensive price probe.
@@ -693,7 +724,16 @@ impl JobSource {
             let Some((mut candidate, probe)) = self.next_draft(params, native, tip, epoch, &mut admission, funding.as_deref(), skipped)?
                 else { return Ok(None) };
             observation = probe;
-            if let Some((daa, message)) = self.price_draft(root, authority, params, native, tip, epoch, admission, &mut candidate)? {
+            // A selected coin can still be held in another worker's journal.
+            // Avoid pricing a blocked unsigned slot. The ordinary quote and
+            // atomic acquire below remain mandatory even after a free read.
+            let available = match (funding.as_deref(), candidate.offer.review) {
+                (Some(payer), Some(review)) if resident => {
+                    payer.available_fee_pair(candidate.offer.original_fee.input, review.fee_input)
+                }
+                _ => true,
+            };
+            if available && let Some((daa, message)) = self.price_draft(root, authority, params, native, tip, epoch, admission, &mut candidate)? {
                 let budget = self.projected_budget(&candidate)?;
                 let review_budget = self.review_budget(&candidate)?;
                 let quoted = match funding.as_deref_mut() {
@@ -702,12 +742,13 @@ impl JobSource {
                         |p| protected.contains(&p) || self.protects_source(p))?,
                     None => true,
                 };
-                if quoted && (!resident || delivery::ready(root, self, &candidate, daa)) {
-                    // A later sequence's missing input cannot veto a real, independent
-                    // Job. The current quote, payer and all native holds are mandatory.
-                    let forecast = funding.as_deref().map(|payer| {
-                        self.forecast(params, native, &candidate, authority, daa, &message, payer, protected)
-                    });
+                // Prepare the optional projection before checking the single shared
+                // delivery inventory. An unknown projection cannot veto this Job.
+                let mut forecast = funding.as_deref().filter(|_| quoted).map(|payer| {
+                    self.forecast(params, native, &candidate, authority, daa, &message, payer, protected)
+                });
+                let plan = forecast.as_mut().and_then(|result| result.as_mut().ok());
+                if quoted && (!resident || delivery::ready(root, self, &candidate, daa, plan)) {
                     if let Some(payer) = &funding { payer.recheck(native, &candidate.offer)?; }
                     match resources::acquire(root, params, native, tip, epoch, authority.id(), &candidate, funding.as_deref(), daa) {
                         Ok(attempt) => {
@@ -731,7 +772,7 @@ impl JobSource {
                     p.report(&candidate, Some(if quoted { "resourceOrDeliveryWait" } else { "carrierQuoteWait" }));
                 }
             } else if let Some(p) = observation {
-                p.report(&candidate, Some("pricingOrAdmissionWait"));
+                p.report(&candidate, Some(if available { "pricingOrAdmissionWait" } else { "feePairHeldOrUnavailable" }));
             }
             // A priced draft that lost the last shared slot cannot lend
             // its payer or input to the signed lane later in this turn.
@@ -1315,6 +1356,20 @@ mod tests {
             assert_eq!(job_fees_ready(&coins, &params, at, &key, (a, 10), Some((stale, 10)), FeeView::Virtual, |_| false)
                 .unwrap_err().kind(), io::ErrorKind::WouldBlock);
         }
+    }
+
+    #[test]
+    fn fresh_job_retry_skips_shared_holds_without_changing_sequence_or_reusing_a_trial() {
+        assert_eq!(busy_alternatives(8, 5, |n| n == 6).unwrap(), vec![9, 5]);
+        assert_eq!(busy_alternatives(8, 5, |_| false).unwrap(), vec![9, 5, 6, 7]);
+        assert!(busy_alternatives(8, 5, |_| true).unwrap().is_empty());
+        assert!(busy_alternatives(1, 1, |_| unreachable!()).unwrap().is_empty());
+        assert!(busy_alternatives(1, 0, |_| unreachable!()).is_err());
+        assert!(busy_alternatives(u64::MAX, 3, |_| false).is_err());
+        let busy = busy_alternatives(127, 128, |_| false).unwrap();
+        assert_eq!(busy, (0..16).collect::<Vec<_>>());
+        let next = source_slots(0, 128).find(|n| !busy.contains(n));
+        assert_eq!(next, Some(16));
     }
 
     #[test]

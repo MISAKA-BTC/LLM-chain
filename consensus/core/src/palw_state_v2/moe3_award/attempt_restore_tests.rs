@@ -123,3 +123,41 @@ fn mdc24_gc2_issuance_restores_only_its_full_width_attempt_across_reorg() {
     bad.aux.insert((TABLE, binding), borsh::to_vec(&IssuedFunding { attempt: other, ..funding }).unwrap());
     assert!(restore(&bad).is_err());
 }
+
+
+#[test]
+fn gc2_consumption_rechecks_the_issued_close_and_slot_independently_of_market_rows() {
+    let h = Hash64::from_u64_word;
+    let mut route = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h(41), h(42)), None, Default::default());
+    let manifest = original::forfeiture_manifest_fixture();
+    let claim = original::install_forfeiture_source(&mut route, &manifest, h(7), 3, h(81), h(31), h(5), 30);
+    let source = gc2::read_source(&route, claim).unwrap().unwrap();
+    let work = source.subject.work_key;
+    let attempt = crate::palw_gc2::container_attempt_label(source.subject.attempt);
+    let reference = Moe2AwardReference { claim, attempt, close: h(7), slot: 3, reservation: h(81) };
+    let consumed = [gc2::CONSUMED_ATTEMPT, source.subject.attempt.as_byte_slice()].concat();
+    route.aux.insert((TABLE, consumed), borsh::to_vec(&(claim, work)).unwrap());
+    route.aux.insert((TABLE, row(b'w', work.as_byte_slice())), borsh::to_vec(&claim).unwrap());
+    let issued = IssuedFunding {
+        outpoint: crate::tx::TransactionOutpoint::new(h(58), 0), output_value: 103, attempt, source_daa: 35,
+        expiry_close_slot: Some((reference.close, reference.slot)),
+    };
+    let key = (TABLE, row(b'U', claim.as_byte_slice()));
+    let mut state = PalwChainStateV2::genesis();
+    state.kernel_route = Some(route);
+    let mut wrong_attempt = attempt;
+    wrong_attempt[0] ^= 1;
+    for other in [
+        IssuedFunding { expiry_close_slot: Some((h(8), 3)), ..issued },
+        IssuedFunding { expiry_close_slot: Some((h(7), 4)), ..issued },
+        IssuedFunding { attempt: wrong_attempt, ..issued },
+    ] {
+        state.kernel_route.as_mut().unwrap().aux.insert(key.clone(), borsh::to_vec(&other).unwrap());
+        assert!(state.moe3_award_owns_consumption(reference, work).is_err());
+    }
+    // Undo restores the original binding, including contracts predating the expiry field.
+    for good in [issued, IssuedFunding { expiry_close_slot: None, ..issued }] {
+        state.kernel_route.as_mut().unwrap().aux.insert(key.clone(), borsh::to_vec(&good).unwrap());
+        assert!(state.moe3_award_owns_consumption(reference, work).unwrap());
+    }
+}

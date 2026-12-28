@@ -24,7 +24,9 @@
 
 `f6e081b36b` の [選択原本](../../misaka/palw/remote/src/delivery/runtime/selected.rs)・[配送予約](../../misaka/palw/remote/src/delivery/runtime/booking.rs)・[Job予約](../../kaspad/src/palw_tb1_holder/successor_exchange/funding/job_resources.rs) は統合①の `resident-job-delivery-v1.json` を共有する。[0010の実行手順](t13-recovery-closure-0010.md)に従い `.unix-v1.json` に元の在庫に対応する実行窓を指定する。見積のみでは実行枠を発行しない。署名前に元の候補と予約を照合し、選択されたEXEC、モデル、4つのrootと役務ごとの順序を取得・再開時に再確認する。
 
-常駐の共用配置での接続を確認した。独立拠点での使用量と実際の送信bytesの突合、全資料種別、外部署名入口の接続は未確認。共用配置の成功を独立拠点へ外挿しない。
+`e90d8cad52` の [delivery-usage](../../misaka/palw/remote/src/delivery/runtime/usage.rs) で原計画別の試行と実通信を突合する。directory、HTTP、curlの観測層を区別する。curlの送信カウンタの重複が不明なら大きい方を採り、TLS・IPや中断で未取得のbytesを補完しない。途中停止時も消費済みの試行は戻らない。常駐の共用配置を確認した。独立拠点での全資料種別、外部Jobと常駐側の共用、同時負荷の実測は未確認。
+
+`24db5a1fdf`・`8dcedc8763` で同一プロセスのボリューム空きを予約し、復旧時の全件走査後に残量を再計算する。[保存と市場の照合](t13-recovery-closure-0018.md)に従い、別プロセスの空きと実割当はホストごとに記録する。
 
 ## 会期ごとの追加観測
 

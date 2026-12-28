@@ -1,0 +1,263 @@
+//! Fee sources, principal, issued stock and unissued allowances never
+//! share a running balance. A dedicated receivable is not a paid UTXO.
+use super::*;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct Provider {
+    pub recipient: Hash64,
+    pub bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct Quote {
+    pub minimum: u64,
+    pub delivery: Vec<u64>,
+    pub verification: u64,
+    pub storage: u64,
+    pub providers: Vec<Provider>,
+}
+impl Quote {
+    pub fn new(minimum: u64, amounts: &[u64], verification: u64, storage: u64, providers: Vec<Provider>) -> io::Result<Self> {
+        if minimum == 0
+            || amounts.is_empty()
+            || amounts.contains(&0)
+            || verification == 0
+            || storage == 0
+            || providers.iter().any(|p| p.recipient == Hash64::default() || p.bytes == 0)
+            || providers.windows(2).any(|w| w[0].recipient >= w[1].recipient)
+            || providers.iter().try_fold(0u64, |s, p| s.checked_add(p.bytes)) != Some(storage)
+        {
+            return Err(invalid());
+        }
+        let this = Self { minimum, delivery: amounts.iter().map(|&n| minimum.max(n)).collect(), verification, storage, providers };
+        this.total()?;
+        Ok(this)
+    }
+    fn cost(&self, n: u64) -> io::Result<u64> {
+        self.minimum.checked_mul(n.div_ceil(1024)).ok_or_else(invalid)
+    }
+    pub fn occupation(&self) -> io::Result<u64> {
+        self.minimum.checked_mul(self.delivery.len().try_into().map_err(|_| invalid())?).ok_or_else(invalid)
+    }
+    pub fn total(&self) -> io::Result<u64> {
+        if self.minimum == 0
+            || self.delivery.is_empty()
+            || self.delivery.iter().any(|f| *f < self.minimum)
+            || self.verification == 0
+            || self.storage == 0
+            || self.providers.iter().any(|p| p.bytes == 0 || p.recipient == Hash64::default())
+            || self.providers.windows(2).any(|w| w[0].recipient >= w[1].recipient)
+            || self.providers.iter().try_fold(0u64, |s, p| s.checked_add(p.bytes)) != Some(self.storage)
+        {
+            return Err(invalid());
+        }
+        let judge = self.cost(self.verification)?;
+        let storage = self.cost(self.storage)?;
+        self.delivery
+            .iter()
+            .try_fold(self.occupation()?, |s, n| s.checked_add(*n))
+            .and_then(|s| s.checked_add(judge))
+            .and_then(|s| s.checked_add(storage))
+            .ok_or_else(invalid)
+    }
+    pub(super) fn settle(&self, remaining: u64, consumed: u64, stored: u64, failed: &BTreeSet<Hash64>) -> io::Result<Fees> {
+        if remaining > self.total()?
+            || consumed > self.verification
+            || stored > self.storage
+            || failed.iter().any(|p| !self.providers.iter().any(|r| r.recipient == *p))
+        {
+            return Err(invalid());
+        }
+        let adjudication = self.cost(consumed)?;
+        let amount = self.cost(stored)?;
+        let mut refund = remaining.checked_sub(adjudication).and_then(|n| n.checked_sub(amount)).ok_or_else(invalid)?;
+        let mut storage = BTreeMap::new();
+        let mut residue = amount;
+        for p in &self.providers {
+            let share = (u128::from(amount) * u128::from(p.bytes) / u128::from(self.storage)) as u64;
+            residue = residue.checked_sub(share).ok_or_else(invalid)?;
+            storage.insert(p.recipient, share);
+        }
+        for n in storage.values_mut() {
+            if residue == 0 {
+                break;
+            }
+            *n = n.checked_add(1).ok_or_else(invalid)?;
+            residue -= 1;
+        }
+        if residue != 0 {
+            return Err(invalid());
+        }
+        for id in failed {
+            refund = refund.checked_add(storage.remove(id).ok_or_else(invalid)?).ok_or_else(invalid)?;
+        }
+        Ok(Fees { adjudication, storage, refund })
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct Fees {
+    pub adjudication: u64,
+    pub storage: BTreeMap<Hash64, u64>,
+    pub refund: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub enum Asset {
+    Principal,
+    Assignment,
+    Service,
+    IssuedSuccess,
+    Unissued,
+    Bond,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct Source {
+    pub id: Hash64,
+    pub owner: Hash64,
+    pub currency: Hash64,
+    pub asset: Asset,
+    pub opening: u64,
+    pub recipient: Hash64,
+    pub refund: Hash64,
+    pub burn: Hash64,
+    pub cap: u64,
+}
+#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct Plan {
+    // Each variant fixes the source and its disposition, including a
+    // refund destination for the same original owner. No cross-currency net.
+    pub variants: [Vec<Source>; 3],
+}
+impl Plan {
+    pub fn check(&self, original: &[Source]) -> io::Result<()> {
+        let mut ids = BTreeSet::new();
+        if original.is_empty() || self.variants.iter().any(|v| v.as_slice() != original) {
+            return Err(invalid());
+        }
+        for s in original {
+            if !nonzero(&[s.id, s.currency, s.owner, s.recipient, s.refund, s.burn])
+                || !ids.insert(s.id)
+                || s.opening == 0
+                || s.opening > s.cap
+            {
+                return Err(invalid());
+            }
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize, Default)]
+pub struct Prior {
+    pub paid: u64,
+    pub burned: u64,
+    pub credited: u64,
+    pub service_owed: u64,
+    pub other_obligations: u64,
+    pub recovery: Option<Hash64>,
+    pub collected: u64,
+    pub prior_collected: u64,
+    pub prior_prover: u64,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize, Default)]
+pub struct Disposition {
+    pub refund_credit: u64,
+    pub service_credit: u64,
+    pub burn: u64,
+    pub release_allowance: u64,
+    pub released_principal: u64,
+    pub carried: u64,
+    pub prover: u64,
+}
+impl Source {
+    pub fn close(self, p: Prior) -> io::Result<Disposition> {
+        let mut d = Disposition::default();
+        let net = self
+            .opening
+            .checked_sub(p.paid)
+            .and_then(|n| n.checked_sub(p.burned))
+            .and_then(|n| n.checked_sub(p.credited))
+            .ok_or_else(invalid)?;
+        if p.service_owed != 0 && self.asset != Asset::Service
+            || p.other_obligations != 0 && self.asset != Asset::Bond
+            || (p.recovery.is_some() || p.collected != 0 || p.prior_collected != 0 || p.prior_prover != 0) && self.asset != Asset::Bond
+        {
+            return Err(invalid());
+        }
+        match self.asset {
+            Asset::Unissued => {
+                if p.paid != 0 || p.burned != 0 || p.credited != 0 {
+                    return Err(invalid());
+                }
+                d.release_allowance = net;
+            }
+            Asset::IssuedSuccess => d.burn = net,
+            Asset::Principal | Asset::Service | Asset::Assignment => {
+                d.service_credit = p.service_owed;
+                d.refund_credit = net.checked_sub(p.service_owed).ok_or_else(invalid)?;
+            }
+            Asset::Bond => {
+                if (p.collected > 0) != p.recovery.is_some() || p.recovery == Some(Hash64::default()) {
+                    return Err(invalid());
+                }
+                let share = |n: u64| (u128::from(n) * 40 / 100) as u64;
+                if p.prior_prover != share(p.prior_collected) {
+                    return Err(invalid());
+                }
+                d.prover = share(p.prior_collected.checked_add(p.collected).ok_or_else(invalid)?) - p.prior_prover;
+                d.burn = p.collected.checked_sub(d.prover).ok_or_else(invalid)?;
+                d.carried = p.other_obligations;
+                d.released_principal = net.checked_sub(p.collected).and_then(|n| n.checked_sub(d.carried)).ok_or_else(invalid)?;
+            }
+        }
+        let amounts = [d.refund_credit, d.service_credit, d.burn, d.release_allowance, d.released_principal, d.carried, d.prover];
+        if amounts.into_iter().try_fold(0u64, u64::checked_add) != Some(net) {
+            return Err(invalid());
+        }
+        Ok(d)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct Receipt {
+    pub scope: Scope,
+    pub claim: Hash64,
+    pub case: Hash64,
+    pub generation: u64,
+    pub position: Position,
+    pub terminal: Failure,
+    pub source: Source,
+    pub prior: Prior,
+    pub result: Disposition,
+    pub id: Hash64,
+}
+impl Plan {
+    pub fn close(
+        &self,
+        scope: Scope,
+        claim: Hash64,
+        case: Hash64,
+        generation: u64,
+        position: Position,
+        terminal: Failure,
+        prior: &BTreeMap<Hash64, Prior>,
+        used: &BTreeSet<Hash64>,
+    ) -> io::Result<Vec<Receipt>> {
+        if !nonzero(&[scope.contract, scope.network, claim, position.block]) || hash(TAG, self)? != scope.failure_plan {
+            return Err(invalid());
+        }
+        self.check(&self.variants[0])?;
+        let mut out = Vec::new();
+        for &source in &self.variants[terminal as usize] {
+            if used.contains(&source.id) {
+                continue;
+            }
+            let p = *prior.get(&source.id).ok_or_else(invalid)?;
+            let result = source.close(p)?;
+            let id = hash(TAG, &(scope, claim, case, generation, position, terminal, source, p, result))?;
+            out.push(Receipt { scope, claim, case, generation, position, terminal, source, prior: p, result, id });
+        }
+        Ok(out)
+    }
+}
+
+pub mod history;

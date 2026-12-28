@@ -31,8 +31,9 @@ struct Review<'a> {
     deadline_ms: u64,
 }
 
-fn project(booking: Booking, review: Review<'_>) -> io::Result<Report> {
+fn check_turns(booking: &Booking, review: Review<'_>) -> io::Result<()> {
     let Booking { plan, turns, cold_bytes } = booking;
+    let cold_bytes = *cold_bytes;
     let count = 2 * (usize::from(review.replacements) + 1);
     if plan.scope != review.scope
         || turns.len() != plan.transfers.len()
@@ -54,7 +55,7 @@ fn project(booking: Booking, review: Review<'_>) -> io::Result<Report> {
     }
     let mut receivers = vec![None; count];
     let mut cold = vec![Vec::new(); count];
-    for (transfer, turn) in plan.transfers.iter().zip(turns) {
+    for (transfer, &turn) in plan.transfers.iter().zip(turns) {
         // Retain all competing Jobs and protected duties in preflight.
         if transfer.job != review.job {
             continue;
@@ -89,10 +90,18 @@ fn project(booking: Booking, review: Review<'_>) -> io::Result<Report> {
             return Err(bad("incomplete cold review inventory for at least one role or replacement"));
         }
     }
-    preflight(plan).map_err(bad)
+    Ok(())
 }
 
-fn assess(root: &Path, source: &JobSource, trial: &Trial, daa: u64) -> io::Result<Option<Report>> {
+#[cfg(test)]
+fn project(booking: Booking, review: Review<'_>) -> io::Result<Report> {
+    check_turns(&booking, review)?;
+    preflight(booking.plan).map_err(bad)
+}
+
+fn assess(
+    root: &Path, source: &JobSource, trial: &Trial, daa: u64, forecast: Option<&mut super::follow_on::Forecast>,
+) -> io::Result<Option<Report>> {
     let Some(bytes) = bounded_packet(&root.join(NAME), LIMIT)? else { return Ok(None) };
     let booking = serde_json::from_slice(&bytes).map_err(bad)?;
     let offer = &trial.offer;
@@ -108,14 +117,13 @@ fn assess(root: &Path, source: &JobSource, trial: &Trial, daa: u64) -> io::Resul
     }
     // Both TB1 certificates run together. Model the last allowed Original
     // in the cycle, followed by two sequential roles and the supply window.
-    let start = source.profile.cycle_start(offer.cycle_sequence).map_err(bad)?;
-    let frozen = start.checked_add(ORIGINAL_WINDOW_MS[1]).ok_or_else(|| bad("review freeze overflow"))?;
-    let certificate_cut = policy.randomness.absolute(frozen, terms.original_deadline_ms).map_err(bad)?[8];
     let scope = format!("resident-review-v1/{}/{}", source.terms.genesis, offer.profile);
-    let job = format!("{}/{}", trial.template, trial.ordinal);
-    project(
-        booking,
-        Review {
+    let check = |sequence, ordinal| -> io::Result<()> {
+        let start = source.profile.cycle_start(sequence).map_err(bad)?;
+        let frozen = start.checked_add(ORIGINAL_WINDOW_MS[1]).ok_or_else(|| bad("review freeze overflow"))?;
+        let certificate_cut = policy.randomness.absolute(frozen, terms.original_deadline_ms).map_err(bad)?[8];
+        let job = format!("{}/{}", trial.template, ordinal);
+        check_turns(&booking, Review {
             scope: &scope,
             job: &job,
             certificate_cut,
@@ -123,14 +131,25 @@ fn assess(root: &Path, source: &JobSource, trial: &Trial, daa: u64) -> io::Resul
             replacements: policy.max_replacements,
             startup_ms: policy.supply.startup_timeout_ms,
             deadline_ms: terms.original_deadline_ms,
-        },
-    )
-    .map(Some)
+        })
+    };
+    check(offer.cycle_sequence, trial.ordinal)?;
+    // Each fee choice has its own delivery ordinal and original windows.
+    // Do not multiply the current transfer budget by a number of cycles.
+    // Missing later rows do not invalidate today's complete reservation.
+    if let Some(plan) = forecast {
+        plan.check_delivery(|sequence, ordinal| check(sequence, ordinal).is_ok());
+    }
+    // Charge every competing transfer once, including all later candidates.
+    // A failed preflight discards the whole forecast before it can be used.
+    preflight(booking.plan).map_err(bad).map(Some)
 }
 
-pub(super) fn ready(root: &Path, source: &JobSource, trial: &Trial, daa: u64) -> bool {
+pub(super) fn ready(
+    root: &Path, source: &JobSource, trial: &Trial, daa: u64, forecast: Option<&mut super::follow_on::Forecast>,
+) -> bool {
     let id = trial.offer.id();
-    match assess(root, source, trial, daa) {
+    match assess(root, source, trial, daa, forecast) {
         Ok(None) => {
             kaspa_core::debug!("[palw-tb1-holder] Job {id} delivery plan not configured, capacity unverified");
             true
@@ -185,6 +204,27 @@ mod tests {
             cold_bytes: 99,
         }
     }
+    #[test]
+    fn later_delivery_cannot_reuse_an_earlier_ordinal_or_miss_its_own_cut() {
+        let mut b = inventory();
+        let later = Review { job: "t/1", certificate_cut: 700, deadline_ms: 1146, ..review() };
+        assert!(check_turns(&b, review()).is_ok());
+        assert!(check_turns(&b, later).is_err());
+        for i in 0..4 {
+            let mut row = b.plan.transfers[i].clone();
+            row.job = "t/1".into();
+            row.release_ms += 600;
+            row.deadline_ms += 600;
+            b.plan.transfers.push(row);
+            b.turns.push(b.turns[i]);
+        }
+        let next = || Review { job: "t/1", certificate_cut: 700, deadline_ms: 1146, ..review() };
+        assert!(check_turns(&b, next()).is_ok());
+        b.plan.transfers[7].canonical_bytes -= 1;
+        assert!(check_turns(&b, next()).is_err());
+        assert!(check_turns(&b, review()).is_ok());
+    }
+
     #[test]
     fn retries_never_cover_a_missing_review_or_partial_cold_inventory() {
         let mut b = inventory();

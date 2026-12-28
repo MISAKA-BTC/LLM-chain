@@ -3947,6 +3947,9 @@ impl ConsensusApi for Consensus {
     fn gc2_has_certificate_v1(&self,profile:Hash64,id:Hash64)->std::io::Result<bool>{
         Ok(self.virtual_processor.gc2_certificate_frame_v1(profile,id)?.is_some())
     }
+    fn gc2_submit_notice_v3(&self, original: BlockHash, bytes: &[u8]) -> std::io::Result<bool> {
+        self.virtual_processor.gc2_submit_notice_v3(original, bytes)
+    }
     fn gc2_submit_certificate_v1(&self,original:BlockHash,bytes:&[u8])->std::io::Result<kaspa_consensus_core::palw_gc2::relay::CertificateSubmitV1>{
         self.virtual_processor.gc2_submit_certificate_v1(original,bytes)
     }

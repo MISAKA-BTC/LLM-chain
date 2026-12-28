@@ -1,0 +1,360 @@
+use super::super::{
+    notice::{Bounds, FIELDS, Incoming, Notice, PREFIX},
+    settlement::{Asset, Plan, Prior, Provider, Source},
+};
+use super::*;
+
+fn h(n: u64) -> Hash64 {
+    Hash64::from_u64_word(n)
+}
+fn pos(b: u64, ms: u64) -> Position {
+    Position { block: h(b), ms, group: 0, order: 1 }
+}
+fn limits() -> Limits {
+    let mut l = Limits {
+        exec_ms: 999,
+        latest_g14_ms: 1200,
+        publication_ms: 2000,
+        lock_ms: 30_000_000,
+        protected_until_ms: 31_000_000,
+        lease_until_ms: 31_000_000,
+        retained_until_ms: 31_000_000,
+        parts: SplitFilingPolicy { from_daa: 1, cases_per_claim: 2, witness_bytes: 80, chunk_bytes: 10, min_fee_per_part: 5 },
+        case_receipt_bytes: 2048,
+        live_case_bytes: 4096,
+        body_and_undo_bytes: 512,
+        reserved_history: 0,
+    };
+    l.reserved_history = l.history_bytes().unwrap();
+    l
+}
+fn publication() -> Publication {
+    Publication {
+        claim: h(4),
+        original: h(5),
+        manifest: h(6),
+        lease: h(7),
+        certificate: Hash64::default(),
+        supply_start: pos(8, 1000),
+        accepted: pos(9, 1200),
+    }
+}
+fn times() -> Publications {
+    let p = publication();
+    let mut t = Publications {
+        limits: limits(),
+        claim: p.claim,
+        original: p.original,
+        manifest: p.manifest,
+        lease: p.lease,
+        g14: None,
+        certified: None,
+        economic: None,
+        failure: None,
+        clock: 999,
+    };
+    t.publish(p).unwrap();
+    t
+}
+fn scope() -> Scope {
+    Scope {
+        network: h(1),
+        genesis: h(2),
+        profile: h(3),
+        job: h(4),
+        contract: h(5),
+        rules: h(6),
+        input: h(7),
+        manifest: h(6),
+        violations: h(9),
+        verifier: h(10),
+        reservation: h(11),
+        funding: h(12),
+        suppliers: h(7),
+        failure_plan: h(14),
+    }
+}
+
+#[test]
+fn signed_latest_window_is_strict_and_publications_do_not_reset_g14() {
+    let mut l = limits();
+    l.check().unwrap();
+    assert_eq!(l.cases().unwrap(), 2 * 21603);
+    assert_eq!(l.upload_span().unwrap(), 7 * PROGRESS);
+    l.lock_ms = l.publication_ms + NOTICE + l.upload_span().unwrap() + JUDGMENT + INCLUSION;
+    assert!(l.check().is_err());
+    l.lock_ms += 1;
+    l.check().unwrap();
+    l.reserved_history -= 1;
+    assert!(l.check().is_err());
+    l.publication_ms = u64::MAX;
+    assert!(l.check().is_err());
+    let mut t = times();
+    let g14 = t.g14.unwrap();
+    assert!(t.publish(publication()).is_err());
+    t.certify(h(21), pos(10, 1300)).unwrap();
+    let mut economic = Publication { certificate: h(21), accepted: pos(11, 2000), ..publication() };
+    t.publish(economic).unwrap();
+    economic.accepted = pos(12, 2000);
+    assert!(t.publish(economic).is_err());
+    assert_eq!(t.g14, Some(g14));
+    assert_eq!(t.economic.unwrap().notice_end, 2000 + NOTICE);
+    assert_eq!(t.sweep(2001, false).unwrap(), None);
+    let mut missed = times();
+    missed.certify(h(21), pos(10, 2000)).unwrap();
+    assert_eq!(missed.sweep(2001, false).unwrap(), Some(Failure::CertifiedUnsettled));
+    assert_eq!(missed.sweep(limits().lock_ms, true).unwrap(), Some(Failure::CertifiedUnsettled));
+    assert_eq!(times().sweep(2001, false).unwrap(), Some(Failure::NotCertified));
+}
+
+#[test]
+fn each_reserved_interval_keeps_the_direct_lane_and_counts_carried_ids_once() {
+    let calendar = Calendar { intervals: vec![(0, 9, [10; 9]), (10, 19, [9; 9])], total: [18; 9], direct: [1; 9] };
+    let first = Booking { id: h(1), start: 1, end: 11, remaining: [5; 9] };
+    let mut second = Booking { id: h(2), start: 10, end: 19, remaining: [3; 9] };
+    calendar.check([&first, &first, &second]).unwrap();
+    for axis in 0..9 {
+        second.remaining[axis] += 1;
+        assert!(calendar.check([&first, &second]).is_err());
+        second.remaining[axis] -= 1;
+    }
+    second.id = h(1);
+    assert!(calendar.check([&first, &second]).is_err());
+}
+
+#[test]
+fn storage_rounds_once_and_failed_recipient_share_returns_to_payer() {
+    let q =
+        Quote::new(5, &[1, 7], 1025, 2048, vec![Provider { recipient: h(1), bytes: 1024 }, Provider { recipient: h(2), bytes: 1024 }])
+            .unwrap();
+    assert_eq!(q.total().unwrap(), 42);
+    let f = q.settle(20, 1, 1024, &[h(1)].into()).unwrap();
+    assert_eq!((f.adjudication, f.refund, f.storage[&h(2)]), (5, 13, 2));
+    assert!(!f.storage.contains_key(&h(1)));
+    assert!(q.settle(20, 1026, 1024, &BTreeSet::new()).is_err());
+    let mut torn = q;
+    torn.storage = 0;
+    assert!(torn.settle(20, 1, 0, &BTreeSet::new()).is_err());
+}
+
+#[test]
+fn failure_dispositions_conserve_sources_and_incremental_forty_percent() {
+    let lot = Source {
+        id: h(1),
+        owner: h(2),
+        currency: h(3),
+        asset: Asset::Bond,
+        opening: 100,
+        recipient: h(4),
+        refund: h(5),
+        burn: h(6),
+        cap: 100,
+    };
+    let prior = Prior {
+        burned: 2,
+        prior_collected: 2,
+        prior_prover: 0,
+        collected: 1,
+        recovery: Some(h(12)),
+        other_obligations: 7,
+        ..Default::default()
+    };
+    let d = lot.close(prior).unwrap();
+    assert_eq!((d.prover, d.burn, d.carried, d.released_principal), (1, 0, 7, 90));
+    assert!(lot.close(Prior { other_obligations: 98, ..prior }).is_err());
+    let sources = vec![
+        lot,
+        Source { id: h(7), asset: Asset::Unissued, ..lot },
+        Source { id: h(8), asset: Asset::IssuedSuccess, ..lot },
+        Source { id: h(9), asset: Asset::Assignment, ..lot },
+    ];
+    let mut plan = Plan { variants: std::array::from_fn(|_| sources.clone()) };
+    let scope = Scope { failure_plan: hash(TAG, &plan).unwrap(), ..scope() };
+    let mut p: BTreeMap<_, _> = sources.iter().map(|s| (s.id, Prior::default())).collect();
+    p.insert(lot.id, prior);
+    let close = |used: &BTreeSet<Hash64>| plan.close(scope, h(5), h(6), 1, pos(19, limits().lock_ms), Failure::Inconclusive, &p, used);
+    let rows = close(&BTreeSet::new()).unwrap();
+    assert_eq!(rows[1].result.release_allowance, 100);
+    assert_eq!(rows[2].result.burn, 100);
+    assert_eq!(rows[3].result.refund_credit, 100);
+    assert!(close(&rows.iter().map(|r| r.source.id).collect()).unwrap().is_empty());
+    plan.variants[1].pop();
+    assert!(plan.check(&sources).is_err());
+}
+
+// Start after the funding and authorization boundary. No test signature,
+// candidate payment or synthetic entitlement is accepted by Book::open.
+fn prefix() -> (Book, Part) {
+    let mut times = times();
+    times.certify(h(24), pos(15, 1400)).unwrap();
+    times.publish(Publication { certificate: h(24), accepted: pos(16, 1600), ..publication() }).unwrap();
+    let window = times.economic.unwrap();
+    let origin = pos(20, window.notice_end);
+    let data = [b"PALWHCW1".as_slice(), &[0; 12]].concat();
+    let violation = Violation {
+        genesis: h(2),
+        profile: h(3),
+        version: *TAG,
+        claim: times.claim,
+        original: times.original,
+        kind: 4,
+        position: 0,
+        layer: 0,
+        node: 0,
+        lane: 0,
+        commitment: h(25),
+    };
+    let case = Case { violation, digest: crate::palw_tb1::split_filing::Manifest::digest(&data) };
+    let quote = Quote::new(5, &[5, 5], 10, 20, vec![Provider { recipient: h(31), bytes: 20 }]).unwrap();
+    let start = Start {
+        case,
+        claimant: h(21),
+        payer: h(22),
+        source: h(23),
+        refund: h(27),
+        prover: h(28),
+        slot: 0,
+        generation: 1,
+        bytes: 20,
+        policy: times.limits.parts,
+        digests: data.chunks(10).map(|d| hash(TAG, &d.to_vec()).unwrap()).collect(),
+        quote,
+        booked: Booking { id: h(30), start: 0, end: window.resolve_end, remaining: [50; 9] },
+        economic: true,
+    };
+    let first = Part {
+        index: 0,
+        payer: start.payer,
+        generation: 1,
+        case,
+        origin,
+        accepted: origin,
+        fee_recipient: h(50),
+        data: data[..10].to_vec(),
+    };
+    let second = Part { index: 1, data: data[10..].to_vec(), accepted: pos(40, origin.ms + PROGRESS), ..first.clone() };
+    let mut e = Entry {
+        start,
+        origin,
+        window,
+        upload_end: origin.ms + times.limits.upload_span().unwrap(),
+        next_end: origin.ms,
+        status: Status::Uploading,
+        stored: 0,
+        remaining: 20,
+        parts: vec![],
+        supply_fault: None,
+    };
+    e.push(first).unwrap();
+    let slot = Slot { generation: 1, first_second: origin.ms / 1000, released: None, case };
+    times.advance(origin.ms).unwrap();
+    (
+        Book {
+            scope: scope(),
+            times,
+            slots: [(0, slot)].into(),
+            entries: [(case, e)].into(),
+            releases: BTreeMap::new(),
+            spent: [h(23)].into(),
+            resolved: BTreeMap::new(),
+        },
+        second,
+    )
+}
+
+#[test]
+fn exact_last_part_survives_restart_and_a_skipped_clock_does_not_invent_a_verdict() {
+    let (mut b, p) = prefix();
+    let case = p.case;
+    let snapshot = borsh::to_vec(&b).unwrap();
+    let mut branch: Book = borsh::from_slice(&snapshot).unwrap();
+    for wrong in [
+        Part { generation: 2, ..p.clone() },
+        Part { origin: pos(55, p.origin.ms), ..p.clone() },
+        Part { accepted: pos(40, p.accepted.ms + 1), ..p.clone() },
+        Part { payer: h(48), ..p.clone() },
+        Part { index: 0, ..p.clone() },
+    ] {
+        assert!(branch.append(wrong).is_err());
+    }
+    assert_eq!(branch, b);
+    b.append(p.clone()).unwrap();
+    branch.append(p.clone()).unwrap();
+    assert_eq!(b, branch);
+    assert_eq!(b.entries[&case].status, Status::Ready);
+    assert!(b.append(p.clone()).is_err());
+    let failed = [(case, BTreeSet::new())].into();
+    let end = b.entries[&case].window.resolve_end;
+    b.sweep(pos(45, end), &failed).unwrap();
+    assert_eq!(b.entries[&case].status, Status::Ready);
+    b.sweep(pos(46, end + 1), &failed).unwrap();
+    assert_eq!(b.entries[&case].status, Status::NoSlashHold);
+    assert_eq!(b.slots[&0].released, None);
+    b.sweep(pos(47, limits().lock_ms), &failed).unwrap();
+    branch.sweep(pos(47, limits().lock_ms), &failed).unwrap();
+    assert_eq!(b, branch);
+    assert_eq!(b.releases[&case].status, Status::Inconclusive);
+    assert_eq!(b.releases[&case].fees.refund, 5);
+    assert!(b.resolved.is_empty());
+    assert!(b.append(p).is_err());
+}
+
+#[test]
+fn selected_supply_failure_protects_prefix_and_missing_accounting_does_not_free_slot() {
+    let (mut b, p) = prefix();
+    let case = p.case;
+    let saved = b.clone();
+    let late = pos(48, p.accepted.ms + 1);
+    assert!(b.sweep(late, &BTreeMap::new()).is_err());
+    assert_eq!(saved, b);
+    let failed = [(case, BTreeSet::new())].into();
+    b.sweep(late, &failed).unwrap();
+    assert_eq!(b.releases[&case].status, Status::Abandoned);
+    assert_eq!(b.releases[&case].fees.refund, 10);
+    let mut protected = saved;
+    protected.record_supply_failure(case, p.accepted, h(91)).unwrap();
+    protected.sweep(late, &failed).unwrap();
+    assert!(protected.releases.is_empty());
+    protected.sweep(pos(49, limits().lock_ms), &failed).unwrap();
+    assert_eq!(protected.releases[&case].status, Status::Inconclusive);
+    assert!(protected.resolved.is_empty());
+}
+
+#[test]
+fn fault_notice_framing_requires_unique_complete_canonical_material_and_bounded_assembly() {
+    let ids: [Hash64; 9] = std::array::from_fn(|i| h(i as u64 + 1));
+    let bounds = Bounds { fields: [1; FIELDS] };
+    let maximum = bounds.maximum(u32::MAX).unwrap();
+    let activation = Activation {
+        network: ids[0],
+        genesis: ids[1],
+        profile: ids[2],
+        rules: h(19),
+        from_daa: 12,
+        checkpoint: ids[4],
+        max_notice_bytes: maximum,
+    };
+    assert!(bounds.maximum(maximum - 1).is_err());
+    assert!(Bounds { fields: [u32::MAX; FIELDS] }.maximum(u32::MAX).is_err());
+    let mut raw = PREFIX.to_vec();
+    borsh::to_writer(&mut raw, &(ids, 1u8, Some((h(91), 3u32, 4u32)))).unwrap();
+    for i in 0..FIELDS {
+        borsh::to_writer(&mut raw, &vec![i as u8]).unwrap();
+    }
+    let read = |b: &[u8]| Notice::read(b, activation, bounds).is_ok();
+    assert!(read(&raw));
+    assert_eq!(raw.len(), maximum as usize);
+    assert!(!read(&raw[..raw.len() - 1]));
+    let mut other = raw.clone();
+    other[8 + 9 * 64] = 2;
+    assert!(!read(&other));
+    *other.last_mut().unwrap() = 1;
+    other[8 + 9 * 64] = 1;
+    assert!(!read(&other));
+    let mut join = Incoming::new(maximum, 2, u64::from(maximum)).unwrap();
+    assert!(join.append(h(1), maximum, 0, &raw[..2]).unwrap().is_none());
+    assert!(join.append(h(1), maximum, 0, &raw[..2]).is_err());
+    assert!(join.append(h(2), maximum, 0, &raw[..2]).is_err());
+    assert!(join.append(h(1), maximum, 3, &raw[3..]).is_err());
+    assert_eq!(join.append(h(1), maximum, 2, &raw[2..]).unwrap(), Some(raw));
+}

@@ -218,6 +218,7 @@ mod tests {
             context_bytes: 0,
             profile: ExecRegistrationProfile::Qf1Local { descriptor: h(2), source: h(3) },
             gc2_terms: None,
+            court_v3: None,
             fast_final: None,
             ticket_qualified_panel: false,
             post_final: None,
