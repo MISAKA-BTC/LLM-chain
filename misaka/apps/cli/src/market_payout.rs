@@ -512,7 +512,9 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
             if [&owner, &escrow].map(|k| kaspa_hashes::blake2b_512_address_payload(k.public_key())) != [p.owner, p.escrow] {
                 return Err(error("signer differs from policy"));
             }
-            let journal = Journal::open(&args.journal, p, plan, started).map_err(error)?;
+            let journal = Journal::open_guarded(&args.journal, p, plan, started, |ids| {
+                dispatch::check_request_ids(&args.journal, ids)
+            }).map_err(error)?;
             if tracing && journal.created_here() {
                 trace_payout(&plan, "request", None, first_ns);
             }

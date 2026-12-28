@@ -572,3 +572,73 @@ fn spent_recipient_requires_protected_acceptance_and_exact_durable_dispatches() 
     drop(j);
     assert!(Journal::open(&dir, p, next, 182).is_err());
 }
+
+#[test]
+fn payout_open_preserves_the_book_when_escrow_would_fund_a_second_request() {
+    let (policy, plan, prefix) = fixture();
+    let params = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12));
+    let coin = UtxoEntry::new(policy.max_amount, p2pkh_mldsa87_spk(&policy.owner.as_bytes()), 1, false);
+    let intent = Envelope::prepare(&params, &policy, &plan, prefix, None, [coin.clone(), coin]).unwrap();
+    let output = Point::new(intent.tx.id(), 0);
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("journal");
+    Journal::initialize(&dir, policy).unwrap();
+    let mut journal = Journal::open(&dir, policy, plan, 1).unwrap();
+    journal.book.records[0].lock = Some(Attempt { intent, signed:None, sent_ms:None });
+    journal.commit().unwrap();
+    drop(journal);
+    let bytes = std::fs::read(dir.join("records")).unwrap();
+    let mut other = plan;
+    other.request.nonce += 1;
+    other.funding.iter_mut().for_each(|coin| coin.point.index += 1);
+    for index in 0..3 {
+        let mut conflict = other;
+        conflict.funding[index].point = output;
+        conflict.request.source = Request::source_id(&conflict.funding[0].point);
+        assert!(Journal::open(&dir, policy, conflict, 2).is_err());
+        assert_eq!(std::fs::read(dir.join("records")).unwrap(), bytes);
+    }
+    other.request.source = Request::source_id(&other.funding[0].point);
+    let result = Journal::open_guarded(&dir, policy, other, 3, |ids| {
+        assert_eq!(ids, &[plan.request.id()?]);
+        assert!(Journal::reservation_inventory(&dir).is_err());
+        Err(InvalidData.into())
+    });
+    assert!(result.is_err());
+    assert_eq!(std::fs::read(dir.join("records")).unwrap(), bytes);
+    assert_eq!(Journal::reservation_inventory(&dir).unwrap().rows, vec![(plan, [Stage::Intent, Stage::Absent])]);
+    assert!(Journal::open(&dir, policy, other, 4).is_ok());
+}
+
+#[test]
+fn payout_does_not_store_an_intent_whose_output_another_plan_already_names() {
+    let (policy, plan, prefix) = fixture();
+    let params = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12));
+    let coin = UtxoEntry::new(policy.max_amount, p2pkh_mldsa87_spk(&policy.owner.as_bytes()), 1, false);
+    let intent = Envelope::prepare(&params, &policy, &plan, prefix, None, [coin.clone(), coin]).unwrap();
+    let mut other = plan;
+    other.request.nonce += 1;
+    other.funding.iter_mut().for_each(|coin| coin.point.index += 1);
+    other.request.source = Request::source_id(&other.funding[0].point);
+    other.funding[1].point = Point::new(intent.tx.id(), 0);
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("journal");
+    Journal::initialize(&dir, policy).unwrap();
+    drop(Journal::open(&dir, policy, other, 1).unwrap());
+    let mut journal = Journal::open(&dir, policy, plan, 2).unwrap();
+    let bytes = std::fs::read(dir.join("records")).unwrap();
+    let key = ValidatorKey::from_seed([17; 32]);
+    assert!(journal.dispatch_guarded(intent.clone(), None, &key, 3, |_, _| panic!("signature"),
+        |_, _| panic!("dispatch")).is_err());
+    assert_eq!(journal.stages().unwrap(), [Stage::Absent; 2]);
+    assert_eq!(std::fs::read(dir.join("records")).unwrap(), bytes);
+    // An older release could have persisted this combination before
+    // checking the reservations. All readers must now refuse it.
+    journal.book.records[1].lock = Some(Attempt { intent, signed:None, sent_ms:None });
+    journal.commit().unwrap();
+    drop(journal);
+    assert!(Journal::reservation_inventory(&dir).is_err());
+    assert!(!dir.join("safety-stop").exists());
+    assert!(Journal::existing(&dir, policy, other.request.id().unwrap()).is_err());
+    assert!(Journal::open(&dir, policy, plan, 4).is_err());
+}

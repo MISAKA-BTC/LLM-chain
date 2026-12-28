@@ -224,6 +224,12 @@ fn shot(dir: &Path, request: Hash64, payout: bool, stage: Stage, route: Option<R
     Ok((shot, reply.is_some(), withheld.is_some()))
 }
 
+pub(super) fn check_request_ids(dir: &Path, ids: &[Hash64]) -> std::io::Result<()> {
+    let path = dir.canonicalize()?;
+    inventory::home().and_then(|home| inventory::check_request_ids(&home, &path, ids))
+        .map_err(|fault| std::io::Error::other(fault.msg))
+}
+
 pub(super) fn original_book(dir: &Path, genesis: Hash64, policy: Hash64) -> Result<ReservationInventory, CliError> {
     let scan = Journal::reservation_inventory(dir).map_err(error)?;
     if scan.policy.genesis != genesis || scan.policy.id() != policy {

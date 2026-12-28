@@ -410,8 +410,13 @@ fn check_sidecars(dir: &Path, requests: &BTreeSet<Hash64>) -> CliResult {
 }
 
 pub(super) fn check_members(home: &Path, dir: &Path, rows: &[(Plan, [Stage; 2])]) -> CliResult {
-    let requests = rows.iter().map(|(plan, _)| plan.request.id().map_err(error)).collect::<Result<BTreeSet<_>, _>>()?;
-    if requests.len() != rows.len() || registrations(home)?.keys().any(|(path, id)| path == dir && !requests.contains(id)) {
+    let ids = rows.iter().map(|(plan, _)| plan.request.id().map_err(error)).collect::<Result<Vec<_>, _>>()?;
+    check_request_ids(home, dir, &ids)
+}
+
+pub(in crate::market_payout) fn check_request_ids(home: &Path, dir: &Path, ids: &[Hash64]) -> CliResult {
+    let requests = ids.iter().copied().collect::<BTreeSet<_>>();
+    if requests.len() != ids.len() || registrations(home)?.keys().any(|(path, id)| path == dir && !requests.contains(id)) {
         return Err(error("missing or duplicate original payout request"));
     }
     check_sidecars(dir, &requests)
@@ -505,6 +510,9 @@ mod tests {
             std::fs::write(&path, b"").unwrap();
             assert!(check_sidecars(tmp.path(), &BTreeSet::from([h(1)])).is_err());
             assert!(check_sidecars(tmp.path(), &BTreeSet::from([h(2), h(3)])).is_ok());
+            assert!(check_request_ids(tmp.path(), tmp.path(), &[h(1)]).is_err());
+            assert!(check_request_ids(tmp.path(), tmp.path(), &[h(2), h(3)]).is_ok());
+            assert!(check_request_ids(tmp.path(), tmp.path(), &[h(2), h(2), h(3)]).is_err());
             std::fs::remove_file(path).unwrap();
         }
     }
