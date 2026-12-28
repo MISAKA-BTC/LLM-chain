@@ -425,7 +425,9 @@ pub(super) fn audit(state: &PalwChainStateV2, fence: Option<Finder40Fence>) -> C
             // atomically. Historical two-step cases and supplier defaults
             // have separate source and decision coordinates.
             if matches!(tag, MINER | PANEL) && state.qf1_deadlines(r.claim).is_some() {
-                let adjudicated = state.qf1_first_refutation(r.claim).ok_or(INVALID)?;
+                let adjudicated = crate::palw_state_v2::qf1_terminal_court::checked_first_refutation(route, r.claim)
+                    .map_err(|_| INVALID)?
+                    .ok_or(INVALID)?;
                 let (_, payer) = adjudicated.filing.funding.ok_or(INVALID)?;
                 if r.case != r.decision
                     || r.case != r.evidence_case

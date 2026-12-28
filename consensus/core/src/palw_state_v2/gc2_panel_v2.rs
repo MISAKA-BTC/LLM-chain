@@ -24,7 +24,7 @@ mod evidence;
 #[cfg(test)]
 pub(in crate::palw_state_v2) use evidence::signed_fixture;
 pub(in crate::palw_state_v2) use evidence::{
-    fold_evidence, permanent_stock, position_debit, replay_evidence, reporter_for_vote, settle_evidence,
+    archived as has_recovery_archive, fold_evidence, permanent_stock, position_debit, replay_evidence, reporter_for_vote, settle_evidence,
 };
 mod freeze;
 pub use freeze::{Gc2PanelFreeze, prepare_gc2_panel_freeze};

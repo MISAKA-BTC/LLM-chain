@@ -79,15 +79,26 @@ impl ForfeitureReceipt{
             source_daa:funding.source_daa,worker_d,residual_market,
             remainder:remainder(LOSS_REMAINDER,authority.claim,funding.outpoint,funding.output_value,worker_d)?})
     }
+    // A bounded maturity cursor may debit later than the Court decision.
+    // Retained headers strengthen the check, while pruned history still
+    // authenticates the complete first-refutation receipt by its digest.
+    fn check_decision(&self, first:&Qf1RefutationReceipt, decision_daa:Option<u64>)->Result<(),&'static str>{
+        if self.refutation!=refutation_digest(first)
+            || decision_daa.is_some_and(|at|at>self.daa || (first.decision==self.at && at!=self.daa)){
+            return Err("worker forfeiture differs from its Court decision or predates it");
+        }
+        Ok(())
+    }
     fn check(&self,claim:Hash64,authority:&Gc2ForfeitureAuthorization,refuted:&Qf1RefutationReceipt,
         locked:&LockedAward,award:&AwardReceipt,funding:&IssuedFunding)->Result<(),&'static str>{
+        self.check_decision(refuted,None)?;
         let worker=award.purchase.checked_sub(award.lp_cash).ok_or("invalid original worker leg")?;
         let lp=award.lp_cash.checked_mul(2).ok_or("original LP remainder overflows")?;
         if self.version!=1 || authority.claim!=claim || authority.reservation!=award.reservation
             || authority.open_daa<authority.from_daa || self.daa<authority.from_daa || self.daa<authority.open_daa
             || funding.source_daa<authority.open_daa || self.daa<locked.award_daa || self.at==award.block || self.at==Hash64::default()
             || self.protocol_profile!=authority.protocol_profile || self.rules_id!=authority.rules_id
-            || self.authorization!=authority_digest(authority) || self.refutation!=refutation_digest(refuted)
+            || self.authorization!=authority_digest(authority)
             || self.award!=award.block || self.input!=funding.outpoint || self.input_amount!=funding.output_value
             || self.source_daa!=funding.source_daa || self.worker_d!=worker || self.residual_market!=lp
             || funding.expiry_close_slot.is_some_and(|pair|pair!=(authority.execution_anchor,authority.slot))
@@ -192,7 +203,12 @@ impl PalwChainStateV2{
         let bad=PalwStateV2Error::DeltaMismatch;
         let route=self.kernel_route.as_ref().ok_or(bad("missing forfeiture state"))?;
         let Some(loss)=ForfeitureReceipt::read(route,claim).map_err(bad)? else{return Ok(())};
-        if self.last_point().is_none_or(|p|loss.daa>p.daa_score) || header(loss.at)?.is_some_and(|daa|daa!=loss.daa){
+        let first=super::super::qf1_terminal_court::checked_first_refutation(route,claim).map_err(bad)?
+            .ok_or(bad("worker forfeiture lacks the selected Court receipt"))?;
+        let debit_daa=header(loss.at)?;
+        let decision_daa=if first.decision==loss.at{debit_daa}else{header(first.decision)?};
+        loss.check_decision(&first,decision_daa).map_err(bad)?;
+        if self.last_point().is_none_or(|p|loss.daa>p.daa_score) || debit_daa.is_some_and(|daa|daa!=loss.daa){
             return Err(bad("worker forfeiture clock differs from restored state"));
         }
         Ok(())
@@ -241,6 +257,22 @@ pub(super) mod tests{
         let entry=UtxoEntry::new(funding.output_value,deferred_source_script(h(41),reference),12,true);
         let loss=ForfeitureReceipt::create(&authorization,&refuted,&award,&funding,h(42),100,&entry).unwrap();
         (claim,locked,award,funding,authorization,refuted,entry,loss)
+    }
+
+    #[test]
+    fn worker_forfeiture_rebinds_the_first_court_case_and_never_predates_its_decision(){
+        let (_,_,_,_,_,first,_,loss)=loss_fixture(true);
+        for daa in [None, Some(loss.daa-1), Some(loss.daa)] {
+            loss.check_decision(&first,daa).unwrap();
+        }
+        assert!(loss.check_decision(&first,Some(loss.daa+1)).is_err());
+        let mut other=first;
+        other.case=Hash64::from_u64_word(301);
+        assert!(loss.check_decision(&other,None).is_err());
+        let mut same=loss.clone();
+        same.at=first.decision;
+        assert!(same.check_decision(&first,Some(loss.daa-1)).is_err());
+        same.check_decision(&first,Some(loss.daa)).unwrap();
     }
 
     #[test]

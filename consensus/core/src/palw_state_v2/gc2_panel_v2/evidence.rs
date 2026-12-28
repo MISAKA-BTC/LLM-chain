@@ -329,7 +329,7 @@ pub(in crate::palw_state_v2) fn reporter_for_vote(
 pub(in crate::palw_state_v2) fn permanent_stock(route: &PalwKernelRouteStateV1) -> io::Result<u64> {
     route.aux.get(&(TABLE, TOTAL.to_vec())).map(|r| borsh::from_slice(r)).transpose().map(|v| v.unwrap_or(0))
 }
-pub(super) fn archived(route: &PalwKernelRouteStateV1, claim: Hash64) -> io::Result<bool> {
+pub(in crate::palw_state_v2) fn archived(route: &PalwKernelRouteStateV1, claim: Hash64) -> io::Result<bool> {
     route.aux.get(&(TABLE, key(ARCHIVE, claim))).map(|r| borsh::from_slice::<u64>(r)).transpose().and_then(|v| match v {
         Some(0) => Err(invalid("empty P2 recovery archive")),
         Some(_) => Ok(true),
@@ -514,9 +514,9 @@ pub(super) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()
             Hash64::from_bytes(k.strip_prefix(ARCHIVE).and_then(|s| s.try_into().ok()).ok_or_else(|| invalid("bad P2 archive key"))?);
         let expected = borsh::from_slice::<u64>(raw)?;
         let src = super::super::gc2_original_receipt::read_source(route, claim)?.ok_or_else(|| invalid("P2 archive has no source"))?;
-        let refutation = route.aux_row::<crate::palw_tb1::qf1_terminal_carrier::Qf1RefutationReceipt>(
-            TABLE, &super::super::qf1_terminal_court::key(b'F', &claim.as_bytes()),
-        ).ok_or_else(|| invalid("P2 archive lacks its original selected computational refutation"))?;
+        let refutation = super::super::qf1_terminal_court::checked_first_refutation(route, claim)
+            .map_err(invalid)?
+            .ok_or_else(|| invalid("P2 archive lacks its original selected computational refutation"))?;
         let filing = super::super::bmr1::qf1::filing_from_route(route, claim)?;
         if filing.1 != refutation.case || refutation.filing.funding.is_none() || refutation.filing.transaction == Hash64::default() {
             return Err(invalid("P2 archive has another Court filing"));
@@ -604,6 +604,11 @@ pub(in crate::palw_state_v2) fn replay_evidence(
                 let work=Hash64::from_bytes(id.try_into().map_err(|_|refusal())?);
                 let c=s.gc2_selected_certification_receipt(work).map_err(|_|refusal())?.ok_or_else(refusal)?;
                 if !route.aux.contains_key(&(TABLE,key(UNION,c.original))){return Err(refusal());}
+        }
+        // The recovery stock is permanent on this branch. Undo traverses
+        // the same forward delta, so its old/new orientation is unchanged.
+        if k.starts_with(ARCHIVE) && (old.is_some() || new.is_none()) {
+            return Err(refusal());
         }
         archive_changed |= k.starts_with(ARCHIVE) || k == TOTAL;
     }

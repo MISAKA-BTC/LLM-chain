@@ -236,23 +236,50 @@ fn check_parent(parent: &PalwChainStateV2, delta: &PalwStateDeltaV2, row: Option
     if row.is_some() != matched { return Err(bad()); }
     Ok(())
 }
-fn check_applied(state: &PalwChainStateV2, row: Option<Gc2FaultReceipt>) -> Result<(), PalwStateV2Error> {
+// The stop is per profile, but the computational refutation and P2
+// position recoveries belong to each individual certified Original.
+fn check_recovery(route: &PalwKernelRouteStateV1, source: &OriginalSource, cert: &SelectedCertificationReceipt) -> io::Result<()> {
+    if !crate::palw_gc2::registration::funds_court_fault(source.version) { return Ok(()); }
+    let claim = source.subject.original_id;
+    if cert.original != claim || read_refutation(route, claim)?.is_none() { return Err(invalid()); }
+    read(route, source.work.protocol_profile)?.ok_or_else(invalid)?;
+    if super::gc2_protocol_profile::read(route)?.is_some_and(|p| p.manifest.version == 2)
+        && !super::gc2_panel_v2::has_recovery_archive(route, claim)?
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn check_applied(state: &PalwChainStateV2, delta: &PalwStateDeltaV2, row: Option<Gc2FaultReceipt>) -> Result<(), PalwStateV2Error> {
     if let Some(row) = row
         && state.gc2_consensus_fault_receipt(row.profile).map_err(|_| bad())? != Some(row)
     { return Err(bad()); }
+    for entry in &delta.entries {
+        let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, new: Some(_), .. } = entry else { continue };
+        if key.len() == 65 && key.first() == Some(&b'F') {
+            let claim = Hash64::from_bytes(key[1..].try_into().map_err(|_| bad())?);
+            let route = state.kernel_route.as_ref().ok_or_else(bad)?;
+            let Some(source) = gc2_original_receipt::read_source(route, claim).map_err(|_| bad())? else { continue };
+            if !crate::palw_gc2::registration::funds_court_fault(source.version) { continue; }
+            if let Some(cert) = gc2_certification::checked_work(route, source.subject.work_key).map_err(|_| bad())? {
+                check_recovery(route, &source, &cert).map_err(|_| bad())?;
+            }
+        }
+    }
     Ok(())
 }
 pub(super) fn before_replay(state: &PalwChainStateV2, delta: &PalwStateDeltaV2, revert: bool)
     -> Result<Option<Gc2FaultReceipt>, PalwStateV2Error>
 {
     let row = delta_receipt(delta)?;
-    if revert { check_applied(state, row)?; } else { check_parent(state, delta, row)?; }
+    if revert { check_applied(state, delta, row)?; } else { check_parent(state, delta, row)?; }
     Ok(row)
 }
 pub(super) fn after_replay(state: &PalwChainStateV2, delta: &PalwStateDeltaV2, revert: bool, row: Option<Gc2FaultReceipt>)
     -> Result<(), PalwStateV2Error>
 {
-    if revert { check_parent(state, delta, row) } else { check_applied(state, row) }
+    if revert { check_parent(state, delta, row) } else { check_applied(state, delta, row) }
 }
 
 pub(super) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
@@ -271,9 +298,7 @@ pub(super) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()
         let certificate = gc2_certification::checked_work(route, work)?.ok_or_else(invalid)?;
         if route.aux.contains_key(&(TABLE, refutation_key(certificate.original))) {
             let source = gc2_original_receipt::read_source(route, certificate.original)?.ok_or_else(invalid)?;
-            if crate::palw_gc2::registration::funds_court_fault(source.version) {
-                read(route, source.work.protocol_profile)?.ok_or_else(invalid)?;
-            }
+            check_recovery(route, &source, &certificate)?;
         }
     }
     Ok(())
@@ -404,6 +429,19 @@ mod tests {
         let encoded=borsh::to_vec(after.kernel_route.as_ref().unwrap()).unwrap();
         let mut restored:PalwKernelRouteStateV1=borsh::from_slice(&encoded).unwrap();
         validate_snapshot(&restored).unwrap();assert_eq!(&restored,after.kernel_route.as_ref().unwrap());
+        let archive_key = [b"gc2/p2-recovery/v2/".as_slice(), claim.as_byte_slice()].concat();
+        let archive = restored.aux.remove(&(TABLE, archive_key.clone())).unwrap();
+        assert!(validate_snapshot(&restored).is_err());
+        restored.aux.insert((TABLE, archive_key.clone()), archive);
+        let mut missing_recovery = delta.clone();
+        missing_recovery.entries.retain(|entry| !matches!(entry,
+            PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, .. } if *key == archive_key));
+        assert!(apply_delta_v2(&parent, &missing_recovery, &p).is_err());
+        let status = [b"O".as_slice(), claim.as_byte_slice()].concat();
+        let kept_status = restored.aux.remove(&(TABLE, status.clone())).unwrap();
+        assert!(validate_snapshot(&restored).is_err());
+        restored.aux.insert((TABLE, status), kept_status);
+        validate_snapshot(&restored).unwrap();
         let kept=restored.aux.remove(&(TABLE,key(profile))).unwrap();
         assert!(validate_snapshot(&restored).is_err());restored.aux.insert((TABLE,key(profile)),kept);
         let mut wrong=row;wrong.subject=Hash64::from_u64_word(99);
