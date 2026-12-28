@@ -8845,3 +8845,7 @@ Codex②の後続 `6b05654b3a`・`7437de771b` を `a99aae10fb` で統合。専�
 ## 2026-12-28　T13統合と独立処理の修正
 
 Codex②の 083cac286c を含む統合版へ、Codex③の LLMarket a7566322f6 までを 3637ae2502 で統合。Studio は fb3aa12 まで反映。PLANS.md と実装管理表で重なった追記は両者を保存。[実装・受入手順](docs/maintenance/t13-rfc-implementation.md)の12月28日分にTB1の原本保留、PANEL資料配送と報酬追跡、連続板の発注時点と後続約定を記録。APIの4件は ../evidence/integrated-operations50/notes.md に集約。静的確認のみ。型検査、ビルド、回帰実行、実DBと全46項目は実証担当に引き継ぐ。Mainnet初期設定の作業中の差分は未統合。
+
+## 2026-12-28　EXEC候補、SCHEDULE接続順、独立Jobの見積もり
+
+0c7a3b60c7 から d6c5d77b93 の4コミット。[実装管理表](docs/maintenance/t13-rfc-implementation.md)と[受入条件・観測箇所](docs/devnet/t13-market-rewards.md#exec-producer-51)を更新。Rust 12ファイルの構文と差分を確認し、回帰定義を12件追加。個別のGPT API利用記録は ../evidence/integrated-operations51/notes.md に集約。追加のビルド、型検査、実走、公開操作なし。発効済みの契約と隔離向けの明示設定の区別を維持する。

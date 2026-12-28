@@ -1638,3 +1638,12 @@ API review、gpt-6.3-astra high、合成例、完了。入力・出力・出力�
 - RFC-0016・0019、a4a9638720。[連続板の注文照会](../../consensus/core/src/palw_state_v2/moe3_order/batch/venue/view.rs)は双方の約定索引と累計が一致する完全な明細で executionSplit を返す。発注時の約定と板に残った後の約定、当初の拘束、自己対当防止の未約定数量を区別する。売手の手取りは累積手数料の差を維持。[RPCで明細を省略](../../rpc/service/src/resident_observation/order.rs)するときは内訳も省く。実証では同一ブロックの追加約定、失効、手数料の端数、欠番、64件超の応答、再編を照合する。途中の口座残高や支払完了はこの内訳から推測しない。[クライアント側の残件](t13-client-continuation.md)も参照。
 
 3件とも回帰定義を追加し、構文と差分のみ確認。合意規則と公開設定の変更なし。毎秒EXECの継続供給、複数操作の途中の口座増減の帰属、Mainnet起動設定との最終統合は引き続き確認が必要。
+
+### 2026-12-28　RFC-0006・0014・0016　EXEC割当の照合と供給待ちの分離
+
+- 8ce705040e。[リアルタイム生成](../../kaspad/src/palw_round_producer.rs)の初回と署名前に、[割当を導く実際の状態](../../consensus/src/pipeline/virtual_processor/processor/palw.rs)で親・候補DAAを照合。公開世代が変わった未署名候補は破棄する。[再収録保留](../../kaspad/src/palw_round_producer/realtime.rs)は同じ合意インスタンス・親・候補DAAで候補が有効な場合だけ維持。読取異常では保留を部分的に解除しない。
+- 43bde05bb0。[SCHEDULEの接続順](../../kaspad/src/palw_tb1_holder/successor_exchange/schedule/turns.rs)で未完了の資料交換と不足票取得を優先し、取得済みの応答も相手ごとに再確認する。
+- 29d37f1fa3。[注文の再補充](../../mining/src/manager/exec_refill.rs)で必要な親をたどり、無関係な重複の抑制を維持。部分復帰と全面復帰は通常の選択上限と同一の締切を共有する。従来の「再選択最大1回」の記述をこの実装で更新する。
+- d6c5d77b93。[複数Jobの事前検査](../../misaka/apps/cli/src/paid_submission/follow_on_capacity.rs)で期限切れの未署名原本に対する将来需要を再照合。配置探索が上限に達した場合は独立して扱える集合に限り再審査する。既存予約、元の期限、署名開始後の扱いを維持する。
+
+[検証担当への引継ぎ](../devnet/t13-market-rewards.md#exec-producer-51)。保護枠、時計、生成権、履歴上の消費、公開条件は変更していない。連続する全ての秒にEXECが供給される保証はなく、現行の64枠周期で最長63秒。実測・型検査は未実施。
