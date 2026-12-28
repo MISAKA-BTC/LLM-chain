@@ -138,25 +138,30 @@ impl TemplateTransactionSelectorFactory for MiningSelectorFactory<'_> {
         batch: &[Transaction],
     ) -> std::collections::BTreeSet<TransactionId> {
         let Some(refill) = self.exec_refill else { return Default::default() };
-        if self.recovery.as_ref().is_some_and(exec_refill::Recovery::unfiltered) {
+        if refill.check_time().is_err() || self.recovery.as_ref().is_some_and(exec_refill::Recovery::unfiltered) {
             return Default::default();
         }
-        let mut holds = (refill.select)(selected_parent, batch);
-        if let Some(recovery) = &self.recovery {
-            recovery.narrow(batch, &mut holds);
+        let holds = (refill.select)(selected_parent, batch);
+        // This selector hook cannot return an error. Publish no partial
+        // exclusion. Consensus checks this same deadline immediately after
+        // each hook and discards the expired template before consuming it.
+        match &self.recovery {
+            Some(recovery) => recovery.narrow_checked(batch, holds, &|| refill.check_time()).unwrap_or_default(),
+            None if refill.check_time().is_ok() => holds,
+            None => Default::default(),
         }
-        holds
     }
 
     fn note_exec_held_order(&self, tx: &Transaction) {
-        if let Some(refill) = self.exec_refill {
+        if let Some(refill) = self.exec_refill
+            && self.split_orders.borrow_mut().deferred_checked(tx, &|| refill.check_time()).is_ok()
+        {
             refill.deferred.set(true);
-            self.split_orders.borrow_mut().deferred(tx);
         }
     }
 
     fn note_exec_refill_kept(&self, tx: &Transaction) {
-        if self.exec_refill.is_some_and(|refill| refill.deferred.get()) {
+        if self.exec_refill.is_some_and(|refill| refill.deferred.get() && refill.check_time().is_ok()) {
             self.split_orders.borrow_mut().kept_on_refill(tx);
         }
     }
@@ -806,10 +811,10 @@ impl MiningManager {
                         refill.check_time()?;
                         // Never splice rows into a validated body. A changed
                         // refill can split a different chain during recovery.
-                        if let Some(next) = selector_factory.split_orders.take().next_recovery(
+                        if let Some(next) = selector_factory.split_orders.take().next_recovery_checked(
                             &block_template.block.transactions, selector_factory.recovery.as_ref(),
-                            attempts, self.config.maximum_build_block_template_attempts,
-                        ) {
+                            attempts, self.config.maximum_build_block_template_attempts, &|| refill.check_time(),
+                        )? {
                             recovery = Some(next);
                             continue;
                         }

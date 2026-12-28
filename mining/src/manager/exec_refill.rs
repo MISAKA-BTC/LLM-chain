@@ -2,12 +2,17 @@
 //! may require a parent that the local repeat filter has already held.
 //! On the first recovery attempt, leave room for the child by continuing
 //! to refill unrelated repeats. Never splice rows into a validated body.
+use crate::block_template::errors::BuilderResult;
 use kaspa_consensus_core::{Hash64, hashing};
 use kaspa_consensus_core::{
     palw_state_v2::moe3_order::provisional::{TemplateNonce, template_nonce_period_hint},
     tx::{Transaction, TransactionId},
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+// Every attempt shares the original producer cutoff, including the retry
+// decision made after a template has already passed validation.
+type Check<'a> = &'a dyn Fn() -> BuilderResult<()>;
 
 // The producer caches two pages of up to 4096 repeats. Bound *additional*
 // input references independently of per-transaction fan-in. Exhaustion only
@@ -25,7 +30,7 @@ struct Parent {
 
 #[derive(Default)]
 pub(super) struct SplitOrders {
-    held: BTreeMap<Predecessor, Vec<(usize, TransactionId)>>,
+    held: BTreeMap<Predecessor, VecDeque<(usize, TransactionId)>>,
     parents: BTreeMap<TransactionId, Parent>,
     input_count: usize,
     nonce_children: BTreeMap<TransactionId, (Hash64, usize)>,
@@ -44,24 +49,40 @@ impl Recovery {
         self.independent.is_empty()
     }
 
-    pub(super) fn narrow(&self, batch: &[Transaction], holds: &mut BTreeSet<TransactionId>) {
-        if holds.is_empty() {
-            return;
+    pub(super) fn narrow_checked(
+        &self,
+        batch: &[Transaction],
+        holds: BTreeSet<TransactionId>,
+        check: Check<'_>,
+    ) -> BuilderResult<BTreeSet<TransactionId>> {
+        check()?;
+        let mut mixed = false;
+        let mut any = false;
+        for id in &holds {
+            check()?;
+            if self.independent.contains(id) {
+                any = true;
+            } else {
+                mixed = true;
+            }
+            if mixed && any {
+                break;
+            }
         }
-        if holds.is_disjoint(&self.independent) {
-            holds.clear();
-            return;
+        if !any {
+            check()?;
+            return Ok(BTreeSet::new());
         }
 
         // The fresh selector may order B before A on the first attempt
         // and A before B on recovery. Restoring B now makes A a possible
         // predecessor, even in the initial batch (no refill notification).
         // Follow links from the newly restored rows in this batch's order.
-        let mixed = !holds.is_subset(&self.independent);
         let mut current = SplitOrders::default();
         let mut restored = Vec::new();
         let mut seen = BTreeSet::new();
         for tx in batch {
+            check()?;
             let id = tx.id();
             if !holds.contains(&id) {
                 continue;
@@ -69,12 +90,12 @@ impl Recovery {
             let signed = hashing::tx::hash(tx);
             if self.known.get(&id) != Some(&signed) || !seen.insert(id) {
                 // No unique graph for a new repeat, duplicate or changed witness.
-                holds.clear();
-                return;
+                check()?;
+                return Ok(BTreeSet::new());
             }
             if mixed {
                 if self.independent.contains(&id) {
-                    current.record_parent(tx, signed);
+                    current.record_parent(tx, signed, check)?;
                 } else {
                     // This exact signed row is already in hand. Preserve
                     // its cutoff directly, without hashing it twice more.
@@ -82,47 +103,56 @@ impl Recovery {
                 }
             }
         }
-        if seen.len() != holds.len() {
-            holds.clear();
+        let narrowed = if seen.len() != holds.len() {
+            BTreeSet::new()
         } else if mixed {
-            *holds = current.remaining_after(restored);
-        }
+            current.remaining_after(restored, check)?
+        } else {
+            holds
+        };
+        check()?;
+        Ok(narrowed)
     }
 }
 
 impl SplitOrders {
     // Only actual holds reach this hook. Retain no transactions or credentials.
-    pub(super) fn deferred(&mut self, tx: &Transaction) {
-        self.record_parent(tx, hashing::tx::hash(tx));
+    pub(super) fn deferred_checked(&mut self, tx: &Transaction, check: Check<'_>) -> BuilderResult<()> {
+        check()?;
+        self.record_parent(tx, hashing::tx::hash(tx), check)
     }
 
-    fn record_parent(&mut self, tx: &Transaction, signed: Hash64) {
+    fn record_parent(&mut self, tx: &Transaction, signed: Hash64, check: Check<'_>) -> BuilderResult<()> {
+        let input_count = self.input_count.saturating_add(tx.inputs.len());
+        let mut inputs = Vec::new();
+        if input_count <= MAX_INPUT_HINTS {
+            inputs.reserve_exact(tx.inputs.len());
+            for input in &tx.inputs {
+                check()?;
+                inputs.push(input.previous_outpoint.transaction_id);
+            }
+        }
+        let hint = template_nonce_period_hint(tx);
+        // Stage the complete row before adding either index.
+        check()?;
         let position = self.parents.len();
-        let edge = match template_nonce_period_hint(tx) {
+        let edge = match hint {
             Some((key, Some(period))) => {
                 // POSITION has no signed period. Keep a separate cursor so
                 // it can match all earlier alternatives without rescanning.
                 for phase in [Some(period), None] {
-                    self.held.entry((key, phase)).or_default().push((position, tx.id()));
+                    self.held.entry((key, phase)).or_default().push_back((position, tx.id()));
                 }
                 key.previous().map(|prev| (prev, Some(period)))
             }
             _ => None,
         };
-        self.input_count = self.input_count.saturating_add(tx.inputs.len());
-        let inputs = if self.input_count <= MAX_INPUT_HINTS {
-            tx.inputs.iter().map(|input| input.previous_outpoint.transaction_id).collect()
-        } else {
-            Vec::new()
-        };
+        self.input_count = input_count;
         if self.parents.insert(tx.id(), Parent { position, signed, previous: edge, inputs }).is_some() {
             // Repeated IDs across batches have no unique dependency graph.
             self.input_count = MAX_INPUT_HINTS + 1;
         }
-    }
-
-    fn needs_input(&self, tx: &Transaction) -> bool {
-        tx.inputs.iter().any(|input| self.parents.contains_key(&input.previous_outpoint.transaction_id))
+        Ok(())
     }
 
     pub(super) fn kept_on_refill(&mut self, tx: &Transaction) {
@@ -143,79 +173,134 @@ impl SplitOrders {
         (signed == hashing::tx::hash(tx)).then_some(before)
     }
 
-    pub(super) fn retry(&self, body: &[Transaction], already_rebuilt: bool, attempt: u64, maximum: u64) -> bool {
+    fn retry_checked(
+        &self,
+        body: &[Transaction],
+        already_rebuilt: bool,
+        attempt: u64,
+        maximum: u64,
+        check: Check<'_>,
+    ) -> BuilderResult<bool> {
         // Never switch to the infallible selector merely to recover a hold.
         // Inputs can reference either direction in the selector. The child
         // may even have survived the initial batch, before the first hold.
-        !already_rebuilt
-            && attempt.saturating_add(1) < maximum
-            && !self.parents.is_empty()
-            && body.iter().any(|tx| self.nonce_cutoff(tx).is_some() || self.needs_input(tx))
-    }
-
-    fn take_earlier(&mut self, edge: Predecessor, before: usize, needed: &mut Vec<TransactionId>) {
-        let Some(rows) = self.held.get_mut(&edge) else { return };
-        while let Some(&(position, id)) = rows.last() {
-            if position >= before {
-                break;
+        check()?;
+        if already_rebuilt || attempt.saturating_add(1) >= maximum || self.parents.is_empty() {
+            return Ok(false);
+        }
+        for tx in body {
+            check()?;
+            if self.nonce_cutoff(tx).is_some() {
+                return Ok(true);
             }
-            rows.pop();
-            needed.push(id);
+            for input in &tx.inputs {
+                check()?;
+                if self.parents.contains_key(&input.previous_outpoint.transaction_id) {
+                    return Ok(true);
+                }
+            }
         }
+        Ok(false)
     }
 
-    pub(super) fn next_recovery(self, body: &[Transaction], prior: Option<&Recovery>, attempt: u64, maximum: u64) -> Option<Recovery> {
-        if !self.retry(body, prior.is_some_and(Recovery::unfiltered), attempt, maximum) {
-            return None;
+    fn take_earlier(
+        &mut self,
+        edge: Predecessor,
+        before: usize,
+        needed: &mut Vec<TransactionId>,
+        check: Check<'_>,
+    ) -> BuilderResult<()> {
+        // Consume the earliest alternative first without a full reversal pass.
+        if let Some(rows) = self.held.get_mut(&edge) {
+            while let Some(&(position, id)) = rows.front() {
+                if position >= before {
+                    break;
+                }
+                check()?;
+                rows.pop_front();
+                needed.push(id);
+            }
         }
-        // A changed selection can introduce a previously unseen child in
-        // a later batch. Reserve a final *standard* unfiltered attempt for
-        // that case, or go directly to unfiltered when only one remains.
-        if prior.is_some() || attempt.saturating_add(2) >= maximum {
-            return Some(Recovery::default());
-        }
-        Some(self.recovery(body))
+        Ok(())
     }
 
-    pub(super) fn recovery(self, body: &[Transaction]) -> Recovery {
+    pub(super) fn next_recovery_checked(
+        self,
+        body: &[Transaction],
+        prior: Option<&Recovery>,
+        attempt: u64,
+        maximum: u64,
+        check: Check<'_>,
+    ) -> BuilderResult<Option<Recovery>> {
+        let next = if !self.retry_checked(body, prior.is_some_and(Recovery::unfiltered), attempt, maximum, check)? {
+            None
+        } else if prior.is_some() || attempt.saturating_add(2) >= maximum {
+            // Reserve a final standard unfiltered attempt for new children.
+            Some(Recovery::default())
+        } else {
+            Some(self.recovery_checked(body, check)?)
+        };
+        check()?;
+        Ok(next)
+    }
+
+    fn recovery_checked(self, body: &[Transaction], check: Check<'_>) -> BuilderResult<Recovery> {
         if self.input_count > MAX_INPUT_HINTS {
-            return Recovery::default();
+            return Ok(Recovery::default());
         }
-        let known = self.parents.iter().map(|(&id, parent)| (id, parent.signed)).collect();
-        Recovery { known, independent: self.remaining_after(body.iter().map(|tx| (tx, None))) }
+        let mut known = BTreeMap::new();
+        for (&id, parent) in &self.parents {
+            check()?;
+            known.insert(id, parent.signed);
+        }
+        let independent = self.remaining_after(body.iter().map(|tx| (tx, None)), check)?;
+        Ok(Recovery { known, independent })
     }
 
     // A live batch provides the exact cutoff. A reconstructed body must
     // instead match the signed row seen by the original refill callback.
-    fn remaining_after<'a>(mut self, body: impl IntoIterator<Item = (&'a Transaction, Option<usize>)>) -> BTreeSet<TransactionId> {
+    fn remaining_after<'a>(
+        mut self,
+        body: impl IntoIterator<Item = (&'a Transaction, Option<usize>)>,
+        check: Check<'_>,
+    ) -> BuilderResult<BTreeSet<TransactionId>> {
         if self.input_count > MAX_INPUT_HINTS {
-            return BTreeSet::new();
-        }
-        // As in the final producer filter, take the earliest nonce
-        // predecessor first and leave later alternatives for later children.
-        for rows in self.held.values_mut() {
-            rows.reverse();
+            return Ok(BTreeSet::new());
         }
         let mut needed = Vec::new();
         for (tx, cutoff) in body {
-            needed.extend(
-                tx.inputs.iter().map(|input| input.previous_outpoint.transaction_id).filter(|id| self.parents.contains_key(id)),
-            );
+            check()?;
+            for input in &tx.inputs {
+                check()?;
+                let id = input.previous_outpoint.transaction_id;
+                if self.parents.contains_key(&id) {
+                    needed.push(id);
+                }
+            }
             let Some(before) = cutoff.or_else(|| self.nonce_cutoff(tx)) else { continue };
             let Some((key, period)) = template_nonce_period_hint(tx) else { continue };
             let Some(previous) = key.previous() else { continue };
-            self.take_earlier((previous, period), before, &mut needed);
+            self.take_earlier((previous, period), before, &mut needed, check)?;
         }
         // The same parent may be needed through both edges, and several
         // competing orders may share a nonce. Expand each row at most once.
         while let Some(id) = needed.pop() {
+            check()?;
             let Some(parent) = self.parents.remove(&id) else { continue };
-            needed.extend(parent.inputs);
+            for input in parent.inputs {
+                check()?;
+                needed.push(input);
+            }
             if let Some(edge) = parent.previous {
-                self.take_earlier(edge, parent.position, &mut needed);
+                self.take_earlier(edge, parent.position, &mut needed, check)?;
             }
         }
-        self.parents.into_keys().collect()
+        let mut remaining = BTreeSet::new();
+        for id in self.parents.into_keys() {
+            check()?;
+            remaining.insert(id);
+        }
+        Ok(remaining)
     }
 }
 
@@ -228,6 +313,57 @@ mod tests {
         subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
         tx::{TransactionInput, TransactionOutpoint},
     };
+
+    use super::super::{BlockRuleError, BuilderError};
+
+    impl SplitOrders {
+        fn deferred(&mut self, tx: &Transaction) {
+            self.deferred_checked(tx, &|| Ok(())).unwrap();
+        }
+
+        fn retry(&self, body: &[Transaction], rebuilt: bool, attempt: u64, maximum: u64) -> bool {
+            self.retry_checked(body, rebuilt, attempt, maximum, &|| Ok(())).unwrap()
+        }
+
+        fn next_recovery(self, body: &[Transaction], prior: Option<&Recovery>, attempt: u64, maximum: u64) -> Option<Recovery> {
+            self.next_recovery_checked(body, prior, attempt, maximum, &|| Ok(())).unwrap()
+        }
+
+        fn recovery(self, body: &[Transaction]) -> Recovery {
+            self.recovery_checked(body, &|| Ok(())).unwrap()
+        }
+    }
+
+    impl Recovery {
+        fn narrow(&self, batch: &[Transaction], holds: &mut BTreeSet<TransactionId>) {
+            *holds = self.narrow_checked(batch, std::mem::take(holds), &|| Ok(())).unwrap();
+        }
+    }
+
+    // A deterministic clock hits each checkpoint, including the last one.
+    // Normal empty results and terminal unfiltered retries are successes.
+    fn every_cut<T>(run: impl Fn(Check<'_>) -> BuilderResult<T>) -> T {
+        let n = std::cell::Cell::new(0usize);
+        let complete = run(&|| {
+            n.set(n.get() + 1);
+            Ok(())
+        })
+        .unwrap();
+        assert!(n.get() > 0);
+        for stop in 1..=n.get() {
+            let calls = std::cell::Cell::new(0usize);
+            let outcome = run(&|| {
+                calls.set(calls.get() + 1);
+                if calls.get() >= stop {
+                    return Err(BlockRuleError::LocalExecTemplateExpired.into());
+                }
+                Ok(())
+            });
+            assert!(matches!(outcome, Err(BuilderError::ConsensusError(BlockRuleError::LocalExecTemplateExpired))));
+            assert_eq!(calls.get(), stop);
+        }
+        complete
+    }
 
     fn order(nonce: u64, key: u8) -> Transaction {
         action(nonce, key, Side::Limit { buy: false, period: 0, tick: 1, lots: 1, max_fee: 1, expires_ms: 10000, nonce })
@@ -250,6 +386,52 @@ mod tests {
     }
 
     #[test]
+    fn expiry_never_publishes_a_partial_refill_or_turns_a_retry_into_no_retry() {
+        let first = order(1, 1);
+        let second = order(2, 1);
+        let parent = order(3, 1);
+        let unrelated = limit(2, 1, 1);
+        let child = order(4, 1);
+        let body = std::slice::from_ref(&child);
+        let batch = [first, second, parent, unrelated];
+        let select = |check: Check<'_>| -> BuilderResult<SplitOrders> {
+            let mut split = SplitOrders::default();
+            for i in [2, 0, 1, 3] {
+                split.deferred_checked(&batch[i], check)?;
+            }
+            split.kept_on_refill(&child);
+            Ok(split)
+        };
+        let repair = every_cut(|check| select(check)?.next_recovery_checked(body, None, 1, 5, check)).unwrap();
+        assert_eq!(repair.independent.len(), 3);
+        let held = BTreeSet::from(batch.each_ref().map(Transaction::id));
+        let result = every_cut(|check| repair.narrow_checked(&batch, held.clone(), check));
+        assert_eq!(result, BTreeSet::from([batch[3].id()]));
+        assert!(every_cut(|check| select(check)?.next_recovery_checked(&[], None, 1, 5, check)).is_none());
+        assert!(every_cut(|check| select(check)?.next_recovery_checked(body, None, 3, 5, check)).unwrap().unfiltered());
+    }
+
+    #[test]
+    fn expired_inputs_leave_no_partial_parent_and_recovery_still_follows_cross_batch_dependencies() {
+        let parent = order(8, 1);
+        let mut child = order(11, 3);
+        child.inputs[0].previous_outpoint.transaction_id = parent.id();
+        child.finalize();
+        let separate = limit(7, 1, 1);
+        every_cut(|check| {
+            let mut split = SplitOrders::default();
+            if let Err(e) = split.deferred_checked(&parent, check) {
+                assert!(split.parents.is_empty() && split.held.is_empty() && split.input_count == 0);
+                return Err(e);
+            }
+            split.deferred_checked(&separate, check)?;
+            let repair = split.next_recovery_checked(std::slice::from_ref(&child), None, 1, 5, check)?.unwrap();
+            assert_eq!(repair.independent, BTreeSet::from([separate.id()]));
+            Ok(())
+        });
+    }
+
+    #[test]
     fn only_an_actual_exec_hold_triggers_recovery_with_the_original_deadline() {
         use super::super::{ExecRefill, MiningCounters, MiningManager, MiningSelectorFactory, TemplateTransactionSelectorFactory};
         use std::{
@@ -260,7 +442,7 @@ mod tests {
         let parent = order(8, 1);
         let body = [order(9, 1)];
         let tip = Hash64::from_u64_word(12);
-        let end = Instant::now() + Duration::from_secs(1);
+        let end = Instant::now() + Duration::from_secs(10);
         let unrelated = order(10, 2);
         let filter = |selected: Hash64, txs: &[Transaction]| -> BTreeSet<TransactionId> {
             txs.iter()
@@ -292,6 +474,12 @@ mod tests {
         assert_eq!(factory.deferred_exec_limits(tip, &candidates), BTreeSet::from([unrelated.id()]));
         assert!(factory.deferred_exec_limits(Hash64::from_u64_word(77), &candidates).is_empty());
         assert_eq!(factory.realtime_exec_deadline(), Some(end));
+        let expired = ExecRefill { deadline: Instant::now(), deferred: Default::default(), select: &|_, _| panic!("late selection") };
+        factory.exec_refill = Some(&expired);
+        assert!(factory.deferred_exec_limits(tip, &candidates).is_empty());
+        factory.note_exec_held_order(&parent);
+        assert!(!expired.deferred.get());
+        assert!(factory.split_orders.borrow().parents.is_empty());
         factory.exec_refill = None;
         factory.recovery = None;
         assert!(factory.deferred_exec_limits(tip, initial).is_empty());
