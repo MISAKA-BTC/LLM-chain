@@ -11,7 +11,7 @@
 |---|---|---|---|---|---|---|---|
 | 0015/1/DAG権限 | 採択・T13新規 | 正規仕事と親状態、BFTは採否等のみ | PALW枝選択→secure_head | 同じ履歴で再構成 | 独立票による拒否を許さない | 全旧anchor入口の拒否は未照合 | 基・接続待ち。④の新規網設定と旧readerを突合 |
 | 0015/2/当選権利 | 最小検証・発効後 | 元Claim・Ticket・期限・権利 | next_award→preview→moe3_award::apply | 元予約とWorkの再照合 | 期限・席・宛先不一致を拒否 | award_cannot_outlive_either_original_deadline_or_borrow_a_sibling_window で期限超過拒否 | 基・接続待ち。④の自然当選・凍結target全分岐を突合 |
-| 0015/3/受理伝播 | 採択・通常受理 | 署名原本と親 | producer→submit_block_call・P2P→選択 | 受理済み再送と再選択を区別 | submit応答で支払扱いしない | 再送と3peerの同時照合は未確認 | 基・接続待ち。P2P側との同一性 |
+| 0015/3/受理伝播 | 採択・通常受理 | 署名原本と親 | producer→submit_block_call・P2P→選択 | 受理済み再送と再選択を区別 | submit応答で支払扱いしない | concurrent_ordinary_deliveries_commit_one_body_and_retry_remains_idempotent で同時再送、別原本の拒否も別途定義 | 83・実装確認。RPCとP2Pの通常受理、3peer実測は未実施 |
 | 0015/4/一回性 | 採択・並行枝 | Work・予約・消費キー | apply→moe3_award_owns_consumption | 旧枝を戻し新枝で再計算 | 別予約の消費は監視で拒否 | mdc24_gc2_issuance_restores_only_its_full_width_attempt_across_reorg で元Attemptを復元 | 基・接続待ち。RED・mergeset全組合せ |
 | 0015/5/包含境界 | 繰延契約 | 受賞位置・後続Work・深度 | advance_deferred_maturity_with_gc2→settlement_candidate_with_evidence | 親の認証済み位置を再読 | 未到達は拘束継続 | candidate_only_frontier_progress_cannot_release_source で候補だけの前進拒否 | 基・実装確認 |
 | 0015/6/取消 | 元契約継続 | conviction・未払分・責任 | worker_forfeiture→原資消費 | 失権分のみ復元 | LP・役務分の過剰焼却を拒否 | worker_forfeiture_uses_one_exact_utxo_effect_and_reorg で原資復元 | 基・接続待ち。市場を含む改変deltaの両方向拒否 |
@@ -19,7 +19,7 @@
 | 0015/9.1・9.2/Falcon | 採択・新契約 | 世代・nonce・署名 | 通常EVM入場→選択 | 同一網の後継鍵で復元 | 旧方式の新規受付拒否 | 復旧後の支払い未照合 | 基・接続待ち。②の認可・履歴 |
 | 0015/10/係争 | 最小検証 | Court終端・原契約 | next_request→moe3_funding_status | 係争中は次周に再確認 | heldと失効・発行を区別 | gc2_maturity_keeps_source_locked_without_complete_selected_confirmation で拘束 | 基・接続待ち。②の異議・④の後発反証 |
 | 0015/11.1/受賞境界 | 事後Court付き有償G14 | 当時のFinal・期限 | 受賞受付→繰延拘束 | 新版への読替禁止 | 受賞と解放を分離 | gc2_maturity_does_not_promote_legacy_v5_at_current_gc2_profile で旧版維持 | 基・接続待ち。新規と元契約の入口網羅 |
-| 0015/11.2.1/有界探索 | 繰延契約 | 深度・読取量・候補枠 | paired_fill→select_deferred_anchors | 未完は次回再探索 | 予算超過で原資維持 | oversized_nomination_does_not_read_state_or_history で過大拒否 | 基・接続待ち。全繰延型の継続位置 |
+| 0015/11.2.1/有界探索 | 明示的なG05の適用範囲 | 元深度・読取量・候補枠 | advance_deferred_maturity_with_gc2 → MaturitySearch、照会はobserve_g14 | 選択枝と元契約に結合した進捗を再検査 | 未完時は原資維持、観測不足を区別 | restore_binds_progress_to_the_exact_ordinal_and_preserves_held_rows で継続位置を照合 | 83・実装確認。公開発効は含めない |
 | 0015/11.2.2/原資 | 繰延GC2 | 実UTXO・保持額・証跡 | advance_deferred_maturity_with_gc2→DeferredSourceDebit::stage | UTXO差分と親状態を復元 | 原資不一致なら解放しない | gc2_selected_descendants_release_the_actual_coinbase_and_undo_at_the_original_parent で解放と復元 | 基・実装確認 |
 | 0015/11.3/発効 | 採択・発効前 | 網・候補DAA・profile | next_award→public_source_active | 親別に再判定 | 未設定時の新規要求なし | public_source_requires_the_candidate_admission_profile で不一致拒否 | 基・接続待ち。④の発効表と照合 |
 | 0015/GC2/順序 | v3隔離・公開契約区別 | SecurityParent・全group・codec | Header→実fold | 入力全体の復元必須 | 欠落時は選択しない | gc2_v3_header_requires_the_real_parent_order_and_state_fold で順序改変拒否 | 基・接続待ち。公開全consumerと取得上限 |
@@ -59,3 +59,11 @@
 `sameLeaseRoomAtQuote` は現在の契約の余力、`preparedWithFees` は手数料と周期が一致した件数、`newDepthBeyondPrepared` はその件数で賄えない深度。手数料の走査打切りや将来枠の読出し失敗では後二者を未確定にする。現在の見積額での診断に限る。後継契約、独立した将来の担保・運転資金、認証Work、末尾の支払完了は保証しない。新しい支出権限や予約は作らない。
 
 回帰定義は `prepared_room_counts_all_workers_but_only_this_lease_stock`、`incomplete_future_read_does_not_return_a_partial_service_estimate`、`prepared_room_is_joined_to_unclaimed_fee_pairs_by_exact_sequence`。実行は別担当。
+
+## 統合83の追加照合
+
+実装 b8a7333b76。28行中13行を静的確認、接続待ち14行、実装残1行。[受理と再送](t13-settlement-dag-83.md)では本体を保持している間も内容を再照合する。
+
+[成熟処理](../../consensus/core/src/palw_state_v2/moe3_award/maturity.rs)は親状態で次のClaimを選び、探索進捗を保存する。[G14照会](../../consensus/core/src/palw_state_v2/moe3_award/maturity_progress/observation.rs)では保持候補を含めて2d+1件を上限とし、履歴不足や探索途中で確認数を確定しない。g14ConfirmationSearch とGC2の confirmationSearch を区別する。照会は選択状態を書き換えない。
+
+[復元](../../consensus/core/src/palw_state_v2/moe3_award/maturity_codec.rs)でG14の元契約・履歴位置・保持行を、[GC2](../../consensus/core/src/palw_state_v2/moe3_award/gc2_discovery.rs)で保存位置とWORKを照合する。Court保留後は再訪時に適格性を再判定する。境界前の契約を維持し、原資と発効条件は変更しない。

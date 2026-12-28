@@ -2016,3 +2016,13 @@ LLMarket `5332e14bb7` から `a03ce404a4`。③ `dcab64a1d5`、② `f0b4876147`�
 ① `c8c4ee57ac` で[準備済み周期と保管余力](t13-settlement-closure-matrix.md)、[役務応募前の入力再確認](t13-tb1-closure-matrix.md)、[所有者別の注文と複数市場の拘束](t13-market-closure-matrix.md)、[資料搬送の事前確認](t13-delivery-preflight-82.md)を接続。後続資源は現見積に基づく診断。実配置の自動収集、全役務の将来枠、末尾までの支払可否を引き続き追う。
 
 LLMarketに② `ad2d1dc6db`、③ `cfb0b566fd`、④ `334fbad491` まで統合し `6aed094fa1`。Studioは `fbc4d31` を `401dd0d` で統合。元の入金と精算履歴、再取得の費用、選択済みnonce、旧CLI生成経路の除外、認証済みスロットと元の試行の対応を含む。[静的な集計範囲](t13-integration-status.md#progress-82)と実機判定を分ける。
+
+<a id="integration-83"></a>
+## 統合83　2026-12-28
+
+[静的確認の集計](t13-integration-status.md#progress-83) ／ [実証の引継ぎ](../devnet/t13-market-rewards.md#market-83)
+
+- ① b8a7333b76 で[TB1待機](t13-tb1-closure-matrix.md)、[市場の署名再利用と容量](t13-market-closure-matrix.md)、[通常再送と有界成熟照会](t13-settlement-closure-matrix.md)を修正。追加回帰定義12件。全候補の実稼働、将来収録の保証、最後のJobまでの独立資源は未確認。
+- ② 345b9eeba9 と 190a3aae6c を統合。[復元の残件](t13-recovery-closure-open.md)と初回EXECの観測条件を引き継ぐ。
+- ③ 627472dc6a と a24b11e604、Studio 623ced0 と b18128a を統合。署名済みGC2の再読とローカル容量の判定を[操作記録](t13-client-certified-attempts.md)で追う。
+- ④ 00441f3e8b を含む 61d47d36e9 まで統合。[主担当10 RFCの417件](t13-contract-closure-matrix.md)と[回帰索引](t13-contract-closure-handoff.md)を確認。索引49件は統合先の指定ファイルに各1定義、基点8b22eee254の同じ場所に各0定義。[次の7行](t13-codex4-market-accounting-goal.md)は市場台帳から移管する範囲。実装の重複を避け、各行の接続判定は統合後に更新する。
