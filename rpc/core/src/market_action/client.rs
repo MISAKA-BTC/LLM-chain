@@ -6,7 +6,8 @@ use crate::{
     GetPalwFenceScheduleRequest, GetVirtualChainFromBlockResponse as PathPage, RpcResult,
     api::rpc::RpcApi,
     error::{DiagnosticCode, RetryClass, RpcDiagnostic, RpcError},
-    market_order::{Publication, Unique},
+    market_order::Unique,
+    market_position::PositionPublication,
 };
 use kaspa_consensus_core::{Hash, block::Block, config::params::Params, network::NetworkId, palw_tb1::verify_accepted_body};
 use serde_json::{Value, json};
@@ -525,42 +526,21 @@ fn withdrawal_page(
     Ok(cursor)
 }
 
-impl ActionCheckpoint {
-    /// Shared by the local signed journal and portable receipt reader.
-    /// Call within a pinned read session and recheck the sink before use.
-    pub async fn withdrawal_path(
-        client: &(impl RpcApi + ?Sized), from: Hash64, tip: Hash64,
-    ) -> RpcResult<PathPage> {
-        let mut path = PathPage::new(vec![], vec![], vec![]);
-        let mut seen = std::collections::BTreeSet::new();
-        let mut cursor = from;
-        for _ in 0..256 {
-            let page = client.get_virtual_chain_from_block(cursor, false, Some(0)).await?;
-            let first = page.added_chain_block_hashes.first().copied().ok_or_else(missing)?;
-            // A page token is not evidence of continuity. Verify the
-            // security parent of the first added block at every boundary.
-            let join = if cursor == from {
-                let last = page.removed_chain_block_hashes.last().copied().ok_or_else(changed)?;
-                let (selected, parent, _) = header(client, last).await?;
-                if selected { return Err(changed()); }
-                parent
-            } else { cursor };
-            cursor = withdrawal_page(&mut path, &mut seen, page, from, tip)?;
-            let (selected, parent, _) = header(client, first).await?;
-            if !selected || parent != join || !header(client, cursor).await?.0 {
-                return Err(changed());
-            }
-            if cursor == tip {
-                if header(client, from).await?.0 { return Err(changed()); }
-                return Ok(path);
-            }
-        }
-        Err(missing())
+mod history;
+
+fn check_branch(q: Query, tip: Hash64, selected: bool) -> RpcResult<()> {
+    // A new publication at an identical sink cannot detach an immutable
+    // ancestor. Likewise a retreat to the committing child preserves A.
+    if !selected && [q.tip, q.child, q.accepting].contains(&tip) {
+        return Err(changed());
     }
+    Ok(())
 }
 
-fn same_snapshot(first: &(Snapshot, Value), last: &(Snapshot, Value), epoch: u64) -> RpcResult<()> {
-    if first.0.epoch != epoch || first != last { return Err(changed()); }
+fn same_snapshot(first: &(Snapshot, Value), last: &(Snapshot, Value), epoch: u64, generation: Option<u64>) -> RpcResult<()> {
+    if first.0.epoch != epoch || generation.is_some_and(|g| g != first.0.generation) || first != last {
+        return Err(changed());
+    }
     Ok(())
 }
 
@@ -568,19 +548,17 @@ fn same_snapshot(first: &(Snapshot, Value), last: &(Snapshot, Value), epoch: u64
 /// ordering. A failure never advances the cursor or retains a displayed delta.
 pub async fn read_action(client: &(impl RpcApi + ?Sized), pin: &ActionCheckpoint) -> RpcResult<Value> {
     let tip = client.get_sink().await?.sink;
-    let publication = Publication::read(client, tip).await?;
-    let epoch = publication.epoch.ok_or_else(missing)?;
     let (genesis, params, schedule) = pin.identity();
-    if publication.network != pin.record.network
-        || publication.genesis != genesis.to_string()
-        || publication.params != params.to_string()
-        || publication.schedule != schedule.to_string()
+    let publication = PositionPublication::read(client, pin.record.network, genesis, tip).await?;
+    let epoch = publication.import_epoch().ok_or_else(missing)?;
+    let generation = publication.virtual_generation();
+    if publication.node().params != params.to_string() || publication.node().schedule != schedule.to_string()
     {
         return Err(changed());
     }
     let mut q = Query { tip, ..pin.original };
     let (live, _, sink) = header(client, tip).await?;
-    if !live {
+    if !live || publication.selected_daa().is_some_and(|daa| daa != sink.daa_score) {
         return Err(changed());
     }
     let (selected, parent, a) = header(client, q.accepting).await?;
@@ -591,13 +569,14 @@ pub async fn read_action(client: &(impl RpcApi + ?Sized), pin: &ActionCheckpoint
     {
         return Err(corrupt());
     }
+    check_branch(pin.original, tip, selected)?;
     let doc = if !selected {
         // A missing block, changed tip, or missing child alone is insufficient
         // evidence that the former acceptance was withdrawn.
-        ActionCheckpoint::withdrawal_path(client, q.accepting, tip).await?;
-        json!({"kind":VIEW,"network":publication.network.to_string(),"genesis":genesis,"tip":tip,
+        ActionCheckpoint::withdrawal_receipt(client, q.accepting, tip, q.transaction, q.signed_hash, None).await?;
+        json!({"kind":VIEW,"network":pin.record.network.to_string(),"genesis":genesis,"tip":tip,
             "status":"previousAcceptanceRemoved","previousAccepting":q.accepting,"transaction":q.transaction,
-            "signedHash":q.signed_hash,"importEpoch":epoch.to_string(),"virtualGeneration":null,"assetEffect":null,"settlement":null,
+            "signedHash":q.signed_hash,"importEpoch":epoch.to_string(),"virtualGeneration":generation.map(|g|g.to_string()),"assetEffect":null,"settlement":null,
             "readOnly":true,"resendAuthorized":false,"externalWithdrawalAuthorized":false})
     } else {
         if q.accepting == tip { return Err(missing()); }
@@ -636,10 +615,12 @@ pub async fn read_action(client: &(impl RpcApi + ?Sized), pin: &ActionCheckpoint
         }
         drop(body);
         let last = read_snapshot(client, &key, sink.daa_score).await?;
-        same_snapshot(&first, &last, epoch)?;
+        same_snapshot(&first, &last, epoch, generation)?;
         pin.reopened(q, first.0, &first.1)?
     };
-    if Publication::read(client, tip).await? != publication || client.get_sink().await?.sink != tip {
+    if PositionPublication::read(client, pin.record.network, genesis, tip).await? != publication
+        || client.get_sink().await?.sink != tip
+    {
         return Err(changed());
     }
     Ok(doc)
@@ -744,17 +725,30 @@ mod tests {
     }
 
     #[test]
+    fn unchanged_tip_or_committing_child_cannot_withdraw_an_ancestor() {
+        let (record, _) = fixture();
+        let q = parse(&record).unwrap().original;
+        for tip in [q.tip, q.child, q.accepting] {
+            assert!(check_branch(q, tip, false).is_err());
+            assert!(check_branch(q, tip, true).is_ok());
+        }
+        assert!(check_branch(q, h(100), false).is_ok());
+    }
+
+    #[test]
     fn same_selected_action_still_rejects_a_new_generation_epoch_or_effect() {
         let (record, s) = fixture();
         let first = (s,record.asset_effect.clone());
-        assert!(same_snapshot(&first, &first, s.epoch).is_ok());
-        assert!(same_snapshot(&first, &first, s.epoch + 1).is_err());
+        assert!(same_snapshot(&first, &first, s.epoch, None).is_ok());
+        assert!(same_snapshot(&first, &first, s.epoch, Some(s.generation)).is_ok());
+        assert!(same_snapshot(&first, &first, s.epoch, Some(s.generation - 1)).is_err());
+        assert!(same_snapshot(&first, &first, s.epoch + 1, None).is_err());
         for changed in [
             (Snapshot { generation:s.generation-1, ..s },record.asset_effect.clone()),
             (Snapshot { epoch:s.epoch+1, ..s },record.asset_effect.clone()),
             (s,Value::Null),
         ] {
-            assert!(same_snapshot(&first,&changed,s.epoch).is_err());
+            assert!(same_snapshot(&first,&changed,s.epoch,None).is_err());
         }
     }
 
