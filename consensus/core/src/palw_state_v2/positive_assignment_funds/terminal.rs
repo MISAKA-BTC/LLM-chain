@@ -2,7 +2,7 @@
 //! originals. This module has no decoder, activation switch or signing API.
 //! The legacy Op12 verifier must never infer closure from an empty receipt list.
 use super::*;
-use crate::palw_positive_assignment_funds_v2::AssignmentFeeScheduleV2;
+use crate::palw_positive_assignment_funds_v2::{AssignmentFeeScheduleV2, relay_origin_precedes_v2 as precedes};
 use misaka_palw_positive_contract::rows::BalanceLeg;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,7 +142,6 @@ impl Window {
         extent: u64,
         max_parts: u32,
     ) -> Option<AcceptedMaterial> {
-        use crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2 as precedes;
         if before.accepted_daa >= self.check_at
             || first.accepted_daa < self.check_at
             || first.accepted_daa >= self.refund_at
@@ -244,13 +243,19 @@ impl Metadata<'_> {
         };
         let proof = match self.final_check {
             ServiceEnd::Pending | ServiceEnd::Unavailable => return None,
-            ServiceEnd::NotProvided(origin) if origin.digest.0 != [0; 64] && origin.origin.accepted_daa >= w.refund_at => {
+            ServiceEnd::NotProvided(origin)
+                if origin.digest.0 != [0; 64]
+                    && origin.origin.accepted_daa >= w.refund_at
+                    && precedes(self.admission.origin, origin.origin)
+                    && self.check_position > self.admitted_position =>
+            {
                 return Some((charge, None));
             }
             ServiceEnd::NotProvided(_) => return None,
             ServiceEnd::Supplied(proof) => proof,
         };
         if proof.digest.0 == [0; 64]
+            || !precedes(self.admission.origin, proof.origin)
             || self.check_position <= self.admitted_position
             || !(w.check_at..w.refund_at).contains(&proof.origin.accepted_daa)
         {
@@ -345,7 +350,7 @@ impl Account<'_> {
                 || u.id.0 == [0; 64]
                 || u.recipient.0 == [0; 64]
                 || u.amount == 0
-                || u.proof.origin.accepted_daa > self.close.origin.accepted_daa
+                || (u.proof.origin != self.close.origin && !precedes(u.proof.origin, self.close.origin))
                 || !units.insert(id)
                 || last.is_some_and(|p| p >= key)
             {
@@ -536,7 +541,7 @@ impl Account<'_> {
             || t.payer != self.owner
             || binding.original_funding != self.original
             || binding.original_contract != self.contract
-            || binding.origin.accepted_daa > self.close.origin.accepted_daa
+            || !precedes(binding.origin, self.close.origin)
         {
             return None;
         }
@@ -600,11 +605,15 @@ pub(super) fn close_accounts(
     let mut sources = std::collections::BTreeSet::new();
     let mut cursors = std::collections::BTreeSet::new();
     for (i, (a, prior)) in accounts.iter().zip(issued).enumerate() {
+        let original = (a.original.transaction.0, a.original.index);
+        let current = (a.current.transaction.0, a.current.index);
         if a.assignment != first.assignment
             || a.close != first.close
             || a.outcome != first.outcome
-            || !sources.insert((a.original.transaction.0, a.original.index))
-            || !cursors.insert((a.current.transaction.0, a.current.index))
+            || cursors.contains(&original)
+            || sources.contains(&current)
+            || !sources.insert(original)
+            || !cursors.insert(current)
         {
             return None;
         }
@@ -687,6 +696,8 @@ mod tests {
         };
         let mut proof = row.reservation;
         proof.origin.accepted_daa = 25;
+        proof.origin.accepting_block.0[0] ^= 1;
+        proof.origin.accepted_blue_score += 1;
         let mut m = Metadata {
             original: row.original_outpoint,
             provider: row.authorization.payer,
@@ -725,6 +736,8 @@ mod tests {
         let (row, ..) = fixture(&[2; PUBKEY_BYTES]);
         let w = Window::new(30, 40, 10, 5, 40, 30, 29).unwrap();
         let mut close = row.reservation;
+        close.origin.accepting_block.0[0] ^= 1;
+        close.origin.accepted_blue_score += 1;
         close.origin.accepted_daa = 42; // fixed closure slot after the normal journal window
         let unit = Unit {
             account: row.original_outpoint,
@@ -766,6 +779,19 @@ mod tests {
         };
         let mut accounts = [a, j];
         let mut issued = [std::collections::BTreeSet::new(), std::collections::BTreeSet::new()];
+        let mut continuation = join;
+        continuation.index += 1;
+        accounts[1].current = continuation;
+        accounts[0].current = join;
+        assert!(close_accounts(&accounts, &issued, w, None, &[join]).is_none());
+        accounts[0].current = row.original_outpoint;
+        accounts[1].current = join;
+        let mut later = unit;
+        later.proof.origin = close.origin;
+        later.proof.origin.event_ordinal += 1;
+        accounts[0].service = std::slice::from_ref(&later);
+        assert!(close_accounts(&accounts, &issued, w, None, &[join]).is_none());
+        accounts[0].service = std::slice::from_ref(&unit);
         let payments = close_accounts(&accounts, &issued, w, None, &[join]).unwrap();
         assert_eq!((payments[0].returned, payments[0].burned, payments[1].returned), (85, 3, 18));
         assert!(close_accounts(&accounts, &issued, w, None, &[]).is_none());
