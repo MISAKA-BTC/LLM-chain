@@ -857,6 +857,7 @@ pub(crate) fn check_winner_stock_snapshot(route: &crate::palw_kernel_route_v1::P
     super::gc2_certification::validate_snapshot(route)?;
     super::court6h::validate_snapshot(route)?;
     super::gc2_fault_receipt::validate_snapshot(route)?;
+    super::common_admission::retired_index::validate_snapshot(route)?;
     super::bmr1::qf1::check_suspensions(route)?;
     super::bmr1::common_tb1::validate_snapshot(route)?;
     supplier_turn::validate_retries(route)?;
