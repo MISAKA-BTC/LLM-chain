@@ -150,3 +150,7 @@ CLIは履歴v4を明示保存。Walletは rememberMoe3OrderUpdate で不変の�
 ### 2026-12-28　Codex③　clients66
 
 監視期限後の保存済みG14・Final・受賞の再読を追加。Studioで受賞の拘束・引落し・残額と受取人別の入金を区別。 LLMarket 3544f81f28、Studio 0e69b58。[変更先、回帰と再開条件](t13-client-movement-paths.md)。実行検証は未実施。
+
+### 2026-12-28　Codex③　clients67
+
+PANEL提供の送信予約を再起動後も維持。選択Original、資料義務、通知とCourtの選択時計、履歴上の引渡しをCLIとStudioで照合。 LLMarket 139bc0ad91、Studio 9d72a44。[適用順、回帰と再開条件](t13-client-shared-writers.md)。実行検証は未実施。
