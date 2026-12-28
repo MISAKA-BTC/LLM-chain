@@ -82,6 +82,7 @@ pub(super) enum Interrupted {
     Daa,
     Publication,
     MissingPermitView,
+    CandidateStatus,
     Unavailable,
     Expired,
 }
@@ -345,7 +346,7 @@ impl Dispatch {
                     _ => "changed-generation",
                 }
             }
-            Interrupted::MissingPermitView | Interrupted::Unavailable => {
+            Interrupted::MissingPermitView | Interrupted::CandidateStatus | Interrupted::Unavailable => {
                 // Lock contention or missing metadata cannot establish a
                 // reorg. Keep evidence, not authority: the next probe still
                 // checks owner, parent, DAA, expiry and carrier statuses.
@@ -450,7 +451,15 @@ type StatusRead = Result<Option<BlockStatus>, Interrupted>;
 // The optional store reader distinguishes an unknown block from an I/O
 // error. Never promote a failed read to evidence of loss or validity.
 pub(super) fn candidate_status(api: &dyn ConsensusApi, hash: Hash64) -> StatusRead {
-    api.ibd_block_status_v1(hash).map_err(|_| Interrupted::MissingPermitView)
+    api.ibd_block_status_v1(hash).map_err(candidate_status_error)
+}
+
+fn candidate_status_error(error: kaspa_consensus_core::errors::consensus::ConsensusError) -> Interrupted {
+    use kaspa_consensus_core::errors::consensus::{ConsensusError, HistoryReadV1 as H};
+    match error {
+        ConsensusError::History(H::Memory | H::Storage | H::Unavailable, _) => Interrupted::CandidateStatus,
+        _ => Interrupted::Unavailable,
+    }
 }
 
 impl Recent {
@@ -472,6 +481,32 @@ impl Recent {
             if let Some(reason) = interrupted() { return Err(reason); }
             result
         })
+    }
+
+    // Only a temporary read failure in our duplicate cache can be irrelevant.
+    // Never use that result to defer a transaction, reopen an empty slot or
+    // authorize any dependency on an unverified carrier. The ordinary selector
+    // still validates the complete body against the selected state.
+    pub(super) fn status_for_body(
+        &self,
+        checked: Result<bool, Interrupted>,
+        body: &[Transaction],
+        refill_deferred: bool,
+        mut open: impl FnMut() -> bool,
+    ) -> Result<bool, Interrupted> {
+        if checked != Err(Interrupted::CandidateStatus) || refill_deferred || body.len() <= 1 {
+            return checked;
+        }
+        let cached = |id: &Hash64| self.blocks.iter().any(|block| block.orders.contains_key(id));
+        for tx in &body[1..] {
+            if !open() { return Err(Interrupted::Expired); }
+            if cached(&tx.id()) { return checked; }
+            for input in &tx.inputs {
+                if !open() { return Err(Interrupted::Expired); }
+                if cached(&input.previous_outpoint.transaction_id) { return checked; }
+            }
+        }
+        if open() { Ok(false) } else { Err(Interrupted::Expired) }
     }
 
     // Local acceptance is provisional. Recheck at most two local candidates
@@ -1280,6 +1315,53 @@ mod tests {
             let moved = matches!(reason, Interrupted::Parent | Interrupted::Daa);
             assert_eq!(recent.blocks.is_empty(), moved);
             assert_eq!(d.poll(hash(9), 7, 11, last, (0, 0, 0)), moved);
+        }
+    }
+
+    #[test]
+    fn transient_carrier_read_allows_only_an_independent_unfiltered_body() {
+        let mut recent = Recent::default();
+        for n in [1u8, 2] {
+            recent.submitted(Submitted::capture(hash(n), hash(9), 9 + u64::from(n), &[coinbase(), order(n, false)]));
+        }
+        let checked = recent.revalidate_checked(
+            |id| if id == hash(1) { Ok(None) } else { Err(Interrupted::CandidateStatus) },
+            || None,
+        );
+        assert_eq!(checked, Err(Interrupted::CandidateStatus));
+        let fresh = [coinbase(), order(4, false), order(5, true)];
+        assert_eq!(recent.status_for_body(checked, &fresh, false, || true), Ok(false));
+        assert_eq!(recent.status_for_body(checked, &fresh, true, || true), checked);
+        assert_eq!(recent.status_for_body(checked, &fresh[..1], false, || true), checked);
+        assert_eq!(recent.status_for_body(checked, &fresh, false, || false), Err(Interrupted::Expired));
+        for n in [1u8, 2] {
+            let old = order(n, false);
+            let mut child = order(6, false);
+            child.inputs[0].previous_outpoint.transaction_id = old.id();
+            child.finalize();
+            assert_eq!(recent.status_for_body(checked, &[coinbase(), child], false, || true), checked);
+            assert_eq!(recent.status_for_body(checked, &[coinbase(), old], false, || true), checked);
+        }
+        assert_eq!(recent.blocks.len(), 2);
+        recent.retain_live(hash(9), 13);
+        assert_eq!(recent.blocks.len(), 1);
+        recent.retain_live(hash(9), 14);
+        assert!(recent.blocks.is_empty());
+    }
+
+    #[test]
+    fn carrier_fallback_never_covers_authority_expiry_or_invalid_history() {
+        use kaspa_consensus_core::errors::consensus::{ConsensusError, HistoryReadV1 as H};
+        for kind in [H::Memory, H::Storage, H::Unavailable] {
+            assert_eq!(candidate_status_error(ConsensusError::History(kind, String::new())), Interrupted::CandidateStatus);
+        }
+        for kind in [H::InvalidData, H::GenerationChanged, H::Interrupted, H::Source] {
+            assert_eq!(candidate_status_error(ConsensusError::History(kind, String::new())), Interrupted::Unavailable);
+        }
+        let recent = Recent::default();
+        for reason in [Interrupted::Parent, Interrupted::Daa, Interrupted::Publication, Interrupted::MissingPermitView,
+            Interrupted::Unavailable, Interrupted::Expired] {
+            assert_eq!(recent.status_for_body(Err(reason), &[coinbase(), order(1, false)], false, || true), Err(reason));
         }
     }
 

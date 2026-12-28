@@ -534,10 +534,15 @@ impl PalwRoundProducerService {
             let plan = scheduled.ok_or("realtime EXEC requires a selected permit")?;
             // Expired carriers must not hold up a fresh slot on a missing store read.
             cache.retain_live(plan.selected_parent, round);
-            if let Err(reason) = revalidate(cache) {
-                return Ok(Production::InterruptedUnsigned(reason));
-            }
-            let refill = cache.refill_while(plan.selected_parent, round, move || std::time::Instant::now() < end);
+            // An unreadable local carrier authorizes no exclusions. Preserve
+            // the original evidence and try the unfiltered selector once.
+            let mut unfiltered = realtime::Recent::default();
+            let verified = match revalidate(cache) {
+                Ok(_) => cache,
+                Err(Interrupted::CandidateStatus) => &mut unfiltered,
+                Err(reason) => return Ok(Production::InterruptedUnsigned(reason)),
+            };
+            let refill = verified.refill_while(plan.selected_parent, round, move || std::time::Instant::now() < end);
             self.mining_manager.clone().get_realtime_exec_template(session, data, refill, end).await
         } else if scheduled.is_some() {
             self.mining_manager.clone().get_scheduled_exec_template(session, data).await.map(|template| (template, false))
@@ -558,7 +563,9 @@ impl PalwRoundProducerService {
             if template.selected_parent_hash != plan.selected_parent {
                 return Ok(Production::InterruptedUnsigned(Interrupted::Parent));
             }
-            let lost = match revalidate(cache) {
+            let checked = revalidate(cache);
+            let lost = match cache.status_for_body(checked, &template.block.transactions, refill_deferred,
+                || std::time::Instant::now() < end) {
                 Ok(lost) => lost,
                 Err(reason) => return Ok(Production::InterruptedUnsigned(reason)),
             };
