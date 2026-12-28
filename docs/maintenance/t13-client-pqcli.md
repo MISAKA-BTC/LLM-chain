@@ -77,3 +77,7 @@ Falconの所持確認が完了し手数料署名が未着手の場合に限り�
 ### 2026-12-28　Codex③　clients60
 
 StudioでFalconの口座と操作IDを接続設定別に保存・再照会。EVMスキップを選択実行と区別。独立復旧・一般旧資産は本体契約に依存。[変更順、受入手順と残件](t13-client-refund-payments.md)。実行検証は未実施。
+
+### 2026-12-28　Codex③　clients61
+
+Falconの移行受領と撤回履歴を選択子・元操作で照合。Studioで設定済みの凍結・復旧候補を読む。[変更順、受入手順と残件](t13-client-order-credits.md)。実行検証は未実施。
