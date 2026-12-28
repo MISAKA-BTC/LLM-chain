@@ -385,6 +385,16 @@ enum Worker {
     Material { fees: ReadyFees, evaluation: Option<Arc<evaluation::Service>> },
 }
 
+impl Worker {
+    fn material_state(&mut self) -> Option<(&mut ReadyFees, Option<&evaluation::Service>)> {
+        match self {
+            Self::Material { fees, evaluation } => Some((fees, evaluation.as_deref())),
+            Self::Bootstrap { fees: Some(fees), .. } => Some((fees, None)),
+            _ => None,
+        }
+    }
+}
+
 impl ConfiguredHolder {
     pub(super) fn open_public(params: &Params, root: &Path) -> io::Result<Self> {
         let file = Self::lease_directory(root)?;
@@ -795,19 +805,13 @@ impl HolderService {
         let holder = self.holder.clone();
         let config = self.config.clone();
         let flow = self.flow.clone();
+        let manager = self.manager.clone();
         let material_instance = session.weak_consensus_api_v1();
         let prepared = session
             .clone()
             .spawn_blocking(move |api| {
                 let mut h = holder.lock().unwrap();
-                let (fees, evaluation) = match &mut h.worker {
-                    Worker::Material { fees, evaluation } => (fees, evaluation.as_deref()),
-                    Worker::KeyRelay(_) | Worker::Successor(_) | Worker::Panel(_) | Worker::Minimal(_) | Worker::MinimalMiner(_) => return Ok(None),
-                    Worker::Bootstrap { fees, .. } => {
-                        let Some(fees) = fees else { return Ok(None) };
-                        (fees, None)
-                    }
-                };
+                let Some((fees, _)) = h.worker.material_state() else { return Ok(None) };
                 let tip = api.get_sink();
                 let (status, stable) = api.pruning_import_status().map_err(io::Error::other)?;
                 if holder_panel_policy_at(&config.params, api.get_header(tip).map_err(io::Error::other)?.daa_score).is_none()
@@ -827,15 +831,55 @@ impl HolderService {
                 if points.iter().all(|point| flow.mining_manager().outpoint_is_spent_in_mempool(point)) {
                     return Ok(None);
                 }
-                let generation = if matches!(task, MaterialTask::EvaluationApproval) {
-                    Some(api.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?)
+                let public = if matches!(task, MaterialTask::Request) {
+                    fees.take_public_read()
                 } else {
                     None
                 };
+                let generation = if public.is_some() || matches!(task, MaterialTask::EvaluationApproval) {
+                    api.palw_producer_read_generation_v1()
+                } else {
+                    None
+                };
+                let daa = api.get_virtual_daa_score();
+                let current = || {
+                    manager.is_current_consensus_v1(api)
+                        && !api.is_consensus_in_transitional_ibd_state()
+                        && api.get_sink() == tip && api.get_virtual_daa_score() == daa
+                        && generation.is_some() && api.palw_producer_read_generation_v1() == generation
+                        && api.pruning_import_status().is_ok_and(|(s, stable)| {
+                            stable && s.epoch == status.epoch && s.active.is_none() && !s.utxos_started && !s.utxos_imported
+                        })
+                };
+                // Only the request lane owns this public scan. Never carry
+                // the payer, private seat, or signing journal outside the lock.
+                let (mut h, read) = if let Some(mut read) = public {
+                    drop(h);
+                    let selected = if current() {
+                        read.select(api, &config, tip, &current)
+                    } else {
+                        Ok(None)
+                    };
+                    let mut h = holder.lock().unwrap();
+                    let (fees, _) = h.worker.material_state().ok_or(io::ErrorKind::InvalidData)?;
+                    let fresh = current();
+                    fees.restore_public_read(read, fresh)?;
+                    if !fresh { return Ok(None); }
+                    let Some(selected) = selected? else { return Ok(None) };
+                    if !selected.still_funded(api)? || !current() { return Ok(None); }
+                    (h, Some(selected))
+                } else {
+                    (h, None)
+                };
+                let Some((fees, evaluation)) = h.worker.material_state() else { return Ok(None) };
                 let pair = match task {
-                    MaterialTask::Request => fees.material_pair(api, &config, tip)?,
+                    MaterialTask::Request => match read {
+                        Some(selected) => fees.fund_material(api, &config, tip, selected, &current)?,
+                        None => fees.material_pair(api, &config, tip)?,
+                    },
                     MaterialTask::EvaluationApproval => {
                         let Some(service) = evaluation else { return Ok(None) };
+                        if generation.is_none() { return Err(io::ErrorKind::WouldBlock.into()); }
                         fees.approval_pair(api, &config, tip, service, &material_instance, status.epoch)?
                     }
                     MaterialTask::Answer(i) => fees.answer_pair(i, api, &config, tip)?,
@@ -846,7 +890,7 @@ impl HolderService {
                 }) || api.is_consensus_in_transitional_ibd_state() {
                     return Ok(None);
                 }
-                if generation.is_some() && api.palw_producer_read_generation_v1() != generation {
+                if generation.is_some() && !current() {
                     return Ok(None);
                 }
                 // Journal the pair once on the blocking worker before any socket exposure.
