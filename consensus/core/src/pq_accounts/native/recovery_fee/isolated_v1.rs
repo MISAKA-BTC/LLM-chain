@@ -11,7 +11,7 @@ use crate::{
 };
 use misaka_pq_auth::account::{KEY_PAIR_BYTES, SIGNATURE_PAIR_BYTES};
 
-const LABEL: &[u8] = b"RECOVERY_FEE/V1";
+pub(super) const LABEL: &[u8] = b"RECOVERY_FEE/V1";
 const SLH_BYTES: usize = SIGNATURE_PAIR_BYTES - MLDSA87_SIGNATURE_LEN;
 pub const WITNESS_BYTES: usize = LABEL.len() + 1 + 3 * 8 + KEY_PAIR_BYTES + SLH_BYTES;
 
@@ -86,6 +86,7 @@ pub struct Inspection {
     pub exceeds_script_limit: bool,
     pub(super) owner: crate::Hash64,
     pub(super) signed: crate::Hash64,
+    pub(super) entries: crate::Hash64,
     pub(super) terms: Terms,
 }
 
@@ -109,6 +110,11 @@ pub fn inspect(
     if tx.outputs.iter().any(|out| p2pkh_mldsa87_payload(&out.script_public_key).is_none()) {
         return Err(Error::Fee(FeeError::NonstandardScript));
     }
+    if crate::mass::transaction_estimated_serialized_size(tx).max(borsh::object_length(tx).map_err(|_| Error::OverBudget)? as u64)
+        > PALW_STANDARD_TX_BYTES
+    {
+        return Err(Error::OverBudget);
+    }
     let masses = MassCalculator::new_with_consensus_params(params).calc_non_contextual_masses(tx);
     if masses.max() > params.max_block_mass.min(PALW_MIRRORED_STANDARD_TX_MASS) {
         return Err(Error::OverBudget);
@@ -119,6 +125,12 @@ pub fn inspect(
         p2pkh_mldsa87_payload(&entry.script_public_key).ok_or(Error::Fee(FeeError::NonstandardScript))?;
         entries.push(entry.clone());
     }
+    // Bind the ephemeral inspection to the ordered entries, including
+    // creation scores and coinbase flags that do not appear in the txid.
+    let origin = kaspa_hashes::blake2b_512_keyed(
+        b"MISAKA/isolated/recovery-fee/checked-inputs/v1",
+        &borsh::to_vec(&entries).map_err(|_| Error::OverBudget)?,
+    );
     let mut unsigned = tx.clone();
     let signed = crate::hashing::tx::hash(&unsigned);
     let owner = p2pkh_mldsa87_payload(&entries[0].script_public_key).ok_or(Error::Fee(FeeError::NonstandardScript))?;
@@ -130,6 +142,7 @@ pub fn inspect(
         masses,
         owner,
         signed,
+        entries: origin,
         terms: witness.terms,
         exceeds_script_limit: WITNESS_BYTES > params.max_signature_script_len,
     })

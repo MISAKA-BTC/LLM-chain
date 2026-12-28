@@ -292,6 +292,13 @@ fn exercise_private_admission(parent: &Parent, signed: &Transaction, params: &cr
     state.receipts.selected = h(92);
     assert_eq!(apply(params, &mut state, &tx, 85, changed, never), Err(AdmissionError::Changed));
     state = parent.clone();
+    // Same signed transaction, selected parent, payer, amount and fee.
+    // The second coin has been recreated at a different score.
+    let original = check(&state).unwrap();
+    state.entries[1].block_daa_score += 1;
+    let replaced = PopulatedTransaction::new(signed, state.entries.clone());
+    assert_eq!(apply(params, &mut state, &replaced, 85, original, never), Err(AdmissionError::Changed));
+    state = parent.clone();
     let expired = check(&state).unwrap();
     assert_eq!(apply(params, &mut state, &tx, 86, expired, never), Err(AdmissionError::Changed));
     state.receipts.operation = Some(first.operation_id());

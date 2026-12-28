@@ -58,6 +58,19 @@ impl TransactionValidator {
         mass_and_feerate_threshold: Option<(u64, f64)>, dns_settlement: Option<&DnsCoinbaseSettlement>,
         registry: Option<&kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1>,
     ) -> TxResult<u64> {
+        // Recovery witnesses never participate in the ordinary selected-parent
+        // script cache, even with a larger script allowance in a private profile.
+        // Freeze V1 still pays by ordinary registered-account validation.
+        #[cfg(feature = "private-integration-config")]
+        {
+            use kaspa_consensus_core::pq_accounts::native::recovery_fee::{IsolatedCarrier, isolated_carrier};
+            match isolated_carrier(tx.tx()) {
+                None | Some(IsolatedCarrier::FreezeV1) => {}
+                Some(IsolatedCarrier::Invalid)
+                    if tx.tx().inputs.iter().all(|i| i.signature_script.len() <= self.max_signature_script_len) => {}
+                _ => return Err(TxRuleError::PqInputUnauthorized(0)),
+            }
+        }
         self.check_dns_retirement(tx.tx(), pov_daa_score)?;
         let without_dns_anchor =
             dns_settlement.map(|s| DnsCoinbaseSettlement { long_maturity_daa: s.long_maturity_daa, confirmed_anchor_daa: None });

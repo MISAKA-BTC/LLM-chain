@@ -174,6 +174,9 @@ impl TransactionValidator {
         accepting_daa: u64,
         mass_and_feerate_threshold: Option<(u64, f64)>,
     ) -> TxResult<u64> {
+        if populated.entries.iter().any(|entry| entry.block_daa_score > accepting_daa) {
+            return Err(TxRuleError::MissingTxOutpoints);
+        }
         self.check_dns_retirement(populated.tx(), accepting_daa)?;
         self.check_transaction_coinbase_maturity(populated, accepting_daa, None)?;
         let total_in = self.check_transaction_input_amounts(populated)?;
@@ -192,12 +195,22 @@ impl TransactionValidator {
         populated: &PopulatedTransaction<'_>,
         mass_and_feerate_threshold: Option<(u64, f64)>,
     ) -> TxResult<()> {
-        let mass = self.mass_calculator.calc_non_contextual_masses(populated.tx()).max().max(populated.tx().mass());
+        // Include every witness, output and carrier byte. The lifecycle
+        // payload limit alone does not bound the serialized transaction.
+        let raw = populated.tx();
+        let bytes = kaspa_consensus_core::mass::transaction_estimated_serialized_size(raw)
+            .max(borsh::object_length(raw).map_err(|_| TxRuleError::MassIncomputable)? as u64);
+        if bytes > PALW_STANDARD_TX_BYTES
+            || raw.inputs.iter().enumerate().any(|(index, _)| populated.utxo(index).is_none_or(|entry| entry.amount == 0))
+        {
+            return Err(TxRuleError::MassIncomputable);
+        }
+        let mass = self.mass_calculator.calc_non_contextual_masses(raw).max().max(raw.mass());
         if mass == 0 || mass > params.max_block_mass.min(PALW_MIRRORED_STANDARD_TX_MASS) {
             return Err(TxRuleError::MassIncomputable);
         }
         if let Some((expected, threshold)) = mass_and_feerate_threshold {
-            if mass != expected || !threshold.is_finite() {
+            if mass != expected || !threshold.is_finite() || threshold < 0.0 {
                 return Err(TxRuleError::FeerateTooLow);
             }
         }
@@ -260,6 +273,21 @@ mod tests {
         tx.outputs[0].value = 1;
         tx.inputs[0].signature_script.pop();
         assert_eq!(validator.check_isolated_fee_shape_v1(&tx, Operation::AuthRecover), Err(TxRuleError::PqInputUnauthorized(0)));
+    }
+
+    #[test]
+    fn isolated_witness_cannot_enter_an_ordinary_populated_validation_shortcut() {
+        use super::super::TxValidationFlags;
+        let (validator, tx) = fixture();
+        let entry = UtxoEntry::new(100_000_007, tx.outputs[0].script_public_key.clone(), 100, false);
+        let populated = PopulatedTransaction::new(&tx, vec![entry]);
+        tx.set_mass(validator.mass_calculator.calc_contextual_masses(&populated).unwrap().storage_mass);
+        for flags in [TxValidationFlags::SkipScriptChecks, TxValidationFlags::SkipMassCheck, TxValidationFlags::Full] {
+            assert_eq!(
+                validator.validate_populated_transaction_and_get_fee(&populated, 110, flags, None, None),
+                Err(TxRuleError::PqInputUnauthorized(0))
+            );
+        }
     }
 
     #[test]

@@ -699,6 +699,16 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
         db.delete(&vote_key).unwrap();
         assert!(replay(&journal, &[(first, &raw)]).is_err());
         db.put(&vote_key, saved_vote).unwrap();
+        let original_key = [b"isolated/PQ02/original/".as_slice(), first.accepting.as_byte_slice()].concat();
+        let saved_original = db.get(&original_key).unwrap().unwrap();
+        let mut changed_original = saved_original.clone();
+        *changed_original.last_mut().unwrap() ^= 1;
+        db.put(&original_key, changed_original).unwrap();
+        assert!(replay(&journal, &[(first, &raw)]).is_err());
+        db.delete(&original_key).unwrap();
+        assert!(replay(&journal, &[(first, &raw)]).is_err());
+        db.put(&original_key, saved_original).unwrap();
+        assert_eq!(replay(&journal, &[(first, &raw)]).unwrap().1, pending_funds);
         let registration_key = b"isolated/PQ02/owner-registration-v1";
         let bytes = db.get(registration_key).unwrap().unwrap();
         let mut stale = bytes.clone();

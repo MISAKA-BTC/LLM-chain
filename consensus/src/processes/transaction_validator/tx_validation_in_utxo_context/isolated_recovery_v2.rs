@@ -125,7 +125,7 @@ impl TransactionValidator {
         if block.selected.parent() != selected || tx.tx().mass() != snapshot.mass() {
             return Err(unavailable());
         }
-        if effect.fee != fee || effect.signed_tx_hash != kaspa_consensus_core::hashing::tx::hash(&snapshot) {
+        if effect.fee != fee || !effect.matches_transaction(tx.tx()) {
             return Err(TxRuleError::PqInputUnauthorized(0));
         }
         Ok(effect)
