@@ -338,10 +338,12 @@ pub(crate) async fn review_paid_model(
         path, kaspa_consensus_core::palw_qf1::readout_court::MAX_PROGRAM_DISCLOSURE_BYTES,
     )).transpose().map_err(error)?;
     let node = wallet::connect(ctx).await?;
+    let session = node.client.begin_observation("paid-model-review").ok_or_else(|| error("model review read limit reached"))?;
     let pinned = reviewed.resolve_at(&node).await?;
     check_paid_profile(&node).await?;
+    let cut = misaka_palw_sdk::resident_job::live_publication(&node.client, &node.params, pinned).await.map_err(error)?;
     let (view, head) = selected_carriage(&node, pinned).await?;
-    if worker_sink(&node).await? != pinned {
+    if worker_sink(&node).await? != pinned || cut.selected_daa().is_some_and(|daa| daa != head.daa_score) {
         return Err(error("paid model review requires the current selected sink"));
     }
     // Emit only after every requested model was checked against this same state.
@@ -357,9 +359,13 @@ pub(crate) async fn review_paid_model(
     } else {
         report["models"] = serde_json::Value::Array(rows);
     }
-    if worker_sink(&node).await? != pinned {
-        return Err(error("selected sink changed during paid model review"));
+    let after = misaka_palw_sdk::resident_job::live_publication(&node.client, &node.params, pinned).await.map_err(error)?;
+    if cut != after || worker_sink(&node).await? != pinned || !node.client.same_read_session(&session) {
+        return Err(error("selected publication changed during paid model review"));
     }
+    report["importEpoch"] = serde_json::json!(cut.import_epoch().map(|v| v.to_string()));
+    report["virtualGeneration"] = serde_json::json!(cut.virtual_generation().map(|v| v.to_string()));
+    report["selectedDaa"] = serde_json::json!(head.daa_score.to_string());
     println!("{report}");
     Ok(())
 }

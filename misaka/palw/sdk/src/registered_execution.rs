@@ -61,6 +61,22 @@ fn compare(original: Identity, effective: Option<Identity>) -> &'static str {
     }
 }
 
+/// Report only the authority of a selected autonomous genesis profile.
+/// An earlier registry, or a client without this profile, makes no assertion
+/// about the allowed actions. The model policy is never an EXEC rule ID.
+pub fn model_authority(params: &Params, evaluated: u64) -> Option<Value> {
+    let profile = params.mainnet_model_profile_at(evaluated)?;
+    if !params.autonomous_model_governance_at(evaluated) {
+        return None;
+    }
+    Some(json!({
+        "kind":"autonomous-model-authority-v1","policy":profile.policy_id,
+        "activationDaa":profile.activation_daa.to_string(),"evaluatedDaa":evaluated.to_string(),
+        "newDecisions":["MODEL_ADMISSION","MODEL_STOP"],"ruleUpdateAuthorized":false,
+        "retargetAcceptedClaims":false
+    }))
+}
+
 /// A MAD2 generation is not a rule generation. Neither a newer YES nor a
 /// stopped model can replace the rule or expiry of an accepted Claim.
 /// Pre-GC2 registrations have no GC2 projection.
@@ -208,6 +224,9 @@ pub fn observe(
     if let (Value::Object(into), Value::Object(from)) = (&mut report, comparison) {
         into.extend(from);
     }
+    if let Some(authority) = model_authority(params, evaluated) {
+        report["modelAuthority"] = authority;
+    }
     if let Some((work, _)) = genesis {
         report["genesisWork"] = work;
     }
@@ -219,6 +238,37 @@ mod tests {
     use super::*;
     fn h(i: u64) -> Hash64 {
         Hash64::from_u64_word(i)
+    }
+
+    #[test]
+    fn selected_model_authority_starts_at_the_genesis_cut_and_cannot_replace_signed_rules() {
+        use kaspa_consensus_core::{
+            config::params::{ForkActivation, MAINNET_PARAMS}, palw_tb1::mad2_profile::ModelGovernanceProfile,
+        };
+        let policy = ModelGovernanceProfile {
+            activation_daa: 100, full_protocol_daa: 90, admission_plan: h(1), policy_id: h(2),
+            safety_assignment: h(3), resume_assignment: h(4), pause_sompi: 0, resume_sompi: 0,
+            service_until_exclusive: 190, evidence_window_daa: 21, service_bond_sompi: 13,
+            max_retirement_review_daa: 8, registered_hex64: true, service_grant: false,
+            retirement_review_grant: false, retirement_grant: false,
+        };
+        let mut params = MAINNET_PARAMS;
+        let mut payload = params.genesis.coinbase_payload.to_vec();
+        payload.extend(policy.autonomous_genesis_trailer().unwrap());
+        params.genesis.coinbase_payload = Box::leak(payload.into_boxed_slice());
+        params.palw_full_protocol_v1 = Some(ForkActivation::new(90));
+        params.palw_current_protocol_v1 = Some(ForkActivation::new(100));
+        params.palw_common_admission_v1 = params.palw_current_protocol_v1;
+        assert!(model_authority(&params, 99).is_none());
+        for at in [100, 190, u64::MAX] {
+            let current = model_authority(&params, at).unwrap();
+            assert_eq!(current["newDecisions"], json!(["MODEL_ADMISSION","MODEL_STOP"]));
+            assert_eq!(current["evaluatedDaa"], at.to_string());
+            assert_eq!(current["ruleUpdateAuthorized"], false);
+            assert_eq!(current["retargetAcceptedClaims"], false);
+        }
+        params.palw_common_admission_v1 = Some(ForkActivation::new(101));
+        assert!(model_authority(&params, 101).is_none());
     }
 
     #[test]
