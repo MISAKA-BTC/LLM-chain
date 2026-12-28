@@ -158,8 +158,14 @@ async fn page(client: &(impl RpcApi + ?Sized), request: Request, daa: u64, snaps
 }
 
 async fn check_credit(client: &(impl RpcApi + ?Sized), page: &Page) -> RpcResult<()> {
-    let End::Credited { payment, coinbase, index, accepting, daa } = page.end else { return Err(corrupt()) };
     let step = page.steps.last().ok_or_else(corrupt)?;
+    check_output(client, step, page.end, palw_model_refund_payout_key_v1(&page.request.transaction), page.row).await
+}
+
+async fn check_output(
+    client: &(impl RpcApi + ?Sized), step: &refund::payment::Step, end: End, key: Hash64, row: PalwPayoutV2,
+) -> RpcResult<()> {
+    let End::Credited { payment, coinbase, index, accepting, daa } = end else { return Err(corrupt()) };
     let raw = client.get_block(payment, true).await?;
     if raw.header.hash != payment
         || raw
@@ -179,7 +185,7 @@ async fn check_credit(client: &(impl RpcApi + ?Sized), page: &Page) -> RpcResult
         || !tx.id_is_current()
         || tx.id() != coinbase
         || body.transactions.iter().skip(1).any(|x| x.is_coinbase())
-        || step.position.output_index(page.request.transaction, page.row, &tx.outputs).map_err(|_| corrupt())? != Some(index)
+        || step.position.proceeds_output_index(key, row, &tx.outputs).map_err(|_| corrupt())? != Some(index)
     {
         return Err(corrupt());
     }
@@ -321,6 +327,8 @@ pub(super) async fn observe(
 }
 
 mod orders;
+mod proceeds_review;
+pub use proceeds_review::read_proceeds;
 pub(in crate::market_action::client) use orders::cancel_payment;
 pub(crate) use orders::order_payment;
 

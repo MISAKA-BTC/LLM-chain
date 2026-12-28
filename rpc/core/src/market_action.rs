@@ -17,6 +17,7 @@ use std::io::{self, ErrorKind::InvalidInput};
 mod client;
 pub mod effect;
 pub mod refund;
+pub mod proceeds;
 pub mod sources;
 pub(crate) use client::order_payment;
 pub use client::{ActionCheckpoint, read_action};

@@ -1,23 +1,43 @@
-//! One bounded selected-chain page. Start at the accepted refund and
+//! One bounded selected-chain page. Start at the selected market obligation and
 //! follow each immediate child until the first parent that pays this key.
 use super::{ConsensusApi, Hash64, Params, bad, check_point, hash, import_epoch, other, payout, pending};
 use kaspa_consensus_core::{
     header::GC2_HEADER_VERSION,
     palw_autonomous_income::{checked_income_block, credit::payment_acceptance},
     palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2,
+    palw_state_v2::PalwPayoutV2,
 };
 use kaspa_rpc_core::market_action::refund::origin::{ExpiryPage, Origin};
-use kaspa_rpc_core::market_action::refund::payment::{End, PAGE, Page, Position, Request, Step};
+use kaspa_rpc_core::market_action::refund::payment::{End, PAGE, Page, Position, ProceedsPage, ProceedsRequest, Request, Step};
 use std::io::{self, ErrorKind};
 
 pub(super) fn observe(api: &dyn ConsensusApi, params: &Params, q: Request, epoch: u64) -> io::Result<Page> {
-    checked(api, q, epoch, |generation| read(api, params, q, epoch, generation))
+    checked(api, q.tip, q.start, epoch, |generation| {
+        let (row, steps, end) = read(api, params, q.tip, q.start, Source::Refund(q.transaction))?;
+        Ok(Page { request: q, epoch, generation, row, steps, end })
+    })
+}
+
+// A market payout key is the native key itself. Feeding it through
+// refund derivation would follow an unrelated obligation.
+#[derive(Clone, Copy)]
+enum Source {
+    Refund(Hash64),
+    Proceeds(Hash64),
+}
+
+pub(super) fn proceeds(api: &dyn ConsensusApi, params: &Params, q: ProceedsRequest, epoch: u64) -> io::Result<ProceedsPage> {
+    q.validate()?;
+    checked(api, q.tip, q.start, epoch, |generation| {
+        let (row, steps, end) = read(api, params, q.tip, q.start, Source::Proceeds(q.key))?;
+        Ok(ProceedsPage { request: q, epoch, generation, row, steps, end })
+    })
 }
 
 // No expiry block is saved in HISTORY. Seek the resting -> expired
 // edge with a bounded number of direct native state reads per page.
 pub(super) fn expiry(api: &dyn ConsensusApi, params: &Params, q: Request, epoch: u64) -> io::Result<ExpiryPage> {
-    checked(api, q, epoch, |generation| {
+    checked(api, q.tip, q.start, epoch, |generation| {
         let mut limit = PAGE;
         let mut block = q.start;
         let mut expired = None;
@@ -69,7 +89,7 @@ pub(super) fn expiry(api: &dyn ConsensusApi, params: &Params, q: Request, epoch:
 }
 
 pub(super) fn origin(api: &dyn ConsensusApi, params: &Params, q: Request, epoch: u64) -> io::Result<Origin> {
-    checked(api, q, epoch, |generation| {
+    checked(api, q.tip, q.start, epoch, |generation| {
         let header = api.get_header(q.start).map_err(other)?;
         let parent = api.get_selected_parent_hash(q.start).map_err(other)?;
         if header.hash != q.start
@@ -98,14 +118,11 @@ pub(super) fn origin(api: &dyn ConsensusApi, params: &Params, q: Request, epoch:
                 if state.gc2_consensus_fault_receipt(profile.id())?.is_some() {
                     return Err(bad("refund origin safety stop"));
                 }
-                let row =
-                    state.checked_auction_order(book, q.transaction).map_err(|_| bad("inconsistent retained refund order"))?;
+                let row = state.checked_auction_order(book, q.transaction).map_err(|_| bad("inconsistent retained refund order"))?;
                 let opening = PalwCommittedOpeningV2::of(state, params).ok_or_else(|| bad("refund state opening unavailable"))?;
                 let clock = if row["status"] == "expired" && block == q.start {
-                    let model = row["model"]
-                        .as_str()
-                        .and_then(|s| s.parse::<Hash64>().ok())
-                        .ok_or_else(|| bad("invalid expiry model"))?;
+                    let model =
+                        row["model"].as_str().and_then(|s| s.parse::<Hash64>().ok()).ok_or_else(|| bad("invalid expiry model"))?;
                     let market = state.listing_status(model).map_err(|_| bad("expiry clock unavailable"))?;
                     Some((h.daa_score, market["elapsedMs"].as_u64().ok_or_else(|| pending("expiry clock missing"))?))
                 } else {
@@ -138,40 +155,53 @@ pub(super) fn origin(api: &dyn ConsensusApi, params: &Params, q: Request, epoch:
     })
 }
 
-fn checked<T>(api: &dyn ConsensusApi, q: Request, epoch: u64, action: impl FnOnce(u64) -> io::Result<T>) -> io::Result<T> {
+fn checked<T>(
+    api: &dyn ConsensusApi,
+    tip: Hash64,
+    start: Hash64,
+    epoch: u64,
+    action: impl FnOnce(u64) -> io::Result<T>,
+) -> io::Result<T> {
     let publication @ (generation, selected, confirmed) = api.palw_order_publication_v1()?;
-    if selected != q.tip
+    if selected != tip
         || api.palw_producer_read_generation_v1() != Some(generation)
-        || !api.palw_gc2_checked_ancestor_v1(confirmed, q.tip)?
-        || !api.palw_gc2_checked_ancestor_v1(q.start, q.tip)?
+        || !api.palw_gc2_checked_ancestor_v1(confirmed, tip)?
+        || !api.palw_gc2_checked_ancestor_v1(start, tip)?
     {
-        return Err(pending("refund history publication changed"));
+        return Err(pending("market history publication changed"));
     }
     let result = action(generation);
-    check_point(q.tip, api.get_checked_sink_v1().map_err(other)?, epoch, import_epoch(api)?)?;
+    check_point(tip, api.get_checked_sink_v1().map_err(other)?, epoch, import_epoch(api)?)?;
     if api.palw_order_publication_v1()? != publication || api.palw_producer_read_generation_v1() != Some(generation) {
-        return Err(pending("refund history publication changed"));
+        return Err(pending("market history publication changed"));
     }
     result
 }
 
 fn child(api: &dyn ConsensusApi, block: Hash64, tip: Hash64) -> io::Result<Hash64> {
-    let next = api.palw_service_payment_child_v1(block, tip)?.ok_or_else(|| pending("missing refund payment successor"))?;
+    let next = api.palw_service_payment_child_v1(block, tip)?.ok_or_else(|| pending("missing market payment successor"))?;
     if next == block
         || next == Hash64::default()
         || api.get_selected_parent_hash(next).map_err(other)? != block
         || !api.palw_gc2_checked_ancestor_v1(next, tip)?
     {
-        return Err(pending("refund payment branch changed"));
+        return Err(pending("market payment branch changed"));
     }
     Ok(next)
 }
 
-fn read(api: &dyn ConsensusApi, params: &Params, q: Request, epoch: u64, generation: u64) -> io::Result<Page> {
+fn read(
+    api: &dyn ConsensusApi,
+    params: &Params,
+    tip: Hash64,
+    start: Hash64,
+    source: Source,
+) -> io::Result<(PalwPayoutV2, Vec<Step>, End)> {
     let mut steps = Vec::new();
-    let mut block = q.start;
+    let mut block = start;
     let mut row = None;
     let mut limit = PAGE;
+    let mut prior = None;
     let end = loop {
         let header = api.get_header(block).map_err(other)?;
         let profile = params.isolated_gc2_profile_at(header.daa_score).ok_or(ErrorKind::Unsupported)?;
@@ -184,58 +214,142 @@ fn read(api: &dyn ConsensusApi, params: &Params, q: Request, epoch: u64, generat
         }
         let parent = header.gc2_extension.security_parent;
         if header.hash != block || hash(&header) != block || parent != api.get_selected_parent_hash(block).map_err(other)? {
-            return Err(bad("refund payment parent differs from selected header"));
+            return Err(bad("market payment parent differs from selected header"));
         }
-        limit = limit.min(profile.manifest().history.max_parent_reads as usize);
+        if prior.is_some_and(|(block, root)| parent != block || header.palw_state_root != root) {
+            return Err(bad("market payout queue differs from the selected parent commitment"));
+        }
+        let limits = profile.manifest().history;
+        limit = limit.min(limits.max_parent_reads as usize).min(limits.max_parent_edges as usize);
         if steps.len() >= limit {
-            return Err(pending("refund history read bound changed"));
+            return Err(pending("market history read bound changed"));
         }
         // The start and each immediate successor have already been checked
         // against the pinned tip. Do not walk the entire chain from it.
-        let (root, current, position) = payout::read(api, block, block, |state| {
+        let (opening, current, position) = payout::read(api, block, block, |state| {
             state.check_gc2_configured_state(params)?;
             if state.gc2_consensus_fault_receipt(profile.id())?.is_some() {
-                return Err(bad("refund history safety stop"));
+                return Err(bad("market history safety stop"));
             }
-            let (value, position) =
-                Position::read(state, q.transaction)?.ok_or_else(|| pending("missing selected refund queue entry"))?;
-            Ok((state.state_root(), value, position))
+            let (value, position) = match source {
+                Source::Refund(transaction) => Position::read(state, transaction)?,
+                Source::Proceeds(key) => Position::proceeds(state, key)?,
+            }
+            .ok_or_else(|| pending("missing selected market queue entry"))?;
+            let opening = PalwCommittedOpeningV2::of(state, params).ok_or_else(|| pending("market queue opening unavailable"))?;
+            Ok((opening, value, position))
         })?;
         if current.amount == 0 || row.replace(current).is_some_and(|old| old != current) {
-            return Err(bad("refund changed before the first payable edge"));
+            return Err(bad("market changed before the first payable edge"));
         }
-        steps.push(Step { block, parent, root, position });
-        if block == q.tip {
+        let committed = opening.committed_root();
+        steps.push(Step { block, parent, root: opening.inner_root, position });
+        if block == tip {
             break End::AtTip;
         }
-        let next = child(api, block, q.tip)?;
+        let next = child(api, block, tip)?;
         let pos = &steps.last().ok_or(ErrorKind::InvalidData)?.position;
         if matches!(pos, Position::Payable(_)) {
             let body = checked_income_block(api, next)?;
-            if body.header.version != GC2_HEADER_VERSION || body.header.gc2_extension.security_parent != block {
-                return Err(bad("refund coinbase does not extend the paying queue"));
+            if body.header.version != GC2_HEADER_VERSION
+                || body.header.gc2_extension.security_parent != block
+                || body.header.palw_state_root != committed
+            {
+                return Err(bad("market coinbase does not extend the paying queue"));
             }
             let limits = params.isolated_gc2_profile_at(body.header.daa_score).ok_or(ErrorKind::Unsupported)?.manifest().history;
-            let coinbase = body.transactions.first().ok_or_else(|| bad("missing refund coinbase"))?;
-            let Some(index) = pos
-                .output_index(q.transaction, current, &coinbase.outputs)
-                .map_err(|_| bad("refund payment batch differs from the selected queue"))?
-            else {
+            let coinbase = body.transactions.first().ok_or_else(|| bad("missing market coinbase"))?;
+            let found = match source {
+                Source::Refund(transaction) => pos.output_index(transaction, current, &coinbase.outputs),
+                Source::Proceeds(key) => pos.proceeds_output_index(key, current, &coinbase.outputs),
+            }
+            .map_err(|_| bad("market payment batch differs from the selected queue"))?;
+            let Some(index) = found else {
                 break End::Ambiguous(next);
             };
             let id = coinbase.id();
             drop(body);
-            if next == q.tip {
+            if next == tip {
                 break End::Unaccepted(next);
             }
-            let credit = payment_acceptance(api, q.tip, next, id, limits)?
-                .ok_or_else(|| pending("refund coinbase acceptance unavailable"))?;
+            let credit =
+                payment_acceptance(api, tip, next, id, limits)?.ok_or_else(|| pending("market coinbase acceptance unavailable"))?;
+            let accepted = api.get_header(credit.block).map_err(other)?;
+            if accepted.version != GC2_HEADER_VERSION
+                || accepted.gc2_extension.security_parent != next
+                || accepted.hash != credit.block
+                || hash(&accepted) != credit.block
+                || accepted.daa_score != credit.utxo_daa
+                || api.get_selected_parent_hash(credit.block).map_err(other)? != next
+            {
+                return Err(bad("market coinbase accepting parent mismatch"));
+            }
             break End::Credited { payment: next, coinbase: id, index, accepting: credit.block, daa: credit.utxo_daa };
         }
         if steps.len() == limit {
+            // The next call starts a new page. Bind the outgoing edge
+            // before losing the current parent's committed opening.
+            let h = api.get_header(next).map_err(other)?;
+            if h.hash != next
+                || hash(&h) != next
+                || h.version != GC2_HEADER_VERSION
+                || h.gc2_extension.security_parent != block
+                || h.palw_state_root != committed
+            {
+                return Err(bad("market payment continuation parent mismatch"));
+            }
             break End::Continue(next);
         }
+        prior = Some((block, committed));
         block = next;
     };
-    Ok(Page { request: q, epoch, generation, row: row.ok_or(ErrorKind::InvalidData)?, steps, end })
+    Ok((row.ok_or(ErrorKind::InvalidData)?, steps, end))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_consensus_core::{errors::pruning::PruningImportResult, pruning::PruningImportSessionStateV1};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct Reader(AtomicU64);
+    impl ConsensusApi for Reader {
+        fn get_sink(&self) -> Hash64 {
+            Hash64::from_u64_word(9)
+        }
+        fn palw_producer_read_generation_v1(&self) -> Option<u64> {
+            Some(self.0.load(Ordering::SeqCst))
+        }
+        fn palw_order_publication_v1(&self) -> io::Result<(u64, Hash64, Hash64)> {
+            Ok((self.0.load(Ordering::SeqCst), self.get_sink(), self.get_sink()))
+        }
+        fn palw_gc2_checked_ancestor_v1(&self, low: Hash64, high: Hash64) -> io::Result<bool> {
+            Ok(high == self.get_sink() && (low == high || low == Hash64::from_u64_word(7)))
+        }
+        fn pruning_import_status(&self) -> PruningImportResult<(PruningImportSessionStateV1, bool)> {
+            Ok((Default::default(), true))
+        }
+        fn is_pruning_point_anticone_fully_synced(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn payment_page_cannot_cross_an_import_or_same_tip_republication() {
+        let reader = Reader(AtomicU64::new(5));
+        let tip = reader.get_sink();
+        let start = Hash64::from_u64_word(7);
+        let epoch = import_epoch(&reader).unwrap();
+        let read = |start, epoch| checked(&reader, tip, start, epoch, Ok);
+        assert_eq!(read(start, epoch).unwrap(), 5);
+        assert_eq!(read(start, epoch + 1).unwrap_err().kind(), ErrorKind::WouldBlock);
+        assert_eq!(read(Hash64::from_u64_word(8), epoch).unwrap_err().kind(), ErrorKind::WouldBlock);
+        for result in [Ok(()), Err(bad("stale payout"))] {
+            let changed = checked(&reader, tip, start, epoch, |generation| {
+                reader.0.store(generation + 1, Ordering::SeqCst);
+                result
+            });
+            assert_eq!(changed.unwrap_err().kind(), ErrorKind::WouldBlock);
+        }
+    }
 }
