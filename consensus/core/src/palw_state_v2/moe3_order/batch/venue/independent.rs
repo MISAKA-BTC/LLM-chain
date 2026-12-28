@@ -15,6 +15,7 @@ impl Drop for Permit {
 }
 
 pub(super) fn rebuild<T: Sync, U: Send>(
+    p: Profile,
     inputs: &BTreeMap<Hash64, T>,
     count: usize,
     build: impl Fn(Hash64, &T) -> Option<U> + Sync,
@@ -22,6 +23,7 @@ pub(super) fn rebuild<T: Sync, U: Send>(
     let parallel = !cfg!(target_arch = "wasm32")
         && inputs.len() >= 2
         && count >= PARALLEL_ROWS
+        && p.index_stack_fits()
         && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 2)
         && BUSY.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok();
     let _permit = parallel.then(|| Permit);
@@ -43,7 +45,7 @@ fn partition<T: Sync, U: Send>(
         // One spare worker across all simultaneous block/IBD requests.
         // A host that refuses thread creation takes the same serial path.
         let Ok(other) =
-            std::thread::Builder::new().name("market-index".into()).stack_size(512 * 1024).spawn_scoped(scope, || run(1, 2))
+            std::thread::Builder::new().name("market-index".into()).stack_size(resources::INDEX_STACK_BYTES).spawn_scoped(scope, || run(1, 2))
         else {
             return run(0, 1);
         };
@@ -97,7 +99,7 @@ pub(super) fn load_markets(r: &Route, p: Profile, targets: &BTreeMap<Hash64, (u6
         }
         groups.insert(model, (orders, last, who));
     }
-    rebuild(&groups, count, |_, (orders, last, who)| Clob::restore(p.rules(), *who, *last, orders.iter().copied()).ok())
+    rebuild(p, &groups, count, |_, (orders, last, who)| Clob::restore(p.rules(), *who, *last, orders.iter().copied()).ok())
 }
 
 #[cfg(test)]
@@ -122,7 +124,15 @@ mod tests {
         let count = rows.values().map(Vec::len).sum::<usize>();
         assert!((PARALLEL_ROWS..=rules.max_orders as usize).contains(&count));
         let serial = partition(&rows, false, build).unwrap();
-        assert_eq!(serial, rebuild(&rows, count, build).unwrap());
+        let p = Profile {
+            activation_daa: 10, max_step_ms: 500, lot_atoms: 1, max_tick: 100, max_orders: 64, max_lots: 100,
+            listing: Some(Policy { low: 15, reference: 20, high: 25, max_matches: 4 }), mdc: None,
+        };
+        assert!(p.index_stack_fits());
+        assert_eq!(serial, rebuild(p, &rows, count, build).unwrap());
+        let small = Profile { max_orders: 63, ..p };
+        assert!(!small.index_stack_fits());
+        assert_eq!(serial, rebuild(small, &rows, count, build).unwrap());
         assert_eq!(serial, partition(&rows, true, build).unwrap());
         rows.get_mut(&h(2)).unwrap()[0].1.priority = 1;
         assert!(partition(&rows, false, build).is_none());

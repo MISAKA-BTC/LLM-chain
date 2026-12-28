@@ -15,10 +15,11 @@ fn review(p: Profile, limits: Option<MarketLimitsV1>) -> Result<Value, String> {
     }
     let budget = |n| p.budget(n).ok_or("native market budget unavailable");
     let (fixed, one, all) = (budget(0)?, budget(1)?, budget(p.max_orders.into())?);
+    let peak = p.simultaneous_peak(all.orders).ok_or("simultaneous market peak unavailable")?;
     let mut report = json!({
         "scope":"isolated-v6-market-only","activationDaa":p.activation_daa,
         "publicDeployment":false,"predecessorChecked":false,"rollingMdc":p.mdc.is_some(),
-        "fixed":fixed,"atCapacity":all,
+        "fixed":fixed,"atCapacity":all,"simultaneousPeak":peak,
     });
     // Same axes as Profile::fits. The native verdict below is authoritative.
     let axes = [
@@ -174,6 +175,11 @@ mod tests {
         let r = review(p, None).unwrap();
         assert!(r.get("fits").is_none());
         assert_eq!(r["fixed"]["changed_keys"], 792);
+        assert_eq!(r["simultaneousPeak"]["round_steps"], 10240);
+        assert_eq!(r["simultaneousPeak"]["continuous_fills"], 128);
+        assert_eq!(r["simultaneousPeak"]["phase_workspace_bytes"], 524288);
+        assert_eq!(r["axes"]["max_replay_ops"]["required"], 36552);
+        assert_eq!(r["axes"]["max_ram_bytes"]["required"], 2428928);
         assert_eq!(r["atCapacity"]["signature_checks"], 128);
         let bare = review(Profile { mdc: None, ..p }, None).unwrap();
         assert_eq!(bare["fixed"]["changed_keys"], 512);

@@ -2,7 +2,10 @@
 //! Never construct a new vote or reinterpret a storage receipt as authority.
 use super::super::epoch_start::StartClock;
 use super::*;
-use kaspa_consensus_core::palw_tb1::common_role::handover::{self, restart::ledger};
+use kaspa_consensus_core::palw_tb1::{
+    common_role::handover::{self, restart::ledger},
+    stage_capacity::Allocation,
+};
 
 pub(in super::super) struct Original {
     pub seat: usize,
@@ -76,9 +79,16 @@ impl Worker {
                     if actual != daa {
                         return Err(io::ErrorKind::WouldBlock.into());
                     }
-                    if !statement.successor_ready(&self.params, state, &opening, blue, daa, |p| {
-                        native.get_virtual_utxo_entry(*p).map(|u| u.amount)
-                    })? {
+                    let old_end = epoch.plan.rounds.iter().map(|r| r.deadline_exclusive_daa).max()
+                        .ok_or_else(|| invalid("missing predecessor TB1 schedule"))?;
+                    if !handover::restart::all_seats_backed(|seat| {
+                        state
+                            .tb1_mining_duty_backed(statement.freeze, seat, daa, |p| {
+                                native.get_virtual_utxo_entry(*p).map(|u| u.amount)
+                            })
+                            .map_err(io::Error::other)
+                    })? || !Allocation::preview_start(&self.params, state, &statement, &opening, &row, old_end, blue, daa)?
+                    {
                         return Ok(());
                     }
                 }

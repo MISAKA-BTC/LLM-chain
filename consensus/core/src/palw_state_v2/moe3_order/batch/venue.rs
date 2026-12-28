@@ -32,7 +32,7 @@ const RANK: &[u8] = b"MOE3/listing/v1/rank/";
 const HISTORY: &[u8] = b"MOE3/listing/v1/result/";
 const TRADE: &[u8] = b"MOE3/listing/v1/trade/";
 pub(super) const HEIGHT: &[u8] = b"MOE3/listing/v1/daa/";
-const MAX_ACTIVE: usize = 256;
+pub(super) const MAX_ACTIVE: usize = 256;
 // Signed period word, v6 only. The continuous code carries no auction round.
 pub const ROUND_BASE: u64 = 0x4c4d_0601_0000_0000;
 pub const CONTINUOUS: u64 = 0x4c4d_0602_0000_0000;
@@ -270,7 +270,7 @@ pub(super) fn advance(b: &mut TransitionBuilder<'_>, ctx: &PalwBlockContextV2, p
         Ok(())
     })?;
     drop(clocks);
-    let mut closing = independent::rebuild(&groups, due, |model, (rows, old, who)| {
+    let mut closing = independent::rebuild(p, &groups, due, |model, (rows, old, who)| {
         let mut book = restored(model, *old, p).ok()?;
         for &(key, row) in rows {
             restore_order(&mut book, *old, p, key, row).ok()?;
@@ -366,7 +366,7 @@ pub(super) fn snapshot(
             restore_order(book, c, p, key, row)?;
         }
     }
-    independent::rebuild(&continuous, ranks, |_, (orders, last, who)| {
+    independent::rebuild(p, &continuous, ranks, |_, (orders, last, who)| {
         Clob::restore(p.rules(), *who, *last, orders.iter().copied()).ok().map(|_| ())
     })?;
     if ranks != entries(r, RANK).count() || !reservations::matches(r, &totals) {
