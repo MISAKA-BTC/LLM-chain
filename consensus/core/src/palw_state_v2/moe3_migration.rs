@@ -23,6 +23,57 @@ pub(super) struct Progress {
     after: Option<Hash64>,
     holder_units: u64,
 }
+impl Progress {
+    /// Reopen the exact holder prefix consumed by advance(). New orders
+    /// are closed before page one. Once the holder pass finishes, after
+    /// is a claim id and no longer a holder id.
+    pub(super) fn check_holdings(&self, state: &PalwChainStateV2, model: Hash64) -> Result<(), PalwStateV2Error> {
+        const BAD: PalwStateV2Error = PalwStateV2Error::DeltaMismatch("inconsistent legacy POSITION migration page");
+        if state.class(&model).is_none_or(|class| class.artifact_root != self.artifact)
+            || state.last_point().is_some_and(|p| p.block == self.started_block && (self.holders_done || self.after.is_some()))
+        {
+            return Err(BAD);
+        }
+        if !self.holders_done && self.after.is_none() {
+            return if self.holder_units == 0 { Ok(()) } else { Err(BAD) };
+        }
+        let mut positions = state.model_positions.range((model, Hash64::default())..)
+            .take_while(|((line, _), _)| *line == model).peekable();
+        let mut units = 0u64;
+        let mut count = 0usize;
+        let mut last = None;
+        while let Some(((_, owner), n)) = positions.next_if(|((_, owner), _)| self.holders_done || Some(*owner) <= self.after) {
+            units = units.checked_add(*n).ok_or(BAD)?;
+            count += 1;
+            last = Some(*owner);
+        }
+        if units != self.holder_units
+            || (!self.holders_done && (last != self.after || count % PAGE != 0 || positions.peek().is_none()))
+        {
+            return Err(BAD);
+        }
+        Ok(())
+    }
+}
+
+/// Pass once over the claims, not once per migrating market. A terminal
+/// claim may disappear during the scan. Only a still-open reserve right
+/// at or before the completed claim cursor contradicts the writer.
+pub(super) fn check_claim_cursors(state: &PalwChainStateV2) -> Result<(), PalwStateV2Error> {
+    for (id, claim) in &state.claims {
+        if claim.can_change_legacy_reserve(claim.class_id)
+            && state.migration_progress(claim.class_id).is_some_and(|p| p.holders_done && p.after.is_some_and(|last| *id <= last))
+        {
+            return Err(PalwStateV2Error::DeltaMismatch("legacy migration cursor bypasses unsettled claim"));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn check_historical_backing(old: PalwModelMarketV1) -> Result<(), PalwStateV2Error> {
+    converted(Some(old), old.positions_out()).map(|_| ())
+}
+
 fn row(prefix: &[u8], model: Hash64) -> Vec<u8> {
     [prefix, model.as_byte_slice()].concat()
 }
@@ -302,6 +353,51 @@ mod tests {
         state.model_positions.remove(&(model, owner));
         state.model_markets.insert(model, PalwModelMarketV1::pledge_v1(1, 37, owner));
         assert!(state.check_registered_hex64_market(model).is_err());
+    }
+
+    #[test]
+    fn selected_migration_revalidates_holder_pages_and_cannot_skip_pending_claims() {
+        use crate::palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1};
+        let h = Hash64::from_u64_word;
+        let (model, artifact, block) = (h(7), h(8), h(9));
+        let mut s = PalwChainStateV2::genesis();
+        s.last_point = Some(PalwBlockContextV2 { block, daa_score: 7, blue_score: 9, subsidy: 0 });
+        s.kernel_route = Some(PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default()));
+        s.classes.insert(model, PalwClassStateV2 {
+            artifact_root: artifact, slash_value_per_pwu: 1, pwu_rule: PalwPwuRuleV2::MaxPerAttempt(100),
+            status: PalwClassStatusV2::Active, registered_daa: 1, registrant_bond: None, fused_attention: false,
+        });
+        let mut old = PalwModelMarketV1::seed_v1(1, 100_000, h(12));
+        old.position_units -= (PAGE + 1) as u64;
+        s.model_markets.insert(model, old);
+        for i in 0..=PAGE {
+            s.model_positions.insert((model, h(100 + i as u64)), 1);
+        }
+        let mark = s.model_positions.keys().nth(PAGE - 1).unwrap().1;
+        let install = |s: &mut PalwChainStateV2, p: Progress| {
+            s.kernel_route.as_mut().unwrap().aux.insert((TABLE, row(PENDING, model)), borsh::to_vec(&p).unwrap());
+            s.selected_holdings_v1(block, None).map(|r| r.whole_positions().count())
+        };
+        let p = Progress { started_block: h(6), artifact, holders_done: false, after: Some(mark), holder_units: PAGE as u64 };
+        assert_eq!(install(&mut s, p).unwrap(), PAGE + 1);
+        for wrong in [Progress { after: None, ..p }, Progress { holder_units: 1, ..p }, Progress { artifact: h(4), ..p },
+            Progress { started_block: block, ..p }, Progress { holders_done: true, ..p }] {
+            assert!(install(&mut s, wrong).is_err());
+        }
+        let claim = h(20);
+        let bond = PalwBondKeyV2(crate::tx::TransactionOutpoint::new(h(21), 0));
+        s.claims.insert(claim, palw_claim_template_v1(model, bond, 1, 0, 17));
+        let claims = Progress { holders_done: true, after: None, holder_units: (PAGE + 1) as u64, ..p };
+        assert_eq!(install(&mut s, claims).unwrap(), PAGE + 1);
+        assert!(install(&mut s, Progress { after: Some(claim), ..claims }).is_err());
+        // The last completed claim may already have been collected.
+        s.claims.remove(&claim);
+        assert_eq!(install(&mut s, Progress { after: Some(claim), ..claims }).unwrap(), PAGE + 1);
+        let cursor = (TABLE, CURSOR.to_vec());
+        s.kernel_route.as_mut().unwrap().aux.insert(cursor.clone(), borsh::to_vec(&h(88)).unwrap());
+        assert!(install(&mut s, claims).is_err());
+        s.kernel_route.as_mut().unwrap().aux.insert(cursor, borsh::to_vec(&model).unwrap());
+        assert!(install(&mut s, claims).is_ok());
     }
 
     #[test]

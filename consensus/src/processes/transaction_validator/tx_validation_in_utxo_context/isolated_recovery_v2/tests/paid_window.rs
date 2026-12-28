@@ -670,6 +670,25 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
                     assert_eq!(status.status, read.status);
                     assert!(!status.credentials.unwrap().recovery);
                     assert!(status.credentials.unwrap().cancellation);
+                    let degraded = View {
+                        registration: Some(owner::Registration { dependencies_healthy: false, ..registration }), ..selected
+                    };
+                    let health = history.read_owner_at(&header, &degraded).unwrap().credentials.unwrap();
+                    assert!(!health.sponsor && !health.recovery && !health.cancellation);
+                    // The decision blocks alone are insufficient. An absent
+                    // anchor or vote must not consume the notice projection.
+                    let decisions = ledger.transport();
+                    for absent in [
+                        decisions.successor().unwrap().anchor,
+                        decisions.freeze().unwrap().votes.values().next().unwrap().block,
+                        decisions.successor().unwrap().votes.values().next().unwrap().block,
+                    ] {
+                        let mut history_gap = branch.clone();
+                        assert!(history_gap.remove(&absent));
+                        let gap = View { history: &history_gap, ..selected };
+                        assert!(history.read_owner_at(&header, &gap).is_err());
+                        assert!(history.take_notices(&header, &gap).is_err());
+                    }
                     let missing = View { registration: None, ..selected };
                     assert!(history.read_owner_at(&header, &missing).is_err());
                     let switched = View { registration: Some(owner::Registration { consent: h(800), ..registration }), ..selected };

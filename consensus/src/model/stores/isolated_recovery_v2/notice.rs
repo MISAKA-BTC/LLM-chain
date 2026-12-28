@@ -155,7 +155,7 @@ impl OwnerHistory {
     /// Capture a detached snapshot under the host's selected read guard.
     /// A descendant without a new payment can still change deadline status.
     pub fn read_owner_at(&self, header: &Header, selected: &dyn Selected) -> io::Result<OwnerRead> {
-        let (last, score, observation) = self.committed.ok_or_else(invalid)?;
+        let &(last, score, ref observation) = self.committed.as_ref().ok_or_else(invalid)?;
         if header.hash == Hash64::default()
             || selected.parent() != header.hash
             || score.is_some_and(|daa| daa > header.daa_score || (last == header.hash && daa != header.daa_score))
@@ -185,6 +185,22 @@ impl OwnerHistory {
 
     pub fn take_notices(&mut self, header: &Header, selected: &dyn Selected) -> io::Result<Snapshot> {
         self.read_owner_at(header, selected)?;
+        // The exported history may include an earlier cancelled or expired
+        // request which is no longer the ledger's current application.
+        let history = self.public.as_ref().ok_or_else(invalid)?;
+        for request in &history.requests {
+            for at in std::iter::once(&request.accepted).chain(request.resolution.iter().map(|r| &r.at)) {
+                if at.daa > header.daa_score
+                    || (at.block == header.hash && at.daa != header.daa_score)
+                    || (at.block != header.hash && !selected.contains(at.block)?)
+                {
+                    return Err(invalid());
+                }
+            }
+        }
+        if selected.parent() != header.hash {
+            return Err(invalid());
+        }
         Ok(Snapshot {
             schema: "isolated-owner-notices-v1",
             tip: header.hash,

@@ -4,7 +4,7 @@
 use super::*;
 use crate::{
     palw_model_market_v1::PALW_MODEL_SUPPLY_UNITS_V1,
-    palw_state_v2::moe3_migration::{HISTORICAL, PENDING, Progress},
+    palw_state_v2::moe3_migration::{self, CURSOR, HISTORICAL, PENDING, Progress},
     palw_vesting_v1::{palw_reporter_payout_key_v1, palw_vesting_payout_key_v1},
 };
 
@@ -173,9 +173,16 @@ impl PalwChainStateV2 {
             }
         }
         if let Some(route) = &self.kernel_route {
+            if let Some(raw) = route.aux.get(&(TABLE, CURSOR.to_vec())) {
+                let last: Hash64 = borsh::from_slice(raw).map_err(|_| BAD)?;
+                if !self.moe3_legacy_market_pending(last) && !self.moe3_legacy_market_migrated(last) {
+                    return Err(BAD);
+                }
+            }
             for (key, raw) in mdc::rows(route, HISTORICAL) {
                 let model = Hash64::from_bytes(key.try_into().map_err(|_| BAD)?);
                 let old: crate::palw_model_market_v1::PalwModelMarketV1 = borsh::from_slice(raw).map_err(|_| BAD)?;
+                moe3_migration::check_historical_backing(old)?;
                 if !self.moe3_legacy_market_migrated(model)
                     || old.opened_daa > daa
                     || old.position_units.checked_add(old.retired_units).is_none_or(|n| n > PALW_MODEL_SUPPLY_UNITS_V1)
@@ -183,15 +190,20 @@ impl PalwChainStateV2 {
                     return Err(BAD);
                 }
             }
+            let mut pending = false;
             for (key, raw) in mdc::rows(route, PENDING) {
                 let model = Hash64::from_bytes(key.try_into().map_err(|_| BAD)?);
-                borsh::from_slice::<Progress>(raw).map_err(|_| BAD)?;
+                pending = true;
+                borsh::from_slice::<Progress>(raw).map_err(|_| BAD)?.check_holdings(self, model)?;
                 if self.moe3_legacy_market_migrated(model)
                     || self.moe3_market(model).is_some()
                     || self.bmr1_retirement(model).is_some()
                 {
                     return Err(BAD);
                 }
+            }
+            if pending {
+                moe3_migration::check_claim_cursors(self)?;
             }
         }
         // One pass in original (line,holder) order. The unredeemed part

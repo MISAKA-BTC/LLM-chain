@@ -56,9 +56,7 @@ impl VirtualStateProcessor {
             Some(header)
         };
         let expected = header.as_ref().and_then(|h| params.palw_market_book_at(h.daa_score));
-        if params.evm_pq_launch.and_then(|profile| profile.falcon).is_none()
-            || (!params.is_paid_devnet() && params.mainnet_paid_tb1_profile().is_none())
-        {
+        if kaspa_consensus_core::pq_accounts::fresh_falcon_profile(params).is_none() {
             return state.check_market_checkpoint_v1(expected).map_err(bmr1_restore::state_error);
         }
         let holdings = state.selected_holdings_v1(tip.block, expected).map_err(bmr1_restore::state_error)?;

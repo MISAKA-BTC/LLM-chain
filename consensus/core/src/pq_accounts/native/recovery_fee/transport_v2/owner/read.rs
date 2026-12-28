@@ -76,7 +76,7 @@ impl SuccessorReceipt {
 /// Detached from the receipt and UTXO collections. Only a replayed Ledger
 /// may construct this private projection. A caller pinning the selected
 /// view can also observe expiry on descendants with no new paid action.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct OwnerObservation {
     genesis: Hash64,
     grant: Grant,
@@ -84,6 +84,10 @@ pub struct OwnerObservation {
     fees: u64,
     freeze_block: Hash64,
     activation_block: Hash64,
+    // Keep only selected positions. Neither original signatures nor
+    // an affirmative decision can substitute for a missing paid vote.
+    activation_anchor: Hash64,
+    vote_blocks: Vec<Hash64>,
     owner: window::State,
     payer_nonce: u64,
     history: Option<Hash64>,
@@ -101,6 +105,8 @@ impl Ledger {
         self.transport.check_rows()?;
         let activation = self.transport.successor().ok_or_else(invalid)?;
         let freeze = self.transport.freeze().ok_or_else(invalid)?;
+        // check_rows bounds the two seat maps to their fixed quorums.
+        let vote_blocks = freeze.votes.values().chain(activation.votes.values()).map(|v| v.block).collect();
         Ok(OwnerObservation {
             genesis: self.genesis,
             grant: self.grant,
@@ -108,6 +114,8 @@ impl Ledger {
             fees: self.fees(),
             freeze_block: freeze.block,
             activation_block: activation.block,
+            activation_anchor: activation.anchor,
+            vote_blocks,
             owner: self.owner,
             payer_nonce: self.payer_nonce(),
             history: self.history(),
@@ -136,7 +144,8 @@ impl OwnerObservation {
         {
             return Err(invalid());
         }
-        let sponsor = registration.payer_healthy
+        let sponsor = registration.dependencies_healthy
+            && registration.payer_healthy
             && (self.payer.owner != account.owner || registration.recovery_healthy)
             && selected.payer_account(self.payer.owner)? == Some(self.payer);
         Ok(CredentialRead {
@@ -157,10 +166,16 @@ impl OwnerObservation {
             || (self.last != header.hash && !selected.contains(self.last)?)
             || !selected.contains(self.grant.anchor)?
             || !selected.contains(self.freeze_block)?
+            || !selected.contains(self.activation_anchor)?
             || (self.activation_block != header.hash && !selected.contains(self.activation_block)?)
             || selected.policy_generation()? != (self.policy, self.generation)
         {
             return Err(invalid());
+        }
+        for &block in &self.vote_blocks {
+            if !selected.contains(block)? {
+                return Err(invalid());
+            }
         }
         let status = self.owner.status_at(header.daa_score).map_err(|_| invalid())?;
         let (request, last) = match status {
