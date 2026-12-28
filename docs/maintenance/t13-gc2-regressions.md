@@ -1,5 +1,7 @@
 # T13 Pruned復元の回帰索引
 
+2026-12-28 [追補49](t13-gc2-pruned-recovery.md#recovery49)。`a4277cbb4c` から `6b05654b3a`・`7437de771b` でN231〜238の8件を登録し、N238件とR81件の計319件。索引外の旧テスト `only_unnamed_consensus_dirs_below_the_active_key_are_orphans` は行欠落を削除根拠としていたのでN231・232に置き換えた。テスト関数の純増は7件。N166も明示退役と上限16件に合わせて更新。全件とも静的照合のみ。
+
 2026-12-28 [追補48](t13-gc2-recovery-48.md)。統合版 `79663c7f69` に対する実装 `989d22156abaf58ca01b56173b25699b5ad53619` で N197〜230 を追加。`733ca7ba7b` でN229に受理グループの上限0と1を追加。N230件とR81件の計311件。全行の関数名・属性・格納先・package名を静的に照合。型検査、実行、独立監査、機器上の復元は未実施。
 
 ## 追補47と統合時の内訳
@@ -240,6 +242,14 @@
 | N228 | kaspa-p2p-lib | [`local_history_holds_do_not_send_rejects_or_hide_peer_faults`](../../protocol/p2p/src/common.rs) |
 | N229 | kaspa-rpc-service | [`failed_acceptance_reads_require_the_original_stamp_even_at_the_same_tip`](../../rpc/service/src/converter/consensus/acceptance/tests.rs) |
 | N230 | kaspa-rpc-service | [`replaced_history_instance_invalidates_success_and_failure`](../../rpc/service/src/service.rs) |
+| N231 | kaspa-consensus | [`unregistered_older_generation_is_never_a_capacity_permit`](../../consensus/src/consensus/factory.rs) |
+| N232 | kaspa-consensus | [`capacity_requires_synced_retirement_registered_identity_and_last_reader_release`](../../consensus/src/consensus/factory.rs) |
+| N233 | kaspa-consensus | [`gc2_sync_sidecar_obeys_activation_and_import_before_checkpoint_mode`](../../consensus/src/consensus/mod.rs) |
+| N234 | kaspa-consensus | [`gc2_sync_rejects_mixed_publication_and_import_generations_even_at_the_same_tip`](../../consensus/src/consensus/mod.rs) |
+| N235 | kaspa-consensus | [`startup_rejects_missing_wrong_or_corrupt_active_genesis_without_changing_a_management_byte`](../../consensus/tests/pq_db_compatibility.rs) |
+| N236 | kaspa-consensus | [`interrupted_legacy_recovery_requires_its_original_owner_before_upgrade`](../../consensus/tests/pq_db_compatibility.rs) |
+| N237 | kaspa-rpc-service | [`daa_return_address_swap_during_lookup_invalidates_address_and_miss`](../../rpc/service/src/service.rs) |
+| N238 | kaspa-rpc-service | [`daa_return_address_same_instance_preserves_address_and_errors`](../../rpc/service/src/service.rs) |
 | R01 | kaspa-consensus | [`round_restore_checks_original_consent_version_and_complete_packet`](../../consensus/src/pipeline/virtual_processor/processor/round_restore.rs) |
 | R02 | kaspa-consensus | [`round_restore_rejects_sibling_and_skipped_blue_but_allows_several_same_block_cuts`](../../consensus/src/pipeline/virtual_processor/processor/round_restore.rs) |
 | R03 | kaspa-consensus | [`round_restore_binds_stalled_and_jumping_clocks_to_the_same_prefix`](../../consensus/src/pipeline/virtual_processor/processor/round_restore.rs) |

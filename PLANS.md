@@ -1,5 +1,11 @@
 # 実装計画と進捗
 
+## 2026-12-28　T13 復元追補49　独立レビュー後の4件
+
+Codex②専用 `codex/t13-complete-gc2`。レビュー対象 `a4277cbb4c` に続いて、管理DBと退役処理 `6b05654b3a578533126cd22455408b10385ac913`、同期表示とDAA返金先 `7437de771b86d752f4a51e27f828294a68e20be9` の順に統合する。共有箇所はFactory・起動daemon、GC2復元、Consensusの同期表示、RPC service。別担当の市場・EXEC、注文再投入、クライアントの送金処理は変更していない。
+
+[担当表](docs/maintenance/t13-rfc-implementation.md)と[追補49の実証手順・API記録](docs/maintenance/t13-gc2-pruned-recovery.md#recovery49)、[回帰索引](docs/maintenance/t13-gc2-regressions.md)のN231〜238を照合。保全・読取専用検査・世代再確認・必須情報欠損の4件を実装。全8 Rustファイルを構文読取し、コード先端と統合候補 `6534266e9e` をgit merge-treeで確認。実マージなし。型検査・ビルド・回帰実行・実DB移行・全46項目の実測・独立再監査・公開可否は未判定。
+
 ## 2026-12-28　T13 最小GC2・Pruned復元追補48
 
 Codex②の専用ブランチ `codex/t13-complete-gc2`。基点 `79663c7f69`、実装 `989d22156abaf58ca01b56173b25699b5ad53619`、受理履歴の上限境界を含む最終コード `733ca7ba7b2f0ff5365450c13c88fbcdb53f2e21`。対象は採択済みprofileの通常実装。実装44ファイル、[追加回帰34件](docs/maintenance/t13-gc2-regressions.md)、[全20組の担当表と障害別の再開条件](docs/maintenance/t13-gc2-recovery-48.md)、[保存・復元30項目](docs/maintenance/t13-rfc-implementation.md#t13-recovery-cases)。
