@@ -1829,3 +1829,11 @@ RFC 0001、0004〜0011、0015、0016、0018、0019のクライアントで注文
 ### 2026-12-28　Codex③　clients62
 
 RFC・ADR 0001、0004〜0012、0015、0016、0018、0019のクライアント読取・復元を更新。支払キーと元注文、P2の共有予約、保存Claimと選択受理を照合。合意と発効条件の変更なし。[変更順、検証担当の再現手順と残件](t13-client-trade-payments.md)。実行検証は未実施。
+
+<a id="integration-68"></a>
+## 2026-12-28　統合68　複数Jobの見積、EXEC時計、同一ブロックの返金
+
+- RFC-0006・0007・0012・0014・0018。d0cd376623 で[②の一括予約](t13-job-resources-handoff.md)を統合。17bcd81784 で[単独見積](../../consensus/core/src/palw_state_v2/fast_jobs.rs)と[複数予約](../../consensus/core/src/palw_state_v2/fast_jobs/resources.rs)の親台帳の確認を共通化。初回配賦の発効をまたぐ見積は選択親の更新を待つ。有効な親で初回枠が欠ける場合は通常枠に振り替えない。受付時の登録開始点と採択ブロックをメモリ集計対象に含めた。合意の最終判定は受付順の台帳上で行い、ローカル予約は合意入力にしない。
+- RFC-0014。cdf929d1d0 の[EXEC時計](../../kaspad/src/palw_round_producer/realtime/clock.rs)は合意個体、親、DAA、公開世代が一致し、保存した時刻だけで対象スロットと判定した場合に限り、割当読取前後の検査を共有する。割当は毎回取得。署名と提出の条件は維持。毎秒供給と負荷下の遅延は未実測。
+- RFC-0015・0016・0018・0019。79a8b39f30 で[③の上場取消](t13-client-trade-payments.md)を統合。e4ec28fc0d で、元注文と変更の[買い原資の出力](../../consensus/core/src/palw_state_v2/moe3_order.rs)を個別に照合し、受付順、取消行、支払キー、返金先と金額を結合。f0cf1264a8 で[同一ブロックの2取引](../../rpc/service/src/resident_observation/refund_payment.rs)は契約と既存のPOSITION索引の小さい方を上限に照合する。元ブロックが同じ場合は本文を一度だけ検査。旧売却照会の全注文走査は512件上限を維持。履歴不足・一時的な読取容量不足と不整合を分ける。
+- [同一会期の検証引継ぎ](../devnet/t13-market-rewards.md#market-68)。実行、型検査、実DB、公開運転の判定は別途必要。
