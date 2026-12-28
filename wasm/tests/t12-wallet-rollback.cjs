@@ -420,6 +420,29 @@ async function checkSameTipReservation(api, rpc, ctx, input) {
     }
     await refused(() => ctx.rememberMarketPayoutReceipt(id, '{}'), badPin);
     assert.equal(typeof ctx.rememberMoe3OrderUpdate, 'function');
+    // Neither a displayed cancellation nor an edited local marker may be
+    // promoted to a trusted original by the direct or saved-handle path.
+    const orderContract = JSON.stringify({
+        kind:'moe3-order-contract-v1', network:networkId, genesis:id,
+        consensusParamsId:'2'.repeat(64), consensusScheduleId:'3'.repeat(64), profileId:'4'.repeat(128),
+        activationDaa:'10', burnOnly:true, bookJson:JSON.stringify({
+            activation_daa:10, max_step_ms:500, lot_atoms:1, max_tick:150, max_orders:8, max_lots:50,
+            mdc:null, listing:{reference:100, low:95, high:105, max_matches:4},
+        }),
+    });
+    const edited = JSON.stringify({kind:'moe3-cancellation-checkpoint-v1', link:{orderId:id}, cursor:null, check:id});
+    let localError;
+    try { await rpc.getMoe3OrderUpdate(orderContract, id, undefined, edited); }
+    catch (err) { localError = JSON.parse(String(err)).misakaRpcErrorV1; }
+    assert(localError && JSON.stringify(localError).includes('invalid local signed cancellation checkpoint'));
+    for (const read of [
+        () => ctx.rememberMoe3OrderUpdate(orderContract, id, undefined, edited),
+        () => ctx.observeMoe3OrderUpdate(orderContract, id, undefined, edited),
+    ]) {
+        let rejected = false;
+        try { await read(); } catch (_) { rejected = true; }
+        assert(rejected);
+    }
     // A replacement must name another original even before opening storage.
     await refused(() => ctx.rememberMoe3OrderUpdate('{}', id, id, '{}'), badPin);
     await refused(() => ctx.observeMoe3OrderUpdate('{}', id, id, undefined), badPin);

@@ -410,6 +410,9 @@ impl RpcClient {
     }
 
     /// Read an order and optionally its replaced order at one publication.
+    /// A trusted local cancellationCheckpoint binds a specific signed cancellation.
+    /// For a replacement use the new order ID and the original as replaced.
+    /// A null signedCancellationRefund is not a confirmed refund or a zero amount.
     /// Pin the trusted contract locally. Store nextPaymentCheckpoint
     /// after consuming both comparisons to track historical outputs.
     /// For settlement alone, nextCheckpoint is still accepted. Keep the
