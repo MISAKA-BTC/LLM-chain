@@ -5,7 +5,7 @@ use misaka_pq_auth::evm::falcon512::{Binding, Registration, Schedule};
 pub(crate) const PREFIX: &[u8] = b"PQ/evm/falcon512/v2/";
 pub(crate) type Row = ((Hash64, u64, u64, u32), (u64, Hash64));
 
-fn key(address: [u8; 20]) -> Vec<u8> {
+pub(super) fn key(address: [u8; 20]) -> Vec<u8> {
     [PREFIX, address.as_slice()].concat()
 }
 fn decode(network: Hash64, k: &[u8], raw: &[u8]) -> Result<Row> {
@@ -430,6 +430,7 @@ mod tests {
         let replacement = WalletKey::generate().unwrap();
         let approval = sign(exchange.management_digest(replacement.public()).unwrap(), MANAGE);
         let update = exchange.command(&replacement, &keys, &approval).unwrap();
+        super::super::history::tests::signed_sequence(&reopened, &rules, &payload, &raw, &update);
         let mut sibling = load(&reopened);
         stage(&mut sibling, 8, &update);
         let sibling = load(&sibling);
