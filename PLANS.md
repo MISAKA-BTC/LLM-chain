@@ -8941,3 +8941,9 @@ Rust 14ファイルの構文読取と差分検査、回帰定義6件追加。GPT
 ### 2026-12-28　Codex③　clients59　注文と返金の原本、Falconの手数料、後続Jobの登録
 
 [両リポジトリの変更順と再現手順](docs/maintenance/t13-client-indexed-orders.md)。LLMarket実装末尾 `f7ef80a7cf`、Studio実装末尾 `e358586`、手順込み `de45d19`。選択枝の注文IDと候補全列を照合し、買い注文の返金待ちを入金と区別する。所持確認済みの手数料署名は未着手の場合だけ明示指定で継続。後続Jobの再選択を元の署名と期限で待つ。途中注文と返金先の出力履歴、独立復旧、旧権利別の受領、認証済みの外部履行は本体・復元・運用側に依存。型検査、ビルド、回帰実行、46項目の実測と公開再現は未実施。
+
+### 2026-12-28　統合63　常駐支払・クライアント・EXEC選択
+
+883f7171db から 0fb8db9d10、ae28894718、c05bf1dcda、c024d9b3ea、54478af51e、63538fc9ea、82bd3561f4。Studio d98cbb3 から 66eb62d。②の 6c62364109、③の 22ab613049 と de45d19 までを統合。②統合後に③と競合した文書2件とRust4件を解消し、支払加入と返金の前後状態の照合を維持。[実装と制約](docs/maintenance/t13-rfc-implementation.md#integration-63)、[検証への引継ぎ](docs/devnet/t13-market-rewards.md#market-63)、[②の次のGoal](docs/maintenance/t13-job-resources-goal.md)。
+
+LLMarketのRust 90ファイル、CJS 1ファイル、StudioのRust 4ファイル、TS・TSX 10ファイルの構文と差分を確認。本体のRust test属性は差分上の純増67件。GPT API合成例4件完了、入力932、出力5,945（推論1,132を含む）、計6,877、推定0.245256米ドル。入力ハッシュと採否は ../evidence/integrated-operations63/ 各担当の notes.md。納品側の利用分は再計上しない。型検査、ビルド、試験実行、実DB、署名、送金、配備、発効、pushなし。統合60の55/80点を再採点していない。

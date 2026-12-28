@@ -1766,3 +1766,14 @@ RFC 0001、0004〜0011、0015、0016、0018、0019のクライアント差分。
 ### 2026-12-28　Codex③　clients59
 
 RFC 0001、0004〜0011、0015、0016、0018、0019のクライアント差分。選択済み注文行、返金債務、登録と署名の中断復元、モデル承認を照合。発効条件は維持。[変更順、受入手順と残件](t13-client-indexed-orders.md)。実行検証は未実施。
+
+<a id="integration-63"></a>
+## 統合63　EXEC_TXの選択と役務・支払の復旧
+
+対象は 883f7171db から 82bd3561f4、Studio d98cbb3 から 66eb62d。[次会期の確認](../devnet/t13-market-rewards.md#market-63)は未実行。
+
+- RFC-0014・0016。c024d9b3ea の[ローカル選択](../../consensus/src/pipeline/virtual_processor/processor/template.rs)で、GC2のEXEC付則発効後は指値・取消・変更を通常テンプレートの初回と補充から外す。注文はプールに残す。[採掘側](../../mining/src/manager.rs)が期限あり・なしのEXEC_TXを明示し、BASE・Heartbeat・SLICE用のキャッシュから分離する。POSITION移転や旧契約への一律の保留は行わない。受信したブロックの判定は統合62の実搬送元と選択枝に従う。
+- 0fb8db9d10 の[再選別](../../mining/src/manager/exec_refill.rs)は元の単調期限を共有。ae28894718 の[予約](../../kaspad/src/palw_round_producer/counters.rs)はリアルタイムTXの処理で既存の共通slot・個別roundを順に非待機で排他し、書込前に再読する。取得競合は未署名の既存再照会枠だけを使う。初回のロック作成以降は結果不明でも再試行しない。共通slotの保存後に個別roundが失敗すれば共通slotが残る。両記録の一括確定や期限内の永続化完了は保証しない。
+- RFC-0006。c05bf1dcda の[接続後の巡回](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/continuation.rs)は、書込前の保留が成功した場合と、原期限の経過が確認できた場合に限り、親と世代を再検査し別回へ一度譲る。
+- RFC-0012・0015・0018〜0020。54478af51e に[常駐支払の初回移行と中断復旧](t13-resident-recovery-handoff.md)、63538fc9ea と Studio 66eb62d に[注文IDと資金付き返金の照合](t13-client-indexed-orders.md)を統合。CLIとRPCは受理後の行から直前の注文行を絞り、各状態を解放する前にその状態の返金を読む。失敗・撤回でも公開世代を再検査する。82bd3561f4 で[加入時の手数料入力と役務の競合](../../misaka/apps/cli/src/paid_submission/falcon/outbox/inventory.rs)を回帰定義に追加。
+- [複数Jobの一括予約](t13-job-resources-goal.md)、外部履行・一般旧資産と独立復旧、契約別認証、公開資格・発効履歴の照合が残る。今回のローカル選択や予約状態を公開発効・合意の根拠にしない。

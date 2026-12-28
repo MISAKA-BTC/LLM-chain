@@ -4,8 +4,8 @@ LLMarket T13で、全有償モデルの通常workerがJobを並行して開始�
 
 ## 開始点と分担
 
-- [採掘・報酬循環](t13-mining-cycle-handoff.md)は 05a697f054 で統合済み。進行中の [常駐支払の共有予約と復旧](t13-resident-reservations-goal.md) を先に完了し、納品済みの最終コミットを明記する。同じ作業を二重に立ち上げない。
-- 基準は /Users/wata/.codex/worktrees/llmarket-t13-integrated/LLMarket の codex/t13-integrated。専用の新規worktreeとブランチ codex/t13-job-resources を使用。前件の最終コミットが未統合なら専用ブランチ側だけに取り込み、親と差分範囲を記録。統合先や他担当の作業を変更しない。
+- [採掘・報酬循環](t13-mining-cycle-handoff.md)は 05a697f054、[常駐支払の共有予約と復旧](t13-resident-recovery-handoff.md)は 54478af51e で統合済み。新しい資源予約は既存の予約・復元と統合する。
+- 基準は /Users/wata/.codex/worktrees/llmarket-t13-integrated/LLMarket の codex/t13-integrated。専用worktreeとブランチ codex/t13-job-resources を使用。既に着手している場合は同じ作業を継続し、分岐点と対象差分を記録。統合先や他担当の作業を変更しない。
 - [原則](../PRINCIPLES.md)、[RFC](../rfc/README.md)・[ADR](../adr/README.md) の0006・0011・0012・0014〜0016・0018〜0020と元契約を照合する。着手時に実装済み・接続不足・試験待ちを分け、[資源表示](../../consensus/core/src/palw_state_v2/fast_cycle/capacity_review.rs)、[役務容量](../../consensus/core/src/palw_tb1/stage_capacity.rs)、[受賞後の負担](../../consensus/core/src/palw_tb1/winner_capacity.rs)、[支払見積](../../kaspad/src/palw_tb1_holder/successor_exchange/funding/job_preflight.rs)から呼出先を追う。既存の合意台帳、予約、署名原本を再利用する。
 - ②は資源の見積から通常worker・保存・再開までを担当する。①のTB1通信・選出・EXEC生成・市場、③のクライアント、④の配布設定を変更しない。共有ファイルの担当をPLANS.mdに記録する。
 
@@ -18,11 +18,11 @@ LLMarket T13で、全有償モデルの通常workerがJobを並行して開始�
 5. 境界値・競合・障害ごとの回帰コードを作成。通常入口、保存場所、復元後の観測、未接続箇所をPLANS.mdと引継ぎ資料に記録。[全46項目](../devnet/verification-46.md)を維持し、特にB04・B05・B08・C03〜C05・D04・D11の同一会期での確認手順を渡す。合意受理前の将来容量は保証しない。
 6. AGENTS.mdに従い子エージェントとGPT APIを併用。公開可能な合成例、プレビュー照合、共通予算、使用量と採否を記録する。静的確認とローカルコミットまで。型検査、ビルド、試験実行、DB操作、実署名、支出、公開発効、配備、pushは別担当。終端コミット、差分、残件と統合上の注意を①へ返す。
 
-## ②への引継ぎ用Goal（統合62）
+## ②への引継ぎ用Goal（統合63）
 
 LLMarket T13で、全6有償モデルの並列Jobについて、支払・担保・検証容量・資料保管・収録枠の競合判定と中断復元を通常workerから合意受付まで完成させる。既存の常駐支払復旧を引き継ぎ、同一資源の二重使用を防ぎながら、資源が独立するJobを無人で継続する。上記の担当範囲、完了条件、以下の引継ぎ例を適用する。
 
-83ad45774b の24コミットは 05a697f054 に取り込み済み。既存の codex/t13-resident-recovery に未完の変更があれば同じ担当で完了させる。統合先は ae3072c323 を含む最新版を基準にする。未コミット差分を別のworktreeへ複製しない。
+83ad45774b と 6c62364109 は取り込み済み。82bd3561f4 を含む統合版から開始する。常駐役務とFalcon手数料の競合は [加入時の回帰](../../misaka/apps/cli/src/paid_submission/falcon/outbox/inventory.rs) を参照。支払台帳の初回加入を繰り返さず、通常運転中のJob間の一括予約と再判定に進む。③が扱うCLIの後続Job選択、登録再開、外部履行と作業を重複させない。
 
 | 場面 | 合格条件として回帰コードに残す内容 |
 |---|---|
