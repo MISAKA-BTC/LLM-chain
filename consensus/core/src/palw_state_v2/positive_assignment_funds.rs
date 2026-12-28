@@ -192,7 +192,7 @@ impl TransitionBuilder<'_> {
         let mut prefix = NativeRowKey::AssignmentSettlement { assignment: id, leg, party, ordinal: 0 }.encode();
         prefix.truncate(prefix.len() - 8);
         let route = self.state.kernel_route.as_ref().ok_or_else(|| refused("missing kernel route"))?;
-        let mut next = 0u64;
+        let (mut next, mut count) = (0u64, 0u64);
         for ((table, key), bytes) in
             route.aux.range((std::ops::Bound::Included((KERNEL_AUX_TABLE, prefix.clone())), std::ops::Bound::Unbounded))
         {
@@ -202,9 +202,16 @@ impl TransitionBuilder<'_> {
             let NativeRowBody::AssignmentSettlement(row) = NativeRowValue::decode(key, bytes).map_err(refused)?.body else {
                 return Err(refused("wrong settlement row kind"));
             };
-            if row.assignment == id && row.leg == leg && row.party == party {
-                next = next.max(row.ordinal.checked_add(1).ok_or_else(|| refused("settlement ordinal exhausted"))?);
+            if row.assignment != id || row.leg != leg || row.party != party {
+                return Err(refused("different settlement sequence"));
             }
+            next = next.max(row.ordinal.checked_add(1).ok_or_else(|| refused("settlement ordinal exhausted"))?);
+            count = count.checked_add(1).ok_or_else(|| refused("settlement count exhausted"))?;
+        }
+        // Key bytes are little-endian. Iteration order is not payment order.
+        // The canonical keys are unique, so count == max + 1 excludes holes.
+        if count != next {
+            return Err(refused("missing settlement predecessor"));
         }
         Ok(next)
     }
@@ -295,6 +302,8 @@ impl TransitionBuilder<'_> {
                 if PositiveRowsV2::new(&self.state).read(key).map_err(refused)?.is_some() {
                     return Err(refused("settlement key already exists"));
                 }
+                let route = self.state.kernel_route.as_ref().ok_or_else(|| refused("missing kernel route"))?;
+                settlement::check_payment_tail(&route.aux, &row)?;
                 self.write_assignment_aux_v2(NativeRowBody::AssignmentSettlement(row))?;
             }
             if let Some((custody, _lease)) = successor {

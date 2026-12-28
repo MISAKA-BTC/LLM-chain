@@ -3688,6 +3688,7 @@ impl PalwChainStateV2 {
     /// Eligibility only for a separately fetched node cache. Miner, PANEL,
     /// signed supplier journals and model assets have their own obligations.
     pub fn gc2_trace_cache_release(&self, claim: Hash64) -> Result<Option<Hash64>, PalwStateV2Error> {
+        if selected_v3::custody(self,claim)? { return Ok(None); }
         if self.fast_final_contract_exists(claim)
             .map_err(|_| PalwStateV2Error::DeltaMismatch("invalid fast cache ownership"))? {
             // New contracts have exactly one release authority. An absent public
@@ -3712,6 +3713,7 @@ impl PalwChainStateV2 {
     }
 
     pub(super) fn winner_material_retained(&self, claim: Hash64, now: u64) -> Result<bool, PalwStateV2Error> {
+        if selected_v3::custody(self,claim)? { return Ok(true); }
         if self.fast_final_contract_exists(claim)
             .map_err(|e|PalwStateV2Error::CarriageInconsistent(format!("fast material owner: {e}")))? {
             if self.minimal_failed_review(claim).map_err(|_|PalwStateV2Error::DeltaMismatch("invalid failed Job material owner"))?.is_some(){return Ok(false)}
@@ -4214,7 +4216,9 @@ pub(super) fn close_elapsed_winner_cases(builder: &mut TransitionBuilder<'_>, po
         let block: Hash64 = borsh::from_slice(value).map_err(|_| bad())?;
         let case = route.aux_row::<PanelMaterialCase>(TABLE, &material_key(claim, actor)).ok_or_else(bad)?;
         if case.deadline != deadline { return Err(bad()); }
-        if case.pending && super::court6h::supplier_assessment_open(builder,point,claim)?
+        // A DAA-only empty turn is not an authenticated GC2CRT03 ms opportunity.
+        if case.pending && !selected_v3::protected(&builder.state,claim)
+            && super::court6h::supplier_assessment_open(builder,point,claim)?
             && builder.state.qf1_deadlines(claim).is_some_and(|clock| point.daa_score <= clock.hard_until) {
             let (request, accepted) = builder.state.qf1_material_request_at(claim, actor).ok_or_else(bad)?;
             let inputs = [MATERIAL_FUNDED_INPUTS.as_slice(), claim.as_byte_slice(), actor.as_byte_slice()].concat();

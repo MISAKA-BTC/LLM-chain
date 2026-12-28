@@ -25028,6 +25028,7 @@ fn apply_kernel_route_row_v1(
     if actual != expected.as_ref() {
         return Err(PalwStateV2Error::DeltaMismatch("a kernel route row does not match the delta's expectation"));
     }
+    positive_assignment_funds::settlement::check_replay_tail(&kernel.aux, table, key, old.as_deref(), new.as_deref())?;
     kernel.update_bmr1_indexes(&k, install.as_deref()).map_err(|_| PalwStateV2Error::DeltaMismatch("BMR1 lot key mismatch"))?;
     kernel
         .update_positive_aux_indexes_v2(&k, install.as_deref())

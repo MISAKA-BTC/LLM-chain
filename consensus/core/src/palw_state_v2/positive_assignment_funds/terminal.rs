@@ -761,7 +761,31 @@ impl Closed<'_> {
         if joined.len() != count as usize {
             return None;
         }
-        let joins = joined.iter().map(|a| a.original).collect::<Vec<_>>();
+        // Resolve each original from the selected current R and funding
+        // row. The independent journal, not the caller's account order or
+        // the key order of the bond map, determines the op13 positions.
+        let mut joins = Vec::new();
+        joins.try_reserve_exact(joined.len()).ok()?;
+        let ordered = joined.iter().map(|account| {
+            let NativeRowBody::FundingRelayAuthorization(auth) = rows
+                .read(NativeRowKey::FundingRelayAuthorization { funding: account.current, purpose: Purpose::ProverJoin })
+                .ok()??
+                .body
+            else {
+                return None;
+            };
+            let NativeRowBody::AssignmentProverFunding(funds) =
+                rows.read(NativeRowKey::AssignmentProverFunding { assignment: row.id(), prover: auth.terms.payer_bond }).ok()??.body
+            else {
+                return None;
+            };
+            if funds.current_outpoint != Some(account.current) || funds.original_outpoint != account.original {
+                return None;
+            }
+            joins.push(funds.original_outpoint);
+            Some(funds.funding_origin)
+        });
+        rows.check_assignment_projection_v2(&rooted, p, self.open.native_assignment_journal_storage_limit_v2(), ordered).ok()?;
         let payments = close_accounts(self.accounts, self.issued, window, case, &joins)?;
         for account in self.accounts {
             let (template, signature) = account.selected_relay(self.prefix)?;

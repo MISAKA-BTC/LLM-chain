@@ -17,6 +17,49 @@ fn key_kind(key: &[u8]) -> Result<NativeRowKey, PalwStateV2Error> {
     Ok(kind)
 }
 
+/// At both attach and detach the adjacent earlier row is still retained.
+/// Use numeric keys rather than the lexicographic order of LE ordinals.
+/// The caller checks the presence/absence of the exact touched row by CAS.
+pub(super) fn check_payment_tail(
+    aux: &BTreeMap<(u8, Vec<u8>), Vec<u8>>,
+    row: &AssignmentSettlementRow,
+) -> Result<(), PalwStateV2Error> {
+    let key = |ordinal| {
+        (
+            KERNEL_AUX_TABLE,
+            NativeRowKey::AssignmentSettlement { assignment: row.assignment, leg: row.leg, party: row.party, ordinal }.encode(),
+        )
+    };
+    if aux.contains_key(&key(row.ordinal.checked_add(1).ok_or_else(mismatch)?)) {
+        return Err(mismatch());
+    }
+    if let Some(n) = row.ordinal.checked_sub(1) {
+        let k = key(n);
+        let NativeRowBody::AssignmentSettlement(prev) = native(&k.1, aux.get(&k).ok_or_else(mismatch)?)? else {
+            return Err(mismatch());
+        };
+        if !crate::palw_positive_assignment_funds_v2::assignment_payment_follows_v2(&prev, row) {
+            return Err(mismatch());
+        }
+    }
+    Ok(())
+}
+
+pub(in crate::palw_state_v2) fn check_replay_tail(
+    aux: &BTreeMap<(u8, Vec<u8>), Vec<u8>>,
+    table: u8,
+    key: &[u8],
+    old: Option<&[u8]>,
+    new: Option<&[u8]>,
+) -> Result<(), PalwStateV2Error> {
+    if table != KERNEL_AUX_TABLE || !matches!(key_kind(key)?, NativeRowKey::AssignmentSettlement { .. }) {
+        return Ok(());
+    }
+    let (None, Some(bytes)) = (old, new) else { return Err(mismatch()) };
+    let NativeRowBody::AssignmentSettlement(row) = native(key, bytes)? else { return Err(mismatch()) };
+    check_payment_tail(aux, &row)
+}
+
 /// Each UTXO output has already been checked by the transaction verifier.
 /// Match that independently derived list by position, including actual
 /// destination and material, before admitting the native writer's rows.
@@ -277,4 +320,74 @@ pub(in crate::palw_state_v2) fn check_delta(delta: &PalwStateDeltaV2) -> Result<
         return Err(mismatch());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod ordinal_tests {
+    use super::*;
+    use misaka_palw_positive_contract::{identity::PUBKEY_BYTES, rows::NativeHash64};
+
+    fn item(n: u64, tx: u8) -> AssignmentSettlementRow {
+        let (f, ..) = crate::palw_positive_assignment_funds_v2::tentative_tests::fixture(&[7; PUBKEY_BYTES]);
+        let mut origin = f.funding_origin;
+        origin.accepted_tx_ordinal = u32::from(tx);
+        origin.carrier_transaction = NativeHash64([tx; 64]);
+        let debit = NativeOutpoint { transaction: NativeHash64([tx - 1; 64]), index: 0 };
+        let mut id = [0; 64];
+        id[..8].copy_from_slice(&n.to_le_bytes());
+        AssignmentSettlementRow {
+            assignment: f.assignment,
+            funding: AssignmentSettlementFundingV2::Poster,
+            leg: AssignmentSettlementLegV2::Refund,
+            party: f.authorization.payer,
+            ordinal: n,
+            debit,
+            origin,
+            amount: 1,
+            receipt: f.reservation,
+            recipient: f.authorization.refund_payload,
+            once: AcceptedMaterial { origin, digest: Digest(id) },
+        }
+    }
+    fn encode(row: AssignmentSettlementRow) -> ((u8, Vec<u8>), Vec<u8>) {
+        let v = NativeRowValue::new(NativeRowBody::AssignmentSettlement(row)).unwrap();
+        ((KERNEL_AUX_TABLE, v.body.key().encode()), v.encode().unwrap())
+    }
+    #[test]
+    fn shared_payment_sequence_survives_numeric_rollover_revert_and_new_branch() {
+        let before = item(255, 11);
+        let (key, value) = encode(before);
+        let mut aux = BTreeMap::from([(key, value), encode(item(254, 10))]);
+        check_payment_tail(&aux, &before).unwrap();
+        let mut next = item(256, 12);
+        next.funding = AssignmentSettlementFundingV2::Prover(before.debit);
+        let (key, value) = encode(next);
+        check_replay_tail(&aux, key.0, &key.1, None, Some(&value)).unwrap();
+        assert!(check_replay_tail(&aux, key.0, &key.1, Some(&value), None).is_err());
+        assert!(check_payment_tail(&aux, &item(257, 13)).is_err());
+        aux.insert(key.clone(), value.clone());
+        assert!(check_payment_tail(&aux, &before).is_err());
+        check_replay_tail(&aux, key.0, &key.1, None, Some(&value)).unwrap();
+        aux.remove(&key).unwrap();
+        check_payment_tail(&aux, &before).unwrap();
+        check_payment_tail(&aux, &item(256, 14)).unwrap();
+        assert!(check_payment_tail(&aux, &item(256, 10)).is_err());
+    }
+
+    #[test]
+    fn tranches_at_one_event_require_one_input_and_distinct_once_records() {
+        let first = item(0, 11);
+        let (key, value) = encode(first);
+        let aux = BTreeMap::from([(key, value)]);
+        let same = item(1, 11);
+        check_payment_tail(&aux, &same).unwrap();
+        for changed in [
+            AssignmentSettlementRow { debit: item(2, 12).debit, ..same },
+            AssignmentSettlementRow { once: first.once, ..same },
+            AssignmentSettlementRow { funding: AssignmentSettlementFundingV2::Prover(first.debit), ..same },
+            AssignmentSettlementRow { leg: AssignmentSettlementLegV2::CapitalReturn, ..same },
+        ] {
+            assert!(check_payment_tail(&aux, &changed).is_err());
+        }
+    }
 }

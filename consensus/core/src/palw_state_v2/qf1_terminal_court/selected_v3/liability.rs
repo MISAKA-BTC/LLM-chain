@@ -51,7 +51,21 @@ impl State {
             return Err(invalid());
         }
         let (cut, why) = row.missed.ok_or_else(invalid)?;
-        if (input.point.block, input.point.ms) != (cut.block, cut.ms) {
+        // A missed publication fixes the class, not an immediate release
+        // of pending supplier lots. If the duty survives to L, use the
+        // original first lock position and keep the earlier class.
+        let account = self.gc2_court_material_account_v3(row.claim)?.ok_or_else(invalid)?;
+        let bonded = input.sources.iter().any(|s| s.asset == court::settlement::Asset::Bond);
+        let held = account.duties.values().any(|d| d.inconclusive.is_some());
+        let at = if bonded && held {
+            if !input.unresolved {
+                return Err(invalid());
+            }
+            row.locked.ok_or_else(invalid)?
+        } else {
+            cut
+        };
+        if bonded && account.pending() || (input.point.block, input.point.ms) != (at.block, at.ms) {
             return Err(invalid());
         }
         let (after, expected) = input.derive()?.ok_or_else(invalid)?;

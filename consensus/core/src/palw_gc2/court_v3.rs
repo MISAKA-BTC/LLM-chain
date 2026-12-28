@@ -300,3 +300,39 @@ impl Calendar {
         Ok(())
     }
 }
+
+/// Selected G14 material charges are native transaction fees already paid.
+/// They never enter a split-filing fee quote, a recovery or a new transfer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MaterialCharge {
+    pub block: Hash64,
+    pub input: crate::tx::TransactionOutpoint,
+    pub payer: Hash64,
+    pub amount: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MaterialDuty {
+    pub offence: Hash64,
+    pub bond: crate::palw_state_v2::PalwBondKeyV2,
+    pub lot: u64,
+    pub requested: crate::palw_state_v2::CourtPointV3,
+    pub reply: Option<crate::palw_state_v2::CourtPointV3>,
+    pub inconclusive: Option<crate::palw_state_v2::CourtPointV3>,
+}
+
+/// Coordinates share a single transaction when included in one request.
+/// Inconclusive supply does not clear independently proven liabilities.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MaterialAccount {
+    pub charges: BTreeMap<Hash64, MaterialCharge>,
+    pub duties: BTreeMap<Hash64, MaterialDuty>,
+}
+impl MaterialAccount {
+    pub fn pending(&self) -> bool {
+        self.duties.values().any(|d| d.reply.is_none() && d.inconclusive.is_none())
+    }
+    pub fn paid(&self) -> io::Result<u64> {
+        self.charges.values().try_fold(0u64, |sum, p| sum.checked_add(p.amount).ok_or_else(invalid))
+    }
+}

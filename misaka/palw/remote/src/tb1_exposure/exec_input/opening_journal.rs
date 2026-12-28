@@ -74,6 +74,7 @@ fn header(directory: &Path, claim: Hash64, work: &HistoryWork) -> io::Result<(He
 /// selected job once against the owner's frozen job commitment.
 pub(super) fn signed_job(directory: &Path, claim: Hash64, work: &HistoryWork) -> io::Result<Vec<u32>> {
     use kaspa_consensus_core::palw_prompt_ids_v1::prompt_token_ids_root_v1;
+    let _pins = managed_archive::read_payloads(directory, claim)?;
     let (header, _) = header(directory, claim, work)?;
     let first = usize::try_from(work.job_input_offset()?).map_err(invalid)?;
     let after = first.checked_add(work.job_tokens as usize).ok_or_else(|| invalid("job range overflow"))?;
@@ -127,6 +128,7 @@ fn retained_tile(file: &mut impl Read, descriptor: Hash64, record: &Position, in
 }
 
 pub fn opening(directory: &Path, claim: Hash64, work: &HistoryWork, query: PublicOpening, model: Option<&Path>) -> io::Result<Vec<u8>> {
+    let _pins = managed_archive::read_payloads(directory, claim)?;
     let (header, mut reader) = header(directory, claim, work)?;
     if let Some(index) = query.tile {
         use misaka_palw_tir_exec::{NoSink, TirExecutor, node::{TirArtifactV1, decoder_spec::DecoderSpec, decoder_trace::DecoderPositionTrace}};
