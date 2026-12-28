@@ -9027,3 +9027,9 @@ GPT APIの合成例レビューは主担当と子担当3名で4件完了。入�
 ### 2026-12-28　Codex③　clients63　入金履歴・Falcon復元・外部Claim
 
 [専用版、通常入口、保存形式、受入手順と未実行の回帰](docs/maintenance/t13-client-restart-credits.md)。LLMarket `4a90e4b090` → `5c9d9dcf52` → `69fbd3794f` → `afcf894128` → `c8e3865af7`、Studio `b6250b1` → `8999bd9`。差替前後の受理出力を重複排除し、Wallet・WASMへ明示保存と再読込を接続。Falcon原本検索・共有消費、凍結後継候補と旧POSITION受領、Claimの送出前予約、古い成功・失敗の破棄を追加。未加入端末、全記録の同時巻戻し、認証済み独立復旧と一般移行、外部履行には依存が残る。差分・Rust構文・呼出元のみ静的確認。ビルド、型検査、回帰・実動、隔離全46項目、公開再現は未実施。
+
+## 2026-12-28　統合70　通常経路の再集計
+
+LLMarket 18637c8883 → 565fb26877、Studio 0012a47 → 76089e5。[変更と担当](docs/maintenance/t13-rfc-implementation.md#integration-70)、[採点と残件](docs/maintenance/t13-integration-status.md)、[全46項目の追加観測](docs/devnet/t13-market-rewards.md#market-70)。④のff16bc15ad、③の6755ce27d9とStudio 8999bd9を統合。LLMarketの引継ぎ2文書は両履歴を保ち、Studioの共有決済表示を調整。
+
+変更Rustの構文読取りは本体68、Studio 1ファイル。両方の差分検査を実施。本体のtest属性は純増49件、うち①の直接変更12件。型検査・ビルド・試験実行・実DB・署名・資金操作・配備・公開発効・pushなし。主担当と子担当3名の合成例review 4件完了。入力958、出力5540（推論1245込み）、計6498トークン、推定USD 0.229264。担当別の入力ハッシュと採否は checkout 外の `../evidence/integrated-operations70/notes.md` から参照。③④の納品分と合算しない。
