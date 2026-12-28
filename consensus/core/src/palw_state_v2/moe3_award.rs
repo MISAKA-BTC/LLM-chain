@@ -4,7 +4,7 @@ use super::*;
 use super::qf1_terminal_court::{TABLE, key};
 use crate::palw_model_market_v1::{
     moe2::{award_reference::Moe2AwardReference, settlement::{Moe2ExecSlot, Moe2WorkerRelease}},
-    moe3::{MarketAmounts, purchased_position_split, reservation::ReservationBook},
+    moe3::{MarketAmounts, purchased_position_split, reservation::ReservationBook, source_legs},
 };
 use crate::palw_security_certification_v1::Fow1CertificationSubjectV1;
 use crate::palw_tb1::qf1_work_carrier::CertifiedQf1Work;
@@ -28,6 +28,7 @@ pub(in crate::palw_state_v2) use gc2_settlement::ReleaseEdge;
 mod maturity_candidate;
 mod paired_fill;
 mod position_fill;
+pub(crate) use position_fill::permanent;
 use position_fill::install_market;
 mod maturity_progress;
 mod maturity_receipt;
@@ -290,6 +291,21 @@ pub struct AwardReceipt {
 }
 
 impl AwardReceipt {
+    /// A Minimal award is issued only once its own evidence is complete.
+    /// Its stored deadline must still be the one signed in the original Job.
+    fn check_minimal_window(
+        &self, quote: &crate::palw_model_market_v1::moe2::settlement::Moe2PreDrawQuote, issued: u64,
+    ) -> Result<(), &'static str> {
+        if self.model != quote.model || self.deadline != quote.deadline || self.coinbase > quote.limits.max_reward
+            || quote.plan != crate::palw_model_market_v1::moe2::Moe2WorkerPlan::Moe3Atoms
+            || quote.valid_from > quote.deadline || issued > quote.deadline
+            || (self.market_terminal == Some(self.block) && (issued < quote.valid_from || self.gross_atoms == 0))
+        {
+            return Err("Minimal issuance differs from the original signed quote");
+        }
+        Ok(())
+    }
+
     /// For v2, a filled market and an expired market close on opposite sides
     /// of the original inclusive deadline. A pruned header supplies no clock.
     fn check_market_terminal_daa(&self, daa: u64) -> Result<(), &'static str> {
@@ -306,8 +322,9 @@ impl AwardReceipt {
     /// restored receipts observed by pruned and archival peers.
     pub fn check_conservation(&self) -> Result<(), &'static str> {
         let market = self.purchase.checked_add(self.lp_cash).ok_or("MOE3 market cash overflow")?;
-        if self.coinbase == 0 || self.panel != self.coinbase / 20 || self.bft != self.coinbase / 20
-            || self.lp_cash != self.coinbase / 5 || market.checked_add(self.panel).and_then(|n| n.checked_add(self.bft)) != Some(self.coinbase)
+        let (panel, bft, budget) = source_legs(self.coinbase.into());
+        if self.coinbase == 0 || u128::from(self.panel) != panel || u128::from(self.bft) != bft
+            || u128::from(self.lp_cash) != budget.lp_leg() || u128::from(self.purchase) != budget.purchase()
         {
             return Err("MOE3 coinbase legs differ from the authenticated source");
         }
@@ -372,6 +389,7 @@ impl LockedAward {
         let expected_service = receipt.panel.checked_add(if self.bft_service_planned { receipt.bft } else { 0 });
         if receipt.bft_paid || self.policy != terms.policy_digest || self.subject != selected || self.market.claim != claim
             || !(funding.source_daa..=terms.last_award_daa).contains(&self.award_daa)
+            || (funding.expiry_close_slot.is_some() && self.award_daa > receipt.deadline)
             || receipt.coinbase.checked_add(self.output_remainder) != Some(funding.output_value)
             || service.is_none() || service != expected_service
         {
@@ -599,6 +617,15 @@ impl PalwChainStateV2 {
                 let locked = route.aux.get(&(TABLE, row(b'L', claim.as_byte_slice())))
                     .map(|raw| LockedAward::decode_bounded(raw, MAX_DEFERRED_AWARD_CUSTODY_BYTES))
                     .transpose().map_err(invalid)?;
+                if funding.expiry_close_slot.is_some() {
+                    let included = included.or_else(|| self.last_point().filter(|p| p.block == receipt.block).map(|p| p.daa_score));
+                    if included.is_some_and(|daa| !(funding.source_daa..=receipt.deadline).contains(&daa)) {
+                        return Err(invalid("MOE3 award falls outside the original funding window"));
+                    }
+                    if locked.is_none() && receipt.market_terminal.is_none() {
+                        self.check_pending_clock(claim, &receipt, &funding, included).map_err(invalid)?;
+                    }
+                }
                 if let Some(locked) = &locked {
                     locked.check_service_plan(self, claim, &receipt, &funding).map_err(invalid)?;
                     self.check_moe3_maturity_headers(claim, &mut header_daa)?;
@@ -1124,7 +1151,7 @@ impl Award {
             return Err("MOE3 award differs from its signed source or quote");
         }
         subject.source.check_execution_slot(subject.source.claim, subject.source.attempt, &slot)?;
-        let panel_total = source_sompi / 20;
+        let panel_total = source_legs(source_sompi.into()).0 as u64;
         let panel = if review.is_some() || panel_total == 0 { Vec::new() } else {
             let seats = work.panel_reward_bonds(parent)?;
             if seats.is_empty() { return Err("missing MOE3 approved Panel seats"); }
@@ -1249,7 +1276,7 @@ pub(super) fn apply(
     let vest_until = if immediate { None } else {
         Some(horizon.checked_add(1).ok_or(bad("deferred award liability horizon overflow"))?)
     };
-    let release = Moe2WorkerRelease { reward: c, miner_now: 0, panel_now: if immediate && award.review.is_none() { c/20 } else { 0 }, vest_until,
+    let release = Moe2WorkerRelease { reward: c, miner_now: 0, panel_now: if immediate && award.review.is_none() { source_legs(c.into()).0 as u64 } else { 0 }, vest_until,
         liability_until: horizon, signed_hard_deadline: slot.quote.deadline, material_ttl_until: horizon,
         retire_not_before: horizon };
     payment.check_release(daa, &release, immediate).map_err(bad)?;
@@ -1312,6 +1339,9 @@ pub(super) fn apply(
         miner: payment.miner, coinbase: c, purchase: budget.purchase() as u64, lp_cash: budget.lp_leg() as u64,
         panel: allocation.verification as u64, bft: allocation.bft as u64, bft_authority, bft_paid: immediate && service.is_some(),
         deadline: slot.quote.deadline, market_terminal: None, unallocated_cash: 0, gross_atoms: 0, lp_atoms: 0, miner_atoms: 0 };
+    if award.review.is_some() {
+        receipt.check_minimal_window(&slot.quote, daa).map_err(bad)?;
+    }
     builder.bond_budget_op(PalwBudgetGrowthV1::point(), |budget, _, journal| {
         budget.consume_exec_slot_reward(&reference.reservation, issued, journal)
     })?.ok_or(bad("missing MOE3 budget journal"))?.map_err(|_| bad("MOE3 slot debit refused"))?;

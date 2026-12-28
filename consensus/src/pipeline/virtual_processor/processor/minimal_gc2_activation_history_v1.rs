@@ -54,6 +54,8 @@ impl VirtualStateProcessor {
     /// cache and template APIs use the one-slice entry above.
     pub(crate) fn restore_minimal_gc2_activation_history_v1(&self, state: &PalwChainStateV2) -> io::Result<()> {
         state.check_cycle_intake_history(&self.native_redemption_params_v33)?;
+        state.check_permanent_lp_history(&self.native_redemption_params_v33)?;
+        state.check_retired_pool_history(&self.native_redemption_params_v33)?;
         self.minimal_gc2_activation_history_in_capture_v1(state, true)
     }
 

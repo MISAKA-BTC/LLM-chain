@@ -20,7 +20,10 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn check(
     point: PalwBlockContextV2,
     entries: &[PalwDeltaEntryV2],
 ) -> Checked<()> {
+    crate::palw_state_v2::moe3_award::permanent::check_replay(child, point, entries)?;
     let mut releases = book::Releases::default();
+    let mut created_pin = false;
+    let mut clock_written = false;
     for entry in entries {
         let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old, new } = entry else { continue };
         if !key.starts_with(b"MOE3") {
@@ -42,7 +45,34 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn check(
             }
             continue;
         }
+        if key.as_slice() == BURN_ONLY {
+            let route = child.kernel_route.as_ref().ok_or(INVALID)?;
+            if created_pin || clock_written || old.is_some() || new.is_none()
+                || route.aux.get(&(TABLE, key.clone())).map(Vec::as_slice) != new
+            { return Err(INVALID); }
+            created_pin = true;
+            continue;
+        }
+        if key.as_slice() == CLOCK {
+            let route = child.kernel_route.as_ref().ok_or(INVALID)?;
+            let (origin, now, profile): Clock = record(new)?;
+            let pinned = fee::pinned(route, profile.activation_daa)?;
+            if clock_written || created_pin != (old.is_none() && pinned)
+                || route.aux.get(&(TABLE, key.clone())).map(Vec::as_slice) != new
+                || point.daa_score < profile.activation_daa || now < origin
+            { return Err(INVALID); }
+            if old.is_some() {
+                let (start, last, previous): Clock = record(old)?;
+                if start != origin || previous != profile || last < start || now < last { return Err(INVALID); }
+            } else if now != origin { return Err(INVALID); }
+            clock_written = true;
+            continue;
+        }
         if let Some(key) = key.strip_prefix(OPEN) {
+            let route = child.kernel_route.as_ref().ok_or(INVALID)?;
+            for raw in [old, new].into_iter().flatten() {
+                fee::pending(route, record(Some(raw))?)?;
+            }
             releases.open(child, point, hash(key)?, old, new)?;
         } else if let Some(key) = key.strip_prefix(CLOSE) {
             let close: Receipt = record(new)?;
@@ -83,6 +113,7 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn check(
             venue::check_replayed_trade(child, point, key, old, new)?;
         }
     }
+    if created_pin && !clock_written { return Err(INVALID); }
     releases.finish()
 }
 
@@ -96,6 +127,7 @@ mod tests {
         let point = PalwBlockContextV2 { block: h(10), daa_score: 10, blue_score: 10, subsidy: 0 };
         let mut child = PalwChainStateV2::genesis();
         let mut route = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+        route.aux.insert((TABLE, key(b'z', h(5).as_byte_slice())), borsh::to_vec(&h(4)).unwrap());
         let key = account_key(b'N', h(5), h(6));
         let cancel = index(CANCEL, h(8));
         let body = borsh::to_vec(&(h(10), h(9))).unwrap();

@@ -57,10 +57,10 @@ pub struct ServiceDebit {
 impl ServiceDebit {
     pub(crate) fn from_award(claim: Hash64, receipt: &AwardReceipt, funding: &IssuedFunding) -> Result<Self, &'static str> {
         let (close, slot) = funding.expiry_close_slot.ok_or("legacy source has no service debit authority")?;
-        receipt.check_conservation()?;
         if funding.output_value < receipt.coinbase { return Err("service source below award amount"); }
         let service_sompi = receipt.panel.checked_add(if receipt.bft_paid { receipt.bft } else { 0 })
             .ok_or("MOE3 service total overflow")?;
+        receipt.check_issued_legs(receipt.coinbase, service_sompi, receipt.bft_paid)?;
         let reference = Moe2AwardReference { claim, close, slot, attempt: funding.attempt, reservation: receipt.reservation };
         Ok(Self { reference, outpoint: funding.outpoint, input_sompi: funding.output_value, source_daa: funding.source_daa, service_sompi })
     }
@@ -73,11 +73,10 @@ impl ServiceDebit {
             return Self::from_award(claim,receipt,funding)
         };
         let (close,slot)=funding.expiry_close_slot.ok_or("minimal reward lacks versioned source debit authority")?;
-        receipt.check_conservation()?;
         if funding.output_value<bound.quote.issued_sompi{return Err("source below actual minimal issuance")}
         let service_sompi=bound.quote.reimbursement_sompi.checked_add(if receipt.bft_paid{receipt.bft}else{0})
             .ok_or("minimal service sum overflows")?;
-        if service_sompi>funding.output_value{return Err("minimal service debit exceeds actual issued source")}
+        receipt.check_issued_legs(bound.quote.issued_sompi, service_sompi, receipt.bft_paid)?;
         let reference=Moe2AwardReference{claim,close,slot,attempt:funding.attempt,reservation:receipt.reservation};
         Ok(Self{reference,outpoint:funding.outpoint,input_sompi:funding.output_value,source_daa:funding.source_daa,service_sompi})
     }
@@ -115,6 +114,44 @@ impl ReserveDebit {
 }
 
 impl PalwChainStateV2 {
+    /// A funded v2 marker is authority for this exact immediate award only.
+    /// A deferred award has an independent maturity gate even after expiry.
+    fn check_immediate_owners(
+        &self, claim: Hash64, receipt: &AwardReceipt, funding: &IssuedFunding,
+    ) -> Result<(), &'static str> {
+        let route = self.kernel_route.as_ref().ok_or("missing MOE3 immediate ledger")?;
+        if funding.expiry_close_slot.is_none()
+            || route.aux.contains_key(&(TABLE, row(b'L', claim.as_byte_slice())))
+            || route.aux.contains_key(&(TABLE, index(BURN, claim)))
+            || winner_permit::permit(route, receipt.reservation)?.map(|v| v.0) != Some(claim)
+            || !self.confirmation_owners_match(claim, receipt, funding).map_err(|_| "invalid MOE3 consumption owners")?
+        {
+            return Err("MOE3 immediate debit conflicts with selected custody or consumption");
+        }
+        Ok(())
+    }
+
+    /// The pending row starts at inclusion, even when the quote opens later.
+    /// A subsequent pricing attempt must use a strictly newer eligible DAA.
+    /// Never infer an exact inclusion clock from a pruned header.
+    pub(super) fn check_pending_clock(
+        &self, claim: Hash64, receipt: &AwardReceipt, funding: &IssuedFunding, included: Option<u64>,
+    ) -> Result<PendingMarket, &'static str> {
+        let route = self.kernel_route.as_ref().ok_or("missing MOE3 retry state")?;
+        let (last, pending): (u64, PendingMarket) = route.aux_row(TABLE, &index(PENDING, claim))
+            .ok_or("missing MOE3 pending price clock")?;
+        let tip = self.last_point().ok_or("missing MOE3 retry point")?;
+        if pending.claim != claim || receipt.market_terminal.is_some()
+            || !matches!(route.aux.get(&(TABLE, deadline_key(receipt.deadline, claim))), Some(value) if value.is_empty())
+            || last < funding.source_daa || last > receipt.deadline || last > tip.daa_score
+            || included.is_some_and(|first| last < first || (last > first && last < pending.offer.valid_from))
+            || (tip.block == receipt.block && last != tip.daa_score)
+        {
+            return Err("MOE3 retry clock differs from the signed award window");
+        }
+        Ok(pending)
+    }
+
     pub fn moe3_due_reserve_debits(&self) -> Result<Vec<ReserveDebit>, &'static str> {
         let mut debits = Vec::new();
         let Some(route) = &self.kernel_route else { return Ok(debits) };
@@ -124,10 +161,11 @@ impl PalwChainStateV2 {
             let receipt = self.moe3_award_receipt(claim).ok_or("missing market receipt")?;
             let funding = self.moe3_issued_funding(claim).ok_or("missing market funding")?;
             if receipt.market_terminal != self.last_point().map(|p| p.block)
-                || (key == AWARD_RESERVE) != (receipt.market_terminal == Some(receipt.block))
-                || route.aux_row::<Hash64>(TABLE, &funding_owner_key(funding.outpoint)) != Some(claim) {
+                || (key == AWARD_RESERVE) != (receipt.market_terminal == Some(receipt.block)) {
                 return Err("reserve debit does not belong to selected market fill");
             }
+            self.check_immediate_owners(claim, &receipt, &funding)?;
+            receipt.check_market_terminal_daa(self.last_point().ok_or("missing MOE3 fill clock")?.daa_score)?;
             debits.push(ReserveDebit::from_award(ServiceDebit::from_native_award(route,claim, &receipt, &funding)?, &receipt)?);
         }
         Ok(debits)
@@ -139,8 +177,8 @@ impl PalwChainStateV2 {
         let claim = borsh::from_slice(raw).map_err(|_| "invalid MOE3 service debit owner")?;
         let receipt = self.moe3_award_receipt(claim).ok_or("missing MOE3 service award")?;
         let funding = self.moe3_issued_funding(claim).ok_or("missing MOE3 service funding")?;
-        if self.last_point().map(|p| p.block) != Some(receipt.block)
-            || route.aux_row::<Hash64>(TABLE, &funding_owner_key(funding.outpoint)) != Some(claim) {
+        self.check_immediate_owners(claim, &receipt, &funding)?;
+        if self.last_point().is_none_or(|p| p.block != receipt.block || !(funding.source_daa..=receipt.deadline).contains(&p.daa_score)) {
             return Err("service debit does not belong to selected award");
         }
         let debit = ServiceDebit::from_native_award(route,claim, &receipt, &funding)?;
@@ -166,11 +204,12 @@ impl PalwChainStateV2 {
         let deadline = u64::from_be_bytes(suffix[..8].try_into().expect("checked expiry key"));
         if daa <= deadline { return Ok(None); }
         let claim = Hash64::from_bytes(suffix[8..].try_into().expect("checked expiry claim"));
-        let (_, pending): (u64, PendingMarket) = route.aux_row(TABLE, &index(PENDING, claim)).ok_or("missing MOE3 expiry reservation")?;
+        let (last, pending): (u64, PendingMarket) = route.aux_row(TABLE, &index(PENDING, claim)).ok_or("missing MOE3 expiry reservation")?;
         let receipt = self.moe3_award_receipt(claim).ok_or("missing MOE3 expiry award")?;
         let funding = self.moe3_issued_funding(claim).ok_or("missing MOE3 issued funding")?;
-        if pending.claim != claim || receipt.deadline != deadline || route.aux.contains_key(&(TABLE, index(BURN, claim)))
-            || route.aux_row::<Hash64>(TABLE, &funding_owner_key(funding.outpoint)) != Some(claim) {
+        self.check_immediate_owners(claim, &receipt, &funding)?;
+        if pending.claim != claim || receipt.deadline != deadline || last < funding.source_daa || last > deadline
+            || self.last_point().is_none_or(|p| last > p.daa_score) {
             return Err("MOE3 expiry ownership mismatch");
         }
         pending.checked_source(&receipt)?;
@@ -231,6 +270,14 @@ pub(in crate::palw_state_v2) fn advance(builder: &mut TransitionBuilder<'_>, par
     let claim = pending.claim;
     if *key != index(PENDING, claim) { return Err(bad("invalid MOE3 retry owner")); }
     let mut receipt = builder.state.moe3_award_receipt(claim).ok_or(bad("missing MOE3 retry receipt"))?;
+    let funding = parent.moe3_issued_funding(claim).ok_or(bad("missing MOE3 retry funding"))?;
+    parent.check_immediate_owners(claim, &receipt, &funding).map_err(bad)?;
+    if last_attempt > receipt.deadline || last_attempt < funding.source_daa
+        || parent.last_point().is_none_or(|p| last_attempt > p.daa_score)
+        || !matches!(route.aux.get(&(TABLE, deadline_key(receipt.deadline, claim))), Some(value) if value.is_empty())
+    {
+        return Err(bad("invalid MOE3 retry clock or expiry index"));
+    }
     let book = pending.checked_source(&receipt).map_err(bad)?;
     builder.write_kernel_row_encoded_v1(TABLE, CURSOR, Some(&claim))?;
     if point.daa_score <= last_attempt || !(pending.offer.valid_from..=receipt.deadline).contains(&point.daa_score)

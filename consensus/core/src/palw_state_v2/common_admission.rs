@@ -8,6 +8,7 @@ use crate::palw_tb1::mad2_admission::{self, AdmissionDecision, AdmissionProposal
 use crate::palw_tb1::mad2_admission::{retirement, review};
 
 mod model_history;
+mod market_origin;
 
 // Bound for the isolated MAD2CM1 profile, in DAA units.
 const PRIVATE_REVIEW_LIMIT: u64 = 64;
@@ -767,6 +768,7 @@ impl PalwChainStateV2 {
         &self, models: &[(Hash64, Hash64)], active: bool,
     ) -> std::io::Result<()> {
         self.check_autonomous_model_history(active)?;
+        self.check_autonomous_market_origins(active)?;
         let mut expected = std::collections::BTreeMap::new();
         let head: Option<(Hash64, u64)> = self.kernel_route.as_ref().and_then(|r| r.aux_row(TABLE, OPENING_HEAD));
         for &(model, artifact) in models {
@@ -777,7 +779,8 @@ impl PalwChainStateV2 {
                 return Err(std::io::Error::other("Genesis model registration changed"));
             }
             let pending = self.moe3_legacy_market_pending(model);
-            let installed = self.moe3_market(model).is_some();
+            let installed = self.moe3_market(model).is_some()
+                || self.last_point().is_some_and(|tip| self.frozen_market(model, tip.daa_score).is_some());
             if (pending || installed) != active || !self.genesis_migration_matches(model, artifact, installed) {
                 return Err(std::io::Error::other("Genesis market differs from its activation or migration"));
             }
@@ -794,7 +797,7 @@ impl PalwChainStateV2 {
                 if *table != TABLE || k.first() != Some(&b'z') {
                     break;
                 }
-                if k.len() == 65 && expected.remove(k).is_none_or(|id| raw.as_slice() != id.as_byte_slice()) {
+                if k.len() != 65 || expected.remove(k).is_none_or(|id| raw.as_slice() != id.as_byte_slice()) {
                     return Err(std::io::Error::other("unexpected Genesis authorization or artifact"));
                 }
             }
@@ -807,6 +810,7 @@ impl PalwChainStateV2 {
 
     /// Validate genesis rows before funding enrollment, using the same rules as the authority fold.
     pub fn check_admission_genesis_market(&self, model: Hash64, artifact: Hash64, migrate: bool) -> Result<(), PalwStateV2Error> {
+        self.require_unopened_market(model)?;
         if migrate {
             let row = self.class(&model).ok_or(PalwStateV2Error::TirRegistrationRefused("missing genesis class"))?;
             if row.artifact_root != artifact || row.registrant_bond.is_some() || self.moe3_market(model).is_some()
@@ -1043,6 +1047,7 @@ pub(super) fn apply_registration(
     let head: Option<(Hash64, u64)> = route.aux_row(TABLE, &key(b'm', &model.as_bytes()));
     let kernel = builder.extras.common_admission_kernel.ok_or_else(|| refused("inactive common admission kernel"))?;
     if !vote.yes
+        || vote.proposal.model != model
         || builder.state.common_admission_conflict(vote.anchor).is_some()
         || point.daa_score >= vote.proposal.deadline_exclusive
         || head != Some((vote.anchor, vote.proposal.generation))
@@ -1056,7 +1061,8 @@ pub(super) fn apply_registration(
     {
         return Err(refused("model stopped at registration"));
     }
-    if builder.state.moe3_market(model).is_none() {
+    if builder.state.read_moe3_market(model)?.is_none() {
+        builder.state.require_unopened_market(model)?;
         if builder.state.model_market(&model).is_some() {
             return Err(refused("legacy market requires reserve migration"));
         }
@@ -1158,9 +1164,12 @@ pub(super) fn record_decision(
     if vote.yes && !builder.state.retired_artifact(vote.proposal.artifact_root) && !builder.state.common_model_stopped(vote.proposal.model) {
         let registered = builder.state.class(&model).is_some_and(|r| r.artifact_root == vote.proposal.artifact_root)
             && builder.state.tir_class_v1(&model).is_some();
-        if current && hex64_opening && registered && builder.state.moe3_market(model).is_none()
-            && !builder.state.moe3_legacy_market_pending(model)
-        {
+        let installed = builder.state.read_moe3_market(model)?.is_some();
+        if current && installed && !registered {
+            return Err(PalwStateV2Error::DeltaMismatch("market reapproval differs from its registered artifact"));
+        }
+        if current && hex64_opening && registered && !installed && !builder.state.moe3_legacy_market_pending(model) {
+            builder.state.require_unopened_market(model)?;
             builder.state.check_registered_hex64_market(model)?;
             if builder.state.registered_market_requires_migration(model) {
                 super::moe3_migration::begin_whole_market(builder, point, model, vote.proposal.artifact_root)?;
@@ -1290,6 +1299,8 @@ pub(super) fn apply_retirement(
     let invalid = || PalwStateV2Error::DeltaMismatch("BMR1 signed retirement cut changed");
     let review = parent.bmr1_review_collateral(ballot.case_id, point.daa_score)?.ok_or_else(invalid)?;
     if retirement::Ballot::from_review(ballot.genesis, &review) != Some(ballot)
+        || ballot.market.effective_reserve().is_err()
+        || builder.state.bmr1_retirement(ballot.model).is_some()
         || builder.state.moe3_market(ballot.model) != Some(ballot.market)
         || builder.state.retired_artifact(ballot.artifact)
     {

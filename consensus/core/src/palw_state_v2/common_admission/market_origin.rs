@@ -1,0 +1,256 @@
+//! New market writes are single-use. Restore checks only per-market keys.
+//! Reapproval may change the live authority, never the original market block.
+use super::*;
+use crate::palw_state_v2::moe3_migration::{ACTIVE, HISTORICAL, PENDING};
+use std::io::{self, Error, ErrorKind};
+
+fn invalid() -> Error {
+    Error::new(ErrorKind::InvalidData, "market differs from selected model, approval or original opening")
+}
+
+impl PalwChainStateV2 {
+    pub(super) fn require_unopened_market(&self, model: Hash64) -> Result<(), PalwStateV2Error> {
+        let refused = PalwStateV2Error::TirRegistrationRefused("model already has a market or retained opening history");
+        let Some(route) = &self.kernel_route else { return Ok(()) };
+        // Test raw presence: an undecodable row is not an empty market.
+        for prefix in [b"n".as_slice(), b"v", b"z", ACTIVE, PENDING, HISTORICAL, OPENING_PREFIX, retired_index::MODEL] {
+            if route.aux.contains_key(&(TABLE, [prefix, model.as_byte_slice()].concat())) {
+                return Err(refused);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_autonomous_market_origins(&self, active: bool) -> io::Result<()> {
+        let Some(route) = &self.kernel_route else { return Ok(()) };
+        let head = route.aux.get(&(TABLE, OPENING_HEAD.to_vec())).map(|raw| borsh::from_slice::<(Hash64, u64)>(raw)).transpose()?;
+        let mut saw_head = false;
+        let contains = |prefix: &[u8], model: Hash64| route.aux.contains_key(&(TABLE, [prefix, model.as_byte_slice()].concat()));
+        // Scan in both directions. A lost YES cannot turn its market into
+        // Genesis, nor may disappearance of a market authorize reinitialization.
+        for prefix in [b"n".as_slice(), b"v", ACTIVE, OPENING_PREFIX, PENDING] {
+            for ((t, k), _) in route.aux.range((TABLE, prefix.to_vec())..) {
+                if *t != TABLE || !k.starts_with(prefix) {
+                    break;
+                }
+                let model = Hash64::from_bytes(k[prefix.len()..].try_into().map_err(|_| invalid())?);
+                if !active {
+                    return Err(invalid());
+                }
+                let pending = contains(PENDING, model);
+                let live = contains(b"n", model);
+                let retired = contains(retired_index::MODEL, model);
+                if live && retired {
+                    return Err(invalid());
+                }
+                if prefix == PENDING || prefix == b"v" {
+                    let class = self.class(&model).ok_or_else(invalid)?;
+                    if class.registrant_bond.is_some() != contains(b"v", model)
+                        || !self.genesis_migration_matches(model, class.artifact_root, !pending)
+                        || pending == (live || retired)
+                    {
+                        return Err(invalid());
+                    }
+                    continue;
+                }
+                if prefix != ACTIVE {
+                    if !contains(ACTIVE, model) {
+                        return Err(invalid());
+                    }
+                    continue;
+                }
+                let class = self.class(&model).ok_or_else(invalid)?;
+                let registered = class.registrant_bond.is_some();
+                // BMR1 removes the live pool. Its original opening survives in
+                // the selected branch and cannot be treated as a new market.
+                let market = if retired {
+                    let record = self.bmr1_retirement(model).ok_or_else(invalid)?;
+                    if record.ballot.artifact != class.artifact_root {
+                        return Err(invalid());
+                    }
+                    self.frozen_market(model, self.last_point().ok_or_else(invalid)?.daa_score).ok_or_else(invalid)?
+                } else {
+                    self.moe3_market(model).ok_or_else(invalid)?
+                };
+                let position = self.first_lead_market_position(model).ok_or_else(invalid)?;
+                let opened: Hash64 = self.admission_index(ACTIVE, model).ok_or_else(invalid)?;
+                let (block, last) = head.ok_or_else(invalid)?;
+                if pending
+                    || opened == Hash64::default()
+                    || !crate::palw_state_v2::moe3_order::batch::venue::matches_opening(route, model, opened)
+                    || position > last
+                    || (position == last) != (opened == block)
+                    || contains(b"z", model) == registered
+                    || contains(b"v", model) != registered
+                    || self.model_market(&model).is_some()
+                    || market.effective_reserve().is_err()
+                {
+                    return Err(invalid());
+                }
+                if !contains(HISTORICAL, model) {
+                    let initial = MarketAmounts::at_registration();
+                    if (market.issued, market.virtual_cash, market.seed_floor)
+                        != (initial.issued, initial.virtual_cash, initial.seed_floor)
+                    {
+                        return Err(invalid());
+                    }
+                }
+                saw_head |= position == last;
+            }
+        }
+        if head.is_some() != saw_head {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1};
+
+    fn h(x: u64) -> Hash64 {
+        Hash64::from_u64_word(x)
+    }
+
+    fn genesis_market() -> PalwChainStateV2 {
+        let mut state = PalwChainStateV2::genesis();
+        let model = h(21);
+        let artifact = h(22);
+        state.classes.insert(
+            model,
+            PalwClassStateV2 {
+                artifact_root: artifact,
+                slash_value_per_pwu: 1,
+                pwu_rule: PalwPwuRuleV2::MaxPerAttempt(1),
+                status: PalwClassStatusV2::Active,
+                registered_daa: 0,
+                registrant_bond: None,
+                fused_attention: false,
+            },
+        );
+        let mut route = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+        let market = MarketAmounts::at_registration();
+        assert_eq!(market.inventory, 50_000_000_000_000);
+        for (prefix, value) in [
+            (b"n".as_slice(), borsh::to_vec(&market).unwrap()),
+            (b"z", borsh::to_vec(&artifact).unwrap()),
+            (OPENING_PREFIX, borsh::to_vec(&0u64).unwrap()),
+            (ACTIVE, borsh::to_vec(&h(7)).unwrap()),
+        ] {
+            route.aux.insert((TABLE, [prefix, model.as_byte_slice()].concat()), value);
+        }
+        route.aux.insert((TABLE, OPENING_HEAD.to_vec()), borsh::to_vec(&(h(7), 0u64)).unwrap());
+        state.kernel_route = Some(route);
+        state
+    }
+
+    #[test]
+    fn genesis_cannot_reinstall_an_existing_or_damaged_market() {
+        let model = h(21);
+        let manifest = [(model, h(22))];
+        let state = genesis_market();
+        state.check_genesis_market_history(&manifest, true).unwrap();
+        assert!(state.check_admission_genesis_market(model, h(22), false).is_err());
+        for prefix in [b"n".as_slice(), b"z", ACTIVE, OPENING_PREFIX] {
+            let mut lost = state.clone();
+            let k = (TABLE, [prefix, model.as_byte_slice()].concat());
+            lost.kernel_route.as_mut().unwrap().aux.remove(&k).unwrap();
+            assert!(lost.check_genesis_market_history(&manifest, true).is_err());
+            assert!(lost.require_unopened_market(model).is_err());
+            lost.kernel_route.as_mut().unwrap().aux.insert(k, vec![0xff]);
+            assert!(lost.check_genesis_market_history(&manifest, true).is_err());
+            assert!(lost.require_unopened_market(model).is_err());
+        }
+    }
+
+    #[test]
+    fn retired_genesis_keeps_its_opening_but_cannot_restore_a_live_pool() {
+        use crate::palw_bmr1::{ReceiptScope, RetirementLotScope};
+
+        let mut state = genesis_market();
+        let model = h(21);
+        let artifact = h(22);
+        let manifest = [(model, artifact)];
+        let market = state.moe3_market(model).unwrap();
+        let record = retirement::Record {
+            ballot: retirement::Ballot {
+                genesis: h(1),
+                parent: h(2),
+                state_root: h(5),
+                case_id: h(6),
+                opening: h(7),
+                model,
+                artifact,
+                sequence: 1,
+                deadline: 15,
+                market,
+                lots: RetirementLotScope { digest: h(8), count: 0, registrant_sompi: 0, mining_sompi: 0 },
+                receipts: ReceiptScope { digest: h(9), claims: 0, remaining_quanta: 0, unissued_budget_sompi: 0 },
+            },
+            quorum: [1; 64],
+            block: h(10),
+            daa: 14,
+        };
+        state.last_point = Some(PalwBlockContextV2 { block: h(10), daa_score: 14, blue_score: 14, subsidy: 0 });
+        let db = &mut state.kernel_route.as_mut().unwrap().aux;
+        let k = (TABLE, key(b'n', model.as_byte_slice()));
+        let pool = db.remove(&k).unwrap();
+        db.insert((TABLE, retirement_key(retired_index::MODEL, model)), borsh::to_vec(&record).unwrap());
+        db.insert((TABLE, retirement_key(retired_index::ARTIFACT, artifact)), borsh::to_vec(&model).unwrap());
+        state.check_genesis_market_history(&manifest, true).unwrap();
+        assert!(state.require_unopened_market(model).is_err());
+        state.last_point.as_mut().unwrap().daa_score = 13;
+        assert!(state.check_genesis_market_history(&manifest, true).is_err());
+        state.last_point.as_mut().unwrap().daa_score = 14;
+        state.kernel_route.as_mut().unwrap().aux.insert(k, pool);
+        assert!(state.check_genesis_market_history(&manifest, true).is_err());
+    }
+
+    #[test]
+    fn additional_market_reopens_against_its_original_artifact_and_selected_yes() {
+        let mut state = genesis_market();
+        let model = h(21);
+        let class = state.classes.get_mut(&model).unwrap();
+        class.registrant_bond = Some(PalwBondKeyV2(crate::tx::TransactionOutpoint::new(h(30), 0)));
+        class.registered_daa = 5;
+        let proposal = AdmissionProposal {
+            proposal_id: h(20),
+            model,
+            artifact_root: h(22),
+            registration_ref: h(23),
+            readout: crate::palw_qf1::ReadoutMetadata { manifest: h(24), final_norm: 1, scales: [h(25); crate::palw_qf1::ROLES] },
+            descriptor: h(26),
+            kernel_contract: h(27),
+            measurement_ref: None,
+            policy: h(28),
+            policy_version: 1,
+            generation: 1,
+            deadline_exclusive: 20,
+        };
+        let vote = AdmissionDecision { anchor: h(4), proposal, yes: true, marker: [31; 64] };
+        let db = &mut state.kernel_route.as_mut().unwrap().aux;
+        db.remove(&(TABLE, key(b'z', model.as_byte_slice()))).unwrap();
+        let rows = [
+            (key(b'v', model.as_byte_slice()), borsh::to_vec(&h(6)).unwrap()),
+            (key(b'k', h(6).as_byte_slice()), borsh::to_vec(&vote).unwrap()),
+            (key(b'l', proposal.proposal_id.as_byte_slice()), borsh::to_vec(&vote.anchor).unwrap()),
+            (retirement_key(FIRST_DECISION, vote.anchor), borsh::to_vec(&h(6)).unwrap()),
+            (retirement_key(LIVE_HEAD, model), borsh::to_vec(&Some(h(6))).unwrap()),
+        ];
+        for (k, v) in &rows {
+            db.insert((TABLE, k.clone()), v.clone());
+        }
+        state.check_genesis_market_history(&[], true).unwrap();
+        assert!(state.require_unopened_market(model).is_err());
+        for (k, _) in rows {
+            let mut missing = state.clone();
+            missing.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, k)).unwrap();
+            assert!(missing.check_genesis_market_history(&[], true).is_err());
+        }
+        state.classes.get_mut(&model).unwrap().artifact_root = h(99);
+        assert!(state.check_genesis_market_history(&[], true).is_err());
+        assert!(state.moe3_creator(model, 8, Some(1)).is_none());
+    }
+}

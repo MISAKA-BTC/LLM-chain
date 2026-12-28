@@ -220,6 +220,10 @@ impl VirtualStateProcessor {
             check_staged_roots(session.point, root, block, state.state_root())?;
             self.check_pq_restored_state(block, &state)?;
             self.check_restored_market_v1(&state)?;
+            // Staging verifies the retained snapshot without the synchronous
+            // GC2 history restore used by normal startup and anchor recovery.
+            state.check_permanent_lp_history(&self.native_redemption_params_v33)?;
+            state.check_retired_pool_history(&self.native_redemption_params_v33)?;
             let expected = Some((block, root));
             if store.tip_key().map_err(reader_store_io_error)? != expected
                 || store.pruning_snapshot_key().map_err(reader_store_io_error)? != expected

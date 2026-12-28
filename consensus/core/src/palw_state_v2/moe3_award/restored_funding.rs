@@ -24,7 +24,12 @@ impl LockedAward {
         if bft.iter().copied().ne(plan.iter().flat_map(|p| p.payments(award.bft))) {
             return Err("deferred BFT seats differ from the original split");
         }
+        // Public G14 has exactly one approved replay seat. A substituted
+        // two- or three-seat split can have the same sum and canonical dust.
+        // Old non-G14 archives retain their original bounded seat plan.
+        let finality = state.fow1_public_final_receipt(&self.subject.as_bytes());
         if count > 3
+            || finality.is_some_and(|r| r.claim != claim || (award.panel != 0 && count != 1))
             || (count == 0) != (award.panel == 0)
             || panel
                 .iter()
@@ -287,6 +292,20 @@ mod tests {
         assert!(check(true, false, maturity.funding_utxo_daa).is_err());
         assert!(check(false, true, maturity.funding_utxo_daa).is_err());
         assert!(check(false, false, funding.source_daa).is_err());
+    }
+
+    #[test]
+    fn public_replay_service_rejects_a_balanced_extra_panel_seat_after_restore() {
+        let (state, claim, mut locked, award, funding, _, _) =
+            worker_forfeiture::tests::restorable_gc2_maturity_version(true);
+        locked.check_service_plan(&state, claim, &award, &funding).unwrap();
+        let original = locked.service.clone();
+        assert_eq!(original.len(), 1);
+        locked.service = vec![(original[0].0, 3), (h(888), 2)];
+        assert_eq!(locked.service.iter().map(|(_, n)| *n).sum::<u64>(), award.panel);
+        assert!(locked.check_service_plan(&state, claim, &award, &funding).is_err());
+        locked.service = original;
+        locked.check_service_plan(&state, claim, &award, &funding).unwrap();
     }
 
     #[test]

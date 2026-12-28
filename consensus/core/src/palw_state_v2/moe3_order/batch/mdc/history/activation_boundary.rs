@@ -164,3 +164,78 @@ fn mdc_saved_clock_reopens_only_once_after_listing_fork_switch() {
     assert_eq!(child.state_root(), old_root);
     assert_eq!(child.mdc24_new_issuance(&before, Some(old), h(88)).unwrap(), Some(0));
 }
+
+#[test]
+fn mdc_replay_requires_the_only_anchor_at_the_first_crossing_and_the_exact_capped_clock() {
+    let pins = [pin(h(1), h(41))];
+    let book = lookup(&pins, h(1)).unwrap().unwrap();
+    let origin = book.opening.cut_ms;
+    let at = book.profile.activation_daa;
+    let point = |block, daa| PalwBlockContextV2 { block: h(block), daa_score: daa, blue_score: block, subsidy: 0 };
+    let marker = PalwDeltaEntryV2::KernelRouteRow {
+        table: TABLE,
+        key: CUT.to_vec(),
+        old: None,
+        new: Some(borsh::to_vec(&book.anchor()).unwrap()),
+    };
+    let clock = |ms: u64| borsh::to_vec(&(origin, origin + ms, book.profile)).unwrap();
+    let advance = |old: Option<u64>, new| PalwDeltaEntryV2::KernelRouteRow {
+        table: TABLE,
+        key: CLOCK.to_vec(),
+        old: old.map(clock),
+        new: Some(clock(new)),
+    };
+    for daa in [at, at + 7] {
+        let child = point(42, daa);
+        let parent = point(41, at - 1);
+        let link = PalwDeltaEntryV2::LastPoint { old: Some(parent), new: Some(child) };
+        let journal = vec![link.clone(), marker.clone(), advance(None, 0)];
+        let replay: Vec<PalwDeltaEntryV2> = borsh::from_slice(&borsh::to_vec(&journal).unwrap()).unwrap();
+        edge::check_clock(book, child, origin, 0, &replay).unwrap();
+        assert!(edge::check_clock(book, child, origin + 1, 0, &replay).is_err());
+        for rows in [
+            vec![link.clone(), advance(None, 0)],
+            vec![link.clone(), marker.clone(), marker.clone(), advance(None, 0)],
+            vec![link.clone(), marker.clone(), advance(Some(0), 0)],
+            vec![PalwDeltaEntryV2::LastPoint { old: Some(point(40, at - 1)), new: Some(child) }, marker.clone(), advance(None, 0)],
+        ] {
+            assert!(edge::check_clock(book, child, origin, 0, &rows).is_err());
+        }
+        let next = point(43, daa + 1);
+        let step = PalwDeltaEntryV2::LastPoint { old: Some(child), new: Some(next) };
+        edge::check_clock(book, next, origin, 0, std::slice::from_ref(&step)).unwrap();
+        let ticks = [step.clone(), advance(Some(0), TICK)];
+        edge::check_clock(book, next, origin + 3 * TICK, TICK, &ticks).unwrap();
+        assert!(edge::check_clock(book, next, origin + TICK - 1, TICK, &ticks).is_err());
+        assert!(edge::check_clock(book, next, origin + TICK, 0, std::slice::from_ref(&step)).is_err());
+        assert!(edge::check_clock(book, next, origin + TICK, TICK, &[step, marker.clone(), advance(None, TICK)]).is_err());
+        edge::check_clock(book, child, origin, 0, &replay).unwrap();
+    }
+}
+
+#[test]
+fn mdc_history_rejects_orphan_journals_on_both_sides_and_clock_without_p2() {
+    let mut predecessor = state(1, 9, 41, None);
+    let before = predecessor.state_root();
+    let child = state(1, 9, 42, None);
+    for prefix in [PENDING, EVENTS, b"MOE3/batch/v2/mdc/head", CUT] {
+        let key = (TABLE, prefix.to_vec());
+        predecessor.kernel_route.as_mut().unwrap().aux.insert(key.clone(), vec![1]);
+        assert!(check_pre_cut(route(&predecessor).unwrap()).is_err());
+        if prefix == CUT {
+            assert!(child.mdc24_new_issuance(&predecessor, None, h(88)).is_err());
+            assert!(predecessor.mdc24_new_issuance(&child, None, h(88)).is_err());
+        }
+        predecessor.kernel_route.as_mut().unwrap().aux.remove(&key);
+    }
+    assert_eq!(predecessor.state_root(), before);
+    let pins = [pin(h(1), h(41))];
+    let book = lookup(&pins, h(1)).unwrap().unwrap();
+    let cut = book.opening.cut_ms;
+    edge::check_contract(&predecessor, book).unwrap();
+    for daa in [10, 11] {
+        let mut active = state(1, daa, 42, Some((cut, cut, profile())));
+        active.kernel_route.as_mut().unwrap().aux.insert((TABLE, CUT.to_vec()), borsh::to_vec(&book.anchor()).unwrap());
+        assert!(edge::check_contract(&active, book).is_err());
+    }
+}

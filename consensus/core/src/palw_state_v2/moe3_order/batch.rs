@@ -3,6 +3,7 @@
 pub mod mdc;
 pub mod venue;
 mod reservations;
+mod fee;
 mod seller;
 pub mod settlement;
 mod sources;
@@ -177,7 +178,7 @@ pub(super) fn check_snapshot(
         let row = decode(v).map_err(|_| bad())?;
         reservations::rebuild(&mut expected, profile, row).map_err(|_| bad())?;
         let ((model, _, period, _), _, (_, registered)) = row;
-        if registered && burn_only_book(route) { return Err(bad()); }
+        fee::pending(route, row).map_err(|_| bad())?;
         let (book, old) = books.entry(model).or_insert((
             Book::open(model, now - start, profile.rules()).map_err(|_| bad())?,
             registered,
@@ -267,7 +268,7 @@ impl PalwChainStateV2 {
         // Both preflight and acceptance read the pinned fee schedule. advance_at
         // checks the network rule before admitting any order on this branch.
         let Some(route) = self.kernel_route.as_ref() else { return Ok(None) };
-        let burn_only = burn_only_book(route);
+        let burn_only = fee::pinned(route, profile.activation_daa)?;
         let Some(creator) = self.moe3_trade_terms(model, daa, cut, burn_only).map(Creator::book_rate) else {
             return Ok(None);
         };
@@ -470,9 +471,7 @@ fn group(
         } else {
             Creator::Genesis
         };
-        if registered && state.kernel_route.as_ref().is_some_and(|r| burn_only_book(r)) {
-            return Err(DeltaMismatch("legacy fee on burn-only book"));
-        }
+        fee::pending(state.kernel_route.as_ref().ok_or(DeltaMismatch("missing book fee ledger"))?, row)?;
         let (book, old) = books.entry(model).or_insert((
             Book::open(model, now, profile.rules()).map_err(|_| DeltaMismatch("batch rules"))?,
             creator,
@@ -765,14 +764,10 @@ fn close(
     // trader. Only the authenticated former pool may price the release-only
     // receipt. Missing state alone never authorizes a synthetic pool.
     let (market, retired) = match builder.state.read_moe3_market(model)? {
-        Some(market) => (market, false),
-        None if stage.is_some() => {
-            let record = builder.state.bmr1_retirement(model)
-                .filter(|r| r.ballot.model == model && r.daa <= ctx.daa_score)
-                .ok_or(DeltaMismatch("missing listing retirement"))?;
-            (record.ballot.market, true)
-        }
-        None => return Err(DeltaMismatch("missing reserved market")),
+        Some(market) if builder.state.bmr1_retirement(model).is_none() => (market, false),
+        Some(_) => return Err(DeltaMismatch("retired pool cannot be traded")),
+        None => (builder.state.frozen_market(model, ctx.daa_score)
+            .ok_or(DeltaMismatch("missing or inconsistent market retirement"))?, true),
     };
     let cut = builder.extras.current_protocol_cut;
     let live = !retired && builder
@@ -822,6 +817,11 @@ fn close(
         .map_err(|_| DeltaMismatch("invalid auction settlement"))
     };
     let mut result = settle(live)?;
+    if retired && (result.tick.is_some() || result.matched != 0 || result.burn != 0 || result.creator != 0
+        || result.after != market || !result.proceeds.is_empty())
+    {
+        return Err(DeltaMismatch("retirement may only release escrow"));
+    }
     if result.creator != 0 {
         if let Some(line) = builder.state.model_line_or_founding(&model) {
             match builder.distribute_model_leg(
@@ -1113,6 +1113,37 @@ mod tests {
             blue_score: 11,
             subsidy: 0,
         };
+        // A preserved fixed-period book may cross its first close after
+        // retirement. Both owners receive escrow, with no swap or new burn.
+        {
+            use crate::palw_bmr1::{ReceiptScope, RetirementLotScope};
+            use crate::palw_tb1::mad2_admission::retirement::{Ballot, Record};
+            let mut fork = TransitionBuilder::new(&builder.state, &params, false, false, false, false, &extras);
+            let retired = Record {
+                ballot: Ballot {
+                    genesis: h(1), parent: point.block, state_root: mid, case_id: h(82), opening: h(81), model,
+                    artifact: model, sequence: 1, deadline: 70, market: initial,
+                    lots: RetirementLotScope { digest: h(83), count: 0, registrant_sompi: 0, mining_sompi: 0 },
+                    receipts: ReceiptScope { digest: h(84), claims: 0, remaining_quanta: 0, unissued_budget_sompi: 0 },
+                },
+                quorum: [1; 64], block: end.block, daa: end.daa_score,
+            };
+            fork.write_kernel_row(TABLE, key(b'n', model.as_byte_slice()), None).unwrap();
+            fork.write_kernel_row_encoded_v1(TABLE, &index(b"BMR1/retired-model/", model), Some(&retired)).unwrap();
+            fork.write_kernel_row_encoded_v1(TABLE, &index(b"BMR1/retired-root/", model), Some(&model)).unwrap();
+            fork.state.check_position_supply().unwrap();
+            advance_at(&mut fork, &end, profile, 127 + PERIOD_MS).unwrap();
+            assert!(fork.state.moe3_market(model).is_none());
+            assert_eq!(fork.state.moe3_wallet_atoms(model, b), 100);
+            assert_eq!(fork.state.moe3_wallet_atoms(model, a), 0);
+            assert_eq!(fork.state.pending_payout(&palw_model_refund_payout_key_v1(&h(54))).unwrap().amount, 20_000);
+            assert_eq!(open_count(&fork.state), 0);
+            fork.state.check_position_supply().unwrap();
+            for e in fork.entries.iter().rev() {
+                apply_delta_entry(&mut fork.state, e, true).unwrap();
+            }
+            assert_eq!(fork.state.state_root(), mid);
+        }
         advance_at(&mut builder, &end, profile, 127 + PERIOD_MS).unwrap();
         assert_eq!(open_count(&builder.state), 0);
         assert_eq!(builder.state.moe3_wallet_atoms(model, a), 1);
