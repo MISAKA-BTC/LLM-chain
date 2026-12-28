@@ -132,7 +132,7 @@ fn mixed_approval_transfer_and_sell_need_all_account_rows_and_each_nonce() {
 fn partial_buy_separates_price_improvement_from_cancellation_refund() {
     let before = Book(BTreeMap::from([(h(7), json!({"status":"not-found"}))]));
     let after = Book(BTreeMap::from([(h(7), partial(h(7)))]));
-    let a = before.change(&after, Some(profile()), h(3), limit(true, CONTINUOUS, 5), h(7), point()).unwrap();
+    let a = before.change(&after, Some(profile()), h(3), limit(true, CONTINUOUS, 5), h(7), point(), &book::Pairs::new()).unwrap();
     assert_eq!((a.reserved_sompi, a.held_sompi, a.improvement, a.filled), (Some(50000), Some(30000), Some(300), Some(6)));
     assert!(a.refund.is_none());
 
@@ -144,7 +144,9 @@ fn partial_buy_separates_price_improvement_from_cancellation_refund() {
     }
     row["releasedSompi"] = json!(30300);
     row["releasedAtoms"] = json!("0");
-    let check = |row| prior.change(&Book(BTreeMap::from([(h(20), row)])), Some(profile()), h(3), cancel, h(7), point());
+    let check = |row| {
+        prior.change(&Book(BTreeMap::from([(h(20), row)])), Some(profile()), h(3), cancel, h(7), point(), &book::Pairs::new())
+    };
     assert_eq!(check(row.clone()).unwrap().refund, Some(30000));
     for (key, wrong) in [
         ("releasedSompi", json!(30000)),
@@ -203,7 +205,7 @@ fn full_buy_consumes_the_hold_without_creating_a_cancel_refund() {
     row["unfilledLots"] = json!(0);
     row["grossSompi"] = json!(49700);
     let after = Book(BTreeMap::from([(h(7), row)]));
-    let a = before.change(&after, Some(profile()), h(3), limit(true, CONTINUOUS, 5), h(7), point()).unwrap();
+    let a = before.change(&after, Some(profile()), h(3), limit(true, CONTINUOUS, 5), h(7), point(), &book::Pairs::new()).unwrap();
     assert_eq!((a.held_sompi, a.filled, a.improvement, a.refund), (Some(0), Some(15), Some(300), None));
 }
 
@@ -345,4 +347,100 @@ fn mixed_sell_must_fund_the_full_order_before_reusing_its_unfilled_atoms() {
     assert_eq!(run(15, 6)["effectiveAtoms"], "3");
     assert!(run(14, 5).is_null());
     assert!(run(15, 5).is_null());
+}
+
+fn listing_marker(id: Hash64, closing: Hash64) -> Value {
+    let mut row = cancellation(id);
+    row["block"] = json!(point().accepting);
+    row["cancelTransaction"] = json!(closing);
+    row
+}
+
+#[test]
+fn same_group_listing_close_identifies_both_packets_and_only_one_refund() {
+    let run = |placement, buy, period, marker: Value, duplicate, prior| {
+        let (opening, closing) = if placement { (h(7), h(8)) } else { (h(5), h(7)) };
+        let mut group = BTreeMap::from([
+            (opening, limit(buy, ROUND_BASE, 5)),
+            (closing, order(Side::Cancel { target: opening, period, nonce: 6 })),
+        ]);
+        if duplicate {
+            group.insert(h(50), limit(buy, ROUND_BASE, 6));
+        }
+        let mut book = Book::default();
+        if prior {
+            book.0.insert(opening, json!({"status":"not-found"}));
+        }
+        let before = rows(false, &group, 5, book, 15, 0, 0);
+        let after = rows(true, &group, 7, Book(BTreeMap::from([(opening, marker)])), 15, 0, 0);
+        before.compare(after, point()).unwrap()["assetEffect"].clone()
+    };
+    let marker = listing_marker(h(7), h(8));
+    let placement = run(true, true, ROUND_BASE, marker.clone(), false, true);
+    assert_eq!(placement["version"], 3);
+    assert_eq!(placement["auctionClose"]["transaction"], json!(h(8)));
+    assert_eq!(placement["reservedSompi"], "50000");
+    assert_eq!(placement["heldSompi"], "0");
+    assert_eq!(placement["filledAtoms"], "0");
+    assert!(placement["refundSompi"].is_null());
+    let cancel = run(false, true, ROUND_BASE, listing_marker(h(5), h(7)), false, true);
+    assert_eq!(cancel["refundSompi"], "50000");
+    assert!(cancel["reservedSompi"].is_null());
+    let sell = run(false, false, ROUND_BASE, listing_marker(h(5), h(7)), false, true);
+    assert_eq!(sell["releasedAtoms"], "15");
+    assert!(run(true, true, ROUND_BASE, listing_marker(h(7), h(1)), false, true).is_null());
+    assert!(run(true, true, ROUND_BASE, marker.clone(), true, true).is_null());
+    assert!(run(true, true, ROUND_BASE, marker.clone(), false, false).is_null());
+    assert!(run(true, true, ROUND_BASE + 1, marker.clone(), false, true).is_null());
+    let mut stale = marker;
+    stale["block"] = json!(h(2));
+    assert!(run(true, true, ROUND_BASE, stale, false, true).is_null());
+}
+
+#[test]
+fn mixed_listing_return_is_available_only_after_the_full_reservation() {
+    let group = BTreeMap::from([
+        (h(5), limit(false, ROUND_BASE, 5)),
+        (h(6), order(Side::Cancel { target: h(5), period: ROUND_BASE, nonce: 6 })),
+        (h(7), order(Side::Transfer { recipient: h(4), atoms: 3, nonce: 7 })),
+    ]);
+    let run = |source| {
+        let before = rows(false, &group, 5, Book(BTreeMap::from([(h(5), json!({"status":"not-found"}))])), source, 0, 0);
+        let after = rows(true, &group, 8, Book(BTreeMap::from([(h(5), listing_marker(h(5), h(6)))])), source - 3, 3, 0);
+        before.compare(after, point()).unwrap()["assetEffect"].clone()
+    };
+    assert_eq!(run(15)["effectiveAtoms"], "3");
+    assert!(run(14).is_null());
+}
+
+#[test]
+fn replacement_then_cancellation_separates_the_two_listing_reservations() {
+    let replace = order(Side::Replace {
+        target: h(5),
+        buy: false,
+        period: ROUND_BASE,
+        nonce: 6,
+        tick: 101,
+        lots: 4,
+        max_fee: 9000,
+        expires_ms: 600,
+    });
+    let group = BTreeMap::from([
+        (h(5), limit(false, ROUND_BASE, 5)),
+        (h(7), replace),
+        (h(8), order(Side::Cancel { target: h(7), period: ROUND_BASE, nonce: 7 })),
+    ]);
+    let run = |first_close| {
+        let prior = Book(BTreeMap::from([(h(5), json!({"status":"not-found"})), (h(7), json!({"status":"not-found"}))]));
+        let end = Book(BTreeMap::from([(h(5), listing_marker(h(5), first_close)), (h(7), listing_marker(h(7), h(8)))]));
+        rows(false, &group, 5, prior, 15, 0, 0).compare(rows(true, &group, 8, end, 15, 0, 0), point()).unwrap()["assetEffect"]
+            .clone()
+    };
+    let a = run(h(7));
+    assert_eq!(a["cancelledOrderId"], json!(h(5)));
+    assert_eq!(a["releasedAtoms"], "15");
+    assert_eq!(a["reservedAtoms"], "12");
+    assert_eq!(a["heldAtoms"], "0");
+    assert_eq!(a["auctionClose"]["transaction"], json!(h(8)));
+    assert!(run(h(8)).is_null());
 }

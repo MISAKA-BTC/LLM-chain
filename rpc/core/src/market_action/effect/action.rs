@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct ActionRows {
     order: Order,
     signer: Hash64,
-    next: u64,
+    pub(super) next: u64,
     movement: Option<MovementRows>,
 }
 

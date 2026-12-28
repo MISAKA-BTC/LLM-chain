@@ -9,6 +9,84 @@ use kaspa_consensus_core::{
 #[derive(Default)]
 pub(super) struct Book(pub(super) BTreeMap<Hash64, Value>);
 
+pub(super) type Pairs = BTreeMap<Hash64, AuctionPair>;
+
+pub(super) struct AuctionPair {
+    closing: Hash64,
+    closing_nonce: u64,
+    buy: bool,
+    held: Assets,
+}
+
+// A listing order can be opened and cancelled between adjacent roots.
+// The native CANCEL row exists only after removing this precise live ID.
+// Its key commits the opening packet, its value commits the closing packet.
+// Neither the nonce gap nor a matching account delta can supply either ID.
+pub(super) fn auction_pairs(before: &AssetRows, after: &AssetRows, point: AssetPoint) -> Pairs {
+    use kaspa_consensus_core::palw_model_market_v1::moe3::auction::listing::ROUNDS;
+    use kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::ROUND_BASE;
+    let mut pairs = Pairs::new();
+    let Some(profile) = before.profile else { return pairs };
+    let Some(policy) = profile.listing else { return pairs };
+    let (payer, _, candidates) = &before.scope;
+    let interval = before.action.next..after.action.next;
+    let unique = |nonce| {
+        interval.contains(&nonce)
+            && candidates.values().filter(|order| action(order.side).is_some_and(|(_, n, _)| n == nonce)).count() == 1
+    };
+    for (&closing, close) in candidates {
+        let (Side::Cancel { target, period, nonce: closing_nonce } | Side::Replace { target, period, nonce: closing_nonce, .. }) =
+            close.side
+        else {
+            continue;
+        };
+        let Some(open) = candidates.get(&target) else { continue };
+        let (Side::Limit { buy, lots, tick, period: start, nonce, .. }
+        | Side::Replace { buy, lots, tick, period: start, nonce, .. }) = open.side
+        else {
+            continue;
+        };
+        if target == Hash64::default()
+            || closing == Hash64::default()
+            || target == closing
+            || period != start
+            || !(ROUND_BASE..ROUND_BASE + u64::from(ROUNDS)).contains(&period)
+            || !(policy.low..=policy.high).contains(&tick)
+            || nonce >= closing_nonce
+            || !unique(nonce)
+            || !unique(closing_nonce)
+            || open.bond.is_some()
+            || close.bond.is_some()
+            || point.daa > open.deadline.min(close.deadline)
+            || point.daa < profile.activation_daa
+            || matches!(close.side, Side::Replace { buy: next,.. } if buy != next)
+            || !before.book.0.get(&target).is_some_and(|row| row["status"] == "not-found")
+        {
+            continue;
+        }
+        let Some(row) = after.book.0.get(&target) else { continue };
+        if row["status"] != "cancelled"
+            || row["block"] != json!(point.accepting)
+            || row["orderId"] != json!(target)
+            || row["cancelBlock"] != json!(point.accepting)
+            || row["cancelTransaction"] != json!(closing)
+            || row["heldSompi"] != 0
+            || row["heldAtoms"] != "0"
+            || row["remainingLots"] != 0
+            || row.get("releasedAtoms") != Some(&Value::Null)
+            || row.get("releasedSompi") != Some(&Value::Null)
+        {
+            continue;
+        }
+        let Ok(held) = limit(*payer, buy, lots, tick).reservation(profile.rules()) else { continue };
+        if buy && open.side.deposit().map(|v| v.0) != Some(held.sompi) {
+            continue;
+        }
+        pairs.insert(target, AuctionPair { closing, closing_nonce, buy, held });
+    }
+    pairs
+}
+
 impl Book {
     pub(super) fn read(state: &PalwChainStateV2, profile: Option<Profile>, candidates: &BTreeMap<Hash64, Order>) -> Self {
         let mut rows = Self::default();
@@ -47,6 +125,7 @@ impl Book {
         o: Order,
         id: Hash64,
         p: AssetPoint,
+        pairs: &Pairs,
     ) -> Option<Amounts> {
         let book = profile?;
         if o.bond.is_some() || p.daa > o.deadline || p.daa < book.activation_daa {
@@ -59,8 +138,11 @@ impl Book {
             }
             let old = self.0.get(&target)?;
             let cancelled = after.0.get(&target)?;
-            let held = holding(old, book, target, o.model, payer, period)?;
-            let buy = old["buy"].as_bool()?;
+            let (held, buy) = if let Some(pair) = pairs.get(&target).filter(|pair| pair.closing == id) {
+                (pair.held, pair.buy)
+            } else {
+                (holding(old, book, target, o.model, payer, period)?, old["buy"].as_bool()?)
+            };
             if held == Assets::default()
                 || cancelled["orderId"] != json!(target)
                 || cancelled["status"] != "cancelled"
@@ -112,6 +194,28 @@ impl Book {
                 return None;
             }
             let new = after.0.get(&id)?;
+            if let Some(pair) = pairs.get(&id) {
+                // Only the closing action reports a refund. This action
+                // reports its original reservation and zero remaining hold.
+                a.filled = Some(0);
+                a.auction_close = Some(AuctionClose {
+                    transaction: pair.closing,
+                    nonce: pair.closing_nonce,
+                    period,
+                    lot_atoms: book.lot_atoms,
+                    lots,
+                    tick,
+                });
+                if buy {
+                    a.reserved_sompi = Some(pair.held.sompi);
+                    a.held_sompi = Some(0);
+                    a.improvement = Some(0);
+                } else {
+                    a.reserved_atoms = Some(pair.held.atoms);
+                    a.held_atoms = Some(0);
+                }
+                return Some(a);
+            }
             if new["status"] == "self-match-prevented" {
                 return prevention(new, book, o, payer, id, p);
             }

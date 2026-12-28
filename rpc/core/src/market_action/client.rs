@@ -60,7 +60,7 @@ fn amount(v: &Value) -> io::Result<Option<u128>> {
 
 // Validate applicable fields even before contacting a history peer. The
 // later read still has to match the entire original and both account rows.
-fn valid_legacy_effect(e: &Value, side: Side) -> io::Result<bool> {
+fn valid_order_or_movement(e: &Value, side: Side, closed: bool) -> io::Result<bool> {
     let before = amount(&e["allowanceBeforeAtoms"])?;
     let after = amount(&e["allowanceAfterAtoms"])?;
     let allowance = match side {
@@ -94,7 +94,9 @@ fn valid_legacy_effect(e: &Value, side: Side) -> io::Result<bool> {
                     return Ok(false);
                 }
                 let filled_lots = (full - held) / price;
-                let accounted = if filled_lots == 0 {
+                let accounted = if closed {
+                    held == 0 && filled == 0 && saving == 0
+                } else if filled_lots == 0 {
                     filled == 0 && saving == 0
                 } else {
                     filled != 0 && filled % filled_lots == 0 && saving < full - held
@@ -112,7 +114,7 @@ fn valid_legacy_effect(e: &Value, side: Side) -> io::Result<bool> {
                     && initial > 0
                     && initial % count == 0
                     && filled % (initial / count) == 0
-                    && held.checked_add(filled) == Some(initial)
+                    && if closed { held == 0 && filled == 0 } else { held.checked_add(filled) == Some(initial) }
             }
         }
         _ => ["reservedSompi", "heldSompi", "reservedAtoms", "heldAtoms", "filledAtoms", "priceImprovementSompi"]
@@ -120,6 +122,35 @@ fn valid_legacy_effect(e: &Value, side: Side) -> io::Result<bool> {
             .all(|key| e[*key].is_null()),
     };
     Ok(allowance && release && place)
+}
+
+// A later signed action in the same selected group removed the new
+// listing order. Its refund belongs to that action, never this placement.
+fn valid_auction_close(e: &Value, side: Side, transaction: Hash64, before: u64, after: u64) -> io::Result<bool> {
+    use kaspa_consensus_core::{
+        palw_model_market_v1::moe3::auction::listing::ROUNDS, palw_state_v2::moe3_order::batch::venue::ROUND_BASE,
+    };
+    let (Side::Limit { period, nonce, buy, lots, tick, .. } | Side::Replace { period, nonce, buy, lots, tick, .. }) = side else {
+        return Ok(false);
+    };
+    let close = &e["auctionClose"];
+    let closing = id(&close["transaction"])?;
+    let Some(n) = amount(&close["nonce"])? else { return Ok(false) };
+    let Some(total) = amount(&close["lotAtoms"])?.and_then(|unit| unit.checked_mul(u128::from(lots))) else {
+        return Ok(false);
+    };
+    Ok((ROUND_BASE..ROUND_BASE + u64::from(ROUNDS)).contains(&period)
+        && close["period"] == period.to_string()
+        && close["lots"] == lots.to_string()
+        && close["tick"] == tick.to_string()
+        && total > 0
+        && (buy || amount(&e["reservedAtoms"])? == Some(total))
+        && closing != transaction
+        && !matches!(side, Side::Replace { target,.. } if target == closing)
+        && before <= nonce
+        && u128::from(nonce) < n
+        && n < u128::from(after)
+        && valid_order_or_movement(e, side, true)?)
 }
 
 // V2 is confined to a continuous incoming limit stopped against its own
@@ -293,8 +324,26 @@ impl ActionCheckpoint {
         let q = self.original;
         let (kind, nonce) = terms(self.order.side).ok_or(InvalidInput)?;
         match e["version"].as_u64() {
-            Some(1) if e.get("placementRelease").is_none() && valid_legacy_effect(e, self.order.side)? => (),
-            Some(2) => valid_prevention(e, self.order.side).ok_or(InvalidInput)?,
+            Some(1)
+                if e.get("placementRelease").is_none()
+                    && e.get("auctionClose").is_none()
+                    && valid_order_or_movement(e, self.order.side, false)? =>
+            {
+                ()
+            }
+            Some(2) if e.get("auctionClose").is_none() => valid_prevention(e, self.order.side).ok_or(InvalidInput)?,
+            Some(3)
+                if e.get("placementRelease").is_none()
+                    && valid_auction_close(
+                        e,
+                        self.order.side,
+                        q.transaction,
+                        Accounts::decode(&self.record.before_account)?.signer_nonce,
+                        Accounts::decode(&self.record.after_account)?.signer_nonce,
+                    )? =>
+            {
+                ()
+            }
             _ => return Err(InvalidInput.into()),
         }
         if e["kind"] != kind
@@ -609,6 +658,58 @@ mod tests {
             record.asset_effect = effect.clone();
             record.asset_effect[field] = bad;
             assert!(parse(&record).is_err(), "{field}");
+        }
+    }
+
+    #[test]
+    fn listing_close_requires_a_later_nonce_and_never_refunds_the_new_order_twice() {
+        use kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::ROUND_BASE;
+        let (mut record, mut s) = fixture();
+        let order = Order {
+            genesis: h(1),
+            model: h(2),
+            bond: None,
+            deadline: 55,
+            side: Side::Limit { period: ROUND_BASE, buy: false, tick: 100, lots: 5, max_fee: 9000, expires_ms: 600, nonce: 7 },
+        };
+        record.order = hex::encode(order.payload());
+        let e = &mut record.asset_effect;
+        e["kind"] = json!("limit");
+        e["orderId"] = json!(h(8));
+        e["version"] = json!(3);
+        e["effectiveAtoms"] = Value::Null;
+        e["filledAtoms"] = json!("0");
+        e["reservedAtoms"] = json!("15");
+        e["heldAtoms"] = json!("0");
+        e["auctionClose"] =
+            json!({"transaction":h(22),"nonce":"8","lotAtoms":"3","lots":"5","tick":"100","period":ROUND_BASE.to_string()});
+        let expected = e.clone();
+        assert!(parse(&record).is_err());
+        s.after.signer_nonce = 9;
+        record.after_account = s.after.encode().unwrap();
+        assert!(parse(&record).is_ok());
+        for (key, bad) in [
+            ("transaction", json!(h(8))),
+            ("period", json!("0")),
+            ("tick", json!("99")),
+            ("lots", json!("4")),
+            ("nonce", json!("7")),
+            ("lotAtoms", json!("4")),
+        ] {
+            record.asset_effect = expected.clone();
+            record.asset_effect["auctionClose"][key] = bad;
+            assert!(parse(&record).is_err(), "{key}");
+        }
+        for (key, bad) in [
+            ("version", json!(1)),
+            ("releasedAtoms", json!("15")),
+            ("heldAtoms", json!("15")),
+            ("filledAtoms", json!("15")),
+            ("placementRelease", Value::Null),
+        ] {
+            record.asset_effect = expected.clone();
+            record.asset_effect[key] = bad;
+            assert!(parse(&record).is_err(), "{key}");
         }
     }
 
