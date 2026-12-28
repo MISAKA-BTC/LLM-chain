@@ -3,7 +3,7 @@ use serde_json::Value;
 pub(crate) mod edge;
 mod generation;
 pub(crate) mod maintenance;
-pub(crate) use generation::{policy as selection_policy, status as generation_status};
+pub(crate) use generation::{observed as observed_generation, policy as selection_policy, status as generation_status};
 mod timing;
 use timing::timing;
 

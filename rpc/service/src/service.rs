@@ -5505,7 +5505,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                     let mut status = None;
                     api.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
                         if status.is_some() { return Err(std::io::Error::other("repeated TB1 generation view")); }
-                        status = Some(crate::tb1_committee::generation_status(&config.params, state, tip, now_daa)?);
+                        status = Some(crate::tb1_committee::observed_generation(&config.params, state, tip, now_daa, api)?);
                         Ok(())
                     })?;
                     status.ok_or_else(|| std::io::Error::other("missing TB1 generation view"))

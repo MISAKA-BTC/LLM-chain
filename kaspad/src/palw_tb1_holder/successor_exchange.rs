@@ -855,7 +855,12 @@ impl Exchange {
                 Ok(vote)
             },
             |vote| statement.verify_vote(&epoch.keys, seat, vote),
-            |vote| retain_once(&directory, &name, vote),
+            |vote| {
+                retain_once(&directory, &name, vote)?;
+                kaspa_core::info!("[palw-tb1-holder] predecessor vote assignment={} seat={seat} state=SignedOriginal endDaa={}",
+                    statement.freeze, statement.deadline_exclusive_daa);
+                Ok(())
+            },
         )?;
         Ok(Some(handover_votes::Ballot { directory, statement, opening, own_vote: vote }))
     }

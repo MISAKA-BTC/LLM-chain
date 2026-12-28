@@ -258,7 +258,7 @@ impl KeyRelay {
             let Some(seat) = elected.seats.iter().position(|s| s.operator == self.grant.operator && s.bond == self.grant.bond) else {
                 return Ok(());
             };
-            if state.tb1_common_duty_keys(elected.freeze, seat as u8)?.is_some() {
+            if selected_binding(state, elected.freeze, seat as u8)?.is_some() {
                 return Ok(());
             }
             result = self

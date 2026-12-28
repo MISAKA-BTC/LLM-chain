@@ -136,6 +136,14 @@ impl Statement {
     pub fn certified_opening(
         params: &Params, state: &PalwChainStateV2, expected_authority: Hash64,
     ) -> io::Result<(Self, ScheduleOpening)> {
+        Self::certified_with_voters(params, state, expected_authority).map(|(s, o, _)| (s, o))
+    }
+
+    /// Only signers in the selected, verified certificate are observable.
+    /// Absence from this quorum says nothing about other local ballots.
+    pub fn certified_with_voters(
+        params: &Params, state: &PalwChainStateV2, expected_authority: Hash64,
+    ) -> io::Result<(Self, ScheduleOpening, [usize; 3])> {
         let invalid = || io::Error::new(io::ErrorKind::InvalidData, "missing or inconsistent certified successor");
         let current = CommonVssEpoch::from_state(state)?.ok_or_else(invalid)?;
         let predecessor = current.authority_id.ok_or_else(invalid)?;
@@ -151,8 +159,8 @@ impl Statement {
         if statement.id() != authority || statement.freeze != assignment || statement.parent_authority != predecessor {
             return Err(invalid());
         }
-        statement.verify_retained(&opening, &source.keys, &record)?;
-        Ok((statement, opening))
+        let voters = statement.verify_retained(&opening, &source.keys, &record)?;
+        Ok((statement, opening, voters))
     }
 
     /// Open a retained normal handover at a pinned state, including retired generations.

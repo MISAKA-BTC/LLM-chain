@@ -580,6 +580,7 @@ impl AsyncService for HolderService {
                 }
                 _ => (None, None),
             };
+            let mut role_profile = None;
             let mut last_fee_warning = None;
             let mut pending = reconnect::Pending::default();
             let mut lane = material_lane::MaterialLane::default();
@@ -588,6 +589,18 @@ impl AsyncService for HolderService {
             loop {
                 let instance = self.manager.consensus();
                 let session = tokio::select! {_=self.shutdown.listener.clone()=>break,s=instance.session()=>s};
+                if dial_ready.is_some() {
+                    use kaspa_consensus_core::palw_tb1::common_role::{funded, handover::generation::key_intake};
+                    let params = &self.config.params;
+                    let daa = session.with_consensus_api_v1(|api| api.get_virtual_daa_score());
+                    let intent = params.palw_tb1_generation.is_some_and(|r| r.candidate_intent && daa >= r.activation_daa);
+                    let flags = (intent, funded::active(params, daa), key_intake::enabled(params, daa));
+                    if role_profile != Some(flags) {
+                        kaspa_core::info!("[palw-tb1-holder] ROLE profile virtualDaa={daa} activationDaa={:?} intentEnabled={} fundedControls={} protectedIntake={} reservation=RequiresCandidateCheck",
+                            params.palw_tb1_generation.map(|r| r.activation_daa), flags.0, flags.1, flags.2);
+                        role_profile = Some(flags);
+                    }
+                }
                 let poll_source = session.weak_consensus_api_v1();
                 let replaced = pending.bind(&poll_source);
                 let manager = self.manager.clone();
@@ -1143,6 +1156,8 @@ impl HolderService {
                             self.manager.is_current_consensus_v1(api) && clock.check(api).is_ok()
                                 && start.check(api, tip, epoch, send_daa, &tx.payload).is_ok()
                         }) { return; }
+                        let key_event = kaspa_consensus_core::palw_tb1::common_role::funded::elected_key_hint(&tx)
+                            .map(|key| (key.assignment, key.seat, tx.id()));
                         let submit = async {
                             if let Some(guard) = guard {
                                 self.flow.submit_rpc_transaction_guarded(
@@ -1153,7 +1168,11 @@ impl HolderService {
                             }
                         };
                         match tokio::time::timeout(Duration::from_secs(2), submit).await {
-                            Ok(Ok(())) => (),
+                            Ok(Ok(())) => {
+                                if let Some((assignment, seat, id)) = key_event {
+                                    kaspa_core::info!("[palw-tb1-holder] KEY assignment={assignment} seat={seat} state=LocalSubmissionAccepted tx={id} tip={tip} relay={relay_submission} offline={offline}");
+                                }
+                            }
                             Ok(Err(e)) => warn_pending(format_args!("funded common duty relay: {e}")),
                             Err(_) => warn_pending(format_args!("funded common duty relay timed out")),
                         }

@@ -152,6 +152,14 @@ impl Exchange {
         let hold = future.as_ref().filter(|_| !restored).map(|(key, _, _)| key.clone());
         policy.reserve_enrollment(root, config, record, hold)?;
         current()?;
+        if !restored {
+            let protected = kaspa_consensus_core::palw_tb1::common_role::handover::generation::key_intake::enabled(
+                &config.params, plan.candidate.1);
+            kaspa_core::info!("[palw-tb1-holder] JOIN round={} mandate={mandate} candidateDaa={} owner={} operator={} worker={} channels=EXEC,PANEL,ROLE joinEndBlue={} joinEndDaa={} grantEndDaa={} fundedControls={bounded_role} protectedIntake={protected} joinFee={} reservedKeyFee={:?} custody=ResidentJournal relayConfigured={}",
+                plan.statement.round, plan.candidate.1, plan.grant.owner, plan.grant.operator, plan.grant.worker,
+                plan.join_end.0, plan.join_end.1, plan.grant.expires_daa, quote.fee_sompi,
+                future.as_ref().map(|(reservation, _, _)| reservation.fee_sompi), plan.grant.relay_key_fee_cap_sompi.is_some());
+        }
         let tx = action_journal::sign_reserved(
             root,
             action,

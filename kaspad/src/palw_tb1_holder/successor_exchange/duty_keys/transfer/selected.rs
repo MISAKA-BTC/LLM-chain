@@ -66,7 +66,7 @@ impl Authority {
             if seats.next().is_some()
                 || entry.operator != grant.operator
                 || entry.bond != grant.bond
-                || state.tb1_common_duty_keys(selected.freeze, seat as u8)?.is_some()
+                || selected_binding(state, selected.freeze, seat as u8)?.is_some()
             {
                 return Ok(());
             }

@@ -28,6 +28,7 @@ pub(in crate::palw_tb1_holder) struct Plan {
     pub import: u64,
     pub candidate: (u64, u64),
     pub scheduled: bool,
+    pub join_end: (u64, u64),
     collateral: u64,
 }
 
@@ -215,6 +216,7 @@ impl Worker {
                 import,
                 candidate,
                 scheduled: self.terms.version == 6,
+                join_end: (schedule.vss_and_freeze_blue[5], schedule.release_from_daa),
                 collateral: bond.collateral,
             }, registered));
             Ok(())

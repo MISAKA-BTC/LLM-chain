@@ -156,6 +156,7 @@ impl Worker {
             return Err(invalid("SigningStateUncertain: owner request already staged"));
         }
         retain_once(&self.journal, &self.name(index, mode.suffix()), request)?;
+        kaspa_core::info!("[palw-tb1-holder] KEY assignment={} seat={} state=OwnerUnsigned", intent.assignment, intent.seat);
         Ok(())
     }
 
@@ -174,6 +175,7 @@ impl Worker {
         if self.pending_mode(index)?.is_some() {
             return Err(invalid("SigningStateUncertain: owner request reappeared"));
         }
+        kaspa_core::info!("[palw-tb1-holder] KEY assignment={} seat={} state=SigningStarted", intent.assignment, intent.seat);
         Ok(())
     }
 }

@@ -1,3 +1,6 @@
+mod observation;
+pub(crate) use observation::observed;
+
 use kaspa_consensus_core::{
     Hash64, config::params::Params,
     palw_state_v2::PalwChainStateV2,
@@ -71,7 +74,11 @@ pub(crate) fn status(params: &Params, state: &PalwChainStateV2, tip: Hash64, daa
     let stage = if let Some(result) = selected {
         let frozen = freeze.filter(|f| f.id() == result.freeze).ok_or_else(missing)?;
         let keys = key_count(result.freeze)?;
+        // Same upper bound as Statement::from_predecessor, even when ROLE lasts longer.
+        let prior = state.tb1_common_service_duty(assignment).map_err(io::Error::other)?.ok_or_else(missing)?;
+        let certificate_end = deadline.min(prior.service_until_exclusive);
         let mut next = json!({
+            "certificateDeadlineExclusiveDaa":certificate_end,
             "assignment":result.freeze, "resultBlock":result.block, "keysRegistered":keys,
             "serviceFromDaa":frozen.terms.service_from_daa, "serviceUntilExclusive":frozen.terms.service_until_exclusive,
             "evidenceUntilExclusive":frozen.terms.evidence_until_exclusive, "commitment":frozen.terms.next_schedule,
@@ -101,7 +108,7 @@ pub(crate) fn status(params: &Params, state: &PalwChainStateV2, tip: Hash64, daa
             }
         } else if refused {
             "ScheduleRefused"
-        } else if daa >= deadline {
+        } else if daa >= certificate_end {
             "CertificateExpired"
         } else if keys < 4 {
             "AwaitingSuccessorKeys"

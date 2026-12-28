@@ -20,6 +20,14 @@ pub struct Hold {
     pub pending: u8,
 }
 
+impl Hold {
+    /// Includes this candidate. One dedicated KEY per protected edge.
+    /// This is a capacity bound, never a prediction of actual inclusion.
+    pub fn remaining_edges(self) -> u8 {
+        (LAST_EDGE + 1).saturating_sub(self.edge)
+    }
+}
+
 pub fn enabled(params: &Params, daa: u64) -> bool {
     funded::active(params, daa)
         && params.palw_tb1_common_roles_active_at(daa)
@@ -55,6 +63,30 @@ fn position(mut tip: Hash64, result: Hash64, mut read: impl FnMut(Hash64) -> io:
         }
     }
     Ok(None)
+}
+
+/// A half-restored selection is neither a vacant seat nor a usable original.
+/// Shared by primary, detached owner, relay and the read-only committee view.
+pub fn selected_binding(
+    state: &PalwChainStateV2, assignment: Hash64, seat: u8,
+) -> io::Result<Option<(crate::palw_tb1::common_keys::CommonDutyKeyBinding, Hash64, u64)>> {
+    if seat >= 4 { return Err(unavailable()); }
+    let key = state.tb1_common_duty_keys(assignment, seat)?;
+    let point = state.tb1_common_key_point(assignment, seat)?;
+    let Some((key, block, blue)) = paired(key, point)? else { return Ok(None) };
+    if let Some(locked) = state.tb1_role_key_lock(assignment)?
+        && !intent::matches(&key, &locked) {
+        return Err(unavailable());
+    }
+    Ok(Some((key, block, blue)))
+}
+
+fn paired<T>(key: Option<T>, point: Option<(Hash64, u64)>) -> io::Result<Option<(T, Hash64, u64)>> {
+    match (key, point) {
+        (None, None) => Ok(None),
+        (Some(key), Some((block, blue))) if block != Hash64::default() => Ok(Some((key, block, blue))),
+        _ => Err(unavailable()),
+    }
 }
 
 fn pending_mask(mut recorded: impl FnMut(u8) -> io::Result<bool>) -> io::Result<u8> {
@@ -143,6 +175,22 @@ mod tests {
     use super::*;
     fn h(n: u8) -> Hash64 {
         Hash64::from_bytes([n; 64])
+    }
+
+    #[test]
+    fn partial_history_is_never_permission_to_sign_or_relay() {
+        assert_eq!(paired::<u8>(None, None).unwrap(), None);
+        assert_eq!(paired(Some(2), Some((h(3), 7))).unwrap(), Some((2, h(3), 7)));
+        assert!(paired::<u8>(None, Some((h(3), 7))).is_err());
+        assert!(paired(Some(2), None).is_err());
+        assert!(paired(Some(2), Some((Hash64::default(), 7))).is_err());
+    }
+
+    #[test]
+    fn protected_capacity_counts_current_edge_once() {
+        for (edge, left) in [(2, 4), (4, 2), (5, 1)] {
+            assert_eq!(Hold { assignment: h(1), edge, pending: 7 }.remaining_edges(), left);
+        }
     }
 
     #[test]

@@ -8,6 +8,7 @@ mod incoming;
 pub(super) mod startup;
 mod owner_pending;
 use owner_pending::OwnerMode;
+use kaspa_consensus_core::palw_tb1::common_role::handover::generation::key_intake::selected_binding;
 mod owner;
 pub(super) mod enrollment;
 mod elected_schedule;
@@ -403,7 +404,7 @@ impl Worker {
             self.check_generation(state, epoch.assignment, next, selected.block)?;
             let mut bindings = Vec::with_capacity(4);
             for (i, elected) in selected.seats.iter().enumerate() {
-                let binding = state.tb1_common_duty_keys(next, i as u8)?.ok_or(io::ErrorKind::WouldBlock)?;
+                let (binding, _, _) = selected_binding(state, next, i as u8)?.ok_or(io::ErrorKind::WouldBlock)?;
                 if binding.operator != elected.operator || binding.bond != elected.bond {
                     return Err(invalid("incoming key differs from the selected operator or Bond"));
                 }
@@ -516,7 +517,7 @@ impl Worker {
             if seats.is_empty() { return Ok(()); }
             if seats.len() != 1 { return Err(invalid("one local owner cannot bind multiple selected ROLE seats")); }
             let seat = seats[0];
-            if let Some(binding) = state.tb1_common_duty_keys(assignment, seat as u8)? {
+            if let Some((binding, _, _)) = selected_binding(state, assignment, seat as u8)? {
                 if binding.assignment != assignment || usize::from(binding.seat) != seat
                     || binding.operator != selected.seats[seat].operator || binding.bond != selected.seats[seat].bond
                     || !self.matches_operational_keys(&binding.signing_key, &binding.channels) {
@@ -589,7 +590,7 @@ impl Worker {
             let independent = self.terms.version == 6 && state.tb1_role_key_lock(assignment)?.is_some();
             if !independent {
                 for earlier in 0..seat {
-                    if state.tb1_common_duty_keys(assignment, earlier as u8)?.is_none() { return Ok(()); }
+                    if selected_binding(state, assignment, earlier as u8)?.is_none() { return Ok(()); }
                 }
             }
             if self.terms.version == 6 && let Some(exchange) = owner_exchange {
@@ -696,7 +697,7 @@ impl Worker {
         if self.staged_duty() {
             let generation = self.permitted_generation(state, epoch.assignment)?.and_then(|g| g.checked_add(1));
             if generation != Some(intent.generation) || state.tb1_cohort_successor(intent.parent_authority)?.is_some()
-                || state.tb1_common_duty_keys(intent.assignment, intent.seat)?.is_some() {
+                || selected_binding(state, intent.assignment, intent.seat)?.is_some() {
                 return Err(invalid("staged duty intent no longer matches an unbound authorized generation"));
             }
         }
@@ -941,6 +942,8 @@ impl Worker {
             // A verified read may itself report a view change after the callback.
             // Preserve the only signed copy before returning control to it.
             retain_duty_record(&self.journal, &self.name(index, "packet"), &payload)?;
+            kaspa_core::info!("[palw-tb1-holder] KEY assignment={} seat={} state=SignedOriginal tip={tip} restored={}",
+                intent.assignment, intent.seat, saved.is_some());
             result = Some(payload);
             Ok(())
         };
