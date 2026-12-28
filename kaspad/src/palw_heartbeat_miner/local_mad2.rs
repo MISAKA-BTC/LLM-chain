@@ -218,6 +218,7 @@ struct ResidentPacketV2{
 #[derive(Deserialize)]
 #[serde(tag="kind",rename_all="snake_case",deny_unknown_fields)]
 enum ResidentStageV2{
+    Award{claim:Hash64},
     Exec{cycle:Hash64},
     Final{terms:kaspa_consensus_core::palw_tb1::qf1_work_carrier::FinalPacketTerms},
     Supply{claim:Hash64},
@@ -243,6 +244,21 @@ impl ResidentPacketV2{
         }
         let resident_final = matches!(&self.stage, ResidentStageV2::Final { .. });
         let (commitment,native_marker)=match self.stage{
+            ResidentStageV2::Award{claim}=>{
+                use kaspa_consensus_core::{palw_state_v2::moe3_award, palw_tb1::qf1_work_carrier,
+                    palw_model_market_v1::moe2::award_reference::Moe2AwardSource};
+                let [marker, source, disclosure] = transactions.as_slice() else {
+                    return Err(io::Error::other("resident award requires three exact carriers"));
+                };
+                let job = Moe2AwardSource::from_transactions([source]).map_err(|e|io::Error::other(e.reason()))?;
+                if marker.payload.as_slice()!=moe3_award::TAG || job.reference.claim!=claim || job.registration_context().is_none()
+                    || qf1_work_carrier::work_disclosure(std::slice::from_ref(disclosure)).is_err() {
+                    return Err(io::Error::other("resident award changed its winning Original or disclosure"));
+                }
+                // Template eligibility reopens the selected subsidy, work and
+                // Ticket. This packet never supplies a synthetic Final marker.
+                (Hash64::default(),true)
+            },
             ResidentStageV2::Exec{cycle}=>{
                 use kaspa_consensus_core::palw_state_v2::fast_jobs::execution::ExecCloseV2;
                 let close=ExecCloseV2::decode(&transactions[0].payload,profile.max_jobs_per_cycle,profile.max_payload_bytes)?;

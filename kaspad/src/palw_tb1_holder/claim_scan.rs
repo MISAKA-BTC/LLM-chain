@@ -26,6 +26,7 @@ pub(super) enum Lane {
     Collector,
     Credit,
     ExecClose,
+    Award,
 }
 
 impl Lane {
@@ -41,6 +42,7 @@ impl Lane {
             Self::Archive => "archive",
             Self::Collector => "collector",
             Self::Credit => "credit",
+            Self::Award => "award",
             Self::ExecClose => "exec-close",
         }
     }

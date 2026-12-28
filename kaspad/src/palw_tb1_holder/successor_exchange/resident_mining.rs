@@ -18,6 +18,7 @@ struct Saved{group:Hash64,kind:u8,subject:Hash64,lease:Hash64,payloads:Vec<Vec<u
 pub(super) struct Plan{
     pub id:Hash64,pub kind:u8,pub subject:Hash64,pub lease:Hash64,pub parent:Hash64,pub deadline:u64,
     pub payloads:Vec<Vec<u8>>,pub stage:serde_json::Value,pub group_cap:u64,
+    request:Option<award::Request>,
     pub original:Option<misaka_palw_remote::tb1_exposure::minimal_producer::PreparedOriginalV2>,
 }
 impl Plan {
@@ -46,7 +47,7 @@ pub(super) enum OriginalUse {
 
 pub(super) struct Worker{
     signed: journal::SignedGroups,
-    award_cursor: usize,
+    award_cursor: award::Turns,
     // The notification itself stays pinned until the publication path
     // releases it. A bounded independent computation can still make progress.
     active_turn: Option<(Hash64, Hash64, u8)>,
@@ -349,13 +350,13 @@ fn probe_work<T, C>(
     Ok(work)
 }
 
-// Match funding's original-input exception without giving a non-Final
-// pooled spend the exact-spender exemption reserved for a signed Final.
+// Match funding's original-input exception without giving an unrelated
+// pooled spend the exact-spender exemption reserved for a signed Final or Award.
 fn active_inputs_available(
     kind: u8, txs: &[Transaction],
     available: &impl Fn(TransactionOutpoint, Option<&Transaction>, bool) -> bool,
 ) -> io::Result<bool> {
-    if kind == 1 {
+    if matches!(kind, 1 | 5) {
         return saved_final_available(txs, &|point, tx| available(point, Some(tx), false));
     }
     let mut ready = true;
@@ -426,7 +427,7 @@ impl Worker{
         // The extension consumes the original journal and group/byte limits.
         // Its payer signature is checked at the funding boundary; no new ID
         // resets already spent local or monetary authority.
-        let mut me=Self{award_cursor:0,signed:Default::default(),active_turn:None,resume_job:true,original_watch:None,archive_controller:None,root:root.into(),settings:cfg,id,successors,groups:Vec::new(),retained:0,claims:VecDeque::new(),resume_scans:true,reap_after:None,defer_stale:false,claim_cursor:None,cycle_cursor:None,job_cursor:None,supply_cursor:None,turn:0,new_payload_admission:false,fault_page:VecDeque::new(),fault_cursor:None,fault_checks:BTreeMap::new(),fault_pending:None};
+        let mut me=Self{award_cursor:Default::default(),signed:Default::default(),active_turn:None,resume_job:true,original_watch:None,archive_controller:None,root:root.into(),settings:cfg,id,successors,groups:Vec::new(),retained:0,claims:VecDeque::new(),resume_scans:true,reap_after:None,defer_stale:false,claim_cursor:None,cycle_cursor:None,job_cursor:None,supply_cursor:None,turn:0,new_payload_admission:false,fault_page:VecDeque::new(),fault_cursor:None,fault_checks:BTreeMap::new(),fault_pending:None};
         let mut missing=false;
         for i in 0..me.settings.maximum_groups{
             match bounded_packet(&root.join(format!("resident-mining-group-{id}-{i}")),me.settings.maximum_retained_bytes.min(MAX_RESIDENT_RECORD as u64)as usize)?{
@@ -474,7 +475,7 @@ impl Worker{
         if payloads.is_empty()||deadline==0||deadline==u64::MAX{return Err(invalid("resident plan lacks finite original scope"));}
         let id = self.group_id(kind, subject, lease, &payloads);
         if !self.signed.permits(kind, subject, id) { return Ok(None); }
-        Ok(Some(Plan{id,kind,subject,lease,parent,deadline,payloads,stage,group_cap:self.settings.maximum_group_fee_sompi,original:None}))
+        Ok(Some(Plan{request:None,id,kind,subject,lease,parent,deadline,payloads,stage,group_cap:self.settings.maximum_group_fee_sompi,original:None}))
     }
     pub(super) fn preview(&self,native:&dyn ConsensusApi,params:&Params,tip:Hash64,epoch:u64,kind:u8,subject:Hash64)->io::Result<Option<Plan>>{
         if !self.allows(kind){return Ok(None)}
@@ -617,7 +618,7 @@ impl Worker{
                 }
                 if let Some(plan) = final_preview(self.preview(native, params, tip, epoch, saved.kind, saved.subject),
                     &mut unavailable, current)?
-                    && plan.id == id
+                    && plan.id == id && plan.request.is_none()
                 {
                     // The same live notice can outlast many poll cycles.
                     // Keep servicing it, but yield a bounded turn to an
@@ -748,7 +749,9 @@ impl Worker{
         let generation = native.palw_producer_read_generation_v1();
         let current_view = || original_turn::current_view(native, tip, epoch, generation);
         current_view()?;
+        if plan.request.is_some() { return Err(invalid("source request cannot publish an award")); }
         let current=self.preview(native,params,tip,epoch,plan.kind,plan.subject)?.ok_or(io::ErrorKind::WouldBlock)?;
+        if current.request.is_some() { return Err(io::ErrorKind::WouldBlock.into()); }
         current_view()?;
         if current.id!=plan.id||current.group_cap!=plan.group_cap||current.lease!=plan.lease||current.payloads!=plan.payloads||current.parent!=plan.parent||current.deadline!=plan.deadline||current.stage!=plan.stage{return Err(io::ErrorKind::WouldBlock.into())}
         let row=Saved{group:plan.id,kind:plan.kind,subject:plan.subject,lease:plan.lease,payloads:plan.payloads.clone(),transactions:txs};
@@ -820,7 +823,7 @@ mod tests{
         }
         let h = Hash64::from_u64_word;
         for kind in 0..=5 {
-            let plan = Plan { id: h(1), kind, subject: h(2), lease: h(3), parent: h(4), deadline: 10,
+            let plan = Plan { request: None, id: h(1), kind, subject: h(2), lease: h(3), parent: h(4), deadline: 10,
                 payloads: vec![], stage: serde_json::Value::Null, group_cap: 1, original: None };
             plan.check_original_window(&View(9, 9)).unwrap();
             for closed in [View(10, 9), View(9, 10), View(11, 11)] {

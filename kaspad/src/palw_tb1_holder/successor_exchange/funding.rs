@@ -654,7 +654,7 @@ fn check_group_mass(quotes: &[kaspa_pq_validator_core::palw_carrier::CarrierFeeQ
 fn saved_final_spend(
     kind: u8, saved: Option<&[Transaction]>, index: usize, point: TransactionOutpoint,
 ) -> Option<&Transaction> {
-    let tx = saved.filter(|txs| kind == 1 && txs.len() == 3)?.get(index)?;
+    let tx = saved.filter(|txs| matches!(kind, 1 | 5) && txs.len() == 3)?.get(index)?;
     (tx.inputs.len() == 1 && tx.inputs[0].previous_outpoint == point).then_some(tx)
 }
 
@@ -719,7 +719,7 @@ impl Exchange {
             let action = action_id(config.params.genesis.hash, worker.id(), &format!("mining-{}-{index}", plan.id))?;
             Ok((index, payload, action))
         }).collect::<io::Result<Vec<_>>>()?;
-        if plan.kind == 1 {
+        if matches!(plan.kind, 1 | 5) {
             // Account for pinned spends first, then price the largest disclosure
             // before an inexpensive member can take its only eligible input.
             order.sort_by_key(|(_, payload, action)| (!policy.has_reservation(*action), std::cmp::Reverse(payload.len())));
@@ -743,7 +743,7 @@ impl Exchange {
                 } else {
                     fees.cap.min(plan.group_cap.saturating_sub(total_fee)).min(policy.remaining_fees_after(pending_fees))
                 };
-                let cost = PacketCost { pending_sources: Some(&used), pending_input, pending_storage, ..PacketCost::single(payload, fee_cap) };
+                let cost = PacketCost { pending_sources: Some(&used), pending_input, pending_storage, ..PacketCost::selected_job(payload, fee_cap) };
                 let Some((point,entry,class))=policy.select_ordinary(&self.root,native,config,tip,epoch,action,cost,
                     &|point|conflicts(index, point)||protected.contains(&point)||used.contains(&point)||plan.original.as_ref().is_some_and(|p|p.response_inputs.contains(&point)))? else{return Ok(false)};
                 let (prepared, quote) = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier_with_quote(
@@ -763,7 +763,7 @@ impl Exchange {
             let binding=borsh::to_vec(&(b"MISAKA/resident-funded-group-member/v2".as_slice(),config.params.genesis.hash,
                 config.params.consensus_params_id(),config.params.consensus_schedule_id(),worker.id(),plan.id,plan.lease,
                 index as u32,plan.group_cap,fees.cap,point,&entry,prepared.unsigned_transaction()))?;
-            let binding = policy.resident_binding(action, binding, (plan.kind == 1).then_some(plan.deadline), saved.is_some())?;
+            let binding = policy.resident_binding(action, binding, matches!(plan.kind, 1 | 5).then_some(plan.deadline), saved.is_some())?;
             used.insert(point);
             members.push((index, (action, point, entry, class, prepared, binding)));
         }
@@ -774,7 +774,7 @@ impl Exchange {
         let records = members.iter().map(|(action, point, entry, class, prepared, binding)| {
             autonomy_policy::reservation(*action, binding, &[(*point, entry.clone())], *class, prepared, tip, epoch, daa)
         }).collect::<io::Result<Vec<_>>>()?;
-        if plan.kind == 1 {
+        if matches!(plan.kind, 1 | 5) {
             check_final_mass(&group_quotes, config.params.max_block_mass)?;
             policy.preflight_final(config, &records)?;
         } else if plan.original.is_some() {
@@ -814,7 +814,10 @@ impl Exchange {
         };
         // A stale member must not consume the group's finite budget.
         all_unspent()?;
-        if plan.kind == 1 || plan.original.is_some() {
+        if worker.needs_source(native, &config.params, &plan, || job_preflight::check_publication(native, view))? {
+            return Ok(false);
+        }
+        if matches!(plan.kind, 1 | 5) || plan.original.is_some() {
             policy.reserve_resident_group(&self.root, config, records)?;
         } else if records.len() == 1 {
             policy.reserve(&self.root, config, records.into_iter().next().unwrap())?;
@@ -923,7 +926,7 @@ impl Exchange {
         if !(if packet.is_miner(){&fees.minimal_miner_policies}else{&fees.minimal_review_policies}).contains(&worker_policy){return Ok(None)}
         let policy=fees.policy.as_mut().ok_or_else(||invalid("minimal collector lacks explicit monetary authority"))?;
         let action=action_id(config.params.genesis.hash,worker_policy,&format!("minimal-review-{}",packet.action))?;
-        let Some((point,entry,source_class))=policy.select_ordinary(&self.root,native,config,tip,epoch,action,PacketCost::single(&packet.payload, fees.cap),&|p|spent(p)||protected.contains(&p))? else{return Ok(None)};
+        let Some((point,entry,source_class))=policy.select_ordinary(&self.root,native,config,tip,epoch,action,PacketCost::selected_job(&packet.payload, fees.cap),&|p|spent(p)||protected.contains(&p))? else{return Ok(None)};
         let prepared=kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
             config,&fees.payer.verification_key,point,&entry,packet.payload.clone(),fees.cap).map_err(io::Error::other)?;
         let binding=borsh::to_vec(&(b"MISAKA/minimal-review-funded/v2".as_slice(),
@@ -1379,6 +1382,14 @@ impl Exchange {
         if let Some(fees) = &mut self.fees {
             fees.observe_income(native, config, tip)?;
         }
+        // This is a separate heartbeat mailbox. Never defer its immediate
+        // child behind an ordinary fee transaction, or overwrite it twice
+        // during one pass. The role close still owns the first fee slot.
+        let immediate = self.resident_mining.as_mut().is_some_and(|worker|
+            worker.immediate_source(native, &config.params, tip));
+        if immediate {
+            self.funded_resident_group(native, config, tip, status.epoch, &pool_conflict)?;
+        }
         // A signed close has only one eligible parent. Give its payer a
         // single attempt before the other lanes can return a transaction.
         // A missing or throttled publication must not starve accepted work.
@@ -1428,6 +1439,7 @@ impl Exchange {
             handover_votes::current(native, tip, status.epoch)?;
             let tx = match lane {
                 Lane::Lease => self.funded_fast_lease(native, config, tip, status.epoch, &spent)?,
+                Lane::Group if immediate => return Ok(None),
                 Lane::Group => {
                     // This worker stages a separate authenticated group. Its
                     // publication path still owns exact ordering and retries.
@@ -2172,6 +2184,7 @@ mod tests {
         }).collect();
         for (i, tx) in group.iter().enumerate() {
             assert_eq!(saved_final_spend(1, Some(&group), i, source(i as u32)), Some(tx));
+            assert_eq!(saved_final_spend(5, Some(&group), i, source(i as u32)), Some(tx));
         }
         for kind in [0, 2, 3, 4] {
             assert!(saved_final_spend(kind, Some(&group), 0, source(0)).is_none());

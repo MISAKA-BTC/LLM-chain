@@ -4,6 +4,7 @@ use super::*;
 use crate::{
     config::params::Params,
     palw_model_market_v1::moe2::award_reference::{Moe2AwardReference, Moe2AwardSource},
+    palw_native_resource_v1::NativeDecodeErrorV1,
     palw_state_v2::moe3_award,
     palw_tb1::qf1_work_carrier,
 };
@@ -13,6 +14,14 @@ pub struct AwardWorkV1 {
     pub reference: Moe2AwardReference,
     pub deadline_exclusive: u64,
     pub payloads: [Vec<u8>; 3],
+}
+
+fn original_end(owner: Hash64, exec: u64, window: Option<(Hash64, u64)>) -> io::Result<u64> {
+    match window {
+        Some((id, _)) if id != owner => Err(invalid("award deadline belongs to another reservation")),
+        Some((_, end)) => Ok(exec.min(end)),
+        None => Ok(exec),
+    }
 }
 
 impl AwardWorkV1 {
@@ -59,6 +68,10 @@ impl AwardWorkV1 {
             .origin
             .moe2_exec_expiry()
             .ok_or_else(|| invalid("missing original EXEC expiry"))?;
+        let deadline_exclusive = original_end(reference.reservation, deadline_exclusive, state.qf1_deferred_award_window(claim))?;
+        if daa >= deadline_exclusive {
+            return Ok(None);
+        }
         let history = HistoryWork::for_minimal_original_v2(state, claim, &original, &close)
             .map_err(history_error)?
             .ok_or_else(|| invalid("missing award history"))?;
@@ -76,7 +89,10 @@ impl AwardWorkV1 {
             &original,
             &disclosure[qf1_work_carrier::TAG.len()..],
         )
-        .map_err(|e| io::Error::other(format!("selected award disclosure: {e:?}")))?
+        .map_err(|e| match e {
+            NativeDecodeErrorV1::Resource(e) => io::Error::new(io::ErrorKind::WouldBlock, e.to_string()),
+            NativeDecodeErrorV1::Decode(e) => io::Error::new(io::ErrorKind::InvalidData, format!("selected award disclosure: {e:?}")),
+        })?
         .key();
         if work != source.subject.work_key || state.moe3_work_consumed(work) {
             return Err(invalid("award changes or repeats the selected Final work"));
@@ -93,6 +109,15 @@ impl AwardWorkV1 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn award_cannot_outlive_either_original_deadline_or_borrow_a_sibling_window() {
+        let h = Hash64::from_u64_word;
+        assert_eq!(original_end(h(1), 12, None).unwrap(), 12);
+        assert_eq!(original_end(h(1), 12, Some((h(1), 9))).unwrap(), 9);
+        assert_eq!(original_end(h(1), 12, Some((h(1), 13))).unwrap(), 12);
+        assert!(original_end(h(1), 12, Some((h(2), 9))).is_err());
+    }
 
     #[test]
     fn missing_selected_job_cannot_trigger_history_or_source_requests() {
