@@ -145,6 +145,26 @@ pub(crate) fn lock(rows: &[Entry], seats: &[CommonRoleSeat; 4]) -> io::Result<[H
     Ok(result)
 }
 
+/// Reopen an intent-bound election for local signing or observation.
+/// A missing lock must not select the earlier sequential KEY workflow.
+/// The lock is derived in election order, not roster order. It grants
+/// neither a signature nor a replacement for a missing selected receipt.
+pub fn verify_elected_lock(state: &PalwChainStateV2, selected: &super::CommonRoleAssignment) -> io::Result<()> {
+    let rows = state.tb1_role_intents(selected.round)?.ok_or_else(invalid)?;
+    verify_lock(&rows, &selected.seats, state.tb1_role_key_lock(selected.freeze)?)
+}
+
+fn verify_lock(rows: &[Entry], seats: &[CommonRoleSeat; 4], saved: Option<[Hash64; 4]>) -> io::Result<()> {
+    let saved = saved.ok_or_else(invalid)?;
+    if rows.windows(2).any(|w| w[0].operator() >= w[1].operator())
+        || seats.iter().enumerate().any(|(i, s)| seats[..i].iter().any(|p| p.operator == s.operator || p.bond == s.bond))
+        || lock(rows, seats)? != saved
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 pub struct Verified {
     parent: Hash64,
@@ -491,6 +511,29 @@ mod tests {
             keys: [id(4 * n), id(4 * n + 1), id(4 * n + 2), id(4 * n + 3)],
             withdrawn: false,
         }
+    }
+
+    #[test]
+    fn elected_lock_reopens_only_the_original_four_live_consents_in_draw_order() {
+        let mut rows = [row(1), row(2), row(3), row(4), row(5)];
+        let seats = [3, 1, 4, 0].map(|i| rows[i].participant);
+        let saved = lock(&rows, &seats).unwrap();
+        verify_lock(&rows, &seats, Some(saved)).unwrap();
+        assert!(verify_lock(&rows, &seats, None).is_err());
+        assert!(verify_lock(&rows[..4], &seats, Some(saved)).is_err());
+        let mut swapped = saved;
+        swapped.swap(0, 1);
+        assert!(verify_lock(&rows, &seats, Some(swapped)).is_err());
+        for purpose in 0..4 {
+            let old = rows[1].keys[purpose];
+            rows[1].keys[purpose] = id(1000);
+            assert!(verify_lock(&rows, &seats, Some(saved)).is_err());
+            rows[1].keys[purpose] = old;
+        }
+        rows[2].withdrawn = true;
+        verify_lock(&rows, &seats, Some(saved)).unwrap();
+        rows[1].withdrawn = true;
+        assert!(verify_lock(&rows, &seats, Some(saved)).is_err());
     }
 
     #[test]

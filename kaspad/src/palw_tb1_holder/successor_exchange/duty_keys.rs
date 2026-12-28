@@ -401,7 +401,7 @@ impl Worker {
             }
             checked = Some(None);
             let Some(generation) = self.permitted_generation(state, next)? else { return Ok(()); };
-            self.check_generation(state, epoch.assignment, next, selected.block)?;
+            self.check_generation(state, epoch.assignment, &selected)?;
             let mut bindings = Vec::with_capacity(4);
             for (i, elected) in selected.seats.iter().enumerate() {
                 let (binding, _, _) = selected_binding(state, next, i as u8)?.ok_or(io::ErrorKind::WouldBlock)?;
@@ -530,7 +530,7 @@ impl Worker {
             if state.tb1_cohort_successor(parent_authority)?.is_some() {
                 return Err(invalid("certified ROLE successor lacks its expected key binding"));
             }
-            self.check_generation(state, epoch.assignment, assignment, selected.block)?;
+            self.check_generation(state, epoch.assignment, &selected)?;
             end = self.binding_end(state, &epoch)?;
             use kaspa_consensus_core::palw_tb1::common_role::{RoleSource, handover::generation::edge_contract::anchor::role_lock};
             let source = RoleSource::Common(epoch);
@@ -637,7 +637,8 @@ impl Worker {
         }
         Ok(found)
     }
-    fn check_generation(&self, state: &PalwChainStateV2, predecessor: Hash64, assignment: Hash64, result: Hash64) -> io::Result<()> {
+    fn check_generation(&self, state: &PalwChainStateV2, predecessor: Hash64,
+        selected: &kaspa_consensus_core::palw_tb1::common_role::CommonRoleAssignment) -> io::Result<()> {
         if self.terms.version == 6 {
             let daa = state.last_point().ok_or(io::ErrorKind::WouldBlock)?.daa_score;
             let activation = self.params.isolated_gc2_profile_at(daa).and_then(|p| p.public_activation());
@@ -648,8 +649,11 @@ impl Worker {
         }
         if matches!(self.terms.version, 5 | 6) {
             let rules = self.params.palw_tb1_generation.ok_or(io::ErrorKind::WouldBlock)?;
-            let decision = state.tb1_generation_decision(assignment)?.ok_or(io::ErrorKind::WouldBlock)?;
-            if !decision.authorizes_successor(&rules, predecessor, result) {
+            let decision = state.tb1_generation_decision(selected.freeze)?.ok_or(io::ErrorKind::WouldBlock)?;
+            if rules.candidate_intent {
+                kaspa_consensus_core::palw_tb1::common_role::intent::verify_elected_lock(state, selected)?;
+            }
+            if !decision.authorizes_successor(&rules, predecessor, selected.block) {
                 return Err(invalid("successor mandate lacks its selected and funded ROLE generation"));
             }
         }
@@ -685,7 +689,7 @@ impl Worker {
         if selected.freeze != intent.assignment || selected.round != epoch.round_ref(RecoveryPurpose::Role) {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        self.check_generation(state, epoch.assignment, intent.assignment, selected.block)?;
+        self.check_generation(state, epoch.assignment, &selected)?;
         let elected = &selected.seats[usize::from(intent.seat)];
         if state.bond(&elected.bond).is_none_or(|b| b.operator_id != elected.operator || b.pubkey.as_slice() != self.keys[0]) {
             return Err(invalid("native ROLE selection lost the authorized owner"));

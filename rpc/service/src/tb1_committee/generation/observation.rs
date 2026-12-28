@@ -39,6 +39,9 @@ pub(crate) fn observed(params: &Params, state: &PalwChainStateV2, tip: Hash64, d
     let Some(selected) = state.tb1_common_role_assignment(serde_json::from_value(view["roleRound"].clone())?)? else {
         return Ok(view);
     };
+    if view["candidateIntentRequired"] == true {
+        kaspa_consensus_core::palw_tb1::common_role::intent::verify_elected_lock(state, &selected)?;
+    }
     let id = selected.freeze;
     let next = &mut view["successor"];
     if next["assignment"] != json!(id) {

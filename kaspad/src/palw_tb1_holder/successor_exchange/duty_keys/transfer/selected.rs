@@ -77,7 +77,7 @@ impl Authority {
             else {
                 return Ok(());
             };
-            worker.check_generation(state, epoch.assignment, selected.freeze, selected.block)?;
+            worker.check_generation(state, epoch.assignment, &selected)?;
             worker.check_duty(state, selected.freeze, seat, daa)?;
             Worker::binding_open(worker.binding_end(state, &epoch)?, daa, candidate)?;
             result = Some(Target::Elected(Seat {

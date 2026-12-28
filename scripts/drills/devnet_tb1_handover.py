@@ -29,17 +29,26 @@ def snapshot(view):
     end = nxt["certificateDeadlineExclusiveDaa"]
     require(count(end) and count(current["roleDeadlineExclusiveDaa"]) and 0 < end <= current["roleDeadlineExclusiveDaa"]
             and proof["certificateDeadlineExclusiveDaa"] == end and count(proof["certificateDeadlineExclusiveDaa"])
-            and proof["requiredKeys"] == 4 and proof["requiredPredecessorVotes"] == 3, "invalid authorization terms")
+            and count(proof["requiredKeys"]) and proof["requiredKeys"] == 4
+            and count(proof["requiredPredecessorVotes"]) and proof["requiredPredecessorVotes"] == 3, "invalid authorization terms")
     rows = proof["seats"]
     require(type(rows) is list and len(rows) == 4, "missing seat")
     accepted = {}
+    operators, bonds = set(), set()
     for seat, row in enumerate(rows):
         require(count(row["seat"]) and row["seat"] == seat and identity(row["operator"]), "wrong seat")
+        outpoint = row["bond"]
+        require(identity(outpoint["transactionId"]) and count(outpoint["index"]) and outpoint["index"] < 2**32,
+                "invalid elected bond")
+        bond = (outpoint["transactionId"], outpoint["index"])
+        require(row["operator"] not in operators and bond not in bonds, "reused elected operator or bond")
+        operators.add(row["operator"])
+        bonds.add(bond)
         if row["state"] == "SelectedAccepted":
             require(identity(row["block"]) and identity(row["commitment"]) and count(row["blueScore"])
                     and count(view["selectedTipBlueScore"]) and row["blueScore"] <= view["selectedTipBlueScore"],
                     "incomplete selected key")
-            accepted[seat] = (row["block"], row["commitment"])
+            accepted[seat] = (row["block"], row["commitment"], row["blueScore"])
         else:
             require(row["state"] == "NotSelected" and not {"block","commitment","blueScore"}.intersection(row),
                     "missing receipt cannot establish local signing state")
@@ -106,15 +115,20 @@ def review(index, linked):
                     "partial election did not stop safely")
         elif label == "signedRelay":
             seat = case["seat"]
+            receipt = case["selectedReceipt"]
             require(count(seat) and seat not in a["accepted"] and seat in b["accepted"]
+                    and receipt["assignment"] == b["lineage"][3] and count(receipt["seat"]) and receipt["seat"] == seat
+                    and receipt["block"] == b["accepted"][seat][0] and receipt["transactionId"] == case["relayedTx"]
                     and after["nowDaa"] < b["end"] and identity(case["originalCommitment"])
                     and b["accepted"][seat][1] == case["originalCommitment"]
                     and case["signedTx"] == case["relayedTx"] and identity(case["signedTx"])
                     and count(case["ownerSignatures"]) and count(case["selectedPayments"])
                     and case["ownerSignatures"] == case["selectedPayments"] == 1, "unmatched relay")
         elif label == "startReplica":
-            require(a["certified"] and b["certified"] and before["currentGeneration"]["successor"]["certificateBlock"]
-                    == after["currentGeneration"]["successor"]["certificateBlock"]
+            first, last = (v["currentGeneration"]["successor"] for v in (before, after))
+            require(a["certified"] and b["certified"] and first["certificateBlock"] == last["certificateBlock"]
+                    and first["authority"] == last["authority"]
+                    and first["keyRegistration"]["predecessorVoters"] == last["keyRegistration"]["predecessorVoters"]
                     and all(count(case[k]) for k in ("normalStarts","recoveryStarts"))
                     and case["normalStarts"] + case["recoveryStarts"] == 1, "restart right not consumed once")
             started = case["started"]

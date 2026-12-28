@@ -3223,10 +3223,23 @@ impl ConsensusApi for Consensus {
                 let Some(point) = state.last_point() else { return Ok(None) };
                 let role = kaspa_consensus_core::palw_tb1::vss_public::successor_ready::common_round_ref(
                     assignment, Role);
-                let decision = match state.tb1_common_role_assignment(role)? {
-                    Some(selected) => state.tb1_generation_decision(selected.freeze)?,
-                    None => return Ok(None),
-                };
+                let Some(elected) = state.tb1_common_role_assignment(role)? else { return Ok(None) };
+                let decision = state.tb1_generation_decision(elected.freeze)?;
+                if let Some(rules) = self.config.params.palw_tb1_generation.filter(|r| r.candidate_intent && point.daa_score >= r.activation_daa) {
+                    use kaspa_consensus_core::palw_tb1::common_role::{intent, handover::generation::key_intake};
+                    let (required, _) = intent::selected_status(&self.config.params, state, role)?;
+                    if required.ok_or(ErrorKind::WouldBlock)? {
+                        intent::verify_elected_lock(state, &elected)?;
+                        if !decision.as_ref().is_some_and(|d| d.authorizes_successor(&rules, assignment, elected.block)) {
+                            return Ok(None);
+                        }
+                        for seat in 0..4 {
+                            if key_intake::selected_binding(state, elected.freeze, seat)?.is_none() {
+                                return Ok(None);
+                            }
+                        }
+                    }
+                }
                 let opening = if let Some(decision) = decision {
                     if initial_opening.is_some() { return Err(Error::other("fixed schedule conflicts with generation rule")); }
                     decision.opening()?.clone()

@@ -12,7 +12,7 @@ def h(i):
 
 
 def view(n, daa, *, certified=False, exhausted=False):
-    seats = [dict(seat=i, operator=h(i+1), bond={"index":i}, state="NotSelected") for i in range(4)]
+    seats = [dict(seat=i, operator=h(i+1), bond={"transactionId":h(63),"index":i}, state="NotSelected") for i in range(4)]
     for i in range(n):
         seats[i].update(state="SelectedAccepted", block=h(20+i), commitment=h(40+i), blueScore=i)
     hold = dict(state="NoActiveHold")
@@ -42,6 +42,7 @@ def fixture():
         "oneKey":dict(before=view(1,40), after=view(1,50), newStarts=0, obligationsRetained=True),
         "threeKeys":dict(before=view(3,40), after=view(3,50), newStarts=0, obligationsRetained=True),
         "signedRelay":dict(before=view(3,40), after=view(4,49), seat=3, originalCommitment=h(43), signedTx=h(72),
+                           selectedReceipt=dict(assignment=h(10), seat=3, block=h(23), transactionId=h(72)),
                            relayedTx=h(72), ownerSignatures=1, selectedPayments=1),
         "startReplica":dict(before=view(4,44,certified=True), after=view(4,49,certified=True),
                             normalStarts=0, recoveryStarts=1, started=dict(assignment=h(10), startBlock=h(13), authority=h(12)),
@@ -78,6 +79,32 @@ class Evidence(unittest.TestCase):
             snapshot(row)
         with self.assertRaises(ValueError):
             snapshot(view(3,41,certified=True))
+
+    def test_duplicate_election_or_inconsistent_selected_receipt(self):
+        for field in ("bond", "operator"):
+            row = view(3,41)
+            seats = row["currentGeneration"]["successor"]["keyRegistration"]["seats"]
+            seats[1][field] = seats[0][field]
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                snapshot(row)
+        for field, value in (("transactionId",h(74)), ("block",h(22)), ("assignment",h(8)), ("seat",2)):
+            index, cases = fixture()
+            cases["signedRelay.json"]["selectedReceipt"][field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                review(index, cases.__getitem__)
+
+    def test_same_certificate_retains_its_authority_voters_and_key_points(self):
+        for field in ("authority", "voters", "blue"):
+            index, cases = fixture()
+            nxt = cases["startReplica.json"]["before"]["currentGeneration"]["successor"]
+            if field == "authority":
+                nxt["authority"] = h(92)
+            elif field == "voters":
+                nxt["keyRegistration"]["predecessorVoters"] = [0,1,3]
+            else:
+                nxt["keyRegistration"]["seats"][2]["blueScore"] += 1
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                review(index, cases.__getitem__)
 
     def test_reject_each_unsafe_branch(self):
         index, cases = fixture()

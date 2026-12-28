@@ -67,12 +67,11 @@ impl Worker {
         if selected.round != round || selected.freeze != assignment || selected.block == certificate {
             return Err(invalid("incoming ROLE result differs from its certified successor"));
         }
-        self.check_generation(state, epoch.assignment, assignment, selected.block)?;
+        self.check_generation(state, epoch.assignment, &selected)?;
         let mut bindings = Vec::with_capacity(4);
         let mut blocks = [Hash64::default(); 4];
         for (seat, elected) in selected.seats.iter().enumerate() {
-            let row = state.tb1_common_duty_keys(assignment, seat as u8)?.ok_or(io::ErrorKind::WouldBlock)?;
-            let (block, blue) = state.tb1_common_key_point(assignment, seat as u8)?.ok_or(io::ErrorKind::WouldBlock)?;
+            let (row, block, blue) = selected_binding(state, assignment, seat as u8)?.ok_or(io::ErrorKind::WouldBlock)?;
             if row.operator != elected.operator
                 || row.bond != elected.bond
                 || blue > point.blue_score
