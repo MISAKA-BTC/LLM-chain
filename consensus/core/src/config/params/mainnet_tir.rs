@@ -1,7 +1,9 @@
 //! Genesis TIR admission for a newly pinned, funded Mainnet card.
 //! The shipping binary fixes the class openings independently of the P2
 //! work inventory. There is no runtime catalog or governance override.
-use super::{NetworkId, NetworkType, Params};
+use super::{NetworkId, Params};
+#[cfg(test)]
+use super::NetworkType;
 use crate::{
     Hash64,
     palw_mode_v2::{PalwClassCatalogV2, PalwConsensusMode, PalwConsensusParamsV2, PalwModeV2Error as Error},
@@ -21,6 +23,13 @@ use std::sync::Arc;
 // A future release must supply all pins together. The existing chain has no such card.
 // All policy values below come from the release, never from a P2 overlay.
 pub(super) const PINNED: Option<Catalog<'static>> = None;
+const T13: Option<Catalog<'static>> = None;
+
+pub(super) fn catalog(p: &Params) -> Option<Catalog<'static>> {
+    if p.net.is_mainnet() { PINNED }
+    else if p.uses_genesis_contract() { T13.filter(|catalog| catalog.genesis == p.genesis.hash) }
+    else { None }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Catalog<'a> {
@@ -92,7 +101,7 @@ impl Catalog<'_> {
     // computes signature contexts, escrow and state mirrors.
     pub(super) fn prepare_base(&self, p: &mut Params) -> Result<(), Error> {
         let at = super::ForkActivation::always();
-        if p.net != NetworkId::new(NetworkType::Mainnet)
+        if !p.uses_genesis_contract()
             || [self.tir.activation, self.floor.activation, self.lane.activation, self.payout.activation].iter().any(|a| *a != at)
             || self.settled_anchor_depth == 0
             || matches!(self.container_daa, 0 | u64::MAX)
@@ -139,7 +148,7 @@ impl Catalog<'_> {
     }
 
     pub(super) fn install_service(&self, p: &mut Params) -> Result<(), Error> {
-        if p.genesis.hash != self.genesis || p.net != NetworkId::new(NetworkType::Mainnet) {
+        if p.genesis.hash != self.genesis || !p.uses_genesis_contract() {
             return Err(Error::Invalid("Mainnet service terms require their pinned genesis"));
         }
         if p.palw_bond_budget_v1.as_ref().is_some_and(|configured| configured != self.budget)
@@ -187,7 +196,7 @@ impl Catalog<'_> {
             return Err(Error::Invalid("Mainnet service terms differ from the release"));
         }
         let g = &p.genesis;
-        if p.net != NetworkId::new(NetworkType::Mainnet)
+        if !p.uses_genesis_contract()
             || g.daa_score != 0
             || self.genesis == Hash64::default()
             || g.hash != self.genesis
@@ -328,17 +337,17 @@ pub(super) fn validate(p: &Params, bundle: &PalwConsensusParamsV2) -> Result<(),
     // the TIR catalog or the governance schedule.
     if !palw_genesis_registers_tir_class_v1(bundle)
         && p.palw_genesis_work_v1.is_none()
-        && !(PINNED.is_some() && p.autonomous_model_governance_at(u64::MAX))
+        && !(catalog(p).is_some() && p.autonomous_model_governance_at(u64::MAX))
     {
         return Ok(());
     }
-    PINNED.ok_or(Error::Invalid("no authenticated Mainnet genesis TIR catalog"))?.verified_work(p, bundle)?;
+    catalog(p).ok_or(Error::Invalid("no authenticated Mainnet genesis TIR catalog"))?.verified_work(p, bundle)?;
     Ok(())
 }
 
 impl Params {
     pub(crate) fn mainnet_genesis_work_inventory(&self) -> Option<Arc<Vec<GenesisWorkV1>>> {
-        let card = PINNED?;
+        let card = catalog(self)?;
         let PalwConsensusMode::ConsensusV2(bundle) = &self.palw_consensus_mode else { return None };
         card.verified_work(self, bundle).ok().map(Arc::new)
     }

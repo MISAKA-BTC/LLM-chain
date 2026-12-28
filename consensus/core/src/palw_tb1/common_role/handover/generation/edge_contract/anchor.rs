@@ -898,6 +898,7 @@ impl Projection {
     }
 }
 pub mod initial;
+pub mod holder;
 
 impl AcceptedHandover {
     fn round_prefix(&self, purpose: RecoveryPurpose) -> sha3::Sha3_512 {
@@ -1025,6 +1026,17 @@ fn role_occupancy(
 pub fn from_selected(
     params: &Params, native: &dyn ConsensusApi, tip: Hash64, assignment: Hash64,
 ) -> io::Result<Option<Projection>> {
+    // Compatibility for callers asking specifically for the successor
+    // booking. A live G1 still owns its signed cuts, never a synthetic CHO.
+    Ok(match read_selected(params, native, tip, assignment, false)? {
+        Some(holder::Evidence::Successor(projection)) => Some(projection),
+        Some(holder::Evidence::Initial(..)) | None => None,
+    })
+}
+
+fn read_selected(
+    params: &Params, native: &dyn ConsensusApi, tip: Hash64, assignment: Hash64, require_live: bool,
+) -> io::Result<Option<holder::Evidence>> {
     use super::book::branch::{Branch, Prefix};
     let Some(rules) = params.palw_tb1_generation else { return Ok(None) };
     if rules.edge_commitments.is_none() { return Ok(None); }
@@ -1046,6 +1058,9 @@ pub fn from_selected(
                 rules.activation_daa, first.terms.valid_from_daa, first.terms.terms.service_until_exclusive,
                 state.last_point().ok_or_else(invalid)?.daa_score, state.tb1_current_common_handover()?.is_some(), first.block,
             )?;
+            if require_live && first.terms.valid_from_daa >= rules.activation_daa && live_initial.is_none() {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
             snapshot = Some(None);
             return Ok(());
         }
@@ -1068,7 +1083,8 @@ pub fn from_selected(
     })?;
     if stable(native, tip)? != epoch { return Err(io::ErrorKind::WouldBlock.into()); }
     if let Some(source) = live_initial {
-        initial::verify_live(params, native, tip, assignment, source, epoch)?;
+        let (receipt, keys) = initial::verify_live(params, native, tip, assignment, source, epoch)?;
+        return Ok(Some(holder::Evidence::Initial(receipt, keys)));
     }
     let Some((fields, base_edge, saved, terms, freeze, charge)) = snapshot.ok_or_else(invalid)? else { return Ok(None) };
     let (prior, funding, paid) = saved.replay_inputs(assignment.as_bytes(), terms)?;
@@ -1089,7 +1105,7 @@ pub fn from_selected(
         return Err(invalid());
     }
     projection.check_view(native)?;
-    Ok(Some(projection))
+    Ok(Some(holder::Evidence::Successor(projection)))
 }
 
 #[cfg(test)]

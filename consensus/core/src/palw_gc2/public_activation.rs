@@ -26,12 +26,19 @@ const MDC_DOMAIN: &[u8] = b"MISAKA/mainnet/TB1-GC2/public-activation/v4";
 const MAINNET_MAGIC: &[u8; 8] = b"MSKMNG03";
 const MAINNET_DOMAIN: &[u8] = b"MISAKA/mainnet/TB1-GC2/public-activation/v3";
 
+/// Select only the domain for this descriptor version. The caller still
+/// authenticates the full release (including the header and predecessor).
+pub fn genesis_contract_network(genesis: Hash64) -> NetworkId {
+    use crate::config::params::t13;
+    if t13::owns_genesis(genesis) { t13::NETWORK } else { NetworkId::new(NetworkType::Mainnet) }
+}
+
 /// The full network and authenticated Genesis are checked again against Params.
 /// No suffix, rehearsal Genesis or legacy T12 identifier selects this contract.
 pub(crate) fn mainnet_scope(network: Hash64, genesis: Hash64) -> bool {
     genesis != Hash64::default() && genesis != PALW_T12_GENESIS.hash
         && network == crate::palw_attempt_v2::palw_network_domain_v2_for(
-            NetworkId::new(NetworkType::Mainnet).to_string().as_bytes(), Some(genesis))
+            genesis_contract_network(genesis).to_string().as_bytes(), Some(genesis))
 }
 
 const MAGIC_V2: &[u8; 8] = b"MSKT12G2";
@@ -301,7 +308,7 @@ impl PublicActivationV1 {
     /// by silently clearing unrelated future schedules or trying fallback IDs.
     pub fn validate_against_base(&self, base: &Params) -> Result<(), ProfileError> {
         self.validate()?;
-        let network = if self.is_mainnet() { NetworkId::new(NetworkType::Mainnet) } else { NetworkId::with_suffix(NetworkType::Testnet, 12) };
+        let network = if self.is_mainnet() { genesis_contract_network(self.manifest.genesis) } else { NetworkId::with_suffix(NetworkType::Testnet, 12) };
         if base.net != network
             || (self.is_mainnet() && (base.palw_public_court.is_none()
                 || base.mainnet_tb1_generation_profile_at(self.manifest.bootstrap.daa_score).is_none()))

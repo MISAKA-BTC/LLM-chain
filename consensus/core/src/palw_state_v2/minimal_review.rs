@@ -148,9 +148,9 @@ impl PalwChainStateV2 {
     }
     pub fn minimal_review_signed_approval(&self, claim: Hash64, role: ReviewRoleV1) -> io::Result<Option<Vec<u8>>> {
         let Some(route) = &self.kernel_route else { return Ok(None); };
-        let Some(row): Option<ReplayRecord> = read(route,role_key(REPLAY,claim,role))? else { return Ok(None); };
-        if row.claim != claim || row.role != role { return Err(invalid("review approval row changes signer role")); }
-        Ok(Some(row.signed))
+        if !route.aux.contains_key(&(TABLE, role_key(REPLAY, claim, role))) { return Ok(None); }
+        let work = self.minimal_work_record(claim)?.ok_or_else(|| invalid("review approval lost native work"))?;
+        Ok(Some(retained_replay(route, &work, role)?.1.signed))
     }
     pub fn verified_minimal_approval(&self, claim: Hash64) -> io::Result<Option<VerifiedMinimalApprovalV1>> {
         let Some(route) = &self.kernel_route else { return Ok(None); };
@@ -165,35 +165,46 @@ impl PalwChainStateV2 {
     }
 }
 
-/// CURRENT points to the last funded replacement, even after the duty is
-/// closed. Neither a superseded signature nor the clock of a different lot
-/// can stand in for the replay accepted by the selected history.
+/// The worker, RPC and provisional receipt must agree on the last funded
+/// replacement even after closure. Never report a stale reply from a
+/// previous lot as the response of a different or newly assigned seat.
+fn retained_replay(
+    route: &PalwKernelRouteStateV1, work: &ReviewRecord, role: ReviewRoleV1,
+) -> io::Result<(AllocationRecord, ReplayRecord)> {
+    let claim = work.set.source.claim;
+    let id: Hash64 = read(route, role_key(CURRENT, claim, role))?
+        .ok_or_else(|| invalid("missing current replay allocation"))?;
+    let seat: AllocationRecord = read(route, key(ALLOCATION, id))?
+        .ok_or_else(|| invalid("missing funded replay allocation"))?;
+    let replay: ReplayRecord = read(route, role_key(REPLAY, claim, role))?
+        .ok_or_else(|| invalid("missing accepted replay"))?;
+    let end = full_response_end(seat.allocated_ms, work.set.policy.response_timeout_ms, work.set.original_deadline_ms)
+        .ok_or_else(|| invalid("retained seat lacks its full original response window"))?;
+    if seat.lease != work.lease || seat.allocation.id() != id
+        || seat.allocation.claim != claim || seat.allocation.role != role
+        || seat.allocation.candidate_set != work.set.id()
+        || seat.allocation.original_deadline_ms != work.set.original_deadline_ms
+        || seat.allocation.original_deadline_daa != work.set.original_deadline_daa
+        || seat.allocated_ms < work.frozen_clock_ms
+        || replay.claim != claim || replay.role != role || replay.lease != work.lease || replay.allocation != id
+        || !validation::prior_step(seat.allocation.accepted, seat.allocated_ms, replay.accepted, replay.accepted_ms)
+        || replay.accepted_ms >= end || replay.accepted.daa_score > work.set.original_deadline_daa
+    {
+        return Err(invalid("replay does not match its original selected seat and response window"));
+    }
+    Ok((seat, replay))
+}
+
 fn retained_pair(
     route: &PalwKernelRouteStateV1,
     work: &ReviewRecord,
     accepted: PalwBlockContextV2,
     clock_ms: u64,
 ) -> io::Result<([MinimalAllocationV1; 2], [Vec<u8>; 2])> {
-    let claim = work.set.source.claim;
     let load = |role| -> io::Result<(AllocationRecord, ReplayRecord)> {
-        let id: Hash64 = read(route, role_key(CURRENT, claim, role))?
-            .ok_or_else(|| invalid("missing current replay allocation"))?;
-        let seat: AllocationRecord = read(route, key(ALLOCATION, id))?
-            .ok_or_else(|| invalid("missing funded replay allocation"))?;
-        let replay: ReplayRecord = read(route, role_key(REPLAY, claim, role))?
-            .ok_or_else(|| invalid("missing accepted replay"))?;
-        let end = seat.allocated_ms.checked_add(work.set.policy.response_timeout_ms)
-            .ok_or_else(|| invalid("replay deadline overflow"))?;
-        if seat.lease != work.lease || seat.allocation.id() != id
-            || seat.allocation.claim != claim || seat.allocation.role != role
-            || seat.allocated_ms < work.frozen_clock_ms
-            || replay.claim != claim || replay.role != role || replay.lease != work.lease || replay.allocation != id
-            || !validation::prior_step(seat.allocation.accepted, seat.allocated_ms, replay.accepted, replay.accepted_ms)
-            || replay.accepted_ms >= end || replay.accepted_ms >= work.set.original_deadline_ms
-            || replay.accepted.daa_score > work.set.original_deadline_daa
-            || !validation::prior_step(replay.accepted, replay.accepted_ms, accepted, clock_ms)
-        {
-            return Err(invalid("replay does not match its original selected seat and response window"));
+        let (seat, replay) = retained_replay(route, work, role)?;
+        if !validation::prior_step(replay.accepted, replay.accepted_ms, accepted, clock_ms) {
+            return Err(invalid("provisional approval must follow the accepted replay"));
         }
         Ok((seat, replay))
     };
@@ -239,23 +250,36 @@ pub(in crate::palw_state_v2) use snapshot::{retain_candidate_snapshot,candidate_
 mod admission;
 mod window;
 
-pub(super) fn review_fits(
-    lease_version: u16, policy: &MinimalReviewPolicyV1, freeze_ms: u64, deadline_ms: u64, daa: u64, deadline_daa: u64,
-) -> bool {
-    let window = window::ReviewWindow {
+/// Seats own [actual start, end). Never charge a lot when the original
+/// cutoff would trim its response, even if the nominal slot would fit.
+pub(crate) fn full_response_end(start: u64, width: u64, deadline: u64) -> Option<u64> {
+    start.checked_add(width).filter(|&end| start < end && end <= deadline)
+}
+
+fn review_window(policy: &MinimalReviewPolicyV1) -> window::ReviewWindow {
+    window::ReviewWindow {
         certificate_ms: policy.randomness.certificate_end_ms,
         response_ms: policy.response_timeout_ms,
         replacements: policy.max_replacements,
         startup_ms: policy.supply.startup_timeout_ms,
-    };
-    window.fits(crate::palw_fast_final600::cycle::CycleLeaseV1::resident_version(lease_version), freeze_ms, deadline_ms, daa, deadline_daa)
+    }
+}
+
+pub(crate) fn review_supply_end(policy: &MinimalReviewPolicyV1, freeze_ms: u64) -> Option<u64> {
+    review_window(policy).supply_end(freeze_ms)
+}
+
+pub(super) fn review_fits(
+    lease_version: u16, policy: &MinimalReviewPolicyV1, freeze_ms: u64, deadline_ms: u64, daa: u64, deadline_daa: u64,
+) -> bool {
+    review_window(policy).fits(crate::palw_fast_final600::cycle::CycleLeaseV1::resident_version(lease_version), freeze_ms, deadline_ms, daa, deadline_daa)
 }
 
 pub use admission::verify_admission;
 pub(in crate::palw_state_v2) use admission::{bind,advance,active_load};
 mod validation;
 use validation::{validate_work,validate_allocation};
-pub(super) use validation::{check_delta,validate_restored_state,finish_delta,point_at_or_before,restored_pointer_count};
+pub(super) use validation::{check_parent,check_delta,validate_restored_state,finish_delta,point_at_or_before,restored_pointer_count};
 pub use validation::retained_bytes;
 pub(crate) use validation::scan_row;
 

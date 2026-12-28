@@ -15,6 +15,7 @@ pub fn derive_candidate_snapshot(
     if offer.profile != lease.profile.id() || offer.network != lease.profile.network
         || params.palw_fast_final600_at(parent.daa_score).map(|p| p.id()) != Some(offer.profile)
         || offer.source_anchor != parent.block || terms.snapshot_parent != parent.block
+        || !lease.review_window_possible(offer, parent.daa_score)?
         || terms.original_deadline_daa > offer.job.quote.deadline
         || terms.original_deadline_daa >= lease.lease.original_evidence_until_exclusive_daa
         || lease.profile.court.stages(terms.original_deadline_ms).map_err(invalid)?.inclusion_end_ms > lease.lease.coverage_until_ms

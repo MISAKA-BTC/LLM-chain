@@ -597,3 +597,20 @@ fn admitted_class_scope_is_explicit_and_cycle_keeps_its_concrete_class() {
     incomplete.job_class = incomplete.admitted_classes_policy_id();
     assert!(!incomplete.permits_job_class(h(902)));
 }
+
+#[test]
+fn native_activation_accounts_for_both_roles_and_every_replacement_before_supply() {
+    let mut p = profile();
+    let mut review = p.review.unwrap();
+    review.max_replacements = 1;
+    // Either role alone fits, but not both complete sequences.
+    review.response_timeout_ms = u64::MAX / 3;
+    p.review = Some(review);
+    assert!(native_activation_ready(&p).is_err());
+    review.max_replacements = 0;
+    p.review = Some(review);
+    assert!(native_activation_ready(&p).is_ok());
+    review.response_timeout_ms = u64::MAX / 2;
+    p.review = Some(review);
+    assert!(native_activation_ready(&p).is_err());
+}

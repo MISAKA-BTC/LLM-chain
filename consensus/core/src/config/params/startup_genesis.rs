@@ -25,8 +25,10 @@ fn bond(net: NetworkId, card: &Card) -> Bond {
     }
 }
 
-fn funding(net: NetworkId, cards: &[Card], amount: Option<u64>) -> Result<(Vec<Bond>, UtxoCollection), String> {
-    let outputs = checked_mainnet_premine(net, cards, amount)?;
+pub(super) fn funding(net: NetworkId, cards: &[Card], amount: Option<u64>) -> Result<(Vec<Bond>, UtxoCollection), String> {
+    let outputs = if net == super::t13::NETWORK {
+        checked_t13_premine(super::t13::approved()?)?
+    } else { checked_mainnet_premine(net, cards, amount)? };
     let mut keys = HashSet::new();
     let mut bonds = Vec::with_capacity(cards.len());
     for card in cards {
@@ -44,6 +46,7 @@ fn funding(net: NetworkId, cards: &[Card], amount: Option<u64>) -> Result<(Vec<B
         let reused_test_key = PALW_RC_GENESIS_BONDS
             .iter()
             .chain(PALW_T12_GENESIS_BONDS)
+            .chain(PALW_MAINNET_GENESIS_BONDS.iter().filter(|_| net == super::t13::NETWORK))
             .any(|test| [card.bond_pubkey, card.operator_pubkey].iter().any(|&k| k == test.bond_pubkey || k == test.operator_pubkey));
         // The Devnet registry is reproducible from public seeds. Do not
         // allow one of those owners to control Mainnet funds or duties.
@@ -66,8 +69,11 @@ pub(super) fn mainnet_funding(base: &Params, cards: &[Card]) -> Result<(Vec<Bond
 /// Preserve the per-claim floor computed by the ordinary bundle builder.
 /// The Mainnet registry locks the whole approved output, including any
 /// headroom needed for the registered classes and duties.
-pub(super) fn bind_mainnet_collateral(bundle: &mut PalwConsensusParamsV2) -> Result<(), PalwModeV2Error> {
-    let Some(approved) = PALW_MAINNET_GENESIS_BOND_COLLATERAL_SOMPI else { return Ok(()) };
+pub(super) fn bind_collateral(base: &Params, bundle: &mut PalwConsensusParamsV2) -> Result<(), PalwModeV2Error> {
+    let approved = if base.net == super::t13::NETWORK {
+        super::t13::APPROVED.and_then(|r| r.collateral)
+    } else { PALW_MAINNET_GENESIS_BOND_COLLATERAL_SOMPI };
+    let Some(approved) = approved else { return Ok(()) };
     for object in &mut bundle.genesis_objects {
         if let Object::BondRegistered { collateral, .. } = object {
             if *collateral > approved {
@@ -140,7 +146,7 @@ fn verify_outputs(p: &Params, outputs: &UtxoCollection, expected: &[Bond]) -> Re
                 || stake.script_public_key != main.script_public_key
                 || *collateral == 0
                 || *collateral > stake.amount
-                || (p.net.is_mainnet() && *collateral != stake.amount)
+                || (p.uses_genesis_contract() && *collateral != stake.amount)
                 || float.amount != PALW_RC_BOND_FEE_FLOAT_SOMPI
                 || p2pkh_mldsa87_payload(&float.script_public_key) != Some(*payout_payload)
             {
@@ -175,6 +181,12 @@ pub fn verify_shipped(p: &Params) -> Result<(), String> {
             }
             let (bonds, rows) = mainnet_funding(p, PALW_MAINNET_GENESIS_BONDS)?;
             (GENESIS, bonds, rows)
+        }
+        (NetworkType::Testnet, Some(13)) => {
+            let r = super::t13::approved()?;
+            if !super::t13::owns_genesis(p.genesis.hash) { return Err("unapproved T13 Genesis".into()); }
+            let (bonds, outputs) = funding(p.net, r.bonds, r.collateral)?;
+            ((r.base)().genesis, bonds, outputs)
         }
         (NetworkType::Testnet, Some(11 | 12)) => {
             let (pin, cards) = if p.net.suffix == Some(11) {

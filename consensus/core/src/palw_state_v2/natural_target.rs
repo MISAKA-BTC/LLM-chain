@@ -89,7 +89,9 @@ impl PalwChainStateV2 {
             return Err(invalid("current native target observation is incomplete or at capacity"));
         }
         let s=self.natural_target_snapshot(w.snapshot)?.ok_or_else(||invalid("target snapshot missing"))?;
-        if s.profile!=profile.id()||Some(s.policy)!=profile.retarget {
+        let tip = self.last_point().ok_or_else(|| invalid("target admission lacks selected point"))?;
+        if !super::minimal_review::point_at_or_before(s.accepted, *tip)
+            ||s.profile!=profile.id()||Some(s.policy)!=profile.retarget {
             return Err(invalid("current target differs from the requested native profile"));
         }
         if s.target==[0;32] {return Err(invalid("zero target stops new trials"));}
@@ -121,9 +123,6 @@ impl PalwChainStateV2 {
             return Err(invalid("economic quote does not use the authenticated budget source"));
         }
         let s=self.current_fast_job_snapshot_for_admission(&profile)?;
-        if s.profile!=profile.id()||s.accepted.daa_score>parent.daa_score||s.accepted.blue_score>parent.blue_score {
-            return Err(invalid("target snapshot is not an ancestor of the registration state"));
-        }
         let model=self.verified_model_work(params,job.class_id,job.accepted_model,daa)?
             .ok_or_else(||invalid("no currently accepted model CCU generation"))?;
         let m=model.model();
@@ -164,8 +163,8 @@ impl PalwChainStateV2 {
         let snapshot=self.natural_target_snapshot(terms.target_snapshot)?
             .ok_or_else(||invalid("accepted Job lost its original target snapshot"))?;
         if snapshot.profile!=profile.id()||Some(snapshot.policy)!=profile.retarget
-            ||snapshot.target!=terms.global_target||snapshot.accepted.daa_score>accepted.daa_score
-            ||snapshot.accepted.blue_score>accepted.blue_score||snapshot.accepted.block==accepted.block {
+            ||snapshot.target!=terms.global_target||snapshot.accepted.block==accepted.block
+            ||!super::minimal_review::point_at_or_before(snapshot.accepted, accepted) {
             return Err(invalid("Job target snapshot is not from its original selected history"));
         }
         if let Some(row) = self.genesis_work(job.class_id)? && row.id() == job.accepted_model
@@ -418,7 +417,7 @@ pub(super) fn validate_state(state:&PalwChainStateV2)->io::Result<()> {
         let s:NativeTargetSnapshotV1=borsh::from_slice(raw)?;
         if key(s.id())!=*k||s.version!=1||s.profile!=w.profile.id()||s.policy!=policy
             ||s.accepted.block==Hash64::default()||s.completed_winners.len()>policy.max_winners_per_window as usize
-            ||s.accepted.blue_score>tip.blue_score||s.accepted.daa_score>tip.daa_score||s.opened_ms>w.last_clock_ms
+            ||!super::minimal_review::point_at_or_before(s.accepted, *tip)||s.opened_ms>w.last_clock_ms
             ||(s.accepted.block==cursor_block&&s.opened_ms!=w.last_clock_ms)
             ||snapshots.insert(s.sequence,s).is_some(){return Err(invalid("invalid or duplicate target snapshot"));}
         if snapshots.len()>policy.max_retained_snapshots as usize {return Err(invalid("target history exceeds profile capacity"));}
@@ -532,7 +531,8 @@ pub(super) fn check_delta(state:&PalwChainStateV2,delta:&PalwStateDeltaV2)->Resu
             let previous=state.natural_target_snapshot(before.snapshot).map_err(|_|INVALID)?.ok_or(INVALID)?;
             if snapshot.previous!=Some(before.snapshot)||snapshot.sequence!=previous.sequence.checked_add(1).ok_or(INVALID)?
                 ||snapshot.completed_winners!=before.winners.values().cloned().collect::<Vec<_>>()
-                ||snapshot.accepted.blue_score<=previous.accepted.blue_score||snapshot.opened_ms<=before.last_clock_ms {
+                ||snapshot.accepted.block==previous.accepted.block||snapshot.opened_ms<=before.last_clock_ms
+                ||!super::minimal_review::point_at_or_before(previous.accepted, snapshot.accepted) {
                 return Err(INVALID);
             }
             let duration=snapshot.opened_ms.checked_sub(previous.opened_ms).ok_or(INVALID)?;

@@ -145,7 +145,7 @@ impl VirtualStateProcessor {
             _ => return Err(ErrorKind::Unsupported.into()),
         };
         let profile = params.isolated_gc2_profile_at(state.daa_score).ok_or(ErrorKind::Unsupported)?;
-        let approved_mainnet = params.net.is_mainnet() && profile.public_activation().is_some_and(|p| p.is_mainnet());
+        let approved_mainnet = params.uses_genesis_contract() && profile.public_activation().is_some_and(|p| p.is_mainnet());
         if !(params.is_paid_devnet() || approved_mainnet) || profile.manifest().version != 2 {
             return Err(ErrorKind::Unsupported.into());
         }

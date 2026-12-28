@@ -13,6 +13,12 @@ use crate::{
 };
 
 pub(super) const APPROVED: Option<Protocol> = None;
+const T13: Option<Protocol> = None;
+
+pub(super) fn protocol_for(p: &Params) -> Option<Protocol> {
+    let card = if p.net.is_mainnet() { APPROVED } else if p.uses_genesis_contract() { T13 } else { None };
+    card.filter(|release| release.genesis == p.genesis.hash)
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Protocol {
@@ -41,25 +47,25 @@ pub(super) struct Protocol {
 // The normal admission functions below still verify evidence and measurements.
 impl Params {
     fn mainnet_protocol(&self) -> Option<Protocol> {
-        APPROVED.filter(|release| release.genesis == self.genesis.hash)
+        protocol_for(self)
     }
 
     pub(crate) fn g14_arming_records(&self) -> &'static [PalwG14ArmingRecordV1] {
-        if !self.net.is_mainnet() {
+        if !self.uses_genesis_contract() {
             return crate::palw_g14_gates_v1::PALW_G14_ARMING_RECORDS_V1;
         }
         self.mainnet_protocol().map_or(&[], |release| release.g14_records)
     }
 
     pub(crate) fn kernel_arming_records(&self) -> &'static [PalwKernelRouteArmingRecordV1] {
-        if !self.net.is_mainnet() {
+        if !self.uses_genesis_contract() {
             return crate::palw_kernel_route_arming_v1::PALW_KERNEL_ROUTE_ARMING_RECORDS_V1;
         }
         self.mainnet_protocol().map_or(&[], |release| release.kernel_records)
     }
 
     pub(crate) fn certification_arming_records(&self) -> &'static [PalwRfc0018ArmingRecordV1] {
-        if !self.net.is_mainnet() {
+        if !self.uses_genesis_contract() {
             return crate::palw_rfc0018_v1::PALW_RFC0018_ARMING_RECORDS_V1;
         }
         self.mainnet_protocol().map_or(&[], |release| release.certification_records)
@@ -81,7 +87,7 @@ fn check_review_set<T, F: Eq>(p: &Params, records: &[T], key: impl Fn(&T) -> (F,
 
 impl Protocol {
     pub(super) fn install(&self, p: &mut Params, governance: ModelGovernanceProfile) -> Result<(), String> {
-        if !p.net.is_mainnet()
+        if !p.uses_genesis_contract()
             || self.genesis != p.genesis.hash
             || p.genesis.daa_score != 0
             || governance.full_protocol_daa != governance.activation_daa
@@ -172,13 +178,17 @@ pub fn mainnet_paid_payload(
     paid: &PaidTb1Profile,
     governance: ModelGovernanceProfile,
 ) -> Result<Vec<u8>, String> {
+    paid_payload(crate::config::genesis::MAINNET_COINBASE_PREFIX, first, paid, governance)
+}
+
+fn paid_payload(prefix: &[u8], first: &first_lead::Policy, paid: &PaidTb1Profile, governance: ModelGovernanceProfile) -> Result<Vec<u8>, String> {
     if paid.activation_daa != governance.activation_daa
         || first.activation < paid.activation_daa
         || governance.full_protocol_daa != governance.activation_daa
     {
         return Err("inconsistent first Lead, paid TB1 and MAD2 cuts".into());
     }
-    let mut payload = crate::config::genesis::MAINNET_COINBASE_PREFIX.to_vec();
+    let mut payload = prefix.to_vec();
     payload.extend(first.genesis_trailer().map_err(|e| e.to_string())?);
     payload.extend(paid.genesis_trailer().map_err(|e| e.to_string())?);
     payload.extend(governance.autonomous_genesis_trailer().map_err(|e| e.to_string())?);
@@ -191,7 +201,10 @@ pub(super) fn verify_paid(p: &Params) -> Result<(), String> {
     let governance = p.mainnet_model_profile_at(cut).ok_or("missing MAD2 governance at paid activation")?;
     let first = p.first_lead_genesis_policy().ok_or("missing FIRSTL01 policy")?;
     let payload = p.genesis.coinbase_payload;
-    let expected = mainnet_paid_payload(&first, paid, governance)?;
+    let prefix = if p.net == super::t13::NETWORK {
+        super::t13::approved()?.prefix
+    } else { crate::config::genesis::MAINNET_COINBASE_PREFIX };
+    let expected = paid_payload(prefix, &first, paid, governance)?;
     if payload != expected.as_slice()
         || !p.autonomous_model_governance_at(cut)
         || p.palw_model_tier_v1.is_some()

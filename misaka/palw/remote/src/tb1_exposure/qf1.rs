@@ -89,7 +89,11 @@ impl Qf1Prompt {
             return Err(invalid("QF1 token outside registered vocabulary"));
         }
         let source_digest = *blake2b_simd::blake2b(job.as_bytes()).as_array();
-        Ok(Self { tokenizer: expected, instance_descriptor, source_digest, prefix, middle, suffix, hex, job: job_ids })
+        let prompt = Self { tokenizer: expected, instance_descriptor, source_digest, prefix, middle, suffix, hex, job: job_ids };
+        // Even the shortest generation needs the complete fixed frame. The
+        // signed decode limit is enforced separately when the job is bound.
+        prompt.length()?;
+        Ok(prompt)
     }
 
     #[cfg(feature = "private-tb1-tir")]
@@ -102,10 +106,12 @@ impl Qf1Prompt {
     }
 
     pub(super) fn length(&self) -> io::Result<u32> {
-        [self.prefix.len(), 64, self.middle.len(), self.job.len(), self.suffix.len()]
+        let length = [self.prefix.len(), 64, self.middle.len(), self.job.len(), self.suffix.len()]
             .into_iter()
             .try_fold(0u32, |a, n| a.checked_add(n.try_into().ok()?))
-            .ok_or_else(|| invalid("QF1 frame length overflow"))
+            .ok_or_else(|| invalid("QF1 frame length overflow"))?;
+        qf1::check_capacity(length, 1).map_err(invalid)?;
+        Ok(length)
     }
 
     /// Check the immutable job before its native EXEC seed is available.
@@ -164,6 +170,20 @@ mod tests {
                 assert_eq!(digits, [100 + u32::from(byte) / 16, 100 + u32::from(byte) % 16]);
             }
         }
+    }
+
+    #[test]
+    fn frame_budget_includes_all_segments_and_never_truncates_the_job() {
+        let mut prompt = Qf1Prompt {
+            tokenizer: Hash64::default(), instance_descriptor: Hash64::default(), source_digest: [0; 64],
+            prefix: vec![7], middle: vec![8], suffix: vec![9], hex: std::array::from_fn(|i| i as u32),
+            job: vec![17; qf1::CONTEXT as usize - 67],
+        };
+        assert_eq!(prompt.length().unwrap(), qf1::CONTEXT);
+        assert!(qf1::check_capacity(prompt.length().unwrap(), 2).is_err());
+        prompt.job.push(18);
+        assert!(prompt.length().is_err());
+        assert_eq!(prompt.job_tokens().last(), Some(&18));
     }
 
     #[test]

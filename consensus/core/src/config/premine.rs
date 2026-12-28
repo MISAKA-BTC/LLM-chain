@@ -161,6 +161,9 @@ pub const PALW_MAINNET_GENESIS_BOND_COLLATERAL_SOMPI: Option<u64> = None;
 /// Amount per seat. A bundle-free Mainnet has no seats. The floor remains
 /// available to the historical unpinned assembly helpers.
 pub fn genesis_bond_collateral_for(net: NetworkId) -> u64 {
+    if net == super::params::t13::NETWORK {
+        return super::params::t13::APPROVED.and_then(|r| r.collateral).unwrap_or(0);
+    }
     if net.network_type == NetworkType::Testnet && net.suffix == Some(12) {
         return PALW_T12_GENESIS_BOND_COLLATERAL_SOMPI;
     }
@@ -245,6 +248,9 @@ fn main_address(network_type: NetworkType) -> &'static str {
 /// by type because that is the granularity the fact has: t11/t12 are the public PALW nets whose
 /// genesis this operator is setting.
 fn main_address_for(net: NetworkId) -> &'static str {
+    if net == super::params::t13::NETWORK {
+        return super::params::t13::APPROVED.expect("T13 custody is not approved").treasury;
+    }
     if net.network_type == NetworkType::Testnet && matches!(net.suffix, Some(11) | Some(12)) {
         return PALW_PUBLIC_MAIN_ADDRESS;
     }
@@ -310,6 +316,10 @@ fn premine_is_network_separated(net: NetworkId) -> bool {
 /// [`network_separated_txid`] so that no spend signed on a chain that shared the sentinel (the
 /// private testnet-12 instances with the same card keys) is a spend on it.
 pub fn premine_txid_for(net: NetworkId) -> Hash64 {
+    if net == super::params::t13::NETWORK {
+        // No outpoint exists before the release. The approved txid must be nonzero.
+        return super::params::t13::APPROVED.map(|r| r.txid).unwrap_or_default();
+    }
     if premine_is_network_separated(net) {
         network_separated_txid(&MISAKA_PREMINE_TXID, net, None)
     } else {
@@ -343,6 +353,9 @@ pub fn misaka_premine_utxos(network_type: NetworkType) -> UtxoCollection {
 /// their own address (see [`main_address_for`]). [`misaka_premine_utxos`] is this with a
 /// suffix-less id, which is what every non-suffixed caller means.
 pub fn misaka_premine_utxos_for(net: NetworkId) -> UtxoCollection {
+    if net == super::params::t13::NETWORK && super::params::t13::APPROVED.is_none() {
+        return UtxoCollection::new();
+    }
     misaka_premine_utxos_inner(main_address_for(net), premine_txid_for(net))
 }
 
@@ -655,6 +668,10 @@ fn palw_devnet_bond_money_rows_v1() -> Vec<(u32, [u8; 64])> {
 }
 
 pub fn genesis_premine_utxos_for(net: NetworkId) -> UtxoCollection {
+    if net == super::params::t13::NETWORK {
+        let Some(r) = super::params::t13::APPROVED else { return UtxoCollection::new(); };
+        return checked_t13_premine(r).expect("invalid T13 genesis allocation");
+    }
     if net.network_type == NetworkType::Devnet {
         return bonded_genesis_utxos(net, &palw_devnet_bond_money_rows_v1(), std::iter::empty());
     }
@@ -684,6 +701,22 @@ pub fn genesis_premine_utxos_for(net: NetworkId) -> UtxoCollection {
         .expect("invalid Mainnet genesis allocation");
     }
     misaka_premine_utxos_for(net)
+}
+
+pub(super) fn checked_t13_premine(r: &super::params::t13::Release) -> Result<UtxoCollection, String> {
+    let address = Address::try_from(r.treasury).map_err(|_| "invalid T13 custody address")?;
+    if address.prefix != kaspa_addresses::Prefix::Testnet || address.version != Version::PubKeyHashMlDsa87
+        || [PALW_PUBLIC_MAIN_ADDRESS, main_address(NetworkType::Testnet), MAINNET_MAIN_ADDRESS, main_address(NetworkType::Devnet)]
+            .iter().any(|&other| Address::try_from(other).is_ok_and(|a| a.payload == address.payload)) {
+        return Err("T13 requires independently assigned ML-DSA-87 custody".into());
+    }
+    let owner: &[u8; 64] = address.payload.as_slice().try_into().map_err(|_| "invalid T13 custody payload")?;
+    let collateral = match (r.bonds.is_empty(),r.collateral) {
+        (true,None) => 0,
+        (false,Some(value)) if value >= crate::palw_fp_devnet_v3::PALW_MAINNET_MIN_COLLATERAL_SOMPI => value,
+        _ => return Err("missing, partial or insufficient T13 collateral".into()),
+    };
+    try_bonded_genesis_utxos_on(r.txid,owner,collateral,&bond_money_rows(r.bonds),std::iter::empty())
 }
 
 /// Shared by the offline pin generator, startup and initial ledger import.

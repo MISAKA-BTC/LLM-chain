@@ -285,6 +285,27 @@ fn synthetic_schedule(cut: u64, carrier_network: [u8; 32]) -> crate::palw_unifie
 }
 
 #[test]
+fn every_rotation_keeps_one_control_turn_out_of_sixty_four_exec_positions() {
+    let mut policy = synthetic_schedule(7, [9; 32]);
+    let width = crate::palw_unified_carrier_and_eligibility_v1::UAI1_CARRIER_SLOT_MS_V1;
+    policy.permit_lifetime_slots = 64;
+    for control in 0u64..64 {
+        policy.exec_slot_mask = !(1u64 << control);
+        assert!(policy.calendar_can_progress());
+        for cycle in [64, 128, 64] {
+            let first = cycle + control;
+            assert_eq!((first..first + 64).filter(|&s| policy.exec_slot(s)).count(), 63);
+            assert_eq!(policy.control_slot((first + 63) * width), Some(first));
+            assert_eq!(policy.control_slot((first + 64) * width), Some(first + 64));
+            assert!(!policy.exec_slot(first));
+        }
+    }
+    policy.exec_slot_mask = u64::MAX;
+    assert!(!policy.calendar_can_progress());
+    assert!(policy.control_slot(127 * width).is_none());
+}
+
+#[test]
 fn zero_schedule_lead_preserves_separate_signed_slots() {
     use crate::palw_unified_carrier_and_eligibility_v1::schedule::{PublicationTiming, SchedulePolicy};
     let mut params = palw_t12_shipped_params();

@@ -18,6 +18,7 @@ pub mod receipt;
 pub mod selected_edges;
 pub mod edge_contract;
 mod plan_wire;
+mod public_edges;
 pub use plan_wire::FollowPlan;
 
 pub(crate) const ROW: &[u8; 8] = b"TB1GEN01";
@@ -63,7 +64,7 @@ pub struct Rules {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[borsh(skip)]
     pub edge_commitments: Option<[Hash64; 3]>,
-    /// Isolated opt-in only. No positional policy is inferred for historical jobs.
+    /// Explicit opt-in. Public use requires the exact release approval. No policy is inferred for historical jobs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[borsh(skip)]
     pub follow_plan: Option<FollowPlan>,
@@ -174,14 +175,34 @@ impl Rules {
         terms: &CommonRoleTerms,
         daa: u64,
     ) -> io::Result<Option<Self>> {
-        let Some(rule) = params.palw_tb1_generation.filter(|r| daa >= r.activation_daa && r.id() == terms.next_schedule) else {
+        let Some(rule) = params.palw_tb1_generation.filter(|r| daa >= r.activation_daa) else {
             return Ok(None);
         };
         if !matches!(source, RoleSource::Common(_)) {
             return Ok(None);
         }
+        let public_edges = params.uses_genesis_contract() && rule.edge_commitments.is_some();
+        let matches = rule.id() == terms.next_schedule;
+        if !matches && !public_edges { return Ok(None); }
         let origin = state.tb1_common_initial_recovery()?.ok_or_else(|| io::Error::other("missing generation origin"))?;
-        Ok((origin.terms.valid_from_daa >= rule.activation_daa).then_some(rule))
+        if origin.terms.valid_from_daa < rule.activation_daa { return Ok(None); }
+        if !matches { return Err(io::Error::other("public successor changed its approved ROLE schedule")); }
+        rule.check_public_origin(params, &origin.terms).map_err(io::Error::other)?;
+        Ok(Some(rule))
+    }
+
+    /// RFC-0006 §§9.4.2, 9.6. The new public Genesis contract must bind
+    /// candidacy and the two start windows before the first ROLE selection.
+    /// Keep this out of historical readers: retained fixed-Blue assignments
+    /// and their liabilities continue under the opening they actually signed.
+    fn check_public_windows(&self) -> Result<(), &'static str> {
+        if !self.candidate_intent || !self.receipt_calendar {
+            return Err("public ROLE successor requires signed candidate intents and the receipt calendar");
+        }
+        if self.restart.is_none() || !self.ordered() {
+            return Err("public ROLE successor requires ordered, disjoint normal and recovery start windows");
+        }
+        Ok(())
     }
 
     pub(crate) fn valid(&self, prior: &Params) -> bool {
@@ -192,10 +213,9 @@ impl Rules {
         let network = public || self.isolated_predecessor(prior);
         #[cfg(not(feature = "private-integration-config"))]
         let network = public;
-        // Until the signed first-recovery contract and all native writers are
-        // adopted, no public node may install a diagnostic edge profile.
+        // An isolated edge descriptor is never a public approval.
         network
-            && (self.edge_commitments.is_none() || !public)
+            && (self.edge_commitments.is_none() || !public || self.check_public_successor(prior).is_ok())
             && prior.genesis.hash == self.genesis
             && prior.palw_public_gc2.is_none()
             && prior.palw_public_court.is_none()
@@ -505,6 +525,31 @@ mod tests {
             max_shift: 3,
         }
     }
+    #[test]
+    fn public_successor_requires_intents_and_both_signed_windows_without_rewriting_legacy() {
+        use super::super::restart::RestartWindows;
+        let legacy = rules();
+        assert!(legacy.ordered());
+        assert!(legacy.check_public_windows().is_err());
+        let windows = RestartWindows { normal_until_offset: 4, from_offset: 4, until_offset: 100 };
+        let successor = Rules { candidate_intent: true, receipt_calendar: true, restart: Some(windows), ..legacy };
+        assert!(successor.check_public_windows().is_ok());
+        let restored: Rules = serde_json::from_slice(&serde_json::to_vec(&successor).unwrap()).unwrap();
+        assert_eq!(successor.id(), restored.id());
+        assert!(restored.check_public_windows().is_ok());
+        for rejected in [
+            Rules { candidate_intent: false, ..successor },
+            Rules { receipt_calendar: false, ..successor },
+            Rules { restart: None, ..successor },
+            Rules { restart: Some(RestartWindows { from_offset: 3, ..windows }), ..successor },
+            Rules { restart: Some(RestartWindows { until_offset: 4, ..windows }), ..successor },
+            Rules { restart: Some(RestartWindows { until_offset: 101, ..windows }), ..successor },
+        ] {
+            assert!(rejected.check_public_windows().is_err());
+        }
+        assert!(legacy.ordered());
+    }
+
     #[test]
     fn receipt_calendar_is_a_separate_commitment_with_legacy_default() {
         let r = rules();

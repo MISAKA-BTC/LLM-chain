@@ -1013,3 +1013,115 @@ fn first_exec_selected_ledger_funds_and_reverses_mad2_yes_no_and_expiry() {
     let expired = fold(&approved, ctx(15, end, 5), None);
     assert_eq!(pool(&expired), pool(&no));
 }
+
+#[test]
+fn autonomous_restore_requires_each_stop_id_and_its_original_owner() {
+    use crate::palw_state_v2::qf1_terminal_court::{TABLE, key};
+    use crate::palw_tb1::mad2_admission::control::{Action, Control};
+
+    let (mut parent, p, classes) = chain_with_classes(2, 1_000_000);
+    install_admission_route(&mut parent);
+    let model = classes[1];
+    let artifact = parent.class(&model).unwrap().artifact_root;
+    let extras = PalwTransitionExtrasV1 { current_protocol_cut: Some(10), ..Default::default() };
+    let mut b = TransitionBuilder::new(&parent, &p, false, false, false, false, &extras);
+    let first = ctx(11, 11, 11);
+    let second = ctx(12, 12, 12);
+    let stop = Control {
+        model, artifact, policy: h64(28), version: 1, parent: h64(10), predecessor: None,
+        sequence: 1, deadline: 20, action: Action::Stop { cause: h64(40) },
+    };
+    common_admission::apply_safety(&mut b, &first, &stop).unwrap();
+    common_admission::apply_safety(&mut b, &second, &Control {
+        parent: first.block, sequence: 2, predecessor: Some(first.block), ..stop
+    }).unwrap();
+    let root = b.state.state_root();
+    assert!(b.state.check_genesis_market_history(&[], true).is_ok());
+    assert!(b.state.check_genesis_market_history(&[], false).is_err());
+    assert_eq!(b.state.model_safety_predecessor(model), Some((Some(second.block), 3)));
+    let head = key(b's', &model.as_bytes());
+    let prior = key(b't', &first.block.as_bytes());
+    for (k, row) in [
+        (prior.clone(), None),
+        (prior.clone(), Some(borsh::to_vec(&(model, false)).unwrap())),
+        (prior, Some(borsh::to_vec(&(classes[0], true)).unwrap())),
+        (head.clone(), None),
+        (head.clone(), Some(borsh::to_vec(&(second.block, 2u64, 0u64)).unwrap())),
+        (head, Some(borsh::to_vec(&(h64(90), 2u64, 2u64)).unwrap())),
+    ] {
+        let mut altered = TransitionBuilder::new(&b.state, &p, false, false, false, false, &extras);
+        altered.write_kernel_row(TABLE, k, row).unwrap();
+        assert!(altered.state.check_genesis_market_history(&[], true).is_err());
+    }
+    assert_eq!(b.state.state_root(), root);
+    assert!(b.state.common_model_stopped(model));
+    assert!(!parent.common_model_stopped(model));
+}
+
+#[test]
+fn malformed_safety_head_never_restarts_the_stop_sequence_or_enables_mining() {
+    use crate::palw_state_v2::qf1_terminal_court::{TABLE, key};
+
+    let (mut parent, p, classes) = chain_with_classes(1, 1_000_000);
+    install_admission_route(&mut parent);
+    let model = classes[0];
+    let artifact = parent.class(&model).unwrap().artifact_root;
+    let extras = PalwTransitionExtrasV1::default();
+    for row in [
+        vec![0],
+        borsh::to_vec(&(h64(10), 0u64, 0u64)).unwrap(),
+        borsh::to_vec(&(h64(10), 1u64, 0u64)).unwrap(),
+        borsh::to_vec(&(h64(10), 1u64, 2u64)).unwrap(),
+    ] {
+        let mut b = TransitionBuilder::new(&parent, &p, false, false, false, false, &extras);
+        b.write_kernel_row_encoded_v1(TABLE, &key(b'z', &model.as_bytes()), Some(&artifact)).unwrap();
+        assert!(b.state.model_mining_authorized_at_cut(model, 12, Some(10)));
+        b.write_kernel_row(TABLE, key(b's', &model.as_bytes()), Some(row)).unwrap();
+        assert_eq!(b.state.model_safety_predecessor(model), None);
+        assert!(!b.state.model_mining_authorized_at_cut(model, 12, Some(10)));
+    }
+}
+
+#[test]
+fn autonomous_restore_binds_live_registration_to_selected_yes_and_conflict() {
+    use crate::palw_state_v2::common_admission::{FIRST_DECISION, LIVE_HEAD};
+    use crate::palw_state_v2::qf1_terminal_court::{TABLE, key};
+
+    let (mut parent, p, classes) = chain_with_classes(1, 1_000_000);
+    install_admission_route(&mut parent);
+    let model = classes[0];
+    let proposal = AdmissionProposal { model, artifact_root: parent.class(&model).unwrap().artifact_root, ..admission_proposal() };
+    let opening = ctx(10, 10, 10);
+    let first = ctx(11, 11, 11);
+    let extras = PalwTransitionExtrasV1 { current_protocol_cut: Some(10), ..Default::default() };
+    let mut b = TransitionBuilder::new(&parent, &p, false, false, false, false, &extras);
+    let yes = AdmissionDecision { anchor: opening.block, proposal, yes: true, marker: [31; 64] };
+    common_admission::record_opening(&mut b, &opening, &proposal).unwrap();
+    common_admission::record_decision(&mut b, &first, &yes).unwrap();
+    common_admission::link_live_approval(&mut b, model, first.block).unwrap();
+    b.write_kernel_row_encoded_v1(TABLE, &key(b'v', &model.as_bytes()), Some(&first.block)).unwrap();
+    let live = [LIVE_HEAD, model.as_byte_slice()].concat();
+    assert!(b.state.check_genesis_market_history(&[], true).is_ok());
+    for k in [
+        live.clone(),
+        key(b'v', &model.as_bytes()),
+        [FIRST_DECISION, opening.block.as_byte_slice()].concat(),
+        key(b'l', &proposal.proposal_id.as_bytes()),
+        key(b'k', &first.block.as_bytes()),
+    ] {
+        let mut altered = TransitionBuilder::new(&b.state, &p, false, false, false, false, &extras);
+        altered.write_kernel_row(TABLE, k, None).unwrap();
+        assert!(altered.state.check_genesis_market_history(&[], true).is_err());
+    }
+    let mut altered = TransitionBuilder::new(&b.state, &p, false, false, false, false, &extras);
+    altered.write_kernel_row(TABLE, live.clone(), Some(vec![2])).unwrap();
+    assert_eq!(altered.state.effective_common_admission(model), None);
+    assert!(altered.state.check_genesis_market_history(&[], true).is_err());
+    drop(altered);
+    let no = AdmissionDecision { yes: false, marker: [32; 64], ..yes };
+    common_admission::record_conflict(&mut b, &ctx(12, 12, 12), &no).unwrap();
+    assert!(b.state.check_genesis_market_history(&[], true).is_ok());
+    assert!(!b.state.model_mining_authorized_at_cut(model, 13, Some(10)));
+    b.write_kernel_row_encoded_v1(TABLE, &live, Some(&Some(first.block))).unwrap();
+    assert!(b.state.check_genesis_market_history(&[], true).is_err());
+}

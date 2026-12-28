@@ -87,7 +87,7 @@ fn configured(params: &Params, daa: u64) -> io::Result<MinimalContract> {
         (MinimalContract::Isolated(_), None) if params.is_paid_devnet() => {}
         (MinimalContract::Public(stage), Some(public))
             if !params.is_paid_devnet()
-                && (stage.is_mainnet() && params.net.is_mainnet()
+                && (stage.is_mainnet() && params.uses_genesis_contract()
                     || !stage.is_mainnet() && params.net == NetworkId::with_suffix(NetworkType::Testnet, 12)) =>
         {
             stage.validate_for_public(&public)?;

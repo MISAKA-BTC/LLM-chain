@@ -20,7 +20,12 @@ const BAD: PalwStateV2Error = DeltaMismatch("MDC selected issuance history misma
 
 // A future integration supplies the authenticated replay export and its
 // independently approved digest in the consensus identity. No public default.
-const APPROVED: Option<(&Manifest<'static>, Hash64)> = None;
+struct Approved {
+    manifest: Manifest<'static>,
+    digest: Hash64,
+    book: OnceLock<Option<Book>>,
+}
+static APPROVED: &[Approved] = &[];
 #[derive(Clone, Copy, borsh::BorshSerialize)]
 struct Manifest<'a> {
     network: Hash64,
@@ -315,19 +320,37 @@ impl Book {
     }
 }
 
-fn approved() -> Checked<Option<&'static Book>> {
-    static BOOK: OnceLock<Option<Book>> = OnceLock::new();
-    let Some((m, digest)) = APPROVED else { return Ok(None) };
+// The compiled binary may support several independent public histories.
+// Each digest, authentication cache and liability set belongs to one domain.
+fn unique_pin<T>(pins: &[T], network: Hash64, domain: impl Fn(&T) -> Hash64) -> Checked<Option<&T>> {
+    let mut rows = pins.iter().filter(|row| domain(row) == network);
+    let pin = rows.next();
+    if rows.next().is_some() { return Err(BAD); }
+    Ok(pin)
+}
+
+fn approved(network: Hash64) -> Checked<Option<&'static Book>> {
+    lookup(APPROVED, network)
+}
+
+fn lookup(pins: &[Approved], network: Hash64) -> Checked<Option<&Book>> {
+    let Some(pin) = unique_pin(pins, network, |p| p.manifest.network)? else { return Ok(None) };
+    let m = pin.manifest;
     if m.profile.mdc != Some(Trial::MAINNET_V4) { return Err(BAD); }
-    BOOK.get_or_init(|| Book::authenticate(*m, digest).ok()).as_ref().map(Some).ok_or(BAD)
+    pin.book.get_or_init(|| Book::authenticate(m, pin.digest).ok()).as_ref().map(Some).ok_or(BAD)
+}
+
+fn selected_pin(state: &PalwChainStateV2) -> Checked<Option<&'static Book>> {
+    let Some(route) = &state.kernel_route else { return Ok(None) };
+    for_route(route)
 }
 /// No config flag or submitted replay can replace a reviewed release pin.
 pub(crate) fn approved_opening(network: Hash64, parent: Hash64, root: Hash64, at: u64) -> Checked<Hash64> {
-    approved()?.ok_or(BAD)?.opening_id(network, parent, root, at)
+    approved(network)?.ok_or(BAD)?.opening_id(network, parent, root, at)
 }
 
 pub(crate) fn check_adoption_parent(parent: &PalwChainStateV2, at: u64) -> Checked<()> {
-    let book = approved()?.ok_or(BAD)?;
+    let book = selected_pin(parent)?.ok_or(BAD)?;
     let r = route(parent)?;
     let point = parent.last_point().ok_or(BAD)?;
     if r.header.policy.network_domain != book.network.as_bytes() || point.daa_score >= at {
@@ -339,14 +362,14 @@ pub(crate) fn check_adoption_parent(parent: &PalwChainStateV2, at: u64) -> Check
 }
 
 pub(crate) fn migration(network: Hash64, profile: Profile) -> Checked<bool> {
-    let Some(book) = approved()?.filter(|b| b.network == network) else { return Ok(false) };
+    let Some(book) = approved(network)? else { return Ok(false) };
     if profile != book.profile {
         return Err(BAD);
     }
     Ok(true)
 }
 fn for_route(r: &PalwKernelRouteStateV1) -> Checked<Option<&'static Book>> {
-    let approved = approved()?.filter(|b| b.network.as_bytes() == r.header.policy.network_domain);
+    let approved = approved(Hash64::from_bytes(r.header.policy.network_domain))?;
     if approved.is_none() && rows(r, b"MOE3/mdc24/").next().is_some() {
         return Err(BAD);
     }
@@ -383,7 +406,7 @@ pub(in crate::palw_state_v2) fn begin(
     parent: &PalwChainStateV2,
     point: &PalwBlockContextV2,
 ) -> Checked<()> {
-    let Some(book) = approved()? else { return Ok(()) };
+    let Some(book) = selected_pin(parent)?.or(selected_pin(&b.state)?) else { return Ok(()) };
     if point.daa_score < book.profile.activation_daa {
         return Ok(());
     }
@@ -550,9 +573,21 @@ fn validate_selected(s: &PalwChainStateV2, r: &PalwKernelRouteStateV1, book: &Bo
 // Net supply changes, refunds and transfers of issued custody never enter here.
 impl PalwChainStateV2 {
     pub fn mdc24_new_issuance(&self, parent: &Self, expected: Option<Profile>, genesis: Hash64) -> Checked<Option<u64>> {
-        let pin = approved()?;
-        if pin.is_none() && expected.and_then(|p| p.mdc).is_none() {
-            return Ok(None);
+        // A missing activation or a different network cannot turn an
+        // already active journal into a fresh ledger with zero prior issue.
+        let pin = selected_pin(self)?;
+        let clock = |s: &Self| -> Checked<Option<Clock>> {
+            let Some(raw) = s.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, CLOCK.to_vec()))) else {
+                return Ok(None);
+            };
+            borsh::from_slice(raw).map(Some).map_err(|_| BAD)
+        };
+        let current = clock(self)?;
+        if expected.and_then(|p| p.mdc).is_none() {
+            if current.is_some_and(|(_, _, p)| p.mdc.is_some()) || clock(parent)?.is_some_and(|(_, _, p)| p.mdc.is_some()) {
+                return Err(BAD);
+            }
+            if pin.is_none() { return Ok(None); }
         }
         let tip = self.last_point().ok_or(BAD)?;
         let book = pin.filter(|b| tip.daa_score >= b.profile.activation_daa
@@ -562,22 +597,23 @@ impl PalwChainStateV2 {
         }
         let Some(p) = expected.filter(|p| p.mdc.is_some()) else { return Ok(None) };
         let selected = parent.last_point().ok_or(BAD)?;
-        let clock = |s: &Self| -> Checked<Option<Profile>> {
-            let Some(raw) = s.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, CLOCK.to_vec()))) else {
-                return Ok(None);
-            };
-            Ok(Some(borsh::from_slice::<Clock>(raw).map_err(|_| BAD)?.2))
-        };
-        if tip.daa_score < p.activation_daa || selected.daa_score > tip.daa_score || clock(self)? != Some(p) {
+        let (origin, now, active) = current.ok_or(BAD)?;
+        let domain = route(self)?.header.policy.network_domain;
+        if tip.daa_score < p.activation_daa || selected.daa_score > tip.daa_score || active != p || now < origin
+            || parent.kernel_route.as_ref().is_some_and(|r| r.header.policy.network_domain != domain)
+        {
             return Err(BAD);
         }
         // Only the first selected block may start without a parent ledger.
         // A historical cut imports its reviewed cumulative issue exactly once.
         let prior = if selected.block == genesis || selected.daa_score < p.activation_daa {
-            if clock(parent)?.is_some() { return Err(BAD); }
+            if clock(parent)?.is_some() || book.is_some_and(|b| b.parent != selected.block || b.opening.cut_ms != origin) {
+                return Err(BAD);
+            }
             book.map_or(0, |b| b.opening.issued_total)
         } else {
-            if clock(parent)? != Some(p) { return Err(BAD); }
+            let (start, previous, original) = clock(parent)?.ok_or(BAD)?;
+            if original != p || start != origin || previous > now { return Err(BAD); }
             parent.mdc_trial()?.ok_or(BAD)?.balances().1
         };
         let issued = self.mdc_trial()?.ok_or(BAD)?.balances().1;
@@ -587,3 +623,17 @@ impl PalwChainStateV2 {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod activation_boundary;
+
+#[test]
+fn mdc_history_lookup_reopens_only_the_selected_network_and_rejects_duplicate_pins() {
+    let a = Hash64::from_u64_word(1);
+    let b = Hash64::from_u64_word(2);
+    let rows = [(a, 10), (b, 11), (b, 12)];
+    assert_eq!(unique_pin(&rows, a, |r| r.0).unwrap(), Some(&rows[0]));
+    assert!(unique_pin(&rows, b, |r| r.0).is_err());
+    assert!(unique_pin(&rows, Hash64::default(), |r| r.0).unwrap().is_none());
+    assert_eq!(unique_pin(&rows[..2], b, |r| r.0).unwrap(), Some(&rows[1]));
+    assert_eq!(unique_pin(&rows, a, |r| r.0).unwrap(), Some(&rows[0]));
+}

@@ -471,7 +471,12 @@ fn build_dns_response(query: &[u8], ips: &[Ipv4Addr], ttl: u32) -> Option<Vec<u8
 }
 
 fn discovery_params(network: NetworkId, profile: Option<&std::path::Path>) -> Result<Params, String> {
-    let Some(path) = profile else { return Params::from(network).validated_runtime_params() };
+    use kaspa_consensus_core::config::params::mainnet_activation;
+    let base = mainnet_activation::shipped_network(network)?;
+    let Some(path) = profile else { return base.validated_runtime_params() };
+    if base.uses_genesis_contract() {
+        return mainnet_activation::load(base, path);
+    }
     if network != NetworkId::with_suffix(NetworkType::Testnet, 12) {
         return Err("--override-params-file is only supported on testnet-12".into());
     }
@@ -481,7 +486,7 @@ fn discovery_params(network: NetworkId, profile: Option<&std::path::Path>) -> Re
     if overrides.palw_common_duty.is_none() {
         return Err("public T12 profile requires palw_common_duty".into());
     }
-    let params = Params::from(network).override_params(overrides)?;
+    let params = base.override_params(overrides)?;
     params.validated_runtime_params().map_err(|e| format!("invalid T12 rules: {e}"))
 }
 

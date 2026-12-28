@@ -74,7 +74,13 @@ fn checked_quote(doc: &Value, input_job: Hash64, model: Hash64, descriptor: Hash
     let mut bytes = vec![0; encoded.len() / 2];
     faster_hex::hex_decode(encoded.as_bytes(), &mut bytes).map_err(fail)?;
     let terms: FrozenJobEconomicsV1 = borsh::from_slice(&bytes).map_err(fail)?;
-    terms.validate().map_err(fail)?;
+    let derived = terms.validated_target().map_err(fail)?;
+    // Older v1 servers return only the signed inputs. When diagnostics
+    // are supplied, refuse any disagreement before displaying a quote.
+    if doc.get("targetCapReached").is_some_and(|v| v.as_bool() != Some(derived.cap_reached))
+        || doc.get("targetDivisionRounded").is_some_and(|v| v.as_bool() != Some(derived.division_rounded)) {
+        return Err(fail("target cap or rounding differs from canonical economics"));
+    }
     if terms.model != model || terms.descriptor != descriptor || terms.w_job_max != maximum_ccu
         || doc["inputJob"] != input_job.to_string() || doc["economicsId"] != terms.id().to_string()
         || doc["network"] != terms.network.to_string() || doc["profile"] != terms.profile.to_string()
@@ -103,10 +109,14 @@ pub(crate) async fn quote(ctx: &Ctx, tip: Hash64, path: &Path, maximum_ccu: u128
     let (available, found, raw) = crate::palw_status::status_view(ctx, "natural-job-economics-v1", key).await?;
     let doc = checked_document(available, &raw, tip)?;
     if !found { return Err(fail("no native economics quote at this selected parent")); }
-    checked_quote(&doc, job.id(), job.class_id, job.descriptor, maximum_ccu)?;
+    let terms = checked_quote(&doc, job.id(), job.class_id, job.descriptor, maximum_ccu)?;
+    let derived = terms.validated_target().map_err(fail)?;
+    let mut doc = doc;
+    doc["targetCapReached"] = Value::Bool(derived.cap_reached);
+    doc["targetDivisionRounded"] = Value::Bool(derived.division_rounded);
     emit(ctx, json, doc, |d| format!(
-        "Selected parent: {tip}\nCandidate DAA: {}\nTarget snapshot: {}\nModel target: {}\nReference CCU: {}\nMaximum job CCU: {}\nMaximum reward (sompi): {}\nUnsigned quote; no funds are reserved. Recheck at admission before signing.\n",
-        text(&d["candidateDaa"]), text(&d["targetSnapshot"]), text(&d["modelTarget"]), text(&d["referenceCcu"]),
+        "Selected parent: {tip}\nCandidate DAA: {}\nTarget snapshot: {}\nModel target: {}\nReached cap: {}\nRounded down: {}\nReference CCU: {}\nMaximum job CCU: {}\nMaximum reward (sompi): {}\nUnsigned quote; no funds are reserved. Recheck at admission before signing.\n",
+        text(&d["candidateDaa"]), text(&d["targetSnapshot"]), text(&d["modelTarget"]), derived.cap_reached, derived.division_rounded, text(&d["referenceCcu"]),
         text(&d["jobMaximumCcu"]), text(&d["reservedRewardSompi"])));
     Ok(())
 }

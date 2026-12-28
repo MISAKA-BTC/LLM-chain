@@ -90,7 +90,9 @@ fn concurrent_winners_share_a_lease_without_sharing_role_ownership() {
             route.aux.insert((TABLE, key(ALLOCATION, id)), borsh::to_vec(&row).unwrap());
             route.aux.insert((TABLE, role_key(CURRENT, claim, allocation.role)), borsh::to_vec(&id).unwrap());
             let replay = ReplayRecord { lease, claim, role: allocation.role, allocation: id,
-                signed: vec![i as u8 + 1, j as u8], accepted: allocation.accepted, accepted_ms: 300 };
+                signed: vec![i as u8 + 1, j as u8], accepted: PalwBlockContextV2 {
+                    block: h(732), blue_score: allocation.accepted.blue_score + 1, ..allocation.accepted
+                }, accepted_ms: 300 };
             route.aux.insert((TABLE, role_key(REPLAY, claim, allocation.role)), borsh::to_vec(&replay).unwrap());
             expected.push((claim, allocation.role, id, replay.signed));
         }
@@ -396,4 +398,105 @@ fn compact_approval_requires_both_replays_in_their_actual_response_windows() {
     g.accepted = PalwBlockContextV2 { block: h(15), blue_score: 15, daa_score: 15, subsidy: 0 };
     route.aux.insert(first, borsh::to_vec(&g).unwrap());
     assert!(approval_from_route(&route, claim).is_err());
+}
+
+#[test]
+fn delayed_allocation_never_shortens_the_first_or_replacement_response() {
+    let mut state = PalwChainStateV2::genesis();
+    state.kernel_route = Some(empty_route());
+    let claim = install_slot_fixture(&mut state, h(860), h(861));
+    let mut work = state.minimal_work_record(claim).unwrap().unwrap();
+    let (_, [allocation, _], _) = crate::palw_minimal_review_v1::test_candidate_fixture([[1; 2592], [2; 2592]]);
+    let allocated_ms = work.frozen_clock_ms + work.set.policy.randomness.certificate_end_ms;
+    let width = work.set.policy.response_timeout_ms;
+    let prior = AllocationRecord { lease: work.lease, allocated_ms, previous: None, allocation };
+    let point = prior.allocation.accepted;
+    let next = PalwBlockContextV2 { block: h(862), blue_score: point.blue_score + 1, daa_score: work.set.original_deadline_daa, ..point };
+    for (previous, position) in [(None, 0u16), (Some(&prior), 1)] {
+        let actual = allocated_ms + u64::from(position) * width + 17;
+        work.set.original_deadline_ms = actual + width;
+        let schedule = |p, now| admission::scheduled_position(&state, &work, ReviewRoleV1::G14, previous, p, now);
+        assert_eq!(schedule(next, actual).unwrap(), Some(position));
+        assert_eq!(schedule(next, actual + 1).unwrap(), None);
+        assert_eq!(schedule(PalwBlockContextV2 { daa_score: next.daa_score + 1, ..next }, actual).unwrap(), None);
+        assert_eq!(schedule(next, u64::MAX).unwrap(), None);
+    }
+}
+
+#[test]
+fn active_review_slot_closes_on_expiry_fault_or_approval_and_reopens_on_rollback() {
+    let active = |ms, daa, approved, fault| validation::review_is_live(ms, 150, daa, 30, approved, fault);
+    assert!(active(149, 30, false, false));
+    assert!(!active(150, 30, false, false));
+    assert!(!active(149, 31, false, false));
+    assert!(!active(149, 30, true, false));
+    assert!(!active(149, 30, false, true));
+    assert!(active(149, 30, false, false));
+}
+
+#[test]
+fn stale_replay_cannot_suppress_the_current_worker_after_reorg() {
+    let (route, saved) = signed_review_route();
+    let claim = saved.receipt.claim;
+    let role = ReviewRoleV1::GateC;
+    let k = (TABLE, role_key(REPLAY, claim, role));
+    let old: ReplayRecord = borsh::from_slice(&route.aux[&k]).unwrap();
+    let mut state = PalwChainStateV2::genesis();
+    state.kernel_route = Some(route);
+    for changed in [
+        ReplayRecord { lease: h(871), ..old.clone() },
+        ReplayRecord { allocation: saved.receipt.allocations[0], ..old.clone() },
+        ReplayRecord { accepted_ms: 399, ..old.clone() },
+        ReplayRecord { accepted_ms: 1_400, ..old.clone() },
+        ReplayRecord { accepted_ms: 100_000, ..old.clone() },
+    ] {
+        state.kernel_route.as_mut().unwrap().aux.insert(k.clone(), borsh::to_vec(&changed).unwrap());
+        assert!(state.minimal_review_signed_approval(claim, role).is_err());
+    }
+    state.kernel_route.as_mut().unwrap().aux.insert(k, borsh::to_vec(&old).unwrap());
+    assert_eq!(state.minimal_review_signed_approval(claim, role).unwrap(), Some(old.signed));
+}
+
+#[test]
+fn pending_material_or_refutation_holds_only_its_original_review_until_undo() {
+    use super::super::qf1_terminal_court as court;
+    let mut state = PalwChainStateV2::genesis();
+    state.kernel_route = Some(empty_route());
+    let claim = install_slot_fixture(&mut state, h(880), h(881));
+    let status = (court::TABLE, court::key(b'O', claim.as_byte_slice()));
+    // CourtStatus has the wire shape (pending: u32, refuted: bool).
+    for raw in [borsh::to_vec(&(1u32, false)).unwrap(), borsh::to_vec(&(0u32, true)).unwrap(), vec![255]] {
+        state.kernel_route.as_mut().unwrap().aux.insert(status.clone(), raw);
+        assert!(state.minimal_replay_on_hold(claim).unwrap());
+        assert!(!state.minimal_replay_on_hold(h(882)).unwrap());
+        assert_eq!(state.minimal_pending_reviews_after(None, 2).unwrap().len(), 1);
+        state.kernel_route.as_mut().unwrap().aux.remove(&status);
+        assert!(!state.minimal_replay_on_hold(claim).unwrap());
+    }
+}
+
+#[test]
+fn replayed_assignment_signature_and_approval_require_the_same_open_parent() {
+    use super::super::qf1_terminal_court as court;
+    let mut state = PalwChainStateV2::genesis();
+    state.kernel_route = Some(empty_route());
+    let claim = install_slot_fixture(&mut state, h(890), h(891));
+    let status = (court::TABLE, court::key(b'O', claim.as_byte_slice()));
+    let active = (TABLE, key(ACTIVE, claim));
+    for k in [role_key(CURRENT, claim, ReviewRoleV1::G14), role_key(REPLAY, claim, ReviewRoleV1::GateC), key(APPROVED, claim)] {
+        // The parent guard only reads keys. Wire and signature verification
+        // are independent, mandatory checks of the actual delta contents.
+        let delta = PalwStateDeltaV2 {
+            point: PalwBlockContextV2 { block: h(892), blue_score: 12, daa_score: 12, subsidy: 0 },
+            entries: vec![PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: k, old: None, new: Some(vec![]) }],
+        };
+        validation::check_parent(&state, &delta).unwrap();
+        state.kernel_route.as_mut().unwrap().aux.insert(status.clone(), borsh::to_vec(&(1u32, false)).unwrap());
+        assert!(validation::check_parent(&state, &delta).is_err());
+        state.kernel_route.as_mut().unwrap().aux.remove(&status);
+        let slot = state.kernel_route.as_mut().unwrap().aux.remove(&active).unwrap();
+        assert!(validation::check_parent(&state, &delta).is_err());
+        state.kernel_route.as_mut().unwrap().aux.insert(active.clone(), slot);
+        validation::check_parent(&state, &delta).unwrap();
+    }
 }

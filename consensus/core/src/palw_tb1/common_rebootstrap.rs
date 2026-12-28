@@ -92,7 +92,7 @@ impl CommonRecovery {
     fn check_terms(&self, original: &Tb1BootstrapPlan, params: &Params, daa: u64, blue: u64) -> Result<(), &'static str> {
         let ruleset = authorized_ruleset(params).ok_or("missing authorized common recovery schedule or capacity policy")?;
         self.plan.commitments()?;
-        if params.net.network_type() == crate::network::NetworkType::Mainnet {
+        if params.uses_genesis_contract() {
             let chain = crate::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
             original.rounds(chain.as_bytes()).map_err(|_| "invalid committed predecessor plan or roster")?;
         }
@@ -122,6 +122,9 @@ impl CommonRecovery {
             })
         {
             return Err("invalid or expired common-duty recovery terms");
+        }
+        if let Some(rules) = params.palw_tb1_generation {
+            rules.check_public_origin(params, self)?;
         }
         self.terms.check_release_storage_at(params, daa)
     }

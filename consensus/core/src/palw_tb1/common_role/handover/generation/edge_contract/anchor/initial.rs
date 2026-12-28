@@ -469,18 +469,18 @@ pub(super) fn accepting_child(source: Hash64, removed: &[Hash64], added: &[Hash6
 /// contract to the holder, fee and delegated-key workers.
 pub(super) fn verify_live(
     params: &Params, native: &dyn ConsensusApi, tip: Hash64, assignment: Hash64, source: Hash64, import: u64,
-) -> io::Result<()> {
+) -> io::Result<(AcceptedInitial, [Hash64; 4])> {
     let generation = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
     let path = native.get_virtual_chain_from_block(source, Some(1)).map_err(io::Error::other)?;
     let child = accepting_child(source, &path.removed, &path.added)?;
-    let (receipt, _) = funded_bindings(params, native, tip, assignment, child)?;
+    let (receipt, keys) = funded_bindings(params, native, tip, assignment, child)?;
     if receipt.selected.recovery_block != source || receipt.import_epoch != Some(import)
         || native.palw_producer_read_generation_v1() != Some(generation)
         || stable(native, tip)? != import
     {
         return Err(io::ErrorKind::WouldBlock.into());
     }
-    Ok(())
+    Ok((receipt, keys))
 }
 
 #[cfg(test)]

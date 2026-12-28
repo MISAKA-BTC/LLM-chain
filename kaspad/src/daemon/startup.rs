@@ -12,6 +12,100 @@ fn requested_network(args: &Args) -> Result<kaspa_consensus_core::network::Netwo
     Ok(args.network())
 }
 
+// Resolve these before profile installation, including when the caller
+// supplies Args directly for enrollment or a startup preflight.
+fn has_drill_settings(args: &Args) -> bool {
+    args.palw_model_devnet_daa.is_some()
+        || args.palw_shard_court_devnet_daa.is_some()
+        || args.palw_shard_licensing_devnet_daa.is_some()
+        || args.palw_held_context_devnet
+        || args.palw_execution_lane_devnet.is_some()
+        || args.palw_model_registry_devnet_daa.is_some()
+        || args.palw_economic_payout_devnet_daa.is_some()
+        || args.palw_work_target_devnet_daa.is_some()
+        || args.palw_single_lottery_devnet_daa.is_some()
+        || args.palw_verification_v2_devnet_daa.is_some()
+        || args.palw_verification_s3_devnet_daa.is_some()
+        || args.palw_verification_s2_devnet_daa.is_some()
+        || args.palw_readiness_v2_devnet_daa.is_some()
+        || args.palw_anchor_clock_devnet_daa.is_some()
+        || args.palw_artifact_root_ownership_devnet_daa.is_some()
+        || args.palw_canonical_work_devnet_daa.is_some()
+        || args.palw_admission_independence_devnet_daa.is_some()
+        || args.palw_fp_derived_work_devnet_daa.is_some()
+        || args.palw_devnet_floor_only
+        || args.palw_improve_evaluate
+        || args.palw_tir_shard_declare.is_some()
+        || args.palw_vertex_full_refs
+        || args.palw_no_artifact_pin
+        || !args.palw_drill_kernel_inject.is_empty()
+        || args.palw_drill_kernel_flood != 0
+        || args.palw_drill_genesis_salt.is_some()
+        || args.palw_drill_manifest_ingress.is_some()
+        || args.palw_drill_protected_planning.is_some()
+        || args.palw_drill_write_keyring.is_some()
+        || args.palw_drill_fence_at.is_some()
+        || args.palw_drill_fence2_at.is_some()
+        || args.palw_drill_fence3_at.is_some()
+        || args.palw_drill_model_court_at.is_some()
+        || args.palw_drill_capacity_step2_at.is_some()
+        || args.palw_drill_capacity_network_room_at.is_some()
+        || args.palw_drill_capacity_network_verify_at.is_some()
+        || args.palw_drill_capacity_step3_at.is_some()
+        || args.palw_drill_capacity_rho100_at.is_some()
+        || args.palw_drill_capacity_step4_at.is_some()
+        || args.palw_drill_capacity_step5_at.is_some()
+        || args.palw_drill_capacity_emission_at.is_some()
+        || args.palw_drill_capacity_multi_claim_at.is_some()
+        || args.palw_drill_capacity_rho_breaker_at.is_some()
+        || args.palw_drill_tir_at.is_some()
+        || args.palw_drill_tir2_at.is_some()
+        || args.palw_drill_gen_at.is_some()
+        || args.palw_drill_useful_work_at.is_some()
+        || args.palw_drill_real_submit_delay_s.is_some()
+        || args.palw_drill_floor_ignore_policy
+        || args.palw_drill_anchor_duty_after_slots.is_some()
+        || args.palw_drill_decode_rules_at.is_some()
+        || args.palw_drill_fp_v5_at.is_some()
+        || args.palw_drill_fp_constraint_at.is_some()
+        || args.palw_drill_fp_prefix_at.is_some()
+        || args.palw_drill_fp_prefix_inherit_at.is_some()
+        || args.palw_drill_fp_tokenizer_at.is_some()
+        || args.palw_drill_fp_constraint2_at.is_some()
+        || args.palw_drill_adapter_at.is_some()
+        || args.palw_drill_held_chunks_at.is_some()
+        || args.palw_drill_vertex_at.is_some()
+        || args.palw_drill_witness_at.is_some()
+        || args.palw_drill_audit_mesh_at.is_some()
+        || args.palw_drill_capped_at.is_some()
+        || args.palw_drill_class_seating_at.is_some()
+        || args.palw_drill_panel_liveness_at.is_some()
+        || args.palw_drill_int11_at.is_some()
+        || args.palw_drill_int13_at.is_some()
+        || args.palw_drill_full_activation_at.is_some()
+        || args.palw_drill_improve_at.is_some()
+        || args.palw_drill_tir_shard_at.is_some()
+        || args.palw_drill_tamper_eval.is_some()
+        || args.palw_drill_fence4_at.is_some()
+        || args.palw_drill_tamper_leaf.is_some()
+        || args.palw_drill_tamper_boundary.is_some()
+        || args.palw_drill_tamper_fp_leaf.is_some()
+        || args.palw_drill_tamper_tir_frame.is_some()
+        || args.palw_drill_challenge_all
+        || args.palw_drill_answer_only
+        || args.palw_drill_refuse_leaf_evidence
+        || args.palw_drill_collude_with.is_some()
+        || args.palw_drill_withhold_held_da
+        || args.palw_drill_tamper_auto_leaf
+        || args.palw_drill_fault.is_some()
+        || args.palw_drill_sparse_fault_seed.is_some()
+        || args.palw_drill_fp_fault.is_some()
+        || args.palw_drill_withhold_all_da
+        || !args.palw_drill_extra_seat.is_empty()
+        || args.palw_drill_extra_seat_collude_with.is_some()
+        || args.palw_drill_vertex_equivocate_at.is_some()
+}
+
 pub(super) fn resolve(args: &Args, private: Option<&Config>) -> Result<Params, String> {
     let network = requested_network(args)?;
     if private.is_some() && (args.palw_drill_genesis_salt.is_some() || args.override_params_file.is_some()) {
@@ -20,9 +114,9 @@ pub(super) fn resolve(args: &Args, private: Option<&Config>) -> Result<Params, S
     if private.is_some_and(|cfg| cfg.params.net != network) {
         return Err("private configuration differs from the requested network".into());
     }
-    if network.is_mainnet() {
-        if private.is_some() || args.palw_drill_genesis_salt.is_some() || args.palw_drill_write_keyring.is_some() {
-            return Err("Mainnet cannot use a private configuration or drill".into());
+    if network.is_mainnet() || network == kaspa_consensus_core::config::params::t13::NETWORK {
+        if private.is_some() || has_drill_settings(args) {
+            return Err("public Genesis release cannot use a private configuration or drill".into());
         }
         let base = mainnet_activation::shipped_network(network)?;
         return match &args.override_params_file {
@@ -57,11 +151,11 @@ pub(super) fn configured(args: &Args, private: Option<Config>) -> ConfigResult<C
     let params = resolve(args, private.as_ref()).map_err(ConfigError::ConsensusStartup)?;
     validate_resolved_args(args, &params)?;
     let net = params.net;
-    let pinned = private.is_some() || net.is_mainnet() || params.palw_public_gc2.is_some() || params.is_paid_devnet();
+    let pinned = private.is_some() || params.uses_genesis_contract() || params.palw_public_gc2.is_some() || params.is_paid_devnet();
     let identity = |p: &Params| (p.genesis.hash, p.consensus_params_id(), p.consensus_schedule_id());
     // A compiled T12 PQ cut can extend the supplied history. Only the
     // canonical installer may supply it, never a process option.
-    let expected = if pinned && private.is_none() && !net.is_mainnet() {
+    let expected = if pinned && private.is_none() && !params.uses_genesis_contract() {
         Some(identity(&params.clone().validated_runtime_params().map_err(ConfigError::ConsensusStartup)?))
     } else {
         pinned.then(|| identity(&params))

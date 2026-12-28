@@ -45,6 +45,10 @@ def combine(declared, identities, tag, commit, rust):
         "platforms": sorted(i.get("platform") or "?" for i in identities),
         "identity_verified_on_every_platform": not problems,
     }
+    # This declaration is reviewed as part of release.json. It is distribution
+    # metadata only and never contributes to the consensus fingerprint.
+    if "execution_contracts" in declared:
+        info["execution_contracts"] = declared["execution_contracts"]
     return info, problems
 
 
@@ -75,6 +79,11 @@ def selftest():
     a = {"platform": "x86_64-unknown-linux-musl", "network": "testnet-12", "consensus_params_fingerprint": "a" * 64,
          "fence_schedule": ["1000"], "consensus_schedule_id": "b" * 64, "matches_release_json": True, "problems": []}
     b = dict(a, platform="aarch64-unknown-linux-gnu")
+    rows = [{"platform": a["platform"], "artifact": "kaspad", "contract_digest": "a" * 128,
+             "backend": "cpu", "vector_sha256": "b" * 64}]
+    mapped, issues = combine(dict(declared, execution_contracts=rows), [a, b], "t", "c", "r")
+    assert not issues and mapped["execution_contracts"] == rows
+    assert mapped["consensus_params_fingerprint"] == a["consensus_params_fingerprint"]
     info, problems = combine(declared, [a, b], "t", "c", "rustc 1.93.0")
     assert not problems and info["identity_verified_on_every_platform"], problems
     assert info["platforms"] == ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-musl"]

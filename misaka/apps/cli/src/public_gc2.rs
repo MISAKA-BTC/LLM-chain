@@ -4,7 +4,7 @@ use crate::{CliError, CliResult, OutputFormat, exit, node::Ctx};
 use clap::Subcommand;
 use kaspa_consensus_core::{
     Hash64,
-    config::params::{OverrideParams, Params, mainnet_activation, try_mainnet_shipped_params},
+    config::params::{OverrideParams, Params, mainnet_activation},
     network::{NetworkId, NetworkType},
     palw_fast_final600::FastFinalProfileV1,
     palw_gc2::{
@@ -321,7 +321,7 @@ fn sha256(bytes: &[u8]) -> String {
 }
 
 fn mainnet(params: &Params) -> bool {
-    params.net == NetworkId::new(NetworkType::Mainnet)
+    params.uses_genesis_contract()
 }
 
 fn public_base(ctx: &Ctx) -> Result<Params, CliError> {
@@ -332,11 +332,11 @@ fn public_base(ctx: &Ctx) -> Result<Params, CliError> {
     if network == NetworkId::with_suffix(NetworkType::Testnet, 12) {
         return Ok(Params::from(network));
     }
-    if network != NetworkId::new(NetworkType::Mainnet) {
-        return Err(error("public GC2 requires ordinary testnet-12 or mainnet"));
-    }
     // A runtime override must never provide the paid Genesis or governance.
-    let shipped = try_mainnet_shipped_params().map_err(error)?;
+    let shipped = mainnet_activation::shipped_network(network).map_err(error)?;
+    if !shipped.uses_genesis_contract() {
+        return Err(error("public GC2 requires testnet-12 or a reviewed public Genesis contract"));
+    }
     let card = shipped.mainnet_paid_tb1_profile()
         .ok_or_else(|| error("the shipped Mainnet Genesis has no paid TB1 contract"))?;
     if !shipped.autonomous_model_governance_at(card.activation_daa) {
@@ -804,7 +804,7 @@ mod tests {
 
     #[test]
     fn mainnet_never_uses_the_legacy_unstaged_parent_or_t12_generation() {
-        let main = try_mainnet_shipped_params().unwrap();
+        let main = kaspa_consensus_core::config::params::try_mainnet_shipped_params().unwrap();
         let t12 = kaspa_consensus_core::config::params::palw_t12_shipped_params();
         assert!(staged_parent(&main, None, None, |_| panic!("no parent")).is_err());
         assert!(staged_parent(&t12, None, None, |_| panic!("no parent")).unwrap().is_none());
@@ -821,7 +821,7 @@ mod tests {
             evm_rpc: String::new(), timeout_secs: 1, quiet: true, override_params_file: None,
             palw_drill_genesis_salt: None, paid_devnet: None,
         };
-        if try_mainnet_shipped_params().unwrap().mainnet_paid_tb1_profile().is_none() {
+        if kaspa_consensus_core::config::params::try_mainnet_shipped_params().unwrap().mainnet_paid_tb1_profile().is_none() {
             assert!(public_base(&ctx).is_err());
         }
         ctx.palw_drill_genesis_salt = Some("test".into());

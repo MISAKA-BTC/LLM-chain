@@ -716,8 +716,17 @@ impl PalwChainStateV2 {
             })?;
             (!unavailable).then_some(observed)
         }else{None};
+        // Count only selected, originally eligible later Finals. Loss of
+        // ancestry, a held Court or a terminal custody row is not zero work.
+        let mut quantity = if let Some(r) = &readiness
+            && r.court_ready && r.required != 0 && view.worker_forfeiture.is_none()
+        {
+            Some(super::confirmation_quantity::ConfirmationQuantity::g14(r.required, r.later_anchors))
+        } else { None };
         let mut status=serde_json::json!({
             "custody":view.phase.as_str(),
+            "confirmationQuantity":null,
+            "confirmationContext":null,
             "awardDaa":locked.award_daa,
             "awardBlue":locked.award_blue,
             "g14FinalPosition":origin.map(|row| serde_json::json!({
@@ -764,6 +773,16 @@ impl PalwChainStateV2 {
                 gc2_discovery::search_status(route, claim, receipt.block, source.work.protocol_profile,
                     terms.economic_depth, manifest.maturity)?
             } else { None };
+            // Do not infer Work from the cursor length. Only a complete
+            // selected sweep with still-live original certificates can
+            // provide a planning amount. A paid award has no further demand.
+            let selected = if search.is_some()
+                && view.worker_forfeiture.is_none()
+            {
+                self.moe3_follow_on_estimate(claim, &[]).map_err(|_| "invalid selected GC2 follow-on quantity")?
+                    .map(|estimate| estimate.confirmation_quantity())
+            } else { None };
+            quantity = selected;
             status["confirmationSearch"] = serde_json::json!(search);
             status["originalContractVersion"] = source.version.into();
             let reason=if view.worker_forfeiture.is_some(){Some("worker-forfeited")}
@@ -781,6 +800,18 @@ impl PalwChainStateV2 {
                 "requiredWorkLeHex":Hash64::from_bytes(manifest.confirmation_work_le),
                 "committedWorkLeHex":proof.map(|p|Hash64::from_bytes(p.total)),"committedDepth":proof.map(|p|p.depth),
                 "settlementParent":proof.map(|p|p.selected_parent),"profileFault":fault});
+        }
+        if let Some(observed) = quantity {
+            let parent = self.last_point().ok_or("missing selected confirmation point")?.block;
+            if let Some(context) = self.moe3_confirmation_context(claim, parent)
+                .map_err(|_| "invalid selected confirmation context")?
+            {
+                if observed.work.is_some() != context.gc2.is_some() {
+                    return Err("confirmation quantity differs from original award contract");
+                }
+                status["confirmationContext"] = serde_json::json!(context);
+                status["confirmationQuantity"] = serde_json::json!(observed);
+            }
         }
         Ok(Some(status))
     }

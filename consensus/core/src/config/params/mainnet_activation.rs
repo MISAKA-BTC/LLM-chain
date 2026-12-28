@@ -27,10 +27,10 @@ pub fn resolve_bytes(base: Params, bytes: &[u8]) -> Result<Params, String> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err("Mainnet activation exceeds the CLI export bound".into());
     }
-    if base.net != NetworkId::new(NetworkType::Mainnet) || base.is_paid_devnet() {
+    if !base.uses_genesis_contract() || base.is_paid_devnet() {
         return Err("Mainnet public activation requires the shipped Mainnet network".into());
     }
-    let mut shipped = super::try_mainnet_shipped_params()?;
+    let mut shipped = shipped_network(base.net)?;
     if base.genesis.hash != shipped.genesis.hash {
         return Err("Mainnet activation requires the shipped Genesis".into());
     }
@@ -42,6 +42,7 @@ pub fn resolve_bytes(base: Params, bytes: &[u8]) -> Result<Params, String> {
     let prior = history_from(&base, root)?;
     let input = reviewed_input(&shipped, bytes)?;
     let generation = input.palw_tb1_generation.ok_or("missing Mainnet TB1 generation contract")?;
+    generation.check_public_successor(&shipped)?;
     if shipped.palw_tb1_generation.is_some_and(|old| old != generation) {
         return Err("cannot replace the shipped Mainnet generation".into());
     }
@@ -80,12 +81,13 @@ pub type HistoryEntry = (u64, Hash, Hash);
 /// writer identity that native rows retain when resolving old obligations.
 /// No selected parent, endorsement or actual execution is implied here.
 pub fn history(p: &Params) -> Result<Vec<HistoryEntry>, String> {
-    let root = super::try_mainnet_shipped_params()?;
+    if !p.uses_genesis_contract() { return Err("expected a reviewed public Genesis contract".into()); }
+    let root = shipped_network(p.net)?;
     history_from(p, (0, root.consensus_params_id(), root.consensus_schedule_id()))
 }
 
 fn history_from(p: &Params, root: HistoryEntry) -> Result<Vec<HistoryEntry>, String> {
-    if p.net != NetworkId::new(NetworkType::Mainnet) || p.is_paid_devnet() {
+    if !p.uses_genesis_contract() || p.is_paid_devnet() {
         return Err("Mainnet activation history requires the exact public network".into());
     }
     super::startup_genesis::verify_shipped(p)?;
@@ -98,8 +100,11 @@ fn history_from(p: &Params, root: HistoryEntry) -> Result<Vec<HistoryEntry>, Str
     }
     network::check_writers(p, &rows)?;
     if let Some(generation) = p.palw_tb1_generation {
+        // Reopening an already materialized Params must not skip the same
+        // launch requirements enforced on the original public export.
+        generation.check_public_successor(p)?;
         let at = generation.activation_daa;
-        if p.mainnet_tb1_generation_profile_at(at - 1).is_some() || p.mainnet_tb1_generation_profile_at(at).is_none() {
+        if p.mainnet_tb1_generation_profile_at(at.checked_sub(1).ok_or("generation must follow Genesis")?).is_some() || p.mainnet_tb1_generation_profile_at(at).is_none() {
             return Err("Mainnet generation changed before its authorized cut or did not open".into());
         }
     }
@@ -151,6 +156,7 @@ fn check_opening(p: &Params, daa: u64) -> Result<(), String> {
             && (p.moe3_burn_only_at(daa) != market.is_some() || p.moe3_market_burn_active(daa) != market.is_some())
         || p.market_external_payout_policy(daa) != minimal.and(market).and_then(|m| m.tx.external_payout)
         || profile.is_some_and(|gc2| gc2.exec_annex_at(daa)) != minimal.is_some_and(|m| m.version == MAINNET_EXEC_VERSION)
+        || p.realtime_exec_active_at(daa) != minimal.is_some_and(|m| m.version == MAINNET_EXEC_VERSION)
     {
         return Err(format!("Mainnet market, fee, external payment or Minimal EXEC terms differ at DAA {daa}"));
     }

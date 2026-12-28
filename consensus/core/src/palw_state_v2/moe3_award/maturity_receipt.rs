@@ -410,8 +410,7 @@ pub(super) mod restore_tests {
         (route,claim,locked,receipt,funding,maturity)
     }
 
-    #[test]
-    fn deferred_status_distinguishes_missing_history_from_zero_and_ready() {
+    fn selected_status_fixture() -> (PalwChainStateV2, Hash64) {
         use crate::palw_state_v2::{PalwBlockContextV2, qf1_terminal_court::post_final_tests::selected_anchor_fixture};
         let h = Hash64::from_u64_word;
         let (mut state, _) = selected_anchor_fixture();
@@ -428,15 +427,62 @@ pub(super) mod restore_tests {
         state.safe_frontier = award.block;
         state.safe_frontier_blue_score = locked.award_blue;
         state.set_last_point_for_tests(Some(PalwBlockContextV2 { block:h(500), daa_score:14, blue_score:30, subsidy:0 }));
+        (state, claim)
+    }
+
+    #[test]
+    fn confirmation_context_rejects_equal_daa_sibling_and_restores_original_limits_once() {
+        use crate::palw_state_v2::{PalwBlockContextV2, qf1_terminal_court::key};
+        let h = Hash64::from_u64_word;
+        let (mut state, claim) = selected_status_fixture();
+        let selected = *state.last_point().unwrap();
+        let first = state.moe3_confirmation_context(claim, selected.block).unwrap().unwrap();
+        assert_eq!(first.claim, claim);
+        assert_eq!(first.original_deadline_daa, 13);
+        assert_eq!(first.last_award_daa, Some(30));
+        assert_eq!(first.quote_deadline_daa, 200);
+        assert_eq!(first.gc2, None);
+        let sibling = PalwBlockContextV2 { block: h(503), ..selected };
+        state.set_last_point_for_tests(Some(sibling));
+        assert_eq!(state.moe3_confirmation_context(claim, selected.block).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        let hold = (TABLE, key(b'O', &claim.as_bytes()));
+        state.kernel_route.as_mut().unwrap().aux.insert(hold.clone(), borsh::to_vec(&(1u32, false)).unwrap());
+        assert!(state.moe3_confirmation_context(claim, sibling.block).unwrap().is_none());
+        let held = state.moe3_deferred_award_status_with_history(claim, |_, _| true).unwrap().unwrap();
+        assert!(held["confirmationQuantity"].is_null() && held["confirmationContext"].is_null());
+        // An adverse verdict keeps the debt inactive after the pending
+        // counter returns to zero. Only undo restores the previous branch.
+        state.kernel_route.as_mut().unwrap().aux.insert(hold.clone(), borsh::to_vec(&(0u32, true)).unwrap());
+        assert!(state.moe3_confirmation_context(claim, sibling.block).unwrap().is_none());
+        state.kernel_route.as_mut().unwrap().aux.remove(&hold);
+        state.set_last_point_for_tests(Some(selected));
+        let root = state.state_root();
+        for _ in 0..2 {
+            assert_eq!(state.moe3_confirmation_context(claim, selected.block).unwrap(), Some(first));
+            let restored = state.moe3_deferred_award_status_with_history(claim, |_, _| true).unwrap().unwrap();
+            assert_eq!(restored["confirmationContext"], serde_json::to_value(first).unwrap());
+            assert_eq!(restored["confirmationQuantity"]["certifiedDepth"], 1);
+            assert_eq!(state.state_root(), root);
+        }
+    }
+
+    #[test]
+    fn deferred_status_distinguishes_missing_history_from_zero_and_ready() {
+        let (state, claim) = selected_status_fixture();
         let missing = state.moe3_deferred_award_status(claim).unwrap().unwrap();
         assert_eq!(missing["economicPendingReason"], "selected-ancestry-unavailable");
         assert!(missing["eligibleLaterAnchorsUpToRequired"].is_null());
+        assert!(missing["confirmationQuantity"].is_null());
         let other = state.moe3_deferred_award_status_with_history(claim, |_, _| false).unwrap().unwrap();
         assert_eq!(other["eligibleLaterAnchorsUpToRequired"], 0);
+        assert_eq!(other["confirmationQuantity"]["missingDepth"], 1);
         assert_eq!(other["economicConditionsMet"], false);
         let ok = state.moe3_deferred_award_status_with_history(claim, |_, _| true).unwrap().unwrap();
         assert_eq!(ok["g14FinalPosition"]["ordinal"], "1");
         assert_eq!(ok["eligibleLaterAnchorsUpToRequired"], 1);
+        assert_eq!(ok["confirmationQuantity"]["certifiedDepth"], 1);
+        assert_eq!(ok["confirmationQuantity"]["missingDepth"], 0);
+        assert!(ok["confirmationQuantity"]["work"].is_null());
         assert_eq!(ok["economicConditionsMet"], true);
         assert_eq!(ok["maturityCommitted"], false);
         assert_eq!(ok["spendable"], false);

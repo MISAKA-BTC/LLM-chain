@@ -147,6 +147,10 @@ pub(super) fn check_terminal_history(
     Ok(())
 }
 
+pub(super) fn review_is_live(now: u64, deadline: u64, daa: u64, last_daa: u64, approved: bool, fault: bool) -> bool {
+    now < deadline && daa <= last_daa && !approved && !fault
+}
+
 pub(in crate::palw_state_v2) fn validate_restored_state(state:&PalwChainStateV2)->Result<(),PalwStateV2Error>{
     let Some(route)=&state.kernel_route else{return Ok(())};
     if route.aux.keys().any(|(_,k)|k.starts_with(LEGACY_PREFIX)){return Err(INVALID);}
@@ -174,11 +178,14 @@ pub(in crate::palw_state_v2) fn validate_restored_state(state:&PalwChainStateV2)
                 let claim = row.set.source.claim;
                 let clock = duty.elapsed_clock(state.selected_rate_clock_ms().map_err(|_| INVALID)?.ok_or(INVALID)?)
                     .map_err(|_| INVALID)?;
+                // The inverse matters too. A stale ACTIVE row after expiry
+                // would keep capacity reserved and wake a retired worker.
+                let needs_slot = review_is_live(clock.0, row.set.original_deadline_ms,
+                    at.ok_or(INVALID)?.daa_score, row.set.original_deadline_daa,
+                    route.aux.contains_key(&(TABLE, key(APPROVED, claim))),
+                    state.minimal_work_fault(claim).map_err(|_| INVALID)?.is_some());
                 if super::super::minimal_review_fee::bound_review_claim(state, row.offer).map_err(|_| INVALID)? != Some(claim)
-                    || (clock.0 < row.set.original_deadline_ms && at.ok_or(INVALID)?.daa_score <= row.set.original_deadline_daa
-                        && !route.aux.contains_key(&(TABLE, key(APPROVED, claim)))
-                        && state.minimal_work_fault(claim).map_err(|_| INVALID)?.is_none()
-                        && !route.aux.contains_key(&(TABLE, key(ACTIVE, claim)))) {
+                    || needs_slot != route.aux.contains_key(&(TABLE, key(ACTIVE, claim))) {
                     return Err(INVALID);
                 }
             }
@@ -199,7 +206,8 @@ pub(in crate::palw_state_v2) fn validate_restored_state(state:&PalwChainStateV2)
             let signed=verify_approval(&row.signed,&c.signing_key).map_err(|_|INVALID)?;
             let allocated:AllocationRecord=read(route,key(ALLOCATION,a.id())).map_err(|_|INVALID)?.ok_or(INVALID)?;
             if row.accepted.block==Hash64::default()||row.accepted_ms>=work.set.original_deadline_ms
-                ||row.accepted_ms>=allocated.allocated_ms.checked_add(work.set.policy.response_timeout_ms).ok_or(INVALID)?
+                ||full_response_end(allocated.allocated_ms,work.set.policy.response_timeout_ms,work.set.original_deadline_ms)
+                    .is_none_or(|end|row.accepted_ms>=end)
                 ||*k!=role_key(REPLAY,row.claim,row.role)||row.lease!=work.lease||row.allocation!=a.id()
                 || signed.role!=row.role||signed.allocation!=a.id()||signed.panel_id!=c.panel_id||signed.operator_id!=c.operator_id
                 ||signed.selected_position!=a.position||!signed.matches_source(&work.set.source)||signed.verdict!=ReplayVerdictV1::Matches
@@ -245,6 +253,34 @@ pub(in crate::palw_state_v2) fn validate_restored_state(state:&PalwChainStateV2)
     }
     Ok(())
 }
+/// Replay must enforce the same parent-state hold as advance and
+/// verify_admission. A same-block verdict may change the child state.
+/// Use the restored parent for undo too, never today's tip or a live RPC.
+pub(in crate::palw_state_v2) fn check_parent(
+    parent: &PalwChainStateV2, delta: &PalwStateDeltaV2,
+) -> Result<(), PalwStateV2Error> {
+    for entry in &delta.entries {
+        let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: k, new: Some(_), .. } = entry else { continue };
+        // Each assignment creates or replaces CURRENT. No untrusted value
+        // needs to be deserialized before the native shape and size checks.
+        let bytes = if let Some(id) = k.strip_prefix(APPROVED) {
+            id
+        } else if let Some(role) = k.strip_prefix(CURRENT).or_else(|| k.strip_prefix(REPLAY)) {
+            if role.len() != 65 { return Err(INVALID); }
+            &role[..64]
+        } else {
+            continue;
+        };
+        let claim = Hash64::from_bytes(bytes.try_into().map_err(|_| INVALID)?);
+        if parent.minimal_replay_on_hold(claim).map_err(|_| INVALID)?
+            || !parent.kernel_route.as_ref().is_some_and(|route| route.aux.contains_key(&(TABLE, key(ACTIVE, claim))))
+        {
+            return Err(INVALID);
+        }
+    }
+    Ok(())
+}
+
 pub(in crate::palw_state_v2) fn check_delta(delta:&PalwStateDeltaV2)->Result<(),PalwStateV2Error>{
     let mut timing=super::super::court6h::DeltaTime::default();
     for entry in &delta.entries {

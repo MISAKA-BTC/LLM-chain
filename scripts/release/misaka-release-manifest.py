@@ -63,7 +63,8 @@ import subprocess
 import sys
 import tempfile
 
-SCHEMA = "misaka/release-manifest/v1"
+LEGACY_SCHEMA = "misaka/release-manifest/v1"
+SCHEMA = "misaka/release-manifest/v2"
 SIG_NAMESPACE = "misaka-release"
 CATALOG_DOMAIN = b"misaka-palw/annual-model-catalog/v1"
 CATALOG_ENCODING_VERSION = 1
@@ -195,6 +196,60 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
+def execution_bindings(info, build):
+    """RFC-0002 §11.2. Bind the reviewed, platform-specific declaration to
+    actual release artifacts, without deriving any execution identity from a
+    build. The vector digest identifies the applicable conformance corpus.
+    """
+    rows = info.get("execution_contracts")
+    commit = info.get("git_commit")
+    if not isinstance(rows, list) or not rows or not isinstance(commit, str) or not re.fullmatch("[0-9a-f]{40}", commit):
+        raise Fail("execution_contracts and the full implementation commit are required")
+    files = {a["name"]: a["sha256"] for a in build["artifacts"]}
+    if len(files) != len(build["artifacts"]):
+        raise Fail("ambiguous distribution artifact")
+    keys = {"platform", "artifact", "contract_digest", "backend", "vector_sha256"}
+    seen = set()
+    result = []
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != keys or any(
+                not isinstance(value, str) or not value.strip() or value.strip() != value for value in row.values()):
+            raise Fail("malformed execution contract declaration")
+        if not re.fullmatch(r"[0-9a-f]{64}(?:[0-9a-f]{64})?", row["contract_digest"]) or not HEX64.fullmatch(row["vector_sha256"]):
+            raise Fail("malformed execution contract or vector digest")
+        key = (row["platform"], row["artifact"], row["contract_digest"], row["backend"])
+        if key in seen:
+            raise Fail("duplicate or conflicting execution contract declaration")
+        seen.add(key)
+        if row["platform"] != build["platform"]:
+            continue
+        if row["artifact"] not in files:
+            raise Fail("execution contract names a missing artifact")
+        result.append(dict(row, implementation_version=commit, artifact_sha256=files[row["artifact"]]))
+    if not result:
+        raise Fail("missing execution contract mapping for this platform")
+    return sorted(result, key=lambda r: (r["artifact"], r["contract_digest"], r["backend"]))
+
+
+def check_execution_bindings(m):
+    if m["schema"] == LEGACY_SCHEMA:
+        if any("execution_contracts" in build for build in m["builds"]):
+            raise Fail("legacy manifests cannot assert v2 execution bindings")
+        return
+    if m["lifecycle"] in SHIPPABLE and not m["builds"]:
+        raise Fail("a shippable release needs distribution artifacts")
+    for build in m["builds"]:
+        if m["lifecycle"] not in SHIPPABLE and "execution_contracts" not in build:
+            continue
+        bindings = build.get("execution_contracts")
+        if not isinstance(bindings, list) or not all(isinstance(row, dict) for row in bindings):
+            raise Fail("missing or invalid execution contract bindings")
+        rows = [{k: v for k, v in row.items() if k not in ("implementation_version", "artifact_sha256")}
+                for row in bindings]
+        if execution_bindings({"execution_contracts": rows, "git_commit": m["git_commit"]}, build) != bindings:
+            raise Fail("execution binding differs from the release commit or distribution digest")
+
+
 def check_shape(m):
     missing = [k for k in TOP_REQUIRED if k not in m]
     if missing:
@@ -202,7 +257,7 @@ def check_shape(m):
     unknown = [k for k in m if k not in TOP_REQUIRED and k not in TOP_OPTIONAL]
     if unknown:
         raise Fail(f"unknown top-level fields: {unknown}")
-    if m["schema"] != SCHEMA:
+    if m["schema"] not in (SCHEMA, LEGACY_SCHEMA):
         raise Fail(f"schema is {m['schema']!r}, not {SCHEMA}")
     if m["lifecycle"] not in LIFECYCLES:
         raise Fail(f"lifecycle {m['lifecycle']!r} is not one of {LIFECYCLES}")
@@ -228,6 +283,7 @@ def check_shape(m):
         for a in build.get("artifacts", []):
             if not HEX64.match(a.get("sha256", "")) or not isinstance(a.get("size"), int) or not a.get("name"):
                 raise Fail(f"{build.get('platform')}: an artifact row needs name, sha256 and size")
+    check_execution_bindings(m)
 
 
 def verify_signatures(m, allowed_signers, min_signers, ssh_keygen):
@@ -272,6 +328,11 @@ def verify_artifacts(m, folder, min_builders):
 
 
 def verify_release_info(m, info):
+    if m["schema"] == SCHEMA or "execution_contracts" in info:
+        for build in m["builds"]:
+            if m["lifecycle"] in SHIPPABLE or "execution_contracts" in build:
+                if execution_bindings(info, build) != build.get("execution_contracts"):
+                    raise Fail("execution contracts differ from RELEASE-INFO")
     c = m["consensus"]
     if info.get("network") != m["network"]:
         raise Fail(f"RELEASE-INFO network {info.get('network')} ≠ manifest {m['network']}")
@@ -373,6 +434,9 @@ def write(args):
                       "note": "measured by misaka-release-readiness.py; never a consensus rule, never a vote"},
         "signatures": [],
     }
+    build = manifest["builds"][0]
+    if args.lifecycle in SHIPPABLE or "execution_contracts" in info:
+        build["execution_contracts"] = execution_bindings(info, build)
     check_shape(manifest)
     with open(args.out, "w") as f:
         json.dump(manifest, f, indent=2, sort_keys=True)
@@ -421,11 +485,24 @@ def self_test():
          "lifecycle": "LOCKED_IN", "builds": [{"platform": "x", "artifacts": [{"name": "kaspad", "sha256": "e" * 64, "size": 1,
                                                                              "reproduced_by": [{"builder": "a", "sha256": "e" * 64},
                                                                                                {"builder": "b", "sha256": "e" * 64}]}]}]}
+    legacy = dict(m, schema=LEGACY_SCHEMA)
+    check_shape(legacy)
+    declaration = {"git_commit": m["git_commit"], "execution_contracts": [
+        {"platform": "x", "artifact": "kaspad", "contract_digest": "a" * 128,
+         "backend": "cpu", "vector_sha256": "b" * 64}]}
+    build = m["builds"][0]
+    build["execution_contracts"] = execution_bindings(declaration, build)
     check_shape(m)
     verify_artifacts(m, None, 2)
     for mutate, why in [
         (lambda x: x["consensus"].update(switch_daa=12000), "switch off the schedule"),
         (lambda x: x.update(lifecycle="ABORTED"), "aborted"),
+        (lambda x: x["builds"][0].pop("execution_contracts"), "no execution map"),
+        (lambda x: x.update(git_commit="e" * 40), "wrong implementation"),
+        (lambda x: x["builds"][0]["artifacts"][0].update(sha256="f" * 64), "changed binary"),
+        (lambda x: x["builds"][0]["execution_contracts"][0].update(vector_sha256="bad"), "wrong vector"),
+        (lambda x: x["builds"][0]["execution_contracts"][0].update(backend=""), "empty backend"),
+        (lambda x: x["builds"][0]["execution_contracts"].extend(x["builds"][0]["execution_contracts"]), "ambiguous implementation"),
         (lambda x: x.update(readiness={"consensus_rule": True}), "readiness as a consensus rule"),
         (lambda x: x.update(vote={"yes": 1}), "an unknown field (no vote)"),
     ]:

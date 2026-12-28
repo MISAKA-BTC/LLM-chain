@@ -126,7 +126,7 @@ pub fn public_panel_policy(params: &crate::config::params::Params, daa: u64) -> 
 }
 
 pub fn public_panel_policy_by_id(params: &crate::config::params::Params, id: Hash64) -> io::Result<Tb1PanelPolicy> {
-    let policy = if params.net.network_type() == crate::network::NetworkType::Mainnet {
+    let policy = if params.uses_genesis_contract() {
         params.mainnet_paid_tb1_profile().ok_or_else(|| invalid("missing mainnet paid profile"))?.panel.clone()
     } else {
         #[cfg(feature = "private-integration-config")]
