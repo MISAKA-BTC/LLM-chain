@@ -1,5 +1,6 @@
 //! Fixed-row RFC-0045 crosslinks. No cached status grants service or credit.
 use super::*;
+use crate::palw_settlement_once_v1::PalwSettlementObligationV1;
 impl Reader<'_> {
     fn assignment(&mut self, id: AssignmentId) -> Result<AssignmentRow, PositiveRowErrorV2> {
         match self.required(NativeRowKey::Assignment(id))? {
@@ -198,6 +199,65 @@ impl Reader<'_> {
             || returned != sum(|l| l.refunded)?
             || burned != sum(|l| l.burned)?
         {
+            return inconsistent();
+        }
+        self.check_assignment_returns(
+            a.id(),
+            AssignmentSettlementFundingV2::Poster,
+            funds.original_outpoint,
+            funds.authorization.payer,
+            legs.map(|leg| leg.refunded),
+        )
+    }
+
+    // A sum across all funding legs and a bound on each individual marker
+    // cannot exclude overlapping returns. Replay each source cursor from zero
+    // and require the *same* obligation id that the writer consumed. This
+    // supplements, and never grants authority in place of, the aux140 check.
+    #[inline(never)]
+    fn check_assignment_returns(
+        &mut self,
+        assignment: AssignmentId,
+        funding: AssignmentSettlementFundingV2,
+        original: NativeOutpoint,
+        party: PrincipalId,
+        expected: [u64; 4],
+    ) -> Result<(), PositiveRowErrorV2> {
+        if expected == [0; 4] {
+            return Ok(());
+        }
+        let mut returned = [0u64; 4];
+        for leg in [AssignmentSettlementLegV2::Refund, AssignmentSettlementLegV2::CapitalReturn] {
+            let mut prefix = NativeRowKey::AssignmentSettlement { assignment, leg, party, ordinal: 0 }.encode();
+            prefix.truncate(prefix.len() - 8);
+            // Borsh keys sort the little-endian ordinal as bytes. Use the
+            // physical count only as a bound; read exact numeric ordinals.
+            // Account is a value field, so even a different account with the
+            // same party advances this key sequence, but not our amount.
+            let aux = self.aux;
+            let entries = aux
+                .range((Included((KERNEL_AUX_TABLE, prefix.clone())), Unbounded))
+                .take_while(|((table, key), _)| *table == KERNEL_AUX_TABLE && key.starts_with(&prefix));
+            for (ordinal, _) in entries.enumerate() {
+                let ordinal = u64::try_from(ordinal).map_err(|_| ContractError::Budget)?;
+                let key = NativeRowKey::AssignmentSettlement { assignment, leg, party, ordinal };
+                let NativeRowBody::AssignmentSettlement(row) = self.required(key)? else {
+                    return Err(PositiveRowErrorV2::WrongRowKind);
+                };
+                if row.funding != funding {
+                    continue;
+                }
+                let Some(source) = (0u8..4).find(|&source| {
+                    let prior = returned[source as usize];
+                    let obligation = PalwSettlementObligationV1::assignment_return_v2(assignment, original, source, party, prior);
+                    (source == 2) == (leg == AssignmentSettlementLegV2::CapitalReturn) && row.once.digest.0 == obligation.id_v1()
+                }) else {
+                    return inconsistent();
+                };
+                add(&mut returned[source as usize], row.amount)?;
+            }
+        }
+        if returned != expected {
             return inconsistent();
         }
         Ok(())
@@ -426,6 +486,74 @@ impl Reader<'_> {
         if paid != row.fee.paid || paid != sum(|l| l.paid)? || returned != sum(|l| l.refunded)? || burned != sum(|l| l.burned)? {
             return inconsistent();
         }
-        Ok(())
+        self.check_assignment_returns(
+            row.assignment,
+            AssignmentSettlementFundingV2::Prover(row.consent.prover),
+            row.original_outpoint,
+            row.consent.payer,
+            [0, row.fee.refunded, row.capital.refunded, row.surplus.refunded],
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::palw_positive_rows_v2::tests::{d, material, origin};
+
+    #[test]
+    fn assignment_return_walk_separates_original_legs_and_rejects_overlap_or_missing_ordinals() {
+        let id = AssignmentId(d(1));
+        let payer = PrincipalId(d(2));
+        let original = NativeOutpoint { transaction: NativeHash64([3; 64]), index: 2 };
+        let other = NativeOutpoint { index: 3, ..original };
+        let poster = AssignmentSettlementFundingV2::Poster;
+        let prover = AssignmentSettlementFundingV2::Prover(other);
+        let check = |aux: &PositiveAuxRowsV2, account, input, expected| {
+            Reader { aux, report: PositiveRestoreReportV2::default() }.check_assignment_returns(id, account, input, payer, expected)
+        };
+        let add_return = |aux: &mut PositiveAuxRowsV2, funding, ordinal, source, prior, amount| {
+            let debit = if funding == poster { original } else { other };
+            let leg = if source == 2 { AssignmentSettlementLegV2::CapitalReturn } else { AssignmentSettlementLegV2::Refund };
+            let marker = PalwSettlementObligationV1::assignment_return_v2(id, debit, source, payer, prior);
+            let row = NativeRowValue::new(NativeRowBody::AssignmentSettlement(AssignmentSettlementRow {
+                assignment: id,
+                funding,
+                leg,
+                party: payer,
+                ordinal,
+                debit,
+                recipient: d(4),
+                amount,
+                receipt: material(),
+                once: AcceptedMaterial { origin: origin(), digest: Digest(marker.id_v1()) },
+                origin: origin(),
+            }))
+            .unwrap();
+            aux.insert((KERNEL_AUX_TABLE, row.body.key().encode()), row.encode().unwrap());
+        };
+        let mut aux = PositiveAuxRowsV2::new();
+        add_return(&mut aux, poster, 0, 0, 0, 4);
+        add_return(&mut aux, prover, 1, 1, 0, 7);
+        add_return(&mut aux, poster, 2, 3, 0, 3);
+        add_return(&mut aux, poster, 0, 2, 0, 2);
+        // Both rows fit the final amount and the aggregate matches. The
+        // second tranche nevertheless overlaps the first by one sompi.
+        add_return(&mut aux, poster, 3, 0, 3, 5);
+        assert!(check(&aux, poster, original, [9, 0, 2, 3]).is_err());
+        add_return(&mut aux, poster, 3, 0, 4, 5);
+        check(&aux, poster, original, [9, 0, 2, 3]).unwrap();
+        check(&aux, prover, other, [0, 7, 0, 0]).unwrap();
+        assert!(check(&aux, poster, original, [9, 3, 2, 0]).is_err());
+        assert!(check(&aux, prover, original, [0, 7, 0, 0]).is_err());
+        // Numeric order differs from physical order at ordinal 256.
+        for n in 4..=256 {
+            add_return(&mut aux, poster, n, 0, n + 5, 1);
+        }
+        check(&aux, poster, original, [262, 0, 2, 3]).unwrap();
+        let gap =
+            NativeRowKey::AssignmentSettlement { assignment: id, leg: AssignmentSettlementLegV2::Refund, party: payer, ordinal: 1 };
+        aux.remove(&(KERNEL_AUX_TABLE, gap.encode()));
+        assert!(check(&aux, poster, original, [262, 0, 2, 3]).is_err());
     }
 }
