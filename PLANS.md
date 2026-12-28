@@ -9269,3 +9269,12 @@ LLMarket 22484895e3 → 78588359f5 → 1b9775a2cf → 60ec533674 → 95d54742b1�
 ## 2026-12-28　T13統合90
 
 [②〜④の取込と固定版](docs/maintenance/t13-integration-status.md#progress-90) ／ [実装と残件](docs/maintenance/t13-rfc-implementation.md#integration-90) ／ [隔離試験の会期・ログ](docs/devnet/t13-market-rewards.md#market-90)。統合と隔離の作業場所を分離し、1fb6e06056の成果物を後続修正の証跡に流用しない。公開発効とREVIEW_HOLDは変更しない。
+
+## 2026-12-28　Testnet12.1新規Genesis前の通常経路実証
+
+[目標](GOALS.md)を更新。既存Testnet12を保全し、現行開発系列の全実装とMainnet向け通常条件での実証を進める。[D11再照合](docs/devnet/network-parity.md#testnet121)を追加。台帳と網間比較の回帰は `../evidence/integrated-devnet90/devnet-unittest2.log` の32件。合成試験をD11実測に含めない。
+
+- b0895f0a59。TB1の6交代の入力に署名対象の交換期限と証明書資料を反映し、VSSの2 Blue余裕、通常と復旧の境界、先行交換中を照合。停止記録のfixtureを専用ディレクトリに変更。初回29エラーの後、`regression2` で1322・526・74件中、延べ1914件成功、外部資料を要する8件をスキップ。重複分と他スイートの結果は実動に加算しない。
+- ba89ec62c1。同じ受理処理で成立したmakerとtakerの先後、価格、数量、取引相手を確認。不一致は明細を保留する。候補固定後の変更。
+- fff2ff5c0a。8台の各モードを通常RPCから取得し、再起動の前後でDBの同一性を照合。Pythonの236件が成功。起動用スクリプトだけこの版を別に固定し、SHA256をlaunch.jsonに記録する。4成果物のソースは1fb6e06056を維持する。
+- 停止基準12 GiBを守るため旧テスト実行物2個を圧縮保管。プロセス・fingerprint・参照先、展開後のSHA256を確認し、`space-before.txt` と `archived-tests/` にメタデータと復元用圧縮ファイルを保存。新旧のDB、配布実行物、共有Cargoキャッシュを維持。
