@@ -40,7 +40,7 @@ impl Params {
     }
 
     pub(crate) fn genesis_exec_policy(&self) -> Option<GenesisExec> {
-        let card = mainnet_tir::PINNED?;
+        let card = mainnet_tir::catalog(self)?;
         (self.autonomous_model_governance_at(u64::MAX) && self.genesis.hash == card.genesis).then_some(card.first_exec)
     }
 
@@ -58,7 +58,7 @@ impl Params {
         };
         check_models(&models)?;
         let PalwConsensusMode::ConsensusV2(bundle) = &self.palw_consensus_mode else { unreachable!() };
-        let card = mainnet_tir::PINNED.ok_or(Error::Invalid("missing approved Mainnet TIR and service card"))?;
+        let card = mainnet_tir::catalog(self).ok_or(Error::Invalid("missing approved Mainnet TIR and service card"))?;
         let work = card.verified_work(self, bundle)?;
         let activation = work.first().ok_or(Error::Invalid("missing paid Genesis model opening"))?.activation_daa;
         if !self.autonomous_model_governance_at(activation)

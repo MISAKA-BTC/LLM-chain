@@ -24900,6 +24900,7 @@ fn check_delta_before_replay_v2(
     minimal_operator::check_delta(delta)?;
     natural_target::check_delta(state,delta)?;
     minimal_review::check_delta(delta)?;
+    if !revert { minimal_review::check_parent(state, delta)?; }
     minimal_review_fee::check_delta(delta)?;
     minimal_selection::check_delta(delta)?;
     exec_carrier::tx_budget::check_delta(delta)?;
@@ -24940,6 +24941,7 @@ fn check_delta_after_replay_v2(
     fast_jobs::finish_delta(state, delta)?;
     minimal_review_fee::finish_delta(state, delta)?;
     minimal_review::finish_delta(state, delta)?;
+    if revert { minimal_review::check_parent(state, delta)?; }
     fast_vss::finish_delta(state, delta)?;
     canonical_ccu::validate_state(state)
         .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("replayed canonical CCU state: {error}")))?;

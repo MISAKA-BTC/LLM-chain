@@ -28,6 +28,8 @@ mod certified_successor;
 pub use certified_successor::CertifiedSuccessorFenceV4;
 mod mainnet_tir;
 mod startup_protocol;
+mod public_review;
+pub mod t13;
 pub use startup_protocol::mainnet_paid_payload;
 pub mod startup_genesis;
 pub mod startup_registry;
@@ -525,6 +527,8 @@ impl TryFrom<NetworkId> for TransactionParams {
         match (network.network_type, network.suffix) {
             (NetworkType::Mainnet | NetworkType::Devnet | NetworkType::Simnet, None)
             | (NetworkType::Testnet, Some(10 | 11 | 12)) => Ok(DEFAULT_TRANSACTION_PARAMS),
+            (NetworkType::Testnet, Some(13)) if t13::APPROVED.is_some() =>
+                t13::shipped().map(|p| TransactionParams::from(&p)).map_err(|_| NetworkIdError::InvalidNetworkId(network.to_string())),
             (NetworkType::Testnet, None) => Err(NetworkIdError::MissingNetworkSuffix(network.to_string())),
             _ => Err(NetworkIdError::InvalidNetworkId(network.to_string())),
         }
@@ -5516,7 +5520,7 @@ impl Params {
     }
 
     pub fn palw_common_admission_active_at(&self, daa_score: u64) -> bool {
-        if self.net.network_type() == NetworkType::Mainnet {
+        if self.uses_genesis_contract() {
             return self.mainnet_model_profile_at(daa_score).is_some();
         }
         self.private_common_admission()
@@ -5618,7 +5622,7 @@ impl Params {
         {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("invalid public BMR1 policy"));
         }
-        if self.net.network_type() == NetworkType::Mainnet
+        if self.uses_genesis_contract()
             && (self.palw_current_protocol_cut().is_some() || self.palw_common_admission_v1_fence().is_some())
             && (self.mainnet_model_profile().is_none()
                 || self.genesis.hash_merkle_root != crate::merkle::calc_hash_merkle_root(self.genesis.build_genesis_transactions().iter())
@@ -5731,7 +5735,7 @@ impl Params {
     /// Never fall back to local holder terms for a Genesis-bound contract.
     /// Even a hash-only Mainnet must not accept the private fallback.
     pub fn uses_activated_holder_terms(&self) -> bool {
-        self.net.is_mainnet() || self.has_genesis_holder_contract()
+        self.uses_genesis_contract() || self.has_genesis_holder_contract()
     }
 
     fn has_genesis_holder_contract(&self) -> bool {
@@ -5750,7 +5754,7 @@ impl Params {
     /// profile so a later node upgrade can replay the original signed certificate.
     pub fn palw_tb1_initial_capacity_profile(&self) -> Option<(Hash, &crate::palw_tb1::stage_capacity::Policy)> {
         self.palw_tb1_common_roles_cut()?;
-        if self.net.network_type() == NetworkType::Mainnet {
+        if self.uses_genesis_contract() {
             return self.mainnet_paid_tb1_profile().map(|card| (card.predecessor_params, &card.stage_capacity));
         }
         self.palw_tb1_common_capacity
@@ -6223,7 +6227,7 @@ impl Params {
         if self.palw_ticket_qualified_panel_v1.is_some_and(|at| at != ForkActivation::never() && at.is_active(close_daa)) {
             return self.palw_winner_difficulty.filter(|_| self.winner_registration_inputs_valid(close_daa));
         }
-        if self.net.network_type() == NetworkType::Mainnet { return None; }
+        if self.uses_genesis_contract() { return None; }
         Some((self.genesis.hash, crate::palw_qf1::private_paid::TARGET))
     }
 
@@ -6245,7 +6249,7 @@ impl Params {
         if let Some(manifest) = self.paid_devnet_manifest() {
             return Some(manifest.predecessor_id());
         }
-        if self.net.network_type() == NetworkType::Mainnet {
+        if self.uses_genesis_contract() {
             return self.mainnet_paid_tb1_profile().filter(|card| daa_score >= card.activation_daa).map(|card| card.predecessor_plan);
         }
         self.private_tb1_bootstrap_plan().or_else(|| {
@@ -6257,7 +6261,7 @@ impl Params {
         if let Some(profile) = self.public_model_profile_at(daa_score) {
             return Some(profile.admission_plan);
         }
-        if self.net.network_type() == NetworkType::Mainnet {
+        if self.uses_genesis_contract() {
             return None;
         }
         self.private_mad2_plan().or_else(|| self.private_tb1_bootstrap_plan()).or_else(|| {
@@ -6270,7 +6274,7 @@ impl Params {
         if let Some(manifest) = self.paid_devnet_manifest() {
             return Some(manifest.panel().id());
         }
-        if self.net.network_type() == NetworkType::Mainnet {
+        if self.uses_genesis_contract() {
             return self.mainnet_paid_tb1_profile().filter(|card| daa_score >= card.activation_daa).map(|card| card.panel.id());
         }
         self.private_tb1_panel_policy().or_else(|| {
@@ -7556,7 +7560,7 @@ impl Params {
             palw_tb1_common_capacity: self.palw_tb1_common_capacity,
             palw_common_role_release_v2: None,
             palw_tb1_common_roles_v1: overrides.palw_common_duty.map(|p| ForkActivation::new(p.recovery_daa)).or(self.palw_tb1_common_roles_v1),
-            palw_t12_initial_recovery_v1: if self.net.network_type() == NetworkType::Mainnet {
+            palw_t12_initial_recovery_v1: if self.uses_genesis_contract() {
                 self.palw_t12_initial_recovery_v1
             } else {
                 overrides.palw_common_duty.map(|p| ForkActivation::new(p.recovery_daa)).or(self.palw_t12_initial_recovery_v1)
@@ -7941,6 +7945,7 @@ impl From<NetworkId> for Params {
                 // nobody could join; it is a network again because this time it replaces 11 on the
                 // public fleet. See `palw_t12_shipped_params`.
                 Some(12) => palw_t12_shipped_params(),
+                Some(13) => return t13::shipped().expect("testnet-13 requires an approved independent Genesis and release"),
                 Some(x) => panic!("Testnet suffix {} is not supported (this build knows 10, 11 and 12)", x),
                 None => panic!("Testnet suffix not provided"),
             },
@@ -11834,11 +11839,22 @@ fn mainnet_card_params_v1(
     bonds: Vec<crate::palw_fp_devnet_v3::PalwGenesisBondSpecV1>,
     genesis_utxos: crate::utxo::utxo_collection::UtxoCollection,
 ) -> Result<Params, crate::palw_mode_v2::PalwModeV2Error> {
-    let mut base = mainnet_card_base_v1(MAINNET_PARAMS, qwen25_a16_artifact_root.is_some());
-    if let Some(card) = mainnet_tir::PINNED {
+    funded_card_params(MAINNET_PARAMS, artifact_root, qwen36_artifact_root, qwen25_a16_artifact_root, bonds, genesis_utxos)
+}
+
+fn funded_card_params(
+    source: Params,
+    artifact_root: crate::Hash64,
+    qwen36_artifact_root: Option<crate::Hash64>,
+    qwen25_a16_artifact_root: Option<crate::Hash64>,
+    bonds: Vec<crate::palw_fp_devnet_v3::PalwGenesisBondSpecV1>,
+    genesis_utxos: crate::utxo::utxo_collection::UtxoCollection,
+) -> Result<Params, crate::palw_mode_v2::PalwModeV2Error> {
+    let mut base = mainnet_card_base_v1(source, qwen25_a16_artifact_root.is_some());
+    if let Some(card) = mainnet_tir::catalog(&base) {
         card.prepare_base(&mut base)?;
     }
-    let tir = mainnet_tir::PINNED.map(|card| (card, genesis_utxos.clone()));
+    let tir = mainnet_tir::catalog(&base).map(|card| (card, genesis_utxos.clone()));
     let assembled = match qwen36_artifact_root {
         Some(hybrid) => palw_v2_params_with_classes_on_base_with_utxos(
             base,
@@ -15002,7 +15018,7 @@ pub fn palw_v2_params_on_base(
     // Decision 4's seat floor is 130,000 MSK. testnet-12 runs the mainnet-assumed bonds too (user
     // decision 2026-09-24). Chosen by network like the windows above: testnet-11 and devnet keep the
     // policy floor, and their bundles and fingerprints do not move.
-    let min_collateral = if base.is_paid_devnet() || base.net.network_type == crate::network::NetworkType::Mainnet
+    let min_collateral = if base.is_paid_devnet() || base.uses_genesis_contract()
         || (base.net.network_type == crate::network::NetworkType::Testnet && base.net.suffix == Some(12))
     {
         crate::palw_fp_devnet_v3::PALW_MAINNET_MIN_COLLATERAL_SOMPI
@@ -15019,8 +15035,8 @@ pub fn palw_v2_params_on_base(
         windows,
         min_collateral,
     )?;
-    if base.net.is_mainnet() {
-        startup_genesis::bind_mainnet_collateral(&mut bundle)?;
+    if base.uses_genesis_contract() {
+        startup_genesis::bind_collateral(&base, &mut bundle)?;
     }
     // **A base that arms the Merkle prompt commitment names it in its ruleset id** (ADR-0081
     // Decision 3): `validate_palw_v2` at the bottom of this function refuses the fence without the

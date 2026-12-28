@@ -102,7 +102,7 @@ impl PublicCourtActivationV1 {
     pub fn validate(&self) -> io::Result<()> {
         let net = match self.version {
             VERSION if self.genesis == PALW_T12_GENESIS.hash => NetworkId::with_suffix(NetworkType::Testnet, 12),
-            MAINNET_VERSION | MAINNET_MARKET_VERSION | MAINNET_MDC_VERSION if self.is_mainnet() => NetworkId::new(NetworkType::Mainnet),
+            MAINNET_VERSION | MAINNET_MARKET_VERSION | MAINNET_MDC_VERSION if self.is_mainnet() => super::public_activation::genesis_contract_network(self.genesis),
             _ => return Err(invalid("unknown network or Court version")),
         };
         if self.network == Hash64::default()
@@ -170,7 +170,7 @@ impl PublicCourtActivationV1 {
             if prior.palw_resident_service_v3.is_some() || prior.palw_genesis_work_v1.is_some() || !prior.autonomous_model_governance_at(parent) {
                 return Err("Court must precede new Mainnet service and work terms".into());
             }
-            (NetworkId::new(NetworkType::Mainnet), Self::mainnet_recovery_scope(ruleset, card.stage_capacity.id()))
+            (super::public_activation::genesis_contract_network(self.genesis), Self::mainnet_recovery_scope(ruleset, card.stage_capacity.id()))
         } else { (NetworkId::with_suffix(NetworkType::Testnet, 12), ruleset) };
         if prior.net != net
             || prior.genesis.hash != self.genesis

@@ -305,7 +305,7 @@ impl VirtualStateProcessor {
         {
             return Ok(None);
         }
-        if params.net.is_mainnet() {
+        if params.uses_genesis_contract() {
             latest.check_gc2_protocol_profile(Some(profile))?;
             if latest.gc2_public_court()? != params.palw_public_court {
                 return Err(InvalidData.into());
@@ -354,7 +354,7 @@ impl VirtualStateProcessor {
                     {
                         return Ok(None);
                     }
-                    if params.net.is_mainnet() {
+                    if params.uses_genesis_contract() {
                         state.check_gc2_protocol_profile(Some(profile))?;
                         if state.gc2_public_court()? != params.palw_public_court {
                             return Err(InvalidData.into());

@@ -1091,6 +1091,10 @@ impl ReadyFees {
                 if let Some(prev) = plan.replay_tip
                     && !same_material_branch(native, prev, tip)?
                 {
+                    // A cached successful comparison suppresses the audit
+                    // entirely. It has the same branch scope as a partial replay.
+                    plan.matched.clear();
+                    plan.replay = None;
                     plan.local_replays.clear();
                 }
                 plan.replay_tip = Some(tip);

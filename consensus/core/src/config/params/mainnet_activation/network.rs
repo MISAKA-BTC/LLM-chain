@@ -10,7 +10,7 @@ pub fn shipped_network(net: NetworkId) -> Result<Params, String> {
     match (net.network_type(), net.suffix) {
         (NetworkType::Mainnet, None) => try_mainnet_shipped_params(),
         (NetworkType::Testnet, Some(10 | 11 | 12)) | (NetworkType::Devnet | NetworkType::Simnet, None) => Ok(Params::from(net)),
-        (NetworkType::Testnet, Some(13)) => Err("testnet-13 requires an approved independent Genesis and release".into()),
+        (NetworkType::Testnet, Some(13)) => super::super::t13::shipped(),
         _ => Err(format!("no shipped network for {net}")),
     }
 }
@@ -30,7 +30,7 @@ pub fn contract_at(rows: &[HistoryEntry], daa: u64) -> Result<HistoryEntry, Stri
 /// Reopen a runtime configuration after its native installers and validators
 /// have run. A drill's own allocations remain checked by its importer.
 pub fn network_history(p: &Params) -> Result<Vec<HistoryEntry>, String> {
-    if p.net.is_mainnet() {
+    if p.uses_genesis_contract() {
         return history(p);
     }
     verify_genesis(p)?;
@@ -166,7 +166,7 @@ mod tests {
         }
         assert!(p.uses_activated_holder_terms());
         let invalid = NetworkId::with_suffix(NetworkType::Testnet, 13);
-        assert!(shipped_network(invalid).is_err());
+        assert_eq!(shipped_network(invalid).is_ok(), super::super::super::t13::APPROVED.is_some());
         assert!(shipped_network(NetworkId::with_suffix(NetworkType::Devnet, 1)).is_err());
         p.net = invalid;
         assert!(!p.uses_activated_holder_terms());

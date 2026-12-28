@@ -352,7 +352,7 @@ pub(super) fn historical_authority(
 impl Review<'_> {
     pub(super) fn first_launch(&self) -> bool {
         let params = &self.node.params;
-        params.is_paid_devnet() || (params.net.is_mainnet() && reader_launch(params) == Some(self.launch))
+        params.is_paid_devnet() || (params.uses_genesis_contract() && reader_launch(params) == Some(self.launch))
     }
 
     /// The server's post-state is additional refusal evidence only. Verify

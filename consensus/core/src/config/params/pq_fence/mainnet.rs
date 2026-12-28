@@ -3,7 +3,6 @@
 use crate::{
     Hash64,
     config::params::Params,
-    network::{NetworkId, NetworkType},
     palw_state_v2::PalwChainStateV2,
     pq_accounts::LaunchRules,
 };
@@ -23,9 +22,14 @@ struct FirstLaunch {
 // RFC-0001 §10.5.1 and §11. No suite, launch date or recovery seat is
 // assigned by this implementation. A released card needs independent review.
 const APPROVED: Option<FirstLaunch> = None;
+const T13: Option<FirstLaunch> = None;
+
+fn release(p: &Params) -> Option<FirstLaunch> {
+    if p.net.is_mainnet() { APPROVED } else if p.uses_genesis_contract() { T13 } else { None }
+}
 
 pub(crate) fn install(p: Params) -> Result<Params, &'static str> {
-    match APPROVED {
+    match release(&p) {
         None => Ok(p),
         Some(card) => card.install(p),
     }
@@ -51,7 +55,7 @@ impl FirstLaunch {
     fn install(&self, mut p: Params) -> Result<Params, &'static str> {
         self.check_contract()?;
         let g = &p.genesis;
-        if p.net != NetworkId::new(NetworkType::Mainnet)
+        if !p.uses_genesis_contract()
             || g.daa_score != 0
             || g.hash != self.genesis
             || g.hash_merkle_root != crate::merkle::calc_hash_merkle_root(g.build_genesis_transactions().iter())
@@ -85,7 +89,7 @@ impl FirstLaunch {
     }
 
     fn check_installed(&self, p: &Params) -> Result<(), &'static str> {
-        if p.net != NetworkId::new(NetworkType::Mainnet)
+        if !p.uses_genesis_contract()
             || p.genesis.hash != self.genesis
             || p.native_pq_v1.is_some()
             || p.t12_pq_rules.is_some()
@@ -121,10 +125,10 @@ impl FirstLaunch {
 /// The node and wallet must agree on a build-time card. Historical V1 launch
 /// rules never gain a Falcon schedule through a local Params override.
 pub fn checked(p: &Params) -> Result<Option<LaunchRules>, &'static str> {
-    if !p.net.is_mainnet() {
+    if !p.uses_genesis_contract() {
         return Ok(None);
     }
-    let Some(card) = APPROVED else {
+    let Some(card) = release(p) else {
         return if p.evm_pq_launch.is_some_and(|launch| launch.falcon.is_some()) {
             Err("no approved Mainnet Falcon launch")
         } else {
@@ -142,7 +146,7 @@ pub fn check_restored_state(p: &Params, block: Hash64, state: &PalwChainStateV2)
     let Some(launch) = checked(p)? else {
         // Preserve original V1 authority and all unrelated auxiliary rows.
         // A snapshot cannot silently lose its Falcon contract on restart.
-        if p.net.is_mainnet()
+        if p.uses_genesis_contract()
             && let Some(route) = state.kernel_route_state_v1()
         {
             if route.has_falcon_rows() || route.pq_t12_receipt().map_err(|_| "invalid foreign PQ receipt")?.is_some() {

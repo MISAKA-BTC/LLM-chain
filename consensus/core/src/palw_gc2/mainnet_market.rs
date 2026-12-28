@@ -6,7 +6,6 @@ use crate::{
     Hash64,
     config::params::{ForkActivation, Params},
     market_external_v2::PayoutPolicy,
-    network::{NetworkId, NetworkType},
     palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1, NativeWireShapeV1, native_struct, wire::wire_struct},
     palw_state_v2::moe3_order::{batch::Profile, provisional::MarketLimitsV1},
     palw_tx_profile::{RecoveryPolicy, TxProfile},
@@ -76,7 +75,7 @@ impl MarketV1 {
         self.check(stage)?;
         self.check_release(stage, p)?;
         let at = Some(ForkActivation::new(self.tx.activation_daa));
-        if p.net != NetworkId::new(NetworkType::Mainnet)
+        if !p.uses_genesis_contract()
             || p.genesis.hash != stage.genesis
             || stage.market.as_ref() != Some(self)
             || p.palw_exec_schedule != Some(stage.schedule)
@@ -105,7 +104,7 @@ impl Params {
         let market = stage.market?;
         let at = market.tx.activation_daa;
         if daa < at
-            || self.net != NetworkId::new(NetworkType::Mainnet)
+            || !self.uses_genesis_contract()
             || self.genesis.hash != stage.genesis
             || !stage.is_mainnet()
             || market.check_release(stage, self).is_err()

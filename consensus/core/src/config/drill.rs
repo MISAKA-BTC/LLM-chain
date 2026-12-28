@@ -533,8 +533,7 @@ pub fn palw_t12_public_genesis_txid_v1(txid: &Hash64) -> bool {
 /// [`palw_node_genesis_verdict_v1`] checks the answer against the node.
 pub fn palw_chain_params_v1(network: NetworkId, salt: Option<&PalwDrillSaltV1>) -> Result<crate::config::params::Params, String> {
     match salt {
-        None if network.is_mainnet() => crate::config::params::try_mainnet_shipped_params(),
-        None => Ok(crate::config::params::Params::from(network)),
+        None => crate::config::params::mainnet_activation::shipped_network(network),
         Some(salt) if network == palw_drill_network_v1() => Ok(crate::config::params::palw_t12_drill_params_v1(salt)),
         Some(salt) => Err(format!(
             "a drill genesis salt (drill {}) applies to testnet-12 only, and this is {network}: a salt drills the network whose shipping \
@@ -549,7 +548,7 @@ pub fn palw_chain_params_v1(network: NetworkId, salt: Option<&PalwDrillSaltV1>) 
 /// second genesis under the name, and a node that predates `getPalwNodeStatus` would drop the
 /// connection at the question (an unknown wRPC op closes the socket), so it is not asked.
 pub fn palw_node_genesis_check_applies_v1(network: NetworkId, salt: Option<&PalwDrillSaltV1>) -> bool {
-    salt.is_some() || network == palw_drill_network_v1()
+    salt.is_some() || network == palw_drill_network_v1() || network == crate::config::params::t13::NETWORK
 }
 
 /// **Is the node's chain the one these params describe?** — asked by every off-node signer before

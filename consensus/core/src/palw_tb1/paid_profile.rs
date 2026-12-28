@@ -3,7 +3,6 @@ use super::{mad2_profile::ModelGovernanceProfile, panel_policy::Tb1PanelPolicy, 
 use crate::{
     Hash, Hash64,
     config::params::{ForkActivation, Params},
-    network::NetworkType,
 };
 use borsh::{BorshDeserialize, BorshSerialize};
 
@@ -102,7 +101,7 @@ impl Params {
     }
 
     pub fn mainnet_paid_tb1_profile(&self) -> Option<&PaidTb1Profile> {
-        if self.net.network_type() != NetworkType::Mainnet {
+        if !self.uses_genesis_contract() {
             return None;
         }
         let governance = ModelGovernanceProfile::from_genesis_payload(self.genesis.coinbase_payload)?;

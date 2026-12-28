@@ -6,6 +6,8 @@ use crate::palw_tb1::mad2_admission::{self, AdmissionDecision, AdmissionProposal
 
 use crate::palw_tb1::mad2_admission::{retirement, review};
 
+mod model_history;
+
 // Bound for the isolated MAD2CM1 profile, in DAA units.
 const PRIVATE_REVIEW_LIMIT: u64 = 64;
 
@@ -273,8 +275,7 @@ impl PalwChainStateV2 {
                 }
             }
         }
-        let safety: Option<(Hash64, u64, u64)> =
-            self.kernel_route.as_ref().and_then(|r| r.aux_row(TABLE, &key(b's', &model.as_bytes())));
+        let Ok(safety) = self.selected_safety_head(model) else { return false };
         safety.is_some_and(|(_, _, count)| count > 0)
             || self.model_burn_receipt(model).is_some_and(|r| r.class() == model && r.paused())
             || self.retirement_review(model).is_some_and(|r| r.terms.model == model && r.terms.artifact == artifact && r.active(daa))
@@ -319,7 +320,8 @@ impl PalwChainStateV2 {
 
     /// Read the same predecessor row as safety_next. Never guess the sequence after a release.
     pub fn model_safety_predecessor(&self, model: Hash64) -> Option<(Option<Hash64>, u64)> {
-        let head: Option<(Hash64, u64, u64)> = self.kernel_route.as_ref()?.aux_row(TABLE, &key(b's', &model.as_bytes()));
+        self.kernel_route.as_ref()?;
+        let head = self.selected_safety_head(model).ok()?;
         Some((head.map(|h| h.0), head.map_or(0, |h| h.1).checked_add(1)?))
     }
 
@@ -329,7 +331,7 @@ impl PalwChainStateV2 {
             return None;
         }
         let route = self.kernel_route.as_ref()?;
-        let head: Option<(Hash64, u64, u64)> = route.aux_row(TABLE, &key(b's', &model.as_bytes()));
+        let head = self.selected_safety_head(model).ok()?;
         if head.map(|h| h.0) != control.predecessor || head.map_or(0, |h| h.1).checked_add(1)? != control.sequence {
             return None;
         }
@@ -345,8 +347,7 @@ impl PalwChainStateV2 {
     }
 
     pub fn common_model_stopped(&self, model: Hash64) -> bool {
-        let safety: Option<(Hash64, u64, u64)> =
-            self.kernel_route.as_ref().and_then(|r| r.aux_row(TABLE, &key(b's', &model.as_bytes())));
+        let Ok(safety) = self.selected_safety_head(model) else { return true };
         self.bmr1_retirement(model).is_some()
             || self.class(&model).is_some_and(|r| self.retired_artifact(r.artifact_root))
             || safety.is_some_and(|(_, _, count)| count > 0)
@@ -400,8 +401,11 @@ impl PalwChainStateV2 {
     }
 
     fn live_admission_block(&self, model: Hash64) -> Option<Hash64> {
-        self.admission_index::<Option<Hash64>>(LIVE_HEAD, model)
-            .unwrap_or_else(|| self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'v', &model.as_bytes())))
+        let route = self.kernel_route.as_ref()?;
+        match route.aux.get(&(TABLE, retirement_key(LIVE_HEAD, model))) {
+            Some(raw) => borsh::from_slice::<Option<Hash64>>(raw).ok().flatten(),
+            None => route.aux_row(TABLE, &key(b'v', &model.as_bytes())),
+        }
     }
 
     pub fn effective_admission_at_cut(&self, model: Hash64, daa: u64, cut: Option<u64>) -> Option<AdmissionDecision> {
@@ -761,6 +765,7 @@ impl PalwChainStateV2 {
     pub(super) fn check_genesis_market_history(
         &self, models: &[(Hash64, Hash64)], active: bool,
     ) -> std::io::Result<()> {
+        self.check_autonomous_model_history(active)?;
         let mut expected = std::collections::BTreeMap::new();
         let head: Option<(Hash64, u64)> = self.kernel_route.as_ref().and_then(|r| r.aux_row(TABLE, OPENING_HEAD));
         for &(model, artifact) in models {

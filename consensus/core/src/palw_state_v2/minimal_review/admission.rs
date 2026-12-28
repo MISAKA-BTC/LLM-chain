@@ -47,6 +47,13 @@ pub(super) fn work_growth(work:&ReviewRecord)->io::Result<u64>{
 }
 
 impl PalwChainStateV2 {
+    /// The same selected Court rows that block a reward also bar a
+    /// replacement or provisional approval. Keep the original deadline
+    /// and all funded lots. A hold is neither a verdict nor a new draw.
+    pub(crate) fn minimal_replay_on_hold(&self, claim: Hash64) -> io::Result<bool> {
+        Ok(self.qf1_terminal_blocks_award(claim) || self.minimal_work_fault(claim)?.is_some())
+    }
+
     /// Funding preflight only. No reservation, vote or admission can be derived
     /// from this preview. Native verification repeats all checks at inclusion.
     pub fn minimal_review_funding_room(
@@ -141,7 +148,10 @@ pub fn verify_admission(params:&Params,native:&dyn ConsensusApi,state:&PalwChain
         validate_work(state,&work)?;
         let a=state.minimal_review_allocation(hint.claim,hint.role)?.ok_or_else(||invalid("replay role has no actual funded assignment"))?;
         validate_allocation(state,&work,&a)?;
-        if state.minimal_work_fault(hint.claim)?.is_some() || state.minimal_review_signed_approval(hint.claim,hint.role)?.is_some(){return Err(invalid("duplicate replay role statement"));}
+        if state.minimal_replay_on_hold(hint.claim)? {
+            return Err(invalid("replay blocked by the original Court or material obligation"));
+        }
+        if state.minimal_review_signed_approval(hint.claim,hint.role)?.is_some(){return Err(invalid("duplicate replay role statement"));}
         let c=work.set.candidates.iter().find(|c|Some(c.panel_id)==a.selected()).ok_or_else(||invalid("replay selected actor absent"))?;
         let signed=verify_approval(payload,&c.signing_key)?;
         let checked=state.verify_canonical_job_work(params,hint.claim,&work.facts)?;
@@ -154,7 +164,8 @@ pub fn verify_admission(params:&Params,native:&dyn ConsensusApi,state:&PalwChain
             || signed.verdict!=ReplayVerdictV1::Matches
             || !validation::prior_step(a.accepted, allocation_record.allocated_ms, point, now)
             || now>=work.set.original_deadline_ms || point.daa_score>work.set.original_deadline_daa
-            || now>=allocation_record.allocated_ms.checked_add(work.set.policy.response_timeout_ms).ok_or_else(||invalid("role timeout overflows"))?
+            || full_response_end(allocation_record.allocated_ms,work.set.policy.response_timeout_ms,work.set.original_deadline_ms)
+                .is_none_or(|end|now>=end)
         {return Err(invalid("replay does not approve the exact original CCU before its unchanged role deadline"));}
         MinimalUpdate::Replay(ReplayRecord {lease:work.lease,claim:hint.claim,role:hint.role,allocation:a.id(),signed:payload.to_vec(),accepted:point,accepted_ms:now})
     }else if payload.starts_with(crate::palw_minimal_review_v1::court::WORK_FAULT_TAG){
@@ -184,7 +195,7 @@ pub(in crate::palw_state_v2) fn bind(b:&mut TransitionBuilder<'_>,point:&PalwBlo
         MinimalUpdate::Fault(row,source)=>fault::bind(b,point,row,*source)?,
         MinimalUpdate::Replay(row)=>{
             if row.accepted!=*point || context_clock(b,point,row.lease)?!=row.accepted_ms
-                || b.state.minimal_work_fault(row.claim).map_err(|_|INVALID)?.is_some()
+                || b.state.minimal_replay_on_hold(row.claim).map_err(|_|INVALID)?
                 || b.state.minimal_review_signed_approval(row.claim,row.role).map_err(|_|INVALID)?.is_some()
                 || b.state.minimal_review_allocation(row.claim,row.role).map_err(|_|INVALID)?.map(|a|a.id())!=Some(row.allocation){return Err(INVALID)}
             write(b,row.lease,role_key(REPLAY,row.claim,row.role),Some(row))?;
@@ -199,22 +210,32 @@ pub(in crate::palw_state_v2) fn advance(b:&mut TransitionBuilder<'_>,point:&Palw
     for set in ids {
         let work=b.state.minimal_work_record(set.source.claim).map_err(|_|INVALID)?.ok_or(INVALID)?;
         let now=context_clock(b,point,work.lease)?;
-        if now>=set.original_deadline_ms || point.daa_score>set.original_deadline_daa
-            || b.state.minimal_work_fault(set.source.claim).map_err(|_|INVALID)?.is_some() {
+        if !validation::review_is_live(now,set.original_deadline_ms,point.daa_score,set.original_deadline_daa,
+            false,b.state.minimal_work_fault(set.source.claim).map_err(|_|INVALID)?.is_some()) {
             // An uncompleted Job grants no Final/credit. Evidence and every
             // already allocated lot remain retained for objective adjudication.
             write::<Hash64>(b,work.lease,key(ACTIVE,set.source.claim),None)?;
             continue;
         }
+        // Expiry above still retires the active slot during a dispute.
+        // A later clearance reopens only the unexpired original order.
+        if b.state.qf1_terminal_blocks_award(set.source.claim) { continue; }
+        // Do not decode the entire Work again for each role. The pair is
+        // authenticated against this same Work before issuing approval.
+        let route = b.state.kernel_route.as_ref().ok_or(INVALID)?;
+        let g14_signed = route.aux.contains_key(&(TABLE,role_key(REPLAY,set.source.claim,ReviewRoleV1::G14)));
+        let gate_signed = route.aux.contains_key(&(TABLE,role_key(REPLAY,set.source.claim,ReviewRoleV1::GateC)));
+        if gate_signed && !g14_signed { return Err(INVALID); }
         for role in [ReviewRoleV1::G14,ReviewRoleV1::GateC] {
-            if b.state.minimal_review_signed_approval(set.source.claim,role).map_err(|_|INVALID)?.is_some(){continue;}
+            if [g14_signed,gate_signed][role.index()] {continue;}
             // Freeze G14's completed actor before applying Gate C's independent
             // permutation. This keeps replacement from changing the other
             // role's exclusion set after that role starts work.
             let excluded=if role==ReviewRoleV1::GateC {
-                if b.state.minimal_review_signed_approval(set.source.claim,ReviewRoleV1::G14).map_err(|_|INVALID)?.is_none(){continue;}
-                let g=b.state.minimal_review_allocation(set.source.claim,ReviewRoleV1::G14).map_err(|_|INVALID)?.ok_or(INVALID)?;
-                Some(set.candidates.iter().find(|c|Some(c.panel_id)==g.selected()).ok_or(INVALID)?.control_group)
+                if !g14_signed {continue;}
+                let (g, _) = retained_replay(b.state.kernel_route.as_ref().ok_or(INVALID)?, &work, ReviewRoleV1::G14)
+                    .map_err(|_| INVALID)?;
+                Some(set.candidates.iter().find(|c|Some(c.panel_id)==g.allocation.selected()).ok_or(INVALID)?.control_group)
             }else{None};
             let Some(randomness)=b.state.minimal_review_randomness(set.source.claim,role,set.id()).map_err(|_|INVALID)? else{continue};
             if randomness.accepted.blue_score>=point.blue_score {continue;}
@@ -241,9 +262,7 @@ pub(in crate::palw_state_v2) fn advance(b:&mut TransitionBuilder<'_>,point:&Palw
             write(b,work.lease,role_key(CURRENT,set.source.claim,role),Some(&row.allocation.id()))?;
         }
         let route = b.state.kernel_route.as_ref().ok_or(INVALID)?;
-        if [ReviewRoleV1::G14, ReviewRoleV1::GateC].into_iter()
-            .all(|role| route.aux.contains_key(&(TABLE, role_key(REPLAY, set.source.claim, role))))
-        {
+        if g14_signed && gate_signed {
             let (allocations, [g, c]) = retained_pair(route, &work, *point, now).map_err(|_| INVALID)?;
             let checked=b.state.verify_retained_canonical_job_work(set.source.claim,&work.facts).map_err(|_|INVALID)?;
             let receipt=calculate_provisional_approval(&set,&allocations,[&g,&c],*point,now,&checked).map_err(|_|INVALID)?;
@@ -283,6 +302,13 @@ pub(super) fn scheduled_position(state:&PalwChainStateV2,work:&ReviewRecord,role
         }
         (base.max(g.accepted_ms),0)
     }else{(base,0)};
+    // Both ordinary allocation and restored lot history use this gate.
+    // Time spent waiting for funding/certification is not response time.
+    if point.daa_score > work.set.original_deadline_daa
+        || full_response_end(now,work.set.policy.response_timeout_ms,work.set.original_deadline_ms).is_none()
+    {
+        return Ok(None);
+    }
     bounded_position(start,position,work.set.policy.response_timeout_ms,work.set.policy.max_replacements,now)
 }
 fn bounded_position(start:u64,position:u16,timeout:u64,maximum:u16,now:u64)->io::Result<Option<u16>>{

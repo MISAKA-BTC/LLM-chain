@@ -78,7 +78,7 @@ impl Params {
         let Some(profile) = self.isolated_gc2_profile_at(at) else { return false };
         let minimal = if self.is_paid_devnet() && self.palw_public_gc2.is_none() {
             profile.minimal_activation()
-        } else if self.net.is_mainnet() && self.mainnet_tb1_generation_profile_at(at).is_some() {
+        } else if self.uses_genesis_contract() && self.mainnet_tb1_generation_profile_at(at).is_some() {
             profile.public_minimal_activation().filter(|m| m.is_mainnet()).map(|m| m.common)
         } else {
             None

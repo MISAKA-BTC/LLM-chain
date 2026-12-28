@@ -190,7 +190,7 @@ pub fn evaluate(args: &Args, config: &Config, point: Option<Selected>) -> Result
     };
     let paid = paid_requested(args);
     let v2 = matches!(p.palw_consensus_mode, PalwConsensusMode::ConsensusV2(_));
-    let funded = !preallocated && v2 && (!p.net.is_mainnet() || p.mainnet_paid_tb1_profile().is_some());
+    let funded = !preallocated && v2 && (!p.uses_genesis_contract() || p.mainnet_paid_tb1_profile().is_some());
     r.add(
         Release,
         "release",
@@ -617,13 +617,37 @@ mod tests {
     }
 
     #[test]
+    fn public_profiles_refuse_drill_inputs_before_any_release_or_key_access() {
+        for testnet in [false, true] {
+            let mut args = Args::default();
+            args.testnet = testnet;
+            args.testnet_suffix = 13;
+            assert!(!super::super::has_drill_settings(&args));
+            args.palw_drill_challenge_all = true;
+            assert!(resolve(&args, None).err().unwrap().contains("drill"));
+            args.palw_drill_challenge_all = false;
+            args.palw_drill_fence_at = Some(0);
+            assert!(resolve(&args, None).err().unwrap().contains("drill"));
+        }
+    }
+
+    #[test]
     fn t13_cannot_fall_back_to_t12_or_a_private_override() {
         let mut args = Args::default();
         args.testnet = true;
         args.testnet_suffix = 13;
-        assert!(resolve(&args, None).err().unwrap().contains("independent Genesis"));
-        assert!(enrollment_params(&args).is_err());
-        assert!(configured(&args, None).is_err());
+        match resolve(&args, None) {
+            Ok(p) => {
+                assert_eq!(p.net, kaspa_consensus_core::config::params::t13::NETWORK);
+                assert!(p.uses_genesis_contract());
+                assert_eq!(p.genesis.hash, enrollment_params(&args).unwrap().genesis.hash);
+            }
+            Err(e) => {
+                assert!(e.contains("independent Genesis"));
+                assert!(enrollment_params(&args).is_err());
+                assert!(configured(&args, None).is_err());
+            }
+        }
         args.testnet_suffix = 12;
         let prior = Config::new(resolve(&args, None).unwrap());
         args.testnet_suffix = 13;

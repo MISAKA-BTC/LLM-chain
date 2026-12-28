@@ -60,9 +60,9 @@ pub fn native_activation_ready(profile: &FastFinalProfileV1) -> Result<(), &'sta
     if probe_service >= review.supply.startup_timeout_ms {
         return Err("MinimalGC2 initial supply cannot fit its explicit protected service interval");
     }
-    let first_supply = profile.origin_ms.checked_add(review.randomness.certificate_end_ms)
-        .and_then(|n| n.checked_add(review.response_timeout_ms))
-        .and_then(|n| n.checked_add(review.supply.startup_timeout_ms))
+    // The certificates overlap. Each role's actual response windows,
+    // including every funded replacement, precede the supply startup.
+    let first_supply = crate::palw_state_v2::minimal_review::review_supply_end(&review, profile.origin_ms)
         .ok_or("MinimalGC2 review and initial supply clocks overflow")?;
     profile.court.stages(first_supply)?;
     Ok(())

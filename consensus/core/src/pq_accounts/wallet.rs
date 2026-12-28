@@ -24,7 +24,7 @@ pub fn reader_launch(params: &crate::config::params::Params) -> Option<LaunchRul
         return None;
     }
     let fence = crate::config::params::pq_fence::checked_t12_fence(params).ok()?;
-    if params.net.is_mainnet() {
+    if params.uses_genesis_contract() {
         return crate::config::params::pq_fence::mainnet::checked(params).ok()?;
     }
     if !params.is_paid_devnet() {

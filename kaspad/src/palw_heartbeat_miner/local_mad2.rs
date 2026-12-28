@@ -442,7 +442,7 @@ impl LocalMad2 {
     }
 
     fn read_bytes(path: &Path, params: &Params, daa: u64) -> io::Result<Option<Vec<u8>>> {
-        if params.net.network_type() == kaspa_consensus_core::network::NetworkType::Mainnet && params.public_model_profile_at(daa).is_none() {
+        if params.uses_genesis_contract() && params.public_model_profile_at(daa).is_none() {
             return Ok(None);
         }
         if path.extension().and_then(|ext| ext.to_str()) != Some("json") {

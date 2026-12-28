@@ -27,10 +27,10 @@ pub fn resolve_bytes(base: Params, bytes: &[u8]) -> Result<Params, String> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err("Mainnet activation exceeds the CLI export bound".into());
     }
-    if base.net != NetworkId::new(NetworkType::Mainnet) || base.is_paid_devnet() {
+    if !base.uses_genesis_contract() || base.is_paid_devnet() {
         return Err("Mainnet public activation requires the shipped Mainnet network".into());
     }
-    let mut shipped = super::try_mainnet_shipped_params()?;
+    let mut shipped = shipped_network(base.net)?;
     if base.genesis.hash != shipped.genesis.hash {
         return Err("Mainnet activation requires the shipped Genesis".into());
     }
@@ -80,12 +80,13 @@ pub type HistoryEntry = (u64, Hash, Hash);
 /// writer identity that native rows retain when resolving old obligations.
 /// No selected parent, endorsement or actual execution is implied here.
 pub fn history(p: &Params) -> Result<Vec<HistoryEntry>, String> {
-    let root = super::try_mainnet_shipped_params()?;
+    if !p.uses_genesis_contract() { return Err("expected a reviewed public Genesis contract".into()); }
+    let root = shipped_network(p.net)?;
     history_from(p, (0, root.consensus_params_id(), root.consensus_schedule_id()))
 }
 
 fn history_from(p: &Params, root: HistoryEntry) -> Result<Vec<HistoryEntry>, String> {
-    if p.net != NetworkId::new(NetworkType::Mainnet) || p.is_paid_devnet() {
+    if !p.uses_genesis_contract() || p.is_paid_devnet() {
         return Err("Mainnet activation history requires the exact public network".into());
     }
     super::startup_genesis::verify_shipped(p)?;
@@ -99,7 +100,7 @@ fn history_from(p: &Params, root: HistoryEntry) -> Result<Vec<HistoryEntry>, Str
     network::check_writers(p, &rows)?;
     if let Some(generation) = p.palw_tb1_generation {
         let at = generation.activation_daa;
-        if p.mainnet_tb1_generation_profile_at(at - 1).is_some() || p.mainnet_tb1_generation_profile_at(at).is_none() {
+        if p.mainnet_tb1_generation_profile_at(at.checked_sub(1).ok_or("generation must follow Genesis")?).is_some() || p.mainnet_tb1_generation_profile_at(at).is_none() {
             return Err("Mainnet generation changed before its authorized cut or did not open".into());
         }
     }

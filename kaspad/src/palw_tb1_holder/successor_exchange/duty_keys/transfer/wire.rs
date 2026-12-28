@@ -3,7 +3,7 @@
 use super::super::*;
 use kaspa_consensus_core::{
     mldsa87_primitives::mldsa87_key_id,
-    network::{NetworkId, NetworkType},
+    palw_gc2::public_activation::genesis_contract_network,
     palw_attempt_v2::palw_network_domain_v2_for,
     palw_gc2::capacity_v1::SCHEDULE_RULES_VERSION,
     palw_state_v2::palw_operator_id_v2,
@@ -68,7 +68,7 @@ fn scope(grant: &Mandate, terms: &DutyKeyPolicyTermsV1, keys: &[[u8; 2592]; 2]) 
     {
         return Err(invalid("transfer differs from pinned KEY06 identities"));
     }
-    Ok(palw_network_domain_v2_for(NetworkId::new(NetworkType::Mainnet).to_string().as_bytes(), Some(terms.genesis)))
+    Ok(palw_network_domain_v2_for(genesis_contract_network(terms.genesis).to_string().as_bytes(), Some(terms.genesis)))
 }
 
 fn owner(key: &[u8; 2592], message: &[u8], domain: &[u8], signature: &[u8]) -> io::Result<()> {
