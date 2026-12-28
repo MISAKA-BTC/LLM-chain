@@ -1,4 +1,17 @@
 # 実装計画と進捗
+## 2026-12-28　T13 通常経路と復元の要件照合　Codex②
+
+`codex/t13-recovery-closure` の分岐元は `8b22eee2546959ab57eea52c2268e6e17d299a8d`。実装基準48bcc796cf・共有資料基準89cde7c3ab・②a9b2e96a7f・④54be88967cを含む。[担当仕様](docs/maintenance/t13-codex2-closure-goal.md)、[共通の20行と判定条件](docs/maintenance/t13-rfc-closure.md)、[共有資料の受入条件](docs/maintenance/t13-codex2-material-retention-goal.md)を適用。T13新規Genesis。T12移行、隔離V2の公開利用、実マージ、ビルド、型検査、試験実行、公開操作は対象外。
+
+| 担当・元契約 | 通常入口と保存先 | 解放・復元の証拠と失敗時の再開 |
+|---|---|---|
+| A　0001 | pq_accounts、Falcon履歴、隔離V2、holdingsとmoe3_migrationの進捗読取に限定 | 選択親、署名原本、世代、nonceと保有者の一致。未決は保持し復元後も再判定 |
+| B　0010と提供者GC | native_provider、monetary_material・GC、供給予約と役務receipt | 認証済み供給開始、最終解除、他Claim・未決と参照を再照合。削除前後の中断から再開 |
+| C　0009・0012 | Court、回収、palw_state_v2.rsの担保と個別回収、元契約別の裁定・会計差分 | 旧49/51・新40/60、実回収・端数・受取人を再生。未決事件と検証bondを保護 |
+| ②　旧P2・Minimalと全20行 | retention_hold、palw_retention、material_reorg、gc2_material_gate/finality、ConsensusApiの消去境界、Job予約、共有DB | 元の期限、6時間窓、確定receipt、競合のない選択世代、GC意図・完了、予約と実占有を別に追跡。原本欠落は再取得、世代変更は再計画、容量待ちは再計測 |
+
+[要件別台帳](docs/maintenance/t13-recovery-closure-matrix.md)・[引継ぎ](docs/maintenance/t13-recovery-closure-handoff.md)から同一版の実装・回帰・残件と全46項目を確認する。担当間未統合の状態で全体完了を判定しない。
+
 ## 2026-12-28　T13 RFC-0020　Codex④
 
 [担当仕様](docs/maintenance/t13-codex4-launch-readiness-goal.md)に従い `codex/t13-integrated` の `7f4ecb9d43bb16ed07e933a3a62054105abaad2e` から専用 `codex/t13-launch-readiness` を作成。`61f1e406cf` と `62be74fcbe`、`a3e6413d8f`、`32c9bff7c5` の包含を確認。
