@@ -18,7 +18,7 @@ struct Entry {
     legacy: bool,
 }
 
-fn home() -> Result<PathBuf, CliError> {
+pub(super) fn home() -> Result<PathBuf, CliError> {
     dirs::home_dir().filter(|p| p.is_absolute()).ok_or_else(|| error("missing payout home"))
 }
 
@@ -55,7 +55,7 @@ impl Entry {
 fn legacy(dir: &Path, plan: Plan, [lock, pay]: [Stage; 2]) -> Result<(Entry, RequiredHold, Option<TransactionOutpoint>), CliError> {
     let req = plan.request;
     let request = req.id().map_err(error)?;
-    for suffix in ["route", "lock", "lock-ack", "pay", "pay-ack", "escrow-intent"] {
+    for suffix in ["route", "lock", "lock-ack", "lock-withheld", "pay", "pay-ack", "pay-withheld", "escrow-intent"] {
         let path = dir.join(format!("client-v1-{request}-{suffix}.json"));
         match path.symlink_metadata() {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -103,17 +103,65 @@ fn protect(home: &Path, root: &Path, entry: &Entry, hold: &RequiredHold) -> Resu
     Ok(replay)
 }
 
-pub(in crate::market_payout) fn protect_legacy(dir: &Path, book: &Journal, genesis: Hash64) -> Result<serde_json::Value, CliError> {
-    let query = book.query(genesis);
-    if query.request.genesis != genesis {
-        return Err(error("wrong payout genesis"));
-    }
-    let plan = Plan { request:query.request, funding:query.funding };
+// The SDK lock stays live through the entire migration. Validate all
+// originals before the first write. If a later shared hold conflicts, all
+// earlier holds stay protected and an identical rerun verifies them.
+pub(in crate::market_payout) fn protect_legacy(
+    dir: &Path, scan: &ReservationInventory, selected: Option<Hash64>,
+) -> Result<serde_json::Value, CliError> {
+    let home = home()?;
+    let root = misaka_input_reservations::root().map_err(error)?;
     let dir = dir.canonicalize().map_err(error)?;
-    let (entry, hold, escrow) = legacy(&dir, plan, book.stages().map_err(error)?)?;
-    let replay = protect(&home()?, &misaka_input_reservations::root().map_err(error)?, &entry, &hold)?;
-    Ok(serde_json::json!({"requestId":entry.request,"binding":entry.binding,"fundingInputsHeld":3,"nonceHeld":true,
-        "escrowHeld":escrow,"verifiedPriorProtection":replay,"registeredForEnrollment":true,
+    let policy = scan.policy;
+    if selected.is_none() {
+        check_members(&home, &dir, &scan.rows)?;
+    }
+    let mut pending = Vec::new();
+    let mut modern = Vec::new();
+    let mut empty = Vec::new();
+    for &(plan, stages) in &scan.rows {
+        let request = plan.request.id().map_err(error)?;
+        if selected.is_some_and(|id| request != id) {
+            continue;
+        }
+        let route = original_route(&dir, request, stages)?;
+        check_consumed_at(&root, request, route, stages)?;
+        if selected.is_none() && (route.is_some() || stages == [Stage::Absent; 2]) {
+            let prior = read::<Entry>(&home.join(CATALOG).join(format!("{request}.json")), 16 << 10)?;
+            let rows = holds(&dir, plan, stages, route, prior.as_ref())?;
+            if rows.is_empty() {
+                empty.push(request);
+            } else {
+                for row in rows {
+                    row.verify(&root).map_err(error)?;
+                }
+                modern.push(request);
+            }
+            continue;
+        }
+        let (entry, hold, escrow) = legacy(&dir, plan, stages)?;
+        entry.check(&entry.path(&home))?;
+        entry.check(&legacy_path(&dir, request))?;
+        pending.push((entry, hold, escrow));
+    }
+    let mut requests = Vec::new();
+    for (entry, hold, escrow) in pending {
+        let replay = protect(&home, &root, &entry, &hold).map_err(|e| error(format!(
+            "payout {} protection incomplete; keep all prior holds and reconcile the same journal: {}", entry.request, e.msg
+        )))?;
+        let result = serde_json::json!({"requestId":entry.request,"binding":entry.binding,"fundingInputsHeld":3,"nonceHeld":true,
+            "escrowHeld":escrow,"verifiedPriorProtection":replay,"registeredForEnrollment":true,
+            "resendAuthorized":false,"paymentConfirmed":null,"externalFulfillment":null});
+        if selected.is_some() {
+            return Ok(result);
+        }
+        requests.push(result);
+    }
+    if selected.is_some() {
+        return Err(error("missing matching original payout request"));
+    }
+    Ok(serde_json::json!({"kind":"payout-input-protection-v1","genesis":policy.genesis,"policy":policy.id(),
+        "requests":requests,"modernHoldsVerified":modern,"noOriginalIntent":empty,"newSignatures":0,
         "resendAuthorized":false,"paymentConfirmed":null,"externalFulfillment":null}))
 }
 
@@ -142,6 +190,67 @@ fn prepare_escrow_at(root: &Path, path: &Path, binding: Hash64, hold: &RequiredH
 
 fn escrow_binding(route: Route, lock: Hash64, original: Hash64) -> Result<Hash64, CliError> {
     digest(&("payout-escrow-intent-v1", route, lock, original))
+}
+
+// These independent, permanent slots live in the same cross-home inventory
+// as the funding inputs. Restoring an older SDK book and its sidecars cannot
+// restore a consumed signature or dispatch. Both keys are independent of
+// destination changes. Owner evidence binds the exact route and original.
+#[derive(Clone, Copy, Serialize)]
+enum Boundary {
+    Signing,
+    Dispatch,
+}
+
+impl Boundary {
+    fn key(self, request: Hash64, payout: bool) -> Result<Hash64, CliError> {
+        digest(&("payout-consumption-v1", request, payout, self))
+    }
+
+    fn hold(self, route: Route, payout: bool, original: Hash64) -> Result<RequiredHold, CliError> {
+        let key = self.key(route.request, payout)?;
+        let owner = digest(&("payout-consumption-owner-v1", key, route, original))?;
+        Ok(RequiredHold { owner, keys:vec![key] })
+    }
+
+    fn consume(self, root: &Path, route: Route, payout: bool, original: Hash64) -> CliResult {
+        self.hold(route, payout, original)?.prepare(root, Mode::Fresh)
+            .and_then(|grant| grant.commit()).map_err(error)
+    }
+}
+
+fn check_consumed_at(root: &Path, request: Hash64, route: Option<Route>, stages: [Stage;2]) -> CliResult {
+    for (payout, stage) in [false, true].into_iter().zip(stages) {
+        for boundary in [Boundary::Signing, Boundary::Dispatch] {
+            let key = boundary.key(request, payout)?;
+            if !misaka_input_reservations::shared::occupied_read_only(root, &key.as_bytes()).map_err(error)? {
+                continue; // Pre-upgrade evidence remains subject to normal journal checks.
+            }
+            let route = route.ok_or_else(|| error("payout reservation lost its original route"))?;
+            let original = match (boundary, stage) {
+                (Boundary::Signing, Stage::Intent) => continue, // no grant for another signature
+                (Boundary::Signing, Stage::Signed { id, .. }) => id,
+                (Boundary::Dispatch, Stage::Signed { hash, handed_off:true, .. }) => hash,
+                _ => return Err(error("payout journal predates an existing signature or handoff; restore the original")),
+            };
+            boundary.hold(route, payout, original)?.verify(root).map_err(error)?;
+        }
+    }
+    Ok(())
+}
+
+impl Guard {
+    pub(in crate::market_payout) fn begin_signature(&self, payout: bool, id: Hash64) -> CliResult {
+        Boundary::Signing.consume(&misaka_input_reservations::root().map_err(error)?, self.route, payout, id)
+    }
+
+    pub(super) fn consume_dispatch(&self, shot: Shot) -> CliResult {
+        Boundary::Dispatch.consume(&misaka_input_reservations::root().map_err(error)?, self.route, shot.payout, shot.original)
+    }
+
+    pub(super) fn check_consumed(&self, stages: [Stage; 2]) -> CliResult {
+        check_consumed_at(&misaka_input_reservations::root().map_err(error)?, self.route.request, Some(self.route), stages)
+    }
 }
 
 impl Guard {
@@ -236,31 +345,26 @@ fn holds(dir: &Path, plan: Plan, stages: [Stage; 2], route: Option<Route>, prior
     Ok(rows)
 }
 
-pub(super) fn observation(dir: &Path, plan: Plan, stages: [Stage; 2], route: Option<Route>) -> Result<serde_json::Value, CliError> {
+pub(super) fn observation(dir: &Path, plan: Plan, stages: [Stage; 2], route: Option<Route>) -> Result<(serde_json::Value, bool), CliError> {
     let request = plan.request.id().map_err(error)?;
     let prior = read::<Entry>(&home()?.join(CATALOG).join(format!("{request}.json")), 16 << 10)?;
     let root = misaka_input_reservations::root().map_err(error)?;
     let known = prior.is_some();
-    let (state, registered) = match holds(dir, plan, stages, route, prior.as_ref()) {
+    let consumed = check_consumed_at(&root, request, route, stages);
+    let consistent = consumed.is_ok();
+    let checked = consumed.and_then(|_| holds(dir, plan, stages, route, prior.as_ref()));
+    let (state, registered) = match checked {
         Ok(rows) if rows.is_empty() => ("noOriginalIntent", Some(false)),
         Ok(rows) if rows.iter().all(|row| row.verify(&root).is_ok()) => ("originalHoldsVerified", Some(known)),
         Ok(_) => ("restoreOriginalHolds", Some(known)),
         Err(_) if route.is_none() && !known => ("verifyLegacyProtection", Some(false)),
         Err(_) => ("restoreOriginalCatalogOrRoute", None),
     };
-    Ok(serde_json::json!({"state":state,"registeredForEnrollment":registered,
-        "originalHoldsVerified":(state == "originalHoldsVerified").then_some(true),"resendAuthorized":false}))
+    Ok((serde_json::json!({"state":state,"registeredForEnrollment":registered,
+        "originalHoldsVerified":(state == "originalHoldsVerified").then_some(true),"resendAuthorized":false}), consistent))
 }
 
-pub(crate) fn enrollment_holds(home: &Path, extra: &[PathBuf]) -> Result<Vec<RequiredHold>, CliError> {
-    let mut journals = BTreeSet::new();
-    for dir in extra {
-        let canonical = dir.canonicalize().map_err(error)?;
-        if canonical != *dir {
-            return Err(error("use the original canonical absolute payout journal path"));
-        }
-        journals.insert(canonical);
-    }
+fn registrations(home: &Path) -> Result<BTreeMap<(PathBuf, Hash64), Entry>, CliError> {
     let mut registered = BTreeMap::new();
     let catalog = home.join(CATALOG);
     match catalog.symlink_metadata() {
@@ -274,7 +378,6 @@ pub(crate) fn enrollment_holds(home: &Path, extra: &[PathBuf]) -> Result<Vec<Req
                 {
                     return Err(error("invalid or relocated payout registration"));
                 }
-                journals.insert(entry.directory.clone());
                 if registered.insert((entry.directory.clone(), entry.request), entry).is_some() {
                     return Err(error("duplicate payout registration"));
                 }
@@ -282,19 +385,71 @@ pub(crate) fn enrollment_holds(home: &Path, extra: &[PathBuf]) -> Result<Vec<Req
         }
         _ => return Err(error("unprotected payout catalog")),
     }
+    Ok(registered)
+}
+
+fn check_sidecars(dir: &Path, requests: &BTreeSet<Hash64>) -> CliResult {
+    // A restored older book can omit an entire request, including both
+    // stages. Never interpret surviving sidecars as an empty inventory.
+    for item in std::fs::read_dir(dir).map_err(error)? {
+        let name = item.map_err(error)?.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let id = if let Some(tail) = name.strip_prefix("client-v1-") {
+            tail.split_once('-').map(|v| v.0)
+        } else {
+            name.strip_prefix("payment-v1-")
+        };
+        if let Some(id) = id {
+            let request = id.parse::<Hash64>().map_err(error)?;
+            if !requests.contains(&request) || id != request.to_string() {
+                return Err(error("payout evidence lacks its original journal request"));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn check_members(home: &Path, dir: &Path, rows: &[(Plan, [Stage; 2])]) -> CliResult {
+    let requests = rows.iter().map(|(plan, _)| plan.request.id().map_err(error)).collect::<Result<BTreeSet<_>, _>>()?;
+    if requests.len() != rows.len() || registrations(home)?.keys().any(|(path, id)| path == dir && !requests.contains(id)) {
+        return Err(error("missing or duplicate original payout request"));
+    }
+    check_sidecars(dir, &requests)
+}
+
+fn original_route(dir: &Path, request: Hash64, stages: [Stage; 2]) -> Result<Option<Route>, CliError> {
+    let route = read::<Route>(&dir.join(format!("client-v1-{request}-route.json")), 4096)?;
+    for (payout, stage) in [false, true].into_iter().zip(stages) {
+        shot(dir, request, payout, stage, route)?;
+    }
+    Ok(route)
+}
+
+pub(crate) fn enrollment_holds(home: &Path, extra: &[PathBuf]) -> Result<Vec<RequiredHold>, CliError> {
+    let mut journals = BTreeSet::new();
+    for dir in extra {
+        let canonical = dir.canonicalize().map_err(error)?;
+        if canonical != *dir {
+            return Err(error("use the original canonical absolute payout journal path"));
+        }
+        journals.insert(canonical);
+    }
+    let mut registered = registrations(home)?;
+    journals.extend(registered.keys().map(|(path, _)| path.clone()));
     let mut result = Vec::new();
     for dir in journals {
         let scan = Journal::reservation_inventory(&dir).map_err(error)?;
+        let mut requests = BTreeSet::new();
         for &(plan, stages) in &scan.rows {
             let request = plan.request.id().map_err(error)?;
-            let prior = registered.remove(&(dir.clone(), request));
-            let path = dir.join(format!("client-v1-{request}-route.json"));
-            let route = read::<Route>(&path, 4096)?;
-            for (payout, stage) in [false, true].into_iter().zip(stages) {
-                shot(&dir, request, payout, stage, route)?;
+            if !requests.insert(request) {
+                return Err(error("duplicate payout request"));
             }
+            let prior = registered.remove(&(dir.clone(), request));
+            let route = original_route(&dir, request, stages)?;
             result.extend(holds(&dir, plan, stages, route, prior.as_ref())?);
         }
+        check_sidecars(&dir, &requests)?;
     }
     if !registered.is_empty() {
         return Err(error("original payout request disappeared from its registered journal"));
@@ -305,6 +460,54 @@ pub(crate) fn enrollment_holds(home: &Path, extra: &[PathBuf]) -> Result<Vec<Req
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn payout_rollback_cannot_restore_signing_or_handoff_in_either_home() {
+        use misaka_input_reservations::shared;
+        let tmp = tempfile::tempdir().unwrap();
+        let [a,b,common] = ["a","b","shared"].map(|s|tmp.path().join(s));
+        let h = Hash64::from_u64_word;
+        let route = Route { version:1, request:h(1), readers:h(2), funding:h(3) };
+        let signed = Stage::Signed { id:h(4), hash:h(5), handed_off:false };
+        let handed = Stage::Signed { id:h(4), hash:h(5), handed_off:true };
+        let observe = |root: &Path, stages| check_consumed_at(root, route.request, Some(route), stages);
+        Boundary::Signing.consume(&a, route, false, h(4)).unwrap();
+        assert!(observe(&a, [Stage::Absent;2]).is_err());
+        assert!(observe(&a, [Stage::Intent,Stage::Absent]).is_ok());
+        assert!(observe(&a, [signed,Stage::Absent]).is_ok());
+        Boundary::Dispatch.consume(&a, route, false, h(5)).unwrap();
+        let header = shared::initialize(&common, 2).unwrap();
+        assert!(!shared::enroll(&a, &common, header.book, 0, |_| Ok(vec![])).unwrap());
+        assert!(shared::enroll(&b, &common, header.book, 1, |_| Ok(vec![])).unwrap());
+        assert!(observe(&a, [handed,Stage::Absent]).is_ok());
+        assert!(observe(&b, [handed,Stage::Absent]).is_err());
+        for root in [&a,&b] {
+            assert!(observe(root, [signed,Stage::Absent]).is_err());
+            assert!(Boundary::Signing.consume(root, route, false, h(6)).is_err());
+            assert!(Boundary::Dispatch.consume(root, route, false, h(5)).is_err());
+        }
+        Boundary::Signing.consume(&a, route, true, h(7)).unwrap();
+        Boundary::Dispatch.consume(&a, route, true, h(8)).unwrap();
+        let pay = Stage::Signed { id:h(7), hash:h(8), handed_off:true };
+        assert!(observe(&a, [handed,pay]).is_ok());
+        assert!(observe(&a, [handed, Stage::Signed { id:h(7), hash:h(9), handed_off:true }]).is_err());
+        assert!(observe(&a, [handed, Stage::Signed { id:h(7), hash:h(8), handed_off:false }]).is_err());
+        assert!(observe(&a, [handed,Stage::Absent]).is_err());
+        assert!(check_consumed_at(&a, route.request, None, [handed,pay]).is_err());
+    }
+
+    #[test]
+    fn payout_inventory_refuses_orphaned_dispatch_and_receipt_sidecars() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = Hash64::from_u64_word;
+        for name in [format!("client-v1-{}-pay-ack.json", h(2)), format!("payment-v1-{}", h(3))] {
+            let path = tmp.path().join(name);
+            std::fs::write(&path, b"").unwrap();
+            assert!(check_sidecars(tmp.path(), &BTreeSet::from([h(1)])).is_err());
+            assert!(check_sidecars(tmp.path(), &BTreeSet::from([h(2), h(3)])).is_ok());
+            std::fs::remove_file(path).unwrap();
+        }
+    }
 
     #[test]
     fn payout_escrow_preparation_recovers_only_before_handoff_with_the_same_signed_lock() {

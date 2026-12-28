@@ -89,6 +89,30 @@ impl Envelope {
         }
         Ok(Self { tx, entries, prefix, fee })
     }
+    // Intent-only records have no signature to validate. Recheck their
+    // original inputs, fee and outputs with the same policy as prepare().
+    // This does not make them eligible for a second signature.
+    pub(super) fn check_original(&self, policy: &PayoutPolicy, plan: &Plan, row: Option<LockRow>) -> io::Result<()> {
+        let tx = &self.tx;
+        let change = tx.outputs.get(1).map_or(0, |out| out.value);
+        if !tx.id_is_current() || tx.inputs.len() != 2
+            || tx.inputs.iter().any(|input| !input.signature_script.is_empty())
+            || [self.prefix.block, self.prefix.root].contains(&Hash64::default())
+            || self.fee == 0 || self.entries[1].amount.checked_sub(change) != Some(self.fee)
+        {
+            return Err(InvalidData.into());
+        }
+        let populated = PopulatedTransaction::new(tx, self.entries.to_vec());
+        if let Some(row) = row {
+            if row.request != plan.request || policy.inspect_payout(&populated, &row)?.prefix != self.prefix {
+                return Err(InvalidData.into());
+            }
+        } else if policy.inspect(&populated)? != plan.request {
+            return Err(InvalidData.into());
+        }
+        Ok(())
+    }
+
     pub fn sign(&self, key: &ValidatorKey) -> io::Result<Transaction> {
         let mut tx = self.tx.clone();
         let digest_cache = Mldsa87SigHashReusedValuesUnsync::new();

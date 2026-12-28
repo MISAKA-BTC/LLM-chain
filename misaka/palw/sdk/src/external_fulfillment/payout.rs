@@ -120,6 +120,7 @@ pub enum Stage {
 /// directory lock as the sender. It cannot export a signed transaction.
 pub struct ReservationInventory {
     _guard: File,
+    pub policy: PayoutPolicy,
     pub rows: Vec<(Plan, [Stage; 2])>,
 }
 
@@ -177,7 +178,10 @@ fn sealed_book(dir: &Path) -> io::Result<Book> {
         return Err(InvalidData.into());
     }
     let book: Book = borsh::from_slice(&data)?;
-    if !book.policy.valid() || book.records.len() > book.policy.max_rows as usize || data.len() as u64 > book.policy.max_bytes {
+    if !book.policy.valid() || book.records.len() > book.policy.max_rows as usize
+        || data.len() as u64 > book.policy.max_bytes
+        || (book.records.len() as u64) * RESERVE + 1024 > book.policy.max_bytes.min(MAX_BOOK)
+    {
         return Err(InvalidData.into());
     }
     Ok(book)
@@ -236,9 +240,14 @@ impl Journal {
                 return Err(InvalidData.into());
             }
             Query::decode(&Query { tip:policy.genesis, request:plan.request, funding:plan.funding, previous:None }.encode()?)?;
-            rows.push((plan, journal.stages()?));
+            let stages = journal.stages()?;
+            journal.inspect_receipt()?;
+            if let Stage::Signed { id, .. } = stages[0] && !points.insert(Point::new(id, 0)) {
+                return Err(InvalidData.into());
+            }
+            rows.push((plan, stages));
         }
-        Ok(ReservationInventory { _guard:journal.guard, rows })
+        Ok(ReservationInventory { _guard:journal.guard, policy, rows })
     }
 
     /// Reopen one pinned request without creating or rebinding a plan. The
@@ -309,10 +318,11 @@ impl Journal {
         let record=self.row();
         let stage=|attempt:&Option<Attempt>, pay:bool| -> io::Result<Stage> {
             let Some(attempt)=attempt else {return Ok(Stage::Absent)};
+            let lock=if pay {Some(record.protected.ok_or(InvalidData)?.1)} else {None};
+            attempt.intent.check_original(&self.book.policy, &record.plan, lock)?;
             if attempt.signed.is_none() {
                 return if attempt.sent_ms.is_none() {Ok(Stage::Intent)} else {Err(InvalidData.into())};
             }
-            let lock=if pay {Some(record.protected.ok_or(InvalidData)?.1)} else {None};
             let tx=attempt.checked_transaction(&self.book.policy,lock)?;
             Ok(Stage::Signed{id:tx.id(),hash:kaspa_consensus_core::hashing::tx::hash(&tx),
                 handed_off:attempt.dispatch_may_have_started()})
@@ -329,12 +339,27 @@ impl Journal {
                 return Err(InvalidData.into());
             }
         }
+        if let Some((_, row, prefix)) = record.protected {
+            if row.paid.is_some() || [prefix.block, prefix.root].contains(&Hash64::default()) {
+                return Err(InvalidData.into());
+            }
+            self.verify_lock(row)?;
+        }
         if let Some(a) = &record.pay {
             let (_, row, prefix) = record.protected.ok_or(InvalidData)?;
-            self.verify_lock(row)?;
             let tx = &a.intent.tx;
             if a.intent.prefix != prefix || tx.inputs.len() != 2
                 || tx.inputs[0].previous_outpoint != Point::new(row.intent_tx, 0) || tx.inputs[1].previous_outpoint != pay_fee
+            {
+                return Err(InvalidData.into());
+            }
+        }
+        if let Some((_, row)) = record.received {
+            self.verify_payment(row)?;
+        }
+        if let Some((_, prefix)) = record.settled {
+            if !matches!(stages[1], Stage::Signed { handed_off:true, .. })
+                || [prefix.block, prefix.root].contains(&Hash64::default())
             {
                 return Err(InvalidData.into());
             }
@@ -473,6 +498,17 @@ impl Journal {
         &mut self, params: &Params, readings: &[Response; 4], keys: [&ValidatorKey; 2], now: u64,
         reserve: impl FnOnce(Hash64, Hash64) -> io::Result<()>,
     ) -> io::Result<Action> {
+        self.advance_guarded(params, readings, keys, now, |_, _| Ok(()), reserve)
+    }
+
+    /// The local sender consumes a single signing slot after intent persistence
+    /// and before key use. It sees the payout phase and unsigned transaction ID.
+    /// Reopening a signed original never invokes this hook a second time.
+    pub fn advance_guarded(
+        &mut self, params: &Params, readings: &[Response; 4], keys: [&ValidatorKey; 2], now: u64,
+        begin: impl FnOnce(bool, Hash64) -> io::Result<()>,
+        reserve: impl FnOnce(Hash64, Hash64) -> io::Result<()>,
+    ) -> io::Result<Action> {
         if self.dir.join("safety-stop").try_exists()? {
             return Err(InvalidData.into());
         }
@@ -552,7 +588,7 @@ impl Journal {
             )?;
             intent
         };
-        self.dispatch_with_escrow(intent, s.row, keys[usize::from(s.row.is_some())], now, reserve)
+        self.dispatch_guarded(intent, s.row, keys[usize::from(s.row.is_some())], now, begin, reserve)
     }
     // Called only after four matching observations and reconciliation.
     // A recipient may spend output zero before the first poll. The protected
@@ -737,8 +773,17 @@ impl Journal {
         self.dispatch_with_escrow(intent, row, key, now, |_, _| Ok(()))
     }
 
+    #[cfg(test)]
     fn dispatch_with_escrow(
         &mut self, intent: Envelope, row: Option<LockRow>, key: &ValidatorKey, now: u64,
+        reserve: impl FnOnce(Hash64, Hash64) -> io::Result<()>,
+    ) -> io::Result<Action> {
+        self.dispatch_guarded(intent, row, key, now, |_, _| Ok(()), reserve)
+    }
+
+    fn dispatch_guarded(
+        &mut self, intent: Envelope, row: Option<LockRow>, key: &ValidatorKey, now: u64,
+        begin: impl FnOnce(bool, Hash64) -> io::Result<()>,
         reserve: impl FnOnce(Hash64, Hash64) -> io::Result<()>,
     ) -> io::Result<Action> {
         let policy = self.book.policy;
@@ -749,6 +794,11 @@ impl Journal {
         let tx = if let Some(old) = a {
             if old.intent != intent {
                 return self.stop();
+            }
+            // An interruption between signing intent and the durable original
+            // is inconclusive. Keep it inspectable and do not sign again.
+            if old.signed.is_none() && !old.dispatch_may_have_started() {
+                return Ok(Action::Held);
             }
             let Ok(tx) = old.checked_transaction(&policy, row) else { return self.stop() };
             // The same marker survives both a crash before RPC and a lost
@@ -761,6 +811,7 @@ impl Journal {
         } else {
             *a = Some(Attempt { intent: intent.clone(), signed: None, sent_ms: None });
             self.commit()?;
+            begin(row.is_some(), intent.tx.id())?;
             let tx = intent.sign(key)?;
             intent.verify(&tx, &policy, row)?;
             slot(&mut self.book.records[self.index], row.is_some()).as_mut().ok_or(InvalidData)?.signed =

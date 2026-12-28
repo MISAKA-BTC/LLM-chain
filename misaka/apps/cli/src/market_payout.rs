@@ -73,8 +73,11 @@ pub(crate) enum Command {
         policy: Hash64,
         #[arg(long)]
         journal: PathBuf,
+        #[arg(long, required_unless_present = "all", conflicts_with = "all")]
+        request: Option<Hash64>,
+        /// Include every request in this exact policy journal, in creation order.
         #[arg(long)]
-        request: Hash64,
+        all: bool,
     },
     /// Read the local originals and exact shared holds offline. Never sign, repair or submit.
     InspectInputs {
@@ -82,8 +85,11 @@ pub(crate) enum Command {
         policy: Hash64,
         #[arg(long)]
         journal: PathBuf,
+        #[arg(long, required_unless_present = "all", conflicts_with = "all")]
+        request: Option<Hash64>,
+        /// Include every request in this exact policy journal, in creation order.
         #[arg(long)]
-        request: Hash64,
+        all: bool,
     },
     /// Reconcile an existing request on four readers without keys or submissions.
     /// As in Run, contradictions persist a safety stop in this journal.
@@ -194,40 +200,95 @@ async fn observe(node: &wallet::NodeView, p: PayoutPolicy, q: Query, selected_da
     decode_observation(&key, &answer.view_json)
 }
 
-fn stable_reader(
-    same_session: bool, before: Option<u64>, after: Option<u64>,
-    start: (Hash64, u64), end: (Hash64, u64),
-) -> bool {
-    same_session && before.is_some() && before == after && start == end && start.0 != Hash64::default()
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ReaderPoint {
+    tip: Hash64,
+    daa: u64,
+    virtual_daa: u64,
+    epoch: u64,
+    generation: u64,
 }
 
-// Each reader pins its own tip. A protected prefix can agree while EXEC
-// advances on different readers. Retry a racing tip once, not indefinitely.
-async fn read(node: &mut wallet::NodeView, j: &Journal, p: PayoutPolicy, identity: &str) -> Result<(Hash64, Response), CliError> {
-    for attempt in 0..2 {
-        let session = node.client.read_session();
-        let before = crate::palw_position::publication_epoch(node).await?;
-        if before.is_none() {
-            return Err(error("P2 observation requires a published import generation"));
-        }
+impl ReaderPoint {
+    async fn sample(node: &wallet::NodeView, identity: &str) -> Result<Self, CliError> {
+        use kaspa_rpc_core::market_position::PositionPublication;
         let dag = node.client.get_block_dag_info().await.map_err(error)?;
-        node.virtual_daa = dag.virtual_daa_score;
         let tip = dag.sink;
-        let answer = read_at(node, j, p, identity, tip).await;
-        // Apply the same session, import, and selected-tip checks to faults
-        // as to successful reads. A late fault must not stop another history.
-        let after = node.client.get_block_dag_info().await.map_err(error)?;
-        let generation = crate::palw_position::publication_epoch(node).await?;
-        let same_peer=node.client.get_info().await.map_err(error)?.p2p_id==identity;
-        if stable_reader(same_peer && node.client.same_read_session(&session), before, generation,
-            (tip, dag.virtual_daa_score), (after.sink, after.virtual_daa_score)) {
-            return answer.map(|a| (tip, a));
+        let view = PositionPublication::read(&node.client, node.params.net, node.params.genesis.hash, tip).await.map_err(error)?;
+        let (Some(daa), Some(epoch), Some(generation)) = (view.selected_daa(),view.import_epoch(),view.virtual_generation()) else {
+            return Err(error("P2 observation requires the import and virtual publication generations"));
+        };
+        if !view.matches_params(&node.params) || dag.network != node.params.net
+            || node.client.get_info().await.map_err(error)?.p2p_id != identity
+        {
+            return Err(error("payout observer identity or profile changed"));
         }
-        if attempt == 1 {
-            return Ok((tip, Response::Pending));
+        view.check_again(&view, daa, dag.virtual_daa_score).map_err(error)?;
+        Ok(Self { tip, daa, virtual_daa:dag.virtual_daa_score, epoch, generation })
+    }
+
+    fn display(self) -> serde_json::Value {
+        serde_json::json!({"tip":self.tip,"importEpoch":self.epoch.to_string(),
+            "virtualGeneration":self.generation.to_string(),"virtualDaa":self.virtual_daa.to_string()})
+    }
+
+    fn matches(self, same_session: bool, after: Self) -> bool {
+        same_session && self == after && self.tip != Hash64::default()
+    }
+}
+
+// Each reader pins its own publication. Readers can agree on a protected
+// prefix with different tips, epochs or generation numbers.
+async fn read(node: &mut wallet::NodeView, j: &Journal, p: PayoutPolicy, identity: &str) -> Result<(ReaderPoint, Response), CliError> {
+    for _ in 0..2 {
+        let session = node.client.read_session();
+        let before = ReaderPoint::sample(node, identity).await?;
+        node.virtual_daa = before.virtual_daa;
+        let answer = read_at(node, j, p, identity, before).await;
+        let after = ReaderPoint::sample(node, identity).await?;
+        if before.matches(node.client.same_read_session(&session), after) {
+            return answer.map(|a| (before, a));
         }
     }
-    unreachable!()
+    Err(error("payout observer publication changed during read"))
+}
+
+// A slow fourth reader can outlive the first reader's publication. Recheck
+// all contributing peers together before using either a fault or a success.
+async fn refresh(
+    nodes: &[wallet::NodeView], ids: &[String], sessions: &[kaspa_wrpc_client::client::ReadSession],
+    points: &[Option<ReaderPoint>; 4],
+) -> [bool; 4] {
+    let check = |i: usize| async move {
+        let Some(before) = points[i] else { return false };
+        ReaderPoint::sample(&nodes[i], &ids[i]).await.is_ok_and(|after| {
+            before.matches(nodes[i].client.same_read_session(&sessions[i]), after)
+        })
+    };
+    let (a,b,c,d) = tokio::join!(check(0),check(1),check(2),check(3));
+    let mut stable = [a,b,c,d];
+    for (i, item) in stable.iter_mut().enumerate() {
+        *item &= nodes[i].client.same_read_session(&sessions[i]);
+    }
+    stable
+}
+
+// Local reservations can change without moving the tip or generation.
+// Recheck them after journal work and bracket the reply with the same peers.
+async fn check_inputs(
+    nodes: &[wallet::NodeView], ids: &[String], sessions: &[kaspa_wrpc_client::client::ReadSession],
+    points: &[Option<ReaderPoint>; 4], inputs: &[TransactionOutpoint],
+) -> CliResult {
+    let check = |i: usize| async move {
+        let point = points[i].ok_or_else(|| error("missing payout reader"))?;
+        wallet::ordinary_locks::check_node(&nodes[i], Some((point.tip, point.virtual_daa)), inputs.iter().copied()).await?;
+        wallet::ordinary_locks::check_local(&nodes[i], inputs)
+    };
+    tokio::try_join!(check(0), check(1), check(2), check(3))?;
+    if !refresh(nodes, ids, sessions, points).await.into_iter().all(|fresh| fresh) {
+        return Err(error("payout publication changed; reconcile the same request"));
+    }
+    Ok(())
 }
 
 fn recipient_matches(coins: &[wallet::Funding], point: TransactionOutpoint, expected: Option<&UtxoEntry>) -> bool {
@@ -257,13 +318,14 @@ fn payment_order(lock: u64, prefix: u64, paid: u64, tip: u64) -> bool {
     lock < prefix && prefix <= paid && paid <= tip
 }
 
-async fn read_at(node: &wallet::NodeView, j: &Journal, p: PayoutPolicy, identity: &str, tip: Hash64) -> Result<Response, CliError> {
-    if node.client.get_info().await.map_err(error)?.p2p_id != identity {
-        return Err(error("observer identity changed"));
-    }
+async fn read_at(node: &wallet::NodeView, j: &Journal, p: PayoutPolicy, identity: &str, point: ReaderPoint) -> Result<Response, CliError> {
+    let tip = point.tip;
     paid_submission::check_paid_profile(node).await?;
     wallet::node_import_verdict(&node.params, &node.client.get_palw_node_status().await.map_err(error)?)?;
     let daa = selected_daa(node, p, tip).await?;
+    if daa != point.daa {
+        return Err(error("payout publication does not match selected header clock"));
+    }
     let q = j.query(tip);
     let response = observe(node, p, q, daa).await?;
     for prior in [j.settlement_check(tip), j.receipt_check(tip).map_err(error)?].into_iter().flatten() {
@@ -354,7 +416,7 @@ async fn read_at(node: &wallet::NodeView, j: &Journal, p: PayoutPolicy, identity
             let active = if s.row.is_none() { &points[..] } else { &points[2..] };
             // The shared input grants are verified by dispatch::Guard before
             // signing. Ordinary check() would also reject this operation's own grant.
-            wallet::ordinary_locks::check_node(node, None, active.iter().copied()).await?;
+            wallet::ordinary_locks::check_node(node, Some((tip,point.virtual_daa)), active.iter().copied()).await?;
             wallet::ordinary_locks::check_local(node, active)?;
         }
     }
@@ -384,23 +446,26 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
         return Err(error("payout requires a supported paid network and its original genesis"));
     }
     let (params, _) = wallet::chain_params(ctx, ctx.network.parse().map_err(error)?)?;
+    // An archived policy can only identify inputs to inspect or protect.
+    // Never use the policy embedded in the book to open the active path.
+    if let Command::InspectInputs { policy, journal, request, all }
+        | Command::ProtectInputs { policy, journal, request, all } = &cmd
+    {
+        if *all != request.is_none() {
+            return Err(error("choose exactly one of --all and --request"));
+        }
+        let scan = dispatch::original_book(journal, params.genesis.hash, *policy)?;
+        let report = if matches!(&cmd, Command::InspectInputs { .. }) {
+            dispatch::inspect_inputs(journal, &scan, *request)?
+        } else {
+            dispatch::protect_legacy(journal, &scan, *request)?
+        };
+        println!("{report}");
+        return Ok(());
+    }
     let p = configured_policy(&params).ok_or_else(|| error("no adopted P2 payout policy on this network"))?;
     let observers = match &cmd {
-        Command::InspectInputs { policy, journal, request } => {
-            if *policy != p.id() {
-                return Err(error("payout policy mismatch"));
-            }
-            println!("{}", dispatch::inspect_inputs(journal, p.genesis, *policy, *request)?);
-            return Ok(());
-        }
-        Command::ProtectInputs { policy, journal, request } => {
-            if *policy != p.id() {
-                return Err(error("payout policy mismatch"));
-            }
-            let book = Journal::existing(journal, p, *request).map_err(error)?;
-            println!("{}", dispatch::protect_legacy(journal, &book, p.genesis)?);
-            return Ok(());
-        }
+        Command::InspectInputs { .. } | Command::ProtectInputs { .. } => unreachable!(),
         Command::Initialize { policy, journal } => {
             if *policy != p.id() {
                 return Err(error("payout policy mismatch"));
@@ -475,7 +540,7 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
     loop {
         let sessions: Vec<_> = nodes.iter().map(|n| n.client.read_session()).collect();
         let mut views = std::array::from_fn(|_| Response::Pending);
-        let mut tips = [None; 4];
+        let mut points = [None; 4];
         let [a, b, c, d] = nodes.as_mut_slice() else { return Err(error("missing observer")) };
         let (a, b, c, d) = tokio::join!(
             read(a, &journal, p, &ids[0]),
@@ -488,10 +553,9 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
                 continue;
             }
             match answer {
-                Ok((_, Response::SafetyStop)) => return journal.stop().map_err(error),
-                Ok((tip, v)) => {
-                    if matches!(v, Response::Observed(_)) {
-                        tips[idx] = Some(tip);
+                Ok((point, v)) => {
+                    if !matches!(v, Response::Pending) {
+                        points[idx] = Some(point);
                     }
                     views[idx] = v;
                 }
@@ -502,6 +566,18 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
                 }
             }
         }
+        let stable = refresh(&nodes, &ids, &sessions, &points).await;
+        for i in 0..4 {
+            if !stable[i] {
+                views[i] = Response::Pending;
+                points[i] = None;
+            }
+            if matches!(views[i], Response::SafetyStop) {
+                return journal.stop().map_err(error);
+            }
+        }
+        let tips = points.map(|point| point.map(|p|p.tip));
+        let publications = points.map(|point|point.map(ReaderPoint::display));
         let Some((plan, owner, escrow)) = signing.as_ref() else {
             let transport = dispatch::report(&directory,&journal,&original,&endpoints,&ids)?;
             let mut report = if remember {
@@ -511,6 +587,7 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
             report["protectedPaymentCheckpoint"]=serde_json::json!(journal.payment_checkpoint(&params,&views).map_err(error)?);
             report["observerIds"] = serde_json::json!(ids);
             report["observerTips"] = serde_json::json!(tips);
+            report["observerPublications"] = serde_json::json!(publications);
             report["journal"] = journal.report().map_err(error)?;
             println!("{report}");
             return Ok(());
@@ -524,17 +601,25 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
             // acknowledgment contradicts the current book after restoration.
             dispatch::report(&directory, &journal, &original, &endpoints, &ids)?;
             guard.before(&journal,s.row.map(|row|row.intent_tx))?;
+            let mut inputs = original.funding.map(|f| f.point).to_vec();
+            if let Some(row) = s.row {
+                inputs = vec![TransactionOutpoint::new(row.intent_tx, 0), original.funding[2].point];
+            }
+            check_inputs(&nodes, &ids, &sessions, &points, &inputs).await?;
         }
         if nodes.iter().zip(&sessions).any(|(n, session)| !n.client.same_read_session(session)) {
             return Err(error("observer changed before payout; retain the original request"));
         }
-        let action = journal.advance_with_escrow(&params, &views, [owner, escrow], millis()?, |id, original| {
-            guard.prepare_escrow(id, original).map_err(|e| std::io::Error::other(e.msg))
-        }).map_err(error)?;
+        let action = journal.advance_guarded(
+            &params, &views, [owner, escrow], millis()?,
+            |payout, id| guard.begin_signature(payout, id).map_err(|e| std::io::Error::other(e.msg)),
+            |id, original| guard.prepare_escrow(id, original).map_err(|e| std::io::Error::other(e.msg)),
+        ).map_err(error)?;
         let mut report = journal.report().map_err(error)?;
         report["observerIds"] = serde_json::json!(ids);
+        report["observerTips"] = serde_json::json!(tips);
+        report["observerPublications"] = serde_json::json!(publications);
         if !matches!(action, Action::Held) {
-            report["observerTips"] = serde_json::json!(tips);
             if let Response::Observed(s) = &views[0] {
                 report["recipientLiveAtObservation"] = serde_json::json!(s.recipient.is_some());
                 report["payoutAcceptingBlock"] = serde_json::json!(s.row.and_then(|r| r.paid).map(|v| v.block));
@@ -552,8 +637,10 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
             Action::Submit(ref tx) => {
                 let cut=agreed.ok_or_else(||error("payout dispatch lacks a matching protected cut"))?;
                 let shot=guard.reserve(&journal,tx,tips.map(|tip|tip.unwrap_or_default()),cut.prefix)?;
-                if nodes.iter().zip(&sessions).any(|(n, session)| !n.client.same_read_session(session)) {
-                    return Err(error("payout observer disconnected after dispatch reservation; reconcile the same request"));
+                let inputs = tx.inputs.iter().map(|i| i.previous_outpoint).collect::<Vec<_>>();
+                if let Err(reason) = check_inputs(&nodes, &ids, &sessions, &points, &inputs).await {
+                    guard.withhold(shot)?;
+                    return Err(error(format!("payout withheld before submission; keep the original journal: {}", reason.msg)));
                 }
                 if tracing {
                     let phase = if tx.payload.starts_with(LOCK_TAG) { "lock" } else { "payout" };
@@ -585,13 +672,14 @@ mod tests {
 
     #[test]
     fn same_tip_payout_requires_the_original_session_and_import_generation() {
-        let tip = (super::Hash64::from_u64_word(3), 40);
-        assert!(super::stable_reader(true, Some(6), Some(6), tip, tip));
-        assert!(!super::stable_reader(false, Some(6), Some(6), tip, tip));
-        assert!(!super::stable_reader(true, Some(6), Some(7), tip, tip));
-        assert!(!super::stable_reader(true, Some(6), None, tip, tip));
-        assert!(!super::stable_reader(true, None, None, tip, tip));
-        assert!(!super::stable_reader(true, Some(6), Some(6), tip, (tip.0, 41)));
+        let before = super::ReaderPoint {tip:super::Hash64::from_u64_word(3),daa:38,virtual_daa:40,epoch:6,generation:9_007_199_254_740_993};
+        assert!(before.matches(true,before));
+        assert_eq!(before.display()["virtualGeneration"], "9007199254740993");
+        assert!(!before.matches(false,before));
+        assert!(!before.matches(true,super::ReaderPoint { epoch:7,..before }));
+        assert!(!before.matches(true,super::ReaderPoint { generation:before.generation-1,..before }));
+        assert!(!before.matches(true,super::ReaderPoint { virtual_daa:41,..before }));
+        assert!(!before.matches(true,super::ReaderPoint { daa:39,..before }));
     }
 
     #[test]
@@ -601,6 +689,24 @@ mod tests {
         assert!(super::payment_order(30, 31, 32, 35));
         assert!(!super::payment_order(30, 32, 31, 35));
         assert!(!super::payment_order(30, 31, 32, 31));
+    }
+
+    #[test]
+    fn payout_inventory_is_explicit_and_mutually_exclusive_with_one_request() {
+        let id = super::Hash64::from_u64_word(2).to_string();
+        for cmd in ["inspect-inputs", "protect-inputs"] {
+            let mut args = vec!["misaka","palw","market-payout",cmd,"--journal","vault","--policy",&id];
+            assert!(crate::Cli::try_parse_from(&args).is_err());
+            args.push("--all");
+            assert!(crate::Cli::try_parse_from(&args).is_ok());
+            for option in ["--yes", "--remember"] {
+                args.push(option);
+                assert!(crate::Cli::try_parse_from(&args).is_err());
+                args.pop();
+            }
+            args.extend(["--request", &id]);
+            assert!(crate::Cli::try_parse_from(&args).is_err());
+        }
     }
 
     #[test]

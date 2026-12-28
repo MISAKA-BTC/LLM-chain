@@ -210,6 +210,18 @@ fn resolve(root: &Path, mode: libc::c_int, install: bool) -> io::Result<Option<T
     Ok(Some(Target { path: pin.path, guard, member: pin.member }))
 }
 
+/// Observe a prior consumption marker without installing a roster, creating
+/// a home or repairing any missing links. Absence never authorizes a write.
+pub fn occupied_read_only(root: &Path, key: &[u8; 64]) -> io::Result<bool> {
+    let local = match existing(root) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return standalone(root).map(|_| false),
+        result => result?,
+    };
+    lock(&local, libc::LOCK_SH)?;
+    let target = resolve(root, libc::LOCK_SH, false)?;
+    occupied_at(target.as_ref().map_or(root, |t| t.path.as_path()), key)
+}
+
 /// An authenticated original account journal entry. Only records predating
 /// the inventory may acquire a first reservation during enrollment.
 pub struct AccountSlot {
@@ -511,6 +523,27 @@ mod tests {
         assert!(!witness.exists());
         assert_eq!(repair_links(&a)?.restored_links, 1);
         verify_held(&a, owner, &keys)
+    }
+
+    #[test]
+    fn payout_occupancy_observation_does_not_create_a_home_or_publish_membership() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let [a,b,common] = ["a","b","shared"].map(|s| tmp.path().join(s));
+        let key = [9; 64];
+        assert!(!occupied_read_only(&a, &key)?);
+        assert!(!a.exists());
+        let book = initialize(&common, 2)?.book;
+        hold(&a, 1, 9, Mode::Fresh)?;
+        assert!(!join(&a, &common, book, 0)?);
+        assert!(occupied_read_only(&a, &key).is_err());
+        assert!(join(&b, &common, book, 1)?);
+        fs::remove_file(common.join(ROSTER))?;
+        assert!(occupied_read_only(&a, &key)?);
+        assert!(occupied_read_only(&b, &key)?);
+        assert!(!common.join(ROSTER).exists());
+        fs::rename(&a, tmp.path().join("saved"))?;
+        assert!(occupied_read_only(&a, &key).is_err());
+        Ok(())
     }
 
     #[test]
