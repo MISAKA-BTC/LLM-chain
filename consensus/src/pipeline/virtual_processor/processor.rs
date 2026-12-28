@@ -1532,6 +1532,8 @@ mod palw;
 mod tx_recovery;
 pub(in crate::pipeline::virtual_processor) mod palw_accept;
 mod palw_candidate_v3;
+#[cfg(feature = "private-integration-config")]
+mod isolated_owner_walk;
 mod selected_funding;
 mod pq_enrollment;
 mod palw_evm_asof_v2;

@@ -1,5 +1,6 @@
 //! Ordered terminal Court writes for the existing private MOE2 candidate path.
 pub(super) mod split_cases;
+pub(super) mod selected_v3;
 mod shared_openings;
 pub(super) use shared_openings::check_fast_material_bytes;
 mod supplier_turn;
@@ -875,6 +876,7 @@ pub(crate) fn check_winner_stock_snapshot(route: &crate::palw_kernel_route_v1::P
     super::bmr1::qf1::check_suspensions(route)?;
     super::bmr1::common_tb1::validate_snapshot(route)?;
     supplier_turn::validate_retries(route)?;
+    selected_v3::validate_snapshot(route)?;
     split_cases::validate_snapshot(route)?;
     split_duties::validate_snapshot(route)?;
     restart_receipts::validate_snapshot(route)?;
@@ -1430,6 +1432,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     if key.starts_with(super::bmr1::qf1::PREFIX) {
         return super::bmr1::qf1::scan(key, frame);
     }
+    if let Some(result) = selected_v3::replay::scan(key, frame) { return result; }
     if let Some(result) = split_cases::scan(key, frame) { return result; }
     use super::moe3_award::market_expiry as expiry;
     if key == expiry::CURSOR || key == expiry::SERVICE || key == expiry::AWARD_RESERVE || key == expiry::RETRY_RESERVE { return Hash64::scan_native_wire_v1(frame); }
@@ -4031,6 +4034,7 @@ impl PalwChainStateV2 {
     pub(crate) fn qf1_deferred_award_ready(
         &self, claim: Hash64, subject: Hash64, daa: u64,
     ) -> Result<Option<DeferredAwardTerms>, &'static str> {
+        if selected_v3::protected(self, claim) { return Err("GC2CRT03 requires its own publication and terminal release"); }
         if !self.fast_final_provisional_award_allowed(claim).map_err(|_| "invalid minimal review approval")? {
             return Err("provisional award requires paid Original and independent dual approval");
         }
@@ -4071,6 +4075,7 @@ impl PalwChainStateV2 {
     }
 
     pub fn qf1_terminal_blocks_award(&self, original: Hash64) -> bool {
+        if selected_v3::protected(self, original) { return true; }
         let Some(route) = self.kernel_route.as_ref() else { return false };
         let Ok(status) = CourtStatus::read(route, original) else { return true };
         status.refuted || route.aux.contains_key(&(TABLE, key(b'F', original.as_byte_slice())))
@@ -4600,6 +4605,9 @@ pub(super) fn fold_terminal_court(
     }
     let (ruling, resolves, relation, filing) = match update {
         Qf1TerminalUpdate::SplitFiling(part) => {
+            if selected_v3::protected(&builder.state, part.manifest.claim) {
+                return Err(mismatch("legacy per-part charges cannot fund a GC2CRT03 reservation"));
+            }
             let Some((ruling, filing)) = split_cases::fold(builder, selected_parent, point, *part)? else { return Ok(()) };
             (ruling, false, Some(Qf1TerminalRelation::TirLane), Some(filing))
         }

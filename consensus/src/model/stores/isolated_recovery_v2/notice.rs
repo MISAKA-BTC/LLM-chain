@@ -256,6 +256,8 @@ impl Staged {
         }
         std::fs::rename(self.path.as_ref().ok_or_else(invalid)?, &self.target)?;
         self.path = None;
+        #[cfg(unix)]
+        std::fs::File::open(self.target.parent().ok_or_else(invalid)?)?.sync_all()?;
         Ok(())
     }
 }

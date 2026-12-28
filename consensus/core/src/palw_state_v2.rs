@@ -12048,6 +12048,7 @@ pub mod gc2_dealer_lifecycle;
 pub mod gc2_panel_v2;
 pub mod gc2_shared_calendar;
 pub(crate) mod qf1_terminal_court;
+pub use qf1_terminal_court::selected_v3::{Observed as CourtPointV3, Selected as SelectedCourtV3};
 pub use qf1_terminal_court::edge_booking::{CheckedBooking, Tb1FeeGrants, carrier as tb1_booking_carrier};
 pub(crate) use qf1_terminal_court::split_cases::split_case_stock_bytes;
 pub use qf1_terminal_court::{CertifiedExecReadError, Mad2Undecided, PublicFinalReceipt, Qf1CourtOutcome, Qf1OriginalVerification, Qf1PanelOriginal, Qf1TerminalUpdate};
@@ -17162,6 +17163,7 @@ fn apply_palw_transition_v7_inner(
     if let Some(close) = &extras.private_moe2_exec_close {
         private_moe2_settlement::fold_exec_close_v1(&mut builder, parent, ctx, close)?;
     }
+    qf1_terminal_court::selected_v3::observe(&mut builder, ctx)?;
     moe3_order::batch::mdc::history::begin(&mut builder, parent, ctx)?;
     if extras.private_common_admission {
         if extras.current_protocol_cut.is_some_and(|cut| ctx.daa_score >= cut) {
@@ -24949,6 +24951,7 @@ fn check_delta_after_replay_v2(
         qf1_terminal_court::restart_receipts::check_start(state, delta.point, &delta.entries)?;
         qf1_terminal_court::edge_booking::check_successor(state, &delta.entries)?;
     }
+    if !revert { qf1_terminal_court::selected_v3::check_child(state, delta)?; }
     qf1_terminal_court::edge_booking::finish_delta(state, &delta.entries)?;
     fast_cycle::finish_delta(state, delta)?;
     bmr1::common_tb1::finish_delta(state, delta, revert)?;

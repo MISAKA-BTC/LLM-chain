@@ -314,6 +314,7 @@ pub(super) async fn check_exec_settlement_rewind(
     }
     let parent_root = registration.state_root();
     let input = Moe2ExecCloseV1 {
+        court_v3: Default::default(),
         selected_parent: registration.last_point().unwrap().block,
         parent_state_root: parent_root,
         block: close,

@@ -201,6 +201,7 @@ pub(in crate::palw_state_v2) fn check_delta(
     delta: &PalwStateDeltaV2,
     revert: bool,
 ) -> Result<(), PalwStateV2Error> {
+    if revert { selected_v3::check_child(state, delta)?; }
     replay(state.kernel_route.as_ref(), delta)
         .and_then(|journal| journal.check(state, &delta.point, revert))
         .map_err(|_| PalwStateV2Error::DeltaMismatch("QF1 replay differs from selected Original or pending obligations"))

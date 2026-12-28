@@ -94,6 +94,9 @@ pub(in crate::palw_state_v2) fn sweep_one(
         Ok(())
     })
     .map_err(|_| refusal())?;
+    if let Some(book) = pool {
+        held = super::super::qf1_terminal_court::selected_v3::protect_or_archive(b, parent, book, held)?;
+    }
     if held {
         let Some(next) = now.checked_add(1) else {
             return Ok(());

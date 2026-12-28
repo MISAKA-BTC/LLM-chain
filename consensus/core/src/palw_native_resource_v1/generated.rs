@@ -450,7 +450,7 @@ native_struct!(crate::palw_tb1::winner_capacity::ServiceVector; compute_mass, tr
 native_struct!(crate::palw_bmr1_consent::Policy; from_daa, panel_principal, registrant_principal, miner_cap, max_review_daa, unwind_units, service_period_daa);
 native_struct!(crate::palw_bmr1_consent::FinderOpening; reporter, miner_salt, panel_salt);
 native_tuple_struct!(crate::palw_bmr1_consent::VerifiedConsent; f0, f1);
-native_struct!(crate::palw_state_v2::private_moe2_settlement::Moe2ExecCloseV1; gc2_panel_reservations, selected_parent, parent_state_root, block, blue_score, daa_score, private_from, slots, timed_winner_contracts, winner_service_windows, winner_slots, preceding_stock, shared_court_slots, winner_periodic_stages, planned_court_close_bound, winner_marker_calendars);
+native_struct!(crate::palw_state_v2::private_moe2_settlement::Moe2ExecCloseV1; court_v3, gc2_panel_reservations, selected_parent, parent_state_root, block, blue_score, daa_score, private_from, slots, timed_winner_contracts, winner_service_windows, winner_slots, preceding_stock, shared_court_slots, winner_periodic_stages, planned_court_close_bound, winner_marker_calendars);
 native_struct!(crate::palw_claim_local_v1::prefix_v1::PalwPrefixDependencyEnvelopeV1; inner, exports, consumed);
 native_struct!(crate::palw_court_close_receipt_v1::NativeCourtRulesV1; network_domain, at, court, step_ladder, prompt_ids_merkle, held_regime, decode_close_convicts_only, fp_decode_from_daa, cell_closure_from_daa, memory_routing_from_daa, tir_active, gen_active, task_heads_active, improvement_active, constraint_active);
 native_struct!(crate::palw_work_target_v1::PalwWorkTargetFoldV1; rate_sompi_per_giga, block_bits, max_factor, works);

@@ -34,7 +34,7 @@ pub(crate) fn missing() -> io::Error {
 
 /// Private policy roots and credential health are authenticated independently
 /// of the native state. Each map is for one selected prefix, never global.
-pub(crate) struct Prefix<'a> {
+pub struct Prefix<'a> {
     pub native: &'a PalwChainStateV2,
     /// Selected block -> (governance prerequisite state, original DAA).
     pub anchors: &'a BTreeMap<Hash64, (Hash64, u64)>,

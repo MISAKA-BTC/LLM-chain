@@ -680,11 +680,16 @@ pub fn verify_exec_close_with_rules(
     let planned_court_close_bound = if winner_periodic_stages.is_empty() { None } else {
         config.palw_prospective_court_close_bound(parent, point.blue_score, point.daa_score)?
     };
+    let court_v3 = if new_courts.has_registrations() {
+        let receipt = Moe2ExecCloseReceipt { block: close, selected_parent, preparation: carrier.preparation, freeze_id };
+        crate::palw_gc2::court_v3::registration::Registered::capture(block, &receipt, preparation_state)?
+    } else { BTreeMap::new() };
     Ok(VerifiedMoe2ExecClose {
         hex64_decisions,
         roots: ExecCloseRoots { consumer_set: closure.consumer_set_root, policy: closure.policy_root },
         preparation: carrier.preparation,
         close: Moe2ExecCloseV1 {
+            court_v3,
             selected_parent,
             parent_state_root: parent.state_root(),
             block: close,

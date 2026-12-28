@@ -28,6 +28,7 @@ pub(super) use gc2::{check_gc2_settlement_record, assert_gc2_settlement_consiste
 /// parent and candidate and journals all reservations or refuses the block.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Moe2ExecCloseV1 {
+    pub court_v3: std::collections::BTreeMap<u64, crate::palw_gc2::court_v3::registration::Registered>,
     pub gc2_panel_reservations: std::collections::BTreeMap<u64, super::gc2_panel_v2::PanelExecReservationV2>,
     pub selected_parent: Hash64,
     pub parent_state_root: Hash64,
@@ -195,6 +196,9 @@ pub(super) fn fold_exec_close_v1(
         if let Some(booking) = close.gc2_panel_reservations.get(&slot.slot) {
             super::gc2_panel_v2::fold_exec_reservation_v2(builder, parent, point, slot, booking)?;
         }
+    }
+    if !close.court_v3.is_empty() {
+        super::qf1_terminal_court::selected_v3::register(builder, parent, point, close)?;
     }
     if !close.winner_marker_calendars.is_empty() {
         if let Some(route) = builder.state.kernel_route.as_ref() {
