@@ -822,6 +822,15 @@ mod tests {
         assert_eq!(doc["fundedRefund"],row);
         assert_eq!(doc["nonceConsumedByOriginal"],false);
         assert!(doc["assetEffect"].is_null() && doc["settlement"].is_null());
+        let mut extra = answer.clone();
+        extra["orderedWriters"] = json!([
+            {"transaction":h(8),"source":h(5),"sourceIndex":1,"rank":0,"nonce":"7","priorityCancel":false,"applied":false},
+            {"transaction":h(19),"source":h(5),"sourceIndex":2,"rank":0,"nonce":"7","priorityCancel":false,"applied":false}
+        ]);
+        let checked = pin.reopen_answer(q,s,&extra).unwrap();
+        assert!(checked.get("orderedWriters").is_none());
+        extra["orderedWriters"][0]["applied"] = json!(true);
+        assert!(pin.reopen_answer(q,s,&extra).is_err());
         answer["fundedRefund"]["stage"]=json!("coinbaseQueue");
         assert!(pin.reopen_answer(q,s,&answer).is_err());
         answer["fundedRefund"]=Value::Null;
@@ -835,6 +844,28 @@ mod tests {
         snapshot.after.owner_nonce = 8;
         record.after_account = snapshot.after.encode().unwrap();
         assert!(parse(&record).is_err());
+
+        // Inside the interval, require the same ordered proof of which
+        // competing original used nonce 7. The refund row alone also
+        // occurs when a successful bid is cancelled in this block.
+        extra["orderedWriters"][0]["applied"] = json!(false);
+        extra["orderedWriters"][1]["applied"] = json!(true);
+        extra["orderedWriters"][1]["orderRecord"] = json!({"kind":"limit","orderId":h(19)});
+        record.kind = FORMAT.into();
+        let refund_row = record.funded_refund.take();
+        let ordered = parse(&record).unwrap().with_ordered_rows(&extra["orderedWriters"]).unwrap();
+        let mut retained: Record = serde_json::from_str(&ordered).unwrap();
+        retained.kind = refund::FORMAT.into();
+        retained.funded_refund = refund_row;
+        let combined = parse(&retained).unwrap();
+        let accepted = combined.reopen_answer(q,snapshot,&extra).unwrap();
+        assert_eq!(accepted["nonceConsumedByOriginal"], false);
+        assert_eq!(accepted["fundedRefund"], extra["fundedRefund"]);
+        assert_eq!(accepted["orderedWriters"], extra["orderedWriters"]);
+        extra["orderedWriters"][1]["sourceIndex"] = json!(3);
+        assert!(combined.reopen_answer(q,snapshot,&extra).is_err());
+        extra["orderedWriters"] = Value::Null;
+        assert!(combined.reopen_answer(q,snapshot,&extra).is_err());
     }
 
     #[test]

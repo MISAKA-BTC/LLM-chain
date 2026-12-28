@@ -160,6 +160,13 @@ impl ActionCheckpoint {
                 }
                 verified
             } else {
+                // A local out-of-range nonce already excludes consumption.
+                // Validate any additional sequence without importing it as
+                // trusted history or allowing a contradictory application.
+                let rows = &answer["orderedWriters"];
+                if !rows.is_null() && self.review_rows(rows).map_err(|_| corrupt())?.1 {
+                    return Err(corrupt());
+                }
                 self.reopened(q, snapshot, &Value::Null)?
             };
             doc["kind"] = json!(refund::VIEW);
