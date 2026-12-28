@@ -9314,3 +9314,9 @@ LLMarket 22484895e3 → 78588359f5 → 1b9775a2cf → 60ec533674 → 95d54742b1�
 - 同一先端で複数workerが起動した際、常駐観測RPCが読み取り中に別の読み取りを即時拒否。worker 4 が当該混雑エラーで終了1、監督処理が他workerを停止。8台は終了0。初回有償JobとEXEC、Claim、G14、Final、当選・決済・再投資は未確認。 `paid-g1b/result.json` は全46行の終了検査合格、完全合格検査は不合格。診断A01合格、A02失敗、部分4、前提不足17、未実施23。別会期の実績を加算しない。
 - [観測の順番待ち](rpc/service/src/resident_observation/admission.rs)は合意セッション取得前、待機上限16件、750ms。実行枠は従来の1件で、呼出元のキャンセル後も同期処理の完了まで保持。満杯・時間切れでは RouteIsFull と AfterRecovery を返す。[SDKの観測](misaka/palw/sdk/src/resident_job.rs)はこの組と旧版の同一エラーだけを待機扱いに追加。[通常のClaim監視](misaka/apps/cli/src/paid_submission/selected_replay/watch.rs)が先端・接続・import・公開状態を再取得する。送信・署名を再試行しない。試験上限、原期限と契約は維持。
 - 部分試験は `observation-unit/result.log` に待機枠、取消、時間切れ、wRPC分類の3件成功。次の固定ビルド `build-b/` は `../devnet-src90` で commit を照合後、同一の test profile、private-integration-clock、EVM、有償CLI、2補助実行物を `../cargo-devnet01` へ作成する。資源監視・状況は settings.json、pid、resources.jsonl、cargo.log、exit。成功後は4本の埋込版とSHA256照合、別の46行で8台の起動、次いで新規の有償会期で同時監視を再確認する。
+
+### 統合90　観測RPC修正後の固定候補
+
+- 固定ソース `b60ab38259875e55d088320cc6ebfcaa9531f03a`、tree `1befebc61ef1534ce4d042c8806421b57448540f`。 `../evidence/integrated-devnet90/build-b/` に設定・警告・監視・成果物4本の全SHA256と埋込版を記録。隔離 profile の一括ビルドは29分49秒で終了0。node・CLI・有償確認・原資分割で固定版が一致。release、通常時計・公開発効の証拠にはしない。
+- 実空き 24,286,511,104 B から今回のビルドで作成した単独リンクの未使用 rmeta・rlib に限ってファイルシステム圧縮。80件のモード、mtime、SHA256を照合し、ファイルごとの削減量は計1,190,195,200 B。直後の空き25,474,412,544 B。記録は `compression-b.jsonl`。DB・モデル・バイナリ・旧会期証跡を保全した。
+- `eight-b60ab38259/plan.json` の46行を事前確認。別の有償会期は、当該起動試験の終了と台帳照合に加えて新規の46行、固定成果物4件、役務・支払・専用時計・原期限・容量を再検査する。対象は初代1 Jobの隔離診断。承認範囲は既存の継続承認。Pythonの確認34件は `pre-g1c.log`。固定版を検査スクリプトに明記し、未確認の版を環境変数から採用しない。
