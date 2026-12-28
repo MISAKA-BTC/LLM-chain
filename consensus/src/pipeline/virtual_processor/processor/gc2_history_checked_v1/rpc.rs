@@ -6,7 +6,7 @@ use super::*;
 use super::super::palw_historical_state_v1::HistoryGenerationChanged;
 use kaspa_consensus_core::{api::ChainHistoryScopeV1, errors::consensus::HistoryReadV1 as Hold};
 use crate::model::stores::gc2_bootstrap::recovery::availability::Wait;
-use kaspa_consensus_core::palw_native_resource_v1::NativeDemandLeaseV1;
+use kaspa_consensus_core::palw_native_resource_v1::{NativeCoverageV1, NativeDemandLeaseV1};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 struct Query {
@@ -181,25 +181,27 @@ struct PairedPage {
 }
 
 impl PairedPage {
-    fn copy(query: Query, sink: BlockHash, generation: u64, path: &ChainPath) -> Option<Self> {
-        query.retention?;
-        query.limit?;
-        let bytes = path.added.len().checked_add(path.removed.len())?
-            .checked_mul(std::mem::size_of::<BlockHash>())?
-            .checked_add(std::mem::size_of::<Self>())?;
-        let bytes = u64::try_from(bytes).ok()?;
-        // Optional reuse is never a reason to fail an already verified read.
-        let owner = reserve_native_pending_requests_v1(bytes).ok()?;
-        let copy = |rows: &[BlockHash]| {
+    fn copy(
+        entry: &Entry, generation: u64,
+        reserve: impl FnOnce(u64) -> Result<Option<NativeDemandLeaseV1>, NativeCoverageV1>,
+    ) -> io::Result<Self> {
+        let path = &entry.walk;
+        let bytes = path.added.len().checked_add(path.removed.len())
+            .and_then(|n| n.checked_mul(std::mem::size_of::<BlockHash>()))
+            .and_then(|n| n.checked_add(std::mem::size_of::<Self>()))
+            .and_then(|n| u64::try_from(n).ok())
+            .ok_or_else(|| Wait::Memory.error("paired history page size overflow"))?;
+        let owner = reserve(bytes).map_err(pending)?;
+        let copy = |rows: &[BlockHash]| -> io::Result<Vec<BlockHash>> {
             let mut out = Vec::new();
-            out.try_reserve_exact(rows.len()).ok()?;
+            out.try_reserve_exact(rows.len()).map_err(|err| Wait::Memory.error(err))?;
             out.extend_from_slice(rows);
-            Some(out)
+            Ok(out)
         };
-        let path = ChainPath { added: copy(&path.added)?, removed: copy(&path.removed)? };
+        let result = ChainPath { added: copy(&path.added)?, removed: copy(&path.removed)? };
         if let Some(lease) = &owner { lease.materialized_v1(); }
-        Some(Self { query, sink, generation, saved: std::time::Instant::now(), bytes,
-            result: LedgerChainPathV1 { path, _owner: owner } })
+        Ok(Self { query: entry.query, sink: path.tip, generation, saved: std::time::Instant::now(), bytes,
+            result: LedgerChainPathV1 { path: result, _owner: owner } })
     }
 }
 
@@ -210,12 +212,43 @@ pub(in super::super) struct ReaderPaths {
     paired: Option<PairedPage>,
 }
 impl ReaderPaths {
-    fn take_paired(&mut self, query: Query, sink: BlockHash, generation: u64) -> Option<LedgerChainPathV1> {
-        let page = self.paired.as_ref()?;
-        if page.generation != generation || page.sink != sink || page.query != query {
-            return None;
+    // Keep the sealed walk until both projections can be delivered. Otherwise
+    // retrying V1 after V2 ran out of slices would consume every completion.
+    fn deliver(
+        &mut self, index: usize, resumed: bool, publication: Option<u64>,
+        reserve: impl FnOnce(u64) -> Result<Option<NativeDemandLeaseV1>, NativeCoverageV1>,
+        current: impl FnOnce() -> bool,
+    ) -> io::Result<LedgerChainPathV1> {
+        let entry = self.entries[index].as_ref().expect("completed reader slot");
+        let paired = if resumed && entry.query.retention.is_some() && entry.query.limit.is_some()
+            && (!entry.walk.added.is_empty() || !entry.walk.removed.is_empty())
+            && let Some(version) = publication
+        {
+            self.paired = None;
+            match PairedPage::copy(entry, version, reserve) {
+                Ok(page) => Some(page),
+                Err(error) => {
+                    if Wait::classify(&error) == Some(Wait::Memory) { self.release_for_capacity(Some(index)); }
+                    return Err(error);
+                }
+            }
+        } else { None };
+        if !current() { return Err(pending(HistoryGenerationChanged)); }
+        if paired.is_some() { self.paired = paired; }
+        Ok(self.entries[index].take().expect("completed reader slot").walk.finish())
+    }
+
+    fn take_paired(
+        &mut self, query: Query, sink: BlockHash, generation: u64, check: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<Option<LedgerChainPathV1>> {
+        if self.paired.as_ref().is_none_or(|page|
+            page.generation != generation || page.sink != sink || page.query != query)
+        {
+            return Ok(None);
         }
-        self.paired.take().map(|p| p.result)
+        // A transient view-lock refusal must not consume the second delivery.
+        check()?;
+        Ok(self.paired.take().map(|p| p.result))
     }
 
     fn expire(&mut self) {
@@ -299,13 +332,13 @@ impl VirtualStateProcessor {
         let generation = limit.and(publication);
         if let Some(version) = generation {
             self.check_shutdown_boundary().map_err(|_| Error::from(ErrorKind::Interrupted))?;
-            if let Some(page) = paths.take_paired(query, to, version) {
+            if let Some(page) = paths.take_paired(query, to, version, || {
                 self.check_palw_historical_view_v1(&view)?;
                 if self.lkg_virtual_state.load_versioned().0 != version {
                     return Err(pending(HistoryGenerationChanged));
                 }
-                return Ok(page);
-            }
+                Ok(())
+            })? { return Ok(page); }
             // Do not starve fresh walks with a stale reservation.
             if paths.paired.as_ref().is_some_and(|p| p.generation != version || p.sink != to) {
                 paths.paired = None;
@@ -385,14 +418,9 @@ impl VirtualStateProcessor {
                 if publication.is_some_and(|v| self.lkg_virtual_state.load_versioned().0 != v) {
                     return Err(pending(HistoryGenerationChanged));
                 }
-                let result = slot.take().expect("completed reader slot").walk.finish();
-                if resumed && let Some(version) = generation
-                    && self.lkg_virtual_state.load_versioned().0 == version
-                {
-                    paths.paired = None;
-                    paths.paired = PairedPage::copy(query, to, version, &result.path);
-                }
-                Ok(result)
+                paths.deliver(index, resumed, publication, reserve_native_pending_requests_v1, || {
+                    publication.is_none_or(|v| self.lkg_virtual_state.load_versioned().0 == v)
+                })
             }
             Ok(false) => Err(pending(HistoricalPathTooLong)),
             Err(e) => {
@@ -588,21 +616,21 @@ mod tests {
             assert!(slices < 8);
         }
         assert_eq!(slices, 7);
-        let path = walk.finish();
+        let entry = Entry { query: q, bound_target: None, walk, stalled: false, used: std::time::Instant::now() };
         let scope = (Some(h(42)), ChainHistoryScopeV1 { import_epoch: 1, pruning_point: h(1) });
         let mut cache = ReaderPaths::default();
         assert_eq!(cache.select(scope, q, None), Some(0));
-        let save = || PairedPage::copy(q, h(20), 7, &path.path);
+        let save = || Some(PairedPage::copy(&entry, 7, reserve_native_pending_requests_v1).unwrap());
         cache.paired = save();
         for other in [Query { from: h(21), ..q }, Query { limit: Some(2), ..q }, Query { retention: Some(h(3)), ..q }] {
-            assert!(cache.take_paired(other, h(20), 7).is_none());
+            assert!(cache.take_paired(other, h(20), 7, || unreachable!()).unwrap().is_none());
         }
-        assert!(cache.take_paired(q, h(19), 7).is_none());
-        assert!(cache.take_paired(q, h(20), 8).is_none());
-        let second = cache.take_paired(q, h(20), 7).unwrap();
+        assert!(cache.take_paired(q, h(19), 7, || unreachable!()).unwrap().is_none());
+        assert!(cache.take_paired(q, h(20), 8, || unreachable!()).unwrap().is_none());
+        let second = cache.take_paired(q, h(20), 7, || Ok(())).unwrap().unwrap();
         assert_eq!(second.removed, vec![h(22), h(21)]);
         assert_eq!(second.added, vec![h(2), h(3), h(4)]);
-        assert!(cache.take_paired(q, h(20), 7).is_none());
+        assert!(cache.take_paired(q, h(20), 7, || Ok(())).unwrap().is_none());
         cache.paired = save();
         cache.paired.as_mut().unwrap().saved -= std::time::Duration::from_secs(301);
         cache.expire();
@@ -610,8 +638,59 @@ mod tests {
         cache.paired = save();
         assert_eq!(cache.select((scope.0, ChainHistoryScopeV1 { import_epoch: 2, ..scope.1 }), q, None), Some(0));
         assert!(cache.paired.is_none());
-        assert!(PairedPage::copy(Query { retention: None, ..q }, h(20), 7, &path.path).is_none());
-        assert!(PairedPage::copy(Query { limit: None, ..q }, h(20), 7, &path.path).is_none());
+        for (query, resumed) in [(Query { retention: None, ..q }, true), (Query { limit: None, ..q }, true), (q, false)] {
+            let mut walk = Delta::new(query.from, h(20)).unwrap();
+            let mut budget = 32;
+            assert!(walk.advance(query, h(20), &mut budget, ancestor, parent).unwrap());
+            cache.entries[0] = Some(Entry { query, bound_target: None, walk, stalled: false, used: std::time::Instant::now() });
+            cache.deliver(0, resumed, Some(7), |_| panic!("unpaired read copied"), || true).unwrap();
+            assert!(cache.paired.is_none());
+        }
+    }
+
+    #[test]
+    fn paired_rpc_memory_wait_keeps_the_sealed_fork_until_both_reads_can_finish() {
+        let scope = (Some(h(42)), ChainHistoryScopeV1 { import_epoch: 1, pruning_point: h(1) });
+        let q = Query { from: h(22), retention: Some(h(1)), limit: Some(3) };
+        let mut cache = ReaderPaths::default();
+        let index = cache.select(scope, q, None).unwrap();
+        let mut walk = Delta::new(q.from, h(20)).unwrap();
+        for step in 1..=21 {
+            let mut budget = 1;
+            let done = walk.advance(q, h(20), &mut budget, ancestor, parent).unwrap();
+            assert_eq!(done, step == 21);
+        }
+        cache.entries[index] = Some(Entry { query: q, bound_target: None, walk,
+            stalled: false, used: std::time::Instant::now() });
+        for _ in 0..2 {
+            let error = cache.deliver(index, true, Some(7), |bytes| {
+                assert_eq!(bytes as usize, std::mem::size_of::<PairedPage>() + 5 * std::mem::size_of::<BlockHash>());
+                Err(NativeCoverageV1::unsupported::<PairedPage>("paired history", "reservation refused"))
+            }, || true).err().unwrap();
+            assert_eq!(error.kind(), ErrorKind::WouldBlock);
+            assert_eq!(VirtualStateProcessor::history_read_kind_v1(&error), Hold::Memory);
+            assert!(cache.paired.is_none());
+            assert_eq!(cache.select(scope, q, None), Some(index));
+            let sealed = &mut cache.entries[index].as_mut().unwrap().walk;
+            let mut budget = 1;
+            assert!(sealed.advance(q, h(20), &mut budget, ancestor, |_| panic!("restarted fork")).unwrap());
+            assert_eq!(budget, 1);
+        }
+        // A new publication during allocation cannot publish either result.
+        let changed = cache.deliver(index, true, Some(7), reserve_native_pending_requests_v1, || false).err().unwrap();
+        assert_eq!(VirtualStateProcessor::history_read_kind_v1(&changed), Hold::GenerationChanged);
+        assert!(cache.paired.is_none());
+        assert!(cache.entries[index].is_some());
+        let first = cache.deliver(index, true, Some(8), reserve_native_pending_requests_v1, || true).unwrap();
+        assert!(cache.entries[index].is_none());
+        assert_eq!(first.removed, vec![h(22), h(21)]);
+        assert_eq!(first.added, vec![h(2), h(3), h(4)]);
+        let busy = cache.take_paired(q, h(20), 8, || Err(pending("metadata lock"))).err().unwrap();
+        assert_eq!(busy.kind(), ErrorKind::WouldBlock);
+        let second = cache.take_paired(q, h(20), 8, || Ok(())).unwrap().unwrap();
+        assert_eq!(second.removed, first.removed);
+        assert_eq!(second.added, first.added);
+        assert!(cache.paired.is_none());
     }
 
     #[test]

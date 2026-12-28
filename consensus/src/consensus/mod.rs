@@ -9821,11 +9821,53 @@ impl ConsensusApi for Consensus {
         self.pruning_meta_stores.read().get_body_missing_anticone()
     }
 
+    fn pending_anticone_v1(&self) -> ConsensusResult<(PruningImportSessionV1, Vec<BlockHash>)> {
+        let _mutation = self.virtual_processor.pruning_import_session_lock.lock();
+        let point = self.pruning_point_store.read();
+        let meta = self.pruning_meta_stores.read();
+        let fault = |e| VirtualStateProcessor::history_read_error_v1(reader_store_io_error(e));
+        let owner = PruningImportSessionV1 {
+            point: point.pruning_point().map_err(fault)?,
+            epoch: meta.import_session().map_err(fault)?.epoch,
+        };
+        Ok((owner, meta.pending_anticone().map_err(fault)?))
+    }
+
+    fn acknowledge_anticone_v1(&self, owner: PruningImportSessionV1, expected: &[BlockHash]) -> ConsensusResult<()> {
+        use kaspa_consensus_core::errors::consensus::HistoryReadV1 as H;
+        let _mutation = self.virtual_processor.pruning_import_session_lock.lock();
+        let point = self.pruning_point_store.read();
+        let mut meta = self.pruning_meta_stores.write();
+        let fault = |e| VirtualStateProcessor::history_read_error_v1(reader_store_io_error(e));
+        let changed = || ConsensusError::History(H::GenerationChanged, "anticone import changed during download".into());
+        if point.pruning_point().map_err(fault)? != owner.point || meta.import_session().map_err(fault)?.epoch != owner.epoch {
+            return Err(changed());
+        }
+        // Do not wait in reverse lock order. Keep the statuses pinned until
+        // the marker is durable, checking actual body presence without cache.
+        let statuses = self.statuses_store.try_read()
+            .ok_or_else(|| ConsensusError::History(H::Unavailable, "anticone statuses busy".into()))?;
+        let bodies = self.block_transactions_store.clone_with_new_cache(kaspa_database::prelude::CachePolicy::Empty);
+        for &id in expected {
+            if self.is_consensus_exiting.load(Ordering::Relaxed) {
+                return Err(ConsensusError::History(H::Interrupted, "stopping anticone import".into()));
+            }
+            if !statuses.get(id).optional().map_err(fault)?.is_some_and(|s| s.has_block_body()) || !bodies.has(id).map_err(fault)? {
+                return Err(ConsensusError::History(H::Source, format!("missing trusted body {id}")));
+            }
+        }
+        let mut options = rocksdb::WriteOptions::default();
+        options.set_sync(true);
+        if !meta.acknowledge_anticone(expected, |batch| Ok(self.db.write_opt(batch, &options)?)).map_err(fault)? {
+            return Err(changed());
+        }
+        Ok(())
+    }
+
     fn clear_body_missing_anticone_set(&self) {
-        let mut pruning_meta_write = self.pruning_meta_stores.write();
-        let mut batch = rocksdb::WriteBatch::default();
-        pruning_meta_write.set_body_missing_anticone(&mut batch, vec![]).unwrap();
-        self.db.write(batch).unwrap();
+        if let Err(error) = self.pending_anticone_v1().and_then(|(owner, ids)| self.acknowledge_anticone_v1(owner, &ids)) {
+            warn!("Retaining pending anticone on failed completion: {error}");
+        }
     }
 
     fn checked_pruning_import_v1(&self) -> ConsensusResult<(PruningImportSessionStateV1, bool, bool)> {

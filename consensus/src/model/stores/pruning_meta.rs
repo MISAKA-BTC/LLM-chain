@@ -21,6 +21,7 @@ pub struct PruningMetaStores {
     // Local fence, distinct from the last value read from RocksDB. An
     // unacknowledged write may already be visible to a subsequent read.
     import_sync_unconfirmed: bool,
+    anticone_sync_unconfirmed: bool,
     // A local hint to compare the partial virtual copy with the verified
     // source. Never an authorization to skip rows, never reused on reopen.
     pub(crate) copy_owner: parking_lot::Mutex<Option<kaspa_consensus_core::pruning::PruningImportSessionV1>>,
@@ -37,6 +38,7 @@ impl PruningMetaStores {
             // uses [60, 1], preserving old DBs and scarce top-level prefixes.
             import_session_access: CachedDbItem::new(db.clone(), vec![DatabaseStorePrefixes::PruningUtxosetSyncFlag as u8, 1]),
             import_sync_unconfirmed: false,
+            anticone_sync_unconfirmed: false,
             copy_owner: Default::default(),
             body_missing_anticone_blocks: CachedDbItem::new(db.clone(), DatabaseStorePrefixes::BodyMissingAnticone.into()),
         }
@@ -206,9 +208,34 @@ impl PruningMetaStores {
         self.body_missing_anticone_blocks.read().optional().unwrap().unwrap_or(vec![])
     }
 
+    pub(crate) fn pending_anticone(&self) -> StoreResult<Vec<BlockHash>> {
+        Ok(self.body_missing_anticone_blocks.read().optional()?.unwrap_or_default())
+    }
+
+    /// The caller pins the point, epoch, body statuses and the metadata writer.
+    /// An uncertain acknowledgement must not make an empty marker servable.
+    pub(crate) fn acknowledge_anticone(
+        &mut self, expected: &[BlockHash], commit: impl FnOnce(WriteBatch) -> StoreResult<()>,
+    ) -> StoreResult<bool> {
+        let same = self.body_missing_anticone_blocks.read_with(|stored| stored.as_slice() == expected)
+            .optional()?.unwrap_or(expected.is_empty());
+        if !same { return Ok(false); }
+        let mut batch = WriteBatch::default();
+        self.body_missing_anticone_blocks.stage_write(BatchDbWriter::new(&mut batch), &Vec::new())?;
+        if let Err(error) = commit(batch) {
+            self.anticone_sync_unconfirmed = true;
+            self.body_missing_anticone_blocks.invalidate_cache();
+            return Err(error);
+        }
+        self.body_missing_anticone_blocks.cache_committed(Vec::new());
+        self.anticone_sync_unconfirmed = false;
+        Ok(true)
+    }
+
     /// A missing marker keeps the historical empty default. Unreadable
     /// markers cannot establish completion of a GC2 replay import.
     pub(crate) fn try_is_anticone_fully_synced(&self) -> StoreResult<bool> {
+        if self.anticone_sync_unconfirmed { return Ok(false); }
         Ok(self.body_missing_anticone_blocks.read_with(Vec::is_empty).optional()?.unwrap_or(true))
     }
 
@@ -229,6 +256,29 @@ mod tests {
     use kaspa_database::{create_temp_db, prelude::ConnBuilder};
 
     #[test]
+    fn anticone_completion_rechecks_the_list_and_fences_a_lost_sync_ack() {
+        for landed in [false, true] {
+            let (_life, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+            let mut meta = PruningMetaStores::new(db.clone(), CachePolicy::Empty);
+            let pending = vec![BlockHash::from_u64_word(17), BlockHash::from_u64_word(21)];
+            let mut seed = WriteBatch::default();
+            meta.set_body_missing_anticone(&mut seed, pending.clone()).unwrap();
+            db.write(seed).unwrap();
+            assert!(!meta.acknowledge_anticone(&pending[..1], |_| panic!("wrong list")).unwrap());
+            assert!(meta.acknowledge_anticone(&pending, |batch| {
+                if landed { db.write(batch)?; }
+                Err(StoreError::LocalResourceUnavailable("sync response lost".into()))
+            }).is_err());
+            assert!(!meta.try_is_anticone_fully_synced().unwrap());
+            let reloaded = meta.pending_anticone().unwrap();
+            assert_eq!(reloaded, if landed { vec![] } else { pending });
+            assert!(meta.acknowledge_anticone(&reloaded, |b| Ok(db.write(b)?)).unwrap());
+            assert!(meta.try_is_anticone_fully_synced().unwrap());
+            assert!(PruningMetaStores::new(db.clone(), CachePolicy::Empty).try_is_anticone_fully_synced().unwrap());
+        }
+    }
+
+    #[test]
     fn checked_anticone_distinguishes_absent_incomplete_and_unreadable_markers() {
         let (_lifetime, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
         let mut meta = PruningMetaStores::new(db.clone(), CachePolicy::Empty);
@@ -245,6 +295,7 @@ mod tests {
         db.put(key, [0xff]).unwrap();
         let reopened = PruningMetaStores::new(db.clone(), CachePolicy::Empty);
         assert!(reopened.try_is_anticone_fully_synced().is_err());
+        assert!(reopened.pending_anticone().is_err());
         assert!(!reopened.is_anticone_fully_synced());
         let mut batch = WriteBatch::default();
         assert!(reopened.stage_legacy_defaults(&mut batch).is_err());
