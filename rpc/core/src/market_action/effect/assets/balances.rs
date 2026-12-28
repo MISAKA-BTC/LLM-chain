@@ -2,7 +2,7 @@ use super::*;
 
 type Source = (Hash64, Option<PalwBondKeyV2>);
 
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Balances {
     pub(super) next: u64,
     atoms: BTreeMap<Source, u128>,

@@ -90,12 +90,14 @@ impl AssetRows {
                 Trace::Unique(ids) => rows.iter().map(|&(id, _)| (id, Some(ids.contains(&id)))).collect(),
                 Trace::Ambiguous(states) => {
                     // Preserve legacy reads and every possible foreign writer.
-                    // Only a contested, in-range target gains a new projection.
+                    // A mandatory movement can have a unique nonce even
+                    // when its inputs depend on other ambiguous movements.
                     if !allow_partial || payer != *signer || states.get(&point.transaction)?.is_none() {
                         continue;
                     }
                     let nonce = action(target.side)?.1;
-                    if !(first..end).contains(&nonce) || rows.iter().filter(|(_, n)| *n == nonce).count() < 2 {
+                    let movement = matches!(target.side, Side::Transfer { .. } | Side::TransferFrom { .. } | Side::Approve { .. });
+                    if !(first..end).contains(&nonce) || (!movement && rows.iter().filter(|(_, n)| *n == nonce).count() < 2) {
                         continue;
                     }
                     states

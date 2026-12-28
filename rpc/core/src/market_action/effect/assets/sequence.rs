@@ -4,6 +4,7 @@
 //! does not reorder POSITION transfers/approvals relative to one another.
 use super::*;
 mod consumed;
+mod alternatives;
 use crate::market_action::sources::{CheckedOrder, Locations};
 use kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::CONTINUOUS;
 use std::collections::BTreeSet;
@@ -207,6 +208,14 @@ impl Positions {
 
 impl AssetRows {
     pub(super) fn replay_shared(&self, after: &Self, point: AssetPoint, pairs: &book::Pairs) -> Option<Amounts> {
+        self.replay_schedule(after, point, pairs, false)
+    }
+
+    pub(super) fn replay_alternatives(&self, after: &Self, point: AssetPoint, pairs: &book::Pairs) -> Option<Amounts> {
+        self.replay_schedule(after, point, pairs, true)
+    }
+
+    fn replay_schedule(&self, after: &Self, point: AssetPoint, pairs: &book::Pairs, alternatives: bool) -> Option<Amounts> {
         let (signer, target, local) = &self.scope;
         let positions = &self.foreign.positions;
         if self.foreign != after.foreign || !positions.complete(*signer, *target, local) {
@@ -219,10 +228,18 @@ impl AssetRows {
         if (original.source, original.index) != (point.source, point.source_index) {
             return None;
         }
-        let mut balances = self.shared.clone()?;
+        if alternatives && positions.verified.as_ref().is_none_or(|plan| plan.parent != self.block) {
+            return None;
+        }
+        let (mut balances, end) = if alternatives && positions.packets.len() == local.len()
+            && !self.foreign.conflict && !self.foreign.has_sells()
+        {
+            (self.balances.clone()?, after.balances.as_ref()?)
+        } else {
+            (self.shared.clone()?, after.shared.as_ref()?)
+        };
         let mut result = None;
         let listing = self.profile.is_some_and(|profile| profile.listing.is_some());
-        let end = after.shared.as_ref()?;
         let mut foreign = BTreeMap::<Hash64, BTreeMap<Hash64, Order>>::new();
         for (&id, p) in &positions.packets {
             if p.payer != *signer {
@@ -235,7 +252,15 @@ impl AssetRows {
             pairs_by_payer.insert(payer, book::pairs_for(self, after, point, payer, orders, interval));
         }
         let mut trades = cross::Execution::read(&positions.orders(), &after.book, self.profile, point.accepting)?;
-        for (id, p) in positions.schedule(self.block, listing, &trades)? {
+        let schedule = positions.schedule(self.block, listing, &trades)?;
+        let change = |id, p: Packet| {
+            let links = if p.payer == *signer { pairs } else { pairs_by_payer.get(&p.payer)? };
+            self.book.change(&after.book, self.profile, p.payer, p.order, id, point, links)
+        };
+        if alternatives {
+            return alternatives::replay(*signer, point, balances, end, &schedule, trades, change);
+        }
+        for (id, p) in schedule {
             balances.advance(*signer, p.payer, action(p.order.side)?.1)?;
             match p.order.side {
                 Side::Transfer { .. } | Side::TransferFrom { .. } | Side::Approve { .. } => {
@@ -248,9 +273,7 @@ impl AssetRows {
                     }
                 }
                 _ => {
-                    let links = if p.payer == *signer { pairs } else { pairs_by_payer.get(&p.payer)? };
-                    let change = self.book.change(&after.book, self.profile, p.payer, p.order, id, point, links)?;
-                    change.adjust_hold(balances.wallet(p.payer)?)?;
+                    change(id, p)?.adjust_hold(balances.wallet(p.payer)?)?;
                     trades.apply(id, &mut balances)?;
                 }
             }

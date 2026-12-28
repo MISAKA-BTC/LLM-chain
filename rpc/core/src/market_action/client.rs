@@ -956,6 +956,32 @@ mod tests {
     }
 
     #[test]
+    fn mandatory_movement_keeps_its_effect_and_unknown_neighbors_on_reopen() {
+        let (mut record, mut snapshot) = fixture();
+        snapshot.after.signer_nonce = 9;
+        snapshot.after.owner_nonce = 9;
+        record.after_account = snapshot.after.encode().unwrap();
+        let rows = json!([
+            {"transaction":h(8),"source":h(5),"sourceIndex":1,"rank":0,"priorityCancel":false,"nonce":"7","applied":true},
+            {"transaction":h(20),"source":h(5),"sourceIndex":2,"rank":0,"priorityCancel":false,"nonce":"8","applied":null},
+            {"transaction":h(21),"source":h(5),"sourceIndex":3,"rank":0,"priorityCancel":false,"nonce":"8","applied":null}
+        ]);
+        let raw = parse(&record).unwrap().with_ordered_rows(&rows).unwrap();
+        let pin = ActionCheckpoint::parse(&raw, record.network, h(8)).unwrap();
+        let answer = json!({"orderedWriters":rows,"assetEffect":record.asset_effect,"fundedRefund":null});
+        let doc = pin.reopen_answer(pin.original,snapshot,&answer).unwrap();
+        assert_eq!(doc["kind"],TARGET_VIEW);
+        assert_eq!(doc["nonceConsumedByOriginal"],true);
+        assert_eq!(doc["assetEffect"]["effectiveAtoms"],"9007199254740993");
+        for (path, value) in [("/orderedWriters/1/applied",json!(true)),("/orderedWriters/2/transaction",json!(h(22))),
+            ("/assetEffect/effectiveAtoms",json!("9007199254740992"))] {
+            let mut changed = answer.clone();
+            *changed.pointer_mut(path).unwrap() = value;
+            assert!(pin.reopen_answer(pin.original,snapshot,&changed).is_err());
+        }
+    }
+
+    #[test]
     fn ordered_wallet_receipt_requires_the_exact_local_sequence_after_reopen() {
         let (mut record, s) = fixture();
         let writer = |tx, slot, nonce, applied| json!({"transaction":h(tx),"source":h(5),"sourceIndex":slot,"rank":0,

@@ -44,7 +44,7 @@ pub struct AssetRows {
     shared: Option<Balances>,
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq, Eq)]
 struct Amounts {
     effective: Option<u128>,
     allowance: Option<(u128, u128)>,
@@ -72,6 +72,7 @@ impl Amounts {
     }
 }
 
+#[derive(PartialEq, Eq)]
 struct AuctionClose {
     transaction: Hash64,
     nonce: u64,
@@ -81,7 +82,7 @@ struct AuctionClose {
     tick: u32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Prevention {
     lot_atoms: u128,
     lots: u64,
@@ -137,7 +138,8 @@ impl AssetRows {
             .then(|| foreign.positions.read(state, signer, order, candidates))
             .flatten();
         let all = if shared.is_some() { Some(foreign.positions.orders()) } else { foreign.orders(candidates) };
-        let book = Book::read(state, profile, all.as_ref().unwrap_or(candidates), all.is_some());
+        let keep_links = all.is_some() || (movement && foreign.positions.verified.is_some());
+        let book = Book::read(state, profile, all.as_ref().unwrap_or(candidates), keep_links);
         let balances = (movement && !foreign.conflict).then(|| Balances::read(state, signer, candidates)).flatten();
         let point = state.last_point().ok_or_else(|| std::io::Error::other("missing POSITION checkpoint"))?;
         Ok(Self {
@@ -221,6 +223,7 @@ impl AssetRows {
         let mut report = self.action.compare_writers(
             after.action, p.daa, p.transaction, candidates, interference || overlap, !ordered.is_empty(),
         )?;
+        let partial = ordered.iter().any(|row| row["applied"].is_null());
         if !ordered.is_empty() {
             report["nonceUse"]["orderedWriters"] = Value::Array(ordered);
         }
@@ -233,7 +236,9 @@ impl AssetRows {
         let (kind, nonce, cancelled) = action(order.side)?;
         let placement = matches!(order.side, Side::Limit { .. } | Side::Replace { .. });
         let pairs = book::auction_pairs(&self, &after, p);
-        let amounts = if overlap {
+        let amounts = if partial && !placement && cancelled.is_none() {
+            self.replay_alternatives(&after, p, &pairs)
+        } else if overlap {
             self.replay_shared(&after, p, &pairs)
         } else if placement || cancelled.is_some() {
             self.book.change(&after.book, self.profile, *signer, *order, p.transaction, p, &pairs)

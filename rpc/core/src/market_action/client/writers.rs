@@ -155,7 +155,8 @@ impl ActionCheckpoint {
         if self.record.kind == TARGET_FORMAT {
             let Trace::Ambiguous(status) = trace else { return Err(InvalidInput.into()) };
             let nonce = terms(self.order.side).ok_or(InvalidInput)?.1;
-            if !(first..end).contains(&nonce) || serials.iter().filter(|(_, n)| *n == nonce).count() < 2
+            let movement = matches!(self.order.side, Side::Transfer { .. } | Side::TransferFrom { .. } | Side::Approve { .. });
+            if !(first..end).contains(&nonce) || (!movement && serials.iter().filter(|(_, n)| *n == nonce).count() < 2)
                 || unknown.is_empty() || ordered.iter().any(|w| {
                     let expected = (!unknown.contains(&w.transaction)).then_some(w.applied);
                     status.get(&w.transaction) != Some(&expected)
