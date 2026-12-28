@@ -20,6 +20,12 @@
 
 `562d0032f9` は既存ディレクトリの保持延長でも `try_extend_provider_manifest` を通し、旧chunkと新しいIDからの参照を確認してからmanifestを差し替える。使用量の永続先は正規化した計画ファイルごとの `.delivery-usage`。別の計画ファイル・別のホストの予算は自動では合算されない。複数入口で同じ原計画を共有する接続が必要。
 
+## 常駐Jobへの接続
+
+`f6e081b36b` の [選択原本](../../misaka/palw/remote/src/delivery/runtime/selected.rs)・[配送予約](../../misaka/palw/remote/src/delivery/runtime/booking.rs)・[Job予約](../../kaspad/src/palw_tb1_holder/successor_exchange/funding/job_resources.rs) は統合①の `resident-job-delivery-v1.json` を共有する。[0010の実行手順](t13-recovery-closure-0010.md)に従い `.unix-v1.json` に元の在庫に対応する実行窓を指定する。見積のみでは実行枠を発行しない。署名前に元の候補と予約を照合し、選択されたEXEC、モデル、4つのrootと役務ごとの順序を取得・再開時に再確認する。
+
+常駐の共用配置での接続を確認した。独立拠点での使用量と実際の送信bytesの突合、全資料種別、外部署名入口の接続は未確認。共用配置の成功を独立拠点へ外挿しない。
+
 ## 会期ごとの追加観測
 
 [全46項目の対応表](t13-recovery-closure-drill.md)のB04・B05で同時予約と別Job、B08で更新直前と直後の停止、B10〜B14で第三者取得、6時間、未決、同じ高さの分岐、両IBD、複数回GCと直列結果との一致、C07で複数Claimの未決残高、D11で同じ契約に対する3網の判定を照合する。使用中の読者を残した状態と最後の義務終了後を別に記録する。役務の実績、物理削減量、時間・最大負荷、独立監査と公開再現は未測定。
