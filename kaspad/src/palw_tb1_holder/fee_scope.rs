@@ -9,6 +9,7 @@ use std::{
 };
 
 mod debits;
+mod host;
 pub(super) use debits::Debits;
 
 type Point = TransactionOutpoint;
