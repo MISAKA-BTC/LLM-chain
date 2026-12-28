@@ -22,6 +22,7 @@ use std::{
     io,
 };
 
+mod liability;
 pub(super) mod replay;
 pub(in crate::palw_state_v2) use replay::{check_child, validate_snapshot};
 #[cfg(test)]
@@ -143,7 +144,7 @@ impl State {
 
 fn registration(route: &Route, id: Hash64) -> io::Result<(Registered, Contract)> {
     let registered: Registered = read(route, REGISTER, id)?.ok_or_else(invalid)?;
-    let (slot, contract) = registered.reopen()?;
+    let (slot, contract, preparation) = registered.reopen()?;
     let profile = gc2_protocol_profile::read(route)?.ok_or_else(invalid)?;
     let registration = Hash64::from_bytes(slot.registration);
     let scope = panel::scope(contract.scope.profile, registration, slot.slot)?;
@@ -154,7 +155,8 @@ fn registration(route: &Route, id: Hash64) -> io::Result<(Registered, Contract)>
         (None, Some((at, pool))) if at.ms > contract.limits.protected_until_ms && at.block != Hash64::default() => pool,
         _ => return Err(invalid()),
     };
-    if pool.version != 2
+    if read::<u64>(route, ACTIVE, id)? != live.map(|_| contract.limits.protected_until_ms)
+        || pool.version != 2
         || pool.protocol_profile != contract.scope.profile
         || pool.registration != registration
         || pool.close.block != registered.block
@@ -167,7 +169,8 @@ fn registration(route: &Route, id: Hash64) -> io::Result<(Registered, Contract)>
         return Err(invalid());
     }
     let close: Moe2ExecCloseReceipt = route.aux_row(TABLE, &super::key(b'E', registered.block.as_byte_slice())).ok_or_else(invalid)?;
-    if close.block != registered.block
+    if close.preparation != preparation
+        || close.block != registered.block
         || close.selected_parent() != registered.parent
         || profile.id()? != contract.scope.profile
         || profile.manifest.network != contract.scope.network
@@ -221,6 +224,7 @@ fn facts(
 
 fn check_selected(route: &Route, claim: Hash64, row: &Selected) -> io::Result<()> {
     let (source, contract) = original(route, claim)?.ok_or_else(invalid)?;
+    liability::fixed(row, &contract.failure, &contract.sources)?;
     let (g, c, a) = facts(route, claim, row.work)?;
     if row.claim != claim
         || row.reservation != source.reservation
@@ -252,6 +256,28 @@ fn check_selected(route: &Route, claim: Hash64, row: &Selected) -> io::Result<()
     Ok(())
 }
 
+/// Only the overlapping portion of an earlier obligation consumes this
+/// calendar. A new contract cannot rename its own demand as carried work.
+fn check_capacity(route: &Route, id: Hash64, contract: &Contract) -> io::Result<()> {
+    let lo = contract.calendar.intervals.first().ok_or_else(invalid)?.0;
+    let hi = contract.calendar.intervals.last().ok_or_else(invalid)?.1;
+    let mut carry = Vec::new();
+    for (existing, _) in rows(route, ACTIVE).filter(|(other, _)| *other != id) {
+        let (_, old) = registration(route, existing)?;
+        for mut prior in old.reservations {
+            if contract.reservations.iter().any(|b| b.id == prior.id) {
+                return Err(invalid());
+            }
+            if prior.start <= hi && prior.end >= lo {
+                prior.start = prior.start.max(lo);
+                prior.end = prior.end.min(hi);
+                carry.push(prior);
+            }
+        }
+    }
+    contract.calendar.check(carry.iter().chain(&contract.reservations))
+}
+
 pub(in crate::palw_state_v2) fn register(
     builder: &mut TransitionBuilder<'_>,
     parent: &State,
@@ -265,7 +291,7 @@ pub(in crate::palw_state_v2) fn register(
         return Err(fail());
     }
     for (&slot, reg) in &close.court_v3 {
-        let (original, contract) = reg.reopen().map_err(mismatch)?;
+        let (original, contract, _) = reg.reopen().map_err(mismatch)?;
         let id = original.reservation_key();
         let budget = builder.state.bond_budget.as_ref().and_then(|b| b.claims.get(&id)).ok_or_else(fail)?;
         if reg.block != point.block
@@ -288,12 +314,7 @@ pub(in crate::palw_state_v2) fn register(
         {
             return Err(fail());
         }
-        let mut carry = Vec::new();
-        for (existing, _) in rows(route, ACTIVE) {
-            let (_, old) = registration(route, existing).map_err(mismatch)?;
-            carry.extend(old.reservations.into_iter().filter(|b| b.end >= contract.limits.exec_ms));
-        }
-        contract.calendar.check(carry.iter().chain(&contract.reservations)).map_err(mismatch)?;
+        check_capacity(route, id, &contract).map_err(mismatch)?;
         builder.write_kernel_row_encoded_v1(TABLE, &key(REGISTER, id), Some(reg))?;
         for source in &contract.sources {
             builder.write_kernel_row_encoded_v1(TABLE, &key(SOURCE, source.id), Some(&id))?;
@@ -360,6 +381,7 @@ pub(in crate::palw_state_v2) fn observe(builder: &mut TransitionBuilder<'_>, poi
             builder.write_kernel_row_encoded_v1(TABLE, &key(ISSUED, row.reservation), Some(&claim))?;
         }
         if before != Some(row) {
+            liability::fixed(&row, &contract.failure, &contract.sources).map_err(mismatch)?;
             builder.write_kernel_row_encoded_v1(TABLE, &key(CLAIM, claim), Some(&row))?;
         }
     }
@@ -384,9 +406,10 @@ pub(in crate::palw_state_v2) fn protect_or_archive(
     let contract = builder.state.gc2_court_registration_v3(pool.reservation).map_err(mismatch)?.ok_or_else(|| mismatch(invalid()))?;
     let point = parent.last_point().ok_or_else(|| mismatch(invalid()))?;
     let at = Observed::new(point, parent).map_err(mismatch)?;
-    if held || at.ms <= contract.limits.protected_until_ms {
+    if held || at.ms <= contract.limits.protected_until_ms || contract.reservations.iter().any(|b| at.ms <= b.end) {
         return Ok(true);
     }
     builder.write_kernel_row_encoded_v1(TABLE, &key(ARCHIVE, pool.reservation), Some(&(at, pool)))?;
+    builder.write_kernel_row(TABLE, key(ACTIVE, pool.reservation), None)?;
     Ok(false)
 }

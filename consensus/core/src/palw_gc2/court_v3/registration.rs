@@ -208,7 +208,7 @@ fn open_signed(profile: Hash64, row: &ExecRegistration<'_>, daa: u64, entry: &Re
     }
     signed.contract.check(profile, daa, row, entry)?;
     let keys: BTreeMap<_, _> = entry.signer_keys.iter().map(|(id, key)| (*id, key.to_vec())).collect();
-    if keys.len() != entry.signer_keys.len() {
+    if keys.len() != entry.signer_keys.len() || signed.contract.sources.iter().any(|source| !keys.contains_key(&source.owner)) {
         return Err(invalid());
     }
     upload::authorize(&signed.contract, &keys, &signed.approvals)?;
@@ -249,6 +249,7 @@ pub struct Registered {
     pub(crate) consent: Vec<u8>,
 }
 
+crate::palw_native_resource_v1::native_struct!(Registered; block, parent, accepted_daa, slot, context, owner, funder, consent);
 impl Registered {
     pub(crate) fn capture(
         block: &crate::block::Block,
@@ -285,7 +286,7 @@ impl Registered {
         }
         Ok(out)
     }
-    pub(crate) fn reopen(&self) -> io::Result<(crate::palw_model_market_v1::moe2::settlement::Moe2ExecSlot, Contract)> {
+    pub(crate) fn reopen(&self) -> io::Result<(crate::palw_model_market_v1::moe2::settlement::Moe2ExecSlot, Contract, Hash64)> {
         use crate::{palw_model_market_v1::moe2::settlement::Moe2ExecSlot, palw_tb1::exec_registration::verify_quote_consent};
         use libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature;
         let signature =
@@ -306,6 +307,6 @@ impl Registered {
         };
         verify_quote_consent(key, self.slot, Moe2ExecSlot::consent_ref(key, self.slot), &self.funder, &signature(&self.consent)?)
             .map_err(|_| invalid())?;
-        Ok((slot, contract))
+        Ok((slot, contract, row.preparation))
     }
 }

@@ -116,3 +116,37 @@ fn orphan_selected_claim_and_damaged_history_are_not_legacy_contracts() {
     route.aux.insert((TABLE, k), bytes);
     assert!(validate_snapshot(&route).is_err());
 }
+
+#[test]
+fn missed_cut_fixes_the_whole_signed_schedule_and_preserves_existing_credit() {
+    use court::settlement::{Asset, Plan, Source};
+    let one = Source {
+        id: h(100),
+        owner: h(101),
+        currency: h(102),
+        asset: Asset::Assignment,
+        opening: 1,
+        recipient: h(103),
+        refund: h(104),
+        burn: h(105),
+        cap: 2,
+    };
+    let two = Source { id: h(106), asset: Asset::Service, opening: 2, ..one };
+    let funds = vec![one, two];
+    let mut plan = Plan { variants: std::array::from_fn(|_| funds.clone()) };
+    let mut row = initial();
+    assert_eq!(liability::fixed(&row, &plan, &funds).unwrap(), None);
+    let g = Some((h(21), h(22)));
+    row.advance(at(21, 151), g, None, None, limits()).unwrap();
+    row.advance(at(23, 200), g, Some(h(24)), None, limits()).unwrap();
+    row.advance(at(25, 301), g, Some(h(24)), None, limits()).unwrap();
+    let saved = borsh::to_vec(&row).unwrap();
+    let mut replay: Selected = borsh::from_slice(&saved).unwrap();
+    assert_eq!(liability::fixed(&replay, &plan, &funds).unwrap(), Some(funds.as_slice()));
+    replay.missed = Some((at(25, 301), Failure::NotCertified));
+    assert!(liability::fixed(&replay, &plan, &funds).is_err());
+    plan.variants[Failure::CertifiedUnsettled as usize][1].refund = h(107);
+    assert!(liability::fixed(&row, &plan, &funds).is_err());
+    plan.variants[Failure::CertifiedUnsettled as usize].pop();
+    assert!(liability::fixed(&row, &plan, &funds).is_err());
+}

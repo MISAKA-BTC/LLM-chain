@@ -54,10 +54,7 @@ pub(in crate::palw_state_v2) fn validate_snapshot(route: &Route) -> io::Result<(
         match kind {
             REGISTER => {
                 let (reg, contract) = registration(route, id)?;
-                if !slots.insert((reg.block, reg.slot))
-                    || read::<u64>(route, ACTIVE, id)? != Some(contract.limits.protected_until_ms)
-                    || contract.sources.iter().any(|s| !sources.insert(s.id))
-                {
+                if !slots.insert((reg.block, reg.slot)) || contract.sources.iter().any(|s| !sources.insert(s.id)) {
                     return Err(invalid());
                 }
             }
@@ -74,7 +71,7 @@ pub(in crate::palw_state_v2) fn validate_snapshot(route: &Route) -> io::Result<(
             _ => {}
         }
     }
-    if rows(route, REGISTER).count() != rows(route, ACTIVE).count()
+    if rows(route, REGISTER).count() != rows(route, ACTIVE).count() + rows(route, ARCHIVE).count()
         || claims.len() != rows(route, ISSUED).count()
         || sources.len() != rows(route, SOURCE).count()
     {
@@ -185,14 +182,12 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
             }
         }
     }
-    if rows(route, ACTIVE).next().is_none() {
-        if delta
+    if rows(route, ACTIVE).next().is_none()
+        && !delta
             .entries
             .iter()
             .any(|e| matches!(e,Entry::KernelRouteRow{table:TABLE,key:k,..} if k.len()==73 && k.starts_with(court::TAG)))
-        {
-            return Err(invalid());
-        }
+    {
         return Ok(());
     }
     let now = Observed::new(&delta.point, state)?;
@@ -208,6 +203,16 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
             }
         }
         let Some((kind, id)) = unpack(k)? else { continue };
+        if kind == ACTIVE && new.is_none() {
+            if !writes.contains(&(ARCHIVE, id))
+                || !writes.insert((ACTIVE, id))
+                || old.as_deref().map(borsh::from_slice::<u64>).transpose()?
+                    != Some(registration(route, id)?.1.limits.protected_until_ms)
+            {
+                return Err(invalid());
+            }
+            continue;
+        }
         let raw = new.as_ref().ok_or_else(invalid)?;
         if !writes.insert((kind, id)) || route.aux.get(&(TABLE, k.clone())) != Some(raw) || kind != CLAIM && old.is_some() {
             return Err(invalid());
@@ -215,7 +220,7 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
         match kind {
             REGISTER => {
                 let (reg, contract) = registration(route, id)?;
-                let (slot, _) = reg.reopen()?;
+                let (slot, _, _) = reg.reopen()?;
                 let budget = state.bond_budget.as_ref().and_then(|b| b.claims.get(&id)).ok_or_else(invalid)?;
                 if reg.block != now.block
                     || reg.accepted_daa != now.daa
@@ -231,6 +236,7 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
                 {
                     return Err(invalid());
                 }
+                check_capacity(route, id, &contract)?;
                 inserted.insert(id, contract);
             }
             ARCHIVE => {
@@ -254,6 +260,7 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
                 if exec_carrier::cursor_clock_for_block(parent_clock, at.block)? != Some(at.ms)
                     || now.ms < at.ms
                     || at.ms <= contract.limits.protected_until_ms
+                    || contract.reservations.iter().any(|b| b.end >= at.ms)
                     || pool.reservation != id
                     || !delta
                         .entries
@@ -300,6 +307,9 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
         if !writes.contains(&(ACTIVE, *id)) || contract.sources.iter().any(|s| !writes.contains(&(SOURCE, s.id))) {
             return Err(invalid());
         }
+    }
+    if writes.iter().any(|&(kind, id)| kind == ARCHIVE && !writes.contains(&(ACTIVE, id))) {
+        return Err(invalid());
     }
     if required.iter().any(|c| !writes.contains(&(CLAIM, *c))) {
         return Err(invalid());
