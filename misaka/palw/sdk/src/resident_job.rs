@@ -23,8 +23,10 @@ use kaspa_wrpc_client::KaspaRpcClient;
 use serde_json::{Value, json};
 use std::io;
 
+mod court_v3;
 mod duty;
 mod economics;
+pub use court_v3::selected_court_v3;
 pub use duty::{selected_court_clock, selected_duty};
 
 const VIEW: &str = "minimal-resident-cycle-v1";

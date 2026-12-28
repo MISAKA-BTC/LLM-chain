@@ -1,0 +1,190 @@
+//! Projection of a single selected GC2CRT03 record. The caller verifies
+//! the Original in this carriage and fences publication and connection
+//! changes around the entire read. The projection grants no release right.
+use super::{Hash64, Value, bad, io, json};
+use kaspa_consensus_core::{
+    palw_gc2::court_v3::{Failure, MaterialAccount},
+    palw_state_v2::{CourtPointV3, PalwChainStateV2},
+    tx::TransactionOutpoint,
+};
+
+// Bound each nested series entry, but compute totals across the full account.
+const DISPLAY: usize = 32;
+
+fn point(p: CourtPointV3) -> Value {
+    json!({"block":p.block,"daa":p.daa.to_string(),"ms":p.ms.to_string()})
+}
+
+fn reference((p, id): (CourtPointV3, Hash64)) -> Value {
+    let mut v = point(p);
+    v["id"] = json!(id);
+    v
+}
+
+fn output(o: TransactionOutpoint) -> Value {
+    json!({"transactionId":o.transaction_id,"index":o.index})
+}
+
+fn materials(account: &MaterialAccount) -> io::Result<Value> {
+    // The native reader has deduplicated shared fees by transaction.
+    // Never infer an actor's cost from the number of requested coordinates.
+    let paid = account.paid()?;
+    let pending = account.duties.values().filter(|d| d.reply.is_none() && d.inconclusive.is_none()).count();
+    let duties: Vec<_> = account
+        .duties
+        .iter()
+        .take(DISPLAY)
+        .map(|(actor, d)| {
+            json!({"actor":actor,"offence":d.offence,"bond":output(d.bond.0),"lot":d.lot.to_string(),
+            "requested":point(d.requested),"reply":d.reply.map(point),"inconclusive":d.inconclusive.map(point)})
+        })
+        .collect();
+    let charges: Vec<_> = account.charges.iter().take(DISPLAY).map(|(tx,c)| {
+        json!({"transactionId":tx,"block":c.block,"input":output(c.input),"payer":c.payer,"amountSompi":c.amount.to_string()})
+    }).collect();
+    Ok(json!({"paidSompi":paid.to_string(),"pending":pending != 0,"pendingCount":pending.to_string(),
+        "dutyCount":account.duties.len().to_string(),"chargeCount":account.charges.len().to_string(),
+        "complete":duties.len()==account.duties.len() && charges.len()==account.charges.len(),
+        "duties":duties,"charges":charges}))
+}
+
+// Replies at the lock still precede the sweep. Neither threshold creates
+// a new event by itself. Require the corresponding selected record.
+fn matches_cut(now: u64, publication: u64, lock: u64, missed: Option<u64>, locked: Option<u64>) -> bool {
+    publication < lock
+        && match missed {
+            Some(t) => publication < t && t <= now,
+            None => now <= publication,
+        }
+        && match locked {
+            Some(t) => lock <= t && t <= now && missed.is_some_and(|m| m <= t),
+            None => now < lock,
+        }
+}
+
+/// Absence of a selected v3 entry is not a zero-fee or completed account.
+/// Never consult the current registration or a local delivery log instead.
+pub fn selected_court_v3(
+    state: &PalwChainStateV2,
+    claim: Hash64,
+    reservation: Hash64,
+    original: Hash64,
+    work: Option<Hash64>,
+) -> io::Result<Option<Value>> {
+    let Some(row) = state.gc2_selected_court_v3(claim)? else { return Ok(None) };
+    if row.claim != claim || row.reservation != reservation || row.original.block != original || Some(row.work) != work {
+        return Err(bad("GC2CRT03 differs from the selected Original or its reservation"));
+    }
+    let limits = state.gc2_court_registration_v3(reservation)?.ok_or_else(|| bad("missing GC2CRT03 original limits"))?.limits;
+    let account = state.gc2_court_material_account_v3(claim)?.ok_or_else(|| bad("missing selected GC2CRT03 account"))?;
+    let selected_ms = state.selected_rate_clock_ms()?.ok_or_else(|| bad("missing selected GC2CRT03 clock"))?;
+    if row.original.ms > selected_ms
+        || !matches_cut(
+            selected_ms,
+            limits.publication_ms,
+            limits.lock_ms,
+            row.missed.map(|(p, _)| p.ms),
+            row.locked.map(|p| p.ms),
+        )
+    {
+        return Err(bad("selected GC2CRT03 clock differs from its recorded cuts"));
+    }
+    let mut report = materials(&account)?;
+    let missed = row.missed.map(|(at, failure)| {
+        let mut v = point(at);
+        v["reason"] = json!(match failure {
+            Failure::NotCertified => "notCertified",
+            Failure::CertifiedUnsettled => "certifiedUnsettled",
+            Failure::Inconclusive => "inconclusive",
+        });
+        v
+    });
+    let subject = json!({
+        "claim":claim,"reservation":reservation,"work":row.work,"original":point(row.original),
+        "g14":row.g14.map(reference),"certificate":row.certificate.map(reference),
+        "locked":row.locked.map(point),"missed":missed,"adverse":row.adverse.map(|(at,_)|point(at)),
+        "selectedMs":selected_ms.to_string(),"lockMs":limits.lock_ms.to_string(),"publicationMs":limits.publication_ms.to_string(),
+        "protectedUntilMs":limits.protected_until_ms.to_string()
+    });
+    if let (Value::Object(into), Value::Object(fields)) = (&mut report, subject) {
+        into.extend(fields);
+    }
+    Ok(Some(report))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_consensus_core::{
+        palw_gc2::court_v3::{MaterialCharge, MaterialDuty},
+        palw_state_v2::PalwBondKeyV2,
+    };
+    fn h(n: u8) -> Hash64 {
+        Hash64::from_bytes([n; 64])
+    }
+    fn out(n: u8) -> TransactionOutpoint {
+        TransactionOutpoint { transaction_id: h(n), index: 1 }
+    }
+
+    #[test]
+    fn publication_is_inclusive_and_lock_requires_a_selected_sweep() {
+        let check = |now, missed, locked| matches_cut(now, 10, 15, missed, locked);
+        assert!(check(10, None, None));
+        assert!(!check(10, Some(10), None));
+        assert!(!check(11, None, None));
+        assert!(check(14, Some(11), None));
+        assert!(!check(14, Some(11), Some(15)));
+        assert!(!check(15, Some(11), None));
+        assert!(check(15, Some(15), Some(15)));
+        assert!(!check(17, Some(17), Some(16)));
+        assert!(!check(17, Some(16), Some(18)));
+    }
+
+    #[test]
+    fn one_shared_charge_survives_a_withdrawn_reply_without_becoming_two_payments() {
+        let mut a = MaterialAccount::default();
+        let point = CourtPointV3 { block: h(7), daa: 13, ms: 9_007_199_254_740_993 };
+        let reply = CourtPointV3 { block: h(8), daa: 14, ms: point.ms + 1 };
+        let charge = MaterialCharge { block: point.block, input: out(3), payer: h(4), amount: 9_007_199_254_740_993 };
+        a.charges.insert(h(9), charge);
+        for actor in [1, 2] {
+            a.duties.insert(
+                h(actor),
+                MaterialDuty {
+                    offence: h(actor + 10),
+                    bond: PalwBondKeyV2(out(actor)),
+                    lot: 17,
+                    requested: point,
+                    reply: None,
+                    inconclusive: None,
+                },
+            );
+        }
+        a.duties.get_mut(&h(1)).unwrap().reply = Some(reply);
+        a.charges.insert(h(10), MaterialCharge { block: reply.block, input: out(5), amount: 5, ..charge });
+        let before = materials(&a).unwrap();
+        assert_eq!(before["pendingCount"], "1");
+        assert_eq!(before["paidSompi"], "9007199254740998");
+        a.duties.get_mut(&h(1)).unwrap().reply = None;
+        a.charges.remove(&h(10));
+        let after = materials(&a).unwrap();
+        assert_eq!(after["pendingCount"], "2");
+        assert_eq!(after["paidSompi"], "9007199254740993");
+        assert!(after["duties"][0]["reply"].is_null());
+        assert_eq!(after["chargeCount"], "1");
+    }
+
+    #[test]
+    fn hidden_material_rows_still_contribute_to_totals_and_overflow_is_rejected() {
+        let mut a = MaterialAccount::default();
+        for n in 1..=DISPLAY as u8 + 1 {
+            a.charges.insert(h(n), MaterialCharge { block: h(n), input: out(n), payer: h(3), amount: 2 });
+        }
+        let partial = materials(&a).unwrap();
+        assert_eq!(partial["complete"], false);
+        assert_eq!(partial["charges"].as_array().unwrap().len(), DISPLAY);
+        assert_eq!(partial["paidSompi"], "66");
+        a.charges.get_mut(&h(33)).unwrap().amount = u64::MAX;
+        assert!(materials(&a).is_err());
+    }
+}

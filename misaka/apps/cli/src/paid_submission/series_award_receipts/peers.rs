@@ -128,6 +128,43 @@ fn compare_attempts(rows: [&Value; 3]) -> &'static str {
     }
 }
 
+// Compare each Claim independently. Equal prefixes and totals still leave
+// undisplayed coordinates unknown. A legacy peer cannot supply a zero row.
+fn court_supply(rows: [&Value; 3]) -> Vec<Value> {
+    fn selected<'a>(report: &'a Value, claim: &str) -> Option<&'a Value> {
+        let mut jobs = report["seriesJobs"].as_array()?.iter().filter(|j| j["claim"] == claim);
+        let job = jobs.next()?;
+        let mut claims = report["claims"].as_array()?.iter().filter(|r| r["claim"] == claim);
+        let row = claims.next()?;
+        let duty = &job["claimDuties"];
+        let account = &duty["courtV3"];
+        if jobs.next().is_some() || claims.next().is_some()
+            || duty["stateParent"] != report["stateParent"] || duty["stateRoot"] != report["stateRoot"]
+            || duty["stateDaa"] != report["stateParentDaa"] || duty["claim"] != claim || account["claim"] != claim
+            || !job["originalBlock"].is_string() || duty["originalBlock"] != job["originalBlock"]
+            || account["original"]["block"] != job["originalBlock"] || row["originalBlock"] != job["originalBlock"]
+            || !job["reservation"].is_string() || duty["reservation"] != job["reservation"]
+            || account["reservation"] != job["reservation"] || !account["work"].is_string()
+            || account["work"] != row["gc2Execution"]["workKey"] || !account["complete"].is_boolean()
+        {
+            return None;
+        }
+        Some(account)
+    }
+    let claims: std::collections::BTreeSet<_> = rows.into_iter()
+        .flat_map(|r| r["seriesJobs"].as_array().into_iter().flatten())
+        .filter_map(|job| job["claim"].as_str()).collect();
+    claims.into_iter().map(|claim| {
+        let status = match rows.map(|report| selected(report, claim)) {
+            [Some(a), Some(b), Some(c)] if a != b || a != c => "differentObservation",
+            [Some(a), Some(_), Some(_)] if a["complete"] == true => "sameObservation",
+            [Some(_), Some(_), Some(_)] => "sameVisibleRowsAndTotals",
+            _ => "unobserved",
+        };
+        json!({"claim":claim,"status":status})
+    }).collect()
+}
+
 fn compare(rows: [&Value; 3]) -> Value {
     let scope = "verifiedSeriesObservationsOnly";
     let wait = |status: &str| json!({"scope":scope,"status":status,"resumeCondition":"repeat-three-pinned-reads"});
@@ -201,7 +238,7 @@ fn compare(rows: [&Value; 3]) -> Value {
     };
     json!({"scope":scope,"status":"sameSnapshot","modelRegistry":observations("registryAtParent"),
         "executionContracts":observations("executionContract"),"certifiedAttempts":compare_attempts(ledger),
-        "jobsAndDuties":section(jobs.each_ref()),
+        "jobsAndDuties":section(jobs.each_ref()),"courtSupply":court_supply(rows),
         "claimsAndRewards":section(ledger.map(|r| &r["claims"])),"followOnTarget":target,
         "servicePayments":compare_service(rows.map(|r| &r["serviceIncome"]))})
 }
@@ -309,6 +346,36 @@ mod tests {
             "serviceIncome":{"recipient":"r","status":"observed","selectedBlock":"later","selectedDaa":"9007199254740996",
                 "nativePostStateRoot":"u","importEpoch":n.to_string(),"virtualGeneration":(n+7).to_string(),
                 "verifiedPayments":[{"incomeId":"i","sourceLive":true,"importEpoch":n.to_string()}]}})
+    }
+
+    #[test]
+    fn equal_material_prefixes_do_not_confirm_hidden_duties_or_a_withdrawn_original() {
+        let mut a = report(1);
+        let mut b = report(2);
+        let mut c = report(3);
+        let key = "/seriesJobs/0/claimDuties/courtV3";
+        for r in [&mut a, &mut b, &mut c] {
+            r["seriesJobs"][0]["reservation"] = json!("reservation");
+            r["seriesJobs"][0]["originalBlock"] = json!("original");
+            r["claims"][0]["originalBlock"] = json!("original");
+            r["claims"][0]["gc2Execution"]["workKey"] = json!("work");
+            r["seriesJobs"][0]["claimDuties"] = json!({"stateParent":"parent","stateDaa":"9007199254740994",
+                "stateRoot":"a","claim":"c","reservation":"reservation","originalBlock":"original",
+                "courtV3":{"claim":"c","work":"work","reservation":"reservation","original":{"block":"original"},
+                    "paidSompi":"9007199254740993","complete":false}});
+        }
+        let status = |other: &Value| compare([&a, &b, other])["courtSupply"][0]["status"].clone();
+        assert_eq!(status(&c), "sameVisibleRowsAndTotals");
+        c.pointer_mut(key).unwrap()["paidSompi"] = json!("9007199254740992");
+        assert_eq!(status(&c), "differentObservation");
+        c["seriesJobs"][0]["claimDuties"]["stateRoot"] = json!("previous");
+        assert_eq!(status(&c), "unobserved");
+        c["seriesJobs"][0]["claimDuties"] = Value::Null;
+        assert_eq!(status(&c), "unobserved");
+        a.pointer_mut(key).unwrap()["complete"] = json!(true);
+        assert_eq!(court_supply([&a, &a, &a])[0]["status"], "sameObservation");
+        a["claims"][0]["originalBlock"] = Value::Null;
+        assert_eq!(court_supply([&a, &a, &a])[0]["status"], "unobserved");
     }
 
     #[test]
