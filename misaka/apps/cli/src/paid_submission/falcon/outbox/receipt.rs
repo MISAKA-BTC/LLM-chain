@@ -1,5 +1,6 @@
 //! Lookup stays available after a rotation, account freeze or spent fee.
 //! Neither nonce advancement nor the presence of an account proves execution.
+mod estimate;
 mod history;
 mod payload;
 use super::*;
@@ -191,6 +192,9 @@ impl Receipt {
                     Some(saved) => saved.verify(review, intent, expected, &tx)?,
                     None => Value::Null,
                 };
+                if intent.carrier_review.is_some() {
+                    report["authorizationEstimate"] = estimate::carrier(&tx.payload, tx.id())?;
+                }
                 // Missing local ownership disables dispatch, but must not
                 // conceal a previous on-chain acceptance or withdrawal.
                 let fee_point = tx.inputs[0].previous_outpoint;
@@ -268,6 +272,9 @@ impl Receipt {
                     "valueWeiHex":faster_hex::hex_string(&call.value), "calldataBytes":call.data.len()
                 });
                 let id = evm_id(&raw);
+                if report["originalAuthorityVerified"] == true {
+                    report["authorizationEstimate"] = estimate::call(&id);
+                }
                 let scope = digest(&(binding, destination))?;
                 let path = ledger.directory.join(format!("acceptance-{scope}.json"));
                 let previous = read::<Observation>(&path, MAX_OBSERVATION_BYTES)?;
