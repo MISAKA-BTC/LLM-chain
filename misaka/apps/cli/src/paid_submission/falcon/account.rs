@@ -43,6 +43,20 @@ impl Packet {
         }
         let body = self.operation.payload(self.owner, &self.payload)?;
         let expected = review.check_command(&body).await?;
+        if matches!(self.operation, Operation::Rotate) && !self.resume {
+            // Keep the signed packet channel byte compatible. This is an
+            // observation only and confers no spend or migration authority.
+            let (snapshot, status) = review.owner_status().await?;
+            eprintln!(
+                "{}",
+                json!({
+                    "owner":self.owner,"selected":snapshot.selected,
+                    "beforeKeyRotation":status["beforeKeyRotation"],
+                    "nativeOwnerInventory":status["nativeOwnerInventory"]
+                })
+            );
+            review.unchanged(&snapshot).await?;
+        }
         review.fund(expected, None, body, &self.funding, &self.out, self.resume, self.submit).await
     }
 }

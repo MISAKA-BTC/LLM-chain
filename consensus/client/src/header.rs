@@ -234,8 +234,10 @@ impl Header {
     #[wasm_bindgen(setter = hashMerkleRoot)]
     // PR-9.5c: `hash_merkle_root` widened to `Hash64`; expect a
     // 64-byte input on the JS side.
-    pub fn set_hash_merkle_root_from_js_value(&mut self, js_value: JsValue) {
-        self.inner_mut().hash_merkle_root = kaspa_hashes::Hash64::from_slice(&js_value.try_as_vec_u8().expect("hash merkle root"));
+    pub fn set_hash_merkle_root_from_js_value(&mut self, js_value: JsValue) -> std::result::Result<(), JsError> {
+        let value: Hash64 = js_value.try_into_owned()?;
+        self.inner_mut().hash_merkle_root = value;
+        Ok(())
     }
 
     #[wasm_bindgen(getter = acceptedIdMerkleRoot)]
@@ -245,9 +247,10 @@ impl Header {
 
     #[wasm_bindgen(setter = acceptedIdMerkleRoot)]
     // PR-9.5c: `accepted_id_merkle_root` widened to `Hash64`.
-    pub fn set_accepted_id_merkle_root_from_js_value(&mut self, js_value: JsValue) {
-        self.inner_mut().accepted_id_merkle_root =
-            kaspa_hashes::Hash64::from_slice(&js_value.try_as_vec_u8().expect("accepted id merkle root"));
+    pub fn set_accepted_id_merkle_root_from_js_value(&mut self, js_value: JsValue) -> std::result::Result<(), JsError> {
+        let value: Hash64 = js_value.try_into_owned()?;
+        self.inner_mut().accepted_id_merkle_root = value;
+        Ok(())
     }
 
     #[wasm_bindgen(getter = utxoCommitment)]
@@ -256,9 +259,10 @@ impl Header {
     }
 
     #[wasm_bindgen(setter = utxoCommitment)]
-    pub fn set_utxo_commitment_from_js_value(&mut self, js_value: JsValue) {
-        // kaspa-pq (ADR-0004 / design §12): utxo_commitment is a 64-byte Hash64.
-        self.inner_mut().utxo_commitment = Hash64::from_slice(&js_value.try_as_vec_u8().expect("utxo commitment"));
+    pub fn set_utxo_commitment_from_js_value(&mut self, js_value: JsValue) -> std::result::Result<(), JsError> {
+        let value: Hash64 = js_value.try_into_owned()?;
+        self.inner_mut().utxo_commitment = value;
+        Ok(())
     }
 
     #[wasm_bindgen(getter = pruningPoint)]
@@ -267,33 +271,30 @@ impl Header {
     }
 
     #[wasm_bindgen(setter = pruningPoint)]
-    pub fn set_pruning_point_from_js_value(&mut self, js_value: JsValue) {
-        self.inner_mut().pruning_point = BlockHash::from_slice(&js_value.try_as_vec_u8().expect("pruning point"));
+    pub fn set_pruning_point_from_js_value(&mut self, js_value: JsValue) -> std::result::Result<(), JsError> {
+        let value: Hash64 = js_value.try_into_owned()?;
+        self.inner_mut().pruning_point = value;
+        Ok(())
     }
 
     #[wasm_bindgen(getter = parentsByLevel)]
     pub fn get_parents_by_level_as_js_value(&self) -> JsValue {
-        to_value(&self.inner().parents_by_level).expect("invalid parents_by_level")
+        // Expose the documented expanded HexString[][] to JS. The native
+        // run-length representation remains an internal storage format.
+        let levels = self
+            .inner()
+            .parents_by_level
+            .expanded_iter()
+            .map(|level| level.iter().map(|id| id.to_hex()).collect::<Vec<_>>())
+            .collect::<Vec<_>>();
+        to_value(&levels).expect("invalid parents_by_level")
     }
 
     #[wasm_bindgen(setter = parentsByLevel)]
-    pub fn set_parents_by_level_from_js_value(&mut self, js_value: JsValue) {
-        let array = Array::from(&js_value);
-        let parents = array
-            .iter()
-            .map(|jsv| {
-                Array::from(&jsv)
-                    .to_vec()
-                    .iter()
-                    .map(|hash| Ok(hash.try_into_owned()?))
-                    .collect::<std::result::Result<Vec<BlockHash>, Error>>()
-            })
-            .collect::<std::result::Result<Vec<Vec<BlockHash>>, Error>>()
-            .unwrap_or_else(|err| {
-                panic!("{}", err);
-            });
-
-        self.inner_mut().parents_by_level = parents.try_into().unwrap();
+    pub fn set_parents_by_level_from_js_value(&mut self, js_value: JsValue) -> std::result::Result<(), JsError> {
+        let parents = checked_levels(&js_value).map_err(|why| JsError::new(&why.to_string()))?;
+        self.inner_mut().parents_by_level = parents;
+        Ok(())
     }
 
     #[wasm_bindgen(getter = blueWork)]
@@ -312,6 +313,25 @@ impl Header {
     }
 }
 
+fn checked_levels(value: &JsValue) -> Result<native::CompressedParents, Error> {
+    if !Array::is_array(value) {
+        return Err(Error::convert("parentsByLevel", "expected an array of levels"));
+    }
+    let levels = Array::from(value)
+        .iter()
+        .map(|level| {
+            if !Array::is_array(&level) {
+                return Err(Error::convert("parentsByLevel", "expected an array of parent IDs"));
+            }
+            Array::from(&level)
+                .iter()
+                .map(|id| id.try_into_owned().map_err(|why| Error::convert("parentsByLevel", why)))
+                .collect::<Result<Vec<BlockHash>, Error>>()
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    Ok(levels.try_into()?)
+}
+
 fn optional_header_hash(object: &Object, field: &'static str) -> Result<Hash64, Error> {
     object.try_get_value(field)?.map(|value| value.try_into_owned()
         .map_err(|why| Error::convert(field, why))).transpose().map(|value| value.unwrap_or_default())
@@ -325,27 +345,16 @@ impl TryCastFromJs for Header {
     {
         Self::resolve(value, || {
             if let Some(object) = Object::try_from(value.as_ref()) {
-                let parents_by_level_vec = object
-                    .get_vec("parentsByLevel")?
-                    .iter()
-                    .map(|jsv| {
-                        Array::from(jsv)
-                            .to_vec()
-                            .into_iter()
-                            .map(|hash| Ok(hash.try_into_owned()?))
-                            .collect::<std::result::Result<Vec<BlockHash>, Error>>()
-                    })
-                    .collect::<std::result::Result<Vec<Vec<BlockHash>>, Error>>()?;
-
-                let parents_by_level = parents_by_level_vec.try_into()?;
-
+                let parents_by_level = checked_levels(&object.get_value("parentsByLevel")?)?;
                 let version = object.get_u16("version")?;
                 let gc2_extension: native::Gc2HeaderExtension = object.try_get_value("gc2Extension")?
                     .map(|value| serde_wasm_bindgen::from_value(value).map_err(Error::from))
                     .transpose()?.unwrap_or_default();
                 gc2_extension.check_for_version(version).map_err(|why| Error::convert("gc2Extension", why))?;
                 let mut header = native::Header {
-                    hash: object.get_value("hash")?.try_into_owned().unwrap_or_default(),
+                    // IRawHeader omits the cached hash. A supplied hash still has
+                    // to be a complete block ID before recomputing it below.
+                    hash: optional_header_hash(&object, "hash")?,
                     version,
                     parents_by_level,
                     hash_merkle_root: object

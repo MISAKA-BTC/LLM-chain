@@ -97,6 +97,12 @@ pub enum Command {
         submit: bool,
     },
     /// Quote or sign exactly the specified nonce. Only --submit sends the bytes.
+    ///
+    /// Solidity ABI encoding is supported for permitted calls. Signing,
+    /// authentication and submission require a PQ wallet or SDK. An unchanged
+    /// Ethereum wallet cannot authorize these calls. Use the registered
+    /// Falcon-padded-512 key only after the selected spending boundary.
+    /// High-protection accounts retain both required signatures and cannot use this lane.
     Call {
         #[arg(long)]
         owner: Hash64,
@@ -230,6 +236,14 @@ impl Command {
                 else if daa < schedule.spend_from { "registration" }
                 else { "spending" };
             let mut result = json!({
+                "compatibility": {
+                    "abi":"Solidity ABI for permitted calls only",
+                    "authorization":"PQ wallet or SDK required for authentication, signing and submission",
+                    "unmodifiedEthereumWalletSupported":false,
+                    "ordinaryEvmAfterCutover":"Falcon-padded-512",
+                    "highProtection":"ML-DSA-87 and SLH-DSA-SHAKE-256s",
+                    "nativeUtxo":"ML-DSA-87, plus SLH-DSA-SHAKE-256s when policy requires both"
+                },
                 "genesis":schedule.genesis, "paramsId":info.consensus_params_id, "scheduleId":info.consensus_schedule_id,
                 "committedBy":pinned, "selectedParent":view.parent, "parentDaa":daa,
                 "root":view.state_root, "committedRoot":view.committed_root,
@@ -577,6 +591,17 @@ mod tests {
     struct Wallet {
         #[command(subcommand)]
         command: Command,
+    }
+
+    #[test]
+    fn falcon_help_separates_abi_compatibility_from_account_authorization() {
+        let help = Wallet::try_parse_from(["falcon", "call", "--help"]).err().unwrap();
+        assert_eq!(help.kind(), clap::error::ErrorKind::DisplayHelp);
+        let text = help.to_string().split_whitespace().collect::<Vec<_>>().join(" ");
+        for required in ["Solidity ABI", "PQ wallet or SDK", "Ethereum wallet cannot", "Falcon-padded-512", "both required signatures"]
+        {
+            assert!(text.contains(required));
+        }
     }
 
     #[test]
