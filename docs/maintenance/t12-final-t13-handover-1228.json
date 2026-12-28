@@ -1,0 +1,894 @@
+{
+  "network": "testnet-12",
+  "deployedCommit": "70eb7e2f363291b818d5402154e7ea8971ad815b",
+  "reviewedNextBranch": "a04d7d259e2a83593e062cb21707a9ec69584806",
+  "fixture": "consensus/core/src/palw_state_v2/t12_expired/public-36537.json",
+  "fixtureSha256": "1ff528c875ae9aa1fcb4a24280395951d25628830dad59467a77fe00be155580",
+  "assignment": "561ef1ed9182fada4a04520681589030c54d785bebc916c483caa4c265434427e74de5ea57e8169f22b7ba0c390ed39400aae04ea98023329713fa0fb7656e5c",
+  "deadlineExclusiveDaa": 36536,
+  "observations": [
+    {
+      "jst": "2026-12-27T10:48:23+09:00",
+      "source": "selected-1798336103569532000.json",
+      "sha256": "d5171674aadcfcad7e926a69f08421a9a12f58ef171b6453100f81e387416800",
+      "daa": 36506,
+      "blue": 139916,
+      "block": "c63e7e17e8436517c8ea5b060ac248e54ad8b14f8df683bd4beceec52f8e60ff8ee34727294b511ea26bddb68fb8bb290b2b4e50f207a4bfcd84074a980263e9",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 0,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T10:52:23+09:00",
+      "source": "selected-1798336343978596000.json",
+      "sha256": "4fd5623795ddbfaeef7007c64943a6805bafd77041b0e158f9dedb335d862e0e",
+      "daa": 36508,
+      "blue": 139919,
+      "block": "b73a1bebe0f869380078c07be26f1f4719317c2034af9d5477e71055d38822a98472c4bc601c8f2cc935131b56e12092f289e70e8946ed27f0165524e39526f3",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T10:54:15+09:00",
+      "source": "selected-1798336455257438000.json",
+      "sha256": "1fffeb538252d2727316ceefb142d139c611fb26f58c520ec0eaedffcd03cb0f",
+      "daa": 36509,
+      "blue": 139921,
+      "block": "ca4b42591d1582d695a9541e4764c00edf8c3fb16070f0c224be1af04fcd49d9ecd14947c82505072815941a73c3fd59740657c6773c30dc81cf22a54ef100d9",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T10:56:06+09:00",
+      "source": "selected-1798336566722834000.json",
+      "sha256": "7b495d7a46ba3dadea665ef81e7fe0555b99c1dd292ec50069a149315abe45ad",
+      "daa": 36509,
+      "blue": 139921,
+      "block": "ca4b42591d1582d695a9541e4764c00edf8c3fb16070f0c224be1af04fcd49d9ecd14947c82505072815941a73c3fd59740657c6773c30dc81cf22a54ef100d9",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T10:57:58+09:00",
+      "source": "selected-1798336678017544000.json",
+      "sha256": "d553cabc6e38b5ea0b5535c7c972cafecf49344d794213ba8059819bd3033285",
+      "daa": 36510,
+      "blue": 139923,
+      "block": "861bd83e9d1e90158e32bd110199e829fc396dbc5f03678ff22444ffd196c2c927261c6c0cae92309dfdc15e68859e689d82cef2c25991699450f31917161334",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T11:00:00+09:00",
+      "source": "selected-1798336800095268000.json",
+      "sha256": "ff53279b424791d8d395f7f4761e9577055e7699d391429296599cc7c8241e38",
+      "daa": 36511,
+      "blue": 139925,
+      "block": "476bb887361db4610100180d3ff10eaf394ccc5cd5a409c35abdbc1c918bb388e60a2535c314322eb28be2f2a237f0eea78f0528770eea3c9a1fb41e07d3fe1b",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T11:01:52+09:00",
+      "source": "selected-1798336912035761000.json",
+      "sha256": "1081123473829cbb68e1d5655bdf1c8465d8ef440a1d0546ac7c8373068dee2c",
+      "daa": 36512,
+      "blue": 139927,
+      "block": "8f7d70a04f891fe5f026ba7c52ecea1591790865fda606b8d3702e3d2a44de2c711742062b67b2573501cc91baaae5aa4d64d8eb221b0a5adcfcc049cc42b22a",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T11:03:43+09:00",
+      "source": "selected-1798337023685089000.json",
+      "sha256": "e526138166980a349e8820cea12188d806d1cad7822c15f77f7469b986909846",
+      "daa": 36512,
+      "blue": 139927,
+      "block": "8f7d70a04f891fe5f026ba7c52ecea1591790865fda606b8d3702e3d2a44de2c711742062b67b2573501cc91baaae5aa4d64d8eb221b0a5adcfcc049cc42b22a",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T11:05:34+09:00",
+      "source": "selected-1798337134699241000.json",
+      "sha256": "8432ec3a222d3ba742df6dfcb0f79d5e81759afd464ab338cb3be0f69adec426",
+      "daa": 36513,
+      "blue": 139929,
+      "block": "0aa76f825fe49c58b7cd86f3151b38099b9b55953cca57ae4d96110302f974c336e5d1a56f244eca7d61749bc64910eb9442333b3113aa8f960514458cd7b9d5",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T11:07:26+09:00",
+      "source": "selected-1798337246096211000.json",
+      "sha256": "2bf52c05abd3f9ed41234dfc111b1592296bf5c27ca30ed68fcfe9b419fe5ef3",
+      "daa": 36514,
+      "blue": 139931,
+      "block": "1162c1c612e854d30adcf83fa330465da8ae71c72e2eba5ab7b352f90e8ccec2f56b4badca13e887ed371b932baf7a52c466122206a32dac543f7256ef4e3b59",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T11:09:17+09:00",
+      "source": "selected-1798337357366303000.json",
+      "sha256": "6ffb48d61c3a915723d87bb2fc29e794fcffd96188568a59c750791c495d00a5",
+      "daa": 36515,
+      "blue": 139933,
+      "block": "c65f37e2cec9b57eb9dae5845a669b7a808bf3e9efc6cf2daa2bd185e2aacaa05cd4ef30cdb58d6e94aad428bd94c9a3ac35427c012d897f89de83fa14deff54",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T11:11:12+09:00",
+      "source": "selected-1798337472258715000.json",
+      "sha256": "38294340c6de3b8fc701a4cb9033b2c227c86890e6467eadb3bda21bf595c2ea",
+      "daa": 36515,
+      "blue": 139933,
+      "block": "c65f37e2cec9b57eb9dae5845a669b7a808bf3e9efc6cf2daa2bd185e2aacaa05cd4ef30cdb58d6e94aad428bd94c9a3ac35427c012d897f89de83fa14deff54",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T11:13:04+09:00",
+      "source": "selected-1798337584433962000.json",
+      "sha256": "14154178598848dc2fef33257feaed504560f98dcaf149da3286ed50b5afb960",
+      "daa": 36516,
+      "blue": 139935,
+      "block": "165fe2456b2623bbdd736eeb03112ab5507f58336b5f168b57e4a05849b58243ee61e77e7a146ce05475ccd38e01cea662b641c4a39ae223f8bcb4a722f29a62",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T11:14:56+09:00",
+      "source": "selected-1798337696339491000.json",
+      "sha256": "f00b90ac1126771a33ee2ed208b8e3246f277ea56e400127c78ae85143274c84",
+      "daa": 36517,
+      "blue": 139937,
+      "block": "e32c57014c61b7309ec90381c28ace02555b6d862719d997b221ec98fcee0e84addcbbe96162f3a1c4cfaf00da67773575a7f382cc05d86fdec0aab504cafde7",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T11:16:58+09:00",
+      "source": "selected-1798337818573689000.json",
+      "sha256": "1a35ce6c1c101fb051d3365ec789498ac222d61abe9046b5c38599eb0c7f55c3",
+      "daa": 36518,
+      "blue": 139939,
+      "block": "dcd4e28e73872f835a1999e1ad900b5f963c2c5f3824b061c8a09725726e94d0bd20978a130a55dd1c4bc4b7717531e45391318e82092bf21f943504b9f98ce7",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T11:18:51+09:00",
+      "source": "selected-1798337931772076000.json",
+      "sha256": "90d7b1413b2a4fa22408f6d31dbae1c0149832c0de582143ccfd3ef0ada65181",
+      "daa": 36518,
+      "blue": 139939,
+      "block": "dcd4e28e73872f835a1999e1ad900b5f963c2c5f3824b061c8a09725726e94d0bd20978a130a55dd1c4bc4b7717531e45391318e82092bf21f943504b9f98ce7",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T11:20:43+09:00",
+      "source": "selected-1798338043635463000.json",
+      "sha256": "916bfa9dd3a59db56316d85dc01890df8a32df3d762ff30f93c471bd94d2d94c",
+      "daa": 36519,
+      "blue": 139941,
+      "block": "65d54437439c857f2de532b27db51a4060a23319cf7df33796a9180f082fbc053abd569d88052f8cf6aea514fdcaa1c6b8bbe991b2b3d59e5a1de4e67eacab2a",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T11:22:34+09:00",
+      "source": "selected-1798338154854948000.json",
+      "sha256": "4aff86d6529c7ab9555ea6fa392db9fd09a00025bd55728d40ffcdf774ed2f28",
+      "daa": 36520,
+      "blue": 139943,
+      "block": "50c30c628e60209ef0aeb52fe354eb27c801529afdd00280dc26a45e2c55b50aeed9cf0423f6e305d567e31eb6cdd841b2b3973c05d3a4e3f1c91c84151050eb",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T11:24:35+09:00",
+      "source": "selected-1798338275238909000.json",
+      "sha256": "aec2b58117f21603287fc8513acba7794dce5a086f82c3043512ac230fbc46f9",
+      "daa": 36520,
+      "blue": 139944,
+      "block": "9a3c1829716cb0c5234f3bf4c4c191c4d51c39ef8d58e200b45b19a4c7769b61212f7f84fb51d8c4a4827b0ed4457ba0b71950114717d6f9c40b774dee965027",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T11:26:26+09:00",
+      "source": "selected-1798338386744329000.json",
+      "sha256": "0dadd9b9a8a780ffac901e3f05cc06179d75dc0f25fe65159b6ac11ea1111378",
+      "daa": 36521,
+      "blue": 139945,
+      "block": "53f9cec8e72a0a0dbe3aa3c0b7f772069ab8b66d8cd24261108802c4ce9f800153238f86bd7ef356b42b89b1148533491dc0ab4fd9bc76bb5ca2867df23e0b60",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T11:28:18+09:00",
+      "source": "selected-1798338498256394000.json",
+      "sha256": "707ae90a58e819f254216071390737935bffeff61cf24c5d6b02dc781a6f35c2",
+      "daa": 36522,
+      "blue": 139947,
+      "block": "11f7e36de75e4748eb353ed81ed404d49b3bee65ebde086a585e508dc7580ad72f31595439800007e734178cf149ae096adaf8dcee5477e90781635ef0671131",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T11:30:11+09:00",
+      "source": "selected-1798338611609541000.json",
+      "sha256": "9d475a0a08948d4f438b8ced9e3dfdb540e9db2411cbdc4684c40690c8ee73a8",
+      "daa": 36522,
+      "blue": 139947,
+      "block": "11f7e36de75e4748eb353ed81ed404d49b3bee65ebde086a585e508dc7580ad72f31595439800007e734178cf149ae096adaf8dcee5477e90781635ef0671131",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T11:32:04+09:00",
+      "source": "selected-1798338724091798000.json",
+      "sha256": "02618f8b7f351741a677cc2ba75f6112dda723d9a995f63c595d57bff64c2eed",
+      "daa": 36523,
+      "blue": 139949,
+      "block": "7956d151a2a8c000a58f452c8ed62455a7b2b7a59aad0dc75a342eb343901b5277e331a8b499ec6cb6d5c8fe3977a8414520f4db7319ac3ceec726db7d0423e1",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T11:33:55+09:00",
+      "source": "selected-1798338835568599000.json",
+      "sha256": "b4a32373a2b037bb908c673eecee741933271dfe8849977da8365322861d11ef",
+      "daa": 36524,
+      "blue": 139951,
+      "block": "b8591bd71b0be59dbd83b5802b2059f0772d035f95c94b507edbf3a5e50acb7c45e0ddf63218231340c74c7797247e2915dba96d01b79dcb41f9b11b85fcb1fc",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T11:35:47+09:00",
+      "source": "selected-1798338947047988000.json",
+      "sha256": "edd139fade14d8b3068df8cf6a4f64b64bbdb6b83ae51a6a3e05e73e4ea520fd",
+      "daa": 36524,
+      "blue": 139951,
+      "block": "b8591bd71b0be59dbd83b5802b2059f0772d035f95c94b507edbf3a5e50acb7c45e0ddf63218231340c74c7797247e2915dba96d01b79dcb41f9b11b85fcb1fc",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T11:37:38+09:00",
+      "source": "selected-1798339058581994000.json",
+      "sha256": "8780dcb0073c49600c5daf13b29c20eed4f85545b01e28a5e3f538c4b41d04e5",
+      "daa": 36525,
+      "blue": 139953,
+      "block": "643a132a220e33199f8dd5cb36553e76e93104404b79b171b279ddcd56a7334d4de9c807aafcb91ab5108a7589a6edc2156dee2d9b1c1154cd8ce6bfe261fde9",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T11:39:31+09:00",
+      "source": "selected-1798339171016863000.json",
+      "sha256": "12cdc91b3f38c509ea9e5362ef475406e49f9882a3ea1ea3b837b988eafdc6e9",
+      "daa": 36525,
+      "blue": 139953,
+      "block": "643a132a220e33199f8dd5cb36553e76e93104404b79b171b279ddcd56a7334d4de9c807aafcb91ab5108a7589a6edc2156dee2d9b1c1154cd8ce6bfe261fde9",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T11:41:22+09:00",
+      "source": "selected-1798339282440783000.json",
+      "sha256": "a0666f1c1f2c27031d7f1d71e0c38f5a07edb00363edfb7b91b95495977c0114",
+      "daa": 36526,
+      "blue": 139955,
+      "block": "a3198e564dba6efa7a4cc53ede02f566a6b68dc51f17bd00082e13e369d9b6ede85443afa06b2c988593b77f956963b215083c70b11f01039d961a2c2792e185",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T11:43:13+09:00",
+      "source": "selected-1798339393905440000.json",
+      "sha256": "571c08bceb899b253e5d82ecb04505a41b1263ebb0f7fa52a1d49085f929602f",
+      "daa": 36527,
+      "blue": 139957,
+      "block": "1b4e326970af05bc0a54dc64bf2a641ed2d96cf3b68d607f77b16f04d3864d33c9f4d7839b25030292ebdd82f06a9ff280034641c17886109118166dd0a267de",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T11:45:05+09:00",
+      "source": "selected-1798339505979772000.json",
+      "sha256": "7404af8404b6171f97a66fde8790da088bcd85b4755addd2abf53521fbe38c63",
+      "daa": 36527,
+      "blue": 139957,
+      "block": "1b4e326970af05bc0a54dc64bf2a641ed2d96cf3b68d607f77b16f04d3864d33c9f4d7839b25030292ebdd82f06a9ff280034641c17886109118166dd0a267de",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T11:46:57+09:00",
+      "source": "selected-1798339617375709000.json",
+      "sha256": "b824010ac92f205ff7b7c26fddb24a26fdb510ad78aaa158ca3fe5441111cca7",
+      "daa": 36528,
+      "blue": 139959,
+      "block": "6ba19838c78b42d6abaf07b7fdb118f150bb8768ea6340ad80a21d77bdcc35a2ce33fb38d40cc6db2ae9161f207d82ef17fe0b9893f8bb90b130b031d4af95f7",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T11:48:48+09:00",
+      "source": "selected-1798339728945297000.json",
+      "sha256": "0e60ac9472d569c7758b3827998a72a1571fe8ca9ab3dbb914800424930763c1",
+      "daa": 36529,
+      "blue": 139961,
+      "block": "9171fa171e41f6898503485576b612d03df887aa3108a843f757d524c0099474b50b828e6a943a5d029c23860c076da783f355e93979542514e16345813ea6dc",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T11:51:01+09:00",
+      "source": "selected-1798339861613948000.json",
+      "sha256": "a3dc74fd988c9fe3cd631f63224fd4e937d5c9d438236528f0c09827c6c2349c",
+      "daa": 36530,
+      "blue": 139963,
+      "block": "cb760d729e7487ea296a226d9fe49d284015000713438ffa64ce0a874950cd3cb999cab315e18875e664ab2e2c5f047f2e6d862540891588b27caef8fb257965",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T11:52:52+09:00",
+      "source": "selected-1798339972886664000.json",
+      "sha256": "813ceea26aad03ca099d4e32beb7417efcf24db18efb395e03d3009678ec9df3",
+      "daa": 36530,
+      "blue": 139963,
+      "block": "cb760d729e7487ea296a226d9fe49d284015000713438ffa64ce0a874950cd3cb999cab315e18875e664ab2e2c5f047f2e6d862540891588b27caef8fb257965",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T11:54:44+09:00",
+      "source": "selected-1798340084566703000.json",
+      "sha256": "1adaa9faef4e1e63eadc3a629394a6025c26ad0ea222aabe3083f12f7e65fbc2",
+      "daa": 36531,
+      "blue": 139965,
+      "block": "d4158475a343dcd4ef094c5c8e257b1fab6a23a30c0c2f559c5f7029cfed077a050bc26c2f3263b4c9a75897bbf6404dba5e3d260b45bba55f535283b916f8a8",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T11:55:26+09:00",
+      "source": "selected-1798340126021199000.json",
+      "sha256": "c366e922de4fc32468b0ab5ebcda35a40e839d9d6ed098da0ff7a3115ccb07a8",
+      "daa": 36531,
+      "blue": 139965,
+      "block": "d4158475a343dcd4ef094c5c8e257b1fab6a23a30c0c2f559c5f7029cfed077a050bc26c2f3263b4c9a75897bbf6404dba5e3d260b45bba55f535283b916f8a8",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T11:56:07+09:00",
+      "source": "selected-1798340167576743000.json",
+      "sha256": "ce6677742e5d04b9579ecaff76987a818b6a9ea8766b3cf51868a6b034a3680d",
+      "daa": 36532,
+      "blue": 139967,
+      "block": "c26651e78fd3dab819568d4650a1e90a763fe2f8bd6155a5ff2a2d3c8201f4f9ab4eca563063fe0dc7b92429d99ffcde01c00cf36cdc90b6b47163f00280b209",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T11:56:48+09:00",
+      "source": "selected-1798340208400539000.json",
+      "sha256": "11beb8c292bbe34104d39110b24bab30fb8f2a005cf760606679048d830ce0d5",
+      "daa": 36532,
+      "blue": 139967,
+      "block": "c26651e78fd3dab819568d4650a1e90a763fe2f8bd6155a5ff2a2d3c8201f4f9ab4eca563063fe0dc7b92429d99ffcde01c00cf36cdc90b6b47163f00280b209",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T11:57:29+09:00",
+      "source": "selected-1798340249712826000.json",
+      "sha256": "8657b6611c57ce3fd3ca459a79c2c6861d9e692d7a8f7e29d3a363da7ad5f6c2",
+      "daa": 36532,
+      "blue": 139967,
+      "block": "c26651e78fd3dab819568d4650a1e90a763fe2f8bd6155a5ff2a2d3c8201f4f9ab4eca563063fe0dc7b92429d99ffcde01c00cf36cdc90b6b47163f00280b209",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T11:58:10+09:00",
+      "source": "selected-1798340290900121000.json",
+      "sha256": "5d5410765c15a1558d7d497a3265d6e6065a7e1a47e9700085dbcffc0081afae",
+      "daa": 36532,
+      "blue": 139968,
+      "block": "98991f2f5f8e0df23b3a246d10ef813478e962c977e24c4ebb2d913c2a1987e33d160803ba4f524ef8bdb4f9c3e7e2bc9334be867713072b6578526e7af15a19",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T11:58:52+09:00",
+      "source": "selected-1798340332878306000.json",
+      "sha256": "c9601fe84d1426a8866d56edc243b04be315dbd4d23641690c7d2578367422fb",
+      "daa": 36533,
+      "blue": 139969,
+      "block": "dc558aaa8e20731d6783c343ca23ff22c6c4e7e5bb95b2fe20349057926fa651a2f37d90b0356f26bbae48f9e89804b16938b345dbe1d8ea41a5222faf651e58",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T11:59:34+09:00",
+      "source": "selected-1798340374501017000.json",
+      "sha256": "9e5b4c4e4994760e797168eb39bacfaa0a21ff8185468753b0620331b172abb0",
+      "daa": 36533,
+      "blue": 139969,
+      "block": "dc558aaa8e20731d6783c343ca23ff22c6c4e7e5bb95b2fe20349057926fa651a2f37d90b0356f26bbae48f9e89804b16938b345dbe1d8ea41a5222faf651e58",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T12:00:18+09:00",
+      "source": "selected-1798340418676590000.json",
+      "sha256": "af3d0f737cf01440b8f5b92acfe1dd373acc1833a13cbe47935bb03fb1b4d922",
+      "daa": 36533,
+      "blue": 139969,
+      "block": "dc558aaa8e20731d6783c343ca23ff22c6c4e7e5bb95b2fe20349057926fa651a2f37d90b0356f26bbae48f9e89804b16938b345dbe1d8ea41a5222faf651e58",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T12:01:00+09:00",
+      "source": "selected-1798340460211713000.json",
+      "sha256": "cda76ca1cce3c3898cb31a622a8df3aefc5559e9bb7bc63a4db0df1ff8532a68",
+      "daa": 36533,
+      "blue": 139969,
+      "block": "dc558aaa8e20731d6783c343ca23ff22c6c4e7e5bb95b2fe20349057926fa651a2f37d90b0356f26bbae48f9e89804b16938b345dbe1d8ea41a5222faf651e58",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T12:02:23+09:00",
+      "source": "selected-1798340543494367000.json",
+      "sha256": "b59b4709bcd5b0a542add771f205348c03b7847d61834aade326fc25a53c7dce",
+      "daa": 36534,
+      "blue": 139971,
+      "block": "bac6e5dde55a01e236c38151cc36be72f4ee84e48ffdec2484d11ccc0c8598e2be4667ff4ad1c6a3429c40da77b7527b4f2a3d1f942e10f4341209968968cee8",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T12:03:05+09:00",
+      "source": "selected-1798340585573294000.json",
+      "sha256": "cbd8a54f8effe3862046b59d0c04a2437299f76f087925848eabf7bb43757cae",
+      "daa": 36534,
+      "blue": 139971,
+      "block": "bac6e5dde55a01e236c38151cc36be72f4ee84e48ffdec2484d11ccc0c8598e2be4667ff4ad1c6a3429c40da77b7527b4f2a3d1f942e10f4341209968968cee8",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T12:03:46+09:00",
+      "source": "selected-1798340626505073000.json",
+      "sha256": "accbd1bfa8bad6f182dda21d845ea8dc093a52f06bde82e4865e18d703746065",
+      "daa": 36534,
+      "blue": 139971,
+      "block": "bac6e5dde55a01e236c38151cc36be72f4ee84e48ffdec2484d11ccc0c8598e2be4667ff4ad1c6a3429c40da77b7527b4f2a3d1f942e10f4341209968968cee8",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T12:04:37+09:00",
+      "source": "selected-1798340677437204000.json",
+      "sha256": "8f0fe2d5e32094116ec588893b2892a2c7253d03bdc94f91905837ef7ae1e941",
+      "daa": 36534,
+      "blue": 139972,
+      "block": "ff93506fb1f01d5c43215d5c260242f2b6c01f2bd65bd1c8129ff3ed2c8ed1808ba56ec999d04a868b8630031186957ca7ff0e23a43da736328c84d2b4dc6003",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T12:05:29+09:00",
+      "source": "selected-1798340729135094000.json",
+      "sha256": "2f2c4651658b4b68bd86084541de377bbee51b5fb94dd192f201493be7939604",
+      "daa": 36535,
+      "blue": 139973,
+      "block": "b06225d990827bec5386c372437373929d037ab8592870a1771793355c8b4ceac204eeaf584d4f19ed9a0579bac6d372397e0b3b060b3e07431f9721650a8d9c",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T12:06:11+09:00",
+      "source": "selected-1798340771017125000.json",
+      "sha256": "36f27f01ff79ff3c94096acf84f72417f6066975ded1a94501233bb2f831ea79",
+      "daa": 36535,
+      "blue": 139973,
+      "block": "b06225d990827bec5386c372437373929d037ab8592870a1771793355c8b4ceac204eeaf584d4f19ed9a0579bac6d372397e0b3b060b3e07431f9721650a8d9c",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T12:06:52+09:00",
+      "source": "selected-1798340812240372000.json",
+      "sha256": "1032bb7c5d0ae6fe30c1230b5a137142755d0a87d31d0d4d2626b0959045f360",
+      "daa": 36535,
+      "blue": 139973,
+      "block": "b06225d990827bec5386c372437373929d037ab8592870a1771793355c8b4ceac204eeaf584d4f19ed9a0579bac6d372397e0b3b060b3e07431f9721650a8d9c",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "AwaitingSuccessorKeys"
+    },
+    {
+      "jst": "2026-12-27T12:07:33+09:00",
+      "source": "selected-1798340853252933000.json",
+      "sha256": "125143c7349e2854e0f5f9cac4e276f77ea7d803710477b3d391a1c5006c5ed4",
+      "daa": 36536,
+      "blue": 139975,
+      "block": "283e69a9ea932c7d93868300a22eff51ba33e33d5377b414e45e6b630438dc7caac9bf9b77dd6d0755e0db87ad07e6e8fc075b3fc8daa16e8637ac32740dee77",
+      "nodes": 4,
+      "incumbentKeys": 4,
+      "successorKeys": 1,
+      "stage": "CertificateExpired"
+    }
+  ],
+  "transactions": [
+    {
+      "tag": "TB1CRF01",
+      "source": {
+        "daa": 36500,
+        "blue": 139904,
+        "block": "093d9814f19d4c0b929e4c74472c58e93731909791d39654c553b8edbc3c6e849f52c85246ec7672caf4c8b10638eb52c34494a01a002c6a641d8cb93c648f9e"
+      },
+      "acceptedIn": "3252598aa30a6f62eb46dee538790a2f9044c0a78a9c4d79e41f190a6b2a3505fabf995bd93991f3a11e2206df183ebcfef43c7c0effcdb7ad7a80342a89879b",
+      "txid": "33115db880e696c35e34bee44b38cbff6063049454374c6cee07d90d0c3d4a16a882cf604b5defa8a851ad598e5dd4e7065f263f5a20f3c00caaf7ebdf64a8ce",
+      "payloadSha256": "a40c2114ce6d149ea2b9bcd463455ee78a0b5cc4ac21ca707d30d379335875ca",
+      "bytes": 236
+    },
+    {
+      "tag": "TB1SFR01",
+      "source": {
+        "daa": 36505,
+        "blue": 139913,
+        "block": "c060994af68eec4d484619d3cc38c5f811ce68f7525e3921ce266c8c03027bd7803788855c2a2b15143a22406e8d7c00ab44667a265cf3dc62344af8af674278"
+      },
+      "acceptedIn": "bfb108b609b8a1889b50d45cac64e64cbf0bd05b2611eeac38525a061c05ff200594e9eb0bc8f56fa195c7af468f4395c35795fea4fecdf9da4493ed972f92bc",
+      "txid": "3e7faa9a6b462244bae17a61d3d4a63a7c015a9cd6c47c5e8c68ffa7af07e939c76f531b8394efd0635ae46bb8d4e8b11e7a230e64767c7fedfb7d74bd8de3a1",
+      "payloadSha256": "c5c042669f52208a31a31a54aa7ac3435827fe4af81e1c7831e58bbec09ef48e",
+      "bytes": 14277
+    },
+    {
+      "tag": "TB1REL03",
+      "source": {
+        "daa": 36506,
+        "blue": 139915,
+        "block": "874a7371ad640d1c27180d5a9b5dc29c3f60f36106db24630e31ac719326595db897147242d3c937b227e2b69bfb2035ff1ef13588b779a968cbacb8d33a7a7d"
+      },
+      "acceptedIn": "c63e7e17e8436517c8ea5b060ac248e54ad8b14f8df683bd4beceec52f8e60ff8ee34727294b511ea26bddb68fb8bb290b2b4e50f207a4bfcd84074a980263e9",
+      "txid": "6f8c03837c93726887f4b6362d2a30a362e8beeeea604495adb74e22bc61e711eb01020a8e5642748a352157b427091cf022545ff103fe82f1cf7d9744e10462",
+      "payloadSha256": "ebffa2053411c15d3acebfc40faa1ed666d34ee10b4485b23f62d9e347062401",
+      "bytes": 15357
+    },
+    {
+      "tag": "TB1CRA01",
+      "source": {
+        "daa": 36506,
+        "blue": 139916,
+        "block": "c63e7e17e8436517c8ea5b060ac248e54ad8b14f8df683bd4beceec52f8e60ff8ee34727294b511ea26bddb68fb8bb290b2b4e50f207a4bfcd84074a980263e9"
+      },
+      "acceptedIn": "07a76e4d7a11ed4a933ed4b80b84b90b02a52a0462d5b2e35088fd170daaabbbe6bf49fcd7a2f10fb50327cf50fd977eef52326349b7cfe3414217ddb70af4ac",
+      "txid": "31ac168d760db6075f73cad3d269af807128eb53fe48f72db8deccbc8d19e9adb195764fddc510b14c997e00b32eb4e141ce5fab4cd7eeeffd5e0b57c02c8883",
+      "payloadSha256": "796a52f2fbe44d6db9fdf85a5e5911778c5c6f1e5386a960ad1f5276635af46f",
+      "bytes": 136
+    },
+    {
+      "tag": "TB1KEY02",
+      "source": {
+        "daa": 36507,
+        "blue": 139918,
+        "block": "98e1e0c8e8b78159447d2da4ce88304ab52cc47f92a7798a89fcd09fa53515e41f38bca73ad4d49f8f61ac5026e8baf8776abff07d2a0ffdb7dda765910fbe35"
+      },
+      "acceptedIn": "b73a1bebe0f869380078c07be26f1f4719317c2034af9d5477e71055d38822a98472c4bc601c8f2cc935131b56e12092f289e70e8946ed27f0165524e39526f3",
+      "txid": "e77b27d25c953882ae0ce2eb444623abfa27c13c1b295d4d379195445ab5ab2ae23b4d520e907bbba24660cd3b01f83558875a3b5cc2795b67202165ee77d7ca",
+      "payloadSha256": "8e85959e42700eb412bdbef42bdf5864f7ebd8489537895d19847afe4fd39747",
+      "bytes": 33964
+    }
+  ],
+  "binding2Sha256": "ffc8be1a368a7dbb79911ff4a40b0debe4d12b4a2acf7b019cb96ea749fce526",
+  "kernel": [
+    {
+      "jst": "2026-12-27T10:48:59+09:00",
+      "daa": 36507,
+      "blue": 139917,
+      "block": "07a76e4d7a11ed4a933ed4b80b84b90b02a52a0462d5b2e35088fd170daaabbbe6bf49fcd7a2f10fb50327cf50fd977eef52326349b7cfe3414217ddb70af4ac",
+      "registeredSeats": []
+    },
+    {
+      "jst": "2026-12-27T10:51:50+09:00",
+      "daa": 36508,
+      "blue": 139919,
+      "block": "b73a1bebe0f869380078c07be26f1f4719317c2034af9d5477e71055d38822a98472c4bc601c8f2cc935131b56e12092f289e70e8946ed27f0165524e39526f3",
+      "registeredSeats": [
+        2
+      ]
+    },
+    {
+      "jst": "2026-12-27T12:08:03+09:00",
+      "daa": 36536,
+      "blue": 139975,
+      "block": "283e69a9ea932c7d93868300a22eff51ba33e33d5377b414e45e6b630438dc7caac9bf9b77dd6d0755e0db87ad07e6e8fc075b3fc8daa16e8637ac32740dee77",
+      "registeredSeats": [
+        2
+      ]
+    }
+  ],
+  "historicReportCount": 749,
+  "inventoryComparisons": {
+    "g14": 4,
+    "incumbent": 4,
+    "operatorOrBond": 22,
+    "predecessor": 4,
+    "standby": 4
+  },
+  "seats": [
+    {
+      "seat": 0,
+      "index": 0,
+      "operator": "1f6c9edd97a989e6e3ddbe2890df1d66c7e7b05ef3105d1ec106940715db09b3656eec46a70c2174b39ebceb5fe7b21cce1c80e861e2527bc7a3782575882789",
+      "transactionId": "8672910d484ec065122bf376bb63da5d8c37c2ad39b0a32213c0e754a843db596f39407db291e1e2e54754a85439cccd6d3626368b79f560586dfeefdf87900e",
+      "managedMatches": [],
+      "archiveHits": {
+        "tx": 1,
+        "operator": 1
+      },
+      "route": "unregistered",
+      "registered": false
+    },
+    {
+      "seat": 1,
+      "index": 0,
+      "operator": "e3ad8a54fa3ba888158c4b78c5220b088d59bdea9fb69704283c8b066bf1326f724b5602741e85f7ae4e9ace9adf29be54585d0e57ec0fb8753509238d8a2630",
+      "transactionId": "9f76559462bca4f6ad502d26b23f7a666c8f5e3d8cee22ff85305afa78e8b53ac60620333a3416ddb332003beb63363f9b90aa668660c99af7533ed35df6314d",
+      "managedMatches": [],
+      "archiveHits": {
+        "tx": 1,
+        "operator": 1
+      },
+      "route": "unregistered",
+      "registered": false
+    },
+    {
+      "seat": 2,
+      "index": 1,
+      "operator": "470c7b174a933dc32a87b7440458a341816549e71617731af6602fdf43209528eda894c69f4bcfd7b45c95d64b3a86d6ae3b5b0a1cb2fcd4f6ce00c7d45590f0",
+      "transactionId": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669",
+      "managedMatches": [
+        "operatorOrBond"
+      ],
+      "archiveHits": {
+        "tx": 69,
+        "ownerFingerprint": 2,
+        "operator": 3
+      },
+      "route": "configured",
+      "registered": true
+    },
+    {
+      "seat": 3,
+      "index": 0,
+      "operator": "995f344679bf5976a81d53b74c002416940801afb392b9cdc1f2732637b652d7d6bd5c5a49cfb6e8a09fe2d14e8057d4a2e08e4ffd7f95e3e8663cf5234f3c6d",
+      "transactionId": "8ad97637bff3bd538ee3198275d9bcd61a0e2c0172ff2db97543455bf85ce2219548ab39cf5c8ade6b9e3f8bbd45c98ff8ab0afbf827fcff00d14fe8cc7a0939",
+      "managedMatches": [],
+      "archiveHits": {
+        "tx": 2,
+        "operator": 1
+      },
+      "route": "unregistered",
+      "registered": false
+    }
+  ],
+  "mempool": {
+    "jst": "2026-12-27T11:06:23+09:00",
+    "point": {
+      "daa": 36513,
+      "blue": 139929,
+      "block": "0aa76f825fe49c58b7cd86f3151b38099b9b55953cca57ae4d96110302f974c336e5d1a56f244eca7d61749bc64910eb9442333b3113aa8f960514458cd7b9d5"
+    },
+    "nodes": 4,
+    "withOrphans": true,
+    "matchingPendingCounts": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "matchingTemplateCounts": [
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  "localCounters": [
+    {
+      "slot": 0,
+      "standby": false,
+      "bondIndex": 0,
+      "bindings": 0,
+      "actions": 8
+    },
+    {
+      "slot": 1,
+      "standby": false,
+      "bondIndex": 7,
+      "bindings": 0,
+      "actions": 8
+    },
+    {
+      "slot": 2,
+      "standby": false,
+      "bondIndex": 5,
+      "bindings": 0,
+      "actions": 8
+    },
+    {
+      "slot": 3,
+      "standby": false,
+      "bondIndex": 6,
+      "bindings": 0,
+      "actions": 9
+    },
+    {
+      "slot": 0,
+      "standby": true,
+      "bondIndex": 1,
+      "bindings": 1,
+      "actions": 1
+    },
+    {
+      "slot": 1,
+      "standby": true,
+      "bondIndex": 4,
+      "bindings": 0,
+      "actions": 0
+    },
+    {
+      "slot": 2,
+      "standby": true,
+      "bondIndex": 2,
+      "bindings": 0,
+      "actions": 0
+    },
+    {
+      "slot": 3,
+      "standby": true,
+      "bondIndex": 3,
+      "bindings": 0,
+      "actions": 0
+    }
+  ],
+  "expiry": {
+    "daa": 36536,
+    "blue": 139975,
+    "block": "283e69a9ea932c7d93868300a22eff51ba33e33d5377b414e45e6b630438dc7caac9bf9b77dd6d0755e0db87ad07e6e8fc075b3fc8daa16e8637ac32740dee77"
+  },
+  "observationDigests": {
+    "expired-1798341062038518000.json": "8380aa75ce32fbf20e3a1337a9860d088dbebff06e755627cfe8e44aaabdb399",
+    "kernel-roles-1798336310961890000.json": "a76aeabe12719bf313b5df1b6b8581c312f4fb6c3819f70f71251bf3c0153806",
+    "role-trail-1798336656816132000.json": "bf8cd4c54b2bd3f4203d0b962f19851e33ca301cec13f2d2ff07f56bede456f5",
+    "key-match-1798336702951250000.json": "b06be67015304ad0c9a8a93303b7eb67bb8cf6686eff9db8a2248875aa3a0946",
+    "kernel-roles-1798336139785704000.json": "54db19e2114c36df9fc5898e1dbee1c9d6ed8aaf40348454c2f7d35a3ffbf183",
+    "kernel-roles-1798340883734255000.json": "9d624f17786c136f8ba36dc3b8ec22f995cc3e9fe46b8d0d9ec3df416b8c8564",
+    "coverage-1798336395124501000.json": "139a7f558068475694cfcce3bf89d12a0cb83c08746282743608e19ecaca2d76",
+    "historic-owners-1798337053017429000.json": "72b068708f0e0be8b619a1367aa188323fae499b2d9382aac5d50559532dfc43",
+    "selected-routes-1798337132972873000.json": "cd4ba032c21335da4fd907b19e7f6fbf81bc97c411dcab799b8f4b851abce374",
+    "pending-keys-1798337183682923000.json": "15e092fee043be1b1a4b0b97f6a30c5d76042afbb4d37f9d290c18fc4c8cd6f8",
+    "checkpoint-read-1798337287169220000.json": "b0df97bc83b664cdb2aa2760ad9aba57849aae27ed8a81bce4adbf15160ab34a"
+  },
+  "readers": {
+    "selected_seats70.py": "74d080c839a6b7cb6f9f972540f952a5793e5cbe9d5fd59d6dcf9852d48d5101",
+    "registered_seat70.py": "d1837b6b003bbe97e5cd26ac70daf9f121d1e2a8350c89f9f74a417dabb34482",
+    "pending_keys70.py": "f824ded7f1943abb8fe685899f0f1ec06d5362d7f7f39d22df112e124d0faca4",
+    "public_match70.py": "2b45ef020b09ec539dad7385d7bb980dc61c8eb263bf22a221df33ab84c63137"
+  }
+}
