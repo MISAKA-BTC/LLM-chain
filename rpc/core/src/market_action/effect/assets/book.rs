@@ -132,59 +132,63 @@ impl Book {
         candidates: &BTreeMap<Hash64, Order>,
         keep_links: bool,
     ) -> Self {
+        let Some(profile) = profile else { return Self::default() };
+        Self::read_indexed(candidates, keep_links, |key| state.checked_auction_order(profile, key).ok())
+    }
+
+    pub(super) fn read_indexed(
+        candidates: &BTreeMap<Hash64, Order>,
+        keep_links: bool,
+        mut read: impl FnMut(Hash64) -> Option<Value>,
+    ) -> Self {
+        use std::collections::BTreeSet;
         let mut rows = Self::default();
         let mut link_budget = if keep_links { 2 * MAX_TRANSFERS } else { 0 };
-        let Some(profile) = profile else { return rows };
+        // A stale cancellation may sort before the placement it names.
+        // Classify keys before compacting fills, so neither that packet
+        // nor a replacement can hide the original maker/taker evidence.
+        let mut placements = BTreeSet::new();
+        let mut targets = BTreeSet::new();
         for (&id, order) in candidates {
-            let (new, old) = match order.side {
-                Side::Limit { .. } => (Some(id), None),
-                Side::Cancel { target, .. } => (None, Some(target)),
-                Side::Replace { target, .. } => (Some(id), Some(target)),
-                _ => continue,
-            };
-            for key in [new, old].into_iter().flatten() {
-                if rows.0.contains_key(&key) {
-                    continue;
-                }
-                if let Ok(mut row) = state.checked_auction_order(profile, key) {
-                    // Keep complete, bounded links only for new orders.
-                    // Missing details inhibit attribution, never truncate a sum.
-                    if keep_links && new == Some(key) {
-                        retain_links(&mut row, &mut link_budget);
-                    }
-                    compact_fills(&mut row, key);
-                    rows.0.insert(key, row);
-                }
+            if matches!(order.side, Side::Limit { .. } | Side::Replace { .. }) {
+                placements.insert(id);
+            }
+            if let Side::Cancel { target, .. } | Side::Replace { target, .. } = order.side {
+                targets.insert(target);
             }
         }
-        // A new ask can fill an older bid whose owner is also moving
-        // POSITION in this group. Fetch the authenticated maker by its
-        // exact ID. Its prior cumulative lots are never a new credit.
-        if keep_links {
-            let mut older = std::collections::BTreeSet::new();
-            for (id, row) in &rows.0 {
-                if row["buy"] != false {
-                    continue;
-                }
-                for leg in row["tradeLinks"].as_array().into_iter().flatten() {
-                    if leg["taker"] == json!(id)
-                        && let Ok(maker) = serde_json::from_value::<Hash64>(leg["maker"].clone())
-                        && !rows.0.contains_key(&maker)
-                        && older.len() < MAX_TRANSFERS
-                    {
-                        older.insert(maker);
+        let mut makers = BTreeSet::new();
+        for &id in &placements {
+            let Some(mut row) = read(id) else { continue };
+            if keep_links {
+                retain_links(&mut row, &mut link_budget);
+                // An older bid may itself be the target of a skipped
+                // cancellation. Only a current sale can identify its maker.
+                if row["buy"] == false {
+                    for leg in row["tradeLinks"].as_array().into_iter().flatten() {
+                        if leg["taker"] == json!(id)
+                            && let Ok(key) = serde_json::from_value::<Hash64>(leg["maker"].clone())
+                            && !placements.contains(&key)
+                            && makers.len() < MAX_TRANSFERS
+                        {
+                            makers.insert(key);
+                        }
                     }
                 }
             }
-            for key in older {
-                if link_budget == 0 {
-                    break;
-                }
-                if let Ok(mut row) = state.checked_auction_order(profile, key) {
+            compact_fills(&mut row, id);
+            rows.0.insert(id, row);
+        }
+        for &id in targets.union(&makers) {
+            if placements.contains(&id) || (link_budget == 0 && !targets.contains(&id)) {
+                continue;
+            }
+            if let Some(mut row) = read(id) {
+                if makers.contains(&id) && link_budget > 0 {
                     retain_links(&mut row, &mut link_budget);
-                    compact_fills(&mut row, key);
-                    rows.0.insert(key, row);
                 }
+                compact_fills(&mut row, id);
+                rows.0.insert(id, row);
             }
         }
         rows

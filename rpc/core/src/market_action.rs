@@ -22,6 +22,7 @@ pub(crate) use client::{order_payment,trade_payments};
 pub use client::{ActionCheckpoint, read_action};
 
 pub const VIEW: &str = "moe3-action-acceptance-v1";
+pub const TARGET_VIEW: &str = "moe3-action-acceptance-v3";
 pub const ORDERED_VIEW: &str = "moe3-action-acceptance-v2";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]

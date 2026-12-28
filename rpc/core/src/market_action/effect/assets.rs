@@ -187,7 +187,17 @@ impl AssetRows {
         self.compare_writers(after, p, false)
     }
 
-    pub fn compare_writers(mut self, mut after: Self, p: AssetPoint, interference: bool) -> Option<Value> {
+    /// A local receipt or an explicit v3 request may identify one writer
+    /// without resolving every other tie. Older wire readers keep v1/v2.
+    pub fn compare_target(self, after: Self, p: AssetPoint) -> Option<Value> {
+        self.compare_scope(after, p, false, true)
+    }
+
+    pub fn compare_writers(self, after: Self, p: AssetPoint, interference: bool) -> Option<Value> {
+        self.compare_scope(after, p, interference, false)
+    }
+
+    fn compare_scope(mut self, mut after: Self, p: AssetPoint, interference: bool, allow_partial: bool) -> Option<Value> {
         if self.scope != after.scope
             || self.profile != after.profile
             || self.root != p.before_root
@@ -204,7 +214,7 @@ impl AssetRows {
         {
             return None;
         }
-        let ordered = if interference { Vec::new() } else { self.resolve_writers(&mut after, p)? };
+        let ordered = if interference { Vec::new() } else { self.resolve_writers(&mut after, p, allow_partial)? };
         let (signer, order, candidates) = &self.scope;
         let credits = self.foreign.credits(&self, &after, p);
         let overlap = credits.is_none();

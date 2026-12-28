@@ -344,6 +344,8 @@ async function checkSameTipReservation(api, rpc, ctx, input) {
     for (const raw of [
         JSON.stringify({kind:'moe3-action-acceptance-v2', orderedWriters:[], transaction:id}),
         JSON.stringify({kind:'moe3-action-checkpoint-v2', orderedDigest:id}),
+        JSON.stringify({kind:'moe3-action-acceptance-v3', orderedWriters:[{transaction:id,applied:null}]}),
+        JSON.stringify({kind:'moe3-action-checkpoint-v4', orderedDigest:id}),
         JSON.stringify({kind:'moe3-funded-refund-v1', fundedRefund:{transaction:id, sompi:'100'}}),
         JSON.stringify({kind:'moe3-refund-payment-v1', status:'credited', credit:{transactionId:id, index:0}}),
     ]) {

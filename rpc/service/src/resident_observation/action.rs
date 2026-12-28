@@ -61,13 +61,13 @@ pub(super) fn source_hint(api: &dyn ConsensusApi, params: &Params, tip: Hash64, 
     })
 }
 
-pub(super) fn observe(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, include_refund: bool) -> io::Result<(Snapshot, Value)> {
+pub(super) fn observe(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, include_refund: bool, target: bool) -> io::Result<(Snapshot, Value)> {
     let publication @ (generation, selected, confirmed) = api.palw_order_publication_v1()?;
     check_generation(generation, api.palw_producer_read_generation_v1())?;
     if selected != q.tip || !api.palw_gc2_checked_ancestor_v1(confirmed, q.tip)? {
         return Err(pending("selected POSITION publication changed"));
     }
-    let result = read(api, params, q, epoch, generation, include_refund);
+    let result = read(api, params, q, epoch, generation, include_refund, target);
     super::check_point(q.tip, api.get_checked_sink_v1().map_err(other)?, epoch, super::import_epoch(api)?)?;
     if api.palw_order_publication_v1()? != publication {
         return Err(pending("market publication changed"));
@@ -76,7 +76,7 @@ pub(super) fn observe(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: 
     result
 }
 
-fn read(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, generation: u64, include_refund: bool) -> io::Result<(Snapshot, Value)> {
+fn read(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, generation: u64, include_refund: bool, target: bool) -> io::Result<(Snapshot, Value)> {
     let a = api.get_header(q.accepting).map_err(other)?;
     let child = api.get_header(q.child).map_err(other)?;
     let daa = a.daa_score;
@@ -135,7 +135,8 @@ fn read(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, generatio
         after_root: after.root,
         daa,
     };
-    let mut report = first.compare(last, point).ok_or_else(|| bad("inconsistent POSITION action states"))?;
+    let comparison = if target { first.compare_target(last, point) } else { first.compare(last, point) };
+    let mut report = comparison.ok_or_else(|| bad("inconsistent POSITION action states"))?;
     refund::Rows::attach(prior_refund, post_refund, point, q.signer, &mut report)?;
     let snapshot = Snapshot { epoch, generation, daa, accepted_root: a.accepted_id_merkle_root, before, after };
     Ok((snapshot, report))

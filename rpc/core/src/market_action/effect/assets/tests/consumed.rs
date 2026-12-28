@@ -144,3 +144,39 @@ fn indexed_originals_resolve_listing_ties_and_replay_the_later_debit() {
         assert!(unresolved["assetEffect"].is_null());
     }
 }
+
+#[test]
+fn selected_bid_is_decided_even_when_two_other_transfers_are_not() {
+    let read = |winner, enhanced| {
+        let a = order(Side::Transfer { recipient: h(23), nonce: 5, atoms: 1 });
+        let b = limit(true, ROUND_BASE, 6);
+        let group = BTreeMap::from([(h(1), a), (h(2), a), (h(3), b), (h(7), b)]);
+        let mut f = ForeignWriters::default();
+        for (i, id) in [1, 2, 3, 7].into_iter().enumerate() {
+            f.record_position(h(id), group[&h(id)], Some(h(3)), h(9), i + 1);
+        }
+        f.positions.verified = Some(verified(&[6, 9]));
+        let prior = Book(BTreeMap::from([(h(3), json!({"status":"not-found"})), (h(7), json!({"status":"not-found"}))]));
+        let now = Book(BTreeMap::from([(h(winner), open(h(winner), true))]));
+        let mut first = rows(false, &group, 5, prior, 9, 0, 0);
+        let mut last = rows(true, &group, 7, now, 8, 1, 0);
+        first.foreign = f.clone();
+        last.foreign = f;
+        if enhanced { first.compare_target(last, point()) } else { first.compare(last, point()) }.unwrap()
+    };
+    let previous = read(7, false);
+    assert!(previous["nonceUse"].get("orderedWriters").is_none());
+    assert!(previous["assetEffect"].is_null());
+    let active = read(7, true);
+    let writers = &active["nonceUse"]["orderedWriters"];
+    assert_eq!(writers[0].get("applied"), Some(&Value::Null));
+    assert_eq!(writers[1].get("applied"), Some(&Value::Null));
+    assert_eq!(writers[2]["applied"], false);
+    assert_eq!(writers[3]["applied"], true);
+    assert_eq!(active["assetEffect"]["reservedSompi"], "50000");
+    assert_eq!(active["nonceUse"]["writers"].as_array().unwrap().len(), 3);
+    let skipped = read(3, true);
+    assert_eq!(skipped["nonceUse"]["orderedWriters"][3]["applied"], false);
+    assert!(skipped["assetEffect"].is_null());
+    assert_eq!(skipped["nonceUse"]["writers"].as_array().unwrap().len(), 4);
+}

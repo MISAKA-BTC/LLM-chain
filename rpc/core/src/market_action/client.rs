@@ -278,7 +278,14 @@ impl ActionCheckpoint {
             asset_effect: effect["assetEffect"].clone(),
         };
         let raw = serde_json::to_string(&record)?;
-        Self::parse(&raw, params.net, q.transaction)?;
+        let mut pin = Self::parse(&raw, params.net, q.transaction)?;
+        let rows = &effect["nonceUse"]["orderedWriters"];
+        // An effect that depends on a partial sequence must never be
+        // re-opened through the legacy view without its writer digest.
+        if writers::partial(rows) {
+            pin.record.funded_refund = effect.get("fundedRefund").filter(|v| !v.is_null()).cloned();
+            return pin.with_ordered_rows(rows).map(Some);
+        }
         Ok(Some(raw))
     }
 
@@ -295,7 +302,9 @@ impl ActionCheckpoint {
             }
         };
         let mut pin = Self::parse(&raw, params.net, tx.id())?;
-        pin.record.kind = refund::FORMAT.into();
+        if pin.record.kind != writers::TARGET_FORMAT {
+            pin.record.kind = refund::FORMAT.into();
+        }
         pin.record.funded_refund = Some(doc.clone());
         let raw = serde_json::to_string(&pin.record)?;
         Self::parse(&raw, params.net, tx.id())?;
@@ -322,7 +331,7 @@ impl ActionCheckpoint {
         let delegated = matches!(order.side, Side::TransferFrom { owner,.. } if owner != original.signer);
         let recipient = matches!(order.side, Side::Transfer { .. } | Side::TransferFrom { .. });
         if !matches!((record.kind.as_str(), record.ordered_digest, record.funded_refund.is_some()),
-            (FORMAT, None, false) | (writers::ORDERED_FORMAT, Some(_), false) | (refund::FORMAT, _, true))
+            (FORMAT, None, false) | (writers::ORDERED_FORMAT, Some(_), false) | (refund::FORMAT, _, true) | (writers::TARGET_FORMAT, Some(_), _))
             || record.ordered_digest == Some(Hash64::default())
             || record.network != network
             || original.transaction != transaction
@@ -544,10 +553,10 @@ fn decode_snapshot(key: &str, view: &str, raw: &str) -> RpcResult<(Snapshot,Valu
         return Err(corrupt());
     }
     let Unique(mut doc) = serde_json::from_str(raw).map_err(|_| corrupt())?;
-    let refund_row = if view == refund::VIEW {
+    let refund_row = if view == refund::VIEW || view == TARGET_VIEW {
         Some(doc.as_object_mut().and_then(|m|m.remove("fundedRefund")).ok_or_else(corrupt)?)
     } else { None };
-    let rows = if view == ORDERED_VIEW || view == refund::VIEW {
+    let rows = if view == ORDERED_VIEW || view == refund::VIEW || view == TARGET_VIEW {
         Some(doc.as_object_mut().and_then(|m| m.remove("orderedWriters")).ok_or_else(corrupt)?)
     } else { None };
     let answer: Answer = serde_json::from_value(doc).map_err(|_| corrupt())?;
@@ -624,7 +633,8 @@ fn same_snapshot(first: &(Snapshot, Value), last: &(Snapshot, Value), epoch: u64
 /// ordering. A failure never advances the cursor or retains a displayed delta.
 pub async fn read_action(client: &(impl RpcApi + ?Sized), pin: &ActionCheckpoint) -> RpcResult<Value> {
     let tip = client.get_sink().await?.sink;
-    let view = if pin.record.funded_refund.is_some() { refund::VIEW }
+    let view = if pin.record.kind == writers::TARGET_FORMAT { TARGET_VIEW }
+        else if pin.record.funded_refund.is_some() { refund::VIEW }
         else if pin.record.ordered_digest.is_some() { ORDERED_VIEW } else { VIEW };
     let (genesis, params, schedule) = pin.identity();
     let publication = PositionPublication::read(client, pin.record.network, genesis, tip).await?;
@@ -899,6 +909,50 @@ mod tests {
         reply["orderedWriters"][0]["applied"] = json!(true);
         reply["orderedWriters"][1]["applied"] = json!(false);
         assert!(parse(&record).unwrap().with_ordered_rows(&reply["orderedWriters"]).is_err());
+    }
+
+    #[test]
+    fn target_pin_preserves_unrelated_ties_and_rechecks_the_exact_refund() {
+        let (mut record, mut snapshot) = fixture();
+        let q = Query::decode(&record.query).unwrap();
+        let bid = Order { genesis:record.genesis, model:q.model, bond:None, deadline:55,
+            side:Side::Limit {buy:true,period:1,lots:5,tick:20,max_fee:90,expires_ms:1,nonce:7} };
+        record.order = hex::encode(bid.payload());
+        snapshot.before.recipient = None;
+        snapshot.after = Accounts {root:snapshot.after.root, signer_nonce:9, owner_nonce:9, ..snapshot.before};
+        record.before_account = snapshot.before.encode().unwrap();
+        record.after_account = snapshot.after.encode().unwrap();
+        record.asset_effect = Value::Null;
+        let due = json!({"lots":"5","tick":"20","sompi":"10000","stage":"coinbaseQueue","recipient":q.signer,
+            "transaction":q.transaction,"root":snapshot.after.root,"accepting":q.accepting,
+            "payoutKey":kaspa_consensus_core::palw_state_v2::palw_model_refund_payout_key_v1(&q.transaction)});
+        let writer = |tx, index, nonce, applied:Value| json!({"transaction":h(tx),"source":q.source,"sourceIndex":index,
+            "rank":0,"priorityCancel":false,"nonce":nonce,"applied":applied});
+        let mut rows = json!([writer(8,1,"7",json!(false)), writer(19,2,"7",json!(true)),
+            writer(20,3,"8",Value::Null), writer(21,4,"8",Value::Null), writer(22,5,"8",Value::Null)]);
+        rows[1]["orderRecord"] = json!({"kind":"limit","orderId":h(19)});
+        let mut draft = parse(&record).unwrap();
+        draft.record.funded_refund = Some(due.clone());
+        let raw = draft.with_ordered_rows(&rows).unwrap();
+        let pin = ActionCheckpoint::parse(&raw, record.network, q.transaction).unwrap();
+        assert_eq!(pin.record.kind, writers::TARGET_FORMAT);
+        let wire = json!({"kind":TARGET_VIEW,"key":record.query,"observation":snapshot.encode().unwrap(),
+            "assetEffect":null,"orderedWriters":rows,"fundedRefund":due}).to_string();
+        assert!(decode_snapshot(&record.query,ORDERED_VIEW,&wire).is_err());
+        let (cut,answer) = decode_snapshot(&record.query,TARGET_VIEW,&wire).unwrap();
+        let reopened = pin.reopen_answer(q,cut,&answer).unwrap();
+        assert_eq!(reopened["nonceConsumedByOriginal"],false);
+        assert_eq!(reopened["kind"],TARGET_VIEW);
+        assert_eq!(reopened["fundedRefund"],due);
+        assert_eq!(reopened["orderedWriters"],rows);
+        for (path,value) in [("/orderedWriters/3/applied",json!(false)),("/orderedWriters/3/transaction",json!(h(88))),
+            ("/orderedWriters/0/applied",Value::Null),("/fundedRefund/sompi",json!("1"))] {
+            let mut wrong=answer.clone();
+            *wrong.pointer_mut(path).unwrap()=value;
+            assert!(pin.reopen_answer(q,cut,&wrong).is_err());
+        }
+        rows[2].as_object_mut().unwrap().remove("applied");
+        assert!(parse(&record).unwrap().with_ordered_rows(&rows).is_err());
     }
 
     #[test]

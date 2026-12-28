@@ -11,6 +11,11 @@ use crate::market_action::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(super) const TARGET_FORMAT: &str = "moe3-action-checkpoint-v4";
+pub(super) fn partial(rows: &Value) -> bool {
+    rows.as_array().is_some_and(|rows| rows.iter().any(|r| r.get("applied") == Some(&Value::Null)))
+}
+
 pub(super) const ORDERED_FORMAT: &str = "moe3-action-checkpoint-v2";
 
 #[derive(serde::Deserialize, BorshSerialize)]
@@ -40,8 +45,11 @@ impl ActionCheckpoint {
     }
 
     pub(super) fn with_ordered_rows(mut self, rows: &Value) -> io::Result<String> {
-        let (digest, _) = self.review_rows(rows)?;
-        self.record.kind = ORDERED_FORMAT.into();
+        self.record.kind = if partial(rows) { TARGET_FORMAT } else { ORDERED_FORMAT }.into();
+        let (digest, applied) = self.review_rows(rows)?;
+        if applied && self.record.funded_refund.is_some() {
+            return Err(InvalidInput.into());
+        }
         self.record.ordered_digest = Some(digest);
         let raw = serde_json::to_string(&self.record)?;
         Self::parse(&raw, self.record.network, self.original.transaction)?;
@@ -66,10 +74,26 @@ impl ActionCheckpoint {
         let mut serials = Vec::with_capacity(raw.len());
         let mut prior = None;
         let mut target = None;
+        let mut unknown = BTreeSet::new();
         for value in raw {
             let mut body = value.clone();
             let marker = body.as_object_mut().ok_or(InvalidInput)?.remove("orderRecord");
+            // Preserve the exact v2 serialization of fully resolved writers.
+            // v4 binds the unknown IDs separately under a distinct domain.
+            let undecided = body.get("applied") == Some(&Value::Null);
+            if undecided {
+                if self.record.kind != TARGET_FORMAT || marker.is_some() {
+                    return Err(InvalidInput.into());
+                }
+                body["applied"] = json!(false);
+            }
             let w: Writer = serde_json::from_value(body).map_err(|_| InvalidInput)?;
+            if undecided {
+                if w.transaction == q.transaction {
+                    return Err(InvalidInput.into());
+                }
+                unknown.insert(w.transaction);
+            }
             let n = w.nonce.parse::<u64>().map_err(|_| InvalidInput)?;
             let location = (!w.priority_cancel, w.rank, w.source_index);
             serials.push((w.transaction, n));
@@ -127,9 +151,22 @@ impl ActionCheckpoint {
             prior = Some(location);
             ordered.push(w);
         }
-        let Some(Trace::Unique(winners)) = consumed(&serials, first, end, &required) else {
-            return Err(InvalidInput.into());
-        };
+        let trace = consumed(&serials, first, end, &required).ok_or(InvalidInput)?;
+        if self.record.kind == TARGET_FORMAT {
+            let Trace::Ambiguous(status) = trace else { return Err(InvalidInput.into()) };
+            let nonce = terms(self.order.side).ok_or(InvalidInput)?.1;
+            if !(first..end).contains(&nonce) || serials.iter().filter(|(_, n)| *n == nonce).count() < 2
+                || unknown.is_empty() || ordered.iter().any(|w| {
+                    let expected = (!unknown.contains(&w.transaction)).then_some(w.applied);
+                    status.get(&w.transaction) != Some(&expected)
+                })
+            {
+                return Err(InvalidInput.into());
+            }
+            let bytes = borsh::to_vec(&(ordered, unknown, markers))?;
+            return Ok((kaspa_hashes::blake2b_512_keyed(b"MISAKA/wallet/ordered-writers/v4", &bytes), target.ok_or(InvalidInput)?));
+        }
+        let Trace::Unique(winners) = trace else { return Err(InvalidInput.into()) };
         if ordered.iter().any(|row| row.applied != winners.contains(&row.transaction)) {
             return Err(InvalidInput.into());
         }
@@ -137,7 +174,7 @@ impl ActionCheckpoint {
         // ambiguous ordering can require indexed order evidence.
         let mut bytes = borsh::to_vec(&ordered)?;
         if !markers.is_empty() {
-            if !matches!(consumed(&serials, first, end, &BTreeMap::new()), Some(Trace::Ambiguous)) {
+            if !matches!(consumed(&serials, first, end, &BTreeMap::new()), Some(Trace::Ambiguous(_))) {
                 return Err(InvalidInput.into());
             }
             bytes.extend_from_slice(&borsh::to_vec(&markers)?);
@@ -146,6 +183,21 @@ impl ActionCheckpoint {
     }
 
     pub(super) fn reopen_answer(&self, q: Query, snapshot: Snapshot, answer: &Value) -> RpcResult<Value> {
+        if self.record.kind == TARGET_FORMAT {
+            let mut doc = self.reopen_ordered(q, snapshot, answer)?;
+            match &self.record.funded_refund {
+                Some(due) => {
+                    if answer.get("fundedRefund") != Some(due) || doc["nonceConsumedByOriginal"] != false {
+                        return Err(corrupt());
+                    }
+                    doc["fundedRefund"] = due.clone();
+                }
+                None if answer.get("fundedRefund") != Some(&Value::Null) => return Err(corrupt()),
+                None => {}
+            }
+            doc["kind"] = json!(TARGET_VIEW);
+            return Ok(doc);
+        }
         if let Some(refund_row) = &self.record.funded_refund {
             if answer["fundedRefund"].is_null() {
                 return Err(missing());
