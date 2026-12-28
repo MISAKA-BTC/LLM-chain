@@ -201,10 +201,11 @@ impl ExecInputTerms<'_> {
                 return Err(invalid("unfunded post-Final duties or missing split filing rights"));
             }
         }
+        // Signing the historical intent records evidence only. The worker
+        // independently calls admitted() before deriving an execution frame.
         let frame = match self.qf1 {
-            Some(Qf1Use::RegisteredHex64 { .. }) => None,
-            Some(super::qf1::Qf1Use::PrivateBallotIntent { prompt, .. }) => Some(prompt),
-            mode => mode.map(|requested| requested.admitted()).transpose()?,
+            Some(mode) => mode.registration_prompt(self.moe2_quote.is_some())?,
+            None => None,
         };
         let input_len = if let Some(Qf1Use::RegisteredHex64 { decoder, frame, ticket_qualified_panel, .. }) = self.qf1 {
             if self.class_id != decoder.class_id || self.model_root.as_bytes() != decoder.spec.inventory_root
@@ -263,15 +264,9 @@ impl ExecInputTerms<'_> {
             }
         } else if let Some(frame) = frame {
             if let Some(super::qf1::Qf1Use::PrivatePaid { accepted, .. }) = self.qf1 {
-                if self.moe2_quote.is_none() {
-                    return Err(invalid("isolated paid QF1 requires signed funding"));
-                }
                 c.extend_from_slice(kaspa_consensus_core::palw_tb1::exec_registration::QF1_PRIVATE_PAID_CONTEXT_DOMAIN);
                 c.extend_from_slice(accepted.as_byte_slice());
             } else if let Some(super::qf1::Qf1Use::PrivateBallotIntent { accepted, .. }) = self.qf1 {
-                if self.moe2_quote.is_none() {
-                    return Err(invalid("QF1 ballot intent requires a signed allocation"));
-                }
                 c.extend_from_slice(kaspa_consensus_core::palw_tb1::exec_registration::QF1_BALLOT_CONTEXT_DOMAIN);
                 c.extend_from_slice(accepted.as_byte_slice());
             } else {

@@ -9289,7 +9289,7 @@ impl VirtualStateProcessor {
         self.native_redemption_params_v33.palw_fow1_public_final_active_at(daa_score)
     }
 
-    /// Full RFC-0005..0020 public activation helpers (QF1 REVIEW_HOLD lifted, TB1/MAD2 4-node committee).
+    /// TB1 bootstrap activation is independent of QF1 mining eligibility and REVIEW_HOLD.
     pub(in crate::pipeline::virtual_processor) fn palw_tb1_bootstrap_plan_at(&self, daa_score: u64) -> Option<kaspa_consensus_core::Hash64> {
         self.private_tb1_bootstrap_plan.or_else(|| self.native_redemption_params_v33.palw_tb1_bootstrap_plan_at(daa_score))
     }

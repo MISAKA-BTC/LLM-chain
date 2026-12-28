@@ -291,7 +291,22 @@ impl<'t> BranchExecInput<'t> {
         body: &LocalOriginalBody,
         carrier: Qf1TerminalCarrier<'_>,
     ) -> io::Result<LocalTerminalCase<'_, 't>> {
-        let input = &self.input;
+        self.input.judge_disclosure(native, original, body, carrier, self.native_certificate)
+    }
+}
+
+impl<'t> DerivedExecInput<'t> {
+    // The private PANEL can check Stop and End without certifying the EXEC.
+    // The other relations require the selected native certificate.
+    pub(super) fn judge_disclosure(
+        &self,
+        native: &dyn ConsensusApi,
+        original: Hash64,
+        body: &LocalOriginalBody,
+        carrier: Qf1TerminalCarrier<'_>,
+        native_certificate: bool,
+    ) -> io::Result<LocalTerminalCase<'_, 't>> {
+        let input = self;
         let receipt = carrier.original_block;
         match carrier.relation {
             Qf1TerminalRelation::Stop => {
@@ -300,7 +315,7 @@ impl<'t> BranchExecInput<'t> {
             }
             Qf1TerminalRelation::End => input.judge_end_case(receipt, original, body, carrier.disclosure),
             relation => {
-                if !self.native_certificate {
+                if !native_certificate {
                     return Err(invalid("QF1 case requires a certified EXEC Original"));
                 }
                 let (case_domain, verdict_domain) = relation.certified_case_domains().expect("certified relation domains");

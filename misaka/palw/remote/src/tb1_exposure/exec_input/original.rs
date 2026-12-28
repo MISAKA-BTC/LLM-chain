@@ -331,7 +331,11 @@ impl BranchExecInput<'_> {
             close: input.close,
             registration: input.registration_key,
             slot: input.slot,
-            quote: input.terms.moe2_quote,
+            // Preserve historical local quotes as evidence only.
+            quote: match input.terms.qf1 {
+                Some(crate::tb1_exposure::qf1::Qf1Use::PrivatePaid { .. }) => input.terms.moe2_quote,
+                _ => None,
+            },
             parent: self.parent,
             original,
             original_block: block,

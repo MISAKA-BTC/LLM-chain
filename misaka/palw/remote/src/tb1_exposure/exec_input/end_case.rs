@@ -130,9 +130,18 @@ impl BranchExecInput<'_> {
 
     fn check_shared_end(
         &self, native: &dyn ConsensusApi, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
-        original: Hash64, mut remaining: usize,
+        original: Hash64, remaining: usize,
     ) -> io::Result<Option<[Vec<u8>; 2]>> {
-        use kaspa_consensus_core::palw_tb1::{panel_material::PublicEndRecord::{End, LastChunk}, qf1_terminal_carrier::Qf1TerminalRelation};
+        use kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1TerminalRelation;
+        let disclosure = self.read_shared_end(native, state, original, remaining)?;
+        self.check_public_terminal_relation(native, state, original, Qf1TerminalRelation::End, &disclosure)
+    }
+
+    pub(super) fn read_shared_end(
+        &self, native: &dyn ConsensusApi, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        original: Hash64, mut remaining: usize,
+    ) -> io::Result<Vec<u8>> {
+        use kaspa_consensus_core::palw_tb1::panel_material::PublicEndRecord::{End, LastChunk};
         let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
         let (_, deadline) = state.qf1_original_receipt(original).ok_or_else(|| invalid("missing native QF1 Original"))?;
         let point = state.last_point().ok_or(io::ErrorKind::WouldBlock)?;
@@ -161,8 +170,8 @@ impl BranchExecInput<'_> {
                 cursor = last;
             }
         }
-        if crate::tb1_exposure::stable_import_epoch(native)? != epoch { return Err(io::ErrorKind::WouldBlock.into()); }
-        self.check_public_terminal_relation(native, state, original, Qf1TerminalRelation::End, &disclosure)
+        super::check_audit_view(native, self.parent, epoch)?;
+        Ok(disclosure)
     }
 
     fn end_openings_from_history(

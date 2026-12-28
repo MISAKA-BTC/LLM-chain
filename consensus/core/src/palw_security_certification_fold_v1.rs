@@ -1716,6 +1716,17 @@ mod gc_duty_tests {
         let key = certification_fow1_key_v1(&subject_id);
         let court_table = super::super::qf1_terminal_court::TABLE;
         let court_key = |tag| [vec![tag], claim.as_bytes().to_vec()].concat();
+        {
+            let without_work = |parent: &PalwChainStateV2, current: &PalwChainStateV2| {
+                super::super::private_moe2_settlement::check_award_court(parent, current, &params, 21, claim, None, bond(1))
+            };
+            assert!(matches!(without_work(&tb.state, &tb.state), Ok(None)));
+            let mut broken = tb.state.clone();
+            broken.kernel_route.as_mut().unwrap().aux.insert((court_table, court_key(b'R')), vec![1]);
+            assert!(broken.qf1_original_receipt(claim).is_none());
+            assert!(without_work(&tb.state, &broken).is_err(), "an unreadable QF1 receipt must not select legacy settlement");
+            assert!(without_work(&broken, &tb.state).is_err(), "removing the receipt cannot enable payment in the same block");
+        }
         tb.write_kernel_row(court_table, court_key(b'R'), Some(borsh::to_vec(&(h(82), final_daa)).unwrap())).unwrap();
         tb.state.last_point = Some(at(11));
         tb.state.round_seed_anchor = Some(PalwExecSeedAnchorV1 { span: 2, block: h(84), execution_key: h(85) });

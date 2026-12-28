@@ -192,6 +192,59 @@ impl PalwChainStateV2 {
         self.bmr1_retirement(model).is_none() && self.model_authorized_at_cut(model, daa, cut) && !self.retirement_review(model).is_some_and(|r| r.active(daa))
     }
 
+    /// Technical part of RFC-0005 §10, for new paid inputs only. A vote
+    /// persists across committee outages, but cannot enable an unknown
+    /// primitive set or a different version of the selected TIR rules.
+    pub(crate) fn paid_kernel_matches(
+        &self, params: &crate::config::params::Params, model: Hash64, daa: u64, kernel: Hash64,
+    ) -> bool {
+        let Some(record) = self.tir_class_v1(&model) else { return false };
+        record.facts.class_id == model
+            && params.palw_tir_v1_fence().is_some_and(|f| f.prim_set_id == record.prim_set_id)
+            && mad2_admission::registration::active_kernel(params, daa) == Some(kernel)
+    }
+
+    /// Scope the check to a new Job or EXEC. A retained obligation is
+    /// reopened against its original profile, even after a stop or change.
+    pub(crate) fn paid_model_input_at(
+        &self, params: &crate::config::params::Params, model: Hash64, daa: u64,
+    ) -> std::io::Result<Option<(Hash64, Hash64)>> {
+        let cut = params.palw_current_protocol_cut();
+        if !self.model_mining_authorized_at_cut(model, daa, cut) || self.moe3_market(model).is_none() {
+            return Ok(None);
+        }
+        if let Some(row) = self.genesis_work(model)? {
+            let id = row.id();
+            let valid = row.bound_at(self, daa) && params.resident_service_v3_active_at(daa)
+                && self.common_admission_decision(id).is_none()
+                && self.paid_kernel_matches(params, model, daa, row.model.kernel_contract)
+                && params.palw_genesis_work_v1.as_ref().is_some_and(|rows| {
+                    rows.binary_search_by_key(&model, |entry| entry.model.model).is_ok_and(|i| rows[i] == row)
+                });
+            return Ok(valid.then_some((id, row.model.descriptor)));
+        }
+        let Some((block, vote)) = self.effective_admission_receipt_at_cut(model, daa, cut) else { return Ok(None) };
+        Ok(self.paid_decision_matches(params, model, daa, block, &vote).then_some((block, vote.proposal.descriptor)))
+    }
+
+    /// The caller resolves the effective receipt at this exact selected point.
+    pub(crate) fn paid_decision_matches(
+        &self, params: &crate::config::params::Params, model: Hash64, daa: u64, block: Hash64, vote: &AdmissionDecision,
+    ) -> bool {
+        let p = vote.proposal;
+        let anchor = self.kernel_route.as_ref()
+            .and_then(|route| route.aux_row::<Hash64>(TABLE, &key(b'l', &p.proposal_id.as_bytes())));
+        // Pre-cut decisions did not index opposing ballots. A fresh
+        // autonomous chain records the primary decision from the outset.
+        let primary = !params.autonomous_model_governance_at(daa)
+            || self.admission_index::<Hash64>(FIRST_DECISION, vote.anchor) == Some(block);
+        primary && anchor == Some(vote.anchor)
+            && vote.yes && p.model == model && p.generation != 0
+            && self.class(&model).is_some_and(|class| class.artifact_root == p.artifact_root)
+            && self.common_admission_conflict(vote.anchor).is_none()
+            && self.paid_kernel_matches(params, model, daa, p.kernel_contract)
+    }
+
     /// A worker may wait for another selected point under the same signed registration.
     /// This neither authorizes work nor extends the intake window. Recheck all admission
     /// conditions (including the producer bond) against the new candidate before mining.

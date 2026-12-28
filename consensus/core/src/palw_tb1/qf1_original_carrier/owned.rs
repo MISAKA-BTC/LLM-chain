@@ -73,10 +73,11 @@ pub(super) fn pack_sources(block:&Block,close:&Block,cap:u64)->Result<OwnedSourc
 // an unvisited owned collection into the fixed portion of this sealed token.
 impl NativeHeapV1 for Qf1OriginalAdmission {
     fn native_heap_v1(&self,path:&str)->NativeCoverageV1{
-        let Self {fast_final,fast_court,fast_court_consents,gc2,source_bodies,
+        let Self {profile,fast_final,fast_court,fast_court_consents,gc2,source_bodies,
             supplier,supplier_funding,post_final,deferred_award,split_filing_policy,signed_local_registration,
-            local_evidence,service_policy,clocks,public_final,class,original,block,deadline,panel_intake,producer}=self;
+            local_evidence,service_policy,clocks,evaluation_g14,public_final,class,original,block,deadline,panel_intake,producer}=self;
         fn fixed<T:Copy>(_:&T){}
+        fixed(profile);
         fixed(fast_final);
         fixed(fast_court);
         fixed(fast_court_consents);
@@ -89,6 +90,7 @@ impl NativeHeapV1 for Qf1OriginalAdmission {
         fixed(local_evidence);
         fixed(service_policy);
         fixed(clocks);
+        fixed(evaluation_g14);
         fixed(public_final);
         fixed(class);
         fixed(original);

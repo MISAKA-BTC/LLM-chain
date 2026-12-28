@@ -729,6 +729,64 @@ fn first_exec_plan_is_prospective_and_only_a_first_non_migrating_hex64_listing_c
 }
 
 #[test]
+fn qf1_new_input_requires_the_selected_yes_and_compatible_kernel_at_the_same_daa() {
+    use super::super::qf1_terminal_court::{TABLE, fold_terminal_court, key};
+    use crate::palw_tb1::mad2_admission::{
+        control::{Action, Control}, registration::{RegistrationOpening, active_kernel},
+    };
+    let (parent, params, extras) = first_exec_admission_fixture();
+    let model = h64(2);
+    let network = crate::config::params::palw_t12_shipped_params();
+    let daa = EXEC_FENCE_DAA;
+    let kernel_contract = active_kernel(&network, daa).unwrap();
+    let artifact = parent.class(&model).unwrap().artifact_root;
+    let opening = ctx(10, daa, 10);
+    let ballot = ctx(11, daa, 11);
+    let proposal = AdmissionProposal {
+        model, artifact_root: artifact, kernel_contract, deadline_exclusive: daa + 10, ..admission_proposal()
+    };
+    let current = |s: &PalwChainStateV2| s.paid_model_input_at(&network, model, daa).unwrap();
+    let mut b = TransitionBuilder::new(&parent, &params, false, false, false, false, &extras);
+    let update = Qf1TerminalUpdate::CommonOpening(Box::new(proposal), RegistrationOpening::RegisteredHex64);
+    fold_terminal_court(&mut b, None, &opening, update).unwrap();
+    assert!(b.state.paid_kernel_matches(&network, model, daa, kernel_contract));
+    assert_eq!(current(&b.state), None);
+    let yes = AdmissionDecision { anchor: opening.block, proposal, yes: true, marker: [31; 64] };
+    let mut rejected = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
+    common_admission::record_decision(&mut rejected, &ctx(12, daa, 11), &AdmissionDecision { yes: false, ..yes }).unwrap();
+    assert_eq!(current(&rejected.state), None);
+    drop(rejected);
+    common_admission::record_decision(&mut b, &ballot, &yes).unwrap();
+    assert!(b.state.mad2_admission_authority().is_none());
+    let expected = Some((ballot.block, proposal.descriptor));
+    assert_eq!(current(&b.state), expected);
+    assert_eq!(b.state.paid_model_input_at(&network, model, proposal.deadline_exclusive).unwrap(), expected);
+    let mut unsupported = network.clone();
+    unsupported.palw_tir_v1 = None;
+    assert_eq!(b.state.paid_model_input_at(&unsupported, model, daa).unwrap(), None);
+    let mut missing = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
+    missing.write_kernel_row(TABLE, key(b'l', &proposal.proposal_id.as_bytes()), None).unwrap();
+    assert_eq!(current(&missing.state), None);
+    drop(missing);
+    let mut changed = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
+    let wrong = AdmissionDecision { proposal: AdmissionProposal { kernel_contract: h64(88), ..proposal }, ..yes };
+    changed.write_kernel_row_encoded_v1(TABLE, &key(b'k', &ballot.block.as_bytes()), Some(&wrong)).unwrap();
+    assert_eq!(current(&changed.state), None);
+    changed.write_kernel_row(TABLE, key(b'k', &ballot.block.as_bytes()), None).unwrap();
+    assert_eq!(current(&changed.state), None);
+    drop(changed);
+    let mut stopped = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
+    let control = Control {
+        model, artifact, policy: proposal.policy, version: 1, parent: ballot.block, predecessor: None,
+        sequence: 1, deadline: proposal.deadline_exclusive, action: Action::Stop { cause: h64(40) },
+    };
+    common_admission::apply_safety(&mut stopped, &ctx(13, daa, 12), &control).unwrap();
+    assert_eq!(current(&stopped.state), None);
+    assert_eq!(stopped.state.common_admission_decision(ballot.block), Some(yes));
+    assert_eq!(current(&b.state), expected);
+}
+
+#[test]
 fn first_exec_restores_the_first_market_rank_across_conflict_reapproval_and_stop() {
     use super::super::qf1_terminal_court::{TABLE, fold_terminal_court, key};
     use crate::palw_tb1::mad2_admission::{control::{Action, Control}, registration::RegistrationOpening};

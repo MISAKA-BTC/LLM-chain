@@ -646,10 +646,12 @@ pub(super) mod tests{
         let mut builder=TransitionBuilder::new(&parent,&params,false,false,false,false,&extras);
         builder.entries.push(PalwDeltaEntryV2::LastPoint{old:parent.last_point().copied(),new:Some(point)});
         builder.state.set_last_point_for_tests(Some(point));
-        let refuted=Qf1RefutationReceipt{case:h(35),decision:h(36),verdict_marker:[37;64],
+        let refuted=Qf1RefutationReceipt{case:h(35),decision:point.block,verdict_marker:[37;64],
             filing:Qf1FilingSource{transaction:h(38),funding:None}};
         let refutation_key=super::super::super::qf1_terminal_court::key(b'F',claim.as_byte_slice());
         builder.write_kernel_row_encoded_v1(TABLE,&refutation_key,Some(&refuted)).unwrap();
+        let status=super::super::super::qf1_terminal_court::key(b'O',claim.as_byte_slice());
+        builder.write_kernel_row_encoded_v1(TABLE,&status,Some(&(0u32,true))).unwrap();
         assert!(parent.qf1_first_refutation(claim).is_none());
         let pending=builder.state.moe3_gc2_award_observation(claim).unwrap().unwrap();
         assert_eq!(pending["status"],"courtRefuted");

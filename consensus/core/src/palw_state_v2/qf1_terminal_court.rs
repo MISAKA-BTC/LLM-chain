@@ -6,6 +6,7 @@ mod supplier_turn;
 mod shared_parameters;
 mod split_duties;
 pub(super) mod restart_receipts;
+pub(super) mod restore;
 pub(super) mod edge_booking;
 #[cfg(test)]
 mod g14_final_tests;
@@ -821,6 +822,7 @@ pub(crate) fn check_winner_stock_snapshot(route: &crate::palw_kernel_route_v1::P
             route.aux.contains_key(&(TABLE,public_key(G14_CLAIM_ANCHOR,claim))),
         ) { return Err(corrupt()); }
     }
+    restore::validate_snapshot(route)?;
     super::gc2_protocol_profile::validate_snapshot(route)?;
     super::gc2_dealer_funding::consent::validate_snapshot(route)?;
     super::gc2_dealer_lifecycle::plan2::validate_snapshot(route)?;
@@ -2659,6 +2661,12 @@ impl PalwChainStateV2 {
         }
     }
 
+    /// A malformed receipt cannot make an admitted QF1 claim eligible for
+    /// settlement under a legacy, non-QF1 contract.
+    pub(super) fn qf1_original_recorded(&self, original: Hash64) -> bool {
+        self.kernel_route.as_ref().is_some_and(|route| route.aux.contains_key(&(TABLE, key(b'R', &original.as_bytes()))))
+    }
+
     pub fn qf1_original_receipt(&self, original: Hash64) -> Option<(Hash64, u64)> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'R', &original.as_bytes()))
     }
@@ -3437,6 +3445,19 @@ impl PalwChainStateV2 {
             || [Qf1TerminalRelation::Stop, Qf1TerminalRelation::End, Qf1TerminalRelation::EarlyEos]
                 .into_iter()
                 .any(|relation| self.qf1_panel_mismatch_pending(original, relation))
+    }
+
+    /// A matching local replay cannot clear a pending challenge or replace
+    /// an already recorded vote. This never authorizes an economic effect.
+    pub fn qf1_evaluation_reply_open(&self, original: Hash64) -> bool {
+        let Some(draw) = self.qf1_panel_draw(original) else { return false };
+        draw.original == original && draw.selected.len() == 1
+            && self.qf1_original_receipt(original) == Some((draw.original_block, draw.deadline))
+            && self.qf1_original_verification(original) == Some(Qf1OriginalVerification::AwaitingReplay)
+            && self.qf1_court_outcome(original) == Some(Qf1CourtOutcome::Pending)
+            && !self.qf1_has_valid_refutation(original)
+            && !self.qf1_unresolved_post_final_duty(original)
+            && self.qf1_expired_hold(original).is_none()
     }
 
     pub(super) fn qf1_material_obligation_open(&self, original: Hash64) -> bool {
@@ -4778,6 +4799,7 @@ pub(super) fn fold_terminal_court(
             return builder.write_kernel_row(TABLE, key(b'P', &point.block.as_bytes()), Some(receipt));
         }
         Qf1TerminalUpdate::Original(original) if original.block == point.block && point.daa_score < original.deadline => {
+            original.check_reward_terms().map_err(mismatch)?;
             super::palw_kernel_route_fold_v1::ensure_route_header(builder, point)?;
             if builder.state.qf1_original_verification_at(original.original, point.daa_score).is_some() {
                 return Ok(());
@@ -4919,7 +4941,10 @@ pub(super) fn fold_terminal_court(
                 if builder.state.qf1_panel_slot_admitted(input.close, input.slot) {
                     return Err(mismatch("QF1 PANEL slot already has an Original"));
                 }
-                if input.winner_reservation.is_some() || (original.public_final && builder.extras.current_protocol_cut.is_some_and(|cut| point.daa_score >= cut)) {
+                if input.winner_reservation.is_some()
+                    || ((original.public_final || original.evaluation_g14)
+                        && builder.extras.current_protocol_cut.is_some_and(|cut| point.daa_score >= cut))
+                {
                     use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
                     use crate::palw_tb1::panel_reply_carrier::actor_id;
                     let producer_actor = original.producer.map(|bond| {
@@ -5472,6 +5497,11 @@ pub(super) fn fold_panel_draw(
         route.aux_row(TABLE, &key(b'R', &original)).ok_or_else(|| mismatch("QF1 PANEL draw has no Original"))?;
     if receipt != draw.original_block || deadline != draw.deadline || point.daa_score >= deadline || draw.selected.is_empty() {
         return Err(mismatch("QF1 PANEL draw differs from the Original receipt or deadline"));
+    }
+    if let Some((executor, producer)) = builder.state.g14_excluded_actors(draw.original)
+        && (draw.selected.len() != 1 || draw.selected[0] == executor || Some(draw.selected[0]) == producer)
+    {
+        return Err(mismatch("G14 draw requires one independent replay seat"));
     }
     let key = key(b'D', &original);
     if route.aux.contains_key(&(TABLE, key.clone())) {

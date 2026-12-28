@@ -369,6 +369,8 @@ mod tests {
         builder.entries.push(PalwDeltaEntryV2::LastPoint{old:parent.last_point().copied(),new:Some(point())});
         builder.state.set_last_point_for_tests(Some(point()));
         builder.write_kernel_row_encoded_v1(TABLE,&refutation_key(claim),Some(&first())).unwrap();
+        // The ordinary Court fold records a refutation and its status together.
+        builder.write_kernel_row_encoded_v1(TABLE,&[b"O".as_slice(),claim.as_byte_slice()].concat(),Some(&(0u32,true))).unwrap();
         commit(&mut builder,point(),prepare(&parent,point(),&update(claim,true)).unwrap()).unwrap();
         let after=builder.state.clone();
         let row=after.gc2_consensus_fault_receipt(profile).unwrap().unwrap();
