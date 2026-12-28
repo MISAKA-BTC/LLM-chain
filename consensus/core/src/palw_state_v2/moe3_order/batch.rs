@@ -583,8 +583,7 @@ fn accept_cached(
     }
     if profile.listing.is_some() && period==venue::CONTINUOUS {
         if !venue::execute(builder,ctx,profile,order,payer,txid,now,books)? {
-            // A staged fill might have failed the payout-room check.
-            books.remove(&model);
+            // A declined plan never changed the block-local price/FIFO index.
             return reject(builder);
         }
     } else { match order.side {

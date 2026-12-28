@@ -4,13 +4,57 @@ use super::*;
 use kaspa_consensus_core::palw_state_v2::PalwChainStateV2;
 use serde_json::{Value, json};
 
+const OFFSET_FILE: &str = "resident-reward-watch-v1.cursor";
+
 #[derive(Default)]
 pub(super) struct Watch {
     after: usize,
+    saved_after: Option<usize>,
     last: BTreeMap<Hash64, Hash64>,
 }
 
 impl Watch {
+    // Only a rotation offset into the append-only signed inventory. This
+    // inventory survives reorgs. No chain result or payment right survives
+    // restart here, and every pass wraps around to retry unavailable rows.
+    fn resume(&mut self, root: &Path, owner: Hash64, groups: &[Saved]) {
+        if self.saved_after.is_some() || groups.is_empty() {
+            return;
+        }
+        self.after = bounded_packet(&root.join(OFFSET_FILE), 256)
+            .ok()
+            .flatten()
+            .and_then(|raw| borsh::from_slice::<(Hash64, u64, Hash64)>(&raw).ok())
+            .and_then(|(scope, after, group)| {
+                let after = usize::try_from(after).ok()?;
+                let row = groups.get(after.checked_sub(1)?)?;
+                (scope == owner && row.group == group).then_some(after)
+            })
+            .unwrap_or(0);
+        self.saved_after = Some(self.after);
+    }
+
+    fn checkpoint(&mut self, root: &Path, owner: Hash64, groups: &[Saved]) -> io::Result<()> {
+        if self.after == 0 || self.saved_after == Some(self.after) {
+            return Ok(());
+        }
+        let path = root.join(OFFSET_FILE);
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if !meta.is_file() => return Err(io::ErrorKind::InvalidData.into()),
+            Ok(_) => (),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+        }
+        let row = groups.get(self.after - 1).ok_or(io::ErrorKind::InvalidData)?;
+        let mut file = tempfile::NamedTempFile::new_in(root)?;
+        borsh::to_writer(&mut file, &(owner, self.after as u64, row.group))?;
+        file.as_file().sync_all()?;
+        file.persist(path).map_err(|e| e.error)?;
+        std::fs::File::open(root)?.sync_all()?;
+        self.saved_after = Some(self.after);
+        Ok(())
+    }
+
     fn next(&mut self, groups: &[Saved]) -> Option<usize> {
         for _ in 0..groups.len().min(64) {
             let at = self.after % groups.len();
@@ -94,7 +138,20 @@ impl Worker {
         tip: Hash64,
         epoch: u64,
     ) -> io::Result<()> {
-        let Some(at) = self.award_cursor.watch.next(&self.groups) else { return Ok(()) };
+        self.award_cursor.watch.resume(&self.root, self.id, &self.groups);
+        let result = match self.award_cursor.watch.next(&self.groups) {
+            Some(at) => self.inspect_reward_at(native, params, tip, epoch, at),
+            None => Ok(()),
+        };
+        // Save even a page without matches or an unavailable claim. A bad
+        // hint must not block in-memory progress or hide a failed read.
+        if let Err(e) = self.award_cursor.watch.checkpoint(&self.root, self.id, &self.groups) {
+            kaspa_core::debug!("[palw-tb1-holder] reward scan offset not saved: {e}");
+        }
+        result
+    }
+
+    fn inspect_reward_at(&mut self, native: &dyn ConsensusApi, params: &Params, tip: Hash64, epoch: u64, at: usize) -> io::Result<()> {
         let row = &self.groups[at];
         let job = Moe2AwardReference::from_transactions(row.transactions.iter()).map_err(|e| invalid(e.reason()))?;
         let generation = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
@@ -153,6 +210,75 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn inventory(len: usize) -> Vec<Saved> {
+        let h = Hash64::from_u64_word;
+        (0..len)
+            .map(|i| Saved { group: h(i as u64 + 1), kind: 0, subject: h(2), lease: h(3), payloads: vec![], transactions: vec![] })
+            .collect()
+    }
+
+    #[test]
+    fn reward_rotation_survives_restart_empty_pages_append_and_wrap() {
+        let owner = Hash64::from_u64_word(82);
+        for len in [0, 1, 63, 64, 65, 127, 128, 129] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut groups = inventory(len + 1);
+            groups[len].kind = 5;
+            let poll = |rows: &[Saved]| {
+                let mut watch = Watch::default();
+                watch.resume(dir.path(), owner, rows);
+                let at = watch.next(rows);
+                watch.checkpoint(dir.path(), owner, rows).unwrap();
+                at
+            };
+            assert_eq!(poll(&groups[..len]), None);
+            for _ in 1..len.div_ceil(64) {
+                assert_eq!(poll(&groups[..len]), None);
+            }
+            // For a partial page the cursor may have wrapped before append.
+            assert!((0..=len.div_ceil(64)).any(|_| poll(&groups) == Some(len)));
+            groups[0].kind = 1;
+            assert_eq!(poll(&groups), Some(0));
+        }
+    }
+
+    #[test]
+    fn reward_offset_requires_matching_owner_index_and_inventory() {
+        let h = Hash64::from_u64_word;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(OFFSET_FILE);
+        let groups = inventory(2);
+        let read = || {
+            let mut watch = Watch::default();
+            watch.resume(dir.path(), h(90), &groups);
+            watch.after
+        };
+        for (scope, after, group, expected) in [(90, 1u64, 1, 1), (91, 1, 1, 0), (90, 1, 2, 0), (90, 0, 1, 0), (90, u64::MAX, 2, 0)] {
+            std::fs::write(&path, borsh::to_vec(&(h(scope), after, h(group))).unwrap()).unwrap();
+            assert_eq!(read(), expected);
+        }
+        std::fs::write(&path, [0; 7]).unwrap();
+        assert_eq!(read(), 0);
+    }
+
+    #[test]
+    fn reward_scan_survives_unwritable_offset_and_never_follows_a_link() {
+        let owner = Hash64::from_u64_word(7);
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original");
+        std::fs::write(&original, b"unchanged").unwrap();
+        std::os::unix::fs::symlink(&original, dir.path().join(OFFSET_FILE)).unwrap();
+        let mut groups = inventory(65);
+        groups[64].kind = 3;
+        let mut watch = Watch::default();
+        watch.resume(dir.path(), owner, &groups);
+        assert_eq!(watch.next(&groups), None);
+        assert!(watch.checkpoint(dir.path(), owner, &groups).is_err());
+        watch.resume(dir.path(), owner, &groups);
+        assert_eq!(watch.next(&groups), Some(64));
+        assert_eq!(std::fs::read(original).unwrap(), b"unchanged");
+    }
 
     #[test]
     fn reward_watch_reopens_at_restored_or_disconnected_award_without_producing_a_spend() {

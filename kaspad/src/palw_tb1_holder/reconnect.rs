@@ -40,21 +40,37 @@ impl Notice {
     }
 }
 
+pub(super) type PollSource = std::sync::Weak<dyn ConsensusApi>;
+
 #[derive(Default)]
-pub(super) struct Pending(VecDeque<Notice>);
+pub(super) struct Pending {
+    source: Option<PollSource>,
+    notices: VecDeque<Notice>,
+}
 
 impl Pending {
+    /// Tip, import epoch and publication counter may all repeat in a replacement
+    /// database. Retire only volatile delivery hints, never the signed journal.
+    pub(super) fn bind(&mut self, source: &PollSource) -> bool {
+        let replaced = self.source.as_ref().is_some_and(|last| !last.ptr_eq(source));
+        if replaced {
+            self.notices.clear();
+        }
+        self.source = Some(source.clone());
+        replaced
+    }
+
     pub(super) fn remember(&mut self, notice: Notice) {
         // All notices originate from one local successor service. Never
         // carry them into another import, selected parent or virtual view.
-        self.0.retain(|n| (n.tip, n.epoch, n.generation) == (notice.tip, notice.epoch, notice.generation));
-        if !self.0.iter().any(|n| n.id == notice.id) {
-            self.0.push_back(notice);
+        self.notices.retain(|n| (n.tip, n.epoch, n.generation) == (notice.tip, notice.epoch, notice.generation));
+        if !self.notices.iter().any(|n| n.id == notice.id) {
+            self.notices.push_back(notice);
         }
     }
 
     pub(super) fn next(&mut self, connected: bool) -> Option<Notice> {
-        if connected { self.0.pop_front() } else { None }
+        if connected { self.notices.pop_front() } else { None }
     }
 }
 
@@ -68,6 +84,31 @@ mod tests {
     fn carrier(sig: u8) -> Transaction {
         let input = TransactionInput::new(TransactionOutpoint::new(Hash64::default(), 2), vec![sig], 0, 1);
         Transaction::new(0, vec![input], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, b"TB1REL03".to_vec())
+    }
+
+    #[test]
+    fn an_identical_tip_import_and_generation_do_not_keep_notices_on_a_replaced_instance() {
+        use std::sync::Arc;
+        struct Ledger;
+        impl ConsensusApi for Ledger {}
+        let old: Arc<dyn ConsensusApi> = Arc::new(Ledger);
+        let new: Arc<dyn ConsensusApi> = Arc::new(Ledger);
+        let first = Arc::downgrade(&old);
+        let next = Arc::downgrade(&new);
+        let mut queue = Pending::default();
+        let notice = Notice::new(&carrier(1), Hash64::default(), 5, 2);
+        assert!(!queue.bind(&first));
+        queue.remember(notice);
+        assert!(!queue.bind(&Arc::downgrade(&old)));
+        assert!(queue.next(true).is_some());
+        queue.remember(notice);
+        drop(old);
+        assert!(first.upgrade().is_none());
+        assert!(queue.bind(&next));
+        assert!(queue.next(true).is_none());
+        queue.remember(notice);
+        assert!(!queue.bind(&next));
+        assert!(queue.next(true).is_some());
     }
 
     #[test]

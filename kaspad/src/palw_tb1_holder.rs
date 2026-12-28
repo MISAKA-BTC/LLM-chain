@@ -578,6 +578,9 @@ impl AsyncService for HolderService {
             loop {
                 let instance = self.manager.consensus();
                 let session = tokio::select! {_=self.shutdown.listener.clone()=>break,s=instance.session()=>s};
+                let poll_source = session.weak_consensus_api_v1();
+                let replaced = pending.bind(&poll_source);
+                let manager = self.manager.clone();
                 let holder = self.holder.clone();
                 let config = self.config.clone();
                 // A busy collector or unknown inventory closes new payload
@@ -615,6 +618,13 @@ impl AsyncService for HolderService {
                                 return (None, false, tasks, None, None);
                             }
                             Worker::Successor(exchange) => {
+                                if replaced {
+                                    exchange.cancel_sessions();
+                                }
+                                if !manager.is_current_consensus_v1(api) {
+                                    exchange.cancel_sessions();
+                                    return (None, false, Vec::new(), None, None);
+                                }
                                 exchange.set_new_payload_admission(archive_admission);
                                 if config.params.palw_fast_final600.is_some()
                                     || config.params.palw_t12_initial_recovery_active_at(head.daa_score)
@@ -625,6 +635,10 @@ impl AsyncService for HolderService {
                                     #[cfg(not(feature = "private-integration-clock"))]
                                     let measured = false;
                                     let transfer = exchange.poll(api, measured);
+                                    if !manager.is_current_consensus_v1(api) || api.is_consensus_in_transitional_ibd_state() {
+                                        exchange.cancel_sessions();
+                                        return (None, false, Vec::new(), None, None);
+                                    }
                                     return (None, exchange.has_funding(), Vec::new(), transfer, None);
                                 }
                                 exchange.cancel_sessions();
@@ -711,14 +725,14 @@ impl AsyncService for HolderService {
                             // Reconcile in observation order, never socket completion order.
                             let mut fresh = reconnect::Pending::default();
                             tokio::join!(
-                                self.announce_on_connect(notice, &mut pending),
-                                self.publish_funded(&mut last_fee_warning, &mut fresh, Some(notice)),
+                                self.announce_on_connect(&poll_source, notice, &mut pending),
+                                self.publish_funded(&poll_source, &mut last_fee_warning, &mut fresh, Some(notice)),
                             );
                             while let Some(next) = fresh.next(true) {
                                 pending.remember(next);
                             }
                         } else {
-                            self.publish_funded(&mut last_fee_warning, &mut pending, None).await;
+                            self.publish_funded(&poll_source, &mut last_fee_warning, &mut pending, None).await;
                         }
                     }).await;
                 }
@@ -862,12 +876,13 @@ impl HolderService {
         self.flow.submit_qf1_material_pair_in_view(&session, tip, epoch, generation, pair).await
     }
 
-    async fn announce_on_connect(&self, notice: reconnect::Notice, pending: &mut reconnect::Pending) {
+    async fn announce_on_connect(&self, source: &reconnect::PollSource, notice: reconnect::Notice, pending: &mut reconnect::Pending) {
         use kaspa_mining::model::tx_query::TransactionQuery;
         use successor_exchange::SendPermit;
         let instance = self.manager.consensus();
         let session = instance.session().await;
-        let current = || session.with_consensus_api_v1(|api| notice.current(api));
+        if !source.ptr_eq(&session.weak_consensus_api_v1()) { return; }
+        let current = || session.with_consensus_api_v1(|api| notice.current(api) && self.manager.is_current_consensus_v1(api));
         if !current() { return; }
         let Some(row) = self.flow.mining_manager().clone().get_transaction(notice.id, TransactionQuery::TransactionsOnly).await
             else { return };
@@ -881,6 +896,7 @@ impl HolderService {
             let Ok(holder) = self.holder.try_lock() else {
                 return pending.remember(notice);
             };
+            if !current() { return; }
             match &holder.worker {
                 Worker::Successor(exchange) => session.with_consensus_api_v1(|api| {
                     exchange.reserve_funded_send(api, &self.config, row.tx.as_ref(), kaspa_core::time::unix_now(), send_daa, notice.tip, notice.epoch)
@@ -909,11 +925,13 @@ impl HolderService {
             pending.remember(notice);
             return;
         }
-        self.flow.broadcast_transactions([notice.id], true).await;
+        if current() {
+            self.flow.broadcast_transactions([notice.id], true).await;
+        }
     }
 
     async fn publish_funded(
-        &self, last_warning: &mut Option<Instant>, pending: &mut reconnect::Pending, announcing: Option<reconnect::Notice>,
+        &self, source: &reconnect::PollSource, last_warning: &mut Option<Instant>, pending: &mut reconnect::Pending, announcing: Option<reconnect::Notice>,
     ) {
         let mut warn_pending = |reason: std::fmt::Arguments<'_>| {
             if last_warning.is_none_or(|at| at.elapsed() >= Duration::from_secs(30)) {
@@ -924,6 +942,10 @@ impl HolderService {
         if matches!(&self.holder.lock().unwrap().worker, Worker::Successor(_) | Worker::KeyRelay(_)) {
             let instance = self.manager.consensus();
             let session = instance.session().await;
+            // A poll's open duties and volatile routes cannot be transferred to
+            // another database, even when the selected scores match.
+            if !source.ptr_eq(&session.weak_consensus_api_v1()) { return; }
+            let manager = self.manager.clone();
             let holder = self.holder.clone();
             let config = self.config.clone();
             let flow = self.flow.clone();
@@ -932,6 +954,7 @@ impl HolderService {
                 .clone()
                 .spawn_blocking(move |api| {
                     let mut holder = holder.lock().unwrap();
+                    if !manager.is_current_consensus_v1(api) { return Ok(None); }
                     if let Worker::KeyRelay(relay) = &mut holder.worker {
                         if !flow.is_consensus_participation_allowed() { return Ok(None); }
                         return relay.prepare(api, &config, flow.hub().has_peers(),
@@ -986,7 +1009,7 @@ impl HolderService {
                         tx
                     };
                     if session.with_consensus_api_v1(|api| {
-                        !api.is_consensus_in_transitional_ibd_state()
+                        self.manager.is_current_consensus_v1(api) && !api.is_consensus_in_transitional_ibd_state()
                             && api.get_sink() == tip && clock.check(api).is_ok()
                             && api.pruning_import_status().is_ok_and(|(s, stable)| {
                                 stable && s.active.is_none() && !s.utxos_started && !s.utxos_imported && s.epoch == epoch
@@ -995,6 +1018,7 @@ impl HolderService {
                         let send_daa = session.with_consensus_api_v1(|api| api.get_virtual_daa_score());
                         let (permit, relay_submission) = {
                             let holder = self.holder.lock().unwrap();
+                            if !session.with_consensus_api_v1(|api| self.manager.is_current_consensus_v1(api)) { return; }
                             match &holder.worker {
                                 Worker::Successor(exchange) => (session.with_consensus_api_v1(|api| {
                                     exchange.reserve_funded_send(api, &self.config, &tx, kaspa_core::time::unix_now(), send_daa, tip, epoch)
@@ -1021,7 +1045,7 @@ impl HolderService {
                         }
                         // Journal fsync can span a selected/import transition.
                         if !session.with_consensus_api_v1(|api| {
-                            !api.is_consensus_in_transitional_ibd_state()
+                            self.manager.is_current_consensus_v1(api) && !api.is_consensus_in_transitional_ibd_state()
                                 && api.get_sink() == tip && clock.check(api).is_ok()
                                 && api.pruning_import_status().is_ok_and(|(s, stable)| {
                                     stable && s.active.is_none() && !s.utxos_started && !s.utxos_imported && s.epoch == epoch
@@ -1046,6 +1070,7 @@ impl HolderService {
                             let Some(snapshot) = notice else { return };
                             Some(self.relay_guard(tx.clone(), snapshot))
                         } else { None };
+                        if !session.with_consensus_api_v1(|api| self.manager.is_current_consensus_v1(api)) { return; }
                         let submit = async {
                             if let Some(guard) = guard {
                                 self.flow.submit_rpc_transaction_guarded(

@@ -27,9 +27,9 @@ fn selected_source(
         return Err(io::ErrorKind::WouldBlock.into());
     }
     let tx = block.transactions.first().filter(|tx| tx.is_coinbase()).ok_or_else(|| invalid("missing source coinbase"))?;
-    let Some(claim) = palw_minimal_reward_v1::source_claim(&tx.payload)? else { return Ok(None) };
     kaspa_consensus_core::palw_tb1::verify_accepted_body(&block, tip)
         .map_err(|e| io::Error::other(format!("invalid selected source body: {e:?}")))?;
+    let Some(claim) = palw_minimal_reward_v1::source_claim(&tx.payload)? else { return Ok(None) };
     let data = kaspa_consensus::processes::coinbase::CoinbaseManager::new(
         params.coinbase_payload_script_public_key_max_len,
         params.max_coinbase_payload_len,
@@ -65,6 +65,28 @@ pub(super) struct Turns {
     yield_next: bool,
 }
 impl Turns {
+    // Only a verified read consumes the immediate turn. In particular an
+    // unavailable body during import must be retried even at the same tip.
+    fn probe(&mut self, tip: Hash64, read: impl FnOnce() -> io::Result<bool>) -> bool {
+        if self.checked == Some(tip) {
+            return false;
+        }
+        self.checked = None;
+        if self.selected != Some(tip) {
+            self.selected = None;
+        }
+        match read() {
+            Ok(marked) => {
+                self.checked = Some(tip);
+                marked
+            }
+            Err(e) => {
+                kaspa_core::debug!("[palw-tb1-holder] retry immediate reward source at {tip}: {e}");
+                false
+            }
+        }
+    }
+
     fn due(&mut self, tip: Hash64, marked: bool) -> bool {
         let first = marked && self.selected != Some(tip);
         self.selected = marked.then_some(tip);
@@ -83,11 +105,14 @@ impl Worker {
         params: &Params,
         tip: Hash64,
     ) -> bool {
-        if !self.allows(5) || self.award_cursor.checked == Some(tip) {
-            return false;
-        }
-        self.award_cursor.checked = Some(tip);
-        matches!(selected_source(native, params, tip), Ok(Some(_)))
+        self.allows(5) && self.award_cursor.probe(tip, || {
+            let (status, _) = native.pruning_import_status().map_err(io::Error::other)?;
+            let generation = native.palw_producer_read_generation_v1();
+            original_turn::current_view(native, tip, status.epoch, generation)?;
+            let source = selected_source(native, params, tip)?;
+            original_turn::current_view(native, tip, status.epoch, generation)?;
+            Ok(source.is_some())
+        })
     }
 
     // The discovery cursor is never an authorization. A body may remain
@@ -274,6 +299,21 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn immediate_source_retries_a_missing_body_and_reopens_a_restored_parent() {
+        let h = Hash64::from_u64_word;
+        let mut turn = Turns::default();
+        assert!(!turn.probe(h(1), || Err(io::ErrorKind::WouldBlock.into())));
+        assert!(turn.probe(h(1), || Ok(true)));
+        assert!(turn.due(h(1), true));
+        assert!(!turn.probe(h(1), || panic!("already checked")));
+        assert!(!turn.probe(h(2), || Err(io::ErrorKind::InvalidData.into())));
+        assert!(turn.probe(h(1), || Ok(true)));
+        assert!(turn.due(h(1), true));
+        assert!(!turn.probe(h(2), || Ok(false)));
+        assert!(!turn.probe(h(2), || panic!("verified absence")));
+    }
+
     #[test]
     fn immediate_child_preempts_request_rotation_but_retries_share_the_mailbox() {
         let h = Hash64::from_u64_word;

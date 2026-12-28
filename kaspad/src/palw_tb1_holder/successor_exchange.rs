@@ -535,6 +535,11 @@ impl Exchange {
         self.gc2.pause_sessions();
         if let Some(worker) = &mut self.fast_cycle { worker.pause_sessions(); }
         let result = self.tick(native, &mut timing);
+        if native.is_consensus_in_transitional_ibd_state() {
+            // IBD can begin during history reads. Do not revive a private
+            // dialogue or a cached predecessor ballot on a later stable tick.
+            self.cancel_sessions();
+        }
         self.routes.conversations.resume();
         let cycle_pending = self.fast_cycle.as_mut().is_some_and(fast_cycle::Worker::resume_sessions);
         let schedule_pending = self.schedule.resume_sessions();
@@ -830,25 +835,21 @@ impl Exchange {
         use misaka_palw_remote::tb1_exposure::successor_dealer::common::release::successor_vote_intent;
         let directory = handover_votes::directory(&self.root, &statement)?;
         let name = handover_votes::name(&statement, seat);
-        current()?;
-        let retained = handover_votes::read_record::<VOTE_BYTES>(&directory.join(&name))?;
-        successor_vote_intent(&self.root, epoch, &statement, retained.is_some())?;
-        let vote = if let Some(bytes) = retained {
-            statement.verify_vote(&epoch.keys, seat, &bytes)?;
-            bytes.to_vec()
-        } else {
-            current()?;
-            let sig = timing::timed("handover_vote_sign_us", ||
-                ml_dsa_87::sign(&key.signing_key, &statement.message(), DOMAIN, [0; 32]))
-                .map_err(|_| io::Error::other("TB1 handover signing failed"))?;
-            let mut vote = vec![seat as u8];
-            vote.extend_from_slice(sig.as_slice());
-            statement.verify_vote(&epoch.keys, seat, &vote)?;
-            // A concurrent tip change must not discard the only signed copy.
-            retain_once(&directory, &name, &vote)?;
-            vote
-        };
-        current()?;
+        let vote = handover_votes::local_vote(
+            current,
+            || Ok(handover_votes::read_record::<VOTE_BYTES>(&directory.join(&name))?.map(|bytes| bytes.to_vec())),
+            |signed| successor_vote_intent(&self.root, epoch, &statement, signed),
+            || {
+                let sig = timing::timed("handover_vote_sign_us", ||
+                    ml_dsa_87::sign(&key.signing_key, &statement.message(), DOMAIN, [0; 32]))
+                    .map_err(|_| io::Error::other("TB1 handover signing failed"))?;
+                let mut vote = vec![seat as u8];
+                vote.extend_from_slice(sig.as_slice());
+                Ok(vote)
+            },
+            |vote| statement.verify_vote(&epoch.keys, seat, vote),
+            |vote| retain_once(&directory, &name, vote),
+        )?;
         Ok(Some(handover_votes::Ballot { directory, statement, opening, own_vote: vote }))
     }
 
@@ -857,7 +858,7 @@ impl Exchange {
             self.cancel_sessions();
             io::Error::other(e)
         })?;
-        if !stable || status.active.is_some() || status.utxos_started || status.utxos_imported {
+        if native.is_consensus_in_transitional_ibd_state() || !stable || status.active.is_some() || status.utxos_started || status.utxos_imported {
             self.cancel_sessions();
             return Ok(());
         }
@@ -1638,6 +1639,7 @@ mod common_peer_tests {
                     kaspa_consensus_core::errors::pruning::PruningImportError> {
                 Ok((Default::default(), true))
             }
+            fn is_consensus_in_transitional_ibd_state(&self) -> bool { false }
             fn get_virtual_daa_score(&self) -> u64 { 315 }
             fn palw_producer_read_generation_v1(&self) -> Option<u64> { Some(self.generation.load(Ordering::SeqCst)) }
             fn palw_tb1_candidate_clock(&self, _tip: Hash64) -> io::Result<(u64, u64)> {
@@ -1660,6 +1662,34 @@ mod common_peer_tests {
         let check = || Exchange::ballot_current(&ledger, ledger.get_sink(), import, 9, 316);
         assert!(check().is_ok());
         ledger.generation.store(10, Ordering::SeqCst);
+        assert_eq!(check().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn stable_import_does_not_authorize_a_handover_frame_during_transitional_ibd() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct Ledger(AtomicBool);
+        impl ConsensusApi for Ledger {
+            fn get_sink(&self) -> Hash64 { Hash64::from_u64_word(11) }
+            fn pruning_import_status(&self) -> Result<(kaspa_consensus_core::pruning::PruningImportSessionStateV1, bool),
+                    kaspa_consensus_core::errors::pruning::PruningImportError> {
+                Ok((Default::default(), true))
+            }
+            fn is_consensus_in_transitional_ibd_state(&self) -> bool { self.0.load(Ordering::SeqCst) }
+            fn get_virtual_daa_score(&self) -> u64 { 315 }
+            fn palw_producer_read_generation_v1(&self) -> Option<u64> { Some(9) }
+            fn palw_tb1_candidate_clock(&self, _tip: Hash64) -> io::Result<(u64, u64)> {
+                self.0.store(true, Ordering::SeqCst);
+                Ok((600, 315))
+            }
+        }
+        let ledger = Ledger(AtomicBool::new(false));
+        let import = ledger.pruning_import_status().unwrap().0.epoch;
+        let check = || Exchange::ballot_current(&ledger, ledger.get_sink(), import, 9, 316);
+        let mut wire = Vec::new();
+        let error = write_checked_frame(&mut wire, [b"HCV1".as_slice(), b"body"], check).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert!(wire.is_empty());
         assert_eq!(check().unwrap_err().kind(), io::ErrorKind::WouldBlock);
     }
 

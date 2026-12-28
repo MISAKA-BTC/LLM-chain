@@ -38,17 +38,40 @@ pub(super) struct Exchange {
 }
 
 pub(in crate::palw_tb1_holder) fn current(native: &dyn ConsensusApi, tip: Hash64, import_epoch: u64) -> io::Result<()> {
-    let (status, stable) = native.pruning_import_status().map_err(io::Error::other)?;
-    if native.get_sink() != tip
-        || status.epoch != import_epoch
-        || !stable
-        || status.active.is_some()
-        || status.utxos_started
-        || status.utxos_imported
-    {
-        return Err(io::Error::new(io::ErrorKind::WouldBlock, "TB1 handover view changed"));
+    // A stable pruning record alone does not exclude transitional IBD.
+    // Common votes and independent duties must use the same selection gate.
+    kaspa_consensus_core::palw_fast_worker_v1::current(native, tip, import_epoch)
+}
+
+/// Durable intent is one-use. Recheck after reading the original and before
+/// reserving, then again after the intent sync. Once a signature exists, save
+/// it even if the view changed. Publication is a separate, guarded decision.
+pub(super) fn local_vote(
+    current: impl Fn() -> io::Result<()>,
+    read: impl FnOnce() -> io::Result<Option<Vec<u8>>>,
+    reserve: impl FnOnce(bool) -> io::Result<()>,
+    sign: impl FnOnce() -> io::Result<Vec<u8>>,
+    verify: impl FnOnce(&[u8]) -> io::Result<()>,
+    save: impl FnOnce(&[u8]) -> io::Result<()>,
+) -> io::Result<Vec<u8>> {
+    current()?;
+    let retained = read()?;
+    let fresh = retained.is_none();
+    current()?;
+    reserve(!fresh)?;
+    let vote = match retained {
+        Some(vote) => vote,
+        None => {
+            current()?;
+            sign()?
+        }
+    };
+    verify(&vote)?;
+    if fresh {
+        save(&vote)?;
     }
-    Ok(())
+    current()?;
+    Ok(vote)
 }
 
 /// Split the two 128-digit identifiers across components so each fits NAME_MAX.
@@ -267,6 +290,75 @@ mod tests {
     use super::*;
     use kaspa_consensus_core::palw_tb1::common_role::handover::authorization::DOMAIN;
     use libcrux_ml_dsa::ml_dsa_87;
+
+    #[test]
+    fn view_change_during_vote_read_or_intent_never_creates_a_new_signature() {
+        use std::cell::Cell;
+        for stop_after_read in [true, false] {
+            let live = Cell::new(true);
+            let reserved = Cell::new(false);
+            let result = local_vote(
+                || live.get().then_some(()).ok_or_else(|| io::ErrorKind::WouldBlock.into()),
+                || {
+                    live.set(!stop_after_read);
+                    Ok(None)
+                },
+                |already_signed| {
+                    assert!(!already_signed);
+                    reserved.set(true);
+                    live.set(false);
+                    Ok(())
+                },
+                || panic!("stale vote signed"),
+                |_| panic!("no signature"),
+                |_| panic!("no original"),
+            );
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            assert_eq!(reserved.get(), !stop_after_read);
+        }
+    }
+
+    #[test]
+    fn transition_after_signing_preserves_the_only_original_before_relay_and_resumes_without_resigning() {
+        use std::cell::Cell;
+        let live = Cell::new(true);
+        let mut saved = None;
+        let current = || live.get().then_some(()).ok_or_else(|| io::Error::from(io::ErrorKind::WouldBlock));
+        let result = local_vote(
+            current,
+            || Ok(None),
+            |already_signed| { assert!(!already_signed); Ok(()) },
+            || { live.set(false); Ok(vec![1, 7]) },
+            |vote| { assert_eq!(vote, &[1, 7]); Ok(()) },
+            |vote| { saved = Some(vote.to_vec()); Ok(()) },
+        );
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        live.set(true);
+        let vote = local_vote(
+            current,
+            || Ok(saved),
+            |already_signed| { assert!(already_signed); Ok(()) },
+            || panic!("duplicate signature"),
+            |vote| { assert_eq!(vote, &[1, 7]); Ok(()) },
+            |_| panic!("rewritten original"),
+        ).unwrap();
+        assert_eq!(vote, [1, 7]);
+    }
+
+    #[test]
+    fn uncertain_or_inconsistent_ballot_stays_blocked_without_replacement() {
+        for retained in [None, Some(vec![1, 8])] {
+            let result = local_vote(
+                || Ok(()),
+                || Ok(retained),
+                |signed| signed.then_some(()).ok_or_else(|| io::ErrorKind::InvalidData.into()),
+                || panic!("uncertain intent must not sign"),
+                |_| Err(io::ErrorKind::InvalidData.into()),
+                |_| panic!("cannot replace a conflicting original"),
+            );
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        }
+    }
 
     #[test]
     fn standby_discards_quorum_without_refilling_the_dial_budget() {

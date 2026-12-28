@@ -870,6 +870,25 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
     accept_cached(&mut b, &ctx(16), limit(CONTINUOUS, false, 70, 3, 1), s, h(55), &mut cache).unwrap();
     accept_cached(&mut b, &ctx(16), limit(CONTINUOUS, false, 70, 2, 2), s, h(56), &mut cache).unwrap();
     {
+        // An unrelated cancellation and an unfunded sale are soft refusals.
+        // They must leave the warmed index available to the next valid taker.
+        let mut fork = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
+        let mut warm = cache.clone();
+        let before = fork.state.state_root();
+        let wrong_owner = order(Side::Cancel { target: h(55), period: CONTINUOUS, nonce: 1 });
+        accept_cached(&mut fork, &ctx(16), wrong_owner, a, h(750), &mut warm).unwrap();
+        assert_eq!(warm, cache);
+        accept_cached(&mut fork, &ctx(16), limit(CONTINUOUS, false, 70, 4, 1), a, h(751), &mut warm).unwrap();
+        assert_eq!(warm, cache);
+        assert_eq!(fork.state.state_root(), before);
+        let take = limit(CONTINUOUS, true, 80, 2, 1);
+        accept_cached(&mut fork, &ctx(16), take, a, h(752), &mut warm).unwrap();
+        let mut serial = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
+        accept_order(&mut serial, &ctx(16), take, a, h(752)).unwrap();
+        assert_eq!(fork.state.state_root(), serial.state.state_root());
+        assert_eq!(warm[&model], continuous::load(db(&serial.state).unwrap(), p, model, 3, Creator::Genesis).unwrap());
+    }
+    {
         let cancel = order(Side::Cancel { target: h(55), period: CONTINUOUS, nonce: 3 });
         let live = b.state.listing_status(model).unwrap();
         assert!(b.state.listing_clock_allows(p, cancel, 16, &live).unwrap());

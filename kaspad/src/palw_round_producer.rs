@@ -37,6 +37,8 @@
 //! not.
 
 mod counters;
+mod import;
+use import::{ImportEpoch, ImportWatch};
 mod realtime;
 use realtime::{Interrupted, Production};
 use kaspa_consensus_core::coinbase::MinerData;
@@ -188,6 +190,8 @@ impl PalwRoundProducerService {
         let mut polled_tip = None;
         let mut dispatch = realtime::Dispatch::default();
         let mut clock = realtime::clock::Clock::default();
+        let mut imports = ImportWatch::default();
+        let track_import = self.realtime || public_exec.is_some();
         let mut recent = realtime::Recent::default();
         let mut produced = 0u64;
         // A slow template must not add a full sleep to every subsequent
@@ -204,12 +208,19 @@ impl PalwRoundProducerService {
                 break;
             }
             let session = self.consensus_manager.consensus().unguarded_session();
-            if session.async_is_consensus_in_transitional_ibd_state().await {
-                // A replacement consensus can resume at the same sink
-                // without the old instance's unmerged EXEC candidates.
+            let Ok(epoch) = session.clone().spawn_blocking(move |api| ImportEpoch::capture(api, track_import)).await else {
                 dispatch.observe_parent(None, &mut recent);
                 clock = Default::default();
                 continue;
+            };
+            // A replacement or a completed import can resume at the same
+            // sink and generation. Retire local hints, never the journals,
+            // signed-round high-water mark, deadline or probe budget.
+            if imports.changed(session.weak_consensus_api_v1(), epoch) {
+                dispatch.import_changed(&mut recent);
+                clock = Default::default();
+                polled_tip = None;
+                polled_round = 0;
             }
             // get_sink reads the already published virtual state. Avoid a
             // second blocking-pool queue after the IBD store check. This is
@@ -240,7 +251,7 @@ impl PalwRoundProducerService {
             // Its physical header can remain below the cut even as the
             // candidate DAA advances at the very same selected parent.
             let legacy = if let Some(daa) = observed.filter(|_| !realtime) {
-                let Ok(generation) = session.with_consensus_api_v1(|api| self.selected_generation(api, tip, daa)) else {
+                let Ok(generation) = session.with_consensus_api_v1(|api| self.selected_generation(api, epoch, tip, daa)) else {
                     continue;
                 };
                 Some(LegacyScan { tip, daa, generation })
@@ -272,7 +283,7 @@ impl PalwRoundProducerService {
                 // selected, unused permit can reach template production.
                 session.with_consensus_api_v1(|api| {
                     dispatch.revalidate_empty(now_round, &mut recent,
-                        || self.selected_generation(api, tip, candidate_daa),
+                        || self.selected_generation(api, epoch, tip, candidate_daa),
                         |id| realtime::candidate_status(api, id));
                 });
                 publication_change = dispatch.refresh_empty(tip, candidate_daa, now_round, || {
@@ -304,7 +315,7 @@ impl PalwRoundProducerService {
                 let wake = dispatch.wake();
                 let probe = |outcome: &'static str, empty_generation: Option<u64>, observation| {
                     if let Some(daa) = active_daa {
-                        self.record_poll(&session, tip, daa, round, reads, wake, arrivals, outcome, publication_change, empty_generation, observation);
+                        self.record_poll(&session, epoch, tip, daa, round, reads, wake, arrivals, outcome, publication_change, empty_generation, observation);
                     }
                 };
                 // Start the monotonic budget on the first read, even if the
@@ -328,7 +339,7 @@ impl PalwRoundProducerService {
                         let result = prior.lookup(
                             owner, tip, daa,
                             || producer.check_current_round(round, end).is_ok(),
-                            || producer.selected_generation(api, tip, daa),
+                            || producer.selected_generation(api, epoch, tip, daa),
                             |cached| {
                                 realtime::clock::Sample::at(&policy, producer.config.genesis_timestamp_ms, round, || {
                                     cached.or_else(|| api.palw_schedule_rate_clock_ms(tip, daa).ok().flatten())
@@ -355,7 +366,7 @@ impl PalwRoundProducerService {
                 } else {
                     let view = if let Some(scan) = legacy {
                         let Ok(view) = session.with_consensus_api_v1(|api| scan.read(
-                            || self.selected_generation(api, scan.tip, scan.daa),
+                            || self.selected_generation(api, epoch, scan.tip, scan.daa),
                             || api.palw_round_view_for_candidate_v1(scan.tip, scan.daa, round),
                         )) else {
                             polled_tip = None;
@@ -408,7 +419,7 @@ impl PalwRoundProducerService {
                     trace!("[{PALW_ROUND_PRODUCER}] round {round}: selected plan mismatch");
                     continue;
                 }
-                let result = self.produce(&session, key, bond, network_domain, round, permit, view.scheduled.as_ref(),
+                let result = self.produce(&session, epoch, key, bond, network_domain, round, permit, view.scheduled.as_ref(),
                     unsigned.map(|(daa, end, publication)| (daa, end, publication, &mut recent)), legacy).await;
                 if !realtime && !finish_legacy_scan(round, &result, &mut last_round) {
                     polled_tip = None;
@@ -452,7 +463,7 @@ impl PalwRoundProducerService {
     // A preflight hold already carries its stable sample. For later
     // outcomes, reject stale post-attempt diagnostics independently.
     fn record_poll(
-        &self, session: &kaspa_consensusmanager::ConsensusProxy, tip: kaspa_consensus_core::BlockHash,
+        &self, session: &kaspa_consensusmanager::ConsensusProxy, epoch: ImportEpoch, tip: kaspa_consensus_core::BlockHash,
         daa: u64, round: u64, reads: u8, wake: &str, arrivals: realtime::Arrivals, outcome: &'static str,
         publication_change: Option<realtime::PublicationChange>, empty_generation: Option<u64>,
         observation: Option<(realtime::clock::Sample, realtime::Publication)>,
@@ -460,7 +471,7 @@ impl PalwRoundProducerService {
         let Some(policy) = self.flow_context.config.params.palw_exec_schedule else { return };
         crate::palw_producer::generation::exec_poll(|| {
             let confirmed = realtime::clock::Sample::for_report(observation, || {
-                session.with_consensus_api_v1(|api| self.selected_generation(api, tip, daa))
+                session.with_consensus_api_v1(|api| self.selected_generation(api, epoch, tip, daa))
             });
             let stable = confirmed.is_some();
             let sample = confirmed.unwrap_or_else(|| realtime::clock::Sample::at(&policy, self.config.genesis_timestamp_ms, round, || None));
@@ -485,6 +496,7 @@ impl PalwRoundProducerService {
     fn selected_generation(
         &self,
         api: &dyn kaspa_consensus_core::api::ConsensusApi,
+        epoch: ImportEpoch,
         tip: kaspa_consensus_core::BlockHash,
         daa: u64,
     ) -> Result<u64, Interrupted> {
@@ -494,6 +506,9 @@ impl PalwRoundProducerService {
         let parent = api.get_checked_sink_v1().map_err(|_| Interrupted::Unavailable)?;
         if parent != tip { return Err(Interrupted::Parent); }
         if api.get_virtual_daa_score() != daa { return Err(Interrupted::Daa); }
+        // The native metadata observation also checks the stable and
+        // anticone flags together. No stale epoch may authorize a permit.
+        epoch.confirm(api)?;
         checked_publication(generation, api.palw_producer_read_generation_v1(), current())
     }
 
@@ -510,6 +525,7 @@ impl PalwRoundProducerService {
     async fn produce(
         &self,
         session: &kaspa_consensusmanager::ConsensusProxy,
+        epoch: ImportEpoch,
         key: &kaspa_pq_validator_core::ValidatorKey,
         bond: PalwBondKeyV2,
         network_domain: kaspa_hashes::Hash64,
@@ -535,12 +551,12 @@ impl PalwRoundProducerService {
         // signing or submission into an unsigned outcome.
         let interrupted = || {
             if let Some(scan) = legacy {
-                return scan.check(session.with_consensus_api_v1(|api| self.selected_generation(api, scan.tip, scan.daa))).err();
+                return scan.check(session.with_consensus_api_v1(|api| self.selected_generation(api, epoch, scan.tip, scan.daa))).err();
             }
             let (daa, end, publication, tip) = unsigned?;
             publication.recheck(
                 || self.check_current_round(round, end).is_ok(),
-                || session.with_consensus_api_v1(|api| self.selected_generation(api, tip, daa)),
+                || session.with_consensus_api_v1(|api| self.selected_generation(api, epoch, tip, daa)),
             ).err()
         };
         let journal = &self.config.last_signed_round_path;
@@ -737,13 +753,13 @@ impl PalwRoundProducerService {
                 )
             };
             if let Some(scan) = legacy {
-                return scan.grant(plan.selected_parent, || self.selected_generation(api, scan.tip, scan.daa), allowed);
+                return scan.grant(plan.selected_parent, || self.selected_generation(api, epoch, scan.tip, scan.daa), allowed);
             }
             if let Some((daa, end, ..)) = unsigned {
                 return ScheduleCheck::realtime(
                     pending,
                     || self.check_current_round(round, end).is_ok(),
-                    || self.selected_generation(api, plan.selected_parent, daa),
+                    || self.selected_generation(api, epoch, plan.selected_parent, daa),
                     || self.flow_context.hub().has_peers() && self.flow_context.chain_participation().allows_participation(),
                     allowed,
                 );

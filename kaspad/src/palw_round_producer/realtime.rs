@@ -175,6 +175,16 @@ const _: () = {
 };
 
 impl Dispatch {
+    // No unsigned work or locally observed carrier survives a new
+    // import. Only a previously empty/deferred result may wake again.
+    pub(super) fn import_changed(&mut self, recent: &mut Recent) {
+        *recent = Recent::default();
+        self.empty_publication = None;
+        if self.empty_at.take().is_some() {
+            self.retry = Some("candidate-lost");
+        }
+    }
+
     /// Called only after poll accepts the observed round. A wall clock
     /// correction or new parent cannot extend this round's local budget.
     pub(super) fn limit_deadline(&mut self, sampled: std::time::Instant, elapsed_ms: u64) -> std::time::Instant {
