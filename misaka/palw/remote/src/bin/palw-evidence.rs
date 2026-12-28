@@ -1,6 +1,9 @@
 //! `palw-evidence` — the independent DA transport for a PALW claim's evidence (RFC-0009 stage B, the network half). Std only; no node, no key.
 //!
 //! ```text
+//!   palw-evidence delivery-site-check FILE
+//!   palw-evidence delivery-site-init FILE OWNER INVENTORY_BLAKE2B_256
+//!   palw-evidence delivery-collect PERIODS_JSON_OR_DASH FILE...
 //!   palw-evidence delivery-usage --delivery-plan <json> [--delivery-job <selected offer id>]  read shared local counters
 //!   palw-evidence delivery-preflight --delivery-plan <json>  local limits only, also accepted on fetch, publish and artifact-fetch
 //!   palw-evidence delivery-usage --delivery-plan <existing> [--delivery-job OFFER [--delivery-reader N]] (--claim ID --roots FILE | --network-domain ID --class ID --artifact-root ID [--kernel-root ID])
@@ -194,6 +197,8 @@ fn artifact_command(
             println!("{out}");
         }
         "artifact-status" => {
+            let checked = meter.map(|run| run.artifact(&specs, network_domain, class, artifact_root, kernel_root));
+            let refs = checked.as_ref().map(|opened| material_refs(opened)).unwrap_or(refs);
             let (manifest, program) =
                 fetch_artifact_manifest_v1(&refs, network_domain, class, artifact_root, kernel_root).unwrap_or_else(|e| die(e));
             let av = artifact_availability_v1(&refs, &manifest, &program);
@@ -209,6 +214,8 @@ fn artifact_command(
             );
         }
         "artifact-repair" => {
+            let checked = meter.map(|run| run.artifact(&specs, network_domain, class, artifact_root, kernel_root));
+            let refs = checked.as_ref().map(|opened| material_refs(opened)).unwrap_or(refs);
             let (manifest, _) =
                 fetch_artifact_manifest_v1(&refs, network_domain, class, artifact_root, kernel_root).unwrap_or_else(|e| die(e));
             let copies = repair_artifact_v1(&refs, &manifest, seed).unwrap_or_else(|e| die(e));
@@ -236,6 +243,22 @@ fn main() {
     let command = args.next().unwrap_or_else(|| die("usage: palw-evidence <serve|publish|status|fetch|repair|artifact-…> …"));
     if command == "--version" || command == "-V" {
         println!("palw-evidence {}", kaspa_utils::git::version_with_commit());
+        return;
+    }
+    if matches!(command.as_str(), "delivery-site-check" | "delivery-site-init" | "delivery-collect") {
+        let arguments = args.collect::<Vec<_>>();
+        let report = match (command.as_str(), arguments.as_slice()) {
+            ("delivery-site-check", [path]) => DeliveryRun::inspect_site(Path::new(path)),
+            ("delivery-site-init", [path, owner, key]) => DeliveryRun::initialize_site(Path::new(path), owner, key)
+                .map(|v| serde_json::json!({"inventory_blake2b_256":v,"site":owner})),
+            ("delivery-collect", [observations, paths @ ..]) if !paths.is_empty() => {
+                let files = paths.iter().map(PathBuf::from).collect::<Vec<_>>();
+                DeliveryRun::collect_sites(&files, (observations != "-").then(|| Path::new(observations)))
+            }
+            _ => die("delivery-site-check FILE | delivery-site-init FILE OWNER DIGEST | delivery-collect PERIODS_OR_DASH FILE..."),
+        }
+        .unwrap_or_else(|e| die(e));
+        println!("{report}");
         return;
     }
     // `artifact-hook` is called by kaspad's root-fetch hook: flags, then `<class> <root> [key=value…] drop_dir=<dir>`.
@@ -273,6 +296,10 @@ fn main() {
         let meter = match (delivery, delivery_job) {
             (None, None) => None,
             (Some(path), Some(job)) => Some(selected_meter(&path, &job)),
+            (Some(path), None) => {
+                let run = DeliveryRun::open_site(&path).unwrap_or_else(|e| die(e));
+                Some(run)
+            }
             _ => die("artifact-hook requires both --delivery-plan and --delivery-job for resident acquisition"),
         };
         #[cfg(unix)]
@@ -405,7 +432,19 @@ fn main() {
         if let Some(expected) = resume_usage { run.check_usage(&expected).unwrap_or_else(|e| die(e)); }
         meter = Some(run);
     } else if let Some(path) = delivery {
-        if !matches!(command.as_str(), "delivery-preflight" | "fetch" | "artifact-fetch" | "publish") {
+        if !matches!(
+            command.as_str(),
+            "delivery-preflight"
+                | "fetch"
+                | "artifact-fetch"
+                | "publish"
+                | "artifact-verify"
+                | "artifact-status"
+                | "artifact-repair"
+                | "status"
+                | "repair"
+                | "container-publish"
+        ) {
             die("unexpected delivery plan");
         }
         let (report, run) = match resume_usage {
@@ -426,6 +465,9 @@ fn main() {
             return;
         }
         let run = meter.as_ref().unwrap_or_else(|| die("missing delivery usage owner"));
+        if command == "container-publish" && !run.is_site() {
+            die("container-publish requires a selected Job or an initialized site inventory");
+        }
         eprintln!("delivery usage directory {}", run.directory().display());
     } else if command == "delivery-preflight" {
         die("--delivery-plan is required");
@@ -585,6 +627,9 @@ fn main() {
                 }
                 return;
             }
+            let checked = meter.as_ref().map(|run| run.evidence(&specs, hex_arg("--claim", &claim), &roots));
+            let refs: Vec<&dyn EvidenceProvider> =
+                checked.as_ref().map(|opened| opened.iter().map(|p| p.as_ref()).collect()).unwrap_or(refs);
             let manifest = admissible_manifest(&refs, &claim, &roots);
             if command == "repair" {
                 let r = repair_v1(&claim, &manifest, &refs);

@@ -151,6 +151,21 @@ impl BlockBodyProcessor {
             ));
         }
         let daa = block.header.daa_score;
+        // Both native merkle root and EVM payload hash have been checked.
+        // Reserve once in source order before starting parallel verification.
+        if let Some(mut meter) = self.transaction_validator.source_auth_meter(daa) {
+            for tx in block.transactions.iter() {
+                meter.reserve_native(tx).map_err(|_| RuleError::TxInIsolationValidationFailed(
+                    tx.id(), kaspa_consensus_core::errors::tx::TxRuleError::AuthorizationResourceLimit,
+                ))?;
+            }
+            for (i, op) in block.evm_payload.system_ops.iter().enumerate() {
+                meter.reserve_system(op).map_err(|e| RuleError::EvmPayloadTxInadmissible(i, e.to_string()))?;
+            }
+            for (i, raw) in block.evm_payload.transactions.iter().enumerate() {
+                meter.reserve_existing_evm(raw).map_err(|e| RuleError::EvmPayloadTxInadmissible(i, e.to_string()))?;
+            }
+        }
         let pq = self.evm_pq_auth_from_daa.filter(|(cut, _)| daa >= *cut).map(|(_, falcon)| (self.genesis.hash, daa, falcon));
         crate::processes::evm::admit_evm_payload_txs(&block.evm_payload, pq)
             .map_err(|(i, reason)| RuleError::EvmPayloadTxInadmissible(i, reason))?;

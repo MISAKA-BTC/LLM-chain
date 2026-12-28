@@ -1,4 +1,7 @@
 //! The caller selects the policy and domain from authenticated consensus state.
+mod verification;
+pub use verification::{MAX_PARALLEL, MAX_SCRATCH};
+use verification::{Verifier as Leaf, with_slot};
 pub mod account;
 pub mod evm;
 pub mod market_cache;
@@ -24,12 +27,22 @@ pub fn verify(policy: SignaturePolicy, keys: &[u8], signatures: &[u8], message: 
     }
     match policy {
         SignaturePolicy::MlDsa87 => {
-            let (Ok(pk), Ok(sig)) = (keys.try_into(), signatures.try_into()) else { return false };
-            portable::verify(&MLDSA87VerificationKey::new(pk), message, domain, &MLDSA87Signature::new(sig)).is_ok()
+            if keys.len() != MLDSA87VerificationKey::len() || signatures.len() != MLDSA87Signature::len() {
+                return false;
+            }
+            with_slot(Leaf::Ml, || {
+                let (Ok(pk), Ok(sig)) = (keys.try_into(), signatures.try_into()) else { return false };
+                portable::verify(&MLDSA87VerificationKey::new(pk), message, domain, &MLDSA87Signature::new(sig)).is_ok()
+            })
         }
         SignaturePolicy::SlhDsaShake256s => {
-            let (Ok(pk), Ok(sig)) = (keys.try_into(), signatures.try_into()) else { return false };
-            slh::PublicKey::try_from_bytes(pk).is_ok_and(|key| key.verify(message, sig, domain))
+            if keys.len() != slh::PK_LEN || signatures.len() != slh::SIG_LEN {
+                return false;
+            }
+            with_slot(Leaf::Slh, || {
+                let (Ok(pk), Ok(sig)) = (keys.try_into(), signatures.try_into()) else { return false };
+                slh::PublicKey::try_from_bytes(pk).is_ok_and(|key| key.verify(message, sig, domain))
+            })
         }
         SignaturePolicy::Both => {
             if keys.len() != MLDSA87VerificationKey::len() + slh::PK_LEN || signatures.len() != MLDSA87Signature::len() + slh::SIG_LEN

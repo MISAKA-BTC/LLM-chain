@@ -961,6 +961,22 @@ impl VirtualStateProcessor {
             });
         let mut plain_output_budget = plain_output.map(|policy| policy.source_meter_v2());
         let mut tokenizer_deferred_ids = std::collections::HashSet::new();
+        // Each alternative is a different candidate block. Only the chosen
+        // batch's meter continues into refill and the EVM payload. A bad
+        // signature or a later service deferral does not release its slot.
+        let new_meter = || self.transaction_validator.source_auth_meter(virtual_state.daa_score);
+        let reserve_source = |rows: &mut Vec<Transaction>, selector: &mut dyn TemplateTransactionSelector,
+                              meter: &mut Option<kaspa_consensus_core::pq_accounts::auth_limits::Block>| {
+            if let Some(meter) = meter {
+                rows.retain(|tx| {
+                    if meter.reserve_native(tx).is_ok() { return true; }
+                    selector.reject_selection_for_refill(tx.id());
+                    false
+                });
+            }
+        };
+        let mut source_auth = new_meter();
+        reserve_source(&mut txs, &mut *tx_selector, &mut source_auth);
         let mut tokenizer_room_for = |tx: &Transaction| {
             tokenizer_budget.as_mut().is_none_or(|meter| meter.charge_v1(tx).is_ok())
                 && plain_output_budget.as_mut().is_none_or(|meter| meter.charge_v2(tx).is_ok())
@@ -1038,13 +1054,16 @@ impl VirtualStateProcessor {
             {
                 let candidates = warmed_rows.unwrap_or_else(|| factory.funded_original_candidates());
                 check_budget(&[])?;
-                let candidates: Vec<_> = candidates
+                let mut candidates: Vec<_> = candidates
                     .iter()
                     .filter(|tx| primary.is_none_or(|original| {
                         !tx.payload.starts_with(qf1_original_carrier::TAG) || tx.id() == original.id()
                     }))
                     .map(|tx| tx.as_ref().clone())
                     .collect();
+                if let Some(mut meter) = new_meter() {
+                    candidates.retain(|tx| meter.reserve_native(tx).is_ok());
+                }
                 let checked = self.validate_block_template_transactions_in_parallel(&candidates, &virtual_state, &virtual_utxo_view);
                 let valid: Vec<_> = candidates.iter().zip(&checked).filter_map(|(tx, result)| result.is_ok().then_some(tx)).collect();
                 if let Some(packet) = choose_packet(&valid)
@@ -1052,7 +1071,9 @@ impl VirtualStateProcessor {
                     && let Some(mut supplied) = factory.build_selector_with_funded_original(latest_ready_epoch, native.as_ref(), &packet)
                 {
                     check_budget(&[])?;
-                    let supplied_txs = supplied.select_transactions();
+                    let mut supplied_txs = supplied.select_transactions();
+                    let mut proposed = new_meter();
+                    reserve_source(&mut supplied_txs, &mut *supplied, &mut proposed);
                     check_budget(&[])?;
                     let supplied_results = self.validate_block_template_transactions_in_parallel(&supplied_txs, &virtual_state, &virtual_utxo_view);
                     let valid: Vec<_> = supplied_txs.iter().zip(&supplied_results).filter_map(|(tx, result)| result.is_ok().then_some(tx)).collect();
@@ -1063,6 +1084,7 @@ impl VirtualStateProcessor {
                     {
                         tx_selector = supplied;
                         txs = supplied_txs;
+                        source_auth = proposed;
                         results = supplied_results;
                         original_packet = Some(packet);
                     }
@@ -1122,6 +1144,9 @@ impl VirtualStateProcessor {
                 {
                     candidates.push(close.clone());
                 }
+                if let Some(mut meter) = new_meter() {
+                    candidates.retain(|tx| meter.reserve_native(tx).is_ok());
+                }
                 let checked = self.validate_block_template_transactions_in_parallel(&candidates, &virtual_state, &virtual_utxo_view);
                 let valid: Vec<_> = candidates.iter().zip(&checked).filter_map(|(tx, result)| result.is_ok().then_some(tx)).collect();
                 if let Some(packet) = choose_packet(&valid)
@@ -1129,7 +1154,9 @@ impl VirtualStateProcessor {
                     && let Some(mut supplied) = factory.build_selector_with_paid_exec(latest_ready_epoch, native.as_ref(), &packet)
                 {
                     check_budget(&[])?;
-                    let supplied_txs = supplied.select_transactions();
+                    let mut supplied_txs = supplied.select_transactions();
+                    let mut proposed = new_meter();
+                    reserve_source(&mut supplied_txs, &mut *supplied, &mut proposed);
                     check_budget(&[])?;
                     let supplied_results = self.validate_block_template_transactions_in_parallel(&supplied_txs, &virtual_state, &virtual_utxo_view);
                     let valid: Vec<_> = supplied_txs.iter().zip(&supplied_results).filter_map(|(tx, result)| result.is_ok().then_some(tx)).collect();
@@ -1141,6 +1168,7 @@ impl VirtualStateProcessor {
                     {
                         tx_selector = supplied;
                         txs = supplied_txs;
+                        source_auth = proposed;
                         results = supplied_results;
                         exec_packet = Some(packet);
                     }
@@ -1172,7 +1200,9 @@ impl VirtualStateProcessor {
                     else { continue };
                 // At most one alternative full batch validation per template.
                 // Losing the exact key or a booked pair preserves the old batch.
-                let supplied_txs = supplied.select_transactions();
+                let mut supplied_txs = supplied.select_transactions();
+                let mut proposed = new_meter();
+                reserve_source(&mut supplied_txs, &mut *supplied, &mut proposed);
                 if !key.heads(&supplied_txs) {
                     break;
                 }
@@ -1183,6 +1213,7 @@ impl VirtualStateProcessor {
                     elected_bond = Some(key.bond);
                     tx_selector = supplied;
                     txs = supplied_txs;
+                    source_auth = proposed;
                     results = checked;
                 }
                 break;
@@ -1297,7 +1328,8 @@ impl VirtualStateProcessor {
         while has_rejections {
             check_budget(&dropped_attestation_shards)?;
             has_rejections = false;
-            let next_batch = tx_selector.select_transactions(); // Note that once next_batch is empty the loop will exit
+            let mut next_batch = tx_selector.select_transactions();
+            reserve_source(&mut next_batch, &mut *tx_selector, &mut source_auth);
             check_budget(&dropped_attestation_shards)?;
             let next_batch_results =
                 self.validate_block_template_transactions_in_parallel(&next_batch, &virtual_state, &virtual_utxo_view);
@@ -1461,6 +1493,16 @@ impl VirtualStateProcessor {
         } else {
             self.with_indexed_deposit_claims(evm_template_data, virtual_state.daa_score)
         };
+        let mut evm_template_data = evm_template_data;
+        if let Some(meter) = source_auth.as_mut() {
+            for (i, op) in evm_template_data.system_ops.iter().enumerate() {
+                meter.reserve_system(op).map_err(|err| RuleError::EvmPayloadTxInadmissible(i, err.to_string()))?;
+            }
+            // A prefix cannot introduce a nonce gap in a sender's chain.
+            if let Some(end) = evm_template_data.transactions.iter().position(|raw| meter.reserve_existing_evm(raw).is_err()) {
+                evm_template_data.transactions.truncate(end);
+            }
+        }
         let empty_evm = evm_template_data.transactions.is_empty() && evm_template_data.system_ops.is_empty();
         if let Some(packet) = original_packet {
             if !packet.complete(&txs) {

@@ -32,6 +32,7 @@ pub fn check_pq_payload(raw: &[u8], genesis: kaspa_hashes::Hash64, daa: u64, fal
 /// Stateless body check only. Producers additionally resolve the binding
 /// through PqExecutionAuthority::template_priority_fee at template time.
 pub fn checked_priority_fee(raw: &[u8], genesis: kaspa_hashes::Hash64, daa: u64, falcon: Option<kaspa_consensus_core::pq_accounts::FalconSchedule>) -> Result<u128, String> {
+    kaspa_consensus_core::pq_accounts::auth_limits::evm_static(raw).map_err(|e| e.to_string())?;
     let request = misaka_pq_auth::evm::verify_at(raw, genesis, kaspa_consensus_core::evm::EVM_CHAIN_ID, daa, pq_tx_limit(), falcon)
         .ok_or_else(|| "invalid PQ payload envelope or signature".to_owned())?;
     check_pq_request(&request).map(|_| request.priority_fee).map_err(|e| e.to_string())
@@ -47,6 +48,9 @@ pub fn decode_pq_tx_to_env(
     if raw.len() > tx_limit {
         return Err(TxDecodeError::Decode("PQ transaction exceeds payload budget".into()));
     }
+    // This shared entry also covers RPC, relay, selected execution and
+    // trace. Never issue a signature-cache lookup for an impossible shape.
+    kaspa_consensus_core::pq_accounts::auth_limits::evm_static(raw).map_err(|e| TxDecodeError::Decode(e.to_string()))?;
     let (owner, sender) = misaka_pq_auth::evm::claimed_binding(raw)
         .ok_or_else(|| TxDecodeError::Decode("invalid PQ envelope header".to_owned()))?;
     let context = lookup(owner, sender).ok_or_else(|| TxDecodeError::Decode("missing branch owner binding".to_owned()))?;

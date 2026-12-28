@@ -62,6 +62,40 @@ fn claimed_prefix(raw: &[u8]) -> Option<(Hash64, [u8; 20], &[u8])> {
     Some((owner, *take(&mut bytes)?, bytes))
 }
 
+/// Structural observation only. It does not establish authority, policy,
+/// freshness or sufficient gas. Both callers must still verify the original.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SpendWitness {
+    Ml,
+    Dual,
+    Falcon,
+}
+
+/// Read the original layout without copying calldata or allocating the
+/// signature. No trailing declaration is accepted in either existing version.
+pub fn spend_shape(raw: &[u8]) -> Option<(SpendWitness, u64)> {
+    let (_, _, mut bytes) = claimed_prefix(raw)?;
+    let falcon = raw.starts_with(falcon512::MAGIC);
+    take::<16>(&mut bytes)?; // nonce, expiry
+    // The reviewed execution lane has no constructor authorization.
+    if *take::<1>(&mut bytes)? != [1] {
+        return None;
+    }
+    take::<20>(&mut bytes)?;
+    take::<32>(&mut bytes)?; // value
+    let gas_limit = u64::from_be_bytes(*take(&mut bytes)?);
+    take::<32>(&mut bytes)?; // two fees
+    let data = u32::from_be_bytes(*take(&mut bytes)?) as usize;
+    let (_, witness) = bytes.split_at_checked(data)?;
+    let scheme = match (falcon, witness.len()) {
+        (true, n) if n == 897 + 666 => SpendWitness::Falcon,
+        (false, n) if n == KEYS + 4627 => SpendWitness::Ml,
+        (false, n) if n == KEYS + 4627 + 29792 => SpendWitness::Dual,
+        _ => return None,
+    };
+    Some((scheme, gas_limit))
+}
+
 pub struct EvmRequest<'a> {
     pub nonce: u64,
     pub destination: Option<[u8; 20]>,

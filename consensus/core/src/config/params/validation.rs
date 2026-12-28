@@ -87,6 +87,7 @@ impl Params {
     }
 
     pub fn validate_palw_v2(&self) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
+        crate::pq_accounts::auth_limits::scheduled(self).map_err(crate::palw_mode_v2::PalwModeV2Error::Invalid)?;
         self.validate_palw_v2_inner(
             false,
             self.g14_arming_records(),

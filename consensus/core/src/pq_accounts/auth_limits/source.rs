@@ -1,0 +1,212 @@
+//! Allocation-free accounting for the source transaction before any cache,
+//! registry access or public-key verification. Shape never grants a spend.
+use super::{Block, Declaration, Scheme, Usage, authority_static, dual, invalid};
+use crate::{
+    evm::{EvmSystemOp, F003_VERIFY_GAS},
+    pq_accounts::{is_authority_carrier, native},
+    subnets::{SUBNETWORK_ID_NATIVE, SUBNETWORK_ID_PALW_LIFECYCLE},
+    tx::{Transaction, TransactionInput},
+};
+use misaka_pq_auth::{
+    account::KEY_PAIR_BYTES,
+    evm::{SpendWitness, spend_shape},
+};
+use std::io;
+
+pub fn registered_input(input: &TransactionInput, dual_required: bool) -> io::Result<Usage> {
+    if !input.signature_script.starts_with(native::MAGIC) {
+        return Err(invalid());
+    }
+    let cost = native_input(input)?;
+    if cost != if dual_required { dual() } else { Scheme::MlDsa87.cost() } {
+        return Err(invalid());
+    }
+    Ok(cost)
+}
+
+fn native_input(input: &TransactionInput) -> io::Result<Usage> {
+    let bytes = &input.signature_script;
+    if let Some(rest) = bytes.strip_prefix(native::MAGIC) {
+        return match (input.sig_op_count, rest.len()) {
+            (1, n) if n == KEY_PAIR_BYTES + 4627 => Ok(Scheme::MlDsa87.cost()),
+            (2, _) if native::is_dual_witness(input) => Ok(dual()),
+            _ => Err(invalid()),
+        };
+    }
+    // PQ-only P2PKH including the refund leg of a deposit. Two shortest
+    // OP_PUSHDATA2 pushes. Sighash and stack checks still belong to script.
+    use crate::mldsa87_primitives::{MLDSA87_PUBKEY_LEN, MLDSA87_SIGNATURE_LEN, push_data2};
+    let (_, rest) = push_data2::<{ MLDSA87_SIGNATURE_LEN + 1 }>(bytes).ok_or_else(invalid)?;
+    let (_, rest) = push_data2::<MLDSA87_PUBKEY_LEN>(rest).ok_or_else(invalid)?;
+    if input.sig_op_count != 1 || !rest.is_empty() {
+        return Err(invalid());
+    }
+    Ok(Scheme::MlDsa87.cost())
+}
+
+pub fn native_static(tx: &Transaction) -> io::Result<Usage> {
+    if tx.is_coinbase() && tx.inputs.is_empty() {
+        return Ok(Usage::default());
+    }
+    if tx.inputs.len() > super::TX_MAX.checks as usize {
+        return Err(invalid());
+    }
+    let mut sum = if tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && is_authority_carrier(&tx.payload) {
+        authority_static(&tx.payload)?
+    } else if tx.subnetwork_id == SUBNETWORK_ID_NATIVE && tx.payload.is_empty() {
+        Usage::default()
+    } else {
+        // Never silently assign zero to an unpriced system authorization.
+        return Err(invalid());
+    };
+    for input in &tx.inputs {
+        sum = sum.add_checked(native_input(input)?)?;
+        if !sum.fits(super::TX_MAX) {
+            return Err(invalid());
+        }
+    }
+    Ok(sum)
+}
+
+/// Covers both existing EVM versions. This is S only. Neither version
+/// has a signed D or a signed F003 suballocation.
+pub fn evm_static(raw: &[u8]) -> io::Result<(Usage, u64)> {
+    if raw.len() > crate::pq_accounts::call_limit() {
+        return Err(invalid());
+    }
+    let (kind, gas) = spend_shape(raw).ok_or_else(invalid)?;
+    let cost = match kind {
+        SpendWitness::Ml => Scheme::MlDsa87.cost(),
+        SpendWitness::Dual => dual(),
+        SpendWitness::Falcon => Scheme::Falcon512.cost(),
+    };
+    Ok((cost, gas))
+}
+
+impl Block {
+    pub fn reserve_native(&mut self, tx: &Transaction) -> io::Result<()> {
+        self.reserve(native_static(tx)?, Declaration::default())?.finish().map(drop)
+    }
+
+    pub fn reserve_system(&mut self, op: &EvmSystemOp) -> io::Result<()> {
+        // Neither operation carries or checks a new signature. A future
+        // variant must explicitly account for its original authorizations.
+        let cost = match op {
+            EvmSystemOp::DepositClaim(_) | EvmSystemOp::MarketSettle(_) => Usage::default(),
+        };
+        self.reserve(cost, Declaration::default())?.finish().map(drop)
+    }
+
+    pub fn reserve_existing_evm(&mut self, raw: &[u8]) -> io::Result<()> {
+        let (cost, gas) = evm_static(raw)?;
+        // A legacy envelope can call a contract, including indirectly.
+        // Do not price F003 by top-level destination, by valid lengths
+        // alone or by assuming a successful call. A profile coexisting
+        // with a wider legacy gas range must stay unarmed.
+        if gas >= F003_VERIFY_GAS {
+            return Err(invalid());
+        }
+        self.reserve(cost, Declaration::default())?.finish().map(drop)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Hash64, tx::TransactionOutpoint};
+
+    fn source(n: u32) -> Transaction {
+        let mut bytes = native::MAGIC.to_vec();
+        bytes.resize(native::MAX_WITNESS_BYTES, 0);
+        let ins = (0..n)
+            .map(|i| TransactionInput::new(TransactionOutpoint::new(Hash64::from_u64_word(1), i), bytes.clone(), 0, 2))
+            .collect();
+        Transaction::new(0, ins, vec![], 0, SUBNETWORK_ID_NATIVE, 0, vec![])
+    }
+
+    fn envelope(v2: bool, gas: u64, tail: usize) -> Vec<u8> {
+        let mut raw = if v2 { b"LMC-EVM2".to_vec() } else { b"LMC-EVM1".to_vec() };
+        raw.extend([0; 64 + 8]); // network
+        if v2 {
+            raw.extend([0; 12]);
+        }
+        raw.extend([0; 64]); // owner
+        if v2 {
+            raw.extend([0; 8]);
+        }
+        raw.extend([0; 8 + 20 + 16]); // generation, sender, nonce, expiry
+        raw.push(1);
+        raw.extend([0; 20 + 32]); // destination, value
+        raw.extend(gas.to_be_bytes());
+        raw.extend([0; 32]);
+        raw.extend(3u32.to_be_bytes());
+        raw.extend([4, 5, 6]);
+        raw.resize(raw.len() + tail, 0);
+        raw
+    }
+
+    #[test]
+    fn v1_and_v2_have_distinct_static_costs_and_no_trailing_dynamic_fields() {
+        for (v2, bytes, expected) in [
+            (false, KEY_PAIR_BYTES + 4627, Scheme::MlDsa87.cost()),
+            (false, KEY_PAIR_BYTES + 4627 + 29792, dual()),
+            (true, 897 + 666, Scheme::Falcon512.cost()),
+        ] {
+            let mut raw = envelope(v2, 61000, bytes);
+            assert_eq!(evm_static(&raw).unwrap(), (expected, 61000));
+            assert!(evm_static(&raw[..raw.len() - 1]).is_err());
+            raw.extend([0; 48]);
+            assert!(evm_static(&raw).is_err());
+        }
+    }
+
+    #[test]
+    fn inputs_and_body_share_counters_and_replay_cannot_refund_duplicate_keys() {
+        let tx = source(3);
+        let raw = envelope(true, 62000, 897 + 666);
+        let overflow = envelope(true, F003_VERIFY_GAS, 897 + 666);
+        let dual_input = &tx.inputs[0];
+        assert!(registered_input(dual_input, false).is_err());
+        assert_eq!(registered_input(dual_input, true).unwrap(), dual());
+        let mut changed = tx.clone();
+        changed.inputs[1].signature_script.pop();
+        assert!(native_static(&changed).is_err());
+        assert!(native_static(&source(4)).is_err());
+        let repeat = |tx: &Transaction| {
+            let mut m = Block::default();
+            for _ in 0..18 {
+                m.reserve_native(tx).unwrap();
+            }
+            let before = m.used();
+            assert_eq!(before, dual().times(54).unwrap());
+            assert!(m.reserve_native(tx).is_err());
+            assert!(m.reserve_existing_evm(&overflow).is_err());
+            assert_eq!(m.used(), before);
+            m.reserve_existing_evm(&raw).unwrap();
+            assert_eq!(m.used(), before.add_checked(Scheme::Falcon512.cost()).unwrap());
+            m.used()
+        };
+        let reopened = borsh::from_slice::<Transaction>(&borsh::to_vec(&tx).unwrap()).unwrap();
+        assert_eq!(repeat(&tx), repeat(&reopened));
+    }
+
+    #[test]
+    fn script_and_authority_are_charged_even_for_identical_inputs() {
+        let mut tx = source(2);
+        tx.payload = misaka_pq_auth::account::COMMAND_MAGIC.to_vec();
+        tx.payload.resize(8 + 66 + native::MAX_WITNESS_BYTES - native::MAGIC.len(), 0);
+        tx.subnetwork_id = SUBNETWORK_ID_PALW_LIFECYCLE;
+        assert_eq!(native_static(&tx).unwrap(), dual().times(3).unwrap());
+        let mut ordinary = vec![];
+        for n in [4628u16, 2592] {
+            ordinary.push(0x4d);
+            ordinary.extend(n.to_le_bytes());
+            ordinary.resize(ordinary.len() + n as usize, 0);
+        }
+        tx.inputs[0].sig_op_count = 1;
+        tx.inputs[0].signature_script = ordinary;
+        assert_eq!(native_static(&tx).unwrap(), dual().times(2).unwrap().add_checked(Scheme::MlDsa87.cost()).unwrap());
+        tx.inputs[0].signature_script.push(0);
+        assert!(native_static(&tx).is_err());
+    }
+}

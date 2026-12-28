@@ -106,6 +106,9 @@ pub(super) struct Totals {
     layers: [Counts; 3],
 }
 impl Totals {
+    pub(super) fn above_plan(&self) -> bool {
+        self.layers.iter().any(|layer| layer.over_budget > 0)
+    }
     pub(super) fn load(slot: &mut File, hash: [u8; 32], index: usize, binding: [u8; 32], uses: u32) -> io::Result<Self> {
         let owner = digest(&borsh::to_vec(&(hash, index as u64, binding))?);
         let blank = Self { version: 1, owner, last_attempt: 0, first_ms: 0, last_ms: 0, layers: Default::default() };
@@ -180,9 +183,10 @@ impl Grant {
         let (forward, reverse) = if self.upload { (m.sent, m.received) } else { (m.received, m.sent) };
         // At most u32::MAX samples of at most u64::MAX bytes in either direction.
         l.samples += 1;
-        l.failed += u32::from(!ok || m.rejected || check.is_err());
+        let above = u128::from(forward) + u128::from(reverse) > self.wire || self.site_reverse.is_some_and(|n| reverse > n);
+        l.failed += u32::from(!ok || m.rejected || check.is_err() || (above && self.site_reverse.is_some()));
         l.incomplete += u32::from(m.incomplete || !ok || at < self.start);
-        l.over_budget += u32::from(u128::from(forward) + u128::from(reverse) > self.wire);
+        l.over_budget += u32::from(above);
         l.forward = l.forward.checked_add(u128::from(forward)).ok_or_else(invalid)?;
         l.reverse = l.reverse.checked_add(u128::from(reverse)).ok_or_else(invalid)?;
         l.curl_request = l.curl_request.checked_add(u128::from(m.curl_request)).ok_or_else(invalid)?;
@@ -196,6 +200,9 @@ impl Grant {
         let bucket = elapsed.div_ceil(1000).saturating_sub(1);
         l.latency_ms[(128 - bucket.leading_zeros()).min(31) as usize] += 1;
         save(&mut self.lease, &borsh::to_vec(t)?)?;
+        if above && self.site_reverse.is_some() {
+            return Err(io::Error::other("site transfer exceeded its wire allowance"));
+        }
         check
     }
 }

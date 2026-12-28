@@ -11,6 +11,7 @@ use crate::{
 };
 use kaspa_hashes::Hash64;
 use std::sync::Arc;
+mod site_material;
 
 #[derive(Clone)]
 struct Gate {
@@ -182,6 +183,7 @@ impl DeliveryRun {
         let binding = super::DeliveryTarget::Evidence(claim, *roots).binding();
         specs
             .iter()
+            .filter(|_| self.0.site.as_ref().is_none_or(|site| site.material_kind(&claim.to_string()) == Some("trace")))
             .map(|spec| -> Box<dyn EvidenceProvider> {
                 let gate = Gate { run: self.clone(), job: claim.to_string(), binding, peer: spec.id() };
                 match spec {
@@ -211,6 +213,9 @@ impl DeliveryRun {
             .iter()
             .map(|spec| -> Box<dyn MaterialProvider> {
                 let gate = Gate { run: self.clone(), job: job.clone(), binding, peer: spec.id() };
+                if self.is_site() {
+                    return site_material::artifact(gate, spec, class, root, kernel);
+                }
                 match spec {
                     ProviderSpecV1::Dir(path) => Box::new(Directory(gate, FsProvider::new(path))),
                     ProviderSpecV1::Http(_) => Box::new(gate.http()),

@@ -48,13 +48,13 @@ pub fn key_digest(pk: &Public) -> Hash64 {
 fn verify(pk: &Public, sig: &Signature, digest: Hash64) -> bool {
     pk[0] == 9
         && sig[0] == 0x39
-        && falcon_verify(
+        && crate::verification::with_slot(crate::verification::Verifier::Falcon, || falcon_verify(
             sig,
             FALCON_SIG_PADDED,
             pk,
             digest.as_byte_slice(),
             &mut [0; falcon_tmpsize_verify(LOGN)],
-        ) == 0
+        ) == 0)
 }
 
 fn random() -> Option<InnerShake256Context> {

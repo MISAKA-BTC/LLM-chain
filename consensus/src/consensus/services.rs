@@ -216,6 +216,8 @@ impl ConsensusServices {
         .with_dns_retirement(params.palw_dns_retirement)
         .with_native_pq_activation(params.native_pq_launch().map(|profile| profile.activation_daa))
         .with_fresh_falcon(kaspa_consensus_core::pq_accounts::fresh_falcon_profile(params).is_some())
+        .with_auth_limits(kaspa_consensus_core::pq_accounts::auth_limits::scheduled(params)
+            .expect("validated authorization resource release"))
         .with_current_protocol(params.palw_current_protocol_v1)
         // A-2 uniformity: a lifecycle kind the live build cannot decode meets its own stateless rule only past its owning fence.
         .with_lifecycle_kind_fences(params.palw_lifecycle_kind_fences_v1())

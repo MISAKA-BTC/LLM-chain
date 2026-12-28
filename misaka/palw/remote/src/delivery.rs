@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const MAX_INCIDENCES: usize = 4096;
 type ResultD<T> = Result<T, &'static str>;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Plan {
     /// Original inventory / measurement interval / protocol layer identifier.
@@ -22,7 +22,7 @@ pub struct Plan {
     pub limits: Vec<Limit>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Transfer {
     pub job: String,
@@ -57,7 +57,7 @@ pub enum Resource {
     Peer(String, String),
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Limit {
     pub resource: Resource,
@@ -74,7 +74,7 @@ pub enum Axis {
     Link(String),
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Rate {
     pub axis: Axis,
@@ -185,6 +185,12 @@ fn occupancy(flows: &[Flow]) -> ResultD<Peak> {
 }
 
 pub fn preflight(plan: Plan) -> ResultD<Report> {
+    preflight_inner(plan, false)
+}
+
+// Separate meters cannot release each other's capacity when a clock passes
+// a boundary. Allocate all declared peaks together for these inventories.
+fn preflight_inner(plan: Plan, separate_sites: bool) -> ResultD<Report> {
     let Plan { scope, transfers, rates, limits } = plan;
     if scope.trim().is_empty()
         || transfers.is_empty()
@@ -227,12 +233,19 @@ pub fn preflight(plan: Plan) -> ResultD<Report> {
         let flow = Flow { start: t.release_ms, end, wire, peak: t.peak };
         axes.entry(Axis::Out(t.from.clone())).or_default().push(flow);
         axes.entry(Axis::In(t.to.clone())).or_default().push(flow);
+        if separate_sites && t.framing_and_openings != 0 {
+            // The reply/request direction may use the full framing allowance.
+            // Its bytes already belong to the single shared link/Job debit.
+            let back = Flow { wire: u128::from(t.framing_and_openings) * u128::from(t.attempts), ..flow };
+            axes.entry(Axis::Out(t.to.clone())).or_default().push(back);
+            axes.entry(Axis::In(t.from.clone())).or_default().push(back);
+        }
         for link in t.links {
             axes.entry(Axis::Link(link)).or_default().push(flow);
         }
         // Hold endpoint resources through the tail as well. A same-host
         // transfer uses both endpoints, even for identical content.
-        let held = Flow { end: t.deadline_ms, ..flow };
+        let held = Flow { start: if separate_sites { 0 } else { flow.start }, end: t.deadline_ms, ..flow };
         for k in [Resource::Host(t.from.clone()), Resource::Host(t.to.clone()), Resource::Job(t.job), Resource::Peer(t.from, t.to)] {
             resources.entry(k).or_default().push(held);
         }

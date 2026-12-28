@@ -51,6 +51,11 @@ impl TransactionValidator {
         if self.native_pq_from_daa.is_some_and(|cut| ctx_daa_score < cut) {
             self.check_transaction_signature_scripts(tx, false)?;
         }
+        // Use the source header's activation. Mergeset execution and undo
+        // cannot apply a later accepting DAA to a previously admitted body.
+        if let Some(mut meter) = self.source_auth_meter(ctx_daa_score) {
+            meter.reserve_native(tx).map_err(|_| TxRuleError::AuthorizationResourceLimit)?;
+        }
         self.check_owner_recovery_profile(tx, ctx_daa_score)?;
         self.check_dns_retirement(tx, ctx_daa_score)?;
         self.check_tx_is_finalized(tx, lock_time_arg)?;
@@ -380,5 +385,31 @@ impl TransactionValidator {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod authorization_source_tests {
+    use super::*;
+    use kaspa_consensus_core::{
+        pq_accounts::native, subnets::SUBNETWORK_ID_NATIVE, tx::{TransactionInput, TransactionOutpoint},
+    };
+
+    #[test]
+    fn source_cut_is_inclusive_and_replay_uses_the_original_header() {
+        let validator = TransactionValidator::new_for_tests(10, 15, 65536, 300, 150, 100, 32, Default::default())
+            .with_auth_limits(Some(100));
+        let mut bytes = native::MAGIC.to_vec();
+        bytes.resize(native::MAX_WITNESS_BYTES, 0);
+        let inputs = (0..4).map(|i| TransactionInput::new(
+            TransactionOutpoint::new(Default::default(), i), bytes.clone(), 0, 2,
+        )).collect();
+        let tx = Transaction::new(0, inputs, vec![], 0, SUBNETWORK_ID_NATIVE, 0, vec![]);
+        let check = |at| validator.validate_tx_in_header_context_with_args(&tx, at, 0);
+        assert_eq!(check(99), Ok(()));
+        assert_eq!(check(100), Err(TxRuleError::AuthorizationResourceLimit));
+        assert_eq!(check(101), Err(TxRuleError::AuthorizationResourceLimit));
+        assert_eq!(check(99), Ok(()));
+        assert_eq!(check(100), Err(TxRuleError::AuthorizationResourceLimit));
     }
 }

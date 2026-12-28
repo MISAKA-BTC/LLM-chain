@@ -4,6 +4,11 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use misaka_pq_auth::account::{COMMAND_MAGIC, KEY_PAIR_BYTES, SIGNATURE_PAIR_BYTES};
 use std::io;
 
+mod activation;
+mod source;
+pub use activation::scheduled;
+pub use source::{evm_static, native_static, registered_input};
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Usage {
@@ -20,8 +25,7 @@ pub const TX_MAX: Usage = usage(32, 131_072, 128);
 pub const BLOCK_MAX: Usage = usage(512, 2_097_152, 2048);
 pub const F003_TX_MAX: Usage = usage(8, TX_MAX.auth_bytes, TX_MAX.units);
 pub const F003_BLOCK_MAX: Usage = usage(64, 524_288, BLOCK_MAX.units);
-pub const MAX_PARALLEL: usize = 4;
-pub const MAX_SCRATCH: usize = 16 << 20;
+pub use misaka_pq_auth::{MAX_PARALLEL, MAX_SCRATCH};
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "AUTH_LIMITS_V1 shape or capacity")

@@ -26,6 +26,9 @@ pub fn check_fresh_falcon_restore(
     if params.is_palw_testnet12_genesis() {
         return Ok(());
     }
+    // Check the installed release on restart too. Neither an old
+    // checkpoint nor a suspended operator pin can select a new table.
+    auth_limits::scheduled(params)?;
     let profile = fresh_falcon_profile(params);
     if params.t12_pq_rules.is_some() || (profile.is_none() && params.evm_pq_launch.is_some_and(|p| p.falcon.is_some())) {
         return Err("unapproved or mixed Falcon launch");
