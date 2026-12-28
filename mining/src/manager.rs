@@ -1207,7 +1207,7 @@ impl MiningManager {
         orphan: Orphan,
         rbf_policy: RbfPolicy,
     ) -> MiningManagerResult<TransactionInsertion> {
-        self.validate_and_insert_mutable_transaction_guarded(consensus, transaction, priority, orphan, rbf_policy, None)
+        self.validate_and_insert_mutable_transaction_guarded(consensus, transaction, priority, orphan, rbf_policy, None, None)
     }
 
     fn validate_and_insert_mutable_transaction_guarded(
@@ -1218,19 +1218,30 @@ impl MiningManager {
         orphan: Orphan,
         rbf_policy: RbfPolicy,
         guard: Option<&LocalTransactionSubmissionGuard>,
+        deadline: Option<std::time::Instant>,
     ) -> MiningManagerResult<TransactionInsertion> {
         let exact = || guard.map(|guard| guard(consensus)).transpose().map_err(MiningManagerError::LocalSubmissionWithheld);
         drop(exact()?);
-        // read lock on mempool
-        let TransactionPreValidation { mut transaction, feerate_threshold } =
-            self.mempool.read().pre_validate_and_populate_transaction(consensus, transaction, rbf_policy)?;
+        let expired = || MiningManagerError::LocalSubmissionWithheld("market readmission deadline elapsed".into());
+        let TransactionPreValidation { mut transaction, feerate_threshold } = {
+            let pool = match deadline {
+                Some(end) => self.mempool.try_read_until(end).ok_or_else(expired)?,
+                None => self.mempool.read(),
+            };
+            if deadline.is_some_and(|end| std::time::Instant::now() >= end) { return Err(expired()); }
+            pool.pre_validate_and_populate_transaction(consensus, transaction, rbf_policy)?
+        };
         let args = TransactionValidationArgs::new(feerate_threshold);
         // no lock on mempool
         let validation_result = validate_mempool_transaction(consensus, &mut transaction, &args);
         // Match the exact duty after contextual validation without holding the
         // pool lock. Under the lock only compare the immutable authority pin.
         let pin = exact()?;
-        let mut mempool = self.mempool.write();
+        let mut mempool = match deadline {
+            Some(end) => self.mempool.try_write_until(end).ok_or_else(expired)?,
+            None => self.mempool.write(),
+        };
+        if deadline.is_some_and(|end| std::time::Instant::now() >= end) { return Err(expired()); }
         if let Some(pin) = &pin {
             pin(consensus).map_err(MiningManagerError::LocalSubmissionWithheld)?;
         }
@@ -1547,7 +1558,7 @@ impl MiningManager {
         block_transactions: &[Transaction],
     ) -> MiningManagerResult<Vec<Arc<Transaction>>> {
         // Historical networks retain their original body-driven behavior.
-        self.apply_accepted_transactions(consensus, block_daa_score, block_transactions.get(1..).unwrap_or_default(), None)
+        self.apply_accepted_transactions(consensus, block_daa_score, block_transactions.get(1..).unwrap_or_default(), None, self.mempool.write())
     }
 
     fn apply_accepted_transactions(
@@ -1556,10 +1567,12 @@ impl MiningManager {
         block_daa_score: u64,
         transactions: &[Transaction],
         mut selected: Option<&mut selected_acceptance::Edge>,
+        writer: parking_lot::RwLockWriteGuard<'_, Mempool>,
     ) -> MiningManagerResult<Vec<Arc<Transaction>>> {
-        // write lock on mempool
+        // Keep the same writer from the selected publication check and any
+        // fork withdrawal until the replacement and its spender index agree.
         let (unorphaned_transactions, palw_carrier_sweep) = {
-            let mut mempool = self.mempool.write();
+            let mut mempool = writer;
             if let Some(edge) = selected.as_deref_mut() {
                 edge.remove_promoted_conflicts(&mut mempool)?;
             }
@@ -2238,6 +2251,7 @@ impl MiningManagerProxy {
                     orphan,
                     rbf_policy,
                     Some(&guard),
+                    None,
                 )
             })
             .await
