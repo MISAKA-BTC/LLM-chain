@@ -212,24 +212,31 @@ impl Batch {
     }
 }
 
+fn charge_quote(
+    preview: &mut PalwBondBudgetStateV1,
+    mirror: &PalwBondBudgetMirrorV1,
+    request: &RewardReservation,
+) -> io::Result<()> {
+    request.preview(preview, mirror)?;
+    let grant = request.reserve(preview, &mirror.policy, &mut Vec::new()).map_err(|e| io::Error::other(e.to_string()))?;
+    if grant.reward_sompi != request.ask.reward_sompi {
+        return Err(invalid("Job reward differs from its checked projection"));
+    }
+    Ok(())
+}
+
 pub(super) fn check_rewards(
     budget: &PalwBondBudgetStateV1,
     mirror: &PalwBondBudgetMirrorV1,
     requests: &[RewardReservation],
-) -> io::Result<()> {
-    // All six models draw on the same header, with independent native
-    // model rows and any original first-EXEC carving left intact.
+) -> io::Result<PalwBondBudgetStateV1> {
+    // Preserve the debited projection for the unsigned capacity estimate.
+    // The last real request is the candidate, after every pending owner.
     let mut preview = budget.fast_job_projection(requests.iter().map(|r| (r.bond, r.model, r.claim)));
-    for r in requests {
-        // Run the same admission check (including typed holds) on the
-        // accumulated prefix. Only then advance the private projection.
-        r.preview(&preview, mirror)?;
-        let grant = r.reserve(&mut preview, &mirror.policy, &mut Vec::new()).map_err(|e| io::Error::other(e.to_string()))?;
-        if grant.reward_sompi != r.ask.reward_sompi {
-            return Err(invalid("Job reward differs from its checked projection"));
-        }
+    for request in requests {
+        charge_quote(&mut preview, mirror, request)?;
     }
-    Ok(())
+    Ok(preview)
 }
 
 fn supported_seats(
@@ -539,7 +546,7 @@ impl PalwChainStateV2 {
             return Err(hold.into_error());
         }
         check_batch_stock(self, &batch)?;
-        check_rewards(budget, mirror, &batch.rewards)?;
+        let mut projected_budget = check_rewards(budget, mirror, &batch.rewards)?;
         let bounds = stage_capacity::SelectedPositionBounds {
             blue_min: candidate_blue,
             blue_max: candidate_blue,
@@ -555,7 +562,8 @@ impl PalwChainStateV2 {
         let (initial_lease_bytes, initial_review_bytes, ask, carrier) =
             candidate_stock.ok_or_else(|| invalid("missing candidate projection"))?;
         if let Some(room) = room {
-            *room = batch.prepared_room(self, params, candidate, clock, point, initial_lease_bytes, initial_review_bytes);
+            *room = batch.prepared_room(self, params, candidate, clock, point, initial_lease_bytes, initial_review_bytes)
+                .and_then(|room| prepared::with_rewards(room, budget, &mut projected_budget, mirror, &batch.rewards));
         }
         Ok(JobResourcesV1 {
             parent: parent.block,

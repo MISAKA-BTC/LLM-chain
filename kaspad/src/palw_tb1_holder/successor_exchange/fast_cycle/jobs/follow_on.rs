@@ -10,7 +10,7 @@ type Pair = (TransactionOutpoint, TransactionOutpoint);
 struct Pairs {
     visible: BTreeMap<u64, Pair>,
     probes: usize,
-    truncated: bool,
+    first_unchecked: Option<u64>,
 }
 
 // Charge retained sequences and misses too. Slot alternatives within a
@@ -28,7 +28,7 @@ fn scan(
     for sequence in sequences {
         for slot in 0..slots {
             if result.probes == MAX_PROBES {
-                result.truncated = true;
+                result.first_unchecked = Some(sequence);
                 return Ok(result);
             }
             result.probes += 1;
@@ -55,6 +55,7 @@ pub(super) struct Forecast {
     carrier_fee: u64,
     remaining: u64,
     pairs: Pairs,
+    next_direct: Option<(u64, TransactionOutpoint)>,
 }
 
 impl JobSource {
@@ -160,6 +161,7 @@ impl JobSource {
         daa: u64,
         message: &[u8],
         funding: &JobFunding<'_>,
+        protected: &[TransactionOutpoint],
     ) -> io::Result<Forecast> {
         let generation = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
         let t = &self.terms;
@@ -178,6 +180,7 @@ impl JobSource {
         .ok_or(io::ErrorKind::WouldBlock)?;
         let expires = t.expires_daa.min(expiry).min(t.job.deadline_exclusive_daa);
         let begin = trial.offer.cycle_sequence.checked_add(1).ok_or_else(|| bad("Job cycle overflow"))?;
+        let mut next_direct = None;
         let pairs = if remaining == 0 || begin >= t.end_sequence_exclusive || daa >= expires {
             Pairs::default()
         } else {
@@ -203,11 +206,26 @@ impl JobSource {
                         FeeView::Both,
                         |p| locked.contains(&p),
                     )?;
+                    // Resident intake is at least current cycle + 1. With
+                    // two cycles of lookahead only its immediate successor
+                    // can already be Ready. Price that exact slot once.
+                    if ready && seq == begin {
+                        let action = trial_action(self.id, index as u64)?;
+                        next_direct = match funding.direct_follow_on_input(native, &trial.offer, authority.id(), action, |p| {
+                            locked.contains(&p) || protected.contains(&p) || self.protects_source(p)
+                        }) {
+                            Ok(source) => source.map(|point| (seq, point)),
+                            Err(e) => {
+                                kaspa_core::debug!("[palw-tb1-holder] direct carrier visibility unknown sequence={seq}: {e}");
+                                None
+                            }
+                        };
+                    }
                     Ok(ready.then_some((original, review)))
                 },
             )?
         };
-        Ok(Forecast { generation, expires, carrier_fee, remaining, pairs })
+        Ok(Forecast { generation, expires, carrier_fee, remaining, pairs, next_direct })
     }
 }
 
@@ -225,6 +243,26 @@ fn projected_room(
     }
     let matched = ready.iter().filter(|n| unclaimed.contains(*n)).count();
     Some(authority.min(matched.min(additional) as u64))
+}
+
+fn covers_prepared(first_unchecked: Option<u64>, ready: &[u64]) -> bool {
+    first_unchecked.is_none_or(|cut| ready.iter().all(|n| *n < cut))
+}
+
+// A direct carrier is evidence only for its matched fee pair and
+// prepared sequence. The shared ledger is locked by the current attempt.
+fn direct_ready(
+    candidate: Option<(u64, TransactionOutpoint)>,
+    funded: &BTreeSet<u64>,
+    ready: &[u64],
+    room: Option<u64>,
+    claimed: impl FnOnce(TransactionOutpoint) -> io::Result<Vec<bool>>,
+) -> Option<u64> {
+    let (sequence, point) = candidate?;
+    if room? == 0 || !funded.contains(&sequence) || !ready.contains(&sequence) {
+        return None;
+    }
+    (claimed(point).ok()?.as_slice() == [false]).then_some(sequence)
 }
 
 impl Forecast {
@@ -260,7 +298,10 @@ impl Forecast {
         let visible = self.remaining.min(unclaimed.len() as u64);
         let room = attempt.inventory.prepared.as_ref();
         let supported = room.as_ref().ok().and_then(|plan| {
-            projected_room(&unclaimed, &plan.sequences, plan.additional, self.remaining, self.pairs.truncated)
+            projected_room(&unclaimed, &plan.sequences, plan.additional, self.remaining, !covers_prepared(self.pairs.first_unchecked, &plan.sequences))
+        });
+        let direct = room.as_ref().ok().and_then(|plan| {
+            direct_ready(self.next_direct, &unclaimed, &plan.sequences, supported, |point| attempt.claimed_inputs(&[point]))
         });
         let missing = attempt.inventory.confirmation.zip(supported)
             .map(|((depth, _), count)| u64::from(depth).saturating_sub(count));
@@ -271,7 +312,7 @@ impl Forecast {
              reviewBytes={} leaseBytes={} workMaterialCap={} proposed={} expiresExclusive={} afterCurrentAtQuote={} \
              laterVisibleFeePairs={} probes={} partialScan={} newConfirmationDepthAndWorkLe={:?} newDepthWithoutVisibleFees={:?} \
              priorDemand={:?} priorDepthWithoutVisibleFees={:?} sameLeaseRoomAtQuote={:?} preparedWithFees={:?} \
-             newDepthBeyondPrepared={:?} terminalFundingProven=false. No future payment or capacity reserved. \
+             newDepthBeyondPrepared={:?} explicitCarrierSequenceAtQuote={:?} terminalFundingProven=false. No future payment or capacity reserved. \
              Recheck each actual quote, roles, carrier, funding, Work and selected history.",
             r.offer,
             r.parent,
@@ -289,14 +330,15 @@ impl Forecast {
             self.remaining,
             visible,
             self.pairs.probes,
-            self.pairs.truncated,
+            self.pairs.first_unchecked.is_some(),
             attempt.inventory.confirmation,
             uncovered,
             demand.map(|d| (d.job.claim, d.selected, d.depth, d.work_le)),
             prior_uncovered,
             room,
             supported,
-            missing
+            missing,
+            direct
         );
     }
 }
@@ -304,6 +346,30 @@ impl Forecast {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partial_fee_scan_only_invalidates_the_unread_horizon() {
+        assert!(covers_prepared(Some(9), &[7, 8]));
+        assert!(!covers_prepared(Some(8), &[7, 8]));
+        assert!(covers_prepared(Some(7), &[]));
+        assert!(!covers_prepared(Some(7), &[8]));
+        assert!(covers_prepared(None, &[u64::MAX]));
+    }
+
+    #[test]
+    fn direct_carrier_needs_the_same_ready_sequence_and_unclaimed_input() {
+        let candidate = Some((7, pair(1).0));
+        let funded = BTreeSet::from([7, 8]);
+        let free = |_| Ok(vec![false]);
+        assert_eq!(direct_ready(candidate, &funded, &[7], Some(1), free), Some(7));
+        assert_eq!(direct_ready(candidate, &funded, &[8], Some(1), free), None);
+        assert_eq!(direct_ready(candidate, &funded, &[7], Some(0), free), None);
+        assert_eq!(direct_ready(candidate, &BTreeSet::new(), &[7], Some(1), free), None);
+        assert_eq!(direct_ready(candidate, &funded, &[7], Some(1), |_| Ok(vec![true])), None);
+        assert_eq!(direct_ready(candidate, &funded, &[7], Some(1), |_| Ok(vec![])), None);
+        assert_eq!(direct_ready(candidate, &funded, &[7], None, free), None);
+        assert_eq!(direct_ready(candidate, &funded, &[7], Some(1), |_| Err(bad("read failed"))), None);
+    }
 
     #[test]
     fn prepared_room_is_joined_to_unclaimed_fee_pairs_by_exact_sequence() {
@@ -344,18 +410,18 @@ mod tests {
         .unwrap();
         assert_eq!(pairs.visible, BTreeMap::from([(2, pair(2)), (5, pair(5))]));
         assert_eq!(pairs.probes, 8);
-        assert!(!pairs.truncated);
+        assert!(pairs.first_unchecked.is_none());
     }
 
     #[test]
     fn finite_horizon_distinguishes_end_from_partial_and_read_failure() {
         let end = scan(6..6, 1, |_| unreachable!(), |_, _| unreachable!()).unwrap();
-        assert!(!end.truncated && end.visible.is_empty());
+        assert!(end.first_unchecked.is_none() && end.visible.is_empty());
         let miss = scan(0..100, 4, |_| Ok(false), |_, _| Ok(None)).unwrap();
-        assert!(miss.truncated && miss.visible.is_empty());
+        assert!(miss.first_unchecked == Some(4) && miss.visible.is_empty());
         assert_eq!(miss.probes, MAX_PROBES);
         let exact = scan(0..MAX_PROBES as u64, 1, |_| Ok(true), |_, _| unreachable!()).unwrap();
-        assert!(!exact.truncated);
+        assert!(exact.first_unchecked.is_none());
         assert!(scan(0..2, 1, |_| Ok(false), |_, _| Err(io::ErrorKind::WouldBlock.into())).is_err());
     }
 }

@@ -700,7 +700,7 @@ impl JobSource {
                     // A later sequence's missing input cannot veto a real, independent
                     // Job. The current quote, payer and all native holds are mandatory.
                     let forecast = funding.as_deref().map(|payer| {
-                        self.forecast(params, native, &candidate, authority, daa, &message, payer)
+                        self.forecast(params, native, &candidate, authority, daa, &message, payer, protected)
                     });
                     if let Some(payer) = &funding { payer.recheck(native, &candidate.offer)?; }
                     match resources::acquire(root, params, native, tip, epoch, authority.id(), &candidate, funding.as_deref(), daa) {

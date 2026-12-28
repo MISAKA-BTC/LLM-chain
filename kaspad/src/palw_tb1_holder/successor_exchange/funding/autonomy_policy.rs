@@ -597,12 +597,16 @@ impl Policy {
     /// Quote two disjoint actions against the same cumulative budget without
     /// creating the future payment. Publication earmarks its capacity.
     pub(super) fn check_enrollment_pair(&self, join:&Reservation, key:&Reservation) -> io::Result<()> {
-        if join.action==key.action || join.sources.len()!=1 || key.sources.len()!=1 || join.sources==key.sources {
-            return Err(invalid("ROLE consent and the successor key require separate fee inputs"));
+        self.check_independent_pair(join, key)
+    }
+
+    fn check_independent_pair(&self, current: &Reservation, next: &Reservation) -> io::Result<()> {
+        if current.action == next.action || current.sources.len() != 1 || next.sources.len() != 1 || current.sources == next.sources {
+            return Err(invalid("two independent actions require separate fee inputs"));
         }
-        self.check_new(join)?;
-        self.check_new(key)?;
-        self.check_budget([join,key].into_iter())
+        self.check_new(current)?;
+        self.check_new(next)?;
+        self.check_budget([current, next].into_iter())
     }
 
     /// A completed group must already have a reservation for each exact action.
@@ -1766,6 +1770,32 @@ mod tests {
         assert_eq!(restored.reserved_fees, 150);
         let winner = Hash64::from_u64_word(if a { 41 } else { 42 });
         assert!(restored.reservations.values().all(|r| r.binding == winner));
+    }
+
+    #[test]
+    fn projected_next_carrier_uses_a_separate_source_and_remaining_joint_authority() {
+        let (_, _, terms) = fixture();
+        let mut policy = Policy {
+            journal: Default::default(), continuation: None, terms, id: Hash64::from_u64_word(42),
+            reservations: BTreeMap::new(), reserved_sources: HashMap::new(),
+            reserved_fees: 0, reserved_input: 0, signed_bytes: 0, income: Default::default(), change: Default::default(),
+        };
+        let (mut current, mut next) = (record(1), record(2));
+        current.fee_sompi = 50;
+        next.fee_sompi = 50;
+        assert!(policy.direct_job_roots(next.action).unwrap().any(|p| p == next.sources[0]));
+        policy.terms.maximum_total_fees_sompi = 100;
+        assert!(policy.direct_job_pair_fits(&current, &next));
+        assert!(!policy.direct_job_pair_fits(&current, &current));
+        policy.terms.maximum_total_fees_sompi = 99;
+        assert!(!policy.direct_job_pair_fits(&current, &next));
+        policy.terms.maximum_total_fees_sompi = 100;
+        next.source_class = SourceClass::EarnedServiceIncome;
+        assert!(!policy.direct_job_pair_fits(&current, &next));
+        next.source_class = SourceClass::SpendableNative;
+        next.sources.clone_from(&current.sources);
+        assert!(!policy.direct_job_pair_fits(&current, &next));
+        assert!(policy.reserved_sources.is_empty() && policy.reservations.is_empty());
     }
 
     #[test]

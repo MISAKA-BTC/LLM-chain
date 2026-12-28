@@ -158,3 +158,26 @@ impl Policy {
         self.reserve_one(root, config, join, key)
     }
 }
+
+// A lookahead must not advance income discovery or install a future
+// continuation grant. Only explicitly delegated, unspent roots are probed.
+impl Policy {
+    pub(in crate::palw_tb1_holder::successor_exchange::funding) fn direct_job_roots(
+        &self, action: Hash64,
+    ) -> io::Result<impl Iterator<Item = TransactionOutpoint> + '_> {
+        if self.has_continuation() || self.has_reservation(action)
+            || self.journal.job_holds.contains_key(&action)
+            || self.journal.key_holds.contains_key(&action)
+            || self.journal.key_pool.is_key_action(action)
+        {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(self.terms.authorized_sources.iter().copied())
+    }
+
+    pub(in crate::palw_tb1_holder::successor_exchange::funding) fn direct_job_pair_fits(
+        &self, current: &Reservation, next: &Reservation,
+    ) -> bool {
+        next.source_class == SourceClass::SpendableNative && self.check_independent_pair(current, next).is_ok()
+    }
+}
