@@ -135,6 +135,7 @@ async fn assemble_stages(
     if !(2..=MAX_ORIGINALS).contains(&stages.len()) {
         return Err(error("signed EXEC packet count exceeds the supported range"));
     }
+    let publication = super::first_exec::Publication::begin(node, tip).await?;
     let (view, head) = selected_carriage(node, tip).await?;
     use super::grant_book::Mode;
     let mode = grant.map(watch::AssemblyGrant::inventory_mode).transpose()?.unwrap_or(Mode::Fresh);
@@ -155,7 +156,9 @@ async fn assemble_stages(
     if view.state.bond(&PalwBondKeyV2(fee.point)).is_some() || view.state.qf1_supplier_input_reserved(fee.point) {
         return Err(error("shared EXEC requires a dedicated producer fee output"));
     }
-    let reviewed = if fresh || super::first_exec::configured(&node.params) {
+    let reviewed = if fresh || super::first_exec::configured(&node.params)
+        || super::first_exec::current_registered(&node.params, head.daa_score)
+    {
         let observed = super::worker_view(node).await?;
         let Some(candidate) = super::exec_candidate(node, &head, &fee, &observed).await? else {
             if fresh { return Ok(Assembly::Wait("synchronized_candidate_required")); }
@@ -212,7 +215,8 @@ async fn assemble_stages(
         }
     }
 
-    if fresh { check_program_witnesses(&programs, &groups)?; }
+    let review_registration = fresh || super::first_exec::current_registered(&node.params, daa);
+    if review_registration { check_program_witnesses(&programs, &groups)?; }
     let first = &drafts[0];
     let epoch = view.state.tb1_common_prepared_epoch(first.preparation).map_err(error)?
         .ok_or_else(|| error("shared EXEC requires the selected common PREPARED assignment"))?;
@@ -265,7 +269,7 @@ async fn assemble_stages(
         if row.deferred_award.is_none() || !row.ticket_qualified_panel {
             return Err(error("shared EXEC registration lacks deadline calendar terms"));
         }
-        if fresh {
+        if review_registration {
             let post = row.post_final.ok_or_else(|| error("shared EXEC lacks funded PostFinal terms"))?;
             if !timely_panel(daa, rounds.panel().release_from_daa, row.deadline_exclusive_daa, post.last_final_daa) {
                 return Err(error("shared EXEC exceeds its signed PANEL or PostFinal window"));
@@ -362,6 +366,7 @@ async fn assemble_stages(
             }
         }
     }
+    publication.check(node, &head).await?;
     let payload_id = signing_journal::digest(&payload)?;
     let terms = (tip, view.parent, view.committed_root, blue, daa, payload_id,
         fee.accepting_daa, fee.approved_fee_cap(), &fee.output, grants);

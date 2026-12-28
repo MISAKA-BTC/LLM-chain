@@ -60,6 +60,18 @@ struct Amounts {
     auction_close: Option<AuctionClose>,
 }
 
+impl Amounts {
+    fn adjust_hold(&self, wallet: &mut u128) -> Option<()> {
+        *wallet = wallet.checked_add(self.released.unwrap_or(0))?.checked_sub(self.reserved_atoms.unwrap_or(0))?;
+        // The residual is credited after the full reservation
+        // debit in this action, not before the funding check.
+        if let Some(returned) = self.prevention.and_then(|r| r.returned_atoms) {
+            *wallet = wallet.checked_add(returned)?;
+        }
+        Some(())
+    }
+}
+
 struct AuctionClose {
     transaction: Hash64,
     nonce: u64,
@@ -120,37 +132,20 @@ impl AssetRows {
         let action = ActionRows::read(state, signer, order)?;
         let mut foreign = foreign.clone();
         let movement = matches!(order.side, Side::Transfer { .. } | Side::TransferFrom { .. } | Side::Approve { .. });
-        foreign.conflict |= movement && foreign.positions.overlaps(signer, candidates);
+        foreign.conflict |= movement && (foreign.has_sells() || foreign.positions.overlaps(signer, candidates));
+        // When the complete set of payers can be read, require the joint
+        // replay. A failed seller debit must never fall back to a local delta.
+        let shared = (movement && foreign.conflict)
+            .then(|| foreign.positions.read(state, signer, order, candidates))
+            .flatten();
         let balances = (movement && !foreign.conflict).then(|| Balances::read(state, signer, candidates)).flatten();
-        let shared = foreign.conflict.then(|| foreign.positions.read(state, signer, order, candidates)).flatten();
-        // A shared replay also needs the original sell and both sides of
-        // its fills. Do not expand the book for an incomplete payer set.
-        let all = (balances.is_some() || shared.is_some()).then(|| foreign.orders(candidates)).flatten();
-        let mut book = Book::read(state, profile, all.as_ref().unwrap_or(candidates), all.is_some());
+        let all = if shared.is_some() {
+            Some(foreign.positions.orders())
+        } else {
+            balances.as_ref().and_then(|_| foreign.orders(candidates))
+        };
+        let book = Book::read(state, profile, all.as_ref().unwrap_or(candidates), all.is_some());
         let point = state.last_point().ok_or_else(|| std::io::Error::other("missing POSITION checkpoint"))?;
-        if (balances.is_some() || shared.is_some())
-            && let Some(profile) = profile
-            && let Some(keys) = foreign.maker_keys(candidates, &book, point.block)
-        {
-            let mut budget = book.0.values().fold(2 * MAX_TRANSFERS, |left, row| {
-                left.saturating_sub(row["tradeLinks"].as_array().map_or(0, Vec::len))
-            });
-            for id in keys {
-                if budget == 0 || book.0.contains_key(&id) {
-                    break;
-                }
-                let Ok(mut row) = state.checked_auction_order(profile, id) else { break };
-                if row["owner"] != json!(signer) || row["buy"] != true {
-                    break;
-                }
-                book::retain_links(&mut row, &mut budget);
-                if row.get("tradeLinks").is_none() {
-                    break;
-                }
-                book::compact_fills(&mut row, id);
-                book.0.insert(id, row);
-            }
-        }
         Ok(Self {
             scope: (signer, order, candidates.clone()),
             root: state.state_root(),
@@ -171,15 +166,23 @@ impl AssetRows {
     pub fn read_predecessor(&self, state: &PalwChainStateV2) -> std::io::Result<Self> {
         let (signer, order, candidates) = &self.scope;
         let mut prior = Self::read_with_writers(state, self.profile, *signer, *order, candidates, &self.foreign)?;
-        if (self.balances.is_some() || self.shared.is_some())
-            && let Some(profile) = self.profile
-            && let Some(keys) = self.foreign.maker_keys(candidates, &self.book, self.block)
+        let orders = if self.shared.is_some() {
+            Some(self.foreign.positions.orders())
+        } else {
+            self.balances.as_ref().and_then(|_| self.foreign.orders(candidates))
+        };
+        if let (Some(profile), Some(orders)) = (self.profile, orders)
+            && let Some(keys) = cross::maker_keys(&orders, &self.book, self.block)
         {
             for id in keys {
-                if prior.book.0.contains_key(&id) || !self.book.0.contains_key(&id) {
-                    break;
+                // The buyer may be the recipient or a third payer. Resolve
+                // ownership at both roots before allowing a single credit.
+                let Some(post) = self.book.0.get(&id) else { continue };
+                let Ok(owner) = serde_json::from_value::<Hash64>(post["owner"].clone()) else { continue };
+                if prior.book.0.contains_key(&id) || owner == Hash64::default() {
+                    continue;
                 }
-                let Ok(Some(bid)) = state.checked_resting_bid(profile, order.model, *signer, id) else { break };
+                let Ok(Some(bid)) = state.checked_resting_bid(profile, order.model, owner, id) else { continue };
                 prior.book.0.insert(id, bid);
             }
         }
@@ -237,7 +240,11 @@ impl AssetRows {
         {
             return None;
         }
-        let credits = self.foreign.credits(&self, &after, p);
+        let credits = if self.shared.is_some() || after.shared.is_some() {
+            None
+        } else {
+            self.foreign.credits(&self, &after, p)
+        };
         let overlap = credits.is_none();
         // Neither a shared payer interval nor a resting bid credit can be
         // attributed by comparing the target wallet in isolation.
@@ -315,12 +322,7 @@ impl AssetRows {
             let priority = after.book.0.get(&id)?["priority"].as_u64()?;
             *wallet = wallet.checked_add(credits.before_limit(priority)?)?;
         }
-        *wallet = wallet.checked_add(a.released.unwrap_or(0))?.checked_sub(a.reserved_atoms.unwrap_or(0))?;
-        // The residual is credited after the full reservation
-        // debit in this action, not before the funding check.
-        if let Some(returned) = a.prevention.and_then(|r| r.returned_atoms) {
-            *wallet = wallet.checked_add(returned)?;
-        }
+        a.adjust_hold(wallet)?;
         if a.reserved_sompi.is_some() && a.filled.is_some_and(|n| n != 0) {
             let available = credits.at_placement(id, a.filled?, after.book.taker_only(id, p.accepting))?;
             *wallet = wallet.checked_add(available)?;

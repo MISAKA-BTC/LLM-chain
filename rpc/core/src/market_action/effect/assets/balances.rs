@@ -54,6 +54,10 @@ impl Balances {
         Some(b)
     }
 
+    pub(super) fn nonce(&self, signer: Hash64, payer: Hash64) -> Option<u64> {
+        if payer == signer { Some(self.next) } else { self.other_nonces.get(&payer).copied() }
+    }
+
     pub(super) fn advance(&mut self, signer: Hash64, payer: Hash64, nonce: u64) -> Option<()> {
         let next = if payer == signer { &mut self.next } else { self.other_nonces.get_mut(&payer)? };
         if *next != nonce {

@@ -21,6 +21,10 @@ impl Update {
 #[serde(deny_unknown_fields)]
 struct Observation {
     selected: Option<Acceptance>,
+    // Keep v3/movement-v1 serializations byte-identical until a verified
+    // withdrawal. Retain coordinates only, never the previous balance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    withdrawn: Option<Acceptance>,
 }
 
 // Keep no amounts, URLs, visible rows or transactions. This file is a
@@ -41,7 +45,7 @@ impl Record {
     fn checksum(&self, scope: Hash64) -> Result<Hash64, CliError> {
         if let Some(observation) = self.observation {
             let anchor = self.anchor.ok_or_else(|| error("missing POSITION snapshot"))?;
-            if self.checkpoint.is_some_and(|p| p.anchor() != anchor) || observation.selected.is_some_and(|a| {
+            if self.checkpoint.is_some_and(|p| p.anchor() != anchor) || observation.selected.into_iter().chain(observation.withdrawn).any(|a| {
                 a.source_index == 0 || a.source == Hash64::default() || a.accepting == Hash64::default()
             }) {
                 return Err(error("inconsistent POSITION acceptance record"));
@@ -143,6 +147,11 @@ impl Comparison {
         self.prior.as_ref().and_then(|r| r.observation).map(|o| o.selected)
     }
 
+    pub(super) fn last_withdrawn(&self, selected: Option<Acceptance>, verified: bool) -> Option<Acceptance> {
+        let old = self.prior.as_ref()?.observation?;
+        old.selected.filter(|a| verified && Some(*a) != selected).or(old.withdrawn)
+    }
+
     pub(super) fn commit(
         self, next: Option<Update>, selected: Option<Acceptance>, deliver: impl FnOnce() -> CliResult,
     ) -> CliResult {
@@ -154,7 +163,8 @@ impl Comparison {
         // or forgot it. A broken pipe must not consume a reorg notification.
         deliver()?;
         if next.is_some() {
-            publish(&guard, &self.path, self.scope, next, Some(Observation { selected }))?;
+            let withdrawn = self.last_withdrawn(selected, true);
+            publish(&guard, &self.path, self.scope, next, Some(Observation { selected, withdrawn }))?;
         }
         Ok(())
     }
@@ -196,6 +206,39 @@ mod tests {
         assert_eq!(saved.previous(None), Some((h(2), h(3))));
         assert_eq!(saved.previous_acceptance(), Some(selected));
         assert!(saved.checkpoint().is_none());
+    }
+
+    #[test]
+    fn read_only_receipt_compares_without_creating_or_advancing_a_checkpoint() {
+        use std::os::unix::fs::PermissionsExt;
+        let h = Hash64::from_u64_word;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = dir.path().join("cursor.json");
+        let scope = h(1);
+        let open = || Comparison { path:path.clone(),scope,prior:read::<Record>(&path,4096).unwrap() };
+        let selected = Some(Acceptance { accepting:h(5), source:h(6), source_index:1 });
+        open().commit(None,selected,||Ok(())).unwrap();
+        assert!(!path.exists());
+        open().commit(Some(Update::Movement((h(2),h(3)))),selected,||Ok(())).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let stale = open();
+        for _ in 0..2 {
+            let cursor = open();
+            assert_eq!(cursor.previous_acceptance(),Some(selected));
+            cursor.commit(None,None,||Ok(())).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(),bytes);
+        }
+        open().commit(Some(Update::Movement((h(7),h(8)))),None,||Ok(())).unwrap();
+        assert!(stale.commit(None,None,||panic!("stale receipt was printed")).is_err());
+        assert_eq!(open().previous_acceptance(),Some(None));
+        open().commit(Some(Update::Movement((h(9),h(10)))),None,||Ok(())).unwrap();
+        assert_eq!(open().last_withdrawn(None,true),selected);
+        assert_eq!(open().last_withdrawn(selected,true),selected);
+        let mut record = open().prior.unwrap();
+        record.validate(scope).unwrap();
+        record.observation.as_mut().unwrap().withdrawn = None;
+        assert!(record.validate(scope).is_err());
     }
 
     #[test]

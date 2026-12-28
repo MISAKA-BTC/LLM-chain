@@ -12,7 +12,7 @@ pub struct Receipt {
     pub(in crate::paid_submission::falcon) owner: Hash64,
     #[arg(long)]
     operation: Hash64,
-    /// Compare with the preceding successful read at this endpoint.
+    /// Advance this endpoint's retained comparison after printing the receipt.
     #[arg(long)]
     remember: bool,
 }
@@ -43,7 +43,12 @@ impl Receipt {
         let journal = Journal::resume(&directory, digest(&intent)?)?;
         let ledger = Outbox { directory, intent, journal, resumed:true };
         let intent = &ledger.intent;
-        let slot_verified = intent.slot_hold.map(|_| intent.hold(false).is_ok());
+        let slot_check = || intent.slot_hold.map(|_| {
+            let Ok((owner,key)) = intent.hold_ids() else { return false };
+            let Ok(root) = crate::paid_submission::grant_inventory::root() else { return false };
+            misaka_input_reservations::verify_held(&root,owner.as_bytes(),&[key.as_bytes()]).is_ok()
+        });
+        let slot_verified = slot_check();
         let (raw, recovered) = ledger.read_original()?;
         let binding = ledger.grant(&raw)?;
         let stage = ledger.delivery(binding)?;
@@ -60,11 +65,12 @@ impl Receipt {
             "originalEndpointMatches":destination == intent.endpoint,"submission":stage,"resendAuthorized":false,
             "originalSelectedStillOnChain":on_chain, "recoveredFromLocalCopy":recovered,
             "operationReservationVerified":slot_verified,
+            "comparisonMode":if self.remember {"remember"} else {"read-only"},
             "confirmedPolicyChange":null
         });
         let unchanged = || {
             let (latest, from_copy) = ledger.read_original()?;
-            if latest != raw || from_copy != recovered || ledger.delivery(binding)? != stage
+            if latest != raw || from_copy != recovered || ledger.delivery(binding)? != stage || slot_check() != slot_verified
                 || !node.client.same_read_session(&review.window.session)
             {
                 return Err(error("account transport changed during receipt read"));
@@ -94,9 +100,20 @@ impl Receipt {
                 }
                 // Missing local ownership disables dispatch, but must not
                 // conceal a previous on-chain acceptance or withdrawal.
-                report["feeReservationVerified"] = json!(ledger.reserve_input(tx.inputs[0].previous_outpoint, true).is_ok());
+                let fee_point = tx.inputs[0].previous_outpoint;
+                let scope = digest(intent)?;
+                let fee_check = || crate::paid_submission::grant_inventory::client_held(
+                    intent.genesis, &ledger.directory, "pq-account-v1", intent.slot, scope, [fee_point],
+                ).is_ok();
+                let fee_verified = fee_check();
+                report["feeReservationVerified"] = json!(fee_verified);
                 crate::palw_position::service_acceptance(
-                    node, &ledger.directory, intent.slot, binding, intent.selected, &tx, report, self.remember, unchanged,
+                    node, &ledger.directory, intent.slot, binding, intent.selected, &tx, report, self.remember, || {
+                        if fee_check() != fee_verified {
+                            return Err(error("account fee reservation changed during receipt read"));
+                        }
+                        unchanged()
+                    },
                 ).await
             }
             Kind::Possession => Err(error("possession is local only; use the funded carrier operation")),
@@ -153,7 +170,7 @@ impl Receipt {
                 let id = evm_id(&raw);
                 let scope = digest(&(binding, destination))?;
                 let path = ledger.directory.join(format!("acceptance-{scope}.json"));
-                let previous = if self.remember { read::<Observation>(&path, 4096)? } else { None };
+                let previous = read::<Observation>(&path, 4096)?;
                 if previous.as_ref().is_some_and(|prior| prior.scope != scope) {
                     return Err(error("EVM receipt checkpoint differs from this call"));
                 }
@@ -207,17 +224,22 @@ impl Receipt {
                 report["selectedAcceptance"] = json!(accepted);
                 report["acceptanceComparison"] = json!({"previous":previous.and_then(|p| p.accepted),
                     "lastWithdrawn":next.withdrawn,"status":change});
-                if self.remember {
-                    let mut tmp = tempfile::NamedTempFile::new_in(&ledger.directory).map_err(error)?;
-                    serde_json::to_writer(tmp.as_file_mut(), &next).map_err(error)?;
-                    tmp.as_file().sync_all().map_err(error)?;
-                    tmp.persist(path).map_err(error)?;
-                    guard.sync_all().map_err(error)?;
-                }
-                publish(&report)
+                deliver_observation(&guard, &path, self.remember.then_some(&next), || publish(&report))
             }
         }
     }
+}
+
+// Called under the same directory lock as the read. A failed consumer
+// must not consume the only notification of a withdrawal.
+fn deliver_observation(guard: &File, path: &Path, next: Option<&Observation>, deliver: impl FnOnce() -> CliResult) -> CliResult {
+    let Some(next) = next else { return deliver() };
+    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().ok_or_else(|| error("missing receipt directory"))?).map_err(error)?;
+    serde_json::to_writer(tmp.as_file_mut(), next).map_err(error)?;
+    tmp.as_file().sync_all().map_err(error)?;
+    deliver()?;
+    tmp.persist(path).map_err(error)?;
+    guard.sync_all().map_err(error)
 }
 
 fn migration_receipts(
@@ -435,6 +457,26 @@ mod tests {
         assert!(migration_receipts(&row, &receipt, &id, &call).is_err());
         call.data = &[];
         assert_eq!(migration_receipts(&row, &receipt, &id, &call).unwrap(), json!([]));
+    }
+
+    #[test]
+    fn retained_evm_withdrawal_survives_read_only_checks_and_a_broken_pipe() {
+        let h = Hash64::from_u64_word;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("acceptance.json");
+        let guard = File::open(dir.path()).unwrap();
+        let row = Acceptance {block:h(4),index:3,succeeded:true,gas_used:10};
+        let (saved,_) = advance(h(1),None,Some(row),None,Some(h(6)),None).unwrap();
+        deliver_observation(&guard,&path,Some(&saved),||Ok(())).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let (removed,status) = advance(h(1),read(&path,4096).unwrap(),None,Some(false),None,None).unwrap();
+        assert_eq!(status,"removed");
+        deliver_observation(&guard,&path,None,||Ok(())).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(),bytes);
+        assert!(deliver_observation(&guard,&path,Some(&removed),||Err(error("output closed"))).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(),bytes);
+        deliver_observation(&guard,&path,Some(&removed),||Ok(())).unwrap();
+        assert_eq!(read::<Observation>(&path,4096).unwrap().unwrap().withdrawn,Some(row));
     }
 
     #[test]

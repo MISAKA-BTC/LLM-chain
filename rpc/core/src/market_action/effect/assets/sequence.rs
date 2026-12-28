@@ -47,17 +47,26 @@ impl Packet {
     // The two packets have distinct payers. Two credits may share a wallet.
     // Do not fund a debit from an unordered credit or pick an allowance value
     // from an unordered approval and delegated transfer.
-    fn independent(self, other: Self) -> bool {
+    fn independent(self, id: Hash64, other: Self, other_id: Hash64, trades: &cross::Execution) -> bool {
         let keys = |p: Packet| match p.order.side {
             Side::Transfer { recipient, .. } => Some((Some((p.payer, p.order.bond)), Some(recipient), None)),
             Side::TransferFrom { owner, recipient, .. } => {
                 Some((Some((owner, p.order.bond)), Some(recipient), Some((owner, p.order.bond, p.payer))))
             }
             Side::Approve { spender, .. } => Some((None, None, Some((p.payer, p.order.bond, spender)))),
+            // Treat the entire owner wallet as reserved for book changes.
+            // Another account can also be credited at this taker's slot.
+            Side::Limit { .. } | Side::Cancel { .. } | Side::Replace { .. } => Some((Some((p.payer, None)), None, None)),
             _ => None,
         };
         let (Some((a, dest, allowance)), Some((b, to, approval))) = (keys(self), keys(other)) else { return false };
+        let receives = |source, incoming| match source {
+            Some((owner, None)) => trades.credits_wallet(incoming, owner),
+            _ => false,
+        };
         self.payer != other.payer
+            && !receives(a, other_id)
+            && !receives(b, id)
             && (allowance.is_none() || allowance != approval)
             && (a.is_none() || a != b && a != to.map(|id| (id, None)))
             && (b.is_none() || b != dest.map(|id| (id, None)))
@@ -65,24 +74,15 @@ impl Packet {
 }
 
 impl Positions {
+    // Even a sale by the signer may credit an older bid belonging to
+    // a recipient or a delegated owner. Include it in the slot replay.
+    fn has_ask(&self) -> bool {
+        self.packets.values().any(|p| matches!(p.order.side, Side::Limit { period: CONTINUOUS, buy: false, .. }))
+    }
+
     pub(super) fn overlaps(&self, signer: Hash64, local: &BTreeMap<Hash64, Order>) -> bool {
-        self.packets.values().any(|p| {
-            if p.payer == signer {
-                return false;
-            }
-            match p.order.side {
-                Side::Transfer { .. } | Side::TransferFrom { .. } | Side::Approve { .. } => {
-                    local.values().any(|&o| AssetRows::possible_writer(o, signer, p.order, Some(p.payer)))
-                }
-                // A seller can also receive our transfer or own its source.
-                // Replay the full reservation against that same wallet.
-                Side::Limit { period: CONTINUOUS, buy: false, .. } => local.values().any(|o| match o.side {
-                    Side::Transfer { recipient, .. } => p.payer == recipient,
-                    Side::TransferFrom { owner, recipient, .. } => p.payer == owner || p.payer == recipient,
-                    _ => false,
-                }),
-                _ => false,
-            }
+        self.has_ask() || self.packets.values().any(|p| {
+            p.payer != signer && local.values().any(|&o| AssetRows::possible_writer(o, signer, p.order, Some(p.payer)))
         })
     }
 
@@ -104,18 +104,18 @@ impl Positions {
     fn complete(&self, signer: Hash64, target: Order, local: &BTreeMap<Hash64, Order>) -> bool {
         matches!(target.side, Side::Transfer { .. } | Side::TransferFrom { .. } | Side::Approve { .. })
             && !self.unavailable
-            && self.packets.len() > local.len()
+            && (self.packets.len() > local.len() || self.has_ask())
             && self.packets.len() <= MAX_TRANSFERS
             && local.iter().all(|(id, order)| self.packets.get(id).is_some_and(|p| p.payer == signer && p.order == *order))
             && self.packets.iter().all(|(id, p)| {
                 (p.payer == signer) == local.contains_key(id)
                     && (p.order.model, p.order.genesis) == (target.model, target.genesis)
-                    && (matches!(p.order.side, Side::Transfer { .. } | Side::TransferFrom { .. } | Side::Approve { .. })
-                        || p.payer == signer
-                            && matches!(p.order.side, Side::Limit { .. } | Side::Replace { .. } | Side::Cancel { .. })
-                        || p.payer != signer && p.order.bond.is_none()
-                            && matches!(p.order.side, Side::Limit { period: CONTINUOUS, buy: false, .. }))
+                    && action(p.order.side).is_some()
             })
+    }
+
+    pub(super) fn orders(&self) -> BTreeMap<Hash64, Order> {
+        self.packets.iter().map(|(&id, p)| (id, p.order)).collect()
     }
 
     pub(super) fn read(
@@ -132,7 +132,7 @@ impl Positions {
     // Every packet must have consumed its own unique nonce below. Therefore
     // one payer's nonces also constrain the order of entire, contiguous bodies.
     // Use only these constraints and the parent, never a peer's response order.
-    fn schedule(&self, parent: Hash64, listing: bool) -> Option<Vec<(Hash64, Packet)>> {
+    fn schedule(&self, parent: Hash64, listing: bool, trades: &cross::Execution) -> Option<Vec<(Hash64, Packet)>> {
         // venue::ordered lifts continuous cancellations ahead of all other
         // actions while retaining the original order within each phase.
         let phase = |p: &Packet| !(listing && matches!(p.order.side, Side::Cancel { period: CONTINUOUS, .. }));
@@ -151,12 +151,13 @@ impl Positions {
             return None;
         }
         let mut prior = vec![0u64; sources.len()];
-        for (_, a) in &rows {
-            for (_, b) in &rows {
+        for (a_id, a) in &rows {
+            for (b_id, b) in &rows {
                 if group(a) != group(b)
                     && (phase(a) < phase(b)
                         || phase(a) == phase(b) && a.source == parent
-                        || a.payer == b.payer && action(a.order.side)?.1 < action(b.order.side)?.1)
+                        || a.payer == b.payer && action(a.order.side)?.1 < action(b.order.side)?.1
+                        || trades.priorities.get(a_id).zip(trades.priorities.get(b_id)).is_some_and(|(x, y)| x < y))
                 {
                     prior[sources[&group(b)]] |= 1u64.checked_shl(sources[&group(a)] as u32)?;
                 }
@@ -170,14 +171,14 @@ impl Positions {
                 }
             }
         }
-        for (i, (_, a)) in rows.iter().enumerate() {
+        for (i, (a_id, a)) in rows.iter().enumerate() {
             let x = sources[&group(a)];
             if prior[x] & (1u64 << x) != 0 {
                 return None;
             }
-            for (_, b) in &rows[..i] {
+            for (b_id, b) in &rows[..i] {
                 let y = sources[&group(b)];
-                if x != y && prior[x] & (1u64 << y) == 0 && prior[y] & (1u64 << x) == 0 && !a.independent(*b) {
+                if x != y && prior[x] & (1u64 << y) == 0 && prior[y] & (1u64 << x) == 0 && !a.independent(*a_id, *b, *b_id, trades) {
                     return None;
                 }
             }
@@ -193,7 +194,10 @@ impl AssetRows {
     pub(super) fn replay_shared(&self, after: &Self, point: AssetPoint, pairs: &book::Pairs) -> Option<Amounts> {
         let (signer, target, local) = &self.scope;
         let positions = &self.foreign.positions;
-        if self.foreign != after.foreign || !positions.complete(*signer, *target, local) {
+        if self.foreign != after.foreign
+            || !positions.complete(*signer, *target, local)
+            || !self.foreign.matches_positions(*signer)
+        {
             return None;
         }
         let original = positions.packets.get(&point.transaction)?;
@@ -203,8 +207,20 @@ impl AssetRows {
         let mut balances = self.shared.clone()?;
         let mut result = None;
         let listing = self.profile.is_some_and(|profile| profile.listing.is_some());
-        let mut credits = self.foreign.shared_credits(self, after, point)?;
-        for (id, p) in positions.schedule(self.block, listing)? {
+        let end = after.shared.as_ref()?;
+        let mut foreign = BTreeMap::<Hash64, BTreeMap<Hash64, Order>>::new();
+        for (&id, p) in &positions.packets {
+            if p.payer != *signer {
+                foreign.entry(p.payer).or_default().insert(id, p.order);
+            }
+        }
+        let mut pairs_by_payer = BTreeMap::new();
+        for (&payer, orders) in &foreign {
+            let interval = balances.nonce(*signer, payer)?..end.nonce(*signer, payer)?;
+            pairs_by_payer.insert(payer, book::pairs_for(self, after, point, payer, orders, interval));
+        }
+        let mut trades = cross::Execution::read(&positions.orders(), &self.book, &after.book, self.profile, point.accepting)?;
+        for (id, p) in positions.schedule(self.block, listing, &trades)? {
             balances.advance(*signer, p.payer, action(p.order.side)?.1)?;
             match p.order.side {
                 Side::Transfer { .. } | Side::TransferFrom { .. } | Side::Approve { .. } => {
@@ -216,14 +232,21 @@ impl AssetRows {
                         result = Some(amounts);
                     }
                 }
-                Side::Limit { period: CONTINUOUS, buy: false, .. } if p.payer != *signer => {
-                    credits.apply_sale(id, p.payer, *signer, &mut balances)?;
+                _ => {
+                    let links = if p.payer == *signer { pairs } else { pairs_by_payer.get(&p.payer)? };
+                    let change = self.book.change(&after.book, self.profile, p.payer, p.order, id, point, links)?;
+                    if let Side::Limit { period: CONTINUOUS, buy: false, .. } = p.order.side {
+                        let returned = change.prevention.and_then(|x| x.returned_atoms).unwrap_or(0);
+                        if change.filled?.checked_add(change.held_atoms?)?.checked_add(returned)? != change.reserved_atoms? {
+                            return None;
+                        }
+                    }
+                    change.adjust_hold(balances.wallet(p.payer)?)?;
+                    trades.apply(id, &mut balances)?;
                 }
-                _ if p.payer == *signer => self.apply_book(after, point, pairs, &mut balances, &mut credits, id, p.order)?,
-                _ => return None,
             }
         }
-        (credits.sales_complete() && &balances == after.shared.as_ref()?).then_some(())?;
+        (trades.finished() && &balances == end).then_some(())?;
         result
     }
 }
@@ -257,12 +280,12 @@ mod tests {
         a.packets.insert(h(10), packet(5, 1, 3));
         a.packets.insert(h(11), packet(5, 2, 5));
         a.packets.insert(h(12), packet(6, 1, 4));
-        assert!(a.schedule(h(9), true).is_none());
+        assert!(a.schedule(h(9), true, &cross::Execution::default()).is_none());
         let p = a.packets.get_mut(&h(10)).unwrap();
         p.order.side = Side::Cancel { nonce: 3, target: h(16), period: CONTINUOUS };
-        let ids: Vec<_> = a.schedule(h(6), true).unwrap().into_iter().map(|(id, _)| id).collect();
+        let ids: Vec<_> = a.schedule(h(6), true, &cross::Execution::default()).unwrap().into_iter().map(|(id, _)| id).collect();
         assert_eq!(ids, [h(10), h(12), h(11)]);
-        assert!(a.schedule(h(6), false).is_none());
+        assert!(a.schedule(h(6), false, &cross::Execution::default()).is_none());
     }
 
     #[test]
@@ -272,7 +295,7 @@ mod tests {
             let p = packet(100 + n, 1, n);
             f.record_position(h(n), p.order, Some(p.payer), p.source, 1);
         }
-        assert_eq!(f.positions.schedule(h(101), true).unwrap().len(), MAX_TRANSFERS);
+        assert_eq!(f.positions.schedule(h(101), true, &cross::Execution::default()).unwrap().len(), MAX_TRANSFERS);
         assert!(!f.positions.unavailable);
         let p = packet(200, 1, 100);
         f.record_position(h(200), p.order, Some(p.payer), p.source, 1);

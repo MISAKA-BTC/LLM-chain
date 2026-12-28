@@ -3,6 +3,8 @@
 //! receive its fill later. Only a verified limit priority or two unique
 //! positions in one authenticated body can place that sale before a debit.
 use super::*;
+mod execution;
+pub(super) use execution::Execution;
 use kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::CONTINUOUS;
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -22,15 +24,6 @@ pub(super) struct Credits {
     pending: BTreeMap<u64, u128>,
     last: Option<u64>,
     takers: BTreeMap<u64, Hash64>,
-    // Only for multi-payer replay. The seller's reservation is made in
-    // full before a self-match release or a resting buyer's credit.
-    debits: BTreeMap<Hash64, Sale>,
-}
-
-struct Sale {
-    priority: u64,
-    reserved: u128,
-    returned: u128,
 }
 
 impl Credits {
@@ -67,30 +60,6 @@ impl Credits {
             }
         }
         Some(ready)
-    }
-
-    pub(super) fn apply_sale(
-        &mut self, id: Hash64, seller: Hash64, buyer: Hash64, balances: &mut Balances,
-    ) -> Option<()> {
-        let Sale { priority, reserved, returned } = self.debits.remove(&id)?;
-        if seller == buyer || self.takers.get(&priority) != Some(&id)
-            || self.last.is_some_and(|last| last >= priority)
-            || self.pending.first_key_value().is_some_and(|(&seq, _)| seq < priority)
-        {
-            return None;
-        }
-        self.last = Some(priority);
-        let source = balances.wallet(seller)?;
-        *source = source.checked_sub(reserved)?.checked_add(returned)?;
-        if let Some(atoms) = self.pending.remove(&priority) {
-            let target = balances.wallet(buyer)?;
-            *target = target.checked_add(atoms)?;
-        }
-        Some(())
-    }
-
-    pub(super) fn sales_complete(&self) -> bool {
-        self.debits.is_empty() && self.pending.is_empty()
     }
 
     pub(super) fn has_maker_credits(&self) -> bool {
@@ -163,6 +132,25 @@ fn fills(row: &Value, id: Hash64, block: Option<Hash64>) -> Option<Vec<Fill>> {
     (row["filledLots"] == lots && (row["buy"] == false || row["grossSompi"] == cost)).then_some(links)
 }
 
+// Derive the same bounded set for the accepting history and the prior
+// OPEN lookups. A missing leg must never turn into a partial old-bid credit.
+pub(super) fn maker_keys(
+    orders: &BTreeMap<Hash64, Order>, post: &Book, block: Hash64,
+) -> Option<std::collections::BTreeSet<Hash64>> {
+    let mut keys = std::collections::BTreeSet::new();
+    for (&id, order) in orders {
+        if !matches!(order.side, Side::Limit { period: CONTINUOUS, buy: false, .. }) {
+            continue;
+        }
+        for f in fills(post.0.get(&id)?, id, Some(block))? {
+            if f.taker == id && !orders.contains_key(&f.maker) {
+                keys.insert(f.maker);
+            }
+        }
+    }
+    (orders.len().checked_add(keys.len())? <= MAX_TRANSFERS).then_some(keys)
+}
+
 impl ForeignWriters {
     /// Observe every occurrence of each accepted candidate in authenticated
     /// merge bodies, including the requested transaction and duplicate IDs.
@@ -179,21 +167,8 @@ impl ForeignWriters {
             (Some(Some((a, i))), Some(Some((b, j)))) if a == b && *a != Hash64::default() && *i > 0 && i < j)
     }
 
-    // Discover indexed old bids from incoming sells at the accepting root.
-    // A missing or over-budget row never grants a credit.
-    pub(super) fn maker_keys(&self, local: &BTreeMap<Hash64, Order>, post: &Book, block: Hash64) -> Option<std::collections::BTreeSet<Hash64>> {
-        let mut keys = std::collections::BTreeSet::new();
-        if self.sells.is_empty() {
-            return None;
-        }
-        for &id in self.sells.keys() {
-            for fill in fills(post.0.get(&id)?, id, Some(block))? {
-                if fill.taker == id && !local.contains_key(&fill.maker) {
-                    keys.insert(fill.maker);
-                }
-            }
-        }
-        (!keys.is_empty() && keys.len().checked_add(local.len())?.checked_add(self.sells.len())? <= MAX_TRANSFERS).then_some(keys)
+    pub(super) fn matches_positions(&self, signer: Hash64) -> bool {
+        self.positions.matches_sellers(signer, &self.sells)
     }
 
     /// Call for every canonical foreign occurrence, before excluding any
@@ -218,6 +193,10 @@ impl ForeignWriters {
         }
     }
 
+    pub(super) fn has_sells(&self) -> bool {
+        !self.sells.is_empty()
+    }
+
     pub(super) fn orders(&self, local: &BTreeMap<Hash64, Order>) -> Option<BTreeMap<Hash64, Order>> {
         if self.sells.is_empty() || self.sells.len().checked_add(local.len())? > MAX_TRANSFERS {
             return None;
@@ -235,20 +214,6 @@ impl ForeignWriters {
         if self.conflict {
             return None;
         }
-        self.match_sales(before, after, p, false)
-    }
-
-    // An overlapping writer can be resolved only if every seller is
-    // replayed as a payer. The fill and bid checks below are shared with
-    // the single-account path, including the bound on mirrored links.
-    pub(super) fn shared_credits(&self, before: &AssetRows, after: &AssetRows, p: AssetPoint) -> Option<Credits> {
-        if !self.positions.matches_sellers(before.scope.0, &self.sells) {
-            return None;
-        }
-        self.match_sales(before, after, p, true)
-    }
-
-    fn match_sales(&self, before: &AssetRows, after: &AssetRows, p: AssetPoint, shared: bool) -> Option<Credits> {
         let mut credits = Credits::default();
         if self != &after.foreign
             || self.body_slots.get(&p.transaction).copied().flatten()
@@ -261,7 +226,7 @@ impl ForeignWriters {
         }
         let (signer, _, local) = &before.scope;
         let profile = before.profile?;
-        let balances = if shared { before.shared.as_ref()? } else { before.balances.as_ref()? };
+        let balances = before.balances.as_ref()?;
         if profile.listing.is_none() || local.len().checked_add(self.sells.len())? > MAX_TRANSFERS {
             return None;
         }
@@ -271,7 +236,7 @@ impl ForeignWriters {
         for (&id, &(seller, order)) in &self.sells {
             // A sale by another observed account also changes its own
             // inventory. That debit cannot be dropped from this replay.
-            if local.contains_key(&id) || balances.observes(seller) != shared {
+            if local.contains_key(&id) || balances.observes(seller) {
                 return None;
             }
             let change = before.book.change(&after.book, Some(profile), seller, order, id, p, &book::Pairs::new())?;
@@ -282,14 +247,6 @@ impl ForeignWriters {
             }
             let priority = row["priority"].as_u64()?;
             credits.takers.insert(priority, id);
-            if shared {
-                let reserved = change.reserved_atoms?;
-                let returned = change.prevention.and_then(|x| x.returned_atoms).unwrap_or(0);
-                if change.filled?.checked_add(change.held_atoms?)?.checked_add(returned)? != reserved {
-                    return None;
-                }
-                credits.debits.insert(id, Sale { priority, reserved, returned });
-            }
             for f in links {
                 let buyer = if f.taker == id { f.maker } else { f.taker };
                 if !local.contains_key(&buyer) {

@@ -23,13 +23,23 @@ pub(super) struct AuctionPair {
 // Its key commits the opening packet, its value commits the closing packet.
 // Neither the nonce gap nor a matching account delta can supply either ID.
 pub(super) fn auction_pairs(before: &AssetRows, after: &AssetRows, point: AssetPoint) -> Pairs {
+    let (payer, _, candidates) = &before.scope;
+    pairs_for(before, after, point, *payer, candidates, before.action.next..after.action.next)
+}
+
+pub(super) fn pairs_for(
+    before: &AssetRows,
+    after: &AssetRows,
+    point: AssetPoint,
+    payer: Hash64,
+    candidates: &BTreeMap<Hash64, Order>,
+    interval: std::ops::Range<u64>,
+) -> Pairs {
     use kaspa_consensus_core::palw_model_market_v1::moe3::auction::listing::ROUNDS;
     use kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::ROUND_BASE;
     let mut pairs = Pairs::new();
     let Some(profile) = before.profile else { return pairs };
     let Some(policy) = profile.listing else { return pairs };
-    let (payer, _, candidates) = &before.scope;
-    let interval = before.action.next..after.action.next;
     let unique = |nonce| {
         interval.contains(&nonce)
             && candidates.values().filter(|order| action(order.side).is_some_and(|(_, n, _)| n == nonce)).count() == 1
@@ -78,7 +88,7 @@ pub(super) fn auction_pairs(before: &AssetRows, after: &AssetRows, point: AssetP
         {
             continue;
         }
-        let Ok(held) = limit(*payer, buy, lots, tick).reservation(profile.rules()) else { continue };
+        let Ok(held) = limit(payer, buy, lots, tick).reservation(profile.rules()) else { continue };
         if buy && open.side.deposit().map(|v| v.0) != Some(held.sompi) {
             continue;
         }
@@ -124,6 +134,27 @@ impl Book {
                     if keep_links && new == Some(key) {
                         retain_links(&mut row, &mut link_budget);
                     }
+                    compact_fills(&mut row, key);
+                    rows.0.insert(key, row);
+                }
+            }
+        }
+        // A new ask can fill an older bid whose owner is also moving
+        // POSITION in this group. Fetch the authenticated maker by its
+        // exact ID. Its prior cumulative lots are never a new credit.
+        if keep_links
+            && let Some(point) = state.last_point()
+            && let Some(older) = cross::maker_keys(candidates, &rows, point.block)
+        {
+            for key in older {
+                if link_budget == 0 {
+                    break;
+                }
+                if rows.0.contains_key(&key) {
+                    continue;
+                }
+                if let Ok(mut row) = state.checked_auction_order(profile, key) {
+                    retain_links(&mut row, &mut link_budget);
                     compact_fills(&mut row, key);
                     rows.0.insert(key, row);
                 }
