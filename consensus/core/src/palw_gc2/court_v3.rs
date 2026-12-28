@@ -114,6 +114,17 @@ impl Limits {
             .and_then(|n| n.checked_add(self.live_case_bytes.checked_mul(k)?))
             .ok_or_else(invalid)
     }
+    /// An outer rejection bound, never an inferred publication. Callers
+    /// still need the original, potentially earlier, case-specific window.
+    pub(crate) fn within_outer_bound(self, ms: u64, first_notice: bool) -> io::Result<bool> {
+        let latest = self.publication_ms.checked_add(NOTICE).ok_or_else(invalid)?;
+        let last = if first_notice {
+            latest
+        } else {
+            latest.checked_add(self.upload_span()?).and_then(|n| n.checked_add(JUDGMENT + INCLUSION)).ok_or_else(invalid)?
+        };
+        Ok(last < self.lock_ms && (self.exec_ms..=last).contains(&ms))
+    }
     pub fn window(self, origin: Position) -> io::Result<Window> {
         if origin.block == Hash64::default() || !(self.exec_ms..=self.publication_ms).contains(&origin.ms) {
             return Err(invalid());

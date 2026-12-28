@@ -73,7 +73,7 @@ pub(in crate::palw_state_v2) fn validate_snapshot(route: &Route) -> io::Result<(
             CLAIM => {
                 let row = borsh::from_slice::<Selected>(raw)?;
                 check_selected(route, id, &row)?;
-                expected_supply += supply::check_snapshot(route, &row, registration(route, row.reservation)?.1.limits.lock_ms)?;
+                expected_supply += supply::check_snapshot(route, &row, registration(route, row.reservation)?.1.limits)?;
                 if !claims.insert(row.reservation) {
                     return Err(invalid());
                 }

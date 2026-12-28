@@ -474,3 +474,17 @@ fn verdict_charge_matches_measured_units_and_never_replaces_delivery() {
     book.releases.get_mut(&case).unwrap().adjudicator = Some(h(100));
     assert!(book.checked_release(case).is_err());
 }
+
+#[test]
+fn the_last_possible_window_is_only_a_rejection_bound_and_cannot_displace_an_earlier_publication() {
+    let limits = limits();
+    let exact = limits.window(pos(301, limits.publication_ms)).unwrap();
+    let earlier = limits.window(pos(300, limits.latest_g14_ms)).unwrap();
+    assert!(limits.within_outer_bound(exact.notice_end, true).unwrap());
+    assert!(!limits.within_outer_bound(exact.notice_end + 1, true).unwrap());
+    assert!(limits.within_outer_bound(exact.resolve_end, false).unwrap());
+    assert!(!limits.within_outer_bound(exact.resolve_end + 1, false).unwrap());
+    assert!(!limits.within_outer_bound(limits.lock_ms, false).unwrap());
+    assert!(limits.within_outer_bound(earlier.resolve_end + 1, false).unwrap());
+    assert_eq!(times().g14.unwrap().resolve_end, earlier.resolve_end);
+}

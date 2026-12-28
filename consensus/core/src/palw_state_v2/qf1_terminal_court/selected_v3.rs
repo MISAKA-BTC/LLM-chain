@@ -118,7 +118,9 @@ impl Selected {
             _ => return Err(invalid()),
         }
         match (self.adverse, adverse) {
-            (None, Some(row)) if row.decision == now.block && now.ms < limits.lock_ms => self.adverse = Some((now, row)),
+            (None, Some(row)) if row.decision == now.block && limits.within_outer_bound(now.ms, false)? => {
+                self.adverse = Some((now, row))
+            }
             (Some((at, row)), Some(expected)) if row == expected && now.follows(at) => {}
             (None, None) => {}
             _ => return Err(invalid()),
@@ -254,7 +256,7 @@ fn check_selected(route: &Route, claim: Hash64, row: &Selected) -> io::Result<()
         || row.locked.is_some_and(|p| {
             p.ms < contract.limits.lock_ms || !p.follows(row.original) || row.missed.is_none_or(|(m, _)| !p.follows(m))
         })
-        || row.adverse.is_some_and(|(at, _)| at.ms >= contract.limits.lock_ms)
+        || row.adverse.is_some_and(|(at, _)| !contract.limits.within_outer_bound(at.ms, false).unwrap_or(false))
         || row.missed.is_some_and(|(at, why)| {
             !at.follows(row.original)
                 || at.ms <= contract.limits.publication_ms
@@ -393,7 +395,7 @@ pub(in crate::palw_state_v2) fn observe(builder: &mut TransitionBuilder<'_>, poi
         };
         let (g, c, a) = facts(route, claim, row.work).map_err(mismatch)?;
         row.advance(now, g, c, a, contract.limits).map_err(mismatch)?;
-        supply::observe(builder, &row, now, contract.limits.lock_ms)?;
+        supply::observe(builder, &row, now, contract.limits)?;
         if before.is_none() {
             builder.write_kernel_row_encoded_v1(TABLE, &key(ISSUED, row.reservation), Some(&claim))?;
         }
@@ -401,6 +403,24 @@ pub(in crate::palw_state_v2) fn observe(builder: &mut TransitionBuilder<'_>, poi
             liability::fixed(&row, &contract.failure, &contract.sources).map_err(mismatch)?;
             builder.write_kernel_row_encoded_v1(TABLE, &key(CLAIM, claim), Some(&row))?;
         }
+    }
+    Ok(())
+}
+
+pub(super) fn check_outer_bound(builder: &TransitionBuilder<'_>, point: &Point, claim: Hash64, first: bool) -> Result<(), Error> {
+    if !protected(&builder.state, claim) {
+        return Ok(());
+    }
+    let bad = || mismatch(invalid());
+    let route = builder.state.kernel_route.as_ref().ok_or_else(bad)?;
+    let row = read::<Selected>(route, CLAIM, claim).map_err(mismatch)?.ok_or_else(bad)?;
+    let (_, contract) = registration(route, row.reservation).map_err(mismatch)?;
+    let accepted =
+        builder.extras.exec_carrier.as_ref().and_then(|v| v.as_ref().ok()).filter(|c| c.block() == point.block).ok_or_else(bad)?;
+    if row.locked.is_some()
+        || !contract.limits.within_outer_bound(accepted.inclusion_window().rate_clock_ms, first).map_err(mismatch)?
+    {
+        return Err(bad());
     }
     Ok(())
 }

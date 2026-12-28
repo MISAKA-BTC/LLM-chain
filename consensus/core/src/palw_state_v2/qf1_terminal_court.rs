@@ -4543,6 +4543,7 @@ pub(super) fn fold_terminal_court(
         _ => None,
     };
     if let Some((claim, first_notice)) = fast_court_target.filter(|_|!minimal_startup) {
+        selected_v3::check_outer_bound(builder,point,claim,first_notice)?;
         super::court6h::check_court_update(builder, point, claim, first_notice)?;
     }
     let model_update = builder.extras.private_common_admission

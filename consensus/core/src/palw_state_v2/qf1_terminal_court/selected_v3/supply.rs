@@ -98,14 +98,23 @@ fn actors<'a>(route: &'a Route, claim: Hash64) -> impl Iterator<Item = io::Resul
         .map(|((_, k), _)| k[72..].try_into().map(Hash64::from_bytes).map_err(|_| invalid()))
 }
 
-fn derive(route: &Route, row: &Selected, actor: Hash64, prior: Option<Duty>, now: Observed, lock: u64) -> io::Result<Duty> {
+fn derive(
+    route: &Route,
+    row: &Selected,
+    actor: Hash64,
+    prior: Option<Duty>,
+    now: Observed,
+    limits: court::Limits,
+) -> io::Result<Duty> {
+    let lock = limits.lock_ms;
     let claim = row.claim;
     let scoped = |tag: &[u8]| [tag, claim.as_byte_slice(), actor.as_byte_slice()].concat();
     let owner: (Hash64, PalwBondKeyV2, u64) = get(route, scoped(REQUEST_SUPPLIER))?.ok_or_else(invalid)?;
     let supplier: SupplierTerms = get(route, public_key(SUPPLIER_TERMS, claim))?.ok_or_else(invalid)?;
     let case: PanelMaterialCase = get(route, material_key(claim, actor))?.ok_or_else(invalid)?;
     let request = prior.map_or(now, |v| v.request);
-    if !request.follows(row.original)
+    if !limits.within_outer_bound(request.ms, true)?
+        || !request.follows(row.original)
         || owner.0 == Hash64::default()
         || (supplier.bond, supplier.lot) != (owner.1, owner.2)
         || supplier.principal == 0
@@ -132,7 +141,13 @@ fn derive(route: &Route, row: &Selected, actor: Hash64, prior: Option<Duty>, now
         (true, None) => None,
         (false, Some(block)) => {
             let at = duty.reply.map_or(now, |r| r.0);
-            if block != at.block || !at.follows(request) || at.daa >= case.deadline || at.ms > lock || block == request.block {
+            if !limits.within_outer_bound(at.ms, false)?
+                || block != at.block
+                || !at.follows(request)
+                || at.daa >= case.deadline
+                || at.ms > lock
+                || block == request.block
+            {
                 return Err(invalid());
             }
             Some((at, charges(route, at)?))
@@ -146,7 +161,7 @@ fn derive(route: &Route, row: &Selected, actor: Hash64, prior: Option<Duty>, now
     Ok(duty)
 }
 
-pub(super) fn observe(builder: &mut TransitionBuilder<'_>, row: &Selected, now: Observed, lock: u64) -> Result<(), Error> {
+pub(super) fn observe(builder: &mut TransitionBuilder<'_>, row: &Selected, now: Observed, limits: court::Limits) -> Result<(), Error> {
     let bad = || mismatch(invalid());
     let route = builder.state.kernel_route.as_ref().ok_or_else(bad)?;
     let list = actors(route, row.claim).collect::<io::Result<Vec<_>>>().map_err(mismatch)?;
@@ -155,7 +170,7 @@ pub(super) fn observe(builder: &mut TransitionBuilder<'_>, row: &Selected, now: 
         let route = builder.state.kernel_route.as_ref().ok_or_else(bad)?;
         let k = index(row.claim, actor);
         let prior = get(route, k.clone()).map_err(mismatch)?;
-        let next = derive(route, row, actor, prior, now, lock).map_err(mismatch)?;
+        let next = derive(route, row, actor, prior, now, limits).map_err(mismatch)?;
         if prior.is_none() && builder.state.qf1_supplier_liability(row.claim) != Some(next.owner) {
             return Err(bad());
         }
@@ -168,13 +183,13 @@ pub(super) fn observe(builder: &mut TransitionBuilder<'_>, row: &Selected, now: 
     Ok(())
 }
 
-pub(super) fn check_snapshot(route: &Route, row: &Selected, lock: u64) -> io::Result<usize> {
+pub(super) fn check_snapshot(route: &Route, row: &Selected, limits: court::Limits) -> io::Result<usize> {
     let mut account = Account::default();
     for actor in actors(route, row.claim) {
         let actor = actor?;
         let duty: Duty = get(route, index(row.claim, actor))?.ok_or_else(invalid)?;
         let now = duty.inconclusive.or(duty.reply.map(|p| p.0)).unwrap_or(duty.request);
-        if derive(route, row, actor, Some(duty), now, lock)? != duty {
+        if derive(route, row, actor, Some(duty), now, limits)? != duty {
             return Err(invalid());
         }
         account.record(actor, duty)?;
@@ -201,7 +216,7 @@ pub(super) fn replay(route: &Route, delta: &PalwStateDeltaV2, now: Observed) -> 
         let Some(claim) = read::<Hash64>(route, ISSUED, reservation)? else { continue };
         let row = read::<Selected>(route, CLAIM, claim)?.ok_or_else(invalid)?;
         let mut account = Account::default();
-        let mut lock = None;
+        let mut limits = None;
         for actor in actors(route, claim) {
             let actor = actor?;
             let k = index(claim, actor);
@@ -225,10 +240,10 @@ pub(super) fn replay(route: &Route, delta: &PalwStateDeltaV2, now: Observed) -> 
                 Some(duty)
             };
             account.record(actor, duty)?;
-            if lock.is_none() {
-                lock = Some(registration(route, reservation)?.1.limits.lock_ms);
+            if limits.is_none() {
+                limits = Some(registration(route, reservation)?.1.limits);
             }
-            if derive(route, &row, actor, prior, now, lock.ok_or_else(invalid)?)? != duty {
+            if derive(route, &row, actor, prior, now, limits.ok_or_else(invalid)?)? != duty {
                 return Err(invalid());
             }
         }
@@ -277,13 +292,13 @@ impl State {
     pub fn gc2_court_material_account_v3(&self, claim: Hash64) -> io::Result<Option<court::MaterialAccount>> {
         let Some(row) = self.gc2_selected_court_v3(claim)? else { return Ok(None) };
         let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
-        let lock = registration(route, row.reservation)?.1.limits.lock_ms;
+        let limits = registration(route, row.reservation)?.1.limits;
         let now = Observed::new(self.last_point().ok_or_else(invalid)?, self)?;
         let mut account = Account::default();
         for actor in actors(route, claim) {
             let actor = actor?;
             let duty: Duty = get(route, index(claim, actor))?.ok_or_else(invalid)?;
-            if derive(route, &row, actor, Some(duty), now, lock)? != duty {
+            if derive(route, &row, actor, Some(duty), now, limits)? != duty {
                 return Err(invalid());
             }
             account.record(actor, duty)?;

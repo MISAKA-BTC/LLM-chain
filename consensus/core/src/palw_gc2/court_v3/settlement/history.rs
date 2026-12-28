@@ -49,7 +49,7 @@ impl Input<'_> {
             || hash(TAG, self.plan)? != s.failure_plan
             || self.point.ms < next.clock
             || next.clock < next.limits.exec_ms
-            || (self.case == Hash64::default() && self.generation != 0)
+            || ((self.case == Hash64::default()) != (self.generation == 0))
             || self.prior.len() != self.sources.len()
             || self.sources.iter().any(|v| !self.prior.contains_key(&v.id))
         {
@@ -211,6 +211,9 @@ mod tests {
         assert!(input(&plan, &p, &prior).derive().is_err());
         prior.insert(id(11), Prior::default());
         let mut selection = input(&plan, &p, &prior);
+        selection.generation = 0;
+        assert!(selection.derive().is_err());
+        selection.generation = 1;
         selection.point = point(p.limits.publication_ms);
         assert!(selection.derive().unwrap().is_none());
         selection.point = point(p.limits.lock_ms);
