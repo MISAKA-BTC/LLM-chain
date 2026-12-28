@@ -323,6 +323,10 @@ pub enum TxRuleError {
     #[error("a kernel route carrier the acceptance gate refuses: {0}")]
     PalwKernelRouteRefused(String),
 
+    /// Local policy only. This can change with the selected parent and is not a peer offence.
+    #[error("T12 enrollment carrier is not eligible at the current selected parent")]
+    T12EnrollmentRefused,
+
     /// **MSK-26A (2026-09 pre-freeze security review): a DNS slashing / precommit evidence whose
     /// attestation signatures do not verify against the accused bond's registered validator key at
     /// this node's tip.** A NODE policy, not a consensus rule: the block-validity own-body genuineness

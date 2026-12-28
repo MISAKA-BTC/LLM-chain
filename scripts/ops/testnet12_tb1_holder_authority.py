@@ -7,7 +7,7 @@ import tempfile
 from smol_admission_carriers import point
 from testnet12_mad2_first_preflight import network_domain
 from testnet12_mad2_payments import canonical, document
-from testnet12_tb1_holder_review import candidate, local, owner_for, PUBLIC, require, review, uint
+from testnet12_tb1_holder_review import candidate, local, owner_for, PUBLIC, require, review, TUNNEL_BONDS, uint
 
 tb = candidate.tb
 DOCS = {"operation-policy": "autonomous-operation-policy-v1.json",
@@ -93,7 +93,40 @@ def reconcile(cli, snapshot, documents, identity, bond, trial, daa):
     return _reconcile_terms(cli, snapshot, documents, identity, bond, trial, daa)
 
 
-def _reconcile_terms(cli, snapshot, documents, identity, bond, trial, daa):
+def check_payer_custody(roster, owners, bond, payer):
+    """Exclude known off-site owner keys. This cannot establish local key possession."""
+    tb.digest(payer, 64)
+    bonds = [row["index"] for row in roster["seats"]]
+    require(len(bonds) == len(TUNNEL_BONDS) == len(owners["candidates"])
+            and all(uint(i) for i in bonds) and set(bonds) == set(TUNNEL_BONDS)
+            and uint(bond) and bond in bonds, "incomplete custody roster")
+    worker = owner_for(roster, owners, bond)["roleCustodian"]
+    for index in bonds:
+        principal = owner_for(roster, owners, index)
+        address = principal["ownerAddressPayload"]
+        tb.digest(address, 64)
+        require(payer != address or principal["ownerCustodian"] == worker,
+                "ordinary fee payer belongs to a remote bond custodian")
+
+
+def check_role_commitment(trial, *, edge_rules=None):
+    """Bind to the caller's release-validated rules. Never guess from the 316 span."""
+    span = tb.uint(trial["serviceSpanDaa"])
+    if edge_rules is None:
+        terms, raw = candidate.role_terms(trial["validFromDaa"], span, trial["ruleId"])
+    else:
+        import testnet12_tb1_edge_fence as edge
+        terms, raw = edge.role_terms(trial["validFromDaa"], edge_rules)
+        require(span == 316 and terms["next_schedule"] == trial["ruleId"]
+                and terms["max_candidates"] == edge.LIMIT, "different EDGE-316 mandate")
+    require(sha256(raw).hexdigest() == trial["roleTermsSha256"]
+            and trial["rolePolicy"] == tb.hash_bytes("MISAKA/TB1/common-role/terms/v1", raw).hex()
+            and terms["exposure_sompi"] == trial["exposureSompi"]
+            and tb.uint(trial["blueStride"]) == 0 and tb.uint(trial["daaStride"]) == span,
+            "service span or exposure differs from the installed ROLE terms")
+
+
+def _reconcile_terms(cli, snapshot, documents, identity, bond, trial, daa, *, edge_rules=None):
     """Shared checks after authenticating either the offline trial or the live G1 terms."""
     require(set(documents) == set(DOCS) and snapshot["configs"]["initial-role-terms.borsh"] == trial["roleTermsSha256"]
             and all(sha256(raw).hexdigest() == snapshot["configs"][DOCS[k]] for k, raw in documents.items()),
@@ -117,6 +150,7 @@ def _reconcile_terms(cli, snapshot, documents, identity, bond, trial, daa):
     # The ordinary fee signer may be independent of both duty principals.
     require(payer["payer"] == payer["change_recipient"] == blake2b(payer_key, key=address_domain).hexdigest(),
             "different operation payer or change recipient")
+    check_payer_custody(roster, owners, bond, payer["payer"])
     check_archives(archive["pairs"], archive["maximum_total_claims"], archive["maximum_live_claims"],
                    archive["maximum_payload_bytes_per_claim"])
     require(all(t["genesis"] == tb.GENESIS for t in (duty, payer, fees, archive))
@@ -131,12 +165,9 @@ def _reconcile_terms(cli, snapshot, documents, identity, bond, trial, daa):
     span = trial.get("serviceSpanDaa", 368)
     service_end, evidence_end = candidate.service_horizon(trial["validFromDaa"], 7, span)
     if "serviceSpanDaa" in trial:
-        terms, raw = candidate.role_terms(trial["validFromDaa"], span, trial["ruleId"])
-        require(sha256(raw).hexdigest() == trial["roleTermsSha256"]
-                and trial["rolePolicy"] == tb.hash_bytes("MISAKA/TB1/common-role/terms/v1", raw).hex()
-                and terms["exposure_sompi"] == trial["exposureSompi"]
-                and tb.uint(trial["blueStride"]) == 0 and tb.uint(trial["daaStride"]) == span,
-                "service span or exposure differs from the installed ROLE terms")
+        check_role_commitment(trial, edge_rules=edge_rules)
+    else:
+        require(edge_rules is None, "EDGE-316 requires an explicit service span")
     require((trial.get("generationSevenServiceEnd"), trial.get("generationSevenEvidenceEnd"))
             == (service_end, evidence_end), "missing or inconsistent seventh generation horizon")
     require(duty["maximum_successor_generations"] >= 6 and duty["maximum_bindings"] >= 6

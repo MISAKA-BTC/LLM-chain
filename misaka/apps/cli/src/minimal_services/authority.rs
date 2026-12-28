@@ -1,6 +1,7 @@
 //! Reviewable preparation and purpose-specific signing of finite local mandates.
 use super::*;
 mod parallel_jobs;
+mod transition;
 use borsh::BorshSerialize;
 use serde::{Serialize,Deserialize,de::DeserializeOwned};
 use misaka_palw_remote::tb1_exposure::{
@@ -23,6 +24,8 @@ pub(crate) enum Kind {
 pub(crate) struct AuthorityArgs {#[command(subcommand)] command:Command}
 #[derive(clap::Subcommand, Debug)]
 enum Command {
+    /// Review or co-sign a T12 G14-only amendment without issuing new spending limits.
+    G14Transition(transition::Args),
     /// Check one independent signed v2 Job and carrier mandate per holder.
     ParallelJobs {
         #[arg(long)] jobs:usize,
@@ -327,7 +330,20 @@ async fn native_job(ctx:&Ctx,offer:&JobOfferV1,keys:Option<&[[u8;2592]]>)->Resul
 fn read_offer(text:Option<&String>)->Result<Option<JobOfferV1>,CliError>{
     text.map(|s|decode::<JobOfferV1>(&hex(&Value::String(s.clone()),kaspa_consensus_core::palw_fast_final600::offer::MAX_BODY_BYTES)?)).transpose()
 }
+fn check_replacement_key(ctx: &Ctx, kind: Kind, draft: &Draft, worker: Option<&[u8; 2592]>) -> Result<(), CliError> {
+    if kind == Kind::DutyKeys && ctx.network == "testnet-12" && ctx.override_params_file.is_some()
+        && ctx.paid_devnet.is_none() && ctx.palw_drill_genesis_salt.is_none()
+    {
+        use kaspa_consensus_core::network::{NetworkId, NetworkType};
+        let (params, _) = crate::wallet::chain_params(ctx, NetworkId::with_suffix(NetworkType::Testnet, 12))?;
+        let terms: schema::duty_keys::DutyKeyPolicyTermsV1 = from(&draft.terms)?;
+        terms.check_replacement(&params, worker).map_err(fail)?;
+    }
+    Ok(())
+}
+
 fn check_duty_context(ctx: &Ctx, kind: Kind, draft: &Draft) -> Result<(), CliError> {
+    check_replacement_key(ctx, kind, draft, None)?;
     if kind == Kind::Tb1Continuation {
         use kaspa_consensus_core::network::{NetworkId, NetworkType};
         let terms: legacy::continuation::ContinuationTermsV1 = from(&draft.terms)?;
@@ -445,6 +461,7 @@ impl PublicDuty {
 
 pub(crate) async fn run(ctx:&Ctx,args:AuthorityArgs)->CliResult{
     match args.command {
+        Command::G14Transition(options) => transition::run(ctx, options),
         Command::ParallelJobs{jobs,sequence,daa,holder,pinned_block,json}=>{
             let report=match pinned_block {
                 None=>parallel_jobs::review(jobs,sequence,daa,&holder,None)?,
@@ -491,6 +508,7 @@ pub(crate) async fn run(ctx:&Ctx,args:AuthorityArgs)->CliResult{
             }
             let keys=key_file.iter().map(|path|misaka_palw_remote::tb1_exposure::common_keys::read_operator_seed(path).map(ValidatorKey::from_seed).map_err(fail)).collect::<Result<Vec<_>,_>>()?;
             let public=keys.iter().map(|k| <[u8;2592]>::try_from(k.public_key()).map_err(fail)).collect::<Result<Vec<_>,_>>()?;check_keys(&d,&public)?;
+            check_replacement_key(ctx, p.kind, &d, public.get(1))?;
             if let Some(offer)=&offer {native_job(ctx,offer,Some(&public)).await?;}
             let signatures=keys.iter().zip(&d.domains).map(|(k,domain)|k.sign_with_context(&d.body,domain)).collect::<Vec<_>>();
             verify(&d,&public,&signatures)?;
@@ -500,6 +518,9 @@ pub(crate) async fn run(ctx:&Ctx,args:AuthorityArgs)->CliResult{
             let duty = PublicDuty::read(ctx, &prepared)?;
             let key = misaka_palw_remote::tb1_exposure::common_keys::read_operator_seed(&key_file)
                 .map(ValidatorKey::from_seed).map_err(fail)?;
+            if role == DutyRole::Worker {
+                check_replacement_key(ctx, Kind::DutyKeys, &duty.0, Some(key.public_key().try_into().map_err(fail)?))?;
+            }
             duty.sign_part(role, &key, &out)?;
             let report = serde_json::json!({
                 "version": 1, "kind": "duty-key-part", "authorityId": duty.0.id, "role": role,

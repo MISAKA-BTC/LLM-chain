@@ -42,6 +42,13 @@ fn claim_name(name: &str) -> Option<Hash64> {
     (claim != Hash64::default() && claim.to_string() == raw).then_some(claim)
 }
 impl Controller {
+    pub(super) fn storage_roots(&self) -> io::Result<Vec<PathBuf>> {
+        let mut roots = vec![self.root.canonicalize()?];
+        for pair in &self.plan.pairs {
+            roots.extend([pair.directory.clone(), pair.backup.clone()]);
+        }
+        Ok(roots)
+    }
     pub(super) fn open(root: &Path, params: &Params) -> io::Result<Option<Self>> {
         let Some(raw) = bounded_packet(&root.join("managed-court-archives-v1.json"), 32 << 10)? else { return Ok(None) };
         let mut plan: Plan = serde_json::from_slice(&raw)?;

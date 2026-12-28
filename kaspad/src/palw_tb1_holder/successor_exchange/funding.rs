@@ -95,6 +95,33 @@ fn check_role_source(native: &dyn ConsensusApi, point: TransactionOutpoint, entr
 }
 
 impl Fees {
+    pub(super) fn t12_standby_policy(&self, duty: Hash64) -> io::Result<(Hash64, HashSet<TransactionOutpoint>)> {
+        if self.role_publication_policies.len() != 1 || !self.role_publication_policies.contains(&duty)
+            || self.split_role || !self.rows.is_empty() || self.minimal_payments.is_some()
+            || !self.resident_job_policies.is_empty() || !self.resident_policies.is_empty()
+            || !self.resident_lease_policies.is_empty() || !self.minimal_randomness_policies.is_empty()
+            || !self.minimal_review_policies.is_empty() || !self.minimal_miner_policies.is_empty()
+            || !self.resident_mining_policies.is_empty()
+        {
+            return Err(invalid("candidate must have a dedicated ROLE-only fee plan"));
+        }
+        let points = self.policy.as_ref().ok_or_else(|| invalid("missing candidate fee policy"))?.t12_standby_sources()?;
+        let payer = kaspa_consensus_core::palw_tb1::common_keys::channel_commitment(self.payer.verification_key.as_ref());
+        Ok((payer, points))
+    }
+
+    pub(super) fn bind_g14(&mut self, params: &kaspa_consensus_core::config::params::Params,
+        worker: &super::duty_keys::Worker) -> io::Result<()> {
+        if let Some(scope) = worker.transition {
+            if !self.role_publication_policies.contains(&worker.id()) || self.split_role {
+                return Err(invalid("G14 change is not bound to the existing public duty payer"));
+            }
+            self.policy.as_mut().ok_or_else(|| invalid("missing G14 fee authority"))?
+                .bind_transition(&self.journal, params, scope, worker.id())?;
+        }
+        Ok(())
+    }
+
     pub fn open(root: &Path, genesis: Hash64, allow_extension: bool, v7: Option<(Hash64, Hash64, Hash64)>) -> io::Result<Option<Self>> {
         Self::open_in(root, root, genesis, allow_extension, v7)
     }

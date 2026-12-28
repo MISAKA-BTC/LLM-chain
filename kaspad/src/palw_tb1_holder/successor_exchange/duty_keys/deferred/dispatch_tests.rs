@@ -90,7 +90,7 @@ fn pending(root: &Path, params: &Params) -> Pending {
     payer.check_params(params).unwrap();
     let worker = Worker {
         root: root.into(), journal: root.into(), params: params.clone(), id: duty.id().unwrap(),
-        terms: duty.clone(), keys, activation: None, intents: Vec::new(), role_cursor: 0,
+        terms: duty.clone(), keys, transition: None, activation: None, intents: Vec::new(), role_cursor: 0,
         role_references: BTreeMap::new(),
     };
     Pending {

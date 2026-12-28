@@ -6410,6 +6410,15 @@ impl VirtualStateProcessor {
             bond_gate.as_ref().map(|gate| &gate.escrow),
             case_source.map(|(parent, state)| (*parent, &***state)),
         )?;
+        kaspa_consensus_core::palw_state_v2::t12_expired::check_local_relay(
+            &self.native_redemption_params_v33,
+            selected_parent,
+            case_source.filter(|(hash, _)| *hash == selected_parent).map(|(_, state)| &***state),
+            virtual_blue_score,
+            virtual_daa_score,
+            &mutable_tx.tx,
+            virtual_utxo_view,
+        )?;
         // **ADR-0152 H-1 (P2-9 review, finding 5):** an H-1 carrier the fold would refuse at the tip
         // is refused here, AFTER the UTXO context, so only a funded, signed carrier costs this node a
         // rehearsal — and the template asks again (`validate_block_template_transaction`).
@@ -7935,13 +7944,15 @@ impl VirtualStateProcessor {
         // Direct callers may supply a typed carriage without the protocol-107
         // receiver's decode lease. Reserve canonical intake and actual schema
         // reconstruction before into_state, then retain its owner to commit.
-        let state = kaspa_consensus_core::palw_native_resource_v1::restore_native_carriage_v1(
+        let state = kaspa_consensus_core::palw_native_resource_v1::restore_peer_snapshot_v1(
+            &self.native_redemption_params_v33,
             pruning_point,
             carriage,
             params,
             flat_check,
             self.palw_uncertified_weightless_at(witness_daa),
             self.palw_canonical_work_daa,
+            |_| Ok(()),
         )
         .map_err(|e| match e {
             kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::Resource(why) => {

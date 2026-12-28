@@ -373,7 +373,9 @@ impl VirtualStateProcessor {
         self.genesis.hash == kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash
             && self.native_redemption_params_v33.palw_tb1_common_roles_active_at(daa)
             && self.native_redemption_params_v33.isolated_gc2_profile_at(daa).is_none()
-            && markerless_role_control(&template.block.transactions)
+            && (markerless_role_control(&template.block.transactions)
+                || kaspa_consensus_core::palw_state_v2::t12_expired::native_enrollment(&self.native_redemption_params_v33, daa)
+                    .is_some_and(|rule| template.block.transactions.iter().any(|tx| rule.recognizes(tx))))
     }
 
     /// Verify KEY06 against its authenticated derivation source and the current admission state.

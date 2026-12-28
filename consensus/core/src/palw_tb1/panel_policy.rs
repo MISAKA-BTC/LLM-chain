@@ -23,6 +23,8 @@ use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
 use sha3::{Digest, Sha3_512};
 use std::io;
 
+pub mod t12_roles;
+
 pub const PANEL_CLOSE_TAG: &[u8; 8] = b"TB1PNC01";
 pub const MAX_ORIGINALS: usize = 16;
 const ASSIGNMENT_BYTES: usize = 64 + SIGNATURE_BYTES;
@@ -135,6 +137,8 @@ pub fn public_panel_policy_by_id(params: &crate::config::params::Params, id: Has
         let local: Option<Tb1PanelPolicy> = None;
         let mut policy = match local {
             Some(policy) => policy,
+            None if params.is_palw_testnet12_genesis()
+                && params.palw_t12_g14_roles.is_some_and(|stage| stage.policy == id) => t12_roles::policy()?,
             None => testnet12_panel_policy()?,
         };
         if params.is_palw_testnet12_genesis() && id == crate::config::params::Params::palw_t12_winner_panel_policy_id() {
@@ -162,6 +166,16 @@ pub(super) fn check_registration_capacity(policy: &Tb1PanelPolicy, policy_id: Op
 /// from the same selected-branch state on replay. A later cut cannot upgrade old work.
 pub fn panel_policy_for_accepted_exec(state: &PalwChainStateV2, close: Hash64, current: Hash64) -> Hash64 {
     use crate::config::params::Params;
+    // Only a new, funded EXEC gets this marker. A PANEL or certificate may
+    // straddle activation. Its roster always follows that original EXEC.
+    let current = if current == t12_roles::policy_id() {
+        if let Some(pinned) = state.tb1_exec_panel_role_policy(close) {
+            return pinned;
+        }
+        Params::palw_t12_winner_panel_policy_id()
+    } else {
+        current
+    };
     if current == Params::palw_t12_winner_panel_policy_id() && state.tb1_winner_close_assignment(close).is_none() {
         Params::palw_t12_public_panel_policy_id_v1()
     } else {

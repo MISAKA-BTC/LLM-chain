@@ -9,6 +9,7 @@ mod group;
 #[path = "reservation_limits.rs"]
 mod reservation_limits;
 use super::{bounded_packet, invalid};
+use misaka_palw_remote::tb1_exposure::resident_authority::g14_transition;
 use borsh::{BorshDeserialize, BorshSerialize};
 use kaspa_consensus_core::{Hash64, config::Config, tx::TransactionOutpoint};
 use kaspa_hashes::Hash;
@@ -82,6 +83,7 @@ fn decode_hex<const N: usize>(raw: &str) -> io::Result<[u8; N]> {
 }
 
 pub(in crate::palw_tb1_holder) struct Policy {
+    transition: Option<g14_transition::Verified>,
     continuation: Option<continuation::Grant>,
     terms: AutonomousOperationPolicyV1,
     id: Hash64,
@@ -127,6 +129,16 @@ impl<'a> PacketCost<'a> {
 }
 
 impl Policy {
+    pub(super) fn t12_standby_sources(&self) -> io::Result<HashSet<TransactionOutpoint>> {
+        if self.terms.service_income.is_some() || self.continuation.is_some() || self.terms.authorized_sources.is_empty() {
+            return Err(invalid("standby requires a finite dedicated source set"));
+        }
+        let mut inputs: HashSet<_> = self.terms.authorized_sources.iter().copied().collect();
+        inputs.extend(self.change.points());
+        inputs.extend(self.reservations.values().flat_map(|row| row.sources.iter().copied()));
+        Ok(inputs)
+    }
+
     pub(in crate::palw_tb1_holder) fn open(
         root: &Path,
         genesis: Hash64,
@@ -152,9 +164,16 @@ impl Policy {
         ml_dsa_87::portable::verify(&key, &body, DOMAIN, &signature)
             .map_err(|_| invalid("autonomous operation policy signature is invalid"))?;
         let id = digest(&[DOMAIN, body.as_slice()].concat());
+        if root.join(g14_transition::FILE).try_exists()? {
+            let retained = bounded_packet(&root.join(format!("autonomous-policy-{id}")), MAX_POLICY_BYTES)?;
+            if retained.as_deref() != Some([body.as_slice(), signature.as_ref()].concat().as_slice()) {
+                return Err(invalid("missing original fee authorization for G14 transition"));
+            }
+        }
         // Canonical body and signature are retained independently of the input filename.
         super::super::retain_once(root, &format!("autonomous-policy-{id}"), &[body.as_slice(), signature.as_ref()].concat())?;
         let mut policy = Self {
+            transition: None,
             continuation: continuation::Grant::open(root, id, &signed.terms, &raw, payer)?,
             terms: signed.terms,
             id,
@@ -202,7 +221,7 @@ impl Policy {
     }
 
     pub(super) fn reserve_resident_group(&mut self, root: &Path, config: &Config, records: Vec<Reservation>) -> io::Result<()> {
-        self.terms.check_params(&config.params)?;
+        self.check_configured(&config.params)?;
         if self.continuation.is_some() || !(3..=4).contains(&records.len()) {
             return Err(invalid("resident group lacks independent fee authority"));
         }
@@ -210,7 +229,7 @@ impl Policy {
     }
 
     pub(super) fn check_booking_group(&self, config: &Config, records: &[Reservation]) -> io::Result<()> {
-        self.terms.check_params(&config.params)?;
+        self.check_configured(&config.params)?;
         if self.continuation.is_some() || !(2..=group::MAX_BOOKING).contains(&records.len())
             || records[0].source_class != SourceClass::SpendableNative
             || records[1..].iter().any(|r| r.source_class != SourceClass::NativeTb1Reservation)
@@ -381,7 +400,7 @@ impl Policy {
         mut cost: PacketCost<'_>,
         spent: &impl Fn(TransactionOutpoint) -> bool,
     ) -> io::Result<Option<(TransactionOutpoint, kaspa_consensus_core::tx::UtxoEntry, SourceClass)>> {
-        self.terms.check_params(&config.params)?;
+        self.check_configured(&config.params)?;
         if self.has_continuation() {
             self.check_continuation_action(action, native.get_virtual_daa_score())?;
         }
@@ -461,11 +480,45 @@ impl Policy {
         self.terms.service_income.is_some()
     }
 
+    pub(super) fn bind_transition(&mut self, root: &Path, params: &kaspa_consensus_core::config::params::Params,
+        scope: g14_transition::Verified, duty: Hash64) -> io::Result<()> {
+        if self.transition.is_some() || self.continuation.is_some() || !scope.permits(params, duty, self.id) {
+            return Err(invalid("changed G14 duty or payer scope"));
+        }
+        let mut prior = params.clone();
+        prior.palw_t12_g14_roles = None;
+        self.terms.check_params(&prior)?;
+        let floor = scope.checkpoint();
+        if self.reservations.len() < floor.actions as usize {
+            return Err(invalid("lost prior fee reservations during G14 transition"));
+        }
+        let mut entries = Vec::new();
+        let mut i = 0;
+        while i < floor.actions {
+            let name = format!("autonomous-reservation-{}-{i}", self.id);
+            let bytes = bounded_packet(&root.join(name), MAX_RESERVATION_BYTES)?
+                .ok_or_else(|| invalid("missing G14 reservation prefix"))?;
+            let records = group::decode(self.id, i as usize, &bytes)?;
+            if records.is_empty() { return Err(invalid("empty G14 reservation group")); }
+            entries.push((i, digest(&bytes)));
+            i = i.checked_add(records.len() as u32).ok_or_else(|| invalid("G14 reservation index overflow"))?;
+        }
+        if i != floor.actions || g14_transition::Checkpoint::digest(&entries)? != floor.prefix {
+            return Err(invalid("G14 transition reservation prefix changed"));
+        }
+        self.transition = Some(scope);
+        Ok(())
+    }
+
     pub(in crate::palw_tb1_holder) fn check_configured(
         &self,
         params: &kaspa_consensus_core::config::params::Params,
     ) -> io::Result<()> {
-        self.terms.check_params(params)
+        match self.transition {
+            Some(scope) if scope.permits(params, scope.duty(), self.id) => Ok(()),
+            Some(_) => Err(invalid("G14 transition no longer matches the live profile")),
+            None => self.terms.check_params(params),
+        }
     }
 
     fn check_reservation(&self, record: &Reservation) -> io::Result<()> {
@@ -494,7 +547,7 @@ impl Policy {
     /// Validate the entire Final before writing its first journal entry.
     /// Existing actions must match exactly and are already in the policy totals.
     pub(super) fn preflight_final(&self, config: &Config, records: &[Reservation]) -> io::Result<()> {
-        self.terms.check_params(&config.params)?;
+        self.check_configured(&config.params)?;
         if records.len() != 3 {
             return Err(invalid("resident Final requires three funded carriers"));
         }
@@ -502,7 +555,7 @@ impl Policy {
     }
 
     pub(super) fn preflight_original(&self, config: &Config, records: &[Reservation]) -> io::Result<()> {
-        self.terms.check_params(&config.params)?;
+        self.check_configured(&config.params)?;
         if records.len() != 4 || records[0].source_class != SourceClass::NativeOriginalReservation
             || records[1..].iter().any(|r| r.source_class == SourceClass::NativeOriginalReservation) {
             return Err(invalid("Original requires its own locked fee and three independent carriers"));
@@ -526,7 +579,7 @@ impl Policy {
     }
 
     pub(in crate::palw_tb1_holder) fn reserve(&mut self, root: &Path, config: &Config, record: Reservation) -> io::Result<()> {
-        self.terms.check_params(&config.params)?;
+        self.check_configured(&config.params)?;
         self.check_continuation_action(record.action, record.admitted_daa)?;
         self.check_reservation(&record)?;
         if let Some(grant) = &self.continuation {
@@ -597,6 +650,7 @@ pub(super) fn priced_reservation(
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod g14;
 
     fn fixture() -> (Config, ml_dsa_87::MLDSA87KeyPair, AutonomousOperationPolicyV1) {
         let config = Config::new(kaspa_consensus_core::config::params::palw_t12_shipped_params());
@@ -1001,6 +1055,7 @@ mod tests {
         let ledger = Ledger(vec![coin(1, 1), coin(2, 13_000_000), coin(3, 10_000_000)]);
         let root = tempfile::tempdir().unwrap();
         let mut policy = Policy {
+            transition: None,
             continuation: None, terms, id: Hash64::from_u64_word(42), reservations: BTreeMap::new(),
             reserved_fees: 0, reserved_input: 0, signed_bytes: 0, income: Default::default(), change: Default::default(),
         };
@@ -1121,6 +1176,7 @@ mod tests {
         terms.authorized_sources.push(point(4));
         terms.maximum_actions = 4;
         let mut policy = Policy {
+            transition: None,
             continuation: None, terms, id: Hash64::from_u64_word(42), reservations: BTreeMap::new(),
             reserved_fees: 0, reserved_input: 0, signed_bytes: 0, income: Default::default(), change: Default::default(),
         };
@@ -1207,6 +1263,7 @@ mod tests {
     fn resident_final_preflight_checks_cumulative_limits_before_any_reservation() {
         let (config, _, terms) = fixture();
         let mut policy = Policy {
+            transition: None,
             continuation: None, terms, id: Hash64::from_u64_word(42), reservations: BTreeMap::new(),
             reserved_fees: 0, reserved_input: 0, signed_bytes: 0, income: Default::default(), change: Default::default(),
         };

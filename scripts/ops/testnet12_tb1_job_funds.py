@@ -68,6 +68,20 @@ def retained_inputs(job, plan, report, daa):
     return dict(terms=terms, outputs=outputs, views=views, daa=daa, protected=set(map(tuple,plan['protected'])))
 
 
+def _retained_source(root):
+    """Bind read-only checkpoints to the reviewed session, independent of the reader argv."""
+    from pathlib import Path
+    import testnet12_tb1_trial_limits as limits
+
+    base = Path(limits.__file__).resolve().parents[3]
+    driver = base / 'driver' / root.parent.name / 'trial.py'
+    if (root == base / root.parent.name / 'isolated-316-2e6e'
+            and root.resolve() == root and driver.resolve() == driver
+            and limits.first_edge316(driver, limits.SINGLE)):
+        return limits.source_commit(driver, limits.SINGLE)
+    return c.provider.COMMIT
+
+
 def first_at_checkpoint(root, path, digest):
     from testnet12_tb1_first_checkpoint import progress, recheck, sha
     checkpoint = recheck(root, progress.read(path, private=True), digest)
@@ -84,7 +98,7 @@ def first_at_checkpoint(root, path, digest):
     require(c.same(job['slot'], 0), 'missing first Job')
     plan = read('setup-wallet/plan.json')
     report = read('setup-wallet/confirmed.json')
-    require(plan['identity']['sourceCommit'] == checkpoint['source'] == c.provider.COMMIT
+    require(plan['identity']['sourceCommit'] == checkpoint['source'] == _retained_source(root)
             and report['status'] == 'CONFIRMED' and all(report[k] is False for k in f.SAFE)
             and report['confirmed']['genesis'] == checkpoint['accepted']['genesis']
             and report['confirmed']['block'] == report['block'] and c.digest64(report['block']),

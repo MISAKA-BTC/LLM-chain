@@ -47,7 +47,7 @@ use kaspa_consensus_core::BlockHash;
 use kaspa_consensus_core::Hash64;
 use kaspa_consensus_core::config::params::ForkActivation;
 use kaspa_consensus_core::palw_native_resource_v1::{
-    NativeChainStateV1, NativeStateCarriageV1, retain_native_carriage_decode_with_preflight_error_v1,
+    NativeChainStateV1, NativeStateCarriageV1,
 };
 use kaspa_consensus_core::palw_state_v2::{PalwChainStateV2, PalwStateCarriageV2, PalwStateDeltaV2, PalwStateParamsV2};
 use kaspa_database::prelude::CachePolicy;
@@ -1243,7 +1243,8 @@ impl DbPalwStateV2Store {
                 );
             }
         };
-        let mut restored = retain_native_carriage_decode_with_preflight_error_v1(
+        let mut restored = kaspa_consensus_core::palw_state_v2::t12_expired::restore_local_state(
+            self.native39_checkpoint_params.as_deref(),
             block,
             canonical,
             |why| {
@@ -1258,9 +1259,8 @@ impl DbPalwStateV2Store {
                     )),
                 }
             },
-            || {
-                let carriage = borsh::from_slice::<PalwStateCarriageV2>(canonical)
-                    .map_err(|why| StoreError::DataInconsistency(format!("palw v2 {label} does not decode: {why}")))?;
+            |why| StoreError::DataInconsistency(format!("palw v2 {label} does not decode: {why}")),
+            |carriage| {
                 let armed = self.uncertified_weightless_at(&carriage);
                 carriage.into_state_v3(params, Some(root), armed, self.canonical_work_daa).map_err(|why| match why {
                     kaspa_consensus_core::palw_state_v2::PalwStateV2Error::NativeResource(resource) => {

@@ -290,6 +290,10 @@ class InventoryTests(TestCase):
         with patch.object(holder.candidate.review, "sources", return_value=(manifest,roster,fees,owners)), \
                 patch.object(authority, "inspect", side_effect=inspect):
             self.assertEqual(review()["maximumFeePerAction"], 700_000)
+            remote = next(row for row in owners["candidates"] if row["ownerCustodian"] != owner["roleCustodian"])
+            with patch.dict(remote, ownerAddressPayload=payer_address):
+                with self.assertRaisesRegex(ValueError, "remote bond custodian"):
+                    review()
             role = authority.role_scope("12"*64)
             for obj, field, value in [(owner, "ownerKeySha256", "99"*32), (owner, "bondTransactionId", "66"*64),
                                       (payer, "payer", "33"*64), (payer, "change_recipient", "31"*64),
@@ -333,3 +337,63 @@ class InventoryTests(TestCase):
                                       (payer, "maximum_fee_per_action_sompi", 0), (payer, "expires_daa", 2311)]:
                 with patch.dict(obj, {field:value}), self.assertRaises(ValueError):
                     review()
+
+    def test_public_edge_and_legacy_same_span_are_not_interchangeable(self):
+        import testnet12_tb1_edge_fence as edge
+        at, start = 36000, 36001
+        rules = edge.descriptor(at)
+        rule = edge.rule_id(rules)
+        def basis(pair):
+            terms, raw = pair
+            return dict(validFromDaa=start, ruleId=rule, roleTermsSha256=holder.fingerprint(raw),
+                        rolePolicy=tb.hash_bytes("MISAKA/TB1/common-role/terms/v1", raw).hex(),
+                        exposureSompi=terms["exposure_sompi"], serviceSpanDaa=316,
+                        daaStride=316, blueStride=0)
+        modern = basis(edge.role_terms(start, rules))
+        original = basis(holder.candidate.role_terms(start, 316, rule))
+        check = authority.check_role_commitment
+        check(modern, edge_rules=rules)
+        check(original)
+        with self.assertRaises(ValueError):
+            check(original, edge_rules=rules)
+        with self.assertRaises(ValueError):
+            check(modern)
+        with self.assertRaises(ValueError):
+            check(modern, edge_rules=edge.descriptor(at - 1))
+        for field, value in (("ruleId", "01"*64), ("validFromDaa", at - 1),
+                             ("rolePolicy", original["rolePolicy"]), ("blueStride", 1),
+                             ("roleTermsSha256", original["roleTermsSha256"]),
+                             ("exposureSompi", 0), ("serviceSpanDaa", 315), ("daaStride", 315)):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                check(dict(modern, **{field:value}), edge_rules=rules)
+
+    def test_ordinary_payer_custody_matrix(self):
+        _, roster, _, owners = holder.candidate.review.sources()
+        for order in (roster["seats"], list(reversed(roster["seats"]))):
+            mapping = dict(roster, seats=order)
+            for target in owners["candidates"]:
+                bond = target["bondIndex"]
+                # Unrelated payer requires separate native possession and fee checks.
+                authority.check_payer_custody(mapping, owners, bond, "ab"*64)
+                for other in owners["candidates"]:
+                    with self.subTest(worker=bond, principal=other["bondIndex"]):
+                        args = (mapping, owners, bond, other["ownerAddressPayload"])
+                        if target["roleCustodian"] == other["ownerCustodian"]:
+                            authority.check_payer_custody(*args)
+                        else:
+                            with self.assertRaisesRegex(ValueError, "remote bond custodian"):
+                                authority.check_payer_custody(*args)
+
+    def test_custody_checks_entire_owner_set(self):
+        _, roster, _, owners = holder.candidate.review.sources()
+        candidates = owners["candidates"]
+        local = next(row for row in candidates if row["bondIndex"] == 0)
+        address = local["ownerAddressPayload"]
+        for rows in (candidates[:-1], candidates[:-1]+[candidates[0]],
+                     [dict(row, ownerAddressPayload=address) if row != local else row for row in candidates],
+                     [dict(row, ownerAddressPayload="00"*64) if row != local else row for row in candidates]):
+            with self.assertRaises(ValueError):
+                authority.check_payer_custody(roster, dict(owners, candidates=rows), 0, address)
+        for value in ("00"*64, address.upper(), address[:-2]):
+            with self.assertRaises(ValueError):
+                authority.check_payer_custody(roster, owners, 0, value)

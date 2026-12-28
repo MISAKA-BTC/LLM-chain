@@ -9,7 +9,7 @@ mod demand;
 mod restore;
 mod restore_workspace;
 mod retained;
-pub use restore::restore_native_carriage_v1;
+pub use restore::{restore_native_carriage_v1, restore_peer_snapshot_v1};
 /// Reserve the existing audited root serialization scratch for a trusted
 /// canonical frame length. This does not authorize unknown typed decoding.
 pub fn reserve_native_root_workspace_v1(canonical_bytes: u64) -> Result<Option<NativeDemandLeaseV1>, NativeCoverageV1> {

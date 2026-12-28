@@ -61,6 +61,7 @@ impl PaidAction {
 pub(super) struct RoleSelection {
     active: bool,
     has_lifecycle: bool,
+    enrollment: Option<kaspa_consensus_core::palw_state_v2::t12_expired::NativeEnrollment>,
     exclusive: bool,
     booking_parent: Option<Hash64>,
     freeze: Option<FreezeWindow>,
@@ -150,7 +151,28 @@ impl RoleSelection {
         self
     }
 
+    pub(super) fn with_enrollment(mut self, rule: Option<kaspa_consensus_core::palw_state_v2::t12_expired::NativeEnrollment>) -> Self {
+        self.enrollment = rule;
+        self
+    }
+
+    // The registration checks include check_local_relay. For Joint the warm
+    // check also established two qualified cuts and an unused receipt.
+    pub(super) fn prefer_control<E>(
+        &self, rows: &mut [Transaction], results: &mut [Result<u64, E>], parent: &PalwChainStateV2,
+        qualified: Option<Hash64>, routine: impl Fn(&Transaction) -> bool,
+    ) {
+        let Some(rule) = self.enrollment.as_ref() else { return };
+        if !self.active || self.has_lifecycle || self.exclusive { return; }
+        super::t12_priority::prefer(rows, results, |tx| {
+            tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
+                && (rule.recognizes(tx) || qualified.is_some_and(|id| tx.payload.strip_prefix(COMMON_JOINT_TAG) == Some(id.as_byte_slice())))
+                && !self.deferred_at(tx, Some(parent), qualified)
+        }, routine);
+    }
+
     fn requires_singleton(&self, tx: &Transaction) -> bool {
+        if self.enrollment.as_ref().is_some_and(|rule| rule.recognizes(tx)) { return true; }
         if self.booking_parent.is_some() && tx.payload.starts_with(booking::TAG) { return true; }
         common_keys::is_binding(&tx.payload)
             || [
@@ -182,6 +204,9 @@ impl RoleSelection {
     /// Apply on the first selection and every refill. A missing or
     /// unreadable parent defers the control without evicting it on reorg.
     pub(super) fn deferred_at(&self, tx: &Transaction, parent: Option<&PalwChainStateV2>, unpaid_joint: Option<Hash64>) -> bool {
+        if let Some(rule) = self.enrollment.as_ref() && rule.recognizes(tx) {
+            return !self.active || !rule.selectable(tx, parent);
+        }
         if let Some(tip) = self.booking_parent
             && tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
             && let Some(body) = tx.payload.strip_prefix(booking::TAG)

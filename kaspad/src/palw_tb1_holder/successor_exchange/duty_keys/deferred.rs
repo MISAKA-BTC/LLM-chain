@@ -139,7 +139,7 @@ impl Pending {
             terms: terms.clone(),
             id: terms.id()?,
             keys,
-            activation: None,
+            transition: None, activation: None,
             intents: Vec::new(),
             role_cursor: 0,
             role_references: BTreeMap::new(),

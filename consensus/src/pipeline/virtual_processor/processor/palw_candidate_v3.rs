@@ -1731,7 +1731,45 @@ impl VirtualStateProcessor {
                 Err(e) => return Ok(PalwCandidateResultV3::Refused { stage: "MOE3", why: e.to_string() }),
             }
         };
-        let private_qf1_court = if projecting {
+        // This is the same strict pass for a producer's unsaved body and a
+        // stored block. Fee projections must never authorize a ledger update.
+        let t12_enrollment = if projecting {
+            None
+        } else if let Some(rule) = kaspa_consensus_core::palw_state_v2::t12_expired::native_enrollment(
+            &self.native_redemption_params_v33, point.daa_score,
+        ) {
+            use kaspa_consensus_core::{
+                block::Block,
+                palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+                palw_state_v2::t12_expired::EnrollmentFault,
+            };
+            let stored;
+            let candidate = if let Some(input) = template_state.as_ref() {
+                input.candidate
+            } else {
+                let body = self.block_transactions_store.get(header.hash)
+                    .map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable))?;
+                stored = Block::from_arcs(header.clone(), body);
+                &stored
+            };
+            let funding = selected_parent_utxo_view.compose(&ctx.mergeset_diff);
+            match self.with_carrier_history(state, |history| rule.verify(
+                history, &self.native_redemption_params_v33, state, selected_parent, &point, candidate, &transition_extras, &funding,
+            )) {
+                Ok(checked) => checked,
+                Err(EnrollmentFault::Context(c)) => return Err(PalwLocalTransitionFaultV1::Context(c)),
+                Err(EnrollmentFault::Resource(r)) => return Err(PalwLocalTransitionFaultV1::Resource(r)),
+                Err(EnrollmentFault::Refused) => return Ok(PalwCandidateResultV3::Refused {
+                    stage: "TB1 T12 enrollment", why: "invalid recovery carrier or selected history".into(),
+                }),
+            }
+        } else { None };
+        let private_qf1_court = if let Some(checked) = t12_enrollment {
+            if moe3.is_some() || exec_receipt.is_some() {
+                return Ok(PalwCandidateResultV3::Refused { stage: "TB1 T12 enrollment", why: "conflicting terminal update".into() });
+            }
+            Some(kaspa_consensus_core::palw_state_v2::Qf1TerminalUpdate::T12Enrollment(checked))
+        } else if projecting {
             None
         } else if let Some(award) = moe3 {
             if exec_receipt.is_some() {
@@ -1739,7 +1777,9 @@ impl VirtualStateProcessor {
             }
             Some(kaspa_consensus_core::palw_state_v2::Qf1TerminalUpdate::Moe3Award(Box::new(award)))
         } else if let Some((receipt, roots, hex64)) = exec_receipt {
-            Some(kaspa_consensus_core::palw_state_v2::Qf1TerminalUpdate::ExecClose(receipt, roots, hex64))
+            let role_policy = self.native_redemption_params_v33.palw_t12_g14_roles
+                .filter(|stage| header.daa_score >= stage.activation_daa).map(|stage| stage.policy);
+            Some(kaspa_consensus_core::palw_state_v2::Qf1TerminalUpdate::ExecClose(receipt, roots, hex64, role_policy))
         } else {
             let funding = selected_parent_utxo_view.compose(&ctx.mergeset_diff);
             if let Some(input) = template_state.as_ref() {

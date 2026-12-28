@@ -9,6 +9,7 @@ use std::io;
 use kaspa_consensus_core::palw_state_v2::{PalwChainStateV2, fast_cycle::FastCycleLeaseReceipt};
 pub mod legacy;
 pub mod duty_keys;
+pub mod g14_transition;
 fn bad(s:impl std::fmt::Display)->io::Error {io::Error::new(io::ErrorKind::InvalidData,s.to_string())}
 pub fn authority_id(domain:&[u8],body:&[u8])->Hash64 {
     Hash64::from_bytes(*blake2b_simd::blake2b(&[domain,body].concat()).as_array())

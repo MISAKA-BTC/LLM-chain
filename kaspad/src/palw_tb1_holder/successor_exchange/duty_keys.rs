@@ -4,6 +4,7 @@ pub(super) mod deferred;
 mod worker_split;
 mod owner;
 pub(super) use owner::serve_owner;
+use misaka_palw_remote::tb1_exposure::resident_authority::g14_transition;
 use super::{funding::bounded_packet, handover_votes, retain_once};
 use kaspa_consensus_core::{Hash64, api::ConsensusApi, config::params::Params,
     palw_state_v2::PalwChainStateV2,
@@ -53,6 +54,7 @@ pub(super) struct Worker {
     terms: DutyKeyPolicyTermsV1,
     id: Hash64,
     keys: [[u8; 2592]; 2],
+    pub(super) transition: Option<g14_transition::Verified>,
     activation: Option<deferred::Cut>,
     intents: Vec<Intent>,
     pub(super) role_cursor: usize,
@@ -105,13 +107,39 @@ impl Worker {
         let Some(raw) = bounded_packet(&journal.join(DUTY_KEY_POLICY_FILE), 65536)? else { return Ok(None); };
         let signed: SignedDutyKeyPolicyV1 = serde_json::from_slice(&raw)?;
         let keys = signed.verify()?;
+        let id = signed.terms.id()?;
+        let transition = if signed.terms.version == 3 && params.palw_t12_g14_roles.is_some()
+            && signed.terms.consensus_params != params.consensus_params_id()
+        {
+            let raw = bounded_packet(&journal.join(g14_transition::FILE), 1 << 20)?
+                .ok_or_else(|| invalid("G14 change requires consent of incumbent owner, worker and payer"))?;
+            let certificate: g14_transition::Supplement = serde_json::from_slice(&raw)?;
+            let verified = certificate.verify(params, &signed)?;
+            let mut prior = params.clone();
+            prior.palw_t12_g14_roles = None;
+            check_profile(&prior, &signed.terms)?;
+            if !verified.permits(params, id, verified.operation())
+                || bounded_packet(&journal.join("resident-duty-key-authority-v1"), 64)?.as_deref() != Some(id.as_byte_slice())
+            {
+                return Err(invalid("G14 transition requires the original retained duty"));
+            }
+            Some(verified)
+        } else {
+            check_profile(params, &signed.terms)?;
+            None
+        };
+        signed.terms.check_replacement(params, Some(&keys[1]))?;
         let terms = signed.terms;
-        check_profile(params, &terms)?;
-        let id = terms.id()?;
         retain_duty_record(journal, "resident-duty-key-authority-v1", id.as_byte_slice())?;
         let mut me = Self { root: root.into(), journal: journal.into(), params: params.clone(), terms, id, keys,
-            activation: deferred::restored_cut(journal)?, intents: Vec::new(), role_cursor: 0, role_references: BTreeMap::new() };
+            transition, activation: deferred::restored_cut(journal)?, intents: Vec::new(), role_cursor: 0, role_references: BTreeMap::new() };
         me.restore_intents()?;
+        if let Some(scope) = transition {
+            if me.intents.len() < usize::from(scope.checkpoint().bindings) {
+                return Err(invalid("G14 transition lost a signed duty intent"));
+            }
+            retain_duty_record(journal, "resident-g14-transition-id-v1", scope.id().as_byte_slice())?;
+        }
         Ok(Some(me))
     }
     fn restore_intents(&mut self) -> io::Result<()> {
@@ -138,6 +166,14 @@ impl Worker {
         Ok(())
     }
     pub(super) fn id(&self) -> Hash64 { self.id }
+    pub(super) fn t12_standby_keys(&self) -> io::Result<[Hash64; 5]> {
+        if self.terms.version != 3 || !self.edge_binding_allowed(self.terms.not_before_daa) {
+            return Err(invalid("standby requires a public EDGE mandate"));
+        }
+        self.check_staged_custody()?;
+        let [exec, panel, role] = self.terms.channels;
+        Ok([common_keys::channel_commitment(&self.keys[0]), self.endpoint_id(), exec, panel, role])
+    }
     pub(super) fn initial_fee_scope(&self) -> (Hash64, Hash64, Hash64) {
         (self.id(), self.terms.initial_assignment, self.terms.initial_authority)
     }
@@ -161,6 +197,11 @@ impl Worker {
         if !self.staged_duty() { return Ok(()); }
         if isolated_pools || self.activation.is_some() || !mandates.contains(&self.id) {
             return Err(invalid("staged duty requires its own payer mandate without isolated ROLE reserves"));
+        }
+        if let Some(scope) = self.terms.check_replacement(&self.params, Some(&self.keys[1]))?
+            && payer_window.as_ref().is_none_or(|window| window.start > scope.service_from || window.end < scope.service_until)
+        {
+            return Err(invalid("replacement payer does not cover the new service window"));
         }
         if payer_window.is_none_or(|window| {
             window.start.max(self.terms.not_before_daa) >= window.end.min(self.terms.expires_daa)
@@ -199,7 +240,8 @@ impl Worker {
         self.staged_scope(daa) && (self.isolated_generation() || (
             self.terms.version == 3 && self.terms.not_before_daa <= daa
             && Rules::public_edge_active_at(&self.params, self.terms.not_before_daa)
-            && check_profile(&self.params, &self.terms).is_ok()
+            && self.transition.map_or_else(|| check_profile(&self.params, &self.terms).is_ok(),
+                |scope| scope.permits(&self.params, self.id, scope.operation()))
         ))
     }
     fn staged_scope(&self, daa: u64) -> bool {
@@ -766,4 +808,4 @@ impl Worker {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

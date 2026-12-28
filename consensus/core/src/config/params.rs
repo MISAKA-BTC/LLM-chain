@@ -328,6 +328,11 @@ impl CommonDutySettings {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct OverrideParams {
+    /// Select a compiled and independently reviewed release by contract ID.
+    /// The overlay carries no calendar, keys or transaction body for this rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palw_t12_enrollment_id: Option<crate::Hash64>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub palw_common_duty: Option<CommonDutySettings>,
 
@@ -335,6 +340,8 @@ pub struct OverrideParams {
     pub palw_tb1_generation: Option<crate::palw_tb1::common_role::handover::generation::Rules>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub palw_first_lead_t12: Option<crate::palw_bond_budget_v1::first_lead::Testnet12Fence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palw_t12_g14_roles: Option<crate::palw_tb1::panel_policy::t12_roles::Fence>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub palw_t12_model_authority: Option<crate::palw_tb1::mad2_profile::t12::Fence>,
 
@@ -437,6 +444,8 @@ impl From<Params> for OverrideParams {
             palw_tx_profile: p.palw_tx_profile,
             palw_tb1_generation: p.palw_tb1_generation,
             palw_first_lead_t12: p.palw_first_lead_t12,
+            palw_t12_g14_roles: p.palw_t12_g14_roles,
+            palw_t12_enrollment_id: p.palw_t12_enrollment.as_ref().map(|f| f.id()),
             palw_t12_model_authority: p.palw_t12_model_authority,
             palw_mad2_first: p.palw_mad2_first,
             palw_public_court: p.palw_public_court,
@@ -2672,8 +2681,11 @@ pub struct Params {
     pub isolated_gc2: Option<crate::palw_gc2::profile::Gc2Profile>,
     /// Validated public T12 capability, supplied only through explicit adoption.
     pub palw_public_gc2: Option<crate::palw_gc2::profile::Gc2Profile>,
+    /// Separately pinned T12 incident. No generic override or shipped preset selects it.
+    pub palw_t12_enrollment: Option<std::sync::Arc<crate::palw_state_v2::t12_expired::EnrollmentFence>>,
     pub palw_tb1_generation: Option<crate::palw_tb1::common_role::handover::generation::Rules>,
     pub palw_first_lead_t12: Option<crate::palw_bond_budget_v1::first_lead::Testnet12Fence>,
+    pub palw_t12_g14_roles: Option<crate::palw_tb1::panel_policy::t12_roles::Fence>,
     pub palw_t12_model_authority: Option<crate::palw_tb1::mad2_profile::t12::Fence>,
     /// One-time public T12 MAD2 enrollment, enabled only by an adopted descriptor.
     pub palw_mad2_first: Option<crate::palw_tb1::mad2_first::FirstEnrollmentV1>,
@@ -6181,7 +6193,11 @@ impl Params {
             self.palw_full_protocol_v1_fence()
                 .filter(|f| f.is_active(daa_score))
                 .map(|_| if self.is_palw_testnet12_genesis() && self.palw_ticket_qualified_panel_active_at(daa_score) {
-                    Self::palw_t12_winner_panel_policy_id()
+                    if let Some(stage) = self.palw_t12_g14_roles.filter(|s| daa_score >= s.activation_daa) {
+                        stage.policy
+                    } else {
+                        Self::palw_t12_winner_panel_policy_id()
+                    }
                 } else { Self::palw_t12_public_panel_policy_id_v1() })
         })
     }
@@ -7194,7 +7210,16 @@ impl Params {
     }
 
     pub fn override_params(mut self, overrides: OverrideParams) -> Result<Self, String> {
+        if self.palw_t12_enrollment.is_some() {
+            return Err("cannot reconfigure a pinned T12 enrollment".into());
+        }
         let release = overrides.palw_common_duty.and_then(|duty| duty.common_role_release_v2);
+        let enrollment_id = overrides.palw_t12_enrollment_id;
+        let roles = overrides.palw_t12_g14_roles.or(self.palw_t12_g14_roles);
+        if self.palw_t12_g14_roles.is_some() && roles != self.palw_t12_g14_roles {
+            return Err("cannot replace an installed Testnet12 G14 role fence".into());
+        }
+        self.palw_t12_g14_roles = None;
         let authority = overrides.palw_t12_model_authority.or(self.palw_t12_model_authority);
         if self.palw_t12_model_authority.is_some() && authority != self.palw_t12_model_authority {
             return Err("cannot replace an installed T12 model authority fence".into());
@@ -7448,8 +7473,10 @@ impl Params {
             palw_winner_difficulty: overrides.palw_common_duty.map(|p| p.difficulty()).or(self.palw_winner_difficulty),
             palw_exec_schedule: overrides.palw_exec_schedule.or(self.palw_exec_schedule),
             palw_tx_profile: overrides.palw_tx_profile.or(self.palw_tx_profile),
+            palw_t12_enrollment: None,
             palw_tb1_generation: None,
             palw_first_lead_t12: None,
+            palw_t12_g14_roles: None,
             palw_t12_model_authority: None,
             palw_mad2_first: self.palw_mad2_first,
             palw_mad2_first_predecessor: self.palw_mad2_first_predecessor.clone(),
@@ -7715,8 +7742,13 @@ impl Params {
         }
         // A later generation can pin the first Lead profile.
         configured.palw_t12_model_authority = authority;
-        if generation.is_some() || first_lead.is_some() || authority.is_some() {
+        configured.palw_t12_g14_roles = roles;
+        if roles.is_some() || generation.is_some() || first_lead.is_some() || authority.is_some() {
             configured.validate_palw_v2().map_err(|error| error.to_string())?;
+        }
+        if let Some(id) = enrollment_id {
+            return crate::palw_state_v2::t12_expired::apply_release(&configured, id)
+                .map_err(|why|format!("unavailable or inconsistent T12 enrollment release: {why}"));
         }
         Ok(configured)
     }
@@ -8751,8 +8783,10 @@ pub const MAINNET_PARAMS: Params = Params {
     palw_winner_difficulty: None,
     palw_exec_schedule: None,
     palw_tx_profile: None,
+    palw_t12_enrollment: None,
     palw_tb1_generation: None,
     palw_first_lead_t12: None,
+    palw_t12_g14_roles: None,
     palw_t12_model_authority: None,
     palw_mad2_first: None,
     palw_mad2_first_predecessor: None,
@@ -9180,8 +9214,10 @@ pub const TESTNET_PARAMS: Params = Params {
     palw_winner_difficulty: None,
     palw_exec_schedule: None,
     palw_tx_profile: None,
+    palw_t12_enrollment: None,
     palw_tb1_generation: None,
     palw_first_lead_t12: None,
+    palw_t12_g14_roles: None,
     palw_t12_model_authority: None,
     palw_mad2_first: None,
     palw_mad2_first_predecessor: None,
@@ -9591,8 +9627,10 @@ pub const SIMNET_PARAMS: Params = Params {
     palw_winner_difficulty: None,
     palw_exec_schedule: None,
     palw_tx_profile: None,
+    palw_t12_enrollment: None,
     palw_tb1_generation: None,
     palw_first_lead_t12: None,
+    palw_t12_g14_roles: None,
     palw_t12_model_authority: None,
     palw_mad2_first: None,
     palw_mad2_first_predecessor: None,
@@ -15440,8 +15478,10 @@ pub const DEVNET_PARAMS: Params = Params {
     palw_winner_difficulty: None,
     palw_exec_schedule: None,
     palw_tx_profile: None,
+    palw_t12_enrollment: None,
     palw_tb1_generation: None,
     palw_first_lead_t12: None,
+    palw_t12_g14_roles: None,
     palw_t12_model_authority: None,
     palw_mad2_first: None,
     palw_mad2_first_predecessor: None,

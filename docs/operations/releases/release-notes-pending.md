@@ -1,5 +1,13 @@
 # Testnet12 更新記録と次回リリース案
 
+## 12月28日　Testnet-12 TB1 RC6
+
+[配布先](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-tb1-37500-rc6) ・ [参加手順](../../getting-started/run-node.md) ・ [配布物とSHA256](testnet12-linux-x86_64.json)
+
+[ノードとCLIのソース](https://github.com/MISAKA-BTC/LLM-chain/commit/134d2ae407d19554cab1223e64d40a2e7b0b7695) とRC6の設定で、選択DAA 37,500に[TB1復旧契約](../../rfc/0006-tb1-randomness-and-release.md)を発効する構成です。旧契約の期限、証拠、既存の担保責任を維持します。登録・開始の受付はDAA 37,500以上37,516未満です。新しい署名と台帳受理が必要です。
+
+12月28日23:07 JSTの公開4台は従来版で選択DAA 37,295に一致しました。RC6は4台の別ディレクトリに配置し、実行ファイルのSHA256と起動時の設定識別子を確認しました。切替、空DB同期、有償Claim、G14 Finalは未確認です。旧設定の役務委任を再使用しないでください。
+
 ## 12月26日　Testnet-12 EDGE RC5
 
 [配布先](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-edge-36205-rc5) ・ [参加手順](../../getting-started/run-node.md) ・ [配布物とSHA256](testnet12-linux-x86_64.json)

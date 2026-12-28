@@ -7,13 +7,8 @@ use kaspa_consensus_core::{
 /// recovery in the mempool, an expired cohort and an incomplete successor
 /// index cannot supply a replacement schedule.
 pub(super) fn selected_plan(state: &PalwChainStateV2) -> Option<RecoveryPlan> {
-    match state.tb1_current_common_handover().ok()? {
-        Some(round) => {
-            let receipt = state.tb1_common_handover(round).ok()??;
-            (receipt.round() == round).then_some(receipt.plan)
-        }
-        None => Some(state.tb1_common_initial_recovery().ok()??.terms.plan),
-    }
+    use kaspa_consensus_core::palw_tb1::common_role::calendar::SelectedCalendar;
+    Some(SelectedCalendar::current(state).ok()??.plan)
 }
 
 /// A cut that a child would land on is already safe. A cut at or below

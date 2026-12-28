@@ -23,7 +23,17 @@ def successor_windows(continuity):
     return [[156, 162], [panel, 170], [284, 316]]
 
 
+def first_edge316(driver, scope):
+    root = Path(__file__).resolve().parents[3]
+    return scope == SINGLE and Path(driver).resolve() in (
+        root / 'driver/first19/trial.py', root / 'driver/first20/trial.py',
+        root / 'driver/first21/trial.py',
+    )
+
+
 def source_commit(driver, scope):
+    if first_edge316(driver, scope):
+        return '2e6e59fbf58ea170c4cf9b20e6190ce03ac59b40'
     if continuity_candidate(driver, scope):
         return 'a8144cc6ac33ce8b4f04fd805e6e1dee8fe7077c'
     return 'cada65240507aecae911cebb31ca8ae23443291b'
@@ -58,10 +68,11 @@ SETUP_SECONDS, TOTAL_SECONDS = _profile(
 DRIVE_SECONDS = TOTAL_SECONDS - 45
 NATIVE_SOURCE = source_commit(_DRIVER, _SCOPE)
 CONTINUITY_PAIR = continuity_candidate(_DRIVER, _SCOPE)
+FIRST_EDGE316 = first_edge316(_DRIVER, _SCOPE)
 
 
 def calendar_matches(windows, first_window):
-    if type(first_window) is not bool or (CONTINUITY_PAIR and first_window):
+    if type(first_window) is not bool or (CONTINUITY_PAIR and first_window) or (FIRST_EDGE316 and not first_window):
         return False
-    return (windows == successor_windows(CONTINUITY_PAIR)
+    return (windows == successor_windows(CONTINUITY_PAIR or FIRST_EDGE316)
             and all(type(v) is int for pair in windows for v in pair))

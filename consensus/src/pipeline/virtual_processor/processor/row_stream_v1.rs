@@ -52,7 +52,8 @@ impl VirtualStateProcessor {
         }
         let owned = NativeStateCarriageV1::try_from_clone_v1(snapshot).map_err(NativeDecodeErrorV1::Resource)?;
         let _checked = owned
-            .try_restore_checked_v1(
+            .try_restore_peer_snapshot_v1(
+                &self.native_redemption_params_v33,
                 point,
                 params,
                 Some(header.palw_state_root),

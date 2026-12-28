@@ -1,6 +1,8 @@
 //! The lower seat opens each bounded exchange. A receiver may request a
 //! delivery again after restart; custody verifies the original private record.
 mod dealer_routes;
+mod standby;
+mod ingress;
 mod route_progress;
 mod edge_review;
 mod selected_close;
@@ -199,6 +201,7 @@ pub(super) struct Exchange {
     release_exchange: release_packets::Exchange,
     original_release: std::collections::BTreeMap<Hash64, release_packets::Exchange>,
     network: Hash64,
+    enrollment: Option<std::sync::Arc<kaspa_consensus_core::palw_state_v2::t12_expired::EnrollmentFence>>,
     capacity_policy: Option<Hash64>,
     short_freeze_policy: Option<Hash64>,
     authenticated_policy: Option<Hash64>,
@@ -304,13 +307,17 @@ impl Exchange {
             Some(pending) => pending.has_initial_fee_entries()?,
             None => true,
         };
-        let fees = if initial_fees {
+        let mut fees = if initial_fees {
             funding::Fees::open(root, params.genesis.hash,
                 params.isolated_gc2_profile().is_some_and(|p| p.public_activation_id().is_some())
                     || params.isolated_court_schedule_active_at(kaspa_consensus_core::palw_gc2::court_schedule::FROM_DAA), v7)?
         } else {
             None
         };
+        if let Some(worker) = duty_keys.as_ref().filter(|worker| worker.transition.is_some()) {
+            fees.as_mut().ok_or_else(|| io::Error::other("missing incumbent G14 funding"))?
+                .bind_g14(params, worker)?;
+        }
         Ok(Some(Self {
             settings,
             schedule: schedule::Worker::new(params.palw_winner_schedule_policy()),
@@ -342,6 +349,7 @@ impl Exchange {
             release_exchange: Default::default(),
             original_release: Default::default(),
             network: params.genesis.hash,
+            enrollment: params.palw_t12_enrollment.clone(),
             authenticated_policy: params.palw_tb1_stage_capacity_policy().filter(|p| p.short_freeze && p.authenticated_handover).map(|p| p.id()),
             capacity_policy: params.palw_tb1_stage_capacity_policy().map(|p| p.id()),
             short_freeze_policy: params.palw_tb1_stage_capacity_policy().filter(|p| p.short_freeze).map(|p| p.id()),
@@ -759,7 +767,7 @@ impl Exchange {
         }
         if ingress_turn == IngressTurn::Early {
             PollTiming::mark(timing, "early-ingress");
-            match self.ingress_turns.accept_early(self.listener.accept())? {
+            match self.ingress_turns.accept_early(ingress::accept(&self.listener))? {
                 Some((socket, _)) => {
                     let mut stream = TimedStream::new(socket, dealer_routes::SOCKET_TIMEOUT)?;
                     let mut header = [0; 4];
@@ -1048,13 +1056,13 @@ impl Exchange {
         PollTiming::mark(timing, "common-route-selection");
         let mut socket = None;
         let mut can_accept = incoming.is_none();
-        // Try the nonblocking listener at most once after local work. An
+        // Try one bounded drain after local work. An
         // accepted connection uses the sole exchange slot even on failure.
         let mut accept = |next| -> io::Result<bool> {
             if !ingress_turn.accept_after_local(next) || !std::mem::take(&mut can_accept) {
                 return Ok(false);
             }
-            match self.listener.accept() {
+            match ingress::accept(&self.listener) {
                 Ok((s, _)) => { socket = Some(s); Ok(true) }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(false),
                 Err(e) => Err(e),
@@ -1232,8 +1240,7 @@ impl Exchange {
     fn common_channel(&self, native: &dyn ConsensusApi,
         epoch: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch,
         purpose: RecoveryPurpose, seat: usize) -> io::Result<ml_dsa_87::MLDSA87VerificationKey> {
-        use kaspa_consensus_core::{palw_tb1::common_keys::{CommonDutyKeyBinding, channel_commitment},
-            subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
+        use kaspa_consensus_core::{palw_tb1::common_keys::channel_commitment, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
         let commitment = epoch.channels[seat][purpose.ordinal() as usize];
         let cache = format!("channel-{commitment}.pub");
         let read = |name: &str| -> io::Result<Option<[u8; 2592]>> {
@@ -1260,7 +1267,7 @@ impl Exchange {
             return Err(io::Error::other("missing selected TB1 key block"));
         }
         let key = block.transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE)
-            .find_map(|tx| CommonDutyKeyBinding::open_selected_channel(&tx.payload, epoch.assignment, seat as u8, purpose, commitment))
+            .find_map(|tx| epoch.open_selected_channel(self.enrollment.as_deref(), block.hash(), &tx.payload, seat, purpose))
             .ok_or_else(|| io::Error::other("selected TB1 channel opening unavailable"))?;
         retain_once(&self.root, &cache, &key)?;
         Ok(ml_dsa_87::MLDSA87VerificationKey::new(key))

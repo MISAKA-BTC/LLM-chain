@@ -1,6 +1,7 @@
 """Conservative first-Job carrier screen. No generation, signing or ledger writes.
 
-Indices count selected edges from the recovery placement. Court, ROLE and
+Indices count selected edges from the recovery placement (or the first
+selected parent at A for a T12 replacement). Court, ROLE and
 other unavailable indices are supplied by the caller. The screen assumes
 one exclusive carrier per assigned edge, including the three publication
 edges. Passing it is neither a native reservation nor proof of inclusion.
@@ -11,7 +12,8 @@ from testnet12_public_fence_preflight import require, uint
 from testnet12_tb1_ready_room import LOADS
 
 
-def screen(rows, cuts, rates, windows, *, occupied, protected, final_width, role_phases=(), stage_blocks=None):
+def screen(rows, cuts, rates, windows, *, occupied, protected, final_width, role_phases=(), stage_blocks=None,
+           replacement_slots=None):
     """Use only the given fixed closes. Do not search for another origin."""
     names = ('EXEC', 'PANEL')
     require(rows and set(cuts) == set(windows) == set(names) and uint(final_width)
@@ -84,13 +86,33 @@ def screen(rows, cuts, rates, windows, *, occupied, protected, final_width, role
     a, p = (cuts[k][-1] for k in names)
     if a >= p:
         return result('closeOrder')
-    for i, label in ((0,'recovery'), (a,'EXEC'), (p,'PANEL')):
+    # The T12 replacement registers four owners *before* its opening.
+    # Its fixed schedule is supplied independently of carrier availability.
+    # This conservative CLI path observes each receipt's child before the
+    # next submission. The extra edges are not new consensus requirements.
+    fixed = [(a, 'EXEC'), (p, 'PANEL')]
+    if replacement_slots is None:
+        fixed.insert(0, (0, 'recovery'))
+    else:
+        slots = replacement_slots
+        require(isinstance(slots, tuple) and len(slots) == 5 and all(uint(i) and 0 < i < len(rows) for i in slots)
+                and all(x < y for x, y in pairwise(slots)), 'expected four ordered registrations and one opening')
+        start = min(cuts[k][0] for k in names)
+        if (slots[0] < 2 or any(y - x < 2 for x, y in pairwise(slots)) or slots[-1] + 1 >= start
+                or rows[slots[-1]][2] >= rows[0][2] + 16 or rows[slots[-1]][1] > rows[0][1] + 34
+                or rows[start][2] < rows[0][2] + 16):
+            return result('replacementWindow')
+        for i, label in zip(slots, ('seat',)*4 + ('opening',), strict=True):
+            if not free(i):
+                return result('occupied', purpose=label, edge=i)
+            place(i, label)
+    for i, label in fixed:
         if not free(i):
             return result('occupied', purpose=label, edge=i)
         if i and rows[i][2] >= windows[label][0]:
             return result('lateClose', purpose=label, edge=i)
         place(i, label)
-    if take('key', 2, min(cuts[k][0] for k in names), 4) is None:
+    if replacement_slots is None and take('key', 2, min(cuts[k][0] for k in names), 4) is None:
         return result('keyCapacity')
 
     # Allocate fixed-deadline VSS intervals across both lanes, never counting
@@ -105,7 +127,11 @@ def screen(rows, cuts, rates, windows, *, occupied, protected, final_width, role
             return result('stageCapacity', purpose=name, phase=j, first=start+1, last=end,
                           required=need, available=len(staged)-before)
     ready = max(cuts[k][4] for k in names)
-    if take('JointReady', ready + 1, a - 1) is None:
+    joint_end = a - 1
+    if replacement_slots is not None:
+        while joint_end > ready + 1 and rows[joint_end-1][1] + 2 > rows[0][1] + 269:
+            joint_end -= 1
+    if take('JointReady', ready + 1, joint_end) is None:
         return result('jointCapacity')
 
     def publish(name, close, stop):

@@ -1,12 +1,12 @@
 # Markdown一覧
 
-[目的別の入口](../README.md)から公開版の参加手順、設計の正本、開発・運用、検証記録を開けます。下表はGitで追跡する全609件の所在です。仕様の採否・発効は[文書状態](../STATUS.md)、記録の適用範囲は各記録の対象commit・profileで確認してください。
+[目的別の入口](../README.md)から公開版の参加手順、設計の正本、開発・運用、検証記録を開けます。下表はGitで追跡する全611件の所在です。仕様の採否・発効は[文書状態](../STATUS.md)、記録の適用範囲は各記録の対象commit・profileで確認してください。
 
 | 用途 | 件数 |
 | --- | ---: |
 | 参加手順 | 10 |
 | 仕様・採否 | 66 |
-| 開発・運用 | 187 |
+| 開発・運用 | 189 |
 | 検証・履歴 | 346 |
 
 ## ルート直下 (10)
@@ -425,6 +425,7 @@
 | [docs/maintenance/parallel-p2p.md](parallel-p2p.md) | 開発・運用 |
 | [docs/maintenance/t12-autonomy-contract.md](t12-autonomy-contract.md) | 開発・運用 |
 | [docs/maintenance/t12-autonomy-review.md](t12-autonomy-review.md) | 開発・運用 |
+| [docs/maintenance/t12-final-t13-handover-1228.md](t12-final-t13-handover-1228.md) | 開発・運用 |
 | [docs/maintenance/t12-first-final-20261226.md](t12-first-final-20261226.md) | 開発・運用 |
 | [docs/maintenance/t12-pq-crypto-inventory.md](t12-pq-crypto-inventory.md) | 検証・履歴 |
 | [docs/maintenance/t12-tb1-recovery-20261226.md](t12-tb1-recovery-20261226.md) | 開発・運用 |
@@ -455,6 +456,7 @@
 | [docs/maintenance/testnet12-pq-execution-1217.md](testnet12-pq-execution-1217.md) | 検証・履歴 |
 | [docs/maintenance/testnet12-public-cycles-1217.md](testnet12-public-cycles-1217.md) | 検証・履歴 |
 | [docs/maintenance/testnet12-release-checks-1216.md](testnet12-release-checks-1216.md) | 検証・履歴 |
+| [docs/maintenance/testnet12-role-36506.md](testnet12-role-36506.md) | 開発・運用 |
 | [docs/maintenance/testnet12-sessions-1216.md](testnet12-sessions-1216.md) | 検証・履歴 |
 | [docs/operations/README.md](../operations/README.md) | 開発・運用 |
 | [docs/operations/evm/README.md](../operations/evm/README.md) | 開発・運用 |

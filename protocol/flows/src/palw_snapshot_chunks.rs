@@ -464,7 +464,12 @@ fn decode_row_snapshot_with_admission_v1(
     Ok((snapshot, lease))
 }
 
+// Unnegotiated raw envelopes always use the legacy grammar.
 fn decode_snapshot(reader: &mut impl Read, total: u64, complete_material: bool) -> io::Result<Snapshot> {
+    decode_network_snapshot(reader, total, complete_material, SnapshotCodec::default())
+}
+
+fn decode_network_snapshot(reader: &mut impl Read, total: u64, complete_material: bool, codec: SnapshotCodec) -> io::Result<Snapshot> {
     if u16::deserialize_reader(reader)? != SNAPSHOT_FORMAT {
         return Err(invalid("unknown snapshot framing version"));
     }
@@ -473,7 +478,7 @@ fn decode_snapshot(reader: &mut impl Read, total: u64, complete_material: bool) 
         return Err(invalid("snapshot state frame exceeds stream"));
     }
     let mut state_frame = reader.take(state_bytes);
-    let carriage = PalwStateCarriageV2::deserialize_reader(&mut state_frame)?;
+    let carriage = codec.read_carriage(&mut state_frame)?;
     if state_frame.limit() != 0 {
         return Err(invalid("snapshot state frame ended early"));
     }
@@ -795,7 +800,10 @@ impl SnapshotSender {
     }
 }
 
+use kaspa_consensus_core::palw_state_v2::t12_expired::SnapshotCodec;
+
 pub(crate) struct SnapshotReceiver {
+    codec: SnapshotCodec,
     row_progress: Option<kaspa_consensus_core::palw_row_stream_v1::PalwRowGenerationProgressV1>,
     spill: SnapshotSpill,
     point: Hash64,
@@ -808,6 +816,11 @@ pub(crate) struct SnapshotReceiver {
     profile: Option<SnapshotCompressionV1>,
 }
 impl SnapshotReceiver {
+    pub(crate) fn with_network_codec(mut self, codec: SnapshotCodec) -> Self {
+        self.codec = codec;
+        self
+    }
+
     pub(crate) fn new(spill: SnapshotSpill, point: Hash64, root: Hash64, total: u64, count: u32) -> io::Result<Self> {
         if total == 0 || total > crate::palw_gossip::PALW_PRUNING_STATE_MAX_BYTES as u64 || count != chunk_count(total) {
             return Err(invalid("snapshot total/count exceeds policy"));
@@ -823,6 +836,7 @@ impl SnapshotReceiver {
             hash: stream_hasher(point),
             profile: None,
             row_progress: None,
+            codec: SnapshotCodec::default(),
         })
     }
     pub(crate) fn new_compressed(
@@ -1033,16 +1047,17 @@ impl SnapshotReceiver {
         };
         self.spill.file.seek(SeekFrom::Start(suffix.offset)).map_err(NativeSnapshotDecodeErrorV1::LocalStorage)?;
         let _scratch = reserve_native_requests_v1(COMPRESSION_INPUT_BYTES as u64).map_err(NativeSnapshotDecodeErrorV1::Capacity)?;
-        let shape = preflight_native_snapshot_v1(
+        let shape = self.codec.preflight(
             &mut BufReader::with_capacity(COMPRESSION_INPUT_BYTES, &mut self.spill.file).take(suffix.length),
             suffix.length,
         )?;
         let lease = if enabled { reserve(self.point, &shape).map_err(NativeSnapshotDecodeErrorV1::Capacity)? } else { None };
         self.spill.file.seek(SeekFrom::Start(suffix.offset)).map_err(NativeSnapshotDecodeErrorV1::LocalStorage)?;
-        let snapshot = decode_snapshot(
+        let snapshot = decode_network_snapshot(
             &mut BufReader::with_capacity(COMPRESSION_INPUT_BYTES, &mut self.spill.file).take(suffix.length),
             suffix.length,
             true,
+            self.codec,
         )?;
         if self.spill.expired() {
             return Err(io::Error::new(io::ErrorKind::TimedOut, "row import staging lease expired").into());
@@ -1056,13 +1071,14 @@ impl SnapshotReceiver {
         use kaspa_consensus_core::palw_native_resource_v1::*;
         self.verify_local_spill_v1()?;
         self.spill.file.seek(SeekFrom::Start(0)).map_err(NativeSnapshotDecodeErrorV1::LocalStorage)?;
-        let preflight = preflight_native_snapshot_v1(BufReader::new(&mut self.spill.file), self.total)?;
+        let preflight = self.codec.preflight(BufReader::new(&mut self.spill.file), self.total)?;
         let lease = if native_logical_admission_enabled_v1() || native_resource_admission_enabled_v1() {
             reserve_native_wire_v1(self.point, &preflight).map_err(NativeSnapshotDecodeErrorV1::Capacity)?
         } else {
             None
         };
-        let snapshot = self.decode_with(|reader, total| decode_snapshot(reader, total, true))?;
+        let codec = self.codec;
+        let snapshot = self.decode_with(|reader, total| decode_network_snapshot(reader, total, true, codec))?;
         Ok((snapshot, lease))
     }
 
@@ -1088,9 +1104,8 @@ impl SnapshotReceiver {
         >,
     ) -> Result<(Snapshot, Option<kaspa_consensus_core::palw_native_resource_v1::NativeDemandLeaseV1>), NativeSnapshotDecodeErrorV1>
     {
-        use kaspa_consensus_core::palw_native_resource_v1::*;
         self.verify_local_spill_v1()?;
-        let lease = if enabled {
+        let lease = if enabled || self.codec.pinned() {
             if !self.complete() || self.hash.clone().finalize() != self.root {
                 return Err(invalid("native preflight stream hash/EOF mismatch").into());
             }
@@ -1102,12 +1117,12 @@ impl SnapshotReceiver {
             let decoder = flate2::bufread::ZlibDecoder::new(BufReader::new(&mut self.spill.file));
             let mut reader =
                 DecodedLimitReader { inner: decoder, expected: profile.decoded, read: 0, created: self.spill.created, checked_at: 0 };
-            let preflight = preflight_native_snapshot_v1(&mut reader, profile.decoded)?;
+            let preflight = self.codec.preflight(&mut reader, profile.decoded)?;
             let mut extra = [0];
             if reader.read(&mut extra)? != 0 || reader.read != profile.decoded || reader.inner.total_in() != self.total {
                 return Err(invalid("native preflight CRC/single-stream/exact decoded length mismatch").into());
             }
-            reserve(self.point, &preflight).map_err(NativeSnapshotDecodeErrorV1::Capacity)?
+            if enabled { reserve(self.point, &preflight).map_err(NativeSnapshotDecodeErrorV1::Capacity)? } else { None }
         } else {
             None
         };
@@ -1133,7 +1148,7 @@ impl SnapshotReceiver {
         let decoder = flate2::bufread::ZlibDecoder::new(BufReader::new(&mut self.spill.file));
         let mut reader =
             DecodedLimitReader { inner: decoder, expected: profile.decoded, read: 0, created: self.spill.created, checked_at: 0 };
-        let value = decode_snapshot(&mut reader, profile.decoded, true)?;
+        let value = decode_network_snapshot(&mut reader, profile.decoded, true, self.codec)?;
         let mut extra = [0];
         if reader.read(&mut extra)? != 0 || reader.read != profile.decoded || reader.inner.total_in() != self.total {
             return Err(invalid("compressed snapshot canonical length/EOF/single stream differs"));

@@ -3,6 +3,16 @@ use super::*;
 use std::{collections::BTreeMap, io::Read, mem::size_of};
 impl NativeWireScanV1 for crate::palw_kernel_route_v1::PalwKernelRouteStateV1 {
     fn scan_native_wire_v1<R: Read>(reader: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
+        scan_route::<_, false, false>(reader)
+    }
+}
+impl<const REQUIRED: bool> NativeWireScanV1 for crate::palw_state_v2::t12_expired::SavedRoute<REQUIRED> {
+    fn scan_native_wire_v1<R: Read>(reader: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
+        scan_route::<_, true, REQUIRED>(reader)
+    }
+}
+fn scan_route<R: Read, const ENROLLMENT: bool, const REQUIRED: bool>(reader: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
+        let mut incident = crate::palw_state_v2::t12_expired::IncidentFrames::default();
         let mut sum = crate::palw_kernel_route_v1::PalwKernelRouteHeaderV1::scan_native_wire_v1(reader)?;
         // The persisted ledger rows are native byte Vecs. State root/restore hashes
         // them directly; later full ledger class/program expansion is a separate
@@ -50,7 +60,12 @@ impl NativeWireScanV1 for crate::palw_kernel_route_v1::PalwKernelRouteStateV1 {
                 return Err(wire::wire_bad("native aux row exceeds frame"));
             }
             let mut frame = NativeWireReaderV1::new((&mut *reader).take(row_bytes), row_bytes);
-            let shape = scan_native_aux_row_v1(table, &key[..key_bytes as usize], &mut frame)?;
+            let k = &key[..key_bytes as usize];
+            let specific = if ENROLLMENT { incident.scan(table, k, &mut frame)? } else { None };
+            let shape = match specific {
+                Some(shape) => shape,
+                None => scan_native_aux_row_v1(table, k, &mut frame)?,
+            };
             if frame.remaining() != 0 {
                 return Err(wire::wire_bad("native aux row codec has trailing/mismatched bytes"));
             }
@@ -91,8 +106,8 @@ impl NativeWireScanV1 for crate::palw_kernel_route_v1::PalwKernelRouteStateV1 {
         sum.outer_entries = count;
         sum.collection_entries =
             sum.collection_entries.checked_add(count).ok_or_else(|| wire::wire_bad("native aux count overflow"))?;
+        if ENROLLMENT { incident.finish(REQUIRED)?; }
         Ok(sum)
-    }
 }
 
 /// One aux row's exact codec, dispatched on its table and FULL key (`k`) and, where two family layouts share a key shape, its row

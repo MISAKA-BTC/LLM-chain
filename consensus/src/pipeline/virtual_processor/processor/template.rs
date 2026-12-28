@@ -3,6 +3,7 @@
 use super::*;
 
 mod common_role;
+mod t12_priority;
 mod role_release;
 mod g14_packet;
 mod market_window;
@@ -200,8 +201,18 @@ impl VirtualStateProcessor {
         let ValidatedTransaction { calculated_fee, entries, .. } =
             // `None`: mempool/template single-tx context, not mergeset acceptance (bond spend-gate inert here).
             self.validate_native_input_context(tx, utxo_view, virtual_state.daa_score, registry, TxValidationFlags::Full, None)?;
-        if let Some(gate) =
-            self.palw_mempool_bond_gate(virtual_state.daa_score).map_err(PalwLocalTransitionFaultV1::into_tx_rule_error_v1)?
+        let gate = self.palw_mempool_bond_gate(virtual_state.daa_score).map_err(PalwLocalTransitionFaultV1::into_tx_rule_error_v1)?;
+        let selected = virtual_state.ghostdag_data.selected_parent;
+        kaspa_consensus_core::palw_state_v2::t12_expired::check_local_relay(
+            &self.native_redemption_params_v33,
+            selected,
+            gate.as_ref().and_then(|g| g.case_source_parent.as_ref()).filter(|(id, _)| *id == selected).map(|(_, s)| &***s),
+            virtual_state.ghostdag_data.blue_score,
+            virtual_state.daa_score,
+            tx,
+            utxo_view,
+        )?;
+        if let Some(gate) = gate
             && let Some(first) = tx.inputs.first()
             && gate.escrow.assignment.contains_key(&first.previous_outpoint)
         {
@@ -561,6 +572,7 @@ impl VirtualStateProcessor {
                 |id| self.block_transactions_store.get(id).map_err(std::io::Error::other),
             ).ok()?.then_some(digest)
         });
+        let mut priority_joint = None;
         let unpaid_joint = prepared.state.as_ref().filter(|_| prepared.checked.is_ok()).and_then(|(tip, state)| {
             use kaspa_consensus_core::palw_tb1::vss_public::{joint_fee, successor_ready::CommonVssEpoch};
             let daa = warm_virtual.daa_score;
@@ -588,7 +600,15 @@ impl VirtualStateProcessor {
                 |id| self.ghostdag_store.get_selected_parent(id).map_err(std::io::Error::other),
                 |id| self.acceptance_data_store.get(id).map_err(std::io::Error::other),
                 |id| self.block_transactions_store.get(id).map_err(std::io::Error::other),
-            ).ok()?.then_some(epoch.assignment)
+            ).ok()?.then_some(())?;
+            if epoch.epoch_number == 3
+                && self.native_redemption_params_v33.palw_t12_enrollment.as_ref()
+                    .is_some_and(|rule| daa >= rule.activation() && rule.id() == epoch.assignment)
+                && self.with_carrier_history(state, |history| t12_priority::qualified(history, *tip, &epoch))
+            {
+                priority_joint = Some(epoch.assignment);
+            }
+            Some(epoch.assignment)
         });
         let virtual_read = self.virtual_stores.read();
         let virtual_state = virtual_read.state.get().unwrap();
@@ -771,7 +791,9 @@ impl VirtualStateProcessor {
             .then_some(virtual_state.ghostdag_data.selected_parent);
         let mut role_selection = common_role::RoleSelection::new(
             self.native_redemption_params_v33.palw_tb1_common_roles_active_at(marker_daa),
-        ).with_freeze(freeze_window).with_release(release_window).with_booking(booking_parent).with_selected_joint(selected_joint);
+        ).with_enrollment(kaspa_consensus_core::palw_state_v2::t12_expired::native_enrollment(
+            &self.native_redemption_params_v33, marker_daa,
+        )).with_freeze(freeze_window).with_release(release_window).with_booking(booking_parent).with_selected_joint(selected_joint);
         // Reuse the checked state captured for this virtual generation. Do
         // not restore historical state under the virtual store read guard.
         let role_parent: Option<&PalwChainStateV2> = prepared.state.as_ref()
@@ -1032,6 +1054,20 @@ impl VirtualStateProcessor {
         let original_packet_permits = |tx: &Transaction| {
             !original_packet_gate || FundedOriginalTemplatePacket::permits(original_packet.as_ref(), tx)
         };
+        let registry = std::cell::LazyCell::new(|| self.palw_model_registry_fold_at(marker_daa));
+        let prefer_control = |selection: &common_role::RoleSelection, rows: &mut [Transaction], checks: &mut [TxResult<u64>]| {
+            if let Some(parent) = role_parent
+                && virtual_state.parents.as_slice() == [virtual_state.ghostdag_data.selected_parent]
+                && parent.last_point().is_some_and(|at| at.block == virtual_state.ghostdag_data.selected_parent)
+            {
+                selection.prefer_control(rows, checks, parent, priority_joint, |tx| {
+                    registry.as_ref().is_some_and(|fold| t12_priority::renewable(tx, parent, marker_daa, fold))
+                });
+            }
+        };
+        if !primary_kept && booked_reply.is_none() && original_packet.is_none() && exec_packet.is_none() {
+            prefer_control(&role_selection, &mut txs, &mut results);
+        }
         for (tx, res) in txs.iter().zip(results) {
             match res {
                 Err(e) => {
@@ -1103,8 +1139,8 @@ impl VirtualStateProcessor {
 
         while has_rejections {
             has_rejections = false;
-            let next_batch = tx_selector.select_transactions(); // Note that once next_batch is empty the loop will exit
-            let next_batch_results =
+            let mut next_batch = tx_selector.select_transactions(); // Note that once next_batch is empty the loop will exit
+            let mut next_batch_results =
                 self.validate_block_template_transactions_in_parallel(&next_batch, &virtual_state, &virtual_utxo_view);
             let defer_court_refill = court_off_turn(&txs, &next_batch);
             if booked_reply.is_none() && original_packet.is_none() && exec_packet.is_none() && marker_gate && !primary_kept && !role_selection.has_exclusive() {
@@ -1115,6 +1151,9 @@ impl VirtualStateProcessor {
                     // Refill may add to the kept body, but cannot replace its reference.
                     txs.iter().all(|tx| !pair.conflicts(tx, primary_tx(tx))).then_some(pair)
                 });
+            }
+            if !primary_kept && booked_reply.is_none() && original_packet.is_none() && exec_packet.is_none() {
+                prefer_control(&role_selection, &mut next_batch, &mut next_batch_results);
             }
             for (tx, res) in next_batch.into_iter().zip(next_batch_results) {
                 match res {

@@ -71,6 +71,7 @@ pub struct PalwStateCarriageVerifiedV1 {
     pub committed_root: Hash64,
     pub parent: Hash64,
     pub parent_daa: u64,
+    _rpc_memory: Option<crate::palw_native_resource_v1::NativeDemandLeaseV1>,
 }
 
 /// **The client half of op 243.** Built from the first page (offset 0), fed every page in cursor order, finished once.
@@ -184,11 +185,17 @@ impl PalwStateCarriageAssemblerV1 {
             }
             None => self.committed,
         };
-        let carriage: PalwStateCarriageV2 =
-            borsh::from_slice(&self.bytes).map_err(|e| format!("the carriage does not decode: {e}"))?;
-        if borsh::to_vec(&carriage).map_err(|e| e.to_string())? != self.bytes {
-            return Err("the carriage is not in its canonical encoding".into());
-        }
+        use crate::palw_state_v2::t12_expired;
+        let (carriage, memory) = if params.palw_t12_enrollment.is_some() {
+            t12_expired::decode_pinned_rpc(params, parent, &self.bytes).map_err(|e| format!("T12 RPC carriage: {e}"))?
+        } else {
+            let carriage: PalwStateCarriageV2 =
+                borsh::from_slice(&self.bytes).map_err(|e| format!("the carriage does not decode: {e}"))?;
+            if borsh::to_vec(&carriage).map_err(|e| e.to_string())? != self.bytes {
+                return Err("the carriage is not in its canonical encoding".into());
+            }
+            (carriage, None)
+        };
         let daa = carriage.last_point.as_ref().map(|p| p.daa_score).unwrap_or(0);
         let armed = params.palw_uncertified_weightless.is_some_and(|a| a.is_active(daa));
         let state = carriage
@@ -204,7 +211,14 @@ impl PalwStateCarriageAssemblerV1 {
         if committed != self.committed {
             return Err(format!("the restored state commits {committed}, the pinned header commits {}", self.committed));
         }
+        if params.palw_t12_enrollment.is_some() {
+            if !state.last_point().is_some_and(|p| p.daa_score == point.daa_score && p.blue_score == point.blue_score) {
+                return Err("the T12 carriage point differs from its pinned parent".into());
+            }
+            t12_expired::check_pinned_rpc(params, parent, &state).map_err(|e| format!("T12 RPC enrollment: {e}"))?;
+        }
         Ok(PalwStateCarriageVerifiedV1 {
+            _rpc_memory: memory,
             state_root: state.state_root(),
             state,
             carriage: self.bytes,

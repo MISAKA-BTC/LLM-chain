@@ -925,6 +925,12 @@ enum MiningCmd {
         #[arg(long)]
         output_packet: std::path::PathBuf,
     },
+    /// Review all five T12 replacement payments, fund one slot or submit one journaled original.
+    #[cfg(unix)]
+    T12Payments(paid_submission::replacement::payments::Options),
+    /// Review a pinned T12 replacement or export one unfunded proof or consent.
+    #[cfg(unix)]
+    T12Replacement(paid_submission::replacement::Options),
     /// Prepare the local TB1 seat keyset and print only its public commitments and keys.
     #[cfg(unix)]
     PrepareTb1Keys {
@@ -4757,6 +4763,10 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Mining(MiningCmd::FundTb1Vss { pinned_block, purpose, preceding_cut, signed_vss, funding, output_packet }) => Box::pin(async move {
             paid_submission::fund_tb1_vss(ctx, pinned_block, &purpose, preceding_cut, &signed_vss, &funding, &output_packet).await
         }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::T12Payments(opts)) => Box::pin(paid_submission::replacement::payments::run(ctx,opts)),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::T12Replacement(opts)) => Box::pin(paid_submission::replacement::run(ctx,opts)),
         #[cfg(unix)]
         Command::Mining(MiningCmd::PrepareTb1Keys { custody, existing_only, schedule_channel }) => Box::pin(async move {
             use misaka_palw_remote::tb1_exposure::common_keys::{existing_common_role_keys, prepare_common_role_keys};

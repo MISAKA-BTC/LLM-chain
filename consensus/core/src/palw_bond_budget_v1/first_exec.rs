@@ -176,11 +176,22 @@ fn current_ready(state: &PalwChainStateV2, now: u64) -> std::io::Result<bool> {
             return Ok(false);
         }
         (receipt.assignment, receipt.plan)
+    } else if let Some(ready) = crate::palw_state_v2::t12_expired::selected_paid_ready(state, now)? {
+        return Ok(ready);
     } else if let Some(receipt) = state.tb1_common_initial_recovery()? {
         (receipt.terms.assignment(), receipt.terms.plan)
     } else {
         return Ok(false);
     };
+    ready_for(state, now, id, &plan)
+}
+
+pub(crate) fn ready_for(
+    state: &PalwChainStateV2,
+    now: u64,
+    id: Hash64,
+    plan: &crate::palw_tb1::rebootstrap::RecoveryPlan,
+) -> std::io::Result<bool> {
     let exec = &plan.rounds[0];
     Ok(now < exec.release_from_daa
         && state.last_point().is_some_and(|pt| pt.blue_score < exec.vss_and_freeze_blue[5])

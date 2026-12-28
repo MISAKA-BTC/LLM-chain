@@ -1,5 +1,6 @@
 //! A payee authorizes its own on-chain destination for one EXEC freeze.
-//! Only the public request and signed TB1PAY01 payload cross the signer boundary.
+//! Only public requests and their signed responses cross the signer boundary.
+mod split;
 use super::{check_paid_profile, error, payee_session, selected_carriage, signing_journal};
 use crate::{CliError, CliResult, node::Ctx, wallet};
 use kaspa_consensus_core::{
@@ -28,6 +29,7 @@ pub(super) struct Signer {
     #[serde(skip)]
     session: Option<tokio::process::Child>,
     program: PathBuf,
+    bond_signer: Option<split::Partner>,
     #[serde(default)]
     args: Vec<String>,
     actor: Hash64,
@@ -57,8 +59,9 @@ struct Request {
 struct Authority {
     genesis: Hash64,
     assignment: super::assignment::Assignment,
-    actor_seed: PathBuf,
-    bond_seed: PathBuf,
+    actor_seed: Option<PathBuf>,
+    bond_seed: Option<PathBuf>,
+    split: Option<split::Scope>,
     bond: TransactionOutpoint,
 }
 
@@ -107,6 +110,17 @@ pub(super) fn retry(bytes: &[u8], pins: &[Option<Hash64>]) -> Result<Vec<Signer>
         signer.reserved_funding = *pin;
     }
     Ok(group)
+}
+
+async fn check_target(node: &wallet::NodeView, authority: &Path, authority_bytes: &[u8], parent: Hash64) -> CliResult {
+    if read(authority, 64 << 10).map_err(error)? != authority_bytes {
+        return Err(error("PANEL authority changed before signing"));
+    }
+    let sink = super::worker_sink(node).await?;
+    if sink != parent {
+        return Err(error(format!("PANEL immediately before signing: requested parent {}, selected tip {sink}", parent)));
+    }
+    Ok(())
 }
 
 pub(crate) async fn sign(ctx: &Ctx, authority: &Path) -> CliResult {
@@ -178,37 +192,42 @@ pub(crate) async fn sign(ctx: &Ctx, authority: &Path) -> CliResult {
             &pair,&head,blue,request.candidate_daa).await.map_err(error)?.is_none() {
         return Err(error("PANEL direction missed the selected EXEC edge"));
     }
-    let actor = ml_dsa_87::generate_key_pair(seed(&local.actor_seed).map_err(error)?);
-    let owner = ml_dsa_87::generate_key_pair(seed(&local.bond_seed).map_err(error)?);
-    let id = actor_id(&actor.verification_key);
     let policy = public_panel_policy(&node.params, request.candidate_daa).map_err(error)?;
     let bond = PalwBondKeyV2(local.bond);
     let record = view.state.bond(&bond).ok_or_else(|| error("missing PANEL bond"))?;
-    if id != request.actor
-        || !policy.candidates.iter().any(|(candidate, _)| *candidate == id)
-        || record.pubkey.as_slice() != owner.verification_key.as_slice()
+    if !policy.candidates.iter().any(|(candidate, _)| *candidate == request.actor)
+        || record.registered_daa > request.candidate_daa
     {
-        return Err(error("PANEL actor or registered bond key differs from local authority"));
+        return Err(error("PANEL actor or registered bond differs from local authority"));
     }
     if local.assignment.resolve(&view.state, local.genesis, authority)? != Some(request.assignment) {
         return Err(error("PANEL request is outside the selected assignment authority"));
     }
-    let sink = super::worker_sink(&node).await?;
-    if sink != request.parent {
-        return Err(error(format!("PANEL immediately before signing: requested parent {}, selected tip {sink}", request.parent)));
-    }
-    let digest = panel_payee::message(&closure.round.chain_id, &closure.commitment(request.parent), id, bond, record.payout_payload);
-    let consent = |key| {
-        ml_dsa_87::sign(key, &digest, panel_payee::DOMAIN, randomness().map_err(error)?)
-            .map_err(|_| error("PANEL payee signature failed"))
+    let digest = panel_payee::message(&closure.round.chain_id, &closure.commitment(request.parent), request.actor, bond, record.payout_payload);
+    let payload = if let Some(scope) = &local.split {
+        split::consent(&node, authority, &authority_bytes, &local, scope, policy.id(), &request, &record.pubkey, record.payout_payload, &digest).await?
+    } else {
+        let (Some(actor_seed), Some(bond_seed)) = (&local.actor_seed, &local.bond_seed) else {
+            return Err(error("missing local PANEL key pair"));
+        };
+        let actor = ml_dsa_87::generate_key_pair(seed(actor_seed).map_err(error)?);
+        let owner = ml_dsa_87::generate_key_pair(seed(bond_seed).map_err(error)?);
+        if actor_id(&actor.verification_key) != request.actor || record.pubkey.as_slice() != owner.verification_key.as_slice() {
+            return Err(error("PANEL actor or registered bond key differs from local authority"));
+        }
+        check_target(&node, authority, &authority_bytes, request.parent).await?;
+        let consent = |key| {
+            ml_dsa_87::sign(key, &digest, panel_payee::DOMAIN, randomness().map_err(error)?)
+                .map_err(|_| error("PANEL payee signature failed"))
+        };
+        payee_session::sign_once(&request, || Ok(panel_payee::payload(
+            &actor.verification_key,
+            bond,
+            record.payout_payload,
+            &consent(&actor.signing_key)?,
+            &consent(&owner.signing_key)?,
+        ).to_vec()))?
     };
-    let payload = payee_session::sign_once(&request, || Ok(panel_payee::payload(
-        &actor.verification_key,
-        bond,
-        record.payout_payload,
-        &consent(&actor.signing_key)?,
-        &consent(&owner.signing_key)?,
-    ).to_vec()))?;
     let sink = super::worker_sink(&node).await?;
     if sink != request.parent {
         return Err(error(format!("PANEL after signing: requested parent {}, selected tip {sink}; preserve the pending intent", request.parent)));
@@ -234,8 +253,17 @@ pub(super) fn check_sessions(signers: &mut [Signer]) -> CliResult {
     Ok(())
 }
 
-async fn call(signer: Signer, request: &Request) -> Result<Vec<u8>, CliError> {
-    payee_session::exchange(&signer.program, &signer.args, signer.session, serde_json::to_vec(request).map_err(error)?).await
+async fn call(signer: Signer, request: &Request, payout: Hash64) -> Result<Vec<u8>, CliError> {
+    let bytes = serde_json::to_vec(request).map_err(error)?;
+    if let Some(partner) = &signer.bond_signer {
+        // Finish both responses even if one fails. Each custodian keeps its own durable intent.
+        let (actor, owner) = tokio::join!(
+            payee_session::exchange(&signer.program, &signer.args, signer.session, bytes.clone()),
+            payee_session::exchange(&partner.program, &partner.args, None, bytes),
+        );
+        return split::assemble(request, payout, &actor?, &owner?);
+    }
+    payee_session::exchange(&signer.program, &signer.args, signer.session, bytes).await
 }
 
 pub(super) enum Attachment {
@@ -304,7 +332,7 @@ pub(super) async fn attach_journaled(
                 match journal.begin(&format!("payee-{index}-reply"), &request, 128 << 10)? {
                     signing_journal::Step::Saved(reply) => reply,
                     signing_journal::Step::Fresh(stage) => {
-                        let reply = tokio::time::timeout(std::time::Duration::from_secs(15), call(signer, &request))
+                        let reply = tokio::time::timeout(std::time::Duration::from_secs(15), call(signer, &request, expected.2))
                             .await.map_err(error)??;
                         // Persist inside this task; another signer failing must not
                         // discard responses that this signer has already completed.
@@ -313,7 +341,7 @@ pub(super) async fn attach_journaled(
                     }
                 }
             } else {
-                tokio::time::timeout(std::time::Duration::from_secs(15), call(signer, &request)).await.map_err(error)??
+                tokio::time::timeout(std::time::Duration::from_secs(15), call(signer, &request, expected.2)).await.map_err(error)??
             };
             Ok::<_, CliError>((index, expected, fee, fee_digest, reply))
         });

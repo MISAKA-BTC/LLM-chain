@@ -39,6 +39,7 @@ mod operation;
 mod ready_fees;
 mod reconnect;
 mod successor_exchange;
+mod t12_standby;
 mod vss_exchange;
 mod worker_authority;
 use kaspa_consensus_core::config::Config;
