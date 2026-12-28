@@ -18,12 +18,8 @@ async fn publication(node: &NodeView, tip: Hash64) -> Result<PositionPublication
     Ok(view)
 }
 
-// Pending and safety-stop order replies have no generation. They cannot
-// fill a legacy unknown or override the generation of the entire read.
-fn same_order_sample(daa: Option<u64>, generation: Option<u64>, doc: &Value) -> bool {
-    daa.is_none_or(|v| doc["daa"] == v.to_string())
-        && generation.is_none_or(|g| doc.get("generation").is_none_or(|v| v == &json!(g.to_string())))
-}
+#[cfg(test)]
+use misaka_palw_sdk::moe3_settlement::same_order_sample;
 
 async fn snapshot(node: &NodeView, r: &Review) -> Result<Snapshot, CliError> {
     let outpoints = r.inputs.iter().map(|(op, _)| format!("{}:{}", op.transaction_id, op.index)).collect();
@@ -249,19 +245,18 @@ fn compare_acceptance(
     Ok(if current.is_some() { "reaccepted" } else { "removed" })
 }
 
-async fn reviewed_orders(node:&NodeView,tip:Hash64,primary:Option<Hash64>,old:Option<Hash64>,previous:Option<Anchor>,epoch:Option<u64>)
-    -> Result<[(Option<Value>,Value,Value);2],CliError> {
-    let mut results=[(None,Value::Null,Value::Null),(None,Value::Null,Value::Null)];
+async fn reviewed_orders(
+    node: &NodeView, view: &PositionPublication, primary: Option<Hash64>, old: Option<Hash64>, previous: Option<Anchor>,
+) -> Result<[(Option<Value>, Value, Value); 2], CliError> {
+    let mut results = [(None, Value::Null, Value::Null), (None, Value::Null, Value::Null)];
     // One resident observation permit per server. Complete each review
-    // before opening the next and recheck the primary in the caller.
-    for (out,id) in results.iter_mut().zip([primary,old]) {
-        if let Some(id)=id {
-            let (doc,payment,trades,publication)=misaka_palw_sdk::moe3_settlement::read_order_payments(&node.client,&node.params,tip,id,previous)
-                .await.map_err(rpc_failure)?;
-            if publication!=epoch {
-                return Err(error("POSITION import changed while checking order payments"))
-            }
-            *out=(Some(doc),payment,trades);
+    // before opening the next. The caller brackets both with the same view.
+    for (out, id) in results.iter_mut().zip([primary, old]) {
+        if let Some(id) = id {
+            let (doc, payment, trades, _) = misaka_palw_sdk::moe3_settlement::read_order_payments_at(
+                &node.client, &node.params, view, id, previous,
+            ).await.map_err(rpc_failure)?;
+            *out = (Some(doc), payment, trades);
         }
     }
     Ok(results)
@@ -432,18 +427,13 @@ pub(super) async fn observe(
         if first.sink.parse::<Hash64>().map_err(error)? != tip { continue; }
         let reads = tokio::try_join!(
             pool_status(node, stamp, tx),
-            reviewed_orders(node,tip,order_id,replaced_id,previous,import),
+            reviewed_orders(node, &view, order_id, replaced_id, previous),
         );
         let (pool, [(settlement,primary_payment,trades),(replaced,old_payment,old_trades)]) = match reads {
             Err(e) if pass == 0 && e.diagnostic.as_ref().is_some_and(|d|
                 d.parent == Some(tip) && d.code == DiagnosticCode::Conflict && d.retry == RetryClass::Replan) => continue,
             other => other?,
         };
-        if settlement.iter().chain(replaced.iter()).any(|doc|
-            !same_order_sample(view.selected_daa(), view.virtual_generation(), doc))
-        {
-            continue;
-        }
         let mut movement = misaka_palw_sdk::moe3_position::movement::read_movement(&node.client, tip, r.payer, order)
             .await.map_err(rpc_failure)?;
         let mut order_observation = None;
