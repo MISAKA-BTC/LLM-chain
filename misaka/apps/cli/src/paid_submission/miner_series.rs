@@ -14,6 +14,9 @@ const MAX_ASSIGNMENTS: usize = 4096;
 #[path = "series_panel_funding.rs"]
 mod panel_funding;
 
+#[path = "miner_series/recovery.rs"]
+mod recovery;
+
 #[path = "miner_series/turns.rs"]
 mod turns;
 
@@ -189,7 +192,8 @@ impl ArchiveDelivery {
     async fn original_digest(directory: &Path) -> Result<String, crate::CliError> {
         let original = directory.join("original.json");
         tokio::task::spawn_blocking(move || {
-            let bytes = misaka_cli::paid_hex64::read(&original, 64 << 20).map_err(error)?;
+            let bytes = signing_journal::read_bytes(&original, 64 << 20)?
+                .ok_or_else(|| error("archive Original disappeared"))?;
             Ok(follow_on::sha(&bytes))
         }).await.map_err(error)?
     }
@@ -233,11 +237,23 @@ impl ArchiveDelivery {
         selected: impl std::future::Future<Output = Result<Option<String>, crate::CliError>>,
     ) -> Result<Option<Self>, crate::CliError> {
         expired_archive(directory, genesis, manifest, assignment)?;
-        if pending {
-            return Self::restore(directory.to_owned(), miner.to_owned(), genesis, manifest, assignment, provider)?
-                .ok_or_else(|| error("recorded archive duty disappeared")).map(Some);
+        let prior = if pending {
+            Some(Self::restore(directory.to_owned(), miner.to_owned(), genesis, manifest, assignment, provider)?
+                .ok_or_else(|| error("recorded archive duty disappeared"))?)
+        } else { None };
+        let Some(digest) = selected.await? else {
+            if pending {
+                println!("{}", serde_json::json!({"outcome":"archive_selection_pending","assignment":assignment,
+                    "resumeCondition":"reconcile-same-selected-original","newSignatures":0}));
+            }
+            return Ok(None);
+        };
+        if let Some(saved) = prior {
+            if saved.binding.original_sha256 != digest {
+                return Err(error("selected archive differs from its retained Original digest"));
+            }
+            return Ok(Some(saved));
         }
-        let Some(digest) = selected.await? else { return Ok(None) };
         Self::record(directory.to_owned(), miner.to_owned(), genesis, manifest, assignment, provider, digest).map(Some)
     }
 
@@ -276,7 +292,8 @@ impl ArchiveDelivery {
         let prior = signing_journal::read(&proof_path, 48 << 10)?;
         let original = self.directory.join("original.json");
         let outcome =
-            match super::panel_archive::upload(ctx, self.binding.provider, &self.miner, &original, checkpoint, prior.as_ref()).await {
+            match super::panel_archive::upload(ctx, self.binding.provider, &self.miner, &original,
+                &self.binding.original_sha256, checkpoint, prior.as_ref()).await {
                 Ok(proof) => {
                     if prior.is_none() {
                         signing_journal::retain(&proof_path, &proof, 48 << 10)?;
@@ -306,7 +323,8 @@ async fn selected_archive_original(
         palw_tb1::exec_close_carrier::{EXEC_CLOSE_CARRIER_TAG, ExecCloseCarrier}, tx::Transaction,
     };
     let output = directory.join("original.json");
-    let bytes = misaka_cli::paid_hex64::read(&output, 64 << 20).map_err(error)?;
+    let bytes = signing_journal::read_bytes(&output, 64 << 20)?
+        .ok_or_else(|| error("missing archive Original"))?;
     let stage: super::SignedStage = serde_json::from_slice(&bytes).map_err(error)?;
     let native = stage.transactions.into_iter().map(Transaction::try_from).collect::<Result<Vec<_>, _>>().map_err(error)?;
     let job = Moe2AwardReference::from_transactions(&native).map_err(|why| error(why.reason()))?;
@@ -783,6 +801,21 @@ pub(crate) async fn run(
         for (index, (selector, miner, inputs, provider, _)) in pending.iter().enumerate() {
             let dir = root.join(selector.directory_name());
             let recorded = ArchiveDelivery::intent_path(&dir).try_exists().map_err(error)?;
+            // Resolve retained outcomes before the expiry skip, archive
+            // queue and follow-on funding review. Never reopen a signer.
+            let visible = recorded || dir.join("registration.json").try_exists().map_err(error)?
+                || dir.join("original.json").try_exists().map_err(error)?
+                || dir.join("original.json.miss.json").try_exists().map_err(error)?;
+            // An expired job never enters the live registration loop. Even
+            // if BOTH public links were lost, inspect its one authorized
+            // journal before the archive queue passes this directory.
+            if visible || dir.join("expired.json").try_exists().map_err(error)? {
+                let assignment = selector.resolve(index, &recorded_prior)?;
+                let expired = expired_archive(&dir, series.genesis, manifest_digest, assignment)?;
+                if visible || expired {
+                    recovery::recover(&dir, series.genesis, assignment, miner, inputs, visible)?;
+                }
+            }
             if recorded || (provider.is_some() && dir.join("original.json").try_exists().map_err(error)?) {
                 let provider = provider.ok_or_else(|| error("recorded archive duty has no authorized provider"))?;
                 let assignment = selector.resolve(index, &recorded_prior)?;
@@ -1144,8 +1177,12 @@ mod tests {
         let digest = follow_on::sha(b"signed");
         let duty = attempt(Ok(Some(digest.clone()))).await.unwrap().unwrap();
         assert_eq!(duty.binding.original_sha256, digest);
-        let restored = ArchiveDelivery::recover(path, miner, genesis, manifest, assignment, provider, true,
-            async { panic!("a pending archive already has a binding") }).await.unwrap().unwrap();
+        let restart = |result| ArchiveDelivery::recover(
+            path, miner, genesis, manifest, assignment, provider, true, std::future::ready(result),
+        );
+        assert!(restart(Ok(None)).await.unwrap().is_none());
+        assert!(restart(Ok(Some(follow_on::sha(b"other")))).await.is_err());
+        let restored = restart(Ok(Some(digest.clone()))).await.unwrap().unwrap();
         assert_eq!(restored.binding, duty.binding);
         assert_eq!(fs::read(&original).unwrap(), b"signed");
         assert_eq!(fs::read(&expiry).unwrap(), saved);

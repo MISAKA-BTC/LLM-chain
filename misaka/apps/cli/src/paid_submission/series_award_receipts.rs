@@ -17,7 +17,7 @@ use misaka_palw_sdk::state_carriage_rpc::read_with_transport_retry;
 use std::{collections::HashSet, os::unix::fs::MetadataExt, path::Path};
 
 #[path = "series_award_receipts/original.rs"]
-mod original;
+pub(super) mod original;
 #[path = "series_award_receipts/payments.rs"]
 mod payments;
 #[path = "series_award_receipts/progress.rs"]

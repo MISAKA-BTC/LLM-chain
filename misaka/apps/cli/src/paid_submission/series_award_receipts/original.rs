@@ -4,12 +4,12 @@ use super::{CliError, Path, SignedStage, error, follow_on, registration_resume, 
 use crate::paid_submission::MinerTicketMiss;
 use registration_resume::Outcome;
 
-pub(super) enum Local {
+pub(in crate::paid_submission::miner_series) enum Local {
     Missing { miss: bool },
     Original { stage: SignedStage, digest: String, source: &'static str },
 }
 
-pub(super) fn inspect(path: &Path, retained: Option<Outcome>) -> Result<Local, CliError> {
+pub(in crate::paid_submission::miner_series) fn inspect(path: &Path, retained: Option<Outcome>) -> Result<Local, CliError> {
     let outbox = signing_journal::read_bytes(path, 64 << 20)?;
     let miss = MinerTicketMiss::read(&registration_resume::miss_path(path))?;
     match (retained, outbox) {
