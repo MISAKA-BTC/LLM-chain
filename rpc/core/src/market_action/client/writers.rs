@@ -216,6 +216,20 @@ impl ActionCheckpoint {
             prior = Some(location);
             ordered.push(w);
         }
+        // A repeated closing nonce is allowed. The exact signed closer
+        // must be active in the ordered proof and, when indexed separately,
+        // its cancellation must refer to this placement.
+        if let Some(close) = self.record.asset_effect.get("auctionClose") {
+            let closing = id(&close["transaction"])?;
+            let writer = ordered.iter().find(|w| w.transaction == closing).ok_or(InvalidInput)?;
+            if !writer.applied || writer.priority_cancel || close["nonce"].as_str() != Some(writer.nonce.as_str())
+                || markers.get(&closing).is_some_and(|(kind, key)| {
+                    !matches!(kind.as_str(), "cancel" | "replace") || *key != q.transaction
+                })
+            {
+                return Err(InvalidInput.into());
+            }
+        }
         if timed && windows.is_empty() {
             return Err(InvalidInput.into());
         }

@@ -78,7 +78,6 @@ mod palw_registry;
 mod palw_service;
 mod palw_settlement;
 mod palw_shard_court;
-mod palw_shard_licensing;
 mod palw_status;
 mod natural_target;
 #[cfg(unix)]
@@ -2995,47 +2994,6 @@ enum PalwCmd {
         #[arg(long)]
         out: std::path::PathBuf,
     },
-    /// Declare a class's shard plan (ADR-0100 Decision 4), signed by the class's registrant bond:
-    /// claims bound afterwards draw a panel per shard and license by parts. Declared once.
-    /// Writes a `PalwConsensusObjectV2::ClassShardPlanDeclared` for `palw submit-object`.
-    ShardPlan {
-        #[command(flatten)]
-        key: KeyArgs,
-        /// 128-hex class id (a class registered by a bond — a genesis class has no registrant).
-        #[arg(long)]
-        class: String,
-        /// How many shards (2..=1024). A shard holds at least one layer; `palw-shard-plan` prices a count.
-        #[arg(long)]
-        count: u32,
-        /// The class's registrant bond outpoint, `txid:index` — its key signs.
-        #[arg(long)]
-        bond: String,
-        /// Where to write the signed object.
-        #[arg(long)]
-        out: std::path::PathBuf,
-    },
-    /// Declare which shards of a class your bond holds (ADR-0100 Decision 4) — a refinement of the
-    /// class your bond declared in capable_classes. Writes a `BondShardsDeclared`; an empty
-    /// `--shards ""` withdraws.
-    BondShards {
-        #[command(flatten)]
-        key: KeyArgs,
-        /// Your bond outpoint, `txid:index`.
-        #[arg(long)]
-        bond: String,
-        /// 128-hex class id.
-        #[arg(long)]
-        class: String,
-        /// The class's plan's shard count (it must match the declared plan).
-        #[arg(long)]
-        count: u32,
-        /// Comma-separated shard indices, ascending, e.g. `0,1`; empty withdraws.
-        #[arg(long, default_value = "")]
-        shards: String,
-        /// Where to write the signed object.
-        #[arg(long)]
-        out: std::path::PathBuf,
-    },
     CourtClose {
         #[command(flatten)]
         key: KeyArgs,
@@ -5747,12 +5705,6 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Palw(PalwCmd::DaAccuse { key, claim, row, tile, bond, out }) => Box::pin(async move {
             palw_da::accuse(ctx, &key.source(), palw_da::DaAccuseArgs { claim: &claim, row, tile, bond: &bond, out: &out }).await
         }),
-        Command::Palw(PalwCmd::ShardPlan { key, class, count, bond, out }) => {
-            Box::pin(async move { palw_shard_licensing::shard_plan(ctx, &key.source(), &class, count, &bond, &out).await })
-        }
-        Command::Palw(PalwCmd::BondShards { key, bond, class, count, shards, out }) => {
-            Box::pin(async move { palw_shard_licensing::bond_shards(ctx, &key.source(), &bond, &class, count, &shards, &out).await })
-        }
         Command::Palw(PalwCmd::ShardAccuse { key, accusation, bond, ladder, out }) => Box::pin(async move {
             {
                 palw_shard_court::accuse(
@@ -6475,6 +6427,20 @@ mod cli_surface_tests {
         // The sibling forwarder is deliberately untouched: `validator` forwards to a binary this
         // tree actually builds, which is the difference SA-4 turns on.
         assert!(Cli::command().find_subcommand("validator").is_some());
+    }
+
+    #[test]
+    fn shard_licensing_has_no_signing_command_but_local_court_evidence_remains() {
+        let command = Cli::command();
+        let palw = command.find_subcommand("palw").unwrap();
+        for name in ["shard-plan", "bond-shards"] {
+            assert!(palw.find_subcommand(name).is_none());
+            let err = Cli::try_parse_from(["misaka", "palw", name, "--help"]).err().unwrap();
+            assert_eq!(err.kind(), clap::error::ErrorKind::InvalidSubcommand);
+        }
+        for name in ["shard-accuse", "submit-object"] {
+            assert!(palw.find_subcommand(name).is_some());
+        }
     }
 
     #[test]

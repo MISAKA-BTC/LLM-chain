@@ -313,11 +313,10 @@ impl SeriesCapacity {
         Arc::new(Self { genesis, manifest, jobs })
     }
 
-    async fn retained_original(&self, job:&CapacityJob, node:&wallet::NodeView,
+    async fn retained_original(&self, stage:Option<SignedStage>, node:&wallet::NodeView,
         view:&PalwStateCarriageVerifiedV1, prior:bool,
     )->Result<Option<(super::PriorIntake, Value)>,CliError> {
-        let path=job.directory.join("original.json");
-        let Some(stage) = super::signing_journal::read::<SignedStage>(&path,64<<20)? else {return Ok(None)};
+        let Some(stage) = stage else {return Ok(None)};
         if stage.genesis!=self.genesis { return Err(error("finite-series retained Original has another genesis")); }
         let group=stage.transactions.into_iter().map(Transaction::try_from).collect::<Result<Vec<_>,_>>().map_err(error)?;
         let reference=Moe2AwardReference::from_transactions(&group).map_err(|e|error(e.reason()))?;
@@ -387,17 +386,25 @@ impl SeriesCapacity {
                 || job.directory.join("registration.json").try_exists().map_err(error)?) {
                 return Err(error("fresh follow-on quote cannot replace an unresolved or retained signed job"));
             }
-            if !job.shared_exec
-                && let Some(miss) = super::super::MinerTicketMiss::read(
-                    &super::super::registration_resume::miss_path(&job.directory.join("original.json")))?
-            {
+            let inputs = super::reload_series(&job.request, &job.miner, job.signers.as_deref(), &job.pins)?;
+            if input_binding(&inputs)? != job.input { return Err(error("finite-series capacity authorization changed")); }
+            let sealed = super::super::registration_resume::sealed_registration(
+                &job.directory, self.genesis, resolved, &job.miner, &inputs, job.shared_exec,
+            )?;
+            if signing && sealed.is_some() {
+                return Err(error("fresh follow-on quote cannot replace a sealed registration"));
+            }
+            let (miss, original) = if job.shared_exec {
+                (None, super::signing_journal::read::<SignedStage>(&job.directory.join("original.json"),64<<20)?)
+            } else {
+                super::super::miner_series::selected_miss::local_outcome(node,&job.directory,&inputs,sealed.as_ref())?
+            };
+            if let Some(miss) = miss {
                 if signing || job.directory.join("original.json").try_exists().map_err(error)?
                     || job.directory.join("expired.json").try_exists().map_err(error)?
                 {
                     return Err(error("finite-series Ticket miss conflicts with another outcome or fresh signature"));
                 }
-                let inputs = super::reload_series(&job.request, &job.miner, job.signers.as_deref(), &job.pins)?;
-                if input_binding(&inputs)? != job.input { return Err(error("finite-series capacity authorization changed")); }
                 let selector = job.selector.resolve(index, &prior)?;
                 let selected = super::super::miner_series::selected_miss::reconcile(
                     node, view, selector, resolved, retained.as_ref(), &job.directory, &job.miner, &inputs, &miss,
@@ -417,7 +424,7 @@ impl SeriesCapacity {
                 }) });
             }
             prior.push(retained);
-            if let Some((intake,original))=self.retained_original(job,node,view,current.is_some_and(|(at,_,version)|super::check_pipeline_peer(at,index,version))).await? {
+            if let Some((intake,original))=self.retained_original(original,node,view,current.is_some_and(|(at,_,version)|super::check_pipeline_peer(at,index,version))).await? {
                 let status = if intake == super::PriorIntake::ClosedEmpty {
                     expired += 1;
                     "expired-empty-intake"
@@ -427,6 +434,8 @@ impl SeriesCapacity {
                 reports.push(json!({"job":index,"status":status,"original":original}));
                 continue;
             }
+            // The Original read may have awaited its retained source. Reopen
+            // authorization and registration before considering new demand.
             let inputs=super::reload_series(&job.request,&job.miner,job.signers.as_deref(),&job.pins)?;
             if input_binding(&inputs)?!=job.input { return Err(error("finite-series capacity authorization changed")); }
             if let SeriesAssignment::Selected(Assignment::Exact(id)) = job.selector {
@@ -446,6 +455,9 @@ impl SeriesCapacity {
             let saved_registration = super::super::registration_resume::sealed_job(
                 &job.directory, self.genesis, resolved, &job.miner, &inputs, job.shared_exec,
             )?;
+            if saved_registration != sealed.is_some() {
+                return Err(error("finite-series registration changed during capacity review"));
+            }
             if signing && saved_registration {
                 return Err(error("fresh follow-on quote cannot replace a sealed registration"));
             }

@@ -473,6 +473,9 @@ pub async fn submit_objects_with_funding_and_journal(
         let bytes = std::fs::read(path).map_err(|e| CliError::new(exit::GENERIC, format!("{}: {e}", path.display())))?;
         let object: PalwConsensusObjectV2 = borsh::from_slice(&bytes)
             .map_err(|e| CliError::new(exit::GENERIC, format!("{} is not a borsh consensus object: {e}", path.display())))?;
+        // Validate every member before opening a key, an object journal or a funding input.
+        misaka_palw_remote::bundle::check_new_licence_carrier_v1(&object)
+            .map_err(|why| CliError::new(exit::GENERIC, format!("{}: {why}", path.display())))?;
         kaspa_consensus_core::palw_lifecycle_objects_v2::palw_lifecycle_object_may_ride_v2(&object)
             .map_err(|why| CliError::new(exit::GENERIC, format!("{}: {why}", path.display())))?;
         let summary = match &object {

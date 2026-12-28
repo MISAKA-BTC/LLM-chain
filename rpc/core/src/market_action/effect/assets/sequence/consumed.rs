@@ -6,17 +6,17 @@ use crate::market_action::effect::order_trace::{Trace, consumed, excluding};
 
 impl AssetRows {
     /// None means the verified order and serial transitions contradict
-    /// each other. The vector covers the local signer only. The flag says
-    /// whether a joint replay must account for competing foreign writers.
+    /// each other. The ordered list covers the local signer only. A joint
+    /// replay must account separately for competing foreign writers.
     /// The caller has checked scope and both adjacent roots. Keep the original
     /// account projection even when a packet didn't consume its nonce. A debit
     /// or grant on any of these accounts must still reconcile. Failed deposits
     /// may have a separate refund, never reported as a POSITION movement here.
-    pub(in super::super) fn resolve_writers(&mut self, after: &mut Self, point: AssetPoint, scope: WriterScope) -> Option<(Vec<Value>, bool)> {
+    pub(in super::super) fn resolve_writers(&mut self, after: &mut Self, point: AssetPoint, scope: WriterScope) -> Option<WriterEvidence> {
         let allow_partial = scope != WriterScope::Complete;
         let (signer, target, local) = &self.scope;
         let positions = &self.foreign.positions;
-        let Some(plan) = &positions.verified else { return Some((Vec::new(), false)) };
+        let Some(plan) = &positions.verified else { return Some(WriterEvidence::default()) };
         if positions.unavailable
             || self.foreign != after.foreign
             || plan.accepting != point.accepting
@@ -34,7 +34,7 @@ impl AssetRows {
                     || action(p.order.side).is_none()
             })
         {
-            return Some((Vec::new(), false));
+            return Some(WriterEvidence::default());
         }
 
         // Check the original body map before projecting out any slots.
@@ -51,7 +51,7 @@ impl AssetRows {
             groups.entry(p.payer).or_default().push((*id, action(p.order.side)?.1));
         }
         let mut inactive = BTreeSet::new();
-        let mut evidence = Vec::new();
+        let mut evidence = WriterEvidence::default();
         let mut foreign_ties = false;
         let mut unresolved_local = false;
         for (payer, rows) in groups {
@@ -168,8 +168,24 @@ impl AssetRows {
                     } else {
                         let nonce = action(target.side)?.1;
                         let movement = matches!(target.side, Side::Transfer { .. } | Side::TransferFrom { .. } | Side::Approve { .. });
+                        // A unique placement, replacement or cancel needs
+                        // no partial nonce trace of its own. A neighboring
+                        // opening or close can nevertheless have competitors.
+                        // Keep a pair only if BOTH exact IDs have positive
+                        // book evidence and are mandatory in every trace.
+                        // Never prune the public candidates or pick a writer
+                        // for an unrelated ambiguous nonce.
+                        let unique_order = !movement && rows.iter().filter(|(_, n)| *n == nonce).count() == 1;
+                        if listing && unique_order && markers.contains_key(&point.transaction)
+                            && states.get(&point.transaction) == Some(&Some(true))
+                        {
+                            let mandatory = required.values().filter_map(|&id| {
+                                (states.get(&id) == Some(&Some(true))).then_some((id, positions.packets[&id].order))
+                            }).collect();
+                            evidence.listing_pairs = book::pairs_for(self, after, point, payer, &mandatory, first..end);
+                        }
                         if !allow_partial || states.get(&point.transaction)?.is_none() || !(first..end).contains(&nonce)
-                            || (!movement && rows.iter().filter(|(_, n)| *n == nonce).count() < 2)
+                            || unique_order
                         {
                             unresolved_local = true;
                             continue;
@@ -199,7 +215,7 @@ impl AssetRows {
                     }
                     all.push(row);
                 }
-                evidence = all;
+                evidence.ordered = all;
                 // Keep the original complete writer list for an unsuccessful
                 // target. Legacy readers must not assign it the winning nonce.
                 if statuses[&point.transaction] != Some(true) {
@@ -215,6 +231,7 @@ impl AssetRows {
                 row.foreign.discard_inactive(id);
             }
         }
-        Some((evidence, foreign_ties && !unresolved_local))
+        evidence.foreign_ties = foreign_ties && !unresolved_local;
+        Some(evidence)
     }
 }

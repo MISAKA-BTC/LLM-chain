@@ -16,6 +16,8 @@ use kaspa_rpc_core::{RpcBlock, api::rpc::RpcApi};
 use misaka_palw_sdk::state_carriage_rpc::read_with_transport_retry;
 use std::{collections::HashSet, path::Path};
 
+#[path = "series_award_receipts/attempt.rs"]
+mod attempt;
 #[path = "series_award_receipts/duties.rs"]
 mod duties;
 #[path = "series_award_receipts/original.rs"]
@@ -459,6 +461,7 @@ async fn inspect_one(
     if publication.import_epoch() != import || publication.selected_daa().is_some_and(|daa| daa != head.daa_score) {
         return Err(error("reward series publication differs from its selected header"));
     }
+    let mut attempt_guards = Vec::new();
     let mut results: Vec<Value> = Vec::new();
     let mut jobs = Vec::new();
     let mut prior = Vec::new();
@@ -508,6 +511,7 @@ async fn inspect_one(
         let registration_source = record.source();
         let linked = record.linked;
         let signed = record.stage;
+        let stage_digest = (!present).then(|| signing_journal::digest(&signed)).transpose()?;
         let group = signed.transactions.into_iter().map(Transaction::try_from).collect::<Result<Vec<_>, _>>().map_err(error)?;
         let mut closes = group.iter().filter(|tx| tx.payload.starts_with(EXEC_CLOSE_CARRIER_TAG));
         let tx = closes.next().ok_or_else(|| error("missing reward EXEC registration"))?;
@@ -530,7 +534,7 @@ async fn inspect_one(
         let outcome_matched = retained.is_some().then_some(true);
         let (stage, digest, source) = match original::inspect(&path, retained)? {
             original::Local::Missing { miss } => {
-                let status = missing_status(miss, expired, archive.is_some())?;
+                let status = missing_status(miss.is_some(), expired, archive.is_some())?;
                 let recovery = if status == "missingOriginal" {
                     let prepared = view.state.tb1_common_prepared_epoch(proposed.preparation)
                         .map_err(error)?.map(|epoch| epoch.assignment);
@@ -541,6 +545,14 @@ async fn inspect_one(
                     "assignmentReconciled":selected,"originalSource":null,"outcomeMatched":outcome_matched,
                     "assignment":assignment,"registrationTxHash":registration_tx,"registrationSource":registration_source});
                 if let Some(wait) = recovery { row["registrationRecovery"] = wait; }
+                if let Some(attempt) = attempt.as_ref() {
+                    let request = attempt::Request { attempt, slot_id, assignment, selected, parent:signed.pinned_block,
+                        shared:authorization.shared_exec, group:&group, proposed:&proposed, registration:&registration,
+                        miss:miss.as_ref(), retained:outcome_matched.is_some() };
+                    let digest = stage_digest.ok_or_else(|| error("local Original changed during reward inspection"))?;
+                    attempt_guards.push(request.guard(&journal, &path, digest, linked, expired)?);
+                    row["certifiedAttempt"] = request.review(&node, &view).await?;
+                }
                 jobs.push(row);
                 continue;
             }
@@ -855,6 +867,7 @@ async fn inspect_one(
     {
         return Err(error("reward series manifest or worker authority changed during inspection"));
     }
+    for guard in attempt_guards { guard.check()?; }
     report["importEpoch"] = json!(import.map(|n|n.to_string()));
     report["virtualGeneration"] = json!(publication.virtual_generation().map(|n|n.to_string()));
     Ok(report)

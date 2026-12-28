@@ -38,6 +38,15 @@ enum WriterScope {
     WithWindows,
 }
 
+#[derive(Default)]
+struct WriterEvidence {
+    ordered: Vec<Value>,
+    foreign_ties: bool,
+    // Exact order pairs can outlive ambiguity elsewhere in the batch.
+    // These are not a filtered list of the payer's nonce candidates.
+    listing_pairs: book::Pairs,
+}
+
 /// Project only the relevant indexed rows while each carriage is in memory.
 pub struct AssetRows {
     scope: (Hash64, Order, BTreeMap<Hash64, Order>),
@@ -304,8 +313,8 @@ impl AssetRows {
         {
             return None;
         }
-        let (ordered, foreign_ties) = if interference {
-            (Vec::new(), false)
+        let WriterEvidence { ordered, foreign_ties, listing_pairs } = if interference {
+            WriterEvidence::default()
         } else {
             self.resolve_writers(&mut after, p, scope)?
         };
@@ -334,7 +343,8 @@ impl AssetRows {
         }
         let (kind, nonce, cancelled) = action(order.side)?;
         let placement = matches!(order.side, Side::Limit { .. } | Side::Replace { .. });
-        let pairs = book::auction_pairs(&self, &after, p);
+        let mut pairs = book::auction_pairs(&self, &after, p);
+        pairs.extend(listing_pairs);
         let amounts = if (partial || (foreign_ties && overlap)) && !placement && cancelled.is_none() {
             self.replay_alternatives(&after, p, &pairs)
         } else if overlap {

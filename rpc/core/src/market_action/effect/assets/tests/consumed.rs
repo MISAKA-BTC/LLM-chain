@@ -626,3 +626,107 @@ fn deadline_and_refund_can_jointly_identify_one_of_three_candidates() {
     assert_eq!(result["assetEffect"]["effectiveAtoms"], "9");
     assert!(result.get("fundedRefund").is_none());
 }
+
+// The requested packet always has its own nonce. Its opening and/or
+// closing counterpart has a rival, and a separate transfer tie remains.
+// Closing and replacement markers are the only evidence of the transient
+// holds. The two wallet snapshots deliberately do not encode their size.
+fn tied_listing(
+    side: Side, buy: bool, proof: bool, first_marker: Hash64, last_marker: Hash64,
+    predecessor: bool, version: WriterScope,
+) -> Option<Value> {
+    let opening = !matches!(side, Side::Limit { .. });
+    let closing = !matches!(side, Side::Cancel { .. });
+    let mut entries = vec![(7, 4, order(side))];
+    let mut before = Book::default();
+    let mut after = Book::default();
+    if opening {
+        entries.extend([(5, 1, limit(buy, ROUND_BASE, 5)), (15, 2, limit(!buy, ROUND_BASE, 5))]);
+        if predecessor {
+            before.0.insert(h(5), json!({"status":"not-found"}));
+        }
+        before.0.insert(h(15), json!({"status":"not-found"}));
+        after.0.insert(h(5), listing_marker(h(5), first_marker));
+        after.0.insert(h(15), json!({"status":"not-found"}));
+    }
+    if closing {
+        let cancel = order(Side::Cancel { period: ROUND_BASE, target: h(7), nonce: 7 });
+        entries.extend([(8, 5, cancel), (18, 6, cancel)]);
+        before.0.insert(h(7), json!({"status":"not-found"}));
+        after.0.insert(h(7), listing_marker(h(7), last_marker));
+    }
+    let tail = if closing { 8 } else { 7 };
+    for id in [21, 22] {
+        entries.push((id, id as usize, order(Side::Transfer { recipient: h(4), atoms: 3, nonce: tail })));
+    }
+    let mut candidates = BTreeMap::new();
+    let mut f = ForeignWriters::default();
+    for (id, index, packet) in entries {
+        candidates.insert(h(id), packet);
+        f.record_position(h(id), packet, Some(h(3)), h(9), index);
+    }
+    if proof { f.positions.verified = Some(verified(&[6, 9])); }
+    let mut a = rows(false, &candidates, if opening { 5 } else { 6 }, before, 21, 0, 0);
+    let mut b = rows(true, &candidates, tail + 1, after, 18, 3, 0);
+    a.foreign = f.clone();
+    b.foreign = f;
+    a.compare_scope(b, point(), false, version)
+}
+
+#[test]
+fn replacement_uses_both_indexed_pairs_without_selecting_an_unrelated_transfer() {
+    for buy in [true, false] {
+        let replace = Side::Replace { period: ROUND_BASE, target: h(5), buy, nonce: 6,
+            lots: 4, tick: 101, max_fee: 9000, expires_ms: 600 };
+        let inspect = |proof, first, last, prior, scope| {
+            tied_listing(replace, buy, proof, h(first), h(last), prior, scope).unwrap()
+        };
+        let result = inspect(true, 7, 8, true, WriterScope::WithWindows);
+        for scope in [WriterScope::Complete, WriterScope::Target] {
+            assert_eq!(result, inspect(true, 7, 8, true, scope));
+        }
+        assert_eq!(result["nonceUse"]["consumed"], true);
+        assert_eq!(result["nonceUse"]["writers"].as_array().unwrap().len(), 7);
+        assert!(result["nonceUse"].get("orderedWriters").is_none());
+        let change = &result["assetEffect"];
+        assert_eq!(change["version"], 3);
+        assert_eq!(change["cancelledOrderId"], json!(h(5)));
+        assert_eq!(change["orderId"], json!(h(7)));
+        assert_eq!(change["auctionClose"]["transaction"], json!(h(8)));
+        assert_eq!(change["auctionClose"]["nonce"], "7");
+        assert_eq!(change["filledAtoms"], "0");
+        if buy {
+            assert_eq!(change["refundSompi"], "50000");
+            assert_eq!(change["reservedSompi"], "40400");
+            assert_eq!(change["heldSompi"], "0");
+            assert!(change["releasedAtoms"].is_null());
+        } else {
+            assert_eq!(change["releasedAtoms"], "15");
+            assert_eq!(change["reservedAtoms"], "12");
+            assert_eq!(change["heldAtoms"], "0");
+            assert!(change["refundSompi"].is_null());
+        }
+        for (proof, first, last, prior) in [(false,7,8,true),(true,90,8,true),(true,7,90,true),(true,7,8,false)] {
+            let missing = inspect(proof, first, last, prior, WriterScope::WithWindows);
+            assert!(missing["assetEffect"].is_null());
+        }
+    }
+}
+
+#[test]
+fn unique_listing_leg_needs_the_exact_adjacent_cancel_marker_for_the_competing_leg() {
+    let opening = limit(true, ROUND_BASE, 6).side;
+    let closing = Side::Cancel { target:h(5), period:ROUND_BASE, nonce:6 };
+    let inspect = |side, first, last| {
+        tied_listing(side, true, true, h(first), h(last), true, WriterScope::WithWindows).unwrap()["assetEffect"].clone()
+    };
+    let placed = inspect(opening, 7, 8);
+    assert_eq!(placed["auctionClose"]["transaction"], json!(h(8)));
+    assert_eq!(placed["reservedSompi"], "50000");
+    assert!(placed["refundSompi"].is_null());
+    let closed = inspect(closing, 7, 8);
+    assert_eq!(closed["refundSompi"], "50000");
+    assert!(closed["reservedSompi"].is_null());
+    assert!(inspect(opening, 7, 80).is_null());
+    assert!(inspect(closing, 70, 8).is_null());
+}
