@@ -2087,7 +2087,7 @@ pub(super) fn check_poster_relay_v2(
             || next
                 .retention_until_daa
                 .checked_sub(auth.policy.rollback_margin_daa)
-                .is_none_or(|d| d < rooted.assignment.bundle.terms.reserve_until_daa)
+                .is_none_or(|d| d < assignment.bundle.terms.reserve_until_daa)
         {
             return Err(refuse("Assignment continuation custody or payer mismatch"));
         }
