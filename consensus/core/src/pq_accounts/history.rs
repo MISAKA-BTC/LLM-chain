@@ -292,6 +292,48 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn key_exchange_preserves_the_original_payee_and_unqueued_award_on_each_branch() {
+        use crate::palw_state_v2::PalwPayoutV2;
+        let owner = h(11);
+        let address = internal_address(h(1), owner);
+        let mut route = registry();
+        route.aux.insert((TABLE, key(address)), encode(account(owner)).unwrap());
+        route.aux.insert((TABLE, falcon::key(address)), binding(owner, 0, h(30)));
+        let mut rows = PalwStateCarriageV2::from_state(&state(route));
+        rows.pending_payouts.insert(h(90), PalwPayoutV2 { payload: owner, amount: 417 });
+        rows.reporter_rewards.insert(h(91), PalwPayoutV2 { payload: owner, amount: 51 });
+        let params = state_params();
+        let parent = rows.into_state(&params, None).unwrap();
+        let inspect = |s: &PalwChainStateV2, point: Hash64, generation| {
+            let holdings = s.selected_holdings_v1(point, None).unwrap();
+            assert_eq!(holdings.root(), s.state_root());
+            assert_eq!((holdings.pending_payout_sompi, holdings.reporter_award_sompi), (417, 51));
+            assert!(holdings.pending_payouts().any(|(id, row)| *id == h(90) && (row.payload, row.amount) == (owner, 417)));
+            assert!(holdings.reporter_awards().any(|(id, row)| *id == h(91) && (row.payload, row.amount) == (owner, 51)));
+            let active = s.kernel_route_state_v1().unwrap().evm_binding(owner, address, rules().falcon).unwrap().unwrap();
+            assert_eq!(active.1.unwrap().generation, generation);
+        };
+        inspect(&parent, h(7), 0u64);
+        let mut d = edge();
+        d.entries.push(PalwDeltaEntryV2::KernelRouteRow {
+            table: TABLE,
+            key: falcon::key(address),
+            old: Some(binding(owner, 0, h(30))),
+            new: Some(binding(owner, 1, h(31))),
+        });
+        let selected = apply_delta_v2(&parent, &d, &params).unwrap();
+        let cold = PalwStateCarriageV2::from_state(&selected).into_state(&params, Some(selected.state_root())).unwrap();
+        inspect(&cold, h(8), 1);
+        assert!(cold.selected_holdings_v1(h(7), None).is_err());
+        let rebased = revert_delta_v2(&cold, &d, &params).unwrap();
+        assert_eq!(rebased.state_root(), parent.state_root());
+        inspect(&rebased, h(7), 0);
+        let replayed = apply_delta_v2(&rebased, &d, &params).unwrap();
+        assert_eq!(replayed.state_root(), cold.state_root());
+        inspect(&replayed, h(8), 1);
+    }
+
+    #[test]
     fn freeze_parent_and_boundary_are_rechecked_on_forward_and_reverse_edges() {
         let parent = state(registry());
         let change = |signed_parent, boundary| {
