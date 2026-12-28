@@ -54,8 +54,8 @@ pub(super) enum Production {
 }
 
 // Only the adapted template can authenticate the plan's signing anchor.
-pub(super) fn matches_plan(tip: Hash64, round: u64, selected: Hash64, signed: u64) -> bool {
-    tip == selected && round == signed
+pub(super) fn matches_plan(tip: Hash64, round: u64, expected_slot: Option<u64>, selected: Hash64, signed: u64, slot: u64) -> bool {
+    tip == selected && round == signed && expected_slot == Some(slot)
 }
 
 /// Cumulative high/low admissions and the revision of template-ready work.
@@ -1133,9 +1133,16 @@ mod tests {
 
     #[test]
     fn plan_is_bound_to_the_live_sink_and_round() {
-        assert!(matches_plan(hash(1), 7, hash(1), 7));
-        assert!(!matches_plan(hash(2), 7, hash(1), 7));
-        assert!(!matches_plan(hash(1), 8, hash(1), 7));
+        assert!(matches_plan(hash(1), 7, Some(4), hash(1), 7, 4));
+        assert!(!matches_plan(hash(2), 7, Some(4), hash(1), 7, 4));
+        assert!(!matches_plan(hash(1), 8, Some(4), hash(1), 7, 4));
+    }
+
+    #[test]
+    fn a_valid_round_cannot_reserve_the_wrong_global_slot() {
+        assert!(matches_plan(hash(1), 7, Some(0), hash(1), 7, 0));
+        assert!(!matches_plan(hash(1), 7, Some(0), hash(1), 7, 7));
+        assert!(!matches_plan(hash(1), 7, None, hash(1), 7, 0));
     }
 
     fn owner() -> std::sync::Arc<dyn ConsensusApi> {
@@ -1476,6 +1483,27 @@ mod tests {
         assert!(!d.poll(hash(1), 9, 60, 58, (1, 1, 0)));
         assert!(d.poll(hash(1), 9, 61, 58, (1, 1, 0)));
         assert!(!d.poll(hash(1), 9, 61, 58, (1, 2, 0)));
+    }
+
+    #[test]
+    fn submitted_hold_uses_the_id_normalized_at_handoff_and_expires_from_the_signed_round() {
+        use kaspa_consensus_core::{block::Block, header::Header};
+        let mut edited = order(1, false);
+        let stale = edited.clone();
+        edited.lock_time += 1;
+        assert!(!edited.id_is_current());
+        let block = Block::new(Header::from_precomputed_hash(hash(10), vec![]), vec![coinbase(), edited]);
+        let (normalized, corrections) = block.with_current_tx_ids().unwrap();
+        assert_eq!(corrections, 1);
+        let mut cache = Recent::default();
+        cache.submitted(Submitted::capture(normalized.hash(), hash(1), 10, &normalized.transactions));
+        for (round, expected) in [(11, 1), (12, 1), (13, 0)] {
+            let mut body = vec![coinbase(), stale.clone(), normalized.transactions[1].clone()];
+            let mut fees = vec![4, 5];
+            assert_eq!(cache.filter(hash(1), round, &mut body, &mut fees), Ok(expected));
+            assert_eq!(body[1], stale);
+            assert_eq!(fees[0], 4);
+        }
     }
 
     #[test]

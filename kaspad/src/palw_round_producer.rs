@@ -353,11 +353,16 @@ impl PalwRoundProducerService {
                     }
                     continue;
                 };
+                // The signed round starts at genesis. Its global SCHEDULE
+                // slot has a separate origin and owns the TX/SLICE journal.
+                let expected_slot = observation.and_then(|(sample, _)| sample.slot);
+                let matches = |plan: &kaspa_consensus_core::palw_state_v2::exec_carrier::PlannedPermit| {
+                    realtime::matches_plan(tip, round, expected_slot, plan.selected_parent, plan.signed_round, plan.slot)
+                };
                 let Some(permit) = view.permits.iter().find(|permit| permit.bond == bond && !view.used.contains(&permit.index)) else {
                     if realtime {
                         probe(if view.permits.is_empty() && view.scheduled.as_ref().is_some_and(|plan|
-                            realtime::matches_plan(tip, round, plan.selected_parent, plan.signed_round)
-                            && plan.hold.purpose == kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::ExecPurpose::Slice)
+                            matches(plan) && plan.hold.purpose == kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::ExecPurpose::Slice)
                         {
                             "slice-slot"
                         } else if view.permits.is_empty() {
@@ -371,8 +376,7 @@ impl PalwRoundProducerService {
                     }
                     continue;
                 };
-                if realtime && !view.scheduled.as_ref().is_some_and(|plan|
-                    realtime::matches_plan(tip, round, plan.selected_parent, plan.signed_round)) {
+                if realtime && !view.scheduled.as_ref().is_some_and(matches) {
                     probe("plan-mismatch", None, observation);
                     trace!("[{PALW_ROUND_PRODUCER}] round {round}: selected plan mismatch");
                     continue;
@@ -677,7 +681,8 @@ impl PalwRoundProducerService {
         }
         // The virtual candidate DAA is the one sampled by dispatch. The
         // adapted round header can have a different DAA at its anchor.
-        let current_schedule = || scheduled.map_or(ScheduleCheck::Allowed, |plan| session.with_consensus_api_v1(|api| {
+        let original = unsigned.map(|(_, _, publication, _)| publication);
+        let current_schedule = |pending: Option<realtime::Publication>| scheduled.map_or(ScheduleCheck::Allowed, |plan| session.with_consensus_api_v1(|api| {
             let allowed = || {
                 let grant = match candidate_daa {
                     Some(daa) => api.palw_round_view_for_candidate_v1(plan.selected_parent, daa, round),
@@ -687,8 +692,10 @@ impl PalwRoundProducerService {
                     view.scheduled.as_ref() == Some(plan) && view.permits.contains(permit) && !view.used.contains(&permit.index)
                 )
             };
-            if let Some(daa) = candidate_daa {
+            if let Some((daa, end, ..)) = unsigned {
                 return ScheduleCheck::realtime(
+                    pending,
+                    || self.check_current_round(round, end).is_ok(),
                     || self.selected_generation(api, plan.selected_parent, daa),
                     || self.flow_context.hub().has_peers() && self.flow_context.chain_participation().allows_participation(),
                     allowed,
@@ -705,7 +712,7 @@ impl PalwRoundProducerService {
                 // Counter reads may themselves outlast the original view or slot.
                 // Avoid a fresh history lookup if the unsigned work is stale.
                 if let Some(reason) = interrupted() { return Err(ReservationError::BeforeWrite(reason)); }
-                let check = current_schedule();
+                let check = current_schedule(original);
                 // This live schedule read can itself span a publication.
                 check.before_write(unsigned.is_some(), interrupted())?;
                 if let Some(end) = deadline { self.check_current_round(round, end)?; }
@@ -731,7 +738,7 @@ impl PalwRoundProducerService {
         let pre_pow = kaspa_consensus_core::hashing::header::pre_pow_hash_64(header);
         // A stable new schedule with the same parent, DAA and permit
         // cannot authorize an older transaction view after journal I/O.
-        current_schedule().after_write(interrupted())?;
+        current_schedule(original).after_write(interrupted())?;
         header.palw_commitment = signed_round_commitment(
             key,
             network_domain,
@@ -749,23 +756,30 @@ impl PalwRoundProducerService {
         );
         header.finalize();
         crate::palw_producer::generation::record(header, if exec_v2 { "execTx" } else { "round" }, scheduled);
-        // A round ends a second after it starts; a block solved past it still carries its round's
-        // timestamp and stays valid while the chain can merge it, so it is submitted either way.
-        let late = kaspa_core::time::unix_now().saturating_sub(header.timestamp) > PALW_EXEC_ROUND_MS;
         let block: kaspa_consensus_core::block::Block =
             adapted.into_immutable_v3().map_err(|e| format!("local coinbase export capacity unavailable: {e:?}"))?;
         if let Some(plan) = scheduled {
             session.async_palw_preflight_common_carrier(plan.selected_parent,&block).await.map_err(|e| format!("signed SCHEDULE carrier: {e}"))?;
         }
         let hash = block.hash();
-        // Scope suppression to the selected view used by poll/filter. Using
-        // the signed anchor would evict ordinary entries on the next poll.
-        let submitted = recent.as_ref().and(scheduled)
-            .map(|plan| realtime::Submitted::capture(hash, plan.selected_parent, round, &block.transactions));
+        // Only the signed block may finish late under its live grant.
+        // Observe the actual hand-off after preflight and ID normalization.
+        // An adapted timestamp can be later than the start of its round.
+        let mut submitted = None;
+        let mut late = false;
         // T12-049: a submit past the exit signal waits on a stopped pipeline forever.
         let accepted = crate::palw_producer::palw_until_exit_v1(
             &self.shutdown.listener,
-            self.flow_context.submit_rpc_block_if_current(session, block, |_| candidate_daa.is_none() || current_schedule() == ScheduleCheck::Allowed),
+            self.flow_context.submit_rpc_block_if_current(session, block, |normalized| {
+                // Scope to the selected parent, not the ordinary signed anchor.
+                // No entry reaches Recent until submission actually succeeds.
+                if let Some((_, _, _, parent)) = unsigned {
+                    submitted = Some(realtime::Submitted::capture(hash, parent, round, &normalized.transactions));
+                    if current_schedule(None) != ScheduleCheck::Allowed { return false; }
+                }
+                late = palw_execution_round_v1(kaspa_core::time::unix_now(), self.config.genesis_timestamp_ms) > round;
+                true
+            }),
         ).await
             .ok_or_else(|| format!("{}: round block {hash} was not submitted", crate::palw_producer::PALW_PRODUCER_EXITING))?
             .map_err(|e| format!("the chain refused a round block: {e}"))?;
@@ -935,16 +949,26 @@ impl ScheduleCheck {
     // earlier value by the caller's next check. No permit or publication is
     // cached here. Signed submission also checks the live grant, even if late.
     fn realtime(
+        pending: Option<realtime::Publication>,
+        mut within_round: impl FnMut() -> bool,
         generation: impl FnMut() -> Result<u64, Interrupted>,
         mut participating: impl FnMut() -> bool,
         read: impl FnOnce() -> Option<bool>,
     ) -> Self {
         if !participating() { return Self::Denied; }
-        let grant = realtime::read_current(|| true, generation, |_| read());
+        // A journal write can consume the remaining slot. Do not start
+        // another history scan on an expired or replaced unsigned view.
+        // A signed hand-off still needs a stable current view and grant.
+        let grant = realtime::read_current(|| pending.is_none() || within_round(), generation, |published| {
+            if pending.is_some_and(|original| original != published) {
+                return Err(Interrupted::Publication);
+            }
+            Ok(read())
+        });
         if !participating() { return Self::Denied; }
         match grant {
-            Ok((allowed, _)) => Self::classify(allowed, true),
-            Err(reason) => Self::Interrupted(reason),
+            Ok((Ok(allowed), _)) => Self::classify(allowed, true),
+            Ok((Err(reason), _)) | Err(reason) => Self::Interrupted(reason),
         }
     }
 
@@ -959,11 +983,13 @@ impl ScheduleCheck {
     // Both counters have already advanced. No outcome here can re-enter
     // the unsigned retry path, even if the original view becomes available.
     fn after_write(self, interrupted: Option<Interrupted>) -> Result<(), String> {
-        match interrupted {
-            Some(Interrupted::Expired) => Err(format!("{ROUND_PAST_THE_CLOCK_FLOOR}: expired after slot reservation")),
-            Some(reason) => Err(format!("EXEC view changed after slot reservation: {reason:?}")),
-            None if self == Self::Allowed => Ok(()),
-            None => Err("SCHEDULE changed while reserving the transaction slot".into()),
+        match (self, interrupted) {
+            (Self::Interrupted(Interrupted::Expired), _) | (_, Some(Interrupted::Expired)) => {
+                Err(format!("{ROUND_PAST_THE_CLOCK_FLOOR}: expired after slot reservation"))
+            }
+            (_, Some(reason)) => Err(format!("EXEC view changed after slot reservation: {reason:?}")),
+            (Self::Allowed, None) => Ok(()),
+            _ => Err("SCHEDULE changed while reserving the transaction slot".into()),
         }
     }
 
@@ -1149,6 +1175,7 @@ mod tests {
 
     #[test]
     fn observed_view_change_survives_a_return_to_the_initial_view_before_reservation() {
+        let (_, original) = realtime::read_current(|| true, || Ok(7), |_| ()).unwrap();
         for (after, reason) in [
             (Err(Interrupted::Parent), Interrupted::Parent),
             (Err(Interrupted::Daa), Interrupted::Daa),
@@ -1158,7 +1185,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("round");
             let mut samples = [Ok(7), after].into_iter();
-            let check = ScheduleCheck::realtime(|| samples.next().unwrap(), || true, || Some(true));
+            let check = ScheduleCheck::realtime(Some(original), || true, || samples.next().unwrap(), || true, || Some(true));
             // The separate caller-side recheck succeeded again. The earlier
             // observation must still discard the stale candidate before I/O.
             let reserved = reserve_scheduled_round(&path, 10, 20, || check.before_write(true, None));
@@ -1169,7 +1196,8 @@ mod tests {
             assert!(check.after_write(None).is_err());
             assert!(matches!(check.before_write(false, None), Err(ReservationError::Closed(_))));
 
-            let allowed = ScheduleCheck::realtime(|| Ok(9), || true, || Some(true));
+            let (_, fresh) = realtime::read_current(|| true, || Ok(9), |_| ()).unwrap();
+            let allowed = ScheduleCheck::realtime(Some(fresh), || true, || Ok(9), || true, || Some(true));
             reserve_scheduled_round(&path, 10, 20, || allowed.before_write(true, None)).unwrap();
             assert_eq!(last_signed_round(&path).unwrap(), 10);
             assert_eq!(last_global_slot(&path).unwrap(), Some(20));
@@ -1178,11 +1206,12 @@ mod tests {
 
     #[test]
     fn generation_gap_is_not_evidence_for_a_changed_view_retry() {
+        let (_, original) = realtime::read_current(|| true, || Ok(2), |_| ()).unwrap();
         assert_eq!(checked_publication(2, Some(2), true), Ok(2));
         assert_eq!(checked_publication(2, Some(3), true), Err(Interrupted::Publication));
         for (after, current) in [(None, true), (Some(2), false), (Some(3), false)] {
             let probe = || checked_publication(2, after, current);
-            let check = ScheduleCheck::realtime(probe, || true, || panic!("no grant on an unavailable reader"));
+            let check = ScheduleCheck::realtime(Some(original), || true, probe, || true, || panic!("no grant on an unavailable reader"));
             assert!(matches!(check.before_write(true, None), Err(ReservationError::BeforeWrite(Interrupted::Unavailable))));
             assert!(check.after_write(None).is_err());
         }
@@ -1190,17 +1219,18 @@ mod tests {
 
     #[test]
     fn an_explicit_refusal_or_lost_participation_does_not_reopen_the_round() {
+        let (_, original) = realtime::read_current(|| true, || Ok(7), |_| ()).unwrap();
         let mut peers = [true, false].into_iter();
         for check in [
-            ScheduleCheck::realtime(|| Ok(7), || true, || Some(false)),
-            ScheduleCheck::realtime(|| Ok(7), || peers.next().unwrap(), || Some(true)),
-            ScheduleCheck::realtime(|| panic!(), || false, || panic!()),
+            ScheduleCheck::realtime(Some(original), || true, || Ok(7), || true, || Some(false)),
+            ScheduleCheck::realtime(Some(original), || true, || Ok(7), || peers.next().unwrap(), || Some(true)),
+            ScheduleCheck::realtime(Some(original), || true, || panic!(), || false, || panic!()),
         ] {
             assert_eq!(check, ScheduleCheck::Denied);
             assert!(matches!(check.before_write(true, None), Err(ReservationError::Closed(_))));
             assert!(check.after_write(None).is_err());
         }
-        let missing = ScheduleCheck::realtime(|| Ok(7), || true, || None);
+        let missing = ScheduleCheck::realtime(Some(original), || true, || Ok(7), || true, || None);
         assert_eq!(missing, ScheduleCheck::MissingView);
     }
 
@@ -1217,6 +1247,47 @@ mod tests {
         assert_eq!(last_signed_round(&path).unwrap(), 10);
         assert_eq!(last_global_slot(&path).unwrap(), Some(20));
         assert!(matches!(reserve_scheduled_round(&path, 10, 20, || Ok(())), Err(ReservationError::Closed(_))));
+    }
+
+    #[test]
+    fn journal_delay_or_replaced_publication_skips_the_final_unsigned_lookup() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("round");
+        let (_, original) = realtime::read_current(|| true, || Ok(7), |_| ()).unwrap();
+        reserve_scheduled_round(&path, 10, 20, || Ok(())).unwrap();
+        let skip = || -> Option<bool> { panic!("stale work must not open grant history") };
+        let expired = ScheduleCheck::realtime(Some(original), || false, || panic!(), || true, skip);
+        assert_eq!(expired, ScheduleCheck::Interrupted(Interrupted::Expired));
+        assert!(expired.after_write(None).unwrap_err().starts_with(ROUND_PAST_THE_CLOCK_FLOOR));
+        let replaced = ScheduleCheck::realtime(Some(original), || true, || Ok(9), || true, skip);
+        assert_eq!(replaced, ScheduleCheck::Interrupted(Interrupted::Publication));
+        assert!(replaced.after_write(None).is_err());
+        assert_eq!(last_signed_round(&path).unwrap(), 10);
+        assert_eq!(last_global_slot(&path).unwrap(), Some(20));
+        assert!(check_scheduled_round(&path, 10, 20).is_err());
+        check_scheduled_round(&path, 11, 21).unwrap();
+    }
+
+    #[test]
+    fn expiry_during_grant_read_prevents_signing_but_a_signed_handoff_checks_the_live_grant() {
+        let (_, original) = realtime::read_current(|| true, || Ok(7), |_| ()).unwrap();
+        let open = std::cell::Cell::new(true);
+        let expired = ScheduleCheck::realtime(Some(original), || open.get(), || Ok(7), || true, || {
+            open.set(false);
+            Some(true)
+        });
+        assert_eq!(expired, ScheduleCheck::Interrupted(Interrupted::Expired));
+        assert!(expired.after_write(None).is_err());
+        for (grant, expected) in [
+            (Some(true), ScheduleCheck::Allowed),
+            (Some(false), ScheduleCheck::Denied),
+            (None, ScheduleCheck::MissingView),
+        ] {
+            assert_eq!(ScheduleCheck::realtime(None, || panic!(), || Ok(8), || true, || grant), expected);
+        }
+        let mut generations = [8, 9].into_iter();
+        let changed = ScheduleCheck::realtime(None, || panic!(), || Ok(generations.next().unwrap()), || true, || Some(true));
+        assert_eq!(changed, ScheduleCheck::Interrupted(Interrupted::Publication));
     }
 
     #[test]
