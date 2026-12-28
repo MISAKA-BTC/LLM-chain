@@ -8824,3 +8824,7 @@ LLMarket 56909e71ef、Studio a79f6e5e6c と既存作業差分。[通常操作と
 ### 2026-12-28　Codex③　clients68　買いの競合、口座履歴と後続Job
 
 [操作別の受入条件、復元、回帰と残件](docs/maintenance/t13-client-bid-refunds.md)。LLMarket c86451611c → 39e86b110f → 763b867e8f → e931f6df27、Studio 7565344 → 5115eda → 945b343。注文索引と預託返金、Wallet・WASMの選択口座、支払先端の親での後続Jobと、追加枝を伴わない撤回を照合。板の途中明細、独立復旧・一般移行、外部履行と履歴保持の依存を継承。差分と構文の静的確認のみ。ビルド、型検査、回帰実行、隔離全46項目の実測、公開再現は未実施。
+
+### 2026-12-28　Codex③　clients69
+
+受理時の期限と競合通番、PQ口座の2点間の受領追跡、送信枠、3ピアの読取、後続Jobと支払の別々の世代を接続。統合先460dfa9ac0との仮統合で7ソースと管理記録2件が競合。公開復旧と注文途中行、外部履行の依存を継続。 LLMarket 722d9d78b8、Studio 10e9de4。[要件、変更先、統合手順、回帰と再開条件](docs/maintenance/t13-client-acceptance-windows.md)。実行検証は未実施。
