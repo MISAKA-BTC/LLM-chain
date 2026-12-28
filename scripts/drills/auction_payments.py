@@ -16,8 +16,19 @@ def queue_key(domain, data):
     return "ff" + digest[2:]
 
 
-def obligations(report, orders, daa):
+def seller_scheme(snapshot):
+    # Old standalone books have no scheme field. Unknown or partial
+    # evidence must never select a key by trial and error against the queue.
+    auction = snapshot["auction"]
+    if "sellerPayoutScheme" not in auction:
+        return None
+    require(auction["sellerPayoutScheme"] == "market-seller-v1", "unknown seller payout scheme")
+    return auction["sellerPayoutScheme"]
+
+
+def obligations(report, orders, daa, scheme=None):
     """One controlled market closes first, before any ordinary moves."""
+    require(scheme in (None, "market-seller-v1"), "unknown seller payout scheme")
     expected = {}
 
     def add(key, owner, amount):
@@ -28,8 +39,14 @@ def obligations(report, orders, daa):
         if row["buy"] and row["releasedSompi"]:
             add(queue_key(b"refund", raw(key)), row["owner"], row["releasedSompi"])
     for owner, amount in report["sellerProceedsSompi"].items():
-        data = raw(report["model"]) + raw(owner) + le(daa) + le(0, 4) + b"moe3-batch-sell"
-        add(queue_key(b"payout", data), owner, amount)
+        if scheme is None:
+            data = raw(report["model"]) + raw(owner) + le(daa) + le(0, 4) + b"moe3-batch-sell"
+            key = queue_key(b"payout", data)
+        else:
+            data = raw(report["model"]) + b"\x00" + raw(report["receipt"]) + raw(owner)
+            digest = blake2b(data, key=b"misaka-palw/state-v2/market-seller/v1").hexdigest()
+            key = "ff" + digest[2:]
+        add(key, owner, amount)
     require(expected, "no seller proceeds or buyer refund in this round")
     return expected
 
@@ -96,7 +113,9 @@ def verify_payments(conn, cmd, opening, closing, start, identity):
     close_daa = unsigned(block_read(conn, block)["header"]["daaScore"])
     if opening["stage"] == "listing":
         require(last["daa"] == close_daa, "wrong switch DAA")
-    expected = obligations(report, orders, close_daa)
+    scheme = seller_scheme(last)
+    require(seller_scheme(first) == scheme, "seller payout scheme changed across clearing")
+    expected = obligations(report, orders, close_daa, scheme)
     parent, paid, points, batches = block, set(), {}, []
     listing = opening["stage"] == "listing"
     consumed_root = None
@@ -106,7 +125,7 @@ def verify_payments(conn, cmd, opening, closing, start, identity):
         snapshot = json.loads(subprocess.check_output([*cmd, "--commitment-block", pay], timeout=60))
         require(snapshot["selected"] == parent and snapshot["committedBy"] == pay
                 and snapshot["explicitHeader"] is True and snapshot["paramsId"] == start[3]
-                and canonical(snapshot["auction"]["orders"]) == canonical(orders), "wrong payout state")
+                and seller_scheme(snapshot) == scheme and canonical(snapshot["auction"]["orders"]) == canonical(orders), "wrong payout state")
         due = scheduled(snapshot, expected, paid)
         if len(paid) == len(expected) and consumed_root is None:
             consumed_root = hash64(snapshot["root"])
@@ -127,7 +146,7 @@ def verify_payments(conn, cmd, opening, closing, start, identity):
             after = json.loads(subprocess.check_output([*cmd, "--commitment-block", accepting], timeout=60))
             require(after["selected"] == pay and after["committedBy"] == accepting
                     and after["explicitHeader"] is True and after["paramsId"] == start[3]
-                    and canonical(after["auction"]["orders"]) == canonical(orders)
+                    and seller_scheme(after) == scheme and canonical(after["auction"]["orders"]) == canonical(orders)
                     and not scheduled(after, expected, paid), "wrong post-payment commitment")
             if consumed_root is None:
                 consumed_root = hash64(after["root"])

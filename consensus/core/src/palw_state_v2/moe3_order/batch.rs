@@ -3,6 +3,8 @@
 pub mod mdc;
 pub mod venue;
 mod reservations;
+mod seller;
+pub use seller::SellerLeg;
 mod checkpoint;
 pub mod resources;
 mod status;
@@ -673,6 +675,7 @@ pub(in crate::palw_state_v2) fn advance(
     if !profile.valid() || ctx.daa_score < profile.activation_daa {
         return Err(DeltaMismatch("bad auction profile"));
     }
+    seller::check_contract(builder.extras, profile, ctx.daa_score)?;
     let carrier = builder
         .extras
         .exec_carrier
@@ -803,6 +806,13 @@ fn close(
     }
     let root = blake2b_512_keyed(b"MISAKA/auction/input/v1", &input);
     let digest = receipt_id(ctx.block, model, book.period, root);
+    // A consumed payout is no longer in the queue. The selected receipt
+    // still prevents recreating it, including on a book without MDC.
+    if builder.extras.public_court_activation.is_some()
+        && builder.state.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, index(CLOSE, digest))))
+    {
+        return Err(DeltaMismatch("duplicate market auction settlement"));
+    }
     let listing_policy=builder.extras.batch_auction.and_then(|p|p.listing);
     let settle = |enabled: bool| {
         let eligible=|id:Hash64,_:Hash64|enabled && !expired.contains(&id);
@@ -856,16 +866,7 @@ fn close(
                 .checked_add(assets.atoms)
                 .ok_or(DeltaMismatch("buy amount overflow"))?;
         }
-        if assets.sompi != 0 {
-            builder.write_model_fee(
-                ctx,
-                &model,
-                &owner,
-                b"moe3-batch-sell",
-                Some(owner),
-                assets.sompi,
-            )?;
-        }
+        SellerLeg::Auction { receipt: digest }.queue(builder, ctx, model, owner, assets.sompi)?;
     }
     for (owner, atoms) in credits {
         credit(builder, model, owner, atoms)?;

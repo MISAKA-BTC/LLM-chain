@@ -12,6 +12,9 @@ impl PalwChainStateV2 {
             borsh::from_slice(route.aux.get(&(TABLE, CLOCK.to_vec())).ok_or(DeltaMismatch("missing auction clock"))?)
                 .map_err(|_| DeltaMismatch("bad auction clock"))?;
         value["burnOnly"] = json!(burn_only_book(route));
+        if seller::selected(self, profile)? {
+            value["sellerPayoutScheme"] = json!("market-seller-v1");
+        }
         if profile.listing.is_some() {
             value["period"] = Value::Null;
             value["contract"] = json!("listing-clob-v1");

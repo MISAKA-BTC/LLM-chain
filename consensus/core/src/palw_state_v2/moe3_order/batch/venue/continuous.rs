@@ -231,7 +231,7 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn execute(
         b.write_kernel_row_encoded_v1(TABLE, &index(HISTORY, key), Some(&h))?;
     }
     for (owner, value) in cash {
-        b.write_model_fee(ctx, &model, &owner, b"moe3-clob-sell", Some(owner), value)?;
+        SellerLeg::Continuous { block: ctx.block, taker: key }.queue(b, ctx, model, owner, value)?;
     }
     for (owner, value) in atoms {
         credit(b, model, owner, value)?;
