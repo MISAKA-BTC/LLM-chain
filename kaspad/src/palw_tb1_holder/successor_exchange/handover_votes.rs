@@ -33,7 +33,7 @@ pub(super) struct Ballot {
 #[derive(Default)]
 pub(super) struct Exchange {
     fanout: fanout::Fanout,
-    quorum: Option<Hash64>,
+    quorum: Option<(Hash64, Hash64)>,
     dials: Dials<(Hash64, usize)>,
 }
 
@@ -133,16 +133,31 @@ impl Exchange {
     fn collect_quorum(&mut self, ballot: &Ballot, keys: &[[u8; 2592]; 4], check_view: impl Fn() -> io::Result<()>) -> io::Result<()> {
         let statement = &ballot.statement;
         let id = statement.id();
-        if self.quorum == Some(id) {
-            return Ok(());
-        }
         let root = &ballot.directory;
         let filename = format!("{}.packet", statement.parent_authority);
-        // A restarted aggregator may have four votes while its durable packet has a
-        // different valid set of three. Authenticate the existing signed rows before reuse.
-        if let Some(packet) = read_record::<CERTIFICATE_BYTES>(&root.join(&filename))? {
+        let path = root.join(&filename);
+        let record = Recorded::open(&path)?;
+        let cached = self.quorum.filter(|(scope, _)| *scope == id);
+        let packet = if let Some(packet) = record.bytes {
+            let digest = packet_digest(&packet);
+            if let Some((_, pinned)) = cached {
+                if pinned != digest {
+                    return Err(conflict());
+                }
+                if record.assembled && record.published {
+                    // Neither this hint nor the assembly authorizes a payment.
+                    // The funding path reopens and verifies the published file.
+                    return Ok(());
+                }
+            }
             statement.verify_packet(&ballot.opening, keys, &packet)?;
+            packet
         } else {
+            if cached.is_some() {
+                // Both originals disappeared. A later fourth voter could
+                // produce a different three-seat subset for the same ID.
+                return Err(conflict());
+            }
             let mut records = Vec::with_capacity(4);
             for seat in 0..4 {
                 let vote = match read_record::<VOTE_BYTES>(&root.join(name(statement, seat))) {
@@ -154,13 +169,54 @@ impl Exchange {
             }
             let slots = std::array::from_fn(|i| records[i].as_ref().map(|v| v.as_slice()));
             let Some(packet) = statement.packet_from_votes(&ballot.opening, keys, slots)? else { return Ok(()) };
+            packet
+        };
+        // Fix the exact signed subset before publication. Also backfill
+        // legacy, verified packets without choosing a new subset.
+        if !record.assembled {
+            check_view()?;
+            retain_once(root, &format!("{}.assembly", statement.parent_authority), &packet)?;
+        }
+        if !record.published {
             check_view()?;
             retain_once(root, &filename, &packet)?;
         }
         check_view()?;
-        self.quorum = Some(id);
+        self.quorum = Some((id, packet_digest(&packet)));
         Ok(())
     }
+}
+
+fn packet_digest(bytes: &[u8]) -> Hash64 {
+    Hash64::from_bytes(*blake2b_simd::blake2b(bytes).as_array())
+}
+
+fn conflict() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "missing or conflicting TB1 predecessor quorum original")
+}
+
+struct Recorded {
+    bytes: Option<Vec<u8>>,
+    assembled: bool,
+    published: bool,
+}
+
+impl Recorded {
+    fn open(path: &Path) -> io::Result<Self> {
+        let published = read_record::<CERTIFICATE_BYTES>(path)?.map(Vec::from);
+        let assembled = read_record::<CERTIFICATE_BYTES>(&path.with_extension("assembly"))?.map(Vec::from);
+        if published.is_some() && assembled.is_some() && published != assembled {
+            return Err(conflict());
+        }
+        Ok(Self { published: published.is_some(), assembled: assembled.is_some(), bytes: published.or(assembled) })
+    }
+}
+
+// A staged packet can only be restored by collect_quorum on the current
+// selected view. Keep the original published-only format readable.
+pub(super) fn read_packet(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let record = Recorded::open(path)?;
+    Ok(if record.published { record.bytes } else { None })
 }
 
 pub(super) fn read_record<const N: usize>(path: &Path) -> io::Result<Option<[u8; N]>> {
@@ -217,10 +273,25 @@ mod tests {
         let mut exchange = Exchange::default();
         let now = Instant::now();
         exchange.fanout.start(now, 0, [true; 4], |_| Ok(())).unwrap();
-        exchange.quorum = Some(Hash64::from_u64_word(10));
+        exchange.quorum = Some((Hash64::from_u64_word(10), Hash64::from_u64_word(11)));
         exchange.cancel_dials();
         assert!(exchange.quorum.is_none());
         exchange.fanout.start(now, 1, [true; 4], |_| panic!("standby refilled budget")).unwrap();
+    }
+
+    #[test]
+    fn unpublished_or_conflicting_assembly_cannot_be_read_for_funding() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("quorum.packet");
+        let assembly = path.with_extension("assembly");
+        let staged = vec![3u8; CERTIFICATE_BYTES];
+        std::fs::write(&assembly, &staged).unwrap();
+        assert!(read_packet(&path).unwrap().is_none());
+        std::fs::write(&path, vec![4u8; CERTIFICATE_BYTES]).unwrap();
+        assert_eq!(read_packet(&path).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        std::fs::write(&assembly, &staged[..CERTIFICATE_BYTES - 1]).unwrap();
+        assert_eq!(read_packet(&path).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(std::fs::read(&path).unwrap(), vec![4u8; CERTIFICATE_BYTES]);
     }
 
     #[test]
@@ -301,6 +372,25 @@ mod tests {
         retain_once(&ballot.directory, &name(&ballot.statement, 0), &ballot.own_vote).unwrap();
         Exchange::default().collect_quorum(&ballot, &pubkeys, || Ok(())).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), saved);
+        // Seat zero arrived after the original [1, 2, 3] quorum.
+        // A restart must never choose [0, 1, 2] to repair publication.
+        let assembly = path.with_extension("assembly");
+        assert_eq!(std::fs::read(&assembly).unwrap(), saved);
+        std::fs::remove_file(&path).unwrap();
+        assert!(read_packet(&path).unwrap().is_none());
+        let stale = exchange.collect_quorum(&ballot, &pubkeys, || Err(io::ErrorKind::WouldBlock.into()));
+        assert_eq!(stale.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(!path.exists());
+        exchange.collect_quorum(&ballot, &pubkeys, || Ok(())).unwrap();
+        assert_eq!(read_packet(&path).unwrap().unwrap(), saved);
+        std::fs::remove_file(&path).unwrap();
+        Exchange::default().collect_quorum(&ballot, &pubkeys, || Ok(())).unwrap();
+        assert_eq!(read_packet(&path).unwrap().unwrap(), saved);
+        // Upgrade a legacy published-only record without rewriting it.
+        std::fs::remove_file(&assembly).unwrap();
+        assert_eq!(read_packet(&path).unwrap().unwrap(), saved);
+        Exchange::default().collect_quorum(&ballot, &pubkeys, || Ok(())).unwrap();
+        assert_eq!(std::fs::read(&assembly).unwrap(), saved);
         let mut amended_opening = ballot.opening.clone();
         amended_opening.rounds[2].vss_and_freeze_blue[5] += 1;
         let mut amended: Statement = borsh::from_slice(&borsh::to_vec(&ballot.statement).unwrap()).unwrap();
@@ -316,7 +406,10 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), saved);
         let mut damaged = saved;
         damaged[0] ^= 1;
-        std::fs::write(&path, damaged).unwrap();
+        std::fs::write(&path, &damaged).unwrap();
+        assert!(read_packet(&path).is_err());
+        assert!(exchange.collect_quorum(&ballot, &pubkeys, || Ok(())).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), damaged);
         assert!(Exchange::default().collect_quorum(&ballot, &pubkeys, || Ok(())).is_err());
     }
 }

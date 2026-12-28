@@ -1423,13 +1423,12 @@ impl Exchange {
             && self.ballot_visible(native, tip, import)
             && name == format!("{}.packet", ballot.statement.parent_authority)
         {
-            use kaspa_consensus_core::palw_tb1::common_role::handover::authorization::CERTIFICATE_BYTES;
-            let Some(raw) = handover_votes::read_record::<CERTIFICATE_BYTES>(&ballot.directory.join(name))? else { return Ok(None) };
+            let Some(raw) = handover_votes::read_packet(&ballot.directory.join(name))? else { return Ok(None) };
             ballot.statement.verify_packet(&ballot.opening, &epoch.keys, &raw)?;
             if native.palw_tb1_handover_preview(tip, &raw)?.is_none() {
                 return Ok(None);
             }
-            return Ok(Some(raw.to_vec()));
+            return Ok(Some(raw));
         }
         Ok(None)
     }
