@@ -185,20 +185,39 @@ impl Authority {
         }
         Ok(())
     }
-    // Presence only. Keep a changed native round in the validation path
-    // so round() can reject the conflict with its original custody binding.
-    pub(super) fn has_round_slot(&self, lease: Hash64, claim: Option<Hash64>, round: &ExecutionRoundRefV2) -> bool {
+    fn round_slot(&self, lease: Hash64, claim: Option<Hash64>, round: &ExecutionRoundRefV2) -> Option<&Round> {
         match (claim, round.purpose) {
             (None, PurposeV2::Exec | PurposeV2::Panel) => {
                 let purpose = u8::from(round.purpose == PurposeV2::Panel);
-                self.rounds.iter().any(|r| (r.lease, r.sequence, r.purpose) == (lease, round.cycle_sequence, purpose))
+                self.rounds.iter().find(|r| (r.lease, r.sequence, r.purpose) == (lease, round.cycle_sequence, purpose))
             }
             (Some(claim), PurposeV2::Panel | PurposeV2::GateC) => {
                 let purpose = u8::from(round.purpose == PurposeV2::GateC);
-                self.review_rounds.iter().any(|r| (r.claim, r.duty.lease, r.duty.purpose) == (claim, lease, purpose))
+                self.review_rounds.iter().find(|r| (r.claim, r.duty.lease, r.duty.purpose) == (claim, lease, purpose)).map(|r| &r.duty)
             }
-            _ => false,
+            _ => None,
         }
+    }
+
+    // Presence only. Keep a changed native round in the validation path
+    // so round() can reject the conflict with its original custody binding.
+    pub(super) fn has_round_slot(&self, lease: Hash64, claim: Option<Hash64>, round: &ExecutionRoundRefV2) -> bool {
+        self.round_slot(lease, claim, round).is_some()
+    }
+
+    // A superseded connection must never create a reservation. Even if
+    // nothing will be sent, require the exact original duty before yielding.
+    pub(super) fn check_retained_round(
+        &self, daa: u64, lease: Hash64, claim: Option<Hash64>, round: &ExecutionRoundRefV2,
+    ) -> io::Result<()> {
+        self.check_time(daa, false)?;
+        let slot = self.round_slot(lease, claim, round).ok_or_else(|| bad("missing retained round reservation"))?;
+        if slot.sequence != round.cycle_sequence || slot.round != round.id()
+            || claim.is_some() && !self.review_purposes.contains(&slot.purpose)
+        {
+            return Err(bad("SigningStateUncertain: retained cycle no longer matches its reservation"));
+        }
+        Ok(())
     }
 
     // A scheduling hint only. A retained slot may drain after fresh intake

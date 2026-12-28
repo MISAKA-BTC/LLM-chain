@@ -33,6 +33,28 @@ pub(super) enum Source {
     Resume(Box<Conversation>),
 }
 
+impl Source {
+    // Only a live, untouched resident dial can yield a turn on a positive
+    // phase transition. A missing round, a partial frame or a failed connect
+    // says nothing about the state of the original obligation.
+    fn superseded(&self, selected: Option<Stage>, seat: usize, short_accepted: bool, now: Instant) -> bool {
+        let Self::Dial(dial) = self else { return false };
+        if !dial.key.resident || !dial.can_wait(now) {
+            return false;
+        }
+        let route = dial.key.route;
+        match (dial.key.vote, selected) {
+            (None, Some(Stage::Packets | Stage::Publication)) => {
+                (route.cross == 255 || route.cross < 4) && dial.permit.is_none()
+            }
+            (Some(_), Some(Stage::Publication)) => {
+                short_accepted && route.cross == publication::SHORT_ROUTE && usize::from(route.sender) == seat && dial.permit.is_some()
+            }
+            _ => false,
+        }
+    }
+}
+
 // A connected socket owns the ordinary turn unless the pre-write phase
 // explicitly yields it. WouldBlock alone could also follow a durable debit,
 // a partial write, or a selection change.
@@ -42,12 +64,13 @@ pub(super) enum DialTurn {
     Taken,
     Parked,
     Expired,
+    Superseded,
 }
 
 impl DialTurn {
     fn yields(&self, result: &io::Result<()>) -> bool {
         match (self, result) {
-            (Self::Expired, Ok(())) => true,
+            (Self::Expired | Self::Superseded, Ok(())) => true,
             (Self::Parked, Err(e)) => e.kind() == io::ErrorKind::WouldBlock,
             _ => false,
         }
@@ -318,8 +341,9 @@ impl ActiveWorker {
             view::current(native, tip, epoch)?;
         }
         let Some(seat) = self.seat(&snapshot) else { return Ok(()) };
+        let daa = native.get_virtual_daa_score();
         if snapshot.lease.id() != route.lease
-            || native.get_virtual_daa_score() >= snapshot.lease.lease.original_service_until_exclusive_daa
+            || daa >= snapshot.lease.lease.original_service_until_exclusive_daa
             || usize::from(route.sender.min(route.recipient)) != seat.min(peer)
             || usize::from(route.sender.max(route.recipient)) != seat.max(peer)
             || seat == peer
@@ -333,11 +357,24 @@ impl ActiveWorker {
         };
         let purpose = usize::from(route.purpose);
         let stage = if vote.is_some() { Stage::Publication } else { Stage::Exchange };
-        if Stage::selected(&self.authority, &snapshot, cycle, round) != Some(stage)
-            || !self.authority.has_round_slot(route.lease, claim, &round.round)
-        {
+        let selected = Stage::selected(&self.authority, &snapshot, cycle, round);
+        if !self.authority.has_round_slot(route.lease, claim, &round.round) {
             return Ok(());
         }
+        if source.superseded(selected, seat, round.short_freeze.is_some(), Instant::now()) {
+            // This branch is before any new debit, custody I/O or write.
+            // Drop the old socket and permit on return. The caller rechecks
+            // the view and excludes this round from the one remaining probe.
+            self.authority.check_dispatch(snapshot.point.daa_score)?;
+            view::current(native, tip, epoch)?;
+            if daa < snapshot.point.daa_score || native.get_virtual_daa_score() != daa {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            self.authority.check_retained_round(daa, route.lease, claim, &round.round)?;
+            *turn = DialTurn::Superseded;
+            return Ok(());
+        }
+        if selected != Some(stage) { return Ok(()); }
         // A temporary Original lookup wait keeps the same permit and socket
         // cutoff. A completed lookup with an expired duty retires this route.
         let result = DutyWindow::read(native, &snapshot, cycle, round, &self.authority).map(Some);
@@ -482,6 +519,46 @@ mod waits {
     }
 
     #[test]
+    fn selected_packet_stage_retires_only_an_untouched_resident_exchange() {
+        let now = Instant::now();
+        let (mut dial, mut receiver) = connected(2, now);
+        dial.key.vote = None;
+        dial.key.route.cross = 255;
+        dial.permit = None;
+        let mut source = Source::Dial(dial);
+        assert!(!source.superseded(None, 0, false, now));
+        assert!(!source.superseded(Some(Stage::Exchange), 0, false, now));
+        assert!(source.superseded(Some(Stage::Packets), 0, false, now));
+        assert!(source.superseded(Some(Stage::Publication), 0, false, now));
+        assert!(!source.superseded(Some(Stage::Packets), 0, false, now + Duration::from_secs(3)));
+        let Source::Dial(dial) = &mut source else { unreachable!() };
+        dial.key.resident = false;
+        assert!(!source.superseded(Some(Stage::Packets), 0, false, now));
+        drop(source);
+        let mut bytes = Vec::new();
+        receiver.read_to_end(&mut bytes).unwrap();
+        assert!(bytes.is_empty());
+
+        let (mut item, _peer) = dialogue(1, 2, now + Duration::from_secs(30));
+        item.written = 1;
+        assert!(!Source::Resume(Box::new(item)).superseded(Some(Stage::Packets), 0, false, now));
+    }
+
+    #[test]
+    fn accepted_short_vote_retires_only_its_publication_dial() {
+        let now = Instant::now();
+        let (dial, _receiver) = connected(2, now);
+        let mut source = Source::Dial(dial);
+        assert!(!source.superseded(Some(Stage::Publication), 0, false, now));
+        assert!(!source.superseded(Some(Stage::Packets), 0, true, now));
+        assert!(!source.superseded(Some(Stage::Publication), 2, true, now));
+        assert!(source.superseded(Some(Stage::Publication), 0, true, now));
+        let Source::Dial(dial) = &mut source else { unreachable!() };
+        dial.permit = None;
+        assert!(!source.superseded(Some(Stage::Publication), 0, true, now));
+    }
+
+    #[test]
     fn only_a_confirmed_pre_write_hold_or_expiration_can_yield_the_dial_turn() {
         use io::ErrorKind::{InvalidData, WouldBlock};
         let wait = || Err(io::Error::from(WouldBlock));
@@ -490,8 +567,9 @@ mod waits {
         assert_eq!(taken(DialTurn::Taken, wait()).unwrap_err().kind(), WouldBlock);
         assert_eq!(taken(DialTurn::Parked, Err(InvalidData.into())).unwrap_err().kind(), InvalidData);
         assert_eq!(taken(DialTurn::Expired, wait()).unwrap_err().kind(), WouldBlock);
+        assert_eq!(taken(DialTurn::Superseded, wait()).unwrap_err().kind(), WouldBlock);
 
-        for (turn, dial) in [(DialTurn::Parked, wait()), (DialTurn::Expired, Ok(()))] {
+        for (turn, dial) in [(DialTurn::Parked, wait()), (DialTurn::Expired, Ok(())), (DialTurn::Superseded, Ok(()))] {
             let stale = turn.finish(dial, wait, || panic!("selection changed"));
             assert_eq!(stale.unwrap_err().kind(), WouldBlock);
         }
@@ -509,7 +587,11 @@ mod waits {
         let mut turns = turns::Turns::default();
         let (_, held, _) = turns.select(lease, ids.into_iter()).unwrap();
         turns.advance(lease, held, 7);
-        for (turn, dial) in [(DialTurn::Parked, Err(io::ErrorKind::WouldBlock.into())), (DialTurn::Expired, Ok(()))] {
+        for (turn, dial) in [
+            (DialTurn::Parked, Err(io::ErrorKind::WouldBlock.into())),
+            (DialTurn::Expired, Ok(())),
+            (DialTurn::Superseded, Ok(())),
+        ] {
             let mut called = false;
             turn.finish(dial, || Ok(()), || {
                 called = true;

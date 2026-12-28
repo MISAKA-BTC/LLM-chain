@@ -366,3 +366,27 @@ fn candidate_expiry_drains_the_bound_packet_without_opening_another_peer_attempt
     assert!(a.private_route_available(b"unused route").unwrap());
     assert!(!root.join(format!("fast-cycle-action-{}-1", a.id())).exists());
 }
+
+#[test]
+fn superseded_dial_checks_the_original_binding_without_allocating_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (params, duty) = provision(root);
+    let lease = Hash64::from_u64_word(8);
+    let mut worker = reopen(root, &params);
+    assert!(worker.authority.check_retained_round(9, lease, None, &duty).is_err());
+    assert!(worker.authority.rounds.is_empty());
+    worker.authority.round(root, 9, lease, None, &duty).unwrap();
+    drop(worker);
+    let worker = reopen(root, &params);
+    let authority = &worker.authority;
+    let changed = ExecutionRoundRefV2 { source_anchor: Hash64::from_u64_word(99), ..duty };
+    assert!(authority.has_round_slot(lease, None, &changed));
+    assert!(authority.check_retained_round(20, lease, None, &changed).is_err());
+    assert!(authority.check_retained_round(20, Hash64::from_u64_word(9), None, &duty).is_err());
+    assert!(authority.check_retained_round(20, lease, Some(Hash64::from_u64_word(10)), &duty).is_err());
+    authority.check_retained_round(20, lease, None, &duty).unwrap();
+    assert!(authority.check_retained_round(21, lease, None, &duty).is_err());
+    assert_eq!(authority.rounds.len(), 1);
+    assert!(authority.actions.is_empty());
+}
