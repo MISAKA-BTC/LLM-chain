@@ -8,6 +8,7 @@ use std::io::{Error, ErrorKind, Result};
 
 pub mod wallet;
 pub mod trust_anchor;
+pub mod auth_limits;
 pub mod pool;
 pub mod native;
 pub(crate) mod falcon;
@@ -333,6 +334,9 @@ impl PalwKernelRouteStateV1 {
         if daa < profile.activation_daa {
             return Err(invalid("PQ authority profile is inactive"));
         }
+        // Check the original typed shape before materializing votes or
+        // entering the verifier. No V1 quota is imposed on prior formats.
+        auth_limits::authority_static(payload)?;
         if payload.starts_with(FREEZE_MAGIC) {
             return self.pq_freeze_certificate(profile, parent, daa, payload);
         }
