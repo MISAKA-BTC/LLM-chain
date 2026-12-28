@@ -166,7 +166,26 @@ impl<'a> Journal<'a> {
             return Err(invalid());
         }
         let mut expected = if let Some(old) = prior {
-            if old.next == 0 || old.next != index || old.status != OPEN || old.last_daa > daa || old.last == block {
+            if old.next == 0 || old.next != index || old.status != OPEN || old.last_daa > daa || old.opened == block {
+                return Err(invalid());
+            }
+            // A fast sweep may compact the stream in this same delta.
+            // On undo only the ordered removals still contain that prefix.
+            let previous_key = piece_key(claim, case, index - 1);
+            let raw = route
+                .aux
+                .get(&(TABLE, previous_key.clone()))
+                .or_else(|| {
+                    delta.entries[position + 1..].iter().find_map(|entry| match entry {
+                        PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old: Some(raw), new: None } if *key == previous_key => {
+                            Some(raw)
+                        }
+                        _ => None,
+                    })
+                })
+                .ok_or_else(invalid)?;
+            let (previous, _) = decode_part(raw).map_err(|_| invalid())?;
+            if (previous.0, previous.1) != (old.last, old.last_daa) || !new_payment_pair(previous, block, paid, reference) {
                 return Err(invalid());
             }
             old
