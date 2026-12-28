@@ -115,10 +115,43 @@ struct LeaseTurns {
     obligations: Option<Hash64>,
     preparations: Option<Hash64>,
     consecutive_obligations: u8,
+    openings: [OpeningTurn; 2],
     routes: BTreeMap<Hash64, usize>,
 }
 
+// A pruned registration may need another holder's public opening.
+// Rotate only the read order. Every key keeps its exact native seat and
+// no partial roster can escape while any one of the four is missing.
+#[derive(Clone, Copy, Default)]
+pub(super) struct OpeningTurn(usize);
+
+impl OpeningTurn {
+    pub(super) fn load(
+        self,
+        mut read: impl FnMut(usize) -> io::Result<Option<[u8; 2592]>>,
+    ) -> io::Result<Option<[[u8; 2592]; 4]>> {
+        let mut keys = [[0; 2592]; 4];
+        for offset in 0..keys.len() {
+            let seat = (self.0 + offset) % keys.len();
+            let Some(key) = read(seat)? else { return Ok(None) };
+            keys[seat] = key;
+        }
+        Ok(Some(keys))
+    }
+}
+
 impl Turns {
+    // Advance before probing, even if the first missing seat ends the
+    // turn. An inbound request or a socket continuation cannot rotate it.
+    pub(super) fn next_opening(&mut self, lease: Hash64, purpose: usize) -> io::Result<OpeningTurn> {
+        let next = self.leases.get_mut(&lease)
+            .and_then(|state| state.openings.get_mut(purpose))
+            .ok_or(io::ErrorKind::InvalidData)?;
+        let first = *next;
+        next.0 = (first.0 + 1) % 4;
+        Ok(first)
+    }
+
     pub(super) fn retain(&mut self, selected: &BTreeSet<Hash64>) {
         self.leases.retain(|lease, _| selected.contains(lease));
     }
@@ -187,6 +220,58 @@ impl Turns {
 mod tests {
     use super::Hash64 as H;
     use super::*;
+
+    #[test]
+    fn missing_public_openings_rotate_per_lease_and_purpose_even_during_handover() {
+        let [old, new] = [1, 2].map(H::from_u64_word);
+        let mut turns = Turns::default();
+        for lease in [old, new] {
+            turns.select(lease, [(H::from_u64_word(3), false)].into_iter()).unwrap();
+        }
+        for first in [0, 1, 2, 3, 0] {
+            for (lease, purpose) in [(old, 0), (new, 0), (old, 1), (new, 1)] {
+                let mut requested = vec![];
+                let keys = turns.next_opening(lease, purpose).unwrap().load(|seat| {
+                    requested.push(seat);
+                    Ok(None)
+                }).unwrap();
+                assert!(keys.is_none());
+                assert_eq!(requested, [first]);
+            }
+        }
+        turns.retain(&[new].into_iter().collect());
+        assert!(turns.next_opening(old, 0).is_err());
+        assert!(turns.next_opening(new, 2).is_err());
+        assert_eq!(turns.next_opening(new, 1).unwrap().0, 1);
+    }
+
+    #[test]
+    fn rotated_openings_keep_the_native_roster_and_cannot_hide_missing_or_bad_keys() {
+        let mut visited = vec![];
+        let keys = OpeningTurn(2).load(|seat| {
+            visited.push(seat);
+            Ok(Some([seat as u8; 2592]))
+        }).unwrap().unwrap();
+        assert_eq!(visited, [2, 3, 0, 1]);
+        assert_eq!(keys.map(|key| key[0]), [0, 1, 2, 3]);
+        for first in 0..4 {
+            let mut requested = Vec::new();
+            let missing = OpeningTurn(first).load(|seat| {
+                if seat == 0 || seat == 3 {
+                    requested.push(seat);
+                    return Ok(None);
+                }
+                Ok(Some([seat as u8; 2592]))
+            }).unwrap();
+            assert!(missing.is_none());
+            assert_eq!(requested, [if first == 0 { 0 } else { 3 }]);
+            let bad = OpeningTurn(first).load(|seat| {
+                if seat == 0 { return Err(io::ErrorKind::InvalidData.into()); }
+                Ok(Some([seat as u8; 2592]))
+            });
+            assert_eq!(bad.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        }
+    }
 
     #[test]
     fn waiting_snapshot_yields_in_the_same_turn_and_gets_revisited() {

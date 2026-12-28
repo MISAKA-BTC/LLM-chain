@@ -182,12 +182,17 @@ impl ActiveWorker {
     fn channels(
         &self, native: &dyn ConsensusApi, settings: &Settings, snapshot: &FastCycleSnapshotV1, purpose: usize,
     ) -> io::Result<Option<[[u8; 2592]; 4]>> {
+        self.channels_from(native, settings, snapshot, purpose, turns::OpeningTurn::default())
+    }
+    fn channels_from(
+        &self, native: &dyn ConsensusApi, settings: &Settings, snapshot: &FastCycleSnapshotV1, purpose: usize,
+        turn: turns::OpeningTurn,
+    ) -> io::Result<Option<[[u8; 2592]; 4]>> {
         if purpose >= snapshot.channel_commitments[0].len() {
             return Err(bad("cycle channel purpose outside original lease"));
         }
-        let mut keys = [[0; 2592]; 4];
         let legacy_purpose = RecoveryPurpose::ORDERED[purpose];
-        for seat in 0..4 {
+        let keys = turn.load(|seat| {
             let commitment = snapshot.channel_commitments[seat][purpose];
             let cache = format!("channel-{commitment}.pub");
             let bytes = match read_configuration(&self.root.join(&cache)) {
@@ -211,7 +216,8 @@ impl ActiveWorker {
                                 view::current(native, snapshot.tip, snapshot.import_epoch)?;
                                 settings.request_channel(q, snapshot.import_epoch, peers, local)
                             })?;
-                            view::current(native, snapshot.tip, snapshot.import_epoch)?;
+                            // The common exit rechecks selection after either
+                            // a queued request or a fully assembled roster.
                             kaspa_core::debug!("[palw-tb1-holder] waiting for channel opening {} seat={seat} purpose={purpose}", query.block);
                             return Ok(None);
                         }
@@ -243,10 +249,10 @@ impl ActiveWorker {
             if channel_commitment(&bytes) != commitment {
                 return Err(bad("new cycle channel differs from native consent"));
             }
-            keys[seat] = bytes;
-        }
+            Ok(Some(bytes))
+        })?;
         view::current(native, snapshot.tip, snapshot.import_epoch)?;
-        Ok(Some(keys))
+        Ok(keys)
     }
     fn custody<'a>(
         root: &Path,
@@ -360,7 +366,12 @@ impl ActiveWorker {
         for attempt in 0..2 {
             let (index, id, route) = candidate;
             let (cycle, purpose, round) = rounds[index];
-            let channels = self.channels(native, settings, snapshot, purpose)?;
+            let turn = if snapshot.lease.lease.independent() && settings.recovers_channels() {
+                self.turns.next_opening(lease, purpose)?
+            } else {
+                turns::OpeningTurn::default()
+            };
+            let channels = self.channels_from(native, settings, snapshot, purpose, turn)?;
             if let Some(keys) = &channels {
                 self.next_route = route;
                 let result = self.poll_round(native, snapshot, cycle, purpose, round, seat, &peers, keys);
