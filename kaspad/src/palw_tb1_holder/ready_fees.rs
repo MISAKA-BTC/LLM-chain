@@ -5,6 +5,7 @@ use super::operation::selected_coin;
 #[path = "public_scan.rs"]
 mod public_scan;
 mod evaluation;
+mod approval;
 use kaspa_consensus_core::{
     Hash64,
     config::Config,
@@ -46,6 +47,8 @@ struct PanelMaterialFunding {
     evaluation_filing_directory: Option<std::path::PathBuf>,
     /// Optional dedicated inputs for two ordered public disclosures, never a filing fallback.
     evaluation_opening_fees: Option<evaluation::openings::Fees>,
+    /// Dedicated reply and Original-reference inputs for the assigned seat.
+    evaluation_approval_fees: Option<[String; 2]>,
     #[serde(default)]
     public_request: bool,
     #[serde(default)]
@@ -344,6 +347,7 @@ impl PanelAnswer {
 #[derive(Clone, Copy)]
 pub(super) enum MaterialTask {
     Request,
+    EvaluationApproval,
     Answer(usize),
 }
 
@@ -363,6 +367,7 @@ struct PanelMaterial {
     public_scan: Option<public_scan::PublicScan>,
     spec: PanelMaterialFunding,
     evaluation_openings: Option<evaluation::openings::Points>,
+    evaluation_approval: Option<[TransactionOutpoint; 2]>,
     next_fee_pairs: Vec<[TransactionOutpoint; 2]>,
     points: [TransactionOutpoint; 2],
     seat: Option<MLDSA87KeyPair>,
@@ -518,6 +523,8 @@ impl ReadyFees {
             .panel_material
             .map(|mut spec| -> io::Result<_> {
                 evaluation::bind(root, &mut spec)?;
+                let evaluation_approval = spec.evaluation_approval_fees.as_ref()
+                    .map(|[a, b]| -> io::Result<_> { Ok([parse(a)?, parse(b)?]) }).transpose()?;
                 let evaluation_openings = spec.evaluation_opening_fees.as_ref().map(|fees| fees.parse(&mut parse)).transpose()?;
                 if !spec.public_openings.is_empty()
                     && (!spec.public_request
@@ -561,6 +568,7 @@ impl ReadyFees {
                 let public_scan = spec.public_request.then(|| public_scan::PublicScan::new(root));
                 Ok(PanelMaterial {
                     evaluation_openings,
+                    evaluation_approval,
                     matched: Default::default(),
                     replay: None,
                     local_replays: Default::default(),
@@ -726,12 +734,15 @@ impl ReadyFees {
     }
 
     pub(super) fn material_tasks(&self) -> Vec<MaterialTask> {
-        self.panel_material.iter().map(|_| MaterialTask::Request).chain((0..self.answers.len()).map(MaterialTask::Answer)).collect()
+        self.panel_material.iter().map(|_| MaterialTask::Request)
+            .chain(self.approval_points().map(|_| MaterialTask::EvaluationApproval))
+            .chain((0..self.answers.len()).map(MaterialTask::Answer)).collect()
     }
 
     pub(super) fn task_points(&self, tip: kaspa_consensus_core::Hash64, task: MaterialTask) -> Option<[TransactionOutpoint; 2]> {
         match task {
             MaterialTask::Request => self.pending_material_points(tip),
+            MaterialTask::EvaluationApproval => self.approval_points(),
             MaterialTask::Answer(i) => {
                 let answer = self.answers.get(i)?;
                 Some(answer.retry_inputs.filter(|(parent, _)| *parent == tip).map_or(answer.points, |(_, points)| points))
@@ -936,6 +947,11 @@ impl ReadyFees {
         let Some(plan) = &mut self.panel_material else { return Ok(None) };
         // Inspect the selected duty before choosing any payment source. An
         // unfunded disclosure never consumes the two independent filing inputs.
+        if plan.spec.evaluation_filing_directory.is_some()
+            && !config.params.palw_qf1_evaluation_transport_at(native.get_virtual_daa_score())
+        {
+            return Ok(None);
+        }
         if let Some(fees) = plan.evaluation_openings {
             let epoch = self.material_view.as_ref().ok_or(io::ErrorKind::WouldBlock)?.1;
             if let Some(request) = evaluation::openings::prepare(native, config, tip, epoch, &plan.spec, fees)? {

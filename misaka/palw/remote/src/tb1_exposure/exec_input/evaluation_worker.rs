@@ -2,7 +2,6 @@
 //! authenticates each filing and supplies its own explicit fee authority.
 pub mod registration;
 mod replay;
-pub use replay::ResidentReplay;
 use super::*;
 use super::{
     panel_cut::{EvaluationOutcome, actor_id},
@@ -22,6 +21,7 @@ use kaspa_consensus_core::{
         qf1_terminal_carrier::{Qf1TerminalCarrier, Qf1TerminalRelation},
     },
 };
+pub use replay::ResidentReplay;
 use std::{
     fs::{self, File, OpenOptions},
     os::unix::fs::OpenOptionsExt,
@@ -87,10 +87,24 @@ pub struct EvaluationWorker<'a> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum EvaluationProgress {
     ApprovalMessage([u8; 64]),
-    NeedsOpening { receipt: Hash64 },
-    Queued { marker: [u8; 64] },
-    CaseAccepted { case: Hash64, verdict_marker: [u8; 64] },
-    Refuted { case: Hash64, decision: Hash64 },
+    /// The holder observed this non-paying reply on the selected branch.
+    ApprovalAccepted {
+        block: Hash64,
+    },
+    NeedsOpening {
+        receipt: Hash64,
+    },
+    Queued {
+        marker: [u8; 64],
+    },
+    CaseAccepted {
+        case: Hash64,
+        verdict_marker: [u8; 64],
+    },
+    Refuted {
+        case: Hash64,
+        decision: Hash64,
+    },
 }
 
 fn observed(
@@ -110,7 +124,8 @@ fn observed(
     }
 }
 
-fn claim_lock(root: &Path, original: Hash64) -> io::Result<(PathBuf, File)> {
+/// Shared with the local holder while it prepares a reply for this same Claim.
+pub fn claim_lock(root: &Path, original: Hash64) -> io::Result<(PathBuf, File)> {
     if !root.symlink_metadata()?.is_dir() {
         return Err(invalid("invalid evaluation root"));
     }
@@ -132,6 +147,26 @@ fn claim_lock(root: &Path, original: Hash64) -> io::Result<(PathBuf, File)> {
     }
     file.try_lock().map_err(io::Error::from)?;
     Ok((dir, file))
+}
+
+// The caller holds the per-claim lock. Check the literal durable bytes on
+// every poll, without creating and syncing a temporary file on a cache hit.
+fn retained_matches(path: &Path, expected: &[u8]) -> io::Result<bool> {
+    use std::io::Read;
+    let file = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        other => other?,
+    };
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() != expected.len() as u64 {
+        return Err(invalid("invalid evaluation journal record"));
+    }
+    let mut bytes = Vec::new();
+    file.take(expected.len() as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.as_slice() != expected {
+        return Err(invalid("conflicting evaluation journal record"));
+    }
+    Ok(true)
 }
 
 impl EvaluationWorker<'_> {
@@ -206,16 +241,17 @@ impl EvaluationWorker<'_> {
         } else {
             live()?;
             let duty = borsh::to_vec(&draw)?;
-            let result = if dir.join(&waiting).try_exists()? {
-                // Recheck the complete saved duty, including the original receipt.
-                retain_once(&dir, &waiting, &duty)?;
+            let waiting_saved = retained_matches(&dir.join(&waiting), &duty)?;
+            let result = if waiting_saved {
                 EvaluationOutcome::NeedsOpening { original, block: receipt }
             } else {
                 if !state.qf1_evaluation_reply_open(original) {
                     return Err(io::ErrorKind::WouldBlock.into());
                 }
                 match self.resident {
-                    Some(slot) => branch.evaluate_resident_worker(native, state, original, self.key, self.paths, deadline, evidence, slot)?,
+                    Some(slot) => {
+                        branch.evaluate_resident_worker(native, state, original, self.key, self.paths, deadline, evidence, slot)?
+                    }
                     None => branch.evaluate_native_worker(native, state, original, self.key, self.paths, deadline, evidence)?,
                 }
             };
@@ -229,7 +265,9 @@ impl EvaluationWorker<'_> {
                     if (target, block) != (original, receipt) {
                         return Err(invalid("different QF1 mismatch receipt"));
                     }
-                    retain_once(&dir, &waiting, &duty)?;
+                    if !waiting_saved {
+                        retain_once(&dir, &waiting, &duty)?;
+                    }
                     let bytes;
                     let carrier = if let Some(carrier) = evidence {
                         carrier
@@ -280,7 +318,10 @@ impl EvaluationWorker<'_> {
             return Err(invalid("different QF1 evaluation filing"));
         }
         live()?;
-        retain_once(&dir, &evaluation_filing::filename(receipt), &payload)?;
+        let filing = evaluation_filing::filename(receipt);
+        if !retained_matches(&dir.join(&filing), &payload)? {
+            retain_once(&dir, &filing, &payload)?;
+        }
         check()?;
         Ok(EvaluationProgress::Queued { marker })
     }
@@ -301,6 +342,22 @@ mod tests {
         let (same, _guard) = claim_lock(root.path(), claim).unwrap();
         retain_once(&same, "duty.waiting", b"original duty").unwrap();
         assert!(retain_once(&same, "duty.waiting", b"different draw").is_err());
+    }
+
+    #[test]
+    fn waiting_and_filing_are_checked_again_without_replacing_the_original() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("duty.waiting");
+        assert!(!retained_matches(&path, b"original").unwrap());
+        retain_once(root.path(), "duty.waiting", b"original").unwrap();
+        assert!(retained_matches(&path, b"original").unwrap());
+        assert!(retained_matches(&path, b"modified").is_err());
+        assert!(retained_matches(&path, b"orig").is_err());
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(retained_matches(&link, b"original").is_err());
+        assert!(retained_matches(root.path(), b"original").is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"original");
     }
 
     #[test]

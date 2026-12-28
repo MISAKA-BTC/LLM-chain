@@ -51,7 +51,10 @@ enum Stage {
 /// A single holder owns this slot. No ledger snapshot, session or secret
 /// key enters the child. On restart the holder reruns an unfinished replay.
 #[derive(Default)]
-pub struct ResidentReplay(Mutex<Stage>);
+pub struct ResidentReplay {
+    stage: Mutex<Stage>,
+    pub(super) roster: registration::RosterCache,
+}
 
 impl ResidentReplay {
     #[allow(clippy::too_many_arguments)]
@@ -79,7 +82,7 @@ impl ResidentReplay {
             tokens: prompt_token_ids_root_v1(input.tokens()).map_err(|_| invalid("invalid evaluation input tokens"))?,
             paths: [paths.executable.to_owned(), paths.model.to_owned(), paths.runtime_config.to_owned()],
         };
-        let mut stage = self.0.try_lock().map_err(|_| io::ErrorKind::WouldBlock)?;
+        let mut stage = self.stage.try_lock().map_err(|_| io::ErrorKind::WouldBlock)?;
         if let Stage::Complete(saved) = &*stage
             && saved.reusable(&binding, tip, |a, b| native.is_chain_ancestor_of(a, b).map_err(terminal_case::history))?
         {
@@ -98,7 +101,7 @@ impl ResidentReplay {
     /// Call outside the consensus session, then poll the selected assignment
     /// again. Failures and partial output are never cached.
     pub fn run_pending(&self, cancelled: impl Fn() -> bool) -> io::Result<bool> {
-        let mut stage = self.0.try_lock().map_err(|_| io::ErrorKind::WouldBlock)?;
+        let mut stage = self.stage.try_lock().map_err(|_| io::ErrorKind::WouldBlock)?;
         if !matches!(*stage, Stage::Pending(_)) {
             return Ok(false);
         }
@@ -187,7 +190,7 @@ mod tests {
             _tokens: tempfile::NamedTempFile::new().unwrap(),
             deadline: Instant::now() + std::time::Duration::from_secs(10),
         };
-        let slot = ResidentReplay(Mutex::new(Stage::Pending(Box::new(request))));
+        let slot = ResidentReplay { stage: Mutex::new(Stage::Pending(Box::new(request))), ..Default::default() };
         assert_eq!(slot.run_pending(|| true).unwrap_err().kind(), io::ErrorKind::Interrupted);
         assert!(!slot.run_pending(|| false).unwrap());
     }

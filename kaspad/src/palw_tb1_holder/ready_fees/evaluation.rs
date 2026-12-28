@@ -9,10 +9,10 @@ use std::{io, path::Path};
 pub(super) mod openings;
 
 pub(super) fn bind(root: &Path, spec: &mut PanelMaterialFunding) -> io::Result<()> {
-    if spec.evaluation_opening_fees.is_some()
+    if (spec.evaluation_opening_fees.is_some() || spec.evaluation_approval_fees.is_some())
         && (spec.evaluation_filing_directory.is_none() || spec.retry_from_change || !spec.next_fee_pairs.is_empty() || spec.fee_pair_file.is_some())
     {
-        return Err(invalid("evaluation openings require separate fixed inputs and a dedicated evaluation plan"));
+        return Err(invalid("evaluation actions require separate fixed inputs and a dedicated evaluation plan"));
     }
     let Some(dir) = &mut spec.evaluation_filing_directory else { return Ok(()) };
     if dir.as_os_str().is_empty()

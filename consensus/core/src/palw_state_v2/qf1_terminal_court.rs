@@ -2470,6 +2470,13 @@ impl PalwChainStateV2 {
         self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'A', &original.as_bytes()))
     }
 
+    /// Local signers must distinguish a missing approval from a damaged receipt.
+    pub fn qf1_panel_approval_checked(&self, original: Hash64) -> std::io::Result<Option<Hash64>> {
+        let route = self.kernel_route.as_ref().ok_or(std::io::ErrorKind::WouldBlock)?;
+        route.aux.get(&(TABLE, key(b'A', &original.as_bytes())))
+            .map(|bytes| borsh::from_slice::<Hash64>(bytes)).transpose()
+    }
+
     pub fn qf1_original_verification(&self, original: Hash64) -> Option<Qf1OriginalVerification> {
         self.qf1_original_verification_at(original, self.last_point()?.daa_score)
     }

@@ -9,6 +9,52 @@ use kaspa_consensus_core::{
 
 type Digest64 = [u8; 64];
 
+// Only memoize a successful full-roster verification. A freeze root alone
+// does not identify the literal signatures or quote consents in the carrier.
+#[derive(Clone, PartialEq, Eq)]
+struct RosterScope {
+    tip: Hash64,
+    epoch: u64,
+    generation: u64,
+    actor: Hash64,
+    original: Hash64,
+    receipt: Hash64,
+    expiry: u64,
+    close: Hash64,
+    slot: u64,
+    registration: Digest64,
+    funding: Digest64,
+    payload: Digest64,
+}
+
+struct SignedTarget {
+    owner: MLDSA87Signature,
+    consent: Option<MLDSA87Signature>,
+}
+
+#[derive(Default)]
+pub(super) struct RosterCache(std::sync::Mutex<Option<(RosterScope, Arc<SignedTarget>)>>);
+
+impl RosterCache {
+    fn checked(
+        &self,
+        scope: RosterScope,
+        current: impl Fn() -> io::Result<()>,
+        verify: impl FnOnce() -> io::Result<SignedTarget>,
+    ) -> io::Result<Arc<SignedTarget>> {
+        current()?;
+        let mut cache = self.0.try_lock().map_err(|_| io::ErrorKind::WouldBlock)?;
+        if let Some((_, row)) = cache.as_ref().filter(|(id, _)| id == &scope) {
+            return Ok(Arc::clone(row));
+        }
+        *cache = None;
+        let row = Arc::new(verify()?);
+        current()?;
+        *cache = Some((scope, Arc::clone(&row)));
+        Ok(row)
+    }
+}
+
 #[derive(Default)]
 struct Roster {
     allocations: BTreeMap<u64, (Digest64, Digest64)>,
@@ -46,10 +92,14 @@ fn signature(bytes: &[u8]) -> io::Result<MLDSA87Signature> {
     Ok(MLDSA87Signature::new(bytes.try_into().map_err(|_| invalid("malformed selected EXEC signature"))?))
 }
 
-fn selected_view(native: &dyn ConsensusApi, tip: Hash64, deadline: Instant) -> io::Result<impl Fn() -> io::Result<()> + '_> {
+fn selected_view(
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    deadline: Instant,
+) -> io::Result<(u64, Option<u64>, impl Fn() -> io::Result<()> + '_)> {
     let generation = native.palw_producer_read_generation_v1();
     let epoch = stable_import_epoch(native)?;
-    Ok(move || {
+    Ok((epoch, generation, move || {
         if Instant::now() >= deadline {
             return Err(io::ErrorKind::TimedOut.into());
         }
@@ -58,7 +108,7 @@ fn selected_view(native: &dyn ConsensusApi, tip: Hash64, deadline: Instant) -> i
             return Err(Tb1HistoryError::ViewChanged { parent: tip }.into());
         }
         Ok(())
-    })
+    }))
 }
 
 impl EvaluationWorker<'_> {
@@ -80,11 +130,12 @@ impl EvaluationWorker<'_> {
             return Err(invalid("missing evaluation capacity or oversized prompt"));
         }
         let tip = state.last_point().ok_or(io::ErrorKind::WouldBlock)?.block;
-        let current = selected_view(native, tip, deadline)?;
+        let (epoch, generation, current) = selected_view(native, tip, deadline)?;
         current()?;
         let result: io::Result<EvaluationProgress> = (|| {
             let (receipt, expiry) = state.qf1_original_receipt(original).ok_or(io::ErrorKind::WouldBlock)?;
-            if state.qf1_evaluation_actor(original) != Some(actor_id(self.key)) {
+            let actor = actor_id(self.key);
+            if state.qf1_evaluation_actor(original) != Some(actor) {
                 return Err(invalid("no non-paying G14 assignment for this worker"));
             }
             let source_block = read_accepted_block(native, receipt)?;
@@ -125,7 +176,8 @@ impl EvaluationWorker<'_> {
             drop(carrier);
             let (_, reg, funding, context) =
                 authenticate_certified_original(&closure.round.chain_id, state, source, &block, &source_block).map_err(invalid)?;
-            if intake.registration.as_bytes() != reg.key
+            if !reg.is_qf1_evaluation_only()
+                || intake.registration.as_bytes() != reg.key
                 || intake.funding_ref.as_bytes() != funding
                 || reg.deadline_exclusive_daa != expiry
                 || reg.policy.as_bytes() != closure.policy_root
@@ -140,29 +192,54 @@ impl EvaluationWorker<'_> {
             // The accepted body binds the original consent signatures verified
             // at preparation. Recheck every owner signature, consent presence
             // and funding reference with the same selected-close reader.
-            let mut roster = Roster::default();
-            let mut target = None;
-            ExecCloseCarrier::visit_accepted_registration_bytes_v1(&block, &accepted, |index, fee, row, bytes, sig, consent| {
-                current()?;
-                roster.observe(index, row.key, fee)?;
-                if index == slot {
-                    if bytes != context || row.owner != reg.owner || row.key != reg.key || fee != funding {
-                        return Err(invalid("different signed evaluation slot"));
+            let verify = || -> io::Result<SignedTarget> {
+                let mut roster = Roster::default();
+                let mut target = None;
+                ExecCloseCarrier::visit_accepted_registration_bytes_v1(&block, &accepted, |index, fee, row, bytes, sig, consent| {
+                    current()?;
+                    roster.observe(index, row.key, fee)?;
+                    if index == slot {
+                        if bytes != context || row.owner != reg.owner || row.key != reg.key || fee != funding {
+                            return Err(invalid("different signed evaluation slot"));
+                        }
+                        target = Some((signature(sig)?, consent.map(signature).transpose()?));
                     }
-                    target = Some((signature(sig)?, consent.map(signature).transpose()?));
+                    Ok(())
+                })?;
+                roster.check(preparation, rounds.commitment(), closure.consumer_set_root, slot, (reg.key, funding))?;
+                let (signed, consent) = target.ok_or_else(|| invalid("selected evaluation signature missing"))?;
+                Ok(SignedTarget { owner: signed, consent })
+            };
+            let signed = match (self.resident, generation) {
+                (Some(resident), Some(generation)) => {
+                    let tx = kaspa_consensus_core::palw_tb1::exec_close_carrier::carrier_transaction(&block.transactions)
+                        .map_err(|_| invalid("missing signed evaluation close"))?;
+                    let scope = RosterScope {
+                        tip,
+                        epoch,
+                        generation,
+                        actor,
+                        original,
+                        receipt,
+                        expiry,
+                        close,
+                        slot,
+                        registration: reg.key,
+                        funding,
+                        payload: *blake2b_simd::blake2b(&tx.payload).as_array(),
+                    };
+                    resident.roster.checked(scope, &current, verify)?
                 }
-                Ok(())
-            })?;
-            roster.check(preparation, rounds.commitment(), closure.consumer_set_root, slot, (reg.key, funding))?;
-            let (signed, consent) = target.ok_or_else(|| invalid("selected evaluation signature missing"))?;
+                _ => Arc::new(verify()?),
+            };
             // Keep this one-slot projection local. Its root was recomputed from
             // ALL signed rows above. It must never be used to build a new close.
             let entry = RegisteredInput {
                 context: context.to_vec(),
                 terms: &terms,
                 owner: &owner,
-                signature: &signed,
-                quote_consent: consent.as_ref(),
+                signature: &signed.owner,
+                quote_consent: signed.consent.as_ref(),
                 funding_ref: funding,
             };
             let inputs = ExecInputBatch {

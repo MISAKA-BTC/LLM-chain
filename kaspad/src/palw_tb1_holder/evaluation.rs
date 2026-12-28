@@ -1,6 +1,8 @@
 //! Optional local replay for one explicitly configured evaluation receipt.
-//! The ordinary Court holder retains all fee authority. This service reads
-//! only a public seat key and never signs or broadcasts the reply.
+//! Replay alone has no signing authority. An optional, separately funded
+//! approval binds one receipt and one duty under the current admission rules.
+mod approval;
+mod observed;
 use super::{ConsensusApi, HolderService, Params, ReadyFees};
 use kaspa_consensus_core::{
     Hash64,
@@ -32,6 +34,7 @@ struct Spec {
     genesis: Hash64,
     original: Hash64,
     public_key: PathBuf,
+    approval: Option<approval::Spec>,
     directory: PathBuf,
     executable: PathBuf,
     model: PathBuf,
@@ -102,13 +105,14 @@ pub(super) struct Service {
     spec: Spec,
     prompt: Qf1Prompt,
     key: MLDSA87VerificationKey,
+    permit: std::sync::Mutex<Option<approval::Permit>>,
 }
 
 impl Service {
     pub(super) fn open(root: &Path, fees: &ReadyFees, params: &Params) -> io::Result<Option<Arc<Self>>> {
         let path = root.join("qf1-evaluation.json");
         let bytes = match load(&path, 64 * 1024, true) {
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(err) if err.kind() == io::ErrorKind::NotFound && fees.approval_points().is_none() => return Ok(None),
             other => other?,
         };
         let mut spec: Spec = serde_json::from_slice(&bytes)?;
@@ -132,6 +136,12 @@ impl Service {
                 .try_into()
                 .map_err(|_| invalid("invalid evaluation seat public key"))?,
         );
+        if fees.approval_points().is_some() != spec.approval.is_some() {
+            return Err(invalid("approval requires both a pinned role and dedicated fee inputs"));
+        }
+        if let Some(role) = &mut spec.approval {
+            role.bind(root, &key, fees)?;
+        }
         let source = load(&root.join(&spec.source), spec.max_source_bytes, false)?;
         let prompt = Qf1Prompt::from_registered_tokenizer(
             &load(&root.join(&spec.tokenizer), spec.max_tokenizer_bytes, false)?,
@@ -144,10 +154,16 @@ impl Service {
         if prompt.job_tokens().len() > spec.max_job_tokens {
             return Err(invalid("evaluation job exceeds configured token budget"));
         }
-        Ok(Some(Arc::new(Self { spec, prompt, key })))
+        Ok(Some(Arc::new(Self { spec, prompt, key, permit: Default::default() })))
     }
 
-    fn inspect(&self, native: &dyn ConsensusApi, slot: &ResidentReplay) -> io::Result<Option<EvaluationProgress>> {
+    fn inspect(
+        &self,
+        native: &dyn ConsensusApi,
+        slot: &ResidentReplay,
+        instance: Weak<dyn ConsensusApi>,
+    ) -> io::Result<Option<EvaluationProgress>> {
+        self.permit.lock().map_err(|_| invalid("evaluation permit lock"))?.take();
         let tip = native.get_sink();
         let (status, _) = native.pruning_import_status().map_err(io::Error::other)?;
         let generation = native.palw_producer_read_generation_v1();
@@ -165,6 +181,11 @@ impl Service {
             check()?;
             return Ok(None);
         };
+        if state.qf1_panel_approval_checked(s.original)?.is_some() {
+            let block = observed::approval(native, &state, tip, s.original, actor)?.ok_or(io::ErrorKind::WouldBlock)?;
+            check()?;
+            return Ok(Some(EvaluationProgress::ApprovalAccepted { block }));
+        }
         let paths = Qf1WorkerPaths { executable: &s.executable, model: &s.model, runtime_config: &s.runtime_config };
         let worker = EvaluationWorker {
             directory: &s.directory,
@@ -200,6 +221,12 @@ impl Service {
                 Err(e) => return Err(e),
             }
             check()?;
+            if let (Some(role), Some(generation)) = (&s.approval, generation)
+                && role.matches(&draw, actor)
+            {
+                *self.permit.lock().map_err(|_| invalid("evaluation permit lock"))? =
+                    Some(approval::Permit { draw, instance, tip, epoch: status.epoch, generation });
+            }
         }
         Ok(Some(progress))
     }
@@ -215,12 +242,12 @@ impl Service {
             let id = session.weak_consensus_api_v1();
             if !instance.as_ref().is_some_and(|previous| previous.ptr_eq(&id)) {
                 replay = Arc::new(ResidentReplay::default());
-                instance = Some(id);
+                instance = Some(id.clone());
                 last = None;
             }
             let worker = self.clone();
             let slot = replay.clone();
-            let result = session.spawn_blocking(move |native| worker.inspect(native, &slot)).await;
+            let result = session.spawn_blocking(move |native| worker.inspect(native, &slot, id)).await;
             drop(active);
             if holder.shutdown.listener.is_triggered() {
                 break;
@@ -246,6 +273,7 @@ impl Service {
                 Ok(progress) => {
                     if last != progress {
                         let phase = match &progress {
+                            Some(EvaluationProgress::ApprovalAccepted { .. }) => "approval included",
                             Some(EvaluationProgress::ApprovalMessage(_)) => "unsigned agreement",
                             Some(EvaluationProgress::Queued { .. }) => "filing queued",
                             Some(EvaluationProgress::NeedsOpening { .. }) => "waiting for opening",
@@ -281,6 +309,7 @@ mod tests {
             genesis: h(1),
             original: h(2),
             public_key: "seat".into(),
+            approval: None,
             directory: "filings".into(),
             executable: "/opt/qf1".into(),
             model: "model".into(),

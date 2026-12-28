@@ -14,6 +14,25 @@ use crate::{
 };
 use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
 
+impl Params {
+    /// Local submission policy only. The public terminal fold currently
+    /// admits winner-bound replies and disclosures exclusively.
+    pub fn palw_qf1_evaluation_transport_at(&self, daa: u64) -> bool {
+        self.private_moe2_registration_from().is_some_and(|from| daa >= from)
+            && self.palw_current_protocol_active_at(daa)
+            && self.palw_fow1_public_final_active_at(daa)
+            && self.palw_tb1_panel_policy_at(daa).is_some()
+    }
+}
+
+#[test]
+fn ordinary_mainnet_has_no_nonpaying_submission_window() {
+    use crate::config::params::MAINNET_PARAMS;
+    for daa in [0, 1, u64::MAX] {
+        assert!(!MAINNET_PARAMS.palw_qf1_evaluation_transport_at(daa));
+    }
+}
+
 fn check_body(block: &Block, expected: Hash64) -> Result<(), replay::ReplayFailure> {
     verify_accepted_body(block, expected).map_err(|error| match error {
         NativeDecodeErrorV1::Decode(()) => replay::ReplayFailure::from("invalid QF1 evaluation source body"),
@@ -34,16 +53,19 @@ fn independent(draw: &PanelReplayDuty, receipt: (Hash64, u64), exclusions: (Hash
         && Some(*actor) != producer
 }
 
-fn evaluation_only(registration: &ExecRegistration<'_>) -> bool {
-    matches!(registration.profile, ExecRegistrationProfile::Qf1Local { .. })
-        && !registration.ticket_qualified_panel
-        && registration.gc2_terms.is_none()
-        && registration.fast_final.is_none()
-        && registration.court_policy.is_none()
-        && registration.post_final.is_none()
-        && registration.deferred_award.is_none()
-        && registration.local_evidence_policy.is_none()
-        && registration.split_filing_policy.is_none()
+impl ExecRegistration<'_> {
+    /// The same non-paying contract must be used for replay, approval and disclosure.
+    pub fn is_qf1_evaluation_only(&self) -> bool {
+        matches!(self.profile, ExecRegistrationProfile::Qf1Local { .. })
+            && !self.ticket_qualified_panel
+            && self.gc2_terms.is_none()
+            && self.fast_final.is_none()
+            && self.court_policy.is_none()
+            && self.post_final.is_none()
+            && self.deferred_award.is_none()
+            && self.local_evidence_policy.is_none()
+            && self.split_filing_policy.is_none()
+    }
 }
 
 impl Qf1TerminalCarrier<'_> {
@@ -82,7 +104,8 @@ impl Qf1TerminalCarrier<'_> {
         let (origin, deadline) = receipt;
         // In particular, do not refile while a Court verdict, disclosure or
         // mismatch notice is already pending on this selected Original.
-        if candidate_daa < point.daa_score
+        if !params.palw_qf1_evaluation_transport_at(candidate_daa)
+            || candidate_daa < point.daa_score
             || candidate_daa >= deadline
             || !state.qf1_filing_open_at(claim, candidate_daa)
             || !state.qf1_evaluation_reply_open(claim)
@@ -115,7 +138,7 @@ impl Qf1TerminalCarrier<'_> {
         check_body(close, reference.close)?;
         let (original, registration, funding, context) = authenticate_certified_original(&chain, state, source, close, block)
             .map_err(crate::palw_qf1::hex64_input::selected_gc2::authentication_error)?;
-        if !evaluation_only(&registration) {
+        if !registration.is_qf1_evaluation_only() {
             return Ok(None);
         }
         let (indexed, intake) = state
@@ -231,15 +254,15 @@ mod tests {
     #[test]
     fn evaluation_preflight_is_not_a_second_path_for_paid_or_intent_inputs() {
         let (accepted, descriptor, source) = (h(1), h(2), h(3));
-        assert!(evaluation_only(&terms()));
-        assert!(!evaluation_only(&ExecRegistration { ticket_qualified_panel: true, ..terms() }));
+        assert!(terms().is_qf1_evaluation_only());
+        assert!(!(ExecRegistration { ticket_qualified_panel: true, ..terms() }).is_qf1_evaluation_only());
         for profile in [
             ExecRegistrationProfile::Qf1BallotIntent { accepted, descriptor, source },
             ExecRegistrationProfile::PrivatePaidQf1 { accepted, descriptor, source },
             ExecRegistrationProfile::RegisteredPaidHex64 { accepted, descriptor, source },
             ExecRegistrationProfile::TirByte3,
         ] {
-            assert!(!evaluation_only(&ExecRegistration { profile, ..terms() }));
+            assert!(!(ExecRegistration { profile, ..terms() }).is_qf1_evaluation_only());
         }
     }
 

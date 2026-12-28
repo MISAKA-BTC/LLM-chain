@@ -806,12 +806,12 @@ impl HolderService {
             .clone()
             .spawn_blocking(move |api| {
                 let mut h = holder.lock().unwrap();
-                let fees = match &mut h.worker {
-                    Worker::Material { fees, .. } => fees,
+                let (fees, evaluation) = match &mut h.worker {
+                    Worker::Material { fees, evaluation } => (fees, evaluation.as_deref()),
                     Worker::KeyRelay(_) | Worker::Successor(_) | Worker::Panel(_) | Worker::Minimal(_) | Worker::MinimalMiner(_) => return Ok(None),
                     Worker::Bootstrap { fees, .. } => {
                         let Some(fees) = fees else { return Ok(None) };
-                        fees
+                        (fees, None)
                     }
                 };
                 let tip = api.get_sink();
@@ -825,7 +825,7 @@ impl HolderService {
                 {
                     return Ok(None);
                 }
-                fees.bind_material_view(material_instance, status.epoch);
+                fees.bind_material_view(material_instance.clone(), status.epoch);
                 if matches!(task, MaterialTask::Request) {
                     fees.observe_verdicts(api, tip)?;
                 }
@@ -835,6 +835,10 @@ impl HolderService {
                 }
                 let pair = match task {
                     MaterialTask::Request => fees.material_pair(api, &config, tip)?,
+                    MaterialTask::EvaluationApproval => {
+                        let Some(service) = evaluation else { return Ok(None) };
+                        fees.approval_pair(api, &config, tip, service, &material_instance, status.epoch)?
+                    }
                     MaterialTask::Answer(i) => fees.answer_pair(i, api, &config, tip)?,
                 };
                 let Some(pair) = pair else { return Ok(None) };

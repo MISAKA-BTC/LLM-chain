@@ -167,7 +167,10 @@ pub(crate) fn prepare(
     let view = View { tip, epoch, generation: native.palw_producer_read_generation_v1(), daa: native.get_virtual_daa_score() };
     view.check(native)?;
     let params = &config.params;
-    if !holder_public_end_request_at(params, view.daa) || holder_panel_policy_at(params, view.daa).is_none() {
+    if !params.palw_qf1_evaluation_transport_at(view.daa)
+        || !holder_public_end_request_at(params, view.daa)
+        || holder_panel_policy_at(params, view.daa).is_none()
+    {
         return Ok(None);
     }
     // Do not let a speculative read of the schedule delay an already

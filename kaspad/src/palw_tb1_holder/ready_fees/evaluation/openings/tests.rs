@@ -71,6 +71,22 @@ fn opening_inputs_are_independent_and_the_verifier_must_match_the_fee_plan() {
         bad["panel_material"][k] = v;
         assert!(open(&bad).is_err(), "{k}");
     }
+    assert!(fees.approval_points().is_none());
+    let mut funded = plan.clone();
+    funded["panel_material"]["evaluation_approval_fees"] = json!([format!("{}:6", h(9)), format!("{}:7", h(9))]);
+    let approval = open(&funded).unwrap().unwrap();
+    assert_eq!(approval.approval_points().unwrap().map(|p| p.index), [6, 7]);
+    use crate::palw_tb1_holder::ready_fees::MaterialTask;
+    assert!(matches!(fees.material_tasks()[..], [MaterialTask::Request]));
+    assert!(matches!(approval.material_tasks()[..], [MaterialTask::Request, MaterialTask::EvaluationApproval]));
+    for i in 0..=6 {
+        let mut duplicate = funded.clone();
+        duplicate["panel_material"]["evaluation_approval_fees"][1] = format!("{}:{i}", h(9)).into();
+        assert!(open(&duplicate).is_err());
+    }
+    funded["panel_material"]["evaluation_opening_fees"] = json!(null);
+    funded["panel_material"]["evaluation_filing_directory"] = json!(null);
+    assert!(open(&funded).is_err());
     let mut plain = plan;
     plain["panel_material"]["evaluation_opening_fees"] = json!(null);
     plain["panel_material"]["evaluation_filing_directory"] = json!(null);

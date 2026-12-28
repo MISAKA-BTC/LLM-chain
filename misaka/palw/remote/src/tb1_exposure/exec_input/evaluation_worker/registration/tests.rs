@@ -68,12 +68,72 @@ fn selected_registration_cannot_be_reused_across_an_import_or_publication() {
         }
     }
     let view = View::default();
-    let expired = selected_view(&view, view.get_sink(), Instant::now()).unwrap();
+    let (_, _, expired) = selected_view(&view, view.get_sink(), Instant::now()).unwrap();
     assert_eq!(expired().unwrap_err().kind(), io::ErrorKind::TimedOut);
     for changed in [&view.tip, &view.epoch, &view.generation, &view.ibd] {
-        let check = selected_view(&view, view.get_sink(), Instant::now() + Duration::from_secs(60)).unwrap();
+        let (_, _, check) = selected_view(&view, view.get_sink(), Instant::now() + Duration::from_secs(60)).unwrap();
         check().unwrap();
         changed.fetch_add(1, SeqCst);
         assert_eq!(check().unwrap_err().kind(), io::ErrorKind::WouldBlock);
     }
+}
+
+fn sample_scope() -> RosterScope {
+    RosterScope {
+        tip: Hash64::from_u64_word(1),
+        epoch: 2,
+        generation: 3,
+        actor: Hash64::from_u64_word(4),
+        original: Hash64::from_u64_word(5),
+        receipt: Hash64::from_u64_word(6),
+        expiry: 100,
+        close: Hash64::from_u64_word(7),
+        slot: 8,
+        registration: [9; 64],
+        funding: [10; 64],
+        payload: [11; 64],
+    }
+}
+
+fn sample_row() -> io::Result<SignedTarget> {
+    use kaspa_consensus_core::palw_tb1::panel_reply_carrier::PANEL_REPLY_SIGNATURE_BYTES;
+    Ok(SignedTarget { owner: MLDSA87Signature::new([0; PANEL_REPLY_SIGNATURE_BYTES]), consent: None })
+}
+
+#[test]
+fn same_publication_can_reuse_only_the_exact_signed_roster() {
+    let cache = RosterCache::default();
+    let key = sample_scope();
+    let other = Hash64::from_u64_word(99);
+    for changed in [
+        RosterScope { tip: other, ..key.clone() },
+        RosterScope { epoch: 20, ..key.clone() },
+        RosterScope { generation: 30, ..key.clone() },
+        RosterScope { actor: other, ..key.clone() },
+        RosterScope { original: other, ..key.clone() },
+        RosterScope { receipt: other, ..key.clone() },
+        RosterScope { expiry: 101, ..key.clone() },
+        RosterScope { close: other, ..key.clone() },
+        RosterScope { slot: 10, ..key.clone() },
+        RosterScope { registration: [19; 64], ..key.clone() },
+        RosterScope { funding: [20; 64], ..key.clone() },
+        RosterScope { payload: [21; 64], ..key.clone() },
+    ] {
+        let first = cache.checked(key.clone(), || Ok(()), sample_row).unwrap();
+        let second = cache.checked(key.clone(), || Ok(()), || panic!("duplicate full verification")).unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        assert!(cache.checked(changed, || Ok(()), || Err(invalid("changed row"))).is_err());
+    }
+}
+
+#[test]
+fn stale_or_interrupted_verification_never_authorizes_reuse() {
+    let cache = RosterCache::default();
+    let stale = || Err(io::ErrorKind::WouldBlock.into());
+    let valid = std::cell::Cell::new(true);
+    let current = || if valid.replace(false) { Ok(()) } else { stale() };
+    assert!(cache.checked(sample_scope(), current, sample_row).is_err());
+    assert!(cache.checked(sample_scope(), || Ok(()), || Err(invalid("not verified"))).is_err());
+    cache.checked(sample_scope(), || Ok(()), sample_row).unwrap();
+    assert!(cache.checked(sample_scope(), stale, || panic!("stale publication")).is_err());
 }
