@@ -73,7 +73,7 @@ pub(crate) enum Command {
         #[arg(long)]
         journal: PathBuf,
     },
-    /// Permanently hold the inputs of a pre-route journal. Offline, no keys, never authorizes submission.
+    /// Protect pre-route inputs or the escrow of an interrupted lock intent. Offline, no keys, never authorizes submission.
     ProtectInputs {
         #[arg(long)]
         policy: Hash64,

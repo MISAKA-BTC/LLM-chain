@@ -145,12 +145,29 @@ pub enum Stage {
     Signed { id: Hash64, hash: Hash64, handed_off: bool },
 }
 
+/// The signing marker is bound to the original unsigned transaction ID,
+/// even when a crash left no signed transaction. No packet bytes escape.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AttemptEvidence {
+    pub stages: [Stage; 2],
+    pub intent_ids: [Option<Hash64>; 2],
+}
+
 /// Enrollment inspects the sealed book while holding the same exclusive
 /// directory lock as the sender. It cannot export a signed transaction.
 pub struct ReservationInventory {
     _guard: File,
     pub policy: PayoutPolicy,
     pub rows: Vec<(Plan, [Stage; 2])>,
+    // The compatibility rows are publicly mutable. Keep the verified
+    // identity and plan together, independent of sorting or filtering rows.
+    attempts: Vec<(Plan, AttemptEvidence)>,
+}
+
+impl ReservationInventory {
+    pub fn attempts(&self) -> impl Iterator<Item = (Plan, AttemptEvidence)> + '_ {
+        self.attempts.iter().copied()
+    }
 }
 
 pub enum Action {
@@ -259,14 +276,16 @@ impl Journal {
         let mut journal = Self { dir:dir.into(), guard, book, index:0, created_here:false };
         let policy = journal.book.policy;
         let mut rows = Vec::new();
+        let mut attempts = Vec::new();
         for i in 0..journal.book.records.len() {
             journal.index = i;
             let plan = journal.row().plan;
-            let stages = journal.stages()?;
+            let evidence = journal.attempt_evidence()?;
             journal.inspect_receipt()?;
-            rows.push((plan, stages));
+            rows.push((plan, evidence.stages));
+            attempts.push((plan, evidence));
         }
-        Ok(ReservationInventory { _guard:journal.guard, policy, rows })
+        Ok(ReservationInventory { _guard:journal.guard, policy, rows, attempts })
     }
 
     /// Reopen one pinned request without creating or rebinding a plan. The
@@ -344,6 +363,13 @@ impl Journal {
     }
     /// The lock authority and the payout authority share a private book.
     /// Expose only verified identities, never a second copy of dispatchable bytes.
+    pub fn attempt_evidence(&self) -> io::Result<AttemptEvidence> {
+        let stages = self.stages()?;
+        let row = self.row();
+        let intent_ids = [&row.lock, &row.pay].map(|a| a.as_ref().map(|saved| saved.intent.tx.id()));
+        Ok(AttemptEvidence { stages, intent_ids })
+    }
+
     pub fn stages(&self) -> io::Result<[Stage; 2]> {
         let record=self.row();
         let stage=|attempt:&Option<Attempt>, pay:bool| -> io::Result<Stage> {

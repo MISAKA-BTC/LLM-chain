@@ -15,7 +15,7 @@ use kaspa_consensus_core::{
     market_external_v2::{LOCK_TAG, Prefix},
     tx::Transaction,
 };
-use misaka_palw_sdk::external_fulfillment::payout::{ReservationInventory, Stage};
+use misaka_palw_sdk::external_fulfillment::payout::{AttemptEvidence, ReservationInventory, Stage};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -124,8 +124,9 @@ impl Guard {
     /// Called after agreement on a spendable state, while holding the SDK
     /// book exclusively. Legacy signed books remain available for inspection.
     pub(super) fn before(&self, j: &Journal, lock: Option<Hash64>) -> CliResult {
-        let stages = j.stages().map_err(error)?;
-        self.check_consumed(stages)?;
+        let evidence = j.attempt_evidence().map_err(error)?;
+        let stages = evidence.stages;
+        self.check_consumed(evidence)?;
         let path = self.path("route");
         let registered = self.check_modern()?;
         match read::<Route>(&path, 4096)? {
@@ -246,12 +247,12 @@ pub(super) fn inspect_inputs(
         inventory::check_members(&inventory::home()?, &dir.canonicalize().map_err(error)?, &scan.rows)?;
     }
     let mut requests = Vec::new();
-    for &(plan, stages) in &scan.rows {
+    for (plan, evidence) in scan.attempts() {
         let request = plan.request.id().map_err(error)?;
         if selected.is_some_and(|id| id != request) {
             continue;
         }
-        let transport = transport(dir, &plan, stages, None)?;
+        let transport = transport(dir, &plan, evidence, None)?;
         let item = serde_json::json!({"requestId":request,"genesis":policy.genesis,"policy":policy.id(),"transport":transport,
             "nonce":plan.request.nonce.to_string(),"paymentConfirmed":null,"externalFulfillment":null,
             "resendAuthorized":false,"newSignatures":0});
@@ -277,11 +278,12 @@ pub(super) fn report(
     endpoints: &[SocketAddr],
     ids: &[String],
 ) -> Result<serde_json::Value, CliError> {
-    transport(dir, plan, j.stages().map_err(error)?, Some(Route::new(plan, endpoints, ids)?))
+    transport(dir, plan, j.attempt_evidence().map_err(error)?, Some(Route::new(plan, endpoints, ids)?))
 }
 
-fn transport(dir: &Path, plan: &Plan, [lock, pay]: [Stage; 2], expected: Option<Route>) -> Result<serde_json::Value, CliError> {
+fn transport(dir: &Path, plan: &Plan, evidence: AttemptEvidence, expected: Option<Route>) -> Result<serde_json::Value, CliError> {
     use serde_json::json;
+    let [lock, pay] = evidence.stages;
     let dir = dir.canonicalize().map_err(error)?;
     let request = plan.request.id().map_err(error)?;
     let funding = digest(&("payout-inputs-v1", plan.funding.map(|f| f.point)))?;
@@ -290,7 +292,7 @@ fn transport(dir: &Path, plan: &Plan, [lock, pay]: [Stage; 2], expected: Option<
         return Err(error("unrelated payout route record"));
     }
     let pending = inventory::pending_escrow(&dir, request, [lock, pay], route)?;
-    let (reservations, consistent) = inventory::observation(&dir, *plan, [lock, pay], route)?;
+    let (reservations, consistent) = inventory::observation(&dir, *plan, evidence, route)?;
     let stage = |payout: bool, stage: Stage| -> Result<serde_json::Value, CliError> {
         let (shot, acknowledged, withheld) = shot(&dir, request, payout, stage, route)?;
         let (tx, hash) = match stage {
