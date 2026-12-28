@@ -1,0 +1,381 @@
+//! Mirror only the signed supplier's actual paid material coordinates. A
+//! selected request is neither a PublicationReceipt nor evidence of default.
+//! Preserve supply debts independently of a missed publication or refutation.
+use super::super::{
+    MATERIAL_PAYMENT, MaterialPayment, OPENING_REPLY, PanelMaterialCase, REFERENCE_PAYMENT, REQUEST_AT, REQUEST_SUPPLIER,
+    SUPPLIER_DEFAULT, SUPPLIER_TERMS, SupplierTerms, material_key, public_key,
+};
+use super::*;
+use crate::palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1, NativeWireShapeV1};
+use crate::palw_state_v2::PalwBondKeyV2;
+use crate::tx::TransactionOutpoint;
+
+const KIND: u8 = b'M';
+fn prefix(claim: Hash64) -> Vec<u8> {
+    key(KIND, claim)
+}
+fn index(claim: Hash64, actor: Hash64) -> Vec<u8> {
+    [prefix(claim).as_slice(), actor.as_byte_slice()].concat()
+}
+pub(super) fn is_row(k: &[u8]) -> bool {
+    k.len() == 137 && k.starts_with(court::TAG) && k[8] == KIND
+}
+pub(super) fn scan<R: io::Read>(frame: &mut NativeWireReaderV1<R>) -> io::Result<NativeWireShapeV1> {
+    type Time = (Hash64, u64, u64);
+    type Fees = (MaterialPayment, Option<MaterialPayment>);
+    <((Hash64, PalwBondKeyV2, u64), u64, Time, Fees, Option<(Time, Fees)>, Option<Time>)>::scan_native_wire_v1(frame)
+}
+type Debit = (Hash64, TransactionOutpoint, Hash64, u64);
+type Charges = (Debit, Option<Debit>);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+struct Duty {
+    owner: (Hash64, PalwBondKeyV2, u64),
+    deadline: u64,
+    request: Observed,
+    paid: Charges,
+    reply: Option<(Observed, Charges)>,
+    inconclusive: Option<Observed>,
+}
+fn get<T: BorshDeserialize>(route: &Route, k: Vec<u8>) -> io::Result<Option<T>> {
+    route.aux.get(&(TABLE, k)).map(|bytes| borsh::from_slice(bytes)).transpose()
+}
+fn debit(p: MaterialPayment) -> io::Result<Debit> {
+    if p.transaction == Hash64::default() || p.payer == Hash64::default() || p.fee == 0 {
+        return Err(invalid());
+    }
+    Ok((p.transaction, p.input, p.payer, p.fee))
+}
+fn charges(route: &Route, at: Observed) -> io::Result<Charges> {
+    let main = debit(get(route, public_key(MATERIAL_PAYMENT, at.block))?.ok_or_else(invalid)?)?;
+    let reference = get(route, public_key(REFERENCE_PAYMENT, at.block))?.map(debit).transpose()?;
+    if reference.is_some_and(|other| main.0 == other.0 || main.1 == other.1) {
+        return Err(invalid());
+    }
+    Ok((main, reference))
+}
+
+impl Duty {
+    fn advance(&mut self, now: Observed, answer: Option<(Observed, Charges)>, lock: u64) -> io::Result<()> {
+        if !now.follows(self.request)
+            || self.request.ms >= lock
+            || self.request.daa >= self.deadline
+            || self.reply.is_some() && self.inconclusive.is_some()
+        {
+            return Err(invalid());
+        }
+        match (self.reply, answer) {
+            (None, Some((at, fees)))
+                if self.inconclusive.is_none()
+                    && at == now
+                    && at.ms <= lock
+                    && at.daa < self.deadline
+                    && at.block != self.request.block =>
+            {
+                self.reply = Some((at, fees))
+            }
+            (Some(old), Some(replay)) if old == replay && now.follows(old.0) => {}
+            (None, None) => {
+                if let Some(cut) = self.inconclusive {
+                    if cut.ms < lock || !now.follows(cut) {
+                        return Err(invalid());
+                    }
+                } else if now.ms >= lock {
+                    self.inconclusive = Some(now);
+                }
+            }
+            _ => return Err(invalid()),
+        }
+        Ok(())
+    }
+}
+
+fn actors<'a>(route: &'a Route, claim: Hash64) -> impl Iterator<Item = io::Result<Hash64>> + 'a {
+    let pre = public_key(REQUEST_SUPPLIER, claim);
+    route
+        .aux
+        .range((TABLE, pre.clone())..)
+        .take_while(move |((t, k), _)| *t == TABLE && k.starts_with(&pre))
+        .map(|((_, k), _)| k[72..].try_into().map(Hash64::from_bytes).map_err(|_| invalid()))
+}
+
+fn derive(route: &Route, row: &Selected, actor: Hash64, prior: Option<Duty>, now: Observed, lock: u64) -> io::Result<Duty> {
+    let claim = row.claim;
+    let scoped = |tag: &[u8]| [tag, claim.as_byte_slice(), actor.as_byte_slice()].concat();
+    let owner: (Hash64, PalwBondKeyV2, u64) = get(route, scoped(REQUEST_SUPPLIER))?.ok_or_else(invalid)?;
+    let supplier: SupplierTerms = get(route, public_key(SUPPLIER_TERMS, claim))?.ok_or_else(invalid)?;
+    let case: PanelMaterialCase = get(route, material_key(claim, actor))?.ok_or_else(invalid)?;
+    let request = prior.map_or(now, |v| v.request);
+    if !request.follows(row.original)
+        || owner.0 == Hash64::default()
+        || (supplier.bond, supplier.lot) != (owner.1, owner.2)
+        || supplier.principal == 0
+        || case.request != request.block
+        || case.deadline > supplier.max_until_exclusive
+        || case.public_position(claim, actor).is_none()
+        || get::<(Hash64, u64)>(route, scoped(REQUEST_AT))? != Some((request.block, request.daa))
+        || route.aux.contains_key(&(TABLE, scoped(SUPPLIER_DEFAULT)))
+    {
+        return Err(invalid());
+    }
+    let mut duty = Duty {
+        owner,
+        deadline: case.deadline,
+        request,
+        paid: charges(route, request)?,
+        reply: prior.and_then(|p| p.reply),
+        inconclusive: prior.and_then(|p| p.inconclusive),
+    };
+    if prior.is_some_and(|old| old != duty) {
+        return Err(invalid());
+    }
+    let answer = match (case.pending, get::<Hash64>(route, public_key(OPENING_REPLY, actor))?) {
+        (true, None) => None,
+        (false, Some(block)) => {
+            let at = duty.reply.map_or(now, |r| r.0);
+            if block != at.block || !at.follows(request) || at.daa >= case.deadline || at.ms > lock || block == request.block {
+                return Err(invalid());
+            }
+            Some((at, charges(route, at)?))
+        }
+        _ => return Err(invalid()),
+    };
+    duty.advance(now, answer, lock)?;
+    if duty.reply.is_none() && duty.inconclusive != row.locked {
+        return Err(invalid());
+    }
+    Ok(duty)
+}
+
+pub(super) fn observe(builder: &mut TransitionBuilder<'_>, row: &Selected, now: Observed, lock: u64) -> Result<(), Error> {
+    let bad = || mismatch(invalid());
+    let route = builder.state.kernel_route.as_ref().ok_or_else(bad)?;
+    let list = actors(route, row.claim).collect::<io::Result<Vec<_>>>().map_err(mismatch)?;
+    let mut account = Account::default();
+    for actor in list {
+        let route = builder.state.kernel_route.as_ref().ok_or_else(bad)?;
+        let k = index(row.claim, actor);
+        let prior = get(route, k.clone()).map_err(mismatch)?;
+        let next = derive(route, row, actor, prior, now, lock).map_err(mismatch)?;
+        if prior.is_none() && builder.state.qf1_supplier_liability(row.claim) != Some(next.owner) {
+            return Err(bad());
+        }
+        account.record(actor, next).map_err(mismatch)?;
+        if prior != Some(next) {
+            builder.write_kernel_row_encoded_v1(TABLE, &k, Some(&next))?;
+        }
+    }
+    account.receipts.paid().map_err(mismatch)?;
+    Ok(())
+}
+
+pub(super) fn check_snapshot(route: &Route, row: &Selected, lock: u64) -> io::Result<usize> {
+    let mut account = Account::default();
+    for actor in actors(route, row.claim) {
+        let actor = actor?;
+        let duty: Duty = get(route, index(row.claim, actor))?.ok_or_else(invalid)?;
+        let now = duty.inconclusive.or(duty.reply.map(|p| p.0)).unwrap_or(duty.request);
+        if derive(route, row, actor, Some(duty), now, lock)? != duty {
+            return Err(invalid());
+        }
+        account.record(actor, duty)?;
+    }
+    account.receipts.paid()?;
+    Ok(account.receipts.duties.len())
+}
+
+pub(super) fn replay(route: &Route, delta: &PalwStateDeltaV2, now: Observed) -> io::Result<()> {
+    let mut writes = BTreeMap::new();
+    for (i, e) in delta.entries.iter().enumerate() {
+        if let Entry::KernelRouteRow { table: TABLE, key: k, old, new } = e
+            && is_row(k)
+        {
+            if new.is_none()
+                || route.aux.get(&(TABLE, k.clone())) != new.as_ref()
+                || writes.insert(k.clone(), (i, old.as_deref())).is_some()
+            {
+                return Err(invalid());
+            }
+        }
+    }
+    for (reservation, _) in rows(route, ACTIVE) {
+        let Some(claim) = read::<Hash64>(route, ISSUED, reservation)? else { continue };
+        let row = read::<Selected>(route, CLAIM, claim)?.ok_or_else(invalid)?;
+        let mut account = Account::default();
+        let mut lock = None;
+        for actor in actors(route, claim) {
+            let actor = actor?;
+            let k = index(claim, actor);
+            let duty: Duty = get(route, k.clone())?.ok_or_else(invalid)?;
+            let prior = if let Some((i, old)) = writes.remove(&k) {
+                let prior = old.map(borsh::from_slice::<Duty>).transpose()?;
+                let changed = |key: Vec<u8>| {
+                    delta.entries[..i]
+                        .iter()
+                        .any(|e| matches!(e,Entry::KernelRouteRow{table:TABLE,key:k,old:None,new:Some(_)} if k==&key))
+                };
+                if prior == Some(duty)
+                    || prior.is_none()
+                        && !changed([REQUEST_SUPPLIER.as_slice(), claim.as_byte_slice(), actor.as_byte_slice()].concat())
+                    || prior.and_then(|p| p.reply) != duty.reply && !changed(public_key(OPENING_REPLY, actor))
+                {
+                    return Err(invalid());
+                }
+                prior
+            } else {
+                Some(duty)
+            };
+            account.record(actor, duty)?;
+            if lock.is_none() {
+                lock = Some(registration(route, reservation)?.1.limits.lock_ms);
+            }
+            if derive(route, &row, actor, prior, now, lock.ok_or_else(invalid)?)? != duty {
+                return Err(invalid());
+            }
+        }
+        account.receipts.paid()?;
+    }
+    if !writes.is_empty() {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct Account {
+    receipts: court::MaterialAccount,
+    inputs: BTreeMap<PalwBondKeyV2, Hash64>,
+}
+impl Account {
+    fn record(&mut self, actor: Hash64, duty: Duty) -> io::Result<()> {
+        let (offence, bond, lot) = duty.owner;
+        let accepted = court::MaterialDuty {
+            offence,
+            bond,
+            lot,
+            requested: duty.request,
+            reply: duty.reply.map(|r| r.0),
+            inconclusive: duty.inconclusive,
+        };
+        if self.receipts.duties.insert(actor, accepted).is_some() {
+            return Err(invalid());
+        }
+        for (at, (charge, reference)) in std::iter::once((duty.request, duty.paid)).chain(duty.reply) {
+            for (tx, input, payer, amount) in std::iter::once(charge).chain(reference) {
+                let paid = court::MaterialCharge { block: at.block, input, payer, amount };
+                if self.inputs.insert(PalwBondKeyV2(input), tx).is_some_and(|prior| prior != tx)
+                    || self.receipts.charges.insert(tx, paid).is_some_and(|prior| prior != paid)
+                {
+                    return Err(invalid());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl State {
+    pub fn gc2_court_material_account_v3(&self, claim: Hash64) -> io::Result<Option<court::MaterialAccount>> {
+        let Some(row) = self.gc2_selected_court_v3(claim)? else { return Ok(None) };
+        let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
+        let lock = registration(route, row.reservation)?.1.limits.lock_ms;
+        let now = Observed::new(self.last_point().ok_or_else(invalid)?, self)?;
+        let mut account = Account::default();
+        for actor in actors(route, claim) {
+            let actor = actor?;
+            let duty: Duty = get(route, index(claim, actor))?.ok_or_else(invalid)?;
+            if derive(route, &row, actor, Some(duty), now, lock)? != duty {
+                return Err(invalid());
+            }
+            account.record(actor, duty)?;
+        }
+        account.receipts.paid()?;
+        Ok(Some(account.receipts))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn h(n: u64) -> Hash64 {
+        Hash64::from_u64_word(n)
+    }
+    fn at(n: u64, ms: u64) -> Observed {
+        Observed { block: h(n), daa: 45, ms }
+    }
+    fn charge(n: u64) -> Debit {
+        (h(n), TransactionOutpoint { transaction_id: h(n + 200), index: 0 }, h(22), 30)
+    }
+    fn duty() -> Duty {
+        Duty {
+            owner: (h(3), PalwBondKeyV2(TransactionOutpoint { transaction_id: h(2), index: 1 }), 11),
+            deadline: 90,
+            request: at(4, 90),
+            paid: (charge(51), Some(charge(52))),
+            reply: None,
+            inconclusive: None,
+        }
+    }
+
+    #[test]
+    fn accepted_at_lock_precedes_sweep_and_reorg_keeps_the_first_unproven_position() {
+        let mut answered = duty();
+        let reply = Some((at(5, 100), (charge(53), None)));
+        answered.advance(at(5, 100), reply, 100).unwrap();
+        assert_eq!(answered.inconclusive, None);
+        let mut cold: Duty = borsh::from_slice(&borsh::to_vec(&answered).unwrap()).unwrap();
+        cold.advance(at(6, 130), reply, 100).unwrap();
+        assert_eq!(cold, answered);
+        assert!(cold.advance(at(7, 140), None, 100).is_err());
+        let mut sibling = duty();
+        sibling.advance(at(8, 99), None, 100).unwrap();
+        assert!(sibling.inconclusive.is_none());
+        assert!(sibling.advance(at(9, 100), reply, 100).is_err());
+        sibling.advance(at(10, 250), None, 100).unwrap();
+        let terminal = sibling;
+        sibling.advance(at(11, 251), None, 100).unwrap();
+        assert_eq!(sibling.inconclusive, Some(at(10, 250)));
+        assert!(sibling.advance(at(12, 252), Some((at(12, 252), (charge(55), None))), 100).is_err());
+        assert_eq!(sibling, terminal);
+        assert_eq!(sibling.paid, answered.paid);
+    }
+    #[test]
+    fn supplier_batch_charges_each_accepted_transaction_once_without_erasing_other_coordinates() {
+        let mut history = Account::default();
+        let mut first = duty();
+        let mut second = first;
+        first.advance(at(9, 97), Some((at(9, 97), (charge(53), None))), 100).unwrap();
+        history.record(h(10), first).unwrap();
+        history.record(h(11), second).unwrap();
+        assert_eq!(history.receipts.paid().unwrap(), 90);
+        assert!(history.receipts.pending());
+        let mut replay = Account::default();
+        second.advance(at(12, 100), None, 100).unwrap();
+        replay.record(h(10), first).unwrap();
+        replay.record(h(11), second).unwrap();
+        assert_eq!(history.receipts.charges, replay.receipts.charges);
+        assert!(!replay.receipts.pending());
+        assert_eq!(replay.receipts.duties[&h(11)].inconclusive, Some(at(12, 100)));
+        assert_eq!(replay.receipts.duties[&h(10)].reply, Some(at(9, 97)));
+        let mut damaged = duty();
+        damaged.paid.0.3 += 1;
+        assert!(replay.record(h(13), damaged).is_err());
+        let mut conflicting = duty();
+        conflicting.paid.0.0 = h(999);
+        assert!(history.record(h(14), conflicting).is_err());
+    }
+
+    #[test]
+    fn supplier_history_has_a_separate_exact_native_shape() {
+        let mut item = duty();
+        item.advance(at(10, 100), None, 100).unwrap();
+        let bytes = borsh::to_vec(&item).unwrap();
+        let k = index(h(10), h(11));
+        assert!(is_row(&k));
+        assert!(!is_row(&k[..136]));
+        let mut reader = NativeWireReaderV1::new(bytes.as_slice(), bytes.len() as u64);
+        scan(&mut reader).unwrap();
+        assert_eq!(reader.remaining(), 0);
+        let n = bytes.len() - 1;
+        assert!(scan(&mut NativeWireReaderV1::new(&bytes[..n], n as u64)).is_err());
+    }
+}

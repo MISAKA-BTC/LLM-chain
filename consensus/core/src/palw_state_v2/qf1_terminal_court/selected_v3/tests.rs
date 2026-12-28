@@ -42,6 +42,7 @@ fn initial() -> Selected {
         certificate: None,
         adverse: None,
         missed: None,
+        locked: None,
     }
 }
 fn delta(p: Observed, keys: Vec<Vec<u8>>) -> PalwStateDeltaV2 {

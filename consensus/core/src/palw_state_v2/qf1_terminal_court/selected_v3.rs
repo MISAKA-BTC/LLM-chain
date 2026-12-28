@@ -24,6 +24,7 @@ use std::{
 
 mod liability;
 pub(super) mod replay;
+mod supply;
 pub(in crate::palw_state_v2) use replay::{check_child, validate_snapshot};
 #[cfg(test)]
 mod tests;
@@ -84,6 +85,7 @@ pub struct Selected {
     pub certificate: Option<(Observed, Hash64)>,
     pub adverse: Option<(Observed, Qf1RefutationReceipt)>,
     pub missed: Option<(Observed, Failure)>,
+    pub locked: Option<Observed>,
 }
 impl Selected {
     fn advance(
@@ -94,7 +96,11 @@ impl Selected {
         adverse: Option<Qf1RefutationReceipt>,
         limits: court::Limits,
     ) -> io::Result<()> {
-        if !now.follows(self.original) || self.original.ms < limits.exec_ms {
+        if !now.follows(self.original)
+            || self.original.ms < limits.exec_ms
+            || self.locked.is_some_and(|cut| !now.follows(cut))
+            || self.missed.is_some_and(|(cut, _)| !now.follows(cut))
+        {
             return Err(invalid());
         }
         match (self.g14, g14) {
@@ -112,10 +118,13 @@ impl Selected {
             _ => return Err(invalid()),
         }
         match (self.adverse, adverse) {
-            (None, Some(row)) if row.decision == now.block => self.adverse = Some((now, row)),
+            (None, Some(row)) if row.decision == now.block && now.ms < limits.lock_ms => self.adverse = Some((now, row)),
             (Some((at, row)), Some(expected)) if row == expected && now.follows(at) => {}
             (None, None) => {}
             _ => return Err(invalid()),
+        }
+        if self.locked.is_none() && now.ms >= limits.lock_ms {
+            self.locked = Some(now);
         }
         // No unverified supply start may stand in for a published receipt.
         // A missed cut preserves any earned C1 credit. It is a payment hold,
@@ -197,7 +206,9 @@ fn original(route: &Route, claim: Hash64) -> io::Result<Option<(originals::Origi
     let (reg, contract) = registration(route, source.reservation)?;
     let work = &source.work;
     let registration = crate::palw_tb1::exec_registration::registration_key(&reg.context);
-    if work.registration_id.as_bytes() != registration
+    // Never allow this new contract to inherit the historical 49% default.
+    if crate::palw_state_v2::bmr1::qf1::split_from_route(route, claim)? != crate::palw_bmr1::CourtSplit::Finder40
+        || work.registration_id.as_bytes() != registration
         || work.execution_anchor != reg.block
         || work.exec_slot != reg.slot
         || work.protocol_profile != contract.scope.profile
@@ -240,6 +251,10 @@ fn check_selected(route: &Route, claim: Hash64, row: &Selected) -> io::Result<()
         || row.adverse.is_some_and(|(at, r)| !at.follows(row.original) || r.decision != at.block)
         || row.g14.is_some_and(|(at, _)| !at.follows(row.original) || at.ms > contract.limits.latest_g14_ms)
         || row.certificate.is_some_and(|(at, _)| row.g14.is_none_or(|(g, _)| !at.follows(g)) || at.ms > contract.limits.publication_ms)
+        || row.locked.is_some_and(|p| {
+            p.ms < contract.limits.lock_ms || !p.follows(row.original) || row.missed.is_none_or(|(m, _)| !p.follows(m))
+        })
+        || row.adverse.is_some_and(|(at, _)| at.ms >= contract.limits.lock_ms)
         || row.missed.is_some_and(|(at, why)| {
             !at.follows(row.original)
                 || at.ms <= contract.limits.publication_ms
@@ -373,10 +388,12 @@ pub(in crate::palw_state_v2) fn observe(builder: &mut TransitionBuilder<'_>, poi
                 certificate: None,
                 adverse: None,
                 missed: None,
+                locked: None,
             }
         };
         let (g, c, a) = facts(route, claim, row.work).map_err(mismatch)?;
         row.advance(now, g, c, a, contract.limits).map_err(mismatch)?;
+        supply::observe(builder, &row, now, contract.limits.lock_ms)?;
         if before.is_none() {
             builder.write_kernel_row_encoded_v1(TABLE, &key(ISSUED, row.reservation), Some(&claim))?;
         }
@@ -386,6 +403,18 @@ pub(in crate::palw_state_v2) fn observe(builder: &mut TransitionBuilder<'_>, poi
         }
     }
     Ok(())
+}
+
+pub(super) fn custody(state: &State, claim: Hash64) -> Result<bool, Error> {
+    if !protected(state, claim) {
+        return Ok(false);
+    }
+    // Called from an earlier sweep, before this block has mirrored G14/C1.
+    // Only the immutable registration is needed for the custody horizon.
+    let route = state.kernel_route.as_ref().ok_or_else(|| mismatch(invalid()))?;
+    let row = read::<Selected>(route, CLAIM, claim).map_err(mismatch)?.ok_or_else(|| mismatch(invalid()))?;
+    let contract = state.gc2_court_registration_v3(row.reservation).map_err(mismatch)?.ok_or_else(|| mismatch(invalid()))?;
+    Ok(state.selected_rate_clock_ms().map_err(mismatch)?.is_none_or(|now| now <= contract.limits.protected_until_ms))
 }
 
 pub(super) fn protected(state: &State, claim: Hash64) -> bool {

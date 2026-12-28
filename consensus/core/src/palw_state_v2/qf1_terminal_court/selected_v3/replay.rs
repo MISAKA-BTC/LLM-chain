@@ -8,6 +8,9 @@ pub(in crate::palw_state_v2::qf1_terminal_court) fn scan<R: io::Read>(
     k: &[u8],
     frame: &mut NativeWireReaderV1<R>,
 ) -> Option<io::Result<NativeWireShapeV1>> {
+    if supply::is_row(k) {
+        return Some(supply::scan(frame));
+    }
     if k.len() != 73 || !k.starts_with(court::TAG) {
         return None;
     }
@@ -18,9 +21,9 @@ pub(in crate::palw_state_v2::qf1_terminal_court) fn scan<R: io::Read>(
         ISSUED | SOURCE => Hash64::scan_native_wire_v1(frame),
         CLAIM => {
             let n = frame.remaining();
-            // Three IDs, the original point, four Option tags, two
+            // Three IDs, the original point, five Option tags, two
             // approvals, first refutation (including funding), missed cut.
-            const MAX: usize = 3 * 64 + 80 + 4 + 2 * (80 + 64) + 80 + 389 + 80 + 1;
+            const MAX: usize = 3 * 64 + 80 + 4 + 2 * (80 + 64) + 80 + 389 + 80 + 1 + 81;
             if n > MAX as u64 || n == 0 {
                 return Some(Err(invalid()));
             }
@@ -44,12 +47,18 @@ fn unpack(k: &[u8]) -> io::Result<Option<(u8, Hash64)>> {
 }
 
 pub(in crate::palw_state_v2) fn validate_snapshot(route: &Route) -> io::Result<()> {
+    let mut expected_supply = 0usize;
+    let mut actual_supply = 0usize;
     let mut claims = BTreeSet::new();
     let mut sources = BTreeSet::new();
     let mut slots = BTreeSet::new();
     for ((_, k), raw) in
         route.aux.range((TABLE, court::TAG.to_vec())..).take_while(|((t, k), _)| *t == TABLE && k.starts_with(court::TAG))
     {
+        if supply::is_row(k) {
+            actual_supply += 1;
+            continue;
+        }
         let Some((kind, id)) = unpack(k)? else { continue };
         match kind {
             REGISTER => {
@@ -64,6 +73,7 @@ pub(in crate::palw_state_v2) fn validate_snapshot(route: &Route) -> io::Result<(
             CLAIM => {
                 let row = borsh::from_slice::<Selected>(raw)?;
                 check_selected(route, id, &row)?;
+                expected_supply += supply::check_snapshot(route, &row, registration(route, row.reservation)?.1.limits.lock_ms)?;
                 if !claims.insert(row.reservation) {
                     return Err(invalid());
                 }
@@ -71,7 +81,8 @@ pub(in crate::palw_state_v2) fn validate_snapshot(route: &Route) -> io::Result<(
             _ => {}
         }
     }
-    if rows(route, REGISTER).count() != rows(route, ACTIVE).count() + rows(route, ARCHIVE).count()
+    if actual_supply != expected_supply
+        || rows(route, REGISTER).count() != rows(route, ACTIVE).count() + rows(route, ARCHIVE).count()
         || claims.len() != rows(route, ISSUED).count()
         || sources.len() != rows(route, SOURCE).count()
     {
@@ -138,6 +149,7 @@ pub(super) fn replay_row(
             certificate: None,
             adverse: None,
             missed: None,
+            locked: None,
         }
     };
     let g14 = row.g14.map(|(p, id)| (p.block, id));
@@ -163,7 +175,7 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
         && !delta
             .entries
             .iter()
-            .any(|e| matches!(e,Entry::KernelRouteRow{table:TABLE,key:k,..} if k.len()==73 && k.starts_with(court::TAG)))
+            .any(|e| matches!(e,Entry::KernelRouteRow{table:TABLE,key:k,..} if supply::is_row(k) || k.len()==73 && k.starts_with(court::TAG)))
     {
         return Ok(());
     }
@@ -186,11 +198,12 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
         && !delta
             .entries
             .iter()
-            .any(|e| matches!(e,Entry::KernelRouteRow{table:TABLE,key:k,..} if k.len()==73 && k.starts_with(court::TAG)))
+            .any(|e| matches!(e,Entry::KernelRouteRow{table:TABLE,key:k,..} if supply::is_row(k) || k.len()==73 && k.starts_with(court::TAG)))
     {
         return Ok(());
     }
     let now = Observed::new(&delta.point, state)?;
+    supply::replay(route, delta, now)?;
     let mut inserted = BTreeMap::new();
     let mut required = BTreeSet::new();
     let mut writes = BTreeSet::new();
@@ -319,7 +332,10 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
         let row = read::<Selected>(route, CLAIM, claim)?.ok_or_else(invalid)?;
         check_selected(route, claim, &row)?;
         let (_, contract) = registration(route, id)?;
-        if row.reservation != id || (now.ms > contract.limits.publication_ms) != row.missed.is_some() {
+        if row.reservation != id
+            || (now.ms >= contract.limits.lock_ms) != row.locked.is_some()
+            || (now.ms > contract.limits.publication_ms) != row.missed.is_some()
+        {
             return Err(invalid());
         }
     }
