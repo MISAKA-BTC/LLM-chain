@@ -1,5 +1,9 @@
 # T13 クライアントの操作と復元　2026-12-27 clients43・clients50
 
+## 2026-12-28　Codex③　clients73
+
+LLMarket eee119ed44、Studio dbd4e40、手順722ffc4。review-job-statusで元のEXEC確定子、Job、役務別の実転送を再照合。delivery-usageで予約、実測と未計測、全件取得、公開先の読み戻しを区別。[実装・回帰・再開手順と残件](t13-client-delivery-usage.md)。型検査・ビルド・回帰実行は別担当。
+
 ## 2026-12-28　Codex③　clients72
 
 外部Jobの配送窓と共有資源を予約前に検査。出力欠落時にUnixの完了記録だけから元の役務取引を復元し、送信権を増やさず子ブロックの確定内容を再読する。 LLMarket f29b2f7487、Studio 3b10ab9、手順2fc16b1。[変更箇所と再現手順、未接続と検証範囲](t13-client-service-recovery.md)。型検査・ビルド・回帰実行は別担当。

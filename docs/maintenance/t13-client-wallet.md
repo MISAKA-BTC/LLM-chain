@@ -1,5 +1,9 @@
 # T13 Wallet・WASM・モデル表示の担当記録　clients43・clients50
 
+## 2026-12-28　Codex③　clients73
+
+LLMarket eee119ed44、Studio dbd4e40、手順722ffc4。Studioで同一のFalcon受付と凍結、旧POSITIONの移行と受領先の現保有を再読。独立復旧、後継の発効、全旧資産の移行完了と外部履行は未立証。[実装・回帰・再開手順と残件](t13-client-delivery-usage.md)。型検査・ビルド・回帰実行は別担当。
+
 ## 2026-12-28　Codex③　clients72
 
 Falcon原本の照合用ハッシュを明示保存し、現在の凍結と当時の操作を同じ公開世代で比較。Studioで設定済みの役務原本を読取り、取引受理と元のJob・登録成立を分離。 LLMarket f29b2f7487、Studio 3b10ab9、手順2fc16b1。[変更箇所と再現手順、未接続と検証範囲](t13-client-service-recovery.md)。型検査・ビルド・回帰実行は別担当。

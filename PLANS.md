@@ -96,6 +96,8 @@ Rust 18ファイルの構文・差分と回帰定義（新規17件・既存ま�
 
 [20組の操作・復元・受入表とAPI利用記録](docs/maintenance/t13-client-completion.md)。専用ブランチの実装はLLMarket 79663c7f69 → f9653167f6 → 31863d7cb8 → f57d1f0fd9 → 9ef810cbd8、Studio 4a7c01ef3b → 2416ec8 → d8f7d8f → 6e40d5c。市場の個別効果、Falconの選択履歴、旧P2保護、Unix版WalletとCLIの入力予約、外部受領、役務支払と後続Jobを接続。原本と発効条件を維持し、公開世代の変化で再読する。
 
+**2026-12-28　Codex③　clients73の追記**　LLMarket eee119ed44、Studio dbd4e40、手順722ffc4。統合版da1662db13に合わせて選出後の配送計量と再開、混在取消の返金帰属、Falcon移行の受領先を通常操作に接続。[入口、保存、再読、回帰定義と契約依存](docs/maintenance/t13-client-delivery-usage.md)。専用枝の静的確認のみ。46項目未実測。
+
 **2026-12-28　Codex③　clients72の追記**　LLMarket f29b2f7487、Studio 3b10ab9、手順2fc16b1。外部Jobの配送事前検査、署名原本復元、役務の子ブロック照合、同世代の注文支払とFalcon照会を実装。Studioは統合fc163c2の売却受領処理を保つ73a8655以後を使用。[回帰と再現手順、他担当依存、未実測](docs/maintenance/t13-client-service-recovery.md)。実機・公開判定は保留。
 
 **2026-12-28　Codex③　clients71の追記**　LLMarket 627472dc6a、Studio 623ced0、操作手順 b18128a。混在する注文の取消・差替え、保存したTicketとEXECの再読、配送記録の比較、GC2デコーダの再確認を実装。旧ライセンスと旧EOAの署名入口を撤去。[今回の9件、未接続4件、回帰名と実測の引継ぎ](docs/maintenance/t13-client-certified-attempts.md)。両実装は統合側の履歴に含まれる。実機・公開の判定は保留。

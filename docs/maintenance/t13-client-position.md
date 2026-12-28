@@ -1,5 +1,9 @@
 # T13 市場クライアントの署名原本・資産・出金の照合
 
+## 2026-12-28　Codex③　clients73
+
+LLMarket eee119ed44、Studio dbd4e40、手順722ffc4。混在取消の署名原本と返金をCLIとStudioで照合。差替えは旧注文への返金を一度だけ表示。通番、全資産差分や入金の不明を維持。[実装・回帰・再開手順と残件](t13-client-delivery-usage.md)。型検査・ビルド・回帰実行は別担当。
+
 ## 2026-12-28　Codex③　clients72
 
 同じ先端でも取込世代と公開世代が異なる注文・差替え・受領の混在を拒否。SDK、CLI、Wallet/WASMとStudioで個別の確定出力を重複排除し、部分履歴を明示する。 LLMarket f29b2f7487、Studio 3b10ab9、手順2fc16b1。[変更箇所と再現手順、未接続と検証範囲](t13-client-service-recovery.md)。型検査・ビルド・回帰実行は別担当。
