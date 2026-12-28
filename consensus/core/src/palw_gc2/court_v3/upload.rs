@@ -144,6 +144,30 @@ pub struct Book {
     pub spent: BTreeSet<Hash64>,
 }
 
+impl Start {
+    fn manifest(&self, hard_until: u64) -> io::Result<crate::palw_tb1::split_filing::Manifest> {
+        let v = self.case.violation;
+        if v.kind != crate::palw_tb1::qf1_terminal_carrier::Qf1TerminalRelation::TirLane.code() || !self.policy.valid() {
+            return Err(invalid());
+        }
+        Ok(crate::palw_tb1::split_filing::Manifest {
+            claim: v.claim,
+            original: v.original,
+            digest: self.case.digest,
+            bytes: self.bytes,
+            parts: self.bytes.div_ceil(self.policy.chunk_bytes),
+            relation: v.kind,
+            position: v.position,
+            layer: v.layer,
+            node: v.node,
+            lane: v.lane,
+            hard_until,
+            payer: self.payer,
+            min_fee: self.policy.min_fee_per_part,
+        })
+    }
+}
+
 impl Entry {
     fn push(&mut self, part: Part) -> io::Result<()> {
         let s = &self.start;
@@ -171,12 +195,14 @@ impl Entry {
         let next = t.ms.checked_add(PROGRESS).ok_or_else(invalid)?.min(self.upload_end);
         let ready = i + 1 == s.digests.len();
         if ready {
-            let mut digest = Sha3_512::new().chain_update(b"MISAKA/QF1/paid-split/witness/v1");
+            // Reassemble the original HEX64 prefix across chunk boundaries,
+            // checking both the signed coordinates and the entire digest.
+            let mut digest = crate::palw_tb1::split_filing::WitnessDigest::new();
             for earlier in &self.parts {
-                digest.update(&earlier.data);
+                digest.push(&earlier.data);
             }
-            digest.update(&part.data);
-            if self.stored + expected != u64::from(s.bytes) || Hash64::from_bytes(digest.finalize().into()) != s.case.digest {
+            digest.push(&part.data);
+            if self.stored + expected != u64::from(s.bytes) || !digest.matches(&s.manifest(self.window.resolve_end)?) {
                 return Err(invalid());
             }
         }
@@ -201,6 +227,7 @@ impl Book {
         let policy = limits.parts;
         let n = start.bytes.div_ceil(policy.chunk_bytes);
         let remaining = start.quote.total()?;
+        start.manifest(window.resolve_end)?;
         if v.version != *TAG
             || (v.genesis, v.profile, v.claim, v.original)
                 != (self.scope.genesis, self.scope.profile, self.times.claim, self.times.original)
@@ -229,6 +256,10 @@ impl Book {
             || start.booked != *f.reservation
             || start.booked.start > now.ms
             || start.booked.end < window.resolve_end
+            || start.booked.remaining.contains(&0)
+            || start.booked.remaining[2] < u64::from(start.bytes)
+            || start.booked.remaining[6] < start.quote.verification
+            || start.booked.remaining[7] < start.quote.storage
             || start.booked.remaining[8] < remaining
             || f.payer != start.payer
             || f.prover != start.prover
@@ -312,6 +343,16 @@ impl Book {
         failed: &BTreeSet<Hash64>,
     ) -> io::Result<()> {
         let e = self.entries.get_mut(&id).ok_or_else(invalid)?;
+        let mut remaining = e.start.quote.total()?.checked_sub(e.start.quote.occupation()?).ok_or_else(invalid)?;
+        for charge in e.start.quote.delivery.get(..e.parts.len()).ok_or_else(invalid)? {
+            remaining = remaining.checked_sub(*charge).ok_or_else(invalid)?;
+        }
+        if remaining != e.remaining
+            || e.parts.is_empty()
+            || e.parts.iter().try_fold(0u64, |s, p| s.checked_add(p.data.len() as u64)) != Some(e.stored)
+        {
+            return Err(invalid());
+        }
         let slot = self.slots.get_mut(&e.start.slot).ok_or_else(invalid)?;
         if slot.case != id
             || slot.released.is_some()
@@ -350,17 +391,105 @@ impl Book {
         self.releases.insert(id, row);
         self.times.advance(now.ms)
     }
-    pub(super) fn decide(
+    /// Do not let a submitted verdict or a partial prefix determine a
+    /// recovery. Reopen the paid registration and run the existing judge.
+    pub fn judge_selected(
         &mut self,
+        profile: crate::palw_gc2::profile::Gc2Profile,
+        state: &crate::palw_state_v2::PalwChainStateV2,
+        original: &crate::block::Block,
+        close: &crate::block::Block,
         id: Case,
         now: Position,
-        refuted: bool,
-        receipt: Hash64,
         recipient: Hash64,
-        units: u64,
+        measured_units: u64,
         failed: &BTreeSet<Hash64>,
     ) -> io::Result<()> {
-        self.release(id, now, if refuted { Status::Refuted } else { Status::Dismissed }, Some((receipt, recipient, units)), failed)
+        use crate::{
+            palw_model_market_v1::moe2::award_reference::Moe2AwardSource,
+            palw_native_resource_v1::NativeDecodeErrorV1,
+            palw_tb1::{qf1_original_carrier::authenticate_certified_original, split_filing::judge_native_v1, verify_accepted_body},
+        };
+        let e = self.entries.get(&id).ok_or_else(invalid)?;
+        let selected = state.gc2_original_source(self.times.claim)?.ok_or_else(invalid)?;
+        let v = id.violation;
+        if e.status != Status::Ready
+            || now.ms > e.window.resolve_end
+            || now.ms < self.times.clock
+            || e.start.case != id
+            || selected.work.protocol_profile != profile.id()
+            || selected.work.original_contract != self.scope.contract
+            || selected.original_block != self.times.original
+            || selected.original_block != v.original
+            || selected.subject.original_id != v.claim
+            || selected.subject.original_id != self.times.claim
+            || selected.work.execution_anchor != close.hash()
+            || selected.subject.roots[3] != v.commitment
+            || measured_units == 0
+            || measured_units > e.start.quote.verification
+            || self.resolved.contains_key(&v)
+        {
+            return Err(invalid());
+        }
+        verify_accepted_body(original, v.original).map_err(|_| invalid())?;
+        verify_accepted_body(close, selected.work.execution_anchor).map_err(|_| invalid())?;
+        let source = Moe2AwardSource::from_transactions(original.transactions.iter()).map_err(|_| invalid())?;
+        let chain = self.scope.network.as_bytes();
+        let (_, reg, _, _) = authenticate_certified_original(&chain, state, source, close, original).map_err(|_| invalid())?;
+        let accepted = registration::admit(profile, &reg, close.header.daa_score)?.ok_or_else(invalid)?;
+        if accepted.scope != self.scope || accepted.limits != self.times.limits || accepted.limits.parts != e.start.policy {
+            return Err(invalid());
+        }
+        let hard = state.qf1_deadlines(v.claim).ok_or_else(invalid)?.hard_until;
+        let manifest = e.start.manifest(hard)?;
+        let mut raw = Vec::new();
+        raw.try_reserve_exact(manifest.bytes as usize).map_err(|_| io::ErrorKind::OutOfMemory)?;
+        for (i, p) in e.parts.iter().enumerate() {
+            if p.case != id
+                || p.index as usize != i
+                || p.origin != e.origin
+                || p.generation != e.start.generation
+                || p.payer != e.start.payer
+                || e.start.digests.get(i) != Some(&hash(TAG, &p.data)?)
+                || p.data.len() > (manifest.bytes as usize).saturating_sub(raw.len())
+            {
+                return Err(invalid());
+            }
+            raw.extend_from_slice(&p.data);
+        }
+        if !manifest.witness_matches(&raw) {
+            return Err(invalid());
+        }
+        let refuted = match judge_native_v1(&chain, state, original, close, manifest, &raw) {
+            Ok(Some(result)) => result,
+            Err(NativeDecodeErrorV1::Resource(_)) => return Err(io::ErrorKind::WouldBlock.into()),
+            _ => return Err(invalid()),
+        };
+        let receipt = hash(TAG, &(self.scope, id, e.start.generation, now, refuted, recipient, measured_units))?;
+        self.release(
+            id,
+            now,
+            if refuted { Status::Refuted } else { Status::Dismissed },
+            Some((receipt, recipient, measured_units)),
+            failed,
+        )
+    }
+
+    /// Only acceptance of the timely supply failure can prevent abandonment.
+    pub fn record_supply_failure(&mut self, id: Case, at: Position, receipt: Hash64) -> io::Result<()> {
+        let e = self.entries.get_mut(&id).ok_or_else(invalid)?;
+        if !nonzero(&[receipt, at.block])
+            || at.ms < self.times.clock
+            || at.ms > e.window.resolve_end
+            || e.supply_fault.is_some()
+            || !matches!(e.status, Status::Ready | Status::Uploading)
+            || e.status == Status::Uploading && at.ms > e.next_end
+        {
+            return Err(invalid());
+        }
+        self.times.advance(at.ms)?;
+        e.supply_fault = Some(receipt);
+        Ok(())
     }
     // All admitted parts, responses and rulings at this position have
     // already been folded. Missing failure evidence is not an empty list.
@@ -387,3 +516,6 @@ impl Book {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;
