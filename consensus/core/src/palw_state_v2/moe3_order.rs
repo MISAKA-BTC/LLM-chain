@@ -328,6 +328,18 @@ impl Order {
         crate::mldsa87_primitives::p2pkh_mldsa87_spk(&payload)
     }
 
+    /// Reopen the original cash output for a funded order. This check
+    /// does not authenticate the payer or establish transaction acceptance.
+    pub fn deposit_matches(&self, payer: Hash64, outputs: &[crate::tx::TransactionOutput]) -> bool {
+        match self.side.deposit() {
+            Some((gross, index)) => gross != 0 && outputs.get(index as usize).is_some_and(|out| {
+                out.value == gross && out.script_public_key == self.sink(payer)
+            }),
+            // A failed multiplication on a bid cannot turn it into a sale.
+            None => !matches!(self.side, Side::Limit { buy: true, .. } | Side::Replace { buy: true, .. }),
+        }
+    }
+
     pub fn accepted(tx: &impl VerifiableTransaction, genesis: Hash64) -> Option<AcceptedOrder> {
         Self::accepted_at(tx, genesis, false)
     }
@@ -353,11 +365,7 @@ impl Order {
             let owner = crate::palw_model_market_v1::palw_model_holder_of_pubkey_v1(signer);
             return Some(AcceptedOrder(AuthenticatedAction::Legacy { model: order.model, deadline: order.deadline, owner, payer }, None));
         }
-        if matches!(order.side,Side::Limit{buy:true,..}|Side::Replace{buy:true,..}) && order.side.deposit().is_none(){return None}
-        if let Some((gross,sink_index)) = order.side.deposit() {
-            let out = tx.tx().outputs.get(sink_index as usize)?;
-            if gross == 0 || out.value != gross || out.script_public_key != order.sink(payer) { return None; }
-        }
+        if !order.deposit_matches(payer, &tx.tx().outputs) { return None; }
         Some(AcceptedOrder(AuthenticatedAction::Trade { order, payer, txid: tx.tx().id() }, None))
     }
 }
@@ -489,6 +497,32 @@ pub(super) fn fold(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContext
 #[cfg(test)]
 mod refund_tests {
     use super::*;
+
+    #[test]
+    fn reopened_listing_and_replacement_require_their_own_funded_output() {
+        use crate::tx::TransactionOutput;
+        let h = Hash64::from_u64_word;
+        let order = Order {
+            genesis: h(1), model: h(2), bond: None, deadline: 9,
+            side: Side::Limit { buy: true, period: 0, tick: 1, lots: 2, max_fee: 5, expires_ms: 8000, nonce: 1 },
+        };
+        let payer = h(3);
+        let first = TransactionOutput::new(200, order.sink(payer));
+        assert!(order.deposit_matches(payer, std::slice::from_ref(&first)));
+        assert!(!order.deposit_matches(h(4), std::slice::from_ref(&first)));
+        assert!(!order.deposit_matches(payer, &[]));
+        assert!(!order.deposit_matches(payer, &[TransactionOutput::new(199, order.sink(payer))]));
+        let replacement = |lots| Order {
+            side: Side::Replace { target: h(7), buy: true, period: 0, tick: 1, lots, max_fee: 5, expires_ms: 8000, nonce: 2 },
+            ..order
+        };
+        let second = TransactionOutput::new(200, replacement(2).sink(payer));
+        assert!(!replacement(2).deposit_matches(payer, &[first, second.clone()]));
+        assert!(replacement(2).deposit_matches(payer, &[second]));
+        assert!(!replacement(u64::MAX).deposit_matches(payer, &[]));
+        let cancellation = Order { side: Side::Cancel { period: 0, target: h(8), nonce: 3 }, ..order };
+        assert!(cancellation.deposit_matches(payer, &[]));
+    }
 
     #[test]
     fn replay_distinguishes_order_sources_without_changing_the_deposit() {

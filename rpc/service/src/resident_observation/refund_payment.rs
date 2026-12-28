@@ -161,7 +161,11 @@ fn listing_pair(
         }
         // This key is a filter. Confirmation also requires the native
         // CANCEL row, authenticated occurrence and exact queue recipient.
-        Ok((possible_payer(tx).ok_or_else(|| pending("listing payer unavailable"))?, order))
+        let payer = possible_payer(tx).ok_or_else(|| pending("listing payer unavailable"))?;
+        if !order.deposit_matches(payer, &tx.outputs) {
+            return Err(bad("listing cash output differs from the accepted order"));
+        }
+        Ok((payer, order))
     };
     Ok([packet(q.transaction)?, packet(event)?])
 }

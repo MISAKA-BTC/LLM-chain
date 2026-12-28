@@ -1,34 +1,21 @@
 //! Only a freshly inserted payout in a specific selected market move can
 //! start payment tracking. The same block hash can recur after a reorg.
-use super::{ConsensusApi, Hash64, Params, bad, check_point, hash, import_epoch, other, payout, pending};
+use super::{ConsensusApi, Hash64, Params, bad, hash, payout, pending, refund_payment};
 use kaspa_consensus_core::{header::GC2_HEADER_VERSION, palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2};
 use kaspa_rpc_core::market_action::proceeds::{Origin, Request};
 use std::io::{self, ErrorKind::Unsupported};
 
 pub(super) fn observe(api: &dyn ConsensusApi, params: &Params, q: Request, epoch: u64) -> io::Result<Origin> {
-    let publication @ (generation, tip, confirmed) = api.palw_order_publication_v1()?;
-    if tip != q.tip
-        || api.palw_producer_read_generation_v1() != Some(generation)
-        || !api.palw_gc2_checked_ancestor_v1(confirmed, tip)?
-        || !api.palw_gc2_checked_ancestor_v1(q.block, tip)?
-    {
-        return Err(pending("market proceeds branch changed"));
-    }
-    let result = read(api, params, q, epoch, generation);
-    check_point(tip, api.get_checked_sink_v1().map_err(other)?, epoch, import_epoch(api)?)?;
-    if api.palw_order_publication_v1()? != publication || api.palw_producer_read_generation_v1() != Some(generation) {
-        return Err(pending("market proceeds publication changed"));
-    }
-    result
+    refund_payment::checked(api, q.tip, q.block, epoch, |generation| read(api, params, q, epoch, generation))
 }
 
 fn read(api: &dyn ConsensusApi, params: &Params, q: Request, epoch: u64, generation: u64) -> io::Result<Origin> {
     let header = |block: Hash64| {
-        let h = api.get_header(block).map_err(other)?;
+        let h = api.get_header(block).map_err(refund_payment::history)?;
         if h.hash != block
             || hash(&h) != block
             || h.version != GC2_HEADER_VERSION
-            || h.gc2_extension.security_parent != api.get_selected_parent_hash(block).map_err(other)?
+            || h.gc2_extension.security_parent != api.get_selected_parent_hash(block).map_err(refund_payment::history)?
         {
             return Err(bad("inconsistent market payment branch"));
         }
