@@ -4,14 +4,14 @@
 
 |対象|基点と今回の開始点|適用順|
 |---|---|---|
-|LLMarket|79663c7f69 → 4a58421d82|ca92b307c1、272182850c、70b9a6fe11、56a8e0549e、a8f473d0d9|
+|LLMarket|79663c7f69 → 4a58421d82|ca92b307c1、272182850c、70b9a6fe11、56a8e0549e、a8f473d0d9、4e63821552、3286a9d725|
 |MISAKA-Studio|4a7c01ef3b → 10e9de4|562ea8f、e226d18、e99b7ff、手順0e696e6|
 
 統合側のLLMarket 5332e14bb7とStudio ee743abには前回分まで反映済み。今回のコードとそれぞれの統合版を git merge-tree で照合し、テキスト競合なし。統合側の AssetRows の事前確認と discard_inactive、報酬照会の通信世代検査を維持する。統合先は編集していない。
 
 ## 操作別の受入表
 
-[正本](../rfc/0019-clients-rpc-and-diagnostics.md)と[ADR](../adr/0019-clients-and-cause-preserving-diagnostics.md)に基づく今回の11件。実装確認7件、実装残1件、接続待ち3件。前回から掘り下げた論点を含むので合算しない。全20 RFCの完了率は未確定。実装確認は通常経路と回帰定義の静的照合に限る。各網で元の採択版が発効した操作にのみ適用する。
+[正本](../rfc/0019-clients-rpc-and-diagnostics.md)と[ADR](../adr/0019-clients-and-cause-preserving-diagnostics.md)に基づく今回の12件。実装確認8件、実装残1件、接続待ち3件。前回から掘り下げた論点を含むので合算しない。全20 RFCの完了率は未確定。実装確認は通常経路と回帰定義の静的照合に限る。各網で元の採択版が発効した操作にのみ適用する。
 
 |要件ID・根拠節・版|対象と受付境界|入力・権限・時計・上限|通常入口から消費先|保存・undo・再開|観測と拒否理由|未実行の回帰と期待値|実装commit・判定|
 |---|---|---|---|---|---|---|---|
@@ -23,13 +23,14 @@
 |0019/11/未署名見積、0011・0014|native-unsigned-admission-quote|登録key、元期限、seed 64、入力、最大decode、trace、予約byte|mine-paid-series --quote → follow_on → paid_quote → PaidProgress|manifest、選択親、root、候補DAAで再照合。秘密情報を転送しない|初期の応答に該当欄がなければ未確認。最大回答数の全体を収める。予測から予約済みとしない|estimate_cannot_borrow_a_claim_or_another_registration で1葉不足、期限外、2の53乗超の1 byte差を拒否|56a8e0549e、a8f473d0d9、e226d18、e99b7ff 実装確認|
 |0019/11/受理済みGC2、0008・0015・0017|元の署名済み版と開示時点の台帳|Original、executionContext、親、root、元登録と現在のYES|--inspect-rewards → series_award_receipts → paid_review → RemoteMinerPanel|再編後は当該Originalの認証から再開。旧契約を新しい承認で差し替えない|3台比較の executionContracts を modelRegistry、支払、報酬から別判定。旧応答・欠落は不明|historical_rule_and_selected_model_are_checked_separately_after_expiry、matching_registry_does_not_substitute_for_the_original_execution_rule|56a8e0549e、e226d18、e99b7ff 実装確認|
 |0019/11/モデル別規則の更新|新規・既存の適用版|モデル世代と規則世代、決議・発効点、能力|SDK → Miner・Panel・Studio|元のruleと選択classから算出したruleを区別|MAD2世代を規則世代に転用しない。実推論の適合は RuntimeConformanceUnknown|下記④の情報で発効直前・直後、撤回、旧Claim再開を追加する|実装残|
+|0019/認可/初回口座の照合、0001|初回契約に限る。移行用T12を分離|承認済みLaunchRules、Genesis、元の口座、手数料支払人|falcon account → Packet::execute、Review::first_launch → 事前見積と支払直前|再接続時に選択口座と設定を再読。Native専用の隔離契約はReader::Nativeで照合|旧Genesisの付替え、移行pin混在、設定の違いを初回登録に使わない|first_account_requires_the_installed_launch_and_excludes_a_relabelled_migration。統合後は④の網判定と②の復元を併せて確認|4e63821552＋3286a9d725 実装確認。T13発効は別判定|
 |0019/認可/独立復旧、0001|元のFalcon受付契約|選択枝の申請、停止・取消・失効・確定、後継支出|OwnerHistory → pq_account、authority|同じ世代で元の資格と支払を再読|公開搬送と後継登録権限の未採択分は対象外。隔離網の実績を流用しない|pq_recheck_never_carries_a_withdrawn_freeze_into_the_current_authority と後継支出の再編を照合|②④の網別判定と履歴に接続待ち|
 |0019/暫定決済/途中注文|同一受理内の複数操作|元の注文、予約・解放・約定と出力|注文索引 → market_action/effect|同一受理の前後の間にある明細を要求|一意でなければ保留|foreign_approval_overwrite_cannot_hide_different_allowances_at_the_target。途中注文行は別途必要|①に接続待ち|
 |0019/外部履行/現在照合|元の提供者契約|依頼IDと認証済み受領、保護済み台帳|GuardedLedger → 提供者照会|局所比較だけで停止解除・再送しない|現在受領の未取得を維持|提供者再照会と台帳復元の同一依頼を確認|提供者と②の保護台帳に接続待ち|
 
 ## 引継ぎ
 
-- ①の途中明細は、選択親・root、受理元、処理順、所有者、モデル、注文ID、各予約・解放・約定と支払出力を結ぶ必要がある。②の独立復旧は read_owner_at、last_successor_at、successor_payments_at を同じGenesis・選択親・状態root・世代で認証する。統合版5332e14bb7で②④が調整する fresh_falcon_profile の共通判定を待つ。アプリ独自の網判定は導入しない。
+- ①の途中明細は、選択親・root、受理元、処理順、所有者、モデル、注文ID、各予約・解放・約定と支払出力を結ぶ必要がある。②の独立復旧は read_owner_at、last_successor_at、successor_payments_at を同じGenesis・選択親・状態root・世代で認証する。②の4b31ddd968と④の1a7d318a32で fresh_falcon_profile と reader_launch の網判定を調整済み。③の単独版には未統合。④の uses_genesis_contract は既存の網判定を置き換える。③の口座検査はその直前に実行する。④とのファイル単位の仮マージで両方を確認。旧分岐点からの直接マージには別ファイルの競合があるので、①の統合履歴を使い、③は4e63821552と3286a9d725の両方を含む末尾で取り込む。起動、同じ台帳の再読、旧T12、隔離Native、未承認のT13、承認済みの初回契約で結果を比較する。
 - ④の署名対象の規則選択には、元の登録参照、規則世代・hash、決議と有効区間、選択根拠、発効前・失効・競合の理由が必要。既存のモデル承認と数値規則hashのみでは確定不能。版別のローカルbackend対応実績も別途必要。Studioの見積が示すのはnativeが開いたデコーダと資源限度まで。
 - 共有予約のない別ホームや全保管先の同時巻戻しに対する排他は保証できない。P2の支払実績は保護台帳と実出力から判定し、旧V1の記録とは集約しない。ブラウザ保存は任意の比較用。再取得に必要な履歴が欠けた場合は保持ノードの履歴を復元して同じ原本を再照会する。
 - 次会期は[全46項目](../devnet/verification-46.md)を各会期の台帳に新規記載。A01〜A13、B01〜B15、C01〜C07、D01〜D11は全件未実測。検証担当の固定候補で前回手順を継承し、全6モデル、6交代・第7世代、全席停止、並列Job、障害復旧、負荷を維持。C01〜C07で受付前後の規則と3台比較、4台Finalを照合。D01〜D04で上場から連続板への移行、別署名者の期限、保存注文を比較。D07・D09〜D11で旧資産、鍵、支払、供給を確認。全てで切断、再起動、同じ高さの別枝とIBD後に再読する。

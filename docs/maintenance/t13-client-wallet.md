@@ -2,7 +2,7 @@
 
 ## 2026-12-28　Codex③　clients70
 
-P2のロック出力と原資の二重予約を保存前に照合。Wallet・WASMの外部V1記録2件を同じ読取世代で比較し、現在履行と再送権限は未確定のまま維持する。 LLMarket a8f473d0d9、Studio 0e696e6。[実装表、引継ぎと未実行回帰](t13-client-execution-contracts.md)。型検査・実動は未実施。
+Falcon初回口座で元の契約と旧T12混在を確認。P2のロック出力と原資の二重予約を保存前に照合。Wallet・WASMの外部V1記録2件を同じ読取世代で比較し、現在履行と再送権限は未確定のまま維持する。 LLMarket 3286a9d725、Studio 0e696e6。[実装表、引継ぎと未実行回帰](t13-client-execution-contracts.md)。型検査・実動は未実施。
 
 
 **2026-12-28 [clients51 の実装と引継ぎ](t13-client-completion.md)**　Unixの通常支払に共通入力予約とv3保存を追加。旧版は選択履歴の照合後に移行。WASMの別origin・独立端末には共有排他なし。observeMoe3ActionReceiptとobservePqAccountAtはローカルで固定した契約と公開履歴の読取専用。 実行検証は別担当。以下の旧記録は各対象版の時点を示す。

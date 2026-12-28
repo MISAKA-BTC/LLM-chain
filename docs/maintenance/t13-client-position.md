@@ -2,7 +2,7 @@
 
 ## 2026-12-28　Codex③　clients70
 
-他の署名者の競合を受理時の原期限と全区間で再計算。Studioの保存比較は再起動後も旧行と支払出力の差を分離する。 LLMarket a8f473d0d9、Studio 0e696e6。[実装表、引継ぎと未実行回帰](t13-client-execution-contracts.md)。型検査・実動は未実施。
+他の署名者の競合を受理時の原期限と全区間で再計算。Studioの保存比較は再起動後も旧行と支払出力の差を分離する。 LLMarket 3286a9d725、Studio 0e696e6。[実装表、引継ぎと未実行回帰](t13-client-execution-contracts.md)。型検査・実動は未実施。
 
 
 **2026-12-28 [clients51 の実装と引継ぎ](t13-client-completion.md)**　movementの共通判定はrpc/core/src/market_action/effectに移動。旧SDKから再公開。対応先ではactionPublicationとactionCheckpointを追加し、移転の選択世代も照合する。旧応答の不明を維持。外部提供者の保存記録はCLIとStudioから読取可能。 実行検証は別担当。以下の旧記録は各対象版の時点を示す。

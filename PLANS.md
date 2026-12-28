@@ -3,7 +3,7 @@
 
 [20組の操作・復元・受入表とAPI利用記録](docs/maintenance/t13-client-completion.md)。専用ブランチの実装はLLMarket 79663c7f69 → f9653167f6 → 31863d7cb8 → f57d1f0fd9 → 9ef810cbd8、Studio 4a7c01ef3b → 2416ec8 → d8f7d8f → 6e40d5c。市場の個別効果、Falconの選択履歴、旧P2保護、Unix版WalletとCLIの入力予約、外部受領、役務支払と後続Jobを接続。原本と発効条件を維持し、公開世代の変化で再読する。
 
-**2026-12-28　Codex③　clients70の追記**　再起動後の注文比較、競合移転とP2、外部履行の保存照合、GC2の登録前検査と受理後の比較を実装。実装残と担当間の依存は継続。 LLMarket a8f473d0d9、Studio 0e696e6。[実装表、引継ぎと未実行回帰](docs/maintenance/t13-client-execution-contracts.md)。型検査・実動は未実施。
+**2026-12-28　Codex③　clients70の追記**　Falconの初回口座、再起動後の注文比較、競合移転とP2、外部履行の保存照合、GC2の登録前検査と受理後の比較を実装。実装残と担当間の依存は継続。 LLMarket 3286a9d725、Studio 0e696e6。[実装表、引継ぎと未実行回帰](docs/maintenance/t13-client-execution-contracts.md)。型検査・実動は未実施。
 
 変更ファイルと契約の静的照合のみ。回帰・ビルド・型検査・全46項目の実動は未実施。独立復旧と旧資産全般の認可、途中の市場適用履歴、外部履行の現在確認、別保管域の排他が残る。公開発効・配備なし。
 

@@ -2,7 +2,7 @@
 
 ## 2026-12-28　Codex③　clients70
 
-注文、P2、旧外部受領、GC2の見積と受理済みClaimで、証跡の再取得と不一致の動作を追加。 LLMarket a8f473d0d9、Studio 0e696e6。[実装表、引継ぎと未実行回帰](t13-client-execution-contracts.md)。型検査・実動は未実施。
+注文、P2、旧外部受領、GC2の見積と受理済みClaimで、証跡の再取得と不一致の動作を追加。 LLMarket 3286a9d725、Studio 0e696e6。[実装表、引継ぎと未実行回帰](t13-client-execution-contracts.md)。型検査・実動は未実施。
 
 
 **2026-12-28 [clients51 の実装と引継ぎ](t13-client-completion.md)**　旧P2入力の保護、登録済みUnixホームの予約、選択受理別の市場明細、後続Jobの期限、Studioの外部受領表示を追補。現在の履行確認は提供者への再照会が必要。 実行検証は別担当。以下の旧記録は各対象版の時点を示す。
