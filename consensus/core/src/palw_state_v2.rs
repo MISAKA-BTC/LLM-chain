@@ -17138,9 +17138,6 @@ fn apply_palw_transition_v7_inner(
             }
         }
         for payload in &extras.pq_authority_carriers {
-            if profile.falcon.is_some() && extras.pq_t12_step.is_none() && crate::pq_accounts::legacy_direct_recovery(payload) {
-                return Err(PalwStateV2Error::DeltaMismatch("direct recovery outside the first Falcon contract"));
-            }
             let registry = builder.state.kernel_route().ok_or(PalwStateV2Error::DeltaMismatch("PQ registry unavailable"))?;
             if let Ok(PalwDeltaEntryV2::KernelRouteRow { table, key, new, .. }) =
                 registry.pq_authority_change(profile, point.block, ctx.daa_score, payload, |address| Ok(vacant.contains(&address)))

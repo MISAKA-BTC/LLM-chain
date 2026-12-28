@@ -2523,7 +2523,7 @@ impl VirtualStateProcessor {
                         let removed = &path.removed;
                         let added = &path.added;
                         let store = self.palw_state_v2_store.read().clone();
-                        match crate::processes::palw_state_walk::walk_chain_path_retained_until_v1(
+                        match self.checked_repair_path_v1(
                             &store,
                             params,
                             tip_state,
@@ -2573,7 +2573,7 @@ impl VirtualStateProcessor {
                                         let snap_path = self.gc2_repair_path_v1(snap_block, from)?;
                                         let snap_removed = &snap_path.removed;
                                         let snap_added = &snap_path.added;
-                                        match crate::processes::palw_state_walk::walk_chain_path_retained_until_v1(
+                                        match self.checked_repair_path_v1(
                                             &store,
                                             params,
                                             snap_state,
@@ -2684,14 +2684,8 @@ impl VirtualStateProcessor {
                 // gap in this node. Stopping returns the last point actually established, which is
                 // what every other unfinished walk in this function returns.
                 let params = self.palw_state_params_v2.as_ref().expect("palw_state is Some only when the params are");
-                let reverted = self
-                    .palw_state_v2_store
-                    .read()
-                    .delta_of_retained_v1(current)
-                    .map_err(crate::processes::palw_state_walk::PalwStateWalkError::Store)
-                    .and_then(|(_, delta)| {
-                        state.try_delta_v1(&delta, params, true).map_err(crate::processes::palw_state_walk::PalwStateWalkError::from)
-                    });
+                let detached = self.palw_state_v2_store.read().clone();
+                let reverted = self.checked_retained_step_v1(&detached, params, state, current, true);
                 match reverted {
                     Ok(previous) => {
                         if !matches!(&self.t12_pq_fence, Ok(None)) {
@@ -2804,16 +2798,8 @@ impl VirtualStateProcessor {
                         // every other "this candidate cannot be taken further" answer in this
                         // function; the caller holds virtual where it is and says so.
                         let params = self.palw_state_params_v2.as_ref().expect("palw_state is Some only when the params are");
-                        let applied = self
-                            .palw_state_v2_store
-                            .read()
-                            .delta_of_retained_v1(current)
-                            .map_err(crate::processes::palw_state_walk::PalwStateWalkError::Store)
-                            .and_then(|(_, delta)| {
-                                state
-                                    .try_delta_v1(&delta, params, false)
-                                    .map_err(crate::processes::palw_state_walk::PalwStateWalkError::from)
-                            });
+                        let detached = self.palw_state_v2_store.read().clone();
+                        let applied = self.checked_retained_step_v1(&detached, params, state, current, false);
                         match applied {
                             Ok(next) => {
                                 self.check_t12_pq_retained_state(current, Some(&next))?;

@@ -58,6 +58,7 @@ impl ConsensusCtl for Ctl {
         if self.consensus.gc2_material_refill_needed_v1(completed.epoch) {
             return Err(Error::new(ErrorKind::InvalidData, "staging Court inventory changed before publication").into());
         }
+        self.consensus.virtual_processor.validate_falcon_staging_v1(completed)?;
         self.management_store.write().commit_staging_owner(Some(&self.consensus_db_path))
     }
 }

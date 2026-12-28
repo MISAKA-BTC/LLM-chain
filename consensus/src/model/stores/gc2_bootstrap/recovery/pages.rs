@@ -599,7 +599,8 @@ pub(super) fn restore_with<C>(
 // transfer this cursor across attempts, manifests, or DB owners.
 #[derive(Default)]
 pub(crate) struct VerifiedPrefix {
-    sequence: Option<u64>,
+    scope: Option<VerificationScope>,
+    database: std::sync::Weak<()>,
     last: Vec<u8>,
     count: usize,
 }
@@ -608,6 +609,40 @@ pub(super) struct Replay {
     pub profile: Gc2Profile,
     pub headers: DbHeadersStore,
     pub deltas: bool,
+}
+
+// A sequence number alone cannot distinguish two inventories or two
+// interpretations of the same bodies. This identity is strictly local to
+// the open staging handle. Never publish it as a recovery commitment.
+#[derive(PartialEq, Eq)]
+struct VerificationScope {
+    sequence: u64,
+    inventory: [u8; 32],
+    max_link_version: u16,
+    replay: Option<(Hash64, bool)>,
+    packed_bodies: bool,
+}
+
+impl VerificationScope {
+    fn capture(
+        sequence: u64, pages: &[Page], max_link_version: u16, replay: Option<&Replay>, packed_bodies: bool,
+    ) -> io::Result<Self> {
+        use sha2::Digest;
+        validate(pages, u64::MAX)?;
+        let mut inventory = Sha256::new();
+        for page in pages {
+            inventory.update(page.bytes.to_le_bytes());
+            inventory.update(page.rows.to_le_bytes());
+            inventory.update(page.sha256.as_bytes());
+        }
+        Ok(Self {
+            sequence,
+            inventory: inventory.finalize().into(),
+            max_link_version,
+            replay: replay.map(|r| (r.profile.id(), r.deltas)),
+            packed_bodies,
+        })
+    }
 }
 
 // scan_layout_from has already validated fixed rows and the compact extent
@@ -652,9 +687,13 @@ pub(super) fn verify_from(
     let mut pace = Pace::new(rate)?;
     use crate::model::stores::utxo_multisets::{verify_recovery_row, REPLAY_READ_LIMIT};
     let sequence = db.latest_sequence_number();
-    if *prefix.sequence.get_or_insert(sequence) != sequence {
+    let scope = VerificationScope::capture(sequence, pages, max_link_version, replay.as_ref(), packed_bodies)?;
+    let database = db.open_lifetime();
+    if prefix.scope.as_ref().is_some_and(|saved| saved != &scope || !prefix.database.ptr_eq(&database)) {
         return Err(availability::generation_changed("GC2 staging changed before verification resumed"));
     }
+    prefix.database = database;
+    prefix.scope = Some(scope);
     let boundary = prefix.last.clone();
     let mut last = boundary.clone();
     let count = scan_layout_from(db, Some(pages), max_link_version, prefix.count, &boundary, |index, page, bytes| {
@@ -691,6 +730,9 @@ pub(super) fn verify_from(
             }
         })?;
         result?;
+        if db.latest_sequence_number() != sequence {
+            return Err(availability::generation_changed("GC2 staging changed before page acknowledgement"));
+        }
         prefix.last.clone_from(&last);
         prefix.count = index + 1;
         Ok(())
@@ -826,6 +868,56 @@ mod transfer_tests {
             kaspa_consensus_core::errors::consensus::HistoryReadV1::GenerationChanged);
         assert_eq!(verify_inventory(&db, &pages, u64::MAX, 3, None, false, || Ok(())).unwrap_err().kind(),
             io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn verified_history_prefix_binds_the_skipped_pages_and_body_contract() {
+        let tmp = kaspa_database::utils::get_kaspa_tempdir();
+        let db = ConnBuilder::default().with_db_path(tmp.path().join("db")).with_files_limit(16).build().unwrap();
+        db.put([1], [7]).unwrap();
+        db.put([3], [7]).unwrap();
+        let pages = [describe(&row(1), 1), describe(&row(3), 1)];
+        let other = [describe(&row(2), 1), describe(&row(3), 1)];
+        let mut prefix = VerifiedPrefix::default();
+        let mut checks = 0;
+        let wait = verify_from(&db, &pages, u64::MAX, 3, None, false, &mut prefix, || {
+            checks += 1;
+            if checks == 1 { Ok(()) } else { Err(Wait::Memory.error("lease")) }
+        }).unwrap_err();
+        assert_eq!(Wait::classify(&wait), Some(Wait::Memory));
+        let twin = ConnBuilder::default().with_db_path(tmp.path().join("twin")).with_files_limit(16).build().unwrap();
+        twin.put([2], [7]).unwrap();
+        twin.put([3], [7]).unwrap();
+        assert_eq!(db.latest_sequence_number(), twin.latest_sequence_number());
+        let err = verify_from(&twin, &pages, u64::MAX, 3, None, false, &mut prefix, || Ok(())).unwrap_err();
+        assert_eq!(crate::pipeline::virtual_processor::VirtualStateProcessor::history_read_kind_v1(&err),
+            kaspa_consensus_core::errors::consensus::HistoryReadV1::GenerationChanged);
+        for (source, version, packed) in [(&other, 3, false), (&pages, 2, false), (&pages, 3, true)] {
+            let err = verify_from(&db, source, u64::MAX, version, None, packed, &mut prefix, || Ok(())).unwrap_err();
+            assert_eq!(crate::pipeline::virtual_processor::VirtualStateProcessor::history_read_kind_v1(&err),
+                kaspa_consensus_core::errors::consensus::HistoryReadV1::GenerationChanged);
+            assert_eq!(prefix.count, 1);
+            assert_eq!(prefix.last, [1]);
+        }
+        verify_from(&db, &pages, u64::MAX, 3, None, false, &mut prefix, || Ok(())).unwrap();
+        assert_eq!(prefix.count, 2);
+    }
+
+    #[test]
+    fn history_page_changed_during_decode_never_advances_the_cursor() {
+        let tmp = kaspa_database::utils::get_kaspa_tempdir();
+        let db = ConnBuilder::default().with_db_path(tmp.path().join("db")).with_files_limit(16).build().unwrap();
+        db.put([1], [7]).unwrap();
+        let pages = [describe(&row(1), 1)];
+        let mut prefix = VerifiedPrefix::default();
+        let err = verify_from(&db, &pages, u64::MAX, 3, None, false, &mut prefix, || {
+            db.put([1], [8]).unwrap();
+            Ok(())
+        }).unwrap_err();
+        assert_eq!(crate::pipeline::virtual_processor::VirtualStateProcessor::history_read_kind_v1(&err),
+            kaspa_consensus_core::errors::consensus::HistoryReadV1::GenerationChanged);
+        assert_eq!(prefix.count, 0);
+        assert!(prefix.last.is_empty());
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Detached, exact-point historical reads. No producer/template/sink memo is
 //! read, evicted or populated. Local capture metadata never contributes work.
+pub(super) mod falcon;
 mod recovery;
 mod resume;
 pub(super) use resume::HistoricalReplaysV1;
@@ -252,6 +253,9 @@ impl VirtualStateProcessor {
             ErrorKind::WouldBlock | ErrorKind::Interrupted | ErrorKind::OutOfMemory => err,
             _ => invalid(err),
         })?;
+        if self.falcon_history_profile_v1().is_some() {
+            self.check_pq_restored_state(key.target, &state)?;
+        }
         if restore {
             self.restore_minimal_gc2_activation_history_v1(&state)?;
         } else {

@@ -157,6 +157,7 @@ const IDLE_SECONDS: u64 = 300;
 #[derive(Default)]
 pub(in super::super) struct HistoricalReplaysV1 {
     rows: parking_lot::Mutex<Slots>,
+    pub(super) cold: parking_lot::Mutex<Option<super::falcon::ColdCursor>>,
     pub(in super::super) paid: super::super::gc2_certificate_relay_v1::PaidSearches,
 }
 
@@ -323,9 +324,11 @@ impl VirtualStateProcessor {
             StoreError::KeyNotFound(_) => walk_error(PalwStateWalkError::MissingDelta(child)),
             other => reader_store_io_error(other),
         })?;
-        fold_checked(input, (child, edge, undo), (root, &delta), params, self.genesis.hash, |parent| {
+        let output = fold_checked(input, (child, edge, undo), (root, &delta), params, self.genesis.hash, |parent| {
             self.palw_committed_root_v1(parent)
-        })
+        })?;
+        self.check_falcon_edge_v1(if undo { &output } else { input }, edge.parent, &delta)?;
+        Ok(output)
     }
 
     fn historical_source_v1(&self, key: HistoricalStateKeyV1) -> io::Result<Source> {

@@ -7,7 +7,7 @@ use crate::{consensus::reader_store_io_error, processes::ghostdag::ordering::Sor
 use kaspa_consensus_core::{
     acceptance_data::MergesetBlockAcceptanceData as Group,
     block::{Block, BlockTransactionsV3},
-    palw_native_resource_v1::NativeDecodeErrorV1,
+    palw_native_resource_v1::{NativeChainStateV1, NativeDecodeErrorV1},
     palw_tb1::verify_accepted_body,
 };
 use std::io::{self, Error, ErrorKind};
@@ -64,6 +64,14 @@ impl VirtualStateProcessor {
     }
 
     pub(crate) fn accepted_data_for_read_v1(&self, block: BlockHash) -> io::Result<Arc<AcceptanceData>> {
+        self.accepted_data_with_parent_v1(block, None)
+    }
+
+    // A historical fold already owns the authenticated parent. Asking for
+    // the same detached history again while holding its slot can deadlock.
+    pub(super) fn accepted_data_with_parent_v1(
+        &self, block: BlockHash, fold_parent: Option<&NativeChainStateV1>,
+    ) -> io::Result<Arc<AcceptanceData>> {
         let header = self.headers_store.get_header(block).map_err(reader_store_io_error)?;
         check_history_header_v1(&header, block)?;
         if block == self.genesis.hash {
@@ -96,9 +104,18 @@ impl VirtualStateProcessor {
                 .1
                 .is_some()
             {
-                let parent = self.palw_historical_state_checked_v1(gd.selected_parent)?;
+                let detached;
+                let parent = if let Some(parent) = fold_parent {
+                    if parent.last_point().map_or(self.genesis.hash, |p| p.block) != gd.selected_parent {
+                        return Err(invalid("EXEC history parent differs from folded state"));
+                    }
+                    parent
+                } else {
+                    detached = self.palw_historical_state_checked_v1(gd.selected_parent)?;
+                    detached.state()
+                };
                 let (augmented, closure) = self
-                    .palw_exec_v2_augment(block, &header, Some(parent.state()), gd)
+                    .palw_exec_v2_augment(block, &header, Some(parent), gd)
                     .map_err(|_| invalid("retained EXEC anchor cannot be verified"))?;
                 if closure.is_none() {
                     return Err(ErrorKind::WouldBlock.into());
@@ -140,6 +157,12 @@ impl VirtualStateProcessor {
         } else {
             data.as_slice()
         };
+        self.visit_accepted_groups_v1(groups, &mut visit)
+    }
+
+    pub(super) fn visit_accepted_groups_v1(
+        &self, groups: &[Group], mut visit: impl FnMut(&Transaction) -> io::Result<()>,
+    ) -> io::Result<()> {
         for group in groups {
             if group.accepted_transactions.is_empty() {
                 continue;
