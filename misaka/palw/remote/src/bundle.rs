@@ -447,6 +447,20 @@ fn decode_object(hex_text: &str) -> Result<PalwConsensusObjectV2, BundleRefusalV
         .map_err(|e| BundleRefusalV1::Malformed(format!("the object does not decode: {e}")))
 }
 
+/// RFC-0020 §11.2, items 05–08 and 32. This is a client-side check
+/// for new funding only. Keep decoding historical objects and handling
+/// outstanding Court obligations under their original contracts.
+pub fn check_new_licence_carrier_v1(object: &PalwConsensusObjectV2) -> Result<(), &'static str> {
+    use PalwConsensusObjectV2 as O;
+    match object {
+        O::ClassShardPlanDeclared { .. } | O::BondShardsDeclared { .. } | O::ShardReceiptLicensed { .. }
+        | O::TirShardPlanDeclared { .. } | O::TirShardReceiptLicensed { .. } | O::TirSeatReadinessProved { .. }
+        | O::ReceiptLicensed { .. } | O::ReceiptLicensedV2 { .. } | O::ReceiptLicensedBatchV1 { .. }
+        | O::OptimisticLicensed { .. } => Err("retired PALW licence object cannot receive a new carrier"),
+        _ => Ok(()),
+    }
+}
+
 /// The carrier transaction body of `object` funded by one input and paying the change to `change_spk`. The same shape as
 /// `ValidatorKey::build_palw_lifecycle_tx` (one input, final sequence, one change output, subnetwork 0x4b, lock time 0).
 pub fn carrier_body_v1(
@@ -457,6 +471,7 @@ pub fn carrier_body_v1(
     change_spk: &ScriptPublicKey,
     signature_script: Vec<u8>,
 ) -> Result<Transaction, BundleRefusalV1> {
+    check_new_licence_carrier_v1(object).map_err(|reason| BundleRefusalV1::Malformed(reason.to_owned()))?;
     if funding_amount <= fee {
         return Err(BundleRefusalV1::CarrierArithmetic);
     }
@@ -1710,6 +1725,35 @@ mod tests {
         let active = onboarding_view_v1(Some("Active (share 10‰)"));
         assert_eq!(active.iter().find(|l| l.code == "ACTIVE_REWARDABLE").unwrap().status, "DORMANT_NOT_INTEGRATED");
         assert_eq!(reg.last().unwrap().code, "MODEL_LINE");
+    }
+
+    #[test]
+    fn historical_licence_bytes_remain_readable_but_cannot_acquire_fresh_funding() {
+        use PalwConsensusObjectV2 as O;
+        let class_id = h(2);
+        let point = TransactionOutpoint::new(h(4), 0);
+        let change = ScriptPublicKey::new(0, Default::default());
+        for obj in [
+            O::ClassShardPlanDeclared { class_id, shard_count: 2, signature: vec![1] },
+            O::BondShardsDeclared { class_id, bond: PalwBondKeyV2(point), shard_count: 2, shards: vec![], signature: vec![1] },
+            O::TirShardPlanDeclared { class_id, s_l: 2, s_p: 2, signature: vec![1] },
+            O::ReceiptLicensed { claim: h(3), receipts: vec![] },
+            O::ShardReceiptLicensed { part: kaspa_consensus_core::palw_shard_licensing_v1::PalwShardReceiptPartV1 {
+                claim: h(3), shard_count: 2, shard_index: 0, receipts: vec![],
+            }},
+            O::TirShardReceiptLicensed { part: kaspa_consensus_core::palw_tir_shard_v1::PalwTirShardPartV1 {
+                claim: h(3), shard: 0, receipts: vec![],
+            }},
+        ] {
+            let bytes = object_bytes(&obj);
+            let saved: O = borsh::from_slice(&bytes).unwrap();
+            assert_eq!(saved, obj);
+            assert!(!kaspa_consensus_core::palw_state_v2::palw_chunked_object_kind_admitted_v1(&saved));
+            assert!(check_new_licence_carrier_v1(&saved).is_err());
+            assert!(carrier_body_v1(&saved, point, 100, 1, &change, vec![]).is_err());
+        }
+        let chunk = O::ObjectChunk { group: h(5), index: 0, count: 2, bytes: vec![1] };
+        assert!(check_new_licence_carrier_v1(&chunk).is_ok());
     }
 
     #[test]

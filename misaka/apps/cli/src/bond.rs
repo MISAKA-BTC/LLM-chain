@@ -65,8 +65,8 @@ pub(crate) fn network_domain(nv: &NodeView) -> kaspa_consensus_core::Hash64 {
 
 /// **The class a with-bond `getPalwProducerFacts` read names** (V09, the 2026-09-25 sweep). The
 /// wire shape asks for a class although a bond's registration and key are not class-specific, and
-/// the node answers an EMPTY class with no bond at all (`bondKnown: false`) — so the DA accusation,
-/// the shard court and the shard licensing prechecks, which passed `String::new()`, refused every
+/// the node answers an EMPTY class with no bond at all (`bondKnown: false`) — so the DA accusation
+/// and shard court prechecks, which passed `String::new()`, refused every
 /// bond as one "the chain knows no bond at". The network's base class is registered from genesis on
 /// every ConsensusV2 chain; `bond status` reads the same one. `Err` off ConsensusV2 (no registry).
 pub(crate) fn bond_lookup_class(nv: &NodeView) -> Result<String, CliError> {
@@ -1212,8 +1212,8 @@ mod bond_lookup_class_tests {
 
     /// **V09 (the 2026-09-25 sweep): a with-bond facts read names the network's base class, never
     /// an empty one** — the node answers an empty class with `bondKnown: false`, so `palw
-    /// da-accuse`, `shard court` and `shard licensing` refused every bond. The class is the one
-    /// genesis registers (testnet-12's bundle), and no with-bond read in those three commands names
+    /// da-accuse` and `shard court` refused every bond. The class is the one
+    /// genesis registers (testnet-12's bundle), and no with-bond read in either command names
     /// an empty class again.
     #[test]
     fn a_with_bond_facts_read_names_the_base_class() {
@@ -1225,7 +1225,6 @@ mod bond_lookup_class_tests {
         for (file, source) in [
             ("palw_da.rs", include_str!("palw_da.rs")),
             ("palw_shard_court.rs", include_str!("palw_shard_court.rs")),
-            ("palw_shard_licensing.rs", include_str!("palw_shard_licensing.rs")),
         ] {
             assert!(!source.contains("get_palw_producer_facts(String::new()"), "{file} reads a bond under an empty class");
             assert!(source.contains("bond_lookup_class("), "{file} names the base class");
