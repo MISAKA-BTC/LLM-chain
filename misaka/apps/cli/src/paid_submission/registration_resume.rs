@@ -123,7 +123,7 @@ pub(super) fn outcome_path(registration: &Path, genesis: Hash64, slot_id: Hash64
 
 #[derive(Deserialize)]
 #[serde(untagged)]
-enum Outcome {
+pub(super) enum Outcome {
     Original(SignedStage),
     Miss(super::MinerTicketMiss),
 }
@@ -160,16 +160,13 @@ impl CertifiedAttempt {
 
     // A crash can separate retaining the Ticket from publishing the outbox.
     // Never reconstruct either reservation from the retained result.
-    pub(super) fn restore_outcome(&self, registration: &Path, slot_id: Hash64, output: &Path) -> CliResult {
-        use super::signing_journal::{read, retain};
+    pub(super) fn retained_outcome(&self, registration: &Path, slot_id: Hash64) -> Result<Option<Outcome>, CliError> {
         let path = outcome_path(registration, self.genesis, slot_id, self.slot);
-        let Some(outcome) = read::<Outcome>(&path, 64 << 20)? else { return Ok(()) };
+        let Some(outcome) = super::signing_journal::read::<Outcome>(&path, 64 << 20)? else { return Ok(None) };
         self.require_pair(registration, slot_id)?;
-        let miss = miss_path(output);
-        match outcome {
+        match &outcome {
             Outcome::Original(original) => {
                 use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
-                check_new_miner_output(&miss)?;
                 let group = original.transactions.iter().cloned().map(Transaction::try_from).collect::<Result<Vec<_>,_>>().map_err(error)?;
                 let job = Moe2AwardReference::from_transactions(&group).map_err(|why|error(why.reason()))?;
                 let marker = kaspa_consensus_core::palw_tb1::qf1_original_carrier::TAG;
@@ -177,16 +174,30 @@ impl CertifiedAttempt {
                     || group.iter().filter(|tx|tx.payload.starts_with(marker)).count() != 1 {
                     return Err(error("retained Original differs from its certified slot"));
                 }
-                retain(output,&original,64 << 20)
             }
             Outcome::Miss(record) => {
-                check_new_miner_output(output)?;
                 if (record.genesis,record.registration_tx,record.close,record.certificate,record.slot)
                     != (self.genesis,self.registration_tx,self.close,self.certificate,self.slot) {
                     return Err(error("retained ticket miss differs from its certified slot"));
                 }
-                retain(&miss,&record,4096)
             }
+        }
+        Ok(Some(outcome))
+    }
+
+    pub(super) fn restore_outcome(&self, registration: &Path, slot_id: Hash64, output: &Path) -> CliResult {
+        use super::signing_journal::retain;
+        let miss = miss_path(output);
+        match self.retained_outcome(registration, slot_id)? {
+            Some(Outcome::Original(original)) => {
+                check_new_miner_output(&miss)?;
+                retain(output, &original, 64 << 20)
+            }
+            Some(Outcome::Miss(record)) => {
+                check_new_miner_output(output)?;
+                retain(&miss, &record, 4096)
+            }
+            None => Ok(()),
         }
     }
 
@@ -703,6 +714,9 @@ mod tests {
         })).unwrap();
         super::super::write_new_json(&result,&stage).unwrap();
         let out = tmp.path().join("a");
+        let Some(Outcome::Original(saved)) = binding.retained_outcome(&registration,h(6)).unwrap() else { panic!() };
+        assert_eq!(serde_json::to_vec(&saved).unwrap(), fs::read(&result).unwrap());
+        assert!(!out.exists());
         binding.restore_outcome(&registration,h(6),&out).unwrap();
         assert_eq!(fs::read(&out).unwrap(),fs::read(&result).unwrap());
         let other = tmp.path().join("b");

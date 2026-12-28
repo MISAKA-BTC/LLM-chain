@@ -48,7 +48,7 @@ pub(crate) fn digest<T: Serialize>(value: &T) -> Result<Hash64, CliError> {
     Ok(Hash64::from_bytes(*hash.finalize().as_array()))
 }
 
-fn read_bytes(path: &Path, limit: usize) -> Result<Option<Vec<u8>>, CliError> {
+pub(super) fn read_bytes(path: &Path, limit: usize) -> Result<Option<Vec<u8>>, CliError> {
     let file = match OpenOptions::new().read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)
     {

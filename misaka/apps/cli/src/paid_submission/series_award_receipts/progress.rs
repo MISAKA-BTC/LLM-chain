@@ -47,6 +47,12 @@ pub(super) fn attach(jobs: &mut [Value], rewards: &[Value], service: Option<&Val
             return Err(error("duty differs from the selected Original, work or Final"));
         }
         let economics = &reward["selectedEconomics"];
+        if !economics["claim"].is_null() && (economics["claim"] != claim
+            || economics["reservation"] != job["reservation"] || economics["slot"] != job["slot"]
+            || economics["close"] != job["close"] || economics["awardBlock"] != reward["awardBlock"])
+        {
+            return Err(error("reward economics differ from the selected Claim, EXEC slot or award"));
+        }
         let custody = &economics["deferredCustody"];
         // Minimal immediate issuance has no deferred custody. Historical
         // contracts without either receipt cannot prove a maturity block.
@@ -97,6 +103,19 @@ pub(super) fn attach(jobs: &mut [Value], rewards: &[Value], service: Option<&Val
             Some(("source-body-unavailable", "restore-retained-payment-and-award-bodies"))
         } else if share["status"] == "paymentUnverified" {
             Some(("payment-unverified", "repeat-service-review"))
+        } else if share["status"] == "allocationUnobserved" {
+            if reward["gc2Settlement"]["serviceDebitPending"] == true {
+                Some(("service-debit-pending", "recheck-selected-service-debit"))
+            } else if custody["phase"] == "locked" && reward["gc2Reward"]["status"] != "courtRefuted" {
+                Some(("reward-locked", "recheck-selected-maturity"))
+            } else {
+                // Absence of the recipient event never proves a zero payment.
+                Some(("allocation-unobserved", "recheck-claim-recipient-allocation"))
+            }
+        } else if !reward["awardBlock"].is_null() && service.is_some_and(|s| s["status"] == "publicationChanged") {
+            Some(("publication-changed", "repeat-service-review"))
+        } else if !reward["awardBlock"].is_null() && service.is_some_and(|s| s["status"] == "publicationUnverified") {
+            Some(("publication-unverified", "repeat-service-review"))
         } else {
             None
         };
@@ -218,6 +237,36 @@ mod tests {
         assert!(jobs[0]["milestones"]["maturityDaa"].is_null());
         assert!(attach(&mut jobs, &[row.clone(), row], None).is_err());
     }
+    #[test]
+    fn reorg_drops_the_payment_and_distinguishes_waiting_for_debit_or_for_allocation() {
+        let mut jobs = [json!({"claim":"c","status":"awarded","close":"x","slot":1,"reservation":"r"})];
+        let mut rewards = [json!({"claim":"c","status":"awarded","awardBlock":"a",
+            "selectedEconomics":{"claim":"c","close":"x","slot":1,"reservation":"r","awardBlock":"a"}})];
+        let review = json!({"status":"observed","claims":[{"claim":"c","status":"allocationUnobserved"}]});
+        for (phase, pending, reason, resume) in [
+            (json!("locked"), false, "reward-locked", "recheck-selected-maturity"),
+            (Value::Null, true, "service-debit-pending", "recheck-selected-service-debit"),
+            (Value::Null, false, "allocation-unobserved", "recheck-claim-recipient-allocation"),
+        ] {
+            rewards[0]["selectedEconomics"]["deferredCustody"] = json!({"phase":phase});
+            rewards[0]["gc2Settlement"] = json!({"serviceDebitPending":pending});
+            attach(&mut jobs, &rewards, Some(&review)).unwrap();
+            let service = &jobs[0]["milestones"]["service"];
+            assert_eq!(service["paymentWaitReason"], reason);
+            assert_eq!(service["paymentResumeCondition"], resume);
+            assert!(service["sourceLive"].is_null());
+        }
+        for (status, reason) in [("publicationChanged", "publication-changed"), ("publicationUnverified", "publication-unverified")] {
+            attach(&mut jobs, &rewards, Some(&json!({"status":status}))).unwrap();
+            assert_eq!(jobs[0]["milestones"]["service"]["paymentWaitReason"], reason);
+        }
+        for key in ["claim","reservation","slot","close","awardBlock"] {
+            let mut other = rewards.clone();
+            other[0]["selectedEconomics"][key] = json!("another");
+            assert!(attach(&mut jobs, &other, Some(&review)).is_err());
+        }
+    }
+
     #[test]
     fn failed_review_never_resumes_at_final_or_another_claim() {
         let released = json!({"waitReason":"review-terminal","resumeCondition":"retain-original-and-reconcile-liabilities"});

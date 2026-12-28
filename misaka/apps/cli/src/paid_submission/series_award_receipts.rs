@@ -16,6 +16,8 @@ use kaspa_rpc_core::{RpcBlock, api::rpc::RpcApi};
 use misaka_palw_sdk::state_carriage_rpc::read_with_transport_retry;
 use std::{collections::HashSet, os::unix::fs::MetadataExt, path::Path};
 
+#[path = "series_award_receipts/original.rs"]
+mod original;
 #[path = "series_award_receipts/payments.rs"]
 mod payments;
 #[path = "series_award_receipts/progress.rs"]
@@ -90,11 +92,28 @@ fn checked_source(rpc: RpcBlock, expected: Hash64) -> Result<Option<Block>, CliE
     Ok(Some(block))
 }
 
+// A descendant has a separate publication. At the very same selected
+// block, a known generation must agree even if the tip advances afterwards.
+fn compatible_payment_cut(tip: Hash64, generation: Option<u64>, payment: &Value) -> bool {
+    payment["selectedBlock"] != json!(tip) || generation.is_none_or(|g| payment["virtualGeneration"] == g.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn h(id: u64) -> Hash64 { Hash64::from_u64_word(id) }
+
+    #[test]
+    fn reward_payment_republication_only_joins_a_matching_generation_at_the_same_tip() {
+        let known = Some(9_007_199_254_740_993);
+        let payment = json!({"selectedBlock":h(1),"virtualGeneration":"9007199254740993"});
+        assert!(compatible_payment_cut(h(1), known, &payment));
+        assert!(!compatible_payment_cut(h(1), Some(9_007_199_254_740_992), &payment));
+        assert!(!compatible_payment_cut(h(1), known, &json!({"selectedBlock":h(1)})));
+        assert!(compatible_payment_cut(h(1), None, &payment));
+        assert!(compatible_payment_cut(h(2), Some(5), &payment));
+    }
 
     #[test]
     fn only_an_explicit_header_only_reply_for_the_exact_selected_source_can_defer() {
@@ -354,7 +373,11 @@ pub(super) async fn inspect(
     }
     let anchor = checkpoint.open(&node).await?;
     let tip = worker_sink(&node).await?;
-    let (view, _) = selected_carriage(&node, tip).await?;
+    let publication = misaka_palw_sdk::resident_job::live_publication(&node.client, &node.params, tip).await.map_err(error)?;
+    let (view, head) = selected_carriage(&node, tip).await?;
+    if publication.import_epoch() != import || publication.selected_daa().is_some_and(|daa| daa != head.daa_score) {
+        return Err(error("reward series publication differs from its selected header"));
+    }
     let mut results: Vec<Value> = Vec::new();
     let mut jobs = Vec::new();
     let mut prior = Vec::new();
@@ -372,7 +395,10 @@ pub(super) async fn inspect(
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
             Err(e) => return Err(error(e)),
         };
-        if !present {
+        let registration = directory.join("registration.json");
+        // Without a registration identity we cannot attribute a retained
+        // slot outcome to this authorization. Keep unstarted jobs observable.
+        if !present && (!registration.try_exists().map_err(error)? || authority.is_none()) {
             let selected = if pin.is_some() {
                 let selector = authorization.assignment.resolve(index, &prior)?;
                 Some(retained_assignment(&view.state, series.genesis, selector, &directory.join("registration.json"), pin.as_ref())?.1)
@@ -382,10 +408,8 @@ pub(super) async fn inspect(
             prior.push(pin);
             continue;
         }
-        if miss { return Err(error("both a paid Original and a ticket miss exist")); }
         let saved = authority.as_ref().ok_or_else(|| error("paid Original lacks its miner series authority"))?;
         let selector = authorization.assignment.resolve(index, &prior)?;
-        let registration = directory.join("registration.json");
         let (assignment,selected) = retained_assignment(&view.state, series.genesis, selector, &registration, pin.as_ref())?;
         prior.push(pin);
         let miner = base.join(&authorization.mine_request);
@@ -396,15 +420,45 @@ pub(super) async fn inspect(
         if saved["jobs"][index] != super::job_binding(authorization.assignment, &miner, &inputs, authorization.panel_archive_provider)? {
             return Err(error("reward request differs from the retained job authorization"));
         }
-        let bytes = misaka_cli::paid_hex64::read(&path, 64 << 20).map_err(error)?;
-        let digest = follow_on::sha(&bytes);
+        let journal = registration_resume::journal_path(&registration, series.genesis, assignment, &miner,
+            &inputs.registration_bytes, &inputs.miner_bytes, inputs.signer_bytes.as_deref(), authorization.shared_exec)?;
+        let signed = read_registration(&journal, &registration)?;
+        let group = signed.transactions.into_iter().map(Transaction::try_from).collect::<Result<Vec<_>, _>>().map_err(error)?;
+        let mut closes = group.iter().filter(|tx| tx.payload.starts_with(EXEC_CLOSE_CARRIER_TAG));
+        let tx = closes.next().ok_or_else(|| error("missing reward EXEC registration"))?;
+        if closes.next().is_some() || signed.genesis != series.genesis {
+            return Err(error("ambiguous reward EXEC registration or wrong genesis"));
+        }
+        let registration_tx = hash(tx);
+        let limit = node.params.max_block_mass as usize;
+        let proposed = ExecCloseCarrier::decode(&tx.payload, usize::from(u16::MAX), limit)
+            .map_err(|e| error(format!("invalid reward EXEC registration: {e:?}")))?;
+        let slot = inputs.miner.slot();
+        let slot_id = registration_resume::slot_attempt_id(&proposed, slot)?;
+        let attempt = registration_resume::CertifiedAttempt::recorded(&registration, series.genesis, registration_tx, slot)?;
+        let retained = if let Some(attempt) = &attempt {
+            attempt.retained_outcome(&registration, slot_id)?
+        } else {
+            registration_resume::check_outcome_guards(&registration, series.genesis, registration_tx, slot_id, slot)?;
+            None
+        };
+        let outcome_matched = retained.is_some().then_some(true);
+        let (stage, digest, source) = match original::inspect(&path, retained)? {
+            original::Local::Missing { miss } => {
+                let status = missing_status(miss, expired, archive.is_some())?;
+                jobs.push(json!({"index":index,"selector":authorization.assignment,"status":status,
+                    "assignmentReconciled":selected,"originalSource":null,"outcomeMatched":outcome_matched}));
+                continue;
+            }
+            original::Local::Original { stage, digest, source } => (stage, digest, source),
+        };
+        let attempt = attempt.ok_or_else(|| error("paid Original lacks a retained certified attempt"))?;
         if let Some(saved) = archive {
             let provider = authorization.panel_archive_provider.ok_or_else(|| error("unexpected reward archive provider"))?;
             let expected = ArchiveBinding { version: 1, genesis: series.genesis, manifest, assignment: selector,
                 provider, original_sha256: digest.clone() };
             if saved != expected { return Err(error("reward Original differs from the retained archive binding")); }
         }
-        let stage: SignedStage = serde_json::from_slice(&bytes).map_err(error)?;
         if stage.genesis != series.genesis {
             return Err(error("saved Original belongs to another genesis"));
         }
@@ -428,23 +482,7 @@ pub(super) async fn inspect(
             .map_err(|e| error(e.reason()))?;
         seen.record(job, assignment)?;
         if job.slot != inputs.miner.slot() { return Err(error("reward Original uses another authorized slot")); }
-        let journal = registration_resume::journal_path(&registration, series.genesis, assignment, &miner,
-            &inputs.registration_bytes, &inputs.miner_bytes, inputs.signer_bytes.as_deref(), authorization.shared_exec)?;
-        let signed = read_registration(&journal, &registration)?;
-        let group = signed.transactions.into_iter().map(Transaction::try_from).collect::<Result<Vec<_>, _>>().map_err(error)?;
-        let mut closes = group.iter().filter(|tx| tx.payload.starts_with(EXEC_CLOSE_CARRIER_TAG));
-        let tx = closes.next().ok_or_else(|| error("missing reward EXEC registration"))?;
-        if closes.next().is_some() || signed.genesis != series.genesis {
-            return Err(error("ambiguous reward EXEC registration or wrong genesis"));
-        }
-        let registration_tx = hash(tx);
-        let attempt = registration_resume::CertifiedAttempt::recorded(&registration, series.genesis, registration_tx, job.slot)?
-            .ok_or_else(|| error("paid Original lacks a retained certified attempt"))?;
         if attempt.close != job.close { return Err(error("reward Original belongs to another certified EXEC")); }
-        let limit = node.params.max_block_mass as usize;
-        let proposed = ExecCloseCarrier::decode(&tx.payload, usize::from(u16::MAX), limit)
-            .map_err(|e| error(format!("invalid reward EXEC registration: {e:?}")))?;
-        let slot_id = registration_resume::slot_attempt_id(&proposed, job.slot)?;
         let slot_attempt = registration_resume::CertifiedAttempt { registration_tx: slot_id, ..attempt };
         if expected_peer.is_some() {
             attempt.require_recorded(&registration)?;
@@ -455,12 +493,14 @@ pub(super) async fn inspect(
         }
         let mut observation = json!({"index":index,"selector":authorization.assignment,"assignment":assignment,
             "assignmentReconciled":selected,"containerAttempt":faster_hex::hex_string(&job.attempt),
-            "originalSha256":digest,"claim":job.claim,"reservation":job.reservation,"close":job.close,
+            "originalSha256":digest,"originalSource":source,"outcomeMatched":outcome_matched,
+            "claim":job.claim,"reservation":job.reservation,"close":job.close,
             "slot":job.slot,"registrationTxHash":registration_tx,"certificate":attempt.certificate,"expiryRecorded":expired});
         let Some((original, _)) = view.state.qf1_original_receipt(job.claim) else {
             observation["status"] = json!("awaitingOriginal");
             jobs.push(observation);
             results.push(json!({"claim":job.claim,"status":"awaitingOriginal","index":index,
+                "waitReason":if selected {"original-unobserved"} else {"assignment-detached"},
                 "resumeCondition":if selected {"selected-original"} else {"retained-assignment-reconciliation"}}));
             continue;
         };
@@ -511,7 +551,8 @@ pub(super) async fn inspect(
             observation["headerOnlySources"] = json!(missing);
             jobs.push(observation);
             results.push(json!({"index":index,"claim":job.claim,"status":"awaitingOriginal",
-                "headerOnlySources":missing,"resumeCondition":"repeat-review-with-retained-or-archival-bodies"}));
+                "headerOnlySources":missing,"waitReason":"source-body-unavailable",
+                "resumeCondition":"repeat-review-with-retained-or-archival-bodies"}));
             continue;
         };
         // Display the full-width GC2 identity only after the saved group has a
@@ -654,14 +695,22 @@ pub(super) async fn inspect(
         check_reward_peer(&node, expected_peer).await?;
         Some(service)
     } else { None };
-    super::super::selected_carriage_header(&node, tip, view.parent, view.committed_root).await?;
     if let (Some(review), Some((report, Some(income)))) = (&review, &mut service)
-        && !payments::current(&node, income, import).await
+        && (!compatible_payment_cut(tip, publication.virtual_generation(), report)
+            || !payments::current(&node, income, import).await)
     {
         *report = review.pending("publicationChanged");
-        // A failed live guard might be a reorg, not just a new publication.
-        super::super::selected_carriage_header(&node, tip, view.parent, view.committed_root).await?;
     }
+    // When the award tip is still current, a new virtual publication at
+    // that same tip must not inherit a former service or registration read.
+    // Descendants keep their own independently verified payment generation.
+    if worker_sink(&node).await? == tip {
+        let after = misaka_palw_sdk::resident_job::live_publication(&node.client, &node.params, tip).await.map_err(error)?;
+        if after != publication {
+            return Err(error("reward publication changed at the same selected block; repeat the review"));
+        }
+    }
+    super::super::selected_carriage_header(&node, tip, view.parent, view.committed_root).await?;
     let service = service.map(|(report, _)| report);
     progress::attach(&mut jobs, &results, service.as_ref())?;
     let mut report = json!({"genesis": series.genesis, "sink": tip, "stateRoot": view.committed_root, "stateParent":view.parent,
@@ -678,6 +727,7 @@ pub(super) async fn inspect(
         return Err(error("reward series connection or import changed; repeat the selected review"));
     }
     report["importEpoch"] = json!(import.map(|n|n.to_string()));
+    report["virtualGeneration"] = json!(publication.virtual_generation().map(|n|n.to_string()));
     println!("{report}");
     Ok(())
 }
