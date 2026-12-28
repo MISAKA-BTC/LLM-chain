@@ -327,7 +327,7 @@ pub trait ConsensusApi: Send + Sync {
         tx_selector_factory: &dyn TemplateTransactionSelectorFactory,
         build_mode: TemplateBuildMode,
     ) -> Result<BlockTemplate, RuleError> {
-        let tx_selector = tx_selector_factory.build_selector(None);
+        let tx_selector = tx_selector_factory.try_build_selector(None)?;
         self.build_block_template(miner_data, tx_selector, build_mode)
     }
 
@@ -340,7 +340,7 @@ pub trait ConsensusApi: Send + Sync {
         build_mode: TemplateBuildMode,
         evm_template_data: crate::evm::EvmTemplateData,
     ) -> Result<BlockTemplate, RuleError> {
-        let tx_selector = tx_selector_factory.build_selector(None);
+        let tx_selector = tx_selector_factory.try_build_selector(None)?;
         self.build_block_template_with_evm(miner_data, tx_selector, build_mode, evm_template_data)
     }
 

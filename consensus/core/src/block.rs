@@ -228,6 +228,23 @@ pub trait TemplateTransactionSelectorFactory {
         self.build_selector(latest_ready_epoch)
     }
 
+    /// Timed producers may fail while waiting for the pool snapshot.
+    /// A missed slot must not be reported as an empty transaction batch.
+    /// Keep the plain and native dispatch distinct for custom factories.
+    fn try_build_selector(
+        &self, latest_ready_epoch: Option<u64>,
+    ) -> Result<Box<dyn TemplateTransactionSelector>, crate::errors::block::RuleError> {
+        Ok(self.build_selector(latest_ready_epoch))
+    }
+
+    fn try_build_selector_with_native_carriage(
+        &self,
+        latest_ready_epoch: Option<u64>,
+        native: Option<crate::palw_native_carrier_index_v22::NativeCarriageSnapshotV22>,
+    ) -> Result<Box<dyn TemplateTransactionSelector>, crate::errors::block::RuleError> {
+        Ok(self.build_selector_with_native_carriage(latest_ready_epoch, native))
+    }
+
     /// Untrusted ready hints, at most two per selected seat. The producer
     /// checks selection, signature, history, collateral and payment itself.
     fn elected_key_candidates(&self, _assignment: crate::Hash64, _seat: u8) -> Vec<Arc<Transaction>> {

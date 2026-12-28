@@ -1563,6 +1563,33 @@ mod tests {
     }
 
     #[test]
+    fn expired_invalid_batch_cannot_remove_an_order_or_its_cancel() {
+        use std::time::{Duration, Instant};
+        let (manager, consensus, order, _) = fixture();
+        let child = cancel(&order);
+        for tx in [&order, &child] {
+            manager.validate_and_insert_transaction(&consensus, tx.clone(), Priority::High, Orphan::Forbidden, RbfPolicy::Forbidden)
+                .unwrap();
+        }
+        let rejected = || HashMap::from([(order.id(), TxRuleError::PalwModelMarketNotEligible("old slot".into()))]);
+        let reader = manager.mempool.read();
+        let admissions = reader.order_admissions;
+        let deadline = Some(Instant::now() + Duration::from_millis(5));
+        let cleanup = || manager.remove_invalid_for_attempt(rejected(), admissions, deadline);
+        assert!(matches!(cleanup(), Err(BlockRuleError::LocalExecTemplateExpired)));
+        drop(reader);
+        // Reusing the same deadline with a free writer is still too late.
+        assert!(matches!(cleanup(), Err(BlockRuleError::LocalExecTemplateExpired)));
+        for tx in [&order, &child] {
+            assert!(manager.has_transaction(&tx.id(), TransactionQuery::TransactionsOnly));
+        }
+        manager.remove_invalid_for_attempt(rejected(), admissions, None).unwrap();
+        for tx in [&order, &child] {
+            assert!(!manager.has_transaction(&tx.id(), TransactionQuery::TransactionsOnly));
+        }
+    }
+
+    #[test]
     fn detached_witness_refusal_does_not_evict_its_same_id_replacement() {
         let (manager, consensus, order, _) = fixture();
         let id = order.id();
@@ -1580,7 +1607,7 @@ mod tests {
             .unwrap();
         assert!(!manager.mempool.read().still_pooled(&detached));
         let stale = HashMap::from([(id, TxRuleError::PalwModelMarketNotEligible("older witness".into()))]);
-        manager.remove_invalid_for_attempt(stale, snapshot).unwrap();
+        manager.remove_invalid_for_attempt(stale, snapshot, None).unwrap();
         consensus.set_palw_market_carrier_refusal(id, Some("older witness".into()));
         let sweep = PalwCarrierSweepV1 { market: vec![(id, detached)], h1: vec![] };
         assert_eq!(manager.evict_palw_refused_carriers(&consensus, sweep), 0);

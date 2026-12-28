@@ -73,6 +73,7 @@ pub(crate) struct PalwCarrierSweepV1 {
 
 mod selected_acceptance;
 mod exec_refill;
+mod template_pool;
 
 pub struct MiningManager {
     // Published after releasing the pool writer and invalidating the
@@ -188,9 +189,26 @@ impl TemplateTransactionSelectorFactory for MiningSelectorFactory<'_> {
         self.manager.mempool.read().build_selector_with_native_carriage(latest_ready_epoch, native)
     }
 
+    fn try_build_selector(&self, latest_ready_epoch: Option<u64>) -> Result<Box<dyn TemplateTransactionSelector>, BlockRuleError> {
+        Ok(self.template_pool()?.build_selector(latest_ready_epoch))
+    }
+
+    fn try_build_selector_with_native_carriage(
+        &self,
+        latest_ready_epoch: Option<u64>,
+        native: Option<kaspa_consensus_core::palw_native_carrier_index_v22::NativeCarriageSnapshotV22>,
+    ) -> Result<Box<dyn TemplateTransactionSelector>, BlockRuleError> {
+        Ok(self.template_pool()?.build_selector_with_native_carriage(latest_ready_epoch, native))
+    }
+
+    // Auxiliary hooks can only return missing candidates. Consensus checks
+    // the same monotonic cut after the hook before using either batch.
     fn funded_original_candidates(&self) -> Vec<Arc<kaspa_consensus_core::tx::Transaction>> {
         // Drop the pool read lock before decoding bounded routing hints.
-        let rows = self.manager.mempool.read().funded_original_window();
+        let rows = {
+            let Ok(pool) = self.template_pool() else { return Vec::new() };
+            pool.funded_original_window()
+        };
         let turn = self.manager.original_turn.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         kaspa_consensus_core::palw_tb1::qf1_original_carrier::template_packet::shortlist_originals(rows, turn)
     }
@@ -201,7 +219,7 @@ impl TemplateTransactionSelectorFactory for MiningSelectorFactory<'_> {
         native: Option<&kaspa_consensus_core::palw_native_carrier_index_v22::NativeCarriageSnapshotV22>,
         packet: &kaspa_consensus_core::palw_tb1::qf1_original_carrier::template_packet::FundedOriginalTemplatePacket,
     ) -> Option<Box<dyn TemplateTransactionSelector>> {
-        self.manager.mempool.read().build_selector_with_funded_original(latest_ready_epoch, native, packet)
+        self.template_pool().ok()?.build_selector_with_funded_original(latest_ready_epoch, native, packet)
     }
 
     fn elected_key_candidates(
@@ -209,7 +227,8 @@ impl TemplateTransactionSelectorFactory for MiningSelectorFactory<'_> {
         assignment: kaspa_consensus_core::Hash64,
         seat: u8,
     ) -> Vec<Arc<kaspa_consensus_core::tx::Transaction>> {
-        let (pending, rows) = self.manager.mempool.read().elected_key_candidates(assignment, seat);
+        let Ok(pool) = self.template_pool() else { return Vec::new() };
+        let (pending, rows) = pool.elected_key_candidates(assignment, seat);
         if pending {
             self.scanned_elected_keys.set(true);
         }
@@ -222,11 +241,11 @@ impl TemplateTransactionSelectorFactory for MiningSelectorFactory<'_> {
         native: Option<&kaspa_consensus_core::palw_native_carrier_index_v22::NativeCarriageSnapshotV22>,
         key: &kaspa_consensus_core::tx::Transaction,
     ) -> Option<Box<dyn TemplateTransactionSelector>> {
-        self.manager.mempool.read().build_selector_with_elected_key(latest_ready_epoch, native, key)
+        self.template_pool().ok()?.build_selector_with_elected_key(latest_ready_epoch, native, key)
     }
 
     fn paid_exec_candidates(&self) -> Vec<Arc<kaspa_consensus_core::tx::Transaction>> {
-        self.manager.mempool.read().paid_exec_candidates()
+        self.template_pool().map(|pool| pool.paid_exec_candidates()).unwrap_or_default()
     }
 
     fn build_selector_with_paid_exec(
@@ -235,7 +254,7 @@ impl TemplateTransactionSelectorFactory for MiningSelectorFactory<'_> {
         native: Option<&kaspa_consensus_core::palw_native_carrier_index_v22::NativeCarriageSnapshotV22>,
         packet: &kaspa_consensus_core::palw_tb1::exec_close_carrier::template_packet::PaidExecTemplatePacket,
     ) -> Option<Box<dyn TemplateTransactionSelector>> {
-        self.manager.mempool.read().build_selector_with_paid_exec(latest_ready_epoch, native, packet)
+        self.template_pool().ok()?.build_selector_with_paid_exec(latest_ready_epoch, native, packet)
     }
 }
 
@@ -667,7 +686,8 @@ impl MiningManager {
         };
         // Retry an incomplete receipt or missed notification before holding
         // the template cache. Reconciliation can invalidate this same cache.
-        self.poll_selected_acceptance_until(consensus, exec_refill.map(|r| r.deadline));
+        let deadline = exec_refill.map(|r| r.deadline);
+        self.poll_selected_acceptance_until(consensus, deadline);
         if let Some(refill) = exec_refill {
             refill.check_time()?;
         }
@@ -687,14 +707,17 @@ impl MiningManager {
             None
         };
         let bypass_cache_for_attestation =
-            latest_ready_epoch.is_some() && self.config.attestation_policy.enabled && self.mempool.read().attestation_tx_count() > 0;
+            !exec_tx && latest_ready_epoch.is_some() && self.config.attestation_policy.enabled && self.mempool.read().attestation_tx_count() > 0;
         // Keep one build per lane. Admission and selected receipt changes
         // can retire the cache while either build is still in progress.
         // Never obtain orders from the BASE cache or publish an EXEC body
         // into it. A scheduled TX can also run without a realtime deadline.
         let (ordinary, _exec_turn) = if exec_tx {
             if let Some(refill) = exec_refill { refill.check_time()?; }
-            let turn = self.block_template_cache.try_exec(virtual_state_approx_id).ok_or(BuilderError::ExecBuilderBusy)?;
+            let Some(turn) = self.block_template_cache.try_exec(virtual_state_approx_id, deadline) else {
+                if let Some(refill) = exec_refill { refill.check_time()?; }
+                return Err(BuilderError::ExecBuilderBusy.into());
+            };
             (None, Some(turn))
         } else {
             (Some(self.block_template_cache.lock(virtual_state_approx_id)), None)
@@ -754,7 +777,7 @@ impl MiningManager {
                 self.build_evm_template_data(consensus)
             };
 
-            let order_admissions = self.mempool.read().order_admissions;
+            let order_admissions = self.template_read_until(deadline).map_err(BuilderError::ConsensusError)?.order_admissions;
             if let Some(refill) = exec_refill {
                 // A pool writer may have held the admission snapshot past
                 // this slot. Do not start a late selector or extend its time.
@@ -817,7 +840,8 @@ impl MiningManager {
                             }
                         }
                     }
-                    self.reconcile_attestation_template_drops(&block_template.dropped_attestation_shards, latest_ready_epoch);
+                    self.reconcile_attestation_template_drops(&block_template.dropped_attestation_shards, latest_ready_epoch, deadline)
+                        .map_err(BuilderError::ConsensusError)?;
                     // kaspa-pq audit v26 (M-4): the per-build cleanup metadata
                     // (`dropped_attestation_shards`, `stale_evm_claims`) has already been
                     // reconciled into the mempool / claim-queue above. Clear it before caching
@@ -877,11 +901,12 @@ impl MiningManager {
                     return Ok(block_template.try_clone_v2().map_err(BuilderError::from)?);
                 }
                 Err(BuilderError::ConsensusError(BlockRuleError::TemplateBuildFailedAfterAttestationDrops(source, dropped))) => {
-                    self.reconcile_attestation_template_drops(&dropped, latest_ready_epoch);
+                    self.reconcile_attestation_template_drops(&dropped, latest_ready_epoch, deadline)
+                        .map_err(BuilderError::ConsensusError)?;
                     match *source {
                         err @ BlockRuleError::LocalExecTemplateExpired => return Err(BuilderError::ConsensusError(err).into()),
                         BlockRuleError::InvalidTransactionsInNewBlock(invalid_transactions) => {
-                            self.remove_invalid_for_attempt(invalid_transactions, order_admissions)
+                            self.remove_invalid_for_attempt(invalid_transactions, order_admissions, deadline)
                                 .map_err(BuilderError::ConsensusError)?;
                         }
                         err => {
@@ -891,7 +916,7 @@ impl MiningManager {
                     }
                 }
                 Err(BuilderError::ConsensusError(BlockRuleError::InvalidTransactionsInNewBlock(invalid_transactions))) => {
-                    self.remove_invalid_for_attempt(invalid_transactions, order_admissions).map_err(BuilderError::ConsensusError)?;
+                    self.remove_invalid_for_attempt(invalid_transactions, order_admissions, deadline).map_err(BuilderError::ConsensusError)?;
                 }
                 Err(err @ BuilderError::ConsensusError(BlockRuleError::LocalExecTemplateExpired)) => return Err(err.into()),
                 Err(err) => {
@@ -913,13 +938,14 @@ impl MiningManager {
         invalid_transactions: HashMap<TransactionId, TxRuleError>,
     ) -> Result<(), BlockRuleError> {
         let admissions = self.mempool.read().order_admissions;
-        self.remove_invalid_for_attempt(invalid_transactions, admissions)
+        self.remove_invalid_for_attempt(invalid_transactions, admissions, None)
     }
 
     fn remove_invalid_for_attempt(
         &self,
         invalid_transactions: HashMap<TransactionId, TxRuleError>,
         order_admissions: u64,
+        deadline: Option<std::time::Instant>,
     ) -> Result<(), BlockRuleError> {
         // A local retry ends this build attempt. It must not enter the manager's
         // remove-and-rebuild loop, evict the transaction, or spin on the same set.
@@ -938,7 +964,7 @@ impl MiningManager {
         let mut invalid: usize = 0;
 
         let protect_market = self.protect_pending_orders();
-        let mut mempool_write = self.mempool.write();
+        let mut mempool_write = self.template_write_until(deadline)?;
         invalid_transactions.iter().for_each(|(x, err)| {
             // The builder returns only IDs. A new signed row with the same
             // ID can arrive between selection and cleanup. Revalidate it on
@@ -1001,9 +1027,10 @@ impl MiningManager {
         &self,
         dropped_attestation_shards: &[AttestationTemplateDrop],
         latest_ready_epoch: Option<u64>,
-    ) {
+        deadline: Option<std::time::Instant>,
+    ) -> Result<(), BlockRuleError> {
         if dropped_attestation_shards.is_empty() {
-            return;
+            return Ok(());
         }
 
         // Terminal (malformed / validator-id mismatch / bad signature): the shard can never become
@@ -1012,7 +1039,7 @@ impl MiningManager {
         // shard after a reorg or a few more blocks.
         let quarantine_until =
             latest_ready_epoch.map(|e| e.saturating_add(self.config.attestation_policy.quarantine_epochs.clamp(1, 3)));
-        let mut mempool_write = self.mempool.write();
+        let mut mempool_write = self.template_write_until(deadline)?;
         let mut evicted = 0u64;
         let mut quarantined = 0u64;
         for drop in dropped_attestation_shards {
@@ -1041,22 +1068,24 @@ impl MiningManager {
                 }
             }
         }
-        drop(mempool_write);
-
-        if quarantined > 0 || evicted > 0 {
-            self.block_template_cache.clear();
-        }
+        // Sample under this writer. Do not queue another read behind the
+        // next batch after the slot has already performed its mutations.
         if quarantined > 0 {
             self.counters.attestation_quarantined_counts.fetch_add(quarantined, std::sync::atomic::Ordering::Relaxed);
-            let quarantine_len = self.mempool.read().attestation_quarantine_len();
+            let quarantine_len = mempool_write.attestation_quarantine_len();
             self.counters.attestation_quarantined_sample.store(quarantine_len as u64, std::sync::atomic::Ordering::Relaxed);
         }
         if evicted > 0 {
             self.counters.attestation_template_evicted_counts.fetch_add(evicted, std::sync::atomic::Ordering::Relaxed);
             // Keep the size gauge current after a template-drop eviction.
-            let attestation_txs = self.mempool.read().attestation_tx_count();
+            let attestation_txs = mempool_write.attestation_tx_count();
             self.counters.attestation_txs_sample.store(attestation_txs as u64, std::sync::atomic::Ordering::Relaxed);
         }
+        drop(mempool_write);
+        if quarantined > 0 || evicted > 0 {
+            self.block_template_cache.clear();
+        }
+        Ok(())
     }
 
     /// Dynamically builds a transaction selector based on the specific state of the ready transactions frontier.
@@ -2501,7 +2530,7 @@ mod tests {
         let build = |request: &ExecRefill<'_>| manager.template_for_producer(&consensus, &miner, TemplatePurpose::RealtimeTx(request));
         assert!(matches!(build(&refill), Err(MiningManagerError::BlockTemplateBuilderError(BuilderError::ConsensusError(BlockRuleError::LocalExecTemplateExpired)))));
         refill.deadline = Instant::now() + Duration::from_secs(10);
-        let turn = manager.block_template_cache.try_exec(view()).unwrap();
+        let turn = manager.block_template_cache.try_exec(view(), None).unwrap();
         assert!(matches!(build(&refill), Err(MiningManagerError::BlockTemplateBuilderError(BuilderError::ExecBuilderBusy))));
         let scheduled = || manager.template_for_producer(&consensus, &miner, TemplatePurpose::ScheduledTx);
         assert!(matches!(scheduled(), Err(MiningManagerError::BlockTemplateBuilderError(BuilderError::ExecBuilderBusy))));

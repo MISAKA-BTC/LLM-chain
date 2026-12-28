@@ -128,9 +128,16 @@ impl BlockTemplateCache {
 
     // No backlog of expired rounds. A live ordinary template keeps its own
     // resource reservation, an expired or displaced one must release it.
-    pub(crate) fn try_exec(&self, view: VirtualStateApproxId) -> Option<MutexGuard<'_, ()>> {
+    pub(crate) fn try_exec(&self, view: VirtualStateApproxId, deadline: Option<std::time::Instant>) -> Option<MutexGuard<'_, ()>> {
         let turn = self.exec_turn.try_lock()?;
-        self.inner.lock().observe(&view);
+        let mut inner = match deadline {
+            Some(end) => self.inner.try_lock_until(end)?,
+            None => self.inner.lock(),
+        };
+        if deadline.is_some_and(|end| std::time::Instant::now() >= end) {
+            return None;
+        }
+        inner.observe(&view);
         Some(turn)
     }
 }
@@ -170,16 +177,31 @@ mod owner_lifetime_tests {
     }
 
     #[test]
+    fn expired_exec_cannot_retire_an_ordinary_view_or_keep_the_producer_turn() {
+        let cache = BlockTemplateCache::new(Some(u64::MAX));
+        let id = || template().to_virtual_state_approx_id();
+        let first = cache.lock(id()).set_immutable_cached_template(template());
+        let other = || VirtualStateApproxId::new(13, 0.into(), kaspa_consensus_core::BlockHash::from_u64_word(47));
+        let end = std::time::Instant::now();
+        let writer = cache.inner.lock();
+        assert!(cache.try_exec(other(), Some(end)).is_none());
+        drop(writer);
+        assert!(cache.try_exec(other(), Some(end)).is_none());
+        assert!(cache.try_exec(id(), None).is_some());
+        assert!(Arc::ptr_eq(&cache.lock(id()).get_immutable_cached_template().unwrap(), &first));
+    }
+
+    #[test]
     fn exec_turn_cannot_replace_the_ordinary_cache_or_queue_behind_it() {
         let cache = BlockTemplateCache::new(Some(u64::MAX));
         let id = || template().to_virtual_state_approx_id();
         let first = cache.lock(id()).set_immutable_cached_template(template());
         let ordinary = cache.lock(id());
-        let exec = cache.try_exec(id()).unwrap();
-        assert!(cache.try_exec(id()).is_none());
+        let exec = cache.try_exec(id(), None).unwrap();
+        assert!(cache.try_exec(id(), None).is_none());
         assert!(Arc::ptr_eq(&ordinary.get_immutable_cached_template().unwrap(), &first));
         drop(exec);
-        assert!(cache.try_exec(id()).is_some());
+        assert!(cache.try_exec(id(), None).is_some());
         // Admission retires the cached owner immediately, including while
         // the ordinary builder still holds its turn.
         cache.clear();
@@ -199,8 +221,8 @@ mod owner_lifetime_tests {
         let id = || template().to_virtual_state_approx_id();
         let ordinary = cache.lock(id());
         let other = VirtualStateApproxId::new(13, 0.into(), kaspa_consensus_core::BlockHash::from_u64_word(47));
-        drop(cache.try_exec(other).unwrap());
-        drop(cache.try_exec(id()).unwrap());
+        drop(cache.try_exec(other, None).unwrap());
+        drop(cache.try_exec(id(), None).unwrap());
         drop(ordinary.set_immutable_cached_template(template()));
         assert!(cache.lock(id()).get_immutable_cached_template().is_none());
     }
