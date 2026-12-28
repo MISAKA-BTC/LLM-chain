@@ -67,6 +67,29 @@ pub(crate) fn pin_attempt_publication(claim: Hash64) -> AttemptPublicationGuard 
     AttemptPublicationGuard(claim)
 }
 
+/// Mirror the panel's live duties in the same registry used by the node
+/// janitor. Acquire new pins before retiring the prior duty set.
+#[derive(Default)]
+pub(crate) struct PanelPins(std::collections::BTreeMap<Hash64, AttemptPublicationGuard>);
+
+impl PanelPins {
+    pub(crate) fn insert(&mut self, claim: Hash64) {
+        self.0.entry(claim).or_insert_with(|| pin_attempt_publication(claim));
+    }
+    pub(crate) fn extend(&mut self, claims: impl IntoIterator<Item = Hash64>) {
+        for claim in claims {
+            self.insert(claim);
+        }
+    }
+    pub(crate) fn replace(&mut self, live: &std::collections::HashSet<Hash64>) {
+        self.extend(live.iter().copied());
+        self.0.retain(|id, _| live.contains(id));
+    }
+    pub(crate) fn claims(&self) -> std::collections::HashSet<Hash64> {
+        self.0.keys().copied().collect()
+    }
+}
+
 pub(crate) fn pin_retained_path(path: &Path) -> Option<AttemptPublicationGuard> {
     path.file_stem()?.to_str()?.parse().ok().map(pin_attempt_publication)
 }
@@ -125,6 +148,7 @@ impl Drop for AttemptPublicationGuard {
 #[derive(Clone, Copy)]
 pub(crate) enum RetainedPublication {
     Replace,
+    PanelReplace,
     KeepExisting,
     DurableReplace,
 }
@@ -133,8 +157,7 @@ pub(crate) enum RetainedPublication {
 /// Callers retain their claim pin for the full write and publication.
 pub(crate) fn publish_retained_file(path: &Path, bytes: &[u8], mode: RetainedPublication) -> std::io::Result<bool> {
     publish_retained_file_with_reservation(path, bytes, mode, |size| {
-        kaspa_utils::storage_budget::reserve_global(kaspa_utils::storage_budget::StorageCategory::PalwRetained, size)
-            .map_err(|e| std::io::Error::other(e.to_string()))
+        crate::palw_producer::reserve_panel_write(path, size)
     })
 }
 
@@ -238,6 +261,8 @@ fn publish_retained_file_with_reservation<T>(
             Err(e) if e.kind() == ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
+        Some(reserve_foreign(bytes.len() as u64)?)
+    } else if matches!(mode, RetainedPublication::PanelReplace) {
         Some(reserve_foreign(bytes.len() as u64)?)
     } else {
         None
@@ -906,6 +931,18 @@ fn prune_guarded(
         inventory.note(i, plan, "oracle_clear", outcome);
     }
     (removed, bytes)
+}
+
+/// The panel has an additional age/count policy. Its physical deletion
+/// must use the same instance fence, read pins and intent as pressure GC.
+pub(crate) fn retire_foreign(
+    claim: Hash64,
+    file: RetainedFileV1,
+    recheck: impl Fn() -> Result<kaspa_consensus_core::api::PalwMaterialGcObservationV1, String>,
+    retire: impl Fn(Option<(Hash64, u64)>, Hash64, &mut dyn FnMut() -> std::io::Result<()>) -> std::io::Result<()>,
+) -> bool {
+    let row = RetainedClaimV1 { claim, bytes: file.bytes, files: vec![file], age: None, kind: RetainedKindV1::Foreign };
+    prune_guarded(&[row], vec![0], |_| GcCheck::Oracle(recheck()), &mut ReclaimInventory::default(), retire).0 == 1
 }
 
 type RetentionScan = (Vec<RetainedClaimV1>, Vec<(Option<Hash64>, RetainedFileV1)>);

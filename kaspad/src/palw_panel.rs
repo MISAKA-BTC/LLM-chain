@@ -2270,12 +2270,27 @@ fn pool_sweep_material_v1(
 /// and disputes — is kept whatever its age, and does not count toward `max_files`; the live set is
 /// bounded by this seat's own duties. `chain_owed` also protects each file's
 /// accepted DA/payment obligation when that finite duty cache is absent.
+#[cfg(test)]
 fn prune_foreign_retention_v1(
     dir: &std::path::Path,
     pinned: &HashSet<Hash64>,
     now: std::time::SystemTime,
     max_files: usize,
     chain_owed: impl Fn(&Hash64) -> Result<bool, String>,
+) {
+    sweep_foreign_retention(dir, pinned, now, max_files, &chain_owed, |claim, file| {
+        crate::palw_retention::retire_foreign(claim, file,
+            || chain_owed(&claim).map(|held| (held, None, "fixture")), |_, _, action| action())
+    });
+}
+
+fn sweep_foreign_retention(
+    dir: &std::path::Path,
+    pinned: &HashSet<Hash64>,
+    now: std::time::SystemTime,
+    max_files: usize,
+    chain_owed: impl Fn(&Hash64) -> Result<bool, String>,
+    retire: impl Fn(Hash64, crate::palw_retention::RetainedFileV1) -> bool,
 ) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let cutoff = now - std::time::Duration::from_secs(72 * 3600);
@@ -2299,7 +2314,7 @@ fn prune_foreign_retention_v1(
         }
         let file = crate::palw_retention::RetainedFileV1::new(path, &meta);
         if modified < cutoff {
-            file.unlink_if_current(Some(claim));
+            retire(claim, file);
             continue;
         }
         kept.push((modified, claim, file));
@@ -2310,7 +2325,7 @@ fn prune_foreign_retention_v1(
         // Recheck the chain and the inventoried file before each unlink.
         let mut removed = 0;
         for (_, claim, file) in kept {
-            if reclaimable(&claim) && file.unlink_if_current(Some(claim)) {
+            if retire(claim, file) {
                 removed += 1;
                 if removed == excess {
                     break;
@@ -3055,18 +3070,7 @@ fn palw_da_keep_remade_v1(dir: &std::path::Path, claim: &Hash64, bytes: &[u8]) {
     let _publication = crate::palw_retention::pin_attempt_publication(*claim);
     let path = dir.join(format!("{claim}.material"));
     let result = crate::palw_retention::ensure_retained_replay(&path, bytes, || {
-        let bytes = bytes.len() as u64;
-        let storage = kaspa_utils::storage_budget::reserve_global(kaspa_utils::storage_budget::StorageCategory::PalwRetained, bytes)
-            .map_err(|e| std::io::Error::other(e.to_string()))?;
-        if storage.is_none() {
-            let (free, total) = crate::palw_retention::volume_space_v1(dir)
-                .ok_or_else(|| std::io::Error::other("cannot measure the retention volume"))?;
-            let reserve = crate::palw_retention::retention_reserve_bytes_v1(total);
-            if reserve.checked_add(bytes).is_none_or(|required| free < required) {
-                return Err(std::io::Error::other("the capture would consume the retention volume reserve"));
-            }
-        }
-        Ok(storage)
+        crate::palw_producer::reserve_panel_write(&path, bytes.len() as u64)
     });
     if let Err(e) = result {
         warn!("[{PALW_PANEL}] claim {claim}: cannot keep the re-made capture ({e}); the next data-availability session re-makes it");
@@ -4642,7 +4646,7 @@ pub struct PalwPanelService {
     /// The claims the panel's last tick held live (its duties, court duties and disputes): their
     /// files in `retention/foreign/` are out of the sweep's reach, age and count alike
     /// ([`prune_foreign_retention_v1`]).
-    foreign_pinned: std::sync::Mutex<HashSet<Hash64>>,
+    foreign_pinned: std::sync::Mutex<crate::palw_retention::PanelPins>,
     /// **ADR-0085 Decision 4: the faults this seat found, by claim** — `(first leaf, count)`, a
     /// single leaf once named (ADR-0086 Decision 6). The challenger's half prosecutes a claim in
     /// here whether or not `--palw-challenge` challenges everything; bounded, newest refused.
@@ -5169,7 +5173,7 @@ impl PalwPanelService {
             provider_http_fetch: Arc::new(tokio::sync::Semaphore::new(1)),
             pending_provider_http: Arc::new(std::sync::Mutex::new(None)),
             provider_court_request: std::sync::Mutex::new(None),
-            foreign_pinned: std::sync::Mutex::new(HashSet::new()),
+            foreign_pinned: Default::default(),
             served_openings: std::sync::Mutex::new(Vec::new()),
             opening_gate: std::sync::Mutex::new(()),
             executor_backend: std::sync::Mutex::new(None),
@@ -8192,11 +8196,7 @@ impl PalwPanelService {
             let _publication = crate::palw_retention::pin_attempt_publication(*claim);
             let path = self.fp_retained_replay_path(claim);
             let result = crate::palw_retention::ensure_retained_replay(&path, &bytes, || {
-                kaspa_utils::storage_budget::reserve_global(
-                    kaspa_utils::storage_budget::StorageCategory::PalwRetained,
-                    bytes.len() as u64,
-                )
-                .map_err(|e| std::io::Error::other(e.to_string()))
+                crate::palw_producer::reserve_panel_write(&path, bytes.len() as u64)
             });
             match result {
                 Ok(true) => {
@@ -8238,15 +8238,19 @@ impl PalwPanelService {
             }
             *last = now;
         }
-        let pinned = self.foreign_pinned.lock().unwrap().clone();
-        prune_foreign_retention_v1(dir, &pinned, std::time::SystemTime::now(), FOREIGN_RETENTION_MAX_FILES, |claim| {
-            // One fallible, generation-checked borrowed read. Option getters
-            // merge absent claims with pressure/DB errors and cannot authorize GC.
-            self.consensus_manager
-                .consensus()
-                .unguarded_session()
-                .with_consensus_api_v1(|consensus| consensus.palw_material_gc_pinned_v1(*claim))
-        });
+        let pinned = self.foreign_pinned.lock().unwrap().claims();
+        let session = self.consensus_manager.consensus().unguarded_session();
+        sweep_foreign_retention(dir, &pinned, std::time::SystemTime::now(), FOREIGN_RETENTION_MAX_FILES,
+            |claim| session.with_consensus_api_v1(|api| api.palw_material_gc_pinned_v1(*claim)),
+            |claim, file| crate::palw_retention::retire_foreign(claim, file,
+                || session.with_consensus_api_v1(|api| api.palw_material_gc_observed_v1(claim, true)),
+                |cut, claim, action| session.with_consensus_api_v1(|api| {
+                    self.consensus_manager.try_current_cache_gc_v1(api, || {
+                        api.palw_with_material_gc_cut_v1(cut, &[claim], action)
+                    }).ok_or(std::io::ErrorKind::WouldBlock)?
+                }),
+            ),
+        );
     }
 
     /// **A free-prompt claim's job, and the user's prompt, off its job material** (ADR-0073
@@ -8936,7 +8940,7 @@ impl PalwPanelService {
     fn retain_own_material(&self, claim: &Hash64, bytes: &[u8]) {
         let _publication = crate::palw_retention::pin_attempt_publication(*claim);
         let path = crate::palw_producer::palw_retained_material_path(&self.config.retention_dir, claim);
-        let mode = if self.config.canonical_capture_dir.is_some() { RetainedPublication::KeepExisting } else { RetainedPublication::Replace };
+        let mode = if self.config.canonical_capture_dir.is_some() { RetainedPublication::KeepExisting } else { RetainedPublication::PanelReplace };
         if let Err(e) = publish_retained_file(&path, bytes, mode) {
             warn!("[{PALW_PANEL}] cannot retain the material for claim {claim}: {e}");
         }
@@ -12851,7 +12855,7 @@ impl PalwPanelService {
         // of kilobytes and a reader never sees a half file. Best-effort: a failed cache is a
         // slower serve, not a refused one.
         let _publication = crate::palw_retention::pin_attempt_publication(claim);
-        if let Err(e) = publish_retained_file(&answer_path, &answer, RetainedPublication::Replace) {
+        if let Err(e) = publish_retained_file(&answer_path, &answer, RetainedPublication::PanelReplace) {
             warn!("[{PALW_PANEL}] cannot cache the answer envelope for claim {claim}: {e}");
         } else {
             info!(
@@ -15728,7 +15732,7 @@ impl PalwPanelService {
         let target = self.config.retention_dir.join("foreign").join(format!("{claim}.material"));
         tokio::task::spawn_blocking(move || -> Result<bool, String> {
             let _publication = crate::palw_retention::pin_attempt_publication(claim);
-            publish_retained_file(&target, &material.bytes, RetainedPublication::Replace).map_err(|e| e.to_string())?;
+            publish_retained_file(&target, &material.bytes, RetainedPublication::PanelReplace).map_err(|e| e.to_string())?;
             info!(
                 "[{PALW_PANEL}] claim {claim}: TIR frame original ({} B) from evidence provider(s) {:?}",
                 material.bytes.len(),

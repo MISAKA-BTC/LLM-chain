@@ -187,3 +187,20 @@ mod tests {
         assert_eq!(measured(0, Some(0), Some(10)), 0);
     }
 }
+
+#[test]
+fn panel_duty_refresh_protects_both_janitors_through_last_owner() {
+    let [a, b] = [93010, 93011].map(Hash64::from_u64_word);
+    let mut duties = PanelPins::default();
+    duties.insert(a);
+    duties.replace(&[a, b].into());
+    let mut other = PanelPins::default();
+    other.insert(a);
+    duties.replace(&[b].into());
+    let pinned = |id| ACTIVE_ATTEMPT_PUBLICATIONS.lock().unwrap().contains_key(&id);
+    assert!(pinned(a) && pinned(b));
+    drop(other);
+    assert!(!pinned(a) && pinned(b));
+    drop(duties);
+    assert!(!pinned(b));
+}
