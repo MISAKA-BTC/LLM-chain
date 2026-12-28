@@ -47,6 +47,7 @@ mod private_heartbeat;
 mod historical_permit;
 mod submitted_child;
 mod local_mad2;
+pub(crate) use local_mad2::check_resident_award;
 pub(crate) use local_mad2::final_relay::replicate as replicate_resident_final;
 mod exec_close_wait;
 mod template_refresh;

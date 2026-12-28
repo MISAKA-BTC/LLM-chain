@@ -1,6 +1,7 @@
 //! A source request and an Award are separate turns. Only the exact
 //! selected coinbase can unlock the latter. Neither turn creates a Ticket.
 mod queue;
+mod watch;
 use super::*;
 use kaspa_consensus_core::{
     palw_minimal_reward_v1,
@@ -58,6 +59,7 @@ fn source_matches(
 // give it the first turn, then yield alternate polls on an unchanged tip.
 #[derive(Default)]
 pub(super) struct Turns {
+    watch: watch::Watch,
     checked: Option<Hash64>,
     selected: Option<Hash64>,
     yield_next: bool,
