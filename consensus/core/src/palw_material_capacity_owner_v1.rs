@@ -9,6 +9,8 @@ use crate::palw_native_resource_v1::{
 };
 use std::mem::size_of;
 type Store = PalwMonetaryMaterialProviderStoreV1;
+#[path = "palw_material_provider_file.rs"]
+mod provider_file;
 /// A complete, authenticated liability archive. Unlike identity-only provider
 /// retention, this capability requires the original native authority / ledger
 /// and authenticates every court unit. The owner retains its allocation ticket.
@@ -518,6 +520,8 @@ impl NativeRetainedV1<Store> {
         authority: impl FnMut(Hash64) -> Option<PalwMaterialNativeAuthorityV1>,
         mut retained_identity: impl FnMut(Hash64, &PalwMaterialScopeV1, &[u8]) -> Result<(), String>,
     ) -> Result<Self, String> {
+        let expanded = provider_file::expand(encoded, total_capacity.saturating_add(1 << 20)).map_err(|e| e.to_string())?;
+        let encoded = expanded.as_ref().map_or(encoded, |v| v.as_slice());
         let count = recovery_requests(encoded, None)?.bytes().ok_or("provider retention snapshot native size overflow")?;
         let lease = reserve_native_requests_v1(count).map_err(|e| e.to_string())?;
         let value = Store::recover_inner_v4(encoded, max_bytes, total_capacity, None, authority, Some(&mut retained_identity), None)
@@ -574,6 +578,8 @@ impl NativeRetainedV1<Store> {
         ledger: Option<&misaka_palw_kernel::ledger::KernelLedgerV1>,
         authority: impl FnMut(Hash64) -> Option<PalwMaterialNativeAuthorityV1>,
     ) -> Result<Self, String> {
+        let expanded = provider_file::expand(encoded, total_capacity.saturating_add(1 << 20)).map_err(|e| e.to_string())?;
+        let encoded = expanded.as_ref().map_or(encoded, |v| v.as_slice());
         let requests = recovery_requests(encoded, ledger)?;
         let count = requests.bytes().ok_or_else(|| requests.to_string())?;
         let lease = reserve_native_requests_v1(count).map_err(|e| e.to_string())?;
@@ -746,6 +752,8 @@ impl NativeRetainedV1<Store> {
         >,
         retained_kernel: Option<&mut dyn FnMut(Hash64, &PalwMaterialScopeV1, &[u8]) -> Result<(), String>>,
     ) -> Result<Self, PalwMaterialCapacityErrorV1> {
+        let expanded = provider_file::expand(encoded, total_capacity.saturating_add(1 << 20))?;
+        let encoded = expanded.as_ref().map_or(encoded, |v| v.as_slice());
         use PalwMaterialCapacityErrorV1 as E;
         let requests = recovery_requests(encoded, ledger).map_err(|e| E::LocalResource(C::unsupported::<Store>(COMPONENT, &e)))?;
         let count = requests.bytes().ok_or(E::LocalResource(requests))?;

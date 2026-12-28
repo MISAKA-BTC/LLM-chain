@@ -359,6 +359,7 @@ impl Consensus {
             return if selected.is_none() && !claims.is_empty() { action() } else { Err(WouldBlock.into()) };
         }
         let mut cached = self.reorg_material.try_lock().ok_or(WouldBlock)?;
+        let _import = self.virtual_processor.pruning_import_session_lock.try_lock().ok_or(WouldBlock)?;
         let _view = self.virtual_stores.try_read().ok_or(WouldBlock)?;
         let meta = self.pruning_meta_stores.try_read().ok_or(WouldBlock)?;
         let import = meta.import_session().map_err(|_| WouldBlock)?;

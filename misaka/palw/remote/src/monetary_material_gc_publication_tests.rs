@@ -135,6 +135,31 @@ fn shared_claim_appeal_reorg_and_interrupted_last_release_publish_once() {
     claims.sort();
     let consent = row.consent;
     let finished = (root, consent, row.tail_block.unwrap(), h(501));
+    {
+        use kaspa_consensus_core::{
+            palw_material_capacity_v1::{PalwMonetaryMaterialProviderStoreV1, PalwMonetaryMaterialDemandV1},
+            palw_native_resource_v1::NativeRetainedV1,
+            palw_state_v2::PalwBondKeyV2,
+            tx::TransactionOutpoint,
+        };
+        let canonical = store.unshared_file_for_comparison();
+        assert!(intact.len() < canonical.len());
+        let load = |bytes: &[u8]| NativeRetainedV1::<PalwMonetaryMaterialProviderStoreV1>::recover_provider_verified_v1(
+            bytes, 1 << 24, 1 << 26, Some(&ledger), |_| None,
+        ).unwrap();
+        let shared = load(&intact);
+        let separate = load(&canonical);
+        assert_eq!(shared, separate);
+        assert_eq!(shared.provider_encoded_v1().unwrap().as_slice(), canonical.as_slice());
+        let provider = PalwBondKeyV2(TransactionOutpoint::new(h(8), 0));
+        for id in [root, other] {
+            let demand = PalwMonetaryMaterialDemandV1::Kernel { stage: 0, position: 0 };
+            assert_eq!(shared.answer_action(consent,root,id,provider,demand).unwrap(),
+                separate.answer_action(consent,root,id,provider,demand).unwrap());
+        }
+        assert_eq!(shared.held_contracts_v1(), separate.held_contracts_v1());
+        assert!(shared.has_exact_original_manifest(consent, row.terms.material_manifest.as_ref().unwrap()));
+    }
     let mut oracle = Shared {
         inner: Fake { rows: Ok(vec![row]), chain: vec![h(501)], finalized: Some(finished), calls: 0 },
         claims,

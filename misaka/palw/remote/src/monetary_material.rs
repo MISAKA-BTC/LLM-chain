@@ -282,7 +282,8 @@ impl DurableMonetaryMaterialProviderV1 {
             kaspa_consensus_core::palw_native_resource_v1::reserve_native_requests_v1(len.checked_mul(2).ok_or(E::Capacity)?)
                 .map_err(E::LocalResource)?;
         let raw = borsh::to_vec(&*candidate).map_err(|e| E::Authentication(e.to_string()))?;
-        self.publish_encoded_v4(&raw).map_err(E::Authentication)?;
+        let shared = candidate.shared_provider_file_v1(&raw);
+        self.publish_encoded_v4(shared.as_ref().map_or(raw.as_slice(), |v| v.as_slice())).map_err(E::Authentication)?;
         self.store = candidate;
         self.sweep_routed_authorities_v2()?;
         Ok(())
@@ -684,7 +685,8 @@ impl DurableMonetaryMaterialProviderV1 {
         candidate: kaspa_consensus_core::palw_native_resource_v1::NativeRetainedV1<PalwMonetaryMaterialProviderStoreV1>,
     ) -> Result<(), String> {
         self.ensure_published_state_v4()?;
-        let encoded = candidate.provider_encoded_v1()?;
+        let canonical = candidate.provider_encoded_v1()?;
+        let encoded = candidate.shared_provider_file_v1(&canonical).unwrap_or(canonical);
         self.publish_encoded_v4(&encoded)?;
         self.store = candidate;
         self.sweep_routed_authorities_v2().map_err(|e| e.to_string())?;
@@ -827,6 +829,11 @@ impl DurableMonetaryMaterialProviderV1 {
         self.store.held_contracts_v1()
     }
     /// The snapshot file this store publishes to (the janitor keeps its journal and intent marker beside it).
+    #[cfg(test)]
+    pub(crate) fn unshared_file_for_comparison(&self) -> Vec<u8> {
+        self.store.provider_encoded_v1().unwrap().to_vec()
+    }
+
     pub fn file(&self) -> &Path {
         &self.file
     }
@@ -855,7 +862,8 @@ impl DurableMonetaryMaterialProviderV1 {
         if !released {
             return Ok(false);
         }
-        let encoded = candidate.provider_encoded_v1()?;
+        let canonical = candidate.provider_encoded_v1()?;
+        let encoded = candidate.shared_provider_file_v1(&canonical).unwrap_or(canonical);
         self.publish_with_guard(&encoded, |publish| oracle.publish_deletion(claims, publish))?;
         self.store = candidate;
         Ok(true)
