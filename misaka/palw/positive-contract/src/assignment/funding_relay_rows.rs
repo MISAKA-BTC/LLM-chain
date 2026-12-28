@@ -234,6 +234,22 @@ impl FundingRelayCustodyRowV2 {
         Ok(())
     }
 
+    /// Admission counts pending candidates in the current branch. The
+    /// original quote (checked by check_pair) requires funding expiry plus
+    /// its own rollback margin to fit inside the signed custody window. A
+    /// longer actual reservation still occupies the slot until its own end.
+    ///
+    /// Neither expiry nor a binding frees a stored row, a continuation
+    /// allowance, the account's current/rollback package, or archive bytes.
+    /// Keep those independent limits and replay the original pair after undo.
+    pub fn pending_slot_occupied(&self, auth: &FundingRelayAuthorizationRowV2, daa: u64) -> Result<bool, ContractError> {
+        self.check_pair(auth)?;
+        if daa < auth.origin.accepted_daa || self.binding.is_some_and(|binding| daa < binding.origin.accepted_daa) {
+            return Err(ContractError::Range);
+        }
+        Ok(self.binding.is_none() && daa < self.retention_until_daa)
+    }
+
     /// Crosslinks and exact literal material only. In particular this does not
     /// authenticate a stored AcceptedOrigin, native custody or a future output.
     pub fn check_pair(&self, auth: &FundingRelayAuthorizationRowV2) -> Result<(), ContractError> {

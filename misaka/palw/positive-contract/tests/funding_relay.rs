@@ -646,3 +646,55 @@ fn relay_aux_scan_caps_cover_absent_probes_and_value_bytes_atomically() {
     budget.inspect(74, 0).unwrap();
     assert!(budget.inspect(74, 0).is_err());
 }
+
+#[test]
+fn pending_relay_capacity_replays_the_original_custody_tail_without_retiring_the_package() {
+    let (auth, mut pending) = relay_pair(terms());
+    let expiry = auth.terms.funding_admission_before_daa;
+    let end = pending.retention_until_daa;
+    assert!(pending.pending_slot_occupied(&auth, auth.origin.accepted_daa - 1).is_err());
+    for now in [expiry - 1, expiry, expiry + auth.policy.rollback_margin_daa, end - 1] {
+        assert_eq!(pending.pending_slot_occupied(&auth, now), Ok(true));
+    }
+    assert_eq!(pending.pending_slot_occupied(&auth, end), Ok(false));
+
+    let restored = |body: NativeRowBody| {
+        let key = body.key().encode();
+        let bytes = NativeRowValue::new(body).unwrap().encode().unwrap();
+        NativeRowValue::decode(&key, &bytes).unwrap().body
+    };
+    let NativeRowBody::FundingRelayAuthorization(auth) = restored(NativeRowBody::FundingRelayAuthorization(auth)) else {
+        unreachable!()
+    };
+    let NativeRowBody::FundingRelayCustody(reopened) = restored(NativeRowBody::FundingRelayCustody(pending.clone())) else {
+        unreachable!()
+    };
+    assert_eq!(pending, reopened);
+    assert_eq!(reopened.pending_slot_occupied(&auth, end), Ok(false));
+    assert_eq!(reopened.pending_slot_occupied(&auth, end - 1), Ok(true));
+
+    pending.retention_until_daa = end + 2;
+    assert!(pending.pending_slot_occupied(&auth, end).is_err());
+    pending.reservation = auth.pending_reservation_material(end + 2);
+    assert_eq!(pending.pending_slot_occupied(&auth, end), Ok(true));
+    assert_eq!(pending.pending_slot_occupied(&auth, end + 2), Ok(false));
+    pending.relay_signature[0] ^= 1;
+    assert!(pending.pending_slot_occupied(&auth, end + 2).is_err());
+
+    let mut bound = reopened.clone();
+    let RelayTargetV2::InitialAssignment { bundle, .. } = auth.terms.target else { unreachable!() };
+    let origin =
+        AcceptedOrigin { accepting_block: NativeHash64([43; 64]), ..row_origin(auth.terms.funding_outpoint.transaction, expiry - 1) };
+    bound.binding = Some(FundingRelayBindingV2 {
+        origin,
+        original_funding: auth.terms.funding_outpoint,
+        predecessor: None,
+        original_contract: bundle,
+        reservation: AcceptedMaterial { origin, digest: d(51) },
+    });
+    assert!(bound.pending_slot_occupied(&auth, expiry - 2).is_err());
+    assert_eq!(bound.pending_slot_occupied(&auth, expiry - 1), Ok(false));
+    assert_eq!(bound.pending_slot_occupied(&auth, end), Ok(false));
+    assert!(bound.binding.is_some());
+    assert_eq!(reopened.pending_slot_occupied(&auth, expiry - 1), Ok(true));
+}
