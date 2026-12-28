@@ -210,18 +210,23 @@ impl PalwRoundProducerService {
                 clock = Default::default();
                 continue;
             }
+            // get_sink reads the already published virtual state. Avoid a
+            // second blocking-pool queue after the IBD store check. This is
+            // only a poll hint. The permit lookup still checks the current
+            // instance, selected parent, score and publication on both sides.
+            let published_tip = || session.with_consensus_api_v1(|api| api.get_sink());
             // A round block nobody hears is a permit spent on nothing, and one on a chain this node
             // may not extend is a block the network refuses — the heartbeat miner's two holds.
             if !(self.flow_context.hub().has_peers() && self.flow_context.is_consensus_participation_allowed()) {
                 if self.realtime {
                     // A handover or a changed score can leave the sink
                     // unchanged and reverse again before peers return.
-                    let tip = session.async_get_sink().await;
+                    let tip = published_tip();
                     dispatch.observe_view(tip, session.get_virtual_daa_score(), session.weak_consensus_api_v1(), &mut recent);
                 }
                 continue;
             }
-            let tip = session.async_get_sink().await;
+            let tip = if self.realtime { published_tip() } else { session.async_get_sink().await };
             let observed = (self.realtime || public_exec.is_some()).then(|| session.get_virtual_daa_score());
             let active_daa = observed.filter(|&daa| self.realtime && self.realtime_active(daa));
             if active_daa.is_none() && public_exec.zip(observed).is_some_and(|(cut, daa)| daa >= cut) {
@@ -230,8 +235,8 @@ impl PalwRoundProducerService {
                 continue;
             }
             let realtime = active_daa.is_some();
-            // Sample after the async peer/IBD and selected-parent checks:
-            // those reads can span the boundary of a one-second entitlement.
+            // Sample after the peer, IBD and selected-parent checks. Those
+            // reads can span the boundary of a one-second entitlement.
             let sampled = std::time::Instant::now();
             let now_ms = kaspa_core::time::unix_now();
             let now_round = palw_execution_round_v1(now_ms, self.config.genesis_timestamp_ms);
@@ -282,9 +287,9 @@ impl PalwRoundProducerService {
             for round in rounds {
                 let reads = dispatch.reads();
                 let wake = dispatch.wake();
-                let probe = |outcome: &'static str, empty_generation: Option<u64>| {
+                let probe = |outcome: &'static str, empty_generation: Option<u64>, observation| {
                     if let Some(daa) = active_daa {
-                        self.record_poll(&session, tip, daa, round, reads, wake, arrivals, outcome, publication_change, empty_generation, None);
+                        self.record_poll(&session, tip, daa, round, reads, wake, arrivals, outcome, publication_change, empty_generation, observation);
                     }
                 };
                 // Start the monotonic budget on the first read, even if the
@@ -293,13 +298,13 @@ impl PalwRoundProducerService {
                     let end = dispatch.limit_deadline(sampled, now_ms.saturating_sub(self.config.genesis_timestamp_ms));
                     (daa, end)
                 });
-                let (view, unsigned) = if let Some((daa, end)) = window {
+                let (view, unsigned, observation) = if let Some((daa, end)) = window {
                     // A permit lookup may have to restore selected history.
                     // Wait for this single worker, with queue time charged to
                     // the same round. Do not abandon a reader on each tick.
                     let producer = Arc::clone(self);
                     let Some(policy) = self.flow_context.config.params.palw_exec_schedule else {
-                        probe(dispatch.interrupted(Interrupted::Unavailable, &mut recent, &mut last_round), None);
+                        probe(dispatch.interrupted(Interrupted::Unavailable, &mut recent, &mut last_round), None, None);
                         continue;
                     };
                     let owner = session.weak_consensus_api_v1();
@@ -320,14 +325,15 @@ impl PalwRoundProducerService {
                     }).await;
                     clock = returned;
                     match lookup {
-                        Ok((realtime::clock::Lookup::Held(sample), _)) => {
-                            self.record_poll(&session, tip, daa, round, reads, wake, arrivals, "clock-held",
-                                publication_change, None, Some(sample));
+                        Ok((realtime::clock::Lookup::Held(sample), publication)) => {
+                            probe("clock-held", None, Some((sample, publication)));
                             continue;
                         }
-                        Ok((realtime::clock::Lookup::Checked(view), publication)) => (view, Some((daa, end, publication))),
+                        Ok((realtime::clock::Lookup::Checked(view, sample), publication)) => {
+                            (view, Some((daa, end, publication)), Some((sample, publication)))
+                        }
                         Err(reason) => {
-                            probe(dispatch.interrupted(reason, &mut recent, &mut last_round), None);
+                            probe(dispatch.interrupted(reason, &mut recent, &mut last_round), None, None);
                             continue;
                         }
                     }
@@ -336,12 +342,12 @@ impl PalwRoundProducerService {
                         dispatch.observe_parent(None, &mut recent);
                         break;
                     }
-                    (session.palw_round_view_v1(round), None)
+                    (session.palw_round_view_v1(round), None, None)
                 };
                 let Some(view) = view else {
                     if realtime {
                         dispatch.unavailable();
-                        probe("view-unavailable", None);
+                        probe("view-unavailable", None, observation);
                         trace!("[{PALW_ROUND_PRODUCER}] round {round}: selected permit view unavailable");
                     }
                     continue;
@@ -359,14 +365,14 @@ impl PalwRoundProducerService {
                             "already-used"
                         } else {
                             "other-bond"
-                        }, None);
+                        }, None, observation);
                         trace!("[{PALW_ROUND_PRODUCER}] round {round}: no unused permit for this bond");
                     }
                     continue;
                 };
                 if realtime && !view.scheduled.as_ref().is_some_and(|plan|
                     realtime::matches_plan(tip, round, plan.selected_parent, plan.signed_round)) {
-                    probe("plan-mismatch", None);
+                    probe("plan-mismatch", None, observation);
                     trace!("[{PALW_ROUND_PRODUCER}] round {round}: selected plan mismatch");
                     continue;
                 }
@@ -378,7 +384,14 @@ impl PalwRoundProducerService {
                     let empty_generation = unsigned.and_then(|(_, _, publication)| {
                         dispatch.remember_empty(session.weak_consensus_api_v1(), publication)
                     });
-                    probe(outcome, empty_generation);
+                    // A subsequent successful read cannot undo an observed
+                    // change during the attempt, even at the original sink.
+                    let confirmed = match &result {
+                        Ok(Production::InterruptedUnsigned(Interrupted::Parent | Interrupted::Daa
+                            | Interrupted::Publication | Interrupted::Unavailable)) => None,
+                        _ => observation,
+                    };
+                    probe(outcome, empty_generation, confirmed);
                 }
                 match result {
                     Ok(Production::EmptyUnsigned | Production::DeferredUnsigned | Production::CandidateLostUnsigned
@@ -406,26 +419,16 @@ impl PalwRoundProducerService {
         &self, session: &kaspa_consensusmanager::ConsensusProxy, tip: kaspa_consensus_core::BlockHash,
         daa: u64, round: u64, reads: u8, wake: &str, arrivals: realtime::Arrivals, outcome: &'static str,
         publication_change: Option<realtime::PublicationChange>, empty_generation: Option<u64>,
-        held: Option<realtime::clock::Sample>,
+        observation: Option<(realtime::clock::Sample, realtime::Publication)>,
     ) {
         let Some(policy) = self.flow_context.config.params.palw_exec_schedule else { return };
         crate::palw_producer::generation::exec_poll(|| {
-            // A held slot reports the bracketed decision itself. A later
-            // sample could come from a different publication or parent.
-            let (stable, elapsed) = if let Some(sample) = held {
-                (true, sample.elapsed)
-            } else {
-                session.with_consensus_api_v1(|api| {
-                    let current = || self.consensus_manager.is_current_consensus_v1(api)
-                        && !api.is_consensus_in_transitional_ibd_state()
-                        && api.get_checked_sink_v1().ok() == Some(tip) && api.get_virtual_daa_score() == daa;
-                    let Some(generation) = api.palw_producer_read_generation_v1() else { return (false, None) };
-                    if !current() { return (false, None); }
-                    let ms = api.palw_schedule_rate_clock_ms(tip, daa).ok().flatten();
-                    if current() && api.palw_producer_read_generation_v1() == Some(generation) { (true, ms) } else { (false, None) }
-                })
-            };
-            let sample = held.unwrap_or_else(|| realtime::clock::Sample::at(&policy, self.config.genesis_timestamp_ms, round, || elapsed));
+            let confirmed = realtime::clock::Sample::for_report(observation, || {
+                session.with_consensus_api_v1(|api| self.selected_generation(api, tip, daa))
+            });
+            let stable = confirmed.is_some();
+            let sample = confirmed.unwrap_or_else(|| realtime::clock::Sample::at(&policy, self.config.genesis_timestamp_ms, round, || None));
+            let elapsed = sample.elapsed;
             let (slot, clock) = (sample.slot, sample.status.label());
             serde_json::json!({
                 "parent": tip.to_string(), "daa": daa, "round": round, "read": reads, "slot": slot,

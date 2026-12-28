@@ -36,8 +36,21 @@ pub(in crate::palw_round_producer) struct Sample {
 }
 
 impl Sample {
-    // The diagnostic may already have obtained a clock even for a protected
-    // slot. Preflight never opens the clock in that case.
+    // Never reconstruct selected history for a diagnostic. A clock hold
+    // is itself the bracketed decision. Other outcomes may only report the
+    // sampled clock if the original publication is still current.
+    pub(in crate::palw_round_producer) fn for_report(
+        observed: Option<(Self, Publication)>,
+        generation: impl FnOnce() -> Result<u64, Interrupted>,
+    ) -> Option<Self> {
+        let (sample, publication) = observed?;
+        match sample.status {
+            Status::Unavailable => None,
+            Status::InWindow => publication.recheck(|| true, generation).ok().map(|_| sample),
+            _ => Some(sample),
+        }
+    }
+
     pub(in crate::palw_round_producer) fn at(
         policy: &SchedulePolicy,
         genesis: u64,
@@ -78,7 +91,7 @@ impl Sample {
 
 pub(in crate::palw_round_producer) enum Lookup<T> {
     Held(Sample),
-    Checked(T),
+    Checked(T, Sample),
 }
 
 struct Reading {
@@ -116,7 +129,7 @@ impl Clock {
                 // expensive certificate lookup. Check again after it.
                 let result = read();
                 publication.recheck(live, generation)?;
-                Lookup::Checked(result)
+                Lookup::Checked(result, clock)
             }
             _ => Lookup::Held(clock),
         };
@@ -159,6 +172,47 @@ mod tests {
     }
 
     #[test]
+    fn checked_poll_reports_only_the_original_clock_without_reopening_history() {
+        let ledger = owner();
+        let mut memo = Clock::default();
+        let mut reads = 0;
+        for (generation, elapsed) in [(1, 7150), (2, 7400)] {
+            let (result, publication) = memo
+                .lookup(
+                    Arc::downgrade(&ledger),
+                    Hash64::from_u64_word(1),
+                    4,
+                    || true,
+                    || Ok(generation),
+                    |cached| {
+                        assert_eq!(cached, None);
+                        reads += 1;
+                        at(7, Some(elapsed))
+                    },
+                    || None::<u64>,
+                )
+                .unwrap();
+            let Lookup::Checked(None, sample) = result else { panic!("expected a completed lookup") };
+            let observed = Some((sample, publication));
+            assert_eq!(Sample::for_report(observed, || Ok(generation)), Some(at(7, Some(elapsed))));
+            for changed in [Ok(generation + 1), Err(Interrupted::Parent), Err(Interrupted::Daa), Err(Interrupted::Unavailable)] {
+                assert_eq!(Sample::for_report(observed, || changed), None);
+            }
+        }
+        assert_eq!(reads, 2);
+    }
+
+    #[test]
+    fn held_and_failed_polls_never_sample_a_later_publication_for_diagnostics() {
+        let (_, publication) = read_current(|| true, || Ok(1), |_| ()).unwrap();
+        let later = || -> Result<u64, Interrupted> { panic!("unexpected second publication sample") };
+        let held = at(7, Some(6000));
+        assert_eq!(Sample::for_report(Some((held, publication)), later), Some(held));
+        assert_eq!(Sample::for_report(Some((at(7, None), publication)), later), None);
+        assert_eq!(Sample::for_report(None, later), None);
+    }
+
+    #[test]
     fn reuse_only_the_clock_for_the_exact_owner_parent_daa_and_publication() {
         let h = Hash64::from_u64_word;
         let (a, b) = (owner(), owner());
@@ -194,7 +248,7 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(reads.get(), expected);
-            assert_eq!(matches!(result, Lookup::Checked(())), Arc::ptr_eq(source, &b));
+            assert_eq!(matches!(result, Lookup::Checked((), _)), Arc::ptr_eq(source, &b));
         }
         assert_eq!(permits.get(), 2);
     }
@@ -282,6 +336,6 @@ mod tests {
                 || None::<u64>,
             )
             .unwrap();
-        assert!(matches!(next, Lookup::Checked(None)));
+        assert!(matches!(next, Lookup::Checked(None, _)));
     }
 }
