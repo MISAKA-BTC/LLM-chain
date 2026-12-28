@@ -235,10 +235,10 @@ struct AssignedCaseInstallV2<'a> {
 
 /// Pending R authenticated against the selected parent and current prefix.
 /// The workspace stays admitted until the native writer drops the package.
-struct CheckedInitialFundingRelayV2 {
-    custody: FundingRelayCustodyRowV2,
-    service_cutoff: u64,
-    _lease: crate::palw_native_resource_v1::NativeDemandLeaseV1,
+pub(super) struct CheckedInitialFundingRelayV2 {
+    pub(super) custody: FundingRelayCustodyRowV2,
+    pub(super) service_cutoff: u64,
+    pub(super) _lease: crate::palw_native_resource_v1::NativeDemandLeaseV1,
 }
 
 impl TransitionBuilder<'_> {
@@ -990,7 +990,7 @@ impl TransitionBuilder<'_> {
 impl TransitionBuilder<'_> {
     /// Check original and joined roles by bounded Assignment-specific keys.
     /// This census covers retired roles as long as their accounts are retained.
-    fn assignment_role_accounts_v2(
+    pub(super) fn assignment_role_accounts_v2(
         &self,
         row: &AssignmentRow,
         max_roles: u32,
@@ -1068,14 +1068,14 @@ impl TransitionBuilder<'_> {
         Ok((roles, joins))
     }
 
-    fn check_assignment_prover_join_v2(
+    pub(super) fn check_assignment_prover_join_v2(
         &mut self,
         ctx: &PalwBlockContextV2,
         action: &PositiveAssignmentRawActionV2,
         consent: &misaka_palw_positive_contract::assignment::role_actions::AssignmentProverJoinV2,
         signature: &[u8; SIGNATURE_BYTES],
     ) -> Result<(), PalwStateV2Error> {
-        use misaka_palw_positive_contract::messages::ClaimStatus;
+        use super::positive_assignment_funds::successor::case_accepts;
 
         let id = consent.assignment;
         let row = self.assignment_row_v2(id)?.ok_or_else(|| refusal("missing accepted Assignment"))?;
@@ -1095,10 +1095,7 @@ impl TransitionBuilder<'_> {
                 let NativeRowBody::Case(rooted) = rooted.body else {
                     return Err(refusal("wrong assigned Case row kind"));
                 };
-                if rooted.result != result
-                    || !matches!(rooted.status, ClaimStatus::ResultCommitted | ClaimStatus::Pending)
-                    || ctx.daa_score >= rooted.service.deadline
-                {
+                if rooted.result != result || !case_accepts(rooted.status, ctx.daa_score, rooted.service.deadline) {
                     return Err(refusal("assigned Case no longer accepts additional prover work"));
                 }
                 (rooted.service.budget.witness_attempts.min(rules.positive_policy().max_attempts), rooted.usage.witness_attempts)
@@ -1493,7 +1490,7 @@ impl TransitionBuilder<'_> {
     #[inline(never)]
     /// Recheck the same rooted registration at the current F checkpoint,
     /// after qualifying F's actual output and current native payer key.
-    fn check_pending_initial_f_relay_v2(
+    pub(super) fn check_pending_initial_f_relay_v2(
         &self,
         ctx: &PalwBlockContextV2,
         action: &PositiveAssignmentRawActionV2,

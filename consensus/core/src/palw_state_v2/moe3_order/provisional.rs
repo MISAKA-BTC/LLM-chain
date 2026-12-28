@@ -71,6 +71,19 @@ impl MarketLimitsV1 {
             // layout and allocation checks are local reader concerns.
             && self.max_ram_bytes > 2 * 256 * 8
     }
+
+    pub fn require_t13_market_1(self) -> Result<(), &'static str> {
+        if self != Self::T13_MARKET_1 || !self.valid() {
+            return Err("T13-MARKET-1 requires the complete RFC-0018 provisional resource limits");
+        }
+        Ok(())
+    }
+
+    /// Count every retained block, including blocks without market activity.
+    /// Only a reader can inspect a full suffix without a new candidate.
+    pub fn suffix_allowance(self, candidate: bool) -> Option<u64> {
+        self.max_blocks.checked_sub(u64::from(candidate))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -509,6 +522,39 @@ mod tests {
             reserve_bytes_per_order: 256,
             reserve_keys_per_order: 4,
         }
+    }
+
+    #[test]
+    fn t13_market_one_binds_every_axis_and_protects_the_full_checkpoint_suffix() {
+        let limits = MarketLimitsV1::T13_MARKET_1;
+        limits.require_t13_market_1().unwrap();
+        let raw = borsh::to_vec(&limits).unwrap();
+        assert_eq!(raw.len(), 14 * 8);
+        for i in 0..14 {
+            let mut altered = raw.clone();
+            altered[i * 8] ^= 1;
+            let changed: MarketLimitsV1 = borsh::from_slice(&altered).unwrap();
+            assert!(changed.require_t13_market_1().is_err());
+        }
+        assert_eq!(limits.suffix_allowance(true), Some(43_199));
+        assert_eq!(limits.suffix_allowance(false), Some(43_200));
+        let checkpoint = MarketCheckpointV1 {
+            profile: h(1), block: h(2), state_root: h(3), utxo_root: h(4), evm_root: h(5), accounting: h(6),
+        };
+        let mut w = MarketWindowV1::new(limits, checkpoint).unwrap();
+        assert!(w.accepted_capacity(43_200, h(9), None).is_some());
+        for count in [43_201, 86_400] {
+            assert!(w.accepted_capacity(count, h(9), None).is_none());
+        }
+        let charge = Charge { model: h(1), accounts: [Some(h(2)), None, None], cash: true };
+        let bytes = limits.max_delta_bytes - limits.reserve_bytes_per_order;
+        let keys = limits.max_changed_keys - limits.reserve_keys_per_order;
+        assert!(w.record_usage(true, bytes, keys));
+        assert!(!w.charge_if(charge, true, || false));
+        assert_eq!((w.bytes, w.keys, w.disk), (bytes, keys, bytes));
+        assert!(w.charge(charge, true));
+        assert!(!w.charge(charge, true));
+        assert_eq!((w.orders, w.bytes, w.keys), (1, limits.max_delta_bytes, limits.max_changed_keys));
     }
 
     #[test]

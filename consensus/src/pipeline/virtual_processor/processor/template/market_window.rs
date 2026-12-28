@@ -513,7 +513,7 @@ impl VirtualStateProcessor {
         // Include empty blocks in the retained suffix. Reserve one slot for this template.
         // A diagnostic may read the final legal block. No template receives
         // that extra slot and an over-limit replay never publishes partial data.
-        let mut slots = limits.max_blocks.checked_sub(u64::from(observation.is_none()))?;
+        let mut slots = limits.suffix_allowance(observation.is_none())?;
         while cursor != prefix {
             slots = slots.checked_sub(1)?;
             let (parent, algo) = replay.read(|| self.gc2_parent_and_algo_checked_v1(cursor).ok())?;

@@ -42,6 +42,7 @@ impl Packet {
             return Err(error("account carrier requires a matching owner and approved first-launch contract"));
         }
         let body = self.operation.payload(self.owner, &self.payload)?;
+        let static_auth = kaspa_consensus_core::pq_accounts::auth_limits::authority_static(&body).map_err(error)?;
         let expected = review.check_command(&body).await?;
         if matches!(self.operation, Operation::Rotate) && !self.resume {
             // Keep the signed packet channel byte compatible. This is an
@@ -51,6 +52,7 @@ impl Packet {
                 "{}",
                 json!({
                     "owner":self.owner,"selected":snapshot.selected,
+                    "authorityOnlyEstimateV1":static_auth,"includesCarrierFunding":false,
                     "beforeKeyRotation":status["beforeKeyRotation"],
                     "nativeOwnerInventory":status["nativeOwnerInventory"]
                 })

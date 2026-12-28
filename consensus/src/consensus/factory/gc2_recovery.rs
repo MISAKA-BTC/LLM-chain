@@ -4,7 +4,7 @@
 use super::*;
 use crate::model::stores::{
     gc2_bootstrap::{
-        freshness,
+        freshness, trust,
         recovery::progress::{Recorder, Stage},
         recovery::availability::{self, Wait},
         recovery::{Generation, configured},
@@ -348,6 +348,8 @@ impl Factory {
                 return Err(invalid("invalid GC2 published owner"));
             }
             bind_checked(db, token)?;
+            let mut props = meta.props;
+            trust::stage(&self.config.params, &mut props, true, |_, _| Err(invalid("cannot replace a live origin on reopen")))?;
             Ok(())
         }).map_err(hold)
     }
@@ -786,6 +788,14 @@ impl Import {
             fs::File::open(&factory.db_root_dir)?.sync_all()?;
             self.measured(factory)
         }).map_err(hold)?;
+        if let Some(anchor) = trust::candidate(&factory.config.params).map_err(hold)? {
+            let row = DbGc2LedgerStore::new(db.clone()).virtual_record().map_err(hold)?
+                .ok_or_else(||hold("missing verified confirmation index"))?;
+            let confirmed = row.confirmed_head().ok_or_else(||hold("unconfirmed protection point"))?;
+            if !consensus.virtual_processor.gc2_is_chain_ancestor_checked_v1(anchor.block, confirmed).map_err(hold)? {
+                return Err(hold("bootstrap origin outside confirmed history"));
+            }
+        }
         progress.stage(Stage::Switching);
         // Bind both images before the first write. If the sync result is
         // ambiguous, reread the complete management image under the lock
@@ -809,6 +819,9 @@ impl Import {
                 let (_, id) = previous.as_ref().ok_or_else(|| invalid("GC2 prior identity missing"))?;
                 after.props.insert(RETIRING.to_vec(), retirement(prior.key, &bound, id));
             }
+            trust::stage(&factory.config.params, &mut after.props, false, |prior, next| {
+                consensus.virtual_processor.gc2_is_chain_ancestor_checked_v1(prior, next)
+            })?;
             after.props.insert(VERIFIED.to_vec(), bound);
             after.current_consensus_key = after.staging_consensus_key.take();
             retired_owner(&after).map_err(availability::completed)?;

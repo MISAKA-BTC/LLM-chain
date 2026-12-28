@@ -1,0 +1,578 @@
+//! RFC-0010 §11. Deterministic monetary checks on the writer's selected
+//! originals. This module has no decoder, activation switch or signing API.
+//! The legacy Op12 verifier must never infer closure from an empty receipt list.
+use super::*;
+use crate::palw_positive_assignment_funds_v2::AssignmentFeeScheduleV2;
+use misaka_palw_positive_contract::rows::BalanceLeg;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct FixedTariff {
+    pub base: u64,
+    pub per_signature: u64,
+    pub per_byte: u64,
+    pub per_replay_byte: u64,
+    pub per_utxo: u64,
+    pub per_retained_byte_daa: u64,
+}
+
+impl From<&AssignmentFeeScheduleV2> for FixedTariff {
+    fn from(s: &AssignmentFeeScheduleV2) -> Self {
+        Self {
+            base: s.admission,
+            per_signature: s.per_signature,
+            per_byte: s.per_admission_byte,
+            per_replay_byte: s.per_replay_byte,
+            per_utxo: s.per_utxo_write,
+            per_retained_byte_daa: s.per_retained_byte_daa,
+        }
+    }
+}
+
+impl FixedTariff {
+    pub(super) fn fees(
+        &self,
+        signatures: u64,
+        bytes: u64,
+        replay: u64,
+        writes: u64,
+        accepted: u64,
+        check_at: u64,
+    ) -> Option<(u64, u64)> {
+        if accepted >= check_at
+            || bytes == 0
+            || [self.base, self.per_signature, self.per_byte, self.per_replay_byte, self.per_utxo, self.per_retained_byte_daa]
+                .iter()
+                .any(|n| *n == 0 || *n == u64::MAX)
+        {
+            return None;
+        }
+        self.price(signatures, bytes, replay, writes, bytes, check_at.checked_sub(accepted)?)
+    }
+
+    // The earlier contract quotes a possibly larger retained extent and
+    // duration. Keep those inputs separate even when using the same arithmetic.
+    fn price(&self, signatures: u64, admission: u64, replay: u64, writes: u64, retained: u64, duration: u64) -> Option<(u64, u64)> {
+        let fee = self
+            .base
+            .checked_add(signatures.checked_mul(self.per_signature)?)?
+            .checked_add(admission.checked_mul(self.per_byte)?)?
+            .checked_add(replay.checked_mul(self.per_replay_byte)?)?
+            .checked_add(writes.checked_mul(self.per_utxo)?)?;
+        let retention = retained.checked_mul(duration)?.checked_mul(self.per_retained_byte_daa)?;
+        fee.checked_add(retention)?;
+        Some((fee, retention))
+    }
+}
+
+pub(crate) fn fixed_fees(
+    schedule: &AssignmentFeeScheduleV2,
+    usage: &crate::palw_positive_assignment_funds_v2::AssignmentPhysicalUsageV2,
+    duration: u64,
+) -> Option<u64> {
+    let (a, b) = FixedTariff::from(schedule).price(
+        usage.signatures,
+        usage.admission_bytes,
+        usage.replay_bytes,
+        usage.utxo_writes,
+        usage.retained_bytes,
+        duration,
+    )?;
+    a.checked_add(b)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Window {
+    pub check_at: u64,
+    pub refund_at: u64,
+    pub refund_before: u64,
+}
+impl Window {
+    pub(super) fn new(
+        retention: u64,
+        refund_before: u64,
+        refund_window: u64,
+        check_window: u64,
+        reserve_until: u64,
+        last_liability: u64,
+        last_claim: u64,
+    ) -> Option<Self> {
+        let refund_at = refund_before.checked_sub(refund_window)?;
+        let check_at = refund_at.checked_sub(check_window)?;
+        (refund_window > 0
+            && check_window > 0
+            && refund_before <= reserve_until
+            && retention == refund_at
+            && last_liability <= refund_at
+            && last_claim.checked_add(1)? <= refund_at)
+            .then_some(Self { check_at, refund_at, refund_before })
+    }
+}
+
+// A missing prefix is unavailable, never a negative completion. Absence
+// below means an authenticated complete prefix through the original cutoff.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ServiceEnd {
+    Supplied(AcceptedMaterial),
+    NotProvided(AcceptedMaterial),
+    Pending,
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Unit {
+    pub account: NativeOutpoint,
+    pub purpose: u8,
+    pub id: Digest,
+    pub party: PrincipalId,
+    pub recipient: Digest,
+    pub amount: u64,
+    pub proof: AcceptedMaterial,
+    // Position in the reconstructed selected journal, not a DAA or arrival index.
+    pub position: u64,
+}
+
+pub(super) struct Metadata<'a> {
+    pub original: NativeOutpoint,
+    pub provider: PrincipalId,
+    pub recipient: Digest,
+    pub tariff: &'a AssignmentFeeScheduleV2,
+    pub signed_tariff: Digest,
+    pub admission: AcceptedMaterial,
+    pub admitted_position: u64,
+    pub signatures: u64,
+    pub bytes: u64,
+    pub replay: u64,
+    pub writes: u64,
+    pub final_check: ServiceEnd,
+    pub check_position: u64,
+    pub fee_limit: u64,
+}
+
+impl Metadata<'_> {
+    // Called only for original A and the *incremental* manifest of each J.
+    // The owner of the original manifest supplies the authenticated originals,
+    // including a complete-history nonperformance finding where applicable.
+    pub(super) fn earned(&self, w: Window) -> Option<(Unit, Option<Unit>)> {
+        self.tariff.validate().ok()?;
+        if self.signed_tariff != self.tariff.id()
+            || self.admission.origin.carrier_transaction != self.original.transaction
+            || self.admission.digest.0 == [0; 64]
+            || self.recipient.0 == [0; 64]
+        {
+            return None;
+        }
+        let (fee, retention) = FixedTariff::from(self.tariff).fees(
+            self.signatures,
+            self.bytes,
+            self.replay,
+            self.writes,
+            self.admission.origin.accepted_daa,
+            w.check_at,
+        )?;
+        if fee.checked_add(retention)? > self.fee_limit {
+            return None;
+        }
+        let charge = Unit {
+            account: self.original,
+            purpose: 0,
+            id: self.admission.digest,
+            party: self.provider,
+            recipient: self.recipient,
+            amount: fee,
+            proof: self.admission,
+            position: self.admitted_position,
+        };
+        let proof = match self.final_check {
+            ServiceEnd::Pending | ServiceEnd::Unavailable => return None,
+            ServiceEnd::NotProvided(origin) if origin.digest.0 != [0; 64] && origin.origin.accepted_daa >= w.refund_at => {
+                return Some((charge, None));
+            }
+            ServiceEnd::NotProvided(_) => return None,
+            ServiceEnd::Supplied(proof) => proof,
+        };
+        if proof.digest.0 == [0; 64]
+            || self.check_position <= self.admitted_position
+            || !(w.check_at..w.refund_at).contains(&proof.origin.accepted_daa)
+        {
+            return None;
+        }
+        Some((charge, Some(Unit { purpose: 1, proof, amount: retention, position: self.check_position, ..charge })))
+    }
+}
+
+use crate::tx::UtxoEntry;
+use misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2 as Purpose;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Outcome {
+    Success(Digest),
+    Failure,
+    Inconclusive,
+    Pending,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Payment {
+    pub outputs: Vec<(Digest, u64)>,
+    pub burned: u64,
+    pub returned: u64,
+}
+
+pub(super) struct Account<'a> {
+    pub assignment: AssignmentId,
+    pub purpose: Purpose,
+    pub original: NativeOutpoint,
+    pub current: NativeOutpoint,
+    pub contract: Digest,
+    pub owner: PrincipalId,
+    pub refund: Digest,
+    pub initial: u64,
+    pub legs: [BalanceLeg; 4],
+    pub service: &'a [Unit],
+    pub burn: [u64; 4],
+    pub outcome: Outcome,
+    pub close: AcceptedMaterial,
+}
+
+impl Account<'_> {
+    /// No new claims here: use the complete service inventory from closure
+    /// and the immutable once index, including the pre-closure partial debits.
+    fn distributions(&self, paid: &std::collections::BTreeSet<(u8, [u8; 64])>) -> Option<Payment> {
+        let mut initial = 0u64;
+        let mut remaining = 0u64;
+        let mut unspent = [0u64; 4];
+        let mut burned = 0u64;
+        for (i, l) in self.legs.iter().enumerate() {
+            l.validate().ok()?;
+            initial = initial.checked_add(l.initial)?;
+            remaining = remaining.checked_add(l.remaining)?;
+            burned = burned.checked_add(self.burn[i])?;
+            unspent[i] = l.remaining.checked_sub(self.burn[i])?;
+        }
+        if self.initial != initial
+            || remaining == 0
+            || self.refund.0 == [0; 64]
+            || self.close.digest.0 == [0; 64]
+            || self.purpose != Purpose::PosterA && self.legs[0].initial != 0
+            || self.burn[0] != 0
+            || self.burn[3] != 0
+        {
+            return None;
+        }
+        let mut outputs = Vec::new();
+        match self.outcome {
+            Outcome::Pending => return None,
+            Outcome::Success(worker) if self.purpose == Purpose::PosterA => {
+                if self.legs[0].refunded != 0 || self.legs[0].burned != 0 || worker.0 == [0; 64] {
+                    return None;
+                }
+                if unspent[0] > 0 {
+                    outputs.push((worker, unspent[0]));
+                    unspent[0] = 0;
+                }
+            }
+            Outcome::Failure | Outcome::Inconclusive if self.legs[0].paid != 0 => return None,
+            _ => (),
+        }
+        let mut units = std::collections::BTreeSet::new();
+        let mut last = None;
+        let mut prior_paid = 0u64;
+        for u in self.service {
+            let id = (u.purpose, u.id.0);
+            let key = (u.position, u.purpose, u.id.0, u.recipient.0);
+            if u.account != self.original
+                || u.proof.digest.0 == [0; 64]
+                || u.id.0 == [0; 64]
+                || u.recipient.0 == [0; 64]
+                || u.amount == 0
+                || u.proof.origin.accepted_daa > self.close.origin.accepted_daa
+                || !units.insert(id)
+                || last.is_some_and(|p| p >= key)
+            {
+                return None;
+            }
+            last = Some(key);
+            if paid.contains(&id) {
+                prior_paid = prior_paid.checked_add(u.amount)?;
+                continue;
+            }
+            unspent[1] = unspent[1].checked_sub(u.amount)?;
+            outputs.push((u.recipient, u.amount));
+        }
+        if !paid.is_subset(&units) || prior_paid != self.legs[1].paid {
+            return None;
+        }
+        let returned = unspent.into_iter().try_fold(0u64, u64::checked_add)?;
+        if returned != 0 {
+            outputs.push((self.refund, returned))
+        }
+        if outputs.is_empty() || outputs.iter().try_fold(burned, |n, (_, amount)| n.checked_add(*amount))? != remaining {
+            return None;
+        }
+        Some(Payment { outputs, burned, returned })
+    }
+
+    /// Monetary comparison only. The ordinary Full verifier must separately
+    /// validate every input, script, lock, maturity and the charged native fee.
+    pub(super) fn check_current(
+        &self,
+        state: &PalwChainStateV2,
+        paid: &std::collections::BTreeSet<(u8, [u8; 64])>,
+        tx: &Transaction,
+        entries: &[UtxoEntry],
+        fee: u64,
+        other_locks: &std::collections::HashSet<crate::tx::TransactionOutpoint>,
+    ) -> Option<Payment> {
+        use crate::palw_positive_relay_signature_v2::FundingRelaySignatureTemplateV2;
+        use misaka_palw_positive_contract::assignment::funding_relay::RelayTargetV2;
+        let mut seen = std::collections::HashSet::new();
+        if !tx.id_is_current()
+            || tx.inputs.len() != entries.len()
+            || tx.inputs.iter().any(|i| !seen.insert(i.previous_outpoint))
+            || tx.inputs.iter().skip(1).any(|i| other_locks.contains(&i.previous_outpoint))
+        {
+            return None;
+        }
+        let rows = PositiveRowsV2::new(state);
+        let funding = self.current;
+        let purpose = self.purpose;
+        let NativeRowBody::FundingRelayAuthorization(r) =
+            rows.read(NativeRowKey::FundingRelayAuthorization { funding, purpose }).ok()??.body
+        else {
+            return None;
+        };
+        let NativeRowBody::FundingRelayCustody(c) = rows.read(NativeRowKey::FundingRelayCustody { funding, purpose }).ok()??.body
+        else {
+            return None;
+        };
+        c.check_pair(&r).ok()?;
+        let binding = c.binding?;
+        let t = r.terms;
+        let amount = self.legs.iter().try_fold(0u64, |n, l| n.checked_add(l.remaining))?;
+        if t.assignment != self.assignment
+            || t.funding_outpoint != funding
+            || t.funding_purpose != purpose
+            || t.expected_amount != amount
+            || t.refund_payload != self.refund
+            || t.payer != self.owner
+            || binding.original_funding != self.original
+            || binding.original_contract != self.contract
+            || binding.origin.accepted_daa > self.close.origin.accepted_daa
+        {
+            return None;
+        }
+        match t.target {
+            RelayTargetV2::Continuation { original_funding, predecessor, parent_spend, original_contract }
+                if self.current != self.original
+                    && original_funding == self.original
+                    && original_contract == self.contract
+                    && parent_spend == self.current.transaction
+                    && Some(predecessor) == binding.predecessor =>
+            {
+                ()
+            }
+            RelayTargetV2::Continuation { .. } => return None,
+            _ if self.current == self.original && binding.predecessor.is_none() => (),
+            _ => return None,
+        }
+        t.authenticate_purpose(&r.payer_key, &r.purpose_signature).ok()?;
+        let template =
+            FundingRelaySignatureTemplateV2::new(self.assignment, native_assignment_outpoint_v2(self.current), amount, r.payer_key)
+                .ok()?;
+        template.verify_spend_signature(tx, entries.first()?, &c.relay_signature).ok()?;
+        if tx.inputs.first()?.signature_script != template.unlock_script(&c.relay_signature).ok()? {
+            return None;
+        }
+        let payment = self.distributions(paid)?;
+        let n = payment.outputs.len();
+        for (out, (to, value)) in tx.outputs.get(..n)?.iter().zip(&payment.outputs) {
+            if out.value != *value || out.script_public_key != crate::mldsa87_primitives::p2pkh_mldsa87_spk(&to.0) {
+                return None;
+            }
+        }
+        let change = tx.outputs[n..].iter().try_fold(fee, |v, o| v.checked_add(o.value))?;
+        let external = entries[1..].iter().try_fold(0u64, |v, e| v.checked_add(e.amount))?;
+        (external == change).then_some(payment)
+    }
+}
+
+/// One complete closure, reconstructed from the original two journals before
+/// inspecting the requested input. A declined account must not partially
+/// publish the set. Prior paid units stay attributed to their funding source.
+pub(super) fn close_accounts(
+    accounts: &[Account<'_>],
+    issued: &[std::collections::BTreeSet<(u8, [u8; 64])>],
+    window: Window,
+    case: Option<NativeOutpoint>,
+    joins: &[NativeOutpoint],
+) -> Option<Vec<Payment>> {
+    let first = accounts.first()?;
+    let expected = 1usize.checked_add(usize::from(case.is_some()))?.checked_add(joins.len())?;
+    if accounts.len() != expected
+        || issued.len() != expected
+        || first.purpose != Purpose::PosterA
+        || first.close.origin.accepted_daa < window.refund_at
+        || (case.is_none() && first.outcome != Outcome::Failure)
+    {
+        return None;
+    }
+    let mut payments = Vec::new();
+    let mut all = std::collections::BTreeSet::new();
+    let mut sources = std::collections::BTreeSet::new();
+    let mut cursors = std::collections::BTreeSet::new();
+    for (i, (a, prior)) in accounts.iter().zip(issued).enumerate() {
+        if a.assignment != first.assignment
+            || a.close != first.close
+            || a.outcome != first.outcome
+            || !sources.insert((a.original.transaction.0, a.original.index))
+            || !cursors.insert((a.current.transaction.0, a.current.index))
+        {
+            return None;
+        }
+        if i > 0 {
+            if i == 1 && case.is_some() {
+                if a.purpose != Purpose::CaseC || Some(a.original) != case || a.owner != first.owner || a.refund != first.refund {
+                    return None;
+                }
+            } else if a.purpose != Purpose::ProverJoin || joins.get(i - 1 - usize::from(case.is_some())) != Some(&a.original) {
+                return None;
+            }
+        }
+        for u in a.service {
+            if !all.insert((u.purpose, u.id.0)) {
+                return None;
+            }
+        }
+        payments.push(a.distributions(prior)?);
+    }
+    Some(payments)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::palw_positive_assignment_funds_v2::tentative_tests::fixture;
+    use misaka_palw_positive_contract::identity::PUBKEY_BYTES;
+
+    fn leg(n: u64) -> BalanceLeg {
+        BalanceLeg { initial: n, remaining: n, paid: 0, burned: 0, refunded: 0 }
+    }
+
+    #[test]
+    fn fixed_service_uses_actual_work_and_a_half_open_confirmation_window() {
+        let (row, ..) = fixture(&[2; PUBKEY_BYTES]);
+        let w = Window::new(30, 40, 10, 5, 40, 30, 29).unwrap();
+        assert!(Window::new(30, 40, 10, 5, 40, 30, 30).is_none());
+        assert!(Window::new(30, 40, 10, 0, 40, 30, 29).is_none());
+        let schedule = AssignmentFeeScheduleV2 {
+            version: 2,
+            revision: 1,
+            admission: 1,
+            per_signature: 2,
+            per_admission_byte: 3,
+            per_retained_byte_daa: 4,
+            per_replay_byte: 5,
+            per_utxo_write: 6,
+            capital_per_retained_byte: 7,
+        };
+        let mut proof = row.reservation;
+        proof.origin.accepted_daa = 25;
+        let mut m = Metadata {
+            original: row.original_outpoint,
+            provider: row.authorization.payer,
+            recipient: row.authorization.refund_payload,
+            tariff: &schedule,
+            signed_tariff: schedule.id(),
+            admission: row.reservation,
+            admitted_position: 7,
+            signatures: 1,
+            bytes: 2,
+            replay: 3,
+            writes: 4,
+            final_check: ServiceEnd::Supplied(proof),
+            check_position: 8,
+            fee_limit: 168,
+        };
+        let (a, b) = m.earned(w).unwrap();
+        assert_eq!((a.amount, b.unwrap().amount), (48, 120));
+        for daa in [24, 30] {
+            proof.origin.accepted_daa = daa;
+            m.final_check = ServiceEnd::Supplied(proof);
+            assert!(m.earned(w).is_none());
+        }
+        for missing in [ServiceEnd::Unavailable, ServiceEnd::Pending] {
+            m.final_check = missing;
+            assert!(m.earned(w).is_none());
+        }
+        m.final_check = ServiceEnd::NotProvided(proof);
+        assert_eq!(m.earned(w), Some((a, None)));
+        m.bytes = u64::MAX;
+        assert!(m.earned(w).is_none());
+    }
+
+    #[test]
+    fn closure_preserves_each_source_and_does_not_reopen_paid_units() {
+        let (row, ..) = fixture(&[2; PUBKEY_BYTES]);
+        let w = Window::new(30, 40, 10, 5, 40, 30, 29).unwrap();
+        let mut close = row.reservation;
+        close.origin.accepted_daa = 42; // fixed closure slot after the normal journal window
+        let unit = Unit {
+            account: row.original_outpoint,
+            purpose: 0,
+            id: Digest([9; 64]),
+            party: row.authorization.payer,
+            recipient: Digest([8; 64]),
+            amount: 12,
+            proof: row.reservation,
+            position: 1,
+        };
+        let a = Account {
+            assignment: row.assignment,
+            purpose: Purpose::PosterA,
+            original: row.original_outpoint,
+            current: row.original_outpoint,
+            contract: Digest([1; 64]),
+            owner: row.authorization.payer,
+            refund: row.authorization.refund_payload,
+            initial: 100,
+            legs: [leg(40), leg(20), leg(30), leg(10)],
+            service: std::slice::from_ref(&unit),
+            burn: [0, 0, 3, 0],
+            outcome: Outcome::Failure,
+            close,
+        };
+        let mut join = row.original_outpoint;
+        join.index += 1;
+        let other = Unit { account: join, id: Digest([10; 64]), amount: 2, ..unit };
+        let j = Account {
+            purpose: Purpose::ProverJoin,
+            original: join,
+            current: join,
+            initial: 20,
+            legs: [leg(0), leg(2), leg(18), leg(0)],
+            service: std::slice::from_ref(&other),
+            burn: [0; 4],
+            ..a
+        };
+        let mut accounts = [a, j];
+        let mut issued = [std::collections::BTreeSet::new(), std::collections::BTreeSet::new()];
+        let payments = close_accounts(&accounts, &issued, w, None, &[join]).unwrap();
+        assert_eq!((payments[0].returned, payments[0].burned, payments[1].returned), (85, 3, 18));
+        assert!(close_accounts(&accounts, &issued, w, None, &[]).is_none());
+        for outcome in [Outcome::Inconclusive, Outcome::Pending, Outcome::Success(Digest([4; 64]))] {
+            accounts[0].outcome = outcome;
+            let payment = accounts[0].distributions(&issued[0]);
+            match outcome {
+                Outcome::Pending => assert!(payment.is_none()),
+                Outcome::Success(_) => assert_eq!(payment.unwrap().returned, 45),
+                _ => assert_eq!(payment.unwrap().returned, 85),
+            }
+        }
+        issued[0].insert((unit.purpose, unit.id.0));
+        assert!(accounts[0].distributions(&issued[0]).is_none());
+        accounts[0].legs[1].paid = 12;
+        accounts[0].legs[1].remaining = 8;
+        let p = accounts[0].distributions(&issued[0]).unwrap();
+        assert_eq!((p.returned, p.outputs.len()), (45, 2));
+    }
+}
