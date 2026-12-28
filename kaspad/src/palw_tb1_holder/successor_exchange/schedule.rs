@@ -85,7 +85,30 @@ struct Transfer {
 
 type Lanes = [Option<Box<Transfer>>; 4];
 
+// Discard stale sockets in every position before admitting another round.
+// This never resumes a transfer. Seat::advance still checks the selected
+// branch, route and original stream deadline on the single continuation.
+fn retire_transfers(lanes: &mut Lanes, seats: &BTreeMap<Hash64, Seat>, view: View, requested: Option<Hash64>) {
+    for (peer, lane) in lanes.iter_mut().enumerate() {
+        let Some(item) = lane else { continue };
+        let keep = item.view.1 == view.1 && seats.get(&item.round).is_some_and(|seat| {
+            // A targeted refresh checked the plan and its exchange cut for
+            // every sibling, but only reauthorized the requested seat.
+            seat.exchange_open && (requested.is_some_and(|id| id != item.round)
+                || (seat.view == Some(view) && seat.local == item.local && seat.peers[peer] == item.address))
+        });
+        if !keep { *lane = None; }
+    }
+}
+
 impl Seat {
+    // Reauthorize even on a repeated poll at the same parent. An incoming
+    // request may close a sibling's exchange but can never reopen it.
+    fn invalidate_view(&mut self, blue: u64, exchange_through: u64) {
+        self.view = None;
+        self.exchange_open &= blue < exchange_through;
+    }
+
     fn advance(
         &mut self, root: &Path, native: &dyn ConsensusApi, view: View, lanes: &mut Lanes, mut item: Transfer,
     ) -> io::Result<()> {
@@ -329,10 +352,9 @@ impl Worker {
         }
         let plans = SchedulePlan::read_all(native, &policy, tip)?;
         self.seats.retain(|id, seat| {
-            // A poll may repeat at the same parent. Reauthorize the route
-            // even then, before serving any cached vote or release.
-            seat.view = None;
-            plans.iter().any(|plan| plan.round().round_ref() == *id && head.blue_score < plan.timing().deadline_exclusive)
+            let Some(plan) = plans.iter().find(|plan| plan.round().round_ref() == *id) else { return false };
+            seat.invalidate_view(head.blue_score, plan.timing().exchange_through);
+            head.blue_score < plan.timing().deadline_exclusive
         });
         // A retired plan can no longer absorb its own response. Release
         // completed slots here, without keeping any history reader alive.
@@ -367,6 +389,7 @@ impl Worker {
             if !visited { return Err(io::ErrorKind::WouldBlock.into()); }
         }
         handover_votes::current(native, tip, import)?;
+        retire_transfers(&mut self.lanes, &self.seats, (tip, import), requested);
         if requested.is_some() {
             if let Some(error) = error { return Err(error); }
             self.view = Some((tip, import));
@@ -390,8 +413,8 @@ impl Worker {
         self.dials.retain(|key, peer, address| {
             self.seats.get(&key.round).is_some_and(|seat| seat.matches(view, key, peer, address))
         });
-        // Only the full view can retire a sibling conversation. Continue
-        // one peer per turn without consuming the new-round dial opportunity.
+        // Continue one live peer per turn without consuming the new-round
+        // dial opportunity or spending this turn draining a closed lane.
         for _ in 0..self.lanes.len() {
             let peer = self.next_lane;
             self.next_lane = (peer + 1) % self.lanes.len();

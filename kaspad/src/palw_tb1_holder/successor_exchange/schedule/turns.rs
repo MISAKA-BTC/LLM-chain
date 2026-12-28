@@ -71,7 +71,7 @@ impl Messages {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{ScheduleRound, Seat};
+    use super::super::{Lanes, ScheduleRound, Seat, TimedStream, Transfer, View, retire_transfers};
     use super::*;
     use std::net::SocketAddr;
 
@@ -184,11 +184,9 @@ mod tests {
         assert_eq!(next.pending(3, &sent), Some(3));
     }
 
-    #[test]
-    fn stale_view_and_occupied_lanes_never_supply_dial_authority() {
-        let view = (hash(4), 2);
-        let mut seat = Seat {
-            round: ScheduleRound { network: hash(1), suite: hash(2), generation: 1, round: 1, roster: hash(3), timing_plan: hash(5) },
+    fn open_seat(view: View, generation: u64) -> Seat {
+        Seat {
+            round: ScheduleRound { network: hash(1), suite: hash(2), generation, round: 1, roster: hash(3), timing_plan: hash(5) },
             channels: [[0; 2592]; 4],
             local: 1,
             peers: [SocketAddr::from(([127, 0, 0, 1], 1000)); 4],
@@ -201,7 +199,77 @@ mod tests {
             responses: Default::default(),
             response_leases: Default::default(),
             max_row: 0,
-        };
+        }
+    }
+
+    fn pending(seat: &Seat, peer: usize) -> Option<Box<Transfer>> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        Some(Box::new(Transfer {
+            view: seat.view.unwrap(),
+            round: seat.round.round_ref(),
+            local: seat.local,
+            address: seat.peers[peer],
+            header: [0, peer as u8, seat.local as u8],
+            index: (peer > seat.local).then_some(4 + peer),
+            stream: TimedStream::new(socket, std::time::Duration::from_secs(30)).unwrap().cooperative(),
+            written: 0,
+            progress: None,
+        }))
+    }
+
+    #[test]
+    fn closed_exchanges_release_every_position_before_the_next_round_dials() {
+        let view = (hash(4), 2);
+        let mut old = open_seat(view, 1);
+        let new = open_seat(view, 2);
+        let next = new.round.round_ref();
+        let mut lanes: Lanes = [pending(&old, 0), None, pending(&old, 2), pending(&old, 3)];
+        old.invalidate_view(9, 10);
+        assert!(old.exchange_open && old.view.is_none());
+        old.invalidate_view(10, 10); // Still a live voting seat.
+        assert!(!old.exchange_open);
+        old.invalidate_view(9, 10); // A rollback needs fresh authorization.
+        assert!(!old.exchange_open);
+        let seats = BTreeMap::from([(old.round.round_ref(), old), (next, new)]);
+        retire_transfers(&mut lanes, &seats, view, Some(next));
+        assert!(lanes.iter().all(Option::is_none));
+        assert!(matches!(seats[&next].next_action(view, 3, lanes[3].is_some(), false, false), Some(Action::Transfer(3))));
+        retire_transfers(&mut lanes, &seats, view, None);
+        assert!(lanes.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn targeted_refresh_preserves_unchecked_siblings_but_never_removed_rounds_or_old_imports() {
+        let view = (hash(4), 2);
+        let mut current = open_seat(view, 1);
+        let mut other = open_seat(view, 2);
+        let target = other.round.round_ref();
+        let mut lanes: Lanes = [pending(&current, 0), None, pending(&other, 2), pending(&open_seat(view, 3), 3)];
+        current.view = None; // A sibling not inspected by this targeted read.
+        other.view = None; // Failed targeted authorization.
+        let seats = BTreeMap::from([(current.round.round_ref(), current), (target, other)]);
+        retire_transfers(&mut lanes, &seats, view, Some(target));
+        assert!(lanes[0].is_some() && lanes[2].is_none() && lanes[3].is_none());
+        retire_transfers(&mut lanes, &seats, (view.0, 3), Some(target));
+        assert!(lanes.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn full_refresh_keeps_live_transfers_and_discards_only_changed_routes() {
+        let view = (hash(4), 2);
+        let mut seat = open_seat(view, 1);
+        let mut lanes: Lanes = [pending(&seat, 0), None, pending(&seat, 2), pending(&seat, 3)];
+        seat.peers[2].set_port(1001);
+        let seats = BTreeMap::from([(seat.round.round_ref(), seat)]);
+        retire_transfers(&mut lanes, &seats, view, None);
+        assert!(lanes[0].is_some() && lanes[2].is_none() && lanes[3].is_some());
+    }
+
+    #[test]
+    fn stale_view_and_occupied_lanes_never_supply_dial_authority() {
+        let view = (hash(4), 2);
+        let mut seat = open_seat(view, 1);
         assert!(seat.next_action(view, 0, false, false, false).is_none());
         assert!(seat.next_action(view, 1, false, false, false).is_none());
         assert!(seat.next_action(view, 2, true, false, false).is_none());
