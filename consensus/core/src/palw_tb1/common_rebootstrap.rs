@@ -123,6 +123,9 @@ impl CommonRecovery {
         {
             return Err("invalid or expired common-duty recovery terms");
         }
+        if let Some(rules) = params.palw_tb1_generation {
+            rules.check_public_origin(params, self)?;
+        }
         self.terms.check_release_storage_at(params, daa)
     }
 }

@@ -42,6 +42,7 @@ pub fn resolve_bytes(base: Params, bytes: &[u8]) -> Result<Params, String> {
     let prior = history_from(&base, root)?;
     let input = reviewed_input(&shipped, bytes)?;
     let generation = input.palw_tb1_generation.ok_or("missing Mainnet TB1 generation contract")?;
+    generation.check_public_successor(&shipped)?;
     if shipped.palw_tb1_generation.is_some_and(|old| old != generation) {
         return Err("cannot replace the shipped Mainnet generation".into());
     }
@@ -99,6 +100,9 @@ fn history_from(p: &Params, root: HistoryEntry) -> Result<Vec<HistoryEntry>, Str
     }
     network::check_writers(p, &rows)?;
     if let Some(generation) = p.palw_tb1_generation {
+        // Reopening an already materialized Params must not skip the same
+        // launch requirements enforced on the original public export.
+        generation.check_public_successor(p)?;
         let at = generation.activation_daa;
         if p.mainnet_tb1_generation_profile_at(at.checked_sub(1).ok_or("generation must follow Genesis")?).is_some() || p.mainnet_tb1_generation_profile_at(at).is_none() {
             return Err("Mainnet generation changed before its authorized cut or did not open".into());
