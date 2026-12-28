@@ -1,5 +1,9 @@
 # T13 市場クライアントの署名原本・資産・出金の照合
 
+## 2026-12-28　Codex③　clients72
+
+同じ先端でも取込世代と公開世代が異なる注文・差替え・受領の混在を拒否。SDK、CLI、Wallet/WASMとStudioで個別の確定出力を重複排除し、部分履歴を明示する。 LLMarket f29b2f7487、Studio 3b10ab9、手順2fc16b1。[変更箇所と再現手順、未接続と検証範囲](t13-client-service-recovery.md)。型検査・ビルド・回帰実行は別担当。
+
 ## 2026-12-28　Codex③　clients71
 
 上場と同じ受理にある取消・差替えは、取引IDと注文行が両方一致する場合に各予約を追跡。別通番の移転が不明でも対象の明細を保持する。 LLMarket 627472dc6a、Studio 623ced0。[操作別の実装、回帰、未接続と検証手順](t13-client-certified-attempts.md)。ビルド・型検査・実測は未実施。

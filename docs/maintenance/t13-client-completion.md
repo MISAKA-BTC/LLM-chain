@@ -1,5 +1,9 @@
 # T13 クライアント統合引継ぎ　clients51
 
+## 2026-12-28　Codex③　clients72
+
+外部Jobの事前検査、役務原本の復元、注文支払の重複排除、Falconの履歴比較を通常の入口に追加した。全モデル実測、独立復旧、外部履行は未判定。 LLMarket f29b2f7487、Studio 3b10ab9、手順2fc16b1。[変更箇所と再現手順、未接続と検証範囲](t13-client-service-recovery.md)。型検査・ビルド・回帰実行は別担当。
+
 ## 2026-12-28　Codex③　clients71
 
 今回の13件中9件はコードと回帰定義を照合。公開復旧、規則の発効、途中注文の明細、提供者と配送の4件は未接続部分がある。 LLMarket 627472dc6a、Studio 623ced0。[操作別の実装、回帰、未接続と検証手順](t13-client-certified-attempts.md)。ビルド・型検査・実測は未実施。
