@@ -689,6 +689,20 @@ fn mainnet_role_generation_requires_the_funded_autonomous_predecessor_and_its_ow
 }
 
 #[test]
+fn paid_genesis_cannot_issue_legacy_licences_even_before_its_first_job() {
+    let object = crate::palw_state_v2::PalwConsensusObjectV2::ClassShardPlanDeclared {
+        class_id: crate::Hash64::from_u64_word(1), shard_count: 2, signature: vec![1],
+    };
+    let paid = paid_mainnet_genesis(true, true);
+    let cut = paid.mainnet_paid_tb1_profile().unwrap().activation_daa;
+    for daa in [cut - 1, cut, cut + 1, cut - 1] {
+        assert!(!paid.palw_lifecycle_kind_fences_v1().kind_in_force_at(&object, daa));
+        assert!(super::MAINNET_PARAMS.palw_lifecycle_kind_fences_v1().kind_in_force_at(&object, daa));
+        assert!(super::TESTNET_PARAMS.palw_lifecycle_kind_fences_v1().kind_in_force_at(&object, daa));
+    }
+}
+
+#[test]
 fn mainnet_schedule_requires_its_own_paid_service_and_selected_anchor() {
     let mut params = check_paid_mainnet_genesis(true);
     let cut = params.mainnet_paid_tb1_profile().unwrap().activation_daa;

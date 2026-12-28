@@ -5085,6 +5085,14 @@ impl PalwPanelService {
         flow_context: Arc<FlowContext>,
         consensus_config: Arc<Config>,
     ) -> Self {
+        // This constructor also accepts a directly assembled panel. Do not
+        // open its key or artifacts on a retired producer configuration.
+        let retired = config.vertex_full_refs
+            || config.vertex_equivocate_at.is_some()
+            || config.improve_evaluate
+            || config.improve_tamper.is_some()
+            || config.tir_shard_declare.is_some();
+        crate::args::check_panel_producers(&consensus_config.params, retired).unwrap_or_else(|err| panic!("{err}"));
         let keypair = match kaspa_pq_validator_core::load_validator_seed(&config.key_path) {
             Ok(seed) => Some(Arc::new(libcrux_ml_dsa::ml_dsa_87::generate_key_pair(seed))),
             Err(err) => {

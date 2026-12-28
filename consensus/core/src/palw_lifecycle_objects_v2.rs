@@ -1211,6 +1211,12 @@ fn extract_lifecycle_objects_v2(txs: &[Transaction], context: Option<(&PalwLifec
             out.skipped.push((id, "payload names an unsupported wire version"));
             continue;
         }
+        if let Some((fences, _)) = context
+            && let Err(reason) = fences.check_licence_issuer(&payload.object)
+        {
+            out.skipped.push((id, reason));
+            continue;
+        }
         if let Err(reason) = palw_lifecycle_object_may_ride_v2(&payload.object) {
             out.skipped.push((id, reason));
             continue;
@@ -1901,6 +1907,9 @@ pub const PALW_LIFECYCLE_NEW_KINDS_V1: &[(u8, &str, PalwLifecycleKindFenceV1)] =
 /// walk and its chunk reader, and the UTXO walk's rent. `Default` is every fence unarmed — the live build's reading of every new kind.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PalwLifecycleKindFencesV1 {
+    // A fresh paid Genesis has no legacy licence issuer, including before
+    // its first paid job. Never infer this from a height or network name.
+    fresh_paid_genesis: bool,
     tb1_common_roles_cut: Option<u64>,
     /// Indexed by the fence's discriminant ([`PalwLifecycleKindFenceV1::ALL`]'s order).
     activations: [Option<crate::config::params::ForkActivation>; PalwLifecycleKindFenceV1::ALL.len()],
@@ -1918,6 +1927,29 @@ pub struct PalwLifecycleKindFencesV1 {
 }
 
 impl PalwLifecycleKindFencesV1 {
+    /// RFC-0020 §11.2, 05–08 and 32. These variants create a licence or
+    /// enrol its issuers. Court evidence, historical decoding and the
+    /// original settlement paths have no dependency on this admission rule.
+    fn check_licence_issuer(&self, object: &PalwConsensusObjectV2) -> Result<(), &'static str> {
+        use PalwConsensusObjectV2 as O;
+        if !self.fresh_paid_genesis {
+            return Ok(());
+        }
+        match object {
+            O::ClassShardPlanDeclared { .. }
+            | O::BondShardsDeclared { .. }
+            | O::ShardReceiptLicensed { .. }
+            | O::TirShardPlanDeclared { .. }
+            | O::TirShardReceiptLicensed { .. }
+            | O::TirSeatReadinessProved { .. }
+            | O::ReceiptLicensed { .. }
+            | O::ReceiptLicensedV2 { .. }
+            | O::ReceiptLicensedBatchV1 { .. }
+            | O::OptimisticLicensed { .. } => Err("retired PALW licence issuer"),
+            _ => Ok(()),
+        }
+    }
+
     /// Raw predecode routing for a RESERVED namespace, not a live owning fence.
     /// This does not install an event, decoder, state effect or activation permit.
     pub fn with_positive_court_reserved_v2(mut self, activation: Option<crate::config::params::ForkActivation>) -> Self {
@@ -2084,6 +2116,9 @@ impl PalwLifecycleKindFencesV1 {
     /// **Does this build read `object` as a statement at `daa_score`** — a kind the live build knows, or one whose owning fence is in
     /// force there? `false` means: read its bytes as the live build does, undecodable — skip it, charge nothing.
     pub fn kind_in_force_at(&self, object: &PalwConsensusObjectV2, daa_score: u64) -> bool {
+        if self.check_licence_issuer(object).is_err() {
+            return false;
+        }
         match palw_lifecycle_kind_owner_v1(object) {
             PalwLifecycleKindOwnerV1::Int12 => true,
             PalwLifecycleKindOwnerV1::Fence(fence) => self.in_force_at(fence, daa_score),
@@ -2098,6 +2133,7 @@ impl crate::config::params::Params {
             .into_iter()
             .fold(
                 PalwLifecycleKindFencesV1 {
+                    fresh_paid_genesis: self.is_paid_devnet() || self.mainnet_paid_tb1_profile().is_some(),
                     tb1_common_roles_cut: self.palw_tb1_common_roles_cut(),
                     batch_court_v1: self.palw_batch_court_v1_fence(),
                     batch_plain_output_v2: self.palw_batch_plain_output_v2_fence(),
@@ -2229,8 +2265,8 @@ pub fn palw_lifecycle_unknown_tag_reason_v1(object_bytes: &[u8]) -> String {
 
 /// **The header-context half of the lifecycle door** (`TransactionValidator::check_palw_lifecycle_kind_in_context`): at the containing
 /// block's DAA, a kind owned by a fence in force there meets its own stateless rule (the may-ride arm isolation skipped for it); below
-/// its fence it is the live build's undecodable payload, whose verdict isolation already gave. Every kind the live build knows was
-/// judged at isolation and passes here. A payload that does not decode, or names another wire version, was isolation's alone.
+/// its fence it is the live build's undecodable payload, whose verdict isolation already gave. Legacy licence variants also require their original
+/// Genesis contract, even when their wire shape passed isolation. A payload that does not decode, or names another wire version, was isolation's alone.
 pub fn validate_palw_lifecycle_tx_in_context_v1(
     payload: &[u8],
     fences: &PalwLifecycleKindFencesV1,
@@ -2262,6 +2298,7 @@ pub fn validate_palw_lifecycle_tx_in_context_v1(
     if payload.version != PALW_LIFECYCLE_TX_VERSION_V2 {
         return Ok(());
     }
+    fences.check_licence_issuer(&payload.object).map_err(PalwLifecycleTxError::ObjectMayNotRide)?;
     match palw_lifecycle_kind_owner_v1(&payload.object) {
         PalwLifecycleKindOwnerV1::Int12 => Ok(()),
         PalwLifecycleKindOwnerV1::Fence(fence) if !fences.in_force_at(fence, ctx_daa_score) => Ok(()),
@@ -3889,6 +3926,36 @@ pub(crate) mod tests {
 
     /// **P0-11's fix, at this layer.** A `PanelBound` in a transaction becomes a `PanelBound` the
     /// transition can fold — which no block could do at all before this module existed.
+    #[test]
+    fn new_paid_genesis_refuses_licence_writers_but_retains_original_readers() {
+        use PalwConsensusObjectV2 as O;
+        let fresh = PalwLifecycleKindFencesV1 { fresh_paid_genesis: true, ..Default::default() };
+        let prior = PalwLifecycleKindFencesV1::default();
+        for object in [
+            O::ClassShardPlanDeclared { class_id: h64(1), shard_count: 2, signature: vec![1] },
+            O::BondShardsDeclared { bond: bond(1), class_id: h64(1), shard_count: 2, shards: vec![0], signature: vec![1] },
+            O::ReceiptLicensed { claim: h64(1), receipts: vec![] },
+        ] {
+            let tx = lifecycle_tx(object.clone());
+            let block = std::slice::from_ref(&tx);
+            for daa in [0, 1, u64::MAX] {
+                assert!(validate_palw_lifecycle_tx_in_context_v1(&tx.payload, &prior, daa).is_ok());
+                assert_eq!(
+                    validate_palw_lifecycle_tx_in_context_v1(&tx.payload, &fresh, daa),
+                    Err(PalwLifecycleTxError::ObjectMayNotRide("retired PALW licence issuer"))
+                );
+                assert!(!fresh.kind_in_force_at(&object, daa));
+                let skipped = palw_lifecycle_objects_from_accepted_txs_in_context_v2(block, &fresh, daa);
+                assert!(skipped.objects.is_empty());
+                assert_eq!(skipped.skipped, vec![(tx.id(), "retired PALW licence issuer")]);
+                let replay = palw_lifecycle_objects_from_accepted_txs_in_context_v2(block, &prior, daa);
+                assert_eq!(replay.objects[0].object, object);
+            }
+        }
+        let evidence = O::ShardCourtAccused { accusation: Box::new(shard_accusation()) };
+        assert!(fresh.kind_in_force_at(&evidence, 1));
+    }
+
     #[test]
     fn a_lifecycle_object_rides_a_transaction_and_arrives_in_acceptance_order() {
         let first = lifecycle_tx(PalwConsensusObjectV2::ReceiptLicensed { claim: h64(0xC1), receipts: Vec::new() });

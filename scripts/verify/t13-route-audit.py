@@ -110,8 +110,34 @@ def symbols(rows):
     return len(sources)
 
 
+def licence_writers():
+    # New funding and contextual node admission must retire the same wire
+    # objects. Do not scan decoders, legacy settlement or Court fixtures.
+    expected = {
+        "ClassShardPlanDeclared", "BondShardsDeclared", "ShardReceiptLicensed",
+        "TirShardPlanDeclared", "TirShardReceiptLicensed", "TirSeatReadinessProved",
+        "ReceiptLicensed", "ReceiptLicensedV2", "ReceiptLicensedBatchV1", "OptimisticLicensed",
+    }
+    for path, name in [
+        ("consensus/core/src/palw_lifecycle_objects_v2.rs", "check_licence_issuer"),
+        ("misaka/palw/remote/src/bundle.rs", "check_new_licence_carrier_v1"),
+    ]:
+        source = (ROOT / path).read_text()
+        match = re.search(r"(?ms)^([ \t]*)(?:pub )?fn " + name + r"\(.*?^\1}", source)
+        require(match, f"missing licence policy in {path}")
+        actual = set(re.findall(r"\bO::(\w+)\s*\{", match[0]))
+        require(actual == expected, f"licence policy drift in {path}: {sorted(expected ^ actual)}")
+    for path, call in [
+        ("misaka/apps/cli/src/palw_fp.rs", "check_new_licence_carrier_v1(&object)"),
+        ("misaka/palw/remote/src/bundle.rs", "check_new_licence_carrier_v1(object)"),
+    ]:
+        require(call in (ROOT / path).read_text(), f"missing carrier check in {path}")
+
+
 def removed_surfaces():
+    licence_writers()
     for path in ("consensus/core/src/palw_mas1.rs", "consensus/core/src/palw_mas1/cost.rs",
+                 "misaka/apps/cli/src/palw_shard_licensing.rs", "misaka/apps/cli/src/evm_send.rs",
                  "kaspad/src/palw_panel/batch_licence.rs", "misaka/palw/gateway/src/imagegen.rs",
                  "misaka/evm/contracts/pq-account/test/ProxySwap.t.sol",
                  "misaka/evm/contracts/pq-account/test/SessionPolicy.t.sol"):
@@ -119,6 +145,7 @@ def removed_surfaces():
     for path, pattern in [
         (ROOT / "misaka/palw/sdk/src", r"\bprepare_model_verification_attestation_object_v1\b"),
         (CLI / "src", r"\b(?:SignSession|sign_session|run_sign_session|executeSession|VersionPublish|VersionPromote|VersionWithdraw)\b"),
+        (CLI / "src", r"\b(?:EvmWalletCmd|ModelEvmBuy|ModelEvmSell|ModelEvmSeed|evm_send|ShardPlan|BondShards|palw_shard_licensing)\b"),
         (PQ / "src", r"\b(?:\w*Session\w*|ecrecover|_recover\w*|ERC1271_ENVELOPE_TAG)\b"),
         (ROOT / "kaspad/src/palw_panel", r"\bmod\s+batch_licence\b"),
         (ROOT / "consensus/core/src", r"\bmod\s+palw_mas1\b"),
@@ -138,7 +165,12 @@ def removed_surfaces():
     cli, = (p for p in meta["packages"] if p["name"] == "misaka-cli")
     require(set(cli["features"]["prea"]) == {"dep:alloy-primitives", "dep:alloy-sol-types"},
             "PREA direct dependencies changed")
-    require("prea" in cli["features"]["evm-send"], "root signing missing from evm-send")
+    require(cli["features"].get("evm-send") == ["prea"], "evm-send must only alias PREA")
+    signers = {"alloy-signer", "alloy-signer-local", "alloy-consensus", "alloy-eips"}
+    require(not signers.intersection(d["name"] for d in cli["dependencies"]), "legacy CLI signer dependencies")
+    require(not any("legacy-secp256k1" in flag for group in cli["features"].values() for flag in group),
+            "legacy CLI key feature")
+    require(not any("legacy-secp256k1" in d["features"] for d in cli["dependencies"]), "legacy CLI key dependency")
 
 
 def compiled_abi():
