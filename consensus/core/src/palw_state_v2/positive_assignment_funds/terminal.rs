@@ -889,32 +889,6 @@ mod tests {
     }
 
     #[test]
-    fn service_order_rechecks_real_positions_even_when_amounts_and_daa_match() {
-        let (row, ..) = fixture(&[2; PUBKEY_BYTES]);
-        let first = Unit {
-            account: row.original_outpoint,
-            purpose: 1,
-            id: Digest([5; 64]),
-            party: row.authorization.payer,
-            recipient: row.authorization.refund_payload,
-            amount: 4,
-            proof: row.reservation,
-            position: 3,
-        };
-        let same = Unit { id: Digest([6; 64]), ..first };
-        assert!(follows_service(&first, &same));
-        assert!(!follows_service(&same, &first));
-        assert!(!follows_service(&first, &Unit { position: 4, ..same }));
-        let mut next = Unit { position: 4, ..same };
-        next.proof.origin.accepted_tx_ordinal += 1;
-        assert!(follows_service(&first, &next));
-        assert!(!follows_service(&first, &Unit { position: 3, ..next }));
-        assert!(!follows_service(&next, &Unit { position: 5, ..first }));
-        next.proof.origin.accepted_daa += 1;
-        assert!(!follows_service(&first, &next));
-    }
-
-    #[test]
     fn final_relay_accepts_only_one_current_lock_at_input_zero() {
         let (_, mut tx, entries, _) = fixture(&[2; PUBKEY_BYTES]);
         let source = tx.inputs[0].previous_outpoint;
@@ -1040,6 +1014,32 @@ mod tests {
         assert_eq!(m.earned(w), Some((a, None)));
         m.bytes = u64::MAX;
         assert!(m.earned(w).is_none());
+    }
+
+    #[test]
+    fn service_order_rechecks_real_positions_even_when_amounts_and_daa_match() {
+        let (row, ..) = fixture(&[2; PUBKEY_BYTES]);
+        let first = Unit {
+            account: row.original_outpoint,
+            purpose: 1,
+            id: Digest([5; 64]),
+            party: row.authorization.payer,
+            recipient: row.authorization.refund_payload,
+            amount: 4,
+            proof: row.reservation,
+            position: 3,
+        };
+        let same = Unit { id: Digest([6; 64]), ..first };
+        assert!(follows_service(&first, &same));
+        assert!(!follows_service(&same, &first));
+        assert!(!follows_service(&first, &Unit { position: 4, ..same }));
+        let mut next = Unit { position: 4, ..same };
+        next.proof.origin.accepted_tx_ordinal += 1;
+        assert!(follows_service(&first, &next));
+        assert!(!follows_service(&first, &Unit { position: 3, ..next }));
+        assert!(!follows_service(&next, &Unit { position: 5, ..first }));
+        next.proof.origin.accepted_daa += 1;
+        assert!(!follows_service(&first, &next));
     }
 
     #[test]
