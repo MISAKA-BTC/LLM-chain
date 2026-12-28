@@ -24,6 +24,26 @@ const REQUIRED: &[u8] = b"palw/activation-history/required";
 const NETWORK_KEY: &[u8] = b"palw/activation-history/1";
 const KEY: &[u8] = b"mainnet/activation-history/1";
 
+// Keep the exact prepared history, including absent keys. A changed
+// history can be a valid upgrade for the next Factory but must not let
+// this one publish or retire generations under an older contract. Other
+// props (notably the GC2 import journal) must remain free to advance.
+const RELEASE_KEYS: [&[u8]; 3] = [KEY, NETWORK_KEY, REQUIRED];
+
+#[derive(Clone)]
+pub(super) struct ReleaseHistory([Option<Vec<u8>>; 3]);
+
+impl ReleaseHistory {
+    pub(super) fn check(&self, metadata: &MultiConsensusMetadata) -> StoreResult<()> {
+        if RELEASE_KEYS.into_iter().zip(&self.0).any(|(key, expected)| metadata.props.get(key) != expected.as_ref()) {
+            return Err(StoreError::DataInconsistency(
+                "activation history changed after startup; reopen with the matching release before generation management".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 fn invalid(reason: impl ToString) -> StoreError {
     StoreError::DataInconsistency(format!(
         "PALW startup history: {}. Restore the matching release and activation file",
@@ -221,6 +241,18 @@ pub(super) fn pending(
 }
 
 impl MultiConsensusManagementStore {
+    /// Freeze only after the last startup write. Check the durable image
+    /// under the same lock used by all handles, not the startup cache.
+    pub(super) fn bind_release_history(&mut self, config: &Config) -> StoreResult<()> {
+        let _generation = self.generation_guard();
+        let metadata = self.writer_metadata()?;
+        if pending(&metadata, config, None)?.is_some() {
+            return Err(invalid("factory requires a prepared activation history"));
+        }
+        self.release_history = Some(ReleaseHistory(RELEASE_KEYS.map(|key| metadata.props.get(key).cloned())));
+        Ok(())
+    }
+
     /// A factory can outlive the preflight which constructed it. Compare
     /// against the durable image again before opening or switching owners.
     pub(super) fn require_history(&self, config: &Config, db: Option<&Arc<DB>>) -> StoreResult<()> {
@@ -437,6 +469,78 @@ mod tests {
             assert!(before == store.readable_metadata().unwrap());
             store.require_history(&config, Some(&open(&dir))).unwrap();
         }
+    }
+
+    #[test]
+    fn changed_release_blocks_first_publication_and_staging_even_through_a_clone() {
+        let config = devnet();
+        let temp = kaspa_database::utils::get_kaspa_tempdir();
+        let root = temp.path().join("consensus");
+        let db = open(&temp.path().join("meta"));
+        let mut store = MultiConsensusManagementStore::new(db.clone());
+        let other = MultiConsensusManagementStore::open_existing(db);
+        assert!(store.bind_release_history(&config).is_err());
+        store.prepare_writable_for_startup(&root, &config, None, |_| Ok(())).unwrap();
+        store.bind_release_history(&config).unwrap();
+        let mut writer = store.clone();
+        let ConsensusEntryType::New(entry) = store.select_active_entry(Some(&root)).unwrap() else { panic!() };
+        let original = other.writer_metadata().unwrap();
+        let mut changed = original.clone();
+        *changed.props.get_mut(NETWORK_KEY).unwrap().last_mut().unwrap() ^= 1;
+        assert!(writer.persist_metadata(&changed).is_err());
+        assert!(other.writer_metadata().unwrap() == original);
+        other.persist_metadata(&changed).unwrap();
+        assert!(writer.save_new_active_consensus(entry.clone()).is_err());
+        assert!(other.writer_metadata().unwrap() == changed);
+        assert!(!other.entries.has(entry.key.into()).unwrap());
+        other.persist_metadata(&original).unwrap();
+        writer.save_new_active_consensus(entry).unwrap();
+        let active = other.writer_metadata().unwrap();
+        for key in RELEASE_KEYS {
+            let mut changed = active.clone();
+            if changed.props.remove(key).is_none() {
+                changed.props.insert(key.to_vec(), vec![1]);
+            }
+            other.persist_metadata(&changed).unwrap();
+            assert!(store.new_staging_consensus_entry().is_err());
+            assert!(writer.set_is_archival_node(true).is_err());
+            assert!(other.writer_metadata().unwrap() == changed);
+        }
+        other.persist_metadata(&active).unwrap();
+        let stage = store.new_staging_consensus_entry().unwrap();
+        assert_eq!(stage.key, active.max_key_used + 1);
+    }
+
+    #[test]
+    fn release_binding_preserves_import_progress_but_refuses_history_drift_during_cancel() {
+        let temp = kaspa_database::utils::get_kaspa_tempdir();
+        let factory = super::super::g14_orphan_dir_tests::cleanup_factory(temp.path());
+        let mut owner = factory.management_store.write();
+        let other = MultiConsensusManagementStore::open_existing(owner.db.clone());
+        let ConsensusEntryType::New(active) = owner.active_consensus_entry().unwrap() else { panic!() };
+        fs::create_dir_all(factory.db_root_dir.join(&active.directory_name)).unwrap();
+        owner.save_new_active_consensus(active).unwrap();
+        let stage = owner.new_staging_consensus_entry().unwrap();
+        let dir = factory.db_root_dir.join(&stage.directory_name);
+        fs::create_dir_all(&dir).unwrap();
+        let evidence = dir.join("retained");
+        fs::write(&evidence, b"pending").unwrap();
+        let mut pending = other.writer_metadata().unwrap();
+        pending.props.insert(gc2_recovery::PENDING.to_vec(), vec![1]);
+        other.persist_metadata(&pending).unwrap();
+        assert!(owner.writer_metadata().unwrap() == pending);
+        pending.props.remove(gc2_recovery::PENDING);
+        let mut changed = pending.clone();
+        changed.props.insert(REQUIRED.to_vec(), vec![2]);
+        other.persist_metadata(&changed).unwrap();
+        drop(owner);
+        assert!(factory.remove_unused_generations(false).is_err());
+        assert!(other.writer_metadata().unwrap() == changed);
+        assert_eq!(fs::read(&evidence).unwrap(), b"pending");
+        other.persist_metadata(&pending).unwrap();
+        factory.remove_unused_generations(false).unwrap();
+        assert!(!dir.exists());
+        assert!(other.writer_metadata().unwrap().staging_consensus_key.is_none());
     }
 
     #[test]

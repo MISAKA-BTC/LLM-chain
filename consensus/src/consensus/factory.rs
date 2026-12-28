@@ -112,6 +112,9 @@ pub struct MultiConsensusManagementStore {
     db: Arc<DB>,
     entries: CachedDbAccess<U64Key, ConsensusEntry>,
     metadata: CachedDbItem<MultiConsensusMetadata>,
+    // Only the initialized Factory and its controllers are bound. An
+    // independent startup must still be able to append an approved cut.
+    release_history: Option<mainnet_history::ReleaseHistory>,
 }
 
 impl MultiConsensusMetadata {
@@ -182,6 +185,7 @@ impl MultiConsensusManagementStore {
             db: db.clone(),
             entries: CachedDbAccess::new(db.clone(), CachePolicy::Empty, DatabaseStorePrefixes::ConsensusEntries.into()),
             metadata: CachedDbItem::new(db, DatabaseStorePrefixes::MultiConsensusMetadata.into()),
+            release_history: None,
         }
     }
 
@@ -203,6 +207,9 @@ impl MultiConsensusManagementStore {
         {
             return Err(StoreError::DataInconsistency("inconsistent consensus management record".into()));
         }
+        if let Some(history) = &self.release_history {
+            history.check(&meta)?;
+        }
         Ok(Some((meta, raw)))
     }
 
@@ -219,6 +226,9 @@ impl MultiConsensusManagementStore {
     }
 
     fn persist_metadata(&self, metadata: &MultiConsensusMetadata) -> StoreResult<()> {
+        if let Some(history) = &self.release_history {
+            history.check(metadata)?;
+        }
         let mut batch = WriteBatch::default();
         self.metadata.stage_write(BatchDbWriter::new(&mut batch), metadata)?;
         self.write_generation_batch(batch)
@@ -871,6 +881,7 @@ impl Factory {
         if management_store.prepare_writable_for_startup(&db_root_dir, &config, wal_dir.as_deref(), |_| Ok(()))? {
             kaspa_core::info!("Consensus management metadata upgraded to v{LATEST_DB_VERSION}. Retain the stopped pre-upgrade backup and the latest independent signature and exposure journals.");
         }
+        management_store.bind_release_history(&config)?;
         drop(_opening);
         let management_store = Arc::new(RwLock::new(management_store));
         Ok(Self {
@@ -1606,7 +1617,7 @@ mod g14_orphan_dir_tests {
         assert_eq!(fs::read(active_dir.join("claim")).unwrap(), b"pending");
     }
 
-    fn cleanup_factory(temp: &std::path::Path) -> Factory {
+    pub(super) fn cleanup_factory(temp: &std::path::Path) -> Factory {
         use kaspa_database::prelude::ConnBuilder;
         let db = ConnBuilder::default().with_files_limit(16).with_db_path(temp.join("management")).build().unwrap();
         let (tx, _rx) = async_channel::unbounded();
