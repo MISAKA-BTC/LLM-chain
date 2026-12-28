@@ -761,6 +761,8 @@ pub(crate) fn create_core_with_runtime_inner(
             .unwrap_or_else(|error| panic!("could not start configured public Court worker: {error}"))
     });
     let tb1_holder = args.palw_tb1_holder_dir.as_ref().map(|dir| {
+        crate::palw_tb1_holder::resident_preflight::inspect(args, &config.params, Path::new(dir))
+            .unwrap_or_else(|error| panic!("resident mining preflight failed: {error}"));
         crate::palw_tb1_holder::ConfiguredHolder::open(&config.params, std::path::Path::new(dir))
             .unwrap_or_else(|error| panic!("could not start configured TB1 holder: {error}"))
     });

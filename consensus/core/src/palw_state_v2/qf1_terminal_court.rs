@@ -413,6 +413,8 @@ pub(super) fn expire_deferred_awards(
 }
 
 mod minimal_expiry;
+mod award_inventory;
+use award_inventory::OriginalPage;
 pub(super) use minimal_expiry::{sweep_minimal_deferred_awards, pinned_minimal_award_reservations};
 
 /// Release and terminal disposition share the existing native budget journal.
@@ -497,14 +499,15 @@ const SUPPLIER_FUNDING: &[u8;8] = b"G14SFND2";
 const SUPPLIER_DEFAULT_DUE: &[u8;8] = b"G14SDUE2";
 const SUPPLIER_DEFAULT: &[u8;8] = b"G14SDEF2";
 impl PalwStateCarriageV2 {
-    /// A resident snapshot without any unclocked receipts needs no
-    /// additional state materialization for legacy source collection.
+    /// Include the separate financial owner even when all Court rows have
+    /// clocks. A released heavy payload can leave an award outstanding.
     pub fn qf1_needs_legacy_scan_v1(&self) -> std::io::Result<bool> {
         let Some(route) = &self.kernel_route else { return Ok(false) };
         for ((_, key), _) in route.aux.range((TABLE, vec![b'R'])..(TABLE, vec![b'S'])) {
             let id = Hash64::try_from_slice(&key[1..]).map_err(|_| std::io::ErrorKind::InvalidData)?;
             if !route.aux.contains_key(&(TABLE,public_key(CLOCKS,id)))
-                || !route.aux.contains_key(&(TABLE,public_key(SOURCE_CLOSE,id))) {
+                || !route.aux.contains_key(&(TABLE,public_key(SOURCE_CLOSE,id)))
+                || award_inventory::may_need_source(route, id) {
                 return Ok(true);
             }
         }
@@ -2346,14 +2349,14 @@ impl PalwChainStateV2 {
 
     /// Page over receipt rows, including before the associated PANEL draw exists.
     pub fn qf1_live_original_page(&self, after: Option<Hash64>) -> std::io::Result<(Vec<(Hash64, Hash64)>, Option<Hash64>)> {
-        self.qf1_original_page(after, false)
+        self.qf1_original_page(after, OriginalPage::Live)
     }
 
     pub fn qf1_retained_original_page(&self, after: Option<Hash64>) -> std::io::Result<(Vec<(Hash64, Hash64)>, Option<Hash64>)> {
-        self.qf1_original_page(after, true)
+        self.qf1_original_page(after, OriginalPage::Retained)
     }
 
-    fn qf1_original_page(&self, after: Option<Hash64>, retention: bool) -> std::io::Result<(Vec<(Hash64, Hash64)>, Option<Hash64>)> {
+    fn qf1_original_page(&self, after: Option<Hash64>, scope: OriginalPage) -> std::io::Result<(Vec<(Hash64, Hash64)>, Option<Hash64>)> {
         use std::ops::Bound::{Excluded, Included};
         let Some(route) = self.kernel_route.as_ref() else { return Ok((Vec::new(), None)) };
         let daa = self.last_point().ok_or(std::io::ErrorKind::InvalidData)?.daa_score;
@@ -2364,8 +2367,11 @@ impl PalwChainStateV2 {
         for ((_, key), bytes) in rows.by_ref().take(64) {
             let claim = Hash64::from_bytes(key[1..].try_into().map_err(|_| std::io::ErrorKind::InvalidData)?);
             let (block, deadline): (Hash64, u64) = borsh::from_slice(bytes)?;
-            let available = if retention {
+            let available = if scope == OriginalPage::Award {
+                self.qf1_award_source_pending(claim)?
+            } else if scope != OriginalPage::Live {
                 self.qf1_material_required_at_tip(claim)? || self.qf1_has_source_body(block)
+                    || (scope == OriginalPage::Inventory && self.qf1_award_source_pending(claim)?)
             } else {
                 let end = if self.qf1_split_open(claim) { self.qf1_hard_end(claim) } else { self.qf1_filing_end(claim) };
                 // Discovery must retain a Fast Original through preparation,

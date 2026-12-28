@@ -1134,6 +1134,11 @@ impl Exchange {
         if params.palw_fast_final600.is_some() && policy.is_none() {
             return Err(invalid("FastFinal600 requires a verified signed autonomous operation policy before activation"));
         }
+        if let Some(worker) = &self.resident_mining {
+            let fees = self.fees.as_ref().filter(|fees| fees.resident_mining_policies.contains(&worker.id()))
+                .ok_or_else(|| invalid("resident publication lacks its exact approved group fee policy"))?;
+            worker.check_successor_payer(&fees.payer.verification_key)?;
+        }
         if let Some(policy) = policy { policy.check_configured(params)?; }
         if let Some(policy) = self.fees.as_ref().and_then(|fees|fees.minimal_payments.as_ref()) { policy.check_params(params)?; }
         Ok(())
