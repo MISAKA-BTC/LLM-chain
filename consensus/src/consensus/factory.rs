@@ -152,22 +152,27 @@ impl MultiConsensusManagementStore {
                 return Err(StoreError::DataInconsistency("missing metadata for registered generations".into()));
             }
             if let Some(root) = root {
-                let unavailable = |error: std::io::Error| StoreError::LocalResourceUnavailable(error.to_string());
-                match fs::read_dir(root) {
-                    Ok(entries) => {
-                        for entry in entries {
-                            if entry.map_err(unavailable)?.file_name().to_string_lossy().starts_with("consensus-") {
-                                return Err(StoreError::DataInconsistency("missing metadata for existing consensus directory".into()));
-                            }
-                        }
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-                    Err(error) => return Err(unavailable(error)),
-                }
+                Self::check_empty_root(root)?;
             }
             store.persist_metadata(&MultiConsensusMetadata::default())?;
         }
         Ok(store)
+    }
+
+    fn check_empty_root(root: &std::path::Path) -> StoreResult<()> {
+        let unavailable = |error: std::io::Error| StoreError::LocalResourceUnavailable(error.to_string());
+        match fs::read_dir(root) {
+            Ok(entries) => {
+                for entry in entries {
+                    if entry.map_err(unavailable)?.file_name().to_string_lossy().starts_with("consensus-") {
+                        return Err(StoreError::DataInconsistency("existing consensus directory without a registered active generation".into()));
+                    }
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(unavailable(error)),
+        }
+        Ok(())
     }
 
     /// Read an existing management database without initializing missing metadata.
@@ -794,6 +799,27 @@ impl Factory {
         wal_dir: Option<PathBuf>,
         cache_budget: Option<usize>,
     ) -> Self {
+        Self::try_new(
+            management_db, config, db_root_dir, db_parallelism, notification_root, counters,
+            tx_script_cache_counters, fd_budget, mining_rules, rocksdb_preset, wal_dir, cache_budget,
+        ).expect("cannot validate consensus startup or prepare database writer")
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn try_new(
+        management_db: Arc<DB>,
+        config: &Config,
+        db_root_dir: PathBuf,
+        db_parallelism: usize,
+        notification_root: Arc<ConsensusNotificationRoot>,
+        counters: Arc<ProcessingCounters>,
+        tx_script_cache_counters: Arc<TxScriptCacheCounters>,
+        fd_budget: i32,
+        mining_rules: Arc<MiningRules>,
+        rocksdb_preset: RocksDbPreset,
+        wal_dir: Option<PathBuf>,
+        cache_budget: Option<usize>,
+    ) -> StoreResult<Self> {
         assert!(fd_budget > 0, "fd_budget has to be positive");
         let mut config = config.clone();
         // kaspa-pq (audit L-01): bake the genesis premine (15B KAS single-key ML-DSA-87
@@ -834,19 +860,19 @@ impl Factory {
         rocksdb_preset: RocksDbPreset,
         wal_dir: Option<PathBuf>,
         cache_budget: Option<usize>,
-    ) -> Self {
+    ) -> StoreResult<Self> {
         assert!(fd_budget > 0, "fd_budget has to be positive");
         config.process_genesis = false;
         let generations = Generations::shared(&management_db);
-        let mut management_store = MultiConsensusManagementStore::open_for_startup(management_db, &db_root_dir)
-            .expect("cannot validate consensus management inventory");
-        // The daemon is not the only caller. Guard direct Factory users before
-        // archival metadata, generation cleanup or any consensus writer starts.
-        management_store
-            .prepare_writable_for_startup(&db_root_dir, config.genesis.hash, wal_dir.as_deref(), |_| Ok(()))
-            .expect("cannot validate active genesis and prepare consensus database writer version");
+        let _opening = generations.opening.try_lock()
+            .ok_or_else(|| StoreError::LocalResourceUnavailable("generation open in progress".into()))?;
+        let mut management_store = MultiConsensusManagementStore::open_for_startup(management_db, &db_root_dir)?;
+        if management_store.prepare_writable_for_startup(&db_root_dir, &config, wal_dir.as_deref(), |_| Ok(()))? {
+            kaspa_core::info!("Consensus management metadata upgraded to v{LATEST_DB_VERSION}. Retain the stopped pre-upgrade backup and the latest independent signature and exposure journals.");
+        }
+        drop(_opening);
         let management_store = Arc::new(RwLock::new(management_store));
-        Self {
+        Ok(Self {
             management_store,
             config,
             db_root_dir,
@@ -863,7 +889,7 @@ impl Factory {
             generations,
             #[cfg(test)]
             retained_fixture_clock_v1: None,
-        }
+        })
         // The active open owns mode publication and inactive cleanup. A
         // completed version write alone does not validate the active DB.
     }

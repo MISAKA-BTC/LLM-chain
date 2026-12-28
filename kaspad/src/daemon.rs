@@ -1059,7 +1059,7 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
             exit(1);
         }
         let upgraded = management
-            .prepare_writable_for_startup(&consensus_db_dir, config.genesis.hash, wal_dir.as_deref(), |previously_archival| {
+            .prepare_writable_for_startup(&consensus_db_dir, &config, wal_dir.as_deref(), |previously_archival| {
                 if previously_archival && !config.is_archival {
                     get_user_approval_or_exit(
                         "--archival is set to false although the node was previously archival. Proceeding may delete archived data. Do you confirm? (y/n)",
@@ -1141,7 +1141,7 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
     // Use `num_cpus` background threads for the consensus database as recommended by rocksdb
     let mining_rules = Arc::new(MiningRules::default());
     let consensus_db_parallelism = num_cpus::get();
-    let consensus_factory = Arc::new(ConsensusFactory::new(
+    let consensus_factory = Arc::new(ConsensusFactory::try_new(
         meta_db.clone(),
         &config,
         consensus_db_dir,
@@ -1154,7 +1154,10 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
         rocksdb_preset,
         wal_dir.clone(),
         cache_budget,
-    ));
+    ).unwrap_or_else(|error| {
+        eprintln!("Cannot admit consensus writer: {error}. Verify the active DB, genesis and network. No reset was attempted.");
+        exit(1);
+    }));
     // G14 capacity lane: reclaim before use — obsolete consensus dirs, abandoned temp files, old log
     // archives — and the meta DB's WAL fsync on entering the low-space pause.
     if let Some(budget) = &storage_budget {

@@ -119,8 +119,12 @@ fn seed_active_genesis(root: &Path, genesis: &GenesisBlock, wal_dir: Option<Path
 }
 
 fn factory_for_version_test(db: Arc<DB>, root: PathBuf) -> Factory {
+    try_factory_for_version_test(db, root).expect("factory startup refused")
+}
+
+fn try_factory_for_version_test(db: Arc<DB>, root: PathBuf) -> Result<Factory, StoreError> {
     let (tx, _rx) = async_channel::unbounded();
-    Factory::new(
+    Factory::try_new(
         db,
         &Config::new(kaspa_consensus_core::config::params::DEVNET_PARAMS),
         root,
@@ -134,6 +138,67 @@ fn factory_for_version_test(db: Arc<DB>, root: PathBuf) -> Factory {
         None,
         None,
     )
+}
+
+#[test]
+fn startup_rejects_missing_wrong_or_corrupt_active_genesis_without_changing_a_management_byte() {
+    for version in [8, 9, 10, 11] {
+        let temp = kaspa_database::utils::get_kaspa_tempdir();
+        let root = temp.path().join("generations");
+        let db = ConnBuilder::default().with_files_limit(16).with_db_path(temp.path().join("management")).build().unwrap();
+        seed_v8_inventory(&db);
+        set_fixture_version(&db, version);
+        let before = raw_management_rows(&db);
+        let rejected = || {
+            assert!(try_factory_for_version_test(db.clone(), root.clone()).is_err());
+            assert_eq!(raw_management_rows(&db), before);
+        };
+        rejected();
+        assert!(!root.exists());
+        seed_active_genesis(&root, &SIMNET_GENESIS, None);
+        rejected();
+        let dir = root.join("consensus-002");
+        fs::rename(&dir, root.join("other-network")).unwrap();
+        seed_active_genesis(&root, &DEVNET_GENESIS, None);
+        let hash = kaspa_consensus_core::config::params::DEVNET_PARAMS.genesis.hash;
+        let key = DbKey::new(DatabaseStorePrefixes::CompressedHeaders.as_ref(), hash);
+        let edit = |value: &[u8]| {
+            let active = ConnBuilder::default().with_files_limit(16).with_db_path(dir.clone()).build().unwrap();
+            let old = active.get(key.as_ref()).unwrap().unwrap();
+            active.put(key.as_ref(), value).unwrap();
+            old
+        };
+        let raw = edit(&[0xff]);
+        rejected();
+        edit(&raw);
+        let mut expected = before;
+        let bytes = expected.get_mut(&metadata_key()).unwrap();
+        let end = bytes.len();
+        bytes[end - 4..].copy_from_slice(&LATEST_DB_VERSION.to_le_bytes());
+        for _ in 0..2 {
+            drop(factory_for_version_test(db.clone(), root.clone()));
+            assert_eq!(raw_management_rows(&db), expected);
+        }
+    }
+}
+
+#[test]
+fn interrupted_legacy_recovery_requires_its_original_owner_before_upgrade() {
+    for version in [8, 9, 10] {
+        let temp = kaspa_database::utils::get_kaspa_tempdir();
+        let root = temp.path().join("generations");
+        let db = ConnBuilder::default().with_files_limit(16).with_db_path(temp.path().join("management")).build().unwrap();
+        let mut seed = seed_v8_inventory(&db);
+        seed.version = version;
+        seed_active_genesis(&root, &DEVNET_GENESIS, None);
+        let mut mismatched = 2u64.to_le_bytes().to_vec();
+        mismatched.extend_from_slice(&[b'f'; 64]);
+        seed.props.insert(b"gc2/recovery/pending/v1".to_vec(), mismatched);
+        db.put(metadata_key(), bincode::serialize(&seed).unwrap()).unwrap();
+        let before = raw_management_rows(&db);
+        assert!(try_factory_for_version_test(db.clone(), root.clone()).is_err());
+        assert_eq!(raw_management_rows(&db), before);
+    }
 }
 
 #[test]
@@ -270,17 +335,17 @@ fn v11_startup_verifies_active_genesis_and_archival_consent_before_relabeling() 
         let no_consent = |_: bool| -> Result<(), StoreError> {
             panic!("invalid active generation must fail before asking for approval")
         };
-        assert!(store.prepare_writable_for_startup(&root, DEVNET_GENESIS.hash, None, no_consent).is_err());
+        assert!(store.prepare_writable_for_startup(&root, &Config::new(kaspa_consensus_core::config::params::DEVNET_PARAMS), None, no_consent).is_err());
         assert!(!root.join("consensus-002").exists());
         assert_eq!(raw_management_rows(&db), before);
 
         let wal = (version == 9).then(|| temp.path().join("wal"));
         seed_active_genesis(&root, &DEVNET_GENESIS, wal.clone());
-        assert!(store.prepare_writable_for_startup(&root, SIMNET_GENESIS.hash, wal.as_deref(), no_consent).is_err());
+        assert!(store.prepare_writable_for_startup(&root, &Config::new(kaspa_consensus_core::config::params::SIMNET_PARAMS), wal.as_deref(), no_consent).is_err());
         assert_eq!(raw_management_rows(&db), before);
 
         let mut asked = false;
-        let refused = store.prepare_writable_for_startup(&root, DEVNET_GENESIS.hash, wal.as_deref(), |archival| {
+        let refused = store.prepare_writable_for_startup(&root, &Config::new(kaspa_consensus_core::config::params::DEVNET_PARAMS), wal.as_deref(), |archival| {
             assert!(archival);
             asked = true;
             assert_eq!(raw_management_rows(&db), before);
@@ -296,7 +361,7 @@ fn v11_startup_verifies_active_genesis_and_archival_consent_before_relabeling() 
         let mut store = MultiConsensusManagementStore::open_for_startup(db.clone(), &root).unwrap();
         let mut approved = false;
         let upgraded = store
-            .prepare_writable_for_startup(&root, DEVNET_GENESIS.hash, wal.as_deref(), |archival| {
+            .prepare_writable_for_startup(&root, &Config::new(kaspa_consensus_core::config::params::DEVNET_PARAMS), wal.as_deref(), |archival| {
                 assert!(archival);
                 assert_eq!(raw_management_rows(&db), before);
                 approved = true;
@@ -324,7 +389,7 @@ fn v11_startup_rechecks_management_sequence_after_archival_consent() {
     let before = raw_management_rows(&db);
     let mut store = MultiConsensusManagementStore::open_for_startup(db.clone(), &root).unwrap();
     let mut asked = false;
-    let result = store.prepare_writable_for_startup(&root, DEVNET_GENESIS.hash, None, |archival| {
+    let result = store.prepare_writable_for_startup(&root, &Config::new(kaspa_consensus_core::config::params::DEVNET_PARAMS), None, |archival| {
         assert!(archival);
         asked = true;
         // Even an intervening change back to the old bytes invalidates the observation.
@@ -334,7 +399,7 @@ fn v11_startup_rechecks_management_sequence_after_archival_consent() {
     });
     assert!(asked && result.is_err());
     assert_eq!(raw_management_rows(&db), before);
-    assert!(store.prepare_writable_for_startup(&root, DEVNET_GENESIS.hash, None, |_| Ok(())).unwrap());
+    assert!(store.prepare_writable_for_startup(&root, &Config::new(kaspa_consensus_core::config::params::DEVNET_PARAMS), None, |_| Ok(())).unwrap());
 }
 
 #[test]
@@ -352,14 +417,14 @@ fn v11_legacy_upgrade_preserves_unowned_generation_and_rechecks_after_approval()
     db.delete(key.as_ref()).unwrap();
     let mut store = MultiConsensusManagementStore::open_for_startup(db.clone(), &root).unwrap();
     let before = raw_management_rows(&db);
-    assert!(store.prepare_writable_for_startup(&root, DEVNET_GENESIS.hash, None, |_| panic!("missing owner")).is_err());
+    assert!(store.prepare_writable_for_startup(&root, &Config::new(kaspa_consensus_core::config::params::DEVNET_PARAMS), None, |_| panic!("missing owner")).is_err());
     assert_eq!(raw_management_rows(&db), before);
     assert_eq!(fs::read(old.join("retained")).unwrap(), b"unknown history");
     db.put(key.as_ref(), row).unwrap();
     let before = raw_management_rows(&db);
     let active = root.join("consensus-002");
     let saved = temp.path().join("saved");
-    let result = store.prepare_writable_for_startup(&root, DEVNET_GENESIS.hash, None, |_| {
+    let result = store.prepare_writable_for_startup(&root, &Config::new(kaspa_consensus_core::config::params::DEVNET_PARAMS), None, |_| {
         fs::rename(&active, &saved).unwrap();
         seed_active_genesis(&root, &SIMNET_GENESIS, None);
         Ok(())
@@ -475,7 +540,7 @@ fn v11_upgrade_interruption_and_factory_retry_preserve_every_generation_and_prop
         let mut store = MultiConsensusManagementStore::open_for_startup(db, &path.join("generations")).unwrap();
         assert!(store.should_upgrade().unwrap());
         if std::env::var_os(PHASE).is_some() {
-            assert!(store.prepare_writable_for_startup(&path.join("generations"), DEVNET_GENESIS.hash, None, |_| Ok(())).unwrap());
+            assert!(store.prepare_writable_for_startup(&path.join("generations"), &Config::new(kaspa_consensus_core::config::params::DEVNET_PARAMS), None, |_| Ok(())).unwrap());
         }
         // No database drop, clean close or explicit flush outside the real gate.
         std::process::exit(42);

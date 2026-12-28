@@ -2,7 +2,6 @@
 //! the management writer fence can be advanced, including direct Factory use.
 use super::*;
 use crate::model::stores::headers::{DbHeadersStore, HeaderStoreReader};
-use kaspa_consensus_core::BlockHash;
 use std::path::Path;
 
 fn unavailable(error: impl std::fmt::Display) -> StoreError {
@@ -40,7 +39,7 @@ impl MultiConsensusManagementStore {
     pub fn prepare_writable_for_startup(
         &mut self,
         root: &Path,
-        genesis: BlockHash,
+        config: &Config,
         wal_dir: Option<&Path>,
         approve: impl FnOnce(bool) -> StoreResult<()>,
     ) -> StoreResult<bool> {
@@ -50,9 +49,21 @@ impl MultiConsensusManagementStore {
         self.validate_inventory_for_open(&metadata, metadata.version == LATEST_DB_VERSION)?;
         let inspect = || -> StoreResult<()> {
             self.check_registered_directories(root)?;
-            if let Some(active) = metadata.current_consensus_key {
-                let name = self.checked_entry(active)?.directory_name;
-                inspect_genesis(&root.join(&name), wal_dir, genesis)?;
+            let active = if let Some(key) = metadata.current_consensus_key {
+                let name = self.checked_entry(key)?.directory_name;
+                Some(inspect_genesis(&root.join(name), wal_dir, config)?)
+            } else {
+                if !metadata.recovery_owns_generation() {
+                    if metadata.staging_consensus_key.is_some() {
+                        return Err(StoreError::DataInconsistency("no active generation for staging inventory".into()));
+                    }
+                    Self::check_empty_root(root)?;
+                }
+                None
+            };
+            if metadata.version < LATEST_DB_VERSION && metadata.recovery_owns_generation() {
+                gc2_recovery::preflight_upgrade(&metadata, active.as_deref(), config, root, wal_dir.is_some())
+                    .map_err(|e| StoreError::LocalResourceUnavailable(format!("cannot admit GC2 recovery upgrade: {e}")))?;
             }
             Ok(())
         };
@@ -72,16 +83,20 @@ impl MultiConsensusManagementStore {
     }
 }
 
-fn inspect_genesis(dir: &Path, wal: Option<&Path>, expected: BlockHash) -> StoreResult<()> {
+fn inspect_genesis(dir: &Path, wal: Option<&Path>, config: &Config) -> StoreResult<Arc<DB>> {
     let db = gc2_recovery::read_local_with_wal(dir, wal).map_err(|error| match error.kind() {
         std::io::ErrorKind::InvalidData => StoreError::DataInconsistency(error.to_string()),
         _ => unavailable(error),
     })?;
-    let headers = DbHeadersStore::new(db, CachePolicy::Empty, CachePolicy::Empty);
+    let expected = config.genesis.hash;
+    let headers = DbHeadersStore::new(db.clone(), CachePolicy::Empty, CachePolicy::Empty);
     let header = headers.get_header(expected)?;
     header.check_gc2_extension_shape().map_err(|error| StoreError::DataInconsistency(error.to_string()))?;
-    if header.hash != expected || kaspa_consensus_core::hashing::header::hash(&header) != expected {
+    if header.hash != expected
+        || kaspa_consensus_core::hashing::header::hash(&header) != expected
+        || header.as_ref() != &kaspa_consensus_core::header::Header::from(&config.genesis)
+    {
         return Err(StoreError::DataInconsistency("active generation genesis mismatch".into()));
     }
-    Ok(())
+    Ok(db)
 }

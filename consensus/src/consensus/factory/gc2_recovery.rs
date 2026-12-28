@@ -133,6 +133,44 @@ pub(super) fn retired_owner(meta: &MultiConsensusMetadata) -> StoreResult<Option
     Ok(Some(key))
 }
 
+// Before upgrading an interrupted transfer, require its original owners
+// and a usable local adoption. Do not resume or discard any pages here.
+pub(super) fn preflight_upgrade(
+    meta: &MultiConsensusMetadata, active: Option<&DB>, config: &Config,
+    root: &std::path::Path, external_wal: bool,
+) -> io::Result<()> {
+    checking(meta).map_err(availability::completed)?;
+    retired_owner(meta).map_err(availability::completed)?;
+    if meta.props.get(DISCARD).is_some_and(|record| {
+        meta.props.get(PENDING) != Some(record) || meta.props.contains_key(RETIRING)
+    }) {
+        return Err(invalid("invalid GC2 discard intent"));
+    }
+    if let Some(token) = meta.props.get(PENDING) {
+        let key = meta.staging_consensus_key.ok_or_else(|| invalid("recovery intent without staging owner"))?;
+        if key != meta.max_key_used || meta.current_consensus_key.is_some_and(|prior| prior >= key)
+            || !valid_intent(key, token) {
+            return Err(invalid("invalid GC2 pending generation"));
+        }
+    }
+    if let Some(token) = meta.props.get(VERIFIED) {
+        let key = meta.current_consensus_key.ok_or_else(|| invalid("missing verified GC2 owner"))?;
+        if !valid_intent(key, token) || token.len() <= 72 {
+            return Err(invalid("invalid verified GC2 generation"));
+        }
+        bind_checked(active.ok_or_else(|| invalid("missing active GC2 database"))?, token)?;
+    }
+    let (profile, generation) = config.params.isolated_gc2_profile()
+        .and_then(|p| configured(p).map(|g| (p, g)))
+        .ok_or_else(|| invalid("GC2 recovery requires independently adopted generation before upgrade"))?;
+    if config.is_archival || external_wal {
+        return Err(invalid("GC2 portable import requires pruning and generation-local WAL"));
+    }
+    generation.check_config(&config.params, profile)?;
+    generation.check_destination(root)?;
+    freshness::ready(&config.params, true)
+}
+
 // The management writer rereads durable metadata and syncs the WAL
 // before returning it. A failed sync can have committed either image.
 // No change to another property, owner or version may be overwritten.

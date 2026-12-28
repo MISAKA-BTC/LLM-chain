@@ -251,6 +251,125 @@ fn startup_history_distinguishes_fresh_staging_missing_active_and_store_refusal(
     }
 }
 
+struct Gc2SyncPhaseV1 {
+    phase: &'static str,
+    resume: &'static str,
+    history: Option<kaspa_consensus_core::errors::consensus::HistoryReadV1>,
+    reason: Option<String>,
+}
+
+fn gc2_sync_phase_v1(
+    clock: std::io::Result<()>, paused: bool, importing: bool, materials_held: bool, unpublished: bool,
+    publication: impl FnOnce() -> std::io::Result<Option<BlockHash>>,
+    checkpoint: impl FnOnce() -> std::io::Result<()>,
+) -> Gc2SyncPhaseV1 {
+    use kaspa_consensus_core::errors::consensus::HistoryReadV1 as H;
+    let status = |phase, resume, history, reason| Gc2SyncPhaseV1 { phase, resume, history, reason };
+    if let Err(error) = clock {
+        return status("checkpointHold", "independentlyAdoptFreshCheckpoint", None, Some(error.to_string()));
+    }
+    if paused {
+        return status("storageHold", "restoreStorageHeadroom", Some(H::Storage), Some("storage writer paused".into()));
+    }
+    if importing {
+        return status("importing", "resumeSamePruningPoint", None, None);
+    }
+    // Both recovery modes validate the captured publication first. Only a
+    // valid publication has a selected tip against which to open a pinned
+    // checkpoint. The caller rejects any change to the observation below.
+    let check = publication().and_then(|tip| {
+        if tip.is_some() { checkpoint()?; }
+        Ok(tip)
+    });
+    match check {
+        Err(error) => {
+            let kind = VirtualStateProcessor::history_read_kind_v1(&error);
+            let (phase, resume) = match kind {
+                H::Memory => ("memoryHold", "restoreMemoryHeadroom"),
+                H::Storage => ("storageHold", "restoreStorageHeadroom"),
+                H::InvalidData => ("invalidDataHold", "inspectRejectedSelectedHistory"),
+                _ => ("historyHold", "restoreAuthenticatedSelectedHistory"),
+            };
+            status(phase, resume, Some(kind), Some(error.to_string()))
+        }
+        Ok(_) if materials_held => status("materialHold", "recheckSelectedCourtSources", None,
+            Some("selected Court sources require verification or retrieval".into())),
+        Ok(_) if unpublished => status("publicationHold", "awaitVerifiedCreditPublication", None,
+            Some("GC2 observations await virtual publication".into())),
+        Ok(None) => status("beforePublication", "replayFromAuditedPredecessor", None, None),
+        Ok(Some(_)) => status("published", "none", None, None),
+    }
+}
+
+fn gc2_sync_observation_guard_v1(
+    version: u64, observed: u64, unchanged: impl FnOnce() -> std::io::Result<bool>,
+) -> std::io::Result<()> {
+    use kaspa_consensus_core::errors::consensus::HistoryReadV1;
+    if version != observed || !unchanged()? {
+        return Err(ConsensusError::History(HistoryReadV1::GenerationChanged,
+            "GC2 sync generation changed during observation".into()).into_history_io_v1());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn gc2_sync_sidecar_obeys_activation_and_import_before_checkpoint_mode() {
+    use crate::model::stores::gc2_bootstrap::recovery::checked_publication;
+    use kaspa_consensus_core::errors::consensus::HistoryReadV1 as H;
+    use std::io::ErrorKind;
+    let cut = 40u64;
+    let tip = BlockHash::from_u64_word(23);
+    for pinned in [false, true] {
+        let observe = |daa: u64, importing: bool, sidecar: Option<BlockHash>, on_branch: bool| {
+            gc2_sync_phase_v1(Ok(()), false, importing, false, false,
+                || checked_publication((daa >= cut).then_some(tip), sidecar, |expected, row| {
+                    assert!(!importing);
+                    if expected != row { return Err(ErrorKind::InvalidData.into()); }
+                    Ok(row)
+                }),
+                || {
+                    // predecessorReplay checks only freshness, pinnedGeneration
+                    // also requires a published tip on the adopted branch.
+                    if pinned && (sidecar.is_none() || !on_branch) { return Err(ErrorKind::WouldBlock.into()); }
+                    Ok(())
+                })
+        };
+        let before = observe(cut - 1, false, None, true);
+        assert_eq!((before.phase, before.history), ("beforePublication", None));
+        assert_eq!(observe(cut - 1, false, Some(tip), true).phase, "invalidDataHold");
+        for daa in [cut, cut + 1] {
+            for row in [None, Some(tip)] {
+                let loading = observe(daa, true, row, true);
+                assert_eq!((loading.phase, loading.history), ("importing", None));
+            }
+            let absent = observe(daa, false, None, true);
+            assert_eq!((absent.phase, absent.resume), ("invalidDataHold", "inspectRejectedSelectedHistory"));
+            assert_eq!(absent.history, Some(H::InvalidData));
+            assert!(absent.reason.as_deref().unwrap().contains("sidecar"));
+            assert_eq!(observe(daa, false, Some(BlockHash::default()), true).history, Some(H::InvalidData));
+            let valid = observe(daa, false, Some(tip), true);
+            assert_eq!((valid.phase, valid.history, valid.reason), ("published", None, None));
+            assert_eq!(observe(daa, false, Some(tip), false).phase, if pinned { "historyHold" } else { "published" });
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn gc2_sync_rejects_mixed_publication_and_import_generations_even_at_the_same_tip() {
+    use kaspa_consensus_core::errors::consensus::HistoryReadV1 as H;
+    assert!(gc2_sync_observation_guard_v1(9, 9, || Ok(true)).is_ok());
+    for (observed, unchanged) in [(10, true), (9, false), (10, false)] {
+        let err = gc2_sync_observation_guard_v1(9, observed, || { assert_eq!(observed, 9); Ok(unchanged) }).unwrap_err();
+        assert_eq!(VirtualStateProcessor::history_read_kind_v1(&err), H::GenerationChanged);
+    }
+    let held = |clock, paused| gc2_sync_phase_v1(clock, paused, false, false, false,
+        || panic!("held view must not be classified as corrupt"), || panic!("unexpected branch lookup"));
+    assert_eq!(held(Err(std::io::ErrorKind::WouldBlock.into()), false).phase, "checkpointHold");
+    assert_eq!(held(Ok(()), true).phase, "storageHold");
+}
+
 impl Consensus {
     /// A legacy receipt predates the outpoint index. Resolve its authenticated body without changing historical state.
     fn historical_moe3_funding(
@@ -1637,16 +1756,21 @@ impl Consensus {
     // a failed virtual-binding reservation until after retry classification.
     fn checked_sink_io_v1(&self) -> std::io::Result<(u64, BlockHash, Arc<crate::model::stores::virtual_state::VirtualState>)> {
         let (generation, state, sidecar) = self.lkg_virtual_state.load_gc2_versioned();
-        let parent = match (self.config.params.isolated_gc2_profile_at(state.daa_score), sidecar) {
-            (None, None) => state.ghostdag_data.selected_parent,
-            (Some(profile), Some(row)) => {
-                row.check_view(profile, &state).map_err(reader_store_io_error)?;
-                row.ledger_tip
-            }
-            _ => return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,
-                "published virtual state lacks its matching GC2 profile/sidecar")),
-        };
+        let parent = self.checked_publication_at_v1(&state, sidecar.as_ref())?.unwrap_or(state.ghostdag_data.selected_parent);
         Ok((generation, parent, state))
+    }
+
+    fn checked_publication_at_v1(
+        &self,
+        state: &crate::model::stores::virtual_state::VirtualState,
+        sidecar: Option<&crate::model::stores::gc2_ledger::Gc2VirtualPublication>,
+    ) -> std::io::Result<Option<BlockHash>> {
+        crate::model::stores::gc2_bootstrap::recovery::checked_publication(
+            self.config.params.isolated_gc2_profile_at(state.daa_score), sidecar, |profile, row| {
+                row.check_view(profile, state).map_err(reader_store_io_error)?;
+                Ok(row.ledger_tip)
+            },
+        )
     }
 
     fn read_selected_pq_account(&self, tip: BlockHash, owner: BlockHash, reader: kaspa_consensus_core::pq_accounts::wallet::Reader)
@@ -1695,32 +1819,6 @@ impl Consensus {
         }
         result
     }
-}
-
-// A predecessor replay need not have a portable checkpoint. Once the
-// active virtual state is stable, both modes require the same sidecar.
-// Recheck the publication before attributing even a failed read to it.
-fn gc2_sync_publication_check_v1(
-    before: u64,
-    after: u64,
-    active: bool,
-    has_sidecar: bool,
-    transitioning: bool,
-    checked: std::io::Result<()>,
-) -> std::io::Result<()> {
-    use kaspa_consensus_core::errors::consensus::HistoryReadV1;
-    if before != after {
-        return Err(ConsensusError::History(
-            HistoryReadV1::GenerationChanged, "GC2 sync publication changed during observation".into(),
-        ).into_history_io_v1());
-    }
-    if active && !has_sidecar {
-        if transitioning {
-            return Err(std::io::ErrorKind::WouldBlock.into());
-        }
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "active GC2 virtual state lacks its sidecar"));
-    }
-    checked
 }
 
 impl ConsensusApi for Consensus {
@@ -6749,64 +6847,28 @@ impl ConsensusApi for Consensus {
     fn gc2_sync_status_v1(&self) -> std::io::Result<(u64, serde_json::Value)> {
         use std::io::{Error, ErrorKind};
         use kaspa_consensus_core::errors::consensus::HistoryReadV1 as H;
-        let changed = || ConsensusError::History(H::GenerationChanged, "GC2 sync generation changed during observation".into()).into_history_io_v1();
         let profile=self.config.params.isolated_gc2_profile().ok_or(ErrorKind::Unsupported)?;
         let (version,state,row)=self.lkg_virtual_state.load_gc2_versioned();
         let (session, stable, synced) = self.gc2_import_observation_v1()?;
         let clock=crate::model::stores::gc2_bootstrap::freshness::ready(&self.config.params,!self.config.is_archival);
-        let waiting = session.active.is_some() || session.utxos_started || session.utxos_imported || !stable || !synced;
-        let checked = self.gc2_checkpoint_ready_v1().and_then(|_| {
-            if row.is_some() && self.checked_sink_io_v1()?.0 != version {
-                return Err(changed());
-            }
-            Ok(())
-        });
-        let check = gc2_sync_publication_check_v1(
-            version,
-            self.lkg_virtual_state.load_versioned().0,
-            clock.is_ok() && profile.active_at(state.daa_score),
-            row.is_some(),
-            waiting || !self.processors_started.load(Ordering::Acquire) || self.is_consensus_exiting.load(Ordering::Acquire),
-            checked,
-        );
         let archive = crate::model::stores::gc2_certificates::DbGc2CertificateArchive::new(self.db.clone());
         let unpublished = archive.publication_pending(profile).map_err(reader_store_io_error)?;
+        let waiting=session.active.is_some() || session.utxos_started || session.utxos_imported || !stable || !synced;
         let budget=kaspa_utils::storage_budget::global().map(|b|b.snapshot());
         let paused=budget.as_ref().is_some_and(|s|s.paused);
         let memory=kaspa_core::memory_budget::global_memory_budget().snapshot();
         let material_view=||self.material_gate.progress.lock().at_detach(self.lkg_virtual_state.last_gc2_detach());
         let materials=material_view();
-        let history = if clock.is_err() {
-            None
-        } else if paused {
-            Some(H::Storage)
-        } else if waiting {
-            None
-        } else {
-            check.as_ref().err().map(|error| self.history_read_kind_v1(error))
-        };
-        let (phase,resume)=if clock.is_err() {
-            ("checkpointHold","independentlyAdoptFreshCheckpoint")
-        } else if paused {
-            ("storageHold","restoreStorageHeadroom")
-        } else if waiting {
-            ("importing","resumeSamePruningPoint")
-        } else if let Some(kind) = history {
-            match kind {
-                H::Memory => ("memoryHold","restoreMemoryHeadroom"),
-                H::Storage => ("storageHold","restoreStorageHeadroom"),
-                H::InvalidData => ("invalidDataHold","inspectRejectedSelectedHistory"),
-                _ => ("historyHold","restoreAuthenticatedSelectedHistory"),
-            }
-        } else if materials.held(session.epoch) {
-            ("materialHold","recheckSelectedCourtSources")
-        } else if unpublished {
-            ("publicationHold","awaitVerifiedCreditPublication")
-        } else if row.is_none() {
-            ("beforePublication","replayFromAuditedPredecessor")
-        } else {
-            ("published","none")
-        };
+        let Gc2SyncPhaseV1 { phase, resume, history, reason } = gc2_sync_phase_v1(
+            clock, paused, waiting, materials.held(session.epoch), unpublished,
+            || {
+                if !self.processors_started.load(Ordering::Acquire) || self.is_consensus_exiting.load(Ordering::Acquire) {
+                    return Err(ErrorKind::WouldBlock.into());
+                }
+                self.checked_publication_at_v1(&state, row.as_ref())
+            },
+            || self.gc2_checkpoint_ready_v1(),
+        );
         let history = if phase == "materialHold" { materials.cause(session.epoch) } else { history };
         let retention=|| -> std::io::Result<_> {
             let store=self.pruning_point_store.try_read().ok_or(ErrorKind::WouldBlock)?;
@@ -6845,12 +6907,7 @@ impl ConsensusApi for Consensus {
             "creditPublicationPending":unpublished,
             "materialRecovery":materials.status(session.epoch),
             "materialTransfersThisInstance":self.material_gate.transfers.snapshot(),
-            "holdReason":match phase {
-                "storageHold" if paused => Some("storage writer paused".to_string()),
-                "materialHold" => Some("selected Court sources require verification or retrieval".to_string()),
-                "publicationHold" => Some("GC2 observations await virtual publication".to_string()),
-                _ => check.err().map(|e|e.to_string())
-            },
+            "holdReason":reason,
             "archival":self.config.is_archival,
             "memory":{"limitBytes":memory.limit_bytes,"reservedBytes":memory.reserved_bytes,"pendingBytes":memory.pending_bytes},
             "storage":budget.map(|s|serde_json::json!({
@@ -6871,19 +6928,19 @@ impl ConsensusApi for Consensus {
                 "palw":r.parent_palw_commitment,"utxo":r.parent_utxo_commitment,"evm":r.parent_evm_commitment}))
         });
         let (after, after_stable, after_synced) = self.gc2_import_observation_v1()?;
-        if version!=self.lkg_virtual_state.load_versioned().0 || (point,target,completed,position,missing)!=retention()?
-            || materials!=material_view()
-            || archive.publication_pending(profile).map_err(reader_store_io_error)? != unpublished
-            || (session.epoch,session.active,session.utxos_started,session.utxos_imported,stable)
-                != (after.epoch,after.active,after.utxos_started,after.utxos_imported,after_stable)
-            || synced != after_synced {
-            return Err(changed());
-        }
+        gc2_sync_observation_guard_v1(version, self.lkg_virtual_state.load_versioned().0, || {
+            Ok((session.epoch,session.active,session.utxos_started,session.utxos_imported,stable,synced)
+                    == (after.epoch,after.active,after.utxos_started,after.utxos_imported,after_stable,after_synced)
+                && (point,target,completed,position,missing)==retention()?
+                && materials==material_view()
+                && archive.publication_pending(profile).map_err(reader_store_io_error)? == unpublished)
+        })?;
         if phase == "published" {
             self.require_materials(version)?;
             self.virtual_processor.gc2_clean_generation_v1(profile, version)?;
             crate::model::stores::gc2_bootstrap::freshness::ready(&self.config.params, !self.config.is_archival)?;
         }
+        gc2_sync_observation_guard_v1(version, self.lkg_virtual_state.load_versioned().0, || Ok(true))?;
         Ok((state.daa_score,result))
     }
 
@@ -9916,20 +9973,18 @@ mod startup_readiness_tests;
 #[cfg(test)]
 #[test]
 fn gc2_sync_missing_active_sidecar_requires_stable_publication_in_both_modes() {
+    use crate::model::stores::gc2_bootstrap::recovery::checked_publication;
     use kaspa_consensus_core::errors::consensus::HistoryReadV1 as H;
-    use std::io::ErrorKind;
-    // A predecessor checkpoint can be fresh with no sidecar. A pinned
-    // recovery may already report that the required publication is absent.
     for pinned in [false, true] {
-        let probe = || if pinned { Err(ErrorKind::WouldBlock.into()) } else { Ok(()) };
-        let missing = |active, importing| gc2_sync_publication_check_v1(7, 7, active, false, importing, probe());
-        assert_eq!(missing(false, false).is_ok(), !pinned);
-        assert_eq!(missing(true, true).unwrap_err().kind(), ErrorKind::WouldBlock);
-        assert_eq!(missing(true, false).unwrap_err().kind(), ErrorKind::InvalidData);
-        assert_eq!(gc2_sync_publication_check_v1(7, 7, true, true, false, probe()).is_ok(), !pinned);
-        for present in [false, true] {
-            let changed = gc2_sync_publication_check_v1(7, 8, true, present, false, probe()).unwrap_err();
-            assert_eq!(VirtualStateProcessor::history_read_kind_v1(&changed), H::GenerationChanged);
-        }
+        let missing = |importing, paused| gc2_sync_phase_v1(
+            Ok(()), paused, importing, true, true,
+            || checked_publication(Some(()), None::<BlockHash>, |_, tip| Ok(tip)),
+            || if pinned { Err(std::io::ErrorKind::WouldBlock.into()) } else { Ok(()) },
+        );
+        assert_eq!(missing(true, false).phase, "importing");
+        assert_eq!(missing(false, true).phase, "storageHold");
+        assert_eq!(missing(false, false).history, Some(H::InvalidData));
+        let changed = gc2_sync_observation_guard_v1(7, 8, || Ok(true)).unwrap_err();
+        assert_eq!(VirtualStateProcessor::history_read_kind_v1(&changed), H::GenerationChanged);
     }
 }
