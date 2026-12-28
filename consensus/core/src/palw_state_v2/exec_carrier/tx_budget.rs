@@ -139,11 +139,15 @@ impl Budget {
         self.verify_with_policy(state, &contract.schedule, contract.is_t13_market_1())
     }
 
+    fn matches_schedule(&self, policy: &SchedulePolicy) -> bool {
+        self.profile == policy.purpose_domain
+            && self.allocation == policy.allocation_policy
+            && self.issued >= policy.activation_daa
+            && self.issued.checked_add(policy.credit_lifetime_daa) == Some(self.expiry)
+    }
+
     fn verify_with_policy(&self, state: &PalwChainStateV2, policy: &SchedulePolicy, market_1: bool) -> io::Result<Hash64> {
-        if policy.purpose_domain != self.profile
-            || policy.allocation_policy != self.allocation
-            || self.issued.checked_add(policy.credit_lifetime_daa) != Some(self.expiry)
-        {
+        if !self.matches_schedule(policy) {
             return Err(invalid());
         }
         let f = state.minimal_native_final_receipt(self.claim)?.ok_or_else(invalid)?;
@@ -204,6 +208,14 @@ impl Budget {
             && state.fast_final_provisional_award_allowed(self.claim)?
             && state.minimal_failed_review(self.claim)?.is_none()
             && state.minimal_work_fault(self.claim)?.is_none())
+    }
+
+    fn replay_eligible(&self, state: &PalwChainStateV2, daa: u64, market_1: bool) -> io::Result<bool> {
+        // The new Genesis has no pre-cut model admission. Historical deltas
+        // do not carry their protocol cut, so preserve their original rules.
+        Ok(self.checked_live(state)?
+            && state.bond(&self.miner).is_some_and(|m| m.status == PalwBondStatusV2::Active)
+            && (!market_1 || state.common_model_mining_authorized(self.model, daa)))
     }
 
     fn producer_active(&self, state: &PalwChainStateV2, daa: u64, cut: Option<u64>) -> bool {
@@ -347,7 +359,8 @@ impl PalwChainStateV2 {
     ) -> io::Result<()> {
         let Some(route) = &self.kernel_route else { return Ok(()) };
         let expected = source_count(route)?;
-        let mut rows = route.aux.range((TABLE, PREFIX.to_vec())..).take_while(|((table, k), _)| *table == TABLE && k.starts_with(PREFIX));
+        let mut rows =
+            route.aux.range((TABLE, PREFIX.to_vec())..).take_while(|((table, k), _)| *table == TABLE && k.starts_with(PREFIX));
         if expected == 0 {
             return if rows.next().is_some() { Err(invalid()) } else { Ok(()) };
         }
@@ -387,7 +400,8 @@ impl PalwChainStateV2 {
         let id = identity(&source, policy.purpose_domain, policy.allocation_policy);
         let Some(raw) = self.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, row(id)))) else { return Ok(None) };
         let b: Budget = borsh::from_slice(raw)?;
-        if b.claim != claim || b.verify(self)? != id {
+        let contract = self.gc2_minimal_contract()?.ok_or_else(invalid)?;
+        if contract.schedule != *policy || b.claim != claim || b.verify_with_policy(self, policy, contract.is_t13_market_1())? != id {
             return Err(invalid());
         }
         let daa = self.last_point().ok_or_else(invalid)?.daa_score;
@@ -437,11 +451,8 @@ impl PalwChainStateV2 {
         let route = self.kernel_route.as_ref().ok_or(bad.clone())?;
         let o = owner(route, id, purpose, policy.allocation_policy).ok_or(bad.clone())?;
         if let Some(b) = child(route, id) {
-            if b.profile != policy.purpose_domain
-                || b.issued < policy.activation_daa
-                || daa < b.issued
-                || b.issued.checked_add(policy.credit_lifetime_daa) != Some(b.expiry)
-                || daa > b.expiry
+            if !b.matches_schedule(policy)
+                || !(b.issued..=b.expiry).contains(&daa)
                 || self.exec_credit_terminal(id)
                 || !b.live(self)
                 || !b.producer_active(self, daa, cut)
@@ -504,7 +515,7 @@ pub(in crate::palw_state_v2) fn check_delta(delta: &PalwStateDeltaV2) -> Result<
         if !k.starts_with(PREFIX) {
             continue;
         }
-        if *table != TABLE || k.len() != PREFIX.len() + 62 || old.is_some() || !inserted.insert(k) {
+        if *table != TABLE || k.len() != PREFIX.len() + 62 || old.is_some() || !inserted.insert(&k[PREFIX.len()..]) {
             return Err(bad);
         }
         let b: Budget = borsh::from_slice(new.as_ref().ok_or(bad.clone())?).map_err(|_| bad.clone())?;
@@ -515,6 +526,17 @@ pub(in crate::palw_state_v2) fn check_delta(delta: &PalwStateDeltaV2) -> Result<
     if increments != inserted.len() {
         return Err(bad);
     }
+    // A later transition may have the same DAA. It is the parent inventory,
+    // not strict DAA inequality or journal order, that determines availability.
+    if !inserted.is_empty() {
+        for e in &delta.entries {
+            let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: k, .. } = e else { continue };
+            let Some(prefix) = [LOCK, HELD, USED, VOID].into_iter().find(|p| k.starts_with(p)) else { continue };
+            if inserted.contains(k[prefix.len()..].get(..62).ok_or(bad.clone())?) {
+                return Err(bad);
+            }
+        }
+    }
     Ok(())
 }
 
@@ -524,7 +546,25 @@ pub(in crate::palw_state_v2) fn check_replayed_issuance(
 ) -> Result<(), PalwStateV2Error> {
     let bad = PalwStateV2Error::DeltaMismatch("replayed EXEC_TX issuance lacks its authenticated original");
     if let Some(route) = &state.kernel_route {
-        disposition::check_replayed(route, delta).map_err(|_| PalwStateV2Error::DeltaMismatch("invalid EXEC_TX child transition"))?;
+        // Most deltas touch no children. Load the installed contract at most
+        // once, only for a new reservation or spend, never for a release.
+        let mut installed = None;
+        disposition::check_replayed(route, delta, |b| {
+            let (policy, market_1) = match installed {
+                Some(pair) => pair,
+                None => {
+                    let contract = state.gc2_minimal_contract()?.ok_or_else(invalid)?;
+                    let pair = (contract.schedule, contract.is_t13_market_1());
+                    installed = Some(pair);
+                    pair
+                }
+            };
+            if !b.matches_schedule(&policy) || !b.replay_eligible(state, delta.point.daa_score, market_1)? {
+                return Err(invalid());
+            }
+            Ok(policy.exec_slot_mask)
+        })
+        .map_err(|_| PalwStateV2Error::DeltaMismatch("invalid EXEC_TX child transition"))?;
     }
     for entry in &delta.entries {
         let PalwDeltaEntryV2::KernelRouteRow { key: k, new: Some(raw), .. } = entry else { continue };
@@ -532,15 +572,24 @@ pub(in crate::palw_state_v2) fn check_replayed_issuance(
             continue;
         }
         let b: Budget = borsh::from_slice(raw).map_err(|_| bad.clone())?;
-        if *k != row(b.verify(state).map_err(|_| bad.clone())?) || !b.live(state) {
-            return Err(bad);
-        }
         let route = state.kernel_route.as_ref().ok_or(bad.clone())?;
         let contract = state.gc2_minimal_contract().map_err(|_| bad.clone())?.ok_or(bad.clone())?;
-        if !route.aux.contains_key(&(TABLE, history::NEXT.to_vec()))
+        let market_1 = contract.is_t13_market_1();
+        let id = b.verify_with_policy(state, &contract.schedule, market_1).map_err(|_| bad.clone())?;
+        if *k != row(id)
+            || !b.replay_eligible(state, delta.point.daa_score, market_1).map_err(|_| bad.clone())?
+            || !route.aux.contains_key(&(TABLE, history::NEXT.to_vec()))
             || !(1..=limit(&contract.schedule)).contains(&source_count(route).map_err(|_| bad.clone())?)
         {
             return Err(bad);
+        }
+        if market_1 {
+            let source = state.gc2_original_source(b.claim).map_err(|_| bad.clone())?.ok_or(bad.clone())?;
+            if state.execution_close_role_assignment(source.work.execution_anchor).map_err(|_| bad.clone())?.is_none()
+                || state.fast_payload_pins(b.claim).map_err(|_| bad.clone())?.is_none()
+            {
+                return Err(bad);
+            }
         }
         let matches = if tx_policy(b.allocation).ok_or(bad.clone())?.1 {
             let f = state.minimal_native_final_receipt(b.claim).map_err(|_| bad.clone())?.ok_or(bad.clone())?;
@@ -657,6 +706,38 @@ mod tests {
     }
 
     #[test]
+    fn t13_budget_requires_original_schedule_and_cannot_be_reissued_at_maturity() {
+        let (_, activation) = crate::palw_gc2::minimal_activation_v1::fixture();
+        let policy = SchedulePolicy {
+            purpose_domain: h(5),
+            allocation_policy: tx_policy_id(600, true).unwrap(),
+            activation_daa: 40,
+            credit_lifetime_daa: 720,
+            ..activation.schedule
+        };
+        let b = Budget {
+            claim: h(1),
+            final_id: h(2),
+            model: h(3),
+            miner: PalwBondKeyV2(TransactionOutpoint::new(h(4), 0)),
+            profile: policy.purpose_domain,
+            allocation: policy.allocation_policy,
+            safety: 1,
+            pause: 0,
+            issued: 40,
+            expiry: 760,
+        };
+        let (count, provisional) = tx_policy(policy.allocation_policy).unwrap();
+        assert_eq!(count, 600);
+        assert!(!Boundary::Maturity(b.claim).issues_for(provisional));
+        assert!(b.matches_schedule(&policy));
+        assert!(!b.matches_schedule(&SchedulePolicy { activation_daa: b.issued + 1, ..policy }));
+        assert!(!b.matches_schedule(&SchedulePolicy { credit_lifetime_daa: 721, ..policy }));
+        assert!(!b.matches_schedule(&SchedulePolicy { allocation_policy: tx_policy_id(600, false).unwrap(), ..policy }));
+        assert!(!Budget { issued: u64::MAX - 719, expiry: 0, ..b }.matches_schedule(&policy));
+    }
+
+    #[test]
     fn tx_budget_child_is_never_slice_and_duplicate_journal_is_rejected() {
         let allocation = tx_policy_id(100, true).unwrap();
         let budget = Hash64::from_bytes([0xff; 64]);
@@ -696,6 +777,14 @@ mod tests {
         delta.entries.push(entry.clone());
         assert!(check_delta(&delta).is_err());
         delta.entries.pop();
+        let instant = PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: key(HELD, permit), old: None, new: Some(vec![]) };
+        delta.entries.insert(0, instant.clone());
+        assert!(check_delta(&delta).is_err());
+        delta.entries.remove(0);
+        delta.entries.push(instant);
+        assert!(check_delta(&delta).is_err());
+        delta.entries.pop();
+        check_delta(&delta).unwrap();
         let before = state.state_root();
         super::super::super::apply_delta_entry(&mut state, &entry, false).unwrap();
         assert!(check_replayed_issuance(&state, &delta).is_err()); // absent native Final

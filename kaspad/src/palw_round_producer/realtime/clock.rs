@@ -103,9 +103,30 @@ struct Reading {
 }
 
 #[derive(Default)]
-pub(in crate::palw_round_producer) struct Clock(Option<Reading>);
+pub(in crate::palw_round_producer) struct Clock(Option<Reading>, Option<(Hash64, u64, Publication)>);
 
 impl Clock {
+    // Diagnostic only. Evict once per stalled publication, so the next
+    // eligible poll re-reads history under the usual generation checks.
+    // Never add I/O to protected slots or relax a permit check.
+    pub(in crate::palw_round_producer) fn monitor(
+        &mut self, origin: u64, observed: u64, limit: u64,
+    ) -> Option<u64> {
+        let r = self.0.as_ref()?;
+        let key = (r.parent, r.daa, r.publication);
+        if self.1 == Some(key) {
+            return None;
+        }
+        self.1 = None;
+        let idle = observed.checked_sub(origin.checked_add(r.elapsed)?)?;
+        if idle <= limit {
+            return None;
+        }
+        self.1 = Some(key);
+        self.0 = None;
+        Some(idle)
+    }
+
     // One worker owns the cache. Only keep a sample after the complete
     // parent/DAA/owner/generation check. A failed read evicts the old key.
     pub(in crate::palw_round_producer) fn lookup<T>(
@@ -166,6 +187,31 @@ mod tests {
 
     fn at(slot: u64, elapsed: Option<u64>) -> Sample {
         Sample::classify(Some(slot), |_| true, 2, || elapsed, |_| true)
+    }
+
+    #[test]
+    fn stalled_clock_forces_one_fresh_lookup_without_granting_a_permit() {
+        let ledger = owner();
+        let mut memo = Clock::default();
+        for (generation, now, expected_cache, warning) in [
+            (1, 7999, None, None),
+            (1, 248000, Some(7000), None),
+            (1, 248001, Some(7000), Some(240001)),
+            (1, 248002, None, None),
+            (1, 248003, Some(7000), None),
+            (2, 248004, None, Some(240004)),
+        ] {
+            let (result, _) = memo.lookup(
+                Arc::downgrade(&ledger), Hash64::from_u64_word(1), 4, || true, || Ok(generation),
+                |cached| {
+                    assert_eq!(cached, expected_cache);
+                    at(8, Some(7000))
+                },
+                || panic!("a local timeout cannot grant an ahead-of-clock slot"),
+            ).unwrap();
+            assert!(matches!(result, Lookup::Held(_)));
+            assert_eq!(memo.monitor(1000, now, 240000), warning);
+        }
     }
 
     #[test]

@@ -63,6 +63,20 @@ pub(super) fn template_parent_fault_v1(why: PalwWeighFaultV2) -> RuleError {
     })
 }
 
+// The shared selector also prepares unsigned transactions for a permit
+// holder. Only the final BASE/heartbeat template waits for recovery. A
+// market EXEC will be restamped by exec_lane_adapt_block_template, with its
+// own signed slot and clock floor. Never apply this to a generic template.
+fn base_recovery_stamp<E>(
+    proposed: u64, base: bool, market_1: bool, exec_tx: bool, floor: impl FnOnce() -> Result<u64, E>,
+) -> Result<u64, E> {
+    if base && !(market_1 && exec_tx) {
+        Ok(proposed.max(floor()?))
+    } else {
+        Ok(proposed)
+    }
+}
+
 impl VirtualStateProcessor {
     fn template_declared_algo(&self, daa: u64) -> u8 {
         kaspa_consensus_core::pow_layer0::required_algo_id_for_mode(
@@ -1661,6 +1675,7 @@ impl VirtualStateProcessor {
             calculated_fees,
             evm_template_data,
             dropped_attestation_shards,
+            exec_tx,
         )
     }
 
@@ -1727,6 +1742,7 @@ impl VirtualStateProcessor {
             calculated_fees,
             evm_template_data,
             dropped_attestation_shards,
+            false,
         )
     }
 
@@ -1748,6 +1764,7 @@ impl VirtualStateProcessor {
         // kaspa-pq DNS-finality (audit v24 H-5): shards the selection-loop classifier dropped,
         // forwarded into the `BlockTemplate` so the mining manager can reconcile the mempool.
         dropped_attestation_shards: Vec<kaspa_consensus_core::block::AttestationTemplateDrop>,
+        exec_tx: bool,
     ) -> Result<BlockTemplate, RuleError> {
         // [`calc_block_parents`] can use deep blocks below the pruning point for this calculation, so we
         // need to hold the pruning lock.
@@ -1780,11 +1797,14 @@ impl VirtualStateProcessor {
             let next = elapsed.and_then(|elapsed| policy.control_slot(elapsed))
                 .and_then(|slot| policy.next_control_timestamp(slot))
                 .ok_or_else(|| RuleError::BadPalwCommitmentShape("no advancing protected SCHEDULE slot".into()))?;
-            let mut proposed = timestamp.max(next);
-            if self.native_redemption_params_v33.palw_tx_profile_at(virtual_state.daa_score).is_some()
-                && kaspa_consensus_core::palw_tx_profile::is_base(self.template_declared_algo(virtual_state.daa_score)) {
-                proposed = proposed.max(self.tx_template_recovery_floor(virtual_state.ghostdag_data.selected_parent, virtual_state.daa_score)?);
-            }
+            let tx = self.native_redemption_params_v33.palw_tx_profile_at(virtual_state.daa_score);
+            let proposed = base_recovery_stamp(
+                timestamp.max(next),
+                tx.is_some() && kaspa_consensus_core::palw_tx_profile::is_base(self.template_declared_algo(virtual_state.daa_score)),
+                tx.is_some_and(|p| p.t13_market_1.is_some()),
+                exec_tx,
+                || self.tx_template_recovery_floor(virtual_state.ghostdag_data.selected_parent, virtual_state.daa_score),
+            )?;
             if lead_capped && clock.is_some_and(|clock| clock.granted)
                 && let Err(latest) = kaspa_consensus_core::palw_clock_cursor_v1::palw_clock_lead_admits_v1(proposed, now) {
                 return Err(RuleError::ClockStepTemplateTooFarAhead(proposed, latest, proposed - latest));

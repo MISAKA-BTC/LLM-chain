@@ -226,6 +226,7 @@ impl ScheduleBatch<'_> {
             publication_clock_slot: clock_slot,
         };
         if !timing.admits(self.freeze.first_slot, policy.publication_lead_slots)
+            || policy.selected_market_calendar(state)? && !policy.market_publication_fits(timing, self.freeze.first_slot)
             || cut.qual != seed.reconstructed.qualification
             || cut.freeze_id != seed.reconstructed.freeze_id
         {

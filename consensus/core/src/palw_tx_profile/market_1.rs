@@ -12,6 +12,79 @@ impl RecoveryPolicy {
         Self { idle_ms: 120_000, interval_ms: 120_000, burst_limit: 4, cooldown_ms: 180_000, max_inactivity_ms: 240_000 };
 }
 
+impl Params {
+    /// Detect detached descriptors even when the TX and book were both
+    /// removed. A public Court alone may still pin a future P2 market.
+    pub(crate) fn check_t13_market_1_startup(&self) -> Result<(), &'static str> {
+        let gc2 = self.isolated_gc2_profile();
+        let public = gc2.and_then(|p| p.public_minimal_activation());
+        let private = gc2.and_then(|p| p.minimal_activation());
+        let pinned = self.palw_public_court.and_then(|c| c.market).is_some_and(|m| m.tx.t13_market_1.is_some());
+        let Some(tx) = self.palw_tx_profile.filter(|tx| tx.t13_market_1.is_some()) else {
+            if pinned && (gc2.is_some() || self.palw_tx_profile.is_some() || self.palw_batch_auction.is_some())
+                || public.is_some_and(|m| m.is_t13_market_1())
+                || private.is_some_and(|m| m.is_t13_market_1())
+            {
+                return Err("T13-MARKET-1 descriptor requires its original TX contract");
+            }
+            return Ok(());
+        };
+
+        let schedule = self.palw_exec_schedule.ok_or("T13-MARKET-1 requires SCHEDULE")?;
+        let profile = self.palw_fast_final600.ok_or("T13-MARKET-1 requires FastFinal600")?;
+        let h = tx.activation_daa;
+        let network = palw_network_domain_v2_for(self.net.to_string().as_bytes(), Some(self.genesis.hash));
+        if profile.activation_daa != h
+            || profile.network != network
+            || profile.carrier_policy != Self::fast_final600_schedule_id(&schedule)
+            || schedule.rate_clock != (NativeRateClockPolicy::SelectedPrefixMonotonicV2 { origin_ms: profile.origin_ms })
+            || !tx.matches_schedule(&schedule)
+        {
+            return Err("T13-MARKET-1 network, FastFinal600, clock or TX cut differs");
+        }
+        let native = crate::palw_native_carriage_v22::NativeCarriageMassParamsV22::from_consensus_params(self);
+        schedule.check_minimum_plan_capacity(&native).map_err(|_| "T13-MARKET-1 cannot carry and retain one complete SCHEDULE round")?;
+        // During construction the public P2 predecessor does not yet
+        // carry the Minimal annex required by the runtime listing reader.
+        let book = self.palw_batch_auction.as_ref().ok_or("T13-MARKET-1 requires its original book")?;
+        tx.check_market_1_book(network, self.genesis.hash, book)?;
+        let adopted = if self.is_paid_devnet() {
+            self.isolated_gc2_profile_at(h).is_some_and(|p| p.exec_terms_match(h, self.genesis.hash, network, &schedule, &tx))
+        } else {
+            self.mainnet_market_at(h).is_some_and(|m| m.tx == tx && m.book == *book)
+        };
+        if !adopted || self.palw_active_exec_schedule_at(h) != Some(schedule) {
+            return Err("T13-MARKET-1 requires an adopted market and funded service partition at H");
+        }
+        profile.court.check_native_supply(self, h)?;
+
+        // Isolated adoption installs the annex at H. Public P2 installs
+        // the market at H, then a distinct Minimal cut can enable issuance.
+        let issuance = if self.is_paid_devnet() {
+            if public.is_some() || pinned || private.is_none_or(|m| m.activation_daa != h || m.profile != profile) {
+                return Err("T13-MARKET-1 requires its isolated Minimal at H");
+            }
+            h
+        } else {
+            if !self.uses_genesis_contract() || !pinned || private.is_some() {
+                return Err("T13-MARKET-1 requires its Genesis Court and public P2");
+            }
+            let Some(m) = public else {
+                return Ok(());
+            };
+            if !m.is_t13_market_1() || m.activation_daa <= h || m.profile != profile {
+                return Err("T13-MARKET-1 requires the matching later public Minimal");
+            }
+            profile.court.check_native_supply(self, m.activation_daa)?;
+            m.activation_daa
+        };
+        if issuance.checked_add(schedule.credit_lifetime_daa).is_none() || !self.realtime_exec_active_at(issuance) {
+            return Err("T13-MARKET-1 Minimal cannot open its original EXEC contract and credit lifetime");
+        }
+        Ok(())
+    }
+}
+
 impl TxProfile {
     pub const MARKET_1_PERMITS: u16 = 600;
     pub const MARKET_1_EXEC_MASK: u64 = 0xfefe_fefe_fefe_fefe;
@@ -50,6 +123,7 @@ impl TxProfile {
 
     pub(crate) fn valid_market_1_calendar(schedule: &SchedulePolicy) -> bool {
         schedule.credit_lifetime_daa == 720
+            && schedule.activation_daa.checked_add(schedule.credit_lifetime_daa).is_some()
             && schedule.permit_lifetime_slots == 63
             && schedule.publication_lead_slots == 2
             && schedule.exec_slot_mask == Self::MARKET_1_EXEC_MASK
@@ -95,9 +169,9 @@ impl Params {
             return self.uses_genesis_contract();
         }
         self.isolated_gc2_profile_at(daa).is_some_and(|gc2| {
-            gc2.exec_annex_at(daa)
+            gc2.exec_terms_match(daa, self.genesis.hash, network, schedule, &tx)
                 && gc2.minimal_activation().is_some_and(|m| {
-                    m.is_t13_market_1() && m.genesis == self.genesis.hash && m.network == network && m.schedule == *schedule
+                    m.activation_daa == tx.activation_daa && Some(m.profile) == self.palw_fast_final600
                 })
         })
     }
@@ -215,6 +289,85 @@ mod tests {
             TxProfile { t13_market_1: Some(Hash64::default()), ..tx },
         ] {
             assert!(!invalid.valid());
+        }
+    }
+
+    #[test]
+    fn market_1_credit_lifetime_must_fit_at_the_cut() {
+        let s = market(false).schedule;
+        assert!(TxProfile::valid_market_1_calendar(&SchedulePolicy { activation_daa: u64::MAX - 720, ..s }));
+        assert!(!TxProfile::valid_market_1_calendar(&SchedulePolicy { activation_daa: u64::MAX - 719, ..s }));
+    }
+
+    #[test]
+    fn market_1_startup_distinguishes_a_pending_court_from_a_downgraded_tx() {
+        let mut p = crate::config::params::MAINNET_PARAMS;
+        let stage = market(false);
+        p.palw_public_court = Some(stage);
+        assert_eq!(p.check_t13_market_1_startup(), Ok(()));
+        let (_, public, _) = market_exec_chain();
+        p.palw_public_gc2 = Some(crate::palw_gc2::profile::Gc2Profile::from_public_activation(public).unwrap());
+        assert!(p.check_t13_market_1_startup().is_err());
+        p.palw_public_gc2 = None;
+        let tx = stage.market.unwrap().tx;
+        p.palw_tx_profile = Some(TxProfile { t13_market_1: None, ..tx });
+        assert!(p.check_t13_market_1_startup().is_err());
+        p.palw_public_court = None;
+        assert_eq!(p.check_t13_market_1_startup(), Ok(()));
+    }
+
+    #[test]
+    fn market_1_requires_the_same_clock_and_plan_capacity_before_adoption_on_all_networks() {
+        use crate::config::params::{DEVNET_PARAMS, MAINNET_PARAMS, TESTNET_PARAMS};
+        for mut p in [DEVNET_PARAMS, TESTNET_PARAMS, MAINNET_PARAMS] {
+            let stage = market(false);
+            let mut profile = stage.profile;
+            let mut s = stage.schedule;
+            let mut m = stage.market.unwrap();
+            profile.network = palw_network_domain_v2_for(p.net.to_string().as_bytes(), Some(p.genesis.hash));
+            m.tx.t13_market_1 = Some(TxProfile::market_1_book_id(profile.network, p.genesis.hash, &m.book));
+            s.purpose_domain = m.tx.id();
+            s.history_blocks = 256;
+            s.history_bytes_per_block = 1 << 20;
+            s.schedule_partition.0 = [4_000_000_000, 4_000_000_000, 2, 2, 4_000_000_000, 2_000_000_000];
+            profile.carrier_policy = Params::fast_final600_schedule_id(&s);
+            p.palw_batch_auction = Some(m.book);
+            p.palw_tx_profile = Some(m.tx);
+            p.palw_exec_schedule = Some(s);
+            p.palw_fast_final600 = Some(profile);
+            let native = crate::palw_native_carriage_v22::NativeCarriageMassParamsV22::from_consensus_params(&p);
+            s.check_minimum_plan_capacity(&native).unwrap();
+            // Candidate terms alone still lack the selected predecessor.
+            assert_eq!(
+                p.check_t13_market_1_startup(),
+                Err("T13-MARKET-1 requires an adopted market and funded service partition at H")
+            );
+            assert!(!p.t13_market_1_at(m.tx.activation_daa));
+            p.palw_fast_final600.as_mut().unwrap().origin_ms ^= 1;
+            assert_eq!(
+                p.check_t13_market_1_startup(),
+                Err("T13-MARKET-1 network, FastFinal600, clock or TX cut differs")
+            );
+            for bad in [
+                SchedulePolicy { history_blocks: 13, ..s },
+                SchedulePolicy { history_bytes_per_block: 8192, ..s },
+                SchedulePolicy { max_schedule_slots: u64::MAX, ..s },
+            ] {
+                assert!(bad.check_minimum_plan_capacity(&native).is_err());
+                // Re-pin the candidate clock so only capacity is wrong.
+                profile.carrier_policy = Params::fast_final600_schedule_id(&bad);
+                p.palw_fast_final600 = Some(profile);
+                p.palw_exec_schedule = Some(bad);
+                assert_eq!(
+                    p.check_t13_market_1_startup(),
+                    Err("T13-MARKET-1 cannot carry and retain one complete SCHEDULE round")
+                );
+            }
+            for (axis, limit) in [(0, 1), (1, 1), (2, 1), (3, 1), (4, 1), (5, s.history_stock_bytes().unwrap())] {
+                let mut short = s;
+                short.schedule_partition.0[axis] = limit;
+                assert!(short.check_minimum_plan_capacity(&native).is_err());
+            }
         }
     }
 

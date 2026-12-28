@@ -187,10 +187,14 @@ pub struct ScheduleTimingPlan {
 }
 
 impl ScheduleTimingPlan {
+    const AFTER_SIGNING_TIP: u64 = 3;
+    pub(crate) const MIN_FREEZE_SPAN: u64 = 3 + Self::AFTER_SIGNING_TIP;
+    pub(crate) const MIN_RELEASE_SPAN: u64 = 4;
+
     // After the signing tip: one block carries the quorum, another accepts
     // it, and stability must strictly precede the first release score.
     fn has_freeze_vote_room(&self, tip_blue: u64) -> bool {
-        self.release_from.saturating_sub(tip_blue) >= 3
+        self.release_from.saturating_sub(tip_blue) >= Self::AFTER_SIGNING_TIP
     }
 
     fn permits_freeze(&self, close: u64, accepted: u64) -> bool {
@@ -200,8 +204,9 @@ impl ScheduleTimingPlan {
     pub fn commitment(&self) -> std::io::Result<Hash64> {
         use sha3::{Digest, Sha3_512};
         if !(self.exchange_through < self.complaints_through && self.complaints_through < self.reveals_through
-            && self.reveals_through < self.ready_after && self.ready_after < self.ready_through && self.ready_through.checked_add(3).is_some_and(|earliest_signing_tip| self.has_freeze_vote_room(earliest_signing_tip))
-            && self.deadline_exclusive.saturating_sub(self.release_from) >= 4) {
+            && self.reveals_through < self.ready_after && self.ready_after < self.ready_through
+            && self.release_from.saturating_sub(self.ready_through) >= Self::MIN_FREEZE_SPAN
+            && self.deadline_exclusive.saturating_sub(self.release_from) >= Self::MIN_RELEASE_SPAN) {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "SCHEDULE timing cannot fit freeze confirmation and publication"));
         }
         Ok(Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/TB1/SCHEDULE/timing/v2")
@@ -644,7 +649,7 @@ impl ScheduleStability {
             || !native.is_chain_ancestor_of(self.accepted_in, tip).map_err(Error::other)?
             || !timing.permits_freeze(native.get_header(block).map_err(Error::other)?.blue_score,
                 native.get_header(self.accepted_in).map_err(Error::other)?.blue_score)
-            || blue < timing.release_from || timing.deadline_exclusive.saturating_sub(blue) < 4 {
+            || blue < timing.release_from || timing.deadline_exclusive.saturating_sub(blue) < ScheduleTimingPlan::MIN_RELEASE_SPAN {
             return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE share release outside certified selected window"));
         }
         self.verified_id(native, freeze, block, round, prepared)

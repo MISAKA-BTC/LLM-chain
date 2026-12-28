@@ -320,6 +320,7 @@ impl Params {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("unapproved testnet-13 Genesis"));
         }
         super::public_review::check(self).map_err(crate::palw_mode_v2::PalwModeV2Error::Invalid)?;
+        self.check_t13_market_1_startup().map_err(crate::palw_mode_v2::PalwModeV2Error::Invalid)?;
         // Check proposed market terms independently of whether this network
         // has an adoption mechanism. A successful check grants no capability.
         if self.palw_tx_profile.is_some() || self.palw_batch_auction.is_some() {

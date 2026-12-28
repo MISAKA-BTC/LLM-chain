@@ -350,6 +350,11 @@ impl PalwRoundProducerService {
                         (result, prior)
                     }).await;
                     clock = returned;
+                    if let Some(tx) = self.flow_context.config.params.palw_tx_profile_at(daa).filter(|p| p.t13_market_1.is_some()) {
+                        if let Some(idle) = clock.monitor(policy.rate_clock.origin_ms(), now_ms, tx.recovery.max_inactivity_ms) {
+                            warn!("[{PALW_ROUND_PRODUCER}] selected clock idle for {idle} ms at {tip} DAA {daa}, refreshing on next eligible poll");
+                        }
+                    }
                     match lookup {
                         Ok((realtime::clock::Lookup::Held(sample), publication)) => {
                             probe("clock-held", None, Some((sample, publication)));

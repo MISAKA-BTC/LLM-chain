@@ -117,3 +117,17 @@ fn annex_defers_only_book_actions_to_transaction_templates() {
         assert!(!super::defer_book_order(&make(side), true, false));
     }
 }
+
+#[test]
+fn market_exec_selection_never_inherits_a_base_cooldown_or_bypasses_its_own_floor() {
+    use super::base_recovery_stamp;
+    let recovery = || Ok::<u64, ()>(180_000);
+    // 180 s can exceed the clock lead cap while an already purchased
+    // one-second slot remains usable. Preserve the independent floor.
+    assert_eq!(base_recovery_stamp(9_000, true, true, true, || Err(())), Ok(9_000));
+    assert_eq!(base_recovery_stamp(9_000, true, true, false, recovery), Ok(180_000));
+    assert_eq!(base_recovery_stamp(9_000, true, false, true, recovery), Ok(180_000));
+    assert_eq!(base_recovery_stamp(181_000, true, true, false, recovery), Ok(181_000));
+    assert_eq!(base_recovery_stamp(9_000, false, true, false, || Err(())), Ok(9_000));
+    assert_eq!(base_recovery_stamp(9_000, true, true, false, || Err(())), Err(()));
+}

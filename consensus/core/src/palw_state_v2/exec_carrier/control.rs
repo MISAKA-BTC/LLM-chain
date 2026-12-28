@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     api::ConsensusApi,
-    palw_unified_carrier_and_eligibility_v1::{ExecCreditLifecycleStateV1, schedule::SchedulePlan},
+    palw_unified_carrier_and_eligibility_v1::{ExecCreditLifecycleStateV1, schedule::{SchedulePlan, ScheduleTimingPlan}},
     tx::Transaction,
 };
 use borsh::{BorshDeserialize, BorshSerialize};
@@ -136,7 +136,25 @@ impl ReserveOpening {
         if !freeze_window(blue, timing.ready_through, timing.release_from) {
             return Ok(None);
         }
+        if policy.selected_market_calendar(state)? {
+            // Never quote a paid freeze for an empty/overfull calendar or a
+            // cancelled child under another reservation id. Recheck when mined.
+            if self.credits.is_empty() || self.credits.len() > policy.max_reservation_changes as usize {
+                return Ok(None);
+            }
+            Self::decode(&self.payload()?, policy)?;
+            if state.last_point().is_none_or(|p| p.daa_score >= plan.evidence_until_exclusive_daa())
+                || !self.market_children_unused(state)
+                || !policy.market_inventory_fits(self.credits.len(), &eligible_slots(native, parent, state, f, policy)?)
+            {
+                return Ok(None);
+            }
+        }
         self.validate_plan(native, parent, blue, state, &plan).map(Some)
+    }
+
+    fn market_children_unused(&self, state: &PalwChainStateV2) -> bool {
+        self.credits.iter().all(|(work, _)| !state.exec_credit_terminal(*work) && state.exec_credit_hold(*work).is_none())
     }
 
     fn available_on(&self, state: &PalwChainStateV2, policy: &SchedulePolicy, elapsed_ms: u64) -> bool {
@@ -161,7 +179,7 @@ impl ReserveOpening {
 }
 
 fn freeze_window(blue: u64, ready_through: u64, release_from: u64) -> bool {
-    blue >= ready_through && release_from.saturating_sub(blue) >= 6
+    blue >= ready_through && release_from.saturating_sub(blue) >= ScheduleTimingPlan::MIN_FREEZE_SPAN
 }
 
 /// The approved 64-slot mask withholds Court/control slots. Earlier freezes on
@@ -235,7 +253,11 @@ impl super::AcceptedCarrier {
         if tx.payload.starts_with(reserve_tag(policy.allocation_policy)) && !state.has_schedule_anchor(policy.plan_anchor) {
             return Ok(());
         }
-        let additions = match changes(native, self.parent, point, tx, state, policy, &mut unspent) {
+        let market = policy.selected_market_calendar(state)?;
+        if market && policy.control_slot(self.carrier.rate_clock_ms) != Some(self.carrier.global_slot) {
+            return Ok(());
+        }
+        let additions = match changes(native, self.parent, point, tx, state, policy, market.then_some(self.inclusion_window()), &mut unspent) {
             Ok(changes) => changes,
             Err(e) if matches!(e.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidInput) => {
                 return Ok(());
@@ -279,6 +301,7 @@ impl super::AcceptedCarrier {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn changes(
     native: &dyn ConsensusApi,
     parent: Hash64,
@@ -286,6 +309,7 @@ fn changes(
     tx: &Transaction,
     state: &PalwChainStateV2,
     policy: &SchedulePolicy,
+    market: Option<super::InclusionWindow>,
     unspent: &mut impl FnMut(&crate::tx::TransactionOutpoint) -> Option<u64>,
 ) -> io::Result<Vec<ReservationChange>> {
     let mut out = Vec::new();
@@ -305,15 +329,22 @@ fn changes(
             if works.len().saturating_add(opening.credits.len()) > policy.max_reservation_changes as usize {
                 return Err(invalid("duplicate or excessive SCHEDULE reservations"));
             }
-            opening.validate(native, parent, point.blue_score, state, policy)?;
             let plan = SchedulePlan::read(native, policy, parent, opening.freeze.generation, opening.freeze.round)?
                 .ok_or_else(|| invalid("missing approved reservation plan"))?;
+            if let Some(window) = market {
+                if point.daa_score >= plan.evidence_until_exclusive_daa()
+                    || !policy.market_freeze_fits(window.accepting_slot, window.rate_clock_ms, opening.freeze.first_slot)
+                {
+                    return Err(invalid("SCHEDULE cannot fit the next protected publication turn"));
+                }
+            }
+            opening.validate_plan(native, parent, point.blue_score, state, &plan)?;
             if !plan.check_backing(state, unspent)? {
                 return Err(invalid("unfunded SCHEDULE common duty"));
             }
             let f = opening.freeze;
             let slots = eligible_slots(native, parent, state, &f, policy)?;
-            if slots.len() < opening.credits.len() {
+            if slots.len() < opening.credits.len() || market.is_some() && !policy.market_inventory_fits(opening.credits.len(), &slots) {
                 return Err(invalid("too few eligible SCHEDULE slots"));
             }
             out.push(ReservationChange::EligibleSlots { generation: f.generation, round: f.round, reservation: f.reservation, slots });
@@ -438,6 +469,17 @@ mod tests {
         let mut fresh = opening.clone();
         fresh.freeze.reservation = h(61);
         assert!(fresh.reservation_unused_on(&released));
+        // A different reservation id cannot reactivate an empty TX child.
+        // Only a branch without the selected terminal transition can quote it.
+        let mut terminal = released.clone();
+        for prefix in [super::super::VOID, super::super::USED] {
+            let key = super::super::key(prefix, permit);
+            put(&mut terminal, key.clone(), vec![1]);
+            assert!(fresh.reservation_unused_on(&terminal));
+            assert!(!fresh.market_children_unused(&terminal));
+            terminal.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, key));
+        }
+        assert!(fresh.market_children_unused(&other));
         assert!(!opening.available_on(&released, &policy, 11_999));
         assert!(opening.available_on(&other, &policy, 11_999));
     }

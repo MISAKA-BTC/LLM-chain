@@ -48,10 +48,15 @@ pub(super) fn check_restored(route: &PalwKernelRouteStateV1) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn check_replayed(route: &PalwKernelRouteStateV1, delta: &PalwStateDeltaV2) -> io::Result<()> {
+pub(super) fn check_replayed(
+    route: &PalwKernelRouteStateV1,
+    delta: &PalwStateDeltaV2,
+    mut eligible_mask: impl FnMut(&Budget) -> io::Result<u64>,
+) -> io::Result<()> {
     // Both directions check the original forward journal on its child.
     // Bound work by touched children, never scan the inventory on each block.
     let mut pending = None;
+    let mut previous = None;
     for entry in &delta.entries {
         let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: k, old, new } = entry else { continue };
         let Some(prefix) = [LOCK, HELD, USED, VOID].into_iter().find(|p| k.starts_with(p)) else { continue };
@@ -60,6 +65,32 @@ pub(super) fn check_replayed(route: &PalwKernelRouteStateV1, delta: &PalwStateDe
         let Some(b) = child(route, work) else { continue };
         if suffix.len() != (if prefix == LOCK { 128 } else { 64 }) {
             return Err(invalid());
+        }
+        // Recheck admission on the original branch. Releasing a missed hold
+        // to VOID remains mandatory even after the issuer stops or expires.
+        if prefix == LOCK || prefix == USED {
+            if !(b.issued..=b.expiry).contains(&delta.point.daa_score) {
+                return Err(invalid());
+            }
+            let budget_id = permit_budget_id(work);
+            let mask = match previous {
+                Some((id, mask)) if id == budget_id => mask,
+                _ => {
+                    let mask = eligible_mask(&b)?;
+                    previous = Some((budget_id, mask));
+                    mask
+                }
+            };
+            if prefix == USED {
+                let used: ConsumedCredit = borsh::from_slice(new.as_deref().ok_or_else(invalid)?)?;
+                if used.spend.work != work
+                    || used.spend.purpose != ExecPurpose::Transactions
+                    || used.spend.producer != b.miner
+                    || mask & (1u64 << (used.spend.slot % 64)) == 0
+                {
+                    return Err(invalid());
+                }
+            }
         }
         match (prefix, old.as_deref(), new.as_deref()) {
             (LOCK, None, Some(raw)) if pending.is_none() => {
@@ -172,12 +203,67 @@ mod tests {
         };
         let point = PalwBlockContextV2 { block: hold.freeze_block, daa_score: 41, blue_score: 50, subsidy: 0 };
         let mut delta = PalwStateDeltaV2 { point, entries: vec![saved(lock), saved(key(HELD, work))] };
-        check_replayed(&route, &delta).unwrap();
+        check_replayed(&route, &delta, |_| Ok(u64::MAX)).unwrap();
+        assert!(check_replayed(&route, &delta, |_| Err(invalid())).is_err());
+        for daa in [39, 40, 760, 761] {
+            delta.point.daa_score = daa;
+            assert_eq!(check_replayed(&route, &delta, |_| Ok(u64::MAX)).is_ok(), (40..=760).contains(&daa));
+        }
+        delta.point = point;
         delta.point.block = h(100);
-        assert!(check_replayed(&route, &delta).is_err());
+        assert!(check_replayed(&route, &delta, |_| Ok(u64::MAX)).is_err());
         delta.point = point;
         delta.entries.pop();
-        assert!(check_replayed(&route, &delta).is_err());
+        assert!(check_replayed(&route, &delta, |_| Ok(u64::MAX)).is_err());
+    }
+
+    #[test]
+    fn tx_spend_journal_requires_live_owner_and_eligible_slot_through_last_daa() {
+        let (mut route, work, hold) = fixture();
+        let before = route.aux.remove(&(TABLE, key(HELD, work))).unwrap();
+        let b = child(&route, work).unwrap();
+        let point = PalwBlockContextV2 { block: h(20), daa_score: 760, blue_score: 765, subsidy: 0 };
+        let mut used = ConsumedCredit {
+            accepting: point.block,
+            carrier: h(61),
+            certificate_block: h(62),
+            certificate_id: h(63),
+            reservation: hold,
+            spend: ScheduledSpend {
+                work,
+                producer: b.miner,
+                slot: 41,
+                schedule_id: h(65),
+                signed_anchor: h(66),
+                signed_round: 2,
+                permit_index: 0,
+                header: [0; 32],
+                purpose: ExecPurpose::Transactions,
+            },
+        };
+        let mut journal = |used: &ConsumedCredit, daa, mask: Option<u64>| {
+            let raw = borsh::to_vec(used).unwrap();
+            route.aux.insert((TABLE, key(USED, work)), raw.clone());
+            let delta = PalwStateDeltaV2 {
+                point: PalwBlockContextV2 { daa_score: daa, ..point },
+                entries: vec![
+                    PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: key(HELD, work), old: Some(before.clone()), new: None },
+                    PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: key(USED, work), old: None, new: Some(raw) },
+                ],
+            };
+            check_replayed(&route, &delta, |_| mask.ok_or_else(invalid))
+        };
+        let mask = Some(1u64 << 41);
+        journal(&used, 760, mask).unwrap();
+        assert!(journal(&used, 761, mask).is_err());
+        assert!(journal(&used, 39, mask).is_err());
+        assert!(journal(&used, 760, None).is_err());
+        assert!(journal(&used, 760, Some(1u64 << 42)).is_err());
+        used.spend.producer = PalwBondKeyV2(TransactionOutpoint::new(h(6), 1));
+        assert!(journal(&used, 760, mask).is_err());
+        used.spend.producer = b.miner;
+        used.spend.work = permit_id(permit_budget_id(work), 598, b.allocation).unwrap();
+        assert!(journal(&used, 760, mask).is_err());
     }
 
     #[test]
@@ -209,16 +295,19 @@ mod tests {
                 PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: key(VOID, work), old: None, new: Some(void) },
             ],
         };
-        check_replayed(&route, &delta).unwrap();
+        check_replayed(&route, &delta, |_| Ok(u64::MAX)).unwrap();
+        delta.point.daa_score = 761;
+        check_replayed(&route, &delta, |_| unreachable!()).unwrap();
+        delta.point = point;
         delta.point.block = h(21);
-        assert!(check_replayed(&route, &delta).is_err());
+        assert!(check_replayed(&route, &delta, |_| Ok(u64::MAX)).is_err());
         delta.point = point;
         let mut other = hold;
         other.freeze.round += 1;
         delta.entries[0] = release(borsh::to_vec(&other).unwrap());
-        assert!(check_replayed(&route, &delta).is_err());
+        assert!(check_replayed(&route, &delta, |_| Ok(u64::MAX)).is_err());
         delta.entries.remove(0);
-        assert!(check_replayed(&route, &delta).is_err());
+        assert!(check_replayed(&route, &delta, |_| Ok(u64::MAX)).is_err());
     }
 
     #[test]

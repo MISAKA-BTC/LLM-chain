@@ -124,6 +124,12 @@ impl PublishedSchedule {
         {
             return Err(invalid("SCHEDULE credit inventory differs from the freeze"));
         }
+        if policy.selected_market_calendar(freeze_state)?
+            && (!policy.market_publication_fits(timing, freeze.first_slot)
+                || !policy.market_inventory_fits(inventory.credits.len(), &inventory.eligible_slots))
+        {
+            return Err(invalid("SCHEDULE violates the selected market calendar"));
+        }
         let slots =
             EligibleSlots::new(&inventory.eligible_slots, freeze.first_slot..freeze.end_slot_exclusive, policy.max_schedule_slots)
                 .ok_or_else(|| invalid("invalid fixed SCHEDULE slots"))?;

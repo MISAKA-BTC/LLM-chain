@@ -1,6 +1,6 @@
 //! Cross-index checks for cold checkpoints and typed pruning carriages.
 use super::{
-    CURSOR, ConsumedCredit, CreditHold, FrozenInventory, HELD, INVENTORY, LOCK, ROUND_FREEZE, RoundPublication, ScheduleFreeze, TABLE, USED, VOID,
+    CURSOR, ConsumedCredit, CreditHold, FrozenInventory, HELD, INVENTORY, LOCK, ROUND_FREEZE, RoundPublication, ScheduleFreeze, SchedulePolicy, TABLE, USED, VOID,
 };
 use crate::{
     Hash64,
@@ -184,7 +184,12 @@ fn check_acceptance_ring(route: &PalwKernelRouteStateV1) -> io::Result<()> {
     Ok(())
 }
 
-fn check_schedule_checkpoints(route: &PalwKernelRouteStateV1) -> io::Result<()> {
+struct MarketCheckpoints {
+    policy: Option<SchedulePolicy>,
+    certificates: BTreeMap<(u64, u64), (Hash64, Hash64)>,
+}
+
+fn check_schedule_checkpoints(route: &PalwKernelRouteStateV1) -> io::Result<MarketCheckpoints> {
     use crate::palw_unified_carrier_and_eligibility_v1::schedule::checkpoint::{CUT, Cut, PUBLICATION, Publication};
     use crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePlanBody;
 
@@ -198,6 +203,9 @@ fn check_schedule_checkpoints(route: &PalwKernelRouteStateV1) -> io::Result<()> 
         enrolled: u8,
     }
 
+    let market = crate::palw_state_v2::gc2_protocol_profile::read_minimal_contract(route)?
+        .filter(|m| m.is_t13_market_1()).map(|m| m.schedule);
+    let mut certificates = BTreeMap::new();
     let mut origins = BTreeMap::<Hash64, BTreeMap<Hash64, Origin>>::new();
     let mut frozen = BTreeSet::new();
     for (suffix, raw) in rows(route, CUT) {
@@ -212,6 +220,15 @@ fn check_schedule_checkpoints(route: &PalwKernelRouteStateV1) -> io::Result<()> 
             || cut.freeze_id != freeze.tb1_freeze_id(cut.round_ref, &cut.qual, at)
             || !route.aux.contains_key(&(TABLE, [super::history::PLAN, cut.anchor.as_byte_slice()].concat()))
             || cut.freeze_slot >= freeze.first_slot || cut.evidence_end == 0 { return Err(invalid()); }
+        if let Some(policy) = market.filter(|p| p.purpose_domain == freeze.purpose_domain) {
+            let earliest = cut.freeze_slot.checked_mul(crate::palw_unified_carrier_and_eligibility_v1::UAI1_CARRIER_SLOT_MS_V1)
+                .ok_or_else(invalid)?;
+            if cut.anchor != policy.plan_anchor || !super::matches_carrier_policy(&freeze, &policy)
+                || !policy.market_freeze_fits(cut.freeze_slot, earliest, freeze.first_slot)
+            {
+                return Err(invalid());
+            }
+        }
         let inventory: FrozenInventory = required(route, super::inventory_key(cut.generation, cut.round))?;
         let origin = Origin {
             cut,
@@ -276,16 +293,34 @@ fn check_schedule_checkpoints(route: &PalwKernelRouteStateV1) -> io::Result<()> 
         let (_, freeze, phase) = decode_seal(route.aux.get(&(TABLE, key)).ok_or_else(invalid)?)?;
         if let RoundPublication::InventoryPublished(seed, ..) = phase
             && seed != p.seed { return Err(invalid()); }
-        // The old policy may no longer be installed. Enforce the universal
-        // lower bound here and the configured lead again at permit use.
-        p.verify_opening(route, &freeze, &cut, 0)?;
+        // Only a matching versioned contract can strengthen the historical
+        // universal lower bound. A legacy row keeps its original lead at use.
+        let current = market.filter(|p| p.purpose_domain == freeze.purpose_domain);
+        let timing = p.verify_opening(route, &freeze, &cut, current.map_or(0, |p| p.publication_lead_slots))?;
+        if let Some(policy) = current {
+            if !policy.market_publication_fits(timing, freeze.first_slot) {
+                return Err(invalid());
+            }
+            certificates.insert((g, r), (p.block, p.marker));
+        }
+    }
+    Ok(MarketCheckpoints { policy: market, certificates })
+}
+
+// A cancelled hold and an unused assignment both keep the complete frozen
+// calendar occupied. Recheck overlap even for unpublished or empty rounds.
+fn retain_market_slots(policy: &SchedulePolicy, inventory: &FrozenInventory, occupied: &mut BTreeSet<u64>) -> io::Result<()> {
+    if !policy.market_inventory_fits(inventory.credits.len(), &inventory.eligible_slots)
+        || inventory.eligible_slots.iter().any(|&slot| !occupied.insert(slot))
+    {
+        return Err(invalid());
     }
     Ok(())
 }
 
 pub(crate) fn check_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
     check_acceptance_ring(route)?;
-    check_schedule_checkpoints(route)?;
+    let MarketCheckpoints { policy: market, certificates } = check_schedule_checkpoints(route)?;
     // Missing issuance rows are valid for awards predating the profile. Every
     // present issuance must have its own work pointer and paid award.
     for (work, _) in rows(route, b"MOE3e") {
@@ -312,6 +347,12 @@ pub(crate) fn check_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
             || freeze.network.as_bytes() != route.header.policy.network_domain
             || freeze.first_slot >= freeze.end_slot_exclusive
             || cursor.is_none()
+        {
+            return Err(invalid());
+        }
+        if market.is_some_and(|p| p.purpose_domain == freeze.purpose_domain
+            && (!super::matches_carrier_policy(&freeze, &p)
+                || !matches!(typed, RoundPublication::InventoryPending(_) | RoundPublication::InventoryPublished(..))))
         {
             return Err(invalid());
         }
@@ -364,6 +405,7 @@ pub(crate) fn check_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
     // or pruning import. Rebuild the same ranked allocation once per opened round.
     let mut inventories = BTreeSet::new();
     let mut assigned_slots = BTreeMap::new();
+    let mut occupied = BTreeSet::new();
     for (suffix, raw) in rows(route, INVENTORY) {
         let (generation, round) = suffix.split_at_checked(8).ok_or_else(invalid)?;
         let coords = (u64::from_be_bytes(generation.try_into().map_err(|_| invalid())?),
@@ -374,6 +416,9 @@ pub(crate) fn check_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
             || inventory.credits.is_empty() || inventory.credits.len() > inventory.eligible_slots.len()
             || openings.get(&coords) != Some(&inventory.credits) {
             return Err(invalid());
+        }
+        if let Some(policy) = market.filter(|p| p.purpose_domain == freeze.purpose_domain) {
+            retain_market_slots(&policy, &inventory, &mut occupied)?;
         }
         let slots = crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::EligibleSlots::new(
             &inventory.eligible_slots, freeze.first_slot..freeze.end_slot_exclusive, freeze.end_slot_exclusive - freeze.first_slot
@@ -422,6 +467,13 @@ pub(crate) fn check_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
                 let hold = &used.reservation;
                 validate_hold(route, work, hold)?;
                 let coords = (hold.freeze.generation, hold.freeze.round);
+                // The assignment alone cannot reconstruct the marker and its
+                // original publication clock when a checkpoint is missing.
+                if market.is_some_and(|p| p.purpose_domain == hold.freeze.purpose_domain)
+                    && certificates.get(&coords) != Some(&(used.certificate_block, used.certificate_id))
+                {
+                    return Err(invalid());
+                }
                 let (_, _, seal) = rounds.get(&coords).ok_or_else(invalid)?;
                 match seal {
                     RoundPublication::Pending | RoundPublication::InventoryPending(_) => return Err(invalid()),
@@ -469,6 +521,24 @@ mod tests {
         palw_unified_carrier_and_eligibility_v1::schedule::{ExecPurpose, ScheduledSpend},
         tx::TransactionOutpoint,
     };
+
+    #[test]
+    fn market_snapshot_keeps_unconsumed_slots_reserved_across_rounds() {
+        let (_, activation) = crate::palw_gc2::minimal_activation_v1::fixture();
+        let policy = SchedulePolicy {
+            exec_slot_mask: crate::palw_tx_profile::TxProfile::MARKET_1_EXEC_MASK,
+            ..activation.schedule
+        };
+        let inventory = |id, slots| FrozenInventory {
+            credits: BTreeMap::from([(Hash64::from_u64_word(id), ExecPurpose::Transactions)]),
+            eligible_slots: slots,
+        };
+        let mut occupied = BTreeSet::new();
+        retain_market_slots(&policy, &inventory(1, vec![62, 63]), &mut occupied).unwrap();
+        assert!(retain_market_slots(&policy, &inventory(2, vec![63]), &mut occupied).is_err());
+        assert!(retain_market_slots(&policy, &inventory(2, vec![64]), &mut occupied).is_err());
+        retain_market_slots(&policy, &inventory(2, vec![65]), &mut occupied).unwrap();
+    }
 
     #[test]
     fn retained_plan_and_packets_cannot_share_a_position_or_an_accepted_transaction() {

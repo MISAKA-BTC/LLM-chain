@@ -266,9 +266,8 @@ impl SchedulePlan {
         Ok(Self { body, votes, round, timing, policy: *policy, anchor_blue, tb1_capacity: None })
     }
 
-    fn carriage_demands(&self) -> [(usize, u64, u64, u64); 7] {
+    fn carriage_demands(cuts: [u64; 7]) -> [(usize, u64, u64, u64); 7] {
         use crate::palw_tb1::ready_carrier;
-        let cuts = self.body.cuts;
         let ready = ready_carrier::READY_PACKET_BYTES as u64;
         let release = 8 + 4 + 4 * (4 + (4 + 3 * 64 + 8 + 4 * 70) + SIGNATURE_BYTES as u64);
         let freeze = super::SCHEDULE_FREEZE_TAG.len() as u64 + 64 + 3 * (1 + SIGNATURE_BYTES as u64);
@@ -285,13 +284,9 @@ impl SchedulePlan {
     }
 
     fn check_carriage(&self, native: &crate::palw_native_carriage_v22::NativeCarriageMassParamsV22) -> io::Result<()> {
-        use crate::{palw_native_carriage_v22::NativeCarrierEnvelopeV22, palw_tb1::winner_capacity::funded_control_envelope};
-        for (phase, count, bytes, width) in self.carriage_demands() {
-            let mass = native
-                .non_contextual_envelope(&NativeCarrierEnvelopeV22 { max_payload_bytes: bytes, ..funded_control_envelope() })
-                .map_err(io::Error::other)?;
-            let axes = self.body.phases[phase].0;
-            let per_block = (axes[0] / mass.compute_mass.max(1)).min(axes[1] / mass.transient_mass.max(1)).min(axes[4] / bytes);
+        for (phase, count, bytes, width) in Self::carriage_demands(self.body.cuts) {
+            let demand = funded_demand(native, bytes)?;
+            let per_block = funded_capacity(self.body.phases[phase], demand);
             if per_block == 0 || count.div_ceil(per_block) > width {
                 return Err(invalid("SCHEDULE phase cannot carry its maximum complete funded records"));
             }
@@ -563,16 +558,115 @@ impl SchedulePlan {
     }
 }
 
+fn funded_demand(native: &NativeCarriageMassParamsV22, bytes: u64) -> io::Result<Resources> {
+    use crate::{palw_native_carriage_v22::NativeCarrierEnvelopeV22, palw_tb1::winner_capacity::funded_control_envelope};
+    let mass = native
+        .non_contextual_envelope(&NativeCarrierEnvelopeV22 { max_payload_bytes: bytes, ..funded_control_envelope() })
+        .map_err(io::Error::other)?;
+    Ok(Resources([mass.compute_mass.max(1), mass.transient_mass.max(1), 1, 1, bytes, 0]))
+}
+
+fn funded_capacity(room: Resources, demand: Resources) -> u64 {
+    [0, 1, 4].into_iter().map(|i| room.0[i] / demand.0[i]).min().unwrap_or(0)
+}
+
+fn funded_plan_bytes(body: &SchedulePlanBody) -> io::Result<u64> {
+    Ok(borsh::object_length(body)? as u64 + TAG.len() as u64 + 8 * SIGNATURE_BYTES as u64)
+}
+
+fn retained_stock(policy: &SchedulePolicy, body: &SchedulePlanBody, copies: u64) -> io::Result<u64> {
+    let inventory = crate::palw_state_v2::exec_carrier::round_inventory_stock(policy.max_reservation_changes);
+    let slot_bytes = policy.max_schedule_slots.checked_mul(8).ok_or_else(|| invalid("SCHEDULE slot inventory overflow"))?;
+    // Retained coordinates (carrier, transaction and index) plus the permanent
+    // anchor key/framing. A retransmission occupies its own retained record.
+    let per_copy = funded_plan_bytes(body)? + crate::palw_state_v2::exec_carrier::history::ROW_BYTES;
+    let packets =
+        per_copy.checked_mul(copies).and_then(|n| n.checked_add(160)).ok_or_else(|| invalid("SCHEDULE plan stock overflow"))?;
+    let minimum = inventory
+        .checked_add(slot_bytes)
+        .and_then(|n| n.checked_add(super::checkpoint::CHECKPOINT_STOCK))
+        .and_then(|n| n.checked_add(packets))
+        .and_then(|n| n.checked_add(470_000 + 20_472 + 3 * (1 + SIGNATURE_BYTES as u64) + 72 + 8))
+        .ok_or_else(|| invalid("SCHEDULE retained obligation overflow"))?;
+    Ok(minimum)
+}
+
+impl SchedulePolicy {
+    /// Necessary lower bound for one funded round, before its roster or
+    /// anchor exists. The fixed-width sizing body never becomes a plan.
+    /// Selected anchors still account for actual phase widths, overlapping
+    /// rounds, retransmissions and outstanding duties.
+    pub(crate) fn check_minimum_plan_capacity(&self, native: &NativeCarriageMassParamsV22) -> io::Result<()> {
+        use crate::palw_state_v2::exec_carrier::history::{FRAME_BYTES, ROW_BYTES};
+        let room = u64::from(self.history_bytes_per_block.saturating_sub(FRAME_BYTES));
+        let mut body = SchedulePlanBody {
+            network: Hash64::default(),
+            carrier_network: self.carrier_network,
+            policy_generation: self.generation,
+            suite: Hash64::default(),
+            generation: 0,
+            round: 0,
+            assignment: Hash64::default(),
+            cohort_authority: Hash64::default(),
+            roster: Hash64::default(),
+            reservation_intent: Hash64::default(),
+            channel_keys: [[0; 2592]; 4],
+            cuts: [1, 2, 3, 4, 5, 6, 7],
+            evidence_until_exclusive_daa: 0,
+            phases: [Resources([0, 0, 1, 1, 1, 0]); 9],
+            limits: ScheduleLimits { max_span: 0, max_entries: 0, max_ready: 0, max_release_message: 0, max_matrix_cells: 0 },
+        };
+        // The plan carrier itself must fit a native block at its anchor.
+        native.packet_mass(&crate::palw_native_carriage_v22::NativeCarrierEnvelopeV22 {
+            max_payload_bytes: funded_plan_bytes(&body)?,
+            ..crate::palw_tb1::winner_capacity::funded_control_envelope()
+        }).map_err(io::Error::other)?;
+        for (phase, count, bytes, _) in SchedulePlan::carriage_demands(body.cuts) {
+            let demand = funded_demand(native, bytes)?;
+            let mut capacity = funded_capacity(self.schedule_partition, demand).min(count);
+            if phase != 7 {
+                capacity = capacity.min(room / (ROW_BYTES + bytes));
+            }
+            if capacity == 0 {
+                return Err(invalid("SCHEDULE cannot retain or carry one complete phase record"));
+            }
+            if phase <= 4 {
+                body.cuts[phase] = body.cuts[phase - 1] + count.div_ceil(capacity);
+            }
+            // Each product is bounded by its partition dimension above.
+            body.phases[phase] = demand;
+            for axis in [0, 1, 4] {
+                body.phases[phase].0[axis] *= capacity;
+            }
+        }
+        body.cuts[5] = body.cuts[4] + ScheduleTimingPlan::MIN_FREEZE_SPAN;
+        body.cuts[6] = body.cuts[5] + ScheduleTimingPlan::MIN_RELEASE_SPAN;
+        if body.cuts[6] - body.cuts[0] > u64::from(self.history_blocks) {
+            return Err(invalid("SCHEDULE ring cannot span one complete funded round"));
+        }
+        body.phases[8] = Resources([0, 0, 0, 0, 0, retained_stock(self, &body, 1)?]);
+        check_calendar_rows([(&body, 1)], 0, self)
+    }
+}
+
 /// All plans fixed by the anchor share the same carved-out six-dimensional
 /// partition. Keep every plan's evidence stock reserved so unresolved cases
 /// never release space merely because its original deadline passed.
 fn check_plan_calendar(plans: &[SchedulePlan], anchor_blue: u64, policy: &SchedulePolicy) -> io::Result<()> {
+    let rows = plans.iter().map(|plan| (&plan.body, (plan.votes.len() / (8 * SIGNATURE_BYTES)).max(1) as u64));
+    check_calendar_rows(rows, anchor_blue, policy)
+}
+
+fn check_calendar_rows<'a>(
+    rows: impl IntoIterator<Item = (&'a SchedulePlanBody, u64)>,
+    anchor_blue: u64,
+    policy: &SchedulePolicy,
+) -> io::Result<()> {
     let mut events = BTreeMap::<u64, [i128; 6]>::new();
     use crate::palw_state_v2::exec_carrier::history::{FRAME_BYTES, ROW_BYTES};
     let mut projected_bytes = BTreeMap::<u64, i128>::new();
     let mut stock = policy.history_stock_bytes().ok_or_else(|| invalid("invalid SCHEDULE history stock allocation"))?;
-    for plan in plans {
-        let body = &plan.body;
+    for (body, copies) in rows {
         let [exchange, complaint, reveal, consistent, ready, release, end] = body.cuts;
         let bounds = [anchor_blue, exchange + 1, complaint + 1, reveal + 1, consistent + 1, ready + 1, release, end];
         for (phase, axes) in body.phases.iter().take(8).enumerate() {
@@ -585,7 +679,7 @@ fn check_plan_calendar(plans: &[SchedulePlan], anchor_blue: u64, policy: &Schedu
                 events.entry(end).or_default()[dimension] -= i128::from(value);
             }
         }
-        for (phase, count, bytes, width) in plan.carriage_demands() {
+        for (phase, count, bytes, width) in SchedulePlan::carriage_demands(body.cuts) {
             // The coinbase marker in phase 7 is verified in its own native
             // block. Phases 1–6 share the rolling acceptance projection.
             if phase == 7 { continue; }
@@ -597,20 +691,7 @@ fn check_plan_calendar(plans: &[SchedulePlan], anchor_blue: u64, policy: &Schedu
         if keep.0[..5] != [0; 5] {
             return Err(invalid("SCHEDULE retention row must contain standing stock only"));
         }
-        let inventory = crate::palw_state_v2::exec_carrier::round_inventory_stock(policy.max_reservation_changes);
-        let slot_bytes = policy.max_schedule_slots.checked_mul(8).ok_or_else(|| invalid("SCHEDULE slot inventory overflow"))?;
-        // Retained coordinates (carrier, transaction and index) plus the permanent
-        // anchor key/framing. A retransmission occupies its own retained record.
-        let copies = (plan.votes.len() / (8 * SIGNATURE_BYTES)).max(1) as u64;
-        let per_copy = borsh::object_length(body)? as u64 + 8 + 8 * SIGNATURE_BYTES as u64 + 136;
-        let packets =
-            per_copy.checked_mul(copies).and_then(|n| n.checked_add(160)).ok_or_else(|| invalid("SCHEDULE plan stock overflow"))?;
-        let minimum = inventory
-            .checked_add(slot_bytes)
-            .and_then(|n| n.checked_add(super::checkpoint::CHECKPOINT_STOCK))
-            .and_then(|n| n.checked_add(packets))
-            .and_then(|n| n.checked_add(470_000 + 20_472 + 3 * (1 + SIGNATURE_BYTES as u64) + 72 + 8))
-            .ok_or_else(|| invalid("SCHEDULE retained obligation overflow"))?;
+        let minimum = retained_stock(policy, body, copies)?;
         if keep.0[5] < minimum {
             return Err(invalid("SCHEDULE stock cannot retain its plan, VSS and frozen inventory"));
         }

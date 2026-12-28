@@ -62,6 +62,42 @@ impl SchedulePolicy {
             .admits(first, self.publication_lead_slots)
     }
 
+    // Only the selected versioned descriptor opts into the stricter
+    // calendar. A historical policy may have the very same mask/permit count.
+    pub(crate) fn selected_market_calendar(&self, state: &PalwChainStateV2) -> io::Result<bool> {
+        let Some(market) = state.gc2_minimal_contract()?.filter(|m| m.is_t13_market_1()
+            && m.schedule.purpose_domain == self.purpose_domain) else { return Ok(false) };
+        if market.schedule != *self {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "SCHEDULE differs from selected market contract"));
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn market_freeze_fits(&self, control: u64, elapsed_ms: u64, first: u64) -> bool {
+        self.control_slot(elapsed_ms) == Some(control) && self.reservation_lead_fits(control, elapsed_ms, first)
+    }
+
+    pub(crate) fn market_publication_fits(&self, timing: PublicationTiming, first: u64) -> bool {
+        let Some(freeze_ms) = timing.freeze_signed_slot.checked_mul(UAI1_CARRIER_SLOT_MS_V1) else { return false };
+        let Some(publication_ms) = timing.publication_clock_slot.checked_mul(UAI1_CARRIER_SLOT_MS_V1) else { return false };
+        // The cut retains the signed slot only. Its earliest possible
+        // elapsed time suffices to reconstruct the minimum successor clock.
+        !self.exec_slot(timing.freeze_signed_slot)
+            && self.next_publication_turn(timing.freeze_signed_slot, freeze_ms)
+                .is_some_and(|(_, clock)| clock <= timing.publication_clock_slot)
+            && self.control_slot(publication_ms) == Some(timing.publication_signed_slot)
+            && self.next_control_timestamp(timing.publication_signed_slot).is_some()
+            && timing.admits(first, self.publication_lead_slots)
+    }
+
+    pub(crate) fn market_inventory_fits(&self, count: usize, slots: &[u64]) -> bool {
+        count > 0 && count <= self.max_reservation_changes as usize && count <= slots.len()
+            && slots.len() as u64 <= self.max_schedule_slots
+            && slots.iter().all(|&slot| self.exec_slot(slot))
+            && slots.last().and_then(|s| s.checked_mul(UAI1_CARRIER_SLOT_MS_V1))
+                .and_then(|ms| self.rate_clock.origin_ms().checked_add(ms)).is_some()
+    }
+
     /// Input order is the bounded (generation, round) order from read_all.
     /// Keep only indices, not copies of enrolled rosters and signatures.
     /// A missing cut is normal before qualification. An unreadable row
@@ -171,6 +207,53 @@ mod tests {
         assert!(!policy.reservation_lead_fits(u64::MAX - 63, 0, u64::MAX));
         policy.exec_slot_mask = 0;
         assert!(!policy.reservation_lead_fits(64, 127_999, 131));
+    }
+
+    fn market_policy() -> SchedulePolicy {
+        let (_, activation) = crate::palw_gc2::minimal_activation_v1::fixture();
+        SchedulePolicy {
+            exec_slot_mask: crate::palw_tx_profile::TxProfile::MARKET_1_EXEC_MASK,
+            permit_lifetime_slots: 63,
+            publication_lead_slots: 2,
+            max_schedule_slots: 64,
+            max_reservation_changes: 56,
+            ..activation.schedule
+        }
+    }
+
+    #[test]
+    fn market_freeze_and_publication_use_real_turns_across_the_mask_boundary() {
+        let policy = market_policy();
+        assert!(!policy.market_freeze_fits(48, 63_999, 67));
+        assert!(!policy.market_freeze_fits(56, 63_999, 66));
+        assert!(policy.market_freeze_fits(56, 63_999, 67));
+        let fits = |freeze, signed, clock, first| policy.market_publication_fits(
+            PublicationTiming { freeze_signed_slot: freeze, publication_signed_slot: signed, publication_clock_slot: clock }, first,
+        );
+        assert!(fits(56, 64, 65, 67));
+        assert!(!fits(56, 64, 65, 66));
+        assert!(!fits(56, 64, 64, 67));
+        assert!(!fits(57, 64, 65, 67));
+        assert!(!fits(56, 65, 65, 67));
+        assert!(!fits(56, 64, 72, 74));
+        assert!(fits(56, 72, 72, 74));
+        assert!(!fits(56, 72, u64::MAX, u64::MAX));
+    }
+
+    #[test]
+    fn market_inventory_checks_every_control_bit_and_the_per_table_limit() {
+        let mut policy = market_policy();
+        let mut slots: Vec<_> = (61..125).filter(|s| s % 8 != 0).collect();
+        assert_eq!(slots.len(), 56);
+        assert!(policy.market_inventory_fits(56, &slots));
+        assert!(!policy.market_inventory_fits(0, &slots));
+        assert!(!policy.market_inventory_fits(56, &slots[..55]));
+        policy.max_reservation_changes = 55;
+        assert!(!policy.market_inventory_fits(56, &slots));
+        assert!(policy.market_inventory_fits(55, &slots));
+        slots[3] = 64;
+        assert!(!policy.market_inventory_fits(1, &slots));
+        assert!(!policy.market_inventory_fits(1, &[u64::MAX]));
     }
 
     #[test]
