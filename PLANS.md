@@ -1,4 +1,14 @@
 # 実装計画と進捗
+## 2026-12-28　T13 契約別認証・後発反証と確定位置　Codex④
+
+`codex/t13-credit-finality` は統合HEAD `724ecf45d6313a3126d2a76e850ae3d53701ed04` から開始。前回④ `ff16bc15ad` と② `4aba33e9cd` の包含を確認。[担当仕様](docs/maintenance/t13-codex4-credit-goal.md) と [引継ぎ](docs/maintenance/t13-credit-finality-handoff.md) を参照。
+
+- 主担当は `qf1_terminal_court.rs` のSuccessFinal、G14アンカー経済判定・後続検索、`chain_state.rs` の認証時計読取、GC2 creditとfrontierの消費先を担当。共有の `consensus/mod.rs` は `palw_gc2_dag_selection_v1`・`gc2_sync_status_v1` とMoe3Awardの履歴照会、`gc2_virtual_v1.rs` は確定読取とEVM safeの保留に限定する。
+- 認証担当は `gc2_certification::fold` と `minimal::parts/retain_closed`、`minimal_review` のsnapshot・承認照合、復元担当は `gc2_certification::validate_snapshot/delta_receipts` と `check_winner_stock_snapshot`、`restore::replay` を担当。
+- 失権担当は `qf1_terminal_blocks_award`、`qf1_v5_release_court_ready`、CourtStatusの裁定時読取、`moe3_award` の成熟・失権会計を担当。①の評価worker、提出、手数料予約は変更しない。
+
+実装 `b49d90725d`、コード末尾 `f8d3398d80`。元登録・両役務の署名 → 選択枝のFinalとWORK/ATTEMPT → Court → 親の確定位置と候補の未決・失権再判定 → 拘束原資への効果を接続。旧時計とG14の後続履歴を分け、undo/redo・snapshot復元とMoe3Award・GC2同期RPCで照合する。[引継ぎの回帰索引](docs/maintenance/t13-credit-finality-handoff.md#新規回帰の索引)に新規21件を記載。Rust 29ファイルの構文と差分を静的確認。型検査、ビルド、回帰実行、実DB、全46項目の実証、公開判定は未実施。①が統合後にA01〜A13・B01〜B15・C01〜C07・D01〜D11を同一会期で検証する。
+
 ## 2026-12-28　T13 QF1の採掘資格と評価　Codex④
 
 基点 `d195676808`、専用 `codex/t13-qf1-eligibility`、実装 `1e85b87394`。Rust 30ファイルを構文確認、新規回帰18件は定義照合のみ。[要件別引継ぎ](docs/maintenance/t13-qf1-eligibility-handoff.md)に入口、保存・復元、回帰、検証手順を集約する。
