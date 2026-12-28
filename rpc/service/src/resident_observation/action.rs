@@ -1,7 +1,6 @@
 //! A bounded historical market read. The exact accepted location and the
 //! adjacent states must all be available from this consensus publication.
 use super::{ConsensusApi, Params, bad, hash, other, payout, pending};
-use kaspa_consensus_core::palw_tb1::verify_accepted_body;
 use kaspa_consensus_core::{
     Hash64, merkle::chained_accepted_id_root, palw_gc2::{header::PinnedGc2Header, profile::Gc2Profile}, header::{Header, GC2_HEADER_VERSION}, palw_state_v2::moe3_order::Order,
 };
@@ -241,8 +240,7 @@ fn candidates(
     let mut foreign = ForeignWriters::default();
     let mut matched = 0usize;
     for source in std::iter::once(q.source).chain(sources) {
-        let body = api.get_block(source).map_err(other)?;
-        verify_accepted_body(&body, source).map_err(|_| bad("POSITION source body mismatch"))?;
+        let body = super::refund_payment::market_body(api, source)?;
         if gc2 { headers.insert(source, body.header.clone()); }
         if source == q.parent && body.transactions.first().is_none_or(|tx| !tx.is_coinbase()) {
             return Err(bad("missing POSITION parent coinbase"));

@@ -2,6 +2,8 @@
 //! follow each immediate child until the first parent that pays this key.
 use super::{ConsensusApi, Hash64, Params, bad, check_point, hash, import_epoch, other, payout, pending};
 use kaspa_consensus_core::{
+    block::Block,
+    palw_native_resource_v1::NativeDecodeErrorV1,
     errors::consensus::ConsensusError,
     header::GC2_HEADER_VERSION,
     palw_autonomous_income::{checked_income_block, credit::payment_acceptance},
@@ -20,6 +22,19 @@ pub(super) fn history(error: ConsensusError) -> io::Error {
         ConsensusError::InvalidBlock(_) => io::Error::new(ErrorKind::InvalidData, error),
         _ => error.into_history_io_v1(),
     }
+}
+
+fn body_error(error: NativeDecodeErrorV1<()>) -> io::Error {
+    match error {
+        NativeDecodeErrorV1::Resource(why) => io::Error::new(ErrorKind::WouldBlock, why),
+        NativeDecodeErrorV1::Decode(()) => bad("invalid market source body"),
+    }
+}
+
+pub(super) fn market_body(api: &dyn ConsensusApi, source: Hash64) -> io::Result<Block> {
+    let body = api.get_block(source).map_err(history)?;
+    kaspa_consensus_core::palw_tb1::verify_accepted_body(&body, source).map_err(body_error)?;
+    Ok(body)
 }
 
 pub(super) fn observe(api: &dyn ConsensusApi, params: &Params, q: Request, epoch: u64) -> io::Result<Page> {
@@ -114,8 +129,9 @@ fn listing_pair(
     event: Hash64,
 ) -> io::Result<[(Hash64, kaspa_consensus_core::palw_state_v2::moe3_order::Order); 2]> {
     use kaspa_consensus_core::{
-        palw_state_v2::moe3_order::Order, palw_tb1::verify_accepted_body, subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+        palw_state_v2::moe3_order::Order, subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
     };
+    use super::trade_payment::{ReadScope, acceptance};
     use kaspa_rpc_core::market_action::{possible_payer, sources};
     let profile = params.isolated_gc2_profile_at(header.daa_score).ok_or(ErrorKind::Unsupported)?;
     let book = params.palw_market_book_at(header.daa_score).ok_or(ErrorKind::Unsupported)?;
@@ -130,10 +146,10 @@ fn listing_pair(
     {
         return Err(ErrorKind::Unsupported.into());
     }
-    let (blocks, locations) = super::trade_payment::acceptance(api, header, &previous, profile)?;
+    let (blocks, locations) = acceptance(api, header, &previous, profile, ReadScope::ListingPair)?;
     let mut headers = std::collections::BTreeMap::new();
     for &block in &blocks {
-        let h = api.get_header(block).map_err(history)?;
+        let h = if block == parent { previous.clone() } else { api.get_header(block).map_err(history)? };
         if h.hash != block || hash(&h) != block {
             return Err(bad("invalid listing source header"));
         }
@@ -142,10 +158,16 @@ fn listing_pair(
     if !sources::listing_precedes(profile, header, parent, &blocks, &headers, &locations, q.transaction, event)? {
         return Err(bad("listing cancelled before placement"));
     }
-    let packet = |id| -> io::Result<(Hash64, Order)> {
+    // Opening and cancellation can be in the same source. Reuse the
+    // checked body within this read only. Release it before loading another.
+    let mut retained: Option<Block> = None;
+    let mut packet = |id| -> io::Result<(Hash64, Order)> {
         let &(source, index) = locations.get(&id).ok_or_else(|| bad("missing listing source"))?;
-        let body = api.get_block(source).map_err(history)?;
-        verify_accepted_body(&body, source).map_err(|_| bad("invalid listing source body"))?;
+        if retained.as_ref().is_none_or(|body| body.hash() != source) {
+            drop(retained.take());
+            retained = Some(market_body(api, source)?);
+        }
+        let body = retained.as_ref().ok_or(ErrorKind::InvalidData)?;
         let tx = body.transactions.get(index as usize).ok_or_else(|| bad("missing listing transaction"))?;
         let order: Order = borsh::from_slice(tx.payload.get(8..).ok_or(ErrorKind::InvalidData)?)?;
         if index == 0
@@ -466,6 +488,13 @@ mod tests {
 mod payment_history_tests {
     use super::*;
     use kaspa_consensus_core::errors::consensus::HistoryReadV1;
+    #[test]
+    fn verification_capacity_and_malformed_market_bodies_remain_distinct() {
+        use kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1;
+        assert_eq!(body_error(NativeDecodeErrorV1::Resource(NativeCoverageV1::zero())).kind(), ErrorKind::WouldBlock);
+        assert_eq!(body_error(NativeDecodeErrorV1::Decode(())).kind(), ErrorKind::InvalidData);
+    }
+
     #[test]
     fn missing_listing_bodies_leave_payment_unknown_but_conflicts_are_not_downgraded() {
         let block = Hash64::from_u64_word(8);
