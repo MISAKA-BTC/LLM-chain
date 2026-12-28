@@ -8980,3 +8980,9 @@ GPT APIの合成例レビューは主担当と子担当3名で4件完了。入�
 ### 2026-12-28　Codex③　clients61　注文返金・移行受領・後続Job
 
 [両リポジトリの変更順、照合条件と回帰](docs/maintenance/t13-client-order-credits.md)。LLMarket実装末尾 `dd99d4b0aa`、Studio実装末尾 `09830a2`、手順込み `75c4ff8`。取消・差替・上場清算・期限切れの返金を元注文と出力で照合。Falconの旧POSITION受領・撤回を記録し、外部の再投資先を指定Claimと同じ受賞親で再確認。次は連続板の別支払キーと途中注文。独立復旧、旧資産、外部履行とPruned保持は本体・復元・運用の契約を照合する。型検査、ビルド、回帰実行、全46項目の実測と公開再現は未実施。
+
+### 2026-12-28　統合67　初回配賦と市場支払
+
+83bf43cdc4 から f254363fce、Studio 3842a4e から da83a88。[実装記録](docs/maintenance/t13-rfc-implementation.md#integration-67)、[全46項目の検証引継ぎ](docs/devnet/t13-market-rewards.md#market-67)。④の 725fb8b757 と 7beeb0e28d を取り込み、[次のGoal](docs/maintenance/t13-codex4-resume.md)を用意。公開用QF1は保留継続。
+
+本体Rust 76、Studio Rust 7とTS・TSX 21ファイルの構文、両リポジトリの差分を静的照合。GPT API合成例4件完了、入力981、出力5,085（推論1,291込み）、計6,066トークン、推定0.211248米ドル。../evidence/integrated-operations67/ 配下の各 notes.md に採否を記録。③④の利用分を除外。型検査、ビルド、試験実行、実DB操作、署名・送金、公開発効、配備、pushなし。

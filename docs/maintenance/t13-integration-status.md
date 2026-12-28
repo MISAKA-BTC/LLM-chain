@@ -1,6 +1,6 @@
 # T13　統合状況と残件
 
-**2026-12-28　統合66**　[最新の統合箇所](t13-rfc-implementation.md#integration-66)と[次の検証項目](../devnet/t13-market-rewards.md#market-66)。LLMarket 75a736edbd、Studio 3842a4e。下の採点は統合60（本体 e131b7e811、Studio a77ccfa29b）の記録。今回の接続修正による加点は行っていない。
+**2026-12-28　統合67**　[最新の統合箇所](t13-rfc-implementation.md#integration-67)と[次の検証項目](../devnet/t13-market-rewards.md#market-67)。LLMarket f254363fce、Studio da83a88。下の採点は統合60（本体 e131b7e811、Studio a77ccfa29b）の記録。今回の接続修正による加点は行っていない。
 
 ## 12月28日　通常経路の実装見積もり
 
@@ -14,7 +14,7 @@
 | 2点を維持 | 0001、0005、0011、0012 | 一般旧資産の移行と独立復旧、QF1の公開資格、契約別の認証、共有資源の同時予約と中断復旧を継続。 |
 | 2点へ | 0020 | 7c70b66379 で[Mainnet起動と発効履歴](t13-mainnet-startup-handoff.md)を統合。承認済みの有償Genesis・発効値・実履歴が揃わず、現行配布設定では有償起動を拒否。 |
 
-②の[常駐支払復旧](t13-resident-recovery-handoff.md)と③の[登録原本と返金先出力の照合](t13-client-refund-payments.md)まで統合。次は②が[並列Jobの資源予約](t13-job-resources-goal.md)、①がTB1・EXEC・市場と全体統合、③がクライアント・外部RPCを担当する分担案。④の起動実装は取り込み済み。④の次の担当は[モデル認可と初回配賦](t13-model-first-exec-goal.md)。公開値の確定と発効は別途承認を要する。
+②の[常駐支払復旧](t13-resident-recovery-handoff.md)と③の[登録原本と返金先出力の照合](t13-client-refund-payments.md)まで統合。次は②が[並列Jobの資源予約](t13-job-resources-goal.md)、①がTB1・EXEC・市場と全体統合、③がクライアント・外部RPCを担当する分担案。④の起動実装と[モデル認可・初回配賦](t13-model-first-exec-handoff.md)は統合済み。④の再開先は[QF1の資格、非報酬評価と復元](t13-codex4-resume.md)。公開値の確定と発効は別途承認を要する。
 
 ## 以下は12月27日の記録
 
