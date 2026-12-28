@@ -1,6 +1,7 @@
 //! `palw-evidence` — the independent DA transport for a PALW claim's evidence (RFC-0009 stage B, the network half). Std only; no node, no key.
 //!
 //! ```text
+//!   palw-evidence delivery-preflight --delivery-plan <json>  local limits only, also accepted on fetch or artifact-fetch
 //!   palw-evidence serve   --root <dir> --listen 0.0.0.0:8088            a reference provider: verifies what it is given, serves the layout over HTTP
 //!   palw-evidence publish --claim <hex> --from <rail --evidence-out dir> --providers <list> [--min-verified N]
 //!   palw-evidence status  --claim <hex> --roots <claim.json> --providers <list> [--now-daa N] [--min-copies K]
@@ -188,6 +189,19 @@ fn hex_arg(what: &str, v: &str) -> Hash64 {
     v.parse::<Hash64>().unwrap_or_else(|_| die(format!("{what} is not a 128-hex hash")))
 }
 
+fn delivery_report(path: &Path) -> misaka_palw_remote::delivery::Report {
+    use std::io::Read;
+    const MAX_PLAN: u64 = 4 * 1024 * 1024;
+    let mut data = Vec::new();
+    let input = std::fs::File::open(path).unwrap_or_else(|e| die(e));
+    input.take(MAX_PLAN + 1).read_to_end(&mut data).unwrap_or_else(|e| die(e));
+    if data.len() as u64 > MAX_PLAN {
+        die("delivery plan too large");
+    }
+    let plan = serde_json::from_slice(&data).unwrap_or_else(|e| die(e));
+    misaka_palw_remote::delivery::preflight(plan).unwrap_or_else(|e| die(e))
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let command = args.next().unwrap_or_else(|| die("usage: palw-evidence <serve|publish|status|fetch|repair|artifact-…> …"));
@@ -246,6 +260,7 @@ fn main() {
         );
         return;
     }
+    let mut delivery = None;
     let (mut claim, mut roots, mut providers, mut out, mut from, mut root, mut listen) = (None, None, None, None, None, None, None);
     let (mut min_verified, mut min_copies, mut now_daa, mut max_store_gb) = (1usize, 2usize, None::<u64>, 64u64);
     let (mut file, mut into, mut network_domain) = (None::<PathBuf>, None::<PathBuf>, None::<String>);
@@ -253,6 +268,7 @@ fn main() {
     while let Some(flag) = args.next() {
         let mut value = |name: &str| args.next().unwrap_or_else(|| die(format!("{name} needs a value")));
         match flag.as_str() {
+            "--delivery-plan" if delivery.is_none() => delivery = Some(PathBuf::from(value("--delivery-plan"))),
             "--claim" => claim = Some(value("--claim").to_ascii_lowercase()),
             "--roots" => roots = Some(PathBuf::from(value("--roots"))),
             "--providers" => providers = Some(value("--providers")),
@@ -277,6 +293,26 @@ fn main() {
             }
             other => die(format!("unknown flag {other}")),
         }
+    }
+    if let Some(path) = delivery {
+        if !matches!(command.as_str(), "delivery-preflight" | "fetch" | "artifact-fetch") {
+            die("unexpected delivery plan");
+        }
+        let report = delivery_report(&path);
+        let encoded = serde_json::to_string(&report).unwrap_or_else(|e| die(e));
+        if command == "delivery-preflight" {
+            println!("{encoded}");
+        } else {
+            eprintln!("{encoded}");
+        }
+        if report.insufficient || report.missing_limits {
+            die("insufficient or unknown delivery capacity");
+        }
+        if command == "delivery-preflight" {
+            return;
+        }
+    } else if command == "delivery-preflight" {
+        die("--delivery-plan is required");
     }
     let need = |v: &Option<String>, name: &str| v.clone().unwrap_or_else(|| die(format!("{name} is required")));
     #[cfg(unix)]
