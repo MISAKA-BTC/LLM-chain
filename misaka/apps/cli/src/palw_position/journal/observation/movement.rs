@@ -52,6 +52,17 @@ impl Witnesses {
     fn keep(&self) -> bool { !self.matched_source || self.possible_writer }
 }
 
+// Identities can repeat in the merge set, but the retained packet has
+// exactly one source slot. A copy elsewhere cannot repair a missing source.
+fn original_at(
+    source: Hash64, source_index: u32, block: Hash64, index: usize, original: &[u8], occurrence: &[u8],
+) -> Result<bool, CliError> {
+    if original != occurrence || (source == block && index != source_index as usize) {
+        return Err(error("conflicting POSITION original or duplicate in its source block"));
+    }
+    Ok(source == block)
+}
+
 /// The chained root commits a sorted set, not application order. Inspect
 /// authenticated bodies for all accepted IDs, including potential same-ID
 /// occurrences with a different witness in another merged body.
@@ -75,8 +86,17 @@ async fn accepted_orders(
     if !sources.contains(&source) {
         return Err(error("POSITION source not in accepting merge set"));
     }
-    if sources.len() > MAX_BODIES || sources.len() as u64 > node.params.mergeset_size_limit_history().upper_bound() {
+    if sources.len() > MAX_BODIES || sources.len() as u64 > node.params.mergeset_size_limit_history().upper_bound()
+        || node.params.isolated_gc2_profile_at(header.daa_score).is_some_and(|profile| {
+            let limits = profile.manifest().history;
+            sources.len() > limits.max_merge_groups as usize || ids.len() > limits.max_accepted_transactions as usize
+        })
+    {
         return Ok(Observation::Unavailable("merge-review-limit"));
+    }
+    let source_index = history.source_index.filter(|i| *i != 0).ok_or_else(|| error("missing POSITION source index"))?;
+    if history.accepted_witnesses.get(&original.id()) != Some(&(source, hash(original))) {
+        return Err(error("POSITION source and signed hash differ from the accepted witness"));
     }
     let pending: BTreeSet<_> = ids.iter().copied().collect();
     let expected = borsh::to_vec(original).map_err(error)?;
@@ -96,16 +116,13 @@ async fn accepted_orders(
             }
             parent_root = Some(body.header.accepted_id_merkle_root);
         }
-        for tx in body.transactions.iter() {
+        for (index, tx) in body.transactions.iter().enumerate() {
             if !tx.id_is_current() {
                 return Err(error("invalid transaction identity in POSITION merge set"));
             }
             if !pending.contains(&tx.id()) { continue; }
             if tx.id() == original.id() {
-                if borsh::to_vec(tx).map_err(error)? != expected {
-                    return Err(error("same POSITION ID has a different signature in the merge set"));
-                }
-                observed_original |= block == source;
+                observed_original |= original_at(source, source_index, block, index, &expected, &borsh::to_vec(tx).map_err(error)?)?;
             } else if let Some(other) = candidate(&tx.payload, order) {
                 // One ID can occur in multiple merged bodies. Its payload is
                 // committed by the ID. Count the accepted action only once.
@@ -130,8 +147,16 @@ async fn accepted_orders(
     if !observed_original || !accepted.is_subset(&seen) {
         return Err(error("incomplete POSITION acceptance bodies"));
     }
-    // Check the complete group and its budget before narrowing the set
-    // of possible nonce writers. A missing old verbose field never excludes.
+    // A matching ID somewhere in the merge set cannot stand in for the
+    // actual accepted occurrence. Legacy omissions remain unknown.
+    for (id, evidence) in &witnesses {
+        if !history.accepted_witnesses.contains_key(id) {
+            return Ok(Observation::Unavailable("acceptance-witness-unavailable"));
+        }
+        if !evidence.matched_source {
+            return Err(error("POSITION candidate source or signed hash differs from its accepted witness"));
+        }
+    }
     candidates.retain(|id, _| witnesses.get(id).is_none_or(Witnesses::keep));
     Ok(Observation::Candidates(candidates, interference))
 }
@@ -279,6 +304,17 @@ pub(super) fn link_order(
 mod tests {
     use super::*;
     use super::super::tests::{h, page, stamp};
+
+    #[test]
+    fn a_copy_does_not_replace_the_exact_original_source_index_or_signed_bytes() {
+        let original = b"packet";
+        let check = |block, index, copy:&[u8]| original_at(h(5), 7, block, index, original, copy);
+        assert!(check(h(5), 7, original).unwrap());
+        assert!(!check(h(6), 7, original).unwrap());
+        assert!(check(h(5), 8, original).is_err());
+        assert!(check(h(5), 7, b"other").is_err());
+        assert!(check(h(6), 7, b"other").is_err());
+    }
 
     #[test]
     fn mixed_market_keeps_ambiguous_witnesses_even_after_a_different_key() {

@@ -51,6 +51,28 @@ struct Amounts {
     improvement: Option<u64>,
     released: Option<u128>,
     refund: Option<u64>,
+    prevention: Option<Prevention>,
+}
+
+#[derive(Clone, Copy)]
+struct Prevention {
+    lot_atoms: u128,
+    lots: u64,
+    tick: u32,
+    unfilled: u64,
+    returned_atoms: Option<u128>,
+    returned_sompi: Option<u64>,
+    buyer_cost: Option<u64>,
+}
+
+impl Prevention {
+    fn document(self) -> Value {
+        json!({"cause":"self-match-prevented","lotAtoms":self.lot_atoms.to_string(),
+            "lots":self.lots.to_string(),"tick":self.tick.to_string(),"unfilledLots":self.unfilled.to_string(),
+            "returnedAtoms":self.returned_atoms.map(|n|n.to_string()),
+            "returnedSompi":self.returned_sompi.map(|n|n.to_string()),
+            "buyerCostSompi":self.buyer_cost.map(|n|n.to_string())})
+    }
 }
 
 impl AssetRows {
@@ -165,6 +187,12 @@ impl AssetRows {
                 "filledAtoms":a.filled.map(|x| x.to_string()), "priceImprovementSompi":a.improvement.map(|x| x.to_string()),
                 "releasedAtoms":a.released.map(|x| x.to_string()), "refundSompi":a.refund.map(|x| x.to_string())
             });
+            // Old readers must not interpret a terminal remainder as a
+            // regular fill or the cancellation leg of a replacement.
+            if let Some(release) = a.prevention {
+                report["assetEffect"]["version"] = json!(2);
+                report["assetEffect"]["placementRelease"] = release.document();
+            }
         }
         Some(report)
     }
@@ -208,6 +236,11 @@ impl AssetRows {
                     // an intra-group credit at placement time.
                     let wallet = balances.wallet(*signer)?;
                     *wallet = wallet.checked_add(a.released.unwrap_or(0))?.checked_sub(a.reserved_atoms.unwrap_or(0))?;
+                    // The residual is credited after the full reservation
+                    // debit in this action, not before the funding check.
+                    if let Some(returned) = a.prevention.and_then(|r| r.returned_atoms) {
+                        *wallet = wallet.checked_add(returned)?;
+                    }
                     if a.reserved_sompi.is_some() && a.filled.is_some_and(|n| n != 0) {
                         if !after.book.taker_only(id, p.accepting) {
                             return None;

@@ -58,6 +58,123 @@ fn amount(v: &Value) -> io::Result<Option<u128>> {
     Ok(Some(x))
 }
 
+// Validate applicable fields even before contacting a history peer. The
+// later read still has to match the entire original and both account rows.
+fn valid_legacy_effect(e: &Value, side: Side) -> io::Result<bool> {
+    let before = amount(&e["allowanceBeforeAtoms"])?;
+    let after = amount(&e["allowanceAfterAtoms"])?;
+    let allowance = match side {
+        Side::Approve { atoms, .. } => before.is_some() && after == Some(atoms),
+        Side::TransferFrom { atoms, .. } => before.and_then(|n| n.checked_sub(atoms)).is_some_and(|n| Some(n) == after),
+        _ => before.is_none() && after.is_none(),
+    };
+    let returned = amount(&e["releasedAtoms"])?;
+    let refund = amount(&e["refundSompi"])?;
+    let release = match side {
+        Side::Cancel { .. } => matches!((returned, refund), (Some(1..), None) | (None, Some(1..))),
+        Side::Replace { buy: true, .. } => returned.is_none() && refund.is_some_and(|v| v > 0),
+        Side::Replace { buy: false, .. } => refund.is_none() && returned.is_some_and(|v| v > 0),
+        _ => returned.is_none() && refund.is_none(),
+    };
+    let place = match side {
+        Side::Limit { buy, lots, tick, .. } | Side::Replace { buy, lots, tick, .. } => {
+            let Some(filled) = amount(&e["filledAtoms"])? else { return Ok(false) };
+            if lots == 0 || tick == 0 || (matches!(side, Side::Replace { .. }) && filled != 0) {
+                return Ok(false);
+            }
+            if buy {
+                let (Some((deposit, _)), Some(held), Some(saving)) =
+                    (side.deposit(), amount(&e["heldSompi"])?, amount(&e["priceImprovementSompi"])?)
+                else {
+                    return Ok(false);
+                };
+                let full = u128::from(deposit);
+                let price = u128::from(tick) * 100;
+                if held > full || held % price != 0 {
+                    return Ok(false);
+                }
+                let filled_lots = (full - held) / price;
+                let accounted = if filled_lots == 0 {
+                    filled == 0 && saving == 0
+                } else {
+                    filled != 0 && filled % filled_lots == 0 && saving < full - held
+                };
+                accounted
+                    && e["reservedAtoms"].is_null()
+                    && e["heldAtoms"].is_null()
+                    && amount(&e["reservedSompi"])? == Some(full)
+            } else {
+                let (Some(initial), Some(held)) = (amount(&e["reservedAtoms"])?, amount(&e["heldAtoms"])?) else {
+                    return Ok(false);
+                };
+                let count = u128::from(lots);
+                ["reservedSompi", "heldSompi", "priceImprovementSompi"].iter().all(|key| e[*key].is_null())
+                    && initial > 0
+                    && initial % count == 0
+                    && filled % (initial / count) == 0
+                    && held.checked_add(filled) == Some(initial)
+            }
+        }
+        _ => ["reservedSompi", "heldSompi", "reservedAtoms", "heldAtoms", "filledAtoms", "priceImprovementSompi"]
+            .iter()
+            .all(|key| e[*key].is_null()),
+    };
+    Ok(allowance && release && place)
+}
+
+// V2 is confined to a continuous incoming limit stopped against its own
+// resting order. No explicit cancellation or replacement leg is involved.
+fn valid_prevention(e: &Value, side: Side) -> Option<()> {
+    use kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::CONTINUOUS;
+    let Side::Limit { period: CONTINUOUS, buy, tick, lots, .. } = side else { return None };
+    let r = &e["placementRelease"];
+    let value = |v: &Value| amount(v).ok().flatten();
+    let unit = value(&r["lotAtoms"])?;
+    let remaining = u64::try_from(value(&r["unfilledLots"])?).ok()?;
+    let filled = lots.checked_sub(remaining)?;
+    if tick == 0
+        || unit == 0
+        || remaining == 0
+        || r["cause"] != "self-match-prevented"
+        || r["lots"] != lots.to_string()
+        || r["tick"] != tick.to_string()
+        || value(&e["filledAtoms"])? != unit.checked_mul(u128::from(filled))?
+        || ["releasedAtoms", "refundSompi", "allowanceBeforeAtoms", "allowanceAfterAtoms"].iter().any(|k| !e[*k].is_null())
+    {
+        return None;
+    }
+    let total = unit.checked_mul(u128::from(lots))?;
+    let returned = unit.checked_mul(u128::from(remaining))?;
+    if buy {
+        let paid = u64::try_from(value(&r["buyerCostSompi"])?).ok()?;
+        let saving = u64::try_from(value(&e["priceImprovementSompi"])?).ok()?;
+        let refund = remaining.checked_mul(u64::from(tick))?.checked_mul(100)?;
+        let full = side.deposit()?.0;
+        if r.get("returnedAtoms") != Some(&Value::Null)
+            || r["returnedSompi"] != refund.to_string()
+            || !e["reservedAtoms"].is_null()
+            || !e["heldAtoms"].is_null()
+            || e["heldSompi"] != "0"
+            || (filled == 0) != (paid == 0)
+            || e["reservedSompi"] != full.to_string()
+            || paid.checked_add(saving)?.checked_add(refund)? != full
+        {
+            return None;
+        }
+    } else if r.get("returnedSompi") != Some(&Value::Null)
+        || r.get("buyerCostSompi") != Some(&Value::Null)
+        || r["returnedAtoms"] != returned.to_string()
+        || e["reservedAtoms"] != total.to_string()
+        || e["heldAtoms"] != "0"
+        || !e["reservedSompi"].is_null()
+        || !e["heldSompi"].is_null()
+        || !e["priceImprovementSompi"].is_null()
+    {
+        return None;
+    }
+    Some(())
+}
+
 impl ActionCheckpoint {
     /// Use only after verifying the packet, signature, original grant and
     /// committed adjacent states. A legacy or incomplete receipt has no pin.
@@ -175,8 +292,12 @@ impl ActionCheckpoint {
         }
         let q = self.original;
         let (kind, nonce) = terms(self.order.side).ok_or(InvalidInput)?;
-        if e["version"] != 1
-            || e["kind"] != kind
+        match e["version"].as_u64() {
+            Some(1) if e.get("placementRelease").is_none() && valid_legacy_effect(e, self.order.side)? => (),
+            Some(2) => valid_prevention(e, self.order.side).ok_or(InvalidInput)?,
+            _ => return Err(InvalidInput.into()),
+        }
+        if e["kind"] != kind
             || e["nonce"] != nonce.to_string()
             || id(&e["signer"])? != q.signer
             || id(&e["transaction"])? != q.transaction
@@ -481,11 +602,60 @@ mod tests {
             ("signedHash", json!(h(99))),
             ("effectiveAtoms", json!("9007199254740992")),
             ("nonce", json!("07")),
+            ("refundSompi", json!("3")),
+            ("allowanceBeforeAtoms", json!("7")),
+            ("heldAtoms", json!("0")),
         ] {
             record.asset_effect = effect.clone();
             record.asset_effect[field] = bad;
             assert!(parse(&record).is_err(), "{field}");
         }
+    }
+
+    #[test]
+    fn terminal_buy_receipt_cannot_double_count_savings_or_change_signed_terms() {
+        use kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::CONTINUOUS;
+        let (mut record, _) = fixture();
+        let order = Order {
+            genesis: h(1),
+            model: h(2),
+            bond: None,
+            deadline: 55,
+            side: Side::Limit { period: CONTINUOUS, buy: true, tick: 100, lots: 5, max_fee: 9000, expires_ms: 600, nonce: 7 },
+        };
+        record.order = hex::encode(order.payload());
+        let e = &mut record.asset_effect;
+        e["kind"] = json!("limit");
+        e["version"] = json!(2);
+        e["orderId"] = json!(h(8));
+        e["effectiveAtoms"] = Value::Null;
+        e["filledAtoms"] = json!("6");
+        e["reservedSompi"] = json!("50000");
+        e["heldSompi"] = json!("0");
+        e["priceImprovementSompi"] = json!("300");
+        e["placementRelease"] = json!({"cause":"self-match-prevented","tick":"100","lots":"5","lotAtoms":"3",
+            "buyerCostSompi":"19700","unfilledLots":"3","returnedSompi":"30000","returnedAtoms":null});
+        let expected = e.clone();
+        assert!(parse(&record).is_ok());
+        for (key, bad) in [
+            ("returnedSompi", "30300"),
+            ("unfilledLots", "0"),
+            ("tick", "101"),
+            ("buyerCostSompi", "18446744073709551615"),
+            ("lotAtoms", "340282366920938463463374607431768211455"),
+        ] {
+            record.asset_effect = expected.clone();
+            record.asset_effect["placementRelease"][key] = json!(bad);
+            assert!(parse(&record).is_err(), "{key}");
+        }
+        record.asset_effect = expected;
+        record.asset_effect["version"] = json!(1);
+        assert!(parse(&record).is_err());
+        record.asset_effect.as_object_mut().unwrap().remove("placementRelease");
+        record.asset_effect["heldSompi"] = json!("30000");
+        assert!(parse(&record).is_ok());
+        record.asset_effect["heldSompi"] = json!("30001");
+        assert!(parse(&record).is_err());
     }
 
     #[test]

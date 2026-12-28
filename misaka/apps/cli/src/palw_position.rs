@@ -937,8 +937,8 @@ pub(crate) async fn service_income(ctx: &Ctx, claim: Hash64, recipient: Hash64, 
         if let Some(out) = output && out.live
             && crate::paid_submission::grant_inventory::held(node.params.genesis.hash, out.point)?
         {
-            review[wallet]["reserved"] = json!(true);
-            review[selectable] = json!(false);
+            review[wallet]["reserved"] = Value::Bool(true);
+            review[selectable] = Value::Bool(false);
         }
     }
     let mut progress = income.progress().clone();

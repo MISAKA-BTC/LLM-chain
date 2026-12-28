@@ -257,3 +257,92 @@ fn foreign_credits_do_not_consume_the_signers_nonce_or_validate_a_net_delta() {
     assert!(report["assetEffect"].is_null());
     assert!(report["confirmed"].is_null());
 }
+
+fn stopped(id: Hash64, buy: bool, fills: bool) -> Value {
+    let mut row = partial(id);
+    row["status"] = json!("self-match-prevented");
+    row["buy"] = json!(buy);
+    for name in ["expiresMs", "deadlineDaa", "maxFeeSompi"] {
+        row[name] = Value::Null;
+    }
+    row["remainingLots"] = json!(0);
+    row["heldSompi"] = json!(0);
+    if fills {
+        row["takerOnlyBlock"] = json!(point().accepting);
+    } else {
+        row["unfilledLots"] = json!(5);
+        row["filledLots"] = json!(0);
+        row["grossSompi"] = json!(0);
+    }
+    if buy {
+        row["releasedSompi"] = json!(if fills { 30300 } else { 50000 });
+    } else {
+        row["releasedSompi"] = json!(0);
+        row["releasedAtoms"] = json!(if fills { "9" } else { "15" });
+    }
+    if !buy || !fills {
+        row["priceImprovementSompi"] = json!(0);
+    }
+    row
+}
+
+#[test]
+fn incoming_limit_separates_self_match_release_from_savings_and_cancellation() {
+    let run = |buy, row| {
+        let group = BTreeMap::from([(h(7), limit(buy, CONTINUOUS, 5))]);
+        let before = Book(BTreeMap::from([(h(7), json!({"status":"not-found"}))]));
+        let after = Book(BTreeMap::from([(h(7), row)]));
+        rows(false, &group, 5, before, 30, 0, 0).compare(rows(true, &group, 6, after, 30, 0, 0), point()).unwrap()["assetEffect"]
+            .clone()
+    };
+    for buy in [true, false] {
+        for fills in [true, false] {
+            let row = stopped(h(7), buy, fills);
+            let effect = run(buy, row.clone());
+            assert_eq!(effect["version"], 2);
+            assert!(effect["refundSompi"].is_null() && effect["releasedAtoms"].is_null());
+            assert_eq!(effect["filledAtoms"], if fills { "6" } else { "0" });
+            let release = &effect["placementRelease"];
+            if buy {
+                assert_eq!(release["returnedSompi"], if fills { "30000" } else { "50000" });
+                assert_eq!(release["buyerCostSompi"], if fills { "19700" } else { "0" });
+                assert_eq!(effect["priceImprovementSompi"], if fills { "300" } else { "0" });
+                assert!(release["returnedAtoms"].is_null());
+            } else {
+                assert_eq!(release["returnedAtoms"], if fills { "9" } else { "15" });
+                assert!(release["returnedSompi"].is_null());
+            }
+            for (key, wrong) in [
+                ("heldSompi", json!(5)),
+                ("releasedAtoms", json!("1")),
+                ("releasedSompi", json!(300)),
+                ("unfilledLots", json!(4)),
+                ("cancelTransaction", json!(h(9))),
+                ("fillsTruncated", json!(true)),
+                ("takerOnlyBlock", json!(h(91))),
+                ("owner", json!(h(99))),
+                ("priceImprovementSompi", json!(u64::MAX)),
+            ] {
+                let mut bad = row.clone();
+                bad[key] = wrong;
+                assert!(run(buy, bad).is_null(), "{key}");
+            }
+        }
+    }
+}
+
+#[test]
+fn mixed_sell_must_fund_the_full_order_before_reusing_its_unfilled_atoms() {
+    let group = BTreeMap::from([
+        (h(5), limit(false, CONTINUOUS, 5)),
+        (h(7), order(Side::Transfer { recipient: h(4), atoms: 3, nonce: 6 })),
+    ]);
+    let run = |source, after| {
+        let old = Book(BTreeMap::from([(h(5), json!({"status":"not-found"}))]));
+        let new = Book(BTreeMap::from([(h(5), stopped(h(5), false, true))]));
+        rows(false,&group,5,old,source,0,0).compare(rows(true,&group,7,new,after,3,0),point()).unwrap()["assetEffect"].clone()
+    };
+    assert_eq!(run(15, 6)["effectiveAtoms"], "3");
+    assert!(run(14, 5).is_null());
+    assert!(run(15, 5).is_null());
+}

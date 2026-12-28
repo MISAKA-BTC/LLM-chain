@@ -112,6 +112,9 @@ impl Book {
                 return None;
             }
             let new = after.0.get(&id)?;
+            if new["status"] == "self-match-prevented" {
+                return prevention(new, book, o, payer, id, p);
+            }
             let held = holding(new, book, id, o.model, payer, period)?;
             if new["lots"] != lots
                 || new["tick"] != tick
@@ -137,6 +140,71 @@ impl Book {
         }
         Some(a)
     }
+}
+
+// Continuous self-match prevention terminates the incoming limit only.
+// The checked history has no pending row or deadline after termination.
+// Its cumulative cash already includes the filled lots' price improvement.
+fn prevention(row: &Value, book: Profile, order: Order, payer: Hash64, id: Hash64, point: AssetPoint) -> Option<Amounts> {
+    let Side::Limit { buy, period: CONTINUOUS, tick, lots, .. } = order.side else { return None };
+    let filled = row["filledLots"].as_u64()?;
+    let unfilled = lots.checked_sub(filled)?;
+    if book.listing.is_none()
+        || unfilled == 0
+        || row["orderId"] != json!(id)
+        || row["owner"] != json!(payer)
+        || row["model"] != json!(order.model)
+        || row["tick"] != tick
+        || row["lots"] != lots
+        || row["buy"] != buy
+        || row["lotAtoms"] != book.lot_atoms.to_string()
+        || row["unfilledLots"] != unfilled
+        || row["remainingLots"] != 0
+        || row["heldSompi"] != 0
+        || row["heldAtoms"] != "0"
+        || row["priority"].as_u64().is_none()
+        || row["fillsTruncated"] == true
+        || !row["cancelBlock"].is_null()
+        || !row["cancelTransaction"].is_null()
+        || !row["expiresMs"].is_null()
+        || !row["deadlineDaa"].is_null()
+        || !row["maxFeeSompi"].is_null()
+        || (filled > 0 && row["takerOnlyBlock"] != json!(point.accepting))
+        || (filled == 0 && !row["takerOnlyBlock"].is_null())
+    {
+        return None;
+    }
+    let full = limit(payer, buy, lots, tick).reservation(book.rules()).ok()?;
+    let rest = limit(payer, buy, unfilled, tick).reservation(book.rules()).ok()?;
+    let gross = row["grossSompi"].as_u64()?;
+    let improvement = row["priceImprovementSompi"].as_u64()?;
+    let cash = row["releasedSompi"].as_u64()?;
+    if (filled == 0) != (gross == 0)
+        || row["releasedAtoms"] != rest.atoms.to_string()
+        || rest.sompi.checked_add(improvement)? != cash
+        || (buy && (order.side.deposit()?.0 != full.sompi || cash.checked_add(gross)? != full.sompi))
+        || (!buy && (cash != 0 || improvement != 0))
+    {
+        return None;
+    }
+    Some(Amounts {
+        reserved_atoms: (!buy).then_some(full.atoms),
+        reserved_sompi: buy.then_some(full.sompi),
+        held_atoms: (!buy).then_some(0),
+        held_sompi: buy.then_some(0),
+        filled: Some(u128::from(filled).checked_mul(book.lot_atoms)?),
+        improvement: buy.then_some(improvement),
+        prevention: Some(Prevention {
+            lot_atoms: book.lot_atoms,
+            lots,
+            tick,
+            unfilled,
+            returned_atoms: (!buy).then_some(rest.atoms),
+            returned_sompi: buy.then_some(rest.sompi),
+            buyer_cost: buy.then_some(gross),
+        }),
+        ..Amounts::default()
+    })
 }
 
 // A taker receives its complete purchase during placement only if every
