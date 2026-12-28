@@ -608,6 +608,7 @@ pub fn palw_model_allocation_with_network_v1(
     now: u64,
     network: Option<&crate::config::params::Params>,
 ) -> Option<Value> {
+    use crate::palw_bond_budget_v1::first_exec;
     let engine = state.bond_budget();
     let policy = params.bond_budget().and_then(|mirror| mirror.allocation_at(now));
     let is_model = |row: &crate::palw_bond_budget_v1::PalwModelBudgetRowV1| {
@@ -628,6 +629,12 @@ pub fn palw_model_allocation_with_network_v1(
     let epoch = engine.and_then(|b| b.header.allocation);
     let candidate_epoch = params.bond_budget().and_then(|mirror| mirror.allocation_epoch_at(now));
     let roll_pending = candidate_epoch.is_some() && candidate_epoch != epoch.map(|e| e.index);
+    let cut = network.and_then(|params| params.palw_current_protocol_cut());
+    let ready = params.first_exec_at(now).and_then(|_| first_exec::current_ready(state, now).ok());
+    let observe_exec = |id| {
+        let authorized = state.model_mining_authorized_at_cut(id, now, cut);
+        first_exec::intake_view(engine?, id, roll_pending, authorized, ready)
+    };
     // The first selected block can skip the boundary DAA. The next roll
     // remains anchored to the original fence, including while it is pending.
     let next_boundary = epoch.zip(params.bond_budget()).filter(|_| policy.is_some())
@@ -675,7 +682,7 @@ pub fn palw_model_allocation_with_network_v1(
             "cPermille": if uniform { crate::palw_model_tier_v1::PALW_MODEL_TIER_APPROVED_PERMILLE_V1 } else { raw_coefficient },
             "coefficientSource": if uniform { "commonAdmissionEpoch" } else { "historicalTierView" },
         });
-        if let Some(v) = engine.and_then(|b| crate::palw_bond_budget_v1::first_exec::view(b, *id, roll_pending)) {
+        if let Some(v) = observe_exec(*id) {
             value["firstExec"] = v;
         }
         if first_pool.is_some() && let Some(b) = engine {
@@ -708,9 +715,7 @@ pub fn palw_model_allocation_with_network_v1(
         }
         (None, _) => (Vec::new(), 0),
     };
-    let exec_pool = engine.and_then(|b| crate::palw_bond_budget_v1::first_exec::pool_view(
-        b, model, roll_pending, PALW_USER_STATUS_ROWS_V1,
-    ));
+    let exec_pool = engine.and_then(|b| first_exec::pool_view_with(b, model, PALW_USER_STATUS_ROWS_V1, observe_exec));
     if model.is_some() && rows.is_empty() && engine.is_some() && exec_pool.is_none() {
         return None;
     }
@@ -1177,7 +1182,12 @@ mod tests {
         assert_eq!(selected["truncated"], false);
         assert_eq!(selected["nextAllocationEpochDaa"], 34_240);
         assert_eq!(selected["firstExecPool"]["models"][0]["model"], id.to_string());
-        assert_eq!(selected["firstExecPool"]["models"][0]["budgetReady"], true);
+        // Financial history alone cannot supply the missing admission or Ready.
+        let item = &selected["firstExecPool"]["models"][0];
+        assert_eq!(item["fundedSompi"], 5);
+        assert_eq!(item["miningAuthorized"], false);
+        assert!(item["jointReady"].is_null());
+        assert_eq!(item["budgetReady"], false);
         assert_eq!(read(Some(&other), 34_239)["firstExecPool"]["models"][0]["budgetReady"], false);
         let pending = read(Some(&id), 34_240);
         assert_eq!(pending["allocationRollPending"], true);

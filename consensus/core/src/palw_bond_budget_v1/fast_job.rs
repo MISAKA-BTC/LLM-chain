@@ -34,12 +34,59 @@ impl PalwBondBudgetStateV1 {
             }
         }
         // Both carvings reduce ordinary room even for an unrelated model.
-        for key in [model, first_exec::pool(), first_exec::key(model), first_lead::split_key()] {
+        for key in [model, first_exec::pool(), first_exec::key(model), first_lead::split_key(), first_lead::Plan::model_key(model)] {
             if let Some(row) = self.models.get(&key) {
                 next.models.insert(key, *row);
             }
         }
         reserve(&mut next)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn reserve_exec_candidate(
+        &mut self,
+        policy: &PalwBondBudgetPolicyV1,
+        capital: u64,
+        claim: Hash64,
+        bond: PalwBondKeyV2,
+        model: Hash64,
+        daa: u64,
+        ask: PalwBudgetAskV1,
+        origin: PalwBudgetOriginV1,
+        dedicated: bool,
+        journal: &mut Vec<PalwBudgetWriteV1>,
+    ) -> Result<PalwBudgetVectorV1, PalwBudgetRefusalV1> {
+        if dedicated && self.reserve_first_exec_v1(policy, capital, claim, bond, model, daa, ask, origin, journal)?.is_some() {
+            return Ok(self.claim_row(&claim).expect("just reserved EXEC").reserved);
+        }
+        self.reserve_claim_v1(policy, capital, claim, bond, Some(model), daa, ask, origin, journal)
+    }
+
+    /// The quoted reward is indivisible. Probe both hold windows and the
+    /// ordinary fallback on the same bounded read set as the unsigned quote.
+    /// The real journal is untouched on a partial grant or a late shadow error.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn reserve_quoted_exec(
+        &mut self,
+        policy: &PalwBondBudgetPolicyV1,
+        capital: u64,
+        claim: Hash64,
+        bond: PalwBondKeyV2,
+        model: Hash64,
+        daa: u64,
+        ask: PalwBudgetAskV1,
+        origin: PalwBudgetOriginV1,
+        dedicated: bool,
+        journal: &mut Vec<PalwBudgetWriteV1>,
+    ) -> Result<PalwBudgetVectorV1, PalwBudgetRefusalV1> {
+        let reserve = |book: &mut Self, writes: &mut Vec<PalwBudgetWriteV1>| {
+            book.reserve_exec_candidate(policy, capital, claim, bond, model, daa, ask, origin, dedicated, writes)
+        };
+        let quote = self.preview_fast_job_reward(bond, model, claim, |book| reserve(book, &mut Vec::new()))?;
+        if quote.reward_sompi != ask.reward_sompi {
+            return Err(PalwBudgetRefusalV1::Short { dim: PalwBudgetDimV1::Reward });
+        }
+        reserve(self, journal)
     }
 
     pub(crate) fn adopt_fast_job_offer_v1(
@@ -71,6 +118,7 @@ impl PalwBondBudgetStateV1 {
             || model != slot.quote.model
             || slot.quote.quote_anchor != source_anchor
             || self.header.policy_digest != slot.quote.policy
+            || slot.quote.valid_from > row.accepted_daa
             || slot.close_daa < row.accepted_daa
             || slot.close_daa >= expires
             || ask.reward_sompi != slot.quote.limits.max_reward
@@ -243,9 +291,58 @@ mod tests {
     }
 
     #[test]
+    fn first_exec_fast_job_handoff_across_epoch_keeps_original_bond_and_clocks() {
+        let (_, old, offer, mut slot, _) = funded();
+        let policy = crate::palw_values_p4_v1::palw_bond_budget_policy_provisional_v1();
+        let allocation = palw_model_bond_allocation_estimate_v1();
+        let mut b = PalwBondBudgetStateV1::new(0, &policy);
+        let bond = slot.quote.funding_bond;
+        let model = slot.quote.model;
+        let source = slot.quote.quote_anchor;
+        let capital = crate::constants::MAX_SOMPI;
+        b.assign(&allocation, bond, &[(h(12), 7000)], 1, 14000, 0, |_| true, &mut vec![]).unwrap();
+        let roll = |b: &mut PalwBondBudgetStateV1, e| {
+            b.roll_epoch_v3(&allocation, e, e * 720, |_| (14000, true), &Default::default(), |_, a| a, &mut vec![]);
+        };
+        roll(&mut b, 2);
+        first_exec::prefunded_listing_for_test(&mut b, model, 5);
+        let parent = b.clone();
+        let ask = PalwBudgetAskV1 { reward_sompi: 5, liability_sompi: 20, ..Default::default() };
+        let origin = PalwBudgetOriginV1::FastJobOffer { expires_at: 2500, offer, source_anchor: source };
+        let reserve = |book: &mut PalwBondBudgetStateV1, dedicated| {
+            book.reserve_quoted_exec(&policy, capital, old, bond, model, 2159, ask, origin, dedicated, &mut vec![])
+        };
+        assert!(reserve(&mut b, false).is_err());
+        assert_eq!(b, parent);
+        reserve(&mut b, true).unwrap();
+        let before = *b.claim_row(&old).unwrap();
+        roll(&mut b, 3);
+        let models = b.models.clone();
+        slot.close_daa = 2160;
+        slot.quote.policy = policy.digest();
+        slot.quote.valid_from = 2159;
+        slot.quote.deadline = 2499;
+        slot.quote.plan = Moe2WorkerPlan::Moe3Atoms;
+        slot.quote.limits.max_reward = 5;
+        let mut journal = vec![];
+        assert_eq!(b.adopt_fast_job_offer_v1(old, offer, source, &slot, ask, &mut journal), Ok(first_lead::DEDICATED_DEBIT));
+        assert_eq!(b.models, models);
+        assert!(b.claim_row(&old).is_none());
+        let bound = b.claim_row(&slot.reservation_key()).unwrap();
+        assert!(slot.matches_budget_acceptance(bound).unwrap());
+        assert_eq!((bound.model, bound.bond, bound.reserved, bound.liability_sompi),
+            (before.model, before.bond, before.reserved, before.liability_sompi));
+        assert_eq!((bound.accepted_daa, bound.reuse_not_before), (2159, before.reuse_not_before));
+        assert_eq!(first_exec::view(&b, model, false).unwrap()["status"], "used");
+        journal.clear();
+        assert!(b.adopt_fast_job_offer_v1(old, offer, source, &slot, ask, &mut journal).is_err());
+        assert!(journal.is_empty());
+    }
+
+    #[test]
     fn changed_fast_offer_quote_never_mutates_or_releases_the_original_reservation(){
         let (base,old,offer,slot,ask)=funded();
-        for what in 0..6 {
+        for what in 0..7 {
             let mut state=base.clone();let mut changed=slot;let mut request=ask;
             match what{
                 0=>changed.quote.quote_anchor=h(91),
@@ -253,6 +350,7 @@ mod tests {
                 2=>changed.quote.limits.max_reward+=1,
                 3=>changed.quote.deadline+=1,
                 4=>changed.close_daa=20,
+                5=>changed.quote.valid_from=22,
                 _=>request.final_weight+=1,
             }
             let mut journal=Vec::new();

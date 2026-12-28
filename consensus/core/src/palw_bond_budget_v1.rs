@@ -1964,7 +1964,7 @@ impl PalwBondBudgetStateV1 {
                 Ok(())
             }
             PALW_BUDGET_TABLE_ASSIGNMENTS_V1 => swap_row(&mut self.assignments, key, expected, install),
-            PALW_BUDGET_TABLE_MODELS_V1 => swap_row(&mut self.models, key, expected, install),
+            PALW_BUDGET_TABLE_MODELS_V1 => first_exec::Schedule::apply_model_row(self, key, old, new, revert),
             PALW_BUDGET_TABLE_LIABILITY_RELEASES_V1 => {
                 let k: (u64, PalwBondKeyV2) = borsh::from_slice(key).map_err(|_| "a liability release key does not decode")?;
                 if self.liability_releases.contains(&k) != expected.is_some() {
@@ -3793,11 +3793,20 @@ impl PalwBondBudgetStateV1 {
 
     /// **Add a chain block's realized PALW carve** to the current epoch (design §3.4). No-op without an allocation epoch.
     pub fn accrue(&mut self, carve: u64, j: &mut Vec<PalwBudgetWriteV1>) {
-        let Some(mut epoch) = self.header.allocation else { return };
-        epoch.accrued_sompi = epoch.accrued_sompi.saturating_add(carve);
+        self.accrue_realized(carve, j);
+    }
+
+    /// Only this block's actual increment is available to fund first EXEC.
+    /// The existing cumulative counter saturates. Its prior balance cannot
+    /// become fresh income even if two selected blocks have the same DAA.
+    pub(crate) fn accrue_realized(&mut self, carve: u64, j: &mut Vec<PalwBudgetWriteV1>) -> u64 {
+        let Some(mut epoch) = self.header.allocation else { return 0 };
+        let before = epoch.accrued_sompi;
+        epoch.accrued_sompi = before.saturating_add(carve);
         let mut header = self.header.clone();
         header.allocation = Some(epoch);
         self.put_header(header, j);
+        epoch.accrued_sompi - before
     }
 
     /// **Open allocation epoch `index` at `start_daa`** (design §3.2): promote seasoned assignments, take the snapshot (`capital_of` answers

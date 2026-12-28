@@ -75,6 +75,30 @@ pub(super) fn joint_ready_with(
 }
 
 #[test]
+fn first_exec_resident_ready_tracks_the_selected_pair_and_original_intake_cut() {
+    use crate::palw_bond_budget_v1::first_exec;
+    use crate::palw_fast_final600::cycle::CycleLeaseV1;
+    use super::super::fast_cycle::tests::lease_fixture;
+
+    for version in [CycleLeaseV1::RESIDENT, CycleLeaseV1::CERTIFIED_SUCCESSOR] {
+        let (state, lease) = joint_ready_with(|keys| lease_fixture(keys, version));
+        let duty = state.fast_cycle_lease(lease).unwrap().unwrap();
+        let at = state.fast_vss_ready(lease, 103).unwrap().unwrap().accepted;
+        let elapsed = state.selected_rate_clock_ms().unwrap().unwrap();
+        let cut = duty.lease.intake_cut(&duty.profile, 103).unwrap() - duty.profile.origin_ms;
+        let child = at.blue_score + 1;
+        // No selected handover authorizes the certified successor yet.
+        let allowed = version == CycleLeaseV1::RESIDENT;
+        assert_eq!(first_exec::current_ready(&state, at.daa_score).unwrap(), allowed);
+        assert_eq!(state.first_exec_resident_ready(elapsed, at.blue_score, at.daa_score).unwrap(), Some(false));
+        assert_eq!(state.first_exec_resident_ready(elapsed, child, at.daa_score).unwrap(), Some(allowed));
+        assert_eq!(state.first_exec_resident_ready(cut, child, at.daa_score).unwrap(), Some(false));
+        assert_eq!(state.first_exec_resident_ready(elapsed, child, duty.lease.original_service_until_exclusive_daa).unwrap(), Some(false));
+        assert!(state.fast_cycle_collected_offers(lease, 103).unwrap().is_empty());
+    }
+}
+
+#[test]
 fn independent_round_joint_ready_requires_both_and_survives_failed_predecessor() {
     let (state, lease) = joint_ready_fixture();
     let duty = state.fast_cycle_lease(lease).unwrap().unwrap();
