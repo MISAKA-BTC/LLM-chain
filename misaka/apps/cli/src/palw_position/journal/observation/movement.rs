@@ -354,8 +354,20 @@ pub(super) fn link_order(
         }
         cancelled
     } else { primary };
+    let usage = &effect["nonceUse"];
+    let mut consumed = usage["consumed"].as_bool();
+    if let Some(writers) = usage.get("orderedWriters") {
+        let mut matching = writers.as_array().ok_or_else(|| error("invalid ordered POSITION candidates"))?
+            .iter().filter(|w| w["transaction"] == json!(txid));
+        let resolved = matching.next().and_then(|w| w["applied"].as_bool())
+            .ok_or_else(|| error("missing ordered POSITION transaction"))?;
+        if matching.next().is_some() || consumed.is_some_and(|c| c != resolved) {
+            return Err(error("inconsistent ordered POSITION nonce use"));
+        }
+        consumed = Some(resolved);
+    }
     for found in [primary, secondary].into_iter().flatten() {
-        if effect["nonceUse"]["consumed"].as_bool().is_some_and(|used| used != found) {
+        if consumed.is_some_and(|used| used != found) {
             return Err(error("POSITION order record conflicts with the selected nonce transition"));
         }
     }
@@ -481,6 +493,17 @@ mod tests {
         assert_eq!(effect["assetEffect"]["version"],3);
         assert!(check(&mut effect,h(7),h(3)).is_err());
         assert!(check(&mut effect,h(6),h(4)).is_err());
+    }
+
+    #[test]
+    fn ordered_nonconsuming_cancel_cannot_match_a_live_cancellation() {
+        let order = Order { model:h(2), genesis:h(1), bond:None, deadline:20,
+            side:Side::Cancel { target:h(6), nonce:4, period:0 } };
+        let mut e = json!({"accepted":{"block":h(3)},"nonceUse":{"consumed":null,
+            "orderedWriters":[{"transaction":h(7),"applied":false},{"transaction":h(8),"applied":true}]}});
+        assert!(link_order(&mut e, order, h(4), h(7), &cancellation(h(6),h(7),h(3)), None).is_err());
+        link_order(&mut e, order, h(4), h(7), &cancellation(h(6),h(8),h(3)), None).unwrap();
+        assert_eq!(e["orderRecordMatch"], false);
     }
 
     #[test]

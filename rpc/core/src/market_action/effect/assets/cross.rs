@@ -134,6 +134,10 @@ impl ForeignWriters {
         }
     }
 
+    pub(super) fn discard_sale(&mut self, id: &Hash64) {
+        self.sells.remove(id);
+    }
+
     pub(super) fn has_sells(&self) -> bool {
         !self.sells.is_empty()
     }
