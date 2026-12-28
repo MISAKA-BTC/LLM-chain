@@ -44,6 +44,7 @@ impl VirtualStateProcessor {
         use std::io::{Error, ErrorKind};
         let tip = state.last_point().ok_or_else(|| Error::new(ErrorKind::InvalidData, "market checkpoint lacks selected point"))?;
         let params = &self.native_redemption_params_v33;
+        state.check_market_fee_history(params)?;
         let genesis = tip.block == self.genesis.hash;
         let header = if genesis {
             None

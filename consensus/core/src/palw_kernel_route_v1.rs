@@ -827,6 +827,7 @@ impl PalwKernelRouteStateV1 {
     ) -> std::io::Result<()> {
         crate::palw_state_v2::exec_carrier::restore::check_snapshot(self)?;
         crate::palw_state_v2::moe3_award::check_maturity_snapshot(self)?;
+        crate::palw_state_v2::moe3_award::permanent::snapshot(self)?;
         crate::palw_state_v2::qf1_terminal_court::check_winner_stock_snapshot(self)?;
         crate::palw_state_v2::moe3_award::validate_winner_permits(self, None)
             .map_err(|why| std::io::Error::new(std::io::ErrorKind::InvalidData, why))?;

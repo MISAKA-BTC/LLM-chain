@@ -103,7 +103,7 @@ pub(super) fn credit_maturity(route:&crate::palw_kernel_route_v1::PalwKernelRout
         attempt:funding.attempt,reservation:receipt.reservation};
     let daa=slot.confirmation.issuance_daa();
     if award.quote.issued_sompi==0||funding.output_value<award.quote.issued_sompi
-        ||funding.expiry_close_slot!=Some((reference.close,reference.slot))||daa<funding.source_daa
+        ||funding.expiry_close_slot!=Some((reference.close,reference.slot))||daa<funding.source_daa||daa>receipt.deadline
         ||source.reservation!=receipt.reservation
         ||route.aux.contains_key(&(TABLE,row(b'L',claim.as_byte_slice())))
         ||!super::super::gc2_original_receipt::consumption_matches_source(route,&source,reference,receipt.work)
@@ -166,6 +166,7 @@ pub(in crate::palw_state_v2) fn validate_state(state:&PalwChainStateV2)->Result<
             if awarded.insert(s.receipt.quote.claim,s.offer).is_some(){return Err(invalid)}
             s.confirmation.check_retained(state,s.receipt.quote.claim,s.receipt.source).map_err(|_|invalid.clone())?;
             let receipt=state.moe3_award_receipt(s.receipt.quote.claim).ok_or(invalid.clone())?;
+            receipt.check_minimal_window(&offer.offer.job.quote,s.confirmation.issuance_daa()).map_err(|_|invalid.clone())?;
             checked(route,s.receipt.quote.claim,&receipt).map_err(|_|invalid.clone())?;
             if state.minimal_review_reward_quote(s.receipt.quote.claim,receipt.coinbase).map_err(|_|invalid.clone())?
                 !=Some(s.receipt.quote){return Err(invalid)}

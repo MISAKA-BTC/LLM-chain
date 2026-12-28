@@ -303,6 +303,55 @@ mod tests {
     }
 
     #[test]
+    fn auction_and_continuous_clocks_keep_the_original_market_block() {
+        let h = Hash64::from_u64_word;
+        let (_, p, _) = fixture(&[]);
+        for elapsed in [0, SWITCH_MS] {
+            let selected = super::super::tests::metering_tip(h(10), p, elapsed, h(20));
+            let r = db(&selected).unwrap();
+            assert!(matches_opening(r, h(10), h(3)));
+            assert!(!matches_opening(r, h(10), h(4)));
+            assert!(matches_opening(r, h(11), h(4)));
+        }
+    }
+
+    #[test]
+    fn seller_fee_carry_survives_reopen_and_cannot_be_rebased_before_undo() {
+        let h = Hash64::from_u64_word;
+        let fill = TradeRow { maker: h(1), buyer: h(2), seller: h(3), tick: 1, lots: 1, paid: 100, proceeds: 90, burn: 10, creator: 0 };
+        for (rate, gross, extra) in [(Creator::Genesis, 190, 0), (Creator::LegacyRegistered, 188, 1)] {
+            let mut row: History = ((h(4), h(3), false, 1), (2, 0, 0, 0, 0), (0, 0, 1, 0));
+            assert_eq!(apply_fill(&mut row, fill, rate).unwrap(), (4, 0));
+            let persisted = borsh::to_vec(&row).unwrap();
+            let mut restored: History = borsh::from_slice(&persisted).unwrap();
+            assert_eq!(apply_fill(&mut restored, fill, rate).unwrap(), (5, extra));
+            assert_eq!((restored.1.2, restored.2.0, restored.2.1), (gross, 9, extra));
+            assert!(apply_fill(&mut restored, fill, rate).is_err());
+            row.2.0 = 0;
+            assert!(apply_fill(&mut row, fill, rate).is_err());
+        }
+    }
+
+    #[test]
+    fn valid_final_fill_does_not_excuse_a_wrong_intermediate_seller_fee() {
+        let h = Hash64::from_u64_word;
+        let (child, _, delta) = fixture(&[(20, false, 101, 3), (21, true, 101, 1), (21, true, 101, 1)]);
+        let target = index(HISTORY, h(30));
+        let mut updates = 0;
+        for entry in &delta.entries {
+            let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old: Some(old), new: Some(new) } = entry else { continue };
+            if key != &target { continue; }
+            replay::check(&child, delta.point, key, Some(old), Some(new)).unwrap();
+            let mut previous: History = borsh::from_slice(old).unwrap();
+            previous.2.0 += 1;
+            let forged = borsh::to_vec(&previous).unwrap();
+            assert!(replay::check(&child, delta.point, key, Some(&forged), Some(new)).is_err());
+            updates += 1;
+        }
+        assert_eq!(updates, 2);
+    }
+
+    #[test]
     fn same_owner_orders_keep_separate_rounding_and_exclude_later_moves() {
         let h = Hash64::from_u64_word;
         let (child, p, delta) = fixture(&[(20, false, 101, 1), (20, false, 101, 1), (21, true, 103, 3), (20, false, 103, 1)]);

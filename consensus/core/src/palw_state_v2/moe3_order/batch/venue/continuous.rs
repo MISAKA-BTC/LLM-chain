@@ -7,7 +7,10 @@ fn resting_history(r: &Route, key: Hash64, row: Pending) -> ResultV<(Resting, Hi
     let (priority, lots, gross): Rank = read(r, RANK, key)?.ok_or_else(bad)?;
     let order = Limit { lots, ..limit(row) };
     let h: History = read(r, HISTORY, key)?.ok_or_else(bad)?;
-    if h.0 != (row.0.0, order.owner, row.0.3, order.tick)
+    fee::pending(r, row)?;
+    let assessed = creator(row).fees(gross);
+    if (h.2.0, h.2.1) != (assessed.burn, assessed.registrant)
+        || h.0 != (row.0.0, order.owner, row.0.3, order.tick)
         || h.1.0 != lots
         || h.1.1.checked_add(row.1.1) != Some(lots)
         || h.1.2 != gross
@@ -186,12 +189,15 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn execute(
             prior.2.3 = 1;
         }
         changes.push((maker, old, updated, prior));
-        h.1.1 += fill.lots;
-        h.1.2 += if row.0.3 { fill.paid } else { gross };
-        *cash.entry(fill.seller).or_default() += fill.proceeds;
-        *atoms.entry(fill.buyer).or_default() += u128::from(fill.lots) * p.lot_atoms;
-        burn += fill.burn;
-        leg += fill.creator;
+        h.1.1 = h.1.1.checked_add(fill.lots).ok_or_else(bad)?;
+        h.1.2 = h.1.2.checked_add(if row.0.3 { fill.paid } else { gross }).ok_or_else(bad)?;
+        let seller = cash.entry(fill.seller).or_default();
+        *seller = seller.checked_add(fill.proceeds).ok_or_else(bad)?;
+        let buyer = atoms.entry(fill.buyer).or_default();
+        let quantity = u128::from(fill.lots).checked_mul(p.lot_atoms).ok_or_else(bad)?;
+        *buyer = buyer.checked_add(quantity).ok_or_else(bad)?;
+        burn = burn.checked_add(fill.burn).ok_or_else(bad)?;
+        leg = leg.checked_add(fill.creator).ok_or_else(bad)?;
     }
     order_fees(&mut h, who)?;
     if out.residual.is_none() {

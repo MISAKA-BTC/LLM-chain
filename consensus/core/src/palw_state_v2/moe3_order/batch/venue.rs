@@ -96,6 +96,16 @@ pub(in crate::palw_state_v2) fn opened(b: &mut TransitionBuilder<'_>, ctx: &Palw
     }
     b.write_kernel_row_encoded_v1(TABLE, &index(NEW, model), Some(&ctx.block))
 }
+/// A pre-book market need not be listed. When a selected clock exists its
+/// identity remains the original opening, including after a second YES.
+pub(in crate::palw_state_v2) fn matches_opening(r: &Route, model: Hash64, opened: Hash64) -> bool {
+    match (read::<State>(r, ACTIVE, model), read::<State>(r, RUN, model)) {
+        (Ok(None), Ok(None)) => true,
+        (Ok(Some((clock, _))), Ok(None)) | (Ok(None), Ok(Some((clock, _)))) => clock.model == model && clock.listing == opened,
+        _ => false,
+    }
+}
+
 // In addition to Listing::validate, reject any evidence of a successful
 // draw. Isolated v6 closes at the first missing sample, even on replay.
 fn trial_draws(clock: Listing) -> bool {
@@ -252,6 +262,7 @@ pub(super) fn advance(b: &mut TransitionBuilder<'_>, ctx: &PalwBlockContextV2, p
     let mut releases = Vec::new();
     let mut clocks = ExpiryClocks::default();
     expiry::visit_due(&b.state, p, &updates, now, ctx.daa_score, |key, row| {
+        fee::pending(r, row)?;
         let model = row.0.0;
         if let Some(&(old, next)) = updates.get(&model) {
             if old.settled != next.settled {
@@ -342,7 +353,7 @@ pub(super) fn snapshot(
         let model = row.0.0;
         let (c, last) = state(r, model, now)?.ok_or_else(bad)?;
         if i >= p.max_orders as usize
-            || (row.2.1 && burn_only_book(r))
+            || fee::pending(r, row).is_err()
             || row.0.2 != slot(c)
             || [FILL, CANCEL].iter().any(|prefix| r.aux.contains_key(&(TABLE, index(prefix, key))))
             || refunded.contains(&key)

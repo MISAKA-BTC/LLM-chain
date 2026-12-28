@@ -280,6 +280,14 @@ impl PalwChainStateV2 {
                 return Err(bad("maturity anchor differs from retained identity"));
             }
         }
+        if let Some(raw) = route.aux.get(&(TABLE, claim_key(PRICE, claim))) {
+            let (at, daa): (Hash64, u64) = borsh::from_slice(raw).map_err(|_| bad("invalid retained market price clock"))?;
+            if header_daa(at)?.is_some_and(|actual| actual != daa)
+                || self.last_point().is_some_and(|tip| daa > tip.daa_score || (at == tip.block && daa != tip.daa_score))
+            {
+                return Err(bad("market pricing clock differs from retained history"));
+            }
+        }
         for kind in 0..=2 {
             if let Some(debit)=DebitReceipt::read(route,claim,kind).map_err(bad)?
                 && header_daa(debit.at)?.is_some_and(|daa|daa!=debit.daa) {

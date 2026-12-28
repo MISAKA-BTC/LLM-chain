@@ -559,6 +559,10 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         };
         fork.write_kernel_row(TABLE, key(b'n', model.as_byte_slice()), None).unwrap();
         fork.write_kernel_row_encoded_v1(TABLE, &index(b"BMR1/retired-model/", model), Some(&record)).unwrap();
+        assert!(fork.state.frozen_market(model, 16).is_none());
+        fork.write_kernel_row_encoded_v1(TABLE, &index(b"BMR1/retired-root/", model), Some(&model)).unwrap();
+        assert!(fork.state.frozen_market(model, 15).is_none());
+        assert_eq!(fork.state.frozen_market(model, 16), Some(market));
         advance_selected(&views, &mut fork, &ctx(16), p, 500 + SWITCH_MS).unwrap();
         assert_eq!(fork.state.listing_status(model).unwrap()["phase"], "retired");
         assert!(fork.state.moe3_market(model).is_none());

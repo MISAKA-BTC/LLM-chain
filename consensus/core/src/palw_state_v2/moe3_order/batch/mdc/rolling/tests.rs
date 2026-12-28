@@ -231,3 +231,155 @@ fn mdc24_confirmed_credit_replays_each_slice_after_full_expiry() {
         credits::check_selected_daa(route(&b.state).unwrap(), 10, 12).unwrap();
     });
 }
+
+#[test]
+fn mdc_replay_pairs_confirmed_burn_with_the_exact_pending_removals_and_first_head() {
+    run(|b, t, views| {
+        let h = Hash64::from_u64_word;
+        let p = Profile {
+            activation_daa: 10,
+            max_step_ms: TICK,
+            max_orders: 8,
+            max_lots: 50,
+            lot_atoms: 1,
+            max_tick: 150,
+            mdc: Some(t),
+            listing: None,
+        };
+        let now = PERIOD_MS;
+        b.write_kernel_row_encoded_v1(TABLE, CLOCK, Some(&(0u64, now, p))).unwrap();
+        let mut ordered = Vec::new();
+        // Neither model supplies a whole 720-credit grant on its own. The
+        // shared carry joins the two remainders in the same generation.
+        for (model, burn) in [(h(31), 1u64), (h(32), 899)] {
+            let id = receipt_id(h(11), model, 0, h(13));
+            let receipt: Receipt = ((h(11), model, 0, h(13)), (10, 2, 0, burn, 9), h(14));
+            b.write_kernel_row_encoded_v1(TABLE, &index(CLOSE, id), Some(&receipt)).unwrap();
+            enqueue(b, t, 10, id, burn).unwrap();
+            ordered.push((0, id, burn));
+        }
+        ordered.sort_unstable();
+        let before = b.state.state_root();
+        let start = b.entries.len();
+        let key = [b"MOE3/mdc24/confirmed/v1/".as_slice(), &900u128.to_be_bytes()].concat();
+        let raw = {
+            let mut stage = TransitionBuilder::new(&b.state, b.params, false, false, false, false, b.extras);
+            credits::record(&mut stage, now, 12, 11, 0, &ordered).unwrap();
+            route(&stage.state).unwrap().aux[&(TABLE, key.clone())].clone()
+        };
+        // Keep the synthetic pin out of the production approval table.
+        mature_selected(views, b, t, now, 12).unwrap();
+        b.write_kernel_row(TABLE, key.clone(), Some(raw)).unwrap();
+        let confirmed = b.entries.len() - 1 - start;
+        award(b, t, now, 1, 80).unwrap();
+        let after = b.state.state_root();
+        let journal: Vec<PalwDeltaEntryV2> = borsh::from_slice(&borsh::to_vec(&b.entries[start..]).unwrap()).unwrap();
+        let check = |s: &PalwChainStateV2, rows: &[PalwDeltaEntryV2]| credits::check_edge(route(s).unwrap(), p, 12, now, rows);
+        check(&b.state, &journal).unwrap();
+        let r = route(&b.state).unwrap();
+        assert_eq!(load(r, t, now).unwrap().1.credit(), (720, 0, 0, 0));
+        assert_eq!(load(r, t, now + TICK - 1).unwrap().1.extra(), 0);
+        assert_eq!(load(r, t, now + TICK).unwrap().1.extra(), 1);
+        assert!(credits::check_edge(r, p, 13, now, &journal).is_err());
+        assert!(credits::check_edge(r, p, 12, now + 1, &journal).is_err());
+        let mut missing = journal.clone();
+        missing.remove(confirmed);
+        assert!(check(&b.state, &missing).is_err());
+        let mut doubled = journal.clone();
+        doubled.push(journal[confirmed].clone());
+        assert!(check(&b.state, &doubled).is_err());
+        let mut partial = journal.clone();
+        partial.remove(0);
+        assert!(check(&b.state, &partial).is_err());
+        let mut wrong = journal.clone();
+        let PalwDeltaEntryV2::KernelRouteRow { new, .. } = &mut wrong[confirmed] else { unreachable!() };
+        *new = Some(borsh::to_vec(&(now, 12u64, 10u64, vec![(10u64, ordered[0].1), (10u64, ordered[1].1)])).unwrap());
+        assert!(check(&b.state, &wrong).is_err());
+        for e in journal.iter().rev() {
+            apply_delta_entry(&mut b.state, e, true).unwrap();
+        }
+        assert_eq!(b.state.state_root(), before);
+        for e in &journal {
+            apply_delta_entry(&mut b.state, e, false).unwrap();
+        }
+        check(&b.state, &journal).unwrap();
+        assert_eq!(b.state.state_root(), after);
+    });
+}
+
+#[test]
+fn mdc_edge_replays_each_award_source_and_slice_before_accepting_the_same_total() {
+    run(|b, trial, _| {
+        let p = Profile {
+            activation_daa: 10,
+            max_step_ms: TICK,
+            max_orders: 8,
+            max_lots: 50,
+            lot_atoms: 1,
+            max_tick: 150,
+            mdc: Some(trial),
+            listing: None,
+        };
+        award(b, trial, 0, 1, 100).unwrap();
+        let start = b.entries.len();
+        award(b, trial, TICK, 2, 25).unwrap();
+        award(b, trial, TICK, 3, 75).unwrap();
+        let r = route(&b.state).unwrap();
+        let journal = &b.entries[start..];
+        let check = |entries: &[PalwDeltaEntryV2]| credits::check_edge(r, p, 14, TICK, entries);
+        check(journal).unwrap();
+        let split_at = numbered(SPLIT, 125);
+        let split = journal.iter().position(|e| matches!(e,
+            PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, .. } if key == &split_at
+        )).unwrap();
+        let mut missing = journal.to_vec();
+        missing.remove(split);
+        assert!(check(&missing).is_err());
+        let mut altered = journal.to_vec();
+        let PalwDeltaEntryV2::KernelRouteRow { new: Some(raw), .. } = &mut altered[split] else { unreachable!() };
+        let mut row: Split = decode_row(raw).unwrap();
+        row.2 -= 1;
+        row.3.push((0, 1));
+        *raw = borsh::to_vec(&row).unwrap();
+        assert!(check(&altered).is_err());
+        let mut mixed = journal.to_vec();
+        let PalwDeltaEntryV2::KernelRouteRow { new: Some(raw), .. } = &mut mixed[split] else { unreachable!() };
+        let mut row: Split = decode_row(raw).unwrap();
+        let ((_, work, _, _), _) = &mut row.1;
+        *work = Hash64::from_u64_word(20_003);
+        *raw = borsh::to_vec(&row).unwrap();
+        assert!(check(&mixed).is_err());
+        check(journal).unwrap();
+    });
+}
+
+#[test]
+fn mdc_edge_checks_time_spans_and_exact_retired_prefix_at_the_open_left_boundary() {
+    run(|b, trial, _| {
+        let p = Profile {
+            activation_daa: 10, max_step_ms: TICK, max_orders: 8, max_lots: 50, lot_atoms: 1, max_tick: 150,
+            mdc: Some(trial), listing: None,
+        };
+        award(b, trial, 0, 1, 100).unwrap();
+        award(b, trial, TICK, 2, 75).unwrap();
+        let first = b.entries.len();
+        award(b, trial, WINDOW, 3, 25).unwrap();
+        award(b, trial, WINDOW, 4, 75).unwrap();
+        let r = route(&b.state).unwrap();
+        let journal = &b.entries[first..];
+        let check = |rows: &[PalwDeltaEntryV2]| credits::check_edge(r, p, 14, WINDOW, rows);
+        check(journal).unwrap();
+        assert_eq!(head(r).unwrap().2, 100);
+        let mut forged = journal.to_vec();
+        for entry in &mut forged {
+            let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, new, .. } = entry else { continue };
+            if key == &numbered(TIME, WINDOW) && decode_row::<Span>(new.as_ref().unwrap()).unwrap().1 == 275 {
+                *new = Some(borsh::to_vec(&(200u64, 275u64)).unwrap());
+            }
+        }
+        assert!(check(&forged).is_err());
+        let mut missing = journal.to_vec();
+        missing.retain(|e| !matches!(e, PalwDeltaEntryV2::KernelRouteRow { key, new: None, .. } if key == &numbered(TIME, 0)));
+        assert!(check(&missing).is_err());
+    });
+}

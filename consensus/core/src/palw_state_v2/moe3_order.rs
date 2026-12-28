@@ -409,10 +409,13 @@ impl PalwChainStateV2 {
     /// Authenticate model origin independently of the applicable fee schedule.
     pub fn moe3_creator(&self, model: Hash64, daa: u64, cut: Option<u64>) -> Option<Creator> {
         let class = self.class(&model)?;
-        let genesis: Option<Hash64> = self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'z', &model.as_bytes()));
+        let route = self.kernel_route.as_ref()?;
+        let genesis = route.aux.get(&(TABLE, key(b'z', model.as_byte_slice())));
         match (genesis, class.registrant_bond) {
-            (Some(root), None) if root == class.artifact_root => Some(Creator::Genesis),
-            (None, Some(_)) if self.effective_admission_at_cut(model, daa, cut).is_some() => Some(Creator::Registered),
+            (Some(root), None) if root.as_slice() == class.artifact_root.as_byte_slice() => Some(Creator::Genesis),
+            (None, Some(_)) if self.effective_admission_at_cut(model, daa, cut).is_some_and(|vote| {
+                vote.yes && vote.proposal.model == model && vote.proposal.artifact_root == class.artifact_root
+            }) => Some(Creator::Registered),
             _ => None,
         }
     }

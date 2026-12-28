@@ -74,8 +74,14 @@ pub(super) fn credited(r: &PalwKernelRouteStateV1, period: u64) -> Checked<bool>
 }
 pub(super) fn load(r: &PalwKernelRouteStateV1, trial: Trial, now: u64) -> Checked<(Head, Ledger)> {
     let h = head(r)?;
+    let prior = window_start(r, now, h.2)?;
+    let window = h.0.issued.checked_sub(prior).ok_or(DeltaMismatch("MDC window overflow"))?;
+    let ledger = h.0.open(trial.budget(), now, window).map_err(|_| DeltaMismatch("invalid MDC generations"))?;
+    Ok((h, ledger))
+}
+
+fn window_start(r: &PalwKernelRouteStateV1, now: u64, mut prior: u64) -> Checked<u64> {
     // The left endpoint is excluded, even when several awards share it.
-    let mut prior = h.2;
     if let Some(cut) = now.checked_sub(WINDOW) {
         if let Some((_, raw)) = r.aux.range((TABLE, TIME.to_vec())..=(TABLE, numbered(TIME, cut))).next_back() {
             let (before, after): Span = decode_row(raw)?;
@@ -87,9 +93,7 @@ pub(super) fn load(r: &PalwKernelRouteStateV1, trial: Trial, now: u64) -> Checke
     } else if prior != 0 {
         return Err(DeltaMismatch("premature MDC retirement"));
     }
-    let window = h.0.issued.checked_sub(prior).ok_or(DeltaMismatch("MDC window overflow"))?;
-    let ledger = h.0.open(trial.budget(), now, window).map_err(|_| DeltaMismatch("invalid MDC generations"))?;
-    Ok((h, ledger))
+    Ok(prior)
 }
 
 fn save(b: &mut TransitionBuilder<'_>, mut h: Head, l: &Ledger) -> Checked<()> {

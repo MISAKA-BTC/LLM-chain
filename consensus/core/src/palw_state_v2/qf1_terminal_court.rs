@@ -1653,6 +1653,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
             (Some(b'G'), 65) => <(Hash64, u64)>::scan_native_wire_v1(frame),
             (Some(b'U'), 65) => super::moe3_award::IssuedFunding::scan_native_wire_v1(frame),
             (Some(b'L'), 65) => super::moe3_award::LockedAward::scan_native_wire_v1(frame),
+            (Some(b'I'), 65) => <(MarketAmounts, Hash64)>::scan_native_wire_v1(frame),
             (Some(b'r'), 65) => super::moe3_award::AwardReceipt::scan_native_wire_v1(frame),
             (Some(b'N'), 129) => u64::scan_native_wire_v1(frame),
             (Some(b'A'), 262) if rest[1..].starts_with(b"MOE3h") => u128::scan_native_wire_v1(frame),
