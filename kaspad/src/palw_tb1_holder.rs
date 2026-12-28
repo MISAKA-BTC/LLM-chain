@@ -867,7 +867,9 @@ impl HolderService {
                 return pending.remember(notice);
             };
             match &holder.worker {
-                Worker::Successor(exchange) => exchange.reserve_funded_send(row.tx.as_ref(), kaspa_core::time::unix_now(), send_daa, notice.tip),
+                Worker::Successor(exchange) => session.with_consensus_api_v1(|api| {
+                    exchange.reserve_funded_send(api, &self.config, row.tx.as_ref(), kaspa_core::time::unix_now(), send_daa, notice.tip, notice.epoch)
+                }),
                 Worker::KeyRelay(relay) if self.flow.is_consensus_participation_allowed() =>
                     relay.reserve(row.tx.as_ref(), kaspa_core::time::unix_now(), send_daa, notice.tip),
                 _ => return,
@@ -877,6 +879,7 @@ impl HolderService {
             Ok(SendPermit::Ready) => (),
             Ok(SendPermit::Backoff) => return pending.remember(notice),
             Ok(SendPermit::Exhausted) => return,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && current() => return pending.remember(notice),
             Err(e) => {
                 warn!("[palw-tb1-holder] reconnect send journal: {e}");
                 return;
@@ -978,7 +981,9 @@ impl HolderService {
                         let (permit, relay_submission) = {
                             let holder = self.holder.lock().unwrap();
                             match &holder.worker {
-                                Worker::Successor(exchange) => (exchange.reserve_funded_send(&tx, kaspa_core::time::unix_now(), send_daa, tip), false),
+                                Worker::Successor(exchange) => (session.with_consensus_api_v1(|api| {
+                                    exchange.reserve_funded_send(api, &self.config, &tx, kaspa_core::time::unix_now(), send_daa, tip, epoch)
+                                }), false),
                                 Worker::KeyRelay(relay) if self.flow.hub().has_peers() && self.flow.is_consensus_participation_allowed() => {
                                     let [input] = tx.inputs.as_slice() else { return };
                                     if self.flow.mining_manager().outpoint_is_spent_in_mempool(&input.previous_outpoint) { return; }

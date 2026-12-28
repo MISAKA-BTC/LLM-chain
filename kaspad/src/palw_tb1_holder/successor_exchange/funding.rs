@@ -6,6 +6,7 @@ mod edge_booking;
 mod minimal_payment;
 mod joint_fee;
 mod job_preflight;
+pub(super) mod job_resources;
 mod turns;
 mod schedule_fee;
 
@@ -769,6 +770,7 @@ impl Exchange {
                 let Some(entry)=job_preflight::selected_coin(native, point)? else{return Ok(false)};
                 let Some(authority)=native.palw_fast_job_original_funding_v1(tip,original.offer,payload,point)? else{return Ok(false)};
                 if authority.claim()!=original.claim||authority.maximum_fee()!=original.original_fee_maximum{return Err(invalid("resident Original fee changes native signed scope"))}
+                job_resources::bind(&self.root, config.params.genesis.hash, original.offer, point, action)?;
                 let prepared=kaspa_pq_validator_core::palw_carrier::prepare_native_original_carrier(config,
                     &fees.payer.verification_key,&authority,&entry,payload.clone(),fees.cap).map_err(io::Error::other)?;
                 let quote = kaspa_pq_validator_core::palw_carrier::quote_holder_carrier(
@@ -923,7 +925,7 @@ impl Exchange {
             return Err(invalid("review fee quote differs from the selected offer, role, input or payer"));
         }
         let action=policy.action(offer,allocation);
-        if spent(estimate.input)||policy.source_busy(action,estimate.input){return Ok(None)}
+        if spent(estimate.input) {return Ok(None)}
         let Some(entry)=job_preflight::selected_coin(native, estimate.input)? else{return Ok(None)};
         let cap=fees.cap.min(policy.cap());
         let price=kaspa_pq_validator_core::palw_carrier::quote_minimal_review_fee_carrier(config,&estimate,&entry,cap).map_err(io::Error::other)?;
@@ -938,6 +940,8 @@ impl Exchange {
             quote.input,&entry,quote.payer_key,quote.recipient,quote.service_sompi,quote.transaction_fee_sompi,quote.change_sompi,
             quote.envelope,cap,prepared.unsigned_transaction()))?;
         job_preflight::check_publication(native, view)?;
+        job_resources::bind(&self.root, config.params.genesis.hash, offer, quote.input, action)?;
+        if policy.source_busy(action,quote.input){return Ok(None)}
         let action=policy.reserve(&self.root,&config.params,lease,&quote,&binding,&prepared,native.get_virtual_daa_score(),native,tip,epoch)?;
         let tx=action_journal::sign_reserved(&self.root,action,&binding,&format!("minimal-review-payment-{action}.borsh"),
             &prepared,&fees.payer,||{
@@ -1065,6 +1069,9 @@ impl Exchange {
         let Some(worker) = &mut self.fast_cycle else { return Ok(None) };
         let generation = native.palw_producer_read_generation_v1();
         let Some(fees) = &mut self.fees else { return Ok(None) };
+        if let Some(policy) = fees.policy.as_mut() {
+            policy.refresh_job_budget(&self.root)?;
+        }
         let mut funding = JobFunding { fees, config, spent, selected: None };
         let Some((worker_policy, packet)) = worker.fundable_job(native, tip, epoch, &mut funding)? else { return Ok(None) };
         // Applies also to retained packets with no fresh quote. The static
@@ -1074,6 +1081,11 @@ impl Exchange {
             return Ok(None);
         }
         let quote = funding.selected;
+        let trial = misaka_palw_remote::tb1_exposure::resident_authority::ResidentJobTrialV1 {
+            template: packet.template, ordinal: packet.ordinal, offer: packet.offer.clone(),
+        };
+        let root = &self.root;
+        job_resources::recheck(root, &config.params, native, tip, epoch, worker_policy, &trial)?;
         let guard = CandidateGuard::for_resident(&packet.payload, generation, config)?;
         guard.check(native)?;
         if !(if packet.offer.version == 2 { &fees.resident_job_policies } else { &fees.resident_policies }).contains(&worker_policy) {
@@ -1084,6 +1096,7 @@ impl Exchange {
             &self.root, native, config, tip, epoch, worker_policy, ResidentPacket::Job(&packet), guard, quote.as_ref(),
             &fees.payer, fees.cap, &|point| spent(point) || worker.protects_job_source(point),
             || {
+                job_resources::recheck(root, &config.params, native, tip, epoch, worker_policy, &trial)?;
                 if job_preflight::conflicted(&packet.offer, &|point| spent(point)
                     || crate::palw_tb1_holder::fee_scope::key_in_use(config.params.genesis.hash, point))
                     || !super::fast_cycle::job_packet_ready(native, &config.params, tip, epoch, &packet)?
@@ -1243,9 +1256,22 @@ impl Exchange {
     }
 
     pub(in crate::palw_tb1_holder) fn reserve_funded_send(
-        &self, tx: &Transaction, now_ms: u64, daa: u64, tip: Hash64,
+        &self, native: &dyn ConsensusApi, config: &Config, tx: &Transaction, now_ms: u64, daa: u64, tip: Hash64, epoch: u64,
     ) -> io::Result<SendPermit> {
-        self.check_funded_send(tx, daa)?;
+        let recheck = || {
+            if kaspa_consensus_core::palw_fast_final600::offer::is_payload(&tx.payload) {
+                let view = (tip, epoch, native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?);
+                job_preflight::check_publication(native, view)?;
+                self.fast_cycle.as_ref().ok_or_else(||invalid("missing Job owner at dispatch"))?
+                    .check_job_send(native, tip, epoch, tx)?;
+                let payer = self.fees.as_ref().and_then(|fees| fees.policy.as_ref())
+                    .ok_or_else(|| invalid("missing Job payer at dispatch"))?;
+                payer.check_job_source_at_send(&self.root, native, config, tip, epoch, tx)?;
+                job_preflight::check_publication(native, view)?;
+            }
+            self.check_funded_send(tx, daa)
+        };
+        recheck()?;
         let projection=|publish|->io::Result<()> {
             for policy in self.funding_scopes().filter_map(|fees|fees.policy.as_ref()).chain(self.edge_payer.iter()) {
                 if let Some(dir)=policy.signing_directory(tx) {
@@ -1264,7 +1290,7 @@ impl Exchange {
         if permit == SendPermit::Ready {
             // A failed recheck leaves this attempt charged as unknown.
             projection(true)?;
-            self.check_funded_send(tx, daa)?;
+            recheck()?;
         }
         Ok(permit)
     }

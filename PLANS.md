@@ -5,7 +5,7 @@
 
 | 担当 | 共有ファイル・関数 | 競合と復元 |
 | --- | --- | --- |
-| 主担当 | successor_exchange/fast_cycle/jobs.rs の supply_once・resume・fundable・ready、funding/job_preflight.rs の quote・recheck、funding.rs の支払接続、Job別の予約処理と引継ぎ | 見積 → 一括排他 → 再確認 → intent/署名 → 支払と送信。失敗時は未確定分のみ戻す |
+| 主担当 | successor_exchange/fast_cycle/jobs.rs の supply_once・resume・fundable・ready、funding/job_preflight.rs の quote・recheck、funding.rs の支払接続、Job別の予約処理と引継ぎ、fee_scope/debits・autonomy_policy の支払確定、palw_tb1_holder.rs の announce_on_connect と通常送信時の reserve_funded_send 呼出 | 見積 → 一括排他 → 再確認 → intent/署名 → 支払と送信。失敗時は未確定分のみ戻す |
 | 合意 | consensus/core の fast_cycle、court6h_shared_stock、関連する容量・Job受付関数 | 既存義務と未受理分の重複排除、候補DAAでの再判定 |
 | 台帳 | wallet/input-reservations の shared と Job予約・共通入力排他 | 同一ホスト・加入済み複数ホストの競合、原子的記録と復元 |
 | 並行運転 | successor_exchange/fast_cycle.rs と fast_cycle/ の dispatch・publication・turns・jobs/ 以下（新設の jobs/resources は主担当） | 6モデルの選択、保留・中断・再送時の障害分離。選出・通信規則は維持 |

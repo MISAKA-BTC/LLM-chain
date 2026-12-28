@@ -205,6 +205,49 @@ fn verified_payer(raw: &[u8], genesis: Hash64, payer: &ml_dsa_87::MLDSA87Verific
 }
 
 impl Policy {
+    pub(super) fn lock_job_budget(&self, root:&Path, cost:&Reservation) -> io::Result<std::fs::File> {
+        let writer = self.journal.acquire(root)?;
+        self.journal.check(root,self.id,&[])?;
+        if self.journal.debits.is_some() {
+            let current = super::job_resources::costs(root, self.terms.genesis, self.id)?;
+            if current.len() != self.journal.job_holds.len()
+                || current.iter().any(|(id, (held, _))| self.journal.job_holds.get(id) != Some(held))
+            {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+        }
+        if root.join(format!("autonomous-reservation-{}-{}",self.id,self.reservations.len())).try_exists()?
+            || root.join(format!("resident-prepared-v1-{}",self.id)).try_exists()? {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        self.check_continuation_action(cost.action, cost.admitted_daa)?;
+        if let Some(grant) = &self.continuation {
+            grant.check_source(self.reservations.len(), cost)?;
+        } else {
+            continuation::Grant::check_absent(root)?;
+        }
+        self.check_unsigned_cost(cost)?;
+        Ok(writer)
+    }
+
+    pub(super) fn refresh_job_budget(&mut self, root: &Path) -> io::Result<()> {
+        let _guard = self.journal.acquire(root)?;
+        self.refresh_job_holds(root)
+    }
+
+    fn refresh_job_holds(&mut self,root:&Path)->io::Result<()> {
+        if self.journal.debits.is_none() {return Ok(())}
+        let current=super::job_resources::costs(root, self.terms.genesis, self.id)?;
+        if self.journal.job_holds.iter().any(|(id,q)|current.get(id).map(|(cost,_)|cost)!=Some(q)) {
+            return Err(invalid("SigningStateUncertain: lost Job carrier hold"));
+        }
+        for (q,income) in current.values() {
+            if !self.journal.job_holds.contains_key(&q.action) { self.remember_job_cost(q)?; }
+            if !self.has_reservation(q.action) { self.restore_job_income(root,q,*income)?; }
+        }
+        Ok(())
+    }
+
     pub(in crate::palw_tb1_holder) fn verify_held(&self, action: Hash64) -> io::Result<()> {
         let row = self.reservations.get(&action).ok_or_else(|| invalid("lost resident input owner"))?;
         if let Some(debits) = &self.journal.debits {
@@ -319,7 +362,11 @@ impl Policy {
             debits.book(policy.reservations.values().flat_map(|r| r.sources.iter().map(move |&p| (p, r.action, r.binding))))?;
             debits.connect(policy.id, || policy.journal.payment_groups(root, policy.id))?;
             policy.check_pending_pin(root)?;
+            if policy.has_continuation() && let Some(pin) = policy.pending_pin(root)? {
+                debits.pin_source(policy.id, policy.reservations.len(), pin)?;
+            }
             policy.journal.debits = Some(debits);
+            policy.refresh_job_holds(root)?;
             if let Some(ack) = ack { ack.finish()?; }
         }
         Ok(Some(policy))
@@ -410,6 +457,10 @@ impl Policy {
     }
 
     fn publish(&mut self, root: &Path, fresh: Vec<Reservation>, hold: Option<Reservation>) -> io::Result<()> {
+        // Serialize with Job preflight, including a failed fsync whose head
+        // subsequently proved durable. Never spend another lane's budget.
+        self.refresh_job_holds(root)?;
+        self.check_budget(fresh.iter().chain(hold.iter()))?;
         for record in &fresh {
             self.check_real_payment(record)?;
             if hold.is_none() && self.journal.key_pool.enrollments.contains_key(&record.action) {
@@ -614,7 +665,7 @@ impl Policy {
             || crate::palw_tb1_holder::fee_scope::key_in_use(self.terms.genesis, *point))
             || points[1..].iter().any(|point| self.reserved_sources.contains_key(point))
             || self.journal.debits.as_ref().is_some_and(|debits| {
-                points.iter().any(|point| debits.busy(*point,self.reserved_sources.get(point).copied().unwrap_or_default()))
+                points.iter().any(|point| debits.payment_probe(self.reserved_sources.get(point).copied().unwrap_or_default())(*point))
             })
         {
             return OriginalUse::Hold;
@@ -650,7 +701,7 @@ impl Policy {
     // A fresh owner signature must not count an input already debited by
     // another action, even if a reorg restores the UTXO after restart.
     pub(super) fn job_inputs_unreserved(&self, points: [TransactionOutpoint; 4]) -> bool {
-        points.iter().all(|point| !self.reserved_sources.contains_key(point) && !self.input_busy(Hash64::default(), *point))
+        points.iter().all(|point| !self.reserved_sources.contains_key(point) && !self.journal.debits.as_ref().is_some_and(|d| d.payment_probe(Hash64::default())(*point)))
     }
 
     pub(super) fn input_busy(&self,action:Hash64,point:TransactionOutpoint)->bool {
@@ -710,11 +761,15 @@ impl Policy {
         // UTXO set. Do not turn that transition into a local funding miss.
         let view = source_view::SourceView::open(native, tip, epoch, fresh, cost.selected_job)?;
         let busy = self.journal.debits.as_ref().map(|d| d.probe(action));
-        let unavailable = |point| spent(point) || busy.as_ref().is_some_and(|check| check(point))
+        let held = self.journal.job_holds.get(&action).map(|row| (row.sources[0],row.source_class));
+        let unavailable = |point| held.is_some_and(|(p,_)| p!=point)
+            || spent(point) || busy.as_ref().is_some_and(|check| check(point))
             || cost.pending_sources.is_some_and(|used| used.contains(&point));
-        let bound_income = prior.as_ref().is_some_and(|r| r.source_class == SourceClass::EarnedServiceIncome);
+        let bound_income = prior.as_ref().is_some_and(|r| r.source_class == SourceClass::EarnedServiceIncome)
+            || held.is_some_and(|(_,class)|class==SourceClass::EarnedServiceIncome);
         if fresh || bound_income {
-            if self.permits_income() && !self.journal.key_pool.is_key_action(action) {
+            if self.permits_income() && !self.journal.key_pool.is_key_action(action)
+                && held.is_none_or(|(_,class)|class==SourceClass::EarnedServiceIncome) {
                 let income = self.select_income(root, native, config, tip, action, cost, &unavailable);
                 if let Some(point) = view.probe(income)?
                     && let Some(entry) = self.confirm_income_entry(root, &view, action, point)?
@@ -1012,6 +1067,30 @@ mod tests {
             import_epoch: 1,
             admitted_daa: 10,
         }
+    }
+
+    #[test]
+    fn held_carrier_converts_once_and_independent_action_uses_remaining_fee() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (config, key, terms) = fixture();
+        save(root.path(), &key, &terms);
+        let mut policy = Policy::open(root.path(), terms.genesis, terms.fee_plan, &key.verification_key)?.unwrap();
+        let mut held = record(1);
+        held.binding = digest(&[]);
+        policy.remember_job_cost(&held)?;
+        policy.remember_job_cost(&held)?;
+        let mut changed = held.clone();
+        changed.signed_bytes += 1;
+        assert!(policy.remember_job_cost(&changed).is_err());
+        let mut other = record(2);
+        other.fee_sompi = 51;
+        assert!(policy.check_budget(std::iter::once(&other)).is_err());
+        other.fee_sompi = 50;
+        policy.reserve(root.path(), &config, other)?;
+        policy.reserve(root.path(), &config, record(1))?;
+        let used = policy.usage(None);
+        assert_eq!((used.actions, used.fees, used.input, used.bytes), (2, 150, 2000, 200));
+        Ok(())
     }
 
     #[cfg(feature = "private-integration-config")]

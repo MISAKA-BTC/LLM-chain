@@ -102,13 +102,15 @@ impl Policy {
         let packet = ResidentPacket::Job(job);
         let (lane, _, id, _) = packet.identity();
         let action = action_id(network, worker, &format!("{lane}-{id}"))?;
-        let Some(row) = self.reservations.get(&action) else { return Ok(None) };
+        let paid = self.reservations.get(&action);
+        let Some(row) = paid.or_else(|| self.journal.job_holds.get(&action)) else { return Ok(None) };
         let [point] = row.sources.as_slice() else {
             return Err(super::invalid("retained Job carrier requires exactly one reserved input"));
         };
         if row.action != action
             || !matches!(row.source_class, SourceClass::SpendableNative | SourceClass::EarnedServiceIncome)
-            || self.reserved_sources.get(point) != Some(&action)
+            || (paid.is_some() && self.reserved_sources.get(point) != Some(&action))
+            || self.reserved_sources.get(point).is_some_and(|owner| *owner != action)
             || !packet.permits_source(*point)
         {
             return Err(super::invalid("retained Job carrier reservation changed its input or authority"));
@@ -190,7 +192,7 @@ impl Policy {
         if !packet.permits_source(point) {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "carrier would spend a reserved Job fee source"));
         }
-        let prepared = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
+        let (prepared, price) = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier_with_quote(
             config,
             &payer.verification_key,
             point,
@@ -203,6 +205,12 @@ impl Policy {
             self.cycle_binding(action, config, worker, packet, point, &entry, class, cap, prepared.unsigned_transaction())?;
         let daa = native.get_virtual_daa_score();
         let record = reservation(action, &binding, &[(point, entry.clone())], class, &prepared, tip, epoch, daa)?;
+        if let ResidentPacket::Job(row) = packet {
+            super::super::job_resources::check_carrier(
+                root, &config.params, row.offer.id(), self.id, &record,
+                [price.compute_mass, price.transient_mass, price.storage_mass],
+            )?;
+        }
         handover_votes::current(native, tip, epoch)?;
         if daa < self.terms.not_before_daa {
             return Err(io::ErrorKind::WouldBlock.into());

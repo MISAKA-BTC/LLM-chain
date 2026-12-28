@@ -11,8 +11,23 @@ pub(super) struct Usage {
 }
 
 impl Policy {
-    fn held_keys(&self) -> impl Iterator<Item = &Reservation> {
-        self.journal.key_holds.values().map(|(_, q)| q).filter(|q| !self.has_reservation(q.action))
+    fn outstanding(&self) -> impl Iterator<Item = &Reservation> {
+        self.journal.key_holds.values().map(|(_, q)| q).chain(self.journal.job_holds.values()).filter(|q| !self.has_reservation(q.action))
+    }
+
+    pub(in crate::palw_tb1_holder::successor_exchange::funding) fn remember_job_cost(&mut self, cost:&Reservation) -> io::Result<()> {
+        let [point] = cost.sources.as_slice() else {return Err(invalid("Job hold needs one carrier source"))};
+        if self.journal.key_holds.contains_key(&cost.action)
+            || self.journal.job_holds.get(&cost.action).is_some_and(|prior|!super::super::job_resources::same_cost(prior,cost))
+            || self.reservations.get(&cost.action).is_some_and(|prior|!super::super::job_resources::same_cost(prior,cost))
+            || self.reserved_sources.get(point).is_some_and(|a| *a != cost.action) {
+            return Err(invalid("Job resource hold disagrees with payer history"));
+        }
+        if !self.has_reservation(cost.action) {
+            self.check_budget(std::iter::once(cost))?;
+        }
+        self.journal.job_holds.insert(cost.action,cost.clone());
+        Ok(())
     }
 
     // Saturation is conservative for selector hints. Admission uses checked
@@ -20,7 +35,7 @@ impl Policy {
     pub(super) fn usage(&self, except: Option<Hash64>) -> Usage {
         let mut used =
             Usage { actions: self.reservations.len(), fees: self.reserved_fees, input: self.reserved_input, bytes: self.signed_bytes };
-        for q in self.held_keys().filter(|q| Some(q.action) != except) {
+        for q in self.outstanding().filter(|q| Some(q.action) != except) {
             used.actions = used.actions.saturating_add(1);
             used.fees = used.fees.saturating_add(q.fee_sompi);
             used.input = used.input.saturating_add(q.input_sompi);
@@ -45,11 +60,15 @@ impl Policy {
             bytes = bytes.checked_add(record.signed_bytes).filter(|n| *n <= self.terms.maximum_signed_bytes).ok_or_else(exhausted)?;
             Ok(())
         };
-        for q in self.held_keys() {
+        for q in self.outstanding() {
             charge(q)?;
         }
         for record in fresh {
-            if let Some((_, q)) = self.journal.key_holds.get(&record.action) {
+            if let Some(held) = self.journal.job_holds.get(&record.action) {
+                if self.has_reservation(record.action) || !super::super::job_resources::same_cost(held,record) {
+                    return Err(invalid("Job carrier changes its reserved input or cost"));
+                }
+            } else if let Some((_, q)) = self.journal.key_holds.get(&record.action) {
                 // The real KEY has its own view and binding but must cost
                 // exactly what was included above. Do not add it twice.
                 if self.has_reservation(record.action)
@@ -103,6 +122,9 @@ impl Policy {
     }
 
     pub(super) fn check_real_payment(&self, record: &Reservation) -> io::Result<()> {
+        if self.journal.job_holds.contains_key(&record.action) && record.binding == digest(&[]) {
+            return Err(invalid("an unsigned Job quote cannot become a payment"));
+        }
         if self.journal.key_pool.is_key_action(record.action) && record.binding == digest(&[]) {
             return Err(invalid("an unsigned KEY quote cannot become a payment"));
         }
