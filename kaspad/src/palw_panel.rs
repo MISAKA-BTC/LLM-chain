@@ -8262,7 +8262,7 @@ impl PalwPanelService {
         executor_bond: &kaspa_consensus_core::palw_state_v2::PalwBondKeyV2,
         pooled: &[Vec<u8>],
     ) -> Option<kaspa_consensus_core::palw_freeprompt_v3::PalwFpMaterialV1> {
-        let disk = self.fp_retained_payload_paths(claim).into_iter().filter_map(|path| std::fs::read(path).ok());
+        let disk = self.fp_retained_payload_paths(claim).into_iter().filter_map(|path| crate::palw_retention::read_retained(path).ok());
         let form = self.class_prompt_ids_form(class_id);
         let decode = |bytes: &[u8]| {
             let material = kaspa_consensus_core::palw_freeprompt_v3::palw_fp_job_material_decode_v1(bytes, form)?;
@@ -8943,7 +8943,7 @@ impl PalwPanelService {
     }
 
     fn retained_capture(&self, claim: &Hash64) -> Option<Vec<u8>> {
-        std::fs::read(crate::palw_producer::palw_retained_material_path(&self.config.retention_dir, claim)).ok()
+        crate::palw_retention::read_retained(crate::palw_producer::palw_retained_material_path(&self.config.retention_dir, claim)).ok()
     }
 
     /// **Is the material this node retains for `claim` a `PanelDa` (mode-2) one?** Read off the
@@ -8953,6 +8953,7 @@ impl PalwPanelService {
     /// false here. The signed material route checks the privacy of its final response separately.
     fn retained_material_is_private_v1(&self, claim: &Hash64) -> bool {
         use std::io::Read;
+        let _reader = crate::palw_retention::pin_attempt_publication(*claim);
         let own = crate::palw_producer::palw_retained_material_path(&self.config.retention_dir, claim);
         let foreign = self.config.retention_dir.join("foreign").join(format!("{claim}.material"));
         for path in [own, foreign] {
@@ -12142,7 +12143,7 @@ impl PalwPanelService {
     fn serve_tir_rows_v1(&self, claim: Hash64, first: u32, count: u32) -> Option<Vec<u8>> {
         let capture = self
             .retained_capture(&claim)
-            .or_else(|| std::fs::read(self.config.retention_dir.join("foreign").join(format!("{claim}.material"))).ok())
+            .or_else(|| crate::palw_retention::read_retained(self.config.retention_dir.join("foreign").join(format!("{claim}.material"))).ok())
             .filter(|bytes| bytes.starts_with(&misaka_palw_sdk::lineages::tir::TirCaptureV1::MAGIC))?;
         let decoded = misaka_palw_sdk::lineages::tir::TirCaptureV1::decode(&capture).ok()?;
         let binding = &decoded.binding;
@@ -12171,7 +12172,7 @@ impl PalwPanelService {
         }
         let capture = self
             .retained_capture(&claim)
-            .or_else(|| std::fs::read(self.config.retention_dir.join("foreign").join(format!("{claim}.material"))).ok())
+            .or_else(|| crate::palw_retention::read_retained(self.config.retention_dir.join("foreign").join(format!("{claim}.material"))).ok())
             .filter(|bytes| bytes.starts_with(&misaka_palw_sdk::lineages::tir::TirCaptureV1::MAGIC))?;
         let decoded = misaka_palw_sdk::lineages::tir::TirCaptureV1::decode(&capture).ok()?;
         let binding = &decoded.binding;
@@ -12276,7 +12277,7 @@ impl PalwPanelService {
         }
         let bytes = self
             .retained_capture(&claim)
-            .or_else(|| std::fs::read(self.config.retention_dir.join("foreign").join(format!("{claim}.material"))).ok())?;
+            .or_else(|| crate::palw_retention::read_retained(self.config.retention_dir.join("foreign").join(format!("{claim}.material"))).ok())?;
         let session = self.consensus_manager.consensus().unguarded_session();
         // ADR-0086 Decision 6: a block-leaves request rides the same lane under a high-bit index.
         let block_request = base0_fp_block_leaves_request_decode_v1(interval_index);
@@ -12626,7 +12627,7 @@ impl PalwPanelService {
         };
         pooled.iter().find_map(|bytes| check(bytes)).or_else(|| {
             let [capture, answer, foreign_capture, foreign_answer, _replay] = self.fp_retained_payload_paths(&claim);
-            [answer, foreign_answer, capture, foreign_capture].into_iter().find_map(|path| check(&std::fs::read(path).ok()?))
+            [answer, foreign_answer, capture, foreign_capture].into_iter().find_map(|path| check(&crate::palw_retention::read_retained(path).ok()?))
         })
     }
 
@@ -12774,6 +12775,7 @@ impl PalwPanelService {
         use kaspa_consensus_core::palw_freeprompt_v3::{PALW_FP_PRIVACY_PANEL_DA, PALW_FP_PRIVACY_PUBLIC_DA, palw_fp_answer_decode_v1};
         use kaspa_p2p_flows::palw_gossip::PALW_MATERIAL_MAX_BYTES;
         use std::io::Read;
+        let _reader = crate::palw_retention::pin_retained_path(path);
         let file = std::fs::File::open(path).ok()?;
         if file.metadata().ok()?.len() > PALW_MATERIAL_MAX_BYTES as u64 {
             return None;
@@ -12805,6 +12807,7 @@ impl PalwPanelService {
     ///
     /// Runs on a blocking thread (the transport arranges that): it stats and reads files.
     fn serve_material_or_answer(&self, claim: Hash64) -> Option<Vec<u8>> {
+        let _reader = crate::palw_retention::pin_attempt_publication(claim);
         use kaspa_p2p_flows::palw_gossip::PALW_MATERIAL_MAX_BYTES;
         let read_answer = |path: &std::path::Path| Self::read_retained_answer(path, |bytes| self.payload_prompt_ids_form(bytes));
         let dir = &self.config.retention_dir;
@@ -12837,12 +12840,12 @@ impl PalwPanelService {
         let size = std::fs::metadata(&material_path).ok()?.len();
         // DRILL (ADR-0111): served as if no capture fit the cap, whatever its size.
         if size <= PALW_MATERIAL_MAX_BYTES as u64 && !self.config.drill_answer_only {
-            return std::fs::read(&material_path).ok();
+            return crate::palw_retention::read_retained(&material_path).ok();
         }
         if let Some(answer) = read_answer(&answer_path) {
             return Some(answer);
         }
-        let bytes = std::fs::read(&material_path).ok()?;
+        let bytes = crate::palw_retention::read_retained(&material_path).ok()?;
         let answer = self.derive_answer_envelope_v1(&bytes)?;
         // Cached beside the material, written whole then renamed, so the next pull costs a read
         // of kilobytes and a reader never sees a half file. Best-effort: a failed cache is a
@@ -13568,7 +13571,7 @@ impl PalwPanelService {
     > {
         let bytes = self
             .retained_capture(&claim)
-            .or_else(|| std::fs::read(self.config.retention_dir.join("foreign").join(format!("{claim}.material"))).ok())
+            .or_else(|| crate::palw_retention::read_retained(self.config.retention_dir.join("foreign").join(format!("{claim}.material"))).ok())
             .ok_or("no retained capture for the claim")?;
         let payload =
             kaspa_consensus_core::palw_freeprompt_v3::palw_fp_capture_decode_v1(&bytes, self.payload_prompt_ids_form(&bytes))
@@ -13865,7 +13868,7 @@ impl PalwPanelService {
             let built = palw_da_claim_answers_v1(
                 b,
                 &facts,
-                paths.iter().filter_map(|path| std::fs::read(path).ok()).chain(provider),
+                paths.iter().filter_map(|path| crate::palw_retention::read_retained(path).ok()).chain(provider),
                 |bytes| palw_da_keep_remade_v1(&foreign, &claim, bytes),
                 &units,
                 in_run_rows,
@@ -14682,7 +14685,7 @@ impl PalwPanelService {
             jobs.push((fp_job_id_v3(&inputs.material.job), inputs.material.clone(), Vec::new()));
         } else {
             // Legacy jobs retain their served/retained material route.
-            let disk = self.fp_retained_payload_paths(&duty.claim_id).into_iter().filter_map(|path| std::fs::read(path).ok());
+            let disk = self.fp_retained_payload_paths(&duty.claim_id).into_iter().filter_map(|path| crate::palw_retention::read_retained(path).ok());
             for bytes in pooled.iter().cloned().chain(disk) {
                 let Some(material) = palw_fp_job_material_decode_v1(&bytes, form) else { continue };
                 if material.job.class_id != duty.class_id
@@ -15275,7 +15278,7 @@ impl PalwPanelService {
         };
         if duty.free_prompt {
             let form = self.class_prompt_ids_form(duty.class_id);
-            let disk = self.fp_retained_payload_paths(&duty.claim_id).into_iter().filter_map(|path| std::fs::read(path).ok());
+            let disk = self.fp_retained_payload_paths(&duty.claim_id).into_iter().filter_map(|path| crate::palw_retention::read_retained(path).ok());
             return pooled
                 .iter()
                 .cloned()
@@ -15299,7 +15302,7 @@ impl PalwPanelService {
         let claim_roots = roots(anchor, self.attempt_draw_for_claim(session, duty.accepted_block));
         let disk = [
             self.retained_capture(&duty.claim_id),
-            std::fs::read(self.config.retention_dir.join("foreign").join(format!("{}.material", duty.claim_id))).ok(),
+            crate::palw_retention::read_retained(self.config.retention_dir.join("foreign").join(format!("{}.material", duty.claim_id))).ok(),
         ];
         pooled
             .iter()

@@ -350,9 +350,9 @@ fn retained_original_v1(
     paths: &[PathBuf],
     job: &kaspa_consensus_core::palw_freeprompt_v3::PalwFreePromptJobV3,
 ) -> Result<Arc<dyn PalwOriginalCaptureReaderV1>, String> {
-    use misaka_palw_base0::flat_public_source::{Base0OriginalCaptureFileV1, Base0OriginalCaptureRangeV1};
+    use misaka_palw_base0::flat_public_source::Base0OriginalCaptureRangeV1;
     for path in paths {
-        let Ok(file) = Base0OriginalCaptureFileV1::open_v1(path) else { continue };
+        let Ok(file) = crate::palw_retention::RetainedReader::open_v1(path) else { continue };
         let file = Arc::new(file);
         let Ok(magic) = file.read_v1(0, file.len_v1().min(8) as u32) else { continue };
         if magic.starts_with(b"FPC1") {

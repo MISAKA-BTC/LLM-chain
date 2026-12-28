@@ -1414,10 +1414,10 @@ impl VirtualStateProcessor {
         let Some(params) = self.palw_state_params_v2.as_ref() else { return Ok(None) };
         let epoch = self.palw_provider_da_stable_epoch_v1().ok_or("provider DA import status unavailable or unstable")?;
         let before = self.palw_provider_da_committed_virtual_v1().ok_or("provider DA committed virtual unavailable")?;
-        let sink = before.ghostdag_data.selected_parent;
+        let sink = self.gc2_virtual_ledger_tip_store_v1(&before).map_err(|_| "provider DA ledger unavailable")?;
         let now = before.daa_score;
         let (at, state) = self
-            .palw_v2_gc_reader_state_v1()
+            .palw_resident_at_v1(sink)
             .map_err(|_| "provider DA resident state unavailable")?
             .ok_or("provider DA resident state absent")?;
         if at != sink {
@@ -1451,7 +1451,8 @@ impl VirtualStateProcessor {
     fn palw_provider_da_stable_epoch_v1(&self) -> Option<u64> {
         let meta = self.pruning_meta_stores.try_read()?;
         let session = meta.import_session().ok()?;
-        (session.active.is_none() && meta.try_pruning_utxoset_stable_flag().ok()?).then_some(session.epoch)
+        (session.active.is_none() && !session.utxos_started && !session.utxos_imported
+            && meta.try_pruning_utxoset_stable_flag().ok()? && meta.try_is_anticone_fully_synced().ok()?).then_some(session.epoch)
     }
 
     pub(crate) fn palw_provider_da_view_current_v1(
@@ -5654,12 +5655,13 @@ impl VirtualStateProcessor {
 
     /// Retention reads borrow only resident state; they never reconstruct or
     /// deep-clone the complete native state to decide whether a file may be deleted.
-    pub(crate) fn palw_v2_gc_reader_state_v1(
-        &self,
+    /// GC2 uses the authenticated ledger tip, which can differ from the
+    /// GhostDAG parent. Never substitute a snapshot for another branch.
+    pub(crate) fn palw_resident_at_v1(
+        &self, sink: BlockHash,
     ) -> kaspa_database::prelude::StoreResult<
         Option<(BlockHash, Arc<kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1>)>,
     > {
-        let sink = self.lkg_virtual_state.load().ghostdag_data.selected_parent;
         if let Some((at, state)) = self.palw_reader_snapshot.lock().as_ref()
             && *at == sink
         {

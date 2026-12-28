@@ -1931,7 +1931,7 @@ pub(crate) fn palw_held_start_builds_v1<H: PalwHeldHostV1>(host: &H, held: &mut 
             };
             tokio::task::spawn_blocking(move || {
                 let PalwHeldMaterialV1 { facts, pooled, paths, keep_dir } = material;
-                let kept = pooled.into_iter().chain(paths.iter().filter_map(|path| std::fs::read(path).ok()));
+                let kept = pooled.into_iter().chain(paths.iter().filter_map(|path| crate::palw_retention::read_retained(path).ok()));
                 let keep = |bytes: &[u8]| {
                     if let Some(dir) = keep_dir.as_deref() {
                         palw_da_keep_remade_v1(dir, &claim_id, bytes);
