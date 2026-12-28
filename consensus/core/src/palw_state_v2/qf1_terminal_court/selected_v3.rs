@@ -24,7 +24,7 @@ use std::{
 
 mod liability;
 pub(super) mod replay;
-mod supply;
+pub(super) mod supply;
 pub(in crate::palw_state_v2) use replay::{check_child, validate_snapshot};
 #[cfg(test)]
 mod tests;

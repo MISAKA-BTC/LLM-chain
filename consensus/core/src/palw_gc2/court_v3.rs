@@ -178,7 +178,89 @@ pub struct Publications {
     pub failure: Option<Failure>,
     pub clock: u64,
 }
+impl Position {
+    // Across blocks the caller must additionally supply selected ancestry.
+    // Block hashes never break ties. Within a block the clock is immutable.
+    fn follows(self, previous: Self) -> bool {
+        self.block != Hash64::default()
+            && self.ms >= previous.ms
+            && (self.block != previous.block || self.ms == previous.ms && (self.group, self.order) >= (previous.group, previous.order))
+    }
+}
 impl Publications {
+    /// Check a retained or proposed prefix under its own authenticated limits.
+    /// This is not evidence that a lease was supplied or its receipt selected.
+    pub fn check(&self) -> io::Result<()> {
+        self.limits.check()?;
+        if !nonzero(&[self.claim, self.original, self.manifest, self.lease]) || self.clock < self.limits.exec_ms {
+            return Err(invalid());
+        }
+        for w in [self.g14, self.economic].into_iter().flatten() {
+            if w.origin.ms > self.clock || self.limits.window(w.origin)? != w {
+                return Err(invalid());
+            }
+        }
+        if self.g14.is_some_and(|w| w.origin.ms > self.limits.latest_g14_ms)
+            || self.certified.is_some_and(|(id, at)| {
+                id == Hash64::default()
+                    || at.ms > self.clock
+                    || at.ms > self.limits.publication_ms
+                    || self.g14.is_none_or(|g| !at.follows(g.origin))
+            })
+            || self.economic.is_some_and(|w| self.certified.is_none_or(|(_, at)| !w.origin.follows(at)))
+        {
+            return Err(invalid());
+        }
+        let missed = self.clock > self.limits.publication_ms && self.economic.is_none();
+        let valid = match self.failure {
+            None => !missed,
+            Some(Failure::NotCertified) => missed && self.certified.is_none(),
+            Some(Failure::CertifiedUnsettled) => missed && self.certified.is_some(),
+            Some(Failure::Inconclusive) => self.clock >= self.limits.lock_ms && self.economic.is_some(),
+        };
+        if !valid {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+    /// Replay the first supplied evidence under a registered manifest.
+    /// This checks ordering and identity. The caller still needs the
+    /// selected, authenticated lease and supply-start records.
+    pub fn check_receipts(&self, g14: Option<Publication>, economic: Option<Publication>, unresolved: bool) -> io::Result<()> {
+        self.check()?;
+        let mut prefix = Self {
+            limits: self.limits,
+            claim: self.claim,
+            original: self.original,
+            manifest: self.manifest,
+            lease: self.lease,
+            g14: None,
+            certified: None,
+            economic: None,
+            failure: None,
+            clock: self.limits.exec_ms,
+        };
+        if let Some(p) = g14 {
+            if p.certificate != Hash64::default() {
+                return Err(invalid());
+            }
+            prefix.publish(p)?;
+        }
+        if let Some((id, at)) = self.certified {
+            prefix.certify(id, at)?;
+        }
+        if let Some(p) = economic {
+            if p.certificate == Hash64::default() {
+                return Err(invalid());
+            }
+            prefix.publish(p)?;
+        }
+        prefix.sweep(self.clock, unresolved)?;
+        if prefix != *self {
+            return Err(invalid());
+        }
+        Ok(())
+    }
     fn advance(&mut self, now: u64) -> io::Result<()> {
         if now < self.clock {
             return Err(invalid());
@@ -190,7 +272,12 @@ impl Publications {
         Ok(())
     }
     pub fn certify(&mut self, certificate: Hash64, at: Position) -> io::Result<()> {
-        if !nonzero(&[certificate, at.block]) || self.g14.is_none() || self.certified.is_some() || at.ms > self.limits.publication_ms {
+        self.check()?;
+        if !nonzero(&[certificate, at.block])
+            || self.g14.is_none_or(|g| !at.follows(g.origin))
+            || self.certified.is_some()
+            || at.ms > self.limits.publication_ms
+        {
             return Err(invalid());
         }
         self.advance(at.ms)?;
@@ -200,20 +287,14 @@ impl Publications {
     // Source supplied by the selected publication verifier, never from a
     // relay arrival time. Replaying a receipt cannot replace either clock.
     pub fn publish(&mut self, p: Publication) -> io::Result<()> {
+        self.check()?;
         let economic = p.certificate != Hash64::default();
         if (p.claim, p.original, p.manifest, p.lease) != (self.claim, self.original, self.manifest, self.lease)
             || !nonzero(&[p.claim, p.original, p.manifest, p.lease, p.supply_start.block])
-            || p.supply_start.ms > p.accepted.ms
             || p.supply_start.ms < self.limits.exec_ms
-            || p.supply_start.block == p.accepted.block
-                && (p.supply_start.group, p.supply_start.order) > (p.accepted.group, p.accepted.order)
+            || !p.accepted.follows(p.supply_start)
             || (economic
-                && (self.economic.is_some()
-                    || self.certified.is_none_or(|(id, at)| {
-                        id != p.certificate
-                            || at.ms > p.accepted.ms
-                            || at.block == p.accepted.block && (at.group, at.order) > (p.accepted.group, p.accepted.order)
-                    })))
+                && (self.economic.is_some() || self.certified.is_none_or(|(id, at)| id != p.certificate || !p.accepted.follows(at))))
             || (!economic && (self.g14.is_some() || p.accepted.ms > self.limits.latest_g14_ms))
         {
             return Err(invalid());
@@ -228,6 +309,7 @@ impl Publications {
         Ok(())
     }
     pub fn sweep(&mut self, now: u64, unresolved: bool) -> io::Result<Option<Failure>> {
+        self.check()?;
         self.advance(now)?;
         if now >= self.limits.lock_ms && unresolved && self.failure.is_none() {
             self.failure = Some(Failure::Inconclusive);

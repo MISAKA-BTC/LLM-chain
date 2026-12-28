@@ -293,6 +293,39 @@ impl State {
     }
 }
 
+/// Every pending coordinate must have its own terminal observation.  A
+/// global counter alone would also clear independent or unbacked duties.
+fn still_pending(account: &court::MaterialAccount, raw: &BTreeSet<Hash64>, recorded: Option<u64>) -> io::Result<bool> {
+    if recorded.is_some_and(|n| n != raw.len() as u64)
+        || account
+            .duties
+            .iter()
+            .any(|(actor, d)| d.reply.is_none() != raw.contains(actor) || d.reply.is_some() && d.inconclusive.is_some())
+    {
+        return Err(invalid());
+    }
+    Ok(raw.iter().any(|actor| account.duties.get(actor).is_none_or(|d| d.inconclusive.is_none())))
+}
+
+pub(in crate::palw_state_v2::qf1_terminal_court) fn pending(state: &State, claim: Hash64) -> io::Result<bool> {
+    let route = state.kernel_route.as_ref().ok_or_else(invalid)?;
+    let account = state.gc2_court_material_account_v3(claim)?.ok_or_else(invalid)?;
+    let recorded = get::<u64>(route, public_key(super::super::MATERIAL_PENDING, claim))?;
+    let pre = super::super::key(b'M', claim.as_byte_slice());
+    let mut raw = BTreeSet::new();
+    for ((_, key), bytes) in route.aux.range((TABLE, pre.clone())..).take_while(|((t, k), _)| *t == TABLE && k.starts_with(&pre)) {
+        if bytes.len() == 80 {
+            let _: (Hash64, u64, u64) = borsh::from_slice(bytes)?;
+            continue;
+        }
+        let actor = Hash64::from_bytes(key[pre.len()..].try_into().map_err(|_| invalid())?);
+        if borsh::from_slice::<PanelMaterialCase>(bytes)?.pending {
+            raw.insert(actor);
+        }
+    }
+    still_pending(&account, &raw, recorded)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -362,6 +395,22 @@ mod tests {
         let mut conflicting = duty();
         conflicting.paid.0.0 = h(999);
         assert!(history.record(h(14), conflicting).is_err());
+    }
+
+    #[test]
+    fn inconclusive_never_releases_an_unrelated_or_unreadable_supplier_obligation() {
+        let mut account = Account::default();
+        let mut first = duty();
+        first.advance(at(6, 100), None, 100).unwrap();
+        account.record(h(7), first).unwrap();
+        let only = BTreeSet::from([h(7)]);
+        let both = BTreeSet::from([h(7), h(8)]);
+        assert!(!still_pending(&account.receipts, &only, Some(1)).unwrap());
+        assert!(still_pending(&account.receipts, &only, Some(0)).is_err());
+        assert!(still_pending(&account.receipts, &BTreeSet::new(), Some(0)).is_err());
+        assert!(still_pending(&account.receipts, &both, Some(2)).unwrap());
+        account.record(h(8), duty()).unwrap();
+        assert!(still_pending(&account.receipts, &both, Some(2)).unwrap());
     }
 
     #[test]

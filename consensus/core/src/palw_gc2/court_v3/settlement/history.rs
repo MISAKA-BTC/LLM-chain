@@ -23,7 +23,7 @@ impl Input<'_> {
     pub fn derive(&self) -> io::Result<Option<(Publications, Vec<Receipt>)>> {
         let mut next = self.publication.clone();
         let s = self.scope;
-        next.limits.check()?;
+        next.check()?;
         self.plan.check(self.sources)?;
         if !nonzero(&[
             s.network,
@@ -58,22 +58,10 @@ impl Input<'_> {
         if next.failure.is_some() {
             return Ok(None);
         }
-        for w in [next.g14, next.economic].into_iter().flatten() {
-            if w.origin.ms > next.clock || next.limits.window(w.origin)? != w {
-                return Err(invalid());
-            }
-        }
-        if let Some((certificate, at)) = next.certified {
-            let g14 = next.g14.ok_or_else(invalid)?;
-            if !nonzero(&[certificate, at.block])
-                || at.ms < g14.origin.ms
-                || at.ms > next.clock
-                || at.ms > next.limits.publication_ms
-                || next.economic.is_some_and(|w| w.origin.ms < at.ms)
-            {
-                return Err(invalid());
-            }
-        } else if next.economic.is_some() {
+        if next.g14.is_some_and(|w| !self.point.follows(w.origin))
+            || next.certified.is_some_and(|(_, at)| !self.point.follows(at))
+            || next.economic.is_some_and(|w| !self.point.follows(w.origin))
+        {
             return Err(invalid());
         }
         let Some(terminal) = next.sweep(self.point.ms, self.unresolved)? else { return Ok(None) };

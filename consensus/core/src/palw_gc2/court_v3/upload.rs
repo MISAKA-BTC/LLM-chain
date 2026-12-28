@@ -104,6 +104,7 @@ pub struct Part {
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Entry {
     pub start: Start,
+    pub ordinary_source: Hash64,
     pub origin: Position,
     pub window: Window,
     pub upload_end: u64,
@@ -122,6 +123,14 @@ pub struct Release {
     pub accepted: Position,
     pub status: Status,
     pub fees: Fees,
+    pub source: Hash64,
+    pub payer: Hash64,
+    pub refund: Hash64,
+    pub ordinary_source: Hash64,
+    pub occupation: u64,
+    pub delivery: Vec<(Position, Hash64, u64)>,
+    pub measured_units: u64,
+    pub failed: BTreeSet<Hash64>,
     pub adjudicator: Option<Hash64>,
     pub ruling: Option<Hash64>,
 }
@@ -183,7 +192,7 @@ impl Entry {
             || part.index as usize != i
             || part.generation != s.generation
             || part.payer != s.payer
-            || t.ms < previous.ms
+            || !t.follows(previous)
             || t.ms > self.next_end
             || (previous.block == t.block && i != 0 && (t.group, t.order) <= (previous.group, previous.order))
             || expected == 0
@@ -223,7 +232,7 @@ impl Book {
         let v = start.case.violation;
         let now = first.accepted;
         let limits = self.times.limits;
-        limits.check()?;
+        self.times.check()?;
         let window = (if start.economic { self.times.economic } else { self.times.g14 }).ok_or_else(invalid)?;
         let policy = limits.parts;
         let n = start.bytes.div_ceil(policy.chunk_bytes);
@@ -268,9 +277,11 @@ impl Book {
             || f.service_source != start.source
             || f.service_source == f.ordinary_source
             || self.spent.contains(&start.source)
+            || self.spent.contains(&f.ordinary_source)
+            || self.entries.values().any(|e| e.ordinary_source == start.source)
             || remaining != f.service_balance
             || now.ms < self.times.clock
-            || now.ms < window.origin.ms
+            || !now.follows(window.origin)
             || now.ms > window.notice_end
             || (now.block == window.origin.block && (now.group, now.order) <= (window.origin.group, window.origin.order))
             || !f.principals.contains_key(&start.payer)
@@ -281,6 +292,14 @@ impl Book {
         let generation = match self.slots.get(&start.slot) {
             None => 1,
             Some(old) if old.released.is_some_and(|b| b != now.block) && now.ms / 1000 > old.first_second => {
+                let receipt = self.checked_release(old.case)?;
+                if receipt.slot != start.slot
+                    || old.released != Some(receipt.accepted.block)
+                    || receipt.generation != old.generation
+                    || !now.follows(receipt.accepted)
+                {
+                    return Err(invalid());
+                }
                 old.generation.checked_add(1).ok_or_else(invalid)?
             }
             _ => return Err(invalid()),
@@ -300,6 +319,7 @@ impl Book {
             .ok_or_else(invalid)?
             .min(window.resolve_end.checked_sub(JUDGMENT + INCLUSION).ok_or_else(invalid)?);
         let mut entry = Entry {
+            ordinary_source: f.ordinary_source,
             origin: now,
             window,
             upload_end,
@@ -321,6 +341,7 @@ impl Book {
     }
 
     pub fn append(&mut self, part: Part) -> io::Result<()> {
+        self.times.check()?;
         let at = part.accepted.ms;
         let e = self.entries.get_mut(&part.case).ok_or_else(invalid)?;
         if at < self.times.clock
@@ -343,12 +364,13 @@ impl Book {
         let s = &e.start;
         let v = id.violation;
         let limits = self.times.limits;
-        limits.check()?;
+        self.times.check()?;
         let window = (if s.economic { self.times.economic } else { self.times.g14 }).ok_or_else(invalid)?;
         if s.case != id
             || v.version != *TAG
             || (v.genesis, v.profile, v.claim, v.original)
                 != (self.scope.genesis, self.scope.profile, self.times.claim, self.times.original)
+            || !e.origin.follows(window.origin)
             || e.window != window
             || window != limits.window(window.origin)?
             || !(window.origin.ms..=window.notice_end).contains(&e.origin.ms)
@@ -364,6 +386,8 @@ impl Book {
             || s.quote.minimum != s.policy.min_fee_per_part
             || s.quote.storage < u64::from(s.bytes)
             || !self.spent.contains(&s.source)
+            || self.spent.contains(&e.ordinary_source)
+            || e.ordinary_source == Hash64::default()
             || self.releases.contains_key(&id)
             || self.slots.get(&s.slot).is_none_or(|slot| {
                 slot.released.is_some()
@@ -375,6 +399,7 @@ impl Book {
             return Err(invalid());
         }
         let mut rebuilt = Entry {
+            ordinary_source: e.ordinary_source,
             start: s.clone(),
             origin: e.origin,
             window,
@@ -421,7 +446,7 @@ impl Book {
             || slot.released.is_some()
             || slot.generation != e.start.generation
             || self.releases.contains_key(&id)
-            || now.block == Hash64::default()
+            || e.parts.last().is_none_or(|p| !now.follows(p.accepted))
             || now.ms < self.times.clock
         {
             return Err(invalid());
@@ -434,9 +459,18 @@ impl Book {
             accepted: now,
             status,
             fees,
+            source: e.start.source,
+            payer: e.start.payer,
+            refund: e.start.refund,
+            ordinary_source: e.ordinary_source,
+            occupation: e.start.quote.occupation()?,
+            delivery: e.parts.iter().zip(&e.start.quote.delivery).map(|(p, cost)| (p.accepted, p.fee_recipient, *cost)).collect(),
+            measured_units: verdict.map_or(0, |v| v.2),
+            failed: failed.clone(),
             adjudicator: verdict.map(|v| v.1),
             ruling: verdict.map(|v| v.0),
         };
+        row.verify(self.scope, e)?;
         if let Some((receipt, recipient, units)) = verdict {
             if !nonzero(&[receipt, recipient])
                 || units == 0
@@ -555,8 +589,10 @@ impl Book {
 
     /// Only acceptance of the timely supply failure can prevent abandonment.
     pub fn record_supply_failure(&mut self, id: Case, at: Position, receipt: Hash64) -> io::Result<()> {
+        self.times.check()?;
         let e = self.entries.get_mut(&id).ok_or_else(invalid)?;
         if !nonzero(&[receipt, at.block])
+            || e.parts.last().is_none_or(|p| !at.follows(p.accepted))
             || at.ms < self.times.clock
             || at.ms > e.window.resolve_end
             || e.supply_fault.is_some()
@@ -595,5 +631,6 @@ impl Book {
     }
 }
 
+mod charges;
 #[cfg(test)]
 mod tests;

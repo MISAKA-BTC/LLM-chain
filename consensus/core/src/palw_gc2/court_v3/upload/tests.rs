@@ -234,6 +234,7 @@ fn prefix() -> (Book, Part) {
     };
     let second = Part { index: 1, data: data[10..].to_vec(), accepted: pos(40, origin.ms + PROGRESS), ..first.clone() };
     let mut e = Entry {
+        ordinary_source: h(88),
         start,
         origin,
         window,
@@ -389,4 +390,87 @@ fn restored_prefix_must_replay_before_abandonment_refund_or_slot_reuse() {
     assert_eq!(restored, released);
     assert_eq!(restored.releases[&id].fees.refund, 10);
     assert_eq!(restored.slots[&0].released, Some(due.block));
+}
+
+#[test]
+fn within_a_block_publication_requires_one_clock_and_ordered_supply_and_approval() {
+    let mut p = times();
+    let g = p.g14.unwrap().origin;
+    let old = p.clone();
+    assert!(p.certify(h(32), Position { order: 0, ..g }).is_err());
+    assert!(p.certify(h(32), Position { ms: g.ms + 1, ..g }).is_err());
+    assert_eq!(p, old);
+    let at = Position { order: 2, ..g };
+    p.certify(h(32), at).unwrap();
+    let accepted = Position { order: 4, ..g };
+    let event = Publication { accepted, certificate: h(32), supply_start: Position { order: 3, ..g }, ..publication() };
+    let original = p.clone();
+    assert!(p.publish(Publication { supply_start: Position { order: 5, ..g }, ..event }).is_err());
+    assert!(p.publish(Publication { supply_start: Position { order: 3, ms: g.ms - 1, ..g }, ..event }).is_err());
+    assert_eq!(p, original);
+    p.publish(event).unwrap();
+    p.check().unwrap();
+    p.check_receipts(Some(publication()), Some(event), false).unwrap();
+    assert!(p.check_receipts(None, Some(event), false).is_err());
+    assert!(p.check_receipts(Some(publication()), None, false).is_err());
+    assert!(p.check_receipts(Some(publication()), Some(Publication { lease: h(900), ..event }), false).is_err());
+    let mut damaged: Publications = borsh::from_slice(&borsh::to_vec(&p).unwrap()).unwrap();
+    damaged.certified = Some((h(32), Position { order: 5, ..g }));
+    assert!(damaged.check().is_err());
+    damaged = p;
+    damaged.failure = Some(Failure::NotCertified);
+    assert!(damaged.check().is_err());
+}
+
+#[test]
+fn released_generation_replays_all_charges_and_keeps_ordinary_input_separate() {
+    let (mut b, last) = prefix();
+    let case = last.case;
+    let failed = [(case, BTreeSet::from([h(31)]))].into();
+    b.sweep(pos(80, last.accepted.ms + 1), &failed).unwrap();
+    let retained = borsh::to_vec(&b).unwrap();
+    let valid: Book = borsh::from_slice(&retained).unwrap();
+    let release = valid.checked_release(case).unwrap();
+    assert_eq!(release.occupation, 10);
+    assert_eq!(release.delivery, vec![(last.origin, h(50), 5)]);
+    assert_eq!(release.refund, h(27));
+    assert_eq!(release.fees.refund, 15);
+    assert!(release.fees.storage.is_empty());
+    assert_eq!(release.ordinary_source, h(88));
+    for variant in 0..8 {
+        let mut wrong = valid.clone();
+        let r = wrong.releases.get_mut(&case).unwrap();
+        match variant {
+            0 => r.ordinary_source = r.source,
+            1 => r.delivery[0].1 = h(51),
+            2 => r.delivery[0].2 += 1,
+            3 => r.occupation = 0,
+            4 => r.measured_units = 1,
+            5 => r.failed.clear(),
+            6 => r.refund = h(28),
+            _ => r.fees.refund -= 1,
+        }
+        assert!(wrong.checked_release(case).is_err());
+    }
+}
+
+#[test]
+fn verdict_charge_matches_measured_units_and_never_replaces_delivery() {
+    let (mut book, last) = prefix();
+    let case = last.case;
+    book.append(last.clone()).unwrap();
+    let now = pos(88, last.accepted.ms + 1);
+    let judge = h(99);
+    let measurement = 2u64;
+    let receipt = hash(TAG, &(book.scope, case, last.generation, now, false, judge, measurement)).unwrap();
+    book.release(case, now, Status::Dismissed, Some((receipt, judge, measurement)), &BTreeSet::new()).unwrap();
+    let r = book.checked_release(case).unwrap();
+    assert_eq!(r.fees.adjudication, 5);
+    assert_eq!(r.delivery.len(), 2);
+    assert_eq!(r.fees.refund, 0);
+    let mut changed = book.clone();
+    changed.releases.get_mut(&case).unwrap().measured_units = 3;
+    assert!(changed.checked_release(case).is_err());
+    book.releases.get_mut(&case).unwrap().adjudicator = Some(h(100));
+    assert!(book.checked_release(case).is_err());
 }

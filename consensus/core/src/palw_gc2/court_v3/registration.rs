@@ -33,9 +33,16 @@ pub(crate) fn by_id(id: Hash64, daa: u64) -> io::Result<Option<&'static Release>
 
 pub fn release(profile: Gc2Profile, daa: u64) -> io::Result<Option<&'static Release>> {
     let Some(entry) = by_id(profile.id(), daa)? else { return Ok(None) };
+    check_profile(profile, daa, entry)?;
+    Ok(Some(entry))
+}
+
+fn check_profile(profile: Gc2Profile, daa: u64, entry: &Release) -> io::Result<()> {
     let a = entry.activation;
     let m = profile.manifest();
-    if !nonzero(&[a.network, a.genesis, a.profile, a.rules, a.checkpoint])
+    if profile.id() != a.profile
+        || daa < a.from_daa
+        || !nonzero(&[a.network, a.genesis, a.profile, a.rules, a.checkpoint])
         || (m.network, m.genesis) != (a.network, a.genesis)
         || m.version != 2
         || !profile.active_at(a.from_daa)
@@ -47,7 +54,14 @@ pub fn release(profile: Gc2Profile, daa: u64) -> io::Result<Option<&'static Rele
         return Err(invalid());
     }
     entry.bounds.maximum(a.max_notice_bytes)?;
-    Ok(Some(entry))
+    Ok(())
+}
+
+/// Preflight an externally nominated, still inactive profile and signed
+/// registration. This returns no accepted object and never updates RELEASES.
+pub fn check_candidate(profile: Gc2Profile, daa: u64, entry: &Release, row: &ExecRegistration<'_>) -> io::Result<()> {
+    check_profile(profile, daa, entry)?;
+    open_signed(profile.id(), row, daa, entry).map(|_| ())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
