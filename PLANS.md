@@ -8849,3 +8849,7 @@ Codex②の 083cac286c を含む統合版へ、Codex③の LLMarket a7566322f6 �
 ## 2026-12-28　EXEC候補、SCHEDULE接続順、独立Jobの見積もり
 
 0c7a3b60c7 から d6c5d77b93 の4コミット。[実装管理表](docs/maintenance/t13-rfc-implementation.md)と[受入条件・観測箇所](docs/devnet/t13-market-rewards.md#exec-producer-51)を更新。Rust 12ファイルの構文と差分を確認し、回帰定義を12件追加。個別のGPT API利用記録は ../evidence/integrated-operations51/notes.md に集約。追加のビルド、型検査、実走、公開操作なし。発効済みの契約と隔離向けの明示設定の区別を維持する。
+
+## 2026-12-28　Codex③　clients53　途中約定・送信試行・共同出力
+
+[実装順・受入手順・残件](docs/maintenance/t13-client-recovery.md)。LLMarket実装末尾 `cedf798d2d`、Studio実装末尾 `004dae7`、同記録 `3ad92fc`。両方とも `codex/t13-complete-clients`。新規買いへの途中約定、受理子の交代、支払の送信試行、役務報酬と後続Originalを照合。順序不明、独立復旧・一般移行の本体状態、外部履行、履歴供給は記載の条件で再開。静的確認と回帰作成まで。全46件未実測、公開条件は維持。
