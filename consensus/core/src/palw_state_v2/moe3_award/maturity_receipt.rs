@@ -411,6 +411,38 @@ pub(super) mod restore_tests {
     }
 
     #[test]
+    fn deferred_status_distinguishes_missing_history_from_zero_and_ready() {
+        use crate::palw_state_v2::{PalwBlockContextV2, qf1_terminal_court::post_final_tests::selected_anchor_fixture};
+        let h = Hash64::from_u64_word;
+        let (mut state, _) = selected_anchor_fixture();
+        // At offset 85 the original locked subject is 101, the first
+        // selected Final in the shared fixture. Its own ordinal cannot count.
+        let (mut route, claim, mut locked, mut award, _, _) = fixture_at(true, h(11), 85);
+        locked.award_blue = 21;
+        award.block = h(401);
+        route.aux.insert((TABLE, row(b'L', claim.as_byte_slice())), borsh::to_vec(&locked).unwrap());
+        route.aux.insert((TABLE, row(b'r', claim.as_byte_slice())), borsh::to_vec(&award).unwrap());
+        for (k, v) in route.aux.iter() {
+            state.kernel_route.as_mut().unwrap().aux.insert(k.clone(), v.clone());
+        }
+        state.safe_frontier = award.block;
+        state.safe_frontier_blue_score = locked.award_blue;
+        state.set_last_point_for_tests(Some(PalwBlockContextV2 { block:h(500), daa_score:14, blue_score:30, subsidy:0 }));
+        let missing = state.moe3_deferred_award_status(claim).unwrap().unwrap();
+        assert_eq!(missing["economicPendingReason"], "selected-ancestry-unavailable");
+        assert!(missing["eligibleLaterAnchorsUpToRequired"].is_null());
+        let other = state.moe3_deferred_award_status_with_history(claim, |_, _| false).unwrap().unwrap();
+        assert_eq!(other["eligibleLaterAnchorsUpToRequired"], 0);
+        assert_eq!(other["economicConditionsMet"], false);
+        let ok = state.moe3_deferred_award_status_with_history(claim, |_, _| true).unwrap().unwrap();
+        assert_eq!(ok["g14FinalPosition"]["ordinal"], "1");
+        assert_eq!(ok["eligibleLaterAnchorsUpToRequired"], 1);
+        assert_eq!(ok["economicConditionsMet"], true);
+        assert_eq!(ok["maturityCommitted"], false);
+        assert_eq!(ok["spendable"], false);
+    }
+
+    #[test]
     fn restored_g14_maturity_rejects_award_and_release_as_confirmers() {
         let (_, claim, locked, award, funding, mut receipt) = fixture(true);
         receipt.check(claim, &locked, &award, &funding, 1).unwrap();

@@ -958,7 +958,7 @@ mod supplier_batch_quote_tests {
 }
 
 #[cfg(test)]
-mod post_final_tests {
+pub(super) mod post_final_tests {
     use super::*;
 
     #[test]
@@ -1030,7 +1030,7 @@ mod post_final_tests {
 
     // Fixture for a v5 release planner. The scan allowance is an argument of
     // this test, not a network parameter. A page is only a discovery hint.
-    fn selected_anchor_fixture() -> (PalwChainStateV2, Hash64) {
+    pub(in crate::palw_state_v2) fn selected_anchor_fixture() -> (PalwChainStateV2, Hash64) {
         let h = Hash64::from_u64_word;
         let mut state = PalwChainStateV2::genesis();
         let mut route = crate::palw_kernel_route_v1::PalwKernelRouteStateV1::new(
@@ -3848,13 +3848,7 @@ impl PalwChainStateV2 {
         self.qf1_check_anchor_owner(&actual)?;
         // A P2 Final retains the old ordinal for replay, but only its own
         // independent Gate C receipt may confer positive GC2 work.
-        if self.gc2_original_source(actual.claim).map_err(|_| "invalid G14 original contract")?.is_some() {
-            return Ok(false);
-        }
-        if route.aux.contains_key(&(TABLE, [super::gc2_original_receipt::PREFIX, actual.claim.as_byte_slice()].concat())) {
-            return Err("GC2 opening lacks its original contract");
-        }
-        Ok(true)
+        Ok(self.gc2_original_source(actual.claim).map_err(|_| "invalid G14 original contract")?.is_none())
     }
 
     fn qf1_check_anchor_owner(&self, row: &EconomicAnchorRow) -> Result<(), &'static str> {
@@ -3862,7 +3856,7 @@ impl PalwChainStateV2 {
         let finality = self.fow1_public_final_receipt(&row.subject.as_bytes()).ok_or("missing anchor Final")?;
         if route.aux_row::<u64>(TABLE, &public_key(G14_CLAIM_ANCHOR, row.claim)) != Some(row.ordinal)
             || self.qf1_post_final_subject(row.claim) != Some(row.subject)
-            || deferred_award_contract(route, row.claim).is_none()
+            || deferred_award_contract(route, row.claim).is_none_or(|terms| terms.economic_depth == 0)
             || (finality.claim, finality.final_daa) != (row.claim, row.daa) {
             return Err("inconsistent selected G14 anchor ownership");
         }
@@ -3913,6 +3907,7 @@ impl PalwChainStateV2 {
         Ok(actual == *expected && actual.eligible(self, after_blue, daa)?)
     }
 
+    #[cfg(test)]
     pub(super) fn qf1_economic_anchor_depth(
         &self, after_blue: u64, daa: u64, target: u64,
     ) -> Result<u64, &'static str> {

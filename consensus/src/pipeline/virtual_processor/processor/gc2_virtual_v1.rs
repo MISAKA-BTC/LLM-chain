@@ -87,7 +87,11 @@ impl VirtualStateProcessor {
             }else{None};
             if let Some(expected)=&expected{
                 let stored=self.evm_heads_store.read().get().map_err(reader_store_io_error)?;
-                if stored.latest!=expected.latest || stored.safe!=expected.safe || stored.finalized!=expected.finalized{
+                // Older stores persisted the observed tag even under a fault.
+                // Recovery can authenticate it without exposing it as safe.
+                let old_stopped_tag = recovery && stopped && stored.safe == confirmed
+                    && self.gc2_executed_evm_root_v1(confirmed).map_err(|e|pending(e.to_string()))?.is_some();
+                if stored.latest!=expected.latest || (stored.safe!=expected.safe && !old_stopped_tag) || stored.finalized!=expected.finalized{
                     return Err(invalid("GC2 published EVM tags differ from authenticated execution"));
                 }
             }

@@ -796,7 +796,7 @@ impl PalwChainStateV2 {
         let covers_award = frontier_covers_award(receipt.block, locked.award_blue, self.safe_frontier(), tip.block, &mut is_chain_ancestor);
         let court_ready = self.qf1_v5_release_court_ready(claim, daa)?;
         let count = self.qf1_selected_anchor_depth(locked.award_blue, daa, required, |row| {
-            row.claim != claim && row.block != receipt.block && row.blue <= tip.blue_score
+            row.claim != claim && row.block != receipt.block && row.blue <= tip.blue_score && row.daa >= locked.award_daa
                 && is_chain_ancestor(receipt.block, row.block)
                 && (row.block == tip.block || is_chain_ancestor(row.block, tip.block))
         })?;

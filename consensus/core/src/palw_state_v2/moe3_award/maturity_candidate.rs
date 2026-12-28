@@ -115,6 +115,7 @@ impl PalwChainStateV2 {
             .moe3_award_receipt(claim)
             .ok_or("missing anchor selection award")?;
         if award.market_terminal.is_some()
+            || super::maturity::gc2_maturity_pending(parent, self, claim)?
             || !self.qf1_same_v5_final_contract(parent, claim)?
             || !self.qf1_v5_release_court_ready(claim, current.daa_score)?
         {
@@ -128,8 +129,8 @@ impl PalwChainStateV2 {
             read_budget,
             |row| {
                 if row.ordinal == 0
-                    || row.claim == claim
-                    || row.daa > current.daa_score
+                    || row.claim == claim || row.block == award.block
+                    || row.daa < lock.award_daa || row.daa > current.daa_score
                     || !super::maturity_progress::anchor_ready(parent, self, row, current.daa_score)?
                     || !on_candidate_chain(
                         award.block,
@@ -323,6 +324,11 @@ impl PalwChainStateV2 {
                 || block == Hash64::default() {
                 return Ok(None);
             }
+            if (blue, block) != parent.safe_frontier()
+                && (!on_candidate_chain(receipt.block, block, selected_parent, candidate_block, &mut ancestor)?
+                    || !on_candidate_chain(block, candidate_block, selected_parent, candidate_block, &mut ancestor)?) {
+                return Ok(None);
+            }
         }
         let mut ordinals = BTreeSet::new();
         let mut claims = BTreeSet::new();
@@ -331,7 +337,7 @@ impl PalwChainStateV2 {
             if anchor.ordinal == 0
                 || anchor.claim == claim || anchor.block == receipt.block
                 || anchor.blue <= locked.award_blue
-                || anchor.daa > point.daa_score
+                || anchor.daa < locked.award_daa || anchor.daa > point.daa_score
                 || !ordinals.insert(anchor.ordinal)
                 || !claims.insert(anchor.claim)
                 || !blocks.insert(anchor.block)
