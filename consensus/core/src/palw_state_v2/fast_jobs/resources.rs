@@ -219,8 +219,13 @@ pub(super) fn check_rewards(
     // model rows and any original first-EXEC carving left intact.
     let mut preview = budget.fast_job_projection(requests.iter().map(|r| (r.bond, r.model, r.claim)));
     for r in requests {
-        r.check_epoch(budget, mirror)?;
-        r.check_grant(r.reserve(&mut preview, &mirror.policy, &mut Vec::new()))?;
+        // Run the same admission check (including typed holds) on the
+        // accumulated prefix. Only then advance the private projection.
+        r.preview(&preview, mirror)?;
+        let grant = r.reserve(&mut preview, &mirror.policy, &mut Vec::new()).map_err(|e| io::Error::other(e.to_string()))?;
+        if grant.reward_sompi != r.ask.reward_sompi {
+            return Err(invalid("Job reward differs from its checked projection"));
+        }
     }
     Ok(())
 }

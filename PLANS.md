@@ -1,4 +1,10 @@
 # 実装計画と進捗
+## 2026-12-28　T13 クライアント統合 clients51
+
+[20組の操作・復元・受入表とAPI利用記録](docs/maintenance/t13-client-completion.md)。専用ブランチの実装はLLMarket 79663c7f69 → f9653167f6 → 31863d7cb8 → f57d1f0fd9 → 9ef810cbd8、Studio 4a7c01ef3b → 2416ec8 → d8f7d8f → 6e40d5c。市場の個別効果、Falconの選択履歴、旧P2保護、Unix版WalletとCLIの入力予約、外部受領、役務支払と後続Jobを接続。原本と発効条件を維持し、公開世代の変化で再読する。
+
+変更ファイルと契約の静的照合のみ。回帰・ビルド・型検査・全46項目の実動は未実施。独立復旧と旧資産全般の認可、途中の市場適用履歴、外部履行の現在確認、別保管域の排他が残る。公開発効・配備なし。
+
 ## 2026-12-28　T13 並列Jobの資源予約と復旧　Codex②
 
 基点 `2a807b6ce07ae5b63d5a720c57385b107a60e4ce`（`6c62364109` 取込済み）。専用 `codex/t13-job-resources`。[担当仕様](docs/maintenance/t13-job-resources-goal.md)。既存の支払予約、選択枝の容量検査、試行と署名原本は維持する。複数workerが最後の空きを同時に見た場合の排他、支払前の全量確保、未確定の巻戻し、世代変更時の復元を接続する。全46項目の実動は別担当。
@@ -8,12 +14,7 @@
 | 主担当 | successor_exchange/fast_cycle/jobs.rs の supply_once・resume・fundable・ready、funding/job_preflight.rs の quote・recheck、funding.rs の支払接続、Job別の予約処理と引継ぎ、fee_scope/debits・autonomy_policy の支払確定、palw_tb1_holder.rs の announce_on_connect と通常送信時の reserve_funded_send 呼出 | 見積 → 一括排他 → 再確認 → intent/署名 → 支払と送信。失敗時は未確定分のみ戻す |
 | 合意 | consensus/core の fast_cycle、court6h_shared_stock、関連する容量・Job受付関数 | 既存義務と未受理分の重複排除、候補DAAでの再判定 |
 | 台帳 | wallet/input-reservations の shared と Job予約・共通入力排他 | 同一ホスト・加入済み複数ホストの競合、原子的記録と復元 |
-| 並行運転 | successor_exchange/fast_cycle.rs と fast_cycle/ の dispatch・publication・turns・jobs/ 以下（新設の jobs/resources は主担当） | 6モデルの選択、保留・中断・再送時の障害分離。選出・通信規則は維持 |
-## 2026-12-28　T13 クライアント統合 clients51
-
-[20組の操作・復元・受入表とAPI利用記録](docs/maintenance/t13-client-completion.md)。専用ブランチの実装はLLMarket 79663c7f69 → f9653167f6 → 31863d7cb8 → f57d1f0fd9 → 9ef810cbd8、Studio 4a7c01ef3b → 2416ec8 → d8f7d8f → 6e40d5c。市場の個別効果、Falconの選択履歴、旧P2保護、Unix版WalletとCLIの入力予約、外部受領、役務支払と後続Jobを接続。原本と発効条件を維持し、公開世代の変化で再読する。
-
-変更ファイルと契約の静的照合のみ。回帰・ビルド・型検査・全46項目の実動は未実施。独立復旧と旧資産全般の認可、途中の市場適用履歴、外部履行の現在確認、別保管域の排他が残る。公開発効・配備なし。
+| 並行運転 | successor_exchange/fast_cycle.rs と fast_cycle/ の dispatch・publication・turns・jobs/ 以下（新設の funding/job_resources は主担当） | 6モデルの選択、保留・中断・再送時の障害分離。選出・通信規則は維持 |
 
 ## 2026-12-28　T13 常駐支払の共有予約・初回移行・異常復旧　Codex②
 

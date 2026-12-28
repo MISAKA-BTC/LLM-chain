@@ -404,14 +404,6 @@ impl RewardReservation {
     }
 
     fn preview(&self, budget: &PalwBondBudgetStateV1, mirror: &PalwBondBudgetMirrorV1) -> io::Result<()> {
-        self.check_epoch(budget, mirror)?;
-        let result = budget.preview_fast_job_reward(self.bond, self.model, self.claim, |scratch| {
-            self.reserve(scratch, &mirror.policy, &mut Vec::new())
-        });
-        self.check_grant(result)
-    }
-
-    fn check_epoch(&self, budget: &PalwBondBudgetStateV1, mirror: &PalwBondBudgetMirrorV1) -> io::Result<()> {
         if !mirror.active_at(self.daa) || mirror.policy.digest() != budget.header.policy_digest {
             return Err(invalid("inactive or mismatched FastJob budget"));
         }
@@ -419,19 +411,19 @@ impl RewardReservation {
         if mirror.allocation_epoch_at(self.daa) != budget.header.allocation.map(|epoch| epoch.index) {
             return Err(ClaimCapacityHold::AllocationRoll.into_error());
         }
-        Ok(())
-    }
-
-    fn check_grant(&self, result: Result<PalwBudgetVectorV1, PalwBudgetRefusalV1>) -> io::Result<()> {
-        let grant = result.map_err(|reason| {
-            use PalwBudgetRefusalV1::*;
-            match reason {
-                Exhausted { .. } | OpenClaims | LiabilityExceedsCapital | UnsettledWeight | Burst { .. } => {
-                    ClaimCapacityHold::Reward { reason }.into_error()
+        let grant = budget
+            .preview_fast_job_reward(self.bond, self.model, self.claim, |scratch| {
+                self.reserve(scratch, &mirror.policy, &mut Vec::new())
+            })
+            .map_err(|reason| {
+                use PalwBudgetRefusalV1::*;
+                match reason {
+                    Exhausted { .. } | OpenClaims | LiabilityExceedsCapital | UnsettledWeight | Burst { .. } => {
+                        ClaimCapacityHold::Reward { reason }.into_error()
+                    }
+                    _ => io::Error::new(io::ErrorKind::InvalidData, reason.to_string()),
                 }
-                _ => io::Error::new(io::ErrorKind::InvalidData, reason.to_string()),
-            }
-        })?;
+            })?;
         if grant.reward_sompi != self.ask.reward_sompi {
             let reason = PalwBudgetRefusalV1::Short { dim: PalwBudgetDimV1::Reward };
             return Err(ClaimCapacityHold::Reward { reason }.into_error());
