@@ -1,5 +1,9 @@
 # T13 Wallet・WASM・モデル表示の担当記録　clients43・clients50
 
+## 2026-12-28　Codex③　clients72
+
+Falcon原本の照合用ハッシュを明示保存し、現在の凍結と当時の操作を同じ公開世代で比較。Studioで設定済みの役務原本を読取り、取引受理と元のJob・登録成立を分離。 LLMarket f29b2f7487、Studio 3b10ab9、手順2fc16b1。[変更箇所と再現手順、未接続と検証範囲](t13-client-service-recovery.md)。型検査・ビルド・回帰実行は別担当。
+
 ## 2026-12-28　Codex③　clients71
 
 外部履行V1のコピーをStudioで照合し、台帳単位の停止を優先。CLIの旧EOA鍵・署名処理を撤去。evm-sendの別名はPREAだけを有効にする。 LLMarket 627472dc6a、Studio 623ced0。[操作別の実装、回帰、未接続と検証手順](t13-client-certified-attempts.md)。ビルド・型検査・実測は未実施。
