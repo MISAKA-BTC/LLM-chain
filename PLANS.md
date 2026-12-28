@@ -12,6 +12,8 @@
 
 [要件別台帳](docs/maintenance/t13-recovery-closure-matrix.md)・[引継ぎ](docs/maintenance/t13-recovery-closure-handoff.md)から同一版の実装・回帰・残件と全46項目を確認する。担当間未統合の状態で全体完了を判定しない。
 
+②の実装先端 `88f1c741e60d5cb70e0185c130e092797d5c6fac`、分担台帳 `56da1f2eae`。T13新規Genesisから同じ網の原本を保持する。T12からの移行は対象外。採択686件のうち静的な実装確認596、実装残2、接続待ち63、仕様決定待ち25。全20本の復元と対象外94件は別集計。[未解消ID](docs/maintenance/t13-recovery-closure-open.md)のうち、[全役務終了・全額精算](docs/maintenance/t13-recovery-closure-0010-terminal.md)は終端の原本、[共有供給](docs/maintenance/t13-material-retention-handoff.md)は常駐Jobと同一配置での予約を接続し、独立拠点と実転送量が未確認。旧形式の保全世代を維持する。[回帰索引](docs/maintenance/t13-recovery-closure-regressions.md)は追加61・変更24。構文・差分・仮マージを確認。[次会期46項目](docs/maintenance/t13-recovery-closure-drill.md)の実行、ビルド、型検査、監査、公開操作は別判定。
+
 ## 2026-12-28　T13 RFC-0020　Codex④
 
 [担当仕様](docs/maintenance/t13-codex4-launch-readiness-goal.md)に従い `codex/t13-integrated` の `7f4ecb9d43bb16ed07e933a3a62054105abaad2e` から専用 `codex/t13-launch-readiness` を作成。`61f1e406cf` と `62be74fcbe`、`a3e6413d8f`、`32c9bff7c5` の包含を確認。
@@ -32,7 +34,7 @@
 [担当仕様](docs/maintenance/t13-codex4-closure-goal.md)と[共通条件](docs/maintenance/t13-rfc-closure.md)を適用。専用 `codex/t13-contract-closure` は統合版 `8b22eee2546959ab57eea52c2268e6e17d299a8d` から分岐。基準48bcc796cf、②a9b2e96a7f、④54be88967cを含む。
 Aは実行・Ticket・QF1再実行と登録済みJob履歴、Bはモデル適格性・停止・BMR1と復元、Cは承認・失権・成熟と役務窓、主担当はGenesis設定・契約選択・計数・全20行と統合を受け持つ。共有箇所はAがready_feesのreplay_tip、Bがcanonical_ccu/genesisの状態復元、Cがminimal_review配下の役務窓、主担当がParamsと配布版の解決を編集する。実行・公開・実マージは担当外。
 
-実装末尾 `e06a5a8e797e0526191ea579267b5b1f3dfe8d4d`。①の `57846b33b7` に `ebb6583633` まで統合済み。[要件台帳](docs/maintenance/t13-contract-closure-matrix.md)で10 RFCと全20行を分け、[統合引継ぎ](docs/maintenance/t13-contract-closure-handoff.md)に発効条件、担当間の接続、回帰40件、API記録、次会期46項目を収録。主担当の採択416件中414件を静的確認し、旧認可の全受付と旧生成の製品別除外の2件は接続待ち。①がROLEと低活動時の最終Jobまでの原資を同一版で再照合する。型検査・回帰実行・実動・独立監査・公開承認は未判定。
+実装末尾 `00441f3e8b3e75d6480ea8b110a3e30a9cac4b0d`。① `41125a0d82` に実装を取込済み。[要件台帳](docs/maintenance/t13-contract-closure-matrix.md)の担当10 RFCで採択417件を静的確認。旧認可・旧生成の2件を再照合し、§11.3の同一受付を1件追加した。全20 RFCの適用版は別集計。[統合引継ぎ](docs/maintenance/t13-contract-closure-handoff.md)に担当間の接続、回帰49件、API記録、次会期46項目を収録。①の全候補の継続待機、将来の収録枠と末尾Jobまでの資源確保は別判定。型検査・回帰実行・実動・独立監査・公開承認は未判定。
 
 ## 2026-12-28　T13 契約別認証・後発反証と確定位置　Codex④
 
@@ -9216,3 +9218,18 @@ LLMarket `5332e14bb7..a03ce404a4` は257ファイル、+13159/−1231。Rust 231
 LLMarket `37f6e9dfac..6aed094fa1` の77ファイル、+3828/−1519。Rust 64ファイルの構文、Python 1ファイルのAST、Cargo.tomlとCargo.lockのTOML、差分を静的確認。追加行にtest属性42件、うち①の変更12件。Studio `1033151..401dd0d` はRust 3ファイルの構文と差分を確認。型検査・ビルド・試験実行・実DB・署名・資金操作・公開発効・配備・pushは未実施。
 
 GPT APIは①後続Job・TB1・市場・資料搬送の合成例review計4件完了。入力835、出力6396（うち推論1183）、計7231、推定USD 0.262520。工程別の送信ハッシュ・利用量・採否は `../evidence/integrated-operations82/notes.md` と各担当の記録に保存。専用枝の実績は加算しない。
+
+## 2026-12-28　統合83
+
+[対応表](docs/maintenance/t13-rfc-implementation.md#integration-83)・[判定](docs/maintenance/t13-integration-status.md#progress-83)・[次会期](docs/devnet/t13-market-rewards.md#market-83)。①実装 b8a7333b76、②③④の引継ぎを f098dc3abc まで統合。Studio fc163c2。④の市場会計追加Goalは 6ef1a15bb7。T13新規Genesis内に限定。静的確認は1072/1196行。統合82からRust36ファイルとPython1ファイルの構文、差分を確認。型検査・ビルド・試験・公開操作は未実施。REVIEW_HOLD維持。
+主担当と子3担当のGPT API合計4件完了、入力839・出力5499（推論849を含む）、計6338、推定$0.226672。工程、照合ハッシュ、採否は ../evidence/integrated-operations83/notes.md と各担当記録に保存。独立監査の判定は保留。
+
+## 2026-12-28　統合84
+
+LLMarket 22484895e3 → 78588359f5 → 1b9775a2cf → 60ec533674 → 95d54742b1、Studio fc163c2 → ae717af。[実装](docs/maintenance/t13-rfc-implementation.md#integration-84)・[現状](docs/maintenance/t13-integration-status.md#progress-84)・[全46行への追加観測](docs/devnet/t13-market-rewards.md#market-84)。LLMarket Rust77ファイル、Studio Rust2・TS/TSX6ファイルの構文、差分を静的確認。型検査・試験・公開操作なし。①主担当と子3担当は合成例のGPT APIレビュー4件を完了、入力799・出力4449（推論1017を含む）計5248、推定$0.184352。各入力の照合と採否は ../evidence/integrated-operations84/notes.md に集約。独立監査は別途。
+
+## 2026-12-28　T13統合85　決定待ち27件の採択
+
+新規Genesisの[要件別判断・残実装](docs/maintenance/t13-spec-decisions-85.md)を `27100e304e` のRFC・ADRに対応付けた。[集計](docs/maintenance/t13-integration-status.md#progress-85)は同じ1196件。②25件は全体27件の内数。原本・責任・支出・期限は受付時の契約を維持し、未実装の版を公開に設定しない。[次回全46行の観測](docs/devnet/t13-market-rewards.md#market-85)に引き継ぐ。型検査・ビルド・実動・実DB・署名・支出・配備・発効・pushなし。REVIEW_HOLDを維持。
+
+主担当は認可、起点、EXEC、全体表、子担当はCourt・担保、資料精算、市場・保存を分担。GPT APIの4担当計5件（うち先行レビュー1件）は11,390トークン、推定$0.421744。工程別のハッシュ・使用量・採否を `../evidence/integrated-operations85/` に保存。設計補助であり、独立監査・実測の証跡には算入しない。

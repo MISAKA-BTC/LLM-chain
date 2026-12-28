@@ -10,9 +10,12 @@ use std::{
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
+mod booking;
 mod provider;
 mod usage;
 pub use usage::{DeliveryTarget, DeliveryUsage, SlotUse};
+#[cfg(unix)]
+mod selected;
 #[cfg(test)]
 mod tests;
 
@@ -39,9 +42,12 @@ struct Inventory {
     plan: PathBuf,
     hash: [u8; 32],
     scope: String,
-    // All clones share the highest observed debit while this plan is open.
     floor: std::sync::Mutex<Vec<u8>>,
     transfers: Vec<Transfer>,
+    lanes: Vec<u32>,
+    lane: u32,
+    #[cfg(unix)]
+    selected: Option<selected::Selected>,
 }
 struct Grant {
     _lease: File,
@@ -70,62 +76,70 @@ fn save(file: &mut File, bytes: &[u8]) -> io::Result<()> {
     file.write_all(&digest(bytes))?;
     file.sync_all()
 }
-enum OpenMode<'a> {
-    Check,
-    Execute,
-    Inspect,
-    Resume(&'a str),
-}
 impl DeliveryRun {
     pub fn prepare(path: &Path, checking_only: bool) -> io::Result<(Report, Option<Self>)> {
-        Self::open(path, if checking_only { OpenMode::Check } else { OpenMode::Execute })
+        Self::open(path, checking_only, true, false)
     }
-    /// Require an existing plan and the caller's last observed counter digest.
-    /// In particular, a lost usage directory is never initialized here.
-    pub fn resume(path: &Path, expected: &str) -> io::Result<(Report, Self)> {
-        let (report, run) = Self::open(path, OpenMode::Resume(expected))?;
-        Ok((report, run.ok_or_else(|| io::Error::other("insufficient or unknown delivery capacity"))?))
-    }
-    fn open(path: &Path, mode: OpenMode<'_>) -> io::Result<(Report, Option<Self>)> {
+    fn open(path: &Path, checking_only: bool, initialize: bool, resident: bool) -> io::Result<(Report, Option<Self>)> {
         let plan = path.canonicalize()?;
         let bytes = bounded_file(&plan)?;
-        let Plan { scope, transfers, rates, limits } = serde_json::from_slice(&bytes)?;
+        let (Plan { scope, transfers, rates, limits }, hash, lanes) =
+            if resident { booking::load(&plan, &bytes)? } else { (serde_json::from_slice(&bytes)?, digest(&bytes), vec![]) };
         let report =
             preflight(Plan { scope: scope.clone(), transfers: transfers.clone(), rates, limits }).map_err(io::Error::other)?;
-        if matches!(mode, OpenMode::Check) || report.insufficient || report.missing_limits {
+        if checking_only || report.insufficient || report.missing_limits {
             return Ok((report, None));
         }
         let mut name = plan.as_os_str().to_os_string();
         name.push(".delivery-usage");
         let directory = PathBuf::from(name);
-        let hash = digest(&bytes);
-        if !matches!(mode, OpenMode::Execute) {
-            let inv = Inventory { directory, plan, hash, scope, transfers, floor: Default::default() };
-            if let OpenMode::Resume(expected) = mode {
-                let (_lock, data) = inv.read_spent(false)?;
-                if faster_hex::hex_string(&digest(&data)) != expected {
-                    return Err(io::Error::other("delivery usage differs from the saved checkpoint"));
+
+        if !initialize {
+            if !fs::symlink_metadata(&directory)?.is_dir() {
+                return Err(io::Error::other("missing original delivery meter"));
+            }
+        } else {
+            match fs::create_dir(&directory) {
+                Ok(()) => {
+                    let mut file = File::options().read(true).write(true).create_new(true).open(directory.join("spent"))?;
+                    file.try_lock().map_err(io::Error::from)?;
+                    let mut data = vec![0; PREFIX + transfers.len() * SLOT];
+                    data[..32].copy_from_slice(&hash);
+                    save(&mut file, &data)?;
+                    File::open(&directory)?.sync_all()?;
+                    File::open(plan.parent().ok_or_else(|| io::Error::other("missing plan directory"))?)?.sync_all()?;
                 }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && fs::symlink_metadata(&directory)?.is_dir() => {}
+                Err(e) => return Err(e),
             }
-            return Ok((report, Some(Self(Arc::new(inv)))));
         }
-        match fs::create_dir(&directory) {
-            Ok(()) => {
-                let mut file = File::options().read(true).write(true).create_new(true).open(directory.join("spent"))?;
-                file.try_lock().map_err(io::Error::from)?;
-                let mut data = vec![0; PREFIX + transfers.len() * SLOT];
-                data[..32].copy_from_slice(&hash);
-                save(&mut file, &data)?;
-                File::open(&directory)?.sync_all()?;
-                File::open(plan.parent().ok_or_else(|| io::Error::other("missing plan directory"))?)?.sync_all()?;
-            }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && fs::symlink_metadata(&directory)?.is_dir() => {}
-            Err(e) => return Err(e),
-        }
-        Ok((report, Some(Self(Arc::new(Inventory { directory, plan, hash, scope, transfers, floor: Default::default() })))))
+        Ok((
+            report,
+            Some(Self(Arc::new(Inventory {
+                directory,
+                plan,
+                hash,
+                transfers,
+                scope,
+                floor: Default::default(),
+                lanes,
+                lane: booking::PRODUCER,
+                #[cfg(unix)]
+                selected: None,
+            }))),
+        ))
     }
     pub fn directory(&self) -> &Path {
         &self.0.directory
+    }
+    fn read_spent(&self, clock: impl Fn() -> io::Result<u64>) -> io::Result<(File, Vec<u8>, u64)> {
+        let inv = &self.0;
+        let (spent, data) = inv.read_spent(true)?;
+        let at = clock()?;
+        if at < u64::from_le_bytes(data[32..PREFIX].try_into().unwrap()) {
+            return Err(io::Error::other("delivery clock moved backwards"));
+        }
+        Ok((spent, data, at))
     }
     fn reserve_at(
         &self,
@@ -137,10 +151,10 @@ impl DeliveryRun {
         clock: impl Fn() -> io::Result<u64>,
     ) -> io::Result<Grant> {
         let inv = &self.0;
-        let (mut spent, mut data) = inv.read_spent(true)?;
-        let at = clock()?;
-        if at < u64::from_le_bytes(data[32..PREFIX].try_into().unwrap()) {
-            return Err(io::Error::other("delivery clock moved backwards"));
+        let (mut spent, mut data, at) = self.read_spent(&clock)?;
+        #[cfg(unix)]
+        if let Some(selected) = &inv.selected {
+            selected.validate(self, job, binding)?;
         }
         let mut chosen = None;
         let mut overruns = Vec::new();
@@ -152,7 +166,9 @@ impl DeliveryRun {
                 return Err(io::Error::other("delivery usage or original job binding mismatch"));
             }
             let end = t.deadline_ms - t.tail_ms;
-            let matches = t.job == job && if upload { t.to == peer } else { t.from == peer };
+            let matches = t.job == job
+                && (inv.lanes.is_empty() || inv.lanes[index] == inv.lane)
+                && if upload { t.to == peer } else { t.from == peer };
             if matches {
                 let local = if upload { &t.from } else { &t.to };
                 if endpoint.replace(local).is_some_and(|v| v != local) {

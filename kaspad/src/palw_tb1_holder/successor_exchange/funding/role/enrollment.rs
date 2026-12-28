@@ -4,7 +4,6 @@ use super::*;
 use kaspa_consensus_core::{
     mldsa87_primitives::mldsa87_key_id,
     palw_tb1::{
-        common_keys,
         common_role::{funded, intent},
     },
 };
@@ -69,13 +68,7 @@ impl Exchange {
             if policy.has_reservation(key_action) {
                 return Err(invalid("key fee for this generation already committed"));
             }
-            let (tag, width) = if plan.scheduled {
-                (common_keys::SCHEDULE_TAG, common_keys::SCHEDULE_PAYLOAD_LEN)
-            } else {
-                (common_keys::TAG, common_keys::PAYLOAD_LEN)
-            };
-            let mut key = vec![0; width];
-            key[..8].copy_from_slice(tag);
+            let key = super::standby::key_template(plan.scheduled);
             policy.bind_continuation(worker.id(), plan.predecessor, key_action, daa)?;
             let key_allowed = policy.enrollment_preview(root, native, action, key_action)?;
             let cost = PacketCost {

@@ -2,9 +2,14 @@
 //! filer's own obligation. Only a fully authenticated successful ruling can
 //! affect the Original or its bond.
 use super::*;
+use sha3::Digest as _;
 use crate::palw_kernel_route_v1::PalwKernelRouteStateV1;
 use crate::palw_tb1::split_filing::{Manifest, Update};
 use crate::palw_tb1::winner_capacity::SplitFilingPolicy;
+
+pub(super) mod replay;
+#[cfg(test)]
+mod recovery_tests;
 
 const CASE: &[u8; 8] = b"G14SCAS1";
 const CHUNK: &[u8; 8] = b"G14SPCE1";
@@ -20,7 +25,7 @@ const HEADER_BYTES: usize = MANIFEST_BYTES + 64 + 64 + 64 + 8 + 8 + 4 + 1 + 8 + 
 // Block, DAA, paid tx, its prevout, actual fee, then raw evidence.
 const PART_META: usize = 64 + 8 + 2 * (64 + 64 + 4 + 64 + 8);
 
-#[derive(Clone, borsh::BorshSerialize, borsh::BorshDeserialize)]
+#[derive(Clone, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
 struct Header {
     manifest: Manifest,
     chain: [u8; 64],
@@ -82,10 +87,13 @@ fn part_size(m: &Manifest, p: SplitFilingPolicy, index: u32) -> Option<usize> {
     (index < m.parts).then_some(())?;
     Some(usize::try_from(m.bytes.checked_sub(index.checked_mul(p.chunk_bytes)?)?.min(p.chunk_bytes)).ok()?)
 }
-fn part<'a>(route: &'a PalwKernelRouteStateV1, m: &Manifest, case: Hash64, index: u32) -> Result<(Payment, &'a [u8]), &'static str> {
-    let raw = route.aux.get(&(TABLE, piece_key(m.claim, case, index))).ok_or("missing split evidence part")?;
+fn decode_part(raw: &[u8]) -> Result<(Payment, &[u8]), &'static str> {
     let (meta, bytes) = raw.split_at_checked(PART_META).ok_or("short split evidence payment")?;
     Ok((borsh::from_slice(meta).map_err(|_| "invalid split evidence payment")?, bytes))
+}
+fn part<'a>(route: &'a PalwKernelRouteStateV1, m: &Manifest, case: Hash64, index: u32) -> Result<(Payment, &'a [u8]), &'static str> {
+    let raw = route.aux.get(&(TABLE, piece_key(m.claim, case, index))).ok_or("missing split evidence part")?;
+    decode_part(raw)
 }
 
 fn refutation_notice(route: &PalwKernelRouteStateV1, claim: Hash64, refutation: &Qf1RefutationReceipt) -> Result<Option<u64>, PalwStateV2Error> {
@@ -97,6 +105,7 @@ fn refutation_notice(route: &PalwKernelRouteStateV1, claim: Hash64, refutation: 
         if h.status != REFUTED || h.last != refutation.decision { continue; }
         let case = h.manifest.case(&h.chain);
         if k != &case_key(CASE, claim, case) || h.manifest.claim != claim || h.next != h.manifest.parts || h.next == 0
+            || refutation.case != h.last || refutation.verdict_marker != h.manifest.verdict(&h.chain, h.last)
             || h.opened_daa > h.last_daa || h.last_daa > h.manifest.hard_until { return Err(bad()); }
         let ((block, daa, paid, _), _) = part(route, &h.manifest, case, h.next - 1).map_err(|_| bad())?;
         if block != refutation.decision || daa != h.last_daa || paid.transaction != refutation.filing.transaction
@@ -133,11 +142,31 @@ impl PalwChainStateV2 {
     }
     pub fn qf1_split_next(&self, claim: Hash64, case: Hash64) -> Result<Option<(Manifest, Hash64, u32)>, &'static str> {
         let Some(route) = &self.kernel_route else { return Ok(None) };
-        Ok(header(route, claim, case)?.map(|h| {
-            let payer = h.manifest.payer;
-            (h.manifest, payer, h.next)
-        }))
+        let Some(h) = header(route, claim, case)? else { return Ok(None) };
+        let policy = self.qf1_split_filing_policy(claim).ok_or("missing split contract")?;
+        if h.status != OPEN || h.released_daa != 0 || closed(route, claim) || h.next == 0 || h.next >= h.manifest.parts
+            || h.manifest.claim != claim || h.manifest.case(&h.chain) != case || !shape(&h.manifest, policy)
+            || counts(route, claim)?.1 == 0
+        {
+            return Err("split upload closed or inconsistent");
+        }
+        Ok(Some((h.manifest, h.manifest.payer, h.next)))
     }
+    /// Compare borrowed bytes without duplicating the retained witness in memory.
+    pub(crate) fn qf1_split_prefix_matches(&self, m: &Manifest, case: Hash64, mut prefix: &[u8]) -> Result<bool, &'static str> {
+        let route = self.kernel_route.as_ref().ok_or("missing split state")?;
+        let (saved, _, next) = self.qf1_split_next(m.claim, case)?.ok_or("missing partial witness")?;
+        if saved != *m { return Ok(false); }
+        let p = self.qf1_split_filing_policy(m.claim).ok_or("missing split contract")?;
+        for i in 0..next {
+            let (_, bytes) = part(route, m, case, i)?;
+            if Some(bytes.len()) != part_size(m, p, i) { return Err("invalid retained split witness part"); }
+            let Some(tail) = prefix.strip_prefix(bytes) else { return Ok(false) };
+            prefix = tail;
+        }
+        Ok(prefix.is_empty())
+    }
+
     pub fn qf1_split_witness_prefix(&self, claim: Hash64, case: Hash64, m: &Manifest) -> Result<Vec<u8>, &'static str> {
         let route = self.kernel_route.as_ref().ok_or("missing split state")?;
         let Some(h) = header(route, claim, case)? else { return Ok(Vec::new()) };
@@ -334,19 +363,107 @@ pub(super) fn scan<R: std::io::Read>(k: &[u8], frame: &mut NativeWireReaderV1<R>
     Some(if ok { frame.skip(n).map(|_| NativeWireShapeV1::default()) } else { Err(std::io::ErrorKind::InvalidData.into()) })
 }
 
-pub(super) fn validate_snapshot(r: &PalwKernelRouteStateV1) -> std::io::Result<()> {
-    use std::collections::BTreeMap;
+/// The selected prefix, the last paid update and the reverse of a
+/// compaction must all reconstruct the same ordered witness and fee total.
+fn validate_parts<'a>(
+    h: &Header,
+    p: SplitFilingPolicy,
+    receipt: Option<Qf1RefutationReceipt>,
+    mut read: impl FnMut(u32) -> Option<&'a [u8]>,
+) -> std::io::Result<Option<Hash64>> {
+    let err = || std::io::Error::new(std::io::ErrorKind::InvalidData, "split witness differs from paid parts");
+    let m = &h.manifest;
+    let mut fees = 0u128;
+    let complete = h.next == m.parts;
+    let mut stream = crate::palw_tb1::split_filing::WitnessDigest::new();
+    let mut evidence = (h.status == REFUTED).then(|| m.evidence_hasher());
+    let mut previous = h.opened_daa;
+    for i in 0..h.next {
+        let ((block, daa, filing, reference), data) = decode_part(read(i).ok_or_else(err)?).map_err(|_| err())?;
+        if filing.payer != m.payer
+            || reference.payer != m.payer
+            || reference.fee == 0
+            || reference.transaction == filing.transaction
+            || reference.input == filing.input
+            || filing.fee < m.min_fee
+            || part_size(m, p, i) != Some(data.len())
+            || daa < previous
+            || daa > h.last_daa
+            || (i == 0 && (block != h.opened || daa != h.opened_daa))
+            || (i == h.next - 1 && (block != h.last || daa != h.last_daa))
+        {
+            return Err(err());
+        }
+        if i == h.next - 1 && h.status == REFUTED {
+            let expected = Qf1RefutationReceipt {
+                case: block, decision: block, verdict_marker: m.verdict(&h.chain, block),
+                filing: Qf1FilingSource { transaction: filing.transaction, funding: Some((filing.input, m.payer)) },
+            };
+            if receipt != Some(expected) { return Err(err()); }
+        }
+        previous = daa;
+        fees += u128::from(filing.fee) + u128::from(reference.fee);
+        if complete { stream.push(data); }
+        if let Some(digest) = &mut evidence { digest.update(data); }
+    }
+    if fees != h.fees || (complete && !stream.matches(m)) { return Err(err()); }
+    Ok(evidence.map(|digest| Hash64::from_bytes(digest.finalize().into())))
+}
+
+/// A clocked split verdict enters the first filing and its paid source in
+/// the same transition. A later release retains that original entitlement.
+fn check_evidence(
+    route: &PalwKernelRouteStateV1, h: &Header, digest: Option<Hash64>, delta: Option<&PalwStateDeltaV2>,
+) -> std::io::Result<()> {
+    if h.status != REFUTED { return Ok(()); }
+    let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidData, "split filing differs from selected BMR1 evidence");
+    let claim = h.manifest.claim;
+    let evidence = match digest {
+        Some(id) => id,
+        None if h.released_daa != 0 => super::super::bmr1::qf1::filing_from_route(route, claim)?.0,
+        None => return Err(invalid()),
+    };
+    let (filing, submitted) = super::super::bmr1::qf1::split_filing_keys(claim, evidence, h.manifest.payer);
+    let expected = (evidence, h.last, h.last_daa);
+    if let Some(delta) = delta.filter(|d| d.point.block == h.last) {
+        let mut found = (false, false);
+        for entry in &delta.entries {
+            let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old, new } = entry else { continue };
+            if *key == filing {
+                if found.0 || old.is_some() || borsh::from_slice::<(Hash64, Hash64, u64)>(new.as_deref().ok_or_else(invalid)?)? != expected {
+                    return Err(invalid());
+                }
+                found.0 = true;
+            } else if *key == submitted {
+                if found.1 || old.is_some() || !borsh::from_slice::<bool>(new.as_deref().ok_or_else(invalid)?)? {
+                    return Err(invalid());
+                }
+                found.1 = true;
+            }
+        }
+        if found != (true, true) { return Err(invalid()); }
+    } else if route.aux_row::<(Hash64, Hash64, u64)>(TABLE, &filing) != Some(expected)
+        || route.aux_row::<bool>(TABLE, &submitted) != Some(true)
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+pub(in crate::palw_state_v2) fn validate_snapshot(r: &PalwKernelRouteStateV1) -> std::io::Result<()> {
     let err = || std::io::Error::new(std::io::ErrorKind::InvalidData, "inconsistent funded split witness");
-    let mut totals: BTreeMap<Hash64, (u32, u32)> = BTreeMap::new();
+    // CASE keys sort by claim. Keep a single running total and count
+    // distinct owners so that even orphan COUNTS rows cannot survive.
+    let mut current = None;
+    let mut total = (0u32, 0u32);
+    let mut owners = 0usize;
     for tag in [CASE, CHUNK, COUNTS] {
         for ((_, k), raw) in r.aux.range((TABLE, tag.to_vec())..).take_while(|((t, k), _)| *t == TABLE && k.starts_with(tag)) {
             let claim = Hash64::try_from_slice(k.get(8..72).ok_or_else(err)?).map_err(|_| err())?;
             let p = super::split_filing_policy(r, claim).ok_or_else(err)?;
             if tag == COUNTS {
-                let total = totals.remove(&claim).ok_or_else(err)?;
-                if k.len() != 72 || (total.0 == 0 || total.0 > p.cases_per_claim) || borsh::from_slice::<(u32, u32)>(raw)? != total {
-                    return Err(err());
-                }
+                if k.len() != 72 { return Err(err()); }
+                owners = owners.checked_sub(1).ok_or_else(err)?;
                 continue;
             }
             let id = Hash64::try_from_slice(k.get(72..136).ok_or_else(err)?).map_err(|_| err())?;
@@ -365,6 +482,8 @@ pub(super) fn validate_snapshot(r: &PalwKernelRouteStateV1) -> std::io::Result<(
             let m = &h.manifest;
             let clock: Deadlines = r.aux_row(TABLE, &public_key(CLOCKS, claim)).ok_or_else(err)?;
             let (original, _): (Hash64, u64) = r.aux_row(TABLE, &key(b'R', &claim.as_bytes())).ok_or_else(err)?;
+            let fast = super::super::court6h::split_snapshot_clock(r, claim, h.opened_daa, h.released_daa != 0)?;
+            let receipt = super::checked_first_refutation(r, claim).map_err(|_| err())?;
             if m.claim != claim
                 || m.original != original
                 || m.case(&h.chain) != id
@@ -372,24 +491,30 @@ pub(super) fn validate_snapshot(r: &PalwKernelRouteStateV1) -> std::io::Result<(
                 || m.hard_until != clock.hard_until
                 || Qf1TerminalRelation::from_code(m.relation) != Some(Qf1TerminalRelation::TirLane)
                 || h.opened_daa < clock.accepted
-                || h.opened_daa > clock.notice_until
                 || h.last_daa < h.opened_daa
-                || h.last_daa > clock.hard_until
-                || (h.released_daa != 0 && (h.released_daa <= clock.material_until || h.released_daa <= clock.hard_until))
+                || (h.released_daa != 0 && h.released_daa < h.last_daa)
+                || (!fast && (h.opened_daa > clock.notice_until || h.last_daa > clock.hard_until
+                    || (h.released_daa != 0 && (h.released_daa <= clock.material_until || h.released_daa <= clock.hard_until))))
                 || h.next == 0
                 || h.next > m.parts
-                || h.fees < u128::from(h.next) * u128::from(m.min_fee)
+                || h.fees < u128::from(h.next) * (u128::from(m.min_fee) + 1)
                 || (h.next == 1 && (h.opened != h.last || h.opened_daa != h.last_daa))
                 || match h.status {
-                    OPEN => h.next == m.parts || h.released_daa != 0 || closed(r, claim),
-                    ABANDONED => h.next == m.parts,
+                    OPEN => h.next == m.parts || h.released_daa != 0 || closed(r, claim) || receipt.is_some(),
+                    ABANDONED => h.next == m.parts || (receipt.is_none() && (fast || !closed(r, claim))),
                     DISMISSED | REFUTED => h.next != m.parts,
                     _ => true,
                 }
             {
                 return Err(err());
             }
-            let total = totals.entry(claim).or_default();
+            if current != Some(claim) {
+                if let Some(previous) = current
+                    && counts(r, previous).map_err(|_| err())? != total { return Err(err()); }
+                current = Some(claim);
+                total = (0, 0);
+                owners += 1;
+            }
             total.0 = total.0.checked_add(1).ok_or_else(err)?;
             if total.0 > p.cases_per_claim {
                 return Err(err());
@@ -398,55 +523,24 @@ pub(super) fn validate_snapshot(r: &PalwKernelRouteStateV1) -> std::io::Result<(
                 total.1 += 1;
             }
             if h.status == REFUTED {
-                let receipt: Qf1RefutationReceipt = r.aux_row(TABLE, &key(b'F', &claim.as_bytes())).ok_or_else(err)?;
+                let receipt = receipt.ok_or_else(err)?;
                 if receipt.decision != h.last
                     || receipt.case != h.last
+                    || receipt.verdict_marker != m.verdict(&h.chain, h.last)
                     || receipt.filing.funding.map(|(_, payer)| payer) != Some(m.payer)
                 {
                     return Err(err());
                 }
             }
-            if h.released_daa != 0 {
-                continue;
-            }
-            let mut fees = 0u128;
-            let complete = h.next == m.parts;
-            let mut bytes = Vec::new();
-            let mut previous = h.opened_daa;
-            for i in 0..h.next {
-                let ((block, daa, filing, reference), data) = part(r, m, id, i).map_err(|_| err())?;
-                if filing.payer != m.payer
-                    || reference.payer != m.payer
-                    || reference.fee == 0
-                    || reference.transaction == filing.transaction
-                    || reference.input == filing.input
-                    || filing.fee < m.min_fee
-                    || part_size(m, p, i) != Some(data.len())
-                    || daa < previous
-                    || daa > h.last_daa
-                    || (i == 0 && (block != h.opened || daa != h.opened_daa))
-                    || (i == h.next - 1 && (block != h.last || daa != h.last_daa))
-                {
-                    return Err(err());
-                }
-                if i == h.next - 1 && h.status == REFUTED {
-                    let receipt: Qf1RefutationReceipt = r.aux_row(TABLE, &key(b'F', &claim.as_bytes())).ok_or_else(err)?;
-                    if receipt.filing.transaction != filing.transaction || receipt.filing.funding != Some((filing.input, m.payer)) {
-                        return Err(err());
-                    }
-                }
-                previous = daa;
-                fees += u128::from(filing.fee) + u128::from(reference.fee);
-                if complete {
-                    bytes.extend_from_slice(data);
-                }
-            }
-            if fees != h.fees || (complete && !m.witness_matches(&bytes)) {
-                return Err(err());
-            }
+            let evidence = if h.released_daa != 0 {
+                None
+            } else {
+                validate_parts(&h, p, receipt, |i| r.aux.get(&(TABLE, piece_key(claim, id, i))).map(Vec::as_slice))?
+            };
+            check_evidence(r, &h, evidence, None)?;
         }
     }
-    if !totals.is_empty() {
+    if owners != 0 || current.is_some_and(|last| counts(r, last) != Ok(total)) {
         return Err(err());
     }
     Ok(())
@@ -556,7 +650,7 @@ mod tests {
         let mut last_chunk = borsh::to_vec(&(terminal.last, terminal.last_daa, last_paid, reference)).unwrap();
         last_chunk.extend([0; 20]);
         let mut receipt = Qf1RefutationReceipt {
-            case: terminal.last, decision: terminal.last, verdict_marker: [33; 64],
+            case: terminal.last, decision: terminal.last, verdict_marker: m.verdict(&terminal.chain, terminal.last),
             filing: crate::palw_tb1::qf1_terminal_carrier::Qf1FilingSource {
                 transaction: last_paid.transaction, funding: Some((last_paid.input, payer)),
             },

@@ -131,6 +131,7 @@ pub(super) fn execute(
     epoch: u64,
     resident: bool,
     permit: &replay_slots::Permit,
+    delivery: Option<&crate::delivery::DeliveryRun>,
 ) -> io::Result<Option<CanonicalExecutionFactsV1>> {
     let binding = Binding::selected(work, config, epoch);
     let local = if resident && work.role == ReviewRoleV1::G14 {
@@ -142,7 +143,7 @@ pub(super) fn execute(
     let mut artifact = prepared
         .filter(|entry| entry.binding.eligible(&binding, work.role) && entry.artifact.check_weights_unmodified().is_ok())
         .map(|entry| entry.artifact);
-    let result = super::replay_selected_minimal_facts(path, work, &mut artifact)?;
+    let result = super::replay_selected_minimal_facts(path, work, &mut artifact, delivery)?;
     if let Some(artifact) = artifact {
         artifact.check_weights_unmodified().map_err(io::Error::other)?;
         if let Some(before) = local {

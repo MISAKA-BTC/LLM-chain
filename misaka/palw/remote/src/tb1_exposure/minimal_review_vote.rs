@@ -218,7 +218,7 @@ fn replay_identity(statement: Hash64, anchor: Hash64) -> Hash64 {
     digest(&borsh::to_vec(&(statement, anchor)).expect("fixed replay key"))
 }
 type ReplayResult=io::Result<ReplayStatus>;
-fn replay(native:&dyn ConsensusApi,tip:Hash64,s:&Scope,model:PathBuf,policy:&MinimalWorkerScopeV1,resident:bool,
+fn replay(native:&dyn ConsensusApi,tip:Hash64,root:&Path,s:&Scope,model:PathBuf,policy:&MinimalWorkerScopeV1,resident:bool,
         retain:impl FnOnce() -> io::Result<bool> + Send + 'static)->ReplayResult{
         use super::replay_slots::{Cache,Task,Next};
         static CACHE:Cache<ReplayStatus>=Cache::new();
@@ -241,6 +241,9 @@ fn replay(native:&dyn ConsensusApi,tip:Hash64,s:&Scope,model:PathBuf,policy:&Min
             return Err(invalid("minimal replay lost original selected duty"));
         }
         kaspa_consensus_core::palw_fast_worker_v1::current(native,tip,policy.import_epoch)?;
+        let delivery=crate::delivery::DeliveryRun::selected_replay(root,native,tip,policy.import_epoch,
+            &work.context,&work.subject,work.original_block,Some(&s.allocation))?;
+        kaspa_consensus_core::palw_fast_worker_v1::current(native,tip,policy.import_epoch)?;
         let observation=super::runtime_events::review(native,tip,&work);
         let (configuration, import_epoch) = (policy.worker_configuration, policy.import_epoch);
         CACHE.launch_with_permit(permit,key,"palw-minimal-replay",move|permit|{
@@ -250,7 +253,7 @@ fn replay(native:&dyn ConsensusApi,tip:Hash64,s:&Scope,model:PathBuf,policy:&Min
                 };
                 let phase=observation.begin(start,end,
                     concat!(file!(),"::replay::worker"));
-                let result=preload::execute(&model,&work,configuration,import_epoch,resident,permit);
+                let result=preload::execute(&model,&work,configuration,import_epoch,resident,permit,delivery.as_ref());
                 let result = result.map(|facts| ReplayStatus::completed(facts, retain));
                 let outcome=match &result{Ok(ReplayStatus::Matched(_))=>"ok",Ok(ReplayStatus::Mismatch(_))=>"mismatch",_=>"error"};
                 // A later poll may never run on this branch. Preserve the I/O
@@ -347,7 +350,7 @@ pub fn poll_local_review(
     };
     let journal = directory.to_owned();
     let filename = diagnostic.clone();
-    let facts = match replay(native,tip,&scope,root.join(&cfg.model),&policy,
+    let facts = match replay(native,tip,root,&scope,root.join(&cfg.model),&policy,
         params.resident_service_v3_active_at(policy.admitted_daa),move || record.retain(&journal, &filename))? {
         ReplayStatus::Pending => return Ok(MinimalReviewPoll::Pending),
         ReplayStatus::Mismatch(notice) => {

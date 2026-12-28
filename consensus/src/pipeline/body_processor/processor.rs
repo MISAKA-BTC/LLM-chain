@@ -230,7 +230,18 @@ impl BlockBodyProcessor {
         match status {
             StatusInvalid => return Err(RuleError::KnownInvalid),
             StatusHeaderOnly => {} // Proceed to body processing
-            _ if status.has_block_body() => return Ok(status),
+            _ if status.has_block_body() => {
+                // RFC-0015 §3. The dependency manager serializes equal hashes.
+                // Classify the repeat here, under the pruning guard, rather
+                // than racing an RPC or P2P pre-read. Leave the stored status
+                // untouched if the new delivery does not match the header.
+                Self::check_repeated_body(block)?;
+                kaspa_core::debug!(
+                    "[dag-body] event=repeat block={} daa={} status={status:?} trusted={is_trusted}",
+                    block.hash(), block.header.daa_score
+                );
+                return Ok(status);
+            }
             _ => panic!("unexpected block status {status:?}"),
         }
 
@@ -272,6 +283,13 @@ impl BlockBodyProcessor {
         };
 
         self.commit_body(block.hash(), block.header.direct_parents(), block.transactions.clone(), &block.evm_payload);
+
+        // A new stored body still awaits virtual processing. This event
+        // establishes neither selected inclusion nor an Award payment.
+        kaspa_core::debug!(
+            "[dag-body] event=stored block={} daa={} status=StatusUTXOPendingVerification trusted={is_trusted}",
+            block.hash(), block.header.daa_score
+        );
 
         // Send a BlockAdded notification
         self.notification_root

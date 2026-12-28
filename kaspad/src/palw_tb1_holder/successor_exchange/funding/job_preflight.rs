@@ -1,5 +1,6 @@
 //! Price a V3 Job before spending its finite three-owner signing action.
 //! A quote is neither a reservation nor permission to relay a transaction.
+mod next_carrier;
 use super::{
     JobFunding, PacketCost, action_id,
     autonomy_policy::{Policy, Reservation, SourceClass, probe_job_inputs, reservation},

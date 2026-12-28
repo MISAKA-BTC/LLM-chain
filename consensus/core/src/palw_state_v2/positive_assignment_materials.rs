@@ -73,6 +73,10 @@ impl PositiveAssignmentMaterialOutcomeV2 {
             let plan = plans.next().ok_or_else(mismatch)?;
             let view = AssignmentJournalRecordViewV2::decode(&record.raw, record.max_record_bytes).map_err(|_| mismatch())?;
             let expected = plan.accepted_funding_row_v2(&view.frame(), view.payload()).map_err(|_| mismatch())?;
+            if view.header() != record.header {
+                return Err(mismatch());
+            }
+            super::positive_assignment_funds::settlement::check_plan(event, plan, record.header.origin)?;
             let funding_key = misaka_palw_positive_contract::native::NativeRowKey::AssignmentFunding(plan.old.assignment).encode();
             let mut found = false;
             for entry in event {
@@ -1064,37 +1068,137 @@ mod settlement_tests {
         )
         .unwrap();
         let new = plan.accepted_funding_row_v2(&frame, &payload).unwrap();
+        use crate::palw_settlement_once_v1::{
+            PALW_SETTLEMENT_ONCE_ROW_VERSION_V1, PALW_SETTLEMENT_ONCE_TABLE_V1,
+            PalwSettlementConsumerV1, PalwSettlementDebitV1, PalwSettlementOnceRowV1,
+        };
+        use misaka_palw_positive_contract::{
+            assignment::rows::{AssignmentSettlementFundingV2, AssignmentSettlementRow},
+            rows::AcceptedMaterial,
+        };
+        let due = &plan.authorization.dues[0];
+        let once = super::super::positive_assignment_funds::obligation(&funding, due).unwrap();
+        let marker = PalwSettlementOnceRowV1 {
+            version: PALW_SETTLEMENT_ONCE_ROW_VERSION_V1,
+            obligation: once,
+            consumer: PalwSettlementConsumerV1::AssignmentNativeUtxo,
+            amount: due.amount,
+            debit: PalwSettlementDebitV1::NativeUtxo { outpoint: tx.inputs[0].previous_outpoint, amount: due.amount },
+            settled_daa: origin.accepted_daa,
+        };
+        let row = AssignmentSettlementRow {
+            assignment: funding.assignment,
+            funding: AssignmentSettlementFundingV2::Poster,
+            leg: due.kind,
+            party: due.party,
+            ordinal: 0,
+            debit: funding.original_outpoint,
+            recipient: due.recipient,
+            amount: due.amount,
+            receipt: due.receipt,
+            once: AcceptedMaterial { origin, digest: Digest(once.id_v1()) },
+            origin,
+        };
+        let append = |body| {
+            let v = NativeRowValue::new(body).unwrap();
+            PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key: v.body.key().encode(), old: None, new: Some(v.encode().unwrap()) }
+        };
         let key = NativeRowKey::AssignmentFunding(funding.assignment).encode();
         let encode = |row| NativeRowValue::new(NativeRowBody::AssignmentFunding(row)).unwrap().encode().unwrap();
-        let mut entries = vec![PalwDeltaEntryV2::KernelRouteRow {
-            table: KERNEL_AUX_TABLE,
-            key,
-            old: Some(encode(funding)),
-            new: Some(encode(new.clone())),
-        }];
+        let head = misaka_palw_positive_contract::assignment::rows::AssignmentJournalHeadRow {
+            assignment: funding.assignment,
+            next_ordinal: 1,
+            last_frame: frame.header.previous,
+            origin: funding.funding_origin,
+            retention_until_daa: 100,
+        };
+        let next = frame.append_to(Some(&head), head.retention_until_daa).unwrap();
+        let mut advanced = append(NativeRowBody::AssignmentJournalHead(next));
+        let PalwDeltaEntryV2::KernelRouteRow { old, .. } = &mut advanced else { unreachable!() };
+        *old = Some(NativeRowValue::new(NativeRowBody::AssignmentJournalHead(head)).unwrap().encode().unwrap());
+        let entries = vec![
+            PalwDeltaEntryV2::KernelRouteRow {
+                table: PALW_SETTLEMENT_ONCE_TABLE_V1,
+                key: once.id_v1().to_vec(),
+                old: None,
+                new: Some(borsh::to_vec(&marker).unwrap()),
+            },
+            append(NativeRowBody::AssignmentSettlement(row)),
+            PalwDeltaEntryV2::KernelRouteRow {
+                table: KERNEL_AUX_TABLE,
+                key,
+                old: Some(encode(funding)),
+                new: Some(encode(new.clone())),
+            },
+            append(NativeRowBody::AssignmentJournalFrame(frame)),
+            advanced,
+        ];
         let max_record_bytes = ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64 + auth.max_frame_bytes;
         let mut material = PositiveAssignmentMaterialOutcomeV2 {
             records: vec![PositiveAssignmentAcceptedMaterialV2 {
                 header: frame.header,
                 raw: encode_assignment_journal_record_v2(frame.header, &payload, max_record_bytes).unwrap(),
                 max_record_bytes,
-                delta_end: 1,
+                delta_end: entries.len(),
             }],
             case_records: Vec::new(),
         };
         let plans = std::slice::from_ref(&plan);
-        assert!(material.check_utxo_settlements_v2(&entries, plans).is_ok());
+        let mut delta = PalwStateDeltaV2 {
+            point: PalwBlockContextV2 {
+                block: kaspa_hashes::Hash64::from_bytes(origin.accepting_block.0),
+                daa_score: origin.accepted_daa, blue_score: origin.accepted_blue_score, subsidy: 0,
+            },
+            entries: entries.clone(),
+        };
+        let check = super::super::positive_assignment_funds::settlement::check_delta;
+        check(&delta).unwrap();
+        material.check_utxo_settlements_v2(&entries, plans).unwrap();
         assert!(material.check_utxo_settlements_v2(&entries, &[]).is_err());
         assert!(PositiveAssignmentMaterialOutcomeV2::default().check_utxo_settlements_v2(&entries, plans).is_err());
-        entries.push(entries[0].clone());
-        material.records[0].delta_end = 2;
-        assert!(material.check_utxo_settlements_v2(&entries, plans).is_err());
-        material.records[0].delta_end = 1;
-        let PalwDeltaEntryV2::KernelRouteRow { new: encoded, .. } = &mut entries[0] else { unreachable!() };
-        let mut foreign = new;
+        // A different destination does not change the debited amount or account.
+        for changed in [
+            AssignmentSettlementRow { recipient: Digest([54; 64]), ..row },
+            AssignmentSettlementRow { receipt: AcceptedMaterial { digest: Digest([34; 64]), ..row.receipt }, ..row },
+        ] {
+            delta.entries[1] = append(NativeRowBody::AssignmentSettlement(changed));
+            assert!(material.check_utxo_settlements_v2(&delta.entries, plans).is_err());
+        }
+        for i in 0..entries.len() {
+            delta.entries = entries.clone();
+            delta.entries.remove(i);
+            assert!(check(&delta).is_err(), "partial native checkpoint missing {i}");
+        }
+        delta.entries = entries.clone();
+        delta.entries.insert(2, entries[1].clone());
+        material.records[0].delta_end = delta.entries.len();
+        assert!(check(&delta).is_err());
+        assert!(material.check_utxo_settlements_v2(&delta.entries, plans).is_err());
+        delta.entries = entries.clone();
+        material.records[0].delta_end = entries.len();
+        delta.point.blue_score += 1;
+        assert!(check(&delta).is_err());
+        delta.point.blue_score -= 1;
+        let PalwDeltaEntryV2::KernelRouteRow { new: encoded, .. } = &mut delta.entries[2] else { unreachable!() };
+        let mut foreign = new.clone();
         foreign.current_outpoint.as_mut().unwrap().index += 1;
         *encoded = Some(encode(foreign));
-        assert!(material.check_utxo_settlements_v2(&entries, plans).is_err());
+        assert!(material.check_utxo_settlements_v2(&delta.entries, plans).is_err());
+        assert!(check(&delta).is_err());
+        let PalwDeltaEntryV2::KernelRouteRow { new: encoded, .. } = &mut delta.entries[2] else { unreachable!() };
+        let mut released = new.clone();
+        released.liability_floor -= 1;
+        *encoded = Some(encode(released));
+        assert!(check(&delta).is_err(), "no corresponding capital movement");
+        // Same total, different leg. Both legs individually still balance.
+        let mut moved = new;
+        moved.fee.paid -= 1;
+        moved.fee.remaining += 1;
+        moved.surplus.paid += 1;
+        moved.surplus.remaining -= 1;
+        let PalwDeltaEntryV2::KernelRouteRow { new: encoded, .. } = &mut delta.entries[2] else { unreachable!() };
+        *encoded = Some(encode(moved));
+        assert!(check(&delta).is_err());
     }
 }
 

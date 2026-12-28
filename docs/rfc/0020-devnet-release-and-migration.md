@@ -963,6 +963,9 @@ Mainnet相当の規則で次の6項目を検証する。既受理の配賦、原
 
 [RFC-0014](0014-exec-schedule-and-capacity.md#palw-exec-tx-expansion)、[RFC-0015](0015-dag-blocks-and-settlement.md#palw-exec-tx-settlement)、[RFC-0016](0016-position-market-and-rewards.md#provisional-market-replay)、[RFC-0018](0018-storage-pruning-and-ibd.md#bounded-provisional-market-storage)の採択済み新profileの発効に必要な追加試験。既存T12公開条件、旧署名・元期限、既存の連続Jobの推論開始間隔の計測を削除・置換しない。対象testnetと発効点は別途確定し、稼働中のprofileへ無断適用しない。
 
+<a id="t13-tx-acceptance"></a>
+**2026-12-28 T13新規Genesisの追加条件（採択・未発効）**　[RFC-0014の発行条件](0014-exec-schedule-and-capacity.md#t13-exec-issuance)を明示選択した3網共通の候補でTX-01〜09を全て実施する。T13では下表の100枠を600枠として読み、TX-01では同じ適格仕事の発行一回と全600 indexの一回消費を原期限内で照合する。別試行で失効・取消・履歴欠落・再編を確認する。TX-03は正規Final時の発行と成熟時の非再発行に固定する。64枠中の制御8枠、復旧4回前後と120・180・240秒の境界、保護容量、全負荷での正規取込みを記録する。寿命内に取込めない場合は不合格とし、期限延長や旧100枠の結果で代用しない。以下のT12条件は変更しない。
+
 2026年12月13日改訂。Testnet12公開前はTX-01の100枠と事前固定した発行時点の単一設定でTX-01〜09を判定する。100・200・300・600枠と発行時点2通りの比較は今回省略し、公開の必須条件から除外する。他設定に合格実績を転用しない。消費・失効の一回性、成熟時の重複発行防止、復帰時間、負荷・安全性の実測は維持する。公開網の設定や発効条件に変更はない。
 
 | ID | 隔離通常経路の検証 | 合格条件 |

@@ -1121,6 +1121,12 @@ pub(in crate::palw_state_v2) fn finish_distribution(b: &mut TransitionBuilder<'_
     b.write_kernel_row_encoded_v1(TABLE, &key, Some(&receipt))
 }
 
+/// Read-only lookup of the two immutable rows before_court records on
+/// the original winner's first paid disclosure.
+pub(in crate::palw_state_v2) fn split_filing_keys(claim: Hash64, evidence: Hash64, payer: Hash64) -> (Vec<u8>, Vec<u8>) {
+    (row(FILING, claim.as_byte_slice()), filing_key(claim, evidence, payer))
+}
+
 fn filing_key(claim: Hash64, evidence: Hash64, payer: Hash64) -> Vec<u8> {
     row(FILED_BY, &[claim.as_byte_slice().as_slice(), evidence.as_byte_slice(), payer.as_byte_slice()].concat())
 }

@@ -47,12 +47,17 @@ fn read_grant(worker: &Worker) -> io::Result<Option<Mandate>> {
     Ok(Some(grant))
 }
 
-fn approved(worker: &Worker, grant: &Mandate) -> io::Result<()> {
+fn verify_approvals(worker: &Worker, grant: &Mandate) -> io::Result<()> {
     for role in ROLES {
         let proof = bounded_packet(&worker.journal.join(format!("role-intent-{role}.approval")), 2592 + 4627)?
             .ok_or_else(|| invalid("missing explicit enrollment principal"))?;
         grant.verify(role, &proof)?;
     }
+    Ok(())
+}
+
+fn approved(worker: &Worker, grant: &Mandate) -> io::Result<()> {
+    verify_approvals(worker, grant)?;
     retain_duty_record(&worker.journal, "role-intent-authority-v1", grant.id()?.as_byte_slice())
 }
 
@@ -63,6 +68,56 @@ impl Worker {
         tip: Hash64,
         import: u64,
     ) -> io::Result<Option<Plan>> {
+        Ok(self.inspect_enrollment(native, tip, import, false)?.map(|(plan, _)| plan))
+    }
+
+    pub(in crate::palw_tb1_holder) fn finite_candidate(&self) -> bool {
+        matches!(self.terms.version, 5 | 6)
+            && self.params.uses_genesis_contract()
+            && self.params.palw_tb1_generation.is_some_and(|rules| rules.candidate_intent)
+    }
+
+    /// Unlike enrollment, this view may inspect an already accepted JOIN
+    /// during the freeze. It never retains approvals or opens a signing slot.
+    pub(in crate::palw_tb1_holder) fn standby_enrollment(
+        &self,
+        native: &dyn ConsensusApi,
+        tip: Hash64,
+        import: u64,
+    ) -> io::Result<Option<(Plan, bool)>> {
+        if !self.finite_candidate() {
+            return Ok(None);
+        }
+        let Some((plan, registered)) = self.inspect_enrollment(native, tip, import, true)? else { return Ok(None) };
+        verify_approvals(self, &plan.grant)?;
+        self.check_staged_custody()?;
+        let split = self.split_worker()?;
+        let label = plan.label()?;
+        if plan.check_slot(self, split)? {
+            let expected = plan.slot_body(split)?;
+            if bounded_packet(&self.journal.join(format!("{label}.slot")), expected.len())?.as_ref() != Some(&expected) {
+                return Err(invalid("standby generation was pinned to a different enrollment"));
+            }
+        }
+        if let Some(proof) = bounded_packet(&self.journal.join(format!("{label}.proof")), intent::REQUEST_LEN)? {
+            plan.check_request(self, &proof)?;
+        } else if !registered && !plan.same_owner(self) {
+            let seed = local_keys::read_operator_seed(&self.root.join("resident-duty-operator-87.seed"))?;
+            if palw_operator_id_v2(ml_dsa_87::generate_key_pair(seed).verification_key.as_slice()) != plan.grant.operator {
+                return Err(invalid("standby operator differs from the enrollment mandate"));
+            }
+        }
+        plan.live(self, native)?;
+        Ok(Some((plan, registered)))
+    }
+
+    fn inspect_enrollment(
+        &self,
+        native: &dyn ConsensusApi,
+        tip: Hash64,
+        import: u64,
+        standby: bool,
+    ) -> io::Result<Option<(Plan, bool)>> {
         let Some(grant) = read_grant(self)? else { return Ok(None) };
         handover_votes::current(native, tip, import)?;
         let clock = CandidateGuard::for_packet(intent::JOIN, native.palw_producer_read_generation_v1())?;
@@ -84,9 +139,10 @@ impl Worker {
             let Some(epoch) = CommonVssEpoch::from_state(state)? else { return Ok(()) };
             let round = epoch.round_ref(RecoveryPurpose::Role);
             let schedule = &epoch.plan.rounds[2];
-            if candidate.0 >= schedule.vss_and_freeze_blue[5]
+            let closed = candidate.0 >= schedule.vss_and_freeze_blue[5]
                 || candidate.1 >= schedule.release_from_daa
-                || state.tb1_common_role_freeze(round)?.is_some()
+                || state.tb1_common_role_freeze(round)?.is_some();
+            if (!standby && closed) || (standby && candidate.1 >= schedule.deadline_exclusive_daa)
                 || state.tb1_common_role_assignment(round)?.is_some()
             {
                 return Ok(());
@@ -138,11 +194,18 @@ impl Worker {
                 participant: CommonRoleSeat { operator: grant.operator, bond: grant.bond },
                 keys: [common_keys::channel_commitment(&self.keys[1]), exec, panel, role],
             };
-            if statement.already_recorded(state)? {
-                return Ok(());
+            let registered = statement.already_recorded(state)?;
+            if registered {
+                if !standby || !statement.active_on(state)? {
+                    return Ok(());
+                }
+            } else {
+                if closed {
+                    return Ok(());
+                }
+                statement.review(&self.params, state, candidate.0, candidate.1, false)?;
             }
-            statement.review(&self.params, state, candidate.0, candidate.1, false)?;
-            plan = Some(Plan {
+            plan = Some((Plan {
                 grant: grant.clone(),
                 statement,
                 predecessor: epoch.assignment,
@@ -153,13 +216,13 @@ impl Worker {
                 candidate,
                 scheduled: self.terms.version == 6,
                 collateral: bond.collateral,
-            });
+            }, registered));
             Ok(())
         })?;
         if !called {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        if let Some(p) = &plan {
+        if let Some((p, _)) = &plan {
             p.live(self, native)?;
         }
         Ok(plan)
@@ -214,7 +277,11 @@ impl Plan {
         self.clock.check(native)
     }
 
-    fn pin(&self, worker: &Worker, split: bool, first_slot: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    fn slot_body(&self, split: bool) -> io::Result<Vec<u8>> {
+        borsh::to_vec(&(self.predecessor, self.grant.id()?, self.statement.id(), split))
+    }
+
+    fn check_slot(&self, worker: &Worker, split: bool) -> io::Result<bool> {
         let label = self.label()?;
         let present = |suffix: &str| worker.journal.join(format!("{label}.{suffix}")).try_exists();
         let pinned = present("slot")?;
@@ -227,12 +294,16 @@ impl Plan {
             present("accepted")?,
             split,
         )?;
+        Ok(pinned)
+    }
+
+    fn pin(&self, worker: &Worker, split: bool, first_slot: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
         // An offline peer must never prevent recovery of an existing slot.
-        if !pinned {
+        if !self.check_slot(worker, split)? {
             first_slot()?;
         }
         // One slot per certified generation, including across replacing branches.
-        let body = borsh::to_vec(&(self.predecessor, self.grant.id()?, self.statement.id(), split))?;
+        let body = self.slot_body(split)?;
         retain_duty_record(&worker.journal, &format!("{}.slot", self.label()?), &body)
     }
     fn same_owner(&self, worker: &Worker) -> bool {

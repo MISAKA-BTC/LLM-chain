@@ -9,6 +9,8 @@ use crate::{Hash64, config::params::Params, palw_state_v2::PalwChainStateV2};
 use borsh::{BorshDeserialize, BorshSerialize};
 use std::{collections::BTreeMap, io};
 
+mod start_carrier;
+
 // EXEC, PANEL, ROLE; within each: exchange, complaint, reveal, consistency,
 // Ready, freeze, release, certificate/terminal, retained material and journal.
 const PHASES: usize = 9;
@@ -1142,6 +1144,23 @@ mod tests {
             original_window: false,
         };
         Reservation::make(&policy, Hash64::default(), &plan, 9, 10, 30, 1).unwrap()
+    }
+
+    #[test]
+    fn start_projection_charges_each_generation_once_and_keeps_pending_stock() {
+        let old = example();
+        let mut incoming = old.clone();
+        incoming.assignment = Hash64::from_u64_word(2);
+        let mut reader = SelectedRangeReader { rows: vec![(old, true)], blue: 9, daa: 10, remaining: 64 };
+        reader.include(&incoming).unwrap();
+        assert!(reader.include(&incoming).is_err());
+        // All three purposes: initial exchange and retained rows, then
+        // both publication slices alongside them. A pending case survives.
+        let at = |daa| SelectedPositionBounds { blue_min: 9, blue_max: 9, daa_min: daa, daa_max: daa };
+        assert_eq!(reader.upper_at(at(19)).unwrap(), [12; DIMENSIONS]);
+        assert_eq!(reader.upper_at(at(20)).unwrap(), [24; DIMENSIONS]);
+        assert_eq!(reader.upper_at(at(26)).unwrap(), [12; DIMENSIONS]);
+        assert_eq!(reader.upper_at(at(30)).unwrap(), [9; DIMENSIONS]);
     }
 
     #[test]

@@ -550,17 +550,29 @@ impl Recent {
         if refill_deferred || body.len() <= 1 {
             return Err(Interrupted::CandidateStatus);
         }
-        let uncertain = |id: &Hash64| self.blocks.iter().any(|b| unconfirmed.contains(&b.candidate) && b.orders.contains_key(id));
+        let blocks: VecDeque<_> = self.blocks.iter().filter(|b| !unconfirmed.contains(&b.candidate)).cloned().collect();
+        // An unreadable carrier cannot veto another witness for the same ID.
+        // A readable copy of the exact hold (including its first round) can
+        // still defer that repeat. An outpoint alone has no witness, so keep
+        // waiting on dependencies with unresolved carrier evidence.
+        let unresolved = |id: &Hash64, tx: Option<&Transaction>| {
+            let signed = std::cell::OnceCell::new();
+            self.blocks.iter().any(|b| {
+                if !unconfirmed.contains(&b.candidate) { return false; }
+                let Some(held) = b.orders.get(id) else { return false };
+                !blocks.iter().any(|live| live.orders.get(id) == Some(held))
+                    && tx.is_none_or(|tx| *signed.get_or_init(|| hashing::tx::hash(tx)) == held.signed)
+            })
+        };
         for tx in &body[1..] {
             if !open() { return Err(Interrupted::Expired); }
-            if uncertain(&tx.id()) { return Err(Interrupted::CandidateStatus); }
+            if unresolved(&tx.id(), Some(tx)) { return Err(Interrupted::CandidateStatus); }
             for input in &tx.inputs {
                 if !open() { return Err(Interrupted::Expired); }
-                if uncertain(&input.previous_outpoint.transaction_id) { return Err(Interrupted::CandidateStatus); }
+                if unresolved(&input.previous_outpoint.transaction_id, None) { return Err(Interrupted::CandidateStatus); }
             }
         }
         if !open() { return Err(Interrupted::Expired); }
-        let blocks = self.blocks.iter().filter(|b| !unconfirmed.contains(&b.candidate)).cloned().collect();
         Ok((false, Some(Self { blocks, scope: None })))
     }
 
@@ -1395,6 +1407,73 @@ mod tests {
         assert_eq!(recent.blocks.len(), 1);
         recent.retain_live(hash(9), 14);
         assert!(recent.blocks.is_empty());
+    }
+
+    #[test]
+    fn unreadable_carrier_does_not_block_another_witness_or_reinstate_a_withdrawn_hold() {
+        let mut recent = two_carriers();
+        let old = order(1, false);
+        let mut changed = old.clone();
+        changed.inputs[0].signature_script = vec![9];
+        changed.finalize();
+        assert_eq!(old.id(), changed.id());
+        let read = |id| if id == hash(1) { Err(Interrupted::CandidateStatus) } else { Ok(Some(BlockStatus::StatusUTXOValid)) };
+        let mut body = vec![coinbase(), order(2, false), changed.clone()];
+        let mut fees = vec![11, 13];
+        let (lost, snapshot) = recent.revalidate_for_body(read, || None, &body, false, || true).unwrap();
+        assert!(!lost);
+        assert_eq!(snapshot.unwrap().filter(hash(9), 12, &mut body, &mut fees), Ok(1));
+        assert_eq!(body, [coinbase(), changed]);
+        assert_eq!(fees, [13]);
+        let mut original = vec![coinbase(), old];
+        assert_eq!(recent.revalidate_for_body(read, || None, &original, false, || true).err(), Some(Interrupted::CandidateStatus));
+        assert!(recent.observe_parent(Some(hash(8))));
+        assert_eq!(recent.filter(hash(9), 12, &mut original, &mut vec![7]), Ok(0));
+    }
+
+    #[test]
+    fn verified_alternate_witness_cannot_clear_an_unreadable_original() {
+        let original = order(1, false);
+        let mut alternate = original.clone();
+        alternate.inputs[0].signature_script = vec![8];
+        alternate.finalize();
+        assert_eq!(original.id(), alternate.id());
+        let mut recent = Recent::default();
+        let mut first = vec![coinbase(), original];
+        let mut second = vec![coinbase(), alternate];
+        recent.submitted(Submitted::capture(hash(10), hash(9), 10, &first));
+        recent.submitted(Submitted::capture(hash(11), hash(9), 11, &second));
+        let read = |id| if id == hash(10) { Err(Interrupted::CandidateStatus) } else { Ok(Some(BlockStatus::StatusUTXOValid)) };
+        assert_eq!(recent.revalidate_for_body(read, || None, &first, false, || true).err(), Some(Interrupted::CandidateStatus));
+        let (_, snapshot) = recent.revalidate_for_body(read, || None, &second, false, || true).unwrap();
+        assert_eq!(snapshot.unwrap().filter(hash(9), 12, &mut second, &mut vec![5]), Ok(1));
+        assert!(recent.revalidate(|id| Ok((id == hash(11)).then_some(BlockStatus::StatusUTXOValid))).unwrap());
+        assert_eq!(recent.filter(hash(9), 12, &mut first, &mut vec![3]), Ok(0));
+    }
+
+    #[test]
+    fn unreadable_redundant_carrier_keeps_the_original_deadline_and_required_parent() {
+        let old = order(1, false);
+        let original = vec![coinbase(), old.clone()];
+        let child = spends(5, &old, true);
+        for pending in [hash(10), hash(11)] {
+            let mut recent = Recent::default();
+            for n in [10u8, 11] {
+                recent.submitted(Submitted::capture(hash(n), hash(9), u64::from(n), &original));
+            }
+            let read = |id| if id == pending { Err(Interrupted::CandidateStatus) } else { Ok(Some(BlockStatus::StatusUTXOValid)) };
+            let mut body = vec![coinbase(), old.clone(), order(7, false)];
+            let mut fees = vec![3, 4];
+            let (_, snapshot) = recent.revalidate_for_body(read, || None, &body, false, || true).unwrap();
+            let mut verified = snapshot.unwrap();
+            assert_eq!(verified.filter(hash(9), 12, &mut body, &mut fees), Ok(1));
+            assert_eq!(fees, [4]);
+            let mut package = vec![coinbase(), old.clone(), child.clone()];
+            let (_, snapshot) = recent.revalidate_for_body(read, || None, &package, false, || true).unwrap();
+            assert_eq!(snapshot.unwrap().filter(hash(9), 12, &mut package, &mut vec![3, 5]), Ok(0));
+            assert_eq!(recent.blocks.len(), 2);
+            assert_eq!(recent.filter(hash(9), 13, &mut original.clone(), &mut vec![3]), Ok(0));
+        }
     }
 
     #[test]

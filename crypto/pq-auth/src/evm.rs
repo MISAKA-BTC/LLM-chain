@@ -195,17 +195,17 @@ fn check<'a>(
     if authority.is_some_and(|ctx| ctx.sender != sender || ctx.policy != policy) {
         return None;
     }
-    policy
-        .authorizes_spend(keys, signature, digest, DOMAIN, true)
-        .then_some(EvmRequest {
-            nonce,
-            destination,
-            value,
-            gas_limit,
-            max_fee,
-            priority_fee,
-            data,
-        })
+    // Policy and sender were rebound above even after a successful ingress
+    // check. Only the combined cryptographic verdict may be reused.
+    let result = crate::market_cache::cached(
+        crate::market_cache::Scope::EvmAccountV1 { genesis, chain: chain_id, generation, both: require_both_for_spend },
+        DOMAIN,
+        keys,
+        policy.operation_message(digest),
+        signature,
+        || policy.authorizes_spend(keys, signature, digest, DOMAIN, true),
+    );
+    result.valid().then_some(EvmRequest { nonce, destination, value, gas_limit, max_fee, priority_fee, data })
 }
 
 #[cfg(test)]
@@ -255,6 +255,16 @@ mod tests {
         let limit = raw.len();
         assert_eq!(claimed_binding(&raw), Some((owner, ctx.sender)));
         assert!(verify_payload(&raw, genesis, ctx.chain_id, ctx.daa, limit).is_some());
+        assert!(authorize(&raw, &ctx, limit).is_some());
+        ctx.sender[0] ^= 1;
+        assert!(authorize(&raw, &ctx, limit).is_none());
+        ctx.sender[0] ^= 1;
+        ctx.policy.require_both_for_spend = true;
+        assert!(authorize(&raw, &ctx, limit).is_none());
+        ctx.policy.require_both_for_spend = false;
+        raw[limit - 1] ^= 1;
+        assert!(authorize(&raw, &ctx, limit).is_none());
+        raw[limit - 1] ^= 1;
         // Re-evaluate the same unexpired V1 bytes across the cut and
         // rollback. No registered key means no ordinary fallback after it.
         let schedule = falcon512::Schedule {

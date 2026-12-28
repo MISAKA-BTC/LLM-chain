@@ -358,6 +358,8 @@ fn poll_inner(native:&dyn ConsensusApi,params:&Params,tip:Hash64,root:&Path,
     check_open()?;
     if mode == Mode::Retained { return Ok(None) }
     let Some(admit) = admit else { return Ok(None) };
+    let delivery = crate::delivery::DeliveryRun::selected_producer(root, &work)?;
+    check_open()?;
     template::check_new_sources(root, authority, &cfg.jobs, job, dynamic.as_ref(),
         work.offer.offer.original_fee.input, work.offer.offer.review.as_ref().map(|r| r.fee_input))?;
     let numeric = if let Some(bytes) = optional_file(&root.join(&numeric_name), 4096)? {
@@ -383,7 +385,7 @@ fn poll_inner(native:&dyn ConsensusApi,params:&Params,tip:Hash64,root:&Path,
             preparation::Next::Busy=>return Ok(None),
             preparation::Next::Load=>{
                 check_open()?;
-                workers.load(key,work,writer)?;
+                workers.load(key,work,writer,delivery)?;
                 return Ok(None)
             }
             preparation::Next::Ready(ready)=>ready,
@@ -428,6 +430,13 @@ fn poll_inner(native:&dyn ConsensusApi,params:&Params,tip:Hash64,root:&Path,
         return Ok(None)
     };
     let observation = super::runtime_events::producer(&work);
+    check_open()?;
+    if let Some(run)=crate::delivery::DeliveryRun::selected_producer(root, &work)? {
+        run.subject(&kaspa_consensus_core::palw_gc2::CertificationSubject{
+            attempt:numeric.attempt,work_key:numeric.work_key,original_id:numeric.claim,roots:numeric.body.roots,
+            counts:numeric.body.counts,ticket:numeric.body.ticket,
+        },true)?;
+    }
     check_open()?;
     retain_once(root, &signing, binding.as_byte_slice())?;
     check_open()?;

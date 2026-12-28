@@ -1,9 +1,9 @@
-//! Read-only adapter for the private direct-replay host. The caller owns
+//! Authenticated adapter for the private direct-replay host. The caller owns
 //! authenticated selected prefixes (including the private overlay), the
 //! independently retained signed originals, and the exclusive writer guard.
 //! A public block or a local journal alone cannot supply those inputs.
 use super::{Journal, Origin, OriginalView, RegisteredHistory, invalid, notice};
-use crate::{pipeline::virtual_processor::RecoveryFunds, processes::transaction_validator::TransactionValidator};
+use crate::{pipeline::virtual_processor::CheckedInputs, processes::transaction_validator::TransactionValidator};
 use kaspa_consensus_core::{
     Hash64,
     config::{genesis::PALW_T12_GENESIS, params::Params},
@@ -111,9 +111,67 @@ pub(crate) struct Original<'a> {
     pub window: Window,
     pub reserved: Reservations,
     pub policy: &'a Policy<'a>,
-    pub funding: &'a RecoveryFunds<'a>,
+    funding: CheckedInputs,
     pub median: u64,
     pub decision: Option<&'a FrozenDecision<'a>>,
+}
+
+impl<'a> Original<'a> {
+    /// The isolated host has already authenticated the acceptance ordinal
+    /// and the independent policy records. Obtain fresh native obligations
+    /// from the exact direct candidate walk on this thread, also on restart.
+    /// A walk that never reaches preflight cannot provide a funding check.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn capture(
+        link: &Link<'a>,
+        ordinal: u32,
+        window: Window,
+        reserved: Reservations,
+        policy: &'a Policy<'a>,
+        median: u64,
+        decision: Option<&'a FrozenDecision<'a>>,
+        walk: impl FnOnce() -> crate::errors::BlockProcessResult<()>,
+    ) -> io::Result<Self> {
+        use kaspa_consensus_core::pq_accounts::native::recovery_fee::isolated_carrier;
+        let mut entries = link.body.iter().enumerate().skip(1).filter(|(_, tx)| isolated_carrier(tx).is_some());
+        let (body_index, tx) = entries.next().ok_or_else(missing)?;
+        if entries.next().is_some() || !isolated_carrier(tx).is_some_and(|kind| kind.uses_v2_funds()) {
+            return Err(invalid());
+        }
+        let accepting = link.header.hash;
+        let parent = link.selected.parent();
+        let at = Origin { parent, accepting, carrier: accepting, ordinal };
+        let funding = CheckedInputs::capture(parent, accepting, body_index, link.selected.native.state_root(), || {
+            check_refusal(walk(), link.body.len() - 1)
+        })?;
+        if funding.reopen(body_index).is_err() {
+            return Err(invalid());
+        }
+        Ok(Self {
+            at,
+            header: link.header,
+            body: link.body,
+            body_index,
+            selected: link.selected,
+            window,
+            reserved,
+            policy,
+            funding,
+            median,
+            decision,
+        })
+    }
+}
+
+// Only the unchanged ordinary refusal, paired with an independently
+// captured synchronous direct preflight, can reach the private validator.
+fn check_refusal(result: crate::errors::BlockProcessResult<()>, count: usize) -> io::Result<()> {
+    use crate::errors::RuleError::*;
+    match result {
+        Err(InvalidTransactionsInUtxoContext(1, total)) if total == count => Ok(()),
+        Err(LocalNativeCapacityUnavailable(_) | LocalNativeStateContextUnavailable(_)) => Err(missing()),
+        _ => Err(invalid()),
+    }
 }
 
 fn check_body(crescendo: bool, at: Origin, header: &Header, body: &[Transaction], index: usize, tx: &Transaction) -> io::Result<()> {
@@ -171,6 +229,7 @@ impl Original<'_> {
 }
 
 /// Opening may be in a quiet block before the first owner action.
+#[derive(Clone, Copy)]
 pub(crate) struct Opening<'a> {
     pub header: &'a Header,
     pub selected: &'a Prefix<'a>,
@@ -179,17 +238,92 @@ pub(crate) struct Opening<'a> {
     pub reserved: Reservations,
 }
 
-pub(crate) struct Replay<'a> {
+/// A private selected suffix may include quiet blocks. None of its carriers
+/// are looked up in the ordinary UTXO acceptance log.
+pub(crate) struct Link<'a> {
+    pub header: &'a Header,
+    pub selected: &'a Prefix<'a>,
+    pub body: &'a [Transaction],
+}
+
+/// Independent history fields not recoverable from a block body. The
+/// authenticated acceptance rows supply the ordinal and signed transaction.
+pub(crate) struct Operation<'a> {
+    pub window: Window,
+    pub reserved: Reservations,
+    pub policy: &'a Policy<'a>,
+    pub median: u64,
+    pub decision: Option<&'a FrozenDecision<'a>>,
+}
+
+pub(crate) struct Replay<'a, R = Original<'a>> {
+    pub initial_policy: &'a Policy<'a>,
+    pub base: &'a Prefix<'a>,
+    pub branch: &'a [Link<'a>],
     pub registration: RegisteredHistory<'a>,
     pub owners: &'a [(Origin, &'a Transaction)],
     pub spends: &'a [(Origin, &'a Transaction)],
     /// In the same order as committee, owners and spends. Each entry opens
     /// its own selected state. No fallback to the latest funds or policy.
-    pub originals: &'a [Original<'a>],
+    pub originals: &'a [R],
     /// Handoff point immediately after activation, also for an idle owner.
-    pub opening: Opening<'a>,
+    pub opening: Option<Opening<'a>>,
     pub tip: &'a Header,
     pub current: &'a Prefix<'a>,
+}
+
+impl<'a> Replay<'a, Operation<'a>> {
+    /// Always rebuild funding from each historical walk, including the
+    /// retained prefix before any append, repair, observation or undo.
+    pub(crate) fn with_inputs<T>(
+        &self,
+        mut walk: impl FnMut(&Link<'_>) -> crate::errors::BlockProcessResult<()>,
+        read: impl FnOnce(&Replay<'_>) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let mut accepted = self.registration.committee.iter().chain(self.owners).chain(self.spends);
+        let mut data = self.originals.iter();
+        let mut originals = Vec::new();
+        for link in self.branch {
+            if !link
+                .body
+                .iter()
+                .skip(1)
+                .any(|tx| kaspa_consensus_core::pq_accounts::native::recovery_fee::isolated_carrier(tx).is_some())
+            {
+                continue;
+            }
+            let &(at, _) = accepted.next().ok_or_else(missing)?;
+            let meta = data.next().ok_or_else(missing)?;
+            if at.accepting != link.header.hash || at.parent != link.selected.parent() || at.carrier != at.accepting {
+                return Err(invalid());
+            }
+            originals.push(Original::capture(
+                link,
+                at.ordinal,
+                meta.window,
+                meta.reserved,
+                meta.policy,
+                meta.median,
+                meta.decision,
+                || walk(link),
+            )?);
+        }
+        if accepted.next().is_some() || data.next().is_some() {
+            return Err(invalid());
+        }
+        read(&Replay {
+            base: self.base,
+            initial_policy: self.initial_policy,
+            branch: self.branch,
+            registration: self.registration,
+            owners: self.owners,
+            spends: self.spends,
+            originals: &originals,
+            opening: self.opening,
+            tip: self.tip,
+            current: self.current,
+        })
+    }
 }
 
 pub(crate) struct Observation {
@@ -207,27 +341,25 @@ fn guarded_read<T>(mut snapshot: impl FnMut() -> io::Result<u64>, read: impl FnO
     result
 }
 
-impl Journal {
-    /// Caller pins the private selected branch and writer across this call.
-    /// Recheck that guard after any outcome, including a repair request. A
-    /// stale result must never yield a usable page or a notice.
-    pub(crate) fn replay_selected_owner(
-        &mut self,
+mod writer;
+pub(crate) use writer::{Outcome, Update, Writer};
+
+impl Original<'_> {
+    fn view<T>(
+        &self,
         params: &Params,
         validator: &TransactionValidator,
-        input: &Replay<'_>,
-        mut check_guard: impl FnMut() -> io::Result<()>,
-    ) -> io::Result<Observation> {
-        guarded_read(
-            || {
-                check_guard()?;
-                Ok(self.db.latest_sequence_number())
-            },
-            || self.read_selected(params, validator, input),
-        )
+        f: impl FnOnce(OriginalView<'_>) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let block = self.block();
+        let funding = self.funding.reopen(self.body_index)?;
+        f(OriginalView { validator, params, policy: self.policy, block: &block, funding: &funding, past_median_time: self.median })
     }
+}
 
-    fn read_selected(&self, params: &Params, validator: &TransactionValidator, input: &Replay<'_>) -> io::Result<Observation> {
+impl Replay<'_> {
+    pub(crate) fn validate(&self, params: &Params) -> io::Result<()> {
+        let input = self;
         let tip = input.tip;
         let current = input.current;
         current.check(params)?;
@@ -255,90 +387,7 @@ impl Journal {
         if originals.next().is_some() {
             return Err(invalid());
         }
-        let index = Cell::new(0usize);
-        let next = |at: Origin, committee: bool| {
-            let i = index.get();
-            let row = input.originals.get(i).ok_or_else(missing)?;
-            if row.at != at || row.decision.is_some() != committee {
-                return Err(invalid());
-            }
-            index.set(i + 1);
-            Ok(row)
-        };
-        let opening = &input.opening;
-        opening.selected.check(params)?;
-        let header = opening.header;
-        if !current.contains(header.hash)?
-            || hashing::header::hash(header) != header.hash
-            || opening.selected.daa != header.daa_score
-            || !header.direct_parents().contains(&opening.selected.parent())
-            || PalwCommittedOpeningV2::of(opening.selected.native, params).ok_or_else(missing)?.committed_root()
-                != header.palw_state_root
-        {
-            return Err(invalid());
-        }
-        let start = Block {
-            selected: opening.selected,
-            block: header.hash,
-            window: opening.window,
-            containing_daa: header.daa_score,
-            accepting_daa: header.daa_score,
-            reserved: opening.reserved,
-        };
-        let (_, _, mut history, batch) = self.resume_owner(
-            input.registration,
-            |state, coins, at, tx| {
-                let row = next(at, true)?;
-                let block = row.block();
-                let view = OriginalView {
-                    validator,
-                    params,
-                    policy: row.policy,
-                    block: &block,
-                    funding: row.funding,
-                    past_median_time: row.median,
-                };
-                view.committee(at, tx, state, coins, row.decision.ok_or_else(missing)?)
-            },
-            |enrolled, state| owner::Ledger::open(params, opening.policy, &start, state, enrolled),
-            input.owners,
-            |enrolled, ledger, coins, at, tx| {
-                let row = next(at, false)?;
-                let block = row.block();
-                let view = OriginalView {
-                    validator,
-                    params,
-                    policy: row.policy,
-                    block: &block,
-                    funding: row.funding,
-                    past_median_time: row.median,
-                };
-                view.owner(at, tx, enrolled, ledger, coins)
-            },
-            input.spends,
-            None,
-            |enrolled, ledger, coins, at, tx| {
-                let row = next(at, false)?;
-                let block = row.block();
-                let view = OriginalView {
-                    validator,
-                    params,
-                    policy: row.policy,
-                    block: &block,
-                    funding: row.funding,
-                    past_median_time: row.median,
-                };
-                view.spend(at, tx, enrolled, ledger, coins)
-            },
-        )?;
-        if batch.is_some() || index.get() != input.originals.len() {
-            return Err(invalid());
-        }
-        Ok(Observation {
-            owner: history.read_owner_at(tip, current)?,
-            payments: history.successor_payments_at(tip, current)?,
-            notices: history.take_notices(tip, current)?,
-        })
+        self.check_branch(params)
     }
 }
 
@@ -346,6 +395,15 @@ impl Journal {
 mod tests {
     use super::*;
     use kaspa_consensus_core::{constants::TX_VERSION, subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::TransactionInput};
+
+    #[test]
+    fn private_replay_never_reinterprets_success_or_an_unrelated_native_refusal() {
+        use crate::errors::RuleError::InvalidTransactionsInUtxoContext;
+        assert!(check_refusal(Ok(()), 2).is_err());
+        assert!(check_refusal(Err(InvalidTransactionsInUtxoContext(2, 2)), 2).is_err());
+        assert!(check_refusal(Err(InvalidTransactionsInUtxoContext(1, 3)), 2).is_err());
+        check_refusal(Err(InvalidTransactionsInUtxoContext(1, 2)), 2).unwrap();
+    }
 
     #[test]
     fn direct_body_requires_original_witness_parent_and_position() {

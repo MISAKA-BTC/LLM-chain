@@ -1,5 +1,56 @@
 # T13　統合状況と残件
 
+<a id="progress-85"></a>
+## 2026-12-28　統合85の仕様決定
+
+LLMarket `27100e304e`、Studio `a869dd1`。[統合85の仕様決定](t13-spec-decisions-85.md)と[次会期の観測](../devnet/t13-market-rewards.md#market-85)。[実装記録](t13-rfc-implementation.md#integration-85)。
+
+| 集計した台帳 | 対象 | 実装確認 | 実装残 | 接続待ち | 仕様決定待ち |
+|---|---:|---:|---:|---:|---:|
+| ① [TB1](t13-tb1-closure-matrix.md)・[EXEC](t13-exec-closure-matrix.md)・[決済](t13-settlement-closure-matrix.md)・[市場](t13-market-closure-matrix.md)の分解済み要件 | 81 | 53 | 3 | 25 | 0 |
+| ② [口座](t13-recovery-closure-0001.md)・[Court](t13-recovery-closure-0009.md)・[資料](t13-recovery-closure-0010.md)・[担保](t13-recovery-closure-0012.md)・[保存](t13-recovery-closure-0018.md) | 686 | 596 | 27 | 63 | 0 |
+| ③ [clients70の操作別受入表](t13-client-execution-contracts.md)のみ | 12 | 8 | 1 | 3 | 0 |
+| ④ [契約・発効の主担当10 RFC](t13-contract-closure-matrix.md) | 417 | 417 | 0 | 0 | 0 |
+| 台帳行の合計 | 1196 | 1074 | 31 | 91 | 0 |
+
+**静的確認率は1,074/1,196件（89.8%）のまま。** 仕様決定待ちは②25件と①2件の計27件から0件へ。新規契約の処理・設定・観測が必要なため、全件を実装残へ移した。①③は分解済み範囲だけを集計した。全RFCの網羅率、実動合格率、公開承認を示さない。過去の集計は各時点の記録として保持する。
+
+<a id="progress-84"></a>
+## 2026-12-28　統合84の静的確認
+
+LLMarket 95d54742b1、Studio ae717af。[実装記録](t13-rfc-implementation.md#integration-84)と[次会期の観測](../devnet/t13-market-rewards.md#market-84)。
+
+| 集計した台帳 | 対象 | 実装確認 | 実装残 | 接続待ち | 仕様決定待ち |
+|---|---:|---:|---:|---:|---:|
+| ① [TB1](t13-tb1-closure-matrix.md)・[EXEC](t13-exec-closure-matrix.md)・[決済](t13-settlement-closure-matrix.md)・[市場](t13-market-closure-matrix.md)の分解済み要件 | 81 | 53 | 1 | 25 | 2 |
+| ② [口座](t13-recovery-closure-0001.md)・[Court](t13-recovery-closure-0009.md)・[資料](t13-recovery-closure-0010.md)・[担保](t13-recovery-closure-0012.md)・[保存](t13-recovery-closure-0018.md) | 686 | 596 | 2 | 63 | 25 |
+| ③ [clients70の操作別受入表](t13-client-execution-contracts.md)のみ | 12 | 8 | 1 | 3 | 0 |
+| ④ [契約・発効の主担当10 RFC](t13-contract-closure-matrix.md) | 417 | 417 | 0 | 0 | 0 |
+| 台帳行の合計 | 1196 | 1074 | 4 | 91 | 27 |
+
+**静的確認は1,074/1,196行（89.8%）**。統合83と同じ集計範囲。①のTB1起動枠と市場の同時上限を更新。②③の後続変更は実装に取り込んだ。担当台帳の再判定前の行は前回と同じ判定に保った。分母には①③の未分解の要件が含まれない。全体の達成率、実動合格率、残工数は未確定。
+
+残る122行には、最後のJobまでの資源、資料提供者への全額精算、モデル別規則、EXECの公開値と市場資産の決済条件が含まれる。④の[追加担当範囲](t13-codex4-market-accounting-goal.md)は市場の既存行に含める。TB1の予備検査は将来のブロック収録の実証を兼ねない。
+
+<a id="progress-83"></a>
+## 2026-12-28　統合83の静的確認
+
+LLMarket 実装 b8a7333b76、引継ぎ f098dc3abc、Studio fc163c2。[統合内容](t13-rfc-implementation.md#integration-83)と[検証への引継ぎ](../devnet/t13-market-rewards.md#market-83)。
+
+| 集計した台帳 | 対象 | 実装確認 | 実装残 | 接続待ち | 仕様決定待ち |
+|---|---:|---:|---:|---:|---:|
+| ① [TB1](t13-tb1-closure-matrix.md)・[EXEC](t13-exec-closure-matrix.md)・[決済](t13-settlement-closure-matrix.md)・[市場](t13-market-closure-matrix.md)の分解済み要件 | 81 | 51 | 1 | 27 | 2 |
+| ② [口座](t13-recovery-closure-0001.md)・[Court](t13-recovery-closure-0009.md)・[資料](t13-recovery-closure-0010.md)・[担保](t13-recovery-closure-0012.md)・[保存](t13-recovery-closure-0018.md) | 686 | 596 | 2 | 63 | 25 |
+| ③ [clients70の操作別受入表](t13-client-execution-contracts.md)のみ | 12 | 8 | 1 | 3 | 0 |
+| ④ [契約・発効の主担当10 RFC](t13-contract-closure-matrix.md) | 417 | 417 | 0 | 0 | 0 |
+| 台帳行の合計 | 1196 | 1072 | 4 | 93 | 27 |
+
+**台帳の静的確認率は89.6%**。統合82から対象は1行増、確認済みは12行増。残り124行のうち、接続待ちには他担当の実装を照合する行も含む。①〜③は要件IDのある行から対象外を除外し、④は主担当10 RFCの集計のみ。①と③の分母は未確定で、粒度も異なる。全RFCの実装完成率や実動合格率は算出していない。
+
+- ①はTB1の将来収録枠と最後のJobまでの独立原資・役務・保管を継続。毎秒EXECの公開値は未確定。
+- ②の[資料提供者精算2行](t13-recovery-closure-open.md)には全役務終了の原本と残余の帰属が必要。③はモデル別規則の更新を含め、後続の[クライアント引継ぎ](t13-client-certified-attempts.md)も参照する。
+- ④の[417行と回帰索引](t13-contract-closure-handoff.md)を統合。[追加Goalの市場会計7行](t13-codex4-market-accounting-goal.md)は①の既存の接続待ちに含む。担当変更で件数は増やさない。
+
 <a id="progress-82"></a>
 ## 2026-12-28　統合82の静的確認
 

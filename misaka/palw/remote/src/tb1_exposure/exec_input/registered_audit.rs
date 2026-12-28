@@ -53,18 +53,21 @@ pub(crate) fn replay_selected_gc2_match(
 pub(crate) fn replay_selected_minimal_facts(
     model: &Path, work: &kaspa_consensus_core::palw_fast_worker_v1::minimal_review::ReplayWorkV1,
     prepared: &mut Option<misaka_palw_tir_exec::node::TirArtifactV1>,
+    delivery: Option<&crate::delivery::DeliveryRun>,
 ) -> io::Result<Option<kaspa_consensus_core::palw_canonical_ccu_v1::CanonicalExecutionFactsV1>> {
-    replay_minimal_content(model,prepared,&work.history,&work.context,&work.subject,work.original_block,work.claim,work.meter)
+    replay_minimal_content(model,prepared,&work.history,&work.context,&work.subject,work.original_block,work.claim,work.meter,delivery)
 }
 pub(crate) fn replay_minimal_original_facts(model:&Path,
     work:&kaspa_consensus_core::palw_fast_worker_v1::minimal_review::OriginalReplayWorkV1,
+    delivery:Option<&crate::delivery::DeliveryRun>,
 )->io::Result<Option<kaspa_consensus_core::palw_canonical_ccu_v1::CanonicalExecutionFactsV1>>{
-    replay_minimal_content(model,&mut None,&work.history,&work.context,&work.subject,work.original_block,work.claim,work.meter)
+    replay_minimal_content(model,&mut None,&work.history,&work.context,&work.subject,work.original_block,work.claim,work.meter,delivery)
 }
 fn replay_minimal_content(model:&Path,prepared:&mut Option<misaka_palw_tir_exec::node::TirArtifactV1>,
     history:&kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::HistoryWork,
     context:&kaspa_consensus_core::palw_gc2::WorkContext,subject:&kaspa_consensus_core::palw_gc2::CertificationSubject,
     original_block:Hash64,claim:Hash64,meter_policy:kaspa_consensus_core::palw_canonical_ccu_v1::CanonicalMeterPolicyV1,
+    delivery:Option<&crate::delivery::DeliveryRun>,
 )->io::Result<Option<kaspa_consensus_core::palw_canonical_ccu_v1::CanonicalExecutionFactsV1>>{
     use misaka_palw_tir_exec::node::decoder_spec::DecoderSpec;
     use kaspa_consensus_core::palw_canonical_ccu_v1::CheckedTirMeterV1;
@@ -79,8 +82,8 @@ fn replay_minimal_content(model:&Path,prepared:&mut Option<misaka_palw_tir_exec:
     // Keep the authenticated container in the caller's single slot. A
     // rebuilt meter and a complete numerical replay are required on every job.
     if prepared.is_none() {
-        *prepared = Some(crate::registered_artifact::open_selected(
-            model, context.network_id, history.decoder.class_id, context.model_artifact,
+        *prepared = Some(crate::registered_artifact::open_selected_with_delivery(
+            model, context.network_id, history.decoder.class_id, context.model_artifact, delivery,
         )?);
     }
     let artifact = prepared.as_ref().ok_or_else(|| invalid("missing selected artifact"))?;

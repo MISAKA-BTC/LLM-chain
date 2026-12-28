@@ -42,6 +42,10 @@ impl PalwChainStateV2 {
         // On a replayed suffix the earlier carriage checks describe its
         // base, so check the selected reservation indexes again.
         restore::replayed_reservations(self)?;
+        if let Some(route) = &self.kernel_route {
+            crate::palw_state_v2::qf1_terminal_court::split_cases::validate_snapshot(route)
+                .map_err(|_| PalwStateV2Error::DeltaMismatch("restored split witness differs from its paid Court receipt"))?;
+        }
         validate_recoveries(self)
     }
 }

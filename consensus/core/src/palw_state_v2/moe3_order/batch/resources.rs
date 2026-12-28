@@ -3,6 +3,9 @@
 //! mass checks still apply. The signed TX window also bounds rejected traffic.
 use super::super::provisional::MarketLimitsV1;
 use super::*;
+mod peak;
+pub use peak::SimultaneousPeak;
+pub(super) use peak::INDEX_STACK_BYTES;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct Budget {
     pub orders: u64,
@@ -12,18 +15,24 @@ pub struct Budget {
     pub delta_bytes: u64,
     pub changed_keys: u64,
 }
+impl Budget {
+    /// Logical bytes only. These are the two fixed 256-bucket counters
+    /// in MarketWindowV1, independent of the host ABI or allocator.
+    pub fn workspace_with_counters(self) -> Option<u64> {
+        self.workspace_bytes.checked_add(2 * 256 * 8)
+    }
+
+    /// Charge both passes even if an earlier cryptographic success is hot.
+    pub fn replay_ops(self) -> Option<u64> {
+        self.max_price_probes.checked_add(self.signature_checks)
+    }
+}
 impl Profile {
     pub fn budget(self, n: u64) -> Option<Budget> {
         self.budget_with_history(n, false)
     }
     pub(super) fn budget_with_history(self, n: u64, migration: bool) -> Option<Budget> {
-        if n > u64::from(self.max_orders) || n > (PALW_V2_MAX_PENDING_PAYOUTS / 4) as u64 {
-            return None;
-        }
-        // Each occupied level creates <=2 intervals plus one tail per
-        // market. At most 64 quantity bisections and 32 price bisections
-        // per interval plus the nearest-curve search per market.
-        let probes = n * (3 * (64 + 32 + 1) + 32);
+        let peak = self.simultaneous_peak(n)?;
         // Include one compact checkpoint, the time index and split, and
         // retirement of up to 256 waiting burns. Keep the same node limits.
         let fixed = u64::from(self.mdc.is_some_and(|t| t.rolling()));
@@ -39,19 +48,19 @@ impl Profile {
         // pairs. Allow two copies including framing, in addition to the
         // existing rolling journal and the 35 fixed-size migration rows.
         let batch = u64::from(migration);
-        let history_bytes = extra * 1024 + batch * 40 * 1024;
-        // v6: at most n incoming actions plus n previously live orders.
-        // Every fill retires a maker or the incoming order. Thus <=2n
-        // fills including partial fills. Also bound clock/phase writes for
-        // all 256 active listings even if there are no orders to settle.
-        let staged = u64::from(self.listing.is_some());
+        let history_bytes = extra.checked_mul(1024)?.checked_add(batch * 40 * 1024)?;
+        let base = peak.live_orders.checked_mul(16384)?;
+        let clocks = peak.active_clocks.checked_mul(1024)?;
         let q = Budget {
             orders: n,
-            signature_checks: n * 2,
-            max_price_probes: probes + fixed * 5000 + extra * 8 + batch * 256 + staged * (256 * 40 + n * 8),
-            workspace_bytes: 65536 + n * 16384 + fixed * 524288 + history_bytes + staged * (262144 + n * 8192),
-            delta_bytes: n * 16384 + fixed * 393216 + history_bytes + staged * (262144 + n * 16384),
-            changed_keys: n * 32 + fixed * 280 + extra + batch + staged * (512 + n * 32),
+            signature_checks: peak.incoming_actions.checked_mul(2)?,
+            max_price_probes: peak.probes()?.checked_add(fixed * 5000 + extra * 8 + batch * 256)?,
+            workspace_bytes: base.checked_add(65536 + fixed * 524288 + history_bytes)?
+                .checked_add(clocks)?.checked_add(peak.phase_workspace_bytes)?,
+            delta_bytes: base.checked_add(fixed * 393216 + history_bytes)?
+                .checked_add(clocks)?.checked_add(peak.continuous_fills.checked_mul(8192)?)?,
+            changed_keys: n.checked_mul(32)?.checked_add(fixed * 280 + extra + batch)?
+                .checked_add(peak.active_clocks.checked_mul(2)?)?.checked_add(peak.continuous_fills.checked_mul(16)?)?,
         };
         (q.signature_checks <= 512
             && q.max_price_probes <= 90_000
@@ -73,10 +82,10 @@ impl Profile {
         let Some(one) = self.budget_with_history(1, migration) else { return false };
         l.valid()
             && l.max_orders >= total.orders
-            && l.max_ram_bytes >= total.workspace_bytes + 4096
+            && total.workspace_with_counters().is_some_and(|required| l.max_ram_bytes >= required)
             && l.max_delta_bytes >= total.delta_bytes
             && l.max_changed_keys >= total.changed_keys
-            && l.max_replay_ops >= total.max_price_probes + total.signature_checks
+            && total.replay_ops().is_some_and(|required| l.max_replay_ops >= required)
             && l.reserve_bytes_per_order >= one.delta_bytes - fixed.delta_bytes
             && l.reserve_keys_per_order >= one.changed_keys - fixed.changed_keys
     }
@@ -112,6 +121,16 @@ fn all_markets_reserve_before_admission() {
     assert!(p.valid() && p.fits(limits));
     assert_eq!(p.budget(64).unwrap().signature_checks, 128);
     assert!(p.budget(65).is_none());
+    let full = p.budget(64).unwrap();
+    let exact = MarketLimitsV1 {
+        max_ram_bytes: full.workspace_with_counters().unwrap(),
+        max_replay_ops: full.replay_ops().unwrap(),
+        ..limits
+    };
+    assert!(p.fits(exact));
+    assert!(!p.fits(MarketLimitsV1 { max_ram_bytes: exact.max_ram_bytes - 1, ..exact }));
+    assert!(!p.fits(MarketLimitsV1 { max_replay_ops: exact.max_replay_ops - 1, ..exact }));
+    assert!(!p.fits(MarketLimitsV1 { max_replay_ops: full.max_price_probes, ..exact }));
     limits.reserve_keys_per_order -= 1;
     assert!(!p.fits(limits));
     limits.reserve_keys_per_order += 1;
@@ -167,4 +186,15 @@ fn mdc24_migration_reserves_debt_even_with_full_burn_retirement() {
     limits.max_delta_bytes -= 1;
     assert!(p.fits(limits) && !p.fits_with_history(limits, true));
     assert!(Profile { mdc: None, ..p }.budget_with_history(0, true).is_none());
+}
+
+
+#[test]
+fn invalid_resource_totals_cannot_wrap_to_a_smaller_envelope() {
+    let q = Budget {
+        orders: 1, signature_checks: 2, max_price_probes: u64::MAX - 1,
+        workspace_bytes: u64::MAX - 4095, delta_bytes: 0, changed_keys: 0,
+    };
+    assert_eq!(q.workspace_with_counters(), None);
+    assert_eq!(q.replay_ops(), None);
 }

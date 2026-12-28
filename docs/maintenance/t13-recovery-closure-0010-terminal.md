@@ -1,5 +1,7 @@
 # RFC-0010 §9.7.2　全役務終了と一回全額精算の判定
 
+**2026-12-28 追補**　[統合85の仕様決定](t13-spec-decisions-85.md)を優先する。以下は採択前の引継ぎ記録。②の25件は実装残に移行。全役務終了・全額精算は[RFC-0010 §11](../rfc/0010-materials-and-funded-delivery.md#t13-assignment-settlement)に従い接続する。
+
 [要件別台帳](t13-recovery-closure-0010.md)の U を補足する。[RFC-0010](../rfc/0010-materials-and-funded-delivery.md) §§8.3、8.6、8.7.1、8.8、9.4、9.7.1–3、9.10 と [ADR-0010](../adr/0010-public-materials-and-funded-service.md) を適用する。T13 新規 Genesis の限定 V2、公開未発効。以下の2件は採択済みの**実装残**として元台帳で一度ずつ数える。支払の義務自体は決定済みで、判断を要するのはその成立を認証する具体的な原本と権限である。
 
 | 要件ID | 現状と次の実装 |
@@ -30,3 +32,9 @@
 - 以上を実装後、§9.4の77 bytes、`0x82`、`NativeOp12NoCaseNoReceiptsV1` の現在Rを既存op12に接続する。`receipts:[]` は受取人の部分選択をしない指定である。nativeで現在入力のA/C/prover用途と実Case、全債権を導出し、全出力とfeeの保存則を強制する。部分支出後は当初のRを再使用しない。§9.10に従い、口座、R binding、支払済み記録、journal、UTXOを一括で戻し、再起動・Pruned/Archival IBDで同じ原本から再判定する。
 
 静的に照合した回帰は `only_original_close_can_return_unused_success_leg_at_cutoff`、`terminal_assigned_case_withdraws_exact_p_and_rolls_back_together`、`partial_op12_does_not_turn_empty_receipts_or_expiry_into_liability_release`。これらは部分精算の境界を扱う。全終了・全額精算の成功、再編後の二重支出拒否、実IBDは未検証。ビルド・型検査・試験実行・署名・資金操作・発効は行っていない。
+
+## 採択済みの部分支出と終端に共通する検査
+
+`4e4a30d975` の [check_planとcheck_delta](../../consensus/core/src/palw_state_v2/positive_assignment_funds/settlement.rs) は、通常受付のUTXO側の支出計画に対し、各支払行の受取先、額、元receipt、原口座と支出済みキーを照合する。再適用と撤回はどちらも元の正順の差分で、用途別の増減、直前のonce記録、対応する資金行、同じ受理位置のjournalとそのheadを検査した後に適用する。返金を一つの出力にまとめる場合も、個々の原資と既返却額を分離する。継続出力番号、責任下限だけの変更、同額の別費目への変更、部分欠落を拒否する。元の実行権限は維持する。
+
+`be7b04bf79` の [固定行の復元](../../consensus/core/src/palw_positive_rows_v2/restore/assignment.rs) と [R2](../../consensus/core/src/palw_positive_rows_v2/restore/funding_relay.rs) は口座ごとの最終支出を受理順で再構成し、同じ支出の複数行が同じ入力を消費したこと、元出力と継続位置、保存中のRの額とR2の直前入力を照合する。旧版と保管期限後のR欠落から新しい支出権を作らない。回帰は `assignment_utxo_debit_requires_matching_rooted_settlement`、`settlement_rows_require_their_own_journal_carrier_and_latest_account_event`、`restore_last_debit_requires_the_previous_coin_and_one_combined_refund_output`。これらの検査は既に認証された支出の照合で、A・Case・P・fraud・資本の全終了を証明する情報は増えない。前掲2件の判定を維持する。

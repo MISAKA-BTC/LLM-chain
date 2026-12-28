@@ -492,7 +492,7 @@ V2設定の受理時に、元Courtの `notice/filing/inclusion` がそれぞれ4
 
 ### 発行と一回性
 
-隔離試験の第一案は最小検証GC2のG14と独立Gate Cの一致承認、正規Final、唯一Ticket、元責任、資料供給・反証保護予約が選択親で成立した時点で取消可能なEXEC_TX搬送予算を一度設定する方式。I17の経済成熟時にのみ発行する方式もある。Testnet12公開前には一つの発行時点を事前に固定し、両方式の比較を省く。発行時点と枠数の公開値は未決定。暫定方式を採用しても6時間Court確認、確認Work/depth、経済成熟、SLICEその他の資格は前倒ししない。I17成熟時は既発行TX予算を参照し、同じ仕事からさらに100枠を出さない。元Final不成功・停止・取消・失効時は適用scopeの未使用枠を失効させ、元責任と未決Courtを保全する。
+隔離試験の第一案は最小検証GC2のG14と独立Gate Cの一致承認、正規Final、唯一Ticket、元責任、資料供給・反証保護予約が選択親で成立した時点で取消可能なEXEC_TX搬送予算を一度設定する方式。I17の経済成熟時にのみ発行する方式もある。Testnet12公開前には一つの発行時点を事前に固定し、両方式の比較を省く。T12の比較条件をT13へ転用しない。T13新規Genesisの発行条件は[本節の追補](#t13-exec-issuance)で固定する。暫定方式を採用しても6時間Court確認、確認Work/depth、経済成熟、SLICEその他の資格は前倒ししない。I17成熟時は既発行TX予算を参照し、同じ仕事からさらに100枠を出さない。元Final不成功・停止・取消・失効時は適用scopeの未使用枠を失効させ、元責任と未決Courtを保全する。
 
 予算キーはnetwork/genesis、発効profile、正規WorkKey、元EXEC/ExecutionAnchor、用途EXEC_TXに結合し、元Final receiptも検査する。別Final包装、署名subset、carrier、再送で別予算を作らない。子permitは予算キーとindex（0以上N未満）で一意。既存TB1 SCHEDULEの事前固定集合・独立乱数・未来slot割当を利用する。集合・slot範囲を乱数公開前に固定し、子permitを区別する版付きcredit_set/allocation commitmentを定義する。旧codecに多重の意味を与えない。署名はpermit、ScheduleId、元権限、slot、親、payloadを束縛し、署名journalをreorgでも保存する。
 
@@ -500,7 +500,7 @@ V2設定の受理時に、元Courtの `notice/filing/inclusion` がそれぞれ4
 
 ### BPSと保護容量
 
-global slot 1000ms・最大1本の共通carrier設計を維持。N=100、ネット全体の適格Finalが平均600秒に1件ならTX供給は約0.1667 BPS（受賞・control等は別）。100枠を1 BPS保証と表示しない。TX単独で1 BPSには600枠/600秒相当を要するが、公開前は[TX-01〜04](0020-devnet-release-and-migration.md#palw-exec-tx-market-acceptance)の100枠で実Final間隔・無当選・空きslot・予約・物理容量を確認する。追加の枠数比較は任意とし、公開値の決定は別に扱う。600秒の推論開始周期と自然当選/Final間隔は別計測。
+global slot 1000ms・最大1本の共通carrier設計を維持。N=100、ネット全体の適格Finalが平均600秒に1件ならTX供給は約0.1667 BPS（受賞・control等は別）。100枠を1 BPS保証と表示しない。TX単独で1 BPSには600枠/600秒相当を要するが、公開前は[TX-01〜04](0020-devnet-release-and-migration.md#palw-exec-tx-market-acceptance)の100枠で実Final間隔・無当選・空きslot・予約・物理容量を確認する。T12の追加比較は任意。T13新規版の600枠は別に判定する。600秒の推論開始周期と自然当選/Final間隔は別計測。
 
 Court、GC2、TB1、EXEC/ROLE close、元の保護予約、通常取引・復旧容量を先に確保する。TX枠は残余slot・compute/transient/storage Mass・署名検査・RAM/IO/帯域・暫定状態保存上限に収まる範囲で割り当てる。予約不能な子permitは未割当又は失効とし、既存義務を奪わず、次の採掘を前の市場決済に依存させない。
 
@@ -512,8 +512,28 @@ Heartbeat/BASEだけで受賞、TX/SLICE credit、独立合意weight、確認Wor
 
 関連：[決済境界](0015-dag-blocks-and-settlement.md#palw-exec-tx-settlement)・[暫定市場](0016-position-market-and-rewards.md#provisional-market-replay)・[受入試験](0020-devnet-release-and-migration.md#palw-exec-tx-market-acceptance)。
 
+<a id="t13-exec-issuance"></a>
+### T13新規Genesisの発行時点・供給枠・復旧時計（2026-12-28 採択・未発効）
+
+本節をT13新規Genesis系の初回市場契約に適用する。§2の成熟前発行の例外は取消可能な取引搬送権に限定する。Devnet・Testnet・Mainnetは同じ検査を使用する。T12の100枠試験、既受理の仕事・既発行枠・既存SCHEDULE・署名済み計画は元契約で完結する。
+
+| 項目 | 採択値 |
+|---|---|
+| 対象と発行時点 | 最小GC2の有償契約。元版が要求する全認証、正規Finalと唯一のTicket、元責任、資料供給と反証保護が選択台帳で成立した遷移で一度だけ発行。TxProfile.provisional=true |
+| TX枠 | 適格な正規WorkKeyごとにpermits=600、indexは0〜599。allocation_policyは tx_policy_id(600,true)。発効前のOriginalに追給しない |
+| 寿命 | credit_lifetime_daa=720。発行DAAをiとし、i+720を最終使用可能DAAとする。permit_lifetime_slots=63、publication_lead_slots=2。割当slot、原期限、取消・停止・失効のうち最初に制限される条件に従う |
+| 予定表 | 全網共通1,000 ms単位、64枠反復、exec_slot_mask=0xfefefefefefefefe。最下位bitをslot 0とし8の倍数は制御枠。他はEXEC候補。元の署名、事前凍結、独立乱数と保護容量は必須 |
+| 復旧 | idle_ms=120000、interval_ms=120000、burst_limit=4、cooldown_ms=180000、max_inactivity_ms=240000。全て同じRecoveryPolicyに固定 |
+
+1. 上記の発行に自然当選を要求しない。評価専用Claim、証拠不備、別包装、再送、同一仕事の別Final、競合枝からの重複は発行理由にならない。後の経済成熟で新たなTX枠を出さない。支払・SLICE・安全性・確認仕事量・資本の条件は従来どおり。元Finalまたは権利の撤回時は元の有効枝に従って巻き戻し、再編前の署名履歴は保存する。
+2. 600は割当可能な子permitの総上限。1つの予定表に600個を一括投入しない。既存の表ごとの上限・受理可能量・保護予約を適用し、未割当の在庫だけを元の寿命内で後の独立予定表に提示できる。割当済みの空slotを繰り越さない。全仕事を足しても物理上限は1秒1本。制御枠を除いたEXEC候補は最多56/64秒、最長連続7秒。600枠を使い切るには空き周期と適時の取込みが必要で、600秒に600本の生成・正規取込みを保証しない。売買の遅延、制御枠待ち、未取込数、重複、容量不足を別々に計測する。
+3. HeartbeatとBASEの復旧回数を合算する。認証済み選択親のRateClockを基に、直近が通常なら120秒後、復旧が1〜3回連続なら120秒後、4回なら180秒後から元の復旧資格を検査する。180秒以上の隔たりで直前の連続区間を閉じる。4ヘッダーより深く読まない。元契約のより厳しい条件を維持し、履歴不明・加算不能は保留する。240秒は通信・署名者・容量が揃った条件下での進行監視上限。超過は記録と再検査を要し、永久失効や壁時計による無条件の生成許可を生まない。
+4. 有効化にはGenesis・網・H・TX・板・SCHEDULE・資源上限を同じ承認済み設定に固定する。既存の公開設定に既定値を注入しない。未知の組合せ、時計不整合、役務・Courtの残枠不足、期限内に発行・公開・取込みできない計画は拒否する。[T13の適合条件](0020-devnet-release-and-migration.md#t13-tx-acceptance)と実測の充足が必要。公開するGenesis、Hの実値、配備は個別承認の対象とする。
+
 <a id="t13-exec-realtime"></a>
 ## T13 隔離Devnetの毎秒EXEC搬送（2026-12-26 RFC改訂案・未発効）
+
+以下は12月26日時点の試験案。12月28日に[発行条件](#t13-exec-issuance)を採択した。案中の制御枠同載、追加の取込み方式、1,200枠は引き続き対象外。
 
 詳細は[T13市場搬送案](proposals/RFC-T13-Exec-Market-1s.ja.md)。適用候補は新規の隔離GC2・MinimalGC2・EXEC_TX・annexの発効条件が一致する契約。既存公開契約、旧Ticketの履歴、SLICE、報酬、署名domain、wire、DBと復旧資格を維持する。生成側の実験は明示的な選択時に限る。
 

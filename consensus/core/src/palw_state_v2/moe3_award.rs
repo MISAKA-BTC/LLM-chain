@@ -710,12 +710,13 @@ impl PalwChainStateV2 {
             Some(row)
         } else { None };
         let mut unavailable = false;
-        let readiness=if view.phase==DeferredCustodyPhase::Locked && !gc2_pending {
-            let observed = self.deferred_economic_readiness(claim, &receipt, &locked, terms.economic_depth, |low, high| {
+        let (readiness, g14_search) = if view.phase==DeferredCustodyPhase::Locked && !gc2_pending {
+            self.deferred_economic_readiness(claim, &receipt, &locked, terms.economic_depth, |low, high| {
                 history(low, high).unwrap_or_else(|| { unavailable = true; false })
-            })?;
-            (!unavailable).then_some(observed)
-        }else{None};
+            })?
+        } else { (None, None) };
+        let incomplete = g14_search.is_some() && readiness.is_none();
+        let readiness = readiness.filter(|_| !unavailable);
         // Count only selected, originally eligible later Finals. Loss of
         // ancestry, a held Court or a terminal custody row is not zero work.
         let mut quantity = if let Some(r) = &readiness
@@ -739,7 +740,8 @@ impl PalwChainStateV2 {
             "eligibleLaterAnchorsUpToRequired":readiness.as_ref().map(|r|r.later_anchors),
             "requiredLaterAnchors":if gc2_pending {None}else{Some(terms.economic_depth)},
             "economicConditionsMet":if gc2_pending {Some(false)}else{readiness.as_ref().map(|r|r.ready())},
-            "economicPendingReason":if gc2_pending {Some("gc2-selected-confirmation-unavailable")}else if unavailable {Some("selected-ancestry-unavailable")}else{None},
+            "economicPendingReason":if gc2_pending {Some("gc2-selected-confirmation-unavailable")}else if unavailable {Some("selected-ancestry-unavailable")}
+                else if incomplete {Some("g14-selected-search-incomplete")}else{None},
             "maturityCommitted":view.maturity.is_some(),
             "marketTerminated":view.market_terminal.is_some(),
             "serviceDebitSompi":view.service.map_or(0,|debit|debit.debit),
@@ -751,6 +753,12 @@ impl PalwChainStateV2 {
             // or funded service queue has its own availability rules.
             "spendable":false,
         });
+        if let Some(mut search) = g14_search {
+            if unavailable {
+                search["scanComplete"] = false.into();
+            }
+            status["g14ConfirmationSearch"] = search;
+        }
         if let Some(source)=self.gc2_original_source(claim).map_err(|_|"invalid GC2 status Original")?
             && crate::palw_gc2::registration::funds_court_fault(source.version) {
             let manifest=self.gc2_protocol_manifest().map_err(|_|"invalid GC2 status profile")?.ok_or("missing GC2 status profile")?;
@@ -821,17 +829,25 @@ impl PalwChainStateV2 {
     pub(super) fn deferred_economic_readiness(
         &self, claim: Hash64, receipt: &AwardReceipt, locked: &LockedAward, required: u64,
         mut is_chain_ancestor: impl FnMut(Hash64, Hash64) -> bool,
-    ) -> Result<DeferredEconomicReadiness, &'static str> {
+    ) -> Result<(Option<DeferredEconomicReadiness>, Option<serde_json::Value>), &'static str> {
         let tip = self.last_point().ok_or("missing deferred award selected point")?;
         let daa = tip.daa_score;
         let covers_award = frontier_covers_award(receipt.block, locked.award_blue, self.safe_frontier(), tip.block, &mut is_chain_ancestor);
         let court_ready = self.qf1_v5_release_court_ready(claim, daa)?;
-        let count = self.qf1_selected_anchor_depth(locked.award_blue, daa, required, |row| {
+        let mut selected = |row: &super::qf1_terminal_court::EconomicAnchorRow| {
             row.claim != claim && row.block != receipt.block && row.blue <= tip.blue_score && row.daa >= locked.award_daa
                 && is_chain_ancestor(receipt.block, row.block)
                 && (row.block == tip.block || is_chain_ancestor(row.block, tip.block))
-        })?;
-        Ok(DeferredEconomicReadiness { court_ready, frontier_covers_award: covers_award, later_anchors: count, required })
+        };
+        let readiness = |later_anchors| DeferredEconomicReadiness {
+            court_ready, frontier_covers_award: covers_award, later_anchors, required,
+        };
+        if let Some(scan) = maturity_progress::observe_g14(self, claim, receipt, locked, required, &mut selected)? {
+            return Ok((scan.depth.map(readiness), Some(scan.progress)));
+        }
+        // Historical contracts without an activated maturity cursor.
+        let depth = self.qf1_selected_anchor_depth(locked.award_blue, daa, required, selected)?;
+        Ok((Some(readiness(depth)), None))
     }
 
     pub fn moe3_award_receipt(&self, claim: Hash64) -> Option<AwardReceipt> {

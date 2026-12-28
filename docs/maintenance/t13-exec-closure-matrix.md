@@ -1,8 +1,10 @@
 # RFC-0014 通常EXEC供給・取引搬送の対応表
 
+[統合85の仕様決定](t13-spec-decisions-85.md)により該当行を実装残に更新。既存の入口と回帰名は変更前の参照先を含む。
+
 [全体の完了基準](t13-rfc-closure.md)に従い、①のうち[規範](../rfc/0014-exec-schedule-and-capacity.md)と[判断理由](../adr/0014-exec-capacity-and-consensus-clock.md)の通常EXEC供給・搬送部分を対象とする。T13新規Genesis。同一網で受付済みの契約と当初期限を保持する。T12からの移行は対象外。
 
-基点 A は `codex/t13-integrated` の `8b22eee2546959ab57eea52c2268e6e17d299a8d`。B は統合79の `fdaa680ee8`。C は統合80の `0d85abaf0e`。下表の12件のうち実装確認11件、仕様決定待ち1件。型検査、回帰実行、実機、独立監査、公開発効は全件未判定。RFC全体の確定分母にするには末尾の関連領域の照合が必要。
+基点 A は `codex/t13-integrated` の `8b22eee2546959ab57eea52c2268e6e17d299a8d`。B は統合79の `fdaa680ee8`。C は統合80の `0d85abaf0e`。下表の12件のうち実装確認11件、実装残1件。型検査、回帰実行、実機、独立監査、公開発効は全件未判定。RFC全体の確定分母にするには末尾の関連領域の照合が必要。
 
 ## 通常経路
 
@@ -23,7 +25,7 @@
 | 0014/7/再開時の供給判断 | 同契約のローカル最適化 | 同一秒の最大5回、元の単調期限と署名上限 | ImportWatch::changed → Dispatch::import_changed → poll | 取込交代で時計、注文保留、旧走査位置を破棄。再起動時は署名履歴から開始 | candidate-lostで空候補を再評価。拒否・書込開始後に再開しない | import_wake_shares_the_deadline_read_budget_and_signed_high_water_mark が期限と読取上限を維持 | B 実装確認 |
 | 0014/7/同一注文の抑制 | 既存の選択最適化。合意規則の変更なし | 送信成功した同一署名の指値のみ、最大2後続round。取消と別署名を分離 | get_realtime_exec_template → SplitOrders → Recent::filter_while → submit_rpc_block_if_current | 一時情報のみ。異なる枝・取込変更・再起動では保留を外す | deferred-unsigned。候補状態不明なら未確認の除外を使わない | repeated_parent_and_new_witness_have_independent_deadlines_and_release_on_reorg が別署名と再編を区別 | B 実装確認 |
 | 0014/9/復旧経路の分離 | 12月12日採択の該当契約 | 親の認証済み経過時間、burst、cooldown | local_publish::recovery → tx_recovery_earliest → carrier検査 | 親の履歴から再計算。履歴不足は停止 | 復旧待ちはEXEC発行・成功に加えない | recovery_shares_one_burst_and_reopens_after_cooldown が共通上限と再開を確認 | A 実装確認 |
-| 0014/発行と一回性/公開値 | 12月12日構造採択、公開値未確定 | 正規Final時か成熟時か、枠数、復旧間隔 | TxProfile::valid・matches_schedule → tx_policy → issue | profileと元契約を保持。既存契約に後付け発行しない | 予算RPC。未設定時は発行しない | tx_budget_v2_inventory_and_allocation_are_indexed_and_capacity_bounded が割当上限を確認 | A 仕様決定待ち。公開profileの確定が必要 |
+| 0014/発行と一回性/公開値 | T13採択・未発効 | 適格Final時の600枠、発行一回、復旧120秒・4回後180秒 | TxProfile::valid・matches_schedule → tx_policy → issue | profileと元契約を保持。既存契約に後付け発行しない | 予算RPC。未設定時は発行しない | tx_budget_v2_inventory_and_allocation_are_indexed_and_capacity_bounded が割当上限を確認 | A 実装残。[発行条件](../rfc/0014-exec-schedule-and-capacity.md#t13-exec-issuance)の3網の設定照合、制御枠・取消・復旧境界の接続 |
 
 ## 統合79で修正した条件
 
@@ -47,7 +49,7 @@
 
 ## 対象外と横断確認
 
-- §3.1のT12初回割当は旧契約の読取りを維持。未採択の公開codec・4席案、§6の追加負荷連動式、§8のMWA1決済目標、12月26日隔離案での増枠や制御枠同載は発効対象外。100枠は比較値。1秒1本は共通上限で、現行64枠maskの連続EXEC上限は63秒。
+- §3.1のT12初回割当は旧契約の読取りを維持。未採択の公開codec・4席案、§6の追加負荷連動式、§8のMWA1決済目標、12月26日隔離案での増枠や制御枠同載は発効対象外。100枠は旧比較値。T13新規契約は600枠で64秒中56枠、最長連続7秒。
 - §6の既存Ticket選出とGC2自然当選の更新式は④の資格・仕事契約、§9以降のTB1・GC2・Courtの予約、Job審査、非同期搬送と期限内配置は①の役務・採掘、②の保管と照合する。この表だけでそれらの完了を判定しない。
 - 次の隔離会期は[全46件](../devnet/verification-46.md)を維持。A08・B04・B08・C02・D04・D11では同じ親での取込前後、同じ高さの別枝、予約中断、再起動、同一署名・取消・別署名を比較する。署名予約、送信、選択枝の消費、正規取込み、約定、決済を分け、全時間帯の空き秒と保護slotを含む実測を残す。
 

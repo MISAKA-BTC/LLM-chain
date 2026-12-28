@@ -1073,7 +1073,7 @@ mod reward_tests {
         Hash64::from_u64_word(n)
     }
 
-    fn fixture() -> (PalwBondBudgetMirrorV1, PalwBondBudgetStateV1, RewardReservation) {
+    pub(super) fn fixture() -> (PalwBondBudgetMirrorV1, PalwBondBudgetStateV1, RewardReservation) {
         let policy = crate::palw_values_p4_v1::palw_bond_budget_policy_provisional_v1();
         let allocation = palw_model_bond_allocation_estimate_v1();
         let mut budget = PalwBondBudgetStateV1::new(0, &policy);
@@ -1196,7 +1196,7 @@ mod reward_tests {
         first.preview(&budget, &mirror).unwrap();
         second.preview(&budget, &mirror).unwrap();
         let requests = [first, second];
-        assert!(matches!(hold(resources::check_rewards(&budget, &mirror, &requests)), ClaimCapacityHold::Reward { .. }));
+        assert!(matches!(hold(resources::check_rewards(&budget, &mirror, &requests).map(drop)), ClaimCapacityHold::Reward { .. }));
         assert_eq!(budget, before);
         resources::check_rewards(&budget, &mirror, &requests[1..]).unwrap();
         assert_eq!(budget, before);

@@ -5,6 +5,9 @@ use super::maturity_candidate::on_candidate_chain;
 use std::collections::BTreeSet;
 use std::ops::Bound::{Excluded, Included};
 
+mod observation;
+pub(super) use observation::observe_g14;
+
 pub(super) const CURSOR: &[u8] = b"MOE3/v5/maturity-cursor";
 pub(super) const SEARCH: &[u8] = b"MOE3/v5/maturity-search/";
 pub(super) const SEARCH_HEADER_BYTES: usize = 150;
@@ -36,14 +39,20 @@ impl DeferredMaturityBudget {
         if depth == 0 || depth > self.max_original_depth {
             return Err("v5 maturity depth exceeds the original policy bound");
         }
+        let (depth, visits, bytes) = Self::dimensions(depth)?;
+        if bytes > self.max_progress_bytes || self.max_custody_bytes == 0 {
+            return Err("v5 maturity profile cannot hold the original contract");
+        }
+        Ok((depth, visits, bytes))
+    }
+
+    fn dimensions(depth: u64) -> Result<(usize, usize, usize), &'static str> {
+        if depth == 0 { return Err("zero maturity depth"); }
         let visits = depth.checked_mul(2).and_then(|n| n.checked_add(1))
             .and_then(|n| usize::try_from(n).ok()).ok_or("v5 maturity visit bound overflows")?;
         let depth = usize::try_from(depth).map_err(|_| "v5 maturity depth does not fit native size")?;
         let bytes = depth.checked_mul(ANCHOR_BYTES).and_then(|n| SEARCH_HEADER_BYTES.checked_add(n))
             .ok_or("v5 maturity search byte bound overflows")?;
-        if bytes > self.max_progress_bytes || self.max_custody_bytes == 0 {
-            return Err("v5 maturity profile cannot hold the original contract");
-        }
         Ok((depth, visits, bytes))
     }
 }
@@ -87,6 +96,31 @@ impl MaturitySearch {
             return Err("v5 maturity search repeats an anchor identity");
         }
         Ok(value)
+    }
+
+    /// Restoration checks the immutable index only. A later Court hold
+    /// removes a hint on its next visit, not the right to restore the state.
+    pub(super) fn check_originals(
+        &self, route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1, claim: Hash64,
+        award_blue: u64, award_daa: u64,
+    ) -> Result<(), &'static str> {
+        if self.depth == 0 || super::super::gc2_original_receipt::read_source(route, claim)
+            .map_err(|_| "invalid G14 progress source")?.is_some() {
+            return Err("wrong maturity search contract");
+        }
+        if self.before != 0 && EconomicAnchorRow::at(route, self.before)?.blue <= award_blue {
+            return Err("G14 cursor is not after its award");
+        }
+        for anchor in &self.anchors {
+            if anchor.claim == claim || anchor.block == self.award || anchor.blue <= award_blue || anchor.daa < award_daa
+                || EconomicAnchorRow::at(route, anchor.ordinal)? != *anchor
+                || super::super::gc2_original_receipt::read_source(route, anchor.claim)
+                    .map_err(|_| "invalid G14 progress anchor contract")?.is_some()
+            {
+                return Err("G14 progress changed its selected anchor");
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn key(claim: Hash64) -> Vec<u8> {

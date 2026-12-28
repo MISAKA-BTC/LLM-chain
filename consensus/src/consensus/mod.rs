@@ -3029,14 +3029,17 @@ impl ConsensusApi for Consensus {
                 // A retained certificate authenticates the original plan. After an
                 // outage any of the four service lots may no longer be backed.
                 // Check them against the same selected parent as the receipt.
+                let Some(permit) = restart::ledger::admission(&self.config.params, state, &statement, daa)? else { return Ok(None) };
                 if receipt.assignment != successor || receipt.epoch_number != statement.generation
-                    || restart::ledger::admission(&self.config.params, state, &statement, daa)?.is_none()
                     || !restart::all_seats_backed(|seat| {
                         state.tb1_mining_duty_backed(successor, seat, daa, &mut *unspent).map_err(std::io::Error::other)
-                    })?
-                    || Allocation::check(&self.config.params,state,successor,&receipt.plan,blue,daa,duty.evidence_until_exclusive)?.is_none() {
+                    })? {
                     return Ok(None);
                 }
+                let Some(allocation) = Allocation::check(
+                    &self.config.params, state, successor, &receipt.plan, blue, daa, duty.evidence_until_exclusive,
+                )? else { return Ok(None) };
+                if !allocation.start_fits(&self.config.params, state, &permit)? { return Ok(None); }
                 Ok(Some(bytes))
             })
         })

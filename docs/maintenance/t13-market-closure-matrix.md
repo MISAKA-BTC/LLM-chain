@@ -1,5 +1,7 @@
 # RFC-0016　市場・POSITION・報酬の通常経路
 
+[統合85の仕様決定](t13-spec-decisions-85.md)により該当行を実装残に更新。既存の入口と回帰名は変更前の参照先を含む。
+
 [共通の完了条件](t13-rfc-closure.md) ／ [RFC-0016](../rfc/0016-position-market-and-rewards.md) ／ [ADR-0016](../adr/0016-position-economics-and-permanent-liquidity.md)
 
 ①の統合79・80。基点は `8b22eee254`、追加は `fdaa680ee8`、統合80は `0d85abaf0e`。T13新規Genesis内の同一契約を3網で扱う。以下は静的に追った範囲。複数の義務をまとめた行があり、全規範要件の分母には使わない。試験実行、実測、監査、公開承認は未判定。
@@ -18,12 +20,12 @@
 | 0016/11.6.1/専用実行 | 上場・連続 | 市場ID、経過期限、DAA期限、全板上限 | venue::advance → expiry::visit_due → close・finish_release | OPENから市場と両期限を再構築、両方向の差分で更新 | 同値は有効、二重失効でもID順に一度、未到来市場の注文は取得しない | selected_schedule_visits_only_due_orders_in_original_order_once、derived_schedule_survives_reversed_delta_and_rejects_changed_deadlines で逐次版と巻戻しを照合 | 統合81・実装確認。実測は11.6.8 |
 | 0016/11.6.2/価格別集計 | 受付・取消 | 価格・数量・注文ID | reservations::modify → verify_levels → clear_timed | snapshotでOPENから全予約を復元して照合。deltaで各水準を戻す | visit_pricesで範囲外・欠落を拒否 | whole_book_matches_grid_across_reorders_restarts_and_stops と native_last_round_partial_fifo_restart_and_boundary_reorg で取消・復元・価格順を確認 | 統合80・実装確認 |
 | 0016/11.6.3/高速清算 | 上場締切 | 価格区間・LP・端数 | clear_listing → clear_timed → engine::select_band → batch::close | 注文原本・配分と復元後の売買合計を照合 | 不正数量を価格探索前に拒否 | same_inputs_banded_auctions_and_sequential_clob で全価格版と清算全体の一致、interior_pool_plateaus_and_ties で区間内同点、cumulative_prices_check_both_sides_before_the_first_quote で上限 | 統合80・実装確認。台帳全体の実測は別判定 |
-| 0016/11.6.4/署名再利用 | 通常取引 | 網・署名対象・鍵・署名 | market_cache → 取引検査 | キャッシュの再開時は空 | 権限とnonceは都度判定 | full_identity_success_only_and_cold_restart で成功のみ再利用 | 基点・接続待ち。通常入口での方式別適用と検証量を照合 |
+| 0016/11.6.4/署名再利用 | 通常取引 | 網・署名対象・鍵・署名 | market_cache → 取引検査 | キャッシュの再開時は空 | 権限とnonceは都度判定 | full_identity_success_only_and_cold_restart で成功のみ再利用 | 統合83・実装確認。MOE3全4タグ、EVM V1・Falcon V2。検証予算は温冷共通 |
 | 0016/11.6.5/所有者別予約 | 売買・部分約定 | 所有者・資産・予約・支払枠 | reservations::plan_execution → 残高と支払 | 注文別の拘束から再照合 | 支払枠不足時は予約を戻す | listing_template_reserves_only_eligible_orders_and_rolls_back_payout_refusal で仮予約撤回 | 統合82・接続待ち。所有者別に複数市場の原本と集計を照合。②とのDB復元全体を引き続き確認 |
 | 0016/11.6.6/一括保存 | 選択受理 | 約定と残高差分 | TransitionBuilder → 選択状態 | HISTORY・TRADE・RUNと元帳を一括復元 | 未完保存は現用化しない | native_last_round_partial_fifo_restart_and_boundary_reorg に加えDB中断を照合 | 追加・接続待ち。②のDB境界 |
-| 0016/11.6.7/容量 | 新規受付 | 総注文枠・約定数 | staged.projected_len → fits | 拒否時の板を維持 | 満枠でも枠の置換を許す | global_cap_can_refuse_only_the_increment_and_accept_a_slot_replacement で純増だけ拒否 | 追加・接続待ち。共通の検証量・作業領域上限 |
+| 0016/11.6.7/容量 | 新規受付 | 総注文枠・約定数 | staged.projected_len → fits | 拒否時の板を維持 | 満枠でも枠の置換を許す | global_cap_can_refuse_only_the_increment_and_accept_a_slot_replacement で純増だけ拒否 | 統合84・実装確認。全市場の同時上限を受付と起動で共有。索引復元の並列化は既存の作業領域内に限定。実測待ち |
 | 0016/11.6.8/同時負荷 | 実証担当 | 同一機材・固定負荷 | PALW併走と締切 | 同一履歴を再生 | p95/p99・CPU・RSS・滞留 | compare_market_load の比較範囲とD04の実機条件を照合 | 基点・接続待ち。性能未測定 |
-| 0016/11.7/受付終了 | 設計のみ | 乱数窓・価格帯・有効版 | listingの時計 → market_phase | 不足地点から再判定 | 不足回を飛ばさない | failed_clock_checks_are_never_cached_and_cached_clocks_do_not_override_order_phase で期限再確認 | 基点・仕様決定待ち。未採択値を公開へ補完しない |
+| 0016/11.7/受付終了 | T13採択・未発効 | 乱数窓・価格帯・有効版 | listingの時計 → market_phase | 不足地点から再判定 | 不足回を飛ばさない | failed_clock_checks_are_never_cached_and_cached_clocks_do_not_override_order_phase で期限再確認 | 基点・ 実装残。[§11.7.1–3](../rfc/0016-position-market-and-rewards.md#auction-controls)の専用乱数・凍結・欠落・価格帯・公開表示の接続 |
 | 0016/11.8/連続板 | 正規の連続期間 | 注文ID・価格時間順・残高 | accept_cached → continuous::execute → stage → 台帳更新 → commit | 拒否時は計画破棄。再起動時は原本から再構築 | 拒否で次の有効注文の順位を変えない | abandoned_taker_plans_leave_fifo_volume_and_depth_unchanged と native_last_round_partial_fifo_restart_and_boundary_reorg で板とrootを比較 | 追加・実装確認 |
 | 0016/12/発行履歴 | MDC-24 | 成熟Burn・120秒・720周期 | mdc::enqueue → mature → issue | restoreで過去の上限も再検査 | 期間超過や過大計上を拒否 | mdc24_import_rejects_old_tick_overdraft_even_with_balanced_prefixes で相殺済み超過も拒否 | 基点・接続待ち。②と枝別の復元 |
 | 0016/12/発効 | 採択済み・公開未発効 | 対象網と元契約履歴 | preflight_market_tx_terms → 有効版 | 同一網の履歴を検査 | 条件不足時は発効不可 | mainnet_mdc_reserves_history_before_approval_but_cannot_activate_without_it で承認欠落を拒否 | 基点・接続待ち。④の発効表と照合。公開実値は別管理 |
@@ -56,3 +58,22 @@
 [残高の確認](../../consensus/core/src/palw_state_v2/moe3_order/batch/reservations.rs)は、当該所有者の買い拘束総額、注文をもつ各市場と照会市場の買いロット・売りロット・売り拘束量を原本から照合する。受付・決済の権限や発効設定は変えない。[通常書込](../../consensus/core/src/palw_state_v2/native_writers.rs)と[復号](../../consensus/core/src/palw_native_resource_v1/wire_kernel_aux.rs)の予約、NativeHeapに所有者キー分を追加した。全体のDB整合性検査は維持する。
 
 [回帰定義](../../consensus/core/src/palw_state_v2/moe3_order/batch/venue/tests.rs)に `owner_index_reconciles_cross_market_cash_and_exact_lots_before_reporting` と `owner_index_follows_selected_originals_and_rejects_in_place_owner_change` を追加した。`native_last_round_partial_fifo_restart_and_boundary_reorg` は部分約定の照会結果を復号・配布行・再編再適用後に比較する。静的確認のみ。全46項目のうち特にD04・D11で複数市場、同一所有者、同時負荷と再編後の照合を実施する。
+
+## 統合83　署名検証成功の再利用と論理容量
+
+基点 `41125a0d82`。現行設定の受付版と発効条件を維持した。
+
+- [取引種別](../../consensus/core/src/palw_state_v2/moe3_order.rs)は暫定窓と同じ4タグを識別する。AMM・旧請求・POSITION・上場と連続板で、[支払人](../../consensus/core/src/mldsa87_primitives.rs)と[スクリプト](../../crypto/txscript/src/lib.rs)が同じ署名検証成功を参照する。タグは認可を与えない。実際の網、入出力・ALL、移行・掲示条件、nonce、許可・期限の検査はキャッシュから独立し、スクリプトは照会前にsigopを課す。
+- [EVM V1](../../crypto/pq-auth/src/evm.rs)は規則版・網・chain・鍵世代と両署名必須の有無を区別し、署名対象に元口座のoperation_messageを使う。両署名必須の場合は両方の成功を一括で記録する。[Falcon V2](../../crypto/pq-auth/src/evm/falcon512.rs)は独立した版とsuiteを維持する。[入口と実行](../../misaka/evm/core/src/tx.rs)の制約、送信者・登録世代・鍵・署名対象の照合、実行対象のnonceとgasを再利用しない。
+- [キャッシュ](../../crypto/pq-auth/src/market_cache.rs)は完全な鍵、署名、ドメインと署名対象の照合を毎回実施する。通常224枠と両署名4枠に分け、鍵と署名の合計保管量が従来の上限内であることを定数式で確認する。枠競合・上限外・再起動時には通常検証する。権限や支出済み状態は保存しない。
+- [受付上限](../../consensus/core/src/palw_state_v2/moe3_order/batch/resources.rs)と[容量診断](../../consensus/core/examples/market-capacity.rs)で、2組のカウンタを含む作業領域と署名検証を含む総演算量の算出を共通化した。[起動条件](../../consensus/core/src/palw_state_v2/moe3_order/activation.rs)は全注文の両検証を温冷共通で計上する。履歴予約の有無を区別する。全市場合計の最悪ケースで実際の差分と作業領域が上限に収まること、冷温時の実測は引き続き確認する。
+- 回帰を新設した。 `script_and_native_payer_use_all_metered_market_namespaces`、`account_success_is_bound_to_both_policy_and_full_chain_scope`、`oversized_local_cache_entry_still_executes_the_verifier_each_time`、`invalid_resource_totals_cannot_wrap_to_a_smaller_envelope`。既存の `binds_call_fields_branch_policy_and_expiry` と `all_markets_reserve_before_admission` で権限・署名変更と予算境界を拡張。静的確認のみ。
+
+## 統合84　全市場の同時締切と作業領域
+
+基点 `22484895e3`。RFC-0016 §11.5・§11.6第7項、ADR-0016の標準機材条件に従い、既存の論理単位を維持する。未発効の上場設定や公開値は変更しない。
+
+- [同時上限](../../consensus/core/src/palw_state_v2/moe3_order/batch/resources/peak.rs)は全市場の既存注文を計N件、対象の新規操作も計N件とする。[上場時計](../../consensus/core/src/palw_state_v2/moe3_order/batch/venue.rs)の稼働中と新設の合計上限256に40回を掛け、全市場が空でも10,240回分を計上する。清算は注文がある市場だけで起き、占有価格数の2倍と空でない市場数の和は3N以下。連続板では約定ごとに既存注文か新規注文が終わり、最大2N件を計上する。
+- [受付と起動](../../consensus/core/src/palw_state_v2/moe3_order/batch/resources.rs)の論理予算と[事前診断](../../consensus/core/examples/market-capacity.rs)に同じ上限を使う。診断の `simultaneousPeak` は内訳であり `atCapacity` に再加算しない。64枠の既存v6・rolling・移行なしの定義では署名128回を含む36,552演算、固定カウンタ込み2,428,928 bytes。履歴移行の追加予約は別途維持する。
+- [索引復元](../../consensus/core/src/palw_state_v2/moe3_order/batch/venue/independent.rs)は最初の連続約定前に完了し、補助スレッドを必ず合流させる。連続約定用に確保する8 KiB × Nの論理作業領域をこの期間だけ512 KiBの補助スタックと共用する。上限不足、並列枠使用中、起動失敗時は逐次復元する。復元・昇格時も同じ判定を使い、並列可否を合意判定に使わない。
+- 新規回帰 `empty_clocks_and_full_disjoint_books_share_one_peak` と `single_and_split_books_preserve_signed_legacy_and_listing_units` は空・集中・分散、上限超過、旧契約・上場契約の全64枠までを対象とする。`fifo_and_rejection_match_serial_across_uneven_shards` と `idle_and_peak_include_listing_and_optional_rolling_costs` に並列可否と診断値を追加した。静的確認のみ。全46項目の次会期で特にD04・D11の同時締切、実メモリ、差分、検証量、PALW併走時の遅延と逐次・並列のroot一致を確認する。

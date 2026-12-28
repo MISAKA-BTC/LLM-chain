@@ -316,6 +316,20 @@ pub(super) struct EconomicAnchorRow {
 }
 
 impl EconomicAnchorRow {
+    /// Read the original ordinal independently of today's Court eligibility.
+    /// An ineligible anchor may still be the last row of a saved scan.
+    pub(super) fn at(
+        route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
+        ordinal: u64,
+    ) -> Result<Self, &'static str> {
+        let raw = route.aux.get(&(TABLE, g14_anchor_key(ordinal))).ok_or("missing G14 progress ordinal")?;
+        let row = Self::decode(ordinal, raw)?;
+        if route.aux_row::<u64>(TABLE, &public_key(G14_CLAIM_ANCHOR, row.claim)) != Some(ordinal) {
+            return Err("G14 progress differs from original owner");
+        }
+        Ok(row)
+    }
+
     fn decode(ordinal: u64, raw: &[u8]) -> Result<Self, &'static str> {
         let (claim, subject, block, daa, blue): G14Anchor = borsh::from_slice(raw).map_err(|_| "invalid selected G14 anchor")?;
         if ordinal == 0 || block == Hash64::default() { return Err("invalid G14 Final position"); }

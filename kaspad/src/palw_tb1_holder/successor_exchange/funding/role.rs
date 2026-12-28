@@ -3,6 +3,7 @@
 mod consistent;
 mod joint_payer;
 mod enrollment;
+mod standby;
 mod start;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -305,7 +306,8 @@ impl Exchange {
         // All candidates, including unelected Holders, reach this path. Probe
         // once at epoch entry and again before ROLE release. Never let a
         // diagnostic suppress incumbent work or authorize a future payment.
-        if continued && worker.isolated_generation()
+        let finite = worker.finite_candidate();
+        if (finite || continued && worker.isolated_generation())
             && let Ok(Some(RoleSource::Common(epoch))) = native.palw_tb1_role_source(tip) {
             let daa = native.get_virtual_daa_score();
             let role = &epoch.plan.rounds[2];
@@ -314,22 +316,40 @@ impl Exchange {
                 *prior != phase || retry.is_some_and(|at| at.elapsed() >= std::time::Duration::from_secs(5))
             });
             if due && daa < role.deadline_exclusive_daa {
-                let probe = (|| -> io::Result<u64> {
+                let probe = (|| -> io::Result<(u64, Option<bool>)> {
                     let view = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
-                    worker.check_standby_authority(daa, epoch.epoch_number)?;
+                    if finite {
+                        job_preflight::check_publication(native, (tip, import, view))?;
+                    } else {
+                        worker.check_standby_authority(daa, epoch.epoch_number)?;
+                    }
                     if !standby_ready || !self.new_payload_admission {
                         return Err(invalid("standby peers or archive admission unavailable"));
                     }
-                    let policy = fees.policy.as_ref().ok_or(io::ErrorKind::WouldBlock)?;
-                    let fee = policy.standby_key_quote(&fees.journal, native, config, tip, import,
-                        worker_policy, &fees.payer.verification_key, fees.cap, &|p| spent(p) || protected.contains(&p))?;
-                    handover_votes::current(native, tip, import)?;
-                    if native.palw_producer_read_generation_v1() != Some(view) { return Err(io::ErrorKind::WouldBlock.into()); }
-                    Ok(fee)
+                    let unavailable = |p| spent(p) || protected.contains(&p);
+                    let estimate = if finite {
+                        let (fee, registered) = self.finite_key_quote(worker, fees, native, config, tip, import,
+                            &epoch, daa, &unavailable)?;
+                        (fee, Some(registered))
+                    } else {
+                        let policy = fees.policy.as_ref().ok_or(io::ErrorKind::WouldBlock)?;
+                        let fee = policy.standby_key_quote(&fees.journal, native, config, tip, import,
+                            worker_policy, &fees.payer.verification_key, fees.cap, &unavailable)?;
+                        (fee, None)
+                    };
+                    if finite {
+                        job_preflight::check_publication(native, (tip, import, view))?;
+                    } else {
+                        handover_votes::current(native, tip, import)?;
+                        if native.palw_producer_read_generation_v1() != Some(view) { return Err(io::ErrorKind::WouldBlock.into()); }
+                    }
+                    Ok(estimate)
                 })();
-                self.standby_probes.insert(worker_policy, (phase, probe.is_err().then(std::time::Instant::now)));
+                // A finite approval, fee lock or withdrawal can change without
+                // changing the ROLE phase. Cache only the next probe time.
+                self.standby_probes.insert(worker_policy, (phase, (finite || probe.is_err()).then(std::time::Instant::now)));
                 match probe {
-                    Ok(fee) => { kaspa_core::info!("[palw-tb1-holder] standby policy={worker_policy} generation={} tip={tip} import={import} daa={daa} key_fee_sompi={fee}", epoch.epoch_number); }
+                    Ok((fee, registered)) => { kaspa_core::info!("[palw-tb1-holder] standby policy={worker_policy} generation={} tip={tip} import={import} daa={daa} key_fee_sompi={fee} selected_join={registered:?}", epoch.epoch_number); }
                     Err(e) => { kaspa_core::warn!("[palw-tb1-holder] standby policy={worker_policy} generation={} tip={tip} import={import} daa={daa} blocked: {e}", epoch.epoch_number); }
                 }
             }

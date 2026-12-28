@@ -109,11 +109,13 @@ pub(crate) fn check_maturity_snapshot(route:&crate::palw_kernel_route_v1::PalwKe
                 let (_,_,progress)=budget.bounds(terms.economic_depth).map_err(|_|invalid())?;
                 let maximum=super::gc2_discovery::Gc2Search::max_refs(progress,budget.max_custody_bytes);
                 let search=super::gc2_discovery::Gc2Search::open(route,claim,receipt.block,original.work.protocol_profile,maximum)?;
+                search.check_position(route)?;
                 for &key in search.keys(){
                     if key==original.subject.work_key || super::super::gc2_certification::checked_work(route,key)?.is_none(){return Err(invalid())}
                 }
             }else{
                 MaturitySearch::decode(raw,receipt.block,locked.policy,terms.economic_depth,raw.len())
+                    .and_then(|search| search.check_originals(route, claim, locked.award_blue, locked.award_daa))
                     .map_err(|why|io::Error::new(io::ErrorKind::InvalidData,why))?;
             }
         }

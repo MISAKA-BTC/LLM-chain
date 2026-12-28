@@ -1,6 +1,8 @@
 //! Current-prefix money derivation and the same native checkpoint's settlement
 //! writer. A persisted pass, caller boolean or arbitrary provider trait cannot
 //! create the authenticated P/service/liability replay session.
+pub(super) mod settlement;
+
 use super::*;
 use crate::tx::Transaction;
 use crate::{
@@ -86,7 +88,7 @@ impl PalwSettlementObligationV1 {
 /// Service/worker/burn identity is independent of which funding account pays
 /// it. Refund tranches instead bind the original actual coin and previous
 /// refunded quantity. No caller-chosen settlement-row ordinal resets the once.
-fn obligation(row: &AssignmentFundingRow, due: &AssignmentAuthorizedDueV2) -> Result<PalwSettlementObligationV1, PalwStateV2Error> {
+pub(super) fn obligation(row: &AssignmentFundingRow, due: &AssignmentAuthorizedDueV2) -> Result<PalwSettlementObligationV1, PalwStateV2Error> {
     use AssignmentSettlementLegV2 as L;
     let (leg, subject, ordinal) = match due.kind {
         L::WorkerPayment => (

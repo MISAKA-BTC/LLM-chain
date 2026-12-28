@@ -121,7 +121,9 @@ impl Inventory {
             file.try_lock_shared().map_err(io::Error::from)?
         }
         regular(&self.plan)?;
-        if digest(&bounded_file(&self.plan)?) != self.hash {
+        let raw = bounded_file(&self.plan)?;
+        let hash = if self.lanes.is_empty() { digest(&raw) } else { booking::hash(&self.plan, &raw)? };
+        if hash != self.hash {
             return Err(refuse("delivery scope or plan changed"));
         }
         let mut data = vec![0; PREFIX + self.transfers.len() * SLOT];
@@ -146,14 +148,15 @@ impl Inventory {
         self.advance_floor(&data)?;
         Ok((file, data))
     }
-    fn report(&self, target: DeliveryTarget, data: &[u8]) -> io::Result<DeliveryUsage> {
-        let job = target.job();
-        let binding = target.binding();
+    fn report(&self, job: String, binding: [u8; 32], data: &[u8]) -> io::Result<DeliveryUsage> {
         let mut charged = 0u64;
         let mut unused = 0u64;
         let mut wire = 0u128;
         let mut slots = vec![];
         for (i, t) in self.transfers.iter().enumerate().filter(|(_, t)| t.job == job) {
+            if !self.lanes.is_empty() && self.lanes[i] != self.lane {
+                continue;
+            }
             let count = uses(data, i);
             let off = PREFIX + i * SLOT;
             if count > 0 {
@@ -201,16 +204,42 @@ enum Observation {
 }
 
 impl DeliveryRun {
+    /// The retained digest covers all counters in the shared inventory.
+    pub fn resume(path: &Path, expected: &str) -> io::Result<(Report, Self)> {
+        let (report, run) = Self::open(path, false, false, false)?;
+        let run = run.ok_or_else(|| refuse("insufficient or unknown delivery capacity"))?;
+        run.check_usage(expected)?;
+        Ok((report, run))
+    }
+    pub fn check_usage(&self, expected: &str) -> io::Result<()> {
+        let (_lock, data) = self.0.read_spent(false)?;
+        if faster_hex::hex_string(&digest(&data)) != expected {
+            return Err(refuse("delivery usage differs from the saved checkpoint"));
+        }
+        Ok(())
+    }
+    pub fn observe_usage(&self, target: DeliveryTarget) -> io::Result<DeliveryUsage> {
+        self.snapshot(target, Observation::Inspect)
+    }
     /// Never create a usage directory, acquire a transfer slot or refill a
     /// budget during a status read. Slot indices identify rows without paths.
     pub fn inspect(path: &Path, target: DeliveryTarget) -> io::Result<DeliveryUsage> {
-        let (_, run) = Self::open(path, OpenMode::Inspect)?;
+        let (_, run) = Self::open(path, false, false, false)?;
         run.ok_or_else(|| refuse("original inventory lacks capacity bounds"))?.snapshot(target, Observation::Inspect)
     }
     fn snapshot(&self, target: DeliveryTarget, observation: Observation) -> io::Result<DeliveryUsage> {
         let inv = &self.0;
         let (_guard, data) = inv.read_spent(!matches!(observation, Observation::Inspect))?;
-        let mut report = inv.report(target, &data)?;
+        let slot = (target.job(), target.binding());
+        #[cfg(unix)]
+        let slot = match target {
+            DeliveryTarget::Artifact(network, class, root, _) => self.asset_slot(network, class, root)?.unwrap_or(slot),
+            DeliveryTarget::Evidence(..) if !inv.lanes.is_empty() => {
+                return Err(refuse("resident schedule requires the selected artifact"));
+            }
+            _ => slot,
+        };
+        let mut report = inv.report(slot.0, slot.1, &data)?;
         report.validated_fetch_observed = self
             .marker(target, &report, "verified-fetch-v1", 0, matches!(observation, Observation::Fetch).then_some(&[][..]))?
             .is_some();
@@ -238,10 +267,21 @@ impl DeliveryRun {
         write: Option<&[u8]>,
     ) -> io::Result<Option<Vec<u8>>> {
         let inv = &self.0;
-        let path = inv.directory.join(format!("{name}-{}", report.binding_digest));
+        // Resident rows share one execution binding, but verified reads
+        // belong to one producer or reader and one optional kernel pin.
+        let suffix = if inv.lanes.is_empty() {
+            String::new()
+        } else {
+            format!("-{}-{}", inv.lane, faster_hex::hex_string(&target.binding()))
+        };
+        let path = inv.directory.join(format!("{name}-{}{suffix}", report.binding_digest));
         let mut receipt = name.as_bytes().to_vec();
         receipt.extend_from_slice(&inv.hash);
         receipt.extend_from_slice(&target.binding());
+        if !inv.lanes.is_empty() {
+            receipt.extend_from_slice(report.binding_digest.as_bytes());
+            receipt.extend_from_slice(&inv.lane.to_le_bytes());
+        }
         let prefix = receipt.len();
         for slot in &report.slots {
             receipt.extend_from_slice(&slot.charged.to_le_bytes());
