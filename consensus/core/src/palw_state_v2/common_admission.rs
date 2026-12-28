@@ -832,6 +832,39 @@ impl PalwChainStateV2 {
         self.kernel_route.as_ref()?.aux_row(TABLE, &[OPENING_PREFIX, model.as_byte_slice()].concat())
     }
 
+    /// Read the historical effective opening, not the currently live vote.
+    /// ACTIVE records either the direct YES or the later registration that
+    /// installed its market. A new generation cannot impersonate the first.
+    pub(crate) fn first_exec_selected_opening(&self, model: Hash64) -> Option<(u64, Hash64, Hash64, Hash64)> {
+        let route = self.kernel_route.as_ref()?;
+        let position = self.first_lead_market_position(model)?;
+        let (head, last): (Hash64, u64) = route.aux_row(TABLE, OPENING_HEAD)?;
+        let opened: Hash64 = self.admission_index(super::moe3_migration::ACTIVE, model)?;
+        if position > last || (position == last) != (opened == head)
+            || self.model_market(&model).is_some() || self.moe3_legacy_market_pending(model)
+            || route.aux.contains_key(&(TABLE, retirement_key(super::moe3_migration::HISTORICAL, model)))
+            || route.aux.contains_key(&(TABLE, key(b'z', &model.as_bytes())))
+        {
+            return None;
+        }
+        self.moe3_market(model)?.effective_reserve().ok()?;
+        let decision = if self.common_admission_decision(opened).is_some_and(|v| v.proposal.model == model) {
+            opened
+        } else {
+            route.aux_row(TABLE, &key(b'v', &model.as_bytes()))?
+        };
+        let vote = self.common_admission_decision(decision)?;
+        let class = self.class(&model)?;
+        if !vote.yes || self.first_exec_proposal(model, vote.anchor) != Some((vote.proposal, Some(decision)))
+            || class.artifact_root != vote.proposal.artifact_root || class.registered_daa >= vote.proposal.deadline_exclusive
+            || (vote.proposal.readout.final_norm == u16::MAX && decision != opened)
+            || route.aux_row::<Hash64>(TABLE, &key(b'o', &model.as_bytes())) == Some(decision)
+        {
+            return None;
+        }
+        Some((position, vote.anchor, decision, opened))
+    }
+
     /// Recovery only. The live YES chain can bypass an earlier conflicted
     /// opening. Scan retained ballots once for all models, never once per
     /// allocation. These ranks can corroborate a listing, never create one.

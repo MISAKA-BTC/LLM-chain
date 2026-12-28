@@ -837,6 +837,7 @@ fn first_exec_restores_the_first_market_rank_across_conflict_reapproval_and_stop
     assert_eq!(rank(&b.state), Some(7));
     assert_eq!(b.state.bond_budget().unwrap().models, original);
 
+    assert_eq!(b.state.first_exec_selected_opening(model), Some((0, opening.block, ballot.block, ballot.block)));
     // A current YES or market row alone cannot replace the opening evidence.
     for id in [
         key(b'l', &proposal.proposal_id.as_bytes()),
@@ -847,6 +848,7 @@ fn first_exec_restores_the_first_market_rank_across_conflict_reapproval_and_stop
         let mut lost = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
         lost.write_kernel_row(TABLE, id, None).unwrap();
         assert_eq!(rank(&lost.state), None);
+        assert_eq!(lost.state.first_exec_selected_opening(model), None);
     }
     let mut genesis = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
     genesis.write_kernel_row_encoded_v1(TABLE, &key(b'z', &model.as_bytes()), Some(&artifact_root)).unwrap();
@@ -996,7 +998,23 @@ fn first_exec_selected_ledger_funds_and_reverses_mad2_yes_no_and_expiry() {
     assert_eq!(assigned["models"][0]["fundedSompi"], 5);
     assert_eq!(assigned["models"][0]["status"], "waitingForJointReady");
     assert_eq!(assigned["models"][0]["budgetReady"], false);
-    assert_eq!(pool(&fold(&yes, ctx(12, end, 6), None)), assigned);
+    let measurement = &assigned["models"][0]["measurement"];
+    assert_eq!(measurement["A"]["block"], last(7).block.to_string());
+    assert_eq!(measurement["A"]["proposalBlock"], opening.block.to_string());
+    assert_eq!(measurement["A"]["marketPosition"], 0);
+    assert_eq!(measurement["A"]["blueScore"], 5);
+    assert!(measurement["P"].is_null() && measurement["J"].is_null());
+    // A new block at the same DAA is not the YES. Without its header
+    // retain the opening identity but do not borrow the new tip's clock.
+    let later = fold(&yes, ctx(12, end - 1, 6), None);
+    let pruned = pool(&later);
+    assert_eq!(pruned["models"][0]["measurement"]["A"]["block"], last(7).block.to_string());
+    assert!(pruned["models"][0]["measurement"]["A"]["blueScore"].is_null());
+    let recovered = crate::palw_user_status_v1::palw_model_allocation_with_history_v1(
+        &later, &params, None, end - 1, None, |id| (id == last(7).block).then_some((end - 1, 5)), |_, _, _| None,
+    ).unwrap();
+    assert_eq!(recovered["firstExecPool"], assigned);
+    assert_eq!(pool(&fold(&later, ctx(17, end, 7), None)), pruned);
 
     // A YES for a new registration has no listing to consume the plan.
     // It survives the decision block but cannot reset the original deadline.
