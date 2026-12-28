@@ -3,7 +3,7 @@
 //! non-coinbase input, not to its transaction or its signed spending terms.
 use super::super::{CandidateGuard, action_id, action_journal, check_role_source, handover_votes};
 use super::{PacketCost, Policy, SourceClass, digest, reservation};
-use crate::palw_tb1_holder::successor_exchange::fast_cycle::{JobPacket, LeasePacket, Pending};
+use crate::palw_tb1_holder::successor_exchange::fast_cycle::{JobPacket, LeasePacket, Pending, uses_intake_clock};
 use kaspa_consensus_core::{
     Hash64,
     api::ConsensusApi,
@@ -130,7 +130,7 @@ impl Policy {
         cap: u64,
         unsigned: &Transaction,
     ) -> io::Result<Vec<u8>> {
-        let height_independent = packet.height_independent(CandidateGuard::uses_intake_clock(config), class, entry);
+        let height_independent = packet.height_independent(uses_intake_clock(&config.params), class, entry);
         let encode = |v2| packet.encode(config, worker, point, entry, cap, unsigned, v2);
         let prior = self.reservations.get(&action);
         if !height_independent || prior.is_some() {
@@ -348,8 +348,10 @@ mod tests {
         // The V3 lease keeps a V2 Job. Only ordinary, non-coinbase
         // carriers can move confirmation score on the replacement branch.
         let mut params = kaspa_consensus_core::config::params::palw_t12_shipped_params();
+        params.palw_resident_service_v3 = Some(u64::MAX);
+        assert!(!uses_intake_clock(&params));
         params.palw_resident_service_v3 = Some(100);
-        let candidate_clock = CandidateGuard::uses_intake_clock(&Config::new(params));
+        let candidate_clock = uses_intake_clock(&params);
         lease_row.lease.version = CycleLeaseV1::RESIDENT;
         for packet in [ResidentPacket::Lease(&lease_row), ResidentPacket::Job(&job_row)] {
             assert!(packet.height_independent(candidate_clock, SourceClass::SpendableNative, &coin));

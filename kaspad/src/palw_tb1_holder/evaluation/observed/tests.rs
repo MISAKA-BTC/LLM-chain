@@ -73,28 +73,30 @@ fn history_fallback_requires_the_exact_missing_id_and_an_intact_body() {
     }
 }
 
+#[derive(Default)]
+struct View {
+    tip: AtomicU64,
+    generation: AtomicU64,
+    epoch: AtomicU64,
+    import_unstable: std::sync::atomic::AtomicBool,
+}
+impl ConsensusApi for View {
+    fn is_consensus_in_transitional_ibd_state(&self) -> bool {
+        false
+    }
+    fn get_sink(&self) -> Hash64 {
+        Hash64::from_u64_word(self.tip.load(SeqCst))
+    }
+    fn pruning_import_status(&self) -> Result<(PruningImportSessionStateV1, bool), PruningImportError> {
+        Ok((PruningImportSessionStateV1 { epoch: self.epoch.load(SeqCst), ..Default::default() }, !self.import_unstable.load(SeqCst)))
+    }
+    fn palw_producer_read_generation_v1(&self) -> Option<u64> {
+        Some(self.generation.load(SeqCst))
+    }
+}
+
 #[test]
 fn publication_change_invalidates_observed_absent_and_failed_reads() {
-    #[derive(Default)]
-    struct View {
-        tip: AtomicU64,
-        generation: AtomicU64,
-        epoch: AtomicU64,
-    }
-    impl ConsensusApi for View {
-        fn is_consensus_in_transitional_ibd_state(&self) -> bool {
-            false
-        }
-        fn get_sink(&self) -> Hash64 {
-            Hash64::from_u64_word(self.tip.load(SeqCst))
-        }
-        fn pruning_import_status(&self) -> Result<(PruningImportSessionStateV1, bool), PruningImportError> {
-            Ok((PruningImportSessionStateV1 { epoch: self.epoch.load(SeqCst), ..Default::default() }, true))
-        }
-        fn palw_producer_read_generation_v1(&self) -> Option<u64> {
-            Some(self.generation.load(SeqCst))
-        }
-    }
     let view = View::default();
     assert_eq!(selected(&view, view.get_sink(), || Ok(None::<Hash64>)).unwrap(), None);
     for field in [&view.tip, &view.generation, &view.epoch] {
@@ -118,4 +120,50 @@ fn unpublished_view_never_counts_as_no_approval() {
     }
     let result = selected(&MissingGeneration, Hash64::default(), || -> io::Result<()> { panic!("unpublished history read") });
     assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+}
+
+#[test]
+fn only_a_wait_inside_an_unchanged_evaluation_view_can_check_the_pending_slot() {
+    let view = View::default();
+    let waiting = || Err::<Hash64, _>(io::Error::from(io::ErrorKind::WouldBlock));
+    let ready = Publication::capture(&view, view.get_sink()).unwrap();
+    assert_eq!(ready.poll(&view, waiting).unwrap(), None);
+    assert_eq!(ready.poll(&view, || Ok(42)).unwrap(), Some(42));
+    let damaged = ready.poll(&view, || Err::<(), _>(invalid("damaged record")));
+    assert_eq!(damaged.unwrap_err().kind(), io::ErrorKind::InvalidData);
+    for field in [&view.tip, &view.generation, &view.epoch] {
+        let before = Publication::capture(&view, view.get_sink()).unwrap();
+        let stale = before.poll(&view, || {
+            field.fetch_add(1, SeqCst);
+            waiting()
+        });
+        assert_eq!(stale.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(!before.can_launch(&view, || true));
+        assert_eq!(before.poll::<()>(&view, || panic!("obsolete read")).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    }
+}
+
+#[test]
+fn replay_handoff_rechecks_stability_and_instance_after_releasing_the_session() {
+    let view = View::default();
+    let tip = view.get_sink();
+    let request = Publication::capture(&view, tip).unwrap();
+    assert!(request.can_launch(&view, || true));
+    assert!(!request.can_launch(&view, || false));
+    let checks = AtomicU64::new(0);
+    assert!(!request.can_launch(&view, || checks.fetch_add(1, SeqCst) == 0));
+    assert_eq!(checks.load(SeqCst), 2);
+    view.import_unstable.store(true, SeqCst);
+    assert!(!request.can_launch(&view, || true));
+    assert_eq!(Publication::capture(&view, tip).err().unwrap().kind(), io::ErrorKind::WouldBlock);
+    view.import_unstable.store(false, SeqCst);
+    view.epoch.fetch_add(1, SeqCst);
+    assert!(!request.can_launch(&view, || true));
+    let renewed = Publication::capture(&view, tip).unwrap();
+    assert!(renewed.can_launch(&view, || true));
+    view.tip.fetch_add(1, SeqCst);
+    view.generation.fetch_add(1, SeqCst);
+    view.tip.fetch_sub(1, SeqCst);
+    assert_eq!(view.get_sink(), tip);
+    assert!(!renewed.can_launch(&view, || true));
 }

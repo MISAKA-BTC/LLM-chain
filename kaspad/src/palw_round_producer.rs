@@ -236,6 +236,17 @@ impl PalwRoundProducerService {
                 continue;
             }
             let realtime = active_daa.is_some();
+            // Before a configured cut the old ticket scan is still legal.
+            // Its physical header can remain below the cut even as the
+            // candidate DAA advances at the very same selected parent.
+            let legacy = if let Some(daa) = observed.filter(|_| !realtime) {
+                let Ok(generation) = session.with_consensus_api_v1(|api| self.selected_generation(api, tip, daa)) else {
+                    continue;
+                };
+                Some(LegacyScan { tip, daa, generation })
+            } else {
+                None
+            };
             // Sample after the peer, IBD and selected-parent checks. Those
             // reads can span the boundary of a one-second entitlement.
             let sampled = std::time::Instant::now();
@@ -286,6 +297,9 @@ impl PalwRoundProducerService {
                 }
             };
             for round in rounds {
+                // A pre-cut scan can restart after an intervening publication.
+                // Never revisit its completed prefix or a prior journal entry.
+                if legacy.is_some() && round <= last_round { continue; }
                 let reads = dispatch.reads();
                 let wake = dispatch.wake();
                 let probe = |outcome: &'static str, empty_generation: Option<u64>, observation| {
@@ -339,11 +353,24 @@ impl PalwRoundProducerService {
                         }
                     }
                 } else {
-                    if session.async_get_sink().await != tip {
-                        dispatch.observe_parent(None, &mut recent);
-                        break;
-                    }
-                    (session.palw_round_view_v1(round), None, None)
+                    let view = if let Some(scan) = legacy {
+                        let Ok(view) = session.with_consensus_api_v1(|api| scan.read(
+                            || self.selected_generation(api, scan.tip, scan.daa),
+                            || api.palw_round_view_for_candidate_v1(scan.tip, scan.daa, round),
+                        )) else {
+                            polled_tip = None;
+                            polled_round = 0;
+                            break;
+                        };
+                        view
+                    } else {
+                        if session.async_get_sink().await != tip {
+                            dispatch.observe_parent(None, &mut recent);
+                            break;
+                        }
+                        session.palw_round_view_v1(round)
+                    };
+                    (view, None, None)
                 };
                 let Some(view) = view else {
                     if realtime {
@@ -381,9 +408,13 @@ impl PalwRoundProducerService {
                     trace!("[{PALW_ROUND_PRODUCER}] round {round}: selected plan mismatch");
                     continue;
                 }
-                if !realtime { last_round = round; }
                 let result = self.produce(&session, key, bond, network_domain, round, permit, view.scheduled.as_ref(),
-                    unsigned.map(|(daa, end, publication)| (daa, end, publication, &mut recent))).await;
+                    unsigned.map(|(daa, end, publication)| (daa, end, publication, &mut recent)), legacy).await;
+                if !realtime && !finish_legacy_scan(round, &result, &mut last_round) {
+                    polled_tip = None;
+                    polled_round = 0;
+                    break;
+                }
                 if realtime {
                     let outcome = dispatch.finish(&result, arrivals, &mut recent, &mut last_round);
                     let empty_generation = unsigned.and_then(|(_, _, publication)| {
@@ -486,6 +517,7 @@ impl PalwRoundProducerService {
         permit: &kaspa_consensus_core::palw_execution_lane_v1::PalwExecPermitV1,
         scheduled: Option<&kaspa_consensus_core::palw_state_v2::exec_carrier::PlannedPermit>,
         poll: Option<(u64, std::time::Instant, realtime::Publication, &mut realtime::Recent)>,
+        legacy: Option<LegacyScan>,
     ) -> Result<Production, String> {
         // One monotonic budget covers the view lookup, every template
         // attempt, nonce search and publication queue. It can only stop work.
@@ -502,6 +534,9 @@ impl PalwRoundProducerService {
         // within this slot. Never translate an error from the journal,
         // signing or submission into an unsigned outcome.
         let interrupted = || {
+            if let Some(scan) = legacy {
+                return scan.check(session.with_consensus_api_v1(|api| self.selected_generation(api, scan.tip, scan.daa))).err();
+            }
             let (daa, end, publication, tip) = unsigned?;
             publication.recheck(
                 || self.check_current_round(round, end).is_ok(),
@@ -515,8 +550,8 @@ impl PalwRoundProducerService {
             // TX/SLICE journal without advancing the round journal.
             check_scheduled_round(journal, round, plan.slot)?;
         }
-        let read = match unsigned {
-            Some((_, _, _, parent)) => session.palw_checked_bond_payout_v2(parent, bond),
+        let read = match unsigned.map(|(_, _, _, parent)| parent).or_else(|| legacy.map(|scan| scan.tip)) {
+            Some(parent) => session.palw_checked_bond_payout_v2(parent, bond),
             None => Ok(session.palw_bond_payout_payload_v2(bond)),
         };
         let payload = match bond_payout(read, interrupted())? {
@@ -664,7 +699,9 @@ impl PalwRoundProducerService {
         } else { None };
         if let Some(reason) = interrupted() { return Ok(Production::InterruptedUnsigned(reason)); }
         if scheduled.is_none() {
-            let view = session.palw_round_view_v1(round).ok_or("permit view unavailable before signing")?;
+            let view = session.palw_round_view_v1(round);
+            if let Some(reason) = interrupted() { return Ok(Production::InterruptedUnsigned(reason)); }
+            let view = view.ok_or("permit view unavailable before signing")?;
             if view.scheduled.is_some() || !view.permits.contains(permit) || view.used.contains(&permit.index) {
                 return Err("permit or schedule changed before signing".into());
             }
@@ -691,7 +728,7 @@ impl PalwRoundProducerService {
         let original = unsigned.map(|(_, _, publication, _)| publication);
         let current_schedule = |pending: Option<realtime::Publication>| scheduled.map_or(ScheduleCheck::Allowed, |plan| session.with_consensus_api_v1(|api| {
             let allowed = || {
-                let grant = match candidate_daa {
+                let grant = match candidate_daa.or_else(|| legacy.map(|scan| scan.daa)) {
                     Some(daa) => api.palw_round_view_for_candidate_v1(plan.selected_parent, daa, round),
                     None => api.palw_round_view_v1(round),
                 };
@@ -699,6 +736,9 @@ impl PalwRoundProducerService {
                     view.scheduled.as_ref() == Some(plan) && view.permits.contains(permit) && !view.used.contains(&permit.index)
                 )
             };
+            if let Some(scan) = legacy {
+                return scan.grant(plan.selected_parent, || self.selected_generation(api, scan.tip, scan.daa), allowed);
+            }
             if let Some((daa, end, ..)) = unsigned {
                 return ScheduleCheck::realtime(
                     pending,
@@ -721,7 +761,8 @@ impl PalwRoundProducerService {
                 if let Some(reason) = interrupted() { return Err(ReservationError::BeforeWrite(reason)); }
                 let check = current_schedule(original);
                 // This live schedule read can itself span a publication.
-                check.before_write(unsigned.is_some(), interrupted())?;
+                let retry = unsigned.is_some() || (legacy.is_some() && matches!(check, ScheduleCheck::Interrupted(_)));
+                check.before_write(retry, interrupted())?;
                 if let Some(end) = deadline { self.check_current_round(round, end)?; }
                 Ok(())
             };
@@ -736,6 +777,7 @@ impl PalwRoundProducerService {
                 Ok(()) => {}
             }
         } else {
+            if let Some(reason) = interrupted() { return Ok(Production::InterruptedUnsigned(reason)); }
             record_signed_round(journal, round)?;
         }
         // The anchor a v2 envelope signs is the chain block the round block hangs from: the template's own selected parent.
@@ -783,6 +825,8 @@ impl PalwRoundProducerService {
                 if let Some((_, _, _, parent)) = unsigned {
                     submitted = Some(realtime::Submitted::capture(hash, parent, round, &normalized.transactions));
                     if current_schedule(None) != ScheduleCheck::Allowed { return false; }
+                } else if legacy.is_some() && (current_schedule(None) != ScheduleCheck::Allowed || interrupted().is_some()) {
+                    return false;
                 }
                 late = palw_execution_round_v1(kaspa_core::time::unix_now(), self.config.genesis_timestamp_ms) > round;
                 true
@@ -791,7 +835,8 @@ impl PalwRoundProducerService {
             .ok_or_else(|| format!("{}: round block {hash} was not submitted", crate::palw_producer::PALW_PRODUCER_EXITING))?
             .map_err(|e| format!("the chain refused a round block: {e}"))?;
         if !accepted {
-            return Err("realtime EXEC selected view changed before submission".into());
+            let lane = if legacy.is_some() { "pre-cut" } else { "realtime" };
+            return Err(format!("{lane} EXEC selected view changed before submission"));
         }
         if let (Some(cache), Some(entry)) = (recent, submitted) {
             cache.submitted(entry);
@@ -931,6 +976,51 @@ fn check_scheduled_round(path: &std::path::Path, round: u64, slot: u64) -> Resul
     Ok(())
 }
 
+// Only for the pre-cut scan on a node configured for realtime EXEC or
+// a public annex. The original grant and both journals remain mandatory.
+#[derive(Clone, Copy)]
+struct LegacyScan {
+    tip: kaspa_consensus_core::BlockHash,
+    daa: u64,
+    generation: u64,
+}
+
+impl LegacyScan {
+    fn check(self, current: Result<u64, Interrupted>) -> Result<(), Interrupted> {
+        if current? == self.generation { Ok(()) } else { Err(Interrupted::Publication) }
+    }
+
+    fn read<T>(
+        self, mut generation: impl FnMut() -> Result<u64, Interrupted>, read: impl FnOnce() -> T,
+    ) -> Result<T, Interrupted> {
+        self.check(generation())?;
+        let result = read();
+        self.check(generation())?;
+        Ok(result)
+    }
+
+    fn grant(
+        self, parent: kaspa_consensus_core::BlockHash, generation: impl FnMut() -> Result<u64, Interrupted>,
+        read: impl FnOnce() -> Option<bool>,
+    ) -> ScheduleCheck {
+        if self.tip != parent { return ScheduleCheck::Denied; }
+        match self.read(generation, read) {
+            Ok(grant) => ScheduleCheck::classify(grant, true),
+            Err(reason) => ScheduleCheck::Interrupted(reason),
+        }
+    }
+}
+
+// A change before any write must not suppress the first current-round
+// lookup after activation. Never reopen an attempted or uncertain write.
+fn finish_legacy_scan(round: u64, result: &Result<Production, String>, last: &mut u64) -> bool {
+    if matches!(result, Ok(Production::InterruptedUnsigned(_))) {
+        return false;
+    }
+    *last = (*last).max(round);
+    true
+}
+
 // A missing generation or a non-current manager read can also be a
 // transient lock or shutdown. It cannot prove a publication change.
 fn checked_publication(before: u64, after: Option<u64>, current: bool) -> Result<u64, Interrupted> {
@@ -1027,13 +1117,13 @@ impl ScheduleCheck {
         }
     }
 
-    fn before_write(self, realtime: bool, interrupted: Option<Interrupted>) -> Result<(), ReservationError> {
+    fn before_write(self, retry: bool, interrupted: Option<Interrupted>) -> Result<(), ReservationError> {
         // Expiry and changes detected across this read take precedence.
         if let Some(reason) = interrupted { return Err(ReservationError::BeforeWrite(reason)); }
         match self {
             Self::Allowed => Ok(()),
-            Self::MissingView if realtime => Err(ReservationError::BeforeWrite(Interrupted::MissingPermitView)),
-            Self::Interrupted(reason) if realtime => Err(ReservationError::BeforeWrite(reason)),
+            Self::MissingView if retry => Err(ReservationError::BeforeWrite(Interrupted::MissingPermitView)),
+            Self::Interrupted(reason) if retry => Err(ReservationError::BeforeWrite(reason)),
             _ => Err(ReservationError::Closed("SCHEDULE unavailable before reserving the transaction slot".into())),
         }
     }
@@ -1105,6 +1195,65 @@ impl AsyncService for PalwRoundProducerService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pre_cut_ticket_lookup_discards_a_changed_candidate_even_under_the_same_tip() {
+        let tip = kaspa_consensus_core::Hash64::from_u64_word(5);
+        let scan = LegacyScan { tip, daa: 19, generation: 2 };
+        assert_eq!(scan.grant(tip, || Ok(2), || Some(true)), ScheduleCheck::Allowed);
+        assert_eq!(scan.grant(tip, || Ok(2), || Some(false)), ScheduleCheck::Denied);
+        assert_eq!(scan.grant(tip, || Ok(2), || None), ScheduleCheck::MissingView);
+        assert_eq!(scan.grant(Default::default(), || Ok(2), || panic!("foreign plan")), ScheduleCheck::Denied);
+        for (changed, reason) in [
+            (Err(Interrupted::Daa), Interrupted::Daa),
+            (Err(Interrupted::Parent), Interrupted::Parent),
+            (Err(Interrupted::Unavailable), Interrupted::Unavailable),
+            (Ok(3), Interrupted::Publication),
+        ] {
+            assert_eq!(scan.grant(tip, || changed, || panic!("stale scan")), ScheduleCheck::Interrupted(reason));
+            let mut generation = [Ok(2), changed].into_iter();
+            assert_eq!(scan.grant(tip, || generation.next().unwrap(), || Some(true)), ScheduleCheck::Interrupted(reason));
+        }
+    }
+
+    #[test]
+    fn crossing_the_cut_before_reservation_leaves_the_live_round_available() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("round");
+        let tip = kaspa_consensus_core::Hash64::from_u64_word(5);
+        let scan = LegacyScan { tip, daa: 19, generation: 2 };
+        let mut last = 9;
+        let mut daa = [19, 20].into_iter();
+        let check = scan.grant(tip, || {
+            if daa.next() == Some(scan.daa) { Ok(2) } else { Err(Interrupted::Daa) }
+        }, || Some(true));
+        let result = reserve_scheduled_round(&path, 10, 20, || check.before_write(true, None));
+        let Err(ReservationError::BeforeWrite(reason)) = result else { panic!("unexpected reservation") };
+        assert_eq!(reason, Interrupted::Daa);
+        assert!(!finish_legacy_scan(10, &Ok(Production::InterruptedUnsigned(reason)), &mut last));
+        assert_eq!(last, 9);
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+        assert!(realtime::Dispatch::default().poll(tip, 20, 10, last, (1, 0, 0)));
+    }
+
+    #[test]
+    fn crossing_the_cut_after_reservation_cannot_reopen_the_round_or_sign_again() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("round");
+        let tip = kaspa_consensus_core::Hash64::from_u64_word(5);
+        let scan = LegacyScan { tip, daa: 19, generation: 2 };
+        let mut last = 9;
+        reserve_scheduled_round(&path, 10, 20, || scan.grant(tip, || Ok(2), || Some(true)).before_write(false, None)).unwrap();
+        let stale = scan.grant(tip, || Err(Interrupted::Daa), || panic!("cut already crossed"));
+        let error = stale.after_write(None).unwrap_err();
+        assert!(finish_legacy_scan(10, &Err(error), &mut last));
+        assert_eq!(last, 10);
+        assert!(!realtime::Dispatch::default().poll(tip, 20, 10, last, (1, 0, 0)));
+        assert_eq!(last_signed_round(&path).unwrap(), 10);
+        assert_eq!(last_global_slot(&path).unwrap(), Some(20));
+        assert!(check_scheduled_round(&path, 10, 21).is_err());
+        assert!(check_scheduled_round(&path, 11, 20).is_err());
+    }
 
     #[test]
     fn payout_read_distinguishes_absence_corruption_and_stale_parent() {

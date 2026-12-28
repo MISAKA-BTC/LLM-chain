@@ -21,7 +21,9 @@ fn read_frame(stream:&mut impl Read)->io::Result<Consent> {
     let mut raw=vec![0u8;n];stream.read_exact(&mut raw)?;borsh::from_slice(&raw)
 }
 impl LeaseSource {
-    pub(super) fn reserve_exchange(&self,lease:Hash64,seat:usize,raw:&[u8])->io::Result<bool> {
+    pub(super) fn reserve_exchange(
+        &self, lease: Hash64, seat: usize, raw: &[u8], recheck: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<bool> {
         let binding=digest(raw);let now=kaspa_core::time::unix_now();
         let mut used=0u16;let mut previous=None;let mut gap=false;
         for i in 0..self.terms.maximum_exchange_attempts_per_peer {
@@ -34,7 +36,11 @@ impl LeaseSource {
         if used==self.terms.maximum_exchange_attempts_per_peer{return Ok(false);}
         let backoff=1000u64.checked_shl(u32::from(used.saturating_sub(1))).unwrap_or(u64::MAX).min(30000);
         if previous.is_some_and(|at|now.checked_sub(at).is_none_or(|elapsed|elapsed<backoff)){return Ok(false);}
-        self.send_record(lease, seat, used).retain(&self.root, &borsh::to_vec(&(binding, now))?)?;
+        // The journal scan can outlive this candidate. A failed check
+        // before the debit costs no attempt. Never refund a durable row.
+        let record = borsh::to_vec(&(binding, now))?;
+        recheck()?;
+        self.send_record(lease, seat, used).retain(&self.root, &record)?;
         Ok(true)
     }
     pub fn poll(&mut self,native:&dyn ConsensusApi,params:&Params,tip:Hash64,epoch:u64,
@@ -141,7 +147,7 @@ impl LeaseSource {
             }
             self.dials.preflight(lane)?;
             let permit = super::super::super::response::Frame::Length { max: MAX_CONSENT, allow_empty: false }.reserve()?;
-            if !self.reserve_exchange(lease, seat, &payload)? { continue; }
+            if !self.reserve_exchange(lease, seat, &payload, || context.recheck(native, tip, epoch))? { continue; }
             context.recheck(native, tip, epoch)?;
             return self.dials.start_reserved((peer, tip, binding), lane, peer.address, timeout, wake.clone(), Some(permit));
         }

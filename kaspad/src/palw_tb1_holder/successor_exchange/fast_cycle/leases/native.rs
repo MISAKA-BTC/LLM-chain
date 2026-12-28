@@ -61,6 +61,18 @@ pub(super) fn within_preparation(lease: &CycleLeaseV1, first_start_ms: u64, proj
     Ok(projected_ms <= lease.phases.absolute(first_start_ms).map_err(bad)?[0])
 }
 
+// Read a child before authorizing legacy consent too when a resident
+// fence can change which version may enter the next block. A previously
+// accepted lease still runs under its original contract.
+pub(super) fn intake_clock(
+    native: &dyn ConsensusApi, params: &Params, tip: Hash64, version: u16,
+) -> io::Result<IntakeClock> {
+    let candidate = CycleLeaseV1::resident_version(version)
+        || (version == CycleLeaseV1::INDEPENDENT && params.is_paid_devnet())
+        || (version == 1 && super::super::has_resident_cut(params));
+    IntakeClock::read(native, tip, candidate)
+}
+
 impl LeaseSource {
     // Only suppress duplicate onboarding. Never authorize a signature or
     // release from a journal row. Re-read the selected receipt on every poll
@@ -87,8 +99,7 @@ impl LeaseSource {
     pub(super) fn draft_native(&mut self,native:&dyn ConsensusApi,params:&Params,tip:Hash64,import:u64,request:certified::Request)
         ->io::Result<Option<(Attempt,Context)>> {
         view::current(native,tip,import)?;
-        let clock = IntakeClock::read(native, tip, CycleLeaseV1::resident_version(self.terms.version)
-            || (params.is_paid_devnet() && self.terms.version == CycleLeaseV1::INDEPENDENT))?;
+        let clock = intake_clock(native, params, tip, self.terms.version)?;
         // A policy outside even its drain window cannot fund or sign an
         // independent lease. Do not require historical sources from it to
         // make progress on other lanes. A reorg re-evaluates this next poll.

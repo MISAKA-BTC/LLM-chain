@@ -2236,16 +2236,20 @@ impl CandidateGuard {
     fn for_resident(packet: &[u8], generation: Option<u64>, config: &Config) -> io::Result<Self> {
         use kaspa_consensus_core::palw_fast_final600::{cycle, offer};
         let candidate_clock = super::fast_cycle::uses_intake_clock(&config.params);
-        let independent = packet.strip_prefix(cycle::LEASE_TAG)
-            .is_some_and(|body| body.starts_with(&cycle::CycleLeaseV1::INDEPENDENT.to_le_bytes())
+        let clock_bound_lease = packet.strip_prefix(cycle::LEASE_TAG).is_some_and(|body| {
+            if body.starts_with(&1u16.to_le_bytes()) {
+                return super::fast_cycle::has_resident_cut(&config.params);
+            }
+            candidate_clock && (body.starts_with(&cycle::CycleLeaseV1::INDEPENDENT.to_le_bytes())
                 || body.starts_with(&cycle::CycleLeaseV1::RESIDENT.to_le_bytes())
-                || body.starts_with(&cycle::CycleLeaseV1::CERTIFIED_SUCCESSOR.to_le_bytes()));
+                || body.starts_with(&cycle::CycleLeaseV1::CERTIFIED_SUCCESSOR.to_le_bytes()))
+        });
         // A shared capacity or KEY reservation forces offer_scores to
         // read the child even for a legacy offer. Keep that generation
         // until submission so a reorg cannot release an obsolete hold.
         let protected_offer = config.params.palw_tb1_generation.is_some_and(|r| r.protected_key_intake || r.shared_job_capacity)
             && (packet.starts_with(offer::TAG) || packet.starts_with(offer::REVIEW_TAG));
-        if protected_offer || (candidate_clock && (independent || packet.starts_with(offer::REVIEW_TAG))) {
+        if protected_offer || clock_bound_lease || (candidate_clock && packet.starts_with(offer::REVIEW_TAG)) {
             return generation.map(|n| Self(Some(n))).ok_or_else(|| io::ErrorKind::WouldBlock.into());
         }
         Self::for_packet(packet, generation)
@@ -2405,15 +2409,13 @@ mod tests {
         params.palw_resident_service_v3 = Some(100);
         let resident = Config::new(params);
         let lease = |version: u16| [cycle::LEASE_TAG.as_slice(), &version.to_le_bytes()].concat();
-        for packet in [lease(cycle::CycleLeaseV1::INDEPENDENT), lease(cycle::CycleLeaseV1::RESIDENT), lease(cycle::CycleLeaseV1::CERTIFIED_SUCCESSOR), offer::REVIEW_TAG.to_vec()] {
+        for packet in [lease(1), lease(cycle::CycleLeaseV1::INDEPENDENT), lease(cycle::CycleLeaseV1::RESIDENT), lease(cycle::CycleLeaseV1::CERTIFIED_SUCCESSOR), offer::REVIEW_TAG.to_vec()] {
             assert!(CandidateGuard::for_resident(&packet, None, &legacy).unwrap().check(&Moved).is_ok());
             assert!(CandidateGuard::for_resident(&packet, None, &resident).is_err());
             assert!(CandidateGuard::for_resident(&packet, Some(7), &resident).unwrap().check(&Moved).is_err());
             CandidateGuard::for_resident(&packet, Some(8), &resident).unwrap().check(&Moved).unwrap();
         }
-        for packet in [lease(1), offer::TAG.to_vec()] {
-            CandidateGuard::for_resident(&packet, None, &resident).unwrap().check(&Moved).unwrap();
-        }
+        CandidateGuard::for_resident(offer::TAG, None, &resident).unwrap().check(&Moved).unwrap();
     }
 
     #[test]

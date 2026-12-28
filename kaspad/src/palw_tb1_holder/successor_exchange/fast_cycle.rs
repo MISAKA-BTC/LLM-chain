@@ -16,7 +16,13 @@ pub(super) use leases::LeasePacket;
 /// A future resident cut must be inspected on the child even when its
 /// selected parent is still on an older contract.
 pub(super) fn uses_intake_clock(params: &Params) -> bool {
-    params.is_paid_devnet() || params.palw_resident_service_v3.is_some_and(|at| at != u64::MAX)
+    params.is_paid_devnet() || has_resident_cut(params)
+}
+
+// A scheduled V3 cut closes even a V1 Lease for new intake. This is
+// independent of eligibility for Devnet-only V2 and of V1 journal encoding.
+pub(super) fn has_resident_cut(params: &Params) -> bool {
+    params.palw_resident_service_v3.is_some_and(|at| at != u64::MAX)
 }
 
 mod progress;

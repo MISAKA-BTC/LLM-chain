@@ -113,6 +113,57 @@ fn independent_consent_requires_both_v2_domains_for_the_same_message() {
 }
 
 #[test]
+fn legacy_lease_uses_the_child_at_a_scheduled_resident_fence_and_reopens_on_rollback() {
+    struct Child(Option<u64>, u64);
+    impl ConsensusApi for Child {
+        fn palw_producer_read_generation_v1(&self) -> Option<u64> { self.0 }
+        fn palw_tb1_candidate_clock(&self, _: Hash64) -> io::Result<(u64, u64)> { Ok((110, self.1)) }
+    }
+    let mut params = kaspa_consensus_core::config::params::palw_t12_shipped_params();
+    let tip = Hash64::from_u64_word(8);
+    for disabled in [None, Some(u64::MAX)] {
+        params.palw_resident_service_v3 = disabled;
+        let legacy = native::intake_clock(&Child(None, 51), &params, tip, 1).unwrap();
+        assert_eq!(legacy.scores(tip, 100, 49).unwrap(), (100, 49));
+    }
+    params.palw_resident_service_v3 = Some(50);
+    assert_eq!(native::intake_clock(&Child(None, 49), &params, tip, 1).err().unwrap().kind(), io::ErrorKind::WouldBlock);
+    let before = native::intake_clock(&Child(Some(1), 49), &params, tip, 1).unwrap();
+    for (generation, candidate, allowed) in [(1, 49, true), (2, 50, false), (3, 54, false), (4, 49, true)] {
+        let api = Child(Some(generation), candidate);
+        let live = native::intake_clock(&api, &params, tip, 1).unwrap();
+        let (blue, daa) = live.scores(tip, 100, 49).unwrap();
+        assert_eq!((blue, daa), (110, candidate));
+        assert_eq!(params.admits_new_cycle_version(1, daa), allowed);
+        assert_eq!(before.recheck(&api, Some(49)).is_ok(), generation == 1);
+    }
+}
+
+#[test]
+fn changed_child_during_journal_scan_does_not_spend_the_last_exchange_attempt() {
+    struct Child(u64);
+    impl ConsensusApi for Child {
+        fn palw_producer_read_generation_v1(&self) -> Option<u64> { Some(self.0) }
+        fn palw_tb1_candidate_clock(&self, _: Hash64) -> io::Result<(u64, u64)> { Ok((110, 6)) }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut policy = terms();
+    policy.maximum_exchange_attempts_per_peer = 1;
+    let worker = source(dir.path(), policy.clone());
+    let lease = attempt(&policy, 5).lease.id();
+    let tip = Hash64::from_u64_word(8);
+    let clock = IntakeClock::read(&Child(1), tip, true).unwrap();
+    let err = worker.reserve_exchange(lease, 2, b"consent", || clock.recheck(&Child(2), Some(6))).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+    assert!(!worker.send_record(lease, 2, 0).present(dir.path()).unwrap());
+    let current = IntakeClock::read(&Child(2), tip, true).unwrap();
+    assert!(worker.reserve_exchange(lease, 2, b"consent", || current.recheck(&Child(2), Some(6))).unwrap());
+    assert_eq!(current.recheck(&Child(3), Some(6)).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    let reopened = source(dir.path(), policy);
+    assert!(!reopened.reserve_exchange(lease, 2, b"consent", || panic!("already debited")).unwrap());
+}
+
+#[test]
 fn independent_candidate_controls_both_sides_of_lease_expiry_and_recovery() {
     struct Child(u64);
     impl ConsensusApi for Child {
@@ -625,12 +676,12 @@ fn compact_records_keep_all_seats_and_retry_debits_after_restart() {
         assert!(peer.retain(dir.path(), &[seat + 1]).is_err());
     }
     assert!(worker.send_record(lease, 3, u16::MAX).name.len() <= 255);
-    assert!(worker.reserve_exchange(lease, 3, b"original").unwrap());
+    assert!(worker.reserve_exchange(lease, 3, b"original", || Ok(())).unwrap());
     let resumed = source(dir.path(), policy);
-    assert!(!resumed.reserve_exchange(lease, 3, b"original").unwrap());
-    assert!(resumed.reserve_exchange(lease, 3, b"changed").is_err());
-    assert!(resumed.reserve_exchange(other, 3, b"other").unwrap());
-    assert!(resumed.reserve_exchange(lease, 2, b"original").unwrap());
+    assert!(!resumed.reserve_exchange(lease, 3, b"original", || Ok(())).unwrap());
+    assert!(resumed.reserve_exchange(lease, 3, b"changed", || Ok(())).is_err());
+    assert!(resumed.reserve_exchange(other, 3, b"other", || Ok(())).unwrap());
+    assert!(resumed.reserve_exchange(lease, 2, b"original", || Ok(())).unwrap());
     worker.id = Hash64::from_u64_word(111);
     assert!(!worker.peer_record(lease, 0).present(dir.path()).unwrap());
 }

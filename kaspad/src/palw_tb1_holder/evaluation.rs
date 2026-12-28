@@ -101,6 +101,12 @@ impl Spec {
     }
 }
 
+enum Inspection {
+    Observed(Option<EvaluationProgress>),
+    CheckPending(observed::Publication),
+    CancelPending(io::Error),
+}
+
 pub(super) struct Service {
     spec: Spec,
     prompt: Qf1Prompt,
@@ -157,34 +163,19 @@ impl Service {
         Ok(Some(Arc::new(Self { spec, prompt, key, permit: Default::default() })))
     }
 
-    fn inspect(
-        &self,
-        native: &dyn ConsensusApi,
-        slot: &ResidentReplay,
-        instance: Weak<dyn ConsensusApi>,
-    ) -> io::Result<Option<EvaluationProgress>> {
+    fn inspect(&self, native: &dyn ConsensusApi, slot: &ResidentReplay, instance: Weak<dyn ConsensusApi>) -> io::Result<Inspection> {
         self.permit.lock().map_err(|_| invalid("evaluation permit lock"))?.take();
         let tip = native.get_sink();
-        let (status, _) = native.pruning_import_status().map_err(io::Error::other)?;
-        let generation = native.palw_producer_read_generation_v1();
-        let check = || -> io::Result<()> {
-            current(native, tip, status.epoch)?;
-            if generation != native.palw_producer_read_generation_v1() {
-                return Err(io::ErrorKind::WouldBlock.into());
-            }
-            Ok(())
-        };
-        check()?;
+        let view = observed::Publication::capture(native, tip)?;
         let s = &self.spec;
         let actor = actor_id(&self.key);
-        let Some(state) = native.palw_qf1_evaluation_state(tip, s.original, actor)? else {
-            check()?;
-            return Ok(None);
+        let Some(state) = view.read(native, || native.palw_qf1_evaluation_state(tip, s.original, actor))? else {
+            return Ok(Inspection::Observed(None));
         };
-        if state.qf1_panel_approval_checked(s.original)?.is_some() {
-            let block = observed::approval(native, &state, tip, s.original, actor)?.ok_or(io::ErrorKind::WouldBlock)?;
-            check()?;
-            return Ok(Some(EvaluationProgress::ApprovalAccepted { block }));
+        if view.read(native, || state.qf1_panel_approval_checked(s.original))?.is_some() {
+            let block =
+                view.read(native, || observed::approval(native, &state, tip, s.original, actor))?.ok_or(io::ErrorKind::WouldBlock)?;
+            return Ok(Inspection::Observed(Some(EvaluationProgress::ApprovalAccepted { block })));
         }
         let paths = Qf1WorkerPaths { executable: &s.executable, model: &s.model, runtime_config: &s.runtime_config };
         let worker = EvaluationWorker {
@@ -197,9 +188,15 @@ impl Service {
         };
         let deadline =
             Instant::now().checked_add(Duration::from_millis(s.timeout_ms)).ok_or_else(|| invalid("invalid replay timeout"))?;
-        let progress =
-            worker.poll_selected(native, &state, s.original, &self.prompt, s.max_records, s.max_job_tokens, deadline, None)?;
-        check()?;
+        let progress = match view.poll(native, || {
+            worker.poll_selected(native, &state, s.original, &self.prompt, s.max_records, s.max_job_tokens, deadline, None)
+        }) {
+            Ok(Some(progress)) => progress,
+            Ok(None) => return Ok(Inspection::CheckPending(view)),
+            // A pending request can precede an error at the closing
+            // check. Only touch the child again outside the session.
+            Err(err) => return Ok(Inspection::CancelPending(err)),
+        };
         if let EvaluationProgress::ApprovalMessage(message) = &progress {
             let draw = state.qf1_panel_draw(s.original).ok_or(io::ErrorKind::WouldBlock)?;
             if !state.qf1_evaluation_reply_open(s.original)
@@ -211,7 +208,7 @@ impl Service {
             // This is an unsigned result, scoped to the original receipt and
             // assignment. It cannot authorize a vote after a selected change.
             let record = borsh::to_vec(&(s.genesis, &draw, actor, message))?;
-            check()?;
+            view.check(native)?;
             let dir = s.directory.join(s.original.to_string());
             let name = format!("evaluation-{}.unsigned", Hash64::from_bytes(draw.duty));
             match load(&dir.join(&name), record.len(), true) {
@@ -220,15 +217,13 @@ impl Service {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => retain_once(&dir, &name, &record)?,
                 Err(e) => return Err(e),
             }
-            check()?;
-            if let (Some(role), Some(generation)) = (&s.approval, generation)
-                && role.matches(&draw, actor)
-            {
+            view.check(native)?;
+            if s.approval.as_ref().is_some_and(|role| role.matches(&draw, actor)) {
                 *self.permit.lock().map_err(|_| invalid("evaluation permit lock"))? =
-                    Some(approval::Permit { draw, instance, tip, epoch: status.epoch, generation });
+                    Some(approval::Permit { draw, instance, tip, epoch: view.epoch, generation: view.generation });
             }
         }
-        Ok(Some(progress))
+        Ok(Inspection::Observed(Some(progress)))
     }
 
     pub(super) async fn run(self: Arc<Self>, holder: Arc<HolderService>) {
@@ -247,19 +242,42 @@ impl Service {
             }
             let worker = self.clone();
             let slot = replay.clone();
-            let result = session.spawn_blocking(move |native| worker.inspect(native, &slot, id)).await;
+            let inspected = id.clone();
+            let result = session.spawn_blocking(move |native| worker.inspect(native, &slot, inspected)).await;
             drop(active);
             if holder.shutdown.listener.is_triggered() {
                 break;
             }
             let mut error = None;
             match result {
-                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => (),
+                Ok(Inspection::CancelPending(err)) => {
+                    // Cancel only the staged request. Completed replay data
+                    // remain bound to the original duty and selected ancestry.
+                    let slot = replay.clone();
+                    if tokio::task::spawn_blocking(move || slot.run_pending(|| true)).await.is_err() {
+                        replay = Arc::new(ResidentReplay::default());
+                    }
+                    if err.kind() != io::ErrorKind::WouldBlock {
+                        error = Some(err);
+                    }
+                }
+                Ok(Inspection::CheckPending(view)) => {
                     let slot = replay.clone();
                     let stop = holder.shutdown.listener.clone();
-                    // The session, snapshot and holder mutex have all been
-                    // released. The next poll reopens the entire registration.
-                    match tokio::task::spawn_blocking(move || slot.run_pending(|| stop.is_triggered())).await {
+                    let manager = holder.manager.clone();
+                    // An import, a new publication of the same tip or a DB
+                    // swap can intervene while awaiting the blocking pool.
+                    // Release the temporary API reference before child I/O.
+                    let launch = move || {
+                        let live = id.upgrade().is_some_and(|api| view.can_launch(&*api, || manager.is_current_consensus_v1(&*api)));
+                        if !live {
+                            let _ = slot.run_pending(|| true);
+                            return Ok(false);
+                        }
+                        slot.run_pending(|| stop.is_triggered())
+                    };
+                    match tokio::task::spawn_blocking(launch).await {
                         Ok(Ok(true)) => continue,
                         Ok(Ok(false)) => (),
                         Ok(Err(err)) => error = Some(err),
@@ -270,7 +288,7 @@ impl Service {
                     }
                 }
                 Err(err) => error = Some(err),
-                Ok(progress) => {
+                Ok(Inspection::Observed(progress)) => {
                     if last != progress {
                         let phase = match &progress {
                             Some(EvaluationProgress::ApprovalAccepted { .. }) => "approval included",

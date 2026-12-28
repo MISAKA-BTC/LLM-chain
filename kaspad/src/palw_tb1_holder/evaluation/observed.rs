@@ -48,25 +48,60 @@ fn body(native: &dyn ConsensusApi, id: Hash64) -> io::Result<Block> {
     Ok(block)
 }
 
-// Recheck even absence and errors. A changed snapshot must never authorize
-// another send, or turn a temporary history gap into a permanent failure.
-fn selected<T>(native: &dyn ConsensusApi, tip: Hash64, read: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
-    let generation = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
-    let (status, stable) = native.pruning_import_status().map_err(io::Error::other)?;
-    if !stable {
-        return Err(io::ErrorKind::WouldBlock.into());
+// This view contains no database guard. It can cross the gap between
+// releasing a holder session and launching a queued replay.
+#[derive(Clone, Copy)]
+pub(super) struct Publication {
+    tip: Hash64,
+    pub(super) epoch: u64,
+    pub(super) generation: u64,
+}
+
+impl Publication {
+    pub(super) fn capture(native: &dyn ConsensusApi, tip: Hash64) -> io::Result<Self> {
+        let generation = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
+        let (status, stable) = native.pruning_import_status().map_err(io::Error::other)?;
+        if !stable || status.active.is_some() || status.utxos_started || status.utxos_imported {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let publication = Self { tip, epoch: status.epoch, generation };
+        publication.check(native)?;
+        Ok(publication)
     }
-    let check = || {
-        current(native, tip, status.epoch)?;
-        if native.palw_producer_read_generation_v1() != Some(generation) {
-            return Err(io::Error::from(io::ErrorKind::WouldBlock));
+
+    pub(super) fn check(self, native: &dyn ConsensusApi) -> io::Result<()> {
+        current(native, self.tip, self.epoch)?;
+        if native.palw_producer_read_generation_v1() != Some(self.generation) {
+            return Err(io::ErrorKind::WouldBlock.into());
         }
         Ok(())
-    };
-    check()?;
-    let result = read();
-    check()?;
-    result
+    }
+
+    // Recheck even absence and errors. A changed snapshot must never
+    // authorize another send or make a missing page a permanent failure.
+    pub(super) fn read<T>(self, native: &dyn ConsensusApi, read: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+        self.check(native)?;
+        let result = read();
+        self.check(native)?;
+        result
+    }
+
+    // Only a wait *inside* the replay worker may have staged a command.
+    // Keep waits from the surrounding snapshot checks on the error path.
+    pub(super) fn poll<T>(self, native: &dyn ConsensusApi, read: impl FnOnce() -> io::Result<T>) -> io::Result<Option<T>> {
+        self.read(native, || match read() {
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => Ok(None),
+            result => result.map(Some),
+        })
+    }
+
+    pub(super) fn can_launch(self, native: &dyn ConsensusApi, current_instance: impl Fn() -> bool) -> bool {
+        current_instance() && self.check(native).is_ok() && current_instance()
+    }
+}
+
+fn selected<T>(native: &dyn ConsensusApi, tip: Hash64, read: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    Publication::capture(native, tip)?.read(native, read)
 }
 
 fn check_reference(block: &Block, expected: Moe2AwardReference, context: &[u8]) -> io::Result<()> {
