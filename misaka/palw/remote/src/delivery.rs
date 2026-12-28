@@ -1,5 +1,8 @@
 //! RFC-0010 §12-10. Local cold-path demand only. No credit, entitlement,
 //! reservation release, or consensus decision follows from these bounds.
+mod runtime;
+pub use runtime::DeliveryRun;
+
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,7 +21,7 @@ pub struct Plan {
     pub limits: Vec<Limit>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Transfer {
     pub job: String,
