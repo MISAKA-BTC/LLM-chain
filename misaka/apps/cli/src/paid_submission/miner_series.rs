@@ -56,6 +56,51 @@ impl SeriesAssignment {
     }
 }
 
+/// A quote must not treat a different branch's successor as the miner's
+/// current job. Neither this probe nor capacity inspection may create a pin.
+pub(super) enum QuotedAssignment {
+    Current(Option<Hash64>),
+    Detached(Hash64),
+}
+
+impl SeriesAssignment {
+    pub(super) fn quote_assignment(
+        self, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2, genesis: Hash64,
+        index: usize, prior: &[Option<AssignmentPin>], directory: &Path, pin: Option<&AssignmentPin>,
+    ) -> Result<QuotedAssignment, crate::CliError> {
+        let selector = match self.resolve(index, prior) {
+            Ok(selector) => selector,
+            Err(_) if matches!(self, Self::Prior { successor_of_job } if successor_of_job < index) => {
+                return Ok(match pin {
+                    Some(pin) => QuotedAssignment::Detached(pin.assignment),
+                    None => QuotedAssignment::Current(None),
+                });
+            }
+            Err(e) => return Err(e),
+        };
+        let registration = directory.join("registration.json");
+        if pin.is_some() || selector.recorded_successor(genesis, &registration)?.is_some() {
+            let (id, selected) = award_receipts::retained_assignment(state, genesis, selector, &registration, pin)?;
+            return Ok(if selected { QuotedAssignment::Current(Some(id)) } else { QuotedAssignment::Detached(id) });
+        }
+        let selected = match selector {
+            Assignment::Exact(id) => Some(id),
+            Assignment::Successor { successor_of } => {
+                if registration.try_exists().map_err(error)? {
+                    return Err(error("saved series registration lacks its successor binding"));
+                }
+                let Some([id, authority, _]) = state.tb1_cohort_successor(successor_of).map_err(error)?
+                    else { return Ok(QuotedAssignment::Current(None)) };
+                if state.tb1_cohort_authority(id).map_err(error)? != Some(authority) {
+                    return Err(error("quoted successor and assignment authority disagree"));
+                }
+                Some(id)
+            }
+        };
+        Ok(QuotedAssignment::Current(selected))
+    }
+}
+
 // Only the versioned overlap authority and independently named
 // assignments allow a later job to start before an unsigned paused one.
 // Legacy serial grants and successor chains retain manifest order.
@@ -473,6 +518,19 @@ fn reserve_job_inputs(
 mod award_receipts;
 pub(super) mod selected_miss;
 
+/// Use the same local authority check in the running miner and in the
+/// read-only reward inspection. A standalone miner has no series sidecar.
+pub(super) fn registration_binding(
+    state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2, genesis: Hash64,
+    selector: Assignment, registration: &Path, guarded: bool,
+) -> Result<(Hash64, bool), crate::CliError> {
+    let pin = if guarded {
+        let directory = registration.parent().ok_or_else(|| error("registration lacks a series directory"))?;
+        JobGuard::recorded_assignment(directory, genesis)?
+    } else { None };
+    award_receipts::retained_assignment(state, genesis, selector, registration, pin.as_ref())
+}
+
 /// Read the same successor record as Assignment::resolve without creating it.
 /// Every retained pin, including a job with no Original, is checked before it
 /// can be used as the predecessor of another job.
@@ -480,26 +538,8 @@ fn checked_assignment(
     state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2, genesis: Hash64,
     selector: Assignment, registration: &Path, pin: Option<&AssignmentPin>,
 ) -> Result<Hash64, crate::CliError> {
-    let assignment = match selector {
-        Assignment::Exact(id) => id,
-        Assignment::Successor { successor_of } => {
-            let Some([id, authority, _]) = state.tb1_cohort_successor(successor_of).map_err(error)? else {
-                return Err(error("recorded successor absent on selected branch"));
-            };
-            let name = blake2b_simd::blake2b(b"registration.json").to_hex();
-            let path = registration.with_file_name(format!(".palw-successor-{name}.json"));
-            let saved = signing_journal::read::<serde_json::Value>(&path, 1024)?;
-            if saved != Some(serde_json::json!({"genesis":genesis,"predecessor":successor_of,"assignment":id,"authority":authority}))
-                || state.tb1_cohort_authority(id).map_err(error)? != Some(authority)
-            {
-                return Err(error("retained successor differs from selected assignment or authority"));
-            }
-            id
-        }
-    };
-    if let Some(pin) = pin {
-        check_assignment_pin(pin, assignment, state.tb1_cohort_authority(assignment).map_err(error)?)?;
-    }
+    let (assignment, selected) = award_receipts::retained_assignment(state, genesis, selector, registration, pin)?;
+    if !selected { return Err(error("retained assignment is not on the selected branch")); }
     Ok(assignment)
 }
 
@@ -685,13 +725,22 @@ pub(crate) async fn run(
         for (index,(selector,_,inputs,_,guard)) in pending.iter().enumerate() {
             let directory=root.join(selector.directory_name());
             let retained=JobGuard::recorded_assignment(&directory,series.genesis)?;
-            let resolved=match selector.resolve(index,&prior) {
-                Ok(Assignment::Exact(id))=>Some(id),
-                Ok(Assignment::Successor{successor_of})=>view.state.tb1_cohort_successor(successor_of).map_err(error)?.map(|r|r[0]),
-                Err(_)=>None,
+            let (resolved, detached) = match selector.quote_assignment(
+                &view.state, series.genesis, index, &prior, &directory, retained.as_ref(),
+            )? {
+                QuotedAssignment::Current(id) => (id, None),
+                QuotedAssignment::Detached(id) => (None, Some(id)),
             };
-            let prerequisites=match guard {Some(g)=>g.prerequisites(&node,&view,&head,resolved,false).await?.1,None=>serde_json::Value::Null};
-            let registration_quote=if directory.join("registration.json").try_exists().map_err(error)? {
+            let prerequisites=match guard {
+                Some(g) if detached.is_none()=>g.prerequisites(&node,&view,&head,resolved,false).await?.1,
+                _=>serde_json::Value::Null,
+            };
+            let signed = directory.join("registration.json").try_exists().map_err(error)?;
+            let registration_quote=if let Some(id) = detached {
+                serde_json::json!({"status":if signed {"retained-registration-requires-normal-resume"} else {"awaiting-selected-allocation"},
+                    "retainedAssignment":id,"reason":"assignment-detached","resumeCondition":"reselect-recorded-successor",
+                    "freshSignatureAllowed":false})
+            } else if signed {
                 serde_json::json!({"status":"retained-registration-requires-normal-resume","freshSignatureAllowed":false})
             } else {follow_on::registration_quote(&node,&view,&head,resolved,inputs).await?};
             if let Some(review)=&mut ordinary {review.observe(&node,&view,&head,inputs,&registration_quote).await?;}
@@ -699,7 +748,7 @@ pub(crate) async fn run(
                 "retainedAssignment":retained.as_ref().map(|pin|pin.assignment),"prerequisites":prerequisites,"slot":inputs.intent.slot(),
                 "funding":quoted_funding[index],"deadlineExclusiveDaa":inputs.intent.deadline(),
                 "registrationQuote":registration_quote}));
-            prior.push(retained);
+            prior.push(retained.filter(|_| detached.is_none()));
         }
         let capacity=match series_capacity {
             Some(capacity)=>capacity.evaluate(&node,&view,&head,None).await?.report,
@@ -968,6 +1017,29 @@ pub(crate) async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capacity_quote_cannot_substitute_a_successor_or_pin_it_before_mining() {
+        let tmp = tempfile::tempdir().unwrap();
+        let directory = tmp.path();
+        let state = kaspa_consensus_core::palw_state_v2::PalwChainStateV2::genesis();
+        let h = Hash64::from_u64_word;
+        let selector = SeriesAssignment::Selected(Assignment::Successor { successor_of:h(2) });
+        let quote = || selector.quote_assignment(&state, h(1), 0, &[], directory, None);
+        assert!(matches!(quote().unwrap(), QuotedAssignment::Current(None)));
+        assert_eq!(std::fs::read_dir(directory).unwrap().count(), 0);
+        std::fs::write(directory.join("registration.json"), b"signed").unwrap();
+        assert!(quote().is_err());
+        let name = blake2b_simd::blake2b(b"registration.json").to_hex();
+        let binding = directory.join(format!(".palw-successor-{name}.json"));
+        let bytes = serde_json::json!({"genesis":h(1),"predecessor":h(2),"assignment":h(3),"authority":h(4)}).to_string();
+        std::fs::write(&binding, &bytes).unwrap();
+        assert!(matches!(quote().unwrap(), QuotedAssignment::Detached(id) if id == h(3)));
+        let next = SeriesAssignment::Prior { successor_of_job:0 };
+        assert!(matches!(next.quote_assignment(&state, h(1), 1, &[None], directory, None).unwrap(),
+            QuotedAssignment::Current(None)));
+        assert_eq!(std::fs::read_to_string(&binding).unwrap(), bytes);
+    }
 
     #[test]
     fn series_pin_checks_the_consumed_bytes_and_preserves_unpinned_cli() {

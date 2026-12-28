@@ -2231,7 +2231,7 @@ async fn mine_authorized_assignment(
             if worker_sink(&node).await? != tip { continue; }
         }
         last_view = Some(observed.clone());
-        let Some(assignment) = selector.resolve(&view.state, node.params.genesis.hash, registration_output)? else {
+        let Some(assignment) = selector.resolve_retained(&view.state, node.params.genesis.hash, registration_output)? else {
             if let Some(saved) = selector.recorded_successor(node.params.genesis.hash, registration_output)? {
                 let path = registration_resume::journal_path(registration_output, node.params.genesis.hash, saved,
                     mine_request, &registration_bytes, &miner_bytes, signer_bytes.as_deref(), shared_exec)?;
@@ -2239,7 +2239,7 @@ async fn mine_authorized_assignment(
                     if let Some((_, seen, _)) = series.take() && !seen.insert(saved) {
                         return Err(error("two miner series entries resolve to the same certified assignment"));
                     }
-                    return registration_resume::drive(ctx, &node, stage, selector, saved, registration_output, miner, original_output, checkpoint, &route, None).await;
+                    return registration_resume::drive(ctx, &node, stage, selector, saved, registration_output, miner, original_output, checkpoint, &route, guard.is_some(), None).await;
                 }
             }
             // A lost successor must not retire a previously saved outcome.
@@ -2266,7 +2266,7 @@ async fn mine_authorized_assignment(
         }
         let journal = journal.as_deref().expect("initialized registration journal");
         if let Some(stage) = registration_resume::restore(journal, registration_output)? {
-            return registration_resume::drive(ctx, &node, stage, selector, assignment, registration_output, miner, original_output, checkpoint, &route, None).await;
+            return registration_resume::drive(ctx, &node, stage, selector, assignment, registration_output, miner, original_output, checkpoint, &route, guard.is_some(), None).await;
         }
         registration_resume::check_empty_outcome(original_output)?;
         if reserved_parent.is_none() {
@@ -2732,7 +2732,7 @@ async fn mine_authorized_assignment(
         }
         let stage = registration_resume::restore(journal, registration_output)?
             .ok_or_else(|| error("signed registration journal missing after save"))?;
-        return registration_resume::drive(ctx, &node, stage, selector, assignment, registration_output, miner, original_output, checkpoint, &route, None).await;
+        return registration_resume::drive(ctx, &node, stage, selector, assignment, registration_output, miner, original_output, checkpoint, &route, guard.is_some(), None).await;
     }
 }
 
@@ -2756,7 +2756,7 @@ impl MinerTicketMiss {
 /// Follow one locally signed EXEC registration through the ordinary paid miner.
 pub async fn follow_registration(ctx: &Ctx, registration: &Path, authorization: misaka_cli::paid_hex64::MinerAuthorization, output: &Path, shared_exec: bool) -> CliResult {
     let stage = signing_journal::read(registration, 64 << 20)?.ok_or_else(||error("missing signed registration"))?;
-    follow_registration_stage(ctx, stage, registration, authorization, output, None, shared_exec, None).await
+    follow_registration_stage(ctx, stage, registration, authorization, output, None, shared_exec, None, None).await
 }
 
 fn exec_publication_expired(committed_daa: u64, deadline_exclusive: u64, has_certificate: bool) -> bool {
@@ -2764,6 +2764,7 @@ fn exec_publication_expired(committed_daa: u64, deadline_exclusive: u64, has_cer
 }
 
 async fn follow_registration_stage(ctx: &Ctx, stage: SignedStage, registration: &Path, authorization: misaka_cli::paid_hex64::MinerAuthorization, output: &Path, checkpoint: Option<PaidCheckpoint>, shared_exec: bool,
+    mut watch: Option<&mut registration_resume::RegistrationWatch>,
     mut turn: Option<&mut registration_resume::SignedTurn>,
 ) -> CliResult {
     use kaspa_consensus_core::palw_tb1::exec_close_carrier::{EXEC_CLOSE_CARRIER_TAG, ExecCloseCarrier};
@@ -2808,7 +2809,12 @@ async fn follow_registration_stage(ctx: &Ctx, stage: SignedStage, registration: 
             anchor.check(&node).await?;
             if worker_sink(&node).await? != tip { continue; }
         }
-        let Some(rounds) = view.state.tb1_prepared_mining_pair(close.preparation, view.parent).map_err(error)? else {
+        let pending = match watch.as_deref_mut() {
+            Some(watch) => watch.pending(&node, tip, &view, registration, &close, signed_hash).await?,
+            None => false,
+        };
+        let pair = if pending { None } else { view.state.tb1_prepared_mining_pair(close.preparation, view.parent).map_err(error)? };
+        let Some(rounds) = pair else {
             if view.parent_daa >= close.closure.round.deadline_exclusive_daa {
                 if worker_sink(&node).await? != tip { continue; }
                 registration_resume::ensure_unattempted(registration, stage.genesis, signed_hash, slot, output)?;

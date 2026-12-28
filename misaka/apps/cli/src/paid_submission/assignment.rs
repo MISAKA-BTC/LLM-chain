@@ -40,6 +40,27 @@ struct Binding {
     authority: Hash64,
 }
 
+pub(super) struct RetainedSuccessor {
+    pub(super) assignment: Hash64,
+    pub(super) authority: Hash64,
+    pub(super) selected: bool,
+}
+
+impl Binding {
+    fn compare(&self, edge: Option<[Hash64; 3]>, current_authority: Option<Hash64>) -> Result<RetainedSuccessor, CliError> {
+        // The inclusion point can move. An assignment with a different
+        // authority still cannot stand in for this exact saved successor.
+        if edge.is_some_and(|[_, authority, _]| Some(authority) != current_authority) {
+            return Err(error("selected successor and assignment authority disagree"));
+        }
+        Ok(RetainedSuccessor {
+            assignment: self.assignment,
+            authority: self.authority,
+            selected: edge.is_some_and(|[id, authority, _]| (id, authority) == (self.assignment, self.authority)),
+        })
+    }
+}
+
 fn binding_path(output: &Path) -> Result<PathBuf, CliError> {
     let component = output.file_name().ok_or_else(|| error("missing worker output name"))?;
     let digest = blake2b_simd::blake2b(component.as_bytes());
@@ -85,14 +106,48 @@ impl Assignment {
         }
     }
 
-    /// Used only to find an already signed journal when the selected branch loses the successor.
-    pub(super) fn recorded_successor(self, genesis: Hash64, output: &Path) -> Result<Option<Hash64>, CliError> {
+    fn recorded_binding(self, genesis: Hash64, output: &Path) -> Result<Option<Binding>, CliError> {
         let Self::Successor { successor_of } = self else { return Ok(None) };
         let Some(binding) = read_binding(&binding_path(output)?)? else { return Ok(None) };
-        if (binding.genesis, binding.predecessor) != (genesis, successor_of) {
-            return Err(error("saved successor belongs to another genesis or predecessor"));
+        if (binding.genesis, binding.predecessor) != (genesis, successor_of)
+            || binding.assignment == Hash64::default() || binding.authority == Hash64::default()
+        {
+            return Err(error("invalid saved successor, genesis or predecessor"));
         }
-        Ok(Some(binding.assignment))
+        Ok(Some(binding))
+    }
+
+    /// Used only to find an already signed journal when the selected branch loses the successor.
+    pub(super) fn recorded_successor(self, genesis: Hash64, output: &Path) -> Result<Option<Hash64>, CliError> {
+        Ok(self.recorded_binding(genesis, output)?.map(|binding| binding.assignment))
+    }
+
+    /// Read-only: a competing, internally consistent edge suspends the old
+    /// operation. Wrong genesis, predecessor or conflicting indexes are errors.
+    pub(super) fn retained_successor(
+        self, state: &PalwChainStateV2, genesis: Hash64, output: &Path,
+    ) -> Result<Option<RetainedSuccessor>, CliError> {
+        let Some(binding) = self.recorded_binding(genesis, output)? else { return Ok(None) };
+        let edge = state.tb1_cohort_successor(binding.predecessor).map_err(error)?;
+        let authority = match edge {
+            Some([id, _, _]) => state.tb1_cohort_authority(id).map_err(error)?,
+            None => None,
+        };
+        binding.compare(edge, authority).map(Some)
+    }
+
+    /// Only an unbound, unsigned worker may choose its first successor.
+    /// A detached worker waits in its existing deadline loop. It never
+    /// passes a different assignment to the old signing journal.
+    pub(super) fn resolve_retained(
+        self, state: &PalwChainStateV2, genesis: Hash64, output: &Path,
+    ) -> Result<Option<Hash64>, CliError> {
+        if let Self::Exact(id) = self { return Ok(Some(id)); }
+        if let Some(saved) = self.retained_successor(state, genesis, output)? {
+            return Ok(saved.selected.then_some(saved.assignment));
+        }
+        super::check_new_miner_output(output)?;
+        self.resolve(state, genesis, output)
     }
 
     pub(super) fn resolve(self, state: &PalwChainStateV2, genesis: Hash64, output: &Path) -> Result<Option<Hash64>, CliError> {
@@ -141,6 +196,44 @@ mod tests {
         assert_eq!(selector.recorded_successor(id(1), &output).unwrap(), Some(id(3)));
         assert!(selector.recorded_successor(id(5), &output).is_err());
         assert!((Assignment::Successor { successor_of: id(5) }).recorded_successor(id(1), &output).is_err());
+    }
+
+    #[test]
+    fn detached_miner_waits_for_both_original_assignment_and_authority() {
+        let h = Hash64::from_u64_word;
+        let edge = Binding { genesis:h(1), predecessor:h(2), assignment:h(3), authority:h(4) };
+        for (selected, authority, expected) in [
+            (Some([h(3),h(4),h(5)]), Some(h(4)), true),
+            (None, None, false),
+            (Some([h(6),h(7),h(8)]), Some(h(7)), false),
+            (Some([h(3),h(7),h(9)]), Some(h(7)), false),
+            (Some([h(3),h(4),h(10)]), Some(h(4)), true),
+        ] {
+            let observed = edge.compare(selected,authority).unwrap();
+            assert_eq!((observed.assignment,observed.authority,observed.selected),(h(3),h(4),expected));
+        }
+        assert!(edge.compare(Some([h(3),h(4),h(5)]),Some(h(9))).is_err());
+        assert!(edge.compare(Some([h(3),h(4),h(5)]),None).is_err());
+    }
+
+    #[test]
+    fn signed_successor_never_recreates_a_missing_or_different_binding() {
+        let dir = tempfile::tempdir().unwrap();
+        let registration = dir.path().join("registration.json");
+        let path = binding_path(&registration).unwrap();
+        let h = Hash64::from_u64_word;
+        let state = PalwChainStateV2::genesis();
+        let selector = Assignment::Successor {successor_of:h(2)};
+        std::fs::write(&registration,b"retained").unwrap();
+        assert!(selector.resolve_retained(&state,h(1),&registration).is_err());
+        assert!(!path.exists());
+        pin(&path,&Binding {genesis:h(1),predecessor:h(2),assignment:h(3),authority:h(4)}).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(selector.resolve_retained(&state,h(1),&registration).unwrap(), None);
+        assert!(selector.resolve_retained(&state,h(5),&registration).is_err());
+        assert_eq!(selector.recorded_successor(h(1),&registration).unwrap(),Some(h(3)));
+        assert_eq!(std::fs::read(&path).unwrap(),bytes);
+        assert_eq!(std::fs::read(&registration).unwrap(),b"retained");
     }
 
     #[test]
