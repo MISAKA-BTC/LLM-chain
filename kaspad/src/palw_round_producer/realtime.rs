@@ -528,30 +528,41 @@ impl Recent {
 
     /// Prune at the round boundary before sharing the immutable snapshot
     /// with the blocking builder. No live consensus or pool handle escapes.
-    pub(super) fn refill(
+    pub(super) fn refill_while<F: Fn() -> bool + Send + 'static>(
         &mut self,
         parent: Hash64,
         round: u64,
-    ) -> impl Fn(Hash64, &[Transaction]) -> BTreeSet<Hash64> + Send + 'static + use<> {
+        open: F,
+    ) -> impl Fn(Hash64, &[Transaction]) -> BTreeSet<Hash64> + Send + 'static + use<F> {
         self.retain_live(parent, round);
         let snapshot = Self { blocks: self.blocks.clone(), scope: None };
         move |selected: Hash64, batch: &[Transaction]| {
             if selected != parent || snapshot.blocks.is_empty() {
                 return BTreeSet::new();
             }
-            snapshot.held_ids(batch)
+            // The selector accepts only complete ID sets. Never publish a
+            // partial exclusion on expiry. Its caller checks the same cut
+            // before using this batch and discards the expired template.
+            let Some(held) = snapshot.held_indices(batch, &open) else { return BTreeSet::new() };
+            let mut ids = BTreeSet::new();
+            for id in held.into_keys() {
+                if !open() { return BTreeSet::new(); }
+                ids.insert(id);
+            }
+            if open() { ids } else { BTreeSet::new() }
         }
     }
 
     // Batches supplied by the selector have no coinbase. Use exactly the
     // same dependency closure when the final template is checked again.
-    fn held_ids(&self, body: &[Transaction]) -> BTreeSet<Hash64> {
+    fn held_indices(&self, body: &[Transaction], mut open: impl FnMut() -> bool) -> Option<BTreeMap<Hash64, usize>> {
         // Only index IDs already in the bounded cache. A second occurrence,
         // including a different witness, must go through normal validation.
         let mut seen = BTreeSet::new();
         let mut skip = BTreeMap::new();
         let mut position = false;
         for (i, tx) in body.iter().enumerate() {
+            if !open() { return None; }
             position |= tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(POSITION_TAG);
             let id = tx.id();
             if !self.blocks.iter().any(|b| b.orders.contains_key(&id)) {
@@ -567,13 +578,14 @@ impl Recent {
             }
         }
         if skip.is_empty() {
-            return BTreeSet::new();
+            return open().then_some(skip);
         }
         // Limit the index to exact repeats in the local cache. Descending
         // vectors let us pop earlier alternatives once, without picking an
         // arbitrary winner when two orders compete for the same nonce.
         let mut predecessors = BTreeMap::<_, Vec<usize>>::new();
         for (i, tx) in body.iter().enumerate().rev() {
+            if !open() { return None; }
             if skip.contains_key(&tx.id()) && let Some((key, Some(period))) = template_nonce_period_hint(tx) {
                 predecessors.entry((key, Some(period))).or_default().push(i);
                 // A POSITION child may use any period. Give it its own
@@ -588,12 +600,15 @@ impl Recent {
         // of parent must also restore the other kind of dependency.
         let mut needed = Vec::new();
         for (i, tx) in body.iter().enumerate() {
+            if !open() { return None; }
             if skip.contains_key(&tx.id()) {
                 continue;
             }
             needed.push(i);
             while let Some(child) = needed.pop() {
+                if !open() { return None; }
                 for input in &body[child].inputs {
+                    if !open() { return None; }
                     if let Some(parent) = skip.remove(&input.previous_outpoint.transaction_id) {
                         needed.push(parent);
                     }
@@ -604,6 +619,7 @@ impl Recent {
                     && let Some(indices) = predecessors.get_mut(&(previous, period))
                 {
                     while let Some(&parent) = indices.last().filter(|&&index| index < child) {
+                        if !open() { return None; }
                         indices.pop();
                         if skip.remove(&body[parent].id()).is_some() {
                             needed.push(parent);
@@ -612,38 +628,61 @@ impl Recent {
                 }
             }
             if skip.is_empty() {
-                return BTreeSet::new();
+                return open().then_some(skip);
             }
         }
-        skip.into_keys().collect()
+        open().then_some(skip)
     }
 
-    // Keep the original order, coinbase and fee alignment. If the block
-    // depends on a candidate, leave the whole package to normal validation.
-    pub(super) fn filter(
+    // Stage the complete removal plan before touching either vector. The
+    // only non-interruptible step is a linear compaction of both vectors.
+    // None means the whole unsigned template expired, including when zero
+    // transactions would otherwise remain after suppression.
+    pub(super) fn filter_while(
         &mut self,
         parent: Hash64,
         round: u64,
         body: &mut Vec<Transaction>,
         fees: &mut Vec<u64>,
-    ) -> Result<usize, &'static str> {
+        mut open: impl FnMut() -> bool,
+    ) -> Result<Option<usize>, &'static str> {
+        if !open() { return Ok(None); }
         self.retain_live(parent, round);
         if body.len().checked_sub(1) != Some(fees.len()) || !body[0].is_coinbase() {
             return Err("invalid EXEC template coinbase or fee count");
         }
         if self.blocks.is_empty() {
-            return Ok(0);
+            return Ok(open().then_some(0));
         }
-        let skip = self.held_ids(&body[1..]);
-        if skip.is_empty() { return Ok(0); }
-        let mut i = 0;
-        fees.retain(|_| {
-            i += 1;
-            !skip.contains(&body[i].id())
-        });
-        let mut coinbase = true;
-        body.retain(|tx| std::mem::take(&mut coinbase) || !skip.contains(&tx.id()));
-        Ok(skip.len())
+        let Some(skip) = self.held_indices(&body[1..], &mut open) else { return Ok(None) };
+        if skip.is_empty() { return Ok(open().then_some(0)); }
+        // The cache bounds this list, even for a very large candidate.
+        let mut slots: Vec<_> = skip.into_values().collect();
+        slots.sort_unstable();
+        if !open() { return Ok(None); }
+        fn compact<T>(items: &mut Vec<T>, slots: &[usize], offset: usize) {
+            let mut removal = slots.iter().copied().peekable();
+            let mut index = 0usize;
+            items.retain(|_| {
+                let keep = index < offset || removal.next_if_eq(&(index - offset)).is_none();
+                index += 1;
+                keep
+            });
+        }
+        compact(fees, &slots, 0);
+        compact(body, &slots, 1);
+        Ok(open().then_some(slots.len()))
+    }
+}
+
+#[cfg(test)]
+impl Recent {
+    fn refill(&mut self, parent: Hash64, round: u64) -> impl Fn(Hash64, &[Transaction]) -> BTreeSet<Hash64> + Send + 'static + use<> {
+        self.refill_while(parent, round, || true)
+    }
+
+    fn filter(&mut self, parent: Hash64, round: u64, body: &mut Vec<Transaction>, fees: &mut Vec<u64>) -> Result<usize, &'static str> {
+        self.filter_while(parent, round, body, fees, || true).map(|count| count.unwrap())
     }
 }
 
@@ -692,6 +731,75 @@ mod tests {
 
     fn ask(nonce: u64) -> Side {
         Side::Limit { buy: false, period: 0, tick: 1, lots: 1, max_fee: 1, expires_ms: 10000, nonce }
+    }
+
+    #[test]
+    fn expiry_never_publishes_a_partial_refill_exclusion() {
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+        let parent = hash(9);
+        let mut recent = Recent::default();
+        let mut body = vec![coinbase(), order(1, false), order(2, false), order(3, false)];
+        recent.submitted(Submitted::capture(hash(7), parent, 10, &body));
+        body.push(order(4, true));
+        let scan = |cache: &mut Recent, budget: usize| {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let clock = calls.clone();
+            let refill = cache.refill_while(parent, 11, move || clock.fetch_add(1, Ordering::Relaxed) < budget);
+            (refill(parent, &body[1..]), calls.load(Ordering::Relaxed))
+        };
+        let (full, probes) = scan(&mut recent, usize::MAX);
+        assert_eq!(full, BTreeSet::from([body[1].id(), body[2].id(), body[3].id()]));
+        assert!(probes > body.len());
+        for budget in 0..probes {
+            let (ids, calls) = scan(&mut recent, budget);
+            assert!(ids.is_empty());
+            assert_eq!(calls, budget + 1);
+        }
+        assert_eq!(scan(&mut recent, usize::MAX).0, full);
+    }
+
+    #[test]
+    fn final_filter_preserves_fee_pairs_at_every_dependency_deadline() {
+        let parent = hash(9);
+        let a = market_op(10, 1, ask(0));
+        let b = market_op(11, 1, ask(1));
+        let first_drop = market_op(12, 2, ask(1));
+        let last_drop = market_op(13, 3, ask(2));
+        let mut original = vec![coinbase(), first_drop, a.clone(), b.clone(), last_drop];
+        let mut recent = Recent::default();
+        recent.submitted(Submitted::capture(hash(7), parent, 10, &original));
+        let child = market_op(14, 1, Side::Approve { spender: hash(8), atoms: 1, nonce: 2 });
+        original.insert(4, child.clone());
+        let expected = vec![coinbase(), a, b, child];
+        let filter = |cache: &mut Recent, budget: usize| {
+            let mut body = original.clone();
+            let mut fees = vec![10, 20, 30, 40, 50];
+            let mut calls = 0;
+            let outcome = cache.filter_while(parent, 11, &mut body, &mut fees, || {
+                calls += 1;
+                calls <= budget
+            }).unwrap();
+            (outcome, body, fees, calls)
+        };
+        let (full, body, fees, probes) = filter(&mut recent, usize::MAX);
+        assert_eq!(full, Some(2));
+        assert_eq!(body, expected);
+        assert_eq!(fees, [20, 30, 40]);
+        assert!(probes > original.len());
+        for budget in 0..probes {
+            let (result, body, fees, calls) = filter(&mut recent, budget);
+            assert_eq!(result, None);
+            assert_eq!(calls, budget + 1);
+            if calls == probes {
+                // Expiry detected after compaction rejects both completed
+                // vectors and cannot be reported as an empty candidate.
+                assert_eq!(body, expected);
+                assert_eq!(fees, [20, 30, 40]);
+            } else {
+                assert_eq!(body, original);
+                assert_eq!(fees, [10, 20, 30, 40, 50]);
+            }
+        }
     }
 
     #[test]

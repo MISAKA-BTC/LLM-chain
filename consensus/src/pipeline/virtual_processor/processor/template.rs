@@ -1172,6 +1172,7 @@ impl VirtualStateProcessor {
         };
         check_budget(&dropped_attestation_shards)?;
         let initial_holds = deferred_limits(&txs);
+        check_budget(&dropped_attestation_shards)?;
         for (tx, res) in txs.iter().zip(results) {
             match res {
                 Err(e) => {
@@ -1263,6 +1264,7 @@ impl VirtualStateProcessor {
                 });
             }
             let refill_holds = deferred_limits(&next_batch);
+            check_budget(&dropped_attestation_shards)?;
             for (tx, res) in next_batch.into_iter().zip(next_batch_results) {
                 match res {
                     Err(e) => {

@@ -532,7 +532,7 @@ impl PalwRoundProducerService {
             if let Err(reason) = revalidate(cache) {
                 return Ok(Production::InterruptedUnsigned(reason));
             }
-            let refill = cache.refill(plan.selected_parent, round);
+            let refill = cache.refill_while(plan.selected_parent, round, move || std::time::Instant::now() < end);
             self.mining_manager.clone().get_realtime_exec_template(session, data, refill, end).await
         } else {
             self.mining_manager.clone().get_block_template(session, data).await.map(|template| (template, false))
@@ -555,7 +555,15 @@ impl PalwRoundProducerService {
                 Ok(lost) => lost,
                 Err(reason) => return Ok(Production::InterruptedUnsigned(reason)),
             };
-            let dropped = cache.filter(plan.selected_parent, round, &mut template.block.transactions, &mut template.calculated_fees)?;
+            let Some(dropped) = cache.filter_while(
+                plan.selected_parent, round, &mut template.block.transactions, &mut template.calculated_fees,
+                || std::time::Instant::now() < end,
+            )? else {
+                return Ok(Production::InterruptedUnsigned(Interrupted::Expired));
+            };
+            // A long dependency scan can outlive either clock or the pinned
+            // publication, even when only the coinbase remains.
+            if let Some(reason) = interrupted() { return Ok(Production::InterruptedUnsigned(reason)); }
             if dropped != 0 {
                 trace!("[{PALW_ROUND_PRODUCER}] round {round}: deferred {dropped} repeated market transactions");
             }
