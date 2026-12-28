@@ -611,6 +611,12 @@ impl Consensus {
             kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>("T12 PQ startup", why)
         };
         let mainnet_falcon = kaspa_consensus_core::config::params::pq_fence::mainnet::checked(params).map_err(invalid_pq)?.is_some();
+        if params.t12_pq_rules.is_none()
+            && params.evm_pq_launch.is_some_and(|p| p.falcon.is_some())
+            && kaspa_consensus_core::pq_accounts::fresh_falcon_profile(params).is_none()
+        {
+            return Err(invalid_pq("unapproved fresh Falcon profile"));
+        }
         if mainnet_falcon && !cfg!(feature = "evm") {
             return Err(invalid_pq("Mainnet Falcon requires the EVM executor"));
         }

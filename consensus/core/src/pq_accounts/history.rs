@@ -8,7 +8,12 @@ use std::collections::BTreeSet;
 /// Select additional validation only. Installation, the approved Mainnet
 /// card and the T12 migration fence remain the responsibility of Params.
 pub fn fresh_falcon_profile(params: &crate::config::params::Params) -> Option<LaunchRules> {
-    params.evm_pq_launch.filter(|rules| rules.falcon.is_some() && !params.is_palw_testnet12_genesis() && params.t12_pq_rules.is_none())
+    // Exclude the old genesis even if relabelled. The selected reader checks
+    // the paid manifest or the approved Genesis card, pins and genesis binding.
+    if params.genesis.hash == crate::config::genesis::PALW_T12_GENESIS.hash || params.t12_pq_rules.is_some() {
+        return None;
+    }
+    wallet::reader_launch(params)
 }
 
 /// Common restore checks for a fresh registry. The caller has already
@@ -18,11 +23,24 @@ pub fn check_fresh_falcon_restore(
     block: Hash64,
     state: &PalwChainStateV2,
 ) -> std::result::Result<(), &'static str> {
-    if params.is_palw_testnet12_genesis() || params.t12_pq_rules.is_some() {
+    if params.is_palw_testnet12_genesis() {
         return Ok(());
     }
+    let profile = fresh_falcon_profile(params);
+    if params.t12_pq_rules.is_some() || (profile.is_none() && params.evm_pq_launch.is_some_and(|p| p.falcon.is_some())) {
+        return Err("unapproved or mixed Falcon launch");
+    }
+    check_resolved_registry(params, block, state, profile)
+}
+
+fn check_resolved_registry(
+    params: &crate::config::params::Params,
+    block: Hash64,
+    state: &PalwChainStateV2,
+    profile: Option<LaunchRules>,
+) -> std::result::Result<(), &'static str> {
     let route = state.kernel_route_state_v1();
-    let Some(profile) = fresh_falcon_profile(params) else {
+    let Some(profile) = profile else {
         return if route.is_some_and(|r| r.has_falcon_rows()) {
             Err("Falcon rows without the original launch profile")
         } else {
@@ -291,14 +309,16 @@ pub(super) mod tests {
 
     #[test]
     fn first_launch_restore_follows_installed_rules_and_preserves_t12_boundary() {
-        use crate::config::params::{DEVNET_PARAMS, TESTNET_PARAMS, palw_t12_shipped_params};
+        use crate::config::params::{DEVNET_PARAMS, MAINNET_PARAMS, TESTNET_PARAMS, palw_t12_shipped_params};
         use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
         // Synthetic reader fixtures only. No override installs a public profile.
-        for mut params in [DEVNET_PARAMS, TESTNET_PARAMS] {
+        let mut unapproved = TESTNET_PARAMS;
+        unapproved.net = crate::network::NetworkId::with_suffix(crate::network::NetworkType::Testnet, 13);
+        for mut params in [DEVNET_PARAMS, TESTNET_PARAMS, MAINNET_PARAMS, unapproved] {
             let mut profile = rules();
             profile.falcon.as_mut().unwrap().genesis = params.genesis.hash;
             params.evm_pq_launch = Some(profile);
-            assert!(fresh_falcon_profile(&params).is_some());
+            assert!(fresh_falcon_profile(&params).is_none());
             let domain =
                 crate::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
             let mut route = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(domain, h(1)), None, Default::default());
@@ -307,15 +327,18 @@ pub(super) mod tests {
             route.aux.insert((TABLE, key(at)), encode(account(id)).unwrap());
             route.aux.insert((TABLE, falcon::key(at)), binding(id, 0, h(30)));
             let restored = state(route);
-            check_fresh_falcon_restore(&params, h(7), &restored).unwrap();
-            assert!(check_fresh_falcon_restore(&params, h(6), &restored).is_err());
-            assert!(check_fresh_falcon_restore(&params, h(7), &state(registry())).is_err());
+            assert!(check_fresh_falcon_restore(&params, h(7), &restored).is_err());
+            // Exercise the registry checks in isolation without installing a release.
+            let check = |at, state: &PalwChainStateV2| check_resolved_registry(&params, at, state, Some(profile));
+            check(h(7), &restored).unwrap();
+            assert!(check(h(6), &restored).is_err());
+            assert!(check(h(7), &state(registry())).is_err());
             let mut saved = PalwStateCarriageV2::from_state(&PalwChainStateV2::genesis());
             saved.last_point = Some(PalwBlockContextV2 { daa_score: 0, ..point(1) });
-            check_fresh_falcon_restore(&params, h(1), &saved.into_state(&state_params(), None).unwrap()).unwrap();
+            check(h(1), &saved.into_state(&state_params(), None).unwrap()).unwrap();
             let mut saved = PalwStateCarriageV2::from_state(&PalwChainStateV2::genesis());
             saved.last_point = Some(point(1));
-            assert!(check_fresh_falcon_restore(&params, h(1), &saved.into_state(&state_params(), None).unwrap()).is_err());
+            assert!(check(h(1), &saved.into_state(&state_params(), None).unwrap()).is_err());
             params.evm_pq_launch = None;
             assert!(check_fresh_falcon_restore(&params, h(7), &restored).is_err());
         }
@@ -323,6 +346,9 @@ pub(super) mod tests {
         old.evm_pq_launch = Some(rules());
         old.t12_pq_rules = None;
         assert!(fresh_falcon_profile(&old).is_none());
+        old.net = MAINNET_PARAMS.net;
+        assert!(fresh_falcon_profile(&old).is_none());
+        assert!(check_fresh_falcon_restore(&old, h(7), &state(registry())).is_err());
     }
 
     #[test]
