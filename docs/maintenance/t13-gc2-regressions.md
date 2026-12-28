@@ -1,5 +1,7 @@
 # T13 Pruned復元の回帰索引
 
+2026-12-28 [追補49](t13-gc2-pruned-recovery.md#recovery49)。統合版 `327c43d29e` に対する `d5c120170c`、`39a4c73312` でN231〜239を追加、N166を登録済み世代の回収に変更。従来の削除期待を保全に変えた既存試験をR82に登録。計321件の定義を静的照合。型検査・試験実行は未実施。
+
 2026-12-28 [追補48](t13-gc2-recovery-48.md)。統合版 `79663c7f69` に対する実装 `989d22156abaf58ca01b56173b25699b5ad53619` で N197〜230 を追加。`733ca7ba7b` でN229に受理グループの上限0と1を追加。N230件とR81件の計311件。全行の関数名・属性・格納先・package名を静的に照合。型検査、実行、独立監査、機器上の復元は未実施。
 
 ## 追補47と統合時の内訳
@@ -175,7 +177,7 @@
 | N163 | kaspa-consensusmanager | [`failed_durable_activation_preserves_the_incumbent_and_staged_workers_until_retry`](../../components/consensusmanager/src/staging_lifecycle_tests.rs) |
 | N164 | kaspa-consensusmanager | [`indeterminate_activation_stops_both_workers_and_preserves_both_generations`](../../components/consensusmanager/src/staging_lifecycle_tests.rs) |
 | N165 | kaspa-consensus | [`interrupted_staging_publication_reconciles_only_exact_synced_owners`](../../consensus/src/consensus/factory.rs) |
-| N166 | kaspa-consensus | [`orphan_collection_respects_the_batch_limit_and_rechecks_registered_owners`](../../consensus/src/consensus/factory.rs) |
+| N166 | kaspa-consensus | [`retired_collection_respects_the_batch_limit_and_rechecks_registered_owners`](../../consensus/src/consensus/factory.rs) |
 | N167 | kaspa-utils | [`repeated_generation_rotation_retains_only_live_flush_hooks_without_a_pause`](../../utils/src/storage_budget.rs) |
 | N168 | kaspa-consensus | [`compact_link_extent_and_page_digest_do_not_replace_reconstruction`](../../consensus/src/model/stores/gc2_bootstrap/recovery/pages.rs) |
 | N169 | kaspa-consensus | [`initial_allocation_never_adopts_or_reclaims_an_unregistered_generation`](../../consensus/src/consensus/factory.rs) |
@@ -240,6 +242,15 @@
 | N228 | kaspa-p2p-lib | [`local_history_holds_do_not_send_rejects_or_hide_peer_faults`](../../protocol/p2p/src/common.rs) |
 | N229 | kaspa-rpc-service | [`failed_acceptance_reads_require_the_original_stamp_even_at_the_same_tip`](../../rpc/service/src/converter/consensus/acceptance/tests.rs) |
 | N230 | kaspa-rpc-service | [`replaced_history_instance_invalidates_success_and_failure`](../../rpc/service/src/service.rs) |
+| N231 | kaspa-consensus | [`v11_startup_verifies_active_genesis_and_archival_consent_before_relabeling`](../../consensus/tests/pq_db_compatibility.rs) |
+| N232 | kaspa-consensus | [`v11_startup_rechecks_management_sequence_after_archival_consent`](../../consensus/tests/pq_db_compatibility.rs) |
+| N233 | kaspa-consensus | [`v11_legacy_upgrade_preserves_unowned_generation_and_rechecks_after_approval`](../../consensus/tests/pq_db_compatibility.rs) |
+| N234 | kaspa-consensus | [`v11_direct_factory_refuses_wrong_network_before_upgrading_or_reclaiming`](../../consensus/tests/pq_db_compatibility.rs) |
+| N235 | kaspa-consensus | [`interrupted_retirement_rechecks_management_and_does_not_count_absent_bytes`](../../consensus/src/consensus/factory.rs) |
+| N236 | kaspa-consensus | [`gc2_sync_missing_active_sidecar_requires_stable_publication_in_both_modes`](../../consensus/src/consensus/mod.rs) |
+| N237 | kaspa-rpc-service | [`return_address_read_discards_old_address_absence_and_import_hold_on_swap`](../../rpc/service/src/service.rs) |
+| N238 | misaka-cli | [`gc2_pinned_material_cursor_checks_each_epoch_before_exposing_a_page`](../../misaka/apps/cli/src/palw_status.rs) |
+| N239 | misaka-cli | [`gc2_legacy_material_cursor_cannot_silently_resume_a_pinned_scan`](../../misaka/apps/cli/src/palw_status.rs) |
 | R01 | kaspa-consensus | [`round_restore_checks_original_consent_version_and_complete_packet`](../../consensus/src/pipeline/virtual_processor/processor/round_restore.rs) |
 | R02 | kaspa-consensus | [`round_restore_rejects_sibling_and_skipped_blue_but_allows_several_same_block_cuts`](../../consensus/src/pipeline/virtual_processor/processor/round_restore.rs) |
 | R03 | kaspa-consensus | [`round_restore_binds_stalled_and_jumping_clocks_to_the_same_prefix`](../../consensus/src/pipeline/virtual_processor/processor/round_restore.rs) |
@@ -321,3 +332,4 @@
 | R79 | kaspa-consensus-core | [`gc2_ancestry_proof_requires_contiguous_accepted_links_of_the_original_tip_and_profile`](../../consensus/core/src/palw_gc2/header.rs) |
 | R80 | kaspa-consensus | [`the_pruning_point_witness_is_the_selected_chain_child_not_a_side_block`](../../consensus/src/pipeline/virtual_processor/tests.rs) |
 | R81 | kaspa-testing-integration | [`staging_consensus_test`](../../testing/integration/src/consensus_integration_tests.rs) |
+| R82 | kaspa-consensus | [`capacity_callback_preserves_unregistered_generations_and_live_readers`](../../consensus/src/consensus/factory.rs) |
