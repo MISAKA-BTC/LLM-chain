@@ -2243,20 +2243,12 @@ impl MiningManagerProxy {
     ) -> Result<kaspa_hashes::EvmH256, crate::evm_mempool::EvmMempoolError> {
         use crate::evm_mempool::EvmMempoolError;
         let daa = context.daa;
-        if let Some((state_nonce, _)) = sender_state
-            && let Some((nonce, _)) = kaspa_consensus_core::pq_accounts::pool::claimed_nonce_and_deadline(&raw)
-            && let Some(reason) = crate::evm_mempool::nonce_refusal(nonce, state_nonce)
-        {
-            return Err(EvmMempoolError::Unaffordable { reason, hash: kaspa_evm::tx::tx_hash(&raw) });
-        }
-        let permit = kaspa_consensus_core::pq_accounts::pool::Permit::for_context(&context, &raw)
-            .ok_or_else(|| EvmMempoolError::Inadmissible("inactive or expired PQ authority".into()))?;
-        let info = kaspa_evm::tx::admit_pq_tx_info(&raw, |owner, sender| {
-            (permit.binding() == (owner, sender)).then_some(context)
-        }).map_err(|e| EvmMempoolError::Inadmissible(e.to_string()))?;
-        if !api.pq_evm_pool_current(view) || daa != view.daa {
-            return Err(EvmMempoolError::StateUnavailable("PQ account or import changed".into()));
-        }
+        let (info, permit) = checked_pq_admission(api, view, &raw, context, sender_state, |permit, context| {
+            let info = kaspa_evm::tx::admit_pq_tx_info(&raw, |owner, sender| {
+                (permit.binding() == (owner, sender)).then_some(context)
+            }).map_err(|e| EvmMempoolError::Inadmissible(e.to_string()))?;
+            Ok((info, permit))
+        })?;
         self.inner.insert_evm(raw, info, sender_state, Some(PoolView::at_generation(api, view.generation)), Some((permit, daa)))
     }
 
@@ -3073,6 +3065,53 @@ mod evm_rpc_ingress_h1_tests {
 }
 
 
+/// Check the sender in the original publication before performing PQ verification.
+/// The relay has no RPC balance predicate. It still needs the selected nonce.
+#[cfg(feature = "evm")]
+fn checked_pq_admission<T>(
+    api: &dyn ConsensusApi,
+    view: &kaspa_consensus_core::pq_accounts::pool::View,
+    raw: &[u8],
+    context: kaspa_consensus_core::pq_accounts::SpendContext,
+    known: Option<(u64, u128)>,
+    verify: impl FnOnce(kaspa_consensus_core::pq_accounts::pool::Permit, kaspa_consensus_core::pq_accounts::SpendContext) -> Result<T, crate::evm_mempool::EvmMempoolError>,
+) -> Result<T, crate::evm_mempool::EvmMempoolError> {
+    use crate::evm_mempool::EvmMempoolError;
+    use kaspa_consensus_core::{evm::FlatHeadAccount, pq_accounts::pool::{Permit, claimed_nonce_and_deadline}};
+    let daa = context.daa;
+    let current = || {
+        if daa != view.daa || !api.pq_evm_pool_current(view) {
+            return Err(EvmMempoolError::StateUnavailable("PQ account or import changed".into()));
+        }
+        Ok(())
+    };
+    current()?;
+    let permit = Permit::for_context(&context, raw)
+        .ok_or_else(|| EvmMempoolError::Inadmissible("inactive or expired PQ authority".into()))?;
+    let (nonce, _) = claimed_nonce_and_deadline(raw)
+        .ok_or_else(|| EvmMempoolError::Inadmissible("missing PQ nonce".into()))?;
+    let state_nonce = match known {
+        Some((n, _)) => n,
+        None => {
+            let sender = EvmAddress::from_bytes(context.sender);
+            match api.get_evm_flat_account_at_head(sender) {
+                Ok(FlatHeadAccount::AtHead(Some(account))) => account.nonce,
+                Ok(FlatHeadAccount::AtHead(None)) => 0,
+                _ => api.get_evm_account_states(&[sender])
+                    .map_err(|e| EvmMempoolError::StateUnavailable(e.to_string()))?
+                    .get(&sender).map_or(0, |a| a.0),
+            }
+        }
+    };
+    current()?;
+    if let Some(reason) = crate::evm_mempool::nonce_refusal(nonce, state_nonce) {
+        return Err(EvmMempoolError::Unaffordable { reason, hash: kaspa_evm::tx::tx_hash(raw) });
+    }
+    let result = verify(permit, context);
+    current()?;
+    result
+}
+
 #[cfg(test)]
 mod evm_selected_pending_tests {
     use super::*;
@@ -3124,6 +3163,42 @@ mod evm_selected_pending_tests {
         fn pq_evm_pool_current(&self, view: &View) -> bool {
             view.import_epoch == 1 && view.tip == Hash64::from_u64_word(self.key) && view.daa == self.daa
         }
+    }
+
+    #[cfg(feature = "evm")]
+    #[test]
+    fn pq_nonce_precedes_verification_on_rpc_relay_and_publication_change() {
+        use crate::evm_mempool::{EVM_MEMPOOL_MAX_FUTURE_NONCE_GAP as GAP, EvmMempoolError};
+        let mut branch = Branch { key: 4, daa: 12, nonce: 5, unavailable: false };
+        let view = branch.pq_evm_pool_view(&[]).unwrap().unwrap();
+        let calls = std::cell::Cell::new(0usize);
+        let submit = |api: &Branch, known, nonce: u64, expiry: u64| {
+            let mut raw = [0u8; 200];
+            raw[..8].copy_from_slice(b"LMC-EVM1");
+            raw[172..180].copy_from_slice(&nonce.to_be_bytes());
+            raw[180..188].copy_from_slice(&expiry.to_be_bytes());
+            checked_pq_admission(api, &view, &raw, api.context(), known, |_, _| {
+                calls.set(calls.get() + 1);
+                Ok(())
+            })
+        };
+        for known in [None, Some((5, u128::MAX))] {
+            let before = calls.get();
+            for n in [4, 5 + GAP] {
+                assert!(matches!(submit(&branch, known, n, 12), Err(EvmMempoolError::Unaffordable { .. })));
+            }
+            assert!(matches!(submit(&branch, known, 5, 11), Err(EvmMempoolError::Inadmissible(_))));
+            assert_eq!(calls.get(), before);
+            submit(&branch, known, 5 + GAP - 1, 12).unwrap();
+            assert_eq!(calls.get(), before + 1);
+        }
+        branch.unavailable = true;
+        assert!(matches!(submit(&branch, None, 5, 12), Err(EvmMempoolError::StateUnavailable(_))));
+        branch.unavailable = false;
+        submit(&branch, None, 5, 12).unwrap();
+        branch.key += 1;
+        assert!(matches!(submit(&branch, None, 4, 12), Err(EvmMempoolError::StateUnavailable(_))));
+        assert_eq!(calls.get(), 3);
     }
 
     // Synthetic, already admitted pool records. No signing or runtime admission.
