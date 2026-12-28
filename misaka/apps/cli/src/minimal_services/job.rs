@@ -6,6 +6,7 @@ pub(crate) struct JobArgs {
     #[arg(long)] pub pinned_block:Hash64,
     /// Prepared immutable v2 JobOfferV1 Borsh.
     #[arg(long)] pub offer:PathBuf,
+    #[command(flatten)] delivery:delivery::Consent,
     #[arg(long)] pub owner_key_file:PathBuf,
     #[arg(long)] pub reward_key_file:PathBuf,
     /// Signs both the complete fee consent and the ordinary carrier.
@@ -80,6 +81,7 @@ pub(crate) async fn run(ctx:&Ctx,a:JobArgs)->CliResult{
         }
         destination
     };
+    let capacity=a.delivery.check(&nv,&observation,&offer)?;
     let reward_public=reward_owner(&nv,&offer).await?;
     #[cfg(not(unix))]
     let mut output=create_output(&a.out)?;
@@ -125,8 +127,11 @@ pub(crate) async fn run(ctx:&Ctx,a:JobArgs)->CliResult{
             Some((claim, id, _)) => FundingTerms::Reinvestment { terms, claim:*claim, income:*id },
         }
     };
+    a.delivery.recheck()?;
     #[cfg(unix)]
     destination.check(&nv,&session).await?;
+    #[cfg(unix)]
+    let binding = a.delivery.bind(binding);
     #[cfg(unix)]
     let (tx, handoff) = crate::paid_submission::manual_job::sign_or_restore(
         &a.out,nv.params.genesis.hash,offer.job.id(),offer.cycle_sequence,observation.get("residentIntake").is_some(),
@@ -168,12 +173,13 @@ pub(crate) async fn run(ctx:&Ctx,a:JobArgs)->CliResult{
     if a.submit && funding(&nv,&payer,&a.fee_input,&[]).await? != (point,entry.clone()) {
         return Err(fail("service fee input changed since the original review"));
     }
+    if a.submit { a.delivery.recheck()?; }
     #[cfg(unix)]
     if a.submit { handoff.send(&nv,&session,&a.out,&tx).await?; }
     #[cfg(not(unix))]
     submit(&nv,&tx,a.submit).await?;
     let mut report=serde_json::json!({"version":2,"kind":"minimal-review-job","selectedBlock":a.pinned_block,
-        "offer":offer.id(),"candidateSnapshot":review.candidate_snapshot,"transaction":tx.id(),"feeSompi":fee.to_string(),
+        "delivery":capacity.document(),"offer":offer.id(),"candidateSnapshot":review.candidate_snapshot,"transaction":tx.id(),"feeSompi":fee.to_string(),
         "serviceFeeInput":format!("{}:{}",review.fee_input.transaction_id,review.fee_input.index),
         "fixedRoleFeeSompi":review.role_fee_sompi.map(|n|n.to_string()),"fixedReplacementFeeSompi":review.replacement_fee_sompi.map(|n|n.to_string()),
         "serviceFeeMaximumSompi":review.fee_maximum_sompi.to_string(),
@@ -194,8 +200,8 @@ pub(crate) async fn run(ctx:&Ctx,a:JobArgs)->CliResult{
     }
     if let Some(intake)=observation.get("residentIntake"){report["residentIntake"]=intake.clone();}
     emit(ctx,a.json,report,
-        |d|format!("Signed Job: {}\nFrozen candidates: {}\nTransaction: {}\nCarrier fee: {} sompi\nFixed role fees: {:?} sompi\nFixed replacement fees: {:?} sompi\nService budget: {} sompi; transaction cap: {} sompi\nFee finalization DAA: {}\nReimbursement after maturity: min(original reward / 20, actual service payments by cutoff). Transaction fees and late payments remain payer costs.\nSaved transaction: {}\nSubmitted: {}\nNative admission is not yet confirmed.\n",
-            offer.id(),review.candidate_snapshot,text(&d["transaction"]),fee,review.role_fee_sompi,review.replacement_fee_sompi,
+        |d|format!("Signed Job: {}\nLocal delivery plan: {} (delivery unconfirmed)\nFrozen candidates: {}\nTransaction: {}\nCarrier fee: {} sompi\nFixed role fees: {:?} sompi\nFixed replacement fees: {:?} sompi\nService budget: {} sompi; transaction cap: {} sompi\nFee finalization DAA: {}\nReimbursement after maturity: min(original reward / 20, actual service payments by cutoff). Transaction fees and late payments remain payer costs.\nSaved transaction: {}\nSubmitted: {}\nNative admission is not yet confirmed.\n",
+            offer.id(),capacity.label(),review.candidate_snapshot,text(&d["transaction"]),fee,review.role_fee_sompi,review.replacement_fee_sompi,
             review.fee_maximum_sompi,review.fee_transaction_maximum_sompi,review.fee_finalization_daa,a.out.display(),a.submit));
     let _=nv.client.disconnect().await;Ok(())
 }

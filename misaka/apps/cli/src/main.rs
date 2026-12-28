@@ -2426,6 +2426,8 @@ enum PalwCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Project the original cold review windows and check an optional local delivery plan. Read-only.
+    ReviewJobDelivery(minimal_services::DeliveryArgs),
     /// Follow the original Job in the parent state committed by this selected block. Read-only.
     ReviewJobStatus {
         #[arg(long, value_name = "COMMITTING_BLOCK_HASH")]
@@ -4320,7 +4322,7 @@ async fn run_cli() -> std::process::ExitCode {
                 | Command::Evm(EvmCmd::DepositLock { .. } | EvmCmd::Claim { .. } | EvmCmd::Refund { .. })
                 | Command::Palw(PalwCmd::TirRegistration { .. } | PalwCmd::SubmitObject { .. }
                     | PalwCmd::Gc2Panel(_) | PalwCmd::Gc2Deal(_) | PalwCmd::Gc2Plan(_) | PalwCmd::Gc2Capacity(_)
-                    | PalwCmd::NaturalTarget { .. } | PalwCmd::QuoteJobEconomics { .. } | PalwCmd::PrepareReviewJob { .. } | PalwCmd::ReviewJobStatus { .. }
+                    | PalwCmd::NaturalTarget { .. } | PalwCmd::QuoteJobEconomics { .. } | PalwCmd::PrepareReviewJob { .. } | PalwCmd::ReviewJobStatus { .. } | PalwCmd::ReviewJobDelivery(_)
                     | PalwCmd::MinimalOperator(_) | PalwCmd::ResidentAuthority(_) | PalwCmd::SignReviewJob(_) | PalwCmd::ServiceReceipt{..}
                     | PalwCmd::ReviewFee(_) | PalwCmd::PendingReviewFees(_)
                     | PalwCmd::MarketLock(_) | PalwCmd::MarketPayout(_) | PalwCmd::PositionHoldings { .. }
@@ -5300,6 +5302,7 @@ async fn run_cli() -> std::process::ExitCode {
         #[cfg(unix)]
         Command::Palw(PalwCmd::ServiceReceipt { packet, remember }) =>
             Box::pin(async move { paid_submission::manual_job::receipt(ctx, &packet, remember).await }),
+        Command::Palw(PalwCmd::ReviewJobDelivery(args)) => Box::pin(minimal_services::review_delivery(ctx,args)),
         Command::Palw(PalwCmd::SignReviewJob(args)) => Box::pin(minimal_services::sign_job(ctx,args)),
         Command::Palw(PalwCmd::ReviewFee(args)) => Box::pin(minimal_services::quote(ctx,args)),
         Command::Palw(PalwCmd::PendingReviewFees(args)) => Box::pin(minimal_services::pending(ctx,args)),
