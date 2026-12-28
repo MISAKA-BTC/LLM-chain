@@ -415,11 +415,11 @@ pub(super) async fn observe(
             .await.map_err(rpc_failure)?;
         let mut order_observation = None;
         if let Some((_, accounts)) = &mut movement {
-            let effect = movement::effect(node, r, order, tx, &h).await?;
+            let effect = movement::effect(node, r, order, tx, &h, &view).await?;
             accounts["effectConfirmed"] = effect["confirmed"].clone();
             accounts["effectObservation"] = effect;
         } else if order_id.is_some() {
-            order_observation = Some(movement::effect(node, r, order, tx, &h).await?);
+            order_observation = Some(movement::effect(node, r, order, tx, &h, &view).await?);
         }
         let acceptance = match (h.accepted, h.source_index) {
             (Some((accepting, source)), Some(source_index)) => Some(Acceptance { accepting, source, source_index }),

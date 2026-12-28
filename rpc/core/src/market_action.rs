@@ -16,6 +16,7 @@ use std::io::{self, ErrorKind::InvalidInput};
 
 mod client;
 pub mod effect;
+pub mod sources;
 pub use client::{ActionCheckpoint, read_action};
 
 pub const VIEW: &str = "moe3-action-acceptance-v1";

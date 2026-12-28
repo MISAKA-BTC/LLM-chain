@@ -1,5 +1,9 @@
 //! A selected transfer carrier may be a no-op under the original nonce or
 //! funding conditions. Report its terms and the current accounts separately.
+/// Read source hints inside the same selected publication, authenticate each
+/// body and pass its locations to ForeignWriters::bind_execution_order.
+/// Discard the result if the outer publication or the connection changed.
+pub use kaspa_rpc_core::market_action::sources;
 pub use kaspa_rpc_core::market_action::effect::{ActionRows, AssetPoint, AssetRows, ForeignWriters, MovementRows, MAX_TRANSFERS};
 use super::*;
 use kaspa_consensus_core::market_external_v1::PositionSettlement;

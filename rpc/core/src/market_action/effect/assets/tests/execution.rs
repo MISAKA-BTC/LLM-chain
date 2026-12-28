@@ -110,3 +110,21 @@ fn independent_ask_in_another_body_may_credit_the_same_recipient() {
     b.action = rows(true, &local, 7, Book::default(), 0, 12, 0).action;
     assert_eq!(effect((a, b))["effectiveAtoms"], "9");
 }
+
+#[test]
+fn reopened_credit_must_precede_debit_in_the_same_selected_acceptance() {
+    let scheduled = |accepting, blocks: &[u64]| {
+        let (mut a, mut b) = scheduled_cross(h(50), 3, true);
+        a.foreign.positions.verified = Some(crate::market_action::sources::CheckedOrder {
+            parent: h(6),
+            accepting,
+            ranks: blocks.iter().enumerate().map(|(i, id)| (h(*id), i)).collect(),
+        });
+        b.foreign = a.foreign.clone();
+        effect((a, b))
+    };
+    assert_eq!(scheduled(h(10), &[6, 50, 9])["effectiveAtoms"], "9");
+    assert!(scheduled(h(10), &[6, 9, 50]).is_null());
+    assert!(scheduled(h(10), &[6, 9]).is_null());
+    assert!(scheduled(h(44), &[6, 50, 9]).is_null());
+}

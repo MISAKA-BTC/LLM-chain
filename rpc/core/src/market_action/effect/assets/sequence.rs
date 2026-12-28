@@ -3,6 +3,7 @@
 //! index order, the selected parent precedes all other bodies, and fold_orders
 //! does not reorder POSITION transfers/approvals relative to one another.
 use super::*;
+use crate::market_action::sources::{CheckedOrder, Locations};
 use kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::CONTINUOUS;
 use std::collections::BTreeSet;
 
@@ -17,14 +18,36 @@ struct Packet {
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct Positions {
     unavailable: bool,
+    pub(super) verified: Option<CheckedOrder>,
     packets: BTreeMap<Hash64, Packet>,
 }
 
 impl ForeignWriters {
-    /// Record every occurrence in the verified merge bodies, including local
+    /// Call once after authenticating the bodies and recording all occurrences.
+    /// This projection is only usable for the two selected roots it came from.
+    pub fn bind_execution_order(
+        &mut self, profile: kaspa_consensus_core::palw_gc2::profile::Gc2Profile,
+        accepting: &kaspa_consensus_core::header::Header, parent: Hash64, blocks: &[Hash64],
+        headers: &BTreeMap<Hash64, std::sync::Arc<kaspa_consensus_core::header::Header>>, ids: &Locations,
+    ) -> std::io::Result<()> {
+        let order = CheckedOrder::reopen(profile, accepting, parent, blocks, headers, ids)?;
+        let rows = &mut self.positions;
+        if rows.verified.is_some() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "duplicate POSITION execution order"));
+        }
+        if rows.packets.iter().any(|(id, p)| ids.get(id) != Some(&(p.source, p.index))) {
+            rows.unavailable = true;
+        }
+        rows.verified = Some(order);
+        Ok(())
+    }
+
+
+    /// Record accepted slots (all possible occurrences for legacy bodies), including local
     /// candidates. A second occurrence cannot establish a unique body slot.
     pub fn record_position(&mut self, id: Hash64, order: Order, payer: Option<Hash64>, source: Hash64, index: usize) {
         let rows = &mut self.positions;
+        if rows.verified.is_some() { rows.unavailable = true; }
         if rows.unavailable {
             return;
         }
@@ -109,7 +132,8 @@ impl Positions {
 
     // Every packet must have consumed its own unique nonce below. Therefore
     // one payer's nonces also constrain the order of entire, contiguous bodies.
-    // Use only these constraints and the parent, never a peer's response order.
+    // A GC2 acceptance has an additional, independently reopened order.
+    // Without it retain the partial order and reject dependent ties.
     fn schedule(&self, parent: Hash64, listing: bool, trades: &cross::Execution) -> Option<Vec<(Hash64, Packet)>> {
         // venue::ordered lifts continuous cancellations ahead of all other
         // actions while retaining the original order within each phase.
@@ -124,6 +148,15 @@ impl Positions {
             }
             let next = sources.len();
             sources.entry(group(p)).or_insert(next);
+        }
+        if let Some(plan) = &self.verified {
+            if parent != plan.parent || rows.iter().any(|(_, p)| !plan.ranks.contains_key(&p.source)) {
+                return None;
+            }
+            // The venue's cancellation phase is stable within each phase.
+            // Replay still checks each payer nonce and order priority.
+            rows.sort_by_key(|(_, p)| (phase(p), plan.ranks[&p.source], p.index));
+            return Some(rows);
         }
         if sources.len() > u64::BITS as usize {
             return None;
@@ -173,6 +206,9 @@ impl AssetRows {
         let (signer, target, local) = &self.scope;
         let positions = &self.foreign.positions;
         if self.foreign != after.foreign || !positions.complete(*signer, *target, local) {
+            return None;
+        }
+        if positions.verified.as_ref().is_some_and(|plan| plan.accepting != point.accepting) {
             return None;
         }
         let original = positions.packets.get(&point.transaction)?;
@@ -255,6 +291,22 @@ mod tests {
         let ids: Vec<_> = a.schedule(h(6), true, &cross::Execution::default()).unwrap().into_iter().map(|(id, _)| id).collect();
         assert_eq!(ids, [h(10), h(12), h(11)]);
         assert!(a.schedule(h(6), false, &cross::Execution::default()).is_none());
+    }
+
+    #[test]
+    fn reopened_body_ranks_keep_the_stable_cancellation_phase() {
+        let mut a = Positions::default();
+        a.packets.insert(h(10), packet(5, 1, 5));
+        a.packets.insert(h(11), packet(5, 2, 3));
+        a.packets.insert(h(12), packet(6, 1, 4));
+        a.packets.get_mut(&h(11)).unwrap().order.side =
+            Side::Cancel { nonce: 3, target: h(16), period: CONTINUOUS };
+        a.verified = Some(CheckedOrder { accepting:h(8), parent:h(6), ranks:BTreeMap::from([(h(6),0),(h(5),1)]) });
+        let ids = |listing| a.schedule(h(6), listing, &cross::Execution::default()).unwrap()
+            .into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+        assert_eq!(ids(true), [h(11), h(12), h(10)]);
+        assert_eq!(ids(false), [h(12), h(10), h(11)]);
+        assert!(a.schedule(h(5), true, &cross::Execution::default()).is_none());
     }
 
     #[test]

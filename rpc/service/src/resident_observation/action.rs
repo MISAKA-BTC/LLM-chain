@@ -3,10 +3,10 @@
 use super::{ConsensusApi, Params, bad, hash, other, payout, pending};
 use kaspa_consensus_core::palw_tb1::verify_accepted_body;
 use kaspa_consensus_core::{
-    Hash64, merkle::chained_accepted_id_root, palw_gc2::profile::HistoryLimits, palw_state_v2::moe3_order::Order,
+    Hash64, merkle::chained_accepted_id_root, palw_gc2::{header::PinnedGc2Header, profile::Gc2Profile}, header::{Header, GC2_HEADER_VERSION}, palw_state_v2::moe3_order::Order,
 };
 use kaspa_rpc_core::market_action::{
-    Accounts, Query, Snapshot,
+    Accounts, Query, Snapshot, sources::{self, Hint},
     effect::{AssetPoint, AssetRows, ForeignWriters, MAX_TRANSFERS},
     possible_payer,
 };
@@ -19,6 +19,46 @@ fn check_generation(expected: u64, observed: Option<u64>) -> io::Result<()> {
         return Err(pending("POSITION virtual generation changed or unavailable"));
     }
     Ok(())
+}
+
+// Discovery only. A source list alone confers no execution order. Both
+// readers must reopen the commitment with authenticated body locations.
+pub(super) fn source_hint(api: &dyn ConsensusApi, params: &Params, tip: Hash64, accepting: Hash64, epoch: u64) -> io::Result<Hint> {
+    let publication @ (generation, selected, confirmed) = api.palw_order_publication_v1()?;
+    check_generation(generation, api.palw_producer_read_generation_v1())?;
+    if selected != tip || !api.palw_gc2_checked_ancestor_v1(confirmed, tip)? || !api.palw_gc2_checked_ancestor_v1(accepting, tip)? {
+        return Err(pending("POSITION source branch changed"));
+    }
+    let header = api.get_header(accepting).map_err(other)?;
+    let profile = params.isolated_gc2_profile_at(header.daa_score).ok_or(ErrorKind::Unsupported)?;
+    if !params.palw_current_protocol_active_at(header.daa_score) || !params.palw_common_admission_active_at(header.daa_score) {
+        return Err(bad("inactive POSITION action contract"));
+    }
+    let pinned = PinnedGc2Header::read(profile, &header, accepting).map_err(|_| bad("invalid POSITION order header"))?;
+    let limits = profile.manifest().history;
+    let mut blocks = None;
+    api.palw_with_gc2_acceptance_v1(accepting, limits, &mut |groups| {
+        if blocks.is_some() || groups.len() > limits.max_merge_groups as usize
+            || groups.first().map(|g| g.block_hash) != Some(pinned.declared_security_parent())
+        {
+            return Err(bad("invalid POSITION acceptance sources"));
+        }
+        if groups.len() > sources::MAX_GROUPS { return Err(pending("POSITION source read exceeds budget")); }
+        let ids: Vec<_> = groups.iter().map(|g| g.block_hash).collect();
+        if ids.contains(&Hash64::default()) || ids.contains(&accepting) || ids.iter().collect::<BTreeSet<_>>().len() != ids.len() {
+            return Err(bad("invalid or repeated POSITION source"));
+        }
+        blocks = Some(ids);
+        Ok(())
+    })?;
+    super::check_point(tip, api.get_checked_sink_v1().map_err(other)?, epoch, super::import_epoch(api)?)?;
+    if api.palw_order_publication_v1()? != publication { return Err(pending("POSITION sources changed")); }
+    check_generation(generation, api.palw_producer_read_generation_v1())?;
+    Ok(Hint {
+        kind:sources::VIEW.into(), tip, accepting, ordered_root:pinned.effective_order(),
+        import_epoch:epoch.to_string(), virtual_generation:generation.to_string(),
+        blocks:blocks.ok_or_else(|| pending("POSITION sources unavailable"))?,
+    })
 }
 
 pub(super) fn observe(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64) -> io::Result<(Snapshot, Value)> {
@@ -58,7 +98,7 @@ fn read(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, generatio
         return Err(pending("selected POSITION branch changed"));
     }
     let (candidates, foreign) =
-        candidates(api, q, params, a.accepted_id_merkle_root, profile.manifest().history)?;
+        candidates(api, q, params, &a, profile)?;
     let order = *candidates.get(&q.transaction).ok_or_else(|| bad("original market order missing"))?;
     let book = params.palw_market_book_at(daa);
     if matches!(
@@ -109,9 +149,13 @@ fn candidates(
     api: &dyn ConsensusApi,
     q: Query,
     params: &Params,
-    root: Hash64,
-    limits: HistoryLimits,
+    accepting: &Header,
+    profile: Gc2Profile,
 ) -> io::Result<(BTreeMap<Hash64, Order>, ForeignWriters)> {
+    let limits = profile.manifest().history;
+    let root = accepting.accepted_id_merkle_root;
+    let gc2 = accepting.version == GC2_HEADER_VERSION;
+    let mut blocks = Vec::new();
     let genesis = params.genesis.hash;
     let mut ids = BTreeMap::new();
     let mut locations = BTreeSet::new();
@@ -120,10 +164,16 @@ fn candidates(
         if std::mem::replace(&mut called, true) || groups.len() > limits.max_merge_groups as usize {
             return Err(bad("invalid POSITION acceptance groups"));
         }
+        if groups.len() > sources::MAX_GROUPS { return Err(pending("POSITION source read exceeds budget")); }
         for group in groups {
+            blocks.push(group.block_hash);
+            let mut last = None;
             for item in &group.accepted_transactions {
-                if ids.len() >= 65_536 || ids.len() >= limits.max_accepted_transactions as usize {
+                if ids.len() >= sources::MAX_IDS || ids.len() >= limits.max_accepted_transactions as usize {
                     return Err(pending("POSITION acceptance exceeds reader budget"));
+                }
+                if gc2 && last.replace(item.index_within_block).is_some_and(|i| i >= item.index_within_block) {
+                    return Err(bad("unordered POSITION acceptance indices"));
                 }
                 let key = (group.block_hash, item.index_within_block);
                 if !locations.insert(key) || ids.insert(item.transaction_id, key).is_some()
@@ -145,17 +195,26 @@ fn candidates(
     {
         return Err(bad("POSITION accepted-id root mismatch"));
     }
-    // Coverage of the ID root is not coverage of the witnesses. Use the
-    // same complete source set as get_block's verbose projection in the CLI,
-    // including merge bodies with no accepted transactions of their own.
-    let ghost = api.get_ghostdag_data(q.accepting).map_err(other)?;
-    let mut sources: BTreeSet<_> = ghost.mergeset_blues.into_iter().chain(ghost.mergeset_reds).collect();
-    sources.insert(q.parent);
-    if sources.len() > 64 || sources.len() > limits.max_merge_groups as usize
-        || sources.len() as u64 > params.mergeset_size_limit_history().upper_bound()
-    {
-        return Err(pending("POSITION merge set exceeds reader budget"));
-    }
+    // GC2 uses SecurityParent and the effective acceptance, including
+    // empty groups and direct EXEC heads outside the GHOSTDAG merge set.
+    let mut sources: BTreeSet<_> = if gc2 {
+        if blocks.first() != Some(&q.parent) || blocks.contains(&Hash64::default()) || blocks.contains(&q.accepting)
+            || blocks.iter().collect::<BTreeSet<_>>().len() != blocks.len()
+        {
+            return Err(bad("inconsistent POSITION order sources"));
+        }
+        blocks.iter().copied().collect()
+    } else {
+        let ghost = api.get_ghostdag_data(q.accepting).map_err(other)?;
+        let old: BTreeSet<_> = ghost.mergeset_blues.into_iter().chain(ghost.mergeset_reds).chain([q.parent]).collect();
+        if old.len() > sources::MAX_GROUPS || old.len() > limits.max_merge_groups as usize
+            || old.len() as u64 > params.mergeset_size_limit_history().upper_bound()
+        {
+            return Err(pending("POSITION merge set exceeds reader budget"));
+        }
+        old
+    };
+    let mut headers = BTreeMap::new();
     if ids.values().any(|(source, _)| !sources.contains(source)) {
         return Err(bad("POSITION accepted source outside merge set"));
     }
@@ -170,6 +229,7 @@ fn candidates(
     for source in std::iter::once(q.source).chain(sources) {
         let body = api.get_block(source).map_err(other)?;
         verify_accepted_body(&body, source).map_err(|_| bad("POSITION source body mismatch"))?;
+        if gc2 { headers.insert(source, body.header.clone()); }
         if source == q.parent && body.transactions.first().is_none_or(|tx| !tx.is_coinbase()) {
             return Err(bad("missing POSITION parent coinbase"));
         }
@@ -187,8 +247,17 @@ fn candidates(
             }
             let id = tx.id();
             let Some(&(expected, position)) = ids.get(&id) else { continue };
-            if source == expected && index == position as usize {
+            let exact = source == expected && index == position as usize;
+            if exact {
                 matched += 1;
+            }
+            // The GC2 commitment below authenticates the precise occurrence.
+            // Still compare every copy of the trusted original byte for byte.
+            if gc2 && !exact {
+                if id == q.transaction {
+                    check_original(q, source, index, bytes, &borsh::to_vec(tx)?)?;
+                }
+                continue;
             }
             if id == q.transaction {
                 foreign.record_position(id, *target, Some(q.signer), source, index);
@@ -217,6 +286,9 @@ fn candidates(
     }
     if matched != ids.len() {
         return Err(bad("POSITION accepted ID missing at its exact location"));
+    }
+    if gc2 {
+        foreign.bind_execution_order(profile, accepting, q.parent, &blocks, &headers, &ids)?;
     }
     rows.retain(|id, _| keep.contains(id));
     Ok((rows, foreign))

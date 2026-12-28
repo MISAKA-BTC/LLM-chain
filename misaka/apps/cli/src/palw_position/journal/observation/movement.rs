@@ -3,13 +3,13 @@
 //! a model/signer nonce. Account for every possible writer before checking the rows.
 use super::*;
 use kaspa_consensus_core::{merkle::chained_accepted_id_root, tx::PopulatedTransaction};
-use misaka_palw_sdk::moe3_position::movement::{AssetPoint, AssetRows, ForeignWriters, MAX_TRANSFERS};
+use misaka_palw_sdk::moe3_position::movement::{AssetPoint, AssetRows, ForeignWriters, MAX_TRANSFERS, sources};
 use std::collections::{BTreeMap, BTreeSet};
 use kaspa_rpc_core::market_action::possible_payer;
 
 // These are observation budgets only. Larger merges keep the ordinary receipt.
-pub(super) const MAX_IDS: usize = 65_536;
-const MAX_BODIES: usize = 64;
+pub(super) const MAX_IDS: usize = sources::MAX_IDS;
+const MAX_BODIES: usize = sources::MAX_GROUPS;
 
 fn unknown(reason: &str) -> Value {
     json!({"status":reason,"confirmed":null})
@@ -69,6 +69,7 @@ fn original_at(
 async fn accepted_orders(
     node: &NodeView, parent: Hash64, header: &kaspa_rpc_core::RpcHeader, ids: &[Hash64],
     source: Hash64, original: &Transaction, order: Order, payer: Hash64, history: &History,
+    view: &PositionPublication,
 ) -> Result<Observation, CliError> {
     let rpc = node.client.get_block(header.hash, false).await.map_err(rpc_failure)?;
     let verified = kaspa_consensus_core::header::Header::try_from(&rpc.header).map_err(rpc_failure)?;
@@ -78,15 +79,29 @@ async fn accepted_orders(
     {
         return Err(error("POSITION accepting header changed during application review"));
     }
-    let mut sources = details.merge_set_blues_hashes;
-    sources.extend(details.merge_set_reds_hashes);
-    sources.push(parent);
-    sources.sort_unstable();
-    sources.dedup();
+    let gc2 = verified.version == kaspa_consensus_core::header::GC2_HEADER_VERSION;
+    let profile = node.params.isolated_gc2_profile_at(verified.daa_score);
+    let hint = if gc2 {
+        match sources::read_hint(&node.client, view, &node.params, &verified).await {
+            Ok(value) => value,
+            Err(e) if kaspa_wrpc_client::error::rpc_error_is_connection_loss(&e) => return Err(rpc_failure(e)),
+            Err(e) if e.diagnostic().is_some_and(|d| d.code == DiagnosticCode::Conflict) => return Err(rpc_failure(e)),
+            Err(_) => return Ok(Observation::Unavailable("ordered-sources-unavailable")),
+        }
+    } else { None };
+    let ordered = hint.is_some();
+    let sources = hint.unwrap_or_else(|| {
+        let mut old = details.merge_set_blues_hashes;
+        old.extend(details.merge_set_reds_hashes);
+        old.push(parent);
+        old.sort_unstable();
+        old.dedup();
+        old
+    });
     if !sources.contains(&source) {
         return Err(error("POSITION source not in accepting merge set"));
     }
-    if sources.len() > MAX_BODIES || sources.len() as u64 > node.params.mergeset_size_limit_history().upper_bound()
+    if sources.len() > MAX_BODIES || !ordered && sources.len() as u64 > node.params.mergeset_size_limit_history().upper_bound()
         || node.params.isolated_gc2_profile_at(header.daa_score).is_some_and(|profile| {
             let limits = profile.manifest().history;
             sources.len() > limits.max_merge_groups as usize || ids.len() > limits.max_accepted_transactions as usize
@@ -106,10 +121,13 @@ async fn accepted_orders(
     let mut witnesses = BTreeMap::<Hash64, Witnesses>::new();
     let mut observed_original = false;
     let mut foreign = ForeignWriters::default();
-    for block in sources {
+    let mut locations = sources::Locations::new();
+    let mut headers = BTreeMap::new();
+    for &block in &sources {
         let Ok(body) = misaka_cli::paid_hex64::fetch_authenticated_body(&node.client, block).await else {
             return Ok(Observation::Unavailable("merge-body-unavailable"));
         };
+        if ordered { headers.insert(block, body.header.clone()); }
         if block == parent {
             if body.transactions.first().is_none_or(|tx| !tx.is_coinbase() || Some(&tx.id()) != ids.first()) {
                 return Err(error("POSITION acceptance does not begin with the selected parent's coinbase"));
@@ -121,6 +139,21 @@ async fn accepted_orders(
                 return Err(error("invalid transaction identity in POSITION merge set"));
             }
             if !pending.contains(&tx.id()) { continue; }
+            if ordered {
+                // Missing verbose fields on unrelated transactions can be
+                // recovered only for a unique slot that reopens the header.
+                // Every market candidate still needs its signed witness.
+                let exact = history.accepted_witnesses.get(&tx.id()).is_none_or(|w| *w == (block, hash(tx)));
+                if !exact {
+                    if tx.id() == original.id() {
+                        original_at(source, source_index, block, index, &expected, &borsh::to_vec(tx).map_err(error)?)?;
+                    }
+                    continue;
+                }
+                if locations.insert(tx.id(), (block, u32::try_from(index).map_err(error)?)).is_some() {
+                    return Ok(Observation::Unavailable("duplicate-accepted-location"));
+                }
+            }
             if tx.id() == original.id() {
                 foreign.record_position(tx.id(), order, Some(payer), block, index);
                 observed_original |= original_at(source, source_index, block, index, &expected, &borsh::to_vec(tx).map_err(error)?)?;
@@ -159,12 +192,23 @@ async fn accepted_orders(
             return Err(error("POSITION candidate source or signed hash differs from its accepted witness"));
         }
     }
+    if ordered {
+        if locations.len() != accepted.len() {
+            return Ok(Observation::Unavailable("ordered-witness-unavailable"));
+        }
+        let profile = profile.ok_or_else(|| error("missing GC2 source contract"))?;
+        match foreign.bind_execution_order(profile, &verified, parent, &sources, &headers, &locations) {
+            Ok(()) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(Observation::Unavailable("ordered-reader-busy")),
+            Err(e) => return Err(error(e)),
+        }
+    }
     candidates.retain(|id, _| witnesses.get(id).is_none_or(Witnesses::keep));
     Ok(Observation::Candidates(candidates, foreign))
 }
 
 pub(super) async fn effect(
-    node: &NodeView, review: &Review, order: Order, tx: &Transaction, history: &History,
+    node: &NodeView, review: &Review, order: Order, tx: &Transaction, history: &History, view: &PositionPublication,
 ) -> Result<Value, CliError> {
     let Some((accepting, source)) = history.accepted else { return Ok(unknown("no-selected-acceptance")) };
     let Some(child) = history.acceptance_child else { return Ok(unknown("awaiting-committing-child")) };
@@ -196,7 +240,7 @@ pub(super) async fn effect(
     {
         return Err(error("POSITION original is not authenticated under the accepting contract"));
     }
-    let (candidates, foreign) = match accepted_orders(node, parent, &header, ids, source, tx, order, review.payer, history).await? {
+    let (candidates, foreign) = match accepted_orders(node, parent, &header, ids, source, tx, order, review.payer, history, view).await? {
         Observation::Unavailable(reason) => return Ok(unknown(reason)),
         Observation::Candidates(candidates, foreign) => (candidates, foreign),
     };
