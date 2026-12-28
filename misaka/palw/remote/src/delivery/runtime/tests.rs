@@ -114,3 +114,58 @@ fn evidence_directory_attempts_bind_the_claim_and_are_charged_even_for_a_missing
     assert_eq!(open(&roots)[0].fetch_chunk(id, 0).unwrap(), b"body");
     assert!(open(&roots)[0].fetch_chunk(id, 0).is_err());
 }
+
+#[cfg(unix)]
+#[test]
+fn metered_retention_extension_keeps_the_old_manifest_until_new_chunks_exist() {
+    use crate::evidence::{ClaimRoots, EvidenceManifestV1, fs as store, manifest_id_v1};
+    use crate::transport::ProviderSpecV1;
+    use kaspa_consensus_core::tx::TransactionOutpoint;
+    use kaspa_hashes::Hash64;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("plan");
+    let dir = tmp.path().join("provider");
+    let provider = ProviderSpecV1::Dir(dir.clone());
+    let peer = provider.id();
+    let id = Hash64::from_bytes([1; 64]);
+    let claim = id.to_string();
+    let roots = ClaimRoots {
+        network_domain: id,
+        trace_root: id,
+        output_root: id,
+        execution_root: id,
+        trace_chunk_count: 1,
+        retention_deadline: 101,
+    };
+    let chunks = vec![vec![1u8; 8]];
+    let old = EvidenceManifestV1::build(id, &TransactionOutpoint::new(id, 1), &[0; 32], id, id, id, 1, 100, &chunks);
+    let next = EvidenceManifestV1 { retention_until_daa: 101, ..old.clone() };
+    let peak = json!({"connections":1,"ranges":1,"in_flight":8192,"ram":8192,"io_bytes":8192});
+    let rate = |axis: serde_json::Value| json!({"axis":axis,"cap_bps":1_000_000,"evidence":"fixture"});
+    let limit = |resource: serde_json::Value| json!({"resource":resource,"peak":{"connections":2,"ranges":2,"in_flight":16384,"ram":16384,"io_bytes":16384},"wire_bytes":32768});
+    let transfer = |from: &str, to: &str| {
+        json!({"job":claim,"from":from,"to":to,"links":[],"release_ms":0,"deadline_ms":u64::MAX-1,"tail_ms":10,
+        "canonical_bytes":8192,"framing_and_openings":0,"attempts":2,"peak":peak})
+    };
+    let plan = json!({
+        "scope":"same selected branch",
+        "transfers":[transfer(&peer,"host"),transfer("host",&peer)],
+        "rates":[rate(json!({"out":peer})),rate(json!({"in":"host"})),rate(json!({"in":peer})),rate(json!({"out":"host"}))],
+        "limits":[limit(json!({"host":peer})),limit(json!({"host":"host"})),limit(json!({"job":claim})),limit(json!({"peer":[peer,"host"]})),limit(json!({"peer":["host",peer]}))],
+    });
+    fs::write(&path, serde_json::to_vec(&plan).unwrap()).unwrap();
+    let endpoints = DeliveryRun::prepare(&path, false).unwrap().1.unwrap().evidence(&[provider], id, &roots);
+    let local = store::FsProvider::new(&dir);
+    let old_path = store::manifest_path(&dir, &claim);
+    fs::create_dir_all(old_path.parent().unwrap()).unwrap();
+    fs::write(&old_path, borsh::to_vec(&old).unwrap()).unwrap();
+    assert!(!endpoints[0].try_reuse_manifest(&claim, &next));
+    assert_eq!(local.manifest_for(&claim), Some(old.clone()));
+    store::publish(&dir, &claim, &old, &chunks).unwrap();
+    assert!(endpoints[0].try_reuse_manifest(&claim, &next));
+    assert_eq!(local.manifest_for(&claim), Some(next.clone()));
+    for m in [&old, &next] {
+        assert_eq!(fs::read(store::chunk_path(&dir, manifest_id_v1(m), 0)).unwrap(), chunks[0]);
+    }
+}

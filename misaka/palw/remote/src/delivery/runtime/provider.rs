@@ -102,10 +102,26 @@ impl EvidenceProvider for Directory {
         self.0.call(true, borsh::object_length(m).map_err(refused)? as u64, |_| self.1.put_manifest(claim, m))
     }
     fn try_reuse_manifest(&self, claim: &str, m: &EvidenceManifestV1) -> bool {
-        self.manifest_for(claim)
-            .ok()
-            .flatten()
-            .is_some_and(|old| fs::is_retention_extension(old, m) && self.put_manifest(claim, m).is_ok())
+        let Ok(Some(old)) = self.manifest_for(claim) else { return false };
+        if !fs::is_retention_extension(old, m) {
+            return false;
+        }
+        let Ok(size) = borsh::object_length(m) else { return false };
+        // A later horizon changes the manifest ID. The ordinary directory
+        // writer must verify and link the old chunks under that ID first.
+        self.0
+            .call(true, size as u64, |grant| {
+                fs::try_extend_provider_manifest(
+                    &self.1.root,
+                    claim,
+                    m,
+                    &ManifestLimits::default(),
+                    |_| Ok(()),
+                    || grant.check(now()?),
+                )
+                .map_err(refused)
+            })
+            .unwrap_or(false)
     }
     fn list_redemptions(&self) -> Result<Vec<String>, ProviderError> {
         Err(refused("outside evidence plan"))
