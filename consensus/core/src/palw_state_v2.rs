@@ -17260,6 +17260,7 @@ fn apply_palw_transition_v7_inner(
     minimal_review::check_delta(&delta)?;
     minimal_selection::check_delta(&delta)?;
     exec_carrier::tx_budget::check_delta(&delta)?;
+    positive_assignment_funds::settlement::check_delta(&delta)?;
     let settlement_network = builder.state.kernel_route.as_ref().map(|r| Hash64::from_bytes(r.header.policy.network_domain));
     external_lock::check_delta(&delta, settlement_network)?;
     external_payout::check_delta(&delta, settlement_network)?;
@@ -24903,6 +24904,7 @@ fn check_delta_before_replay_v2(
     minimal_review_fee::check_delta(delta)?;
     minimal_selection::check_delta(delta)?;
     exec_carrier::tx_budget::check_delta(delta)?;
+    positive_assignment_funds::settlement::check_delta(delta)?;
     let settlement_network = state.kernel_route.as_ref().map(|r| Hash64::from_bytes(r.header.policy.network_domain));
     external_lock::check_delta(delta, settlement_network)?;
     external_payout::check_delta(delta, settlement_network)?;

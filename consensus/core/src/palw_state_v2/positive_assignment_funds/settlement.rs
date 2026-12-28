@@ -1,0 +1,280 @@
+//! Check the original forward write order even when undoing a block.
+//! This is an accounting check. It cannot establish service eligibility or
+//! release a remaining duty on the strength of an empty receipt list.
+use super::*;
+use misaka_palw_positive_contract::rows::AcceptedOrigin;
+
+fn mismatch() -> PalwStateV2Error {
+    PalwStateV2Error::DeltaMismatch("Assignment settlement debit, account, or receipt differs")
+}
+
+fn native(key: &[u8], bytes: &[u8]) -> Result<NativeRowBody, PalwStateV2Error> {
+    Ok(NativeRowValue::decode(key, bytes).map_err(|_| mismatch())?.body)
+}
+
+fn key_kind(key: &[u8]) -> Result<NativeRowKey, PalwStateV2Error> {
+    let (_, _, kind): (u16, u16, NativeRowKey) = borsh::from_slice(key).map_err(|_| mismatch())?;
+    Ok(kind)
+}
+
+/// Each UTXO output has already been checked by the transaction verifier.
+/// Match that independently derived list by position, including actual
+/// destination and material, before admitting the native writer's rows.
+pub(in crate::palw_state_v2) fn check_plan(
+    entries: &[PalwDeltaEntryV2],
+    plan: &AssignmentSpendPlanV2,
+    origin: AcceptedOrigin,
+) -> Result<(), PalwStateV2Error> {
+    let mut dues = plan.authorization.dues.iter();
+    for entry in entries {
+        let PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old, new } = entry else { continue };
+        if !matches!(key_kind(key)?, NativeRowKey::AssignmentSettlement { .. }) {
+            continue;
+        }
+        let NativeRowBody::AssignmentSettlement(row) = native(key, new.as_deref().ok_or_else(mismatch)?)? else {
+            return Err(mismatch());
+        };
+        let due = dues.next().ok_or_else(mismatch)?;
+        if old.is_some()
+            || row.assignment != plan.old.assignment
+            || row.funding != AssignmentSettlementFundingV2::Poster
+            || row.origin != origin
+            || Some(row.debit) != plan.old.current_outpoint
+            || row.leg != due.kind
+            || row.amount != due.amount
+            || row.party != due.party
+            || row.recipient != due.recipient
+            || row.receipt != due.receipt
+            || row.once.digest.0 != obligation(&plan.old, due)?.id_v1()
+        {
+            return Err(mismatch());
+        }
+    }
+    if dues.next().is_some() || plan.authorization.dues.is_empty() {
+        return Err(mismatch());
+    }
+    Ok(())
+}
+
+fn marker(previous: Option<&PalwDeltaEntryV2>, row: &AssignmentSettlementRow) -> Result<PalwSettlementOnceRowV1, PalwStateV2Error> {
+    let Some(PalwDeltaEntryV2::KernelRouteRow { table: PALW_SETTLEMENT_ONCE_TABLE_V1, key, old: None, new: Some(bytes) }) = previous
+    else {
+        return Err(mismatch());
+    };
+    let m: PalwSettlementOnceRowV1 = borsh::from_slice(bytes).map_err(|_| mismatch())?;
+    m.validate_v1(key).map_err(|_| mismatch())?;
+    if key.as_slice() != row.once.digest.0.as_slice()
+        || m.consumer != PalwSettlementConsumerV1::AssignmentNativeUtxo
+        || m.amount != row.amount
+        || m.settled_daa != row.origin.accepted_daa
+        || m.debit != (PalwSettlementDebitV1::NativeUtxo { outpoint: native_assignment_outpoint_v2(row.debit), amount: row.amount })
+    {
+        return Err(mismatch());
+    }
+    Ok(m)
+}
+
+#[derive(Default)]
+struct Paid {
+    paid: [u64; 4],
+    refunds: [u64; 4],
+    burned: u64,
+    paid_outputs: u32,
+}
+
+fn plus(total: &mut u64, amount: u64) -> Result<(), PalwStateV2Error> {
+    *total = total.checked_add(amount).ok_or_else(mismatch)?;
+    Ok(())
+}
+
+impl Paid {
+    fn record(
+        &mut self,
+        old: &AssignmentFundingRow,
+        row: AssignmentSettlementRow,
+        m: PalwSettlementOnceRowV1,
+    ) -> Result<(), PalwStateV2Error> {
+        use AssignmentSettlementLegV2 as Leg;
+        let source_leg = match row.leg {
+            Leg::WorkerPayment => 0,
+            Leg::ServiceFee => 1,
+            Leg::Burn => {
+                // The burn subject commits to its receipt; the actual source
+                // split comes from the four before/after account balances.
+                plus(&mut self.burned, row.amount)?;
+                0
+            }
+            Leg::Refund | Leg::CapitalReturn => {
+                if row.party != old.authorization.payer || row.recipient != old.authorization.refund_payload {
+                    return Err(mismatch());
+                }
+                let leg = (0u8..4)
+                    .find(|&leg| {
+                        let prior = [old.worker, old.fee, old.capital, old.surplus][leg as usize].refunded;
+                        m.obligation
+                            == PalwSettlementObligationV1::assignment_return_v2(
+                                old.assignment,
+                                old.original_outpoint,
+                                leg,
+                                row.party,
+                                prior,
+                            )
+                    })
+                    .ok_or_else(mismatch)?;
+                if self.refunds[leg as usize] != 0 {
+                    return Err(mismatch());
+                }
+                self.refunds[leg as usize] = row.amount;
+                leg
+            }
+        };
+        let due = AssignmentAuthorizedDueV2 {
+            source_leg,
+            kind: row.leg,
+            party: row.party,
+            recipient: row.recipient,
+            amount: row.amount,
+            receipt: row.receipt,
+        };
+        due.debit().map_err(|_| mismatch())?;
+        if m.obligation != obligation(old, &due)? || due.receipt.origin.accepted_daa > row.origin.accepted_daa {
+            return Err(mismatch());
+        }
+        if matches!(row.leg, Leg::WorkerPayment | Leg::ServiceFee) {
+            self.paid_outputs = self.paid_outputs.checked_add(1).ok_or_else(mismatch)?;
+            plus(&mut self.paid[source_leg as usize], row.amount)?;
+        }
+        Ok(())
+    }
+
+    fn reconcile(self, old: &AssignmentFundingRow, new: &AssignmentFundingRow) -> Result<(), PalwStateV2Error> {
+        let mut burned = 0;
+        for (i, (before, after)) in [old.worker, old.fee, old.capital, old.surplus]
+            .into_iter()
+            .zip([new.worker, new.fee, new.capital, new.surplus])
+            .enumerate()
+        {
+            if before.initial != after.initial
+                || after.paid.checked_sub(before.paid) != Some(self.paid[i])
+                || after.refunded.checked_sub(before.refunded) != Some(self.refunds[i])
+            {
+                return Err(mismatch());
+            }
+            plus(&mut burned, after.burned.checked_sub(before.burned).ok_or_else(mismatch)?)?;
+        }
+        // Every direct payment has one output. All refund legs share
+        // one output before the continuation, then foreign change follows.
+        let index = self.paid_outputs.checked_add(u32::from(self.refunds.iter().any(|n| *n != 0))).ok_or_else(mismatch)?;
+        if new.current_outpoint.is_some_and(|p| p.index != index)
+            || new.worker_reserve
+                < old.worker_reserve.saturating_sub(old.worker.remaining.checked_sub(new.worker.remaining).ok_or_else(mismatch)?)
+            || new.earned_service_due < old.earned_service_due.saturating_sub(self.paid[1])
+            || new.liability_floor
+                < old.liability_floor.saturating_sub(old.capital.remaining.checked_sub(new.capital.remaining).ok_or_else(mismatch)?)
+            || burned != self.burned
+            || old.original_outpoint != new.original_outpoint
+            || old.authorization != new.authorization
+            || old.funding_origin != new.funding_origin
+            || old.payer_key != new.payer_key
+            || old.payer_signature != new.payer_signature
+            || old.liability != new.liability
+            || old.reservation != new.reservation
+        {
+            return Err(mismatch());
+        }
+        Ok(())
+    }
+}
+
+/// Only the current poster writer creates these events. The Case account
+/// has a separate journal and also uses aux140, so a marker alone never
+/// opens a poster group. Scratch space is independent of the number of dues.
+pub(in crate::palw_state_v2) fn check_delta(delta: &PalwStateDeltaV2) -> Result<(), PalwStateV2Error> {
+    let mut start = None;
+    let mut pending = None;
+    for (i, entry) in delta.entries.iter().enumerate() {
+        let PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old, new } = entry else { continue };
+        match key_kind(key)? {
+            NativeRowKey::AssignmentSettlement { .. } => {
+                if old.is_some() || new.is_none() || pending.is_some() {
+                    return Err(mismatch());
+                }
+                start.get_or_insert(i);
+            }
+            NativeRowKey::AssignmentFunding(id) if old.is_some() => {
+                let first = start.take().ok_or_else(mismatch)?;
+                let NativeRowBody::AssignmentFunding(before) = native(key, old.as_deref().ok_or_else(mismatch)?)? else {
+                    return Err(mismatch());
+                };
+                let NativeRowBody::AssignmentFunding(after) = native(key, new.as_deref().ok_or_else(mismatch)?)? else {
+                    return Err(mismatch());
+                };
+                let event = after.last_settlement.ok_or_else(mismatch)?;
+                if event.origin.accepting_block.0 != delta.point.block.as_bytes()
+                    || event.origin.accepted_daa != delta.point.daa_score
+                    || event.origin.accepted_blue_score != delta.point.blue_score
+                    || !crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2(
+                        before.last_settlement.map_or(before.funding_origin, |m| m.origin),
+                        event.origin,
+                    )
+                {
+                    return Err(mismatch());
+                }
+                let mut paid = Paid::default();
+                for j in first..i {
+                    let PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, new: Some(bytes), .. } = &delta.entries[j]
+                    else {
+                        continue;
+                    };
+                    if !matches!(key_kind(key)?, NativeRowKey::AssignmentSettlement { .. }) {
+                        continue;
+                    }
+                    let NativeRowBody::AssignmentSettlement(row) = native(key, bytes)? else { return Err(mismatch()) };
+                    if row.funding != AssignmentSettlementFundingV2::Poster
+                        || row.assignment != id
+                        || row.origin != event.origin
+                        || Some(row.debit) != before.current_outpoint
+                    {
+                        return Err(mismatch());
+                    }
+                    paid.record(&before, row, marker(j.checked_sub(1).and_then(|p| delta.entries.get(p)), &row)?)?;
+                }
+                paid.reconcile(&before, &after)?;
+                if pending.replace((id, event)).is_some() {
+                    return Err(mismatch());
+                }
+            }
+            NativeRowKey::AssignmentJournalFrame { assignment, .. } if old.is_none() => {
+                let NativeRowBody::AssignmentJournalFrame(frame) = native(key, new.as_deref().ok_or_else(mismatch)?)? else {
+                    return Err(mismatch());
+                };
+                if frame.header.kind == AssignmentJournalEventKindV2::Settlement {
+                    if pending.take() != Some((assignment, frame.payload)) {
+                        return Err(mismatch());
+                    }
+                    // append_assignment_frame_v2 writes the fixed head immediately
+                    // after the frame. Reconstruct it, retaining the original clock.
+                    let Some(PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key: head_key, old: Some(a), new: Some(b) }) =
+                        delta.entries.get(i + 1)
+                    else {
+                        return Err(mismatch());
+                    };
+                    let NativeRowBody::AssignmentJournalHead(old_head) = native(head_key, a)? else {
+                        return Err(mismatch());
+                    };
+                    let NativeRowBody::AssignmentJournalHead(new_head) = native(head_key, b)? else {
+                        return Err(mismatch());
+                    };
+                    if frame.append_to(Some(&old_head), old_head.retention_until_daa).map_err(|_| mismatch())? != new_head {
+                        return Err(mismatch());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if start.is_some() || pending.is_some() {
+        return Err(mismatch());
+    }
+    Ok(())
+}

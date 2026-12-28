@@ -2,6 +2,18 @@
 use super::*;
 use crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2;
 use crate::palw_settlement_once_v1::PalwSettlementObligationV1;
+// Settlement keys are grouped by leg and party, not by acceptance time.
+// One carrier can close several legs. Never infer the final cursor from
+// physical row order or from a receipt belonging to another funding account.
+fn observe_debit(last: &mut Option<AcceptedOrigin>, event: AcceptedOrigin) -> Result<(), PositiveRowErrorV2> {
+    match *last {
+        Some(prev) if prev == event || relay_origin_precedes_v2(event, prev) => {}
+        Some(prev) if !relay_origin_precedes_v2(prev, event) => return inconsistent(),
+        _ => *last = Some(event),
+    }
+    Ok(())
+}
+
 impl Reader<'_> {
     fn assignment(&mut self, id: AssignmentId) -> Result<AssignmentRow, PositiveRowErrorV2> {
         match self.required(NativeRowKey::Assignment(id))? {
@@ -173,6 +185,7 @@ impl Reader<'_> {
         }
         .encode();
         prefix.truncate(prefix.len() - 73);
+        let mut last_poster = None;
         let (mut worker, mut service, mut returned, mut burned) = (0u64, 0u64, 0u64, 0u64);
         for ((table, key), value) in aux.range((Included((KERNEL_AUX_TABLE, prefix.clone())), Unbounded)) {
             if *table != KERNEL_AUX_TABLE || !key.starts_with(&prefix) {
@@ -184,6 +197,7 @@ impl Reader<'_> {
             if settlement.funding != AssignmentSettlementFundingV2::Poster {
                 continue;
             }
+            observe_debit(&mut last_poster, settlement.origin)?;
             match settlement.leg {
                 AssignmentSettlementLegV2::WorkerPayment => add(&mut worker, settlement.amount)?,
                 AssignmentSettlementLegV2::ServiceFee => add(&mut service, settlement.amount)?,
@@ -194,7 +208,8 @@ impl Reader<'_> {
         let legs = [funds.worker, funds.fee, funds.capital, funds.surplus];
         let sum =
             |get: fn(&BalanceLeg) -> u64| legs.iter().try_fold(0u64, |n, leg| n.checked_add(get(leg)).ok_or(ContractError::Budget));
-        if worker != funds.worker.paid
+        if last_poster != funds.last_settlement.map(|m| m.origin)
+            || worker != funds.worker.paid
             || service != funds.fee.paid
             || sum(|l| l.paid)? != worker.checked_add(service).ok_or(ContractError::Budget)?
             || returned != sum(|l| l.refunded)?
@@ -346,6 +361,21 @@ impl Reader<'_> {
             .map_err(|_| PositiveRowErrorV2::InconsistentLinks)?;
         let a = self.assignment(row.assignment)?;
         same_block_event_order_v2(&a.origin, &row.origin, true)?;
+        self.control_frame(row.assignment, row.origin, AssignmentJournalEventKindV2::Settlement)?;
+        if row.ordinal > 0 {
+            let key = NativeRowKey::AssignmentSettlement {
+                assignment: row.assignment,
+                leg: row.leg,
+                party: row.party,
+                ordinal: row.ordinal - 1,
+            };
+            let NativeRowBody::AssignmentSettlement(prev) = self.required(key)? else {
+                return Err(PositiveRowErrorV2::WrongRowKind);
+            };
+            if prev.origin != row.origin && !relay_origin_precedes_v2(prev.origin, row.origin) {
+                return inconsistent();
+            }
+        }
         match row.funding {
             AssignmentSettlementFundingV2::Poster => {}
             AssignmentSettlementFundingV2::Prover(prover) => {
@@ -385,12 +415,21 @@ impl Reader<'_> {
             (Some(binding), true) if relay_origin_precedes_v2(binding, origin) => {}
             _ => return inconsistent(),
         }
+        self.control_frame(assignment, origin, AssignmentJournalEventKindV2::JoinProver)
+    }
+
+    fn control_frame(
+        &mut self,
+        assignment: AssignmentId,
+        origin: AcceptedOrigin,
+        kind: AssignmentJournalEventKindV2,
+    ) -> Result<(), PositiveRowErrorV2> {
         let mut lo = 1;
         let mut hi = self.assignment_head(assignment)?.next_ordinal;
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
             let frame = self.assignment_frame(assignment, mid)?;
-            if frame.header.origin == origin && frame.header.kind == AssignmentJournalEventKindV2::JoinProver {
+            if frame.header.origin == origin && frame.header.kind == kind {
                 return Ok(());
             }
             if relay_origin_precedes_v2(frame.header.origin, origin) {
@@ -516,6 +555,7 @@ impl Reader<'_> {
         }
         .encode();
         prefix.truncate(prefix.len() - 73);
+        let mut last_prover = None;
         let (mut paid, mut returned, mut burned) = (0u64, 0u64, 0u64);
         let aux = self.aux;
         for ((table, key), value) in aux.range((Included((KERNEL_AUX_TABLE, prefix.clone())), Unbounded)) {
@@ -528,6 +568,7 @@ impl Reader<'_> {
             if s.funding != AssignmentSettlementFundingV2::Prover(row.consent.prover) {
                 continue;
             }
+            observe_debit(&mut last_prover, s.origin)?;
             match s.leg {
                 AssignmentSettlementLegV2::ServiceFee => add(&mut paid, s.amount)?,
                 AssignmentSettlementLegV2::CapitalReturn | AssignmentSettlementLegV2::Refund => add(&mut returned, s.amount)?,
@@ -538,7 +579,12 @@ impl Reader<'_> {
         let sum = |get: fn(&BalanceLeg) -> u64| {
             [row.fee, row.capital, row.surplus].iter().try_fold(0u64, |n, l| n.checked_add(get(l)).ok_or(ContractError::Budget))
         };
-        if paid != row.fee.paid || paid != sum(|l| l.paid)? || returned != sum(|l| l.refunded)? || burned != sum(|l| l.burned)? {
+        if last_prover != row.last_settlement.map(|m| m.origin)
+            || paid != row.fee.paid
+            || paid != sum(|l| l.paid)?
+            || returned != sum(|l| l.refunded)?
+            || burned != sum(|l| l.burned)?
+        {
             return inconsistent();
         }
         self.check_assignment_returns(
@@ -591,6 +637,44 @@ mod tests {
         assert!(check(event(2), None, false).is_err());
         assert!(check(event(4), binding, true).is_err());
         assert!(check(AcceptedOrigin { carrier_transaction: NativeHash64([99; 64]), ..event(3) }, binding, true).is_err());
+    }
+
+    #[test]
+    fn settlement_rows_require_their_own_journal_carrier_and_latest_account_event() {
+        let id = AssignmentId(d(1));
+        let at = |n| AcceptedOrigin { accepted_tx_ordinal: n, ..origin() };
+        let mut aux = PositiveAuxRowsV2::new();
+        let mut insert = |body| {
+            let v = NativeRowValue::new(body).unwrap();
+            aux.insert((KERNEL_AUX_TABLE, v.body.key().encode()), v.encode().unwrap());
+        };
+        let mut prev = d(3);
+        for n in 1..=3u32 {
+            let kind = if n == 2 { AssignmentJournalEventKindV2::JoinProver } else { AssignmentJournalEventKindV2::Settlement };
+            let frame = assignment_frame_v2(id, u64::from(n), prev, kind, at(n), &[2, 0, 1, 0, if n == 2 { 13 } else { 12 }], 1024).unwrap();
+            prev = frame.header.id();
+            insert(NativeRowBody::AssignmentJournalFrame(frame));
+        }
+        insert(NativeRowBody::AssignmentJournalHead(AssignmentJournalHeadRow {
+            assignment: id,
+            next_ordinal: 4,
+            last_frame: prev,
+            origin: at(3),
+            retention_until_daa: at(3).accepted_daa + 1,
+        }));
+        let mut reader = Reader { aux: &aux, report: PositiveRestoreReportV2::default() };
+        let mut check = |event| reader.control_frame(id, event, AssignmentJournalEventKindV2::Settlement);
+        check(at(1)).unwrap();
+        check(at(3)).unwrap();
+        assert!(check(at(2)).is_err());
+        let sibling = AcceptedOrigin { carrier_transaction: NativeHash64([77; 64]), ..at(3) };
+        assert!(check(sibling).is_err());
+        let mut last = None;
+        for event in [at(3), at(1), at(3)] {
+            observe_debit(&mut last, event).unwrap();
+        }
+        assert_eq!(last, Some(at(3)));
+        assert!(observe_debit(&mut last, sibling).is_err());
     }
 
     #[test]
