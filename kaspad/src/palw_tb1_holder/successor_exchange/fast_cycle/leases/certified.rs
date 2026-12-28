@@ -175,6 +175,35 @@ impl LeaseSource {
         Ok(targets)
     }
 
+    // V4 admission at the candidate does not imply V4 at B. The incumbent
+    // can predate the fence even while its successor is eligible. Only skip
+    // a confirmed pre-fence origin with no durable reservation to reconcile.
+    // At or after the fence the full native certificate checks still follow.
+    pub(super) fn certificate_in_window(
+        &self,
+        target: Target,
+        block: Hash64,
+        daa: u64,
+        activation: Option<u64>,
+    ) -> io::Result<bool> {
+        let (candidate, source, assignment, generation, _, authority) = target;
+        let Some(cut) = activation.filter(|&at| at != u64::MAX && at <= candidate) else {
+            return Err(bad("certified lease candidate lacks its activation"));
+        };
+        if self.terms.version != CycleLeaseV1::CERTIFIED_SUCCESSOR || authority.is_none()
+            || block != source || source == Hash64::default() || daa > candidate
+        {
+            return Err(bad("certified lease history differs from the selected origin"));
+        }
+        if daa >= cut {
+            return Ok(true);
+        }
+        if self.reserved_generation(assignment, generation).is_some() {
+            return Err(bad("SigningStateUncertain: reserved generation has a pre-activation certificate"));
+        }
+        Ok(false)
+    }
+
     // A completed exchange cannot advance on Poll and an incomplete
     // collector cannot submit. Do not let unavailable history for either
     // delay the other assignment. Never issue a draft from this hint.
@@ -209,7 +238,7 @@ impl LeaseSource {
     }
 
     pub(super) fn certified_intent_ready(&self, request: Request, attempt: &Attempt) -> io::Result<bool> {
-        let intent = self.reserved_generation(&attempt.lease).map(|i| &self.attempts[i]);
+        let intent = self.reserved_generation(attempt.lease.role_assignment, attempt.lease.role_epoch).map(|i| &self.attempts[i]);
         if intent.is_some_and(|saved| saved != attempt) {
             return Err(bad("SigningStateUncertain: certified lease changed after reservation"));
         }

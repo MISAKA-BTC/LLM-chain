@@ -151,6 +151,10 @@ impl LeaseSource {
         };
         origins.read(native, tip, source, recheck, |state| {
             let (workers, owners, profile, facts, certified_scope) = if let Some(authority) = certificate {
+                let point = state.last_point().ok_or(io::ErrorKind::WouldBlock)?;
+                if !self.certificate_in_window(target, point.block, point.daa_score, params.palw_certified_successor_v4)? {
+                    return Ok(());
+                }
                 let row = view::lease_source::read_certified(native, params, state, source)?;
                 if row.authority != authority { return Err(bad("changed successor authority at the original certificate")); }
                 (row.keys, row.owners, row.profile, row.facts, Some((row.start_floor, row.certificate_leases)))

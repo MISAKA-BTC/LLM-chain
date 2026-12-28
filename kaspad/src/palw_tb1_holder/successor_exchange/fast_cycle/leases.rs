@@ -109,10 +109,10 @@ impl LocalLeaseTerms for Terms {
 impl LeaseSource {
     // A reorg can replace both the certificate and the assignment. A V4
     // mandate still grants only one statement for that generation.
-    fn reserved_generation(&self, lease: &CycleLeaseV1) -> Option<usize> {
+    fn reserved_generation(&self, assignment: Hash64, generation: u64) -> Option<usize> {
         self.attempts.iter().position(|a| {
-            a.lease.role_assignment == lease.role_assignment
-                || (self.terms.version == CycleLeaseV1::CERTIFIED_SUCCESSOR && a.lease.role_epoch == lease.role_epoch)
+            a.lease.role_assignment == assignment
+                || (self.terms.version == CycleLeaseV1::CERTIFIED_SUCCESSOR && a.lease.role_epoch == generation)
         })
     }
 
@@ -138,7 +138,7 @@ impl LeaseSource {
             if gap {return Err(bad("SigningStateUncertain: lease authority journal has a gap"));}
             let attempt:Attempt=borsh::from_slice(&raw)?;
             me.terms.check_attempt(&attempt)?;
-            if me.reserved_generation(&attempt.lease).is_some() {
+            if me.reserved_generation(attempt.lease.role_assignment, attempt.lease.role_epoch).is_some() {
                 return Err(bad("SigningStateUncertain: repeated generation in lease authority journal"));
             }
             me.attempts.push(attempt);
@@ -147,7 +147,7 @@ impl LeaseSource {
     }
     fn reserve(&mut self,attempt:&Attempt,daa:u64)->io::Result<usize> {
         self.terms.check_attempt(attempt)?;
-        if let Some(i) = self.reserved_generation(&attempt.lease) {
+        if let Some(i) = self.reserved_generation(attempt.lease.role_assignment, attempt.lease.role_epoch) {
             self.terms.time(daa,false)?;
             return if &self.attempts[i]==attempt {Ok(i)} else{Err(bad("SigningStateUncertain: lease proposal changed after owner reservation"))};
         }

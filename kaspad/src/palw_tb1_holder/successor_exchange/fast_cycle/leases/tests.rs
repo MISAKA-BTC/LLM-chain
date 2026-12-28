@@ -379,6 +379,50 @@ fn certified_successor_starts_after_all_prior_resident_ranges() {
 }
 
 #[test]
+fn certified_pre_fence_incumbent_does_not_block_its_post_fence_successor() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut policy = terms();
+    policy.version = CycleLeaseV1::CERTIFIED_SUCCESSOR;
+    let worker = source(dir.path(), policy);
+    let h = Hash64::from_u64_word;
+    let active = (8, h(10), h(5), 2, 0, Some(h(6)));
+    let next = (8, h(11), h(7), 3, 1, Some(h(8)));
+    let mut visited = Vec::new();
+    let choice = certified::first_eligible(vec![active, next], |target| {
+        visited.push(target.2);
+        let daa = if target == active { 4 } else { 7 };
+        Ok(worker.certificate_in_window(target, target.1, daa, Some(5))?.then_some(target))
+    }).unwrap();
+    assert_eq!(visited, [active.2, next.2]);
+    assert_eq!(choice, Some(next));
+    assert!(worker.certificate_in_window(active, active.1, 5, Some(5)).unwrap());
+    assert!(worker.certificate_in_window(active, active.1, 8, Some(5)).unwrap());
+    assert!(worker.certificate_in_window(active, next.1, 4, Some(5)).is_err());
+    assert!(worker.certificate_in_window(active, active.1, 9, Some(5)).is_err());
+    for cut in [None, Some(9), Some(u64::MAX)] {
+        assert!(worker.certificate_in_window(active, active.1, 4, cut).is_err());
+    }
+}
+
+#[test]
+fn certified_pre_fence_origin_never_releases_a_reserved_assignment_or_generation() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut policy = terms();
+    policy.version = CycleLeaseV1::CERTIFIED_SUCCESSOR;
+    let mut saved = attempt(&policy, 5);
+    saved.lease.role_epoch = 2;
+    saved.lease.seal_intents();
+    let mut worker = source(dir.path(), policy);
+    worker.reserve(&saved, 5).unwrap();
+    let h = Hash64::from_u64_word;
+    for (assignment, generation) in [(h(5), 2), (h(5), 3), (h(7), 2)] {
+        let target = (8, h(11), assignment, generation, 0, Some(h(6)));
+        assert!(worker.certificate_in_window(target, target.1, 4, Some(5)).is_err());
+    }
+    assert_eq!(worker.attempts, [saved]);
+}
+
+#[test]
 fn certified_drafting_defers_conflicts_but_preserves_snapshot_errors() {
     let h = Hash64::from_u64_word;
     let pending = (5, h(31), h(7), 3, 1, Some(h(32)));
