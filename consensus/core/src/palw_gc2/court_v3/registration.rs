@@ -126,7 +126,9 @@ pub fn split(bytes: &[u8]) -> io::Result<Option<(&[u8], &[u8])>> {
     Ok(Some((inner, body)))
 }
 pub fn envelope(inner: &[u8], body: &Signed) -> io::Result<Vec<u8>> {
-    if super::super::registration::split_wrapper(inner).map_err(|_| invalid())?.is_none() {
+    if !inner.starts_with(super::super::registration::CONTEXT_DOMAIN)
+        || super::super::registration::split_wrapper(inner).map_err(|_| invalid())?.is_none()
+    {
         return Err(invalid());
     }
     let n = u32::try_from(inner.len()).map_err(|_| invalid())?;
@@ -193,4 +195,24 @@ pub fn admit(profile: Gc2Profile, row: &ExecRegistration<'_>, daa: u64) -> io::R
     }
     upload::authorize(&signed.contract, &keys, &signed.approvals)?;
     Ok(Some(signed.contract))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn historical_registration_cannot_supply_a_missing_or_nested_court_signature() {
+        let inner = super::super::super::registration::CONTEXT_DOMAIN;
+        assert!(split(inner).unwrap().is_none());
+        assert!(split(TAG).is_err());
+        let len = (inner.len() as u32).to_le_bytes();
+        assert!(split(&[TAG.as_slice(), &len, inner].concat()).is_err());
+        let raw = [TAG.as_slice(), &len, inner, &[1]].concat();
+        let (original, body) = split(&raw).unwrap().unwrap();
+        assert_eq!(original, inner);
+        assert!(borsh::from_slice::<Signed>(body).is_err());
+        let wrapped = [TAG.as_slice(), &(raw.len() as u32).to_le_bytes(), &raw, &[1]].concat();
+        assert!(split(&wrapped).is_err());
+    }
 }

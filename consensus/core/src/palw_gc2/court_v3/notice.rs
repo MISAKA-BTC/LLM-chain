@@ -225,7 +225,7 @@ fn verify<'a>(bytes: &'a [u8], r: Replay<'_>) -> io::Result<VerifiedNotice<'a>> 
     }
     let [target, local, openings] = [n.fields[10], n.fields[11], n.fields[12]];
     Qf1TerminalRuling::check_notice_v3(
-        n.ids[0].as_bytes(),
+        r.profile,
         r.state,
         n.claim(),
         r.original,

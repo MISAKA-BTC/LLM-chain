@@ -947,10 +947,11 @@ impl Qf1TerminalRuling {
     /// monetary entitlement. The accepted Original still fixes every root.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn check_notice_v3(
-        chain: [u8; 64], state: &PalwChainStateV2, claim: Hash64, block: &Block, close: &Block, signed_context: &[u8],
+        profile: crate::palw_gc2::profile::Gc2Profile, state: &PalwChainStateV2, claim: Hash64, block: &Block, close: &Block, signed_context: &[u8],
         subject: &crate::palw_gc2::CertificationSubject, input_bytes: &[u8], target: &[u8], local: &[u8], openings: &[u8],
     ) -> std::io::Result<()> {
         let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidData, "unverified GC2 safety disclosure");
+        let chain = profile.manifest().network.as_bytes();
         let source = Moe2AwardSource::from_transactions(block.transactions.iter()).map_err(|_| invalid())?;
         let reference = source.reference;
         let (origin, deadline) = state.qf1_original_receipt(claim).ok_or_else(invalid)?;
@@ -959,11 +960,15 @@ impl Qf1TerminalRuling {
         super::verify_accepted_body(close, reference.close).map_err(|_| invalid())?;
         let (original, registration, _, context) = authenticate_certified_original(&chain, state, source, close, block)
             .map_err(|_| invalid())?;
-        if registration.gc2_terms.is_none() || registration.fast_final.is_some() || context != signed_context
+        // A later activation cannot convert an older P2 certificate into a
+        // GC2CRT03 stop cause. Reopen the original signed EXEC at its close.
+        if registration.court_v3.is_none() || registration.fast_final.is_some() || context != signed_context
             || !registration.ticket_qualified_panel || registration.deadline_exclusive_daa != deadline
             || original.counts_and_roots() != (subject.counts, subject.roots) || original.ticket() != &subject.ticket
             || reference.attempt != crate::palw_gc2::container_attempt_label(subject.attempt)
         { return Err(invalid()); }
+        registration.gc2_terms.ok_or_else(invalid)?.check_new_registration(profile, &registration, close.header.daa_score)
+            .map_err(|_| invalid())?;
         let descriptor = certified_hex64_descriptor(state, reference.close, &registration).map_err(|_| invalid())?.ok_or_else(invalid)?;
         let input = SelectedGc2Input::open(state, reference, origin, &original, close, descriptor, &registration).map_err(|_| invalid())?;
         if input.work_key() != subject.work_key || input.canonical_attempt() != subject.attempt
