@@ -48,12 +48,26 @@ fn load_outbox(
         }
         let row: Pending = borsh::from_slice(&raw)?;
         row.validate()?;
-        retain_once(root, &format!("fast-cycle-outbox-index-{}", row.action), &(index as u64).to_le_bytes())?;
+        // A history gap can force many consecutive replays. Do not create
+        // and sync a temporary file per already indexed action on each one.
+        let name = format!("fast-cycle-outbox-index-{}", row.action);
+        let expected = u64::from(index).to_le_bytes();
+        match bounded_packet(&root.join(&name), expected.len())? {
+            Some(bytes) if bytes.as_slice() != expected.as_slice() => {
+                return Err(bad("SigningStateUncertain: restored outbox index differs from its journal"));
+            }
+            Some(_) => (),
+            None => retain_once(root, &name, &expected)?,
+        }
         bytes = bytes.checked_add(row.payload.len() as u64).ok_or_else(|| bad("resident outbox extent overflow"))?;
         if bytes > maximum_signed_bytes || !sequences.contains(&row.sequence) || pending.insert(row.action, row).is_some() {
             return Err(bad("resident outbox exceeds original finite authority"));
         }
         outbox_count += 1;
+    }
+    // A previous index persist may have stopped before syncing its directory.
+    if outbox_count != 0 {
+        std::fs::File::open(root)?.sync_all()?;
     }
     Ok((pending, outbox_count))
 }
@@ -146,6 +160,68 @@ fn dispatch_status(
     }
 }
 
+// A replay can lose a phase cut, a freeze or the entire round. Its ordinary
+// preview may then remain Waiting even after the selected lease has released
+// all four seats. Group only native waits from this bounded pass, never a
+// WouldBlock which dispatch_status merely translated to a scheduling hint.
+#[derive(Default)]
+struct NativeWaits(BTreeMap<Hash64, Vec<(Hash64, u64)>>);
+
+impl NativeWaits {
+    fn observe(&mut self, row: &Pending, result: &io::Result<PacketDispositionV1>) {
+        if matches!(result, Ok(PacketDispositionV1::Waiting)) {
+            self.0.entry(row.lease).or_default().push((row.action, row.sequence));
+        }
+    }
+
+    fn closed_actions(&self, mut closed: impl FnMut(Hash64) -> io::Result<Option<std::ops::Range<u64>>>) -> io::Result<Vec<Hash64>> {
+        let mut retired = Vec::new();
+        for (&lease, actions) in &self.0 {
+            let Some(range) = closed(lease)? else { continue };
+            for &(action, sequence) in actions {
+                if !range.contains(&sequence) {
+                    return Err(bad("resident wait is outside its closed lease"));
+                }
+                retired.push(action);
+            }
+        }
+        Ok(retired)
+    }
+
+    fn retire(self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64, worker: &mut ActiveWorker) -> io::Result<()> {
+        if self.0.is_empty() { return Ok(()); }
+        view::current(native, tip, epoch)?;
+        let mut actions = None;
+        let read = native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
+            let point = state.last_point().ok_or(io::ErrorKind::WouldBlock)?;
+            if actions.is_some() || point.block != tip {
+                return Err(bad("resident closure read differs from selected parent"));
+            }
+            actions = Some(self.closed_actions(|id| {
+                let Some(row) = state.fast_cycle_lease(id)? else { return Ok(None) };
+                if !row.closed() { return Ok(None); }
+                if row.lease.profile != worker.authority.terms.profile || point.daa_score < row.lease.original_evidence_until_exclusive_daa {
+                    return Err(bad("resident closure differs from its original profile or horizon"));
+                }
+                Ok(Some(row.lease.first_sequence..row.lease.end_sequence_exclusive))
+            })?);
+            Ok(())
+        });
+        if let Err(error) = read {
+            if error.kind() != io::ErrorKind::WouldBlock { return Err(error); }
+            // An optional cleanup read must not suppress a ready sibling.
+            return view::current(native, tip, epoch);
+        }
+        view::current(native, tip, epoch)?;
+        // No acceptance/expiry observation or reservation release. A fork or
+        // restart reopens the immutable outbox and evaluates the lease anew.
+        for action in actions.ok_or(io::ErrorKind::WouldBlock)? {
+            worker.pending.remove(&action);
+        }
+        Ok(())
+    }
+}
+
 impl ActiveWorker {
     pub(super) fn restore_outbox(&mut self) -> io::Result<()> {
         let terms = &self.authority.terms;
@@ -235,6 +311,7 @@ impl ActiveWorker {
         let capacity = self.authority.terms.maximum_pending_packets as usize;
         let mut selected = None;
         let previous = self.last_packet;
+        let mut waits = NativeWaits::default();
         for action in dispatch_pass(&self.pending, previous) {
             // Don't wrap a cleanup probe past the previous stop. A failed
             // disposition gets its own normal turn and cannot turn a second
@@ -245,7 +322,11 @@ impl ActiveWorker {
             // Under pressure keep the first send turn, but use the rest of
             // this same bounded pass to recover room for the next round.
             if selected.is_none() { self.last_packet = Some(action); }
-            let status = dispatch_status(self.disposition(native, tip, epoch, row), || view::current(native, tip, epoch))?;
+            let disposition = self.disposition(native, tip, epoch, row);
+            if self.pending.len() >= capacity {
+                waits.observe(row, &disposition);
+            }
+            let status = dispatch_status(disposition, || view::current(native, tip, epoch))?;
             match status {
                 PacketDispositionV1::Ready => {
                     selected.get_or_insert(action);
@@ -256,6 +337,9 @@ impl ActiveWorker {
                 PacketDispositionV1::Waiting => {}
             }
             if selected.is_some() && self.pending.len() < capacity { break; }
+        }
+        if self.pending.len() >= capacity {
+            waits.retire(native, tip, epoch, self)?;
         }
         let Some(action) = selected else { return Ok(None) };
         view::current(native, tip, epoch)?;
@@ -328,6 +412,58 @@ mod tests {
     }
 
     #[test]
+    fn full_restored_outbox_can_drop_only_normal_waits_for_a_confirmed_closed_lease() {
+        use PacketDispositionV1::{Ready, Waiting};
+        let root = tempfile::tempdir().unwrap();
+        let mut waits = NativeWaits::default();
+        let mut count = 0;
+        for n in 4..8 {
+            let row = packet(n);
+            count = retain_outbox(root.path(), &row, count, 4).unwrap();
+        }
+        let (mut rows, _) = load_outbox(root.path(), 4, 1024, 4..8).unwrap();
+        for row in rows.values() {
+            let status = match row.sequence {
+                4 | 5 => Ok(Waiting),
+                6 => Err(io::ErrorKind::WouldBlock.into()),
+                _ => Ok(Ready),
+            };
+            waits.observe(row, &status);
+        }
+        assert!(waits.closed_actions(|_| Ok(None)).unwrap().is_empty());
+        assert!(waits.closed_actions(|_| Ok(Some(4..5))).is_err());
+        let mut reads = 0;
+        let retired = waits.closed_actions(|lease| {
+            assert_eq!(lease, packet(4).lease);
+            reads += 1;
+            Ok(Some(4..8))
+        }).unwrap();
+        assert_eq!(reads, 1);
+        for action in retired { rows.remove(&action); }
+        assert_eq!(rows.len(), 2);
+        assert!(rows.contains_key(&packet(6).action) && rows.contains_key(&packet(7).action));
+        let (reloaded, restored) = load_outbox(root.path(), 4, 1024, 4..8).unwrap();
+        assert_eq!((reloaded.len(), restored), (4, count));
+        assert!(retain_outbox(root.path(), &packet(8), restored, 4).is_err());
+    }
+
+    #[test]
+    fn incomplete_closure_scan_never_returns_a_partial_retirement() {
+        let mut waits = NativeWaits::default();
+        let h = Hash64::from_u64_word;
+        for lease in [h(1), h(2)] {
+            let mut row = Pending { lease, ..packet(4) };
+            row.action = digest(&borsh::to_vec(&(row.lease, row.sequence, row.round, &row.name)).unwrap());
+            waits.observe(&row, &Ok(PacketDispositionV1::Waiting));
+        }
+        let first = *waits.0.keys().next().unwrap();
+        for kind in [io::ErrorKind::InvalidData, io::ErrorKind::WouldBlock] {
+            let result = waits.closed_actions(|id| if id == first { Ok(Some(4..5)) } else { Err(kind.into()) });
+            assert_eq!(result.unwrap_err().kind(), kind);
+        }
+    }
+
+    #[test]
     fn action_limit_allows_exact_recovery_but_never_a_second_signature() {
         let root = tempfile::tempdir().unwrap();
         let original = packet(4);
@@ -341,6 +477,20 @@ mod tests {
         assert!(retain_outbox(root.path(), &packet(5), count, 1).is_err());
         assert_eq!(std::fs::read(root.path().join("fast-cycle-outbox-0")).unwrap(), before);
         assert!(!root.path().join("fast-cycle-outbox-1").exists());
+    }
+
+    #[test]
+    fn restored_outbox_rechecks_existing_indexes_and_never_replaces_a_conflict() {
+        let root = tempfile::tempdir().unwrap();
+        let row = packet(4);
+        retain_outbox(root.path(), &row, 0, 2).unwrap();
+        let path = root.path().join(format!("fast-cycle-outbox-index-{}", row.action));
+        assert_eq!(load_outbox(root.path(), 2, 1024, 4..6).unwrap().1, 1);
+        for wrong in [vec![0], 1u64.to_le_bytes().to_vec(), vec![0; 9]] {
+            std::fs::write(&path, &wrong).unwrap();
+            assert!(load_outbox(root.path(), 2, 1024, 4..6).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), wrong);
+        }
     }
 
     #[test]
