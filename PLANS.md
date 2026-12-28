@@ -7519,3 +7519,8 @@ a80008af22 の独立回と b38af94906 の初回1件の実行・証跡を統合�
 - 19:06:47 JST 同一候補の再試行。公開4台でselected DAA 37,216、選択先 `f146c3c442b1885bdde0e7467b623d5ef7ecb5e9102556d8d483a8572ee714c35e93dde86032da8480db4e7c99f62148420fe8b4cecd79872c7fd2d637071990` が一致。記録は `evidence/resume9/linux-134d2ae407/retry2/build-request.json`。
 - [通常Fenceの起算規則](AGENTS.md)は新規候補の初回ビルド開始時に適用する。今回の初回値で計算すると37,205＋100＝37,305（比較用、発効しない）。再試行で再計算しない。
 - 今回のソース `134d2ae407d19554cab1223e64d40a2e7b0b7695` は[既に承認されたTB1失効復旧の専用契約](docs/rfc/0006-tb1-randomness-and-release.md) `bd5392178c9a3f04b59397452c053f684bcaee9549a70b2557760d22f4f4d6573cef0b207006d77ad3ed267545d26da0fa9c1a96c8470f60c959b6c64e78c642` を使用。発効点37,500（初回値＋295）、受付終了37,516未満を維持。発効点を変えると承認された契約IDと一致しなくなる。配備・発効・Finalはこの記録では未判定。
+
+### 2026-12-28　開発時の推論と公開有償Jobの分離
+
+- GPT APIの final 工程に公開可能な合成例を1件送信。gpt-6.3-astra high、送信SHA256 `48dd5aab128b178f00646674db9d65f03d8db91466bcc839be769afa84482e2c`、台帳 completed、入力255、出力1,397（推論294を含む）。記録は evidence/resume9/linux-134d2ae407/inference96。実ノードの資料は送信していない。
+- 提案のうち同一Claim・同一正規状態の再照合と、未観測と不一致の区別を採用。[公開Final収集処理](scripts/drills/t12_paid_final.py) の前後のcheckpointとpeerの照合、選択先の再確認を静的に確認。初回実証は生成・検証の両journalと対象の登録・予約・slotを指定し、workerReplayを別途確認する。台帳だけの観測で完全再実行を認定しない。実運転の結果は未確認。提案中の精算完了は公開Finalの前提に加えず別に追跡する。
