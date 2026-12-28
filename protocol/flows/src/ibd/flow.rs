@@ -21,7 +21,10 @@ use kaspa_consensus_core::{
     api::BlockValidationFuture,
     block::Block,
     config::ibd_checkpoint::{self, IbdCheckpoint, IbdCheckpointViolation},
-    errors::pruning::PruningImportError,
+    errors::{
+        consensus::{ConsensusError, HistoryReadV1},
+        pruning::PruningImportError,
+    },
     header::Header,
     pruning::{PruningImportSessionV1, PruningPointProof, PruningPointsList, PruningProofMetadata},
     trusted::TrustedBlock,
@@ -62,11 +65,69 @@ async fn receive_pruning_trusted_data(route: &mut IncomingRoute) -> Result<kaspa
     dequeue_with_timeout!(route, Payload::TrustedData)
 }
 
-/// A missing header in the local import context cannot select a fence or a time baseline.
+/// The absence of a locator is distinct from a failed status lookup.
+pub(super) async fn import_context_status(
+    consensus: &ConsensusProxy, hash: BlockHash,
+) -> Result<Option<kaspa_consensus_core::blockstatus::BlockStatus>, ProtocolError> {
+    consensus.clone().spawn_blocking(move |api| api.ibd_block_status_v1(hash)).await.map_err(Into::into)
+}
+
+async fn recent_context_points(consensus: &ConsensusProxy, point: BlockHash) -> Result<Vec<BlockHash>, ProtocolError> {
+    consensus.clone().spawn_blocking(move |api| api.ibd_recent_pruning_points_v1(point, 4)).await.map_err(Into::into)
+}
+
 pub(super) async fn import_context_header(consensus: &ConsensusProxy, hash: BlockHash) -> Result<Arc<Header>, ProtocolError> {
-    consensus.async_get_header(hash).await.map_err(|error| {
-        PruningImportError::PruningPointImportContextUnavailable(hash, format!("IBD chain header: {error}")).into()
+    consensus.async_get_header(hash).await.map_err(|error| match error {
+        ConsensusError::History(..) => error.into(),
+        _ => PruningImportError::PruningPointImportContextUnavailable(hash, format!("IBD chain header: {error}")).into(),
     })
+}
+
+async fn import_context_point(consensus: &ConsensusProxy) -> Result<BlockHash, ProtocolError> {
+    consensus.clone().spawn_blocking(|api| api.checked_pruning_point_v1()).await.map_err(Into::into)
+}
+
+async fn import_context_sink(consensus: &ConsensusProxy) -> Result<BlockHash, ProtocolError> {
+    consensus.clone().spawn_blocking(|api| api.get_checked_sink_v1()).await.map_err(Into::into)
+}
+
+/// An unknown candidate hash is not a known ancestor. A failure of the
+/// local history reader cannot establish either outcome.
+fn known_ancestor(read: Result<bool, ConsensusError>) -> Result<bool, ProtocolError> {
+    match read {
+        Ok(known) => Ok(known),
+        Err(ConsensusError::HeaderNotFound(_) | ConsensusError::BlockNotFound(_)) => Ok(false),
+        Err(error @ ConsensusError::History(..)) => Err(error.into()),
+        Err(_) => Err(ConsensusError::History(HistoryReadV1::Unavailable, "local ancestor lookup failed".into()).into()),
+    }
+}
+
+fn local_history(error: &ProtocolError) -> Option<HistoryReadV1> {
+    match error {
+        ProtocolError::ConsensusError(ConsensusError::History(kind, _)) => Some(*kind),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum CheckpointAction {
+    Retry(Duration),
+    Stop,
+    Replace,
+    Repair,
+}
+
+fn checkpoint_action(open: bool, error: &ProtocolError) -> CheckpointAction {
+    use CheckpointAction::*;
+    match local_history(error) {
+        Some(HistoryReadV1::Interrupted) => Stop,
+        _ if !open => Replace,
+        Some(HistoryReadV1::InvalidData) => Repair,
+        Some(HistoryReadV1::Continue) => Retry(Duration::from_millis(250)),
+        // A not-yet-published view is also a normal state during import.
+        // Recheck only the local reader, never an unfinished network write.
+        _ => Retry(VALIDATED_CANDIDATE_RECHECK),
+    }
 }
 
 /// How often a waiting proof fetch re-checks that its lease is still its own.
@@ -251,24 +312,27 @@ impl IbdFlow {
         let checkpoint = self.checkpoint;
         let has_gc2 = checkpoint.enabled();
         loop {
-            if has_gc2 && let Err(hold) = self.checkpoint.ready(&self.ctx.consensus().unguarded_session()) {
-                if self.ctx.consensus().unguarded_session().with_consensus_api_v1(|api| api.gc2_checkpoint_window_open_v1()) {
-                    // A bounded ancestry walk or a concurrent publication can
-                    // require another local slice. Never mix a partial reply
-                    // with the next request, even when the clock is still open.
-                    tokio::select! {
-                        _ = tokio::time::sleep(VALIDATED_CANDIDATE_RECHECK) => continue,
-                        reply = self.incoming_route.recv() => {
-                            if reply.is_none() { return Ok(()); }
-                            return Err(hold);
+            if has_gc2 && let Err((open, hold)) = checkpoint.at_start(&self.ctx.consensus().unguarded_session()) {
+                match checkpoint_action(open, &hold) {
+                    CheckpointAction::Stop => return Err(hold),
+                    CheckpointAction::Retry(delay) => {
+                        if local_history(&hold) == Some(HistoryReadV1::GenerationChanged) {
+                            self.prepared_utxo_import_v1 = None;
+                        }
+                        // Never mix a partial reply with a fresh request.
+                        tokio::select! {
+                            _ = tokio::time::sleep(delay) => continue,
+                            reply = self.incoming_route.recv() => {
+                                if reply.is_none() { return Ok(()); }
+                                return Err(hold);
+                            }
                         }
                     }
+                    CheckpointAction::Replace => warn!("IBD paused until restart with a fresh local checkpoint: {hold}"),
+                    CheckpointAction::Repair => warn!("IBD paused until local history is repaired and reverified at restart: {hold}"),
                 }
-                // An expired local adoption cannot be renewed by a new
-                // locator, another peer, or a retry timer. The replacement
-                // is installed at restart. Drain outstanding replies without
-                // ever reusing a partial stream or disconnecting the peer.
-                warn!("IBD paused until restart with a fresh local checkpoint: {hold}");
+                // Neither local damage nor an expired adoption is repaired
+                // by another peer. Discard outstanding replies in this flow.
                 self.native_capacity_retry_v1 = None;
                 self.prepared_utxo_import_v1 = None;
                 loop {
@@ -307,6 +371,11 @@ impl IbdFlow {
                         // error is raised before sending or after dequeue,
                         // so there is no pending body to mix with normal IBD.
                         // Keep the peer and retry on the next idle tick.
+                        Err(error) if checkpoint.enabled() && local_history(&error).is_some()
+                            && error.is_local_native_resource_unavailable() => {
+                            debug!("GC2 cold Court history deferred: {error}");
+                            return Ok(false);
+                        }
                         Err(ProtocolError::LocalNativeResourceUnavailable(why)) if checkpoint.enabled() => {
                             debug!("GC2 cold Court refill deferred: {why}");
                             return Ok(false);
@@ -497,16 +566,20 @@ impl IbdFlow {
                             self.ctx.finish_ibd_after_local_resource_failure();
                             return Err(e);
                         }
-                        if matches!(&e, ProtocolError::PruningImportError(PruningImportError::PruningUtxoLocalDataInvalid(..))) {
+                        if local_history(&e) == Some(HistoryReadV1::InvalidData)
+                            || matches!(&e, ProtocolError::PruningImportError(PruningImportError::PruningUtxoLocalDataInvalid(..))) {
                             self.prepared_utxo_import_v1 = None;
                             self.native_capacity_retry_v1 = None;
                             let held = self.ctx.finish_ibd_after_failure_kind(false);
-                            warn!("Local UTXO import inconsistency (active generation held: {held}): {e}");
+                            warn!("Local IBD history or UTXO inconsistency (active generation held: {held}): {e}");
                             // Discard the half-consumed stream without a peer
                             // reject or a capacity retry against local damage.
                             return Err(e);
                         }
                         if e.is_local_native_resource_unavailable() {
+                            if local_history(&e) == Some(HistoryReadV1::GenerationChanged) {
+                                self.prepared_utxo_import_v1 = None;
+                            }
                             if self.ctx.finish_ibd_after_local_resource_failure() {
                                 return Err(e);
                             }
@@ -800,7 +873,7 @@ impl IbdFlow {
                 //
                 // Transport failures leave the candidate where it was, so the ordinary retry and
                 // source-rotation machinery gets its turn. The lease bounds how long that can go on.
-                let local_resource = e.is_local_native_resource_unavailable();
+                let local_resource = e.is_local_native_resource_unavailable() || local_history(&e).is_some();
                 let proof_was_judged = reached_validation
                     && !local_resource
                     && !matches!(
@@ -832,7 +905,7 @@ impl IbdFlow {
                     self.router,
                     e,
                     if local_resource {
-                        "local resource refusal — no chain or source fault"
+                        "local history or resource hold — no chain or source fault"
                     } else if proof_was_judged {
                         "refusing the chain"
                     } else {
@@ -865,7 +938,7 @@ impl IbdFlow {
     /// Gathers the facts and lets `authorize_bootstrap_recovery` judge them, so the policy is
     /// testable without a peer. Returns `None` on any refusal — including the ordinary case where
     /// the node has participated and the boundary simply stands.
-    async fn bootstrap_recovery_permit_for(&self, syncer_pruning_point: BlockHash) -> Option<CandidateValidationPermit> {
+    async fn bootstrap_recovery_permit_for(&self, syncer_pruning_point: BlockHash) -> Result<Option<CandidateValidationPermit>, ProtocolError> {
         let gate = self.ctx.chain_participation();
         record_stage(
             RecoveryStage::RecoveryPermitRequested,
@@ -884,7 +957,7 @@ impl IbdFlow {
                 gate.state().as_str(),
                 "no permit: nothing is reserved",
             );
-            return None;
+            return Ok(None);
         };
         if reserved.candidate_id.pruning_point != syncer_pruning_point {
             record_stage(
@@ -898,36 +971,30 @@ impl IbdFlow {
                     reserved.candidate_id.pruning_point
                 ),
             );
-            return None;
+            return Ok(None);
         }
 
         let (verified_blue_work, claimed_tip_blue_work, proof_hash) = {
             let registry = self.ctx.ibd_candidates().read();
-            let candidate = registry.get(&reserved.candidate_id)?;
-            let claimed = candidate.claimed_tip_blue_work()?;
+            let Some(candidate) = registry.get(&reserved.candidate_id) else { return Ok(None) };
+            let Some(claimed) = candidate.claimed_tip_blue_work() else { return Ok(None) };
+            let Some(proof) = candidate.proof_hash else { return Ok(None) };
             match candidate.validation {
-                CandidateValidation::ProofValidated { verified_blue_work } => {
-                    (Some(verified_blue_work), claimed, candidate.proof_hash?)
-                }
-                _ => return None,
+                CandidateValidation::ProofValidated { verified_blue_work } => (Some(verified_blue_work), claimed, proof),
+                _ => return Ok(None),
             }
         };
 
         let session = self.ctx.consensus().session().await;
-        let provisional_pruning_point = session.async_pruning_point().await;
-        let _ = provisional_pruning_point;
         // The incumbent's TIP work, not its pruning point: the trigger asks whether the challenger
         // claims to beat the chain actually held, and pruning-point work cannot tell two branches of
         // comparable depth apart.
         let provisional_tip = session.async_get_header_download_hint().await;
-        let provisional_blue_work = session.async_get_header(provisional_tip).await.ok().map(|h| h.blue_work)?;
+        let provisional_blue_work = import_context_header(&session, provisional_tip).await?.blue_work;
         let descends_from_checkpoint = match self.ctx.config.trusted_checkpoint {
-            Some(cp) => Some(
-                session
-                    .async_is_chain_ancestor_of(cp.block_hash, reserved.candidate_id.virtual_selected_parent)
-                    .await
-                    .unwrap_or(false),
-            ),
+            Some(cp) => Some(known_ancestor(
+                session.async_is_chain_ancestor_of(cp.block_hash, reserved.candidate_id.virtual_selected_parent).await,
+            )?),
             None => None,
         };
         drop(session);
@@ -966,7 +1033,7 @@ impl IbdFlow {
                     gate.state().as_str(),
                     format!("adoption_generation={} switch_generation={}", permit.adoption_generation, permit.switch_generation),
                 );
-                Some(permit)
+                Ok(Some(permit))
             }
             Err(e) => {
                 record_stage(
@@ -978,7 +1045,7 @@ impl IbdFlow {
                     format!("permit refused: {e:?}"),
                 );
                 debug!("No bootstrap-recovery permit for candidate {}: {:?}", reserved.candidate_id.virtual_selected_parent, e);
-                None
+                Ok(None)
             }
         }
     }
@@ -1454,7 +1521,7 @@ impl IbdFlow {
         // is unit-testable without a consensus, a router, or a peer.
         let (descends_from_checkpoint, checkpoint_params_match) = match self.ctx.config.trusted_checkpoint {
             Some(cp) => (
-                Some(staging.async_is_chain_ancestor_of(cp.block_hash, tip).await.unwrap_or(false)),
+                Some(known_ancestor(staging.async_is_chain_ancestor_of(cp.block_hash, tip).await)?),
                 Some(cp.consensus_params_id == self.ctx.boot_consensus_params_id()),
             ),
             None => (None, None),
@@ -1582,17 +1649,17 @@ impl IbdFlow {
             );
         }
 
-        let staged_pruning_point = staging.async_pruning_point().await;
-        let recent_pruning_points = staging.async_get_n_last_pruning_points(4).await;
+        let staged_pruning_point = import_context_point(staging).await?;
+        let recent_pruning_points = recent_context_points(staging, staged_pruning_point).await?;
         let unresolved_ids: Vec<_> = self.ctx.ibd_candidates().read().unresolved().iter().map(|c| c.id).collect();
         let mut unresolved_competing = 0usize;
         for id in unresolved_ids {
             let same_lineage = id.pruning_point == staged_pruning_point
                 || recent_pruning_points.contains(&id.pruning_point)
                 // Staging knowing the tip settles it outright — same history, at or behind us.
-                || staging.async_get_block_status(id.virtual_selected_parent).await.is_some()
+                || import_context_status(staging, id.virtual_selected_parent).await?.is_some()
                 // Or the candidate is rooted in staging's future along the same chain.
-                || staging.async_is_chain_ancestor_of(staged_pruning_point, id.pruning_point).await.unwrap_or(false);
+                || known_ancestor(staging.async_is_chain_ancestor_of(staged_pruning_point, id.pruning_point).await)?;
             if !same_lineage {
                 unresolved_competing += 1;
             }
@@ -1772,7 +1839,7 @@ impl IbdFlow {
             && reserved.preferred_sources.contains(&self.router.key())
             && self.active_recovery_permit.is_none()
         {
-            self.active_recovery_permit = self.bootstrap_recovery_permit_for(reserved.candidate_id.pruning_point).await;
+            self.active_recovery_permit = self.bootstrap_recovery_permit_for(reserved.candidate_id.pruning_point).await?;
         }
 
         let negotiation_output = self.negotiate_missing_syncer_chain_segment(&session).await?;
@@ -1804,7 +1871,7 @@ impl IbdFlow {
         );
         match ibd_type {
             IbdType::Sync { highest_known_syncer_chain_hash, is_utxo_stable, is_pp_anticone_synced } => {
-                let pruning_point = session.async_pruning_point().await;
+                let pruning_point = import_context_point(&session).await?;
                 if let Some(fence) = gc2
                     && (!is_utxo_stable || !is_pp_anticone_synced)
                 {
@@ -1919,8 +1986,8 @@ impl IbdFlow {
             }
         }
 
-        self.sync_qf1_original_material(&session, session.async_get_sink().await).await.map_err(|error| {
-            if error.is_local_native_resource_unavailable() || error.is_local_consensus_exiting() {
+        self.sync_qf1_original_material(&session, import_context_sink(&session).await?).await.map_err(|error| {
+            if error.is_local_native_resource_unavailable() || error.is_local_consensus_exiting() || local_history(&error).is_some() {
                 error
             } else {
                 ProtocolError::Qf1OriginalUnavailable(error.to_string())
@@ -1973,7 +2040,7 @@ impl IbdFlow {
             // advertised anchor in this case. Use that actual shared header.
             if syncer_pruning_point == fence.block
                 && highest_known_syncer_chain_hash.is_some()
-                && consensus.async_get_block_status(fence.block).await.is_some_and(|s| s.has_block_header())
+                && import_context_status(consensus, fence.block).await?.is_some_and(|s| s.has_block_header())
             {
                 let header = import_context_header(consensus, fence.block).await?;
                 fence.check_header(&header, syncer_pruning_point, relay_header)?;
@@ -1981,9 +2048,7 @@ impl IbdFlow {
             }
         }
         if let Some(highest_known_syncer_chain_hash) = highest_known_syncer_chain_hash {
-            let pruning_point = consensus.async_pruning_point().await;
-            let sink = consensus.async_get_sink().await;
-            info!("current sink is:{}", sink);
+            let pruning_point = import_context_point(consensus).await?;
             info!("current pruning point is:{}", pruning_point);
             if consensus.async_is_chain_ancestor_of(pruning_point, highest_known_syncer_chain_hash).await? {
                 /// Categorizes the syncer's pruning point position relative to local
@@ -1995,16 +2060,16 @@ impl IbdFlow {
 
                 let syncer_skew = if syncer_pruning_point == pruning_point {
                     SyncerSkew::Aligned
-                } else if consensus.async_is_chain_ancestor_of(pruning_point, syncer_pruning_point).await.unwrap_or(false) {
+                } else if known_ancestor(consensus.async_is_chain_ancestor_of(pruning_point, syncer_pruning_point).await)? {
                     SyncerSkew::Leading
-                } else if consensus.async_get_n_last_pruning_points(4 /*syncer lag tolerance*/).await.contains(&syncer_pruning_point) {
+                } else if recent_context_points(consensus, pruning_point).await?.contains(&syncer_pruning_point) {
                     SyncerSkew::Lagging
                 } else {
                     return Err(ProtocolError::IbdPruningPointOutsideTolerance);
                 };
 
-                let is_utxo_stable = consensus.async_is_pruning_utxoset_stable().await;
-                let is_pp_anticone_synced = consensus.async_is_pruning_point_anticone_fully_synced().await;
+                let (_, is_utxo_stable, is_pp_anticone_synced) =
+                    consensus.clone().spawn_blocking(|api| api.checked_pruning_import_v1()).await?;
 
                 return match (syncer_skew, is_utxo_stable && is_pp_anticone_synced) {
                     (SyncerSkew::Aligned, _) => {
@@ -2017,7 +2082,7 @@ impl IbdFlow {
                         "Local node is in a transitional state requiring external data to stabilize, but the syncer lags behind and is unable to provide said data",
                     )),
                     (SyncerSkew::Leading, true) => {
-                        if consensus.async_get_block_status(syncer_pruning_point).await.is_some_and(|b| b.has_block_body()) {
+                        if import_context_status(consensus, syncer_pruning_point).await?.is_some_and(|b| b.has_block_body()) {
                             // While a leading syncer skew often indicates the need for catchup, in this case
                             // the node is just missing a segment in the future of its current pruning point, that is available to the syncer
                             Ok(IbdType::Sync { highest_known_syncer_chain_hash, is_utxo_stable, is_pp_anticone_synced })
@@ -2050,7 +2115,7 @@ impl IbdFlow {
                 self.ctx.chain_participation().state().as_str(),
                 format!("syncer_pruning_point={syncer_pruning_point}"),
             );
-            if let Some(permit) = self.bootstrap_recovery_permit_for(syncer_pruning_point).await {
+            if let Some(permit) = self.bootstrap_recovery_permit_for(syncer_pruning_point).await? {
                 warn!(
                     "Crossing this node's own pruning point to adopt candidate {} from {}: the chain currently held is \
                      provisional (this node has never participated on it) and {} is verified-better. Permit is bound to \
@@ -2236,7 +2301,7 @@ impl IbdFlow {
         self.checkpoint.ready(&staging_session)?;
         staging_session.async_validate_pruning_points(syncer_virtual_selected_parent).await?;
         if let Some(fence) = Gc2BootstrapFence::configured(&self.ctx.config.params) {
-            let established = staging_session.async_pruning_point().await;
+            let established = import_context_point(&staging_session).await?;
             if established != pruning_point {
                 return Err(PruningImportError::PruningPointImportContextUnavailable(
                     pruning_point, "staging GC2 bootstrap differs from the validated proof".into(),
@@ -2316,7 +2381,7 @@ impl IbdFlow {
         }
         // And an incumbent standing at genesis defends nothing. On a young network every joining
         // node is in exactly that position, so refusing there is refusing to bootstrap.
-        let incumbent_sink = consensus.async_get_sink().await;
+        let incumbent_sink = import_context_sink(consensus).await?;
         if incumbent_sink == self.ctx.config.genesis.hash {
             return Ok(());
         }
@@ -2505,7 +2570,7 @@ impl IbdFlow {
             return Err(ProtocolError::Other("the proof pruning point is the genesis block"));
         }
 
-        if proof_pruning_point == consensus.async_pruning_point().await {
+        if proof_pruning_point == import_context_point(&consensus).await? {
             return Err(ProtocolError::Other("the proof pruning point is the same as the current pruning point"));
         }
         drop(consensus);
@@ -2761,7 +2826,7 @@ impl IbdFlow {
             progress_reporter.report_completion(prev_chunk_len);
         }
 
-        if consensus.async_get_block_status(syncer_virtual_selected_parent).await.is_none() {
+        if import_context_status(consensus, syncer_virtual_selected_parent).await?.is_none() {
             // If the syncer's claimed sink header has still not been received, the peer is misbehaving
             return Err(ProtocolError::OtherOwned(format!(
                 "did not receive syncer's virtual selected parent {} from peer {} during header download",
@@ -2803,10 +2868,10 @@ impl IbdFlow {
         if checkpoints.is_empty() {
             return Ok(());
         }
-        let floor_daa_score = consensus.async_get_header(consensus.async_pruning_point().await).await?.daa_score;
+        let floor_daa_score = import_context_header(consensus, import_context_point(consensus).await?).await?.daa_score;
         self.check_chain_checkpoints(consensus, syncer_sink, floor_daa_score, "synced header chain").await?;
         let mut top_daa_score = consensus.async_get_header(syncer_sink).await?.daa_score;
-        if relay_header.hash != syncer_sink && consensus.async_get_block_status(relay_header.hash).await.is_some() {
+        if relay_header.hash != syncer_sink && import_context_status(consensus, relay_header.hash).await?.is_some() {
             self.check_chain_checkpoints(consensus, relay_header.hash, floor_daa_score, "relay block's header chain").await?;
             // Its bodies are fetched too, so its top is one the reach rule must judge.
             top_daa_score = top_daa_score.min(consensus.async_get_header(relay_header.hash).await?.daa_score);
@@ -2832,16 +2897,7 @@ impl IbdFlow {
         if checkpoints.is_empty() {
             return Ok(());
         }
-        let top_daa_score = consensus
-            .async_get_header(point)
-            .await
-            .map_err(|error| {
-                kaspa_consensus_core::errors::pruning::PruningImportError::PruningPointImportContextUnavailable(
-                    point,
-                    format!("checkpoint proof tip header: {error}"),
-                )
-            })?
-            .daa_score;
+        let top_daa_score = import_context_header(consensus, point).await?.daa_score;
         for checkpoint in ibd_checkpoint::covered_checkpoints(checkpoints, 0, top_daa_score) {
             let on_chain = consensus
                 .clone()
@@ -2869,11 +2925,11 @@ impl IbdFlow {
         if checkpoints.is_empty() {
             return Ok(());
         }
-        let unavailable = |error| {
-            kaspa_consensus_core::errors::pruning::PruningImportError::PruningPointImportContextUnavailable(
-                top,
-                format!("checkpoint chain context: {error}"),
-            )
+        let unavailable = |error| -> ProtocolError {
+            match error {
+                ConsensusError::History(..) => error.into(),
+                _ => PruningImportError::PruningPointImportContextUnavailable(top, format!("checkpoint chain context: {error}")).into(),
+            }
         };
         let top_daa_score = consensus.async_get_header(top).await.map_err(unavailable)?.daa_score;
         let mut on_chain = Vec::new();
@@ -2906,7 +2962,11 @@ impl IbdFlow {
     /// through it has no evidence the peer misbehaved: it refuses the chain, logs an ERROR, and
     /// bans nobody. A fresh node (sink = genesis) contradicts nothing and still bans.
     async fn refuse_checkpoint_violation(&self, what: &str, violation: IbdCheckpointViolation) -> ProtocolError {
-        if self.checkpoints_contradicted_by_own_chain().await.contains(&violation.checkpoint) {
+        let conflicts = match self.checkpoints_contradicted_by_own_chain().await {
+            Ok(conflicts) => conflicts,
+            Err(hold) => return hold,
+        };
+        if conflicts.contains(&violation.checkpoint) {
             error!(
                 "IBD: refusing the {} from peer {} WITHOUT banning it: {}. This node's OWN selected chain covers checkpoint {} \
                  and does not pass through it either, so the checkpoint is wrong (a merged or round block, a reorged-out \
@@ -2934,23 +2994,31 @@ impl IbdFlow {
     }
 
     /// The checkpoints the ACTIVE consensus's own selected chain covers but does not pass through
-    /// (`ibd_checkpoint::own_chain_contradictions`). Unguarded: the caller may hold a guarded
-    /// session on it already.
-    async fn checkpoints_contradicted_by_own_chain(&self) -> Vec<IbdCheckpoint> {
+    /// Unguarded because the caller may hold a guarded session already.
+    async fn checkpoints_contradicted_by_own_chain(&self) -> Result<Vec<IbdCheckpoint>, ProtocolError> {
         let checkpoints = self.ctx.config.ibd_checkpoints.clone();
         if checkpoints.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        self.ctx
-            .consensus()
-            .unguarded_session()
-            .spawn_blocking(move |c| ibd_checkpoint::own_chain_contradictions(&checkpoints, c))
-            .await
+        let session = self.ctx.consensus().unguarded_session();
+        let owner = session.weak_consensus_api_v1();
+        let result = session.spawn_blocking(move |c| ibd_checkpoint::checked_own_chain_contradictions_v1(&checkpoints, c)).await;
+        if !owner.ptr_eq(&self.ctx.consensus().unguarded_session().weak_consensus_api_v1()) {
+            return Err(ConsensusError::History(HistoryReadV1::GenerationChanged, "checkpoint consensus replaced".into()).into());
+        }
+        result.map_err(Into::into)
     }
 
     /// One ERROR per checkpoint this node's own chain contradicts.
     async fn report_checkpoints_contradicted_by_own_chain(&self) {
-        for cp in self.checkpoints_contradicted_by_own_chain().await {
+        let conflicts = match self.checkpoints_contradicted_by_own_chain().await {
+            Ok(conflicts) => conflicts,
+            Err(hold) => {
+                warn!("IBD checkpoint self-check deferred: {hold}");
+                return;
+            }
+        };
+        for cp in conflicts {
             error!(
                 "IBD checkpoint {} is contradicted by this node's OWN selected chain (it covers DAA {} but does not pass \
                  through that block there): the entry is wrong or this node is on the wrong chain. Peers on this chain \
@@ -3021,7 +3089,7 @@ impl IbdFlow {
     ) -> Result<(), ProtocolError> {
         // Finished downloading syncer selected tip blocks,
         // check if we already have the triggering relay block
-        if consensus.async_get_block_status(relay_block_hash).await.is_some() {
+        if import_context_status(consensus, relay_block_hash).await?.is_some() {
             return Ok(());
         }
 
@@ -3051,7 +3119,7 @@ impl IbdFlow {
         try_join_all(jobs).await?;
         dequeue_with_timeout!(self.incoming_route, Payload::DoneHeaders)?;
 
-        if consensus.async_get_block_status(relay_block_hash).await.is_none() {
+        if import_context_status(consensus, relay_block_hash).await?.is_none() {
             // If the relay block has still not been received, the peer is misbehaving
             Err(ProtocolError::OtherOwned(format!(
                 "did not receive relay block {} from peer {} during header download",
@@ -3754,6 +3822,54 @@ fn storage_intake_open() -> Result<(), ProtocolError> {
 
 #[cfg(test)]
 mod switch_budget_tests {
+    #[tokio::test]
+    async fn ibd_unknown_locator_is_distinct_from_storage_refusal_and_changed_pruning_point() {
+        use super::{BlockHash, ConsensusError, HistoryReadV1 as H, import_context_status, local_history, recent_context_points};
+        use kaspa_consensus_core::{api::ConsensusApi, blockstatus::BlockStatus, errors::consensus::ConsensusResult};
+        use kaspa_consensusmanager::{ConsensusInstance, SessionLock};
+        struct View;
+        impl ConsensusApi for View {
+            fn get_block_status_checked_v1(&self, block: BlockHash) -> ConsensusResult<Option<BlockStatus>> {
+                if block == BlockHash::default() { Ok(None) } else { Err(ConsensusError::History(H::Storage, "storage".into())) }
+            }
+            fn get_n_last_pruning_points(&self, _: usize) -> Vec<BlockHash> { vec![BlockHash::default()] }
+        }
+        let session = ConsensusInstance::new(SessionLock::new(), std::sync::Arc::new(View)).unguarded_session();
+        let other = BlockHash::from_u64_word(4);
+        assert!(import_context_status(&session, BlockHash::default()).await.unwrap().is_none());
+        assert_eq!(local_history(&import_context_status(&session, other).await.unwrap_err()), Some(H::Storage));
+        assert_eq!(local_history(&recent_context_points(&session, other).await.unwrap_err()), Some(H::GenerationChanged));
+        assert_eq!(recent_context_points(&session, BlockHash::default()).await.unwrap(), vec![BlockHash::default()]);
+    }
+
+    #[test]
+    fn pending_ancestry_never_becomes_a_negative_checkpoint_or_lineage_verdict() {
+        use super::{known_ancestor, local_history, BlockHash, ConsensusError, HistoryReadV1::*};
+        for kind in [Continue, Memory, Storage, Source, GenerationChanged, Interrupted, InvalidData, Unavailable] {
+            let error = known_ancestor(Err(ConsensusError::History(kind, "same detail".into()))).unwrap_err();
+            assert_eq!(local_history(&error), Some(kind));
+            assert!(!error.can_send_outgoing_message());
+        }
+        assert!(!known_ancestor(Err(ConsensusError::HeaderNotFound(BlockHash::default()))).unwrap());
+        assert_eq!(local_history(&known_ancestor(Err(ConsensusError::General("lookup"))).unwrap_err()), Some(Unavailable));
+        assert!(!known_ancestor(Ok(false)).unwrap());
+        assert!(known_ancestor(Ok(true)).unwrap());
+    }
+
+    #[test]
+    fn checkpoint_rechecks_only_transient_local_holds_within_the_window() {
+        use super::{checkpoint_action, CheckpointAction::*, ConsensusError, HistoryReadV1::*, ProtocolError};
+        for kind in [Continue, Memory, Storage, Source, GenerationChanged, Interrupted, InvalidData, Unavailable] {
+            let error = ProtocolError::from(ConsensusError::History(kind, "same detail".into()));
+            assert_eq!(checkpoint_action(false, &error), if kind == Interrupted { Stop } else { Replace });
+            match kind {
+                Interrupted => assert_eq!(checkpoint_action(true, &error), Stop),
+                InvalidData => assert_eq!(checkpoint_action(true, &error), Repair),
+                _ => assert!(matches!(checkpoint_action(true, &error), Retry(delay) if !delay.is_zero())),
+            }
+        }
+    }
+
     #[tokio::test]
     async fn trusted_data_receive_consumes_only_its_frame_and_preserves_order_errors() {
         use super::{IncomingRoute, Payload, ProtocolError, receive_pruning_trusted_data};

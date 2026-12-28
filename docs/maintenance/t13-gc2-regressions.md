@@ -1,5 +1,9 @@
 # T13 Pruned復元の回帰索引
 
+2026-12-28 [追補48](t13-gc2-recovery-48.md)。統合版 `79663c7f69` に対する実装 `989d22156abaf58ca01b56173b25699b5ad53619` で N197〜230 を追加。`733ca7ba7b` でN229に受理グループの上限0と1を追加。N230件とR81件の計311件。全行の関数名・属性・格納先・package名を静的に照合。型検査、実行、独立監査、機器上の復元は未実施。
+
+## 追補47と統合時の内訳
+
 対象は 56909e71efc5052f6462d2f4ecb2be73b00ad9a4 に同時開発中の作業差分と[復元追補47](t13-gc2-recovery-47.md)までを含む版。追補46の200件にN123〜190の新規68件とR79〜81の既存3件を登録。統合追補でN191〜196の6件を追加し、合計277件。全件が実行前。Nは復元差分に追加した関数、Rは対応する既存の回帰。各行は関数定義とテスト属性をソースで確認したもので、コンパイル・実行可能性や合否は未判定。Rには既存契約・隔離用fixtureも含む。通常経路の実証結果とは分けて記録する。
 
 [項目表](t13-rfc-implementation.md#t13-recovery-cases)と[統合検証手順](t13-gc2-pruned-recovery.md)を参照。実行担当はソース固定後、各packageで必要なfeaturesを有効にして `cargo test --locked -p PACKAGE -- --list` と突き合わせ、列挙されない行はcfg・対象binary・feature・旧版の条件を確認する。対象の完全修飾名で `cargo test --locked -p PACKAGE FULL_NAME -- --exact` を用い、0件、ignored、未対応環境を成功に数えない。複数package、同名の別moduleや複数の実行ファイルを区別し、版、各条件、終了コード、ログ先、実行件数、期待値と差異を残す。隔離Devnetでは新しい会期に全46行を用意する。
@@ -202,6 +206,40 @@
 | N194 | kaspa-rpc-service | [`stable_full_page_uses_one_walk_with_or_without_groups_and_with_blue_cut`](../../rpc/service/src/converter/consensus/acceptance/tests.rs) |
 | N195 | kaspa-rpc-service | [`page_rechecks_supplied_paths_and_aba_but_never_crosses_import_or_retention`](../../rpc/service/src/converter/consensus/acceptance/tests.rs) |
 | N196 | kaspa-wallet-core | [`history_diagnostics_leave_payment_outcomes_unknown_with_distinct_causes`](../../wallet/core/src/utxo/payments.rs) |
+| N197 | kaspa-consensus-core | [`own_checkpoint_read_hold_and_same_sink_reorg_are_not_a_clean_self_check`](../../consensus/core/src/config/ibd_checkpoint.rs) |
+| N198 | kaspa-consensus | [`generation_open_and_live_owner_fences_survive_factory_and_management_reopen`](../../consensus/src/consensus/factory.rs) |
+| N199 | kaspa-consensus | [`inventory_read_distinguishes_refill_from_invalid_native_and_new_epoch`](../../consensus/src/consensus/gc2_material_gate.rs) |
+| N200 | kaspa-consensus | [`clocked_legacy_refill_follows_unresolved_owner_without_repairing_gc2_native_state`](../../consensus/src/consensus/legacy_court.rs) |
+| N201 | kaspa-consensus | [`deferred_index_behind_body_cursor_reopens_after_idle_without_resetting_live_progress`](../../consensus/src/model/stores/block_transactions/cold.rs) |
+| N202 | kaspa-consensus | [`completed_iterator_keeps_resource_refusals_and_rejects_required_key_loss`](../../consensus/src/model/stores/gc2_bootstrap/recovery/availability.rs) |
+| N203 | kaspa-consensus | [`https_local_holds_and_interrupts_do_not_rotate_mirrors`](../../consensus/src/model/stores/gc2_bootstrap/recovery/https.rs) |
+| N204 | kaspa-consensus | [`interrupted_prefix_scan_keeps_exact_boundary_and_refuses_changed_sequence`](../../consensus/src/model/stores/gc2_bootstrap/recovery/pages.rs) |
+| N205 | kaspa-consensus | [`mirror_wait_never_writes_after_same_handle_sequence_changes`](../../consensus/src/model/stores/gc2_bootstrap/recovery/pages.rs) |
+| N206 | kaspa-consensus | [`prefix_does_not_adopt_concurrent_writes_between_pages_or_at_completion`](../../consensus/src/model/stores/gc2_bootstrap/recovery/pages.rs) |
+| N207 | kaspa-consensus | [`ordinary_page_fetch_distinguishes_absence_rejection_and_local_holds`](../../consensus/src/model/stores/gc2_bootstrap/recovery/pages.rs) |
+| N208 | kaspa-consensus | [`startup_readout_preserves_history_reason_and_never_claims_live_sync`](../../consensus/src/model/stores/gc2_bootstrap/recovery/progress.rs) |
+| N209 | kaspa-consensus | [`history_cause_survives_payment_and_startup_io_wrappers`](../../consensus/src/pipeline/virtual_processor/processor/gc2_history_checked_v1.rs) |
+| N210 | kaspa-consensus | [`carrier_floor_rejects_lost_prefix_and_stops_before_changing_a_budget_page`](../../consensus/src/pipeline/virtual_processor/processor/gc2_history_checked_v1/carrier.rs) |
+| N211 | kaspa-consensus | [`carrier_floor_preserves_older_service_and_reopens_post_adoption_events_across_gc_cycles`](../../consensus/src/pipeline/virtual_processor/processor/gc2_history_checked_v1/carrier.rs) |
+| N212 | kaspa-consensus | [`gc2_reader_admits_past_stalled_sources_and_keeps_productive_or_protected_slots`](../../consensus/src/pipeline/virtual_processor/processor/gc2_history_checked_v1/rpc.rs) |
+| N213 | kaspa-consensus | [`gc2_sealed_reader_retries_same_sink_or_extends_after_publication_change`](../../consensus/src/pipeline/virtual_processor/processor/gc2_history_checked_v1/rpc.rs) |
+| N214 | kaspa-consensus | [`detached_missing_alternate_reopens_restored_origin_without_retrying_capacity_or_corruption`](../../consensus/src/pipeline/virtual_processor/processor/palw_historical_state_v1/resume.rs) |
+| N215 | kaspa-consensus | [`legacy_schedule_reopens_only_a_completed_route_with_parent_budget`](../../consensus/src/pipeline/virtual_processor/processor/palw_schedule_history_v2.rs) |
+| N216 | kaspa-consensus | [`populated_acceptance_preserves_body_failure_through_consensus`](../../consensus/src/pipeline/virtual_processor/utxo_inquirer/tests.rs) |
+| N217 | kaspa-consensus | [`v11_rejects_inconsistent_generation_rows_before_upgrade_or_reset`](../../consensus/tests/pq_db_compatibility.rs) |
+| N218 | kaspa-consensus | [`independent_management_readers_observe_committed_version_mode_and_staging`](../../consensus/tests/pq_db_compatibility.rs) |
+| N219 | kaspa-consensus | [`concurrent_management_writers_allocate_once_and_retain_archival_change`](../../consensus/tests/pq_db_compatibility.rs) |
+| N220 | kaspa-consensus | [`reset_preflight_and_ordinary_stage_changes_honor_every_gc2_recovery_intent`](../../consensus/tests/pq_db_compatibility.rs) |
+| N221 | misaka-cli | [`gc2_history_requires_the_matching_read_resume_and_phase_but_accepts_legacy`](../../misaka/apps/cli/src/palw_status.rs) |
+| N222 | kaspa-p2p-flows | [`ibd_unknown_locator_is_distinct_from_storage_refusal_and_changed_pruning_point`](../../protocol/flows/src/ibd/flow.rs) |
+| N223 | kaspa-p2p-flows | [`pending_ancestry_never_becomes_a_negative_checkpoint_or_lineage_verdict`](../../protocol/flows/src/ibd/flow.rs) |
+| N224 | kaspa-p2p-flows | [`checkpoint_rechecks_only_transient_local_holds_within_the_window`](../../protocol/flows/src/ibd/flow.rs) |
+| N225 | kaspa-p2p-flows | [`replay_and_bootstrap_discard_same_point_generation_changes`](../../protocol/flows/src/ibd/gc2_bootstrap.rs) |
+| N226 | kaspa-p2p-flows | [`checkpoint_probe_uses_one_local_window_and_preserves_typed_history`](../../protocol/flows/src/ibd/gc2_bootstrap.rs) |
+| N227 | kaspa-p2p-flows | [`header_pages_do_not_cross_replacement_import_or_retention`](../../protocol/flows/src/v7/request_headers.rs) |
+| N228 | kaspa-p2p-lib | [`local_history_holds_do_not_send_rejects_or_hide_peer_faults`](../../protocol/p2p/src/common.rs) |
+| N229 | kaspa-rpc-service | [`failed_acceptance_reads_require_the_original_stamp_even_at_the_same_tip`](../../rpc/service/src/converter/consensus/acceptance/tests.rs) |
+| N230 | kaspa-rpc-service | [`replaced_history_instance_invalidates_success_and_failure`](../../rpc/service/src/service.rs) |
 | R01 | kaspa-consensus | [`round_restore_checks_original_consent_version_and_complete_packet`](../../consensus/src/pipeline/virtual_processor/processor/round_restore.rs) |
 | R02 | kaspa-consensus | [`round_restore_rejects_sibling_and_skipped_blue_but_allows_several_same_block_cuts`](../../consensus/src/pipeline/virtual_processor/processor/round_restore.rs) |
 | R03 | kaspa-consensus | [`round_restore_binds_stalled_and_jumping_clocks_to_the_same_prefix`](../../consensus/src/pipeline/virtual_processor/processor/round_restore.rs) |

@@ -2382,6 +2382,22 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
+    /// Classify local read errors before crossing a transport boundary.
+    /// Backends with additional typed causes override this method.
+    fn history_read_kind_v1(&self, error: &std::io::Error) -> crate::errors::consensus::HistoryReadV1 {
+        use crate::errors::consensus::{ConsensusError, HistoryReadV1 as H};
+        use std::io::ErrorKind;
+        if let Some(ConsensusError::History(kind, _)) = error.get_ref().and_then(|e| e.downcast_ref::<ConsensusError>()) {
+            return *kind;
+        }
+        match error.kind() {
+            ErrorKind::Interrupted => H::Interrupted,
+            ErrorKind::InvalidData => H::InvalidData,
+            ErrorKind::NotFound => H::Source,
+            _ => H::Unavailable,
+        }
+    }
+
     /// Page of current retention obligations. Never a release authorization.
     fn gc2_material_status_v1(&self, _cursor:&str) -> std::io::Result<(u64,serde_json::Value)> {
         Err(std::io::ErrorKind::Unsupported.into())
@@ -4559,6 +4575,13 @@ pub trait ConsensusApi: Send + Sync {
         Ok(self.get_block_status(hash))
     }
 
+    /// A locator can name a genuinely unknown block. Only a successful
+    /// lookup that found no key is absence. Payment readers require a row
+    /// and continue to use get_block_status_checked_v1.
+    fn ibd_block_status_v1(&self, hash: BlockHash) -> ConsensusResult<Option<BlockStatus>> {
+        self.get_block_status_checked_v1(hash)
+    }
+
     fn get_block_status(&self, hash: BlockHash) -> Option<BlockStatus> {
         unimplemented!()
     }
@@ -4637,6 +4660,26 @@ pub trait ConsensusApi: Send + Sync {
         unimplemented!()
     }
 
+    /// Session, stable marker and anticone readiness from one metadata read
+    /// on the native backend. Adapters may use their existing status API.
+    fn checked_pruning_import_v1(&self) -> ConsensusResult<(PruningImportSessionStateV1, bool, bool)> {
+        use crate::errors::consensus::{ConsensusError, HistoryReadV1 as H};
+        let (state, stable) = self.pruning_import_status().map_err(|error| {
+            use crate::errors::pruning::PruningImportError;
+            let kind = match error {
+                PruningImportError::PruningValidationInterrupted => H::Interrupted,
+                PruningImportError::PruningUtxoResourceWait(_, kind, _) => kind,
+                _ => H::Unavailable,
+            };
+            ConsensusError::History(kind, "pruning import state unavailable".into())
+        })?;
+        Ok((state, stable, self.is_pruning_point_anticone_fully_synced()))
+    }
+
+    fn checked_pruning_point_v1(&self) -> ConsensusResult<BlockHash> {
+        Ok(self.pruning_point())
+    }
+
     fn pruning_point(&self) -> BlockHash {
         unimplemented!()
     }
@@ -4691,6 +4734,15 @@ pub trait ConsensusApi: Send + Sync {
     }
 
     /// Returns the n most recent pruning points (including the current pruning point)
+    fn ibd_recent_pruning_points_v1(&self, expected: BlockHash, n: usize) -> ConsensusResult<Vec<BlockHash>> {
+        use crate::errors::consensus::{ConsensusError, HistoryReadV1};
+        let points = self.get_n_last_pruning_points(n);
+        if n > 0 && points.first() != Some(&expected) {
+            return Err(ConsensusError::History(HistoryReadV1::GenerationChanged, "pruning point changed during IBD".into()));
+        }
+        Ok(points)
+    }
+
     fn get_n_last_pruning_points(&self, n: usize) -> Vec<BlockHash> {
         unimplemented!()
     }

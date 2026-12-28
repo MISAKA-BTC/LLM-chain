@@ -274,14 +274,18 @@ impl PruningProcessor {
     pub(crate) fn gc2_link_storage(&self) -> serde_json::Value {
         if self.config.is_archival { return serde_json::Value::Null; }
         let sweep = *self.gc2_link_sweep.lock();
-        serde_json::json!({"scanComplete":sweep.complete,"convertedThisInstance":sweep.rewritten,
+        serde_json::json!({"scanComplete":sweep.complete && sweep.hold.is_none(),
+            "historyRead":sweep.hold.map(|h|h.as_str()),"historyResume":sweep.hold.map(|h|h.resume_key()),
+            "convertedThisInstance":sweep.rewritten,
             "logicalBytesSavedThisInstance":sweep.saved})
     }
 
     pub(crate) fn gc2_body_storage(&self) -> serde_json::Value {
         if self.config.is_archival { return serde_json::Value::Null; }
         let sweep = *self.gc2_body_sweep.lock();
-        serde_json::json!({"scanComplete":sweep.complete,"completedPassesThisInstance":sweep.passes,"convertedThisInstance":sweep.rewritten,
+        serde_json::json!({"scanComplete":sweep.complete && sweep.hold.is_none(),
+            "historyRead":sweep.hold.map(|h|h.as_str()),"historyResume":sweep.hold.map(|h|h.resume_key()),
+            "completedPassesThisInstance":sweep.passes,"convertedThisInstance":sweep.rewritten,
             "logicalBytesSavedThisInstance":sweep.saved})
     }
 
@@ -323,22 +327,30 @@ impl PruningProcessor {
                             // Revisit raw appends that could not reserve compression at
                             // write time. begin_page keeps an unfinished pass moving.
                             {
-                                match self.virtual_processor.compact_gc2_body_page(&mut bodies) {
+                                match self.virtual_processor.compact_gc2_body_page(&mut bodies, idle_gc_interval) {
                                     Ok(()) => {
+                                        bodies.hold = None;
                                         *self.gc2_body_sweep.lock() = bodies;
                                         if !bodies.complete { interval = Duration::from_secs(1); }
                                     }
-                                    Err(error) => warn!("GC2 body storage migration deferred: {error}"),
+                                    Err(error) => {
+                                        self.gc2_body_sweep.lock().hold = Some(VirtualStateProcessor::history_read_kind_v1(&error));
+                                        warn!("GC2 body storage migration deferred: {error}");
+                                    }
                                 }
                             }
                             let mut scan = *self.gc2_link_sweep.lock();
                             {
                                 match self.virtual_processor.compact_gc2_link_page(&mut scan) {
                                     Ok(()) => {
+                                        scan.hold = None;
                                         *self.gc2_link_sweep.lock() = scan;
                                         if !scan.complete { interval = Duration::from_secs(1); }
                                     }
-                                    Err(error) => warn!("GC2 accepted-link storage migration deferred: {error}"),
+                                    Err(error) => {
+                                        self.gc2_link_sweep.lock().hold = Some(VirtualStateProcessor::history_read_kind_v1(&error));
+                                        warn!("GC2 accepted-link storage migration deferred: {error}");
+                                    }
                                 }
                             }
                         }

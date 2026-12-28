@@ -240,11 +240,28 @@ fn release_for_capacity(rows: &mut Slots, resuming: bool) {
 }
 
 fn missing(error: &Error) -> bool {
-    error.get_ref().is_some_and(|cause| {
+    error.kind() == ErrorKind::NotFound || error.get_ref().is_some_and(|cause| {
         cause.is::<MissingHistory>()
             || matches!(cause.downcast_ref::<StoreError>(), Some(StoreError::KeyNotFound(_)))
             || matches!(cause.downcast_ref::<PalwStateWalkError>(), Some(PalwStateWalkError::MissingDelta(_)))
     })
+}
+
+// Opening an anchor consumes no parent reads. If an alternate itself
+// disappeared, a previously blocked owner must still get a turn to observe
+// a restored row. Never retry a fold, corruption or reservation failure here.
+fn open_anchor<T>(
+    preferred: Source,
+    fallback: Option<Source>,
+    mut load: impl FnMut(Source) -> io::Result<T>,
+) -> io::Result<T> {
+    match load(preferred) {
+        Err(error) if missing(&error) => match fallback.filter(|s| *s != preferred) {
+            Some(other) => load(other),
+            None => Err(error),
+        },
+        result => result,
+    }
 }
 
 fn fold_checked(
@@ -313,7 +330,7 @@ impl VirtualStateProcessor {
 
     fn historical_source_v1(&self, key: HistoricalStateKeyV1) -> io::Result<Source> {
         match (key.tip, key.pruning_snapshot) {
-            (None, None) => Err(pending("historical state has no materialized anchor")),
+            (None, None) => Err(missing_history_v1("historical state has no materialized anchor")),
             (Some(tip), None) => Ok(Source::Tip(tip)),
             (None, Some(snapshot)) => Ok(Source::Snapshot(snapshot)),
             (Some(tip), Some(snapshot)) => {
@@ -332,7 +349,7 @@ impl VirtualStateProcessor {
                     check_history_header_v1(&header, block)?;
                     Ok(Some(header.blue_score))
                 };
-                let target = score(key.target)?.ok_or_else(|| pending("missing historical target header"))?;
+                let target = score(key.target)?.ok_or_else(|| missing_history_v1("missing historical target header"))?;
                 Ok(if closer_snapshot(score(tip.0)?, score(snapshot.0)?, target) {
                     Source::Snapshot(snapshot)
                 } else {
@@ -351,9 +368,12 @@ impl VirtualStateProcessor {
                 .map_err(reader_store_io_error)?
                 .map(|(at, state)| (at, Arc::new(state))),
         }
-        .ok_or_else(|| pending("historical source disappeared"))?;
-        if (at, state.state_root()) != source.point() {
-            return Err(pending("historical source changed during load"));
+        .ok_or_else(|| missing_history_v1("historical source disappeared"))?;
+        if at != source.point().0 {
+            return Err(pending(HistoryGenerationChanged));
+        }
+        if state.state_root() != source.point().1 {
+            return Err(invalid("materialized source root differs from its retained key"));
         }
         Ok(state)
     }
@@ -383,11 +403,13 @@ impl VirtualStateProcessor {
             }
             return Err(ErrorKind::Interrupted.into());
         }
-        if let Some(tip) = key.tip.filter(|tip| tip.0 == key.target) {
-            return self.historical_owner_v1(store, Source::Tip(tip));
-        }
-        if let Some(snapshot) = key.pruning_snapshot.filter(|p| p.0 == key.target && Some(p.1) == key.root) {
-            return self.historical_owner_v1(store, Source::Snapshot(snapshot));
+        let exact = key.tip.filter(|tip| tip.0 == key.target).map(Source::Tip)
+            .or_else(|| key.pruning_snapshot.filter(|p| p.0 == key.target && Some(p.1) == key.root).map(Source::Snapshot));
+        if let Some(source) = exact {
+            match self.historical_owner_v1(store, source) {
+                Err(e) if missing(&e) => {} // A different retained anchor may still reach the target.
+                result => return result,
+            }
         }
         self.palw_history_replays.expire();
         let mut rows = self.palw_history_replays.rows.try_lock().ok_or_else(|| pending("historical replay workspace busy"))?;
@@ -448,25 +470,22 @@ impl VirtualStateProcessor {
             }
             .unwrap_or(row.source),
         };
-        let switching = previous.is_some_and(|r| r.source != source);
-        let (index, resuming) = replay_slot(&rows, key, source)?;
-        let mut row = if resuming {
-            rows[index].take().expect("matched historical owner")
-        } else {
-            // Preserve a blocked alternate until loading its replacement
-            // succeeds, except when memory pressure requires its release.
+        let previous = previous.map(|r| r.source);
+        let fallback = previous.or_else(|| match source {
+            Source::Tip(_) => key.pruning_snapshot.map(Source::Snapshot),
+            Source::Snapshot(_) => key.tip.map(Source::Tip),
+        });
+        let (index, resuming, mut row) = open_anchor(source, fallback, |source| {
+            let (index, resuming) = replay_slot(&rows, key, source)?;
+            if resuming {
+                return Ok((index, true, rows[index].take().expect("matched historical owner")));
+            }
+            // Keep the previous owner intact until a replacement opens.
             if rows[index].as_ref().is_some_and(|old| old.cursor.complete()) {
                 rows[index] = None;
             }
-            let lease = reserve_native_pending_requests_v1(std::mem::size_of::<Replay>() as u64).map_err(|e| {
-                release_for_capacity(&mut rows, false);
-                availability::native(e)
-            })?;
-            let state = self.historical_owner_v1(store, source).inspect_err(|err| {
-                if capacity(err) {
-                    release_for_capacity(&mut rows, false);
-                }
-            })?;
+            let lease = reserve_native_pending_requests_v1(std::mem::size_of::<Replay>() as u64).map_err(availability::native)?;
+            let state = self.historical_owner_v1(store, source)?;
             rows[index] = None;
             let row = Box::new(Replay {
                 key,
@@ -482,8 +501,13 @@ impl VirtualStateProcessor {
             if let Some(owner) = &row._lease {
                 owner.materialized_v1();
             }
-            row
-        };
+            Ok((index, false, row))
+        }).inspect_err(|err| {
+            if capacity(err) {
+                release_for_capacity(&mut rows, false);
+            }
+        })?;
+        let switching = previous.is_some_and(|s| s != row.source);
         let Replay { cursor, state, .. } = &mut *row;
         let before = cursor.position();
         let result = cursor.advance(
@@ -506,7 +530,12 @@ impl VirtualStateProcessor {
         let advanced = cursor.position() != before;
         // Keep the cursor on a transient metadata-lock conflict. A changed
         // generation discards it before any subsequent step.
-        let result = self.check_palw_historical_view_v1(&key.view).and(result);
+        let result = match self.check_palw_historical_view_v1(&key.view) {
+            Err(error) if error.get_ref().is_some_and(|e| e.is::<HistoryGenerationChanged>())
+                || result.as_ref().is_err_and(|e| matches!(e.kind(), ErrorKind::Interrupted | ErrorKind::InvalidData)) => return Err(error),
+            Err(error) => Err(error),
+            Ok(()) => result,
+        };
         let result = match result {
             Err(e) if !matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::NotFound) && Wait::classify(&e).is_none() => {
                 return Err(e);
@@ -575,6 +604,31 @@ mod tests {
     }
     fn previous(child: BlockHash) -> io::Result<Edge> {
         Ok(edge(number(child) - 1))
+    }
+
+    #[test]
+    fn detached_missing_alternate_reopens_restored_origin_without_retrying_capacity_or_corruption() {
+        let tip = Source::Tip((h(6), h(60)));
+        let snapshot = Source::Snapshot((h(1), h(10)));
+        for (first, other) in [(tip, snapshot), (snapshot, tip)] {
+            let mut opens = 0;
+            let restored = open_anchor(first, Some(other), |source| {
+                opens += 1;
+                if source == first { Err(missing_history_v1("anchor unavailable")) } else { Ok(source.point()) }
+            }).unwrap();
+            assert_eq!(restored, other.point());
+            assert_eq!(opens, 2);
+            for error in [Wait::Memory.error("full"), invalid("root"), pending(HistoryGenerationChanged)] {
+                let mut refusal = Some(error);
+                assert!(open_anchor(first, Some(other), |_| Err::<(), _>(refusal.take().unwrap())).is_err());
+            }
+            let mut calls = 0;
+            assert!(open_anchor(first, Some(other), |_| {
+                calls += 1;
+                Err::<(), _>(missing_history_v1("both absent"))
+            }).is_err());
+            assert_eq!(calls, 2);
+        }
     }
 
     #[test]
@@ -740,13 +794,19 @@ mod tests {
     #[test]
     fn detached_replay_distinguishes_request_scope_from_a_moving_tip() {
         let key = HistoricalStateKeyV1 {
-            view: PalwHistoricalViewV1 { epoch: 7, active: None, stable: true, pruning_point: h(2) },
+            view: PalwHistoricalViewV1 { epoch: 7, active: None, stable: true, utxos_started: false, utxos_imported: false, pruning_point: h(2) },
             target: h(10),
             root: Some(h(100)),
             tip: Some((h(18), h(180))),
             pruning_snapshot: Some((h(2), h(20))),
         };
         assert!(same_request(key, HistoricalStateKeyV1 { tip: Some((h(19), h(190))), ..key }));
+        assert!(key.view.complete());
+        for (utxos_started, utxos_imported) in [(true, false), (true, true), (false, true)] {
+            let view = PalwHistoricalViewV1 { utxos_started, utxos_imported, ..key.view };
+            assert!(!view.complete());
+            assert!(!same_request(key, HistoricalStateKeyV1 { view, ..key }));
+        }
         for changed in [
             HistoricalStateKeyV1 { target: h(11), ..key },
             HistoricalStateKeyV1 { root: Some(h(101)), ..key },
@@ -760,7 +820,7 @@ mod tests {
 
     fn replay(target: u64) -> Box<Replay> {
         let key = HistoricalStateKeyV1 {
-            view: PalwHistoricalViewV1 { epoch: 7, active: None, stable: true, pruning_point: h(1) },
+            view: PalwHistoricalViewV1 { epoch: 7, active: None, stable: true, utxos_started: false, utxos_imported: false, pruning_point: h(1) },
             target: h(target),
             root: Some(h(100 + target)),
             tip: Some((h(20), h(120))),

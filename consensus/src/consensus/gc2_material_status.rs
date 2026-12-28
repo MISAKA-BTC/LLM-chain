@@ -1,10 +1,15 @@
 //! One bounded page of the selected native Court inventory. Cursors name
 //! the exact ledger tip. The counts describe retained rows, not successful
 //! remote retrievals or authority to release, sign, or settle.
-use super::{Consensus, ConsensusApi};
+use super::Consensus;
 use kaspa_consensus_core::Hash64;
 use serde_json::{Value, json};
 use std::io::{self, Error, ErrorKind};
+
+fn changed() -> io::Error {
+    use kaspa_consensus_core::errors::consensus::{ConsensusError, HistoryReadV1};
+    ConsensusError::History(HistoryReadV1::GenerationChanged, "restart GC2 material pagination".into()).into_history_io_v1()
+}
 
 fn parse_cursor(input: &str, tip: Hash64) -> io::Result<Option<Hash64>> {
     if input.is_empty() {
@@ -22,7 +27,7 @@ fn parse_cursor(input: &str, tip: Hash64) -> io::Result<Option<Hash64>> {
         s.parse().map_err(|_| bad())
     };
     if parse(at)? != tip {
-        return Err(Error::new(ErrorKind::WouldBlock, "selected GC2 ledger changed; restart material pagination"));
+        return Err(changed());
     }
     parse(after).map(Some)
 }
@@ -37,12 +42,12 @@ impl Consensus {
         let tip = publication.ledger_tip;
         let after = parse_cursor(cursor, tip)?;
         let epoch = || -> io::Result<u64> {
-            let (session, stable) = self.pruning_import_status().map_err(Error::other)?;
+            let (session, stable, synced) = self.gc2_import_observation_v1()?;
             if session.active.is_some()
                 || session.utxos_started
                 || session.utxos_imported
                 || !stable
-                || !self.pruning_meta_stores.read().try_is_anticone_fully_synced().map_err(super::reader_store_io_error)?
+                || !synced
             {
                 return Err(pending());
             }
@@ -52,6 +57,7 @@ impl Consensus {
         let _reader = self.material_gate.reader.try_lock().ok_or_else(pending)?;
         let before = epoch()?;
         let mut gap = None;
+        let mut invalid_native = false;
         let result = self.read_holder_state(tip, |state, _| {
             let at = state.last_point().filter(|p| p.block == tip).ok_or_else(pending)?;
             let (page, mut next) = state.qf1_retained_original_page(after)?;
@@ -85,7 +91,10 @@ impl Consensus {
                 let incomplete = !legacy_missing.is_empty()
                     || reads.is_some_and(|pair| pair.iter().any(|v| !matches!(v, super::legacy_court::SourceRead::Available(_))));
                 if incomplete {
-                    gap = Some(claim);
+                    // An earlier owner on this page can invalidate the
+                    // contiguous refill prefix even if a later one cannot.
+                    gap.get_or_insert(claim);
+                    invalid_native |= reads.is_some_and(|pair| pair.contains(&super::legacy_court::SourceRead::MissingNative));
                 }
                 missing += u64::from(incomplete);
                 let fast = state.fast_court_window(claim)?;
@@ -116,14 +125,18 @@ impl Consensus {
                 "next":next.map(|key|format!("{tip}/{key}")),"providerAvailability":"notProbed","scope":"nativeRetentionMetadata"}))
         });
         if epoch()? != before || self.lkg_virtual_state.load_versioned().0 != version {
-            return Err(pending());
+            return Err(changed());
         }
         if gap.is_some() || result.as_ref().is_err_and(|e| e.kind() == ErrorKind::InvalidData) {
             let mut progress = self.material_gate.progress.lock();
             if self.lkg_virtual_state.load_versioned().0 != version {
-                return Err(pending());
+                return Err(changed());
             }
-            progress.report_gap(before, gap);
+            if invalid_native || result.as_ref().is_err_and(|e| e.kind() == ErrorKind::InvalidData) {
+                progress.report_invalid();
+            } else {
+                progress.report_gap(before, gap);
+            }
         }
         Ok((virtual_state.daa_score, result?))
     }
@@ -139,7 +152,10 @@ mod tests {
         let cursor = format!("{tip}/{claim}");
         assert_eq!(parse_cursor("", tip).unwrap(), None);
         assert_eq!(parse_cursor(&cursor, tip).unwrap(), Some(claim));
-        assert_eq!(parse_cursor(&cursor, claim).unwrap_err().kind(), ErrorKind::WouldBlock);
+        let stale = parse_cursor(&cursor, claim).unwrap_err();
+        assert_eq!(stale.kind(), ErrorKind::WouldBlock);
+        assert_eq!(super::super::VirtualStateProcessor::history_read_kind_v1(&stale),
+            kaspa_consensus_core::errors::consensus::HistoryReadV1::GenerationChanged);
         for bad in [&cursor[1..], &cursor[0..256], "invalid"] {
             assert_eq!(parse_cursor(bad, tip).unwrap_err().kind(), ErrorKind::InvalidInput);
         }

@@ -930,13 +930,32 @@ pub(crate) fn create_core_with_runtime_inner(
     let utxoindex_db_dir = db_dir.join(UTXOINDEX_DB);
     let meta_db_dir = db_dir.join(META_DB);
 
-    let mut is_db_reset_needed = args.reset_db;
-
-    // Reset Condition: User explicitly requested a reset
-    if is_db_reset_needed && db_dir.exists() {
+    // --yes alone never opts into wiping a database. Even an explicit
+    // reset must recognize the existing owner and honor its recovery journal.
+    if args.reset_db && db_dir.exists() {
         let msg = "Reset DB was requested -- this means the current databases will be fully deleted,
 do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm all interactive questions)";
         get_user_approval_or_exit(msg, args.yes);
+        let preflight = || -> Result<(), Box<dyn std::error::Error>> {
+            if meta_db_dir.try_exists()? {
+                let db = kaspa_database::prelude::ConnBuilder::default()
+                    .with_db_path(meta_db_dir.clone())
+                    .with_create_if_missing(false)
+                    .with_files_limit(META_DB_FILE_LIMIT)
+                    .with_preset(rocksdb_preset)
+                    .with_wal_dir(wal_dir.clone())
+                    .with_cache_budget(cache_budget)
+                    .try_build()?;
+                MultiConsensusManagementStore::open_existing(db).check_explicit_reset()?;
+            } else if fs::read_dir(&db_dir)?.next().is_some() {
+                return Err("existing database has no management inventory".into());
+            }
+            Ok(())
+        };
+        if let Err(error) = preflight() {
+            eprintln!("Cannot verify the database before reset: {error}. Existing files have been preserved.");
+            exit(1);
+        }
         info!("Deleting databases");
         check_custody();
         fs::remove_dir_all(&db_dir).unwrap();
@@ -1005,15 +1024,18 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
     }
 
     // DB used for addresses store and for multi-consensus management
-    let mut meta_db = kaspa_database::prelude::ConnBuilder::default()
+    let meta_db = kaspa_database::prelude::ConnBuilder::default()
         .with_db_path(meta_db_dir.clone())
         .with_files_limit(META_DB_FILE_LIMIT)
         .with_preset(rocksdb_preset)
         .with_wal_dir(wal_dir.clone())
         .with_cache_budget(cache_budget)
         .with_storage_bounds(small_db_bounds)
-        .build()
-        .unwrap();
+        .try_build()
+        .unwrap_or_else(|error| {
+            eprintln!("Cannot open the management database: {error}. Startup stopped before consensus writes.");
+            exit(1);
+        });
 
     // Check the writer format before genesis inspection or any automatic
     // reset/deletion path. An unsupported version is never a reason to delete
@@ -1045,86 +1067,55 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
         if upgraded {
             info!(
                 "Node database metadata upgraded from version {version} to {LATEST_DB_VERSION}; \
-                 consensus generations and UTXO rows were retained. Returning to an older binary requires a pre-upgrade database backup."
+                 consensus generations and UTXO rows were retained. An older binary requires a stopped pre-upgrade database backup. \
+                 Keep the latest independent signature and exposure journals."
             );
         }
     }
 
-    // Reset Condition: Need to reset DB if we can't find genesis in current DB
-    if !is_db_reset_needed && (args.testnet || args.devnet || args.simnet) {
-        // Non-mainnet can be restarted, and when it does we need to reset the DB.
-        // This will check if the current Genesis can be found the active consensus
-        // DB (if one exists), and if not then ask to reset the DB.
-        let active_consensus_dir_name = MultiConsensusManagementStore::open_existing(meta_db.clone())
-            .active_consensus_dir_name().unwrap_or_else(|error| {
-                eprintln!("Cannot identify the active consensus directory: {error}. Database reset was not attempted.");
-                exit(1);
-            });
-
-        match active_consensus_dir_name {
-            Some(dir_name) => {
-                let consensus_db = kaspa_database::prelude::ConnBuilder::default()
-                    .with_create_if_missing(false)
-                    .with_db_path(consensus_db_dir.clone().join(dir_name))
-                    .with_files_limit(1)
-                    .with_preset(rocksdb_preset)
-                    .with_wal_dir(wal_dir.clone())
-                    .with_cache_budget(cache_budget)
-                    .build()
-                    .unwrap();
-
-                let headers_store = DbHeadersStore::new(consensus_db, CachePolicy::Empty, CachePolicy::Empty);
-
-                if headers_store.has(config.genesis.hash).unwrap() {
-                    debug!("Genesis is found in active consensus DB. No action needed.");
-                } else {
-                    if gc2_recovery {
-                        eprintln!("GC2 recovery held. The incumbent genesis is missing. Existing data has been preserved.");
-                        exit(1);
-                    }
-                    let msg = "Genesis not found in active consensus DB. This happens when Testnets are restarted and your database needs to be fully deleted. Do you confirm the delete? (y/n)";
-                    get_user_approval_or_exit(msg, args.yes);
-
-                    is_db_reset_needed = true;
-                }
-            }
-            None => {
-                debug!("Consensus not initialized yet. Skipping genesis check.");
-            }
+    // A missing genesis can also mean an interrupted import or the wrong
+    // network directory. Never reinterpret it as consent to delete generations.
+    let management = MultiConsensusManagementStore::open_existing(meta_db.clone());
+    if let Some(dir_name) = management.active_consensus_dir_name().unwrap_or_else(|error| {
+        eprintln!("Cannot identify the active consensus directory: {error}. Existing data has been preserved.");
+        exit(1);
+    }) {
+        let active_dir = consensus_db_dir.join(dir_name);
+        if !fs::symlink_metadata(&active_dir).is_ok_and(|stat| stat.is_dir()) {
+            eprintln!("Active consensus directory is unavailable or is a link. Existing data has been preserved.");
+            exit(1);
         }
-    }
-
-    // Will be true if any of the other condition above except args.reset_db
-    // has set is_db_reset_needed to true
-    if is_db_reset_needed && !args.reset_db {
-        // Drop so that deletion works
-        drop(meta_db);
-
-        // Delete
-        check_custody();
-        fs::remove_dir_all(db_dir.clone()).unwrap();
-
-        // Recreate the empty folders
-        fs::create_dir_all(consensus_db_dir.as_path()).unwrap();
-        fs::create_dir_all(meta_db_dir.as_path()).unwrap();
-
-        if args.utxoindex {
-            fs::create_dir_all(utxoindex_db_dir.as_path()).unwrap();
-        }
-
-        // Reopen the DB
-        meta_db = kaspa_database::prelude::ConnBuilder::default()
-            .with_db_path(meta_db_dir)
-            .with_files_limit(META_DB_FILE_LIMIT)
+        let consensus_db = kaspa_database::prelude::ConnBuilder::default()
+            .with_create_if_missing(false)
+            .with_db_path(active_dir)
+            .with_files_limit(1)
             .with_preset(rocksdb_preset)
             .with_wal_dir(wal_dir.clone())
             .with_cache_budget(cache_budget)
-            .with_storage_bounds(small_db_bounds)
-            .build()
-            .unwrap();
+            .try_build()
+            .unwrap_or_else(|error| {
+                eprintln!("Cannot open the active generation for genesis inspection: {error}. Existing data has been preserved.");
+                exit(1);
+            });
+        let headers_store = DbHeadersStore::new(consensus_db, CachePolicy::Empty, CachePolicy::Empty);
+        match headers_store.has(config.genesis.hash) {
+            Ok(true) => debug!("Genesis is found in active consensus DB. No action needed."),
+            Ok(false) => {
+                eprintln!("Genesis not found in active consensus DB. Verify the network and generation or restore a matching stopped backup. Existing data has been preserved.");
+                exit(1);
+            }
+            Err(error) => {
+                eprintln!("Cannot inspect the active genesis: {error}. Existing data has been preserved.");
+                exit(1);
+            }
+        }
     }
-
-    if !args.archival && MultiConsensusManagementStore::open_existing(meta_db.clone()).is_archival_node().unwrap() {
+    let previously_archival = management.is_archival_node().unwrap_or_else(|error| {
+        eprintln!("Cannot verify the previous archival mode: {error}. Existing data has been preserved.");
+        exit(1);
+    });
+    drop(management);
+    if !args.archival && previously_archival {
         get_user_approval_or_exit(
             "--archival is set to false although the node was previously archival. Proceeding may delete archived data. Do you confirm? (y/n)",
             args.yes,
@@ -1243,10 +1234,14 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
     // a typo) or a node on the wrong chain. Caught here, on the synced fleet at the upgrade, before
     // fresh nodes refuse and ban every honest peer over it. Logged, not fatal: a public node that
     // refused to start would crash-loop the fleet over a node-policy list.
-    for cp in kaspa_consensus_core::config::ibd_checkpoint::own_chain_contradictions(
+    let own_checkpoints = kaspa_consensus_core::config::ibd_checkpoint::checked_own_chain_contradictions_v1(
         &config.ibd_checkpoints,
         &*consensus_manager.consensus().unguarded_session_blocking(),
-    ) {
+    );
+    if let Err(hold) = &own_checkpoints {
+        kaspa_core::warn!("IBD startup checkpoint self-check deferred until a stable local view is available: {hold}");
+    }
+    for cp in own_checkpoints.into_iter().flatten() {
         kaspa_core::error!(
             "IBD checkpoint {} is contradicted by this node's OWN selected chain (it covers DAA {} but does not pass through \
              that block there): the entry is wrong or this node is on the wrong chain. Peers on this chain are refused but \

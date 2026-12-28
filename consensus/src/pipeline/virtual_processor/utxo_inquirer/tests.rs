@@ -171,3 +171,17 @@ fn an_oversize_or_incomplete_daa_plateau_never_returns_a_prefix() {
         Err(UtxoInquirerError::MissingHashAtIndex(2))
     ));
 }
+
+#[test]
+fn populated_acceptance_preserves_body_failure_through_consensus() {
+    use kaspa_consensus_core::errors::consensus::{ConsensusError, HistoryReadV1 as H};
+    let groups = vec![group(1, &[(0, &source())])];
+    let removed = UtxoCollection::default();
+    for kind in [H::Continue, H::Memory, H::Storage, H::Source, H::GenerationChanged, H::Interrupted, H::InvalidData, H::Unavailable] {
+        let mut scan = Accepted::new(&groups, 1, &removed, |_| {
+            Err(ConsensusError::History(kind, "unavailable".into()).into_history_io_v1())
+        }).unwrap();
+        let err = scan.query(None, None).err().unwrap();
+        assert!(matches!(ConsensusError::from(err), ConsensusError::History(actual, _) if actual == kind));
+    }
+}

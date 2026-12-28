@@ -414,3 +414,137 @@ fn stale_management_handle_cannot_revert_the_v11_writer_or_republish_an_old_stag
     assert!(stale.save_new_active_consensus(ConsensusEntry::from_key(3)).is_err());
     assert_eq!(read_metadata(&db), after);
 }
+
+#[test]
+fn v11_rejects_inconsistent_generation_rows_before_upgrade_or_reset() {
+    for version in [8, 9, 10, 11] {
+        let temp = kaspa_database::utils::get_kaspa_tempdir();
+        let db = ConnBuilder::default().with_files_limit(16).with_db_path(temp.path().join("management")).build().unwrap();
+        seed_v8_inventory(&db);
+        set_fixture_version(&db, version);
+        let mut store = MultiConsensusManagementStore::open_existing(db.clone());
+        let reject = || {
+            let before = raw_management_rows(&db);
+            let mut writer = MultiConsensusManagementStore::open_existing(db.clone());
+            assert!(writer.check_explicit_reset().is_err());
+            assert!(writer.prepare_writable_version().is_err());
+            assert_eq!(raw_management_rows(&db), before);
+        };
+        for key in 1u64..=3 {
+            let row = DbKey::new(DatabaseStorePrefixes::ConsensusEntries.as_ref(), key.to_le_bytes());
+            let original = db.get(row.as_ref()).unwrap().unwrap();
+            let mut trailing = original.clone();
+            trailing.push(1);
+            db.put(row.as_ref(), trailing).unwrap();
+            reject();
+            let foreign = ConsensusEntry::new(key, "consensus-099".into(), 1_000 + key);
+            db.put(row.as_ref(), bincode::serialize(&foreign).unwrap()).unwrap();
+            reject();
+            if key == 2 || (key == 3 && version < LATEST_DB_VERSION) {
+                db.delete(row.as_ref()).unwrap();
+                reject();
+            }
+            db.put(row.as_ref(), original).unwrap();
+        }
+        let bad = DbKey::new(DatabaseStorePrefixes::ConsensusEntries.as_ref(), [1u8; 7]);
+        db.put(bad.as_ref(), bincode::serialize(&ConsensusEntry::from_key(1)).unwrap()).unwrap();
+        reject();
+        db.delete(bad.as_ref()).unwrap();
+        let original = read_metadata(&db);
+        let mut orphaned = original.clone();
+        orphaned.current_consensus_key = None;
+        db.put(metadata_key(), bincode::serialize(&orphaned).unwrap()).unwrap();
+        reject();
+        let mut wrong_high_water = original.clone();
+        wrong_high_water.max_key_used += 1;
+        db.put(metadata_key(), bincode::serialize(&wrong_high_water).unwrap()).unwrap();
+        reject();
+        db.put(metadata_key(), bincode::serialize(&original).unwrap()).unwrap();
+        assert!(store.check_explicit_reset().is_ok());
+        assert_eq!(store.prepare_writable_version().unwrap(), version < LATEST_DB_VERSION);
+    }
+}
+
+#[test]
+fn independent_management_readers_observe_committed_version_mode_and_staging() {
+    let temp = kaspa_database::utils::get_kaspa_tempdir();
+    let db = ConnBuilder::default().with_files_limit(16).with_db_path(temp.path().join("management")).build().unwrap();
+    seed_v8_inventory(&db);
+    let reader = MultiConsensusManagementStore::open_existing(db.clone());
+    let mut writer = MultiConsensusManagementStore::open_existing(db);
+    assert_eq!(reader.version().unwrap(), 8);
+    assert!(reader.should_upgrade().unwrap());
+    assert!(reader.is_archival_node().unwrap());
+    assert!(reader.try_staging_consensus_entry().unwrap().is_some());
+    writer.prepare_writable_version().unwrap();
+    writer.set_is_archival_node(false).unwrap();
+    writer.cancel_staging_consensus().unwrap();
+    assert_eq!(reader.version().unwrap(), LATEST_DB_VERSION);
+    assert!(!reader.should_upgrade().unwrap());
+    assert!(!reader.is_archival_node().unwrap());
+    assert!(reader.try_staging_consensus_entry().unwrap().is_none());
+    assert_eq!(reader.active_consensus_dir_name().unwrap().as_deref(), Some("consensus-002"));
+}
+
+#[test]
+fn concurrent_management_writers_allocate_once_and_retain_archival_change() {
+    use std::sync::Barrier;
+    let temp = kaspa_database::utils::get_kaspa_tempdir();
+    let open = || ConnBuilder::default().with_files_limit(16).with_db_path(temp.path().join("management")).build().unwrap();
+    let db = open();
+    let before = seed_v8_inventory(&db);
+    let mut store = MultiConsensusManagementStore::open_existing(db.clone());
+    store.prepare_writable_version().unwrap();
+    store.cancel_staging_consensus().unwrap();
+    drop(store);
+    let barrier = Arc::new(Barrier::new(3));
+    let handles = (0..3).map(|index| {
+        let barrier = barrier.clone();
+        let mut writer = MultiConsensusManagementStore::open_existing(db.clone());
+        std::thread::spawn(move || {
+            barrier.wait();
+            if index == 0 {
+                writer.set_is_archival_node(false).unwrap();
+                false
+            } else {
+                writer.new_staging_consensus_entry().is_ok()
+            }
+        })
+    }).collect::<Vec<_>>();
+    assert_eq!(handles.into_iter().map(|handle| handle.join().unwrap()).filter(|&allocated| allocated).count(), 1);
+    drop(db);
+    let db = open();
+    let after = read_metadata(&db);
+    assert_eq!(after.max_key_used, 4);
+    assert_eq!(after.current_consensus_key, Some(2));
+    assert_eq!(after.staging_consensus_key, Some(4));
+    assert_eq!(after.props, before.props);
+    assert!(!after.is_archival_node);
+    assert_eq!(after.version, LATEST_DB_VERSION);
+}
+
+#[test]
+fn reset_preflight_and_ordinary_stage_changes_honor_every_gc2_recovery_intent() {
+    let temp = kaspa_database::utils::get_kaspa_tempdir();
+    let db = ConnBuilder::default().with_files_limit(16).with_db_path(temp.path().join("management")).build().unwrap();
+    let mut metadata = seed_v8_inventory(&db);
+    let mut store = MultiConsensusManagementStore::open_existing(db.clone());
+    for version in [7, LATEST_DB_VERSION + 1] {
+        set_fixture_version(&db, version);
+        assert!(store.check_explicit_reset().is_err());
+        assert!(store.active_consensus_dir_name().is_err());
+        assert!(store.try_staging_consensus_entry().is_err());
+        assert_eq!(store.version().unwrap(), version);
+    }
+    metadata.version = LATEST_DB_VERSION;
+    for intent in ["pending", "checking", "discard", "verified", "retiring"] {
+        let mut frozen = metadata.clone();
+        frozen.props.insert(format!("gc2/recovery/{intent}/v1").into_bytes(), vec![1]);
+        db.put(metadata_key(), bincode::serialize(&frozen).unwrap()).unwrap();
+        let before = raw_management_rows(&db);
+        assert!(store.check_explicit_reset().is_err());
+        assert!(store.cancel_staging_consensus().is_err());
+        assert!(store.new_staging_consensus_entry().is_err());
+        assert_eq!(raw_management_rows(&db), before);
+    }
+}

@@ -3,7 +3,9 @@
 //! semantic ancestor of left. Otherwise left cannot be the join. Thus neither
 //! cursor ever needs to read the parent of the common retention boundary.
 use super::*;
-use kaspa_consensus_core::api::ChainHistoryScopeV1;
+use super::super::palw_historical_state_v1::HistoryGenerationChanged;
+use kaspa_consensus_core::{api::ChainHistoryScopeV1, errors::consensus::HistoryReadV1 as Hold};
+use crate::model::stores::gc2_bootstrap::recovery::availability::Wait;
 use kaspa_consensus_core::palw_native_resource_v1::NativeDemandLeaseV1;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -156,7 +158,13 @@ struct Entry {
     query: Query,
     bound_target: Option<BlockHash>,
     walk: Delta,
+    stalled: bool,
     used: std::time::Instant,
+}
+
+fn discard_on_error(error: Hold, frozen: bool) -> bool {
+    matches!(error, Hold::Interrupted | Hold::InvalidData | Hold::GenerationChanged)
+        || (frozen && error == Hold::Source)
 }
 
 // Wallet and POSITION read IDs and full groups separately. Without a
@@ -217,6 +225,15 @@ impl ReaderPaths {
         }
     }
 
+    fn release_for_capacity(&mut self, protected: Option<usize>) {
+        if self.paired.take().is_some() { return; }
+        let victim = self.entries.iter().enumerate()
+            .filter(|(i, row)| Some(*i) != protected && row.as_ref().is_some_and(|r| r.stalled))
+            .min_by_key(|(_, row)| row.as_ref().map(|r| r.used))
+            .map(|(i, _)| i);
+        if let Some(index) = victim { self.entries[index] = None; }
+    }
+
     fn select(&mut self, scope: (Option<Hash64>, ChainHistoryScopeV1), query: Query, bound_target: Option<BlockHash>) -> Option<usize> {
         if self.scope != Some(scope) {
             *self = Self { scope: Some(scope), ..Default::default() };
@@ -224,7 +241,7 @@ impl ReaderPaths {
         self.expire();
         // Keep three ordinary repair inputs and the schedule reader
         // independent of concurrent public RPC queries.
-        let mut range = match (query.retention, bound_target) {
+        let range = match (query.retention, bound_target) {
             (Some(_), _) => 0..4,
             (None, Some(_)) => 4..7,
             (None, None) => 7..11,
@@ -233,7 +250,11 @@ impl ReaderPaths {
                 e.query == query && e.bound_target == bound_target))
             // Round-robin polling of more queries than slots must never
             // evict every in-flight query before its next slice.
-            .or_else(|| range.find(|&i| self.entries[i].is_none()))
+            .or_else(|| range.clone().find(|&i| self.entries[i].is_none()))
+            // Missing materials or a repeatedly denied reservation cannot
+            // hold all slots indefinitely. Keep productive siblings.
+            .or_else(|| range.filter(|&i| self.entries[i].as_ref().is_some_and(|e| e.stalled))
+                .min_by_key(|&i| self.entries[i].as_ref().map(|e| e.used)))
     }
 }
 
@@ -254,7 +275,7 @@ impl VirtualStateProcessor {
         let scope = cache.scope.map(|(_, view)| view);
         Some(serde_json::json!({
             "detached": self.palw_history_replays.status(),
-            "active":count, "pairedPage":cache.paired.is_some(), "slots":cache.entries.len(), "vectorReservationBytes":bytes,
+            "active":count, "stalled":cache.entries.iter().flatten().filter(|e| e.stalled).count(), "pairedPage":cache.paired.is_some(), "slots":cache.entries.len(), "vectorReservationBytes":bytes,
             "importEpoch":scope.map(|v| v.import_epoch), "pruningPoint":scope.map(|v| v.pruning_point)
         }))
     }
@@ -274,11 +295,15 @@ impl VirtualStateProcessor {
         // select invalidates the paired page on profile/epoch/pruning changes,
         // even if all ordinary slots are already occupied by other queries.
         let index = paths.select((profile.map(|p| p.id()), view.chain_history_scope_v1()), query, bound_target);
-        let generation = retention.and(limit).map(|_| self.lkg_virtual_state.load_versioned().0);
+        let publication = retention.map(|_| self.lkg_virtual_state.load_versioned().0);
+        let generation = limit.and(publication);
         if let Some(version) = generation {
             self.check_shutdown_boundary().map_err(|_| Error::from(ErrorKind::Interrupted))?;
             if let Some(page) = paths.take_paired(query, to, version) {
                 self.check_palw_historical_view_v1(&view)?;
+                if self.lkg_virtual_state.load_versioned().0 != version {
+                    return Err(pending(HistoryGenerationChanged));
+                }
                 return Ok(page);
             }
             // Do not starve fresh walks with a stale reservation.
@@ -286,10 +311,9 @@ impl VirtualStateProcessor {
                 paths.paired = None;
             }
         }
-        let index = index.ok_or_else(|| pending("history reader slots busy"))?;
-        let slot = &mut paths.entries[index];
-        let resumed = slot.is_some();
-        if slot.as_ref().is_none_or(|e| e.query != query || e.bound_target != bound_target) {
+        let index = index.ok_or_else(|| Wait::Memory.error("history reader slots busy"))?;
+        let resumed = paths.entries[index].as_ref().is_some_and(|e| e.query == query && e.bound_target == bound_target);
+        if !resumed {
             if let Some(root) = retention {
                 let header = self.headers_store.get_header(from).map_err(reader_store_io_error)?;
                 check_history_header_v1(&header, from)?;
@@ -300,9 +324,15 @@ impl VirtualStateProcessor {
                 };
                 if !accepted { return Err(invalid("GC2 queried block is outside retained history")); }
             }
-            *slot = None;
-            *slot = Some(Entry { query, bound_target, walk: Delta::new(from, to)?, used: std::time::Instant::now() });
+            paths.entries[index] = None;
+            let walk = Delta::new(from, to).inspect_err(|error| {
+                if Wait::classify(error) == Some(Wait::Memory) {
+                    paths.release_for_capacity(None);
+                }
+            })?;
+            paths.entries[index] = Some(Entry { query, bound_target, walk, stalled: false, used: std::time::Instant::now() });
         }
+        let slot = &mut paths.entries[index];
         let entry = slot.as_mut().expect("initialized reader slot");
         let before = (entry.walk.left, entry.walk.right, entry.walk.tip);
         let result = (|| {
@@ -334,9 +364,9 @@ impl VirtualStateProcessor {
         // branch is absent from the newly accepted chain. Never block the
         // new request indefinitely on that frozen segment.
         let obsolete = entry.walk.tip != to;
-        if before != (entry.walk.left, entry.walk.right, entry.walk.tip) {
-            entry.used = std::time::Instant::now();
-        }
+        let advanced = before != (entry.walk.left, entry.walk.right, entry.walk.tip);
+        entry.stalled = result.is_err() && !advanced;
+        if advanced { entry.used = std::time::Instant::now(); }
         if let Err(e) = self.check_palw_historical_view_v1(&view) {
             // A lock or reservation refusal proves no scope change. Keep
             // verified progress until the next checked scope comparison.
@@ -349,6 +379,12 @@ impl VirtualStateProcessor {
         }
         match result {
             Ok(true) => {
+                // Selection can be republished at the same sink. Keep only
+                // the sealed semantic walk, never a stale paired response.
+                // A changed import/profile/pruning scope clears it on entry.
+                if publication.is_some_and(|v| self.lkg_virtual_state.load_versioned().0 != v) {
+                    return Err(pending(HistoryGenerationChanged));
+                }
                 let result = slot.take().expect("completed reader slot").walk.finish();
                 if resumed && let Some(version) = generation
                     && self.lkg_virtual_state.load_versioned().0 == version
@@ -360,7 +396,9 @@ impl VirtualStateProcessor {
             }
             Ok(false) => Err(pending(HistoricalPathTooLong)),
             Err(e) => {
-                if obsolete || matches!(e.kind(), ErrorKind::Interrupted | ErrorKind::InvalidData) { *slot = None; }
+                let reason = Self::history_read_kind_v1(&e);
+                if discard_on_error(reason, obsolete) { *slot = None; }
+                if reason == Hold::Memory { paths.release_for_capacity(Some(index)); }
                 Err(e)
             }
         }
@@ -462,7 +500,7 @@ mod tests {
         for (query, bound, index) in [(repair, Some(h(9)), 4), (schedule, None, 7),
             (ordinary, None, 0), (Query { from: h(3), ..ordinary }, None, 1)] {
             assert_eq!(cache.select(scope, query, bound), Some(index));
-            cache.entries[index] = Some(Entry { query, bound_target: bound,
+            cache.entries[index] = Some(Entry { query, bound_target: bound, stalled: false,
                 walk: Delta::new(query.from, h(9)).unwrap(), used: std::time::Instant::now() });
         }
         assert_eq!(cache.select(scope, repair, Some(h(8))), Some(5));
@@ -471,7 +509,7 @@ mod tests {
             let q = Query { from: h(n), ..ordinary };
             let pos = cache.select(scope, q, None).unwrap();
             cache.entries[pos] = Some(Entry { query: q, bound_target: None,
-                walk: Delta::new(q.from, h(9)).unwrap(), used: std::time::Instant::now() });
+                walk: Delta::new(q.from, h(9)).unwrap(), stalled: false, used: std::time::Instant::now() });
         }
         assert_eq!(cache.select(scope, Query { from: h(6), ..ordinary }, None), None);
         assert_eq!(cache.select(scope, ordinary, None), Some(0));
@@ -482,11 +520,60 @@ mod tests {
             assert_eq!(cache.select(next, ordinary, None), Some(0));
             assert!(cache.entries.iter().all(Option::is_none));
             cache.entries[0] = Some(Entry { query: ordinary, bound_target: None,
-                walk: Delta::new(ordinary.from, h(9)).unwrap(), used: std::time::Instant::now() });
+                walk: Delta::new(ordinary.from, h(9)).unwrap(), stalled: false, used: std::time::Instant::now() });
         }
         cache.entries[0].as_mut().unwrap().used -= std::time::Duration::from_secs(301);
         cache.expire();
         assert!(cache.entries[0].is_none());
+    }
+
+    #[test]
+    fn gc2_reader_admits_past_stalled_sources_and_keeps_productive_or_protected_slots() {
+        let mut cache = ReaderPaths::default();
+        let scope = (Some(h(42)), ChainHistoryScopeV1 { import_epoch: 7, pruning_point: h(1) });
+        let q = |n| Query { from: h(n), retention: Some(h(1)), limit: Some(1) };
+        for n in 2..6 {
+            let query = q(n);
+            let index = cache.select(scope, query, None).unwrap();
+            cache.entries[index] = Some(Entry { query, bound_target: None, stalled: false,
+                walk: Delta::new(query.from, h(9)).unwrap(), used: std::time::Instant::now() });
+        }
+        assert_eq!(cache.select(scope, q(6), None), None);
+        cache.entries[1].as_mut().unwrap().stalled = true;
+        assert_eq!(cache.select(scope, q(6), None), Some(1));
+        cache.release_for_capacity(Some(1));
+        assert!(cache.entries[1].is_some());
+        cache.release_for_capacity(None);
+        assert!(cache.entries[1].is_none());
+        assert_eq!(cache.entries.iter().flatten().count(), 3);
+        for reason in [Hold::Memory, Hold::Storage, Hold::Unavailable, Hold::Continue] {
+            assert!(!discard_on_error(reason, true));
+        }
+        assert!(discard_on_error(Hold::Source, true));
+        assert!(!discard_on_error(Hold::Source, false));
+        for reason in [Hold::Interrupted, Hold::InvalidData, Hold::GenerationChanged] {
+            assert!(discard_on_error(reason, false));
+        }
+    }
+
+    #[test]
+    fn gc2_sealed_reader_retries_same_sink_or_extends_after_publication_change() {
+        let q = Query { from: h(22), retention: Some(h(1)), limit: Some(3) };
+        let mut walk = Delta::new(q.from, h(18)).unwrap();
+        let mut remaining = 19;
+        assert!(walk.advance(q, h(18), &mut remaining, ancestor, parent).unwrap());
+        assert_eq!(remaining, 0);
+        assert!(walk.advance(q, h(18), &mut remaining, ancestor, |_| panic!("reread sealed path")).unwrap());
+        for _ in 0..2 {
+            let mut one = 1;
+            let done = walk.advance(q, h(20), &mut one, ancestor, parent).unwrap();
+            assert_eq!(one, 0);
+            assert_eq!(done, walk.right == h(18));
+        }
+        assert_eq!(walk.left, walk.right);
+        let result = walk.finish();
+        assert_eq!(result.removed, vec![h(22), h(21)]);
+        assert_eq!(result.added, vec![h(2), h(3), h(4)]);
     }
 
     #[test]

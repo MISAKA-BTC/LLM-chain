@@ -54,7 +54,7 @@ impl VirtualStateProcessor {
         check_history_header_v1(&header, block)?;
         let body = self.block_transactions_store.get(block).map_err(reader_store_io_error)?;
         verify_accepted_body(&Block::from_arcs(header, body.clone()), block).map_err(|e| match e {
-            NativeDecodeErrorV1::Resource(_) => Error::new(ErrorKind::WouldBlock, "accepted body read resources unavailable"),
+            NativeDecodeErrorV1::Resource(reason) => Error::new(ErrorKind::WouldBlock, reason),
             NativeDecodeErrorV1::Decode(_) => invalid("accepted body differs from header"),
         })?;
         if body.is_empty() || body.iter().enumerate().any(|(i, tx)| !tx.id_is_current() || tx.is_coinbase() != (i == 0)) {
@@ -76,10 +76,10 @@ impl VirtualStateProcessor {
                 self.with_accepted_link_inner_v1(block, |_, data| {
                     // Only copy results after the bounded decode and commitment check.
                     let mut out = Vec::new();
-                    out.try_reserve_exact(data.len()).map_err(|_| ErrorKind::WouldBlock)?;
+                    out.try_reserve_exact(data.len()).map_err(|_| ErrorKind::OutOfMemory)?;
                     for g in data {
                         let mut entries = Vec::new();
-                        entries.try_reserve_exact(g.accepted_transactions.len()).map_err(|_| ErrorKind::WouldBlock)?;
+                        entries.try_reserve_exact(g.accepted_transactions.len()).map_err(|_| ErrorKind::OutOfMemory)?;
                         entries.extend_from_slice(&g.accepted_transactions);
                         out.push(Group { block_hash: g.block_hash, accepted_transactions: entries });
                     }

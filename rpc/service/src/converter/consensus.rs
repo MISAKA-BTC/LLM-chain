@@ -632,6 +632,18 @@ impl ConsensusConverter {
         verbosity: &RpcAcceptanceDataVerbosity,
         page: &acceptance::AcceptancePage,
     ) -> RpcResult<Vec<RpcChainBlockAcceptedTransactions>> {
+        match self.load_accepted_transactions_for_page(consensus, verbosity, page).await {
+            Ok(rows) => Ok(rows),
+            Err(error) => Err(page.failed_body(consensus, error).await),
+        }
+    }
+
+    async fn load_accepted_transactions_for_page(
+        &self,
+        consensus: &ConsensusProxy,
+        verbosity: &RpcAcceptanceDataVerbosity,
+        page: &acceptance::AcceptancePage,
+    ) -> RpcResult<Vec<RpcChainBlockAcceptedTransactions>> {
         let mut rpc_acceptance_data = Vec::with_capacity(page.groups.len());
         for (accepting_chain_hash, chain_block_mergeset_acceptance_data) in page.delta.added.iter().zip(&page.groups) {
             // accepting chain block header is always needed to populate transactions
