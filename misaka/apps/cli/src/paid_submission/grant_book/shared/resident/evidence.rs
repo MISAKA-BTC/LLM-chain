@@ -183,6 +183,33 @@ impl Evidence {
             check_pin(root, &wire, &borsh::to_vec(&tx)?, false)?;
             self.ready_files.extend([lock, wire]);
             tx
+        } else if r.class == Source::Tb1 {
+            let action = r.action;
+            let (binding, legacy) = if let Some(pair) = read(root, &format!("resident-consistency-v1-{action}"), 192)? {
+                let (id, scope, binding): (Hash64, Hash64, Hash64) = borsh::from_slice(&pair)?;
+                if (id, scope) != (action, r.binding) || binding == Hash64::default() {
+                    return Err(bad());
+                }
+                (binding, false)
+            } else if let Some(raw) = read(root, &format!("funded-action-{action}.intent"), 64)? {
+                let binding = Hash64::from_bytes(raw.try_into().map_err(|_| bad())?);
+                (binding, binding != r.binding)
+            } else {
+                (r.binding, false)
+            };
+            let Some(tx) = original(root, action, binding, None)? else { return Ok(None) };
+            if binding != r.binding {
+                use kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::anchor::fees::consistency::PACKET_BYTES;
+                let [point] = r.sources.as_slice() else { return Err(bad()) };
+                if tx.payload.len() != PACKET_BYTES || (legacy && read(root, &format!("funded-action-{action}.guard"), 512)?.is_some())
+                {
+                    return Err(bad());
+                }
+                let lock = format!("common-fee-{}-{}", point.transaction_id, point.index);
+                check_pin(root, &lock, digest(&tx.payload).as_byte_slice(), true)?;
+                check_pin(root, &format!("{lock}.borsh"), &borsh::to_vec(&tx)?, legacy)?;
+            }
+            tx
         } else {
             let Some(tx) = original(root, r.action, r.binding, None)? else { return Ok(None) };
             tx

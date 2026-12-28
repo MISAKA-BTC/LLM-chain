@@ -223,3 +223,21 @@ fn concurrent_identical_pre_sign_decision_has_one_winner() {
     assert!(matches!(original_state(root, action, Hash64::from_bytes(binding)).unwrap(), OriginalState::IntentOnly));
     assert!(!root.join("member").exists());
 }
+
+#[test]
+fn separate_sponsor_cannot_refund_a_lost_holder_attempt() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = tempfile::tempdir().unwrap();
+    let (root, private) = (tmp.path(), signer.path());
+    let (key, prepared) = fixture();
+    let action = Hash64::from_u64_word(54);
+    let binding = Hash64::from_bytes(digest(b"separate"));
+    let tx = sign_reserved(private, action, b"separate", "sponsor", &prepared, &key, || Ok(())).unwrap();
+    forward(root, private, &tx, false).unwrap();
+    assert!(forward(root, private, &tx, true).is_err());
+    assert_eq!(reserve_send_at(root, &tx, 1000, Hash64::from_u64_word(7), "holder").unwrap(), SendPermit::Ready);
+    forward(root, private, &tx, true).unwrap();
+    assert!(matches!(original_state(private, action, binding).unwrap(), OriginalState::DispatchUnknown(_)));
+    let empty = tempfile::tempdir().unwrap();
+    assert!(forward(empty.path(), private, &tx, false).is_err());
+}

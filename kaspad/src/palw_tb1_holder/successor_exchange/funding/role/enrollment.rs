@@ -161,6 +161,7 @@ impl Exchange {
             &prepared,
             &fees.payer,
             || {
+                policy.verify_held(action)?;
                 policy.check_continuation_send(native.get_virtual_daa_score())?;
                 current()
             },

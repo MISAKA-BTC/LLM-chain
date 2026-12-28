@@ -89,7 +89,7 @@ pub(in crate::palw_tb1_holder::successor_exchange::funding) fn book(
 ) -> io::Result<Option<Transaction>> {
     let (assignment, name, Some(point)) = fees.rows.first().cloned().ok_or_else(bad)? else { return Err(bad()) };
     let root = fees.journal.clone();
-    let Some(entry) = native.get_virtual_utxo_entry(point) else { return Ok(None) };
+    let Some(entry) = job_preflight::selected_coin(native, point)? else { return Ok(None) };
     let daa = native.get_virtual_daa_score();
     let clock = CandidateGuard::for_packet(carrier::TAG, native.palw_producer_read_generation_v1())?;
     let current = || {
@@ -163,5 +163,6 @@ pub(in crate::palw_tb1_holder::successor_exchange::funding) fn book(
     )?;
     current()?;
     policy.note_signed_change(&root, action, &tx)?;
+    policy.check_shared_send(&tx)?;
     Ok(Some(tx))
 }

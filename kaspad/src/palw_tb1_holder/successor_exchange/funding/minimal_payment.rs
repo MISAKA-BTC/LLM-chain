@@ -97,7 +97,7 @@ impl Policy{
         for row in self.rows.values().filter(|row|tx.inputs.iter().any(|i|i.previous_outpoint==row.input)){
             self.verify_row(self.debits.directory(),row.action)?;
         }
-        self.debits.check_send(tx)
+        self.debits.check_send(tx,|_,binding|Ok(binding))
     }
     pub(super) fn payer(&self) -> Hash64 { self.terms.payer }
     pub(super) fn cap(&self)->u64{self.terms.maximum_fee_per_action_sompi}

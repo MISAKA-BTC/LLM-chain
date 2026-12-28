@@ -971,6 +971,35 @@ mod tests {
     }
 
     #[test]
+    fn prepared_income_recovers_only_the_exact_unwritten_suffix() -> io::Result<()> {
+        let tmp=tempfile::tempdir()?;
+        let root=tmp.path();
+        let mut p=open(root,2,2000)?;
+        let records=[stage(&mut p,20),stage(&mut p,30)];
+        let image=p.income_image(&records)?;
+        assert_eq!(image.len(),2);
+        let id=p.id;
+        drop(p);
+        std::fs::write(root.join(format!("autonomous-income-{id}-0")),&image[0].1)?;
+        let mut restored=open(root,2,2000)?;
+        assert_eq!(restored.income.total,1000);
+        let mut wrong=image.clone();
+        wrong.swap(0,1);
+        assert!(restored.validate_income_image(root,&records,&wrong).is_err());
+        let mut wrong=image.clone();
+        wrong[0].1[0]^=1;
+        assert!(restored.validate_income_image(root,&records,&wrong).is_err());
+        restored.validate_income_image(root,&records,&image)?;
+        assert_eq!((restored.income.receipts.len(),restored.income.total),(2,2000));
+        let group=super::super::group::encode(id,0,&records)?;
+        restored.restore_group(0,&group,false)?;
+        assert_eq!((restored.reserved_fees,restored.reserved_input),(100,2000));
+        assert!(restored.restore_group(0,&group,false).is_err());
+        assert_eq!((restored.reserved_fees,restored.reserved_input),(100,2000));
+        Ok(())
+    }
+
+    #[test]
     fn discarded_quotes_and_restarts_never_charge_the_only_income_slot() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();

@@ -7,6 +7,7 @@ use libcrux_ml_dsa::ml_dsa_87;
 use std::{io, path::Path};
 
 mod dispatch;
+pub(super) use dispatch::forward;
 mod original;
 pub(super) mod relay;
 pub(in crate::palw_tb1_holder) use original::{OriginalState, original_state};

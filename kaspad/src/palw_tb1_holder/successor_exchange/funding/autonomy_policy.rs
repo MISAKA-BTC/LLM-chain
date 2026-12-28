@@ -66,7 +66,7 @@ pub(in crate::palw_tb1_holder) struct Reservation {
     pub admitted_daa: u64,
 }
 
-fn digest(bytes: &[u8]) -> Hash64 {
+pub(super) fn digest(bytes: &[u8]) -> Hash64 {
     Hash64::from_bytes(*blake2b_simd::blake2b(bytes).as_array())
 }
 
@@ -205,14 +205,25 @@ fn verified_payer(raw: &[u8], genesis: Hash64, payer: &ml_dsa_87::MLDSA87Verific
 }
 
 impl Policy {
+    pub(in crate::palw_tb1_holder) fn verify_held(&self, action: Hash64) -> io::Result<()> {
+        let row = self.reservations.get(&action).ok_or_else(|| invalid("lost resident input owner"))?;
+        if let Some(debits) = &self.journal.debits {
+            let _lock = self.journal.acquire(debits.directory())?;
+            self.journal.check(debits.directory(), self.id, std::slice::from_ref(row))?;
+        }
+        Ok(())
+    }
+
     pub(in crate::palw_tb1_holder) fn check_shared_send(&self, tx: &kaspa_consensus_core::tx::Transaction) -> io::Result<()> {
         if let Some(debits) = &self.journal.debits {
             if let Some(action) = tx.inputs.iter().find_map(|i| self.reserved_sources.get(&i.previous_outpoint)) {
-                let row=self.reservations.get(action).ok_or_else(||invalid("lost resident input owner"))?;
-                let _lock=self.journal.acquire(debits.directory())?;
-                self.journal.check(debits.directory(),self.id,std::slice::from_ref(row))?;
+                self.verify_held(*action)?;
             }
-            debits.check_send(tx)?;
+            debits.check_send(tx,|action,original|{
+                let row=self.reservations.get(&action).filter(|r|r.binding==original)
+                    .ok_or_else(||invalid("missing signed resident reservation"))?;
+                recovery::signed_binding(debits.directory(),row)
+            })?;
         }
         Ok(())
     }
@@ -441,7 +452,14 @@ impl Policy {
         self.commit_income(root, &fresh)?;
         super::super::retain_once(root, &format!("autonomous-reservation-{}-{index}", self.id), &bytes)?;
         journal::Journal::seal(root, self.id, index, &bytes)?;
-        if let Some(append)=append {append.finish()?;}
+        if let Some(append) = append {
+            // All members share one ordered hold. Keep the image if the
+            // book or its source hold became unavailable during the append.
+            if let Some(debits) = &self.journal.debits {
+                debits.verify(fresh[0].action)?;
+            }
+            append.finish()?;
+        }
         self.journal.remember(index, &bytes, &fresh);
         for record in fresh { self.add(record)?; }
         if let Some(key) = hold {
@@ -451,6 +469,9 @@ impl Policy {
     }
 
     fn check_new(&self, record: &Reservation) -> io::Result<()> {
+        if record.sources.iter().any(|p|self.input_busy(record.action,*p)) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         if record.admitted_daa < self.terms.not_before_daa || record.admitted_daa >= self.terms.expires_daa {
             return Err(invalid("PolicyExpired: no new autonomous obligation is authorized"));
         }
@@ -592,6 +613,9 @@ impl Policy {
         if points.iter().any(|point| self.dedicated_key_input(*point)
             || crate::palw_tb1_holder::fee_scope::key_in_use(self.terms.genesis, *point))
             || points[1..].iter().any(|point| self.reserved_sources.contains_key(point))
+            || self.journal.debits.as_ref().is_some_and(|debits| {
+                points.iter().any(|point| debits.busy(*point,self.reserved_sources.get(point).copied().unwrap_or_default()))
+            })
         {
             return OriginalUse::Hold;
         }
@@ -626,7 +650,24 @@ impl Policy {
     // A fresh owner signature must not count an input already debited by
     // another action, even if a reorg restores the UTXO after restart.
     pub(super) fn job_inputs_unreserved(&self, points: [TransactionOutpoint; 4]) -> bool {
-        points.iter().all(|point| !self.reserved_sources.contains_key(point))
+        points.iter().all(|point| !self.reserved_sources.contains_key(point) && !self.input_busy(Hash64::default(), *point))
+    }
+
+    pub(super) fn input_busy(&self,action:Hash64,point:TransactionOutpoint)->bool {
+        self.journal.debits.as_ref().is_some_and(|d|d.busy(point,action))
+    }
+
+    pub(super) fn signing_directory(&self,tx:&kaspa_consensus_core::tx::Transaction)->Option<&Path>{
+        tx.inputs.iter().any(|i| self.reserved_sources.contains_key(&i.previous_outpoint))
+            .then(||self.journal.debits.as_ref().map(|d|d.directory())).flatten()
+    }
+
+    pub(super) fn gc2_inputs(&self,action:Hash64)->io::Result<Option<Vec<TransactionOutpoint>>> {
+        match self.reservations.get(&action) {
+            Some(r) if r.source_class==SourceClass::NativeGc2Reservation=>Ok(Some(r.sources.clone())),
+            Some(_)=>Err(invalid("GC2 payment changed funding class")),
+            None=>Ok(None),
+        }
     }
 
     pub(super) fn has_reservation(&self, action: Hash64) -> bool {
@@ -804,7 +845,11 @@ impl Policy {
                 return Err(invalid("resident group requires distinct actions and fee inputs"));
             }
             self.check_reservation(record)?;
-            if !self.has_reservation(record.action) {
+            if self.has_reservation(record.action) {
+                if let Some(debits) = &self.journal.debits {
+                    debits.verify(record.action)?;
+                }
+            } else {
                 let view = (record.selected_tip, record.import_epoch, record.admitted_daa);
                 if snapshot.replace(view).is_some_and(|previous| previous != view) {
                     return Err(invalid("fresh group members must use the same selected view"));

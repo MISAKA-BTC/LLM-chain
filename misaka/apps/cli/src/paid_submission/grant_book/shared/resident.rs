@@ -227,6 +227,7 @@ pub(super) fn scan(roots: &[PathBuf]) -> io::Result<Vec<ResidentInventory>> {
         } else {
             Slots::new(root, None, OP_ROWS, OP_SEAL)?;
             Slots::new(root, None, "tb1-source-v1-", "")?;
+            Slots::new(root, None, "resident-source-held-v1-", "")?;
         }
         if let Some(signed) = &pay {
             let terms = &signed.terms;
@@ -253,6 +254,11 @@ pub(super) fn scan(roots: &[PathBuf]) -> io::Result<Vec<ResidentInventory>> {
         for entry in fs::read_dir(root)? {
             let name = entry?.file_name();
             let bytes = name.as_encoded_bytes();
+            // Only the original payer may resolve a staged group. Importing
+            // its shorter visible prefix could certify an incomplete ledger.
+            if bytes.starts_with(b"resident-prepared-v1-") {
+                return Err(bad());
+            }
             if ["resident-shared-inputs-v1-", "autonomous-policy-", "minimal-payment-policy-"]
                 .iter()
                 .any(|prefix| bytes.starts_with(prefix.as_bytes()))

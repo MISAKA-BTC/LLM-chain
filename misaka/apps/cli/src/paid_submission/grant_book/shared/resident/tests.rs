@@ -168,6 +168,13 @@ fn join_recovers_both_signed_policy_families_without_rewriting_evidence() -> io:
     let (op, pay) = fixture(&root)?;
     let load = || scan(std::slice::from_ref(&root));
     assert!(load()?.iter().all(|r| r.groups.is_empty()));
+    for name in [format!("resident-prepared-v1-{op}"), format!("resident-source-held-v1-{op}-0")] {
+        let pending = root.join(name);
+        fs::write(&pending, b"unresolved")?;
+        assert!(load().is_err());
+        assert_eq!(fs::read(&pending)?, b"unresolved");
+        fs::remove_file(pending)?;
+    }
     let incomplete = root.join(format!("tb1-source-v1-{op}-0"));
     fs::write(&incomplete, h(5).as_bytes())?;
     assert!(load().is_err());

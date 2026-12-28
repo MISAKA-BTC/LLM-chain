@@ -202,7 +202,12 @@ impl FundingJournal {
         let lock = format!("ready-fee-{}-{}.intent", point.transaction_id, point.index);
         let wire = format!("ready-fee-{}-{}.borsh", point.transaction_id, point.index);
         let prior = super::successor_exchange::funding::bounded_packet(&self.root.join(&lock), 64)?.is_some();
-        let tx = action_journal::sign_checked(&self.root, action, &binding, &wire, prior, &prepared, payer, &check, || {
+        let tx = action_journal::sign_checked(&self.root, action, &binding, &wire, prior, &prepared, payer, || {
+            if let Some(policy) = policy.as_ref() {
+                policy.verify_held(action)?;
+            }
+            check()
+        }, || {
             retain_once(&self.root, &lock, blake2b_simd::blake2b(&binding).as_bytes())?;
             check()
         })?;

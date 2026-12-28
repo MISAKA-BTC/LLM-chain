@@ -137,7 +137,8 @@ pub(super) fn groups(
     // be imported as an ordinary debit or silently released. Fail before
     // enrollment activation while the original standalone holder can finish.
     let pins = Slots::new(root, child.as_ref().map(|_| (id, t.maximum_actions)), "tb1-source-v1-", "")?;
-    if pins.files.keys().any(|i| !slots.files.contains_key(i)) {
+    let held = Slots::new(root, child.as_ref().map(|_| (id, t.maximum_actions)), "resident-source-held-v1-", "")?;
+    if held.files.keys().any(|i| !pins.files.contains_key(i)) || pins.files.keys().any(|i| !slots.files.contains_key(i)) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "unfinished TB1 source pin without a corresponding payment reservation",

@@ -299,7 +299,7 @@ pub(super) fn pay_consistency(
     }
     let action = action_id(config.params.genesis.hash, owner, token)?;
     let Some(policy) = fees.policy.as_mut().filter(|policy| policy.has_reservation(action)) else { return Ok(None) };
-    let Some(entry) = native.get_virtual_utxo_entry(point) else { return Ok(None) };
+    let Some(entry) = job_preflight::selected_coin(native, point)? else { return Ok(None) };
     let lane = if purpose == RecoveryPurpose::Role {
         &projection.progress().role
     } else if let Ok(Some(pair)) = &projection.progress().paid {
@@ -361,7 +361,7 @@ pub(super) fn pay_consistency(
             || native.get_virtual_daa_score() != daa
             || native.is_consensus_in_transitional_ibd_state()
             || spent(point)
-            || native.get_virtual_utxo_entry(point).as_ref() != Some(&entry)
+            || job_preflight::selected_coin(native, point)?.as_ref() != Some(&entry)
             || native.palw_bond_payout_payload_v2(PalwBondKeyV2(point)).is_some()
             || !native.palw_locked_bond_outpoints_checked_v3().map_err(io::Error::other)?.contains(&point)
             || read()?.as_deref() != Some(tx.payload.as_slice())
@@ -390,13 +390,22 @@ pub(super) fn pay_consistency(
     let lock = format!("common-fee-{}-{}", point.transaction_id, point.index);
     let legacy = format!("{lock}.borsh");
     let reserved = bounded_packet(&root.join(&lock), 64)?.is_some();
-    let current = || check(prepared.unsigned_transaction(), false);
+    let current = || {
+        policy.verify_held(action)?;
+        check(prepared.unsigned_transaction(), false)
+    };
+    // The selected duty commits to costs and round before a consistency
+    // packet exists. Bind its later exact carrier without changing either ID.
+    current()?;
+    let pair = borsh::to_vec(&(action, autonomy_policy::digest(&scope), autonomy_policy::digest(&binding)))?;
+    super::super::retain_once(root, &format!("resident-consistency-v1-{action}"), &pair)?;
     let tx = action_journal::sign_checked(root, action, &binding, &legacy, reserved, &prepared, &fees.payer, current, || {
         current()?;
         super::super::retain_once(root, &lock, blake2b_simd::blake2b(&prepared.unsigned_transaction().payload).as_bytes())?;
         clock.check(native)
     })?;
     check(&tx, true)?;
+    policy.check_shared_send(&tx)?;
     policy.note_signed_change(root, action, &tx)?;
     if !common_publication_ready(config, native, tip, &name, &tx)? {
         return Ok(None);
@@ -472,7 +481,7 @@ pub(super) fn prepare(
                 {
                     return Err(bad());
                 }
-                let Some(coin) = native.get_virtual_utxo_entry(src) else { return Ok(None) };
+                let Some(coin) = job_preflight::selected_coin(native, src)? else { return Ok(None) };
                 let key = &fees.payer.verification_key;
                 let (cost, width) = kaspa_pq_validator_core::palw_carrier::quote_consistency_fee(config, key, src, &coin, fees.cap)
                     .map_err(io::Error::other)?;
@@ -498,7 +507,7 @@ pub(super) fn prepare(
                     return Ok(None);
                 }
             }
-            let Some(coin) = native.get_virtual_utxo_entry(src) else { return Ok(None) };
+            let Some(coin) = job_preflight::selected_coin(native, src)? else { return Ok(None) };
             let (prepared, quote) =
                 price(config, &fees.payer.verification_key, src, &coin, packet, fees.cap).map_err(io::Error::other)?;
             check_group_mass(std::slice::from_ref(&quote), config.params.max_block_mass)?;

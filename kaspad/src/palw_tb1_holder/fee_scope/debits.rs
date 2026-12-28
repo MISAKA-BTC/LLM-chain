@@ -56,6 +56,15 @@ pub(in crate::palw_tb1_holder) struct Debits {
     standalone_home: Option<PathBuf>,
 }
 
+// Unit fixtures must not register temporary payer roots in the real
+// wallet inventory. Multi-home tests supply their own explicit homes.
+fn reservation_home(_root: &Path) -> io::Result<PathBuf> {
+    #[cfg(test)]
+    { Ok(_root.join(".test-resident-home")) }
+    #[cfg(not(test))]
+    { misaka_input_reservations::root() }
+}
+
 impl Debits {
     pub(in crate::palw_tb1_holder) fn new(genesis: Hash64, root: &Path) -> io::Result<Self> {
         use std::os::unix::fs::OpenOptionsExt;
@@ -74,7 +83,7 @@ impl Debits {
         restore: impl FnOnce() -> io::Result<Vec<Group>>,
     ) -> io::Result<()> {
         self.root.verify()?;
-        let home = misaka_input_reservations::root()?;
+        let home = reservation_home(&self.root.path)?;
         self.shared = shared::Shared::open(&home, &self.root.path, self.genesis, policy, restore)?;
         if self.shared.is_none() {
             let _guard = misaka_input_reservations::shared::resident_guard(&home, &self.root.path)?;
@@ -109,7 +118,11 @@ impl Debits {
 
     // The outbox can re-submit a retained signed carrier long after
     // startup. Recheck its complete hold without granting any new input.
-    pub(in crate::palw_tb1_holder) fn check_send(&self, tx: &kaspa_consensus_core::tx::Transaction) -> io::Result<()> {
+    pub(in crate::palw_tb1_holder) fn check_send(
+        &self,
+        tx: &kaspa_consensus_core::tx::Transaction,
+        binding: impl Fn(Hash64, Hash64) -> io::Result<Hash64>,
+    ) -> io::Result<()> {
         let mut seen = std::collections::BTreeSet::new();
         for input in &tx.inputs {
             if let Some(owner) = self.held.get(&input.previous_outpoint) {
@@ -117,7 +130,7 @@ impl Debits {
                 crate::palw_tb1_holder::successor_exchange::funding::action_journal::require_original(
                     &self.root.path,
                     owner.action,
-                    owner.binding,
+                    binding(owner.action, owner.binding)?,
                     tx,
                 )?;
                 if let Some(book) = &self.shared {

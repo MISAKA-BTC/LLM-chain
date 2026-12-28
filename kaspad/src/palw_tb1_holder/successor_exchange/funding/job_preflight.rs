@@ -256,7 +256,9 @@ impl JobFunding<'_> {
         if let Some(quote) = &self.selected {
             let points = job_inputs(offer)?;
             if self.conflicts(offer)
-                || !self.fees.policy.as_ref().is_some_and(|policy| policy.job_inputs_unreserved(points))
+                || !self.fees.policy.as_ref().is_some_and(|policy| {
+                    policy.job_inputs_unreserved(points) && !policy.input_busy(quote.action, quote.point)
+                })
                 || !selected_inputs(native, points)?
             {
                 return Err(io::ErrorKind::WouldBlock.into());

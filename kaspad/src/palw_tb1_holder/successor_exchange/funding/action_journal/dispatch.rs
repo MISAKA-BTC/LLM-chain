@@ -35,7 +35,8 @@ fn bad() -> io::Error {
     uncertain("funded dispatch differs from its exact group, witness or retry history")
 }
 pub(super) fn pinned(root: &Path, txid: Hash64) -> io::Result<bool> {
-    Ok(bounded_packet(&root.join(pin_name(txid)), 1024).map_err(journal_error)?.is_some())
+    Ok(bounded_packet(&root.join(pin_name(txid)), 1024).map_err(journal_error)?.is_some()
+        || bounded_packet(&root.join(forward_name(txid)), 64).map_err(journal_error)?.is_some())
 }
 fn pin_name(id: Hash64) -> String {
     format!("funded-member-{id}")
@@ -154,8 +155,44 @@ impl History {
     }
 }
 
+fn forward_name(id: Hash64) -> String {
+    format!("funded-forward-{id}")
+}
+
+fn forwarded(root: &Path, tx: &Transaction) -> io::Result<bool> {
+    let Some(bytes) = bounded_packet(&root.join(forward_name(tx.id())), 64).map_err(journal_error)? else { return Ok(false) };
+    if bytes.as_slice() != signed_hash(tx)?.as_byte_slice() {
+        return Err(bad());
+    }
+    Ok(true)
+}
+
+// The extra authority does not own a second send counter. Its local
+// projection only protects against losing the holder's actual decision.
+pub(in crate::palw_tb1_holder::successor_exchange::funding) fn forward(
+    holder: &Path,
+    signer: &Path,
+    tx: &Transaction,
+    publish: bool,
+) -> io::Result<()> {
+    if holder == signer {
+        return Ok(());
+    }
+    if publish || forwarded(signer, tx)? {
+        let hash = signed_hash(tx)?;
+        if History::read(holder, tx.id(), hash)?.times.is_empty() {
+            return Err(bad());
+        }
+        if publish {
+            retain_once(signer, &forward_name(tx.id()), hash.as_byte_slice()).map_err(journal_error)?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn attempted(root: &Path, tx: &Transaction) -> io::Result<bool> {
-    Ok(!History::read(root, tx.id(), signed_hash(tx)?)?.times.is_empty())
+    let local = History::read(root, tx.id(), signed_hash(tx)?)?;
+    Ok(forwarded(root, tx)? || !local.times.is_empty())
 }
 
 pub(super) fn inspect(root: &Path, tx: &Transaction, now: u64) -> io::Result<SendPermit> {

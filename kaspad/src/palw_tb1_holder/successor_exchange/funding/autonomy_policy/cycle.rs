@@ -222,7 +222,10 @@ impl Policy {
         // durable reservation still leaves its exact source pinned for retry.
         if fresh { check_live()?; }
         self.reserve(root, config, record)?;
-        let tx = action_journal::sign_reserved(root, action, &binding, &format!("{file}-{action}.borsh"), &prepared, payer, check_live)?;
+        let tx = action_journal::sign_reserved(root, action, &binding, &format!("{file}-{action}.borsh"), &prepared, payer, || {
+            self.verify_held(action)?;
+            check_live()
+        })?;
         handover_votes::current(native, tip, epoch)?;
         self.note_signed_change(root, action, &tx)?;
         guard.check(native)?;

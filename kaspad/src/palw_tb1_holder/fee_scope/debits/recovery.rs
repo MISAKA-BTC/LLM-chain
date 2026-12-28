@@ -64,7 +64,7 @@ impl Image {
         decode: impl FnOnce(&Self) -> io::Result<Group>,
         install: impl FnOnce(&Self) -> io::Result<()>,
     ) -> io::Result<Option<Append>> {
-        Self::resume_at(&misaka_input_reservations::root()?, root, genesis, policy, decode, install)
+        Self::resume_at(&super::reservation_home(root)?, root, genesis, policy, decode, install)
     }
     pub(super) fn resume_at(
         home: &Path,

@@ -64,6 +64,15 @@ pub(in crate::palw_tb1_holder) fn check_inventory(root: &Path, ordinary: Option<
     let ids = [ordinary.map(|p| p.id), minimal];
     for entry in std::fs::read_dir(root)? {
         let name = entry?.file_name();
+        if let Some(suffix) = name.as_encoded_bytes().strip_prefix(b"resident-source-held-v1-") {
+            let policy = ordinary.filter(|p| p.has_continuation()).ok_or_else(damaged)?;
+            let prefix = format!("{}-", policy.id);
+            let slot = suffix.strip_prefix(prefix.as_bytes()).ok_or_else(damaged)?;
+            let index = std::str::from_utf8(slot).ok().and_then(|s| s.parse::<usize>().ok()).ok_or_else(damaged)?;
+            if slot != index.to_string().as_bytes() || index > policy.reservations.len() || index >= policy.terms.maximum_actions as usize {
+                return Err(damaged());
+            }
+        }
         for prefix in ["resident-shared-inputs-v1-", "resident-prepared-v1-"] {
             if let Some(id) = name.as_encoded_bytes().strip_prefix(prefix.as_bytes())
                 && !ids.iter().flatten().any(|v| id == v.to_string().as_bytes())
@@ -107,6 +116,24 @@ impl Policy {
 mod tests {
     use super::*;
     #[test]
+    fn a_scoped_duty_cannot_inherit_another_frame_binding() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let mut row = super::super::tests::record(1);
+        row.source_class = SourceClass::NativeTb1Reservation;
+        let frame = Hash64::from_u64_word(19);
+        let path = root.join(format!("resident-consistency-v1-{}", row.action));
+        let pair = borsh::to_vec(&(row.action, row.binding, frame))?;
+        std::fs::write(&path, &pair)?;
+        assert_eq!(signed_binding(root, &row)?, frame);
+        row.binding = Hash64::from_u64_word(31);
+        assert!(signed_binding(root, &row).is_err());
+        std::fs::write(&path, &pair[..128])?;
+        assert!(signed_binding(root, &row).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn retired_policy_cannot_hide_an_unacknowledged_payment() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let id = Hash64::from_u64_word(11);
@@ -117,4 +144,45 @@ mod tests {
         assert!(check_inventory(root.path(), None, Some(id)).is_err());
         Ok(())
     }
+}
+
+// For a consistency payment the signed authority books the future duty
+// first. Only pay_consistency can bind its later exact authorized frame.
+pub(super) fn signed_binding(root: &Path, row: &Reservation) -> io::Result<Hash64> {
+    if row.source_class != SourceClass::NativeTb1Reservation {
+        return Ok(row.binding);
+    }
+    let action = row.action;
+    if let Some(pair) = bounded_packet(&root.join(format!("resident-consistency-v1-{action}")), 192)? {
+        let (id, scope, signed): (Hash64, Hash64, Hash64) = borsh::from_slice(&pair)?;
+        if (id, scope) != (action, row.binding) || signed == Hash64::default() {
+            return Err(damaged());
+        }
+        return Ok(signed);
+    }
+    let Some(raw) = bounded_packet(&root.join(format!("funded-action-{action}.intent")), 64)? else { return Ok(row.binding) };
+    let binding = Hash64::from_bytes(raw.try_into().map_err(|_| damaged())?);
+    if binding == row.binding {
+        return Ok(binding);
+    }
+    // Older consistency journals stored only the frame binding and a
+    // separate projection. Never infer a new signature from this path.
+    let [point] = row.sources.as_slice() else { return Err(damaged()) };
+    if bounded_packet(&root.join(format!("funded-action-{action}.guard")), 512)?.is_some() {
+        return Err(damaged());
+    }
+    let tx = super::super::action_journal::read_original(root, action, binding)?.ok_or_else(damaged)?;
+    let lock = format!("common-fee-{}-{}", point.transaction_id, point.index);
+    use kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::anchor::fees::consistency::PACKET_BYTES;
+    if tx.payload.len() != PACKET_BYTES
+        || tx.inputs.len() != 1
+        || tx.inputs[0].previous_outpoint != *point
+        || tx.outputs.len() != 1
+        || tx.outputs[0].value.checked_add(row.fee_sompi) != Some(row.input_sompi)
+        || bounded_packet(&root.join(&lock), 64)?.as_deref() != Some(digest(&tx.payload).as_byte_slice())
+        || bounded_packet(&root.join(format!("{lock}.borsh")), 16 << 20)? != Some(borsh::to_vec(&tx)?)
+    {
+        return Err(damaged());
+    }
+    Ok(binding)
 }
