@@ -24,9 +24,11 @@ fn check_generation(expected: u64, observed: Option<u64>) -> io::Result<()> {
 // Discovery only. A source list alone confers no execution order. Both
 // readers must reopen the commitment with authenticated body locations.
 pub(super) fn source_hint(api: &dyn ConsensusApi, params: &Params, tip: Hash64, accepting: Hash64, epoch: u64) -> io::Result<Hint> {
-    let publication @ (generation, selected, confirmed) = api.palw_order_publication_v1()?;
-    check_generation(generation, api.palw_producer_read_generation_v1())?;
-    if selected != tip || !api.palw_gc2_checked_ancestor_v1(confirmed, tip)? || !api.palw_gc2_checked_ancestor_v1(accepting, tip)? {
+    at_publication(api, tip, epoch, |generation| read_hint(api, params, tip, accepting, epoch, generation))
+}
+
+fn read_hint(api: &dyn ConsensusApi, params: &Params, tip: Hash64, accepting: Hash64, epoch: u64, generation: u64) -> io::Result<Hint> {
+    if !api.palw_gc2_checked_ancestor_v1(accepting, tip)? {
         return Err(pending("POSITION source branch changed"));
     }
     let header = api.get_header(accepting).map_err(other)?;
@@ -51,9 +53,6 @@ pub(super) fn source_hint(api: &dyn ConsensusApi, params: &Params, tip: Hash64, 
         blocks = Some(ids);
         Ok(())
     })?;
-    super::check_point(tip, api.get_checked_sink_v1().map_err(other)?, epoch, super::import_epoch(api)?)?;
-    if api.palw_order_publication_v1()? != publication { return Err(pending("POSITION sources changed")); }
-    check_generation(generation, api.palw_producer_read_generation_v1())?;
     Ok(Hint {
         kind:sources::VIEW.into(), tip, accepting, ordered_root:pinned.effective_order(),
         import_epoch:epoch.to_string(), virtual_generation:generation.to_string(),
@@ -62,13 +61,26 @@ pub(super) fn source_hint(api: &dyn ConsensusApi, params: &Params, tip: Hash64, 
 }
 
 pub(super) fn observe(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, view: &str) -> io::Result<(Snapshot, Value)> {
+    at_publication(api, q.tip, epoch, |generation| read(api, params, q, epoch, generation, view))
+}
+
+// A historical lookup can fail during a branch switch or an import. Only
+// report the lookup result (including an error) for the publication we opened.
+fn at_publication<T>(
+    api: &dyn ConsensusApi, tip: Hash64, epoch: u64, read: impl FnOnce(u64) -> io::Result<T>,
+) -> io::Result<T> {
     let publication @ (generation, selected, confirmed) = api.palw_order_publication_v1()?;
     check_generation(generation, api.palw_producer_read_generation_v1())?;
-    if selected != q.tip || !api.palw_gc2_checked_ancestor_v1(confirmed, q.tip)? {
+    if selected != tip {
         return Err(pending("selected POSITION publication changed"));
     }
-    let result = read(api, params, q, epoch, generation, view);
-    super::check_point(q.tip, api.get_checked_sink_v1().map_err(other)?, epoch, super::import_epoch(api)?)?;
+    let result = api.palw_gc2_checked_ancestor_v1(confirmed, tip).and_then(|current| {
+        if !current {
+            return Err(pending("selected POSITION publication changed"));
+        }
+        read(generation)
+    });
+    super::check_point(tip, api.get_checked_sink_v1().map_err(other)?, epoch, super::import_epoch(api)?)?;
     if api.palw_order_publication_v1()? != publication {
         return Err(pending("market publication changed"));
     }

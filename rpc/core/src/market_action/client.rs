@@ -635,13 +635,31 @@ fn same_snapshot(first: &(Snapshot, Value), last: &(Snapshot, Value), epoch: u64
 /// ordering. A failure never advances the cursor or retains a displayed delta.
 pub async fn read_action(client: &(impl RpcApi + ?Sized), pin: &ActionCheckpoint) -> RpcResult<Value> {
     let tip = client.get_sink().await?.sink;
+    let genesis = pin.identity().0;
+    let publication = PositionPublication::read(client, pin.record.network, genesis, tip).await?;
+    // A branch switch may make a previously valid original appear corrupt.
+    // Close the publication even on withdrawal, missing data or a failed read.
+    let result = read_action_at(client, pin, tip, &publication).await;
+    let after = PositionPublication::read(client, pin.record.network, genesis, tip).await?;
+    finish_action(result, after == publication, client.get_sink().await?.sink == tip)
+}
+
+fn finish_action(result: RpcResult<Value>, same_publication: bool, same_tip: bool) -> RpcResult<Value> {
+    if !same_publication || !same_tip {
+        return Err(changed());
+    }
+    result
+}
+
+async fn read_action_at(
+    client: &(impl RpcApi + ?Sized), pin: &ActionCheckpoint, tip: Hash64, publication: &PositionPublication,
+) -> RpcResult<Value> {
     let view = if pin.record.kind == writers::WINDOW_WRITERS_FORMAT { WINDOW_WRITERS_VIEW }
         else if pin.record.kind == writers::REFUND_WRITERS_FORMAT { REFUND_WRITERS_VIEW }
         else if pin.record.kind == writers::TARGET_FORMAT { TARGET_VIEW }
         else if pin.record.funded_refund.is_some() { refund::VIEW }
         else if pin.record.ordered_digest.is_some() { ORDERED_VIEW } else { VIEW };
     let (genesis, params, schedule) = pin.identity();
-    let publication = PositionPublication::read(client, pin.record.network, genesis, tip).await?;
     let epoch = publication.import_epoch().ok_or_else(missing)?;
     let generation = publication.virtual_generation();
     if view != VIEW && (generation.is_none() || publication.selected_daa().is_none()) {
@@ -720,11 +738,6 @@ pub async fn read_action(client: &(impl RpcApi + ?Sized), pin: &ActionCheckpoint
         }
         reopened
     };
-    if PositionPublication::read(client, pin.record.network, genesis, tip).await? != publication
-        || client.get_sink().await?.sink != tip
-    {
-        return Err(changed());
-    }
     Ok(doc)
 }
 
@@ -735,6 +748,19 @@ mod tests {
     fn h(n: u64) -> Hash64 {
         Hash64::from_u64_word(n)
     }
+    #[test]
+    fn stale_publication_discards_success_and_corruption_diagnostics() {
+        for (same_view, same_tip) in [(false, true), (true, false), (false, false)] {
+            for result in [Ok(json!({"status":"previousAcceptanceRemoved"})), Err(corrupt()), Err(missing())] {
+                assert!(matches!(finish_action(result, same_view, same_tip),
+                    Err(RpcError::Diagnostic(d)) if d.code == DiagnosticCode::Conflict && d.retry == RetryClass::Replan));
+            }
+        }
+        assert!(matches!(finish_action(Err(corrupt()), true, true),
+            Err(RpcError::Diagnostic(d)) if d.code == DiagnosticCode::Corrupt));
+        assert_eq!(finish_action(Ok(json!(1)), true, true).unwrap(), json!(1));
+    }
+
     fn fixture() -> (Record, Snapshot) {
         let order = Order {
             genesis: h(1),
