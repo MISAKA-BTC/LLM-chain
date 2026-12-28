@@ -17,6 +17,7 @@ use misaka_palw_positive_contract::{
     rows::*,
 };
 mod assignment;
+pub(crate) use assignment::source::visit_assigned_sources_v2;
 mod funding_relay;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound::{Included, Unbounded};

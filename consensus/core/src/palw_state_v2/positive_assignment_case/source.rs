@@ -529,17 +529,12 @@ impl PendingCaseRelaySuccessorV2 {
     }
 }
 use crate::palw_settlement_once_v1::{
-    PALW_SETTLEMENT_ONCE_TABLE_V1, PalwSettlementConsumerV1, PalwSettlementDebitV1, PalwSettlementLegV1, PalwSettlementObligationV1,
-    PalwSettlementOnceRowV1, palw_settlement_subject_v1,
+    PALW_SETTLEMENT_ONCE_TABLE_V1, PalwSettlementConsumerV1, PalwSettlementDebitV1, PalwSettlementObligationV1,
+    PalwSettlementOnceRowV1,
 };
 
 fn source_fee_obligation_v2(assignment: AssignmentId, fee: &SourceFeeDeltaIntent) -> PalwSettlementObligationV1 {
-    PalwSettlementObligationV1::with_party(
-        PalwSettlementLegV1::AssignmentServiceFee,
-        palw_settlement_subject_v1(b"assignment-service/v2", &[&assignment.0.0, &fee.accepted_response.digest.0]),
-        fee.provider.0.0,
-        0,
-    )
+    PalwSettlementObligationV1::assignment_service_v2(assignment, fee.accepted_response.digest, fee.provider)
 }
 
 impl NativeAssignedCourtV2 {

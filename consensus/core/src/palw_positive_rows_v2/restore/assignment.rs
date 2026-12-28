@@ -1,5 +1,6 @@
 //! Fixed-row RFC-0045 crosslinks. No cached status grants service or credit.
 use super::*;
+pub(crate) mod source;
 use crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2;
 use crate::palw_settlement_once_v1::PalwSettlementObligationV1;
 // Settlement keys are grouped by leg and party, not by acceptance time.
@@ -435,6 +436,7 @@ impl Reader<'_> {
             return inconsistent();
         }
         same_block_event_order_v2(&assignment.origin, &row.origin, true)?;
+        self.assigned_source_payments(row, principal(&assignment.worker_key))?;
         let prefix = NativeRowKey::AssignmentJournalFrame { assignment: row.assignment, ordinal: 0 }.encode();
         let prefix = &prefix[..prefix.len() - 8];
         let mut matched = false;
