@@ -2,6 +2,7 @@
 //! import. Never scan all accounts when processing an individual order.
 use super::*;
 mod authority;
+pub(super) mod holdings;
 mod replay;
 pub(super) use replay::check as check_replay;
 pub(super) use authority::verify as verify_journal;

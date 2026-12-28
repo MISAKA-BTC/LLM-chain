@@ -1,4 +1,7 @@
 //! Launch-only authorization at the EVM call-frame boundary.
+mod holdings;
+pub use holdings::SelectedAccounts;
+
 use kaspa_consensus_core::{
     evm::{
         EvmAddress, MISAKA_WITHDRAW_PRECOMPILE,

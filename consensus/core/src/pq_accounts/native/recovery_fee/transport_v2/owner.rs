@@ -6,6 +6,8 @@ use misaka_pq_auth::account::recovery_window::{self as window, signed};
 use std::collections::BTreeSet;
 
 mod frame;
+mod read;
+pub use read::{OwnerObservation, OwnerRead, Retraction, Status, SuccessorReceipt};
 pub mod spend;
 pub use frame::{DOMAIN, is_frame, payload};
 pub use signed::{Enrollment, Terms};
@@ -46,6 +48,7 @@ pub struct Grant {
 }
 
 fn check_decisions(params: &Params, policy: &Policy<'_>, block: &Block<'_>, state: &State, enrollment: &Enrollment) -> io::Result<()> {
+    state.check_rows()?;
     let freeze = state.freeze().ok_or_else(invalid)?;
     let activation = state.successor().ok_or_else(invalid)?;
     let (plan, _, descriptor) = state.enrolment.ok_or_else(invalid)?;
@@ -97,7 +100,8 @@ fn selected<'a>(
     let view = block.selected;
     let terms = enrollment.terms();
     let payer = policy.payer;
-    if view.payer_account(terms.account.owner)? != Some(terms.account)
+    if view.active_successor(terms.account.owner)?.is_some()
+        || view.payer_account(terms.account.owner)? != Some(terms.account)
         || payer.account != payer.pre_enrolled
         || payer.crypto_generation != activation.generation
         || payer.next_nonce != state.nonce
@@ -243,7 +247,13 @@ impl Ledger {
         expires: u64,
         successor: &[u8; 64],
     ) -> io::Result<window::Request> {
-        self.credentials(params, policy, block, enrollment)?.request(&self.owner, expires, successor).map_err(|_| invalid())
+        let last = self.transport.last_block.ok_or_else(invalid)?;
+        if expires > block.window.closes_daa || (last != block.block && !block.selected.contains(last)?) {
+            return Err(invalid());
+        }
+        self.credentials(params, policy, block, enrollment)?
+            .request_at(&self.owner, block.accepting_daa, expires, successor)
+            .map_err(|_| invalid())
     }
 
     fn credentials<'a>(
@@ -357,7 +367,7 @@ impl Ledger {
             required,
             signed_tx_hash: hash(&raw),
         };
-        if block.selected.parent() != block.window.parent || tx.tx().mass() != raw.mass() {
+        if block.selected.parent() != block.window.parent || tx.tx().mass() != raw.mass() || hash(tx.tx()) != effect.signed_tx_hash {
             return Err(invalid());
         }
         // The local replay index binds the exact branch, fee transaction

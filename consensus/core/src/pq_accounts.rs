@@ -3,10 +3,11 @@
 use crate::{Hash64, palw_kernel_route_v1::PalwKernelRouteStateV1, palw_state_v2::PalwDeltaEntryV2};
 use borsh::{BorshDeserialize, BorshSerialize};
 use kaspa_hashes::blake2b_512_keyed;
-use misaka_pq_auth::account::AccountPolicy;
+pub use misaka_pq_auth::account::AccountPolicy;
 use std::io::{Error, ErrorKind, Result};
 
 pub mod wallet;
+pub mod pool;
 pub mod native;
 pub(crate) mod falcon;
 pub use misaka_pq_auth::evm::falcon512::Schedule as FalconSchedule;
@@ -98,6 +99,12 @@ const FREEZE_MAGIC: &[u8; 8] = b"LMCFRZ01";
 /// Accepted-order native lifecycle carriers recognized by the launch profile.
 pub fn is_authority_carrier(payload: &[u8]) -> bool {
     payload.starts_with(misaka_pq_auth::evm::falcon512::BIND) || payload.starts_with(FREEZE_MAGIC) || payload.starts_with(misaka_pq_auth::account::COMMAND_MAGIC)
+}
+
+/// Legacy command 2 can change policy immediately under a freeze. It
+/// cannot stand in for the fixed profile's independent request and wait.
+pub fn legacy_direct_recovery(payload: &[u8]) -> bool {
+    payload.strip_prefix(misaka_pq_auth::account::COMMAND_MAGIC).and_then(|body| body.first()) == Some(&2)
 }
 
 /// Locate a structurally complete enrollment for batched vacancy lookups. The
@@ -409,14 +416,14 @@ impl PalwKernelRouteStateV1 {
         self.aux.get(&k).map(|raw| decode(network, &k.1, raw)).transpose().map(|p| p.filter(|p| p.owner == owner))
     }
 
-    /// A fresh Mainnet card cannot inherit enrollments or a T12 migration.
+    /// A fresh network card cannot inherit enrollments or a T12 migration.
     /// Other subsystems share the table, so look only at the account prefix.
-    pub(crate) fn check_initial_mainnet_registry(&self, profile: &LaunchRules, daa: u64) -> Result<()> {
+    pub(crate) fn check_fresh_registry(&self, profile: &LaunchRules, daa: u64) -> Result<()> {
         if self.pq_t12_receipt()?.is_some()
             || (daa < profile.activation_daa && self.aux.range((TABLE, PREFIX.to_vec())..).next()
                 .is_some_and(|((table, key), _)| *table == TABLE && key.starts_with(PREFIX)))
         {
-            return Err(invalid("unexpected prior PQ authority on fresh Mainnet"));
+            return Err(invalid("unexpected prior PQ authority at fresh launch"));
         }
         self.check_first_falcon_registry(profile, daa)
     }

@@ -417,12 +417,13 @@ impl MiningManager {
         sender_state: Option<(u64, u128)>,
     ) -> Result<kaspa_hashes::EvmH256, crate::evm_mempool::EvmMempoolError> {
         let info = kaspa_evm::tx::admit_tx_info(&raw).map_err(crate::evm_mempool::EvmMempoolError::Inadmissible)?;
-        self.insert_evm(raw, info, sender_state)
+        self.insert_evm(raw, info, sender_state, None)
     }
 
     #[cfg(feature = "evm")]
     fn insert_evm(
         &self, raw: Vec<u8>, info: kaspa_evm::tx::AdmittedEvmTx, sender_state: Option<(u64, u128)>,
+        selected: Option<(&dyn ConsensusApi, u64, kaspa_consensus_core::pq_accounts::pool::Permit, u64)>,
     ) -> Result<kaspa_hashes::EvmH256, crate::evm_mempool::EvmMempoolError> {
         // Local policy only: payload consensus keeps its existing fixed-floor
         // rule, while new RPC and peer-relayed txs cannot enter the pool only
@@ -437,8 +438,11 @@ impl MiningManager {
         let now_secs = unix_now() / 1000;
         let result = {
             let mut pool = self.evm_mempool.write();
+            if selected.is_some_and(|(api, generation, _, _)| api.palw_producer_read_generation_v1() != Some(generation)) {
+                return Err(crate::evm_mempool::EvmMempoolError::StateUnavailable("PQ publication changed during admission".into()));
+            }
             pool.expire(now_secs);
-            pool.insert_with_state(
+            pool.insert_authorized(
                 crate::evm_mempool::PendingEvmTx {
                     hash: info.hash,
                     sender: info.sender,
@@ -450,6 +454,7 @@ impl MiningManager {
                     added_at: now_secs,
                 },
                 sender_state,
+                selected.map(|(_, _, permit, daa)| (permit, daa)),
             )
         };
         // A newly admitted EVM tx changes the next template's payload even when the
@@ -606,7 +611,11 @@ impl MiningManager {
         };
         let mut pool = self.evm_mempool.write();
         pool.expire(unix_now() / 1000);
+        let view = pool_view::PoolView::capture(consensus);
         let transactions = if pool.is_empty() {
+            Vec::new()
+        } else if let Err(e) = pool.reconcile_authority(consensus) {
+            warn!("EVM template: selected authority unavailable ({e})");
             Vec::new()
         } else {
             let senders = pool.pending_senders();
@@ -617,6 +626,9 @@ impl MiningManager {
                 Ok(states) => {
                     let state_nonces: HashMap<_, _> = states.iter().map(|(a, (n, _))| (*a, *n)).collect();
                     let state_balances: HashMap<_, _> = states.iter().map(|(a, (_, b))| (*a, *b)).collect();
+                    if !view.current(self) {
+                        return Default::default();
+                    }
                     pool.prune_below_state_nonce(&state_nonces);
                     // base fee from the SAME EVM head; absent head (early chain) or a
                     // read error => the genesis initial base fee (effective-tip ordering
@@ -770,6 +782,7 @@ impl MiningManager {
             // candidates, RE-selected per build attempt (P0-2) — a retry after the
             // virtual state advanced re-reads the live canonical nonces instead of
             // reusing stale candidates. Inclusion only (acceptance is a later block).
+            let view = PoolView::capture(consensus);
             let evm_template_data = if exec_tx {
                 // The transaction adapter discards the EVM payload. Avoid
                 // spending bridge retries on either EXEC selection path.
@@ -779,7 +792,6 @@ impl MiningManager {
                 self.build_evm_template_data(consensus)
             };
 
-            let view = PoolView::capture(consensus);
             let order_admissions = self.template_read_until(deadline).map_err(BuilderError::ConsensusError)?.order_admissions;
             if let Some(refill) = exec_refill {
                 // A pool writer may have held the admission snapshot past
@@ -2152,11 +2164,26 @@ impl MiningManagerProxy {
     /// Verify bytes using the branch policy obtained by the consensus session.
     #[cfg(feature = "evm")]
     pub fn submit_pq_evm_transaction(
-        &self, raw: Vec<u8>, context: kaspa_consensus_core::pq_accounts::SpendContext, sender_state: Option<(u64,u128)>,
+        &self, api: &dyn ConsensusApi, view: &kaspa_consensus_core::pq_accounts::pool::View, raw: Vec<u8>,
+        context: kaspa_consensus_core::pq_accounts::SpendContext, sender_state: Option<(u64, u128)>,
     ) -> Result<kaspa_hashes::EvmH256, crate::evm_mempool::EvmMempoolError> {
-        let info = kaspa_evm::tx::admit_pq_tx_info(&raw, |_, _| Some(context))
-            .map_err(|e| crate::evm_mempool::EvmMempoolError::Inadmissible(e.to_string()))?;
-        self.inner.insert_evm(raw, info, sender_state)
+        use crate::evm_mempool::EvmMempoolError;
+        let daa = context.daa;
+        if let Some((state_nonce, _)) = sender_state
+            && let Some((nonce, _)) = kaspa_consensus_core::pq_accounts::pool::claimed_nonce_and_deadline(&raw)
+            && let Some(reason) = crate::evm_mempool::nonce_refusal(nonce, state_nonce)
+        {
+            return Err(EvmMempoolError::Unaffordable { reason, hash: kaspa_evm::tx::tx_hash(&raw) });
+        }
+        let permit = kaspa_consensus_core::pq_accounts::pool::Permit::for_context(&context, &raw)
+            .ok_or_else(|| EvmMempoolError::Inadmissible("inactive or expired PQ authority".into()))?;
+        let info = kaspa_evm::tx::admit_pq_tx_info(&raw, |owner, sender| {
+            (permit.binding() == (owner, sender)).then_some(context)
+        }).map_err(|e| EvmMempoolError::Inadmissible(e.to_string()))?;
+        if !api.pq_evm_pool_current(view) || daa != view.daa {
+            return Err(EvmMempoolError::StateUnavailable("PQ account or import changed".into()));
+        }
+        self.inner.insert_evm(raw, info, sender_state, Some((api, view.generation, permit, daa)))
     }
 
     /// ADR-0115: every pending EVM tx hash (see [`MiningManager::evm_pending_hashes`]).

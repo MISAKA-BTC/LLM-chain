@@ -31,6 +31,18 @@ pub struct SpendContext {
 /// Read the claimed owner and internal address for a branch registry lookup.
 /// Returned values are lookup keys only. Execution still requires authorize.
 pub fn claimed_binding(raw: &[u8]) -> Option<(Hash64, [u8; 20])> {
+    let (owner, sender, _) = claimed_prefix(raw)?;
+    Some((owner, sender))
+}
+
+/// Untrusted until the same bytes pass authorize. Keep both versions' offsets
+/// in one place so the local queue never extends the signed expiry.
+pub fn claimed_nonce_and_deadline(raw: &[u8]) -> Option<(u64, u64)> {
+    let (_, _, mut rest) = claimed_prefix(raw)?;
+    Some((u64::from_be_bytes(*take(&mut rest)?), u64::from_be_bytes(*take(&mut rest)?)))
+}
+
+fn claimed_prefix(raw: &[u8]) -> Option<(Hash64, [u8; 20], &[u8])> {
     let mut bytes = raw;
     let magic = take(&mut bytes)?;
     let v2 = magic == falcon512::MAGIC;
@@ -47,7 +59,7 @@ pub fn claimed_binding(raw: &[u8]) -> Option<(Hash64, [u8; 20])> {
         take::<8>(&mut bytes)?;
     }
     take::<8>(&mut bytes)?; // generation
-    Some((owner, *take(&mut bytes)?))
+    Some((owner, *take(&mut bytes)?, bytes))
 }
 
 pub struct EvmRequest<'a> {

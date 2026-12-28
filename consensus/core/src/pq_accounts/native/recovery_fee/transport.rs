@@ -26,7 +26,7 @@ use misaka_pq_auth::{
 };
 use std::{collections::HashSet, io};
 
-const LABEL: &[u8] = b"PQVOTE-TX/V1";
+pub(super) const LABEL: &[u8] = b"PQVOTE-TX/V1";
 pub const PAYLOAD_BYTES: usize = LABEL.len() + 1 + 3 * 64 + 2;
 
 pub fn payload(binding: Binding) -> Vec<u8> {

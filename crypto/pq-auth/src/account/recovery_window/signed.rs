@@ -216,6 +216,17 @@ impl Selected<'_> {
         Ok(Request { id, binding, generation, nonce, successor_key, expires })
     }
 
+    /// Validate a candidate before requesting any signatures. The actual
+    /// acceptance point still controls the waiting period in apply().
+    pub fn request_at(&self, state: &State, daa: u64, expires: u64, successor: &Key) -> Result<Request, Error> {
+        if daa < self.activation_daa {
+            return Err(Error::TooEarly);
+        }
+        let candidate = self.request(state, expires, successor)?;
+        state.check_request(daa, candidate)?;
+        Ok(candidate)
+    }
+
     /// Verify and apply to a staged copy under one authenticated prefix.
     /// Publish with the fee, UTXOs and operation indexes only on success.
     /// An undo record cannot be replayed forward after a change of eligibility.

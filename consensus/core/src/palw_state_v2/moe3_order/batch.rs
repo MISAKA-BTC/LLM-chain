@@ -9,6 +9,7 @@ mod sources;
 use sources::Sources;
 pub use seller::SellerLeg;
 mod checkpoint;
+pub use checkpoint::holdings::{SelectedHoldingsV1, WholeHoldingV1};
 pub mod resources;
 mod status;
 use super::*;

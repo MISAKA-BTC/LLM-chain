@@ -84,6 +84,11 @@ impl Journal {
         self.exact_keys(owner::OWNER, suffix.iter().map(|(o, _)| owner::key(o.accepting)))?;
         self.exact_keys(spend::SPEND, spends.iter().map(|(o, _)| spend::key(o.accepting)))?;
         let enrollment = self.match_enrollment(source)?;
+        let retain = self.retains_originals()?;
+        self.exact_keys(
+            original::ORIGINAL,
+            prefix.iter().chain(suffix).chain(spends).filter(|_| retain).map(|(o, _)| original::key(o.accepting)),
+        )?;
         let mut funds = source.funding.clone();
         let mut state = State::new(source.payer_nonce);
         let mut previous = None;
@@ -93,6 +98,7 @@ impl Journal {
             }
             let effect = validate(&state, &funds, origin, tx)?;
             check(origin, tx, &effect)?;
+            self.match_original(origin, tx)?;
             self.match_row(origin, previous, &effect)?;
             effect.apply(&mut state, &mut funds)?;
             if state.freeze().is_some_and(|decision| decision.anchor != source.grant.anchor) {
@@ -120,7 +126,8 @@ impl Journal {
         if !source.committee.is_empty() {
             batch.delete(TIP);
         }
-        for (origin, _) in source.committee {
+        for &(origin, tx) in source.committee {
+            self.remove_original(&mut batch, origin, tx)?;
             batch.delete(row_key(origin.accepting));
             if batch.size_in_bytes() as u64 > limit {
                 return Err(invalid());

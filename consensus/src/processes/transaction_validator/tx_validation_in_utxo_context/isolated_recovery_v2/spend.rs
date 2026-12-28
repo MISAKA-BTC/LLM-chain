@@ -18,6 +18,18 @@ pub(crate) struct Spent {
 }
 
 impl Spent {
+    pub(crate) fn read_receipt(&self, tx: &Transaction) -> owner::SuccessorReceipt {
+        owner::SuccessorReceipt {
+            txid: tx.id(),
+            signed_hash: self.signed,
+            block: self.origin.accepting,
+            index: self.origin.ordinal,
+            daa: self.daa,
+            fee: self.fee,
+            active: self.active,
+        }
+    }
+
     pub(crate) fn daa(&self) -> u64 {
         self.daa
     }

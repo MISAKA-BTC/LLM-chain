@@ -605,6 +605,18 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "PQ branch registry unavailable"))
     }
 
+    /// Local pool projection. Legacy implementations have no PQ launch.
+    /// A configured ingress must require a versioned response after activation.
+    fn pq_evm_pool_view(&self, _owners: &[(BlockHash, [u8; 20])])
+        -> std::io::Result<Option<crate::pq_accounts::pool::View>>
+    {
+        Ok(None)
+    }
+
+    fn pq_evm_pool_current(&self, _view: &crate::pq_accounts::pool::View) -> bool {
+        false
+    }
+
     fn palw_exec_tx_live_claims(&self, _tip: BlockHash) -> std::io::Result<(u64, BlockHash, Vec<BlockHash>)> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "EXEC_TX inventory unavailable"))
     }

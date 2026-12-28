@@ -43,7 +43,9 @@ impl VirtualStateProcessor {
     ) -> std::io::Result<()> {
         use std::io::{Error, ErrorKind};
         let tip = state.last_point().ok_or_else(|| Error::new(ErrorKind::InvalidData, "market checkpoint lacks selected point"))?;
-        let expected = if tip.block == self.genesis.hash {
+        let params = &self.native_redemption_params_v33;
+        let genesis = tip.block == self.genesis.hash;
+        let header = if genesis {
             None
         } else {
             let header = self.headers_store.get_header(tip.block).map_err(crate::consensus::reader_store_io_error)?;
@@ -51,9 +53,58 @@ impl VirtualStateProcessor {
             if header.daa_score != tip.daa_score || header.blue_score != tip.blue_score {
                 return Err(Error::new(ErrorKind::InvalidData, "market checkpoint differs from selected header clock"));
             }
-            self.native_redemption_params_v33.palw_market_book_at(header.daa_score)
+            Some(header)
         };
-        state.check_market_checkpoint_v1(expected).map_err(bmr1_restore::state_error)
+        let expected = header.as_ref().and_then(|h| params.palw_market_book_at(h.daa_score));
+        if params.evm_pq_launch.and_then(|profile| profile.falcon).is_none()
+            || (!params.is_paid_devnet() && params.mainnet_paid_tb1_profile().is_none())
+        {
+            return state.check_market_checkpoint_v1(expected).map_err(bmr1_restore::state_error);
+        }
+        let holdings = state.selected_holdings_v1(tip.block, expected).map_err(bmr1_restore::state_error)?;
+        // Genesis installs the native objects, but never executes an EVM block.
+        let Some(header) = header else { return Ok(()) };
+        if holdings.daa < self.evm_activation_daa_score {
+            return Ok(());
+        }
+        #[cfg(not(feature = "evm"))]
+        {
+            let _ = header;
+            Err(Error::new(ErrorKind::Unsupported, "active EVM asset checkpoint requires the execution reader"))
+        }
+        #[cfg(feature = "evm")]
+        {
+            // Cold sink, retained point and staged imports use the exact block.
+            // Only an absent 206 row permits an authenticated reconstruction.
+            // Never acquire another pruning-point guard below virtual.
+            let selected = holdings.block;
+            let (execution, snapshot) = match self.evm_state_store.get(selected) {
+                Ok(snapshot) => (self.evm_header_store.get(selected).map_err(crate::consensus::reader_store_io_error)?, snapshot),
+                Err(StoreError::KeyNotFound(_)) if self.evm_flat_authoritative && self.evm_shadow_state_backend => {
+                    self.validated_flat_parent_seed(selected).ok_or_else(|| Error::new(
+                        ErrorKind::WouldBlock, "missing validated flat EVM execution or account snapshot",
+                    ))?
+                }
+                Err(error) => return Err(crate::consensus::reader_store_io_error(error)),
+            };
+            let invalid = |why: &'static str| Error::new(ErrorKind::InvalidData, why);
+            let accounts = kaspa_evm::pq_assets::SelectedAccounts::read(header.evm_commitment_root, &execution, &snapshot)
+                .map_err(invalid)?;
+            let launch = params.evm_pq_launch.filter(|p| p.activation_daa <= holdings.daa);
+            let fresh = launch.is_some_and(|p| p.activation_daa <= self.evm_activation_daa_score);
+            // Pre-fence totals were only an estimate. Preserve every actual
+            // account while checking the committed state on both sides.
+            if fresh || self.evm_bridge_ledger_activation_daa_score <= self.evm_activation_daa_score {
+                accounts.check_backing(fresh).map_err(invalid)?;
+            }
+            if let Some(profile) = launch {
+                let registry = state.kernel_route_state_v1().ok_or_else(|| invalid("missing selected EVM authority"))?;
+                let authority = kaspa_evm::executor::PqExecutionAuthority::from_profile(registry, &profile, self.genesis.hash)
+                    .ok_or_else(|| invalid("invalid selected EVM contract profile"))?;
+                accounts.check_bindings(&authority).map_err(invalid)?;
+            }
+            Ok(())
+        }
     }
 
     /// The point served to other nodes can lag far behind

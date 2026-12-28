@@ -1,7 +1,9 @@
 //! RFC-0001 §11.5.1. A read-only public projection, never an input to replay.
 //! Keep the original signed sources and checkpoint bytes as the durable record.
 use super::*;
-use kaspa_consensus_core::pq_accounts::native::recovery_fee::transport_v2::owner::{Enrollment, Ledger, Receipt};
+use kaspa_consensus_core::pq_accounts::native::recovery_fee::transport_v2::owner::{
+    Enrollment, Ledger, OwnerObservation, OwnerRead, Receipt, Status, SuccessorReceipt,
+};
 use kaspa_consensus_core::{header::Header, pq_accounts::native::recovery_fee::transport_v2::Selected};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -57,7 +59,8 @@ struct PublicHistory {
 
 pub(crate) struct OwnerHistory {
     pub receipts: Vec<Receipt>,
-    committed: Option<(Hash64, Option<u64>)>,
+    last_spend: Option<SuccessorReceipt>,
+    committed: Option<(Hash64, Option<u64>, OwnerObservation)>,
     // An unavailable projection is different from a verified empty branch.
     public: Option<PublicHistory>,
 }
@@ -80,7 +83,7 @@ impl OwnerHistory {
             max_lifetime: t.max_lifetime,
             requests: Vec::new(),
         });
-        Self { receipts: Vec::new(), committed: None, public }
+        Self { receipts: Vec::new(), last_spend: None, committed: None, public }
     }
 
     pub(super) fn push(&mut self, ledger: &Ledger, receipt: Receipt) {
@@ -115,14 +118,16 @@ impl OwnerHistory {
 
     /// Called only on read-only replay after checking the persisted payment
     /// suffix, journal tip and complete UTXO set. Never seal a proposed batch.
-    pub(super) fn seal(&mut self, tip: Hash64, spent_daa: Option<u64>) {
-        self.committed = Some((tip, spent_daa.or_else(|| self.receipts.last().map(|r| r.position().daa))));
+    pub(super) fn seal(&mut self, tip: Hash64, last_spend: Option<SuccessorReceipt>, observation: OwnerObservation) {
+        self.last_spend = last_spend;
+        let spent_daa = last_spend.map(|p| p.daa);
+        self.committed = Some((tip, spent_daa.or_else(|| self.receipts.last().map(|r| r.position().daa)), observation));
     }
 
     /// Capture a detached snapshot under the host's selected read guard.
     /// A descendant without a new payment can still change deadline status.
-    pub fn take_notices(&mut self, header: &Header, selected: &dyn Selected) -> io::Result<Snapshot> {
-        let (last, score) = self.committed.ok_or_else(invalid)?;
+    pub fn read_owner_at(&self, header: &Header, selected: &dyn Selected) -> io::Result<OwnerRead> {
+        let (last, score, observation) = self.committed.ok_or_else(invalid)?;
         if header.hash == Hash64::default()
             || selected.parent() != header.hash
             || score.is_some_and(|daa| daa > header.daa_score || (last == header.hash && daa != header.daa_score))
@@ -130,6 +135,28 @@ impl OwnerHistory {
         {
             return Err(invalid());
         }
+        observation.read_owner_at(header, selected)
+    }
+
+    /// Expose a transfer only after replaying the committed funding and
+    /// spend suffix. Keep isolated-owner-notices-v1 byte compatible.
+    pub fn last_successor_at(&self, header: &Header, selected: &dyn Selected) -> io::Result<Option<SuccessorReceipt>> {
+        let owner = self.read_owner_at(header, selected)?;
+        let Some(payment) = self.last_spend else { return Ok(None) };
+        let Status::Finalized { at, generation, .. } = owner.status else { return Err(invalid()) };
+        if owner.history != Some(payment.active.history)
+            || (at.block, generation) != (payment.active.finalized, payment.active.generation)
+            || payment.daa < at.daa
+            || !payment.retained(selected)?
+            || selected.parent() != header.hash
+        {
+            return Err(invalid());
+        }
+        Ok(Some(payment))
+    }
+
+    pub fn take_notices(&mut self, header: &Header, selected: &dyn Selected) -> io::Result<Snapshot> {
+        self.read_owner_at(header, selected)?;
         Ok(Snapshot {
             schema: "isolated-owner-notices-v1",
             tip: header.hash,

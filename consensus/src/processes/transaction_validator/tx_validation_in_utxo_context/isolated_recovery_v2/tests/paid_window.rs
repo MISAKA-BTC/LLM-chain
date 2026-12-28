@@ -699,6 +699,16 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
         db.delete(&vote_key).unwrap();
         assert!(replay(&journal, &[(first, &raw)]).is_err());
         db.put(&vote_key, saved_vote).unwrap();
+        let original_key = [b"isolated/PQ02/original/".as_slice(), first.accepting.as_byte_slice()].concat();
+        let saved_original = db.get(&original_key).unwrap().unwrap();
+        let mut changed_original = saved_original.clone();
+        *changed_original.last_mut().unwrap() ^= 1;
+        db.put(&original_key, changed_original).unwrap();
+        assert!(replay(&journal, &[(first, &raw)]).is_err());
+        db.delete(&original_key).unwrap();
+        assert!(replay(&journal, &[(first, &raw)]).is_err());
+        db.put(&original_key, saved_original).unwrap();
+        assert_eq!(replay(&journal, &[(first, &raw)]).unwrap().1, pending_funds);
         let registration_key = b"isolated/PQ02/owner-registration-v1";
         let bytes = db.get(registration_key).unwrap().unwrap();
         let mut stale = bytes.clone();
@@ -856,6 +866,7 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
                 let (_, _, mut speculative, _) = attach(&transfer, LIMIT).unwrap();
                 let mut header = Header::from_precomputed_hash(at.block, vec![parent_request]);
                 header.daa_score = at.accepting_daa;
+                assert!(speculative.last_successor_at(&header, &View { parent: at.block, ..view }).is_err());
                 assert!(speculative.take_notices(&header, &View { parent: at.block, ..view }).is_err());
                 assert_eq!(snapshot(&db), original);
                 let batch = attach(&transfer, LIMIT).unwrap().3.unwrap();
@@ -865,6 +876,16 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
                 assert!(journal.detach_owner(last, &tx, &effect, LIMIT).is_err());
                 assert!(replay(&journal, &suffix).is_err());
                 assert!(replay_full(&journal, &block, &at, &suffix, &[(pos, &redirected)], None, &[pay]).is_err());
+                let (_, _, history, batch) = replay_full(&journal, &block, &at, &suffix, &[(pos, &transfer)], None, &[pay]).unwrap();
+                assert!(batch.is_none());
+                let mut paid = Header::from_precomputed_hash(pay.block, vec![at.block]);
+                paid.daa_score = pay.accepting_daa;
+                let current = View { parent: pay.block, ..selected };
+                let payment = history.last_successor_at(&paid, &current).unwrap().unwrap();
+                assert_eq!((payment.block, payment.txid, payment.active), (pay.block, transfer.id(), active));
+                assert!(payment.retained(&current).unwrap());
+                assert!(!payment.retained(&selected).unwrap());
+                assert!(history.last_successor_at(&header, &selected).is_err());
                 original
             };
             payments::exercise(

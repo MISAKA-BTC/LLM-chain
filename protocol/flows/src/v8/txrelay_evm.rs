@@ -172,15 +172,9 @@ impl RelayEvmTransactionsFlow {
             // obtained (audit #8): otherwise a peer could "fulfill" request X by
             // returning a different valid tx Y that our pool happens to reject.
             #[cfg(feature = "evm")]
-            let submitted = match self.ctx.pq_context_for_ingress(&raw).await {
-                Ok(Some(context)) => match self.ctx.mining_manager().submit_pq_evm_transaction(raw, context, None) {
-                    // Binding, generation, freeze and expiry are branch-dependent.
-                    Err(EvmMempoolError::Inadmissible(_)) => continue,
-                    other => other,
-                },
-                Ok(None) => self.ctx.mining_manager().clone().submit_evm_transaction(raw),
+            let submitted = match self.ctx.submit_selected_evm_transaction(raw, false).await {
                 Err(EvmMempoolError::StateUnavailable(_)) => continue,
-                Err(e) => Err(e),
+                other => other,
             };
             #[cfg(not(feature = "evm"))]
             let submitted = self.ctx.mining_manager().clone().submit_evm_transaction(raw);
