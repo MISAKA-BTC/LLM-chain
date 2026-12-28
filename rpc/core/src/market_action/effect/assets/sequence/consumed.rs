@@ -125,10 +125,29 @@ impl AssetRows {
                     windows.insert(id, json!({"kind":kind,"deadline":order.deadline.to_string(),"reason":reason}));
                 }
             }
-            let resolved = if refunds.is_empty() && windows.is_empty() {
+            let mut excluded: BTreeSet<_> = refunds.keys().chain(windows.keys()).copied().collect();
+            // A different payer can fund or authorize the target without
+            // ever appearing in its public nonce trace. In a verified joint
+            // replay, a movement outside its own acceptance window cannot
+            // have advanced that payer. Re-solve the entire interval before
+            // removing any packet. Keep every original account and grant in
+            // the shared before/after comparison. This is independent of
+            // the wire version of the *local* writer list.
+            if payer != *signer && self.foreign.conflict && let Trace::Ambiguous(states) = &resolved {
+                for (&id, applied) in states {
+                    if applied.is_some() { continue; }
+                    let order = positions.packets[&id].order;
+                    if matches!(order.side, Side::Transfer { .. } | Side::TransferFrom { .. } | Side::Approve { .. })
+                        && crate::market_action::skipped_window(action(order.side)?.0, point.daa, order.deadline).is_some()
+                    {
+                        excluded.insert(id);
+                    }
+                }
+            }
+            let resolved = if excluded.is_empty() {
                 resolved
             } else {
-                excluding(&rows, first, end, &required, &refunds.keys().chain(windows.keys()).copied().collect())?
+                excluding(&rows, first, end, &required, &excluded)?
             };
             let statuses: BTreeMap<Hash64, Option<bool>> = match resolved {
                 Trace::Unique(ids) if ids.len() == rows.len() => continue,
