@@ -1,6 +1,7 @@
 //! Core server implementation for ClientAPI
 
 mod pq_account;
+mod maintenance;
 
 use super::collector::{CollectorFromConsensus, CollectorFromIndex};
 use crate::converter::feerate_estimate::{FeeEstimateConverter, FeeEstimateVerboseConverter};
@@ -555,6 +556,7 @@ pub struct RpcCoreService {
     wrpc_json_counters: Arc<WrpcServerCounters>,
     shutdown: SingleTrigger,
     core_shutdown_request: SingleTrigger,
+    maintenance: maintenance::Gate,
     perf_monitor: Arc<PerfMonitor<Arc<TickService>>>,
     p2p_tower_counters: Arc<TowerConnectionCounters>,
     grpc_tower_counters: Arc<TowerConnectionCounters>,
@@ -929,6 +931,7 @@ impl RpcCoreService {
             wrpc_json_counters,
             shutdown: SingleTrigger::default(),
             core_shutdown_request: SingleTrigger::default(),
+            maintenance: maintenance::Gate::new(false, None),
             perf_monitor,
             p2p_tower_counters,
             grpc_tower_counters,
@@ -4381,6 +4384,9 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         _connection: Option<&DynRpcConnection>,
         request: GetPalwFenceScheduleRequest,
     ) -> RpcResult<GetPalwFenceScheduleResponse> {
+        if request.view == maintenance::VIEW {
+            return self.tb1_maintenance_view(&request.key).await;
+        }
         if matches!(request.view.as_str(),"gc2-sync-v1"|"gc2-materials-v1") {
             let materials=request.view=="gc2-materials-v1";
             if !request.key.is_empty() && (!materials || request.key.len()!=257) {
@@ -7238,6 +7244,9 @@ Use getBalancesByAddresses for balances, or consolidate the address's UTXOs.",
         if !self.config.unsafe_rpc {
             warn!("Shutdown RPC command called while node in safe RPC mode -- ignoring.");
             return Err(RpcError::UnavailableInSafeMode);
+        }
+        if self.maintenance.protected {
+            return self.request_tb1_shutdown().await;
         }
         warn!("Shutdown RPC command was called, shutting down in 1 second...");
 

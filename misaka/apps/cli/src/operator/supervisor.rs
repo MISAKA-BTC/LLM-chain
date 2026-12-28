@@ -12,6 +12,7 @@
 //!   `--drain` (stop drawing, keep serving, exit when the last claim ends) or `--force`. The order
 //!   is the rail, the gateway, then `kaspad` with one SIGTERM and a grace (240 s by default,
 //!   because a Qwen3.6 node takes three to four minutes to stop) before SIGKILL.
+//!   A TB1 holder also requires a fresh, quiet maintenance view before either a restart or a stop.
 //! * `run` is the supervisor itself, for a service manager's `ExecStart`.
 //!
 //! `kaspad` is found beside this `misaka` or at `[advanced] kaspad`, never on `$PATH`: a
@@ -25,6 +26,8 @@ use crate::operator::{doctor, procs, status};
 use crate::{CliError, CliResult, OutputFormat, exit};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+mod maintenance;
 
 /// One command a supervisor runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -316,6 +319,10 @@ pub(crate) struct State {
     pub(crate) restarts: u32,
     pub(crate) message: String,
     pub(crate) updated_unix: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    maintenance_id: Option<String>,
+    #[serde(default)]
+    maintenance_holds: u64,
 }
 
 impl State {
@@ -329,9 +336,11 @@ impl State {
 
     fn write(&mut self, run_dir: &Path) {
         self.updated_unix = procs::now_unix();
-        let tmp = run_dir.join("state.json.partial");
-        if std::fs::write(&tmp, serde_json::to_vec_pretty(self).unwrap_or_default()).is_ok() {
-            let _ = std::fs::rename(&tmp, Self::path(run_dir));
+        // Atomic and owner-only, including the per-child maintenance ID.
+        if let Ok(mut tmp) = tempfile::NamedTempFile::new_in(run_dir)
+            && serde_json::to_writer_pretty(tmp.as_file_mut(), self).is_ok()
+        {
+            let _ = tmp.persist(Self::path(run_dir));
         }
     }
 }
@@ -341,7 +350,7 @@ impl State {
 /// [`alive`]/[`signal`] report that nothing could be signalled.
 pub(crate) mod sig {
     #[cfg(unix)]
-    pub(crate) use libc::{SIGKILL, SIGTERM, SIGUSR1};
+    pub(crate) use libc::{SIGKILL, SIGTERM, SIGUSR1, SIGUSR2};
     #[cfg(unix)]
     pub(crate) type Signal = libc::c_int;
     #[cfg(not(unix))]
@@ -352,6 +361,8 @@ pub(crate) mod sig {
     pub(crate) const SIGKILL: Signal = 9;
     #[cfg(not(unix))]
     pub(crate) const SIGUSR1: Signal = 10;
+    #[cfg(not(unix))]
+    pub(crate) const SIGUSR2: Signal = 12;
 }
 
 #[cfg(unix)]
@@ -696,6 +707,10 @@ pub(crate) struct Child {
 }
 
 pub(crate) fn spawn(cmd: &Cmd, run_dir: &Path) -> Result<Child, String> {
+    spawn_inner(cmd, run_dir, None)
+}
+
+fn spawn_inner(cmd: &Cmd, run_dir: &Path, id: Option<&str>) -> Result<Child, String> {
     let out = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -711,6 +726,10 @@ pub(crate) fn spawn(cmd: &Cmd, run_dir: &Path) -> Result<Child, String> {
         .stdin(std::process::Stdio::null())
         .stdout(out)
         .stderr(err);
+    command.env_remove(maintenance::ID_ENV);
+    if let Some(id) = id {
+        command.env(maintenance::ID_ENV, id);
+    }
     // **A process group of its own, so a terminal's Ctrl-C reaches the supervisor only.** In the
     // terminal's group, kaspad got the SIGINT too and stopped at once — under a supervisor whose
     // Ctrl-C means "drain": the claims it was defending lost their node, and the supervisor then
@@ -778,9 +797,11 @@ pub(crate) async fn run_supervisor(plan: Plan, interactive: bool, reprofile: &dy
     let mut sigint = sig(SignalKind::interrupt()).map_err(|e| CliError::generic(e.to_string()))?;
     let mut sigusr1 = sig(SignalKind::user_defined1()).map_err(|e| CliError::generic(e.to_string()))?;
 
+    // Install the planned-stop handler before publishing any supervisor ID.
+    let mut sigusr2 = sig(SignalKind::user_defined2()).map_err(|e| CliError::generic(e.to_string()))?;
     let spawned_at = procs::now_unix() as i64;
-    let mut kaspad = spawn(&plan.kaspad, &plan.run_dir).map_err(|e| CliError::new(exit::COMPONENT_DOWN, e))?;
-    state.kaspad_pid = Some(kaspad.child.id());
+    let mut kaspad =
+        maintenance::spawn_node(&plan.kaspad, &plan.run_dir, &mut state).map_err(|e| CliError::new(exit::COMPONENT_DOWN, e))?;
     say(&mut state, "starting", format!("kaspad pid {}", kaspad.child.id()));
     if interactive {
         step(
@@ -860,11 +881,20 @@ pub(crate) async fn run_supervisor(plan: Plan, interactive: bool, reprofile: &dy
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(15)) => {}
             _ = sigterm.recv() => {
-                // `misaka mining stop` (or the service manager) decided; the check was theirs.
+                // Emergency/service signals and the legacy plain-node stop.
                 return shutdown(&plan, &mut state, kaspad, helpers, interactive, "stopped on SIGTERM").await;
             }
+            _ = sigusr2.recv() => {
+                if state.maintenance_id.is_some()
+                    && maintenance::prepare(&plan, &mut state, &mut kaspad, &mut helpers, reprofile, false).await
+                {
+                    return shutdown(&plan, &mut state, kaspad, helpers, interactive, "planned maintenance").await;
+                }
+            }
             _ = sigusr1.recv() => {
-                if mode == Mode::Mining {
+                if mode == Mode::Mining
+                    && maintenance::prepare(&plan, &mut state, &mut kaspad, &mut helpers, reprofile, true).await
+                {
                     mode = Mode::Draining;
                     kaspad = drain(&plan, &mut state, kaspad, &mut helpers, interactive).await?;
                 }
@@ -881,13 +911,18 @@ pub(crate) async fn run_supervisor(plan: Plan, interactive: bool, reprofile: &dy
                 };
                 match &owed {
                     Some(owed) if owed.is_empty() => {
+                        if !maintenance::prepare(&plan, &mut state, &mut kaspad, &mut helpers, reprofile, false).await {
+                            continue;
+                        }
                         return shutdown(&plan, &mut state, kaspad, helpers, interactive, "stopped on Ctrl-C; no claim was left to defend").await;
                     }
                     Some(owed) => println!("{}", stop_refusal(owed).render()),
                     None => println!("{}", paint::yellow("! this node's claims cannot be read right now, so none is assumed safe to abandon")),
                 }
                 println!("{}", paint::yellow("Draining instead: drawing stops now, the node keeps serving, and it exits when the last claim ends. Ctrl-C again within 10 s to stop at once."));
-                if mode == Mode::Mining {
+                if mode == Mode::Mining
+                    && maintenance::prepare(&plan, &mut state, &mut kaspad, &mut helpers, reprofile, true).await
+                {
                     mode = Mode::Draining;
                     kaspad = drain(&plan, &mut state, kaspad, &mut helpers, interactive).await?;
                 }
@@ -926,8 +961,7 @@ pub(crate) async fn run_supervisor(plan: Plan, interactive: bool, reprofile: &dy
             }
             tokio::time::sleep(Duration::from_secs(backoff)).await;
             let cmd = if mode == Mode::Draining { without_produce(&plan.kaspad) } else { plan.kaspad.clone() };
-            kaspad = spawn(&cmd, &plan.run_dir).map_err(|e| CliError::new(exit::COMPONENT_DOWN, e))?;
-            state.kaspad_pid = Some(kaspad.child.id());
+            kaspad = maintenance::spawn_node(&cmd, &plan.run_dir, &mut state).map_err(|e| CliError::new(exit::COMPONENT_DOWN, e))?;
             state.write(&plan.run_dir);
         }
         // A helper that exits is restarted at the next tick, without backoff bookkeeping: the rail
@@ -938,6 +972,12 @@ pub(crate) async fn run_supervisor(plan: Plan, interactive: bool, reprofile: &dy
                 && let Ok(fresh) = spawn(&h.cmd, &plan.run_dir)
             {
                 *h = fresh;
+                match h.cmd.name {
+                    "gateway" => state.gateway_pid = Some(h.child.id()),
+                    "rail" => state.rail_pid = Some(h.child.id()),
+                    _ => {}
+                }
+                state.write(&plan.run_dir);
             }
         }
         if mode == Mode::Draining && last_drain_check.elapsed() > Duration::from_secs(60) {
@@ -945,6 +985,9 @@ pub(crate) async fn run_supervisor(plan: Plan, interactive: bool, reprofile: &dy
             if let Ok(p) = reprofile() {
                 match owed_known(&Snapshot::gather(p, Duration::from_secs(5), true).await) {
                     Some(owed) if owed.is_empty() => {
+                        if !maintenance::prepare(&plan, &mut state, &mut kaspad, &mut helpers, reprofile, false).await {
+                            continue;
+                        }
                         return shutdown(&plan, &mut state, kaspad, helpers, interactive, "drained: no claim is left to defend").await;
                     }
                     Some(owed) => say(&mut state, "draining", format!("{} claim(s) still to defend", owed.len())),
@@ -1131,8 +1174,8 @@ async fn drain(
     state.gateway_pid = None;
     state.rail_pid = None;
     let said = stop_child(&mut kaspad, plan.grace).await;
-    let fresh = spawn(&without_produce(&plan.kaspad), &plan.run_dir).map_err(|e| CliError::new(exit::COMPONENT_DOWN, e))?;
-    state.kaspad_pid = Some(fresh.child.id());
+    let fresh = maintenance::spawn_node(&without_produce(&plan.kaspad), &plan.run_dir, state)
+        .map_err(|e| CliError::new(exit::COMPONENT_DOWN, e))?;
     state.phase = "draining".into();
     state.message = format!("{said}; restarted as a panel only (pid {}) until its claims end", fresh.child.id());
     state.write(&plan.run_dir);
@@ -1170,6 +1213,7 @@ async fn shutdown(plan: &Plan, state: &mut State, mut kaspad: Child, helpers: Ve
     state.phase = "stopped".into();
     state.message = format!("{why}; {said}");
     state.kaspad_pid = None;
+    state.maintenance_id = None;
     state.write(&plan.run_dir);
     Ok(())
 }
@@ -1187,6 +1231,7 @@ pub(crate) async fn stop(ctx: &crate::node::Ctx, profile: Profile, drain_: bool,
         println!("nothing to stop: no supervisor and no kaspad for {network} run on this host");
         return Ok(());
     }
+    let mut planned = false;
     if !force {
         let snap = Snapshot::gather(profile.clone(), Duration::from_secs(5), true).await;
         let Some(owed) = owed_known(&snap) else {
@@ -1211,13 +1256,24 @@ pub(crate) async fn stop(ctx: &crate::node::Ctx, profile: Profile, drain_: bool,
         if !owed.is_empty() && !drain_ {
             return fail(ctx, stop_refusal(&owed));
         }
+        planned = maintenance::check(&snap, supervised.as_ref())
+            .await
+            .map_err(|why| CliError::new(exit::STOP_INFLIGHT, format!("TB1 maintenance hold: {why}")))?;
+        if planned
+            && (!maintenance::same_owner(supervised.as_ref(), running_supervisor(&network).as_ref())
+                || !supervised.as_ref().is_some_and(maintenance::parent_matches))
+        {
+            return Err(CliError::new(exit::STOP_INFLIGHT, "TB1 supervisor changed; retry the stop"));
+        }
         if owed.is_empty() && drain_ {
             println!("no claim is left to defend: stopping instead of draining");
         } else if drain_ {
             return match &supervised {
                 Some(state) => {
-                    signal(state.supervisor_pid, sig::SIGUSR1);
-                    println!("draining: the supervisor (pid {}) stops drawing now and exits when the last of {} claim(s) ends", state.supervisor_pid, owed.len());
+                    if !signal(state.supervisor_pid, sig::SIGUSR1) {
+                        return Err(CliError::new(exit::COMPONENT_DOWN, "could not request a drain"));
+                    }
+                    println!("drain requested: the supervisor (pid {}) rechecks before restart and exit ({} claim(s))", state.supervisor_pid, owed.len());
                     println!("  misaka mining status shows how many are left");
                     Ok(())
                 }
@@ -1233,13 +1289,23 @@ pub(crate) async fn stop(ctx: &crate::node::Ctx, profile: Profile, drain_: bool,
     match supervised {
         Some(state) => {
             let grace = Duration::from_secs(grace.unwrap_or(profile.stop_grace_secs) + 90);
-            signal(state.supervisor_pid, sig::SIGTERM);
+            if !signal(state.supervisor_pid, if planned { sig::SIGUSR2 } else { sig::SIGTERM }) {
+                return Err(CliError::new(exit::COMPONENT_DOWN, "could not request a stop"));
+            }
             println!(
                 "stopping: the supervisor (pid {}) stops the rail, the gateway, then kaspad (up to {} s)",
                 state.supervisor_pid, profile.stop_grace_secs
             );
             let deadline = Instant::now() + grace;
             while Instant::now() < deadline && alive(state.supervisor_pid) {
+                if planned
+                    && let Some(s) = State::read(&run_dir(&network))
+                    && (s.supervisor_pid != state.supervisor_pid
+                        || s.maintenance_holds != state.maintenance_holds
+                        || (s.phase != "stopped" && s.maintenance_id != state.maintenance_id))
+                {
+                    return Err(CliError::new(exit::STOP_INFLIGHT, format!("planned stop deferred: {}", s.message)));
+                }
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
             match State::read(&run_dir(&network)) {
@@ -1251,6 +1317,7 @@ pub(crate) async fn stop(ctx: &crate::node::Ctx, profile: Profile, drain_: bool,
                     exit::COMPONENT_DOWN,
                     format!("the supervisor is {} after {} s: {}", s.phase, grace.as_secs(), s.message),
                 )),
+                None if planned => Err(CliError::new(exit::COMPONENT_DOWN, "planned stop could not be confirmed")),
                 None => Ok(()),
             }
         }

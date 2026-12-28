@@ -1959,6 +1959,11 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
             telemetry: palw_telemetry.clone(),
         }) as Arc<dyn PalwClassLedgerProvider>
     });
+    // Includes a standby that may have taken over since startup and the
+    // scheduled-duty relay. A Court-only monitor is not a TB1 exchange seat.
+    let tb1_maintenance = tb1_holder.is_some() || tb1_standby.is_some() || tb1_duty_transfer.is_some();
+    #[cfg(feature = "private-integration-config")]
+    let tb1_maintenance = tb1_maintenance || args.private_extra_tb1_holder_dir.is_some();
     let rpc_core_service = Arc::new(
         RpcCoreService::new(
             consensus_manager.clone(),
@@ -1981,6 +1986,7 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
             mining_rule_engine.clone(),
         )
         .with_palw_class_ledger_provider(palw_class_ledger_provider)
+        .with_tb1_maintenance(tb1_maintenance, std::env::var("MISAKA_TB1_MAINTENANCE_ID").ok())
         .with_local_fee_inputs(kaspa_rpc_service::local_fee_inputs::LocalFeeInputs {
             snapshot: crate::palw_tb1_holder::exclusive_fee_inputs,
             hold: crate::palw_tb1_holder::hold_rpc_inputs,
