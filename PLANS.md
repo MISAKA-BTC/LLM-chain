@@ -15,10 +15,14 @@
 
 | 担当 | 編集する入口 | 受入判定 |
 |---|---|---|
-| 主担当 | virtual_processor/processor の historical_fold_v1、palw_historical_load_detached_v1、verify_recovery_v1、validate_maturity_cold_start_v1、accepted_reads、必要なgc2_bootstrap/recovery/pagesの取得・再開 | 元の受理順、認証済みblockと差分、選択世代・ページ境界、障害時の保留と再開 |
+| 主担当 | virtual_processor/processor の historical_fold_v1、palw_historical_load_detached_v1、validate_maturity_cold_start_v1、accepted_reads、calculate_utxo_state_relatively_inner_v1、palw_pruning_capture_v1、Ctlのtry_make_active、gc2_bootstrap/recovery/pages。既存verify_recovery_v1への接続を確認 | 元の受理順、認証済みblockと差分、選択世代・ページ境界、障害時の保留と再開 |
 | 口座 | pq_accounts の check_falcon_history、check_registry_delta、palw_state_v2 の認可行の適用・逆適用、check_paid_falcon_restore | 複数ownerの鍵交代、停止、原本・旧世代の照合 |
 | 隔離保全 | isolated_recovery_v2 store の resume_owner、原本・索引・支出、paid_windowの欠損回帰 | 元の認証済み取引・差分、再生、修復と再開 |
 | 隔離判定 | transport_v2 の再生・読取、recovery_window、validatorの隔離V2受付・支出と回帰 | 期限・資格、元世代、nonce、費用、確定後の支出のみの撤回 |
+
+実装・回帰末尾 `ad65c5fa6937d289c3490282a7425ad0cf10b215`。[履歴別の保存・再開条件と新規20件の回帰索引](docs/maintenance/t13-recovery-history-handoff.md)。通常口座は受理原本とPALW差分を照合後にUTXOを進め、再起動とPruned昇格で同一の口座・拘束資産・未決支払を再判定する。代表回帰は `key_exchange_preserves_the_original_payee_and_unqueued_award_on_each_branch`、`verified_history_prefix_binds_the_skipped_pages_and_body_contract`。隔離V2は `paid_owner_window_after_both_seven_seat_decisions` を拡張。再認証後の原本欠落だけを補い、申請・確定・後継支出・費用を別々に照合する。
+
+Rust 30ファイルの構文、差分、呼出関係、統合 `bc338d062c` との仮マージを確認。④の昇格直前検査と重なったため、②の照合をCourt再確認の前に移して競合を解消。型検査・試験・実機は統合後に実施する。次会期は全46行、特にB08・D03・D07・D10。T12移行・実値収集は対象外。隔離V2の配布、公開費、後継Falcon登録の契約は未採択。公開有効化・配備と独立監査の判定は保留。
 
 ## 2026-12-28　T13 QF1の採掘資格と評価　Codex④
 
