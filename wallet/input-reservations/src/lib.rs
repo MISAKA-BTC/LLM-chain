@@ -204,6 +204,18 @@ pub fn prepare(root: &Path, owner: [u8; 64], keys: &[[u8; 64]], mode: impl Into<
     prepare_set(root, owner, keys, mode.into())
 }
 
+/// Verify an already committed set for this specific home. This never
+/// reserves, repairs, promotes or publishes a hold, even on an old book.
+pub fn verify_held(root: &Path, owner: [u8; 64], keys: &[[u8; 64]]) -> io::Result<()> {
+    use kaspa_consensus_core::Hash64;
+    if keys.len() > 64 {
+        return Err(invalid());
+    }
+    shared::RequiredHold {
+        owner:Hash64::from_bytes(owner), keys:keys.iter().copied().map(Hash64::from_bytes).collect(),
+    }.verify(root)
+}
+
 fn prepare_set(root: &Path, owner: [u8; 64], keys: &[[u8; 64]], mode: Mode) -> io::Result<Preparation> {
     let home = private(root)?;
     shared::lock(&home, libc::LOCK_SH)?;

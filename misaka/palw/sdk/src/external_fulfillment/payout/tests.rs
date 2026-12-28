@@ -36,6 +36,24 @@ fn fixture() -> (PayoutPolicy, Plan, Prefix) {
 }
 
 #[test]
+fn payout_inventory_holds_the_sender_lock_and_never_rewrites_a_bad_seal() {
+    let (policy, plan, _) = fixture();
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("vault");
+    Journal::initialize(&dir, policy).unwrap();
+    drop(Journal::open(&dir, policy, plan, 100).unwrap());
+    let scan = Journal::reservation_inventory(&dir).unwrap();
+    assert_eq!(scan.rows, vec![(plan, [Stage::Absent; 2])]);
+    assert!(Journal::open(&dir, policy, plan, 101).is_err());
+    drop(scan);
+    let records = std::fs::read(dir.join("records")).unwrap();
+    std::fs::write(dir.join("seal"), [0; 64]).unwrap();
+    assert!(Journal::reservation_inventory(&dir).is_err());
+    assert_eq!(std::fs::read(dir.join("records")).unwrap(), records);
+    assert!(!dir.join("safety-stop").exists());
+}
+
+#[test]
 fn status_reopens_the_original_receipt_without_creating_or_rebinding_any_plan() {
     let (policy, plan, prefix) = fixture();
     let root = tempfile::tempdir().unwrap();

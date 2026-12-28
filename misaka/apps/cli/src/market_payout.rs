@@ -1,6 +1,7 @@
 //! Four independent local readers of one adopted P2 policy. No
 //! signing from an unsigned packet or operator-supplied settlement flag.
 mod dispatch;
+pub(crate) use dispatch::enrollment_holds;
 use crate::{
     CliError, CliResult, exit,
     keys::{KeySource, require_key_file_mode},
@@ -68,6 +69,15 @@ pub(crate) enum Command {
     },
     /// Permanently hold the inputs of a pre-route journal. Offline, no keys, never authorizes submission.
     ProtectInputs {
+        #[arg(long)]
+        policy: Hash64,
+        #[arg(long)]
+        journal: PathBuf,
+        #[arg(long)]
+        request: Hash64,
+    },
+    /// Read the local originals and exact shared holds offline. Never sign, repair or submit.
+    InspectInputs {
         #[arg(long)]
         policy: Hash64,
         #[arg(long)]
@@ -376,6 +386,13 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
     let (params, _) = wallet::chain_params(ctx, ctx.network.parse().map_err(error)?)?;
     let p = configured_policy(&params).ok_or_else(|| error("no adopted P2 payout policy on this network"))?;
     let observers = match &cmd {
+        Command::InspectInputs { policy, journal, request } => {
+            if *policy != p.id() {
+                return Err(error("payout policy mismatch"));
+            }
+            println!("{}", dispatch::inspect_inputs(journal, p.genesis, *policy, *request)?);
+            return Ok(());
+        }
         Command::ProtectInputs { policy, journal, request } => {
             if *policy != p.id() {
                 return Err(error("payout policy mismatch"));
@@ -410,7 +427,7 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
     let directory = match &cmd {
         Command::Run(a) => a.journal.clone(),
         Command::Status {journal,..} => journal.clone(),
-        Command::Initialize {..} | Command::ProtectInputs {..} => unreachable!(),
+        Command::Initialize {..} | Command::ProtectInputs {..} | Command::InspectInputs {..} => unreachable!(),
     };
     let (mut journal, signing) = match cmd {
         Command::Run(args) => {
@@ -431,7 +448,7 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
             (journal, Some((plan, owner, escrow)))
         }
         Command::Status { request, journal, .. } => (Journal::existing(&journal, p, request).map_err(error)?, None),
-        Command::Initialize { .. } | Command::ProtectInputs { .. } => unreachable!(),
+        Command::Initialize { .. } | Command::ProtectInputs { .. } | Command::InspectInputs { .. } => unreachable!(),
     };
     let mut nodes = Vec::new();
     let mut ids = Vec::new();
@@ -486,10 +503,11 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
             }
         }
         let Some((plan, owner, escrow)) = signing.as_ref() else {
+            let transport = dispatch::report(&directory,&journal,&original,&endpoints,&ids)?;
             let mut report = if remember {
                 journal.remember_payment(&views,millis()?).map_err(error)?
             } else {journal.inspection(&views).map_err(error)?};
-            report["transport"] = dispatch::report(&directory,&journal,&original,&endpoints,&ids)?;
+            report["transport"] = transport;
             report["protectedPaymentCheckpoint"]=serde_json::json!(journal.payment_checkpoint(&params,&views).map_err(error)?);
             report["observerIds"] = serde_json::json!(ids);
             report["observerTips"] = serde_json::json!(tips);
@@ -594,6 +612,12 @@ mod tests {
         assert!(crate::Cli::try_parse_from(&args).is_err());
         args.pop();
         args.extend(["--owner-key-file", "secret"]);
+        assert!(crate::Cli::try_parse_from(&args).is_err());
+        args[3] = "inspect-inputs";
+        assert!(crate::Cli::try_parse_from(&args).is_err());
+        args.truncate(10);
+        assert!(crate::Cli::try_parse_from(&args).is_ok());
+        args.push("--remember");
         assert!(crate::Cli::try_parse_from(&args).is_err());
     }
 

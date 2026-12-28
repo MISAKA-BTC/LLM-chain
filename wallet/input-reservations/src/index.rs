@@ -72,6 +72,32 @@ fn linked(file: &File, entry: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
+pub(super) fn check_existing(root: &Path, owner: &Id, keys: &[Hash64]) -> io::Result<()> {
+    if !indexed(root, owner)? {
+        // Older holds can be verified from their complete primary set.
+        // A remaining secondary without its manifest is not an old hold.
+        for key in keys {
+            if occupied(root, &key.as_bytes())? {
+                return Err(invalid());
+            }
+        }
+        return Ok(());
+    }
+    existing(&root.join(DIR))?;
+    let (file, recorded) = read(&path(root, owner), owner)?;
+    if !recorded.iter().copied().eq(keys.iter().copied().map(Hash64::as_bytes))
+        || file.metadata()?.nlink() != keys.len() as u64 + 1
+    {
+        return Err(invalid());
+    }
+    for key in recorded {
+        if !linked(&file, &root.join(DIR).join(name(&key)))? {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
 /// Called under all original shard locks after verification of every primary
 /// link. Also upgrades pre-index holds upon their first exact replay.
 pub(super) fn ensure(root: &Path, owner: &Id, keys: &[Id]) -> io::Result<()> {
