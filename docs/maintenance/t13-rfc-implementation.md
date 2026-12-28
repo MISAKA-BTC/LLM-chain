@@ -1867,3 +1867,7 @@ RFC・ADR 0001、0004〜0011、0015、0016、0018、0019。所有者と原本、
 - [評価側](../../misaka/palw/remote/src/tb1_exposure/exec_input/evaluation_worker.rs)は `from_evaluation_context` で登録本文を再構成し、署名を検査したバッチに対して `EvaluationWorker::poll` を呼ぶ構成。選択状態のスナップショットを使用し、合意読取ロック外で実行する。不一致を保存して同じ選出と受付点で再開し、渡された開示または選択履歴のLastChunk・Endを再判定する。候補の保存、提出待ち、選択受理、裁定成立を区別する。承認用メッセージは送金や受賞の根拠に使わない。
 - [手数料担当](../../kaspad/src/palw_tb1_holder/ready_fees/evaluation.rs)には既存の明示的な原資・料金上限と `panel_material.public_request=true`、元Claimの `original`、専用の `evaluation_filing_directory` が必要。対象は `<claim>/evaluation-<登録ブロック>.filing` のみ。[合意側の事前検査](../../consensus/core/src/palw_tb1/qf1_terminal_carrier/evaluation.rs)で原本、独立席、期限、容量、反証、参照を再検査する。未決の裁定は空きマーカーの候補とし、[選択履歴](../../misaka/palw/remote/src/tb1_exposure/exec_input/terminal_case/observation.rs)とCourt状態を突き合わせる。
 - 残件は署名済みの非報酬登録を常駐側で読み、評価を定期的に呼ぶ処理、未取得の資料を要求して受け取るまでの自動化、複数ホストでの再送・支払排他の実証。既存の有償CLIを評価用に流用しない。新しい所有者復旧と合意creditの分担は[統合状況](t13-integration-status.md)を参照する。
+
+### 2026-12-28　Codex③　clients64
+
+RFC・ADR 0001、0003〜0012、0015、0016、0018、0019。価格・予約と選択口座、支払、Original、役務の読取・復元を更新。従来の受付契約、合意、発効条件を維持。[適用順、操作、再現手順と残件](t13-client-selected-book.md)。実行検証は未実施。

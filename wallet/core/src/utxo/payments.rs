@@ -426,6 +426,7 @@ pub(crate) async fn prepare(network: NetworkId, tx: Transaction, rpc: &Arc<DynRp
     {
         let hold = state.reserve_last(network, publication.genesis)?;
         store::save_reserved(network, &mut state, hold).await?;
+        state.record_original(network, publication.genesis, tx.id())?;
     }
     #[cfg(not(unix))]
     store::save(network, &mut state).await?;
@@ -526,6 +527,11 @@ impl UtxoProcessor {
             Err(Error::PaymentHistoryUnavailable(reason)) => (store::load(network).await?, Some(reason)),
             Err(error) => return Err(error),
         };
+        // Resolve the external dispatch evidence outside the processor lock.
+        // Recheck both the read clock and the journal after filesystem I/O.
+        let row = state.rows.iter().find(|row| row.original.id() == id)
+            .ok_or_else(|| Error::custom("payment not tracked or beyond pruning point"))?;
+        let report = row.status(&state, reason)?;
         // Same sink, different sender or durable journal revision.
         if store::load(network).await?.revision != state.revision {
             return Err(Error::StaleUtxoObservation);
@@ -535,12 +541,7 @@ impl UtxoProcessor {
             if self.network_id()? != network || !self.try_rpc_api().is_some_and(|api| Arc::ptr_eq(&api, &rpc)) {
                 return Err(Error::StaleUtxoObservation);
             }
-            let row = state
-                .rows
-                .iter()
-                .find(|row| row.original.id() == id)
-                .ok_or_else(|| Error::custom("payment not tracked or beyond pruning point"))?;
-            row.status(&state, reason)
+            Ok(report)
         })
     }
 }

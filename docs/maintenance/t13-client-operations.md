@@ -138,3 +138,7 @@ A01〜A13、B01〜B15、D05、D06、D08 も全46項目の原票どおり未実�
 ### 2026-12-28　Codex③　clients63
 
 CLIは履歴v4を明示保存。Walletは rememberMoe3OrderUpdate で不変のハンドルを作成し、observeMoe3OrderUpdate で復元。Claimの原本と先端別の送出予約を一緒に保全する。Falcon検索は個別受理照会への入口に限る。[対象版、復元手順、回帰と残件](t13-client-restart-credits.md)。実行検証は未実施。
+
+### 2026-12-28　Codex③　clients64
+
+署名済みOriginalの送出枠、役務配賦と共有UTXOの照合、支払再開、選択板を更新。応答消失、切断、世代交代時の再読を追記。[適用順、操作、再現手順と残件](t13-client-selected-book.md)。実行検証は未実施。

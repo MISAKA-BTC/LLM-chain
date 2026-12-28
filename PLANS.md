@@ -9039,3 +9039,7 @@ LLMarket 18637c8883 → 565fb26877、Studio 0012a47 → 76089e5。[変更と担�
 LLMarket `f97971e70e`。[評価処理と残件](docs/maintenance/t13-rfc-implementation.md#integration-71)、[実証引継ぎ](docs/devnet/t13-market-rewards.md#market-71)。[②の旧資産移行と独立復旧](docs/maintenance/t13-codex2-asset-recovery-goal.md)は `c7aec9c7dc`、[④の契約別認証と後発反証](docs/maintenance/t13-codex4-credit-goal.md)は `724ecf45d6`。両方とも次の担当指示。前回の② `4aba33e9cd` と④ `ff16bc15ad` の統合済み履歴を確認した。
 
 Rust 19ファイルの構文確認と差分検査。test属性追加19件。型検査・ビルド・実行・実DB・署名・資金操作・公開操作・pushなし。主担当と子担当3名の合成例review 4件完了。入力864、出力4432（うち推論607）、合計5296、推定USD 0.184192。記録は作業ツリー外の `../evidence/integrated-operations71/notes.md`。独立監査・実証は未実施。[見積もり](docs/maintenance/t13-integration-status.md)は56/80点を維持。
+
+### 2026-12-28　Codex③　clients64　選択板・通常支払・Original・役務収入
+
+[両専用版、実装入口、復元と回帰の対応表](docs/maintenance/t13-client-selected-book.md)。LLMarket `1cd0dc4e57` → `2f3a7270df` → `31278bd464`、Studio `d7337a0` → `837ca99` → `175b198`。選択口座と同じ公開世代の上場予想・連続板・所有者残量をRPC、SDK、Wallet、WASM、CLI、Studioに接続。Unix予約台帳で通常支払を一回消費し、署名済みOriginalの送信枠を再起動後に照合。役務の共有出力と個別持分を分け、同世代のWalletで再読。独立復旧と一般移行、履行原本、Pruned履歴は担当別の契約を要する。差分・Rust構文・呼出元を静的確認。ビルド、型検査、回帰、隔離全46項目の実測、公開再現は未実施。

@@ -4,6 +4,8 @@ use crate::paid_submission::{
     grant_inventory::client_grant, manual_job::{Destination,Handoff}, signing_journal::{Journal, Step, digest,private_directory,read}, write_new_json,
 };
 
+use misaka_input_reservations::{DeliveryEvidence, PaymentDelivery, root as input_book};
+
 const STAGE: &str = "wallet-send";
 const LIMIT: usize = 512 << 10; // up to 20 native signed inputs, hex encoded
 
@@ -150,10 +152,18 @@ fn original(directory: &Path, expected: Option<Hash64>) -> Result<(Hash64, Quote
 }
 
 fn stored_handoff(dir: &Path, scope: Hash64, q: &Quote, tx: &Transaction) -> Result<Option<Handoff>,CliError> {
-    read::<Destination>(&dir.join("destination.json"),8192)?.map(|d| {
-        d.require_wallet(scope, q.genesis, q.checkpoint)?;
-        Handoff::wallet(dir,d,digest(q)?,tx)
-    }).transpose()
+    let Some(d) = read::<Destination>(&dir.join("destination.json"),8192)? else {
+        return Ok(None);
+    };
+    d.require_wallet(scope, q.genesis, q.checkpoint)?;
+    // A crash after packet completion but before ready.json still leaves
+    // a readable original. Only a complete, matching handoff permits sending.
+    for name in ["ready.json", "dispatch.json", "ack.json"] {
+        if read::<serde_json::Value>(&dir.join(name),8192)?.is_some() {
+            return Handoff::wallet(dir,d,digest(q)?,tx).map(Some);
+        }
+    }
+    Ok(None)
 }
 
 fn state(handoff: &Option<Handoff>) -> Result<&'static str,CliError> {
@@ -163,19 +173,46 @@ fn state(handoff: &Option<Handoff>) -> Result<&'static str,CliError> {
     }
 }
 
+fn evidence(scope: Hash64, q: &Quote, tx: &Transaction) -> Option<DeliveryEvidence> {
+    PaymentDelivery::new(q.genesis, scope, tx).ok()?.evidence(&input_book().ok()?).ok()
+}
+
+fn submission(local: &'static str, proof: Option<DeliveryEvidence>, held: Option<bool>) -> &'static str {
+    match (local, proof, held) {
+        ("rpc-acknowledged" | "dispatch-outcome-unknown", _, _) => local,
+        (_, Some(DeliveryEvidence::Consumed), _) => "dispatch-outcome-unknown",
+        ("signed-not-dispatched", Some(DeliveryEvidence::Prepared), Some(true)) => local,
+        _ => "signed-no-dispatch-evidence",
+    }
+}
+
 async fn observe(nv: &NodeView, dir: &Path, scope: Hash64, q: &Quote, tx: &Transaction, remember: bool) -> CliResult {
     let session = nv.client.read_session();
-    let status = state(&stored_handoff(dir,scope,q,tx)?)?;
+    let local = state(&stored_handoff(dir,scope,q,tx)?)?;
     let destination = read::<Destination>(&dir.join("destination.json"),8192)?;
     let binding = digest(q)?;
     let verify = || crate::paid_submission::grant_inventory::client_held(
         q.genesis,dir,STAGE,scope,binding,q.inputs.iter().map(|row|row.outpoint),
     ).ok().map(|_| true);
     let held = verify();
+    let proof = evidence(scope,q,tx);
+    let status = submission(local,proof,held);
+    let dispatch_evidence = match proof {
+        Some(DeliveryEvidence::Prepared) => "prepared",
+        Some(DeliveryEvidence::Consumed) => "consumed",
+        Some(DeliveryEvidence::Missing) => "missing",
+        None => "unavailable",
+    };
     let endpoint = nv.client.url().filter(|s| !s.is_empty()).ok_or_else(||error("missing wallet receipt endpoint"))?;
     let observer = digest(&("service-wrpc-v1",endpoint))?;
     let report = json!({"kind":"wallet-payment-receipt","readOnly":true,"submission":status,"operationId":scope,
         "network":nv.params.net.to_string(),"genesis":q.genesis,"originalParent":q.checkpoint,
+        "dispatchEvidence":dispatch_evidence,
+        "resumeCondition":(match status {
+            "signed-no-dispatch-evidence" => "restoreOriginalReservationAndDispatchEvidence",
+            "dispatch-outcome-unknown" => "awaitSelectedOriginalWithoutResending",
+            _ => "recheckOriginalAndSelectedHistory",
+        }),
         "inputReservationVerified":held,"originalEndpointMatches":destination.as_ref().map(|d|d.endpoint_digest()==observer),
         "destinationDigest":destination.as_ref().map(Destination::endpoint_digest),
         "from":q.from,"to":q.to,"txid":tx.id(),"defaultAmount":scope!=scope_of(q)?,
@@ -184,7 +221,8 @@ async fn observe(nv: &NodeView, dir: &Path, scope: Hash64, q: &Quote, tx: &Trans
     crate::palw_position::service_acceptance(nv,dir,scope,binding,q.checkpoint,tx,report,remember,|| {
         let (_,retained,packet) = original(dir,Some(scope))?;
         if verify() != held || &retained != q || packet.native_transaction_hex != Packet::new(tx)?.native_transaction_hex
-            || packet.transaction_id != tx.id() || state(&stored_handoff(dir,scope,q,tx)?)? != status
+            || packet.transaction_id != tx.id() || state(&stored_handoff(dir,scope,q,tx)?)? != local
+            || evidence(scope,q,tx) != proof
             || read::<Destination>(&dir.join("destination.json"),8192)? != destination
             || !nv.client.same_read_session(&session) {
             return Err(error("wallet session, packet or dispatch changed during receipt review"));
@@ -276,7 +314,10 @@ pub(in crate::wallet) async fn send(
     let (tx,handoff) = if let Some(packet) = saved {
         let tx = packet.transaction(&q, &nv.params)?;
         let handoff = stored_handoff(&directory,scope,&q,&tx)?;
-        if state(&handoff)? != "signed-not-dispatched" {
+        let held = crate::paid_submission::grant_inventory::client_held(
+            q.genesis,&directory,STAGE,scope,binding,points(),
+        ).ok().map(|_| true);
+        if submission(state(&handoff)?,evidence(scope,&q,&tx),held) != "signed-not-dispatched" {
             return observe(&nv,&directory,scope,&q,&tx,true).await;
         }
         (tx,handoff.ok_or_else(||error("missing original payment destination"))?)
@@ -288,6 +329,7 @@ pub(in crate::wallet) async fn send(
         let fresh = prepare(&nv, &q.from, to, payment, q.maximum_fee_sompi, coinbase_only).await?;
         q.require_same(&fresh.quote)?;
         let destination = Destination::capture(&nv,&session,"ordinary-wallet-send-v1",scope,q.checkpoint,None).await?;
+        PaymentDelivery::check_new(&input_book().map_err(error)?, q.genesis, scope).map_err(error)?;
         let Step::Fresh(pending) = journal.begin::<Packet>(STAGE, &q, LIMIT)? else {
             return Err(error("another wallet writer completed this payment; reopen its saved journal"));
         };
@@ -300,12 +342,25 @@ pub(in crate::wallet) async fn send(
         let stored = journal.inspect::<Packet>(STAGE, &q, LIMIT)?.ok_or_else(|| error("signed wallet packet disappeared before submit"))?;
         let tx = stored.transaction(&q,&nv.params)?;
         let handoff = Handoff::wallet(&directory,destination,binding,&tx)?;
+        PaymentDelivery::new(q.genesis, scope, &tx).map_err(error)?
+            .record_original(&input_book().map_err(error)?).map_err(error)?;
         handoff.ready()?;
         (tx,handoff)
     };
     check_original_funding(&nv,&q).await?;
     client_grant(q.genesis,&directory,STAGE,scope,binding,points(),true)?;
-    handoff.wallet_send(&nv,&session,&tx).await?;
+    handoff.wallet_send(&nv,&session,&tx, || {
+        let (_, retained, packet) = original(&directory,Some(scope))?;
+        if retained != q || packet.transaction_id != tx.id()
+            || packet.native_transaction_hex != Packet::new(&tx)?.native_transaction_hex
+            || handoff.state()? != "signed-not-dispatched" || !nv.client.same_read_session(&session)
+        {
+            return Err(error("payment, dispatch or session changed during preflight"));
+        }
+        crate::paid_submission::grant_inventory::client_held(q.genesis,&directory,STAGE,scope,binding,points())?;
+        PaymentDelivery::new(q.genesis, scope, &tx).map_err(error)?
+            .consume(&input_book().map_err(error)?).map_err(error)
+    }).await?;
     match ctx.output {
         OutputFormat::Json => println!("{}", json!({"ok":true,"dryRun":false,"from":q.from,"to":q.to,
             "amountSompi":q.amount_sompi,"feeSompi":q.fee_sompi,"changeSompi":q.change_sompi,
@@ -319,6 +374,22 @@ pub(in crate::wallet) async fn send(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ready_snapshot_requires_independent_preparation_and_an_intact_input_grant() {
+        let local = "signed-not-dispatched";
+        let held = Some(true);
+        let ready = Some(DeliveryEvidence::Prepared);
+        let consumed = Some(DeliveryEvidence::Consumed);
+        assert_eq!(submission(local, ready, held), local);
+        for proof in [Some(DeliveryEvidence::Missing), None] {
+            assert_eq!(submission(local, proof, held), "signed-no-dispatch-evidence");
+        }
+        assert_eq!(submission(local, ready, None), "signed-no-dispatch-evidence");
+        assert_eq!(submission(local, consumed, held), "dispatch-outcome-unknown");
+        assert_eq!(submission("signed-no-dispatch-evidence", consumed, None), "dispatch-outcome-unknown");
+        assert_eq!(submission("rpc-acknowledged", None, None), "rpc-acknowledged");
+    }
 
     fn fixture() -> (Params, Quote, Packet) {
         let p = kaspa_consensus_core::config::params::TESTNET_PARAMS.clone();

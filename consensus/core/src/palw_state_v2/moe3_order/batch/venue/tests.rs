@@ -765,6 +765,16 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         assert_eq!(open_count(&fork.state), 8);
         assert_eq!(fork.state.auction_status(Some(h(160))).unwrap()["order"]["remainingLots"], 1);
         let before_read = fork.state.state_root();
+        let own = fork.state.continuous_owner_orders(p, model, s).unwrap();
+        assert_eq!(own.len(), 8);
+        let partial = own.iter().find(|r| r["orderId"] == serde_json::json!(h(160))).unwrap();
+        assert_eq!(partial["lots"], "2");
+        assert_eq!(partial["remainingLots"], "1");
+        assert_eq!(partial["heldAtoms"], "1");
+        assert_eq!(partial["heldSompi"], "0");
+        assert!(fork.state.continuous_owner_orders(p, model, a).unwrap().is_empty());
+        assert!(fork.state.continuous_owner_orders(p, h(99), s).is_err());
+        assert_eq!(fork.state.state_root(), before_read);
         let maker = fork.state.continuous_order_snapshot(p, h(160), 501 + SWITCH_MS + 7).unwrap().unwrap();
         assert_eq!(maker["status"], "partial");
         let (_, cursor, _): Clock = db(&fork.state).unwrap().aux_row(TABLE, CLOCK).unwrap();

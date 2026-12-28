@@ -353,6 +353,31 @@ impl RpcClient {
         self.inner.client.network_id()
     }
 
+    /// Display-only owner book. A missing selectedBook is unknown. An
+    /// auction indication and a continuous reservation never give spend rights.
+    #[wasm_bindgen(js_name = getMoe3OwnerBook)]
+    pub async fn get_moe3_owner_book(&self, genesis: String, model: String, owner: String) -> std::result::Result<String, JsValue> {
+        use kaspa_consensus_core::Hash64;
+        use kaspa_rpc_core::error::{DiagnosticCode, RetryClass, RpcDiagnostic, RpcError};
+        let failure = |e: RpcError| JsValue::from_str(&e.wrpc_message());
+        let invalid = || failure(RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
+            DiagnosticCode::InvalidRequest, RetryClass::Never, "invalid market network or book identifier".into(),
+        ))));
+        let parse = |s:&str| s.parse::<Hash64>().ok().filter(|h| *h != Hash64::default() && h.to_string()==s).ok_or_else(invalid);
+        let network = self.network_id().ok_or_else(invalid)?;
+        let (chain, asset, account) = (parse(&genesis)?, parse(&model)?, parse(&owner)?);
+        let session = begin_palw_read(self.client(), "wallet/position", &[&model,&owner])?;
+        let result = kaspa_rpc_core::market_position::read_owner_book(
+            self.client().as_ref(), network, chain, asset, account,
+        ).await;
+        if self.network_id() != Some(network) || !self.client().same_read_session(&session) {
+            return Err(failure(RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
+                DiagnosticCode::Conflict, RetryClass::Replan, "owner order book superseded".into(),
+            )))));
+        }
+        result.map(|doc| doc.to_string()).map_err(failure)
+    }
+
     /// Read the selected and protected results of one MOE3 order. Supply the
     /// trusted JSON exported by the local CLI, never a contract from the peer.
     /// A previous anchor requires both block and root. Returns JSON text with

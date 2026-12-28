@@ -148,7 +148,7 @@ pub async fn read_holdings(
     bond: Option<PalwBondKeyV2>,
     claim: Option<Hash64>,
 ) -> Result<Value, String> {
-    let session = client.begin_observation(&format!("holdings/{model}/{owner}")).ok_or("POSITION observation limit reached")?;
+    let session = client.begin_observation(&format!("wallet/position/{model}/{owner}")).ok_or("POSITION observation limit reached")?;
     let server = client.get_server_info().await.map_err(reason)?;
     if !server.is_synced || server.network_id != params.net {
         return Err("POSITION requires a synchronized node on the configured network".into());
@@ -181,6 +181,7 @@ pub async fn read_holdings(
     // A sell and its replacement can leave released atoms and total supply
     // unchanged. Attribute the open balance to its own selected state root.
     let selected_reserved = publication.wallet_open_sells(client, owner, &live).await.map_err(reason)?;
+    let board = publication.owner_book(client, owner, &live, selected_reserved, Some(params)).await.map_err(reason)?;
     let held = if let Some(b) = bond {
         let held = state.moe3_position_view(model, owner, owner, Some(b)).map_err(reason)?;
         let current = account(client, tip, model, owner, Some(b)).await?;
@@ -270,7 +271,7 @@ pub async fn read_holdings(
         "committedMdc24":mdc,"award":award,"nextNonce":live.next_nonce,
         "modelMetadata":display,"committedModelMiningAuthorized":admitted,"committedListing":listing,
         "walletReleasedAtoms":live.balance_atoms,"walletSettlement":live.settlement,
-        "openSellAtoms":selected_reserved.map(|n|n.to_string()),
+        "selectedBook":board,"openSellAtoms":selected_reserved.map(|n|n.to_string()),
         "committedOpenSellAtoms":reserved.to_string(),"committedTotalForShownAccountsAtoms":total.to_string(),
         "bond":held.map(|(b,n,s)|json!({"transactionId":b.0.transaction_id,"index":b.0.index,
             "releasedAtoms":n.to_string(),"settlement":s})),

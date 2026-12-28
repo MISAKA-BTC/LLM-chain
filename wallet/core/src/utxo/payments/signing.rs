@@ -94,7 +94,10 @@ impl SigningIntent {
         // Even a lost connection after signing must not discard the original.
         let mut state = store::load(self.network).await?;
         state.seal(&self.unsigned, signed, self.fee)?;
-        store::save(self.network, &mut state).await
+        store::save(self.network, &mut state).await?;
+        #[cfg(unix)]
+        state.record_original(self.network, self.publication.genesis, self.unsigned.id())?;
+        Ok(())
     }
 
     pub(crate) async fn claim(&self, signed: &Transaction, rpc: &Arc<DynRpcApi>) -> Result<Dispatch> {

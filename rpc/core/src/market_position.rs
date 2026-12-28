@@ -75,4 +75,5 @@ pub fn checked_position_response(
 }
 
 mod publication;
+pub use publication::book::{BOOK_VIEW, read_owner_book};
 pub use publication::{PUBLICATION_VIEW, PositionPublication};

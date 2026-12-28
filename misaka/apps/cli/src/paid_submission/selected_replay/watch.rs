@@ -19,7 +19,7 @@ pub(crate) struct Review {
 }
 
 impl Review {
-    pub(super) async fn open(node: &wallet::NodeView, tip: Hash64) -> Result<Option<Self>, CliError> {
+    pub(in crate::paid_submission) async fn open(node: &wallet::NodeView, tip: Hash64) -> Result<Option<Self>, CliError> {
         let session = node.client.read_session();
         let result = live_publication(&node.client, &node.params, tip).await;
         if !node.client.same_read_session(&session) { return Ok(None); }
@@ -36,12 +36,16 @@ impl Review {
         Ok(Some(Self { tip, session, publication, invalidated: AtomicBool::new(false) }))
     }
 
-    pub(super) fn changed(&self, node: &wallet::NodeView, next: &Self) -> bool {
+    pub(in crate::paid_submission) fn changed(&self, node: &wallet::NodeView, next: &Self) -> bool {
         self.invalidated.load(Ordering::Relaxed) || must_refresh(
             node.client.same_read_session(&self.session),
             self.publication.import_epoch() == next.publication.import_epoch(),
             self.tip == next.tip, self.publication == next.publication,
         )
+    }
+
+    pub(in crate::paid_submission) fn matches_header(&self, header: &kaspa_rpc_core::RpcHeader) -> bool {
+        self.tip == header.hash && self.publication.selected_daa().is_none_or(|daa| daa == header.daa_score)
     }
 
     async fn unchanged(&self, node: &wallet::NodeView) -> Result<bool, CliError> {

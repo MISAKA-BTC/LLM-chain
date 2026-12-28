@@ -18,6 +18,8 @@ use std::{
 pub mod shared;
 pub mod jobs;
 mod wallet;
+mod delivery;
+pub use delivery::{DeliveryEvidence, PaymentDelivery};
 mod index;
 pub use index::{RepairReport, repair_links};
 mod payment_store;

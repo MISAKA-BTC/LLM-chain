@@ -7,7 +7,7 @@ pub fn root() -> io::Result<PathBuf> {
     Ok(dirs::home_dir().ok_or_else(invalid)?.join(".misaka-exec-grants-v1"))
 }
 
-fn digest(value: impl serde::Serialize) -> io::Result<Hash64> {
+pub(super) fn digest(value: impl serde::Serialize) -> io::Result<Hash64> {
     let bytes = serde_json::to_vec(&value)?;
     let mut hash = blake2b_simd::State::new();
     hash.update(b"MISAKA/local-signing-journal/v1").update(&(bytes.len() as u64).to_be_bytes()).update(&bytes);

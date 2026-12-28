@@ -4498,6 +4498,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 | kaspa_rpc_core::market_action::ORDERED_VIEW
                 | kaspa_rpc_core::market_action::sources::VIEW
                 | kaspa_rpc_core::market_position::PUBLICATION_VIEW
+                | kaspa_rpc_core::market_position::BOOK_VIEW
                 | kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::LISTING_VIEW
                 | crate::resident_observation::ORDER_VIEW
                 | crate::resident_observation::SETTLEMENT_VIEW
