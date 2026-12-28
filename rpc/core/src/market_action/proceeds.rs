@@ -1,6 +1,5 @@
 //! One seller credit (possibly for multiple orders) or one incoming bid
 //! release. This endpoint locates the obligation, not a spendable output.
-pub use super::client::read_proceeds;
 use super::*;
 use kaspa_consensus_core::{
     palw_fork_choice_rule_e_leaf_v3::{PALW_FORK_CHOICE_LEAF_V3_LEN, PalwCommittedOpeningV2 as Opening},
@@ -125,5 +124,24 @@ impl Origin {
             return Err(InvalidInput.into());
         }
         Ok(origin)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn order_origin_binds_exact_leg_and_taker() {
+        let h = Hash64::from_u64_word;
+        for leg in [Leg::Auction, Leg::Improvement, Leg::Continuous { taker: h(4) }] {
+            let q = Request { tip: h(1), block: h(2), order: h(3), leg };
+            let encoded = q.encode().unwrap();
+            assert_eq!(Request::decode(&encoded).unwrap(), q);
+            assert!(Request::decode(&format!("{encoded}00")).is_err());
+            assert!(Request::decode(&encoded[..402.min(encoded.len() - 2)]).is_err());
+            assert!(Request::decode(&encoded.replacen("4d", "00", 1)).is_err());
+            assert!(Request { leg: Leg::Continuous { taker: Hash64::default() }, ..q }.encode().is_err());
+        }
     }
 }

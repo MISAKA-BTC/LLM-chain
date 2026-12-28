@@ -1621,6 +1621,10 @@ mod tests {
         assert_eq!(*loaded, delta);
         assert_eq!(retained_heap, heap);
         assert!(store.delta_of_retained_bounded_v2(point.block, extent, heap).is_ok());
+        assert_eq!(*store.market_delta_v1(point.block, recorded_root, extent, heap).unwrap(), delta);
+        assert!(store.market_delta_v1(point.block, parent_root, extent, heap).is_err());
+        assert!(store.market_delta_v1(point.block, recorded_root, extent - 1, heap).is_err());
+        assert!(store.market_delta_v1(point.block, recorded_root, extent, heap - 1).is_err());
         assert!(matches!(
             store.delta_of_retained_bounded_v2(point.block, extent - 1, heap),
             Err(StoreError::LocalResourceUnavailable(_))

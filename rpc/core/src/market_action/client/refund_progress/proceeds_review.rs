@@ -2,12 +2,14 @@
 //! payout queue on one publication. Never count a multi-order credit twice.
 use super::*;
 use crate::market_action::proceeds::{MAX_JSON, Origin, Request as Source, VIEW};
-use crate::market_order::{Publication, read_order_settlement};
+use crate::market_order::read_pinned;
+use kaspa_consensus_core::palw_market_observation_v1::OrderContract;
 use kaspa_consensus_core::{
     palw_model_market_v1::moe3::trade::Creator,
     palw_state_v2::moe3_order::batch::settlement::{Item, Leg, Payment},
 };
 use refund::payment::{PROCEEDS_VIEW, ProceedsPage, ProceedsRequest};
+use std::collections::BTreeMap;
 
 fn n(v: &Value) -> RpcResult<u64> {
     v.as_str().and_then(|s| s.parse().ok()).ok_or_else(corrupt)
@@ -114,188 +116,241 @@ fn sold(row: &Value, p: &Payment, item: Item) -> RpcResult<u64> {
     Ok(net)
 }
 
-async fn verify_items(client: &(impl RpcApi + ?Sized), params: &Params, source: &Origin, doc: &Value) -> RpcResult<()> {
+async fn verify_items(
+    client: &(impl RpcApi + ?Sized),
+    contract: &OrderContract,
+    source: &Origin,
+    doc: &Value,
+) -> RpcResult<BTreeMap<Hash64, u64>> {
     let q = source.request;
     let p = &source.payment;
-    let book = params.palw_market_book_at(p.daa).ok_or_else(missing)?;
-    let gc2 = params.isolated_gc2_profile_at(p.daa).ok_or_else(missing)?;
-    let expects_receipt = p.leg != Leg::Improvement && gc2.public_activation().is_some();
+    let (receipts, burn_only) = contract.seller_payment_rules(p.daa).ok_or_else(missing)?;
+    let expects_receipt = p.leg != Leg::Improvement && receipts;
     if expects_receipt != p.move_index.is_none() {
         return Err(corrupt());
     }
     if p.leg == Leg::Improvement {
-        return improvement(orders(doc, p)?, p);
+        improvement(orders(doc, p)?, p)?;
+        return Ok(BTreeMap::from([(q.order, p.row.amount)]));
     }
+    let mut members = BTreeMap::new();
     let mut total = 0u64;
     for &item in &p.items {
         let other;
         let selected = if item.order == q.order {
             doc
         } else {
-            other = read_order_settlement(client, params, q.tip, item.order, None).await?;
+            other = read_pinned(client, contract, q.tip, item.order, None).await?;
             if other["generation"] != doc["generation"] || other["latest"]["root"] != doc["latest"]["root"] {
                 return Err(changed());
             }
             &other
         };
-        total = total.checked_add(sold(orders(selected, p)?, p, item)?).ok_or_else(corrupt)?;
+        let value = sold(orders(selected, p)?, p, item)?;
+        if members.insert(item.order, value).is_some() {
+            return Err(corrupt());
+        }
+        total = total.checked_add(value).ok_or_else(corrupt)?;
     }
     if p.leg == Leg::Auction {
         // The seller fee is rounded on aggregate gross. Never add rounded
         // per-order estimates. A legacy rate must agree with the price.
         let price = n(&doc["latest"]["row"]["clearing"]["priceSompi"])?;
         if ![Creator::Genesis, Creator::LegacyRegistered].into_iter().any(|rate| {
-            (!params.moe3_burn_only_at(book.activation_daa) || rate == Creator::Genesis)
-                && price % rate.fees(100).net == 0
-                && rate.fees(total).net == p.row.amount
+            (!burn_only || rate == Creator::Genesis) && price % rate.fees(100).net == 0 && rate.fees(total).net == p.row.amount
         }) {
             return Err(corrupt());
         }
     } else if total != p.row.amount {
         return Err(corrupt());
     }
-    Ok(())
+    Ok(members)
 }
 
-async fn page(client: &(impl RpcApi + ?Sized), request: ProceedsRequest, daa: u64, source: &Origin) -> RpcResult<ProceedsPage> {
+pub(super) async fn page(
+    client: &(impl RpcApi + ?Sized),
+    request: ProceedsRequest,
+    daa: u64,
+    source: Cut,
+    row: PalwPayoutV2,
+) -> RpcResult<ProceedsPage> {
     let result = ProceedsPage::decode(&read(client, PROCEEDS_VIEW, request.encode(), daa, 12544).await?).map_err(|_| corrupt())?;
     if result.epoch != source.epoch || result.generation != source.generation {
         return Err(changed());
     }
-    if result.request != request || result.row != source.payment.row {
+    if result.request != request || result.row != row {
         return Err(corrupt());
     }
     Ok(result)
 }
 
-async fn trace(client: &(impl RpcApi + ?Sized), source: &Origin, daa: u64) -> RpcResult<End> {
-    let mut request = source.first_page();
-    let mut parent = source.parent;
-    let mut seen = BTreeSet::from([parent]);
-    let mut path = VecDeque::new();
-    for _ in 0..64 {
-        let part = page(client, request, daa, source).await?;
-        for step in &part.steps {
-            if step.parent != parent || !seen.insert(step.block) {
-                return Err(corrupt());
-            }
-            if step.block == source.request.block {
-                if step.root != source.after {
-                    return Err(corrupt());
-                }
-            } else {
-                if path.is_empty() {
-                    let chain = client.get_virtual_chain_from_block(parent, false, Some(0)).await?;
-                    if !chain.removed_chain_block_hashes.is_empty() || !chain.accepted_transaction_ids.is_empty() {
-                        return Err(changed());
-                    }
-                    path.extend(chain.added_chain_block_hashes);
-                }
-                if path.pop_front() != Some(step.block) {
-                    return Err(changed());
-                }
-            }
-            parent = step.block;
-        }
-        match part.end {
-            End::Continue(next) if !seen.contains(&next) => {
-                request.start = next;
-                continue;
-            }
-            End::Continue(_) => return Err(corrupt()),
-            End::Credited { payment, accepting, .. } => {
-                if seen.contains(&payment) || seen.contains(&accepting) {
-                    return Err(corrupt());
-                }
-                check_output(client, part.steps.last().ok_or_else(corrupt)?, part.end, request.key, part.row).await?;
-            }
-            _ => {}
-        }
-        if page(client, request, daa, source).await? != part {
-            return Err(changed());
-        }
-        return Ok(part.end);
-    }
-    Err(missing())
+#[derive(Default)]
+pub(super) struct Budget {
+    events: usize,
+    items: usize,
+    pages_read: usize,
 }
 
-/// Read a single event from its selected block. Deduplicate reports on
-/// (allocationBlock, payoutKey), including when querying another member.
-pub async fn read_proceeds(client: &(impl RpcApi + ?Sized), params: &Params, q: Source) -> RpcResult<Value> {
-    let publication = Publication::read(client, q.tip).await?;
-    let doc = read_order_settlement(client, params, q.tip, q.order, None).await?;
-    let daa = n(&doc["daa"])?;
-    let data = origin(client, q, daa).await?;
-    if Some(data.epoch) != publication.epoch || doc["generation"] != data.generation.to_string() {
-        return Err(changed());
+fn events(row: &Value, block: Hash64) -> RpcResult<Vec<(Leg, u64)>> {
+    if row["buy"] == true {
+        return Ok(vec![(Leg::Improvement, n(&row["priority"])?)]);
     }
-    let (before, after) = data.commitments();
-    let (live, parent, h) = header(client, q.block).await?;
-    if !live || parent != data.parent {
-        return Err(changed());
+    if row["status"] == "closed" {
+        return Ok(vec![(Leg::Auction, n(&row["clearing"]["period"])?)]);
     }
-    if h.version != GC2_HEADER_VERSION || h.palw_state_root != before || h.daa_score != data.payment.daa || h.daa_score > daa {
+    let mut by_sequence = BTreeMap::new();
+    let mut by_taker = BTreeMap::new();
+    for f in row["fills"].as_array().ok_or_else(corrupt)? {
+        if f["block"] != json!(block) {
+            continue;
+        }
+        let taker = id(&f["taker"]).map_err(|_| corrupt())?;
+        let seq = n(&f["tradeSequence"])?;
+        if by_sequence.insert(seq, taker).is_some_and(|old| old != taker) || by_taker.insert(taker, seq).is_some_and(|old| old != seq)
+        {
+            return Err(corrupt());
+        }
+    }
+    if by_sequence.is_empty() {
         return Err(corrupt());
     }
-    if q.block == q.tip {
-        if doc["latest"]["root"] != json!(data.after) {
+    Ok(by_sequence.into_iter().map(|(seq, taker)| (Leg::Continuous { taker }, seq)).collect())
+}
+
+fn distribution(data: &Origin, sequence: u64, amounts: BTreeMap<Hash64, u64>, row: &Value) -> RpcResult<Value> {
+    let order = data.request.order;
+    let share = amounts.get(&order).ok_or_else(corrupt)?;
+    let p = &data.payment;
+    let amount = p.row.amount;
+    let auction = p.leg == Leg::Auction;
+    let leg = match p.leg {
+        Leg::Auction => "moe3-batch-sell",
+        Leg::Continuous { .. } => "moe3-clob-sell",
+        Leg::Improvement => "moe3-clob-improvement",
+    };
+    let members: Vec<_> = amounts.iter().map(|(id, v)| json!({"orderId":id,"sompi":v.to_string()})).collect();
+    let mut due = json!({"orderId":order,"recipient":p.row.payload,"model":p.model,
+        "event":p.event,"sequence":sequence.to_string(),"moveIndex":p.move_index.map(|v|v.to_string()),
+        "payoutScheme":if p.move_index.is_none(){"market-seller-v1"}else{"model-move-v1"},
+        "leg":leg,"payoutKey":p.key,"sompi":amount.to_string(),
+        "allocationBlock":p.block,"allocationDaa":p.daa.to_string(),
+        "allocationRoot":data.after,"beforeRoot":data.before,"stage":"coinbaseQueue",
+        "members":members,"basis":if auction {"gross"}else{"net"},
+        "orderNetSompi":if auction {(amounts.len()==1).then(||amount.to_string())}else{Some(share.to_string())},
+        "progress":null});
+    if auction {
+        let gross = amounts.values().try_fold(0u64, |t, &a| t.checked_add(a)).ok_or_else(corrupt)?;
+        due["ownerFeeSompi"] = json!(gross.checked_sub(amount).ok_or_else(corrupt)?.to_string());
+    }
+    if p.leg == Leg::Improvement {
+        let (improved, rest) = refund::trade::release(row).ok_or_else(corrupt)?;
+        if improved.checked_add(rest) != Some(amount) {
             return Err(corrupt());
         }
-    } else {
-        let path = client.get_virtual_chain_from_block(q.block, false, Some(0)).await?;
-        if !path.removed_chain_block_hashes.is_empty() || !path.accepted_transaction_ids.is_empty() {
+        due["priceImprovementSompi"] = json!(improved.to_string());
+        due["preventedSompi"] = json!(rest.to_string());
+    }
+    Ok(due)
+}
+
+pub(super) async fn block_payments(
+    client: &(impl RpcApi + ?Sized),
+    contract: &OrderContract,
+    doc: &Value,
+    q: Request,
+    epoch: u64,
+    generation: u64,
+    daa: u64,
+    budget: &mut Budget,
+) -> RpcResult<Vec<Value>> {
+    let row = &doc["latest"]["row"];
+    let mut results = Vec::new();
+    for (leg, sequence) in events(row, q.start)? {
+        if budget.events >= 64 {
+            return Err(missing());
+        }
+        budget.events += 1;
+        let query = Source { tip: q.tip, block: q.start, order: q.transaction, leg };
+        let data = origin(client, query, daa).await?;
+        if data.epoch != epoch || data.generation != generation {
             return Err(changed());
         }
-        let next = path.added_chain_block_hashes.first().copied().ok_or_else(missing)?;
-        let (live, parent, child) = header(client, next).await?;
-        if !live || parent != q.block {
-            return Err(changed());
-        }
-        if child.version != GC2_HEADER_VERSION || child.palw_state_root != after {
+        if q.start == q.tip && doc["latest"]["root"] != json!(data.after) {
             return Err(corrupt());
         }
-    }
-    verify_items(client, params, &data, &doc).await?;
-    let mut credit = Value::Null;
-    let status = match trace(client, &data, daa).await {
-        Ok(End::AtTip) => "coinbaseQueue",
-        Ok(End::Unaccepted(_)) => "awaitingAcceptance",
-        Ok(End::Ambiguous(_)) => "ambiguousOutput",
-        Ok(End::Credited { payment, coinbase, index, accepting, daa }) => {
-            credit =
-                json!({"paymentBlock":payment,"transactionId":coinbase,"index":index,"accepting":accepting,"utxoDaa":daa.to_string()});
-            "credited"
+        let (parent, h, child) = super::orders::headers(client, q, daa, data.parent, data.commitments()).await?;
+        let p = &data.payment;
+        if p.daa != h.daa_score {
+            return Err(corrupt());
         }
-        Ok(End::Continue(_)) => return Err(corrupt()),
-        Err(e) => match unavailable(&e) {
-            Some(reason) => reason,
-            None => return Err(e),
-        },
-    };
-    if origin(client, q, daa).await? != data
-        || read_order_settlement(client, params, q.tip, q.order, None).await? != doc
-        || Publication::read(client, q.tip).await? != publication
-        || client.get_sink().await?.sink != q.tip
-    {
-        return Err(changed());
+        budget.items = budget.items.checked_add(p.items.len()).ok_or_else(corrupt)?;
+        if budget.items > 512 {
+            return Err(missing());
+        }
+        let members = verify_items(client, contract, &data, doc).await?;
+        let mut due = distribution(&data, sequence, members, row)?;
+        let route = Route { tip: q.tip, parent, accepting: q.start, child, transaction: p.key, signer: p.row.payload, trade: true };
+        let cut = Cut { epoch, generation, root: data.after };
+        let mut pages = 64 - budget.pages_read;
+        let progress = follow_with_budget(client, route, cut, daa, h.blue_score, &due, &mut pages).await;
+        budget.pages_read = 64 - pages;
+        match progress {
+            Ok(value) => due["progress"] = value,
+            Err(e) => {
+                let Some(reason) = unavailable(&e) else { return Err(e) };
+                due["reason"] = json!(reason);
+            }
+        }
+        if origin(client, query, daa).await? != data {
+            return Err(changed());
+        }
+        results.push(due);
     }
-    let p = data.payment;
-    let (leg, basis) = match p.leg {
-        Leg::Improvement => ("moe3-clob-improvement", "releasedSompi"),
-        Leg::Continuous { .. } => ("moe3-clob-sell", "grossSompi"),
-        Leg::Auction => ("moe3-batch-sell", "grossSompi"),
-    };
-    let items = p
-        .items
-        .iter()
-        .map(|i| {
-            json!({"order":i.order,"lots":i.lots.to_string(),"sompi":i.gross.to_string(),
-        "selfPrevented":p.leg==Leg::Improvement && p.event==i.order})
-        })
-        .collect::<Vec<_>>();
-    Ok(json!({"kind":"moe3-market-proceeds-review-v1","tip":q.tip,"order":q.order,"model":p.model,"recipient":p.row.payload,
-        "leg":leg,"allocationBlock":p.block,"allocationDaa":p.daa.to_string(),"event":p.event,"payoutKey":p.key,
-        "beforeRoot":data.before,"afterRoot":data.after,"moveIndex":p.move_index.map(|v|v.to_string()),
-        "sompi":p.row.amount.to_string(),"items":items,"itemBasis":basis,"status":status,"credit":credit,
-        "importEpoch":data.epoch.to_string(),"virtualGeneration":data.generation.to_string(),"externalWithdrawalAuthorized":false}))
+    Ok(results)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_taker_has_one_sequence_even_after_several_fills_in_one_block() {
+        let h = Hash64::from_u64_word;
+        let mut row = json!({"buy":false,"fills":[
+            {"block":h(2),"taker":h(3),"tradeSequence":"7"},
+            {"block":h(2),"taker":h(3),"tradeSequence":"7"},
+            {"block":h(2),"taker":h(4),"tradeSequence":"8"},
+            {"block":h(5),"taker":h(6),"tradeSequence":"9"}]});
+        assert_eq!(events(&row, h(2)).unwrap(), vec![(Leg::Continuous { taker: h(3) }, 7), (Leg::Continuous { taker: h(4) }, 8)]);
+        row["fills"][2]["tradeSequence"] = json!("7");
+        assert!(events(&row, h(2)).is_err());
+        row["fills"][2]["tradeSequence"] = json!("8");
+        row["fills"][2]["taker"] = json!(h(3));
+        assert!(events(&row, h(2)).is_err());
+    }
+
+    #[test]
+    fn improvement_excludes_later_maker_fills_and_cancelled_balance() {
+        let h = Hash64::from_u64_word;
+        let mut p = Payment {
+            block: h(2),
+            daa: 10,
+            leg: Leg::Improvement,
+            model: h(5),
+            event: h(1),
+            key: h(9),
+            move_index: Some(1),
+            row: PalwPayoutV2 { payload: h(8), amount: 100 },
+            items: vec![Item { order: h(3), lots: 1, gross: 100 }],
+        };
+        let mut row = json!({"buy":true,"status":"cancelled","tick":"3","unfilledLots":"2","fills":[
+            {"block":h(2),"taker":h(1),"maker":h(3),"lots":"1","costSompi":"200"},
+            {"block":h(4),"taker":h(7),"maker":h(1),"lots":"1","costSompi":"300"}]});
+        assert!(improvement(&row, &p).is_ok());
+        row["status"] = json!("self-match-prevented");
+        assert!(improvement(&row, &p).is_err());
+        p.items.push(Item { order: h(1), lots: 2, gross: 600 });
+        p.row.amount = 700;
+        assert!(improvement(&row, &p).is_ok());
+    }
 }

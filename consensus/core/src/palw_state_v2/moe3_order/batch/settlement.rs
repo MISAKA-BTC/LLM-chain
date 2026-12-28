@@ -212,3 +212,37 @@ impl PalwChainStateV2 {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn seller_move_requires_one_new_matching_row_and_the_selected_key_scheme() {
+        let h = Hash64::from_u64_word;
+        let point = PalwBlockContextV2 { block: h(1), daa_score: 5, blue_score: 7, subsidy: 0 };
+        let mut d = Details {
+            owner: h(2),
+            model: h(3),
+            event: h(4),
+            amount: 95,
+            items: vec![Item { order: h(6), lots: 1, gross: 100 }],
+            from: 0,
+            until: 1,
+        };
+        let row = PalwPayoutV2 { payload: d.owner, amount: d.amount };
+        let entry = |ordinal, old| PalwDeltaEntryV2::Payout {
+            key: Leg::Auction.key(point.block, point.daa_score, h(4), h(3), h(2), ordinal).unwrap(),
+            old,
+            new: Some(row),
+        };
+        assert_eq!(identify(point, &[entry(None, None)], Leg::Auction, &d, true).unwrap().1, None);
+        assert!(identify(point, &[entry(None, None)], Leg::Auction, &d, false).is_err());
+        assert!(identify(point, &[entry(Some(0), None)], Leg::Auction, &d, true).is_err());
+        assert!(identify(point, &[entry(Some(0), Some(row))], Leg::Auction, &d, false).is_err());
+        assert_eq!(identify(point, &[entry(Some(0), None)], Leg::Auction, &d, false).unwrap().1, Some(0));
+        d.until = 2;
+        assert!(identify(point, &[entry(Some(0), None), entry(Some(1), None)], Leg::Auction, &d, false).is_err());
+        d.from = 1;
+        assert!(identify(point, &[entry(Some(1), None), entry(Some(1), None)], Leg::Auction, &d, false).is_err());
+    }
+}

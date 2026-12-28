@@ -142,6 +142,10 @@ pub(super) fn observe(api: &dyn ConsensusApi, params: &Params, q: Request, epoch
         }
         let book = params.palw_market_book_at(h.daa_score).ok_or(ErrorKind::Unsupported)?;
         let profile = params.isolated_gc2_profile_at(h.daa_score).ok_or(ErrorKind::Unsupported)?;
+        // The legacy envelope can only express ordinal keys.
+        if profile.public_activation().is_some() {
+            return Err(ErrorKind::Unsupported.into());
+        }
         let limits = profile.manifest().history;
         if limits.max_parent_reads < 2
             || book.listing.is_none()

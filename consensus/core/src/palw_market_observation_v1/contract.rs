@@ -18,6 +18,7 @@ pub struct OrderContract {
     pub(super) activation: u64,
     pub(super) book: Profile,
     pub(super) burn_only: bool,
+    pub(super) seller_receipts: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -33,6 +34,8 @@ struct Wire {
     // Includes u128 lot sizes. A JS caller must never parse these as doubles.
     book_json: String,
     burn_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seller_payout_scheme: Option<String>,
 }
 
 impl OrderContract {
@@ -51,6 +54,7 @@ impl OrderContract {
             activation,
             book,
             burn_only: params.moe3_burn_only_at(book.activation_daa),
+            seller_receipts: params.isolated_gc2_profile_at(activation).and_then(|p| p.public_activation()).is_some(),
         })
     }
 
@@ -65,6 +69,7 @@ impl OrderContract {
             activation_daa: self.activation.to_string(),
             book_json: serde_json::to_string(&self.book).map_err(|_| "invalid listing profile")?,
             burn_only: self.burn_only,
+            seller_payout_scheme: self.seller_receipts.then(|| "market-seller-v1".to_owned()),
         };
         let text = serde_json::to_string(&wire).map_err(|_| "invalid order contract")?;
         check(text.len() <= LIMIT)?;
@@ -80,6 +85,7 @@ impl OrderContract {
         check(
             wire.kind == KIND
                 && wire.network == network
+                && matches!(wire.seller_payout_scheme.as_deref(), None | Some("market-seller-v1"))
                 && wire.genesis != Hash64::default()
                 && wire.consensus_params_id != Hash::default()
                 && wire.consensus_schedule_id != Hash::default()
@@ -98,7 +104,14 @@ impl OrderContract {
             activation,
             book,
             burn_only: wire.burn_only,
+            seller_receipts: wire.seller_payout_scheme.is_some(),
         })
+    }
+
+    /// A receipt does not have a move ordinal. Improvement keys always do.
+    /// Read this rule from the locally pinned profile, never from an RPC hint.
+    pub fn seller_payment_rules(&self, daa: u64) -> Option<(bool, bool)> {
+        (daa >= self.activation).then_some((self.seller_receipts, self.burn_only))
     }
 
     pub fn check_result(&self, doc: &Value, tip: Hash64, order: Hash64, previous: Option<Anchor>) -> Check {

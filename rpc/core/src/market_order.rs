@@ -84,7 +84,9 @@ pub async fn read_order_payments(
     let before=Publication::read(client,tip).await?;
     let doc=read_order_settlement(client,params,tip,order,previous).await?;
     let refund=crate::market_action::order_payment(client,tip,&doc,&before).await?;
-    let trades=crate::market_action::trade_payments(client,tip,&doc,&before).await?;
+    let contract=OrderContract::from_params(params,doc["daa"].as_str().and_then(|s|s.parse().ok()).ok_or_else(||moved(tip))?)
+        .map_err(|_|moved(tip))?;
+    let trades=crate::market_action::trade_payments(client,tip,&doc,&before,&contract).await?;
     if !before.matches(&doc) || (!refund.is_null()||!trades.is_null()) && doc!=read_order_settlement(client,params,tip,order,previous).await?
         || Publication::read(client,tip).await?!=before || client.get_sink().await?.sink!=tip{
         return Err(moved(tip))
@@ -333,7 +335,7 @@ impl OrderUpdate {
             if !before.matches(doc) {return Err(moved(tip))}
             let payment=crate::market_action::order_payment(client,tip,doc,&before).await?;
             if !payment.is_null() {observed=true; result[name]=payment;}
-            let trades=crate::market_action::trade_payments(client,tip,doc,&before).await?;
+            let trades=crate::market_action::trade_payments(client,tip,doc,&before,&self.contract).await?;
             if !trades.is_null() {observed=true; result[cash]=trades;}
         }
         if observed && self.read_pair(client,tip).await? != (primary,old)
