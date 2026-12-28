@@ -790,6 +790,12 @@ impl JobSource {
                         if self.pending.contains(&ordinal) || funding.conflicts(&trial.offer) { continue; }
                         if let Some(packet) = self.read_signed(root, native, params, tip, epoch, ordinal)? {
                             if funding.conflicts(&packet.offer) { continue; }
+                            // An already submitted carrier can remain absent
+                            // from one ledger while its Job is still open.
+                            // Do not let it repeatedly win this pass and
+                            // then fail at the payer ahead of all new work.
+                            if !funding.retained_carrier_available(native, tip, epoch, authority.id(), &packet,
+                                |p| protected.contains(&p) || self.protects_source(p))? { continue; }
                             return Ok(Some(Some(packet)));
                         }
                     }

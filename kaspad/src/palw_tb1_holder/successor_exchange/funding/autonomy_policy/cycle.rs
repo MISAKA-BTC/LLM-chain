@@ -91,6 +91,31 @@ impl<'a> ResidentPacket<'a> {
 }
 
 impl Policy {
+    // A signed Job may already own a carrier reservation. The read-only
+    // dispatcher must use exactly the same action key as fund_resident.
+    pub(in super::super) fn retained_job_input(
+        &self,
+        network: Hash64,
+        worker: Hash64,
+        job: &JobPacket,
+    ) -> io::Result<Option<TransactionOutpoint>> {
+        let packet = ResidentPacket::Job(job);
+        let (lane, _, id, _) = packet.identity();
+        let action = action_id(network, worker, &format!("{lane}-{id}"))?;
+        let Some(row) = self.reservations.get(&action) else { return Ok(None) };
+        let [point] = row.sources.as_slice() else {
+            return Err(super::invalid("retained Job carrier requires exactly one reserved input"));
+        };
+        if row.action != action
+            || !matches!(row.source_class, SourceClass::SpendableNative | SourceClass::EarnedServiceIncome)
+            || self.reserved_sources.get(point) != Some(&action)
+            || !packet.permits_source(*point)
+        {
+            return Err(super::invalid("retained Job carrier reservation changed its input or authority"));
+        }
+        Ok(Some(*point))
+    }
+
     pub(super) fn cycle_binding(
         &self,
         action: Hash64,

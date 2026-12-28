@@ -26,17 +26,43 @@ pub(super) struct QuotedSource {
     view: (Hash64, u64, u64),
 }
 
+fn check_publication(native: &dyn ConsensusApi, (tip, epoch, generation): (Hash64, u64, u64)) -> io::Result<()> {
+    super::super::handover_votes::current(native, tip, epoch)?;
+    if native.is_consensus_in_transitional_ibd_state()
+        || native.get_checked_sink_v1().map_err(io::Error::other)? != tip
+        || native.palw_producer_read_generation_v1() != Some(generation)
+    {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    Ok(())
+}
+
+// A negative result is only a scheduling hint. An eligible result must
+// still pass the entire ordinary selector, binding and signing journal.
+// In particular, a failed lookup never stands in for an absent output.
+fn retained_input_visible(
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    epoch: u64,
+    point: TransactionOutpoint,
+    unavailable: impl FnOnce(TransactionOutpoint) -> bool,
+) -> io::Result<bool> {
+    let view = (tip, epoch, native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?);
+    check_publication(native, view)?;
+    let visible = if unavailable(point) {
+        false
+    } else if let Some(coin) = native.get_checked_virtual_utxo_entry_v1(point)? {
+        native.get_checked_selected_utxo_entry_v1(point)?.as_ref() == Some(&coin)
+    } else {
+        false
+    };
+    check_publication(native, view)?;
+    Ok(visible)
+}
+
 impl QuotedSource {
     fn check_publication(&self, native: &dyn ConsensusApi) -> io::Result<()> {
-        let (tip, epoch, generation) = self.view;
-        super::super::handover_votes::current(native, tip, epoch)?;
-        if native.is_consensus_in_transitional_ibd_state()
-            || native.get_checked_sink_v1().map_err(io::Error::other)? != tip
-            || native.palw_producer_read_generation_v1() != Some(generation)
-        {
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
-        Ok(())
+        check_publication(native, self.view)
     }
 
     fn check_coin(&self, native: &dyn ConsensusApi, unavailable: &impl Fn(TransactionOutpoint) -> bool) -> io::Result<()> {
@@ -138,6 +164,30 @@ impl JobFunding<'_> {
             self.fees.policy.as_ref().is_some_and(|p| p.dedicated_key_input(point))
                 || crate::palw_tb1_holder::fee_scope::key_in_use(self.config.params.genesis.hash, point)
         })
+    }
+
+    // Check only a previously bound V3/V4 carrier. An owner-signed
+    // packet without a transport reservation still needs normal discovery.
+    pub(in crate::palw_tb1_holder::successor_exchange) fn retained_carrier_available(
+        &self,
+        native: &dyn ConsensusApi,
+        tip: Hash64,
+        epoch: u64,
+        worker: Hash64,
+        packet: &super::super::fast_cycle::JobPacket,
+        protected: impl FnOnce(TransactionOutpoint) -> bool,
+    ) -> io::Result<bool> {
+        if packet.offer.version != 2 || !self.config.params.resident_service_v3_active_at(native.get_virtual_daa_score()) {
+            return Ok(true);
+        }
+        if !self.fees.resident_job_policies.contains(&worker) {
+            return Ok(false);
+        }
+        let policy = self.fees.policy.as_ref().ok_or_else(|| invalid("retained Job lacks monetary authority"))?;
+        let Some(point) = policy.retained_job_input(self.config.params.genesis.hash, worker, packet)? else {
+            return Ok(true);
+        };
+        retained_input_visible(native, tip, epoch, point, |p| (self.spent)(p) || protected(p))
     }
 
     pub(in crate::palw_tb1_holder::successor_exchange) fn quote(
@@ -393,15 +443,21 @@ mod tests {
             Ok(Vec::new())
         }
 
-        fn get_checked_virtual_utxo_entry_v1(&self, _: TransactionOutpoint) -> io::Result<Option<UtxoEntry>> {
-            Ok(Some(self.coin.clone()))
+        fn get_checked_virtual_utxo_entry_v1(&self, point: TransactionOutpoint) -> io::Result<Option<UtxoEntry>> {
+            Ok((point.index != 3).then(|| self.coin.clone()))
         }
 
         fn get_checked_selected_utxo_entry_v1(&self, point: TransactionOutpoint) -> io::Result<Option<UtxoEntry>> {
-            if point.index == 1 {
-                return Err(self.error.into());
+            match point.index {
+                1 => Err(self.error.into()),
+                4 => Ok(None),
+                5 => {
+                    let mut different = self.coin.clone();
+                    different.block_daa_score += 1;
+                    Ok(Some(different))
+                }
+                _ => Ok(Some(self.coin.clone())),
             }
-            Ok(Some(self.coin.clone()))
         }
     }
 
@@ -422,6 +478,43 @@ mod tests {
             view: (view.get_sink(), 0, 10),
         };
         (view, quote)
+    }
+
+    #[test]
+    fn missing_bound_carrier_yields_without_substituting_a_later_jobs_source() {
+        let (view, quote) = carrier();
+        let point = |index| TransactionOutpoint::new(quote.point.transaction_id, index);
+        let mut attempted = vec![];
+        for index in [3, 4, 5, 6, 2] {
+            let ready = retained_input_visible(&view, view.get_sink(), 0, point(index), |input| {
+                attempted.push(input);
+                input == point(6)
+            }).unwrap();
+            assert_eq!(ready, index == 2);
+        }
+        assert_eq!(attempted, [3, 4, 5, 6, 2].map(point).to_vec());
+        // A later pass still considers the same point after a pool conflict clears.
+        assert!(retained_input_visible(&view, view.get_sink(), 0, point(6), |_| false).unwrap());
+    }
+
+    #[test]
+    fn retained_carrier_lookup_faults_and_publication_changes_abort_the_pass() {
+        let (mut view, quote) = carrier();
+        for kind in [io::ErrorKind::WouldBlock, io::ErrorKind::InvalidData] {
+            view.error = kind;
+            assert_eq!(retained_input_visible(&view, view.get_sink(), 0, quote.point, |_| false).unwrap_err().kind(), kind);
+        }
+        for busy in [true, false] {
+            let point = TransactionOutpoint::new(quote.point.transaction_id, 2);
+            let result = retained_input_visible(&view, view.get_sink(), 0, point, |_| {
+                view.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                busy
+            });
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        }
+        view.ibd = true;
+        let result = retained_input_visible(&view, view.get_sink(), 0, quote.point, |_| panic!("IBD cannot classify a funded Job"));
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
     }
 
     #[test]
