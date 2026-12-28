@@ -88,7 +88,7 @@ fn at_publication<T>(
 }
 
 fn read(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, generation: u64, view: &str) -> io::Result<(Snapshot, Value)> {
-    use kaspa_rpc_core::market_action::{REFUND_WRITERS_VIEW, TARGET_VIEW, WINDOW_WRITERS_VIEW};
+    use kaspa_rpc_core::market_action::{ORDER_STEPS_VIEW, REFUND_WRITERS_VIEW, TARGET_VIEW, WINDOW_WRITERS_VIEW};
     let a = api.get_header(q.accepting).map_err(other)?;
     let child = api.get_header(q.child).map_err(other)?;
     let daa = a.daa_score;
@@ -130,12 +130,19 @@ fn read(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, generatio
             if state.gc2_consensus_fault_receipt(profile.id())?.is_some() {
                 return Err(bad("market history safety stop"));
             }
+            if view == ORDER_STEPS_VIEW {
+                use kaspa_consensus_core::palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2;
+                let expected = if block == q.accepting { child.palw_state_root } else { a.palw_state_root };
+                if PalwCommittedOpeningV2::of(state, params).is_none_or(|opening| opening.committed_root() != expected) {
+                    return Err(bad("uncommitted order step state"));
+                }
+            }
             let mut rows = match post {
                 Some(post) => post.read_predecessor(state)?,
                 None => AssetRows::read_with_writers(state, book, q.signer, order, &candidates, &foreign)?,
             };
             let refund = match view {
-                REFUND_WRITERS_VIEW | WINDOW_WRITERS_VIEW => rows.read_refunds(state, q.transaction)?,
+                REFUND_WRITERS_VIEW | WINDOW_WRITERS_VIEW | ORDER_STEPS_VIEW => rows.read_refunds(state, q.transaction)?,
                 TARGET_VIEW | refund::VIEW => refund::Rows::read(state, q.transaction, order)?,
                 _ => None,
             };
@@ -156,6 +163,7 @@ fn read(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, generatio
         daa,
     };
     let comparison = match view {
+        ORDER_STEPS_VIEW => first.compare_with_order_steps(last, point),
         WINDOW_WRITERS_VIEW => first.compare_with_windows(last, point),
         REFUND_WRITERS_VIEW | TARGET_VIEW => first.compare_target(last, point),
         _ => first.compare(last, point),

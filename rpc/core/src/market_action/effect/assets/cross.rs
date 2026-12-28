@@ -75,18 +75,18 @@ impl Credits {
 // verified the mirror, price, cumulative fees and counterparty identities.
 #[derive(serde::Deserialize, PartialEq, Eq, Clone, Copy)]
 #[serde(rename_all = "camelCase")]
-struct Fill {
-    block: Hash64,
-    maker: Hash64,
-    taker: Hash64,
-    trade_sequence: u64,
-    trade_index: u32,
-    tick: u32,
-    lots: u64,
-    cost_sompi: u64,
+pub(super) struct Fill {
+    pub(super) block: Hash64,
+    pub(super) maker: Hash64,
+    pub(super) taker: Hash64,
+    pub(super) trade_sequence: u64,
+    pub(super) trade_index: u32,
+    pub(super) tick: u32,
+    pub(super) lots: u64,
+    pub(super) cost_sompi: u64,
 }
 
-fn fills(row: &Value, id: Hash64, block: Option<Hash64>) -> Option<Vec<Fill>> {
+pub(super) fn fills(row: &Value, id: Hash64, block: Option<Hash64>) -> Option<Vec<Fill>> {
     if row["fillsTruncated"] == true || row["tradeLinks"].as_array()?.len() > MAX_TRANSFERS {
         return None;
     }

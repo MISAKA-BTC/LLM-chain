@@ -730,3 +730,57 @@ fn unique_listing_leg_needs_the_exact_adjacent_cancel_marker_for_the_competing_l
     assert!(inspect(opening, 7, 80).is_null());
     assert!(inspect(closing, 70, 8).is_null());
 }
+
+#[test]
+fn replacement_steps_distinguish_the_prior_refund_and_the_next_close() {
+    let side = Side::Replace { period: ROUND_BASE, target: h(5), buy: true, nonce: 6,
+        lots: 4, tick: 101, max_fee: 9000, expires_ms: 600 };
+    let inspect = |proof, scope| tied_listing(side, true, proof, h(7), h(8), true, scope).unwrap();
+    let out = inspect(true, WriterScope::WithSteps);
+    let steps = &out["orderSteps"];
+    assert_eq!(steps["settlement"], "provisional");
+    let events = steps["events"].as_array().unwrap();
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[0]["kind"], "release");
+    assert_eq!(events[0]["openingHere"]["transaction"], json!(h(5)));
+    assert_eq!(events[0]["sompi"], "50000");
+    assert_eq!(events[1]["kind"], "reserve");
+    assert_eq!(events[1]["sompi"], "40400");
+    assert_eq!(events[2]["closing"]["transaction"], json!(h(8)));
+    assert!(events[2].get("refundKey").is_none());
+    assert!(inspect(false, WriterScope::WithSteps)["orderSteps"].is_null());
+    assert!(inspect(true, WriterScope::WithWindows).get("orderSteps").is_none());
+}
+
+#[test]
+fn provisional_fills_require_later_maker_credit_and_exact_fee_and_improvement() {
+    let inspect = |index, burn, improvement| {
+        let mut row = partial(h(7));
+        row["tradeLinks"] = json!([
+            {"maker":h(29),"taker":h(7),"tradeSequence":4,"tradeIndex":0,"tick":97,"lots":1,
+             "costSompi":9700,"sellerNetSompi":9000,"creatorSompi":0,"burnSompi":burn,"block":h(10)},
+            {"maker":h(7),"taker":h(30),"tradeSequence":5,"tradeIndex":0,"tick":100,"lots":1,
+             "costSompi":10000,"sellerNetSompi":9500,"creatorSompi":0,"burnSompi":500,"block":h(10)}
+        ]);
+        row["executionSplit"] = json!({"takerLots":1,"makerLots":1,"postedLots":4,"selfPreventedLots":0,
+            "priceImprovementSompi":improvement});
+        let o = limit(true, CONTINUOUS, 5);
+        let candidates = BTreeMap::from([(h(7),o)]);
+        let mut a = rows(false, &candidates, 5, Book::default(), 0, 0, 0);
+        let mut b = rows(true, &candidates, 6, Book(BTreeMap::from([(h(7),row)])), 0, 0, 0);
+        let mut f = ForeignWriters::default();
+        f.record_position(h(7), o, Some(h(3)), h(9), 4);
+        f.record_position(h(30), limit(false, CONTINUOUS, 1), Some(h(66)), h(9), index);
+        f.positions.verified = Some(verified(&[6,9]));
+        a.foreign = f.clone();
+        b.foreign = f;
+        a.order_steps(&b, point(), &Amounts { filled: Some(6), improvement: Some(300), ..Default::default() })
+    };
+    let events = &inspect(5, 700, 300).unwrap()["events"];
+    assert_eq!(events[1]["priceImprovementSompi"], "300");
+    assert_eq!(events[2]["taker"]["sourceIndex"], 5);
+    assert_eq!(events[2]["sellerOrder"], json!(h(30)));
+    assert!(inspect(3, 700, 300).is_none());
+    assert!(inspect(5, 701, 300).is_none());
+    assert!(inspect(5, 700, 301).is_none());
+}

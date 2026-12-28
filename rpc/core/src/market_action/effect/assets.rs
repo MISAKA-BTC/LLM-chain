@@ -36,6 +36,7 @@ enum WriterScope {
     Complete,
     Target,
     WithWindows,
+    WithSteps,
 }
 
 #[derive(Default)]
@@ -167,7 +168,7 @@ impl AssetRows {
             balances.as_ref().and_then(|_| foreign.orders(candidates))
         };
         let keep_links = all.is_some() || (movement && foreign.positions.verified.is_some());
-        let book = Book::read(state, profile, all.as_ref().unwrap_or(candidates), keep_links);
+        let book = Book::read(state, profile, all.as_ref().unwrap_or(candidates), keep_links, order);
         let point = state.last_point().ok_or_else(|| std::io::Error::other("missing POSITION checkpoint"))?;
         Ok(Self {
             scope: (signer, order, candidates.clone()),
@@ -292,6 +293,12 @@ impl AssetRows {
         self.compare_scope(after, p, false, WriterScope::WithWindows)
     }
 
+    /// Additional order-only evidence from the same two authenticated
+    /// states. An absent trace confers no additional payment authority.
+    pub fn compare_with_order_steps(self, after: Self, p: AssetPoint) -> Option<Value> {
+        self.compare_scope(after, p, false, WriterScope::WithSteps)
+    }
+
     pub fn compare_writers(self, after: Self, p: AssetPoint, interference: bool) -> Option<Value> {
         self.compare_scope(after, p, interference, WriterScope::Complete)
     }
@@ -355,6 +362,9 @@ impl AssetRows {
             self.replay(&after, p, &pairs, credits?)
         };
         if let Some(a) = amounts {
+            if scope == WriterScope::WithSteps && (placement || cancelled.is_some()) {
+                report["orderSteps"] = self.order_steps(&after, p, &a).unwrap_or(Value::Null);
+            }
             // All relevant writers have now been reconciled. Clients
             // reject receipts that claim both an effect and an unknown writer.
             if overlap || mixed {

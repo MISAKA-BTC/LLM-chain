@@ -23,6 +23,7 @@ pub(crate) use client::{header as selected_header, order_payment,trade_payments}
 pub use client::{ActionCheckpoint, read_action};
 
 pub const VIEW: &str = "moe3-action-acceptance-v1";
+pub const ORDER_STEPS_VIEW: &str = "moe3-action-acceptance-v6";
 pub const WINDOW_WRITERS_VIEW: &str = "moe3-action-acceptance-v5";
 pub const REFUND_WRITERS_VIEW: &str = "moe3-action-acceptance-v4";
 pub const TARGET_VIEW: &str = "moe3-action-acceptance-v3";

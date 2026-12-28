@@ -4,6 +4,7 @@
 //! does not reorder POSITION transfers/approvals relative to one another.
 use super::*;
 mod consumed;
+mod steps;
 mod alternatives;
 use crate::market_action::sources::{CheckedOrder, Locations};
 use kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::{CONTINUOUS, MARKET_1_CONTINUOUS};

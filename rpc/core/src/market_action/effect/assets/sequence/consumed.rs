@@ -116,7 +116,7 @@ impl AssetRows {
             // Keep earlier refund evidence when both checks rule out the
             // same bid. A window alone never establishes a funded refund.
             let mut windows = BTreeMap::new();
-            if scope == WriterScope::WithWindows && payer == *signer && let Trace::Ambiguous(states) = &resolved {
+            if matches!(scope, WriterScope::WithWindows | WriterScope::WithSteps) && payer == *signer && let Trace::Ambiguous(states) = &resolved {
                 for (&id, applied) in states {
                     if applied.is_some() || refunds.contains_key(&id) { continue; }
                     let order = positions.packets[&id].order;

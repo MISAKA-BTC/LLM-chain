@@ -133,10 +133,19 @@ impl Book {
         profile: Option<Profile>,
         candidates: &BTreeMap<Hash64, Order>,
         keep_links: bool,
+        target: Order,
     ) -> Self {
         let Some(profile) = profile else { return Self::default() };
+        // Only retain bounded checked links for the requested continuous
+        // packet. No additional state reads or peer-directed key scans.
+        let mut target_budget = MAX_TRANSFERS;
         Self::read_indexed(candidates, keep_links, |key| {
             let mut row = state.checked_auction_order(profile, key).ok()?;
+            if !keep_links && candidates.get(&key) == Some(&target)
+                && matches!(target.side, Side::Limit { period: CONTINUOUS | MARKET_1_CONTINUOUS, .. })
+            {
+                retain_links(&mut row, &mut target_budget);
+            }
             // Same-edge placements no longer have an OPEN row. Reopen
             // their own historical band in the selected post-state.
             if row["status"] == "cancelled"
