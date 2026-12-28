@@ -1626,3 +1626,7 @@ API review、gpt-6.3-astra high、合成例、完了。入力・出力・出力�
 - ec483c16a9　[注文の連番と期](../../consensus/core/src/palw_state_v2/moe3_order/provisional.rs)を[EXEC補充](../../mining/src/manager/exec_refill.rs)と[最終候補](../../kaspad/src/palw_round_producer/realtime.rs)で共用。注文の期が一致しない連番で再選択しない。期を持たないPOSITION、UTXOの入力関係、連続板での取消優先を維持する。
 - 99522d60ea　[予約の変更](../../consensus/core/src/palw_state_v2/moe3_order/batch/reservations.rs)を注文ごとに4行と買い手用1行で検査し、成功時だけまとめて反映する。連続板では同じ期限走査中の検査済み時計を市場単位で共有する。旧契約、個別の期限、巻戻し順を維持する。性能は未実測。
 - 9b33d01652　[売り手支払](../../consensus/core/src/palw_state_v2/moe3_order/batch/seller.rs)をCourt市場v3・v4の清算記録と連続板の約定に結合。CLIの一括注文照会は選択したCourt・P2と注文板を照合し、新方式だけ sellerPayoutScheme に market-seller-v1 を返す。単独の旧市場には変更を遡及しない。同じDAAで旧キーが重なる条件は旧版で引き続き区別できない。公開発効・実支払・既存網での被害有無は未確認。[検証担当への引継ぎ](../devnet/t13-market-rewards.md#seller-payment-tail)。
+
+### 2026-12-28　Codex③　clients52
+
+[前回の全20組](t13-client-completion.md)に[今回の接続先と回帰](t13-client-continuation.md)を追補。RFC-0015・0016・0019 は同じ受理群の署名原本と上場取消、連続板の自己対当防止の明細をSDK・Wallet・WASM・CLI・Studioで照合。0001・0012・0019 は加入時の原予約と再読時の改訂番号を検査。0004〜0011・0015・0018・0019 は採掘・役務の接続世代と同期保留を反映。0020の発効条件は不変。独立復旧と一般移行、認証済みの途中行、外部履行、公開運転と実測には残件あり。

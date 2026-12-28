@@ -47,7 +47,7 @@ pub(super) async fn load(network: NetworkId) -> Result<State> {
     if rev != state.revision {
         return Err(Error::StaleUtxoObservation);
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, target_arch = "wasm32"))]
     disk::check_seal(&dir, &path, rev, &bytes)?;
     Ok(state)
 }
@@ -235,6 +235,8 @@ mod disk {
     #[wasm_bindgen]
     extern "C" {
         type FileSystem;
+        #[wasm_bindgen(method, catch, js_name = lstatSync)]
+        fn metadata(this: &FileSystem, file: &str, opts: &Object) -> std::result::Result<JsValue, JsValue>;
         #[wasm_bindgen(method, catch, js_name = linkSync)]
         fn link(this: &FileSystem, from: &str, to: &str) -> std::result::Result<(), JsValue>;
         #[wasm_bindgen(method, catch, js_name = openSync)]
@@ -275,6 +277,55 @@ mod disk {
         Ok(Uint8Array::new(&fs::read_file_sync(file, Object::new()).map_err(failure)?).to_vec())
     }
 
+    // Node's default numeric inode can lose precision. Inspect both
+    // directory entries without following links, using BigInt identities.
+    fn identity(module: &FileSystem, file: &Path) -> Result<Option<(JsValue, JsValue)>> {
+        let opts = Object::new();
+        Reflect::set(&opts, &"bigint".into(), &JsValue::TRUE).map_err(failure)?;
+        Reflect::set(&opts, &"throwIfNoEntry".into(), &JsValue::FALSE).map_err(failure)?;
+        let meta = module.metadata(path(file)?, &opts).map_err(failure)?;
+        if meta.is_undefined() {
+            return Ok(None);
+        }
+        let regular = Reflect::get(&meta, &"isFile".into()).map_err(failure)?
+            .dyn_into::<js_sys::Function>().map_err(failure)?.call0(&meta).map_err(failure)?;
+        let dev = Reflect::get(&meta, &"dev".into()).map_err(failure)?;
+        let ino = Reflect::get(&meta, &"ino".into()).map_err(failure)?;
+        if regular.as_bool() != Some(true) || !dev.is_bigint() || !ino.is_bigint() {
+            return Err(Error::StaleUtxoObservation);
+        }
+        Ok(Some((dev, ino)))
+    }
+
+    pub(super) fn check_seal(dir: &Path, file: &Path, rev: u64, original: &[u8]) -> Result<()> {
+        let module: FileSystem = workflow_node::require("fs").unchecked_into();
+        let primary = identity(&module, file)?.ok_or(Error::StaleUtxoObservation)?;
+        let seal = file.with_extension("seal");
+        // Legacy revisions and interruptions before link #2 retain their
+        // checked primary. A seal by itself never creates a primary.
+        if identity(&module, &seal)?.is_none() {
+            if revision(dir)? != rev || read(file)? != original {
+                return Err(Error::StaleUtxoObservation);
+            }
+            module.link(path(file)?, path(&seal)?).map_err(failure)?;
+            sync(&module, path(dir)?)?;
+        }
+        if identity(&module, &seal)?.as_ref() != Some(&primary)
+            || identity(&module, file)?.as_ref() != Some(&primary)
+            || revision(dir)? != rev
+        {
+            return Err(Error::StaleUtxoObservation);
+        }
+        Ok(())
+    }
+
+    fn sync(module: &FileSystem, name: &str) -> Result<()> {
+        let fd = module.open(name, "r").map_err(failure)?;
+        let synced = module.sync(fd).map_err(failure);
+        module.close(fd).map_err(failure)?;
+        synced
+    }
+
     pub(super) fn publish(
         dir: &Path, tmp: &Path, file: &Path, bytes: &[u8], before_link: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
@@ -287,19 +338,13 @@ mod disk {
         Reflect::set(&opts, &"mode".into(), &0o600.into()).map_err(failure)?;
         Reflect::set(&opts, &"flag".into(), &"wx".into()).map_err(failure)?;
         fs::write_file_sync(path(tmp)?, Uint8Array::from(bytes).into(), opts).map_err(failure)?;
-        let sync = |name| {
-            let fd = module.open(name, "r").map_err(failure)?;
-            let synced = module.sync(fd).map_err(failure);
-            module.close(fd).map_err(failure)?;
-            synced
-        };
-        sync(path(tmp)?)?;
+        sync(&module, path(tmp)?)?;
         before_link()?;
         module.link(path(tmp)?, path(file)?).map_err(failure)?;
         module.link(path(tmp)?, path(&file.with_extension("seal"))?).map_err(failure)?;
-        sync(path(dir)?)?;
+        sync(&module, path(dir)?)?;
         if let Some(root) = dir.parent() {
-            sync(path(root)?)?;
+            sync(&module, path(root)?)?;
         }
         Ok(())
     }
@@ -307,6 +352,24 @@ mod disk {
     pub(super) fn remove(file: &Path) {
         if let Some(name) = file.to_str() {
             let _ = fs::unlink_sync(name);
+        }
+    }
+}
+
+// Keep the existing Borsh row and store name. A separate key in the
+// same IndexedDB transaction distinguishes a lost primary from first use.
+// Its digest covers the network, full revision and signed bytes. This
+// cannot detect loss or rollback of the entire origin.
+#[cfg(any(test, target_arch = "wasm32"))]
+fn browser_state(network: NetworkId, primary: Option<&[u8]>, seal: Option<&[u8]>) -> Result<State> {
+    match (primary, seal) {
+        (None, None) => Ok(State::empty(network)),
+        (None, Some(_)) => Err(Error::StaleUtxoObservation),
+        (Some(bytes), expected) => {
+            if expected.is_some_and(|digest| digest != &Sha256::digest(bytes)[..]) {
+                return Err(Error::StaleUtxoObservation);
+            }
+            decode(bytes, network)
         }
     }
 }
@@ -329,20 +392,29 @@ async fn browser(network: NetworkId, write: Option<(u64, Vec<u8>)>) -> Result<St
         let tx = db.transaction_on_one_with_mode("payments", mode).map_err(failed)?;
         let store = tx.object_store("payments").map_err(failed)?;
         let key = network.to_string();
-        let current = match store.get_owned(&key).map_err(failed)?.await.map_err(failed)? {
-            None => State::empty(network),
-            Some(raw) => {
+        let seal_key = format!("seal-v1/{key}");
+        let primary = store.get_owned(&key).map_err(failed)?;
+        let seal = store.get_owned(&seal_key).map_err(failed)?;
+        let bounded = |value: Option<JsValue>, limit: usize| -> Result<Option<Vec<u8>>> {
+            value.map(|raw| {
                 let array = raw.dyn_into::<Uint8Array>().map_err(|_| Error::StaleUtxoObservation)?;
-                if array.length() as usize > MAX_BYTES {
+                if array.length() as usize > limit {
                     return Err(Error::StaleUtxoObservation);
                 }
-                decode(&array.to_vec(), network)?
-            }
+                Ok(array.to_vec())
+            }).transpose()
         };
+        let primary = bounded(primary.await.map_err(failed)?, MAX_BYTES)?;
+        let seal = bounded(seal.await.map_err(failed)?, 32)?;
+        let current = browser_state(network, primary.as_deref(), seal.as_deref())?;
         if let Some((rev, bytes)) = write {
             if current.revision.checked_add(1) != Some(rev) {
                 return Err(Error::StaleUtxoObservation);
             }
+            let digest = Sha256::digest(&bytes);
+            // Enqueue the witness first. Even a synchronous failure queuing
+            // the primary must not leave the old row eligible for dispatch.
+            store.put_key_val_owned(seal_key.as_str(), &Uint8Array::from(&digest[..])).map_err(failed)?;
             store.put_key_val_owned(key.as_str(), &Uint8Array::from(bytes.as_slice())).map_err(failed)?;
         }
         drop(store);
@@ -355,6 +427,27 @@ async fn browser(network: NetworkId, write: Option<(u64, Vec<u8>)>) -> Result<St
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+    #[test]
+    fn browser_payment_seal_binds_the_entire_revision_and_never_recreates_a_lost_primary() -> Result<()> {
+        use kaspa_consensus_core::network::NetworkType;
+        let net = NetworkId::new(NetworkType::Mainnet);
+        assert_eq!(browser_state(net, None, None)?.revision, 0);
+        let mut state = State::empty(net);
+        state.revision = (1u64 << 53) + 1;
+        let legacy = encode(&state)?;
+        assert_eq!(browser_state(net, Some(&legacy), None)?.revision, state.revision);
+        state.revision += 1;
+        let bytes = encode(&state)?;
+        let digest = Sha256::digest(&bytes);
+        let seal = Some(&digest[..]);
+        assert_eq!(browser_state(net, Some(&bytes), seal)?.revision, state.revision);
+        assert!(browser_state(net, None, seal).is_err());
+        assert!(browser_state(net, Some(&legacy), seal).is_err());
+        assert!(browser_state(net, Some(&bytes), Some(&digest[..31])).is_err());
+        assert!(browser_state(NetworkId::new(NetworkType::Simnet), Some(&bytes), seal).is_err());
+        Ok(())
+    }
+
     #[test]
     fn one_revision_one_writer_and_missing_primary_never_rewinds() -> Result<()> {
         let dir = std::env::temp_dir().join(format!("wallet-payment-cas-{}", rand::random::<u128>()));
