@@ -6,7 +6,7 @@ use kaspa_consensus_core::{
     blockstatus::BlockStatus,
     hashing,
     palw_execution_lane_v1::PALW_EXEC_ROUND_MS,
-    palw_state_v2::moe3_order::{Order, Side, batch, provisional::template_nonce_hint},
+    palw_state_v2::moe3_order::{Order, POSITION_TAG, Side, batch, provisional::template_nonce_period_hint},
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
     tx::Transaction,
 };
@@ -482,7 +482,9 @@ impl Recent {
         // including a different witness, must go through normal validation.
         let mut seen = BTreeSet::new();
         let mut skip = BTreeMap::new();
+        let mut position = false;
         for (i, tx) in body.iter().enumerate() {
+            position |= tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(POSITION_TAG);
             let id = tx.id();
             if !self.0.iter().any(|b| b.orders.contains_key(&id)) {
                 continue;
@@ -504,8 +506,13 @@ impl Recent {
         // arbitrary winner when two orders compete for the same nonce.
         let mut predecessors = BTreeMap::<_, Vec<usize>>::new();
         for (i, tx) in body.iter().enumerate().rev() {
-            if skip.contains_key(&tx.id()) && let Some(key) = template_nonce_hint(tx) {
-                predecessors.entry(key).or_default().push(i);
+            if skip.contains_key(&tx.id()) && let Some((key, Some(period))) = template_nonce_period_hint(tx) {
+                predecessors.entry((key, Some(period))).or_default().push(i);
+                // A POSITION child may use any period. Give it its own
+                // cursor so each index is visited at most twice in total.
+                if position {
+                    predecessors.entry((key, None)).or_default().push(i);
+                }
             }
         }
         // UTXO edges can point in either direction in the selector. Nonce
@@ -524,8 +531,9 @@ impl Recent {
                     }
                 }
                 if !predecessors.is_empty()
-                    && let Some(previous) = template_nonce_hint(&body[child]).and_then(|key| key.previous())
-                    && let Some(indices) = predecessors.get_mut(&previous)
+                    && let Some((key, period)) = template_nonce_period_hint(&body[child])
+                    && let Some(previous) = key.previous()
+                    && let Some(indices) = predecessors.get_mut(&(previous, period))
                 {
                     while let Some(&parent) = indices.last().filter(|&&index| index < child) {
                         indices.pop();
@@ -663,6 +671,33 @@ mod tests {
         malformed.inputs[0].signature_script.push(0);
         malformed.finalize();
         assert_eq!(refill(hash(1), &[first, malformed]), held);
+    }
+
+    #[test]
+    fn only_the_signed_period_can_supply_a_market_nonce_but_position_and_inputs_still_pull_parents() {
+        let limit = |input, period, nonce| {
+            market_op(input, 1, Side::Limit { buy: false, period, tick: 1, lots: 1, max_fee: 1, expires_ms: 10000, nonce })
+        };
+        let older = limit(10, 1, 4);
+        let current = limit(11, 2, 4);
+        let continuous = limit(12, batch::venue::CONTINUOUS, 4);
+        let mut body = vec![coinbase(), older.clone(), current.clone(), continuous.clone()];
+        let mut recent = Recent::default();
+        recent.submitted(Submitted::capture(hash(10), hash(1), 10, &body));
+        let refill = recent.refill(hash(1), 11);
+        body.push(limit(13, 2, 5));
+        assert_eq!(refill(hash(1), &body[1..]), BTreeSet::from([older.id(), continuous.id()]));
+        body.push(limit(14, batch::venue::CONTINUOUS, 5));
+        assert_eq!(refill(hash(1), &body[1..]), BTreeSet::from([older.id()]));
+        let mut filtered = body.clone();
+        let mut fees = vec![10, 11, 12, 13, 14];
+        assert_eq!(recent.filter(hash(1), 11, &mut filtered, &mut fees).unwrap(), 1);
+        assert_eq!(fees, [11, 12, 13, 14]);
+        body.push(market_op(15, 1, Side::Approve { spender: hash(7), atoms: 1, nonce: 5 }));
+        assert!(refill(hash(1), &body[1..]).is_empty());
+        body.pop();
+        body.push(spends(16, &older, true));
+        assert!(refill(hash(1), &body[1..]).is_empty());
     }
 
     #[test]

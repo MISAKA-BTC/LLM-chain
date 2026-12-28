@@ -117,22 +117,30 @@ impl TemplateNonce {
 /// and first payer. This shape check neither authenticates the payer nor
 /// reserves a nonce. Admission still uses the configured genesis and state.
 pub fn template_nonce_hint(tx: &Transaction) -> Option<TemplateNonce> {
+    template_nonce_period_hint(tx).map(|(key, _)| key)
+}
+
+/// A market has a single effective phase/period throughout its block fold.
+/// POSITION shares the payer sequence but does not sign an auction period.
+/// The period qualifies a possible edge, never the ledger's nonce key.
+pub fn template_nonce_period_hint(tx: &Transaction) -> Option<(TemplateNonce, Option<u64>)> {
     if tx.subnetwork_id != crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
         || !(tx.payload.starts_with(super::batch::TAG) || tx.payload.starts_with(POSITION_TAG))
     {
         return None;
     }
     let (order, key) = order_input(tx, None)?;
-    let nonce = match order.side {
+    let (nonce, period) = match order.side {
         // Continuous cancels execute before all new limits. No candidate
         // limit can satisfy their nonce, even if it precedes them on wire.
         Side::Cancel { period: super::batch::venue::CONTINUOUS, .. } => return None,
-        Side::Limit { nonce, .. } | Side::Replace { nonce, .. } | Side::Cancel { nonce, .. }
-        | Side::Transfer { nonce, .. } | Side::Approve { nonce, .. } | Side::TransferFrom { nonce, .. } => nonce,
+        Side::Limit { period, nonce, .. } | Side::Replace { period, nonce, .. } | Side::Cancel { period, nonce, .. } => (nonce, Some(period)),
+        Side::Transfer { nonce, .. } | Side::Approve { nonce, .. } | Side::TransferFrom { nonce, .. } => (nonce, None),
         _ => return None,
     };
-    (nonce != u64::MAX).then(|| TemplateNonce {
-        genesis: order.genesis, model: order.model, payer: kaspa_hashes::blake2b_512_address_payload(key), nonce,
+    (nonce != u64::MAX).then(|| {
+        let payer = kaspa_hashes::blake2b_512_address_payload(key);
+        (TemplateNonce { genesis: order.genesis, model: order.model, payer, nonce }, period)
     })
 }
 

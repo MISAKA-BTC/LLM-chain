@@ -1,16 +1,17 @@
 //! Per-attempt hint for a nonce chain split by selector refill. An earlier
-//! batch cannot foresee the child. Rebuild once without early deferral,
+//! batch cannot foresee the child. Two phase-bound orders must share a
+//! signed period in the same fold. Rebuild once without early deferral,
 //! leaving full selection, fees, validation and the final EXEC filter intact.
 use kaspa_consensus_core::{Hash64, hashing};
 use kaspa_consensus_core::{
-    palw_state_v2::moe3_order::provisional::{TemplateNonce, template_nonce_hint},
+    palw_state_v2::moe3_order::provisional::{TemplateNonce, template_nonce_period_hint},
     tx::{Transaction, TransactionId},
 };
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub(super) struct SplitOrders {
-    held: BTreeSet<TemplateNonce>,
+    held: BTreeSet<(TemplateNonce, u64)>,
     children: BTreeMap<TransactionId, Hash64>,
 }
 
@@ -19,13 +20,25 @@ impl SplitOrders {
     // two cache pages bound the first set; selected mass bounds the
     // second. Neither transactions nor credentials are retained.
     pub(super) fn deferred(&mut self, tx: &Transaction) {
-        if let Some(key) = template_nonce_hint(tx) {
-            self.held.insert(key);
+        if let Some((key, Some(period))) = template_nonce_period_hint(tx) {
+            self.held.insert((key, period));
         }
     }
 
     pub(super) fn kept_on_refill(&mut self, tx: &Transaction) {
-        if !self.held.is_empty() && template_nonce_hint(tx).and_then(TemplateNonce::previous).is_some_and(|k| self.held.contains(&k)) {
+        if self.held.is_empty() {
+            return;
+        }
+        let Some((key, period)) = template_nonce_period_hint(tx) else { return };
+        let Some(previous) = key.previous() else { return };
+        // A parent from another auction or across the continuous cutover
+        // cannot advance this child's nonce. POSITION has no signed period:
+        // check the bounded key range without guessing the active phase.
+        let needs_parent = match period {
+            Some(period) => self.held.contains(&(previous, period)),
+            None => self.held.range((previous, 0)..=(previous, u64::MAX)).next().is_some(),
+        };
+        if needs_parent {
             self.children.insert(tx.id(), hashing::tx::hash(tx));
         }
     }
@@ -50,14 +63,21 @@ mod tests {
     };
 
     fn order(nonce: u64, key: u8) -> Transaction {
+        action(nonce, key, Side::Limit { buy: false, period: 0, tick: 1, lots: 1, max_fee: 1, expires_ms: 10000, nonce })
+    }
+
+    fn limit(nonce: u64, key: u8, period: u64) -> Transaction {
+        action(nonce, key, Side::Limit { buy: false, period, tick: 1, lots: 1, max_fee: 1, expires_ms: u64::MAX, nonce })
+    }
+
+    fn action(input_id: u64, key: u8, side: Side) -> Transaction {
         let mut script = vec![];
         for len in [MLDSA87_SIGNATURE_LEN + 1, MLDSA87_PUBKEY_LEN] {
             script.extend([0x4d, len as u8, (len >> 8) as u8]);
             script.resize(script.len() + len, key);
         }
         let h = Hash64::from_u64_word;
-        let input = TransactionInput::new(TransactionOutpoint::new(h(nonce), 0), script, 0, 1);
-        let side = Side::Limit { buy: false, period: 0, tick: 1, lots: 1, max_fee: 1, expires_ms: 10000, nonce };
+        let input = TransactionInput::new(TransactionOutpoint::new(h(input_id), 0), script, 0, 1);
         let payload = Order { genesis: h(1), model: h(2), bond: None, deadline: 100, side }.payload();
         Transaction::new(0, vec![input], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload)
     }
@@ -98,6 +118,64 @@ mod tests {
         factory.rebuild_orders = false;
         assert!(factory.deferred_exec_limits(tip, initial).is_empty());
         assert_eq!(factory.realtime_exec_deadline(), None);
+    }
+
+    #[test]
+    fn mismatched_auction_rounds_or_phases_do_not_rebuild_a_refill() {
+        use kaspa_consensus_core::palw_model_market_v1::moe3::auction::listing::ROUNDS;
+        use kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::{CONTINUOUS, ROUND_BASE};
+        let last = ROUND_BASE + u64::from(ROUNDS) - 1;
+        let target = Hash64::from_u64_word(27);
+        for (held, period) in [(0, 1), (last - 1, last), (last, CONTINUOUS), (CONTINUOUS, last)] {
+            let mut split = SplitOrders::default();
+            split.deferred(&limit(4, 1, held));
+            let child = limit(5, 1, period);
+            split.kept_on_refill(&child);
+            assert!(!split.retry(&[child], false, 1, 5));
+            if period == last {
+                for side in [
+                    Side::Cancel { period, target, nonce: 5 },
+                    Side::Replace { target, buy: false, period, tick: 1, lots: 1, max_fee: 1, expires_ms: u64::MAX, nonce: 5 },
+                ] {
+                    let op = action(8, 1, side);
+                    split.kept_on_refill(&op);
+                    assert!(!split.retry(std::slice::from_ref(&op), false, 1, 5));
+                    let mut matching = SplitOrders::default();
+                    matching.deferred(&limit(4, 1, period));
+                    matching.kept_on_refill(&op);
+                    assert!(matching.retry(&[op], false, 1, 5));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn competing_phases_do_not_overwrite_each_other_or_block_position_dependencies() {
+        use kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::{CONTINUOUS, ROUND_BASE};
+        for periods in [[ROUND_BASE, CONTINUOUS], [CONTINUOUS, ROUND_BASE]] {
+            let mut split = SplitOrders::default();
+            for period in periods {
+                // Independent inputs, same signer and nonce.
+                split.deferred(&action(
+                    period,
+                    1,
+                    Side::Limit { buy: false, period, tick: 1, lots: 1, max_fee: 1, expires_ms: u64::MAX, nonce: 4 },
+                ));
+            }
+            for period in periods {
+                let child = limit(5, 1, period);
+                split.kept_on_refill(&child);
+                assert!(split.retry(&[child], false, 1, 5));
+            }
+            let cancel = action(6, 1, Side::Cancel { period: CONTINUOUS, target: Hash64::from_u64_word(8), nonce: 5 });
+            split.kept_on_refill(&cancel);
+            assert!(!split.retry(&[cancel], false, 1, 5));
+            for key in [1, 2] {
+                let transfer = action(7, key, Side::Transfer { recipient: Hash64::from_u64_word(10), atoms: 1, nonce: 5 });
+                split.kept_on_refill(&transfer);
+                assert_eq!(split.retry(&[transfer], false, 1, 5), key == 1);
+            }
+        }
     }
 
     #[test]
