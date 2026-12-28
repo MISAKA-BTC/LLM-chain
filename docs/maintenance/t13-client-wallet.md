@@ -1,5 +1,9 @@
 # T13 Wallet・WASM・モデル表示の担当記録　clients43・clients50
 
+## 2026-12-28　Codex③　clients75
+
+Wallet・WASMの共通読取りで、容量設定、開設DAA、抽選待ちと部分支払を区別。支出権限の追加なし。 LLMarket 667732ccba、Studio 724d99c。[実装・回帰と再開](t13-client-selected-envelope.md)。型検査と実行は別担当。
+
 ## 2026-12-28　Codex③　clients74
 
 Falcon原本と手数料の認可見積もり、交代前資産、P2の署名前出力を確認。内部呼出しや独立復旧を保証しない。 LLMarket 06fb2c9d8c、Studio 6f77a61。[変更・回帰・再開手順と残件](t13-client-intent-escrow.md)。型検査・ビルド・実測は別担当。

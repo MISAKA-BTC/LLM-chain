@@ -209,6 +209,21 @@ fn active_book(
     Ok(active)
 }
 
+// The public history reader can be available before the new-order cut.
+// Check both clocks on each read, including the read after funding.
+fn listing_version_matches(market: &serde_json::Value, selected: bool, candidate: bool) -> bool {
+    use kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::{internal_period, period_v7};
+    let Some(period) = market["signedPeriod"].as_str().and_then(|s| s.parse::<u64>().ok().filter(|n| n.to_string() == s))
+    else { return false };
+    if period_v7(period) {
+        selected && candidate && market["marketRules"] == "T13-MARKET-1"
+            && market["waitingForDraw"] == false && market["auctionControl"]["waiting"] == false
+    } else {
+        internal_period(false, period).is_some() && market.get("marketRules").is_none()
+            && market.get("waitingForDraw").is_none() && market.get("auctionControl").is_none()
+    }
+}
+
 async fn selected_listing(node: &NodeView, parent: Hash64, model: Hash64) -> Result<SelectedListing, CliError> {
     let reply = node.client.get_palw_fence_schedule(GetPalwFenceScheduleRequest {
         view: LISTING_VIEW.into(), key: format!("{parent}/{model}"),
@@ -221,6 +236,7 @@ async fn selected_listing(node: &NodeView, parent: Hash64, model: Hash64) -> Res
     if quote.selected != parent || quote.params_id != node.params.consensus_params_id()
         || quote.daa != reply.now_daa || quote.daa > node.virtual_daa
         || quote.market["model"] != serde_json::json!(model)
+        || !listing_version_matches(&quote.market, node.params.t13_market_1_at(quote.daa), node.params.t13_market_1_at(node.virtual_daa))
         || book.and_then(|p| p.listing).is_none()
         || book != active_book(&node.params, node.virtual_daa)?
     {
@@ -640,6 +656,25 @@ mod tests {
             assert!(active_book(&p, 10).is_err());
             assert!(active_book(&p, 11).is_err());
         }
+    }
+
+    #[test]
+    fn signing_preserves_legacy_periods_and_requires_the_selected_and_candidate_v7_cut() {
+        use kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::{ROUND_BASE, MARKET_1_ROUND_BASE, MARKET_1_CONTINUOUS};
+        let mut m = serde_json::json!({"signedPeriod":ROUND_BASE.to_string()});
+        assert!(listing_version_matches(&m, false, false));
+        m["marketRules"] = serde_json::json!("T13-MARKET-1");
+        m["waitingForDraw"] = serde_json::json!(false);
+        m["auctionControl"] = serde_json::json!({"waiting":false});
+        assert!(!listing_version_matches(&m, true, true));
+        for period in [MARKET_1_ROUND_BASE, MARKET_1_ROUND_BASE + 39, MARKET_1_CONTINUOUS] {
+            m["signedPeriod"] = serde_json::json!(period.to_string());
+            assert!(listing_version_matches(&m, true, true));
+            assert!(!listing_version_matches(&m, false, true));
+            assert!(!listing_version_matches(&m, true, false));
+        }
+        m["auctionControl"]["waiting"] = serde_json::json!(true);
+        assert!(!listing_version_matches(&m, true, true));
     }
 
     #[test]
