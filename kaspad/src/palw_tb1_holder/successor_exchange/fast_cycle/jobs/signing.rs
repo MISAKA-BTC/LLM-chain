@@ -153,7 +153,63 @@ pub(super) fn can_resume(root: &Path, template: Hash64, ordinal: u64) -> io::Res
     Ok(resumable)
 }
 
+// Original inputs are unique in a verified template. Search only the
+// claimed cycle and verify the complete frozen trial before using its slot.
+fn original_ordinal(
+    inputs: &[TransactionOutpoint],
+    first: u64,
+    end: u64,
+    slots: u64,
+    sequence: u64,
+    point: TransactionOutpoint,
+) -> io::Result<u64> {
+    let start = ordinal(first, end, slots, sequence, 0)?;
+    let after = start.checked_add(slots).ok_or_else(uncertain)?;
+    let range = usize::try_from(start).map_err(bad)?..usize::try_from(after).map_err(bad)?;
+    let index = inputs.get(range).ok_or_else(uncertain)?.iter().position(|p| *p == point).ok_or_else(uncertain)?;
+    start.checked_add(index as u64).ok_or_else(uncertain)
+}
+
 impl JobSource {
+    pub(in crate::palw_tb1_holder::successor_exchange::fast_cycle) fn check_job_send(
+        &self,
+        root: &Path,
+        authority: &authority::Authority,
+        params: &Params,
+        native: &dyn ConsensusApi,
+        tip: Hash64,
+        epoch: u64,
+        candidate_daa: u64,
+        payload: &[u8],
+    ) -> io::Result<()> {
+        // Identify the local grant first. This does not replace the
+        // selected bond owner and native verification in read_signed/ready.
+        let reward: [u8; 2592] = self.keys[1].verification_key.as_slice().try_into().map_err(bad)?;
+        let body = offer::decode_and_verify(payload, &self.profile, |_| Some(reward))?;
+        let ordinal = original_ordinal(
+            &self.terms.original_fee_inputs,
+            self.terms.first_sequence,
+            self.terms.end_sequence_exclusive,
+            self.terms.jobs_per_cycle,
+            body.cycle_sequence,
+            body.original_fee.input,
+        )?;
+        let trial = self.trials.get(&ordinal).ok_or_else(uncertain)?;
+        if self.pending.contains(&ordinal) || trial.offer != body || self.terms.worker_policy != authority.id() {
+            return Err(uncertain());
+        }
+        if candidate_daa.max(native.get_virtual_daa_score()) >= body.job.deadline_exclusive_daa {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        self.check_trial(trial)?;
+        authority.check_job_reservation(self.id, ordinal, body.cycle_sequence, &body.message()?)?;
+        let original = self.read_signed(root, native, params, tip, epoch, ordinal)?.ok_or(io::ErrorKind::WouldBlock)?;
+        if original.payload.as_slice() != payload {
+            return Err(uncertain());
+        }
+        resources::recheck(root, params, native, tip, epoch, authority.id(), trial)
+    }
+
     pub(super) fn sign_retained(
         &self,
         root: &Path,
@@ -211,6 +267,22 @@ mod tests {
 
     fn row(root: &Path, ordinal: u64) -> Record<'_> {
         Record { root, template: Hash64::from_u64_word(600), ordinal }
+    }
+
+    #[test]
+    fn reconnect_can_only_resolve_the_original_input_in_its_frozen_cycle() {
+        let inputs: Vec<_> = (0..6).map(|i| TransactionOutpoint::new(Hash64::from_u64_word(70), i)).collect();
+        for (i, &point) in inputs.iter().enumerate() {
+            let expected = 100 + i as u64 / 2;
+            assert_eq!(original_ordinal(&inputs, 100, 103, 2, expected, point).unwrap(), i as u64);
+            for other in [99, 100, 101, 102, 103] {
+                if other != expected {
+                    assert!(original_ordinal(&inputs, 100, 103, 2, other, point).is_err());
+                }
+            }
+        }
+        assert!(original_ordinal(&inputs[..5], 100, 103, 2, 102, inputs[4]).is_err());
+        assert!(original_ordinal(&inputs, 0, u64::MAX, 2, u64::MAX - 2, inputs[0]).is_err());
     }
 
     #[test]
