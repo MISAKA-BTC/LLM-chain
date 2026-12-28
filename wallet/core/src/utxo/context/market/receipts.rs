@@ -120,7 +120,8 @@ pub(super) async fn observe_order(
 }
 
 impl UtxoContext {
-    /// Retain a trusted local nextPaymentCheckpoint (or legacy nextCheckpoint)
+    /// Retain the original local cancellationCheckpoint from position-receipt,
+    /// a trusted nextPaymentCheckpoint or a legacy nextCheckpoint
     /// only after consuming the order comparison. The handle is immutable.
     pub async fn remember_moe3_order_update(
         &self, contract: &str, order: &str, replaced: Option<&str>, checkpoint: &str,

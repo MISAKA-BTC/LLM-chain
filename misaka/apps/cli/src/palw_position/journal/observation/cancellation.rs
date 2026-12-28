@@ -33,6 +33,10 @@ pub(super) fn attach(
         movement::authenticate_original(node, review, order, tx, daa)?;
     }
     result["signedCancellationRefund"] = link;
+    let at = decimal(&result["settlement"]["daa"])?;
+    let contract = misaka_palw_sdk::moe3_settlement::OrderContract::from_params(&node.params, at).map_err(error)?;
+    let pin = misaka_palw_sdk::moe3_settlement::OrderUpdate::cancellation_checkpoint(&contract, result).map_err(error)?;
+    result["cancellationCheckpoint"] = json!(pin);
     Ok(())
 }
 
@@ -141,6 +145,49 @@ mod tests {
             result["settlement"] = latest;
         }
         (order, selected, result)
+    }
+
+    #[test]
+    fn signed_cancellation_import_binds_the_verified_source_and_each_order_id() {
+        use kaspa_consensus_core::{Hash, network::{NetworkId, NetworkType}};
+        use misaka_palw_sdk::moe3_settlement::{OrderContract, OrderUpdate};
+        let network = NetworkId::new(NetworkType::Devnet);
+        let book = json!({"activation_daa":10,"max_step_ms":500,"lot_atoms":1,"max_tick":150,"max_orders":8,
+            "max_lots":50,"mdc":null,"listing":{"reference":100,"low":95,"high":105,"max_matches":4}});
+        let text = json!({"kind":"moe3-order-contract-v1","network":"devnet","genesis":h(1),
+            "consensusParamsId":Hash::from_u64_word(2),"consensusScheduleId":Hash::from_u64_word(3),"profileId":h(4),
+            "activationDaa":"10","bookJson":book.to_string(),"burnOnly":true}).to_string();
+        let contract = OrderContract::from_trusted_json(&text, network).unwrap();
+        for replace in [false, true] {
+            let (order, selected, mut result) = fixture(replace);
+            let (_, proof) = link(order, h(8), &stamp(), selected, &result).unwrap().unwrap();
+            result["signedCancellationRefund"] = proof;
+            result["selectedAcceptance"] = json!(selected);
+            result["txid"] = json!(stamp().txid);
+            result["signedHash"] = json!(stamp().signed_hash);
+            result["history"] = json!({"complete":true,"through":h(12)});
+            result["network"] = json!("devnet");
+            result["genesis"] = json!(h(1));
+            result["readOnly"] = json!(true);
+            result["resendAuthorized"] = json!(false);
+            let rules: Value = serde_json::from_str(&text).unwrap();
+            for slot in ["settlement","replacedSettlement"] {
+                if result[slot].is_null() { continue; }
+                for k in ["network","genesis","profileId","consensusParamsId","consensusScheduleId"] {
+                    result[slot][k] = rules[k].clone();
+                }
+            }
+            let pin = OrderUpdate::cancellation_checkpoint(&contract, &result).unwrap();
+            let expected = (if replace { stamp().txid } else { h(6) }).to_string();
+            let old = replace.then(|| h(6).to_string());
+            assert!(OrderUpdate::parse(network, &text, &expected, old.as_deref(), Some(&pin)).is_ok());
+            assert!(OrderUpdate::parse(network, &text, &h(20).to_string(), old.as_deref(), Some(&pin)).is_err());
+            for path in ["/selectedAcceptance/sourceIndex", "/signedHash", "/history/complete"] {
+                let mut changed = result.clone();
+                *changed.pointer_mut(path).unwrap() = Value::Null;
+                assert!(OrderUpdate::cancellation_checkpoint(&contract, &changed).is_err(), "{path}");
+            }
+        }
     }
 
     #[test]

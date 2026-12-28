@@ -5,6 +5,7 @@ use kaspa_consensus_core::{
     palw_market_observation_v1::{Anchor, OrderContract, SETTLEMENT_VIEW, check_order_result, valid_query},
 };
 use serde_json::Value;
+mod cancellation;
 mod credits;
 pub use credits::{CreditHistory, compare_order_credits};
 
@@ -262,6 +263,7 @@ pub struct OrderUpdate {
     replaced: Option<Hash64>,
     saved: Option<kaspa_consensus_core::palw_market_observation_v1::OrderCheckpoint>,
     prior_credits: Option<CreditHistory>,
+    cancellation: Option<cancellation::Link>,
 }
 
 impl OrderUpdate {
@@ -283,14 +285,22 @@ impl OrderUpdate {
             return Err(invalid("replacement repeats its original order"));
         }
         let contract = OrderContract::from_trusted_json(contract, network).map_err(invalid)?;
-        let (saved, prior_credits) = if let Some(raw) = saved {
+        let (link, inner) = if let Some(raw) = saved.filter(|v| v.starts_with(cancellation::PREFIX)) {
+            let (link, cursor) = cancellation::Link::open(raw, &contract, order, replaced).map_err(invalid)?;
+            (Some(link), cursor)
+        } else {
+            (None, None)
+        };
+        // Decode the inner cursor with the existing, non-recursive parser.
+        let cursor = if link.is_some() { inner.as_deref() } else { saved };
+        let (saved, prior_credits) = if let Some(raw) = cursor {
             let (point, credits) = credits::decode(raw).map_err(invalid)?;
             point.check_scope(&contract, order, replaced).map_err(invalid)?;
             (Some(point), credits)
         } else {
             (None, None)
         };
-        Ok(Self { contract, order, replaced, saved, prior_credits })
+        Ok(Self { contract, order, replaced, saved, prior_credits, cancellation: link })
     }
 
     /// Call both reads at the same selected tip. Network errors retain the
@@ -333,8 +343,12 @@ impl OrderUpdate {
         &self, client:&(impl crate::api::rpc::RpcApi + ?Sized), tip:Hash64,
     )->crate::RpcResult<String>{
         let before=Publication::read(client,tip).await?;
+        let cut = if self.cancellation.is_some() {
+            let genesis = parse_id(&before.genesis).ok_or_else(|| moved(tip))?;
+            Some(crate::market_position::PositionPublication::read(client, before.network, genesis, tip).await?)
+        } else { None };
         let (primary,old)=self.read_pair(client,tip).await?;
-        let mut result:Value=serde_json::from_str(&self.finish(tip,primary.clone(),old.clone())?).map_err(|_|moved(tip))?;
+        let mut result:Value=serde_json::from_str(&self.finish_orders(tip,primary.clone(),old.clone())?).map_err(|_|moved(tip))?;
         let mut observed=false;
         for (name,cash,doc) in [("orderRefund","orderPayments",primary.as_ref()),("replacedOrderRefund","replacedOrderPayments",old.as_ref())] {
             let Some(doc)=doc else {continue};
@@ -344,11 +358,30 @@ impl OrderUpdate {
             let trades=crate::market_action::trade_payments(client,tip,doc,&before,&self.contract).await?;
             if !trades.is_null() {observed=true; result[cash]=trades;}
         }
-        if observed && self.read_pair(client,tip).await? != (primary,old)
-            || Publication::read(client,tip).await?!=before || client.get_sink().await?.sink!=tip {
+        if observed && self.read_pair(client,tip).await? != (primary,old) {
+            return Err(moved(tip));
+        }
+        let mut publication_known = false;
+        if let Some(cut) = cut {
+            let doc = &result["settlement"];
+            publication_known = before.epoch.is_some() && cut.virtual_generation().is_some() && doc["generation"].is_string();
+            let genesis = parse_id(&before.genesis).ok_or_else(|| moved(tip))?;
+            if cut.import_epoch() != before.epoch || cut.selected_daa().is_some_and(|n| doc["daa"] != n.to_string())
+                || cut.virtual_generation().is_some_and(|n| doc.get("generation").is_some_and(|v| v != &serde_json::json!(n.to_string())))
+                || cut != crate::market_position::PositionPublication::read(client, before.network, genesis, tip).await?
+            {
+                return Err(moved(tip));
+            }
+        }
+        if Publication::read(client,tip).await?!=before || client.get_sink().await?.sink!=tip {
             return Err(moved(tip))
         }
-        credits::attach(&mut result,self.prior_credits.as_ref(),before.epoch).map_err(|why|{
+        credits::attach(&mut result,self.prior_credits.as_ref(),before.epoch).and_then(|()| {
+            if let Some(link) = &self.cancellation {
+                link.attach(&self.contract, &mut result, publication_known)?;
+            }
+            Ok(())
+        }).map_err(|why|{
             use crate::error::{DiagnosticCode, RetryClass, RpcDiagnostic, RpcError};
             let mut d=RpcDiagnostic::new(DiagnosticCode::Corrupt, RetryClass::AfterRecovery, why.into());
             d.parent=Some(tip);
@@ -358,6 +391,16 @@ impl OrderUpdate {
     }
 
     pub fn finish(&self, tip: Hash64, primary: Option<Value>, old: Option<Value>) -> Result<String, crate::error::RpcError> {
+        let raw = self.finish_orders(tip, primary, old)?;
+        let Some(link) = &self.cancellation else { return Ok(raw) };
+        // A settlement-only read has no current allocation evidence. Keep
+        // the trusted pin on its cursor but never publish a current match.
+        let mut result = serde_json::from_str(&raw).map_err(|_| moved(tip))?;
+        link.attach(&self.contract, &mut result, false).map_err(|_| moved(tip))?;
+        Ok(result.to_string())
+    }
+
+    fn finish_orders(&self, tip: Hash64, primary: Option<Value>, old: Option<Value>) -> Result<String, crate::error::RpcError> {
         use crate::error::{DiagnosticCode, RetryClass, RpcDiagnostic, RpcError};
         let invalid = |why: &str| {
             let mut d = RpcDiagnostic::new(DiagnosticCode::Corrupt, RetryClass::AfterRecovery, why.into());

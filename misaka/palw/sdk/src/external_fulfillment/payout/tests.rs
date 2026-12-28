@@ -375,9 +375,13 @@ fn interrupted_payout_signing_stays_inspectable_and_never_begins_twice() {
         Err(io::ErrorKind::Interrupted.into())
     }, |_, _| panic!("no escrow")).is_err());
     drop(journal);
-    let scan = Journal::reservation_inventory(&dir).unwrap();
+    let mut scan = Journal::reservation_inventory(&dir).unwrap();
     assert_eq!(scan.policy, policy);
     assert_eq!(scan.rows, vec![(plan, [Stage::Intent, Stage::Absent])]);
+    scan.rows.clear();
+    assert_eq!(scan.attempts().collect::<Vec<_>>(), vec![(plan, AttemptEvidence {
+        stages: [Stage::Intent, Stage::Absent], intent_ids: [Some(intent.tx.id()), None],
+    })]);
     drop(scan);
     let mut journal = Journal::existing(&dir, policy, plan.request.id().unwrap()).unwrap();
     assert!(matches!(journal.dispatch_guarded(intent, None, &key, 120, |_, _| panic!("repeat signature"),

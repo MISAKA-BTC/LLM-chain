@@ -210,8 +210,8 @@ impl UtxoContext {
         self.inner().observe_moe3_position(&genesis,&model,&owner,spender.as_deref(),bond.as_deref()).await
     }
 
-    /// Store a trusted local nextPaymentCheckpoint or legacy nextCheckpoint after
-    /// accepting both results. Retain the returned handle with the independent IDs.
+    /// Store a trusted local cancellationCheckpoint or an accepted order or
+    /// payment checkpoint. Retain the returned handle with the independent IDs.
     #[wasm_bindgen(js_name = rememberMoe3OrderUpdate)]
     pub async fn remember_moe3_order_update(
         &self, contract: String, order: String, replaced: Option<String>, checkpoint: String,
@@ -219,8 +219,11 @@ impl UtxoContext {
         self.inner().remember_moe3_order_update(&contract, &order, replaced.as_deref(), &checkpoint).await
     }
 
-    /// Supply the local checkpoint or its wallet handle. Preserve the previous
-    /// one on null, cancellation or error. No amount is imported as a balance.
+    /// Supply the local cancellationCheckpoint from position-receipt, a subsequent
+    /// order checkpoint or a saved handle. For a replacement use both IDs.
+    /// A matched signedCancellationRefund links an obligation, not a second credit.
+    /// Preserve the previous handle on null, cancellation or error.
+    /// No amount is imported as a balance.
     #[wasm_bindgen(js_name = observeMoe3OrderUpdate)]
     pub async fn observe_moe3_order_update(&self,contract:String,order:String,replaced:Option<String>,checkpoint:Option<String>) -> Result<String> {
         self.inner().observe_moe3_order_update(&contract,&order,replaced.as_deref(),checkpoint.as_deref()).await

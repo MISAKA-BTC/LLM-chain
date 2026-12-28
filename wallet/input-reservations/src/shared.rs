@@ -385,7 +385,8 @@ pub fn enroll_with_journals(
     account_slots: impl FnOnce(&Path) -> io::Result<Vec<AccountSlot>>,
     payout_holds: impl Fn(&Path, &[PathBuf]) -> io::Result<Vec<RequiredHold>>,
 ) -> io::Result<bool> {
-    enroll_inner(root, path, book, slot, wallet_directories, payout_journals, account_slots, payout_holds, &[], |_| Ok(vec![]), false)
+    enroll_inner(root, path, book, slot, wallet_directories, payout_journals, account_slots,
+        |home, paths, _| payout_holds(home, paths), &[], |_| Ok(vec![]), false)
 }
 
 /// Freeze every declared resident journal under the same exclusive home
@@ -398,6 +399,23 @@ pub fn enroll_with_residents(
     resident_directories: &[PathBuf],
     resident_scan: impl Fn(&[PathBuf]) -> io::Result<Vec<ResidentInventory>>,
 ) -> io::Result<bool> {
+    enroll_with_consumption_checks(root, path, book, slot, wallet_directories, payout_journals, account_slots,
+        |home, paths, _| payout_holds(home, paths), resident_directories, resident_scan)
+}
+
+/// Read optional, pre-upgrade consumption markers from the authoritative
+/// inventory without opening a second handle to either locked book. The
+/// callback returns exact holds for all present markers. Their owner and
+/// complete key sets are checked here, including the member namespace
+/// after handoff. A negative lookup never grants an operation.
+pub fn enroll_with_consumption_checks(
+    root: &Path, path: &Path, book: Hash64, slot: u8,
+    wallet_directories: &[PathBuf], payout_journals: &[PathBuf],
+    account_slots: impl FnOnce(&Path) -> io::Result<Vec<AccountSlot>>,
+    payout_holds: impl Fn(&Path, &[PathBuf], &dyn Fn(Hash64) -> io::Result<bool>) -> io::Result<Vec<RequiredHold>>,
+    resident_directories: &[PathBuf],
+    resident_scan: impl Fn(&[PathBuf]) -> io::Result<Vec<ResidentInventory>>,
+) -> io::Result<bool> {
     enroll_inner(root, path, book, slot, wallet_directories, payout_journals, account_slots, payout_holds,
         resident_directories, resident_scan, true)
 }
@@ -406,7 +424,7 @@ fn enroll_inner(
     root: &Path, path: &Path, book: Hash64, slot: u8,
     wallet_directories: &[PathBuf], payout_journals: &[PathBuf],
     account_slots: impl FnOnce(&Path) -> io::Result<Vec<AccountSlot>>,
-    payout_holds: impl Fn(&Path, &[PathBuf]) -> io::Result<Vec<RequiredHold>>,
+    payout_holds: impl Fn(&Path, &[PathBuf], &dyn Fn(Hash64) -> io::Result<bool>) -> io::Result<Vec<RequiredHold>>,
     resident_directories: &[PathBuf],
     resident_scan: impl Fn(&[PathBuf]) -> io::Result<Vec<ResidentInventory>>,
     upgrade: bool,
@@ -459,7 +477,9 @@ fn enroll_inner(
     // including those in storage roots supplied on the command line.
     let verify_payouts = |journals: &[PathBuf], shared_member: Option<Hash64>| -> io::Result<()> {
         let mut seen = BTreeSet::new();
-        for hold in payout_holds(root.parent().ok_or_else(invalid)?, journals)? {
+        let source = if shared_member.is_some() { path.as_path() } else { root };
+        let occupied = |key: Hash64| occupied_at(source, &key.as_bytes());
+        for hold in payout_holds(root.parent().ok_or_else(invalid)?, journals, &occupied)? {
             if hold.keys.iter().any(|key| !seen.insert(*key)) {
                 return Err(invalid());
             }

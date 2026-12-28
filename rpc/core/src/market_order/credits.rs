@@ -37,7 +37,7 @@ impl Credit {
 #[serde(transparent)]
 pub struct CreditHistory(Vec<Credit>);
 
-fn fingerprint(domain: &[u8], data: impl Serialize) -> Check<Hash64> {
+pub(super) fn fingerprint(domain: &[u8], data: impl Serialize) -> Check<Hash64> {
     Ok(kaspa_hashes::blake2b_512_keyed(domain, &serde_json::to_vec(&data).map_err(|_| BAD)?))
 }
 fn hash(value: &Value) -> Check<Hash64> {

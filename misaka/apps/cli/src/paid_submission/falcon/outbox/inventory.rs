@@ -219,7 +219,7 @@ mod tests {
     fn resident_join_cannot_reuse_a_falcon_fee_and_rechecks_both_on_resume() {
         use crate::paid_submission::grant_book::shared::enrollment_holds;
         use misaka_input_reservations::shared::{
-            ResidentInventory, ResidentStatus, enroll, enroll_with_residents, resident_guard, resident_hold, resident_status,
+            ResidentInventory, ResidentStatus, enroll, enroll_with_consumption_checks, resident_guard, resident_hold, resident_status,
         };
         let h = Hash64::from_u64_word;
         let temp = tempfile::tempdir().unwrap();
@@ -233,11 +233,11 @@ mod tests {
         let ledger = journal(&home, Some(fee));
         assert!(ledger.retain_at(&root, || Err(error("result unknown"))).is_err());
         let genesis = ledger.intent.genesis;
-        let holds = enrollment_holds(&home, &[]).unwrap();
+        let holds = enrollment_holds(&home, &[], &|_| Ok(false)).unwrap();
         assert_eq!(holds.len(), 2);
         let group = |point| resident_hold(genesis, h(52), 0, h(53), &[(point, h(54), h(55))]).unwrap();
         let join = |point| {
-            enroll_with_residents(
+            enroll_with_consumption_checks(
                 &root, &common, book, 0, &[], &[], |home| Ok(account_slots(home).unwrap()), enrollment_holds,
                 std::slice::from_ref(&holder),
                 |dirs| Ok(vec![ResidentInventory { root: dirs[0].clone(), genesis, policy: h(52), groups: vec![group(point)] }]),

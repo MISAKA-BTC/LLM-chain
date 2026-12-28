@@ -6,6 +6,9 @@ use crate::paid_submission::{grant_inventory::client_hold, signing_journal::priv
 use misaka_input_reservations::{Mode, shared::RequiredHold};
 use std::{collections::{BTreeMap, BTreeSet}, io, os::unix::fs::PermissionsExt};
 
+mod escrow;
+use escrow::Source;
+
 const CATALOG: &str = ".misaka-payout-holds-v1";
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
@@ -118,17 +121,30 @@ pub(in crate::market_payout) fn protect_legacy(
     }
     let mut pending = Vec::new();
     let mut modern = Vec::new();
+    let mut interrupted = Vec::new();
     let mut empty = Vec::new();
-    for &(plan, stages) in &scan.rows {
+    for (plan, evidence) in scan.attempts() {
+        let stages = evidence.stages;
         let request = plan.request.id().map_err(error)?;
         if selected.is_some_and(|id| request != id) {
             continue;
         }
         let route = original_route(&dir, request, stages)?;
-        check_consumed_at(&root, request, route, stages)?;
-        if selected.is_none() && (route.is_some() || stages == [Stage::Absent; 2]) {
+        check_consumed_at(&root, request, route, evidence)?;
+        if selected.is_none() && (route.is_some() || stages == [Stage::Absent; 2])
+            || route.is_some() && stages[0] == Stage::Intent
+        {
             let prior = read::<Entry>(&home.join(CATALOG).join(format!("{request}.json")), 16 << 10)?;
-            let rows = holds(&dir, plan, stages, route, prior.as_ref())?;
+            let rows = holds(&dir, plan, evidence, route, prior.as_ref(), true)?;
+            if let Some(route) = route && stages[0] == Stage::Intent {
+                let binding = digest(&route)?;
+                if prior.is_none() {
+                    return Err(error("restore the original modern payout catalog before protecting the escrow"));
+                }
+                let source = intent_source(&dir, plan, evidence, binding)?;
+                source.recorded()?;
+                interrupted.push((request, binding, source));
+            }
             if rows.is_empty() {
                 empty.push(request);
             } else {
@@ -142,13 +158,34 @@ pub(in crate::market_payout) fn protect_legacy(
         let (entry, hold, escrow) = legacy(&dir, plan, stages)?;
         entry.check(&entry.path(&home))?;
         entry.check(&legacy_path(&dir, request))?;
-        pending.push((entry, hold, escrow));
+        let source = if stages[0] == Stage::Intent {
+            let original = intent_source(&dir, plan, evidence, entry.binding)?;
+            original.recorded()?;
+            Some(original)
+        } else {
+            Source::absent(&dir, request)?;
+            None
+        };
+        pending.push((entry, hold, escrow, source));
     }
     let mut requests = Vec::new();
-    for (entry, hold, escrow) in pending {
+    let mut protected_intents = Vec::new();
+    for (request, binding, source) in interrupted {
+        let replay = source.reserve(&root, true)?;
+        let item = serde_json::json!({"requestId":request,"binding":binding,"fundingInputsHeld":3,"nonceHeld":true,
+            "escrowHeld":source.point,"verifiedPriorProtection":replay,"registeredForEnrollment":true,
+            "resendAuthorized":false,"paymentConfirmed":null,"externalFulfillment":null});
+        if selected.is_some() { return Ok(item); }
+        protected_intents.push(item);
+    }
+    for (entry, hold, mut escrow, source) in pending {
         let replay = protect(&home, &root, &entry, &hold).map_err(|e| error(format!(
             "payout {} protection incomplete; keep all prior holds and reconcile the same journal: {}", entry.request, e.msg
         )))?;
+        let replay = if let Some(source) = source {
+            escrow = Some(source.point);
+            source.reserve(&root, true)? && replay
+        } else { replay };
         let result = serde_json::json!({"requestId":entry.request,"binding":entry.binding,"fundingInputsHeld":3,"nonceHeld":true,
             "escrowHeld":escrow,"verifiedPriorProtection":replay,"registeredForEnrollment":true,
             "resendAuthorized":false,"paymentConfirmed":null,"externalFulfillment":null});
@@ -161,7 +198,7 @@ pub(in crate::market_payout) fn protect_legacy(
         return Err(error("missing matching original payout request"));
     }
     Ok(serde_json::json!({"kind":"payout-input-protection-v1","genesis":policy.genesis,"policy":policy.id(),
-        "requests":requests,"modernHoldsVerified":modern,"noOriginalIntent":empty,"newSignatures":0,
+        "requests":requests,"modernHoldsVerified":modern,"protectedLockIntents":protected_intents,"noOriginalIntent":empty,"newSignatures":0,
         "resendAuthorized":false,"paymentConfirmed":null,"externalFulfillment":null}))
 }
 
@@ -219,37 +256,72 @@ impl Boundary {
     }
 }
 
-fn check_consumed_at(root: &Path, request: Hash64, route: Option<Route>, stages: [Stage;2]) -> CliResult {
-    for (payout, stage) in [false, true].into_iter().zip(stages) {
+// Both ordinary inspection and enrollment use the same state transition
+// rules. The latter probes the locked source and lets the enrolling book
+// verify each owner in its original member namespace before any migration.
+fn consumption_holds(
+    request: Hash64, route: Option<Route>, evidence: AttemptEvidence,
+    occupied: &dyn Fn(Hash64) -> io::Result<bool>,
+) -> Result<Vec<RequiredHold>, CliError> {
+    let mut holds = Vec::new();
+    for (payout, stage) in [false, true].into_iter().zip(evidence.stages) {
         for boundary in [Boundary::Signing, Boundary::Dispatch] {
             let key = boundary.key(request, payout)?;
-            if !misaka_input_reservations::shared::occupied_read_only(root, &key.as_bytes()).map_err(error)? {
-                continue; // Pre-upgrade evidence remains subject to normal journal checks.
+            if !occupied(key).map_err(error)? {
+                continue; // No negative inference for pre-upgrade journals.
             }
-            let route = route.ok_or_else(|| error("payout reservation lost its original route"))?;
+            let route = route.filter(|r| r.request == request).ok_or_else(|| error("payout reservation lost its original route"))?;
             let original = match (boundary, stage) {
-                (Boundary::Signing, Stage::Intent) => continue, // no grant for another signature
-                (Boundary::Signing, Stage::Signed { id, .. }) => id,
+                (Boundary::Signing, Stage::Intent | Stage::Signed { .. }) => evidence.intent_ids[usize::from(payout)]
+                    .ok_or_else(|| error("missing payout signing intent"))?,
                 (Boundary::Dispatch, Stage::Signed { hash, handed_off:true, .. }) => hash,
                 _ => return Err(error("payout journal predates an existing signature or handoff; restore the original")),
             };
-            boundary.hold(route, payout, original)?.verify(root).map_err(error)?;
+            holds.push(boundary.hold(route, payout, original)?);
         }
+    }
+    Ok(holds)
+}
+
+fn check_consumed_at(root: &Path, request: Hash64, route: Option<Route>, evidence: AttemptEvidence) -> CliResult {
+    let occupied = |key: Hash64| misaka_input_reservations::shared::occupied_read_only(root, &key.as_bytes());
+    for hold in consumption_holds(request, route, evidence, &occupied)? {
+        hold.verify(root).map_err(error)?;
     }
     Ok(())
 }
 
 impl Guard {
     pub(in crate::market_payout) fn begin_signature(&self, payout: bool, id: Hash64) -> CliResult {
-        Boundary::Signing.consume(&misaka_input_reservations::root().map_err(error)?, self.route, payout, id)
+        let root = misaka_input_reservations::root().map_err(error)?;
+        if !payout {
+            if !self.check_modern()? || read::<Route>(&self.path("route"), 4096)? != Some(self.route) {
+                return Err(error("missing original payout registration"));
+            }
+            self.original_inputs(true)?;
+            self.source(id)?.reserve(&root, false)?;
+        }
+        Boundary::Signing.consume(&root, self.route, payout, id)
     }
 
     pub(super) fn consume_dispatch(&self, shot: Shot) -> CliResult {
         Boundary::Dispatch.consume(&misaka_input_reservations::root().map_err(error)?, self.route, shot.payout, shot.original)
     }
 
-    pub(super) fn check_consumed(&self, stages: [Stage; 2]) -> CliResult {
-        check_consumed_at(&misaka_input_reservations::root().map_err(error)?, self.route.request, Some(self.route), stages)
+    pub(super) fn check_consumed(&self, evidence: AttemptEvidence) -> CliResult {
+        let root = misaka_input_reservations::root().map_err(error)?;
+        check_consumed_at(&root, self.route.request, Some(self.route), evidence)?;
+        if let Some(id) = evidence.intent_ids[0] {
+            let source = self.source(id)?;
+            if source.recorded()? { source.hold.verify(&root).map_err(error)?; }
+        } else {
+            Source::absent(&self.dir, self.route.request)?;
+        }
+        Ok(())
+    }
+
+    fn source(&self, id: Hash64) -> Result<Source, CliError> {
+        Source::new(&self.dir, self.plan.request.genesis, self.route.request, digest(&self.route)?, id)
     }
 }
 
@@ -259,10 +331,16 @@ impl Guard {
             return Err(error("missing original payout registration"));
         }
         self.original_inputs(true)?;
-        let hold = client_hold(self.plan.request.genesis, &self.dir, "market-payout-escrow", self.route.request,
-            digest(&self.route)?, [TransactionOutpoint::new(lock, 0)])?;
-        prepare_escrow_at(&misaka_input_reservations::root().map_err(error)?, &self.path("escrow-intent"),
-            escrow_binding(self.route, lock, original)?, &hold)
+        let source = self.source(lock)?;
+        let root = misaka_input_reservations::root().map_err(error)?;
+        let path = self.path("escrow-intent");
+        let binding = escrow_binding(self.route, lock, original)?;
+        if source.recorded()? {
+            return source.attach_signed(&root, &path, binding);
+        }
+        // Signed journals from before pre-signature protection keep their
+        // original two-step escrow preparation and recovery rules.
+        prepare_escrow_at(&root, &path, binding, &source.hold)
     }
 
     pub(super) fn finish_escrow(&self, lock: Hash64, original: Hash64) -> CliResult {
@@ -305,13 +383,23 @@ pub(super) fn pending_escrow(dir: &Path, request: Hash64, stages: [Stage; 2], ro
     Ok(pending.is_some())
 }
 
-fn holds(dir: &Path, plan: Plan, stages: [Stage; 2], route: Option<Route>, prior: Option<&Entry>)
+fn intent_source(dir: &Path, plan: Plan, evidence: AttemptEvidence, binding: Hash64) -> Result<Source, CliError> {
+    if evidence.stages != [Stage::Intent, Stage::Absent] || evidence.intent_ids[1].is_some() {
+        return Err(error("expected a single interrupted lock intent"));
+    }
+    let id = evidence.intent_ids[0].ok_or_else(|| error("missing original escrow intent"))?;
+    Source::new(dir, plan.request.genesis, plan.request.id().map_err(error)?, binding, id)
+}
+
+fn holds(dir: &Path, plan: Plan, evidence: AttemptEvidence, route: Option<Route>, prior: Option<&Entry>, protecting: bool)
     -> Result<Vec<RequiredHold>, CliError>
 {
+    let stages = evidence.stages;
     let req = plan.request;
     let request = req.id().map_err(error)?;
     let seal = legacy_path(dir, request);
-    let pending = pending_escrow(dir, request, stages, route)?;
+    pending_escrow(dir, request, stages, route)?;
+    if stages[0] == Stage::Absent { Source::absent(dir, request)?; }
     let valid = |entry: &Entry| -> CliResult {
         if prior.is_some_and(|old| old != entry) {
             return Err(error("payout catalog disagrees with original journal"));
@@ -327,6 +415,12 @@ fn holds(dir: &Path, plan: Plan, stages: [Stage; 2], route: Option<Route>, prior
         if !entry.check(&seal)? {
             return Err(error("legacy payout protection incomplete; run market-payout protect-inputs on the original home"));
         }
+        if stages[0] == Stage::Intent {
+            let source = intent_source(dir, plan, evidence, entry.binding)?;
+            source.require()?;
+            return Ok(vec![hold, source.hold]);
+        }
+        Source::absent(dir, request)?;
         return Ok(vec![hold]);
     };
     if route.version != 1 || route.request != request || route.readers == Hash64::default()
@@ -339,20 +433,30 @@ fn holds(dir: &Path, plan: Plan, stages: [Stage; 2], route: Option<Route>, prior
     valid(&Entry::new(dir, request, binding, false))?;
     let nonce = digest(&("payout-nonce-v1", req.owner, req.policy, req.nonce))?;
     let mut rows = vec![client_hold(req.genesis, dir, "market-payout", nonce, binding, plan.funding.map(|f| f.point))?];
-    if let Stage::Signed { id, handed_off, .. } = stages[0] && (handed_off || pending) {
-        rows.push(client_hold(req.genesis, dir, "market-payout-escrow", request, binding, [TransactionOutpoint::new(id, 0)])?);
+    match stages[0] {
+        Stage::Intent if !protecting => {
+            let source = intent_source(dir, plan, evidence, binding)?;
+            source.require()?;
+            rows.push(source.hold);
+        }
+        Stage::Signed { id, .. } => {
+            let source = Source::new(dir, req.genesis, request, binding, id)?;
+            source.recorded()?; // Older signed locks can predate this witness.
+            rows.push(source.hold);
+        }
+        _ => {}
     }
     Ok(rows)
 }
 
-pub(super) fn observation(dir: &Path, plan: Plan, stages: [Stage; 2], route: Option<Route>) -> Result<(serde_json::Value, bool), CliError> {
+pub(super) fn observation(dir: &Path, plan: Plan, evidence: AttemptEvidence, route: Option<Route>) -> Result<(serde_json::Value, bool), CliError> {
     let request = plan.request.id().map_err(error)?;
     let prior = read::<Entry>(&home()?.join(CATALOG).join(format!("{request}.json")), 16 << 10)?;
     let root = misaka_input_reservations::root().map_err(error)?;
     let known = prior.is_some();
-    let consumed = check_consumed_at(&root, request, route, stages);
-    let consistent = consumed.is_ok();
-    let checked = consumed.and_then(|_| holds(dir, plan, stages, route, prior.as_ref()));
+    let consumed = check_consumed_at(&root, request, route, evidence);
+    let consistent = consumed.is_ok() && (evidence.stages[0] != Stage::Absent || Source::absent(dir, request).is_ok());
+    let checked = consumed.and_then(|_| holds(dir, plan, evidence, route, prior.as_ref(), false));
     let (state, registered) = match checked {
         Ok(rows) if rows.is_empty() => ("noOriginalIntent", Some(false)),
         Ok(rows) if rows.iter().all(|row| row.verify(&root).is_ok()) => ("originalHoldsVerified", Some(known)),
@@ -360,8 +464,14 @@ pub(super) fn observation(dir: &Path, plan: Plan, stages: [Stage; 2], route: Opt
         Err(_) if route.is_none() && !known => ("verifyLegacyProtection", Some(false)),
         Err(_) => ("restoreOriginalCatalogOrRoute", None),
     };
-    Ok((serde_json::json!({"state":state,"registeredForEnrollment":registered,
-        "originalHoldsVerified":(state == "originalHoldsVerified").then_some(true),"resendAuthorized":false}), consistent))
+    let verified = (state == "originalHoldsVerified").then_some(true);
+    let mut review = serde_json::json!({"state":state,"registeredForEnrollment":registered,
+        "originalHoldsVerified":verified,"resendAuthorized":false});
+    if evidence.stages[0] == Stage::Intent {
+        let id = evidence.intent_ids[0].filter(|id| *id != Hash64::default()).ok_or_else(|| error("missing lock intent"))?;
+        review["lockIntentEscrow"] = serde_json::json!({"transactionId":id,"index":"0","held":verified,"resendAuthorized":false});
+    }
+    Ok((review, consistent))
 }
 
 fn registrations(home: &Path) -> Result<BTreeMap<(PathBuf, Hash64), Entry>, CliError> {
@@ -430,7 +540,7 @@ fn original_route(dir: &Path, request: Hash64, stages: [Stage; 2]) -> Result<Opt
     Ok(route)
 }
 
-pub(crate) fn enrollment_holds(home: &Path, extra: &[PathBuf]) -> Result<Vec<RequiredHold>, CliError> {
+pub(crate) fn enrollment_holds(home: &Path, extra: &[PathBuf], occupied: &dyn Fn(Hash64) -> io::Result<bool>) -> Result<Vec<RequiredHold>, CliError> {
     let mut journals = BTreeSet::new();
     for dir in extra {
         let canonical = dir.canonicalize().map_err(error)?;
@@ -445,14 +555,16 @@ pub(crate) fn enrollment_holds(home: &Path, extra: &[PathBuf]) -> Result<Vec<Req
     for dir in journals {
         let scan = Journal::reservation_inventory(&dir).map_err(error)?;
         let mut requests = BTreeSet::new();
-        for &(plan, stages) in &scan.rows {
+        for (plan, evidence) in scan.attempts() {
+            let stages = evidence.stages;
             let request = plan.request.id().map_err(error)?;
             if !requests.insert(request) {
                 return Err(error("duplicate payout request"));
             }
             let prior = registered.remove(&(dir.clone(), request));
             let route = original_route(&dir, request, stages)?;
-            result.extend(holds(&dir, plan, stages, route, prior.as_ref())?);
+            result.extend(consumption_holds(request, route, evidence, occupied)?);
+            result.extend(holds(&dir, plan, evidence, route, prior.as_ref(), false)?);
         }
         check_sidecars(&dir, &requests)?;
     }
@@ -475,10 +587,13 @@ mod tests {
         let route = Route { version:1, request:h(1), readers:h(2), funding:h(3) };
         let signed = Stage::Signed { id:h(4), hash:h(5), handed_off:false };
         let handed = Stage::Signed { id:h(4), hash:h(5), handed_off:true };
-        let observe = |root: &Path, stages| check_consumed_at(root, route.request, Some(route), stages);
+        let evidence = |stages| AttemptEvidence { stages, intent_ids:[Some(h(4)), Some(h(7))] };
+        let observe = |root: &Path, stages| check_consumed_at(root, route.request, Some(route), evidence(stages));
         Boundary::Signing.consume(&a, route, false, h(4)).unwrap();
         assert!(observe(&a, [Stage::Absent;2]).is_err());
         assert!(observe(&a, [Stage::Intent,Stage::Absent]).is_ok());
+        let changed = AttemptEvidence { stages:[Stage::Intent, Stage::Absent], intent_ids:[Some(h(8)),None] };
+        assert!(check_consumed_at(&a, route.request, Some(route), changed).is_err());
         assert!(observe(&a, [signed,Stage::Absent]).is_ok());
         Boundary::Dispatch.consume(&a, route, false, h(5)).unwrap();
         let header = shared::initialize(&common, 2).unwrap();
@@ -498,7 +613,77 @@ mod tests {
         assert!(observe(&a, [handed, Stage::Signed { id:h(7), hash:h(9), handed_off:true }]).is_err());
         assert!(observe(&a, [handed, Stage::Signed { id:h(7), hash:h(8), handed_off:false }]).is_err());
         assert!(observe(&a, [handed,Stage::Absent]).is_err());
-        assert!(check_consumed_at(&a, route.request, None, [handed,pay]).is_err());
+        assert!(check_consumed_at(&a, route.request, None, evidence([handed,pay])).is_err());
+    }
+
+    #[test]
+    fn enrollment_verifies_attempts_in_the_locked_home_then_the_shared_book() {
+        use misaka_input_reservations::shared;
+        let tmp = tempfile::tempdir().unwrap();
+        let [a,b,common] = ["a","b","shared"].map(|s|tmp.path().join(s));
+        let h = Hash64::from_u64_word;
+        let route = Route { version:1, request:h(1), readers:h(2), funding:h(3) };
+        let book = shared::initialize(&common, 2).unwrap().book;
+        let join = |evidence| shared::enroll_with_consumption_checks(
+            &a, &common, book, 0, &[], &[], |_| Ok(vec![]),
+            |_,_,occupied| consumption_holds(route.request, Some(route), evidence, occupied).map_err(|e| io::Error::other(e.msg)),
+            &[], |_| Ok(vec![]),
+        );
+        let mut view = AttemptEvidence { stages:[Stage::Absent;2], intent_ids:[None;2] };
+        Boundary::Signing.consume(&a, route, false, h(4)).unwrap();
+        assert!(join(view).is_err());
+        view.stages[0] = Stage::Intent;
+        view.intent_ids[0] = Some(h(6));
+        assert!(join(view).is_err());
+        view.intent_ids[0] = Some(h(4));
+        Boundary::Dispatch.consume(&a, route, false, h(5)).unwrap();
+        view.stages[0] = Stage::Signed { id:h(4), hash:h(5), handed_off:false };
+        assert!(join(view).is_err());
+        assert_eq!(shared::resident_status(&a).unwrap(), shared::ResidentStatus::Standalone);
+        view.stages[0] = Stage::Signed { id:h(4), hash:h(5), handed_off:true };
+        assert!(!join(view).unwrap());
+        assert!(shared::enroll(&b, &common, book, 1, |_| Ok(vec![])).unwrap());
+        assert!(join(view).unwrap());
+        let mut wrong = view;
+        wrong.stages[0] = Stage::Signed { id:h(4), hash:h(6), handed_off:true };
+        assert!(join(wrong).is_err());
+        Boundary::Signing.consume(&a, route, true, h(7)).unwrap();
+        assert!(join(view).is_err());
+        view.stages[1] = Stage::Intent;
+        view.intent_ids[1] = Some(h(7));
+        assert!(join(view).unwrap());
+    }
+
+    #[test]
+    fn pre_route_intent_needs_its_own_escrow_without_replacing_funding() {
+        use kaspa_consensus_core::market_external_v2::Request;
+        use kaspa_rpc_core::market_payout::Funding;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("journal");
+        private_directory(&dir).unwrap();
+        let root = tmp.path().join("home");
+        let h = Hash64::from_u64_word;
+        let funding = [9,10,11].map(|n| Funding { point:TransactionOutpoint::new(h(n), 3), accepting_block:h(20+n) });
+        let request = Request { network:h(1), genesis:h(2), owner:h(8), asset:h(5), amount:100_000_000u64.into(),
+            destination:h(6), nonce:1, source:Request::source_id(&funding[0].point), policy:h(12) };
+        let plan = Plan { request, funding };
+        let mut attempt = AttemptEvidence { stages:[Stage::Intent,Stage::Absent], intent_ids:[Some(h(13)),None] };
+        let (entry, original, point) = legacy(&dir, plan, attempt.stages).unwrap();
+        assert!(point.is_none());
+        original.prepare(&root, Mode::Fresh).unwrap().commit().unwrap();
+        let path = legacy_path(&dir, entry.request);
+        write_new_json(&path, &entry).unwrap();
+        let inspect = |a| holds(&dir, plan, a, None, Some(&entry), false);
+        assert!(inspect(attempt).is_err());
+        let source = intent_source(&dir, plan, attempt, entry.binding).unwrap();
+        source.reserve(&root, true).unwrap();
+        let required = inspect(attempt).unwrap();
+        assert_eq!(required.len(), 2);
+        for hold in required { hold.verify(&root).unwrap(); }
+        attempt.intent_ids[0] = Some(h(14));
+        assert!(inspect(attempt).is_err());
+        assert!(entry.check(&path).unwrap());
+        original.verify(&root).unwrap();
     }
 
     #[test]
@@ -582,10 +767,10 @@ mod tests {
     fn registered_missing_payout_cannot_be_omitted_from_enrollment() {
         let home = tempfile::tempdir().unwrap();
         let h = Hash64::from_u64_word;
-        assert!(enrollment_holds(home.path(), &[]).unwrap().is_empty());
+        assert!(enrollment_holds(home.path(), &[], &|_| Ok(false)).unwrap().is_empty());
         let entry = Entry::new(&home.path().join("missing"), h(2), h(3), true);
         entry.remember(home.path()).unwrap();
-        assert!(enrollment_holds(home.path(), &[]).is_err());
-        assert!(enrollment_holds(home.path(), &[home.path().join("different")]).is_err());
+        assert!(enrollment_holds(home.path(), &[], &|_| Ok(false)).is_err());
+        assert!(enrollment_holds(home.path(), &[home.path().join("different")], &|_| Ok(false)).is_err());
     }
 }

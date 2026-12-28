@@ -3,7 +3,7 @@ use crate::{
     paid_submission::{error, falcon, grant_inventory},
 };
 use kaspa_consensus_core::Hash64;
-use misaka_input_reservations::shared::{ResidentStatus, enroll_with_residents, initialize, resident_status};
+use misaka_input_reservations::shared::{ResidentStatus, enroll_with_consumption_checks, initialize, resident_status};
 use std::{io, path::PathBuf};
 
 mod resident;
@@ -46,8 +46,9 @@ pub(crate) enum Command {
 pub(in crate::paid_submission) fn enrollment_holds(
     home: &std::path::Path,
     paths: &[PathBuf],
+    occupied: &dyn Fn(Hash64) -> io::Result<bool>,
 ) -> io::Result<Vec<misaka_input_reservations::shared::RequiredHold>> {
-    let mut holds = crate::market_payout::enrollment_holds(home, paths).map_err(|e| io::Error::other(e.msg))?;
+    let mut holds = crate::market_payout::enrollment_holds(home, paths, occupied).map_err(|e| io::Error::other(e.msg))?;
     holds.extend(falcon::account_fee_holds(home).map_err(|e| io::Error::other(e.msg))?);
     Ok(holds)
 }
@@ -88,7 +89,7 @@ pub(crate) fn run(command: Command) -> CliResult {
                     path.canonicalize().map_err(error)
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            let ready = enroll_with_residents(
+            let ready = enroll_with_consumption_checks(
                 &grant_inventory::root()?,
                 &directory,
                 book,
