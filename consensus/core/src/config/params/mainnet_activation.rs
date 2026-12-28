@@ -156,6 +156,7 @@ fn check_opening(p: &Params, daa: u64) -> Result<(), String> {
             && (p.moe3_burn_only_at(daa) != market.is_some() || p.moe3_market_burn_active(daa) != market.is_some())
         || p.market_external_payout_policy(daa) != minimal.and(market).and_then(|m| m.tx.external_payout)
         || profile.is_some_and(|gc2| gc2.exec_annex_at(daa)) != minimal.is_some_and(|m| m.version == MAINNET_EXEC_VERSION)
+        || p.realtime_exec_active_at(daa) != minimal.is_some_and(|m| m.version == MAINNET_EXEC_VERSION)
     {
         return Err(format!("Mainnet market, fee, external payment or Minimal EXEC terms differ at DAA {daa}"));
     }

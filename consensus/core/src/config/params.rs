@@ -6170,16 +6170,19 @@ impl Params {
     /// Shared by the startup inspector and the ordinary per-round worker.
     /// A configured lane never confers a selected permit or a signing right.
     pub fn realtime_exec_active_at(&self, daa: u64) -> bool {
-        if !self.palw_exec_payload_v2_fence().is_some_and(|fence| fence.is_active(daa))
-            || self.palw_active_exec_schedule_at(daa).is_none()
-        {
+        if !self.palw_exec_payload_v2_fence().is_some_and(|fence| fence.is_active(daa)) {
             return false;
         }
-        let gc2 = self.isolated_gc2_profile_at(daa);
-        if self.palw_tx_profile.is_some() || gc2.is_some() {
-            return self.palw_tx_profile_at(daa).is_some() && gc2.is_some_and(|p| p.exec_annex_at(daa));
+        let Some(schedule) = self.palw_active_exec_schedule_at(daa) else { return false };
+        // A configured but not yet active annex must not reopen the older
+        // non-market producer. Keep that producer only on legacy contracts.
+        if self.palw_tx_profile.is_none() && self.isolated_gc2_profile().is_none() && self.mainnet_paid_tb1_profile().is_none() {
+            return true;
         }
-        true
+        let Some(profile) = self.isolated_gc2_profile_at(daa) else { return false };
+        let Some(tx) = self.palw_tx_profile_at(daa) else { return false };
+        let network = crate::palw_attempt_v2::palw_network_domain_v2_for(self.net.to_string().as_bytes(), Some(self.genesis.hash));
+        profile.exec_terms_match(daa, self.genesis.hash, network, &schedule, &tx)
     }
 
     pub fn palw_winner_schedule_policy(&self) -> Option<crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy> {

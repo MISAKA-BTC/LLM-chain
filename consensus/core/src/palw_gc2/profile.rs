@@ -356,6 +356,27 @@ impl Gc2Profile {
         self.exec_annex_activation_daa().is_some_and(|at| daa >= at)
     }
 
+    /// Check the selected lane and its actual budget, not just the activation
+    /// height. A P2 base retained for old receipts has no new EXEC authority.
+    pub(crate) fn exec_terms_match(
+        self,
+        daa: u64,
+        genesis: Hash64,
+        network: Hash64,
+        schedule: &crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy,
+        tx: &crate::palw_tx_profile::TxProfile,
+    ) -> bool {
+        if genesis != self.manifest.genesis || network != self.manifest.network || !self.exec_annex_at(daa) {
+            return false;
+        }
+        self.market_payment_contract_at(daa).is_some_and(|original| {
+            original.network == network
+                && original.genesis == genesis
+                && original.schedule == *schedule
+                && tx.matches_schedule(schedule)
+        })
+    }
+
     /// Reopen only an already accepted immutable Original under its retained
     /// native manifest. This is not a Config adoption or activation entry point
     /// and is deliberately unavailable to RPC/worker callers.

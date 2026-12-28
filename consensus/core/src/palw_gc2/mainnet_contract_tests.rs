@@ -110,6 +110,36 @@ fn exec_needs_the_explicit_later_market_contract_and_preserves_both_predecessors
 }
 
 #[test]
+fn realtime_exec_reopens_only_the_matching_annex_schedule_and_tx_budget() {
+    let (stage, public, value) = market_exec_chain();
+    let active = market_exec_profile();
+    let base = Gc2Profile::from_public_activation(public).unwrap();
+    let cut = value.activation_daa;
+    let tx = stage.market.unwrap().tx;
+    let schedule = value.schedule;
+    let applies = |profile: Gc2Profile, at, genesis, network, policy, budget| {
+        profile.exec_terms_match(at, genesis, network, &policy, &budget)
+    };
+    for (profile, at, expected) in [
+        (active, cut - 1, false),
+        (active, cut, true),
+        (active, cut + 1, true),
+        (base, cut, false),
+        (active, cut, true),
+    ] {
+        assert_eq!(applies(profile, at, value.genesis, value.network, schedule, tx), expected);
+    }
+    assert!(!applies(active, cut, Hash64::default(), value.network, schedule, tx));
+    assert!(!applies(active, cut, value.genesis, Hash64::default(), schedule, tx));
+    let mut altered = schedule;
+    altered.plan_anchor = Hash64::default();
+    assert!(!applies(active, cut, value.genesis, value.network, altered, tx));
+    let mut other = tx;
+    other.permits += 1;
+    assert!(!applies(active, cut, value.genesis, value.network, schedule, other));
+}
+
+#[test]
 fn mainnet_descriptors_roundtrip_only_in_their_own_envelopes() {
     let (stage, public, value) = chain();
     let (legacy, previous) = minimal::fixture();
