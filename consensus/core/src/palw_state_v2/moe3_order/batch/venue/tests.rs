@@ -350,6 +350,14 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
     let seller = b.state.checked_auction_order(p, h(51)).unwrap();
     assert_eq!(seller["remainingLots"], 2);
     assert_eq!(seller["heldAtoms"], "2");
+    {
+        let account = [reservations::ACCOUNT, model.as_byte_slice(), s.as_byte_slice()].concat();
+        let mut broken = b.state.clone();
+        broken.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, account));
+        // OPEN proves a live sell. An absent owner hold is not a zero.
+        assert!(broken.checked_auction_order(p, h(51)).is_err());
+        assert!(broken.auction_orders(&[h(51), h(52)]).is_err());
+    }
     assert_eq!(seller["deadlineDaa"], 70);
     assert_eq!(seller["expiresMs"], SWITCH_MS + 30_000);
     assert_eq!(seller["maxFeeSompi"], 10000);
@@ -701,6 +709,39 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         let mut broken = fork.state.clone();
         broken.kernel_route.as_mut().unwrap().aux.insert((TABLE, wallet_position(model, s)), vec![1]);
         assert!(broken.continuous_order_snapshot(p, h(160), 501 + SWITCH_MS + 7).is_err());
+        // A live rank or a terminal trade survives loss of HISTORY.
+        // Neither is an unknown order. A missing rank must not hide OPEN.
+        for id in [h(159), h(162)] {
+            let mut missing = fork.state.clone();
+            missing.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, index(HISTORY, id)));
+            assert!(missing.continuous_order_snapshot(p, id, cursor).is_err());
+            assert!(missing.checked_auction_order(p, id).is_err());
+            missing.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, index(RANK, id)));
+            assert!(missing.continuous_order_snapshot(p, id, cursor).is_err());
+        }
+        assert!(fork.state.continuous_order_snapshot(p, h(9999), cursor).unwrap().is_none());
+        // This owner has 83 released atoms and 15 held across the
+        // partially filled maker and its siblings. Only the first are free.
+        let account = [reservations::ACCOUNT, model.as_byte_slice(), s.as_byte_slice()].concat();
+        for row in [None, Some((0u64, 15u64, 14u128)), Some((0, 14, 15)), Some((0, 0, 0))] {
+            let mut broken = fork.state.clone();
+            let aux = &mut broken.kernel_route.as_mut().unwrap().aux;
+            let key = (TABLE, account.clone());
+            if let Some(row) = row {
+                aux.insert(key, borsh::to_vec(&row).unwrap());
+                assert!(broken.moe3_position_view(model, s, s, None).is_err());
+            } else {
+                aux.remove(&key);
+            }
+            assert!(broken.continuous_order_snapshot(p, h(160), cursor).is_err());
+            assert!(broken.checked_auction_order(p, h(160)).is_err());
+        }
+        let mut excess = fork.state.clone();
+        excess.kernel_route.as_mut().unwrap().aux.insert((TABLE, wallet_position(model, s)), borsh::to_vec(&86u128).unwrap());
+        assert!(excess.moe3_position_view(model, s, s, None).is_err());
+        assert!(excess.continuous_order_snapshot(p, h(160), cursor).is_err());
+        assert_eq!(fork.state.moe3_position_view(model, s, s, None).unwrap().balance, 83);
+        assert_eq!(fork.state.state_root(), before_read);
         assert_eq!(fork.state.moe3_wallet_atoms(model, a), 2);
         assert_eq!(fork.state.moe3_wallet_atoms(model, s), 83);
         assert_eq!(reservations::balances(&fork.state, model, s).unwrap().1, 15);

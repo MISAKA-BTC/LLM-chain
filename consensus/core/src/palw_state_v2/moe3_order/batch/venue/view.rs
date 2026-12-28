@@ -194,17 +194,19 @@ fn amount(n: u64, text: bool) -> Value {
     if text { json!(n.to_string()) } else { json!(n) }
 }
 
-fn continuous_row(r: &Route, p: Profile, key: Hash64, history: History, text: bool) -> ResultV<(Value, Creator)> {
+fn continuous_row(r: &Route, p: Profile, key: Hash64, history: History, text: bool) -> ResultV<(Value, Creator, Option<u128>)> {
     let rate = audit::history_terms(r, p, key, history)?;
     let ((model, owner, buy, tick), (lots, filled, gross, cash, atoms), (burn, leg, priority, end)) = history;
-    let item = if end == 0 {
+    let (item, reserved) = if end == 0 {
         let row = read::<Pending>(r, OPEN, key)?.ok_or_else(bad)?;
-        Some(continuous::resting(r, key, row)?)
+        let item = continuous::resting(r, key, row)?;
+        let (_, reserved) = reservations::open_balances(r, p, row)?;
+        (Some(item), Some(reserved))
     } else {
         if r.aux.contains_key(&(TABLE, index(RANK, key))) {
             return Err(bad());
         }
-        None
+        (None, None)
     };
     let held = item.map(|v| v.held(p.rules())).transpose().map_err(|_| bad())?.unwrap_or_default();
     let cancel = read::<(Hash64, Hash64)>(r, CANCEL, key)?;
@@ -236,7 +238,7 @@ fn continuous_row(r: &Route, p: Profile, key: Hash64, history: History, text: bo
     result["maxFeeSompi"] = json!(item.map(|v| num(v.order.max_fee)));
     result["cancelBlock"] = json!(cancel.map(|v| v.0));
     result["cancelTransaction"] = json!(cancel.map(|v| v.1));
-    Ok((result, rate))
+    Ok((result, rate, reserved))
 }
 
 impl PalwChainStateV2 {
@@ -258,7 +260,7 @@ impl PalwChainStateV2 {
         if !matches!(clock.phase(), Phase::Continuous) || history.2.2 > last || history.2.3 != 0 {
             return Err(bad());
         }
-        let (mut bid, _) = continuous_row(r, p, key, history, false)?;
+        let (mut bid, _, _) = continuous_row(r, p, key, history, false)?;
         bid["lastPriority"] = json!(last);
         Ok(Some(bid))
     }
@@ -371,10 +373,26 @@ fn execution_split(p: Profile, history: History, rate: Creator, fills: &[Indexed
     Ok(split)
 }
 
+// A live rank or an indexed trade is evidence of a continuous order,
+// even if the history record is missing. Inspect only the first key in
+// this order's trade range. An unrelated auction must still return None.
+fn selected_history(r: &Route, key: Hash64) -> ResultV<Option<History>> {
+    let history = read::<History>(r, HISTORY, key)?;
+    if history.is_none() {
+        let prefix = index(TRADE, key);
+        if r.aux.contains_key(&(TABLE, index(RANK, key)))
+            || r.aux.range((TABLE, prefix.clone())..).next().is_some_and(|((t, k), _)| *t == TABLE && k.starts_with(&prefix))
+        {
+            return Err(bad());
+        }
+    }
+    Ok(history)
+}
+
 pub(in crate::palw_state_v2::moe3_order::batch) fn order_view(r: &Route, key: Hash64) -> ResultV<Option<Value>> {
-    let Some(history) = read::<History>(r, HISTORY, key)? else { return Ok(None) };
+    let Some(history) = selected_history(r, key)? else { return Ok(None) };
     let (_, _, p): Clock = r.aux_row(TABLE, CLOCK).ok_or_else(bad)?;
-    let (mut v, rate) = continuous_row(r, p, key, history, false)?;
+    let (mut v, rate, _) = continuous_row(r, p, key, history, false)?;
     // The index is ordered by counterparty. Only a complete bounded result
     // is a chronological history. The two ordering keys identify each fill.
     let prefix = index(TRADE, key);
@@ -475,14 +493,31 @@ impl PalwChainStateV2 {
         }
         let elapsed = now.checked_sub(start).ok_or_else(bad)?;
         let lag = rate_elapsed_ms.checked_sub(now).ok_or_else(bad)?;
-        let Some(history) = read::<History>(r, HISTORY, order)? else {
+        let Some(history) = selected_history(r, order)? else {
+            if read::<Pending>(r, OPEN, order)?.is_some_and(|row| row.0.2 == CONTINUOUS) {
+                return Err(bad());
+            }
             return Ok(None);
         };
-        let (mut row, rate) = continuous_row(r, p, order, history, true)?;
+        let (mut row, rate, reserved) = continuous_row(r, p, order, history, true)?;
         let (model, owner, _, _) = history.0;
         // Placement already debited the wallet. An outstanding reservation
         // is not a second deduction from the selected wallet balance.
         let wallet: u128 = self.position_value(&wallet_position(model, owner))?;
+        // As in moe3_position_view, the released wallet plus all open sells
+        // must fit the model's backing. A retired book can still report an
+        // old order, using the same recorded market as release-only clearing.
+        let held = match reserved {
+            Some(atoms) => atoms,
+            None => reservations::balances(self, model, owner)?.1,
+        };
+        let market = match self.read_moe3_market(model)? {
+            Some(market) => market,
+            None => self.bmr1_retirement(model).filter(|r| r.ballot.model == model).ok_or_else(bad)?.ballot.market,
+        };
+        if market.effective_reserve().is_err() || wallet.checked_add(held).is_none_or(|n| n > market.holders) {
+            return Err(bad());
+        }
         let (fill, details) = single_fill(r, p, order, history, rate)?.unwrap_or_default();
         row["singleFill"] = fill;
         row["singleFillDetails"] = details;

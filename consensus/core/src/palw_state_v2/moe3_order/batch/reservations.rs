@@ -33,10 +33,73 @@ pub(super) fn count(state: &PalwChainStateV2) -> usize {
     })
 }
 
+// Read the same two indexes as the reservation planner. Missing rows
+// represent zero, but a persisted zero or malformed row is not an absence.
+fn selected_row(route: &Route, key: Vec<u8>) -> Result<Row, PalwStateV2Error> {
+    let Some(raw) = route.aux.get(&(TABLE, key)) else { return Ok(Row::default()) };
+    borsh::from_slice::<Row>(raw)
+        .ok()
+        .filter(|row| *row != Row::default())
+        .ok_or(DeltaMismatch("invalid owner reservation row"))
+}
+
+fn checked_balances(
+    route: &Route,
+    model: Hash64,
+    owner: Hash64,
+    open: Option<(Profile, Pending)>,
+) -> Result<(u128, u128), PalwStateV2Error> {
+    let invalid = || DeltaMismatch("inconsistent owner reservation totals");
+    let (x, y, funds) = selected_row(route, cash(owner))?;
+    let (bids, asks, atoms) = selected_row(route, account(model, owner))?;
+    // A POSITION without a book predates the auction clock. Never require
+    // a clock for an empty account, or infer a local bid from global cash.
+    if open.is_none() && (x, y, funds, bids, asks, atoms) == (0, 0, 0, 0, 0, 0) {
+        return Ok((0, 0));
+    }
+    let p = match open {
+        Some((profile, _)) => profile,
+        None => {
+            let (start, now, profile): Clock = route.aux_row(TABLE, CLOCK).ok_or_else(invalid)?;
+            if start > now || !profile.valid() {
+                return Err(invalid());
+            }
+            profile
+        }
+    };
+    if x != 0 || y != 0 || funds % 100 != 0 || funds < u128::from(bids) * 100
+        || bids.checked_add(asks).is_none_or(|lots| lots > p.max_lots)
+        || u128::from(asks).checked_mul(p.lot_atoms) != Some(atoms)
+    {
+        return Err(invalid());
+    }
+    if let Some((_, row)) = open {
+        let ((_, _, period, buy), (tick, lots, _, _), _) = row;
+        // Cash covers every market, so use the exact price for this bid
+        // and only the one-tick floor for the other bids on this market.
+        if buy {
+            let other = bids.checked_sub(lots).ok_or_else(invalid)?;
+            let minimum = (u128::from(lots) * u128::from(tick) + u128::from(other)) * 100;
+            if funds < minimum {
+                return Err(invalid());
+            }
+        } else if asks < lots {
+            return Err(invalid());
+        }
+        if bids != 0 && asks != 0 && (p.listing.is_none() || period != venue::CONTINUOUS) {
+            return Err(invalid());
+        }
+    }
+    Ok((funds, atoms))
+}
+
+pub(super) fn open_balances(route: &Route, p: Profile, row: Pending) -> Result<(u128, u128), PalwStateV2Error> {
+    checked_balances(route, row.0.0, row.0.1, Some((p, row)))
+}
+
 pub(super) fn balances(state: &PalwChainStateV2, model: Hash64, owner: Hash64) -> Result<(u128, u128), PalwStateV2Error> {
-    let funds: Row = state.position_value(&cash(owner))?;
-    let tokens: Row = state.position_value(&account(model, owner))?;
-    Ok((funds.2, tokens.2))
+    let route = state.kernel_route.as_ref().ok_or(DeltaMismatch("missing auction state"))?;
+    checked_balances(route, model, owner, None)
 }
 
 fn rows(route: &Route) -> impl Iterator<Item = (&Vec<u8>, &Vec<u8>)> {
@@ -383,8 +446,27 @@ fn continuous_holds_match_serial_writes_and_replay() {
     }
     let mut initial = PalwChainStateV2::genesis();
     let mut route = Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, LedgerScalarsV1 { daa: 7, burned: 0 });
+    route.aux.insert((TABLE, CLOCK.to_vec()), borsh::to_vec(&(0u64, 0u64, p)).unwrap());
     for (key, amount) in &before {
         route.aux.insert((TABLE, key.clone()), borsh::to_vec(amount).unwrap());
+    }
+    // One payer has 35,000 sompi on model 10 and another 5,000
+    // on model 11. A global sum is not a per-market lot count.
+    assert_eq!(open_balances(&route, p, first).unwrap(), (40_000, 0));
+    assert_eq!(open_balances(&route, p, other).unwrap(), (40_000, 0));
+    let mut short = route.clone();
+    short.aux.insert((TABLE, cash(h(20))), borsh::to_vec(&(0u64, 0u64, 14_000u128)).unwrap());
+    // Enough for this particular two-lot bid, but none for the three
+    // additional bid lots recorded on the same market.
+    assert!(open_balances(&short, p, first).is_err());
+    let mut missing = route.clone();
+    missing.aux.remove(&(TABLE, account(h(10), h(20))));
+    assert!(open_balances(&missing, p, first).is_err());
+    assert_eq!(open_balances(&missing, p, other).unwrap(), (40_000, 0));
+    for malformed in [(1u64, 0u64, 40_000u128), (0, 1, 40_000), (0, 0, 40_001), (0, 0, 0)] {
+        let mut bad = route.clone();
+        bad.aux.insert((TABLE, cash(h(20))), borsh::to_vec(&malformed).unwrap());
+        assert!(open_balances(&bad, p, first).is_err());
     }
     initial.kernel_route = Some(route);
     let start = initial.state_root();

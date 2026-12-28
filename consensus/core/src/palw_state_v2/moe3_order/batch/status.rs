@@ -96,7 +96,7 @@ impl PalwChainStateV2 {
                 } else {
                     registered
                 };
-                let (cash, atoms) = reservations::balances(self, model, owner)?;
+                let (cash, atoms) = reservations::open_balances(route, p, pending)?;
                 json!({"ownerReservedSompi":cash.to_string(),"ownerReservedModelAtoms":atoms.to_string(),"status":"open","model":model,"owner":owner,"period":period,"buy":buy,"tick":tick,
                     "lots":lots,"maxFeeSompi":max_fee,"expiresMs":expires,"deadlineDaa":deadline,"registered":registered,
                     "orderId":id,"settlement":"provisional","lotAtoms":p.lot_atoms.to_string(),"filledLots":0,
