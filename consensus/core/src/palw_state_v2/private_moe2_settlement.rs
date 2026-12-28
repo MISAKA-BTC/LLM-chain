@@ -419,6 +419,9 @@ pub(super) fn check_award_court(
             return Err(PalwStateV2Error::DeltaMismatch("native QF1 Original has no authenticated replay"));
         }
         None if subject.is_some() => return Err(mismatch("MOE2 award has no admitted QF1 Original")),
+        None if parent.qf1_original_recorded(claim) || current.qf1_original_recorded(claim) => {
+            Err(mismatch("MOE2 award cannot resolve the admitted QF1 Court outcome"))
+        }
         None => Ok(None),
     }
 }

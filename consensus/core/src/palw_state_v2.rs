@@ -24904,6 +24904,7 @@ fn check_delta_before_replay_v2(
     if !revert { crate::pq_accounts::check_adoption(state, delta)?; }
     mad2_first::replay(state, delta, revert)?;
     gc2_protocol_profile::check_minimal_activation_replay_boundary(state, delta, revert)?;
+    qf1_terminal_court::restore::check_delta(state, delta)?;
     court6h::check_delta(state, delta, revert)?;
     fast_cycle::check_delta(state, delta, revert)?;
     fast_jobs::check_delta(state, delta, revert)?;

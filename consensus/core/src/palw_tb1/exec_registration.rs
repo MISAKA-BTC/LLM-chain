@@ -215,6 +215,23 @@ pub enum ExecRegistrationProfile {
     Qf1BallotIntent { accepted: Hash64, descriptor: Hash64, source: Hash64 },
 }
 
+pub const QF1_MINING_INTENT_HOLD: &str = "QF1 mining intent remains on REVIEW_HOLD";
+
+impl ExecRegistrationProfile {
+    /// Classify the owner-signed input before checking its branch. The two
+    /// identifiers still require the original schedule, model and checker.
+    /// A signed quote alone cannot turn a local evaluation into paid work.
+    pub fn paid_input(self) -> Result<(Hash64, Hash64), &'static str> {
+        match self {
+            Self::PrivatePaidQf1 { accepted, descriptor, .. }
+            | Self::RegisteredPaidHex64 { accepted, descriptor, .. } => Ok((accepted, descriptor)),
+            Self::Qf1BallotIntent { .. } => Err(QF1_MINING_INTENT_HOLD),
+            Self::Qf1Local { .. } => Err("local QF1 inference cannot reserve a mining reward"),
+            Self::TirByte3 => Err("TIR input has no admitted FOW1 mining profile"),
+        }
+    }
+}
+
 /// Immutable fields authenticated by the EXEC owner. The caller still
 /// establishes the provenance of hashes, positions and registered model data.
 pub struct ExecRegistration<'a> {

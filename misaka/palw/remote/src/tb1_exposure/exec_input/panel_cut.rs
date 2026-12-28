@@ -197,6 +197,14 @@ impl FrozenExecInputs<'_> {
                 return Err(invalid("local PANEL Original outside frozen EXEC allocation or receipt cutoff"));
             }
             let r = self.batch.derive_from_seed(self.close, row.slot, certificate, &exec_seed)?;
+            // A one-seat private evaluation freezes its eligible pool before
+            // the beacon. Never redraw after learning the selected actor.
+            if pool.draw_policy == LocalReplayPolicy::new(1)?.id()
+                && matches!(r.terms.qf1, Some(crate::tb1_exposure::qf1::Qf1Use::LocalInference(_)))
+                && pool.candidates.iter().any(|(candidate, _)| *candidate == actor_id(r.owner))
+            {
+                return Err(invalid("QF1 evaluation pool includes the Original producer"));
+            }
             let published;
             let (body, signature) = match supplied {
                 Some(evidence) => evidence,
@@ -300,4 +308,4 @@ impl LocalPanelCut {
 
 #[path = "panel_duty.rs"]
 mod duty;
-pub use duty::{LocalReplayDraw, LocalReplayPolicy, PublishedPanelApproval, REPLAY_SIGNATURE_DOMAIN, actor_id, refuted_panel_approval};
+pub use duty::{EvaluationMismatch, EvaluationOutcome, LocalReplayDraw, LocalReplayPolicy, PublishedPanelApproval, REPLAY_SIGNATURE_DOMAIN, actor_id, refuted_panel_approval};

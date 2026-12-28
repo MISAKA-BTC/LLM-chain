@@ -2667,9 +2667,9 @@ pub struct Params {
     /// FOW1/G14 single-seat public verification, MOE3 50/20/20/5/5 settlement, BMR1 collateral accounting).
     /// None preserves every historical claim and network; future activation only.
     pub palw_common_admission_v1: Option<ForkActivation>,
-    /// Prospective activation fence for full RFC-0005..0020 public integration:
-    /// QF1 (RFC-0005, REVIEW_HOLD lifted per user approval 2026-11-29), TB1 4-node committee (RFC-0006),
-    /// MAD2 4-node BFT committee authority (RFC-0007), and full Panel=1 public material/filing delivery.
+    /// Integration fence for TB1, MAD2 and public Panel material/filing delivery.
+    /// This fence does not release QF1 ballot intent from REVIEW_HOLD.
+    /// Separately registered paid inputs retain their own activation terms.
     /// None preserves every historical claim and network; future activation only.
     pub palw_full_protocol_v1: Option<ForkActivation>,
     /// Prospective current-protocol cut. Earlier blocks keep their original acceptance contracts.
@@ -12670,8 +12670,8 @@ pub const PALW_T12_MODEL_PANEL_ONE_RETENTION_FENCE_DAA_V1: u64 = 22_649;
 /// Step 1-3 integration fence (RFC-0007 BFT model admission, FOW1/G14 public verification,
 /// MOE3 settlement, BMR1 collateral accounting) scheduled at DAA 22,760 (~completion DAA + 200).
 pub const PALW_T12_COMMON_ADMISSION_FENCE_DAA_V1: u64 = 22_760;
-/// Full RFC-0005..0020 public activation fence (QF1 REVIEW_HOLD lifted per 2026-11-29 user approval,
-/// TB1/MAD2 4-node ML-DSA-87 committee pinned to IBM node0 / Seat 5 / Seat 7 / Host 95).
+/// Historical T12 integration fence for the pinned TB1/MAD2 committee.
+/// QF1 ballot intent remains on REVIEW_HOLD independently of this height.
 pub const PALW_T12_FULL_PROTOCOL_FENCE_DAA_V1: u64 = 22_850;
 pub const PALW_T12_PUBLIC_TB1_PLAN_ID_HEX_V1: &str =
     "d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f";
@@ -13965,7 +13965,7 @@ fn try_t12_params_with_registry(
     params.palw_model_panel_one_retention_v1 = Some(ForkActivation::new(PALW_T12_MODEL_PANEL_ONE_RETENTION_FENCE_DAA_V1));
     // Scheduled at DAA 22,760 (Step 1-3 integration prospective fence) on 2026-11-29.
     params.palw_common_admission_v1 = Some(ForkActivation::new(PALW_T12_COMMON_ADMISSION_FENCE_DAA_V1));
-    // Scheduled at DAA 22,850 (Full RFC-0005 QF1 REVIEW_HOLD lifted + RFC-0006/0007 4-node committee) on 2026-11-29.
+    // Historical TB1/MAD2 activation. It grants no QF1 mining eligibility.
     params.palw_full_protocol_v1 = Some(ForkActivation::new(PALW_T12_FULL_PROTOCOL_FENCE_DAA_V1));
     #[cfg(feature = "private-integration-config")]
     if params.is_paid_devnet() {

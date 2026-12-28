@@ -248,6 +248,9 @@ struct Projection<'a> {
     verifier: Verifier,
     capital: &'a dyn Fn(&PalwBondKeyV2) -> (u64, bool),
     authorized: &'a dyn Fn(Hash64, u64) -> bool,
+    // New work must be compatible at the projected point. Keep the
+    // established allocation rule independent of this intake check.
+    input_ready: &'a dyn Fn(Hash64, u64) -> bool,
     request: &'a Request,
 }
 
@@ -275,7 +278,7 @@ impl Projection<'_> {
             let weight = row.map_or(PalwAllocationWeightV1::ZERO, |r| r.weight);
             let target = self.request.continuity.iter().find(|t| t.model == model);
             let user_escrow = target.is_some_and(|t| t.user_escrow);
-            let mining_authorized = (self.authorized)(model, daa);
+            let mining_authorized = (self.authorized)(model, daa) && (self.input_ready)(model, daa);
             let reward = (!bootstrap).then(|| {
                 room(
                     normal_reward,
@@ -635,6 +638,19 @@ fn inspect_at(
         },
         capital: &capital,
         authorized: &authorized,
+        input_ready: &|model, daa| {
+            if network.palw_fast_final600_at(daa).is_some_and(|p| p.meter.is_some()) {
+                return state.paid_model_input_at(network, model, daa).is_ok_and(|input| input.is_some());
+            }
+            // Earlier common-admission contracts can also name a registered
+            // TIR decision. Other allocation profiles retain their own rules.
+            if network.palw_current_protocol_active_at(daa)
+                && let Some((block, vote)) = state.effective_admission_receipt_at_cut(model, daa, network.palw_current_protocol_cut())
+            {
+                return state.paid_decision_matches(network, model, daa, block, &vote);
+            }
+            true
+        },
         request: req,
     };
     if let Some((block, daa, carve)) = child {
@@ -765,6 +781,7 @@ mod tests {
             verifier: BTreeMap::new(),
             capital: &|_| (7000, true),
             authorized: &|_, _| true,
+            input_ready: &|_, _| true,
             request: req,
         }
     }
@@ -800,6 +817,32 @@ mod tests {
         assert_eq!(room(u64::MAX, w(0), w(4), 0, 2).required_accrual, None);
         assert_eq!(room(u64::MAX, w(1), w(4), u64::MAX, 1).required_accrual, None);
     }
+    #[test]
+    fn incompatible_new_input_holds_only_its_model_without_reallocating_capital() {
+        let m = mirror();
+        let req = owner();
+        let mut projection = project(&m, &req);
+        let budget = setup(&m);
+        let baseline = projection.simulate(&budget, 719, req.vector(true).unwrap()).unwrap();
+        assert!(!baseline.hold);
+        projection.input_ready = &|model, daa| model != h(2) || daa < 1440;
+        let held = projection.simulate(&budget, 719, req.vector(true).unwrap()).unwrap();
+        assert!(held.hold);
+        for (before, after) in baseline.observations.iter().zip(&held.observations) {
+            assert_eq!(before.sum_weight, after.sum_weight);
+            assert_eq!(before.epoch_room, after.epoch_room);
+            for (old, row) in before.models.iter().zip(&after.models) {
+                if row.model == h(2) && after.daa >= 1440 {
+                    assert!(!row.mining_authorized && row.holds_continuity);
+                    assert_eq!(row.capital_sompi, old.capital_sompi);
+                    assert_eq!(row.weight, old.weight);
+                } else {
+                    assert_eq!(old, row);
+                }
+            }
+        }
+    }
+
     #[test]
     fn one_bond_seven_models_replan_without_future_income() {
         let m = mirror();

@@ -1,4 +1,12 @@
 # 実装計画と進捗
+## 2026-12-28　T13 QF1の採掘資格と評価　Codex④
+
+基点 `d195676808`、専用 `codex/t13-qf1-eligibility`、実装 `1e85b87394`。Rust 30ファイルを構文確認、新規回帰18件は定義照合のみ。[要件別引継ぎ](docs/maintenance/t13-qf1-eligibility-handoff.md)に入口、保存・復元、回帰、検証手順を集約する。
+共有箇所は④内の資格担当が `ExecRegistrationProfile::paid_input` と登録・見積・受付、報酬担当が `Qf1OriginalAdmission` と `fold_terminal_court` の新規受付・Final、復元担当が同Courtの `check_winner_stock_snapshot` と差分照合、主担当が `check_delta_before_replay_v2` からの呼出し、PANEL完全再実行と局所裁定への接続を持つ。
+新規採掘は `paid_model_input_at` で選択台帳のYESまたはGenesisとkernel・停止を照合し、`paid_input` で予約とFinalを制限する。非報酬評価は `evaluate_published_original` / `evaluate_native_original` → 元資料再取得・完全再実行 → 承認、直接反証または資料待ち。復元では `restore::validate_snapshot` / `check_delta` からR・I・D・A・O・V・M等を照合し、`qf1_evaluation_reply_open`、`qf1_court_outcome` と資産不変を確認する。新規回帰名は引継ぎの索引に記載。全会期A01〜A13、B01〜B15、C01〜C07、D01〜D11を省略せず、同一候補で評価と有償の別Claimを追う。
+
+①のEXEC搬送・市場、②のJob資源予約、③の外部クライアントは変更対象外。公開保留を維持し、型検査・ビルド・全46項目の実動判定は統合後の別担当へ渡す。
+
 ## 2026-12-28　T13 モデル認可と初回有償EXEC　Codex④
 
 専用 `codex/t13-model-first-exec` の基点 `d277e9f415` から実装終端 `725fb8b757`。[通常経路、保存・復元、回帰39件と引継ぎ](docs/maintenance/t13-model-first-exec-handoff.md)。Genesisと追加認可、登録待ち、同時上場、共同Ready、初回専用額・通常額の振替と一回消費、停止・復旧、再編とPruned IBDの履歴照合を対象とする。②の個別Job資源予約とは別に管理する。
