@@ -1,7 +1,7 @@
 //! Review ordinary paid closes against one selected budget before signing a
 //! shared carrier or handing a retained packet back to the submission path.
 use super::{error, selected_carriage};
-use crate::{CliResult, wallet};
+use crate::{CliError, CliResult, wallet};
 use kaspa_consensus_core::{
     Hash64,
     config::params::Params,
@@ -11,6 +11,7 @@ use kaspa_consensus_core::{
     palw_state_v2::PalwChainStateV2,
     palw_tb1::{
         exec_close_carrier::ExecCloseCarrier,
+        mad2_admission::AdmissionDecision,
         exec_registration::{ExecRegistration, ExecRegistrationProfile},
         moe2_exec_close::{check_quote_window, check_registered_quote},
     },
@@ -23,6 +24,53 @@ pub(super) fn configured(params: &Params) -> bool {
 
 fn active(params: &Params, daa: u64) -> bool {
     params.palw_first_lead_t12.is_some_and(|fence| fence.exec_history.is_some() && daa >= fence.activation_daa)
+}
+
+pub(super) fn current_registered(params: &Params, daa: u64) -> bool {
+    kaspa_consensus_core::palw_tb1::mad2_admission::registration::registered_hex64_active(params, daa)
+}
+
+// A live submission is distinct from reading historical receipts. Pin both
+// the endpoint session and the publication even when the selected tip repeats.
+pub(super) struct Publication {
+    session: kaspa_wrpc_client::client::ReadSession,
+    sample: kaspa_rpc_core::market_position::PositionPublication,
+    tip: Hash64,
+}
+
+impl Publication {
+    pub(super) async fn begin(node: &wallet::NodeView, tip: Hash64) -> Result<Self, CliError> {
+        let session = node.client.read_session();
+        let sample = misaka_palw_sdk::resident_job::live_publication(&node.client, &node.params, tip).await.map_err(error)?;
+        if !node.client.same_read_session(&session) {
+            return Err(error("EXEC endpoint changed while opening the selected publication"));
+        }
+        Ok(Self { session, sample, tip })
+    }
+
+    pub(super) fn connected(&self, node: &wallet::NodeView) -> bool {
+        node.client.same_read_session(&self.session)
+    }
+
+    pub(super) async fn check(&self, node: &wallet::NodeView, head: &kaspa_rpc_core::RpcHeader) -> CliResult {
+        let after = misaka_palw_sdk::resident_job::live_publication(&node.client, &node.params, self.tip).await.map_err(error)?;
+        if head.hash != self.tip || self.sample != after || after.selected_daa().is_some_and(|daa| daa != head.daa_score)
+            || !node.client.same_read_session(&self.session)
+        {
+            return Err(error("EXEC session or publication changed during review; preserve the signed group"));
+        }
+        Ok(())
+    }
+}
+
+fn same_admission(
+    accepted: Hash64, prepared: Option<(Hash64, AdmissionDecision)>, selected: Option<(Hash64, AdmissionDecision)>,
+) -> bool {
+    prepared.is_some_and(|(id, decision)| id == accepted && decision.yes) && prepared == selected
+}
+
+fn allows_close(open: u64, end: u64, valid_from: u64, deadline: u64, candidate: u64, current: bool) -> bool {
+    (open..end).contains(&candidate) && deadline >= end && (!current || (valid_from..=deadline).contains(&candidate))
 }
 
 // The actual close hash does not exist yet. As in the single-registration
@@ -54,9 +102,10 @@ pub(super) fn review_verified(
     rows: &BTreeMap<u64, ExecRegistration<'_>>,
     fresh: bool,
 ) -> CliResult {
-    // New shared carriers need the same aggregate preview as a single
-    // registration. A retained packet keeps its original review boundary.
-    if !fresh && !active(params, close_daa) {
+    // A saved packet submitted under current registration rules needs the
+    // same model and funding review as a fresh carrier, even without a T12 fence.
+    let current = fresh || current_registered(params, close_daa);
+    if !current && !active(params, close_daa) {
         return Ok(());
     }
     // Native FastJob transfers its existing offer via FFEXE002. The
@@ -87,9 +136,7 @@ pub(super) fn review_verified(
         let class = prepared.class(&quote.model).ok_or_else(|| error("missing paid EXEC class at preparation"))?;
         check_registered_quote(&quote, class.artifact_root, class.registered_daa).map_err(error)?;
         if (quote.model, quote.artifact_root, quote.plan) != (row.class_id, row.model_root, Moe2WorkerPlan::Moe3Atoms)
-            || !(row.open_daa..row.deadline_exclusive_daa).contains(&close_daa)
-            || quote.deadline < row.deadline_exclusive_daa
-            || (fresh && !(quote.valid_from..=quote.deadline).contains(&close_daa))
+            || !allows_close(row.open_daa, row.deadline_exclusive_daa, quote.valid_from, quote.deadline, close_daa, current)
             || !row.ticket_qualified_panel
             || selected
                 .bond(&quote.funding_bond)
@@ -97,14 +144,19 @@ pub(super) fn review_verified(
         {
             return Err(error("paid EXEC differs from its signed funding, model or original deadline"));
         }
-        for (state, daa) in [(prepared, preparation_daa), (selected, close_daa)] {
-            if (fresh && !state.common_model_authorized(quote.model))
+        let before = prepared.effective_admission_receipt_at_cut(quote.model, preparation_daa, cut);
+        let after = selected.effective_admission_receipt_at_cut(quote.model, close_daa, cut);
+        if current && !same_admission(accepted, before, after) {
+            return Err(error("paid EXEC admission receipt changed since preparation"));
+        }
+        for (state, daa, receipt) in [(prepared, preparation_daa, before), (selected, close_daa, after)] {
+            if (current && !state.common_model_authorized(quote.model))
                 || !state.model_mining_authorized_at_cut(quote.model, daa, cut)
                 || state.moe3_market(quote.model).is_none()
-                || !state.effective_admission_receipt_at_cut(quote.model, daa, cut).is_some_and(|(id, decision)| {
+                || !receipt.is_some_and(|(id, decision)| {
                     id == accepted
                         && decision.yes
-                        && (!fresh || (decision.proposal.model == row.class_id
+                        && (!current || (decision.proposal.model == row.class_id
                             && kaspa_consensus_core::palw_tb1::mad2_admission::registration::active_kernel(params, daa)
                                 == Some(decision.proposal.kernel_contract)))
                         && decision.proposal.descriptor == descriptor
@@ -163,7 +215,7 @@ pub(super) async fn review_saved(
 ) -> CliResult {
     review_position(node,selected,head,close,blue,daa).await?;
     let pinned = head.hash;
-    if !active(&node.params, daa) {
+    if !current_registered(&node.params, daa) && !active(&node.params, daa) {
         return Ok(());
     }
     let (prepared, header) = selected_carriage(node, close.preparation).await?;
@@ -204,6 +256,41 @@ mod tests {
         palw_state_v2::PalwBondKeyV2,
         tx::TransactionOutpoint,
     };
+
+    #[test]
+    fn retained_exec_requires_the_same_approved_model_on_both_cuts() {
+        use kaspa_consensus_core::{palw_qf1::ReadoutMetadata, palw_tb1::mad2_admission::AdmissionProposal};
+        let h = Hash64::from_u64_word;
+        let decision = AdmissionDecision {
+            anchor: h(1), yes: true, marker: [1; 64],
+            proposal: AdmissionProposal {
+                proposal_id: h(2), model: h(3), artifact_root: h(4), registration_ref: h(5),
+                readout: ReadoutMetadata { manifest: h(6), final_norm: 1, scales: std::array::from_fn(|_| h(7)) },
+                descriptor: h(8), kernel_contract: h(9), measurement_ref: None, policy: h(10),
+                policy_version: 1, generation: 2, deadline_exclusive: 100,
+            },
+        };
+        let old = Some((h(11), decision));
+        assert!(same_admission(h(11), old, old));
+        assert!(!same_admission(h(11), None, None));
+        assert!(!same_admission(h(11), old, None));
+        assert!(!same_admission(h(11), old, Some((h(12), decision))));
+        let mut changed = decision;
+        changed.proposal.generation += 1;
+        assert!(!same_admission(h(11), old, Some((h(11), changed))));
+        let revoked = Some((h(11), AdmissionDecision { yes: false, ..decision }));
+        assert!(!same_admission(h(11), revoked, revoked));
+    }
+
+    #[test]
+    fn retained_exec_preserves_quote_and_exclusive_registration_deadlines() {
+        assert!(!allows_close(10, 20, 13, 20, 12, true));
+        assert!(allows_close(10, 20, 13, 20, 13, true));
+        assert!(allows_close(10, 20, 13, 20, 19, true));
+        assert!(!allows_close(10, 20, 13, 20, 20, true));
+        assert!(!allows_close(10, 20, 13, 19, 17, true));
+        assert!(allows_close(10, 20, 13, 20, 12, false));
+    }
 
     #[test]
     fn saved_exec_review_starts_only_at_the_v4_boundary() {

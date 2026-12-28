@@ -16,6 +16,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(super) mod draft;
+
 fn directory(path: &Path) -> &Path {
     path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."))
 }
@@ -383,10 +385,13 @@ pub(super) async fn drive(
         }
         last_tip = Some(tip);
     };
-    if tip == stage.pinned_block && !turn.as_ref().is_some_and(|t| t.following)
+    let eligible = tip == stage.pinned_block && !turn.as_ref().is_some_and(|t| t.following)
         && CertifiedAttempt::recorded(registration, stage.genesis, signed_tx, miner.slot())?.is_none()
-        && CertifiedAttempt::recorded(registration, stage.genesis, slot_id, miner.slot())?.is_none()
-    {
+        && CertifiedAttempt::recorded(registration, stage.genesis, slot_id, miner.slot())?.is_none();
+    let dispatch = if eligible && route.shared() {
+        draft::pending(registration, assignment, miner.slot(), &stage, view.committed_root, node, route)?
+    } else { None };
+    if eligible && (!route.shared() || dispatch.is_some()) {
         if let Some(anchor) = checkpoint { anchor.check(node).await?; }
         // A reorg back to the signing parent cannot authorize sending a
         // registration again when an outcome survived but its guards did not.
@@ -394,16 +399,21 @@ pub(super) async fn drive(
         miner.check_proposed_slot(&node.params, &view.state, &close).map_err(error)?;
         miner.check_registration_funding(&view.state, transactions.iter().flat_map(|tx| tx.inputs.iter().map(|i| i.previous_outpoint)))
             .map_err(error)?;
-        let result = match route {
-            super::ExecDraftRoute::Individual => submit_saved_using(ctx, &stage, Some(node)).await,
-            super::ExecDraftRoute::ConnectedNode => send_exec_draft(node, node, &stage, &transactions, tx, &header, &view.state, &close, miner.slot()).await,
-            super::ExecDraftRoute::Producer(endpoint) => {
+        let result = match (route, dispatch) {
+            (super::ExecDraftRoute::Individual, None) => submit_saved_using(ctx, &stage, Some(node)).await,
+            (super::ExecDraftRoute::ConnectedNode, Some(grant)) =>
+                send_exec_draft(node, node, &stage, &transactions, tx, &header, &view.state, &close, miner.slot(), grant).await,
+            (super::ExecDraftRoute::Producer(endpoint), Some(grant)) => {
                 let producer_ctx = Ctx { rpc: Some(endpoint.clone()), ..ctx.clone() };
                 let producer = wallet::connect(&producer_ctx).await?;
                 super::check_paid_profile(&producer).await?;
                 if let Some(anchor) = checkpoint { anchor.check(&producer).await?; }
-                send_exec_draft(node, &producer, &stage, &transactions, tx, &header, &view.state, &close, miner.slot()).await
+                if producer.client.url().as_deref() != Some(misaka_endpoints::wrpc_url(endpoint).as_str()) {
+                    return Err(error("shared EXEC producer endpoint differs from its authorization"));
+                }
+                send_exec_draft(node, &producer, &stage, &transactions, tx, &header, &view.state, &close, miner.slot(), grant).await
             }
+            _ => return Err(error("missing shared EXEC dispatch permission")),
         };
         if let Err(e) = result {
             if worker_sink(node).await? == tip {
@@ -425,34 +435,69 @@ async fn send_exec_draft(
     selected: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
     close: &ExecCloseCarrier<'_>,
     slot: u64,
+    grant: draft::Dispatch,
 ) -> CliResult {
     use kaspa_consensus_core::palw_tb1::moe2_exec_close::BALLOT_PROGRAM_TAG;
     use kaspa_rpc_core::{RpcTransaction, SubmitPaidExecDraftRequest, api::rpc::RpcApi};
     let programs: Vec<_> = transactions.iter().filter(|tx| tx.payload.starts_with(BALLOT_PROGRAM_TAG)).collect();
     let [program] = programs.as_slice() else { return Err(error("shared EXEC draft requires one signed program")); };
+    if stage.pinned_block != header.hash || selected.last_point().map(|point| point.block) != Some(stage.source_parent)
+        || stage.genesis != producer.params.genesis.hash
+    {
+        return Err(error("saved EXEC draft differs from its pinned state parent or genesis"));
+    }
+    let observer = super::first_exec::Publication::begin(node, stage.pinned_block).await?;
+    let remote = if std::ptr::eq(node, producer) { None } else {
+        Some(super::first_exec::Publication::begin(producer, stage.pinned_block).await?)
+    };
+    super::check_saved_producer(producer, stage.expected_producer_peer.as_deref(), stage.pinned_block).await?;
+    if remote.is_some() {
+        super::selected_carriage_header(producer, stage.pinned_block, stage.source_parent, header.palw_state_root).await?;
+    }
     let (blue, daa) = super::lifecycle_inclusion_clock(node, header, carrier).await?;
     super::first_exec::review_saved(node, selected, header, close, blue, daa).await?;
-    if super::first_exec::configured(&node.params) {
-        if stage.pinned_block != header.hash || selected.last_point().map(|point| point.block) != Some(stage.source_parent) {
-            return Err(error("saved EXEC draft differs from its pinned state parent"));
-        }
-        if super::lifecycle_inclusion_clock(node, header, carrier).await? != (blue, daa)
-            || worker_sink(node).await? != stage.pinned_block
-        {
-            return Err(error("shared EXEC draft candidate changed during budget review"));
-        }
+    if super::lifecycle_inclusion_clock(node, header, carrier).await? != (blue, daa)
+        || worker_sink(node).await? != stage.pinned_block
+    {
+        return Err(error("shared EXEC draft candidate changed during budget review"));
     }
+    if let Some(window) = &remote {
+        if worker_sink(producer).await? != stage.pinned_block {
+            return Err(error("shared EXEC producer moved off the reviewed parent"));
+        }
+        window.check(producer, header).await?;
+    }
+    observer.check(node, header).await?;
+    let row = close.proposed_registration(slot).map_err(|e| error(format!("invalid shared EXEC draft slot: {e:?}")))?.1;
     let request = SubmitPaidExecDraftRequest {
         genesis: stage.genesis, pinned_block: stage.pinned_block, source_parent: stage.source_parent, candidate_daa: daa,
         close: RpcTransaction::from(carrier), program: RpcTransaction::from(*program),
     };
-    let accepted = misaka_palw_sdk::state_carriage_rpc::read_with_transport_retry(|| producer.client.submit_paid_exec_draft(request.clone()))
-        .await.map_err(error)?;
-    let row = close.proposed_registration(slot).map_err(|e| error(format!("invalid shared EXEC draft slot: {e:?}")))?.1;
+    let connected = || observer.connected(node) && remote.as_ref().is_none_or(|window| window.connected(producer));
+    if !connected() {
+        return Err(error("shared EXEC connection changed before dispatch"));
+    }
+    grant.begin()?;
+    if !connected() {
+        eprintln!("shared EXEC connection changed while recording slot {slot}; following the original registration");
+        return Ok(());
+    }
+    let accepted = match producer.client.submit_paid_exec_draft(request).await {
+        Ok(reply) if connected() => reply,
+        Err(reason) if connected() && !kaspa_wrpc_client::error::rpc_error_is_transient_transport(&reason) => {
+            return Err(error(reason));
+        }
+        Ok(_) | Err(_) => {
+            // The producer may already have received this exact draft. Continue
+            // to selected-chain reconciliation without claiming an acceptance.
+            eprintln!("shared EXEC dispatch unconfirmed for slot {slot}; following the original registration");
+            return Ok(());
+        }
+    };
     if (accepted.slot, accepted.registration_key) != (slot, Hash64::from_bytes(row.key)) {
         return Err(error("producer acknowledgement differs from the signed EXEC registration"));
     }
-    Ok(())
+    grant.acknowledge()
 }
 
 pub(super) fn check_outcome_guards(

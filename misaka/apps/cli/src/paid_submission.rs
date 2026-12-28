@@ -2594,6 +2594,9 @@ async fn mine_authorized_assignment(
         let grants = signers.iter_mut().flatten().map(panel_directions::Signer::reserve_funding)
             .collect::<Result<Vec<_>, _>>()?;
         miner_signing::Registration::bind_panel(journal, &mut pin, &grants, reserved_parent.is_some())?;
+        let draft_destination = if shared_exec {
+            registration_resume::draft::bind(journal, &mut pin, &node, &route, reserved_parent.is_some())?
+        } else { None };
         let mut reserved = None;
         if admission.selected() && misaka_cli::paid_registration::edge::review(&node.client, &node.params,
             &view.state, ready.block, &rounds, &head, blue, daa).await.map_err(error)? != Some(admission) {
@@ -2718,6 +2721,10 @@ async fn mine_authorized_assignment(
         if !shared_exec && packet["requiresPanelPayees"].as_bool() == Some(true) {
             let actors = miner.mining_actors(&view.state).map_err(error)?;
             panel_directions::check_coverage(&node.params, daa, &packet, actors)?;
+        }
+        if let Some(destination) = draft_destination && !journal.try_exists().map_err(error)? {
+            registration_resume::draft::prepare(registration_output, node.params.genesis.hash, assignment,
+                intent.slot(), tip, view.parent, view.committed_root, destination, &packet)?;
         }
         if let Err(e) = save(journal, tip, &node.params, &packet) {
             // A concurrent invocation with the same authorization may have sealed its packet first.
@@ -3744,6 +3751,9 @@ async fn submit_connected(
     if stage.genesis != node.params.genesis.hash {
         return Err(error("signed stage belongs to another genesis"));
     }
+    let exec_publication = if stage.transactions.iter().any(|tx| tx.payload.starts_with(EXEC_CLOSE_CARRIER_TAG)) {
+        Some(first_exec::Publication::begin(node, stage.pinned_block).await?)
+    } else { None };
     let (view, head) = selected_carriage(&node, stage.pinned_block).await?;
     if view.parent != stage.source_parent {
         return Err(error("signed stage differs from its pinned parent"));
@@ -3862,10 +3872,7 @@ async fn submit_connected(
         let round = &close.closure.round;
         let (blue, daa) = lifecycle_inclusion_clock(&node, &head, tx).await?;
         first_exec::review_saved(node, &view.state, &head, &close, blue, daa).await?;
-        if first_exec::configured(&node.params) || view.state.tb1_common_prepared_epoch(close.preparation)
-            .map_err(error)?.is_some_and(|e|e.has_selected_joint()) {
-            exec_review = Some((tx, (blue, daa)));
-        }
+        exec_review = Some((tx, (blue, daa)));
         let freeze = close.closure.commitment(stage.pinned_block);
         panel_payee::read_close(&view.state, &round.chain_id, &freeze, daa, &native).map_err(error)?;
         if worker_sink(&node).await? != stage.pinned_block {
@@ -4409,6 +4416,9 @@ async fn submit_connected(
             // The virtual clock can advance without a sink change after template retrieval.
             let dag = worker_dag(node).await?;
             check_claim_send_clock((header.hash, *reviewed_daa), current_daa, (dag.sink, dag.virtual_daa_score))?;
+        }
+        if let Some(publication) = &exec_publication {
+            publication.check(node, &head).await?;
         }
         match node.client.submit_transaction(wire, false).await {
             Ok(actual) if actual == id => (),
