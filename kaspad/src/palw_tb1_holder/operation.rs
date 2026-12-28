@@ -56,7 +56,7 @@ impl FundingJournal {
     }
 
     pub(super) fn bind(&mut self, params: &Params, payer: &ml_dsa_87::MLDSA87VerificationKey) -> io::Result<()> {
-        let policy = Policy::open(&self.root, params.genesis.hash, self.plan, payer)?;
+        let policy = Policy::mount(&self.root, params.genesis.hash, self.plan, payer)?;
         if params.palw_fast_final600.is_some() && policy.is_none() {
             return Err(bad("FastFinal600 requires a signed operation policy for every funded holder adapter"));
         }

@@ -253,7 +253,7 @@ impl Fees {
             rows.push((e.assignment, e.packet, point));
         }
         let payer = libcrux_ml_dsa::ml_dsa_87::generate_key_pair(read_key(&custody.join("ready-fee.seed"))?);
-        let policy = autonomy_policy::Policy::open(journal, genesis, plan_id, &payer.verification_key)?;
+        let policy = autonomy_policy::Policy::mount(journal, genesis, plan_id, &payer.verification_key)?;
         if policy.as_ref().is_some_and(|p| p.has_continuation() && (!split_role || !p.supports_three_lanes())) {
             return Err(invalid("TB1 continuation requires the isolated split fee token"));
         }
@@ -677,7 +677,12 @@ impl Exchange {
         let Some(fees)=&mut self.fees else{return Ok(false)};
         if !fees.resident_mining_policies.contains(&worker.id()){return Ok(false)}
         worker.check_successor_payer(&fees.payer.verification_key)?;
-        let Some(plan) = worker.next_plan(native, &config.params, tip, epoch, fees.payer.verification_key.as_slice(),
+        let view = (tip, epoch, native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?);
+        job_preflight::check_publication(native, view)?;
+        // The scheduler takes a boolean hint. Never let an I/O failure there
+        // turn into permission to reserve a different group.
+        let read_error = std::cell::Cell::new(None);
+        let choice = worker.next_plan(native, &config.params, tip, epoch, fees.payer.verification_key.as_slice(),
             |points, daa| {
                 let policy = fees.policy.as_ref().ok_or_else(|| invalid("resident Original lacks signed monetary authority"))?;
                 if points.iter().any(|point| pool_conflict(*point, None)) {
@@ -691,8 +696,14 @@ impl Exchange {
             },
             |point, saved, original_fee| {
                 (original_fee || !protected.contains(&point)) && !pool_conflict(point, saved)
-                    && native.get_virtual_utxo_entry(point).is_some()
-            })? else { return Ok(false) };
+                    && match job_preflight::selected_coin(native, point) {
+                        Ok(entry) => entry.is_some(),
+                        Err(error) => { read_error.set(Some(error)); false }
+                    }
+            })?;
+        if let Some(error) = read_error.into_inner() { return Err(error); }
+        job_preflight::check_publication(native, view)?;
+        let Some(plan) = choice else { return Ok(false) };
         if plan.original.as_ref().is_some_and(|p|p.original_fee_payer!=*fees.payer.verification_key.as_ref()){return Ok(false)}
         let policy=fees.policy.as_mut().ok_or_else(||invalid("resident mining group lacks signed finite monetary authority"))?;
         let saved = worker.saved_members(&plan)?;
@@ -716,7 +727,7 @@ impl Exchange {
         for (index, payload, action) in order {
             let(point,entry,class,prepared)=if let Some(original)=plan.original.as_ref().filter(|_|index==0){
                 let point=original.original_fee_input;if conflicts(index, point){return Ok(false)}
-                let Some(entry)=native.get_virtual_utxo_entry(point) else{return Ok(false)};
+                let Some(entry)=job_preflight::selected_coin(native, point)? else{return Ok(false)};
                 let Some(authority)=native.palw_fast_job_original_funding_v1(tip,original.offer,payload,point)? else{return Ok(false)};
                 if authority.claim()!=original.claim||authority.maximum_fee()!=original.original_fee_maximum{return Err(invalid("resident Original fee changes native signed scope"))}
                 let prepared=kaspa_pq_validator_core::palw_carrier::prepare_native_original_carrier(config,
@@ -786,11 +797,11 @@ impl Exchange {
             return Ok(false);
         }
         let all_unspent=||->io::Result<()>{
-            handover_votes::current(native,tip,epoch)?;
+            job_preflight::check_publication(native, view)?;
             plan.check_original_window(native)?;
             let locked=native.palw_locked_bond_outpoints_checked_v3().map_err(io::Error::other)?;
             for (index, (_,point,entry,class,_,_)) in members.iter().enumerate() {
-                if conflicts(index, *point)||native.get_virtual_utxo_entry(*point).as_ref()!=Some(entry){return Err(io::ErrorKind::WouldBlock.into())}
+                if conflicts(index, *point)||job_preflight::selected_coin(native, *point)?.as_ref()!=Some(entry){return Err(io::ErrorKind::WouldBlock.into())}
                 if *class==SourceClass::NativeOriginalReservation{
                     let original=plan.original.as_ref().ok_or_else(||invalid("dedicated Original source lost exact Job"))?;
                     let Some(authority)=native.palw_fast_job_original_funding_v1(tip,original.offer,&plan.payloads[0],*point)? else{return Err(io::ErrorKind::WouldBlock.into())};
@@ -798,7 +809,8 @@ impl Exchange {
                 }else if locked.contains(point){return Err(io::ErrorKind::WouldBlock.into())}
             }
             let current=worker.preview(native,&config.params,tip,epoch,plan.kind,plan.subject)?.ok_or(io::ErrorKind::WouldBlock)?;
-            if current.id!=plan.id||current.payloads!=plan.payloads||current.deadline!=plan.deadline||current.stage!=plan.stage{return Err(io::ErrorKind::WouldBlock.into())}Ok(())
+            if current.id!=plan.id||current.payloads!=plan.payloads||current.deadline!=plan.deadline||current.stage!=plan.stage{return Err(io::ErrorKind::WouldBlock.into())}
+            job_preflight::check_publication(native, view)
         };
         // A stale member must not consume the group's finite budget.
         all_unspent()?;
@@ -837,6 +849,8 @@ impl Exchange {
         let Some(policy)=&mut fees.minimal_payments else{return Ok(None)};
         policy.check_params(&config.params)?;
         let progress = fees.progress.as_mut().ok_or_else(|| invalid("missing payment scan position"))?;
+        let view = (tip, epoch, native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?);
+        job_preflight::check_publication(native, view)?;
         let mut page = None;
         native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
             if page.is_some() || state.last_point().is_none_or(|p| p.block != tip) {
@@ -861,7 +875,7 @@ impl Exchange {
         }
         let action=policy.action(offer,allocation);
         if spent(estimate.input)||policy.source_busy(action,estimate.input){return Ok(None)}
-        let Some(entry)=native.get_virtual_utxo_entry(estimate.input) else{return Ok(None)};
+        let Some(entry)=job_preflight::selected_coin(native, estimate.input)? else{return Ok(None)};
         let cap=fees.cap.min(policy.cap());
         let price=kaspa_pq_validator_core::palw_carrier::quote_minimal_review_fee_carrier(config,&estimate,&entry,cap).map_err(io::Error::other)?;
         let Some(quote)=native.palw_minimal_review_fee_quote_v1(tip,offer,allocation,price.fee_sompi)? else{return Ok(None)};
@@ -874,18 +888,19 @@ impl Exchange {
             config.params.consensus_params_id(),config.params.consensus_schedule_id(),lease,quote.instruction,
             quote.input,&entry,quote.payer_key,quote.recipient,quote.service_sompi,quote.transaction_fee_sompi,quote.change_sompi,
             quote.envelope,cap,prepared.unsigned_transaction()))?;
+        job_preflight::check_publication(native, view)?;
         let action=policy.reserve(&self.root,&config.params,lease,&quote,&binding,&prepared,native.get_virtual_daa_score(),native,tip,epoch)?;
         let tx=action_journal::sign_reserved(&self.root,action,&binding,&format!("minimal-review-payment-{action}.borsh"),
             &prepared,&fees.payer,||{
                 handover_votes::current(native,tip,epoch)?;
-                if spent(quote.input)||native.get_virtual_utxo_entry(quote.input).as_ref()!=Some(&entry)
+                if spent(quote.input)||job_preflight::selected_coin(native, quote.input)?.as_ref()!=Some(&entry)
                     ||native.palw_minimal_review_fee_quote_v1(tip,offer,allocation,quote.transaction_fee_sompi)?.as_ref()!=Some(&quote){
                     return Err(io::ErrorKind::WouldBlock.into());
                 }
-                handover_votes::current(native,tip,epoch)
+                job_preflight::check_publication(native, view)
             })?;
         quote.verify_transaction(&config.params,&kaspa_consensus_core::tx::PopulatedTransaction::new(&tx,vec![entry]))?;
-        handover_votes::current(native,tip,epoch)?;
+        job_preflight::check_publication(native, view)?;
         // Change remains under the original native fee lock; only the next actual debit
         // receipt can make it the source of a later earned-service quote.
         Ok(Some(tx))
@@ -916,20 +931,26 @@ impl Exchange {
             worker_policy,&packet,point,&entry,fees.cap,prepared.unsigned_transaction()))?;
         let reservation = autonomy_policy::reservation(action,&binding,&[(point,entry.clone())],source_class,
             &prepared,tip,epoch,native.get_virtual_daa_score())?;
+        let view = (tip, epoch, generation.ok_or(io::ErrorKind::WouldBlock)?);
+        if job_preflight::selected_coin(native, point)?.as_ref() != Some(&entry) || spent(point) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        job_preflight::check_publication(native, view)?;
         clock.check(native)?;
         policy.reserve(&self.root,config,reservation)?;
         let tx=action_journal::sign_reserved(&self.root,action,&binding,&format!("minimal-review-funded-{action}.borsh"),
             &prepared,&fees.payer,||{
                 handover_votes::current(native,tip,epoch)?;
-                if spent(point)||native.get_virtual_utxo_entry(point).as_ref()!=Some(&entry)
+                if spent(point)||job_preflight::selected_coin(native, point)?.as_ref()!=Some(&entry)
                     ||native.palw_locked_bond_outpoints_checked_v3().map_err(io::Error::other)?.contains(&point)
                     ||worker.disposition(native,tip,epoch,&packet.payload,true)?!=super::minimal_review::Disposition::Ready {
                     return Err(io::ErrorKind::WouldBlock.into());
                 }
-                handover_votes::current(native,tip,epoch)?;
+                job_preflight::check_publication(native, view)?;
                 clock.check(native)
             })?;
         policy.note_signed_change(&self.root,action,&tx)?;
+        job_preflight::check_publication(native, view)?;
         Ok(Some(tx))
     }
     fn funded_fast_lease(

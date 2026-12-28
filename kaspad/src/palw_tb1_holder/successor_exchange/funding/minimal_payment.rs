@@ -16,7 +16,7 @@ struct Record{
     action:Hash64,binding:Hash64,offer:Hash64,lease:Hash64,allocation:Hash64,input:TransactionOutpoint,
     input_sompi:u64,service_sompi:u64,fee_sompi:u64,signed_bytes:u64,admitted_daa:u64,
 }
-pub(super) struct Policy{live_inputs:crate::palw_tb1_holder::fee_scope::Lease,terms:Terms,id:Hash64,successors:Option<(u16,super::super::successor_scope::Scope)>,rows:BTreeMap<Hash64,Record>,fees:u64,service:u64,inputs:u64,bytes:u64}
+pub(super) struct Policy{debits:crate::palw_tb1_holder::fee_scope::Debits,live_inputs:crate::palw_tb1_holder::fee_scope::Lease,terms:Terms,id:Hash64,successors:Option<(u16,super::super::successor_scope::Scope)>,rows:BTreeMap<Hash64,Record>,fees:u64,service:u64,inputs:u64,bytes:u64}
 fn hash(b:&[u8])->Hash64{Hash64::from_bytes(*blake2b_simd::blake2b(b).as_array())}
 fn hex<const N:usize>(s:&str)->io::Result<[u8;N]>{
     if s.len()!=2*N||!s.bytes().all(|b|b.is_ascii_hexdigit()){return Err(invalid("invalid minimal payment authority key/signature"));}
@@ -50,7 +50,7 @@ impl Policy{
         }
         // Keep the original ID and every prior debit; the extension cannot
         // replenish a consumed action, service, input, fee or byte allowance.
-        let mut me=Self{live_inputs:crate::palw_tb1_holder::fee_scope::Lease::ordinary(genesis, [])?,terms:signed.terms,id,successors:successors.map(|s|(s.terms.version,s.terms.scope)),rows:BTreeMap::new(),fees:0,service:0,inputs:0,bytes:0};
+        let mut me=Self{debits:crate::palw_tb1_holder::fee_scope::Debits::new(genesis,root)?,live_inputs:crate::palw_tb1_holder::fee_scope::Lease::ordinary(genesis, [])?,terms:signed.terms,id,successors:successors.map(|s|(s.terms.version,s.terms.scope)),rows:BTreeMap::new(),fees:0,service:0,inputs:0,bytes:0};
         let mut missing=false;
         for i in 0..me.terms.maximum_actions{
             match bounded_packet(&root.join(format!("minimal-payment-reservation-{id}-{i}")),2048)?{
@@ -59,6 +59,7 @@ impl Policy{
             }
         }
         me.live_inputs.extend(me.rows.values().map(|row| row.input))?;
+        me.debits.book(me.rows.values().map(|r| (r.input, r.action, r.binding)))?;
         Ok(Some(me))
     }
     pub(super) fn payer(&self) -> Hash64 { self.terms.payer }
@@ -69,7 +70,7 @@ impl Policy{
         self.successors.as_ref().map(|(version,s)|s.permits_version(native,tip,epoch,self.terms.profile,lease,*version)).transpose().map(|v|v.unwrap_or(false))
     }
     pub(super) fn source_busy(&self,action:Hash64,input:TransactionOutpoint)->bool{
-        crate::palw_tb1_holder::fee_scope::key_in_use(self.terms.genesis, input)
+        self.debits.busy(input, action) || crate::palw_tb1_holder::fee_scope::key_in_use(self.terms.genesis, input)
             || self.rows.values().any(|r|r.action!=action&&r.input==input)
     }
     pub(super) fn action(&self,offer:Hash64,allocation:Hash64)->Hash64{
@@ -106,6 +107,7 @@ impl Policy{
         }
         self.check_new(&row)?;
         self.live_inputs.extend([row.input])?;
+        self.debits.book([(row.input, row.action, row.binding)])?;
         super::super::retain_once(root,&format!("minimal-payment-reservation-{}-{}",self.id,self.rows.len()),&borsh::to_vec(&row)?)?;
         self.add(row);Ok(action)
     }

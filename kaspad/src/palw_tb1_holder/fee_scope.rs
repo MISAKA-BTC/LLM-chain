@@ -8,6 +8,9 @@ use std::{
     sync::{LazyLock, Mutex},
 };
 
+mod debits;
+pub(super) use debits::Debits;
+
 type Point = TransactionOutpoint;
 #[derive(Default)]
 struct Index {
