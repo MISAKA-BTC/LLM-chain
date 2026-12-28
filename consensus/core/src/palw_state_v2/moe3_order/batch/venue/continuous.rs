@@ -53,6 +53,17 @@ fn store(b: &mut TransitionBuilder<'_>, key: Hash64, mut row: Pending, item: Res
     b.write_kernel_row_encoded_v1(TABLE, &index(HISTORY, key), Some(&h))
 }
 pub(super) fn load(r: &Route, p: Profile, model: Hash64, last: u64, who: Creator) -> ResultV<Clob> {
+    load_observing_other_markets(r, p, model, last, who, |_| Ok(()))
+}
+
+fn load_observing_other_markets(
+    r: &Route,
+    p: Profile,
+    model: Hash64,
+    last: u64,
+    who: Creator,
+    mut observe: impl FnMut(&Pending) -> ResultV<()>,
+) -> ResultV<Clob> {
     let mut orders = vec![];
     for (i, (k, v)) in entries(r, OPEN).enumerate() {
         if i >= p.max_orders as usize {
@@ -65,6 +76,8 @@ pub(super) fn load(r: &Route, p: Profile, model: Hash64, last: u64, who: Creator
             }
             let key = id(k)?;
             orders.push((key, resting(r, key, row)?));
+        } else {
+            observe(&row)?;
         }
     }
     Clob::restore(p.rules(), who, last, orders).map_err(|_| bad())
@@ -86,12 +99,31 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn preview(
     let r = db(state)?;
     let model = prepared.row.0.0;
     let (_, last) = read::<State>(r, RUN, model)?.ok_or_else(bad)?;
-    let book = load(r, p, model, last, prepared.creator)?;
+    // Slots are global. During the existing bounded OPEN scan, use each
+    // other continuous market's own listing clock, as venue::advance does.
+    // Listing orders remain reserved up to clearing even if ineligible.
+    let elapsed = state.batch_elapsed_ms()?.ok_or_else(bad)?;
+    let mut clocks = ExpiryClocks::default();
+    let mut retired_elsewhere = 0usize;
+    let mut book = load_observing_other_markets(r, p, model, last, prepared.creator, |row| {
+        if row.0.2 == CONTINUOUS && clocks.expired(row, daa, |id| Ok(super::state(r, id, elapsed)?.ok_or_else(bad)?.0))? {
+            retired_elsewhere += 1;
+        }
+        Ok(())
+    })?;
+    // RFC-0016 §11.8(2): the signed parent can still contain a maker
+    // whose DAA deadline is behind the proposed acceptance. The selected
+    // fold releases it before matching. Project that same ordering on this
+    // private book, without crediting a balance or enqueuing a refund.
+    let before = book.orders().len().checked_add(retired_elsewhere).ok_or_else(bad)?;
+    drop(book.expire(now, daa));
     let cap = p.listing.ok_or_else(bad)?.max_matches;
     let Ok(after) = book.projected_len(p.rules(), prepared.creator, cap, limit(prepared.row), prepared.row.2.0, now, daa) else {
         return Ok(false);
     };
-    fits(state, p, book.orders().len(), after)
+    // The selected parent still counts expired orders. Subtract the
+    // original market and the known releases elsewhere exactly once.
+    fits(state, p, before, after)
 }
 
 pub(super) fn trade_root(fills: &[TradeRow]) -> ResultV<Hash64> {

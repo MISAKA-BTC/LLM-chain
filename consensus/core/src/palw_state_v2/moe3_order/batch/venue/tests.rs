@@ -544,6 +544,98 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
     accept_order(&mut b, &ctx(16), limit(last, false, 100, 1, 1), s, h(54)).unwrap();
     assert_eq!(open_count(&b.state), 0);
     {
+        // The first continuous batch fills the board. One bid expires
+        // exactly at DAA 16. Its refund still belongs to the actual fold.
+        let mut fork = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
+        let expired = h(2100);
+        let payout = palw_model_refund_payout_key_v1(&expired);
+        let mut first = limit(CONTINUOUS, true, 70, 1, 1);
+        first.deadline = 16;
+        accept_order(&mut fork, &ctx(16), first, a, expired).unwrap();
+        for i in 1..u64::from(p.max_orders) {
+            accept_order(&mut fork, &ctx(16), limit(CONTINUOUS, true, 65, 1, i + 1), a, h(2100 + i)).unwrap();
+        }
+        let slots = p.max_orders as usize;
+        assert_eq!(open_count(&fork.state), slots);
+        let next = u64::from(p.max_orders) + 1;
+        let bid = limit(CONTINUOUS, true, 64, 1, next);
+        let sale = limit(CONTINUOUS, false, 70, 1, 1);
+        let before = fork.state.state_root();
+        let cut = fork.entries.len();
+        // At the inclusive deadline a new resting bid needs a ninth slot.
+        // After it, the expired best price must not block a legitimate ask
+        // or continue occupying a slot, even when no trade would occur.
+        assert!(fork.state.preview_batch_limit(p, bid, a, 16, Some(1)).unwrap().is_none());
+        assert!(fork.state.preview_batch_limit(p, sale, s, 16, Some(1)).unwrap().is_some());
+        assert!(fork.state.preview_batch_limit(p, bid, a, 17, Some(1)).unwrap().is_some());
+        assert!(fork.state.preview_batch_limit(p, sale, s, 17, Some(1)).unwrap().is_some());
+        assert_eq!(fork.state.state_root(), before);
+        assert!(fork.state.pending_payout(&payout).is_none());
+        advance_selected(&views, &mut fork, &ctx(17), p, 501 + SWITCH_MS).unwrap();
+        assert_eq!(open_count(&fork.state), slots - 1);
+        let release = fork.state.pending_payout(&payout).unwrap();
+        assert_eq!((release.payload, release.amount), (a, 7000));
+        let cancel = order(Side::Cancel { period: CONTINUOUS, target: expired, nonce: next });
+        let released = fork.state.state_root();
+        accept_order(&mut fork, &ctx(17), cancel, a, h(2200)).unwrap();
+        assert_eq!(fork.state.state_root(), released);
+        assert_eq!(fork.state.moe3_next_nonce(model, a).unwrap(), next);
+        accept_order(&mut fork, &ctx(17), sale, s, h(2201)).unwrap();
+        assert_eq!(open_count(&fork.state), slots);
+        assert_eq!(fork.state.checked_auction_order(p, expired).unwrap()["status"], "expired");
+        assert_eq!(fork.state.checked_auction_order(p, h(2201)).unwrap()["status"], "resting");
+        let after = fork.state.state_root();
+        for entry in fork.entries[cut..].iter().rev() {
+            apply_delta_entry(&mut fork.state, entry, true).unwrap();
+        }
+        assert_eq!(fork.state.state_root(), before);
+        assert!(fork.state.pending_payout(&payout).is_none());
+        for entry in &fork.entries[cut..] {
+            apply_delta_entry(&mut fork.state, entry, false).unwrap();
+        }
+        assert_eq!(fork.state.state_root(), after);
+        assert_eq!(fork.state.pending_payout(&payout).unwrap().amount, 7000);
+    }
+    {
+        // A completely different market occupies the last global slot.
+        // Preview the new ask before and after that other bid's DAA expires.
+        let other = h(81);
+        let mut base = initial.clone();
+        let mut class = base.classes.get(&model).unwrap().clone();
+        class.artifact_root = other;
+        base.classes.insert(other, class);
+        let route = base.kernel_route.as_mut().unwrap();
+        route.aux.insert((TABLE, key(b'z', other.as_byte_slice())), borsh::to_vec(&other).unwrap());
+        route.aux.insert((TABLE, key(b'n', other.as_byte_slice())), borsh::to_vec(&market).unwrap());
+        route.aux.insert((TABLE, wallet_position(other, s)), borsh::to_vec(&100u128).unwrap());
+        let mut fork = TransitionBuilder::new(&base, &params, false, false, false, false, &extras);
+        advance_selected(&views, &mut fork, &ctx(11), p, 112).unwrap();
+        for id in [model, other] {
+            opened(&mut fork, &ctx(12), id).unwrap();
+        }
+        advance_selected(&views, &mut fork, &ctx(12), p, 500).unwrap();
+        advance_selected(&views, &mut fork, &ctx(16), p, 500 + SWITCH_MS).unwrap();
+        for i in 0..u64::from(p.max_orders) {
+            let mut buy = limit(CONTINUOUS, true, 70, 1, i);
+            buy.model = other;
+            if i == 0 {
+                buy.deadline = 16;
+            }
+            accept_order(&mut fork, &ctx(16), buy, a, h(2300 + i)).unwrap();
+        }
+        let ask = limit(CONTINUOUS, false, 70, 1, 0);
+        let prior = fork.state.state_root();
+        assert_eq!(open_count(&fork.state), p.max_orders as usize);
+        assert!(fork.state.preview_batch_limit(p, ask, s, 16, Some(1)).unwrap().is_none());
+        assert!(fork.state.preview_batch_limit(p, ask, s, 17, Some(1)).unwrap().is_some());
+        assert_eq!(fork.state.state_root(), prior);
+        advance_selected(&views, &mut fork, &ctx(17), p, 501 + SWITCH_MS).unwrap();
+        accept_order(&mut fork, &ctx(17), ask, s, h(2400)).unwrap();
+        assert_eq!(open_count(&fork.state), p.max_orders as usize);
+        assert_eq!(fork.state.pending_payout(&palw_model_refund_payout_key_v1(&h(2300))).unwrap().amount, 7000);
+        assert_eq!(fork.state.checked_auction_order(p, h(2400)).unwrap()["status"], "resting");
+    }
+    {
         // Fill every slot. The first maker has the highest ID. Rebuild from
         // key order, then consume part of that maker with no spare slot.
         let mut fork = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
