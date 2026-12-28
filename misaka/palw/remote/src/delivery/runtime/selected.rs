@@ -411,6 +411,13 @@ impl DeliveryRun {
         Ok(())
     }
     pub fn check_asset(&self, network: Hash64, class: Hash64, root: Hash64) -> io::Result<()> {
+        if let Some(site) = &self.0.site {
+            let (material, binding) = site.container()?;
+            if material != root.to_string() || binding != digest(&borsh::to_vec(&(1u8, network, class, root, None::<Hash64>))?) {
+                return Err(invalid());
+            }
+            return Ok(());
+        }
         let s = self.0.selected.as_ref().ok_or_else(invalid)?;
         let o = &s.original;
         if (o.network, o.class, o.model) != (network, class, root) {
@@ -430,8 +437,13 @@ impl DeliveryRun {
         size: u64,
         op: impl FnOnce(&mut Measurement) -> Result<T, Box<dyn std::error::Error>>,
     ) -> Result<T, Box<dyn std::error::Error>> {
-        let s = self.0.selected.as_ref().ok_or_else(invalid)?;
-        let grant = self.reserve_at(&s.original.job(), s.binding(), peer, upload, size, now)?;
+        let grant = if let Some(site) = &self.0.site {
+            let (material, binding) = site.container()?;
+            self.reserve_at(material, binding, peer, upload, size, now)?
+        } else {
+            let s = self.0.selected.as_ref().ok_or_else(invalid)?;
+            self.reserve_at(&s.original.job(), s.binding(), peer, upload, size, now)?
+        };
         let mut m = Measurement::default();
         let value = op(&mut m);
         grant.finish(m, value.is_ok(), now()?)?;

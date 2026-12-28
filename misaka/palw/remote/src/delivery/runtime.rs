@@ -10,6 +10,7 @@ use std::{
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
+mod sites;
 mod usage;
 pub(crate) use usage::Measurement;
 mod booking;
@@ -45,6 +46,7 @@ struct Inventory {
     transfers: Vec<Transfer>,
     lanes: Vec<u32>,
     lane: u32,
+    site: Option<sites::Site>,
     #[cfg(unix)]
     selected: Option<selected::Selected>,
 }
@@ -85,11 +87,31 @@ impl DeliveryRun {
         Self::open(path, checking_only, true, false)
     }
     fn open(path: &Path, checking_only: bool, initialize: bool, resident: bool) -> io::Result<(Report, Option<Self>)> {
+        Self::open_inner(path, checking_only, initialize, resident, None)
+    }
+    fn open_inner(
+        path: &Path,
+        checking_only: bool,
+        initialize: bool,
+        resident: bool,
+        expected: Option<(&str, [u8; 32])>,
+    ) -> io::Result<(Report, Option<Self>)> {
         let plan = path.canonicalize()?;
         let bytes = bounded_file(&plan)?;
-        let (Plan { scope, transfers, rates, limits }, hash, lanes) =
-            if resident { booking::load(&plan, &bytes)? } else { (serde_json::from_slice(&bytes)?, digest(&bytes), vec![]) };
-        let report = preflight(Plan { scope, transfers: transfers.clone(), rates, limits }).map_err(io::Error::other)?;
+        let (report, transfers, hash, lanes, site) = if resident {
+            let (input, hash, lanes) = booking::load(&plan, &bytes)?;
+            let transfers = input.transfers.clone();
+            (preflight(input).map_err(io::Error::other)?, transfers, hash, lanes, None)
+        } else {
+            let (report, transfers, site) = sites::load(&plan, &bytes)?;
+            (report, transfers, digest(&bytes), vec![], site)
+        };
+        let create_site = expected.is_some();
+        if let Some((owner, key)) = expected {
+            if !site.as_ref().is_some_and(|s| s.pinned(owner, key)) {
+                return Err(io::Error::other("site-specific inventory required"));
+            }
+        }
         if checking_only || report.insufficient || report.missing_limits {
             return Ok((report, None));
         }
@@ -97,7 +119,8 @@ impl DeliveryRun {
         name.push(".delivery-usage");
         let directory = PathBuf::from(name);
 
-        if !initialize {
+        // A missing site meter is never a new allocation on transfer/retry.
+        if !initialize || (site.is_some() && !create_site) {
             if !fs::symlink_metadata(&directory)?.is_dir() {
                 return Err(io::Error::other("missing original delivery meter"));
             }
@@ -112,7 +135,7 @@ impl DeliveryRun {
                     File::open(&directory)?.sync_all()?;
                     File::open(plan.parent().ok_or_else(|| io::Error::other("missing plan directory"))?)?.sync_all()?;
                 }
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && fs::symlink_metadata(&directory)?.is_dir() => {}
+                Err(e) if !create_site && e.kind() == io::ErrorKind::AlreadyExists && fs::symlink_metadata(&directory)?.is_dir() => {}
                 Err(e) => return Err(e),
             }
         }
@@ -127,6 +150,7 @@ impl DeliveryRun {
                 transfers,
                 lanes,
                 lane: booking::PRODUCER,
+                site,
                 #[cfg(unix)]
                 selected: None,
             }))),
@@ -172,6 +196,9 @@ impl DeliveryRun {
         if let Some(selected) = &inv.selected {
             selected.validate(self, job, binding)?;
         }
+        if let Some(site) = &inv.site {
+            site.review(&inv.plan)?;
+        }
         let mut chosen = None;
         let mut overruns = Vec::new();
         let mut endpoint = None;
@@ -181,8 +208,12 @@ impl DeliveryRun {
             if uses > t.attempts || (t.job == job && uses > 0 && data[off + 4..off + SLOT] != binding) {
                 return Err(io::Error::other("delivery usage or original job binding mismatch"));
             }
+            if let Some(site) = &inv.site {
+                site.validate_used(index, uses, &data[off + 4..off + SLOT])?;
+            }
             let end = t.deadline_ms - t.tail_ms;
-            let matches = t.job == job
+            let matches = inv.site.as_ref().is_none_or(|s| s.matches(index, upload, binding))
+                && t.job == job
                 && (inv.lanes.is_empty() || inv.lanes[index] == inv.lane)
                 && if upload { t.to == peer } else { t.from == peer };
             if matches {

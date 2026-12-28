@@ -1,0 +1,267 @@
+//! One explicit cold inventory, partitioned by the process initiating I/O.
+//! This is a local planning format. All rows still consume the existing
+//! spent file and in-flight locks. No inter-host lease or clock is assumed.
+use super::*;
+mod collect;
+mod external;
+#[cfg(test)]
+mod tests;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Document {
+    site: String,
+    shared: Shared,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Shared {
+    plan: Plan,
+    cold: Vec<Cold>,
+    paths: Vec<Route>,
+    /// Digest of the exact independently reviewed booking, if present.
+    external: Option<external::Reviewed>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Cold {
+    job: String,
+    role: String,
+    kind: String,
+    material: String,
+    binding: String,
+    receiver: String,
+    review_offset: Option<u64>,
+    bytes: u64,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Route {
+    cold: usize,
+    offset: u64,
+    upload: bool,
+    /// Additional simultaneous bytes besides in-flight data.
+    decode: u64,
+    assembly: u64,
+    resume_index: u64,
+    read: u64,
+    write: u64,
+    temporary: u64,
+    /// (reserved duration, original absolute local cutoff), in ms.
+    verify: (u64, u64),
+    replay: (u64, u64),
+    assemble: (u64, u64),
+    accept_parts: (u64, u64),
+    adjudicate: (u64, u64),
+    include: (u64, u64),
+}
+
+pub(super) struct Site {
+    id: String,
+    shared: Shared,
+    key: [u8; 32],
+    owners: Vec<String>,
+    bindings: Vec<[u8; 32]>,
+}
+
+fn bad() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "inconsistent site, cold inventory, budget or original deadlines")
+}
+
+fn pin(hex: &str) -> io::Result<[u8; 32]> {
+    let mut out = [0; 32];
+    if hex.len() != 64
+        || faster_hex::hex_decode(hex.as_bytes(), &mut out).is_err()
+        || out == [0; 32]
+        || faster_hex::hex_string(&out) != hex
+    {
+        return Err(bad());
+    }
+    Ok(out)
+}
+
+impl Route {
+    fn validate(&self, row: &Transfer) -> io::Result<()> {
+        let ram = [row.peak.in_flight, self.decode, self.assembly, self.resume_index];
+        let io = [self.read, self.write, self.temporary];
+        if row.peak.in_flight < row.canonical_bytes
+            || ram.into_iter().try_fold(0u64, u64::checked_add).is_none_or(|n| n > row.peak.ram)
+            || io.into_iter().try_fold(0u64, u64::checked_add).is_none_or(|n| n < row.canonical_bytes || n > row.peak.io_bytes)
+            || row.tail_ms == 0
+            || row.framing_and_openings == 0
+            || row.links.iter().collect::<BTreeSet<_>>().len() != row.links.len()
+        {
+            return Err(bad());
+        }
+        let mut at = row.deadline_ms.checked_sub(row.tail_ms).ok_or_else(bad)?;
+        for (duration, due) in [self.verify, self.replay, self.assemble, self.accept_parts, self.adjudicate, self.include] {
+            at = at.checked_add(duration).filter(|end| *end <= due && *end <= row.deadline_ms).ok_or_else(bad)?;
+        }
+        Ok(())
+    }
+}
+
+impl Site {
+    pub(super) fn pinned(&self, owner: &str, key: [u8; 32]) -> bool {
+        self.id == owner && self.key == key
+    }
+
+    #[cfg(unix)]
+    pub(super) fn container(&self) -> io::Result<(&str, [u8; 32])> {
+        let mut target = None;
+        for (i, path) in self.shared.paths.iter().enumerate() {
+            let cold = &self.shared.cold[path.cold];
+            if self.owners[i] == self.id && cold.kind == "container" {
+                let candidate = (cold.material.as_str(), self.bindings[path.cold]);
+                if target.replace(candidate).is_some_and(|prior| prior != candidate) {
+                    return Err(bad());
+                }
+            }
+        }
+        target.ok_or_else(bad)
+    }
+
+    fn validate(document: Document) -> io::Result<(Report, Self)> {
+        let Document { site: id, shared } = document;
+        let rows = &shared.plan.transfers;
+        if !shared.plan.scope.starts_with("site-delivery-v1/")
+            || rows.len() != shared.paths.len()
+            || rows.len() > MAX_INCIDENCES / 2
+            || shared.cold.is_empty()
+            || shared.cold.len() > rows.len()
+        {
+            return Err(bad());
+        }
+
+        let mut coverage = vec![Vec::new(); shared.cold.len()];
+        let mut originals = BTreeMap::new();
+        let mut demands = BTreeSet::new();
+        let mut bindings = vec![];
+        for cold in &shared.cold {
+            let binding = pin(&cold.binding)?;
+            if cold.bytes == 0
+                || !matches!(cold.kind.as_str(), "trace" | "artifact" | "original" | "container")
+                || [&cold.job, &cold.role, &cold.material, &cold.kind, &cold.receiver].iter().any(|s| s.trim().is_empty())
+                || !demands.insert((&cold.job, &cold.role, &cold.material, &cold.receiver))
+                || originals.insert(&cold.material, (binding, &cold.kind)).is_some_and(|old| old != (binding, &cold.kind))
+            {
+                return Err(bad());
+            }
+            bindings.push(binding);
+        }
+        let mut owners = Vec::new();
+        let mut projection = shared.plan.clone();
+        let mut selectors = BTreeMap::new();
+        for (t, path) in projection.transfers.iter_mut().zip(&shared.paths) {
+            let cold = shared.cold.get(path.cold).ok_or_else(bad)?;
+            path.validate(t)?;
+            if cold.material != t.job || t.to != cold.receiver {
+                return Err(bad());
+            }
+            // A provider call has only a material, a direction and a peer.
+            // Never debit another role's row on an ambiguous match.
+            let (owner, peer) = if path.upload { (&t.from, &t.to) } else { (&t.to, &t.from) };
+            let selector = (owner.clone(), peer.clone(), path.upload, t.job.clone());
+            if selectors.insert(selector, path.cold).is_some_and(|n| n != path.cold) {
+                return Err(bad());
+            }
+            owners.push(owner.clone());
+            let end = path.offset.checked_add(t.canonical_bytes).filter(|n| *n <= cold.bytes).ok_or_else(bad)?;
+            coverage[path.cold].push((path.offset, end));
+            // Runtime lookup uses the original artifact/claim. Capacity is
+            // shared across all of this Job's materials and replacements.
+            t.job.clone_from(&cold.job);
+        }
+        if !owners.contains(&id) {
+            return Err(bad());
+        }
+        for (ranges, cold) in coverage.iter_mut().zip(&shared.cold) {
+            ranges.sort_unstable();
+            let mut end = 0;
+            for &(start, next) in ranges.iter() {
+                if start > end {
+                    return Err(bad());
+                }
+                end = end.max(next);
+            }
+            if end != cold.bytes {
+                return Err(bad());
+            }
+        }
+        let report = preflight_inner(projection, true).map_err(io::Error::other)?;
+        let key = digest(&serde_json::to_vec(&shared)?);
+        Ok((report, Self { id, shared, key, owners, bindings }))
+    }
+
+    pub(super) fn material_kind(&self, material: &str) -> Option<&str> {
+        self.shared.cold.iter().find(|item| item.material == material).map(|item| item.kind.as_str())
+    }
+
+    pub(super) fn matches(&self, i: usize, upload: bool, binding: [u8; 32]) -> bool {
+        let path = &self.shared.paths[i];
+        self.owners[i] == self.id && path.upload == upload && self.bindings[path.cold] == binding
+    }
+
+    pub(super) fn validate_used(&self, i: usize, used: u32, stored: &[u8]) -> io::Result<()> {
+        if used == 0 {
+            if stored != [0u8; 32] {
+                return Err(bad());
+            }
+        } else if self.owners[i] != self.id || stored != self.bindings[self.shared.paths[i].cold] {
+            return Err(bad());
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn load(path: &Path, bytes: &[u8]) -> io::Result<(Report, Vec<Transfer>, Option<Site>)> {
+    if let Ok(plan) = serde_json::from_slice::<Plan>(bytes) {
+        if plan.scope.starts_with("site-delivery-v1/") {
+            return Err(bad());
+        }
+        let transfers = plan.transfers.clone();
+        return Ok((preflight(plan).map_err(io::Error::other)?, transfers, None));
+    }
+    let (report, site) = Site::validate(serde_json::from_slice(bytes)?)?;
+    site.review(path)?;
+    Ok((report, site.shared.plan.transfers.clone(), Some(site)))
+}
+
+impl DeliveryRun {
+    /// Inspect the common inventory without creating any counters.
+    pub fn inspect_site(path: &Path) -> io::Result<serde_json::Value> {
+        let path = path.canonicalize()?;
+        let (report, site) = Site::validate(serde_json::from_slice(&bounded_file(&path)?)?)?;
+        site.review(&path)?;
+        Ok(serde_json::json!({"site":site.id,"inventory_blake2b_256":faster_hex::hex_string(&site.key),
+            "owners":site.owners,"preflight":report}))
+    }
+
+    pub fn is_site(&self) -> bool {
+        self.0.site.is_some()
+    }
+
+    pub fn open_site(path: &Path) -> io::Result<Self> {
+        Self::open(path, false, false, false)?.1.filter(Self::is_site).ok_or_else(bad)
+    }
+
+    /// Explicit provisioning only. No initialisation once any transfer
+    /// window has opened, including after local evidence loss.
+    pub fn initialize_site(path: &Path, owner: &str, expected: &str) -> io::Result<String> {
+        Self::initialize_site_at(path, owner, expected, now)
+    }
+    fn initialize_site_at(path: &Path, owner: &str, expected: &str, clock: impl FnOnce() -> io::Result<u64>) -> io::Result<String> {
+        let path = path.canonicalize()?;
+        let (_, site) = Site::validate(serde_json::from_slice(&bounded_file(&path)?)?)?;
+        let at = clock()?;
+        if site.id != owner || site.key != pin(expected)? || site.shared.plan.transfers.iter().any(|t| t.release_ms <= at) {
+            return Err(bad());
+        }
+        site.review(&path)?;
+        let (_, run) = Self::open_inner(&path, false, true, false, Some((owner, site.key)))?;
+        let run = run.ok_or_else(bad)?;
+        Ok(faster_hex::hex_string(&run.0.site.as_ref().ok_or_else(bad)?.key))
+    }
+}
