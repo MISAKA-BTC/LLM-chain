@@ -239,6 +239,31 @@ fn continuous_row(r: &Route, p: Profile, key: Hash64, history: History, text: bo
     Ok((result, rate))
 }
 
+impl PalwChainStateV2 {
+    /// One pre-existing continuous bid, addressed by a later mirrored fill.
+    /// The live OPEN, RANK and HISTORY must agree. No scan of other orders
+    /// or replay of this bid's historical fills is needed at the parent.
+    pub fn checked_resting_bid(&self, expected: Profile, model: Hash64, owner: Hash64, key: Hash64) -> ResultV<Option<Value>> {
+        let r = db(self)?;
+        let (start, current, p): Clock = r.aux_row(TABLE, CLOCK).ok_or_else(bad)?;
+        if !expected.valid() || expected != p || p.listing.is_none() || key == Hash64::default() {
+            return Err(bad());
+        }
+        let Some(row) = read::<Pending>(r, OPEN, key)? else { return Ok(None) };
+        if row.0 != (model, owner, CONTINUOUS, true) {
+            return Ok(None);
+        }
+        let (clock, last) = state(r, model, current.checked_sub(start).ok_or_else(bad)?)?.ok_or_else(bad)?;
+        let history = read::<History>(r, HISTORY, key)?.ok_or_else(bad)?;
+        if !matches!(clock.phase(), Phase::Continuous) || history.2.2 > last || history.2.3 != 0 {
+            return Err(bad());
+        }
+        let (mut bid, _) = continuous_row(r, p, key, history, false)?;
+        bid["lastPriority"] = json!(last);
+        Ok(Some(bid))
+    }
+}
+
 type IndexedFill = (Hash64, Hash64, u64, u32, TradeRow);
 
 // Verify the two indexed observations before disclosing the counterparty.

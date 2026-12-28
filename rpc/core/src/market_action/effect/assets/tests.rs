@@ -584,3 +584,74 @@ fn later_limit_priority_can_establish_a_maker_fill_before_a_transfer() {
     assert!(run(5, 5).is_null());
     assert!(run(3, 5).is_null());
 }
+
+fn prior_bid_rows() -> (AssetRows, AssetRows) {
+    // The buyer takes one lot in a previous block. Only the next three
+    // atoms arrive in this acceptance. They finance the ninth atom.
+    let (mut first, mut last) = cross_rows(6);
+    let mut group = first.scope.2;
+    group.remove(&h(5));
+    let mut bid = partial(h(5));
+    bid["lastPriority"] = json!(4);
+    bid["grossSompi"] = json!(9700);
+    bid["filledLots"] = json!(1);
+    bid["remainingLots"] = json!(4);
+    bid["unfilledLots"] = json!(4);
+    bid["heldSompi"] = json!(40000);
+    first.book.0.insert(h(5), bid);
+    last.book.0.get_mut(&h(5)).unwrap()["tradeLinks"][0]["block"] = json!(h(6));
+    let mut a = rows(false, &group, 6, first.book, 6, 0, 0);
+    let mut b = rows(true, &group, 7, last.book, 0, 9, 0);
+    a.foreign = first.foreign;
+    b.foreign = last.foreign;
+    (a, b)
+}
+
+fn with_source(mut pair: (AssetRows, AssetRows), source: Hash64, index: usize) -> (AssetRows, AssetRows) {
+    for rows in [&mut pair.0, &mut pair.1] {
+        rows.foreign.observe_position(h(40), source, index);
+        rows.foreign.observe_position(h(7), point().source, point().source_index as usize);
+    }
+    pair
+}
+
+#[test]
+fn prior_bid_needs_the_exact_mirrored_suffix_and_a_preceding_sale() {
+    let (a, b) = with_source(prior_bid_rows(), h(9), 3);
+    let report = a.compare(b, point()).unwrap();
+    assert_eq!(report["nonceUse"]["writers"].as_array().unwrap().len(), 1);
+    assert_eq!(report["assetEffect"]["effectiveAtoms"], "9");
+    assert_eq!(report["before"]["sourceAtoms"], "6");
+    assert_eq!(report["after"]["sourceAtoms"], "0");
+    for (source, index) in [(h(9), 5), (h(9), 4), (h(99), 3), (h(9), 0)] {
+        let (a, b) = with_source(prior_bid_rows(), source, index);
+        assert!(a.compare(b, point()).unwrap()["assetEffect"].is_null());
+    }
+    for (key, value) in [
+        ("lastPriority", json!(5)),
+        ("priority", json!(3)),
+        ("heldSompi", json!(39999)),
+        ("grossSompi", json!(9701)),
+        ("owner", json!(h(30))),
+    ] {
+        let (mut a, b) = with_source(prior_bid_rows(), h(9), 3);
+        a.book.0.get_mut(&h(5)).unwrap()[key] = value;
+        assert!(a.compare(b, point()).unwrap()["assetEffect"].is_null());
+    }
+    let (a, mut b) = with_source(prior_bid_rows(), h(9), 3);
+    b.book.0.get_mut(&h(5)).unwrap()["tradeLinks"][0]["block"] = json!(h(10));
+    assert!(a.compare(b, point()).unwrap()["assetEffect"].is_null());
+}
+
+#[test]
+fn same_source_can_order_a_maker_credit_but_merge_duplicates_cannot() {
+    let (a, b) = with_source(cross_rows(5), h(9), 3);
+    assert_eq!(a.compare(b, point()).unwrap()["assetEffect"]["effectiveAtoms"], "9");
+    for id in [h(40), h(7)] {
+        let (mut a, mut b) = with_source(cross_rows(5), h(9), 3);
+        for rows in [&mut a, &mut b] {
+            rows.foreign.observe_position(id, h(88), 1);
+        }
+        assert!(a.compare(b, point()).unwrap()["assetEffect"].is_null());
+    }
+}

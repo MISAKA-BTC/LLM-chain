@@ -117,11 +117,34 @@ impl AssetRows {
         }
         let action = ActionRows::read(state, signer, order)?;
         let all = foreign.orders(candidates);
-        let book = Book::read(state, profile, all.as_ref().unwrap_or(candidates), all.is_some());
+        let mut book = Book::read(state, profile, all.as_ref().unwrap_or(candidates), all.is_some());
         let balances = matches!(order.side, Side::Transfer { .. } | Side::TransferFrom { .. } | Side::Approve { .. })
             .then(|| Balances::read(state, signer, candidates))
             .flatten();
         let point = state.last_point().ok_or_else(|| std::io::Error::other("missing POSITION checkpoint"))?;
+        if balances.is_some()
+            && let Some(profile) = profile
+            && let Some(keys) = foreign.maker_keys(candidates, &book, point.block)
+        {
+            let mut budget = book.0.values().fold(2 * MAX_TRANSFERS, |left, row| {
+                left.saturating_sub(row["tradeLinks"].as_array().map_or(0, Vec::len))
+            });
+            for id in keys {
+                if budget == 0 || book.0.contains_key(&id) {
+                    break;
+                }
+                let Ok(mut row) = state.checked_auction_order(profile, id) else { break };
+                if row["owner"] != json!(signer) || row["buy"] != true {
+                    break;
+                }
+                book::retain_links(&mut row, &mut budget);
+                if row.get("tradeLinks").is_none() {
+                    break;
+                }
+                book::compact_fills(&mut row, id);
+                book.0.insert(id, row);
+            }
+        }
         Ok(Self {
             scope: (signer, order, candidates.clone()),
             root: state.state_root(),
@@ -133,6 +156,27 @@ impl AssetRows {
             book,
             balances,
         })
+    }
+
+    /// Read the predecessor after the accepting projection. Index only
+    /// makers named by verified sells. The ordinary compare checks both
+    /// state roots and never substitutes a current-tip order for a missing bid.
+    pub fn read_predecessor(&self, state: &PalwChainStateV2) -> std::io::Result<Self> {
+        let (signer, order, candidates) = &self.scope;
+        let mut prior = Self::read_with_writers(state, self.profile, *signer, *order, candidates, &self.foreign)?;
+        if self.balances.is_some()
+            && let Some(profile) = self.profile
+            && let Some(keys) = self.foreign.maker_keys(candidates, &self.book, self.block)
+        {
+            for id in keys {
+                if prior.book.0.contains_key(&id) || !self.book.0.contains_key(&id) {
+                    break;
+                }
+                let Ok(Some(bid)) = state.checked_resting_bid(profile, order.model, *signer, id) else { break };
+                prior.book.0.insert(id, bid);
+            }
+        }
+        Ok(prior)
     }
 
     /// The caller may exclude only a canonical, distinct first payer. If
@@ -188,7 +232,10 @@ impl AssetRows {
         }
         let credits = self.foreign.credits(&self, &after, p);
         let interference = interference || credits.is_none();
-        let mut report = self.action.compare_writers(after.action, p.daa, p.transaction, candidates, interference)?;
+        // A single signed debit may still have co-writers. The old
+        // isolated comparison cannot attribute an aggregate wallet delta.
+        let mixed = credits.as_ref().is_some_and(cross::Credits::has_maker_credits);
+        let mut report = self.action.compare_writers(after.action, p.daa, p.transaction, candidates, interference || mixed)?;
         // Positive nonce evidence is necessary, never sufficient. In particular
         // a duplicate candidate cannot inherit another packet's effect.
         report["assetEffect"] = Value::Null;
@@ -262,6 +309,11 @@ impl AssetRows {
                 Side::Transfer { .. } | Side::Approve { .. } | Side::TransferFrom { .. } => {
                     if palw_model_sell_window_v1(p.daa, order.deadline) != PalwModelSellWindowV1::Live {
                         return None;
+                    }
+                    let ready = credits.before_debit(&self.foreign, id)?;
+                    if ready != 0 {
+                        let wallet = balances.wallet(*signer)?;
+                        *wallet = wallet.checked_add(ready)?;
                     }
                     let effect = balances.apply(*signer, order)?;
                     if id == p.transaction {

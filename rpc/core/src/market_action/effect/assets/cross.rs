@@ -1,13 +1,16 @@
 //! Resolve foreign sells from the two checked order indexes. Only
 //! the local signer's nonce orders its own transfers. A resting buy may
-//! receive its fill later. Use a maker credit only after another verified
-//! order priority establishes that the sale preceded the next debit.
+//! receive its fill later. Only a verified limit priority or two unique
+//! positions in one authenticated body can place that sale before a debit.
 use super::*;
 use kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::CONTINUOUS;
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct ForeignWriters {
     conflict: bool,
+    // None means the same ID was also found in another slot. Never use
+    // iteration order of the merge set, hash order, or a foreign nonce.
+    positions: BTreeMap<Hash64, Option<(Hash64, usize)>>,
     sells: BTreeMap<Hash64, (Hash64, Order)>,
 }
 
@@ -17,6 +20,7 @@ pub(super) struct Credits {
     split: BTreeMap<Hash64, (u128, u128)>,
     pending: BTreeMap<u64, u128>,
     last: Option<u64>,
+    takers: BTreeMap<u64, Hash64>,
 }
 
 impl Credits {
@@ -42,6 +46,23 @@ impl Credits {
         Some(ready)
     }
 
+    // A continuous sale and a transfer are both in the ordinary (non
+    // priority-cancel) pass of fold_orders. ordered_body preserves original
+    // tx indices, including across its parallel validation windows.
+    pub(super) fn before_debit(&mut self, writers: &ForeignWriters, debit: Hash64) -> Option<u128> {
+        let mut ready = 0u128;
+        for (&seq, &seller) in &self.takers {
+            if writers.precedes(seller, debit) && let Some(atoms) = self.pending.remove(&seq) {
+                ready = ready.checked_add(atoms)?;
+            }
+        }
+        Some(ready)
+    }
+
+    pub(super) fn has_maker_credits(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     pub(super) fn deferred(&self) -> Option<u128> {
         self.pending.values().try_fold(0u128, |sum, &later| sum.checked_add(later))
     }
@@ -62,7 +83,7 @@ struct Fill {
     cost_sompi: u64,
 }
 
-fn fills(row: &Value, id: Hash64, block: Hash64) -> Option<Vec<Fill>> {
+fn fills(row: &Value, id: Hash64, block: Option<Hash64>) -> Option<Vec<Fill>> {
     if row["fillsTruncated"] == true || row["tradeLinks"].as_array()?.len() > MAX_TRANSFERS {
         return None;
     }
@@ -75,7 +96,7 @@ fn fills(row: &Value, id: Hash64, block: Hash64) -> Option<Vec<Fill>> {
     let mut taker_index = 0;
     for f in &links {
         let key = (f.trade_sequence, f.trade_index);
-        if f.block != block
+        if f.block == Hash64::default() || block.is_some_and(|expected| expected != f.block)
             || f.maker == f.taker
             || f.lots == 0
             || f.tick == 0
@@ -109,6 +130,38 @@ fn fills(row: &Value, id: Hash64, block: Hash64) -> Option<Vec<Fill>> {
 }
 
 impl ForeignWriters {
+    /// Observe every occurrence of each accepted candidate in authenticated
+    /// merge bodies, including the requested transaction and duplicate IDs.
+    pub fn observe_position(&mut self, id: Hash64, source: Hash64, index: usize) {
+        if self.positions.len() >= MAX_TRANSFERS && !self.positions.contains_key(&id) {
+            self.conflict = true;
+            return;
+        }
+        self.positions.entry(id).and_modify(|slot| *slot = None).or_insert(Some((source, index)));
+    }
+
+    fn precedes(&self, first: Hash64, second: Hash64) -> bool {
+        matches!((self.positions.get(&first),self.positions.get(&second)),
+            (Some(Some((a, i))), Some(Some((b, j)))) if a == b && *a != Hash64::default() && *i > 0 && i < j)
+    }
+
+    // Discover indexed old bids from incoming sells at the accepting root.
+    // A missing or over-budget row never grants a credit.
+    pub(super) fn maker_keys(&self, local: &BTreeMap<Hash64, Order>, post: &Book, block: Hash64) -> Option<std::collections::BTreeSet<Hash64>> {
+        let mut keys = std::collections::BTreeSet::new();
+        if self.conflict || self.sells.is_empty() {
+            return None;
+        }
+        for &id in self.sells.keys() {
+            for fill in fills(post.0.get(&id)?, id, Some(block))? {
+                if fill.taker == id && !local.contains_key(&fill.maker) {
+                    keys.insert(fill.maker);
+                }
+            }
+        }
+        (!keys.is_empty() && keys.len().checked_add(local.len())?.checked_add(self.sells.len())? <= MAX_TRANSFERS).then_some(keys)
+    }
+
     /// Call for every canonical foreign occurrence, before excluding any
     /// transaction from the signer's nonce candidates. A different witness
     /// retaining the same ID locally disqualifies a cross-order attribution.
@@ -146,7 +199,10 @@ impl ForeignWriters {
 
     pub(super) fn credits(&self, before: &AssetRows, after: &AssetRows, p: AssetPoint) -> Option<Credits> {
         let mut credits = Credits::default();
-        if self.conflict || self != &after.foreign {
+        if self.conflict || self != &after.foreign
+            || self.positions.get(&p.transaction).copied().flatten()
+                .is_some_and(|slot| slot != (p.source, p.source_index as usize))
+        {
             return None;
         }
         if self.sells.is_empty() {
@@ -160,6 +216,7 @@ impl ForeignWriters {
         }
         let mut sales = BTreeMap::new();
         let mut priorities = std::collections::BTreeSet::new();
+        let mut old_bids = std::collections::BTreeSet::new();
         for (&id, &(seller, order)) in &self.sells {
             // A sale by another observed account also changes its own
             // inventory. That debit cannot be dropped from this replay.
@@ -168,14 +225,20 @@ impl ForeignWriters {
             }
             let change = before.book.change(&after.book, Some(profile), seller, order, id, p, &book::Pairs::new())?;
             let row = after.book.0.get(&id)?;
-            let links = fills(row, id, p.accepting)?;
+            let links = fills(row, id, Some(p.accepting))?;
             if change.reserved_atoms.is_none() || !priorities.insert(row["priority"].as_u64()?) {
                 return None;
             }
+            credits.takers.insert(row["priority"].as_u64()?, id);
             for f in links {
                 let buyer = if f.taker == id { f.maker } else { f.taker };
-                if !local.contains_key(&buyer)
-                    || u64::from(f.tick) < row["tick"].as_u64()?
+                if !local.contains_key(&buyer) {
+                    if f.taker != id {
+                        return None;
+                    }
+                    old_bids.insert(buyer);
+                }
+                if u64::from(f.tick) < row["tick"].as_u64()?
                     || sales.len() >= MAX_TRANSFERS
                     || sales.insert((f.trade_sequence, f.trade_index), f).is_some()
                 {
@@ -197,7 +260,7 @@ impl ForeignWriters {
             }
             let mut now = 0u128;
             let mut later = 0u128;
-            for f in fills(row, id, p.accepting)? {
+            for f in fills(row, id, Some(p.accepting))? {
                 let atoms = u128::from(f.lots).checked_mul(profile.lot_atoms)?;
                 if f.maker == id {
                     if f.tick != tick || sales.remove(&(f.trade_sequence, f.trade_index))? != f {
@@ -222,6 +285,64 @@ impl ForeignWriters {
                 credits.split.insert(id, (now, later));
             }
         }
+        for id in old_bids {
+            let prior = before.book.0.get(&id)?;
+            let post = after.book.0.get(&id)?;
+            if !priorities.insert(prior["priority"].as_u64()?) {
+                return None;
+            }
+            let added = resting_fills(prior, post, id, *signer, before.scope.1.model, profile, p.accepting)?;
+            for f in added {
+                if sales.remove(&(f.trade_sequence, f.trade_index))? != f {
+                    return None;
+                }
+                let due = credits.pending.entry(f.trade_sequence).or_default();
+                *due = due.checked_add(u128::from(f.lots).checked_mul(profile.lot_atoms)?)?;
+            }
+        }
         sales.is_empty().then_some(credits)
     }
+}
+
+// The prior is a checked OPEN bid. Its immutable terms and totals must
+// exactly match the prefix of the complete post-state execution history.
+// Only the accepting suffix at the old bid price can fund new transfers.
+fn resting_fills(
+    prior: &Value, post: &Value, id: Hash64, signer: Hash64, model: Hash64, profile: Profile, accepting: Hash64,
+) -> Option<Vec<Fill>> {
+    let last = prior["lastPriority"].as_u64()?;
+    let priority = prior["priority"].as_u64()?;
+    let tick = prior["tick"].as_u64()?;
+    if !matches!(prior["status"].as_str(), Some("resting" | "partial"))
+        || !matches!(post["status"].as_str(), Some("partial" | "filled"))
+        || prior["orderId"] != json!(id) || prior["owner"] != json!(signer)
+        || prior["model"] != json!(model) || prior["buy"] != true || prior["lotAtoms"] != profile.lot_atoms.to_string()
+        || priority > last || tick == 0
+        || ["orderId","owner","model","buy","lotAtoms","priority","tick","lots","priceImprovementSompi","releasedSompi"]
+            .iter().any(|&key| prior[key] != post[key])
+    {
+        return None;
+    }
+    let links = fills(post, id, None)?;
+    let cut = links.partition_point(|f| f.trade_sequence <= last);
+    let (prefix, added) = links.split_at(cut);
+    let mut lots = 0u64;
+    let mut gross = 0u64;
+    for f in prefix {
+        if f.block == accepting { return None; }
+        lots = lots.checked_add(f.lots)?;
+        gross = gross.checked_add(f.cost_sompi)?;
+    }
+    if added.is_empty() || prior["filledLots"] != lots || prior["grossSompi"] != gross
+        || added.iter().any(|f| f.block != accepting || f.maker != id || u64::from(f.tick) != tick)
+    {
+        return None;
+    }
+    for row in [prior, post] {
+        let left = row["lots"].as_u64()?.checked_sub(row["filledLots"].as_u64()?)?;
+        if row["remainingLots"] != left || row["heldSompi"] != left.checked_mul(tick)?.checked_mul(100)? {
+            return None;
+        }
+    }
+    Some(added.to_vec())
 }

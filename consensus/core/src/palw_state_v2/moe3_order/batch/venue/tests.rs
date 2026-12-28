@@ -689,6 +689,12 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         assert_eq!(first["executionSplit"]["takerLots"], 5);
         assert_eq!(first["executionSplit"]["makerLots"], 0);
         assert_eq!(first["heldSompi"], 16000);
+        let prior = fork.state.checked_resting_bid(p, model, a, h(610)).unwrap().unwrap();
+        assert_eq!(prior["lastPriority"], first["priority"]);
+        assert_eq!(prior["grossSompi"], 35000);
+        assert_eq!(prior["remainingLots"], 2);
+        assert!(fork.state.checked_resting_bid(p, model, s, h(610)).unwrap().is_none());
+        assert!(fork.state.checked_resting_bid(p, h(99), a, h(610)).unwrap().is_none());
         accept_order(&mut fork, &ctx(16), limit(CONTINUOUS, false, 75, 1, 3), s, h(611)).unwrap();
         let root = fork.state.state_root();
         let later = fork.state.checked_auction_order(p, h(610)).unwrap();

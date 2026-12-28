@@ -70,7 +70,7 @@ fn read(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, generatio
     {
         return Err(ErrorKind::Unsupported.into());
     }
-    let at = |block| {
+    let at = |block, post: Option<&AssetRows>| {
         // The selected-parent chain was checked above. Avoid an unbounded
         // history walk for a long-lived order.
         payout::read(api, block, block, |state| {
@@ -78,11 +78,15 @@ fn read(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, generatio
             if state.gc2_consensus_fault_receipt(profile.id())?.is_some() {
                 return Err(bad("market history safety stop"));
             }
-            Ok((Accounts::selected(state, q.signer, order)?, AssetRows::read_with_writers(state, book, q.signer, order, &candidates, &foreign)?))
+            let rows = match post {
+                Some(post) => post.read_predecessor(state)?,
+                None => AssetRows::read_with_writers(state, book, q.signer, order, &candidates, &foreign)?,
+            };
+            Ok((Accounts::selected(state, q.signer, order)?, rows))
         })
     };
-    let (before, first) = at(q.parent)?;
-    let (after, last) = at(q.accepting)?;
+    let (after, last) = at(q.accepting, None)?;
+    let (before, first) = at(q.parent, Some(&last))?;
     let report = first
         .compare(
             last,
@@ -192,12 +196,14 @@ fn candidates(
             }
             if id == q.transaction {
                 check_original(q, source, index, bytes, &borsh::to_vec(tx)?)?;
+                foreign.observe_position(id, source, index);
             } else if let Some(raw) = tx.payload.get(8..)
                 && let Ok(candidate) = borsh::from_slice::<Order>(raw)
                 && candidate.model == q.model
                 && candidate.genesis == genesis
                 && candidate.payload() == tx.payload
             {
+                foreign.observe_position(id, source, index);
                 rows.insert(id, candidate);
                 let key = possible_payer(tx);
                 // Only exclude an ID if every occurrence had a canonical
