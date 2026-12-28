@@ -91,3 +91,7 @@ Wallet・WASMの返金履歴を元取引と公開世代に結合。P2はロッ�
 ### 2026-12-28　Codex③　clients61
 
 Wallet・WASMで旧注文と新注文の返金を分離。旧POSITION受領をEVMログと照合する。[変更順、受入手順と残件](t13-client-order-credits.md)。実行検証は未実施。
+
+### 2026-12-28　Codex③　clients62
+
+P2の旧契約の照会と一括保護、署名・送出の再発行防止、4読取先の公開世代とStudioの同意を再照合。[変更順、検証担当の再現手順と残件](t13-client-trade-payments.md)。実行検証は未実施。
