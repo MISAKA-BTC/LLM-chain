@@ -8869,3 +8869,7 @@ Codex②の 083cac286c を祖先に含む本体に、Codex③の実装 cedf798d2
 ## 2026-12-28　Codex③　clients54　選択世代・売り拘束・予約復旧
 
 [実装順、検証手順と残件](docs/maintenance/t13-client-publication.md)。LLMarket実装末尾 `a4b0376ac5`、Studio実装末尾 `ee1fcbb` と手順書 `91582c1`。専用ブランチ `codex/t13-complete-clients`。POSITIONの選択時点と親の拘束、画像承認、撤回履歴、共有入力予約、当初の外部履行保護点を照合。Falcon独立復旧・一般移行、複数の適用順が残る途中状態、認証済み提供者の接続は担当記録に従う。静的確認のみ。型検査・ビルド・全46件実測と公開再現は未実施。
+
+## 2026-12-28　統合54　役務通信・市場・提出処理
+
+12df15845a から本体 95eb76a124、Studio 3daf0d6 から 91582c1。[統合記録](docs/maintenance/t13-rfc-implementation.md)と[実証引継ぎ](docs/devnet/t13-market-rewards.md#market-54)を更新。変更したRustは本体13、Studio 2ファイルで構文読込と差分検査を実施。GPT API 4件の集計は ../evidence/integrated-operations54/notes.md。型検査・ビルド・試験実行・公開操作なし。[Codex②の無人採掘と報酬循環](docs/maintenance/t13-codex2-mining-goal.md)の専用ブランチは 854591eeab から分岐。①は通常版の提出処理を担当し、②の変更と最終統合する。
