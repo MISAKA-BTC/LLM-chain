@@ -9221,3 +9221,7 @@ GPT APIは①後続Job・TB1・市場・資料搬送の合成例review計4件完
 
 [対応表](docs/maintenance/t13-rfc-implementation.md#integration-83)・[判定](docs/maintenance/t13-integration-status.md#progress-83)・[次会期](docs/devnet/t13-market-rewards.md#market-83)。①実装 b8a7333b76、②③④の引継ぎを f098dc3abc まで統合。Studio fc163c2。④の市場会計追加Goalは 6ef1a15bb7。T13新規Genesis内に限定。静的確認は1072/1196行。統合82からRust36ファイルとPython1ファイルの構文、差分を確認。型検査・ビルド・試験・公開操作は未実施。REVIEW_HOLD維持。
 主担当と子3担当のGPT API合計4件完了、入力839・出力5499（推論849を含む）、計6338、推定$0.226672。工程、照合ハッシュ、採否は ../evidence/integrated-operations83/notes.md と各担当記録に保存。独立監査の判定は保留。
+
+## 2026-12-28　統合84
+
+LLMarket 22484895e3 → 78588359f5 → 1b9775a2cf → 60ec533674 → 95d54742b1、Studio fc163c2 → ae717af。[実装](docs/maintenance/t13-rfc-implementation.md#integration-84)・[現状](docs/maintenance/t13-integration-status.md#progress-84)・[全46行への追加観測](docs/devnet/t13-market-rewards.md#market-84)。LLMarket Rust77ファイル、Studio Rust2・TS/TSX6ファイルの構文、差分を静的確認。型検査・試験・公開操作なし。①主担当と子3担当は合成例のGPT APIレビュー4件を完了、入力799・出力4449（推論1017を含む）計5248、推定$0.184352。各入力の照合と採否は ../evidence/integrated-operations84/notes.md に集約。独立監査は別途。

@@ -33,9 +33,9 @@
 | 0015/低活動/確認探索 | 最小検証の新規原資 | 同一Final・親・取込世代・公開世代 | palw_minimal_reward_source_watch_v1 → minimal_reward_source_proof_inner_v1 | 再起動時は原本から再探索、競合時は古い探索位置を破棄 | 規則待ち、探索中、資料・容量待ち、後続不足を区別 | a_late_source_probe_never_replaces_a_newer_page_or_an_evicted_scope で後発の位置を保全 | 0d85abaf0e・実装確認 |
 | 0015/低活動/見積り | 同契約の選択済み原本 | 仕事・試行・別anchor・原期限・枝 | minimal_follow_on_watch → Projection::finish → watch_reward | 仮見積りを永続化せず、再編後は再読 | retainedGap と projectedGap を分離、観測超過時は不足量を出さない | in_flight_jobs_change_only_the_purchase_projection_and_must_be_reobserved で進行中分は確定量に含めない | 0d85abaf0e・実装確認 |
 | 0015/低活動/優先処理 | 有限の許可済み最小検証Job | 原許可の期限・件数・別々の料金上限・残量 | take_follow_on_turn → follow_on_policy → funded_fast_job | 元の署名原本、予約、支出と同一の通常処理 | 1回の巡回でJobを重複処理しない | idle_group_can_advance_but_never_repeat_or_starve_a_funded_job_turn と follow_on_capacity_never_borrows_an_earlier_payment_or_another_fee_limit で一回性と上限を照合 | 775ee2566a・実装確認 |
-| 0015/低活動/後続Job | 採択・未発効 | 独立原資・役務・上限・原期限 | funded_fast_job → follow_on、watch → matches_unissued | 共有仮予約・確定済み入力と選択親を再照合 | 未認証量・見込額を支出に使わない | marginal_authority_deducts_the_quote_and_never_borrows_a_reward で現Jobを先に控除 | c8c4ee57ac 実装残。同じ役務契約の準備済み周期で現見積の余力を確認。末尾までの独立原資・役務と保管の確保は未完 |
+| 0015/低活動/後続Job | 採択・未発効 | 独立原資・役務・上限・原期限 | funded_fast_job → follow_on、watch → matches_unissued | 共有仮予約・確定済み入力と選択親を再照合 | 未認証量・見込額を支出に使わない | marginal_authority_deducts_the_quote_and_never_borrows_a_reward で現Jobを先に控除 | 78588359f5 実装残。準備済み周期の配賦余力、担保負債、支払入力を照合。末尾までの独立原資・役務と保管は未完 |
 | 0015/低活動/再投資 | 最小検証の適格BFT収入 | 支払権限・実UTXO・一回キー | observe_income→observe_reinvestment→observe_spends→observe_job_payment | 支出撤回と履歴未取得を再判定 | accepted・unconfirmed・unavailableを区別 | returned_input_revokes_the_job_while_missing_history_remains_unknown で再編と不足を区別 | 基・実装確認 |
-| 0015/EXEC/暫定履歴 | 採択・発効後 | ExecutionAnchor・正規仕事 | 認証済み索引→confirmation_frontier | 失効枠は再利用禁止、suffix再生 | EXEC数・DAA単独の成熟拒否 | confirmation_counts_distinct_positive_anchors_and_later_work_only で後続限定 | 基・接続待ち。①のEXECと市場再生 |
+| 0015/EXEC/暫定履歴 | 採択・発効後 | ExecutionAnchor・正規仕事 | 認証済み索引→confirmation_frontier | 失効枠は再利用禁止、suffix再生 | EXEC数・DAA単独の成熟拒否 | confirmation_counts_distinct_positive_anchors_and_later_work_only で後続限定 | 84・接続待ち。搬送履歴・重複・撤回を照合。市場の連続した保護範囲と個別の支出条件を引き続き照合 |
 | 0015/EXEC/外部履行 | TX-07は隔離P2限定 | 固有要求ID・原資・保護prefix | 要求拘束→履行前再検査 | 深いreorgでは既払い記録を維持して停止 | 未決・不明時は払出不可 | 外部受領証と再送の全経路未照合 | 基・接続待ち。隔離条件を公開へ転用しない |
 
 §8は別途実証する。次の[隔離会期](../devnet/verification-46.md)は全46行を維持し、特にC01〜C07・B08・D11で実LLMの同一Claim・3peer以上の選択一致・拘束・実UTXO・再投資・後続Jobを個別に記録する。署名と支払の中断、同期直後の本体不足、同高別枝、再起動、Pruned復元も含める。今回は型検査・試験・実証・独立監査・公開判定を実施していない。
@@ -67,3 +67,13 @@
 [成熟処理](../../consensus/core/src/palw_state_v2/moe3_award/maturity.rs)は親状態で次のClaimを選び、探索進捗を保存する。[G14照会](../../consensus/core/src/palw_state_v2/moe3_award/maturity_progress/observation.rs)では保持候補を含めて2d+1件を上限とし、履歴不足や探索途中で確認数を確定しない。g14ConfirmationSearch とGC2の confirmationSearch を区別する。照会は選択状態を書き換えない。
 
 [復元](../../consensus/core/src/palw_state_v2/moe3_award/maturity_codec.rs)でG14の元契約・履歴位置・保持行を、[GC2](../../consensus/core/src/palw_state_v2/moe3_award/gc2_discovery.rs)で保存位置とWORKを照合する。Court保留後は再訪時に適格性を再判定する。境界前の契約を維持し、原資と発効条件は変更しない。
+
+## 統合84　後続JobとEXEC
+
+[後続周期の試算](../../consensus/core/src/palw_state_v2/fast_jobs/resources/prepared.rs)と[現在の引当](../../consensus/core/src/palw_state_v2/fast_jobs/resources.rs)は同じ配賦・担保負債・日次と短期の保留・初回専用枠を使う。選択親から先行提案と現Jobを一度ずつ控除した作業用台帳に、同じ見積額で準備済みの周期を追加する。予算不足は追加可能件数を減らす。元の請求行または保留行とのキー衝突・読取異常は試算を未確定にする。元帳への試算行の保存や見込収入の加算は行わない。
+
+[通常の署名前照会](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/jobs/follow_on.rs)で、打切り前に全対象周期を読み終えた場合だけその範囲の見積りを使用する。[次の搬送費](../../kaspad/src/palw_tb1_holder/successor_exchange/funding/job_preflight/next_carrier.rs)は直後の周期に限り、明示された原資を最大16件確認する。選択済みと仮想UTXOの一致、満期、鍵用入力、担保、共有予約、[2件合算の権限](../../kaspad/src/palw_tb1_holder/successor_exchange/funding/autonomy_policy/key_budget.rs)を照合する。既存の独立したJobの受付は将来の見積りに依存しない。
+
+- preparedWithFees は同一役務の見積りと手数料入力対が合う周期数。explicitCarrierSequenceAtQuote は別途、現Jobと異なる搬送費入力を照合できた周期を示す。値なしの場合は根拠不足。全額不足を示さない。将来の収録、原資予約、認証、支払を保証せず、terminalFundingProven=false を維持する。
+- 回帰定義は later_jobs_cannot_reuse_the_first_exec_allocation、later_jobs_charge_each_prior_offer_and_the_current_offer_once、hidden_shadow_conflict_invalidates_only_the_future_estimate、partial_fee_scan_only_invalidates_the_unread_horizon、direct_carrier_needs_the_same_ready_sequence_and_unclaimed_input、projected_next_carrier_uses_a_separate_source_and_remaining_joint_authority。
+- [EXEC搬送の再照合](t13-settlement-dag-84.md)に別署名、複数の搬送元、依存注文の扱いを記録した。決済済み残高と外部履行は別に判定する。

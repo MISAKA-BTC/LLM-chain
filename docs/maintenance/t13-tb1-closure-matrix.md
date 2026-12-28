@@ -1,8 +1,8 @@
 # RFC-0006　独立回・委員会交代・自律復旧の通常経路
 
-①の統合79〜83。起点は `codex/t13-integrated` の `8b22eee2546959ab57eea52c2268e6e17d299a8d`。表中の「基点」はこの版、「79」は初版差分、「80」は `460dfa9ac0ac5d8d507f1114b703262286ad877e`、「81」は `5332e14bb749e89d35da58247b517c469b693295`、「82」は `43c1d5ccf559ab4a20ba7c449f36bf83a3daef56` からの差分（コミット番号は親台帳で記録）。[完了条件](t13-rfc-closure.md)／[RFC-0006](../rfc/0006-tb1-randomness-and-release.md)／[ADR-0006](../adr/0006-threshold-randomness-and-custody.md)に従う。
+①の統合79〜84。起点は `codex/t13-integrated` の `8b22eee2546959ab57eea52c2268e6e17d299a8d`。表中の「基点」はこの版、「79」は初版差分、「80」は `460dfa9ac0ac5d8d507f1114b703262286ad877e`、「81」は `5332e14bb749e89d35da58247b517c469b693295`、「82」は `43c1d5ccf559ab4a20ba7c449f36bf83a3daef56` からの差分（コミット番号は親台帳で記録）。[完了条件](t13-rfc-closure.md)／[RFC-0006](../rfc/0006-tb1-randomness-and-release.md)／[ADR-0006](../adr/0006-threshold-randomness-and-custody.md)に従う。
 
-対象はT13新規Genesisの常駐Holder。ここで分解した20件は実装確認19件、接続待ち1件。RFC全体の分母は未確定。実装確認は静的な呼出し・回帰定義の照合のみ。対象版が未発効なら公開運転の可否を含まない。
+対象はT13新規Genesisの常駐Holder。ここで分解した20件は実装確認20件。RFC全体の分母は未確定。実装確認は静的な呼出し・回帰定義の照合のみ。対象版が未発効なら公開運転の可否を含まない。
 
 ## 通常経路と判定
 
@@ -20,9 +20,9 @@
 | 0006/9.4.1/交代原本保護 | 同上、署名後 | 元席の署名と固定文面 | local_vote → verify_vote → retain_once → poll | 署名直後の移行でも原本保存、再開時は検証済み原本のみ | 再検査まで票は非公開 | transition_after_signing_preserves_the_only_original_before_relay_and_resumes_without_resigning で重複署名なし | 79・実装確認 |
 | 0006/9.4.2/候補交代 | 段階認証契約、全候補 | 世代範囲・当選席・担保・鍵 | funded_enrollment → Plan::packet、選出後にselected_intent → funded_duty_key | 元の世代別intentと原本を照合 | 不足・異なる前任を拒否 | six_successor_intents_restore_without_reopening_the_signed_scope で範囲を延長しない | 83・実装確認。有限委任の選出前診断と登録後の再確認は下記。実配置の応答は未測定 |
 | 0006/9.4.3/交代票中継 | 前任有効中 | 前任3/4、3秒で3接続まで、各席1秒間隔 | handover_votes::poll → fanout → collect_quorum | 組立と公開原本は同一、交代で予算を戻さない | 非公開組立は支払対象外 | rolling_budget_expires_one_start_at_a_time_even_after_seat_change で席変更にも上限維持 | 基点・実装確認 |
-| 0006/9.5/認証済みの起動 | 新版、通常開始・再提示 | 旧席認証と後継4席、選択親、原期限 | funded_role_with → incoming_epoch_start → palw_tb1_epoch_start_payload | 保存証明と選択済み4席の登録を再照合 | 不足時は開始不可 | all_four_lots_required_and_reader_failure_propagates で欠落を拒否 | 81・接続待ち。④の発効規則と合意側の将来収録枠を照合。保管先と支払側の事前枠は下記 |
+| 0006/9.5/認証済みの起動 | 新版、通常開始・再提示 | 旧席認証と後継4席、選択親、原期限 | funded_role_with → incoming_epoch_start → palw_tb1_epoch_start_payload | 保存証明と選択済み4席の登録を再照合 | 不足時は開始不可 | all_four_lots_required_and_reader_failure_propagates で欠落を拒否 | 84・実装確認。前任の運転中に preview_start、実候補で start_fits。回帰と範囲は統合84を参照 |
 | 0006/9.5/独立保管 | 事前認証窓付きROLE・保管先設定時 | 選択済み前任証明、4席、再開記録、世代、2保管先 | certified_successor → start_original → Stores::poll → incoming_epoch_start後に再取得 | 2か所の同期保存と読戻しを個別判定。開始時は現台帳と一致する1部で復元 | 不一致、世代範囲外、差し替え、全欠落で復旧保留 | incomplete_copy_is_not_prepared_but_one_exact_replica_can_restore と a_write_completion_is_not_a_fresh_recovery_read で保存と再取得を区別 | 81・実装確認。実際の障害領域の独立性は運転担当が確認 |
-| 0006/9.5/起動搬送の事前予約 | 事前認証窓付きROLE・常駐支払 | 後継の元認可、指定席、専用原資、累計額、件数、署名後の搬送量 | funded_role_with → prepare_start → prepare_role_packet(Hold) → policy.reserve | 同じ役務アクション・原本・入力で再開。送信時に元予約を再照合 | 別席、別目的、費用超過、入力競合は保留。予約時の署名と送信なし | only_exact_start_carriers_can_enter_the_unsigned_role_hold と a_future_start_and_its_dispatch_keep_the_same_finite_payer_scope、既存 ordinary_role_publication_reopens_only_its_original_fee_reservation | 81・実装確認。全ノードの将来収録枠は別判定 |
+| 0006/9.5/起動搬送の事前予約 | 事前認証窓付きROLE・常駐支払 | 後継の元認可、指定席、専用原資、累計額、件数、署名後の搬送量 | funded_role_with → prepare_start → prepare_role_packet(Hold) → policy.reserve | 同じ役務アクション・原本・入力で再開。送信時に元予約を再照合 | 別席、別目的、費用超過、入力競合は保留。予約時の署名と送信なし | only_exact_start_carriers_can_enter_the_unsigned_role_hold と a_future_start_and_its_dispatch_keep_the_same_finite_payer_scope、既存 ordinary_role_publication_reopens_only_its_original_fee_reservation | 81・実装確認。選択済みの予約と起動取引の同時収容は統合84を参照 |
 | 0006/9.5/起動原本の搬送 | 共通ROLEの起動取引、初送・再告知 | 選択親、取込epoch、公開世代、候補Blue・DAA、元の署名済み本文 | incoming_epoch_start → publish_funded／announce_on_connect → StartDispatch::read → reserve_funded_send | 元の送信台帳に試行を残す。同期前後の候補変更で送信停止 | 原本差異と不適格通知を除外。一時的な読取待ちは保留 | an_epoch_start_is_rechecked_after_the_send_journal_sync と a_changed_publication_during_start_replay_never_authorizes_a_send で世代差・時計差・読取失敗を拒否 | 80・実装確認 |
 | 0006/9.6/期限後復旧 | 新版の事前認証窓のみ | 通常・復旧の共有消費キー、排他的DAA範囲 | palw_tb1_epoch_start_payload → restart::ledger::admission → CommonHandover | 受理・消費・元の段階別予約をcheck_startとvalidate_snapshotで照合 | 既開始、権限不足、期間外、履歴不整合を拒否 | restart_certificate_snapshot_and_one_shot_delta_on_either_branch で破損拒否と両枝の再生 | 82・実装確認。④の元契約選択と②の保存・復元を同版で静的照合 |
 | 0006/9.6/共有消費の再照合 | 新版の通常・復旧で同一原本 | 正規本文、未消費、4席の原資、残容量、発効窓 | StartDispatch::reopen → 同一台帳の起動判定 → submission_guard → mempool | 消費済み通知を再投入しない。巻戻し先で同じ本文のみ再評価 | 不一致・空白期間は送達不可、合意交代時の挿入を拒否 | reannouncement_needs_the_same_selected_opening_after_recovery_or_rollback と queued_start_cannot_cross_a_consensus_replacement_or_candidate_change で再判定 | 80・実装確認 |
@@ -56,7 +56,7 @@
 
 - §9.2　[現任の判定](../../consensus/core/src/palw_tb1/common_role/handover/generation/edge_contract/anchor/holder.rs)を[常駐交換](../../kaspad/src/palw_tb1_holder/successor_exchange.rs)、[役務搬送](../../kaspad/src/palw_tb1_holder/successor_exchange/funding/role.rs)、[当選席の署名判断](../../kaspad/src/palw_tb1_holder/successor_exchange/duty_keys.rs)から照合。初回は復旧原本と鍵4席の起点、後継は受理済み引継ぎと予約を使う。現任中は `live`、満了後の後継開始は前任の履歴を `selected` で読む。回帰は `initial_key_activation_never_substitutes_for_an_accepted_handover`、`same_tip_reimport_or_publication_change_invalidates_either_epoch` と `actual_edges_not_blue_deltas_trigger_readers`。
 - §9.4.2　[同意](../../kaspad/src/palw_tb1_holder/successor_exchange/duty_keys/enrollment.rs)で実候補Blue・DAA、仮想DAAと承認の排他的終端を照合。選択・仮想両方で担保の金額、スクリプト、受理DAA、coinbase区分が一致することを求める。[支払い](../../kaspad/src/palw_tb1_holder/successor_exchange/funding/role/enrollment.rs)の応募と当選後の登録用入力を、初回の経路診断を省く原本復旧時にも再照合する。運用署名前、所有者への受渡し前、受理原本の保存前に再確認し、ローカルと分離保管の切替を拒否する。旧応募に登録予算を加えない。回帰定義は `enrollment_never_substitutes_a_virtual_deadline_or_another_candidate`、`enrollment_requires_the_same_collateral_coin_on_both_views`。統合82では未選出を含む候補の `standby_key_quote` は隔離用継続委任に限定。公開用の有限委任は統合83で追補。
-- §9.5・9.6　[②の復元経路](t13-recovery-closure-rows-02-07.md)と[④の適用条件](t13-contract-closure-role.md)を `43c1d5ccf5` で突合。元の世代決定と規則IDから `restart::ledger::policy` が選ぶ署名済みの窓を、起動・再送の両方が `palw_tb1_epoch_start_payload` で参照。[復元](../../consensus/core/src/palw_kernel_route_v1.rs)と `PalwStateCarriageV2::into_state_v3` が `check_moe3_snapshot → check_winner_stock_snapshot → validate_snapshot` を通り、過去の予約と一回消費の整合を確認する。期限後の消費を検査する行と、全ノードの将来収録枠を確保する行を分ける。後者は未完。型検査、試験実行、実機・配備は行っていない。
+- §9.5・9.6　[②の復元経路](t13-recovery-closure-rows-02-07.md)と[④の適用条件](t13-contract-closure-role.md)を `43c1d5ccf5` で突合。元の世代決定と規則IDから `restart::ledger::policy` が選ぶ署名済みの窓を、起動・再送の両方が `palw_tb1_epoch_start_payload` で参照。[復元](../../consensus/core/src/palw_kernel_route_v1.rs)と `PalwStateCarriageV2::into_state_v3` が `check_moe3_snapshot → check_winner_stock_snapshot → validate_snapshot` を通り、過去の予約と一回消費の整合を確認する。期限後の消費を検査する行と、全ノードの将来収録枠を確保する行を分ける。後者の当時の未完箇所は統合84で採択済みの搬送予算と実収録を区分。型検査、試験実行、実機・配備は行っていない。
 
 ## 統合83　有限委任の選出前診断
 
@@ -66,3 +66,12 @@
 - 交代先の通信設定、資料受付、署名前の実候補、公開世代、選択親、取込世代、専用KEY入力と支払予算を照合する。予算と署名済み上限の判定は実払いと共有する。JOIN本体の独立入力と二件の合算は[通常の応募](../../kaspad/src/palw_tb1_holder/successor_exchange/funding/role/enrollment.rs)で確認する。
 - 期初、ROLE公開境界、有限委任では同じ段階でも5秒以上の間隔で再照会する。記録するのは診断時点と結果。支払い予約・原本・署名を作らず、見積もりにより選出結果を変更しない。失敗しても現任の処理は継続する。分離保管の所有者の即応性、遠隔到達性、将来の収録、実機容量は個別に実証する。
 - 回帰定義は `standby_requires_the_same_bond_all_four_keys_and_an_active_intent`、`standby_input_uses_exact_relative_generation_and_never_wraps`、`finite_standby_uses_the_original_key_envelope`。型検査と実行は別担当。
+
+## 統合84　認証済み起動の事前照合
+
+基点 `22484895e3`。[RFC-0006 §9.5・9.6](../rfc/0006-tb1-randomness-and-release.md)の前任運転中の搬送予算は、上記の常駐支払予約と、選択親で既知の収録負荷の照合を組み合わせる。通常と復旧で同じ後継・消費キー・支払枠を使う。
+
+- [任期開始前](../../kaspad/src/palw_tb1_holder/successor_exchange/duty_keys/startup.rs)に4席の裏付けと原証明を確認し、[Allocation::preview_start](../../consensus/core/src/palw_tb1/stage_capacity/start_carrier.rs)で現任の公開期限、後継の開始可能期間、最初の交換までのBlue余裕を確認する。通常期間と復旧期間の最大負荷を別々に計算し、間の空白は使わない。選択済みの段階予約に後継を一度加え、既存のCourt負担と支払付き起動取引の計算・一時Massと搬送バイトを照合する。不足時は新規の支払予約に進まない。
+- [初送・再告知](../../consensus/src/consensus/mod.rs)では、元証明の許可と現候補の段階割当を再取得し、`start_fits` でその候補に起動取引が収まるか再照合する。旧契約の受付条件、合意台帳への書込みと消費時点は維持する。個別のUTXOに依存する保管Massと実際の送信は支払処理・通常受付で別途検査する。
+- この検査は、選択親の時点で判明している超過の防止に限る。将来の全ノードに優先収録を義務付けたり、未受理の開始取引から予約行を生成したりしない。親変更、競合、収録到達、期限内の再開は次回の全46項目の会期で実証する。
+- 回帰定義は `certified_start_excludes_the_gap_preserves_old_owners_and_requires_blue_lead`、`one_start_keeps_prior_mass_and_whole_wire_bytes_with_no_second_charge` と [既存予約との重なり](../../consensus/core/src/palw_tb1/stage_capacity.rs)の `start_projection_charges_each_generation_once_and_keeps_pending_stock`。型検査、実行、公開可否は別判定。
