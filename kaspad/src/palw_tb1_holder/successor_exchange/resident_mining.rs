@@ -597,6 +597,12 @@ impl Worker{
             current()?;
             return Ok(Some(plan));
         }
+        if let Err(error) = self.watch_reward(native, params, tip, epoch) {
+            // This read owns no payment authority. An unavailable old reward
+            // must not stall other contracts or count as a released input.
+            kaspa_core::debug!("[palw-tb1-holder] reward history unavailable at {tip}: {error}");
+        }
+        current()?;
         if self.original_watch.as_mut().is_some_and(|watch| watch.poll(native, tip, epoch)) {
             self.original_watch = None;
         }
