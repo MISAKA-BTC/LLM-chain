@@ -1,5 +1,9 @@
 # T13 クライアントの操作と復元　2026-12-27 clients43・clients50
 
+## 2026-12-28　Codex③　clients74
+
+CLIのP2入力保護と加入時の試行照合、Studioの確認手順を追加。外部履行と別ホーム実動は未確認。 LLMarket 06fb2c9d8c、Studio 6f77a61。[変更・回帰・再開手順と残件](t13-client-intent-escrow.md)。型検査・ビルド・実測は別担当。
+
 ## 2026-12-28　Codex③　clients73
 
 LLMarket eee119ed44、Studio dbd4e40、手順722ffc4。review-job-statusで元のEXEC確定子、Job、役務別の実転送を再照合。delivery-usageで予約、実測と未計測、全件取得、公開先の読み戻しを区別。[実装・回帰・再開手順と残件](t13-client-delivery-usage.md)。型検査・ビルド・回帰実行は別担当。

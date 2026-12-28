@@ -1,5 +1,9 @@
 # T13 Wallet・WASM・モデル表示の担当記録　clients43・clients50
 
+## 2026-12-28　Codex③　clients74
+
+Falcon原本と手数料の認可見積もり、交代前資産、P2の署名前出力を確認。内部呼出しや独立復旧を保証しない。 LLMarket 06fb2c9d8c、Studio 6f77a61。[変更・回帰・再開手順と残件](t13-client-intent-escrow.md)。型検査・ビルド・実測は別担当。
+
 ## 2026-12-28　Codex③　clients73
 
 LLMarket eee119ed44、Studio dbd4e40、手順722ffc4。Studioで同一のFalcon受付と凍結、旧POSITIONの移行と受領先の現保有を再読。独立復旧、後継の発効、全旧資産の移行完了と外部履行は未立証。[実装・回帰・再開手順と残件](t13-client-delivery-usage.md)。型検査・ビルド・回帰実行は別担当。
