@@ -1,5 +1,18 @@
 # 実装計画と進捗
 
+## 2026-12-28　T13 最小GC2・Pruned復元追補48
+
+Codex②の専用ブランチ `codex/t13-complete-gc2`。基点 `79663c7f69`、実装 `989d22156abaf58ca01b56173b25699b5ad53619`、受理履歴の上限境界を含む最終コード `733ca7ba7b2f0ff5365450c13c88fbcdb53f2e21`。対象は採択済みprofileの通常実装。実装44ファイル、[追加回帰34件](docs/maintenance/t13-gc2-regressions.md)、[全20組の担当表と障害別の再開条件](docs/maintenance/t13-gc2-recovery-48.md)、[保存・復元30項目](docs/maintenance/t13-rfc-implementation.md#t13-recovery-cases)。
+
+| 入口 | 保存・復元後の照合 | 判定と次工程 |
+|---|---|---|
+| daemon → Factory → recovery → IBD | v11の同期、所有者、目録、段階別の取込・再読、実行可能状態と認証indexを照合。空DBと停止中の既存DBを分離 | N197〜198、N202〜208、N217〜220、N222〜228。実証担当が中断、別取得先、世代切替を確認 |
+| 履歴・市場決済・後継役務 → Pruning worker | 受理子、分岐、旧契約、保持点、未決参照と解放。遅延した索引を次の本文走査で再確認 | N199〜201、N209〜216。実証担当が複数GCのRAM・DB・I/O・一時量と資産を比較 |
+| 仮想チェーンV1/V2 → 同期RPC・CLI | 世代が変わった応答を破棄。起動記録、読取原因、再開条件、資料と保持状況を観測 | N191〜196、N221、N229〜230。本体担当・クライアント担当に履歴型を引継ぎ |
+
+実施したのはソースの構文、参照、差分の静的確認。ビルド、型検査、実行、実DB、公開操作なし。[実証手順](docs/maintenance/t13-gc2-pruned-recovery.md#recovery48)に従い全46項目を同一会期に記録。実測、独立監査と公開は未判定。
+
+
 ## 2026-12-27　T13 最小GC2・Pruned復元追補47
 
 基点56909e71efと作業差分。[20組の復元照合・実装入口・API利用記録](docs/maintenance/t13-gc2-recovery-47.md)と[回帰索引](docs/maintenance/t13-gc2-regressions.md)。Devnet、Testnet、Mainnetは各採択profileで通常のFactory、IBD、Consensusを使用。公開未発効。
