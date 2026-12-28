@@ -1322,6 +1322,25 @@ mod tests {
         s.after.owner_nonce = 9;
         record.after_account = s.after.encode().unwrap();
         assert!(parse(&record).is_ok());
+        let rows = json!([
+            {"transaction":h(8),"source":h(5),"sourceIndex":1,"rank":0,"nonce":"7","priorityCancel":false,"applied":true},
+            {"transaction":h(21),"source":h(5),"sourceIndex":2,"rank":0,"nonce":"8","priorityCancel":false,"applied":false},
+            {"transaction":h(22),"source":h(5),"sourceIndex":3,"rank":0,"nonce":"8","priorityCancel":false,"applied":true,
+             "orderRecord":{"kind":"cancel","orderId":h(8)}}
+        ]);
+        let raw = parse(&record).unwrap().with_ordered_rows(&rows).unwrap();
+        let pin = ActionCheckpoint::parse(&raw, record.network, h(8)).unwrap();
+        let answer = json!({"assetEffect":expected, "orderedWriters":rows});
+        assert_eq!(pin.reopen_answer(pin.original, s, &answer).unwrap()["assetEffect"], expected);
+        for (path, value) in [("/2/orderRecord/orderId",json!(h(11))), ("/2/transaction",json!(h(23)))] {
+            let mut wrong = rows.clone();
+            *wrong.pointer_mut(path).unwrap() = value;
+            assert!(parse(&record).unwrap().with_ordered_rows(&wrong).is_err());
+        }
+        let mut rival = rows.clone();
+        rival[1]["transaction"] = json!(h(22));
+        rival[2]["transaction"] = json!(h(21));
+        assert!(parse(&record).unwrap().with_ordered_rows(&rival).is_err());
         for (key, bad) in [
             ("transaction", json!(h(8))),
             ("period", json!("0")),
