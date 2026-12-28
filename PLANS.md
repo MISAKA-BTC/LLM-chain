@@ -8814,3 +8814,9 @@ Rust 11ファイルとPython 2ファイルの構文、差分を静的確認。�
 - `39a4c73312` で前身再生・移植で発効後に必須のsidecarがない場合を区別し、DAA返金先照会の現用DB交換で旧結果を返さない。資料CLIはnextPinnedでtip、generation、importEpochを継続照合できる。
 - [追補49の入口・再開条件・確認方法](docs/maintenance/t13-gc2-pruned-recovery.md#recovery49)を参照。Rust 8ファイルの構文読取と差分検査、[回帰索引](docs/maintenance/t13-gc2-regressions.md)の321件の定義・属性・所在・packageを静的に照合。今回の新規定義は9件。型検査、ビルド、試験実行、実DB、実網は別担当。固定版の全46項目で再開。署名、資金操作、公開発効、配備なし。
 - `../evidence/integrated-gc2-49/` に静的照合手順とAPI利用記録。合成例4件、計7,352トークン、推定0.275456米ドル。採用内容と実装の照合は独立監査の代替にしない。
+
+### 2026-12-28　GC2世代の退役証跡
+
+`c2c9692a35`。Codex②の `a4277cbb4c` 後の作業中差分から、通常の世代交代時の退役記録、旧DBの識別子と読取終了の確認、退役中断時の再開を選択して統合。元の2ファイルのスナップショットのSHA256は `../evidence/integrated-gc2-49/owner/inputs.sha256`。専用worktreeへの書込みなし。後続の専用ブランチのコミットを統合する際は、重複するFactory・daemon・RPC処理を再照合する。
+
+[回収の条件](docs/maintenance/t13-gc2-pruned-recovery.md#recovery49)を更新。N240を追加し、全322件の回帰定義を静的照合。対象9ファイルを構文確認。実行と実DBでの中断復元確認は未実施。
