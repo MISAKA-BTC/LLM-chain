@@ -15,7 +15,7 @@
 | 0016/9.1–10/期限と残額 | 原資別の受付契約 | 原期限・役務・失権 | moe3_award → retry_market | 未決原資と元期を保持 | 繰延、失効、役務の未割当を区別 | restored_legacy_cash_and_service_rights_follow_the_source_period で元期を維持 | 基点・接続待ち。GC2・最小版の全残額を照合 |
 | 0016/暫定/連鎖撤回 | 暫定suffix | 選択親・nonce・許可・残高 | reserve_template_order_if → record_delta | 同一枝のprefixへ戻す | 暫定約定を外部支出に使わない | tx06_native_two_market_suffix_reverts_prices_allowance_nonce_and_payout で複数市場を巻戻す | 基点・接続待ち。②復元と③表示 |
 | 0016/11.1–4/市場別時計 | 上場契約 | 開設点から15合意分×40回 | batch::advance_at → venue::advance → continuous | RUNと締切ごとの原本から再生 | 最終回の後だけ連続取引 | native_last_round_partial_fifo_restart_and_boundary_reorg で境界の再編を確認 | 基点・実装確認 |
-| 0016/11.6.1/専用実行 | 上場・連続 | 期限・変更市場 | venue::advance → expiry::visit → finish_release | RANKからOPENを原本順に再読、予約数量を照合 | DAA・経過時間とも同値は有効。不一致は拒否 | sparse_rank_scan_skips_unsettled_auctions_and_preserves_open_id_order と restored_deadline_and_replayed_expiry_use_the_two_inclusive_clocks | 統合80・実装残。締切時・連続板が多い時の走査範囲を下記に記載 |
+| 0016/11.6.1/専用実行 | 上場・連続 | 市場ID、経過期限、DAA期限、全板上限 | venue::advance → expiry::visit_due → close・finish_release | OPENから市場と両期限を再構築、両方向の差分で更新 | 同値は有効、二重失効でもID順に一度、未到来市場の注文は取得しない | selected_schedule_visits_only_due_orders_in_original_order_once、derived_schedule_survives_reversed_delta_and_rejects_changed_deadlines で逐次版と巻戻しを照合 | 統合81・実装確認。実測は11.6.8 |
 | 0016/11.6.2/価格別集計 | 受付・取消 | 価格・数量・注文ID | reservations::modify → verify_levels → clear_timed | snapshotでOPENから全予約を復元して照合。deltaで各水準を戻す | visit_pricesで範囲外・欠落を拒否 | whole_book_matches_grid_across_reorders_restarts_and_stops と native_last_round_partial_fifo_restart_and_boundary_reorg で取消・復元・価格順を確認 | 統合80・実装確認 |
 | 0016/11.6.3/高速清算 | 上場締切 | 価格区間・LP・端数 | clear_listing → clear_timed → engine::select_band → batch::close | 注文原本・配分と復元後の売買合計を照合 | 不正数量を価格探索前に拒否 | same_inputs_banded_auctions_and_sequential_clob で全価格版と清算全体の一致、interior_pool_plateaus_and_ties で区間内同点、cumulative_prices_check_both_sides_before_the_first_quote で上限 | 統合80・実装確認。台帳全体の実測は別判定 |
 | 0016/11.6.4/署名再利用 | 通常取引 | 網・署名対象・鍵・署名 | market_cache → 取引検査 | キャッシュの再開時は空 | 権限とnonceは都度判定 | full_identity_success_only_and_cold_restart で成功のみ再利用 | 基点・接続待ち。通常入口での方式別適用と検証量を照合 |
@@ -31,8 +31,19 @@
 [連続板](../../consensus/core/src/palw_model_market_v1/moe3/auction/clob.rs)と[台帳処理](../../consensus/core/src/palw_state_v2/moe3_order/batch/venue/continuous.rs)の間でのみ計画を保持する。DBの原子性や公開性能はこの変更単独で判定できない。[実測の引継ぎ](../devnet/t13-market-rewards.md#market-79)を参照。
 
 
-## 統合80の走査と復元
+## 統合80の走査と復元（統合81の前段階）
 
 基点 `460dfa9ac0`。上場の締切がない時、連続注文が全体の4分の1以下なら[既存の順位索引](../../consensus/core/src/palw_state_v2/moe3_order/batch/venue/expiry.rs)を使う。比率は点読みと順次読みを選ぶ実装上の目安で、価格・順序・認可条件には影響しない。市場ごとの残量が一致しなければ解放前に拒否する。回帰 `sparse_rank_scan_refuses_missing_or_misdirected_ranks_and_incorrect_market_lots` で欠落、別注文への誤参照、数量不一致、破損を区別する。
 
 上場締切時、連続注文が多い時、上場中の市場がない時はOPENを一巡する。期限順の索引は未接続。変更のある市場と期限到来分だけに絞る要件は保留する。受理済みの状態形式・rootを変更していない。cold復元はcheck_market_checkpoint_v1で選択DAAと未失効の連続注文を照合する。undo・redoは元OPENと子の時計、HISTORYの終端・未約定量を照合する。上場注文の期限超過分は元の締切まで拘束する。実測は全46項目を維持し、同時締切・取消集中・連続板比率ごとに行う。
+
+
+## 統合81の市場別・期限別索引
+
+基点 `5332e14bb7`。[通常の行書込](../../consensus/core/src/palw_kernel_route_fold_v1.rs)と[差分の適用・取消](../../consensus/core/src/palw_state_v2.rs)は、OPENを変更する直前に同じ `update_market_schedule` を呼ぶ。注文の残量だけが変わる部分約定ではキーを動かさない。取消・失効・全約定では旧キーを除き、逆順では旧注文から復元する。上場注文のDAA超過は即時解放せず元の締切まで待つ。連続注文の時刻期限は市場開始時刻と署名済み経過期限の和で表す。表現可能範囲を超える和は最大時刻でも超過しない。
+
+[期限抽出](../../consensus/core/src/palw_state_v2/moe3_order/batch/venue/expiry.rs)は締切市場のID範囲と両期限を厳密に超過したIDの和集合をとる。対象原本をID順に照合し、従来と同じ失効・市場別清算・返金順を保つ。変更のない市場のOPENは走査しない。ACTIVE時計は最大256件まで空回の進行を確認する。連続板の復元、複数市場の事前読込、上場気配は指定市場のID範囲に限る。受付前の他市場の空き枠見積は期限索引から求め、実残高を解放しない。選択状態の全体監査、所有者の市場横断残高、旧単一周期契約に必要な全件検査は維持する。
+
+[経路状態](../../consensus/core/src/palw_kernel_route_v1.rs)の索引は保存対象外。復号と配布行からの復元は原本全体とRUNを検査した後に再構築する。既存の状態root、取引形式、公開発効条件を維持した。Pruned用複製にも索引を伴わせ、選択チェックポイントで件数・両期限・DAAを照合する。NativeHeap、復号と行書込の予約に市場キーと両期限キーのBTree領域を含めた。
+
+回帰定義 `selected_schedule_rebuilds_from_unordered_markets_and_saturates_unreachable_deadline` は別市場の開設時刻と最大期限、`native_last_round_partial_fifo_restart_and_boundary_reorg` は原本と永続バイト列、配布行、部分約定、失効のundo・redoを照合する。新規に実行した試験はない。全46項目の次会期ではD04・D11で締切集中、期限重複、再編、復元の全件版との同値性とCPU・RAM・遅延を測る。

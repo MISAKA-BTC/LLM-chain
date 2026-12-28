@@ -9196,3 +9196,11 @@ Rust 14ファイル、+836/−115、新規回帰定義16件。構文解析と差
 ## 2026-12-28　統合80後の②④への追加Goal
 
 [②の復元・精算](docs/maintenance/t13-codex2-closure-goal.md)と[④の契約・発効](docs/maintenance/t13-codex4-closure-goal.md)を既存作業の継続用に改訂。[共通条件と競合](docs/maintenance/t13-rfc-closure.md#handoff-80)に① `c465013d89`、② `5493c1c009`、④ `1196ed0017` の静的照合を記録。②④間のFalconの競合2箇所は未解消。指示書のみ、実マージ・実行・公開操作・他チャットへの送信なし。合成例のGPT API review 4件、入力835、出力5037（推論894を含む）、計5872トークン、推定USD 0.208160。採否は `../evidence/integrated-operations81/notes.md`。
+
+## 2026-12-28　T13統合81と次の担当
+
+[統合記録](docs/maintenance/t13-rfc-implementation.md#integration-81) ／ [完了条件](docs/maintenance/t13-rfc-closure.md#handoff-81) ／ [②](docs/maintenance/t13-codex2-closure-goal.md) ／ [④](docs/maintenance/t13-codex4-closure-goal.md) ／ [全46項目への引継ぎ](docs/devnet/t13-market-rewards.md#market-81)。
+
+LLMarket `5332e14bb7..a03ce404a4` は257ファイル、+13159/−1231。Rust 231ファイルのrustfmt構文読取り、Python 2ファイルのAST、差分検査。追加行のtest属性106件は実行件数ではない。Studio `ee743ab..1033151` はRust 4ファイルの構文と差分を確認。型検査、ビルド、UI・実動試験、実DB操作、署名、資金操作、公開発効、配備、pushは行っていない。
+
+①の追加GPT APIは合成例のreview 1件。プレビューと送信のSHA256 `87d1493cf9f8866bcdc2b9025600dced0ebaa245b8fad161a8b84b69f9405dd8`、入力241、出力1132（うち推論257）、完了、推定USD 0.047208。現Jobの控除、周期別の重複排除、仮予約と部分走査の区別を採用。将来の支出権限は追加しない。詳細は作業先の `../evidence/integrated-operations81/settlement/notes.md`。記録済み4件は再計上しない。

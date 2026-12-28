@@ -1997,3 +1997,11 @@ LLMarket `460dfa9ac0` → `0d85abaf0e` → `dd895ef3e3` → `775ee2566a`。Studi
 - [RFC-0019 clients68](t13-client-bid-refunds.md) と [clients69](t13-client-acceptance-windows.md) の固定末尾を統合。LLMarket `4a58421d82`、Studio `10e9de4`。①③で競合した7ソースと管理文書2件を解消。CLIとRPCが受理後の板から元の注文を特定し、前後それぞれで返金と期限を照合する。役務報酬の支払いが受賞より後なら支払側の選択親で後続Jobを照合する。外部事業者との実際の受領照合は別途必要。
 
 [次の実証](../devnet/t13-market-rewards.md#market-80)で同一候補の合否を判定する。今回の構文確認は実行を伴わない。
+
+<a id="integration-81"></a>
+## 統合81　役務・市場・搬送・後続原資と契約の照合
+
+LLMarket `5332e14bb7` から `a03ce404a4`。③ `dcab64a1d5`、② `f0b4876147`、④ `77d9bf7998` まで統合。Studioは `0e696e6` を `1033151` で統合した。後続の専用枝の変更はこの集計に含めない。
+
+- ① `be7f902590`、`a5c6436831`、`e96861553c`。[TB1](t13-tb1-closure-matrix.md)の原本と先行準備、[EXEC](t13-exec-closure-matrix.md)の中継、[決済](t13-settlement-closure-matrix.md)の後続原資と認証量、[市場](t13-market-closure-matrix.md)の注文期限索引を更新。将来の容量、末尾Jobの資源、注文処理の残る全体走査を追跡する。
+- [資料供給と精算](t13-recovery-closure-0010.md)の終了と全額、[契約と発効](t13-contract-closure-handoff.md)の旧認可・旧CLI、[クライアント](t13-client-execution-contracts.md)の未接続を[担当表](t13-rfc-closure.md#handoff-81)で分担。担当別の実装確認件数は全体の完了率に換算しない。

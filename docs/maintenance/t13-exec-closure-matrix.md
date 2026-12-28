@@ -36,8 +36,19 @@
 - [候補キャッシュ](../../mining/src/cache.rs)は同親でも現用インスタンスと公開世代を照合し、交代した旧予約だけを退役させる。生成後も再照合する。署名前の構築競合と一時的な履歴・容量不足は当初期限内の既存の再試行1回に含める。
 - [容量回帰](../../consensus/core/src/palw_unified_carrier_and_eligibility_v1/schedule/plan/retained_tests.rs)は表の1件と `schedule_authority_tracks_signed_policy_even_with_identical_resource_limits` を追加し、`native_and_retained_readers_agree_on_scan_cost_and_repeated_plans` を強化。キャッシュに `exec_releases_only_displaced_reservations_even_when_the_approximate_view_matches`、`exec_disarms_displaced_writer_but_busy_and_expired_turns_change_nothing`、[候補構築](../../mining/src/manager/template_pool.rs)に `only_unsigned_builder_contention_or_missing_snapshots_request_a_live_retry`、`exec_rejects_retired_owner_and_mid_build_generation_change_on_both_paths` を追加。計6件追加、1件強化、実行は別工程。
 
+## 統合81で修正したEXEC中継
+
+[0015 §§3–4・EXEC_TXの決済境界](../rfc/0015-dag-blocks-and-settlement.md)と0014 §§2・4・7の横断確認。基点 `5332e14bb7` に対する統合81差分で、上表の分母は維持する。
+
+- [通常submit・親取得後の解放](../../protocol/flows/src/flow_context.rs)と[P2Pの直接受信・祖先群](../../protocol/flows/src/v7/blockrelay/flow.rs)で、検証後に同じ `palw_lane_relay_admits` を通す。従来は一括通知でEXECごとの中継判定を省いていた。[一括通知](../../protocol/flows/src/palw_round_relay.rs)は同一群の同一EXECを一度だけ調べ、[親と発効済みのlane head](../../protocol/flows/src/flowcontext/orphans.rs)を先に処理する。既存の送信元除外、Heartbeatの扱い、[PXE2の同一ブロック再送規則](../../protocol/flows/src/palw_exec_v2_relay.rs)を維持。
+- PXR1は選択親、PXE2は署名対象のanchorでspanを求める。親・履歴の不足やヘッダー不一致時は通知を見送り、当該枠・証拠・SLICE上限を更新しない。実際のDAA 0は有効。後続の再提出時に再照合する。通知専用の自動再送処理は追加していない。
+- 通知を見送っても保管・依存先取得・仮想状態の処理を続ける。中継の記憶はローカルで、枝の消費や決済を復元する根拠に使わない。annex発効時は[選択受理](../../mining/src/manager/selected_acceptance.rs)の `handle_gc2_arrival` で実際の受理履歴を照合。再編・再起動・IBD後の重複受付、一回消費、外部支出可能性は別途実証する。
+- 回帰定義は `missing_or_mismatched_anchor_is_not_a_zero_span_observation`（不足・別ヘッダー・DAA 0・span切替）、`unblocked_exec_shares_direct_permits_and_preserves_unannounced_dependencies`（直受信との重複・証拠・独立枠）、`unblocked_inventory_visits_equal_work_parents_once_before_children`（同じBlue Workの親子と重複）、`exec_batch_inventory_orders_coinbase_heads_only_after_the_fence`（発効前後の依存順）。4件とも未実行。
+
 ## 対象外と横断確認
 
 - §3.1のT12初回割当は旧契約の読取りを維持。未採択の公開codec・4席案、§6の追加負荷連動式、§8のMWA1決済目標、12月26日隔離案での増枠や制御枠同載は発効対象外。100枠は比較値。1秒1本は共通上限で、現行64枠maskの連続EXEC上限は63秒。
 - §6の既存Ticket選出とGC2自然当選の更新式は④の資格・仕事契約、§9以降のTB1・GC2・Courtの予約、Job審査、非同期搬送と期限内配置は①の役務・採掘、②の保管と照合する。この表だけでそれらの完了を判定しない。
 - 次の隔離会期は[全46件](../devnet/verification-46.md)を維持。A08・B04・B08・C02・D04・D11では同じ親での取込前後、同じ高さの別枝、予約中断、再起動、同一署名・取消・別署名を比較する。署名予約、送信、選択枝の消費、正規取込み、約定、決済を分け、全時間帯の空き秒と保護slotを含む実測を残す。
+
+同じ通知群でBASE親が重複しても依存順を維持する回帰 `repeated_base_parent_in_mixed_inventory_cannot_disable_dependency_ordering` も `be7f902590` に含む。64枠中の制御枠を維持し、EXECだけで連続120秒の毎秒生成が可能とは判定していない。
