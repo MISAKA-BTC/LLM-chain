@@ -64,6 +64,17 @@ impl Replay<'_> {
         Some(value)
     }
 
+    // T13 charges the forward and reverse journal walks independently and
+    // reserves the book's full accepted processing envelope. A compressed
+    // history or a cache hit must not discount probes or signature checks.
+    fn consume_delta(&mut self, bytes: u64, rows: u64, t13_ops: Option<u64>) -> Option<()> {
+        let ops = match t13_ops {
+            Some(book) => rows.checked_mul(2)?.checked_add(book)?,
+            None => rows,
+        };
+        self.consume(bytes, ops)
+    }
+
     fn consume(&mut self, bytes: u64, ops: u64) -> Option<()> {
         self.check_at(Instant::now())?;
         (self.io, self.ops) = (self.io.checked_sub(bytes)?, self.ops.checked_sub(ops)?);
@@ -343,12 +354,10 @@ impl VirtualStateProcessor {
     ) {
         self.admit_external_locks_v1(state, txs, results, ExternalCut(None));
         self.admit_external_payouts_v2(state, txs, results, ExternalCut(None));
-        if self.native_redemption_params_v33.palw_tx_profile_at(state.daa_score).is_none()
-            || !txs.iter().zip(results.iter()).any(|(tx, result)| result.is_ok() && is_order(&tx.tx))
-        {
+        if !txs.iter().zip(results.iter()).any(|(tx, result)| result.is_ok() && is_order(&tx.tx)) {
             return;
         }
-        let mut window = self.market_template_window_v1(state).flatten();
+        let Some(mut window) = self.market_template_window_v1(state) else { return };
         let guard = self.virtual_stores.read();
         let unchanged = guard.state.get().is_ok_and(|current| Arc::ptr_eq(state, &current));
         for (tx, result) in txs.iter().zip(results) {
@@ -378,8 +387,15 @@ impl VirtualStateProcessor {
     pub(super) fn market_template_window_until_v1(
         &self, state: &VirtualState, exec_deadline: Option<Instant>,
     ) -> Option<Option<MarketWindowV1>> {
-        let profile = self.native_redemption_params_v33.palw_tx_profile_at(state.daa_score)?;
-        let window = self.read_market_window_v1(state, profile.id(), profile.market, None, exec_deadline);
+        let params = &self.native_redemption_params_v33;
+        let Some(profile) = params.palw_tx_profile_at(state.daa_score) else {
+            // A detached Court or calendar at/after H must not silently
+            // reactivate unmetered ingress. Before H keep the former policy.
+            return params.palw_tx_profile
+                .is_some_and(|tx| tx.t13_market_1.is_some() && tx.activation_daa <= state.daa_score)
+                .then_some(None);
+        };
+        let window = self.read_market_window_v1(state, profile, None, exec_deadline);
         if window.is_none() {
             debug!("MOE3 provisional admission deferred: market history or capacity unavailable");
         }
@@ -398,7 +414,7 @@ impl VirtualStateProcessor {
         let profile = params.palw_tx_profile_at(state.daa_score).ok_or(ErrorKind::Unsupported)?;
         params.palw_market_book_at(state.daa_score).and_then(|p|p.listing).ok_or(ErrorKind::Unsupported)?;
         let mut sample = Observation { publication, carriers: Some(SuffixReader::default()), suffix_blocks: 0, latest_root: None };
-        let window = self.read_market_window_v1(&state, profile.id(), profile.market, Some(&mut sample), None)
+        let window = self.read_market_window_v1(&state, profile, Some(&mut sample), None)
             .ok_or(ErrorKind::WouldBlock)?;
         let carriers = sample.carriers.and_then(|reader|reader.finish(publication.2));
         window.accepted_capacity(sample.suffix_blocks, sample.latest_root.ok_or(ErrorKind::WouldBlock)?, carriers)
@@ -406,9 +422,10 @@ impl VirtualStateProcessor {
     }
 
     fn read_market_window_v1(
-        &self, state: &VirtualState, profile: Hash64, limits: MarketLimitsV1, mut observation: Option<&mut Observation>,
-        exec_deadline: Option<Instant>,
+        &self, state: &VirtualState, tx: kaspa_consensus_core::palw_tx_profile::TxProfile,
+        mut observation: Option<&mut Observation>, exec_deadline: Option<Instant>,
     ) -> Option<MarketWindowV1> {
+        let limits = tx.market;
         if !limits.valid() {
             return None;
         }
@@ -425,7 +442,21 @@ impl VirtualStateProcessor {
             ops: limits.max_replay_ops,
             ram: limits.max_ram_bytes.checked_sub(size_of::<MarketWindowV1>() as u64)?,
         };
-        let gc2 = self.native_redemption_params_v33.isolated_gc2_profile_at(state.daa_score)?;
+        // Require explicit selection. Equal limits in another release do not
+        // opt in. Reserve simultaneous processing RAM before opening stores.
+        let params = &self.native_redemption_params_v33;
+        let t13 = if tx.t13_market_1.is_some() {
+            if limits != MarketLimitsV1::T13_MARKET_1 || !params.t13_market_1_at(state.daa_score) {
+                return None;
+            }
+            let book = params.palw_market_book_at(state.daa_score)?;
+            let peak = book.t13_market_budget(u64::from(book.max_orders))?;
+            replay.ram = replay.ram.checked_sub(peak.workspace_bytes)?;
+            Some((book, peak.replay_ops()?))
+        } else {
+            None
+        };
+        let gc2 = params.isolated_gc2_profile_at(state.daa_score)?;
         let view = replay.read(|| self.palw_historical_view_checked_v1().ok())?;
         let (mut cursor, prefix, heads) = replay.read(|| self.gc2_checked_market_publication_v1(gc2).ok())?;
         if observation.as_ref().is_some_and(|s| s.publication != (generation, cursor, prefix))
@@ -451,7 +482,7 @@ impl VirtualStateProcessor {
                 return None;
             }
             let checkpoint = MarketCheckpointV1 {
-                profile,
+                profile: tx.id(),
                 block: prefix,
                 state_root: owner.inner_root(),
                 utxo_root,
@@ -518,7 +549,12 @@ impl VirtualStateProcessor {
                                     return None;
                                 }
                                 has_order |= is_order(tx);
-                                window.record_accepted(tx, self.genesis.hash).then_some(())
+                                let accounted = if t13.is_some() {
+                                    window.record_t13_accepted(tx, self.genesis.hash)
+                                } else {
+                                    window.record_accepted(tx, self.genesis.hash)
+                                };
+                                accounted.then_some(())
                             })();
                             complete = result.is_some();
                             !complete
@@ -536,7 +572,8 @@ impl VirtualStateProcessor {
                 .try_read()?
                 .delta_of_retained_bounded_v2(cursor, replay.io.min(replay.ram / 2), replay.ram / 2)
                 .ok()?;
-            replay.consume(bytes, delta.entries.len() as u64)?;
+            let work = t13.map(|(book, ops)| if delta.point.daa_score >= book.activation_daa { ops } else { 0 });
+            replay.consume_delta(bytes, delta.entries.len() as u64, work)?;
             let mut points = delta.entries.iter().filter_map(|entry| match entry {
                 PalwDeltaEntryV2::LastPoint { old, new } => Some((*old, *new)),
                 _ => None,
@@ -562,6 +599,13 @@ impl VirtualStateProcessor {
                 }
             }
             cursor = parent;
+        }
+        // A query reports accepted usage only. A proposed next block must
+        // additionally fit live settlement obligations before the first order.
+        if observation.is_none()
+            && let Some((book, _)) = t13
+        {
+            window.reserve_t13_template(book)?;
         }
         replay.read(|| self.check_palw_historical_view_v1(&view).ok())?;
         replay.check_at(Instant::now())?;
@@ -626,6 +670,21 @@ mod tests {
         assert_eq!(budget.consume(20, 1), Some(()));
         assert_eq!((budget.io, budget.ops), (0, 0));
         assert_eq!(budget.consume(0, 1), None);
+    }
+
+    #[test]
+    fn t13_replay_both_directions_and_book_share_one_atomic_budget() {
+        let mut budget = Replay { millis: u64::MAX, ops: 32, ..replay(Instant::now(), None) };
+        assert_eq!(budget.consume_delta(8, 4, Some(10)), Some(()));
+        assert_eq!((budget.io, budget.ops), (24, 14));
+        assert_eq!(budget.consume_delta(1, 4, Some(7)), None);
+        assert_eq!(budget.consume_delta(1, u64::MAX, Some(0)), None);
+        assert_eq!(budget.consume_delta(1, 1, Some(u64::MAX)), None);
+        assert_eq!((budget.io, budget.ops), (24, 14));
+        assert_eq!(budget.consume_delta(24, 4, Some(6)), Some(()));
+        assert_eq!((budget.io, budget.ops), (0, 0));
+        let mut legacy = Replay { millis: u64::MAX, ..replay(Instant::now(), None) };
+        assert_eq!(legacy.consume_delta(32, 2, None), Some(()));
     }
 
     #[test]

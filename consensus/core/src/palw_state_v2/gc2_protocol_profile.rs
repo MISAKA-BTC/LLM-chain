@@ -130,7 +130,7 @@ pub(crate) fn read_minimal_contract(route: &crate::palw_kernel_route_v1::PalwKer
     let value = MinimalContract::decode(PUBLIC_MINIMAL_KEY, raw)?;
     let MinimalContract::Public(descriptor) = value else { return Err(invalid()); };
     descriptor.validate_for_public(&public)?;
-    if descriptor.version == crate::palw_gc2::public_minimal_activation_v1::MAINNET_EXEC_VERSION {
+    if descriptor.is_mainnet() {
         descriptor.check_exec_market(&public, public_court::read_stage(route)?.as_ref())?;
     }
     Ok(Some(value))

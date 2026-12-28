@@ -337,7 +337,7 @@ impl Gc2Profile {
     pub fn exec_annex_activation_daa(&self) -> Option<u64> {
         if let Some(id) = self.public_activation_id {
             let m = self.public_minimal.as_ref()?;
-            return (m.version == super::public_minimal_activation_v1::MAINNET_EXEC_VERSION
+            return (m.is_market_exec()
                 && self.manifest.exec_annex.is_none() && self.minimal_activation.is_none()
                 && m.prior_public_activation_id == id && m.base_profile_id == self.id
                 && m.network == self.manifest.network && m.genesis == self.manifest.genesis
@@ -372,6 +372,7 @@ impl Gc2Profile {
         self.market_payment_contract_at(daa).is_some_and(|original| {
             original.network == network
                 && original.genesis == genesis
+                && original.is_t13_market_1() == tx.t13_market_1.is_some()
                 && original.schedule == *schedule
                 && tx.matches_schedule(schedule)
         })

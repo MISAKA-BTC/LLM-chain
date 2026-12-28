@@ -17,6 +17,10 @@ use serde::{Deserialize, Serialize};
 use std::{io, path::Path};
 
 pub const VERSION: u16 = 1;
+/// Persist the market rules in the selected Minimal descriptor. Replay
+/// must not depend on a local TxProfile lookup or infer rules from values.
+pub const T13_MARKET_1_VERSION: u16 = 7;
+const MARKET_1_DOMAIN: &[u8] = b"MISAKA/isolated/GC2/minimal-activation/v7";
 pub const MAX_BYTES: usize = 65_536;
 const DOMAIN: &[u8] = b"MISAKA/isolated/GC2/minimal-activation/v1";
 
@@ -82,7 +86,8 @@ fn parse_policy(bytes: &[u8]) -> io::Result<(IsolatedMinimalActivationV1, Option
         let canonical = serde_json::from_slice(&serde_json::to_vec(&file).map_err(invalid)?).map_err(invalid)?;
         known_json_fields(&raw, &canonical)?;
         file.minimal.validate()?;
-        if (file.version == 3) != file.tx.external_payout.is_some()
+        if file.minimal.is_t13_market_1() != file.tx.t13_market_1.is_some()
+            || (file.version == 3) != file.tx.external_payout.is_some()
             || file.tx.external_payout.is_some_and(|p| p.network != file.minimal.network || p.genesis != file.minimal.genesis)
             || !file.tx.matches_schedule(&file.minimal.schedule)
             || file.tx.external_lock.is_some_and(|l| l.network != file.minimal.network || l.genesis != file.minimal.genesis) {
@@ -99,9 +104,14 @@ fn parse_policy(bytes: &[u8]) -> io::Result<(IsolatedMinimalActivationV1, Option
 }
 
 impl IsolatedMinimalActivationV1 {
+    pub fn is_t13_market_1(&self) -> bool {
+        self.version == T13_MARKET_1_VERSION
+    }
+
     pub fn validate(&self) -> io::Result<()> {
         self.profile.validate_native_activation().map_err(invalid)?;
-        if self.version != VERSION
+        if !matches!(self.version, VERSION | T13_MARKET_1_VERSION)
+            || self.is_t13_market_1() && !TxProfile::valid_market_1_calendar(&self.schedule)
             || [self.network, self.genesis, self.base_profile_id, self.adoption_anchor.block,
                 self.adoption_anchor.palw_state].contains(&Hash64::default())
             || [self.prior_params_id, self.prior_schedule_id, self.prior_identity_id].contains(&kaspa_hashes::Hash::default())
@@ -122,6 +132,9 @@ impl IsolatedMinimalActivationV1 {
     pub fn validate_for_profile(&self, manifest: &IsolatedGc2Manifest) -> io::Result<()> {
         self.validate()?;
         manifest.validate().map_err(|e| invalid(format!("{e:?}")))?;
+        if self.is_t13_market_1() && manifest.exec_annex.is_none() {
+            return Err(invalid("T13-MARKET-1 requires the original P2 EXEC annex"));
+        }
         if manifest.exec_annex.is_some_and(|a| a.activation_daa != self.activation_daa
             || a.tx_profile != self.schedule.purpose_domain || a.schedule_id != self.profile.carrier_policy
             || crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::tx_policy(self.schedule.allocation_policy).is_none())
@@ -159,6 +172,9 @@ impl IsolatedMinimalActivationV1 {
     fn validate_candidate(&self, prior: &Params, tx: Option<TxProfile>) -> Result<(), String> {
         let base = prior.isolated_gc2_profile().ok_or("MinimalGC2 requires the installed isolated P2 capability")?;
         self.validate_for_profile(base.manifest()).map_err(|e| e.to_string())?;
+        if self.is_t13_market_1() != tx.is_some_and(|profile| profile.t13_market_1.is_some()) {
+            return Err("Minimal and EXEC_TX must select the same market rules".into());
+        }
         if base.manifest().exec_annex.is_some_and(|a| tx.is_none_or(|p| p.id() != a.tx_profile || !p.matches_schedule(&self.schedule))) {
             return Err("EXEC annex requires its pinned TX policy at first adoption".into());
         }
@@ -194,7 +210,7 @@ impl IsolatedMinimalActivationV1 {
 
     pub fn id(&self) -> io::Result<Hash64> {
         self.validate()?;
-        super::commitment(DOMAIN, self).map_err(|e| invalid(format!("{e:?}")))
+        super::commitment(if self.is_t13_market_1() { MARKET_1_DOMAIN } else { DOMAIN }, self).map_err(|e| invalid(format!("{e:?}")))
     }
 
     pub fn from_json(bytes: &[u8]) -> io::Result<Self> {
@@ -249,7 +265,7 @@ pub(super) fn append_recovery_capability(view: &mut serde_json::Value) {
     });
 }
 
-/// The optional v4/v5/v6 wrapper is itself digest-pinned. The embedded v2/v3
+/// The optional v4/v5/v6/v7 wrapper is itself digest-pinned. The embedded v2/v3
 /// document still authenticates the existing MinimalGC2 descriptor and TX
 /// policy. The extra rules are part of both consensus fingerprints.
 #[derive(Serialize, Deserialize)]
@@ -260,13 +276,35 @@ struct MarketTrialFile {
     market: crate::palw_state_v2::moe3_order::batch::Profile,
 }
 
+impl MarketTrialFile {
+    fn check_listing_version(&self) -> Result<(), &'static str> {
+        let value = &self.release.minimal;
+        let tx = &self.release.tx;
+        let market_1 = self.version == T13_MARKET_1_VERSION;
+        if !matches!(self.version, 4 | 5 | 6 | T13_MARKET_1_VERSION)
+            || market_1 != value.is_t13_market_1() || market_1 != tx.t13_market_1.is_some() {
+            return Err("market wrapper, TX and Minimal version disagree");
+        }
+        if market_1 {
+            tx.check_market_1_book(value.network, value.genesis, &self.market)?;
+        }
+        if matches!(self.version, 6 | T13_MARKET_1_VERSION) != self.market.listing.is_some() {
+            return Err("only v6 or v7 admits and requires the two-stage listing contract");
+        }
+        if self.version < 6 && (self.version == 5) != self.market.mdc.is_some_and(|m| m.rolling()) {
+            return Err("v5 requires rolling MDC, v4 retains the original event journal");
+        }
+        Ok(())
+    }
+}
+
 impl Params {
     pub fn install_isolated_policy_file(&mut self, path: &Path, pin: &str)
         -> Result<(IsolatedMinimalActivationV1, Option<TxProfile>), String>
     {
         let bytes = crate::config::gc2_input::read_pinned_bytes(path, pin, MAX_BYTES)?;
         let raw: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-        if !matches!(raw.get("version").and_then(|v| v.as_u64()), Some(4 | 5 | 6)) {
+        if !matches!(raw.get("version").and_then(|v| v.as_u64()), Some(4 | 5 | 6 | 7)) {
             let (value, tx) = parse_policy(&bytes).map_err(|e| e.to_string())?;
             if self.palw_batch_auction.is_some() {
                 return Err("cannot replace installed batch rules with a legacy policy".into());
@@ -279,13 +317,9 @@ impl Params {
         known_json_fields(&raw, &canonical).map_err(|e| e.to_string())?;
         let (value, tx) = parse_policy(&serde_json::to_vec(&trial.release).map_err(|e|e.to_string())?)
             .map_err(|e| e.to_string())?;
+        trial.check_listing_version()?;
         let market = trial.market;
-        if (trial.version == 6) != market.listing.is_some() {
-            return Err("only v6 admits and requires the two-stage listing contract".into());
-        }
-        if trial.version != 6 && (trial.version == 5) != market.mdc.is_some_and(|m| m.rolling()) {
-            return Err("v5 requires rolling MDC, v4 retains the original event journal".into());
-        }
+        let market_1 = value.is_t13_market_1();
         if !self.is_paid_devnet() || !market.valid() || market.activation_daa != value.activation_daa
             || !tx.is_some_and(|p| p.provisional && p.activation_daa == market.activation_daa
                 && market.fits(p.market))
@@ -302,6 +336,9 @@ impl Params {
         }
         if self.palw_moe3_market_burn_v2.is_some() || self.palw_tx_profile.is_some() {
             return Err("cannot reinterpret an existing burn fence or TX profile".into());
+        }
+        if market_1 {
+            return self.install_isolated_terms(value, tx, Some(market)).map(|()| (value, tx));
         }
         let mut configured = self.clone();
         configured.install_isolated_minimal_with_tx(value, tx)?;
@@ -388,8 +425,17 @@ impl Params {
     }
 
     pub fn install_isolated_minimal_with_tx(&mut self, value: IsolatedMinimalActivationV1, tx: Option<TxProfile>) -> Result<(), String> {
+        self.install_isolated_terms(value, tx, None)
+    }
+
+    // A v7 first installation must validate the complete book, TX and
+    // Minimal descriptor on the same prospective copy. No TX-only cut.
+    fn install_isolated_terms(
+        &mut self, value: IsolatedMinimalActivationV1, tx: Option<TxProfile>,
+        market: Option<crate::palw_state_v2::moe3_order::batch::Profile>,
+    ) -> Result<(), String> {
         #[cfg(not(feature = "private-integration-config"))]
-        { let _ = (value, tx); Err("isolated MinimalGC2 activation requires the private integration capability".into()) }
+        { let _ = (value, tx, market); Err("isolated MinimalGC2 activation requires the private integration capability".into()) }
         #[cfg(feature = "private-integration-config")]
         {
             let base = self.isolated_gc2.ok_or("MinimalGC2 requires an installed isolated P2 capability")?;
@@ -410,6 +456,13 @@ impl Params {
             configured.palw_fast_final600 = Some(value.profile);
             configured.palw_exec_schedule = Some(value.schedule);
             configured.palw_tx_profile = tx;
+            if value.is_t13_market_1() != market.is_some() {
+                return Err("T13-MARKET-1 requires a pinned v7 market file at first installation".into());
+            }
+            if let Some(book) = market {
+                configured.palw_moe3_market_burn_v2 = Some(crate::config::params::ForkActivation::new(book.activation_daa));
+                configured.palw_batch_auction = Some(book);
+            }
             configured.validate_palw_v2().map_err(|e| format!("invalid native MinimalGC2 configuration: {e}"))?;
             *self = configured;
             Ok(())

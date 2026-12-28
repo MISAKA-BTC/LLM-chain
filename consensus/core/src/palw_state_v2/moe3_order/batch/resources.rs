@@ -69,6 +69,23 @@ impl Profile {
             && q.changed_keys <= 8192)
             .then_some(q)
     }
+    /// Include MDC history even at a fresh opening. A later handover must
+    /// fit without borrowing another market's capacity or an empty cache.
+    pub fn t13_market_budget(self, orders: u64) -> Option<Budget> {
+        if self.listing.is_none() || !self.valid() {
+            return None;
+        }
+        self.budget_with_history(orders, self.mdc.is_some_and(mdc::Trial::rolling))
+    }
+
+    /// Refuse a missing or stale total even when the selected prefix covers
+    /// every transaction in the open orders. Never scan past the book bound.
+    pub(in crate::palw_state_v2::moe3_order) fn t13_obligations(self, state: &PalwChainStateV2) -> Option<Budget> {
+        let live = open_count(state);
+        let held = self.t13_market_budget(u64::try_from(live).ok()?)?;
+        (pending(state).take(live.checked_add(1)?).count() == live).then_some(held)
+    }
+
     pub fn fits(self, l: MarketLimitsV1) -> bool {
         self.fits_with_history(l, false)
     }
@@ -197,4 +214,39 @@ fn invalid_resource_totals_cannot_wrap_to_a_smaller_envelope() {
     };
     assert_eq!(q.workspace_with_counters(), None);
     assert_eq!(q.replay_ops(), None);
+}
+
+#[test]
+fn t13_obligations_reopen_market_wide_reservations_before_any_new_order() {
+    let h = Hash64::from_u64_word;
+    let book = Profile {
+        activation_daa: 10,
+        max_step_ms: 500,
+        max_tick: 150,
+        max_lots: 50,
+        max_orders: 64,
+        lot_atoms: 1,
+        listing: Some(venue::Policy { low: 95, reference: 100, high: 105, max_matches: 4 }),
+        mdc: Some(mdc::Trial::MAINNET_V4),
+    };
+    let mut tip = venue::tests::metering_tip(h(7), book, 0, h(8));
+    assert_eq!(book.t13_obligations(&tip), None);
+    let mut expected = reservations::Changes::new();
+    for (_, raw) in pending(&tip) {
+        reservations::rebuild(&mut expected, book, decode(raw).unwrap()).unwrap();
+    }
+    let route = tip.kernel_route.as_mut().unwrap();
+    for (key, row) in expected {
+        route.aux.insert((TABLE, key), borsh::to_vec(&row).unwrap());
+    }
+    let held = book.t13_obligations(&tip).unwrap();
+    let fixed = book.t13_market_budget(0).unwrap();
+    assert_eq!(held.orders, 2);
+    assert_eq!(held.delta_bytes - fixed.delta_bytes, 2 * MarketLimitsV1::T13_MARKET_1.reserve_bytes_per_order);
+    assert_eq!(held.changed_keys - fixed.changed_keys, 2 * MarketLimitsV1::T13_MARKET_1.reserve_keys_per_order);
+    assert_eq!(held, book.budget_with_history(2, true).unwrap());
+    assert!(held.replay_ops().unwrap() > fixed.replay_ops().unwrap());
+    assert_eq!(book.t13_market_budget(65), None);
+    tip.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, index(OPEN, h(11))));
+    assert_eq!(book.t13_obligations(&tip), None);
 }

@@ -141,7 +141,7 @@ fn tx_profile_envelope_binds_every_comparison_and_keeps_v1_readable() {
     for permits in [100, 200, 300, 600] {
         for provisional in [false, true] {
             let tx = TxProfile {
-                external_lock: None, external_payout: None,
+                t13_market_1: None, external_lock: None, external_payout: None,
                 activation_daa: value.activation_daa, permits, provisional,
                 recovery: RecoveryPolicy { idle_ms: 3000, interval_ms: 2000, burst_limit: 2, cooldown_ms: 7000, max_inactivity_ms: 9000 },
                 market: MarketLimitsV1 {
@@ -232,4 +232,51 @@ fn portable_import_is_distinct_from_peer_replay_and_public_activation() {
     for field in ["requiresIndependentPin","requiresFreshAdoption","requiresLocalFourDbAudit","requiresFullSuffix"] {
         assert_eq!(post[field], true);
     }
+}
+
+#[test]
+fn listing_v7_rejects_legacy_wrapper_missing_annex_and_rebound_book() {
+    use crate::palw_state_v2::moe3_order::{batch::mdc::Trial, fixture_market_stage, provisional::MarketLimitsV1};
+    use crate::palw_tx_profile::RecoveryPolicy;
+    use crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::tx_policy_id;
+    let (base, mut minimal) = fixture();
+    let mut market = fixture_market_stage().market.unwrap().book;
+    market.activation_daa = minimal.activation_daa;
+    market.mdc = Some(Trial::MAINNET_V4);
+    let tx = TxProfile {
+        activation_daa: minimal.activation_daa,
+        permits: 600,
+        provisional: true,
+        t13_market_1: Some(TxProfile::market_1_book_id(minimal.network, minimal.genesis, &market)),
+        external_lock: None,
+        external_payout: None,
+        market: MarketLimitsV1::T13_MARKET_1,
+        recovery: RecoveryPolicy::T13_MARKET_1,
+    };
+    minimal.version = T13_MARKET_1_VERSION;
+    minimal.schedule.purpose_domain = tx.id();
+    minimal.schedule.allocation_policy = tx_policy_id(600, true).unwrap();
+    minimal.schedule.credit_lifetime_daa = 720;
+    minimal.schedule.permit_lifetime_slots = 63;
+    minimal.schedule.publication_lead_slots = 2;
+    minimal.schedule.exec_slot_mask = TxProfile::MARKET_1_EXEC_MASK;
+    let clock = Params::fast_final600_schedule_id(&minimal.schedule);
+    minimal.profile.carrier_policy = clock;
+    minimal.profile.review.as_mut().unwrap().clock_policy = clock;
+    minimal.profile.retarget.as_mut().unwrap().clock_policy = clock;
+    let mut file = MarketTrialFile { version: 7, release: TxEnvelope { version: 2, minimal, tx }, market };
+    let raw = serde_json::to_vec(&file.release).unwrap();
+    assert_eq!(parse_policy(&raw).unwrap(), (minimal, Some(tx)));
+    assert!(base.manifest().exec_annex.is_none());
+    assert!(minimal.validate_for_profile(base.manifest()).is_err());
+    file.check_listing_version().unwrap();
+    file.version = 6;
+    assert!(file.check_listing_version().is_err());
+    file.version = 7;
+    file.market.max_lots -= 1;
+    assert!(file.check_listing_version().is_err());
+    file.market = market;
+    file.release.minimal.version = VERSION;
+    assert!(file.check_listing_version().is_err());
+    assert!(parse_policy(&serde_json::to_vec(&file.release).unwrap()).is_err());
 }
