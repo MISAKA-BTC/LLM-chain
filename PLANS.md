@@ -9092,3 +9092,9 @@ Rust 19ファイルの構文確認と差分検査。test属性追加19件。型�
 [実装記録](docs/maintenance/t13-rfc-implementation.md#integration-74)と[次会期の観測点](docs/devnet/t13-market-rewards.md#market-74)。LLMarket `1137ae2074`、`3eb4ba3115`、`61f1e406cf`、`c56ec1749c` とStudio `d1d0faf`。次の担当仕様は[②の復旧履歴](docs/maintenance/t13-codex2-recovery-history-goal.md)と[④の網別起動判定](docs/maintenance/t13-codex4-launch-readiness-goal.md)。公開復旧搬送は未採択。57/80点を維持。
 
 本体92・Studio 7ファイルのRust構文と差分を静的確認。保留取引の追加回帰コード7件。主担当と子担当3名のGPT API reviewは合成例4件完了、入力810、出力9861（推論1801込み）、計10671、推定USD 0.400920。記録は `../evidence/integrated-operations74/notes.md`。②・③の別記録は合算せず。型検査・ビルド・試験実行・実DB・署名・支出・公開操作・pushは未実施。
+
+## 2026-12-28　統合75　市場再入場、EXEC、TB1
+
+`6c475ebe7c` → `480b94e085`。[実装先と再開条件](docs/maintenance/t13-rfc-implementation.md#integration-75)、[全46項目への引継ぎ](docs/devnet/t13-market-rewards.md#market-75)。②の[復旧履歴Goal](docs/maintenance/t13-codex2-recovery-history-goal.md)は `cc1e46c730` で分担済み。T13同一Genesis内に限定する。推定57/80点を維持。
+
+Rust 11ファイルの構文・差分と呼出先を静的確認。回帰コード8件を追加。担保照会2、TB1の起動拒否と開始済みの区別2、再編後の親原本1、EVM告知3。主担当・子担当3名のGPT API reviewは合成例4件完了。入力834、出力5,401（うち推論1,051）、計6,235トークン、推定USD 0.222712。採否は `../evidence/integrated-operations75/notes.md`。型検査・ビルド・試験実行・実DB・署名・支出・公開操作・pushは未実施。

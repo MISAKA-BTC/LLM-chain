@@ -1920,3 +1920,13 @@ RFC・ADR 0001、0004、0008、0011、0015〜0017、0019、0020。混在移転�
 - [③の対象取引照合](t13-client-target-writers.md)と[口座・資金移動の再開](t13-client-movement-paths.md)はLLMarket `3eb4ba3115`・`61f1e406cf`、Studio `d1d0faf` で統合。9ファイルの競合を解消し、選択枝と公開世代の前後照合、売却代金・返金、対象の書込順が特定できる場合のPOSITION照合を併存させた。
 - `c56ec1749c`。[口座読取](../../consensus/core/src/pq_accounts/wallet.rs)とプールの認可は停止決議の世代、署名対象の親、決議ID、発効境界を照合する。[保留取引](../../mining/src/evm_mempool.rs)は対象senderとnonceの範囲を固定し、選択状態をプール書込ロックの外で取得する。権限、期限、確定nonce、署名済みの取引と世代を再確認してから失効分を除外する。
 - [ブロック候補と観測](../../mining/src/manager.rs)、[pending RPC](../../kaspad/src/eth_rpc.rs)、[P2P再告知](../../protocol/flows/src/flow_context.rs)、[本文要求](../../protocol/flows/src/v8/txrelay_evm.rs)から同じ判定を使う。読取不能や照合中の変更は再試行。RPCで未取得をnonce 0とみなさない。再告知を見送り、本文要求時は現時点で渡せる取引だけを返す。高負荷時の再試行頻度、実ノード間での収束は[次会期](../devnet/t13-market-rewards.md#market-74)に実測する。
+
+<a id="integration-75"></a>
+## 統合75　EXECの署名前再照会、再編後の注文、TB1後継委任
+
+2026-12-28。基点 `6c475ebe7c`、実装 `480b94e085`。[次会期の観測](../devnet/t13-market-rewards.md#market-75)。合意の生成権、制御枠、署名条件、原期限、公開設定は維持した。
+
+- RFC-0014。[毎秒EXEC](../../kaspad/src/palw_round_producer.rs) は未署名時に[選択親と担保支払先](../../consensus/src/pipeline/virtual_processor/processor/palw.rs)を照合する。一時的な読取不足は既存の再照会1回を割当照会と共有する。未登録・破損で同じ秒を閉じる。署名予約後の再試行は追加しない。
+- RFC-0016。[再編による注文再入場](../../mining/src/manager/selected_acceptance.rs)は入力補完時の親原本を[書込直前](../../mining/src/manager.rs)に比較する。親の消失・交代・到着で判定が変わり得る行だけを末尾に保留し、当該ページでの再検査と二重課金を避ける。通常の新規受付・一括受付・孤児昇格はこの再編用キューを使用しない。
+- RFC-0001・0014。[P2Pサービス](../../protocol/flows/src/service.rs)で低優先の[EVM取引告知](../../protocol/flows/src/flowcontext/evm_transactions.rs)を処理する。ブロック到着・RPC受付での告知用の追加照会待ちを除いた。通常2秒、512件で早期処理。待ち行列と処理中は各最大4,096件。PQ設定のある網では[選択状態](../../protocol/flows/src/flow_context.rs)の照会失敗や合意インスタンス交代時に送らず、待ち行列の空き分を戻して2秒待つ。上限超過の告知は破棄し、プールに残る取引は従来の定期再告知に委ねる。入金請求の配信とブロック受理条件は維持する。
+- RFC-0006。[現任Jobと後継委任の並行処理](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/turns.rs)でスレッド生成を拒否された場合、未開始の後継処理をJob供給後に同じ巡回内で1回実行する。開始済み処理の待機、エラー、panicでは再実行しない。

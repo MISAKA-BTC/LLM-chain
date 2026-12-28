@@ -1,10 +1,10 @@
 # T13　統合状況と残件
 
-**2026-12-28　統合74**　LLMarket `c56ec1749c`、Studio `d1d0faf`。[通常経路の変更](t13-rfc-implementation.md#integration-74)と[実測の引継ぎ](../devnet/t13-market-rewards.md#market-74)。
+**2026-12-28　統合75**　LLMarket `480b94e085`、Studio `d1d0faf`。[通常経路の変更](t13-rfc-implementation.md#integration-75)と[実測の引継ぎ](../devnet/t13-market-rewards.md#market-75)。
 
-## 統合74の実装進捗　57 / 80点（71.25%）
+## 統合75の実装進捗　57 / 80点（71.25%）
 
-採択済みの20 RFCを[従来と同じ基準](#implementation-estimate)で各4点満点とした静的な見積もり。統合73から据え置き。全20件の内訳は次のとおり。
+採択済みの20 RFCを[従来と同じ基準](#implementation-estimate)で各4点満点とした静的な見積もり。統合74から据え置き。全20件の内訳は次のとおり。
 
 | 段階 | RFC | 件数 | 小計 |
 |---|---|---:|---:|
