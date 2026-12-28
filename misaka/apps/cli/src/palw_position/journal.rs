@@ -470,7 +470,8 @@ async fn read_receipt(node: &NodeView, id: Hash64, remember: bool) -> Result<Rec
     if remember && matches!(order.side, Side::Buy { .. } | Side::Sell { .. } | Side::ClaimLegacy) {
         return Err(error("settlement comparisons require a nonce-bearing POSITION action"));
     }
-    let cursor = remember.then(|| comparison::Comparison::open(&directory, node, &stamp)).transpose()?;
+    let comparable = !matches!(order.side, Side::Buy { .. } | Side::Sell { .. } | Side::ClaimLegacy);
+    let cursor = comparable.then(|| comparison::Comparison::open(&directory, node, &stamp)).transpose()?;
     let original = review.root.map(|root| (review.parent, root));
     let previous = cursor.as_ref().map_or(original, |record| record.previous(original));
     let saved = cursor.as_ref().and_then(comparison::Comparison::checkpoint);
@@ -484,13 +485,18 @@ async fn read_receipt(node: &NodeView, id: Hash64, remember: bool) -> Result<Rec
     }
     result["transportAttempt"] = json!(attempt);
     result["originalEndpointMatches"] = json!(review.endpoint.map(|e| dispatch::endpoint(node).map(|now| e == now)).transpose()?);
-    if cursor.is_some() {
+    if let Some(saved_cursor) = cursor.as_ref() {
+        let verified = result["acceptanceComparison"]["status"] != "historyUnavailable";
+        result["acceptanceComparison"]["lastWithdrawn"] = json!(saved_cursor.last_withdrawn(selected,verified));
+        result["comparisonMode"] = json!(if remember { "remember" } else { "read-only" });
+    }
+    if remember {
         result["comparisonCheckpoint"] = json!({
             "previous":previous, "next":next.map(|p| p.anchor()), "retainedPrevious":next.is_none(),
             "previousSnapshotSaved":saved.is_some(), "previousSnapshotMatched":saved.is_some() && next.is_some(),
         });
     }
-    Ok((cursor, result, next, selected))
+    Ok((cursor, result, if remember { next } else { None }, selected))
 }
 
 fn deliver_receipt(

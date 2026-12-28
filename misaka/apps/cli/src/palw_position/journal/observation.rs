@@ -266,8 +266,11 @@ pub(crate) async fn service_acceptance(
     mut report: Value, remember: bool, unchanged: impl Fn() -> CliResult,
 ) -> CliResult {
     let stamp = Stamp { operation, review:binding, txid:tx.id(), signed_hash:hash(tx) };
-    let cursor = remember.then(||comparison::Comparison::open(dir,node,&stamp)).transpose()?;
-    let prior = cursor.as_ref().and_then(comparison::Comparison::previous_acceptance);
+    // A read-only caller still needs the original endpoint's withdrawal
+    // evidence. It never advances a saved observation on another reader's behalf.
+    let cursor = comparison::Comparison::open(dir,node,&stamp)?;
+    let prior = cursor.previous_acceptance();
+    report["comparisonMode"] = json!(if remember { "remember" } else { "read-only" });
     let session = node.client.read_session();
     let start = sink(node).await?;
     let epoch = misaka_palw_sdk::resident_job::checked_import(&node.client,&node.params).await.map_err(error)?;
@@ -328,7 +331,8 @@ pub(crate) async fn service_acceptance(
     report["signedHash"] = json!(stamp.signed_hash);
     report["mempool"] = json!(pool);
     report["selectedAcceptance"] = json!(selected);
-    report["acceptanceComparison"] = json!({"previous":prior.flatten(),"status":change});
+    report["acceptanceComparison"] = json!({"previous":prior.flatten(),"status":change,
+        "lastWithdrawn":cursor.last_withdrawn(selected,change != "historyUnavailable")});
     report["observed"] = json!({"tip":tip,"headerCommitment":header.palw_state_root,
         "importEpoch":epoch.map(|v|v.to_string()),"virtualGeneration":view.virtual_generation().map(|v|v.to_string()),
         "originalParentRemoved":history.review_removed});
@@ -340,13 +344,7 @@ pub(crate) async fn service_acceptance(
         let mut out = std::io::stdout().lock();
         writeln!(out, "{report}").and_then(|_| out.flush()).map_err(error)
     };
-    if let Some(cursor) = cursor {
-        cursor.commit(next,selected,deliver)
-    } else {
-        let guard = File::open(dir).map_err(error)?;
-        guard.try_lock().map_err(|_| error("dispatch busy during receipt publication"))?;
-        deliver()
-    }
+    cursor.commit(if remember { next } else { None },selected,deliver)
 }
 
 pub(super) async fn observe(
