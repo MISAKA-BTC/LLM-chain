@@ -91,6 +91,52 @@ pub struct PalwDutyPlanV1 {
     pub chain_classes: bool,
 }
 
+/// Check requested work without opening a wallet, lease, DB or listener.
+/// No capability check here activates an operation. Workers still consult
+/// the selected branch, live coins and their authority for every attempt.
+pub(crate) fn palw_duty_preflight_v1(args: &Args, params: &Params) -> Result<(), &'static str> {
+    use crate::palw_tb1_holder::resident_preflight;
+    use std::path::Path;
+
+    if args.palw_exec_realtime {
+        let identity = palw_duty_plan_v1(args, params).round_lane.map_err(|idle| idle.reason())?;
+        if identity.key_path.trim().is_empty() || crate::palw_producer::parse_outpoint(&identity.bond).is_err() {
+            return Err("realtime EXEC requires a producer key and valid bond outpoint");
+        }
+        if params.palw_exec_payload_v2_fence().is_none() || params.palw_winner_schedule_policy().is_none() {
+            return Err("realtime EXEC requires a payload fence and validated winner schedule");
+        }
+    }
+    if let Some(spec) = args.palw_tb1_standby.as_deref() {
+        if args.palw_tb1_enroll_dir.is_some() || args.palw_tb1_holder_dir.is_some() || args.palw_court_worker_dir.is_some() {
+            return Err("standby requires separate holder custody");
+        }
+        crate::palw_tb1_holder::Standby::preflight(params, spec).map_err(|_| "standby requires the original approval, schedule and peers")?;
+    }
+    if let Some(spec) = args.palw_tb1_duty_transfer.as_deref() {
+        args.check_tb1_duty_transfer().map_err(|_| "duty transfer requires a separate public directory")?;
+        // This adapter only pins public authorizations and existing mounts.
+        crate::palw_tb1_holder::DutyTransfer::open(params, Path::new(spec)).map_err(|_| "duty transfer authorization or mount mismatch")?;
+    }
+    if let Some(dir) = args.palw_tb1_enroll_dir.as_deref() {
+        resident_preflight::enrollment_plan(params, Path::new(dir)).map_err(|_| "TB1 enrollment requires the configured bootstrap plan")?;
+    }
+    if let Some(dir) = args.palw_court_worker_dir.as_deref() {
+        resident_preflight::court(params, Path::new(dir)).map_err(|_| "Court requires PANEL and public material funding for this genesis")?;
+    }
+    #[cfg(feature = "private-integration-config")]
+    if let Some(extra) = args.private_extra_tb1_holder_dir.as_deref() {
+        if args.palw_tb1_standby.is_some() {
+            return Err("standby conflicts with a second holder");
+        }
+        resident_preflight::holder(args, params, Path::new(extra))?;
+    }
+    if let Some(dir) = args.palw_tb1_holder_dir.as_deref() {
+        resident_preflight::holder(args, params, Path::new(dir))?;
+    }
+    Ok(())
+}
+
 pub fn palw_duty_plan_v1(args: &Args, params: &Params) -> PalwDutyPlanV1 {
     let v2 = matches!(params.palw_consensus_mode, PalwConsensusMode::ConsensusV2(_));
     let panel = match (v2, &args.palw_producer_key, &args.palw_producer_bond) {
@@ -191,16 +237,16 @@ pub fn palw_one_process_per_bond_line_v1(plan: &PalwDutyPlanV1, args: &Args) -> 
 /// shortfall is always a broken identity to fix, never a choice.
 pub fn palw_duty_shortfall_lines_v1(plan: &PalwDutyPlanV1, panel_started: bool, round_lane_started: bool) -> Vec<String> {
     let mut lines = Vec::new();
-    if let (Ok(PalwSeatIdentityV1 { bond: Some(bond), key_path, .. }), false) = (&plan.panel, panel_started) {
+    if let (Ok(PalwSeatIdentityV1 { bond: Some(bond), .. }), false) = (&plan.panel, panel_started) {
         lines.push(format!(
             "PALW duties NOT as planned: panel seat duties are NOT running although this node was given bond {bond} — its key \
-             ({key_path}) or bond did not load (the [palw-panel] warning above says which); the bond is still drawn for seats"
+             (--palw-producer-key) or bond did not load (the [palw-panel] warning above says which); the bond is still drawn for seats"
         ));
     }
-    if let (Ok(PalwBondIdentityV1 { bond, key_path }), false) = (&plan.round_lane, round_lane_started) {
+    if let (Ok(PalwBondIdentityV1 { bond, .. }), false) = (&plan.round_lane, round_lane_started) {
         lines.push(format!(
             "PALW duties NOT as planned: execution-lane round blocks are NOT running although this node was given bond {bond} \
-             — its key ({key_path}) or bond did not load (the [palw-round-producer] warning above says which)"
+             — its key (--palw-producer-key) or bond did not load (the [palw-round-producer] warning above says which)"
         ));
     }
     lines
@@ -262,6 +308,38 @@ mod tests {
         let mut argv = T12.to_vec();
         argv.extend_from_slice(extra);
         parse(&argv)
+    }
+
+    #[test]
+    fn duty_preflight_leaves_unrequested_services_idle_on_all_networks() {
+        for network in [
+            NetworkId::new(NetworkType::Mainnet),
+            NetworkId::with_suffix(NetworkType::Testnet, 12),
+            NetworkId::new(NetworkType::Devnet),
+        ] {
+            let p = Params::from(network);
+            let mut args = Args::default();
+            palw_duty_preflight_v1(&args, &p).unwrap();
+            args.palw_exec_realtime = true;
+            assert!(palw_duty_preflight_v1(&args, &p).is_err());
+            args.palw_exec_realtime = false;
+            args.palw_court_worker_dir = Some("missing-worker-directory".into());
+            let error = palw_duty_preflight_v1(&args, &p).unwrap_err();
+            assert!(error.contains("Court") && !error.contains("missing-worker-directory"));
+        }
+    }
+
+    #[test]
+    fn requested_standby_cannot_share_custody_or_bypass_preflight() {
+        let mut args = t12(&[]);
+        let p = params_of(&args);
+        args.palw_tb1_standby = Some("not-an-approval".into());
+        assert!(palw_duty_preflight_v1(&args, &p).is_err());
+        args.palw_tb1_holder_dir = Some("another-holder".into());
+        assert!(palw_duty_preflight_v1(&args, &p).unwrap_err().contains("separate"));
+        args.palw_tb1_standby = None;
+        args.palw_tb1_duty_transfer = Some("not-a-canonical-path".into());
+        assert!(palw_duty_preflight_v1(&args, &p).is_err());
     }
 
     /// **testnet-12 configures both duties** — the premise every test below leans on, read from the
@@ -454,6 +532,7 @@ mod tests {
         assert!(palw_duty_shortfall_lines_v1(&plan, true, true).is_empty());
         let both = palw_duty_shortfall_lines_v1(&plan, false, false);
         assert_eq!(both.len(), 2, "{both:?}");
+        assert!(both.iter().all(|line| !line.contains("/nonexistent/bond.key")));
         assert!(both.iter().all(|l| l.starts_with("PALW duties NOT as planned") && !l.contains('\n')), "{both:?}");
         assert!(both[0].contains("panel seat duties are NOT running") && both[1].contains("round blocks are NOT running"));
         assert!(both.iter().all(|l| !l.contains("round blocks ON")), "never the kit's ON pattern: {both:?}");

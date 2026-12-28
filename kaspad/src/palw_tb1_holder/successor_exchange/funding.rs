@@ -85,6 +85,46 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
+// Match the public fee authority without mounting a signer or its journal.
+// A generation extension must retain the complete original scope. The worker
+// verifies its selected role and generation before using any appended input.
+pub(in crate::palw_tb1_holder) fn preflight(
+    root: &Path, params: &kaspa_consensus_core::config::params::Params, publication: Option<Hash64>,
+) -> io::Result<()> {
+    let duty = super::duty_keys::Worker::read_policy(root, params)?;
+    let Some(plan) = read_fee_plan(&root.join("common-fees.json"))? else {
+        if params.palw_fast_final600.is_some() {
+            return Err(invalid("FastFinal600 requires common fee authority"));
+        }
+        return Ok(());
+    };
+    if plan.genesis != params.genesis.hash || plan.maximum_fee_sompi == 0 {
+        return Err(invalid("common fee authority differs from the configured genesis or lacks a cap"));
+    }
+    let generation_pool = duty.as_ref().is_some_and(|(terms, _, _)| terms.version == 2);
+    let next = if super::allows_fee_extension(params) || generation_pool {
+        read_fee_plan(&root.join("common-fees-next.json"))?
+    } else {
+        None
+    };
+    if let Some(next) = &next {
+        if next.genesis != plan.genesis || next.maximum_fee_sompi != plan.maximum_fee_sompi
+            || next.entries.len() <= plan.entries.len() || !next.entries.starts_with(&plan.entries)
+        {
+            return Err(invalid("successor fee plan changes the original authority"));
+        }
+    }
+    let effective = next.as_ref().unwrap_or(&plan);
+    effective.validate()?;
+    if publication.is_some_and(|id| !effective.entries.iter().any(|row|
+        row.assignment == id && row.packet == "resident-mining-group-v2.packet" && row.outpoint == "ordinary-policy"
+    )) {
+        return Err(invalid("resident mining publication lacks approved fee authority for this schedule"));
+    }
+    let id = autonomy_policy::plan_id(&borsh::to_vec(effective)?);
+    autonomy_policy::preflight(root, params, id)
+}
+
 fn read_fee_plan(path: &Path) -> io::Result<Option<Plan>> {
     let Some(bytes) = bounded_packet(path, 1024 * 1024)? else { return Ok(None) };
     Ok(Some(serde_json::from_slice(&bytes)?))
@@ -2191,20 +2231,21 @@ impl Exchange {
 pub(in crate::palw_tb1_holder) struct CandidateGuard(Option<u64>);
 
 impl CandidateGuard {
-    fn uses_intake_clock(config: &Config) -> bool {
-        config.params.is_paid_devnet() || config.params.palw_resident_service_v3.is_some()
-    }
-
     /// Bind independent intake to the prepared candidate through signing and submission.
     /// The lease tag is shared with v1. Its Borsh body starts with version.
     fn for_resident(packet: &[u8], generation: Option<u64>, config: &Config) -> io::Result<Self> {
         use kaspa_consensus_core::palw_fast_final600::{cycle, offer};
-        let candidate_clock = Self::uses_intake_clock(config);
+        let candidate_clock = super::fast_cycle::uses_intake_clock(&config.params);
         let independent = packet.strip_prefix(cycle::LEASE_TAG)
             .is_some_and(|body| body.starts_with(&cycle::CycleLeaseV1::INDEPENDENT.to_le_bytes())
                 || body.starts_with(&cycle::CycleLeaseV1::RESIDENT.to_le_bytes())
                 || body.starts_with(&cycle::CycleLeaseV1::CERTIFIED_SUCCESSOR.to_le_bytes()));
-        if candidate_clock && (independent || packet.starts_with(offer::REVIEW_TAG)) {
+        // A shared capacity or KEY reservation forces offer_scores to
+        // read the child even for a legacy offer. Keep that generation
+        // until submission so a reorg cannot release an obsolete hold.
+        let protected_offer = config.params.palw_tb1_generation.is_some_and(|r| r.protected_key_intake || r.shared_job_capacity)
+            && (packet.starts_with(offer::TAG) || packet.starts_with(offer::REVIEW_TAG));
+        if protected_offer || (candidate_clock && (independent || packet.starts_with(offer::REVIEW_TAG))) {
             return generation.map(|n| Self(Some(n))).ok_or_else(|| io::ErrorKind::WouldBlock.into());
         }
         Self::for_packet(packet, generation)

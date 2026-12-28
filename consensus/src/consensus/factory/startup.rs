@@ -47,7 +47,7 @@ impl MultiConsensusManagementStore {
         let sequence = self.db.latest_sequence_number();
         let metadata = self.readable_metadata()?;
         self.validate_inventory_for_open(&metadata, metadata.version == LATEST_DB_VERSION)?;
-        let inspect = || -> StoreResult<Option<Vec<u8>>> {
+        let inspect = || -> StoreResult<Option<mainnet_history::HistoryWrite>> {
             self.check_registered_directories(root)?;
             let active = if let Some(key) = metadata.current_consensus_key {
                 let name = self.checked_entry(key)?.directory_name;
@@ -71,7 +71,7 @@ impl MultiConsensusManagementStore {
         approve(metadata.is_archival_node)?;
         // Filesystem changes do not advance the management sequence. Reopen
         // before an irreversible legacy upgrade after possible user input.
-        if metadata.version != LATEST_DB_VERSION || history.is_some() {
+        if metadata.version != LATEST_DB_VERSION || history.is_some() || mainnet_history::managed(config) {
             history = inspect()?;
         }
         // The operator callback can take time or re-enter through another
@@ -92,9 +92,17 @@ pub(super) fn inspect_genesis(dir: &Path, wal: Option<&Path>, config: &Config) -
         std::io::ErrorKind::InvalidData => StoreError::DataInconsistency(error.to_string()),
         _ => unavailable(error),
     })?;
+    check_genesis(&db, config)?;
+    Ok(db)
+}
+
+pub(super) fn check_genesis(db: &Arc<DB>, config: &Config) -> StoreResult<()> {
     let expected = config.genesis.hash;
     let headers = DbHeadersStore::new(db.clone(), CachePolicy::Empty, CachePolicy::Empty);
-    let header = headers.get_header(expected)?;
+    let header = headers.get_header(expected).map_err(|error| match error {
+        StoreError::KeyNotFound(_) => StoreError::DataInconsistency("generation lacks the expected network Genesis".into()),
+        other => other,
+    })?;
     header.check_gc2_extension_shape().map_err(|error| StoreError::DataInconsistency(error.to_string()))?;
     if header.hash != expected
         || kaspa_consensus_core::hashing::header::hash(&header) != expected
@@ -102,5 +110,5 @@ pub(super) fn inspect_genesis(dir: &Path, wal: Option<&Path>, config: &Config) -
     {
         return Err(StoreError::DataInconsistency("active generation genesis mismatch".into()));
     }
-    Ok(db)
+    Ok(())
 }

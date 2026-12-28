@@ -1,4 +1,19 @@
 # 実装計画と進捗
+## 2026-12-28　T13 RFC-0020　Codex④
+
+[担当仕様](docs/maintenance/t13-codex4-launch-readiness-goal.md)に従い `codex/t13-integrated` の `7f4ecb9d43bb16ed07e933a3a62054105abaad2e` から専用 `codex/t13-launch-readiness` を作成。`61f1e406cf` と `62be74fcbe`、`a3e6413d8f`、`32c9bff7c5` の包含を確認。
+主担当は daemon の resolve・runtime_config・inspect・enrollment_params と起動順序、段階別事前検査を担当。発効担当は core/config/params の契約選択と履歴、履歴担当は factory の管理行と世代再開、役務担当は palw_duties と resident_preflight の条件確認を担当。①のEXEC・市場、②のFalcon・独立復旧、③のクライアント・RPC本体は変更しない。
+
+実装末尾 `16b8c7b66311ae84c83da677a3a938ef294b8c87`。Rust 38ファイル、新規回帰26件。要件、各回帰名、未実測条件と担当は[引継ぎ](docs/maintenance/t13-launch-readiness-handoff.md)に記録した。
+
+|要件|通常入口と消費先|保存と復元|回帰索引と次の確認|
+|---|---|---|---|
+|配布設定、担保、TIR、初期登録|configured → prepare → inspect → enrollment_params / daemon|網とGenesis、両ID、元の初期出力と手数料系列|01〜05、12〜19。3網の同一配布物、独立Genesis、鍵とUTXO|
+|発効、再編、再同期|network_history → preflight_selection → require_history → try_make_active|管理DBの契約列、必須印、選択先端、実行先端と取込世代|06〜11、16。選択親子列とPruned・Archivalの中断再開|
+|役務、Job、G14、GC2、報酬、EXEC、市場とFalcon|readiness::evaluate → palw_duty_preflight_v1 → 各worker、offer_scores|公開計画、元期限と予約、実候補時点の再判定。起動時の許可を保存しない|14、18〜26。選出、実受理、費用、決済、再投資と後続Job|
+
+差分・Rust構文と仮マージを静的確認。型検査、ビルド、回帰実行、[次会期全46項目](docs/devnet/verification-46.md)の実測は統合担当へ引き継ぐ。T13と有償Mainnetの配布値は承認待ち。公開発効・配備・実マージは行っていない。
+
 ## 2026-12-28　T13 契約別認証・後発反証と確定位置　Codex④
 
 `codex/t13-credit-finality` は統合HEAD `724ecf45d6313a3126d2a76e850ae3d53701ed04` から開始。前回④ `ff16bc15ad` と② `4aba33e9cd` の包含を確認。[担当仕様](docs/maintenance/t13-codex4-credit-goal.md) と [引継ぎ](docs/maintenance/t13-credit-finality-handoff.md) を参照。

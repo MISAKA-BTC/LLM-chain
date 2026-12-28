@@ -1,14 +1,22 @@
 //! Startup only checks available inputs. A successful check is neither a
 //! release decision nor evidence of a selected assignment, funds or a win.
 use super::*;
-use kaspa_consensus_core::{
-    config::{Config, params::try_mainnet_shipped_params},
-    palw_mode_v2::PalwConsensusMode,
-    palw_state_v2::PalwConsensusObjectV2,
-};
+use kaspa_consensus_core::{config::Config, palw_mode_v2::PalwConsensusMode, palw_state_v2::PalwConsensusObjectV2};
+
+pub mod readiness;
+
+fn requested_network(args: &Args) -> Result<kaspa_consensus_core::network::NetworkId, String> {
+    if [args.testnet, args.devnet, args.simnet].into_iter().filter(|on| *on).count() > 1 {
+        return Err("select only one network".into());
+    }
+    Ok(args.network())
+}
 
 pub(super) fn resolve(args: &Args, private: Option<&Config>) -> Result<Params, String> {
-    let network = args.network();
+    let network = requested_network(args)?;
+    if private.is_some() && (args.palw_drill_genesis_salt.is_some() || args.override_params_file.is_some()) {
+        return Err("private configuration already supplies the complete release".into());
+    }
     if private.is_some_and(|cfg| cfg.params.net != network) {
         return Err("private configuration differs from the requested network".into());
     }
@@ -16,15 +24,18 @@ pub(super) fn resolve(args: &Args, private: Option<&Config>) -> Result<Params, S
         if private.is_some() || args.palw_drill_genesis_salt.is_some() || args.palw_drill_write_keyring.is_some() {
             return Err("Mainnet cannot use a private configuration or drill".into());
         }
-        let base = try_mainnet_shipped_params()?;
+        let base = mainnet_activation::shipped_network(network)?;
         return match &args.override_params_file {
             Some(path) => mainnet_activation::load(base, Path::new(path)),
             None => base.validated_runtime_params(),
         };
     }
-    let base = private.map(|config| config.params.clone()).unwrap_or_else(|| network.into());
-    if private.is_none() && args.palw_drill_genesis_salt.is_none() && args.override_params_file.is_none() {
-        kaspa_consensus_core::config::params::startup_genesis::verify_shipped(&base)?;
+    let base = match private {
+        Some(config) => config.params.clone(),
+        None => mainnet_activation::shipped_network(network)?,
+    };
+    if args.palw_drill_genesis_salt.is_some() && args.override_params_file.is_some() {
+        return Err("a salted Genesis cannot replace a parameter override".into());
     }
     match &args.override_params_file {
         None => Ok(base),
@@ -40,13 +51,101 @@ pub(super) fn runtime_config(args: &Args, params: Params) -> Result<Config, Stri
     ConfigBuilder::new(params).adjust_perf_params_to_consensus_params().apply_args(|config| args.apply_to_config(config)).try_build()
 }
 
-/// The enrollment command exits before create_core. Resolve its contract
-/// before it can open any holder keys, journal or release outbox.
+/// Resolve the release once. Keep private resources, but validate their effective
+/// consensus settings through the same path as a command-line profile.
+pub(super) fn configured(args: &Args, private: Option<Config>) -> ConfigResult<Config> {
+    let params = resolve(args, private.as_ref()).map_err(ConfigError::ConsensusStartup)?;
+    validate_resolved_args(args, &params)?;
+    let net = params.net;
+    let pinned = private.is_some() || net.is_mainnet() || params.palw_public_gc2.is_some() || params.is_paid_devnet();
+    let identity = |p: &Params| (p.genesis.hash, p.consensus_params_id(), p.consensus_schedule_id());
+    // A compiled T12 PQ cut can extend the supplied history. Only the
+    // canonical installer may supply it, never a process option.
+    let expected = if pinned && private.is_none() && !net.is_mainnet() {
+        Some(identity(&params.clone().validated_runtime_params().map_err(ConfigError::ConsensusStartup)?))
+    } else {
+        pinned.then(|| identity(&params))
+    };
+    let config = match private {
+        Some(mut cfg) => {
+            cfg.params = params;
+            args.apply_to_config(&mut cfg);
+            // Private Rule E and paid Claim fixtures have already gone through
+            // their dedicated factory validators. Only process options may change.
+            cfg
+        }
+        None => runtime_config(args, params).map_err(ConfigError::ConsensusStartup)?,
+    };
+    if config.params.net != net || expected.is_some_and(|id| id != identity(&config.params)) {
+        return Err(ConfigError::ConsensusStartup("runtime arguments changed the reviewed release".into()));
+    }
+    #[cfg(feature = "devnet-prealloc")]
+    let config = {
+        let mut config = config;
+        if !config.initial_utxo_set.is_empty() {
+            mainnet_activation::apply_preallocation(&mut config).map_err(ConfigError::ConsensusStartup)?;
+        }
+        config
+    };
+    validate_resolved_args(args, &config.params)?;
+    Ok(config)
+}
+
+pub(super) fn prepare(args: &Args, config: &Config, app: &Path, enrollment: bool) -> Result<Startup, String> {
+    crate::gc2_bootstrap::validate_startup_args(args)?;
+    let p = &config.params;
+    if enrollment && args.palw_gc2_bootstrap_audit_only {
+        return Err("audit-only mode cannot enroll a holder".into());
+    }
+    let selected = if args.palw_gc2_bootstrap_audit_only {
+        None
+    } else {
+        let db = app.join(p.net.to_prefixed()).join(DEFAULT_DATA_DIR);
+        let wal = args.rocksdb_wal_dir.as_deref().map(Path::new);
+        MultiConsensusManagementStore::preflight_selection(&db.join(META_DB), &db.join(CONSENSUS_DB), config, wal, enrollment)
+            .map_err(|e| e.to_string())?
+            .map(|(block, daa, importing)| {
+                let (params, schedule) = p.consensus_ids_at_role_cut(daa);
+                readiness::Selected { genesis: p.genesis.hash, block, daa, params, schedule, importing }
+            })
+    };
+    if enrollment && selected.is_some_and(|s| s.importing) {
+        return Err("wait for a stable executed chain before enrollment".into());
+    }
+    // Only the live process may install the bootstrap audit. Enrollment
+    // validates the same release and history without installing recovery state.
+    if enrollment && (args.palw_gc2_bootstrap_inputs.is_some() || args.palw_gc2_bootstrap_inputs_sha256.is_some()) {
+        crate::gc2_bootstrap::audit_startup(
+            p,
+            args.palw_gc2_bootstrap_inputs.as_deref(),
+            args.palw_gc2_bootstrap_inputs_sha256.as_deref(),
+            true,
+        )?;
+    }
+    if !enrollment
+        && crate::gc2_bootstrap::audit_startup(
+            p,
+            args.palw_gc2_bootstrap_inputs.as_deref(),
+            args.palw_gc2_bootstrap_inputs_sha256.as_deref(),
+            args.palw_gc2_bootstrap_audit_only,
+        )?
+    {
+        exit(0);
+    }
+    if !enrollment
+        && kaspa_consensus::model::stores::gc2_bootstrap::recovery::using_pinned_generation(p)
+        && (args.reset_db || args.palw_verified_resync || config.is_archival || args.rocksdb_wal_dir.is_some())
+    {
+        return Err(
+            "GC2 recovery requires the incumbent DB, pruning and a generation-local WAL without reset or separate resync".into()
+        );
+    }
+    inspect(args, config, app, selected)
+}
+
 pub fn enrollment_params(args: &Args) -> Result<Params, String> {
-    let params = resolve(args, None)?;
-    validate_resolved_args(args, &params).map_err(|err| err.to_string())?;
-    let config = runtime_config(args, params)?;
-    inspect(args, &config.params, &get_app_dir_from_args(args))?;
+    let config = configured(args, None).map_err(|err| err.to_string())?;
+    prepare(args, &config, &get_app_dir_from_args(args), true)?;
     Ok(config.params)
 }
 
@@ -57,6 +156,10 @@ fn paid_requested(args: &Args) -> bool {
 }
 
 fn other_duties(args: &Args) -> bool {
+    #[cfg(feature = "private-integration-config")]
+    if args.private_extra_tb1_holder_dir.is_some() {
+        return true;
+    }
     args.palw_moe3_source_only
         || args.palw_exec_realtime
         || args.palw_register_bond
@@ -78,6 +181,7 @@ fn other_duties(args: &Args) -> bool {
 pub(super) struct Startup {
     /// Fixed before opening the DB. No automatic promotion to paid work.
     pub base_recovery_only: bool,
+    pub realtime_exec: bool,
 }
 
 // Called only after verifying the funded Mainnet release. A present but
@@ -97,13 +201,20 @@ fn base_only_request(args: &Args, no_genesis_bond: bool, lineage: &Path) -> bool
         && fs::symlink_metadata(lineage).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
-fn check_identity(args: &Args, p: &Params, app: &Path) -> Result<Startup, String> {
+fn check_identity(args: &Args, config: &Config, app: &Path) -> Result<Startup, String> {
+    let p = &config.params;
     let mut startup = Startup::default();
     let PalwConsensusMode::ConsensusV2(bundle) = &p.palw_consensus_mode else {
         return Err("paid duties require a funded PALW chain".into());
     };
-    let bond = args.palw_producer_bond.as_deref().map(crate::palw_producer::parse_outpoint).transpose()?;
-    let fee = args.palw_fee_outpoint.as_deref().map(crate::palw_producer::parse_outpoint).transpose()?;
+    let bond = args
+        .palw_producer_bond
+        .as_deref()
+        .map(crate::palw_producer::parse_outpoint)
+        .transpose()
+        .map_err(|_| "invalid producer bond outpoint")?;
+    let fee =
+        args.palw_fee_outpoint.as_deref().map(crate::palw_producer::parse_outpoint).transpose().map_err(|_| "invalid fee outpoint")?;
     let initial = &bundle.genesis_objects;
     let no_genesis_bond = kaspa_consensus_core::config::params::palw_genesis_objects_have_no_bond_v1(initial);
     let placeholder = kaspa_consensus_core::config::params::palw_base_coinbase_recovery_bond_outpoint_v1();
@@ -117,50 +228,6 @@ fn check_identity(args: &Args, p: &Params, app: &Path) -> Result<Startup, String
     {
         return Err("registration requires an eligible panel identity".into());
     }
-    if args.palw_produce || args.palw_exec_realtime || args.palw_register_bond || bond.is_some() {
-        let path = args.palw_producer_key.as_ref().ok_or("missing --palw-producer-key for the requested duty")?;
-        let seed = kaspa_pq_validator_core::load_validator_seed(path).map_err(|_| "cannot load --palw-producer-key")?;
-        let key = kaspa_pq_validator_core::ValidatorKey::from_seed(seed);
-        use kaspa_consensus_core::{config::premine, mldsa87_primitives::p2pkh_mldsa87_payload};
-        let outputs = premine::genesis_premine_utxos_for(p.net);
-        let genesis = premine::premine_txid_for(p.net);
-        if bond.is_some_and(|op| op.transaction_id == genesis && !outputs.contains_key(&op)) {
-            return Err("unknown Genesis bond outpoint".into());
-        }
-        let owner = kaspa_hashes::blake2b_512_address_payload(key.public_key());
-        // The selected UTXO set decides which rolling candidate survived
-        // reorg. Only rule out statically impossible spends here.
-        let possible = |op: &kaspa_consensus_core::tx::TransactionOutpoint| {
-            *op != placeholder && Some(*op) != bond && (op.transaction_id != genesis
-                || (outputs.get(op).and_then(|entry| p2pkh_mldsa87_payload(&entry.script_public_key)) == Some(owner)
-                    && !initial.iter().any(|row| matches!(row, PalwConsensusObjectV2::BondRegistered { bond, .. } if bond.0 == *op))))
-        };
-        if let Some(op) = fee {
-            if !possible(&op) {
-                return Err("fee outpoint is missing, reserved for collateral or belongs to another key".into());
-            }
-        } else if args.palw_produce {
-            let path = palw_panel_state_dir(app, p.net).join("palw-fee-outpoint");
-            if base_only_request(args, no_genesis_bond, &path)
-                && std::env::var_os("MISAKA_MOE3_SOURCE_REQUEST").is_none()
-                && std::env::var_os("MISAKA_PRIVATE_SOURCE_ONLY").is_none()
-            {
-                startup.base_recovery_only = true;
-            } else {
-                let previous = fs::read_to_string(path).map_err(|_| "production needs --palw-fee-outpoint or a readable fee lineage")?;
-                if !crate::palw_panel::palw_fee_lineage_read_v1(&previous).iter().any(possible) {
-                    return Err("no usable fee outpoint in the persisted lineage".into());
-                }
-            }
-        }
-        for row in initial {
-            if let PalwConsensusObjectV2::BondRegistered { bond: id, pubkey, .. } = row {
-                if bond == Some(id.0) && pubkey.as_slice() != key.public_key() {
-                    return Err("producer key does not own the declared Genesis bond".into());
-                }
-            }
-        }
-    }
     if let Some(value) = &args.palw_producer_pay_address {
         let address = kaspa_addresses::Address::try_from(value.as_str()).map_err(|_| "invalid producer pay address")?;
         if address.version != kaspa_addresses::Version::PubKeyHashMlDsa87 || address.prefix != p.prefix() {
@@ -170,88 +237,101 @@ fn check_identity(args: &Args, p: &Params, app: &Path) -> Result<Startup, String
     if let Some(class) = &args.palw_producer_class {
         class.parse::<kaspa_consensus_core::Hash64>().map_err(|_| "invalid producer class ID")?;
     }
+    if args.palw_produce || args.palw_exec_realtime || args.palw_register_bond || bond.is_some() {
+        let path = args.palw_producer_key.as_ref().ok_or("missing --palw-producer-key for the requested duty")?;
+        let lineage = palw_panel_state_dir(app, p.net).join("palw-fee-outpoint");
+        let previous = if args.palw_produce && fee.is_none() {
+            if p.mainnet_paid_tb1_profile().is_some()
+                && base_only_request(args, no_genesis_bond, &lineage)
+                && std::env::var_os("MISAKA_MOE3_SOURCE_REQUEST").is_none()
+                && std::env::var_os("MISAKA_PRIVATE_SOURCE_ONLY").is_none()
+            {
+                startup.base_recovery_only = true;
+                None
+            } else {
+                let text =
+                    fs::read_to_string(lineage).map_err(|_| "production needs --palw-fee-outpoint or a readable fee lineage")?;
+                let candidates = crate::palw_panel::palw_fee_lineage_read_v1(&text);
+                if candidates.is_empty() {
+                    return Err("no usable fee outpoint in the persisted lineage".into());
+                }
+                Some(candidates)
+            }
+        } else {
+            None
+        };
+        use kaspa_consensus_core::{config::premine, mldsa87_primitives::p2pkh_mldsa87_payload};
+        let outputs = kaspa_consensus::consensus::genesis_initial_utxo_set(config)
+            .into_iter()
+            .collect::<kaspa_consensus_core::utxo::utxo_collection::UtxoCollection>();
+        let genesis_transactions: std::collections::HashSet<_> = outputs.keys().map(|op| op.transaction_id).collect();
+        let genesis_tx = |op: &kaspa_consensus_core::tx::TransactionOutpoint| {
+            op.transaction_id == premine::premine_txid_for(p.net) || genesis_transactions.contains(&op.transaction_id)
+        };
+        let reserved = |op: &kaspa_consensus_core::tx::TransactionOutpoint| {
+            initial.iter().any(|row| matches!(row, PalwConsensusObjectV2::BondRegistered { bond, .. } if bond.0 == *op))
+        };
+        if bond.is_some_and(|op| genesis_tx(&op) && !outputs.contains_key(&op)) {
+            return Err("unknown Genesis bond outpoint".into());
+        }
+        let available = |op: &kaspa_consensus_core::tx::TransactionOutpoint| {
+            *op != placeholder
+                && Some(*op) != bond
+                && !reserved(op)
+                && (!genesis_tx(op) || outputs.get(op).is_some_and(|e| crate::palw_panel::palw_fee_funding_pays_v1(e.amount)))
+        };
+        if fee.as_ref().is_some_and(|op| !available(op)) || previous.as_ref().is_some_and(|v| !v.iter().any(available)) {
+            return Err("fee outpoint is missing or reserved for collateral".into());
+        }
+        let seed = kaspa_pq_validator_core::load_validator_seed(path).map_err(|_| "cannot load --palw-producer-key")?;
+        let key = kaspa_pq_validator_core::ValidatorKey::from_seed(seed);
+        let owner = kaspa_hashes::blake2b_512_address_payload(key.public_key());
+        // The selected UTXO set decides which rolling candidate survived
+        // reorg. Only rule out statically impossible spends here.
+        let possible = |op: &kaspa_consensus_core::tx::TransactionOutpoint| {
+            available(op)
+                && (!genesis_tx(op)
+                    || outputs.get(op).and_then(|entry| p2pkh_mldsa87_payload(&entry.script_public_key)) == Some(owner))
+        };
+        if fee.is_some_and(|op| !possible(&op)) {
+            return Err("fee outpoint is missing, reserved for collateral or belongs to another key".into());
+        }
+        if previous.is_some_and(|candidates| !candidates.iter().any(possible)) {
+            return Err("no usable fee outpoint in the persisted lineage".into());
+        }
+        for row in initial {
+            if let PalwConsensusObjectV2::BondRegistered { bond: id, pubkey, .. } = row {
+                if bond == Some(id.0) && pubkey.as_slice() != key.public_key() {
+                    return Err("producer key does not own the declared Genesis bond".into());
+                }
+            }
+        }
+    }
     Ok(startup)
 }
 
-pub(super) fn inspect(args: &Args, p: &Params, app: &Path) -> Result<Startup, String> {
-    if !p.net.is_mainnet() {
-        return Ok(Startup::default());
-    }
-    let history = mainnet_activation::history(p)?;
-    let Some(card) = p.mainnet_paid_tb1_profile() else {
-        let missing = "Mainnet paid PALW unavailable. Supply a reviewed funded Genesis with collateral, duty keys, TIR openings, FIRSTL01, TB1 and MAD2MP02 before requesting paid duties";
-        if paid_requested(args) {
-            return Err(missing.into());
-        }
-        info!("{missing}. Starting the hash-only profile.");
-        return Ok(Startup::default());
-    };
-    let mut needs = Vec::new();
-    if let Some(g) = p.palw_tb1_generation {
-        if !g.receipt_calendar {
-            needs.push("TB1 receipt calendar");
-        }
-        if g.restart.is_none() {
-            needs.push("TB1 restart windows");
-        }
-        if !g.shared_job_capacity {
-            needs.push("shared Job capacity");
-        }
-        if !g.protected_key_intake {
-            needs.push("protected ROLE key intake");
-        }
-    } else {
-        needs.push("TB1 generation");
-    }
-    if p.palw_public_court.is_none() {
-        needs.push("public Court");
-    }
-    if p.palw_public_gc2.is_none() {
-        needs.push("P2 with resident independent rounds");
-    }
-    let minimal = p.palw_public_gc2.and_then(|gc2| gc2.public_minimal_activation());
-    if minimal.is_none() {
-        needs.push("Minimal GC2");
-    }
-    if p.palw_tx_profile.is_none() {
-        needs.push("market and POSITION terms");
-    }
-    if !p
-        .palw_public_gc2
-        .and_then(|gc2| gc2.public_activation())
-        .is_some_and(|a| a.version == kaspa_consensus_core::palw_gc2::public_activation::MAINNET_MDC_VERSION)
-    {
-        needs.push("MDC-24 opening history and Court recovery policy");
-    }
-    if p.evm_pq_launch.is_none() {
-        needs.push("Falcon launch");
-    }
-    let exec = minimal.is_some_and(|m| p.realtime_exec_active_at(m.activation_daa));
-    if !exec {
-        needs.push("approved EXEC v2, TX schedule and Minimal annex");
+fn inspect(args: &Args, config: &Config, app: &Path, selected: Option<readiness::Selected>) -> Result<Startup, String> {
+    let report = readiness::evaluate(args, config, selected)?;
+    if let Some(point) = report.point {
+        info!(
+            "Launch execution tip {} DAA {} transitional {} effective {:?}",
+            point.block, point.daa, point.importing, report.effective
+        );
     }
     info!(
-        "Mainnet Genesis {} paid TB1 cut {}. Reviewed activation stages {}. Selected duties and funds require live validation",
-        p.genesis.hash,
-        card.activation_daa,
-        history.len()
+        "Launch {} genesis {} params {} schedule {} isolated {}",
+        report.network, report.genesis, report.params, report.schedule, report.isolated
     );
-    if !needs.is_empty() {
-        info!("Mainnet unconfigured stages: {}. Supply the corresponding approved release or activation history", needs.join(", "));
+    for row in &report.checks {
+        info!(
+            "Launch {:?} {} version {:?} from {:?} required {} {:?}. {}. {}",
+            row.stage, row.contract, row.version, row.from_daa, row.required, row.status, row.reason, row.resume
+        );
     }
-    if args.palw_exec_realtime && (!exec || crate::palw_duties::palw_duty_plan_v1(args, p).round_lane.is_err()) {
-        return Err("realtime EXEC requires a bonded lane, public EXEC v2, a validated market schedule and Minimal EXEC annex".into());
-    }
-    if args.palw_moe3_source_only && (!args.palw_produce || p.palw_fast_final600.is_none()) {
-        return Err("MOE3 source production requires --palw-produce and a reviewed FastFinal600 schedule".into());
-    }
-    if args.palw_court_worker_dir.is_some() && p.palw_tb1_panel_policy_at(u64::MAX).is_none() {
-        return Err("public Court service requires a reviewed Panel policy".into());
-    }
-    if paid_requested(args) {
-        return check_identity(args, p, app);
-    }
-    Ok(Startup::default())
+    report.require_requested()?;
+    let mut startup = if paid_requested(args) { check_identity(args, config, app)? } else { Startup::default() };
+    startup.realtime_exec = args.palw_exec_realtime;
+    Ok(startup)
 }
 
 #[cfg(test)]
@@ -281,7 +361,7 @@ mod tests {
         fs::write(&file, "malformed").unwrap();
         assert!(!base_only_request(&args, true, &file));
         let params = resolve(&args, None).unwrap();
-        assert!(inspect(&args, &params, dir.path()).unwrap_err().contains("funded Genesis"));
+        assert!(inspect(&args, &Config::new(params.clone()), dir.path(), None).unwrap_err().contains("funded Genesis"));
     }
 
     #[test]
@@ -290,13 +370,13 @@ mod tests {
         assert!(!paid_requested(&args));
         let params = resolve(&args, None).unwrap();
         let app = Path::new(".");
-        inspect(&args, &params, app).unwrap();
+        inspect(&args, &Config::new(params.clone()), app, None).unwrap();
         assert!(params.mainnet_paid_tb1_profile().is_none());
         args.palw_exec_realtime = true;
-        assert!(inspect(&args, &params, app).unwrap_err().contains("funded Genesis"));
+        assert!(inspect(&args, &Config::new(params.clone()), app, None).unwrap_err().contains("funded Genesis"));
         args.palw_exec_realtime = false;
         args.palw_tb1_holder_dir = Some("unused".into());
-        assert!(inspect(&args, &params, app).is_err());
+        assert!(inspect(&args, &Config::new(params.clone()), app, None).is_err());
         assert!(resolve(&args, Some(&Config::new(params.clone()))).is_err());
         args.palw_tb1_holder_dir = None;
         args.palw_tb1_enroll_dir = Some("unused".into());

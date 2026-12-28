@@ -11,6 +11,14 @@ mod leases;
 pub(super) const LEASE_TAG: &[u8;4] = leases::TAG;
 pub(super) use jobs::{JobPacket, ready as job_packet_ready};
 pub(super) use leases::LeasePacket;
+/// Select the observation source before deciding whether the contract
+/// actually admits a Job. INDEPENDENT remains restricted to its manifest.
+/// A future resident cut must be inspected on the child even when its
+/// selected parent is still on an older contract.
+pub(super) fn uses_intake_clock(params: &Params) -> bool {
+    params.is_paid_devnet() || params.palw_resident_service_v3.is_some_and(|at| at != u64::MAX)
+}
+
 mod progress;
 mod publication;
 mod round_window;
@@ -143,6 +151,23 @@ struct ActiveWorker {
     wake: super::dial::Wake,
     short_replies: super::response::Replies<publication::ShortReply>,
 }
+/// Validate the declared public authorities, without installing mandates,
+/// registering fee inputs or reading any private signing material.
+pub(super) fn preflight(root: &Path, params: &Params) -> io::Result<()> {
+    let Some((authority, key)) = authority::Authority::read_policy(root, params)? else {
+        for name in ["resident-job-template-v1.borsh", "resident-job-template-v2.borsh", "resident-cycle-lease-policy-v1.json"] {
+            if root.join(name).try_exists()? {
+                return Err(bad("Job or Lease lacks a resident cycle authority"));
+            }
+        }
+        return Ok(());
+    };
+    jobs::JobSource::read_authority(root, params, &authority)?;
+    leases::LeaseSource::read_authority(root, params, &key)?;
+    jobs::planned_sources(root)?;
+    Ok(())
+}
+
 impl ActiveWorker {
     pub fn open(root: &Path, params: &Params) -> io::Result<Option<Self>> {
         if bounded_packet(&root.join("fast-cycle-worker-policy-v1.json"), 65536)?.is_none() {

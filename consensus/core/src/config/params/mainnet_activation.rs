@@ -5,6 +5,13 @@ use crate::network::{NetworkId, NetworkType};
 use serde_json::{Value, json};
 use std::{fs::File, io::Read, path::Path};
 
+mod network;
+pub use network::{contract_at, network_history, shipped_network};
+#[cfg(feature = "devnet-prealloc")]
+mod preallocation;
+#[cfg(feature = "devnet-prealloc")]
+pub use preallocation::{apply_preallocation, checked_preallocated_history};
+
 // Same bound as the offline public GC2 export.
 const MAX_BYTES: u64 = 4 << 20;
 
@@ -89,11 +96,7 @@ fn history_from(p: &Params, root: HistoryEntry) -> Result<Vec<HistoryEntry>, Str
     if rows.first() != Some(&root) {
         return Err("Mainnet history does not start at the exact shipped parameters and schedule".into());
     }
-    for &(at, params, _) in &rows {
-        if p.consensus_params_id_at_role_cut(at) != params {
-            return Err(format!("Mainnet writer rules differ at DAA {at}"));
-        }
-    }
+    network::check_writers(p, &rows)?;
     if let Some(generation) = p.palw_tb1_generation {
         let at = generation.activation_daa;
         if p.mainnet_tb1_generation_profile_at(at - 1).is_some() || p.mainnet_tb1_generation_profile_at(at).is_none() {
@@ -163,7 +166,7 @@ pub(super) fn collect_history(p: &Params) -> Result<Vec<HistoryEntry>, String> {
             || cut == u64::MAX
             || params == Hash::default()
             || schedule == Hash::default()
-            || p.consensus_params_id_at_role_cut(cut - 1) != params
+            || p.consensus_ids_at_role_cut(cut - 1) != (params, schedule)
         {
             return Err(format!("invalid Mainnet {name} boundary or predecessor at DAA {cut}"));
         }

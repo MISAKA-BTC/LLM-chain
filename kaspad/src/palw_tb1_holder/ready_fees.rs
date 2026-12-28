@@ -405,7 +405,7 @@ struct PreparationFunding {
     outpoint: String,
     dealer_masks: [u8; 2],
 }
-pub(super) struct ReadyFees {
+pub(super) struct ReadyFees<Payer = ml_dsa_87::MLDSA87KeyPair> {
     operation: super::operation::FundingJournal,
     pub(super) material_only_genesis: Option<kaspa_consensus_core::Hash64>,
     material_view: Option<(std::sync::Weak<dyn ConsensusApi>, u64)>,
@@ -416,7 +416,7 @@ pub(super) struct ReadyFees {
     answers: Vec<PanelAnswer>,
     cap: u64,
     points: [[Option<TransactionOutpoint>; 4]; 2],
-    payer: ml_dsa_87::MLDSA87KeyPair,
+    payer: Payer,
 }
 fn invalid(reason: impl std::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason.to_string())
@@ -450,8 +450,31 @@ fn first_funded_pair(
     Ok(None)
 }
 
-impl ReadyFees {
-    pub(super) fn open(root: &Path) -> io::Result<Option<Self>> {
+impl<Payer> ReadyFees<Payer> {
+    pub(super) fn public_court_tasks_only(&self) -> bool {
+        !self.requires_exchange()
+            && (self.panel_material.is_some() || !self.answers.is_empty())
+            && self.panel_material.as_ref().is_none_or(|request| {
+                let spec = &request.spec;
+                spec.public_request
+                    && (spec.history_model.is_some() || spec.history_filing_directory.is_some()
+                        || spec.evaluation_filing_directory.is_some() || !spec.public_openings.is_empty())
+            })
+            && self.answers.iter().all(|answer| !matches!(answer.spec.actor, Some(AnswerActor::Fixed(_))))
+    }
+
+    pub(super) fn requires_exchange(&self) -> bool {
+        self.points.iter().flatten().any(Option::is_some)
+            || self.preparation.is_some()
+            || self.publication.is_some()
+            || self.panel_close.is_some()
+    }
+}
+
+// Parse the exact input set and resource limits before opening any signing key.
+// Only the default (key-bearing) specialization can fund or publish.
+impl ReadyFees<()> {
+    pub(super) fn read_plan(root: &Path) -> io::Result<Option<Self>> {
         let file =
             match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(root.join("ready-fees.json")) {
                 Ok(f) => f,
@@ -565,11 +588,6 @@ impl ReadyFees {
                 }
                 let next_fee_pairs = load_fee_pairs(root, &spec.next_fee_pairs, spec.fee_pair_file.as_ref(), &mut parse)?;
                 let points = [parse(&spec.outpoints[0])?, parse(&spec.outpoints[1])?];
-                let seat = if spec.public_request {
-                    None
-                } else {
-                    Some(ml_dsa_87::generate_key_pair(read_key(&root.join("panel-material.seed"))?))
-                };
                 let public_scan = spec.public_request.then(|| public_scan::PublicScan::new(root));
                 Ok(PanelMaterial {
                     evaluation_openings,
@@ -582,7 +600,7 @@ impl ReadyFees {
                     spec,
                     points,
                     next_fee_pairs,
-                    seat,
+                    seat: None,
                     retry_inputs: None,
                     scan: None,
                     deferred_draw: false,
@@ -669,6 +687,45 @@ impl ReadyFees {
             answers,
             publication,
             points,
+            payer: (),
+        }))
+    }
+
+    pub(super) fn preflight(&self, params: &Params, court: bool) -> io::Result<()> {
+        if court && (!self.public_court_tasks_only() || self.material_only_genesis.is_none()) {
+            return Err(invalid("expected dedicated public Court funding"));
+        }
+        if let Some(genesis) = self.material_only_genesis {
+            if genesis != params.genesis.hash
+                || super::holder_panel_policy_at(params, u64::MAX).is_none()
+                || self.requires_exchange()
+                || (self.panel_material.is_none() && self.answers.is_empty())
+            {
+                return Err(invalid("expected material funding for the selected PANEL genesis"));
+            }
+        }
+        self.operation.preflight(params)
+    }
+}
+
+impl ReadyFees {
+    pub(super) fn open(root: &Path) -> io::Result<Option<Self>> {
+        let Some(plan) = ReadyFees::<()>::read_plan(root)? else { return Ok(None) };
+        let mut panel_material = plan.panel_material;
+        if let Some(material) = &mut panel_material && !material.spec.public_request {
+            material.seat = Some(ml_dsa_87::generate_key_pair(read_key(&root.join("panel-material.seed"))?));
+        }
+        Ok(Some(Self {
+            operation: plan.operation,
+            material_only_genesis: plan.material_only_genesis,
+            material_view: None,
+            cap: plan.cap,
+            preparation: plan.preparation,
+            panel_close: plan.panel_close,
+            panel_material,
+            answers: plan.answers,
+            publication: plan.publication,
+            points: plan.points,
             payer: ml_dsa_87::generate_key_pair(read_key(&root.join("ready-fee.seed"))?),
         }))
     }
@@ -690,25 +747,6 @@ impl ReadyFees {
 
     pub(super) fn reserve_funded_send(&self, txs: &[&Transaction], now_ms: u64, tip: Hash64) -> io::Result<super::successor_exchange::SendPermit> {
         self.operation.reserve_send(txs, now_ms, tip)
-    }
-
-    pub(super) fn public_court_tasks_only(&self) -> bool {
-        !self.requires_exchange()
-            && (self.panel_material.is_some() || !self.answers.is_empty())
-            && self.panel_material.as_ref().is_none_or(|request| {
-                let spec = &request.spec;
-                spec.public_request
-                    && (spec.history_model.is_some() || spec.history_filing_directory.is_some()
-                        || spec.evaluation_filing_directory.is_some() || !spec.public_openings.is_empty())
-            })
-            && self.answers.iter().all(|answer| !matches!(answer.spec.actor, Some(AnswerActor::Fixed(_))))
-    }
-
-    pub(super) fn requires_exchange(&self) -> bool {
-        self.points.iter().flatten().any(Option::is_some)
-            || self.preparation.is_some()
-            || self.publication.is_some()
-            || self.panel_close.is_some()
     }
 
     pub(super) fn bind_material_view(&mut self, instance: std::sync::Weak<dyn ConsensusApi>, epoch: u64) {

@@ -116,7 +116,9 @@ impl LeaseSource {
         })
     }
 
-    pub fn open(root:&Path,params:&Params,worker:&MLDSA87VerificationKey)->io::Result<Option<Self>> {
+    pub(super) fn read_authority(
+        root: &Path, params: &Params, worker: &MLDSA87VerificationKey,
+    ) -> io::Result<Option<(Terms, MLDSA87VerificationKey, Hash64)>> {
         let Some(raw)=bounded_packet(&root.join("resident-cycle-lease-policy-v1.json"),65536)? else{return Ok(None)};
         let signed:SignedPolicy=serde_json::from_slice(&raw)?;
         signed.terms.validate(params,worker)?;
@@ -128,10 +130,15 @@ impl LeaseSource {
                 .map_err(|_|bad("invalid owner or worker finite lease policy signature"))?;
         }
         let id=authority_id(CYCLE_LEASE_ID_DOMAIN, &body);
+        Ok(Some((signed.terms, owner_public, id)))
+    }
+
+    pub fn open(root:&Path,params:&Params,worker:&MLDSA87VerificationKey)->io::Result<Option<Self>> {
+        let Some((terms, owner_public, id)) = Self::read_authority(root, params, worker)? else { return Ok(None) };
         retain_once(root,"resident-cycle-lease-authority-v1",id.as_byte_slice())?;
         let owner=ml_dsa_87::generate_key_pair(misaka_palw_remote::tb1_exposure::common_keys::read_operator_seed(&root.join("resident-cycle-owner-87.seed"))?);
         if owner.verification_key.as_slice()!=owner_public.as_slice() {return Err(bad("lease runtime key differs from its explicit owner"));}
-        let mut me=Self{root:root.into(),terms:signed.terms,id,owner,attempts:Vec::new(),cursors:Default::default(),turns:Default::default(),dials:Default::default(),replies:Default::default()};
+        let mut me=Self{root:root.into(),terms,id,owner,attempts:Vec::new(),cursors:Default::default(),turns:Default::default(),dials:Default::default(),replies:Default::default()};
         let mut gap=false;
         for i in 0..me.terms.maximum_leases {
             let Some(raw)=bounded_packet(&root.join(format!("resident-cycle-lease-{id}-{i}.intent")),2048)? else{gap=true;continue};

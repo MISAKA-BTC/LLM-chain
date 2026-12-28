@@ -283,8 +283,13 @@ fn initial_handover_opening(root: &Path, generation: u64) -> io::Result<Option<[
     handover_votes::read_record(&root.join("initial-successor-schedule.borsh"))
 }
 
+fn allows_fee_extension(params: &Params) -> bool {
+    params.isolated_gc2_profile().is_some_and(|p| p.public_activation_id().is_some())
+        || params.isolated_court_schedule_active_at(kaspa_consensus_core::palw_gc2::court_schedule::FROM_DAA)
+}
+
 impl Exchange {
-    pub(super) fn open(root: &Path, params: &Params) -> io::Result<Option<Self>> {
+    fn read_settings(root: &Path, params: &Params) -> io::Result<Option<(Settings, SocketAddr)>> {
         let file = match OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -294,9 +299,14 @@ impl Exchange {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
         };
-        let mainnet = params.mainnet_paid_tb1_profile().is_some();
+        let legacy = params.genesis.hash == PALW_T12_GENESIS.hash
+            && params.palw_tb1_bootstrap_plan_at(u64::MAX) == Some(Params::palw_t12_public_tb1_plan_id_v1());
         let devnet = params.is_paid_devnet();
-        if !file.metadata()?.is_file() || file.metadata()?.len() > 65536 || (!mainnet && !devnet && params.genesis.hash != PALW_T12_GENESIS.hash) {
+        if !file.metadata()?.is_file()
+            || file.metadata()?.len() > 65536
+            || !params.uses_activated_holder_terms()
+            || (!legacy && params.palw_tb1_common_roles_cut().is_none() && params.mainnet_paid_tb1_profile().is_none())
+        {
             return Err(io::Error::other("invalid public TB1 successor configuration"));
         }
         let settings: Settings = serde_json::from_reader(file.take(65537))?;
@@ -305,8 +315,8 @@ impl Exchange {
             return Err(io::Error::other("paid Devnet custody requires common duties and loopback peers"));
         }
         let listen = match &settings {
-            Settings::Pinned(p) if !mainnet && p.slot < 4 => { check_peers(&p.peers)?; p.peers[p.slot] }
-            Settings::Follow(p) if p.listen.port() != 0 && p.legacy_journal_slot.is_none_or(|s| !mainnet && s < 4) => {
+            Settings::Pinned(p) if legacy && p.slot < 4 => { check_peers(&p.peers)?; p.peers[p.slot] }
+            Settings::Follow(p) if p.listen.port() != 0 && p.legacy_journal_slot.is_none_or(|s| legacy && s < 4) => {
                 if p.legacy_journal_slot.is_none() && root.join("testnet12-successor-custody").try_exists()? {
                     return Err(io::Error::other("existing successor custody needs its original legacy_journal_slot"));
                 }
@@ -314,6 +324,25 @@ impl Exchange {
             }
             _ => return Err(io::Error::other("invalid successor listener or pinned seat")),
         };
+        Ok(Some((settings, listen)))
+    }
+
+    pub(super) fn publication(
+        root: &Path, params: &Params,
+    ) -> io::Result<Option<(misaka_palw_remote::tb1_exposure::resident_authority::ResidentMiningSettingsV2, Hash64)>> {
+        Ok(resident_mining::Worker::read_settings(root, params)?.map(|(settings, id, _)| (settings, id)))
+    }
+
+    pub(super) fn preflight(root: &Path, params: &Params) -> io::Result<bool> {
+        let configured = Self::read_settings(root, params)?.is_some();
+        if configured {
+            fast_cycle::preflight(root, params)?;
+        }
+        Ok(configured)
+    }
+
+    pub(super) fn open(root: &Path, params: &Params) -> io::Result<Option<Self>> {
+        let Some((settings, listen)) = Self::read_settings(root, params)? else { return Ok(None) };
         let listener = TcpListener::bind(listen)?;
 
         let deferred_duty = duty_keys::deferred::Pending::open(root, params)?;
@@ -343,13 +372,11 @@ impl Exchange {
             None => true,
         };
         let mut fees = if initial_fees {
-            funding::Fees::open(root, params.genesis.hash,
-                params.isolated_gc2_profile().is_some_and(|p| p.public_activation_id().is_some())
-                    || params.isolated_court_schedule_active_at(kaspa_consensus_core::palw_gc2::court_schedule::FROM_DAA), v7)?
+            funding::Fees::open(root, params.genesis.hash, allows_fee_extension(params), v7)?
         } else {
             None
         };
-        if mainnet && let Some(plan) = &mut fees {
+        if params.mainnet_paid_tb1_profile().is_some() && let Some(plan) = &mut fees {
             plan.restore_public_reservations()?;
         }
         let dial_ready = dial::Wake::default();

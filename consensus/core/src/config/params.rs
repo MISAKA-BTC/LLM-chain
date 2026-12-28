@@ -5652,7 +5652,7 @@ impl Params {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("registered mainnet HEX64 needs a matching funded TB1 and winner profile"));
         }
         if self.palw_tb1_common_roles_v1.is_some_and(|at| at != ForkActivation::never())
-            && !self.is_palw_testnet12_genesis() && !self.is_paid_devnet() && self.mainnet_paid_tb1_profile().is_none()
+            && !self.has_genesis_holder_contract()
         {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("missing public common TB1 profile"));
         }
@@ -5681,7 +5681,7 @@ impl Params {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("ticket-qualified Panel requires a positive winner material stock"));
         }
         if self.palw_ticket_qualified_panel_v1.is_some_and(|at| at != ForkActivation::never())
-            && !self.is_palw_testnet12_genesis() && !self.is_paid_devnet() && self.mainnet_paid_tb1_profile().is_none()
+            && !self.has_genesis_holder_contract()
         {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
                 "ticket-qualified Panel registration requires a public winner profile",
@@ -5728,10 +5728,20 @@ impl Params {
             || self.palw_full_protocol_v1_fence().is_some_and(|f| f.is_active(daa_score))
     }
 
-    /// Prospective testnet-12 boundary at the block accepting a new duty.
-    /// Existing lease settlement and previously accepted rounds keep their original terms.
+    /// Never fall back to local holder terms for a Genesis-bound contract.
+    /// Even a hash-only Mainnet must not accept the private fallback.
+    pub fn uses_activated_holder_terms(&self) -> bool {
+        self.net.is_mainnet() || self.has_genesis_holder_contract()
+    }
+
+    fn has_genesis_holder_contract(&self) -> bool {
+        self.is_paid_devnet() || self.is_palw_testnet12_genesis() || self.mainnet_paid_tb1_profile().is_some()
+    }
+
+    /// The accepting block selects the terms for a new duty. Existing lease
+    /// settlement and previously accepted rounds keep their original terms.
     pub fn palw_tb1_common_roles_cut(&self) -> Option<u64> {
-        if self.is_palw_testnet12_genesis() || self.is_paid_devnet() || self.mainnet_paid_tb1_profile().is_some() {
+        if self.has_genesis_holder_contract() {
             self.palw_tb1_common_roles_v1.filter(|at| *at != ForkActivation::never()).map(|at| at.daa_score())
         } else { None }
     }
@@ -6105,7 +6115,7 @@ impl Params {
     }
 
     fn winner_registration_inputs_valid(&self, daa: u64) -> bool {
-        (self.is_palw_testnet12_genesis() || self.is_paid_devnet() || self.mainnet_paid_tb1_profile().is_some())
+        self.has_genesis_holder_contract()
             && self.winner_stock_limit(daa).is_some()
             && self.palw_winner_court_clock.is_none_or(|clock| daa < clock.from_daa || self.valid_winner_service_capacity().is_some())
             && self.palw_winner_difficulty.is_some_and(|(snapshot, target)| {
@@ -6221,6 +6231,14 @@ impl Params {
         self.initial_tb1_plan_at(daa_score)
     }
 
+    // Only T12 and its historical drill profiles can inherit these legacy
+    // defaults. A copied full-protocol fence is not a bootstrap contract.
+    fn legacy_t12_bootstrap_active_at(&self, daa: u64) -> bool {
+        self.palw_full_protocol_v1_fence().is_some_and(|f| f.is_active(daa))
+            && self.net == NetworkId::with_suffix(NetworkType::Testnet, 12)
+            && (self.is_palw_testnet12_genesis() || self.has_t12_drill_genesis_v1() || self.has_isolated_g14_genesis_v1())
+    }
+
     // MAD2 enrollment stays bound to the original roster across TB1 recovery.
     fn initial_tb1_plan_at(&self, daa_score: u64) -> Option<crate::Hash64> {
         #[cfg(feature = "private-integration-config")]
@@ -6231,9 +6249,7 @@ impl Params {
             return self.mainnet_paid_tb1_profile().filter(|card| daa_score >= card.activation_daa).map(|card| card.predecessor_plan);
         }
         self.private_tb1_bootstrap_plan().or_else(|| {
-            self.palw_full_protocol_v1_fence()
-                .filter(|f| f.is_active(daa_score))
-                .map(|_| Self::palw_t12_public_tb1_plan_id_v1())
+            self.legacy_t12_bootstrap_active_at(daa_score).then(Self::palw_t12_public_tb1_plan_id_v1)
         })
     }
 
@@ -6245,9 +6261,7 @@ impl Params {
             return None;
         }
         self.private_mad2_plan().or_else(|| self.private_tb1_bootstrap_plan()).or_else(|| {
-            (self.net == NetworkId::with_suffix(NetworkType::Testnet, 12)
-                && self.genesis.hash == crate::config::genesis::PALW_T12_GENESIS.hash)
-                .then(|| self.initial_tb1_plan_at(daa_score)).flatten()
+            self.is_palw_testnet12_genesis().then(|| self.initial_tb1_plan_at(daa_score)).flatten()
         })
     }
 
@@ -6260,11 +6274,11 @@ impl Params {
             return self.mainnet_paid_tb1_profile().filter(|card| daa_score >= card.activation_daa).map(|card| card.panel.id());
         }
         self.private_tb1_panel_policy().or_else(|| {
-            self.palw_full_protocol_v1_fence()
-                .filter(|f| f.is_active(daa_score))
-                .map(|_| if self.is_palw_testnet12_genesis() && self.palw_ticket_qualified_panel_active_at(daa_score) {
+            self.legacy_t12_bootstrap_active_at(daa_score).then(|| {
+                if self.is_palw_testnet12_genesis() && self.palw_ticket_qualified_panel_active_at(daa_score) {
                     Self::palw_t12_winner_panel_policy_id()
-                } else { Self::palw_t12_public_panel_policy_id_v1() })
+                } else { Self::palw_t12_public_panel_policy_id_v1() }
+            })
         })
     }
 

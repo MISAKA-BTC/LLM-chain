@@ -143,6 +143,15 @@ impl Standby {
         parse(spec).map(|_| ())
     }
 
+    pub(crate) fn preflight(params: &Params, spec: &str) -> io::Result<()> {
+        let (approval, path) = parse(spec)?;
+        Self::authority(&path, params, approval)?;
+        if !successor_exchange::Exchange::preflight(&path, params)? || path.join("ready-fees.json").try_exists()? {
+            return Err(invalid("standby requires a dedicated common holder"));
+        }
+        Ok(())
+    }
+
     pub(crate) fn root(&self) -> &Path {
         &self.custody.root
     }

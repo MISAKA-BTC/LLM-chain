@@ -185,6 +185,26 @@ pub(super) fn probe_job_inputs(
     Ok(view.probe(super::job_preflight::selected_inputs(native, points).map(Some))? == Some(true))
 }
 
+// Read the public limits only. The normal mount still verifies the actual
+// payer and signature, locks the journal and checks existing reservations.
+pub(in crate::palw_tb1_holder) fn preflight(
+    root: &Path, params: &kaspa_consensus_core::config::params::Params, plan: Hash64,
+) -> io::Result<()> {
+    let Some(raw) = bounded_packet(&root.join(journal::POLICY), MAX_POLICY_BYTES)? else {
+        if params.palw_fast_final600.is_some() {
+            return Err(invalid("FastFinal600 requires a signed operation policy"));
+        }
+        return Ok(());
+    };
+    let signed: SignedPolicy = serde_json::from_slice(&raw)?;
+    let declared = ml_dsa_87::MLDSA87VerificationKey::new(decode_hex::<2592>(&signed.verification_key_hex)?);
+    let (terms, _, _) = verified_payer(&raw, params.genesis.hash, &declared)?;
+    if plan != terms.fee_plan {
+        return Err(invalid("operation policy differs from the configured fee plan"));
+    }
+    terms.check_params(params)
+}
+
 fn verified_payer(raw: &[u8], genesis: Hash64, payer: &ml_dsa_87::MLDSA87VerificationKey)
     -> io::Result<(AutonomousOperationPolicyV1, Hash64, Vec<u8>)> {
     let signed: SignedPolicy = serde_json::from_slice(raw)?;

@@ -383,7 +383,9 @@ fn active_priority(defer_stale: &mut bool, current: bool) -> bool {
 }
 
 impl Worker{
-    pub(super) fn open(root:&Path,params:&Params)->io::Result<Option<Self>>{
+    pub(super) fn read_settings(
+        root: &Path, params: &Params,
+    ) -> io::Result<Option<(Settings, Hash64, Option<super::successor_scope::SignedPublication>)>> {
         let Some(raw)=bounded_packet(&root.join("resident-mining-publication-v2.json"),16384)? else{return Ok(None)};
         let cfg:Settings=serde_json::from_slice(&raw)?;
         cfg.validate()?;
@@ -418,6 +420,11 @@ impl Worker{
                 return Err(invalid("resident successor scope changes its exact original publication configuration"));
             }
         }
+        Ok(Some((cfg, id, successors)))
+    }
+
+    pub(super) fn open(root:&Path,params:&Params)->io::Result<Option<Self>>{
+        let Some((cfg, id, successors)) = Self::read_settings(root, params)? else { return Ok(None) };
         // The extension consumes the original journal and group/byte limits.
         // Its payer signature is checked at the funding boundary; no new ID
         // resets already spent local or monetary authority.
