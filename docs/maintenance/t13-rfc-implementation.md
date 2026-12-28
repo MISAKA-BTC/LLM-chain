@@ -2078,3 +2078,12 @@ T13新規Genesis向けの静的照合。対象はLLMarket `984af4148e..d2ce646c8
 ## 統合88　EXEC供給と④の上場受付
 
 `78e1812cef` → `8a4962a49b`。[RFC-0014の実装と回帰](t13-exec-closure-matrix.md#exec-88)と[④の担当境界](t13-codex4-listing-goal.md#resume-88)。16ファイルをRust構文解析し、新規回帰12件の定義を確認。GPT APIは4件完了、合計6,534トークン。内訳・ハッシュ・採否は作業環境の `../evidence/integrated-operations88/` に保存。型検査・実動・公開判定は未実施。
+
+<a id="integration-89"></a>
+## 統合89　後続Job、上場供給、履歴とクライアント
+
+- ① 8cefc42e75 で[後続の原資と利用可能な役務](t13-settlement-closure-matrix.md#settlement-89)を照合。現在の見積もりと将来試算を分離した。
+- ④ da7c2ca9de、eea8a71ed2 の[専用上場乱数](t13-listing-handoff.md)を統合。① 09c236eee2 は同時保持容量と未発効板ID、d9d7b96ef1 は選択履歴の照合とGC2の親選択を修正。旧v7候補を再利用しない。公開設定と発効に変更なし。
+- ② 63ca6b3ba3 までを b354ad6f1a に統合。[復旧台帳の未接続先](t13-recovery-closure-handoff.md)を維持。③ 1fbfb76168 とStudio 87922df までを b79cebac06 と2d146aa に統合。Genesis由来の規則と後続支払の照合を反映。[追加分担案](t13-codex2-client-evidence-goal.md)は未着手。
+- LLMarket 779d05f577 以降のRust 160ファイル、Studio e3250e7 以降のRust 8、TS/TSX 13の構文と差分を静的確認。型検査、ビルド、回帰実行、実DB、署名、資金・公開操作、pushは未実施。次回は[同一会期の46行](../devnet/t13-market-rewards.md#market-89)を維持する。
+- 統合①の合成例reviewは主担当、room、carrier、watchの各1件完了。入力787、出力7,880（うち推論1,959）、計8,667、推定0.321496米ドル。ハッシュと採否は作業領域の evidence/integrated-operations89 各担当のnotes.mdに記録。API回答の自動実行と独立監査扱いなし。

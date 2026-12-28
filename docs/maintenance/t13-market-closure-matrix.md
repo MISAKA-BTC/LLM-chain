@@ -25,7 +25,7 @@
 | 0016/11.6.6/一括保存 | 選択受理 | 約定と残高差分 | TransitionBuilder → 選択状態 | HISTORY・TRADE・RUNと元帳を一括復元 | 未完保存は現用化しない | native_last_round_partial_fifo_restart_and_boundary_reorg に加えDB中断を照合 | 追加・接続待ち。②のDB境界 |
 | 0016/11.6.7/容量 | 新規受付 | 総注文枠・約定数 | staged.projected_len → fits | 拒否時の板を維持 | 満枠でも枠の置換を許す | global_cap_can_refuse_only_the_increment_and_accept_a_slot_replacement で純増だけ拒否 | 統合84・実装確認。全市場の同時上限を受付と起動で共有。索引復元の並列化は既存の作業領域内に限定。実測待ち |
 | 0016/11.6.8/同時負荷 | 実証担当 | 同一機材・固定負荷 | PALW併走と締切 | 同一履歴を再生 | p95/p99・CPU・RSS・滞留 | compare_market_load の比較範囲とD04の実機条件を照合 | 基点・接続待ち。性能未測定 |
-| 0016/11.7/受付終了 | T13採択・未発効 | 乱数窓・価格帯・有効版 | listingの時計 → market_phase | 不足地点から再判定 | 不足回を飛ばさない | failed_clock_checks_are_never_cached_and_cached_clocks_do_not_override_order_phase で期限再確認 | 基点・ 実装残。[§11.7.1–3](../rfc/0016-position-market-and-rewards.md#auction-controls)の専用乱数・凍結・欠落・価格帯・公開表示の接続 |
+| 0016/11.7/受付終了 | T13採択・未発効 | 乱数窓・価格帯・有効版 | listingの時計 → market_phase | 不足地点から再判定 | 不足回を飛ばさない | failed_clock_checks_are_never_cached_and_cached_clocks_do_not_override_order_phase で期限再確認 | 統合89・実装確認。[専用準備から復元と公開表示まで](#market-89)。実測は別判定 |
 | 0016/11.8/連続板 | 正規の連続期間 | 注文ID・価格時間順・残高 | accept_cached → continuous::execute → stage → 台帳更新 → commit | 拒否時は計画破棄。再起動時は原本から再構築 | 拒否で次の有効注文の順位を変えない | abandoned_taker_plans_leave_fifo_volume_and_depth_unchanged と native_last_round_partial_fifo_restart_and_boundary_reorg で板とrootを比較 | 追加・実装確認 |
 | 0016/12/発行履歴 | MDC-24 | 成熟Burn・120秒・720周期 | mdc::enqueue → mature → issue | restoreで過去の上限も再検査 | 期間超過や過大計上を拒否 | mdc24_import_rejects_old_tick_overdraft_even_with_balanced_prefixes で相殺済み超過も拒否 | 統合86・実装確認。[④の実装](t13-market-accounting-handoff.md)と[統合側照合](t13-market-review-86.md)。公開判定は別 |
 | 0016/12/発効 | 採択済み・公開未発効 | 対象網と元契約履歴 | preflight_market_tx_terms → 有効版 | 同一網の履歴を検査 | 条件不足時は発効不可 | mainnet_mdc_reserves_history_before_approval_but_cannot_activate_without_it で承認欠落を拒否 | 統合86・実装確認。[④の実装](t13-market-accounting-handoff.md)と[統合側照合](t13-market-review-86.md)。公開判定は別 |
@@ -81,3 +81,10 @@
 ## 統合86　市場会計と独立乱数の分担
 
 [会計7件](t13-market-review-86.md)を照合し、開設順位と退役履歴を `0ef984a91c` で補強。21行中16件を静的確認、4件が接続待ち、1件が実装残。[④の次の担当](t13-codex4-listing-goal.md)は§11.7と所有者別予約・一括保存・連鎖撤回の市場側。§11.6.8の実測は別工程。v7の新しい市場を旧版の固定締切で起動しない。
+
+<a id="market-89"></a>
+## 統合89　専用準備と受付終了
+
+[④の経路と回帰索引](t13-listing-handoff.md)の5a0b9d7637、③の77cbd05ea5とStudio 552a7fd、①の09c236eee2とd9d7b96ef1。各レーン5組から異なる9枠を割り当てる。受付終了と価格帯を選択状態に保存し、listing_status と注文前の市場別再読につなぐ。SCHEDULE計画・役務登録・準備分の同時保持を容量に加えたため、未発効v7の板IDと依存する候補は再計算が必要。
+
+[復元](../../consensus/src/pipeline/virtual_processor/processor/round_restore.rs)は市場専用の準備も対象とし、選択親・原本・Blue・DAAを照合する。準備用の時計と進み幅に上限がある公開時の市場時計を区別する。listing_cuts_keep_their_own_clock_and_selected_carrier と listing_publication_cannot_exceed_its_same_block_schedule を定義。GC2の親追加は市場準備中も見送る。残る4行のDB・利用側・同時負荷の確認は維持する。

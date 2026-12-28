@@ -4,7 +4,7 @@
 
 [全体の完了基準](t13-rfc-closure.md)に従い、①のうち[規範](../rfc/0014-exec-schedule-and-capacity.md)と[判断理由](../adr/0014-exec-capacity-and-consensus-clock.md)の通常EXEC供給・搬送部分を対象とする。T13新規Genesis。同一網で受付済みの契約と当初期限を保持する。T12からの移行は対象外。
 
-基点 A は `codex/t13-integrated` の `8b22eee2546959ab57eea52c2268e6e17d299a8d`。B は統合79の `fdaa680ee8`。C は統合80の `0d85abaf0e`。下表の12件のうち実装確認11件、実装残1件。型検査、回帰実行、実機、独立監査、公開発効は全件未判定。RFC全体の確定分母にするには末尾の関連領域の照合が必要。
+基点 A は `codex/t13-integrated` の `8b22eee2546959ab57eea52c2268e6e17d299a8d`。B は統合79の `fdaa680ee8`。C は統合80の `0d85abaf0e`。統合89で下表の12件を静的に実装確認。型検査、回帰実行、実機、独立監査、公開発効は全件未判定。RFC全体の確定分母にするには末尾の関連領域の照合が必要。
 
 ## 通常経路
 
@@ -25,7 +25,7 @@
 | 0014/7/再開時の供給判断 | 同契約のローカル最適化 | 同一秒の最大5回、元の単調期限と署名上限 | ImportWatch::changed → Dispatch::import_changed → poll | 取込交代で時計、注文保留、旧走査位置を破棄。再起動時は署名履歴から開始 | candidate-lostで空候補を再評価。拒否・書込開始後に再開しない | import_wake_shares_the_deadline_read_budget_and_signed_high_water_mark が期限と読取上限を維持 | B 実装確認 |
 | 0014/7/同一注文の抑制 | 既存の選択最適化。合意規則の変更なし | 送信成功した同一署名の指値のみ、最大2後続round。取消と別署名を分離 | get_realtime_exec_template → SplitOrders → Recent::filter_while → submit_rpc_block_if_current | 一時情報のみ。異なる枝・取込変更・再起動では保留を外す | deferred-unsigned。候補状態不明なら未確認の除外を使わない | repeated_parent_and_new_witness_have_independent_deadlines_and_release_on_reorg が別署名と再編を区別 | B 実装確認 |
 | 0014/9/復旧経路の分離 | 12月12日採択の該当契約 | 親の認証済み経過時間、burst、cooldown | local_publish::recovery → tx_recovery_earliest → carrier検査 | 親の履歴から再計算。履歴不足は停止 | 復旧待ちはEXEC発行・成功に加えない | recovery_shares_one_burst_and_reopens_after_cooldown が共通上限と再開を確認 | A 実装確認 |
-| 0014/発行と一回性/公開値 | T13採択・未発効 | 適格Final時の600枠、発行一回、復旧120秒・4回後180秒 | TxProfile::valid・matches_schedule → tx_policy → issue | profileと元契約を保持。既存契約に後付け発行しない | 予算RPC。未設定時は発行しない | tx_budget_v2_inventory_and_allocation_are_indexed_and_capacity_bounded が割当上限を確認 | A 実装残。[発行条件](../rfc/0014-exec-schedule-and-capacity.md#t13-exec-issuance)の3網の設定照合、制御枠・取消・復旧境界の接続 |
+| 0014/発行と一回性/公開値 | T13採択・未発効 | 適格Final時の600枠、発行一回、復旧120秒・4回後180秒 | TxProfile::valid・matches_schedule → tx_policy → issue | profileと元契約を保持。既存契約に後付け発行しない | 予算RPC。未設定時は発行しない | tx_budget_v2_inventory_and_allocation_are_indexed_and_capacity_bounded が割当上限を確認 | 統合89・実装確認。[発行条件と通常起動](#exec-89)。公開発効・頻度の実測は別判定 |
 
 ## 統合79で修正した条件
 
@@ -67,3 +67,8 @@
 - 発行・再生で予算の期限と選択元の予定表を照合。予約・使用時の所有者と有効枠、取消後の再使用禁止、失効後の解除を区別する。`t13_budget_requires_original_schedule_and_cannot_be_reissued_at_maturity` と `tx_spend_journal_requires_live_owner_and_eligible_slot_through_last_daa` を追加。
 - 全網で時計と1予定表の収録・保持容量を照合。凍結と公開の最短位置、保護枠、復元時の重複と公開記録を再検査。`market_freeze_and_publication_use_real_turns_across_the_mask_boundary` と `market_snapshot_keeps_unconsumed_slots_reserved_across_rounds` を追加。
 - 署名前のv7 EXEC取引選択だけをBASE復旧待機から切り離した。BASEとHeartbeatは直近4位置まで同じ選択履歴で判定する。履歴不整合・加算不能は保留。EXEC生成workerで240秒超過を警告し次の対象読取で再照合する。`market_exec_selection_never_inherits_a_base_cooldown_or_bypasses_its_own_floor` と `stalled_clock_forces_one_fresh_lookup_without_granting_a_permit` などを追加。実行結果は未取得。
+
+<a id="exec-89"></a>
+## 統合89　発行と通常起動
+
+統合88の発行・制御枠・取消・復旧条件に[上場供給](t13-listing-handoff.md)を接続した。5a0b9d7637、09c236eee2、d9d7b96ef1。check_t13_market_1_startup で事前条件と保管容量を検査し、公開の段階設定では check_opening で前段P2を扱い、validated_runtime_params では後続Minimalまで要求する。隔離の同時発効と区別する。市場開始とEXEC発行の適用位置は別に照合する。旧契約の再発行なし。1秒間隔の連続供給、実際の署名席、負荷下の受理と公開発効は未確認。

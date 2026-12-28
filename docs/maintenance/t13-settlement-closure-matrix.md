@@ -103,3 +103,8 @@
 新規回帰は `fresh_job_retry_skips_shared_holds_without_changing_sequence_or_reusing_a_trial`、`projected_job_prefix_charges_every_cost_and_rejects_held_or_replayed_inputs`、`projected_carriers_require_bounded_ordered_unique_trials_before_probing`、`projected_carriers_stop_at_first_gap_and_discard_a_failed_read`、`carrier_prefix_cannot_reassign_removed_fees_or_count_aliased_sources`、`fee_and_carrier_inventory_is_one_bounded_read`、`later_delivery_cannot_reuse_an_earlier_ordinal_or_miss_its_own_cut`。
 
 今回の署名に先立つ見積もりで、将来のUTXO・役務・資料保管・収録枠を確保しない。各発注で元の権限と実際の選択状態を再読する。後続の仕事が新しい発行債務を生む場合に、最後の決済を保証できない。terminalFundingProven=false を維持する。
+
+<a id="settlement-89"></a>
+## 統合89　後続Jobの資源見通し
+
+8cefc42e75。[後続の試算](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/jobs/follow_on.rs)で現在、準備中、Readyを分ける。最大16の後続原資と2周期先までに開始済みの準備を扱い、同一順位で交差する保管・役務、全dealerの共通Ready、共有転送窓と残額、選択世代を再照合する。未確認、期限切れ、打切りを独立表示する。報酬監視では追加や再起動をまたぐ巡回位置を保持する。将来の新規債務まで賄えるとは判定せず terminalFundingProven は偽のまま。0015/低活動/後続Job は実装残。

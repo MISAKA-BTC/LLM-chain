@@ -1,5 +1,22 @@
 # T13　統合状況と残件
 
+<a id="progress-89"></a>
+## 2026-12-28　統合89の静的確認と分担案
+
+実装基点はLLMarket b79cebac06、Studio 2d146aa。[統合89の実装](t13-rfc-implementation.md#integration-89) ／ [②への追加Goal案](t13-codex2-client-evidence-goal.md)。
+
+| 対象 | 件数 | 実装確認 | 実装残 | 接続待ち | 仕様決定待ち |
+|---|---:|---:|---:|---:|---:|
+| ① TB1・EXEC・決済・市場の分解済み要件 | 81 | 64 | 1 | 16 | 0 |
+| ② [復旧台帳](t13-recovery-closure-handoff.md) | 686 | 608 | 27 | 51 | 0 |
+| ③ [クライアントの操作別受入表](t13-client-execution-contracts.md) | 12 | 8 | 1 | 3 | 0 |
+| ④ [契約台帳](t13-contract-closure-matrix.md) | 417 | 417 | 0 | 0 | 0 |
+| 合計 | 1196 | 1097 | 29 | 70 | 0 |
+
+集計済みの静的確認率91.7%。[発行](t13-exec-closure-matrix.md#exec-89)と[上場受付](t13-market-closure-matrix.md#market-89)の2件を実装残から移した。①③は部分集計。全要件の網羅、実動、公開可否は未判定。[後続Job](t13-settlement-closure-matrix.md#settlement-89)は引き続き実装残。
+
+②の78件は③の残件に加算しない。③の接続待ちのうち独立復旧と外部履行は②に供給側を分担する案。途中注文は①と③、モデル別規則更新は③に残す。③のGenesis識別と予約額の変更だけでモデル規則更新の全体を完了としない。
+
 <a id="progress-88"></a>
 ## 2026-12-28　統合88の静的確認
 
