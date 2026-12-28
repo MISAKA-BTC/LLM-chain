@@ -272,6 +272,12 @@ fn fund(
     }
     Ok(())
 }
+impl PalwMonetaryMaterialProviderV1 {
+    pub(crate) fn matches_material_income(&self, root: Hash64) -> bool {
+        self.fee_income == super::palw_bond_budget_fold_v1::source_income_id_v1(self.fee_context, root, &self.provider)
+    }
+}
+
 fn providers(e: &PalwMonetaryMaterialEnrollmentV1, now: u64) -> Vec<PalwMonetaryMaterialProviderV1> {
     e.offers
         .iter()
@@ -376,12 +382,15 @@ pub(super) fn replace_generation_with_recovery_v4(
     check_enrollment(builder, ctx, &r.enrollment, Some(&old))?;
     append_service_fee_history(&mut old, &r.enrollment)?;
 
-    for provider in
-        old.providers.iter().filter(|p| p.charged && builder.state.material_provider_fee_complete_v2(p)).cloned().collect::<Vec<_>>()
-    {
+    // A paid refund is evidenced by the fee row, never by fee_paid.
+    // Partition before retiring any fee rows, or the second check would
+    // reintroduce a refunded generation without its signed contract.
+    let (retire, keep): (Vec<_>, Vec<_>) =
+        old.providers.into_iter().partition(|p| p.charged && builder.state.material_provider_fee_complete_v2(p));
+    for provider in retire {
         remove_fee_v2(builder, &provider)?;
     }
-    old.providers.retain(|p| !p.charged || !builder.state.material_provider_fee_complete_v2(p));
+    old.providers = keep;
     old.providers.extend(providers(&r.enrollment, ctx.daa_score));
     old.sequence = r.sequence;
     old.consent = consent;
@@ -1129,11 +1138,21 @@ pub(super) fn observe_payment(
             ));
             if let Some(entitlement) = observation.entitlement
                 && let Some(provider) = row.providers.iter_mut().find(|p| p.fee_income == entitlement)
-                && !provider.fee_paid
-                && observation.amount == provider.prepaid_fee_sompi
             {
+                if provider.fee_paid
+                    || !provider.fee_queued
+                    || observation.amount != provider.prepaid_fee_sompi
+                    || observation.amount > observation.coinbase_queue_amount
+                    || observation.root != row.terms.root
+                {
+                    return Err(refused("provider cash receipt differs from queued entitlement"));
+                }
+                row.service_fee_paid_sompi = row
+                    .service_fee_paid_sompi
+                    .checked_add(u128::from(observation.amount))
+                    .filter(|paid| *paid <= row.service_fee_total_sompi)
+                    .ok_or_else(|| refused("provider cash exceeds cumulative funded fees"))?;
                 provider.fee_paid = true;
-                row.service_fee_paid_sompi = row.service_fee_paid_sompi.saturating_add(u128::from(observation.amount));
             }
             row.last_payment = Some(observation.clone());
             write(builder, row.terms.root, Some(&row))?;
@@ -1814,6 +1833,14 @@ mod tests {
                 );
             }
             assert_eq!(b.state.pending_payouts.values().map(|p| p.amount).sum::<u64>(), 14);
+            if matches!(f.status, PalwMaterialFeeStatusV2::ProviderQueued) {
+                let checkpoint = b.try_checkpoint().unwrap();
+                let mut missing = row.clone();
+                missing.queued_entitlements.retain(|_, income| *income != row.providers[0].fee_income);
+                write(&mut b, e.terms.root, Some(&missing)).unwrap();
+                assert!(b.state.assert_monetary_material_consistency_v1(&params).is_err());
+                b.restore(checkpoint);
+            }
             let queued = cold_restore("queued", &b.state);
             let mut after_restart = TransitionBuilder::new(&queued, &params, false, false, false, false, &extras);
             tick(&mut after_restart, &ctx(102)).unwrap();
@@ -1884,6 +1911,76 @@ mod tests {
             assert_eq!(funded.material_fee_row_v2(e.id(), bond(2)).unwrap().status, PalwMaterialFeeStatusV2::Held);
         }
     }
+    #[test]
+    fn refunded_generation_replaced_once_preserves_other_income_and_rewinds() {
+        let (state, params, e) = fixture();
+        let params = params.with_settlement_once_from(Some(1));
+        let extras = PalwTransitionExtrasV1 {
+            kernel_route: Some(crate::palw_kernel_route_v1::PalwKernelRouteExtrasV1 {
+                network_domain: h(1),
+                ruleset_digest: h(2),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut b = TransitionBuilder::new(&state, &params, false, false, false, false, &extras);
+        let mut fee = PalwMaterialFeeEnrollmentV2 {
+            ruleset: h(2),
+            enrollment: e.clone(),
+            provider_fee_signatures: vec![vec![1]; e.offers.len()],
+        };
+        enroll_fee_v2(&mut b, &ctx(2), &fee, None, &e.terms.sponsor).unwrap();
+        let mut row = b.state.monetary_material_row_v1(e.terms.root).unwrap();
+        let other = row.providers[1].clone();
+        row.challenges.push(PalwMonetaryMaterialChallengeV1 {
+            provider: bond(2),
+            dependency: e.terms.root,
+            stage: 0,
+            position: 0,
+            challenger: bond(4),
+            deadline_daa: 12,
+            answered: false,
+            native_missing: None,
+            native_binding: None,
+            segment_part: None,
+        });
+        write(&mut b, e.terms.root, Some(&row)).unwrap();
+        tick(&mut b, &ctx(13)).unwrap();
+        let original = b.state.material_fee_row_v2(e.id(), bond(2)).unwrap();
+        let PalwMaterialFeeStatusV2::RefundQueued { queue, .. } = original.status else { panic!("early default requires refund") };
+        let before = b.try_checkpoint().unwrap();
+        write_fee_v2(
+            &mut b,
+            &PalwMaterialFeeRowV2 { status: PalwMaterialFeeStatusV2::RefundQueued { queue, receipt: h(77) }, ..original },
+        )
+        .unwrap();
+        assert!(b.state.assert_monetary_material_consistency_v1(&params).is_err());
+        b.restore(before);
+        b.state.assert_monetary_material_consistency_v1(&params).unwrap();
+        b.write_payout(queue, None).unwrap();
+        super::super::palw_bond_budget_fold_v1::tick_bond_budget_v1(&mut b, &ctx(14)).unwrap();
+        assert_eq!(b.state.material_fee_row_v2(e.id(), bond(2)).unwrap().status, PalwMaterialFeeStatusV2::RefundPaid { daa: 14 });
+        let previous = b.state.clone();
+        let checkpoint = b.try_checkpoint().unwrap();
+        fee.enrollment.offers[0].provider = bond(4);
+        fee.enrollment.offers[1].provider = bond(5);
+        enroll_fee_v2(&mut b, &ctx(15), &fee, Some((row.consent, 1)), &e.terms.sponsor).unwrap();
+        let renewed = b.state.monetary_material_row_v1(e.terms.root).unwrap();
+        assert_eq!(renewed.providers.len(), 3);
+        assert_eq!(renewed.providers[0], other);
+        assert!(b.state.material_fee_row_checked_v2(e.id(), bond(2)).unwrap().is_none());
+        assert_eq!((renewed.service_fee_count, renewed.service_fee_total_sompi, renewed.service_fee_paid_sompi), (4, 28, 0));
+        let root = b.state.state_root();
+        let bytes = borsh::to_vec(&PalwStateCarriageV2::from_state(&b.state)).unwrap();
+        let restored = borsh::from_slice::<PalwStateCarriageV2>(&bytes).unwrap().into_state(&params, Some(root)).unwrap();
+        assert_eq!(restored.monetary_material_row_v1(e.terms.root), Some(renewed));
+        let mut cold = TransitionBuilder::new(&restored, &params, false, false, false, false, &extras);
+        assert!(enroll_fee_v2(&mut cold, &ctx(16), &fee, Some((row.consent, 1)), &e.terms.sponsor).is_err());
+        assert_eq!(cold.state.state_root(), root);
+        b.restore(checkpoint);
+        assert_eq!(b.state, previous);
+    }
+
     #[test]
     fn finite_provider_fee_sdk_signs_distinct_service_fee_and_atomic_sponsor_messages() {
         let (_, _, e) = fixture();

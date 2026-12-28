@@ -691,6 +691,16 @@ impl DurableMonetaryMaterialProviderV1 {
         Ok(())
     }
     fn publish_encoded_v4(&mut self, encoded: &[u8]) -> Result<(), String> {
+        self.publish_with_guard(encoded, |publish| publish())
+    }
+
+    /// Compute and sync the replacement before acquiring a short native
+    /// publication guard. Keep directory IO and decoding outside that guard.
+    fn publish_with_guard(
+        &mut self,
+        encoded: &[u8],
+        guard: impl FnOnce(&mut dyn FnMut() -> std::io::Result<()>) -> std::io::Result<()>,
+    ) -> Result<(), String> {
         self.ensure_published_state_v4()?;
         let parent = self.file.parent().ok_or("provider file has no parent directory")?;
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -705,8 +715,19 @@ impl DurableMonetaryMaterialProviderV1 {
             output.sync_all()?;
             #[cfg(test)]
             publication_checkpoint_v4(1)?;
-            self.publication_uncertain = true;
-            fs::rename(&temporary, &self.file)?;
+            let mut renamed = false;
+            guard(&mut || {
+                if self.publication_uncertain {
+                    return Err(std::io::Error::other("duplicate provider snapshot publication"));
+                }
+                self.publication_uncertain = true;
+                fs::rename(&temporary, &self.file)?;
+                renamed = true;
+                Ok(())
+            })?;
+            if !renamed {
+                return Err(std::io::Error::other("provider snapshot publication deferred"));
+            }
             #[cfg(test)]
             publication_checkpoint_v4(2)?;
             File::open(parent)?.sync_all()?;
@@ -809,6 +830,37 @@ impl DurableMonetaryMaterialProviderV1 {
     pub fn file(&self) -> &Path {
         &self.file
     }
+    pub(crate) fn retained_manifest(&self, consent: Hash64) -> Option<&PalwMaterialManifestV1> {
+        self.store.retained_manifest_v1(consent)
+    }
+
+    /// The janitor owns the sole durable intent. Recheck every scope after
+    /// staging, with the provider writer still held. An interrupted metadata
+    /// removal is separately replayed by complete_metadata_gc_v4.
+    pub(crate) fn gc_under_guard(
+        &mut self,
+        intent: &crate::monetary_material_gc::MonetaryGcIntentV1,
+        claims: &[Hash64],
+        oracle: &mut impl crate::monetary_material_gc::MonetaryMaterialGcOracleV1,
+    ) -> Result<bool, String> {
+        self.ensure_published_state_v4()?;
+        let (candidate, released) = self.store.provider_release_finalized_v1(
+            intent.root,
+            intent.stored_consent,
+            intent.release_consent,
+            intent.tail,
+            intent.release_block,
+            |r, c, t, b| oracle.release_finalized(r, c, t, b),
+        )?;
+        if !released {
+            return Ok(false);
+        }
+        let encoded = candidate.provider_encoded_v1()?;
+        self.publish_with_guard(&encoded, |publish| oracle.publish_deletion(claims, publish))?;
+        self.store = candidate;
+        Ok(true)
+    }
+
     pub fn gc_finalized(
         &mut self,
         root: Hash64,
@@ -843,6 +895,9 @@ impl DurableMonetaryMaterialProviderV1 {
         mut witness: impl FnMut(Hash64, Hash64, Hash64, kaspa_consensus_core::BlockHash) -> Result<bool, String>,
     ) -> Result<bool, String> {
         self.ensure_published_state_v4()?;
+        // Retry the metadata sweep even after the raw replacement made
+        // the consent disappear. A failed sync cannot authorize an ACK.
+        self.sweep_routed_authorities_v2().map_err(|e| e.to_string())?;
         let Some(archive) = self.contexts.as_mut() else { return Ok(true) };
         if archive.get(stored)?.is_none() {
             return Ok(true);
