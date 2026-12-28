@@ -339,7 +339,9 @@ T12固有の公開移行ゲートは対象外。以下は同じ義務に対す�
 3. [Writer::step](../../consensus/src/model/stores/isolated_recovery_v2/adapter/writer.rs) は専用DBの単独ハンドルと選択ガードの下で、`Enroll` 時だけ停止前の同意・両署名・取消資格、支払許可・所有者・原資を照合し、`register_owner` と初期資金を同じ同期batchで記録する。`Resume` は既存先頭を認証済みの原履歴と照合し、`replay_committee` → `resume_owner` → `reconcile_spends` で、受理済みの各操作を元の時点から再演する。各呼出しは1件の進行、元署名の欠けた複製のみの補完または `Undo(元先頭)` の1件撤回を行い、書込後は先頭から再読する。別枝への移行は旧先頭を固定して逆順に行う。後継支払の直前に静穏ブロックがあっても、直前の有償操作が同じ選択履歴にあることを再確認する。DBだけで再登録しない。全履歴が一致した読取からのみ `OwnerRead`、`SuccessorPayments`、`Snapshot` を返す。
 4. 追加回帰は `restart_requires_a_pinned_prefix_and_undo_requires_the_same_retired_head`、`private_replay_never_reinterprets_success_or_an_unrelated_native_refusal`、`private_capture_never_reuses_a_missing_nested_or_failed_walk` と `paid_owner_window_after_both_seven_seat_decisions` の資金再検査。従来の `direct_body_requires_original_witness_parent_and_position`、`private_prefix_does_not_guess_anchor_or_successor`、`stale_writer_discards_both_success_and_conflict` を維持。単一writer全体の実DB再開と再編、発効版の適合性は未実測。
 
-**接続待ち31件の内訳**　認証済み原本を供給する隔離ホストの呼出元が必要な28件は§10.3の1、§10.4の1、§11.5の4、§11.5.1の9、§11.6の12、§11.7の1。上の入口を呼ぶ独立した選択ログ保管元が未接続。登録前のgrant・terms・原署名、資格の独立性と現在の健全性、名簿・EmergencyPlan・元policy・決議、各時点の受理順と署名済み本文、payer nonce・原資・鍵の世代・共有予約・期限、各受理時点のnative走査、選択ガードと専用DBの供給を要する。公開ノードの拒否記録や隔離DBの複製からは生成できない。通常搬送、独立原本の配布、公開網の新権限は採択範囲外。残る3件は同じ供給に加え、§10.4/資格の③wallet・SDK登録とbackup、§11.5.1/通知の③財布への同一選択点での通知引渡し、§11.6/事前資金の③原資準備と①の4台確認が必要。従って31件を静的な実装確認に振り替えていない。
+[隔離ホストと支払再生](t13-recovery-isolated-host.md)の `229a3513a9`・`522ec34ef8` で、`open_private_owner` から直接の資金走査、先頭の読戻し、旧枝の撤回と通知出力までを追加。認証済みの原本を作る独立した保管元との接続が残る。
+
+**接続待ち31件の内訳**　認証済み原本を供給する隔離ホストの呼出元が必要な28件は§10.3の1、§10.4の1、§11.5の4、§11.5.1の9、§11.6の12、§11.7の1。上の入口を呼ぶ独立した選択ログ保管元が未接続。登録前のgrant・terms・原署名、資格の独立性と現在の健全性、名簿・EmergencyPlan・元policy・決議、各時点の受理順と署名済み本文、payer nonce・原資・鍵の世代・共有予約・期限、各受理時点のnative走査の入力、選択ガードと専用DBの供給を要する。公開ノードの拒否記録や隔離DBの複製からは生成できない。通常搬送、独立原本の配布、公開網の新権限は採択範囲外。残る3件は同じ供給に加え、§10.4/資格の③wallet・SDK登録とbackup、§11.5.1/通知の③財布への同一選択点での通知引渡し、§11.6/事前資金の③原資準備と①の4台確認が必要。従って31件を静的な実装確認に振り替えていない。
 
 ## 2026-12-28　端末・並行実行の再照合
 
