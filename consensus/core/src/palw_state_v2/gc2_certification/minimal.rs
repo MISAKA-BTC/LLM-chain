@@ -33,7 +33,8 @@ fn parts(route: &PalwKernelRouteStateV1, claim: Hash64)
     let approval = minimal_review::approval_from_route(route, claim)?.ok_or_else(invalid)?;
     let profile = gc2_protocol_profile::read(route)?.ok_or_else(invalid)?;
     source.check_manifest(&profile.manifest)?;
-    if registration != source.work.registration_id || !profile.matches_work(&source.work)?
+    if source.version != crate::palw_gc2::registration::MINIMAL_REVIEW_VERSION
+        || registration != source.work.registration_id || !profile.matches_work(&source.work)?
         || approval.claim != claim || approval.profile != terms.profile
         || approval.registration_id != registration || approval.original_block != source.original_block
         || approval.work_key != source.subject.work_key || approval.four_roots != source.subject.roots
@@ -102,7 +103,17 @@ pub(in crate::palw_state_v2) fn retain_closed(
     if let Some((receipt, _)) = work_with_point(route, work).map_err(|_| bad())? {
         return if receipt.original == claim && receipt.selection == selection { Ok(true) } else { Err(bad()) };
     }
+    // A profile-wide safety hold must not leave a new receipt that its
+    // publication and replay readers would reject. Retain the obligation.
+    if b.state.gc2_consensus_fault_receipt(source.work.protocol_profile).map_err(|_| bad())?.is_some() {
+        return Ok(false);
+    }
     let profile = gc2_protocol_profile::read(route).map_err(|_| bad())?.ok_or_else(bad)?;
+    let (_, window) = court6h::confirmed_pair_from_route(route, claim).map_err(|_| bad())?.ok_or_else(bad)?;
+    if point.block == Hash64::default() || point.daa_score < profile.manifest.activation_daa
+        || point.daa_score < window.opened.daa_score {
+        return Err(bad());
+    }
     let reserved = b.extras.gc2_selected_frames.len()
         .checked_add(usize::from(b.extras.gc2_selected_certification.is_some())).ok_or_else(bad)?;
     let written = b.entries.iter().filter(|entry| matches!(entry,

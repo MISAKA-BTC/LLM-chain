@@ -48,6 +48,9 @@ impl VirtualStateProcessor {
         use std::io::{Error,ErrorKind};
         use crate::consensus::reader_store_io_error;
         let pending=|why:String|Error::new(ErrorKind::WouldBlock,why);
+        // Recovery must verify the same retained observation even under a
+        // safety stop. Only external consumers rely on a positive safe tag.
+        let recovery = restored.is_some();
         let invalid=|why:&'static str|Error::new(ErrorKind::InvalidData,why);
         self.gc2_checked_history_read_v1(||{
             let (generation,state,published)=self.lkg_virtual_state.load_gc2_versioned();
@@ -59,6 +62,10 @@ impl VirtualStateProcessor {
             let capture = if restored.is_some() { Some(self.palw_historical_view_checked_v1()?) } else { None };
             let parent=self.palw_certificate_state_v1(tip, capture)?;
             if parent.committed_root()!=row.parent_palw_commitment{return Err(invalid("GC2 published native parent commitment differs"))}
+            let stopped = parent.state().gc2_consensus_fault_receipt(profile.id())?.is_some();
+            if stopped && !recovery {
+                return Err(pending("GC2 selected Court fault suspends confirmation".into()));
+            }
             let observed = match restored {
                 Some(index) => index,
                 None => self.gc2_observed_index_v1(profile)?,
@@ -73,7 +80,9 @@ impl VirtualStateProcessor {
             }
             parent.state().check_selected_gc2_credit_coverage_v1(profile, &observed)?;
             let expected=if self.gc2_executed_evm_root_v1(tip).map_err(|e|pending(e.to_string()))?.is_some(){
-                let safe=self.gc2_executed_evm_root_v1(confirmed).map_err(|e|pending(e.to_string()))?.map(|_|confirmed).unwrap_or_default();
+                let safe=if stopped { Hash64::default() } else {
+                    self.gc2_executed_evm_root_v1(confirmed).map_err(|e|pending(e.to_string()))?.map(|_|confirmed).unwrap_or_default()
+                };
                 Some(kaspa_consensus_core::evm::CanonicalEvmHeads{latest:tip,safe,finalized:Hash64::default()})
             }else{None};
             if let Some(expected)=&expected{
@@ -208,6 +217,7 @@ impl VirtualStateProcessor {
         }
         let (native,next,diff,sidecar,parent_evm,confirmed_evm)=choice.ok_or_else(||local("GC2 has no verified active ledger descendant of the secure head"))?;
         let tip=sidecar.base.ledger_tip;
+        let stopped = native.state().gc2_consensus_fault_receipt(profile.id()).map_err(local)?.is_some();
         native.state().check_selected_gc2_credit_coverage_v1(profile, &observed).map_err(local)?;
         let market_stop = self.market_stop_record_v1(profile, old.and_then(|row| row.confirmed_head()), previous.daa_score, confirmed, native.state())
             .map_err(local)?;
@@ -237,7 +247,7 @@ impl VirtualStateProcessor {
         let mut evm_store=self.evm_heads_store.write();
         if self.evm_activation_daa_score!=u64::MAX{
             let heads=kaspa_consensus_core::evm::CanonicalEvmHeads{latest:parent_evm.map(|_|tip).unwrap_or_default(),
-                safe:confirmed_evm.map(|_|confirmed).unwrap_or_default(),finalized:Hash64::default()};
+                safe:confirmed_evm.filter(|_| !stopped).map(|_|confirmed).unwrap_or_default(),finalized:Hash64::default()};
             evm_store.set_batch(&mut batch,heads).expect("native store must stage atomically after cache-backed index work begins");
             evm_store.set_native_batch(&mut batch,None).expect("native store must stage atomically after cache-backed index work begins");
             evm_store.set_native_finalized_publication_batch(&mut batch,None).expect("native store must stage atomically after cache-backed index work begins");

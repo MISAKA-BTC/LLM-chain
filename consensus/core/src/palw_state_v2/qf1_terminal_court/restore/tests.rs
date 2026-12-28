@@ -85,12 +85,12 @@ fn qf1_same_daa_reorg_cannot_reuse_a_sibling_approval_or_extend_the_window() {
     assert_eq!(parent.qf1_original_verification_at(h(1), 10), Some(Qf1OriginalVerification::Unverified));
     assert_eq!(apply_delta_v2(&parent, &approval, &bundle.state).unwrap(), child);
     approval.point.block = h(7);
-    assert!(check_delta(&parent, &approval).is_err());
-    assert!(check_delta(&child, &approval).is_err());
+    assert!(check_delta(&parent, &approval, false).is_err());
+    assert!(check_delta(&child, &approval, true).is_err());
     approval.point.block = h(6);
     approval.point.daa_score = 10;
-    assert!(check_delta(&parent, &approval).is_err());
-    assert!(check_delta(&child, &delta(vec![update(row(b'A'), Some(bytes(h(6))), None)])).is_err());
+    assert!(check_delta(&parent, &approval, false).is_err());
+    assert!(check_delta(&child, &delta(vec![update(row(b'A'), Some(bytes(h(6))), None)]), true).is_err());
 }
 
 #[test]
@@ -220,6 +220,175 @@ fn qf1_intake_replay_rejects_detached_admission_and_duplicate_selected_slot() {
     r.aux.insert((TABLE, key(b'R', &h(57).as_bytes())), bytes((h(2), 10u64)));
     r.aux.insert((TABLE, slot(h(57))), bytes(&selected));
     assert!(validate_snapshot(&r).is_err());
+}
+
+fn deferred_final() -> (PalwChainStateV2, PalwStateDeltaV2) {
+    let mut r = route();
+    let claim = h(1);
+    let subject = h(7);
+    let terms = PostFinalTerms { last_final_daa: 9, notice_width_daa: 1, miner_liability_sompi: 20, panel_liability_sompi: 15 };
+    let receipt = PublicFinalReceipt {
+        claim,
+        approval: h(8),
+        actor: h(5),
+        duty: draw().duty,
+        miner: PalwBondKeyV2(crate::tx::TransactionOutpoint::new(h(20), 0)),
+        payout: h(21),
+        final_daa: 9,
+    };
+    r.aux.insert((TABLE, row(b'A')), bytes(receipt.approval));
+    r.aux.insert((TABLE, row(b'b')), bytes(receipt.miner));
+    r.aux.insert((TABLE, public_key(PUBLIC_ORIGINAL, claim)), bytes(h(2)));
+    let policy = crate::palw_tb1::winner_clock::Policy {
+        from_daa: 1,
+        notice: 5,
+        hard: 11,
+        material: 12,
+        liability: 12,
+        data: 1,
+        reexecution: 1,
+        filing: 1,
+        adjudication: 1,
+        inclusion: 1,
+        daa_per_service_unit: 1,
+        replay_units_per_daa: 1,
+        network_stock_bytes: 1000,
+        evidence_bytes: 100,
+        source_body_bytes: 100,
+        max_position_tiles: 1,
+    };
+    let clock = Deadlines {
+        accepted: 5,
+        notice_until: 10,
+        hard_until: 16,
+        material_until: 17,
+        liability_until: 17,
+        evidence_bytes: 100,
+        source_body_bytes: 100,
+        max_position_tiles: 1,
+    };
+    r.aux.insert((TABLE, public_key(CLOCKS, claim)), bytes(clock));
+    r.aux.insert((TABLE, public_key(LOCAL_SIGNED_REGISTRATION, claim)), bytes((policy, h(22))));
+    r.aux.insert((TABLE, public_key(POST_FINAL_CONTRACT, claim)), bytes((terms, h(22))));
+    r.aux.insert((TABLE, public_key(DEFERRED_AWARD_CONTRACT, claim)), bytes((h(23), 11u64, 1u64)));
+    let mut parent = PalwChainStateV2::genesis();
+    parent.kernel_route = Some(r);
+    let add = |k, raw| update(k, None, Some(raw));
+    let anchor: G14Anchor = (claim, subject, h(6), 9, 20);
+    (
+        parent,
+        delta(vec![
+            add(public_key(POST_FINAL_SUBJECT, claim), bytes(subject)),
+            add(g14_anchor_key(1), bytes(anchor)),
+            add(public_key(G14_CLAIM_ANCHOR, claim), bytes(1u64)),
+            add(public_key(PUBLIC_FINAL, subject), bytes(receipt)),
+            add(attempt_key(&[9; 32]), bytes(subject)),
+            add(key(b'W', h(24).as_byte_slice()), bytes((subject, 1u64))),
+        ]),
+    )
+}
+
+#[test]
+fn g14_anchor_replay_requires_the_atomic_selected_final_in_both_directions() {
+    use crate::{config::params::palw_t12_shipped_params, palw_mode_v2::PalwConsensusMode};
+    let params = palw_t12_shipped_params();
+    let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { panic!() };
+    let (parent, mut d) = deferred_final();
+    let child = apply_delta_v2(&parent, &d, &bundle.state).unwrap();
+    validate_snapshot(child.kernel_route.as_ref().unwrap()).unwrap();
+    let restored = revert_delta_v2(&child, &d, &bundle.state).unwrap();
+    assert_eq!(restored.kernel_route, parent.kernel_route);
+    assert_eq!(apply_delta_v2(&restored, &d, &bundle.state).unwrap(), child);
+    for i in 0..d.entries.len() {
+        let entry = d.entries.remove(i);
+        assert!(apply_delta_v2(&parent, &d, &bundle.state).is_err());
+        assert!(revert_delta_v2(&child, &d, &bundle.state).is_err());
+        d.entries.insert(i, entry);
+    }
+    d.point.block = h(100);
+    assert!(check_delta(&parent, &d, false).is_err());
+    assert!(check_delta(&child, &d, true).is_err());
+}
+
+#[test]
+fn g14_anchor_replay_rejects_gaps_non_tip_undo_and_cross_claim_ownership() {
+    let (mut parent, mut d) = deferred_final();
+    d.entries[1] = update(g14_anchor_key(2), None, Some(bytes((h(1), h(7), h(6), 9u64, 20u64))));
+    d.entries[2] = update(public_key(G14_CLAIM_ANCHOR, h(1)), None, Some(bytes(2u64)));
+    assert!(check_delta(&parent, &d, false).is_err());
+    let rows = &mut parent.kernel_route.as_mut().unwrap().aux;
+    let PalwDeltaEntryV2::KernelRouteRow { new: Some(raw), .. } = &d.entries[3] else { panic!() };
+    let mut receipt: PublicFinalReceipt = borsh::from_slice(raw).unwrap();
+    receipt.claim = h(30);
+    rows.insert((TABLE, public_key(POST_FINAL_SUBJECT, h(30))), bytes(h(31)));
+    rows.insert((TABLE, public_key(PUBLIC_FINAL, h(31))), bytes(receipt));
+    rows.insert((TABLE, public_key(G14_CLAIM_ANCHOR, h(30))), bytes(1u64));
+    rows.insert((TABLE, public_key(DEFERRED_AWARD_CONTRACT, h(30))), bytes((h(23), 11u64, 1u64)));
+    let prior = |blue: u64| bytes((h(30), h(31), h(32), 9u64, blue));
+    parent.kernel_route.as_mut().unwrap().aux.insert((TABLE, g14_anchor_key(1)), prior(20));
+    assert!(check_delta(&parent, &d, false).is_err());
+    parent.kernel_route.as_mut().unwrap().aux.insert((TABLE, g14_anchor_key(1)), prior(19));
+    check_delta(&parent, &d, false).unwrap(); // same DAA, strictly later selected block
+    parent.kernel_route.as_mut().unwrap().aux.insert((TABLE, g14_anchor_key(3)), prior(21));
+    assert!(check_delta(&parent, &d, true).is_err());
+    parent.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, g14_anchor_key(3)));
+    d.entries[4] = update(attempt_key(&[9; 32]), None, Some(bytes(h(31))));
+    assert!(check_delta(&parent, &d, false).is_err());
+}
+
+#[test]
+fn g14_restart_checks_retained_approval_work_attempt_and_lost_marker() {
+    let (parent, d) = deferred_final();
+    let mut r = parent.kernel_route.unwrap();
+    for entry in d.entries {
+        let PalwDeltaEntryV2::KernelRouteRow { key, new: Some(value), .. } = entry else { panic!() };
+        r.aux.insert((TABLE, key), value);
+    }
+    validate_snapshot(&r).unwrap();
+    for k in [row(b'A'), row(b'b'), public_key(POST_FINAL_SUBJECT, h(1)), key(b'W', h(24).as_byte_slice()), attempt_key(&[9; 32])] {
+        let raw = r.aux.remove(&(TABLE, k.clone())).unwrap();
+        assert!(validate_snapshot(&r).is_err());
+        r.aux.insert((TABLE, k), raw);
+    }
+    r.aux.insert((TABLE, row(b'A')), bytes(h(31)));
+    assert!(validate_snapshot(&r).is_err());
+    r.aux.insert((TABLE, row(b'A')), bytes(h(8)));
+    r.aux.insert((TABLE, key(b'W', h(25).as_byte_slice())), bytes((h(7), 1u64)));
+    assert!(validate_snapshot(&r).is_err());
+}
+
+#[test]
+fn g14_replay_keeps_pre_deferred_contract_and_distinguishes_tb1_recovery() {
+    let (mut parent, mut d) = deferred_final();
+    d.entries.drain(1..3);
+    assert!(check_delta(&parent, &d, false).is_err());
+    parent.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, public_key(DEFERRED_AWARD_CONTRACT, h(1))));
+    check_delta(&parent, &d, false).unwrap();
+    let mut journal = anchors::Journal::default();
+    journal.record(TB1_RECOVERY_KEY, None, Some(&[0; 128])).unwrap();
+    journal.check(&PalwChainStateV2::genesis(), &d.point, false).unwrap();
+}
+
+#[test]
+fn g14_final_replay_restores_the_signed_notice_without_changing_other_deadlines() {
+    let (mut parent, mut d) = deferred_final();
+    let claim = h(1);
+    let r = parent.kernel_route.as_mut().unwrap();
+    let k = public_key(CLOCKS, claim);
+    let after: Deadlines = r.aux_row(TABLE, &k).unwrap();
+    let before = Deadlines { notice_until: 11, ..after };
+    let policy_key = public_key(LOCAL_SIGNED_REGISTRATION, claim);
+    let (mut policy, registration): (crate::palw_tb1::winner_clock::Policy, Hash64) = r.aux_row(TABLE, &policy_key).unwrap();
+    policy.notice = 6;
+    r.aux.insert((TABLE, policy_key), bytes((policy, registration)));
+    r.aux.insert((TABLE, k.clone()), bytes(before));
+    assert!(check_delta(&parent, &d, false).is_err());
+    d.entries.push(update(k.clone(), Some(bytes(before)), Some(bytes(after))));
+    check_delta(&parent, &d, false).unwrap();
+    for changed in [Deadlines { hard_until: 15, ..after }, Deadlines { notice_until: 9, ..after }] {
+        *d.entries.last_mut().unwrap() = update(k.clone(), Some(bytes(before)), Some(bytes(changed)));
+        assert!(check_delta(&parent, &d, false).is_err());
+    }
 }
 
 #[test]

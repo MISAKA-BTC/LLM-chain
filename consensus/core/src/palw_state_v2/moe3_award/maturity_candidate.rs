@@ -115,6 +115,7 @@ impl PalwChainStateV2 {
             .moe3_award_receipt(claim)
             .ok_or("missing anchor selection award")?;
         if award.market_terminal.is_some()
+            || !self.qf1_same_v5_final_contract(parent, claim)?
             || !self.qf1_v5_release_court_ready(claim, current.daa_score)?
         {
             return Ok(AnchorSelection::Insufficient);
@@ -129,9 +130,7 @@ impl PalwChainStateV2 {
                 if row.ordinal == 0
                     || row.claim == claim
                     || row.daa > current.daa_score
-                    || !parent.qf1_same_v5_anchor(row)?
-                    || !self.qf1_same_v5_anchor(row)?
-                    || !self.qf1_v5_release_court_ready(row.claim, current.daa_score)?
+                    || !super::maturity_progress::anchor_ready(parent, self, row, current.daa_score)?
                     || !on_candidate_chain(
                         award.block,
                         row.block,
@@ -308,22 +307,35 @@ impl PalwChainStateV2 {
         }
         // Economic frontier evidence must already be fixed before the header
         // commitment/nonce. Current Court still rechecks every Claim below.
-        if !is_gc2 && !parent_maturity_frontier_ready(parent, receipt.block, locked.award_blue, selected_parent, &mut ancestor)? {
-            return Ok(None);
+        if !is_gc2 {
+            let origin = parent.qf1_g14_final_position(claim)?;
+            if origin != self.qf1_g14_final_position(claim)? || origin.subject != locked.subject
+                || origin.blue > locked.award_blue || origin.daa > locked.award_daa {
+                return Err("G14 Final position changed or exceeds its award");
+            }
+            if !parent_maturity_frontier_ready(parent, receipt.block, locked.award_blue, selected_parent, &mut ancestor)? {
+                return Ok(None);
+            }
+            // New progress cannot help this release, but a conviction may
+            // already have moved the previously sufficient frontier back.
+            let (blue, block) = self.safe_frontier();
+            if blue < locked.award_blue || (blue == locked.award_blue && block != receipt.block)
+                || block == Hash64::default() {
+                return Ok(None);
+            }
         }
         let mut ordinals = BTreeSet::new();
         let mut claims = BTreeSet::new();
         let mut blocks = BTreeSet::new();
         for anchor in anchors {
             if anchor.ordinal == 0
-                || anchor.claim == claim
+                || anchor.claim == claim || anchor.block == receipt.block
                 || anchor.blue <= locked.award_blue
                 || anchor.daa > point.daa_score
                 || !ordinals.insert(anchor.ordinal)
                 || !claims.insert(anchor.claim)
                 || !blocks.insert(anchor.block)
-                || !parent.qf1_same_v5_anchor(anchor)?
-                || !self.qf1_same_v5_anchor(anchor)?
+                || !super::maturity_progress::anchor_ready(parent, self, anchor, point.daa_score)?
                 || !ancestor(receipt.block, anchor.block)?
                 || !on_candidate_chain(
                     anchor.block,
@@ -332,7 +344,6 @@ impl PalwChainStateV2 {
                     candidate_block,
                     &mut ancestor,
                 )?
-                || !self.qf1_v5_release_court_ready(anchor.claim, point.daa_score)?
             {
                 return Ok(None);
             }

@@ -405,7 +405,8 @@ fn frontier_covers_award(
     let (frontier_blue, frontier_block) = frontier;
     frontier_block != Hash64::default() && frontier_blue >= award_blue
         && (frontier_blue != award_blue || frontier_block == award)
-        && is_chain_ancestor(award, frontier_block) && is_chain_ancestor(frontier_block, state_tip)
+        && (award == frontier_block || is_chain_ancestor(award, frontier_block))
+        && (frontier_block == state_tip || is_chain_ancestor(frontier_block, state_tip))
 }
 
 #[cfg(test)]
@@ -663,7 +664,7 @@ impl PalwChainStateV2 {
     /// Diagnostics for v5 custody on the exact selected state. The safe
     /// frontier is checked independently from later authenticated Finals.
     pub fn moe3_deferred_award_status(&self, claim: Hash64) -> Result<Option<serde_json::Value>, &'static str> {
-        self.moe3_deferred_award_status_with_history(claim, |low, high| low == high)
+        self.moe3_deferred_award_status_checked(claim, |_, _| None)
     }
 
     /// Scheduling only. An absent or orphaned prior Original cannot be
@@ -682,6 +683,15 @@ impl PalwChainStateV2 {
     pub fn moe3_deferred_award_status_with_history(
         &self, claim: Hash64, is_chain_ancestor: impl FnMut(Hash64, Hash64) -> bool,
     ) -> Result<Option<serde_json::Value>, &'static str> {
+        let mut history = is_chain_ancestor;
+        self.moe3_deferred_award_status_checked(claim, |low, high| Some(history(low, high)))
+    }
+
+    /// None means the ancestry could not be read. A partial depth is never
+    /// reported as selected evidence, even when a different check also fails.
+    pub fn moe3_deferred_award_status_checked(
+        &self, claim: Hash64, mut history: impl FnMut(Hash64, Hash64) -> Option<bool>,
+    ) -> Result<Option<serde_json::Value>, &'static str> {
         let Some(view)=self.moe3_deferred_custody_view(claim).map_err(|error|match error {
             PalwStateV2Error::DeltaMismatch(why)=>why,
             _=>"invalid deferred custody view",
@@ -692,13 +702,27 @@ impl PalwChainStateV2 {
         let receipt=self.moe3_award_receipt(claim).ok_or("missing deferred award receipt")?;
         let terms=super::qf1_terminal_court::deferred_award_contract(route,claim).ok_or("missing deferred award policy")?;
         let gc2_pending=view.phase==DeferredCustodyPhase::Locked && maturity::gc2_maturity_pending(self,self,claim)?;
+        let origin = if view.phase == DeferredCustodyPhase::Locked && !gc2_pending {
+            let row = self.qf1_g14_final_position(claim)?;
+            if row.subject != locked.subject || row.blue > locked.award_blue || row.daa > locked.award_daa {
+                return Err("G14 Final does not precede its award");
+            }
+            Some(row)
+        } else { None };
+        let mut unavailable = false;
         let readiness=if view.phase==DeferredCustodyPhase::Locked && !gc2_pending {
-            Some(self.deferred_economic_readiness(claim,&receipt,&locked,terms.economic_depth,is_chain_ancestor)?)
+            let observed = self.deferred_economic_readiness(claim, &receipt, &locked, terms.economic_depth, |low, high| {
+                history(low, high).unwrap_or_else(|| { unavailable = true; false })
+            })?;
+            (!unavailable).then_some(observed)
         }else{None};
         let mut status=serde_json::json!({
             "custody":view.phase.as_str(),
             "awardDaa":locked.award_daa,
             "awardBlue":locked.award_blue,
+            "g14FinalPosition":origin.map(|row| serde_json::json!({
+                "ordinal":row.ordinal.to_string(),"block":row.block,"daa":row.daa.to_string(),"blue":row.blue.to_string()
+            })),
             "fundedRewardSompi":receipt.coinbase,
             "outputRemainderSompi":locked.output_remainder,
             "courtReady":readiness.as_ref().map(|r|r.court_ready),
@@ -706,7 +730,7 @@ impl PalwChainStateV2 {
             "eligibleLaterAnchorsUpToRequired":readiness.as_ref().map(|r|r.later_anchors),
             "requiredLaterAnchors":if gc2_pending {None}else{Some(terms.economic_depth)},
             "economicConditionsMet":if gc2_pending {Some(false)}else{readiness.as_ref().map(|r|r.ready())},
-            "economicPendingReason":if gc2_pending {Some("gc2-selected-confirmation-unavailable")}else{None},
+            "economicPendingReason":if gc2_pending {Some("gc2-selected-confirmation-unavailable")}else if unavailable {Some("selected-ancestry-unavailable")}else{None},
             "maturityCommitted":view.maturity.is_some(),
             "marketTerminated":view.market_terminal.is_some(),
             "serviceDebitSompi":view.service.map_or(0,|debit|debit.debit),
@@ -724,7 +748,12 @@ impl PalwChainStateV2 {
             let point=self.last_point().ok_or("missing selected GC2 status point")?;
             let own=self.gc2_selected_certification_receipt(source.subject.work_key).map_err(|_|"invalid GC2 status certificate")?;
             let fault=self.gc2_consensus_fault_receipt(source.work.protocol_profile).map_err(|_|"invalid GC2 status fault")?.is_some();
-            let court=self.qf1_v5_release_court_ready(claim,point.daa_score)?;
+            if own.is_some_and(|r| r.original != claim || r.attempt != source.subject.attempt
+                || r.execution_anchor != source.work.execution_anchor) {
+                return Err("GC2 award certificate does not match Original");
+            }
+            let court=self.qf1_v5_release_court_ready(claim,point.daa_score)?
+                && self.qf1_confirmation_clear(claim).map_err(|_| "invalid GC2 confirmation Court")?;
             let issued=route.aux.get(&(TABLE,maturity_receipt::claim_key(maturity_receipt::MATURE,claim)))
                 .map(|raw|gc2_settlement::Record::read_verified(route,claim,raw)).transpose()?;
             let proof=issued.as_ref().map(|r|r.confirmed());
@@ -760,13 +789,17 @@ impl PalwChainStateV2 {
     /// Caller validates the retained terms, receipt and custody opening at this state.
     pub(super) fn deferred_economic_readiness(
         &self, claim: Hash64, receipt: &AwardReceipt, locked: &LockedAward, required: u64,
-        is_chain_ancestor: impl FnMut(Hash64, Hash64) -> bool,
+        mut is_chain_ancestor: impl FnMut(Hash64, Hash64) -> bool,
     ) -> Result<DeferredEconomicReadiness, &'static str> {
         let tip = self.last_point().ok_or("missing deferred award selected point")?;
         let daa = tip.daa_score;
-        let covers_award = frontier_covers_award(receipt.block, locked.award_blue, self.safe_frontier(), tip.block, is_chain_ancestor);
-        let court_ready = self.qf1_g14_anchor_economically_valid(claim, daa);
-        let count = self.qf1_economic_anchor_depth(locked.award_blue, daa, required)?;
+        let covers_award = frontier_covers_award(receipt.block, locked.award_blue, self.safe_frontier(), tip.block, &mut is_chain_ancestor);
+        let court_ready = self.qf1_v5_release_court_ready(claim, daa)?;
+        let count = self.qf1_selected_anchor_depth(locked.award_blue, daa, required, |row| {
+            row.claim != claim && row.block != receipt.block && row.blue <= tip.blue_score
+                && is_chain_ancestor(receipt.block, row.block)
+                && (row.block == tip.block || is_chain_ancestor(row.block, tip.block))
+        })?;
         Ok(DeferredEconomicReadiness { court_ready, frontier_covers_award: covers_award, later_anchors: count, required })
     }
 
@@ -831,9 +864,7 @@ impl PalwChainStateV2 {
         let route = self.kernel_route.as_ref().ok_or("missing GC2 reward ledger")?;
         // The Court may already have ruled before the bounded one-Claim
         // sweep reaches this award. A ruling alone proves no money was burnt.
-        let refuted = route.aux.get(&(TABLE, key(b'F', claim.as_byte_slice()))).map(|raw|
-            borsh::from_slice::<crate::palw_tb1::qf1_terminal_carrier::Qf1RefutationReceipt>(raw)
-        ).transpose().map_err(|_| "invalid selected Court refutation")?.is_some();
+        let refuted = super::qf1_terminal_court::checked_first_refutation(route, claim)?.is_some();
         let immediate = if source.version == crate::palw_gc2::registration::MINIMAL_REVIEW_VERSION {
             if own.is_none() || view.is_some() { return Err("Minimal award differs from its selected contract"); }
             let (custody, daa, bound) = immediate_custody::ImmediateCustody::open(self, claim, &award)?;

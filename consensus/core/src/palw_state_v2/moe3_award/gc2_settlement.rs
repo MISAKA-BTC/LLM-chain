@@ -86,10 +86,20 @@ impl Record {
         let r:Self=borsh::from_slice(raw).map_err(|_|"invalid GC2 maturity encoding")?;
         let source=super::super::gc2_original_receipt::read_source(route,claim).map_err(|_|"invalid GC2 maturity source")?
             .ok_or("missing GC2 maturity source")?;
-        let own=super::super::gc2_certification::checked_work(route,r.proof.own_work)
-            .map_err(|_|"invalid own Gate C")?.ok_or("missing own Gate C")?;
+        // Reopen the immutable historical publication. A subsequent Court
+        // change must not rewrite the existence of an earlier settlement.
+        let published = |work| {
+            let (receipt, point) = super::super::gc2_certification::work_with_point(route, work)
+                .map_err(|_| "invalid GC2 settlement certificate")?.ok_or("missing GC2 settlement certificate")?;
+            if point.is_some_and(|(block, daa)| block == r.matured_at || daa > r.matured_daa) {
+                return Err("GC2 settlement predates its selected certificate");
+            }
+            Ok(receipt)
+        };
+        let own=published(r.proof.own_work)?;
         if r.version!=2 || !crate::palw_gc2::registration::funds_court_fault(source.version)
             || own.original!=claim || own.certificate!=r.proof.own_certificate
+            || own.attempt!=source.subject.attempt || own.execution_anchor!=source.work.execution_anchor
             || source.work.protocol_profile!=r.proof.profile || source.work.original_contract!=r.contract
             || source.work.execution_anchor!=r.close || source.work.exec_slot!=r.slot
             || source.reservation!=r.reservation || source.subject.work_key!=r.proof.own_work
@@ -111,8 +121,11 @@ impl Record {
         let mut anchors=Vec::with_capacity(count as usize);
         for (i,&work) in r.proof.confirmations.iter().enumerate() {
             if work==r.proof.own_work || r.proof.confirmations[..i].contains(&work){return Err("duplicate GC2 maturity work")}
-            let verified=super::super::gc2_certification::checked_work(route,work)
-                .map_err(|_|"invalid GC2 confirming certification")?.ok_or("missing GC2 confirming certification")?;
+            let verified=published(work)?;
+            if verified.attempt == own.attempt || verified.original == claim
+                || verified.execution_anchor == r.matured_at {
+                return Err("GC2 settlement repeats its origin or relies on its own block");
+            }
             let weight=Uint512::from_le_bytes(verified.weight_le);
             let (sum,overflow)=total.overflowing_add(weight);
             if weight==Uint512::ZERO || overflow{return Err("invalid GC2 maturity confirmation weight")}

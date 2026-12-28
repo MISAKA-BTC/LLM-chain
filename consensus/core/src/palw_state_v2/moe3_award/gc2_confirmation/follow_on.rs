@@ -97,7 +97,7 @@ impl PalwChainStateV2 {
         if !crate::palw_gc2::registration::funds_court_fault(source.version)
             || self.gc2_consensus_fault_receipt(profile)?.is_some()
             || !self.qf1_v5_release_court_ready(claim, point.daa_score).map_err(invalid)?
-            || self.gc2_selected_certification_receipt(source.subject.work_key)?.is_none()
+            || self.gc2_confirmation_receipt(source.subject.work_key)?.is_none()
         {
             return Ok(None);
         }
@@ -120,9 +120,9 @@ impl PalwChainStateV2 {
             rows: Vec::new(),
         };
         for &work in search.keys() {
-            let Some(cert) = self.gc2_selected_certification_receipt(work)? else { return Ok(None) };
-            if !self.fast_final_confirmation_allowed(cert.original)? {
-                return Ok(None);
+            let Some(cert) = self.gc2_confirmation_receipt(work)? else { return Ok(None) };
+            if cert.original == claim || cert.attempt == source.subject.attempt {
+                return Err(invalid("retained follow-on confirmation aliases its origin"));
             }
             let Some(original) = self.gc2_original_source(cert.original)? else { return Ok(None) };
             original.check_manifest(&manifest)?;

@@ -35,17 +35,20 @@ impl CertifiedCreditIndex {
             return Err(HistoryError::UncreditedHead(head));
         }
         let mut cursor = head;
+        let mut candidate = None;
         let mut descendants = 0u32;
         let mut descendant_work = Uint512::ZERO;
         let mut seen = BTreeSet::new();
         let mut remaining = max_parent_reads;
         loop {
             if !seen.insert(cursor) { return Err(HistoryError::ParentCycle(cursor)); }
-            if cursor == bootstrap { return Ok(bootstrap); }
+            // A threshold is provisional until the remaining suffix reaches
+            // the adopted bootstrap. Match the incremental virtual walk.
+            if cursor == bootstrap { return Ok(candidate.unwrap_or(bootstrap)); }
             let own = self.own(cursor);
             if own != Uint512::ZERO {
-                if descendants >= required_depth && descendant_work >= required_work {
-                    return Ok(cursor);
+                if candidate.is_none() && descendants >= required_depth && descendant_work >= required_work {
+                    candidate = Some(cursor);
                 }
                 let (sum, overflow) = descendant_work.overflowing_add(own);
                 if overflow { return Err(HistoryError::ScoreOverflow); }
@@ -244,6 +247,18 @@ mod tests {
         index.own.insert(id(1), Uint512::MAX);
         assert_eq!(index.secure_head(id(1), 1, |_| Ok::<_, ()>(Some(id(1)))), Err(HistoryError::ScoreOverflow));
     }
+    #[test]
+    fn confirmation_threshold_does_not_hide_a_missing_or_cyclic_suffix() {
+        let mut index = CertifiedCreditIndex::default();
+        for anchor in [id(3), id(2)] { index.own.insert(anchor, Uint512::from(1u64)); }
+        let check = |last, limit| index.confirmation_frontier(id(3), id(1), Uint512::from(1u64), 1, limit,
+            |at| Ok::<_, ()>(if at == id(3) { Some(id(2)) } else { last }));
+        assert_eq!(check(None, 2), Err(HistoryError::MissingParent(id(2))));
+        assert_eq!(check(Some(id(3)), 2), Err(HistoryError::ParentCycle(id(3))));
+        assert_eq!(check(Some(id(1)), 1), Err(HistoryError::ReadBudgetExceeded));
+        assert_eq!(check(Some(id(1)), 2), Ok(id(2)));
+    }
+
     #[test]
     fn confirmation_counts_distinct_positive_anchors_and_later_work_only() {
         let bootstrap=id(1);

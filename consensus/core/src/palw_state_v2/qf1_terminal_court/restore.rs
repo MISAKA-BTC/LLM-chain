@@ -5,6 +5,8 @@ use super::*;
 use crate::palw_kernel_route_v1::PalwKernelRouteStateV1 as Route;
 use std::{collections::BTreeMap, io};
 
+mod anchors;
+
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "inconsistent QF1 Original, replay duty or pending obligation")
 }
@@ -168,7 +170,7 @@ pub(super) fn validate_snapshot(route: &Route) -> io::Result<()> {
             return Err(invalid());
         }
     }
-    Ok(())
+    anchors::snapshot(route)
 }
 
 #[derive(Default)]
@@ -186,18 +188,25 @@ struct Change {
 /// A delta always carries the forward old/new pair. Undo reads the child,
 /// redo reads the parent. The previously accepted Original and draw must
 /// be identical on both sides when a later approval is introduced.
-pub(in crate::palw_state_v2) fn check_delta(state: &PalwChainStateV2, delta: &PalwStateDeltaV2) -> Result<(), PalwStateV2Error> {
+pub(in crate::palw_state_v2) fn check_delta(
+    state: &PalwChainStateV2,
+    delta: &PalwStateDeltaV2,
+    revert: bool,
+) -> Result<(), PalwStateV2Error> {
     replay(state.kernel_route.as_ref(), delta)
+        .and_then(|journal| journal.check(state, &delta.point, revert))
         .map_err(|_| PalwStateV2Error::DeltaMismatch("QF1 replay differs from selected Original or pending obligations"))
 }
 
-fn replay(route: Option<&Route>, delta: &PalwStateDeltaV2) -> io::Result<()> {
+fn replay(route: Option<&Route>, delta: &PalwStateDeltaV2) -> io::Result<anchors::Journal> {
+    let mut anchors = anchors::Journal::default();
     let mut changes = BTreeMap::<Hash64, Change>::new();
     let point = &delta.point;
     for entry in &delta.entries {
         let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: k, old, new } = entry else { continue };
         let before = old.as_deref();
         let after = new.as_deref();
+        anchors.record(k, before, after)?;
         match (k.first().copied(), k.len()) {
             (Some(kind @ (b'R' | b'D' | b'A' | b'F')), 65) => {
                 if before.is_some() {
@@ -302,7 +311,7 @@ fn replay(route: Option<&Route>, delta: &PalwStateDeltaV2) -> io::Result<()> {
             return Err(invalid());
         }
     }
-    Ok(())
+    Ok(anchors)
 }
 
 #[cfg(test)]

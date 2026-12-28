@@ -123,15 +123,25 @@ pub(super) fn next_claim(parent: &PalwChainStateV2) -> Result<Option<Hash64>, &'
     }).transpose()
 }
 
+/// A retained nomination is not a credit. Bind its original terms to the
+/// selected parent and apply the candidate's Court decisions, including a
+/// newly rejected case. Never require a second waiting period on dismissal.
+pub(super) fn anchor_ready(
+    parent: &PalwChainStateV2, current: &PalwChainStateV2, row: &EconomicAnchorRow, daa: u64,
+) -> Result<bool, &'static str> {
+    Ok(parent.qf1_same_v5_anchor(row)? && current.qf1_same_v5_anchor(row)?
+        && current.qf1_same_v5_final_contract(parent, row.claim)?
+        && current.qf1_v5_release_court_ready(row.claim, daa)?)
+}
+
 pub(super) fn eligible(
     parent: &PalwChainStateV2, current: &PalwChainStateV2, selected_parent: Hash64,
     candidate: Hash64, claim: Hash64, award: Hash64, award_blue: u64, row: &EconomicAnchorRow,
     ancestry: &mut impl FnMut(Hash64, Hash64) -> Result<bool, &'static str>,
 ) -> Result<bool, &'static str> {
     let point = current.last_point().ok_or("missing maturity search point")?;
-    Ok(row.ordinal != 0 && row.claim != claim && row.blue > award_blue && row.daa <= point.daa_score
-        && parent.qf1_same_v5_anchor(row)? && current.qf1_same_v5_anchor(row)?
-        && current.qf1_v5_release_court_ready(row.claim, point.daa_score)?
+    Ok(row.ordinal != 0 && row.claim != claim && row.block != award && row.blue > award_blue && row.daa <= point.daa_score
+        && anchor_ready(parent, current, row, point.daa_score)?
         && on_candidate_chain(award, row.block, selected_parent, candidate, ancestry)?
         && on_candidate_chain(row.block, selected_parent, selected_parent, candidate, ancestry)?)
 }
