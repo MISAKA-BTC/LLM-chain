@@ -1,5 +1,6 @@
 //! Read the listing's own selected header under the caller's publication
 //! guard. The DAA comparison alone cannot establish the opening contract.
+mod control;
 use super::*;
 use kaspa_consensus_core::errors::consensus::ConsensusError;
 
@@ -30,6 +31,10 @@ fn review(book: &Value, block: Hash64, opened: Option<u64>, activation: Option<u
             && activation.is_none_or(|h| h <= at)
             && opened.is_none_or(|n| n <= at && (book["selectedBlock"] != json!(block) || n == at)),
     )?;
+    if market["marketRules"] == "T13-MARKET-1" {
+        check(opened.zip(activation).is_none_or(|(n, h)| n >= h))?;
+        control::check_draw(market)?;
+    }
     Ok(json!({"kind":"moe3-selected-listing-origin-v1","model":book["model"],"listingBlock":block,
         "openedMs":market["openedMs"],"selectedBlock":book["selectedBlock"],"selectedRoot":book["selectedRoot"],
         "importEpoch":book["importEpoch"],"virtualGeneration":book["virtualGeneration"],
@@ -57,6 +62,8 @@ impl PositionPublication {
         let at = self.selected_daa().ok_or_else(bad)?;
         let activation =
             params.filter(|p| p.t13_market_1_at(at)).and_then(|p| p.palw_tx_profile_at(at)).map(|p| p.activation_daa);
+        // A history-only profile may expose a retained v7 observation.
+        // Leave its activation unknown until the local intake cut is active.
         let block = hash(&book["market"]["listingBlock"]).map_err(|_| bad())?;
         let opened = match crate::market_action::selected_header(client, block).await {
             Ok((true, _, header)) => Some(header.daa_score),
