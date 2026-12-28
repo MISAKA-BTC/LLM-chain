@@ -1,6 +1,6 @@
 //! Endpoint adapters are installed only for an explicitly metered run.
 //! Keep the ordinary root, manifest, read-back and chunk validators.
-use super::{DeliveryRun, Grant, digest, now};
+use super::{DeliveryRun, Grant, now};
 use crate::{
     evidence::{
         ChunkProvider, ChunkReadError, ClaimRoots, EvidenceManifestV1, ManifestLimits, ProviderError,
@@ -24,7 +24,12 @@ fn refused(e: impl ToString) -> ProviderError {
     ProviderError(e.to_string())
 }
 impl Gate {
-    fn call<T>(&self, upload: bool, minimum: u64, op: impl FnOnce(&Grant) -> Result<T, ProviderError>) -> Result<T, ProviderError> {
+    fn call<T>(
+        &self,
+        upload: bool,
+        minimum: u64,
+        op: impl FnOnce(&Grant) -> Result<T, ProviderError>,
+    ) -> Result<T, ProviderError> {
         let grant = self.run.reserve_at(&self.job, self.binding, &self.peer, upload, minimum, now).map_err(refused)?;
         let out = op(&grant)?;
         grant.check(now().map_err(refused)?).map_err(refused)?;
@@ -78,7 +83,8 @@ impl ChunkProvider for Directory {
         })
     }
     fn fetch_chunk_expected(&self, id: Hash64, index: u32, len: u32) -> Result<Vec<u8>, ChunkReadError> {
-        let grant = self.0.run.reserve_at(&self.0.job, self.0.binding, &self.0.peer, false, u64::from(len), now).map_err(refused)?;
+        let grant =
+            self.0.run.reserve_at(&self.0.job, self.0.binding, &self.0.peer, false, u64::from(len), now).map_err(refused)?;
         let out = self.1.fetch_chunk_expected(id, index, len)?;
         grant.check(now().map_err(refused)?).map_err(refused)?;
         Ok(out)
@@ -136,19 +142,7 @@ impl EvidenceProvider for Directory {
 
 impl DeliveryRun {
     pub fn evidence(&self, specs: &[ProviderSpecV1], claim: Hash64, roots: &ClaimRoots) -> Vec<Box<dyn EvidenceProvider>> {
-        let binding = digest(
-            &borsh::to_vec(&(
-                0u8,
-                claim,
-                roots.network_domain,
-                roots.trace_root,
-                roots.output_root,
-                roots.execution_root,
-                roots.trace_chunk_count,
-                roots.retention_deadline,
-            ))
-            .expect("fixed claim identity"),
-        );
+        let binding = super::DeliveryTarget::Evidence(claim, *roots).binding();
         specs
             .iter()
             .map(|spec| -> Box<dyn EvidenceProvider> {
@@ -168,7 +162,7 @@ impl DeliveryRun {
         root: Hash64,
         kernel: Option<Hash64>,
     ) -> Vec<Box<dyn MaterialProvider>> {
-        let binding = digest(&borsh::to_vec(&(1u8, network, class, root, kernel)).expect("fixed artifact identity"));
+        let binding = super::DeliveryTarget::Artifact(network, class, root, kernel).binding();
         specs
             .iter()
             .map(|spec| -> Box<dyn MaterialProvider> {

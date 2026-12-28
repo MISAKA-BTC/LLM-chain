@@ -1,7 +1,7 @@
 //! RFC-0010 §12-10. Local cold-path demand only. No credit, entitlement,
 //! reservation release, or consensus decision follows from these bounds.
 mod runtime;
-pub use runtime::DeliveryRun;
+pub use runtime::{DeliveryRun, DeliveryTarget, DeliveryUsage, SlotUse};
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
