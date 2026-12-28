@@ -45,7 +45,10 @@ impl Payment {
             || record.collected != self.collected
             || self.collected > record.amount
             || u128::from(self.reserve) != CourtSplit::Finder40.reserve(self.collected.into())
-            || self.payload.is_some() && (self.reserve == 0 || self.challenger == self.accused)
+            || self.payload.is_some()
+                && (self.reserve == 0
+                    || self.challenger == self.accused
+                    || state.bond(&self.challenger).is_some_and(|bond| bond.registered_daa > record.accepted_daa))
             || state.qf1_bmr1_recovery(id).is_some()
         {
             return Err(INVALID);
@@ -127,6 +130,13 @@ pub(super) fn finish(b: &mut TransitionBuilder<'_>, id: Hash64, amount: u64, pay
         }
         Some(())
     })
+}
+
+// A drained queue no longer carries the amount, but the retained
+// decision still fixes it, including a permanently forgone award.
+pub(super) fn settled_amount(state: &PalwChainStateV2, id: Hash64) -> Checked<Option<u64>> {
+    let Some(payment) = read::<Payment>(state, key(id))? else { return Ok(None) };
+    Ok(Some(if payment.closed && payment.payload.is_some() { payment.reserve } else { 0 }))
 }
 
 pub(super) fn audit(state: &PalwChainStateV2, route: &PalwKernelRouteStateV1) -> Checked<SupplyTotals> {

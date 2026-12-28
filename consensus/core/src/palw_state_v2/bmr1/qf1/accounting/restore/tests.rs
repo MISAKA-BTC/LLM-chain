@@ -129,6 +129,17 @@ fn restore_preserves_legacy_multi_bond_verdict_and_exact_reveal_deadline() {
         .insert(offence, PalwPendingRewardV1 { amount: 49, reveal_until: 20, evidence_id: Hash64::default(), best: Some(winner) });
     state.check_bmr1_recoveries_v1().unwrap();
     let prior = state.clone();
+    let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, id(1), 4, 1000, 100, 1000, 0).unwrap();
+    state.reward_pending.get_mut(&offence).unwrap().reveal_until = 10 + params.window_receipt();
+    state.last_point.as_mut().unwrap().daa_score = 10;
+    state.check_restored_reporter_payments_v1(&params).unwrap();
+    for adjustment in [-1i64, 1] {
+        let mut changed = state.clone();
+        changed.reward_pending.get_mut(&offence).unwrap().reveal_until =
+            (10 + params.window_receipt()).checked_add_signed(adjustment).unwrap();
+        assert!(changed.check_restored_reporter_payments_v1(&params).is_err());
+    }
+    state = prior.clone();
     state.last_point.as_mut().unwrap().daa_score = 21;
     assert!(state.check_bmr1_recoveries_v1().is_err());
     state.reward_pending.remove(&offence);

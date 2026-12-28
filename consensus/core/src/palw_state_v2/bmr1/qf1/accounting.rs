@@ -56,7 +56,13 @@ pub(in crate::palw_state_v2) fn validate_recoveries(state: &PalwChainStateV2) ->
 // Reveals use the submitter's own slot. The commitment sweep protects
 // that slot until the pending reward closes, even after the usual TTL.
 // Immediate priority awards and closed rewards have no such guarantee.
-fn check_reveal(state: &PalwChainStateV2, kind: PalwOffenceKindV1, receipt: RecoveryReceipt, owner: Hash64, winner: PalwRewardWinnerV1) -> Checked<()> {
+fn check_reveal(
+    state: &PalwChainStateV2,
+    kind: PalwOffenceKindV1,
+    receipt: RecoveryReceipt,
+    owner: Hash64,
+    winner: PalwRewardWinnerV1,
+) -> Checked<()> {
     let prior = state.reporter_commitment_of(&winner.commitment, &winner.reporter).ok_or(INVALID)?;
     let reporter = state.bond(&winner.reporter).ok_or(INVALID)?;
     if receipt.evidence == Hash64::default()
@@ -366,8 +372,15 @@ pub(super) fn audit(state: &PalwChainStateV2, fence: Option<Finder40Fence>) -> C
         }
         if let Some(winner) = pending.and_then(|p| p.best) {
             check_reveal(state, consumed.kind, r, lot.owner, winner)?;
-            if consumed.kind == PalwOffenceKindV1::CourtConviction && split == CourtSplit::Finder40
-                && !independent(state, id, r.claim, winner.reporter)? {
+            // Replay the same cross-role exclusion as apply_reporter_revealed.
+            // A released service bond may have left. Its lot still fixes the
+            // operator checked above. Legacy work has no retained actor set.
+            let retained = match consumed.kind {
+                PalwOffenceKindV1::CourtConviction => split == CourtSplit::Finder40,
+                PalwOffenceKindV1::Tb1ReleaseConflict => state.bond(&r.funding).is_some(),
+                _ => true,
+            };
+            if retained && !independent(state, id, r.claim, winner.reporter)? {
                 return Err(INVALID);
             }
         }
@@ -394,6 +407,22 @@ pub(super) fn audit(state: &PalwChainStateV2, fence: Option<Finder40Fence>) -> C
                     || filing_from_route(route, r.claim).map_err(|_| INVALID)? != (r.evidence, r.evidence_case, r.filing_daa))
             {
                 return Err(INVALID);
+            }
+            // Clocked direct adjudication pays for and decides the case
+            // atomically. Historical two-step cases and supplier defaults
+            // have separate source and decision coordinates.
+            if matches!(tag, MINER | PANEL) && state.qf1_deadlines(r.claim).is_some() {
+                let adjudicated = state.qf1_first_refutation(r.claim).ok_or(INVALID)?;
+                let (_, payer) = adjudicated.filing.funding.ok_or(INVALID)?;
+                if r.case != r.decision
+                    || r.case != r.evidence_case
+                    || r.case != adjudicated.case
+                    || r.decision != adjudicated.decision
+                    || r.filing_daa != consumed.accepted_daa
+                    || read::<bool>(state, filing_key(r.claim, r.evidence, payer))? != Some(true)
+                {
+                    return Err(INVALID);
+                }
             }
             if offence_id(r.claim, tag, c) != id
                 || c.bond != r.funding
@@ -531,6 +560,13 @@ mod tests {
         audit(&b.state, fence).unwrap();
 
         let best = winner(&b.state);
+        // Even a matching commitment, payment key, and priority cannot
+        // pay the original liable account through another registration.
+        let mut tied = b.state.clone();
+        let miner = row(MINER, claim.as_byte_slice());
+        let alias = Contract { payout_at_acceptance: best.payload, ..contract };
+        tied.kernel_route.as_mut().unwrap().aux.insert((TABLE, miner), borsh::to_vec(&alias).unwrap());
+        assert!(audit(&tied, fence).is_err());
         for altered in [
             PalwRewardWinnerV1 { payload: h(3), ..best },
             PalwRewardWinnerV1 { reporter: bond(3), payload: h(3), ..best },

@@ -449,3 +449,89 @@ fn only_current_nonpaying_g14_refutation_uses_an_idle_verdict_slot() {
     r.aux.insert((TABLE, public_key(PUBLIC_ORIGINAL, claim)), bytes(h(2)));
     assert_eq!(selected(&r, 9), None);
 }
+
+#[test]
+fn qf1_replay_preserves_the_first_adverse_filing_and_exact_verdict() {
+    let ruling = Qf1TerminalRuling { original: h(1), case: h(5), verdict: [14; 64], deadline: 10, refuted: true };
+    let filing = Qf1FilingSource { transaction: h(7), funding: None };
+    let receipt = Qf1RefutationReceipt { case: h(5), decision: h(6), verdict_marker: ruling.verdict, filing };
+    let pending = bytes(CourtStatus { pending: 1, refuted: false });
+    let decided = bytes(CourtStatus { pending: 0, refuted: true });
+    let attachment = |tag| key(tag, &ruling.verdict);
+    let source = bytes(filing);
+    let relation = bytes(Qf1TerminalRelation::Stop.code());
+    let mut parent = route();
+    for (tag, value) in [(b'K', source.clone()), (b'X', relation.clone()), (b'V', bytes(&ruling))] {
+        parent.aux.insert((TABLE, attachment(tag)), value);
+    }
+    parent.aux.insert((TABLE, row(b'O')), pending.clone());
+    validate_snapshot(&parent).unwrap();
+    let mut child = route();
+    child.aux.insert((TABLE, row(b'O')), decided.clone());
+    child.aux.insert((TABLE, row(b'F')), bytes(receipt));
+    validate_snapshot(&child).unwrap();
+    let resolution = |result| {
+        delta(vec![
+            update(row(b'F'), None, Some(bytes(result))),
+            update(attachment(b'K'), Some(source.clone()), None),
+            update(attachment(b'V'), Some(bytes(&ruling)), None),
+            update(attachment(b'X'), Some(relation.clone()), None),
+            update(row(b'O'), Some(pending.clone()), Some(decided.clone())),
+        ])
+    };
+    for selected in [&parent, &child] {
+        replay(Some(selected), &resolution(receipt)).unwrap();
+        for altered in [
+            Qf1RefutationReceipt { case: h(8), ..receipt },
+            Qf1RefutationReceipt { verdict_marker: [15; 64], ..receipt },
+            Qf1RefutationReceipt { filing: Qf1FilingSource { transaction: h(8), ..filing }, ..receipt },
+        ] {
+            assert!(replay(Some(selected), &resolution(altered)).is_err());
+        }
+        let mut missing = resolution(receipt);
+        missing.entries.remove(0);
+        assert!(replay(Some(selected), &missing).is_err());
+    }
+    let mut lost = resolution(receipt);
+    lost.entries.remove(3);
+    assert!(replay(Some(&parent), &lost).is_err());
+    let mut invalid = parent.clone();
+    invalid.aux.insert((TABLE, attachment(b'X')), vec![255]);
+    assert!(validate_snapshot(&invalid).is_err());
+    invalid = parent.clone();
+    invalid.aux.insert((TABLE, attachment(b'V')), bytes(Qf1TerminalRuling { refuted: false, ..ruling.clone() }));
+    assert!(validate_snapshot(&invalid).is_err());
+    child.aux.insert((TABLE, attachment(b'K')), source.clone());
+    assert!(validate_snapshot(&child).is_err());
+    child.aux.remove(&(TABLE, attachment(b'K')));
+    child.aux.insert((TABLE, row(b'F')), vec![1]);
+    assert!(validate_snapshot(&child).is_err());
+    // Historical cases without an authenticated filing keep their own result.
+    parent.aux.remove(&(TABLE, attachment(b'K')));
+    let mut legacy = resolution(receipt);
+    legacy.entries.drain(..2);
+    replay(Some(&parent), &legacy).unwrap();
+}
+
+#[test]
+fn qf1_immediate_refutation_requires_a_paid_source_and_current_decision() {
+    let (state, _) = deferred_final();
+    let funding = Some((crate::tx::TransactionOutpoint::new(h(22), 1), h(23)));
+    let filing = Qf1FilingSource { transaction: h(24), funding };
+    let receipt = Qf1RefutationReceipt { case: h(6), decision: h(6), verdict_marker: [1; 64], filing };
+    let record = |receipt| {
+        delta(vec![
+            update(row(b'F'), None, Some(bytes(receipt))),
+            update(row(b'O'), None, Some(bytes(CourtStatus { pending: 0, refuted: true }))),
+        ])
+    };
+    replay(state.kernel_route.as_ref(), &record(receipt)).unwrap();
+    for wrong in [
+        Qf1RefutationReceipt { case: h(4), ..receipt },
+        Qf1RefutationReceipt { decision: h(4), ..receipt },
+        Qf1RefutationReceipt { filing: Qf1FilingSource { funding: None, ..filing }, ..receipt },
+    ] {
+        assert!(replay(state.kernel_route.as_ref(), &record(wrong)).is_err());
+    }
+    assert!(replay(Some(&route()), &record(receipt)).is_err());
+}
