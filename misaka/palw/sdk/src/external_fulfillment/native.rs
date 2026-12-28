@@ -16,7 +16,7 @@ use std::{
 };
 
 /// The acceptance block, not the carrier or its raw DAG height.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
 pub struct Accepted {
     pub block: Hash64,
     pub transaction: Hash64,
@@ -179,7 +179,7 @@ impl NativeRelayer<'_> {
             return Ok(Observation::Pending);
         }
         self.observed = Some((p, row));
-        Ok(Observation::Protected(lock))
+        Ok(Observation::Protected(lock, [row.source, row.intent]))
     }
 
     fn recheck(&self, key: Hash64) -> io::Result<()> {
@@ -232,7 +232,7 @@ impl Relayer for NativeRelayer<'_> {
         self.recheck(key)?;
         found
     }
-    fn deliver_once(&mut self, key: Hash64, request: &Request) -> io::Result<()> {
+    fn deliver_once(&mut self, key: Hash64, request: &Request, claim: &mut dyn FnMut() -> io::Result<()>) -> io::Result<()> {
         self.recheck(key)?;
         if request.id()? != key {
             return Err(ErrorKind::InvalidData.into());
@@ -244,6 +244,7 @@ impl Relayer for NativeRelayer<'_> {
             if std::mem::replace(&mut invoked, true) {
                 return Err(ErrorKind::InvalidData.into());
             }
+            claim()?;
             service.deliver_once(key, request)
         })?;
         if !invoked {
@@ -257,7 +258,12 @@ impl Relayer for NativeRelayer<'_> {
 /// provider are deliberately supplied by the adopting service, never by
 /// remote request data or by a default live adapter.
 pub fn fulfill(dir: &Path, request: Request, ledger: &dyn GuardedLedger, delivery: &mut dyn Delivery) -> io::Result<Status> {
-    super::run_journal(dir, request, &mut NativeRelayer { ledger, provider: Provider::Active(delivery), observed: None })
+    let mut relayer = NativeRelayer { ledger, provider: Provider::Active(delivery), observed: None };
+    let status = super::run_journal(dir, request, &mut relayer)?;
+    if matches!(status, Status::Fulfilled(_) | Status::AwaitingReceipt) {
+        relayer.recheck(request.id()?)?;
+    }
+    Ok(status)
 }
 
 /// Reconcile an existing reservation after a crash or ambiguous response.

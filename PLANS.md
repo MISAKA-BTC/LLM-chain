@@ -8947,3 +8947,7 @@ Rust 14ファイルの構文読取と差分検査、回帰定義6件追加。GPT
 883f7171db から 0fb8db9d10、ae28894718、c05bf1dcda、c024d9b3ea、54478af51e、63538fc9ea、82bd3561f4。Studio d98cbb3 から 66eb62d。②の 6c62364109、③の 22ab613049 と de45d19 までを統合。②統合後に③と競合した文書2件とRust4件を解消し、支払加入と返金の前後状態の照合を維持。[実装と制約](docs/maintenance/t13-rfc-implementation.md#integration-63)、[検証への引継ぎ](docs/devnet/t13-market-rewards.md#market-63)、[②の次のGoal](docs/maintenance/t13-job-resources-goal.md)。
 
 LLMarketのRust 90ファイル、CJS 1ファイル、StudioのRust 4ファイル、TS・TSX 10ファイルの構文と差分を確認。本体のRust test属性は差分上の純増67件。GPT API合成例4件完了、入力932、出力5,945（推論1,132を含む）、計6,877、推定0.245256米ドル。入力ハッシュと採否は ../evidence/integrated-operations63/ 各担当の notes.md。納品側の利用分は再計上しない。型検査、ビルド、試験実行、実DB、署名、送金、配備、発効、pushなし。統合60の55/80点を再採点していない。
+
+### 2026-12-28　Codex③　clients60　返金先出力、支払引き渡しと登録原本
+
+[両リポジトリの実装順と再現手順](docs/maintenance/t13-client-refund-payments.md)。LLMarket実装末尾 `a16836a3d0`、Studio実装末尾 `198feb1`、手順込み `3ba0fb0`。非消費買いの返金を選択子のcoinbase受理まで追跡。支払列が複数一致する場合は不明。P2は預託出力を送出前に予約。外部履行は原受理組を固定し、結果不明時は照会に限定。登録とOriginalの公開リンクを失った場合に署名原本と対の予約を再照合する。途中注文、独立復旧、一般旧資産、認証済みの提供者とPruned履歴は本体・復元・運用との接続が残る。型検査、ビルド、回帰実行、全46項目の実測、公開再現は未実施。

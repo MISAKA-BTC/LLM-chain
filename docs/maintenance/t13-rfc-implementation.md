@@ -1777,3 +1777,7 @@ RFC 0001、0004〜0011、0015、0016、0018、0019のクライアント差分。
 - RFC-0006。c05bf1dcda の[接続後の巡回](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/continuation.rs)は、書込前の保留が成功した場合と、原期限の経過が確認できた場合に限り、親と世代を再検査し別回へ一度譲る。
 - RFC-0012・0015・0018〜0020。54478af51e に[常駐支払の初回移行と中断復旧](t13-resident-recovery-handoff.md)、63538fc9ea と Studio 66eb62d に[注文IDと資金付き返金の照合](t13-client-indexed-orders.md)を統合。CLIとRPCは受理後の行から直前の注文行を絞り、各状態を解放する前にその状態の返金を読む。失敗・撤回でも公開世代を再検査する。82bd3561f4 で[加入時の手数料入力と役務の競合](../../misaka/apps/cli/src/paid_submission/falcon/outbox/inventory.rs)を回帰定義に追加。
 - [複数Jobの一括予約](t13-job-resources-goal.md)、外部履行・一般旧資産と独立復旧、契約別認証、公開資格・発効履歴の照合が残る。今回のローカル選択や予約状態を公開発効・合意の根拠にしない。
+
+### 2026-12-28　Codex③　clients60
+
+RFC 0001、0004〜0011、0015、0016、0018、0019のクライアント差分。支払先出力、登録原本、P2と外部履行の中断復元を追加。合意・公開条件は維持。[変更順、受入手順と残件](t13-client-refund-payments.md)。実行検証は未実施。

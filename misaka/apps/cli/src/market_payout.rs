@@ -528,7 +528,9 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
         if nodes.iter().zip(&sessions).any(|(n, session)| !n.client.same_read_session(session)) {
             return Err(error("observer changed before payout; retain the original request"));
         }
-        let action = journal.advance(&params, &views, [owner, escrow], millis()?).map_err(error)?;
+        let action = journal.advance_with_escrow(&params, &views, [owner, escrow], millis()?, |id, original| {
+            guard.prepare_escrow(id, original).map_err(|e| std::io::Error::other(e.msg))
+        }).map_err(error)?;
         let mut report = journal.report().map_err(error)?;
         report["observerIds"] = serde_json::json!(ids);
         if !matches!(action, Action::Held) {

@@ -5,6 +5,8 @@ use super::*;
 use kaspa_consensus_core::palw_state_v2::{PALW_V2_MAX_PENDING_PAYOUTS, PalwPayoutV2, palw_model_refund_payout_key_v1};
 use serde_json::{Value, json};
 
+pub mod payment;
+
 pub const VIEW: &str = "moe3-funded-refund-v1";
 pub(super) const FORMAT: &str = "moe3-funded-refund-checkpoint-v1";
 
@@ -60,6 +62,21 @@ fn locate<'a>(
     Ok(found)
 }
 
+fn selected_queue(state: &PalwChainStateV2, transaction: Hash64) -> io::Result<Option<Queue>> {
+    let Some(route) = state.kernel_route_state_v1() else { return Ok(None) };
+    let queue = locate(
+        transaction,
+        state.pending_payout(&palw_model_refund_payout_key_v1(&transaction)).copied(),
+        route.aux.get(&(TABLE, COUNT.to_vec())).map(Vec::as_slice),
+        route
+            .aux
+            .range((TABLE, PREFIX.to_vec())..)
+            .take_while(|((table, k), _)| *table == TABLE && k.starts_with(PREFIX))
+            .map(|((_, k), v)| (k.as_slice(), v.as_slice())),
+    )?;
+    Ok(Some(queue))
+}
+
 pub struct Rows {
     block: Hash64,
     root: Hash64,
@@ -74,18 +91,8 @@ impl Rows {
         if !matches!(order.side, Side::Limit { buy: true, .. } | Side::Replace { buy: true, .. }) {
             return Ok(None);
         }
-        let Some(route) = state.kernel_route_state_v1() else { return Ok(None) };
+        let Some(queue) = selected_queue(state, transaction)? else { return Ok(None) };
         let point = state.last_point().ok_or(InvalidInput)?;
-        let queue = locate(
-            transaction,
-            state.pending_payout(&palw_model_refund_payout_key_v1(&transaction)).copied(),
-            route.aux.get(&(TABLE, COUNT.to_vec())).map(Vec::as_slice),
-            route
-                .aux
-                .range((TABLE, PREFIX.to_vec())..)
-                .take_while(|((table, k), _)| *table == TABLE && k.starts_with(PREFIX))
-                .map(|((_, k), v)| (k.as_slice(), v.as_slice())),
-        )?;
         Ok(Some(Self { block: point.block, root: state.state_root(), blue: point.blue_score, transaction, order, queue }))
     }
 

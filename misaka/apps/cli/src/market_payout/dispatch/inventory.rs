@@ -55,7 +55,7 @@ impl Entry {
 fn legacy(dir: &Path, plan: Plan, [lock, pay]: [Stage; 2]) -> Result<(Entry, RequiredHold, Option<TransactionOutpoint>), CliError> {
     let req = plan.request;
     let request = req.id().map_err(error)?;
-    for suffix in ["route", "lock", "lock-ack", "pay", "pay-ack"] {
+    for suffix in ["route", "lock", "lock-ack", "pay", "pay-ack", "escrow-intent"] {
         let path = dir.join(format!("client-v1-{request}-{suffix}.json"));
         match path.symlink_metadata() {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -117,7 +117,54 @@ pub(in crate::market_payout) fn protect_legacy(dir: &Path, book: &Journal, genes
         "resendAuthorized":false,"paymentConfirmed":null,"externalFulfillment":null}))
 }
 
+// A new escrow hold must be prepared before installing this marker.
+// Existing holds alone cannot authorize a restored pre-handoff journal.
+fn prepare_escrow_at(root: &Path, path: &Path, binding: Hash64, hold: &RequiredHold) -> CliResult {
+    match read::<Hash64>(path, 4096)? {
+        Some(id) if id == binding => {
+            if let Ok(held) = hold.prepare(root, Mode::Held) {
+                // Also finish the directory sync and inventory publication
+                // if the prior process stopped after renaming the hold.
+                return held.commit().map_err(error);
+            }
+            // A crash before commit can leave an abandoned preparation.
+            // Fresh may clean it but cannot acquire any existing held input.
+            hold.prepare(root, Mode::Fresh).and_then(|p| p.commit()).map_err(error)
+        }
+        Some(_) => Err(error("payout escrow intent differs from original lock")),
+        None => {
+            let prepared = hold.prepare(root, Mode::Fresh).map_err(error)?;
+            write_new_json(path, &binding)?;
+            prepared.commit().map_err(error)
+        }
+    }
+}
+
+fn escrow_binding(route: Route, lock: Hash64, original: Hash64) -> Result<Hash64, CliError> {
+    digest(&("payout-escrow-intent-v1", route, lock, original))
+}
+
 impl Guard {
+    pub(in crate::market_payout) fn prepare_escrow(&self, lock: Hash64, original: Hash64) -> CliResult {
+        if !self.check_modern()? || read::<Route>(&self.path("route"), 4096)? != Some(self.route) {
+            return Err(error("missing original payout registration"));
+        }
+        self.original_inputs(true)?;
+        let hold = client_hold(self.plan.request.genesis, &self.dir, "market-payout-escrow", self.route.request,
+            digest(&self.route)?, [TransactionOutpoint::new(lock, 0)])?;
+        prepare_escrow_at(&misaka_input_reservations::root().map_err(error)?, &self.path("escrow-intent"),
+            escrow_binding(self.route, lock, original)?, &hold)
+    }
+
+    pub(super) fn finish_escrow(&self, lock: Hash64, original: Hash64) -> CliResult {
+        let path = self.path("escrow-intent");
+        if read::<Hash64>(&path, 4096)? != Some(escrow_binding(self.route, lock, original)?) {
+            return Err(error("missing original payout escrow intent"));
+        }
+        std::fs::remove_file(path).map_err(error)?;
+        std::fs::File::open(&self.dir).and_then(|f| f.sync_all()).map_err(error)
+    }
+
     fn modern(&self) -> Result<Entry, CliError> {
         Ok(Entry::new(&self.dir, self.route.request, digest(&self.route)?, false))
     }
@@ -136,12 +183,26 @@ impl Guard {
     }
 }
 
+pub(super) fn pending_escrow(dir: &Path, request: Hash64, stages: [Stage; 2], route: Option<Route>) -> Result<bool, CliError> {
+    let pending = read::<Hash64>(&dir.join(format!("client-v1-{request}-escrow-intent.json")), 4096)?;
+    if let Some(binding) = pending {
+        let (Some(route), Stage::Signed { id, hash, .. }) = (route, stages[0]) else {
+            return Err(error("payout escrow intent lacks its signed original"));
+        };
+        if binding != escrow_binding(route, id, hash)? || stages[1] != Stage::Absent {
+            return Err(error("unrelated payout escrow intent"));
+        }
+    }
+    Ok(pending.is_some())
+}
+
 fn holds(dir: &Path, plan: Plan, stages: [Stage; 2], route: Option<Route>, prior: Option<&Entry>)
     -> Result<Vec<RequiredHold>, CliError>
 {
     let req = plan.request;
     let request = req.id().map_err(error)?;
     let seal = legacy_path(dir, request);
+    let pending = pending_escrow(dir, request, stages, route)?;
     let valid = |entry: &Entry| -> CliResult {
         if prior.is_some_and(|old| old != entry) {
             return Err(error("payout catalog disagrees with original journal"));
@@ -169,7 +230,7 @@ fn holds(dir: &Path, plan: Plan, stages: [Stage; 2], route: Option<Route>, prior
     valid(&Entry::new(dir, request, binding, false))?;
     let nonce = digest(&("payout-nonce-v1", req.owner, req.policy, req.nonce))?;
     let mut rows = vec![client_hold(req.genesis, dir, "market-payout", nonce, binding, plan.funding.map(|f| f.point))?];
-    if let Stage::Signed { id, handed_off:true, .. } = stages[0] {
+    if let Stage::Signed { id, handed_off, .. } = stages[0] && (handed_off || pending) {
         rows.push(client_hold(req.genesis, dir, "market-payout-escrow", request, binding, [TransactionOutpoint::new(id, 0)])?);
     }
     Ok(rows)
@@ -244,6 +305,34 @@ pub(crate) fn enrollment_holds(home: &Path, extra: &[PathBuf]) -> Result<Vec<Req
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn payout_escrow_preparation_recovers_only_before_handoff_with_the_same_signed_lock() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("book");
+        let h = Hash64::from_u64_word;
+        let file = temp.path().join(format!("client-v1-{}-escrow-intent.json", h(4)));
+        let hold = RequiredHold { owner:h(1), keys:vec![h(2),h(3)] };
+        let route = Route { version:1, request:h(4), readers:h(5), funding:h(6) };
+        let binding = escrow_binding(route, h(7), h(8)).unwrap();
+        // Interruption after the original intent but before commit.
+        write_new_json(&file, &binding).unwrap();
+        let stages = [Stage::Signed { id:h(7), hash:h(8), handed_off:false }, Stage::Absent];
+        assert!(pending_escrow(temp.path(), route.request, stages, Some(route)).unwrap());
+        assert!(pending_escrow(temp.path(), route.request, stages, None).is_err());
+        assert!(pending_escrow(temp.path(), route.request, [Stage::Absent; 2], Some(route)).is_err());
+        prepare_escrow_at(&root, &file, binding, &hold).unwrap();
+        hold.verify(&root).unwrap();
+        prepare_escrow_at(&root, &file, binding, &hold).unwrap();
+        assert!(prepare_escrow_at(&root, &file, escrow_binding(route, h(7), h(9)).unwrap(), &hold).is_err());
+        std::fs::remove_file(&file).unwrap();
+        assert!(prepare_escrow_at(&root, &file, binding, &hold).is_err());
+        assert!(!file.exists());
+        let other = RequiredHold { owner:h(12), keys:vec![h(3)] };
+        assert!(prepare_escrow_at(&root, &file, h(13), &other).is_err());
+        assert!(!file.exists());
+        hold.verify(&root).unwrap();
+    }
 
     #[test]
     fn either_legacy_witness_prevents_reissuing_a_lost_hold() {

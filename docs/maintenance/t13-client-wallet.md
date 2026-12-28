@@ -83,3 +83,7 @@ Wallet・WASMで追加の orderedActionCheckpoint を従来の照会入口から
 ### 2026-12-28　Codex③　clients59
 
 追加の refundActionCheckpoint をSDK・Wallet・WASMで再読込。同一通番の競合時には保存した注文行と候補列を要求。共有予約への参加時はFalcon手数料入力を確認。[変更順、受入手順と残件](t13-client-indexed-orders.md)。実行検証は未実施。
+
+### 2026-12-28　Codex③　clients60
+
+Wallet・WASMの返金履歴を元取引と公開世代に結合。P2はロック署名後、送出記録の前に預託出力を予約し、提供者への引き渡し履歴は元の受理組に固定する。[変更順、受入手順と残件](t13-client-refund-payments.md)。実行検証は未実施。

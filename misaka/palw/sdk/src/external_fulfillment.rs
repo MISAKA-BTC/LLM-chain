@@ -9,7 +9,7 @@ use kaspa_consensus_core::{
 use std::{
     fs::File,
     io::{self, ErrorKind, Write},
-    os::fd::AsRawFd,
+    os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
     path::Path,
 };
 use tempfile::NamedTempFile;
@@ -33,7 +33,7 @@ enum Observation {
     /// Divergent history, SafetyFault or inconsistent authenticated state.
     Fault,
     /// The previous high-water mark is a protected ancestor in this publication.
-    Protected(ProtectedLock),
+    Protected(ProtectedLock, [Accepted; 2]),
 }
 
 /// Implementations hold a single publication guard across the operation.
@@ -43,7 +43,7 @@ enum Observation {
 trait Relayer {
     fn observe(&mut self, previous: Option<Prefix>, original: Option<Prefix>, request: &Request) -> io::Result<Observation>;
     fn lookup(&mut self, key: Hash64) -> io::Result<Option<Receipt>>;
-    fn deliver_once(&mut self, key: Hash64, request: &Request) -> io::Result<()>;
+    fn deliver_once(&mut self, key: Hash64, request: &Request, claim: &mut dyn FnMut() -> io::Result<()>) -> io::Result<()>;
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -54,7 +54,7 @@ pub enum Status {
     SafetyStop,
 }
 
-#[derive(BorshSerialize, BorshDeserialize)]
+#[derive(PartialEq, BorshSerialize, BorshDeserialize)]
 struct Entry {
     key: Hash64,
     protected_at: Prefix,
@@ -62,13 +62,37 @@ struct Entry {
     receipt: Option<Receipt>,
 }
 
-fn read<T: BorshDeserialize>(path: &Path) -> io::Result<Option<T>> {
-    match File::open(path) {
-        Ok(mut file) => borsh::from_reader(&mut file).map(Some),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
+// Preserve the original Entry wire format. The separate handoff binds
+// both accepted transactions and is created only alongside a new request.
+// Its absence on an older reservation never creates permission to deliver.
+#[derive(Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+enum Phase {
+    Ready,
+    Attempted,
+    Received(Receipt),
+}
+
+#[derive(Clone, Copy, PartialEq, BorshSerialize, BorshDeserialize)]
+struct Handoff {
+    key: Hash64,
+    origin: Prefix,
+    accepted: [Accepted; 2],
+    phase: Phase,
+}
+
+impl Handoff {
+    fn matches(&self, entry: &Entry) -> bool {
+        self.key == entry.key && self.origin == entry.protected_at
+            && self.accepted.iter().all(|a| a.block != Hash64::default() && a.transaction != Hash64::default())
+            && match self.phase {
+                Phase::Received(r) => r.request == self.key && r.external_reference != Hash64::default()
+                    && entry.receipt.is_none_or(|stored| stored == r),
+                _ => entry.receipt.is_none(),
+            }
     }
 }
+
+use evidence::read;
 
 fn save(dir: &File, path: &Path, value: &impl BorshSerialize) -> io::Result<()> {
     let mut tmp = NamedTempFile::new_in(path.parent().ok_or(ErrorKind::InvalidInput)?)?;
@@ -87,7 +111,7 @@ fn run_journal(dir: &Path, request: Request, relayer: &mut impl Relayer) -> io::
 
 fn run_journal_with(dir: &Path, request: Request, relayer: &mut impl Relayer, lookup_only: bool) -> io::Result<Status> {
     let key = request.id()?;
-    let owner = File::open(dir)?;
+    let owner = File::options().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(dir)?;
     // SAFETY: the descriptor is live until this function returns, including
     // across atomic replacement of individual files within this directory.
     if unsafe { libc::flock(owner.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
@@ -100,7 +124,7 @@ fn run_journal_with(dir: &Path, request: Request, relayer: &mut impl Relayer, lo
         save(&owner, &stop, &key)?;
         Ok(Status::SafetyStop)
     };
-    if stop.try_exists()? {
+    if !stop.symlink_metadata().is_err_and(|e| e.kind() == ErrorKind::NotFound) {
         return Ok(Status::SafetyStop);
     }
     let result = (|| -> io::Result<Status> {
@@ -115,7 +139,11 @@ fn run_journal_with(dir: &Path, request: Request, relayer: &mut impl Relayer, lo
             return halt();
         }
         let existing: Option<Entry> = read(&source)?;
-        if existing.is_some() && previous.is_none() {
+        let handoff = dir.join(format!("handoff-v1-{}", request.source));
+        let mut saved = read::<Handoff>(&handoff)?;
+        if existing.is_some() && previous.is_none()
+            || saved.is_some_and(|h| existing.as_ref().is_none_or(|entry| !h.matches(entry)))
+        {
             return halt();
         }
         if (lookup_only && existing.is_none()) || existing.as_ref().is_some_and(|row| row.request != request) {
@@ -130,29 +158,71 @@ fn run_journal_with(dir: &Path, request: Request, relayer: &mut impl Relayer, lo
             return halt();
         }
         let original = existing.as_ref().map(|row| row.protected_at);
-        let lock = match relayer.observe(previous, original, &request)? {
+        let (lock, accepted) = match relayer.observe(previous, original, &request)? {
             Observation::Fault => return halt(),
             Observation::Pending => return Ok(Status::Held),
-            Observation::Protected(lock) if lock.permits(&request) => lock,
-            Observation::Protected(_) => return Ok(Status::Held),
+            Observation::Protected(lock, pair) if lock.permits(&request) => (lock, pair),
+            Observation::Protected(..) => return Ok(Status::Held),
         };
+        if saved.is_some_and(|h| h.accepted != accepted) {
+            return halt();
+        }
+        let fresh = existing.is_none();
         let mut row = existing.unwrap_or(Entry { key, protected_at: lock.prefix, request, receipt: None });
         let mut found = relayer.lookup(key)?;
-        if let Some(receipt) = row.receipt {
-            if found != Some(receipt) {
-                return halt();
-            }
-        } else {
-            if lookup_only && found.is_none() {
+        if found.is_some_and(|r| r.request != key || r.external_reference == Hash64::default()) {
+            return halt();
+        }
+        let prior = match saved.map(|h| h.phase) {
+            Some(Phase::Received(receipt)) => Some(receipt),
+            _ => row.receipt,
+        };
+        if prior.is_some() && found != prior {
+            return halt();
+        }
+        if row.receipt.is_none() {
+            if found.is_none() && (lookup_only || !fresh && saved.is_none_or(|h| h.phase != Phase::Ready)) {
                 return Ok(Status::AwaitingReceipt);
+            }
+            // Retire an unconsumed right at the first durable write when
+            // another replica already delivered this request.
+            if let (Some(proof), Some(receipt)) = (saved.as_mut(), found) {
+                if proof.phase == Phase::Ready {
+                    proof.phase = Phase::Received(receipt);
+                    save(&owner, &handoff, proof)?;
+                }
             }
             if pinned.is_none() {
                 save(&owner, &namespace, &scope)?;
             }
             save(&owner, &frontier, &lock.prefix)?;
-            save(&owner, &source, &row)?;
-            if !lookup_only && found.is_none() {
-                relayer.deliver_once(key, &request)?;
+            if fresh {
+                save(&owner, &source, &row)?;
+                let proof = Handoff { key, origin: row.protected_at, accepted, phase: Phase::Ready };
+                if !proof.matches(&row) {
+                    return halt();
+                }
+                saved = Some(proof);
+                // Never publish an unused right for an existing provider receipt.
+                if found.is_none() {
+                    save(&owner, &handoff, &proof)?;
+                }
+            }
+            if found.is_none() {
+                // Enter the provider only after the ledger successfully
+                // pinned this publication and the journal consumed Ready.
+                let proof = saved.as_mut().ok_or(ErrorKind::InvalidData)?;
+                relayer.deliver_once(key, &request, &mut || {
+                    if proof.phase != Phase::Ready
+                        || read::<Handoff>(&handoff)? != Some(*proof)
+                        || read::<Entry>(&source)?.as_ref() != Some(&row)
+                        || !stop.symlink_metadata().is_err_and(|e| e.kind() == ErrorKind::NotFound)
+                    {
+                        return Err(ErrorKind::InvalidData.into());
+                    }
+                    proof.phase = Phase::Attempted;
+                    save(&owner, &handoff, proof)
+                })?;
                 found = relayer.lookup(key)?;
             }
         }
@@ -161,6 +231,12 @@ fn run_journal_with(dir: &Path, request: Request, relayer: &mut impl Relayer, lo
             return halt();
         }
         if row.receipt.is_none() {
+            // On an interrupted second write the retained reference must
+            // still agree with the authenticated lookup before completion.
+            if let Some(mut proof) = saved && proof.phase != Phase::Received(receipt) {
+                proof.phase = Phase::Received(receipt);
+                save(&owner, &handoff, &proof)?;
+            }
             row.receipt = Some(receipt);
             save(&owner, &source, &row)?;
         }
@@ -188,12 +264,16 @@ mod tests {
             if self.fault || previous.is_some_and(|p| p != self.lock.prefix) || original.is_some_and(|p| p != self.lock.prefix) {
                 return Ok(Observation::Fault);
             }
-            Ok(Observation::Protected(self.lock))
+            let id = Hash64::from_u64_word;
+            Ok(Observation::Protected(self.lock, [
+                Accepted { block:id(21), transaction:id(22) }, Accepted { block:id(23), transaction:id(24) },
+            ]))
         }
         fn lookup(&mut self, _: Hash64) -> io::Result<Option<Receipt>> {
             Ok(self.receipt)
         }
-        fn deliver_once(&mut self, key: Hash64, _: &Request) -> io::Result<()> {
+        fn deliver_once(&mut self, key: Hash64, _: &Request, claim: &mut dyn FnMut() -> io::Result<()>) -> io::Result<()> {
+            claim()?;
             self.sent += 1;
             self.receipt = Some(Receipt { request: key, external_reference: Hash64::from_u64_word(11) });
             Err(ErrorKind::TimedOut.into())
@@ -239,6 +319,9 @@ mod tests {
         let pending=saved(key).unwrap();
         assert_eq!(pending["status"],"awaiting-provider-lookup");
         assert!(pending["recordedReceipt"].is_null());
+        assert_eq!(pending["journalEvidence"]["handoff"], "provider-outcome-unknown");
+        assert_eq!(pending["journalEvidence"]["originalAcceptance"]["source"]["block"], id(21).to_string());
+        assert_eq!(pending["journalEvidence"]["originalAcceptance"]["intent"]["transaction"], id(24).to_string());
         assert_eq!(pending["journalEvidence"]["resumeCondition"], "lookup-original-request");
         assert_eq!(pending["journalEvidence"]["frontier"]["block"], lock.prefix.block.to_string());
         assert!(recorded_delivery(dir.path(), request.genesis, id(70), id(71), key).is_err());
@@ -248,6 +331,7 @@ mod tests {
         }
         let observed=saved(key).unwrap();
         assert_eq!(observed["status"],"receipt-recorded");
+        assert_eq!(observed["journalEvidence"]["handoff"], "receipt-recorded");
         assert_eq!(observed["recordedReceipt"]["externalReference"],id(11).to_string());
         assert!(observed["currentFulfillment"].is_null());
         assert_eq!(observed["journalEvidence"]["resumeCondition"], "recheck-recorded-receipt");

@@ -1,7 +1,7 @@
 //! Read-only finite-series capacity preflight. Every exact demand comes from
 //! the ordinary native P2 booking validator. Future jobs have lower bounds only.
 use super::{error, input_binding, optional_record, JobGuard, MinerInputs, SignedStage};
-use super::super::{assignment::Assignment, miner_series::{QuotedAssignment, SeriesAssignment}};
+use super::super::miner_series::{QuotedAssignment, SeriesAssignment};
 use crate::{wallet, CliError};
 use kaspa_consensus_core::{
     Hash64, palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1,
@@ -387,7 +387,7 @@ impl SeriesCapacity {
                 || job.directory.join("registration.json").try_exists().map_err(error)?) {
                 return Err(error("fresh follow-on quote cannot replace an unresolved or retained signed job"));
             }
-            if let SeriesAssignment::Selected(Assignment::Exact(id)) = job.selector
+            if !job.shared_exec
                 && let Some(miss) = super::super::MinerTicketMiss::read(
                     &super::super::registration_resume::miss_path(&job.directory.join("original.json")))?
             {
@@ -398,8 +398,9 @@ impl SeriesCapacity {
                 }
                 let inputs = super::reload_series(&job.request, &job.miner, job.signers.as_deref(), &job.pins)?;
                 if input_binding(&inputs)? != job.input { return Err(error("finite-series capacity authorization changed")); }
+                let selector = job.selector.resolve(index, &prior)?;
                 let selected = super::super::miner_series::selected_miss::reconcile(
-                    node, view, id, retained.as_ref(), &job.directory, &job.miner, &inputs, &miss,
+                    node, view, selector, resolved, retained.as_ref(), &job.directory, &job.miner, &inputs, &miss,
                 ).await?;
                 if let Some(accounting) = selected {
                     prior.push(retained);
@@ -442,7 +443,12 @@ impl SeriesCapacity {
                     continue;
                 }
             }
-            let saved_registration=job.directory.join("registration.json").try_exists().map_err(error)?;
+            let saved_registration = super::super::registration_resume::sealed_job(
+                &job.directory, self.genesis, resolved, &job.miner, &inputs, job.shared_exec,
+            )?;
+            if signing && saved_registration {
+                return Err(error("fresh follow-on quote cannot replace a sealed registration"));
+            }
             let quote=if let Some((at,quote,_))=current.filter(|(at,_,_)|*at==index) {
                 let _=at; quote.clone()
             } else if saved_registration {

@@ -73,3 +73,7 @@ GPT API は clients51/wallet 担当 review、GPT-6.3 Astra high、合成例1件�
 ### 2026-12-28　Codex③　clients59
 
 Falconの所持確認が完了し手数料署名が未着手の場合に限り、明示的な --continue-funding を追加。既存の --resume で再署名しない。EVM送信観測を保持。[変更順、受入手順と残件](t13-client-indexed-orders.md)。実行検証は未実施。
+
+### 2026-12-28　Codex③　clients60
+
+StudioでFalconの口座と操作IDを接続設定別に保存・再照会。EVMスキップを選択実行と区別。独立復旧・一般旧資産は本体契約に依存。[変更順、受入手順と残件](t13-client-refund-payments.md)。実行検証は未実施。

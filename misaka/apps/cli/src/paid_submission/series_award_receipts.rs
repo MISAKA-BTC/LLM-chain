@@ -14,7 +14,7 @@ use kaspa_consensus_core::{
 use serde_json::{Value, json};
 use kaspa_rpc_core::{RpcBlock, api::rpc::RpcApi};
 use misaka_palw_sdk::state_carriage_rpc::read_with_transport_retry;
-use std::{collections::HashSet, os::unix::fs::MetadataExt, path::Path};
+use std::{collections::HashSet, path::Path};
 
 #[path = "series_award_receipts/original.rs"]
 pub(super) mod original;
@@ -212,13 +212,13 @@ mod tests {
         let output = root.path().join("registration.json");
         let stage = json!({"genesis":h(1),"pinned_block":h(2),"source_parent":h(3),"transactions":[]});
         std::fs::write(&journal, serde_json::to_vec(&stage).unwrap()).unwrap();
-        assert!(read_registration(&journal, &output).is_err());
+        assert_eq!(read_registration(&journal, &output).unwrap().source(), "retainedJournal");
         assert!(!output.exists());
         std::fs::copy(&journal, &output).unwrap();
         assert!(read_registration(&journal, &output).is_err());
         std::fs::remove_file(&output).unwrap();
         std::fs::hard_link(&journal, &output).unwrap();
-        assert!(read_registration(&journal, &output).is_ok());
+        assert_eq!(read_registration(&journal, &output).unwrap().source(), "outbox");
     }
 
     #[test]
@@ -295,13 +295,8 @@ impl Seen {
 
 // The miner publishes registration.json as a hard link. Never call restore()
 // during inspection: a missing link must remain missing.
-pub(super) fn read_registration(journal: &Path, output: &Path) -> Result<SignedStage, CliError> {
-    let expected = journal.symlink_metadata().map_err(error)?;
-    let actual = output.symlink_metadata().map_err(error)?;
-    if !expected.is_file() || !actual.is_file() || (expected.dev(), expected.ino()) != (actual.dev(), actual.ino()) {
-        return Err(error("reward registration does not belong to this miner authorization"));
-    }
-    signing_journal::read(journal, 64 << 20)?.ok_or_else(|| error("missing reward registration journal"))
+pub(super) fn read_registration(journal: &Path, output: &Path) -> Result<registration_resume::RegistrationRecord, CliError> {
+    registration_resume::inspect(journal, output)?.ok_or_else(|| error("missing retained reward registration"))
 }
 
 fn missing_status(miss: bool, expired: bool, archive_pending: bool) -> Result<&'static str, CliError> {
@@ -399,22 +394,20 @@ pub(super) async fn inspect(
             Err(e) => return Err(error(e)),
         };
         let registration = directory.join("registration.json");
-        // Without a registration identity we cannot attribute a retained
-        // slot outcome to this authorization. Keep unstarted jobs observable.
-        if !present && (!registration.try_exists().map_err(error)? || authority.is_none()) {
-            let selected = if pin.is_some() {
-                let selector = authorization.assignment.resolve(index, &prior)?;
-                Some(retained_assignment(&view.state, series.genesis, selector, &directory.join("registration.json"), pin.as_ref())?.1)
-            } else { None };
-            let status = missing_status(miss, expired, archive.is_some())?;
-            jobs.push(json!({"index":index,"selector":authorization.assignment,"status":status,"assignmentReconciled":selected}));
-            prior.push(pin);
-            continue;
-        }
-        let saved = authority.as_ref().ok_or_else(|| error("paid Original lacks its miner series authority"))?;
-        let selector = authorization.assignment.resolve(index, &prior)?;
-        let (assignment,selected) = retained_assignment(&view.state, series.genesis, selector, &registration, pin.as_ref())?;
+        let selector = authorization.assignment.retained_selector(index, &prior, series.genesis, &registration,
+            present || pin.is_some() || registration.try_exists().map_err(error)?)?;
+        let local = selector.map(|id| retained_assignment(&view.state, series.genesis, id, &registration, pin.as_ref())).transpose()?;
+        let reconciled = pin.as_ref().and_then(|_| local.map(|(_, selected)| selected));
         prior.push(pin);
+        let unstarted = || -> Result<Value, CliError> {
+            if present { return Err(error("paid Original lacks its retained miner registration")); }
+            let status = missing_status(miss, expired, archive.is_some())?;
+            Ok(json!({"index":index,"selector":authorization.assignment,"status":status,"assignmentReconciled":reconciled}))
+        };
+        let (Some(saved), Some(selector), Some((assignment, selected))) = (&authority, selector, local) else {
+            jobs.push(unstarted()?);
+            continue;
+        };
         let miner = base.join(&authorization.mine_request);
         let signers = authorization.panel_signers.as_ref().map(|p| base.join(p));
         // Parse the public requests only. Do not inspect funding, open keys or
@@ -425,7 +418,13 @@ pub(super) async fn inspect(
         }
         let journal = registration_resume::journal_path(&registration, series.genesis, assignment, &miner,
             &inputs.registration_bytes, &inputs.miner_bytes, inputs.signer_bytes.as_deref(), authorization.shared_exec)?;
-        let signed = read_registration(&journal, &registration)?;
+        let Some(record) = registration_resume::inspect(&journal, &registration)? else {
+            jobs.push(unstarted()?);
+            continue;
+        };
+        let registration_source = record.source();
+        let linked = record.linked;
+        let signed = record.stage;
         let group = signed.transactions.into_iter().map(Transaction::try_from).collect::<Result<Vec<_>, _>>().map_err(error)?;
         let mut closes = group.iter().filter(|tx| tx.payload.starts_with(EXEC_CLOSE_CARRIER_TAG));
         let tx = closes.next().ok_or_else(|| error("missing reward EXEC registration"))?;
@@ -456,12 +455,9 @@ pub(super) async fn inspect(
                         proposed.closure.round.deadline_exclusive_daa, selected, prepared)?
                 } else { None };
                 let mut row = json!({"index":index,"selector":authorization.assignment,"status":status,
-                    "assignmentReconciled":selected,"originalSource":null,"outcomeMatched":outcome_matched});
-                if let Some(wait) = recovery {
-                    row["assignment"] = json!(assignment);
-                    row["registrationTxHash"] = json!(registration_tx);
-                    row["registrationRecovery"] = wait;
-                }
+                    "assignmentReconciled":selected,"originalSource":null,"outcomeMatched":outcome_matched,
+                    "assignment":assignment,"registrationTxHash":registration_tx,"registrationSource":registration_source});
+                if let Some(wait) = recovery { row["registrationRecovery"] = wait; }
                 jobs.push(row);
                 continue;
             }
@@ -499,7 +495,7 @@ pub(super) async fn inspect(
         if job.slot != inputs.miner.slot() { return Err(error("reward Original uses another authorized slot")); }
         if attempt.close != job.close { return Err(error("reward Original belongs to another certified EXEC")); }
         let slot_attempt = registration_resume::CertifiedAttempt { registration_tx: slot_id, ..attempt };
-        if expected_peer.is_some() {
+        if expected_peer.is_some() || !linked {
             attempt.require_recorded(&registration)?;
             slot_attempt.require_recorded(&registration)?;
         } else {
@@ -510,7 +506,8 @@ pub(super) async fn inspect(
             "assignmentReconciled":selected,"containerAttempt":faster_hex::hex_string(&job.attempt),
             "originalSha256":digest,"originalSource":source,"outcomeMatched":outcome_matched,
             "claim":job.claim,"reservation":job.reservation,"close":job.close,
-            "slot":job.slot,"registrationTxHash":registration_tx,"certificate":attempt.certificate,"expiryRecorded":expired});
+            "slot":job.slot,"registrationTxHash":registration_tx,"registrationSource":registration_source,
+            "certificate":attempt.certificate,"expiryRecorded":expired});
         let Some((original, _)) = view.state.qf1_original_receipt(job.claim).filter(|_| selected) else {
             if let Some(review) = &mut review { review.defer_source(&view.state, job.claim)?; }
             observation["status"] = json!("awaitingOriginal");

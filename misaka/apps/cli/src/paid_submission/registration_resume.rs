@@ -52,7 +52,66 @@ pub(super) fn journal_path(
     Ok(directory(output).join(format!(".palw-registration-{}.json", digest.finalize().to_hex())))
 }
 
+pub(super) struct RegistrationRecord {
+    pub(super) stage: SignedStage,
+    pub(super) linked: bool,
+    file: File,
+    length: u64,
+}
+
+impl RegistrationRecord {
+    pub(super) fn source(&self) -> &'static str {
+        if self.linked { "outbox" } else { "retainedJournal" }
+    }
+
+    /// Called by the owner of the worker lease after validating the stage.
+    pub(super) fn publish(&self, journal: &Path, output: &Path) -> CliResult {
+        let expected = self.file.metadata().map_err(error)?;
+        if expected.len() != self.length || !same_record(&expected, &journal.symlink_metadata().map_err(error)?) {
+            return Err(error("registration journal changed before publication"));
+        }
+        match fs::hard_link(journal, output) {
+            Ok(()) => (),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => (),
+            Err(e) => return Err(error(e)),
+        }
+        if !same_record(&expected, &output.symlink_metadata().map_err(error)?) {
+            return Err(error("registration output belongs to a different authorization"));
+        }
+        File::open(directory(output)).and_then(|dir| dir.sync_all()).map_err(error)
+    }
+}
+
+fn same_record(expected: &fs::Metadata, actual: &fs::Metadata) -> bool {
+    actual.is_file() && (actual.dev(), actual.ino(), actual.len()) == (expected.dev(), expected.ino(), expected.len())
+}
+
+/// A sealed registration is already a signed job even if a crash preceded
+/// its public hard link. The signing worker alone may restore that link.
+pub(super) fn sealed_job(
+    directory: &Path, genesis: Hash64, assignment: Option<Hash64>, miner: &Path, inputs: &super::MinerInputs, shared: bool,
+) -> Result<bool, CliError> {
+    let output = directory.join("registration.json");
+    let Some(assignment) = assignment else {
+        check_new_miner_output(&output)?;
+        return Ok(false);
+    };
+    let journal = journal_path(&output, genesis, assignment, miner, &inputs.registration_bytes,
+        &inputs.miner_bytes, inputs.signer_bytes.as_deref(), shared)?;
+    let Some(record) = inspect(&journal, &output)? else { return Ok(false) };
+    if record.stage.genesis != genesis { return Err(error("sealed job belongs to another network")); }
+    Ok(true)
+}
+
 pub(super) fn restore(journal: &Path, output: &Path) -> Result<Option<SignedStage>, CliError> {
+    let Some(record) = inspect(journal, output)? else { return Ok(None) };
+    record.publish(journal, output)?;
+    Ok(Some(record.stage))
+}
+
+/// The caller derives journal from the exact reviewed request and assignment.
+/// A read-only follower never publishes, searches for, or replaces this link.
+pub(super) fn inspect(journal: &Path, output: &Path) -> Result<Option<RegistrationRecord>, CliError> {
     let file = match fs::OpenOptions::new().read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(journal)
     {
@@ -69,20 +128,19 @@ pub(super) fn restore(journal: &Path, output: &Path) -> Result<Option<SignedStag
         return Err(error("registration journal is not a bounded regular file"));
     }
     let mut bytes = Vec::new();
-    file.take(LIMIT + 1).read_to_end(&mut bytes).map_err(error)?;
+    (&file).take(LIMIT + 1).read_to_end(&mut bytes).map_err(error)?;
     if bytes.len() as u64 > LIMIT { return Err(error("registration journal exceeds its bound")); }
     let stage = serde_json::from_slice(&bytes).map_err(error)?;
-    match fs::hard_link(journal, output) {
-        Ok(()) => (),
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => (),
+    if bytes.len() as u64 != expected.len() || !same_record(&expected, &journal.symlink_metadata().map_err(error)?) {
+        return Err(error("registration journal changed during inspection"));
+    }
+    let linked = match output.symlink_metadata() {
+        Ok(actual) if same_record(&expected, &actual) => true,
+        Ok(_) => return Err(error("registration output belongs to a different authorization")),
+        Err(e) if e.kind() == ErrorKind::NotFound => false,
         Err(e) => return Err(error(e)),
-    }
-    let actual = fs::symlink_metadata(output).map_err(error)?;
-    if !actual.is_file() || (actual.dev(), actual.ino()) != (expected.dev(), expected.ino()) {
-        return Err(error("registration output belongs to a different authorization"));
-    }
-    File::open(directory(output)).and_then(|dir| dir.sync_all()).map_err(error)?;
-    Ok(Some(stage))
+    };
+    Ok(Some(RegistrationRecord { stage, linked, file, length: expected.len() }))
 }
 
 #[derive(Serialize, Deserialize, Eq, PartialEq)]
@@ -621,6 +679,42 @@ pub(super) fn ensure_unattempted(registration: &Path, genesis: Hash64, signed_tx
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registration_inspection_never_publishes_or_accepts_an_unrelated_copy() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let journal = root.path().join("authorized.json");
+        let output = root.path().join("registration.json");
+        let h = Hash64::from_u64_word;
+        let bytes = serde_json::json!({"genesis":h(1),"pinned_block":h(2),"source_parent":h(3),"transactions":[]}).to_string();
+        std::fs::write(root.path().join("another.json"), &bytes).unwrap();
+        assert!(inspect(&journal, &output).unwrap().is_none());
+        std::fs::write(&journal, b"partial").unwrap();
+        assert!(inspect(&journal, &output).is_err());
+        std::fs::write(&journal, &bytes).unwrap();
+        let retained = inspect(&journal, &output).unwrap().unwrap();
+        assert_eq!(retained.source(), "retainedJournal");
+        assert_eq!(retained.stage.pinned_block, h(2));
+        assert!(!output.exists());
+        let moved = root.path().join("renamed.json");
+        std::fs::rename(&journal, &moved).unwrap();
+        std::fs::copy(&moved, &journal).unwrap();
+        assert!(retained.publish(&journal, &output).is_err());
+        assert!(!output.exists());
+        symlink(&journal, &output).unwrap();
+        assert!(inspect(&journal, &output).is_err());
+        std::fs::remove_file(&output).unwrap();
+        std::fs::copy(&journal, &output).unwrap();
+        assert!(inspect(&journal, &output).is_err());
+        assert!(restore(&journal, &output).is_err());
+        std::fs::remove_file(&output).unwrap();
+        restore(&journal, &output).unwrap().unwrap();
+        assert_eq!(inspect(&journal, &output).unwrap().unwrap().source(), "outbox");
+        std::fs::remove_file(&journal).unwrap();
+        assert!(inspect(&journal, &output).is_err());
+        assert_eq!(std::fs::read_to_string(&output).unwrap(), bytes);
+    }
 
     #[test]
     fn signed_registration_watch_is_read_only_across_submission_and_reselection() {

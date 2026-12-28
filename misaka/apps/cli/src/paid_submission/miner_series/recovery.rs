@@ -11,25 +11,31 @@ pub(super) fn recover(
     directory: &Path, genesis: Hash64, selector: Assignment, miner: &Path, inputs: &MinerInputs, visible: bool,
 ) -> CliResult {
     let registration = directory.join("registration.json");
+    let pin = JobGuard::recorded_assignment(directory, genesis)?;
     let assignment = match selector {
-        Assignment::Exact(id) => id,
-        Assignment::Successor { .. } => match selector.recorded_successor(genesis, &registration)? {
-            Some(assignment) => assignment,
-            None if !visible => return Ok(()), // expiry before the first binding
+        Assignment::Exact(id) => {
+            if pin.as_ref().is_some_and(|pin| pin.assignment != id) {
+                return Err(error("saved miner assignment differs from its result directory"));
+            }
+            id
+        }
+        Assignment::Successor { .. } => match selector.recorded_identity(genesis, &registration)? {
+            Some((id, authority)) => {
+                if let Some(pin) = &pin { super::check_assignment_pin(pin, id, Some(authority))?; }
+                id
+            }
+            None if !visible && pin.is_none() => return Ok(()),
             None => return Err(error("saved miner result lacks its original successor binding")),
         },
     };
-    if JobGuard::recorded_assignment(directory, genesis)?.is_some_and(|pin| pin.assignment != assignment) {
-        return Err(error("saved miner assignment differs from its result directory"));
-    }
     let journal = registration_resume::journal_path(&registration, genesis, assignment, miner,
         &inputs.registration_bytes, &inputs.miner_bytes, inputs.signer_bytes.as_deref(), inputs.route.shared())?;
-    let Some(stage) = original_stage(&journal, &registration, visible)? else { return Ok(()) };
-    if stage.genesis != genesis {
+    let Some(record) = original_stage(&journal, &registration, visible)? else { return Ok(()) };
+    if record.stage.genesis != genesis {
         return Err(error("retained miner registration belongs to another genesis"));
     }
-    let mut carriers = stage.transactions.into_iter().filter(|tx| tx.payload.starts_with(EXEC_CLOSE_CARRIER_TAG));
-    let tx = Transaction::try_from(carriers.next().ok_or_else(|| error("missing retained EXEC carrier"))?).map_err(error)?;
+    let mut carriers = record.stage.transactions.iter().filter(|tx| tx.payload.starts_with(EXEC_CLOSE_CARRIER_TAG));
+    let tx = Transaction::try_from(carriers.next().ok_or_else(|| error("missing retained EXEC carrier"))?.clone()).map_err(error)?;
     if carriers.next().is_some() {
         return Err(error("ambiguous retained EXEC carriers"));
     }
@@ -39,13 +45,16 @@ pub(super) fn recover(
         .map_err(|why| error(format!("invalid retained EXEC registration: {why:?}")))?;
     let slot = inputs.miner.slot();
     let slot_id = registration_resume::slot_attempt_id(&close, slot)?;
-    export(&registration, &directory.join("original.json"), genesis, hash(&tx), slot_id, slot)
+    let signed_tx = hash(&tx);
+    registration_resume::check_outcome_guards(&registration, genesis, signed_tx, slot_id, slot)?;
+    if !record.linked { record.publish(&journal, &registration)?; }
+    export(&registration, &directory.join("original.json"), genesis, signed_tx, slot_id, slot)
 }
 
 fn original_stage(journal: &Path, registration: &Path, required: bool)
-    -> Result<Option<crate::paid_submission::SignedStage>, crate::CliError>
+    -> Result<Option<registration_resume::RegistrationRecord>, crate::CliError>
 {
-    let stage = registration_resume::restore(journal, registration)?;
+    let stage = registration_resume::inspect(journal, registration)?;
     if required && stage.is_none() {
         return Err(error("retained miner result has no signed registration"));
     }
@@ -85,7 +94,10 @@ mod tests {
         let h = Hash64::from_u64_word;
         let stage = serde_json::json!({"genesis":h(1),"pinned_block":h(2),"source_parent":h(3),"transactions":[]});
         fs::write(&journal, serde_json::to_vec(&stage).unwrap()).unwrap();
-        assert_eq!(original_stage(&journal, &public, false).unwrap().unwrap().genesis, h(1));
+        let record = original_stage(&journal, &public, false).unwrap().unwrap();
+        assert_eq!(record.stage.genesis, h(1));
+        assert!(!public.exists());
+        record.publish(&journal, &public).unwrap();
         assert_eq!(fs::metadata(&public).unwrap().ino(), fs::metadata(&journal).unwrap().ino());
         fs::remove_file(&public).unwrap();
         fs::copy(&journal, &public).unwrap();

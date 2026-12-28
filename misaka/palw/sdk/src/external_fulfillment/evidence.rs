@@ -1,7 +1,7 @@
 //! Offline inspection of the operator's retained delivery journal. A recorded
 //! provider receipt is historical evidence. Only reconcile_delivery() may
 //! attest that the publication and provider still agree.
-use super::{Entry, Prefix};
+use super::{Entry, Handoff, Phase, Prefix};
 use borsh::BorshDeserialize;
 use kaspa_consensus_core::Hash64;
 use serde_json::{Value, json};
@@ -19,7 +19,7 @@ fn invalid() -> io::Error {
     io::Error::new(ErrorKind::InvalidData, "delivery evidence does not match the requested reservation")
 }
 
-fn read<T: BorshDeserialize>(path: &Path) -> io::Result<Option<T>> {
+pub(super) fn read<T: BorshDeserialize>(path: &Path) -> io::Result<Option<T>> {
     let file = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         other => other?,
@@ -58,9 +58,12 @@ pub fn recorded_delivery(dir: &Path, genesis: Hash64, policy: Hash64, source: Ha
     let mut doc = json!({"kind":"recorded-external-delivery-v1","readOnly":true,"resendAuthorized":false,
         "genesis":genesis,"policy":policy,"source":source,"request":request,"safetyStop":stop.is_some(),
         "status":if stop.is_some(){"safety-stop"}else{"unobserved"},"recordedReceipt":null,"currentFulfillment":null,
-        "journalEvidence":{"stopRequest":stop,"frontier":frontier.map(|p|json!({"block":p.block,"root":p.root})),
+        "journalEvidence":{"stopRequest":stop,"originalAcceptance":null,"handoff":null,"frontier":frontier.map(|p|json!({"block":p.block,"root":p.root})),
             "resumeCondition":if stop.is_some(){"reconcile-safety-stop"}else{"restore-original-reservation"}}});
-    let Some(entry) = read::<Entry>(&dir.join(format!("source-{source}")))? else { return Ok(doc) };
+    let saved = read::<Handoff>(&dir.join(format!("handoff-v1-{source}")))?;
+    let Some(entry) = read::<Entry>(&dir.join(format!("source-{source}")))? else {
+        return if saved.is_some() { Err(invalid()) } else { Ok(doc) };
+    };
     let req = entry.request;
     let protected = frontier.ok_or_else(invalid)?;
     if req.id()? != request
@@ -75,16 +78,32 @@ pub fn recorded_delivery(dir: &Path, genesis: Hash64, policy: Hash64, source: Ha
     {
         return Err(invalid());
     }
+    let mut receipt = entry.receipt;
+    if let Some(h) = saved {
+        if !h.matches(&entry) {
+            return Err(invalid());
+        }
+        let [funding, intent] = h.accepted;
+        doc["journalEvidence"]["originalAcceptance"] = json!({
+            "source":{"block":funding.block,"transaction":funding.transaction},
+            "intent":{"block":intent.block,"transaction":intent.transaction},
+        });
+        doc["journalEvidence"]["handoff"] = json!(match h.phase {
+            Phase::Ready => "before-provider",
+            Phase::Attempted => "provider-outcome-unknown",
+            Phase::Received(r) => { receipt = Some(r); "receipt-recorded" }
+        });
+    }
     doc["reservation"] = json!({"network":req.network,"owner":req.owner,"destination":req.destination,"asset":req.asset,
         "amount":req.amount.to_string(),"nonce":req.nonce.to_string(),"protectedBlock":entry.protected_at.block,"protectedRoot":entry.protected_at.root});
-    doc["recordedReceipt"] = json!(entry.receipt.map(|r| json!({"request":r.request,"externalReference":r.external_reference})));
+    doc["recordedReceipt"] = json!(receipt.map(|r| json!({"request":r.request,"externalReference":r.external_reference})));
     if stop.is_none() {
-        doc["journalEvidence"]["resumeCondition"] = json!(if entry.receipt.is_some() {
+        doc["journalEvidence"]["resumeCondition"] = json!(if receipt.is_some() {
             "recheck-recorded-receipt"
         } else {
             "lookup-original-request"
         });
-        doc["status"] = json!(if entry.receipt.is_some() { "receipt-recorded" } else { "awaiting-provider-lookup" });
+        doc["status"] = json!(if receipt.is_some() { "receipt-recorded" } else { "awaiting-provider-lookup" });
     }
     Ok(doc)
 }

@@ -109,7 +109,7 @@ impl Guard {
         )
     }
 
-    fn escrow(&self, lock: Hash64, restoring: bool) -> CliResult {
+    fn escrow(&self, lock: Hash64) -> CliResult {
         client_grant(
             self.plan.request.genesis,
             &self.dir,
@@ -117,7 +117,7 @@ impl Guard {
             self.route.request,
             digest(&self.route)?,
             [TransactionOutpoint::new(lock, 0)],
-            restoring,
+            true,
         )
     }
 
@@ -145,7 +145,7 @@ impl Guard {
             if shot.transaction != id || !shot.matches(self.route, false, stages[0]) {
                 return Err(error("payout does not spend the original protected lock"));
             }
-            self.escrow(id, true)?;
+            self.escrow(id)?;
         }
         Ok(())
     }
@@ -174,10 +174,11 @@ impl Guard {
             if point.index != 0 {
                 return Err(error("wrong escrow output"));
             }
-            self.escrow(point.transaction_id, true)?;
+            self.escrow(point.transaction_id)?;
         } else {
-            // No lock can leave the process before its output zero is held.
-            self.escrow(tx.id(), false)?;
+            // The SDK may only hand us a lock after its escrow was held.
+            self.escrow(tx.id())?;
+            self.finish_escrow(tx.id(), shot.original)?;
         }
         write_new_json(&self.path(if payout { "pay" } else { "lock" }), &shot)?;
         Ok(shot)
@@ -258,8 +259,9 @@ fn transport(dir: &Path, plan: &Plan, [lock, pay]: [Stage; 2], expected: Option<
         };
         Ok(json!({"state":state,"transaction":tx,"original":hash,"dispatch":shot,"resendAuthorized":false}))
     };
+    let pending = inventory::pending_escrow(&dir, request, [lock, pay], route)?;
     let reservations = inventory::observation(&dir, *plan, [lock, pay], route)?;
-    Ok(json!({"version":1,"sameRoute":route.zip(expected).map(|(r,e)|r==e),"lock":stage(false,lock)?,
+    Ok(json!({"version":1,"escrowPreparationPending":pending,"sameRoute":route.zip(expected).map(|(r,e)|r==e),"lock":stage(false,lock)?,
         "payout":stage(true,pay)?,"reservations":reservations}))
 }
 

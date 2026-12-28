@@ -354,6 +354,40 @@ fn moved_funding_can_only_rebind_acceptance_before_the_first_intent() {
 }
 
 #[test]
+fn payout_escrow_failure_retains_signed_lock_for_first_handoff_only() {
+    let (mut policy, mut plan, prefix) = fixture();
+    let owner = ValidatorKey::from_seed([17; 32]);
+    policy.owner = kaspa_hashes::blake2b_512_address_payload(owner.public_key());
+    plan.request.owner = policy.owner;
+    plan.request.policy = policy.id();
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("vault");
+    Journal::initialize(&dir, policy).unwrap();
+    let params = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12));
+    let coin = UtxoEntry::new(policy.max_amount, p2pkh_mldsa87_spk(&policy.owner.as_bytes()), 1, false);
+    let intent = Envelope::prepare(&params, &policy, &plan, prefix, None, [coin.clone(), coin]).unwrap();
+    let mut journal = Journal::open(&dir, policy, plan, 100).unwrap();
+    let mut original = None;
+    assert!(journal.dispatch_with_escrow(intent.clone(), None, &owner, 110, |id, hash| {
+        original = Some((id,hash));
+        Err(io::ErrorKind::WouldBlock.into())
+    }).is_err());
+    drop(journal);
+    let mut journal = Journal::existing(&dir, policy, plan.request.id().unwrap()).unwrap();
+    let (id,hash) = original.unwrap();
+    assert_eq!(journal.stages().unwrap(), [Stage::Signed { id, hash, handed_off:false }, Stage::Absent]);
+    let action = journal.dispatch_with_escrow(intent.clone(), None, &owner, 120, |tx, signed| {
+        assert_eq!((tx,signed), (id,hash));
+        Ok(())
+    }).unwrap();
+    let Action::Submit(tx) = action else { panic!("missing first handoff") };
+    assert_eq!(kaspa_consensus_core::hashing::tx::hash(&tx), hash);
+    drop(journal);
+    let mut journal = Journal::existing(&dir, policy, plan.request.id().unwrap()).unwrap();
+    assert!(matches!(journal.dispatch_with_escrow(intent, None, &owner, 130, |_,_| panic!("repeat handoff")).unwrap(), Action::Held));
+}
+
+#[test]
 fn spent_recipient_requires_protected_acceptance_and_exact_durable_dispatches() {
     use kaspa_consensus_core::market_external_v2::Payment;
     let h = Hash64::from_u64_word;
