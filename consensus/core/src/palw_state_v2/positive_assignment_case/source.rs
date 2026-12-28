@@ -97,9 +97,16 @@ pub(super) struct CheckedAssignedSourceResponseV2 {
 }
 
 impl CheckedAssignedSourceResponseV2 {
-    fn matches_selected(&self, r: &ServiceReceiptRow, debit: Option<(crate::tx::TransactionOutpoint, u64)>) -> bool {
+    fn matches_selected(
+        &self,
+        original: &ServiceReceiptRow,
+        r: &ServiceReceiptRow,
+        debit: Option<(crate::tx::TransactionOutpoint, u64)>,
+    ) -> bool {
         let fee = &self.fee;
-        fee.receipt_key == NativeRowBody::ServiceReceipt(*r).key()
+        original.settlement.is_none()
+            && *original == (ServiceReceiptRow { settlement: None, ..*r })
+            && fee.receipt_key == (NativeRowKey::ServiceReceipt { case: r.case, kind: r.kind, source: r.source, unit: r.unit })
             && fee.result == r.result
             && fee.provider == r.provider
             && fee.accepted_response == r.response
@@ -135,7 +142,8 @@ impl NativeAssignedCourtV2 {
         let wrong = PositiveRowErrorV2::InconsistentLinks;
         visit_assigned_sources_v2(&route.aux, &u, principal(&a.worker_key), |r, debit| {
             let accepted = self.source_responses.get(&r.response.digest).ok_or(wrong)?;
-            if !accepted.matches_selected(r, debit)
+            let original = self.source_ledger.as_ref().and_then(|ledger| ledger.receipt(r.kind, r.source, r.unit)).ok_or(wrong)?;
+            if !accepted.matches_selected(original, r, debit)
                 || accepted.fee.schedule != rooted.funding.basis.schedule
                 || accepted.fee.funding_scope != rooted.funding.consent.scope
             {
@@ -153,6 +161,9 @@ impl NativeAssignedCourtV2 {
         })?;
         // Each selected receipt key maps to exactly one checked first
         // response. The native map cannot contain the same key twice.
+        if count < self.source_responses.len() {
+            return Err(missing());
+        }
         if count != self.source_responses.len() || paid != self.settled_source_fee {
             return Err(refuse("selected Case source totals differ from replay"));
         }
@@ -1157,23 +1168,24 @@ mod selected_source_tests {
             payment: Some((event(9), input)),
         };
         let point = crate::palw_positive_assignment_funds_v2::native_assignment_outpoint_v2(input);
+        let unpaid = ServiceReceiptRow { settlement: None, ..r };
         let paid = Some((point, 9));
-        assert!(checked.matches_selected(&r, paid));
+        assert!(checked.matches_selected(&unpaid, &r, paid));
         for other in [
             ServiceReceiptRow { unit: 1, ..r },
+            ServiceReceiptRow { additional_work: 15, ..r },
             ServiceReceiptRow { duty: event(5), ..r },
             ServiceReceiptRow { response: event(8), ..r },
             ServiceReceiptRow { settlement: Some(event(10)), ..r },
             ServiceReceiptRow { provider: PrincipalId(Digest([11; 64])), ..r },
         ] {
-            assert!(!checked.matches_selected(&other, paid));
+            assert!(!checked.matches_selected(&unpaid, &other, paid));
         }
-        assert!(!checked.matches_selected(&r, Some((point, 8))));
-        assert!(!checked.matches_selected(&r, Some((crate::tx::TransactionOutpoint { index: 0, ..point }, 9))));
-        let unpaid = ServiceReceiptRow { settlement: None, ..r };
-        assert!(!checked.matches_selected(&unpaid, None));
+        assert!(!checked.matches_selected(&unpaid, &r, Some((point, 8))));
+        assert!(!checked.matches_selected(&unpaid, &r, Some((crate::tx::TransactionOutpoint { index: 0, ..point }, 9))));
+        assert!(!checked.matches_selected(&unpaid, &unpaid, None));
         checked.payment = None;
-        assert!(checked.matches_selected(&unpaid, None));
-        assert!(!checked.matches_selected(&r, paid));
+        assert!(checked.matches_selected(&unpaid, &unpaid, None));
+        assert!(!checked.matches_selected(&unpaid, &r, paid));
     }
 }
