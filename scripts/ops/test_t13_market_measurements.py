@@ -1,0 +1,248 @@
+"""Synthetic accounting fixtures only. No node, wall clock or observed measurements."""
+import copy
+import json
+import unittest
+
+import t13_market_measurements as market
+
+
+def encode(obj):
+    return json.dumps(obj, sort_keys=True, separators=(",", ":")).encode()
+
+
+def sha(label):
+    return market.digest(label.encode())
+
+
+def fixture():
+    standard = dict(cpu="fixture", storage="fixture", dbSha256=sha("db"), ramBytes=1 << 30,
+                    diskBytes=1 << 35, ioBytesPerSecond=1 << 30, peerLimit=2, serviceLimit=2)
+    conditions = {}
+    for label in sorted(market.REQUIRED):
+        axis, target = market.PROBES.get(label, (None, None))
+        blocks = target if axis == "max_blocks" else market.AXES["max_blocks"]
+        spec = dict(historySha256=sha("history"+label), workloadSha256=sha("load"+label),
+                    counts=dict(admit=1, cancel=1, clear=1, palw=2), historyBlocks=blocks, historySeconds=blocks,
+                    openedDaa=7, palwWorkUnits=10, palwDeadlinesNs=[20, 10], fulfilments=["payment-1"])
+        if label == "simultaneousPeak":
+            spec.update(capacityAnalysisSha256=sha("attainable"), simultaneous=market.AXES.copy())
+        conditions[label] = spec
+    return dict(profile=market.PROFILE, genesisContract=True, bps=1, activationDaa=7, limits=market.LIMITS.copy(),
+                network="fixture", session="one", genesis="fixture", version="fixture", candidateSha256=sha("build"),
+                methodSha256=sha("method"), contractSha256=sha("contract"), standardSha256=market.digest(encode(standard)),
+                standard=standard, hosts=["h1", "h2", "h3", "h4"], repeats=3, palwLossPpm=0, conditions=conditions,
+                thresholds=dict(p95Ns=250*market.NS, p99Ns=500*market.NS, dbP95Ns=250*market.NS,
+                                dbP99Ns=500*market.NS, cpuNs=100, rssBytes=1 << 29, verifications=100, dbWriteBytes=100))
+
+
+def measurement(plan, pinned, label="max_blocks/86400", host="h1", temperature="cold", repeat=1):
+    spec = plan["conditions"][label]
+    identity = dict(host=host, condition=label, temperature=temperature, repeat=repeat, session=plan["session"])
+    row = dict(**identity, planSha256=pinned, arms={})
+    axis, target = market.PROBES.get(label, (None, None))
+    peak = market.AXES.copy()
+    if axis in peak:
+        peak[axis] = min(peak[axis], target)
+    peak["max_cash_flows"] = min(peak["max_cash_flows"], peak["max_orders"])
+    offered = peak.copy()
+    if axis in offered:
+        offered[axis] = target
+    for arm in market.ARMS:
+        data = dict(**identity, arm=arm, traceSha256=market.digest(encode([identity, arm])),
+                    standardSha256=plan["standardSha256"], methodSha256=plan["methodSha256"],
+                    contractSha256=plan["contractSha256"], candidateSha256=plan["candidateSha256"],
+                    workloadSha256=spec["workloadSha256"], metrics=dict(cpuNs=100, rssBytes=1 << 28,
+                    verifications=2, dbWriteBytes=100), palw=dict(workUnits=10, elapsedNs=100, latenciesNs=[20, 10]))
+        row["arms"][arm] = data
+        if arm == "solo":
+            continue
+        roots = dict.fromkeys(market.ROOTS, "a"*128)
+        if label in ("maxReorg", "dualBranch", "reorg"):
+            data.update(oldRoots=dict(roots, block="b"*128), rolledBackRoots=dict(roots, block="b"*128))
+        events = {op: [[0, 5, 30 if arm == "reference" else 20, 10**9, 10**10]] for op in market.OPERATIONS}
+        data.update(historySha256=spec["historySha256"], historyBlocks=spec["historyBlocks"],
+                    expired=0, unexplainedStops=0, backlog=[0], events=events, peaks=peak.copy(),
+                    changedBlocks=1, offered=offered.copy(), stop=None, peers=1, services=1, ioBytesPerSecond=1 << 29,
+                    roots=roots, restoredRoots=roots.copy(), fulfilments=["payment-1"], restoredFulfilments=["payment-1"],
+                    resultSha256=sha("result"), rebuiltIndexSha256=sha("index"), indexSha256=sha("index"),
+                    logicalVerifications=2)
+        for unit in ("ram", "disk"):
+            data[unit] = dict.fromkeys(market.COMPONENTS, 0)
+            data[unit]["oldBranch"] = peak["max_"+unit+"_bytes"]
+            data[unit+"Other"] = dict.fromkeys(("node", "materials", "court", "tb1", "mining"), 1)
+        ops = dict.fromkeys(market.OPS, 0)
+        ops.update(historyStarts=1, bodies=peak["max_replay_ops"]-1)
+        data["restore"] = dict(generation="g", checkpointNs=0, checkedNs=peak["max_replay_millis"]*market.NS,
+                               execBudgetNs=120_000*market.NS, segments=[dict(ordinal=0, generation="g", ops=ops,
+                               readBytes=peak["max_io_bytes"], writtenBytes=0)])
+        if axis in offered and offered[axis] > peak[axis]:
+            end = spec["historyBlocks"]
+            data["stop"] = dict(firstAxis=axis, exceeded=[axis], refusedAt=43_201 if axis == "max_blocks" else 1,
+                                retainedThrough=end, recheckedAt=end, resumedAt=end, pendingThrough=end,
+                                before=roots.copy(), after=roots.copy(), newAccepted=0, forcedFinal=0,
+                                dropped=0, duplicateEffects=0, progress=dict(control=1, mining=1, redemption=1),
+                                resumeUsage=peak.copy(), recheckSha256=sha("recheck"))
+        if axis and axis.startswith("reserve_"):
+            data["replacement"] = {}
+            for key in ("reserve_bytes_per_order", "reserve_keys_per_order"):
+                actual = target if key == axis else market.LIMITS[key]
+                data["replacement"][key] = dict(before=1, reserved=1+market.LIMITS[key], actual=actual,
+                                                after=actual+2, outstanding=1)
+    return row
+
+
+class MarketMeasurements(unittest.TestCase):
+    def setUp(self):
+        self.plan = fixture()
+        self.raw = encode(self.plan)
+        self.pinned = market.digest(self.raw)
+        self.row = measurement(self.plan, self.pinned)
+
+    def reconcile(self, *rows):
+        return market.reconcile(self.raw, self.pinned, (encode(row)+b"\n" for row in rows))
+
+    def check(self, row):
+        name = row["condition"]
+        return market.trial(self.plan, self.plan["conditions"][name], row["host"], name, row, set())
+
+    def test_complete_grid_per_machine_temperature_repeat_and_condition(self):
+        lines = (encode(measurement(self.plan, self.pinned, label, host, temp, i))+b"\n"
+                 for label in self.plan["conditions"] for host in self.plan["hosts"]
+                 for temp in ("cold", "warm") for i in range(1, 4))
+        report = market.reconcile(self.raw, self.pinned, lines)
+        self.assertEqual(report["count"], 57*4*2*3)
+        self.assertEqual(report["result"], "MATCHED_MEASUREMENTS_ONLY")
+        stats = report["trials"][0]["arms"]["optimized"]["latency"]["clear"]
+        self.assertEqual((stats["processNs"]["p99"], stats["inclusionNs"]["p99"]), (20, 10**10))
+
+    def test_missing_duplicate_foreign_trial_or_different_hardware(self):
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            self.reconcile(self.row)
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            self.reconcile(self.row, self.row)
+        with self.assertRaisesRegex(ValueError, "plan was changed"):
+            market.reconcile(self.raw+b" ", self.pinned, [])
+        other = measurement(self.plan, self.pinned, host="h2")
+        other["session"] = "two"
+        with self.assertRaisesRegex(ValueError, "mixed sessions"):
+            self.reconcile(self.row, other)
+        for key, value in (("standardSha256", sha("different")), ("arm", "solo"), ("repeat", 2),
+                           ("traceSha256", self.row["arms"]["solo"]["traceSha256"])):
+            row = copy.deepcopy(self.row)
+            row["arms"]["optimized"][key] = value
+            with self.assertRaises(ValueError):
+                self.check(row)
+
+    def test_fixed_market_contract_and_exact_matrix(self):
+        for key, value in (("hosts", ["h1"]*4), ("repeats", 2), ("bps", True),
+                           ("activationDaa", 8), ("palwLossPpm", 1)):
+            with self.assertRaises(ValueError):
+                market.plan_grid(dict(self.plan, **{key: value}))
+        for label in ("max_blocks/21600", "max_blocks/43201", "max_blocks/86400", "max_ram_bytes/134217727",
+                      "reserve_keys_per_order/65", "cacheFlush", "pruned", "archival", "ibdGcSnapshotPalw"):
+            plan = copy.deepcopy(self.plan)
+            del plan["conditions"][label]
+            with self.assertRaises(ValueError):
+                market.plan_grid(plan)
+        for raw in (b'{"a":1,"a":2}', b'{"n":1.0}', b'{"n":NaN}'):
+            with self.assertRaises(ValueError):
+                market.decode(raw)
+
+    def test_nearest_rank_independent_limits_one_nanosecond(self):
+        self.assertEqual(market.percentile(range(1, 102)), dict(count=101, maximum=101, p95=96, p99=100))
+        samples = [[0, 1, t*market.NS, 0, 0] for t in [250]*95+[500]*4+[501]]
+        events = dict.fromkeys(market.OPERATIONS, samples)
+        counts = dict.fromkeys(market.OPERATIONS, 100)
+        market.market_latency(events, counts, self.plan["thresholds"])
+        for i in (94, 98):
+            samples[i][2] += 1
+            with self.assertRaises(ValueError):
+                market.market_latency(events, counts, self.plan["thresholds"])
+            samples[i][2] -= 1
+
+    def test_no_throughput_loss_substitution_or_new_miss(self):
+        for arm in self.row["arms"].values():
+            arm["palw"]["workUnits"] = 1
+        with self.assertRaises(ValueError):
+            self.check(self.row)
+        solo = market.palw(dict(workUnits=2, elapsedNs=2**60, latenciesNs=[10, 20]), [10, 10])
+        for times, elapsed in (([10, 20], 2**60+1), ([10, 21], 2**60), ([20, 10], 2**60)):
+            with self.assertRaises(ValueError):
+                market.paired(solo, market.palw(dict(workUnits=2, elapsedNs=elapsed, latenciesNs=times), [10, 10]))
+
+    def test_protected_long_history_and_recheck_before_resumption(self):
+        for key, value in (("refusedAt", 43_200), ("retainedThrough", 43_201), ("resumedAt", 86_399),
+                           ("pendingThrough", 86_399), ("duplicateEffects", 1), ("forcedFinal", 1), ("dropped", 1),
+                           ("newAccepted", 1), ("progress", dict(control=1, mining=0, redemption=1))):
+            row = copy.deepcopy(self.row)
+            row["arms"]["optimized"]["stop"][key] = value
+            with self.assertRaises(ValueError):
+                self.check(row)
+
+    def test_an_earlier_blocker_requires_a_pinned_reason(self):
+        label = "max_orders/131072"
+        row = measurement(self.plan, self.pinned, label)
+        for key in ("reference", "optimized"):
+            data = row["arms"][key]
+            data["stop"] = measurement(self.plan, self.pinned, "max_model_orders/65537")["arms"][key]["stop"]
+            data["offered"]["max_model_orders"] += 1
+            data["stop"]["blockingConditionSha256"] = sha("model collision")
+        with self.assertRaises(ValueError):
+            self.check(row)
+        self.plan["conditions"][label].update(blockedBy="max_model_orders", blockingConditionSha256=sha("model collision"))
+        self.check(row)
+
+    def test_restore_does_not_reset_time_bytes_or_operations(self):
+        for kind in ("bytes", "generation", "ops", "deadline"):
+            row = copy.deepcopy(self.row)
+            restore = row["arms"]["optimized"]["restore"]
+            segment = dict(ordinal=1, generation="g", readBytes=0, writtenBytes=0, ops=dict.fromkeys(market.OPS, 0))
+            restore["segments"].append(segment)
+            if kind == "bytes":
+                segment["writtenBytes"] = 1
+            if kind == "generation":
+                segment["generation"] = "another"
+            if kind == "ops":
+                segment["ops"]["undo"] = 1
+            if kind == "deadline":
+                restore["execBudgetNs"] = restore["checkedNs"]-1
+            with self.assertRaises(ValueError):
+                self.check(row)
+
+    def test_host_disagreement_and_changed_external_effects(self):
+        row = measurement(self.plan, self.pinned, host="h4")
+        for key in ("reference", "optimized"):
+            arm = row["arms"][key]
+            arm["roots"]["accounting"] = arm["restoredRoots"]["accounting"] = "b"*128
+        with self.assertRaisesRegex(ValueError, "outcome mismatch"):
+            self.reconcile(self.row, row)
+        for key, value in (("restoredFulfilments", ["payment-1"]*2), ("indexSha256", sha("unrebuilt")),
+                           ("backlog", [1]), ("expired", 1), ("unexplainedStops", 1)):
+            row = copy.deepcopy(self.row)
+            row["arms"]["optimized"][key] = value
+            with self.assertRaises(ValueError):
+                self.check(row)
+
+    def test_branch_reversal_and_closing_improvement(self):
+        row = measurement(self.plan, self.pinned, "reorg")
+        row["arms"]["optimized"]["rolledBackRoots"]["accounting"] = "b"*128
+        with self.assertRaises(ValueError):
+            self.check(row)
+        self.row["arms"]["optimized"]["events"]["clear"][0][2] = 30
+        with self.assertRaises(ValueError):
+            self.check(self.row)
+
+    def test_replacement_and_simultaneous_limits_not_reset(self):
+        row = measurement(self.plan, self.pinned, "reserve_bytes_per_order/32769")
+        row["arms"]["optimized"]["replacement"]["reserve_bytes_per_order"]["after"] += 32_768
+        with self.assertRaises(ValueError):
+            self.check(row)
+        for key in market.AXES:
+            row = measurement(self.plan, self.pinned, "simultaneousPeak")
+            row["arms"]["optimized"]["peaks"][key] += 1
+            with self.assertRaises(ValueError):
+                self.check(row)
+
+
+if __name__ == "__main__":
+    unittest.main()
