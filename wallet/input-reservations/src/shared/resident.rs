@@ -2,6 +2,7 @@
 //! Use the wallet's existing enrollment, shard locks, links and inventory.
 use super::*;
 mod commit;
+mod source;
 
 #[derive(Clone)]
 pub struct Membership {
