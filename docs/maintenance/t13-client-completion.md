@@ -125,3 +125,7 @@
 ### 2026-12-28　Codex③　clients67
 
 複数支払人の移転、外部履行の復元、PANEL再開とClaim別時計を接続。板の途中明細、独立復旧と一般移行、外部事業者・履歴保持の依存は継続。 LLMarket 139bc0ad91、Studio 9d72a44。[適用順、回帰と再開条件](t13-client-shared-writers.md)。実行検証は未実施。
+
+### 2026-12-28　Codex③　clients68
+
+返金による競合解消、口座履歴、後続Jobと祖先への後退を接続。板の途中明細、独立復旧・一般移行、外部履行・履歴保持の依存を継承。 LLMarket e931f6df27、Studio 945b343。[適用順、回帰と再開条件](t13-client-bid-refunds.md)。実行検証は未実施。
