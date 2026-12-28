@@ -118,3 +118,9 @@
 |資源会計|StorageBudget::refresh_measurement → report_reclaim|retained_handoff_holds_written_bytes_until_the_next_complete_scan、reclaim_is_bounded_by_both_last_link_and_observed_headroom|ホスト別の初回取得、非圧縮最大、兼任、別表現、temp、復元、未回収、compaction、snapshotと同時peakを記録|
 
 最大流入・最遅事件・故障配置・利用可能帯域を固定していない構成では、全ホストが期限を満たすとは判定しない。各段階で処理時間、失敗理由と再開位置を保存する。[ADR-0020の解決条件](../adr/0020-devnet-activation-and-document-governance.md#capacity-resolution-decision)に照合する。
+
+## 同一ボリュームと市場の追加検査
+
+`24db5a1fdf`・`8dcedc8763` で[ローカル容量予約](../../utils/src/storage_budget/volume.rs)を統一。プロセス内の同一ボリュームで進行中の書込を合計し、必要な余白の最大値を守る。再取得中は全走査成功後に残量を減らし、公開時のmanifest予約はディレクトリ同期まで保持する。別プロセス、独立ホスト、同時compaction、物理回収は実配置での観測が必要。回帰は `concurrent_attempts_preserve_margin_and_release_refused_growth` と `unbudgeted_rechecks_partial_writes_and_preserves_the_initial_quote`。
+
+`85e5adf133` の [market-capacity](../../consensus/core/examples/market-capacity.rs) に `MARKET SHA256 --t13-market-1 LIMITS SHA256` を渡すと、原本と固定上限14項目を照合する。① `dd7303e270` の版別上限と一致。既存履歴の読出しは43,200まで、新規候補は43,199までの親を許す。回帰は `t13_market_one_binds_every_axis_and_protects_the_full_checkpoint_suffix`。新規の公開設定は未発効。4台の同時負荷と測定資料の照合、発効候補での再検証を残す。
