@@ -70,8 +70,8 @@ impl VirtualStateProcessor {
         let profile = params.isolated_gc2_profile().ok_or(ErrorKind::Unsupported)?;
         let pin = trust::current_anchor(params)?.ok_or(ErrorKind::Unsupported)?;
         self.gc2_checked_history_read_v1(|| {
-            let (generation, view) = self.lkg_virtual_state.load_versioned();
-            let tip = view.gc2_sidecar().ok_or_else(|| pending("missing GC2 ledger"))?.ledger_tip;
+            let (generation, _, publication) = self.lkg_virtual_state.load_gc2_versioned();
+            let tip = publication.ok_or_else(|| pending("missing GC2 ledger"))?.ledger_tip;
             let owner = self.palw_certificate_state_v1(tip, None)?;
             let state = owner.state();
             let at = state.last_point().ok_or_else(|| pending("missing GC2 selected point"))?;

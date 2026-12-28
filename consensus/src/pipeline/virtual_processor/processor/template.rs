@@ -1496,7 +1496,8 @@ impl VirtualStateProcessor {
         let mut evm_template_data = evm_template_data;
         if let Some(meter) = source_auth.as_mut() {
             for (i, op) in evm_template_data.system_ops.iter().enumerate() {
-                meter.reserve_system(op).map_err(|err| RuleError::EvmPayloadTxInadmissible(i, err.to_string()))?;
+                meter.reserve_system(&kaspa_consensus_core::evm::EvmSystemOp::DepositClaim(op.clone()))
+                    .map_err(|err| RuleError::EvmPayloadTxInadmissible(i, err.to_string()))?;
             }
             // A prefix cannot introduce a nonce gap in a sender's chain.
             if let Some(end) = evm_template_data.transactions.iter().position(|raw| meter.reserve_existing_evm(raw).is_err()) {

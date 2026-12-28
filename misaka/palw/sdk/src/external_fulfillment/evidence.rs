@@ -20,7 +20,7 @@ fn invalid() -> io::Error {
 }
 
 pub(super) fn read<T: BorshDeserialize>(path: &Path) -> io::Result<Option<T>> {
-    let file = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path) {
+    let mut file = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         other => other?,
     };
@@ -28,7 +28,7 @@ pub(super) fn read<T: BorshDeserialize>(path: &Path) -> io::Result<Option<T>> {
     if !meta.is_file() || meta.len() > 4096 || meta.mode() & 0o077 != 0 || meta.uid() != unsafe { libc::geteuid() } {
         return Err(invalid());
     }
-    borsh::from_reader(&file).map(Some)
+    borsh::from_reader(&mut file).map(Some)
 }
 
 pub fn recorded_delivery(dir: &Path, genesis: Hash64, policy: Hash64, source: Hash64, request: Hash64) -> io::Result<Value> {

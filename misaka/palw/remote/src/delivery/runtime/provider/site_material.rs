@@ -65,7 +65,7 @@ impl Source {
                     return Err(wrong());
                 }
                 gate.job = path.to_owned();
-                gate.binding = digest(path.as_bytes());
+                gate.binding = super::super::digest(path.as_bytes());
             }
         }
         Ok(match &self.spec {
