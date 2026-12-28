@@ -340,7 +340,7 @@ impl ActiveWorker {
         }
         // A temporary Original lookup wait keeps the same permit and socket
         // cutoff. A completed lookup with an expired duty retires this route.
-        let result = DutyWindow::read(native, &snapshot, cycle, round).map(Some);
+        let result = DutyWindow::read(native, &snapshot, cycle, round, &self.authority).map(Some);
         let Some((source, window)) = self.sessions.after_read(
             turn, source, tip, epoch, result,
             |previous, next| dispatch::extends_selection(native, (previous, import), (next, epoch), resident),
@@ -351,8 +351,7 @@ impl ActiveWorker {
             return Ok(());
         }
         let Some(channels) = self.channels(native, settings, &snapshot, purpose)? else { return Ok(()) };
-        window.check(native)?;
-        self.authority.round(&self.root, snapshot.point.daa_score, route.lease, claim, &round.round)?;
+        self.authority.round(&self.root, window.debit_daa(native)?, route.lease, claim, &round.round)?;
         let body = borsh::to_vec(&route)?;
         let current = || window.check(native);
         let timeout = Duration::from_secs(2);

@@ -130,9 +130,9 @@ impl ActiveWorker {
     ) -> io::Result<PublicationWork> {
         let mut work = PublicationWork::default();
         let vote = custody.short_vote(native, snapshot, cycle, round, &self.key, &self.storage, &mut |name, message| {
-            window.check(native)?;
+            let daa = window.debit_daa(native)?;
             work.journal = true;
-            self.authority.packet(&self.root, snapshot.point.daa_score, round.round.id(), name, message)
+            self.authority.packet(&self.root, daa, round.round.id(), name, message)
         })?;
         if let Some(vote) = vote {
             work.vote = true;
@@ -151,8 +151,7 @@ impl ActiveWorker {
             let scope = (round.round.id(), freeze.close.block, freeze.freeze);
             window.check(native)?;
             if let Some(packet) = short_quorum(&self.root, &snapshot.holder_keys, scope, &votes)? {
-                window.check(native)?;
-                self.authority.packet(&self.root, snapshot.point.daa_score, round.round.id(), "short-freeze", &packet)?;
+                self.authority.packet(&self.root, window.debit_daa(native)?, round.round.id(), "short-freeze", &packet)?;
                 self.queue_publication(snapshot.lease.id(), cycle.sequence, round.round.id(), "short-freeze".into(), packet)?;
                 // Share publication requires the native acceptance of this packet.
                 work.packet = true;
@@ -163,7 +162,7 @@ impl ActiveWorker {
             // A retained vote, local cooldown or exhausted route must not
             // consume the only opportunity to reach a different V3 voter.
             // One real attempt at most, including on network failure.
-            let probes = if resident { peers_to_poll.len() } else { peers_to_poll.len().min(1) };
+            let probes = if !window.fresh(native)? { 0 } else if resident { peers_to_poll.len() } else { peers_to_poll.len().min(1) };
             for _ in 0..probes {
                 let peer = peers_to_poll[self.next_route % peers_to_poll.len()];
                 self.next_route = self.next_route.wrapping_add(1);
@@ -181,8 +180,7 @@ impl ActiveWorker {
                         self.private_attempts.insert(id, Instant::now());
                         let timeout = Duration::from_secs(2);
                         let exchange = (|| -> io::Result<()> {
-                            window.check(native)?;
-                            self.authority.private_attempt(&self.root, snapshot.point.daa_score, &body)?;
+                            self.authority.private_attempt(&self.root, window.debit_daa(native)?, &body)?;
                             window.check(native)?;
                             // Reopen the exact saved vote after connect. A
                             // lost continuation cannot create another debit.
@@ -203,9 +201,9 @@ impl ActiveWorker {
             }
         }
         let packets = custody.release_packets(native, snapshot, cycle, round, &self.key, &self.storage, &mut |name, message| {
-            window.check(native)?;
+            let daa = window.debit_daa(native)?;
             work.journal = true;
-            self.authority.packet(&self.root, snapshot.point.daa_score, round.round.id(), name, message)
+            self.authority.packet(&self.root, daa, round.round.id(), name, message)
         })?;
         work.packet = !packets.is_empty();
         for (name, packet) in packets {
@@ -224,8 +222,7 @@ impl ActiveWorker {
     ) -> io::Result<()> {
         window.check(native)?;
         let own = custody.short_vote(native, snapshot, cycle, round, &self.key, &self.storage, &mut |name, message| {
-            window.check(native)?;
-            self.authority.packet(&self.root, snapshot.point.daa_score, round.round.id(), name, message)
+            self.authority.packet(&self.root, window.debit_daa(native)?, round.round.id(), name, message)
         })?.ok_or(io::ErrorKind::WouldBlock)?;
         retain_vote(&self.root, snapshot, round, seat, &own)?;
         self.short_replies.dispatch(native, stream, [&own], None, move |api| window.check(api))?;

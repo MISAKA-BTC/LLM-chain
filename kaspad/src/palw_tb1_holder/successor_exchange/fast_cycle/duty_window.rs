@@ -13,6 +13,8 @@ pub(super) struct DutyWindow {
     epoch: u64,
     parent: u64,
     end: u64,
+    fresh_until: u64,
+    drain_through: u64,
     clock: ConsensusTimeMs,
     panel: Option<PublicationWindowV1>,
 }
@@ -23,13 +25,20 @@ impl DutyWindow {
         snapshot: &FastCycleSnapshotV1,
         cycle: &CycleSnapshotV1,
         round: &RoundSnapshotV1,
+        authority: &super::authority::Authority,
     ) -> io::Result<Self> {
+        // The worker mandate is separate from the lease. Moving the
+        // candidate forward must neither open it before the selected parent
+        // nor extend fresh work past expiry. Its drain bound is inclusive.
+        authority.check_dispatch(snapshot.point.daa_score)?;
         let service = snapshot.lease.lease.original_service_until_exclusive_daa;
         let mut cut = Self {
             tip: snapshot.tip,
             epoch: snapshot.import_epoch,
             parent: snapshot.point.daa_score,
             end: cycle.review.as_ref().map_or(service, |s| service.min(s.original_deadline_daa)),
+            fresh_until: authority.terms.expires_daa,
+            drain_through: authority.terms.drain_until_daa,
             clock: snapshot.clock,
             panel: None,
         };
@@ -69,20 +78,34 @@ impl DutyWindow {
         Ok(cut)
     }
 
-    pub(super) fn open(&self, native: &dyn ConsensusApi) -> io::Result<bool> {
+    pub(super) fn candidate(&self, native: &dyn ConsensusApi) -> io::Result<Option<u64>> {
         let daa = native.get_virtual_daa_score();
         view::current(native, self.tip, self.epoch)?;
-        if daa < self.parent {
+        if daa < self.parent || native.get_virtual_daa_score() != daa {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        Ok(daa < self.end && self.panel.is_none_or(|w| !w.expired(daa, self.clock)))
+        let valid = daa <= self.drain_through && daa < self.end && self.panel.is_none_or(|w| !w.expired(daa, self.clock));
+        Ok(valid.then_some(daa))
+    }
+
+    pub(super) fn open(&self, native: &dyn ConsensusApi) -> io::Result<bool> {
+        Ok(self.candidate(native)?.is_some())
+    }
+
+    /// A new socket attempt always consumes a new action. A suspended
+    /// conversation resumes through check() with its previous debit.
+    pub(super) fn fresh(&self, native: &dyn ConsensusApi) -> io::Result<bool> {
+        Ok(self.candidate(native)?.is_some_and(|daa| daa < self.fresh_until))
+    }
+
+    /// Pass the very same checked value into the journal. Only its exact
+    /// binding comparison can distinguish a retained packet from a new one.
+    pub(super) fn debit_daa(&self, native: &dyn ConsensusApi) -> io::Result<u64> {
+        self.candidate(native)?.ok_or_else(|| io::ErrorKind::WouldBlock.into())
     }
 
     pub(super) fn check(&self, native: &dyn ConsensusApi) -> io::Result<()> {
-        if !self.open(native)? {
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
-        Ok(())
+        self.debit_daa(native).map(|_| ())
     }
 }
 
@@ -112,9 +135,57 @@ mod tests {
     }
 
     #[test]
+    fn fresh_attempts_end_before_retained_dialogues_even_with_a_fixed_parent() {
+        let mut api = Reader { tip: Hash64::from_u64_word(1), epoch: 5, daa: 9 };
+        let window = DutyWindow {
+            tip: api.tip, epoch: api.epoch, parent: 9, end: 30,
+            fresh_until: 10, drain_through: 20, clock: ConsensusTimeMs(55), panel: None,
+        };
+        assert!(window.fresh(&api).unwrap());
+        for daa in [10, 19, 20] {
+            api.daa = daa;
+            assert!(!window.fresh(&api).unwrap());
+            assert_eq!(window.debit_daa(&api).unwrap(), daa);
+            window.check(&api).unwrap();
+            let closed = DutyWindow { end: daa, ..window };
+            assert!(!closed.open(&api).unwrap());
+        }
+        api.daa = 21;
+        assert!(!window.open(&api).unwrap());
+        assert_eq!(window.debit_daa(&api).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        api.daa = 9;
+        assert!(window.fresh(&api).unwrap());
+    }
+
+    #[test]
+    fn candidate_change_during_selection_check_cannot_authorize_a_debit() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        struct Moving(Reader, AtomicU64);
+        impl ConsensusApi for Moving {
+            fn get_sink(&self) -> Hash64 {
+                self.1.store(10, Ordering::Relaxed);
+                self.0.get_sink()
+            }
+            fn get_virtual_daa_score(&self) -> u64 { self.1.load(Ordering::Relaxed) }
+            fn is_consensus_in_transitional_ibd_state(&self) -> bool { false }
+            fn pruning_import_status(&self) -> Result<(PruningImportSessionStateV1, bool), PruningImportError> {
+                self.0.pruning_import_status()
+            }
+        }
+        let api = Moving(Reader { tip: Hash64::from_u64_word(1), epoch: 5, daa: 9 }, AtomicU64::new(9));
+        let window = DutyWindow {
+            tip: api.0.tip, epoch: api.0.epoch, parent: 9, end: 30,
+            fresh_until: 10, drain_through: 20, clock: ConsensusTimeMs(55), panel: None,
+        };
+        assert_eq!(window.debit_daa(&api).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(!window.fresh(&api).unwrap());
+        assert_eq!(window.debit_daa(&api).unwrap(), 10);
+    }
+
+    #[test]
     fn candidate_reaches_original_between_writes_without_expiring_sibling() {
         let mut api = Reader { tip: Hash64::from_u64_word(1), epoch: 5, daa: 99 };
-        let first = DutyWindow { tip: api.tip, epoch: api.epoch, parent: 98, end: 100, clock: ConsensusTimeMs(55), panel: None };
+        let first = DutyWindow { tip: api.tip, epoch: api.epoch, parent: 98, end: 100, fresh_until: 150, drain_through: 200, clock: ConsensusTimeMs(55), panel: None };
         let next = DutyWindow { end: 102, ..first };
         first.check(&api).unwrap();
         for daa in [100, 101] {
@@ -140,7 +211,7 @@ mod tests {
     fn history_wait_or_elapsed_cut_can_yield_but_stale_selection_cannot() {
         use super::super::turns::LeaseReads;
         let api = Reader { tip: Hash64::from_u64_word(10), epoch: 7, daa: 100 };
-        let expired = DutyWindow { tip: api.tip, epoch: api.epoch, parent: 99, end: 100, clock: ConsensusTimeMs(55), panel: None };
+        let expired = DutyWindow { tip: api.tip, epoch: api.epoch, parent: 99, end: 100, fresh_until: 150, drain_through: 200, clock: ConsensusTimeMs(55), panel: None };
         let live = DutyWindow { end: 101, ..expired };
         let mut windows = LeaseReads::default();
         let stable = || view::current(&api, api.tip, api.epoch);

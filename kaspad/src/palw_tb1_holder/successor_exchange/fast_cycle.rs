@@ -384,6 +384,9 @@ impl ActiveWorker {
             .cycles
             .iter()
             .flat_map(|c| c.rounds.iter().enumerate().map(move |(p, r)| (c, p, r)))
+            // Starting a private exchange always needs a fresh attempt.
+            // Already-connected work resumes separately against its debit.
+            .filter(|(c, _, _)| snapshot.clock.0 > c.phases_ms[1] || candidate_daa < self.authority.terms.expires_daa)
             .filter(|(c, _, _)| c.review.is_none_or(|s| candidate_daa < s.original_deadline_daa))
             .filter(|(c, _, r)| Stage::selected(&self.authority, snapshot, c, r).is_some())
             .collect();
@@ -407,7 +410,7 @@ impl ActiveWorker {
             // A missing Original view is specific to this frozen PANEL.
             // Only a read wait before channel recovery or a debit may yield.
             let mut missing_channels = false;
-            let read = DutyWindow::read(native, snapshot, cycle, round);
+            let read = DutyWindow::read(native, snapshot, cycle, round, &self.authority);
             let acted = windows.probe(read, || view::current(native, snapshot.tip, snapshot.import_epoch), |window| {
                 if !window.open(native)? { return Ok(false); }
                 let turn = if snapshot.lease.lease.independent() && settings.recovers_channels() {
@@ -451,11 +454,12 @@ impl ActiveWorker {
         channels: &[[u8; 2592]; 4],
         window: DutyWindow,
     ) -> io::Result<bool> {
-        if !window.open(native)? { return Ok(false); }
         let (tip, epoch, lease) = (snapshot.tip, snapshot.import_epoch, snapshot.lease.id());
         let claim = cycle.review.as_ref().map(|s| s.claim);
         let reserved = self.authority.has_round_slot(lease, claim, &round.round);
-        self.authority.round(&self.root, snapshot.point.daa_score, lease, claim, &round.round)?;
+        let Some(daa) = window.candidate(native)? else { return Ok(false) };
+        if snapshot.clock.0 <= cycle.phases_ms[1] && daa >= self.authority.terms.expires_daa { return Ok(false); }
+        self.authority.round(&self.root, daa, lease, claim, &round.round)?;
         let roster = snapshot.holder_keys.map(MLDSA87VerificationKey::new);
         let custody = Self::custody(&self.root, snapshot, cycle, round, seat, &roster, channels, &self.storage)?;
         if snapshot.clock.0 <= cycle.phases_ms[1] {
@@ -520,7 +524,7 @@ impl ActiveWorker {
                 }
                 window.check(native)?;
                 self.dials.preflight(peer)?;
-                self.authority.private_attempt(&self.root, snapshot.point.daa_score, &wire)?;
+                self.authority.private_attempt(&self.root, window.debit_daa(native)?, &wire)?;
                 window.check(native)?;
                 self.private_attempts.insert(id, Instant::now());
                 let key = continuation::Private {
@@ -539,8 +543,7 @@ impl ActiveWorker {
             Ok(work.consumed_turn(reserved))
         } else {
             let packets = custody.packets(native, snapshot, cycle, round, &self.key, &self.storage, &mut |name, message| {
-                window.check(native)?;
-                self.authority.packet(&self.root, snapshot.point.daa_score, round.round.id(), name, message)
+                self.authority.packet(&self.root, window.debit_daa(native)?, round.round.id(), name, message)
             })?;
             let acted = !reserved || !packets.is_empty();
             for (name, payload) in packets {
@@ -601,7 +604,7 @@ impl ActiveWorker {
         {
             return Err(bad("cycle private request outside its original active duty"));
         }
-        let window = DutyWindow::read(native, &snapshot, cycle, round)?;
+        let window = DutyWindow::read(native, &snapshot, cycle, round, &self.authority)?;
         window.check(native)?;
         // Authenticate a complete public vote before it can charge a
         // finite route or reserve a local round. Private traffic still
@@ -615,7 +618,7 @@ impl ActiveWorker {
             // A public peer vote only needs the original holder key. Publication
             // already requires a retained slot. Validate its full binding before
             // storage, even if the historical private channel is being recovered.
-            self.authority.round(&self.root, snapshot.point.daa_score, route.lease, cycle.review.as_ref().map(|s| s.claim), &round.round)?;
+            self.authority.round(&self.root, window.debit_daa(native)?, route.lease, cycle.review.as_ref().map(|s| s.claim), &round.round)?;
             window.check(native)?;
             publication::retain_checked_vote(&self.root, &snapshot, round, usize::from(route.sender), packet)?;
             window.check(native)?;
@@ -626,19 +629,20 @@ impl ActiveWorker {
                 return Ok(());
             }
         }
+        if !window.fresh(native)? { return Err(io::ErrorKind::WouldBlock.into()); }
         // Sending a response or beginning a private exchange still requires
         // all original channel openings, custody and the route budget.
         let channels = self.channels(native, settings, &snapshot, route.purpose as usize)?.ok_or(io::ErrorKind::WouldBlock)?;
         window.check(native)?;
         if short_vote.is_none() {
-            self.authority.round(&self.root, snapshot.point.daa_score, route.lease, cycle.review.as_ref().map(|s| s.claim), &round.round)?;
+            self.authority.round(&self.root, window.debit_daa(native)?, route.lease, cycle.review.as_ref().map(|s| s.claim), &round.round)?;
             window.check(native)?;
         }
         let check_row = snapshot.lease.lease.independent() && route.sender as usize == seat && route.cross < 4;
         if check_row {
-            self.authority.check_private_attempt(snapshot.point.daa_score, &raw)?;
+            self.authority.check_private_attempt(window.debit_daa(native)?, &raw)?;
         } else {
-            self.authority.private_attempt(&self.root, snapshot.point.daa_score, &raw)?;
+            self.authority.private_attempt(&self.root, window.debit_daa(native)?, &raw)?;
         }
         let roster = snapshot.holder_keys.map(MLDSA87VerificationKey::new);
         let custody = Self::custody(&self.root, &snapshot, cycle, round, seat, &roster, &channels, &self.storage)?;
@@ -646,8 +650,7 @@ impl ActiveWorker {
             if !custody.cross_source_present(route.cross as usize, &self.storage)? {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
-            window.check(native)?;
-            self.authority.private_attempt(&self.root, snapshot.point.daa_score, &raw)?;
+            self.authority.private_attempt(&self.root, window.debit_daa(native)?, &raw)?;
         }
         if short_vote.is_some() {
             return self.answer_short(native, &snapshot, cycle, round, seat, &custody, stream, window);

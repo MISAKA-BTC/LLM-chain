@@ -338,3 +338,31 @@ fn expired_or_out_of_scope_exchange_yields_to_a_retained_round_after_restart() {
     assert!(authority.round(root, 20, lease, None, &altered).is_err());
     assert_eq!(authority.rounds.len(), 1);
 }
+
+#[test]
+fn candidate_expiry_drains_the_bound_packet_without_opening_another_peer_attempt() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (params, duty) = provision(root);
+    let lease = Hash64::from_u64_word(8);
+    let round = duty.id();
+    let mut worker = reopen(root, &params);
+    worker.authority.round(root, 9, lease, None, &duty).unwrap();
+    worker.authority.packet(root, 9, round, "short-vote", b"original").unwrap();
+    drop(worker);
+    let mut restored = reopen(root, &params);
+    let a = &mut restored.authority;
+    for candidate in [10, 20] {
+        a.round(root, candidate, lease, None, &duty).unwrap();
+        a.packet(root, candidate, round, "short-vote", b"original").unwrap();
+        assert!(a.packet(root, candidate, round, "short-vote", b"other").is_err());
+        assert!(a.packet(root, candidate, round, "share-release", b"fresh").is_err());
+        assert!(a.check_private_attempt(candidate, b"unused route").is_err());
+        assert!(a.private_attempt(root, candidate, b"unused route").is_err());
+    }
+    assert!(a.packet(root, 21, round, "short-vote", b"original").is_err());
+    assert_eq!(a.actions.len(), 1);
+    assert_eq!(a.private_bytes, 0);
+    assert!(a.private_route_available(b"unused route").unwrap());
+    assert!(!root.join(format!("fast-cycle-action-{}-1", a.id())).exists());
+}
