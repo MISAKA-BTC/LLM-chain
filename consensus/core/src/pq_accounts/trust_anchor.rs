@@ -15,6 +15,22 @@ pub fn install_issuer_guard(check: fn() -> io::Result<Permit>) -> io::Result<()>
     ISSUER.set(check).map_err(|_| io::Error::other("a signing guard is already installed"))
 }
 
+/// A synchronous leaf call only. Retain even a signature racing a stop in
+/// its original journal. Publication separately rechecks the current hold.
+pub fn sign_leaf(
+    key: &libcrux_ml_dsa::ml_dsa_87::MLDSA87SigningKey,
+    message: &[u8],
+    domain: &[u8],
+    randomness: [u8; 32],
+) -> io::Result<libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature> {
+    let _permit = ISSUER.get().map(|check| check()).transpose()?;
+    libcrux_ml_dsa::ml_dsa_87::sign(key, message, domain, randomness)
+        .map_err(|_| io::Error::other("ML-DSA-87 signing failed"))
+}
+
+pub const DAY_MS: u64 = 86_400_000;
+pub const MAX_AGE_MS: u64 = 7 * DAY_MS;
+
 /// For existing infallible synchronous signing methods only. The caller
 /// must end the scope before journalling, submission or another permit.
 pub fn signing_permit() -> io::Result<Option<std::sync::RwLockReadGuard<'static, ()>>> {
@@ -24,22 +40,6 @@ pub fn signing_permit() -> io::Result<Option<std::sync::RwLockReadGuard<'static,
 fn checked_permit(check: Option<fn() -> io::Result<Permit>>) -> io::Result<Option<Permit>> {
     check.map(|check| check()).transpose()
 }
-
-/// A synchronous leaf call only. Retain even a signature racing a stop in
-/// its original journal. Publication separately rechecks the current hold.
-pub fn sign_leaf(
-    key: &libcrux_ml_dsa::ml_dsa_87::MLDSA87SigningKey,
-    message: &[u8],
-    domain: &[u8],
-    randomness: [u8; 32],
-) -> io::Result<libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature> {
-    let _permit = signing_permit()?;
-    libcrux_ml_dsa::ml_dsa_87::sign(key, message, domain, randomness)
-        .map_err(|_| io::Error::other("ML-DSA-87 signing failed"))
-}
-
-pub const DAY_MS: u64 = 86_400_000;
-pub const MAX_AGE_MS: u64 = 7 * DAY_MS;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Roots {
