@@ -155,3 +155,7 @@ python3 scripts/ops/t13_court_economics.py PLAN.json PINNED_SHA256 OBSERVATIONS.
 `history::Index::apply` は再導出した一括明細を全件比較してから使用済みIDを反映する。`undo` は同じ受理位置と直近の全明細を要求し、`restore` は選択履歴に対する欠落と余分な記録を拒否する。回帰は `selected_failure_restores_all_sources_or_none_and_undo_requires_the_same_branch` と `unresolved_lot_preserves_other_obligations_until_the_original_lock`。
 
 `0012/GC2/立証不能` は実装残。失敗区分だけで未決lotを解放できない。期限内の成立事実と実原資・専用債権を選択台帳から供給し、実際の会計・予約・使用済みIDと同じ差分に保存し、両IBDで再読する接続が必要。
+
+### GC2CRT03の選択原資と未決権利
+
+`937992f3b3`・`899d657703` の [選択原本](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3.rs) と [原資別の照合](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/liability.rs) で、実EXECの予約、署名者、選択上の不成功と未決資金を保持する。`gc2_court_pending_v3` は原資ごとの未決を返し、`check_gc2_court_failure_batch_v3` は精算候補を照合する。未払と実支払を分け、旧分割料金や成功対価から立替を作らない。[復元](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/replay.rs)は選択原本と子差分を再照合する。担当者の供給原本、専用全額拘束と受取先、検査実費・既払、実支出と解放の同時確定が残る。立証不能の行は実装残を維持する。
