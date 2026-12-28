@@ -1233,6 +1233,9 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
     check_pending_clob_burn(db(&b.state).unwrap());
     let mid = b.state.state_root();
     let partial_seller = b.state.checked_auction_order(p, h(55)).unwrap();
+    let partial_book = b.state.continuous_owner_orders(p, model, s).unwrap();
+    let original = partial_book.iter().find(|item| item["orderId"] == serde_json::json!(h(55))).unwrap();
+    assert_eq!(original["remainingLots"], "1");
     assert_schedule_rebuild(&b.state);
     {
         let route = db(&b.state).unwrap();
@@ -1247,6 +1250,11 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         ).unwrap();
         assert_eq!(served.market_schedule, route.market_schedule);
         assert_eq!(served.aux_root(), route.aux_root());
+        for restored in [decoded, served] {
+            let mut snapshot = b.state.clone();
+            snapshot.kernel_route = Some(restored);
+            assert_eq!(snapshot.continuous_owner_orders(p, model, s).unwrap(), partial_book);
+        }
     }
     let bytes = borsh::to_vec(&b.entries).unwrap();
     #[cfg(not(target_arch = "wasm32"))]
@@ -1265,6 +1273,7 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
     assert_eq!(b.state.state_root(), mid);
     assert_schedule_rebuild(&b.state);
     assert_eq!(b.state.checked_auction_order(p, h(55)).unwrap(), partial_seller);
+    assert_eq!(b.state.continuous_owner_orders(p, model, s).unwrap(), partial_book);
     advance_selected(&views, &mut b, &ctx(18), p, 501 + SWITCH_MS).unwrap();
     {
         // The existing maker must be removed before the cross. Cancelling
@@ -1590,4 +1599,63 @@ fn selected_schedule_rebuilds_from_unordered_markets_and_saturates_unreachable_d
         Ok(())
     }).unwrap();
     assert_eq!(keys, [h(6)]);
+}
+
+#[test]
+fn owner_index_reconciles_cross_market_cash_and_exact_lots_before_reporting() {
+    let h = Hash64::from_u64_word;
+    let (mut selected, _) = expiry_inventory();
+    let (owner, model, listing) = (h(80), h(20), h(11));
+    // Two resting bids plus six bids in a different, still-open auction.
+    let r = selected.kernel_route.as_mut().unwrap();
+    for i in [2u64, 6] {
+        let history: History = ((model, owner, true, 100), (3, 0, 0, 0, 0), (0, 0, i, 0));
+        r.aux.insert((TABLE, index(HISTORY, h(i))), borsh::to_vec(&history).unwrap());
+    }
+    let own = selected.continuous_owner_orders(profile(), model, owner).unwrap();
+    assert_eq!(own.len(), 2);
+    assert_eq!(own[0]["orderId"], serde_json::json!(h(2)));
+    assert_eq!(own[1]["orderId"], serde_json::json!(h(6)));
+    assert_eq!(reservations::balances(&selected, model, owner).unwrap(), (240_000, 0));
+    assert!(selected.continuous_owner_orders(profile(), model, h(81)).unwrap().is_empty());
+    // A bid-lot discrepancy preserves aggregate cash and can pass the
+    // one-tick floor on both markets. Require the exact signed quantities.
+    for (market, incorrect) in [(model, 5u64), (listing, 17u64)] {
+        let account = [reservations::ACCOUNT, market.as_byte_slice(), owner.as_byte_slice()].concat();
+        let mut bad = selected.clone();
+        bad.kernel_route.as_mut().unwrap().aux.insert((TABLE, account), borsh::to_vec(&(incorrect, 0u64, 0u128)).unwrap());
+        assert_eq!(reservations::balances(&bad, model, owner).unwrap(), (240_000, 0));
+        assert!(bad.continuous_owner_orders(profile(), model, owner).is_err());
+    }
+}
+
+#[test]
+fn owner_index_follows_selected_originals_and_rejects_in_place_owner_change() {
+    let h = Hash64::from_u64_word;
+    let (mut selected, _) = expiry_inventory();
+    let route = selected.kernel_route.as_mut().unwrap();
+    let row: Pending = read(route, OPEN, h(2)).unwrap().unwrap();
+    let mut changed = row;
+    changed.0.1 = h(81);
+    let key = (TABLE, index(OPEN, h(2)));
+    let bytes = borsh::to_vec(&changed).unwrap();
+    let before = route.market_schedule.clone();
+    assert!(route.update_market_schedule(&key, Some(&bytes)).is_err());
+    assert_eq!(route.market_schedule, before);
+    route.aux.insert(key, bytes);
+    assert!(check_deadlines(route, profile(), 20).is_err());
+    route.rebuild_market_schedule().unwrap();
+    for owner in [h(80), h(81), h(82)] {
+        let expected: Vec<_> = entries(route, OPEN)
+            .map(|(k, raw)| (id(k).unwrap(), decode(raw).unwrap()))
+            .filter(|(_, row)| row.0.1 == owner)
+            .collect();
+        let actual = expiry::owner_orders(route, profile(), owner).unwrap().collect::<ResultV<Vec<_>>>().unwrap();
+        assert_eq!(actual, expected);
+    }
+    // A query for the moved order does not read another owner's original.
+    route.aux.insert((TABLE, index(OPEN, h(3))), vec![0]);
+    let actual = expiry::owner_orders(route, profile(), h(81)).unwrap().collect::<ResultV<Vec<_>>>().unwrap();
+    assert_eq!(actual, [(h(2), changed)]);
+    assert!(expiry::owner_orders(route, profile(), h(80)).unwrap().collect::<ResultV<Vec<_>>>().is_err());
 }

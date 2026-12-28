@@ -106,6 +106,45 @@ pub(super) fn balances(state: &PalwChainStateV2, model: Hash64, owner: Hash64) -
     checked_balances(route, model, owner, None)
 }
 
+/// Read-only reconciliation of an owner's OPEN originals. Keep quantities
+/// by market even for bids paid from the same cash pool. A one-tick floor
+/// cannot detect a missing bid in a different market or a wrong lot count.
+#[derive(Default)]
+pub(super) struct OwnerTotals {
+    cash: u128,
+    accounts: BTreeMap<Hash64, Row>,
+}
+
+impl OwnerTotals {
+    pub(super) fn add(&mut self, row: Pending, held: &Assets) -> Result<(), PalwStateV2Error> {
+        let ((model, _, _, buy), (_, lots, _, _), _) = row;
+        let invalid = || DeltaMismatch("owner reservation sum overflow");
+        let (bids, asks, atoms) = self.accounts.entry(model).or_default();
+        let side = if buy { bids } else { asks };
+        *side = side.checked_add(lots).ok_or_else(invalid)?;
+        *atoms = atoms.checked_add(held.atoms).ok_or_else(invalid)?;
+        self.cash = self.cash.checked_add(u128::from(held.sompi)).ok_or_else(invalid)?;
+        Ok(())
+    }
+
+    pub(super) fn reconcile(mut self, route: &Route, profile: Profile, requested: Hash64, owner: Hash64) -> Result<(), PalwStateV2Error> {
+        // Include the requested market even for a wallet with no open
+        // orders. A stale aggregate must not be reported as an empty book.
+        self.accounts.entry(requested).or_default();
+        if selected_row(route, cash(owner))? != (0, 0, self.cash) {
+            return Err(DeltaMismatch("cross-market cash disagrees with open orders"));
+        }
+        for (model, totals) in self.accounts {
+            if totals.0.checked_add(totals.1).is_none_or(|lots| lots > profile.max_lots)
+                || selected_row(route, account(model, owner))? != totals
+            {
+                return Err(DeltaMismatch("market reservation disagrees with open orders"));
+            }
+        }
+        Ok(())
+    }
+}
+
 fn rows(route: &Route) -> impl Iterator<Item = (&Vec<u8>, &Vec<u8>)> {
     route
         .aux

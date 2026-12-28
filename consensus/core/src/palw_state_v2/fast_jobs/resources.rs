@@ -2,6 +2,8 @@
 //! ledger determine demand. No local record is a VerifiedJobAdmission.
 //! The accepting fold reopens its own ordered prefix in bind().
 use super::*;
+mod prepared;
+pub use prepared::PreparedJobRoomV1;
 use crate::{
     palw_state_v2::{fast_cycle, minimal_review_fee},
     palw_tb1::{stage_capacity, winner_capacity::ServiceVector},
@@ -293,6 +295,21 @@ impl PalwChainStateV2 {
         candidate: &JobOfferV1,
         pending: &[JobOfferV1],
     ) -> io::Result<JobResourcesV1> {
+        self.check_fast_job_resources_with_room_v1(params, native, candidate_blue, candidate_daa, candidate, pending, None)
+    }
+
+    /// Optionally inspect subsequent prepared rounds on the identical read
+    /// and reservation prefix. Only the outer result governs this admission.
+    pub fn check_fast_job_resources_with_room_v1(
+        &self,
+        params: &Params,
+        native: &dyn ConsensusApi,
+        candidate_blue: u64,
+        candidate_daa: u64,
+        candidate: &JobOfferV1,
+        pending: &[JobOfferV1],
+        room: Option<&mut io::Result<PreparedJobRoomV1>>,
+    ) -> io::Result<JobResourcesV1> {
         let parent = self.last_point().ok_or(io::ErrorKind::WouldBlock)?;
         if candidate_blue <= parent.blue_score || candidate_daa < parent.daa_score || native.get_sink() != parent.block {
             return Err(io::ErrorKind::WouldBlock.into());
@@ -537,6 +554,9 @@ impl PalwChainStateV2 {
         }
         let (initial_lease_bytes, initial_review_bytes, ask, carrier) =
             candidate_stock.ok_or_else(|| invalid("missing candidate projection"))?;
+        if let Some(room) = room {
+            *room = batch.prepared_room(self, params, candidate, clock, point, initial_lease_bytes, initial_review_bytes);
+        }
         Ok(JobResourcesV1 {
             parent: parent.block,
             state_root: self.state_root(),

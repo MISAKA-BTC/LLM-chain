@@ -158,21 +158,15 @@ impl PalwChainStateV2 {
             return Err(bad());
         }
         let mut orders = Vec::new();
-        let mut count = 0;
-        let (mut cash, mut atoms) = (0u128, 0u128);
-        for (key, raw) in entries(r, OPEN) {
-            count += 1;
-            if count > p.max_orders as usize {
-                return Err(bad());
-            }
-            let row = decode(raw)?;
-            if row.0.1 != owner { continue; }
+        let mut totals = reservations::OwnerTotals::default();
+        for entry in expiry::owner_orders(r, p, owner)? {
+            let (order, row) = entry?;
             let held = limit(row).reservation(p.rules()).map_err(|_| bad())?;
-            cash = cash.checked_add(u128::from(held.sompi)).ok_or_else(bad)?;
-            if row.0.0 != model { continue; }
-            let order = id(key)?;
+            totals.add(row, &held)?;
+            if row.0.0 != model {
+                continue;
+            }
             let item = continuous::resting(r, order, row)?;
-            atoms = atoms.checked_add(held.atoms).ok_or_else(bad)?;
             orders.push(json!({
                 "orderId":order, "buy":row.0.3, "tick":item.order.tick.to_string(),
                 "priority":item.priority.to_string(), "lots":item.order.lots.to_string(),
@@ -181,9 +175,7 @@ impl PalwChainStateV2 {
                 "deadlineDaa":item.deadline.to_string(), "maxFeeSompi":item.order.max_fee.to_string()
             }));
         }
-        if count != open_count(self) || (cash, atoms) != reservations::balances(self, model, owner)? {
-            return Err(bad());
-        }
+        totals.reconcile(r, p, model, owner)?;
         Ok(orders)
     }
 

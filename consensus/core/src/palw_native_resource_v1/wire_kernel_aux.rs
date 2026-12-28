@@ -1429,10 +1429,10 @@ pub(crate) fn scan_native_aux_row_v1<R: Read>(
             u64::from(crate::palw_bmr1::is_duty_pointer(table, key)),
             size_of::<typed::BTreeNodeEnvelopeV1<crate::palw_bmr1::DutyLot, crate::palw_bmr1::DutyOwner>>(),
         )?
-        // Reserve the market key and both possible continuous deadlines on
+        // Reserve market and owner keys and both continuous deadlines on
         // full restore and when an individual journal row is materialized.
         .allocation(
-            u64::from(crate::palw_state_v2::moe3_order::batch::venue::expiry::is_open(table, key)),
+            2 * u64::from(crate::palw_state_v2::moe3_order::batch::venue::expiry::is_open(table, key)),
             size_of::<typed::BTreeNodeEnvelopeV1<(crate::Hash64, crate::Hash64), ()>>(),
         )?
         .allocation(

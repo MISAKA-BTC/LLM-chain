@@ -211,6 +211,22 @@ impl JobSource {
     }
 }
 
+// Intersect by sequence before imposing the caps. A free fee pair
+// belonging to a different cycle cannot fund a prepared round.
+fn projected_room(
+    unclaimed: &BTreeSet<u64>,
+    ready: &[u64],
+    additional: usize,
+    authority: u64,
+    partial: bool,
+) -> Option<u64> {
+    if partial || additional > ready.len() || ready.windows(2).any(|w| w[0] >= w[1]) {
+        return None;
+    }
+    let matched = ready.iter().filter(|n| unclaimed.contains(*n)).count();
+    Some(authority.min(matched.min(additional) as u64))
+}
+
 impl Forecast {
     pub(super) fn report(mut self, attempt: &resources::Attempt, demand: Option<Demand>, profile: Hash64) {
         let r = &attempt.inventory.checked;
@@ -225,8 +241,8 @@ impl Forecast {
             }
         }
         let points = self.pairs.visible.values().flat_map(|&(a, b)| [a, b]).collect::<Vec<_>>();
-        let unclaimed = if points.is_empty() {
-            0
+        let unclaimed: BTreeSet<u64> = if points.is_empty() {
+            BTreeSet::new()
         } else {
             let flags = match attempt.claimed_inputs(&points) {
                 Ok(flags) if flags.len() == points.len() => flags,
@@ -238,17 +254,25 @@ impl Forecast {
                     return;
                 }
             };
-            flags.chunks_exact(2).filter(|v| !v[0] && !v[1]).count()
+            self.pairs.visible.keys().copied().zip(flags.chunks_exact(2))
+                .filter_map(|(seq, v)| (!v[0] && !v[1]).then_some(seq)).collect()
         };
-        let visible = self.remaining.min(unclaimed as u64);
+        let visible = self.remaining.min(unclaimed.len() as u64);
+        let room = attempt.inventory.prepared.as_ref();
+        let supported = room.as_ref().ok().and_then(|plan| {
+            projected_room(&unclaimed, &plan.sequences, plan.additional, self.remaining, self.pairs.truncated)
+        });
+        let missing = attempt.inventory.confirmation.zip(supported)
+            .map(|((depth, _), count)| u64::from(depth).saturating_sub(count));
         let uncovered = attempt.inventory.confirmation.map(|(depth, _)| u64::from(depth).saturating_sub(visible));
         let prior_uncovered = demand.map(|d| u64::from(d.depth).saturating_sub(visible + 1));
         kaspa_core::info!(
             "[palw-tb1-holder] Job preflight offer={} parent={} root={} sequence={} lease={} reward={} liability={} carrierFee={} \
              reviewBytes={} leaseBytes={} workMaterialCap={} proposed={} expiresExclusive={} afterCurrentAtQuote={} \
              laterVisibleFeePairs={} probes={} partialScan={} newConfirmationDepthAndWorkLe={:?} newDepthWithoutVisibleFees={:?} \
-             priorDemand={:?} priorDepthWithoutVisibleFees={:?} terminalFundingProven=false. Only current Job checked for service, storage, \
-             collateral and carrier. Recheck subsequent roles, independent funding, Work and selected history before each action.",
+             priorDemand={:?} priorDepthWithoutVisibleFees={:?} sameLeaseRoomAtQuote={:?} preparedWithFees={:?} \
+             newDepthBeyondPrepared={:?} terminalFundingProven=false. No future payment or capacity reserved. \
+             Recheck each actual quote, roles, carrier, funding, Work and selected history.",
             r.offer,
             r.parent,
             r.state_root,
@@ -269,7 +293,10 @@ impl Forecast {
             attempt.inventory.confirmation,
             uncovered,
             demand.map(|d| (d.job.claim, d.selected, d.depth, d.work_le)),
-            prior_uncovered
+            prior_uncovered,
+            room,
+            supported,
+            missing
         );
     }
 }
@@ -277,6 +304,17 @@ impl Forecast {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prepared_room_is_joined_to_unclaimed_fee_pairs_by_exact_sequence() {
+        let free = BTreeSet::from([5, 8, 9]);
+        assert_eq!(projected_room(&free, &[6, 7], 2, 3, false), Some(0));
+        assert_eq!(projected_room(&free, &[6, 8], 2, 3, false), Some(1));
+        assert_eq!(projected_room(&free, &[8, 9], 1, 3, false), Some(1));
+        assert_eq!(projected_room(&free, &[8, 9], 2, 0, false), Some(0));
+        assert_eq!(projected_room(&free, &[8, 9], 2, 3, true), None);
+        assert_eq!(projected_room(&free, &[8, 8], 2, 3, false), None);
+    }
 
     fn pair(n: u64) -> Pair {
         let point = |i| TransactionOutpoint::new(Hash64::from_u64_word(n), i);

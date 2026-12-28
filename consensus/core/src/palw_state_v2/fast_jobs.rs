@@ -26,7 +26,7 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use std::{collections::BTreeSet, io};
 
 mod resources;
-pub use resources::{JobResourceHoldV1, JobResourcesV1};
+pub use resources::{JobResourceHoldV1, JobResourcesV1, PreparedJobRoomV1};
 
 pub const PREFIX: &[u8] = b"FastJob/v1/";
 pub(super) const OFFER: &[u8] = b"FastJob/v1/offer/";
@@ -224,11 +224,20 @@ impl PalwChainStateV2 {
         if !lease.independent() { return Ok(true); }
         if crate::palw_fast_final600::cycle::CycleLeaseV1::intake_sequence_for(lease.version, &duty.profile, clock).map_err(invalid)? != sequence
             || daa >= lease.original_service_until_exclusive_daa { return Ok(false); }
+        self.fast_job_ready_for_sequence(duty, sequence, clock, blue, daa, 0..=u64::MAX)
+    }
+
+    // Lookahead can inspect a prepared round without opening its intake.
+    // The accepting path above always checks the exact live sequence first.
+    fn fast_job_ready_for_sequence(&self, duty: &super::fast_cycle::FastCycleLeaseReceipt,
+        sequence: u64, clock: ConsensusTimeMs, blue: u64, daa: u64,
+        opening: std::ops::RangeInclusive<u64>) -> io::Result<bool> {
+        let lease = &duty.lease;
         let Some(ready) = self.fast_vss_ready(duty.id(), sequence)? else { return Ok(false); };
         let refs = crate::palw_fast_final600::cycle::CyclePlanV1::independent(lease, sequence)
             .and_then(|plan| plan.round_refs(lease, &duty.profile)).map_err(invalid)?;
         Ok(ready.lease == duty.id() && ready.cycle_sequence == sequence
-            && ready.accepted.blue_score < blue && ready.accepted.daa_score <= daa
+            && opening.contains(&ready.accepted.daa_score) && ready.accepted.blue_score < blue && ready.accepted.daa_score <= daa
             && ready.accepted.clock_ms <= clock.0
             && ready.rounds.iter().zip(refs).all(|(q, r)| q.round == r.id()))
     }

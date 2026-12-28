@@ -7,14 +7,16 @@ type Updates = BTreeMap<Hash64, (Listing, Listing)>;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Schedule {
     market: BTreeSet<(Hash64, Hash64)>,
+    owner: BTreeSet<(Hash64, Hash64)>,
     time: BTreeSet<(u64, Hash64)>,
     daa: BTreeSet<(u64, Hash64)>,
 }
-crate::palw_native_resource_v1::native_struct!(Schedule; market, time, daa);
+crate::palw_native_resource_v1::native_struct!(Schedule; market, owner, time, daa);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Placement {
     model: Hash64,
+    owner: Hash64,
     order: Hash64,
     expiry: Option<(u64, u64)>,
 }
@@ -37,24 +39,28 @@ impl Placement {
         } else {
             None
         };
-        Ok(Self { model, order, expiry })
+        Ok(Self { model, owner: row.0.1, order, expiry })
     }
 }
 
 impl Schedule {
     fn contains(&self, key: Placement) -> bool {
         self.market.contains(&(key.model, key.order))
+            && self.owner.contains(&(key.owner, key.order))
             && key.expiry.is_none_or(|(time, daa)| self.time.contains(&(time, key.order)) && self.daa.contains(&(daa, key.order)))
     }
 
     fn insert(&mut self, key: Placement) -> ResultV<()> {
         let market = (key.model, key.order);
+        let owner = (key.owner, key.order);
         if self.market.contains(&market)
+            || self.owner.contains(&owner)
             || key.expiry.is_some_and(|(time, daa)| self.time.contains(&(time, key.order)) || self.daa.contains(&(daa, key.order)))
         {
             return Err(bad());
         }
         self.market.insert(market);
+        self.owner.insert(owner);
         if let Some((time, daa)) = key.expiry {
             self.time.insert((time, key.order));
             self.daa.insert((daa, key.order));
@@ -64,6 +70,7 @@ impl Schedule {
 
     fn remove(&mut self, key: Placement) {
         self.market.remove(&(key.model, key.order));
+        self.owner.remove(&(key.owner, key.order));
         if let Some((time, daa)) = key.expiry {
             self.time.remove(&(time, key.order));
             self.daa.remove(&(daa, key.order));
@@ -81,7 +88,11 @@ impl Schedule {
     }
 
     fn check_count(&self, p: Profile, count: usize) -> ResultV<()> {
-        if count > p.max_orders as usize || self.market.len() != count || self.time.len() != self.daa.len() || self.time.len() > count
+        if count > p.max_orders as usize
+            || self.market.len() != count
+            || self.owner.len() != count
+            || self.time.len() != self.daa.len()
+            || self.time.len() > count
         {
             return Err(bad());
         }
@@ -134,6 +145,24 @@ fn original(route: &Route, key: Hash64) -> ResultV<Pending> {
         return Err(bad());
     }
     Ok(row)
+}
+
+/// Look up all of this owner's holds, including bids locked on other
+/// markets. The order ID suffix preserves the original OPEN byte order.
+pub(super) fn owner_orders(
+    route: &Route,
+    p: Profile,
+    owner: Hash64,
+) -> ResultV<impl Iterator<Item = ResultV<(Hash64, Pending)>> + '_> {
+    route.market_schedule.check_count(p, reservations::route_count(route))?;
+    let keys = route.market_schedule.owner.range((owner, Hash64::default())..=(owner, Hash64::from_bytes([255; 64])));
+    Ok(keys.map(move |&(_, key)| {
+        let row = original(route, key)?;
+        if row.0.1 != owner {
+            return Err(bad());
+        }
+        Ok((key, row))
+    }))
 }
 
 /// Resolve only originals in the requested market. Other markets may

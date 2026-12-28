@@ -123,6 +123,7 @@ fn attest(root: &Path, bundle: &Bundle) -> io::Result<()> {
 pub(in crate::palw_tb1_holder::successor_exchange) struct Inventory {
     pub checked: kaspa_consensus_core::palw_state_v2::fast_jobs::JobResourcesV1,
     pub confirmation: Option<(u32, Hash64)>,
+    pub prepared: io::Result<kaspa_consensus_core::palw_state_v2::fast_jobs::PreparedJobRoomV1>,
 }
 
 fn live(
@@ -132,6 +133,7 @@ fn live(
     epoch: u64,
     offer: &JobOfferV1,
     pending: &[JobOfferV1],
+    inspect_later: bool,
 ) -> io::Result<(Snapshot, Inventory)> {
     let generation = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
     let view = (tip, epoch, generation);
@@ -148,11 +150,18 @@ fn live(
         {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        let checked = state.check_fast_job_resources_v1(params, native, blue, daa, offer, pending)?;
+        // Only the initial unsigned read needs a forecast. Replays, signing
+        // and commit must never depend on a future service estimate.
+        let mut prepared = Err(io::ErrorKind::WouldBlock.into());
+        let checked = if inspect_later && offer.review.is_some() {
+            state.check_fast_job_resources_with_room_v1(params, native, blue, daa, offer, pending, Some(&mut prepared))?
+        } else {
+            state.check_fast_job_resources_v1(params, native, blue, daa, offer, pending)?
+        };
         let confirmation = if offer.review.is_some() {
             state.gc2_protocol_manifest()?.map(|m| (m.confirmation_depth, Hash64::from_bytes(m.confirmation_work_le)))
         } else { None };
-        inventory = Some(Inventory { checked, confirmation });
+        inventory = Some(Inventory { checked, confirmation, prepared });
         Ok(())
     })?;
     if (blue, daa) != native.palw_tb1_candidate_clock(tip)? {
@@ -227,7 +236,7 @@ pub(in crate::palw_tb1_holder::successor_exchange) fn acquire(
     if old.is_some() {
         return Err(io::ErrorKind::WouldBlock.into());
     }
-    let (snapshot, inventory) = live(native, params, tip, epoch, &trial.offer, &pending)?;
+    let (snapshot, inventory) = live(native, params, tip, epoch, &trial.offer, &pending, payer.is_some())?;
     if snapshot.daa != daa {
         return Err(io::ErrorKind::WouldBlock.into());
     }
@@ -285,7 +294,7 @@ impl Attempt {
         if let Some(p) = payer.as_deref() {
             p.stage_job_source(root, native, offer, self.bundle.income)?;
         }
-        s.require_same_view(&live(native, params, s.parent, s.epoch, offer, &self.pending)?.0)?;
+        s.require_same_view(&live(native, params, s.parent, s.epoch, offer, &self.pending, false)?.0)?;
         if custody(root)? != self.bundle.custody {
             return Err(uncertain());
         }
@@ -320,7 +329,7 @@ pub(in crate::palw_tb1_holder::successor_exchange) fn recheck(
     let (item, pending) = inspect(&book, params.genesis.hash, worker, trial)?;
     let item = item.ok_or_else(uncertain)?;
     attest(root, &item)?;
-    live(native, params, tip, epoch, &trial.offer, &pending)?;
+    live(native, params, tip, epoch, &trial.offer, &pending, false)?;
     book.check()
 }
 

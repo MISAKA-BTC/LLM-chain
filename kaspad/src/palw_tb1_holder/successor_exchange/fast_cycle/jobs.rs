@@ -11,6 +11,7 @@ mod progress;
 mod ancestry;
 mod budget;
 mod follow_on;
+mod delivery;
 use dispatch::{pending_pass, rotate};
 use misaka_palw_remote::tb1_exposure::resident_authority::{
     authority_id, JobTemplateV1 as Template, SignedJobTemplateV1 as SignedTemplate, ResidentJobTrialV1 as Trial,
@@ -695,7 +696,7 @@ impl JobSource {
                         |p| protected.contains(&p) || self.protects_source(p))?,
                     None => true,
                 };
-                if quoted {
+                if quoted && (!resident || delivery::ready(root, self, &candidate, daa)) {
                     // A later sequence's missing input cannot veto a real, independent
                     // Job. The current quote, payer and all native holds are mandatory.
                     let forecast = funding.as_deref().map(|payer| {
