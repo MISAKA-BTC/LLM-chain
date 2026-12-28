@@ -1,0 +1,317 @@
+//! Values stay in the existing forward old/new orientation. The child
+//! supplies the same post-acceptance rows before undo and after redo.
+use super::*;
+use crate::palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1, NativeWireShapeV1};
+use crate::palw_state_v2::exec_carrier;
+
+pub(in crate::palw_state_v2::qf1_terminal_court) fn scan<R: io::Read>(
+    k: &[u8],
+    frame: &mut NativeWireReaderV1<R>,
+) -> Option<io::Result<NativeWireShapeV1>> {
+    if k.len() != 73 || !k.starts_with(court::TAG) {
+        return None;
+    }
+    Some(match k[8] {
+        REGISTER => <((Hash64, Hash64, u64, u64), Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>)>::scan_native_wire_v1(frame),
+        ACTIVE => u64::scan_native_wire_v1(frame),
+        ARCHIVE => <(Hash64, u64, u64, panel::PoolBookingV2)>::scan_native_wire_v1(frame),
+        ISSUED | SOURCE => Hash64::scan_native_wire_v1(frame),
+        CLAIM => {
+            let n = frame.remaining();
+            // Three IDs, the original point, four Option tags, two
+            // approvals, first refutation (including funding), missed cut.
+            const MAX: usize = 3 * 64 + 80 + 4 + 2 * (80 + 64) + 80 + 389 + 80 + 1;
+            if n > MAX as u64 || n == 0 {
+                return Some(Err(invalid()));
+            }
+            let mut raw = [0u8; MAX];
+            io::Read::read_exact(frame, &mut raw[..n as usize])
+                .and_then(|()| borsh::from_slice::<Selected>(&raw[..n as usize]))
+                .map(|_| NativeWireShapeV1::default())
+        }
+        _ => Err(invalid()),
+    })
+}
+
+fn unpack(k: &[u8]) -> io::Result<Option<(u8, Hash64)>> {
+    if k.len() != 73 || !k.starts_with(court::TAG) {
+        return Ok(None);
+    }
+    if !matches!(k[8], REGISTER | CLAIM | ACTIVE | SOURCE | ISSUED | ARCHIVE) {
+        return Err(invalid());
+    }
+    Ok(Some((k[8], Hash64::from_bytes(k[9..].try_into().map_err(|_| invalid())?))))
+}
+
+pub(in crate::palw_state_v2) fn validate_snapshot(route: &Route) -> io::Result<()> {
+    let mut claims = BTreeSet::new();
+    let mut sources = BTreeSet::new();
+    let mut slots = BTreeSet::new();
+    for ((_, k), raw) in
+        route.aux.range((TABLE, court::TAG.to_vec())..).take_while(|((t, k), _)| *t == TABLE && k.starts_with(court::TAG))
+    {
+        let Some((kind, id)) = unpack(k)? else { continue };
+        match kind {
+            REGISTER => {
+                let (reg, contract) = registration(route, id)?;
+                if !slots.insert((reg.block, reg.slot))
+                    || read::<u64>(route, ACTIVE, id)? != Some(contract.limits.protected_until_ms)
+                    || contract.sources.iter().any(|s| !sources.insert(s.id))
+                {
+                    return Err(invalid());
+                }
+            }
+            ARCHIVE => {
+                registration(route, id)?;
+            }
+            CLAIM => {
+                let row = borsh::from_slice::<Selected>(raw)?;
+                check_selected(route, id, &row)?;
+                if !claims.insert(row.reservation) {
+                    return Err(invalid());
+                }
+            }
+            _ => {}
+        }
+    }
+    if rows(route, REGISTER).count() != rows(route, ACTIVE).count()
+        || claims.len() != rows(route, ISSUED).count()
+        || sources.len() != rows(route, SOURCE).count()
+    {
+        return Err(invalid());
+    }
+    if !slots.is_empty() || court::registration::has_releases() {
+        for (_, raw) in
+            route.aux.range((TABLE, panel::POOL.to_vec())..).take_while(|((t, k), _)| *t == TABLE && k.starts_with(panel::POOL))
+        {
+            let pool = borsh::from_slice::<panel::PoolBookingV2>(raw)?;
+            if court::registration::by_id(pool.protocol_profile, pool.close.daa_score)?.is_some()
+                && !slots.contains(&(pool.close.block, pool.exec_slot))
+            {
+                return Err(invalid());
+            }
+        }
+    }
+    if slots.is_empty() {
+        return Ok(());
+    }
+    // Read the independent owner too: removing the entire Claim side must
+    // not make a paid registration appear unused.
+    for ((_, k), _) in route
+        .aux
+        .range((TABLE, originals::SOURCE_PREFIX.to_vec())..)
+        .take_while(|((t, k), _)| *t == TABLE && k.starts_with(originals::SOURCE_PREFIX))
+    {
+        let claim = Hash64::from_bytes(k[originals::SOURCE_PREFIX.len()..].try_into().map_err(|_| invalid())?);
+        if let Some((source, _)) = original(route, claim)?
+            && read::<Hash64>(route, ISSUED, source.reservation)? != Some(claim)
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
+fn changed(delta: &PalwStateDeltaV2, prefix: &[u8], id: Hash64) -> bool {
+    delta.entries.iter().any(|e| {
+        matches!(e,Entry::KernelRouteRow{table:TABLE,key:k,old:None,new:Some(_)}
+        if k.strip_prefix(prefix)==Some(id.as_byte_slice().as_slice()))
+    })
+}
+
+pub(super) fn replay_row(
+    row: Selected,
+    before: Option<Selected>,
+    now: Observed,
+    limits: court::Limits,
+    delta: &PalwStateDeltaV2,
+) -> io::Result<()> {
+    let mut expected = if let Some(old) = before {
+        old
+    } else {
+        if !changed(delta, originals::SOURCE_PREFIX, row.claim) {
+            return Err(invalid());
+        }
+        Selected {
+            claim: row.claim,
+            reservation: row.reservation,
+            original: now,
+            work: row.work,
+            g14: None,
+            certificate: None,
+            adverse: None,
+            missed: None,
+        }
+    };
+    let g14 = row.g14.map(|(p, id)| (p.block, id));
+    if expected.g14 != row.g14 && !changed(delta, originals::PREFIX, row.claim)
+        || expected.certificate != row.certificate && !changed(delta, credit::WORK, row.work)
+        || expected.adverse != row.adverse && !changed(delta, b"F", row.claim)
+    {
+        return Err(invalid());
+    }
+    expected.advance(now, g14, row.certificate.map(|(_, id)| id), row.adverse.map(|(_, a)| a), limits)?;
+    if expected != row || before == Some(row) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+pub(in crate::palw_state_v2) fn check_child(state: &State, delta: &PalwStateDeltaV2) -> Result<(), Error> {
+    check(state, delta).map_err(mismatch)
+}
+fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
+    let Some(route) = &state.kernel_route else { return Ok(()) };
+    if !court::registration::has_releases()
+        && !delta
+            .entries
+            .iter()
+            .any(|e| matches!(e,Entry::KernelRouteRow{table:TABLE,key:k,..} if k.len()==73 && k.starts_with(court::TAG)))
+    {
+        return Ok(());
+    }
+    for entry in &delta.entries {
+        if let Entry::KernelRouteRow { table: TABLE, key: k, new: Some(raw), old: None } = entry
+            && k.starts_with(panel::POOL)
+        {
+            let pool = borsh::from_slice::<panel::PoolBookingV2>(raw)?;
+            if court::registration::by_id(pool.protocol_profile, pool.close.daa_score)?.is_some()
+                && !delta.entries.iter().any(|e| {
+                    matches!(e,Entry::KernelRouteRow{table:TABLE,key:row,old:None,new:Some(_)}
+                    if row==&key(REGISTER,pool.reservation))
+                })
+            {
+                return Err(invalid());
+            }
+        }
+    }
+    if rows(route, ACTIVE).next().is_none() {
+        if delta
+            .entries
+            .iter()
+            .any(|e| matches!(e,Entry::KernelRouteRow{table:TABLE,key:k,..} if k.len()==73 && k.starts_with(court::TAG)))
+        {
+            return Err(invalid());
+        }
+        return Ok(());
+    }
+    let now = Observed::new(&delta.point, state)?;
+    let mut inserted = BTreeMap::new();
+    let mut required = BTreeSet::new();
+    let mut writes = BTreeSet::new();
+    for (index, entry) in delta.entries.iter().enumerate() {
+        let Entry::KernelRouteRow { table: TABLE, key: k, old, new } = entry else { continue };
+        if let Some(raw) = k.strip_prefix(originals::SOURCE_PREFIX) {
+            let claim = Hash64::from_bytes(raw.try_into().map_err(|_| invalid())?);
+            if original(route, claim)?.is_some() {
+                required.insert(claim);
+            }
+        }
+        let Some((kind, id)) = unpack(k)? else { continue };
+        let raw = new.as_ref().ok_or_else(invalid)?;
+        if !writes.insert((kind, id)) || route.aux.get(&(TABLE, k.clone())) != Some(raw) || kind != CLAIM && old.is_some() {
+            return Err(invalid());
+        }
+        match kind {
+            REGISTER => {
+                let (reg, contract) = registration(route, id)?;
+                let (slot, _) = reg.reopen()?;
+                let budget = state.bond_budget.as_ref().and_then(|b| b.claims.get(&id)).ok_or_else(invalid)?;
+                if reg.block != now.block
+                    || reg.accepted_daa != now.daa
+                    || now.ms > contract.limits.exec_ms
+                    || !slot.matches_budget_origin(budget.origin).map_err(|_| invalid())?
+                    || budget.bond != slot.quote.funding_bond
+                    || !slot.matches_budget_acceptance(budget).map_err(|_| invalid())?
+                    || !delta.entries[..index].iter().any(|e| {
+                        matches!(e,Entry::BondBudgetRow{
+                        table:crate::palw_bond_budget_v1::PALW_BUDGET_TABLE_CLAIMS_V1,key:k,old:None,new:Some(_)
+                    } if k.as_slice()==id.as_byte_slice())
+                    })
+                {
+                    return Err(invalid());
+                }
+                inserted.insert(id, contract);
+            }
+            ARCHIVE => {
+                let (at, pool): (Observed, panel::PoolBookingV2) = borsh::from_slice(raw)?;
+                let (_, contract) = registration(route, id)?;
+                let scope = panel::scope(pool.protocol_profile, pool.registration, pool.exec_slot)?;
+                let deleted = super::super::public_key(panel::POOL, scope);
+                let before = borsh::to_vec(&pool)?;
+                let parent_clock = delta
+                    .entries
+                    .iter()
+                    .find_map(|e| match e {
+                        Entry::KernelRouteRow { table: TABLE, key: k, old: Some(bytes), .. }
+                            if k.as_slice() == exec_carrier::CURSOR =>
+                        {
+                            Some(bytes)
+                        }
+                        _ => None,
+                    })
+                    .ok_or_else(invalid)?;
+                if exec_carrier::cursor_clock_for_block(parent_clock, at.block)? != Some(at.ms)
+                    || now.ms < at.ms
+                    || at.ms <= contract.limits.protected_until_ms
+                    || pool.reservation != id
+                    || !delta
+                        .entries
+                        .iter()
+                        .any(|e| matches!(e,Entry::LastPoint{old:Some(p),..} if p.block==at.block && p.daa_score==at.daa))
+                    || !delta.entries[index + 1..].iter().any(|e| {
+                        matches!(e,Entry::KernelRouteRow{table:TABLE,key:k,old:Some(prior),new:None}
+                        if k==&deleted && prior==&before)
+                    })
+                {
+                    return Err(invalid());
+                }
+            }
+            SOURCE => {
+                let reservation = borsh::from_slice::<Hash64>(raw)?;
+                if !inserted.get(&reservation).is_some_and(|c| c.sources.iter().any(|s| s.id == id)) {
+                    return Err(invalid());
+                }
+            }
+            ACTIVE => {
+                if inserted.get(&id).is_none_or(|c| Some(c.limits.protected_until_ms) != borsh::from_slice::<u64>(raw).ok()) {
+                    return Err(invalid());
+                }
+            }
+            ISSUED => {
+                let claim = borsh::from_slice::<Hash64>(raw)?;
+                if !required.contains(&claim) || read::<Selected>(route, CLAIM, claim)?.is_none_or(|c| c.reservation != id) {
+                    return Err(invalid());
+                }
+            }
+            CLAIM => {
+                let row = borsh::from_slice::<Selected>(raw)?;
+                check_selected(route, id, &row)?;
+                if old.is_none() != required.contains(&id) || old.is_none() && !writes.contains(&(ISSUED, row.reservation)) {
+                    return Err(invalid());
+                }
+                let (_, contract) = registration(route, row.reservation)?;
+                replay_row(row, old.as_deref().map(borsh::from_slice).transpose()?, now, contract.limits, delta)?;
+            }
+            _ => return Err(invalid()),
+        }
+    }
+    for (id, contract) in &inserted {
+        if !writes.contains(&(ACTIVE, *id)) || contract.sources.iter().any(|s| !writes.contains(&(SOURCE, s.id))) {
+            return Err(invalid());
+        }
+    }
+    if required.iter().any(|c| !writes.contains(&(CLAIM, *c))) {
+        return Err(invalid());
+    }
+    for (id, _) in rows(route, ACTIVE) {
+        let Some(claim) = read::<Hash64>(route, ISSUED, id)? else { continue };
+        let row = read::<Selected>(route, CLAIM, claim)?.ok_or_else(invalid)?;
+        check_selected(route, claim, &row)?;
+        let (_, contract) = registration(route, id)?;
+        if row.reservation != id || (now.ms > contract.limits.publication_ms) != row.missed.is_some() {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}

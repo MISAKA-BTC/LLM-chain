@@ -348,6 +348,11 @@ fn prepare_exec_reservation_inner_v2(
         return Err(if preview_only { pending(reason) } else { invalid(reason) });
     }
     let replay_rate = registration.court_policy.ok_or_else(|| invalid("P2 original Court contract missing"))?.replay_units_per_daa;
+    if registration.court_v3.is_some() {
+        let signed = crate::palw_gc2::court_v3::registration::admit(profile, registration, point.daa_score)?
+            .ok_or_else(|| invalid("missing GC2CRT03 storage contract"))?;
+        metadata = metadata.checked_add(signed.limits.reserved_history).ok_or_else(|| invalid("GC2CRT03 custody overflow"))?;
+    }
     let (material_bytes, service) = combined_demand(base_material, replay_rate, base_service, full_replays, metadata)?;
     let material_bytes = crate::palw_gc2::registration::with_fault_stock(material_bytes, registration.gc2_terms).map_err(invalid)?;
     let mut booking = PoolBookingV2 {
@@ -587,6 +592,13 @@ impl PalwChainStateV2 {
         let booking: PoolBookingV2 = row(self, key(POOL, scope))
             .map_err(|_| "invalid P2 stock booking")?
             .ok_or("P2 original has no pre-EXEC booked population")?;
+        if registration.court_v3.is_some() {
+            let reg = self.gc2_court_registration_v3(reference.reservation).map_err(|_|"invalid GC2CRT03 reservation")?
+                .ok_or("missing GC2CRT03 close reservation")?;
+            if reg.scope.contract != terms.original_contract || reg.limits.reserved_history > booking.metadata_bytes {
+                return Err("GC2CRT03 history differs from the funded P2 close");
+            }
+        }
         let extra = crate::palw_gc2::registration::with_fault_stock(0, Some(terms))?;
         let full = original_bytes
             .checked_sub(extra)

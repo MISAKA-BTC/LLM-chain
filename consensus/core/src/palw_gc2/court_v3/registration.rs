@@ -18,13 +18,24 @@ pub struct Release {
 // A public P2 or Minimal profile does not implicitly provide this permission.
 const RELEASES: &[Release] = &[];
 
+pub(crate) fn has_releases() -> bool {
+    !RELEASES.is_empty()
+}
+
+pub(crate) fn by_id(id: Hash64, daa: u64) -> io::Result<Option<&'static Release>> {
+    let mut matches = RELEASES.iter().filter(|r| r.activation.profile == id && daa >= r.activation.from_daa);
+    let first = matches.next();
+    if matches.next().is_some() {
+        return Err(invalid());
+    }
+    Ok(first)
+}
+
 pub fn release(profile: Gc2Profile, daa: u64) -> io::Result<Option<&'static Release>> {
-    let mut matching = RELEASES.iter().filter(|r| r.activation.profile == profile.id() && daa >= r.activation.from_daa);
-    let Some(entry) = matching.next() else { return Ok(None) };
+    let Some(entry) = by_id(profile.id(), daa)? else { return Ok(None) };
     let a = entry.activation;
     let m = profile.manifest();
-    if matching.next().is_some()
-        || !nonzero(&[a.network, a.genesis, a.profile, a.rules, a.checkpoint])
+    if !nonzero(&[a.network, a.genesis, a.profile, a.rules, a.checkpoint])
         || (m.network, m.genesis) != (a.network, a.genesis)
         || m.version != 2
         || !profile.active_at(a.from_daa)
@@ -56,7 +67,7 @@ impl Contract {
     pub fn id(&self) -> io::Result<Hash64> {
         hash(TAG, self)
     }
-    pub fn check(&self, profile: Gc2Profile, at: u64, row: &ExecRegistration<'_>, entry: &Release) -> io::Result<()> {
+    fn check(&self, profile: Hash64, at: u64, row: &ExecRegistration<'_>, entry: &Release) -> io::Result<()> {
         let a = entry.activation;
         let s = self.scope;
         let inner = row.gc2_terms.ok_or_else(invalid)?;
@@ -67,7 +78,7 @@ impl Contract {
             || row.split_filing_policy != Some(l.parts)
             || row.open_daa < a.from_daa
             || at < a.from_daa
-            || profile.id() != a.profile
+            || profile != a.profile
             || !nonzero(&[
                 s.input,
                 s.violations,
@@ -143,6 +154,9 @@ pub(crate) struct Close {
     sources: BTreeSet<Hash64>,
 }
 impl Close {
+    pub(crate) fn has_registrations(&self) -> bool {
+        self.calendar.is_some()
+    }
     pub(crate) fn include(
         &mut self,
         parent: &crate::palw_state_v2::PalwChainStateV2,
@@ -180,6 +194,10 @@ pub fn admit(profile: Gc2Profile, row: &ExecRegistration<'_>, daa: u64) -> io::R
     let Some(entry) = release(profile, daa)? else {
         return if row.court_v3.is_none() { Ok(None) } else { Err(invalid()) };
     };
+    open_signed(profile.id(), row, daa, entry).map(Some)
+}
+
+fn open_signed(profile: Hash64, row: &ExecRegistration<'_>, daa: u64, entry: &Release) -> io::Result<Contract> {
     let raw = row.court_v3.ok_or_else(invalid)?;
     if raw.len() > entry.context_limit as usize {
         return Err(invalid());
@@ -194,7 +212,7 @@ pub fn admit(profile: Gc2Profile, row: &ExecRegistration<'_>, daa: u64) -> io::R
         return Err(invalid());
     }
     upload::authorize(&signed.contract, &keys, &signed.approvals)?;
-    Ok(Some(signed.contract))
+    Ok(signed.contract)
 }
 
 #[cfg(test)]
@@ -214,5 +232,80 @@ mod tests {
         assert!(borsh::from_slice::<Signed>(body).is_err());
         let wrapped = [TAG.as_slice(), &(raw.len() as u32).to_le_bytes(), &raw, &[1]].concat();
         assert!(split(&wrapped).is_err());
+    }
+}
+
+/// Retained selected input, never consumed as a peer instruction. Both
+/// signatures refer to the same authenticated key and numbered close slot.
+#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct Registered {
+    pub(crate) block: Hash64,
+    pub(crate) parent: Hash64,
+    pub(crate) accepted_daa: u64,
+    pub(crate) slot: u64,
+    pub(crate) context: Vec<u8>,
+    pub(crate) owner: Vec<u8>,
+    pub(crate) funder: Vec<u8>,
+    pub(crate) consent: Vec<u8>,
+}
+
+impl Registered {
+    pub(crate) fn capture(
+        block: &crate::block::Block,
+        receipt: &crate::palw_tb1::moe2_exec_close::Moe2ExecCloseReceipt,
+        preparation: &crate::palw_state_v2::PalwChainStateV2,
+    ) -> io::Result<BTreeMap<u64, Self>> {
+        let mut out = BTreeMap::new();
+        crate::palw_tb1::exec_close_carrier::ExecCloseCarrier::visit_accepted_registration_bytes_v1(
+            block,
+            receipt,
+            |slot, _, row, context, owner, consent| {
+                if row.court_v3.is_none() {
+                    return Ok(());
+                }
+                let funder = &preparation.bond(&row.quote.ok_or_else(invalid)?.funding_bond).ok_or_else(invalid)?.pubkey;
+                let item = Self {
+                    block: block.hash(),
+                    parent: receipt.selected_parent(),
+                    accepted_daa: block.header.daa_score,
+                    slot,
+                    context: context.to_vec(),
+                    owner: owner.to_vec(),
+                    funder: funder.to_vec(),
+                    consent: consent.ok_or_else(invalid)?.to_vec(),
+                };
+                if out.insert(slot, item).is_some() {
+                    return Err(invalid());
+                }
+                Ok(())
+            },
+        )?;
+        if out.is_empty() {
+            return Err(invalid());
+        }
+        Ok(out)
+    }
+    pub(crate) fn reopen(&self) -> io::Result<(crate::palw_model_market_v1::moe2::settlement::Moe2ExecSlot, Contract)> {
+        use crate::{palw_model_market_v1::moe2::settlement::Moe2ExecSlot, palw_tb1::exec_registration::verify_quote_consent};
+        use libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature;
+        let signature =
+            |bytes: &[u8]| -> io::Result<MLDSA87Signature> { Ok(MLDSA87Signature::new(bytes.try_into().map_err(|_| invalid())?)) };
+        if !nonzero(&[self.parent, self.block]) || self.parent == self.block {
+            return Err(invalid());
+        }
+        let (row, key) = ExecRegistration::verify(&self.context, &signature(&self.owner)?).map_err(|_| invalid())?;
+        let terms = row.gc2_terms.ok_or_else(invalid)?;
+        let release = by_id(terms.protocol_profile, self.accepted_daa)?.ok_or_else(invalid)?;
+        let contract = open_signed(terms.protocol_profile, &row, self.accepted_daa, release)?;
+        let slot = Moe2ExecSlot {
+            registration: key,
+            slot: self.slot,
+            close: self.block,
+            close_daa: self.accepted_daa,
+            quote: row.quote.ok_or_else(invalid)?,
+        };
+        verify_quote_consent(key, self.slot, Moe2ExecSlot::consent_ref(key, self.slot), &self.funder, &signature(&self.consent)?)
+            .map_err(|_| invalid())?;
+        Ok((slot, contract))
     }
 }

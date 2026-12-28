@@ -1,0 +1,118 @@
+//! No credentials, release, accepted funds or historical signature are
+//! generated. Operate only on the selected evidence projection.
+use super::*;
+use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
+use crate::palw_native_resource_v1::NativeWireReaderV1;
+
+fn h(n: u64) -> Hash64 {
+    Hash64::from_u64_word(n)
+}
+fn at(b: u64, ms: u64) -> Observed {
+    Observed { block: h(b), daa: 7, ms }
+}
+fn limits() -> court::Limits {
+    court::Limits {
+        exec_ms: 100,
+        latest_g14_ms: 200,
+        publication_ms: 300,
+        lock_ms: 30_000_000,
+        protected_until_ms: 31_000_000,
+        lease_until_ms: 31_000_000,
+        retained_until_ms: 31_000_000,
+        parts: crate::palw_tb1::winner_capacity::SplitFilingPolicy {
+            from_daa: 5,
+            cases_per_claim: 1,
+            witness_bytes: 60,
+            chunk_bytes: 20,
+            min_fee_per_part: 5,
+        },
+        case_receipt_bytes: 100,
+        live_case_bytes: 200,
+        body_and_undo_bytes: 100,
+        reserved_history: 10_000_000,
+    }
+}
+fn initial() -> Selected {
+    Selected {
+        reservation: h(2),
+        claim: h(3),
+        original: at(4, 110),
+        work: h(5),
+        g14: None,
+        certificate: None,
+        adverse: None,
+        missed: None,
+    }
+}
+fn delta(p: Observed, keys: Vec<Vec<u8>>) -> PalwStateDeltaV2 {
+    PalwStateDeltaV2 {
+        point: Point { block: p.block, daa_score: p.daa, blue_score: 11, subsidy: 0 },
+        entries: keys.into_iter().map(|key| Entry::KernelRouteRow { table: TABLE, key, old: None, new: Some(vec![1]) }).collect(),
+    }
+}
+#[test]
+fn same_daa_replay_requires_the_same_g14_first_credit_and_clock() {
+    let mut row = initial();
+    let p = at(6, 200);
+    let g = Some((p.block, h(7)));
+    let limits = limits();
+    limits.check().unwrap();
+    let before = row;
+    row.advance(p, g, None, None, limits).unwrap();
+    let d = delta(p, vec![super::super::public_key(originals::PREFIX, row.claim)]);
+    replay::replay_row(row, Some(before), p, limits, &d).unwrap();
+    assert!(replay::replay_row(row, Some(before), at(12, 200), limits, &d).is_err());
+    assert!(replay::replay_row(row, Some(before), p, limits, &delta(p, vec![])).is_err());
+    let signed = row;
+    let accepted = at(8, 300);
+    row.advance(accepted, g, Some(h(9)), None, limits).unwrap();
+    let paid = delta(accepted, vec![super::super::public_key(credit::WORK, row.work)]);
+    replay::replay_row(row, Some(signed), accepted, limits, &paid).unwrap();
+    assert!(replay::replay_row(row, Some(signed), at(10, 300), limits, &paid).is_err());
+    assert!(replay::replay_row(row, Some(signed), at(8, 301), limits, &paid).is_err());
+    let bytes = borsh::to_vec(&row).unwrap();
+    let mut restored: Selected = borsh::from_slice(&bytes).unwrap();
+    restored.advance(at(11, 301), g, Some(h(9)), None, limits).unwrap();
+    assert_eq!(restored.missed, Some((at(11, 301), Failure::CertifiedUnsettled)));
+    assert_eq!(restored.certificate, row.certificate);
+    assert!(restored.advance(at(12, 302), g, Some(h(27)), None, limits).is_err());
+    // Reorg to the pre-credit branch. The new cut cannot inherit C1.
+    let mut sibling = signed;
+    sibling.advance(at(12, 301), g, None, None, limits).unwrap();
+    assert_eq!(sibling.missed, Some((at(12, 301), Failure::NotCertified)));
+    assert!(sibling.advance(at(13, 302), g, Some(h(9)), None, limits).is_err());
+}
+#[test]
+fn selected_refutation_keeps_its_owner_and_requires_the_native_receipt() {
+    let mut row = initial();
+    let p = at(22, 180);
+    let receipt = Qf1RefutationReceipt {
+        case: h(21),
+        decision: p.block,
+        verdict_marker: [10; 64],
+        filing: crate::palw_tb1::qf1_terminal_carrier::Qf1FilingSource { transaction: h(23), funding: None },
+    };
+    row.advance(p, None, None, Some(receipt), limits()).unwrap();
+    let changed = delta(p, vec![super::super::public_key(b"F", row.claim)]);
+    replay::replay_row(row, Some(initial()), p, limits(), &changed).unwrap();
+    assert!(replay::replay_row(row, Some(initial()), p, limits(), &delta(p, vec![])).is_err());
+    assert!(row.advance(at(24, 190), None, None, Some(Qf1RefutationReceipt { decision: h(24), ..receipt }), limits()).is_err());
+    assert_eq!(row.adverse, Some((p, receipt)));
+}
+#[test]
+fn orphan_selected_claim_and_damaged_history_are_not_legacy_contracts() {
+    let mut route = Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+    let legacy = super::super::public_key(b"R", h(3));
+    route.aux.insert((TABLE, legacy.clone()), borsh::to_vec(&(h(4), 11u64)).unwrap());
+    validate_snapshot(&route).unwrap();
+    let row = initial();
+    let bytes = borsh::to_vec(&row).unwrap();
+    let k = key(CLAIM, row.claim);
+    let scan = |b: &[u8]| replay::scan(&k, &mut NativeWireReaderV1::new(b, b.len() as u64)).unwrap().is_ok();
+    assert!(scan(&bytes));
+    assert!(!scan(&bytes[1..]));
+    assert!(!scan(&[bytes.as_slice(), &[0]].concat()));
+    assert!(replay::scan(&legacy, &mut NativeWireReaderV1::new(bytes.as_slice(), bytes.len() as u64)).is_none());
+    route.aux.insert((TABLE, k), bytes);
+    assert!(validate_snapshot(&route).is_err());
+}
