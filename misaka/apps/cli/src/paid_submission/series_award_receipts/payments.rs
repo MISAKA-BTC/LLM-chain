@@ -1,7 +1,10 @@
 //! One read-only projection per review. A claim earns a share; one indivisible
 //! output may cover several shares, including ones outside this miner series.
 use super::{CliError, CliResult, Hash64, Value, error, json, wallet, worker_sink};
-use kaspa_consensus_core::{palw_autonomous_income::ServiceIncomeEventV1, palw_state_v2::PalwChainStateV2};
+use kaspa_consensus_core::{
+    palw_autonomous_income::ServiceIncomeEventV1, palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1,
+    palw_state_v2::PalwChainStateV2,
+};
 use misaka_palw_sdk::service_income::{Income, Query, read_service_income, unique_live_payments};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -40,9 +43,27 @@ struct Covered {
 type Coverage = HashMap<Hash64, Covered>;
 
 enum Publication {
-    Observed(Value, Option<Income>),
+    Observed(Value, Option<Box<Income>>),
     Changed,
-    Unverified,
+}
+
+// The award header can survive replacement of a later payment or spend.
+// Check the award first, then re-read the exact payment generation and
+// the service tip before exposing any payment or successor.
+async fn close_attempt(
+    successor: CliResult,
+    confirm_award: impl std::future::Future<Output = CliResult>,
+    confirm_payment: impl std::future::Future<Output = bool>,
+    same_publication: impl std::future::Future<Output = Result<bool, CliError>>,
+) -> Result<Option<&'static str>, CliError> {
+    confirm_award.await?;
+    let verified = confirm_payment.await;
+    if !same_publication.await? { return Ok(Some("publicationChanged")); }
+    if !verified { return Ok(Some("publicationUnverified")); }
+    // An inconsistent offer on an abandoned payment cut cannot invalidate
+    // this award. Only a stable projection may surface a binding error.
+    successor?;
+    Ok(None)
 }
 
 fn id(raw: &str) -> Result<Hash64, CliError> {
@@ -133,13 +154,16 @@ impl Review {
         }).collect()
     }
 
-    pub(super) async fn inspect(
+    pub(super) async fn inspect<Check: std::future::Future<Output = CliResult>>(
         &self,
         node: &wallet::NodeView,
         award_tip: Hash64,
-        parent: Hash64,
-        root: Hash64,
-    ) -> Result<(Value, Option<Income>), CliError> {
+        award_daa: u64,
+        view: &PalwStateCarriageVerifiedV1,
+        import: Option<u64>,
+        award_generation: Option<u64>,
+        confirm_award: impl Fn() -> Check,
+    ) -> Result<Value, CliError> {
         let mut status = "publicationChanged";
         for _ in 0..2 {
             let session = node.client.read_session();
@@ -147,28 +171,52 @@ impl Review {
             let tip = worker_sink(node).await?;
             // The signed awards are pinned to an older committed state. A
             // fresher payment publication may only extend that same branch.
-            super::super::super::selected_carriage_header(node, award_tip, parent, root).await?;
-            let result = self.publication(node, tip).await;
-            if worker_sink(node).await? != tip || crate::palw_position::publication_epoch(node).await? != epoch
-                || !node.client.same_read_session(&session)
-            {
-                status = "publicationChanged";
+            super::super::super::selected_carriage_header(node, award_tip, view.parent, view.committed_root).await?;
+            let mut result = self.publication(node, tip).await;
+            // Stage only SDK-checked spends. A later payment needs its
+            // own authenticated parent and cannot inherit award phases.
+            // Keep the exact payment guard even if the local join fails.
+            let successor = match &mut result {
+                Ok(Publication::Observed(report, Some(_))) if super::compatible_payment_cut(award_tip, award_generation, report) => {
+                    super::successor::attach(node, report, view, award_tip, award_daa, import, award_generation).await
+                }
+                _ => Ok(()),
+            };
+            let retry = close_attempt(
+                successor,
+                confirm_award(),
+                async {
+                    match &result {
+                        Ok(Publication::Observed(_, Some(guard))) => current(node, guard, import).await,
+                        _ => true,
+                    }
+                },
+                async {
+                    Ok(worker_sink(node).await? == tip && crate::palw_position::publication_epoch(node).await? == epoch
+                        && node.client.same_read_session(&session))
+                },
+            ).await?;
+            if let Some(reason) = retry {
+                status = reason;
                 continue;
             }
             // Discard the entire attempt on a same-tip publication change.
             // Binding conflicts remain errors even if other awards succeed.
             status = match result? {
-                Publication::Observed(report, guard) => return Ok((report, guard)),
+                Publication::Observed(report, Some(_)) if !super::compatible_payment_cut(award_tip, award_generation, &report) => {
+                    "publicationChanged"
+                }
+                Publication::Observed(report, _) => return Ok(report),
                 Publication::Changed => "publicationChanged",
-                Publication::Unverified => "publicationUnverified",
             };
         }
         // Never discard a verified award or emit stale UTXOs just because
         // several EXEC blocks advanced while walking the service history.
-        Ok((self.pending(status), None))
+        confirm_award().await?;
+        Ok(self.pending(status))
     }
 
-    pub(super) fn pending(&self, status: &str) -> Value {
+    fn pending(&self, status: &str) -> Value {
         json!({"recipient":self.recipient,"status":status,"selectedBlock":null,
             "unverifiedSuccessors":self.unresolved(&Coverage::new()),
             "verifiedPayments":null,"verifiedLivePaymentIds":null,"verifiedCarrierFeesSompi":null,
@@ -217,15 +265,10 @@ impl Review {
         // Do not depend on the availability of a withheld pool to publish
         // independent payments. All rows already share epoch, generation,
         // DAA and root. A failed publication guard still invalidates the cut.
-        let guard = incomes.iter().find(|i| !withheld_points.contains(&i.source().point)).or_else(|| incomes.first());
-        if let Some(income) = guard {
-            if income.recheck(&node.client, &node.params).await.is_err() {
-                return Ok(Publication::Unverified);
-            }
-        }
+        let all = incomes;
         // Check *all* source outpoints, successors and contributions for
         // overlap in one publication before filtering indivisible pools.
-        incomes.retain(|income| !withheld_points.contains(&income.source().point));
+        let incomes = all.iter().filter(|income| !withheld_points.contains(&income.source().point)).collect::<Vec<_>>();
         let mut claims = Vec::new();
         for (&claim, &allocation) in &self.awards {
             let verified = covered.get(&claim);
@@ -236,8 +279,10 @@ impl Review {
                 "sourceLive":verified.map(|v|v.live),"requestedSuccessor":self.successors.get(&claim),
                 "verifiedSuccessor":verified.and_then(|v|v.verified_successor)}));
         }
-        let publication = incomes.first().map(|i| i.document()).unwrap_or(&Value::Null);
-        let outputs = incomes.iter().map(payment).collect::<Vec<_>>();
+        // A withheld pool still has an authenticated publication. An
+        // allocation-only review has none and cannot expose a payment.
+        let publication = all.first().map(|i| i.document()).unwrap_or(&Value::Null);
+        let outputs = incomes.iter().copied().map(payment).collect::<Vec<_>>();
         let fees = carrier_fees(incomes.iter().filter_map(|income| income.change().map(|c| (income.source().amount, c.amount))))?;
         let report = json!({"recipient":self.recipient,"status":"observed","selectedBlock":tip,"claims":claims,
             "importEpoch":publication["importEpoch"], "virtualGeneration":publication["virtualGeneration"],
@@ -246,7 +291,8 @@ impl Review {
             "unverifiedSuccessors":self.unresolved(&covered),"readOnly":true,"spendingAuthorized":false,
             "verifiedLivePaymentIds":incomes.iter().filter(|i|live.contains(&i.source().point))
                 .map(|i|&i.document()["state"]["incomeId"]).collect::<Vec<_>>()});
-        Ok(Publication::Observed(report, incomes.into_iter().next()))
+        let guard = all.into_iter().min_by_key(|i| withheld_points.contains(&i.source().point)).map(Box::new);
+        Ok(Publication::Observed(report, guard))
     }
 
     // A pruned local Claim cannot be treated as an unrelated external
@@ -338,7 +384,7 @@ pub(super) fn same_cut(doc: &Value, tip: Hash64, epoch: Option<u64>, generation:
 /// Recheck one exact income from the common cut before joining any payments.
 /// Old readers without the cheap generation view still compare the entire
 /// authenticated payment document, including its import, root and generation.
-pub(super) async fn current(node: &wallet::NodeView, income: &Income, import: Option<u64>) -> bool {
+async fn current(node: &wallet::NodeView, income: &Income, import: Option<u64>) -> bool {
     let Ok(tip) = worker_sink(node).await else { return false };
     let doc = income.document();
     if !same_cut(doc, tip, import, None, None) || income.recheck(&node.client, &node.params).await.is_err() {
@@ -389,6 +435,83 @@ mod tests {
     use kaspa_consensus_core::tx::TransactionOutpoint;
     fn h(id: u64) -> Hash64 {
         Hash64::from_u64_word(id)
+    }
+
+    #[tokio::test]
+    async fn unchanged_award_does_not_certify_a_replaced_service_generation() {
+        let generation = std::cell::Cell::new(41);
+        let result = close_attempt(
+            Ok(()),
+            async { generation.set(42); Ok(()) },
+            async { generation.get() == 41 },
+            async { Ok(true) }, // identical sink, import epoch and connection
+        ).await.unwrap();
+        assert_eq!(result, Some("publicationUnverified"));
+        let retry = close_attempt(
+            Ok(()),
+            async { Ok(()) },
+            async { generation.get() == 42 },
+            async { Ok(true) },
+        ).await.unwrap();
+        assert_eq!(retry, None);
+    }
+
+    #[tokio::test]
+    async fn a_descendant_reorg_retries_but_a_lost_award_stops_the_review() {
+        let tip = std::cell::Cell::new(h(5));
+        let changed = close_attempt(
+            Ok(()),
+            async { Ok(()) },
+            async { tip.set(h(6)); true },
+            async { Ok(tip.get() == h(5)) },
+        ).await.unwrap();
+        assert_eq!(changed, Some("publicationChanged"));
+        let lost = close_attempt(
+            Ok(()),
+            async { Err(error("award detached")) },
+            async { panic!("payment must not rescue an unselected award") },
+            async { Ok(true) },
+        ).await;
+        assert_eq!(lost.unwrap_err().msg, "award detached");
+    }
+
+    #[tokio::test]
+    async fn successor_binding_error_is_reported_only_for_a_stable_payment() {
+        for (payment_current, session_current, retry) in [
+            (false, true, Some("publicationUnverified")),
+            (true, false, Some("publicationChanged")),
+            (true, true, None),
+        ] {
+            let result = close_attempt(
+                Err(error("offer differs")),
+                async { Ok(()) },
+                async { payment_current },
+                async { Ok(session_current) },
+            ).await;
+            if retry.is_some() {
+                assert_eq!(result.unwrap(), retry);
+            } else {
+                assert_eq!(result.unwrap_err().msg, "offer differs");
+            }
+        }
+    }
+
+    #[test]
+    fn inconclusive_service_review_restores_nominations_without_stale_outputs_or_fees() {
+        let (review, row) = pool();
+        let mut covered = Coverage::new();
+        review.bind(&row, Some(h(4)), &mut covered).unwrap();
+        assert!(review.unresolved(&covered).is_empty());
+        for reason in ["publicationChanged", "publicationUnverified"] {
+            let report = review.pending(reason);
+            assert_eq!(report["status"], reason);
+            assert_eq!(report["unverifiedSuccessors"], json!([{"claim":h(1),"offer":h(4)}]));
+            for key in ["claims", "verifiedPayments", "verifiedLivePaymentIds", "verifiedCarrierFeesSompi", "selectedBlock"] {
+                assert!(report[key].is_null(), "{key}");
+            }
+            assert_eq!(report["spendingAuthorized"], false);
+            assert_eq!(report["resumeCondition"], "repeat-service-review");
+        }
     }
 
     #[test]

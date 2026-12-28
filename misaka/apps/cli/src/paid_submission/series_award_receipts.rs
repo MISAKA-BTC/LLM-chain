@@ -802,37 +802,32 @@ async fn inspect_one(
     // The selected sink can advance during a long series inspection. The
     // award cut remains pinned, while the service UTXO read uses one fresh
     // publication. Never merge data from a dropped parent or an old run.
-    let mut service = if let Some(review) = &review {
-        let service = review.inspect(&node, tip, view.parent, view.committed_root).await?;
+    let confirm_award_cut = || async {
         anchor.check(&node).await?;
         check_reward_peer(&node, expected_peer).await?;
-        Some(service)
-    } else { None };
-    let projection = if let Some((report, Some(_))) = &mut service {
-        successor::attach(&node, report, &view, tip, head.daa_score, import, publication.virtual_generation()).await
-    } else { Ok(()) };
-    // When the award tip is still current, a new virtual publication at
-    // that same tip must not inherit a former service or registration read.
-    // Descendants keep their own independently verified payment generation.
-    if worker_sink(&node).await? == tip {
-        let after = misaka_palw_sdk::resident_job::live_publication(&node.client, &node.params, tip).await.map_err(error)?;
-        if after != publication {
-            return Err(error("reward publication changed at the same selected block; repeat the review"));
+        // When the award tip is still current, a new virtual publication at
+        // that same tip must not inherit a former service or registration read.
+        // Descendants keep their own independently verified payment generation.
+        if worker_sink(&node).await? == tip {
+            let after = misaka_palw_sdk::resident_job::live_publication(&node.client, &node.params, tip).await.map_err(error)?;
+            if after != publication {
+                return Err(error("reward publication changed at the same selected block; repeat the review"));
+            }
         }
-    }
-    super::super::selected_carriage_header(&node, tip, view.parent, view.committed_root).await?;
-    if let (Some(review), Some((report, Some(income)))) = (&review, &mut service) {
-        // Only report a binding conflict when it still belongs to this
-        // publication. A detached payment and its entire phase are stale.
-        if !compatible_payment_cut(tip, publication.virtual_generation(), report)
-            || !payments::current(&node, income, import).await
+        super::super::selected_carriage_header(&node, tip, view.parent, view.committed_root).await?;
+        if misaka_palw_sdk::resident_job::checked_import(&node.client,&node.params).await.map_err(error)? != import
+            || !node.client.same_read_session(&session)
         {
-            *report = review.pending("publicationChanged");
-        } else {
-            projection?;
+            return Err(error("reward series connection or import changed; repeat the selected review"));
         }
-    }
-    let service = service.map(|(report, _)| report);
+        Ok(())
+    };
+    let service = if let Some(review) = review {
+        Some(review.inspect(&node, tip, head.daa_score, &view, import, publication.virtual_generation(), confirm_award_cut).await?)
+    } else {
+        confirm_award_cut().await?;
+        None
+    };
     progress::attach(&mut jobs, &results, service.as_ref())?;
     let mut report = json!({"genesis": series.genesis, "sink": tip, "stateRoot": view.committed_root, "stateParent":view.parent,
             "stateParentDaa":view.parent_daa.to_string(),"innerStateRoot":view.state_root,"claims": results,
@@ -844,8 +839,7 @@ async fn inspect_one(
     if let Some(service) = service {
         report["serviceIncome"] = service;
     }
-    if misaka_palw_sdk::resident_job::checked_import(&node.client,&node.params).await.map_err(error)? != import
-        || !node.client.same_read_session(&session)
+    if !node.client.same_read_session(&session)
     {
         return Err(error("reward series connection or import changed; repeat the selected review"));
     }
