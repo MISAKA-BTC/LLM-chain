@@ -70,3 +70,7 @@ GPT API は clients50/position 担当 tests、GPT-6.3 Astra high。合成例の�
 ### clients53　新規買いへの途中約定と受理子の交代
 
 [再読手順と回帰](t13-client-recovery.md)。前回の途中約定制限のうち、双方の取引索引と注文優先順から一意に割り当てられる連続板の買いを接続。後着の売りによる増加を発注時から使わない。受理自体が残る場合は元の保存点を維持し、新しい子と元の子を区別する。受理撤回時は明細を消し、再送しない。
+
+### clients54　選択時点の売り拘束と受理履歴
+
+[通常経路と回帰](t13-client-publication.md)。既存読取RPCの `moe3-position-publication-v1` で `TIP` と `TIP/MODEL/OWNER` を照会。選択先の `openSellAtoms` と親の `committedOpenSellAtoms` を区別する。口座・モデル表示・受理の世代を再確認し、撤回時はV1・V2両方のページ内を照合。履歴不足、世代変更、照会上限、再受理原本未確認では旧明細を使わない。

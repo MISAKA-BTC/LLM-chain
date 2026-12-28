@@ -8764,3 +8764,7 @@ LLMarket 56909e71ef、Studio a79f6e5e6c と既存作業差分。[通常操作と
 ## 2026-12-28　Codex③　clients53　途中約定・送信試行・共同出力
 
 [実装順・受入手順・残件](docs/maintenance/t13-client-recovery.md)。LLMarket実装末尾 `cedf798d2d`、Studio実装末尾 `004dae7`、同記録 `3ad92fc`。両方とも `codex/t13-complete-clients`。新規買いへの途中約定、受理子の交代、支払の送信試行、役務報酬と後続Originalを照合。順序不明、独立復旧・一般移行の本体状態、外部履行、履歴供給は記載の条件で再開。静的確認と回帰作成まで。全46件未実測、公開条件は維持。
+
+## 2026-12-28　Codex③　clients54　選択世代・売り拘束・予約復旧
+
+[実装順、検証手順と残件](docs/maintenance/t13-client-publication.md)。LLMarket実装末尾 `a4b0376ac5`、Studio実装末尾 `ee1fcbb` と手順書 `91582c1`。専用ブランチ `codex/t13-complete-clients`。POSITIONの選択時点と親の拘束、画像承認、撤回履歴、共有入力予約、当初の外部履行保護点を照合。Falcon独立復旧・一般移行、複数の適用順が残る途中状態、認証済み提供者の接続は担当記録に従う。静的確認のみ。型検査・ビルド・全46件実測と公開再現は未実施。
