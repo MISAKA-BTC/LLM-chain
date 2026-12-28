@@ -492,13 +492,24 @@ impl Scan {
             for group in std::iter::once(&policy).chain(groups) {
                 for key in &group.keys {
                     let key = key.as_bytes();
-                    if occupied_at(home, &key)? || occupied_at(&pin.path, &key)? {
+                    if occupied_base(home, &key)? || occupied_at(&pin.path, &key)? {
                         return Err(invalid());
                     }
                 }
             }
         }
         Ok(())
+    }
+
+    pub(super) fn import_jobs(&self, home: &Path, pin: &Pin) -> io::Result<()> {
+        jobs::enroll(home, &pin.path, pin.member, |genesis, key, action| {
+            for (row, groups) in self.freeze.rows.iter().zip(&self.groups) {
+                if row.genesis == genesis && jobs::matches_group(genesis, row.policy, key, action, groups)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
     }
 
     pub(super) fn commit(&self, home: &Path, pin: &Pin) -> io::Result<()> {

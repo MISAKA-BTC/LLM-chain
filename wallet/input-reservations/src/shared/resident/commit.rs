@@ -43,6 +43,28 @@ impl Membership {
     /// False means another writer demonstrably won before this commit.
     /// Unavailable or inconsistent storage always returns an error.
     pub fn commit_resident(&self, group: &RequiredHold, recover: bool, stage: impl FnOnce() -> io::Result<()>) -> io::Result<bool> {
+        self.commit_checked(group, recover, None, stage)
+    }
+
+    pub fn commit_resident_for(
+        &self,
+        group: &RequiredHold,
+        recover: bool,
+        genesis: Hash64,
+        policy: Hash64,
+        inputs: &[(kaspa_consensus_core::tx::TransactionOutpoint, Hash64, Hash64)],
+        stage: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<bool> {
+        self.commit_checked(group, recover, Some((genesis, policy, inputs)), stage)
+    }
+
+    fn commit_checked(
+        &self,
+        group: &RequiredHold,
+        recover: bool,
+        requested: Option<(Hash64, Hash64, &[(kaspa_consensus_core::tx::TransactionOutpoint, Hash64, Hash64)])>,
+        stage: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<bool> {
         if group.owner == Hash64::default() || !(1..=192).contains(&group.keys.len()) {
             return Err(invalid());
         }
@@ -52,6 +74,8 @@ impl Membership {
             let pending = t.path.join(format!("{}.pending", name(&owner)));
             let held = pending.with_extension("held");
             let (dir, locks) = lock_shards(&t.path, &keys)?;
+            let transfer = requested.map(|(genesis, policy, inputs)| jobs::Transfer::for_grant(t, group, genesis, policy, inputs)).transpose()?;
+            jobs::check_inputs(&t.path, &keys, transfer.as_ref())?;
             if record(&pending.with_extension("wallet-saving"))?.is_some() || record(&pending.with_extension("releasing"))?.is_some() {
                 return Err(invalid());
             }
