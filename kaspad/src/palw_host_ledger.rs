@@ -275,12 +275,24 @@ pub(crate) struct PalwHostFlockV1(File);
 
 impl PalwHostFlockV1 {
     pub(crate) fn acquire(file: File) -> std::io::Result<Self> {
+        Self::exclusive(file, true)
+    }
+
+    /// For short-lived producer work. A busy descriptor has not acquired
+    /// anything, so callers can abandon their unsigned candidate immediately.
+    #[cfg(not(windows))]
+    pub(crate) fn try_acquire(file: File) -> std::io::Result<Self> {
+        Self::exclusive(file, false)
+    }
+
+    fn exclusive(file: File, wait: bool) -> std::io::Result<Self> {
         #[cfg(unix)]
         {
             use std::os::fd::AsRawFd;
             loop {
-                // SAFETY: a descriptor this guard owns; LOCK_EX blocks until the lock is this process's.
-                if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
+                let flags = if wait { libc::LOCK_EX } else { libc::LOCK_EX | libc::LOCK_NB };
+                // SAFETY: this guard owns the descriptor until it releases the lock.
+                if unsafe { libc::flock(file.as_raw_fd(), flags) } == 0 {
                     return Ok(Self(file));
                 }
                 let e = std::io::Error::last_os_error();
@@ -291,7 +303,7 @@ impl PalwHostFlockV1 {
         }
         #[cfg(not(unix))]
         {
-            let _ = file;
+            let _ = (file, wait);
             Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "the host ledger needs flock(2), which this platform has not"))
         }
     }

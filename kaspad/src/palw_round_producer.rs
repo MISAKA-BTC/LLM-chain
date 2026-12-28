@@ -36,6 +36,7 @@
 //! the view flips to the next span is lost, and the head of the window, which was the whole loss, is
 //! not.
 
+mod counters;
 mod realtime;
 use realtime::{Interrupted, Production};
 use kaspa_consensus_core::coinbase::MinerData;
@@ -698,17 +699,21 @@ impl PalwRoundProducerService {
             ScheduleCheck::classify(allowed(), current())
         }));
         if let Some(plan) = scheduled {
-            let reservation = reserve_scheduled_round(journal, round, plan.slot, || {
+            let recheck = || {
                 // Counter reads may themselves outlast the original view or slot.
                 // Avoid a fresh history lookup if the unsigned work is stale.
                 if let Some(reason) = interrupted() { return Err(ReservationError::BeforeWrite(reason)); }
                 let check = current_schedule();
                 // This live schedule read can itself span a publication.
-                // This is the last point known to precede both writes.
                 check.before_write(unsigned.is_some(), interrupted())?;
                 if let Some(end) = deadline { self.check_current_round(round, end)?; }
                 Ok(())
-            });
+            };
+            let reservation = if unsigned.is_some() {
+                counters::reserve_live(journal, round, plan.slot, recheck, interrupted)
+            } else {
+                reserve_scheduled_round(journal, round, plan.slot, recheck)
+            };
             match reservation {
                 Err(ReservationError::BeforeWrite(reason)) => return Ok(Production::InterruptedUnsigned(reason)),
                 Err(ReservationError::Closed(err)) => return Err(err),
@@ -1008,45 +1013,7 @@ fn record_signed_round(path: &std::path::Path, round: u64) -> Result<(), String>
     reserve_counter(path, round)
 }
 
-/// Serialize reservations against a stable sibling inode. Re-read under the lock so
-/// that two producers sharing the journal cannot sign competing payloads for one round.
-fn reserve_counter(path: &std::path::Path, round: u64) -> Result<(), String> {
-    use crate::palw_retention::{RetainedPublication, publish_retained_file};
-    let reserve = || -> std::io::Result<()> {
-        let parent = path.parent().ok_or_else(|| std::io::Error::other("missing journal directory"))?;
-        std::fs::create_dir_all(parent)?;
-        let lock_path = counter_lock_path(path);
-        let mut options = std::fs::OpenOptions::new();
-        options.create(true).truncate(false).write(true);
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            options.share_mode(0);
-        }
-        let (lock, fresh) = match options.create_new(true).open(&lock_path) {
-            Ok(lock) => (lock, true),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                (options.create_new(false).create(false).open(lock_path)?, false)
-            }
-            Err(e) => return Err(e),
-        };
-        #[cfg(not(windows))]
-        let _guard = crate::palw_host_ledger::PalwHostFlockV1::acquire(lock)?;
-        #[cfg(windows)]
-        let _guard = lock;
-        let prior = match std::fs::read_to_string(path) {
-            Ok(text) => Some(text.trim().parse::<u64>().map_err(std::io::Error::other)?),
-            Err(e) if fresh && e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e),
-        };
-        if prior.is_some_and(|n| round <= n) {
-            return Err(std::io::Error::other("permit round already reserved"));
-        }
-        publish_retained_file(path, round.to_string().as_bytes(), RetainedPublication::DurableReplace)?;
-        Ok(())
-    };
-    reserve().map_err(|e| format!("cannot reserve permit round {round}: {e}"))
-}
+use counters::reserve_counter;
 
 impl AsyncService for PalwRoundProducerService {
     fn ident(self: Arc<Self>) -> &'static str {
