@@ -113,3 +113,7 @@
 ### 2026-12-28　Codex③　clients64
 
 連続板と所有者の残注文、通常支払の共有消費、Originalの部分送信と役務収入を接続。独立復旧と旧資産移行、履行原本、Pruned保持は認証済み履歴に依存。[適用順、操作、再現手順と残件](t13-client-selected-book.md)。実行検証は未実施。
+
+### 2026-12-28　Codex③　clients65
+
+市場の一部通番の確定、Falconの外部提出、Original再選択、workerの遅延応答を更新。途中行、独立復旧と移行、外部履行、履歴保持は未判定。 LLMarket 4ac9ef44f5、Studio d2f1c32。[適用順、回帰、再開条件](t13-client-target-writers.md)。実行検証は未実施。
