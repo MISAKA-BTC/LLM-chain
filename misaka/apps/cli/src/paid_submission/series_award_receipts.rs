@@ -511,7 +511,7 @@ async fn inspect_one(
         let registration_source = record.source();
         let linked = record.linked;
         let signed = record.stage;
-        let stage_digest = (!present).then(|| signing_journal::digest(&signed)).transpose()?;
+        let stage_digest = signing_journal::digest(&signed)?;
         let group = signed.transactions.into_iter().map(Transaction::try_from).collect::<Result<Vec<_>, _>>().map_err(error)?;
         let mut closes = group.iter().filter(|tx| tx.payload.starts_with(EXEC_CLOSE_CARRIER_TAG));
         let tx = closes.next().ok_or_else(|| error("missing reward EXEC registration"))?;
@@ -532,7 +532,13 @@ async fn inspect_one(
             None
         };
         let outcome_matched = retained.is_some().then_some(true);
-        let (stage, digest, source) = match original::inspect(&path, retained)? {
+        let local = original::inspect(&path, retained)?;
+        let guard = attempt::Guard::capture(&journal, &registration, &path, stage_digest, linked, series.genesis,
+            registration_tx, slot_id, slot, attempt.as_ref(), outcome_matched.is_some(), &local, expired,
+            prior.last().and_then(Option::as_ref), archive.as_ref())?;
+        let paired = guard.paired();
+        attempt_guards.push((index, guard));
+        let (stage, digest, source) = match local {
             original::Local::Missing { miss } => {
                 let status = missing_status(miss.is_some(), expired, archive.is_some())?;
                 let recovery = if status == "missingOriginal" {
@@ -546,11 +552,9 @@ async fn inspect_one(
                     "assignment":assignment,"registrationTxHash":registration_tx,"registrationSource":registration_source});
                 if let Some(wait) = recovery { row["registrationRecovery"] = wait; }
                 if let Some(attempt) = attempt.as_ref() {
-                    let request = attempt::Request { attempt, slot_id, assignment, selected, parent:signed.pinned_block,
-                        shared:authorization.shared_exec, group:&group, proposed:&proposed, registration:&registration,
+                    let request = attempt::Request { attempt, paired, assignment, selected, parent:signed.pinned_block,
+                        shared:authorization.shared_exec, group:&group, proposed:&proposed,
                         miss:miss.as_ref(), retained:outcome_matched.is_some() };
-                    let digest = stage_digest.ok_or_else(|| error("local Original changed during reward inspection"))?;
-                    attempt_guards.push(request.guard(&journal, &path, digest, linked, expired)?);
                     row["certifiedAttempt"] = request.review(&node, &view).await?;
                 }
                 jobs.push(row);
@@ -867,7 +871,20 @@ async fn inspect_one(
     {
         return Err(error("reward series manifest or worker authority changed during inspection"));
     }
-    for guard in attempt_guards { guard.check()?; }
+    for (index, guard) in attempt_guards {
+        let job = &series.assignments[index];
+        let miner = base.join(&job.mine_request);
+        let signers = job.panel_signers.as_ref().map(|p| base.join(p));
+        let inputs = MinerInputs::load(&base.join(&job.request), &miner, signers.as_deref())?;
+        let observed = super::job_binding(job.assignment, &miner, &inputs, job.panel_archive_provider)?;
+        if authority.as_ref().is_none_or(|saved| saved["jobs"][index] != observed) {
+            return Err(error("reward job inputs changed while reading the selected history"));
+        }
+        guard.check()?;
+    }
+    if !node.client.same_read_session(&session) {
+        return Err(error("reward connection changed while reopening local outcomes"));
+    }
     report["importEpoch"] = json!(import.map(|n|n.to_string()));
     report["virtualGeneration"] = json!(publication.virtual_generation().map(|n|n.to_string()));
     Ok(report)

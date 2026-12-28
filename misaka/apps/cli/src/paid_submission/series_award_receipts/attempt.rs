@@ -12,31 +12,18 @@ use registration_resume::CertifiedAttempt;
 
 pub(super) struct Request<'a> {
     pub attempt: &'a CertifiedAttempt,
-    pub slot_id: Hash64,
+    pub paired: bool,
     pub assignment: Hash64,
     pub selected: bool,
     pub parent: Hash64,
     pub shared: bool,
     pub group: &'a [Transaction],
     pub proposed: &'a ExecCloseCarrier<'a>,
-    pub registration: &'a Path,
     pub miss: Option<&'a MinerTicketMiss>,
     pub retained: bool,
 }
 
 impl Request<'_> {
-    fn paired(&self) -> Result<bool, CliError> {
-        let a = self.attempt;
-        a.require_recorded(self.registration)?;
-        let Some(slot) = CertifiedAttempt::recorded(self.registration, a.genesis, self.slot_id, a.slot)? else {
-            return Ok(false);
-        };
-        if (slot.close, slot.certificate) != (a.close, a.certificate) {
-            return Err(error("registration and slot refer to different EXEC certificates"));
-        }
-        Ok(true)
-    }
-
     pub(super) async fn review(&self, node: &wallet::NodeView, view: &PalwStateCarriageVerifiedV1) -> Result<Value, CliError> {
         let a = self.attempt;
         if let Some(record) = self.miss {
@@ -49,7 +36,7 @@ impl Request<'_> {
                 "certificate":a.certificate,"selectedSlot":slot,"freshSignatureAllowed":false
             })
         };
-        if !self.paired()? {
+        if !self.paired {
             return Ok(report("slotGuardUnavailable", None));
         }
         if self.miss.is_some() && !self.retained {
@@ -145,68 +132,118 @@ impl Request<'_> {
 
 /// Local files are independent of the RPC publication. Reopen them after
 /// the last awaited operation, including service payment reconciliation.
+#[derive(PartialEq, Eq)]
+enum Stamp {
+    Missing(Option<Hash64>),
+    Original { digest: String, source: &'static str },
+}
+
+impl Stamp {
+    fn of(local: &original::Local) -> Result<Self, CliError> {
+        Ok(match local {
+            original::Local::Missing { miss } => Self::Missing(miss.as_ref().map(signing_journal::digest).transpose()?),
+            original::Local::Original { digest, source, .. } => Self::Original { digest: digest.clone(), source: *source },
+        })
+    }
+}
+
 pub(super) struct Guard {
     journal: std::path::PathBuf,
     registration: std::path::PathBuf,
     original: std::path::PathBuf,
     registration_digest: Hash64,
     linked: bool,
-    attempt: CertifiedAttempt,
+    genesis: Hash64,
+    registration_tx: Hash64,
+    slot: u64,
     slot_id: Hash64,
-    paired: bool,
+    attempt: Option<CertifiedAttempt>,
+    slot_attempt: Option<CertifiedAttempt>,
     retained: bool,
-    miss: Option<Hash64>,
+    result: Stamp,
     expired: bool,
-}
-
-impl Request<'_> {
-    pub(super) fn guard(
-        &self,
-        journal: &Path,
-        original: &Path,
-        registration_digest: Hash64,
-        linked: bool,
-        expired: bool,
-    ) -> Result<Guard, CliError> {
-        Ok(Guard {
-            journal: journal.into(),
-            registration: self.registration.into(),
-            original: original.into(),
-            registration_digest,
-            linked,
-            attempt: CertifiedAttempt { ..*self.attempt },
-            slot_id: self.slot_id,
-            paired: self.paired()?,
-            retained: self.retained,
-            miss: self.miss.map(signing_journal::digest).transpose()?,
-            expired,
-        })
-    }
+    assignment: Option<follow_on::AssignmentPin>,
+    archive: Option<Hash64>,
 }
 
 impl Guard {
+    pub(super) fn capture(
+        journal: &Path,
+        registration: &Path,
+        original: &Path,
+        registration_digest: Hash64,
+        linked: bool,
+        genesis: Hash64,
+        registration_tx: Hash64,
+        slot_id: Hash64,
+        slot: u64,
+        attempt: Option<&CertifiedAttempt>,
+        retained: bool,
+        local: &original::Local,
+        expired: bool,
+        assignment: Option<&follow_on::AssignmentPin>,
+        archive: Option<&ArchiveBinding>,
+    ) -> Result<Self, CliError> {
+        let slot_attempt = CertifiedAttempt::recorded(registration, genesis, slot_id, slot)?;
+        if let (Some(a), Some(s)) = (attempt, &slot_attempt) {
+            registration_resume::check_paused(a, slot_id, Some(a), Some(s))?;
+        }
+        Ok(Self {
+            journal: journal.into(),
+            registration: registration.into(),
+            original: original.into(),
+            registration_digest,
+            linked,
+            genesis,
+            registration_tx,
+            slot_id,
+            slot,
+            attempt: attempt.map(|a| CertifiedAttempt { ..*a }),
+            slot_attempt,
+            retained,
+            result: Stamp::of(local)?,
+            expired,
+            assignment: assignment.cloned(),
+            archive: archive.map(signing_journal::digest).transpose()?,
+        })
+    }
+
+    pub(super) fn paired(&self) -> bool {
+        self.attempt.is_some() && self.slot_attempt.is_some()
+    }
+
     pub(super) fn check(&self) -> CliResult {
         let stale = || error("mining attempt changed during the reward review; repeat the selected read");
         let record = read_registration(&self.journal, &self.registration)?;
         if record.linked != self.linked || signing_journal::digest(&record.stage)? != self.registration_digest {
             return Err(stale());
         }
-        let a = &self.attempt;
-        a.require_recorded(&self.registration)?;
-        let slot = CertifiedAttempt::recorded(&self.registration, a.genesis, self.slot_id, a.slot)?;
-        if slot.is_some() != self.paired || slot.is_some_and(|s| (s.close, s.certificate) != (a.close, a.certificate)) {
-            return Err(stale());
-        }
-        let outcome = a.retained_outcome(&self.registration, self.slot_id)?;
-        if self.retained != outcome.is_some()
-            || self.expired != self.original.with_file_name("expired.json").try_exists().map_err(error)?
+        let directory = self.original.parent().ok_or_else(stale)?;
+        let archive = signing_journal::read::<ArchiveBinding>(&ArchiveDelivery::intent_path(directory), 4096)?;
+        if JobGuard::recorded_assignment(directory, self.genesis)? != self.assignment
+            || archive.as_ref().map(signing_journal::digest).transpose()? != self.archive
+            || self.expired != directory.join("expired.json").try_exists().map_err(error)?
+            || CertifiedAttempt::recorded(&self.registration, self.genesis, self.registration_tx, self.slot)? != self.attempt
+            || CertifiedAttempt::recorded(&self.registration, self.genesis, self.slot_id, self.slot)? != self.slot_attempt
         {
             return Err(stale());
         }
-        match original::inspect(&self.original, outcome)? {
-            original::Local::Missing { miss } if miss.as_ref().map(signing_journal::digest).transpose()? == self.miss => Ok(()),
-            _ => Err(stale()),
+        let outcome = if let Some(a) = &self.attempt {
+            a.retained_outcome(&self.registration, self.slot_id)?
+        } else {
+            registration_resume::check_outcome_guards(
+                &self.registration,
+                self.genesis,
+                self.registration_tx,
+                self.slot_id,
+                self.slot,
+            )?;
+            None
+        };
+        if self.retained != outcome.is_some() || Stamp::of(&original::inspect(&self.original, outcome)?)? != self.result {
+            return Err(stale());
         }
+        Ok(())
     }
 }
 
@@ -226,29 +263,49 @@ mod tests {
         std::fs::write(&journal, serde_json::to_vec(&stage).unwrap()).unwrap();
         let attempt = CertifiedAttempt { genesis: h(1), registration_tx: h(4), slot: 7, close: h(5), certificate: h(6) };
         attempt.reserve(&registration).unwrap();
-        let guard = Guard {
-            journal,
-            registration,
-            original,
-            registration_digest: signing_journal::digest(&stage).unwrap(),
-            linked: false,
-            slot_id: h(8),
-            paired: false,
-            retained: false,
-            miss: None,
-            expired: false,
-            attempt,
+        let capture = || {
+            Guard::capture(
+                &journal,
+                &registration,
+                &original,
+                signing_journal::digest(&stage).unwrap(),
+                false,
+                h(1),
+                h(4),
+                h(8),
+                7,
+                Some(&attempt),
+                false,
+                &original::inspect(&original, None).unwrap(),
+                false,
+                None,
+                None,
+            )
+            .unwrap()
         };
+        let guard = capture();
         guard.check().unwrap();
-        CertifiedAttempt { registration_tx: h(8), ..guard.attempt }.reserve(&guard.registration).unwrap();
+        CertifiedAttempt { registration_tx: h(8), ..attempt }.reserve(&guard.registration).unwrap();
         assert!(guard.check().is_err());
-        let guard = Guard { paired: true, ..guard };
+        let guard = capture();
         guard.check().unwrap();
+        std::fs::write(&original, serde_json::to_vec(&stage).unwrap()).unwrap();
+        assert!(guard.check().is_err());
+        let published = capture();
+        published.check().unwrap();
+        let changed = SignedStage { source_parent: h(20), ..stage.clone() };
+        std::fs::write(&original, serde_json::to_vec(&changed).unwrap()).unwrap();
+        assert!(published.check().is_err());
+        std::fs::remove_file(&original).unwrap();
+        let pin = original.with_file_name(".follow-on-assignment.json");
+        std::fs::write(&pin, json!({"genesis":h(1),"authority":h(3),"assignment":h(4)}).to_string()).unwrap();
+        assert!(guard.check().is_err());
+        std::fs::remove_file(pin).unwrap();
         let miss =
             MinerTicketMiss { genesis: h(1), registration_tx: h(4), slot: 7, close: h(5), certificate: h(6), ticket: [1; 32] };
         std::fs::write(registration_resume::miss_path(&guard.original), serde_json::to_vec(&miss).unwrap()).unwrap();
         assert!(guard.check().is_err());
-        let guard = Guard { miss: Some(signing_journal::digest(&miss).unwrap()), ..guard };
+        let guard = capture();
         guard.check().unwrap();
         std::fs::write(guard.original.with_file_name("expired.json"), b"{}").unwrap();
         assert!(guard.check().is_err());

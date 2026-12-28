@@ -100,6 +100,34 @@ fn compare_service(rows: [&Value; 3]) -> &'static str {
     section(normalized.each_ref())
 }
 
+// A matching local miss marker on three readers of the same outbox
+// supplies no independent slot evidence. Compare only signed registrations
+// whose selected bodies and intake index were actually available.
+fn compare_attempts(rows: [&Value; 3]) -> &'static str {
+    let observations = rows.map(|report| {
+        let mut selected = Vec::new();
+        for job in report["seriesJobs"].as_array()? {
+            if !job["claim"].is_null() || job["registrationTxHash"].is_null() && job["status"] != "missRecorded" {
+                continue;
+            }
+            let attempt = &job["certifiedAttempt"];
+            let slot = &attempt["selectedSlot"];
+            if slot["intakeObserved"] != true || attempt["parent"] != report["stateParent"]
+                || attempt["stateRoot"] != report["innerStateRoot"] || attempt["parentDaa"] != report["stateParentDaa"]
+                || attempt["registrationTxHash"] != job["registrationTxHash"] || job["assignmentReconciled"] != true
+            {
+                return None;
+            }
+            selected.push(json!({"index":job["index"],"attempt":attempt}));
+        }
+        Some(Value::Array(selected))
+    });
+    match &observations {
+        [Some(a), Some(b), Some(c)] => section([a,b,c]),
+        _ => "unobserved",
+    }
+}
+
 fn compare(rows: [&Value; 3]) -> Value {
     let scope = "verifiedSeriesObservationsOnly";
     let wait = |status: &str| json!({"scope":scope,"status":status,"resumeCondition":"repeat-three-pinned-reads"});
@@ -157,7 +185,8 @@ fn compare(rows: [&Value; 3]) -> Value {
         section(rows.map(|r| &r["target"]))
     };
     json!({"scope":scope,"status":"sameSnapshot","modelRegistry":observations("registryAtParent"),
-        "executionContracts":observations("executionContract"),"jobsAndDuties":section(jobs.each_ref()),
+        "executionContracts":observations("executionContract"),"certifiedAttempts":compare_attempts(rows),
+        "jobsAndDuties":section(jobs.each_ref()),
         "claimsAndRewards":section(rows.map(|r| &r["claims"])),"followOnTarget":target,
         "servicePayments":compare_service(rows.map(|r| &r["serviceIncome"]))})
 }
@@ -224,7 +253,9 @@ pub(in crate::paid_submission::miner_series) async fn inspect(
     let reports = [a?, b?, c?];
     let comparison = compare(reports.each_ref());
     let result = json!({"kind":"paid-series-three-peer-v1","readOnly":true,"spendingAuthorized":false,
-        "manifestSha256":manifest_sha256,"checkpoint":checkpoint.hash,"comparison":comparison,"observers":reports});
+        "manifestSha256":manifest_sha256,"checkpoint":checkpoint.hash,"comparison":comparison,"observers":reports,
+        "observationScope":{"pinnedRpcPeers":reports.len(),"independentNodeCount":null,"activeWatcherCount":null,
+            "selectedVerifierCount":null,"quorumReached":null}});
     println!("{result}");
     Ok(())
 }
@@ -263,6 +294,23 @@ mod tests {
             "serviceIncome":{"recipient":"r","status":"observed","selectedBlock":"later","selectedDaa":"9007199254740996",
                 "nativePostStateRoot":"u","importEpoch":n.to_string(),"virtualGeneration":(n+7).to_string(),
                 "verifiedPayments":[{"incomeId":"i","sourceLive":true,"importEpoch":n.to_string()}]}})
+    }
+
+    #[test]
+    fn three_local_markers_cannot_replace_selected_attempt_evidence() {
+        let mut a=report(1);
+        a["seriesJobs"]=json!([{"index":0,"registrationTxHash":"r","assignmentReconciled":true,"status":"missRecorded"}]);
+        assert_eq!(compare([&a,&a,&a])["certifiedAttempts"], "unobserved");
+        a["seriesJobs"][0]["certifiedAttempt"]=json!({"parent":a["stateParent"],"parentDaa":a["stateParentDaa"],
+            "stateRoot":a["innerStateRoot"],"registrationTxHash":"r","selectedSlot":{"intakeObserved":true,"ticketHex":"01"}});
+        assert_eq!(compare([&a,&a,&a])["certifiedAttempts"], "sameObservation");
+        let mut b=a.clone();
+        b["seriesJobs"][0]["certifiedAttempt"]["selectedSlot"]["ticketHex"]=json!("02");
+        assert_eq!(compare([&a,&b,&a])["certifiedAttempts"], "differentObservation");
+        b["seriesJobs"][0]["certifiedAttempt"]["selectedSlot"]["intakeObserved"]=json!(false);
+        assert_eq!(compare([&a,&b,&a])["certifiedAttempts"], "unobserved");
+        b["seriesJobs"][0]["certifiedAttempt"]["selectedSlot"]=Value::Null;
+        assert_eq!(compare([&b,&b,&b])["certifiedAttempts"], "unobserved");
     }
 
     #[test]

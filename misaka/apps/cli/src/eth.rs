@@ -2,8 +2,8 @@
 //!
 //! The adapter speaks plain HTTP/1.1 JSON-RPC (secp-free, no axum), so the
 //! client side here is a tiny hand-rolled `TcpStream` POST — no `reqwest`, no
-//! extra deps. Read-only in this Tier-A slice: balance / nonce / estimate-gas /
-//! tx status / tx wait. (Signing + `evm send` is the Tier-B follow-up.)
+//! extra deps. This module exposes ledger reads. The Falcon worker uses
+//! the same transport after checking its signed operation and selected parent.
 
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
