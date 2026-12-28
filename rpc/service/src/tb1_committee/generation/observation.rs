@@ -81,11 +81,18 @@ pub(crate) fn observed(params: &Params, state: &PalwChainStateV2, tip: Hash64, d
         evidence["predecessorVoters"] = json!(voters);
     }
     // Never present a missing history as available capacity.
-    evidence["selectedIntake"] = match key_intake::protected_at(params, state, api, daa)? {
-        Some(hold) if hold.assignment == id && hold.pending == (!mask & 15) => {
+    evidence["selectedIntake"] = match key_intake::window_at(params, state, api, daa)? {
+        Some(key_intake::Window::Active(hold)) if hold.assignment == id && hold.pending == (!mask & 15) => {
             let remaining = hold.remaining_edges();
             json!({"state":"Protected","edge":hold.edge,"remainingEdges":remaining,
                 "insufficientForPending":hold.pending.count_ones() > u32::from(remaining)})
+        }
+        Some(key_intake::Window::Elapsed(assignment)) if assignment == id => {
+            if mask == 15 {
+                json!({"state":"NoActiveHold"})
+            } else {
+                json!({"state":"Exhausted","remainingEdges":0,"insufficientForPending":true})
+            }
         }
         Some(_) => return Err(invalid()),
         None => json!({"state":"NoActiveHold"}),

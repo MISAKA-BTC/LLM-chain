@@ -102,6 +102,20 @@ fn pending_mask(mut recorded: impl FnMut(u8) -> io::Result<bool>) -> io::Result<
 /// Resolve against the exact selected state used for validation. Missing
 /// history is a local error, never evidence that a signed Job broke the rule.
 pub fn protected_at(params: &Params, state: &PalwChainStateV2, native: &dyn ConsensusApi, daa: u64) -> io::Result<Option<Hold>> {
+    Ok(match window_at(params, state, native, daa)? {
+        Some(Window::Active(hold)) => Some(hold),
+        Some(Window::Elapsed(_)) | None => None,
+    })
+}
+
+pub enum Window {
+    Active(Hold),
+    Elapsed(Hash64),
+}
+
+/// Expose exhaustion separately for the committee observer. It never
+/// changes the consensus decision or extends an original window.
+pub fn window_at(params: &Params, state: &PalwChainStateV2, native: &dyn ConsensusApi, daa: u64) -> io::Result<Option<Window>> {
     if !enabled(params, daa) {
         return Ok(None);
     }
@@ -149,7 +163,10 @@ pub fn protected_at(params: &Params, state: &PalwChainStateV2, native: &dyn Cons
         Ok(parent)
     })?
     else {
-        return Ok(None);
+        // At the result itself the next edge is observation only. On any
+        // later tip without a match in the bounded walk, all four protected
+        // opportunities have elapsed. Do not grant another hold.
+        return Ok((tip != elected.block).then_some(Window::Elapsed(assignment)));
     };
     let locked = state.tb1_role_key_lock(assignment)?.ok_or_else(unavailable)?;
     let pending = pending_mask(|seat| {
@@ -167,7 +184,7 @@ pub fn protected_at(params: &Params, state: &PalwChainStateV2, native: &dyn Cons
             _ => Err(unavailable()),
         }
     })?;
-    Ok((pending != 0).then_some(Hold { assignment, edge, pending }))
+    Ok((pending != 0).then_some(Window::Active(Hold { assignment, edge, pending })))
 }
 
 #[cfg(test)]

@@ -101,5 +101,12 @@ mod tests {
             "5388ed158dfde26e52a6db29d68dc2c18c6348244493002dbca0821542958f86",
             "994768cdff90ff4c8c838567fb369bc295b423a0f311abce8a96f42dd113f944",
         ));
+        let protected = super::super::Rules {
+            candidate_intent: true, bounded_role_controls: true, protected_key_intake: true, shared_job_capacity: true, ..rules
+        };
+        assert_eq!(faster_hex::hex_string(protected.id().as_byte_slice()), concat!(
+            "3fba11e4079d8750b5b29241b4859d531dc08ecd5fd219ad4514c80a7b866ce8",
+            "8cd32fd40da223d5eea636137796f97ef96abb8902e4846b5bac109731128da3",
+        ));
     }
 }
