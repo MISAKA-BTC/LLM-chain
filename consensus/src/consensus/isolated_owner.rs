@@ -1,7 +1,10 @@
 //! Single-writer isolated owner recovery. Ordinary UTXO processing rejects
 //! these carriers. Only the private fork's anchor is a native selected block.
+mod archive;
 use super::Consensus;
+pub use crate::model::stores::isolated_recovery_v2::adapter::Prefix;
 use crate::model::stores::isolated_recovery_v2::adapter::{Link, Operation, Outcome, Replay, Update, Writer, missing};
+pub use archive::{Archive, Cut, Entry, Host, Limits, NativeView, Page, Registration, Request, ResultPage, Selection, Stamp};
 use kaspa_consensus_core::{
     Hash64,
     api::ConsensusApi,
@@ -40,7 +43,7 @@ impl Consensus {
     /// Do not hold virtual or pruning locks across replay, caller code or
     /// historical reads. The private writer is exclusive and never calls
     /// consensus inside its RocksDB write.
-    fn publish_owner_page(&self, expected: (u64, u64, Hash64, u64), db: &DB, batch: rocksdb::WriteBatch) -> io::Result<()> {
+    fn with_owner_cut(&self, expected: (u64, u64, Hash64, u64), action: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
         use std::sync::atomic::Ordering;
         let _stores = self.virtual_stores.try_read().ok_or_else(missing)?;
         let meta = self.pruning_meta_stores.try_read().ok_or_else(missing)?;
@@ -57,7 +60,11 @@ impl Consensus {
         {
             return Err(missing());
         }
-        exact_cut(expected, (generation, session.epoch, tip, state.daa_score), || {
+        exact_cut(expected, (generation, session.epoch, tip, state.daa_score), action)
+    }
+
+    fn publish_owner_page(&self, expected: (u64, u64, Hash64, u64), db: &DB, batch: rocksdb::WriteBatch) -> io::Result<()> {
+        self.with_owner_cut(expected, || {
             let mut options = rocksdb::WriteOptions::default();
             options.set_sync(true);
             db.write_opt(batch, &options).map_err(io::Error::other)
@@ -67,17 +74,15 @@ impl Consensus {
     /// The caller locks the private history (including a retired suffix for
     /// Undo) and authenticates its order, reservations, grant, decisions and
     /// credential health independently. A public tip is never a private vote.
-    pub(crate) fn replay_isolated_owner<'a>(
+    fn replay_isolated_owner<'a>(
         &self,
         writer: &mut Writer,
         source: &Replay<'a, Operation<'a>>,
         walk: impl FnMut(&Link<'_>) -> crate::errors::BlockProcessResult<()>,
         update: Update,
         limit: u64,
-        mut check_writer: impl FnMut(Hash64, Update) -> io::Result<()>,
     ) -> io::Result<Outcome> {
         self.check_isolated_owner_profile()?;
-        check_writer(source.tip.hash, update)?;
         let publication = self.pq_publication()?;
         let tip = publication.2;
         let base = source.base.parent();
@@ -104,7 +109,6 @@ impl Consensus {
             return Err(missing());
         }
         let mut guard = || {
-            check_writer(source.tip.hash, update)?;
             if self.pq_publication()? != publication {
                 return Err(missing());
             }

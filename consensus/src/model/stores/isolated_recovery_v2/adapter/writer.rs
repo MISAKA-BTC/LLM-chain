@@ -187,6 +187,11 @@ fn cursor(tip: Option<Hash64>, history: impl ExactSizeIterator<Item = Hash64>, u
 }
 
 impl Writer {
+    /// A routing hint only. step() re-authenticates the complete prefix.
+    pub(crate) fn paid_tip(&self) -> io::Result<Option<Hash64>> {
+        self.journal.tip()
+    }
+
     pub(crate) fn open(private_db: Arc<DB>) -> io::Result<Self> {
         // Move the DB into a new allocation. This also invalidates any old
         // Weak handle. The DB's own writer lock excludes other processes.

@@ -18,7 +18,7 @@ mod evm_view_projection_hook_v2;
 mod palw_material_hold;
 mod material_reorg;
 #[cfg(feature = "private-integration-config")]
-mod isolated_owner;
+pub mod isolated_owner;
 mod utxo_set_override;
 pub use utxo_set_override::genesis_initial_utxo_set;
 mod t12_native_scope;
