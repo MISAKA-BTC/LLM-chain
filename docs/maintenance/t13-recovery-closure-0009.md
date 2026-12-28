@@ -4,7 +4,7 @@
 
 [規範](../rfc/0009-court-and-claim-final.md)・[対応ADR](../adr/0009-bounded-court-and-verification-gated-final.md)・[全体の判定基準](t13-rfc-closure.md)。T13新規Genesis、基点 `8b22eee2546959ab57eea52c2268e6e17d299a8d`、担当Cの実装末尾 `88f1c741e6`。旧版は同じ網で元契約を再読する境界。T12からの移行は扱わない。公開発効、実値設定、署名、ビルド、型検査、試験は実施していない。
 
-採択分母 128 件中、実装確認 112、実装残 14、接続待ち 2、仕様決定待ち 0。対象外 3 件を分母から除いた。採択済み未発効を含み、回帰名は作成済みコードと照合した静的な検査点である。実装確認以外では現行の近接回帰を示し、結果は主張しない。
+採択分母 128 件中、実装確認 113、実装残 14、接続待ち 1、仕様決定待ち 0。対象外 3 件を分母から除いた。採択済み未発効を含み、回帰名は作成済みコードと照合した静的な検査点である。実装確認以外では現行の近接回帰を示し、結果は主張しない。
 
 通常入口は `palw_candidate_v3` の選択親・署名・支払検査から `palw_state_v2::qf1_terminal_court::fold_terminal_court`。再編は `apply_delta_v2` / `revert_delta_v2` → `restore::check_delta`、cold・Pruned・Archival は `validate_snapshot` と `check_restored_custody_v1`。外部再読は `qf1_court_outcome_at`、`qf1_first_refutation`、`gc2_consensus_fault_receipt`、`minimal_work_fault_decision`。未決と破損は成功と区別する。表の回帰は既存関数名で検索できる。[46項目](../devnet/verification-46.md)のB04–05、B08–14、C01–07、D03・D07–08・D11を重点とし、配備・実測を判定に含めない。
 
@@ -157,10 +157,28 @@
 再照合対象は `0009/GC2/進行中`、`0009/GC2/放棄`、`0009/GC2/再利用`、`0009/GC2/全費用`、`0009/GC2/費用分離`、`0009/GC2/告知起点`、`0009/GC2/進捗期限`、`0009/GC2/不確定終端`、`0009/GC2/不成功plan`、`0009/GC2/通知`、`0009/GC2/ローカル停止`、`0009/GC2/復帰`、`0009/搬送/残工程`、`0009/ADR/経済評価`。公開実値待ち、実装の未確定、実走の未確認は独立の判定とする。
 
 
-## 統合85決定後の担当C差分
+## 統合86の判定
+
+`0009/9/受入行列` を実装確認へ移行。[同一登録の回帰](../../consensus/core/src/palw_state_v2/qf1_terminal_court/split_cases/recovery_tests/maximum_profile.rs)は公開応答と最遅競合まで含む。冷温cacheと両IBDを同じ条件で追う入口の照合は残るため、`0009/搬送/完了境界` は接続待ちに維持する。以下の担当集計との差はこの1行。
+
+## 統合85決定後の担当C差分（担当報告）
 
 統合85時点の `0009/搬送/完了境界` の「接続待ち」を `e9931582cb` で実装確認に更新。同じ `maximum_registered_court_profile_replays_paid_branches_and_public_disclosures` が予約・最大展開・分割・支払復元と公開応答のundo/redoを追う。
 
 冒頭の統合85集計に上記2行の回帰接続を反映した現時点の集計は採択128、実装確認114、実装残14、接続待ち0、仕様決定待ち0。対象外3は別。決定は `27100e304e` のRFC-0009 §15・ADR-0009、対応表は `b59b5c2695`。追加契約は公開未発効。
 
 `e9931582cb` は既存の公開SmolLM2登録例と境界用の料金・枠だけを読む。旧台帳・鍵・承認の移行は行わない。登録例の1 token上限、全回答長、最終位置と不一致readoutを同じヘッダに結び、偽のweight資料・別inventory・改変した応答の拒否、無応答時の保留と不成功、公開経路での応答、再掲を照合する。最遅枠とTB1・ROLE・GC2の競合は同じ上限から予約し、保持在庫を超える2件目は不成立とする。最大4,394,899 bytesの搬送用原本は有罪の根拠に使わない。全partを正常な受付判定とfoldに渡し、欠損・重複入力、巻戻し、再組立、cold行からの検査と直接の照合を行う。これを実ネットワークの署名・包含、全供給者の停止復帰、実モデル最大仕事の演算実測、両IBDの実証には数えない。
+
+## 統合86後の担当C差分（2026-12-28）
+
+上の統合86判定を適用し、採択128、実装確認113、実装残14、接続待ち1、仕様決定待ち0、対象外3。以下は同じ行への補足で、採択分母に重複加算しない。対象はRFC-0009 §15・ADR-0009の新規明示契約とRFC-0012 §12。発効表は空で、既存登録・最小検証・旧分割は受付時の条件を維持。全行が静的確認、回帰はコード作成のみ。
+
+| 既存要件IDの末尾 | 適用 | 規範と入力 | 実装入口 | 原本・復元 | 異常時 | 作成した回帰 | コミット・残件 |
+|---|---|---|---|---|---|---|---|
+| GC2/告知起点・進捗期限 | §15.1–2 | 新署名、選択親RateClock、最遅公開と厳密な外側期限 | [登録](../../consensus/core/src/palw_gc2/court_v3/registration.rs) の `admit` と `Close::include` を `ExecRegistration::decode`、`check_new_registration`、`check_close_parent_with_rules` で照合 | [Publications](../../consensus/core/src/palw_gc2/court_v3.rs) がG14と経済公開を分離し初回位置を固定 | 不明版・混在・未発効・時計逆行・上限不足を拒否 | `historical_registration_cannot_supply_a_missing_or_nested_court_signature`、`signed_latest_window_is_strict_and_publications_do_not_reset_g14` | `2d8a591374` `193cf549af` `6b9a2bbd4a` 実装残。選択された供給開始・lease・PublicationReceiptと全権限者の原本取得、再編再導出 |
+| GC2/進行中・放棄・再利用、搬送/残工程 | §15.2・4 | 署名者、原世代、part連番、slot単位の秒、最遅進行・保持量 | [Book](../../consensus/core/src/palw_gc2/court_v3/upload.rs) の `open`、`append`、`judge_selected`、`record_supply_failure`、`sweep`。判定は既存 `split_filing::judge_native_v1` と `WitnessDigest::matches` | 保持part、座標、Trace root、選択Original・close、残高、期限と世代を再読 | 欠番・再掲・別枝・過期限を拒否し、供給障害時は未決を維持 | `each_reserved_interval_keeps_the_direct_lane_and_counts_carried_ids_once`、`exact_last_part_survives_restart_and_a_skipped_clock_does_not_invent_a_verdict`、`selected_supply_failure_protects_prefix_and_missing_accounting_does_not_free_slot` | `2d8a591374` `193cf549af` 実装残。新規専用原資の先頭搬送、選択親に残る他役務を含む全予約の取得、受理順のBook保存・復元と両IBD |
+| GC2/全費用・費用分離・不確定終端・不成功plan | §15.3・5、RFC-0012 §12.1 | 占有・搬送・裁定・保管、原資別の既払・既burn・回収・残責任 | [Quote・Plan](../../consensus/core/src/palw_gc2/court_v3/settlement.rs) と [history](../../consensus/core/src/palw_gc2/court_v3/settlement/history.rs) | 原資別receipt、選択順の一括照合と逆順undo、40%累積切捨て差額、Assignment返還債権 | 未解決時の個人元本の自動没収なし。未発行分にUTXOを生成しない | `storage_rounds_once_and_failed_recipient_share_returns_to_payer`、`failure_dispositions_conserve_sources_and_incremental_forty_percent`、`selected_failure_restores_all_sources_or_none_and_undo_requires_the_same_branch`、`unresolved_lot_preserves_other_obligations_until_the_original_lock` | `2d8a591374` `193cf549af` `3bc83e2204` 実装残。元codecの役務検査実消費、全額専用拘束・通常料との独立、元受取先への実支払と選択台帳への同時反映。旧per-part支払は転用不可 |
+| GC2/通知・ローカル停止・復帰 | §15.6–7 | G2FAULT3、固定起点、認証位置、元登録・選出・署名、入力と四Root、局所反証 | `Gc2CertificateBroadcast` の単一送信枠 → [gc2_submit_notice_v3](../../consensus/src/pipeline/virtual_processor/processor/gc2_certificate_relay_v1/notice.rs) → [verify_selected](../../consensus/core/src/palw_gc2/court_v3/notice.rs) → `Qf1TerminalRuling::check_notice_v3` → `trust::stop_notice` | 採用済みは実取引と加点前後、起点包含又は順序付き履歴、未採用は現親でC1を再検査。初回保存成功時だけ中継 | 旧登録、別枝・旧鍵だけの申告、欠落、未完を根拠にしない。起点負債と選択stateは停止時の参照に限定 | `fault_notice_framing_requires_unique_complete_canonical_material_and_bounded_assembly`、`a_lost_record_or_an_interrupted_stop_never_reopens_and_distinct_causes_survive` | `172c2ecbdf` `2d8a591374` `193cf549af` `6b9a2bbd4a` 実装残。送信原本生成、元codecからの全上限算出、複数枠経路へのIncoming接続、全署名・外部送信停止、独立復帰記録からの再検査 |
+| ADR/経済評価 | §15.8、RFC-0012 §12.2 | 違反・役割・相関連合・資源の4軸を通貨別に固定し、支配関係・独立標本・損失下限・利益上限・二者照合を確認 | [オフライン再計算](../../scripts/ops/t13_court_economics.py) | 同一データと候補条件を固定。根拠のない通貨換算をしない | 相関不明・区分不足・損失余裕ゼロを保留 | [5回帰](../../scripts/ops/test_t13_court_economics.py) `test_inclusive_exact_bound_and_adjacent_integer`、`test_two_independent_reports_must_match_the_exact_dataset`、`test_control_transitivity_repeated_cause_and_missing_stratum_hold`、`test_currency_repeats_the_original_four_axes_without_conversion`、`test_zero_margin_and_understated_coalition_returns_fail` | `2415951bca` `5830791756` 実装残。認証済み原資料の供給、独立した二者による監査と実証は未確認 |
+
+公開実値は独立配布のprofile・発効位置・署名権限・固定起点・契約上限の提供待ち。登録を有効にする前に上記の原本取得、先頭の専用拘束、選択履歴との一括処理を接続する。試験・型検査・ビルド・実DB・署名・支出・配備・公開発効は行っていない。APIは既報の実装・レビューを再利用し、追加送信0件。
