@@ -17,7 +17,7 @@
 
 ## 要件別の静的判定
 
-全214行。実装確認117、実装残0、接続待ち56、仕様決定待ち1、対象外40。対象外を除く分母174。接続待ちは担当間の同一候補での引継ぎ・照合を含む。commitは静的に参照した版。§11.9と§11.10は末尾の索引で同じ義務を参照する。
+全214行。実装確認122、実装残0、接続待ち49、仕様決定待ち3、対象外40。対象外を除く分母174。接続待ちは担当間の同一候補での引継ぎ・照合を含む。commitは静的に参照した版。§11.9と§11.10は末尾の索引で同じ義務を参照する。
 
 | 要件ID・根拠節・版 | 採択状態・対象網・受付境界 | 入力・権限・時計・上限 | 通常入口→消費先 | 保存・undo・再開 | 外部観測と拒否理由 | 回帰名と期待値 | 実装commit・判定・残件 |
 |---|---|---|---|---|---|---|---|
@@ -65,7 +65,7 @@
 |0001/8/体系|文書規範|現行RFC・ADR各20本、旧71/235は完全path対応表|docs/rfc・docs/adr → MAPPING.md|Git履歴。台帳遷移なし|旧参照の解決|文書と対応表を静的照合。並行正本・旧本文複製なし|`8b22eee254` 実装確認|
 |0001/8/互換|文書規範|wire・domain・enum・ID・DB番号|docs/rfc・docs/adr → MAPPING.md|Git履歴。台帳遷移なし|旧参照の解決|文書と対応表を静的照合。文書整理で変更しない|`8b22eee254` 実装確認|
 |0001/8/改訂|文書規範|設計はRFC、理由はADR、実装記録を分離|docs/rfc・docs/adr → MAPPING.md|Git履歴。台帳遷移なし|旧参照の解決|文書と対応表を静的照合。意味変更は両方へ、再編再承認不要|`8b22eee254` 実装確認|
-|0001/9/識別|共通・Genesis|genesis・網ID・handshake・prefix・port・seed|shipped_network → t13::shipped → Release::assemble|先行網のGenesis・chain IDを引継がない|異なる識別の配布候補を拒否|`independent_header_excludes_every_shipped_predecessor`。別網・別DBを混ぜない|`④2337ba8b69` 接続待ち。④統合済み。peer・DB・配布の全入口を照合|
+|0001/9/識別|共通・Genesis|genesis・網ID・handshake・prefix・port・seed|shipped_network → Release::assemble、daemon → handshake_rule_ids_verdict_v1|網別DB、bind_release_history → require_history → commit_staging_checked|異なるGenesis・識別・復元元は拒否。許された将来cutは契約履歴で判定|`independent_header_excludes_every_shipped_predecessor`、`staged_publication_rechecks_durable_history_and_genesis_under_the_owner_guard`。網の混用を拒否|`①37f6e9dfac` 実装確認。承認済みの設定のみ使用。公開接続先と実値は別待ち|
 |0001/9/署名|共通・ネイティブ|ML-DSA-87 P2PKH、公開鍵2592・署名4627|kaspa_pq → P2PKH受付|既存鍵とUTXOを元規則で復元|導出・型不一致|`sign_with_context_roundtrip_and_separation`。固定contextとsighashで検査|`8b22eee254` 実装確認|
 |0001/9/導出|共通・ネイティブ|BLAKE2b-512による64B payload|kaspa_pq → P2PKH受付|既存鍵とUTXOを元規則で復元|導出・型不一致|`address_format_keeps_the_existing_nist_keygen_vector`。送受同一導出・既存tag|`8b22eee254` 実装確認|
 |0001/9/前検査|F・ネイティブ|型・長さ・canonical push・script上限|validate_with_native_registry → native::verify|UTXOと親の登録行を同時に戻す|PqInputUnauthorized|`native_dual_witness_size_follows_the_containing_header_cut`。重い処理の前に拒否|`8b22eee254` 実装確認|
@@ -76,7 +76,7 @@
 |0001/9.2/例外|F・支出切替|EOA・POSITIONの署名例外撤回|decode_profile_candidate → authorize|親の登録・実行nonceを再照合|呼出者・期限・不認可|`registered_call_cutover_and_external_verification`。新規旧署名拒否、旧履歴は元規則|`8b22eee254` 実装確認|
 |0001/9.2/通信|共通・TB1|ML-KEM-768・ML-DSA-87・AES-256-GCM、元乱数256bit以上|advance_transfer → Record::advance_common → Progress::begin|round・phase・方向・連番に結合、再開時も元契約固定|相手未認証で配布しない|`fresh_session_authenticates_both_holders_and_one_record`。新規秘密通信だけ、一般P2P秘匿を含めない|`0bbe7eb7af` 実装確認|
 |0001/9.2/保証|文書規範|Category・出力幅・元乱数・UTXOとTB1評価を分離|docs/rfc・docs/adr → MAPPING.md|Git履歴。台帳遷移なし|旧参照の解決|文書と対応表を静的照合。全体の安全性を一律認定しない|`8b22eee254` 実装確認|
-|0001/9.3/幅|共通・Genesis|block・tx・MerkleはHash64、UTXO専用64B、EVM内部値別|mainnet_activation::network → 起動|署名scope・網別DB|別網の起動拒否|`hash64_from_str_rejects_wrong_length`。暗黙切詰め拒否|`8b22eee254` 接続待ち。③SDK・RPCの全入口|
+|0001/9.3/幅|共通・Genesis|block・tx・MerkleはHash64、UTXO専用64B、EVM内部値別|Header → rpc/core::model::header → gRPC convert::header|Hash64を元の幅で保存と復元、EVMは独自型|余剰・短いIDを拒否|`hash64_from_str_rejects_wrong_length`、`hash64_borsh_roundtrip`。暗黙切詰めなし|`①37f6e9dfac` 接続待ち。②と通常・optional gRPCを照合。③各SDKの変換・表示を確認|
 |0001/9.3/用途|F・支出切替|EVMとnative・TB1のdomain分離|decode_profile_candidate → authorize|親の登録・実行nonceを再照合|呼出者・期限・不認可|`registered_call_cutover_and_external_verification`。別用途の鍵を転用しない|`8b22eee254` 実装確認|
 |0001/9.3/発行|共通・Genesis|Genesis総額100億BILIの内訳、旧MSKも同単位|mainnet_activation::network → 起動|署名scope・網別DB|別網の起動拒否|`every_genesis_commits_to_the_premine_this_build_mints`。仮想準備金やbondを追加mintしない|`8b22eee254` 実装確認|
 |0001/9.3/符号|共通・ネイティブ|型ごとに現行profileと明示移行を優先|kaspa_pq → P2PKH受付|既存鍵とUTXOを元規則で復元|導出・型不一致|`address_format_keeps_the_existing_nist_keygen_vector`。旧仕様との不一致で再解釈しない|`8b22eee254` 実装確認|
@@ -92,7 +92,7 @@
 |0001/10.2/独立資格|F・停止境界|停止専用に事前登録SLH|pq_freeze_delta → pq_normal_active|署名親と停止境界を原本再検査|凍結・変更拒否|`three_enrolled_recovery_seats_can_only_halt_the_signed_branch_and_boundary`。署名の用途限定|`8b22eee254` 実装確認|
 |0001/10.2/秘密通信|共通・TB1|KEMと署名、新旧sessionを分離|advance_transfer → Progress::begin → run|元の役務に限定したtranscriptを照合|別用途への流用を拒否|`common_channel_authenticates_only_the_common_duty_domain`。旧shareを新規へ転用しない|`0bbe7eb7af` 実装確認|
 |0001/10.2/native|共通・ネイティブ|元の完全長owner・既存導出|kaspa_pq → P2PKH受付|既存鍵とUTXOを元規則で復元|導出・型不一致|`address_format_keeps_the_existing_nist_keygen_vector`。固定ベクトル一致|`8b22eee254` 実装確認|
-|0001/10.2/UTXO|共通・Genesis|要素写像と版付きcommitment|mainnet_activation::network → 起動|署名scope・網別DB|別網の起動拒否|`foreign_genesis_and_unapproved_suffix_cannot_inherit_t12_bootstrap`。実装存在と発効を別判定|`8b22eee254` 接続待ち。②RFC0018と④|
+|0001/10.2/UTXO|共通・Genesis|要素写像と版付きcommitment|startup_genesis::verify_shipped → utxo_commitment_scheme_at → multiset_for_utxo_view_v2|元の選択親と差分から再計算。取込とstagingの双方でheaderを照合|方式の相違・元履歴の不一致・再構成不能で昇格不可|`utxo_commitment_v2_pipeline_crosses_fork_rebuilds_branches_and_cold_reopens`、`utxo_commitment_v2_pruning_import_checks_scheme_and_actual_staged_rows`。旧版を含む境界を復元|`①37f6e9dfac` 実装確認。方式発効は別の明示設定|
 |0001/10.2/ABI|F・初期口座|EVM20B・32Bの互換値|pq_account_command → pq_authority_change|212のownerと世代、同一行の逆適用|未登録・別owner|`selected_branch_binding_survives_restore_and_rejects_occupied_slots`。番号一致だけでowner認定しない|`8b22eee254` 実装確認|
 |0001/10.2/サイズ|F・初期口座|ML2592+4627、SLH64+29792、両署名34419B|pq_account_command → pq_authority_change|212のownerと世代、同一行の逆適用|未登録・別owner|`both_signers_must_authorize_the_same_bytes_and_domain`。鍵・本文別、過不足拒否|`8b22eee254` 実装確認|
 |0001/10.2/強度|文書規範|共通依存・端末・乱数・digestの故障|docs/rfc・docs/adr → MAPPING.md|Git履歴。台帳遷移なし|旧参照の解決|文書と対応表を静的照合。独立性や256bitを一律認定しない|`8b22eee254` 実装確認|
@@ -218,12 +218,12 @@
 |0001/11.6/撤回V2|V・票と適用|元収録逆順に費用・予約・票・適用を復元|accept_isolated_recovery_v2 → Effect::apply|replay_committee、元有償差分と逆索引|票・認可・費用不一致|`isolated_seven_seat_v2_collects_both_quorums_and_reverses_atomic_apply`。正逆索引不整合は保留又は拒否|`3435bb8fb5` 接続待ち。隔離ホスト|
 |0001/11.7/測定|共通・資源|q席全署名、時間・鍵・DB・IBD・message・gas・Mass|資源予約 → 原本確認 → 反映|署名原本・入力予約を再照合|保留・再捕捉|`four_and_seven_seat_recovery_share_the_real_block_mass_limit`。4席q3両署名103257B、収容確認前に発効しない|`8b22eee254` 接続待ち。①④公開資源表と実測|
 |0001/11.7/分割|V・票と適用|全署名取得後に一決定|accept_isolated_recovery_v2 → Effect::apply|replay_committee、元有償差分と逆索引|票・認可・費用不一致|`isolated_seven_seat_v2_collects_both_quorums_and_reverses_atomic_apply`。閾値低下・検査省略・上限拡大なし|`3435bb8fb5` 接続待ち。隔離ホスト|
-|0001/11.7/失敗|F・支出切替|方式別費用、EVM内失敗gasと不正native無課金を区別|decode_profile_candidate → authorize|親の登録・実行nonceを再照合|呼出者・期限・不認可|`registered_call_cutover_and_external_verification`。一律一回換算を避ける|`8b22eee254` 接続待ち。①実行・relay費用|
-|0001/11.7/識別|共通・ネイティブ|hash・KEM・AEAD・commitment別版、元データ再計算|kaspa_pq → P2PKH受付|既存鍵とUTXOを元規則で復元|導出・型不一致|`address_format_keeps_the_existing_nist_keygen_vector`。アドレス・Genesis・経済・DAGの暗黙変更なし|`8b22eee254` 接続待ち。④設定と②保持|
-|0001/11.7.1/資源|共通・資源|鍵・署名・作業量・AND・txとblock総量、内部失敗も計上|資源予約 → 原本確認 → 反映|署名原本・入力予約を再照合|保留・再捕捉|`one_owner_wins_but_an_independent_job_and_other_genesis_continue`。未定義時発効不可|`8b22eee254` 接続待ち。④版付き資源表|
-|0001/11.7.1/先取り|共通・資源|静的分は割当前、動的分は実行前、料金とcacheで緩和しない|資源予約 → 原本確認 → 反映|署名原本・入力予約を再照合|保留・再捕捉|`one_owner_wins_but_an_independent_job_and_other_genesis_continue`。上限超過で検査停止|`8b22eee254` 接続待ち。①資源管理|
+|0001/11.7/失敗|F・支出切替|方式別費用、EVM内失敗gasと不正native無課金を区別|register_for_profile → register_versioned_verify、recovery_preflight → accept_isolated_recovery_v2|EVMは実消費gasを記録。不正nativeは有償差分を作らない|失敗時もF003費用を先取り。gas不足はPrecompileOOG|`failed_f003_call_pays_before_checking_the_witness`、`protected_calls_use_runtime_hash_and_pq_asset_rules`。不正入力の境界とSLH価格|`①37f6e9dfac・②ad2d1dc6db` 実装確認。未確定の合意資源表は別行|
+|0001/11.7/識別|共通・ネイティブ|hash・KEM・AEAD・commitment別版、元データ再計算|tb1-channel::context → progress、Params::utxo_commitment_scheme_at → multiset_for_utxo_view_v2|通信の方向・phaseと原契約、UTXO原本・差分から再計算|元データなしに別方式へ付替え不可。用途外の資格は与えない|`context_encoding_binds_direction_phase_and_field_count`、`utxo_commitment_v2_is_not_armed_or_retimed_by_the_palw_sweep`。旧署名条件を保全|`①37f6e9dfac` 実装確認。旧アドレス・Genesis・経済・DAGの暗黙切替なし|
+|0001/11.7.1/資源|共通・資源|鍵・署名・作業量・AND・txとblock総量、内部失敗も計上|call_limit → verify_at、F003とRecoveryの方式別上限|元の規則IDと期限で再生。費用やcacheで緩和しない|発効前に版付き総枠・超過処理を固定|`frozen_layout_lengths_and_caps` は個別の上限のみ。全方式の総量回帰は要件決定後|`①37f6e9dfac` 仕様決定待ち。④の採択表・処理・適用版が必要|
+|0001/11.7.1/先取り|共通・資源|静的分は割当前、動的分は実行前、料金とcacheで緩和しない|call_limit → checked_pq_admission、register_versioned_verify → record_cost|元の受付順で実行、trace・再生でも同じ費用を課す|局所の負荷拒否と有償検証の上限を分離|`failed_f003_call_pays_before_checking_the_witness` は失敗・不足の費用のみ。動的な合意総枠は未確定|`①37f6e9dfac・②3442356d97・ad2d1dc6db` 仕様決定待ち。実行前の総枠と超過時の判定を④と確定して接続|
 |0001/11.7.1/前段|F・支出切替|未知suite・形式・件数・重複・失効の軽量検査|decode_profile_candidate → authorize|親の登録・実行nonceを再照合|呼出者・期限・不認可|`registered_call_cutover_and_external_verification`。過長・未知・期限超過拒否|`8b22eee254` 実装確認|
-|0001/11.7.1/地域負荷|共通・資源|送信元別・全体検証・queue・並列数|資源予約 → 原本確認 → 反映|署名原本・入力予約を再照合|保留・再捕捉|`one_owner_wins_but_an_independent_job_and_other_genesis_continue`。混雑をblock無効理由にしない|`8b22eee254` 接続待ち。①mempool|
+|0001/11.7.1/地域負荷|共通・資源|送信元別・全体検証・queue・並列数|checked_pq_admission → pq_work::Work::begin → current_pq_duplicate → admit_pq_tx_info|同一managerでRPCと転送を共有。検証・挿入終了で枠を返す。保留と有効期限は変更しない|StateUnavailableは再試行。既知・同一認可の原本のみDuplicate|`busy_pq_sender_is_retryable_without_touching_selected_pending`、`sender_and_global_work_are_reserved_before_checks_and_released_on_error`。同一sender・全体の競合と解放|`②3442356d97` 実装確認。ローカル負荷を合意の無効理由にしない|
 |0001/11.8/保存|F・再起動|口座世代・規則・決定・code・nonce・原資を同一時点で再検査|check_pq_restored_state → check_fresh_registry|Genesis・domain・元の選択点|不一致なら昇格拒否|`first_launch_restore_follows_installed_rules_and_preserves_t12_boundary`。欠落・未知を現在値で補完しない|`83d78fe046` 実装確認|
 |0001/11.8/同期|F・選択履歴|Archival・Prunedの受理順とroot|historical_fold_v1 → check_falcon_history|認証済み差分と全受理原本の再判定|欠損保留・枝違い拒否|`staging_rejects_a_different_branch_even_with_the_same_inner_root`。不完全stagingを昇格しない|`83d78fe046` 実装確認|
 |0001/11.8/中断|F・選択履歴|同一tip・root・取込世代・公表世代のみ再開|historical_fold_v1 → check_falcon_history|認証済み差分と全受理原本の再判定|欠損保留・枝違い拒否|`cold_replay_resumes_only_verified_edges_and_drops_mixed_generation`。入替えで途中結果破棄|`83d78fe046` 実装確認|
@@ -242,7 +242,7 @@
 
 - [原本の実行](../../misaka/palw/remote/src/tb1_exposure/minimal_producer/execution.rs) と [監査側](../../misaka/palw/remote/src/tb1_exposure/exec_input/registered_audit.rs) が `verify_registered_frame` を共用。`local_replay_key_v1` は別の元契約・Claim・入力・四Rootで再使用を許さず、`next_pair` は待ち処理より前にcacheを破棄する。生成者のCLI送出までを確認。Studioと選外監視者の操作は別判定。
 - [Genesis履歴](../../consensus/core/src/palw_state_v2/canonical_ccu/genesis.rs) の `check_genesis_work_history` → `check_genesis_market_history` → `check_autonomous_model_history` で元の市場・追加YES・停止IDを照合。登録時にGenesisの市場免除や追加モデルの係数差を設けない。`palw_state_v2.rs` の `minimal_review::check_parent` は適用前と撤回後の両方で呼ばれる。
-- [T13](../../consensus/core/src/config/params/t13.rs) は `shipped_network` → `approved()?.assemble()` → `check_base`、`validate_startup_registry`、`verify_ids`、`verify_shipped`、`pq_fence::mainnet::install`。最終paramsとscheduleを再照合する。`APPROVED=None` を維持。配布物・peer・DBと費用・署名の承認は別判定。
+- ①統合版 `consensus/core/src/config/params/t13.rs` は `shipped_network` → `approved()?.assemble()` → `check_base`、`validate_startup_registry`、`verify_ids`、`verify_shipped`、`pq_fence::mainnet::install`。最終paramsとscheduleを再照合する。`APPROVED=None` を維持。配布物・peer・DBと費用・署名の承認は別判定。
 - [受賞読取](../../kaspad/src/palw_tb1_holder/successor_exchange/resident_mining/award/watch.rs) は `inspect_reward_at` でJobとtip・世代を固定。`moe3_terminal_award` はGC2の原attemptと既存枠を区別し、`confirmation_quantity` は見込みを除く。回帰 `terminal_award_reauthenticates_contract_specific_consumption`、`projected_jobs_never_enter_selected_quantity_and_reorg_reopens_both_gaps`。ほかの保存復元は[0002〜0007](t13-recovery-closure-rows-02-07.md)に対応付けた。
 
 ① `5332e14bb749e89d35da58247b517c469b693295`（`c465013d89122c06fc21f8cac7d4dc2d827c6cf8` 以後は指示書のみ）、③ `56a8e0549e8809fcb7a64223532e28dff053c226`、④ `1196ed0017edec0ad73a8cbb0d89db23826517d1` をGitで静的に照合。③ `4a58421d825eeeaf4e5a2a0ad71bdc65a8a72f36` は①に含まれるが②への統合根拠にはしていない。④ `2337ba8b69246222993b456246aff8bee4b07f00` 以降の補足も以下に明記。表中の番号なしは②の短縮commit。実マージ・回帰実行は行っていない。
@@ -266,12 +266,22 @@
 4. ② `4d4d957360` の [実行](../../misaka/evm/core/src/executor.rs) と [trace](../../misaka/evm/core/src/trace.rs) が `decode_selected_candidate(db: &CacheDB<EmptyDB>, raw, pq, chain_id, daa)` を共用。同一block内の順序で、直前までにcommitしたnonceを検証前に比較する。期限切れは無効。認可に失敗した本文はclass 1で、署名検証を経た不一致だけがclass 2。V1の宣言gasのprefixとV2の残gas・重複の順を維持。実行revert後のnonceを次候補に引継ぎ、skipでreceipt・消費gas・nonceを増やさない。
 5. `ctl.rs` → `validate_falcon_staging_v1`、`moe3_maturity_restore` → `check_falcon_suffix_v1`、`resume` → `check_falcon_edge_v1` で元世代の権限とundo/redoを検査。統合後に表中の2回帰と `stale_publication_and_lookup_failure_preserve_queue_until_branch_is_known`、`gas_pool_v2_class2_skip_consumes_no_pool`、`gas_pool_v2_accepts_the_run_v1_strict_prefix_skips`、`class2_skips_leave_no_trace`、`cold_replay_resumes_only_verified_edges_and_drops_mixed_generation` を実行し、同じ親の再取込・逆順・重複・revert・失効・再提出とroot・gas・receiptを照合する。
 
+## 統合81の追加照合
+
+① `37f6e9dfac9e06735718e27843e000644ae39874` と② `ad2d1dc6db3e90f13914c65327ccd8ace71e57bd` の仮ツリー `5c913d6386864ebebe07ce20ca214cb793278e5a` で競合なし。送出・キューは①を維持した。以下は静的確認のみ。
+
+- §9　`Params::network_name`・`prefix`・`default_p2p_port` は元のNetworkIdを使用。[起動](../../kaspad/src/daemon.rs) は `network.to_prefixed()` 配下のDB・Panelを選択し、明示peerと設定済みDNSを区別する。既定portが同じ網でも `handshake_rule_ids_verdict_v1` がGenesis・params・互換identityを照合。[保存](../../consensus/src/consensus/factory/mainnet_history.rs) は過去のcutと関係DBを再確認し、`malformed_length_foreign_genesis_and_absent_history_have_distinct_errors` と `management_cold_reopen_preserves_the_original_history_and_archival_mode` で欠落・異網・保存形式を区別。RPCの `model/header.rs` は `store!`・`load!`、gRPCの通常とoptionalは `Hash64::from_str` で幅を維持。③の全SDKは別途確認。
+- §§10.2・11.7　Genesisの `verify_outputs` は同じDAAの `recomputed` とUTXO・Merkle・headerを比較。[選択枝](../../consensus/src/pipeline/virtual_processor/processor/utxo_commitment_v2.rs) は `LegacyV1`・`Shake256V2` を受理headerの明示cutだけで選ぶ。両方向で未消費行と差分を使い、元方式のcommitmentも再計算。Prunedは `import_commitment` と保存後の再走査で同じheaderを照合。`approved_order_fixes_fee_outputs_and_reconstruction_uses_the_header_scheme` と `utxo_commitment_v2_rehashes_old_unspent_rows_and_composed_reorg_views`。TB1は `common_channel_authenticates_only_the_common_duty_domain` と `replayed_receiver_confirmation_cannot_release_a_second_record` で旧原本と異なる用途・連番を拒否。
+- §11.7　[有償の内部検証](../../misaka/evm/core/src/mldsa_verify.rs) は有効なEVM取引内の不正な署名にも、F003の規定費用またはSLH設定費用との最大値を検証前に課す。`simulate_call_with_authority`・実行・traceが同じhandlerを使用。外側の認可不成立と区別。nativeでは `recovery_preflight` は支払の承認を返さず、原本・入力・予約の照合後だけ効果を適用。`unreserved_buy_does_not_spend_inputs_collect_fees_or_contribute_to_the_multiset` と `paid_owner_window_after_both_seven_seat_decisions` は不成立時の原資を保護。
+- §11.7.1　② `3442356d979bd324319399c351b7f2aae034568d` の [検証枠](../../mining/src/manager/pq_work.rs) は送信者別に同時1件、全体は利用可能CPU数と既存pool件数上限の小さい方。ML・SLH・Falconの回数とraw合計bytesを予約し、両署名はMLとSLHの両方を使用。重い処理中にpoolロックを保持しない。追加の待ち列は持たず、混雑時は `StateUnavailable` で再試行。選択世代・nonce・期限・認可・署名bytes・TTLを再確認し、同一の既知行に対してもRPCの残高確認を維持。`current_pq_duplicate_never_renews_or_reuses_a_sibling_authority` は期限の延長、別鍵・別bytesの再使用を拒否。
+- **未確定の合意上限**　`MAX_MLDSA_VERIFY_PER_TX` と `MAX_MLDSA_AUTH_BYTES_PER_EVM_BLOCK` はF003の想定値。実行時に全方式を合算するカウンタではない。方式別作業メモリ、複数入力・内部呼出し・失敗を含む取引とblockの認可bytes・検証単位、上限超過時の処理と適用版を④から受領後、事前引当・実行・trace・履歴再生に同じ規則を接続し、境界とcache有無の一致を確認する。公開発効条件に未採択値や上記のローカル制限を転用しない。現行T13の `APPROVED=None` を維持。
+
 ## 未完ID（0001/を省略）
 
 - 実装残0件。以下の接続待ち・決定待ちを除く
-- 仕様決定待ち1件　11.8/信頼起点
+- 仕様決定待ち3件　11.7.1/資源、11.7.1/先取り、11.8/信頼起点
 - 隔離ホスト・端末接続待ち31件　10.3/用途nonce、10.4/資格、10.4/復旧、11.5/停止、11.5/後継、11.5/所有者、11.5/再開、11.5.1/同意、11.5.1/申請、11.5.1/時計、11.5.1/競合、11.5.1/通知、11.5.1/確定、11.5.1/取消、11.5.1/失効、11.5.1/再編、11.5.1/権限、11.6/支払者、11.6/入力、11.6/出力、11.6/署名、11.6/許可、11.6/原子性、11.6/予約、11.6/冪等、11.6/釣銭、11.6/事前資金、11.6/票V2、11.6/適用V2、11.6/撤回V2、11.7/分割
-- 他の接続待ち25件　3/Miner、3/選外監視、3/観測単位、3.1/運転継続、6/原資、9/識別、9.1/移動、9.3/幅、9.4/配布、10.2/日常、10.2/UTXO、10.4/鍵、10.5/利用案内、10.5.1/発効前、10.5.2/表示、11.7/測定、11.7/失敗、11.7/識別、11.7.1/資源、11.7.1/先取り、11.7.1/地域負荷、11.8/署名履歴、並列/独立、並列/実行、並列/負荷
+- 他の接続待ち18件　3/Miner、3/選外監視、3/観測単位、3.1/運転継続、6/原資、9.1/移動、9.3/幅、9.4/配布、10.2/日常、10.4/鍵、10.5/利用案内、10.5.1/発効前、10.5.2/表示、11.7/測定、11.8/署名履歴、並列/独立、並列/実行、並列/負荷
 
 ## §11.9・§11.10の実装順・試験表
 
