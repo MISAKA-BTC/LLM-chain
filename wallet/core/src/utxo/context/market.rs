@@ -12,7 +12,7 @@ use kaspa_rpc_core::{
     market_capacity::{CapacityContract, read_capacity},
     market_order::OrderUpdate,
     market_payout::{ProtectedPayment, read_protected_payment},
-    market_position::read_position,
+    market_position::{PositionPublication, read_position},
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -167,15 +167,28 @@ impl UtxoContext {
                 doc.to_string()
             }
             Request::Position(mut q) => {
+                let cut = PositionPublication::read(rpc.as_ref(), network, genesis, tip).await?;
                 q.parent = tip.to_string();
                 let row = read_position(rpc.as_ref(), q.clone()).await?;
+                let reserved = if q.bond_txid.is_empty() {
+                    cut.wallet_open_sells(rpc.as_ref(), id(&q.owner)?, &row).await?
+                } else {
+                    // A wallet sell never encumbers its owner's bond.
+                    None
+                };
                 let again = read_position(rpc.as_ref(), q.clone()).await?;
+                let last = PositionPublication::read(rpc.as_ref(), network, genesis, tip).await?;
+                if cut != last {
+                    return Err(Error::StaleUtxoObservation);
+                }
                 if json!(row) != json!(again) {
                     return Err(Error::StaleUtxoObservation);
                 }
                 json!({"kind":"wallet-moe3-position-v1","readOnly":true,"network":network.to_string(),"genesis":genesis,
                     "request":q,"account":row,"releasedAtoms":row.balance_atoms,"settlement":row.settlement,
-                    "openSellAtoms":null,"spendableAtoms":null,"externalWithdrawalAuthorized":false})
+                    "selectedBlock":tip,"selectedDaa":cut.selected_daa().map(|v|v.to_string()),"selectedRoot":row.root,
+                    "importEpoch":cut.import_epoch().map(|v|v.to_string()),"virtualGeneration":cut.virtual_generation().map(|v|v.to_string()),
+                    "openSellAtoms":reserved.map(|v|v.to_string()),"spendableAtoms":null,"externalWithdrawalAuthorized":false})
                 .to_string()
             }
             Request::Order(update) => {

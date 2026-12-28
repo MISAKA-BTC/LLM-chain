@@ -35,7 +35,7 @@ const MAX_JSON_BYTES: usize = 512 * 1024;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Query {
     Income(service_income::Query),
-    PositionPublication { tip: Hash64 },
+    PositionPublication { tip: Hash64, wallet: Option<(Hash64, Hash64)> },
     Action(kaspa_rpc_core::market_action::Query),
     Payout(kaspa_rpc_core::market_payout::Query),
     Capacity(kaspa_rpc_core::market_capacity::Query),
@@ -69,7 +69,7 @@ impl Query {
             Self::Capacity(q) | Self::RoundSupply(q, _) => q.tip,
             Self::Action(q) => q.tip,
             Self::Payout(q) => q.tip,
-            Self::PositionPublication { tip } | Self::Settlement { tip, .. } | Self::Order { tip, .. } | Self::Listing { tip, .. } | Self::Stop { tip, .. } | Self::State { tip } | Self::LeaseSource { tip } | Self::CertifiedLeaseSource { tip, .. }
+            Self::PositionPublication { tip, .. } | Self::Settlement { tip, .. } | Self::Order { tip, .. } | Self::Listing { tip, .. } | Self::Stop { tip, .. } | Self::State { tip } | Self::LeaseSource { tip } | Self::CertifiedLeaseSource { tip, .. }
             | Self::Cycle { tip, .. } | Self::Claim { tip, .. } | Self::Reuse { tip, .. } => tip,
         }
     }
@@ -105,6 +105,17 @@ fn id(text: &str) -> io::Result<Hash64> {
     Ok(value)
 }
 pub(crate) fn parse(view: &str, key: &str) -> io::Result<Query> {
+    if view == kaspa_rpc_core::market_position::PUBLICATION_VIEW {
+        if !matches!(key.len(), 128 | 386) { return Err(input()); }
+        let mut parts = key.split('/');
+        let tip = id(parts.next().ok_or_else(input)?)?;
+        let wallet = match parts.next() {
+            Some(model) => Some((id(model)?, id(parts.next().ok_or_else(input)?)?)),
+            None => None,
+        };
+        if parts.next().is_some() { return Err(input()); }
+        return Ok(Query::PositionPublication { tip, wallet });
+    }
     if view == service_income::VIEW { return service_income::Query::decode(key).map(Query::Income); }
     if view == kaspa_rpc_core::market_action::VIEW { return kaspa_rpc_core::market_action::Query::decode(key).map(Query::Action); }
     if view == kaspa_rpc_core::market_payout::VIEW { return kaspa_rpc_core::market_payout::Query::decode(key).map(Query::Payout); }
@@ -171,7 +182,6 @@ pub(crate) fn parse(view: &str, key: &str) -> io::Result<Query> {
     let query = match view {
         ORDER_VIEW => Query::Order { tip, order: id(p.next().ok_or_else(input)?)? },
         LISTING_VIEW => Query::Listing { tip, model: id(p.next().ok_or_else(input)?)? },
-        kaspa_rpc_core::market_position::PUBLICATION_VIEW => Query::PositionPublication { tip },
         "minimal-resident-state-v1" => Query::State { tip },
         LEASE_SOURCE_VIEW => match p.next() {
             None => Query::LeaseSource { tip },
@@ -581,10 +591,31 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
     let header = native.get_header(tip).map_err(other)?;
     if header.hash != tip || hash(&header) != tip { return Err(bad("resident observation header differs from actual selected block")); }
     if native.get_block_status(tip) != Some(BlockStatus::StatusUTXOValid) { return Err(pending("resident observation selected block is not natively accepted")); }
-    if let Query::PositionPublication { .. } = query {
-        // Cheap bookends for multi-RPC display reads. No market scan,
-        // settlement lookup, or checkpoint/withdrawal authority.
+    if let Query::PositionPublication { wallet, .. } = query {
+        // TIP alone requires no market scan. A wallet key reads the
+        // selected reservation index, never an estimate from holder totals.
         let virtual_daa = native.get_virtual_daa_score();
+        let mut account = None;
+        if let Some((model, owner)) = wallet {
+            let mut row = None;
+            if params.palw_market_book_at(header.daa_score).is_some() {
+                native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
+                    let point = state.last_point().ok_or_else(|| pending("missing wallet state point"))?;
+                    if row.is_some() || (point.block, point.daa_score, point.blue_score) != (tip, header.daa_score, header.blue_score) {
+                        return Err(bad("wallet reservation point changed"));
+                    }
+                    let live = state.moe3_position_view(model, owner, owner, None)?;
+                    let reserved = kaspa_consensus_core::palw_state_v2::moe3_order::batch::reserved_wallet_atoms(state, model, owner)
+                        .map_err(|_| bad("invalid wallet reservation index"))?;
+                    row = Some(json!({"root":live.root,"releasedAtoms":live.balance.to_string(),
+                        "nextNonce":live.next_nonce.to_string(),"holderAtoms":live.market.holders.to_string(),
+                        "openSellAtoms":reserved.to_string()}));
+                    Ok(())
+                })?;
+                if row.is_none() { return Err(pending("wallet reservation index unavailable")); }
+            }
+            account = Some(json!({"model":model,"owner":owner,"selected":row}));
+        }
         check_point(tip, native.get_checked_sink_v1().map_err(other)?, epoch, import_epoch(native)?)?;
         if native.palw_producer_read_generation_v1() != generation || virtual_daa < header.daa_score {
             return Err(pending("POSITION publication changed during read"));
@@ -594,7 +625,7 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
             "kind":query.kind(), "network":params.net.to_string(), "genesis":params.genesis.hash,
             "consensusParamsId":params.consensus_params_id(), "consensusScheduleId":params.consensus_schedule_id(),
             "selectedBlock":tip, "selectedDaa":header.daa_score.to_string(), "virtualDaa":virtual_daa.to_string(),
-            "importEpoch":epoch.to_string(), "virtualGeneration":generation.to_string()
+            "importEpoch":epoch.to_string(), "virtualGeneration":generation.to_string(), "wallet":account
         })));
     }
     if let Query::Capacity(q) | Query::RoundSupply(q, _) = query {
@@ -1069,7 +1100,10 @@ mod tests {
         let tip=h(1);let lease=h(2);let claim=h(3);
         let publication = kaspa_rpc_core::market_position::PUBLICATION_VIEW;
         let q = parse(publication, &tip.to_string()).unwrap();
-        assert_eq!(q, Query::PositionPublication { tip });
+        assert_eq!(q, Query::PositionPublication { tip, wallet:None });
+        assert_eq!(parse(publication, &format!("{tip}/{lease}/{claim}")).unwrap(),
+            Query::PositionPublication { tip, wallet: Some((lease,claim)) });
+        assert!(parse(publication, &format!("{tip}/{lease}/{}",Hash64::default())).is_err());
         assert!(!q.requires_checkpoint());
         assert_eq!(q.kind(), publication);
         assert_eq!(q.tip(), tip);

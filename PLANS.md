@@ -8865,3 +8865,7 @@ Codex②の 083cac286c を祖先に含む本体に、Codex③の実装 cedf798d2
 ## 2026-12-28　統合53とCodex②の次のGoal
 
 基点 4b9d29a669。[②の分担と完了条件](docs/maintenance/t13-codex2-mining-goal.md)は 3a1ba01bc4 に保存。新しい専用worktreeで開始時点の統合HEADを使用する。①は 5a5dcfe679、3df6a4319a、b645f76330、b82ba18f96 を実装。④の 540a8c3476 と 1191ab4899、③の a8568bdce0 と c7ec5ada91、Studio 3daf0d6 を統合。[実装管理表](docs/maintenance/t13-rfc-implementation.md)と ../evidence/integrated-operations53/notes.md を参照。変更Rustは本体85、Studio 3ファイルを構文読込し差分検査。型検査・ビルド・試験・実台帳操作・配備は未実施。
+
+## 2026-12-28　Codex③　clients54　選択世代・売り拘束・予約復旧
+
+[実装順、検証手順と残件](docs/maintenance/t13-client-publication.md)。LLMarket実装末尾 `a4b0376ac5`、Studio実装末尾 `ee1fcbb` と手順書 `91582c1`。専用ブランチ `codex/t13-complete-clients`。POSITIONの選択時点と親の拘束、画像承認、撤回履歴、共有入力予約、当初の外部履行保護点を照合。Falcon独立復旧・一般移行、複数の適用順が残る途中状態、認証済み提供者の接続は担当記録に従う。静的確認のみ。型検査・ビルド・全46件実測と公開再現は未実施。
