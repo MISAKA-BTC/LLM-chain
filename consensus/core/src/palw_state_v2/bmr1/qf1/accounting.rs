@@ -305,6 +305,19 @@ pub(super) fn audit(state: &PalwChainStateV2, fence: Option<Finder40Fence>) -> C
         }
     }
 
+    // V2 retains the actual assignment DAA even after all four seats
+    // release. Losing its rate marker cannot revive the legacy split.
+    // V1 has no such historical clock. Never substitute the sweep DAA.
+    if let Some(rule) = fence {
+        for entry in records(route, common_tb1::VERSION_V2.to_vec()) {
+            let (id, _) = entry?;
+            let (accepted, _) = state.tb1_common_service_release_v2(id)?.ok_or(INVALID)?;
+            let expected = (accepted >= rule.activation_daa).then_some((rule.activation_daa, accepted));
+            if read::<(u64, u64)>(state, row(SERVICE40, id.as_byte_slice()))? != expected {
+                return Err(INVALID);
+            }
+        }
+    }
     work_filing::audit_filings(state, route)?;
     // A post-Final producer's lot receipt describes the debit. Only its
     // corresponding new-contract payment enters the combined counters.
@@ -621,8 +634,30 @@ mod tests {
         assert!(audit(&state, fence).is_ok());
 
         let route = state.kernel_route.as_mut().unwrap();
-        route.aux.insert(marker, borsh::to_vec(&(10u64, 12u64)).unwrap());
+        route.aux.insert(marker.clone(), borsh::to_vec(&(10u64, 12u64)).unwrap());
         assert!(audit(&state, fence).is_err());
+
+        // A syntactically valid marker can still name the wrong side of
+        // the fork or the wrong accepting block's DAA.
+        let version = (TABLE, [common_tb1::VERSION_V2, id.as_byte_slice()].concat());
+        let indices = [1u64; 4];
+        for accepted in [9u64, 10, 11] {
+            let digest = Hash64::from_bytes(
+                Sha3_512::new()
+                    .chain_update(b"MISAKA/TB1/common-service-release/v2")
+                    .chain_update(borsh::to_vec(&(id, accepted, indices, &duty)).unwrap())
+                    .finalize()
+                    .into(),
+            );
+            let route = state.kernel_route.as_mut().unwrap();
+            route.aux.insert(version.clone(), borsh::to_vec(&(accepted, indices, digest)).unwrap());
+            route.aux.remove(&marker);
+            assert_eq!(audit(&state, fence).is_ok(), accepted < 10);
+            for priced in [10u64, 11] {
+                state.kernel_route.as_mut().unwrap().aux.insert(marker.clone(), borsh::to_vec(&(10u64, priced)).unwrap());
+                assert_eq!(audit(&state, fence).is_ok(), priced == accepted);
+            }
+        }
     }
 
     #[test]
