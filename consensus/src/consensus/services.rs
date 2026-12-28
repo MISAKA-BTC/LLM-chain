@@ -216,7 +216,7 @@ impl ConsensusServices {
         .with_dns_retirement(params.palw_dns_retirement)
         .with_native_pq_activation(params.native_pq_launch().map(|profile| profile.activation_daa))
         .with_fresh_falcon(
-            (params.is_paid_devnet() || params.uses_genesis_contract()) && params.t12_pq_rules.is_none()
+            (params.is_paid_devnet() || params.net.is_mainnet()) && params.t12_pq_rules.is_none()
                 && params.evm_pq_launch.is_some_and(|p| p.falcon.is_some()),
         )
         .with_current_protocol(params.palw_current_protocol_v1)

@@ -94,7 +94,7 @@ impl VirtualStateProcessor {
     pub(in super::super) fn falcon_history_profile_v1(&self) -> Option<LaunchRules> {
         let params = &self.native_redemption_params_v33;
         params.evm_pq_launch.filter(|rules| {
-            rules.falcon.is_some() && params.t12_pq_rules.is_none() && (params.is_paid_devnet() || params.uses_genesis_contract())
+            rules.falcon.is_some() && params.t12_pq_rules.is_none() && (params.is_paid_devnet() || params.net.is_mainnet())
         })
     }
 

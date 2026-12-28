@@ -125,7 +125,24 @@ impl FirstLaunch {
 /// The node and wallet must agree on a build-time card. Historical V1 launch
 /// rules never gain a Falcon schedule through a local Params override.
 pub fn checked(p: &Params) -> Result<Option<LaunchRules>, &'static str> {
+    // Validate even for library callers that bypass the daemon. The T12
+    // reader uses its own fence and never supplies a fresh registry.
+    if p.is_palw_testnet12_genesis() {
+        return Ok(None);
+    }
+    if p.genesis.hash == crate::config::genesis::PALW_T12_GENESIS.hash || p.t12_pq_rules.is_some() {
+        return Err("T12 authority on a different Genesis or network");
+    }
     if !p.uses_genesis_contract() {
+        if p.net == crate::config::params::t13::NETWORK {
+            return Err("unapproved T13 Genesis");
+        }
+        if let Some(launch) = p.evm_pq_launch.filter(|rules| rules.falcon.is_some()) {
+            launch.validate_pins()?;
+            if !p.is_paid_devnet() || !launch.falcon.is_some_and(|s| s.genesis == p.genesis.hash) {
+                return Err("Falcon schedule outside the original paid Genesis");
+            }
+        }
         return Ok(None);
     }
     let Some(card) = release(p) else {
@@ -218,6 +235,27 @@ mod tests {
         let base = install(MAINNET_PARAMS).unwrap();
         assert_eq!(base.consensus_params_id(), card.prior_params);
         assert_eq!(base.consensus_schedule_id(), card.prior_schedule);
+    }
+
+    #[test]
+    fn fresh_launch_rejects_a_relabelled_genesis_even_if_the_schedule_matches() {
+        use crate::config::{genesis::PALW_T12_GENESIS, params::{TESTNET_PARAMS, t13}};
+        let (card, mut p) = candidate();
+        p.net = t13::NETWORK;
+        assert!(checked(&p).is_err());
+        p.evm_pq_launch = None;
+        assert!(checked(&p).is_err());
+        p = MAINNET_PARAMS;
+        p.genesis = PALW_T12_GENESIS;
+        assert!(checked(&p).is_err());
+        p = TESTNET_PARAMS;
+        assert_eq!(checked(&p), Ok(None));
+        let mut launch = card.launch;
+        launch.falcon.as_mut().unwrap().genesis = p.genesis.hash;
+        p.evm_pq_launch = Some(launch);
+        assert!(checked(&p).is_err());
+        assert!(reader_launch(&p).is_none());
+        assert!(check_restored_state(&p, p.genesis.hash, &PalwChainStateV2::genesis()).is_err());
     }
 
     #[test]
