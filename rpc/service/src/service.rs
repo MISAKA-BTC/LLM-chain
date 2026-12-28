@@ -7037,40 +7037,23 @@ Use getBalancesByAddresses for balances, or consolidate the address's UTXOs.",
     ) -> RpcResult<GetUtxoReturnAddressResponse> {
         let session = self.consensus_manager.consensus().session().await;
 
-        // do not retrieve utxos while in unstable ibd state.
-        if session.async_is_consensus_in_transitional_ibd_state().await {
-            return Err(RpcError::ConsensusInTransitionalIbdState);
-        }
-
-        match session
-            .async_get_transactions_by_accepting_daa_score(
-                request.accepting_block_daa_score,
-                Some(vec![request.txid]),
-                TransactionType::SignableTransaction,
-            )
-            .await?
-        {
-            TransactionQueryResult::SignableTransaction(txs) => {
-                if txs.is_empty() {
-                    return Err(RpcError::ConsensusError(UtxoInquirerError::TransactionNotFound.into()));
-                };
-
-                if txs[0].tx.inputs.is_empty() || txs[0].entries.is_empty() {
-                    return Err(RpcError::ConsensusError(UtxoInquirerError::TxFromCoinbase.into()));
-                }
-
-                if let Some(utxo_entry) = &txs[0].entries[0] {
-                    if let Ok(address) = extract_script_pub_key_address(&utxo_entry.script_public_key, self.config.prefix()) {
-                        Ok(GetUtxoReturnAddressResponse { return_address: address })
-                    } else {
-                        Err(RpcError::ConsensusError(UtxoInquirerError::NonStandard.into()))
-                    }
-                } else {
-                    Err(RpcError::ConsensusError(UtxoInquirerError::UnfilledUtxoEntry.into()))
-                }
+        let lookup = async {
+            if session.async_is_consensus_in_transitional_ibd_state().await {
+                return Err(RpcError::ConsensusInTransitionalIbdState);
             }
-            TransactionQueryResult::Transaction(_) => Err(RpcError::ConsensusError(UtxoInquirerError::TransactionNotFound.into())),
-        }
+            session
+                .async_get_transactions_by_accepting_daa_score(
+                    request.accepting_block_daa_score,
+                    Some(vec![request.txid]),
+                    TransactionType::SignableTransaction,
+                )
+                .await
+                .map_err(RpcError::from)
+        };
+        current_utxo_return_address(lookup, self.config.prefix(), || {
+            session.with_consensus_api_v1(|api| self.consensus_manager.is_current_consensus_v1(api))
+        })
+        .await
     }
 
     async fn ping_call(&self, _connection: Option<&DynRpcConnection>, _: PingRequest) -> RpcResult<PingResponse> {
@@ -9457,6 +9440,103 @@ fn current_history_result<T>(current: bool, result: RpcResult<T>) -> RpcResult<T
         return Err(history_failure(kaspa_consensus_core::errors::consensus::HistoryReadV1::GenerationChanged));
     }
     result
+}
+
+// The DAA query checks changes within the pinned instance. A manager
+// replacement can leave that instance readable, including stale misses.
+async fn current_utxo_return_address(
+    lookup: impl std::future::Future<Output = RpcResult<TransactionQueryResult>>,
+    prefix: kaspa_addresses::Prefix,
+    is_current: impl FnOnce() -> bool,
+) -> RpcResult<GetUtxoReturnAddressResponse> {
+    let result = lookup.await.and_then(|transactions| {
+        let failure = |error: UtxoInquirerError| RpcError::ConsensusError(error.into());
+        let TransactionQueryResult::SignableTransaction(txs) = transactions else {
+            return Err(failure(UtxoInquirerError::TransactionNotFound));
+        };
+        let tx = txs.first().ok_or_else(|| failure(UtxoInquirerError::TransactionNotFound))?;
+        if tx.tx.inputs.is_empty() || tx.entries.is_empty() {
+            return Err(failure(UtxoInquirerError::TxFromCoinbase));
+        }
+        let entry = tx.entries[0].as_ref().ok_or_else(|| failure(UtxoInquirerError::UnfilledUtxoEntry))?;
+        extract_script_pub_key_address(&entry.script_public_key, prefix)
+            .map(GetUtxoReturnAddressResponse::new)
+            .map_err(|_| failure(UtxoInquirerError::NonStandard))
+    });
+    current_history_result(is_current(), result)
+}
+
+#[cfg(test)]
+mod return_address_tests {
+    use super::*;
+    use kaspa_addresses::{Address, Prefix, Version};
+    use kaspa_consensus_core::{
+        errors::consensus::{ConsensusError, HistoryReadV1},
+        tx::{SignableTransaction, TransactionInput, UtxoEntry},
+    };
+    use std::{cell::RefCell, future::Future, pin::pin, task::{Context, Poll, Waker}};
+
+    fn address() -> Address {
+        Address::new(Prefix::Testnet, Version::PubKeyHashMlDsa87, &[0x5a; 64])
+    }
+
+    fn found() -> TransactionQueryResult {
+        let mut tx = Transaction::default();
+        let point = TransactionOutpoint::new(kaspa_hashes::Hash64::from_u64_word(42), 0);
+        tx.inputs.push(TransactionInput::new(point, vec![], 0, 0));
+        let entry = UtxoEntry::new(1, pay_to_address_script(&address()), 42, false);
+        TransactionQueryResult::SignableTransaction(Arc::new(vec![SignableTransaction::with_entries(tx, vec![entry])]))
+    }
+
+    fn read(replace: bool, result: RpcResult<TransactionQueryResult>) -> RpcResult<GetUtxoReturnAddressResponse> {
+        let pinned = Arc::new(42u64);
+        let active = RefCell::new(pinned.clone());
+        let (finish, pending) = tokio::sync::oneshot::channel();
+        let mut rpc = pin!(current_utxo_return_address(
+            async { pending.await.unwrap() },
+            Prefix::Testnet,
+            || Arc::ptr_eq(&pinned, &active.borrow()),
+        ));
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(rpc.as_mut().poll(&mut context).is_pending());
+        if replace {
+            // Same DAA score and data, distinct active instance.
+            active.replace(Arc::new(*pinned));
+        }
+        finish.send(result).unwrap();
+        let Poll::Ready(response) = rpc.as_mut().poll(&mut context) else { panic!("lookup did not finish") };
+        response
+    }
+
+    #[test]
+    fn daa_return_address_swap_during_lookup_invalidates_address_and_miss() {
+        for result in [
+            Ok(found()),
+            Ok(TransactionQueryResult::SignableTransaction(Arc::new(vec![]))),
+            Err(RpcError::ConsensusInTransitionalIbdState),
+            Err(history_failure(HistoryReadV1::Storage)),
+        ] {
+            assert_eq!(read(true, result).unwrap_err().history_read_v1(), Some(HistoryReadV1::GenerationChanged));
+        }
+    }
+
+    #[test]
+    fn daa_return_address_same_instance_preserves_address_and_errors() {
+        assert_eq!(read(false, Ok(found())).unwrap().return_address, address());
+        let miss = Ok(TransactionQueryResult::SignableTransaction(Arc::new(vec![])));
+        assert!(matches!(
+            read(false, miss),
+            Err(RpcError::ConsensusError(ConsensusError::UtxoInquirerError(UtxoInquirerError::TransactionNotFound)))
+        ));
+        assert!(matches!(
+            read(false, Err(RpcError::ConsensusInTransitionalIbdState)),
+            Err(RpcError::ConsensusInTransitionalIbdState)
+        ));
+        assert_eq!(
+            read(false, Err(history_failure(HistoryReadV1::Storage))).unwrap_err().history_read_v1(),
+            Some(HistoryReadV1::Storage)
+        );
+    }
 }
 
 #[cfg(test)]

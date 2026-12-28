@@ -713,6 +713,19 @@ pub(crate) fn configured(profile: Gc2Profile) -> Option<Arc<Generation>> {
     installed(profile).ok().and_then(|proof| proof.recovery)
 }
 
+/// The profile at the captured virtual DAA determines whether publication
+/// is mandatory. Neither recovery mode can waive the binding check. Only a
+/// pre-activation view without a sidecar can return an absent publication.
+pub(crate) fn checked_publication<P, R, T>(
+    active: Option<P>, sidecar: Option<R>, check: impl FnOnce(P, R) -> io::Result<T>,
+) -> io::Result<Option<T>> {
+    match (active, sidecar) {
+        (None, None) => Ok(None),
+        (Some(profile), Some(row)) => check(profile, row).map(Some),
+        _ => Err(invalid("published virtual state lacks its matching GC2 profile/sidecar")),
+    }
+}
+
 pub(crate) fn status(profile: Gc2Profile) -> serde_json::Value {
     let proof = installed(profile).ok();
     let window = proof.as_ref().and_then(|p| p.window.as_ref()).map(|w| w.bounds());
