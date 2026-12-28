@@ -156,7 +156,7 @@ struct ExpiredRegistration {
     shared: bool,
 }
 
-fn expired_archive(
+pub(super) fn recorded_job_expiry(
     directory: &Path, genesis: Hash64, manifest: Hash64, assignment: Assignment,
 ) -> Result<bool, crate::CliError> {
     recorded_expiry(&directory.join("expired.json"), &mining_expiry(genesis, manifest, assignment))
@@ -167,7 +167,7 @@ fn independent_archive(
 ) -> Result<Option<Hash64>, crate::CliError> {
     let Assignment::Exact(id) = assignment else { return Ok(None) };
     if recorded || follow_on { return Ok(None); }
-    Ok(expired_archive(directory, genesis, manifest, assignment)?.then_some(id))
+    Ok(recorded_job_expiry(directory, genesis, manifest, assignment)?.then_some(id))
 }
 
 fn mining_expiry(genesis: Hash64, manifest: Hash64, assignment: Assignment) -> serde_json::Value {
@@ -232,7 +232,7 @@ impl ArchiveDelivery {
         provider: std::net::SocketAddr, pending: bool,
         selected: impl std::future::Future<Output = Result<Option<String>, crate::CliError>>,
     ) -> Result<Option<Self>, crate::CliError> {
-        expired_archive(directory, genesis, manifest, assignment)?;
+        recorded_job_expiry(directory, genesis, manifest, assignment)?;
         if pending {
             return Self::restore(directory.to_owned(), miner.to_owned(), genesis, manifest, assignment, provider)?
                 .ok_or_else(|| error("recorded archive duty disappeared")).map(Some);
@@ -246,7 +246,7 @@ impl ArchiveDelivery {
     ) -> Result<bool, crate::CliError> {
         let b = &self.binding;
         let selected = selected.await?;
-        if !expired_archive(&self.directory, b.genesis, b.manifest, b.assignment)? {
+        if !recorded_job_expiry(&self.directory, b.genesis, b.manifest, b.assignment)? {
             return Err(error("expired archive lost its original mining outcome"));
         }
         let Some(digest) = selected else { return Ok(false) };
@@ -659,7 +659,7 @@ pub(crate) async fn run(
         }
     }
     let mut capacity_jobs=Some(capacity_jobs);
-    let series_capacity=target.as_ref().map(|_|follow_on::SeriesCapacity::new(series.genesis,capacity_jobs.take().unwrap_or_default()));
+    let series_capacity=target.as_ref().map(|_|follow_on::SeriesCapacity::new(series.genesis,manifest_digest,capacity_jobs.take().unwrap_or_default()));
     if let Some(capacity)=&series_capacity {
         for (_,_,_,_,guard) in &mut pending {
             if let Some(guard)=guard { guard.bind_series_capacity(capacity.clone()); }
@@ -676,7 +676,7 @@ pub(crate) async fn run(
         let (view,head)=super::selected_carriage(&node,tip).await?;
         let series_capacity=series_capacity.or_else(|| node.params.isolated_gc2_profile_at(head.daa_score)
             .filter(|profile|profile.manifest().version==2)
-            .map(|_|follow_on::SeriesCapacity::new(series.genesis,capacity_jobs.take().unwrap_or_default())));
+            .map(|_|follow_on::SeriesCapacity::new(series.genesis,manifest_digest,capacity_jobs.take().unwrap_or_default())));
         let mut ordinary=series_capacity.is_none().then(super::ordinary_capacity::Review::new);
         let mut jobs=Vec::new();let mut prior=Vec::new();
         for (index,(selector,_,inputs,_,guard)) in pending.iter().enumerate() {

@@ -32,7 +32,7 @@ impl CapacityJob {
     }
 }
 
-pub(in crate::paid_submission) struct SeriesCapacity { genesis: Hash64, jobs: Vec<CapacityJob> }
+pub(in crate::paid_submission) struct SeriesCapacity { genesis: Hash64, manifest: Hash64, jobs: Vec<CapacityJob> }
 
 pub(in crate::paid_submission) struct CapacityObservation {
     /// This only permits continuing to the exact current-job admission check.
@@ -47,6 +47,7 @@ pub(in crate::paid_submission) struct CapacityObservation {
 #[derive(Default)]
 pub(in crate::paid_submission) struct DeferredPeers {
     directories: Vec<PathBuf>,
+    unsigned_expiries: Vec<UnsignedExpiry>,
     demand: Option<Value>,
 }
 
@@ -55,6 +56,11 @@ impl DeferredPeers {
         for dir in &self.directories {
             if !unstarted(dir)? {
                 return Err(error("deferred follow-on peer started; reconcile the series before signing"));
+            }
+        }
+        for expiry in &self.unsigned_expiries {
+            if !expiry.unchanged()? {
+                return Err(error("unsigned follow-on expiry changed; reconcile the series before signing"));
             }
         }
         Ok(())
@@ -147,9 +153,9 @@ fn unique_assignment(
 // Registration may have been reserved, partially signed or sealed before
 // registration.json is published. A changed cwd can change its journal digest,
 // so check for any registration journal in this dedicated job directory.
-fn unstarted(directory: &std::path::Path) -> Result<bool, CliError> {
+fn no_registration(directory: &std::path::Path, expect_expiry: bool) -> Result<bool, CliError> {
     match directory.symlink_metadata() {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(!expect_expiry),
         Err(e) => return Err(error(e)),
         Ok(meta) if !meta.is_dir() => return Err(error("invalid finite-series job directory")),
         Ok(_) => {}
@@ -157,17 +163,48 @@ fn unstarted(directory: &std::path::Path) -> Result<bool, CliError> {
     // If the directory is too large to inspect, retain the old conservative
     // demand instead of treating an incomplete scan as absence of a journal.
     const MAX_ENTRIES: usize = 256;
+    let mut expired = false;
     for (index, entry) in std::fs::read_dir(directory).map_err(error)?.enumerate() {
         if index >= MAX_ENTRIES { return Ok(false); }
         let name = entry.map_err(error)?.file_name();
-        if matches!(name.as_encoded_bytes(), b"registration.json" | b"original.json" | b"expired.json" | b"original.json.miss.json")
+        expired |= name.as_encoded_bytes() == b"expired.json";
+        if matches!(name.as_encoded_bytes(), b"registration.json" | b"original.json" | b"original.json.miss.json")
             || name.as_encoded_bytes().starts_with(b".palw-attempt-")
             || name.as_encoded_bytes().starts_with(b".palw-registration-")
+            || (expect_expiry && name.as_encoded_bytes().starts_with(b"archive-"))
         {
             return Ok(false);
         }
     }
-    Ok(true)
+    Ok(expired == expect_expiry)
+}
+
+fn unstarted(directory: &std::path::Path) -> Result<bool, CliError> {
+    no_registration(directory, false)
+}
+
+// Expiry is a terminal local outcome, never evidence that the chain
+// released a reservation. Omit only the duplicate future *new* demand
+// once the authorized deadline has passed on this selected head.
+struct UnsignedExpiry {
+    directory: PathBuf,
+    genesis: Hash64,
+    manifest: Hash64,
+    assignment: Hash64,
+}
+
+impl UnsignedExpiry {
+    fn unchanged(&self) -> Result<bool, CliError> {
+        if !no_registration(&self.directory, true)? { return Ok(false); }
+        super::super::miner_series::recorded_job_expiry(
+            &self.directory, self.genesis, self.manifest, Assignment::Exact(self.assignment),
+        )
+    }
+
+    fn eligible(&self, signer: Option<usize>, index: usize, head_daa: u64, deadline: u64) -> Result<bool, CliError> {
+        if signer.is_none_or(|at| at == index) || head_daa < deadline { return Ok(false); }
+        self.unchanged()
+    }
 }
 
 fn has_native_demand(quote: &Value) -> bool {
@@ -206,15 +243,30 @@ fn defer_peer(signer: Option<usize>, index: usize, quote: &Value, directory: &st
 }
 
 const SLOT_LIMIT: &str = "finite prospective set exceeds the native sixteen-slot admission bound";
+const PHASE_SEARCH_LIMIT: &str = "public Court phase search bound exceeded";
 
 fn retry_ready_set(reason: Option<&str>, minimums: usize, shared_exec: bool) -> bool {
-    minimums == 0 && !shared_exec && reason.is_some_and(|why| why == SLOT_LIMIT || capacity_refusal(why))
+    minimums == 0 && !shared_exec
+        && reason.is_some_and(|why| why == SLOT_LIMIT || why == PHASE_SEARCH_LIMIT || capacity_refusal(why))
 }
 
 struct Preview {
     bytes: u64,
     phases: Option<Vec<(u8, u8, u64)>>,
     refused: Option<String>,
+}
+
+impl Preview {
+    // A bounded public placement search can run out of work on a combined
+    // quote even when each item was priced exactly. Only a smaller native
+    // preview can resolve that error. Never turn an inconclusive search on
+    // the retained set into a successful quote or a permanent wait.
+    fn checked(self) -> Result<Self, CliError> {
+        if self.refused.as_deref() == Some(PHASE_SEARCH_LIMIT) {
+            return Err(error(PHASE_SEARCH_LIMIT));
+        }
+        Ok(self)
+    }
 }
 
 // Only a diagnosed capacity refusal can trigger a second preview. Every
@@ -247,8 +299,8 @@ impl SeriesCapacity {
         self.jobs.len() > 1 && super::super::miner_series::independent_jobs(version, self.jobs.iter().map(|job| job.selector))
     }
 
-    pub(in crate::paid_submission) fn new(genesis: Hash64, jobs: Vec<CapacityJob>) -> Arc<Self> {
-        Arc::new(Self { genesis, jobs })
+    pub(in crate::paid_submission) fn new(genesis: Hash64, manifest: Hash64, jobs: Vec<CapacityJob>) -> Arc<Self> {
+        Arc::new(Self { genesis, manifest, jobs })
     }
 
     async fn retained_original(&self, job:&CapacityJob, node:&wallet::NodeView,
@@ -293,6 +345,7 @@ impl SeriesCapacity {
         let independent_signer=current.and_then(|(at,quote,version)|
             (self.independent_pipeline(version) && has_native_demand(quote)).then_some(at));
         let mut deferred=Vec::new();
+        let mut unsigned_expiries = Vec::new();
         let mut reports=Vec::new();
         let mut prior=Vec::new();
         let mut assigned=std::collections::HashSet::new();
@@ -362,6 +415,20 @@ impl SeriesCapacity {
             }
             let inputs=super::reload_series(&job.request,&job.miner,job.signers.as_deref(),&job.pins)?;
             if input_binding(&inputs)?!=job.input { return Err(error("finite-series capacity authorization changed")); }
+            if let SeriesAssignment::Selected(Assignment::Exact(id)) = job.selector {
+                let expiry = UnsignedExpiry {
+                    directory: job.directory.clone(), genesis: self.genesis, manifest: self.manifest, assignment: id,
+                };
+                let deadline = inputs.intent.deadline();
+                if expiry.eligible(independent_signer, index, head.daa_score, deadline)? {
+                    unsigned_expiries.push(expiry);
+                    expired += 1;
+                    reports.push(json!({"job":index,"status":"expired-unsigned-intake",
+                        "selectedAssignment":id,"deadlineExclusiveDaa":deadline,"selectedHeadDaa":head.daa_score,
+                        "capacityAccounting":"no fresh registration; existing native reservations remain charged"}));
+                    continue;
+                }
+            }
             let saved_registration=job.directory.join("registration.json").try_exists().map_err(error)?;
             let quote=if let Some((at,quote,_))=current.filter(|(at,_,_)|*at==index) {
                 let _=at; quote.clone()
@@ -468,6 +535,7 @@ impl SeriesCapacity {
                     let planned=demands.iter().filter_map(|d|d.planned_close).chain(planned).max();
                     match view.state.preview_shared_court_admission(blue,daa,cap,requested,&slots,&stages,planned) {
                         Ok(value)=>phases=Some(value),
+                        Err(PHASE_SEARCH_LIMIT) if demands.len() > 1 => refused=Some(PHASE_SEARCH_LIMIT.into()),
                         Err(reason) if capacity_refusal(reason)=>refused=Some(reason.to_owned()),
                         Err(reason)=>return Err(error(reason)),
                     }
@@ -497,7 +565,7 @@ impl SeriesCapacity {
             demand_jobs.retain(|index| !others.contains(index));
             ready_deferred = others;
         }
-        let Preview { bytes: requested, phases, mut refused } = chosen;
+        let Preview { bytes: requested, phases, mut refused } = chosen.checked()?;
         // Other quote/source lookups may have yielded while a peer started.
         // Reconcile on a fresh pass instead of proceeding with a stale omission.
         for &index in &deferred {
@@ -512,12 +580,20 @@ impl SeriesCapacity {
             super::super::check_new_miner_output(&directory.join("expired.json"))?;
             super::super::check_new_miner_output(&directory.join("registration.json"))?;
         }
-        let known_fit=refused.is_none();
+        for expiry in &unsigned_expiries {
+            if !expiry.unchanged()? {
+                refused = Some("unsigned expiry changed during capacity preflight".into());
+                break;
+            }
+        }
+        let expired_unsigned = unsigned_expiries.len();
         let peers = DeferredPeers {
             directories: deferred.iter().map(|&i| self.jobs[i].directory.clone()).collect(),
-            demand: current.filter(|_| !deferred.is_empty())
+            demand: current.filter(|_| !deferred.is_empty() || expired_unsigned != 0)
                 .map(|(_,quote,_)| quote["courtBucketAtParent"]["nativeAggregateInput"].clone()),
+            unsigned_expiries,
         };
+        let known_fit=refused.is_none();
         Ok(CapacityObservation { peers, no_known_overcommit:known_fit, report:json!({
             "aggregateAttempt":aggregate,"independentlyDeferredReadyJobs":ready_deferred,
             "deferredJobs":deferred,"currentJob":current.map(|(index,_,_)|index),
@@ -526,7 +602,7 @@ impl SeriesCapacity {
             "requestedBytes":requested,"unassignedBytes":unassigned.to_string(),"assignedBytes":assigned.to_string(),
             "limitBytes":stock_limit,"prospectivePhases":phases,"prospectiveJobs":demand_jobs,"refusal":refused,
             "status":if !known_fit {"prospective-set-refused"} else if unresolved>0 {"future-demands-pending"} else {"exact-prospective-set-fits"},
-            "selectedTicketMisses":misses,
+            "selectedTicketMisses":misses,"expiredUnsignedIntakes":expired_unsigned,
             "fullSeriesAdmissionProven":known_fit && unresolved==0 && expired==0 && misses==0,
             "currentNativeAdmissionStillRequired":true,"reservationsCreated":0,"signatures":0,
             "interpretation":if deferred.is_empty() {
@@ -612,6 +688,52 @@ mod tests {
             assert!(!defer_peer(Some(0), 1, &quote, dir.path()).unwrap(), "{marker}");
         }
     }
+    fn expired_peer(dir: &std::path::Path) -> UnsignedExpiry {
+        let h = Hash64::from_u64_word;
+        let expiry = UnsignedExpiry { directory: dir.to_owned(), genesis: h(1), manifest: h(2), assignment: h(3) };
+        let marker = json!({"version":1,"genesis":h(1),"manifest":h(2),"assignment":h(3),
+            "outcome":"window_expired","countsAsMissingCycle":true});
+        std::fs::write(dir.join("expired.json"), serde_json::to_vec(&marker).unwrap()).unwrap();
+        expiry
+    }
+
+    #[test]
+    fn unsigned_expiry_needs_the_same_authority_and_an_elapsed_selected_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut expiry = expired_peer(dir.path());
+        assert!(!expiry.eligible(None, 1, 100, 100).unwrap());
+        assert!(!expiry.eligible(Some(1), 1, 100, 100).unwrap());
+        assert!(!expiry.eligible(Some(0), 1, 99, 100).unwrap());
+        assert!(expiry.eligible(Some(0), 1, 100, 100).unwrap());
+        assert!(!unstarted(dir.path()).unwrap());
+        expiry.manifest = Hash64::from_u64_word(4);
+        assert!(expiry.eligible(Some(0), 1, 101, 100).is_err());
+        expiry.manifest = Hash64::from_u64_word(2);
+        expiry.assignment = Hash64::from_u64_word(4);
+        assert!(expiry.eligible(Some(0), 1, 101, 100).is_err());
+    }
+
+    #[test]
+    fn an_expiry_cannot_hide_retained_work_or_change_before_signing() {
+        for name in ["registration.json", "original.json", "original.json.miss.json", ".palw-attempt-old.json",
+            ".palw-registration-old.reserved", ".palw-registration-old.stages", "archive-pending.json", "expired.json"] {
+            let dir = tempfile::tempdir().unwrap();
+            let expiry = expired_peer(dir.path());
+            let quote = json!({"completeP2PopulationVerified":true,"courtBucketAtParent":{
+                "nativeAggregateInput":{"candidateBlue":9,"candidateDaa":12,"stockBytes":4}}});
+            let guard = DeferredPeers { directories: vec![], unsigned_expiries: vec![expiry],
+                demand: Some(quote["courtBucketAtParent"]["nativeAggregateInput"].clone()) };
+            guard.check_report(&quote).unwrap();
+            if name == "expired.json" {
+                std::fs::remove_file(dir.path().join(name)).unwrap();
+            } else {
+                std::fs::write(dir.path().join(name), b"retained").unwrap();
+            }
+            assert!(!guard.unsigned_expiries[0].eligible(Some(1), 0, 12, 12).unwrap(), "{name}");
+            assert!(guard.check_report(&quote).is_err(), "{name}");
+        }
+    }
+
     fn demand(bytes:u64)->AggregateInput {
         AggregateInput { candidate_blue:1,candidate_daa:1,stock_bytes:bytes,last_hard:2,
             service:ServiceVector { compute_mass:1,transient_mass:1,verification_units:1 },
@@ -619,14 +741,34 @@ mod tests {
     }
     #[test]
     fn only_complete_individual_native_capacity_refusals_can_split() {
-        for reason in [SLOT_LIMIT, "insufficient winner material stock", "no distinct Court phases meet all slot deadlines"] {
+        for reason in [SLOT_LIMIT, PHASE_SEARCH_LIMIT, "insufficient winner material stock", "no distinct Court phases meet all slot deadlines"] {
             assert!(retry_ready_set(Some(reason), 0, false));
             assert!(!retry_ready_set(Some(reason), 1, false));
             assert!(!retry_ready_set(Some(reason), 0, true));
         }
         assert!(!retry_ready_set(None, 0, false));
         assert!(!retry_ready_set(Some("invalid paid dealer calendar"), 0, false));
+        assert!(!retry_ready_set(Some("public Court reservation position limit exceeded"), 0, false));
         assert!(!retry_ready_set(Some("registration-template-changed"), 0, false));
+    }
+
+    #[test]
+    fn exhausted_public_search_requires_a_new_conclusive_native_preview() {
+        let rows = [demand(2), demand(3), demand(5)];
+        let preview = |subset: &[AggregateInput]| -> Result<Preview, CliError> {
+            Ok(Preview { bytes: sum_stock(subset)?, phases: None,
+                refused: (subset.len() > 1).then(|| PHASE_SEARCH_LIMIT.to_owned()) })
+        };
+        let all = preview(&rows).unwrap();
+        assert!(retry_ready_set(all.refused.as_deref(), 0, false));
+        assert!(all.checked().is_err());
+        let jobs = [0, 1, 2];
+        let (single, deferred) = retry_independent(1, &jobs, &rows, |_| Ok(true), preview).unwrap().unwrap();
+        assert_eq!(deferred, [0, 2]);
+        assert_eq!(single.checked().unwrap().bytes, 3);
+        let (held, deferred) = retry_independent(1, &jobs, &rows, |i| Ok(i != 2), preview).unwrap().unwrap();
+        assert_eq!(deferred, [0]);
+        assert!(held.checked().is_err());
     }
 
     #[test]
@@ -677,7 +819,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let quote = json!({"completeP2PopulationVerified":true,"courtBucketAtParent":{
             "nativeAggregateInput":{"candidateBlue":3,"candidateDaa":2,"stockBytes":4}}});
-        let guard = DeferredPeers { directories: vec![dir.path().to_owned()],
+        let guard = DeferredPeers { directories: vec![dir.path().to_owned()], unsigned_expiries: vec![],
             demand: Some(quote["courtBucketAtParent"]["nativeAggregateInput"].clone()) };
         guard.check_report(&quote).unwrap();
         let mut changed = quote.clone();
