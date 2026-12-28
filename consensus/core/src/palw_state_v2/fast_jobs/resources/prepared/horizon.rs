@@ -138,6 +138,27 @@ pub(super) fn release_support(
     Ok(supported)
 }
 
+// check_review_batch_stock already deducts every outstanding reservation
+// from the lease and includes the unconsumed Court rows on both axes.
+// The review writer (minimal_review::can_retain) also protects outstanding
+// VSS and listing publication bytes under its own ceiling. Carry only their
+// remaining amounts into the baseline, once per lease, never per Job.
+pub(super) fn review_baseline(state: &PalwChainStateV2, lease: Hash64, stock: &LeaseStock) -> io::Result<LeaseStock> {
+    use crate::palw_state_v2::moe3_order::batch::venue::supply;
+    let preparations = fast_vss::prepared_stock(state, lease)?;
+    let publications = supply::reserved_bytes(state, lease)?;
+    with_review_reservations(stock, preparations, publications)
+}
+
+fn with_review_reservations(stock: &LeaseStock, preparations: u64, publications: u64) -> io::Result<LeaseStock> {
+    let review = stock
+        .review
+        .checked_add(preparations)
+        .and_then(|n| n.checked_add(publications))
+        .ok_or_else(|| invalid("outstanding Job review storage overflow"))?;
+    Ok(LeaseStock { bytes: stock.bytes, review, jobs: stock.jobs })
+}
+
 // A later Job has a new scope and cannot inherit the current snapshot's
 // discount. Keep both the total retained bytes and the review sublimit
 // large enough for a full roster, without allocating speculative rows.
@@ -179,6 +200,12 @@ mod tests {
         fast_vss::advance(&mut builder, &point, elapsed).unwrap();
         let (state, _) = finish(builder, point, elapsed);
         let active = state.fast_vss_active().unwrap();
+        let current = LeaseStock { bytes: 100, review: 5, jobs: 1 };
+        let prepared = fast_vss::prepared_stock(&state, id).unwrap();
+        assert!(prepared > 0);
+        let base = review_baseline(&state, id, &current).unwrap();
+        assert_eq!((base.bytes, base.review, base.jobs), (100, 5 + prepared, 1));
+        assert_eq!(review_baseline(&parent, id, &current).unwrap().review, 5);
         assert!(pending(&state, &duty, &active, 102, clock, 123, 123..=130).unwrap());
         assert!(state.fast_vss_ready(id, 102).unwrap().is_none());
         assert!(!pending(&state, &duty, &active, 103, clock, 123, 123..=130).unwrap());
@@ -196,6 +223,49 @@ mod tests {
                 .any(|row| row.plan.cycle_sequence == 102 && matches!(row.outcome, Some(fast_vss::PreparationOutcomeV1::Failed(_))))
         );
         assert!(!pending(&failed, &duty, &active, 102, clock, 124, 123..=130).unwrap());
+    }
+
+    #[test]
+    fn review_baseline_protects_both_reservations_once_even_for_two_future_jobs() {
+        let stock = LeaseStock { bytes: 100, review: 10, jobs: 1 };
+        let baseline = with_review_reservations(&stock, 25, 16).unwrap();
+        let room = extend(vec![8, 9], 1, &baseline, 20, 3, |_, next| {
+            let extra = next.jobs - 1;
+            assert_eq!(next.bytes, 100 + 20 * extra);
+            assert_eq!(next.review, 10 + 25 + 16 + 3 * extra);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(room.additional, 2);
+        assert_eq!((stock.bytes, stock.review, stock.jobs), (100, 10, 1));
+        assert!(with_review_reservations(&stock, u64::MAX, 0).is_err());
+        assert!(with_review_reservations(&stock, 1, u64::MAX - 10).is_err());
+    }
+
+    #[test]
+    fn concurrent_review_shortfall_is_a_projection_hold_not_a_second_lease_charge() {
+        use crate::palw_fast_final600::cycle::CycleLeaseV1;
+        use crate::palw_state_v2::{fast_cycle::tests::lease_fixture_with_profile, minimal_review::protected_court_row_sizes};
+        let (fault, failure, _) = protected_court_row_sizes().unwrap();
+        let keys = std::array::from_fn(|i| [71 + i as u8; 2592]);
+        let (_, state, lease, _) = lease_fixture_with_profile(keys, CycleLeaseV1::RESIDENT, |profile| {
+            profile.review.as_mut().unwrap().max_retained_bytes = 2 * (fault + failure) + 50;
+        });
+        let current = LeaseStock { bytes: 100, review: 10, jobs: 1 };
+        fast_cycle::check_review_batch_stock(&state, lease, current.bytes, current.review, current.jobs).unwrap();
+        let quote = |preparing, publishing| {
+            let base = with_review_reservations(&current, preparing, publishing).unwrap();
+            extend(vec![103], 1, &base, 100, 10, |_, next| {
+                fast_cycle::check_review_batch_stock(&state, lease, next.bytes, next.review, next.jobs)
+            })
+            .unwrap()
+        };
+        assert_eq!(quote(17, 13).additional, 1);
+        for projection in [quote(18, 13), quote(17, 14)] {
+            assert_eq!(projection.additional, 0);
+            assert_eq!(projection.hold, Some(ClaimCapacityHold::Lease { lease, retained: 0, review: 1 }));
+        }
+        assert_eq!(quote(0, 0).additional, 1);
     }
 
     #[test]

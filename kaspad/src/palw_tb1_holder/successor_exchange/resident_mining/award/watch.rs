@@ -1,5 +1,6 @@
 //! Bounded reinspection of the original signed inventory. Neither a log
 //! entry nor a positive pre-issuance quote is a payment or a spending right.
+mod progress;
 use super::*;
 use crate::palw_tb1_holder::successor_exchange::funding::Demand;
 use kaspa_consensus_core::palw_state_v2::PalwChainStateV2;
@@ -19,7 +20,7 @@ pub(super) struct Watch {
     // held claim behind an ever-growing tail, even across worker restarts.
     end: usize,
     saved_range: Option<(usize, usize)>,
-    last: BTreeMap<Hash64, Hash64>,
+    last: BTreeMap<Hash64, progress::Seen>,
 }
 
 impl Watch {
@@ -102,12 +103,6 @@ impl Watch {
         }
         None
     }
-
-    // Reorg A -> B -> A must emit the restored state even at equal DAA.
-    fn changed(&mut self, claim: Hash64, facts: &Value) -> io::Result<bool> {
-        let key = digest(&serde_json::to_vec(facts)?);
-        Ok(self.last.insert(claim, key) != Some(key))
-    }
 }
 
 fn signed_subject_matches(row: &Saved, claim: Hash64, offer: Hash64) -> bool {
@@ -170,6 +165,7 @@ fn inspect(state: &PalwChainStateV2, params: &Params, job: Moe2AwardReference, s
         Err(reason) => {
             row["phase"] = json!("held");
             row["reason"] = json!(reason.to_string());
+            row["resumeWhen"] = json!(progress::retry_for_funding(&reason));
             Ok((row, false))
         }
     }
@@ -225,17 +221,60 @@ impl Worker {
     fn inspect_reward_at(&mut self, native: &dyn ConsensusApi, params: &Params, tip: Hash64, epoch: u64, at: usize) -> io::Result<()> {
         let row = &self.groups[at];
         let job = Moe2AwardReference::from_transactions(row.transactions.iter()).map_err(|e| invalid(e.reason()))?;
+        let result = self.read_reward(native, params, tip, epoch, at, job);
+        if let Err(error) = &result {
+            let mut facts = json!({
+                "phase":"selectedReadUnavailable", "attemptedParent":tip, "attemptedEpoch":epoch,
+                "errorKind":format!("{:?}", error.kind()), "terminalFundingProven":false
+            });
+            progress::annotate(&mut facts, None);
+            if self.award_cursor.watch.changed(job.claim, None, &mut facts)? {
+                kaspa_core::info!(
+                    "[palw-tb1-holder] reward claim={} reservation={} close={} slot={} facts={}",
+                    job.claim,
+                    job.reservation,
+                    job.close,
+                    job.slot,
+                    facts
+                );
+            }
+        }
+        result
+    }
+
+    fn read_reward(
+        &mut self,
+        native: &dyn ConsensusApi,
+        params: &Params,
+        tip: Hash64,
+        epoch: u64,
+        at: usize,
+        job: Moe2AwardReference,
+    ) -> io::Result<()> {
+        let row = &self.groups[at];
         let generation = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
-        let (_, daa) = native.palw_tb1_candidate_clock(tip)?;
+        let (blue, daa) = native.palw_tb1_candidate_clock(tip)?;
         let mut result = None;
         native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
-            if result.is_some() || state.last_point().is_none_or(|p| p.block != tip) {
+            let selected = state.last_point().ok_or(io::ErrorKind::WouldBlock)?;
+            if result.is_some() || selected.block != tip || selected.daa_score > daa || selected.blue_score >= blue {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
-            result = Some((state.state_root(), inspect(state, params, job, row, daa)?));
+            let point = progress::Point {
+                parent: tip,
+                root: state.state_root(),
+                selected_daa: selected.daa_score,
+                selected_blue: selected.blue_score,
+                candidate_daa: daa,
+                epoch,
+                generation,
+            };
+            result = Some((point, inspect(state, params, job, row, daa)?));
             Ok(())
         })?;
-        let (root, (mut facts, quote)) = result.ok_or(io::ErrorKind::WouldBlock)?;
+        let (point, (mut facts, quote)) = result.ok_or(io::ErrorKind::WouldBlock)?;
+        let root = point.root;
+        let mut missing = None;
         let mut request = None;
         if quote {
             // Continue the native paged search even if the producer has
@@ -246,6 +285,7 @@ impl Worker {
                     if q.claim != job.claim {
                         return Err(invalid("changed confirmation owner"));
                     }
+                    missing = Some((0, Hash64::default()));
                     if q.issued_sompi == 0 {
                         json!("zeroIssuance")
                     } else if crate::palw_producer::resident_queue_ready(params.genesis.hash, tip, daa) {
@@ -271,6 +311,9 @@ impl Worker {
                     let context = context.ok_or(io::ErrorKind::WouldBlock)?;
                     let applicable = context.is_some_and(|c| c.matches_unissued(job, tip, daa));
                     let selected = plan.confirmation_quantity();
+                    if applicable {
+                        missing = selected.work.map(|w| (selected.missing_depth, w.missing_le_hex));
+                    }
                     let purchase = purchase_required(applicable, selected.needs_follow_on(), plan.wait_for_work());
                     if purchase {
                         let (depth, work_le) = plan.projected_shortfall();
@@ -295,12 +338,14 @@ impl Worker {
             };
             facts["phase"] = phase;
         }
-        if native.palw_tb1_candidate_clock(tip)?.1 != daa {
+        progress::annotate(&mut facts, missing);
+        if native.palw_tb1_candidate_clock(tip)? != (blue, daa) {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         original_turn::current_view(native, tip, epoch, Some(generation))?;
+        let changed = self.award_cursor.watch.changed(job.claim, Some(point), &mut facts)?;
         self.award_cursor.watch.follow_on = request.map(|d| (tip, epoch, d));
-        if self.award_cursor.watch.changed(job.claim, &facts)? {
+        if changed {
             kaspa_core::info!(
                 "[palw-tb1-holder] reward claim={} reservation={} close={} slot={} parent={} root={} epoch={} generation={} daa={} facts={}",
                 job.claim,
@@ -495,12 +540,21 @@ mod tests {
     fn reward_watch_reopens_at_restored_or_disconnected_award_without_producing_a_spend() {
         let h = Hash64::from_u64_word;
         let mut watch = Watch::default();
-        let issued = json!({"phase":"issued","award":h(3)});
-        assert!(watch.changed(h(1), &issued).unwrap());
-        assert!(!watch.changed(h(1), &issued).unwrap());
-        assert!(watch.changed(h(1), &json!({"phase":"held"})).unwrap());
-        assert!(watch.changed(h(1), &issued).unwrap());
-        assert!(Watch::default().changed(h(1), &issued).unwrap());
+        let point = Some(progress::Point {
+            parent: h(20),
+            root: h(21),
+            selected_daa: 2,
+            selected_blue: 4,
+            candidate_daa: 3,
+            epoch: 1,
+            generation: 2,
+        });
+        let mut issued = json!({"phase":"issued","award":h(3)});
+        assert!(watch.changed(h(1), point, &mut issued).unwrap());
+        assert!(!watch.changed(h(1), point, &mut issued).unwrap());
+        assert!(watch.changed(h(1), point, &mut json!({"phase":"held"})).unwrap());
+        assert!(watch.changed(h(1), point, &mut issued).unwrap());
+        assert!(Watch::default().changed(h(1), point, &mut issued).unwrap());
         assert_eq!(watch.next(&[]), None);
         let mut groups = vec![Saved { group: h(1), kind: 0, subject: h(2), lease: h(3), payloads: vec![], transactions: vec![] }; 66];
         groups[64].kind = 1;

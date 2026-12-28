@@ -1,5 +1,6 @@
 //! Only the current offer has an executable quote. Later sequences can
 //! provide a fee estimate, never a promise of service, Work or payment.
+mod coverage;
 use super::*;
 use crate::palw_tb1_holder::successor_exchange::funding::Demand;
 
@@ -51,10 +52,11 @@ fn after_current(caps: &[(u64, u64, u64)]) -> Option<u64> {
 
 pub(super) struct Forecast {
     generation: u64,
+    daa: u64,
     expires: u64,
     carrier_fee: u64,
     remaining: u64,
-    repeat_limit: u64,
+    end: u64,
     pairs: Pairs,
     slots: Vec<(u64, u64)>,
     delivery: Option<DeliveryProjection>,
@@ -173,9 +175,11 @@ impl JobSource {
         let (actions, signed, bytes) = authority.fresh_job_usage(daa, self.id, trial.ordinal, trial.offer.cycle_sequence, message)?;
         let reward = trial.offer.job.economics.ok_or_else(|| bad("missing Job economics"))?.reserved_reward;
         let (carrier_count, carrier_fee, expiry) = funding.carrier_forecast().ok_or(io::ErrorKind::WouldBlock)?;
-        // Repeating today's exact carrier input value is only a scenario.
-        // Smaller dedicated UTXOs can fit even if another copy would not.
-        let repeat_limit = carrier_count.checked_sub(1).ok_or(io::ErrorKind::WouldBlock)?;
+        // The current cost establishes no future spending capacity.
+        // Only the priced sequence of independent roots is evidence.
+        if carrier_count == 0 {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         let remaining = after_current(&[
             (t.maximum_total_reward_sompi, self.reserved_reward, reward),
             (t.maximum_total_original_fees_sompi, self.reserved_original_fees, t.original_fee.maximum_fee),
@@ -238,7 +242,7 @@ impl JobSource {
             }
             pairs
         };
-        Ok(Forecast { generation, expires, carrier_fee, remaining, repeat_limit, pairs, slots, delivery: None, truncated_roots, direct })
+        Ok(Forecast { generation, daa, expires, carrier_fee, remaining, end, pairs, slots, delivery: None, truncated_roots, direct })
     }
 }
 
@@ -351,7 +355,7 @@ impl Forecast {
     ) {
         let profile = trial.offer.profile;
         let r = &attempt.inventory.checked;
-        if self.generation != attempt.current_generation() || trial.offer.id() != r.offer {
+        if self.generation != attempt.current_generation() || self.daa != r.candidate_daa || trial.offer.id() != r.offer {
             kaspa_core::debug!("[palw-tb1-holder] Job {} discarded obsolete fee projection", r.offer);
             return;
         }
@@ -373,13 +377,13 @@ impl Forecast {
                 return;
             }
         };
-        // A larger explicit prefix is usable only after rechecking shared
-        // claims. Its budget was computed from the individual input values.
-        let limit = self.remaining.min(self.repeat_limit.max(direct.as_ref().map_or(0, |v| v.len() as u64)));
-        let visible = limit.min(unclaimed.len() as u64);
+        // Fees alone are a separate observation. Do not assign the
+        // current carrier's amount to an unpriced future source.
+        let limit = direct.as_ref().map(|rows| self.remaining.min(rows.len() as u64));
+        let visible = self.remaining.min(unclaimed.len() as u64);
         let room = attempt.inventory.prepared.as_ref();
         let supported = room.as_ref().ok().and_then(|plan| {
-            projected_room(&unclaimed, &plan.sequences, plan.additional, limit, !covers_prepared(self.pairs.first_unchecked, &plan.sequences))
+            projected_room(&unclaimed, &plan.sequences, plan.additional, self.remaining, !covers_prepared(self.pairs.first_unchecked, &plan.sequences))
         });
         let prepared = room.as_ref().ok().and_then(|plan| {
             prepared_direct(direct.as_deref(), &plan.sequences, supported)
@@ -390,14 +394,18 @@ impl Forecast {
         });
         let preparing = room.as_ref().ok().and_then(|plan| {
             let partial = !covers_prepared(self.pairs.first_unchecked, &plan.preparing);
-            let capacity = projected_room(&unclaimed, &plan.preparing, plan.projected_additional, limit, partial);
+            let capacity = projected_room(&unclaimed, &plan.preparing, plan.projected_additional, self.remaining, partial);
             prepared_direct(direct.as_deref(), &plan.preparing, capacity)
         });
         // A distant fee-only slot cannot consume headroom in the current
         // lease estimate. Intersect before advancing any Unix-time windows.
-        let relevant = direct.as_ref().map(|rows| {
+        // Even when the whole fee horizon is unknown, preserve metering
+        // for the checked prefix before the scan cut.
+        let relevant = direct.as_ref().zip(room.as_ref().ok()).map(|(rows, plan)| {
             rows.iter().copied().filter(|seq| {
-                prepared.as_ref().is_some_and(|v| v.contains(seq)) || preparing.as_ref().is_some_and(|v| v.contains(seq))
+                prepared.as_ref().is_some_and(|v| v.contains(seq))
+                    || preparing.as_ref().is_some_and(|v| v.contains(seq))
+                    || (prepared.is_none() && plan.sequences.iter().take(plan.additional).any(|s| s == seq))
             }).collect::<Vec<_>>()
         });
         let metered = self.delivery.as_ref().zip(relevant.as_deref()).and_then(|(plan, seqs)| {
@@ -411,6 +419,10 @@ impl Forecast {
         });
         let fresh = with_delivery(prepared.as_deref(), metered.as_ref());
         let provisional = with_delivery(preparing.as_deref(), metered.as_ref());
+        let coverage = self.coverage(
+            (r.sequence, trial.ordinal), r.candidate_daa, &unclaimed, direct.as_deref(), room.as_ref().ok().copied(), metered.as_ref(),
+        );
+        let depth_gap = attempt.inventory.confirmation.map(|(depth, _)| u64::from(depth).saturating_sub(coverage.sequences.len() as u64));
         let fresh_gap = attempt.inventory.confirmation.zip(fresh.as_ref())
             .map(|((depth, _), seqs)| u64::from(depth).saturating_sub(seqs.len() as u64));
         if attempt.forecast_current(native).is_err() {
@@ -427,7 +439,7 @@ impl Forecast {
         let prior_uncovered = demand.map(|d| u64::from(d.depth).saturating_sub(visible + 1));
         kaspa_core::info!(
             "[palw-tb1-holder] Job preflight offer={} parent={} root={} sequence={} lease={} reward={} liability={} carrierFee={} \
-             reviewBytes={} leaseBytes={} workMaterialCap={} proposed={} expiresExclusive={} afterCurrentAtQuote={} \
+             reviewBytes={} leaseBytes={} workMaterialCap={} proposed={} expiresExclusive={} afterCurrentAtQuote={:?} \
              laterVisibleFeePairs={} probes={} partialScan={} newConfirmationDepthAndWorkLe={:?} newDepthWithoutVisibleFees={:?} \
              priorDemand={:?} priorDepthWithoutVisibleFees={:?} sameLeaseRoomAtQuote={:?} preparedWithFees={:?} \
              newDepthBeyondPrepared={:?} explicitCarrierSequenceAtQuote={:?} explicitCarrierSequencesAtQuote={:?} \
@@ -435,6 +447,7 @@ impl Forecast {
              preparedWithDeliveryPlan={:?} newDepthBeyondDeliveryPlan={:?} explicitRootsTruncated={:?} \
              preparedWithUnusedTransferWindows={:?} newDepthBeyondUnusedWindows={:?} \
              preparingWithExplicitCarriers={:?} preparingWithUnusedTransferWindows={:?} currentReleaseSupport={:?} \
+             readyPrefixAtQuote={:?} newDepthBeyondReadyPrefix={:?} firstHoldSequence={:?} followOnStop={:?} resume={} \
              terminalFundingProven=false. No future payment or capacity reserved. \
              Recheck each actual quote, roles, carrier, funding, Work and selected history.",
             r.offer,
@@ -472,7 +485,12 @@ impl Forecast {
             fresh_gap,
             preparing,
             provisional,
-            room.as_ref().ok().and_then(|r| r.current_release_support)
+            room.as_ref().ok().and_then(|r| r.current_release_support),
+            coverage.sequences,
+            depth_gap,
+            coverage.at,
+            coverage.stop,
+            coverage.stop.resume()
         );
     }
 }

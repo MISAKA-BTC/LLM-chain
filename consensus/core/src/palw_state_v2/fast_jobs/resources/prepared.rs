@@ -183,11 +183,11 @@ impl Batch {
                 preparing.push(sequence);
             }
         }
-        let (bytes, review) = if sequences.is_empty() && preparing.is_empty() {
-            (bytes, review)
-        } else {
-            horizon::later_stock(bytes, review, snapshot)?
-        };
+        if sequences.is_empty() && preparing.is_empty() {
+            return Ok(PreparedJobRoomV1 { current_release_support: Some(support), ..Default::default() });
+        }
+        let (bytes, review) = horizon::later_stock(bytes, review, snapshot)?;
+        let baseline = horizon::review_baseline(state, lease, stock)?;
         let check = |total, projected: &LeaseStock| {
             if let Some(hold) = state.fast_job_batch_capacity_hold(params, daa, total)? {
                 return Err(hold.into_error());
@@ -195,8 +195,8 @@ impl Batch {
             fast_cycle::check_review_batch_stock(state, lease, projected.bytes, projected.review, projected.jobs)?;
             minimal_review_fee::check_review_batch(state, Some(&duty), u32::try_from(total).map_err(io::Error::other)?)
         };
-        let mut room = extend(sequences, self.proposed.len(), stock, bytes, review, check)?;
-        let trial = extend(preparing, self.proposed.len(), stock, bytes, review, check)?;
+        let mut room = extend(sequences, self.proposed.len(), &baseline, bytes, review, check)?;
+        let trial = extend(preparing, self.proposed.len(), &baseline, bytes, review, check)?;
         room.preparing = trial.sequences;
         room.projected_additional = trial.additional;
         room.projected_hold = trial.hold;
