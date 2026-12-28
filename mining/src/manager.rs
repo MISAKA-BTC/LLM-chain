@@ -76,6 +76,9 @@ mod selected_acceptance;
 mod exec_refill;
 mod template_pool;
 mod pool_view;
+mod admission;
+#[cfg(test)]
+mod parent_admission_tests;
 pub(crate) use pool_view::PoolView;
 
 pub struct MiningManager {
@@ -1311,15 +1314,7 @@ impl MiningManager {
             };
             if deadline.is_some_and(|end| std::time::Instant::now() >= end) { return Err(expired()); }
             let pre = pool.pre_validate_and_populate_transaction(consensus, transaction, rbf_policy)?;
-            // The selected publication pins ledger inputs only. A detached
-            // cancel can also spend a parent just restored from the FIFO.
-            // Pin the exact pool sources under the same lock as population.
-            let parents = readmission.map(|retry| {
-                let expected = pre.transaction.tx.inputs.iter()
-                    .map(|input| pool.pooled_witness(&input.previous_outpoint.transaction_id).cloned())
-                    .collect::<Vec<_>>();
-                (retry, expected)
-            });
+            let parents = admission::Sources::capture(&pool, consensus, &pre.transaction.tx);
             (pre, parents)
         };
         let args = TransactionValidationArgs::new(feerate_threshold);
@@ -1333,17 +1328,9 @@ impl MiningManager {
             None => self.mempool.write(),
         };
         if deadline.is_some_and(|end| std::time::Instant::now() >= end) { return Err(expired()); }
-        if let Some((retry, expected)) = parents
-            && !pool_view::same_parents(&mempool, &transaction.tx, &expected)
-        {
-            // Discard both a stale success and a stale missing-input verdict.
-            retry.parents_changed = true;
-            return Err(MiningManagerError::LocalSubmissionWithheld("market input source changed".into()));
-        }
-        if let Some(pin) = &pin {
-            pin(consensus).map_err(MiningManagerError::LocalSubmissionWithheld)?;
-        }
-        match mempool.post_validate_and_insert_transaction(consensus, validation_result, transaction, priority, orphan, rbf_policy)? {
+        match parents.finish(
+            &mut mempool, consensus, transaction, validation_result, (priority, orphan, rbf_policy), guard.zip(pin), readmission,
+        )? {
             TransactionPostValidation { removed, accepted: Some(accepted_transaction) } => {
                 let unorphaned_transactions = mempool.get_unorphaned_transactions_after_accepted_transaction(&accepted_transaction);
                 drop(mempool);
@@ -1375,16 +1362,28 @@ impl MiningManager {
         let mut published = false;
         // The capacity used here may be exceeded (see next comment).
         let mut accepted_transactions = Vec::with_capacity(incoming_transactions.len());
-        // The validation args map is immutably empty since unorphaned transactions do not require pre processing so there
-        // are no feerate thresholds to use. Instead, we rely on this being checked during post processing.
-        let args = TransactionValidationBatchArgs::new();
-        // We loop as long as incoming unorphaned transactions do unorphan other transactions when they
-        // get validated and inserted into the mempool.
         while !incoming_transactions.is_empty() {
-            // Since the consensus validation requires a slice of MutableTransaction, we destructure the vector of
-            // MempoolTransaction into 2 distinct vectors holding respectively the needed MutableTransaction and Priority.
-            let (mut transactions, priorities): (Vec<MutableTransaction>, Vec<Priority>) =
-                incoming_transactions.into_iter().map(|x| (x.mtx, x.priority)).unzip();
+            // Parent notifications only wake an orphan. The cached entries
+            // may predate an eviction, confirmation or branch change.
+            let mut args = TransactionValidationBatchArgs::new();
+            let mut transactions = Vec::with_capacity(incoming_transactions.len());
+            let mut origins = Vec::with_capacity(incoming_transactions.len());
+            {
+                let pool = self.mempool.read();
+                for MempoolTransaction { mut mtx, priority, .. } in incoming_transactions {
+                    let policy = Mempool::get_orphan_transaction_rbf_policy(priority);
+                    match pool.refresh_admission_inputs(&mut mtx, policy) {
+                        Ok(Some(threshold)) => args.set_feerate_threshold(mtx.id(), threshold),
+                        Ok(None) => {}
+                        Err(error) => {
+                            debug!("Failed to refresh orphan {}: {}", mtx.id(), error);
+                            continue;
+                        }
+                    }
+                    origins.push((priority, admission::Sources::capture(&pool, consensus, &mtx.tx)));
+                    transactions.push(mtx);
+                }
+            }
 
             // no lock on mempool
             // We process the transactions by chunks of max block mass to prevent locking the virtual processor for too long.
@@ -1406,18 +1405,13 @@ impl MiningManager {
             let mut mempool = self.mempool.write();
             incoming_transactions = transactions
                 .into_iter()
-                .zip(priorities)
+                .zip(origins)
                 .zip(validation_results)
-                .flat_map(|((transaction, priority), validation_result)| {
+                .flat_map(|((transaction, (priority, sources)), validation_result)| {
                     let orphan_id = transaction.id();
                     let rbf_policy = Mempool::get_orphan_transaction_rbf_policy(priority);
-                    match mempool.post_validate_and_insert_transaction(
-                        consensus,
-                        validation_result,
-                        transaction,
-                        priority,
-                        Orphan::Forbidden,
-                        rbf_policy,
+                    match sources.finish(
+                        &mut mempool, consensus, transaction, validation_result, (priority, Orphan::Allowed, rbf_policy), None, None,
                     ) {
                         Ok(TransactionPostValidation { removed: _, accepted: Some(accepted_transaction) }) => {
                             accepted_transactions.push(accepted_transaction.clone());
@@ -1466,6 +1460,7 @@ impl MiningManager {
 
         // read lock on mempool
         // Here, we simply log and drop all erroneous transactions since the caller doesn't care about those anyway
+        let mut sources = Vec::with_capacity(sorted_transactions.len());
         let mut transactions = Vec::with_capacity(sorted_transactions.len());
         let mut args = TransactionValidationBatchArgs::new();
         for chunk in &sorted_transactions.chunks(TRANSACTION_CHUNK_SIZE) {
@@ -1477,6 +1472,7 @@ impl MiningManager {
                         if let Some(threshold) = feerate_threshold {
                             args.set_feerate_threshold(transaction.id(), threshold);
                         }
+                        sources.push(admission::Sources::capture(&mempool, consensus, &transaction.tx));
                         Some(transaction)
                     }
                     Err(RuleError::RejectAlreadyAccepted(transaction_id)) => {
@@ -1518,31 +1514,26 @@ impl MiningManager {
 
         // write lock on mempool
         // Here again, transactions failing post validation are logged and dropped
-        for chunk in &transactions.into_iter().zip(validation_results).chunks(TRANSACTION_CHUNK_SIZE) {
+        for chunk in &transactions.into_iter().zip(validation_results).zip(sources).chunks(TRANSACTION_CHUNK_SIZE) {
             let start = insert_results.len();
             let mut mempool = self.mempool.write();
-            let txs = chunk.flat_map(|(transaction, validation_result)| {
+            let txs = chunk.flat_map(|((transaction, validation_result), sources)| {
                 let transaction_id = transaction.id();
-                match mempool.post_validate_and_insert_transaction(
-                    consensus,
-                    validation_result,
-                    transaction,
-                    priority,
-                    orphan,
-                    rbf_policy,
+                match sources.finish(
+                    &mut mempool, consensus, transaction, validation_result, (priority, orphan, rbf_policy), None, None,
                 ) {
                     Ok(TransactionPostValidation { removed: _, accepted: Some(accepted_transaction) }) => {
                         insert_results.push(Ok(accepted_transaction.clone()));
                         self.counters.increase_tx_counts(1, priority);
                         mempool.get_unorphaned_transactions_after_accepted_transaction(&accepted_transaction)
                     }
-                    Ok(TransactionPostValidation { removed: _, accepted: None }) | Err(RuleError::RejectDuplicate(_)) => {
+                    Ok(TransactionPostValidation { removed: _, accepted: None }) | Err(MiningManagerError::MempoolError(RuleError::RejectDuplicate(_))) => {
                         // Either orphaned or already existing in the mempool
                         vec![]
                     }
                     Err(err) => {
-                        debug!("Failed to post validate transaction {0} due to rule error: {1}", transaction_id, err);
-                        insert_results.push(Err(MiningManagerError::MempoolError(err)));
+                        debug!("Failed to post validate transaction {0}: {1}", transaction_id, err);
+                        insert_results.push(Err(err));
                         vec![]
                     }
                 }
@@ -1943,7 +1934,10 @@ impl MiningManager {
                         other += 1;
                     } else {
                         row.clear_entries();
-                        pool.populate_mempool_entries(&mut row);
+                        if pool.populate_mempool_entries(&mut row).is_err() {
+                            other += 1;
+                            continue;
+                        }
                         if row.is_fully_populated() {
                             // Nothing to revalidate or announce from the ledger.
                             valid += 1;

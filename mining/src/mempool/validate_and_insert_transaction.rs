@@ -74,10 +74,30 @@ impl Mempool {
         transaction.calculated_non_contextual_masses = Some(consensus.calculate_transaction_non_contextual_masses(&transaction.tx));
         self.validate_transaction_in_isolation(&transaction, consensus.native_pq_witness_relay_active())?;
         let feerate_threshold = self.get_replace_by_fee_constraint(&transaction, rbf_policy)?;
-        self.populate_mempool_entries(&mut transaction);
+        self.populate_mempool_entries(&mut transaction)?;
         // G14 r5 (RFC-0035 §7.3): a chained spend of a pending TFO1 carrier's own funding output is refused, as the merge would.
         self.refuse_chained_escrow_spend_v1(&transaction)?;
         Ok(TransactionPreValidation { transaction, feerate_threshold })
+    }
+
+    /// Refresh only source-dependent admission checks. The original
+    /// transaction has already paid the local work charge and passed
+    /// isolation checks. Its signed body and non-contextual mass persist.
+    pub(crate) fn refresh_admission_inputs(
+        &self,
+        transaction: &mut MutableTransaction,
+        rbf_policy: RbfPolicy,
+    ) -> RuleResult<Option<f64>> {
+        self.validate_transaction_unacceptance(transaction)?;
+        if self.transaction_pool.has(&transaction.id()) {
+            return Err(RuleError::RejectDuplicate(transaction.id()));
+        }
+        transaction.clear_entries();
+        transaction.calculated_fee = None;
+        let threshold = self.get_replace_by_fee_constraint(transaction, rbf_policy)?;
+        self.populate_mempool_entries(transaction)?;
+        self.refuse_chained_escrow_spend_v1(transaction)?;
+        Ok(threshold)
     }
 
     pub(crate) fn post_validate_and_insert_transaction(
