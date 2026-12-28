@@ -76,7 +76,23 @@ impl Image {
     ) -> io::Result<Option<Append>> {
         let path = root.join(name(policy));
         let Some(raw) = bounded_packet(&path, LIMIT)? else { return Ok(None) };
-        let member = Membership::open(home)?.ok_or_else(bad)?;
+        let Some(member) = Membership::open(home)? else {
+            let guard = misaka_input_reservations::shared::resident_guard(home, root)?;
+            if root.join(format!("resident-shared-inputs-v1-{policy}")).try_exists()? {
+                return Err(bad());
+            }
+            let image = Self::decode(&raw, genesis, policy, Hash64::default())?;
+            let group = decode(&image)?;
+            if group.index as u64 != image.index || group.record.as_byte_slice() != blake2b_simd::blake2b(&image.bytes).as_bytes() {
+                return Err(bad());
+            }
+            let receipt = Append { _standalone: Some(guard), image: Some((path, raw)) };
+            let mut ledger = misaka_input_reservations::jobs::Ledger::open(home, genesis)?;
+            ledger.pin_inputs_with(group.record, &group.job_inputs(), || receipt.check())?;
+            drop(ledger);
+            install(&image)?;
+            return Ok(Some(receipt));
+        };
         member.check_resident_target(root, genesis, policy)?;
         let pin = root.join(format!("resident-shared-inputs-v1-{policy}"));
         if bounded_packet(&pin, 64)?.as_deref() != Some(member.id().as_byte_slice()) {
@@ -90,7 +106,7 @@ impl Image {
         let mut grant = group.hold(genesis, policy)?.grant;
         super::source::split(&member, root, genesis, policy, &group, &mut grant)?;
         let receipt = Append::shared(path, raw);
-        if !member.commit_resident(&grant, true, || receipt.check())? {
+        if !member.commit_resident_for(&grant, true, genesis, policy, &group.inputs, || receipt.check())? {
             // Another fully indexed group won before the shared rename.
             // A local row or seal would contradict that proof.
             for prefix in
@@ -121,28 +137,33 @@ impl Append {
     fn shared(path: PathBuf, raw: Vec<u8>) -> Self {
         Self { _standalone: None, image: Some((path, raw)) }
     }
-    pub(super) fn local(guard: File) -> Self {
-        Self { _standalone: Some(guard), image: None }
-    }
     pub(super) fn prepare(scope: &Debits, group: &Group, bytes: &[u8], attachments: Attachments) -> io::Result<Self> {
-        let book = scope.shared.as_ref().ok_or_else(bad)?;
+        let (policy, member, guard) = match (&scope.shared, &scope.standalone_home) {
+            (Some(book), None) => (book.policy, book.member.id(), None),
+            (None, Some(home)) => (
+                scope.standalone_policy.ok_or_else(bad)?,
+                Hash64::default(),
+                Some(misaka_input_reservations::shared::resident_guard(home, &scope.root.path)?),
+            ),
+            _ => return Err(bad()),
+        };
         if bytes.len() > 16 << 10 || group.record.as_byte_slice() != blake2b_simd::blake2b(bytes).as_bytes() {
             return Err(bad());
         }
         let image = Image {
             version: 1,
             genesis: scope.genesis,
-            policy: book.policy,
-            member: book.member.id(),
+            policy,
+            member,
             index: group.index as u64,
             bytes: bytes.to_vec(),
             attachments,
         };
-        let path = scope.root.path.join(name(book.policy));
+        let path = scope.root.path.join(name(policy));
         if bounded_packet(&path, LIMIT)?.is_some() {
             return Err(bad());
         }
-        Ok(Self::shared(path, image.encode()?))
+        Ok(Self { _standalone: guard, image: Some((path, image.encode()?)) })
     }
     pub(super) fn stage(&self) -> io::Result<()> {
         let (path, raw) = self.image.as_ref().ok_or_else(bad)?;

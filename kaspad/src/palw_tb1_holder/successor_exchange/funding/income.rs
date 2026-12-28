@@ -251,6 +251,34 @@ impl Policy {
         native.palw_gc2_checked_ancestor_v1(authority.from_block, allocation)
     }
 
+    pub(in crate::palw_tb1_holder::successor_exchange::funding) fn check_job_source_at_send(
+        &self, root: &Path, native: &dyn ConsensusApi, config: &Config, tip: Hash64, epoch: u64, tx: &Transaction,
+    ) -> io::Result<()> {
+        let [input] = tx.inputs.as_slice() else { return Err(invalid("Job needs its original carrier input")) };
+        let point = input.previous_outpoint;
+        let row = self.reserved_sources.get(&point).and_then(|action| self.reservations.get(action))
+            .filter(|r| r.sources.as_slice() == [point]).ok_or_else(|| invalid("missing Job payment reservation"))?;
+        let entry = super::super::job_preflight::selected_coin(native, point)?.ok_or(io::ErrorKind::WouldBlock)?;
+        if entry.amount != row.input_sompi { return Err(io::ErrorKind::WouldBlock.into()); }
+        super::super::check_role_source(native, point, &entry, &|_| false)?;
+        match row.source_class {
+            SourceClass::EarnedServiceIncome => {
+                let proof = self.retained_income(root, point)?;
+                if !entry.is_coinbase || entry.block_daa_score != proof.utxo_daa
+                    || kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_payload(&entry.script_public_key) != Some(proof.recipient)
+                    || !kaspa_consensus_core::dns_finality::coinbase_spend_settled(
+                        proof.utxo_daa, native.get_virtual_daa_score(), config.params.coinbase_spend_maturity(), None)
+                    || !self.receipt_live(native, tip, proof)?
+                {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                Ok(())
+            }
+            SourceClass::SpendableNative => self.authorize_change_sources(root, native, config, tip, epoch, &[(point, entry)]),
+            _ => Err(invalid("unexpected Job carrier funding class")),
+        }
+    }
+
     fn receipt_live(&self, native: &dyn ConsensusApi, tip: Hash64, proof: &NativeServiceIncomeV1) -> io::Result<bool> {
         Ok(self.income_anchor_selected(native, proof.allocation_block)?
             && native.palw_autonomous_service_income_v1(tip, proof.allocation_block, self.terms.payer)?.as_ref() == Some(proof))
@@ -324,7 +352,7 @@ impl Policy {
         mut cost: PacketCost<'_>,
         spent: &impl Fn(TransactionOutpoint) -> bool,
     ) -> io::Result<Option<TransactionOutpoint>> {
-        let used = self.usage(None);
+        let used = self.usage(Some(action));
         let room = self.terms.maximum_reserved_input_sompi.saturating_sub(used.input).saturating_sub(cost.pending_input);
         cost.fee_cap = cost
             .fee_cap
@@ -343,7 +371,7 @@ impl Policy {
         };
         self.terms.check_params(&config.params)?;
         let authority = self.terms.service_income.ok_or_else(|| invalid("service-income row lacks signed source authority"))?;
-        if let Some(record) = self.reservations.get(&action) {
+        if let Some(record) = self.reservations.get(&action).or_else(|| self.journal.job_holds.get(&action)) {
             if record.source_class != SourceClass::EarnedServiceIncome || record.sources.len() != 1 {
                 return Err(invalid("SigningStateUncertain: income action changed its original source class"));
             }
@@ -632,6 +660,45 @@ impl Policy {
             }
         }
         Ok(())
+    }
+
+    // Private evidence is staged by content, never by a reusable numeric
+    // slot. Only a committed Job can add it to the finite income journal.
+    pub(in crate::palw_tb1_holder::successor_exchange::funding) fn job_income(&self,cost:&Reservation)->io::Result<Option<Hash64>>{
+        if cost.source_class!=SourceClass::EarnedServiceIncome {return Ok(None)}
+        self.check_income_group(std::slice::from_ref(cost))?;
+        let proof=self.income.preview_or_proof(cost.sources[0]).ok_or(io::ErrorKind::WouldBlock)?;
+        Ok(Some(digest(&borsh::to_vec(proof)?)))
+    }
+
+    pub(in crate::palw_tb1_holder::successor_exchange::funding) fn stage_job_income(
+        &self,root:&Path,cost:&Reservation,id:Option<Hash64>
+    )->io::Result<()>{
+        if self.job_income(cost)?!=id {return Err(io::ErrorKind::WouldBlock.into())}
+        if let Some(id)=id {
+            let proof=self.income.preview_or_proof(cost.sources[0]).ok_or(io::ErrorKind::WouldBlock)?;
+            super::super::super::retain_once(root,&format!("resident-job-income-v1-{id}"),&borsh::to_vec(proof)?)?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::palw_tb1_holder::successor_exchange::funding) fn restore_job_income(
+        &mut self,root:&Path,cost:&Reservation,id:Option<Hash64>
+    )->io::Result<()>{
+        let damaged=||invalid("SigningStateUncertain: missing or changed Job income");
+        if (cost.source_class==SourceClass::EarnedServiceIncome)!=id.is_some(){return Err(damaged())}
+        let Some(id)=id else{return Ok(())};
+        let [point]=cost.sources.as_slice() else{return Err(damaged())};
+        if self.income.proof(*point).is_some(){
+            let prior=self.retained_income(root,*point)?;
+            if digest(&borsh::to_vec(prior)?)!=id || cost.input_sompi!=prior.sompi{return Err(damaged())}
+            return Ok(());
+        }
+        let raw=bounded_packet(&root.join(format!("resident-job-income-v1-{id}")),MAX_INCOME_BYTES)?.ok_or_else(damaged)?;
+        if digest(&raw)!=id{return Err(damaged())}
+        let proof:NativeServiceIncomeV1=borsh::from_slice(&raw)?;
+        if proof.outpoint!=*point || proof.sompi!=cost.input_sompi || !self.income_fits(&proof)? {return Err(damaged())}
+        self.append_income(root,proof)
     }
 
     fn append_income(&mut self, root: &Path, proof: NativeServiceIncomeV1) -> io::Result<()> {
@@ -971,6 +1038,30 @@ mod tests {
     }
 
     #[test]
+    fn committed_job_replays_exact_income_only_once_and_rejects_a_substitution() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let mut p = open(root, 1, 1000)?;
+        let row = stage(&mut p, 20);
+        let id = p.job_income(&row)?;
+        assert!(id.is_some());
+        p.stage_job_income(root, &row, id)?;
+        drop(p);
+        let mut restored = open(root, 1, 1000)?;
+        assert_eq!(restored.income.total, 0);
+        let mut wrong = row.clone();
+        wrong.sources = record(21).sources;
+        assert!(restored.restore_job_income(root, &wrong, id).is_err());
+        restored.restore_job_income(root, &row, id)?;
+        drop(restored);
+        let mut restored = open(root, 1, 1000)?;
+        restored.restore_job_income(root, &row, id)?;
+        assert_eq!((restored.income.receipts.len(), restored.income.total), (1, 1000));
+        assert!(restored.restore_job_income(root, &row, None).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn prepared_income_recovers_only_the_exact_unwritten_suffix() -> io::Result<()> {
         let tmp=tempfile::tempdir()?;
         let root=tmp.path();
@@ -1218,6 +1309,43 @@ mod tests {
             assert_eq!(restored.income.actions.len(), 2);
             assert_eq!(restored.reservations.len(), 2);
         }
+    }
+
+    #[test]
+    fn payment_only_reorg_disables_just_the_held_income_until_exact_restoration() -> io::Result<()> {
+        struct Payments(Vec<NativeServiceIncomeV1>);
+        impl ConsensusApi for Payments {
+            fn palw_gc2_checked_ancestor_v1(&self, _: Hash64, _: Hash64) -> io::Result<bool> { Ok(true) }
+            fn palw_autonomous_service_income_v1(&self, _: Hash64, block: Hash64, payer: Hash64)
+                -> io::Result<Option<NativeServiceIncomeV1>>
+            {
+                Ok(self.0.iter().find(|p| p.allocation_block == block && p.recipient == payer).cloned())
+            }
+        }
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let mut payer = open(root, 2, 2000)?;
+        let a = stage(&mut payer, 20);
+        let c = stage(&mut payer, 30);
+        for row in [&a, &c] {
+            let id = payer.job_income(row)?;
+            payer.stage_job_income(root, row, id)?;
+            payer.restore_job_income(root, row, id)?;
+            payer.remember_job_cost(row)?;
+        }
+        let prior = payer.retained_income(root, a.sources[0])?;
+        let other = payer.retained_income(root, c.sources[0])?;
+        let tip = Hash64::from_u64_word(90);
+        let mut view = Payments(vec![other.clone()]);
+        assert!(!payer.receipt_live(&view, tip, prior)?);
+        assert!(payer.receipt_live(&view, tip, other)?);
+        view.0.push(prior.clone());
+        view.0[1].payment_block = tip;
+        assert!(!payer.receipt_live(&view, tip, prior)?);
+        view.0[1] = prior.clone();
+        assert!(payer.receipt_live(&view, tip, prior)?);
+        assert_eq!(payer.usage(None).actions, 2);
+        Ok(())
     }
 
     struct PinnedView {

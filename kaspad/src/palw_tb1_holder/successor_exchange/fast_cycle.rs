@@ -135,9 +135,9 @@ impl ActiveWorker {
             return Ok(None);
         }
         let key = ml_dsa_87::generate_key_pair(read_key(&root.join("common-87-keys/common-signing-87.seed"))?);
-        let authority =
+        let mut authority =
             authority::Authority::open(root, params, &key.verification_key)?.ok_or_else(|| bad("missing cycle worker policy"))?;
-        let jobs = jobs::JobSource::open(root, params, &authority)?;
+        let jobs = jobs::JobSource::open(root, params, &mut authority)?;
         let leases = leases::LeaseSource::open(root, params, &key.verification_key)?;
         let storage = zeroize::Zeroizing::new(read_key(&root.join("common-87-keys/storage.key"))?);
         let mut worker = Self {
@@ -836,6 +836,29 @@ impl Worker {
             funding, &self.protected_sources, self.new_payload_allowed)?;
         Ok(packet.map(|packet| (active.authority.id(), packet)))
     }
+    /// The payer separately verifies the exact outer transaction. Reopen
+    /// the owner's payload under one current candidate, including on reconnect.
+    pub(in crate::palw_tb1_holder) fn check_job_send(
+        &self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64, tx: &kaspa_consensus_core::tx::Transaction,
+    ) -> io::Result<()> {
+        if !kaspa_consensus_core::palw_fast_final600::offer::is_payload(&tx.payload) {
+            return Ok(());
+        }
+        if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE || !tx.id_is_current() || tx.inputs.len() != 1 {
+            return Err(bad("retained Job carrier differs from the original lifecycle payment"));
+        }
+        view::current(native, tip, epoch)?;
+        let generation = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
+        let clock = native.palw_tb1_candidate_clock(tip)?;
+        let worker = self.active.as_ref().ok_or_else(|| bad("missing Job worker at dispatch"))?;
+        let jobs = worker.jobs.as_ref().ok_or_else(|| bad("missing Job template at dispatch"))?;
+        worker.authority.check_dispatch(clock.1.max(native.get_virtual_daa_score()))?;
+        jobs.check_job_send(&worker.root, &worker.authority, &worker.params, native, tip, epoch, clock.1, &tx.payload)?;
+        if native.palw_tb1_candidate_clock(tip)? != clock || native.palw_producer_read_generation_v1() != Some(generation) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        view::current(native, tip, epoch)
+    }
     pub fn receive(
         &mut self,
         native: &dyn ConsensusApi,
@@ -887,6 +910,38 @@ mod tests {
                 |_| Err(io::ErrorKind::WouldBlock.into()));
             assert_eq!(stale.unwrap_err().kind(), io::ErrorKind::WouldBlock);
         }
+    }
+
+    #[test]
+    fn reconnect_defers_both_job_versions_during_import_without_blocking_other_payloads() {
+        use kaspa_consensus_core::{
+            errors::pruning::PruningImportResult, palw_fast_final600::offer, pruning::PruningImportSessionStateV1,
+            tx::{Transaction, TransactionInput, TransactionOutpoint},
+        };
+        struct Importing;
+        impl ConsensusApi for Importing {
+            fn is_consensus_in_transitional_ibd_state(&self) -> bool { true }
+            fn pruning_import_status(&self) -> PruningImportResult<(PruningImportSessionStateV1, bool)> {
+                Ok((Default::default(), false))
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let params = kaspa_consensus_core::config::params::palw_t12_shipped_params();
+        let worker = Worker {
+            job_inputs: crate::palw_tb1_holder::fee_scope::Lease::ordinary(params.genesis.hash, []).unwrap(),
+            params, root: root.path().into(), active: None, protected_sources: vec![],
+            last_progress: None, authority_wait: Default::default(), new_payload_allowed: false,
+        };
+        let check = |payload: &[u8]| {
+            let input = TransactionInput::new(TransactionOutpoint::new(Hash64::default(), 2), vec![1], 0, 1);
+            let tx = Transaction::new(0, vec![input], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload.to_vec());
+            worker.check_job_send(&Importing, Hash64::from_u64_word(7), 4, &tx)
+        };
+        check(b"TB1REL03").unwrap();
+        for tag in [offer::TAG, offer::REVIEW_TAG] {
+            assert_eq!(check(tag).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        }
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
     }
 
     #[test]

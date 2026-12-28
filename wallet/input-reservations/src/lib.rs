@@ -16,6 +16,7 @@ use std::{
 };
 
 pub mod shared;
+pub mod jobs;
 mod wallet;
 mod index;
 pub use index::{RepairReport, repair_links};
@@ -72,6 +73,17 @@ fn with_book<T: Default>(root: &Path, inspect: impl FnOnce(&Path) -> io::Result<
 }
 
 fn occupied_at(path: &Path, key: &[u8; 64]) -> io::Result<bool> {
+    if occupied_base(path, key)? {
+        return Ok(true);
+    }
+    match jobs::check_inputs(path, std::slice::from_ref(key), None) {
+        Ok(()) => Ok(false),
+        Err(e) if e.kind() == ErrorKind::WouldBlock => Ok(true),
+        Err(e) => Err(e),
+    }
+}
+
+fn occupied_base(path: &Path, key: &[u8; 64]) -> io::Result<bool> {
     match path.join(name(key)).symlink_metadata() {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == ErrorKind::NotFound => {
@@ -235,6 +247,7 @@ fn prepare_set(root: &Path, owner: [u8; 64], keys: &[[u8; 64]], mode: Mode) -> i
 
 fn prepare_inner(root: &Path, owner: [u8; 64], keys: &[[u8; 64]], mode: Mode) -> io::Result<Preparation> {
     let (dir, locks) = lock_shards(root, keys)?;
+    jobs::check_inputs(root, keys, None)?;
     prepare_locked(root, owner, keys, mode, dir, locks)
 }
 

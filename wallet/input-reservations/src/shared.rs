@@ -41,6 +41,9 @@ pub(super) struct Target {
     member: Hash64,
     book: Hash64,
 }
+pub(super) fn check_directory(file: &File, path: &Path) -> io::Result<()> {
+    roster::same_dir(file, path)
+}
 pub(super) fn scoped(member: Hash64, owner: [u8; 64]) -> [u8; 64] {
     let mut hash = blake2b_simd::State::new();
     hash.update(b"MISAKA/shared-grants/v1").update(&member.as_bytes()).update(&owner);
@@ -300,7 +303,7 @@ impl RequiredHold {
         self.verify_bounded(path, owner, 64)
     }
 
-    fn verify_bounded(&self, path: &Path, owner: [u8; 64], limit: usize) -> io::Result<()> {
+    pub(super) fn verify_bounded(&self, path: &Path, owner: [u8; 64], limit: usize) -> io::Result<()> {
         if self.owner == Hash64::default() || self.keys.is_empty() || self.keys.len() > limit
             || self.keys.windows(2).any(|p| p[0].as_bytes() >= p[1].as_bytes())
         {
@@ -475,6 +478,7 @@ fn enroll_inner(
     roster::same_dir(&shared, &pin.path)?;
     if new_pin {
         inventory.check_new_home(root, &pin)?;
+        jobs::preflight(root, &pin.path)?;
         // The first durable identity already includes every root, policy
         // and original group, even before the joining claim is published.
         pin.resident_digest = Some(inventory.digest()?);
@@ -544,6 +548,7 @@ fn enroll_inner(
     check_pin(root, false)?;
     residents.commit(root, &pin)?;
     if slot_owner.is_none() {
+        residents.import_jobs(root, &pin)?;
         put(&pin.path, &format!("member-{slot}"), &pin.member)?;
     }
     shared.sync_all()?;
@@ -564,7 +569,9 @@ fn mirror(root: &Path, pin: &Pin, mode: Mode) -> io::Result<()> {
         let path = entry.path();
         let filename = entry.file_name();
         let label = filename.to_str().ok_or_else(invalid)?;
-        if label == PIN || roster::registration(label) || (label == index::DIR || label.starts_with("lock-")) && entry.file_type()?.is_dir() {
+        if label == PIN || roster::registration(label) || jobs::inventory_file(label)
+            || (label == index::DIR || label.starts_with("lock-")) && entry.file_type()?.is_dir()
+        {
             continue;
         }
         let (file, owner) = record(&path)?.ok_or_else(invalid)?;

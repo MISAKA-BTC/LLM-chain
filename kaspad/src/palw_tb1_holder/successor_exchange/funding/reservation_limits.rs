@@ -132,7 +132,7 @@ impl Policy {
         format!("tb1-source-v1-{}-{}", self.id, self.reservations.len())
     }
 
-    fn pending_pin(&self, root: &Path) -> io::Result<Option<(Hash64, TransactionOutpoint, u64)>> {
+    pub(super) fn pending_pin(&self, root: &Path) -> io::Result<Option<(Hash64, TransactionOutpoint, u64)>> {
         bounded_packet(&root.join(self.next_pin()), 256)?
             .map(|raw| borsh::from_slice(&raw).map_err(|_| invalid("SigningStateUncertain: invalid TB1 source pin")))
             .transpose()

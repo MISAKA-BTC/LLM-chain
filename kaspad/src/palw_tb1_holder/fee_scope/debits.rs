@@ -54,11 +54,12 @@ pub(in crate::palw_tb1_holder) struct Debits {
     held: HashMap<Point, Owner>,
     shared: Option<shared::Shared>,
     standalone_home: Option<PathBuf>,
+    standalone_policy: Option<Hash64>,
 }
 
 // Unit fixtures must not register temporary payer roots in the real
 // wallet inventory. Multi-home tests supply their own explicit homes.
-fn reservation_home(_root: &Path) -> io::Result<PathBuf> {
+pub(in crate::palw_tb1_holder) fn reservation_home(_root: &Path) -> io::Result<PathBuf> {
     #[cfg(test)]
     { Ok(_root.join(".test-resident-home")) }
     #[cfg(not(test))]
@@ -74,7 +75,7 @@ impl Debits {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let root = Arc::new(Root { path: root.into(), _pin: file, id: (meta.dev(), meta.ino()) });
-        Ok(Self { genesis, root, held: HashMap::new(), shared: None, standalone_home: None })
+        Ok(Self { genesis, root, held: HashMap::new(), shared: None, standalone_home: None, standalone_policy: None })
     }
 
     pub(in crate::palw_tb1_holder) fn connect(
@@ -84,9 +85,20 @@ impl Debits {
     ) -> io::Result<()> {
         self.root.verify()?;
         let home = reservation_home(&self.root.path)?;
-        self.shared = shared::Shared::open(&home, &self.root.path, self.genesis, policy, restore)?;
+        let mut restored = Some(restore);
+        self.shared = shared::Shared::open(&home, &self.root.path, self.genesis, policy, || {
+            restored.take().ok_or(io::ErrorKind::InvalidData)?()
+        })?;
         if self.shared.is_none() {
             let _guard = misaka_input_reservations::shared::resident_guard(&home, &self.root.path)?;
+            let groups = restored.take().ok_or(io::ErrorKind::InvalidData)?()?;
+            if !groups.is_empty() {
+                let mut ledger = misaka_input_reservations::jobs::Ledger::open(&home, self.genesis)?;
+                for group in groups {
+                    ledger.pin_inputs(group.record, &group.job_inputs())?;
+                }
+            }
+            self.standalone_policy = Some(policy);
             self.standalone_home = Some(home);
         }
         self.root.verify()
@@ -150,14 +162,20 @@ impl Debits {
         attachments: Attachments,
     ) -> io::Result<Append> {
         self.check_mode()?;
-        let append = if let Some(home) = &self.standalone_home {
-            Append::local(misaka_input_reservations::shared::resident_guard(home, &self.root.path)?)
-        } else {
-            Append::prepare(self, &group, bytes, attachments)?
-        };
+        let append = Append::prepare(self, &group, bytes, attachments)?;
         let fresh: Vec<_> = group.inputs.iter().map(|r| r.0).filter(|p| !self.held.contains_key(p)).collect();
         self.book(group.inputs.iter().copied())?;
-        if let Some(book) = &mut self.shared
+        if let Some(home) = &self.standalone_home {
+            let result = misaka_input_reservations::jobs::Ledger::open(home, self.genesis)
+                .and_then(|mut ledger| ledger.pin_inputs_with(group.record, &group.job_inputs(), || append.stage()));
+            if let Err(error) = result {
+                let policy = self.standalone_policy.ok_or(io::ErrorKind::InvalidData)?;
+                if !self.root.path.join(recovery::name(policy)).try_exists()? {
+                    self.release_local(fresh);
+                }
+                return Err(error);
+            }
+        } else if let Some(book) = &mut self.shared
             && let Err(error) = book.publish(&group, &append)
         {
             // If a private image exists the committed outcome can be unknown.
@@ -176,6 +194,18 @@ impl Debits {
     }
 
     pub(in crate::palw_tb1_holder) fn probe(&self, action: Hash64) -> impl Fn(Point) -> bool + use<> {
+        let home = self.standalone_home.clone().or_else(|| self.shared.as_ref().map(|s| s.home.clone()));
+        let prior = self.payment_probe(action);
+        let genesis = self.genesis;
+        move |point| prior(point) || home.as_ref().is_some_and(|dir| {
+            misaka_input_reservations::jobs::busy(dir, genesis, point, action).unwrap_or(true)
+        })
+    }
+
+    // Only the Job intake/Original scheduler may ignore its own temporary
+    // exclusion here. The exact owner is checked under the Job ledger lock
+    // and again at the actual payer commit.
+    pub(in crate::palw_tb1_holder) fn payment_probe(&self, action: Hash64) -> impl Fn(Point) -> bool + use<> {
         let (genesis, root) = (self.genesis, self.root.clone());
         let member = self.shared.as_ref().map(|s| s.member.clone());
         let pending = self.shared.as_ref().and_then(|s| {

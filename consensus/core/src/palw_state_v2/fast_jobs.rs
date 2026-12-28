@@ -25,6 +25,9 @@ use crate::{
 use borsh::{BorshDeserialize, BorshSerialize};
 use std::{collections::BTreeSet, io};
 
+mod resources;
+pub use resources::{JobResourceHoldV1, JobResourcesV1};
+
 pub const PREFIX: &[u8] = b"FastJob/v1/";
 pub(super) const OFFER: &[u8] = b"FastJob/v1/offer/";
 const QUEUE: &[u8] = b"FastJob/v1/queue/";
@@ -713,14 +716,27 @@ fn check_initial_stock_parts(state:&PalwChainStateV2,row:&AcceptedJobOfferV1,
     fee:Option<&super::minimal_review_fee::VerifiedFeeReserveV1>)->io::Result<()>{
     let offer=&row.offer;
     if offer.review.is_none(){return Ok(())}
-    let snapshot=snapshot.ok_or_else(||invalid("review Job lost frozen candidates"))?;
-    let fee=fee.ok_or_else(||invalid("review Job lost exact funded fee account"))?;
     let duty = state.fast_cycle_lease(offer.lease)?.ok_or_else(||invalid("missing Job lease"))?;
     if duty.lease.independent() {
         super::minimal_review_fee::ownership::check_free(state, offer)?;
     }
     super::minimal_review_fee::check_review_slots(state, Some(&duty))?;
-    let initial_review=super::minimal_review::candidate_snapshot_row_growth(state,snapshot)?;
+    let (total,initial_review) = initial_stock_parts(state,row,snapshot,fee,true,true)?;
+    super::fast_cycle::check_review_court_stock(state,offer.lease,total,initial_review)
+}
+
+// The first offer on a lease/sequence pays for the pending-cycle index.
+// Snapshots may also be shared. Charge each actual encoded row once.
+fn initial_stock_parts(state:&PalwChainStateV2,row:&AcceptedJobOfferV1,
+    snapshot:Option<&crate::palw_minimal_review_v1::MinimalCandidateSnapshotV1>,
+    fee:Option<&super::minimal_review_fee::VerifiedFeeReserveV1>, first_cycle:bool, first_snapshot:bool)->io::Result<(u64,u64)> {
+    let offer=&row.offer;
+    let duty = state.fast_cycle_lease(offer.lease)?.ok_or_else(||invalid("missing Job lease"))?;
+    let initial_review = match (offer.review.as_ref(),snapshot,fee) {
+        (Some(_),Some(snapshot),Some(_)) if first_snapshot => super::minimal_review::candidate_snapshot_row_growth(state,snapshot)?,
+        (Some(_),Some(_),Some(_)) | (None,None,None) => 0,
+        _ => return Err(invalid("Job lost original review snapshot or fee account")),
+    };
     let mut total=initial_review;
     let mut add=|n:u64|->io::Result<()>{total=total.checked_add(n).ok_or_else(||invalid("Job initial stock overflow"))?;Ok(())};
     let frame=|k:Vec<u8>,size:usize|->io::Result<u64>{
@@ -741,12 +757,12 @@ fn check_initial_stock_parts(state:&PalwChainStateV2,row:&AcceptedJobOfferV1,
         fee_key(offer.original_fee.input),key(ACTIVE,id)]{
         add(frame(k,hash_bytes)?)?;
     }
-    add(fee.initial_retained_bytes(state)?)?;
+    if let Some(fee) = fee { add(fee.initial_retained_bytes(state)?)?; }
     add(super::court6h::job_capacity_row_growth(state,&row.accepted,offer)?)?;
-    if state.fast_cycle_collected_offers(offer.lease,offer.cycle_sequence)?.is_empty(){
+    if first_cycle && state.fast_cycle_collected_offers(offer.lease,offer.cycle_sequence)?.is_empty(){
         add(super::fast_cycle::pending_cycle_row_growth(state,offer.lease,offer.cycle_sequence)?)?;
     }
-    super::fast_cycle::check_review_court_stock(state,offer.lease,total,initial_review)
+    Ok((total,initial_review))
 }
 
 /// Charge the exact serialized auxiliary frame against the lease's shared
@@ -1113,6 +1129,25 @@ mod reward_tests {
         let spent = budget.clone();
         assert!(matches!(hold(request.preview(&budget, &mirror)), ClaimCapacityHold::Reward { .. }));
         assert_eq!(budget, spent);
+    }
+
+    #[test]
+    fn parallel_fast_jobs_cannot_lend_the_same_first_exec_carving_twice() {
+        let (mirror, mut budget, mut first) = fixture();
+        first_exec::prefunded_listing_for_test(&mut budget, h(8), 5);
+        first.model = h(8);
+        let mut second = fixture().2;
+        second.model = first.model;
+        second.claim = h(22);
+        second.origin = PalwBudgetOriginV1::FastJobOffer { expires_at: 2500, offer: h(43), source_anchor: h(13) };
+        let before = budget.clone();
+        first.preview(&budget, &mirror).unwrap();
+        second.preview(&budget, &mirror).unwrap();
+        let requests = [first, second];
+        assert!(matches!(hold(resources::check_rewards(&budget, &mirror, &requests)), ClaimCapacityHold::Reward { .. }));
+        assert_eq!(budget, before);
+        resources::check_rewards(&budget, &mirror, &requests[1..]).unwrap();
+        assert_eq!(budget, before);
     }
 
     #[test]

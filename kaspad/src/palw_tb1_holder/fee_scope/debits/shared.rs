@@ -25,6 +25,10 @@ pub(super) struct Hold {
 }
 
 impl Group {
+    pub(super) fn job_inputs(&self) -> Vec<(Point, Hash64)> {
+        self.inputs.iter().map(|&(point, action, _)| (point, action)).collect()
+    }
+
     // The original file digest binds even non-input fields, order and
     // contingent KEY budget. Only actual debits become outpoint holds.
     pub(super) fn hold(&self, genesis: Hash64, policy: Hash64) -> io::Result<Hold> {
@@ -36,6 +40,7 @@ impl Group {
 
 pub(super) struct Shared {
     pub(super) member: Membership,
+    pub(super) home: PathBuf,
     pin: PathBuf,
     genesis: Hash64,
     pub(super) policy: Hash64,
@@ -73,7 +78,7 @@ impl Shared {
             grants.push(grant);
         }
         member.check_resident(root, genesis, policy, &grants)?;
-        let mut me = Self { member, pin, genesis, policy, actions: BTreeMap::new(), groups: BTreeMap::new() };
+        let mut me = Self { member, home: home.to_owned(), pin, genesis, policy, actions: BTreeMap::new(), groups: BTreeMap::new() };
         let mut next = 0;
         for group in groups {
             if group.index != next {
@@ -125,7 +130,7 @@ impl Shared {
             return Err(uncertain());
         }
         if let Some(append) = append {
-            if !self.member.commit_resident(&grant, false, || append.stage())? {
+            if !self.member.commit_resident_for(&grant, false, self.genesis, self.policy, &group.inputs, || append.stage())? {
                 return Err(io::Error::new(io::ErrorKind::WouldBlock, "another payer holds a member or budget"));
             }
         } else {
@@ -264,6 +269,27 @@ mod tests {
         initialize(&book, 2)?;
         assert!(live.verify(h(42)).is_err());
         assert!(open(&a).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn standalone_pin_before_local_append_resumes_only_its_exact_image() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let mut first = Debits::new(h(1), root)?;
+        first.connect(h(2), || Ok(vec![]))?;
+        drop(reserve(&mut first, 0, 1, 3)?);
+        drop(first);
+        let recover = |point| Image::resume(root, h(1), h(2), |_| Ok(group(0, point, 3)), |image| {
+            assert_eq!(image.bytes, 1u32.to_le_bytes());
+            Ok(())
+        });
+        assert!(recover(2).is_err());
+        recover(1)?.unwrap().finish()?;
+        assert!(recover(1)?.is_none());
+        let mut restored = Debits::new(h(1), root)?;
+        restored.connect(h(2), || Ok(vec![group(0, 1, 3)]))?;
+        assert!(reserve(&mut restored, 1, 2, 3).is_err());
         Ok(())
     }
 

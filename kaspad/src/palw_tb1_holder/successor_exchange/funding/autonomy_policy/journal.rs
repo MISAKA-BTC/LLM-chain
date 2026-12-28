@@ -52,6 +52,8 @@ pub(super) struct Journal {
     pub(super) live_inputs: Option<crate::palw_tb1_holder::fee_scope::Lease>,
     // Index of the originating JOIN, not the future payment's index.
     pub(super) key_holds: BTreeMap<Hash64, (usize, Reservation)>,
+    // A committed Job may have owner signatures but no funded carrier yet.
+    pub(super) job_holds: BTreeMap<Hash64, Reservation>,
     indices: BTreeMap<Hash64, usize>,
     files: BTreeMap<usize, Hash64>,
 }
@@ -144,7 +146,7 @@ impl Journal {
         }))
     }
 
-    // Only enrolled payers need the original physical input groups.
+    // Both standalone and enrolled payers replay the original physical groups.
     // Re-read under the writer lease and compare with the validated prefix.
     pub(super) fn payment_groups(
         &self, root: &Path, policy: Hash64,

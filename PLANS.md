@@ -11,6 +11,19 @@ Rust 18ファイルの構文・差分と回帰定義（新規17件・既存ま�
 
 変更ファイルと契約の静的照合のみ。回帰・ビルド・型検査・全46項目の実動は未実施。独立復旧と旧資産全般の認可、途中の市場適用履歴、外部履行の現在確認、別保管域の排他が残る。公開発効・配備なし。
 
+## 2026-12-28　T13 並列Jobの資源予約と復旧　Codex②
+
+基点 `2a807b6ce07ae5b63d5a720c57385b107a60e4ce`（`6c62364109` 取込済み）。専用 `codex/t13-job-resources`。[担当仕様](docs/maintenance/t13-job-resources-goal.md)。既存の支払予約、選択枝の容量検査、試行と署名原本は維持する。複数workerが最後の空きを同時に見た場合の排他、支払前の全量確保、未確定の巻戻し、世代変更時の復元を接続する。全46項目の実動は別担当。
+
+| 担当 | 共有ファイル・関数 | 競合と復元 |
+| --- | --- | --- |
+| 主担当 | successor_exchange/fast_cycle/jobs.rs の supply_once・resume・fundable・ready、funding/job_preflight.rs の quote・recheck、funding.rs の支払接続、Job別の予約処理と引継ぎ、fee_scope/debits・autonomy_policy の支払確定、palw_tb1_holder.rs の announce_on_connect と通常送信時の reserve_funded_send 呼出 | 見積 → 一括排他 → 再確認 → intent/署名 → 支払と送信。失敗時は未確定分のみ戻す |
+| 合意 | consensus/core の fast_cycle、court6h_shared_stock、関連する容量・Job受付関数 | 既存義務と未受理分の重複排除、候補DAAでの再判定 |
+| 台帳 | wallet/input-reservations の shared と Job予約・共通入力排他 | 同一ホスト・加入済み複数ホストの競合、原子的記録と復元 |
+| 並行運転 | successor_exchange/fast_cycle.rs と fast_cycle/ の dispatch・publication・turns・jobs/ 以下（新設の funding/job_resources は主担当） | 6モデルの選択、保留・中断・再送時の障害分離。選出・通信規則は維持 |
+
+[通常入口・保存場所・復元後の観測・回帰と全46項目の引継ぎ](docs/maintenance/t13-job-resources-handoff.md)。実装末尾 `a994f03540`。JobSource/JobFunding → 選択契約と未受理原本の再集計 → 共有入力と費用の一括確定 → 元の試行と支払への引渡し → 署名・再接続・再編時の再照合を接続した。前回の支払納品から持ち越したB04非支払資源とB05・B08を対象とし、未加入ホーム間は権限と原資の分離が前提。構文・差分は静的確認済み。追加回帰34件は未実行。型検査、ビルド、実動、公開判定は別担当。全46行を同一会期で管理し、特にB04・B05・B08・C03〜C05・D04・D11の証跡を突合する。
+
 ## 2026-12-28　T13 常駐支払の共有予約・初回移行・異常復旧　Codex②
 
 [分担・変更50ファイル・復元後の観測と全46項目の検証手順](docs/maintenance/t13-resident-recovery-handoff.md)。基点 `a450582c8f`、専用 `codex/t13-resident-recovery`、実装末尾 `f3665c9e98`。wallet の加入・排他と CLI の payment-book join/status、holder の通常・最小レビュー・Ready 支払を一緒に統合する。初回は全ホームで旧writerを停止し全原本を列挙。Preflight → Debits → 共有確定前の準備記録 → 原本追記・確定印 → 署名・送信試行の順で保存し、起動・次回pollで元の予約、残枠、署名原本、送信回数と選択枝を再照合する。

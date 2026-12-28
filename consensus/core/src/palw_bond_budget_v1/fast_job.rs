@@ -15,9 +15,26 @@ impl PalwBondBudgetStateV1 {
         claim: Hash64,
         reserve: impl FnOnce(&mut Self) -> Result<PalwBudgetVectorV1, PalwBudgetRefusalV1>,
     ) -> Result<PalwBudgetVectorV1, PalwBudgetRefusalV1> {
-        use PalwHoldViewV1::{Burst, Day, Liability};
+        let mut next = self.fast_job_projection([(bond, model, claim)]);
+        reserve(&mut next)
+    }
+
+    /// Collect all affected rows before booking the first owner. A later
+    /// request for the same bond must see every previous tentative debit.
+    pub(crate) fn fast_job_projection(
+        &self,
+        owners: impl IntoIterator<Item = (PalwBondKeyV2, Hash64, Hash64)>,
+    ) -> Self {
         let mut next = Self::from_header(self.header.clone());
         next.unattributed_income = self.unattributed_income;
+        for (bond, model, claim) in owners {
+            self.copy_job_accounts(&mut next, bond, model, claim);
+        }
+        next
+    }
+
+    fn copy_job_accounts(&self, next: &mut Self, bond: PalwBondKeyV2, model: Hash64, claim: Hash64) {
+        use PalwHoldViewV1::{Burst, Day, Liability};
         for key in [
             bond,
             palw_bond_hold_shadow_bond_v1(Day, &bond),
@@ -39,7 +56,6 @@ impl PalwBondBudgetStateV1 {
                 next.models.insert(key, *row);
             }
         }
-        reserve(&mut next)
     }
 
     #[allow(clippy::too_many_arguments)]

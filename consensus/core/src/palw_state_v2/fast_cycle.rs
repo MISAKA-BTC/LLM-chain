@@ -50,7 +50,7 @@ mod intake_restore;
 pub use capacity_review::native_capacity_review_v1;
 pub use stock::retained_stock;
 pub use protected::{ReviewCourtStockKindV1, available_retained_stock};
-pub(in crate::palw_state_v2) use protected::{check_review_court_stock,reserve_review_court_stock,consume_review_court_stock,release_review_court_stock};
+pub(in crate::palw_state_v2) use protected::{check_review_court_stock,check_review_batch_stock,reserve_review_court_stock,consume_review_court_stock,release_review_court_stock};
 pub(super) use stock::{charge_retained_rows, charge_retained_stock};
 
 pub const PREFIX: &[u8] = b"FastCycle/v1/";
@@ -281,6 +281,35 @@ impl PalwChainStateV2 {
             && source.reserved >= lot.remaining
             && source.reserved <= backing.collateral
             && unspent(&bond.0).is_some_and(|amount| amount >= backing.collateral))
+    }
+
+    /// At Job intake a selected lease already owns its whole signed slice.
+    /// Recheck the remaining calendar without charging that lease again.
+    pub(super) fn fast_job_schedule_room(
+        &self, params: &Params, native: &dyn ConsensusApi, daa: u64,
+    ) -> io::Result<bool> {
+        let policy = params.palw_exec_schedule.ok_or_else(|| invalid("missing Job SCHEDULE"))?;
+        let partition = params.palw_tb1_stage_capacity_policy().ok_or_else(|| invalid("missing native TB1 capacity profile"))?;
+        let Some(outside) = partition.partition.subtract(policy.schedule_partition) else { return Ok(false) };
+        if !crate::palw_tb1::stage_capacity::existing_duties_fit(self, outside)? { return Ok(false); }
+        let parent = self.last_point().ok_or(io::ErrorKind::WouldBlock)?.block;
+        let plans = if params.resident_service_v3_active_at(daa) {
+            SchedulePlan::read_all_resident(native, &policy, parent)?
+        } else {
+            if parent != policy.plan_anchor && !native.is_chain_ancestor_of(policy.plan_anchor, parent).map_err(io::Error::other)? {
+                return Err(invalid("Job schedule anchor is not in selected history"));
+            }
+            SchedulePlan::read_all(native, &policy, parent)?
+        };
+        if plans.is_empty() { return Err(invalid("Job lacks authenticated SCHEDULE plans")); }
+        let mut remaining = schedule_available(&policy, &plans)?;
+        let mut closed = stock::total(self)?;
+        for duty in self.fast_cycle_leases()? {
+            closed = closed.checked_sub(retained_stock(self,duty.id())?).ok_or_else(||invalid("Job lease stock underflow"))?;
+            let Some(next) = remaining.subtract(duty.lease.resources) else { return Ok(false) };
+            remaining = next;
+        }
+        Ok(closed.checked_add(stock::GLOBAL_OVERHEAD).is_some_and(|n| n <= remaining.0[5]))
     }
 
     fn fast_cycle_resources_fit(&self, lease: &CycleLeaseV1, available: Resources, max_live: u16) -> io::Result<bool> {
