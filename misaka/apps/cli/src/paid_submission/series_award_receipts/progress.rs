@@ -76,6 +76,8 @@ pub(super) fn attach(jobs: &mut [Value], rewards: &[Value], service: Option<&Val
             Some(("successor-accepted", "observe-same-successor-original"))
         } else if payment["sourceLive"] == false {
             Some(("pool-spent", "verify-nominated-successor-for-claim"))
+        } else if payment["sourceLive"] == true && payment["maturityFloorReached"].is_null() {
+            Some(("payment-maturity-unknown", "verify-original-maturity-contract"))
         } else if payment["maturityFloorReached"] == false {
             Some(("payment-maturity", "recheck-same-output-at-maturity"))
         } else if payment["sourceLive"] == true && payment["maturityFloorReached"] == true {
@@ -120,6 +122,21 @@ pub(super) fn attach(jobs: &mut [Value], rewards: &[Value], service: Option<&Val
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_service_output_without_a_maturity_floor_carries_the_common_resume_condition() {
+        let mut jobs = vec![json!({"claim":"c","status":"awarded"})];
+        let rewards = [json!({"claim":"c","awardBlock":"award","status":"awarded"})];
+        let review = json!({"status":"observed","selectedBlock":"later","claims":[
+            {"claim":"c","incomeId":"pool","sourceLive":true,"status":"paymentVerified"}],
+            "verifiedPayments":[{"incomeId":"pool","sourceLive":true,"paymentAcceptingBlock":"payment"}]});
+        attach(&mut jobs,&rewards,Some(&review)).unwrap();
+        let service = &jobs[0]["milestones"]["service"];
+        assert_eq!(service["paymentWaitReason"], "payment-maturity-unknown");
+        assert_eq!(service["paymentResumeCondition"], "verify-original-maturity-contract");
+        assert!(service["maturityFloorReached"].is_null());
+        assert!(service["reinvestmentTxid"].is_null());
+    }
 
     #[test]
     fn one_claim_keeps_distinct_award_and_service_cuts_and_drops_both_after_reorg() {
