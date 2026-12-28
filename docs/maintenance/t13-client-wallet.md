@@ -70,3 +70,7 @@ GPT APIは今回1件。開発元Agent Graphの独立会話で合成例をreview 
 ### clients56　入力予約の照会と旧P2の加入
 
 [実装、回帰、再開条件](t13-client-execution.md)。通常送金とPOSITIONの原本、入力の全予約を再確認。旧P2のオフライン照会、共有予約への加入と再開、StudioからWallet／WASMへの保護済み支払記録の引継ぎを接続。未登録端末と外部履行は別判定。実行検証待ち。
+
+### 2026-12-28　Codex③　clients57
+
+[実装、回帰、再開条件](t13-client-source-order.md)。WalletとWASMにPOSITIONとP2の明示的な原本保存を追加。独立IDとハンドルを再入力し、最新の選択枝で再照会。送信権や利用可能額は復元しない。実行検証待ち。

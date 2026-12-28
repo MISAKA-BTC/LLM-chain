@@ -8776,3 +8776,7 @@ LLMarket 56909e71ef、Studio a79f6e5e6c と既存作業差分。[通常操作と
 ### 2026-12-28　Codex③　clients56　約定入金と予約の再照合
 
 [変更順、再現手順と残件](docs/maintenance/t13-client-execution.md)。専用ブランチ `codex/t13-complete-clients` のLLMarket実装末尾 `970ec930ef` とStudio実装末尾 `31f5899`、手順書込み `8e7849d`。市場の約定を実際の入金時点で照合。通常送金、Falcon、POSITION、役務の原本と受理、旧P2の予約、共有採掘登録の送信許可を再確認。途中の適用順が不明な競合、独立復旧・一般旧資産の本体状態、外部提供者との接続が残る。構文と差分確認まで。型検査、ビルド、回帰実行、46行の実測と公開再現は未実施。
+
+### 2026-12-28　Codex③　clients57　GC2受理順と再起動後の原本照合
+
+[変更順、再現手順と残件](docs/maintenance/t13-client-source-order.md)。専用ブランチ `codex/t13-complete-clients` のLLMarket実装末尾 `a4f8f5c5c9`、Studio実装末尾 `46c9608`、手順書込み `a392fa2`。別bodyからの約定入金と移転をGC2順序rootで照合。Wallet・WASMの保存原本とCLIの報酬登録、Studioの役務照会を再起動後に読み直す。独立復旧、一般旧資産、途中明細の不足、外部提供者認証は引き続き本体・運用側に依存。構文と差分の確認まで。型検査、ビルド、回帰実行、全46行の実測と公開再現は未実施。
