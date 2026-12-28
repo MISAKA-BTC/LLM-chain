@@ -64,6 +64,19 @@ class CourtEconomics(unittest.TestCase):
         with self.assertRaises(ValueError):
             report(plan, [])
 
+    def test_currency_repeats_the_original_four_axes_without_conversion(self):
+        plan, obs = fixture()
+        plan["currencies"].append("second")
+        plan["bounds"].append(dict(plan["bounds"][0], group=[*plan["bounds"][0]["group"][:-1], "second"],
+                                   reward=1000))
+        obs.append(dict(obs[0], group=plan["bounds"][1]["group"]))
+        rows = report(plan, obs)["strata"]
+        self.assertEqual([r["pPpm"] for r in rows], [lower_ppm(100, 100, 1)] * 2)
+        self.assertEqual([r["eligible"] for r in rows], [True, False])
+        plan["profile"] = "legacy"
+        with self.assertRaises(ValueError):
+            report(plan, obs)
+
     def test_zero_margin_and_understated_coalition_returns_fail(self):
         line = fixture()[0]["bounds"][0]
         line.update(reward=50)
