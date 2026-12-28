@@ -19,6 +19,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+const POLL_MS: i32 = 40;
+const RECHECK: Duration = Duration::from_millis(POLL_MS as u64);
 const PARTIAL: usize = 16;
 const PER_LANE: usize = 8;
 const LANES: usize = 15;
@@ -57,6 +59,7 @@ struct Inbox {
     lanes: [VecDeque<Ready>; LANES],
     turn: usize,
     ordinary_due: bool,
+    last_interactive_wake: Option<Instant>,
     overflow: u64,
     expired: u64,
     duplicates: u64,
@@ -109,12 +112,14 @@ impl Inbox {
     // A complete statement remains useful after its requester has
     // stopped waiting. Never attach the bytes to a replacement connection.
     fn expire_reply_sockets(&mut self, now: Instant) {
-        // Public lookups already consumed their entire fixed request. They
-        // have no independent value after their own reply socket expires.
-        let lookups = &mut self.lanes[OPENINGS];
-        let before = lookups.len();
-        lookups.retain(|item| item.live_until.is_some_and(|end| now < end));
-        self.expired = self.expired.saturating_add((before - lookups.len()) as u64);
+        // An expired dialogue cannot be resumed. Release all such slots
+        // even if the holder is still reading history or serving another
+        // lane. A complete statement has no socket-dependent expiry.
+        for lane in &mut self.lanes {
+            let before = lane.len();
+            lane.retain(|item| item.live_until.is_none_or(|end| now < end));
+            self.expired = self.expired.saturating_add((before - lane.len()) as u64);
+        }
         for lane in [SHORT_VOTES, LEASES, APPROVALS, MINERS] {
             for item in &mut self.lanes[lane] {
                 if item.live_until.is_none() && now.saturating_duration_since(item.started) >= SOCKET_TIMEOUT {
@@ -122,6 +127,21 @@ impl Inbox {
                 }
             }
         }
+    }
+
+    // Notifications coalesce, and the next turn may be reserved for
+    // local work. Re-arm while a live dialogue is queued. A readable
+    // socket can return from poll immediately, so bound by time across
+    // all lanes, even if the queue empties and fills between two polls.
+    fn interactive_due(&mut self, now: Instant) -> bool {
+        self.expire_reply_sockets(now);
+        if self.last_interactive_wake.is_some_and(|last| now.saturating_duration_since(last) < RECHECK)
+            || !self.lanes.iter().flatten().any(|item| item.live_until.is_some())
+        {
+            return false;
+        }
+        self.last_interactive_wake = Some(now);
+        true
     }
 
     fn pop(&mut self) -> io::Result<Ready> {
@@ -292,17 +312,12 @@ impl Listener {
                 for pending in &peers { fds.push(poll_in(pending.socket.as_raw_fd())); }
                 if peers.len() < PARTIAL { fds.push(poll_in(listener.as_raw_fd())); }
                 // SAFETY: all descriptors remain owned until poll returns.
-                let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, 40) };
+                let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, POLL_MS) };
                 if n < 0 {
                     if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
-                        thread::sleep(Duration::from_millis(40));
+                        thread::sleep(RECHECK);
                     }
                     continue;
-                }
-                // Also release queued reply descriptors while the owner is
-                // loading history. No socket wait or chain work under lock.
-                if let Ok(mut queue) = shared.try_lock() {
-                    queue.expire_reply_sockets(Instant::now());
                 }
                 let accepting = fds.len() > peers.len() && fds[peers.len()].revents != 0;
                 for i in (0..peers.len()).rev() {
@@ -324,12 +339,16 @@ impl Listener {
                         }
                     }
                 }
+                // Include newly framed dialogues in this pass. Retry a
+                // contended hint on the next poll, outside the socket I/O.
+                let prompt = shared.try_lock().is_ok_and(|mut queue| queue.interactive_due(Instant::now()));
+                if prompt { wake.notify_one(); }
                 if accepting {
                     for _ in peers.len()..PARTIAL {
                         let socket = match listener.accept() {
                             Ok((socket, _)) => socket,
                             Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                            Err(_) => { thread::sleep(Duration::from_millis(40)); break; }
+                            Err(_) => { thread::sleep(RECHECK); break; }
                         };
                         if socket.set_nonblocking(true).is_ok() {
                             peers.push(Pending { material: None, socket, start: Instant::now(), bytes: vec![0;4], used: 0, lease: None });
@@ -396,6 +415,76 @@ mod tests {
         let bytes = [tag.as_slice(), body].concat();
         let request = Pending { material: None, socket, used: bytes.len(), bytes, start: Instant::now(), lease: None };
         (request.finish(*tag).unwrap(), peer)
+    }
+
+    #[test]
+    fn simultaneous_handshakes_rearm_across_reserved_local_turns() {
+        use super::super::dealer_routes::{IngressTurn, IngressTurns};
+
+        let mut turns = IngressTurns::default();
+        assert_eq!(turns.next(true), IngressTurn::Early);
+        assert_eq!(turns.accept_early(Ok(())).unwrap(), Some(()));
+        let mut queue = Inbox::default();
+        let routes: Vec<_> = (0..PER_LANE).map(|i| [0, 0, 1 + (i % 3) as u8, (i / 3) as u8]).collect();
+        for route in &routes {
+            queue.push(complete(route, &[]).0);
+        }
+        let start = Instant::now();
+        let mut now = start;
+        for route in routes {
+            assert!(queue.interactive_due(now));
+            // Receiving a wake is not evidence of service. Leave the
+            // cursor and request in place across the local-only turn.
+            assert_eq!(turns.next(true), IngressTurn::LocalFirst);
+            assert!(!queue.interactive_due(now + RECHECK / 2));
+            now += RECHECK;
+            assert!(queue.interactive_due(now));
+            assert_eq!(turns.next(true), IngressTurn::Early);
+            assert_eq!(turns.accept_early(queue.pop()).unwrap().unwrap().tag, route);
+            now += RECHECK;
+        }
+        assert!(now < start + SOCKET_TIMEOUT);
+        assert!(!queue.interactive_due(now));
+        assert_eq!((queue.expired, queue.overflow), (0, 0));
+    }
+
+    #[test]
+    fn changing_lanes_or_refilling_an_empty_queue_cannot_bypass_wake_interval() {
+        let mut queue = Inbox::default();
+        queue.push(complete(&[0, 0, 1, 0], &[]).0);
+        let now = Instant::now();
+        assert!(queue.interactive_due(now));
+        queue.pop().unwrap();
+        let (opening, _peer) = complete(channel_recovery::TAG, &[3; channel_recovery::REQUEST_BYTES]);
+        queue.push(opening);
+        assert!(!queue.interactive_due(now));
+        assert!(!queue.interactive_due(now + RECHECK - Duration::from_nanos(1)));
+        assert!(queue.interactive_due(now + RECHECK));
+        assert_eq!(&queue.pop().unwrap().tag, channel_recovery::TAG);
+    }
+
+    #[test]
+    fn dialogue_deadlines_run_across_all_lanes_without_consuming_signed_pushes() {
+        let mut queue = Inbox::default();
+        let cut = Instant::now() + SOCKET_TIMEOUT;
+        for tag in [[0, 0, 1, 0], *schedule::TAG, *gc2::TAG, *channel_recovery::TAG] {
+            let (mut item, _peer) = complete(&tag, &[]);
+            assert!(item.live_until.is_some());
+            item.live_until = Some(cut);
+            queue.push(item);
+        }
+        let body = [0, 0, 0, 1, 7];
+        let (consent, _peer) = complete(fast_cycle::LEASE_TAG, &body);
+        let end = consent.started + SOCKET_TIMEOUT;
+        assert!(queue.push(consent));
+        assert!(queue.interactive_due(cut - RECHECK));
+        assert!(!queue.interactive_due(cut));
+        assert!(!queue.interactive_due(end + RECHECK));
+        assert_eq!(queue.expired, 4);
+        let retained = queue.pop().unwrap();
+        assert_eq!(&retained.tag, fast_cycle::LEASE_TAG);
+        assert_eq!(retained.stream.detached_body(), Some(body.as_slice()));
+        assert!(queue.pop().is_err());
     }
 
     #[test]
