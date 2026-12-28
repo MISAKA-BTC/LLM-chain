@@ -2,6 +2,8 @@
 //! This is a local planning format. All rows still consume the existing
 //! spent file and in-flight locks. No inter-host lease or clock is assumed.
 use super::*;
+#[cfg(unix)]
+mod archive;
 mod collect;
 mod external;
 #[cfg(test)]
@@ -142,7 +144,7 @@ impl Site {
         for cold in &shared.cold {
             let binding = pin(&cold.binding)?;
             if cold.bytes == 0
-                || !matches!(cold.kind.as_str(), "trace" | "artifact" | "original" | "container")
+                || !matches!(cold.kind.as_str(), "trace" | "artifact" | "original" | "container" | "archive")
                 || [&cold.job, &cold.role, &cold.material, &cold.kind, &cold.receiver].iter().any(|s| s.trim().is_empty())
                 || !demands.insert((&cold.job, &cold.role, &cold.material, &cold.receiver))
                 || originals.insert(&cold.material, (binding, &cold.kind)).is_some_and(|old| old != (binding, &cold.kind))
@@ -157,6 +159,11 @@ impl Site {
         for (t, path) in projection.transfers.iter_mut().zip(&shared.paths) {
             let cold = shared.cold.get(path.cold).ok_or_else(bad)?;
             path.validate(t)?;
+            if cold.kind == "archive"
+                && (!path.upload || cold.role != "panel-provider" || path.offset != 0 || t.canonical_bytes != cold.bytes || cold.review_offset.is_some())
+            {
+                return Err(bad());
+            }
             if cold.material != t.job || t.to != cold.receiver {
                 return Err(bad());
             }

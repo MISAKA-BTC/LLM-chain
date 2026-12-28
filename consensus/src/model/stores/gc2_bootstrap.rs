@@ -88,6 +88,15 @@ pub fn has_audited_predecessor_v1(profile: Gc2Profile) -> bool {
     installed(profile).is_ok()
 }
 
+/// Let an already protected node reach the factory's read-only owner
+/// check. This cannot authorize an import, staging commit, or upgrade.
+pub fn require_pruned_start_v1(params: &Params) -> io::Result<()> {
+    if trust::held_at_startup(params)? {
+        return Ok(());
+    }
+    require_pruned_adoption_v1(params)
+}
+
 /// A read-only inventory is not authorization to start a pruned node.
 pub fn require_pruned_adoption_v1(params: &Params) -> io::Result<()> {
     freshness::ready(params, true)

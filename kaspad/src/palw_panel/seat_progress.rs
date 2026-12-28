@@ -1879,7 +1879,7 @@ impl PalwPanelService {
             }
             let kp = self.keypair.as_ref().expect("checked at start");
             let sign = |message: Hash64, context: &'static [u8], form: &str| -> Option<Vec<u8>> {
-                match libcrux_ml_dsa::ml_dsa_87::sign(&kp.signing_key, message.as_byte_slice(), context, [0u8; 32]) {
+                match crate::gc2_bootstrap::sign_leaf(&kp.signing_key, message.as_byte_slice(), context, [0u8; 32]) {
                     Ok(sig) => Some(sig.as_ref().to_vec()),
                     Err(e) => {
                         warn!("[{PALW_PANEL}] ML-DSA-87 {form}sign failed for claim {}: {e:?}", duty.claim_id);

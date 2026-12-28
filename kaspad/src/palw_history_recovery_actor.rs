@@ -296,7 +296,7 @@ impl super::PalwPanelService {
                 let raw = borsh::to_vec(&record).map_err(|e| e.to_string())?;
                 let Some((mut movement, until)) = response_v1(&progress, signer, &raw)? else { return Ok(None) };
                 let kp = self.keypair.as_ref().ok_or("history custodian signing key unavailable")?;
-                movement.signature = libcrux_ml_dsa::ml_dsa_87::sign(
+                movement.signature = crate::gc2_bootstrap::sign_leaf(
                     &kp.signing_key,
                     &movement.signing_message(),
                     kaspa_consensus_core::palw_constraint_stream_carriage_v1::PALW_CONSTRAINT_STREAM_CONTEXT_V1,

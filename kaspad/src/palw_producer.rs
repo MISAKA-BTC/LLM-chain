@@ -3578,7 +3578,7 @@ impl PalwProducerService {
             require_fresh_routing_v2()?;
             let kp = self.keypair.as_ref().ok_or("no signing key")?;
             let message = attempt_id_v2(&attempt);
-            let signature = libcrux_ml_dsa::ml_dsa_87::sign(
+            let signature = crate::gc2_bootstrap::sign_leaf(
                 &kp.signing_key,
                 message.as_byte_slice(),
                 PALW_ATTEMPT_V2_MLDSA87_CONTEXT,
@@ -3606,7 +3606,7 @@ impl PalwProducerService {
             .keypair
             .as_ref()
             .map(|kp| {
-                libcrux_ml_dsa::ml_dsa_87::sign(&kp.signing_key, &[0u8; 64], PALW_ATTEMPT_V2_MLDSA87_CONTEXT, [0u8; 32])
+                crate::gc2_bootstrap::sign_leaf(&kp.signing_key, &[0u8; 64], PALW_ATTEMPT_V2_MLDSA87_CONTEXT, [0u8; 32])
                     .map(|s| s.as_ref().len())
                     .unwrap_or(0)
             })
@@ -3719,7 +3719,7 @@ impl PalwProducerService {
             // Both under target. Sign the attempt id ONCE and publish.
             let kp = self.keypair.as_ref().ok_or("no signing key")?;
             let message = attempt_id_v2(&attempt);
-            let signature = libcrux_ml_dsa::ml_dsa_87::sign(
+            let signature = crate::gc2_bootstrap::sign_leaf(
                 &kp.signing_key,
                 message.as_byte_slice(),
                 PALW_ATTEMPT_V2_MLDSA87_CONTEXT,
@@ -4073,7 +4073,7 @@ impl PalwProducerService {
         let kp = self.keypair.as_ref().ok_or("no signing key")?;
         let sealed =
             misaka_palw_remote::native_ready_v3::producer_assemble_native_ready_v3(base, ready, &signatures, |message, context| {
-                libcrux_ml_dsa::ml_dsa_87::sign(&kp.signing_key, message, context, [0x5Au8; 32])
+                crate::gc2_bootstrap::sign_leaf(&kp.signing_key, message, context, [0x5Au8; 32])
                     .map(|s| s.as_ref().to_vec())
                     .map_err(|e| format!("ML-DSA-87 seal: {e:?}"))
             })?;

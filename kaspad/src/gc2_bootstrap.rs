@@ -313,3 +313,5 @@ pub(crate) fn audit_startup(params: &Params, input: Option<&str>, pin: Option<&s
         reports.len(), !audit_only);
     Ok(audit_only)
 }
+
+pub(crate) use kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf;

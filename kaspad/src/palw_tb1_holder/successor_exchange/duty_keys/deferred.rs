@@ -380,7 +380,7 @@ fn signature_once(
     }
     validate()?;
     retain_once(root, &intent, &expected)?;
-    let signature = ml_dsa_87::sign(&k.signing_key, msg, domain, [0; 32]).map_err(|_| invalid("deferred policy signature failed"))?;
+    let signature = crate::gc2_bootstrap::sign_leaf(&k.signing_key, msg, domain, [0; 32]).map_err(|_| invalid("deferred policy signature failed"))?;
     retain_once(root, &record, signature.as_ref())?;
     Ok(faster_hex::hex_string(signature.as_ref()))
 }
