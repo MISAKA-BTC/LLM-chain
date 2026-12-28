@@ -17,6 +17,8 @@ use std::{
 
 pub mod shared;
 mod wallet;
+mod index;
+pub use index::{RepairReport, repair_links};
 mod payment_store;
 pub use wallet::{WalletHold, input_key, reserved, root};
 
@@ -72,7 +74,7 @@ fn with_book<T: Default>(root: &Path, inspect: impl FnOnce(&Path) -> io::Result<
 fn occupied_at(path: &Path, key: &[u8; 64]) -> io::Result<bool> {
     match path.join(name(key)).symlink_metadata() {
         Ok(_) => Ok(true),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) if e.kind() == ErrorKind::NotFound => index::occupied(path, key),
         Err(e) => Err(e),
     }
 }
@@ -105,6 +107,7 @@ pub struct Preparation {
     _locks: Vec<File>,
     publish: Option<(PathBuf, PathBuf)>,
     fresh_entries: Vec<PathBuf>,
+    inventory: Option<(PathBuf, [u8; 64], Vec<[u8; 64]>)>,
 }
 
 impl Preparation {
@@ -122,7 +125,16 @@ impl Preparation {
         }
         fs::rename(&*pending, &saving)?;
         *pending = saving;
-        self.dir.sync_all()
+        self.dir.sync_all()?;
+        self.protect_set()
+    }
+
+    fn protect_set(&mut self) -> io::Result<()> {
+        if let Some((path, owner, keys)) = self.inventory.as_ref() {
+            index::ensure(path, owner, keys)?;
+            self.inventory = None;
+        }
+        Ok(())
     }
 
     /// Withdraw only the fresh, unpublished links of a wallet which lost
@@ -153,13 +165,14 @@ impl Preparation {
         self.dir.sync_all()
     }
 
-    pub fn commit(self) -> io::Result<()> {
-        if let Some((pending, committed)) = self.publish {
+    pub fn commit(mut self) -> io::Result<()> {
+        if let Some((pending, committed)) = self.publish.take() {
             fs::rename(pending, committed)?;
         }
         // A previous process may have exited between rename and fsync.
         // Observing a complete set of hard links is not a durability barrier.
-        self.dir.sync_all()
+        self.dir.sync_all()?;
+        self.protect_set()
     }
 }
 
@@ -237,7 +250,7 @@ fn prepare_inner(root: &Path, owner: [u8; 64], keys: &[[u8; 64]], mode: Mode) ->
     let protected = record(&saving)?;
     let regular = record(&committed)?;
     let restoring = protected.is_some();
-    if restoring && (mode != Mode::Held || regular.is_some()) {
+    if record(&pending.with_extension("releasing"))?.is_some() || restoring && (mode != Mode::Held || regular.is_some()) {
         return Err(invalid());
     }
     if let Some((held, id)) = regular.or(protected) {
@@ -253,16 +266,20 @@ fn prepare_inner(root: &Path, owner: [u8; 64], keys: &[[u8; 64]], mode: Mode) ->
                 return Err(invalid());
             }
         }
+        index::ensure(root, &owner, keys)?;
         let publish = restoring.then_some((saving, committed));
-        return Ok(Preparation { dir, _locks: locks, publish, fresh_entries: Vec::new() });
+        return Ok(Preparation { dir, _locks: locks, publish, fresh_entries: Vec::new(), inventory: None });
     }
-    if mode == Mode::Held {
+    if mode == Mode::Held || index::indexed(root, &owner)? {
         return Err(invalid());
     }
     // An existing authorization has precedence even if its origin was a
     // different parent, or if the original carrier has since been orphaned.
     let mut abandoned = Vec::new();
-    for entry in &entries {
+    for (entry, key) in entries.iter().zip(keys) {
+        if index::occupied(root, key)? {
+            return Err(io::Error::new(ErrorKind::AlreadyExists, "another reservation holds this input or slot"));
+        }
         if let Some((file, id)) = record(entry)? {
             if same(&file, &root.join(format!("{}.held", name(&id))))?
                 || same(&file, &root.join(format!("{}.wallet-saving", name(&id))))?
@@ -296,7 +313,8 @@ fn prepare_inner(root: &Path, owner: [u8; 64], keys: &[[u8; 64]], mode: Mode) ->
     }
     dir.sync_all()?;
     let fresh_entries = if mode == Mode::Fresh { entries } else { Vec::new() };
-    Ok(Preparation { dir, _locks: locks, publish: Some((pending, committed)), fresh_entries })
+    let inventory = Some((root.to_owned(), owner, keys.to_vec()));
+    Ok(Preparation { dir, _locks: locks, publish: Some((pending, committed)), fresh_entries, inventory })
 }
 
 #[cfg(test)]
