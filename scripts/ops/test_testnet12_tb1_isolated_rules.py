@@ -86,6 +86,19 @@ class IsolatedEdgeTest(TestCase):
         follow = sha3_512(domain+b"follow/v1"+edges+raw).digest()
         expected = sha3_512(domain+b"restart/v1"+follow+struct.pack("<3Q",4,8,10)).hexdigest()
         self.assertEqual(isolated.isolated_id(full), expected)
+        protected = dict(full)
+        for k, name in isolated.CONTROLS:
+            protected[k] = True
+            follow = sha3_512(domain+name.encode()+follow).digest()
+            self.assertEqual(isolated.isolated_id(protected),
+                             sha3_512(domain+b"restart/v1"+follow+struct.pack("<3Q",4,8,10)).hexdigest())
+            with self.assertRaises(ValueError):
+                isolated.isolated_id(dict(protected, **{k:1}))
+        for k, _ in isolated.CONTROLS[:-1]:
+            with self.assertRaises(ValueError):
+                isolated.isolated_id(dict(protected, **{k:False}))
+        with self.assertRaises(ValueError):
+            isolated.isolated_id(dict(protected, genesis=isolated.tb.GENESIS))
         self.assertNotEqual(isolated.isolated_id(dict(full, edge_commitments=ids[::-1])), expected)
         with self.assertRaises(ValueError):
             isolated.gen.rule_id(full)
@@ -119,6 +132,17 @@ class IsolatedEdgeTest(TestCase):
         ))
         after = dict(before, tb1Generation=binding, consensusParamsId="06"*32, consensusScheduleId="07"*32)
         isolated.compare(before, rules, after)
+        controls = {k:True for k, _ in isolated.CONTROLS}
+        live = isolated.descriptor(before, "03"*32, fixture.trial, 141, restart=restart, edge=edge, controls=controls)
+        self.assertEqual(isolated.isolated_id(live), (
+            "3fba11e4079d8750b5b29241b4859d531dc08ecd5fd219ad4514c80a7b866ce8"
+            "8cd32fd40da223d5eea636137796f97ef96abb8902e4846b5bac109731128da3"
+        ))
+        installed = dict(after, tb1Generation=dict(rules=live, id=isolated.isolated_id(live),
+                         inputSha256=sha256(isolated.canonical(live)).hexdigest()))
+        self.assertEqual(isolated.reproduce(before, "03"*32, fixture.trial, installed), live)
+        with self.assertRaises(ValueError):
+            isolated.compare(before, rules, installed)
         with self.assertRaises(ValueError):
             isolated.compare(before, dict(rules, edge_commitments=edge["edge_commitments"][::-1]), after)
         with self.assertRaises(ValueError):

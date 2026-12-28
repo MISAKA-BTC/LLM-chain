@@ -66,6 +66,17 @@ def route(view, candidate_blue, candidate_daa):
             if phase not in ("AwaitingInitialKeys", "AwaitingRoleFreeze", "AwaitingRolePublication",
                              "AwaitingSuccessorKeys", "AwaitingCertificate"):
                 return action("Hold", "HistoryUnavailable")
+            if phase in ("AwaitingSuccessorKeys", "AwaitingCertificate"):
+                # A selected predecessor can expire before ROLE. Keep the
+                # historical fallback only for responses predating this field.
+                successor = current.get("successor")
+                if isinstance(successor, dict) and "certificateDeadlineExclusiveDaa" in successor:
+                    end = successor["certificateDeadlineExclusiveDaa"]
+                    if not uint(end) or not 0 < end <= deadline:
+                        return action("Hold", "InvalidCertificateDeadline")
+                    deadline = end
+                elif "roleProtection" in current:
+                    return action("Hold", "MissingCertificateDeadline")
             if candidate_daa >= deadline:
                 return action("Hold", "CertificateExpired" if phase in ("AwaitingSuccessorKeys", "AwaitingCertificate")
                               else "RoleExpired")
