@@ -52,7 +52,7 @@ GPT API は pqcli 担当 tests、GPT-6.3 Astra high。合成例のみ。プレ�
 
 - [Mainnet の承認済み記述子](../../consensus/core/src/config/params/pq_fence/mainnet.rs) は `APPROVED = None`。通常入口を実装したが公開未発効。新しい決議・復旧申請・移行権利を生成する機能はこの照会に含めない。
 - LMCFRZ01 は ML-DSA-87 停止決議に限る。`review-emergency --recovery` は旧 LMCAUTH1 tag 2 の再検査で、独立 owner 復旧の検証・搬送ではない。旧命令の新鍵所持には停止対象の署名も必要。隔離用 recovery_window と recovery_fee だけでは通常受付できない。合意側には network/genesis、owner、登録世代と旧資格、停止対象と後継 suite の承認・発効、申請 ID・nonce・受付位置と DAA・原期限・取消・成立、後継鍵所持、独立 payer の制限付き原資・上限と消費を同じ選択履歴で保存、復元する版付き契約が必要。読取は TIP、BLOCK、owner、旧世代、request ID と両 root を結合し、status、receipt、Wallet の同一世代で再読する。供給前は independentRecovery の判定、手数料、取消、後継発効とも不明。
-- 今回の action 4 は既存の EVM holder の旧 POSITION 引換のみ。RFC-0001 §10.6 の一般の旧 EOA、token、未決権利、UTXO の移行ではない。事前目録の選択基準点と root、旧権利 ID、原額、旧所有者の同意と新 PQ 所持、世代・nonce・期限、保全・凍結・移行の別、実際の受取先と受領額、受理位置の版付き照会が必要。予約アドレスから権利を推定しない。migrationComplete は不明。明細は選択状態と実行済みログを持つノードの応答に依存する。独立した receipts trie の再構築、複数端末間の Falcon 操作排他は未実装。
+- 今回の action 4 は既存の EVM holder の旧 POSITION 引換のみ。RFC-0001 §10.6 の一般の旧 EOA、token、未決権利、UTXO の移行ではない。事前目録の選択基準点と root、旧権利 ID、原額、旧所有者の同意と新 PQ 所持、世代・nonce・期限、保全・凍結・移行の別、実際の受取先と受領額、受理位置の版付き照会が必要。予約アドレスから権利を推定しない。migrationComplete は不明。明細は選択状態と実行済みログを持つノードの応答に依存する。独立した receipts trie の再構築は未実装。複数端末間の Falcon 操作排他は共有予約に加入したUnixホームに限定する。
 - 静的に呼出元、契約、保存形式、差分を照合。型検査、ビルド、回帰実行、実 DB、署名・支出、4ノード実測、公開発効・配備は未実施。D07 全体の完了、実測合格、公開発効の判定なし。
 
 GPT API は clients51/wallet 担当 review、GPT-6.3 Astra high、合成例1件。プレビューと送信の SHA256 は `7f92c74afd50fe9eedb585eb41bded5819dc3372053d8d42675156a7f729623c`。完答、入力199、出力1,148（推論272を含む）、計1,347、推定0.047512米ドル。控えは専用 LLMarket の git-dir 配下 `clients51/wallet/{request,preview,reply,meter}`。別 view、tip・root・owner 照合、nonce と送信前後の再検査、独立手数料・移行資料欠落の保留を採用。payer と owner の一律不一致条件は採択根拠がなく不採用。回答の自動実行や独立監査への計上なし。

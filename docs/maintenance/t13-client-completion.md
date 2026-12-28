@@ -1,10 +1,10 @@
 # T13 クライアント統合引継ぎ　clients51
 
-2026-12-28。Codex③の専用ブランチ `codex/t13-complete-clients`。両リポジトリとも左端を除いて順に取り込む。ベースは統合版。履歴診断、通常の有償採掘、注文の追跡、画像表示の入口は[操作表](t13-client-operations.md)を継承する。今回の追補を同表の旧残件より優先する。
+2026-12-28。Codex③の専用ブランチ `codex/t13-complete-clients`。各基点から実装コミットを古い順に取り込む。ベースは統合版。履歴診断、通常の有償採掘、注文の追跡、画像表示の入口は[操作表](t13-client-operations.md)を継承する。今回の追補を同表の旧残件より優先する。
 
 |対象|基点|実装コミット（古い順）|
 |---|---|---|
-|LLMarket|`79663c7f69693ff20e50f08080cf0cbb59b5d91b`|`f9653167f6c290d85fc9db54b090cc2603ca4243`、`31863d7cb8793a38be1dfb14b979a76c20455a34`、`f57d1f0fd9d58dbf86201508d6c9fac63d7fa3ed`|
+|LLMarket|`79663c7f69693ff20e50f08080cf0cbb59b5d91b`|`f9653167f6c290d85fc9db54b090cc2603ca4243`、`31863d7cb8793a38be1dfb14b979a76c20455a34`、`f57d1f0fd9d58dbf86201508d6c9fac63d7fa3ed`、`9ef810cbd8c9715f1bc012e254e8c7fdbf5c9b88`|
 |MISAKA-Studio|`4a7c01ef3bcaef6707a5604246c0b8cffc78a7d5`|`2416ec83233a17ad5340ab8da76cc7216d60aebc`、`d8f7d8f6ea7f71e9a8a37b18712e99388cb021fe`、`6e40d5c5a8210a33a6854a790f78275f44949390`|
 
 [Goal](t13-client-integration-goal.md)、[原則](../PRINCIPLES.md)、[20組の仕様と実装](t13-rfc-implementation.md)、[Studio](../../../MISAKA-Studio/docs/ledger-observations.md)。現行の受付契約と元の期限が基準。公開プロファイルの発効、運転権限、実機での成立は未判定。以下の「確認」は検証担当の手順で、成功実績を表さない。
@@ -46,7 +46,7 @@
 ## Unixの入力予約を移す手順
 
 1. 旧版の書込みを止め、各ホームで元のWallet、CLI、P2、Falconの記録を保全する。旧P2は先に保護する。既存Walletを元の設定で選択先端まで同期し、支払記録v1の原本検査、v2の全行予約、v3の保存を終えてから参加する。競合や欠落があるホームでは移行を中断する。
-2. 同一UID、所有者専用、flock・hard link・rename・fsyncを全参加者で共有できる永続領域が前提。単一ホームは既存の `~/.misaka-exec-grants-v1` を使う。複数ホームは新しい絶対パスで一度だけ `palw payment-book initialize --directory DIR --homes 2`。返った識別子を照合し、各ホームで同じ共有先に `palw payment-book join --directory DIR --book ID --slot N`。2〜64枠、0起算。旧Falconの操作枠は加入ロック内で読み取る。全参加が完了するまで支払を保留する。
+2. 同一UID、所有者専用、flock・hard link・rename・fsyncを全参加者で共有できる永続領域が前提。単一ホームは既存の `~/.misaka-exec-grants-v1` を使う。複数ホームは新しい絶対パスで一度だけ `palw payment-book initialize --directory DIR --homes 2`。返った識別子を照合し、各ホームで同じ共有先に `palw payment-book join --directory DIR --book ID --slot N`。2〜64枠、0起算。加入ロック内でFalconの全操作枠を読み取る。現行形式で元の予約が欠けていれば、旧形式の予約作成や加入確定に進まない。全参加が完了するまで支払を保留する。
 3. `wallet/input-reservations` は署名用途を跨いでgenesisとoutpointから同じ予約キーを作る。CLIとWalletで別所有者の取得を拒否する。Walletのオンライン署名、署名済み原本の初回提出、明示的再開の各入口で検査する。Walletの再スキャン時と役務報酬の表示でも参照する。明確な同一IDの拒否を受けた場合に限り、Walletの記録更新に成功してから同一所有者の予約を外す。応答消失や再編では外さない。
 4. 中断後は同一設定と元の番号で再開する。巻戻し、競合、途中のリンク、共有先の消失、v3で予約なしの場合は元の記録と共有先を復元する。送信試行を再発行しない。予約の確定と別ファイルの更新を跨ぐ中断では手動照合が残り得る。旧版の並行起動、共有先そのものの巻戻し、複製ホーム、未加入端末、ブラウザの別origin、非Unix・オフライン署名には共通排他を保証しない。WASMのブラウザ保存は従来のIndexedDBの改訂番号による競合防止を継続する。
 
@@ -62,7 +62,7 @@
 |C05・C06|出力消費、指定したofferと後続Jobの受理を分離。合算された別のClaimには期限も再投資も転記しない。再編で古い表示を消す。低活動時の独立資金、無人継続は実走で別判定|`direct_spend_requires_same_job_offer_and_reservation`、`one_claim_keeps_distinct_award_and_service_cuts_and_drops_both_after_reorg`、Studio `service_handoff_requires_matching_claim_payment_and_selected_job`|
 |D01・D02|40回の上場オークションと連続板の境界、欠落乱数、差替両脚、部分・全約定、取消を比較。5 lotの拘束50,000、2 lot約定後の残30,000、価格改善300と取消返金を分離|`partial_buy_separates_price_improvement_from_cancellation_refund`、`replacement_requires_exact_old_open_and_new_order_at_both_roots`、`full_buy_consumes_the_hold_without_creating_a_cancel_refund`|
 |D03・C06|同一口座への委任移転、売り、入出金、異なる受理元を混在。個別行が不明なときに差額で補わない|`mixed_approval_transfer_and_sell_need_all_account_rows_and_each_nonce`、`accepted_action_requires_exact_source_index_and_id`、`action_checkpoint_binds_both_roots_signature_location_and_exact_atoms`、`action_nonce_and_aggregate_difference_never_create_a_receipt`、`position-observation.test.ts`|
-|D03・D07|旧P2、別ホーム、同じ入力、Falcon通番、再開、明示拒否、提供者の応答消失・矛盾を確認|`old_payout_protects_fees_nonce_and_escrow_as_one_hold`、`ordinary_wallet_and_exec_exclude_each_other_across_enrolled_homes`、`wallet_resume_never_recreates_a_missing_hold_or_adopts_another_store`、`account_restore_never_reinvokes_the_signer_or_renews_an_attempt`、`tx07_reopen_after_unknown_delivery_and_preserve_receipt_on_conflict`|
+|D03・D07|旧P2、別ホーム、同じ入力、Falcon通番、再開、明示拒否、提供者の応答消失・矛盾を確認|`old_payout_protects_fees_nonce_and_escrow_as_one_hold`、`ordinary_wallet_and_exec_exclude_each_other_across_enrolled_homes`、`wallet_resume_never_recreates_a_missing_hold_or_adopts_another_store`、`enrollment_never_rebuilds_a_missing_modern_account_hold`、`account_restore_never_reinvokes_the_signer_or_renews_an_attempt`、`tx07_reopen_after_unknown_delivery_and_preserve_receipt_on_conflict`|
 |D04・D11|3形式の容量キーと旧応答、各profileの同一入力で理由と会計を比較。高速化8項目・4台の再編、IBDは本体・復元担当|`query_is_exact_and_single_source`、`no_synthetic_rate_or_remaining_space`、同期・容量表示|
 |D07・D09|登録・交代・発効境界と凍結、旧POSITIONの受領と撤回。モデル画像を失効・再編の前後で再読|`selected_pq_detail_separates_freeze_boundary_from_owner_recovery_and_reorg`、`selected_position_migrations_follow_all_writer_logs_including_other_owners`、`wasm/tests/t12-wallet-rollback.cjs`、Studio `wallet-observation.test.ts`、[画像の既存回帰](t13-client-wallet.md)|
 |D05・D06・D08|発効別の経済条件、差益と回収の契約別判定は本体側。クライアントで未定値を補完しない|同会期の該当原票と台帳を照合。合意・経済の検証担当に引継ぎ|
