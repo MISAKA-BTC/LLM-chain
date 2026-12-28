@@ -154,7 +154,7 @@ impl UtxoContext {
         }
         let tip = rpc.get_sink().await?.sink;
         let cut = match &request {
-            Request::Action(_) | Request::Payout(_) | Request::Position(_) => {
+            Request::Action(_) | Request::Payout(_) | Request::Position(_) | Request::Order(_) => {
                 let selected = PositionPublication::read(rpc, network, genesis, tip).await?;
                 if selected.import_epoch().is_some_and(|epoch| epoch != publication.epoch) {
                     return Err(Error::StaleUtxoObservation);
@@ -197,7 +197,12 @@ impl UtxoContext {
                 .to_string()
             }
             Request::Order(update) => {
-                update.read_with_refunds(rpc, tip).await?
+                let cut = cut.as_ref().ok_or(Error::StaleUtxoObservation)?;
+                let raw = update.read_with_refunds(rpc, tip).await?;
+                receipts::bind_order_publication(
+                    &raw, tip, cut.selected_daa(), cut.import_epoch(), cut.virtual_generation(),
+                )?;
+                raw
             }
             Request::Capacity(contract, claim, round) => {
                 let doc = read_capacity(rpc, &contract, claim, round).await?;

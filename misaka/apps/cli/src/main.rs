@@ -2426,6 +2426,8 @@ enum PalwCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Project the original cold review windows and check an optional local delivery plan. Read-only.
+    ReviewJobDelivery(minimal_services::DeliveryArgs),
     /// Follow the original Job in the parent state committed by this selected block. Read-only.
     ReviewJobStatus {
         #[arg(long, value_name = "COMMITTING_BLOCK_HASH")]
@@ -2441,6 +2443,13 @@ enum PalwCmd {
     ResidentAuthority(minimal_services::AuthorityArgs),
     /// Sign the prepared v2 Job with owner, native reward owner and payer consents; save its ordinary carrier.
     SignReviewJob(minimal_services::JobArgs),
+    /// Restore a missing service packet from its completed local journal. Never submit or recreate a dispatch grant.
+    #[cfg(unix)]
+    RestoreServicePacket {
+        /// Original output path next to the .job-signatures directory.
+        #[arg(long)]
+        packet: std::path::PathBuf,
+    },
     /// Reconcile a saved v2 Job or operator packet without opening a key.
     #[cfg(unix)]
     ServiceReceipt {
@@ -4320,8 +4329,8 @@ async fn run_cli() -> std::process::ExitCode {
                 | Command::Evm(EvmCmd::DepositLock { .. } | EvmCmd::Claim { .. } | EvmCmd::Refund { .. })
                 | Command::Palw(PalwCmd::TirRegistration { .. } | PalwCmd::SubmitObject { .. }
                     | PalwCmd::Gc2Panel(_) | PalwCmd::Gc2Deal(_) | PalwCmd::Gc2Plan(_) | PalwCmd::Gc2Capacity(_)
-                    | PalwCmd::NaturalTarget { .. } | PalwCmd::QuoteJobEconomics { .. } | PalwCmd::PrepareReviewJob { .. } | PalwCmd::ReviewJobStatus { .. }
-                    | PalwCmd::MinimalOperator(_) | PalwCmd::ResidentAuthority(_) | PalwCmd::SignReviewJob(_) | PalwCmd::ServiceReceipt{..}
+                    | PalwCmd::NaturalTarget { .. } | PalwCmd::QuoteJobEconomics { .. } | PalwCmd::PrepareReviewJob { .. } | PalwCmd::ReviewJobStatus { .. } | PalwCmd::ReviewJobDelivery(_)
+                    | PalwCmd::MinimalOperator(_) | PalwCmd::ResidentAuthority(_) | PalwCmd::SignReviewJob(_) | PalwCmd::ServiceReceipt{..} | PalwCmd::RestoreServicePacket{..}
                     | PalwCmd::ReviewFee(_) | PalwCmd::PendingReviewFees(_)
                     | PalwCmd::MarketLock(_) | PalwCmd::MarketPayout(_) | PalwCmd::PositionHoldings { .. }
                     | PalwCmd::TraceCache(_) | PalwCmd::PositionAccount { .. } | PalwCmd::Gc2Sync { .. } | PalwCmd::Gc2Materials { .. }
@@ -5298,8 +5307,12 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Palw(PalwCmd::MinimalOperator(args)) => Box::pin(minimal_services::register_operator(ctx,args)),
         Command::Palw(PalwCmd::ResidentAuthority(args)) => Box::pin(minimal_services::resident_authority(ctx,args)),
         #[cfg(unix)]
+        Command::Palw(PalwCmd::RestoreServicePacket { packet }) =>
+            Box::pin(async move { paid_submission::manual_job::restore(ctx, &packet) }),
+        #[cfg(unix)]
         Command::Palw(PalwCmd::ServiceReceipt { packet, remember }) =>
             Box::pin(async move { paid_submission::manual_job::receipt(ctx, &packet, remember).await }),
+        Command::Palw(PalwCmd::ReviewJobDelivery(args)) => Box::pin(minimal_services::review_delivery(ctx,args)),
         Command::Palw(PalwCmd::SignReviewJob(args)) => Box::pin(minimal_services::sign_job(ctx,args)),
         Command::Palw(PalwCmd::ReviewFee(args)) => Box::pin(minimal_services::quote(ctx,args)),
         Command::Palw(PalwCmd::PendingReviewFees(args)) => Box::pin(minimal_services::pending(ctx,args)),

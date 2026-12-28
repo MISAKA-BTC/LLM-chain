@@ -208,10 +208,65 @@ pub(super) fn bind_publication(
     Ok(doc.to_string())
 }
 
+// OrderUpdate already authenticates order IDs, the replacement pair, each
+// distribution and the native outputs. Its generation belongs to the order
+// projection, not the enclosing wallet session. Check both before returning
+// any new local checkpoint. Pending and safety-stop have no generation.
+pub(super) fn bind_order_publication(
+    raw: &str, tip: Hash64, daa: Option<u64>, epoch: Option<u64>, generation: Option<u64>,
+) -> Result<()> {
+    let doc: Value = serde_json::from_str(raw).map_err(|_| invalid())?;
+    let epoch = json!(epoch.map(|n| n.to_string()));
+    let tip = json!(tip);
+    for (name, refund, trades) in [
+        ("settlement", "orderRefund", "orderPayments"),
+        ("replacedSettlement", "replacedOrderRefund", "replacedOrderPayments"),
+    ] {
+        let order = &doc[name];
+        if name == "replacedSettlement" && order.is_null() && doc[refund].is_null() && doc[trades].is_null() {
+            continue;
+        }
+        let payments = &doc[trades];
+        let progress = &doc[refund]["progress"];
+        let same = |d: &Value| d["tip"] == tip && d["virtualGeneration"] == order["generation"] && d["importEpoch"] == epoch;
+        if order["tip"] != tip
+            || daa.is_some_and(|n| order["daa"] != n.to_string())
+            || generation.is_some_and(|g| order.get("generation").is_some_and(|v| v != &json!(g.to_string())))
+            || !payments.is_null() && !same(payments)
+            || !progress.is_null() && !same(progress)
+        {
+            return Err(Error::StaleUtxoObservation);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use kaspa_consensus_core::network::NetworkType;
+
+    #[test]
+    fn replacement_payment_checkpoints_follow_the_outer_wallet_publication() {
+        let h = Hash64::from_u64_word;
+        let generation = 9_007_199_254_740_993;
+        let order = json!({"tip":h(1),"daa":"27","generation":generation.to_string()});
+        let evidence = json!({"tip":h(1),"importEpoch":"8","virtualGeneration":generation.to_string()});
+        let doc = json!({"settlement":order,"replacedSettlement":order,"orderPayments":evidence,
+            "replacedOrderRefund":{"progress":evidence},"nextPaymentCheckpoint":"local"});
+        let read = |d: &Value| bind_order_publication(&d.to_string(), h(1), Some(27), Some(8), Some(generation));
+        assert!(read(&doc).is_ok());
+        assert!(bind_order_publication(&doc.to_string(), h(1), Some(27), Some(8), Some(generation - 1)).is_err());
+        for path in ["/settlement/daa", "/replacedSettlement/tip", "/replacedSettlement/generation",
+            "/orderPayments/importEpoch", "/replacedOrderRefund/progress/virtualGeneration"] {
+            let mut other = doc.clone();
+            *other.pointer_mut(path).unwrap() = json!("0");
+            assert!(read(&other).is_err(), "{path}");
+        }
+        let pending = json!({"settlement":{"tip":h(1),"daa":"27","status":"pending"}});
+        assert!(read(&pending).is_ok());
+        assert!(bind_order_publication(&pending.to_string(), h(1), None, None, None).is_ok());
+    }
 
     #[test]
     fn receipt_handle_binds_exact_checkpoint_subject_network_and_kind() {

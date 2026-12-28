@@ -896,9 +896,7 @@ pub(crate) async fn order_settlement(ctx: &Ctx, order: Hash64, previous: Option<
     loop {
         let session=node.client.read_session();
         let result=if include_refund {
-            misaka_palw_sdk::moe3_settlement::read_order_payments(&node.client,&node.params,tip,order,previous).await
-                .map(|(doc,refund,trades,epoch)|serde_json::json!({"kind":"moe3-order-review-v1","settlement":doc,
-                    "importEpoch":epoch.map(|v|v.to_string()),"orderRefund":refund,"orderPayments":trades,"externalWithdrawalAuthorized":false}))
+            misaka_palw_sdk::moe3_settlement::read_order_payment_review(&node.client, &node.params, tip, order, previous).await
         } else {
             misaka_palw_sdk::moe3_settlement::read_order_settlement(&node.client,&node.params,tip,order,previous).await
         };

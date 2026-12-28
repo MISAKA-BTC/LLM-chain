@@ -4,7 +4,11 @@ pub use kaspa_consensus_core::palw_market_observation_v1::{
 };
 
 #[cfg(feature = "native-rpc")]
-pub use kaspa_rpc_core::market_order::{CreditHistory,OrderUpdate,compare_order_credits,read_order_payments,read_order_review,read_order_settlement};
+pub use kaspa_rpc_core::market_order::{CreditHistory, OrderUpdate, compare_order_credits, read_order_review, read_order_settlement};
+#[cfg(feature = "native-rpc")]
+mod payments;
+#[cfg(feature = "native-rpc")]
+pub use payments::{read_order_payment_review, read_order_payments, read_order_payments_at, same_order_sample};
 
 use kaspa_consensus_core::{Hash64, config::params::Params, palw_market_observation_v1::Anchor};
 use serde_json::Value;

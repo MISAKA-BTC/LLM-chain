@@ -283,40 +283,31 @@ mod tests {
 }
 
 fn stage(dir: &Path) -> Result<(&'static str, Record), CliError> {
+    observed_stage(dir)?.ok_or_else(|| error("missing service dispatch evidence; preserve the original grant"))
+}
+
+fn observed_stage(dir: &Path) -> Result<Option<(&'static str, Record)>, CliError> {
     let ready = read::<Record>(&dir.join("ready.json"), 8192)?;
     let attempt = read::<Record>(&dir.join("dispatch.json"), 8192)?;
     let ack = read::<Record>(&dir.join("ack.json"), 8192)?;
     match (ready, attempt, ack) {
-        (Some(r), None, None) => Ok(("signed-not-dispatched", r)),
-        (r, Some(d), None) if r.as_ref().is_none_or(|r| r == &d) => Ok(("dispatch-outcome-unknown", d)),
-        (None, Some(d), Some(a)) if d == a => Ok(("rpc-acknowledged", d)),
+        (None, None, None) => Ok(None),
+        (Some(r), None, None) => Ok(Some(("signed-not-dispatched", r))),
+        (r, Some(d), None) if r.as_ref().is_none_or(|r| r == &d) => Ok(Some(("dispatch-outcome-unknown", d))),
+        (None, Some(d), Some(a)) if d == a => Ok(Some(("rpc-acknowledged", d))),
         _ => Err(error("service dispatch evidence incomplete or legacy; preserve grants and reconcile the original packet")),
     }
 }
 
+mod recovery;
+pub(crate) use recovery::restore;
+
 pub(crate) async fn receipt(ctx: &crate::node::Ctx, output: &Path, remember: bool) -> CliResult {
-    use super::super::signing_journal::Journal;
     use serde_json::json;
     let dir = directory(output);
-    let (status, record) = stage(&dir)?;
-    let d = &record.destination;
-    let journal = Journal::resume(&dir, record.binding)?;
-    let bytes =
-        journal.inspect::<Vec<u8>>(STEP, &record.binding, MAX_BYTES * 5)?.ok_or_else(|| error("missing service signing record"))?;
-    let tx: Transaction = borsh::from_slice(&bytes).map_err(error)?;
-    if bytes.len() > MAX_BYTES
-        || !tx.id_is_current()
-        || borsh::to_vec(&tx).map_err(error)? != bytes
-        || bytes != crate::natural_target::read_bounded(output, MAX_BYTES)?
-        || digest(&(STEP, &bytes))? != record.signed_packet
-        || read::<Destination>(&dir.join("destination.json"), 8192)?.as_ref() != Some(d)
-        || d.version != 1
-        || !matches!(d.purpose.as_str(), "review-job-v2" | "operator-enrollment-v2")
-        || record.attempt != 1
-        || record.remaining != 0
-    {
-        return Err(error("different signed service carrier or destination"));
-    }
+    let saved = recovery::load(output, true)?;
+    let d = &saved.destination;
+    let tx = &saved.tx;
     let node = crate::wallet::connect(ctx).await?;
     let session = node.client.read_session();
     let endpoint = node.client.url().filter(|s| !s.is_empty()).ok_or_else(|| error("missing service observer"))?;
@@ -338,13 +329,10 @@ pub(crate) async fn receipt(ctx: &crate::node::Ctx, output: &Path, remember: boo
         "purpose":d.purpose,"subject":d.subject,"originalParent":d.parent,"originalHeaderCommitment":d.header_commitment,
         "originalPostState":d.native_post_state,"network":node.params.net.to_string(),"genesis":d.genesis,
         "originalEndpointMatches":digest(&("service-wrpc-v1",endpoint))? == d.endpoint,
-        "submission":status,"resendAuthorized":false,"purposeAccepted":null});
-    crate::palw_position::service_acceptance(&node, &dir, d.subject, record.binding, d.parent, &tx, report, remember, || {
-        let (now, current) = stage(&dir)?;
-        let saved = Journal::resume(&dir, record.binding)?.inspect::<Vec<u8>>(STEP, &record.binding, MAX_BYTES * 5)?;
-        if now != status || current != record || saved.as_ref() != Some(&bytes)
-            || read::<Destination>(&dir.join("destination.json"), 8192)?.as_ref() != Some(d)
-            || crate::natural_target::read_bounded(output, MAX_BYTES)? != bytes
+        "submission":saved.status,"resendAuthorized":false,"purposeAccepted":null});
+    crate::palw_position::service_acceptance(&node, &dir, d.subject, saved.binding, d.parent, tx, report, remember, || {
+        let now = recovery::load(output, true)?;
+        if now.status != saved.status || now.binding != saved.binding || now.destination != *d || now.bytes != saved.bytes
             || !node.client.same_read_session(&session) {
             return Err(error("service dispatch or observation changed during history review"));
         }
