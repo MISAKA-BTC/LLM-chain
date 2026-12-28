@@ -1697,6 +1697,32 @@ impl Consensus {
     }
 }
 
+// A predecessor replay need not have a portable checkpoint. Once the
+// active virtual state is stable, both modes require the same sidecar.
+// Recheck the publication before attributing even a failed read to it.
+fn gc2_sync_publication_check_v1(
+    before: u64,
+    after: u64,
+    active: bool,
+    has_sidecar: bool,
+    transitioning: bool,
+    checked: std::io::Result<()>,
+) -> std::io::Result<()> {
+    use kaspa_consensus_core::errors::consensus::HistoryReadV1;
+    if before != after {
+        return Err(ConsensusError::History(
+            HistoryReadV1::GenerationChanged, "GC2 sync publication changed during observation".into(),
+        ).into_history_io_v1());
+    }
+    if active && !has_sidecar {
+        if transitioning {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "active GC2 virtual state lacks its sidecar"));
+    }
+    checked
+}
+
 impl ConsensusApi for Consensus {
     fn palw_positive_source_duty_v2(
         &self,
@@ -6728,15 +6754,23 @@ impl ConsensusApi for Consensus {
         let (version,state,row)=self.lkg_virtual_state.load_gc2_versioned();
         let (session, stable, synced) = self.gc2_import_observation_v1()?;
         let clock=crate::model::stores::gc2_bootstrap::freshness::ready(&self.config.params,!self.config.is_archival);
-        let check=self.gc2_checkpoint_ready_v1().and_then(|_| {
+        let waiting = session.active.is_some() || session.utxos_started || session.utxos_imported || !stable || !synced;
+        let checked = self.gc2_checkpoint_ready_v1().and_then(|_| {
             if row.is_some() && self.checked_sink_io_v1()?.0 != version {
                 return Err(changed());
             }
             Ok(())
         });
+        let check = gc2_sync_publication_check_v1(
+            version,
+            self.lkg_virtual_state.load_versioned().0,
+            clock.is_ok() && profile.active_at(state.daa_score),
+            row.is_some(),
+            waiting || !self.processors_started.load(Ordering::Acquire) || self.is_consensus_exiting.load(Ordering::Acquire),
+            checked,
+        );
         let archive = crate::model::stores::gc2_certificates::DbGc2CertificateArchive::new(self.db.clone());
         let unpublished = archive.publication_pending(profile).map_err(reader_store_io_error)?;
-        let waiting=session.active.is_some() || session.utxos_started || session.utxos_imported || !stable || !synced;
         let budget=kaspa_utils::storage_budget::global().map(|b|b.snapshot());
         let paused=budget.as_ref().is_some_and(|s|s.paused);
         let memory=kaspa_core::memory_budget::global_memory_budget().snapshot();
@@ -9878,3 +9912,24 @@ mod accounting_winner_reader_fault_tests {
 
 #[cfg(test)]
 mod startup_readiness_tests;
+
+#[cfg(test)]
+#[test]
+fn gc2_sync_missing_active_sidecar_requires_stable_publication_in_both_modes() {
+    use kaspa_consensus_core::errors::consensus::HistoryReadV1 as H;
+    use std::io::ErrorKind;
+    // A predecessor checkpoint can be fresh with no sidecar. A pinned
+    // recovery may already report that the required publication is absent.
+    for pinned in [false, true] {
+        let probe = || if pinned { Err(ErrorKind::WouldBlock.into()) } else { Ok(()) };
+        let missing = |active, importing| gc2_sync_publication_check_v1(7, 7, active, false, importing, probe());
+        assert_eq!(missing(false, false).is_ok(), !pinned);
+        assert_eq!(missing(true, true).unwrap_err().kind(), ErrorKind::WouldBlock);
+        assert_eq!(missing(true, false).unwrap_err().kind(), ErrorKind::InvalidData);
+        assert_eq!(gc2_sync_publication_check_v1(7, 7, true, true, false, probe()).is_ok(), !pinned);
+        for present in [false, true] {
+            let changed = gc2_sync_publication_check_v1(7, 8, true, present, false, probe()).unwrap_err();
+            assert_eq!(VirtualStateProcessor::history_read_kind_v1(&changed), H::GenerationChanged);
+        }
+    }
+}

@@ -7037,40 +7037,45 @@ Use getBalancesByAddresses for balances, or consolidate the address's UTXOs.",
     ) -> RpcResult<GetUtxoReturnAddressResponse> {
         let session = self.consensus_manager.consensus().session().await;
 
-        // do not retrieve utxos while in unstable ibd state.
-        if session.async_is_consensus_in_transitional_ibd_state().await {
-            return Err(RpcError::ConsensusInTransitionalIbdState);
-        }
-
-        match session
-            .async_get_transactions_by_accepting_daa_score(
-                request.accepting_block_daa_score,
-                Some(vec![request.txid]),
-                TransactionType::SignableTransaction,
-            )
-            .await?
-        {
-            TransactionQueryResult::SignableTransaction(txs) => {
-                if txs.is_empty() {
-                    return Err(RpcError::ConsensusError(UtxoInquirerError::TransactionNotFound.into()));
-                };
-
-                if txs[0].tx.inputs.is_empty() || txs[0].entries.is_empty() {
-                    return Err(RpcError::ConsensusError(UtxoInquirerError::TxFromCoinbase.into()));
-                }
-
-                if let Some(utxo_entry) = &txs[0].entries[0] {
-                    if let Ok(address) = extract_script_pub_key_address(&utxo_entry.script_public_key, self.config.prefix()) {
-                        Ok(GetUtxoReturnAddressResponse { return_address: address })
-                    } else {
-                        Err(RpcError::ConsensusError(UtxoInquirerError::NonStandard.into()))
-                    }
-                } else {
-                    Err(RpcError::ConsensusError(UtxoInquirerError::UnfilledUtxoEntry.into()))
-                }
+        // The manager can replace the active DB while this session holds the old one.
+        // Apply the same final check to a decoded address and to every error.
+        let result = async {
+            // do not retrieve utxos while in unstable ibd state.
+            if session.async_is_consensus_in_transitional_ibd_state().await {
+                return Err(RpcError::ConsensusInTransitionalIbdState);
             }
-            TransactionQueryResult::Transaction(_) => Err(RpcError::ConsensusError(UtxoInquirerError::TransactionNotFound.into())),
-        }
+
+            match session
+                .async_get_transactions_by_accepting_daa_score(
+                    request.accepting_block_daa_score,
+                    Some(vec![request.txid]),
+                    TransactionType::SignableTransaction,
+                )
+                .await?
+            {
+                TransactionQueryResult::SignableTransaction(txs) => {
+                    if txs.is_empty() {
+                        return Err(RpcError::ConsensusError(UtxoInquirerError::TransactionNotFound.into()));
+                    };
+
+                    if txs[0].tx.inputs.is_empty() || txs[0].entries.is_empty() {
+                        return Err(RpcError::ConsensusError(UtxoInquirerError::TxFromCoinbase.into()));
+                    }
+
+                    if let Some(utxo_entry) = &txs[0].entries[0] {
+                        if let Ok(address) = extract_script_pub_key_address(&utxo_entry.script_public_key, self.config.prefix()) {
+                            Ok(GetUtxoReturnAddressResponse { return_address: address })
+                        } else {
+                            Err(RpcError::ConsensusError(UtxoInquirerError::NonStandard.into()))
+                        }
+                    } else {
+                        Err(RpcError::ConsensusError(UtxoInquirerError::UnfilledUtxoEntry.into()))
+                    }
+                }
+                TransactionQueryResult::Transaction(_) => Err(RpcError::ConsensusError(UtxoInquirerError::TransactionNotFound.into())),
+            }
+        }.await;
+        current_history_result(session.with_consensus_api_v1(|api| self.consensus_manager.is_current_consensus_v1(api)), result)
     }
 
     async fn ping_call(&self, _connection: Option<&DynRpcConnection>, _: PingRequest) -> RpcResult<PingResponse> {
@@ -9467,4 +9472,24 @@ fn replaced_history_instance_invalidates_success_and_failure() {
         assert_eq!(current_history_result(false, result).unwrap_err().history_read_v1(), Some(H::GenerationChanged));
     }
     assert_eq!(current_history_result::<()>(true, Err(history_failure(H::Storage))).unwrap_err().history_read_v1(), Some(H::Storage));
+}
+
+#[cfg(test)]
+#[test]
+fn return_address_read_discards_old_address_absence_and_import_hold_on_swap() {
+    use kaspa_addresses::{Address, Prefix, Version};
+    use kaspa_consensus_core::errors::consensus::HistoryReadV1;
+    let address = Address::new(Prefix::Testnet, Version::PubKeyHashMlDsa87, &[0x5a; 64]);
+    let found = || Ok(GetUtxoReturnAddressResponse::new(address.clone()));
+    let absent = || Err(RpcError::ConsensusError(UtxoInquirerError::TransactionNotFound.into()));
+    for result in [found(), absent(), Err(RpcError::ConsensusInTransitionalIbdState)] {
+        assert_eq!(current_history_result(false, result).unwrap_err().history_read_v1(), Some(HistoryReadV1::GenerationChanged));
+    }
+    assert_eq!(current_history_result(true, found()).unwrap().return_address, address);
+    assert!(matches!(
+        current_history_result::<GetUtxoReturnAddressResponse>(true, absent()),
+        Err(RpcError::ConsensusError(kaspa_consensus_core::errors::consensus::ConsensusError::UtxoInquirerError(
+            UtxoInquirerError::TransactionNotFound
+        )))
+    ));
 }

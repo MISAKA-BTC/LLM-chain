@@ -2458,7 +2458,8 @@ enum PalwCmd {
     },
     /// Inspect a page of selected Court material obligations and shared references.
     Gc2Materials {
-        /// Exact continuation returned by the previous page at this tip.
+        /// Use nextPinned from the previous page to require the same tip, generation and import epoch.
+        /// The legacy next cursor checks only the tip and is for single-page inspection.
         #[arg(long)]
         cursor: Option<String>,
         #[arg(long)]
