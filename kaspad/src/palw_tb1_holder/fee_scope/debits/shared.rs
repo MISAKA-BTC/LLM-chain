@@ -40,7 +40,7 @@ pub(super) struct Shared {
     genesis: Hash64,
     pub(super) policy: Hash64,
     actions: BTreeMap<Hash64, usize>,
-    groups: BTreeMap<usize, RequiredHold>,
+    groups: BTreeMap<usize, (RequiredHold, Option<RequiredHold>)>,
 }
 
 impl Shared {
@@ -64,7 +64,14 @@ impl Shared {
             return Err(uncertain());
         }
         let groups = restore()?;
-        let grants = groups.iter().map(|g| g.hold(genesis, policy).map(|h| h.grant)).collect::<io::Result<Vec<_>>>()?;
+        let mut grants = Vec::new();
+        for group in &groups {
+            let mut grant = group.hold(genesis, policy)?.grant;
+            if let Some(source) = super::source::split(&member, root, genesis, policy, group, &mut grant)? {
+                grants.push(source);
+            }
+            grants.push(grant);
+        }
         member.check_resident(root, genesis, policy, &grants)?;
         let mut me = Self { member, pin, genesis, policy, actions: BTreeMap::new(), groups: BTreeMap::new() };
         let mut next = 0;
@@ -82,11 +89,16 @@ impl Shared {
         if me.member.resident_busy(key)? {
             return Err(uncertain());
         }
+        super::source::recover(&me.member, root, genesis, policy, next)?;
         me.current()?;
         Ok(Some(me))
     }
 
-    fn current(&self) -> io::Result<()> {
+    pub(super) fn next(&self) -> usize {
+        self.actions.len()
+    }
+
+    pub(super) fn current(&self) -> io::Result<()> {
         if bounded_packet(&self.pin, 64)?.as_deref() != Some(self.member.id().as_byte_slice().as_slice()) {
             return Err(uncertain());
         }
@@ -94,7 +106,15 @@ impl Shared {
     }
 
     fn insert(&mut self, group: &Group, append: Option<&super::Append>) -> io::Result<()> {
-        let Hold { grant, actions } = group.hold(self.genesis, self.policy)?;
+        let Hold { mut grant, actions } = group.hold(self.genesis, self.policy)?;
+        let source = super::source::split(
+            &self.member,
+            self.pin.parent().ok_or_else(uncertain)?,
+            self.genesis,
+            self.policy,
+            group,
+            &mut grant,
+        )?;
         if self.groups.contains_key(&group.index) {
             return Err(uncertain());
         }
@@ -114,7 +134,7 @@ impl Shared {
         for action in actions {
             self.actions.insert(action, group.index);
         }
-        self.groups.insert(group.index, grant);
+        self.groups.insert(group.index, (grant, source));
         Ok(())
     }
 
@@ -132,7 +152,16 @@ impl Shared {
         let index = self.actions.get(&action).ok_or_else(uncertain)?;
         if seen.insert(*index) {
             self.current()?;
-            self.member.hold(self.groups.get(index).ok_or_else(uncertain)?, true)?;
+            let (grant, source) = self.groups.get(index).ok_or_else(uncertain)?;
+            if let Some(source) = source {
+                let pin = super::source::read(self.pin.parent().ok_or_else(uncertain)?, self.policy, *index)?.ok_or_else(uncertain)?;
+                let check = Membership::source_hold(self.genesis, self.policy, *index, pin)?;
+                if check.owner != source.owner || check.keys != source.keys {
+                    return Err(uncertain());
+                }
+                self.member.hold(source, true)?;
+            }
+            self.member.hold(grant, true)?;
         }
         Ok(())
     }
@@ -269,5 +298,37 @@ mod tests {
         assert!(recover(1, true)?.is_none());
         let restored = Shared::open(&a, &root, h(1), h(2), || Ok(vec![group(0, 1, 3)]))?.unwrap();
         restored.verify(h(43))
+    }
+
+    #[test]
+    fn interrupted_owner_input_excludes_another_member_until_exact_debit() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let [a, b, _, root, other] = enroll(tmp.path(), &[])?;
+        let owner = mount(&a, &root, h(2))?;
+        let point = Point::new(h(20), 1);
+        let pin = (h(41), point, 71);
+        let raw = borsh::to_vec(&pin)?;
+        let grant = Membership::source_hold(h(1), h(2), 0, pin)?;
+        let book = owner.shared.as_ref().unwrap();
+        assert!(
+            book.member
+                .commit_resident(&grant, false, || { fs::write(root.join(format!("resident-source-held-v1-{}-0", h(2))), &raw) })?
+        );
+        drop(owner);
+        let mut second = mount(&b, &other, h(3))?;
+        assert!(reserve(&mut second, 0, 1, 1).is_err());
+        reserve(&mut second, 0, 2, 1)?.finish()?;
+        let mut owner = mount(&a, &root, h(2))?;
+        owner.pin_source(h(2), 0, pin)?;
+        assert!(owner.pin_source(h(2), 0, (h(41), point, 72)).is_err());
+        assert!(!owner.busy(point, h(41)));
+        assert!(owner.busy(point, h(45)));
+        reserve(&mut owner, 0, 1, 1)?.finish()?;
+        drop(owner);
+        let restored = Shared::open(&a, &root, h(1), h(2), || Ok(vec![group(0, 1, 1)]))?.unwrap();
+        restored.verify(h(41))?;
+        fs::remove_file(root.join(format!("tb1-source-v1-{}-0", h(2))))?;
+        assert!(restored.verify(h(41)).is_err());
+        Ok(())
     }
 }

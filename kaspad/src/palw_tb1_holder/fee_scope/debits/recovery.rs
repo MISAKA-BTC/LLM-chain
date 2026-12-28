@@ -87,7 +87,8 @@ impl Image {
         if group.index as u64 != image.index || group.record.as_byte_slice() != blake2b_simd::blake2b(&image.bytes).as_bytes() {
             return Err(bad());
         }
-        let grant = group.hold(genesis, policy)?.grant;
+        let mut grant = group.hold(genesis, policy)?.grant;
+        super::source::split(&member, root, genesis, policy, &group, &mut grant)?;
         let receipt = Append::shared(path, raw);
         if !member.commit_resident(&grant, true, || receipt.check())? {
             // Another fully indexed group won before the shared rename.

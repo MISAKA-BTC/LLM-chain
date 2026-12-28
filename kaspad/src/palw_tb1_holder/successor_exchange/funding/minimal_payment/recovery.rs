@@ -105,6 +105,10 @@ pub(super) fn restore(root: &Path, policy: &mut Policy, groups: &mut Vec<Group>)
 }
 impl Policy {
     pub(in crate::palw_tb1_holder) fn verify_row(&self, root: &Path, action: Hash64) -> io::Result<()> {
+        let raw = bounded_packet(&root.join("autonomous-minimal-review-payments-v2.json"), 1 << 20)?.ok_or_else(bad)?;
+        if hash(&raw) != self.authority {
+            return Err(bad());
+        }
         let row = self.rows.get(&action).ok_or_else(bad)?;
         let i = self.indices.get(&action).ok_or_else(bad)?;
         let bytes = borsh::to_vec(row)?;

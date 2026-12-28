@@ -94,6 +94,9 @@ impl Policy{
         Ok(())
     }
     pub(super) fn check_shared_send(&self, tx: &kaspa_consensus_core::tx::Transaction) -> io::Result<()> {
+        for row in self.rows.values().filter(|row|tx.inputs.iter().any(|i|i.previous_outpoint==row.input)){
+            self.verify_row(self.debits.directory(),row.action)?;
+        }
         self.debits.check_send(tx)
     }
     pub(super) fn payer(&self) -> Hash64 { self.terms.payer }

@@ -188,7 +188,20 @@ pub(super) fn groups(
             funds.origin(r, depth, tx.as_ref())?;
             inputs.extend(r.sources.iter().map(|p| (*p, r.action, r.binding)));
         }
-        groups.push(resident_hold(t.genesis, id, index, record, &inputs)?);
+        let mut grant = resident_hold(t.genesis, id, index, record, &inputs)?;
+        if let Some(raw) = read(root, &format!("resident-source-held-v1-{id}-{index}"), 256)? {
+            use misaka_input_reservations::shared::Membership;
+            let [row] = rows.as_slice() else { return Err(bad()) };
+            let [input] = row.sources.as_slice() else { return Err(bad()) };
+            let pin = (row.action, *input, row.amount);
+            if child.is_none() || borsh::to_vec(&pin)? != raw || read(root, &format!("resident-shared-inputs-v1-{id}"), 64)?.is_none()
+            {
+                return Err(bad());
+            }
+            groups.push(Membership::source_hold(t.genesis, id, index, pin)?);
+            Membership::after_source(&mut grant, t.genesis, *input)?;
+        }
+        groups.push(grant);
         Ok(rows.len())
     })?;
     funds.finish(evidence)?;

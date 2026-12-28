@@ -206,7 +206,14 @@ fn verified_payer(raw: &[u8], genesis: Hash64, payer: &ml_dsa_87::MLDSA87Verific
 
 impl Policy {
     pub(in crate::palw_tb1_holder) fn check_shared_send(&self, tx: &kaspa_consensus_core::tx::Transaction) -> io::Result<()> {
-        if let Some(debits) = &self.journal.debits { debits.check_send(tx)?; }
+        if let Some(debits) = &self.journal.debits {
+            if let Some(action) = tx.inputs.iter().find_map(|i| self.reserved_sources.get(&i.previous_outpoint)) {
+                let row=self.reservations.get(action).ok_or_else(||invalid("lost resident input owner"))?;
+                let _lock=self.journal.acquire(debits.directory())?;
+                self.journal.check(debits.directory(),self.id,std::slice::from_ref(row))?;
+            }
+            debits.check_send(tx)?;
+        }
         Ok(())
     }
 
@@ -300,6 +307,7 @@ impl Policy {
             let mut debits = crate::palw_tb1_holder::fee_scope::Debits::new(genesis, root)?;
             debits.book(policy.reservations.values().flat_map(|r| r.sources.iter().map(move |&p| (p, r.action, r.binding))))?;
             debits.connect(policy.id, || policy.journal.payment_groups(root, policy.id))?;
+            policy.check_pending_pin(root)?;
             policy.journal.debits = Some(debits);
             if let Some(ack) = ack { ack.finish()?; }
         }

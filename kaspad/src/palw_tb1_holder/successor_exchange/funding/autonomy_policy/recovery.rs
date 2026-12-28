@@ -78,7 +78,12 @@ pub(in crate::palw_tb1_holder) fn check_inventory(root: &Path, ordinary: Option<
 impl Policy {
     // Keep the old KEY lease until the entire reload succeeds.
     pub(in crate::palw_tb1_holder) fn reload_if_pending(&mut self, root: &Path) -> io::Result<()> {
-        if !root.join(format!("resident-prepared-v1-{}", self.id)).try_exists()?
+        let index = self.reservations.len();
+        let interrupted_source = self.has_continuation()
+            && root.join(format!("resident-source-held-v1-{}-{index}", self.id)).try_exists()?
+            && !root.join(format!("tb1-source-v1-{}-{index}", self.id)).try_exists()?;
+        if !interrupted_source
+            && !root.join(format!("resident-prepared-v1-{}", self.id)).try_exists()?
             && !root.join(format!("autonomous-reservation-{}-{}", self.id, self.reservations.len())).try_exists()?
         {
             return Ok(());

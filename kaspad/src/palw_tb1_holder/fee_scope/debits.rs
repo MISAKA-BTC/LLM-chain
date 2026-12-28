@@ -2,6 +2,7 @@
 //! journals may not. The selected consensus fold still arbitrates other nodes.
 mod recovery;
 mod shared;
+mod source;
 use super::{Hash64, HashMap, LazyLock, Mutex, Point, host, io};
 pub(in crate::palw_tb1_holder) use recovery::{Append, Attachments, Image};
 pub(in crate::palw_tb1_holder) use shared::Group;
@@ -94,6 +95,10 @@ impl Debits {
         Ok(())
     }
 
+    pub(in crate::palw_tb1_holder) fn directory(&self) -> &Path {
+        &self.root.path
+    }
+
     pub(in crate::palw_tb1_holder) fn verify(&self, action: Hash64) -> io::Result<()> {
         self.check_mode()?;
         if let Some(book) = &self.shared {
@@ -160,6 +165,15 @@ impl Debits {
     pub(in crate::palw_tb1_holder) fn probe(&self, action: Hash64) -> impl Fn(Point) -> bool + use<> {
         let (genesis, root) = (self.genesis, self.root.clone());
         let member = self.shared.as_ref().map(|s| s.member.clone());
+        let pending = self.shared.as_ref().and_then(|s| {
+            let pin = source::read(&root.path, s.policy, s.next()).ok()??;
+            if pin.0 != action {
+                return None;
+            }
+            let grant = misaka_input_reservations::shared::Membership::source_hold(genesis, s.policy, s.next(), pin).ok()?;
+            s.member.hold(&grant, true).ok()?;
+            Some(pin.1)
+        });
         move |point| {
             if root.verify().is_err() {
                 return true;
@@ -173,9 +187,10 @@ impl Debits {
                 }
             }
             host.busy(offset)
-                || member.as_ref().is_some_and(|m| {
-                    misaka_input_reservations::input_key(genesis, point).and_then(|key| m.resident_busy(key)).unwrap_or(true)
-                })
+                || pending != Some(point)
+                    && member.as_ref().is_some_and(|m| {
+                        misaka_input_reservations::input_key(genesis, point).and_then(|key| m.resident_busy(key)).unwrap_or(true)
+                    })
         }
     }
 
