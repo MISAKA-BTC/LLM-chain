@@ -24,8 +24,6 @@ mod bootstrap;
 mod config;
 mod eth;
 mod evm_deposit;
-#[cfg(feature = "evm-send")]
-mod evm_send;
 mod forward;
 #[cfg(test)]
 mod key_roles;
@@ -338,7 +336,7 @@ enum Command {
     /// Node operations.
     #[command(subcommand)]
     Node(NodeCmd),
-    /// EVM-lane operations: reads, the deposit lock / claim / refund, and sends (`--yes` to broadcast).
+    /// Read EVM state or manage native deposit locks. Use wallet falcon for authorized account calls.
     #[command(subcommand)]
     Evm(EvmCmd),
     /// PQ wallet operations (UTXO list / consolidate / send).
@@ -3106,56 +3104,6 @@ enum PalwCmd {
         #[arg(long)]
         json: bool,
     },
-    /// ADR-0089 Decision 5: buy a position FROM THE EVM — a signed call to the ModelWriter
-    /// (0x…F013) carrying `sendAction(buy)` with the BILI as the call's value; the fold applies it
-    /// after the block and the next chain block settles it. [needs --features evm-send]
-    #[cfg(feature = "evm-send")]
-    ModelEvmBuy {
-        #[command(flatten)]
-        key: EvmKeyArgs,
-        /// The line (128 hex; a class's own line has the class id).
-        #[arg(long)]
-        line: String,
-        /// BILI to pay, whole sompi (e.g. "5" or "0.25").
-        #[arg(long)]
-        msk: String,
-        #[arg(long, default_value_t = 0)]
-        min_positions: u64,
-        #[arg(long)]
-        gas_limit: Option<u64>,
-        #[arg(long)]
-        max_fee: Option<u128>,
-        #[arg(long)]
-        nonce: Option<u64>,
-        #[arg(long)]
-        yes: bool,
-        #[arg(long)]
-        wait: bool,
-    },
-    /// ADR-0089 Decision 5: sell positions FROM THE EVM — `sendAction(sell)` with no value; the
-    /// net BILI is credited to the signing account when the next chain block settles it.
-    #[cfg(feature = "evm-send")]
-    ModelEvmSell {
-        #[command(flatten)]
-        key: EvmKeyArgs,
-        #[arg(long)]
-        line: String,
-        #[arg(long)]
-        positions: u64,
-        /// The least BILI (whole sompi) the sell may net, else the fold refuses it.
-        #[arg(long, default_value = "0")]
-        min_msk: String,
-        #[arg(long)]
-        gas_limit: Option<u64>,
-        #[arg(long)]
-        max_fee: Option<u128>,
-        #[arg(long)]
-        nonce: Option<u64>,
-        #[arg(long)]
-        yes: bool,
-        #[arg(long)]
-        wait: bool,
-    },
     /// ADR-0089 Decision 7: the units an EVM account holds on a line, read through the position
     /// window (0x…F012) over the node's eth JSON-RPC.
     ModelEvmPosition {
@@ -3206,31 +3154,6 @@ enum PalwCmd {
     ModelPool {
         /// 128-hex class id (or 8+ hex of one)
         class: String,
-    },
-    /// Seed a line's market from the EVM with the call's value through the ModelWriter; settled in
-    /// the next chain block. Past ADR-0162's fence: optional depth, before the first trade only (the
-    /// writer reverts `SeedAfterTrade()` after it). Below it: toward the least seed
-    /// (`constants()`), a pledge until the total reaches it. Locked for good either way.
-    /// [needs --features evm-send]
-    #[cfg(feature = "evm-send")]
-    ModelEvmSeed {
-        #[command(flatten)]
-        key: EvmKeyArgs,
-        #[arg(long)]
-        line: String,
-        /// BILI to lock, whole sompi (e.g. "250000")
-        #[arg(long)]
-        msk: String,
-        #[arg(long)]
-        gas_limit: Option<u64>,
-        #[arg(long)]
-        max_fee: Option<u128>,
-        #[arg(long)]
-        nonce: Option<u64>,
-        #[arg(long)]
-        yes: bool,
-        #[arg(long)]
-        wait: bool,
     },
     /// Submit a signed native POSITION Transfer order.
     PositionTransfer {
@@ -4301,7 +4224,6 @@ enum EvmCmd {
         #[command(flatten)]
         key: KeyArgs,
     },
-    /// EVM transaction lifecycle (`misaka_getEvmTxStatus`).
     /// A read-only eth_call at latest (ADR-0089's doors answer any caller): --to <addr> --data <hex>.
     View {
         #[arg(long)]
@@ -4309,139 +4231,9 @@ enum EvmCmd {
         #[arg(long)]
         data: String,
     },
+    /// EVM transaction lifecycle (`misaka_getEvmTxStatus`).
     #[command(subcommand)]
     Tx(EvmTxCmd),
-    /// EVM HD wallet — create / import / address. [needs --features evm-send]
-    #[cfg(feature = "evm-send")]
-    #[command(subcommand)]
-    Wallet(EvmWalletCmd),
-    /// Sign + broadcast an EIP-1559 transfer (dry-run unless --yes). [needs --features evm-send]
-    #[cfg(feature = "evm-send")]
-    Send {
-        /// Recipient 0x address.
-        #[arg(long)]
-        to: String,
-        /// Amount in BILI (decimal; 1 BILI = 1e18 wei).
-        #[arg(long)]
-        amount: String,
-        /// Gas limit (default: eth_estimateGas).
-        #[arg(long)]
-        gas_limit: Option<u64>,
-        /// Max fee per gas, wei (default: eth_gasPrice).
-        #[arg(long)]
-        max_fee: Option<u128>,
-        /// Nonce (default: eth_getTransactionCount pending).
-        #[arg(long)]
-        nonce: Option<u64>,
-        /// Actually broadcast (otherwise a dry-run preview).
-        #[arg(long)]
-        yes: bool,
-        /// After broadcast, poll until accepted.
-        #[arg(long)]
-        wait: bool,
-        #[command(flatten)]
-        key: EvmKeyArgs,
-    },
-    /// Deploy a contract (raw init code; dry-run unless --yes). [needs --features evm-send]
-    #[cfg(feature = "evm-send")]
-    Deploy {
-        /// Init code as inline 0x hex (creation bytecode + ABI-encoded ctor args).
-        #[arg(long)]
-        bytecode: Option<String>,
-        /// Init code from a file (hex). Use this for large blobs.
-        #[arg(long)]
-        bytecode_file: Option<String>,
-        /// Value to endow, BILI (decimal; usually 0).
-        #[arg(long, default_value = "0")]
-        value: String,
-        #[arg(long)]
-        gas_limit: Option<u64>,
-        #[arg(long)]
-        max_fee: Option<u128>,
-        #[arg(long)]
-        nonce: Option<u64>,
-        #[arg(long)]
-        yes: bool,
-        #[arg(long)]
-        wait: bool,
-        #[command(flatten)]
-        key: EvmKeyArgs,
-    },
-    /// Call a contract with raw calldata (dry-run unless --yes). [needs --features evm-send]
-    #[cfg(feature = "evm-send")]
-    Call {
-        /// Contract 0x address.
-        #[arg(long)]
-        to: String,
-        /// Calldata as inline 0x hex (selector + ABI-encoded args).
-        #[arg(long)]
-        data: Option<String>,
-        /// Calldata from a file (hex).
-        #[arg(long)]
-        data_file: Option<String>,
-        /// Value to send, BILI (decimal; usually 0).
-        #[arg(long, default_value = "0")]
-        value: String,
-        #[arg(long)]
-        gas_limit: Option<u64>,
-        #[arg(long)]
-        max_fee: Option<u128>,
-        #[arg(long)]
-        nonce: Option<u64>,
-        #[arg(long)]
-        yes: bool,
-        #[arg(long)]
-        wait: bool,
-        #[command(flatten)]
-        key: EvmKeyArgs,
-    },
-}
-
-#[cfg(feature = "evm-send")]
-#[derive(Subcommand, Debug)]
-enum EvmWalletCmd {
-    /// Generate a new 24-word BIP-39 mnemonic to a 0600 file + print the address.
-    Create {
-        #[arg(long)]
-        out: String,
-    },
-    /// Import a mnemonic (read from stdin) to a 0600 file.
-    Import {
-        #[arg(long)]
-        out: String,
-    },
-    /// Print the EVM address for a key.
-    Address {
-        #[command(flatten)]
-        key: EvmKeyArgs,
-    },
-}
-
-/// EVM key-source flags (BIP-39 mnemonic file / raw secp key file / stdin). The
-/// secret is never a CLI value.
-#[cfg(feature = "evm-send")]
-#[derive(Args, Debug, Clone)]
-struct EvmKeyArgs {
-    /// Path to a BIP-39 mnemonic file (derives m/44'/60'/0'/0/0).
-    #[arg(long, env = "MISAKA_EVM_MNEMONIC_FILE")]
-    mnemonic_file: Option<String>,
-    /// Path to a hex 32-byte secp256k1 private key file.
-    #[arg(long, env = "MISAKA_EVM_KEY_FILE")]
-    key_file: Option<String>,
-    /// Read the mnemonic or hex key from stdin.
-    #[arg(long)]
-    key_stdin: bool,
-}
-
-#[cfg(feature = "evm-send")]
-impl EvmKeyArgs {
-    fn source(&self) -> evm_send::EvmKeySource {
-        evm_send::EvmKeySource {
-            mnemonic_file: self.mnemonic_file.clone(),
-            key_file: self.key_file.clone(),
-            key_stdin: self.key_stdin,
-        }
-    }
 }
 
 #[derive(Subcommand, Debug)]
@@ -5769,18 +5561,6 @@ async fn run_cli() -> std::process::ExitCode {
                 palw_model::positions(ctx, holder, source.as_ref(), json).await
             }
         }),
-        #[cfg(feature = "evm-send")]
-        Command::Palw(PalwCmd::ModelEvmBuy { key, line, msk, min_positions, gas_limit, max_fee, nonce, yes, wait }) => {
-            Box::pin(async move {
-                evm_send::model_evm_buy(&ctx, &key.source(), &line, &msk, min_positions, gas_limit, max_fee, nonce, yes, wait)
-            })
-        }
-        #[cfg(feature = "evm-send")]
-        Command::Palw(PalwCmd::ModelEvmSell { key, line, positions, min_msk, gas_limit, max_fee, nonce, yes, wait }) => {
-            Box::pin(async move {
-                evm_send::model_evm_sell(&ctx, &key.source(), &line, positions, &min_msk, gas_limit, max_fee, nonce, yes, wait)
-            })
-        }
         Command::Palw(PalwCmd::ModelEvmPosition { line, address }) => {
             Box::pin(async move { eth::model_evm_position(ctx, &line, &address) })
         }
@@ -5791,10 +5571,6 @@ async fn run_cli() -> std::process::ExitCode {
             Box::pin(async move { palw_activation_pool::sponsor(ctx, &key.source(), &class, &msk, yes).await })
         }
         Command::Palw(PalwCmd::ModelPool { class }) => Box::pin(async move { palw_activation_pool::pool(ctx, &class).await }),
-        #[cfg(feature = "evm-send")]
-        Command::Palw(PalwCmd::ModelEvmSeed { key, line, msk, gas_limit, max_fee, nonce, yes, wait }) => {
-            Box::pin(async move { evm_send::model_evm_seed(&ctx, &key.source(), &line, &msk, gas_limit, max_fee, nonce, yes, wait) })
-        }
         Command::Palw(PalwCmd::PositionTransfer { key, model, recipient, atoms, nonce, deadline, bond, yes }) => {
             let side = kaspa_consensus_core::palw_state_v2::moe3_order::Side::Transfer { recipient, atoms, nonce };
             Box::pin(async move { palw_position::trade(ctx, &key.source(), &model, bond.as_deref(), side, deadline, yes).await })
@@ -6072,43 +5848,6 @@ async fn run_cli() -> std::process::ExitCode {
                     forward::validator(ctx, &p.args)
                 }
                 None => Err(CliError::new(exit::CONFIG, "Unknown or retired DNS validator command")),
-            }
-        }),
-        #[cfg(feature = "evm-send")]
-        Command::Evm(EvmCmd::Wallet(EvmWalletCmd::Create { out })) => Box::pin(async move { evm_send::wallet_create(&ctx, &out) }),
-        #[cfg(feature = "evm-send")]
-        Command::Evm(EvmCmd::Wallet(EvmWalletCmd::Import { out })) => Box::pin(async move { evm_send::wallet_import(&ctx, &out) }),
-        #[cfg(feature = "evm-send")]
-        Command::Evm(EvmCmd::Wallet(EvmWalletCmd::Address { key })) => {
-            Box::pin(async move { evm_send::wallet_address(&ctx, &key.source()) })
-        }
-        #[cfg(feature = "evm-send")]
-        Command::Evm(EvmCmd::Send { to, amount, gas_limit, max_fee, nonce, yes, wait, key }) => Box::pin(async move {
-            {
-                match evm_send::parse_msk_to_wei(&amount) {
-                    Ok(wei) => evm_send::send(&ctx, &key.source(), &to, wei, gas_limit, max_fee, nonce, yes, wait),
-                    Err(e) => Err(e),
-                }
-            }
-        }),
-        #[cfg(feature = "evm-send")]
-        Command::Evm(EvmCmd::Deploy { bytecode, bytecode_file, value, gas_limit, max_fee, nonce, yes, wait, key }) => {
-            Box::pin(async move {
-                {
-                    match (evm_send::read_hex_blob(&bytecode, &bytecode_file), evm_send::parse_msk_to_wei(&value)) {
-                        (Ok(code), Ok(wei)) => evm_send::deploy(&ctx, &key.source(), code, wei, gas_limit, max_fee, nonce, yes, wait),
-                        (Err(e), _) | (_, Err(e)) => Err(e),
-                    }
-                }
-            })
-        }
-        #[cfg(feature = "evm-send")]
-        Command::Evm(EvmCmd::Call { to, data, data_file, value, gas_limit, max_fee, nonce, yes, wait, key }) => Box::pin(async move {
-            {
-                match (evm_send::read_hex_blob(&data, &data_file), evm_send::parse_msk_to_wei(&value)) {
-                    (Ok(cd), Ok(wei)) => evm_send::call(&ctx, &key.source(), &to, cd, wei, gas_limit, max_fee, nonce, yes, wait),
-                    (Err(e), _) | (_, Err(e)) => Err(e),
-                }
             }
         }),
         #[cfg(feature = "prea")]
@@ -6426,6 +6165,31 @@ mod cli_surface_tests {
         // The sibling forwarder is deliberately untouched: `validator` forwards to a binary this
         // tree actually builds, which is the difference SA-4 turns on.
         assert!(Cli::command().find_subcommand("validator").is_some());
+    }
+
+    #[test]
+    fn evm_features_preserve_history_without_reopening_eoa_signing() {
+        let cli = Cli::command();
+        for (group, retired) in [
+            ("evm", &["wallet", "send", "deploy", "call"][..]),
+            ("palw", &["model-evm-buy", "model-evm-sell", "model-evm-seed"][..]),
+        ] {
+            let cmd = cli.find_subcommand(group).unwrap();
+            for &name in retired {
+                assert!(cmd.find_subcommand(name).is_none(), "{group} {name}");
+                let err = Cli::try_parse_from(["misaka", group, name, "--help"]).err().unwrap();
+                assert_eq!(err.kind(), clap::error::ErrorKind::InvalidSubcommand);
+            }
+        }
+        let evm = cli.find_subcommand("evm").unwrap();
+        for name in ["balance", "nonce", "tx", "view", "deposit-lock", "claim", "refund"] {
+            assert!(evm.find_subcommand(name).is_some(), "{name}");
+        }
+        assert!(cli.find_subcommand("palw").unwrap().find_subcommand("model-evm-position").is_some());
+        #[cfg(unix)]
+        assert!(cli.find_subcommand("wallet").unwrap().find_subcommand("falcon").is_some());
+        #[cfg(feature = "prea")]
+        assert!(cli.find_subcommand("prea").unwrap().find_subcommand("sign-root").is_some());
     }
 
     #[test]
