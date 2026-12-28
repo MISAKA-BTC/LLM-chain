@@ -224,8 +224,7 @@ impl AssetRows {
         self.compare_writers(after, p, false)
     }
 
-    pub fn compare_writers(self, after: Self, p: AssetPoint, interference: bool) -> Option<Value> {
-        let (signer, order, candidates) = &self.scope;
+    pub fn compare_writers(mut self, mut after: Self, p: AssetPoint, interference: bool) -> Option<Value> {
         if self.scope != after.scope
             || self.profile != after.profile
             || self.root != p.before_root
@@ -242,6 +241,8 @@ impl AssetRows {
         {
             return None;
         }
+        let ordered = if interference { Vec::new() } else { self.resolve_writers(&mut after, p)? };
+        let (signer, order, candidates) = &self.scope;
         let credits = if self.shared.is_some() || after.shared.is_some() {
             None
         } else {
@@ -251,7 +252,12 @@ impl AssetRows {
         // Neither a shared payer interval nor a resting bid credit can be
         // attributed by comparing the target wallet in isolation.
         let mixed = credits.as_ref().is_some_and(cross::Credits::has_maker_credits);
-        let mut report = self.action.compare_writers(after.action, p.daa, p.transaction, candidates, interference || overlap || mixed)?;
+        let mut report = self.action.compare_writers(
+            after.action, p.daa, p.transaction, candidates, interference || overlap || mixed, !ordered.is_empty(),
+        )?;
+        if !ordered.is_empty() {
+            report["nonceUse"]["orderedWriters"] = Value::Array(ordered);
+        }
         // Positive nonce evidence is necessary, never sufficient. In particular
         // a duplicate candidate cannot inherit another packet's effect.
         report["assetEffect"] = Value::Null;

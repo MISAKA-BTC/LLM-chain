@@ -8,7 +8,7 @@ use kaspa_consensus_core::{
     palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1,
     pq_accounts::{
         LaunchRules,
-        wallet::{Authority, NATIVE_VIEW, Snapshot, VIEW},
+        wallet::{Authority, Freeze, NATIVE_VIEW, Snapshot, VIEW},
     },
     tx::Transaction,
 };
@@ -97,6 +97,17 @@ pub struct Emergency {
     recovery: Option<PathBuf>,
 }
 
+// A freeze is an immutable insertion. On a branch where it is new the
+// selected parent and clock must be the ones authorizing that insertion.
+fn check_freeze_transition(prior: Option<Freeze>, current: Option<Freeze>, parent: Hash64, daa: u64) -> CliResult {
+    match (prior, current) {
+        (Some(old), Some(new)) if old == new => Ok(()),
+        (None, Some(new)) if new.signed_parent == parent && new.boundary > daa => Ok(()),
+        (None, None) => Ok(()),
+        _ => Err(error("selected account lost, replaced or misdated a freeze decision")),
+    }
+}
+
 impl Emergency {
     pub(super) async fn inspect(&self, review: &Review<'_>) -> CliResult {
         if self.owner != review.owner || review.view.parent_daa < review.launch.activation_daa {
@@ -109,7 +120,13 @@ impl Emergency {
                 let payload = paid_hex64::read(path, 16 + 64 * (1 + 29_792)).map_err(error)?;
                 let observed = review.detail(&latest, review.pinned).await?;
                 let prior = kaspa_consensus_core::pq_accounts::wallet::Freeze::read(registry, &review.launch).map_err(error)?;
-                let installed = observed.and_then(|row| row.freeze).or(prior);
+                let installed = match observed {
+                    Some(row) => {
+                        check_freeze_transition(prior, row.freeze, review.view.parent, review.daa)?;
+                        row.freeze
+                    }
+                    None => prior,
+                };
                 let (boundary, votes) = payload.strip_prefix(b"LMCFRZ01").and_then(|raw| raw.split_first_chunk::<8>())
                     .ok_or_else(|| error("expected a complete LMCFRZ01 freeze certificate"))?;
                 let boundary = u64::from_be_bytes(*boundary);
@@ -335,10 +352,8 @@ impl Review<'_> {
             && self.window.sample.virtual_generation().is_some();
         let parent_freeze = kaspa_consensus_core::pq_accounts::wallet::Freeze::read(registry, &self.launch).map_err(error)?;
         let detail = self.detail(&latest, self.pinned).await?;
-        if let (Some(prior), Some(post)) = (parent_freeze, detail.as_ref())
-            && post.freeze != Some(prior)
-        {
-            return Err(error("selected account lost or replaced a committed freeze decision"));
+        if let Some(post) = detail.as_ref() {
+            check_freeze_transition(parent_freeze, post.freeze, self.view.parent, self.daa)?;
         }
         let status = json!({
             "assetDetail":detail.as_ref().map(|row| row.display()),
@@ -476,7 +491,10 @@ impl Review<'_> {
         }
         let terms = (authority.account, faster_hex::hex_string(&payload), payer, point, &input.output,
             input.accepting_daa, input.approved_fee_cap(), quote.fee_sompi);
-        let ledger = outbox::Outbox::open(self, outbox::Kind::Carrier(expected), sequence, terms, None, resume, None).await?;
+        let carrier = outbox::CarrierReview::new(authority.account, &input)?;
+        let ledger = outbox::Outbox::open(
+            self, outbox::Kind::Carrier(expected), sequence, terms, None, resume, None, Some(carrier),
+        ).await?;
         eprintln!("account operation {}", ledger.slot());
         ledger.reserve_input(point, resume)?;
         ledger.check_input(self, point).await?;
@@ -531,5 +549,23 @@ impl Review<'_> {
             "operation":ledger.slot(),"submission":ledger.delivery(binding)?
         }));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_freeze_requires_its_signed_parent_and_future_boundary_but_committed_freeze_survives() {
+        let h = Hash64::from_u64_word;
+        let freeze = Freeze { signed_parent:h(1), decision:h(2), roster_generation:3, boundary:9_007_199_254_740_993 };
+        let signed = Some(freeze);
+        assert!(check_freeze_transition(None,signed,h(1),freeze.boundary - 1).is_ok());
+        assert!(check_freeze_transition(None,signed,h(3),freeze.boundary - 1).is_err());
+        assert!(check_freeze_transition(None,signed,h(1),freeze.boundary).is_err());
+        assert!(check_freeze_transition(signed,signed,h(3),freeze.boundary).is_ok());
+        assert!(check_freeze_transition(signed,None,h(3),freeze.boundary).is_err());
+        assert!(check_freeze_transition(signed,Some(Freeze { decision:h(4), ..freeze }),h(3),freeze.boundary).is_err());
     }
 }

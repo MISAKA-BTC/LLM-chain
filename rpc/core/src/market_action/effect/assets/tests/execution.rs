@@ -209,20 +209,26 @@ fn reopened_local_application_keeps_rejected_orders_in_the_observation() {
             reopen(&mut a, blocks);
         }
         b.foreign = a.foreign.clone();
-        a.compare(b, point()).unwrap()
+        a.compare(b, point())
     };
-    for nonce in [4, 7, u64::MAX] {
-        let doc = run(nonce, &[6, 50, 9], 9);
+    // Even nonce 6 cannot be consumed by a priority cancellation before
+    // the approval at nonce 5. Keep its original location in the evidence.
+    for nonce in [4, 6, 7, u64::MAX] {
+        let doc = run(nonce, &[6, 50, 9], 9).unwrap();
         assert_eq!(doc["assetEffect"]["effectiveAtoms"], "9");
         assert_eq!(doc["assetEffect"]["allowanceBeforeAtoms"], "20");
         assert_eq!(doc["assetEffect"]["allowanceAfterAtoms"], "11");
-        assert_eq!(doc["nonceUse"]["writers"].as_array().unwrap().len(), 3);
+        assert_eq!(doc["nonceUse"]["writers"].as_array().unwrap().len(), 2);
+        let trace = doc["nonceUse"]["orderedWriters"].as_array().unwrap();
+        assert_eq!(trace.len(), 3);
+        assert_eq!(trace[0], json!({"transaction":h(52),"nonce":nonce.to_string(),"source":h(9),
+            "sourceIndex":5,"rank":2,"priorityCancel":true,"applied":false}));
     }
-    assert!(run(4, &[6, 9, 50], 9)["assetEffect"].is_null());
-    assert!(run(4, &[6, 50, 9], 10)["assetEffect"].is_null());
-    assert!(run(5, &[6, 50, 9], 9)["assetEffect"].is_null());
-    assert!(run(6, &[6, 50, 9], 9)["assetEffect"].is_null());
-    assert!(run(4, &[], 9)["assetEffect"].is_null());
+    // The transfer preceding its only possible approval contradicts the interval.
+    assert!(run(4, &[6, 9, 50], 9).is_none());
+    assert!(run(4, &[6, 50, 9], 10).unwrap()["assetEffect"].is_null());
+    assert!(run(5, &[6, 50, 9], 9).unwrap()["assetEffect"].is_null());
+    assert!(run(4, &[], 9).unwrap()["assetEffect"].is_null());
 }
 
 #[test]
@@ -242,17 +248,17 @@ fn reopened_maker_credit_survives_only_a_provably_unused_foreign_nonce() {
         // Projection needs the previous bid even with another rejected ask.
         let keys = cross::maker_keys(&b.foreign.positions.orders(), &b.book, point().accepting).unwrap();
         assert_eq!(keys, std::collections::BTreeSet::from([h(5)]));
-        effect((a, b))
+        a.compare(b, point())
     };
     for n in [5, 7] {
-        assert_eq!(run(n, 1, 7, &[6, 50, 9])["effectiveAtoms"], "9");
+        assert_eq!(run(n, 1, 7, &[6, 50, 9]).unwrap()["assetEffect"]["effectiveAtoms"], "9");
     }
-    assert!(run(6, 1, 7, &[6, 50, 9]).is_null());
-    assert!(run(5, 3, 7, &[6, 50, 9]).is_null());
-    assert!(run(5, 1, 8, &[6, 50, 9]).is_null());
-    assert!(run(5, 1, 5, &[6, 50, 9]).is_null());
-    assert!(run(5, 1, 7, &[6, 9, 50]).is_null());
-    assert!(run(5, 1, 7, &[]).is_null());
+    assert!(run(6, 1, 7, &[6, 50, 9]).unwrap()["assetEffect"].is_null());
+    assert!(run(5, 3, 7, &[6, 50, 9]).is_none());
+    assert!(run(5, 1, 8, &[6, 50, 9]).is_none());
+    assert!(run(5, 1, 5, &[6, 50, 9]).is_none());
+    assert!(run(5, 1, 7, &[6, 9, 50]).unwrap()["assetEffect"].is_null());
+    assert!(run(5, 1, 7, &[]).unwrap()["assetEffect"].is_null());
 }
 
 #[test]
@@ -268,5 +274,43 @@ fn rejected_cancel_cannot_hide_a_resting_or_new_bid_credit() {
         let doc = a.compare(b, point()).unwrap();
         assert_eq!(doc["assetEffect"]["effectiveAtoms"], "9");
         assert!(doc["assetEffect"]["refundSompi"].is_null());
+    }
+}
+
+#[test]
+fn skipped_ask_and_priority_cancel_keep_the_exact_maker_credit_and_original_slots() {
+    for damaged in [false, true] {
+        let (mut a, mut b) = scheduled_cross(h(9), 3, false);
+        for row in [&mut a, &mut b] {
+            let cancel = order(Side::Cancel { target: h(5), period: CONTINUOUS, nonce: 6 });
+            row.scope.2.insert(h(1), cancel);
+            row.foreign.record_position(h(1), cancel, Some(h(3)), h(9), 5);
+            let rejected = limit(false, CONTINUOUS, 5);
+            row.foreign.observe(row.scope.1, h(3), h(42), rejected, h(30));
+            row.foreign.record_position(h(42), rejected, Some(h(30)), h(9), 2);
+            row.book.0.insert(h(42), json!({"status":"not-found"}));
+            if damaged {
+                // A second location of a rejected ask must not disappear
+                // by removing that ask from the applied orders.
+                row.foreign.observe_position(h(42), h(9), 6);
+            }
+            reopen(row, &[6, 9]);
+        }
+        let report = a.compare(b, point());
+        if damaged {
+            assert!(report.is_none());
+            continue;
+        }
+        let doc = report.unwrap();
+        assert_eq!(doc["assetEffect"]["effectiveAtoms"], "9");
+        assert!(doc["assetEffect"]["refundSompi"].is_null());
+        assert!(doc.get("interferingWriter").is_none());
+        let trace = doc["nonceUse"]["orderedWriters"].as_array().unwrap();
+        assert_eq!(trace.len(), 3);
+        for (row, (tx, index, used)) in trace.iter().zip([(1, 5, false), (5, 1, true), (7, 4, true)]) {
+            assert_eq!(row["transaction"], json!(h(tx)));
+            assert_eq!(row["sourceIndex"], index);
+            assert_eq!(row["applied"], used);
+        }
     }
 }

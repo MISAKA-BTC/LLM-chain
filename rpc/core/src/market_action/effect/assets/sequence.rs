@@ -3,6 +3,7 @@
 //! index order, the selected parent precedes all other bodies, and fold_orders
 //! does not reorder POSITION transfers/approvals relative to one another.
 use super::*;
+mod consumed;
 use crate::market_action::sources::{CheckedOrder, Locations};
 use kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::CONTINUOUS;
 use std::collections::BTreeSet;
@@ -42,7 +43,6 @@ impl ForeignWriters {
         Ok(())
     }
 
-
     /// Record accepted slots (all possible occurrences for legacy bodies), including local
     /// candidates. A second occurrence cannot establish a unique body slot.
     pub fn record_position(&mut self, id: Hash64, order: Order, payer: Option<Hash64>, source: Hash64, index: usize) {
@@ -67,6 +67,10 @@ impl ForeignWriters {
 }
 
 impl Packet {
+    fn priority_cancel(&self, listing: bool) -> bool {
+        listing && matches!(self.order.side, Side::Cancel { period: CONTINUOUS, .. })
+    }
+
     // The two packets have distinct payers. Two credits may share a wallet.
     // Do not fund a debit from an unordered credit or pick an allowance value
     // from an unordered approval and delegated transfer.
@@ -114,6 +118,12 @@ impl Positions {
         })
     }
 
+    pub(super) fn matches_slots(&self, slots: &BTreeMap<Hash64, Option<(Hash64, usize)>>) -> bool {
+        self.packets.len() == slots.len() && self.packets.iter().all(|(id, p)| {
+            slots.get(id) == Some(&Some((p.source, p.index as usize)))
+        })
+    }
+
     // The body scan and the fill reader must describe exactly the same
     // sells. A foreign nonce cannot supply a missing maker or its price.
     pub(super) fn matches_sources(
@@ -122,14 +132,11 @@ impl Positions {
         sales: &BTreeMap<Hash64, (Hash64, Order)>,
         slots: &BTreeMap<Hash64, Option<(Hash64, usize)>>,
     ) -> bool {
-        if self.packets.len() != slots.len() {
+        if !self.matches_slots(slots) {
             return false;
         }
         let mut count = 0;
         for (id, p) in &self.packets {
-            if slots.get(id) != Some(&Some((p.source, p.index as usize))) {
-                return false;
-            }
             if p.payer != signer && matches!(p.order.side, Side::Limit { period: CONTINUOUS, buy: false, .. }) {
                 if p.order.bond.is_some() || sales.get(id) != Some(&(p.payer, p.order)) {
                     return false;
@@ -143,7 +150,7 @@ impl Positions {
     fn complete(&self, signer: Hash64, target: Order, local: &BTreeMap<Hash64, Order>) -> bool {
         matches!(target.side, Side::Transfer { .. } | Side::TransferFrom { .. } | Side::Approve { .. })
             && !self.unavailable
-            && (self.packets.len() > local.len() || self.has_ask())
+            && (self.packets.len() > local.len() || self.has_ask() || self.verified.is_some())
             && self.packets.len() <= MAX_TRANSFERS
             && local.iter().all(|(id, order)| self.packets.get(id).is_some_and(|p| p.payer == signer && p.order == *order))
             && self.packets.iter().all(|(id, p)| {
@@ -221,7 +228,7 @@ impl Positions {
     fn schedule(&self, parent: Hash64, listing: bool, trades: &cross::Execution) -> Option<Vec<(Hash64, Packet)>> {
         // venue::ordered lifts continuous cancellations ahead of all other
         // actions while retaining the original order within each phase.
-        let phase = |p: &Packet| !(listing && matches!(p.order.side, Side::Cancel { period: CONTINUOUS, .. }));
+        let phase = |p: &Packet| !p.priority_cancel(listing);
         let group = |p: &Packet| (phase(p), p.source);
         let mut rows: Vec<_> = self.packets.iter().map(|(&id, &p)| (id, p)).collect();
         let mut sources = BTreeMap::new();

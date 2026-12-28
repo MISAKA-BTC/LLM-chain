@@ -1,5 +1,7 @@
 //! One original per genesis, full owner and operation sequence. The parent,
 //! transport, candidate bytes and deadline bind the review, not the slot.
+mod carrier;
+pub(super) use carrier::CarrierReview;
 mod receipt;
 pub use receipt::Receipt;
 use super::*;
@@ -51,6 +53,8 @@ struct Intent {
     slot_hold: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     call_review: Option<CallReview>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    carrier_review: Option<CarrierReview>,
     slot: Hash64,
     kind: Kind,
     evm_endpoint: bool,
@@ -193,7 +197,7 @@ impl Outbox {
 
     pub(super) async fn open(
         review: &account::Review<'_>, kind: Kind, sequence: impl Serialize, terms: impl Serialize, evm: Option<&str>, resumed: bool,
-        call_review: Option<CallReview>,
+        call_review: Option<CallReview>, carrier_review: Option<CarrierReview>,
     ) -> Result<Self, CliError> {
         let params = &review.node.params;
         let owner = review.owner;
@@ -201,11 +205,14 @@ impl Outbox {
         let (root, slot) = Self::location(genesis, owner, sequence)?;
         let endpoint = review.node.client.url().ok_or_else(|| error("missing account endpoint"))?;
         let mut intent = Intent {
-            slot_hold:Some(1), call_review, slot, kind, evm_endpoint: evm.is_some(), committed_root: review.view.committed_root,
+            slot_hold:Some(1), call_review, carrier_review, slot, kind, evm_endpoint: evm.is_some(), committed_root: review.view.committed_root,
             genesis, owner, terms: digest(&terms)?, endpoint: digest(&(endpoint, evm))?,
             profile: digest(&(params.net.to_string(), params.consensus_params_id(), params.consensus_schedule_id()))?,
             selected: review.pinned, parent: review.view.parent, root: review.view.state_root, daa: review.daa,
         };
+        if serde_json::to_vec(&intent).map_err(error)?.len() > 4096 {
+            return Err(error("account review exceeds journal limit"));
+        }
         let directory = root.join(slot.to_string());
         let path = directory.join("review.json");
         let journal = if resumed {
@@ -224,6 +231,9 @@ impl Outbox {
             intent.slot_hold = prior.slot_hold;
             if prior.call_review.is_none() {
                 intent.call_review = None;
+            }
+            if prior.carrier_review.is_none() {
+                intent.carrier_review = None;
             }
             intent.selected = prior.selected;
             intent.parent = original.parent;
@@ -357,10 +367,25 @@ impl Outbox {
         status(&self.directory, binding)
     }
 
+    pub(super) async fn check_call_history(
+        &self, review: &account::Review<'_>, raw: &[u8], binding: Hash64,
+    ) -> CliResult {
+        if self.intent.kind != Kind::Call || !self.intent.evm_endpoint || self.delivery(binding)? != "signed-not-dispatched" {
+            return Err(error("missing unused Falcon delivery grant; inspect the original receipt"));
+        }
+        receipt::check_call_history(review.node, raw).await
+    }
+
     pub(super) fn dispatch(&self, binding: Hash64, review: &account::Review<'_>) -> CliResult {
         let guard = File::open(&self.directory).map_err(error)?;
         misaka_input_reservations::shared::lock_payment_writer(&guard).map_err(|_| error("account dispatch busy"))?;
         self.require_completed(binding)?;
+        if self.intent.kind == Kind::Call {
+            if !self.intent.evm_endpoint {
+                return Err(error("signed export has no Falcon dispatch endpoint"));
+            }
+            receipt::check_saved_history(&self.directory, binding, self.intent.endpoint)?;
+        }
         self.intent.hold(false)?;
         claim(&self.directory, binding)?;
         write_new_json(&self.directory.join("attempt.json"), &Attempt {
@@ -414,12 +439,13 @@ mod tests {
         let dir = tmp.path().join("account");
         let h = Hash64::from_u64_word;
         let intent = Intent {
-            slot_hold:None, call_review:None, slot:h(1), kind:Kind::Call, evm_endpoint:true, committed_root:h(2), genesis:h(3),
+            slot_hold:None, call_review:None, carrier_review:None, slot:h(1), kind:Kind::Call, evm_endpoint:true, committed_root:h(2), genesis:h(3),
             owner:h(4), terms:h(5), endpoint:h(6), profile:h(7), selected:h(8), parent:h(9), root:h(10), daa:11,
         };
         let (owner,key)=intent.hold_ids().unwrap();
         assert!(serde_json::to_value(&intent).unwrap().get("slot_hold").is_none());
-        let mut other=Intent {slot_hold:Some(1), ..intent};
+        assert!(serde_json::to_value(&intent).unwrap().get("carrier_review").is_none());
+        let mut other=Intent {slot_hold:Some(1), carrier_review:None, ..intent};
         assert_eq!(other.hold_ids().unwrap().1,key);
         other.endpoint=h(90);
         assert_ne!(other.hold_ids().unwrap().0,owner);
@@ -484,7 +510,7 @@ mod tests {
         let directory = temp.path().join("account");
         let h = Hash64::from_u64_word;
         let intent = Intent {
-            slot_hold:Some(1), call_review:None, slot:h(1), kind:Kind::Call, evm_endpoint:true, committed_root:h(2), genesis:h(3),
+            slot_hold:Some(1), call_review:None, carrier_review:None, slot:h(1), kind:Kind::Call, evm_endpoint:true, committed_root:h(2), genesis:h(3),
             owner:h(4), terms:h(5), endpoint:h(6), profile:h(7), selected:h(8), parent:h(9), root:h(10), daa:11,
         };
         let journal = Journal::open(&directory, digest(&intent).unwrap()).unwrap();

@@ -546,6 +546,13 @@ pub(super) async fn observe(
         {
             continue;
         }
+        if checkpoint.is_some() {
+            let ordered = kaspa_rpc_core::market_action::ActionCheckpoint::export_ordered(&node.params, r.payer, tx, &result)
+                .map_err(error)?;
+            if let Some(raw) = ordered {
+                result["orderedActionCheckpoint"] = json!(raw);
+            }
+        }
         result["actionCheckpoint"] = json!(checkpoint);
         return Ok((result, next, acceptance));
     }

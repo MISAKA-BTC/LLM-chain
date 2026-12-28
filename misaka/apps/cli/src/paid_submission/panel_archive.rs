@@ -28,7 +28,6 @@ use misaka_palw_remote::tb1_exposure::exec_input::opening_journal::provider_arch
     transport::{ArchiveSession, SignedArchiveMessage},
 };
 use std::{
-    fs::File,
     future::Future,
     io,
     net::{SocketAddr, TcpListener, TcpStream},
@@ -63,11 +62,30 @@ async fn selection(
     slot: u64,
     claim: Hash64,
     original: Hash64,
+    signed: Option<&[Transaction]>,
 ) -> Result<SelectedArchive, CliError> {
     if node.params.genesis.hash != genesis {
         return Err(error("archive belongs to another genesis"));
     }
+    let session = node.client.read_session();
+    let before = misaka_palw_sdk::resident_job::live_publication(&node.client, &node.params, tip).await.map_err(error)?;
     let (view, header) = selected_carriage(node, tip).await?;
+    let check_publication = || async {
+        let current = worker_sink(node).await?;
+        let after = misaka_palw_sdk::resident_job::live_publication(&node.client, &node.params, current).await.map_err(error)?;
+        // A descendant can advance while reading both bodies. Keep checking
+        // the selected carriage and its original deadline. A new publication
+        // at exactly the same tip cannot inherit the old review.
+        super::selected_carriage_header(node, tip, view.parent, view.committed_root).await?;
+        if before.import_epoch() != after.import_epoch()
+            || before.selected_daa().is_some_and(|daa| daa != header.daa_score)
+            || (current == tip && before != after)
+            || !node.client.same_read_session(&session)
+        {
+            return Err(error("archive publication changed during selected Original review"));
+        }
+        Ok(())
+    };
     let (receipt, _) = view
         .state
         .read_certified_exec(view.parent, close)
@@ -78,16 +96,16 @@ async fn selection(
         .map_err(error)?
         .ok_or_else(|| error("archive has no qualified PANEL round"))?;
     let panel = rounds.panel();
+    if view.state.qf1_original_receipt(claim).map(|(block, _)| block) != Some(original)
+        || !view.state.qf1_panel_intake_slot_matches(close, slot, claim, original)
+    {
+        return Err(error("archive differs from the selected PANEL Original"));
+    }
     if header.blue_score >= panel.close_blue_score || header.daa_score >= panel.release_from_daa {
+        check_publication().await?;
         return Err(super::expired_mining_window("panel_archive", serde_json::json!({
             "close":close, "slot":slot, "claim":claim, "original":original
         }), &header, view.parent, Some(panel.close_blue_score), Some(panel.release_from_daa)));
-    }
-    if !view
-        .state
-        .qf1_panel_intake_slot_matches(close, slot, claim, original)
-    {
-        return Err(error("archive differs from the selected PANEL Original"));
     }
     // Both block hashes are fixed by this view. Overlap the independent
     // reads when the node has to supply their authenticated bodies.
@@ -95,6 +113,9 @@ async fn selection(
         qf1_source_body(node, &view.state, close),
         qf1_source_body(node, &view.state, original),
     ).await?;
+    if let Some(group) = signed {
+        check_original(group, &original_body.transactions, close, slot, claim)?;
+    }
     let (_, registration, _) =
         ExecCloseCarrier::read_accepted_registration(&close_body, &receipt, slot)
             .map_err(|e| error(format!("archive registration is unavailable: {e:?}")))?;
@@ -103,6 +124,7 @@ async fn selection(
     let work = HistoryWork::from_original(chain, &view.state, claim, &original_body, &close_body)
         .map_err(error)?
         .ok_or_else(|| error("archive Original no longer has a live material duty"))?;
+    check_publication().await?;
     Ok(SelectedArchive {
         chain: Hash64::from_bytes(chain),
         work,
@@ -137,15 +159,39 @@ impl DeliveryProof {
     }
 }
 
+fn check_original(
+    group: &[Transaction], body: &[Transaction], close: Hash64, slot: u64, claim: Hash64,
+) -> CliResult {
+    let reference = Moe2AwardReference::from_transactions(group).map_err(|why| error(why.reason()))?;
+    if (reference.close, reference.slot, reference.claim) != (close, slot, claim)
+        || group.iter().filter(|tx| tx.payload.starts_with(kaspa_consensus_core::palw_tb1::qf1_original_carrier::TAG)).count() != 1
+        || !super::contains_signed_group(body, group)
+        || Moe2AwardReference::from_transactions(body).ok() != Some(reference)
+    {
+        return Err(error("PANEL archive differs from the signed Original or selected group"));
+    }
+    Ok(())
+}
+
+fn archive_original(path: &Path, expected_digest: &str) -> Result<SignedStage, CliError> {
+    let bytes = super::signing_journal::read_bytes(path, 64 << 20)?
+        .ok_or_else(|| error("missing archive Original"))?;
+    if super::follow_on::sha(&bytes) != expected_digest {
+        return Err(error("archive Original changed after the delivery was queued"));
+    }
+    serde_json::from_slice(&bytes).map_err(error)
+}
+
 pub(super) async fn upload(
     ctx: &Ctx,
     address: SocketAddr,
     mine_request: &Path,
     output: &Path,
+    expected_digest: &str,
     checkpoint: Option<PaidCheckpointPin>,
     prior: Option<&DeliveryProof>,
 ) -> Result<DeliveryProof, CliError> {
-    let stage: SignedStage = serde_json::from_reader(File::open(output).map_err(error)?).map_err(error)?;
+    let stage = archive_original(output, expected_digest)?;
     let mut node = wallet::connect(ctx).await?;
     check_paid_profile(&node).await?;
     let checkpoint = match checkpoint {
@@ -176,6 +222,7 @@ pub(super) async fn upload(
         job.slot,
         job.claim,
         original,
+        Some(&native),
     )
     .await?;
     let auth = MinerAuthorization::load(mine_request).map_err(error)?;
@@ -194,6 +241,7 @@ pub(super) async fn upload(
     let chain = chosen.chain;
     let provider_key = chosen.provider_key;
     let owner_key = chosen.owner_key;
+    let work = (chosen.work.original_block, chosen.work.job, chosen.work.roots, chosen.work.counts);
     let local = directory.clone();
     let manifest = tokio::task::spawn_blocking(move || ProviderArchiveV1::from_local(
         &local, stage.genesis, job.close, job.slot, job.claim, &chosen.work,
@@ -204,7 +252,32 @@ pub(super) async fn upload(
         saved.check(chain, &manifest, &provider_key).map_err(error)?;
     }
     let signer = Arc::new(signer);
+    // Hashing local material, retry waits and the transfer itself can each
+    // outlive a selection. Check before the first transfer and after each one.
+    let mut completed = None;
     loop {
+        let tip = match worker_sink(&node).await {
+            Ok(tip) => tip,
+            Err(why) if why.code == crate::exit::CONNECTION => {
+                node = super::selected_replay::reconnect_follower(ctx, &node).await?;
+                worker_sink(&node).await?
+            }
+            Err(why) => return Err(why),
+        };
+        if let Some(anchor) = checkpoint { anchor.check(&node).await?; }
+        let current = selection(&node, tip, manifest.genesis, manifest.close, manifest.slot,
+                                manifest.claim, manifest.original_block, Some(&native)).await?;
+        manifest.check_sizes(&current.work).map_err(error)?;
+        if current.chain != chain || current.provider_key != provider_key || current.owner_key != owner_key
+            || (current.work.original_block, current.work.job, current.work.roots, current.work.counts) != work
+        {
+            return Err(error("archive delivery differs from original selected authority"));
+        }
+        if let Some((nonce, frame)) = completed {
+            let proof = DeliveryProof { archive: manifest.commitment(), chain, nonce, frame };
+            proof.check(chain, &manifest, &current.provider_key).map_err(error)?;
+            return Ok(proof);
+        }
         let local = directory.clone();
         let provider = provider_key.clone();
         let archive = manifest.clone();
@@ -232,7 +305,7 @@ pub(super) async fn upload(
         })
         .await
         .map_err(error)?;
-        let completed = match transfer {
+        completed = match transfer {
             Err(why) if retryable_transport(&why) => {
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 None
@@ -240,25 +313,6 @@ pub(super) async fn upload(
             Err(why) => return Err(error(why)),
             Ok(proof) => Some(proof),
         };
-        let tip = match worker_sink(&node).await {
-            Ok(tip) => tip,
-            Err(why) if why.code == crate::exit::CONNECTION => {
-                node = super::selected_replay::reconnect_follower(ctx, &node).await?;
-                worker_sink(&node).await?
-            }
-            Err(why) => return Err(why),
-        };
-        if let Some(anchor) = checkpoint { anchor.check(&node).await?; }
-        let current = selection(&node, tip, manifest.genesis, manifest.close, manifest.slot,
-                                manifest.claim, manifest.original_block).await?;
-        if current.chain != chain || current.provider_key != provider_key || current.owner_key != owner_key {
-            return Err(error("archive delivery differs from original selected authority"));
-        }
-        if let Some((nonce, frame)) = completed {
-            let proof = DeliveryProof { archive: manifest.commitment(), chain, nonce, frame };
-            proof.check(chain, &manifest, &current.provider_key).map_err(error)?;
-            return Ok(proof);
-        }
     }
 }
 
@@ -339,6 +393,7 @@ pub(crate) async fn serve(
                                 manifest.slot,
                                 manifest.claim,
                                 manifest.original_block,
+                                None,
                             )
                             .await
                         })
@@ -447,6 +502,49 @@ mod tests {
         future::{Future, pending, poll_fn, ready},
         task::{Context, Poll, Waker},
     };
+
+    #[test]
+    fn archive_requires_the_original_group_after_provider_wait_or_reselection() {
+        use super::{Hash64, Moe2AwardReference, check_original};
+        use crate::paid_submission::unsigned_committee_carrier;
+        use kaspa_consensus_core::palw_tb1::qf1_original_carrier::TAG;
+
+        let h = Hash64::from_u64_word;
+        let job = Moe2AwardReference { claim:h(1), attempt:[2;32], close:h(3), slot:4, reservation:h(5) };
+        let group = [
+            unsigned_committee_carrier(TAG.to_vec(), None),
+            unsigned_committee_carrier(job.encode().to_vec(), None),
+        ];
+        let verify = |body: &[_]| check_original(&group, body, job.close, job.slot, job.claim);
+        verify(&group).unwrap();
+        assert!(verify(&group[1..]).is_err());
+        let mut replaced = group.clone();
+        replaced[0] = unsigned_committee_carrier([TAG.as_slice(), &[1]].concat(), None);
+        assert!(verify(&replaced).is_err());
+        replaced = group.clone();
+        replaced[1] = unsigned_committee_carrier(Moe2AwardReference { reservation:h(6), ..job }.encode().to_vec(), None);
+        assert!(verify(&replaced).is_err());
+        assert!(check_original(&group, &group, job.close, job.slot + 1, job.claim).is_err());
+        assert!(check_original(&group, &group, job.close, job.slot, h(7)).is_err());
+        verify(&group).unwrap();
+    }
+
+    #[test]
+    fn archive_reads_the_digest_bound_stage_once_and_rejects_replacement() {
+        use super::{Hash64, archive_original};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("original.json");
+        let h = Hash64::from_u64_word;
+        let original = |parent| serde_json::to_vec(&serde_json::json!({
+            "genesis":h(1),"pinned_block":h(2),"source_parent":h(parent),"transactions":[]
+        })).unwrap();
+        let digest = crate::paid_submission::follow_on::sha(&original(3));
+        assert!(archive_original(&path, &digest).is_err());
+        std::fs::write(&path, original(3)).unwrap();
+        assert_eq!(archive_original(&path, &digest).unwrap().source_parent, h(3));
+        std::fs::write(&path, original(4)).unwrap();
+        assert!(archive_original(&path, &digest).is_err());
+    }
 
     #[test]
     fn archived_ack_must_be_complete_and_bound_to_the_original_and_provider() {

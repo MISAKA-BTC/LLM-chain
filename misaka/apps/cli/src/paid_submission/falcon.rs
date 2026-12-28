@@ -349,7 +349,7 @@ impl Command {
                 let fee = review.registration_fee(&funding, resume).await?;
                 check().await?;
                 let sequence = ("falcon-possession", account.generation, prior.map(|b| b.generation));
-                let ledger = outbox::Outbox::open(&review, outbox::Kind::Possession, sequence, (&keys, &approval, expires, selected.account, fee), None, resume, None).await?;
+                let ledger = outbox::Outbox::open(&review, outbox::Kind::Possession, sequence, (&keys, &approval, expires, selected.account, fee), None, resume, None, None).await?;
                 let payload = ledger.retain(|| {
                     reg.command(key.as_ref().ok_or_else(|| error("missing Falcon key"))?, &keys, &approval)
                         .ok_or_else(|| error("management approval or possession failed"))
@@ -478,11 +478,11 @@ impl Command {
                 });
                 let ledger = if let Some(row) = &recipient {
                     outbox::Outbox::open(
-                        &review, outbox::Kind::Call, sequence, (terms, row.owner, row.account), endpoint, resume, call_review,
+                        &review, outbox::Kind::Call, sequence, (terms, row.owner, row.account), endpoint, resume, call_review, None,
                     ).await?
                 } else {
                     // Preserve the exact review digest for pre-existing raw calls.
-                    outbox::Outbox::open(&review, outbox::Kind::Call, sequence, terms, endpoint, resume, call_review).await?
+                    outbox::Outbox::open(&review, outbox::Kind::Call, sequence, terms, endpoint, resume, call_review, None).await?
                 };
                 eprintln!("account operation {}", ledger.slot());
                 recheck().await?;
@@ -502,6 +502,7 @@ impl Command {
                 let wire = format!("0x{}", faster_hex::hex_string(&raw));
                 if submit {
                     let binding = ledger.grant(&raw)?;
+                    ledger.check_call_history(&review, &raw, binding).await?;
                     check_remote()?;
                     recheck().await?;
                     ledger.dispatch(binding, &review)?;

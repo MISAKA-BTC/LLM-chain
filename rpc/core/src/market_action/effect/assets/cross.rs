@@ -200,6 +200,15 @@ impl ForeignWriters {
         }
     }
 
+    pub(super) fn matches_slots(&self) -> bool {
+        self.positions.matches_slots(&self.body_slots)
+    }
+
+    pub(super) fn discard_inactive(&mut self, id: &Hash64) {
+        self.body_slots.remove(id);
+        self.sells.remove(id);
+    }
+
     pub(super) fn has_sells(&self) -> bool {
         !self.sells.is_empty()
     }

@@ -51,7 +51,7 @@ impl ActionRows {
     /// candidates from the accepted-ID commitment. Never discard a possible
     /// writer using an inferred payer, apparent expiry or RPC row order.
     pub fn compare(self, after: Self, daa: u64, target: Hash64, candidates: &BTreeMap<Hash64, Order>) -> Option<Value> {
-        self.compare_writers(after, daa, target, candidates, false)
+        self.compare_writers(after, daa, target, candidates, false, false)
     }
 
     pub(super) fn compare_writers(
@@ -61,6 +61,7 @@ impl ActionRows {
         target: Hash64,
         candidates: &BTreeMap<Hash64, Order>,
         interference: bool,
+        ordered_projection: bool,
     ) -> Option<Value> {
         if self.signer != after.signer
             || self.order != after.order
@@ -72,7 +73,9 @@ impl ActionRows {
             return None;
         }
         match (self.movement, after.movement) {
-            (Some(a), Some(b)) if !interference => {
+            // Removing a provable no-op does not turn a mixed group into
+            // an isolated transaction. Keep explicit nonce evidence.
+            (Some(a), Some(b)) if !interference && !ordered_projection => {
                 if candidates.len() == 1 {
                     return Some(a.compare_isolated(b, daa));
                 }

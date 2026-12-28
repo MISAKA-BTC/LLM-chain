@@ -185,8 +185,7 @@ impl Selector {
             return Err(error("relative follower registration differs from certified EXEC"));
         }
         let slot_id = registration_resume::slot_attempt_id(&proposed, slot)?;
-        attempt.require_recorded(&registration)?;
-        registration_resume::CertifiedAttempt { registration_tx: slot_id, ..attempt }.require_recorded(&registration)?;
+        attempt.require_pair(&registration, slot_id)?;
         let body = super::super::qf1_source_body(node, &view.state, close).await?;
         if !super::super::contains_signed_group(&body.transactions, &native) {
             return Err(error("selected close lacks the relative miner registration"));
@@ -200,8 +199,10 @@ impl Selector {
         if accepted != request.accepted {
             return Err(error("relative EXEC differs from the authorized model decision"));
         }
-        let saved = signing_journal::read::<super::super::SignedStage>(&series.directory.join("original.json"), 64 << 20)?
-            .ok_or_else(|| error("selected claim lacks the relative miner Original"))?;
+        let retained = attempt.retained_outcome(&registration, slot_id)?;
+        let award_receipts::original::Local::Original { stage: saved, .. } =
+            award_receipts::original::inspect(&series.directory.join("original.json"), retained)?
+        else { return Err(error("selected claim lacks the relative miner Original")); };
         let group = saved.transactions.into_iter().map(Transaction::try_from).collect::<Result<Vec<_>, _>>().map_err(error)?;
         let job = Moe2AwardReference::from_transactions(&group).map_err(|e| error(e.reason()))?;
         let block = super::super::qf1_source_body(node, &view.state, original).await?;

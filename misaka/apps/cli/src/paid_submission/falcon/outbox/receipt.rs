@@ -1,5 +1,6 @@
 //! Lookup stays available after a rotation, account freeze or spent fee.
 //! Neither nonce advancement nor the presence of an account proves execution.
+mod payload;
 use super::*;
 use kaspa_consensus_core::tx::Transaction;
 use kaspa_rpc_core::{GetEvmTransactionReceiptResponse, GetEvmTxInclusionStatusResponse};
@@ -15,6 +16,39 @@ pub struct Receipt {
     /// Advance this endpoint's retained comparison after printing the receipt.
     #[arg(long)]
     remember: bool,
+}
+
+// An unused local grant is necessary, never sufficient. In particular,
+// restoring an old journal must not hand out the same observed EVM call.
+fn require_unseen(
+    status: &GetEvmTxInclusionStatusResponse, receipt: &GetEvmTransactionReceiptResponse,
+) -> CliResult {
+    if checked_acceptance(status, receipt)?.is_some() || status.pending || !status.included_in.is_empty() || status.last_skip_class != 0 {
+        return Err(error("signed Falcon call already observed; inspect the original receipt"));
+    }
+    Ok(())
+}
+
+pub(super) async fn check_call_history(node: &wallet::NodeView, raw: &[u8]) -> CliResult {
+    let id = evm_id(raw);
+    let (status, receipt) = tokio::try_join!(
+        node.client.get_evm_tx_inclusion_status(id.clone()),
+        node.client.get_evm_transaction_receipt(id),
+    ).map_err(error)?;
+    require_unseen(&status, &receipt)
+}
+
+// Called under the dispatch lock. Withdrawal never replenishes a grant.
+pub(super) fn check_saved_history(directory: &Path, binding: Hash64, endpoint: Hash64) -> CliResult {
+    let scope = digest(&(binding, endpoint))?;
+    let path = directory.join(format!("acceptance-{scope}.json"));
+    if let Some(previous) = read::<Observation>(&path, 4096)?
+        && (previous.scope != scope || previous.accepted.is_some() || previous.withdrawn.is_some()
+            || previous.evidence.is_some() || previous.migration.is_some())
+    {
+        return Err(error("previously observed Falcon execution; no new delivery authorized"));
+    }
+    Ok(())
 }
 
 impl Receipt {
@@ -98,6 +132,12 @@ impl Receipt {
                 {
                     return Err(error("wrong retained account carrier"));
                 }
+                // Old journals lack the authorized fee output. Keep that
+                // check unknown instead of consulting a spent UTXO.
+                report["originalCarrierReview"] = match &intent.carrier_review {
+                    Some(saved) => saved.verify(review, intent, expected, &tx)?,
+                    None => Value::Null,
+                };
                 // Missing local ownership disables dispatch, but must not
                 // conceal a previous on-chain acceptance or withdrawal.
                 let fee_point = tx.inputs[0].previous_outpoint;
@@ -165,8 +205,6 @@ impl Receipt {
                     "nonce":call.nonce.to_string(), "destination":faster_hex::hex_string(&to),
                     "valueWeiHex":faster_hex::hex_string(&call.value), "calldataBytes":call.data.len()
                 });
-                let guard = File::open(&ledger.directory).map_err(error)?;
-                misaka_input_reservations::shared::lock_payment_writer(&guard).map_err(|_| error("account observation busy"))?;
                 let id = evm_id(&raw);
                 let scope = digest(&(binding, destination))?;
                 let path = ledger.directory.join(format!("acceptance-{scope}.json"));
@@ -180,10 +218,14 @@ impl Receipt {
                 ).map_err(error)?;
                 let accepted = checked_acceptance(&inclusion, &receipt)?;
                 report["positionMigrationReceipts"] = Value::Null;
+                report["execution"] = Value::Null;
                 if let Some(row) = accepted {
-                    if !membership(node, row.block).await?.1 {
-                        return Err(error("EVM receipt is not selected"));
-                    }
+                    let payload = payload::verify(review, row.block, &inclusion.included_in, &raw).await?;
+                    report["execution"] = json!({
+                        "acceptingBlock":row.block, "receiptIndex":row.index, "matchingPayload":payload,
+                        "evmNumber":receipt.evm_number.to_string(), "gasUsed":row.gas_used.to_string(),
+                        "outcome":if row.succeeded {"succeeded"} else {"reverted"},
+                    });
                     if row.succeeded && review.daa >= review.launch.activation_daa {
                         let subject = account::selected(node, review.pinned, review.daa, network, intent.owner, &review.launch).await?;
                         if let Some(detail) = review.detail(&subject, row.block).await? {
@@ -215,6 +257,12 @@ impl Receipt {
                     return Err(error("EVM receipt changed during read"));
                 }
                 review.stable().await?;
+                // Do not retain the journal writer lock across network
+                // reads. Recheck both the signed stage and comparison under
+                // the same lock used by dispatch and acknowledgement.
+                let guard = File::open(&ledger.directory).map_err(error)?;
+                misaka_input_reservations::shared::lock_payment_writer(&guard).map_err(|_| error("account observation busy"))?;
+                check_previous(&path, previous)?;
                 unchanged()?;
                 report["transactionId"] = json!(id);
                 report["observed"] = json!(next.observed.map(Observed::display));
@@ -287,19 +335,32 @@ fn publish(report: &Value) -> CliResult {
     writeln!(out, "{report}").and_then(|_| out.flush()).map_err(error)
 }
 
-async fn membership(node: &wallet::NodeView, id: Hash64) -> Result<(Hash64, bool), CliError> {
+fn check_previous(path: &Path, previous: Option<Observation>) -> CliResult {
+    if read::<Observation>(path, 4096)? != previous {
+        return Err(error("account receipt checkpoint changed during read; reload the original operation"));
+    }
+    Ok(())
+}
+
+async fn checked_block(node: &wallet::NodeView, id: Hash64) -> Result<kaspa_rpc_core::RpcBlock, CliError> {
     let block = node.client.get_block(id, false).await.map_err(error)?;
     let header = kaspa_consensus_core::header::Header::try_from(&block.header).map_err(error)?;
-    let details = block.verbose_data.ok_or_else(|| error("missing account receipt block membership"))?;
+    let details = block.verbose_data.as_ref().ok_or_else(|| error("missing account receipt block membership"))?;
     if id == Hash64::default() || block.header.hash != id || details.hash != id
         || kaspa_consensus_core::hashing::header::hash(&header) != id
     {
         return Err(error("account receipt block differs from the requested header"));
     }
+    Ok(block)
+}
+
+async fn membership(node: &wallet::NodeView, id: Hash64) -> Result<(Hash64, bool), CliError> {
+    let block = checked_block(node, id).await?;
+    let details = block.verbose_data.ok_or_else(|| error("missing account receipt block membership"))?;
     Ok((block.header.palw_state_root, details.is_chain_block))
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Observation {
     scope: Hash64,
@@ -313,9 +374,15 @@ struct Observation {
     evidence: Option<Hash64>,
     #[serde(default)]
     migration: Option<Hash64>,
+    // A direct A -> B reorg must not lose the evidence for A if the
+    // same branch later wins again. Old journals have only the live pair.
+    #[serde(default)]
+    withdrawn_evidence: Option<Hash64>,
+    #[serde(default)]
+    withdrawn_migration: Option<Hash64>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Observed {
     tip: Hash64,
@@ -340,13 +407,25 @@ fn advance(
     scope: Hash64, prior: Option<Observation>, accepted: Option<Acceptance>, old_selected: Option<bool>,
     evidence: Option<Hash64>, migration: Option<Hash64>,
 ) -> Result<(Observation, &'static str), CliError> {
-    let mut next = Observation { scope, observed:None, accepted, withdrawn:None, evidence, migration };
+    let mut next = Observation {
+        scope, observed:None, accepted, withdrawn:None, evidence, migration, withdrawn_evidence:None, withdrawn_migration:None,
+    };
     let Some(previous) = prior else { return Ok((next, "noPriorObservation")) };
     if previous.scope != scope {
         return Err(error("different Falcon receipt checkpoint"));
     }
     let old = previous.accepted.or(previous.withdrawn);
     next.withdrawn = previous.withdrawn;
+    next.withdrawn_evidence = previous.withdrawn_evidence;
+    next.withdrawn_migration = previous.withdrawn_migration;
+    if let (Some(prior), Some(current)) = (previous.withdrawn, accepted)
+        && prior.block == current.block
+        && (prior != current
+            || previous.withdrawn_evidence.is_some() && previous.withdrawn_evidence != evidence
+            || previous.withdrawn_migration.is_some() && previous.withdrawn_migration != migration)
+    {
+        return Err(error("reselected Falcon block differs from its withdrawn receipt"));
+    }
     if let Some(row) = old {
         if accepted == Some(row) {
             if previous.evidence.is_some() && previous.evidence != evidence
@@ -359,6 +438,8 @@ fn advance(
                 return Err(error("previously accepted EVM receipt changed without a verified withdrawal"));
             }
             next.withdrawn = Some(row);
+            next.withdrawn_evidence = previous.evidence;
+            next.withdrawn_migration = previous.migration;
             if accepted.is_none() {
                 next.evidence = previous.evidence;
                 next.migration = previous.migration;
@@ -468,6 +549,8 @@ mod tests {
         let row = Acceptance {block:h(4),index:3,succeeded:true,gas_used:10};
         let (saved,_) = advance(h(1),None,Some(row),None,Some(h(6)),None).unwrap();
         deliver_observation(&guard,&path,Some(&saved),||Ok(())).unwrap();
+        assert!(check_previous(&path,None).is_err());
+        check_previous(&path,Some(saved)).unwrap();
         let bytes = std::fs::read(&path).unwrap();
         let (removed,status) = advance(h(1),read(&path,4096).unwrap(),None,Some(false),None,None).unwrap();
         assert_eq!(status,"removed");
@@ -476,6 +559,7 @@ mod tests {
         assert!(deliver_observation(&guard,&path,Some(&removed),||Err(error("output closed"))).is_err());
         assert_eq!(std::fs::read(&path).unwrap(),bytes);
         deliver_observation(&guard,&path,Some(&removed),||Ok(())).unwrap();
+        assert!(check_previous(&path,Some(saved)).is_err());
         assert_eq!(read::<Observation>(&path,4096).unwrap().unwrap().withdrawn,Some(row));
     }
 
@@ -503,6 +587,53 @@ mod tests {
         assert_eq!(advance(scope, Some(absent), Some(other), Some(false), Some(h(9)), None).unwrap().1, "reaccepted");
         let legacy: Observation = serde_json::from_value(json!({"scope":scope,"accepted":null})).unwrap();
         assert_eq!(advance(scope, Some(legacy), Some(a), None, Some(h(3)), None).unwrap().1, "newlySelected");
+    }
+
+    #[test]
+    fn returning_to_a_withdrawn_block_rechecks_the_old_execution_and_migration_after_restart() {
+        let h = Hash64::from_u64_word;
+        let a = Acceptance { block:h(2), index:3, succeeded:true, gas_used:7 };
+        let b = Acceptance { block:h(3), index:0, succeeded:false, gas_used:11 };
+        let first = advance(h(1),None,Some(a),None,Some(h(4)),Some(h(5))).unwrap().0;
+        let other = advance(h(1),Some(first),Some(b),Some(false),Some(h(6)),None).unwrap().0;
+        let restored = Some(serde_json::from_slice(&serde_json::to_vec(&other).unwrap()).unwrap());
+        assert!(advance(h(1),restored,Some(a),Some(false),Some(h(4)),Some(h(5))).is_ok());
+        assert!(advance(h(1),restored,Some(a),Some(false),Some(h(4)),None).is_err());
+        assert!(advance(h(1),restored,Some(a),Some(false),Some(h(7)),Some(h(5))).is_err());
+        let changed = Acceptance { index:2, ..a };
+        assert!(advance(h(1),restored,Some(changed),Some(false),Some(h(4)),Some(h(5))).is_err());
+    }
+
+    #[test]
+    fn restored_call_requires_unused_grant_and_no_pending_inclusion_skip_or_withdrawal() {
+        let h = Hash64::from_u64_word;
+        let mut status = GetEvmTxInclusionStatusResponse::default();
+        let mut receipt = GetEvmTransactionReceiptResponse::default();
+        assert!(require_unseen(&status, &receipt).is_ok());
+        status.pending = true;
+        assert!(require_unseen(&status, &receipt).is_err());
+        status.pending = false;
+        status.last_skip_class = 3;
+        assert!(require_unseen(&status, &receipt).is_err());
+        status.last_skip_class = 0;
+        status.included_in.push(h(7).to_string());
+        assert!(require_unseen(&status, &receipt).is_err());
+        status.included_in.clear();
+        status.accepted_in = h(8).to_string();
+        assert!(require_unseen(&status, &receipt).is_err());
+        receipt.accepting_block = status.accepted_in.clone();
+        receipt.found = true;
+        assert!(require_unseen(&status, &receipt).is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        let scope = digest(&(h(1), h(2))).unwrap();
+        let path = dir.path().join(format!("acceptance-{scope}.json"));
+        let row = Acceptance { block:h(8), index:0, succeeded:false, gas_used:1 };
+        let first = advance(scope,None,Some(row),None,Some(h(9)),None).unwrap().0;
+        let removed = advance(scope,Some(first),None,Some(false),None,None).unwrap().0;
+        check_saved_history(dir.path(),h(1),h(2)).unwrap();
+        write_new_json(&path,&removed).unwrap();
+        assert!(check_saved_history(dir.path(),h(1),h(2)).is_err());
     }
 
     #[test]
