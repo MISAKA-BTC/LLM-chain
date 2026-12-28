@@ -30,6 +30,9 @@ impl Receipt {
         }
         let intent = read::<Intent>(&directory.join("review.json"), 4096)?.ok_or_else(|| error("missing account operation"))?;
         let node = review.node;
+        if self.remember && review.window.sample.virtual_generation().is_none() {
+            return Err(error("account publication generation unavailable; read without --remember"));
+        }
         let params = &node.params;
         if intent.genesis != params.genesis.hash || intent.owner != self.owner || intent.slot != self.operation
             || intent.profile != digest(&(params.net.to_string(), params.consensus_params_id(), params.consensus_schedule_id()))?
@@ -40,13 +43,14 @@ impl Receipt {
         let journal = Journal::resume(&directory, digest(&intent)?)?;
         let ledger = Outbox { directory, intent, journal, resumed:true };
         let intent = &ledger.intent;
-        let raw = ledger.retain(|| Err(error("receipt cannot create signatures")))?;
+        let slot_verified = intent.slot_hold.map(|_| intent.hold(false).is_ok());
+        let (raw, recovered) = ledger.read_original()?;
         let binding = ledger.grant(&raw)?;
         let stage = ledger.delivery(binding)?;
         let endpoint = node.client.url().ok_or_else(|| error("missing account endpoint"))?;
         let evm = intent.evm_endpoint.then_some(ctx.evm_rpc.as_str());
         let destination = digest(&(endpoint, evm))?;
-        let (original, _) = membership(node, intent.selected).await?;
+        let (original, on_chain) = membership(node, intent.selected).await?;
         if original != intent.committed_root {
             return Err(error("account review header commitment changed"));
         }
@@ -54,10 +58,15 @@ impl Receipt {
             "kind":intent.kind,"operation":intent.slot,"owner":intent.owner,"genesis":intent.genesis,
             "originalSelected":intent.selected,"originalParent":intent.parent,"originalRoot":intent.root,
             "originalEndpointMatches":destination == intent.endpoint,"submission":stage,"resendAuthorized":false,
+            "originalSelectedStillOnChain":on_chain, "recoveredFromLocalCopy":recovered,
+            "operationReservationVerified":slot_verified,
             "confirmedPolicyChange":null
         });
         let unchanged = || {
-            if ledger.delivery(binding)? != stage || !node.client.same_read_session(&review.window.session) {
+            let (latest, from_copy) = ledger.read_original()?;
+            if latest != raw || from_copy != recovered || ledger.delivery(binding)? != stage
+                || !node.client.same_read_session(&review.window.session)
+            {
                 return Err(error("account transport changed during receipt read"));
             }
             Ok(())
@@ -70,6 +79,7 @@ impl Receipt {
                     let (snapshot, auth) = review.inspect().await?;
                     report["policyObservation"] = json!({
                         "tip":review.pinned, "importEpoch":review.window.epoch.map(|v|v.to_string()), "owner":snapshot.owner, "account":snapshot.account,
+                        "virtualGeneration":review.window.sample.virtual_generation().map(|n|n.to_string()),
                         "matchesExpected":snapshot.account == Some(expected),
                         "normalActive":snapshot.normal_active,"committedAuthority":auth["committedAuthority"]
                     });
@@ -82,7 +92,9 @@ impl Receipt {
                 {
                     return Err(error("wrong retained account carrier"));
                 }
-                ledger.reserve_input(tx.inputs[0].previous_outpoint, true)?;
+                // Missing local ownership disables dispatch, but must not
+                // conceal a previous on-chain acceptance or withdrawal.
+                report["feeReservationVerified"] = json!(ledger.reserve_input(tx.inputs[0].previous_outpoint, true).is_ok());
                 crate::palw_position::service_acceptance(
                     node, &ledger.directory, intent.slot, binding, intent.selected, &tx, report, self.remember, unchanged,
                 ).await
@@ -97,9 +109,37 @@ impl Receipt {
                 }
                 // Check the retained signed request at its original boundary.
                 // A subsequent freeze or rotation must not prevent a receipt read.
-                let call = misaka_pq_auth::evm::verify_at(
-                    &raw, intent.genesis, EVM_CHAIN_ID, intent.daa, call_limit(), review.launch.falcon,
-                ).ok_or_else(|| error("invalid saved Falcon call"))?;
+                report["originalAuthorityVerified"] = Value::Null;
+                let call = if let Some(saved) = intent.call_review {
+                    let a = saved.authority;
+                    let (generation, key_digest) = a.falcon.ok_or_else(|| error("missing historical Falcon binding"))?;
+                    let auth = SpendContext {
+                        genesis:intent.genesis, chain_id:EVM_CHAIN_ID, daa:intent.daa, sender,
+                        policy:misaka_pq_auth::account::AccountPolicy {
+                            owner:intent.owner, generation:a.generation, key_commitment:a.key_commitment,
+                            require_both_for_spend:a.dual_required,
+                        },
+                        normal_active:true, falcon:review.launch.falcon, falcon_key:Some(Binding { generation,key_digest }),
+                    };
+                    let request = misaka_pq_auth::evm::authorize(&raw, &auth, call_limit())
+                        .ok_or_else(|| error("retained call fails the original account authorization"))?;
+                    if saved.terms(&request, intent.evm_endpoint)? != intent.terms || !migration::matches_expiry(&raw, saved.expires)
+                        || saved.recipient.is_some_and(|(owner, _)| request.destination != Some(internal_address(network, owner))
+                            || !request.data.is_empty() || request.value == [0; 32])
+                    {
+                        return Err(error("retained payment differs from the original call review"));
+                    }
+                    report["originalAuthorityVerified"] = json!(true);
+                    report["originalAccountGeneration"] = json!(a.generation.to_string());
+                    report["originalFalconGeneration"] = json!(generation.to_string());
+                    report["originalRecipientOwner"] = json!(saved.recipient.map(|(owner, _)| owner));
+                    report["originalRecipientGeneration"] = json!(saved.recipient.map(|(_, a)| a.generation.to_string()));
+                    request
+                } else {
+                    misaka_pq_auth::evm::verify_at(
+                        &raw, intent.genesis, EVM_CHAIN_ID, intent.daa, call_limit(), review.launch.falcon,
+                    ).ok_or_else(|| error("invalid saved Falcon call"))?
+                };
                 let to = call.destination.ok_or_else(|| error("saved call has no destination"))?;
                 if digest(&("account-client-v1", intent.genesis, intent.owner, ("evm-call", call.nonce)))? != intent.slot {
                     return Err(error("saved call nonce does not match this operation"));
@@ -109,7 +149,7 @@ impl Receipt {
                     "valueWeiHex":faster_hex::hex_string(&call.value), "calldataBytes":call.data.len()
                 });
                 let guard = File::open(&ledger.directory).map_err(error)?;
-                guard.try_lock().map_err(|_| error("account observation busy"))?;
+                misaka_input_reservations::shared::lock_payment_writer(&guard).map_err(|_| error("account observation busy"))?;
                 let id = evm_id(&raw);
                 let scope = digest(&(binding, destination))?;
                 let path = ledger.directory.join(format!("acceptance-{scope}.json"));
@@ -135,17 +175,19 @@ impl Receipt {
                         }
                     }
                 }
-                let change = match previous {
-                    None => "noPriorObservation",
-                    Some(prior) if prior.accepted == accepted => "unchanged",
-                    Some(Observation { accepted:None, .. }) => "newlySelected",
-                    Some(Observation { accepted:Some(old), .. }) => {
-                        if membership(node, old.block).await?.1 {
-                            return Err(error("previously accepted EVM receipt changed on a selected block"));
-                        }
-                        if accepted.is_some() { "reaccepted" } else { "removed" }
-                    }
+                let old = previous.and_then(|row| row.accepted.or(row.withdrawn));
+                let old_selected = match old.filter(|old| Some(*old) != accepted) {
+                    Some(row) => Some(membership(node, row.block).await?.1),
+                    None => None,
                 };
+                let evidence = accepted.map(|_| digest(&receipt)).transpose()?;
+                let migration = report["positionMigrationReceipts"].as_array()
+                    .filter(|rows| !rows.is_empty()).map(digest).transpose()?;
+                let (mut next, change) = advance(scope, previous, accepted, old_selected, evidence, migration)?;
+                next.observed = Some(Observed {
+                    tip:review.pinned, parent:review.view.parent, state_root:review.view.state_root,
+                    import_epoch:review.window.epoch, virtual_generation:review.window.sample.virtual_generation(),
+                });
                 let (latest_status, latest) = tokio::try_join!(
                     node.client.get_evm_tx_inclusion_status(id.clone()),
                     node.client.get_evm_transaction_receipt(id.clone()),
@@ -158,20 +200,21 @@ impl Receipt {
                 review.stable().await?;
                 unchanged()?;
                 report["transactionId"] = json!(id);
-                report["observed"] = json!({"tip":review.pinned, "stateRoot":review.view.state_root});
+                report["observed"] = json!(next.observed.map(Observed::display));
+                report["previousObservation"] = json!(previous.and_then(|row|row.observed).map(Observed::display));
                 report["pending"] = json!(inclusion.pending);
                 report["includedIn"] = json!(inclusion.included_in);
                 report["selectedAcceptance"] = json!(accepted);
-                report["acceptanceComparison"] = json!({"previous":previous.and_then(|p| p.accepted),"status":change});
-                publish(&report)?;
+                report["acceptanceComparison"] = json!({"previous":previous.and_then(|p| p.accepted),
+                    "lastWithdrawn":next.withdrawn,"status":change});
                 if self.remember {
-                    let mut next = tempfile::NamedTempFile::new_in(&ledger.directory).map_err(error)?;
-                    serde_json::to_writer(next.as_file_mut(), &Observation { scope, accepted }).map_err(error)?;
-                    next.as_file().sync_all().map_err(error)?;
-                    next.persist(path).map_err(error)?;
+                    let mut tmp = tempfile::NamedTempFile::new_in(&ledger.directory).map_err(error)?;
+                    serde_json::to_writer(tmp.as_file_mut(), &next).map_err(error)?;
+                    tmp.as_file().sync_all().map_err(error)?;
+                    tmp.persist(path).map_err(error)?;
                     guard.sync_all().map_err(error)?;
                 }
-                Ok(())
+                publish(&report)
             }
         }
     }
@@ -238,8 +281,75 @@ async fn membership(node: &wallet::NodeView, id: Hash64) -> Result<(Hash64, bool
 #[serde(deny_unknown_fields)]
 struct Observation {
     scope: Hash64,
+    #[serde(default)]
+    observed: Option<Observed>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     accepted: Option<Acceptance>,
+    #[serde(default)]
+    withdrawn: Option<Acceptance>,
+    #[serde(default)]
+    evidence: Option<Hash64>,
+    #[serde(default)]
+    migration: Option<Hash64>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Observed {
+    tip: Hash64,
+    parent: Hash64,
+    state_root: Hash64,
+    import_epoch: Option<u64>,
+    virtual_generation: Option<u64>,
+}
+
+impl Observed {
+    fn display(self) -> Value {
+        json!({"tip":self.tip,"parent":self.parent,"stateRoot":self.state_root,
+            "importEpoch":self.import_epoch.map(|n|n.to_string()),
+            "virtualGeneration":self.virtual_generation.map(|n|n.to_string())})
+    }
+}
+
+// A negative read may withdraw an earlier acceptance only after independent
+// confirmation of the block's removal. Preserve its evidence across repeated
+// negative reads, so acceptance following an absence remains a reacceptance.
+fn advance(
+    scope: Hash64, prior: Option<Observation>, accepted: Option<Acceptance>, old_selected: Option<bool>,
+    evidence: Option<Hash64>, migration: Option<Hash64>,
+) -> Result<(Observation, &'static str), CliError> {
+    let mut next = Observation { scope, observed:None, accepted, withdrawn:None, evidence, migration };
+    let Some(previous) = prior else { return Ok((next, "noPriorObservation")) };
+    if previous.scope != scope {
+        return Err(error("different Falcon receipt checkpoint"));
+    }
+    let old = previous.accepted.or(previous.withdrawn);
+    next.withdrawn = previous.withdrawn;
+    if let Some(row) = old {
+        if accepted == Some(row) {
+            if previous.evidence.is_some() && previous.evidence != evidence
+                || previous.migration.is_some() && previous.migration != migration
+            {
+                return Err(error("selected Falcon receipt or credited POSITION changed; retain the prior observation"));
+            }
+        } else {
+            if old_selected != Some(false) || accepted.is_some_and(|a| a.block == row.block) {
+                return Err(error("previously accepted EVM receipt changed without a verified withdrawal"));
+            }
+            next.withdrawn = Some(row);
+            if accepted.is_none() {
+                next.evidence = previous.evidence;
+                next.migration = previous.migration;
+            }
+        }
+    }
+    let change = match (previous.accepted, accepted) {
+        (before, after) if before == after => "unchanged",
+        (Some(_), None) => "removed",
+        (None, Some(_)) if old.is_none() => "newlySelected",
+        _ => "reaccepted",
+    };
+    Ok((next, change))
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
@@ -255,10 +365,16 @@ fn checked_acceptance(
     status: &GetEvmTxInclusionStatusResponse, receipt: &GetEvmTransactionReceiptResponse,
 ) -> Result<Option<Acceptance>, CliError> {
     if !receipt.found && receipt.accepting_block.is_empty() && status.accepted_in.is_empty() {
+        if receipt.succeeded || !receipt.logs.is_empty() || receipt.gas_used != 0 || receipt.cumulative_gas_used != 0
+            || receipt.receipt_index != 0 || receipt.evm_number != 0 || status.receipt_index != 0
+        {
+            return Err(error("absent EVM receipt still carries execution data"));
+        }
         return Ok(None);
     }
     let block = receipt.accepting_block.parse::<Hash64>().map_err(error)?;
-    if !receipt.found || block == Hash64::default() || status.accepted_in != receipt.accepting_block
+    if !receipt.found || block == Hash64::default() || block.to_string() != receipt.accepting_block
+        || status.accepted_in != receipt.accepting_block || status.last_skip_class != 0
         || status.receipt_index != receipt.receipt_index || receipt.gas_used > receipt.cumulative_gas_used
     {
         return Err(error("EVM receipt and canonical inclusion disagree"));
@@ -280,6 +396,7 @@ mod tests {
         let h = Hash64::from_u64_word;
         let address = EvmAddress::from_bytes([7; 20]);
         let mut row = Detail {
+            import_epoch:4, virtual_generation:9_007_199_254_740_993,
             view:VIEW.into(), genesis:h(1), selected:h(2), owner:h(3), address, block:h(4), daa:42, state_root:h(5),
             header_palw_root:h(6), header_evm_root:h(7), normal_active:true, freeze:None, positions:vec![],
             migrations:vec![Migration {
@@ -321,11 +438,40 @@ mod tests {
     }
 
     #[test]
+    fn repeated_absence_preserves_original_receipt_and_reacceptance() {
+        let h = Hash64::from_u64_word;
+        let scope = h(1);
+        let a = Acceptance { block:h(2), index:3, succeeded:true, gas_used:7 };
+        let first = advance(scope, None, Some(a), None, Some(h(3)), Some(h(4))).unwrap().0;
+        assert!(advance(scope, Some(first), None, None, None, None).is_err());
+        assert!(advance(scope, Some(first), None, Some(true), None, None).is_err());
+        assert!(advance(scope, Some(first), Some(a), None, Some(h(5)), Some(h(4))).is_err());
+        assert!(advance(scope, Some(first), Some(a), None, Some(h(3)), None).is_err());
+        let (removed, change) = advance(scope, Some(first), None, Some(false), None, None).unwrap();
+        assert_eq!(change, "removed");
+        let (absent, change) = advance(scope, Some(removed), None, Some(false), None, None).unwrap();
+        assert_eq!(change, "unchanged");
+        assert_eq!(absent.withdrawn, Some(a));
+        assert!(absent.accepted.is_none());
+        assert_eq!(absent.migration, Some(h(4)));
+        assert!(advance(scope, Some(absent), Some(a), None, Some(h(3)), Some(h(10))).is_err());
+        assert_eq!(advance(scope, Some(absent), Some(a), None, Some(h(3)), Some(h(4))).unwrap().1, "reaccepted");
+        let other = Acceptance { block:h(8), ..a };
+        assert!(advance(scope, Some(absent), Some(other), Some(true), Some(h(9)), None).is_err());
+        assert_eq!(advance(scope, Some(absent), Some(other), Some(false), Some(h(9)), None).unwrap().1, "reaccepted");
+        let legacy: Observation = serde_json::from_value(json!({"scope":scope,"accepted":null})).unwrap();
+        assert_eq!(advance(scope, Some(legacy), Some(a), None, Some(h(3)), None).unwrap().1, "newlySelected");
+    }
+
+    #[test]
     fn pending_included_accepted_and_reverted_remain_distinct() {
         let h = Hash64::from_u64_word(7);
         let mut inclusion = GetEvmTxInclusionStatusResponse { pending:true, included_in:vec![h.to_string()], ..Default::default() };
         let mut receipt = GetEvmTransactionReceiptResponse::default();
         assert_eq!(checked_acceptance(&inclusion, &receipt).unwrap(), None);
+        receipt.succeeded = true;
+        assert!(checked_acceptance(&inclusion, &receipt).is_err());
+        receipt.succeeded = false;
         inclusion.accepted_in = h.to_string();
         assert!(checked_acceptance(&inclusion, &receipt).is_err());
         receipt.accepting_block = h.to_string();

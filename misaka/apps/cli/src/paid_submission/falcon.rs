@@ -349,7 +349,7 @@ impl Command {
                 let fee = review.registration_fee(&funding, resume).await?;
                 check().await?;
                 let sequence = ("falcon-possession", account.generation, prior.map(|b| b.generation));
-                let ledger = outbox::Outbox::open(&review, outbox::Kind::Possession, sequence, (&keys, &approval, expires, selected.account, fee), None, resume).await?;
+                let ledger = outbox::Outbox::open(&review, outbox::Kind::Possession, sequence, (&keys, &approval, expires, selected.account, fee), None, resume, None).await?;
                 let payload = ledger.retain(|| {
                     reg.command(key.as_ref().ok_or_else(|| error("missing Falcon key"))?, &keys, &approval)
                         .ok_or_else(|| error("management approval or possession failed"))
@@ -471,13 +471,18 @@ impl Command {
                     m.max_fee.to_string(), m.priority_fee.to_string(), faster_hex::hex_string(&data), submit);
                 let endpoint = submit.then_some(ctx.evm_rpc.as_str());
                 let sequence = ("evm-call", m.nonce);
+                let call_review = Some(outbox::CallReview {
+                    authority: selected.account.ok_or_else(|| error("missing reviewed Falcon authority"))?,
+                    recipient: recipient.as_ref().and_then(|row| row.account.map(|a| (row.owner, a))),
+                    expires: m.expires,
+                });
                 let ledger = if let Some(row) = &recipient {
                     outbox::Outbox::open(
-                        &review, outbox::Kind::Call, sequence, (terms, row.owner, row.account), endpoint, resume,
+                        &review, outbox::Kind::Call, sequence, (terms, row.owner, row.account), endpoint, resume, call_review,
                     ).await?
                 } else {
                     // Preserve the exact review digest for pre-existing raw calls.
-                    outbox::Outbox::open(&review, outbox::Kind::Call, sequence, terms, endpoint, resume).await?
+                    outbox::Outbox::open(&review, outbox::Kind::Call, sequence, terms, endpoint, resume, call_review).await?
                 };
                 eprintln!("account operation {}", ledger.slot());
                 recheck().await?;

@@ -5145,6 +5145,7 @@ dependencies = [
  "kaspa-wrpc-wasm",
  "md-5 0.10.6",
  "misaka-input-reservations",
+ "misaka-pq-auth",
  "pad",
  "pbkdf2",
  "rand 0.8.6",

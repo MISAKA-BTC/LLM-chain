@@ -8,6 +8,7 @@ use crate::paid_submission::{
     write_new_json,
 };
 use serde::{Deserialize, Serialize};
+use kaspa_consensus_core::pq_accounts::wallet::Authority;
 use std::{fs::File, path::Path};
 
 const LIMIT: usize = 4 * MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK + (2 << 20);
@@ -20,12 +21,36 @@ pub(super) enum Kind {
     Call,
 }
 
+/// Keep the reviewed authority separate from the current (possibly frozen
+/// or rotated) account. It can verify a historical signature, never a new one.
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CallReview {
+    pub(super) authority: Authority,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub(super) recipient: Option<(Hash64, Authority)>,
+    pub(super) expires: u64,
+}
+
+impl CallReview {
+    fn terms(&self, request: &EvmRequest<'_>, submit: bool) -> Result<Hash64, CliError> {
+        let terms = (Some(self.authority), request.nonce, self.expires, request.destination, request.value, request.gas_limit,
+            request.max_fee.to_string(), request.priority_fee.to_string(), faster_hex::hex_string(request.data), submit);
+        match self.recipient {
+            Some((owner, policy)) => digest(&(terms, owner, Some(policy))),
+            None => digest(&terms),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Intent {
     // Absent in pre-enrollment journals. Omission preserves their scope digest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     slot_hold: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    call_review: Option<CallReview>,
     slot: Hash64,
     kind: Kind,
     evm_endpoint: bool,
@@ -96,6 +121,16 @@ pub(super) struct Outbox {
     resumed: bool,
 }
 
+/// A local copy of the signing result, never a source of dispatch grants.
+/// The request and scope remain mandatory even after a crash.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Retained {
+    version: u8,
+    binding: Hash64,
+    hex: String,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Attempt {
@@ -140,22 +175,37 @@ fn claim(directory: &Path, binding: Hash64) -> CliResult {
 }
 
 impl Outbox {
+    fn location(genesis: Hash64, owner: Hash64, sequence: impl Serialize) -> Result<(PathBuf, Hash64), CliError> {
+        let root = dirs::home_dir().filter(|p| p.is_absolute()).ok_or_else(|| error("missing account journal home"))?
+            .join(".misaka-account-v1");
+        let slot = digest(&("account-client-v1", genesis, owner, sequence))?;
+        Ok((root, slot))
+    }
+
+    pub(super) fn recorded(review: &account::Review<'_>, sequence: impl Serialize) -> Result<bool, CliError> {
+        let (root, slot) = Self::location(review.node.params.genesis.hash, review.owner, sequence)?;
+        match root.join(slot.to_string()).symlink_metadata() {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(error(e)),
+        }
+    }
+
     pub(super) async fn open(
         review: &account::Review<'_>, kind: Kind, sequence: impl Serialize, terms: impl Serialize, evm: Option<&str>, resumed: bool,
+        call_review: Option<CallReview>,
     ) -> Result<Self, CliError> {
         let params = &review.node.params;
         let owner = review.owner;
         let genesis = params.genesis.hash;
-        let slot = digest(&("account-client-v1", genesis, owner, sequence))?;
+        let (root, slot) = Self::location(genesis, owner, sequence)?;
         let endpoint = review.node.client.url().ok_or_else(|| error("missing account endpoint"))?;
         let mut intent = Intent {
-            slot_hold:Some(1), slot, kind, evm_endpoint: evm.is_some(), committed_root: review.view.committed_root,
+            slot_hold:Some(1), call_review, slot, kind, evm_endpoint: evm.is_some(), committed_root: review.view.committed_root,
             genesis, owner, terms: digest(&terms)?, endpoint: digest(&(endpoint, evm))?,
             profile: digest(&(params.net.to_string(), params.consensus_params_id(), params.consensus_schedule_id()))?,
             selected: review.pinned, parent: review.view.parent, root: review.view.state_root, daa: review.daa,
         };
-        let root = dirs::home_dir().filter(|p| p.is_absolute()).ok_or_else(|| error("missing account journal home"))?
-            .join(".misaka-account-v1");
         let directory = root.join(slot.to_string());
         let path = directory.join("review.json");
         let journal = if resumed {
@@ -172,6 +222,9 @@ impl Outbox {
             }
             let (original, header) = selected_carriage(review.node, prior.selected).await?;
             intent.slot_hold = prior.slot_hold;
+            if prior.call_review.is_none() {
+                intent.call_review = None;
+            }
             intent.selected = prior.selected;
             intent.parent = original.parent;
             intent.root = original.state_root;
@@ -206,26 +259,79 @@ impl Outbox {
         self.intent.slot
     }
 
+    fn binding(&self, hex: &str) -> Result<Hash64, CliError> {
+        digest(&(digest(&self.intent)?, hex))
+    }
+
+    fn read_original(&self) -> Result<(Vec<u8>, bool), CliError> {
+        let scope = digest(&self.intent)?;
+        if read::<Intent>(&self.directory.join("review.json"), 4096)?.as_ref() != Some(&self.intent) {
+            return Err(error("account operation lost its original review"));
+        }
+        let journal = Journal::resume(&self.directory, scope)?;
+        let copy = read::<Retained>(&self.directory.join("signed-copy-v1.json"), LIMIT)?;
+        let missing = match self.directory.join("signed.completed.json").symlink_metadata() {
+            Ok(_) => false,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+            Err(e) => return Err(error(e)),
+        };
+        let hex = if missing {
+            let retained = copy.as_ref().ok_or_else(|| error("account signature unavailable; preserve the original reservation"))?;
+            // Require the original stage. Never recreate a lost intent,
+            // rewrite a completed stage or treat an invalid one as missing.
+            let stage = read::<serde_json::Value>(&self.directory.join("signed.intent.json"), 64 << 10)?;
+            if stage != Some(json!({"version":1,"binding":scope,"request":self.intent})) {
+                return Err(error("retained account result has no matching signing intent"));
+            }
+            retained.hex.clone()
+        } else {
+            journal.inspect::<String>("signed", &self.intent, LIMIT)?
+                .ok_or_else(|| error("missing original account signature"))?
+        };
+        let binding = self.binding(&hex)?;
+        if copy.is_some_and(|row| row.version != 1 || row.binding != binding || row.hex != hex) {
+            return Err(error("retained account copies differ; preserve both originals"));
+        }
+        let bytes = decode(&hex)?;
+        if bytes.is_empty() || faster_hex::hex_string(&bytes) != hex {
+            return Err(error("noncanonical saved account packet"));
+        }
+        status(&self.directory, binding)?;
+        Ok((bytes, missing))
+    }
+
     pub(super) fn retain(&self, sign: impl FnOnce() -> Result<Vec<u8>, CliError>) -> Result<Vec<u8>, CliError> {
         if !self.resumed {
             let Step::Fresh(pending) = self.journal.begin::<String>("signed", &self.intent, LIMIT)? else {
                 return Err(error("account signature already recorded"));
             };
-            let raw = sign()?;
-            pending.complete(&faster_hex::hex_string(&raw))?;
+            let hex = faster_hex::hex_string(&sign()?);
+            let retained = Retained { version:1, binding:self.binding(&hex)?, hex };
+            if serde_json::to_vec(&retained).map_err(error)?.len() > LIMIT {
+                return Err(error("account signature exceeds the local journal bound"));
+            }
+            write_new_json(&self.directory.join("signed-copy-v1.json"), &retained)?;
+            pending.complete(&retained.hex)?;
         }
-        let hex = self.journal.inspect::<String>("signed", &self.intent, LIMIT)?
-            .ok_or_else(|| error("original account signature unavailable; preserve the reservation"))?;
-        let bytes = decode(&hex)?;
-        if bytes.is_empty() || faster_hex::hex_string(&bytes) != hex {
-            return Err(error("noncanonical saved account packet"));
+        let (raw, recovered) = self.read_original()?;
+        if recovered {
+            return Err(error(format!("account result retained for receipt only; inspect operation {}", self.slot())));
         }
-        Ok(bytes)
+        Ok(raw)
+    }
+
+    fn require_completed(&self, binding: Hash64) -> CliResult {
+        let (raw, recovered) = self.read_original()?;
+        if recovered || self.binding(&faster_hex::hex_string(&raw))? != binding {
+            return Err(error("recovered account original is observation-only; inspect receipt"));
+        }
+        Ok(())
     }
 
     pub(super) fn grant(&self, bytes: &[u8]) -> Result<Hash64, CliError> {
-        let binding = digest(&(digest(&self.intent)?, faster_hex::hex_string(bytes)))?;
+        let binding = self.binding(&faster_hex::hex_string(bytes))?;
         if !self.resumed {
+            self.require_completed(binding)?;
             write_new_json(&self.directory.join("ready.json"), &binding)?;
         }
         Ok(binding)
@@ -253,7 +359,8 @@ impl Outbox {
 
     pub(super) fn dispatch(&self, binding: Hash64, review: &account::Review<'_>) -> CliResult {
         let guard = File::open(&self.directory).map_err(error)?;
-        guard.try_lock().map_err(|_| error("account dispatch busy"))?;
+        misaka_input_reservations::shared::lock_payment_writer(&guard).map_err(|_| error("account dispatch busy"))?;
+        self.require_completed(binding)?;
         self.intent.hold(false)?;
         claim(&self.directory, binding)?;
         write_new_json(&self.directory.join("attempt.json"), &Attempt {
@@ -263,7 +370,8 @@ impl Outbox {
 
     pub(super) fn acknowledge(&self, binding: Hash64) -> CliResult {
         let guard = File::open(&self.directory).map_err(error)?;
-        guard.try_lock().map_err(|_| error("account acknowledgement busy; inspect original operation"))?;
+        misaka_input_reservations::shared::lock_payment_writer(&guard)
+            .map_err(|_| error("account acknowledgement busy; inspect original operation"))?;
         write_new_json(&self.directory.join("ack.json"), &binding)
     }
 }
@@ -306,7 +414,7 @@ mod tests {
         let dir = tmp.path().join("account");
         let h = Hash64::from_u64_word;
         let intent = Intent {
-            slot_hold:None, slot:h(1), kind:Kind::Call, evm_endpoint:true, committed_root:h(2), genesis:h(3),
+            slot_hold:None, call_review:None, slot:h(1), kind:Kind::Call, evm_endpoint:true, committed_root:h(2), genesis:h(3),
             owner:h(4), terms:h(5), endpoint:h(6), profile:h(7), selected:h(8), parent:h(9), root:h(10), daa:11,
         };
         let (owner,key)=intent.hold_ids().unwrap();
@@ -320,6 +428,7 @@ mod tests {
         assert_ne!(other.hold_ids().unwrap().1,key);
         let scope = digest(&intent).unwrap();
         let journal = Journal::open(&dir, scope).unwrap();
+        write_new_json(&dir.join("review.json"), &intent).unwrap();
         let ledger = Outbox { directory:dir.clone(), intent, journal, resumed:false };
         let raw = ledger.retain(|| Ok(vec![1, 2, 3])).unwrap();
         let binding = ledger.grant(&raw).unwrap();
@@ -342,6 +451,63 @@ mod tests {
         restored.acknowledge(binding).unwrap();
         assert_eq!(restored.delivery(binding).unwrap(), "rpc-acknowledged");
         assert!(claim(&dir, binding).is_err());
+    }
+
+    #[test]
+    fn restored_terms_bind_full_account_recipient_generation_and_gas() {
+        let h = Hash64::from_u64_word;
+        let authority = Authority { generation:9_007_199_254_740_993, key_commitment:h(1), dual_required:false, falcon:Some((7,h(2))) };
+        let recipient = Authority { generation:5, key_commitment:h(4), dual_required:true, falcon:None };
+        let mut saved = CallReview { authority, recipient:Some((h(3),recipient)), expires:u64::MAX - 1 };
+        let mut call = EvmRequest {
+            nonce:8, destination:Some([7; 20]), value:[8; 32], gas_limit:55_123, max_fee:u128::MAX,
+            priority_fee:999, data:&[],
+        };
+        let terms = (Some(authority), call.nonce, saved.expires, call.destination, call.value, call.gas_limit,
+            call.max_fee.to_string(), call.priority_fee.to_string(), String::new(), true);
+        let original = digest(&(terms,h(3),Some(recipient))).unwrap();
+        assert_eq!(saved.terms(&call,true).unwrap(), original);
+        assert_ne!(saved.terms(&call,false).unwrap(), original);
+        saved.recipient.as_mut().unwrap().1.generation += 1;
+        assert_ne!(saved.terms(&call,true).unwrap(), original);
+        saved.recipient = Some((h(3),recipient));
+        call.max_fee -= 1;
+        assert_ne!(saved.terms(&call,true).unwrap(), original);
+        call.max_fee += 1;
+        saved.authority.generation -= 1;
+        assert_ne!(saved.terms(&call,true).unwrap(), original);
+    }
+
+    #[test]
+    fn retained_signature_after_stage_loss_can_only_be_observed() {
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path().join("account");
+        let h = Hash64::from_u64_word;
+        let intent = Intent {
+            slot_hold:Some(1), call_review:None, slot:h(1), kind:Kind::Call, evm_endpoint:true, committed_root:h(2), genesis:h(3),
+            owner:h(4), terms:h(5), endpoint:h(6), profile:h(7), selected:h(8), parent:h(9), root:h(10), daa:11,
+        };
+        let journal = Journal::open(&directory, digest(&intent).unwrap()).unwrap();
+        write_new_json(&directory.join("review.json"), &intent).unwrap();
+        let mut ledger = Outbox { directory:directory.clone(), intent, journal, resumed:false };
+        let raw = ledger.retain(|| Ok(vec![3, 4])).unwrap();
+        let binding = ledger.grant(&raw).unwrap();
+        ledger.require_completed(binding).unwrap();
+        ledger.resumed = true;
+        let path = directory.join("signed.completed.json");
+        std::fs::remove_file(&path).unwrap();
+        assert!(ledger.retain(|| panic!("must not sign")).is_err());
+        assert_eq!(ledger.read_original().unwrap(), (raw.clone(), true));
+        assert!(ledger.require_completed(binding).is_err());
+        assert!(!path.exists());
+        std::fs::remove_file(directory.join("ready.json")).unwrap();
+        assert_eq!(ledger.grant(&raw).unwrap(), binding);
+        assert!(!directory.join("ready.json").exists());
+        std::fs::write(&path, b"{").unwrap();
+        assert!(ledger.read_original().is_err());
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_file(directory.join("signed.intent.json")).unwrap();
+        assert!(ledger.read_original().is_err());
     }
 
     #[test]

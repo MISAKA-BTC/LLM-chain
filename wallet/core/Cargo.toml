@@ -95,6 +95,7 @@ kaspa-wasm-core.workspace = true
 kaspa-wrpc-client.workspace = true
 kaspa-wrpc-wasm.workspace = true
 md-5.workspace = true
+misaka-pq-auth.workspace = true
 pad.workspace = true
 pbkdf2.workspace = true
 rand.workspace = true
