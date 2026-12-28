@@ -525,6 +525,62 @@ mod tests {
     }
 
     #[test]
+    fn two_maximum_witnesses_compete_at_last_notice_without_reusing_tb1_or_court() {
+        use crate::palw_qf1::hex64_history::{MAX_LOCAL_FILING_BYTES, PARAM_FRAGMENT_BYTES};
+        use crate::palw_tb1::winner_capacity::SplitFilingPolicy;
+        let terms = SplitFilingPolicy {
+            from_daa: 1, cases_per_claim: 1, witness_bytes: MAX_LOCAL_FILING_BYTES as u32,
+            chunk_bytes: PARAM_FRAGMENT_BYTES as u32, min_fee_per_part: 1,
+        };
+        let stock = terms.reserved_bytes().unwrap();
+        let n = MAX_LOCAL_FILING_BYTES.div_ceil(PARAM_FRAGMENT_BYTES);
+        let last_notice = 100;
+        // Fixture progress is one DAA per position. Two request/reply
+        // pairs precede a full reexecution gap, serial parts and rulings.
+        let last = 4 + 1 + 2*n + 2;
+        let budget = PositionBudget {
+            total: [1, 8, 8, 8, 8, 8], ordinary: [0, 1, 1, 1, 1, 1],
+            tb1: [0, 1, 1, 1, 1, 1], existing_court: [0, 1, 1, 1, 1, 1],
+        };
+        let mut budgets = vec![budget; last];
+        budgets[4].tb1[0] = 1;
+        let bounds = ProgressBounds { min_daa_per_block: 1, max_daa_per_block: 1 };
+        let positions = bounded_positions(last_notice, bounds, &budgets).unwrap();
+        let stage = |start: usize, end: usize| Stage {
+            earliest_ordinal: start as u64, earliest_daa: last_notice + start as u64,
+            deadline_daa: last_notice + end as u64, after_previous_daa: 1, units: 1, demand: [1, 5, 5, 5, 5, 5],
+        };
+        let request = |id: u8| {
+            let mut stages = vec![stage(1, 2), stage(3, 4)];
+            // Distinct stages forbid using a later fragment before its predecessor.
+            for i in 0..n { stages.push(stage(6, 7 + 2*i)); }
+            stages.push(stage(last - 1, last));
+            Request { registration_order: id.into(), slot: [id; 64], stages }
+        };
+        let requests = [request(1), request(2)];
+        let mut free = stock * 2;
+        let mut full = positions.clone();
+        let accepted = reserve_batch_with_stock(&mut full, &mut free, &requests, &[stock; 2]).unwrap();
+        assert_eq!(accepted.len(), last - 1);
+        assert_eq!(free, 0);
+        assert!(full.iter().all(|p| p.remaining[0] == 0));
+        for axis in 0..6 {
+            let mut short = positions.clone();
+            short[last - 1].remaining[axis] -= 1;
+            let before = short.clone();
+            let mut free = stock * 2;
+            assert!(reserve_batch_with_stock(&mut short, &mut free, &requests, &[stock; 2]).is_err());
+            assert_eq!(short, before);
+            assert_eq!(free, stock * 2);
+        }
+        let mut short = positions.clone();
+        let mut free = stock * 2 - 1;
+        assert!(reserve_batch_with_stock(&mut short, &mut free, &requests, &[stock; 2]).is_err());
+        assert_eq!(short, positions);
+        assert_eq!(free, stock * 2 - 1);
+    }
+
+    #[test]
     fn selected_position_bounds_keep_zero_progress_and_reject_overflow() {
         let capacity = [PositionBudget {
             total: [1, 8, 8, 8, 8, 8],

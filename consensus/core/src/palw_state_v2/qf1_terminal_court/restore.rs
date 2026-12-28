@@ -209,14 +209,16 @@ pub(in crate::palw_state_v2) fn check_delta(
 fn replay(route: Option<&Route>, delta: &PalwStateDeltaV2) -> io::Result<anchors::Journal> {
     let mut anchors = anchors::Journal::default();
     let mut cases = cases::Journal::default();
+    let mut uploads = split_cases::replay::Journal::default();
     let mut changes = BTreeMap::<Hash64, Change>::new();
     let point = &delta.point;
-    for entry in &delta.entries {
+    for (position, entry) in delta.entries.iter().enumerate() {
         let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: k, old, new } = entry else { continue };
         let before = old.as_deref();
         let after = new.as_deref();
         anchors.record(k, before, after)?;
         cases.record(k, before, after)?;
+        uploads.record(route, delta, position, k, before, after)?;
         match (k.first().copied(), k.len()) {
             (Some(kind @ (b'R' | b'D' | b'A' | b'F')), 65) => {
                 if before.is_some() {
@@ -321,6 +323,7 @@ fn replay(route: Option<&Route>, delta: &PalwStateDeltaV2) -> io::Result<anchors
             return Err(invalid());
         }
     }
+    uploads.finish(route, delta)?;
     cases.check(route, point)?;
     Ok(anchors)
 }

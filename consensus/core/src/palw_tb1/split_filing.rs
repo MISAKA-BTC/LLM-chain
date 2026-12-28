@@ -39,6 +39,38 @@ pub struct Manifest {
     pub min_fee: u64,
 }
 
+/// Reopen a retained witness one part at a time. The coordinate prefix
+/// may itself span multiple pieces under an older signed chunk size.
+pub(crate) struct WitnessDigest {
+    digest: Sha3_512,
+    header: [u8; 20],
+    len: usize,
+}
+
+impl WitnessDigest {
+    pub(crate) fn new() -> Self {
+        Self { digest: Sha3_512::new().chain_update(b"MISAKA/QF1/paid-split/witness/v1"), header: [0; 20], len: 0 }
+    }
+
+    pub(crate) fn push(&mut self, bytes: &[u8]) {
+        let offset = self.len.min(self.header.len());
+        let n = (self.header.len() - offset).min(bytes.len());
+        self.header[offset..offset + n].copy_from_slice(&bytes[..n]);
+        self.digest.update(bytes);
+        self.len = self.len.saturating_add(bytes.len());
+    }
+
+    fn finish(self) -> Hash64 {
+        Hash64::from_bytes(self.digest.finalize().into())
+    }
+
+    pub(crate) fn matches(self, m: &Manifest) -> bool {
+        self.len == m.bytes as usize && self.len >= self.header.len()
+            && Manifest::coordinates(&self.header) == Some((m.position, m.layer, m.node, m.lane))
+            && self.finish() == m.digest
+    }
+}
+
 impl Manifest {
     pub fn case(&self, chain: &[u8; 64]) -> Hash64 {
         Hash64::from_bytes(
@@ -50,8 +82,27 @@ impl Manifest {
                 .into(),
         )
     }
-    fn digest(bytes: &[u8]) -> Hash64 {
-        Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/QF1/paid-split/witness/v1").chain_update(bytes).finalize().into())
+    pub(crate) fn evidence_hasher(&self) -> Sha3_512 {
+        Sha3_512::new()
+            .chain_update(b"MISAKA/QF1/evidence/v1")
+            .chain_update(super::qf1_terminal_carrier::TAG)
+            .chain_update([self.relation])
+            .chain_update(self.original.as_bytes())
+    }
+
+    pub(crate) fn verdict(&self, chain: &[u8; 64], block: Hash64) -> [u8; 64] {
+        Sha3_512::new()
+            .chain_update(b"MISAKA/QF1/paid-split/refuted/v1")
+            .chain_update(chain)
+            .chain_update(self.case(chain).as_bytes())
+            .chain_update(block.as_bytes())
+            .finalize()
+            .into()
+    }
+    pub(crate) fn digest(bytes: &[u8]) -> Hash64 {
+        let mut witness = WitnessDigest::new();
+        witness.push(bytes);
+        witness.finish()
     }
     pub fn witness_matches(&self, raw: &[u8]) -> bool {
         raw.len() == self.bytes as usize
@@ -207,6 +258,11 @@ pub fn next_native_v1(
     let range = extent(m, policy, index).ok_or("invalid split extent")?;
         Ok(Some((m, index, range)))
     })().map_err(Decode)? else { return Ok(None) };
+    // A resumed payer must not spend another part on a different prefix,
+    // even when a sibling branch carried the same manifest and part count.
+    if index != 0 && !state.qf1_split_prefix_matches(&m, m.case(&chain), &raw[..range.start]).map_err(Decode)? {
+        return Ok(None);
+    }
     if judge_native_v1(&chain, state, origin, close, m, raw)? != Some(true) {
         return Ok(None);
     }
@@ -375,23 +431,8 @@ fn check_pair_native_v1(
             Err(NativeDecodeErrorV1::Resource(why)) => { resource = Some(why); return None; }
         };
         if refuted == Some(true) {
-            evidence = Some(Hash64::from_bytes(
-                Sha3_512::new()
-                    .chain_update(b"MISAKA/QF1/evidence/v1")
-                    .chain_update(super::qf1_terminal_carrier::TAG)
-                    .chain_update([m.relation])
-                    .chain_update(m.original.as_bytes())
-                    .chain_update(&raw)
-                    .finalize()
-                    .into(),
-            ));
-            let verdict = Sha3_512::new()
-                .chain_update(b"MISAKA/QF1/paid-split/refuted/v1")
-                .chain_update(chain)
-                .chain_update(case.as_bytes())
-                .chain_update(block.as_bytes())
-                .finalize()
-                .into();
+            evidence = Some(Hash64::from_bytes(m.evidence_hasher().chain_update(&raw).finalize().into()));
+            let verdict = m.verdict(&chain, block);
             ruling = Some(Qf1TerminalRuling {
                 original: m.claim,
                 case: block,
