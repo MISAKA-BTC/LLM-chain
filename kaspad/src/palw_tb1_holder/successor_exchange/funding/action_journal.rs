@@ -118,7 +118,7 @@ pub(in crate::palw_tb1_holder) fn sign_reserved(
     sign_checked(root, action, binding, legacy_name, false, prepared, payer, check_view, || Ok(()))
 }
 
-pub(super) fn sign_checked(
+pub(in crate::palw_tb1_holder) fn sign_checked(
     root: &Path,
     action: Hash64,
     binding: &[u8],
@@ -223,7 +223,13 @@ pub(in crate::palw_tb1_holder) enum KeySender { Primary, Relay }
 pub(in crate::palw_tb1_holder) fn key_permit(
     root: &Path, tx: &Transaction, now_ms: u64, sender: KeySender, reserve: bool,
 ) -> io::Result<SendPermit> {
-    dispatch::key(root, tx, now_ms, sender, reserve)
+    dispatch::key(root, tx, now_ms, sender, reserve.then_some(Hash64::default()))
+}
+
+pub(in crate::palw_tb1_holder) fn reserve_key_at(
+    root: &Path, tx: &Transaction, now_ms: u64, sender: KeySender, parent: Hash64,
+) -> io::Result<SendPermit> {
+    dispatch::key(root, tx, now_ms, sender, Some(parent))
 }
 
 fn inspect_limited(root: &Path, id: Hash64, now_ms: u64, limit: usize) -> io::Result<(SendPermit, Option<String>)> {

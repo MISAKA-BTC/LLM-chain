@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 pub(super) struct Notice {
     pub(super) id: Hash64,
     full: Hash64,
-    tip: Hash64,
+    pub(super) tip: Hash64,
     epoch: u64,
     generation: u64,
 }

@@ -525,6 +525,7 @@ impl ConfiguredHolder {
 
     fn reserve_legacy_send(
         &self,
+        tip: kaspa_consensus_core::Hash64,
         transactions: &[&kaspa_consensus_core::tx::Transaction],
     ) -> io::Result<successor_exchange::SendPermit> {
         let fees = match &self.worker {
@@ -532,7 +533,7 @@ impl ConfiguredHolder {
             Worker::Bootstrap { fees, .. } => fees.as_ref().ok_or(io::ErrorKind::NotFound)?,
             _ => return Err(io::ErrorKind::InvalidInput.into()),
         };
-        fees.reserve_funded_send(transactions, kaspa_core::time::unix_now())
+        fees.reserve_funded_send(transactions, kaspa_core::time::unix_now(), tip)
     }
 
     pub(super) fn service(mut self, manager: Arc<ConsensusManager>, config: Arc<Config>, flow: Arc<FlowContext>) -> HolderService {
@@ -834,7 +835,7 @@ impl HolderService {
                     return Ok(None);
                 }
                 // Journal the pair once on the blocking worker before any socket exposure.
-                match fees.reserve_funded_send(&[&pair[0], &pair[1]], kaspa_core::time::unix_now())? {
+                match fees.reserve_funded_send(&[&pair[0], &pair[1]], kaspa_core::time::unix_now(), tip)? {
                     successor_exchange::SendPermit::Ready => Ok(Some((tip, status.epoch, pair))),
                     successor_exchange::SendPermit::Backoff => Ok(None),
                     successor_exchange::SendPermit::Exhausted => Err(io::Error::other("RetryBudgetExhausted: material duty retained")),
@@ -866,9 +867,9 @@ impl HolderService {
                 return pending.remember(notice);
             };
             match &holder.worker {
-                Worker::Successor(exchange) => exchange.reserve_funded_send(row.tx.as_ref(), kaspa_core::time::unix_now(), send_daa),
+                Worker::Successor(exchange) => exchange.reserve_funded_send(row.tx.as_ref(), kaspa_core::time::unix_now(), send_daa, notice.tip),
                 Worker::KeyRelay(relay) if self.flow.is_consensus_participation_allowed() =>
-                    relay.reserve(row.tx.as_ref(), kaspa_core::time::unix_now(), send_daa),
+                    relay.reserve(row.tx.as_ref(), kaspa_core::time::unix_now(), send_daa, notice.tip),
                 _ => return,
             }
         };
@@ -977,11 +978,11 @@ impl HolderService {
                         let (permit, relay_submission) = {
                             let holder = self.holder.lock().unwrap();
                             match &holder.worker {
-                                Worker::Successor(exchange) => (exchange.reserve_funded_send(&tx, kaspa_core::time::unix_now(), send_daa), false),
+                                Worker::Successor(exchange) => (exchange.reserve_funded_send(&tx, kaspa_core::time::unix_now(), send_daa, tip), false),
                                 Worker::KeyRelay(relay) if self.flow.hub().has_peers() && self.flow.is_consensus_participation_allowed() => {
                                     let [input] = tx.inputs.as_slice() else { return };
                                     if self.flow.mining_manager().outpoint_is_spent_in_mempool(&input.previous_outpoint) { return; }
-                                    (relay.reserve(&tx, kaspa_core::time::unix_now(), send_daa), true)
+                                    (relay.reserve(&tx, kaspa_core::time::unix_now(), send_daa, tip), true)
                                 }
                                 _ => return,
                             }
@@ -1135,7 +1136,7 @@ impl HolderService {
             }) {
                 continue;
             }
-            match self.holder.lock().unwrap().reserve_legacy_send(&[&tx]) {
+            match self.holder.lock().unwrap().reserve_legacy_send(tip, &[&tx]) {
                 Ok(successor_exchange::SendPermit::Ready) => (),
                 Ok(successor_exchange::SendPermit::Backoff) => continue,
                 Ok(successor_exchange::SendPermit::Exhausted) => {

@@ -1,6 +1,7 @@
 //! An operator may dedicate one existing fee input to each Ready row. This
 //! bounds each row to one spend on the selected chain, including after restart.
 use super::*;
+use super::operation::selected_coin;
 #[path = "public_scan.rs"]
 mod public_scan;
 use kaspa_consensus_core::{
@@ -423,6 +424,21 @@ fn same_material_branch(
     }
 }
 
+// The first missing pair may yield to the next approved pair. Failed
+// reads are not evidence that either original input is unavailable.
+fn first_funded_pair(
+    native: &dyn ConsensusApi,
+    original: [TransactionOutpoint; 2],
+    next: &[[TransactionOutpoint; 2]],
+) -> io::Result<Option<[TransactionOutpoint; 2]>> {
+    for [a, b] in std::iter::once(original).chain(next.iter().copied()) {
+        if selected_coin(native, a)?.is_some() && selected_coin(native, b)?.is_some() {
+            return Ok(Some([a, b]));
+        }
+    }
+    Ok(None)
+}
+
 impl ReadyFees {
     pub(super) fn open(root: &Path) -> io::Result<Option<Self>> {
         let file =
@@ -639,8 +655,8 @@ impl ReadyFees {
         self.operation.bind(params, &self.payer.verification_key)
     }
 
-    pub(super) fn reserve_funded_send(&self, txs: &[&Transaction], now_ms: u64) -> io::Result<super::successor_exchange::SendPermit> {
-        self.operation.reserve_send(txs, now_ms)
+    pub(super) fn reserve_funded_send(&self, txs: &[&Transaction], now_ms: u64, tip: Hash64) -> io::Result<super::successor_exchange::SendPermit> {
+        self.operation.reserve_send(txs, now_ms, tip)
     }
 
     pub(super) fn public_court_tasks_only(&self) -> bool {
@@ -716,7 +732,7 @@ impl ReadyFees {
             let Some((reply, reference)) = answer.discovered_reply(native, tip)? else { return Ok(None) };
             let Some(contract) = native.palw_qf1_supplier_reply_funding(tip, reference.claim, answer.points)? else { return Ok(None) };
             let [a, b] = contract.inputs;
-            let (Some(first), Some(second)) = (native.get_virtual_utxo_entry(a), native.get_virtual_utxo_entry(b)) else {
+            let (Some(first), Some(second)) = (selected_coin(native, a)?, selected_coin(native, b)?) else {
                 return Ok(None);
             };
             if contract.inputs.iter().any(|point| native.palw_bond_payout_payload_v2(PalwBondKeyV2(*point)).is_some()) {
@@ -742,17 +758,12 @@ impl ReadyFees {
         let points = if answer.next_fee_pairs.is_empty() {
             answer.points
         } else {
-            let Some(&points) = std::iter::once(&answer.points)
-                .chain(&answer.next_fee_pairs)
-                .find(|points| points.iter().all(|point| native.get_virtual_utxo_entry(*point).is_some()))
-            else {
-                return Ok(None);
-            };
+            let Some(points) = first_funded_pair(native, answer.points, &answer.next_fee_pairs)? else { return Ok(None) };
             answer.retry_inputs = Some((tip, points));
             points
         };
         let [a, b] = points;
-        let funding = match (native.get_virtual_utxo_entry(a), native.get_virtual_utxo_entry(b)) {
+        let funding = match (selected_coin(native, a)?, selected_coin(native, b)?) {
             (Some(first), Some(second)) => Some([(a, first), (b, second)]),
             _ if answer.spec.retry_from_change => None,
             _ => return Ok(None),
@@ -904,17 +915,12 @@ impl ReadyFees {
         let Some(plan) = &mut self.panel_material else { return Ok(None) };
         let mut points = plan.points;
         if !plan.next_fee_pairs.is_empty() {
-            let Some(next) = std::iter::once(&plan.points)
-                .chain(&plan.next_fee_pairs)
-                .find(|pair| pair.iter().all(|point| native.get_virtual_utxo_entry(*point).is_some()))
-            else {
-                return Ok(None);
-            };
-            points = *next;
+            let Some(next) = first_funded_pair(native, plan.points, &plan.next_fee_pairs)? else { return Ok(None) };
+            points = next;
             plan.retry_inputs = Some((tip, points));
         }
         let [a, b] = points;
-        let funding = match (native.get_virtual_utxo_entry(a), native.get_virtual_utxo_entry(b)) {
+        let funding = match (selected_coin(native, a)?, selected_coin(native, b)?) {
             (Some(x), Some(y)) => Some([(a, x), (b, y)]),
             _ if plan.spec.retry_from_change => None,
             _ => return Ok(None),
@@ -1145,7 +1151,7 @@ impl ReadyFees {
     ) -> io::Result<Option<Transaction>> {
         let tip = native.get_sink();
         let Some(point) = self.points[round][dealer] else { return Ok(None) };
-        let Some(entry) = native.get_virtual_utxo_entry(point) else { return Ok(None) };
+        let Some(entry) = selected_coin(native, point)? else { return Ok(None) };
         let Some(packet) = duty.current_ready(native, plan, dealer as u32, storage, outbox)? else { return Ok(None) };
         self.fund_unbonded(native, config, tip, point, &entry, packet).map(Some)
     }
@@ -1164,7 +1170,7 @@ impl ReadyFees {
         let tip = native.get_sink();
         let Some(publication) = &self.publication else { return Ok(None) };
         let Some(point) = publication.batch[round] else { return Ok(None) };
-        let Some(entry) = native.get_virtual_utxo_entry(point) else { return Ok(None) };
+        let Some(entry) = selected_coin(native, point)? else { return Ok(None) };
         let Some(batch) = duty.publication_batch(native, &publication.dirs)? else { return Ok(None) };
         self.fund_unbonded(native, config, tip, point, &entry, batch.payload).map(Some)
     }
@@ -1182,10 +1188,10 @@ impl ReadyFees {
         duty: &mut BootstrapReleaseDuty,
     ) -> io::Result<Option<Transaction>> {
         let (Some(batch), Some(point)) = (self.batch_point(round), self.certificate_point(round)) else { return Ok(None) };
-        if native.get_virtual_utxo_entry(batch).is_some() {
+        if native.get_checked_virtual_utxo_entry_v1(batch)?.is_some() || native.get_checked_selected_utxo_entry_v1(batch)?.is_some() {
             return Ok(None);
         }
-        let Some(entry) = native.get_virtual_utxo_entry(point) else { return Ok(None) };
+        let Some(entry) = selected_coin(native, point)? else { return Ok(None) };
         let Some(reference) = duty.certificate_reference(native, batch)? else { return Ok(None) };
         let tx = self.fund_unbonded(native, config, tip, point, &entry, reference)?;
         Ok(misaka_palw_remote::tb1_exposure::worker::certificate::certificate_ready(native, tip, &tx)?.then_some(tx))
@@ -1204,7 +1210,7 @@ impl ReadyFees {
         if !panel_close_due(native, plan, head.blue_score) {
             return Ok(None);
         }
-        let Some(entry) = native.get_virtual_utxo_entry(panel.point) else { return Ok(None) };
+        let Some(entry) = selected_coin(native, panel.point)? else { return Ok(None) };
         let assignments = ReleaseOutbox::open(&panel.assignments)?;
         let Some(payload) = exec.panel_close_payload(native, plan, &panel.policy, &assignments)? else { return Ok(None) };
         let tx = self.fund_unbonded(native, config, tip, panel.point, &entry, payload)?;
@@ -1219,7 +1225,7 @@ impl ReadyFees {
         tip: kaspa_consensus_core::Hash64,
     ) -> io::Result<Option<(Transaction, kaspa_consensus_core::Hash64)>> {
         let Some((point, masks)) = self.preparation else { return Ok(None) };
-        let Some(entry) = native.get_virtual_utxo_entry(point) else { return Ok(None) };
+        let Some(entry) = selected_coin(native, point)? else { return Ok(None) };
         let head = native.get_header(tip).map_err(io::Error::other)?;
         let daa = native.get_virtual_daa_score();
         if head.blue_score != plan.ready_blue
@@ -1286,6 +1292,12 @@ mod tests {
             }
             fn get_virtual_utxo_entry(&self, _: TransactionOutpoint) -> Option<UtxoEntry> {
                 Some(UtxoEntry::new(5_000_000, Default::default(), 0, false))
+            }
+            fn get_checked_virtual_utxo_entry_v1(&self, point: TransactionOutpoint) -> io::Result<Option<UtxoEntry>> {
+                Ok(self.get_virtual_utxo_entry(point))
+            }
+            fn get_checked_selected_utxo_entry_v1(&self, point: TransactionOutpoint) -> io::Result<Option<UtxoEntry>> {
+                Ok(self.get_virtual_utxo_entry(point))
             }
             fn is_chain_ancestor_of(
                 &self,
@@ -1476,13 +1488,17 @@ mod tests {
             &kaspa_hashes::blake2b_512_address_payload(fees.payer.verification_key.as_ref()).as_bytes(),
         );
         let coin = UtxoEntry::new(25_000_000, payer.clone(), 0, false);
-        let config = Config::new(Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12)));
+        let mut params = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12));
+        params.palw_fast_final600 = None;
+        let config = Config::new(params);
+        fees.bind_operation_policy(&config.params).unwrap();
         let payload = vec![5; 3521];
         struct FundingReader {
             point: TransactionOutpoint,
             coin: UtxoEntry,
             locked: bool,
             transitional: bool,
+            selected: Option<bool>,
         }
         impl ConsensusApi for FundingReader {
             fn is_consensus_in_transitional_ibd_state(&self) -> bool {
@@ -1496,6 +1512,16 @@ mod tests {
             }
             fn get_virtual_utxo_entry(&self, point: TransactionOutpoint) -> Option<UtxoEntry> {
                 (point == self.point).then(|| self.coin.clone())
+            }
+            fn get_checked_virtual_utxo_entry_v1(&self, point: TransactionOutpoint) -> io::Result<Option<UtxoEntry>> {
+                Ok(self.get_virtual_utxo_entry(point))
+            }
+            fn get_checked_selected_utxo_entry_v1(&self, point: TransactionOutpoint) -> io::Result<Option<UtxoEntry>> {
+                match self.selected {
+                    Some(true) => Ok(self.get_virtual_utxo_entry(point)),
+                    Some(false) => Ok(None),
+                    None => Err(io::Error::other("unavailable selected snapshot")),
+                }
             }
             fn pruning_import_status(
                 &self,
@@ -1511,10 +1537,17 @@ mod tests {
                 Ok(if self.locked { vec![self.point] } else { Vec::new() })
             }
         }
-        let mut reader = FundingReader { point, coin: coin.clone(), locked: false, transitional: true };
+        let mut reader = FundingReader { point, coin: coin.clone(), locked: false, transitional: true, selected: None };
         let wait = fees.fund_unbonded(&reader, &config, reader.get_sink(), point, &coin, payload.clone()).unwrap_err();
         assert_eq!(wait.kind(), io::ErrorKind::WouldBlock);
         reader.transitional = false;
+        for selected in [None, Some(false)] {
+            reader.selected = selected;
+            let err = fees.fund_unbonded(&reader, &config, reader.get_sink(), point, &coin, payload.clone()).unwrap_err();
+            assert_eq!(err.kind(), if selected.is_none() { io::ErrorKind::Other } else { io::ErrorKind::WouldBlock });
+            assert!(!fs::read_dir(p).unwrap().any(|f| f.unwrap().file_name().to_string_lossy().ends_with(".intent")));
+        }
+        reader.selected = Some(true);
         reader.locked = true;
         assert!(fees.fund_unbonded(&reader, &config, reader.get_sink(), point, &coin, payload.clone()).is_err());
         reader.locked = false;
@@ -1537,6 +1570,12 @@ mod tests {
             )
             .is_err()
         );
+        use super::super::successor_exchange::SendPermit;
+        let mut changed = tx.clone();
+        changed.inputs[0].signature_script[0] ^= 1;
+        assert!(fees.reserve_funded_send(&[&changed], 10, reader.get_sink()).is_err());
+        assert_eq!(fees.reserve_funded_send(&[&tx], 10, reader.get_sink()).unwrap(), SendPermit::Ready);
+        assert_eq!(fees.reserve_funded_send(&[&tx], 11, reader.get_sink()).unwrap(), SendPermit::Backoff);
         fees.cap = coin.amount - tx.outputs[0].value - 1;
         assert!(fees.fund_unbonded(&reader, &config, reader.get_sink(), point, &coin, payload).is_err());
         let other = TransactionOutpoint::new(point.transaction_id, point.index + 1);

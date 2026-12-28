@@ -272,10 +272,39 @@ pub(super) fn ready(root: &Path, txs: &[Transaction], now: u64) -> io::Result<bo
     Ok(evaluate(root, &txs.iter().collect::<Vec<_>>(), now, MAX_SENDS, None)? == SendPermit::Ready)
 }
 
-pub(super) fn key(root: &Path, tx: &Transaction, now: u64, sender: KeySender, reserve: bool) -> io::Result<SendPermit> {
+pub(super) fn key(root: &Path, tx: &Transaction, now: u64, sender: KeySender, parent: Option<Hash64>) -> io::Result<SendPermit> {
     let (limit, destination) = match sender {
         KeySender::Primary => (MAX_SENDS - 2, "key-primary"),
         KeySender::Relay => (2, "key-relay"),
     };
-    evaluate(root, &[tx], now, limit, reserve.then_some((Hash64::default(), destination)))
+    evaluate(root, &[tx], now, limit, parent.map(|tip| (tip, destination)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn primary_and_relay_persist_the_selected_parent_without_refunding_a_reorg() {
+        let tx = Transaction::new(0, vec![], vec![], 0, kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE, 0, vec![1; 21]);
+        let id = group(&[(tx.id(), signed_hash(&tx).unwrap())]).unwrap();
+        for (sender, destination, limit) in [(KeySender::Primary, "key-primary", 3usize), (KeySender::Relay, "key-relay", 2)] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            for index in 0..limit {
+                let parent = Hash64::from_u64_word(50 + index as u64);
+                let now = (index as u64 + 1) * 10_000;
+                assert_eq!(reserve_key_at(root, &tx, now, sender, parent).unwrap(), SendPermit::Ready);
+                let record: Attempt = load(root, &attempt_name(id, index)).unwrap().unwrap();
+                assert_eq!(record.parent, Some(parent));
+                assert_eq!(record.destination, destination);
+                assert_eq!(usize::from(record.remaining), limit - index - 1);
+                assert_eq!(record.at, now);
+            }
+            let other = Hash64::from_u64_word(88);
+            assert_eq!(reserve_key_at(root, &tx, u64::MAX, sender, other).unwrap(), SendPermit::Exhausted);
+            assert!(reserve_send_at(root, &tx, u64::MAX, other, "holder").is_err());
+            assert!(!root.join(attempt_name(id, limit)).exists());
+        }
+    }
 }

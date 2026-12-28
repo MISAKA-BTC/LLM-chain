@@ -112,6 +112,16 @@ fn check_role_source(native: &dyn ConsensusApi, point: TransactionOutpoint, entr
 }
 
 impl Fees {
+    fn reload_if_pending(&mut self) -> io::Result<()> {
+        if let Some(policy) = &mut self.policy {
+            policy.reload_if_pending(&self.journal)?;
+        }
+        if let Some(policy) = &mut self.minimal_payments {
+            policy.reload_if_pending(&self.journal)?;
+        }
+        Ok(())
+    }
+
     /// An absent worker cannot spend, but its previous resident reservations
     /// still exclude duplicate payment by the named packet lane.
     pub(super) fn restore_public_reservations(&mut self) -> io::Result<()> {
@@ -275,6 +285,7 @@ impl Fees {
             }
         }
         let minimal_payments = minimal_payment::Policy::open(journal, genesis, plan_id, &payer.verification_key)?;
+        autonomy_policy::check_inventory(journal, policy.as_ref(), minimal_payments.as_ref().map(|p| p.inventory_id()))?;
         if (!resident_lease_policies.is_empty() || !resident_job_policies.is_empty() || !resident_policies.is_empty() || !minimal_randomness_policies.is_empty() || !minimal_review_policies.is_empty() || !minimal_miner_policies.is_empty() || !resident_mining_policies.is_empty() || !role_publication_policies.is_empty()) && policy.is_none() {
             return Err(invalid("resident fee plan requires signed finite operation authority"));
         }
@@ -843,7 +854,7 @@ impl Exchange {
             policy.note_signed_change(&self.root,*action,&tx)?;transactions.push(tx);
         }
         all_unspent()?;
-        worker.publish(native,&config.params,tip,epoch,&plan,transactions)
+        worker.publish(native,&config.params,tip,epoch,&plan,transactions, |tx| policy.check_shared_send(tx))
     }
     fn funded_minimal_payment(
         &mut self,native:&dyn ConsensusApi,config:&Config,tip:Hash64,epoch:u64,spent:&impl Fn(TransactionOutpoint)->bool,
@@ -1161,9 +1172,9 @@ impl Exchange {
         CandidateGuard::for_resident(&tx.payload, generation, config)
     }
 
-    // Dispatch is throttled by complete transaction bytes across all ROLE
-    // scopes. Restarting or selecting another scope cannot reset this budget.
-    pub(in crate::palw_tb1_holder) fn reserve_funded_send(&self, tx: &Transaction, now_ms: u64, daa: u64) -> io::Result<SendPermit> {
+    // Signature origins belong to the individual payer scopes, including
+    // the additional successor; only dispatch attempts use the holder root.
+    fn check_funded_send(&self, tx: &Transaction, daa: u64) -> io::Result<()> {
         let duty = self.current_assignment.map(|s| s.assignment).zip(self.selected_seat);
         if let Some(publication) = self.edge_outbox.iter().find(|item|item.packet()==tx.payload.as_slice()) {
             publication.recheck(&self.root, duty)?;
@@ -1188,11 +1199,24 @@ impl Exchange {
             }
         }
         if enrollment && !covered { return Err(invalid("missing enrollment payer reservation")); }
-        if let [input] = tx.inputs.as_slice()
+        Ok(())
+    }
+
+    pub(in crate::palw_tb1_holder) fn reserve_funded_send(
+        &self, tx: &Transaction, now_ms: u64, daa: u64, tip: Hash64,
+    ) -> io::Result<SendPermit> {
+        self.check_funded_send(tx, daa)?;
+        let permit = if let [input] = tx.inputs.as_slice()
             && self.funding_scopes().any(|fees| fees.policy.as_ref().is_some_and(|p| p.relay_input(input.previous_outpoint))) {
-            return action_journal::key_permit(&self.root, tx, now_ms, action_journal::KeySender::Primary, true);
+            action_journal::reserve_key_at(&self.root, tx, now_ms, action_journal::KeySender::Primary, tip)?
+        } else {
+            action_journal::reserve_send_at(&self.root, tx, now_ms, tip, "holder")?
+        };
+        if permit == SendPermit::Ready {
+            // A failed recheck leaves this attempt charged as unknown.
+            self.check_funded_send(tx, daa)?;
         }
-        action_journal::reserve_send(&self.root, tx, now_ms)
+        Ok(permit)
     }
 
     /// Select only an artifact the worker authenticated on the current branch.
@@ -1346,6 +1370,15 @@ impl Exchange {
         }
         let tip = native.get_sink();
         let (status, _) = native.pruning_import_status().map_err(io::Error::other)?;
+        handover_votes::current(native, tip, status.epoch)?;
+        // A failed append may be pending even when this process kept its
+        // lease. Reopen each payer from its own journal before using caches.
+        if let Some(fees) = &mut self.fees {
+            fees.reload_if_pending()?;
+        }
+        if let Some((_, fees)) = self.additional_successor.as_mut().and_then(|s| s.active.as_mut()) {
+            fees.reload_if_pending()?;
+        }
         handover_votes::current(native, tip, status.epoch)?;
         let owner_root = self.root.join("resident-duty-owner");
         let owner = match std::fs::symlink_metadata(&owner_root) {
