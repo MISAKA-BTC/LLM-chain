@@ -308,9 +308,10 @@ impl ActiveWorker {
         // Retire stale replies without materializing a new history view.
         let _ = self.short_replies.take_if(|key| key.epoch != epoch || !selected.contains(&key.route.lease));
         self.dials.retain(|k, _, _| k.import == epoch && selected.contains(&k.route.lease));
-        self.sessions.retain_waiting(Instant::now(), |k| {
-            (k.tip, k.import) == (tip, epoch) && selected.contains(&k.route.lease)
-        });
+        // Selection here is only a cheap eviction filter. A parked
+        // resident connection still has to reopen its exact route and
+        // establish ancestry before any bytes can move.
+        self.sessions.retain_selected(Instant::now(), tip, epoch, &selected);
         // One existing conversation and one ordinary scheduling turn.
         // A slow peer never monopolizes subsequent cycle preparation.
         let resumed = match self.sessions.take(|k| k.import == epoch && selected.contains(&k.route.lease)) {
@@ -479,7 +480,9 @@ impl ActiveWorker {
                 self.authority.private_attempt(&self.root, snapshot.point.daa_score, &wire)?;
                 view::current(native, tip, epoch)?;
                 self.private_attempts.insert(id, Instant::now());
-                let key = continuation::Private { route: *route, tip, import: epoch, claim, vote: None };
+                let key = continuation::Private {
+                    route: *route, tip, import: epoch, claim, vote: None, resident: snapshot.lease.lease.resident(),
+                };
                 self.dials.start(key, peer, peers[peer], Duration::from_secs(2), self.wake.clone())?;
                 return Ok(true);
             }
@@ -610,7 +613,7 @@ impl ActiveWorker {
         )?);
         view::current(native, tip, epoch)?;
         let key = continuation::Private {
-            tip, import: epoch, route, claim: cycle.review.as_ref().map(|s| s.claim), vote: None,
+            tip, import: epoch, route, claim: cycle.review.as_ref().map(|s| s.claim), vote: None, resident: snapshot.lease.lease.resident(),
         };
         let item = continuation::Conversation {
             key, peer, address: peers[peer], outgoing: false, stream: stream.cooperative(), written: 0, progress: None,

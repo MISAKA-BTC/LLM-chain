@@ -8,6 +8,8 @@ use super::*;
 pub(super) struct Private {
     pub(super) tip: Hash64,
     pub(super) import: u64,
+    // Local policy from the originally selected lease, never from the peer.
+    pub(super) resident: bool,
     pub(super) route: Route,
     pub(super) claim: Option<Hash64>,
     pub(super) vote: Option<Hash64>,
@@ -91,6 +93,24 @@ impl Sessions {
         }
     }
 
+    pub(super) fn retain_selected(
+        &mut self,
+        now: Instant,
+        tip: Hash64,
+        epoch: u64,
+        selected: &std::collections::BTreeSet<Hash64>,
+    ) {
+        let live = |k: Private| k.import == epoch && selected.contains(&k.route.lease);
+        self.retain_waiting(now, |k| live(k) && (k.tip == tip || k.resident));
+        // A different conversation can consume this turn. Release all
+        // withdrawn leases before their successors compete for a peer.
+        for lane in &mut self.lanes {
+            if lane.as_ref().is_some_and(|item| !live(item.key) || item.stream.request_expired(now)) {
+                *lane = None;
+            }
+        }
+    }
+
     pub(super) fn pause(&mut self) {
         let now = Instant::now();
         for lane in &mut self.lanes {
@@ -149,13 +169,15 @@ impl Sessions {
 
     // take() has already advanced the fairness cursor. A provisional
     // snapshot miss must not discard the reserved transfer or rewind it.
-    // Only an existing, same-view dialogue can wait here, before doing I/O.
+    // A read-only miss on a resident descendant can retain a connection
+    // but must never advance its anchor, offset or original dispatch cut.
     fn after_read<T>(
         &mut self,
         source: Source,
         tip: Hash64,
         epoch: u64,
         result: io::Result<Option<T>>,
+        extends: impl FnOnce(Hash64, Hash64) -> io::Result<bool>,
         current: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<Option<(Source, T)>> {
         match result {
@@ -165,7 +187,10 @@ impl Sessions {
                     Source::Resume(item) => item.key,
                     Source::Dial(dial) => dial.key,
                 };
-                if error.kind() == io::ErrorKind::WouldBlock && (key.tip, key.import) == (tip, epoch) {
+                if error.kind() == io::ErrorKind::WouldBlock
+                    && key.import == epoch
+                    && (key.tip == tip || (key.resident && extends(key.tip, tip)?))
+                {
                     current()?;
                     let now = Instant::now();
                     match source {
@@ -233,15 +258,20 @@ impl ActiveWorker {
             Source::Dial(dial) => (dial.key, dial.peer, dial.address, true),
             Source::Resume(item) => (item.key, item.peer, item.address, item.outgoing),
         };
-        let Private { tip: parent, import, route, claim, vote } = key;
+        let Private { tip: parent, import, route, claim, vote, resident } = key;
         if import != epoch {
             return Ok(());
         }
         let result = view::read_for_route(native, &self.params, tip, epoch, route.lease, route.sequence, route.purpose, route.round);
-        let Some((source, snapshot)) = self.sessions.after_read(source, tip, epoch, result, || view::current(native, tip, epoch))?
-        else { return Ok(()) };
+        let Some((source, snapshot)) = self.sessions.after_read(
+            source, tip, epoch, result,
+            |previous, next| dispatch::extends_selection(native, (previous, import), (next, epoch), resident),
+            || view::current(native, tip, epoch),
+        )? else { return Ok(()) };
+        if snapshot.lease.lease.resident() != resident {
+            return Err(bad("private continuation differs from the original lease contract"));
+        }
         if parent != tip {
-            let resident = snapshot.lease.lease.resident();
             if !dispatch::extends_selection(native, (parent, import), (tip, epoch), resident)? {
                 // Drop the socket and any reply permit. A missing historical
                 // link is not permission to rebind a partially sent request.
@@ -377,7 +407,7 @@ mod waits {
             lease: h(1), sequence: 5, purpose, round: h(2 + u64::from(purpose)),
             sender: 0, recipient: peer as u8, cross: 255,
         };
-        let key = Private { tip: h(10), import: 7, route, claim: Some(h(6)), vote: None };
+        let key = Private { tip: h(10), import: 7, resident: true, route, claim: Some(h(6)), vote: None };
         let stream = TimedStream::new(socket, Duration::from_secs(60)).unwrap().first_write_by(cut).cooperative();
         (Conversation {
             key, peer, address: listener.local_addr().unwrap(), outgoing: true, stream, written: 0, progress: None,
@@ -395,7 +425,7 @@ mod waits {
             lease: h(1), sequence: 5, purpose: 0, round: h(2),
             sender: 0, recipient: peer as u8, cross: publication::SHORT_ROUTE,
         };
-        let key = Private { tip: h(10), import: 7, route, claim: Some(h(6)), vote: Some(h(8)) };
+        let key = Private { tip: h(10), import: 7, resident: true, route, claim: Some(h(6)), vote: Some(h(8)) };
         let mut dial = Connected::for_test(key, peer, address, Ok(socket), began);
         dial.permit = Some(super::super::super::response::Frame::Fixed(publication::VOTE_BYTES).reserve().unwrap());
         (dial, receiver)
@@ -408,7 +438,7 @@ mod waits {
         let (dial, mut receiver) = connected(1, began);
         let key = dial.key;
         let pending = sessions.after_read::<()>(
-            Source::Dial(dial), key.tip, key.import, Err(io::ErrorKind::WouldBlock.into()), || Ok(()),
+            Source::Dial(dial), key.tip, key.import, Err(io::ErrorKind::WouldBlock.into()), |_, _| panic!(), || Ok(()),
         );
         assert_eq!(pending.err().unwrap().kind(), io::ErrorKind::WouldBlock);
         assert!(sessions.waiting_for_view(1));
@@ -418,7 +448,7 @@ mod waits {
         assert!(matches!(sessions.take(|_| true), Some(Source::Resume(_))));
         let source = sessions.take(|_| true).unwrap();
         let Some((Source::Dial(dial), ())) =
-            sessions.after_read(source, key.tip, key.import, Ok(Some(())), || panic!()).unwrap()
+            sessions.after_read(source, key.tip, key.import, Ok(Some(())), |_, _| panic!(), || panic!()).unwrap()
         else { panic!() };
         assert_eq!(dial.key.route.id().unwrap(), key.route.id().unwrap());
         assert_eq!((dial.key.vote, dial.key.claim), (key.vote, key.claim));
@@ -433,6 +463,104 @@ mod waits {
         let mut bytes = Vec::new();
         receiver.read_to_end(&mut bytes).unwrap();
         assert!(bytes.is_empty());
+    }
+
+    #[test]
+    fn resident_wait_rechecks_from_the_same_anchor_and_never_refreshes_the_cut() {
+        let h = Hash64::from_u64_word;
+        let mut sessions = Sessions::default();
+        let began = Instant::now();
+        let (dial, mut receiver) = connected(1, began);
+        let key = dial.key;
+        let selected = std::collections::BTreeSet::from([key.route.lease]);
+        let mut source = Source::Dial(dial);
+        for next in [h(10), h(11), h(12)] {
+            let mut checked = false;
+            let result = sessions.after_read::<()>(
+                source, next, key.import, Err(io::ErrorKind::WouldBlock.into()),
+                |old, tip| {
+                    assert_eq!((old, tip), (h(10), next));
+                    checked = true;
+                    Ok(true)
+                },
+                || Ok(()),
+            );
+            assert_eq!(result.err().unwrap().kind(), io::ErrorKind::WouldBlock);
+            assert_eq!(checked, next != key.tip);
+            sessions.retain_selected(began, h(13), key.import, &selected);
+            source = sessions.take(|_| true).unwrap();
+            let Source::Dial(saved) = &source else { panic!() };
+            assert_eq!((saved.key.tip, saved.key.vote, saved.key.claim), (key.tip, key.vote, key.claim));
+            assert!(saved.permit.is_some());
+            assert!(!saved.can_wait(began + super::super::super::dealer_routes::SOCKET_TIMEOUT));
+        }
+        // A fork at the next lookup cannot reuse the parked connection.
+        let result = sessions.after_read::<()>(
+            source, h(14), key.import, Err(io::ErrorKind::WouldBlock.into()),
+            |old, _| { assert_eq!(old, h(10)); Ok(false) }, || panic!(),
+        );
+        assert_eq!(result.err().unwrap().kind(), io::ErrorKind::WouldBlock);
+        assert!(!sessions.pending());
+        let mut bytes = Vec::new();
+        receiver.read_to_end(&mut bytes).unwrap();
+        assert!(bytes.is_empty());
+    }
+
+    #[test]
+    fn descendant_wait_preserves_partial_route_but_unknown_history_cannot_resume_it() {
+        let h = Hash64::from_u64_word;
+        for case in 0..4 {
+            let mut sessions = Sessions::default();
+            let cut = Instant::now() + Duration::from_secs(30);
+            let (mut item, mut receiver) = dialogue(0, 2, cut);
+            item.key.resident = case != 0;
+            let body = borsh::to_vec(&item.key.route).unwrap();
+            item.written = TAG.len() + 1;
+            let start = [TAG.as_slice(), &body[..1]].concat();
+            item.stream.write_all(&start).unwrap();
+            let result = sessions.after_read::<()>(
+                Source::Resume(Box::new(item)), h(11), 7, Err(io::ErrorKind::WouldBlock.into()),
+                |_, _| match case { 0 => panic!(), 1 => Err(io::ErrorKind::WouldBlock.into()), _ => Ok(true) },
+                || if case == 2 { Err(io::ErrorKind::WouldBlock.into()) } else { Ok(()) },
+            );
+            assert_eq!(result.err().unwrap().kind(), io::ErrorKind::WouldBlock);
+            let mut expected = start;
+            if case == 3 {
+                let Some(Source::Resume(mut saved)) = sessions.take(|_| true) else { panic!() };
+                assert_eq!(saved.written, expected.len());
+                assert_eq!(saved.key.tip, h(10));
+                assert!(saved.stream.request_expired(cut));
+                assert!(send_route(&mut saved.stream, &mut saved.written, &body, &|| Ok(())).unwrap());
+                expected.extend_from_slice(&body[1..]);
+            }
+            assert!(!sessions.pending());
+            let mut bytes = Vec::new();
+            receiver.read_to_end(&mut bytes).unwrap();
+            assert_eq!(bytes, expected);
+        }
+    }
+
+    #[test]
+    fn retiring_a_lease_frees_all_its_lanes_before_another_peer_gets_the_turn() {
+        let h = Hash64::from_u64_word;
+        let now = Instant::now();
+        let cut = now + Duration::from_secs(30);
+        let mut sessions = Sessions::default();
+        for purpose in 0..=1 {
+            let (mut a, _peer) = dialogue(purpose, 1, cut);
+            a.key.route.lease = h(20);
+            sessions.put(a).unwrap();
+        }
+        let (b, _peer) = dialogue(1, 2, cut);
+        sessions.put(b).unwrap();
+        let (expired, _peer) = dialogue(0, 2, now);
+        sessions.put(expired).unwrap();
+        let selected = std::collections::BTreeSet::from([h(1)]);
+        sessions.retain_selected(now, h(11), 7, &selected);
+        assert!(!sessions.busy(0, 1) && !sessions.busy(1, 1));
+        assert!(!sessions.busy(0, 2) && sessions.busy(1, 2));
+        sessions.retain_selected(now, h(11), 8, &selected);
+        assert!(!sessions.pending());
     }
 
     #[test]
@@ -452,7 +580,7 @@ mod waits {
                 Connected::for_test(key, 2, addr, Err(io::ErrorKind::ConnectionRefused.into()), began)
             } else { dial };
             let result = sessions.after_read::<()>(
-                Source::Dial(dial), tip, epoch, Err(error.into()),
+                Source::Dial(dial), tip, epoch, Err(error.into()), |_, _| Ok(false),
                 || if case == 4 { Err(WouldBlock.into()) } else { Ok(()) },
             );
             assert_eq!(result.err().unwrap().kind(), error);
@@ -482,12 +610,12 @@ mod waits {
         let (second, _other) = dialogue(1, 1, cut);
         sessions.put(second).unwrap();
         let first = sessions.take(|_| true).unwrap();
-        let wait = sessions.after_read::<()>(first, key.tip, key.import, Err(io::ErrorKind::WouldBlock.into()), || Ok(()));
+        let wait = sessions.after_read::<()>(first, key.tip, key.import, Err(io::ErrorKind::WouldBlock.into()), |_, _| panic!(), || Ok(()));
         assert_eq!(wait.err().unwrap().kind(), io::ErrorKind::WouldBlock);
         let Some(Source::Resume(other)) = sessions.take(|_| true) else { panic!() };
         assert_eq!(other.key.route.purpose, 1);
         let source = sessions.take(|_| true).unwrap();
-        let Some((Source::Resume(mut resumed), ())) = sessions.after_read(source, key.tip, key.import, Ok(Some(())), || panic!()).unwrap()
+        let Some((Source::Resume(mut resumed), ())) = sessions.after_read(source, key.tip, key.import, Ok(Some(())), |_, _| panic!(), || panic!()).unwrap()
         else { panic!() };
         assert_eq!(resumed.key.claim, key.claim);
         assert_eq!(resumed.key.route.id().unwrap(), key.route.id().unwrap());
@@ -516,7 +644,7 @@ mod waits {
             let mut sessions = Sessions::default();
             let (item, _receiver) = dialogue(0, 2, cut);
             let result = sessions.after_read::<()>(
-                Source::Resume(Box::new(item)), Hash64::from_u64_word(tip), import, Err(kind.into()),
+                Source::Resume(Box::new(item)), Hash64::from_u64_word(tip), import, Err(kind.into()), |_, _| Ok(false),
                 || if current { Ok(()) } else { Err(WouldBlock.into()) },
             );
             assert_eq!(result.err().unwrap().kind(), kind);

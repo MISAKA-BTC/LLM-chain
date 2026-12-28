@@ -198,7 +198,7 @@ impl ActiveWorker {
                             // Reopen the exact saved vote after connect. A
                             // lost continuation cannot create another debit.
                             let key = continuation::Private {
-                                tip: snapshot.tip, import: snapshot.import_epoch, route,
+                                tip: snapshot.tip, import: snapshot.import_epoch, route, resident,
                                 claim: cycle.review.as_ref().map(|r| r.claim), vote: Some(digest(&vote)),
                             };
                             self.dials.start_reserved(key, peer, peers[peer], timeout, self.wake.clone(), Some(permit))
