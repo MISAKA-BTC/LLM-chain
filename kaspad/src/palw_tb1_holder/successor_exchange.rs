@@ -839,7 +839,7 @@ impl Exchange {
         } else {
             current()?;
             let sig = timing::timed("handover_vote_sign_us", ||
-                ml_dsa_87::sign(&key.signing_key, &statement.message(), DOMAIN, [0; 32]))
+                crate::gc2_bootstrap::sign_leaf(&key.signing_key, &statement.message(), DOMAIN, [0; 32]))
                 .map_err(|_| io::Error::other("TB1 handover signing failed"))?;
             let mut vote = vec![seat as u8];
             vote.extend_from_slice(sig.as_slice());

@@ -130,9 +130,9 @@ pub(super) fn signatures_for_reserved(authority:&authority::Authority,template:H
     message:&[u8],domains:[&[u8];3],keys:&[MLDSA87KeyPair;3])->io::Result<[MLDSA87Signature;3]> {
     authority.check_job_reservation(template,ordinal,sequence,message)?;
     Ok([
-        ml_dsa_87::sign(&keys[0].signing_key,message,domains[0],[0;32]).map_err(|_|bad("Job owner signature failed"))?,
-        ml_dsa_87::sign(&keys[1].signing_key,message,domains[1],[0;32]).map_err(|_|bad("Job reward signature failed"))?,
-        ml_dsa_87::sign(&keys[2].signing_key,message,domains[2],[0;32]).map_err(|_|bad("Job fee signature failed"))?,
+        crate::gc2_bootstrap::sign_leaf(&keys[0].signing_key,message,domains[0],[0;32]).map_err(|_|bad("Job owner signature failed"))?,
+        crate::gc2_bootstrap::sign_leaf(&keys[1].signing_key,message,domains[1],[0;32]).map_err(|_|bad("Job reward signature failed"))?,
+        crate::gc2_bootstrap::sign_leaf(&keys[2].signing_key,message,domains[2],[0;32]).map_err(|_|bad("Job fee signature failed"))?,
     ])
 }
 

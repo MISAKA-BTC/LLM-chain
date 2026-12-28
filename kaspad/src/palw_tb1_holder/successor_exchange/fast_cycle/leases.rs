@@ -183,11 +183,11 @@ impl LeaseSource {
         // after a crash, never a new source or a different generation.
         context.recheck(native, tip, epoch)?;
         let message=attempt.lease.message();
-        let owner_signature = *ml_dsa_87::sign(&self.owner.signing_key, &message, attempt.lease.owner_domain(), [0;32])
+        let owner_signature = *crate::gc2_bootstrap::sign_leaf(&self.owner.signing_key, &message, attempt.lease.owner_domain(), [0;32])
             .map_err(|_| bad("lease owner consent failed"))?.as_ref();
         context.recheck(native, tip, epoch)?;
         let proof=Consent{attempt:attempt.clone(), owner_signature,
-            worker_signature:*ml_dsa_87::sign(&key.signing_key,&message,attempt.lease.worker_domain(),[0;32])
+            worker_signature:*crate::gc2_bootstrap::sign_leaf(&key.signing_key,&message,attempt.lease.worker_domain(),[0;32])
                 .map_err(|_|bad("lease worker consent failed"))?.as_ref()};
         native::verify_seat(&proof,context)?;
         retain_once(&self.root,&name,&borsh::to_vec(&proof)?)?;

@@ -611,7 +611,7 @@ impl super::PalwPanelService {
                     movement.signature = keypair
                         .as_ref()
                         .and_then(|kp| {
-                            libcrux_ml_dsa::ml_dsa_87::sign(
+                            crate::gc2_bootstrap::sign_leaf(
                                 &kp.signing_key,
                                 &movement.signing_message(),
                                 kaspa_consensus_core::palw_constraint_stream_carriage_v1::PALW_CONSTRAINT_STREAM_CONTEXT_V1,

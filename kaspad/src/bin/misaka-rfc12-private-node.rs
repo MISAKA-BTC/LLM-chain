@@ -427,7 +427,7 @@ fn run(raw: Vec<String>) -> Result<(), String> {
             let mut args = Args::parse(argv).map_err(|e| e.to_string())?;
             if !args.devnet || args.testnet || args.simnet { return Err("paid Devnet requires --devnet".into()); }
             if !args.archival && params.isolated_gc2_profile().is_some() {
-                kaspa_consensus::model::stores::gc2_bootstrap::require_pruned_adoption_v1(&params)
+                kaspa_consensus::model::stores::gc2_bootstrap::require_pruned_start_v1(&params)
                     .map_err(|e| format!("GC2 pruned sync held: {e}"))?;
             }
             if let Some(profile) = params.isolated_gc2_profile().filter(|p| p.minimal_activation().is_some()) {

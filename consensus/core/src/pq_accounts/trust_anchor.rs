@@ -6,6 +6,28 @@ use kaspa_hashes::Hash;
 use sha3::{Digest, Sha3_512};
 use std::io;
 
+type Permit = std::sync::RwLockReadGuard<'static, ()>;
+static ISSUER: std::sync::OnceLock<fn() -> io::Result<Permit>> = std::sync::OnceLock::new();
+
+/// One installed daemon custody domain. There is deliberately no public
+/// reset, mutable peer input or approval callback returning a boolean.
+pub fn install_issuer_guard(check: fn() -> io::Result<Permit>) -> io::Result<()> {
+    ISSUER.set(check).map_err(|_| io::Error::other("a signing guard is already installed"))
+}
+
+/// A synchronous leaf call only. Retain even a signature racing a stop in
+/// its original journal. Publication separately rechecks the current hold.
+pub fn sign_leaf(
+    key: &libcrux_ml_dsa::ml_dsa_87::MLDSA87SigningKey,
+    message: &[u8],
+    domain: &[u8],
+    randomness: [u8; 32],
+) -> io::Result<libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature> {
+    let _permit = ISSUER.get().map(|check| check()).transpose()?;
+    libcrux_ml_dsa::ml_dsa_87::sign(key, message, domain, randomness)
+        .map_err(|_| io::Error::other("ML-DSA-87 signing failed"))
+}
+
 pub const DAY_MS: u64 = 86_400_000;
 pub const MAX_AGE_MS: u64 = 7 * DAY_MS;
 

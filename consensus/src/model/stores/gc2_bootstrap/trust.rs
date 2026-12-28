@@ -11,7 +11,7 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, RwLock,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -64,6 +64,7 @@ pub(super) struct Guard {
     clock: Mutex<Clock>,
     held: AtomicBool,
     published: AtomicBool,
+    writers: RwLock<()>,
 }
 
 pub(super) fn check_input(
@@ -95,6 +96,7 @@ pub(super) fn check_input(
         clock: Mutex::new(Clock { high_water: now, last_check: Some(Instant::now()), authenticated: None, distribution_ok: true }),
         held: AtomicBool::new(false),
         published: AtomicBool::new(false),
+        writers: RwLock::new(()),
     };
     // The entire directory is reserved for unresolved evidence. Unknown
     // files, incomplete writes and unreadable records never clear a stop.
@@ -141,6 +143,9 @@ impl Guard {
 
     fn stop(&self, reason: &str, evidence: &[u8]) -> io::Result<bool> {
         self.held.store(true, Ordering::Release);
+        // Do not hold any transaction-specific lock while waiting for an
+        // in-progress signature. New entrants already see the stop above.
+        let _exclusive = self.writers.write().unwrap_or_else(|e| e.into_inner());
         // Leave a durable stop even if the subsequent larger evidence
         // write is interrupted. An empty directory cannot reopen a DB.
         let healthy = self.evidence.join(HEALTHY);
@@ -172,7 +177,26 @@ impl Guard {
         Ok(true)
     }
 
+    fn permit(&self) -> io::Result<std::sync::RwLockReadGuard<'_, ()>> {
+        // Expiry of a distribution is not withdrawal of the original
+        // ledger contract. Do check daily distribution conflicts here even
+        // on a continuously running node which has not started another IBD.
+        self.ready(false, u64::MAX, None)?;
+        if !self.published.load(Ordering::Acquire) {
+            return Err(unavailable("unpublished bootstrap cannot sign"));
+        }
+        let _lease = self.writers.read().map_err(|_| unavailable("bootstrap signer lock unavailable"))?;
+        if self.held.load(Ordering::Acquire) || !self.healthy(false).unwrap_or(false) {
+            self.held.store(true, Ordering::Release);
+            return Err(unavailable("local evidence lost or signing stopped"));
+        }
+        Ok(_lease)
+    }
+
     fn ready(&self, bootstrap: bool, original_end: u64, observed: Option<u64>) -> io::Result<()> {
+        if self.published.load(Ordering::Acquire) && !self.healthy(false).unwrap_or(false) {
+            self.held.store(true, Ordering::Release);
+        }
         if self.held.load(Ordering::Acquire) {
             return Err(unavailable("local bootstrap protection stop"));
         }
@@ -182,8 +206,9 @@ impl Guard {
             clock.distribution_ok = false;
             match read(&self.source) {
                 Ok(row) if row == self.manifest => clock.distribution_ok = true,
-                Ok(row) if row.generation == self.manifest.generation => {
-                    self.stop("conflicting-manifest", &borsh::to_vec(&row)?)?;
+                Ok(row) if row.network == self.manifest.network && row.genesis == self.manifest.genesis
+                    && row.generation == self.manifest.generation => {
+                    self.stop(&format!("conflicting-manifest-{}", row.digest()?), &borsh::to_vec(&(self.manifest,row))?)?;
                     return Err(unavailable("conflicting local bootstrap manifest"));
                 }
                 _ if bootstrap => return Err(unavailable("recheck the bootstrap distribution before adoption")),
@@ -206,6 +231,34 @@ impl Guard {
         }
         Ok(())
     }
+}
+
+fn issuer_permit() -> io::Result<std::sync::RwLockReadGuard<'static, ()>> {
+    super::VERIFIED.get().and_then(|proof| proof.anchor.as_deref())
+        .ok_or_else(|| unavailable("no independently verified issuer"))?.permit()
+}
+
+/// A signing key alone cannot identify a network. Do not share the
+/// process-wide issuer across DB owners when a pinned contract is present.
+pub fn install_issuer(params: &Params) -> io::Result<()> {
+    static BOUND: Mutex<Option<bool>> = Mutex::new(None);
+    let mut prior = BOUND.lock().map_err(|_| unavailable("issuer startup lock poisoned"))?;
+    let armed = guard(params)?.is_some();
+    if *prior == Some(true) || (armed && prior.is_some()) {
+        return Err(unavailable("a pinned daemon requires a single signing custody domain"));
+    }
+    if armed {
+        kaspa_consensus_core::pq_accounts::trust_anchor::install_issuer_guard(issuer_permit)?;
+    }
+    *prior = Some(armed);
+    Ok(())
+}
+
+pub fn require_local_issuer() -> io::Result<()> {
+    if let Some(g) = super::VERIFIED.get().and_then(|proof| proof.anchor.as_deref()) {
+        drop(g.permit()?);
+    }
+    Ok(())
 }
 
 fn guard(params: &Params) -> io::Result<Option<&'static Guard>> {
@@ -236,7 +289,9 @@ pub fn current_anchor(params: &Params) -> io::Result<Option<ManifestV1>> {
 
 pub(crate) fn published(params: &Params) -> io::Result<()> {
     if let Some(guard) = guard(params)? {
-        guard.seal(false)?;
+        if !guard.held.load(Ordering::Acquire) {
+            guard.seal(false)?;
+        }
         guard.published.store(true, Ordering::Release);
     }
     Ok(())
@@ -257,6 +312,39 @@ pub(super) fn checked_time(params: &Params, ms: u64) -> io::Result<()> {
 
 fn key(generation: u64) -> Vec<u8> {
     [b"gc2/t13/trust/manifest/v1/".as_slice(), &generation.to_le_bytes()].concat()
+}
+
+/// The pinned head authenticates each retained original backwards.
+fn check_chain(props: &HashMap<Vec<u8>,Vec<u8>>, mut head: ManifestV1) -> io::Result<()> {
+    loop {
+        let read = |generation| {
+            let raw = props.get(&key(generation)).ok_or_else(|| invalid("missing retained bootstrap original"))?;
+            ManifestV1::decode(raw)
+        };
+        if read(head.generation)? != head {return Err(invalid("retained bootstrap original differs from head"));}
+        if head.previous == Hash64::default() {return Ok(());}
+        let previous = read(head.generation.checked_sub(1).ok_or_else(||invalid("bootstrap predecessor underflow"))?)?;
+        if head.transition(Some(&previous))? != Decision::Update {
+            return Err(invalid("bootstrap original is not the direct predecessor"));
+        }
+        head=previous;
+    }
+}
+
+/// This is not permission to import, retire, migrate or replace a DB.
+/// Callers must bind the existing physical owner and forbid pending work.
+pub(crate) fn held_reader(params: &Params, props: &HashMap<Vec<u8>, Vec<u8>>) -> io::Result<bool> {
+    let Some(g) = guard(params)? else { return Ok(false) };
+    if !g.held.load(Ordering::Acquire) { return Ok(false); }
+    let Some(raw) = props.get(HEAD) else { return Ok(false) };
+    Ok(ManifestV1::decode(raw)? == g.manifest && props.get(&key(g.manifest.generation)) == Some(raw)
+        && props.get(CUSTODY).map(Vec::as_slice) == Some(g.evidence.as_os_str().as_encoded_bytes()))
+}
+
+/// The command-line check lacks access to the management DB. Only allow
+/// proceeding to the factory's physical-owner check, never to an import.
+pub(super) fn held_at_startup(params: &Params) -> io::Result<bool> {
+    Ok(guard(params)?.is_some_and(|g| g.held.load(Ordering::Acquire)))
 }
 
 /// These properties are committed in the existing VERIFIED management
@@ -288,9 +376,7 @@ pub(crate) fn stage(
         if super::freshness::now_ms()? < high_water {
             return Err(unavailable("bootstrap UTC moved backwards across restart"));
         }
-        if props.get(&key(old.generation)) != props.get(HEAD) {
-            return Err(invalid("missing retained bootstrap original"));
-        }
+        check_chain(props,old)?;
         if old.generation == m.generation && old != m {
             guard.stop("conflicting-generation", &borsh::to_vec(&old)?)?;
             return Err(invalid("same generation has two pinned originals"));
@@ -306,15 +392,26 @@ pub(crate) fn stage(
     {
         return Err(unavailable("cannot demonstrate protected continuity; retrieve archival history"));
     }
-    guard.seal(decision == Decision::First)?;
     if reopening {
+        // Only the same, already durable VERIFIED owner reaches this
+        // branch. Keep it readable without issuing a fresh healthy marker.
+        if !guard.healthy(false).unwrap_or(false) {
+            guard.held.store(true, Ordering::Release);
+        }
         let header = props
             .get(b"gc2/t13/trust/protected/v1".as_slice())
             .and_then(|v| v.as_slice().try_into().ok())
             .map(u64::from_le_bytes)
             .ok_or_else(|| unavailable("missing authenticated bootstrap clock on reopen"))?;
-        checked_time(params, header)?;
+        if guard.held.load(Ordering::Acquire) {
+            if header == 0 || header > m.issued_ms || m.issued_ms >= m.expires_ms {
+                return Err(invalid("invalid retained protected header clock"));
+            }
+        } else {
+            checked_time(params, header)?;
+        }
     } else {
+        guard.seal(decision == Decision::First)?;
         guard.ready(true, u64::MAX, None)?;
         let clock = guard.clock.lock().map_err(|_| unavailable("missing bootstrap clock"))?;
         let Some(authenticated) = clock.authenticated else {
@@ -393,6 +490,7 @@ mod tests {
             clock: Mutex::new(Clock { high_water: 10, last_check: Some(Instant::now()), authenticated: None, distribution_ok: true }),
             held: AtomicBool::new(false),
             published: AtomicBool::new(false),
+        writers: RwLock::new(()),
         }
     }
 

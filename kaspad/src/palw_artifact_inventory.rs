@@ -296,7 +296,7 @@ impl super::PalwPanelService {
                     config,
                     |message, context| {
                         let kp = keypair.as_ref().ok_or("inventory opener has no signing key")?;
-                        libcrux_ml_dsa::ml_dsa_87::sign(&kp.signing_key, message, context, [0; 32])
+                        crate::gc2_bootstrap::sign_leaf(&kp.signing_key, message, context, [0; 32])
                             .map(|sig| sig.as_ref().to_vec())
                             .map_err(|e| format!("inventory offer signature: {e:?}"))
                     },
@@ -316,7 +316,7 @@ impl super::PalwPanelService {
                 );
                 let kp = keypair.as_ref().ok_or("inventory opener has no signing key")?;
                 movement.signature =
-                    libcrux_ml_dsa::ml_dsa_87::sign(&kp.signing_key, &message, PALW_CONSTRAINT_STREAM_CONTEXT_V1, [0; 32])
+                    crate::gc2_bootstrap::sign_leaf(&kp.signing_key, &message, PALW_CONSTRAINT_STREAM_CONTEXT_V1, [0; 32])
                         .map_err(|e| format!("inventory carrier signature: {e:?}"))?
                         .as_ref()
                         .to_vec();
