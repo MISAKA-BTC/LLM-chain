@@ -1,10 +1,10 @@
 # T13　統合状況と残件
 
-**2026-12-28　統合75**　LLMarket `480b94e085`、Studio `d1d0faf`。[通常経路の変更](t13-rfc-implementation.md#integration-75)と[実測の引継ぎ](../devnet/t13-market-rewards.md#market-75)。
+**2026-12-28　統合76**　LLMarket `ae32fde5a1`、Studio `0bf6aa8`。[通常経路の変更](t13-rfc-implementation.md#integration-76)と[実測の引継ぎ](../devnet/t13-market-rewards.md#market-76)。
 
-## 統合75の実装進捗　57 / 80点（71.25%）
+## 統合76の実装進捗　57 / 80点（71.25%）
 
-採択済みの20 RFCを[従来と同じ基準](#implementation-estimate)で各4点満点とした静的な見積もり。統合74から据え置き。全20件の内訳は次のとおり。
+採択済みの20 RFCを[従来と同じ基準](#implementation-estimate)で各4点満点とした静的な見積もり。統合75から据え置き。全20件の内訳は次のとおり。
 
 | 段階 | RFC | 件数 | 小計 |
 |---|---|---:|---:|
@@ -22,6 +22,8 @@ RFC-0012は②の[一括予約と復元](t13-job-resources-handoff.md)を受け�
 担当指示　[② 同一Genesisの復旧履歴とIBD](t13-codex2-recovery-history-goal.md)／[④ 起動・発効・網設定の整合](t13-codex4-launch-readiness-goal.md)。①はTB1・EXEC・市場・EVM保留処理と統合、③はクライアントと外部RPCを担当する。
 
 各RFCの重みは同じ。71.25%を要件件数、残り工数、実動合格率、公開可能性には換算しない。毎秒EXECの実受理、自然受賞から決済・再投資・後続Jobまでの同一会期での継続は未実証。
+
+統合76で③の[複数支払人・PANEL・外部履行照会](t13-client-shared-writers.md)まで取り込み、取引プールの親変更時の再検査を単件・一括・孤児昇格に接続。外部業者による実際の履行、連続再編時の再告知と実受理、同時負荷時の遅延は未確認。
 
 ## 12月28日　統合60時点の実装見積もりと統合68の追記
 

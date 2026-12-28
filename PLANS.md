@@ -9102,3 +9102,9 @@ Rust 11ファイルの構文・差分と呼出先を静的確認。回帰コー�
 ### 2026-12-28　Codex③　clients67　複数支払人、PANEL再開、外部履行の再照合
 
 [通常入口、復元と再現手順、残件](docs/maintenance/t13-client-shared-writers.md)。LLMarket 55018d0a10 → 095bfc6c19 → 323561856c → 139bc0ad91、Studio 4bfe5d1 → 6d6d842 → 9d72a44 → a5f70c6。支払人ごとの通番と共通口座、選択PANELの送信予約とClaim別原期限、外部履行の元予約と照会を接続。未確定の途中明細、独立復旧・一般移行、サービス提供者とPruned履歴の依存を継承。差分、呼出元と構文の静的確認のみ。ビルド、型検査、回帰実行、隔離全46項目の実測と公開再現は未実施。
+
+## 2026-12-28　統合76　通常の注文受付と③のclients67
+
+LLMarket `03754cff53` → `2ef3b0744e` → `ae32fde5a1`、Studio `d1d0faf` → `0bf6aa8`。[通常経路と残件](docs/maintenance/t13-rfc-implementation.md#integration-76)、[全46項目の検証引継ぎ](docs/devnet/t13-market-rewards.md#market-76)。③の本体 `c0a74d6a2f` とStudio `a5f70c6` を統合。文書2件、CLI 1件、RPC 2件の競合を解消。実装見積もり57/80点を維持。
+
+Rust本体29・Studio 3ファイルの構文を確認。Rust回帰コードの追加は本体24件・Studio 3件。型検査・ビルド・試験実行・DB・署名・支出・公開操作・pushなし。主担当と子担当3名のGPT API reviewは公開用合成例4件完了、入力767、出力4,714（うち推論812）、計5,481トークン、推定USD 0.194696。採否は `../evidence/integrated-operations76/notes.md`。③の別記録は合算しない。

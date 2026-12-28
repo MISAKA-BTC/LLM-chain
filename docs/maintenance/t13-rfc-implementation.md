@@ -1934,3 +1934,12 @@ RFC・ADR 0001、0004、0008、0011、0015〜0017、0019、0020。混在移転�
 ### 2026-12-28　Codex③　clients67
 
 RFC・ADR 0004、0008、0011、0014〜0016、0018〜0020。混在移転、PANEL・資料義務、外部履行の再照合を接続。原契約と発効条件を維持。 LLMarket 139bc0ad91、Studio 9d72a44。[適用順、回帰と再開条件](t13-client-shared-writers.md)。実行検証は未実施。
+
+<a id="integration-76"></a>
+## 統合76　親の変更を伴う注文受付とクライアントの原本照合
+
+2026-12-28。基点 `03754cff53`、LLMarket `ae32fde5a1`、Studio `0bf6aa8`。[次会期の観測](../devnet/t13-market-rewards.md#market-76)。Genesis・署名条件・公開設定・発効条件の変更なし。
+
+- RFC-0014・0016。[単件・一括・孤児昇格](../../mining/src/manager.rs)の補完時にプール親の有無、署名を含む原本の参照、台帳公開世代を保持する。[書込前の照合](../../mining/src/manager/admission.rs)で変化した行は[入力と手数料を再計算](../../mining/src/mempool/validate_and_insert_transaction.rs)する。検証中はプールの書込ロックを外す。ローカルの受付費用を再徴収しない。元の権限と再確認した権限を両方照合し、再度変化した場合は挿入を見送る。再編キューだけは統合75の期限・予約・再開順を維持する。
+- 同じ一括受付で先に入った親を使う子は、親到着前の入力不足を破棄して再判定する。孤児の古い入力はすべて再取得する。入力不足は孤児受付を許可した場合に限り保管対象に戻す。二度目の競合で保留したP2P取引の再到達は将来の再告知に依存する。取り込むブロックの受理規則は変更していない。[受付回帰9件](../../mining/src/manager/parent_admission_tests.rs)。
+- RFC-0004・0008・0011・0015・0016・0018・0019・0020。[③のclients67](t13-client-shared-writers.md)の `c0a74d6a2f` と `a5f70c6` を `2ef3b0744e` と `0bf6aa8` に統合。[POSITION](../../rpc/core/src/market_action/effect/assets/sequence.rs)で他の支払人と注文原本の競合を照合する。共同残高の欠落を本人の差額だけで補完しない。[PANEL](../../misaka/apps/cli/src/paid_submission/panel_archive.rs)は選択点・取込世代・再接続・原期限を照合し、資料なしの判定にも適用する。[資料の引渡し](../../misaka/apps/cli/src/paid_submission/series_award_receipts/duties.rs)は長い照会中に記録が変われば保留。[Walletの復元](../../wallet/core/src/utxo/context/market/delivery.rs)は依頼IDと既存記録を照合し、新たな履行判断や再送許可を与えない。
