@@ -1793,3 +1793,14 @@ RFC 0001、0004〜0011、0015、0016、0018、0019のクライアント差分。
 - RFC-0005・0007。ecc3849cd1 の[採掘worker](../../misaka/palw/remote/src/tb1_exposure/minimal_producer/preparation.rs)は候補DAAでモデル認可、停止、採択ID、Bond、Court原資を再確認する。読取中に選択状態が変われば再試行。QF1の公開保留は維持。
 - RFC-0015・0016・0018・0019。③の a6d9b46d34 と Studio 3ba0fb0 を統合。[返金の支払先出力、登録原本、預託、外部履行](t13-client-refund-payments.md)を参照。後続Jobの未署名期限切れと保存済み登録の識別を両立し、起動時に既存の期限記録と元の割当を照合してから登録を復元する。再見積もりによる署名済み登録の置換を拒否する。
 - ②へ[並列Jobの一括予約と復旧](t13-job-resources-goal.md)を引き継ぐ。従来の採掘・報酬循環24件と常駐支払復旧は統合済み。外部履行、一般旧資産、独立復旧、契約別の認証、公開用の資格・Genesis・発効履歴の確定は別途。
+
+<a id="integration-65"></a>
+## 統合65　EXECの期限と独立回、最小GC2の選択順
+
+85414ac59d から 6be1fda371。Studio 3842a4e は変更なし。[次会期の項目](../devnet/t13-market-rewards.md#market-65)は未実行。
+
+- RFC-0014・0016。90a635bc7b の[候補選別](../../mining/src/manager/template_pool.rs)は、期限付きEXECのキャッシュ取得、取引プールの読取、再選別と無効取引・attestationの整理に元の単調期限を適用。取得直後も切れた場合は LocalExecTemplateExpired を返す。[通常テンプレート](../../consensus/src/pipeline/virtual_processor/processor/template.rs)でも補助候補取得後に同じ期限を確認し、時間切れを空の候補として採用しない。開始済みの書込・検証を中断しない。期限なしの経路と受信ブロックの検査は維持。
+- bc23eeead7 の[生成側](../../kaspad/src/palw_round_producer.rs)は署名roundとRateClockのslotを独立に照合。未署名時は期限切れ・世代変更後に許可履歴を再読しない。署名済み原本は送出直前にも現行の許可と安定した選択状態を要求。提出が成功した場合に限り正規化済み取引の保留を元roundから数える。
+- RFC-0006。887e169758 の[常駐通信](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/continuation.rs)は交換段階が接続中に終わった場合、元の割当・予約・認可を確認し、未送信の接続に限り別回へ一度譲る。消費済み試行は戻さない。
+- RFC-0011。6be1fda371 の[最小GC2復元](../../consensus/core/src/palw_state_v2/minimal_review/validation.rs)は該当する二役務契約でG14応答、独立席の割当と交代、応答、仮承認、終端の順序を照合する。DAAと合意時刻の据置を許し、同じブロック内の正規の自動割当と裁定を維持する。
+- ②の 6c62364109 は 54478af51e に統合済み。[B04の支払・非支払資源の一括予約](t13-job-resources-goal.md)と複数Jobの障害分離を次の分担とする。新規の公開発効や配布設定変更はない。

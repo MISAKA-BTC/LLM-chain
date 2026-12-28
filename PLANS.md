@@ -8957,3 +8957,9 @@ LLMarketのRust 90ファイル、CJS 1ファイル、StudioのRust 4ファイル
 b1fea9bee2 から 802ea509d6、3719eed9ed、f84cae9320、ecc3849cd1、6675169320。Studio 66eb62d から 3842a4e。③の a6d9b46d34 と 3ba0fb0 を統合し、文書2件とRust2件の競合を解消。[実装と制約](docs/maintenance/t13-rfc-implementation.md#integration-64)、[次会期の検証](docs/devnet/t13-market-rewards.md#market-64)、[②へのGoal](docs/maintenance/t13-job-resources-goal.md)。②の 854591eeab から 83ad45774b の24件は 05a697f054 で統合済み。再計上しない。
 
 LLMarketのRust 41ファイル・CJS 1ファイル、StudioのRust 2ファイル・TS/TSX 11ファイルの構文と差分を確認。LLMarketのRust test属性は24件純増。GPT API合成例4件完了、入力1,020、出力10,658（推論1,307を含む）、計11,678、推定0.434480米ドル。ハッシュと採否は ../evidence/integrated-operations64/ 内の各 notes.md。③の利用分を含めない。型検査、ビルド、試験実行、実DB操作、署名、送金、公開発効、配備、pushなし。統合60の55/80点は据置。
+
+### 2026-12-28　統合65　EXEC期限・常駐通信・最小GC2
+
+85414ac59d から 90a635bc7b、bc23eeead7、887e169758、6be1fda371。Studio 3842a4e は変更なし。[実装と制約](docs/maintenance/t13-rfc-implementation.md#integration-65)、[検証への引継ぎ](docs/devnet/t13-market-rewards.md#market-65)、[②向けのB04・B05・B08の分担](docs/maintenance/t13-job-resources-goal.md)。6c62364109 は統合済み。非支払資源と支払の一括確保を未接続とする。
+
+Rust 19ファイルの構文、差分を静的確認。test属性の純増14件。合成例のGPT APIは4件完了、入力1,130、出力4,679（推論944込み）、計5,809、推定0.196200米ドル。各SHA256と採否は ../evidence/integrated-operations65/ 配下の notes.md に保存。型検査、ビルド、回帰実行、実DB操作、署名、送金、公開発効、配備、pushなし。全20 RFCの採点は更新していない。
