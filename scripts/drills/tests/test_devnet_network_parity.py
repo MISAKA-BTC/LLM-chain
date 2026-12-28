@@ -7,6 +7,8 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_devnet_tb1_handover import fixture
 import devnet_network_parity as parity
 from devnet_verification import create, evidence_digest
 
@@ -22,6 +24,11 @@ class Compare(unittest.TestCase):
         self.ledger["profile"] = "synthetic-only "+self.pin
         self.index = dict(kind="networkParityV1", session="unit", commit=self.pin, traces={})
         self.files = {"index.json":self.index}
+        self.index["handover"] = "handover.json"
+        handover, rows = fixture()
+        rows["handover.json"] = handover
+        self.files.update({k:dict(v, session="unit", commit=self.pin, binarySha256="4"*64,
+                                  params="1"*64, genesis="1"*128, schedule="5"*64) for k,v in rows.items()})
         self.profiles = []
         positive = dict(ordinal=0, history="6"*64, input="7"*64, accepted=True, reason=None,
                         reservations=dict(slots=1), deadlines=dict(expiry=20), assetDelta=dict(A=-9, B=9))
@@ -57,6 +64,16 @@ class Compare(unittest.TestCase):
         self.assertEqual(result["comparedEvents"], 2)
         self.assertTrue(result["requiresEvidenceReview"])
         self.assertFalse(result["activationAuthorized"])
+
+    def test_handover_cannot_be_omitted_or_borrowed(self):
+        self.files["oneKey.json"]["session"] = "different"
+        self.write()
+        with self.assertRaisesRegex(ValueError,"session"):
+            self.check()
+        del self.index["handover"]
+        self.write()
+        with self.assertRaisesRegex(ValueError,"successor"):
+            self.check()
 
     def test_one_partial_case_or_changed_original_stops_review(self):
         self.ledger["cases"][0]["status"] = "PARTIAL"

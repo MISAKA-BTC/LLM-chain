@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import re
 
+from devnet_tb1_handover import review as review_handover
 from devnet_verification import audit, evidence_digest, require, text, unique
 
 NETWORKS = ("devnet", "testnet", "mainnet")
@@ -92,7 +93,15 @@ def compare(path, index, expected_commit):
             for field in FIELDS:
                 require(a[field] == b[field], f"{network} event {i} differs in {field}")
         summary[network] = {k:trace[k] for k in ("params", "schedule", "genesis", "platform", "binarySha256", "features")}
-    return dict(session=ledger["session"], commit=expected_commit, cases=report["count"], profiles=summary,
+    require(text(manifest.get("handover")), "missing D11 successor evidence")
+    def bound_handover(name):
+        doc = linked(name)
+        require(all(doc[k] == summary["devnet"][k] for k in ("binarySha256", "params", "genesis", "schedule")),
+                "different handover profile")
+        return doc
+
+    handover = review_handover(bound_handover(manifest["handover"]), bound_handover)
+    return dict(session=ledger["session"], commit=expected_commit, cases=report["count"], profiles=summary, handover=handover,
                 comparedEvents=len(baseline), requiresEvidenceReview=True, activationAuthorized=False)
 
 
