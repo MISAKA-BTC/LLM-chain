@@ -13,7 +13,7 @@ use crate::model::stores::{
     gc2_ledger::DbGc2LedgerStore,
 };
 use kaspa_consensus_core::{BlockHash, palw_gc2::profile::Gc2Profile, palw_native_resource_v1::NativeCoverageV1};
-use kaspa_utils::storage_budget::{self, StorageCategory, StorageReservation};
+use kaspa_utils::storage_budget::{self, LocalVolumeHold, StorageCategory, StorageReservation, VolumeMargin};
 use std::io;
 
 pub(super) const PENDING: &[u8] = b"gc2/recovery/pending/v1";
@@ -33,6 +33,7 @@ pub(super) struct Import {
     pub entry: ConsensusEntry,
     prior: Option<ConsensusEntry>,
     reservation: Option<StorageReservation>,
+    local: Option<LocalVolumeHold>,
     envelope: u64,
     path: PathBuf,
 }
@@ -497,12 +498,12 @@ impl Factory {
             _ => return Err(io::Error::other("another staged generation exists, refusing to reuse or reset it")),
         };
         let path = self.db_root_dir.join(&entry.directory_name);
-        match fs::symlink_metadata(&path) {
-            Ok(info) if !new && info.is_dir() => (),
-            Err(e) if e.kind() == io::ErrorKind::NotFound && (new || meta.props.get(PENDING).is_some_and(|v| v.len() == 72)) => (),
+        let exists = match fs::symlink_metadata(&path) {
+            Ok(info) if !new && info.is_dir() => true,
+            Err(e) if e.kind() == io::ErrorKind::NotFound && (new || meta.props.get(PENDING).is_some_and(|v| v.len() == 72)) => false,
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => return Err(invalid("GC2 staging path collision or missing bound transfer database")),
-        }
+        };
         // Charge a full generation plus WAL and table-compaction space.
         let needed =
             generation.bytes.checked_mul(3).and_then(|n| n.checked_add(256 << 20)).ok_or_else(|| invalid("GC2 size overflow"))?;
@@ -514,6 +515,7 @@ impl Factory {
             entry,
             prior,
             reservation: None,
+            local: None,
             envelope: needed,
             path,
         };
@@ -528,12 +530,15 @@ impl Factory {
             };
             import.reservation = Some(reservation);
         }
-        let allocated = if new { 0 } else { storage_budget::disk_usage(&import.path) };
+        let allocated = if exists { staging_allocation(&import.path)? } else { 0 };
         if allocated > needed {
             return Err(Wait::Storage.error("partial GC2 generation exceeds its reserved envelope"));
         }
         let remaining = staging_headroom(needed, allocated);
-        if storage_budget::volume_free_bytes(&self.db_root_dir).is_none_or(|free| free.saturating_sub(12u64 << 30) < remaining) {
+        let directory = if exists { &import.path } else { &self.db_root_dir };
+        if import.reservation.is_none() {
+            import.local = Some(LocalVolumeHold::acquire(directory, remaining, STAGING_FLOOR).map_err(|e| Wait::Storage.error(e))?);
+        } else if storage_budget::volume_free_bytes(directory).is_none_or(|free| !STAGING_FLOOR.fits(free, 0, remaining)) {
             return Err(Wait::Storage.error("GC2 staging capacity unavailable"));
         }
         if new {
@@ -544,6 +549,18 @@ impl Factory {
         }
         Ok(Some(import))
     }
+}
+
+const STAGING_FLOOR: VolumeMargin = VolumeMargin { minimum: 12u64 << 30, permille: 0 };
+
+// A missing or partially scanned DB cannot stand in for a zero-byte prefix.
+fn staging_allocation(path: &std::path::Path) -> io::Result<u64> {
+    if !fs::symlink_metadata(path).map_err(|e| Wait::Storage.error(e))?.is_dir() {
+        return Err(Wait::Storage.error("GC2 staging directory unavailable"));
+    }
+    let scan = storage_budget::StorageUsage::new(path.to_owned(), [], None);
+    scan.refresh().map_err(|e| Wait::Storage.error(e))?;
+    scan.measured_bytes().ok_or_else(|| Wait::Storage.error("incomplete GC2 staging scan"))
 }
 
 fn staging_headroom(needed: u64, allocated: u64) -> u64 {
@@ -566,15 +583,20 @@ impl Import {
             {
                 return Err(Wait::Storage.error("GC2 generation exceeds available storage budget"));
             }
-        } else if storage_budget::disk_usage(&self.path) > self.envelope {
-            return Err(Wait::Storage.error("GC2 generation exceeds staging envelope"));
+        } else {
+            let allocated = staging_allocation(&self.path)?;
+            if allocated > self.envelope {
+                return Err(Wait::Storage.error("GC2 generation exceeds staging envelope"));
+            }
+            let hold = self.local.as_ref().ok_or_else(|| Wait::Storage.error("missing GC2 staging reservation"))?;
+            hold.reconcile(&self.path, staging_headroom(self.envelope, allocated)).map_err(|e| Wait::Storage.error(e))?;
         }
         self.check(factory)
     }
     fn check(&self, factory: &Factory) -> io::Result<()> {
         freshness::ready(&factory.config.params, true)?;
         if storage_budget::global().is_some_and(|b| b.is_paused())
-            || storage_budget::volume_free_bytes(&self.path).is_none_or(|free| free < (12u64 << 30))
+            || storage_budget::volume_free_bytes(&self.path).is_none_or(|free| free < STAGING_FLOOR.minimum)
         {
             return Err(Wait::Storage.error("GC2 staging disk pressure"));
         }
@@ -968,6 +990,23 @@ mod tests {
             meta.props.insert(RETIRING.to_vec(), record);
             assert!(retired_owner(&meta).is_err());
         }
+    }
+
+    #[test]
+    fn staging_scan_requires_a_directory_and_does_not_credit_duplicate_links() {
+        let root = kaspa_database::utils::get_kaspa_tempdir();
+        let path = root.path().join("staging");
+        assert!(staging_allocation(&path).is_err());
+        fs::create_dir(&path).unwrap();
+        assert_eq!(staging_allocation(&path).unwrap(), 0);
+        let page = path.join("first");
+        fs::write(&page, [5u8; 8192]).unwrap();
+        assert!(staging_allocation(&page).is_err());
+        #[cfg(unix)]
+        fs::hard_link(&page, path.join("alias")).unwrap();
+        assert_eq!(staging_allocation(&path).unwrap(), storage_budget::allocated_bytes(&fs::metadata(page).unwrap()));
+        assert!(STAGING_FLOOR.fits((12u64 << 30) + 1, 0, 1));
+        assert!(!STAGING_FLOOR.fits(12u64 << 30, 0, 1));
     }
 
     #[test]

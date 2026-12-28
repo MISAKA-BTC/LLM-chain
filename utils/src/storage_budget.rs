@@ -43,6 +43,9 @@
 //! The budget is a measured, conservative bound — not a filesystem quota. The managed root should sit
 //! on a dedicated quota-capable volume (XFS project quota) so the kernel enforces the cap the budget
 //! plans against.
+mod volume;
+pub use volume::{LocalVolumeHold, VolumeMargin};
+
 use parking_lot::Mutex;
 use std::{
     fmt,

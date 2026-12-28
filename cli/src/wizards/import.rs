@@ -13,6 +13,15 @@ use kaspa_bip32::{Language, Mnemonic};
 #[cfg(feature = "legacy-secp256k1")]
 use kaspa_wallet_core::account::{BIP32_ACCOUNT_KIND, LEGACY_ACCOUNT_KIND, MULTISIG_ACCOUNT_KIND};
 
+fn legacy_entropy_notice(words: usize) -> Option<&'static str> {
+    (words == 12).then_some(
+        "Restoring 12 words preserves the original keys. Stretching the seed does not add entropy. \
+         For 256 bits of fresh entropy, create a separate wallet with 24 independently generated words, \
+         verify its backup and receiving address on the same network, then use an ordinary send from the old wallet. \
+         Keep the old backup until all outputs and pending payments are accounted for. Import moves no funds.",
+    )
+}
+
 pub async fn prompt_for_mnemonic(term: &Arc<Terminal>) -> Result<Vec<String>> {
     let mut words: Vec<String> = vec![];
     loop {
@@ -38,6 +47,9 @@ pub async fn prompt_for_mnemonic(term: &Arc<Terminal>) -> Result<Vec<String>> {
         }
     }
 
+    if let Some(notice) = legacy_entropy_notice(words.len()) {
+        tprintln!(term, "{}", notice);
+    }
     if words.len() > 24 { Err("Mnemonic must be 12 or 24 words".into()) } else { Ok(words) }
 }
 
@@ -129,4 +141,13 @@ pub(crate) async fn import_with_mnemonic(ctx: &Arc<KaspaCli>, account_kind: Acco
     tprintln!(ctx, "\naccount imported: {}\n", account.get_list_string()?);
     wallet.select(Some(&account)).await?;
     Ok(())
+}
+
+#[test]
+fn twelve_word_import_explains_fresh_entropy_without_promising_a_transfer() {
+    let notice = legacy_entropy_notice(12).unwrap();
+    for term in ["does not add entropy", "24 independently generated words", "ordinary send", "Import moves no funds"] {
+        assert!(notice.contains(term));
+    }
+    assert!(legacy_entropy_notice(24).is_none());
 }

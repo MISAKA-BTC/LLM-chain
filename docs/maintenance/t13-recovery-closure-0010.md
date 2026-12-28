@@ -8,7 +8,7 @@
 
 ## 集計と再開条件
 
-要件行 244 件。未採択等の対象外 43 件は別表に記載した。採択済み分母 201 件の内訳は、実装確認 185 件、実装残 8 件、接続待ち 8 件、仕様決定待ち 0 件。未完行を含む。§8.8のPanel、P取得資格、原契約の最悪取得費用を独立して数えた。
+要件行 244 件。未採択等の対象外 43 件は別表に記載した。採択済み分母 201 件の内訳は、実装確認 186 件、実装残 8 件、接続待ち 7 件、仕様決定待ち 0 件。未完行を含む。§8.8のPanel、P取得資格、原契約の最悪取得費用を独立して数えた。
 
 本表の「実装確認」は呼出・状態・復元・観測・回帰定義の静的対応を示す。外部観測欄には通常の戻り値・永続記録・元契約からの再読結果を含む。回帰欄は関係する既存又は新規の関数名と、この行で照合する期待値。未完行は当該回帰だけでは到達しない。型検査・実行・実測・独立監査・公開承認は全て別判定とする。
 
@@ -16,10 +16,10 @@
 - A　`0d72997dc6` のPosterA部分精算は、選択親の元Open・旧cursor・先行登録したR2と支出の正規出力を突合し、資金行・binding・once・journal・UTXOを同時に更新する。消費済み署名を次の口座へ渡さない。CaseCのR2とは別の口座である。
 - U　`956bbba85f` で通常op12の実receipt付き経路を接続した。`f3796da3a5`、`e9af5db4f4`、`72148dd927` で元予約・nonce・資金拘束、非空の実receiptと保存期限を再照合する。[未終了債務別の根拠と再開条件](t13-recovery-closure-0010-terminal.md) は `94ed372e40` を参照。元のCancel/Expire、EndedUnverified＋P Withdrawn又はPositivePassed＋確定不成立で、未獲得の成功対価と余剰のみを元payerへ一度返す。P Pendingは成功対価を維持する。Cの実source receiptは別精算。元のAの適格metadata役務・資本の最終解放、P・fraudを含む全責任の終端と、追加署名なしの空receipt全額精算には、§8.6・8.8・9.7.2の支払資格、終端原本と各原資への対応を§11に従って接続する。②が `settle_positive_assignment_raw_funds_v2` とUTXO受付で同一履歴を検査する。未接続の間は支出権限を追加せずfee・capitalを保護する。
 - H　`720d0e0467` のpending枠と `3d4499ed5b` の物理回収は別処理。詳細は供給者GCの引継ぎを参照。
-- D　`94141b0c7f`・`562d0032f9` の明示計画のI/O前保存と排他に加え、`f6e081b36b` が①統合82と同じJob在庫を常駐署名前、選択済みEXEC、Original、G14・GateC・owner再実行、実モデル取得と直接公開に接続する。共通の原計画と使用記録を参照できる場合に限る。実配置上の全端点、実測量、共有記録を持たない独立ホスト、外部CLI新規署名と全資料種別の自動照合は未完。実機確認と無人実証は別判定とする。
+- D　`94141b0c7f`・`562d0032f9` の明示計画のI/O前保存と排他に加え、`f6e081b36b` が①統合82と同じJob在庫を常駐署名前、選択済みEXEC、Original、G14・GateC・owner再実行、実モデル取得と直接公開に接続する。共通の原計画と使用記録を参照できる場合に限る。`e90d8cad52` は必要帯域の全区間と最繁忙区間を分け、同じ計画上の実送受信を再読できる。独立ホストで重なる全役務の計数、外部CLI署名前の見積から実行への対応、全資料種別の自動照合は未完。実機確認と無人実証は別判定とする。
 
 - 従来からの実装残のIDは `0010/9.7.2/終了`、`0010/9.7.2/全額`。§9.7.2の終了条件と全額精算義務は採択済み。Uに記載した原本・支払権限を確認後、②が全口座共通の終了照合と一回精算へ接続する。
-- 接続待ちのIDは `0010/12-10/並列`、`0010/12-10/最悪`、`0010/12-10/転送量`、`0010/12-10/必要帯域`、`0010/12-10/実効`、`0010/12-10/依存`、`0010/12-10/RAM`、`0010/12-10/受入`。
+- 接続待ちのIDは `0010/12-10/並列`、`0010/12-10/最悪`、`0010/12-10/転送量`、`0010/12-10/実効`、`0010/12-10/依存`、`0010/12-10/RAM`、`0010/12-10/受入`。
 - 統合85で実装残に移したIDは `0010/8.4/交代`、`0010/8.6/返金`、`0010/8.8/料金`、`0010/8.9/受入`、`0010/9.6/初期追加`、`0010/9.12/受入`。
 
 ## 呼出・再開の読み方
@@ -210,27 +210,27 @@
 | 0010/12-10/合意 | 採択・最小GC2・12/09 | Open/Part/Finishとreceipt | next_supply→check_probe→record_probe | 元要求・支払・最後のopeningを再照合 | 供給開始・保留 | `supply_stops_on_reorg_corruption_and_unreadable_send_journals` 自前の成功値でFinalなし | `8b22eee254` 実装確認 |
 | 0010/12-10/分離 | 採択・3網・12/10 | 合意外の外部IO待機・保護枠 | fetch_claim_position_v1→fetch_held_unit_v1 | 元範囲と認証経路を再検査 | 取得量と理由 | `protected_material_deadlines_cover_delivery_inspection_and_late_selection` 選択順と期限は一定 | `8b22eee254` 実装確認 |
 | 0010/12-10/再開 | 採択・3網・12/10 | 認証済み単位・境界・切詰め | fetch_claim_position_v1→fetch_held_unit_v1 | 元範囲と認証経路を再検査 | 取得量と理由 | `protected_tfp1_frame_streamed_identity_matches_legacy_v1` 未完chunkの除外 | `8b22eee254` 実装確認 |
-| 0010/12-10/並列 | 採択・3網・12/10 | 相手・Job・host接続とin-flight・再試行 | selected_producer・selected_replay→artifact-hook→reserve_at | 元のJob在庫とUnix窓・選択原本・使用済み枠を再照合 | Report、使用量、枠不足時の拒否 | `metered_delivery_spends_before_io_and_reopens_without_refilling_attempts` `independent_limits_cover_handoffs_and_never_silently_drop_a_path` 同時使用上界を維持 | `ea348bb8bd` `8b0858e526` `94141b0c7f` `f6e081b36b` 接続待ち：D |
+| 0010/12-10/並列 | 採択・3網・12/10 | 相手・Job・host接続とin-flight・再試行 | selected_producer・selected_replay→artifact-hook→reserve_at | 元のJob在庫とUnix窓・選択原本・使用済み枠を再照合 | Report、使用量、枠不足時の拒否 | `changed_or_truncated_observations_never_replace_a_transfer_or_refill_credit` `metered_delivery_spends_before_io_and_reopens_without_refilling_attempts` `independent_limits_cover_handoffs_and_never_silently_drop_a_path` 同時使用上界を維持 | `ea348bb8bd` `8b0858e526` `94141b0c7f` `f6e081b36b` `e90d8cad52` 接続待ち。独立記録の全役務で共有する同時枠 |
 | 0010/12-10/先取 | 採択・3網・12/10 | 認可済公開不変物のみ | fetch_claim_position_v1→fetch_held_unit_v1 | 元範囲と認証経路を再検査 | 取得量と理由 | `source_and_prover_declarations_share_signed_bounds_and_do_not_create_pre_case_services` 先行有料化・未公開seed利用なし | `8b22eee254` 実装確認 |
-| 0010/12-10/最悪 | 採択・3網・12/10 | cold最大Job・異素材・全交代 | job_resources::acquire→preview_resident_job→booking::validate→preflight | 元のJob在庫とUnix窓・選択原本・使用済み枠を再照合 | Reportの不足、上限欠落、観測欠落 | `native_delivery_cannot_spend_a_forecast_or_reset_on_different_exec_or_model` `cold_retries_and_independent_receivers_share_the_tightest_window` cold・再試行の全経路を算入 | `ea348bb8bd` `8b0858e526` `f6e081b36b` 接続待ち：D |
-| 0010/12-10/転送量 | 採択・3網・12/10 | 提供者out・取得者in・共有回線e | selected_producer・selected_replay→artifact-hook→reserve_at | 元のJob在庫とUnix窓・選択原本・使用済み枠を再照合 | Report、使用量、枠不足時の拒否 | `evidence_directory_attempts_bind_the_claim_and_are_charged_even_for_a_missing_manifest` `cold_retries_and_independent_receivers_share_the_tightest_window` 受信者別に毎回算入 | `ea348bb8bd` `8b0858e526` `94141b0c7f` `f6e081b36b` 接続待ち：D |
-| 0010/12-10/必要帯域 | 採択・3網・12/10 | Bcap・各wire量・L | job_resources::acquire→preview_resident_job→booking::validate→preflight | 元のJob在庫とUnix窓・選択原本・使用済み枠を再照合 | Reportの不足、上限欠落、観測欠落 | `observed_speed_cannot_supply_a_missing_or_zero_cap_or_reset_a_job` ゼロ不能と不明の分離 | `ea348bb8bd` `8b0858e526` `f6e081b36b` 接続待ち：D |
-| 0010/12-10/実効 | 採択・3網・12/10 | Bobs・損失・停止・分位・最大 | job_resources::acquire→preview_resident_job→booking::validate→preflight | 元のJob在庫とUnix窓・選択原本・使用済み枠を再照合 | Reportの不足、上限欠落、観測欠落 | `observed_speed_cannot_supply_a_missing_or_zero_cap_or_reset_a_job` 推定を保証値にしない | `ea348bb8bd` `8b0858e526` `f6e081b36b` 接続待ち：D |
-| 0010/12-10/依存 | 採択・3網・12/10 | 取得→認証→再実行→組立→受理→裁定 | job_resources::acquire→preview_resident_job→booking::validate→preflight | 元のJob在庫とUnix窓・選択原本・使用済み枠を再照合 | Report、使用量、枠不足時の拒否 | `a_review_booking_never_implicitly_supplies_a_unix_clock` `changed_scope_or_torn_meter_is_never_fresh_capacity` `cold_retries_and_independent_receivers_share_the_tightest_window` 原期限から後工程を控除 | `ea348bb8bd` `8b0858e526` `94141b0c7f` `f6e081b36b` 接続待ち：D |
+| 0010/12-10/最悪 | 採択・3網・12/10 | cold最大Job・異素材・全交代 | job_resources::acquire→preview_resident_job→booking::validate→preflight | 元のJob在庫とUnix窓・選択原本・使用済み枠を再照合 | Reportの不足、上限欠落、観測欠落 | `native_delivery_cannot_spend_a_forecast_or_reset_on_different_exec_or_model` `cold_retries_and_independent_receivers_share_the_tightest_window` cold・再試行の全経路を算入 | `ea348bb8bd` `8b0858e526` `f6e081b36b` `e90d8cad52` 接続待ち。全資料種別の最大cold需要と実在庫の対応 |
+| 0010/12-10/転送量 | 採択・3網・12/10 | 提供者out・取得者in・共有回線e | artifact-hook・container-publish・fetch・publish→reserve_at→Grant::finish | 選択・計画・行・役務順・使用数と固定長の計数記録を再読 | delivery-usageの層別・向き別使用量と未観測試行 | `observations_follow_retries_handoff_and_unknown_debits_across_reopen` `http_evidence_keeps_request_and_response_frames_separate_from_body_budget` `evidence_directory_attempts_bind_the_claim_and_are_charged_even_for_a_missing_manifest` `cold_retries_and_independent_receivers_share_the_tightest_window` 受信者別に毎回算入 | `ea348bb8bd` `8b0858e526` `94141b0c7f` `f6e081b36b` `e90d8cad52` 接続待ち。同一回線を使う独立記録の網羅・重複排除 |
+| 0010/12-10/必要帯域 | 採択・3網・12/10 | Bcap・各wire量・L | preview_resident_job→booking::validate→preflight・delivery-preflight | 同じscope・軸別evidence・元在庫と窓を再読 | critical.necessary_bps・全期間のtransfer_lower_ms・不足と上限不明 | `full_interval_lower_bound_includes_quiet_receivers_outside_the_busiest_window` `observed_speed_cannot_supply_a_missing_or_zero_cap_or_reset_a_job` ゼロ不能と不明の分離 | `ea348bb8bd` `8b0858e526` `f6e081b36b` `e90d8cad52` 実装確認 |
+| 0010/12-10/実効 | 採択・3網・12/10 | Bobs・損失・停止・分位・最大 | preflight・Grant::finish→DeliveryRun::usage | 元のJob在庫とUnix窓・選択原本・使用済み枠を再照合 | Bobs推定・試行時間の最大と分布・不完全件数 | `curl_counters_distinguish_header_body_and_unobserved_transfers` `observed_speed_cannot_supply_a_missing_or_zero_cap_or_reset_a_job` 推定を保証値にしない | `ea348bb8bd` `8b0858e526` `f6e081b36b` `e90d8cad52` 接続待ち。各測定期間の損失・停止・最大・分位と全構成の対応 |
+| 0010/12-10/依存 | 採択・3網・12/10 | 取得→認証→再実行→組立→受理→裁定 | job_resources::acquire→preview_resident_job→booking::validate→preflight | 元のJob在庫とUnix窓・選択原本・使用済み枠を再照合 | Report、使用量、枠不足時の拒否 | `a_review_booking_never_implicitly_supplies_a_unix_clock` `changed_scope_or_torn_meter_is_never_fresh_capacity` `cold_retries_and_independent_receivers_share_the_tightest_window` 原期限から後工程を控除 | `ea348bb8bd` `8b0858e526` `94141b0c7f` `f6e081b36b` `e90d8cad52` 接続待ち。認証から裁定・包含まで各原期限の残時間 |
 | 0010/12-10/診断 | 採択・3網・12/10 | 参加・新署名・開始前の物理計測 | fetch_claim_position_v1→fetch_held_unit_v1 | 元範囲と認証経路を再検査 | 取得量と理由 | `classified_answer_keeps_local_capacity_unavailable_denied_and_local_apart` 合意・反証権を変えない | `8b22eee254` 実装確認 |
 | 0010/12-10/正規化 | 採択・3網・12/10 | 展開後の正規bytesとRoot | fetch_claim_position_v1→fetch_held_unit_v1 | 元範囲と認証経路を再検査 | 取得量と理由 | `protected_tfp1_frame_streamed_identity_matches_legacy_v1` 圧縮hashで代用不可 | `8b22eee254` 実装確認 |
 | 0010/12-10/encoded | 採択・3網・12/10 | frame・header・経路・索引・再送 | fetch_claim_position_v1→fetch_held_unit_v1 | 元範囲と認証経路を再検査 | 取得量と理由 | `protected_tfp1_frame_codec_bounds_and_identity_v1` 上限超過拒否 | `8b22eee254` 実装確認 |
 | 0010/12-10/decoded | 採択・3網・12/10 | 宣言長・実長・最大膨張 | fetch_claim_position_v1→fetch_held_unit_v1 | 元範囲と認証経路を再検査 | 取得量と理由 | `protected_tfp1_frame_codec_bounds_and_identity_v1` 未知codecを使わない | `8b22eee254` 実装確認 |
 | 0010/12-10/chunk | 採択・3網・12/10 | 分割数・深度・重複・順序・欠落 | fetch_claim_position_v1→fetch_held_unit_v1 | 元範囲と認証経路を再検査 | 取得量と理由 | `honest_answers_verify_and_tampered_or_misplaced_ones_do_not` 全長で照合 | `8b22eee254` 実装確認 |
 | 0010/12-10/CPU | 採択・3網・12/10 | 展開・hash・opening・正規化・署名 | fetch_claim_position_v1→fetch_held_unit_v1 | 元範囲と認証経路を再検査 | 取得量と理由 | `initial_tfp1_trace_supply_matches_maximum_opening_wire_v1` 有限な作業量 | `8b22eee254` 実装確認 |
-| 0010/12-10/RAM | 採択・3網・12/10 | in-flight・組立・同時IO・再開索引 | selected_producer・selected_replay→artifact-hook→reserve_at | 元のJob在庫とUnix窓・選択原本・使用済み枠を再照合 | Report、使用量、枠不足時の拒否 | `independent_limits_cover_handoffs_and_never_silently_drop_a_path` `metered_retention_extension_keeps_the_old_manifest_until_new_chunks_exist` 交代とIO枠、再利用中の新旧保持を確認 | `ea348bb8bd` `8b0858e526` `94141b0c7f` `562d0032f9` `f6e081b36b` 接続待ち：D |
+| 0010/12-10/RAM | 採択・3網・12/10 | in-flight・組立・同時IO・再開索引 | selected_producer・selected_replay→artifact-hook→reserve_at | 元のJob在庫とUnix窓・選択原本・使用済み枠を再照合 | Report、使用量、枠不足時の拒否 | `independent_limits_cover_handoffs_and_never_silently_drop_a_path` `metered_retention_extension_keeps_the_old_manifest_until_new_chunks_exist` 交代とIO枠、再利用中の新旧保持を確認 | `ea348bb8bd` `8b0858e526` `94141b0c7f` `562d0032f9` `f6e081b36b` `e90d8cad52` 接続待ち。実展開・組立・一時領域と全利用者の同時枠 |
 | 0010/12-10/互換 | 採択・3網・12/10 | peerと元意味 | fetch_claim_position_v1→fetch_held_unit_v1 | 元範囲と認証経路を再検査 | 取得量と理由 | `protected_tfp1_frame_streamed_identity_matches_legacy_v1` 不明codec強制なし | `8b22eee254` 実装確認 |
 | 0010/12-10/反証 | 採択・3網・公開要求 | 元Original・演算位置・入出力・weight・opening | Court request→shared response | case・選択親から再生 | 要求別結果 | `court_tir_shared_data_response_real_signatures_bind_query_block_and_data` URL代用不可 | `8b22eee254` 実装確認 |
 | 0010/12-10/fallback | 採択・3網・公開要求 | 公開要求と分割・保護容量 | Court request→shared response | case・選択親から再生 | 要求別結果 | `public_shared_budget_supply_failure_without_premise_is_no_slash_hold` 無制限複製なし、PLAN6条件維持 | `8b22eee254` 実装確認 |
 | 0010/12-10/不供給 | 採択・3網・公開要求 | timeout・DNS・cache miss単独 | Court request→shared response | case・選択親から再生 | 要求別結果 | `a_provider_liable_default_never_charges_the_producer_and_a_lapse_voids_without_conviction` 期限・Ticket・料金更新も自動罰もなし | `8b22eee254` 実装確認 |
 | 0010/12-10/独立 | 採択・3網・12/10 | 複数operatorと第三者 | fetch_claim_position_v1→fetch_held_unit_v1 | 元範囲と認証経路を再検査 | 取得量と理由 | `fallback_requires_its_own_authority_and_exact_read_keeps_its_consent` 単一必須endpoint・他者鍵・無料義務なし | `8b22eee254` 実装確認 |
 | 0010/12-10/版維持 | 採択・隔離GC2・12/07 | P2・Minimal別の計数 | GC2選択認証→PublicationReceipt | 選択枝receipt再生・undo | 認証と公開位置 | `gc2_new_plan2_certificate_capacity_matches_actual_reference_without_repricing_legacy_plan1` 遡及しない | `8b22eee254` 実装確認 |
-| 0010/12-10/受入 | 採択・3網・12/10 | 同一Job・四Root・両役務・反証・会計・再起動・両IBD | selected_producer・selected_replay→artifact-hook→reserve_at | 元のJob在庫とUnix窓・選択原本・使用済み枠を再照合 | Reportの不足、上限欠落、観測欠落 | `selected_review_debits_only_its_own_turn_and_rechecks_four_roots` `gc2_sync_rejects_mixed_publication_and_import_generations_even_at_the_same_tip` 別世代の合算不可 | `ea348bb8bd` `8b0858e526` `f6e081b36b` 接続待ち：D |
+| 0010/12-10/受入 | 採択・3網・12/10 | 同一Job・四Root・両役務・反証・会計・再起動・両IBD | selected_producer・selected_replay→artifact-hook→reserve_at | 元のJob在庫とUnix窓・選択原本・使用済み枠を再照合 | 元offer・選択・役務順と実送受信の再読 | `selected_review_debits_only_its_own_turn_and_rechecks_four_roots` `gc2_sync_rejects_mixed_publication_and_import_generations_even_at_the_same_tip` 別世代の合算不可 | `ea348bb8bd` `8b0858e526` `f6e081b36b` `e90d8cad52` 接続待ち。同一Jobの実配送から反証・会計・両IBDまでの突合 |
 | 0010/GC/計画 | 採択・3網・保持中 | aux proof・選択pin・releaseとtail | Janitor::tick→gc_under_guard | intent・snapshot・receiptを再開 | watchと完了件数 | `wrong_pin_aux_proof_retains_real_material_across_gc_and_cold_reopen` 取り違え時保持 | `bcd6819713` 実装確認 |
 | 0010/GC/排他 | 採択・3網・保持中 | 全scope・同じ選択点と観測世代 | Janitor::tick→gc_under_guard | intent・snapshot・receiptを再開 | watchと完了件数 | `shared_claim_appeal_reorg_and_interrupted_last_release_publish_once` 途中の再編でrename拒否 | `bcd6819713` 実装確認 |
 | 0010/GC/中断 | 採択・3網・保持中 | 削除意図・実体・予約・永続完了 | Janitor::tick→gc_under_guard | intent・snapshot・receiptを再開 | watchと完了件数 | `provider_publication_janitor_keeps_exact_durable_intent_until_cold_replay` 再起動で一回だけ完了 | `bcd6819713` 実装確認 |
@@ -297,7 +297,7 @@
 
 - `palw-evidence delivery-preflight --delivery-plan FILE` は入力時点の見積もりだけを返す。`fetch`・`artifact-fetch`・`publish` は同じ引数があるときだけ、`DeliveryRun::prepare` で元計画を検査し、各I/Oの直前に `reserve_at` で試行枠を消費する。指定なしは従来の処理を維持する。
 - `Plan.scope` には、呼出側で確認済みの枝・元予算・測定区間と計測層を識別できる値を指定する。`Transfer.job` はClaim ID又はartifact rootの16進表記に合わせる。相手は `ProviderSpecV1::id()` の値で、URLは末尾のスラッシュを除き、directoryは設定したパスを使う。取得は相手から受信hostへ、公開は逆方向。再利用の照会と読戻しにも取得枠を用意する。directoryの保持延長では、旧chunkを認証し新IDへリンクが完了してからmanifestを更新する。manifestと各chunk・leaf、失敗・欠落・再試行をそれぞれ一試行として事前に計上する。
-- 実行計画の `release_ms` と `deadline_ms` はUnix時刻のミリ秒。後工程の `tail_ms` を配送可能時間から控除し、契約のDAA期限は維持する。各試行の本体は `canonical_bytes` と `peak.in_flight` の小さい方を上限とする。HTTP PUTの返信は `framing_and_openings` に正の枠を見込む。実測wire量やRAMの測定は別に行う。
+- 実行計画の `release_ms` と `deadline_ms` はUnix時刻のミリ秒。後工程の `tail_ms` を配送可能時間から控除し、契約のDAA期限は維持する。各試行の本体は `canonical_bytes` と `peak.in_flight` の小さい方を上限とする。HTTP PUTの返信は `framing_and_openings` に正の枠を見込む。送受信は下記の層で計測する。実際のRAM使用量と物理層の測定は別に行う。
 - 正規化したFILEのパス末尾に `.delivery-usage` を付けたディレクトリを共有する。`spent` は計画全体のハッシュ、最後の消費時刻、各転送行の使用回数・原本識別、検査値を保持する。行番号名のファイルを通信中ロックし、時間超過した通信とJob・端点・回線を共有する次の開始を拒む。通信前に消費を同期するため失敗や中断でも戻さない。書込不能・使用記録の破損・計画変更・使用済み原本との不一致・前回消費より前の時刻では開始しない。
 - 同じ予算を使う全プロセスで同じ元ファイルと使用記録を保持する。コピーや別ディレクトリ、独立したホスト間の使用記録は自動統合されない。CLI単独では選択枝や実機の同一性を確認できない。①③が実Job・元予算と選択枝を確定し、再編や再起動でも消費を再利用せずに引き継ぐ。通信の拒否から債務終了・支出・有責を決めない。
 
@@ -315,9 +315,19 @@
 
 ① `22484895e3be8494b04fa37b7f6a6a80ace1db8e` と② `f6e081b36b38c0d7e285e25bd7d3e50f23f66164` の `git merge-tree --write-tree --name-only` は終了0、競合なし、仮tree `0cc41b3266db4b851930d7f0e6d91af119caf2c6`。仮treeでJob選択の既存inventoryと上記の事前確認・確定・再読の併存を確認した。Rust構文と差分を確認し、実マージ・型検査・試験実行はしていない。
 
+### 必要帯域と試行結果の読取り
+
+② `e90d8cad52477a6b04895e94cb4e172e41908648` で次を接続した。① `27100e304e2703b8d32642c1247434f7835aa872` との仮マージは終了0で競合なし、仮tree `e8bc2d94de037c34995fc0e1f1f7e4331cf8a12e`。構文と差分を静的に照合した。回帰と実機観測は未実施。
+
+- 必要帯域の判定は同じ `scope` で宣言する測定層・区間・対象在庫と、各 `Rate.evidence` の根拠を前提にする。軸ごとに各元窓の最大必要平均 `critical.necessary_bps` を `ceil(8000D/L_ms)` で求め、同じ層の `cap_bps` と比較する。別に全期間の `total_lower_ms` を軸ごとに算出し、全軸の上限が正なら最大値を `transfer_lower_ms` に出す。上限ゼロは不能、欠落は未確認。両者とも全軸最大値は空。観測速度は `total_observed_estimate_ms` 等の推定専用。根拠文や計画上の層が物理配置と一致するかは現場での確認を要する。
+- `palw-evidence delivery-usage --delivery-plan <元の実行計画>` で読取り、常駐の場合は元在庫に `--delivery-job <選択済みoffer ID>` を併記する。後者は `resume_selected` で原本・選択・使用済みの読取順を検査する。結果は在庫全体。指定Jobの `selected_job` と `offer`、原計画のハッシュ、各行の `job`、`binding`、`lane` と端点で識別する。選択されていない他Jobの履行を認定しない。
+- `.delivery-usage/spent` の事前消費量を維持し、既存の行番号ファイルを排他中に固定長の計数値と検査値を保存する。送受信の完了前に停止した試行や旧空ファイルで記録のない分は `unknown_attempts` へ残す。読み取り中の競合は再読、破損は拒否とし、どちらも試行枠を戻さない。`reserved_bytes` は消費した枠で、観測量は別欄。元の行で二回目以降の計測量を `repeat_forward_bytes` と `repeat_reverse_bytes` にも集計する。再送・継続範囲を含む内数。相手交代で行が変わる場合もその行の量を各軸で合算する。
+- `directory_object` は受け渡したファイル・資料のバイト数で、参照共有の物理保存量や検査用の全ディスク読出し量を示さない。`http1_stream` はTCPに対して読み書きしたHTTP要求・応答のヘッダと本文を含む。`curl_request_and_response` はcurlが返す応答ヘッダとダウンロード量を使う。送信側のrequestとuploadは両方の生値の累計を残し、重なりが不明なため試行ごとの大きい値だけを集計する。uploadを伴う場合や報告欠落は不完全扱い。TLS・IP・物理再送は測定対象外。
+- `axes` は層ごとに各端点の送出・受入を分離し、同じ計画で宣言した各リンクに両方向を合算する。独立受信者への同じ資料を転送ごとに算入する。失敗・不足分は `incomplete_samples`、測定時の枠超過は `above_plan` でも確認する。時刻はUnix ms、試行中の経過時間は単調時計で計測し、最大値をµs、分布を1、2、4、…、2の30乗msの上限と超過箱で残す。通信の記録から実効速度の将来保証や原資料の認証成功を導かない。
+
 ### 外部Jobの事前確認
 
-後続の① `95d54742b165daa0fd70455b12e720858469d66a` で③の `misaka/apps/cli/src/minimal_services/job.rs` → `delivery::Consent::{check,recheck,bind}` と `misaka/palw/remote/src/review_delivery.rs` を照合した。外部Jobで計画を明示する場合は選択親の候補と計画のSHA256を確認し、署名journalに結び付け、送信時に再読する。`reviewed_inventory_cannot_be_swapped_or_partly_configured` と `planned_consent_is_distinct_but_unconfigured_recovery_keeps_original_bytes` が対象。合意時計の見積と、常駐側の実行窓・使用量の対応は別途突合する。外部Jobの署名前の確認だけで全拠点の消費を計上済みと扱わない。
+後続の① `95d54742b165daa0fd70455b12e720858469d66a` で③の `misaka/apps/cli/src/minimal_services/job.rs` → `delivery::Consent::{check,recheck,bind}` と `misaka/palw/remote/src/review_delivery.rs` を照合した。外部Jobで計画を明示する場合は選択親の候補と計画のSHA256を確認し、署名journalに結び付け、送信時に再読する。`reviewed_inventory_cannot_be_swapped_or_partly_configured` と `planned_consent_is_distinct_but_unconfigured_recovery_keeps_original_bytes` が対象。外部Jobの `external-review-v1` はoffer IDと合意msで評価し、常駐の `resident-review-v1` はテンプレートと順番で評価する。外部の計画ハッシュを常駐側のUnix窓や実行許可に流用しない。両者と全拠点の使用量の対応は別途突合する。外部Jobの署名前の確認だけで全拠点の消費を計上済みと扱わない。
 
 ## ①の実行・計測引継ぎ
 

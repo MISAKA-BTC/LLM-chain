@@ -1,6 +1,7 @@
 //! `palw-evidence` — the independent DA transport for a PALW claim's evidence (RFC-0009 stage B, the network half). Std only; no node, no key.
 //!
 //! ```text
+//!   palw-evidence delivery-usage --delivery-plan <json> [--delivery-job <selected offer id>]  read shared local counters
 //!   palw-evidence delivery-preflight --delivery-plan <json>  local limits only, also accepted on fetch, publish and artifact-fetch
 //!     An explicit execution plan uses absolute Unix ms and shares <json>.delivery-usage across all participants.
 //!     With --delivery-job <accepted offer id> artifact-hook, artifact-fetch and container-publish reopen only the selected Job.
@@ -323,6 +324,16 @@ fn main() {
             }
             other => die(format!("unknown flag {other}")),
         }
+    }
+    if command == "delivery-usage" {
+        let path = delivery.unwrap_or_else(|| die("--delivery-plan is required"));
+        let report = match delivery_job {
+            Some(job) => selected_meter(&path, &job).usage(),
+            None => DeliveryRun::read_usage(&path),
+        }
+        .unwrap_or_else(|e| die(e));
+        println!("{report}");
+        return;
     }
     let mut meter = None;
     if let Some(job) = delivery_job {

@@ -361,6 +361,23 @@ impl DeliveryRun {
         }
         self.subject(&subject, false)
     }
+    pub(super) fn read_selection(&self) -> io::Result<Option<(String, String)>> {
+        let Some(s) = &self.0.selected else { return Ok(None) };
+        let job = s.original.job();
+        s.validate(self, &job, s.binding())?;
+        Ok(Some((job, s.original.offer.to_string())))
+    }
+    pub(super) fn check_observed_lane(&self, index: usize, binding: [u8; 32]) -> io::Result<()> {
+        let s = self.0.selected.as_ref().ok_or_else(invalid)?;
+        if s.binding() != binding {
+            return Err(invalid());
+        }
+        let lane = *self.0.lanes.get(index).ok_or_else(invalid)?;
+        if lane != booking::PRODUCER {
+            self.check_reader(lane)?;
+        }
+        Ok(())
+    }
     pub fn resume_reader(mut self, lane: u32) -> io::Result<Self> {
         self.check_reader(lane)?;
         Arc::get_mut(&mut self.0).ok_or_else(invalid)?.lane = lane;
@@ -411,13 +428,14 @@ impl DeliveryRun {
         peer: &str,
         upload: bool,
         size: u64,
-        op: impl FnOnce() -> Result<T, Box<dyn std::error::Error>>,
+        op: impl FnOnce(&mut Measurement) -> Result<T, Box<dyn std::error::Error>>,
     ) -> Result<T, Box<dyn std::error::Error>> {
         let s = self.0.selected.as_ref().ok_or_else(invalid)?;
         let grant = self.reserve_at(&s.original.job(), s.binding(), peer, upload, size, now)?;
-        let value = op()?;
-        grant.check(now()?)?;
-        Ok(value)
+        let mut m = Measurement::default();
+        let value = op(&mut m);
+        grant.finish(m, value.is_ok(), now()?)?;
+        value
     }
 }
 
