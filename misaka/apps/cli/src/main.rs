@@ -2437,8 +2437,14 @@ enum PalwCmd {
         /// Read the existing metered artifact inventory for this exact accepted offer.
         #[arg(long, value_name = "FILE")]
         artifact_delivery_plan: Option<std::path::PathBuf>,
+        /// Original resident Job booking with its Unix schedule. Pin the EXEC close child.
+        #[arg(long, value_name = "FILE", conflicts_with = "artifact_delivery_plan")]
+        resident_delivery_plan: Option<std::path::PathBuf>,
+        /// Local reader number from the selected replay. Omit for the producer.
+        #[arg(long, requires = "resident_delivery_plan")]
+        delivery_reader: Option<u32>,
         /// The optional kernel pin originally passed to palw-evidence artifact-fetch.
-        #[arg(long, requires = "artifact_delivery_plan")]
+        #[arg(long)]
         artifact_kernel_root: Option<Hash64>,
         #[arg(long)]
         json: bool,
@@ -5308,8 +5314,11 @@ async fn run_cli() -> std::process::ExitCode {
             Box::pin(async move { natural_target::quote(ctx, pinned_block, &job, maximum_ccu, json).await }),
         Command::Palw(PalwCmd::PrepareReviewJob { pinned_block, offer, out, json }) =>
             Box::pin(async move { minimal_review_job::prepare(ctx, pinned_block, &offer, &out, json).await }),
-        Command::Palw(PalwCmd::ReviewJobStatus { pinned_block, offer, artifact_delivery_plan, artifact_kernel_root, json }) =>
-            Box::pin(async move { minimal_review_job::status(ctx, pinned_block, &offer, artifact_delivery_plan.as_deref(), artifact_kernel_root, json).await }),
+        Command::Palw(PalwCmd::ReviewJobStatus { pinned_block, offer, artifact_delivery_plan, resident_delivery_plan,
+            delivery_reader, artifact_kernel_root, json }) => Box::pin(async move {
+                minimal_review_job::status(ctx, pinned_block, &offer, artifact_delivery_plan.as_deref(),
+                    resident_delivery_plan.as_deref(), delivery_reader, artifact_kernel_root, json).await
+            }),
         Command::Palw(PalwCmd::MinimalOperator(args)) => Box::pin(minimal_services::register_operator(ctx,args)),
         Command::Palw(PalwCmd::ResidentAuthority(args)) => Box::pin(minimal_services::resident_authority(ctx,args)),
         #[cfg(unix)]

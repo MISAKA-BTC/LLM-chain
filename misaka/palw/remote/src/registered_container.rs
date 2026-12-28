@@ -246,6 +246,7 @@ pub fn fetch_selected(
 ) -> Result<PathBuf> {
     if let Some(meter) = meter {
         meter.check_asset(network, class, root)?;
+        meter.observe_usage(crate::delivery::DeliveryTarget::Artifact(network, class, root, None))?;
     }
     let deadline = Instant::now() + Duration::from_secs(600);
     let relative = relative(network, class, root);
@@ -253,7 +254,7 @@ pub fn fetch_selected(
     let target = into.join(format!("{root}.palwtir"));
     let mut failures = Vec::new();
     for provider in providers {
-        let attempt = (|| -> Result<()> {
+        let attempt = (|| -> Result<Hash64> {
             let mut json = Vec::new();
             get(provider, &format!("{relative}/binding.json"), &mut json, 4096, deadline, meter)?;
             let binding: Binding = serde_json::from_slice(&json)?;
@@ -267,7 +268,7 @@ pub fn fetch_selected(
                 if verify(&target, network, class, root, limit)? != binding {
                     return Err("existing destination holds different bytes".into());
                 }
-                return Ok(());
+                return Ok(binding.file_digest);
             }
             require_space(into, binding.bytes)?;
             let mut stage = NamedTempFile::new_in(into)?;
@@ -282,10 +283,19 @@ pub fn fetch_selected(
                 }
             }
             File::open(into)?.sync_all()?;
-            Ok(())
+            Ok(binding.file_digest)
         })();
         match attempt {
-            Ok(()) => return Ok(target),
+            Ok(file) => {
+                if let Some(run) = meter {
+                    if let Err(e) = run.record_verified_container(network, class, root, file) {
+                        // The verified destination already exists. Never
+                        // contact another provider to retry a local write.
+                        eprintln!("local delivery observation unavailable after container verification: {e}");
+                    }
+                }
+                return Ok(target);
+            }
             Err(e) => failures.push(format!("{}: {e}", provider.id())),
         }
     }

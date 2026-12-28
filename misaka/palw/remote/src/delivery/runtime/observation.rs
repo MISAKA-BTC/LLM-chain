@@ -54,6 +54,10 @@ pub struct DeliveryUsage {
     pub unused_attempts: String,
     pub charged_wire_allowance_bytes: String,
     pub validated_fetch_observed: bool,
+    /// May refer to a pre-existing verified destination. Never add its
+    /// length to transfer counters or infer that a body was downloaded.
+    pub verified_container_digest: Option<Hash64>,
+    pub resident_lane: Option<String>,
     /// First manifest seen during a full verified publisher read-back.
     /// No current provider identity, copy count or permission is implied.
     pub first_verified_publish_manifest: Option<Hash64>,
@@ -192,6 +196,12 @@ impl Inventory {
             charged_wire_allowance_bytes: wire.to_string(),
             last_inventory_debit_unix_ms: (at != 0).then(|| at.to_string()),
             validated_fetch_observed: false,
+            verified_container_digest: None,
+            resident_lane: (!self.lanes.is_empty()).then(|| match self.lane {
+                booking::PRODUCER => "producer".to_string(),
+                booking::OWNER => "owner".to_string(),
+                n => n.to_string(),
+            }),
             first_verified_publish_manifest: None,
         })
     }
@@ -201,6 +211,8 @@ enum Observation {
     Inspect,
     Fetch,
     Published(Hash64),
+    #[cfg(unix)]
+    Container(Hash64),
 }
 
 impl DeliveryRun {
@@ -227,6 +239,19 @@ impl DeliveryRun {
         let (_, run) = Self::open(path, false, false, false)?;
         run.ok_or_else(|| refuse("original inventory lacks capacity bounds"))?.snapshot(target, Observation::Inspect)
     }
+    #[cfg(unix)]
+    pub(crate) fn record_verified_container(
+        &self,
+        network: Hash64,
+        class: Hash64,
+        root: Hash64,
+        file: Hash64,
+    ) -> io::Result<DeliveryUsage> {
+        if self.0.selected.is_none() {
+            return Err(refuse("selected container inventory required"));
+        }
+        self.snapshot(DeliveryTarget::Artifact(network, class, root, None), Observation::Container(file))
+    }
     fn snapshot(&self, target: DeliveryTarget, observation: Observation) -> io::Result<DeliveryUsage> {
         let inv = &self.0;
         let (_guard, data) = inv.read_spent(!matches!(observation, Observation::Inspect))?;
@@ -243,6 +268,17 @@ impl DeliveryRun {
         report.validated_fetch_observed = self
             .marker(target, &report, "verified-fetch-v1", 0, matches!(observation, Observation::Fetch).then_some(&[][..]))?
             .is_some();
+        #[cfg(unix)]
+        if inv.selected.is_some() && matches!(target, DeliveryTarget::Artifact(_, _, _, None)) {
+            let file = match observation {
+                Observation::Container(h) => Some(h.as_bytes()),
+                _ => None,
+            };
+            if let Some(bytes) = self.marker(target, &report, "verified-container-v1", 64, file.as_ref().map(|v| &v[..]))? {
+                report.verified_container_digest =
+                    Some(Hash64::from_bytes(bytes.try_into().map_err(|_| refuse("invalid container digest"))?));
+            }
+        }
         if matches!(target, DeliveryTarget::Evidence(..)) {
             let manifest = match observation {
                 Observation::Published(id) => Some(id.as_bytes()),

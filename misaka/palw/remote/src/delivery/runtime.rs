@@ -12,8 +12,8 @@ use std::{
 };
 mod booking;
 mod provider;
-mod usage;
-pub use usage::{DeliveryTarget, DeliveryUsage, SlotUse};
+mod observation;
+pub use observation::{DeliveryTarget, DeliveryUsage, SlotUse};
 #[cfg(unix)]
 mod selected;
 #[cfg(test)]

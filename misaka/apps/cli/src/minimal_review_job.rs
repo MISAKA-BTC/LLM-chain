@@ -98,19 +98,27 @@ pub(crate) async fn observe(
 mod artifact_usage;
 
 pub(crate) async fn status(
-    ctx: &Ctx, block: Hash64, path: &Path, plan: Option<&Path>, kernel: Option<Hash64>, json: bool,
+    ctx: &Ctx, block: Hash64, path: &Path, plan: Option<&Path>, resident: Option<&Path>,
+    lane: Option<u32>, kernel: Option<Hash64>, json: bool,
 ) -> CliResult {
     if block == Hash64::default() { return Err(fail("nonzero committing block required")); }
     let offer: JobOfferV1 = decode(&crate::natural_target::read_bounded(path, MAX_BODY_BYTES)?)?;
     if offer.version != 2 { return Err(fail("prepared v2 Job required")); }
     let params = local_params(ctx)?;
     let target = artifact_usage::Target::new(&params, &offer, kernel);
-    let before = target.inspect(plan)?;
+    if kernel.is_some() && plan.is_none() && resident.is_none() {
+        return Err(fail("artifact kernel pin requires an original delivery plan"));
+    }
+    let observe = || match resident {
+        Some(path) => artifact_usage::resident(path, &params, &offer, block, lane, kernel),
+        None => target.inspect(plan),
+    };
+    let before = observe()?;
     let reader = crate::palw_derived::connect(ctx).await?;
     let result = misaka_palw_sdk::resident_job::accepted(&reader.client, &params, block, &offer).await;
     let _ = reader.client.disconnect().await;
     let mut doc = result.map_err(fail)?;
-    let after = target.inspect(plan)?;
+    let after = observe()?;
     if before != after { return Err(fail("artifact counters or receipt changed during selected Job review")); }
     doc["artifactDelivery"] = after;
     emit(ctx, json, doc, |v| format!(

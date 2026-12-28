@@ -47,6 +47,38 @@ impl Target {
     }
 }
 
+pub(super) fn resident(
+    path: &Path,
+    params: &Params,
+    offer: &JobOfferV1,
+    block: Hash64,
+    lane: Option<u32>,
+    kernel: Option<Hash64>,
+) -> Result<Value, CliError> {
+    #[cfg(not(unix))]
+    {
+        let _ = (path, params, offer, block, lane, kernel);
+        Err(fail("resident delivery requires the original Unix inventory"))
+    }
+    #[cfg(unix)]
+    {
+        let usage = DeliveryRun::inspect_selected_job(path, params.genesis.hash, offer, block, lane, kernel).map_err(fail)?;
+        let status = if usage.verified_container_digest.is_some() {
+            "previously-verified-local-container"
+        } else if usage.validated_fetch_observed {
+            "previously-verified-local-fetch"
+        } else if usage.charged_attempts == "0" {
+            "no-charges-observed"
+        } else {
+            "charged-verification-unknown"
+        };
+        Ok(json!({"scope":"resident-job-delivery-v1","networkDomain":offer.network,"class":offer.job.class_id,
+            "artifactRoot":offer.job.model_root,"localKernelPin":kernel,"offer":offer.id(),"executionChild":block,
+            "clock":"unix-ms","status":status,"currentAvailability":null,"reviewMaterialsConfirmed":false,
+            "retryAuthorized":false,"usage":usage}))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
