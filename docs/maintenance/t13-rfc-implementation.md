@@ -1875,3 +1875,14 @@ RFC・ADR 0001、0003〜0012、0015、0016、0018、0019。価格・予約と選
 ## T13のFalcon認可の対象範囲　2026-12-28 ユーザー決定
 
 [②の担当仕様](t13-codex2-asset-recovery-goal.md)を改定。T13は新規Genesisで開始する。従来の進捗表や引継ぎ中のT12資産・履歴移行は今回のT13実装の残件に含めない。T13内での初回登録、支出、鍵更新、独立復旧、未決権利の保全、同一Genesisの再起動・再編・Pruned IBDとD07の検証は維持する。T12の履歴と既存の互換処理は保全する。
+
+<a id="integration-72"></a>
+## 統合72　選択済みのQF1評価とclients64
+
+- LLMarket `8c26b2bd01`、Studio `8cf94ac` に[③のclients64](t13-client-selected-book.md)を統合。注文照会、通常支払の消費、Original再送を更新。注文一覧と売却代金の照会で従来のチェックポイント要否を維持した。
+- `0e45cdf5c5` で[②のFalconと復旧](t13-codex2-asset-recovery-goal.md)をT13新規Genesisに限定。T12の移行目録や同意をT13の起動条件に含めない。
+- LLMarket `0caac4e080`。[常駐役務](../../kaspad/src/palw_tb1_holder/evaluation.rs)は既存のCourt専用ディレクトリまたは資料専用holderの `qf1-evaluation.json` を明示した場合だけ起動する。ファイルは運転者所有でグループ・他者の書込不可。対象は設定した1件の非報酬Originalで、秘密鍵を要求しない。通常のkaspadで実時計を使い、隔離時計は有効にしない。
+- 設定は `genesis`、`original`、`public_key`（選出席の公開鍵原本）、`directory`、`executable`（絶対パス）、`model`、`runtime_config`、`tokenizer`、`tokenizer_id`、`descriptor`、`source`（元のUTF-8本文のパス）、`max_tokenizer_bytes`、`max_source_bytes`、`max_job_tokens`、`max_records`、`max_close_bytes`、`max_blocks`、`timeout_ms` を指定する。相対パスは役務ディレクトリ基準。原本と上限は登録時の契約に合わせる。手数料設定の `panel_material.original` と `evaluation_filing_directory` が評価対象、保存先と一致する必要がある。
+- [登録読取](../../misaka/palw/remote/src/tb1_exposure/exec_input/evaluation_worker/registration.rs)は選択されたEXECの全登録から集合を照合し、対象だけを復元。[完全再実行](../../misaka/palw/remote/src/tb1_exposure/exec_input/evaluation_worker/replay.rs)は合意セッションとholderのロックを解放してから行う。処理後に再取得した選択枝で、元先端の祖先関係、取込世代、選出、登録、原本、実行入力、期限を再検査する。元の枝を外れた結果から承認しない。終了時は子プロセスを回収する。
+- 不一致時の[公開資料要求](../../kaspad/src/palw_tb1_holder/ready_fees/evaluation/openings.rs)は `panel_material.evaluation_opening_fees` に `last_chunk` と `end` の専用outpointを各2件指定した場合に限る。提出原資と分離しLastChunkの回答後にEndへ進む。資料不足では成功させない。直接反証がある場合には新しい開示待ち記録を作らない。
+- 一致時は担当別の `.unsigned` に未署名の承認用原本を保管する。正規の承認署名と搬送は残件。[当選者限定の受付規則](../../consensus/core/src/palw_tb1/qf1_original_carrier.rs)では新しい非報酬Originalを受理できない。今回の処理は適用契約で既に受理されたものに限る。REVIEW_HOLD、公開発効、採掘・支出の権限を維持する。

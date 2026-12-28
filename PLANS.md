@@ -9043,3 +9043,9 @@ Rust 19ファイルの構文確認と差分検査。test属性追加19件。型�
 ### 2026-12-28　Codex③　clients64　選択板・通常支払・Original・役務収入
 
 [両専用版、実装入口、復元と回帰の対応表](docs/maintenance/t13-client-selected-book.md)。LLMarket `1cd0dc4e57` → `2f3a7270df` → `31278bd464`、Studio `d7337a0` → `837ca99` → `175b198`。選択口座と同じ公開世代の上場予想・連続板・所有者残量をRPC、SDK、Wallet、WASM、CLI、Studioに接続。Unix予約台帳で通常支払を一回消費し、署名済みOriginalの送信枠を再起動後に照合。役務の共有出力と個別持分を分け、同世代のWalletで再読。独立復旧と一般移行、履行原本、Pruned履歴は担当別の契約を要する。差分・Rust構文・呼出元を静的確認。ビルド、型検査、回帰、隔離全46項目の実測、公開再現は未実施。
+
+## 2026-12-28　統合72　T13の確認範囲と常駐再実行
+
+[実装入口](docs/maintenance/t13-rfc-implementation.md#integration-72)、[次会期の引継ぎ](docs/devnet/t13-market-rewards.md#market-72)。②へユーザー承認のもとT12からの移行を除外する指示を送り、T13の新規Genesisに切り替えた旨の回答を確認。③のclients64を LLMarket `8c26b2bd01` と Studio `8cf94ac` に統合。担当指示 `0e45cdf5c5`、評価処理 `0caac4e080`。未署名の原本からの承認搬送、新規受付の適用条件が残る。56/80点を維持。
+
+統合時のRust構文読取はclients64で本体26、Studio 4、評価処理で本体16ファイル。評価処理にtest属性11件追加。差分を静的に確認。主担当と子担当のGPT API合成例review 4件完了、入力829、出力4758（推論1128込み）、計5587、推定USD 0.196952。記録は `../evidence/integrated-operations72/notes.md`。型検査、ビルド、試験実行、実DB操作、署名、資金操作、公開発効、配備、pushなし。

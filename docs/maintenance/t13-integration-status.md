@@ -1,8 +1,8 @@
 # T13　統合状況と残件
 
-**2026-12-28　統合71**　LLMarket `f97971e70e`、Studio `76089e5`。[通常経路の変更](t13-rfc-implementation.md#integration-71)と[実測の引継ぎ](../devnet/t13-market-rewards.md#market-71)。
+**2026-12-28　統合72**　LLMarket `0caac4e080`、Studio `8cf94ac`。[通常経路の変更](t13-rfc-implementation.md#integration-72)と[実測の引継ぎ](../devnet/t13-market-rewards.md#market-72)。
 
-## 統合71の実装進捗　56 / 80点（70%）
+## 統合72の実装進捗　56 / 80点（70%）
 
 採択済みの20 RFCを[従来と同じ基準](#implementation-estimate)で各4点満点とした静的な見積もり。統合60の55点から1点増。統合70から据え置き。全20件の内訳は次のとおり。
 
@@ -15,7 +15,7 @@
 RFC-0012は②の[一括予約と復元](t13-job-resources-handoff.md)を受け、2点から3点へ変更。[Job選択と再開](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/jobs.rs)の `supply_once` から[共有予約](../../kaspad/src/palw_tb1_holder/successor_exchange/funding/job_resources.rs)の `acquire`・`Attempt::commit`・`recheck`、起動時の `prepared`・`restore` への接続を確認。独立ホストでは共有台帳への加入または支出権限の分離が必要。旧契約別の回収、全中断点と物理資源の復元までの網羅確認は保留。
 
 - 0001　③の[Falcon原本・入金照合](t13-client-restart-credits.md)を統合。T13新規GenesisのFalcon認可・独立復旧・同一網内での資産保全を確認中。T12からの資産・DB・IBD移行は対象外。
-- 0005　④の[QF1資格・非報酬評価・復元](t13-qf1-eligibility-handoff.md)を統合。統合71で再実行、資料待ちからの再開、手数料担当への引渡し、選択受理と裁定の照合を追加。署名済み評価バッチの常駐呼出元と資料の自動取得は未確認。REVIEW_HOLDを維持。
+- 0005　④の[QF1資格・非報酬評価・復元](t13-qf1-eligibility-handoff.md)を統合。統合71で再実行、資料待ちからの再開、手数料担当への引渡し、選択受理と裁定の照合を追加。統合72で選択済み登録からの常駐再実行、明示した別原資による末尾資料の要求を接続。承認は未署名原本まで。当選者限定版での新規評価受付と正規の承認搬送は未接続。REVIEW_HOLDを維持。
 - 0011　GC2の認証履歴復元を統合済み。契約別の認証から後発反証・確定までの接続を継続確認。
 - 0020　有償Genesis、実際の発効値・移行履歴の照合を保留。未承認の公開設定を使わない。
 
