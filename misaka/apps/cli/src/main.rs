@@ -2434,6 +2434,12 @@ enum PalwCmd {
         pinned_block: Hash64,
         #[arg(long, value_name = "PREPARED_JOB_OFFER_BORSH")]
         offer: std::path::PathBuf,
+        /// Read the existing metered artifact inventory for this exact accepted offer.
+        #[arg(long, value_name = "FILE")]
+        artifact_delivery_plan: Option<std::path::PathBuf>,
+        /// The optional kernel pin originally passed to palw-evidence artifact-fetch.
+        #[arg(long, requires = "artifact_delivery_plan")]
+        artifact_kernel_root: Option<Hash64>,
         #[arg(long)]
         json: bool,
     },
@@ -5302,8 +5308,8 @@ async fn run_cli() -> std::process::ExitCode {
             Box::pin(async move { natural_target::quote(ctx, pinned_block, &job, maximum_ccu, json).await }),
         Command::Palw(PalwCmd::PrepareReviewJob { pinned_block, offer, out, json }) =>
             Box::pin(async move { minimal_review_job::prepare(ctx, pinned_block, &offer, &out, json).await }),
-        Command::Palw(PalwCmd::ReviewJobStatus { pinned_block, offer, json }) =>
-            Box::pin(async move { minimal_review_job::status(ctx, pinned_block, &offer, json).await }),
+        Command::Palw(PalwCmd::ReviewJobStatus { pinned_block, offer, artifact_delivery_plan, artifact_kernel_root, json }) =>
+            Box::pin(async move { minimal_review_job::status(ctx, pinned_block, &offer, artifact_delivery_plan.as_deref(), artifact_kernel_root, json).await }),
         Command::Palw(PalwCmd::MinimalOperator(args)) => Box::pin(minimal_services::register_operator(ctx,args)),
         Command::Palw(PalwCmd::ResidentAuthority(args)) => Box::pin(minimal_services::resident_authority(ctx,args)),
         #[cfg(unix)]
