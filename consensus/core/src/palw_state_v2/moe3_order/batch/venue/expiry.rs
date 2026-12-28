@@ -1,10 +1,209 @@
-//! RANK is the existing order-ID index of live continuous orders. Auction
-//! orders have no entry and cannot expire before clearing. Never carry a
-//! decoded index across a block, an undo or a checkpoint installation.
+//! Derived, branch-local search keys. OPEN and RUN remain the only sources
+//! for order deadlines. No new table, journal entry or serialized field.
 use super::*;
 
 type Updates = BTreeMap<Hash64, (Listing, Listing)>;
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Schedule {
+    market: BTreeSet<(Hash64, Hash64)>,
+    time: BTreeSet<(u64, Hash64)>,
+    daa: BTreeSet<(u64, Hash64)>,
+}
+crate::palw_native_resource_v1::native_struct!(Schedule; market, time, daa);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Placement {
+    model: Hash64,
+    order: Hash64,
+    expiry: Option<(u64, u64)>,
+}
+
+pub(crate) fn is_open(table: u8, key: &[u8]) -> bool {
+    table == TABLE && key.starts_with(OPEN)
+}
+
+impl Placement {
+    fn from_order(route: &Route, order: Hash64, row: Pending) -> ResultV<Self> {
+        let model = row.0.0;
+        let expiry = if row.0.2 == CONTINUOUS {
+            let (clock, _): State = read(route, RUN, model)?.ok_or_else(bad)?;
+            if clock.model != model || clock.settled != ROUNDS {
+                return Err(bad());
+            }
+            // The signed elapsed deadline may be u64::MAX. An absolute
+            // instant beyond the clock domain can never be strictly past.
+            Some((clock.opened.saturating_add(row.1.3), row.2.0))
+        } else {
+            None
+        };
+        Ok(Self { model, order, expiry })
+    }
+}
+
+impl Schedule {
+    fn contains(&self, key: Placement) -> bool {
+        self.market.contains(&(key.model, key.order))
+            && key.expiry.is_none_or(|(time, daa)| self.time.contains(&(time, key.order)) && self.daa.contains(&(daa, key.order)))
+    }
+
+    fn insert(&mut self, key: Placement) -> ResultV<()> {
+        let market = (key.model, key.order);
+        if self.market.contains(&market)
+            || key.expiry.is_some_and(|(time, daa)| self.time.contains(&(time, key.order)) || self.daa.contains(&(daa, key.order)))
+        {
+            return Err(bad());
+        }
+        self.market.insert(market);
+        if let Some((time, daa)) = key.expiry {
+            self.time.insert((time, key.order));
+            self.daa.insert((daa, key.order));
+        }
+        Ok(())
+    }
+
+    fn remove(&mut self, key: Placement) {
+        self.market.remove(&(key.model, key.order));
+        if let Some((time, daa)) = key.expiry {
+            self.time.remove(&(time, key.order));
+            self.daa.remove(&(daa, key.order));
+        }
+    }
+
+    fn market_ids(&self, model: Hash64) -> impl Iterator<Item = Hash64> + '_ {
+        self.market.range((model, Hash64::default())..=(model, Hash64::from_bytes([255; 64]))).map(|&(_, key)| key)
+    }
+
+    fn expired_ids(&self, now: u64, daa: u64) -> BTreeSet<Hash64> {
+        // Both endpoints are inclusive. The union removes a double expiry
+        // and restores raw order-ID order before a reservation is touched.
+        self.time.range(..(now, Hash64::default())).chain(self.daa.range(..(daa, Hash64::default()))).map(|&(_, key)| key).collect()
+    }
+
+    fn check_count(&self, p: Profile, count: usize) -> ResultV<()> {
+        if count > p.max_orders as usize || self.market.len() != count || self.time.len() != self.daa.len() || self.time.len() > count
+        {
+            return Err(bad());
+        }
+        Ok(())
+    }
+}
+
+impl crate::palw_kernel_route_v1::PalwKernelRouteStateV1 {
+    // Run only once all rows have arrived and the normal snapshot checks
+    // have succeeded. OPEN may precede RUN in snapshots and served pages.
+    pub(crate) fn rebuild_market_schedule(&mut self) -> io::Result<()> {
+        let mut schedule = Schedule::default();
+        let invalid = |_| io::Error::new(io::ErrorKind::InvalidData, "invalid selected order schedule");
+        for (key, raw) in entries(self, OPEN) {
+            let order = id(key).map_err(invalid)?;
+            let row = decode(raw).map_err(invalid)?;
+            schedule.insert(Placement::from_order(self, order, row).map_err(invalid)?).map_err(invalid)?;
+        }
+        self.market_schedule = schedule;
+        Ok(())
+    }
+
+    // Called by the ordinary writer and by the symmetric delta installer
+    // before replacing the raw row. A partial fill only changes remaining
+    // quantity. A replacement cancels one ID and introduces a different ID.
+    pub(crate) fn update_market_schedule(&mut self, key: &(u8, Vec<u8>), new: Option<&[u8]>) -> ResultV<()> {
+        if !is_open(key.0, &key.1) {
+            return Ok(());
+        }
+        let order = id(&key.1[OPEN.len()..])?;
+        let placement = |bytes: &[u8]| Placement::from_order(self, order, decode(bytes)?);
+        let before = self.aux.get(key).map(|v| placement(v)).transpose()?;
+        let after = new.map(placement).transpose()?;
+        if before.is_some_and(|old| !self.market_schedule.contains(old)) {
+            return Err(bad());
+        }
+        match (before, after) {
+            (None, Some(next)) => self.market_schedule.insert(next)?,
+            (Some(old), None) => self.market_schedule.remove(old),
+            (Some(old), Some(next)) if old != next => return Err(bad()),
+            _ => (),
+        }
+        Ok(())
+    }
+}
+
+fn original(route: &Route, key: Hash64) -> ResultV<Pending> {
+    let row = read::<Pending>(route, OPEN, key)?.ok_or_else(bad)?;
+    if !route.market_schedule.contains(Placement::from_order(route, key, row)?) {
+        return Err(bad());
+    }
+    Ok(row)
+}
+
+/// Resolve only originals in the requested market. Other markets may
+/// contribute to the global cap but cannot change this book's FIFO order.
+pub(super) fn market_orders(
+    route: &Route,
+    p: Profile,
+    model: Hash64,
+) -> ResultV<impl Iterator<Item = ResultV<(Hash64, Pending)>> + '_> {
+    route.market_schedule.check_count(p, reservations::route_count(route))?;
+    Ok(route.market_schedule.market_ids(model).map(move |key| {
+        let row = read::<Pending>(route, OPEN, key)?.ok_or_else(bad)?;
+        if row.0.0 != model {
+            return Err(bad());
+        }
+        Ok((key, row))
+    }))
+}
+
+/// Template preview subtracts known global slot releases without freeing
+/// a single actual hold. Releases in the target book are projected there.
+pub(super) fn retiring_elsewhere(route: &Route, p: Profile, target: Hash64, now: u64, daa: u64) -> ResultV<usize> {
+    route.market_schedule.check_count(p, reservations::route_count(route))?;
+    let mut clocks = ExpiryClocks::default();
+    let mut count = 0;
+    for key in route.market_schedule.expired_ids(now, daa) {
+        let row = original(route, key)?;
+        if row.0.0 != target {
+            if !clocks.expired(&row, daa, |id| Ok(state(route, id, now)?.ok_or_else(bad)?.0))? {
+                return Err(bad());
+            }
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+pub(super) fn visit_due(
+    selected: &PalwChainStateV2,
+    p: Profile,
+    updates: &Updates,
+    now: u64,
+    daa: u64,
+    mut inspect: impl FnMut(Hash64, Pending) -> ResultV<()>,
+) -> ResultV<()> {
+    let route = db(selected)?;
+    let index = &route.market_schedule;
+    index.check_count(p, open_count(selected))?;
+    let mut due = index.expired_ids(now, daa);
+    for (&model, (old, next)) in updates {
+        if old.settled != next.settled {
+            due.extend(index.market_ids(model));
+        }
+    }
+    for key in due {
+        let row = original(route, key)?;
+        if let Some((old, next)) = updates.get(&row.0.0) {
+            if old.settled == next.settled || slot(*old) != row.0.2 {
+                return Err(bad());
+            }
+        } else if row.0.2 != CONTINUOUS {
+            return Err(bad());
+        }
+        inspect(key, row)?;
+    }
+    Ok(())
+}
+
+// Previous reader retained as a regression oracle only.
+#[cfg(test)]
 pub(super) fn visit(
     selected: &PalwChainStateV2,
     p: Profile,
@@ -40,6 +239,7 @@ pub(super) fn visit(
     Ok(())
 }
 
+#[cfg(test)]
 fn ranked(
     route: &Route,
     p: Profile,
@@ -92,14 +292,29 @@ fn ranked(
 // from OPEN. Listing orders stay reserved until their own clearing even
 // after their DAA deadline. Continuous orders must already have retired.
 pub(in crate::palw_state_v2::moe3_order::batch) fn check_deadlines(route: &Route, p: Profile, tip: u64) -> ResultV<()> {
-    for (i, (suffix, _)) in entries(route, RANK).enumerate() {
-        if i >= p.max_orders as usize {
+    let schedule = &route.market_schedule;
+    schedule.check_count(p, reservations::route_count(route))?;
+    let mut continuous = 0;
+    let mut seen = 0;
+    for (suffix, raw) in entries(route, OPEN) {
+        if seen >= schedule.market.len() {
             return Err(bad());
         }
-        let row = read::<Pending>(route, OPEN, id(suffix)?)?.ok_or_else(bad)?;
-        if row.0.2 != CONTINUOUS || row.2.0 < tip {
+        let row = decode(raw)?;
+        let placement = Placement::from_order(route, id(suffix)?, row)?;
+        if !schedule.contains(placement) {
             return Err(bad());
         }
+        if placement.expiry.is_some() {
+            if row.2.0 < tip {
+                return Err(bad());
+            }
+            continuous += 1;
+        }
+        seen += 1;
+    }
+    if seen != schedule.market.len() || continuous != schedule.daa.len() {
+        return Err(bad());
     }
     Ok(())
 }

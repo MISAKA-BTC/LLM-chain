@@ -5,6 +5,7 @@ mod worker_split;
 pub(crate) mod transfer;
 mod opening;
 mod incoming;
+pub(super) mod startup;
 mod owner_pending;
 use owner_pending::OwnerMode;
 mod owner;

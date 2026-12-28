@@ -3,6 +3,7 @@
 mod consistent;
 mod joint_payer;
 mod enrollment;
+mod start;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::palw_tb1_holder) enum FeeUse { Seat, Shared, Successor }
@@ -362,6 +363,14 @@ impl Exchange {
         }
         handover_votes::current(native, tip, import)?;
         let Some(RoleSource::Common(epoch)) = native.palw_tb1_role_source(tip)? else { return Ok(None); };
+        // A reservation failure must not stop the incumbent's existing
+        // duties. No start signature or send attempt is made by this probe.
+        if let Err(error) = self.prepare_start(worker, fees, native, config, tip, import, spent, &protected, &epoch)
+            && error.kind() != io::ErrorKind::WouldBlock
+            && self.last_warning.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(30)) {
+            kaspa_core::warn!("[palw-tb1-holder] successor reservation pending: {error}");
+            self.last_warning = Some(std::time::Instant::now());
+        }
         let isolated_sponsor = fees.split_role && worker.isolated_generation()
             && kaspa_consensus_core::palw_state_v2::tb1_booking_carrier::enabled(&config.params,native.get_virtual_daa_score());
         let edge = match super::super::edge_review::selected(native, tip, import, &epoch) {
@@ -394,6 +403,21 @@ impl Exchange {
             if !resident { return Ok(None); }
             let Some((incoming_seat, _, packet)) = worker.incoming_epoch_start(native, tip, import, &epoch, daa)? else { return Ok(None); };
             if continued && !joint_payer::continued(name, epoch.epoch_number, incoming_seat) { return Ok(None); }
+            let packet = match &mut self.start_stores {
+                Some(stores) => match worker.start_original(native, tip, import, &epoch, daa, Some(&packet))? {
+                    Some(original) => {
+                        if original.seat != incoming_seat { return Err(invalid("changed archived successor seat")); }
+                        // A replica is public data, not a replacement payer mandate.
+                        // A designated recovery site cannot open a fresh budget.
+                        let action = resident_action(config.params.genesis.hash, worker_policy, epoch.assignment, name)?;
+                        fees.policy.as_ref().ok_or_else(|| invalid("missing archived TB1 payer"))?.verify_held(action)?;
+                        let Some(restored) = stores.poll(&original, false)? else { return Ok(None); };
+                        restored
+                    }
+                    None => packet, // Original contract without a restart window.
+                },
+                None => packet,
+            };
             return self.fund_role_packet(fees, native, config, tip, import, spent, &protected, worker_policy,
                 epoch.assignment, name, packet, publication_generation, None, ordinary);
         }
@@ -590,6 +614,15 @@ impl Exchange {
         spent: &impl Fn(TransactionOutpoint) -> bool, protected: &[TransactionOutpoint], worker_policy: Hash64,
         assignment: Hash64, name: &str, packet: Vec<u8>, publication_generation: Option<u64>, v7_generation: Option<u16>, ordinary: bool,
     ) -> io::Result<Option<Transaction>> {
+        self.prepare_role_packet(fees, native, config, tip, import, spent, protected, worker_policy, assignment, name, packet,
+            publication_generation, v7_generation, ordinary, start::Phase::Send)
+    }
+
+    fn prepare_role_packet(&mut self, fees: &mut Fees, native: &dyn ConsensusApi, config: &Config, tip: Hash64, import: u64,
+        spent: &impl Fn(TransactionOutpoint) -> bool, protected: &[TransactionOutpoint], worker_policy: Hash64,
+        assignment: Hash64, name: &str, packet: Vec<u8>, publication_generation: Option<u64>, v7_generation: Option<u16>, ordinary: bool, phase: start::Phase,
+    ) -> io::Result<Option<Transaction>> {
+        phase.check(name, &packet)?;
         let clock = CandidateGuard::for_packet(&packet, publication_generation)?;
         clock.check(native)?;
         let sources = if let Some(generation) = v7_generation {
@@ -631,7 +664,18 @@ impl Exchange {
             check_role_source(native, point, &entry, spent)?;
             policy.pin_role_input(&fees.journal, native, tip, import, action, point, entry.amount, purpose)?;
         }
+        if phase == start::Phase::Hold {
+            handover_votes::current(native, tip, import)?;
+            clock.check(native)?;
+            check_role_source(native, point, &entry, spent)?;
+        }
         policy.reserve(&fees.journal, config, reservation)?;
+        if phase == start::Phase::Hold {
+            policy.verify_held(action)?;
+            handover_votes::current(native, tip, import)?;
+            clock.check(native)?;
+            return Ok(None);
+        }
         let tx = action_journal::sign_reserved(&fees.journal, action, &binding, &format!("resident-role-funded-{action}.borsh"),
             &prepared, &fees.payer, || {
                 policy.verify_held(action)?;

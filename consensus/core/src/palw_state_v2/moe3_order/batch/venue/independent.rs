@@ -85,27 +85,17 @@ pub(super) fn warm(b: &TransitionBuilder<'_>, ctx: &PalwBlockContextV2, p: Profi
 pub(super) fn load_markets(r: &Route, p: Profile, targets: &BTreeMap<Hash64, (u64, Creator)>) -> ResultV<Books> {
     let mut groups = BTreeMap::new();
     let mut count = 0;
-    for (i, (key, raw)) in entries(r, OPEN).enumerate() {
-        if i >= p.max_orders as usize {
-            return Err(bad());
-        }
-        let row = decode(raw)?;
-        let model = row.0.0;
-        let Some(&(last, who)) = targets.get(&model) else {
-            continue;
-        };
-        if creator(row) != who {
-            return Err(bad());
-        }
-        let id = id(key)?;
-        let (orders, _, _) = groups.entry(model).or_insert_with(|| (Vec::new(), last, who));
-        orders.push((id, continuous::resting(r, id, row)?));
-        count += 1;
-    }
-    // Also cache verified empty books. Otherwise an empty market would
-    // force a complete scan of all unrelated pending rows on its first bid.
     for (&model, &(last, who)) in targets {
-        groups.entry(model).or_insert_with(|| (Vec::new(), last, who));
+        let mut orders = Vec::new();
+        for entry in expiry::market_orders(r, p, model)? {
+            let (id, row) = entry?;
+            if creator(row) != who || count >= p.max_orders as usize {
+                return Err(bad());
+            }
+            orders.push((id, continuous::resting(r, id, row)?));
+            count += 1;
+        }
+        groups.insert(model, (orders, last, who));
     }
     rebuild(&groups, count, |_, (orders, last, who)| Clob::restore(p.rules(), *who, *last, orders.iter().copied()).ok())
 }

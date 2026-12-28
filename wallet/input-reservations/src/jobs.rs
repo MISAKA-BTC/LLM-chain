@@ -86,6 +86,20 @@ impl Ledger {
         &self.rows
     }
 
+    /// Exclude payment pins, bound carriers and provisional rows from
+    /// estimates. A future action has no recipient exemption.
+    pub fn claimed_inputs(&self, points: &[TransactionOutpoint]) -> io::Result<Vec<bool>> {
+        if points.len() > state::MAX_INPUTS { return Err(invalid()); }
+        self.check()?;
+        let keys = points.iter().map(|&p| input_key(self.genesis,p)).collect::<io::Result<Vec<_>>>()?;
+        let flags = store::inspect(&self.path, |s| {
+            Ok(keys.iter().map(|k| s.claims.contains_key(k)
+                || self.pending.as_ref().is_some_and(|row| row.entry.inputs.iter().any(|(key,_)| key==k))).collect())
+        })?;
+        self.check()?;
+        Ok(flags)
+    }
+
     pub fn check(&self) -> io::Result<()> {
         shared::check_directory(&self.local, &self.home)?;
         if let Some(t) = &self.volume {

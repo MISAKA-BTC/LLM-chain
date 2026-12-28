@@ -1,5 +1,6 @@
 //! A pending epoch-start transaction is not a second source of authority.
 //! Reopen the selected original at dispatch, including offline reannouncement.
+pub(super) mod replicas;
 use super::handover_votes;
 use kaspa_consensus_core::{
     Hash64,

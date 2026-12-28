@@ -258,3 +258,21 @@ fn legacy_import_checks_physical_holds_and_aborts_on_another_job_or_source() -> 
     assert!(book.reserve_legacy(h(3), b"other", &[want(1), want(4)]).is_err());
     Ok(())
 }
+
+#[test]
+fn funding_preview_counts_tentative_and_committed_claims_without_owner_exemption() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let home = root.path().join("worker");
+    let mut ledger = Ledger::open(&home,h(1))?;
+    ledger.reserve(h(2),b"pending",&[(p(1),h(6))])?;
+    let points = [p(1),p(2),p(1)];
+    assert_eq!(ledger.claimed_inputs(&points)?,[true,false,true]);
+    ledger.rollback(h(2))?;
+    assert_eq!(ledger.claimed_inputs(&points)?,[false;3]);
+    ledger.reserve(h(2),b"committed",&[(p(2),h(7))])?;
+    ledger.commit(h(2))?;
+    drop(ledger);
+    assert_eq!(Ledger::open(&home,h(1))?.claimed_inputs(&points)?,[false,true,false]);
+    assert_eq!(Ledger::open(&home,h(3))?.claimed_inputs(&points)?,[false;3]);
+    Ok(())
+}

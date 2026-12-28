@@ -1451,13 +1451,20 @@ impl FlowContext {
         if block.header.pow_algo_id != kaspa_consensus_core::pow_layer0::POW_ALGO_ID_PALW_ROUND_V1 {
             return true;
         }
+        // PXE2 uses its own signed anchor below, not a PXR1 selected parent.
+        if !block.header.palw_commitment.starts_with(&kaspa_consensus_core::palw_execution_lane_v1::PALW_EXEC_CARRIAGE_MAGIC_V1) {
+            return true;
+        }
         let hash = block.hash();
-        let anchor_daa = match consensus.async_get_ghostdag_data(hash).await {
-            Ok(ghostdag) => consensus.async_get_header(ghostdag.selected_parent).await.map(|h| h.daa_score).unwrap_or_default(),
-            Err(_) => 0,
+        let Ok(ghostdag) = consensus.async_get_ghostdag_data(hash).await else {
+            debug!("[palw-round-relay] {hash}: missing selected parent, keeping without announcement");
+            return false;
         };
-        let span =
-            kaspa_consensus_core::palw_execution_lane_v1::palw_execution_span_v1(anchor_daa, lane.schedule_span_daa_at(anchor_daa));
+        let anchor = consensus.async_get_header(ghostdag.selected_parent).await.ok();
+        let Some(span) = crate::palw_round_relay::anchor_span(&lane, ghostdag.selected_parent, anchor.as_deref()) else {
+            debug!("[palw-round-relay] {hash}: parent unavailable, keeping without announcement");
+            return false;
+        };
         match self.palw_round_relay.observe(hash, &block.header, span) {
             V::NotRound | V::First => true,
             V::Repeat => false,
@@ -1468,6 +1475,25 @@ impl FlowContext {
                 false
             }
         }
+    }
+
+    /// Ancestors validated on retry and released orphans share the same
+    /// EXEC relay memory as a direct arrival. No orphan lock is held here.
+    pub(crate) async fn broadcast_unblocked_blocks(
+        &self,
+        consensus: &ConsensusProxy,
+        blocks: Vec<&Block>,
+        exclude: Option<PeerKey>,
+    ) {
+        let inventory = crate::palw_round_relay::unblocked_inventory(blocks, self.config.params.palw_exec_payload_v2_fence(), |block| {
+            self.palw_lane_relay_admits(consensus, block)
+        })
+        .await;
+        let msgs = inventory
+            .into_iter()
+            .map(|hash| make_message!(Payload::InvRelayBlock, InvRelayBlockMessage { hash: Some(hash.into()) }))
+            .collect();
+        self.hub.broadcast_many(msgs, exclude).await;
     }
 
     /// **May this validated block be announced onward?** One door for both relay call sites:
@@ -1501,9 +1527,11 @@ impl FlowContext {
         let Ok(envelope) = PalwExecV2Envelope::decode(&block.header.palw_commitment) else {
             return true;
         };
-        let anchor_daa = consensus.async_get_header(envelope.anchor).await.map(|h| h.daa_score).unwrap_or_default();
-        let span =
-            kaspa_consensus_core::palw_execution_lane_v1::palw_execution_span_v1(anchor_daa, lane.schedule_span_daa_at(anchor_daa));
+        let anchor = consensus.async_get_header(envelope.anchor).await.ok();
+        let Some(span) = crate::palw_round_relay::anchor_span(&lane, envelope.anchor, anchor.as_deref()) else {
+            debug!("[palw-exec-v2-relay] {}: signed anchor unavailable, keeping without announcement", block.hash());
+            return false;
+        };
         let verdict = match (envelope.subtype, &envelope.tx_permit, &envelope.work_slice) {
             (PalwExecSubtypeV2::Tx, Some(permit), None) => {
                 self.palw_exec_v2_relay.observe_permit(block.hash(), span, permit.round, permit.permit_index)
@@ -2313,12 +2341,8 @@ impl FlowContext {
         let hash = block.hash();
         let mut blocks = self.unorphan_blocks(consensus, hash).await;
 
-        // Broadcast unorphaned blocks
-        let msgs = blocks
-            .iter()
-            .map(|(b, _)| make_message!(Payload::InvRelayBlock, InvRelayBlockMessage { hash: Some(b.hash().into()) }))
-            .collect();
-        self.hub.broadcast_many(msgs, None).await;
+        let unblocked = blocks.iter().map(|(block, _)| block).collect();
+        self.broadcast_unblocked_blocks(consensus, unblocked, None).await;
 
         // Process blocks in topological order
         blocks.sort_by(|a, b| a.0.header.blue_work.partial_cmp(&b.0.header.blue_work).unwrap());

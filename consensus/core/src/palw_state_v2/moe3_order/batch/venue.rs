@@ -17,7 +17,7 @@ mod codec;
 mod continuous;
 mod independent;
 mod indication;
-mod expiry;
+pub(crate) mod expiry;
 pub(super) use expiry::{check_deadlines, check_replayed_expiry};
 pub(super) use continuous::{execute, preview};
 mod view;
@@ -187,7 +187,7 @@ fn creator(row: Pending) -> Creator {
     if row.2.1 { Creator::LegacyRegistered } else { Creator::Genesis }
 }
 
-// OPEN is ordered by ID, so orders on one market need not be adjacent.
+// Due IDs are ordered as in OPEN, so orders on one market need not be adjacent.
 // Cache only the elapsed time of a validated continuous clock, never the
 // expiry decision. One market needs no allocation. Each additional key
 // corresponds to at least one of the at most max_orders pending rows.
@@ -251,7 +251,7 @@ pub(super) fn advance(b: &mut TransitionBuilder<'_>, ctx: &PalwBlockContextV2, p
     let mut due = 0;
     let mut releases = Vec::new();
     let mut clocks = ExpiryClocks::default();
-    expiry::visit(&b.state, p, &updates, |key, row| {
+    expiry::visit_due(&b.state, p, &updates, now, ctx.daa_score, |key, row| {
         let model = row.0.0;
         if let Some(&(old, next)) = updates.get(&model) {
             if old.settled != next.settled {
@@ -264,6 +264,8 @@ pub(super) fn advance(b: &mut TransitionBuilder<'_>, ctx: &PalwBlockContextV2, p
             }
         } else if clocks.expired(&row, ctx.daa_score, |id| Ok(state(r, id, now)?.ok_or_else(bad)?.0))? {
             releases.push((key, row));
+        } else {
+            return Err(bad());
         }
         Ok(())
     })?;

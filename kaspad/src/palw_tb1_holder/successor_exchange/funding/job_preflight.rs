@@ -159,6 +159,26 @@ fn job_payer_scope(workers: &std::collections::HashSet<Hash64>, worker: Hash64, 
 }
 
 impl JobFunding<'_> {
+    pub(in crate::palw_tb1_holder::successor_exchange) fn carrier_forecast(&self) -> Option<(u64, u64, u64)> {
+        let policy = self.fees.policy.as_ref()?;
+        let cost = &self.selected.as_ref()?.cost;
+        Some((policy.job_quote_count(cost)?, cost.fee_sompi, policy.admission_window().end))
+    }
+
+    pub(in crate::palw_tb1_holder::successor_exchange) fn available_fee_pair(
+        &self, original: TransactionOutpoint, review: TransactionOutpoint,
+    ) -> bool {
+        let Some(policy) = self.fees.policy.as_ref() else { return false };
+        // The template already excludes the two bonds and repeats. Reopen
+        // the mutable ownership and payment locks for these specific inputs.
+        policy.job_inputs_unreserved([original, review]) && [original, review].into_iter().all(|point| {
+            !policy.dedicated_key_input(point) && !(self.spent)(point)
+                && !crate::palw_tb1_holder::fee_scope::key_in_use(self.config.params.genesis.hash, point)
+                && !policy.input_busy(Hash64::default(), point)
+                && self.selected.as_ref().is_none_or(|q| q.point != point)
+        })
+    }
+
     pub(in crate::palw_tb1_holder::successor_exchange) fn discard_quote(&mut self) {
         self.selected = None;
     }

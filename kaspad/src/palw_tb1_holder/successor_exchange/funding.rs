@@ -15,7 +15,19 @@ fn lease_capacity_hold(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::InvalidData && error.get_ref().is_some_and(|cause| cause.is::<LeaseCapacityHold>())
 }
 
+/// A transient reason to examine an existing authorization sooner.
+/// It cannot authorize a Job, change its terms or certify a payment.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Demand {
+    pub claim: Hash64,
+    pub depth: u32,
+    pub work_le: Hash64,
+    pub generation: u64,
+    pub daa: u64,
+}
+
 pub(super) struct JobFunding<'a> {
+    pub(super) demand: Option<Demand>,
     fees: &'a mut Fees,
     config: &'a Config,
     spent: &'a dyn Fn(TransactionOutpoint) -> bool,
@@ -1105,14 +1117,16 @@ impl Exchange {
         tip: Hash64,
         epoch: u64,
         spent: &impl Fn(TransactionOutpoint) -> bool,
+        demand: Option<Demand>,
     ) -> io::Result<Option<Transaction>> {
         let Some(worker) = &mut self.fast_cycle else { return Ok(None) };
         let generation = native.palw_producer_read_generation_v1();
+        if demand.is_some_and(|d| generation != Some(d.generation)) { return Ok(None); }
         let Some(fees) = &mut self.fees else { return Ok(None) };
         if let Some(policy) = fees.policy.as_mut() {
             policy.refresh_job_budget(&self.root)?;
         }
-        let mut funding = JobFunding { fees, config, spent, selected: None };
+        let mut funding = JobFunding { fees, config, spent, selected: None, demand };
         let Some((worker_policy, packet)) = worker.fundable_job(native, tip, epoch, &mut funding)? else { return Ok(None) };
         // Applies also to retained packets with no fresh quote. The static
         // KEY pool is pinned for this policy. Recheck mutable spends again
@@ -1611,16 +1625,16 @@ impl Exchange {
                     let requested = self.resident_mining.as_mut()
                         .and_then(|w| w.take_follow_on_turn(native, tip, status.epoch));
                     let eligible = !published && self.new_payload_admission
-                        && requested.and_then(|daa| self.fast_cycle.as_ref()?.follow_on_policy(daa))
+                        && requested.and_then(|d| self.fast_cycle.as_ref()?.follow_on_policy(native, tip, status.epoch, d))
                             .is_some_and(|id| self.fees.as_ref().is_some_and(|f| f.resident_job_policies.contains(&id)));
                     if !job_turn.take(eligible) { return Ok(None); }
-                    self.funded_fast_job(native, config, tip, status.epoch, &spent)?
+                    self.funded_fast_job(native, config, tip, status.epoch, &spent, requested)?
                 }
                 Lane::Payment => self.funded_minimal_payment(native, config, tip, status.epoch, &spent)?,
                 Lane::Review => self.funded_minimal_review(native, config, tip, status.epoch, &spent)?,
                 Lane::Cycle => self.funded_fast_cycle(native, config, tip, status.epoch, &spent)?,
                 Lane::Job if !job_turn.take(true) => return Ok(None),
-                Lane::Job => self.funded_fast_job(native, config, tip, status.epoch, &spent)?,
+                Lane::Job => self.funded_fast_job(native, config, tip, status.epoch, &spent, None)?,
                 Lane::Named => return self.funded_fee_rows(native, config, tip, status.epoch, &spent, None),
             };
             let Some(tx) = tx else { return Ok(None) };

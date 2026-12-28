@@ -44,6 +44,20 @@ impl Policy {
         used
     }
 
+    // Capacity at today's quote, after all signed debits and unresolved
+    // KEY/Job holds. This does not assume another spendable input exists.
+    pub(in crate::palw_tb1_holder::successor_exchange::funding) fn job_quote_count(&self, cost: &Reservation) -> Option<u64> {
+        if self.has_reservation(cost.action) || self.journal.job_holds.contains_key(&cost.action)
+            || self.journal.key_holds.contains_key(&cost.action) { return None; }
+        let used = self.usage(None);
+        Some([
+            u64::from(self.terms.maximum_actions).checked_sub(u64::try_from(used.actions).ok()?)?,
+            self.terms.maximum_total_fees_sompi.checked_sub(used.fees)?.checked_div(cost.fee_sompi)?,
+            self.terms.maximum_reserved_input_sompi.checked_sub(used.input)?.checked_div(cost.input_sompi)?,
+            self.terms.maximum_signed_bytes.checked_sub(used.bytes)?.checked_div(cost.signed_bytes)?,
+        ].into_iter().min()?)
+    }
+
     pub(super) fn check_budget<'a>(&self, fresh: impl Iterator<Item = &'a Reservation>) -> io::Result<()> {
         let mut count = self.reservations.len();
         let mut fees = self.reserved_fees;

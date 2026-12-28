@@ -1176,6 +1176,21 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
     check_pending_clob_burn(db(&b.state).unwrap());
     let mid = b.state.state_root();
     let partial_seller = b.state.checked_auction_order(p, h(55)).unwrap();
+    assert_schedule_rebuild(&b.state);
+    {
+        let route = db(&b.state).unwrap();
+        let bytes = borsh::to_vec(route).unwrap();
+        let decoded: Route = borsh::from_slice(&bytes).unwrap();
+        assert_eq!(decoded.market_schedule, route.market_schedule);
+        assert_eq!(borsh::to_vec(&decoded).unwrap(), bytes);
+        let page = route.rows_page_v1(None, usize::MAX);
+        assert!(page.next.is_none());
+        let served = Route::from_served_rows_v1(
+            &borsh::to_vec(&route.header).unwrap(), page.rows, &route.ledger_root(), &route.aux_root(),
+        ).unwrap();
+        assert_eq!(served.market_schedule, route.market_schedule);
+        assert_eq!(served.aux_root(), route.aux_root());
+    }
     let bytes = borsh::to_vec(&b.entries).unwrap();
     #[cfg(not(target_arch = "wasm32"))]
     super::super::storage_tests::reopen(&initial, initial.state_root(), mid, &bytes);
@@ -1184,12 +1199,14 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         apply_delta_entry(&mut b.state, e, true).unwrap();
     }
     assert_eq!(b.state.state_root(), root);
+    assert_schedule_rebuild(&b.state);
     assert_eq!(open_count(&b.state), 2);
     for e in &journal[split..] {
         apply_delta_entry(&mut b.state, e, false).unwrap();
     }
     check_depth(&b.state);
     assert_eq!(b.state.state_root(), mid);
+    assert_schedule_rebuild(&b.state);
     assert_eq!(b.state.checked_auction_order(p, h(55)).unwrap(), partial_seller);
     advance_selected(&views, &mut b, &ctx(18), p, 501 + SWITCH_MS).unwrap();
     {
@@ -1302,12 +1319,14 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         apply_delta_entry(&mut b.state, entry, true).unwrap();
     }
     assert_eq!(b.state.state_root(), unconfirmed);
+    assert_schedule_rebuild(&b.state);
     assert_eq!(credit(&b.state), before);
     check_snapshot(db(&b.state).unwrap(), &BTreeSet::new(), None).unwrap();
     for entry in &delta {
         apply_delta_entry(&mut b.state, entry, false).unwrap();
     }
     assert_eq!(b.state.state_root(), confirmed);
+    assert_schedule_rebuild(&b.state);
     assert_eq!(credit(&b.state), (2963, 0, 0, 1));
     check_snapshot(db(&b.state).unwrap(), &BTreeSet::new(), Some(&b.state.pending_payouts)).unwrap();
 }
@@ -1343,6 +1362,7 @@ fn expiry_inventory() -> (PalwChainStateV2, BTreeMap<Hash64, (Listing, Listing)>
     let live: State = (run, 6);
     route.aux.insert((TABLE, CLOCK.to_vec()), borsh::to_vec(&view).unwrap());
     route.aux.insert((TABLE, index(RUN, run.model)), borsh::to_vec(&live).unwrap());
+    route.rebuild_market_schedule().unwrap();
     selected.kernel_route = Some(route);
     (selected, active)
 }
@@ -1413,4 +1433,104 @@ fn restored_deadline_and_replayed_expiry_use_the_two_inclusive_clocks() {
     check_replayed_expiry(&selected, point(20), key, expired, true).unwrap();
     expired.1.1 -= 1;
     assert!(check_replayed_expiry(&selected, point(20), key, expired, true).is_err());
+}
+
+fn assert_schedule_rebuild(selected: &PalwChainStateV2) {
+    let route = db(selected).unwrap();
+    let bytes = borsh::to_vec(route).unwrap();
+    let mut copy = route.clone();
+    copy.market_schedule = Default::default();
+    assert_eq!(borsh::to_vec(&copy).unwrap(), bytes);
+    assert_eq!(copy.aux_root(), route.aux_root());
+    copy.rebuild_market_schedule().unwrap();
+    assert_eq!(copy.market_schedule, route.market_schedule);
+}
+
+#[test]
+fn selected_schedule_visits_only_due_orders_in_original_order_once() {
+    let (selected, mut active) = expiry_inventory();
+    let r = db(&selected).unwrap();
+    let check_due = |updates: &BTreeMap<Hash64, (Listing, Listing)>, now, daa| {
+        let mut seen = Vec::new();
+        expiry::visit_due(&selected, profile(), updates, now, daa, |id, row| {
+            seen.push((id, row));
+            Ok(())
+        }).unwrap();
+        let mut oracle = Vec::new();
+        for (k, raw) in entries(r, OPEN) {
+            let row = decode(raw).unwrap();
+            let due = if let Some((old, new)) = updates.get(&row.0.0) {
+                old.settled != new.settled
+            } else {
+                let (clock, _): State = read(r, RUN, row.0.0).unwrap().unwrap();
+                row.1.3 < now - clock.opened || row.2.0 < daa
+            };
+            if due {
+                oracle.push((id(k).unwrap(), row));
+            }
+        }
+        assert_eq!(seen, oracle);
+        seen.len()
+    };
+    assert_eq!(check_due(&active, SWITCH_MS + 1, 20), 0);
+    assert_eq!(check_due(&active, SWITCH_MS + 2, 20), 2);
+    assert_eq!(check_due(&active, SWITCH_MS + 1, 21), 2);
+    assert_eq!(check_due(&active, SWITCH_MS + 2, 21), 2);
+    let (old, next) = active.values_mut().next().unwrap();
+    *next = old.advance(SWITCH_MS + ROUND_MS, |_| None).unwrap();
+    assert_eq!(check_due(&active, SWITCH_MS + ROUND_MS, 21), 8);
+}
+
+#[test]
+fn derived_schedule_survives_reversed_delta_and_rejects_changed_deadlines() {
+    let h = Hash64::from_u64_word;
+    let (mut selected, _) = expiry_inventory();
+    let r = db(&selected).unwrap();
+    let original = r.market_schedule.clone();
+    let row: Pending = read(r, OPEN, h(2)).unwrap().unwrap();
+    let mut residual = row;
+    residual.1.1 -= 1;
+    let change = |next: Option<Pending>| PalwDeltaEntryV2::KernelRouteRow {
+        table: TABLE,
+        key: index(OPEN, h(2)),
+        old: Some(borsh::to_vec(&row).unwrap()),
+        new: next.map(|v| borsh::to_vec(&v).unwrap()),
+    };
+    let partial = change(Some(residual));
+    apply_delta_entry(&mut selected, &partial, false).unwrap();
+    assert_eq!(db(&selected).unwrap().market_schedule, original);
+    apply_delta_entry(&mut selected, &partial, true).unwrap();
+    let remove = change(None);
+    apply_delta_entry(&mut selected, &remove, false).unwrap();
+    assert_ne!(db(&selected).unwrap().market_schedule, original);
+    assert_schedule_rebuild(&selected);
+    apply_delta_entry(&mut selected, &remove, true).unwrap();
+    assert_eq!(db(&selected).unwrap().market_schedule, original);
+    residual.2.0 += 1;
+    assert!(apply_delta_entry(&mut selected, &change(Some(residual)), false).is_err());
+    assert_eq!(db(&selected).unwrap().market_schedule, original);
+    assert_schedule_rebuild(&selected);
+}
+
+#[test]
+fn selected_schedule_rebuilds_from_unordered_markets_and_saturates_unreachable_deadline() {
+    let h = Hash64::from_u64_word;
+    let (mut selected, active) = expiry_inventory();
+    let r = selected.kernel_route.as_mut().unwrap();
+    let mut later = read::<Pending>(r, OPEN, h(2)).unwrap().unwrap();
+    later.0.0 = h(23);
+    later.1.3 = u64::MAX;
+    later.2.0 = u64::MAX;
+    let run = Listing::new(h(23), h(31), 5).unwrap().advance(SWITCH_MS + 5, |_| None).unwrap();
+    r.aux.insert((TABLE, index(RUN, h(23))), borsh::to_vec(&(run, 9u64)).unwrap());
+    r.aux.insert((TABLE, index(OPEN, h(2))), borsh::to_vec(&later).unwrap());
+    assert!(check_deadlines(r, profile(), 20).is_err());
+    r.rebuild_market_schedule().unwrap();
+    check_deadlines(r, profile(), 20).unwrap();
+    let mut keys = Vec::new();
+    expiry::visit_due(&selected, profile(), &active, u64::MAX, u64::MAX, |key, _| {
+        keys.push(key);
+        Ok(())
+    }).unwrap();
+    assert_eq!(keys, [h(6)]);
 }

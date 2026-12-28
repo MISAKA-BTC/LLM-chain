@@ -29,7 +29,10 @@ pub(super) fn recognizes(key: &[u8]) -> bool {
     })
 }
 pub(super) fn count(state: &PalwChainStateV2) -> usize {
-    state.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, TOTAL.to_vec()))).map_or(0, |raw| {
+    state.kernel_route.as_ref().map_or(0, route_count)
+}
+pub(super) fn route_count(r: &Route) -> usize {
+    r.aux.get(&(TABLE, TOTAL.to_vec())).map_or(0, |raw| {
         borsh::from_slice::<Row>(raw).ok().and_then(|r| usize::try_from(r.0).ok()).unwrap_or(PALW_V2_MAX_PENDING_PAYOUTS + 1)
     })
 }

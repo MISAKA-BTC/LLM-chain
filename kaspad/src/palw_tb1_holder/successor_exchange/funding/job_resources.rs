@@ -119,6 +119,12 @@ fn attest(root: &Path, bundle: &Bundle) -> io::Result<()> {
     super::super::retain_once(root, &receipt(&bundle.trial), sum.as_byte_slice())
 }
 
+/// Local facts kept only until signing. No addition to the durable bundle.
+pub(in crate::palw_tb1_holder::successor_exchange) struct Inventory {
+    pub checked: kaspa_consensus_core::palw_state_v2::fast_jobs::JobResourcesV1,
+    pub confirmation: Option<(u32, Hash64)>,
+}
+
 fn live(
     native: &dyn ConsensusApi,
     params: &Params,
@@ -126,15 +132,15 @@ fn live(
     epoch: u64,
     offer: &JobOfferV1,
     pending: &[JobOfferV1],
-) -> io::Result<Snapshot> {
+) -> io::Result<(Snapshot, Inventory)> {
     let generation = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
     let view = (tip, epoch, generation);
     check_publication(native, view)?;
     let (blue, daa) = native.palw_tb1_candidate_clock(tip)?;
-    let mut root = None;
+    let mut inventory = None;
     native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
         let point = state.last_point().ok_or(io::ErrorKind::WouldBlock)?;
-        if root.is_some()
+        if inventory.is_some()
             || point.block != tip
             || point.blue_score >= blue
             || point.daa_score > daa
@@ -143,27 +149,32 @@ fn live(
             return Err(io::ErrorKind::WouldBlock.into());
         }
         let checked = state.check_fast_job_resources_v1(params, native, blue, daa, offer, pending)?;
-        root = Some(checked.state_root);
+        let confirmation = if offer.review.is_some() {
+            state.gc2_protocol_manifest()?.map(|m| (m.confirmation_depth, Hash64::from_bytes(m.confirmation_work_le)))
+        } else { None };
+        inventory = Some(Inventory { checked, confirmation });
         Ok(())
     })?;
     if (blue, daa) != native.palw_tb1_candidate_clock(tip)? {
         return Err(io::ErrorKind::WouldBlock.into());
     }
     check_publication(native, view)?;
-    Ok(Snapshot {
+    let inventory = inventory.ok_or(io::ErrorKind::WouldBlock)?;
+    Ok((Snapshot {
         parent: tip,
-        root: root.ok_or(io::ErrorKind::WouldBlock)?,
+        root: inventory.checked.state_root,
         epoch,
         generation,
         blue,
         daa,
         schedule: digest(&borsh::to_vec(&(params.consensus_params_id(), params.consensus_schedule_id()))?),
-    })
+    }, inventory))
 }
 
 // Exclusion spans the final view check, not the signing operation or the
 // network. Dropping a prepared attempt cannot remove an older commitment.
 pub(in crate::palw_tb1_holder::successor_exchange) struct Attempt {
+    pub(in crate::palw_tb1_holder::successor_exchange) inventory: Inventory,
     ledger: Ledger,
     bundle: Bundle,
     pending: Vec<JobOfferV1>,
@@ -216,7 +227,7 @@ pub(in crate::palw_tb1_holder::successor_exchange) fn acquire(
     if old.is_some() {
         return Err(io::ErrorKind::WouldBlock.into());
     }
-    let snapshot = live(native, params, tip, epoch, &trial.offer, &pending)?;
+    let (snapshot, inventory) = live(native, params, tip, epoch, &trial.offer, &pending)?;
     if snapshot.daa != daa {
         return Err(io::ErrorKind::WouldBlock.into());
     }
@@ -237,7 +248,7 @@ pub(in crate::palw_tb1_holder::successor_exchange) fn acquire(
     };
     let inputs = bundle.inputs()?;
     ledger.reserve(trial.offer.id(), &borsh::to_vec(&bundle)?, &inputs)?;
-    Ok(Attempt { ledger, bundle, pending, snapshot, _payer_writer: payer_writer })
+    Ok(Attempt { inventory, ledger, bundle, pending, snapshot, _payer_writer: payer_writer })
 }
 
 impl Snapshot {
@@ -250,6 +261,18 @@ impl Snapshot {
 }
 
 impl Attempt {
+    pub(in crate::palw_tb1_holder::successor_exchange) fn current_generation(&self) -> u64 {
+        self.snapshot.generation
+    }
+
+    pub(in crate::palw_tb1_holder::successor_exchange) fn claimed_inputs(&self, points: &[TransactionOutpoint]) -> io::Result<Vec<bool>> {
+        self.ledger.claimed_inputs(points)
+    }
+
+    pub(in crate::palw_tb1_holder::successor_exchange) fn committed_offers(&self) -> &[JobOfferV1] {
+        &self.pending
+    }
+
     pub(in crate::palw_tb1_holder::successor_exchange) fn commit(
         mut self,
         root: &Path,
@@ -262,7 +285,7 @@ impl Attempt {
         if let Some(p) = payer.as_deref() {
             p.stage_job_source(root, native, offer, self.bundle.income)?;
         }
-        s.require_same_view(&live(native, params, s.parent, s.epoch, offer, &self.pending)?)?;
+        s.require_same_view(&live(native, params, s.parent, s.epoch, offer, &self.pending)?.0)?;
         if custody(root)? != self.bundle.custody {
             return Err(uncertain());
         }

@@ -1,6 +1,7 @@
 //! Bounded reinspection of the original signed inventory. Neither a log
 //! entry nor a positive pre-issuance quote is a payment or a spending right.
 use super::*;
+use crate::palw_tb1_holder::successor_exchange::funding::Demand;
 use kaspa_consensus_core::palw_state_v2::PalwChainStateV2;
 use serde_json::{Value, json};
 
@@ -12,16 +13,16 @@ const OFFSET_FILE: &str = "resident-reward-watch-v1.cursor";
 pub(super) struct Watch {
     // One local scheduling hint, never a grant, spend or durable reservation.
     // Only the same Group turn may pass it to the existing Job lane.
-    follow_on: Option<(Hash64, u64, u64, u64)>,
+    follow_on: Option<(Hash64, u64, Demand)>,
     after: usize,
     saved_after: Option<usize>,
     last: BTreeMap<Hash64, Hash64>,
 }
 
 impl Watch {
-    fn take_turn(&mut self, tip: Hash64, epoch: u64, generation: Option<u64>, daa: Option<u64>) -> bool {
-        self.follow_on.take().is_some_and(|(parent, import, publication, score)| {
-            parent == tip && import == epoch && generation == Some(publication) && daa == Some(score)
+    fn take_turn(&mut self, tip: Hash64, epoch: u64, generation: Option<u64>, daa: Option<u64>) -> Option<Demand> {
+        self.follow_on.take().and_then(|(parent, import, demand)| {
+            (parent == tip && import == epoch && generation == Some(demand.generation) && daa == Some(demand.daa)).then_some(demand)
         })
     }
 
@@ -148,11 +149,11 @@ impl Worker {
 
     pub(in crate::palw_tb1_holder::successor_exchange) fn take_follow_on_turn(
         &mut self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64,
-    ) -> Option<u64> {
+    ) -> Option<Demand> {
         let watch = &mut self.award_cursor.watch;
         watch.follow_on?;
         let daa = native.palw_tb1_candidate_clock(tip).ok().map(|(_, daa)| daa);
-        watch.take_turn(tip, epoch, native.palw_producer_read_generation_v1(), daa).then_some(daa).flatten()
+        watch.take_turn(tip, epoch, native.palw_producer_read_generation_v1(), daa)
     }
 
     pub(in crate::palw_tb1_holder::successor_exchange::resident_mining) fn watch_reward(
@@ -189,7 +190,7 @@ impl Worker {
             Ok(())
         })?;
         let (root, (mut facts, quote)) = result.ok_or(io::ErrorKind::WouldBlock)?;
-        let mut prefer_existing_job = false;
+        let mut request = None;
         if quote {
             // Continue the native paged search even if the producer has
             // no turn or its queue is full. Never manufacture a new Job.
@@ -210,10 +211,13 @@ impl Worker {
                 Ok(MinimalSourceWatchV1::AwaitingBasis) => json!("awaitingOriginalContractOrCertificate"),
                 Ok(MinimalSourceWatchV1::Scanning) => json!("scanningConfirmations"),
                 Ok(MinimalSourceWatchV1::Shortfall(plan)) => {
-                    prefer_existing_job = !plan.wait_for_work();
+                    if !plan.wait_for_work() {
+                        let (depth, work_le) = plan.projected_shortfall();
+                        request = Some(Demand { claim: job.claim, depth, work_le, generation, daa });
+                    }
                     facts["purchaseEstimate"] = json!(plan);
                     facts["terminalFundingProven"] = json!(false);
-                    if prefer_existing_job {
+                    if request.is_some() {
                         json!("needsIndependentAuthorizedWork")
                     } else {
                         json!("awaitingSelectedJobCertification")
@@ -225,9 +229,7 @@ impl Worker {
             facts["phase"] = phase;
         }
         original_turn::current_view(native, tip, epoch, Some(generation))?;
-        if prefer_existing_job {
-            self.award_cursor.watch.follow_on = Some((tip, epoch, generation, daa));
-        }
+        self.award_cursor.watch.follow_on = request.map(|d| (tip, epoch, d));
         if self.award_cursor.watch.changed(job.claim, &facts)? {
             kaspa_core::info!(
                 "[palw-tb1-holder] reward claim={} reservation={} close={} slot={} parent={} root={} epoch={} generation={} daa={} facts={}",
@@ -263,9 +265,11 @@ mod tests {
             (1, 2, None, Some(4), false),
             (1, 2, Some(3), None, false),
         ] {
-            let mut watch = Watch { follow_on: Some((h(1), 2, 3, 4)), ..Default::default() };
-            assert_eq!(watch.take_turn(h(parent), epoch, generation, daa), ok);
-            assert!(!watch.take_turn(h(1), 2, Some(3), Some(4)));
+            let demand = Demand { claim: h(5), depth: 3, work_le: h(6), generation: 3, daa: 4 };
+            let mut watch = Watch { follow_on: Some((h(1), 2, demand)), ..Default::default() };
+            let selected = watch.take_turn(h(parent), epoch, generation, daa);
+            assert_eq!(selected.map(|d| (d.claim, d.depth, d.work_le)), ok.then_some((h(5), 3, h(6))));
+            assert!(watch.take_turn(h(1), 2, Some(3), Some(4)).is_none());
         }
     }
 

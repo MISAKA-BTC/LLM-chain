@@ -223,6 +223,8 @@ pub(super) struct Exchange {
     resident_mining: Option<resident_mining::Worker>,
     // A payer or endpoint belongs to its own duty. No success under the
     // incumbent's policy can clear a blocked successor (or vice versa).
+    start_stores: Option<epoch_start::replicas::Stores>,
+    start_probes: std::collections::BTreeMap<Hash64, Instant>,
     standby_probes: std::collections::BTreeMap<Hash64, ((Hash64, Hash64, u64, bool), Option<Instant>)>,
     enrollment_routes: std::collections::BTreeMap<Hash64, enrollment_routes::Probe>,
     incumbent_first: bool,
@@ -338,6 +340,7 @@ impl Exchange {
     pub(super) fn preflight(root: &Path, params: &Params) -> io::Result<bool> {
         let configured = Self::read_settings(root, params)?.is_some();
         if configured {
+            epoch_start::replicas::Stores::open(root, params.genesis.hash, false)?;
             fast_cycle::preflight(root, params)?;
         }
         Ok(configured)
@@ -389,6 +392,8 @@ impl Exchange {
         let limits = minimal_review.as_ref().map(minimal_review::Worker::limits);
         Ok(Some(Self {
             settings,
+            start_stores: epoch_start::replicas::Stores::open(root, params.genesis.hash, true)?,
+            start_probes: Default::default(),
             schedule: schedule::Worker::new(params.palw_winner_schedule_policy(), dial_ready.clone()),
             gc2,
             fast_cycle: fast_cycle::Worker::open(root, params)?,

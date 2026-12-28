@@ -17,6 +17,12 @@ impl FollowOnEstimate {
     pub fn wait_for_work(&self) -> bool {
         self.projected_gap.depth == 0 && self.projected_gap.work_le_hex == Hash64::default()
     }
+
+    /// Scheduling only. In-flight work can reduce a purchase estimate,
+    /// never a certified balance, a required depth or a native debit.
+    pub fn projected_shortfall(&self) -> (u32, Hash64) {
+        (self.projected_gap.depth, self.projected_gap.work_le_hex)
+    }
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -227,6 +233,7 @@ mod tests {
             assert_eq!(estimate.retained_gap.depth, 1);
             assert_eq!(estimate.retained_gap.work_le_hex, Hash64::from_bytes(Uint512::from(4u64).to_le_bytes()));
             assert_eq!(estimate.wait_for_work(), enough);
+            assert_eq!(estimate.projected_shortfall(), (if enough { 0 } else { 1 }, Hash64::default()));
         }
         let mut restored = projection();
         restored.add(h(2), h(12), h(42), Uint512::from(6u64)).unwrap();

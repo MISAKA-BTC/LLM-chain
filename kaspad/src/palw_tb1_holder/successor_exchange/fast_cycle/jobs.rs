@@ -10,6 +10,7 @@ mod dispatch;
 mod progress;
 mod ancestry;
 mod budget;
+mod follow_on;
 use dispatch::{pending_pass, rotate};
 use misaka_palw_remote::tb1_exposure::resident_authority::{
     authority_id, JobTemplateV1 as Template, SignedJobTemplateV1 as SignedTemplate, ResidentJobTrialV1 as Trial,
@@ -695,9 +696,24 @@ impl JobSource {
                     None => true,
                 };
                 if quoted {
+                    // A later sequence's missing input cannot veto a real, independent
+                    // Job. The current quote, payer and all native holds are mandatory.
+                    let forecast = funding.as_deref().map(|payer| {
+                        self.forecast(params, native, &candidate, authority, daa, &message, payer)
+                    });
                     if let Some(payer) = &funding { payer.recheck(native, &candidate.offer)?; }
                     match resources::acquire(root, params, native, tip, epoch, authority.id(), &candidate, funding.as_deref(), daa) {
-                        Ok(attempt) => break (candidate, daa, budget, review_budget, message, attempt),
+                        Ok(attempt) => {
+                            match forecast {
+                                Some(Ok(plan)) => plan.report(&attempt, funding.as_deref().and_then(|p|p.demand), candidate.offer.profile),
+                                Some(Err(e)) => kaspa_core::warn!(
+                                    "[palw-tb1-holder] Job {} later funding unknown, terminalFundingProven=false: {e}",
+                                    candidate.offer.id()
+                                ),
+                                None => (),
+                            }
+                            break (candidate, daa, budget, review_budget, message, attempt);
+                        }
                         Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                             kaspa_core::debug!("[palw-tb1-holder] Job {} waits for resource refresh: {e}",candidate.offer.id());
                         }

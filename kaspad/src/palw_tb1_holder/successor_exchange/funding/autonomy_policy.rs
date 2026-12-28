@@ -720,7 +720,7 @@ impl Policy {
 
     // A fresh owner signature must not count an input already debited by
     // another action, even if a reorg restores the UTXO after restart.
-    pub(super) fn job_inputs_unreserved(&self, points: [TransactionOutpoint; 4]) -> bool {
+    pub(super) fn job_inputs_unreserved<const N: usize>(&self, points: [TransactionOutpoint; N]) -> bool {
         points.iter().all(|point| !self.reserved_sources.contains_key(point) && !self.journal.debits.as_ref().is_some_and(|d| d.payment_probe(Hash64::default())(*point)))
     }
 

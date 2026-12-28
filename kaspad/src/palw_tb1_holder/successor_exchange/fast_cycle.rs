@@ -846,9 +846,22 @@ impl Worker {
         let source=active.leases.as_mut().ok_or_else(||bad("lease receiver lacks its explicit owner policy"))?;
         source.receive(native,&active.params,tip,epoch,&active.key,self.new_payload_allowed,stream)
     }
-    pub(super) fn follow_on_policy(&self, daa: u64) -> Option<Hash64> {
+    pub(super) fn follow_on_policy(
+        &self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64, demand: super::funding::Demand,
+    ) -> Option<Hash64> {
         let active = self.active.as_ref()?;
-        (self.new_payload_allowed && active.jobs.as_ref()?.has_follow_on_room(daa)).then(|| active.authority.id())
+        let source = active.jobs.as_ref()?;
+        if !self.new_payload_allowed || !source.has_follow_on_room(demand.daa) { return None; }
+        // Failure to prove current intake only drops this priority hint.
+        // Ordinary Job rotation, including recovery, is unchanged.
+        match source.current_follow_on_slot(&active.params, native, tip, epoch, demand) {
+            Ok(true) => Some(active.authority.id()),
+            Ok(false) => None,
+            Err(e) => {
+                kaspa_core::debug!("[palw-tb1-holder] claim={} Job priority awaits selected intake: {e}", demand.claim);
+                None
+            }
+        }
     }
 
     pub(super) fn fundable_job(
