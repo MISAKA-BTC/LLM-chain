@@ -1,0 +1,287 @@
+//! Negative preflight only. A current parent clock can rule out a slot,
+//! never grant one. Keep no read guard, permit or signing decision.
+use super::{Hash64, Interrupted, Owner, Publication, read_current};
+use kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::{UAI1_CARRIER_SLOT_MS_V1, schedule::SchedulePolicy};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::palw_round_producer) enum Status {
+    OutsideOrigin,
+    Protected,
+    Ahead,
+    Expired,
+    NoControl,
+    Unavailable,
+    InWindow,
+}
+
+impl Status {
+    pub(in crate::palw_round_producer) fn label(self) -> &'static str {
+        match self {
+            Self::OutsideOrigin => "outside-origin",
+            Self::Protected => "protected",
+            Self::Ahead => "ahead-of-clock",
+            Self::Expired => "expired",
+            Self::NoControl => "no-control",
+            Self::Unavailable => "unavailable",
+            Self::InWindow => "within-clock",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::palw_round_producer) struct Sample {
+    pub slot: Option<u64>,
+    pub elapsed: Option<u64>,
+    pub status: Status,
+}
+
+impl Sample {
+    // The diagnostic may already have obtained a clock even for a protected
+    // slot. Preflight never opens the clock in that case.
+    pub(in crate::palw_round_producer) fn at(
+        policy: &SchedulePolicy,
+        genesis: u64,
+        round: u64,
+        load: impl FnOnce() -> Option<u64>,
+    ) -> Self {
+        let slot = policy.exec_round_slot(genesis, round);
+        Self::classify(slot, |s| policy.exec_slot(s), policy.permit_lifetime_slots, load, |ms| policy.control_slot(ms).is_some())
+    }
+
+    fn classify(
+        slot: Option<u64>,
+        executable: impl FnOnce(u64) -> bool,
+        lifetime: u64,
+        load: impl FnOnce() -> Option<u64>,
+        control: impl FnOnce(u64) -> bool,
+    ) -> Self {
+        let mut elapsed = None;
+        let status = match slot {
+            None => Status::OutsideOrigin,
+            Some(s) if !executable(s) => Status::Protected,
+            Some(s) => {
+                elapsed = load();
+                match elapsed {
+                    None => Status::Unavailable,
+                    Some(ms) => match (ms / UAI1_CARRIER_SLOT_MS_V1).checked_sub(s) {
+                        None => Status::Ahead,
+                        Some(age) if age > lifetime => Status::Expired,
+                        Some(_) if !control(ms) => Status::NoControl,
+                        Some(_) => Status::InWindow,
+                    },
+                }
+            }
+        };
+        Self { slot, elapsed, status }
+    }
+}
+
+pub(in crate::palw_round_producer) enum Lookup<T> {
+    Held(Sample),
+    Checked(T),
+}
+
+struct Reading {
+    owner: Owner,
+    parent: Hash64,
+    daa: u64,
+    publication: Publication,
+    elapsed: u64,
+}
+
+#[derive(Default)]
+pub(in crate::palw_round_producer) struct Clock(Option<Reading>);
+
+impl Clock {
+    // One worker owns the cache. Only keep a sample after the complete
+    // parent/DAA/owner/generation check. A failed read evicts the old key.
+    pub(in crate::palw_round_producer) fn lookup<T>(
+        &mut self,
+        owner: Owner,
+        parent: Hash64,
+        daa: u64,
+        mut live: impl FnMut() -> bool,
+        mut generation: impl FnMut() -> Result<u64, Interrupted>,
+        sample: impl FnOnce(Option<u64>) -> Sample,
+        read: impl FnOnce() -> T,
+    ) -> Result<(Lookup<T>, Publication), Interrupted> {
+        let prior = self.0.take().filter(|r| r.parent == parent && r.daa == daa && r.owner.ptr_eq(&owner));
+        let (clock, publication) = read_current(&mut live, &mut generation, |published| {
+            sample(prior.as_ref().filter(|r| r.publication == published).map(|r| r.elapsed))
+        })?;
+        let outcome = match clock.status {
+            Status::Unavailable => return Err(Interrupted::MissingPermitView),
+            Status::InWindow => {
+                // The post-clock check above also precedes this potentially
+                // expensive certificate lookup. Check again after it.
+                let result = read();
+                publication.recheck(live, generation)?;
+                Lookup::Checked(result)
+            }
+            _ => Lookup::Held(clock),
+        };
+        self.0 = clock
+            .elapsed
+            .map(|elapsed| Reading { owner, parent, daa, publication, elapsed })
+            .or_else(|| prior.filter(|r| r.publication == publication));
+        Ok((outcome, publication))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{ConsensusApi, Dispatch};
+    use super::*;
+    use std::{cell::Cell, sync::Arc};
+
+    fn owner() -> Arc<dyn ConsensusApi> {
+        struct Ledger;
+        impl ConsensusApi for Ledger {}
+        Arc::new(Ledger)
+    }
+
+    fn at(slot: u64, elapsed: Option<u64>) -> Sample {
+        Sample::classify(Some(slot), |_| true, 2, || elapsed, |_| true)
+    }
+
+    #[test]
+    fn schedule_exclusions_skip_clock_io_and_lifetime_is_inclusive() {
+        for (slot, expected) in [(None, Status::OutsideOrigin), (Some(7), Status::Protected)] {
+            let held = Sample::classify(slot, |_| false, 2, || panic!(), |_| panic!());
+            assert_eq!(held, Sample { slot, elapsed: None, status: expected });
+        }
+        assert_eq!(at(7, None).status, Status::Unavailable);
+        assert_eq!(at(7, Some(6999)).status, Status::Ahead);
+        assert_eq!(at(7, Some(7000)).status, Status::InWindow);
+        assert_eq!(at(7, Some(9999)).status, Status::InWindow);
+        assert_eq!(at(7, Some(10000)).status, Status::Expired);
+        assert_eq!(Sample::classify(Some(7), |_| true, 2, || Some(7000), |_| false).status, Status::NoControl);
+    }
+
+    #[test]
+    fn reuse_only_the_clock_for_the_exact_owner_parent_daa_and_publication() {
+        let h = Hash64::from_u64_word;
+        let (a, b) = (owner(), owner());
+        let mut memo = Clock::default();
+        let reads = Cell::new(0);
+        let permits = Cell::new(0);
+        for (source, tip, daa, version, slot, expected) in [
+            (&a, 1, 4, 6, 8, 1),
+            (&a, 1, 4, 6, 9, 1),
+            (&a, 2, 4, 6, 9, 2),
+            (&a, 2, 5, 6, 9, 3),
+            (&a, 2, 5, 7, 9, 4),
+            (&b, 2, 5, 7, 9, 5),
+            (&b, 2, 5, 7, 10, 5),
+        ] {
+            let (result, _) = memo
+                .lookup(
+                    Arc::downgrade(source),
+                    h(tip),
+                    daa,
+                    || true,
+                    || Ok(version),
+                    |cached| {
+                        at(
+                            slot,
+                            cached.or_else(|| {
+                                reads.set(reads.get() + 1);
+                                Some(if Arc::ptr_eq(source, &b) { 10_000 } else { 7000 })
+                            }),
+                        )
+                    },
+                    || permits.set(permits.get() + 1),
+                )
+                .unwrap();
+            assert_eq!(reads.get(), expected);
+            assert_eq!(matches!(result, Lookup::Checked(())), Arc::ptr_eq(source, &b));
+        }
+        assert_eq!(permits.get(), 2);
+    }
+
+    #[test]
+    fn stale_clock_and_missing_clock_cannot_become_a_refusal_or_start_a_permit_lookup() {
+        let ledger = owner();
+        let mut memo = Clock::default();
+        for (elapsed, version, reason) in [
+            (None, 1, Interrupted::MissingPermitView),
+            (Some(6000), 2, Interrupted::Publication),
+            (Some(7000), 2, Interrupted::Publication),
+        ] {
+            let mut versions = [1, version].into_iter();
+            let result = memo.lookup(
+                Arc::downgrade(&ledger),
+                Hash64::default(),
+                8,
+                || true,
+                || Ok(versions.next().unwrap()),
+                |_| at(7, elapsed),
+                || panic!("stale clock"),
+            );
+            assert_eq!(result.err(), Some(reason));
+            assert!(memo.0.is_none());
+        }
+        let live = Cell::new(true);
+        let result = memo.lookup(
+            Arc::downgrade(&ledger),
+            Hash64::default(),
+            8,
+            || live.get(),
+            || Ok(1),
+            |_| {
+                live.set(false);
+                at(7, Some(7000))
+            },
+            || panic!("expired before lookup"),
+        );
+        assert_eq!(result.err(), Some(Interrupted::Expired));
+        assert!(memo.0.is_none());
+        live.set(true);
+        let result = memo.lookup(
+            Arc::downgrade(&ledger),
+            Hash64::default(),
+            8,
+            || live.get(),
+            || Ok(1),
+            |_| at(7, Some(7000)),
+            || live.set(false),
+        );
+        assert_eq!(result.err(), Some(Interrupted::Expired));
+        assert!(memo.0.is_none());
+    }
+
+    #[test]
+    fn a_held_round_can_use_the_next_parent_without_restarting_the_budget() {
+        let ledger = owner();
+        let mut memo = Clock::default();
+        let mut dispatch = Dispatch::default();
+        let h = Hash64::from_u64_word;
+        let start = std::time::Instant::now();
+        assert!(dispatch.poll(h(1), 9, 7, 6, (0, 0, 0)));
+        let end = dispatch.limit_deadline(start, 7100);
+        let (first, _) = memo
+            .lookup(Arc::downgrade(&ledger), h(1), 9, || true, || Ok(1), |_| at(7, Some(6000)), || panic!("ahead of clock"))
+            .unwrap();
+        assert!(matches!(first, Lookup::Held(Sample { status: Status::Ahead, .. })));
+        assert!(!dispatch.poll(h(1), 9, 7, 6, (1, 1, 1)));
+        assert!(dispatch.poll(h(2), 9, 7, 6, (1, 1, 1)));
+        assert_eq!(dispatch.wake(), "new-view");
+        assert_eq!(dispatch.reads(), 2);
+        assert_eq!(dispatch.limit_deadline(end, 7200), end);
+        let (next, _) = memo
+            .lookup(
+                Arc::downgrade(&ledger),
+                h(2),
+                9,
+                || true,
+                || Ok(1),
+                |cached| {
+                    assert_eq!(cached, None);
+                    at(7, Some(7000))
+                },
+                || None::<u64>,
+            )
+            .unwrap();
+        assert!(matches!(next, Lookup::Checked(None)));
+    }
+}

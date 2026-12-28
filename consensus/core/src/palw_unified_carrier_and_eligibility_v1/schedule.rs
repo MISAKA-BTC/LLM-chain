@@ -74,6 +74,15 @@ pub struct SchedulePolicy {
 }
 
 impl SchedulePolicy {
+    /// Convert a signed EXEC round to its global SCHEDULE slot. The start
+    /// of a round is relative to genesis, not to the rate clock origin.
+    /// This coordinate alone grants no permit or selected-clock eligibility.
+    pub fn exec_round_slot(&self, genesis_ms: u64, round: u64) -> Option<u64> {
+        let offset = round.checked_mul(crate::palw_execution_lane_v1::PALW_EXEC_ROUND_MS)?;
+        let stamp = genesis_ms.checked_add(offset)?;
+        Some(self.rate_clock.elapsed_ms(stamp)? / super::UAI1_CARRIER_SLOT_MS_V1)
+    }
+
     pub fn exec_slot(&self, slot: u64) -> bool {
         self.exec_slot_mask & (1u64 << (slot % 64)) != 0
     }
@@ -897,6 +906,48 @@ pub enum ScheduleSpendError<E> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exec_round_slot_uses_the_signed_start_before_flooring_for_either_clock() {
+        let (_, activation) = crate::palw_gc2::minimal_activation_v1::fixture();
+        for rate_clock in [
+            NativeRateClockPolicy::SelectedParentTimestampV1 { origin_ms: 1_500 },
+            NativeRateClockPolicy::SelectedPrefixMonotonicV2 { origin_ms: 1_500 },
+        ] {
+            let policy = SchedulePolicy { rate_clock, ..activation.schedule };
+            assert_eq!(policy.exec_round_slot(499, 1), None);
+            assert_eq!(policy.exec_round_slot(500, 1), Some(0));
+            assert_eq!(policy.exec_round_slot(1_499, 1), Some(0));
+            assert_eq!(policy.exec_round_slot(1_500, 1), Some(1));
+            assert_eq!(policy.exec_round_slot(3_501, 0), Some(2));
+        }
+    }
+
+    #[test]
+    fn exec_round_slot_rejects_timestamp_overflow_before_subtracting_the_origin() {
+        let (_, activation) = crate::palw_gc2::minimal_activation_v1::fixture();
+        let mut policy = activation.schedule;
+        policy.rate_clock = NativeRateClockPolicy::SelectedParentTimestampV1 { origin_ms: 0 };
+        let last = u64::MAX / 1_000;
+        assert_eq!(policy.exec_round_slot(0, last), Some(last));
+        assert_eq!(policy.exec_round_slot(0, last + 1), None);
+        policy.rate_clock = NativeRateClockPolicy::SelectedPrefixMonotonicV2 { origin_ms: u64::MAX - 999 };
+        assert_eq!(policy.exec_round_slot(u64::MAX - 1_000, 1), Some(0));
+        assert_eq!(policy.exec_round_slot(u64::MAX - 999, 1), None);
+    }
+
+    #[test]
+    fn offset_signing_rounds_map_back_to_the_exact_slots_between_control_turns() {
+        let (_, activation) = crate::palw_gc2::minimal_activation_v1::fixture();
+        let policy = SchedulePolicy {
+            rate_clock: NativeRateClockPolicy::SelectedPrefixMonotonicV2 { origin_ms: 1_500 },
+            exec_slot_mask: !1,
+            permit_lifetime_slots: 63,
+            ..activation.schedule
+        };
+        let rounds = policy.signing_rounds(501, 63_999, 64_000, Some(0)).unwrap();
+        assert!(rounds.into_iter().map(|round| policy.exec_round_slot(501, round)).eq((1u64..=63).map(Some)));
+    }
 
     #[test]
     fn schedule_history_requires_the_body_committed_at_the_requested_hash() {

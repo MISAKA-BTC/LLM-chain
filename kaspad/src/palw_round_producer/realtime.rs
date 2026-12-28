@@ -7,7 +7,6 @@ use kaspa_consensus_core::{
     hashing,
     palw_execution_lane_v1::PALW_EXEC_ROUND_MS,
     palw_state_v2::moe3_order::{Order, Side, batch, provisional::template_nonce_hint},
-    palw_unified_carrier_and_eligibility_v1::{UAI1_CARRIER_SLOT_MS_V1, schedule::SchedulePolicy},
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
     tx::Transaction,
 };
@@ -42,35 +41,7 @@ const _: () = {
     assert!(matches!(calendar(!1), Some((63, 63))));
 };
 
-// Diagnostic only. The native template/permit reader still owns both
-// eligibility and admission, including the physical control slot.
-pub(super) fn clock_sample(policy: &SchedulePolicy, genesis_ms: u64, round: u64, elapsed: Option<u64>) -> (Option<u64>, &'static str) {
-    // Same signed-coordinate conversion as NativeHistory::coords. Global
-    // slots need not share the round origin.
-    let slot = round
-        .checked_mul(PALW_EXEC_ROUND_MS)
-        .and_then(|offset| genesis_ms.checked_add(offset))
-        .and_then(|timestamp| policy.rate_clock.elapsed_ms(timestamp))
-        .map(|ms| ms / UAI1_CARRIER_SLOT_MS_V1);
-    let Some(slot) = slot else { return (None, "outside-origin") };
-    let reason = if !policy.exec_slot(slot) {
-        "protected"
-    } else if let Some(ms) = elapsed {
-        let current = ms / UAI1_CARRIER_SLOT_MS_V1;
-        if slot > current {
-            "ahead-of-clock"
-        } else if current - slot > policy.permit_lifetime_slots {
-            "expired"
-        } else if policy.control_slot(ms).is_none() {
-            "no-control"
-        } else {
-            "within-clock"
-        }
-    } else {
-        "unavailable"
-    };
-    (Some(slot), reason)
-}
+pub(super) mod clock;
 
 /// Only work before journal reservation can return an unsigned outcome.
 /// Every error remains terminal for this local round.
@@ -148,10 +119,10 @@ impl Publication {
 pub(super) fn read_current<T>(
     mut within_round: impl FnMut() -> bool,
     mut check_view: impl FnMut() -> Result<u64, Interrupted>,
-    read: impl FnOnce() -> T,
+    read: impl FnOnce(Publication) -> T,
 ) -> Result<(T, Publication), Interrupted> {
     let publication = Publication(checked_generation(&mut within_round, &mut check_view)?);
-    let view = read();
+    let view = read(publication);
     publication.recheck(within_round, check_view)?;
     Ok((view, publication))
 }
@@ -725,7 +696,7 @@ mod tests {
             assert!(poll(&mut dispatch, last));
             let second = if reason == Interrupted::Publication { Ok(10) } else { Err(reason) };
             let mut checks = [Ok(9), second].into_iter();
-            let stale = read_current(|| true, || checks.next().unwrap(), || "stale");
+            let stale = read_current(|| true, || checks.next().unwrap(), |_| "stale");
             assert_eq!(stale, Err(reason));
             assert_eq!(dispatch.interrupted(stale.unwrap_err(), &mut recent, &mut last), outcome);
             assert_eq!(last, 7);
@@ -734,7 +705,7 @@ mod tests {
             assert!(poll(&mut dispatch, last));
             assert_eq!(dispatch.wake(), "retry-changed");
             // A valid reader with no permit never reopens on demand.
-            assert_eq!(read_current(|| true, || Ok(11), || false), Ok((false, Publication(11))));
+            assert_eq!(read_current(|| true, || Ok(11), |_| false), Ok((false, Publication(11))));
             assert!(!dispatch.poll(hash(1), 90, 8, last, (2, 3, 4)));
             assert_eq!(dispatch.reads(), 2);
         }
@@ -752,7 +723,7 @@ mod tests {
             let mut last = 7;
             let arrivals = (1, 2, 3);
             assert!(dispatch.poll(hash(1), 90, 8, last, arrivals));
-            let (_, publication) = read_current(|| true, || Ok(20), || ()).unwrap();
+            let (_, publication) = read_current(|| true, || Ok(20), |_| ()).unwrap();
             assert_eq!(publication.recheck(|| true, || Ok(20)), Ok(()));
             let changed = publication.recheck(|| true, || observed).unwrap_err();
             assert_eq!(changed, reason);
@@ -775,7 +746,7 @@ mod tests {
         let mut recent = Recent::default();
         let mut last = 3;
         assert!(dispatch.poll(hash(1), 90, 4, last, (0, 1, 2)));
-        let (_, publication) = read_current(|| true, || Ok(7), || ()).unwrap();
+        let (_, publication) = read_current(|| true, || Ok(7), |_| ()).unwrap();
         let mut clock = [true, false].into_iter();
         let reason = publication.recheck(|| clock.next().unwrap(), || Ok(8)).unwrap_err();
         assert_eq!(reason, Interrupted::Expired);
@@ -854,7 +825,7 @@ mod tests {
     fn expiry_or_reader_failure_while_rechecking_cannot_renew_a_round() {
         let mut clock = [true, false].into_iter();
         let expired: Result<((), Publication), _> = read_current(
-            || clock.next().unwrap(), || Ok(0), || panic!("started a late permit lookup"),
+            || clock.next().unwrap(), || Ok(0), |_| panic!("started a late permit lookup"),
         );
         assert_eq!(expired, Err(Interrupted::Expired));
         let mut d = Dispatch::default();

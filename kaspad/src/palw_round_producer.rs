@@ -186,6 +186,7 @@ impl PalwRoundProducerService {
         let mut polled_round = 0u64;
         let mut polled_tip = None;
         let mut dispatch = realtime::Dispatch::default();
+        let mut clock = realtime::clock::Clock::default();
         let mut recent = realtime::Recent::default();
         let mut produced = 0u64;
         // A slow template must not add a full sleep to every subsequent
@@ -206,6 +207,7 @@ impl PalwRoundProducerService {
                 // A replacement consensus can resume at the same sink
                 // without the old instance's unmerged EXEC candidates.
                 dispatch.observe_parent(None, &mut recent);
+                clock = Default::default();
                 continue;
             }
             // A round block nobody hears is a permit spent on nothing, and one on a chain this node
@@ -219,6 +221,7 @@ impl PalwRoundProducerService {
             let active_daa = observed.filter(|&daa| self.realtime && self.realtime_active(daa));
             if active_daa.is_none() && public_exec.zip(observed).is_some_and(|(cut, daa)| daa >= cut) {
                 dispatch.observe_parent(None, &mut recent);
+                clock = Default::default();
                 continue;
             }
             let realtime = active_daa.is_some();
@@ -270,7 +273,7 @@ impl PalwRoundProducerService {
                 let wake = dispatch.wake();
                 let probe = |outcome: &'static str, empty_generation: Option<u64>| {
                     if let Some(daa) = active_daa {
-                        self.record_poll(&session, tip, daa, round, reads, wake, arrivals, outcome, publication_change, empty_generation);
+                        self.record_poll(&session, tip, daa, round, reads, wake, arrivals, outcome, publication_change, empty_generation, None);
                     }
                 };
                 // Start the monotonic budget on the first read, even if the
@@ -284,15 +287,34 @@ impl PalwRoundProducerService {
                     // Wait for this single worker, with queue time charged to
                     // the same round. Do not abandon a reader on each tick.
                     let producer = Arc::clone(self);
-                    let lookup = session.clone().spawn_blocking(move |api| {
-                        realtime::read_current(
+                    let Some(policy) = self.flow_context.config.params.palw_exec_schedule else {
+                        probe(dispatch.interrupted(Interrupted::Unavailable, &mut recent, &mut last_round), None);
+                        continue;
+                    };
+                    let owner = session.weak_consensus_api_v1();
+                    let mut prior = std::mem::take(&mut clock);
+                    let (lookup, returned) = session.clone().spawn_blocking(move |api| {
+                        let result = prior.lookup(
+                            owner, tip, daa,
                             || producer.check_current_round(round, end).is_ok(),
                             || producer.selected_generation(api, tip, daa),
+                            |cached| {
+                                realtime::clock::Sample::at(&policy, producer.config.genesis_timestamp_ms, round, || {
+                                    cached.or_else(|| api.palw_schedule_rate_clock_ms(tip, daa).ok().flatten())
+                                })
+                            },
                             || api.palw_round_view_v1(round),
-                        )
+                        );
+                        (result, prior)
                     }).await;
+                    clock = returned;
                     match lookup {
-                        Ok((view, publication)) => (view, Some((daa, end, publication))),
+                        Ok((realtime::clock::Lookup::Held(sample), _)) => {
+                            self.record_poll(&session, tip, daa, round, reads, wake, arrivals, "clock-held",
+                                publication_change, None, Some(sample));
+                            continue;
+                        }
+                        Ok((realtime::clock::Lookup::Checked(view), publication)) => (view, Some((daa, end, publication))),
                         Err(reason) => {
                             probe(dispatch.interrupted(reason, &mut recent, &mut last_round), None);
                             continue;
@@ -367,25 +389,33 @@ impl PalwRoundProducerService {
         info!("[{PALW_ROUND_PRODUCER}] stopping ({produced} round blocks this run)");
     }
 
-    // Read after the attempt, never on the signing path. Reject a stale
-    // diagnostic if its consensus owner, parent or candidate DAA has moved.
+    // A preflight hold already carries its stable sample. For later
+    // outcomes, reject stale post-attempt diagnostics independently.
     fn record_poll(
         &self, session: &kaspa_consensusmanager::ConsensusProxy, tip: kaspa_consensus_core::BlockHash,
         daa: u64, round: u64, reads: u8, wake: &str, arrivals: realtime::Arrivals, outcome: &'static str,
         publication_change: Option<realtime::PublicationChange>, empty_generation: Option<u64>,
+        held: Option<realtime::clock::Sample>,
     ) {
         let Some(policy) = self.flow_context.config.params.palw_exec_schedule else { return };
         crate::palw_producer::generation::exec_poll(|| {
-            let (stable, elapsed) = session.with_consensus_api_v1(|api| {
-                let current = || self.consensus_manager.is_current_consensus_v1(api)
-                    && !api.is_consensus_in_transitional_ibd_state()
-                    && api.get_checked_sink_v1().ok() == Some(tip) && api.get_virtual_daa_score() == daa;
-                let Some(generation) = api.palw_producer_read_generation_v1() else { return (false, None) };
-                if !current() { return (false, None); }
-                let ms = api.palw_schedule_rate_clock_ms(tip, daa).ok().flatten();
-                if current() && api.palw_producer_read_generation_v1() == Some(generation) { (true, ms) } else { (false, None) }
-            });
-            let (slot, clock) = realtime::clock_sample(&policy, self.config.genesis_timestamp_ms, round, elapsed);
+            // A held slot reports the bracketed decision itself. A later
+            // sample could come from a different publication or parent.
+            let (stable, elapsed) = if let Some(sample) = held {
+                (true, sample.elapsed)
+            } else {
+                session.with_consensus_api_v1(|api| {
+                    let current = || self.consensus_manager.is_current_consensus_v1(api)
+                        && !api.is_consensus_in_transitional_ibd_state()
+                        && api.get_checked_sink_v1().ok() == Some(tip) && api.get_virtual_daa_score() == daa;
+                    let Some(generation) = api.palw_producer_read_generation_v1() else { return (false, None) };
+                    if !current() { return (false, None); }
+                    let ms = api.palw_schedule_rate_clock_ms(tip, daa).ok().flatten();
+                    if current() && api.palw_producer_read_generation_v1() == Some(generation) { (true, ms) } else { (false, None) }
+                })
+            };
+            let sample = held.unwrap_or_else(|| realtime::clock::Sample::at(&policy, self.config.genesis_timestamp_ms, round, || elapsed));
+            let (slot, clock) = (sample.slot, sample.status.label());
             serde_json::json!({
                 "parent": tip.to_string(), "daa": daa, "round": round, "read": reads, "slot": slot,
                 "wake": wake, "arrivals": arrivals,
@@ -1060,7 +1090,7 @@ mod tests {
     fn unchanged_permit_does_not_reauthorize_an_older_template_after_both_writes() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("palw-round-last-signed");
-        let (_, original) = realtime::read_current(|| true, || Ok(8), || ()).unwrap();
+        let (_, original) = realtime::read_current(|| true, || Ok(8), |_| ()).unwrap();
         let allowed = ScheduleCheck::classify(Some(true), true);
         reserve_scheduled_round(&path, 10, 20, || allowed.before_write(true, None)).unwrap();
         let stale = original.recheck(|| true, || Ok(10)).err();

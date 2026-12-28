@@ -8,14 +8,14 @@ use kaspa_consensus_core::{
     block::Block,
     errors::consensus::ConsensusError,
     palw_exec_v2::{PalwExecSubtypeV2, PalwExecV2Envelope},
-    palw_execution_lane_v1::{PALW_EXEC_ROUND_MS, palw_execution_round_v1},
+    palw_execution_lane_v1::palw_execution_round_v1,
     palw_native_resource_v1::{NativeChainStateV1, NativeDecodeErrorV1},
     palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1 as Fault,
     palw_state_v2::{
         PalwBondStatusV2,
         exec_carrier::{CarrierHistory, InclusionWindow, LookupError, NativeCarrierAuthority, ReservationChange, control},
     },
-    palw_unified_carrier_and_eligibility_v1::{UAI1_CARRIER_SLOT_MS_V1, UnifiedCarrierKindV1 as Kind, UnifiedCarrierV1, schedule::*},
+    palw_unified_carrier_and_eligibility_v1::{UnifiedCarrierKindV1 as Kind, UnifiedCarrierV1, schedule::*},
     pow_layer0::*,
 };
 use sha3::{Digest, Sha3_256};
@@ -127,11 +127,8 @@ impl NativeHistory<'_> {
     }
 
     fn coords(c: &Consensus, round: u64, policy: &SchedulePolicy) -> Result<(u64, u16), LookupError> {
-        let slot = round
-            .checked_mul(PALW_EXEC_ROUND_MS)
-            .and_then(|d| c.config.params.genesis.timestamp.checked_add(d))
-            .and_then(|stamp| policy.rate_clock.elapsed_ms(stamp))
-            .map(|elapsed| elapsed / UAI1_CARRIER_SLOT_MS_V1)
+        let slot = policy
+            .exec_round_slot(c.config.params.genesis.timestamp, round)
             .ok_or(LookupError::Invalid("signed round outside native clock"))?;
         Ok((slot, 0))
     }
