@@ -178,6 +178,7 @@ impl Entry {
         if self.status != Status::Uploading
             || part.case != s.case
             || part.origin != self.origin
+            || (i == 0 && t != self.origin)
             || !nonzero(&[t.block, part.fee_recipient])
             || part.index as usize != i
             || part.generation != s.generation
@@ -334,6 +335,77 @@ impl Book {
         self.times.advance(at)
     }
 
+    // Recompute every accepted debit, including truncated uploads, before
+    // authorizing a refund or freeing a generation. A retained byte count
+    // or cached next deadline cannot stand in for the signed part sequence.
+    fn check_unreleased(&self, id: Case) -> io::Result<()> {
+        let e = self.entries.get(&id).ok_or_else(invalid)?;
+        let s = &e.start;
+        let v = id.violation;
+        let limits = self.times.limits;
+        limits.check()?;
+        let window = (if s.economic { self.times.economic } else { self.times.g14 }).ok_or_else(invalid)?;
+        if s.case != id
+            || v.version != *TAG
+            || (v.genesis, v.profile, v.claim, v.original)
+                != (self.scope.genesis, self.scope.profile, self.times.claim, self.times.original)
+            || e.window != window
+            || window != limits.window(window.origin)?
+            || !(window.origin.ms..=window.notice_end).contains(&e.origin.ms)
+            || e.origin.block == window.origin.block && (e.origin.group, e.origin.order) <= (window.origin.group, window.origin.order)
+            || e.parts.is_empty()
+            || e.parts.last().is_none_or(|p| p.accepted.ms > self.times.clock)
+            || s.generation == 0
+            || s.policy != limits.parts
+            || s.slot >= limits.parts.cases_per_claim
+            || !(20..=s.policy.witness_bytes).contains(&s.bytes)
+            || s.bytes.div_ceil(s.policy.chunk_bytes) as usize != s.digests.len()
+            || s.digests.len() != s.quote.delivery.len()
+            || s.quote.minimum != s.policy.min_fee_per_part
+            || s.quote.storage < u64::from(s.bytes)
+            || !self.spent.contains(&s.source)
+            || self.releases.contains_key(&id)
+            || self.slots.get(&s.slot).is_none_or(|slot| {
+                slot.released.is_some()
+                    || slot.generation != s.generation
+                    || slot.case != id
+                    || slot.first_second != e.origin.ms / 1000
+            })
+        {
+            return Err(invalid());
+        }
+        let mut rebuilt = Entry {
+            start: s.clone(),
+            origin: e.origin,
+            window,
+            upload_end: e
+                .origin
+                .ms
+                .checked_add(limits.upload_span()?)
+                .ok_or_else(invalid)?
+                .min(window.resolve_end.checked_sub(JUDGMENT + INCLUSION).ok_or_else(invalid)?),
+            next_end: e.origin.ms,
+            status: Status::Uploading,
+            stored: 0,
+            remaining: s.quote.total()?.checked_sub(s.quote.occupation()?).ok_or_else(invalid)?,
+            parts: vec![],
+            supply_fault: e.supply_fault,
+        };
+        for part in &e.parts {
+            rebuilt.push(part.clone())?;
+        }
+        if e.status == Status::NoSlashHold
+            && self.times.clock > window.resolve_end
+            && (rebuilt.status == Status::Ready || e.supply_fault.is_some())
+        {
+            rebuilt.status = Status::NoSlashHold;
+        }
+        if &rebuilt != e {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     fn release(
         &mut self,
         id: Case,
@@ -342,17 +414,8 @@ impl Book {
         verdict: Option<(Hash64, Hash64, u64)>,
         failed: &BTreeSet<Hash64>,
     ) -> io::Result<()> {
+        self.check_unreleased(id)?;
         let e = self.entries.get_mut(&id).ok_or_else(invalid)?;
-        let mut remaining = e.start.quote.total()?.checked_sub(e.start.quote.occupation()?).ok_or_else(invalid)?;
-        for charge in e.start.quote.delivery.get(..e.parts.len()).ok_or_else(invalid)? {
-            remaining = remaining.checked_sub(*charge).ok_or_else(invalid)?;
-        }
-        if remaining != e.remaining
-            || e.parts.is_empty()
-            || e.parts.iter().try_fold(0u64, |s, p| s.checked_add(p.data.len() as u64)) != Some(e.stored)
-        {
-            return Err(invalid());
-        }
         let slot = self.slots.get_mut(&e.start.slot).ok_or_else(invalid)?;
         if slot.case != id
             || slot.released.is_some()
@@ -412,6 +475,17 @@ impl Book {
         };
         let e = self.entries.get(&id).ok_or_else(invalid)?;
         let selected = state.gc2_original_source(self.times.claim)?.ok_or_else(invalid)?;
+        let observed = state.gc2_selected_court_v3(self.times.claim)?.ok_or_else(invalid)?;
+        let registered = state.gc2_court_registration_v3(observed.reservation)?.ok_or_else(invalid)?;
+        if observed.reservation != selected.reservation
+            || observed.original.block != self.times.original
+            || observed.work != selected.subject.work_key
+            || observed.missed.is_some() && self.times.economic.is_some()
+            || self.times.certified.map(|(id, p)| (id, p.block, p.ms)) != observed.certificate.map(|(p, id)| (id, p.block, p.ms))
+            || self.times.g14.is_none_or(|w| observed.g14.is_none_or(|(p, _)| w.origin.ms < p.ms))
+        {
+            return Err(invalid());
+        }
         let v = id.violation;
         if e.status != Status::Ready
             || now.ms > e.window.resolve_end
@@ -437,7 +511,11 @@ impl Book {
         let chain = self.scope.network.as_bytes();
         let (_, reg, _, _) = authenticate_certified_original(&chain, state, source, close, original).map_err(|_| invalid())?;
         let accepted = registration::admit(profile, &reg, close.header.daa_score)?.ok_or_else(invalid)?;
-        if accepted.scope != self.scope || accepted.limits != self.times.limits || accepted.limits.parts != e.start.policy {
+        if accepted != registered
+            || accepted.scope != self.scope
+            || accepted.limits != self.times.limits
+            || accepted.limits.parts != e.start.policy
+        {
             return Err(invalid());
         }
         let hard = state.qf1_deadlines(v.claim).ok_or_else(invalid)?.hard_until;

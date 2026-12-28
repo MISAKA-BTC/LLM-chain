@@ -358,3 +358,35 @@ fn fault_notice_framing_requires_unique_complete_canonical_material_and_bounded_
     assert!(join.append(h(1), maximum, 3, &raw[3..]).is_err());
     assert_eq!(join.append(h(1), maximum, 2, &raw[2..]).unwrap(), Some(raw));
 }
+
+#[test]
+fn restored_prefix_must_replay_before_abandonment_refund_or_slot_reuse() {
+    let (book, last) = prefix();
+    let id = last.case;
+    let due = pos(41, last.accepted.ms + 1);
+    let failed = [(id, BTreeSet::new())].into();
+    let raw = borsh::to_vec(&book).unwrap();
+    for mutation in 0..7 {
+        let mut restored: Book = borsh::from_slice(&raw).unwrap();
+        let e = restored.entries.get_mut(&id).unwrap();
+        match mutation {
+            0 => e.parts[0].data[0] ^= 1,
+            1 => e.parts[0].generation += 1,
+            2 => e.parts[0].accepted.block = h(66),
+            3 => e.parts[0].payer = h(67),
+            4 => e.parts[0].fee_recipient = Hash64::default(),
+            5 => e.next_end -= 1,
+            _ => restored.spent.clear(),
+        }
+        let before = restored.clone();
+        assert!(restored.sweep(due, &failed).is_err());
+        assert_eq!(restored, before);
+    }
+    let mut restored: Book = borsh::from_slice(&raw).unwrap();
+    restored.sweep(due, &failed).unwrap();
+    let released = restored.clone();
+    restored.sweep(due, &failed).unwrap();
+    assert_eq!(restored, released);
+    assert_eq!(restored.releases[&id].fees.refund, 10);
+    assert_eq!(restored.slots[&0].released, Some(due.block));
+}
