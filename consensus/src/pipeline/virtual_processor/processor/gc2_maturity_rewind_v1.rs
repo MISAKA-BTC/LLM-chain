@@ -9,7 +9,7 @@ use kaspa_consensus_core::{
     palw_native_resource_v1::{NativeChainStateV1, NativeDemandLeaseV1, btree_node_envelope_bytes_v1, reserve_native_pending_requests_v1},
     palw_state_v2::moe3_award::gc2_confirmation::{Gc2AnchorAwardOpeningV1, Gc2ConfirmationRequestV1,
         Gc2ConfirmationOpeningV1,Gc2ConfirmationOutcomeV1,Gc2ConfirmationSearchV1,
-        MinimalRewardSourceProofV1,prepare_minimal_source_confirmation_v1},
+        MinimalRewardSourceProofV1,MinimalSourceWatchV1,prepare_minimal_source_confirmation_v1},
 };
 use std::io;
 type Key = (BlockHash, Hash64, BlockHash);
@@ -238,10 +238,11 @@ impl VirtualStateProcessor {
     pub(crate) fn minimal_reward_source_proof_v1(&self,state:&kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
         reference:&kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference,daa:u64)
         ->io::Result<Option<MinimalRewardSourceProofV1>> {
-        self.gc2_checked_history_read_v1(||self.minimal_reward_source_proof_inner_v1(state,reference,daa))
+        self.gc2_checked_history_read_v1(||self.minimal_reward_source_proof_inner_v1(state,reference,daa,None))
     }
     fn minimal_reward_source_proof_inner_v1(&self,state:&kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
-        reference:&kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference,daa:u64)
+        reference:&kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference,daa:u64,
+        watch: Option<&mut MinimalSourceWatchV1>)
         ->io::Result<Option<MinimalRewardSourceProofV1>> {
         let Some(finality)=state.minimal_native_final_receipt(reference.claim)? else{return Ok(None)};
         let point=state.last_point().ok_or_else(||invalid("minimal issuance lacks selected source point"))?;
@@ -283,13 +284,30 @@ impl VirtualStateProcessor {
                 let maximum=(profile.manifest().certification.max_observed_certificates as usize)
                     .checked_add(profile.manifest().history.max_parent_reads as usize)
                     .ok_or_else(||invalid("minimal source history bound overflow"))?;
+                // An older diagnostic read must not rewind a newer search page.
+                if !same_cursor(previous.as_ref(), cache.source_search.get(&key).map(|e| &e.value)) {
+                    // The regular proof caller still observes no proof on this page.
+                    if let Some(observation) = watch {
+                        *observation = MinimalSourceWatchV1::Scanning;
+                    }
+                    return Ok(None);
+                }
                 let ticket=book(&mut cache.source_search,maximum)?;
                 let value=Arc::new(SourceSearch{search,_workspace:workspace});
                 if let Some(owner)=&value._workspace{owner.materialized_v1()}
                 if let Some(owner)=&ticket{owner.materialized_v1()}
                 let used=cache.tick;
-                cache.source_search.insert(key,Entry{value,used,_ticket:ticket});
+                cache.source_search.insert(key,Entry{value:Arc::clone(&value),used,_ticket:ticket});
+                drop(cache);
                 if continue_search{self.request_gc2_resolution();}
+                if let Some(observation) = watch {
+                    // All pending-work probes share one independent read budget.
+                    // Never retain the rewind mutex while opening another path.
+                    let mut remaining = profile.manifest().history.max_parent_reads;
+                    *observation = request.minimal_follow_on_watch(&value.search, |low, high| {
+                        Ok(self.gc2_route_budget_v1(profile, low, high, false, view, &mut remaining)?.distance.is_some())
+                    })?;
+                }
                 Ok(None)
             },
         }
@@ -299,4 +317,31 @@ impl VirtualStateProcessor {
         ->io::Result<bool> {
         Ok(self.minimal_reward_source_proof_v1(state,reference,daa)?.is_some())
     }
+
+    pub(super) fn observe_minimal_reward_source_v1(&self,state:&kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        reference:&kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference,daa:u64,
+        watch: &mut MinimalSourceWatchV1) -> io::Result<bool> {
+        self.gc2_checked_history_read_v1(|| {
+            Ok(self.minimal_reward_source_proof_inner_v1(state,reference,daa,Some(watch))?.is_some())
+        })
+    }
+}
+
+fn same_cursor<T>(previous: Option<&Arc<T>>, current: Option<&Arc<T>>) -> bool {
+    match (previous, current) {
+        (None, None) => true,
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        _ => false,
+    }
+}
+
+#[test]
+fn a_late_source_probe_never_replaces_a_newer_page_or_an_evicted_scope() {
+    let a = Arc::new(7);
+    let b = Arc::new(7);
+    assert!(same_cursor::<u64>(None, None));
+    assert!(same_cursor(Some(&a), Some(&Arc::clone(&a))));
+    assert!(!same_cursor(Some(&a), Some(&b)));
+    assert!(!same_cursor(Some(&a), None));
+    assert!(!same_cursor(None, Some(&b)));
 }

@@ -219,6 +219,9 @@ pub struct SchedulePlan {
     timing: ScheduleTimingPlan,
     policy: SchedulePolicy,
     anchor_blue: u64,
+    // Local input, never part of the funded wire or its signing preimage.
+    // Only an authenticated policy can bind a plan to a common roster.
+    tb1_capacity: Option<(Hash64, Resources)>,
 }
 
 impl SchedulePlan {
@@ -260,7 +263,7 @@ impl SchedulePlan {
         {
             return Err(invalid("SCHEDULE plan does not fit the configured clock, roster or limits"));
         }
-        Ok(Self { body, votes, round, timing, policy: *policy, anchor_blue })
+        Ok(Self { body, votes, round, timing, policy: *policy, anchor_blue, tb1_capacity: None })
     }
 
     fn carriage_demands(&self) -> [(usize, u64, u64, u64); 7] {
@@ -329,9 +332,26 @@ impl SchedulePlan {
             }
         };
         let mut remaining = policy.max_plan_entries as usize;
-        Self::collect_plans(policy, anchor_blue, |visit| {
+        let plans = Self::collect_plans(policy, anchor_blue, |visit| {
             super::visit_schedule_plan_carriers_at(native, policy.plan_anchor, &mut remaining, |_, tx| visit(tx.payload))
-        }, || native.palw_schedule_mass_parameters())
+        }, || native.palw_schedule_mass_parameters())?;
+        Self::bind_capacity(plans, native.palw_schedule_tb1_capacity())
+    }
+
+    // All plans in this approved anchor share one SCHEDULE partition.
+    // Bind both the policy ID and the remainder from the same signed
+    // profile. Re-evaluate outstanding duties at the consuming prefix.
+    fn bind_capacity(mut plans: Vec<Self>, adopted: Option<&stage_capacity::Policy>) -> io::Result<Vec<Self>> {
+        if let Some(first) = plans.first() {
+            let stage = adopted.ok_or_else(|| invalid("missing adopted SCHEDULE capacity"))?;
+            let remaining = stage.partition.subtract(first.policy.schedule_partition)
+                .ok_or_else(|| invalid("SCHEDULE exceeds the adopted common partition"))?;
+            let binding = stage.authenticated_handover.then(|| (stage.id(), remaining));
+            for plan in &mut plans {
+                plan.tb1_capacity = binding;
+            }
+        }
+        Ok(plans)
     }
 
     /// Read-only planning from a selected post-state. Check the whole pinned
@@ -340,7 +360,7 @@ impl SchedulePlan {
     pub fn read_retained(
         state: &PalwChainStateV2,
         policy: &SchedulePolicy,
-        mass: NativeCarriageMassParamsV22,
+        params: &crate::config::params::Params,
     ) -> io::Result<Vec<Self>> {
         if policy.plan_anchor == Hash64::default() {
             return Err(invalid("missing approved SCHEDULE plan anchor"));
@@ -350,7 +370,9 @@ impl SchedulePlan {
             .ok_or_else(|| invalid("missing selected SCHEDULE anchor"))?;
         let projection = state.retained_schedule_plans(policy.plan_anchor)?
             .ok_or_else(|| invalid("missing funded SCHEDULE plan projection"))?;
-        Self::from_projection(projection, policy, blue, mass)
+        let mass = NativeCarriageMassParamsV22::from_consensus_params(params);
+        let plans = Self::from_projection(projection, policy, blue, mass)?;
+        Self::bind_capacity(plans, params.palw_tb1_stage_capacity_policy())
     }
 
     fn from_projection(
@@ -445,7 +467,7 @@ impl SchedulePlan {
         if epoch.epoch_number != self.body.generation
             || epoch.plan.suite != self.body.suite
             || epoch.authority_id != Some(self.body.cohort_authority)
-            || !epoch.uses_authenticated_policy(Some(stage_capacity::TESTNET12_INITIAL_POLICY.id()))?
+            || !epoch.uses_authenticated_policy(self.tb1_capacity.map(|(id, _)| id))?
         {
             return Err(invalid("SCHEDULE authority differs from authenticated common cohort"));
         }
@@ -480,10 +502,7 @@ impl SchedulePlan {
         {
             return Err(invalid("SCHEDULE duty is outside its original bond term"));
         }
-        let partition = stage_capacity::TESTNET12_INITIAL_POLICY
-            .partition
-            .subtract(self.policy.schedule_partition)
-            .ok_or_else(|| invalid("SCHEDULE exceeds the adopted common partition"))?;
+        let (_, partition) = self.tb1_capacity.ok_or_else(|| invalid("unbound SCHEDULE capacity"))?;
         if !stage_capacity::existing_duties_fit(state, partition)? {
             return Err(invalid("existing duties still occupy the proposed SCHEDULE partition"));
         }

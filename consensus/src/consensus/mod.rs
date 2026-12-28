@@ -3123,6 +3123,10 @@ impl ConsensusApi for Consensus {
         })
     }
 
+    fn palw_schedule_tb1_capacity(&self) -> Option<&kaspa_consensus_core::palw_tb1::stage_capacity::Policy> {
+        self.config.params.palw_tb1_stage_capacity_policy()
+    }
+
     fn palw_schedule_mass_parameters(&self) -> std::io::Result<kaspa_consensus_core::palw_native_carriage_v22::NativeCarriageMassParamsV22> {
         Ok(kaspa_consensus_core::palw_native_carriage_v22::NativeCarriageMassParamsV22::from_consensus_params(&self.config.params))
     }
@@ -3361,6 +3365,13 @@ impl ConsensusApi for Consensus {
         -> std::io::Result<Option<kaspa_consensus_core::palw_state_v2::minimal_review_fee::MinimalReviewRewardQuoteV1>> {
         self.with_gc2_candidate_clock(tip,|_,daa| self.read_holder_state(tip,|state,_| {
             self.virtual_processor.minimal_source_quote_v1(state,reference,daa)
+        }))
+    }
+    fn palw_minimal_reward_source_watch_v1(&self, tip: BlockHash,
+        reference: kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference)
+        -> std::io::Result<kaspa_consensus_core::palw_state_v2::moe3_award::gc2_confirmation::MinimalSourceWatchV1> {
+        self.with_gc2_candidate_clock(tip, |_,daa| self.read_holder_state(tip, |state,_| {
+            self.virtual_processor.minimal_source_watch_v1(state,reference,daa)
         }))
     }
     fn palw_minimal_supply_work_v1(&self, tip: BlockHash, claim: Hash64)

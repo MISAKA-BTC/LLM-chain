@@ -672,7 +672,13 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         assert!(fork.state.preview_batch_limit(p, sale, s, 17, Some(1)).unwrap().is_some());
         assert_eq!(fork.state.state_root(), before);
         assert!(fork.state.pending_payout(&payout).is_none());
+        check_deadlines(db(&fork.state).unwrap(), p, 16).unwrap();
+        assert!(check_deadlines(db(&fork.state).unwrap(), p, 17).is_err());
         advance_selected(&views, &mut fork, &ctx(17), p, 501 + SWITCH_MS).unwrap();
+        let expiry_delta = &fork.entries[cut..];
+        checkpoint::check_replay(&fork.state, ctx(17), expiry_delta).unwrap();
+        assert!(checkpoint::check_replay(&fork.state, PalwBlockContextV2 { daa_score: 16, ..ctx(17) }, expiry_delta).is_err());
+        check_deadlines(db(&fork.state).unwrap(), p, 17).unwrap();
         assert_eq!(open_count(&fork.state), slots - 1);
         let release = fork.state.pending_payout(&payout).unwrap();
         assert_eq!((release.payload, release.amount), (a, 7000));
@@ -1304,4 +1310,107 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
     assert_eq!(b.state.state_root(), confirmed);
     assert_eq!(credit(&b.state), (2963, 0, 0, 1));
     check_snapshot(db(&b.state).unwrap(), &BTreeSet::new(), Some(&b.state.pending_payouts)).unwrap();
+}
+
+fn expiry_inventory() -> (PalwChainStateV2, BTreeMap<Hash64, (Listing, Listing)>) {
+    let h = Hash64::from_u64_word;
+    let p = profile();
+    let mut selected = PalwChainStateV2::genesis();
+    let mut route = Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, LedgerScalarsV1 { daa: 20, burned: 0 });
+    let listing = Listing::new(h(11), h(12), SWITCH_MS).unwrap();
+    let active = BTreeMap::from([(listing.model, (listing, listing.advance(SWITCH_MS + 1, |_| None).unwrap()))]);
+    let run = Listing::new(h(20), h(21), 0).unwrap().advance(SWITCH_MS, |_| None).unwrap();
+    let mut changes = reservations::Changes::new();
+    for i in 1..=8u64 {
+        let key = h(i);
+        let (model, period, deadline) = if i == 2 || i == 6 {
+            let rank: Rank = (i, 3, 0);
+            route.aux.insert((TABLE, index(RANK, key)), borsh::to_vec(&rank).unwrap());
+            (run.model, CONTINUOUS, 20)
+        } else {
+            // These DAA deadlines have already passed. Auction holds still
+            // retire only at their own close.
+            (listing.model, slot(listing), 18)
+        };
+        let row: Pending = ((model, h(80), period, true), (100, 3, 10000, SWITCH_MS + 1), (deadline, false));
+        reservations::rebuild(&mut changes, p, row).unwrap();
+        route.aux.insert((TABLE, index(OPEN, key)), borsh::to_vec(&row).unwrap());
+    }
+    for (k, value) in changes {
+        route.aux.insert((TABLE, k), borsh::to_vec(&value).unwrap());
+    }
+    let view: Clock = (0, SWITCH_MS + 1, p);
+    let live: State = (run, 6);
+    route.aux.insert((TABLE, CLOCK.to_vec()), borsh::to_vec(&view).unwrap());
+    route.aux.insert((TABLE, index(RUN, run.model)), borsh::to_vec(&live).unwrap());
+    selected.kernel_route = Some(route);
+    (selected, active)
+}
+
+#[test]
+fn sparse_rank_scan_skips_unsettled_auctions_and_preserves_open_id_order() {
+    let (selected, mut active) = expiry_inventory();
+    let route = db(&selected).unwrap();
+    let scan = |updates: &BTreeMap<_, _>| {
+        let mut visited = Vec::new();
+        expiry::visit(&selected, profile(), updates, |key, row| {
+            visited.push((key, row));
+            Ok(())
+        }).unwrap();
+        visited
+    };
+    let pending: Vec<_> = entries(route, OPEN).map(|(k, v)| (id(k).unwrap(), decode(v).unwrap())).collect();
+    let filtered: Vec<_> = pending.iter().copied().filter(|(_, row)| row.0.2 == CONTINUOUS).collect();
+    assert_eq!(filtered.len(), 2);
+    assert_eq!(scan(&active), filtered);
+    let (old, next) = active.values_mut().next().unwrap();
+    *next = old.advance(SWITCH_MS + ROUND_MS, |_| None).unwrap();
+    assert_eq!(scan(&active), pending);
+}
+
+#[test]
+fn sparse_rank_scan_refuses_missing_or_misdirected_ranks_and_incorrect_market_lots() {
+    let h = Hash64::from_u64_word;
+    let (selected, active) = expiry_inventory();
+    for mode in 0..4 {
+        let mut changed = selected.clone();
+        let route = changed.kernel_route.as_mut().unwrap();
+        let rank = route.aux.remove(&(TABLE, index(RANK, h(2)))).unwrap();
+        match mode {
+            0 => (),
+            1 => { route.aux.insert((TABLE, index(RANK, h(3))), rank); }
+            2 => {
+                route.aux.insert((TABLE, index(RANK, h(2))), rank);
+                let market = [reservations::MARKET, h(20).as_byte_slice()].concat();
+                route.aux.insert((TABLE, market), borsh::to_vec(&(0u64, 7u64, 0u128)).unwrap());
+            }
+            _ => { route.aux.insert((TABLE, index(RANK, h(2))), vec![0]); }
+        }
+        assert!(expiry::visit(&changed, profile(), &active, |_, _| Ok(())).is_err());
+    }
+}
+
+#[test]
+fn restored_deadline_and_replayed_expiry_use_the_two_inclusive_clocks() {
+    let h = Hash64::from_u64_word;
+    let (mut selected, _) = expiry_inventory();
+    let route = db(&selected).unwrap();
+    let key = h(2);
+    let row: Pending = read(route, OPEN, key).unwrap().unwrap();
+    check_deadlines(route, profile(), 20).unwrap();
+    assert!(check_deadlines(route, profile(), 21).is_err());
+    let point = |daa_score| PalwBlockContextV2 { block: h(101), daa_score, blue_score: 10, subsidy: 0 };
+    let history: History = ((h(20), h(80), true, 100), (3, 0, 0, 30000, 0), (0, 0, 2, 3));
+    let route = selected.kernel_route.as_mut().unwrap();
+    route.aux.remove(&(TABLE, index(OPEN, key)));
+    route.aux.remove(&(TABLE, index(RANK, key)));
+    route.aux.insert((TABLE, index(HISTORY, key)), borsh::to_vec(&history).unwrap());
+    assert!(check_replayed_expiry(&selected, point(20), key, row, true).is_err());
+    check_replayed_expiry(&selected, point(21), key, row, true).unwrap();
+    assert!(check_replayed_expiry(&selected, point(21), key, row, false).is_err());
+    let mut expired = row;
+    expired.1.3 -= 1;
+    check_replayed_expiry(&selected, point(20), key, expired, true).unwrap();
+    expired.1.1 -= 1;
+    assert!(check_replayed_expiry(&selected, point(20), key, expired, true).is_err());
 }

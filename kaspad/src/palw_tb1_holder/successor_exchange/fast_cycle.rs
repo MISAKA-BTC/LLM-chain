@@ -846,6 +846,11 @@ impl Worker {
         let source=active.leases.as_mut().ok_or_else(||bad("lease receiver lacks its explicit owner policy"))?;
         source.receive(native,&active.params,tip,epoch,&active.key,self.new_payload_allowed,stream)
     }
+    pub(super) fn minimal_job_policy(&self) -> Option<Hash64> {
+        let active = self.active.as_ref()?;
+        active.jobs.as_ref()?.minimal_template().then(|| active.authority.id())
+    }
+
     pub(super) fn fundable_job(
         &mut self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64, funding: &mut super::funding::JobFunding<'_>,
     ) -> io::Result<Option<(Hash64, jobs::JobPacket)>> {

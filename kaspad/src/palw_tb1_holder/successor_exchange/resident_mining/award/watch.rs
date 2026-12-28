@@ -4,16 +4,27 @@ use super::*;
 use kaspa_consensus_core::palw_state_v2::PalwChainStateV2;
 use serde_json::{Value, json};
 
+use kaspa_consensus_core::palw_state_v2::moe3_award::gc2_confirmation::MinimalSourceWatchV1;
+
 const OFFSET_FILE: &str = "resident-reward-watch-v1.cursor";
 
 #[derive(Default)]
 pub(super) struct Watch {
+    // One local scheduling hint, never a grant, spend or durable reservation.
+    // Only the same Group turn may pass it to the existing Job lane.
+    follow_on: Option<(Hash64, u64, u64, u64)>,
     after: usize,
     saved_after: Option<usize>,
     last: BTreeMap<Hash64, Hash64>,
 }
 
 impl Watch {
+    fn take_turn(&mut self, tip: Hash64, epoch: u64, generation: Option<u64>, daa: Option<u64>) -> bool {
+        self.follow_on.take().is_some_and(|(parent, import, publication, score)| {
+            parent == tip && import == epoch && generation == Some(publication) && daa == Some(score)
+        })
+    }
+
     // Only a rotation offset into the append-only signed inventory. This
     // inventory survives reorgs. No chain result or payment right survives
     // restart here, and every pass wraps around to retry unavailable rows.
@@ -131,6 +142,21 @@ fn inspect(state: &PalwChainStateV2, params: &Params, job: Moe2AwardReference, l
 }
 
 impl Worker {
+    pub(in crate::palw_tb1_holder::successor_exchange) fn discard_follow_on_turn(&mut self) {
+        self.award_cursor.watch.follow_on = None;
+    }
+
+    pub(in crate::palw_tb1_holder::successor_exchange) fn take_follow_on_turn(
+        &mut self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64,
+    ) -> bool {
+        let watch = &mut self.award_cursor.watch;
+        if watch.follow_on.is_none() {
+            return false;
+        }
+        let daa = native.palw_tb1_candidate_clock(tip).ok().map(|(_, daa)| daa);
+        watch.take_turn(tip, epoch, native.palw_producer_read_generation_v1(), daa)
+    }
+
     pub(in crate::palw_tb1_holder::successor_exchange::resident_mining) fn watch_reward(
         &mut self,
         native: &dyn ConsensusApi,
@@ -165,11 +191,12 @@ impl Worker {
             Ok(())
         })?;
         let (root, (mut facts, quote)) = result.ok_or(io::ErrorKind::WouldBlock)?;
+        let mut prefer_existing_job = false;
         if quote {
             // Continue the native paged search even if the producer has
             // no turn or its queue is full. Never manufacture a new Job.
-            facts["phase"] = match native.palw_minimal_reward_source_quote_v1(tip, job) {
-                Ok(Some(q)) => {
+            let phase = match native.palw_minimal_reward_source_watch_v1(tip, job) {
+                Ok(MinimalSourceWatchV1::Ready(q)) => {
                     q.validate()?;
                     if q.claim != job.claim {
                         return Err(invalid("changed confirmation owner"));
@@ -182,12 +209,27 @@ impl Worker {
                         json!("awaitingProducerOrSource")
                     }
                 }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => json!("awaitingConfirmationOrHistory"),
+                Ok(MinimalSourceWatchV1::AwaitingBasis) => json!("awaitingOriginalContractOrCertificate"),
+                Ok(MinimalSourceWatchV1::Scanning) => json!("scanningConfirmations"),
+                Ok(MinimalSourceWatchV1::Shortfall(plan)) => {
+                    prefer_existing_job = !plan.wait_for_work();
+                    facts["purchaseEstimate"] = json!(plan);
+                    facts["terminalFundingProven"] = json!(false);
+                    if prefer_existing_job {
+                        json!("needsIndependentAuthorizedWork")
+                    } else {
+                        json!("awaitingSelectedJobCertification")
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => json!("awaitingHistoryOrCapacity"),
                 Err(e) => return Err(e),
-                Ok(None) => return Err(invalid("selected reward contract unavailable")),
             };
+            facts["phase"] = phase;
         }
         original_turn::current_view(native, tip, epoch, Some(generation))?;
+        if prefer_existing_job {
+            self.award_cursor.watch.follow_on = Some((tip, epoch, generation, daa));
+        }
         if self.award_cursor.watch.changed(job.claim, &facts)? {
             kaspa_core::info!(
                 "[palw-tb1-holder] reward claim={} reservation={} close={} slot={} parent={} root={} epoch={} generation={} daa={} facts={}",
@@ -210,6 +252,24 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shortfall_turn_is_consumed_once_even_on_a_reorg_or_import_change() {
+        let h = Hash64::from_u64_word;
+        for (parent, epoch, generation, daa, ok) in [
+            (1, 2, Some(3), Some(4), true),
+            (9, 2, Some(3), Some(4), false),
+            (1, 9, Some(3), Some(4), false),
+            (1, 2, Some(9), Some(4), false),
+            (1, 2, Some(3), Some(9), false),
+            (1, 2, None, Some(4), false),
+            (1, 2, Some(3), None, false),
+        ] {
+            let mut watch = Watch { follow_on: Some((h(1), 2, 3, 4)), ..Default::default() };
+            assert_eq!(watch.take_turn(h(parent), epoch, generation, daa), ok);
+            assert!(!watch.take_turn(h(1), 2, Some(3), Some(4)));
+        }
+    }
 
     fn inventory(len: usize) -> Vec<Saved> {
         let h = Hash64::from_u64_word;

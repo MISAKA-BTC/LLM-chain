@@ -863,6 +863,12 @@ pub trait ConsensusApi: Send + Sync {
         self.palw_tb1_assemble_release_batch(tip, purpose, close, packets)
     }
 
+    /// The adopted six-axis TB1 capacity for SCHEDULE on this network.
+    /// Adapters without the signed profile cannot authorize a roster.
+    fn palw_schedule_tb1_capacity(&self) -> Option<&crate::palw_tb1::stage_capacity::Policy> {
+        None
+    }
+
     fn palw_schedule_mass_parameters(&self) -> std::io::Result<crate::palw_native_carriage_v22::NativeCarriageMassParamsV22> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "native SCHEDULE mass parameters unavailable"))
     }
@@ -1433,6 +1439,13 @@ pub trait ConsensusApi: Send + Sync {
     fn palw_minimal_reward_source_quote_v1(&self, _tip: BlockHash,
         _reference: crate::palw_model_market_v1::moe2::award_reference::Moe2AwardReference)
         -> std::io::Result<Option<crate::palw_state_v2::minimal_review_fee::MinimalReviewRewardQuoteV1>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    /// Single bounded read for the resident observer. A scheduling estimate
+    /// is never consumed by a producer or by the accepting fold.
+    fn palw_minimal_reward_source_watch_v1(&self, _tip: BlockHash,
+        _reference: crate::palw_model_market_v1::moe2::award_reference::Moe2AwardReference)
+        -> std::io::Result<crate::palw_state_v2::moe3_award::gc2_confirmation::MinimalSourceWatchV1> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
     fn palw_minimal_supply_work_v1(&self, _tip: BlockHash, _claim: Hash64)

@@ -1297,6 +1297,7 @@ impl Exchange {
 
     pub(in crate::palw_tb1_holder) fn reserve_funded_send(
         &self, native: &dyn ConsensusApi, config: &Config, tx: &Transaction, now_ms: u64, daa: u64, tip: Hash64, epoch: u64,
+        start: &super::StartDispatch,
     ) -> io::Result<SendPermit> {
         let recheck = || {
             if kaspa_consensus_core::palw_fast_final600::offer::is_payload(&tx.payload) {
@@ -1309,7 +1310,8 @@ impl Exchange {
                 payer.check_job_source_at_send(&self.root, native, config, tip, epoch, tx)?;
                 job_preflight::check_publication(native, view)?;
             }
-            self.check_funded_send(tx, daa)
+            self.check_funded_send(tx, daa)?;
+            start.check(native, tip, epoch, daa, &tx.payload)
         };
         recheck()?;
         let projection=|publish|->io::Result<()> {
@@ -1321,6 +1323,8 @@ impl Exchange {
             Ok(())
         };
         projection(false)?;
+        // Opening another payer's journal can span a publication change.
+        start.check(native, tip, epoch, daa, &tx.payload)?;
         let permit = if let [input] = tx.inputs.as_slice()
             && self.funding_scopes().any(|fees| fees.policy.as_ref().is_some_and(|p| p.relay_input(input.previous_outpoint))) {
             action_journal::reserve_key_at(&self.root, tx, now_ms, action_journal::KeySender::Primary, tip)?
@@ -1588,6 +1592,7 @@ impl Exchange {
         }
         let Some(fees) = self.fees.as_ref() else { return Ok(None) };
         let mut first = fees.progress.as_ref().map_or(turns::Lane::default(), |p| p.position.lane);
+        let mut job_turn = turns::JobTurn::default();
         let result = first.run(|lane| {
             use turns::Lane;
             handover_votes::current(native, tip, status.epoch)?;
@@ -1597,12 +1602,24 @@ impl Exchange {
                 Lane::Group => {
                     // This worker stages a separate authenticated group. Its
                     // publication path still owns exact ordering and retries.
-                    self.funded_resident_group(native, config, tip, status.epoch, &pool_conflict)?;
-                    return Ok(None);
+                    if let Some(worker) = self.resident_mining.as_mut() {
+                        worker.discard_follow_on_turn();
+                    }
+                    let published = self.funded_resident_group(native, config, tip, status.epoch, &pool_conflict)?;
+                    // Only change the order of one already authorized Job
+                    // probe. Never synthesize a request per locked reward.
+                    let requested = self.resident_mining.as_mut()
+                        .is_some_and(|w| w.take_follow_on_turn(native, tip, status.epoch));
+                    let eligible = requested && !published && self.new_payload_admission
+                        && self.fast_cycle.as_ref().and_then(|w| w.minimal_job_policy())
+                            .is_some_and(|id| self.fees.as_ref().is_some_and(|f| f.resident_job_policies.contains(&id)));
+                    if !job_turn.take(eligible) { return Ok(None); }
+                    self.funded_fast_job(native, config, tip, status.epoch, &spent)?
                 }
                 Lane::Payment => self.funded_minimal_payment(native, config, tip, status.epoch, &spent)?,
                 Lane::Review => self.funded_minimal_review(native, config, tip, status.epoch, &spent)?,
                 Lane::Cycle => self.funded_fast_cycle(native, config, tip, status.epoch, &spent)?,
+                Lane::Job if !job_turn.take(true) => return Ok(None),
                 Lane::Job => self.funded_fast_job(native, config, tip, status.epoch, &spent)?,
                 Lane::Named => return self.funded_fee_rows(native, config, tip, status.epoch, &spent, None),
             };

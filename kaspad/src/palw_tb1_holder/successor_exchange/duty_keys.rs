@@ -374,6 +374,7 @@ impl Worker {
             return Ok(None);
         }
         let Some(parent) = epoch.authority_id else { return Ok(None); };
+        let clock = super::epoch_start::StartClock::read(native, tip, import, daa)?;
         // The native builder verifies the retained certificate, full signed
         // opening, service start, Blue lead, all four bindings and allocation.
         let Some(packet) = native.palw_tb1_epoch_start_payload(tip, epoch.assignment)? else { return Ok(None); };
@@ -415,8 +416,7 @@ impl Worker {
             }
             Ok(())
         })?;
-        handover_votes::current(native, tip, import)?;
-        if native.get_virtual_daa_score() != daa { return Err(io::ErrorKind::WouldBlock.into()); }
+        clock.check(native)?;
         Ok(checked.ok_or(io::ErrorKind::WouldBlock)?.map(|(seat, generation)| (seat, generation, packet)))
     }
     pub(super) fn current_generation(&self, native: &dyn ConsensusApi, tip: Hash64, import: u64,

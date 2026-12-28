@@ -18,6 +18,16 @@ pub(super) enum Lane {
     Named,
 }
 
+/// A shortfall may advance the ordinary Job visit after an idle Group
+/// turn. It never increases the number of attempts or changes the cursor.
+#[derive(Default)]
+pub(super) struct JobTurn(bool);
+impl JobTurn {
+    pub(super) fn take(&mut self, eligible: bool) -> bool {
+        eligible && !std::mem::replace(&mut self.0, true)
+    }
+}
+
 impl Lane {
     fn next(self) -> Self {
         match self {
@@ -202,4 +212,28 @@ mod tests {
         fs::write(&cursor, [1, 2]).unwrap();
         assert_eq!(Progress::open(dir.path(), plan, 4).unwrap().position, Position::default());
     }
+}
+
+#[test]
+fn idle_group_can_advance_but_never_repeat_or_starve_a_funded_job_turn() {
+    for start in [Lane::Lease, Lane::Group, Lane::Payment, Lane::Review, Lane::Cycle, Lane::Job, Lane::Named] {
+        for request in [true, false] {
+            let mut lane = start;
+            let mut visit = JobTurn::default();
+            let mut calls = Vec::new();
+            lane.run::<()>(|at| {
+                if (at == Lane::Group && visit.take(request)) || (at == Lane::Job && visit.take(true)) {
+                    calls.push(at);
+                }
+                Ok(None)
+            }).unwrap();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(lane, start);
+            if !request { assert_eq!(calls, [Lane::Job]); }
+        }
+    }
+    let mut lane = Lane::Group;
+    let mut visit = JobTurn::default();
+    assert_eq!(lane.run(|at| Ok((at == Lane::Group && visit.take(true)).then_some(at))).unwrap(), Some(Lane::Group));
+    assert_eq!(lane, Lane::Payment);
 }

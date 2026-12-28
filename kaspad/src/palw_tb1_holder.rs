@@ -892,6 +892,15 @@ impl HolderService {
             return;
         }
         let send_daa = session.with_consensus_api_v1(|api| api.get_virtual_daa_score());
+        let start = match successor_exchange::StartDispatch::read(&session, notice.tip, notice.epoch, send_daa, &row.tx.payload).await {
+            Ok(Some(start)) => start,
+            Ok(None) => return,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock && current() => return pending.remember(notice),
+            Err(e) => {
+                warn!("[palw-tb1-holder] reconnect epoch start: {e}");
+                return;
+            }
+        };
         let permit = {
             let Ok(holder) = self.holder.try_lock() else {
                 return pending.remember(notice);
@@ -899,7 +908,7 @@ impl HolderService {
             if !current() { return; }
             match &holder.worker {
                 Worker::Successor(exchange) => session.with_consensus_api_v1(|api| {
-                    exchange.reserve_funded_send(api, &self.config, row.tx.as_ref(), kaspa_core::time::unix_now(), send_daa, notice.tip, notice.epoch)
+                    exchange.reserve_funded_send(api, &self.config, row.tx.as_ref(), kaspa_core::time::unix_now(), send_daa, notice.tip, notice.epoch, &start)
                 }),
                 Worker::KeyRelay(relay) if self.flow.is_consensus_participation_allowed() =>
                     relay.reserve(row.tx.as_ref(), kaspa_core::time::unix_now(), send_daa, notice.tip),
@@ -925,7 +934,9 @@ impl HolderService {
             pending.remember(notice);
             return;
         }
-        if current() {
+        if current() && session.with_consensus_api_v1(|api| {
+            start.check(api, notice.tip, notice.epoch, send_daa, &still.tx.payload).is_ok()
+        }) {
             self.flow.broadcast_transactions([notice.id], true).await;
         }
     }
@@ -1016,12 +1027,23 @@ impl HolderService {
                             })
                     }) {
                         let send_daa = session.with_consensus_api_v1(|api| api.get_virtual_daa_score());
+                        let start = match successor_exchange::StartDispatch::read(&session, tip, epoch, send_daa, &tx.payload).await {
+                            Ok(Some(start)) => start,
+                            Ok(None) => return,
+                            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return,
+                            Err(e) => {
+                                warn_pending(format_args!("funded epoch start: {e}"));
+                                return;
+                            }
+                        };
                         let (permit, relay_submission) = {
                             let holder = self.holder.lock().unwrap();
-                            if !session.with_consensus_api_v1(|api| self.manager.is_current_consensus_v1(api)) { return; }
+                            if !session.with_consensus_api_v1(|api| {
+                                self.manager.is_current_consensus_v1(api) && clock.check(api).is_ok()
+                            }) { return; }
                             match &holder.worker {
                                 Worker::Successor(exchange) => (session.with_consensus_api_v1(|api| {
-                                    exchange.reserve_funded_send(api, &self.config, &tx, kaspa_core::time::unix_now(), send_daa, tip, epoch)
+                                    exchange.reserve_funded_send(api, &self.config, &tx, kaspa_core::time::unix_now(), send_daa, tip, epoch, &start)
                                 }), false),
                                 Worker::KeyRelay(relay) if self.flow.hub().has_peers() && self.flow.is_consensus_participation_allowed() => {
                                     let [input] = tx.inputs.as_slice() else { return };
@@ -1069,8 +1091,14 @@ impl HolderService {
                         let guard = if relay_submission {
                             let Some(snapshot) = notice else { return };
                             Some(self.relay_guard(tx.clone(), snapshot))
-                        } else { None };
-                        if !session.with_consensus_api_v1(|api| self.manager.is_current_consensus_v1(api)) { return; }
+                        } else {
+                            let manager = self.manager.clone();
+                            start.submission_guard(move |api| manager.is_current_consensus_v1(api))
+                        };
+                        if !session.with_consensus_api_v1(|api| {
+                            self.manager.is_current_consensus_v1(api) && clock.check(api).is_ok()
+                                && start.check(api, tip, epoch, send_daa, &tx.payload).is_ok()
+                        }) { return; }
                         let submit = async {
                             if let Some(guard) = guard {
                                 self.flow.submit_rpc_transaction_guarded(

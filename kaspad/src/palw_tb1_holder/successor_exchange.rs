@@ -26,6 +26,8 @@ pub(super) use duty_keys::key_relay::KeyRelay;
 mod schedule;
 mod release_packets;
 mod handover_votes;
+mod epoch_start;
+pub(super) use epoch_start::StartDispatch;
 pub(super) use handover_votes::current as current_view;
 mod timing;
 

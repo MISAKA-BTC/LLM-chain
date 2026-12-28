@@ -49,6 +49,11 @@ impl PalwChainStateV2 {
         {
             return Err(CLOCK_ERROR);
         }
+        if p.listing.is_some() {
+            // The route-only snapshot checks the listing clock and RANK
+            // bijection. Only the selected checkpoint also has the tip DAA.
+            venue::check_deadlines(self.kernel_route.as_ref().ok_or(CLOCK_ERROR)?, p, tip)?;
+        }
         Ok(())
     }
 

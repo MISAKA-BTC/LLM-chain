@@ -17,6 +17,8 @@ mod codec;
 mod continuous;
 mod independent;
 mod indication;
+mod expiry;
+pub(super) use expiry::{check_deadlines, check_replayed_expiry};
 pub(super) use continuous::{execute, preview};
 mod view;
 pub(super) use view::order_view;
@@ -238,8 +240,10 @@ pub(super) fn advance(b: &mut TransitionBuilder<'_>, ctx: &PalwBlockContextV2, p
         let next = old.advance(now, |_| None).map_err(|_| bad())?;
         updates.insert(model, (old, next));
     }
-    let new =
-        entries(r, NEW).map(|(k, v)| Ok((id(k)?, borsh::from_slice::<Hash64>(v).map_err(|_| bad())?))).collect::<ResultV<Vec<_>>>()?;
+    let new = entries(r, NEW)
+        .take(MAX_ACTIVE - updates.len() + 1)
+        .map(|(k, v)| Ok((id(k)?, borsh::from_slice::<Hash64>(v).map_err(|_| bad())?)))
+        .collect::<ResultV<Vec<_>>>()?;
     if new.len() + updates.len() > MAX_ACTIVE {
         return Err(bad());
     }
@@ -247,12 +251,7 @@ pub(super) fn advance(b: &mut TransitionBuilder<'_>, ctx: &PalwBlockContextV2, p
     let mut due = 0;
     let mut releases = Vec::new();
     let mut clocks = ExpiryClocks::default();
-    for (i, ((_, k), raw)) in pending(&b.state).enumerate() {
-        if i >= p.max_orders as usize {
-            return Err(bad());
-        }
-        let key = id(&k[OPEN.len()..])?;
-        let row = decode(raw)?;
+    expiry::visit(&b.state, p, &updates, |key, row| {
         let model = row.0.0;
         if let Some(&(old, next)) = updates.get(&model) {
             if old.settled != next.settled {
@@ -266,7 +265,8 @@ pub(super) fn advance(b: &mut TransitionBuilder<'_>, ctx: &PalwBlockContextV2, p
         } else if clocks.expired(&row, ctx.daa_score, |id| Ok(state(r, id, now)?.ok_or_else(bad)?.0))? {
             releases.push((key, row));
         }
-    }
+        Ok(())
+    })?;
     drop(clocks);
     let mut closing = independent::rebuild(&groups, due, |model, (rows, old, who)| {
         let mut book = restored(model, *old, p).ok()?;

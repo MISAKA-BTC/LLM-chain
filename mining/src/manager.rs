@@ -127,6 +127,19 @@ impl ExecRefill<'_> {
     }
 }
 
+/// A local builder or native snapshot may become available later in
+/// this same round. Only the unsigned producer may consume its existing
+/// bounded view retry. Do not classify rule failures by display text.
+pub fn exec_template_wait(error: &MiningManagerError) -> bool {
+    use kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1 as Fault;
+    matches!(error, MiningManagerError::BlockTemplateBuilderError(
+        BuilderError::ExecBuilderBusy
+        | BuilderError::ConsensusError(BlockRuleError::LocalNativeStateContextUnavailable(
+            Fault::CapacityUnavailable | Fault::HistoryUnavailable
+        ))
+    ))
+}
+
 enum TemplatePurpose<'a> {
     Ordinary,
     ScheduledTx,
@@ -767,9 +780,27 @@ impl MiningManager {
         // can retire the cache while either build is still in progress.
         // Never obtain orders from the BASE cache or publish an EXEC body
         // into it. A scheduled TX can also run without a realtime deadline.
+        let changed = || MiningManagerError::LocalSubmissionWithheld(
+            "selected publication changed while preparing a template".into(),
+        );
         let (ordinary, _exec_turn) = if exec_tx {
             if let Some(refill) = exec_refill { refill.check_time()?; }
-            let Some(turn) = self.block_template_cache.try_exec(virtual_state_approx_id, deadline) else {
+            let acquired = if let Some(owner) = &self.consensus_owner {
+                let identity = owner.upgrade().and_then(|live| live.current_identity_v1(consensus)).ok_or_else(changed)?;
+                let generation = consensus.palw_producer_read_generation_v1().ok_or_else(changed)?;
+                let admission = initial.try_update(self, || {
+                    self.block_template_cache.try_current_exec(virtual_state_approx_id, deadline, (identity, generation))
+                });
+                // A pending pruning writer may temporarily prevent a pin.
+                // Distinguish it from a retired owner before retrying.
+                if admission.is_none() && !initial.current(self) { return Err(changed()); }
+                // Release any displaced ordinary reservation outside the
+                // manager pin and before asking for new template capacity.
+                admission.flatten().map(|(turn, previous)| { drop(previous); turn })
+            } else {
+                self.block_template_cache.try_exec(virtual_state_approx_id, deadline)
+            };
+            let Some(turn) = acquired else {
                 if let Some(refill) = exec_refill { refill.check_time()?; }
                 return Err(BuilderError::ExecBuilderBusy.into());
             };
@@ -779,9 +810,6 @@ impl MiningManager {
         };
         // A session protects pruning, not the identity of the current DB.
         // Bind even when the old and new virtual chain keys are identical.
-        let changed = || MiningManagerError::LocalSubmissionWithheld(
-            "selected publication changed while preparing a template".into(),
-        );
         if let (Some(turn), Some(owner)) = (&ordinary, &self.consensus_owner) {
             let identity = owner.upgrade().and_then(|live| live.current_identity_v1(consensus)).ok_or_else(changed)?;
             let generation = consensus.palw_producer_read_generation_v1().ok_or_else(changed)?;
@@ -839,6 +867,10 @@ impl MiningManager {
             // virtual state advanced re-reads the live canonical nonces instead of
             // reusing stale candidates. Inclusion only (acceptance is a later block).
             let view = PoolView::capture(consensus);
+            if exec_tx && self.consensus_owner.is_some() && !initial.current(self) {
+                // No recovery or refill may reuse an earlier capacity decision.
+                return Err(changed());
+            }
             let evm_template_data = if exec_tx {
                 // The transaction adapter discards the EVM payload. Avoid
                 // spending bridge retries on either EXEC selection path.
@@ -969,10 +1001,10 @@ impl MiningManager {
                     }
                     // Consensus-generated miner data belongs to this build.
                     // A cache hit may replace the entire coinbase extra data.
-                    let Some(turn) = ordinary else { return Ok(block_template) };
                     if self.consensus_owner.is_some() && (!initial.current(self) || !view.current(self)) {
                         return Err(changed());
                     }
+                    let Some(turn) = ordinary else { return Ok(block_template) };
                     if !view.current(self)
                         || block_template.miner_data != *miner_data
                         || selector_factory.scanned_elected_keys.get()

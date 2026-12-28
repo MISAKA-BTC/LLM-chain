@@ -224,10 +224,6 @@ impl Book {
         if levels.is_empty() {
             return Ok((None, 0));
         }
-        let mut left = rules.max_lots;
-        for &(bids, asks) in levels.values() {
-            left = left.checked_sub(bids).and_then(|n| n.checked_sub(asks)).ok_or(InvalidMarket)?;
-        }
         let c = engine::select_band(market, rules, creator, levels, policy.low, policy.high)?;
         let n = c.m + c.n;
         Ok(((n > 0).then_some(c.tick), n))

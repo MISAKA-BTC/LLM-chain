@@ -142,13 +142,16 @@ fn scan_bound_charges_omitted_rows_and_retransmissions_keep_all_votes() {
 
 #[test]
 fn native_and_retained_readers_agree_on_scan_cost_and_repeated_plans() {
-    struct Native(SchedulePlanBody, u64);
+    struct Native(SchedulePlanBody, u64, stage_capacity::Policy);
     impl ConsensusApi for Native {
         fn palw_schedule_plan_blue_at(&self, _: Hash64, _: Hash64) -> io::Result<Option<u64>> {
             Ok(Some(BLUE))
         }
         fn palw_schedule_plan_acceptance(&self, _: Hash64) -> io::Result<Option<ScheduleAcceptance>> {
             Ok(Some(projection(self.1, &[&self.0, &self.0])))
+        }
+        fn palw_schedule_tb1_capacity(&self) -> Option<&stage_capacity::Policy> {
+            Some(&self.2)
         }
         fn palw_schedule_mass_parameters(&self) -> io::Result<NativeCarriageMassParamsV22> {
             Ok(mass())
@@ -157,9 +160,13 @@ fn native_and_retained_readers_agree_on_scan_cost_and_repeated_plans() {
 
     let (policy, body) = fixture();
     for entries in [4, 5] {
-        let native = Native(body.clone(), entries);
+        let native = Native(body.clone(), entries, stage_capacity::Policy {
+            partition: Resources(policy.schedule_partition.0.map(|n| n + 17)),
+            ..stage_capacity::TESTNET12_INITIAL_POLICY
+        });
         let live = SchedulePlan::read_all(&native, &policy, Hash64::from_u64_word(42));
-        let copy = SchedulePlan::from_projection(projection(entries, &[&body, &body]), &policy, BLUE, mass());
+        let copy = SchedulePlan::from_projection(projection(entries, &[&body, &body]), &policy, BLUE, mass())
+            .and_then(|plans| SchedulePlan::bind_capacity(plans, Some(&native.2)));
         if entries == 5 {
             assert!(live.is_err() && copy.is_err());
         } else {
@@ -167,6 +174,51 @@ fn native_and_retained_readers_agree_on_scan_cost_and_repeated_plans() {
             assert_eq!((a.len(), b.len()), (1, 1));
             assert_eq!(a[0].round(), b[0].round());
             assert_eq!(a[0].votes, b[0].votes);
+            assert_eq!(a[0].tb1_capacity, Some((native.2.id(), Resources([17; 6]))));
+            assert_eq!(a[0].tb1_capacity, b[0].tb1_capacity);
         }
     }
+}
+
+#[test]
+fn schedule_charges_each_adopted_axis_once_across_all_rounds() {
+    let (policy, _) = SchedulePlan::two_publication_plans_for_tests();
+    let bind = |capacity: Option<&stage_capacity::Policy>| {
+        let (_, plans) = SchedulePlan::two_publication_plans_for_tests();
+        SchedulePlan::bind_capacity(plans, capacity)
+    };
+    assert!(bind(None).is_err());
+    let mut adopted = stage_capacity::Policy {
+        partition: policy.schedule_partition,
+        ..stage_capacity::TESTNET12_INITIAL_POLICY
+    };
+    let exact = bind(Some(&adopted)).unwrap();
+    assert_eq!(exact.len(), 2);
+    assert!(exact.iter().all(|p| p.tb1_capacity == Some((adopted.id(), Resources([0; 6])))));
+    for axis in 0..6 {
+        adopted.partition = policy.schedule_partition;
+        adopted.partition.0[axis] -= 1;
+        assert!(bind(Some(&adopted)).is_err(), "missing bound on axis {axis}");
+    }
+}
+
+#[test]
+fn schedule_authority_tracks_signed_policy_even_with_identical_resource_limits() {
+    let (mut policy, body) = fixture();
+    policy.schedule_partition = Resources([1; 6]);
+    let bind = |stage: &stage_capacity::Policy| {
+        // Isolate profile binding from the separate phase and wire checks.
+        let plan = SchedulePlan::from_body(body.clone(), Vec::new(), BLUE, &policy).unwrap();
+        SchedulePlan::bind_capacity(vec![plan], Some(stage)).unwrap().remove(0)
+    };
+    let legacy = stage_capacity::TESTNET12_INITIAL_POLICY;
+    let adopted = stage_capacity::Policy { original_window: true, ..legacy.clone() };
+    let old = bind(&legacy);
+    let next = bind(&adopted);
+    let room = legacy.partition.subtract(policy.schedule_partition).unwrap();
+    assert_eq!(old.tb1_capacity, Some((legacy.id(), room)));
+    assert_eq!(next.tb1_capacity, Some((adopted.id(), room)));
+    assert_ne!(old.tb1_capacity, next.tb1_capacity);
+    assert_eq!(old.round(), next.round());
+    assert!(bind(&stage_capacity::Policy { authenticated_handover: false, ..legacy }).tb1_capacity.is_none());
 }

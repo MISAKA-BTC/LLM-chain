@@ -50,6 +50,12 @@ impl Inner {
         self.block_template.clone()
     }
 
+    fn matches_publication(&self, publication: &Publication) -> bool {
+        self.publication.as_ref().is_some_and(|(owner, generation)| {
+            owner.ptr_eq(&publication.0) && *generation == publication.1
+        })
+    }
+
     fn observe(&mut self, view: &VirtualStateApproxId) {
         if self.publish_for.as_ref().is_some_and(|pending| pending != view) {
             self.publish_for = None;
@@ -86,9 +92,7 @@ pub(crate) struct OrdinaryBuild<'a> {
 impl OrdinaryBuild<'_> {
     pub(crate) fn bind_publication(&self, publication: Publication) {
         let mut inner = self.inner.lock();
-        if !inner.publication.as_ref().is_some_and(|(owner, generation)| {
-            owner.ptr_eq(&publication.0) && *generation == publication.1
-        }) {
+        if !inner.matches_publication(&publication) {
             inner.clear();
             inner.publication = Some(publication);
         }
@@ -138,6 +142,32 @@ impl BlockTemplateCache {
         inner.observe(&view);
         inner.publish_for = Some(view);
         OrdinaryBuild { _turn: turn, inner: &self.inner }
+    }
+
+    // Called inside the current-instance pin. Never wait for either lane,
+    // consult consensus or drop the last template owner under that guard.
+    // The caller releases the temporary Arc before selecting any EXEC rows.
+    pub(crate) fn try_current_exec(
+        &self,
+        view: VirtualStateApproxId,
+        deadline: Option<std::time::Instant>,
+        publication: Publication,
+    ) -> Option<(MutexGuard<'_, ()>, Option<Arc<BlockTemplate>>)> {
+        let turn = self.exec_turn.try_lock()?;
+        let mut inner = self.inner.try_lock()?;
+        if deadline.is_some_and(|end| std::time::Instant::now() >= end) {
+            return None;
+        }
+        let previous = inner.block_template.clone();
+        if !inner.matches_publication(&publication) {
+            // Even an unchanged approximate key can belong to a different
+            // DB or generation. Disarm a delayed ordinary writer as well.
+            inner.publish_for = None;
+            inner.clear();
+        } else {
+            inner.observe(&view);
+        }
+        Some((turn, previous))
     }
 
     // No backlog of expired rounds. A live ordinary template keeps its own
@@ -208,6 +238,52 @@ mod owner_lifetime_tests {
         assert!(turn(&next, 5).get_immutable_cached_template().is_none());
         drop(turn(&next, 5).set_immutable_cached_template(template()));
         assert!(turn(&next, 6).get_immutable_cached_template().is_none());
+    }
+
+    #[test]
+    fn exec_releases_only_displaced_reservations_even_when_the_approximate_view_matches() {
+        use kaspa_consensus_core::api::ConsensusApi;
+        struct Instance;
+        impl ConsensusApi for Instance {}
+        let first: Arc<dyn ConsensusApi> = Arc::new(Instance);
+        let next: Arc<dyn ConsensusApi> = Arc::new(Instance);
+        let id = || template().to_virtual_state_approx_id();
+        for (owner, generation) in [(&first, 6), (&next, 5)] {
+            let cache = BlockTemplateCache::new(Some(u64::MAX));
+            let ordinary = cache.lock(id());
+            ordinary.bind_publication((Arc::downgrade(&first), 5));
+            let retained = ordinary.set_immutable_cached_template(template());
+            let weak = Arc::downgrade(&retained);
+            drop(retained);
+            drop(cache.try_current_exec(id(), None, (Arc::downgrade(&first), 5)).unwrap());
+            assert_eq!(weak.strong_count(), 1, "live ordinary allocation disappeared");
+            let (_turn, previous) = cache.try_current_exec(id(), None, (Arc::downgrade(owner), generation)).unwrap();
+            assert!(cache.lock(id()).get_immutable_cached_template().is_none());
+            assert_eq!(weak.strong_count(), 1, "last owner must be released outside the instance pin");
+            drop(previous);
+            assert!(weak.upgrade().is_none());
+        }
+    }
+
+    #[test]
+    fn exec_disarms_displaced_writer_but_busy_and_expired_turns_change_nothing() {
+        use kaspa_consensus_core::api::ConsensusApi;
+        struct Instance;
+        impl ConsensusApi for Instance {}
+        let owner: Arc<dyn ConsensusApi> = Arc::new(Instance);
+        let cache = BlockTemplateCache::new(Some(u64::MAX));
+        let id = || template().to_virtual_state_approx_id();
+        let ordinary = cache.lock(id());
+        ordinary.bind_publication((Arc::downgrade(&owner), 2));
+        let locked = cache.inner.lock();
+        assert!(cache.try_current_exec(id(), None, (Arc::downgrade(&owner), 3)).is_none());
+        drop(locked);
+        assert!(cache.try_current_exec(id(), Some(std::time::Instant::now()), (Arc::downgrade(&owner), 3)).is_none());
+        assert_eq!(Arc::strong_count(&ordinary.set_immutable_cached_template(template())), 2);
+        let old = cache.lock(id());
+        drop(cache.try_current_exec(id(), None, (Arc::downgrade(&owner), 3)).unwrap());
+        assert_eq!(Arc::strong_count(&old.set_immutable_cached_template(template())), 1);
+        assert!(cache.lock(id()).get_immutable_cached_template().is_none());
     }
 
     #[test]

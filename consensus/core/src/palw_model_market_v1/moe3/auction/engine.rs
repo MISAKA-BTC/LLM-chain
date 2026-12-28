@@ -95,6 +95,15 @@ pub(super) fn select_band(
         || levels.last_key_value().is_some_and(|(&tick,_)|tick > high) {
         return Err(OutsideQuote);
     }
+    // Read each occupied price once to initialise demand and check the
+    // shared bid/ask volume bound. The subsequent sweep only subtracts
+    // those bids and adds those asks, so neither accumulator can wrap.
+    let mut d = 0u64;
+    let mut remaining = rules.max_lots;
+    for &(buy, sell) in levels.values() {
+        remaining = remaining.checked_sub(buy).and_then(|n| n.checked_sub(sell)).ok_or(InvalidMarket)?;
+        d += buy;
+    }
     let lot = rules.lot_atoms;
     let xl = wide(market.effective_reserve()?, lot);
     let u = market.inventory;
@@ -136,7 +145,6 @@ pub(super) fn select_band(
         }
         Ok(())
     };
-    let mut d = levels.values().map(|l| l.0).sum::<u64>();
     let mut s = 0;
     let mut lo = low;
     for (&tick, &(buy, sell)) in levels {
@@ -199,6 +207,19 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn cumulative_prices_check_both_sides_before_the_first_quote() {
+        let rules = Rules { lot_atoms: 2, max_tick: 17, max_orders: 4, max_lots: 12 };
+        let market = MarketAmounts {
+            real_cash: 7000, virtual_cash: 0, seed_floor: 0, inventory: 13, holders: 200, issued: 213, retired: 0,
+        };
+        let sweep = |a, b| select(market, rules, Creator::Genesis, &BTreeMap::from([(2, a), (16, b)]));
+        assert!(sweep((0, 5), (7, 0)).is_ok());
+        assert!(matches!(sweep((0, 6), (7, 0)), Err(InvalidMarket)));
+        assert!(matches!(sweep((1, 0), (u64::MAX, 0)), Err(InvalidMarket)));
+        assert!(matches!(sweep((0, u64::MAX), (0, 1)), Err(InvalidMarket)));
+    }
+
     #[test]
     fn interior_pool_plateaus_and_ties() {
         let rules = Rules { lot_atoms: 2, max_tick: 17, max_orders: 4, max_lots: 128 };

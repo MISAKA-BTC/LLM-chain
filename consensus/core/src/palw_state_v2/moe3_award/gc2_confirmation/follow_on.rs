@@ -21,12 +21,12 @@ impl FollowOnEstimate {
 
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Gap {
+pub(super) struct Gap {
     depth: u32,
     work_le_hex: Hash64,
 }
 
-struct Projection {
+pub(super) struct Projection {
     own: Hash64,
     capacity: usize,
     required_depth: u32,
@@ -37,7 +37,27 @@ struct Projection {
 }
 
 impl Projection {
-    fn add(&mut self, work: Hash64, attempt: Hash64, anchor: Hash64, weight: Uint512) -> io::Result<()> {
+    pub(super) fn for_request(request: &super::Gc2ConfirmationRequestV1<'_>) -> Self {
+        Self {
+            own: request.source.subject.work_key,
+            capacity: request.capacity,
+            required_depth: request.manifest.confirmation_depth,
+            required_work: Uint512::from_le_bytes(request.manifest.confirmation_work_le),
+            works: BTreeSet::new(),
+            attempts: BTreeSet::new(),
+            rows: Vec::new(),
+        }
+    }
+
+    pub(super) fn snapshot(&mut self) -> (Gap, usize) {
+        (self.gap(), self.rows.len())
+    }
+
+    pub(super) fn finish(mut self, retained_gap: Gap, retained: usize) -> FollowOnEstimate {
+        FollowOnEstimate { retained_gap, projected_jobs: self.rows.len() - retained, projected_gap: self.gap() }
+    }
+
+    pub(super) fn add(&mut self, work: Hash64, attempt: Hash64, anchor: Hash64, weight: Uint512) -> io::Result<()> {
         if work == self.own || weight == Uint512::ZERO || self.works.contains(&work) || self.attempts.contains(&attempt) {
             return Err(invalid("invalid or repeated follow-on Work/Attempt"));
         }
@@ -134,8 +154,7 @@ impl PalwChainStateV2 {
             }
             projection.add(work, cert.attempt, cert.execution_anchor, Uint512::from_le_bytes(cert.weight_le))?;
         }
-        let retained_gap = projection.gap();
-        let retained = projection.rows.len();
+        let (retained_gap, retained) = projection.snapshot();
         for &prior in pending {
             if self.moe3_follow_on_resolved(prior)? {
                 continue;
@@ -153,7 +172,7 @@ impl PalwChainStateV2 {
                 .map_err(|_| invalid("ineligible follow-on Ticket"))?;
             projection.add(job.subject.work_key, job.subject.attempt, job.work.execution_anchor, weight)?;
         }
-        Ok(Some(FollowOnEstimate { retained_gap, projected_jobs: projection.rows.len() - retained, projected_gap: projection.gap() }))
+        Ok(Some(projection.finish(retained_gap, retained)))
     }
 }
 
@@ -194,6 +213,27 @@ mod tests {
         let estimate = FollowOnEstimate { retained_gap, projected_gap: p.gap(), projected_jobs: 3 };
         assert!(estimate.wait_for_work());
         assert_eq!(estimate.retained_gap.depth, 1);
+    }
+
+    #[test]
+    fn in_flight_jobs_change_only_the_purchase_projection_and_must_be_reobserved() {
+        for (anchor, enough) in [(42, false), (43, true)] {
+            let mut p = projection();
+            p.add(h(2), h(12), h(42), Uint512::from(6u64)).unwrap();
+            let (gap, count) = p.snapshot();
+            p.add(h(3), h(13), h(anchor), Uint512::from(4u64)).unwrap();
+            let estimate = p.finish(gap, count);
+            assert_eq!(estimate.projected_jobs, 1);
+            assert_eq!(estimate.retained_gap.depth, 1);
+            assert_eq!(estimate.retained_gap.work_le_hex, Hash64::from_bytes(Uint512::from(4u64).to_le_bytes()));
+            assert_eq!(estimate.wait_for_work(), enough);
+        }
+        let mut restored = projection();
+        restored.add(h(2), h(12), h(42), Uint512::from(6u64)).unwrap();
+        let (gap, count) = restored.snapshot();
+        let estimate = restored.finish(gap, count);
+        assert_eq!(estimate.projected_jobs, 0);
+        assert!(!estimate.wait_for_work());
     }
 
     #[test]

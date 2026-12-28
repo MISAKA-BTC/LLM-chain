@@ -59,6 +59,9 @@ impl Releases {
             return Ok(());
         };
         let row: Pending = record(Some(raw))?;
+        if row.0.2 == venue::CONTINUOUS {
+            venue::check_replayed_expiry(child, point, order, row, new.is_none())?;
+        }
         if new.is_some() {
             // A resting maker may be partially filled more than once.
             let next: Pending = record(new)?;

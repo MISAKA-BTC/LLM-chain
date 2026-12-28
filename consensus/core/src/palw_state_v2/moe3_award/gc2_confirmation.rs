@@ -20,6 +20,8 @@ use super::gc2_discovery::Gc2Search;
 pub use super::gc2_discovery::Gc2Search as Gc2ConfirmationSearchV1;
 mod minimal_source;
 mod follow_on;
+mod follow_on_monitor;
+pub use follow_on_monitor::MinimalSourceWatchV1;
 pub use follow_on::FollowOnEstimate;
 pub use minimal_source::{MinimalRewardSourceProofV1, MinimalSourceConfirmationV1,
     prepare_minimal_source_confirmation_v1, validate_minimal_source_activation_v1};

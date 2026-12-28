@@ -601,6 +601,12 @@ impl PalwRoundProducerService {
             self.mining_manager.clone().get_block_template(session, data).await.map(|template| (template, false))
         };
         if let Some(reason) = interrupted() { return Ok(Production::InterruptedUnsigned(reason)); }
+        // A temporarily busy cache or missing capacity snapshot does
+        // not close an otherwise live unsigned slot. Share the original
+        // single view retry, deadline and attempt cap with permit reads.
+        if deadline.is_some() && built.as_ref().is_err_and(kaspa_mining::manager::exec_template_wait) {
+            return Ok(Production::InterruptedUnsigned(Interrupted::Unavailable));
+        }
         let (mut template, refill_deferred) = built.map_err(|e| {
             if deadline.is_some_and(|end| std::time::Instant::now() >= end) {
                 format!("{ROUND_PAST_THE_CLOCK_FLOOR}: expired building template: {e}")
