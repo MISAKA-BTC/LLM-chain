@@ -61,13 +61,13 @@ pub(super) fn source_hint(api: &dyn ConsensusApi, params: &Params, tip: Hash64, 
     })
 }
 
-pub(super) fn observe(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, include_refund: bool, target: bool) -> io::Result<(Snapshot, Value)> {
+pub(super) fn observe(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, view: &str) -> io::Result<(Snapshot, Value)> {
     let publication @ (generation, selected, confirmed) = api.palw_order_publication_v1()?;
     check_generation(generation, api.palw_producer_read_generation_v1())?;
     if selected != q.tip || !api.palw_gc2_checked_ancestor_v1(confirmed, q.tip)? {
         return Err(pending("selected POSITION publication changed"));
     }
-    let result = read(api, params, q, epoch, generation, include_refund, target);
+    let result = read(api, params, q, epoch, generation, view);
     super::check_point(q.tip, api.get_checked_sink_v1().map_err(other)?, epoch, super::import_epoch(api)?)?;
     if api.palw_order_publication_v1()? != publication {
         return Err(pending("market publication changed"));
@@ -76,7 +76,9 @@ pub(super) fn observe(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: 
     result
 }
 
-fn read(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, generation: u64, include_refund: bool, target: bool) -> io::Result<(Snapshot, Value)> {
+fn read(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, generation: u64, view: &str) -> io::Result<(Snapshot, Value)> {
+    use kaspa_rpc_core::market_action::{REFUND_WRITERS_VIEW, TARGET_VIEW};
+    let target = matches!(view, TARGET_VIEW | REFUND_WRITERS_VIEW);
     let a = api.get_header(q.accepting).map_err(other)?;
     let child = api.get_header(q.child).map_err(other)?;
     let daa = a.daa_score;
@@ -118,8 +120,13 @@ fn read(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, generatio
             if state.gc2_consensus_fault_receipt(profile.id())?.is_some() {
                 return Err(bad("market history safety stop"));
             }
-            Ok((Accounts::selected(state, q.signer, order)?, AssetRows::read_with_writers(state, book, q.signer, order, &candidates, &foreign)?,
-                if include_refund { refund::Rows::read(state, q.transaction, order)? } else { None }))
+            let mut rows = AssetRows::read_with_writers(state, book, q.signer, order, &candidates, &foreign)?;
+            let refund = match view {
+                REFUND_WRITERS_VIEW => rows.read_refunds(state, q.transaction)?,
+                TARGET_VIEW | refund::VIEW => refund::Rows::read(state, q.transaction, order)?,
+                _ => None,
+            };
+            Ok((Accounts::selected(state, q.signer, order)?, rows, refund))
         })
     };
     let (before, first, prior_refund) = at(q.parent)?;

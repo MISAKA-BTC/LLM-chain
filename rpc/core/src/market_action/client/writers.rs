@@ -5,11 +5,17 @@ use super::*;
 use crate::market_action::{
     effect::{
         self,
-        order_trace::{Trace, consumed},
+        order_trace::{Trace, consumed, excluding},
     },
     sources,
 };
 use std::collections::{BTreeMap, BTreeSet};
+
+pub(super) const REFUND_WRITERS_FORMAT: &str = "moe3-action-checkpoint-v5";
+
+pub(super) fn has_exclusions(rows: &Value) -> bool {
+    rows.as_array().is_some_and(|rows| rows.iter().any(|r| r.get("refundRecord").is_some()))
+}
 
 pub(super) const TARGET_FORMAT: &str = "moe3-action-checkpoint-v4";
 pub(super) fn partial(rows: &Value) -> bool {
@@ -45,7 +51,13 @@ impl ActionCheckpoint {
     }
 
     pub(super) fn with_ordered_rows(mut self, rows: &Value) -> io::Result<String> {
-        self.record.kind = if partial(rows) { TARGET_FORMAT } else { ORDERED_FORMAT }.into();
+        self.record.kind = if has_exclusions(rows) {
+            REFUND_WRITERS_FORMAT
+        } else if partial(rows) {
+            TARGET_FORMAT
+        } else {
+            ORDERED_FORMAT
+        }.into();
         let (digest, applied) = self.review_rows(rows)?;
         if applied && self.record.funded_refund.is_some() {
             return Err(InvalidInput.into());
@@ -72,17 +84,21 @@ impl ActionCheckpoint {
         let mut required = BTreeMap::new();
         let mut markers = BTreeMap::new();
         let mut serials = Vec::with_capacity(raw.len());
+        let mut refunds = BTreeMap::new();
+        let enhanced = self.record.kind == REFUND_WRITERS_FORMAT;
         let mut prior = None;
         let mut target = None;
         let mut unknown = BTreeSet::new();
         for value in raw {
             let mut body = value.clone();
-            let marker = body.as_object_mut().ok_or(InvalidInput)?.remove("orderRecord");
+            let object = body.as_object_mut().ok_or(InvalidInput)?;
+            let marker = object.remove("orderRecord");
+            let refund_marker = object.remove("refundRecord");
             // Preserve the exact v2 serialization of fully resolved writers.
             // v4 binds the unknown IDs separately under a distinct domain.
             let undecided = body.get("applied") == Some(&Value::Null);
             if undecided {
-                if self.record.kind != TARGET_FORMAT || marker.is_some() {
+                if (!enhanced && self.record.kind != TARGET_FORMAT) || marker.is_some() || refund_marker.is_some() {
                     return Err(InvalidInput.into());
                 }
                 body["applied"] = json!(false);
@@ -97,6 +113,29 @@ impl ActionCheckpoint {
             let n = w.nonce.parse::<u64>().map_err(|_| InvalidInput)?;
             let location = (!w.priority_cancel, w.rank, w.source_index);
             serials.push((w.transaction, n));
+            if let Some(record) = refund_marker {
+                let number = |name: &str| record[name].as_str().and_then(|s| s.parse::<u64>().ok()).ok_or(InvalidInput);
+                let lots = number("lots")?;
+                let tick = u32::try_from(number("tick")?).map_err(|_| InvalidInput)?;
+                let amount = number("sompi")?;
+                let stage = record["stage"].as_str().ok_or(InvalidInput)?;
+                if !enhanced || marker.is_some() || w.applied || w.priority_cancel
+                    || !matches!(stage, "deferred" | "coinbaseQueue")
+                    || amount == 0 || lots.checked_mul(100).and_then(|v| v.checked_mul(u64::from(tick))) != Some(amount)
+                    || record != json!({"lots":lots.to_string(),"tick":tick.to_string(),"sompi":amount.to_string(),"stage":stage})
+                {
+                    return Err(InvalidInput.into());
+                }
+                if w.transaction == q.transaction {
+                    // parse() separately validates the full receipt against
+                    // this signed bid, its recipient, payout key and root.
+                    let due = self.record.funded_refund.as_ref().ok_or(InvalidInput)?;
+                    if ["stage", "lots", "tick", "sompi"].iter().any(|&k| due[k] != record[k]) {
+                        return Err(InvalidInput.into());
+                    }
+                }
+                refunds.insert(w.transaction, (stage.to_owned(), lots, tick, amount));
+            }
             if let Some(record) = marker {
                 let kind = record["kind"].as_str().ok_or(InvalidInput)?;
                 let key = id(&record["orderId"])?;
@@ -151,8 +190,19 @@ impl ActionCheckpoint {
             prior = Some(location);
             ordered.push(w);
         }
-        let trace = consumed(&serials, first, end, &required).ok_or(InvalidInput)?;
-        if self.record.kind == TARGET_FORMAT {
+        let trace = if enhanced {
+            excluding(&serials, first, end, &required, &refunds.keys().copied().collect())
+        } else {
+            consumed(&serials, first, end, &required)
+        }.ok_or(InvalidInput)?;
+        if enhanced && unknown.is_empty() {
+            let Trace::Unique(winners) = trace else { return Err(InvalidInput.into()) };
+            if ordered.iter().any(|row| row.applied != winners.contains(&row.transaction)) {
+                return Err(InvalidInput.into());
+            }
+            return refund_digest(ordered, unknown, markers, refunds, target);
+        }
+        if enhanced || self.record.kind == TARGET_FORMAT {
             let Trace::Ambiguous(status) = trace else { return Err(InvalidInput.into()) };
             let nonce = terms(self.order.side).ok_or(InvalidInput)?.1;
             let movement = matches!(self.order.side, Side::Transfer { .. } | Side::TransferFrom { .. } | Side::Approve { .. });
@@ -163,6 +213,9 @@ impl ActionCheckpoint {
                 })
             {
                 return Err(InvalidInput.into());
+            }
+            if enhanced {
+                return refund_digest(ordered, unknown, markers, refunds, target);
             }
             let bytes = borsh::to_vec(&(ordered, unknown, markers))?;
             return Ok((kaspa_hashes::blake2b_512_keyed(b"MISAKA/wallet/ordered-writers/v4", &bytes), target.ok_or(InvalidInput)?));
@@ -184,7 +237,7 @@ impl ActionCheckpoint {
     }
 
     pub(super) fn reopen_answer(&self, q: Query, snapshot: Snapshot, answer: &Value) -> RpcResult<Value> {
-        if self.record.kind == TARGET_FORMAT {
+        if matches!(self.record.kind.as_str(), TARGET_FORMAT | REFUND_WRITERS_FORMAT) {
             let mut doc = self.reopen_ordered(q, snapshot, answer)?;
             match &self.record.funded_refund {
                 Some(due) => {
@@ -196,7 +249,7 @@ impl ActionCheckpoint {
                 None if answer.get("fundedRefund") != Some(&Value::Null) => return Err(corrupt()),
                 None => {}
             }
-            doc["kind"] = json!(TARGET_VIEW);
+            doc["kind"] = json!(if self.record.kind == REFUND_WRITERS_FORMAT { REFUND_WRITERS_VIEW } else { TARGET_VIEW });
             return Ok(doc);
         }
         if let Some(refund_row) = &self.record.funded_refund {
@@ -249,4 +302,17 @@ impl ActionCheckpoint {
         doc["nonceConsumedByOriginal"] = json!(applied);
         Ok(doc)
     }
+}
+
+// Bind rejection evidence separately. Previous digest domains and the
+// meaning of a missing order row in a legacy answer remain unchanged.
+fn refund_digest(
+    ordered: Vec<Writer>,
+    undecided: BTreeSet<Hash64>,
+    positive: BTreeMap<Hash64, (String, Hash64)>,
+    refunds: BTreeMap<Hash64, (String, u64, u32, u64)>,
+    target: Option<bool>,
+) -> io::Result<(Hash64, bool)> {
+    let bytes = borsh::to_vec(&(ordered, undecided, positive, refunds))?;
+    Ok((kaspa_hashes::blake2b_512_keyed(b"MISAKA/wallet/ordered-writers/v5", &bytes), target.ok_or(InvalidInput)?))
 }

@@ -282,7 +282,7 @@ impl ActionCheckpoint {
         let rows = &effect["nonceUse"]["orderedWriters"];
         // An effect that depends on a partial sequence must never be
         // re-opened through the legacy view without its writer digest.
-        if writers::partial(rows) {
+        if writers::partial(rows) || writers::has_exclusions(rows) {
             pin.record.funded_refund = effect.get("fundedRefund").filter(|v| !v.is_null()).cloned();
             return pin.with_ordered_rows(rows).map(Some);
         }
@@ -302,7 +302,7 @@ impl ActionCheckpoint {
             }
         };
         let mut pin = Self::parse(&raw, params.net, tx.id())?;
-        if pin.record.kind != writers::TARGET_FORMAT {
+        if !matches!(pin.record.kind.as_str(), writers::TARGET_FORMAT | writers::REFUND_WRITERS_FORMAT) {
             pin.record.kind = refund::FORMAT.into();
         }
         pin.record.funded_refund = Some(doc.clone());
@@ -331,7 +331,7 @@ impl ActionCheckpoint {
         let delegated = matches!(order.side, Side::TransferFrom { owner,.. } if owner != original.signer);
         let recipient = matches!(order.side, Side::Transfer { .. } | Side::TransferFrom { .. });
         if !matches!((record.kind.as_str(), record.ordered_digest, record.funded_refund.is_some()),
-            (FORMAT, None, false) | (writers::ORDERED_FORMAT, Some(_), false) | (refund::FORMAT, _, true) | (writers::TARGET_FORMAT, Some(_), _))
+            (FORMAT, None, false) | (writers::ORDERED_FORMAT, Some(_), false) | (refund::FORMAT, _, true) | (writers::TARGET_FORMAT | writers::REFUND_WRITERS_FORMAT, Some(_), _))
             || record.ordered_digest == Some(Hash64::default())
             || record.network != network
             || original.transaction != transaction
@@ -553,10 +553,10 @@ fn decode_snapshot(key: &str, view: &str, raw: &str) -> RpcResult<(Snapshot,Valu
         return Err(corrupt());
     }
     let Unique(mut doc) = serde_json::from_str(raw).map_err(|_| corrupt())?;
-    let refund_row = if view == refund::VIEW || view == TARGET_VIEW {
+    let refund_row = if view == refund::VIEW || view == TARGET_VIEW || view == REFUND_WRITERS_VIEW {
         Some(doc.as_object_mut().and_then(|m|m.remove("fundedRefund")).ok_or_else(corrupt)?)
     } else { None };
-    let rows = if view == ORDERED_VIEW || view == refund::VIEW || view == TARGET_VIEW {
+    let rows = if view == ORDERED_VIEW || view == refund::VIEW || view == TARGET_VIEW || view == REFUND_WRITERS_VIEW {
         Some(doc.as_object_mut().and_then(|m| m.remove("orderedWriters")).ok_or_else(corrupt)?)
     } else { None };
     let answer: Answer = serde_json::from_value(doc).map_err(|_| corrupt())?;
@@ -633,7 +633,8 @@ fn same_snapshot(first: &(Snapshot, Value), last: &(Snapshot, Value), epoch: u64
 /// ordering. A failure never advances the cursor or retains a displayed delta.
 pub async fn read_action(client: &(impl RpcApi + ?Sized), pin: &ActionCheckpoint) -> RpcResult<Value> {
     let tip = client.get_sink().await?.sink;
-    let view = if pin.record.kind == writers::TARGET_FORMAT { TARGET_VIEW }
+    let view = if pin.record.kind == writers::REFUND_WRITERS_FORMAT { REFUND_WRITERS_VIEW }
+        else if pin.record.kind == writers::TARGET_FORMAT { TARGET_VIEW }
         else if pin.record.funded_refund.is_some() { refund::VIEW }
         else if pin.record.ordered_digest.is_some() { ORDERED_VIEW } else { VIEW };
     let (genesis, params, schedule) = pin.identity();
@@ -951,8 +952,61 @@ mod tests {
             *wrong.pointer_mut(path).unwrap()=value;
             assert!(pin.reopen_answer(q,cut,&wrong).is_err());
         }
+        // A refund for the target itself can disambiguate it without
+        // identifying the writers of the next nonce.
+        let mut excluded = rows.clone();
+        excluded[1].as_object_mut().unwrap().remove("orderRecord");
+        excluded[0]["refundRecord"] = json!({"stage":"coinbaseQueue","lots":"5","tick":"20","sompi":"10000"});
+        let mut draft = parse(&record).unwrap();
+        assert!(parse(&record).unwrap().with_ordered_rows(&excluded).is_err());
+        draft.record.funded_refund = Some(due.clone());
+        let raw = draft.with_ordered_rows(&excluded).unwrap();
+        let recovered = ActionCheckpoint::parse(&raw, record.network, q.transaction).unwrap();
+        let mut latest = json!({"orderedWriters":excluded,"fundedRefund":due,"assetEffect":null});
+        let doc = recovered.reopen_answer(q, cut, &latest).unwrap();
+        assert_eq!(doc["nonceConsumedByOriginal"], false);
+        assert_eq!(doc["fundedRefund"], due);
+        assert!(doc["orderedWriters"][2]["applied"].is_null());
+        latest["orderedWriters"][0]["refundRecord"]["stage"] = json!("deferred");
+        assert!(recovered.reopen_answer(q, cut, &latest).is_err());
         rows[2].as_object_mut().unwrap().remove("applied");
         assert!(parse(&record).unwrap().with_ordered_rows(&rows).is_err());
+    }
+
+    #[test]
+    fn funded_writer_pin_requires_the_same_refund_and_surviving_movement_after_restart() {
+        let (record, snapshot) = fixture();
+        let marker = json!({"lots":"5","tick":"20","sompi":"10000","stage":"deferred"});
+        let rows = json!([
+            {"transaction":h(8),"source":h(5),"sourceIndex":1,"rank":0,"priorityCancel":false,"nonce":"7","applied":true},
+            {"transaction":h(20),"source":h(5),"sourceIndex":2,"rank":0,"priorityCancel":false,"nonce":"7","applied":false,
+                "refundRecord":marker}
+        ]);
+        let raw = parse(&record).unwrap().with_ordered_rows(&rows).unwrap();
+        let pin = ActionCheckpoint::parse(&raw, record.network, h(8)).unwrap();
+        assert_eq!(pin.record.kind, writers::REFUND_WRITERS_FORMAT);
+        let wire = json!({"kind":REFUND_WRITERS_VIEW,"key":record.query,"observation":snapshot.encode().unwrap(),
+            "assetEffect":record.asset_effect,"orderedWriters":rows,"fundedRefund":null}).to_string();
+        assert!(decode_snapshot(&record.query, TARGET_VIEW, &wire).is_err());
+        let (cut, answer) = decode_snapshot(&record.query, REFUND_WRITERS_VIEW, &wire).unwrap();
+        let doc = pin.reopen_answer(pin.original, cut, &answer).unwrap();
+        assert_eq!(doc["kind"], REFUND_WRITERS_VIEW);
+        assert_eq!(doc["nonceConsumedByOriginal"], true);
+        assert_eq!(doc["assetEffect"], record.asset_effect);
+        assert!(doc["fundedRefund"].is_null());
+        for (path, value) in [("/orderedWriters/1/refundRecord/stage",json!("coinbaseQueue")),
+            ("/orderedWriters/1/refundRecord/lots",json!("05")), ("/orderedWriters/1/refundRecord/sompi",json!("10001")),
+            ("/orderedWriters/1/refundRecord",Value::Null), ("/orderedWriters/1/transaction",json!(h(23))),
+            ("/orderedWriters/1/applied",json!(true)), ("/orderedWriters/0/applied",json!(false)),
+            ("/fundedRefund",marker), ("/assetEffect",Value::Null)]
+        {
+            let mut wrong = answer.clone();
+            *wrong.pointer_mut(path).unwrap() = value;
+            assert!(pin.reopen_answer(pin.original, cut, &wrong).is_err(), "{path}");
+        }
+        let mut reduced = answer;
+        reduced["orderedWriters"][1].as_object_mut().unwrap().remove("refundRecord");
+        assert!(pin.reopen_answer(pin.original, cut, &reduced).is_err());
     }
 
     #[test]

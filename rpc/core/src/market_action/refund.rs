@@ -2,6 +2,7 @@
 //! an order. Read its exact funded refund in the selected post-state.
 //! This is historical queue evidence, never delivery or a spendable UTXO.
 use super::*;
+use std::collections::BTreeMap;
 use kaspa_consensus_core::palw_state_v2::{PALW_V2_MAX_PENDING_PAYOUTS, PalwPayoutV2, palw_model_refund_payout_key_v1};
 use serde_json::{Value, json};
 
@@ -25,12 +26,13 @@ enum Queue {
     Deferred(u64, PalwPayoutV2),
 }
 
-fn locate<'a>(
-    transaction: Hash64,
-    pending: Option<PalwPayoutV2>,
+// Recover every requested bid in a single bounded pass over the deferred
+// journal. Never allocate according to a count supplied by a remote reader.
+fn locate_many<'a>(
+    pending: impl Iterator<Item = (Hash64, Option<PalwPayoutV2>)>,
     count: Option<&[u8]>,
     rows: impl Iterator<Item = (&'a [u8], &'a [u8])>,
-) -> io::Result<Queue> {
+) -> io::Result<BTreeMap<Hash64, Queue>> {
     let expected = match count {
         Some(raw) => {
             let n = borsh::from_slice::<u32>(raw)? as usize;
@@ -41,7 +43,12 @@ fn locate<'a>(
         }
         None => 0,
     };
-    let mut found = pending.map_or(Queue::Absent, Queue::Coinbase);
+    let mut found = BTreeMap::new();
+    for (id, row) in pending {
+        if found.len() >= effect::MAX_TRANSFERS || found.insert(id, row.map_or(Queue::Absent, Queue::Coinbase)).is_some() {
+            return Err(InvalidInput.into());
+        }
+    }
     let mut seen = 0;
     for (key, value) in rows {
         let suffix = key.strip_prefix(PREFIX).ok_or(InvalidInput)?;
@@ -49,14 +56,13 @@ fn locate<'a>(
             return Err(InvalidInput.into());
         }
         seen += 1;
-        if &suffix[8..] != transaction.as_byte_slice() {
-            continue;
-        }
-        if found != Queue::Absent {
+        let id = Hash64::from_bytes(suffix[8..].try_into().map_err(|_| InvalidInput)?);
+        let Some(slot) = found.get_mut(&id) else { continue };
+        if *slot != Queue::Absent {
             return Err(InvalidInput.into());
         }
         let score = u64::from_be_bytes(suffix[..8].try_into().map_err(|_| InvalidInput)?);
-        found = Queue::Deferred(score, borsh::from_slice(value)?);
+        *slot = Queue::Deferred(score, borsh::from_slice(value)?);
     }
     if seen != expected {
         return Err(InvalidInput.into());
@@ -64,11 +70,24 @@ fn locate<'a>(
     Ok(found)
 }
 
+#[cfg(test)]
+fn locate<'a>(
+    transaction: Hash64,
+    pending: Option<PalwPayoutV2>,
+    count: Option<&[u8]>,
+    rows: impl Iterator<Item = (&'a [u8], &'a [u8])>,
+) -> io::Result<Queue> {
+    Ok(locate_many(std::iter::once((transaction, pending)), count, rows)?[&transaction])
+}
+
 fn selected_queue(state: &PalwChainStateV2, transaction: Hash64) -> io::Result<Option<Queue>> {
+    Ok(selected_queues(state, std::iter::once(transaction))?.map(|m| m[&transaction]))
+}
+
+fn selected_queues(state: &PalwChainStateV2, ids: impl Iterator<Item = Hash64>) -> io::Result<Option<BTreeMap<Hash64, Queue>>> {
     let Some(route) = state.kernel_route_state_v1() else { return Ok(None) };
-    let queue = locate(
-        transaction,
-        state.pending_payout(&palw_model_refund_payout_key_v1(&transaction)).copied(),
+    let queue = locate_many(
+        ids.map(|id| (id, state.pending_payout(&palw_model_refund_payout_key_v1(&id)).copied())),
         route.aux.get(&(TABLE, COUNT.to_vec())).map(Vec::as_slice),
         route
             .aux
@@ -79,6 +98,7 @@ fn selected_queue(state: &PalwChainStateV2, transaction: Hash64) -> io::Result<O
     Ok(Some(queue))
 }
 
+#[derive(Clone, Copy)]
 pub struct Rows {
     block: Hash64,
     root: Hash64,
@@ -89,6 +109,46 @@ pub struct Rows {
 }
 
 impl Rows {
+    #[cfg(test)]
+    pub(super) fn fixture(block: Hash64, root: Hash64, transaction: Hash64, order: Order, due: Option<(Hash64, u64)>) -> Self {
+        let queue = due.map_or(Queue::Absent, |(payload, amount)| Queue::Coinbase(PalwPayoutV2 { payload, amount }));
+        Self { block, root, blue: 18, transaction, order, queue }
+    }
+
+    pub(super) fn group(state: &PalwChainStateV2, orders: &BTreeMap<Hash64, Order>) -> io::Result<BTreeMap<Hash64, Self>> {
+        let mut bids = orders.iter().filter_map(|(&id, &order)| bid(order).ok().map(|_| id)).peekable();
+        if bids.peek().is_none() { return Ok(BTreeMap::new()); }
+        let Some(queues) = selected_queues(state, bids)? else { return Ok(BTreeMap::new()) };
+        let point = state.last_point().ok_or(InvalidInput)?;
+        let root = state.state_root();
+        Ok(queues.into_iter().map(|(transaction, queue)| (transaction, Self {
+            block: point.block, root, blue: point.blue_score, transaction, order: orders[&transaction], queue,
+        })).collect())
+    }
+
+    // Both order indexes must separately certify that no placement exists.
+    // A cancelled bid may also release its entire deposit under this key.
+    pub(super) fn exclusion(&self, after: &Self, payer: Hash64, order: Order, id: Hash64, point: effect::AssetPoint) -> Option<Value> {
+        if self.transaction != id || after.transaction != id || self.order != order || after.order != order
+            || self.root != point.before_root || after.root != point.after_root
+            || after.block != point.accepting || self.block == after.block || self.queue != Queue::Absent
+        {
+            return None;
+        }
+        let (stage, row) = match after.queue {
+            Queue::Coinbase(row) => ("coinbaseQueue", row),
+            Queue::Deferred(blue, row) if blue == after.blue => ("deferred", row),
+            _ => return None,
+        };
+        let (lots, tick) = bid(order).ok()?;
+        if row.payload != payer || row.amount == 0 || order.side.deposit()?.0 != row.amount {
+            return None;
+        }
+        // Identity, signer and roots are already bound by the enclosing
+        // ordered writer and the private query. Keep the 64-row page bounded.
+        Some(json!({"stage":stage, "lots":lots.to_string(), "tick":tick.to_string(), "sompi":row.amount.to_string()}))
+    }
+
     pub fn read(state: &PalwChainStateV2, transaction: Hash64, order: Order) -> io::Result<Option<Self>> {
         if !matches!(order.side, Side::Limit { buy: true, .. } | Side::Replace { buy: true, .. }) {
             return Ok(None);
@@ -189,6 +249,12 @@ mod tests {
         let bytes = borsh::to_vec(&value).unwrap();
         let one = 1u32.to_le_bytes();
         let rows = || std::iter::once((key.as_slice(), bytes.as_slice()));
+        let bids = [(h(1), None), (h(2), Some(value)), (h(3), None)];
+        let all = locate_many(bids.into_iter(), Some(&one), rows()).unwrap();
+        assert_eq!(all[&h(1)], Queue::Deferred(19, value));
+        assert_eq!(all[&h(2)], Queue::Coinbase(value));
+        assert_eq!(all[&h(3)], Queue::Absent);
+        assert!(locate_many([(h(1), None), (h(1), None)].into_iter(), Some(&one), rows()).is_err());
         assert_eq!(locate(h(1), None, Some(&one), rows()).unwrap(), Queue::Deferred(19, value));
         assert_eq!(locate(h(1), Some(value), None, std::iter::empty()).unwrap(), Queue::Coinbase(value));
         assert_eq!(locate(h(3), None, Some(&one), rows()).unwrap(), Queue::Absent);

@@ -259,7 +259,7 @@ pub(super) async fn effect(
         Observation::Candidates(candidates, foreign) => (candidates, foreign),
     };
     let profile = node.params.palw_market_book_at(daa);
-    let Ok(before) = AssetRows::read_with_writers(&prior.state, profile, review.payer, order, &candidates, &foreign) else {
+    let Ok(mut before) = AssetRows::read_with_writers(&prior.state, profile, review.payer, order, &candidates, &foreign) else {
         return Ok(unknown("prior-account-unavailable"));
     };
     let before_commitment = prior.committed_root;
@@ -267,7 +267,7 @@ pub(super) async fn effect(
         kaspa_rpc_core::market_action::Accounts::selected(state, review.payer, order).and_then(|row| row.encode()).ok()
     };
     use kaspa_rpc_core::market_action::refund;
-    let prior_refund = refund::Rows::read(&prior.state,tx.id(),order).map_err(error)?;
+    let prior_refund = before.read_refunds(&prior.state, tx.id()).map_err(error)?;
     let first_account = account(&prior.state);
     drop(prior);
     let Ok((post, _)) = crate::paid_submission::selected_carriage(node, child).await else {
@@ -278,7 +278,7 @@ pub(super) async fn effect(
     {
         return Err(error("POSITION committing child does not authenticate this acceptance"));
     }
-    let Ok(after) = AssetRows::read_with_writers(&post.state, profile, review.payer, order, &candidates, &foreign) else {
+    let Ok(mut after) = AssetRows::read_with_writers(&post.state, profile, review.payer, order, &candidates, &foreign) else {
         return Ok(unknown("post-account-unavailable"));
     };
     let point = AssetPoint {
@@ -286,10 +286,10 @@ pub(super) async fn effect(
         source_index: history.source_index.ok_or_else(|| error("missing signed POSITION source index"))?,
         accepting, committed_by: child, before_root: old_root, after_root: post.state_root, daa,
     };
+    let post_refund = after.read_refunds(&post.state, tx.id()).map_err(error)?;
     let Some(mut result) = before.compare_target(after, point) else {
         return Ok(unknown("inconsistent-action-rows"));
     };
-    let post_refund = refund::Rows::read(&post.state,tx.id(),order).map_err(error)?;
     refund::Rows::attach(prior_refund,post_refund,point,review.payer,&mut result).map_err(error)?;
     if result.get("nonceUse").is_some() {
         result["nonceUse"]["source"] = json!(source);

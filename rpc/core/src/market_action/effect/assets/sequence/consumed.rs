@@ -2,7 +2,7 @@
 //! order. Never choose between candidates based on the final wallet delta.
 use super::*;
 
-use crate::market_action::effect::order_trace::{Trace, consumed};
+use crate::market_action::effect::order_trace::{Trace, consumed, excluding};
 
 impl AssetRows {
     /// None means the verified order and serial transitions contradict
@@ -88,6 +88,28 @@ impl AssetRows {
                 }
                 Trace::Ambiguous(_) => consumed(&rows, first, end, &required)?,
             };
+            let mut refunds = BTreeMap::new();
+            if allow_partial && payer == *signer && let Trace::Ambiguous(states) = &resolved {
+                for (&id, applied) in states {
+                    // Explicitly distinguish an authenticated empty index
+                    // from an unavailable row, a close or a self-match.
+                    if applied.is_some() || ![&self.book, &after.book].iter().all(|b|
+                        b.0.get(&id).is_some_and(|r| r["status"] == "not-found"))
+                    {
+                        continue;
+                    }
+                    if let (Some(a), Some(b)) = (self.refunds.get(&id), after.refunds.get(&id))
+                        && let Some(marker) = a.exclusion(b, payer, positions.packets[&id].order, id, point)
+                    {
+                        refunds.insert(id, marker);
+                    }
+                }
+            }
+            let resolved = if refunds.is_empty() {
+                resolved
+            } else {
+                excluding(&rows, first, end, &required, &refunds.keys().copied().collect())?
+            };
             let statuses: BTreeMap<Hash64, Option<bool>> = match resolved {
                 Trace::Unique(ids) if ids.len() == rows.len() => continue,
                 Trace::Unique(ids) => rows.iter().map(|&(id, _)| (id, Some(ids.contains(&id)))).collect(),
@@ -122,6 +144,9 @@ impl AssetRows {
                         "priorityCancel":priority,"applied":statuses[id]});
                     if let Some(record) = markers.get(id) {
                         row["orderRecord"] = record.clone();
+                    }
+                    if let Some(record) = refunds.get(id) {
+                        row["refundRecord"] = record.clone();
                     }
                     all.push(row);
                 }

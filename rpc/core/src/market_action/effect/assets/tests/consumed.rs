@@ -412,3 +412,50 @@ fn competing_payers_match_all_small_credit_and_debit_subsequences() {
         }
     }
 }
+
+
+#[test]
+fn full_funded_refund_excludes_only_the_unplaced_bid_on_checked_roots() {
+    let bid = limit(true, ROUND_BASE, 5);
+    let transfer = order(Side::Transfer { recipient: h(4), atoms: 9, nonce: 5 });
+    let local = BTreeMap::from([(h(7), transfer), (h(12), bid)]);
+    let read = |pre: Option<Value>, post: Option<Value>, due, old_due, root, enhanced| {
+        let mut f = ForeignWriters::default();
+        f.record_position(h(12), bid, Some(h(3)), h(9), 2);
+        f.record_position(h(7), transfer, Some(h(3)), h(9), 4);
+        f.positions.verified = Some(verified(&[6, 9]));
+        let mut a = rows(false, &local, 5, Book::default(), 9, 0, 0);
+        let mut b = rows(true, &local, 6, Book::default(), 0, 9, 0);
+        if let Some(row) = pre { a.book.0.insert(h(12), row); }
+        if let Some(row) = post { b.book.0.insert(h(12), row); }
+        a.refunds.insert(h(12), refund::Rows::fixture(h(6), h(12), h(12), bid, old_due));
+        b.refunds.insert(h(12), refund::Rows::fixture(h(10), root, h(12), bid, due));
+        a.foreign = f.clone();
+        b.foreign = f;
+        if enhanced { a.compare_target(b, point()) } else { a.compare(b, point()) }.unwrap()
+    };
+    let absent = || Some(json!({"status":"not-found"}));
+    let due = Some((h(3), 50_000));
+    let ok = read(absent(), absent(), due, None, h(13), true);
+    assert_eq!(ok["assetEffect"]["effectiveAtoms"], "9");
+    assert_eq!(ok["nonceUse"]["orderedWriters"][0]["refundRecord"]["sompi"], "50000");
+    assert_eq!(ok["nonceUse"]["orderedWriters"][0]["applied"], false);
+    assert_eq!(ok["nonceUse"]["writers"], json!([{"transaction":h(7),"nonce":"5"}]));
+    assert!(ok.get("fundedRefund").is_none());
+    for unknown in [
+        read(absent(), absent(), due, None, h(13), false),
+        read(None, absent(), due, None, h(13), true),
+        read(absent(), None, due, None, h(13), true),
+        read(absent(), Some(json!({"status":"cancelled"})), due, None, h(13), true),
+        read(absent(), Some(json!({"status":"self-match-prevented"})), due, None, h(13), true),
+        read(absent(), absent(), due, None, h(88), true),
+        read(absent(), absent(), due, due, h(13), true),
+        read(absent(), absent(), None, None, h(13), true),
+        read(absent(), absent(), Some((h(4), 50_000)), None, h(13), true),
+        read(absent(), absent(), Some((h(3), 49_999)), None, h(13), true),
+    ] {
+        assert!(unknown["assetEffect"].is_null());
+        assert!(unknown["nonceUse"]["consumed"].is_null());
+        assert!(unknown["nonceUse"].get("orderedWriters").is_none());
+    }
+}
