@@ -2,7 +2,7 @@
 //! projections and the source block before advancing a signed payment.
 use super::{DynRpcApi, Error, GetVirtualChainFromBlockResponse as Ids, Payment, Result, State, TransactionId};
 use kaspa_consensus_core::{block::Block, hashing::tx::hash, header::{GC2_HEADER_VERSION, Header}, palw_tb1::verify_accepted_body};
-use kaspa_rpc_core::{GetVirtualChainFromBlockV2Response as Details, RpcDataVerbosityLevel, RpcOptionalTransactionVerboseData};
+use kaspa_rpc_core::{GetVirtualChainFromBlockV2Response as Details, RpcDataVerbosityLevel, RpcOptionalHeader, RpcOptionalTransactionVerboseData};
 use std::collections::{HashMap, HashSet};
 
 fn mismatch() -> Error {
@@ -34,6 +34,17 @@ async fn check_source(rpc: &DynRpcApi, payment: &Payment, source: TransactionId)
     Ok(())
 }
 
+pub(super) async fn check_anchor(rpc: &DynRpcApi, anchor: TransactionId) -> Result<()> {
+    let raw = rpc.get_block(anchor, false).await.map_err(|e| super::payment_history_failure(e, "originalAnchorMissing"))?;
+    if anchor == TransactionId::default() || raw.header.hash != anchor
+        || Header::try_from(&raw.header).map_err(|_| mismatch())?.hash != anchor
+        || !raw.verbose_data.is_some_and(|v| v.hash == anchor && v.is_chain_block)
+    {
+        return Err(Error::PaymentHistoryUnavailable("originalAnchorMissing"));
+    }
+    Ok(())
+}
+
 async fn parent(rpc: &DynRpcApi, block: TransactionId, selected: bool) -> Result<TransactionId> {
     let raw = rpc.get_block(block, false).await.map_err(|e| super::payment_history_failure(e, "selectedParentMissing"))?;
     let header = Header::try_from(&raw.header).map_err(|_| mismatch())?;
@@ -45,6 +56,16 @@ async fn parent(rpc: &DynRpcApi, block: TransactionId, selected: bool) -> Result
         return Err(Error::PaymentHistoryUnavailable("selectedParentMismatch"));
     }
     Ok(verbose.selected_parent_hash)
+}
+
+fn accepting_header(header: &RpcOptionalHeader, block: TransactionId, previous: TransactionId) -> Result<()> {
+    if header.hash != Some(block) || block == TransactionId::default() || block == previous
+        || header.check_gc2_extension_shape().is_err()
+        || header.gc2_extension.is_some_and(|extension| extension.security_parent != previous)
+    {
+        return Err(Error::PaymentHistoryUnavailable("selectedParentMismatch"));
+    }
+    Ok(())
 }
 
 async fn details(rpc: &DynRpcApi, from: TransactionId) -> Result<Details> {
@@ -62,10 +83,15 @@ impl State {
         {
             return Err(Error::PaymentHistoryUnavailable("selectedPageMismatch"));
         }
-        let mut previous = match ids.removed_chain_block_hashes.last() {
-            Some(last) => parent(rpc, *last, false).await?,
-            None => from,
-        };
+        // Follow each removed block from this cursor. Agreement between
+        // the two projections alone cannot establish a contiguous removal.
+        let mut previous = from;
+        for &removed in &ids.removed_chain_block_hashes {
+            if previous != removed || removed == tip {
+                return Err(Error::PaymentHistoryUnavailable("selectedParentMismatch"));
+            }
+            previous = parent(rpc, removed, false).await?;
+        }
         if ids.added_chain_block_hashes.is_empty() && previous != tip {
             return Err(Error::PaymentHistoryUnavailable("selectedParentMismatch"));
         }
@@ -74,12 +100,13 @@ impl State {
         for (group, detail) in ids.accepted_transaction_ids.iter().zip(page.chain_block_accepted_transactions.iter()) {
             // The first accepted row is the selected parent's coinbase.
             let rows = &detail.accepted_transactions;
-            if detail.chain_block_header.hash != Some(group.accepting_block_hash)
-                || rows.first().and_then(|r| r.verbose_data.as_ref()?.block_hash) != Some(previous)
+            accepting_header(&detail.chain_block_header, group.accepting_block_hash, previous)?;
+            if rows.first().and_then(|r| r.verbose_data.as_ref()?.block_hash) != Some(previous)
                 || rows.len() != group.accepted_transaction_ids.len()
             {
                 return Err(Error::PaymentHistoryUnavailable("selectedPageMismatch"));
             }
+            let mut checked_parent = false;
             for (i, (id, row)) in group.accepted_transaction_ids.iter().zip(rows).enumerate() {
                 let data = row.verbose_data.as_ref().ok_or_else(mismatch)?;
                 if data.transaction_id != Some(*id) {
@@ -88,6 +115,12 @@ impl State {
                 if let Some(payment) = tracked.get(id) {
                     if i == 0 || !checked.insert(*id) {
                         return Err(mismatch());
+                    }
+                    if !checked_parent {
+                        if parent(rpc, group.accepting_block_hash, true).await? != previous {
+                            return Err(Error::PaymentHistoryUnavailable("selectedParentMismatch"));
+                        }
+                        checked_parent = true;
                     }
                     check_source(rpc, payment, origin(payment, data)?).await?;
                 }
@@ -113,8 +146,8 @@ impl State {
             let previous = parent(rpc, block, true).await?;
             let page = details(rpc, previous).await?;
             let first = page.chain_block_accepted_transactions.first().ok_or_else(mismatch)?;
+            accepting_header(&first.chain_block_header, block, previous)?;
             if !page.removed_chain_block_hashes.is_empty() || page.added_chain_block_hashes.first() != Some(&block)
-                || first.chain_block_header.hash != Some(block)
                 || first.accepted_transactions.first().and_then(|r| r.verbose_data.as_ref()?.block_hash) != Some(previous)
             {
                 return Err(mismatch());
@@ -139,6 +172,23 @@ mod tests {
     use super::*;
     use super::super::Phase;
     use kaspa_consensus_core::{subnets::SUBNETWORK_ID_NATIVE, tx::{Transaction, TransactionInput, TransactionOutpoint}};
+
+    #[test]
+    fn payment_history_rejects_a_gc2_gap_even_with_matching_acceptance_ids() -> Result<()> {
+        use kaspa_consensus_core::header::Gc2HeaderExtension;
+        let h = TransactionId::from_u64_word;
+        let mut header = RpcOptionalHeader { hash: Some(h(2)), version: Some(2), ..Default::default() };
+        accepting_header(&header, h(2), h(1))?;
+        header.version = Some(GC2_HEADER_VERSION);
+        assert!(accepting_header(&header, h(2), h(1)).is_err());
+        header.gc2_extension = Some(Gc2HeaderExtension {
+            contract_id: h(3), security_parent: h(1), ordered_acceptance_root: h(4),
+        });
+        accepting_header(&header, h(2), h(1))?;
+        assert!(accepting_header(&header, h(2), h(5)).is_err());
+        assert!(accepting_header(&header, h(6), h(1)).is_err());
+        Ok(())
+    }
 
     #[test]
     fn same_txid_different_signature_or_missing_origin_never_proves_selection() -> Result<()> {

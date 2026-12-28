@@ -2,6 +2,8 @@
 //! acceptance. Neither a vanished input nor a returned input proves the
 //! identity of its spender. Never resubmit an ambiguous payment here.
 mod acceptance;
+mod dispatch;
+pub(crate) use dispatch::Dispatch;
 mod recovery;
 #[cfg(unix)]
 mod reservations;
@@ -40,7 +42,7 @@ const MAX_PAGES: usize = 32;
 
 /// Same URL and tip do not identify a durable publication. Keep this small
 /// enough to retain on an in-memory pending transaction after signing.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Publication {
     pub(super) genesis: TransactionId,
     pub(super) params: kaspa_consensus_core::Hash,
@@ -304,85 +306,90 @@ impl State {
     }
 }
 
+impl State {
+    async fn scan(&mut self, rpc: &DynRpcApi, tip: TransactionId, daa: u64, current: impl Fn() -> Result<()>) -> Result<bool> {
+        let mut seen = HashSet::new();
+        for _ in 0..MAX_PAGES {
+            let from = self.cursor.ok_or(Error::StaleUtxoObservation)?;
+            if from == tip {
+                break;
+            }
+            let page = rpc
+                .get_virtual_chain_from_block(from, true, Some(0))
+                .await
+                .map_err(|e| payment_history_failure(e, "selectedPageMissing"))?;
+            self.verify_page(rpc, from, tip, &page).await?;
+            current()?;
+            self.apply(page, daa, tip, &mut seen).map_err(|_| Error::PaymentHistoryUnavailable("selectedPageMismatch"))?;
+        }
+        Ok(self.cursor == Some(tip))
+    }
+
+    /// Immediate senders, including explicit-UTXO payments, use the same
+    /// paired history reads as the restart path. Only reconcile() advances
+    /// a partial scan or upgrades legacy accepted-ID rows.
+    async fn dispatch_history(
+        &mut self, network: NetworkId, tx: &Transaction, rpc: &Arc<DynRpcApi>, publication: &Publication,
+    ) -> Result<TransactionId> {
+        let current = session_guard(rpc);
+        let view = read_payment_locks(rpc.as_ref()).await?;
+        if self.version < 2 || view.network_id != network {
+            return Err(Error::PaymentHistoryUnavailable("paymentHistorySyncRequired"));
+        }
+        self.check_genesis(publication.genesis)?;
+        #[cfg(unix)]
+        self.verify_reservations(network, publication.genesis)?;
+        view.check(tx.inputs.iter().map(|i| i.previous_outpoint))?;
+        if self.cursor.is_some_and(|cursor| cursor != view.sink) {
+            if !self.scan(rpc.as_ref(), view.sink, view.daa_score, &current).await? {
+                return Err(Error::PaymentHistoryUnavailable("selectedScanIncomplete"));
+            }
+            let after = read_payment_locks(rpc.as_ref()).await?;
+            if !after.same_view(&view) {
+                return Err(Error::StaleUtxoObservation);
+            }
+            after.check(tx.inputs.iter().map(|i| i.previous_outpoint))?;
+        }
+        if let Some(row) = self.rows.iter().find(|row| row.original.id() == tx.id())
+            && row.anchor != view.sink
+        {
+            acceptance::check_anchor(rpc.as_ref(), row.anchor).await?;
+        }
+        publication.recheck(rpc.as_ref()).await?;
+        if rpc.get_sink().await?.sink != view.sink {
+            return Err(Error::StaleUtxoObservation);
+        }
+        current()?;
+        Ok(view.sink)
+    }
+}
+
 pub(crate) async fn held(network: NetworkId) -> Result<HashSet<TransactionOutpoint>> {
     Ok(store::load(network).await?.points().collect())
 }
 
 /// Reserve all inputs atomically across contexts, explicit sweeps and
 /// concurrent clients. Before network I/O commit the ambiguous state too.
-pub(crate) async fn prepare(network: NetworkId, tx: Transaction, rpc: &Arc<DynRpcApi>) -> Result<Publication> {
+pub(crate) async fn prepare(network: NetworkId, tx: Transaction, rpc: &Arc<DynRpcApi>) -> Result<Dispatch> {
     if tx.inputs.iter().any(|input| input.signature_script.is_empty()) {
         return Err(Error::custom("missing payment signature"));
     }
+    let current = session_guard(rpc);
     let publication = Publication::read(rpc.as_ref()).await?;
-    let locks = read_payment_locks(rpc.as_ref()).await?;
-    publication.recheck(rpc.as_ref()).await?;
-    if locks.network_id != network {
-        return Err(Error::StaleUtxoObservation);
-    }
-    locks.check(tx.inputs.iter().map(|input| input.previous_outpoint))?;
     let mut state = store::load(network).await?;
-    state.check_genesis(publication.genesis)?;
-    #[cfg(unix)]
-    state.verify_reservations(network, publication.genesis)?;
-    #[cfg(unix)]
-    let id = tx.id();
-    state.add(tx, locks.sink)?;
+    let sink = state.dispatch_history(network, &tx, rpc, &publication).await?;
+    current()?;
+    state.add(tx.clone(), sink)?;
     state.rows.last_mut().ok_or(Error::StaleUtxoObservation)?.phase = Phase::SignedBound(publication.genesis);
     #[cfg(unix)]
     {
         let hold = state.reserve_last(network, publication.genesis)?;
         store::save_reserved(network, &mut state, hold).await?;
-        state.check_hold(network, publication.genesis, id)?;
     }
     #[cfg(not(unix))]
     store::save(network, &mut state).await?;
-    let row = state.rows.last_mut().ok_or(Error::StaleUtxoObservation)?;
-    row.phase = row.phase.claim_dispatch()?;
-    store::save(network, &mut state).await?;
-    Ok(publication)
-}
-
-/// Only reachable before the submit RPC has ever been invoked. A conflict
-/// with another writer leaves DispatchUnknown intact until reconciliation.
-pub(crate) async fn unsent(network: NetworkId, id: TransactionId) -> Result<()> {
-    let mut state = store::load(network).await?;
-    let row = state.rows.iter_mut().find(|row| row.original.id() == id).ok_or(Error::StaleUtxoObservation)?;
-    if row.selected.is_some() || row.revoked.is_some() {
-        return Err(Error::StaleUtxoObservation);
-    }
-    row.phase = row.phase.after_dispatch(false)?;
-    store::save(network, &mut state).await
-}
-
-pub(crate) async fn finish(network: NetworkId, id: TransactionId, release: bool) -> Result<()> {
-    let mut state = store::load(network).await?;
-    let pos = state.rows.iter().position(|row| row.original.id() == id).ok_or(Error::StaleUtxoObservation)?;
-    let row = &mut state.rows[pos];
-    let received = row.phase.after_dispatch(true)?;
-    #[cfg(unix)]
-    let rejected = if release && state.version == 3 {
-        Some(row.hold(network, row.phase.genesis().ok_or(Error::StaleUtxoObservation)?)?)
-    } else {
-        None
-    };
-    if release {
-        if row.selected.is_some() || row.revoked.is_some() {
-            return Err(Error::StaleUtxoObservation);
-        }
-        state.rows.remove(pos);
-        if state.rows.is_empty() {
-            state.cursor = None;
-        }
-    } else {
-        row.phase = received;
-    }
-    store::save(network, &mut state).await?;
-    #[cfg(unix)]
-    if let Some(hold) = rejected {
-        hold.release_rejected(&misaka_input_reservations::root()?)?;
-    }
-    Ok(())
+    current()?;
+    Dispatch::commit(&mut state, network, &tx, &publication).await
 }
 
 pub(super) async fn reconcile(processor: &UtxoProcessor) -> Result<State> {
@@ -416,21 +423,7 @@ pub(super) async fn reconcile(processor: &UtxoProcessor) -> Result<State> {
         Ok(())
     };
     current()?;
-    let mut seen = HashSet::new();
-    for _ in 0..MAX_PAGES {
-        let from = state.cursor.ok_or(Error::StaleUtxoObservation)?;
-        if from == tip {
-            break;
-        }
-        let page = rpc
-            .get_virtual_chain_from_block(from, true, Some(0))
-            .await
-            .map_err(|e| payment_history_failure(e, "selectedPageMissing"))?;
-        state.verify_page(rpc.as_ref(), from, tip, &page).await?;
-        current()?;
-        state.apply(page, daa, tip, &mut seen).map_err(|_| Error::PaymentHistoryUnavailable("selectedPageMismatch"))?;
-    }
-    let complete = state.cursor == Some(tip);
+    let complete = state.scan(rpc.as_ref(), tip, daa, &current).await?;
     let upgrade = complete && state.version == 1;
     if upgrade {
         state.upgrade_selected(rpc.as_ref()).await?;

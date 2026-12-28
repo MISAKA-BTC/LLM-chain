@@ -1,6 +1,6 @@
 //! The writer which persisted the intent may sign once. A restarted writer
 //! can inspect the intent but cannot reconstruct that right from the journal.
-use super::{DynRpcApi, Error, NetworkId, Phase, Result, State, Transaction, TransactionId, read_payment_locks, session_guard, store};
+use super::{Dispatch, DynRpcApi, Error, NetworkId, Phase, Result, State, Transaction, TransactionId, session_guard, store};
 use std::sync::Arc;
 use kaspa_consensus_core::tx::SignableTransaction;
 
@@ -40,7 +40,7 @@ impl State {
         Ok(())
     }
 
-    fn dispatch_sealed(&mut self, tx: &Transaction) -> Result<()> {
+    pub(super) fn dispatch_sealed(&mut self, tx: &Transaction) -> Result<()> {
         let row = self.rows.iter_mut().find(|r| r.original.id() == tx.id()).ok_or(Error::StaleUtxoObservation)?;
         if !row.phase.is_signed() || row.selected.is_some() || row.revoked.is_some() || row.original != *tx {
             return Err(Error::custom("signed payment already exposed or changed"));
@@ -68,17 +68,9 @@ impl SigningIntent {
         let current = Box::new(session_guard(rpc));
         let mut state = store::load(network).await?;
         let publication = super::Publication::read(rpc.as_ref()).await?;
-        let view = read_payment_locks(rpc.as_ref()).await?;
-        publication.recheck(rpc.as_ref()).await?;
+        let sink = state.dispatch_history(network, &unsigned, rpc, &publication).await?;
         current()?;
-        if view.network_id != network {
-            return Err(Error::StaleUtxoObservation);
-        }
-        view.check(unsigned.inputs.iter().map(|i| i.previous_outpoint))?;
-        state.check_genesis(publication.genesis)?;
-        #[cfg(unix)]
-        state.verify_reservations(network, publication.genesis)?;
-        state.reserve_signing(unsigned.clone(), view.sink, fee)?;
+        state.reserve_signing(unsigned.clone(), sink, fee)?;
         state.rows.last_mut().ok_or(Error::StaleUtxoObservation)?.phase =
             Phase::SigningBound { fee, genesis: publication.genesis, sources };
         #[cfg(unix)]
@@ -89,10 +81,6 @@ impl SigningIntent {
         #[cfg(not(unix))]
         store::save(network, &mut state).await?;
         Ok(Self { unsigned, network, fee, rpc: rpc.clone(), publication, current })
-    }
-
-    pub(crate) async fn check_publication(&self) -> Result<()> {
-        self.publication.recheck(self.rpc.as_ref()).await
     }
 
     pub(crate) fn check(&self, rpc: &Arc<DynRpcApi>) -> Result<()> {
@@ -109,14 +97,12 @@ impl SigningIntent {
         store::save(self.network, &mut state).await
     }
 
-    pub(crate) async fn claim(&self, signed: &Transaction, rpc: &Arc<DynRpcApi>) -> Result<()> {
+    pub(crate) async fn claim(&self, signed: &Transaction, rpc: &Arc<DynRpcApi>) -> Result<Dispatch> {
         self.check(rpc)?;
         let mut state = store::load(self.network).await?;
-        #[cfg(unix)]
-        state.check_hold(self.network, self.publication.genesis, signed.id())?;
-        state.dispatch_sealed(signed)?;
+        state.dispatch_history(self.network, signed, rpc, &self.publication).await?;
         self.check(rpc)?;
-        store::save(self.network, &mut state).await
+        Dispatch::commit(&mut state, self.network, signed, &self.publication).await
     }
 }
 

@@ -1,6 +1,6 @@
 //! Explicit first dispatch of a durable, ordinary native payment. This is
 //! deliberately not a relay API for role operations or uncertain deliveries.
-use super::{Error, Payment, Phase, Result, State, finish, read_payment_locks, reconcile, session_guard, store, unsent};
+use super::{Dispatch, Error, Payment, Phase, Result, State, read_payment_locks, reconcile, session_guard, store};
 use crate::utxo::{Maturity, UtxoContext, UtxoEntryId, UtxoEntryReference, UtxoEntryReferenceExtension};
 use kaspa_consensus_core::{
     network::NetworkId,
@@ -100,11 +100,10 @@ impl State {
         Ok(row)
     }
 
+    #[cfg(test)]
     fn claim(&mut self, id: TransactionId, digest: &str) -> Result<()> {
-        self.review(id, digest)?;
-        let row = self.rows.iter_mut().find(|row| row.original.id() == id).ok_or(Error::StaleUtxoObservation)?;
-        row.phase = row.phase.claim_dispatch()?;
-        Ok(())
+        let original = self.review(id, digest)?.original.clone();
+        self.dispatch_sealed(&original)
     }
 }
 
@@ -126,9 +125,13 @@ impl UtxoContext {
     pub async fn pending_payment_ids(&self) -> Result<Vec<String>> {
         let processor = self.processor();
         let generation = processor.utxo_observation_generation();
-        let state = store::load(processor.network_id()?).await?;
+        let network = processor.network_id()?;
+        let state = store::load(network).await?;
+        if store::load(network).await?.revision != state.revision {
+            return Err(Error::StaleUtxoObservation);
+        }
         processor.with_utxo_observation_generation(generation, || {
-            if !self.network_matches_processor() {
+            if !self.network_matches_processor() || processor.network_id()? != network {
                 return Err(Error::UtxoContextNetworkMismatch);
             }
             let context = self.context();
@@ -203,12 +206,7 @@ impl UtxoContext {
         view.check(tx.inputs.iter().map(|input| input.previous_outpoint))?;
         // A same-network custom genesis must also have the original review
         // anchor. Missing history is not proof of an unspent payment.
-        let anchor = rpc.get_block(row.anchor, false).await?;
-        if anchor.header.hash != row.anchor || kaspa_consensus_core::header::Header::try_from(&anchor.header)?.hash != row.anchor
-            || !anchor.verbose_data.is_some_and(|v| v.hash == row.anchor && v.is_chain_block)
-        {
-            return Err(Error::PaymentHistoryUnavailable("originalAnchorMissing"));
-        }
+        super::acceptance::check_anchor(rpc.as_ref(), row.anchor).await?;
         current()?;
         let inputs = || processor.with_utxo_observation_generation(generation, || self.resume_inputs(&tx, network, view.daa_score));
         let entries = inputs()?;
@@ -252,28 +250,18 @@ impl UtxoContext {
             }
         }
         current()?;
-        #[cfg(unix)]
-        state.check_hold(network, publication.genesis, id)?;
-        state.claim(id, digest)?;
-        #[cfg(unix)]
-        {
-            let row = state.rows.iter_mut().find(|r| r.original.id() == id).ok_or(Error::StaleUtxoObservation)?;
-            if row.phase == Phase::DispatchUnknown {
-                row.phase = Phase::DispatchBound(publication.genesis);
-            }
-        }
-        // This revision-checked commit is the exclusive first-dispatch right.
-        // A crash or cancellation afterwards can never trigger an automatic retry.
-        store::save(network, &mut state).await?;
+        state.review(id, digest)?;
+        let attempt = Dispatch::commit(&mut state, network, &tx, &publication).await?;
         let _guard = processor.notification_lock().await;
         let ready = async {
             let after = read_payment_locks(rpc.as_ref()).await?;
-            publication.recheck(rpc.as_ref()).await?;
             current()?;
             if !after.same_view(&view) || processor.current_daa_score() != Some(view.daa_score) {
                 return Err(Error::StaleUtxoObservation);
             }
             after.check(tx.inputs.iter().map(|input| input.previous_outpoint))?;
+            attempt.before_rpc(rpc.as_ref(), after.sink).await?;
+            current()?;
             let now = inputs()?;
             if !now.iter().zip(&entries).all(|(a, b)| Arc::ptr_eq(&a.utxo, &b.utxo)) {
                 return Err(Error::StaleUtxoObservation);
@@ -282,20 +270,21 @@ impl UtxoContext {
         }
         .await;
         if let Err(error) = ready {
-            unsent(network, id).await?;
+            attempt.unsent().await?;
             return Err(error);
         }
+        let submitted = attempt.submitting();
         let reply = rpc.submit_transaction(RpcTransaction::from(&tx), false).await;
-        current()?;
-        publication.recheck(rpc.as_ref()).await?;
         current()?;
         let result = reply.and_then(|actual| payment_receipt(id, actual));
         let rejected = matches!(&result, Err(kaspa_rpc_core::RpcError::RejectedTransaction(actual, _)) if *actual == id);
         if result.is_ok() || rejected {
-            // The RPC answer still stands if another observer has moved
-            // the journal. Its unresolved state continues to hold the inputs.
-            if let Err(error) = finish(network, id, rejected).await {
+            // A later observation supersedes this callback. Preserve the
+            // current journal and never report an obsolete RPC result.
+            if let Err(error) = submitted.finish(rejected, rpc.as_ref(), &current).await {
                 workflow_log::log_warn!("Payment {id} requires receipt reconciliation: {error}");
+                processor.payment_reservations_changed();
+                return Err(Error::StaleUtxoObservation);
             }
         }
         processor.payment_reservations_changed();

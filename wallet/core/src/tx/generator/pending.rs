@@ -366,9 +366,8 @@ impl PendingTransaction {
         let context = self.source_utxo_context().as_ref();
         ensure_current()?;
         session()?;
-        let publication = if let Some(intent) = intent {
-            intent.claim(&signed, rpc).await?;
-            None
+        let attempt = if let Some(intent) = intent {
+            Some(intent.claim(&signed, rpc).await?)
         } else if journaled {
             Some(payments::prepare(network, signed.clone(), rpc).await?)
         } else {
@@ -389,11 +388,7 @@ impl PendingTransaction {
                     return Err(Error::StaleUtxoObservation);
                 }
                 view.check(signed.inputs.iter().map(|input| input.previous_outpoint))?;
-                if let Some(intent) = intent {
-                    intent.check_publication().await?;
-                } else if let Some(publication) = &publication {
-                    publication.recheck(rpc.as_ref()).await?;
-                }
+                attempt.as_ref().ok_or(Error::StaleUtxoObservation)?.before_rpc(rpc.as_ref(), view.sink).await?;
             }
             ensure_current()?;
             session()?;
@@ -417,52 +412,47 @@ impl PendingTransaction {
             Ok(submission) => submission,
             Err(error) => {
                 // No call to submit_transaction has occurred.
-                if journaled {
-                    let retained = payments::unsent(network, self.id()).await;
+                if let Some(attempt) = attempt {
+                    let retained = attempt.unsent().await;
                     if let Some(ctx) = context { ctx.processor().payment_reservations_changed(); }
                     retained?;
                 }
                 return Err(error);
             }
         };
+        let submitted = attempt.map(|claim| claim.submitting());
         let result = rpc.submit_transaction(rpc_transaction, false).await
             .and_then(|actual| kaspa_rpc_core::payment_locks::payment_receipt(self.id(), actual))
             .map_err(Error::from);
         // An obsolete rejection cannot release an input. Keep the durable
         // dispatch ambiguous if the same peer re-imported at the same tip.
-        let result = if journaled {
-            let valid = async {
-                session()?;
-                ensure_current()?;
-                if let Some(intent) = intent {
-                    intent.check_publication().await?;
-                    intent.check(rpc)?;
-                } else if let Some(publication) = &publication {
-                    publication.recheck(rpc.as_ref()).await?;
-                } else {
+        let valid = || {
+            session()?;
+            ensure_current()?;
+            if let Some(intent) = intent {
+                intent.check(rpc)?;
+            }
+            if let Some(ctx) = context {
+                let processor = ctx.processor();
+                if !ctx.network_matches_processor()
+                    || !processor.try_rpc_api().is_some_and(|api| Arc::ptr_eq(&api, rpc))
+                    || self.generator().source_utxo_generation() != Some(processor.utxo_observation_generation())
+                {
                     return Err(Error::StaleUtxoObservation);
                 }
-                if let Some(ctx) = context {
-                    let processor = ctx.processor();
-                    if !ctx.network_matches_processor()
-                        || !processor.try_rpc_api().is_some_and(|api| Arc::ptr_eq(&api, rpc))
-                        || self.generator().source_utxo_generation() != Some(processor.utxo_observation_generation())
-                    {
-                        return Err(Error::StaleUtxoObservation);
-                    }
-                }
-                ensure_current()?;
-                session()
-            }.await;
-            valid.and(result)
-        } else { result };
-        if journaled {
+            }
+            Ok(())
+        };
+        let mut result = if journaled { valid().and(result) } else { result };
+        if let Some(submitted) = submitted {
             let rejected = matches!(&result, Err(Error::KaspaRpcClientResult(kaspa_rpc_core::RpcError::RejectedTransaction(id, _))) if *id == self.id());
             if (result.is_ok() || rejected)
-                && let Err(error) = payments::finish(network, self.id(), rejected).await
+                && let Err(error) = submitted.finish(rejected, rpc.as_ref(), valid).await
             {
-                // The dispatch record survives and preserves the lock.
+                // A stale rejection must not release the in-memory input
+                // either. The journal remains authoritative on reconnect.
                 log_warn!("Payment {} requires receipt reconciliation: {error}", self.id());
+                result = Err(Error::StaleUtxoObservation);
             }
         }
         let result = match (context, submission) {
