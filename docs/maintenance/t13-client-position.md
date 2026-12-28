@@ -119,3 +119,7 @@ GPT API は clients50/position 担当 tests、GPT-6.3 Astra high。合成例の�
 ### 2026-12-28　Codex③　clients65
 
 GC2の全候補列に共通する対象の使用・不使用、取消と約定相手の読取、返金を個別照合。曖昧な他の候補は不明を保持。 LLMarket 4ac9ef44f5、Studio d2f1c32。[適用順、回帰、再開条件](t13-client-target-writers.md)。実行検証は未実施。
+
+### 2026-12-28　Codex③　clients66
+
+GC2で対象移転が確実な場合、他の候補について全ての成立順で実効量、委任枠、最終口座が一致した時だけ金額を返す。不一致・上限超過は不明。 LLMarket 3544f81f28、Studio 0e69b58。[変更先、回帰と再開条件](t13-client-movement-paths.md)。実行検証は未実施。

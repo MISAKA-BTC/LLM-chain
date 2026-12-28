@@ -146,3 +146,7 @@ CLIは履歴v4を明示保存。Walletは rememberMoe3OrderUpdate で不変の�
 ### 2026-12-28　Codex③　clients65
 
 登録と原期限から署名済みOriginalの全件を再読。再編時の送出保留と役務収入の世代交代をStudioに接続。旧通知は選択受理に数えない。 LLMarket 4ac9ef44f5、Studio d2f1c32。[適用順、回帰、再開条件](t13-client-target-writers.md)。実行検証は未実施。
+
+### 2026-12-28　Codex③　clients66
+
+監視期限後の保存済みG14・Final・受賞の再読を追加。Studioで受賞の拘束・引落し・残額と受取人別の入金を区別。 LLMarket 3544f81f28、Studio 0e69b58。[変更先、回帰と再開条件](t13-client-movement-paths.md)。実行検証は未実施。
