@@ -36,6 +36,63 @@ fn profile() -> Profile {
         mdc: Some(mdc::Trial { base_30_days: 30_000_000 * 100_000_000, supply_limit: u64::MAX, max_events: 0, maturity_daa: 2 }),
     }
 }
+
+#[test]
+fn interleaved_continuous_expiry_reads_once_per_market_and_preserves_release_order() {
+    let h = Hash64::from_u64_word;
+    let (a, b, c) = (h(3), h(2), h(1));
+    let now = SWITCH_MS + 400;
+    let mut r = Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, LedgerScalarsV1 { daa: 20, burned: 0 });
+    for (model, opened) in [(a, 300), (b, 200), (c, 100)] {
+        let clock = Listing::new(model, h(4), opened).unwrap().advance(now, |_| None).unwrap();
+        let value: State = (clock, 0);
+        r.aux.insert((TABLE, index(RUN, model)), borsh::to_vec(&value).unwrap());
+    }
+    let order = |model, expiry: u64, deadline| -> Pending {
+        ((model, h(9), CONTINUOUS, true), (100, 1, 10000, SWITCH_MS + expiry), (deadline, false))
+    };
+    let rows = [order(a, 100, 20), order(b, 150, 21), order(a, 99, 21), order(c, 300, 20), order(b, 250, 19), order(a, 101, 21)];
+    for (stamp, expected) in [(now, vec![2, 3, 5]), (now + 1, vec![1, 2, 3, 4, 5])] {
+        let mut clocks = ExpiryClocks::default();
+        let mut reads = vec![];
+        let mut releases = vec![];
+        for (i, row) in rows.iter().enumerate() {
+            let expired = clocks
+                .expired(row, 20, |model| {
+                    reads.push(model);
+                    Ok(state(&r, model, stamp)?.ok_or_else(bad)?.0)
+                })
+                .unwrap();
+            let direct = state(&r, row.0.0, stamp).unwrap().unwrap().0;
+            assert_eq!(expired, row.1.3 < direct.elapsed() || row.2.0 < 20);
+            if expired {
+                releases.push(i + 1);
+            }
+        }
+        assert_eq!(reads, [a, b, c]);
+        assert_eq!(releases, expected);
+    }
+}
+
+#[test]
+fn failed_clock_checks_are_never_cached_and_cached_clocks_do_not_override_order_phase() {
+    let h = Hash64::from_u64_word;
+    let clock = Listing::new(h(1), h(2), 10).unwrap();
+    let mut row: Pending = ((h(1), h(3), CONTINUOUS, true), (100, 1, 10000, SWITCH_MS), (20, false));
+    let mut clocks = ExpiryClocks::default();
+    assert!(clocks.expired(&row, 21, |_| Err(bad())).is_err());
+    assert!(clocks.expired(&row, 21, |_| Ok(clock)).is_err());
+    let live = clock.advance(10 + SWITCH_MS, |_| None).unwrap();
+    assert!(!clocks.expired(&row, 20, |_| Ok(live)).unwrap());
+    assert!(clocks.expired(&row, 21, |_| panic!("same market")).unwrap());
+    assert!(clocks.others.is_empty());
+    row.0.2 = ROUND_BASE;
+    assert!(clocks.expired(&row, 21, |_| panic!("invalid phase")).is_err());
+    row.0 = (h(4), h(3), CONTINUOUS, true);
+    assert!(clocks.expired(&row, 21, |_| Err(bad())).is_err());
+    assert!(clocks.others.is_empty());
+}
+
 #[test]
 fn profile_tags_do_not_reinterpret_older_clocks() {
     let p = profile();

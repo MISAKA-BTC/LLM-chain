@@ -47,57 +47,69 @@ fn rows(route: &Route) -> impl Iterator<Item = (&Vec<u8>, &Vec<u8>)> {
         .map(|((_, k), v)| (k, v))
 }
 
-// Build a whole change set before touching the ledger, including the
-// non-netted per-owner side lock. None denotes an inadmissible addition.
+// Every order touches four distinct index namespaces and only a bid
+// touches cash. Keep the edits local until the last checked operation;
+// allocating a second tree per fill or expired order is unnecessary.
+type Edit = (Vec<u8>, Row);
+struct Patch {
+    common: [Edit; 4],
+    funds: Option<Edit>,
+}
+impl Patch {
+    fn merge(self, rows: &mut Changes) {
+        rows.extend(self.common.into_iter().chain(self.funds));
+    }
+}
+
 fn modify(
-    mut read: impl FnMut(&[u8]) -> Result<Row, PalwStateV2Error>,
+    mut read: impl FnMut(&(u8, Vec<u8>)) -> Result<Row, PalwStateV2Error>,
     profile: Profile,
     row: Pending,
     add: bool,
-) -> Result<Option<Changes>, PalwStateV2Error> {
+) -> Result<Option<Patch>, PalwStateV2Error> {
     let ((model, owner, _, buy), (tick, lots, _, _), (_, registered)) = row;
-    let o = limit(row);
-    let assets = o.reservation(profile.rules()).map_err(|_| DeltaMismatch("invalid indexed reservation"))?;
+    let assets = limit(row).reservation(profile.rules()).map_err(|_| DeltaMismatch("invalid indexed reservation"))?;
     let (b, s) = if buy { (lots, 0) } else { (0, lots) };
-    let mut out = Changes::new();
-    let mut change = |k: Vec<u8>, d: Row| -> Result<Row, PalwStateV2Error> {
-        let (a, b, c) = read(&k)?;
+    let mut change = |k: Vec<u8>, d: Row| -> Result<Edit, PalwStateV2Error> {
+        let key = (TABLE, k);
+        let (a, b, c) = read(&key)?;
         let err = || DeltaMismatch("auction index overflow or missing reservation");
         let v = if add {
             (a.checked_add(d.0).ok_or_else(err)?, b.checked_add(d.1).ok_or_else(err)?, c.checked_add(d.2).ok_or_else(err)?)
         } else {
             (a.checked_sub(d.0).ok_or_else(err)?, b.checked_sub(d.1).ok_or_else(err)?, c.checked_sub(d.2).ok_or_else(err)?)
         };
-        out.insert(k, v);
-        Ok(v)
+        Ok((key.1, v))
     };
-    let n = change(TOTAL.to_vec(), (1, 0, 0))?.0;
+    let total = change(TOTAL.to_vec(), (1, 0, 0))?;
     // Split totals by creator contract to forbid a mid-round policy change.
-    let m = change(market(model), if registered { (lots, 0, 0) } else { (0, lots, 0) })?;
-    let a = change(account(model, owner), (b, s, assets.atoms))?;
-    if n > u64::from(profile.max_orders)
+    let volume = change(market(model), if registered { (lots, 0, 0) } else { (0, lots, 0) })?;
+    let holdings = change(account(model, owner), (b, s, assets.atoms))?;
+    let (n, m, a) = (total.1, volume.1, holdings.1);
+    if n.0 > u64::from(profile.max_orders)
         || m.0.max(m.1) > profile.max_lots
         || m.0.min(m.1) > 0
         || (a.0.min(a.1) > 0 && (profile.listing.is_none() || row.0.2 != super::venue::CONTINUOUS))
     {
         return Ok(None);
     }
-    change(price(model, tick), (b, s, 0))?;
-    if buy {
-        change(cash(owner), (0, 0, u128::from(assets.sompi)))?;
-    }
-    Ok(Some(out))
+    let level = change(price(model, tick), (b, s, 0))?;
+    let funds = if buy { Some(change(cash(owner), (0, 0, u128::from(assets.sompi)))?) } else { None };
+    Ok(Some(Patch { common: [total, volume, holdings, level], funds }))
 }
+
 pub(super) fn plan(state: &PalwChainStateV2, p: Profile, row: Pending, add: bool) -> Result<Option<Changes>, PalwStateV2Error> {
-    modify(|k| state.position_value(k), p, row, add)
+    let mut changes = Changes::new();
+    Ok(stage(state, p, &mut changes, row, add)?.then_some(changes))
 }
+
 /// Apply the same checks as a single reservation to a private overlay. A
 /// zero row shadows the ledger until commit, including cross-market cash.
 fn stage(state: &PalwChainStateV2, p: Profile, changes: &mut Changes, row: Pending, add: bool) -> Result<bool, PalwStateV2Error> {
     let Some(patch) = modify(
-        |k| match changes.get(k) {
+        |key| match changes.get(&key.1) {
             Some(row) => Ok(*row),
-            None => state.position_value(k),
+            None => state.position_row(key),
         },
         p,
         row,
@@ -106,7 +118,7 @@ fn stage(state: &PalwChainStateV2, p: Profile, changes: &mut Changes, row: Pendi
     else {
         return Ok(false);
     };
-    changes.extend(patch);
+    patch.merge(changes);
     Ok(true)
 }
 
@@ -153,9 +165,9 @@ pub(super) fn apply(b: &mut TransitionBuilder<'_>, changes: Changes) -> Result<(
     Ok(())
 }
 pub(super) fn rebuild(out: &mut Changes, profile: Profile, row: Pending) -> Result<(), PalwStateV2Error> {
-    let patch = modify(|k| Ok(out.get(k).copied().unwrap_or_default()), profile, row, true)?
+    let patch = modify(|key| Ok(out.get(&key.1).copied().unwrap_or_default()), profile, row, true)?
         .ok_or(DeltaMismatch("conflicting restored reservations"))?;
-    out.extend(patch);
+    patch.merge(out);
     Ok(())
 }
 pub(super) fn matches(route: &Route, expected: &Changes) -> bool {
@@ -172,6 +184,67 @@ pub(super) fn drain(b: &mut TransitionBuilder<'_>, p: Profile) -> Result<(), Pal
         b.write_kernel_row(TABLE, k, None)?;
     }
     Ok(())
+}
+
+#[test]
+fn reservation_patch_checks_in_order_and_never_commits_a_prefix() {
+    let p = Profile {
+        activation_daa: 10,
+        max_step_ms: 10,
+        lot_atoms: 3,
+        max_tick: 300,
+        max_orders: 3,
+        max_lots: 30,
+        listing: None,
+        mdc: None,
+    };
+    let h = Hash64::from_u64_word;
+    let bid: Pending = ((h(1), h(2), 0, true), (5, 2, 1000, PERIOD_MS), (22, true));
+    let keys = [TOTAL.to_vec(), market(h(1)), account(h(1), h(2)), price(h(1), 5), cash(h(2))];
+    let mut before = Changes::new();
+    rebuild(&mut before, p, bid).unwrap();
+    assert_eq!(before.len(), keys.len());
+    for (i, key) in keys.iter().enumerate() {
+        let mut prior = before.clone();
+        prior.insert(key.clone(), if i == 4 { (0, 0, u128::MAX) } else { (u64::MAX, 0, 0) });
+        let mut rows = prior.clone();
+        assert!(rebuild(&mut rows, p, bid).is_err());
+        assert_eq!(rows, prior);
+        let mut seen = vec![];
+        let result = modify(
+            |(table, key)| {
+                assert_eq!(*table, TABLE);
+                seen.push(key.clone());
+                Ok(prior[key])
+            },
+            p,
+            bid,
+            true,
+        );
+        assert!(result.is_err());
+        assert_eq!(seen, keys[..=i]);
+    }
+    // A policy rejection precedes reading depth and cash.
+    let full = Profile { max_orders: 1, ..p };
+    let mut seen = vec![];
+    let result = modify(
+        |(_, key)| {
+            seen.push(key.clone());
+            Ok(before[key])
+        },
+        full,
+        bid,
+        true,
+    );
+    assert!(result.unwrap().is_none());
+    assert_eq!(seen, keys[..3]);
+    let mut ask = bid;
+    ask.0.3 = false;
+    let mut sells = Changes::new();
+    rebuild(&mut sells, p, ask).unwrap();
+    assert_eq!(sells.len(), 4);
+    assert!(!sells.contains_key(&cash(h(2))));
+    assert_eq!(sells[&account(h(1), h(2))], (0, 2, 6));
 }
 
 #[test]
@@ -198,7 +271,8 @@ fn cross_market_and_cancel_do_not_net_unsettled_income() {
     rebuild(&mut index, p, row(3, false)).unwrap();
     assert_eq!(index[&account(h(3), h(9))].2, 6);
     assert!(rebuild(&mut index, p, row(4, true)).is_err());
-    let cancel = modify(|k| Ok(index[k]), p, row(1, true), false).unwrap().unwrap();
+    let mut cancel = Changes::new();
+    modify(|key| Ok(index[&key.1]), p, row(1, true), false).unwrap().unwrap().merge(&mut cancel);
     assert_eq!(cancel[&cash(h(9))].2, 1000);
     assert_eq!(cancel[&price(h(1), 5)], (0, 0, 0));
 }
@@ -322,6 +396,16 @@ fn continuous_holds_match_serial_writes_and_replay() {
     assert!(plan_execution(&initial, p, [], Some(ask)).is_err());
     assert!(plan_execution(&initial, p, [(first, 0), (last, 0), (last, 0)], None).is_err());
     assert_eq!(initial.state_root(), start);
+
+    // Fully released zero indexes must hide the original ledger during
+    // the following addition. Repeating the removal must fail atomically.
+    let mut overlay = plan(&initial, p, last, false).unwrap().unwrap();
+    assert_eq!(overlay[&cash(h(21))], (0, 0, 0));
+    let released = overlay.clone();
+    assert!(stage(&initial, p, &mut overlay, last, false).is_err());
+    assert_eq!(overlay, released);
+    assert!(stage(&initial, p, &mut overlay, last, true).unwrap());
+    assert!(overlay.iter().all(|(key, value)| before.get(key) == Some(value)));
 
     // A simultaneous expiry and final auction close must subtract both
     // bids from the same cash index without touching the survivor.

@@ -589,8 +589,14 @@ impl PalwChainStateV2 {
     }
 
     pub(super) fn position_value<T: borsh::BorshDeserialize + Default>(&self, key: &[u8]) -> Result<T, PalwStateV2Error> {
+        self.position_row(&(TABLE, key.to_vec()))
+    }
+
+    // The reservation planner already owns this key. Borrow it through
+    // decoding so the same allocation can move into the staged index.
+    fn position_row<T: borsh::BorshDeserialize + Default>(&self, key: &(u8, Vec<u8>)) -> Result<T, PalwStateV2Error> {
         let route = self.kernel_route.as_ref().ok_or(PalwStateV2Error::DeltaMismatch("missing MOE3 ledger"))?;
-        match route.aux.get(&(TABLE, key.to_vec())) {
+        match route.aux.get(key) {
             None => Ok(T::default()),
             Some(bytes) => borsh::from_slice(bytes).map_err(|_| PalwStateV2Error::DeltaMismatch("corrupt MOE3 position row")),
         }

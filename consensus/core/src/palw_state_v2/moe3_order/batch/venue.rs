@@ -183,6 +183,46 @@ fn restore_order(book: &mut Book, mut start: Listing, p: Profile, key: Hash64, r
 fn creator(row: Pending) -> Creator {
     if row.2.1 { Creator::LegacyRegistered } else { Creator::Genesis }
 }
+
+// OPEN is ordered by ID, so orders on one market need not be adjacent.
+// Cache only the elapsed time of a validated continuous clock, never the
+// expiry decision. One market needs no allocation. Each additional key
+// corresponds to at least one of the at most max_orders pending rows.
+#[derive(Default)]
+struct ExpiryClocks {
+    first: Option<(Hash64, u64)>,
+    others: BTreeMap<Hash64, u64>,
+}
+
+impl ExpiryClocks {
+    fn expired(&mut self, row: &Pending, daa: u64, load: impl FnOnce(Hash64) -> ResultV<Listing>) -> ResultV<bool> {
+        let (model, _, period, _) = row.0;
+        if period != CONTINUOUS {
+            return Err(bad());
+        }
+        let checked = || {
+            let clock = load(model)?;
+            if slot(clock) != CONTINUOUS {
+                return Err(bad());
+            }
+            Ok(clock.elapsed())
+        };
+        let elapsed = match self.first {
+            None => {
+                let elapsed = checked()?;
+                self.first = Some((model, elapsed));
+                elapsed
+            }
+            Some((first, elapsed)) if first == model => elapsed,
+            Some(_) => match self.others.entry(model) {
+                Entry::Occupied(entry) => *entry.get(),
+                Entry::Vacant(entry) => *entry.insert(checked()?),
+            },
+        };
+        Ok(row.1.3 < elapsed || row.2.0 < daa)
+    }
+}
+
 pub(super) fn advance(b: &mut TransitionBuilder<'_>, ctx: &PalwBlockContextV2, p: Profile, now: u64) -> ResultV<()> {
     let r = db(&b.state)?;
     let mut updates = BTreeMap::new();
@@ -205,9 +245,7 @@ pub(super) fn advance(b: &mut TransitionBuilder<'_>, ctx: &PalwBlockContextV2, p
     let mut groups = BTreeMap::new();
     let mut due = 0;
     let mut releases = Vec::new();
-    // Constant space for runs of concentrated orders. Discard before
-    // releases or any transition that could change the selected clock.
-    let mut prior_run: Option<(Hash64, Listing)> = None;
+    let mut clocks = ExpiryClocks::default();
     for (i, ((_, k), raw)) in pending(&b.state).enumerate() {
         if i >= p.max_orders as usize {
             return Err(bad());
@@ -224,23 +262,11 @@ pub(super) fn advance(b: &mut TransitionBuilder<'_>, ctx: &PalwBlockContextV2, p
                 rows.push((key, row));
                 due += 1;
             }
-        } else {
-            let c = match prior_run {
-                Some((id, clock)) if id == model => clock,
-                _ => {
-                    let (clock, _) = state(r, model, now)?.ok_or_else(bad)?;
-                    prior_run = Some((model, clock));
-                    clock
-                }
-            };
-            if slot(c) != CONTINUOUS || row.0.2 != CONTINUOUS {
-                return Err(bad());
-            }
-            if row.1.3 < c.elapsed() || row.2.0 < ctx.daa_score {
-                releases.push((key, row));
-            }
+        } else if clocks.expired(&row, ctx.daa_score, |id| Ok(state(r, id, now)?.ok_or_else(bad)?.0))? {
+            releases.push((key, row));
         }
     }
+    drop(clocks);
     let mut closing = independent::rebuild(&groups, due, |model, (rows, old, who)| {
         let mut book = restored(model, *old, p).ok()?;
         for &(key, row) in rows {
