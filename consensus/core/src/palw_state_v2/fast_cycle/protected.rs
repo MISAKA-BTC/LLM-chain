@@ -59,19 +59,24 @@ fn release_allowed(state:&PalwChainStateV2,offer:&AcceptedJobOfferV1)->io::Resul
 }
 pub(in crate::palw_state_v2) fn check_review_court_stock(state:&PalwChainStateV2,lease:Hash64,
     initial_bytes:u64,initial_review_bytes:u64)->io::Result<()> {
+    check_review_batch_stock(state,lease,initial_bytes,initial_review_bytes,1)
+}
+pub(in crate::palw_state_v2) fn check_review_batch_stock(state:&PalwChainStateV2,lease:Hash64,
+    initial_bytes:u64,initial_review_bytes:u64, jobs:u64)->io::Result<()> {
     let signed=state.fast_cycle_lease(lease)?.ok_or_else(||invalid("Court stock lost admitted lease"))?;
     let policy=signed.profile.review.ok_or_else(||invalid("Court stock lost original review policy"))?;
     let (fault,failure,_)=super::super::minimal_review::protected_court_row_sizes()?;
     let row=Protection{fault,failure,fault_used:false,failure_used:false,released:false};
     let own=u64::try_from(9+PROTECTED.len()+128+borsh::to_vec(&row)?.len()).map_err(|_|invalid("Court stock encoded extent overflow"))?;
-    let required=own.checked_add(row.remaining()?).ok_or_else(||invalid("Court stock reservation overflow"))?;
+    let additional = row.remaining()?.checked_mul(jobs).ok_or_else(||invalid("Court protected stock overflow"))?;
+    let required=own.checked_mul(jobs).and_then(|n|n.checked_add(additional)).ok_or_else(||invalid("Court stock reservation overflow"))?;
     let used=super::super::minimal_review::retained_bytes(state,lease).map_err(|_|invalid("Court stock review extent unavailable"))?;
     let available=available_retained_stock(state,lease)?;
     let held=remaining(state,lease)?;
     if signed.closed() { return Err(invalid("original lease is closed")); }
     let retained = required.checked_add(initial_bytes).ok_or_else(|| invalid("Court initial stock overflow"))?;
     let review = used.checked_add(initial_review_bytes).and_then(|n| n.checked_add(held))
-        .and_then(|n| n.checked_add(row.remaining().ok()?)).ok_or_else(|| invalid("Court review stock overflow"))?;
+        .and_then(|n| n.checked_add(additional)).ok_or_else(|| invalid("Court review stock overflow"))?;
     check_stock_axes(lease, retained, available, review, policy.max_retained_bytes)
 }
 
@@ -229,6 +234,25 @@ mod tests {
             check_stock_axes(id(2), 10, 10, 20, 20).unwrap();
         }
         check_stock_axes(id(1), 12, 12, 23, 23).unwrap();
+    }
+    #[test]
+    fn batch_reserves_both_protected_rows_for_every_pending_job() {
+        use crate::palw_fast_final600::cycle::CycleLeaseV1;
+        use crate::palw_state_v2::fast_jobs::ClaimCapacityHold;
+        let keys = std::array::from_fn(|i| [71 + i as u8; 2592]);
+        let (_, state, lease, _) = super::super::tests::lease_fixture(keys, CycleLeaseV1::INDEPENDENT);
+        let available = available_retained_stock(&state, lease).unwrap();
+        let (fault, failure, _) = crate::palw_state_v2::minimal_review::protected_court_row_sizes().unwrap();
+        let row = Protection { fault, failure, fault_used: false, failure_used: false, released: false };
+        let one = (9 + PROTECTED.len() + 128 + borsh::object_length(&row).unwrap()) as u64 + row.remaining().unwrap();
+        let bytes = available.checked_sub(one).unwrap();
+        check_review_court_stock(&state, lease, bytes, 0).unwrap();
+        let short = check_review_batch_stock(&state, lease, bytes, 0, 2).unwrap_err();
+        assert!(matches!(
+            short.get_ref().unwrap().downcast_ref::<ClaimCapacityHold>(),
+            Some(ClaimCapacityHold::Lease {retained,..}) if *retained == one
+        ));
+        assert_eq!(available_retained_stock(&state, lease).unwrap(), available);
     }
     #[test]
     fn retained_reservation_cannot_be_deleted_resized_or_consumed_at_creation(){

@@ -202,3 +202,18 @@ fn independent_round_exec_replay_uses_original_lease_and_close_daa() {
     let prior = pending(&mut legacy, &old, 102).offer;
     assert!(check_independent_review(&legacy, &prior, old.id(), 184).is_err());
 }
+
+#[test]
+fn selected_review_and_parallel_proposals_use_one_shared_limit_after_reorg() {
+    let (mut state, duty) = fixture(CycleLeaseV1::INDEPENDENT);
+    let before = state.clone();
+    check_review_batch(&before, Some(&duty), 2).unwrap();
+    pending(&mut state, &duty, 102);
+    check_review_slots(&state, Some(&duty)).unwrap();
+    let err = check_review_batch(&state, Some(&duty), 2).unwrap_err();
+    assert_eq!(
+        err.get_ref().unwrap().downcast_ref::<ClaimCapacityHold>(),
+        Some(&ClaimCapacityHold::Reviews { pending: 1, active: 0, limit: 2 })
+    );
+    check_review_batch(&before, Some(&duty), 2).unwrap();
+}

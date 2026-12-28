@@ -15,31 +15,44 @@ impl PalwBondBudgetStateV1 {
         claim: Hash64,
         reserve: impl FnOnce(&mut Self) -> Result<PalwBudgetVectorV1, PalwBudgetRefusalV1>,
     ) -> Result<PalwBudgetVectorV1, PalwBudgetRefusalV1> {
+        let mut next = self.fast_job_projection([(bond, model, claim)]);
+        reserve(&mut next)
+    }
+
+    /// Copy each touched account before the first tentative debit. Loading
+    /// a repeated bond from the parent after an earlier debit would erase
+    /// its day, burst or liability usage. No release index is consumed.
+    pub(crate) fn fast_job_projection(
+        &self,
+        owners: impl IntoIterator<Item = (PalwBondKeyV2, Hash64, Hash64)>,
+    ) -> Self {
         use PalwHoldViewV1::{Burst, Day, Liability};
         let mut next = Self::from_header(self.header.clone());
         next.unattributed_income = self.unattributed_income;
-        for key in [
-            bond,
-            palw_bond_hold_shadow_bond_v1(Day, &bond),
-            palw_bond_hold_shadow_bond_v1(Burst, &bond),
-            palw_bond_hold_shadow_bond_v1(Liability, &bond),
-        ] {
-            if let Some(row) = self.bonds.get(&key) {
-                next.bonds.insert(key, *row);
+        for (bond, model, claim) in owners {
+            for key in [
+                bond,
+                palw_bond_hold_shadow_bond_v1(Day, &bond),
+                palw_bond_hold_shadow_bond_v1(Burst, &bond),
+                palw_bond_hold_shadow_bond_v1(Liability, &bond),
+            ] {
+                if let Some(row) = self.bonds.get(&key) {
+                    next.bonds.insert(key, *row);
+                }
+            }
+            for key in [claim, palw_bond_hold_shadow_claim_v1(Day, &claim), palw_bond_hold_shadow_claim_v1(Burst, &claim)] {
+                if let Some(row) = self.claims.get(&key) {
+                    next.claims.insert(key, *row);
+                }
+            }
+            // Both carvings reduce ordinary room even for an unrelated model.
+            for key in [model, first_exec::pool(), first_exec::key(model), first_lead::split_key()] {
+                if let Some(row) = self.models.get(&key) {
+                    next.models.insert(key, *row);
+                }
             }
         }
-        for key in [claim, palw_bond_hold_shadow_claim_v1(Day, &claim), palw_bond_hold_shadow_claim_v1(Burst, &claim)] {
-            if let Some(row) = self.claims.get(&key) {
-                next.claims.insert(key, *row);
-            }
-        }
-        // Both carvings reduce ordinary room even for an unrelated model.
-        for key in [model, first_exec::pool(), first_exec::key(model), first_lead::split_key()] {
-            if let Some(row) = self.models.get(&key) {
-                next.models.insert(key, *row);
-            }
-        }
-        reserve(&mut next)
+        next
     }
 
     pub(crate) fn adopt_fast_job_offer_v1(
