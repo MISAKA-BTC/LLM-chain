@@ -34,3 +34,13 @@
 同意必須の当選結果では[選出時の候補同意](../../consensus/core/src/palw_tb1/common_role/intent.rs)から当選順に各席の署名・通信3用途の拘束値を再計算し、保存済みの4席と照合する。候補一覧の順と当選順は異なる。失効した同意、欠落、席の入替え、異なる鍵の場合は以前の逐次登録に切り替えず、同じ枝の資料を再取得する。欠けた保存行をローカルで再生成しない。[当選者の通常処理](../../kaspad/src/palw_tb1_holder/successor_exchange/duty_keys.rs)、別置き所有者、中継、[前任票作成前](../../consensus/src/consensus/mod.rs)、受任後の通信準備と委員会表示で使用する。既存契約の受理規則・署名対象・期限は変更しない。
 
 D11の各席は異なる operator と bond（transactionId と index）を記録する。signedRelay の selectedReceipt には選択ブロックで確認した assignment、seat、block、transactionId を記録する。中継取引、席別の受理ブロック、登録内容の拘束値と突合する。startReplica は同じ認証の authority、前任3席、各鍵の受理ブロック・Blue・拘束値が前後で不変であることを確認する。未観測の値を推定で補わない。
+
+## 1回の選出を席別に追跡する
+
+委員会RPCの本文を観測順に保存し、次のように[読取専用の時系列表示](../../scripts/drills/devnet_tb1_timeline.py)を実行する。再編でDAAが下がった場合も並べ替えない。
+
+```sh
+python3 -B scripts/drills/devnet_tb1_timeline.py before.json after.json --holder-log holder.log
+```
+
+同じ選出の異なる観測を比較する。各席の selected に受理点、departedAt に以前の受理点が外れた観測先端、selectedNow に現在の受理状態を表示する。履歴欠落や異なる選出を離脱と判定しない。省略可能な平文ログは assignment と seat だけで抽出する。同一の選出ブロックや選択枝に属する証明にはならない。originalObserved と submissionObserved の false は未観測を表す。ログがなくても署名済み原本が存在する可能性がある。複数ホストの記録順から時間順を推定しない。署名・再送の可否やD11合格の自動判定には使わない。

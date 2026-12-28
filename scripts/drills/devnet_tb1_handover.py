@@ -16,7 +16,7 @@ def snapshot(view):
     current = view["currentGeneration"]
     require(view["kind"] == "palwTb1Committee" and identity(view["selectedTip"])
             and re.fullmatch(r"devnet(?:-[0-9]+)?", view["network"])
-            and count(view["nowDaa"]) and current["signingAuthorized"] is False, "invalid selected point")
+            and count(view["nowDaa"]) and count(view["selectedTipBlueScore"]) and current["signingAuthorized"] is False, "invalid selected point")
     profile = current["roleProtection"]
     require(current["candidateIntentRequired"] is True and profile["candidateIntentRequired"] is True
             and profile["fundedControlsActive"] is True and profile["keyIntakeEnabled"] is True
@@ -46,7 +46,7 @@ def snapshot(view):
         bonds.add(bond)
         if row["state"] == "SelectedAccepted":
             require(identity(row["block"]) and identity(row["commitment"]) and count(row["blueScore"])
-                    and count(view["selectedTipBlueScore"]) and row["blueScore"] <= view["selectedTipBlueScore"],
+                    and row["blueScore"] <= view["selectedTipBlueScore"],
                     "incomplete selected key")
             accepted[seat] = (row["block"], row["commitment"], row["blueScore"])
         else:
@@ -91,7 +91,10 @@ def departures(before, after):
     """Only compare observations of the same election. A fresh draw is a different scope."""
     a, b = map(snapshot, (before, after))
     require(all(a[k] == b[k] for k in ("lineage", "end", "seats")), "different election")
-    require(before["selectedTip"] != after["selectedTip"] or a == b, "inconsistent selected tip")
+    if before["selectedTip"] == after["selectedTip"]:
+        require(a == b and before["nowDaa"] == after["nowDaa"]
+                and before["selectedTipBlueScore"] == after["selectedTipBlueScore"]
+                and before["currentGeneration"] == after["currentGeneration"], "inconsistent selected tip")
     return [i for i, receipt in a["accepted"].items() if b["accepted"].get(i) != receipt]
 
 

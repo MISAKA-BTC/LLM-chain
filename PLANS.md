@@ -9302,3 +9302,6 @@ LLMarket 22484895e3 → 78588359f5 → 1b9775a2cf → 60ec533674 → 95d54742b1�
 
 - 検査結果は ../evidence/integrated-devnet90/ 配下。lock-unit は実装の純粋関数を抽出し、既存の型とライブラリで6件成功。lock-ledger.log はD11の中継受理・再開時の記録を含むPython38件成功。いずれも実機の合格件数には含めない。
 - 型検査は固定版を別checkoutで check-i に保存。対象は private node・CLI・原資分割・有償検査。進行中の paid-g1b は既存バイナリと開始時に固定した試験資材を使い続ける。対象ごとの結果を分離し、承認済みの隔離範囲だけで進める。
+
+- 固定版 `d9642aff36c0cb0489b9b0de19c2a27785c5e5ef` の commit 照合と4対象の型検査が終了0。警告あり。記録は `../evidence/integrated-devnet90/probe-check-i.log` と `check-i/`。配布用のビルドと実機試験は未実施。
+- 同じ選出の席別履歴とローカルの観測を区別する読取ツールを追加。合成の4席から3席への巻戻しをCLIでも確認した。初回のテスト発見で検索パスの指定不足を確認し、drills・opsを含む既定のテスト環境で再実行。時系列2件を含むPython回帰40件成功（`timeline-recheck.log`）。実際の障害注入の判定は保留。
