@@ -1449,7 +1449,7 @@ pub(super) fn apply(
         let expiry = daa.checked_add(policy.credit_lifetime_daa).ok_or(bad("EXEC credit expiry overflow"))?;
         builder.write_kernel_row_encoded_v1(TABLE, &key, Some(&expiry))?;
         if award.review.is_some() {
-            super::exec_carrier::tx_budget::issue(builder, reference.claim, false, daa)?;
+            super::exec_carrier::tx_budget::issue(builder, super::exec_carrier::tx_budget::Boundary::Maturity(reference.claim), daa)?;
         }
     }
     Ok(())

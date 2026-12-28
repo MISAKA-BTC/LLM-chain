@@ -48,6 +48,12 @@ impl MarketV1 {
                     && self.book.fits_with_history(tx.market, true),
             _ => false,
         };
+        if tx.t13_market_1.is_some() {
+            if stage.version != super::public_court_activation_v1::MAINNET_MDC_VERSION {
+                return Err("T13-MARKET-1 requires the MDC and responsibility contract");
+            }
+            tx.check_market_1_book(stage.network, stage.genesis, &self.book)?;
+        }
         if !stage.is_mainnet()
             || !tx.provisional
             || tx.external_lock.is_some()
@@ -107,6 +113,7 @@ impl Params {
             || !self.uses_genesis_contract()
             || self.genesis.hash != stage.genesis
             || !stage.is_mainnet()
+            || (market.tx.t13_market_1.is_some() && market.check(stage).is_err())
             || market.check_release(stage, self).is_err()
             || !market.matches(self)
             || self.palw_exec_schedule != Some(stage.schedule)
@@ -139,7 +146,7 @@ impl Params {
 }
 
 native_struct!(MarketV1; tx,book);
-native_struct!(TxProfile; activation_daa, permits,provisional,market,recovery,external_lock,external_payout);
+native_struct!(TxProfile; activation_daa, permits,provisional,market,recovery,t13_market_1,external_lock,external_payout);
 native_struct!(MarketLimitsV1;max_blocks,max_orders,max_cash_flows,max_account_orders,max_model_orders,max_delta_bytes,
     max_changed_keys,max_ram_bytes,max_disk_bytes,max_io_bytes,max_replay_ops,max_replay_millis,reserve_bytes_per_order,reserve_keys_per_order);
 native_struct!(RecoveryPolicy;idle_ms,interval_ms,burst_limit,cooldown_ms,max_inactivity_ms);
@@ -155,6 +162,11 @@ impl NativeWireScanV1 for MarketV1 {
         match r.byte()? {
             0 => (),
             2 => shape = shape.merge(PayoutPolicy::scan_native_wire_v1(r)?)?,
+            3 => shape = shape.merge(Hash64::scan_native_wire_v1(r)?)?,
+            4 => {
+                shape = shape.merge(Hash64::scan_native_wire_v1(r)?)?;
+                shape = shape.merge(PayoutPolicy::scan_native_wire_v1(r)?)?;
+            }
             _ => return Err(io::ErrorKind::InvalidData.into()),
         }
         shape.merge(Profile::scan_native_wire_v1(r)?)

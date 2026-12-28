@@ -12,6 +12,9 @@ pub const MAINNET_VERSION: u16 = 2;
 /// A distinct first Minimal adoption on a market P2. No default height,
 /// upgrade of an installed contract, or change to the public EXEC release gate.
 pub const MAINNET_EXEC_VERSION: u16 = 3;
+use super::minimal_activation_v1::T13_MARKET_1_VERSION;
+const MARKET_1_MAGIC: &[u8; 8] = b"MSKMNM07";
+const MARKET_1_DOMAIN: &[u8] = b"MISAKA/mainnet/GC2/minimal-activation/v7";
 const EXEC_MAGIC: &[u8; 8] = b"MSKMNM03";
 const EXEC_DOMAIN: &[u8] = b"MISAKA/mainnet/GC2/minimal-activation/v3";
 type Court = super::public_court_activation_v1::PublicCourtActivationV1;
@@ -39,13 +42,18 @@ impl Deref for PublicMinimalActivationV1 {
 }
 
 impl PublicMinimalActivationV1 {
+    pub(crate) fn is_market_exec(&self) -> bool {
+        matches!(self.version, MAINNET_EXEC_VERSION | T13_MARKET_1_VERSION)
+    }
+
     pub fn is_mainnet(&self) -> bool {
-        matches!(self.version, MAINNET_VERSION | MAINNET_EXEC_VERSION)
+        matches!(self.version, MAINNET_VERSION | MAINNET_EXEC_VERSION | T13_MARKET_1_VERSION)
             && super::public_activation::mainnet_scope(self.network, self.genesis)
     }
 
     fn magic(&self) -> &'static [u8; 8] {
         match self.version {
+            T13_MARKET_1_VERSION => MARKET_1_MAGIC,
             MAINNET_EXEC_VERSION => EXEC_MAGIC,
             MAINNET_VERSION => MAINNET_MAGIC,
             _ => MAGIC,
@@ -77,9 +85,10 @@ impl PublicMinimalActivationV1 {
         {
             return Err(invalid("version, network, immutable policy or predecessor pins"));
         }
-        if self.version == MAINNET_EXEC_VERSION {
+        if self.is_market_exec() {
             use crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::tx_policy;
-            if self.schedule.activation_daa != self.profile.activation_daa
+            if self.is_t13_market_1() && !crate::palw_tx_profile::TxProfile::valid_market_1_calendar(&self.schedule)
+                || self.schedule.activation_daa != self.profile.activation_daa
                 || self.schedule.purpose_domain == Hash64::default()
                 || !matches!(tx_policy(self.schedule.allocation_policy), Some((_, true)))
             {
@@ -108,7 +117,7 @@ impl PublicMinimalActivationV1 {
             || m.genesis != self.genesis
             || m.contract_id().map_err(|e| invalid(format!("{e:?}")))? != self.base_profile_id
             || m.activation_daa > self.adoption_anchor.daa_score
-            || self.version == MAINNET_EXEC_VERSION && (m.activation_daa != self.schedule.activation_daa
+            || self.is_market_exec() && (m.activation_daa != self.schedule.activation_daa
                 || m.history.direct_exec_limit() == 0 || m.exec_annex.is_some())
             || self.activation_daa >= m.dealer.enroll_until_daa
         {
@@ -120,7 +129,10 @@ impl PublicMinimalActivationV1 {
     /// Run on configuration, selected crossing and snapshot restore. Neither
     /// an isolated manifest nor a schedule by itself identifies a public book.
     pub(crate) fn check_exec_market(&self, public: &PublicActivationV1, stage: Option<&Court>) -> io::Result<()> {
-        if self.version != MAINNET_EXEC_VERSION { return Ok(()); }
+        if self.is_t13_market_1() != stage.and_then(|s| s.market).is_some_and(|m| m.tx.t13_market_1.is_some()) {
+            return Err(invalid("Minimal and the selected Court disagree on T13-MARKET-1"));
+        }
+        if !self.is_market_exec() { return Ok(()); }
         let stage = stage.ok_or_else(|| invalid("EXEC requires the selected market Court"))?;
         stage.validate()?;
         public.validate_court_stage(stage).map_err(|e| invalid(format!("{e:?}")))?;
@@ -143,8 +155,8 @@ impl PublicMinimalActivationV1 {
     /// An inspection can identify every missing release prerequisite but
     /// cannot install a capability. Bad predecessor pins remain hard errors.
     pub fn market_exec_holds(&self, prior: &Params) -> Result<Vec<&'static str>, String> {
-        if self.version != MAINNET_EXEC_VERSION {
-            return Err("market EXEC inspection requires Mainnet Minimal v3".into());
+        if !self.is_market_exec() {
+            return Err("market EXEC inspection requires an EXEC-enabled public Minimal descriptor".into());
         }
         self.validate_predecessor(prior)?;
         let at = self.activation_daa;
@@ -168,7 +180,7 @@ impl PublicMinimalActivationV1 {
     }
 
     pub fn validate_against_params(&self, prior: &Params) -> Result<(), String> {
-        if self.version != MAINNET_EXEC_VERSION {
+        if !self.is_market_exec() {
             return self.validate_predecessor(prior);
         }
         let holds = self.market_exec_holds(prior)?;
@@ -201,7 +213,7 @@ impl PublicMinimalActivationV1 {
     pub fn check_adoption_parent(&self, state: &PalwChainStateV2) -> io::Result<()> {
         let public = state.gc2_public_activation()?.ok_or_else(|| invalid("missing native public P2 descriptor"))?;
         self.validate_for_public(&public)?;
-        if self.version == MAINNET_EXEC_VERSION {
+        if self.is_mainnet() {
             self.check_exec_market(&public, state.gc2_public_court()?.as_ref())?;
         }
         let parent = state.last_point().ok_or_else(|| invalid("missing selected parent"))?;
@@ -222,6 +234,7 @@ impl PublicMinimalActivationV1 {
     pub fn id(&self) -> io::Result<Hash64> {
         self.validate()?;
         let domain = match self.version {
+            T13_MARKET_1_VERSION => MARKET_1_DOMAIN,
             MAINNET_EXEC_VERSION => EXEC_DOMAIN,
             MAINNET_VERSION => MAINNET_DOMAIN,
             _ => DOMAIN,
@@ -276,7 +289,7 @@ impl PublicMinimalActivationV1 {
             "priorPublicActivationId":self.prior_public_activation_id,"activationDaa":self.activation_daa,
             "adoptionAnchor":self.adoption_anchor,"baseProfileId":self.base_profile_id,"cycleId":self.profile.id(),
             "priorParamsId":self.prior_params_id,"priorScheduleId":self.prior_schedule_id,"priorIdentityId":self.prior_identity_id });
-        if self.version == MAINNET_EXEC_VERSION {
+        if self.is_market_exec() {
             view["execAnnex"] = serde_json::json!({
                 "activationDaa": self.activation_daa, "marketDaa": self.schedule.activation_daa,
                 "txProfile": self.schedule.purpose_domain, "scheduleId": self.profile.carrier_policy,

@@ -8,6 +8,8 @@ use crate::{
 };
 use sha3::{Digest, Sha3_512};
 
+mod market_1;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TxProfile {
@@ -17,6 +19,10 @@ pub struct TxProfile {
     pub provisional: bool,
     pub market: MarketLimitsV1,
     pub recovery: RecoveryPolicy,
+    /// RFC-0016 §11.7.1. The TX purpose commits to the network, Genesis
+    /// and canonical listing profile. Absence preserves the old contract.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t13_market_1: Option<Hash64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_lock: Option<crate::market_external_v1::LockPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -30,14 +36,19 @@ enum ExitTerms {
     None,
     Receipt(crate::market_external_v1::LockPolicy),
     Payout(crate::market_external_v2::PayoutPolicy),
+    // Tags 3 and 4 opt in explicitly. The legacy receipt has no T13 form.
+    Market1(Hash64),
+    Market1Payout(Hash64, crate::market_external_v2::PayoutPolicy),
 }
 
 impl borsh::BorshSerialize for TxProfile {
     fn serialize<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
-        let exit = match (self.external_lock, self.external_payout) {
-            (None, None) => ExitTerms::None,
-            (Some(policy), None) => ExitTerms::Receipt(policy),
-            (None, Some(policy)) => ExitTerms::Payout(policy),
+        let exit = match (self.t13_market_1, self.external_lock, self.external_payout) {
+            (None, None, None) => ExitTerms::None,
+            (None, Some(policy), None) => ExitTerms::Receipt(policy),
+            (None, None, Some(policy)) => ExitTerms::Payout(policy),
+            (Some(id), None, None) => ExitTerms::Market1(id),
+            (Some(id), None, Some(policy)) => ExitTerms::Market1Payout(id, policy),
             _ => return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "mixed market exit versions")),
         };
         borsh::BorshSerialize::serialize(&(self.activation_daa, self.permits, self.provisional, self.market, self.recovery, exit), writer)
@@ -47,12 +58,14 @@ impl borsh::BorshSerialize for TxProfile {
 impl borsh::BorshDeserialize for TxProfile {
     fn deserialize_reader<R: std::io::Read>(reader: &mut R) -> std::io::Result<Self> {
         let (activation_daa, permits, provisional, market, recovery, exit) = borsh::BorshDeserialize::deserialize_reader(reader)?;
-        let (external_lock, external_payout) = match exit {
-            ExitTerms::None => (None, None),
-            ExitTerms::Receipt(policy) => (Some(policy), None),
-            ExitTerms::Payout(policy) => (None, Some(policy)),
+        let (t13_market_1, external_lock, external_payout) = match exit {
+            ExitTerms::None => (None, None, None),
+            ExitTerms::Receipt(policy) => (None, Some(policy), None),
+            ExitTerms::Payout(policy) => (None, None, Some(policy)),
+            ExitTerms::Market1(id) => (Some(id), None, None),
+            ExitTerms::Market1Payout(id, policy) => (Some(id), None, Some(policy)),
         };
-        Ok(Self { activation_daa, permits, provisional, market, recovery, external_lock, external_payout })
+        Ok(Self { activation_daa, permits, provisional, market, recovery, t13_market_1, external_lock, external_payout })
     }
 }
 
@@ -63,6 +76,9 @@ impl TxProfile {
     }
 
     pub fn base_id(&self) -> Hash64 {
+        if let Some(book_id) = self.t13_market_1 {
+            return self.market_1_base_id(book_id);
+        }
         Hash64::from_bytes(
             Sha3_512::new()
                 .chain_update(b"MISAKA/PALW/TX-PROFILE/v1")
@@ -76,6 +92,7 @@ impl TxProfile {
             && tx_policy_id(self.permits, self.provisional).is_some()
             && self.market.valid()
             && self.recovery.valid()
+            && self.t13_market_1.is_none_or(|id| self.valid_market_1_terms(id))
             && !(self.external_lock.is_some() && self.external_payout.is_some())
             && self.external_payout.is_none_or(|policy| policy.valid() && policy.activation_daa == self.activation_daa
                 && policy.tx_profile == self.base_id() && policy.max_bytes <= self.market.max_disk_bytes)
@@ -86,6 +103,7 @@ impl TxProfile {
         self.valid()
             && self.activation_daa == policy.activation_daa
             && self.id() == policy.purpose_domain
+            && (self.t13_market_1.is_none() || Self::valid_market_1_calendar(policy))
             && matches!(policy.rate_clock, NativeRateClockPolicy::SelectedPrefixMonotonicV2 { .. })
             && tx_policy_id(self.permits, self.provisional) == Some(policy.allocation_policy)
     }

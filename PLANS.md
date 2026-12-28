@@ -29,6 +29,10 @@
 
 差分・Rust構文と仮マージを静的確認。型検査、ビルド、回帰実行、[次会期全46項目](docs/devnet/verification-46.md)の実測は統合担当へ引き継ぐ。T13と有償Mainnetの配布値は承認待ち。公開発効・配備・実マージは行っていない。
 
+## 2026-12-28　T13 市場会計・報酬配分・MDC-24　Codex④
+
+専用 `codex/t13-market-accounting`。統合基点 `22484895e3`、実装 `a1ad93ea95bfd006796f4624a7c2f4ab1023c8ce`。[市場会計の実装台帳と引継ぎ](docs/maintenance/t13-market-accounting-handoff.md)に担当7行、起源・残余・退役・発行履歴の照合、全20 RFC・ADR、回帰、全46項目への引継ぎを記録。型検査、ビルド、実動合否、公開履歴の承認は別判定。
+
 ## 2026-12-28　T13 独立Genesisと契約別の実装確認　Codex④
 
 [担当仕様](docs/maintenance/t13-codex4-closure-goal.md)と[共通条件](docs/maintenance/t13-rfc-closure.md)を適用。専用 `codex/t13-contract-closure` は統合版 `8b22eee2546959ab57eea52c2268e6e17d299a8d` から分岐。基準48bcc796cf、②a9b2e96a7f、④54be88967cを含む。
@@ -9235,3 +9239,7 @@ LLMarket 22484895e3 → 78588359f5 → 1b9775a2cf → 60ec533674 → 95d54742b1�
 新規Genesisの[要件別判断・残実装](docs/maintenance/t13-spec-decisions-85.md)を `27100e304e` のRFC・ADRに対応付けた。[集計](docs/maintenance/t13-integration-status.md#progress-85)は同じ1196件。②25件は全体27件の内数。原本・責任・支出・期限は受付時の契約を維持し、未実装の版を公開に設定しない。[次回全46行の観測](docs/devnet/t13-market-rewards.md#market-85)に引き継ぐ。型検査・ビルド・実動・実DB・署名・支出・配備・発効・pushなし。REVIEW_HOLDを維持。
 
 主担当は認可、起点、EXEC、全体表、子担当はCourt・担保、資料精算、市場・保存を分担。GPT APIの4担当計5件（うち先行レビュー1件）は11,390トークン、推定$0.421744。工程別のハッシュ・使用量・採否を `../evidence/integrated-operations85/` に保存。設計補助であり、独立監査・実測の証跡には算入しない。
+
+## 2026-12-28　統合86　市場会計・搬送・復元
+
+[統合記録](docs/maintenance/t13-rfc-implementation.md#integration-86)と[④の追加担当](docs/maintenance/t13-codex4-listing-goal.md)。LLMarket `b59b5c2695..1981328f79` のRust 99本・JS 3本、Studio `a869dd1..c76b36d` のRust 1本・TS/TSX 5本の構文と差分を静的確認。主担当と子3担当のGPT API計4件12,585トークン、推定$0.480648。採否・ハッシュは `../evidence/integrated-operations86/`。実動、型検査、ビルド、実DB、署名・支出、配備、公開発効、pushなし。REVIEW_HOLD維持。

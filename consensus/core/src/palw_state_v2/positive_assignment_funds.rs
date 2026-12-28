@@ -2,6 +2,8 @@
 //! writer. A persisted pass, caller boolean or arbitrary provider trait cannot
 //! create the authenticated P/service/liability replay session.
 pub(super) mod settlement;
+pub(super) mod terminal;
+pub(super) mod successor;
 
 use super::*;
 use crate::tx::Transaction;

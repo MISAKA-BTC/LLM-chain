@@ -129,7 +129,7 @@ fn history_from(p: &Params, root: HistoryEntry) -> Result<Vec<HistoryEntry>, Str
 /// used by an Original whose liability survives the configured transition.
 fn check_opening(p: &Params, daa: u64) -> Result<(), String> {
     use crate::palw_fast_final600::cycle::CycleLeaseV1;
-    use crate::palw_gc2::{court_schedule, public_minimal_activation_v1::MAINNET_EXEC_VERSION};
+    use crate::palw_gc2::court_schedule;
 
     let stage = p.palw_public_court.ok_or("missing public Court")?;
     let profile = p.palw_public_gc2.filter(|gc2| daa >= gc2.manifest().activation_daa);
@@ -152,11 +152,12 @@ fn check_opening(p: &Params, daa: u64) -> Result<(), String> {
     let minimal = profile.and_then(|gc2| gc2.public_minimal_activation()).filter(|m| daa >= m.activation_daa);
     if p.palw_tx_profile_at(daa) != market.map(|m| m.tx)
         || p.palw_market_book_at(daa) != market.map(|m| m.book)
+        || p.t13_market_1_at(daa) != market.is_some_and(|m| m.tx.t13_market_1.is_some())
         || stage.market.is_some()
             && (p.moe3_burn_only_at(daa) != market.is_some() || p.moe3_market_burn_active(daa) != market.is_some())
         || p.market_external_payout_policy(daa) != minimal.and(market).and_then(|m| m.tx.external_payout)
-        || profile.is_some_and(|gc2| gc2.exec_annex_at(daa)) != minimal.is_some_and(|m| m.version == MAINNET_EXEC_VERSION)
-        || p.realtime_exec_active_at(daa) != minimal.is_some_and(|m| m.version == MAINNET_EXEC_VERSION)
+        || profile.is_some_and(|gc2| gc2.exec_annex_at(daa)) != minimal.is_some_and(|m| m.is_market_exec())
+        || p.realtime_exec_active_at(daa) != minimal.is_some_and(|m| m.is_market_exec())
     {
         return Err(format!("Mainnet market, fee, external payment or Minimal EXEC terms differ at DAA {daa}"));
     }

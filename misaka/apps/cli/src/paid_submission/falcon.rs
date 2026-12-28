@@ -480,6 +480,8 @@ impl Command {
                     "accountGeneration":account.generation.to_string(),"falconGeneration":prior.map(|b| b.generation.to_string()),
                     "wireBytes":quote.resources.wire_bytes, "intrinsicGas":quote.resources.intrinsic_gas,
                     "verifications":quote.resources.verifications, "gasFeeCap":quote.gas_fee_cap,
+                    "authorityOnlyEstimateV1":kaspa_consensus_core::pq_accounts::auth_limits::Scheme::Falcon512.cost(),
+                    "includesInternalCalls":false,
                     "maximumDebit":quote.maximum_debit, "unit":"wei"
                 });
                 if quote_only {

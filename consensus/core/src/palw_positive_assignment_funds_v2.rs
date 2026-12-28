@@ -397,14 +397,8 @@ pub fn quote_assignment_money_v2(
         return Err(AssignmentFundsErrorV2::PhysicalProfile);
     }
     let mul = |a: u64, b: u64| a.checked_mul(b).ok_or(AssignmentFundsErrorV2::Conservation);
-    let fee = add([
-        schedule.admission,
-        mul(usage.signatures, schedule.per_signature)?,
-        mul(usage.admission_bytes, schedule.per_admission_byte)?,
-        mul(mul(usage.retained_bytes, retention_daa)?, schedule.per_retained_byte_daa)?,
-        mul(usage.replay_bytes, schedule.per_replay_byte)?,
-        mul(usage.utxo_writes, schedule.per_utxo_write)?,
-    ])?;
+    let fee = crate::palw_state_v2::assignment_fixed_fees(schedule, &usage, retention_daa)
+        .ok_or(AssignmentFundsErrorV2::Conservation)?;
     let capital = mul(usage.retained_bytes, schedule.capital_per_retained_byte)?;
     if fee > terms.max_assignment_fee
         || capital > terms.max_assignment_capital

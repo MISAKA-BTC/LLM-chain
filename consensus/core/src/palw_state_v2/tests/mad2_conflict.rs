@@ -1108,6 +1108,7 @@ fn autonomous_restore_binds_live_registration_to_selected_yes_and_conflict() {
     let (mut parent, p, classes) = chain_with_classes(1, 1_000_000);
     install_admission_route(&mut parent);
     let model = classes[0];
+    parent.classes.get_mut(&model).unwrap().registrant_bond = Some(bond_key(1));
     let proposal = AdmissionProposal { model, artifact_root: parent.class(&model).unwrap().artifact_root, ..admission_proposal() };
     let opening = ctx(10, 10, 10);
     let first = ctx(11, 11, 11);
@@ -1118,6 +1119,11 @@ fn autonomous_restore_binds_live_registration_to_selected_yes_and_conflict() {
     common_admission::record_decision(&mut b, &first, &yes).unwrap();
     common_admission::link_live_approval(&mut b, model, first.block).unwrap();
     b.write_kernel_row_encoded_v1(TABLE, &key(b'v', &model.as_bytes()), Some(&first.block)).unwrap();
+    // A YES pointer alone is not a market. Bind the registration to its
+    // original pending opening while this test exercises approval history.
+    b.write_kernel_row(TABLE, key(b'o', &model.as_bytes()), None).unwrap();
+    assert!(b.state.check_genesis_market_history(&[], true).is_err());
+    moe3_migration::begin_whole_market(&mut b, &first, model, proposal.artifact_root).unwrap();
     let live = [LIVE_HEAD, model.as_byte_slice()].concat();
     assert!(b.state.check_genesis_market_history(&[], true).is_ok());
     for k in [

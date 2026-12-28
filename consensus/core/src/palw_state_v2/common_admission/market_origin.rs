@@ -24,11 +24,14 @@ impl PalwChainStateV2 {
     pub(super) fn check_autonomous_market_origins(&self, active: bool) -> io::Result<()> {
         let Some(route) = &self.kernel_route else { return Ok(()) };
         let head = route.aux.get(&(TABLE, OPENING_HEAD.to_vec())).map(|raw| borsh::from_slice::<(Hash64, u64)>(raw)).transpose()?;
-        let mut saw_head = false;
+        // note_opening allocates one consecutive rank per distinct selected
+        // block. A checkpoint must preserve *all* ties, not just the tip.
+        // Bound work by retained rows, never by the supplied head rank.
+        let mut by_block = std::collections::BTreeMap::new();
         let contains = |prefix: &[u8], model: Hash64| route.aux.contains_key(&(TABLE, [prefix, model.as_byte_slice()].concat()));
         // Scan in both directions. A lost YES cannot turn its market into
         // Genesis, nor may disappearance of a market authorize reinitialization.
-        for prefix in [b"n".as_slice(), b"v", ACTIVE, OPENING_PREFIX, PENDING] {
+        for prefix in [b"n".as_slice(), b"v", ACTIVE, OPENING_PREFIX, PENDING, retired_index::MODEL] {
             for ((t, k), _) in route.aux.range((TABLE, prefix.to_vec())..) {
                 if *t != TABLE || !k.starts_with(prefix) {
                     break;
@@ -95,11 +98,17 @@ impl PalwChainStateV2 {
                         return Err(invalid());
                     }
                 }
-                saw_head |= position == last;
+                if by_block.insert(opened, position).is_some_and(|previous| previous != position) {
+                    return Err(invalid());
+                }
             }
         }
-        if head.is_some() != saw_head {
-            return Err(invalid());
+        if let Some((_, last)) = head {
+            let mut ranks: Vec<_> = by_block.into_values().collect();
+            ranks.sort_unstable();
+            if ranks.into_iter().ne(0..=last) {
+                return Err(invalid());
+            }
         }
         Ok(())
     }
@@ -166,6 +175,41 @@ mod tests {
     }
 
     #[test]
+    fn reopening_requires_consecutive_distinct_blocks_and_preserves_coincident_ranks() {
+        let mut state = genesis_market();
+        let mut manifest = vec![(h(21), h(22))];
+        // Earlier same-block listings survive even after the head advances.
+        for (id, block, position) in [(23, 7, 0u64), (25, 8, 1), (27, 9, 2)] {
+            let (model, artifact) = (h(id), h(id + 1));
+            manifest.push((model, artifact));
+            let mut class = state.class(&h(21)).unwrap().clone();
+            class.artifact_root = artifact;
+            state.classes.insert(model, class);
+            let db = &mut state.kernel_route.as_mut().unwrap().aux;
+            for (prefix, value) in [
+                (b"n".as_slice(), borsh::to_vec(&MarketAmounts::at_registration()).unwrap()),
+                (b"z", borsh::to_vec(&artifact).unwrap()),
+                (ACTIVE, borsh::to_vec(&h(block)).unwrap()),
+                (OPENING_PREFIX, borsh::to_vec(&position).unwrap()),
+            ] {
+                db.insert((TABLE, [prefix, model.as_byte_slice()].concat()), value);
+            }
+            db.insert((TABLE, OPENING_HEAD.to_vec()), borsh::to_vec(&(h(block), position)).unwrap());
+        }
+        state.check_genesis_market_history(&manifest, true).unwrap();
+        for (id, rank) in [(23, 1u64), (25, 0), (27, 3), (27, u64::MAX)] {
+            let mut damaged = state.clone();
+            let db = &mut damaged.kernel_route.as_mut().unwrap().aux;
+            db.insert((TABLE, [OPENING_PREFIX, h(id).as_byte_slice()].concat()), borsh::to_vec(&rank).unwrap());
+            if id == 27 {
+                db.insert((TABLE, OPENING_HEAD.to_vec()), borsh::to_vec(&(h(9), rank)).unwrap());
+            }
+            assert!(damaged.check_genesis_market_history(&manifest, true).is_err());
+        }
+        state.check_genesis_market_history(&manifest, true).unwrap();
+    }
+
+    #[test]
     fn retired_genesis_keeps_its_opening_but_cannot_restore_a_live_pool() {
         use crate::palw_bmr1::{ReceiptScope, RetirementLotScope};
 
@@ -201,6 +245,13 @@ mod tests {
         db.insert((TABLE, retirement_key(retired_index::ARTIFACT, artifact)), borsh::to_vec(&model).unwrap());
         state.check_genesis_market_history(&manifest, true).unwrap();
         assert!(state.require_unopened_market(model).is_err());
+        let mut detached = state.clone();
+        let db = &mut detached.kernel_route.as_mut().unwrap().aux;
+        db.remove(&(TABLE, OPENING_HEAD.to_vec()));
+        for prefix in [b"z".as_slice(), ACTIVE, OPENING_PREFIX] {
+            db.remove(&(TABLE, [prefix, model.as_byte_slice()].concat()));
+        }
+        assert!(detached.check_autonomous_market_origins(true).is_err());
         state.last_point.as_mut().unwrap().daa_score = 13;
         assert!(state.check_genesis_market_history(&manifest, true).is_err());
         state.last_point.as_mut().unwrap().daa_score = 14;

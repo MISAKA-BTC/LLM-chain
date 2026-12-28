@@ -4,7 +4,7 @@
 
 [規範](../rfc/0009-court-and-claim-final.md)・[対応ADR](../adr/0009-bounded-court-and-verification-gated-final.md)・[全体の判定基準](t13-rfc-closure.md)。T13新規Genesis、基点 `8b22eee2546959ab57eea52c2268e6e17d299a8d`、担当Cの実装末尾 `88f1c741e6`。旧版は同じ網で元契約を再読する境界。T12からの移行は扱わない。公開発効、実値設定、署名、ビルド、型検査、試験は実施していない。
 
-採択分母 128 件中、実装確認 112、実装残 14、接続待ち 2、仕様決定待ち 0。対象外 3 件を分母から除いた。採択済み未発効を含み、回帰名は作成済みコードと照合した静的な検査点である。実装確認以外では現行の近接回帰を示し、結果は主張しない。
+採択分母 128 件中、実装確認 113、実装残 14、接続待ち 1、仕様決定待ち 0。対象外 3 件を分母から除いた。採択済み未発効を含み、回帰名は作成済みコードと照合した静的な検査点である。実装確認以外では現行の近接回帰を示し、結果は主張しない。
 
 通常入口は `palw_candidate_v3` の選択親・署名・支払検査から `palw_state_v2::qf1_terminal_court::fold_terminal_court`。再編は `apply_delta_v2` / `revert_delta_v2` → `restore::check_delta`、cold・Pruned・Archival は `validate_snapshot` と `check_restored_custody_v1`。外部再読は `qf1_court_outcome_at`、`qf1_first_refutation`、`gc2_consensus_fault_receipt`、`minimal_work_fault_decision`。未決と破損は成功と区別する。表の回帰は既存関数名で検索できる。[46項目](../devnet/verification-46.md)のB04–05、B08–14、C01–07、D03・D07–08・D11を重点とし、配備・実測を判定に含めない。
 
@@ -50,7 +50,7 @@
 | `0009/8/四終端` | 全契約 | 事件・金融・資料・prune | `qf1_unresolved_post_final_duty→still_owed` | 未決を先に照合 | archive表示で解除不可 | `contested_expiry_retains_the_lot_and_other_releases_continue` 他件のみ解放 | `8b22eee25469` 実装確認 |
 | `0009/8/応答履歴` | 全契約 | 実適格時刻と元期限 | `qf1_material_required_at_tip→保持` | coldでも元要求を復元 | 経過だけの成功不可 | `selected_bootstrap_custody_requires_real_source_after_material_deadline_for_an_open_court` 未決資料維持 | `8b22eee25469` 実装確認 |
 | `0009/9/保護容量` | 新規有償 | 既受理negative、応答、終端 | `winner_capacity→edge_booking` | 予約と使用履歴 | 競合新規を拒否 | `batch_reserves_stock_and_positions_atomically` 原子的予約 | `8b22eee25469` 実装確認 |
-| `0009/9/受入行列` | 最大許可profile | 偽weight・readout・秘匿・共謀・第三者・最遅・再掲 | `hex64_history::judge_native_v1→qf1_court_outcome_at` | cold・再編・再起動 | 短いfixtureで保証しない | `shared_disclosure_judge_requires_an_authenticated_contradiction_in_the_original_window` 単独矛盾を判定 | `8b22eee25469` 接続待ち・①の最大許可profileの全条件の同一回帰入口と照合。実行待ちは別 |
+| `0009/9/受入行列` | 最大許可profile | 偽weight・readout・秘匿・共謀・第三者・最遅・再掲 | `hex64_history::judge_native_v1→qf1_court_outcome_at` | cold・再編・再起動 | 短いfixtureで保証しない | `maximum_registered_court_profile_replays_paid_branches_and_public_disclosures` 末尾readout、別inventory、原本・有効な供給、再掲、未解決を照合 | `e9931582cb` 実装確認・同一登録の上限回帰。実網の最大仕事の実測は別 |
 | `0009/10/既存容量` | 旧capacity | 一生一行、hard毎floor(reserve÷2) | `palw_court_capacity_fold_v1→期限掃引` | 最初のpoolを復元 | CourtClaimAdmissionFull、未裁定無報酬 | `r6_d1_funded_admission_reserves_court_capacity_under_the_fence` 予約境界 | `8b22eee25469` 実装確認 |
 | `0009/10/旧seat` | G13限定 | 240000 BILI、draw/bind/room/activation | `palw_panel_collateral_floor_at_v1→palw_class_seating_v1→palw_panel_v3_fold_v1` | 元profileを読む | 全網に拡張不可 | `qf1_restart_requires_the_selected_original_deadline_and_replay_seat` 座席照合 | `8b22eee25469` 実装確認 |
 | `0009/10/旧trace` | fused限定 | licenceから4W＋W_disclose | `palw_court_capacity_fold_v1::court_claim_admission_context_v2` | 署名期限を維持 | 保持不足不可 | `pending_own_proofs_da_answer_and_retention_grace_block_final_atomically` 保持と終端 | `8b22eee25469` 実装確認 |
@@ -154,4 +154,17 @@
 | `0009/ADR/経済評価` | T13採択・未発効（GC2CRT03） | 相関席同一集計、実損失とp、最大利益 | `bmr1_supply_totals→評価資料` | 実回収と還流分を区別 | 有限額だけで抑止保証不可 | `one_source_two_roles_and_partial_recovery` 元本共有を反映 | `8b22eee25469` 実装残。[§15.8](../rfc/0009-court-and-claim-final.md#t13-gc2-court)のRFC-0012§12.2に沿う集計と不足時の保留 |
 | `0009/ADR/容量判断` | 公開判定 | 全開始位相、cold、同時最大、直列工程、実履行 | `deadline_calendar::check_periodic_deadlines→reserve_batch_with_stock→edge_booking` | 受理済み未完と後続流入 | 平均・総byteだけでは未達 | `complete_turns_cover_arbitrary_start_and_skipped_daa_scores` 位相とDAA差 | `8b22eee25469` 実装確認・上限検査。実包含と実負荷は未検証 |
 
-再照合対象は `0009/9/受入行列`、`0009/GC2/進行中`、`0009/GC2/放棄`、`0009/GC2/再利用`、`0009/GC2/全費用`、`0009/GC2/費用分離`、`0009/GC2/告知起点`、`0009/GC2/進捗期限`、`0009/GC2/不確定終端`、`0009/GC2/不成功plan`、`0009/GC2/通知`、`0009/GC2/ローカル停止`、`0009/GC2/復帰`、`0009/搬送/残工程`、`0009/搬送/完了境界`、`0009/ADR/経済評価`。公開実値待ち、実装の未確定、実走の未確認は独立の判定とする。
+再照合対象は `0009/GC2/進行中`、`0009/GC2/放棄`、`0009/GC2/再利用`、`0009/GC2/全費用`、`0009/GC2/費用分離`、`0009/GC2/告知起点`、`0009/GC2/進捗期限`、`0009/GC2/不確定終端`、`0009/GC2/不成功plan`、`0009/GC2/通知`、`0009/GC2/ローカル停止`、`0009/GC2/復帰`、`0009/搬送/残工程`、`0009/ADR/経済評価`。公開実値待ち、実装の未確定、実走の未確認は独立の判定とする。
+
+
+## 統合86の判定
+
+`0009/9/受入行列` を実装確認へ移行。[同一登録の回帰](../../consensus/core/src/palw_state_v2/qf1_terminal_court/split_cases/recovery_tests/maximum_profile.rs)は公開応答と最遅競合まで含む。冷温cacheと両IBDを同じ条件で追う入口の照合は残るため、`0009/搬送/完了境界` は接続待ちに維持する。以下の担当集計との差はこの1行。
+
+## 統合85決定後の担当C差分（担当報告）
+
+統合85時点の `0009/搬送/完了境界` の「接続待ち」を `e9931582cb` で実装確認に更新。同じ `maximum_registered_court_profile_replays_paid_branches_and_public_disclosures` が予約・最大展開・分割・支払復元と公開応答のundo/redoを追う。
+
+冒頭の統合85集計に上記2行の回帰接続を反映した現時点の集計は採択128、実装確認114、実装残14、接続待ち0、仕様決定待ち0。対象外3は別。決定は `27100e304e` のRFC-0009 §15・ADR-0009、対応表は `b59b5c2695`。追加契約は公開未発効。
+
+`e9931582cb` は既存の公開SmolLM2登録例と境界用の料金・枠だけを読む。旧台帳・鍵・承認の移行は行わない。登録例の1 token上限、全回答長、最終位置と不一致readoutを同じヘッダに結び、偽のweight資料・別inventory・改変した応答の拒否、無応答時の保留と不成功、公開経路での応答、再掲を照合する。最遅枠とTB1・ROLE・GC2の競合は同じ上限から予約し、保持在庫を超える2件目は不成立とする。最大4,394,899 bytesの搬送用原本は有罪の根拠に使わない。全partを正常な受付判定とfoldに渡し、欠損・重複入力、巻戻し、再組立、cold行からの検査と直接の照合を行う。これを実ネットワークの署名・包含、全供給者の停止復帰、実モデル最大仕事の演算実測、両IBDの実証には数えない。

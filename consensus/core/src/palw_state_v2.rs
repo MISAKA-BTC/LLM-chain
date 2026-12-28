@@ -14686,6 +14686,7 @@ pub use positive_assignment_case::qualify_worker_payment_candidate_v2;
 pub use positive_assignment_case::source::{QualifiedCaseSourceSpendV2, qualify_case_source_spend_v2};
 pub use positive_assignment_case::source_read::{NativeAssignedSourceSnapshotV2, replay_assigned_source_snapshot_v2};
 mod positive_assignment_funds;
+pub(crate) use positive_assignment_funds::terminal::fixed_fees as assignment_fixed_fees;
 mod positive_assignment_materials;
 mod positive_assignment_raw;
 pub use positive_assignment_backing::{
@@ -16415,8 +16416,11 @@ fn apply_palw_transition_v7_inner(
         return Err(PalwStateV2Error::DeltaMismatch("Fast Original lacks its exact funded native proposal"));
     }
     qf1_terminal_court::fold_model_burns(&mut builder, &extras.private_model_burns)?;
-    let tx_final = match &private_qf1_court {
-        Some(Qf1TerminalUpdate::SuccessFinal(finality)) => Some(finality.subject.source.claim),
+    let tx_boundary = match &private_qf1_court {
+        Some(Qf1TerminalUpdate::SuccessFinal(finality)) => Some(exec_carrier::tx_budget::Boundary::Final(finality.subject.source.claim)),
+        Some(Qf1TerminalUpdate::MaterialOpened(open)) if open.supplied.is_some() => {
+            Some(exec_carrier::tx_budget::Boundary::Supply(open.original))
+        }
         _ => None,
     };
     if let Some(court) = private_qf1_court {
@@ -17150,8 +17154,8 @@ fn apply_palw_transition_v7_inner(
     exec_carrier::apply(&mut builder, parent, ctx, &scheduled_slices)?;
     // The native Final reader needs the installed point and the authenticated
     // cursor. A carrier cannot reserve a budget created in its own transition.
-    if let Some(claim) = tx_final {
-        exec_carrier::tx_budget::issue(&mut builder, claim, true, ctx.daa_score)?;
+    if let Some(boundary) = tx_boundary {
+        exec_carrier::tx_budget::issue(&mut builder, boundary, ctx.daa_score)?;
     }
     external_lock::fold(&mut builder, ctx, &extras.external_locks)?;
     external_payout::fold(&mut builder, ctx, &extras.external_payouts)?;

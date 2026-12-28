@@ -8,7 +8,10 @@ use crate::{
 };
 use std::io;
 
+mod disposition;
+mod origin;
 mod selection;
+pub(in crate::palw_state_v2) use origin::Boundary;
 pub use selection::ReservablePermits;
 
 pub(in crate::palw_state_v2) const PREFIX: &[u8] = b"EXEC/tx-budget/v2/";
@@ -133,10 +136,10 @@ pub(super) fn owner(route: &PalwKernelRouteStateV1, id: Hash64, purpose: ExecPur
 impl Budget {
     fn verify(&self, state: &PalwChainStateV2) -> io::Result<Hash64> {
         let contract = state.gc2_minimal_contract()?.ok_or_else(invalid)?;
-        self.verify_with_policy(state, &contract.schedule)
+        self.verify_with_policy(state, &contract.schedule, contract.is_t13_market_1())
     }
 
-    fn verify_with_policy(&self, state: &PalwChainStateV2, policy: &SchedulePolicy) -> io::Result<Hash64> {
+    fn verify_with_policy(&self, state: &PalwChainStateV2, policy: &SchedulePolicy, market_1: bool) -> io::Result<Hash64> {
         if policy.purpose_domain != self.profile
             || policy.allocation_policy != self.allocation
             || self.issued.checked_add(policy.credit_lifetime_daa) != Some(self.expiry)
@@ -156,7 +159,7 @@ impl Budget {
             || selected.work_key != f.work()
             || self.expiry <= self.issued
             || public.final_daa > self.issued
-            || (provisional && public.final_daa != self.issued)
+            || (provisional && origin::provisional_daa(state, self.claim, public.final_daa, market_1)? != Some(self.issued))
         {
             return Err(invalid());
         }
@@ -211,8 +214,7 @@ impl Budget {
 
 pub(in crate::palw_state_v2) fn issue(
     builder: &mut TransitionBuilder<'_>,
-    claim: Hash64,
-    at_final: bool,
+    boundary: Boundary,
     daa: u64,
 ) -> Result<(), PalwStateV2Error> {
     let Some(policy) = builder.extras.exec_schedule_policy else { return Ok(()) };
@@ -222,6 +224,7 @@ pub(in crate::palw_state_v2) fn issue(
     }
     let bad = PalwStateV2Error::DeltaMismatch("EXEC_TX budget differs from the original Final");
     let state = &builder.state;
+    let Some(claim) = boundary.eligible_claim(state, provisional).map_err(|_| bad.clone())? else { return Ok(()) };
     let Some(f) = state.minimal_native_final_receipt(claim).map_err(|_| bad.clone())? else { return Ok(()) };
     let source = state.gc2_original_source(claim).map_err(|_| bad.clone())?.ok_or(bad.clone())?;
     // No backfill of a legacy Original or a missed provisional issuance.
@@ -232,12 +235,17 @@ pub(in crate::palw_state_v2) fn issue(
     let route = state.kernel_route.as_ref().ok_or(bad.clone())?;
     if let Some(raw) = route.aux.get(&(TABLE, row(id))) {
         let b: Budget = borsh::from_slice(raw).map_err(|_| bad.clone())?;
-        if at_final || !provisional || b.claim != claim || b.final_id != f.id() || b.verify(state).map_err(|_| bad.clone())? != id {
+        if !matches!(boundary, Boundary::Maturity(_))
+            || !provisional
+            || b.claim != claim
+            || b.final_id != f.id()
+            || b.verify(state).map_err(|_| bad.clone())? != id
+        {
             return Err(bad);
         }
         return Ok(());
     }
-    if provisional != at_final {
+    if !boundary.issues_for(provisional) {
         return Ok(());
     }
     let count = source_count(route).map_err(|_| bad.clone())?;
@@ -343,7 +351,8 @@ impl PalwChainStateV2 {
         if expected == 0 {
             return if rows.next().is_some() { Err(invalid()) } else { Ok(()) };
         }
-        let policy = self.gc2_minimal_contract()?.ok_or_else(invalid)?.schedule;
+        let contract = self.gc2_minimal_contract()?.ok_or_else(invalid)?;
+        let policy = contract.schedule;
         if selected.is_some_and(|configured| *configured != policy) {
             return Err(invalid());
         }
@@ -359,7 +368,7 @@ impl PalwChainStateV2 {
             }
             let b: Budget = borsh::from_slice(raw)?;
             if b.issued <= daa && daa <= b.expiry && b.checked_live(self)? {
-                let id = b.verify_with_policy(self, &policy)?;
+                let id = b.verify_with_policy(self, &policy, contract.is_t13_market_1())?;
                 if *k != row(id) {
                     return Err(invalid());
                 }
@@ -456,6 +465,9 @@ pub(in crate::palw_state_v2) fn validate_state(state: &PalwChainStateV2) -> Resu
     {
         return Err(bad);
     }
+    if expected != 0 {
+        disposition::check_restored(route).map_err(|_| bad.clone())?;
+    }
     let mut count = 0;
     for ((t, k), raw) in route.aux.range((TABLE, PREFIX.to_vec())..) {
         if *t != TABLE || !k.starts_with(PREFIX) {
@@ -484,7 +496,7 @@ pub(in crate::palw_state_v2) fn check_delta(delta: &PalwStateDeltaV2) -> Result<
         if k == COUNT {
             let prior: u64 = old.as_deref().map(borsh::from_slice).transpose().map_err(|_| bad.clone())?.unwrap_or(0);
             let next: u64 = borsh::from_slice(new.as_deref().ok_or(bad.clone())?).map_err(|_| bad.clone())?;
-            if *table != TABLE || prior.checked_add(1) != Some(next) {
+            if *table != TABLE || (old.is_some() && prior == 0) || prior.checked_add(1) != Some(next) {
                 return Err(bad);
             }
             increments += 1;
@@ -511,6 +523,9 @@ pub(in crate::palw_state_v2) fn check_replayed_issuance(
     delta: &PalwStateDeltaV2,
 ) -> Result<(), PalwStateV2Error> {
     let bad = PalwStateV2Error::DeltaMismatch("replayed EXEC_TX issuance lacks its authenticated original");
+    if let Some(route) = &state.kernel_route {
+        disposition::check_replayed(route, delta).map_err(|_| PalwStateV2Error::DeltaMismatch("invalid EXEC_TX child transition"))?;
+    }
     for entry in &delta.entries {
         let PalwDeltaEntryV2::KernelRouteRow { key: k, new: Some(raw), .. } = entry else { continue };
         if !k.starts_with(PREFIX) {
@@ -520,12 +535,22 @@ pub(in crate::palw_state_v2) fn check_replayed_issuance(
         if *k != row(b.verify(state).map_err(|_| bad.clone())?) || !b.live(state) {
             return Err(bad);
         }
-        let block = if tx_policy(b.allocation).ok_or(bad.clone())?.1 {
-            state.minimal_native_final_receipt(b.claim).map_err(|_| bad.clone())?.ok_or(bad.clone())?.block()
+        let route = state.kernel_route.as_ref().ok_or(bad.clone())?;
+        let contract = state.gc2_minimal_contract().map_err(|_| bad.clone())?.ok_or(bad.clone())?;
+        if !route.aux.contains_key(&(TABLE, history::NEXT.to_vec()))
+            || !(1..=limit(&contract.schedule)).contains(&source_count(route).map_err(|_| bad.clone())?)
+        {
+            return Err(bad);
+        }
+        let matches = if tx_policy(b.allocation).ok_or(bad.clone())?.1 {
+            let f = state.minimal_native_final_receipt(b.claim).map_err(|_| bad.clone())?.ok_or(bad.clone())?;
+            f.block() == delta.point.block
+                || (contract.is_t13_market_1()
+                    && state.fast_public_window(b.claim).map_err(|_| bad.clone())?.is_some_and(|w| w.opened == delta.point))
         } else {
-            state.moe3_award_receipt(b.claim).ok_or(bad.clone())?.block
+            state.moe3_award_receipt(b.claim).ok_or(bad.clone())?.block == delta.point.block
         };
-        if block != delta.point.block {
+        if !matches {
             return Err(bad);
         }
     }
@@ -661,6 +686,13 @@ mod tests {
         };
         let mut delta = PalwStateDeltaV2 { point, entries: vec![counter, entry.clone()] };
         check_delta(&delta).unwrap();
+        if let PalwDeltaEntryV2::KernelRouteRow { old, .. } = &mut delta.entries[0] {
+            *old = Some(borsh::to_vec(&0u64).unwrap());
+        }
+        assert!(check_delta(&delta).is_err()); // zero must be represented by an absent counter
+        if let PalwDeltaEntryV2::KernelRouteRow { old, .. } = &mut delta.entries[0] {
+            *old = None;
+        }
         delta.entries.push(entry.clone());
         assert!(check_delta(&delta).is_err());
         delta.entries.pop();

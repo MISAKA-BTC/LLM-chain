@@ -293,6 +293,20 @@
 
 5. RequiresRは `PruningProcessor::worker` の非Archival巡回で `gc_expired_relay_page_v2` を呼ぶ。保存期間のcheckpointは完了済みに限定し、各回最大8組を走査する。未使用は保管期限後、binding済は元の口座残高ゼロ・最終精算と元のrollback通過後で、両署名・課金・元の保存像を確認し、同一import世代・point・root・checkpoint・DAAで重複rawだけを一括削除。中断後は先頭から再検査する。`check_funding_relay_archive_v2` は必要な原本の欠落で拒否する。古いcursorや継続中の債務を時計で解放しない。row19/20・charge・once・nonce・journalと累計枠は維持する。Archivalの原本と旧保存形式を変更しない。削除件数と実ファイルの縮小量は別計測。
 
+### 新規Openの役務交代と残る接続
+
+① `27100e304e` のRFC-0010 §11.1〜6とADR-0010の12月28日決定を照合し、① `b59b5c2695` の判断待ち6件の変更を反映した。適用対象は限定Assignmentと先行R必須、§11を選択したT13新規Open。公開未発効。旧Openは受付時の規則で完結する。
+
+- §11.1〜2は8.4・9.6に対応する。② `7d8b1880d1` の `check_assignment_prover_join_v2` が `successor::case_accepts` を使う。現在の本人bond、purpose、元bundle、取消条件、実出力・現在UTXO、候補数・試行枠を検査する既存条件は維持する。
+- 新版用の `TransitionBuilder::prepare_successor` は選択済みの原本と前任の役務、次の交代番号、三者の上限・追加目録を必要とする。Openと消費後のUseを区別し、全員の既消費・拘束、作業期限と未割当分を再照合する。開始済み・完了済みの担当は保存し、原規則で不成立の確定後だけ残枠で再試行できる。共通 `Window` と `FixedTariff` で返金開始と確認基準、固定資料の追加受付・保持分を求める。本人責任と追加予約の資本、本人余剰を分ける。先行する `ProverJoin / InitialProver` のRを選択親・現用鍵・実Fで再認証し、退任行・新任行・J口・R bindingの候補を返す。R登録だけでは役務を移さない。
+- 未接続部分は新版のop8三者目録、op13の直前役務と次ordinalへの署名、重複を除いた追加資料・責任と旧作業履歴を復元する入力、上記の候補とlock・予約・交代原本の同時確定、各consumerと再編・再開・IBDの接続。旧版にない署名対象や未割当のwire・domainを追加しない。現在のop13は就任を許可せず、新版の準備処理を旧署名だけから呼ばない。
+- §11.3〜5の8.6・8.8・9.7.2は、固定資料の実登録、全件再提示の原本、P・fraudを含む全債務の終端と元口別の一括精算が通常writer・実UTXOで結ばれるまで実装残とする。§11.6の8.9・9.12は下記の単体回帰に加え、同一profileでの全10項目、全consumer、同時最大負荷、停止再開・両IBD・旧互換の回帰を要する。
+
+- 0010/8.4/交代 の追加回帰は `all_six_join_orders_keep_retired_work_and_reject_same_daa_stale_heads`。
+- 0010/8.9/受入 の追加回帰は `only_live_assigned_case_before_original_cutoff_passes_the_join_window`。
+- 0010/9.6/初期追加 の追加回帰は `incremental_join_excludes_relay_and_case_and_charges_only_until_check_start`。
+- 0010/9.12/受入 の追加回帰は `retired_attempts_and_held_bytes_reduce_the_same_remnants`。
+
 ## 明示した配送計画の実行と保存
 
 - `palw-evidence delivery-preflight --delivery-plan FILE` は入力時点の見積もりだけを返す。`fetch`・`artifact-fetch`・`publish` は同じ引数があるときだけ、`DeliveryRun::prepare` で元計画を検査し、各I/Oの直前に `reserve_at` で試行枠を消費する。指定なしは従来の処理を維持する。
@@ -342,3 +356,9 @@
 - implement xhigh `4a41c4b38cca4c3ac14676083a4d7d8116cfcbd8122b008ccd25a2f4a0cab048`。完了、入力160、出力13737、うち推論8955、計13897、USD 0.550760。全参照・正規ID再生を採用し、別SQLite、独自課金とローカル時計を除外。
 - review high `4bbbe502a2c6ed177d3d8cad24b6149186fd9775ce6330873448deb42bbfebf0`。完了、入力249、出力1373、うち推論92、計1622、USD 0.056912。意図上書き防止、directory同期、選択点の戻り競合と終了照合を採用。新しい署名権限は追加しない。
 - 合計15519、USD 0.607672。取得した提案は手元で照合した。実行・独立監査は未実施。
+
+§11.2の交代について公開用合成例で別会話を使用した。両件ともプレビューと送信時のSHA256を照合した。
+
+- implement xhigh `fe812aad6d8de11d1e8189b6891fd601219646df4225bad622f0d70dbcfc3d4d`。完了、入力117、出力9565、うち推論5576、計9682、USD 0.383536。前任の履歴と旧試行の帰属維持を採用。完全同額の入金条件は採らず、§11.2の上限内の余剰を本人に帰属させる。
+- review high `e3778943c520cf5adaa07075d6a2d984c7b1a5ec48afae3a390db9ef5183664b`。完了、入力120、出力3162、うち推論210、計3282、USD 0.127440。前任と連番、累計・境界、失敗時の状態維持を採用。DAA同値の一律拒否は採らず、同じ選択履歴の実受理順を使う。
+- 今回追加12964、USD 0.510976。②B累計28483、USD 1.118648。独立監査や回帰実行とは別。

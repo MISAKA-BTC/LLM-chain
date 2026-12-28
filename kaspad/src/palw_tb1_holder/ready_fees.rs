@@ -357,6 +357,18 @@ struct MaterialScanView {
     public_daa: Option<u64>,
 }
 
+/// The public reader receives just its scan state, not the payer or
+/// spending journal. A public request never has a seat signing key.
+pub(super) struct PublicRead {
+    plan: PanelMaterial,
+    payer: Hash64,
+}
+
+pub(super) struct SelectedPair {
+    funding: [(TransactionOutpoint, UtxoEntry); 2],
+    packets: [Vec<u8>; 2],
+}
+
 struct PanelMaterial {
     matched: std::collections::VecDeque<(kaspa_consensus_core::Hash64, kaspa_consensus_core::Hash64)>,
     replay: Option<registered_audit::Replay>,
@@ -448,6 +460,37 @@ fn first_funded_pair(
         }
     }
     Ok(None)
+}
+
+impl PanelMaterial {
+    fn drop_cached_selection(&mut self) {
+        self.matched.clear();
+        self.replay = None;
+        self.local_replays.clear();
+        self.replay_tip = None;
+        self.scan = None;
+        self.deferred_draw = false;
+        self.retry_inputs = None;
+    }
+}
+
+impl SelectedPair {
+    pub(super) fn still_funded(&self, native: &dyn ConsensusApi) -> io::Result<bool> {
+        for (point, entry) in &self.funding {
+            if selected_coin(native, *point)?.as_ref() != Some(entry) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+impl PublicRead {
+    pub(super) fn select(
+        &mut self, native: &dyn ConsensusApi, config: &Config, tip: Hash64, current: impl Fn() -> bool,
+    ) -> io::Result<Option<SelectedPair>> {
+        ReadyFees::select_material(&mut self.plan, native, config, tip, None, self.payer, current)
+    }
 }
 
 impl<Payer> ReadyFees<Payer> {
@@ -759,13 +802,7 @@ impl ReadyFees {
             {
                 scan.invalidate();
             }
-            plan.matched.clear();
-            plan.replay = None;
-            plan.local_replays.clear();
-            plan.replay_tip = None;
-            plan.scan = None;
-            plan.deferred_draw = false;
-            plan.retry_inputs = None;
+            plan.drop_cached_selection();
         }
         for answer in &mut self.answers {
             answer.retry_inputs = None;
@@ -979,6 +1016,35 @@ impl ReadyFees {
         })
     }
 
+    pub(super) fn take_public_read(&mut self) -> Option<PublicRead> {
+        let plan = self.panel_material.as_ref()?;
+        if !plan.spec.public_request || plan.seat.is_some() || plan.evaluation_openings.is_some()
+            || plan.spec.evaluation_filing_directory.is_some() || plan.evaluation_approval.is_some()
+        {
+            return None;
+        }
+        Some(PublicRead {
+            payer: kaspa_hashes::blake2b_512_address_payload(self.payer.verification_key.as_ref()),
+            plan: self.panel_material.take()?,
+        })
+    }
+
+    /// Reattach even on read errors. A changed publication invalidates
+    /// partial replays and completed matches, never the funding plan.
+    pub(super) fn restore_public_read(&mut self, mut read: PublicRead, current: bool) -> io::Result<()> {
+        if self.panel_material.is_some() {
+            return Err(invalid("public reader no longer owns the material slot"));
+        }
+        if !current {
+            read.plan.drop_cached_selection();
+            if let Some(scan) = &mut read.plan.public_scan {
+                scan.invalidate();
+            }
+        }
+        self.panel_material = Some(read.plan);
+        Ok(())
+    }
+
     pub(super) fn material_pair(
         &mut self,
         native: &dyn ConsensusApi,
@@ -1014,6 +1080,23 @@ impl ReadyFees {
             }
             plan.retry_inputs = None;
         }
+        let payer = kaspa_hashes::blake2b_512_address_payload(self.payer.verification_key.as_ref());
+        let epoch = self.material_view.as_ref().map(|(_, epoch)| *epoch);
+        let Some(selected) = Self::select_material(plan, native, config, tip, epoch, payer, || true)? else {
+            return Ok(None);
+        };
+        self.fund_material(native, config, tip, selected, || true)
+    }
+
+    fn select_material(
+        plan: &mut PanelMaterial,
+        native: &dyn ConsensusApi,
+        config: &Config,
+        tip: Hash64,
+        epoch: Option<u64>,
+        payer: Hash64,
+        current: impl Fn() -> bool,
+    ) -> io::Result<Option<SelectedPair>> {
         let mut points = plan.points;
         if !plan.next_fee_pairs.is_empty() {
             let Some(next) = first_funded_pair(native, plan.points, &plan.next_fee_pairs)? else { return Ok(None) };
@@ -1045,7 +1128,7 @@ impl ReadyFees {
             // No history, opening or other-Claim fallback. The evaluator may
             // install its evidence after the first poll of this very tip.
             let claim = plan.spec.original.ok_or_else(|| invalid("unnamed QF1 evaluation"))?;
-            let epoch = self.material_view.as_ref().ok_or(io::ErrorKind::WouldBlock)?.1;
+            let epoch = epoch.ok_or(io::ErrorKind::WouldBlock)?;
             let Some(pair) = evaluation::prepare(native, tip, epoch, claim, dir)? else { return Ok(None) };
             pair
         } else if let Some(seat) = &plan.seat {
@@ -1102,8 +1185,8 @@ impl ReadyFees {
             plan.local_replays.retain(|_, r| r.local_cache_until.is_some_and(|end| daa < end));
             let (claims, next) = native.palw_qf1_live_original_page(tip, after)?;
             let mut request = None;
-            let payer = kaspa_hashes::blake2b_512_address_payload(self.payer.verification_key.as_ref());
             for (claim, block) in claims {
+                if !current() { return Err(io::ErrorKind::WouldBlock.into()); }
                 if plan.spec.original.is_some_and(|id| id != claim) {
                     continue;
                 }
@@ -1206,6 +1289,7 @@ impl ReadyFees {
                     Err(error) => return Err(error),
                 }
             }
+            if !current() { return Err(io::ErrorKind::WouldBlock.into()); }
             let Some(request) = request else {
                 let revisit = revisit || plan.deferred_draw || start != tip;
                 scan.advance(scope, start, tip, daa, next, revisit)?;
@@ -1239,11 +1323,21 @@ impl ReadyFees {
             plan.retry_inputs = Some((tip, [change[0].0, change[1].0]));
             change
         };
+        Ok(Some(SelectedPair { funding: [(a, input), (b, reference_input)], packets: [packet, reference] }))
+    }
+
+    pub(super) fn fund_material(
+        &mut self, native: &dyn ConsensusApi, config: &Config, tip: Hash64, selected: SelectedPair,
+        current: impl Fn() -> bool,
+    ) -> io::Result<Option<[Transaction; 2]>> {
+        let SelectedPair { funding: [(a, input), (b, reference_input)], packets: [packet, reference] } = selected;
+        if !current() { return Ok(None); }
         self.operation.include_pair(config.params.genesis.hash, [a, b])?;
-        Ok(Some([
-            self.fund_unbonded(native, config, tip, a, &input, packet)?,
-            self.fund_unbonded(native, config, tip, b, &reference_input, reference)?,
-        ]))
+        if !current() { return Ok(None); }
+        let first = self.fund_unbonded(native, config, tip, a, &input, packet)?;
+        if !current() { return Ok(None); }
+        let second = self.fund_unbonded(native, config, tip, b, &reference_input, reference)?;
+        Ok(Some([first, second]))
     }
 
     pub(super) fn point(&self, round: usize, dealer: usize) -> Option<TransactionOutpoint> {
@@ -1490,6 +1584,32 @@ mod tests {
             assert!(resumed.material_pair(reader.as_ref(), &config, tip).unwrap().is_none());
         }
         assert_eq!(*reader.scans.lock().unwrap(), [(a, None), (b, Some(cursor)), (b, None), (a, None)]);
+
+        // The private seat cannot leave its owner. A public cursor can,
+        // but may never advance past an interrupted or replaced view.
+        assert!(fees.take_public_read().is_none());
+        let owner = Mutex::new(resumed);
+        let mut read = owner.lock().unwrap().take_public_read().unwrap();
+        assert!(owner.try_lock().unwrap().take_public_read().is_none());
+        let stale = read.select(reader.as_ref(), &config, a, || {
+            assert!(owner.try_lock().is_ok());
+            false
+        });
+        assert_eq!(stale.err().unwrap().kind(), io::ErrorKind::WouldBlock);
+        owner.lock().unwrap().restore_public_read(read, false).unwrap();
+        let mut fresh = owner.lock().unwrap().take_public_read().unwrap();
+        assert!(fresh.select(reader.as_ref(), &config, a, || true).unwrap().is_none());
+        owner.lock().unwrap().restore_public_read(fresh, true).unwrap();
+        assert_eq!(&reader.scans.lock().unwrap()[4..], &[(a, Some(cursor)), (a, None)]);
+
+        let points = owner.lock().unwrap().task_points(a, MaterialTask::Request).unwrap();
+        let mut pair = SelectedPair {
+            funding: points.map(|point| (point, selected_coin(reader.as_ref(), point).unwrap().unwrap())),
+            packets: [vec![], vec![]],
+        };
+        assert!(pair.still_funded(reader.as_ref()).unwrap());
+        pair.funding[1].1.amount -= 1;
+        assert!(!pair.still_funded(reader.as_ref()).unwrap());
     }
 
     #[test]

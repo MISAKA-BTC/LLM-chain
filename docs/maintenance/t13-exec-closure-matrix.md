@@ -54,3 +54,7 @@
 - 次の隔離会期は[全46件](../devnet/verification-46.md)を維持。A08・B04・B08・C02・D04・D11では同じ親での取込前後、同じ高さの別枝、予約中断、再起動、同一署名・取消・別署名を比較する。署名予約、送信、選択枝の消費、正規取込み、約定、決済を分け、全時間帯の空き秒と保護slotを含む実測を残す。
 
 同じ通知群でBASE親が重複しても依存順を維持する回帰 `repeated_base_parent_in_mixed_inventory_cannot_disable_dependency_ordering` も `be7f902590` に含む。64枠中の制御枠を維持し、EXECだけで連続120秒の毎秒生成が可能とは判定していない。
+
+## 統合86　v7の発行時点と発効境界
+
+`dd7303e270` の[版付き条件](../../consensus/core/src/palw_tx_profile/market_1.rs)は600枠の旧版から区別する。[発行](../../consensus/core/src/palw_state_v2/exec_carrier/tx_budget/origin.rs)は正規Finalと実供給による公開窓開始の双方が揃った遷移で一度。[消費・失効の復元](../../consensus/core/src/palw_state_v2/exec_carrier/tx_budget/disposition.rs)と同じ原期限を適用する。[④への引継ぎ](t13-codex4-listing-goal.md)の供給契約が未接続でv7の起動を保留しているため、発行条件の行は実装残を維持する。

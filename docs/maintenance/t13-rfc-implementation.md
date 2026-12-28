@@ -2050,3 +2050,12 @@ LLMarketに② `ad2d1dc6db`、③ `cfb0b566fd`、④ `334fbad491` まで統合�
 [27件の要件IDと対応節](t13-spec-decisions-85.md)に従い、`27100e304e` で7組のRFC・ADRとRFC-0020を更新。[集計](t13-integration-status.md#progress-85)の同じIDを実装残へ移した。決定だけで実装確認に加算しない。②の引継ぎは `1320946af4`、③は `df80ef427d` とStudio `a869dd1` に反映。実動・公開は別判定。
 
 各入口は元の受付契約と選択枝から版を解決し、新しい上限・予約・支払を保存・復元時も再照合する。制御枠に市場注文を同載する案は未採択。暫定と正規の速度は[別に測定する](../devnet/t13-market-rewards.md#market-85)。
+
+<a id="integration-86"></a>
+## 2026-12-28　統合86　T13の市場設定と発行境界
+
+[会計照合](t13-market-review-86.md)、[EXEC](t13-exec-closure-matrix.md)、[集計](t13-integration-status.md#progress-86)、[次会期](../devnet/t13-market-rewards.md#market-86)。
+
+- `115a41e2b7` と `c17d950513` で④の実装・引継ぎ、`0ef984a91c` で開設履歴を補強。`da1662db13` と `077a3f5b90` は②の `5e3d0b34a5` まで、`1981328f79` とStudio `c76b36d` は③の `eee119ed44` と `dbd4e40` まで。
+- `dd7303e270` は明示のTX拡張（Borsh 3/4）、Minimal v7、隔離ラッパーv7。網・Genesis・板をTXと日程へ結合。旧v6・旧600枠と混同しない。発行と実供給の前後、失効済み子の復元、14資源上限と同時予約を接続。資源のホスト横断集計と再試行の累積は未完。
+- [現行の上場処理](../../consensus/core/src/palw_state_v2/moe3_order/batch/venue.rs)にはv6用の欠落扱いしかない。RFC-0016 §11.7.2に従い[起動時検査](../../consensus/core/src/config/params/validation.rs)でv7を拒否。独立供給・凍結・価格帯・表示が揃うまで発効しない。[④向けの追加Goal](t13-codex4-listing-goal.md)に実検査への差替えを含める。

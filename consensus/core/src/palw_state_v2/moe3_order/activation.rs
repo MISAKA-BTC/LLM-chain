@@ -34,6 +34,10 @@ impl Params {
         let schedule = self.palw_exec_schedule.as_ref().ok_or("EXEC_TX requires an explicit SCHEDULE")?;
         let network = palw_network_domain_v2_for(self.net.to_string().as_bytes(), Some(self.genesis.hash));
         self.check_market_tx_binding(tx, schedule, network)?;
+        if tx.t13_market_1.is_some() {
+            let book = self.palw_batch_auction.as_ref().ok_or("T13-MARKET-1 requires the pinned listing profile")?;
+            tx.check_market_1_book(network, self.genesis.hash, book)?;
+        }
         self.check_moe3_market_fences()?;
         let Some(book) = self.palw_batch_auction else { return Ok(()) };
         if !book.valid() || book.activation_daa < tx.activation_daa {
@@ -69,7 +73,7 @@ pub(super) mod tests {
             activation_daa: 0,
             permits: 100,
             provisional: true,
-            external_lock: None,
+            t13_market_1: None, external_lock: None,
             recovery: RecoveryPolicy { idle_ms: 3000, interval_ms: 2000, burst_limit: 2, cooldown_ms: 7000, max_inactivity_ms: 9000 },
             market: MarketLimitsV1 {
                 max_blocks: 100,

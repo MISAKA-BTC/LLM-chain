@@ -29,6 +29,26 @@ pub struct MarketLimitsV1 {
 }
 
 impl MarketLimitsV1 {
+    /// RFC-0018 §11.1. A release must select the complete envelope explicitly.
+    /// This constant is never a fallback for absent or older transaction terms.
+    pub const T13_MARKET_1: Self = Self {
+        max_blocks: 43_200,
+        max_orders: 131_072,
+        max_cash_flows: 131_072,
+        max_account_orders: 4_096,
+        max_model_orders: 65_536,
+        max_delta_bytes: 4_294_967_296,
+        max_changed_keys: 8_388_608,
+        max_ram_bytes: 134_217_728,
+        max_disk_bytes: 17_179_869_184,
+        max_io_bytes: 34_359_738_368,
+        max_replay_ops: 2_147_483_648,
+        max_replay_millis: 120_000,
+        reserve_bytes_per_order: 32_768,
+        reserve_keys_per_order: 64,
+    };
+
+
     pub fn valid(&self) -> bool {
         [
             self.max_blocks,
@@ -50,6 +70,19 @@ impl MarketLimitsV1 {
             // Fixed logical floor for the two counter arrays. Native object
             // layout and allocation checks are local reader concerns.
             && self.max_ram_bytes > 2 * 256 * 8
+    }
+
+    pub fn require_t13_market_1(self) -> Result<(), &'static str> {
+        if self != Self::T13_MARKET_1 || !self.valid() {
+            return Err("T13-MARKET-1 requires the complete RFC-0018 provisional resource limits");
+        }
+        Ok(())
+    }
+
+    /// Count every retained block, including blocks without market activity.
+    /// Only a reader can inspect a full suffix without a new candidate.
+    pub fn suffix_allowance(self, candidate: bool) -> Option<u64> {
+        self.max_blocks.checked_sub(u64::from(candidate))
     }
 }
 
@@ -312,6 +345,31 @@ impl MarketWindowV1 {
         !is_order(tx) || Charge::parse(tx, genesis).is_none_or(|(charge, _)| self.charge(charge, false))
     }
 
+    /// The signed T13 profile cannot drop traffic whose cost is unknown.
+    /// Refuse the local read, without rejecting an accepted block or changing
+    /// the legacy reader's classification of unrecognized envelopes.
+    pub fn record_t13_accepted(&mut self, tx: &Transaction, genesis: Hash64) -> bool {
+        !self.template_started
+            && self.limits == MarketLimitsV1::T13_MARKET_1
+            && (!is_order(tx) || Charge::parse(tx, genesis).is_some_and(|(order, _)| self.charge(order, false)))
+    }
+
+    /// Enter the candidate phase only after complete replay. The immutable
+    /// tip may still have open orders predating the checkpoint. Reserve their
+    /// possible settlement plus all fixed work once, in addition to history.
+    /// Subsequent charges for new actions share this block and each reserve
+    /// only the incremental signed amount. A dropped window releases both.
+    pub fn reserve_t13_template(&mut self, book: super::batch::Profile) -> Option<()> {
+        if self.template_started || self.limits != MarketLimitsV1::T13_MARKET_1 {
+            return None;
+        }
+        let selected = self.selected.as_deref()?;
+        let held = book.t13_obligations(selected)?;
+        self.record_usage(true, held.delta_bytes, held.changed_keys).then_some(())?;
+        self.template_started = true;
+        Some(())
+    }
+
     pub fn reserve_template_order(&mut self, tx: &Transaction, genesis: Hash64) -> bool {
         !is_order(tx) || Charge::parse(tx, genesis).is_some_and(|(charge, _)| self.charge(charge, true))
     }
@@ -467,6 +525,39 @@ mod tests {
     }
 
     #[test]
+    fn t13_market_one_binds_every_axis_and_protects_the_full_checkpoint_suffix() {
+        let limits = MarketLimitsV1::T13_MARKET_1;
+        limits.require_t13_market_1().unwrap();
+        let raw = borsh::to_vec(&limits).unwrap();
+        assert_eq!(raw.len(), 14 * 8);
+        for i in 0..14 {
+            let mut altered = raw.clone();
+            altered[i * 8] ^= 1;
+            let changed: MarketLimitsV1 = borsh::from_slice(&altered).unwrap();
+            assert!(changed.require_t13_market_1().is_err());
+        }
+        assert_eq!(limits.suffix_allowance(true), Some(43_199));
+        assert_eq!(limits.suffix_allowance(false), Some(43_200));
+        let checkpoint = MarketCheckpointV1 {
+            profile: h(1), block: h(2), state_root: h(3), utxo_root: h(4), evm_root: h(5), accounting: h(6),
+        };
+        let mut w = MarketWindowV1::new(limits, checkpoint).unwrap();
+        assert!(w.accepted_capacity(43_200, h(9), None).is_some());
+        for count in [43_201, 86_400] {
+            assert!(w.accepted_capacity(count, h(9), None).is_none());
+        }
+        let charge = Charge { model: h(1), accounts: [Some(h(2)), None, None], cash: true };
+        let bytes = limits.max_delta_bytes - limits.reserve_bytes_per_order;
+        let keys = limits.max_changed_keys - limits.reserve_keys_per_order;
+        assert!(w.record_usage(true, bytes, keys));
+        assert!(!w.charge_if(charge, true, || false));
+        assert_eq!((w.bytes, w.keys, w.disk), (bytes, keys, bytes));
+        assert!(w.charge(charge, true));
+        assert!(!w.charge(charge, true));
+        assert_eq!((w.orders, w.bytes, w.keys), (1, limits.max_delta_bytes, limits.max_changed_keys));
+    }
+
+    #[test]
     fn capacity_distinguishes_full_suffix_and_candidate_reservations() {
         let checkpoint = MarketCheckpointV1 { profile:h(1),block:h(2),state_root:h(3),utxo_root:h(4),evm_root:h(5),accounting:h(6) };
         let mut window = MarketWindowV1::new(limits(),checkpoint).unwrap();
@@ -501,6 +592,56 @@ mod tests {
         assert!(next.charge(charge, true));
         assert_eq!((next.blocks, next.orders, next.bytes), (1, 1, 256));
         assert!(MarketWindowV1::new(MarketLimitsV1 { max_ram_bytes: 1, ..limits() }, checkpoint).is_none());
+    }
+
+    #[test]
+    fn t13_template_replaces_history_charges_once_and_defers_only_new_operations() {
+        use crate::palw_model_market_v1::moe3::auction::listing::SWITCH_MS;
+        use crate::palw_state_v2::moe3_order::batch::{Profile, venue};
+        let book = Profile {
+            activation_daa: 10,
+            max_step_ms: 500,
+            max_tick: 150,
+            max_lots: 50,
+            max_orders: 64,
+            lot_atoms: 1,
+            listing: Some(venue::Policy { low: 95, reference: 100, high: 105, max_matches: 4 }),
+            mdc: None,
+        };
+        let checkpoint =
+            MarketCheckpointV1 { profile: h(1), block: h(2), state_root: h(3), utxo_root: h(4), evm_root: h(5), accounting: h(6) };
+        let selected = Arc::new(NativeChainStateV1::from_owner_reserved_v1(
+            venue::tests::metering_tip(h(7), book, SWITCH_MS, h(8)), None,
+        ));
+        let limits = MarketLimitsV1::T13_MARKET_1;
+        let window = || MarketWindowV1::with_selected_tip(limits, checkpoint, Some(selected.clone())).unwrap();
+        let fixed = book.t13_market_budget(0).unwrap();
+        let mut prior = window();
+        assert!(prior.accepted_capacity(limits.max_blocks, h(11), None).is_some());
+        assert!(prior.accepted_capacity(limits.max_blocks + 1, h(11), None).is_none());
+        assert!(prior.record_usage(false, limits.max_delta_bytes - fixed.delta_bytes + 1, 0));
+        let before = (prior.blocks, prior.bytes, prior.keys, prior.disk);
+        assert_eq!(prior.reserve_t13_template(book), None);
+        assert_eq!((prior.blocks, prior.bytes, prior.keys, prior.disk), before);
+        assert!(!prior.template_started);
+
+        let mut next = window();
+        let bytes = limits.max_delta_bytes - fixed.delta_bytes - limits.reserve_bytes_per_order;
+        let keys = limits.max_changed_keys - fixed.changed_keys - limits.reserve_keys_per_order;
+        assert!(next.record_usage(false, bytes, keys));
+        assert_eq!(next.reserve_t13_template(book), Some(()));
+        assert_eq!(next.reserve_t13_template(book), None);
+        assert!(next.accepted_capacity(1, h(11), None).is_none());
+        let action = Charge { model: h(7), accounts: [Some(h(8)), None, None], cash: true };
+        assert!(!next.charge_if(action, true, || false));
+        assert_eq!((next.blocks, next.orders, next.bytes, next.keys), (1, 0, bytes + fixed.delta_bytes, keys + fixed.changed_keys));
+        assert!(next.charge(action, true));
+        assert!(!next.charge_if(action, true, || panic!("exhausted history charged payout")));
+        assert_eq!((next.blocks, next.orders, next.cash), (1, 1, 1));
+        assert_eq!((next.bytes, next.keys, next.disk), (limits.max_delta_bytes, limits.max_changed_keys, limits.max_delta_bytes));
+        let mut reopened = window();
+        assert_eq!(reopened.reserve_t13_template(book), Some(()));
+        assert_eq!((reopened.bytes, reopened.keys, reopened.orders), (fixed.delta_bytes, fixed.changed_keys, 0));
     }
 
     #[test]
@@ -669,6 +810,15 @@ mod tests {
         let mut replay = MarketWindowV1::new(limits(), checkpoint).unwrap();
         assert!(replay.record_accepted(&bid(last, 94, SWITCH_MS), h(1)));
         assert_eq!(replay.orders, 1);
+
+        let mut strict = MarketWindowV1::new(MarketLimitsV1::T13_MARKET_1, checkpoint).unwrap();
+        assert!(!strict.record_t13_accepted(&valid, h(2)));
+        let mut malformed = valid.clone();
+        malformed.payload.truncate(super::super::batch::TAG.len());
+        assert!(!strict.record_t13_accepted(&malformed, h(1)));
+        assert_eq!(strict.orders, 0);
+        assert!(strict.record_t13_accepted(&valid, h(1)));
+        assert_eq!((strict.orders, strict.bytes, strict.keys), (1, 0, 0));
     }
 
     /// Native fold regression. The buy's accepted input and the second

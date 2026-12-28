@@ -301,7 +301,7 @@ mod tests {
             activation_daa: 3,
             permits: 100,
             provisional: true,
-            external_lock: None,
+            t13_market_1: None, external_lock: None,
             external_payout: None,
             recovery: RecoveryPolicy { idle_ms: 2000, interval_ms: 2000, burst_limit: 2, cooldown_ms: 3000, max_inactivity_ms: 4000 },
             market: MarketLimitsV1 {
