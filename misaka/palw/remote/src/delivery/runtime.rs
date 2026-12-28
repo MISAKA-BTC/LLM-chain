@@ -1,0 +1,199 @@
+//! Shared local meter for explicitly planned evidence operations. Spend an
+//! entire declared request before I/O, including failed attempts. A short
+//! counter lock never spans I/O to a provider. The OS releases an individual
+//! in-flight lease on process exit, while its original debit survives.
+use super::*;
+use std::{
+    fs::{self, File, TryLockError},
+    io::{self, Read, Seek, Write},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+mod provider;
+#[cfg(test)]
+mod tests;
+
+fn digest(input: &[u8]) -> [u8; 32] {
+    blake2b_simd::Params::new().hash_length(32).hash(input).as_bytes().try_into().unwrap()
+}
+fn now() -> io::Result<u64> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| d.as_millis().try_into().ok())
+        .ok_or_else(|| io::Error::other("delivery clock unavailable"))
+}
+const PREFIX: usize = 32 + 8;
+const SLOT: usize = 4 + 32;
+
+/// Attach all processes to one original plan. Each transfer specifies the
+/// maximum cost of one range and its retries, with absolute Unix ms windows.
+/// These windows are local diagnostics and grant no DAA rights.
+#[derive(Clone)]
+pub struct DeliveryRun(Arc<Inventory>);
+struct Inventory {
+    directory: PathBuf,
+    plan: PathBuf,
+    hash: [u8; 32],
+    transfers: Vec<Transfer>,
+}
+struct Grant {
+    _lease: File,
+    start: u64,
+    end: u64,
+    cap: usize,
+    reply_cap: usize,
+}
+impl Grant {
+    fn check(&self, at: u64) -> io::Result<()> {
+        if (self.start..self.end).contains(&at) { Ok(()) } else { Err(io::Error::other("delivery outside original window")) }
+    }
+}
+fn bounded_file(path: &Path) -> io::Result<Vec<u8>> {
+    let mut bytes = vec![];
+    const MAX: u64 = 4 * 1024 * 1024;
+    File::open(path)?.take(MAX + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX {
+        return Err(io::Error::other("delivery plan too large"));
+    }
+    Ok(bytes)
+}
+fn save(file: &mut File, bytes: &[u8]) -> io::Result<()> {
+    file.rewind()?;
+    file.write_all(bytes)?;
+    file.write_all(&digest(bytes))?;
+    file.sync_all()
+}
+impl DeliveryRun {
+    pub fn prepare(path: &Path, checking_only: bool) -> io::Result<(Report, Option<Self>)> {
+        let plan = path.canonicalize()?;
+        let bytes = bounded_file(&plan)?;
+        let Plan { scope, transfers, rates, limits } = serde_json::from_slice(&bytes)?;
+        let report = preflight(Plan { scope, transfers: transfers.clone(), rates, limits }).map_err(io::Error::other)?;
+        if checking_only || report.insufficient || report.missing_limits {
+            return Ok((report, None));
+        }
+        let mut name = plan.as_os_str().to_os_string();
+        name.push(".delivery-usage");
+        let directory = PathBuf::from(name);
+        let hash = digest(&bytes);
+        match fs::create_dir(&directory) {
+            Ok(()) => {
+                let mut file = File::options().read(true).write(true).create_new(true).open(directory.join("spent"))?;
+                file.try_lock().map_err(io::Error::from)?;
+                let mut data = vec![0; PREFIX + transfers.len() * SLOT];
+                data[..32].copy_from_slice(&hash);
+                save(&mut file, &data)?;
+                File::open(&directory)?.sync_all()?;
+                File::open(plan.parent().ok_or_else(|| io::Error::other("missing plan directory"))?)?.sync_all()?;
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && fs::symlink_metadata(&directory)?.is_dir() => {}
+            Err(e) => return Err(e),
+        }
+        Ok((report, Some(Self(Arc::new(Inventory { directory, plan, hash, transfers })))))
+    }
+    pub fn directory(&self) -> &Path {
+        &self.0.directory
+    }
+    fn reserve_at(
+        &self,
+        job: &str,
+        binding: [u8; 32],
+        peer: &str,
+        upload: bool,
+        required: u64,
+        clock: impl Fn() -> io::Result<u64>,
+    ) -> io::Result<Grant> {
+        let inv = &self.0;
+        let mut spent = File::options().read(true).write(true).open(inv.directory.join("spent"))?;
+        spent.try_lock().map_err(io::Error::from)?;
+        if digest(&bounded_file(&inv.plan)?) != inv.hash {
+            return Err(io::Error::other("delivery scope or plan changed"));
+        }
+        let mut data = vec![0; PREFIX + inv.transfers.len() * SLOT];
+        let mut stored = [0; 32];
+        spent.read_exact(&mut data)?;
+        spent.read_exact(&mut stored)?;
+        if spent.read(&mut [0])? != 0 || digest(&data) != stored || data[..32] != inv.hash {
+            return Err(io::Error::other("delivery usage checksum or original plan mismatch"));
+        }
+        let at = clock()?;
+        if at < u64::from_le_bytes(data[32..PREFIX].try_into().unwrap()) {
+            return Err(io::Error::other("delivery clock moved backwards"));
+        }
+        let mut chosen = None;
+        let mut overruns = Vec::new();
+        let mut endpoint = None;
+        for (index, t) in inv.transfers.iter().enumerate() {
+            let off = PREFIX + index * SLOT;
+            let uses = u32::from_le_bytes(data[off..off + 4].try_into().unwrap());
+            if uses > t.attempts || (t.job == job && uses > 0 && data[off + 4..off + SLOT] != binding) {
+                return Err(io::Error::other("delivery usage or original job binding mismatch"));
+            }
+            let end = t.deadline_ms - t.tail_ms;
+            let matches = t.job == job && if upload { t.to == peer } else { t.from == peer };
+            if matches {
+                let local = if upload { &t.from } else { &t.to };
+                if endpoint.replace(local).is_some_and(|v| v != local) {
+                    return Err(io::Error::other("ambiguous delivery host"));
+                }
+            }
+            let cap = t.canonical_bytes.min(t.peak.in_flight);
+            let eligible = matches && uses < t.attempts && cap >= required && (t.release_ms..end).contains(&at) && chosen.is_none();
+            if !eligible && (uses == 0 || at < t.deadline_ms) {
+                continue;
+            }
+            let slot = File::options()
+                .read(true)
+                .write(true)
+                .create(uses == 0)
+                .truncate(false)
+                .open(inv.directory.join(index.to_string()))?;
+            match slot.try_lock() {
+                Ok(()) if eligible => {
+                    if uses == 0 {
+                        slot.sync_all()?;
+                        File::open(&inv.directory)?.sync_all()?;
+                    }
+                    chosen = Some((
+                        index,
+                        uses,
+                        Grant {
+                            _lease: slot,
+                            start: at,
+                            end,
+                            cap: usize::try_from(cap).unwrap_or(usize::MAX),
+                            reply_cap: usize::try_from(t.framing_and_openings.min(t.peak.in_flight)).unwrap_or(usize::MAX),
+                        },
+                    ));
+                }
+                Ok(()) => {}
+                Err(TryLockError::WouldBlock) if at >= t.deadline_ms => overruns.push(t),
+                Err(TryLockError::WouldBlock) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let Some((index, uses, grant)) = chosen else {
+            return Err(io::Error::other("no live delivery slot or original attempts exhausted"));
+        };
+        // Preflight covers all simultaneous rows, including the tail. A slow
+        // request beyond its tail must not take the next interval's capacity.
+        let next = &inv.transfers[index];
+        for t in overruns {
+            if t.job == job
+                || [&t.from, &t.to].iter().any(|s| *s == &next.from || *s == &next.to)
+                || t.links.iter().any(|link| next.links.contains(link))
+            {
+                return Err(io::Error::other("prior delivery still in flight"));
+            }
+        }
+        let off = PREFIX + index * SLOT;
+        data[off..off + 4].copy_from_slice(&(uses + 1).to_le_bytes());
+        data[off + 4..off + SLOT].copy_from_slice(&binding);
+        data[32..PREFIX].copy_from_slice(&at.to_le_bytes());
+        save(&mut spent, &data)?;
+        grant.check(clock()?)?;
+        Ok(grant)
+    }
+}
