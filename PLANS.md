@@ -9009,3 +9009,9 @@ GPT APIの合成例レビューは主担当と子担当3名で4件完了。入�
 基点 d195676808、実装終端 f0cf1264a8。Studio da83a88 から 0012a47 は文書のみ。②の 4aba33e9cd と③の e3b5c49f7b、Studio f4fa88e を統合。③の履歴欠落時の扱いと①の選択世代の固定を両方維持。④の初回枠と②の並列予約を接続。[実装・制約](docs/maintenance/t13-rfc-implementation.md#integration-68)、[全46項目の検証引継ぎ](docs/devnet/t13-market-rewards.md#market-68)。
 
 変更Rust 51ファイルの構文、両リポジトリの差分を静的確認。test属性の純増45件は担当者の納品分を含む。consensus/coreの同一ファイルで単純照合できる構造体307件は集計マクロのフィールド名と一致。型検査・ビルド・試験実行・実DB操作・署名・支出・公開発効・配備・pushなし。GPT APIの合成例4件完了。入力852、出力4,521（推論1,170込み）、計5,373トークン、推定0.187656米ドル。②③側の利用分を除く。../evidence/integrated-operations68/ 配下の各 notes.md にハッシュと採否を記録。
+
+## 2026-12-28　統合69　TB1交代、受付と毎秒EXEC
+
+統合68の 1874e3da41 を基点に 0d2cb93ae2 で[④の再開指示](docs/maintenance/t13-codex4-resume.md)を更新。②の 4aba33e9cd は d0cd376623 の第2親で、17bcd81784 の初回EXEC共通化まで統合済み。11e7cc3fc2 と 4b25964250 の[通常経路と残件](docs/maintenance/t13-rfc-implementation.md#integration-69)を[全46項目の検証担当](docs/devnet/t13-market-rewards.md#market-69)へ渡す。Rust 5ファイルの構文読取りと差分検査を実施。追加回帰5件は未実行。型検査、ビルド、実DB、署名、資金操作、公開変更、pushなし。
+
+主担当と子担当3名のGPT API reviewは合成例4件完了。入力873、出力4514（推論964を含む）、計5387トークン、推定USD 0.187544。ハッシュと採否は checkout 外の `../evidence/integrated-operations69/notes.md` と各担当記録に保存。②の利用実績は含めない。

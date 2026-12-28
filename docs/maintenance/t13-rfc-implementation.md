@@ -1837,3 +1837,10 @@ RFC・ADR 0001、0004〜0012、0015、0016、0018、0019のクライアント読
 - RFC-0014。cdf929d1d0 の[EXEC時計](../../kaspad/src/palw_round_producer/realtime/clock.rs)は合意個体、親、DAA、公開世代が一致し、保存した時刻だけで対象スロットと判定した場合に限り、割当読取前後の検査を共有する。割当は毎回取得。署名と提出の条件は維持。毎秒供給と負荷下の遅延は未実測。
 - RFC-0015・0016・0018・0019。79a8b39f30 で[③の上場取消](t13-client-trade-payments.md)を統合。e4ec28fc0d で、元注文と変更の[買い原資の出力](../../consensus/core/src/palw_state_v2/moe3_order.rs)を個別に照合し、受付順、取消行、支払キー、返金先と金額を結合。f0cf1264a8 で[同一ブロックの2取引](../../rpc/service/src/resident_observation/refund_payment.rs)は契約と既存のPOSITION索引の小さい方を上限に照合する。元ブロックが同じ場合は本文を一度だけ検査。旧売却照会の全注文走査は512件上限を維持。履歴不足・一時的な読取容量不足と不整合を分ける。
 - [同一会期の検証引継ぎ](../devnet/t13-market-rewards.md#market-68)。実行、型検査、実DB、公開運転の判定は別途必要。
+
+<a id="integration-69"></a>
+## 2026-12-28　統合69　交代証書の保全と独立したEXEC取引
+
+- RFC-0006。11e7cc3fc2 で[初回の交代証書](../../kaspad/src/palw_tb1_holder/successor_exchange/handover_votes.rs)を公開前に保存。片方だけを失ったときは選択状態と証書を検査して同じ原本を補う。支払は公開側を必要とし、控えとの不一致を拒否。両方を失って再起動した場合の同一性は保証しない。[受付](../../kaspad/src/palw_tb1_holder/successor_exchange/ingress.rs)では完全受信済みの票・一方向資料も再通知する。通知は全列共通で最短40ms、進捗のない完全受信分は2秒で高速通知を止め、資料を残す。通信鍵の登録本文照合と読取待ちの分離は別途追跡する。
+- RFC-0014。4b25964250 の[毎秒EXEC](../../kaspad/src/palw_round_producer/realtime.rs)は直近候補の状態が一時的に読めない場合に、候補による除外を使わず通常選択する。再読でも一時エラーの場合は保留による補充がなく、キャッシュ済み取引とその出力に依存しない取引を含む非空の候補だけを通常検査へ進める。生成権・世代・時刻の検査を維持する。[実測引継ぎ](../devnet/t13-market-rewards.md#market-69)。
+- RFC-0005。④の[再開指示](t13-codex4-resume.md)を現存のQF1差分と統合済みの②の資源予約に合わせた。④の未コミット差分は取り込んでいない。
