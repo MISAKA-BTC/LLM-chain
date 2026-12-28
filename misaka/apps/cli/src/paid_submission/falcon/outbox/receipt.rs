@@ -20,22 +20,17 @@ pub struct Receipt {
 
 // An unused local grant is necessary, never sufficient. In particular,
 // restoring an old journal must not hand out the same observed EVM call.
-fn require_unseen(
-    status: &GetEvmTxInclusionStatusResponse, receipt: &GetEvmTransactionReceiptResponse,
-) -> CliResult {
-    if checked_acceptance(status, receipt)?.is_some() || status.pending || !status.included_in.is_empty() || status.last_skip_class != 0 {
-        return Err(error("signed Falcon call already observed; inspect the original receipt"));
-    }
-    Ok(())
+fn seen(status: &GetEvmTxInclusionStatusResponse, accepted: Option<Acceptance>) -> bool {
+    accepted.is_some() || status.pending || !status.included_in.is_empty() || status.last_skip_class != 0
 }
 
-pub(super) async fn check_call_history(node: &wallet::NodeView, raw: &[u8]) -> CliResult {
+pub(super) async fn call_seen(node: &wallet::NodeView, raw: &[u8]) -> Result<bool, CliError> {
     let id = evm_id(raw);
     let (status, receipt) = tokio::try_join!(
         node.client.get_evm_tx_inclusion_status(id.clone()),
         node.client.get_evm_transaction_receipt(id),
     ).map_err(error)?;
-    require_unseen(&status, &receipt)
+    Ok(seen(&status, checked_acceptance(&status, &receipt)?))
 }
 
 // Called under the dispatch lock. Withdrawal never replenishes a grant.
@@ -84,7 +79,7 @@ impl Receipt {
         });
         let slot_verified = slot_check();
         let (raw, recovered) = ledger.read_original()?;
-        let binding = ledger.grant(&raw)?;
+        let binding = ledger.binding(&faster_hex::hex_string(&raw))?;
         let stage = ledger.delivery(binding)?;
         let endpoint = node.client.url().ok_or_else(|| error("missing account endpoint"))?;
         let evm = intent.evm_endpoint.then_some(ctx.evm_rpc.as_str());
@@ -267,11 +262,23 @@ impl Receipt {
                 report["transactionId"] = json!(id);
                 report["observed"] = json!(next.observed.map(Observed::display));
                 report["previousObservation"] = json!(previous.and_then(|row|row.observed).map(Observed::display));
+                let observed = seen(&inclusion, accepted);
                 report["pending"] = json!(inclusion.pending);
                 report["includedIn"] = json!(inclusion.included_in);
                 report["selectedAcceptance"] = json!(accepted);
                 report["acceptanceComparison"] = json!({"previous":previous.and_then(|p| p.accepted),
                     "lastWithdrawn":next.withdrawn,"status":change});
+                report["deliveryObserved"] = json!(observed);
+                if intent.evm_endpoint && (observed || old.is_some()) {
+                    if stage == "signed-not-dispatched" {
+                        report["submission"] = json!("dispatch-outcome-unknown");
+                    }
+                    // A broken pipe must preserve the withdrawal notification
+                    // but cannot authorize dispatch of an observed call.
+                    if self.remember {
+                        ledger.remember_delivery(binding)?;
+                    }
+                }
                 deliver_observation(&guard, &path, self.remember.then_some(&next), || publish(&report))
             }
         }
@@ -609,21 +616,21 @@ mod tests {
         let h = Hash64::from_u64_word;
         let mut status = GetEvmTxInclusionStatusResponse::default();
         let mut receipt = GetEvmTransactionReceiptResponse::default();
-        assert!(require_unseen(&status, &receipt).is_ok());
+        assert!(!seen(&status, checked_acceptance(&status, &receipt).unwrap()));
         status.pending = true;
-        assert!(require_unseen(&status, &receipt).is_err());
+        assert!(seen(&status, checked_acceptance(&status, &receipt).unwrap()));
         status.pending = false;
         status.last_skip_class = 3;
-        assert!(require_unseen(&status, &receipt).is_err());
+        assert!(seen(&status, checked_acceptance(&status, &receipt).unwrap()));
         status.last_skip_class = 0;
         status.included_in.push(h(7).to_string());
-        assert!(require_unseen(&status, &receipt).is_err());
+        assert!(seen(&status, checked_acceptance(&status, &receipt).unwrap()));
         status.included_in.clear();
         status.accepted_in = h(8).to_string();
-        assert!(require_unseen(&status, &receipt).is_err());
+        assert!(checked_acceptance(&status, &receipt).is_err());
         receipt.accepting_block = status.accepted_in.clone();
         receipt.found = true;
-        assert!(require_unseen(&status, &receipt).is_err());
+        assert!(seen(&status, checked_acceptance(&status, &receipt).unwrap()));
 
         let dir = tempfile::tempdir().unwrap();
         let scope = digest(&(h(1), h(2))).unwrap();

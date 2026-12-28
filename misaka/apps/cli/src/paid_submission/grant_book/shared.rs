@@ -54,7 +54,11 @@ pub(crate) fn run(command: Command) -> CliResult {
             let ready = enroll_with_journals(
                 &grant_inventory::root()?, &directory, book, slot, &wallet_directories, &payout_journals,
                 |home| falcon::account_slots(home).map_err(|e| io::Error::other(e.msg)),
-                |home, paths| crate::market_payout::enrollment_holds(home, paths).map_err(|e| io::Error::other(e.msg)),
+                |home, paths| {
+                    let mut holds = crate::market_payout::enrollment_holds(home, paths).map_err(|e| io::Error::other(e.msg))?;
+                    holds.extend(falcon::account_fee_holds(home).map_err(|e| io::Error::other(e.msg))?);
+                    Ok(holds)
+                },
             )
             .map_err(error)?;
             serde_json::json!({"book":book,"slot":slot,"ready":ready,"newSignatures":0})
