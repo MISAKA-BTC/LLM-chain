@@ -471,11 +471,15 @@ impl KeyRelay {
         Ok(true)
     }
 
-    pub(in crate::palw_tb1_holder) fn reserve(&self, tx: &Transaction, now: u64, daa: u64) -> io::Result<SendPermit> {
+    pub(in crate::palw_tb1_holder) fn reserve(&self, tx: &Transaction, now: u64, daa: u64, tip: Hash64) -> io::Result<SendPermit> {
         if !self.authorized(tx, daa)? {
             return Ok(SendPermit::Backoff);
         }
-        action_journal::key_permit(&self.worker.root, tx, now, action_journal::KeySender::Relay, true)
+        let permit = action_journal::reserve_key_at(&self.worker.root, tx, now, action_journal::KeySender::Relay, tip)?;
+        if permit == SendPermit::Ready && !self.authorized(tx, daa)? {
+            return Ok(SendPermit::Backoff);
+        }
+        Ok(permit)
     }
 }
 

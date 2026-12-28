@@ -6,7 +6,12 @@ use kaspa_pq_validator_core::palw_carrier::PreparedFeeCarrier;
 use libcrux_ml_dsa::ml_dsa_87;
 use std::{io, path::Path};
 
+mod dispatch;
+pub(super) use dispatch::forward;
+mod original;
 pub(super) mod relay;
+pub(in crate::palw_tb1_holder) use original::{OriginalState, original_state};
+use original::sign_using;
 
 const MAX_SIGNED_BYTES: usize = 16 << 20;
 const MAX_SENDS: usize = 5;
@@ -18,6 +23,24 @@ fn digest(bytes: &[u8]) -> [u8; 64] {
 fn uncertain(reason: &str) -> io::Error {
     invalid(&format!("SigningStateUncertain: {reason}"))
 }
+/// A logical owner can reopen an identical projection, but it cannot
+/// acquire the same permission to sign or dispatch twice. A competing
+/// creator loses even if its record would have been byte-for-byte equal.
+fn decide_once(root: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let mut pending = tempfile::NamedTempFile::new_in(root).map_err(journal_error)?;
+    pending.write_all(bytes).map_err(journal_error)?;
+    pending.as_file().sync_all().map_err(journal_error)?;
+    pending.persist_noclobber(root.join(name)).map_err(|error| {
+        if error.error.kind() == io::ErrorKind::AlreadyExists {
+            uncertain("another writer already owns this decision")
+        } else {
+            journal_error(error.error)
+        }
+    })?;
+    std::fs::File::open(root).and_then(|dir| dir.sync_all()).map_err(journal_error)
+}
+
 fn signed_record(tx: &Transaction) -> io::Result<Vec<u8>> {
     let bytes = borsh::to_vec(tx)?;
     if bytes.len() > MAX_SIGNED_BYTES - 64 {
@@ -25,16 +48,6 @@ fn signed_record(tx: &Transaction) -> io::Result<Vec<u8>> {
     }
     Ok([digest(&bytes).as_slice(), bytes.as_slice()].concat())
 }
-fn decode_signed(bytes: &[u8], prepared: &PreparedFeeCarrier) -> io::Result<Transaction> {
-    let (expected, body) = bytes.split_first_chunk::<64>().ok_or_else(|| uncertain("truncated signed record"))?;
-    if expected != &digest(body) {
-        return Err(uncertain("signed record checksum differs"));
-    }
-    let tx = borsh::from_slice(body).map_err(|_| uncertain("signed transaction cannot be decoded"))?;
-    prepared.verify_signed(&tx).map_err(|_| uncertain("stored signature or original funding envelope differs"))?;
-    Ok(tx)
-}
-
 // A nonblocking file operation is never a temporary absence of a native
 // coin. Keep the cause, but do not let a fresh quote skip a journal failure.
 pub(super) fn journal_error(error: io::Error) -> io::Error {
@@ -42,42 +55,27 @@ pub(super) fn journal_error(error: io::Error) -> io::Error {
 }
 
 /// Inspect a reserved action under the holder writer lease, without signing,
-/// migrating legacy packets or authorizing dispatch. Only an untouched pair
-/// of paths represents a reservation which has not reached Intent.
+/// migrating legacy packets or authorizing dispatch. Missing signed bytes
+/// after an intent are never an unsigned reservation.
 pub(super) fn read_original(root: &Path, action: Hash64, binding: Hash64) -> io::Result<Option<Transaction>> {
-    let intent = bounded_packet(&root.join(format!("funded-action-{action}.intent")), 64).map_err(journal_error)?;
-    let signed = bounded_packet(&root.join(format!("funded-action-{action}.signed")), MAX_SIGNED_BYTES).map_err(journal_error)?;
-    if intent.is_none() && signed.is_none() {
-        return Ok(None);
+    match original_state(root, action, binding)? {
+        OriginalState::Unsigned => Ok(None),
+        OriginalState::IntentOnly => Err(uncertain("intent exists but signed bytes are missing")),
+        OriginalState::Signed(tx) | OriginalState::DispatchUnknown(tx) => Ok(Some(tx)),
     }
-    if intent.as_deref() != Some(binding.as_byte_slice()) {
-        return Err(uncertain("missing or changed original funding intent"));
-    }
-    let raw = signed.ok_or_else(|| uncertain("intent exists but signed bytes are missing"))?;
-    let (checksum, wire) = raw.split_first_chunk::<64>().ok_or_else(|| uncertain("truncated signed record"))?;
-    if checksum != &digest(wire) {
-        return Err(uncertain("signed record checksum differs"));
-    }
-    let tx: Transaction = borsh::from_slice(wire).map_err(|_| uncertain("signed transaction cannot be decoded"))?;
-    if !tx.id_is_current() || signed_record(&tx)? != raw {
-        return Err(uncertain("signed transaction differs from its canonical bytes"));
-    }
-    Ok(Some(tx))
 }
 
-/// Reconnect and ordinary publication both require the exact payment
-/// originally signed by this scope. A transaction ID alone omits witnesses.
-pub(super) fn require_original(root: &Path, action: Hash64, binding: Hash64, tx: &Transaction) -> io::Result<()> {
-    let intent = bounded_packet(&root.join(format!("funded-action-{action}.intent")), 64)?;
-    let original = bounded_packet(&root.join(format!("funded-action-{action}.signed")), MAX_SIGNED_BYTES)?;
-    if intent.as_deref() != Some(binding.as_byte_slice()) || original.as_deref() != Some(signed_record(tx)?.as_slice()) {
+/// Require the original including every witness. A transaction ID alone
+/// does not bind witness scripts, and a shared reservation is not a signature.
+pub(in crate::palw_tb1_holder) fn require_original(root: &Path, action: Hash64, binding: Hash64, tx: &Transaction) -> io::Result<()> {
+    let original = read_original(root, action, binding)?.ok_or_else(|| uncertain("missing original payment"))?;
+    if !tx.id_is_current() || borsh::to_vec(&original)? != borsh::to_vec(tx)? {
         return Err(uncertain("TB1 resend differs from the original signed payment or intent"));
     }
     Ok(())
 }
 
-/// Re-carry only the exact signed member of the original group. Recovery
-/// cannot create intents, migrate legacy outboxes, reserve sources or sign.
+/// Re-carry a verified group member without creating an intent or signing.
 pub(in crate::palw_tb1_holder) fn restore_group_member(
     root: &Path,
     action: Hash64,
@@ -85,20 +83,9 @@ pub(in crate::palw_tb1_holder) fn restore_group_member(
     prepared: &PreparedFeeCarrier,
     expected: &Transaction,
 ) -> io::Result<Transaction> {
-    let intent = bounded_packet(&root.join(format!("funded-action-{action}.intent")), 64)
-        .map_err(|_| uncertain("group member intent unreadable"))?
-        .ok_or_else(|| uncertain("group member intent missing"))?;
-    if intent.as_slice() != digest(binding) {
-        return Err(uncertain("original action authority changed"));
-    }
-    let signed = bounded_packet(&root.join(format!("funded-action-{action}.signed")), MAX_SIGNED_BYTES)
-        .map_err(|_| uncertain("group member signed bytes unreadable"))?
-        .ok_or_else(|| uncertain("group member signed bytes missing"))?;
-    let tx = decode_signed(&signed, prepared)?;
-    if signed != signed_record(expected).map_err(|_| uncertain("expected group member cannot be encoded"))? {
-        return Err(uncertain("signed bytes differ from original group member"));
-    }
-    Ok(tx)
+    require_original(root, action, Hash64::from_bytes(digest(binding)), expected)?;
+    prepared.verify_signed(expected).map_err(|_| uncertain("stored signature or original funding envelope differs"))?;
+    Ok(expected.clone())
 }
 
 /// Bind the original native context before signing. Recovered intent without
@@ -132,7 +119,7 @@ pub(in crate::palw_tb1_holder) fn sign_reserved(
     sign_checked(root, action, binding, legacy_name, false, prepared, payer, check_view, || Ok(()))
 }
 
-pub(super) fn sign_checked(
+pub(in crate::palw_tb1_holder) fn sign_checked(
     root: &Path,
     action: Hash64,
     binding: &[u8],
@@ -147,63 +134,6 @@ pub(super) fn sign_checked(
         || prepared.sign(payer).map_err(io::Error::other))
 }
 
-// The fresh signature operation runs only after the durable intent and
-// any input locks. Replay, including legacy migration, never calls it.
-fn sign_using(
-    root: &Path,
-    action: Hash64,
-    binding: &[u8],
-    legacy_name: &str,
-    legacy_reserved: bool,
-    prepared: &PreparedFeeCarrier,
-    check_view: impl FnOnce() -> io::Result<()>,
-    reserve_sources: impl FnOnce() -> io::Result<()>,
-    fresh: impl FnOnce() -> io::Result<Transaction>,
-) -> io::Result<Transaction> {
-    let intent_name = format!("funded-action-{action}.intent");
-    let signed_name = format!("funded-action-{action}.signed");
-    let expected = digest(binding);
-    let intent = bounded_packet(&root.join(&intent_name), 64)?;
-    let signed = bounded_packet(&root.join(&signed_name), MAX_SIGNED_BYTES)?;
-    if let Some(intent) = intent {
-        if intent.as_slice() != expected {
-            return Err(uncertain("original action authority changed"));
-        }
-        let signed = signed.ok_or_else(|| uncertain("intent exists but signed bytes are missing"))?;
-        let tx = decode_signed(&signed, prepared)?;
-        // Recheck the live source context and restore only reservation records
-        // proven by the exact verified Signed bytes. This never invokes sign.
-        check_view()?;
-        reserve_sources()?;
-        return Ok(tx);
-    }
-    if signed.is_some() {
-        return Err(uncertain("signed bytes have no durable intent"));
-    }
-    let restored = if let Some(bytes) = bounded_packet(&root.join(legacy_name), MAX_SIGNED_BYTES)? {
-        let tx = borsh::from_slice(&bytes).map_err(|_| uncertain("legacy signed outbox cannot be decoded"))?;
-        prepared.verify_signed(&tx).map_err(|_| uncertain("legacy signature or funding envelope differs"))?;
-        Some(tx)
-    } else {
-        if legacy_reserved {
-            return Err(uncertain("legacy input reservation lost its signed bytes"));
-        }
-        None
-    };
-    check_view()?;
-    super::super::retain_once(root, &intent_name, &expected)?;
-    reserve_sources()?;
-    let tx = match restored {
-        Some(tx) => tx,
-        None => fresh()?,
-    };
-    // A relay-enabled KEY can already have a durable public original.
-    // All other transactions first become durable here.
-    super::super::retain_once(root, &signed_name, &signed_record(&tx)?)?;
-    super::super::retain_once(root, legacy_name, &borsh::to_vec(&tx)?)?;
-    Ok(tx)
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::palw_tb1_holder) enum SendPermit {
     Ready,
@@ -215,7 +145,7 @@ pub(in crate::palw_tb1_holder) enum SendPermit {
 /// cannot reset its budget. Local time only throttles retry; every preparation
 /// and dispatch also checks the original native duty and deadline.
 pub(in crate::palw_tb1_holder) fn reserve_send(root: &Path, tx: &Transaction, now_ms: u64) -> io::Result<SendPermit> {
-    reserve_batch(root, &[tx], now_ms)
+    reserve_send_at(root, tx, now_ms, Hash64::default(), "holder")
 }
 
 /// Material replies and their references are dispatched as one group. Inspect
@@ -228,39 +158,35 @@ pub(in crate::palw_tb1_holder) fn reserve_batch(root: &Path, transactions: &[&Tr
 pub(in crate::palw_tb1_holder) fn reserve_group(
     root: &Path, transactions: &[&Transaction], now_ms: u64, maximum_members: u64,
 ) -> io::Result<SendPermit> {
+    reserve_group_at(root, transactions, now_ms, maximum_members, Hash64::default(), "holder")
+}
+
+pub(in crate::palw_tb1_holder) fn reserve_send_at(
+    root: &Path, tx: &Transaction, now_ms: u64, parent: Hash64, destination: &str,
+) -> io::Result<SendPermit> {
+    reserve_group_at(root, &[tx], now_ms, 1, parent, destination)
+}
+
+pub(in crate::palw_tb1_holder) fn reserve_group_at(
+    root: &Path, transactions: &[&Transaction], now_ms: u64, maximum_members: u64, parent: Hash64, destination: &str,
+) -> io::Result<SendPermit> {
     if transactions.is_empty() || transactions.len() as u64 > maximum_members {
         return Err(invalid("invalid bounded funded send group"));
     }
-    let mut records = Vec::new();
-    for tx in transactions {
-        match inspect_send(root, tx, now_ms)? {
-            (SendPermit::Ready, Some(name)) if !records.contains(&name) => records.push(name),
-            (SendPermit::Backoff, _) => return Ok(SendPermit::Backoff),
-            (SendPermit::Exhausted, _) => return Ok(SendPermit::Exhausted),
-            _ => return Err(uncertain("duplicate or inconsistent funded send group")),
-        }
-    }
-    for name in records {
-        super::super::retain_once(root, &name, &now_ms.to_le_bytes())?;
-    }
-    Ok(SendPermit::Ready)
+    dispatch::reserve(root, transactions, now_ms, parent, destination)
 }
 
-/// A stale packet must not monopolize publication during backoff or after
-/// exhaustion. This inspection spends no retry. reserve_group remains mandatory.
+/// No writes or retry charge during selection.
 pub(in crate::palw_tb1_holder) fn group_ready(root: &Path, transactions: &[Transaction], now_ms: u64) -> io::Result<bool> {
-    let mut ready = !transactions.is_empty();
-    for tx in transactions {
-        ready &= inspect_send(root, tx, now_ms)?.0 == SendPermit::Ready;
-    }
-    Ok(ready)
+    if transactions.is_empty() { return Ok(false); }
+    dispatch::ready(root, transactions, now_ms)
 }
 
 /// Selection uses the same Holder root as reserve_funded_send, even
 /// for an additional successor with a separate signing directory. Skip a
 /// throttled candidate without reserving a send or releasing its input.
 pub(super) fn publication_candidate(root: &Path, tx: Transaction, now_ms: u64, exhausted: impl FnOnce()) -> io::Result<Option<Transaction>> {
-    match inspect_send(root, &tx, now_ms)?.0 {
+    match dispatch::inspect(root, &tx, now_ms)? {
         SendPermit::Ready => Ok(Some(tx)),
         SendPermit::Backoff => Ok(None),
         SendPermit::Exhausted => {
@@ -268,14 +194,6 @@ pub(super) fn publication_candidate(root: &Path, tx: Transaction, now_ms: u64, e
             Ok(None)
         }
     }
-}
-
-fn inspect_send(root: &Path, tx: &Transaction, now_ms: u64) -> io::Result<(SendPermit, Option<String>)> {
-    let bytes = borsh::to_vec(tx)?;
-    if bytes.len() > MAX_SIGNED_BYTES - 64 {
-        return Err(invalid("funded action exceeds its send-byte budget"));
-    }
-    inspect_send_id(root, Hash64::from_bytes(digest(&bytes)), now_ms)
 }
 
 pub(in crate::palw_tb1_holder) fn reserve_worker_send(root: &Path, bytes: &[u8], now_ms: u64) -> io::Result<SendPermit> {
@@ -306,16 +224,13 @@ pub(in crate::palw_tb1_holder) enum KeySender { Primary, Relay }
 pub(in crate::palw_tb1_holder) fn key_permit(
     root: &Path, tx: &Transaction, now_ms: u64, sender: KeySender, reserve: bool,
 ) -> io::Result<SendPermit> {
-    let bytes = borsh::to_vec(tx)?;
-    if bytes.len() > MAX_SIGNED_BYTES - 64 {
-        return Err(invalid("KEY exceeds its finite relay budget"));
-    }
-    let limit = match sender { KeySender::Primary => MAX_SENDS - 2, KeySender::Relay => 2 };
-    let (permit, name) = inspect_limited(root, Hash64::from_bytes(digest(&bytes)), now_ms, limit)?;
-    if reserve && let Some(name) = name {
-        super::super::retain_once(root, &name, &now_ms.to_le_bytes())?;
-    }
-    Ok(permit)
+    dispatch::key(root, tx, now_ms, sender, reserve.then_some(Hash64::default()))
+}
+
+pub(in crate::palw_tb1_holder) fn reserve_key_at(
+    root: &Path, tx: &Transaction, now_ms: u64, sender: KeySender, parent: Hash64,
+) -> io::Result<SendPermit> {
+    dispatch::key(root, tx, now_ms, sender, Some(parent))
 }
 
 fn inspect_limited(root: &Path, id: Hash64, now_ms: u64, limit: usize) -> io::Result<(SendPermit, Option<String>)> {
@@ -397,6 +312,12 @@ mod tests {
         let mut bad = frame;
         bad[..4].copy_from_slice(b"TGC6");
         assert!(reserve_worker_send(dir.path(), &bad, 50_000).is_err());
+    }
+
+    mod recovery;
+
+    fn timestamp_count(root: &Path) -> usize {
+        std::fs::read_dir(root).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("funded-send-")).count()
     }
 
     fn fixture() -> (ml_dsa_87::MLDSA87KeyPair, PreparedFeeCarrier) {
@@ -628,7 +549,7 @@ mod tests {
         }
         assert_eq!(first_ready(u64::MAX), independent);
         assert!(reported.get());
-        assert_eq!(std::fs::read_dir(root).unwrap().count(), MAX_SENDS);
+        assert_eq!(timestamp_count(root), MAX_SENDS);
         assert_eq!(reserve_send(root, &successor, u64::MAX).unwrap(), SendPermit::Exhausted);
         assert_eq!(reserve_send(root, &other, 25_001).unwrap(), SendPermit::Ready);
     }
@@ -657,7 +578,7 @@ mod tests {
         assert_eq!(next(25_001), job.id());
         assert_eq!(next(25_002), job.id());
         assert_eq!(next(26_000), payment.id());
-        assert_eq!(std::fs::read_dir(root).unwrap().count(), MAX_SENDS + 1);
+        assert_eq!(timestamp_count(root), MAX_SENDS + 1);
     }
 
     #[test]
@@ -686,13 +607,16 @@ mod tests {
             tx
         }).collect();
         let refs: Vec<_> = members.iter().collect();
-        assert_eq!(reserve_send(dir.path(), refs[3], 10_000).unwrap(), SendPermit::Ready);
+        // A pre-upgrade group can have unequal timestamp prefixes. Charge
+        // those historical sends before the first atomic group reservation.
+        let prior = Hash64::from_bytes(digest(&borsh::to_vec(refs[3]).unwrap()));
+        std::fs::write(dir.path().join(format!("funded-send-{prior}-0")), 10_000u64.to_le_bytes()).unwrap();
         for now in [10_100, 10_500, 10_999] {
             assert_eq!(reserve_group(dir.path(), &refs, now, 4).unwrap(), SendPermit::Backoff);
         }
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
         assert_eq!(reserve_group(dir.path(), &refs, 11_000, 4).unwrap(), SendPermit::Ready);
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 5);
+        assert_eq!(timestamp_count(dir.path()), 5);
     }
 
     #[test]

@@ -92,7 +92,7 @@ fn head(dir: &Path) -> io::Result<u64> {
     Ok(max)
 }
 
-fn check(root: &Path, dir: &Path, network: &str) -> io::Result<()> {
+fn check(root: &Path, dir: &Path, network: &str, shared_book: Option<(&Path, Hash64)>) -> io::Result<()> {
     let folder = existing(dir)?;
     shared::lock(&folder, libc::LOCK_SH)?;
     let rev = head(dir)?;
@@ -114,7 +114,7 @@ fn check(root: &Path, dir: &Path, network: &str) -> io::Result<()> {
     let mut bytes = Vec::new();
     file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
     for hold in decode(&bytes, dir, network, rev)? {
-        hold.verify_local(root)?;
+        hold.verify_enrollment(root, shared_book)?;
     }
     if head(dir)? != rev {
         return Err(invalid());
@@ -122,7 +122,7 @@ fn check(root: &Path, dir: &Path, network: &str) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn verify(root: &Path, extra: &[PathBuf]) -> io::Result<()> {
+pub(super) fn verify(root: &Path, extra: &[PathBuf], shared_book: Option<(&Path, Hash64)>) -> io::Result<()> {
     let default = root.parent().ok_or_else(invalid)?.join(".kaspa");
     for path in std::iter::once(&default).chain(extra) {
         let files = match fs::read_dir(path) {
@@ -137,7 +137,7 @@ pub(super) fn verify(root: &Path, extra: &[PathBuf]) -> io::Result<()> {
             if id.to_string() != network {
                 return Err(invalid());
             }
-            check(root, &file.path(), network)?;
+            check(root, &file.path(), network, shared_book)?;
         }
     }
     Ok(())

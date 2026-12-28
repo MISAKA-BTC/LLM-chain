@@ -1,11 +1,15 @@
 //! A running payer must never silently switch to standalone reservations.
 //! Use the wallet's existing enrollment, shard locks, links and inventory.
 use super::*;
+mod commit;
+mod source;
 
 #[derive(Clone)]
 pub struct Membership {
     home: PathBuf,
     id: Hash64,
+    local: std::sync::Arc<File>,
+    volume: std::sync::Arc<File>,
 }
 
 impl Membership {
@@ -32,7 +36,13 @@ impl Membership {
         if get::<(Header, Vec<Hash64>)>(&current.path.join(ROSTER))?.is_none() {
             return Err(waiting());
         }
-        Ok(Some(Self { home: home.into(), id: Self::identify(&current) }))
+        // Separate, unlocked descriptors pin the two original inodes across
+        // calls. Never retain a shared flock across enrollment attempts.
+        let home_pin = existing(home)?;
+        let volume = existing(&current.path)?;
+        roster::same_dir(&local, home)?;
+        roster::same_dir(&current.guard, &current.path)?;
+        Ok(Some(Self { home: home.into(), id: Self::identify(&current), local: home_pin.into(), volume: volume.into() }))
     }
 
     pub fn id(&self) -> Hash64 {
@@ -46,6 +56,8 @@ impl Membership {
         if Self::identify(&current) != self.id || get::<(Header, Vec<Hash64>)>(&current.path.join(ROSTER))?.is_none() {
             return Err(waiting());
         }
+        roster::same_dir(&self.local, &self.home)?;
+        roster::same_dir(&self.volume, &current.path)?;
         let result = use_book(&current)?;
         // Do not report success from a volume replaced during publication.
         for (dir, path) in [(&local, &self.home), (&current.guard, &current.path)] {
@@ -57,6 +69,14 @@ impl Membership {
         }
         check_pin(&self.home, false)?;
         Ok(result)
+    }
+
+    pub fn check_resident_target(&self, root: &Path, genesis: Hash64, policy: Hash64) -> io::Result<()> {
+        self.with_target(|_| roster::check_target(&self.home, self.id, root, genesis, policy, None))
+    }
+
+    pub fn check_resident(&self, root: &Path, genesis: Hash64, policy: Hash64, groups: &[RequiredHold]) -> io::Result<()> {
+        self.with_target(|_| roster::check_target(&self.home, self.id, root, genesis, policy, Some(groups)))
     }
 
     pub fn occupied(&self, key: Hash64) -> io::Result<bool> {

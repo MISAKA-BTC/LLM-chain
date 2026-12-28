@@ -222,6 +222,7 @@ impl Exchange {
             source_class, &prepared, tip, import, native.get_virtual_daa_score())?)?;
         clock.check(native)?;
         let check_key = |policy: &autonomy_policy::Policy| -> io::Result<()> {
+            policy.verify_held(action)?;
             handover_votes::current(native, tip, import)?;
             policy.check_continuation_send(native.get_virtual_daa_score())?;
             check_role_source(native, point, &entry, spent)?;
@@ -372,8 +373,12 @@ impl Exchange {
                 if worker.current_generation(native,tip,import,&epoch)?.is_none() { return Ok(None); }
                 let Some(mut sponsor) = edge_booking::sponsor::open(&self.root,fees,worker_policy,config,&epoch,seat)?
                     else { return Err(e) };
-                return edge_booking::sponsor::book(&mut sponsor,native,config,tip,import,&epoch,
-                    self.new_payload_admission,&|p| spent(p) || protected.contains(&p));
+                let tx=edge_booking::sponsor::book(&mut sponsor,native,config,tip,import,&epoch,
+                    self.new_payload_admission,&|p| spent(p) || protected.contains(&p))?;
+                if tx.is_some() {
+                    self.edge_payer=Some(sponsor.policy.take().ok_or_else(||invalid("missing independent book sponsor"))?);
+                }
+                return Ok(tx);
             }
             other => other?,
         };
@@ -530,6 +535,7 @@ impl Exchange {
                             &|p|spent(p)||protected.contains(&p))?
                             && action_journal::group_ready(&self.root,std::slice::from_ref(&tx),kaspa_core::time::unix_now())?
                         {
+                            self.edge_payer=Some(payer.policy.take().ok_or_else(||invalid("missing independent consistency sponsor"))?);
                             return Ok(Some(tx));
                         }
                         // A spent, missing, or throttled dedicated input must
@@ -628,6 +634,7 @@ impl Exchange {
         policy.reserve(&fees.journal, config, reservation)?;
         let tx = action_journal::sign_reserved(&fees.journal, action, &binding, &format!("resident-role-funded-{action}.borsh"),
             &prepared, &fees.payer, || {
+                policy.verify_held(action)?;
                 handover_votes::current(native, tip, import)?;
                 if policy.has_continuation() {
                     policy.check_continuation_send(native.get_virtual_daa_score())?;

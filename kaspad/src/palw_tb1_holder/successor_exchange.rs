@@ -211,6 +211,9 @@ impl AdditionalSuccessor {
 pub(super) struct Exchange {
     settings: Settings,
     fees: Option<funding::Fees>,
+    // A reconnect notice is valid only on this same selected view. Keep
+    // its sponsor's debit locks and journal, never the sponsor signing key.
+    edge_payer: Option<funding::autonomy_policy::Policy>,
     schedule: schedule::Worker,
     gc2: gc2::Worker,
     fast_cycle: Option<fast_cycle::Worker>,
@@ -365,6 +368,7 @@ impl Exchange {
             standby_probes: Default::default(),
             enrollment_routes: Default::default(),
             incumbent_first: false,
+            edge_payer: None,
             duty_keys,
             deferred_duty,
             additional_successor,

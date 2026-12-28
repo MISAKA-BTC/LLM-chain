@@ -141,7 +141,8 @@ impl Policy {
     }
 
     fn change_origin(&self, root: &Path, candidate: &Candidate) -> io::Result<Transaction> {
-        let tx = read_original(root, candidate.parent_action, candidate.parent_binding)?
+        let parent=self.reservations.get(&candidate.parent_action).ok_or_else(||invalid("lost change parent"))?;
+        let tx = read_original(root, candidate.parent_action, recovery::signed_binding(root,parent)?)?
             .ok_or_else(|| invalid("SigningStateUncertain: change origin bytes are missing"))?;
         if self.change_candidate(candidate.parent_action, &tx)? != *candidate {
             return Err(invalid("SigningStateUncertain: retained change ancestry differs"));
@@ -200,8 +201,10 @@ impl Policy {
         let actions: Vec<_> = self.reservations.keys().copied().filter(|id| !recorded.contains(id)).collect();
         for action in actions {
             let record = self.reservations.get(&action).ok_or_else(|| invalid("missing restored change action"))?;
-            if let Some(tx) = read_original(root, action, record.binding)? {
-                self.note_signed_change(root, action, &tx)?;
+            use super::super::action_journal::{original_state,OriginalState::*};
+            match original_state(root, action, recovery::signed_binding(root,record)?)? {
+                Unsigned | IntentOnly => continue,
+                Signed(tx) | DispatchUnknown(tx) => self.note_signed_change(root, action, &tx)?,
             }
         }
         Ok(())
@@ -255,7 +258,7 @@ impl Policy {
         if matches.next().is_some() {
             return Err(invalid("SigningStateUncertain: multiple actions claim the same change"));
         }
-        super::super::action_journal::require_original(root, row.action, row.binding, tx)
+        super::super::action_journal::require_original(root, row.action, recovery::signed_binding(root,row)?, tx)
     }
 
     pub(in crate::palw_tb1_holder) fn authorize_change_sources(

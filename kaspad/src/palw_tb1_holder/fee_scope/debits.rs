@@ -1,8 +1,11 @@
 //! Ordinary input grants may overlap. Actual debits from mounted payer
 //! journals may not. The selected consensus fold still arbitrates other nodes.
+mod recovery;
 mod shared;
-pub(in crate::palw_tb1_holder) use shared::Group;
+mod source;
 use super::{Hash64, HashMap, LazyLock, Mutex, Point, host, io};
+pub(in crate::palw_tb1_holder) use recovery::{Append, Attachments, Image};
+pub(in crate::palw_tb1_holder) use shared::Group;
 use std::{
     fs::File,
     os::unix::fs::MetadataExt,
@@ -53,6 +56,15 @@ pub(in crate::palw_tb1_holder) struct Debits {
     standalone_home: Option<PathBuf>,
 }
 
+// Unit fixtures must not register temporary payer roots in the real
+// wallet inventory. Multi-home tests supply their own explicit homes.
+fn reservation_home(_root: &Path) -> io::Result<PathBuf> {
+    #[cfg(test)]
+    { Ok(_root.join(".test-resident-home")) }
+    #[cfg(not(test))]
+    { misaka_input_reservations::root() }
+}
+
 impl Debits {
     pub(in crate::palw_tb1_holder) fn new(genesis: Hash64, root: &Path) -> io::Result<Self> {
         use std::os::unix::fs::OpenOptionsExt;
@@ -66,12 +78,17 @@ impl Debits {
     }
 
     pub(in crate::palw_tb1_holder) fn connect(
-        &mut self, policy: Hash64, restore: impl FnOnce() -> io::Result<Vec<Group>>,
+        &mut self,
+        policy: Hash64,
+        restore: impl FnOnce() -> io::Result<Vec<Group>>,
     ) -> io::Result<()> {
         self.root.verify()?;
-        let home = misaka_input_reservations::root()?;
+        let home = reservation_home(&self.root.path)?;
         self.shared = shared::Shared::open(&home, &self.root.path, self.genesis, policy, restore)?;
-        self.standalone_home = self.shared.is_none().then_some(home);
+        if self.shared.is_none() {
+            let _guard = misaka_input_reservations::shared::resident_guard(&home, &self.root.path)?;
+            self.standalone_home = Some(home);
+        }
         self.root.verify()
     }
 
@@ -87,6 +104,10 @@ impl Debits {
         Ok(())
     }
 
+    pub(in crate::palw_tb1_holder) fn directory(&self) -> &Path {
+        &self.root.path
+    }
+
     pub(in crate::palw_tb1_holder) fn verify(&self, action: Hash64) -> io::Result<()> {
         self.check_mode()?;
         if let Some(book) = &self.shared {
@@ -97,11 +118,21 @@ impl Debits {
 
     // The outbox can re-submit a retained signed carrier long after
     // startup. Recheck its complete hold without granting any new input.
-    pub(in crate::palw_tb1_holder) fn check_send(&self, tx: &kaspa_consensus_core::tx::Transaction) -> io::Result<()> {
+    pub(in crate::palw_tb1_holder) fn check_send(
+        &self,
+        tx: &kaspa_consensus_core::tx::Transaction,
+        binding: impl Fn(Hash64, Hash64) -> io::Result<Hash64>,
+    ) -> io::Result<()> {
         let mut seen = std::collections::BTreeSet::new();
         for input in &tx.inputs {
             if let Some(owner) = self.held.get(&input.previous_outpoint) {
                 self.check_mode()?;
+                crate::palw_tb1_holder::successor_exchange::funding::action_journal::require_original(
+                    &self.root.path,
+                    owner.action,
+                    binding(owner.action, owner.binding)?,
+                    tx,
+                )?;
                 if let Some(book) = &self.shared {
                     book.verify_once(owner.action, &mut seen)?;
                 } else {
@@ -112,21 +143,32 @@ impl Debits {
         Ok(())
     }
 
-    pub(in crate::palw_tb1_holder) fn book_group(&mut self, group: Group) -> io::Result<()> {
+    pub(in crate::palw_tb1_holder) fn book_group(
+        &mut self,
+        group: Group,
+        bytes: &[u8],
+        attachments: Attachments,
+    ) -> io::Result<Append> {
         self.check_mode()?;
+        let append = if let Some(home) = &self.standalone_home {
+            Append::local(misaka_input_reservations::shared::resident_guard(home, &self.root.path)?)
+        } else {
+            Append::prepare(self, &group, bytes, attachments)?
+        };
         let fresh: Vec<_> = group.inputs.iter().map(|r| r.0).filter(|p| !self.held.contains_key(p)).collect();
         self.book(group.inputs.iter().copied())?;
-        // No filesystem operation on the shared mount under ACTIVE. Even
-        // if the final sync fails, no local signature may follow this error.
         if let Some(book) = &mut self.shared
-            && let Err(error) = book.publish(&group)
+            && let Err(error) = book.publish(&group, &append)
         {
-            self.release_local(fresh);
-            return Err(if error.kind() == io::ErrorKind::AlreadyExists {
-                io::Error::new(io::ErrorKind::WouldBlock, "input or budget held by another enrolled payer")
-            } else { error });
+            // If a private image exists the committed outcome can be unknown.
+            // Hold the local inputs until the original state is reconciled.
+            if !self.root.path.join(recovery::name(book.policy)).try_exists()? {
+                self.release_local(fresh);
+            }
+            return Err(error);
         }
-        self.check_mode()
+        self.check_mode()?;
+        Ok(append)
     }
 
     pub(in crate::palw_tb1_holder) fn busy(&self, point: Point, action: Hash64) -> bool {
@@ -136,6 +178,15 @@ impl Debits {
     pub(in crate::palw_tb1_holder) fn probe(&self, action: Hash64) -> impl Fn(Point) -> bool + use<> {
         let (genesis, root) = (self.genesis, self.root.clone());
         let member = self.shared.as_ref().map(|s| s.member.clone());
+        let pending = self.shared.as_ref().and_then(|s| {
+            let pin = source::read(&root.path, s.policy, s.next()).ok()??;
+            if pin.0 != action {
+                return None;
+            }
+            let grant = misaka_input_reservations::shared::Membership::source_hold(genesis, s.policy, s.next(), pin).ok()?;
+            s.member.hold(&grant, true).ok()?;
+            Some(pin.1)
+        });
         move |point| {
             if root.verify().is_err() {
                 return true;
@@ -148,9 +199,11 @@ impl Debits {
                     return debit.input != (genesis, point) || debit.owner.directory != root.id || debit.owner.action != action;
                 }
             }
-            host.busy(offset) || member.as_ref().is_some_and(|m| {
-                misaka_input_reservations::input_key(genesis, point).and_then(|key| m.occupied(key)).unwrap_or(true)
-            })
+            host.busy(offset)
+                || pending != Some(point)
+                    && member.as_ref().is_some_and(|m| {
+                        misaka_input_reservations::input_key(genesis, point).and_then(|key| m.resident_busy(key)).unwrap_or(true)
+                    })
         }
     }
 

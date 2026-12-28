@@ -748,7 +748,8 @@ impl Worker{
         if !self.allows(0){return Ok(None)}
         self.next_execution(native, params, tip, epoch, &available)
     }
-    pub(super) fn publish(&mut self,native:&dyn ConsensusApi,params:&Params,tip:Hash64,epoch:u64,plan:&Plan,txs:Vec<Transaction>)->io::Result<bool>{
+    pub(super) fn publish(&mut self,native:&dyn ConsensusApi,params:&Params,tip:Hash64,epoch:u64,plan:&Plan,txs:Vec<Transaction>,
+        check_shared: impl Fn(&Transaction) -> io::Result<()>)->io::Result<bool>{
         let generation = native.palw_producer_read_generation_v1();
         let current_view = || original_turn::current_view(native, tip, epoch, generation);
         current_view()?;
@@ -770,14 +771,14 @@ impl Worker{
             self.signed.remember(&row);
             self.groups.push(row.clone());self.retained=total;
         }
-        if row.kind == 1 {
-            let terms = serde_json::from_value(current.stage["terms"].clone())?;
-            if let Err(e) = crate::palw_heartbeat_miner::replicate_resident_final(
-                &self.root, params.genesis.hash, self.settings.profile, self.id, row.group, terms, &row.transactions,
-            ) {
-                kaspa_core::warn!("[palw-tb1-holder] Final redundancy unavailable for {}: {e}", row.subject);
+        let recheck = || -> io::Result<()> {
+            for tx in &row.transactions {
+                check_shared(tx)?;
             }
-        }
+            plan.check_original_window(native)?;
+            current_view()
+        };
+        recheck()?;
         let transactions=row.transactions.iter().map(kaspa_rpc_core::RpcTransaction::from).collect::<Vec<_>>();
         let bytes = serde_json::to_vec(&self.notice(params, &current, &transactions))?;
         check_record_size(bytes.len())?;
@@ -790,17 +791,25 @@ impl Worker{
         let members:Vec<_>=row.transactions.iter().collect();
         plan.check_original_window(native)?;
         current_view()?;
-        let permit=action_journal::reserve_group(&self.root,&members,kaspa_core::time::unix_now(),
-            profile.max_jobs_per_cycle.saturating_add(3))?;
+        let permit=action_journal::reserve_group_at(&self.root,&members,kaspa_core::time::unix_now(),
+            profile.max_jobs_per_cycle.saturating_add(3),tip,&self.settings.packet_name)?;
         if permit!=action_journal::SendPermit::Ready{return Ok(false)}
-        current_view()?;
+        // The redundant Final copy is already external exposure. The same
+        // durable group decision covers it and the primary mailbox rename.
+        recheck()?;
+        if row.kind == 1 {
+            let terms = serde_json::from_value(current.stage["terms"].clone())?;
+            if let Err(e) = crate::palw_heartbeat_miner::replicate_resident_final(
+                &self.root, params.genesis.hash, self.settings.profile, self.id, row.group, terms, &row.transactions,
+            ) {
+                kaspa_core::warn!("[palw-tb1-holder] Final redundancy unavailable for {}: {e}", row.subject);
+            }
+        }
         let temporary=self.root.join(format!(".resident-mining-{}.pending",self.id));
         if temporary.try_exists()?{std::fs::remove_file(&temporary)?;}
         let mut file=OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK).open(&temporary)?;
         file.write_all(&bytes)?;file.sync_all()?;
-        current_view()?;
-        plan.check_original_window(native)?;
-        current_view()?;
+        recheck()?;
         std::fs::rename(&temporary,path)?;std::fs::File::open(&self.root)?.sync_all()?;
         if let Some(packet) = &plan.original {
             self.original_watch = misaka_palw_remote::tb1_exposure::runtime_events::original_carriage(
