@@ -508,17 +508,33 @@ fn project_admission(
         released_seats: 0,
     };
     receipt.validate()?;
-    if params.t13_market_1_at(accepted_daa){
-        let terms=params.palw_exec_schedule.as_ref().ok_or_else(||invalid("market TB1 lacks schedule"))?;
-        let lanes=super::fast_vss::listing::lane_count(terms).ok_or_else(||invalid("market TB1 capacity missing"))?;
-        let floor=super::fast_vss::listing::stock_per_lane().checked_mul(u64::from(lanes))
-            .and_then(|n|n.checked_add(super::fast_vss::independent_stock_floor()))
-            .ok_or_else(||invalid("market TB1 stock overflow"))?;
-        if !receipt.lease.resident() || receipt.lease.resources.0[5]<floor {
-            return Err(if payload.is_none(){LeaseCapacityHold::Preparation.refusal()}else{invalid("market lease lacks its dedicated preparation and publication stock")})
+    if params.t13_market_1_at(accepted_daa) {
+        let terms = params.palw_exec_schedule.as_ref().ok_or_else(|| invalid("market TB1 lacks schedule"))?;
+        let lanes = super::fast_vss::listing::lane_count(terms).ok_or_else(|| invalid("market TB1 capacity missing"))?;
+        if !market_preparation_fits(state, &receipt, lanes)? {
+            return Err(if payload.is_none() {
+                LeaseCapacityHold::Preparation.refusal()
+            } else {
+                invalid("market lease lacks its dedicated preparation and publication stock")
+            });
         }
     }
     Ok(VerifiedLeaseAdmission { expected_parent: point.block, receipt, available, max_live })
+}
+
+// New listing leases coexist with their encoded receipt, service lots,
+// indexes and the independent EXEC/PANEL preparation. The ordinary first
+// preparation estimate already includes the latter, so count it once.
+fn market_preparation_fits(state: &PalwChainStateV2, row: &FastCycleLeaseReceipt, lanes: u16) -> io::Result<bool> {
+    if !row.lease.resident() || lanes == 0 {
+        return Ok(false);
+    }
+    let base = stock::first_preparation_stock(state, row)?;
+    let floor = super::fast_vss::listing::stock_per_lane()
+        .checked_mul(u64::from(lanes))
+        .and_then(|bytes| bytes.checked_add(base))
+        .ok_or_else(|| invalid("market TB1 stock overflow"))?;
+    Ok(row.lease.resources.0[5] >= floor)
 }
 
 /// Read only the configured clocks and held-court charge flags needed by the

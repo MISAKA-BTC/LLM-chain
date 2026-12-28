@@ -118,6 +118,9 @@ pub(crate) fn stock_per_lane() -> u64 {
 pub(crate) fn lane_count(policy: &crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy) -> Option<u16> {
     let capacity = policy.schedule_partition.0[5]
         .checked_sub(policy.history_stock_bytes()?)?
+        // A resident lease always needs an authenticated SCHEDULE plan.
+        // The actual anchor can consume more (overlap or retransmissions).
+        .checked_sub(policy.minimum_retained_plan_bytes().ok()?)?
         .checked_sub(transition::independent_stock_floor())?;
     let lanes = (capacity / stock_per_lane()).min(u64::from(policy.max_reservation_changes) / 9).min(256u64);
     u16::try_from(lanes).ok().filter(|n| *n != 0)
@@ -206,7 +209,9 @@ mod tests {
         let mut policy = crate::palw_state_v2::moe3_order::fixture_market_stage().schedule;
         policy.max_reservation_changes = 18;
         let history = policy.history_stock_bytes().unwrap();
-        let base = history + transition::independent_stock_floor();
+        let plan = policy.minimum_retained_plan_bytes().unwrap();
+        assert!(plan > 0);
+        let base = history + plan + transition::independent_stock_floor();
         let stock = stock_per_lane();
         for (extra, want) in [
             (stock - 1, None),
@@ -220,6 +225,19 @@ mod tests {
             assert_eq!(lane_count(&policy), want);
         }
         policy.max_reservation_changes = 8;
+        assert_eq!(lane_count(&policy), None);
+    }
+
+    #[test]
+    fn anchored_schedule_and_market_cannot_both_claim_the_same_last_bytes() {
+        let mut policy = crate::palw_state_v2::moe3_order::fixture_market_stage().schedule;
+        policy.max_reservation_changes = 9;
+        let previous = policy.history_stock_bytes().unwrap() + transition::independent_stock_floor() + stock_per_lane();
+        policy.schedule_partition.0[5] = previous;
+        assert_eq!(lane_count(&policy), None);
+        policy.schedule_partition.0[5] += policy.minimum_retained_plan_bytes().unwrap();
+        assert_eq!(lane_count(&policy), Some(1));
+        policy.max_schedule_slots = u64::MAX;
         assert_eq!(lane_count(&policy), None);
     }
 }

@@ -35,6 +35,28 @@ fn independent_round_preparation_preflight_matches_ledger_to_one_byte() {
     }
 }
 
+#[test]
+fn market_lease_charges_live_service_rows_alongside_every_listing_lane() {
+    let (_, state, mut checked, _) = fixture();
+    let row = &mut checked.receipt;
+    row.lease.version = CycleLeaseV1::RESIDENT;
+    row.lease.seal_intents();
+    let base = stock::first_preparation_stock(&state, row).unwrap();
+    let lane = fast_vss::listing::stock_per_lane();
+    assert!(base > fast_vss::independent_stock_floor());
+    for n in [1u16, 2] {
+        let needed = base + u64::from(n) * lane;
+        for budget in [fast_vss::independent_stock_floor() + u64::from(n) * lane, needed - 1, needed, needed + 1] {
+            row.lease.resources.0[5] = budget;
+            row.lease.seal_intents();
+            assert_eq!(market_preparation_fits(&state, row, n).unwrap(), budget >= needed);
+        }
+    }
+    assert!(!market_preparation_fits(&state, row, 0).unwrap());
+    row.lease.version = CycleLeaseV1::INDEPENDENT;
+    assert!(!market_preparation_fits(&state, row, 1).unwrap());
+}
+
 // The selected ROLE is a fixture. The lease signature check uses the production reader.
 #[test]
 fn independent_round_consent_checks_all_eight_signatures_and_original_source() {

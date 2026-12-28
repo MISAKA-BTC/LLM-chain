@@ -99,6 +99,7 @@ impl TxProfile {
                 // Explicitly opt in to the independent finite provider. A
                 // pre-provider candidate cannot silently acquire its duties.
                 .chain_update(supply::SUPPLY)
+                .chain_update(b"coexisting-plan-and-lease-stock/v1")
                 .chain_update(supply::PAIRS.to_le_bytes())
                 .chain_update(supply::stock_per_lane().to_le_bytes())
                 .chain_update(borsh::to_vec(&(network, genesis, book)).expect("fixed-size listing"))
@@ -380,6 +381,19 @@ mod tests {
                 .into(),
         );
         assert_ne!(terms.tx.t13_market_1, Some(legacy));
+        // A candidate that sized its lanes before accounting for the
+        // retained plan cannot silently select the revised capacity rule.
+        let separate = Hash64::from_bytes(
+            Sha3_512::new()
+                .chain_update(b"MISAKA/T13-MARKET-1/book")
+                .chain_update(supply::SUPPLY)
+                .chain_update(supply::PAIRS.to_le_bytes())
+                .chain_update(supply::stock_per_lane().to_le_bytes())
+                .chain_update(borsh::to_vec(&(stage.network, stage.genesis, terms.book)).unwrap())
+                .finalize()
+                .into(),
+        );
+        assert_ne!(terms.tx.t13_market_1, Some(separate));
         let mut params = crate::config::params::DEVNET_PARAMS.clone();
         params.palw_tx_profile = Some(terms.tx);
         params.palw_batch_auction = Some(terms.book);

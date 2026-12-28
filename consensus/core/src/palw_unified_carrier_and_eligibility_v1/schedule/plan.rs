@@ -592,14 +592,10 @@ fn retained_stock(policy: &SchedulePolicy, body: &SchedulePlanBody, copies: u64)
 }
 
 impl SchedulePolicy {
-    /// Necessary lower bound for one funded round, before its roster or
-    /// anchor exists. The fixed-width sizing body never becomes a plan.
-    /// Selected anchors still account for actual phase widths, overlapping
-    /// rounds, retransmissions and outstanding duties.
-    pub(crate) fn check_minimum_plan_capacity(&self, native: &NativeCarriageMassParamsV22) -> io::Result<()> {
-        use crate::palw_state_v2::exec_carrier::history::{FRAME_BYTES, ROW_BYTES};
-        let room = u64::from(self.history_bytes_per_block.saturating_sub(FRAME_BYTES));
-        let mut body = SchedulePlanBody {
+    // Every field has fixed width. Use the same codec for the startup
+    // check and the market lane calculation before the anchor exists.
+    fn sizing_body(&self) -> SchedulePlanBody {
+        SchedulePlanBody {
             network: Hash64::default(),
             carrier_network: self.carrier_network,
             policy_generation: self.generation,
@@ -615,7 +611,21 @@ impl SchedulePolicy {
             evidence_until_exclusive_daa: 0,
             phases: [Resources([0, 0, 1, 1, 1, 0]); 9],
             limits: ScheduleLimits { max_span: 0, max_entries: 0, max_ready: 0, max_release_message: 0, max_matrix_cells: 0 },
-        };
+        }
+    }
+
+    pub(crate) fn minimum_retained_plan_bytes(&self) -> io::Result<u64> {
+        retained_stock(self, &self.sizing_body(), 1)
+    }
+
+    /// Necessary lower bound for one funded round, before its roster or
+    /// anchor exists. The fixed-width sizing body never becomes a plan.
+    /// Selected anchors still account for actual phase widths, overlapping
+    /// rounds, retransmissions and outstanding duties.
+    pub(crate) fn check_minimum_plan_capacity(&self, native: &NativeCarriageMassParamsV22) -> io::Result<()> {
+        use crate::palw_state_v2::exec_carrier::history::{FRAME_BYTES, ROW_BYTES};
+        let room = u64::from(self.history_bytes_per_block.saturating_sub(FRAME_BYTES));
+        let mut body = self.sizing_body();
         // The plan carrier itself must fit a native block at its anchor.
         native.packet_mass(&crate::palw_native_carriage_v22::NativeCarrierEnvelopeV22 {
             max_payload_bytes: funded_plan_bytes(&body)?,
