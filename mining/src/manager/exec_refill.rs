@@ -791,6 +791,26 @@ mod tests {
     }
 
     #[test]
+    fn listing_refill_keeps_signed_versions_distinct_and_never_chains_continuous_cancels() {
+        use kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::{CONTINUOUS, ROUND_BASE, signed_period};
+        for internal in [ROUND_BASE, ROUND_BASE + 39, CONTINUOUS] {
+            let current = signed_period(true, internal).unwrap();
+            for (held, requested) in [(current, internal), (internal, current), (current, current)] {
+                let mut split = SplitOrders::default();
+                split.deferred(&limit(4, 1, held));
+                let child = limit(5, 1, requested);
+                split.kept_on_refill(&child);
+                assert_eq!(split.retry(&[child], false, 1, 5), held == requested);
+            }
+            let cancel = action(6, 1, Side::Cancel { period: current, target: Hash64::from_u64_word(8), nonce: 5 });
+            let mut split = SplitOrders::default();
+            split.deferred(&limit(4, 1, current));
+            split.kept_on_refill(&cancel);
+            assert_eq!(split.retry(&[cancel], false, 1, 5), internal != CONTINUOUS);
+        }
+    }
+
+    #[test]
     fn competing_phases_do_not_overwrite_each_other_or_block_position_dependencies() {
         use kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::{CONTINUOUS, ROUND_BASE};
         for periods in [[ROUND_BASE, CONTINUOUS], [CONTINUOUS, ROUND_BASE]] {

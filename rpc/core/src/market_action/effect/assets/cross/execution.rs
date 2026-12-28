@@ -23,7 +23,7 @@ impl Execution {
         let mut incoming = BTreeMap::new();
         let mut used = BTreeSet::new();
         for (&id, o) in orders {
-            let Side::Limit { period: CONTINUOUS, buy, tick, .. } = o.side else { continue };
+            let Side::Limit { period: CONTINUOUS | MARKET_1_CONTINUOUS, buy, tick, .. } = o.side else { continue };
             let row = book.0.get(&id)?;
             let priority = row["priority"].as_u64()?;
             if !used.insert(priority) || row["buy"] != buy || row["model"] != json!(o.model) || profile?.listing.is_none() {

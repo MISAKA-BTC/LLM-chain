@@ -121,7 +121,8 @@ pub(super) fn sale(child: &PalwChainStateV2, profile: Profile, delta: &PalwState
         {
             return Err(MISMATCH);
         }
-        if let (Some(clock), Some(policy)) = (start, profile.listing) {
+        if let Some(clock) = start {
+            let policy = venue::pricing::policy(r, profile, model, signed)?;
             book.submit_listing(clock, policy, id, limit(row), creator)
         } else {
             book.admit(period * PERIOD_MS, id, limit(row), creator)
@@ -152,7 +153,8 @@ pub(super) fn sale(child: &PalwChainStateV2, profile: Profile, delta: &PalwState
     // A disabled, retired or underfunded clearing has no positive sale.
     let eligible = |id: Hash64, _: Hash64| orders.get(&id).is_some_and(|(_, deadline, _)| *deadline >= delta.point.daa_score);
     let rate = rate.ok_or(MISMATCH)?;
-    let result = if let (Some(clock), Some(policy)) = (stage, profile.listing) {
+    let result = if let Some(clock) = stage {
+        let policy = venue::pricing::policy(r, profile, model, signed)?;
         book.clear_listing(clock, policy, market, rate, eligible)
     } else {
         book.clear_orders(now, market, rate, eligible)

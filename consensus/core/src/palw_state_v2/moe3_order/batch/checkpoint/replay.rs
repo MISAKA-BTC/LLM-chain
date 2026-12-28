@@ -20,7 +20,10 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn check(
     point: PalwBlockContextV2,
     entries: &[PalwDeltaEntryV2],
 ) -> Checked<()> {
+    venue::control::check_replay(child, point, entries)?;
+    venue::supply::check_replay(child, point, entries)?;
     crate::palw_state_v2::moe3_award::permanent::check_replay(child, point, entries)?;
+    reservations::replay::check(child, entries)?;
     let mut releases = book::Releases::default();
     let mut created_pin = false;
     let mut clock_written = false;
@@ -77,7 +80,10 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn check(
         } else if let Some(key) = key.strip_prefix(CLOSE) {
             let close: Receipt = record(new)?;
             let (block, model, period, root) = close.0;
-            if old.is_some() || block != point.block || receipt_id(block, model, period, root) != hash(key)? {
+            let r = child.kernel_route.as_ref().ok_or(INVALID)?;
+            if old.is_some() || block != point.block || receipt_id(block, model, period, root) != hash(key)?
+                || r.aux.get(&(TABLE, index(CLOSE, hash(key)?))).map(Vec::as_slice) != new
+            {
                 return Err(INVALID);
             }
             releases.close(hash(key)?, close)?;
@@ -87,6 +93,7 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn check(
             let r = child.kernel_route.as_ref().ok_or(INVALID)?;
             if old.is_some()
                 || block != point.block
+                || r.aux.get(&(TABLE, index(CANCEL, target))).map(Vec::as_slice) != new
                 || tx == target
                 || tx == Hash64::default()
                 || [OPEN, FILL].into_iter().any(|prefix| r.aux.contains_key(&(TABLE, index(prefix, target))))
@@ -103,6 +110,7 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn check(
             let order = hash(key)?;
             if old.is_some()
                 || block != point.block
+                || r.aux.get(&(TABLE, index(FILL, order))).map(Vec::as_slice) != new
                 || receipt_id(block, model, period, root) != receipt
                 || [OPEN, CANCEL].into_iter().any(|prefix| r.aux.contains_key(&(TABLE, index(prefix, order))))
             {
@@ -114,7 +122,8 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn check(
         }
     }
     if created_pin && !clock_written { return Err(INVALID); }
-    releases.finish()
+    releases.finish()?;
+    venue::replay::check_batch(child, entries)
 }
 
 #[cfg(test)]
@@ -133,6 +142,11 @@ mod tests {
         let body = borsh::to_vec(&(h(10), h(9))).unwrap();
         route.aux.insert((TABLE, key.clone()), borsh::to_vec(&2u64).unwrap());
         route.aux.insert((TABLE, cancel.clone()), body.clone());
+        let p = Profile {
+            activation_daa: 10, max_step_ms: 500, lot_atoms: 3, max_tick: 300,
+            max_orders: 8, max_lots: 30, listing: None, mdc: None,
+        };
+        route.aux.insert((TABLE, CLOCK.to_vec()), borsh::to_vec(&(1u64, 2u64, p)).unwrap());
         child.kernel_route = Some(route);
         let nonce = |a: Option<u64>, b: u64| PalwDeltaEntryV2::KernelRouteRow {
             table: TABLE,
@@ -141,12 +155,17 @@ mod tests {
             new: Some(borsh::to_vec(&b).unwrap()),
         };
         let pending: Pending = ((h(5), h(6), venue::ROUND_BASE, true), (101, 2, 2000, 10000), (20, false));
-        let entries = vec![
+        let mut entries = vec![
             nonce(None, 1),
             PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: index(OPEN, h(8)), old: Some(borsh::to_vec(&pending).unwrap()), new: None },
             PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: cancel, old: None, new: Some(body) },
             nonce(Some(1), 2),
         ];
+        let mut holds = reservations::Changes::new();
+        reservations::rebuild(&mut holds, p, pending).unwrap();
+        for (key, row) in holds {
+            entries.push(PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old: Some(borsh::to_vec(&row).unwrap()), new: None });
+        }
         let persisted: Vec<PalwDeltaEntryV2> = borsh::from_slice(&borsh::to_vec(&entries).unwrap()).unwrap();
         check(&child, point, &persisted).unwrap();
         assert!(check(&child, PalwBlockContextV2 { block: h(11), ..point }, &persisted).is_err());
@@ -173,6 +192,18 @@ mod tests {
             PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: index(OPEN, id), old: None, new: Some(borsh::to_vec(&next).unwrap()) }
         };
         replacement.insert(3, replace(h(9), h(6)));
+        let mut next = pending;
+        next.1.0 = 99;
+        let r = child.kernel_route.as_mut().unwrap();
+        r.aux.insert((TABLE, index(OPEN, h(9))), borsh::to_vec(&next).unwrap());
+        r.rebuild_market_schedule().unwrap();
+        let mut additions = reservations::Changes::new();
+        reservations::rebuild(&mut additions, p, next).unwrap();
+        for (key, row) in additions {
+            let bytes = borsh::to_vec(&row).unwrap();
+            r.aux.insert((TABLE, key.clone()), bytes.clone());
+            replacement.push(PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old: None, new: Some(bytes) });
+        }
         check(&child, point, &replacement).unwrap();
         replacement[3] = replace(h(9), h(7));
         assert!(check(&child, point, &replacement).is_err());

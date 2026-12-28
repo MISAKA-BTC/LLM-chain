@@ -274,7 +274,7 @@ impl PalwChainStateV2 {
         };
         let replacement = if let Side::Replace {target,..}=order.side {
             if profile.listing.is_none() || period==venue::CONTINUOUS
-                || !self.market_phase(model)?.is_some_and(|(signed,_,_,cancel)|signed==period && cancel) {return Ok(None);}
+                || !self.internal_market_phase(model)?.is_some_and(|(signed,_,_,cancel)|signed==period && cancel) {return Ok(None);}
             let Some(raw) = self.kernel_route.as_ref().and_then(|r|r.aux.get(&(TABLE,index(OPEN,target)))) else{return Ok(None)};
             let old=decode(raw)?;
             if old.0 != (model,payer,period,buy) || old.1.3 < now || old.2.0 < daa
@@ -344,6 +344,10 @@ impl PalwChainStateV2 {
         daa: u64,
         cut: Option<u64>,
     ) -> Result<Option<(Assets, Creator)>, PalwStateV2Error> {
+        let order = if profile.listing.is_some() {
+            let Some(parsed) = venue::internal_order(self.t13_listing_enabled(), order) else { return Ok(None) };
+            parsed
+        } else { order };
         let (Side::Limit { period, nonce, .. }|Side::Replace{period,nonce,..}) = order.side else {
             return Ok(None);
         };
@@ -370,10 +374,12 @@ impl PalwChainStateV2 {
         {
             return Ok(None);
         }
-        let local=if let Some(policy)=profile.listing {
-            let Some((signed,elapsed,allowed,_))=self.market_phase(order.model)? else {return Ok(None)};
+        let local=if profile.listing.is_some() {
+            let Some((signed,elapsed,allowed,_))=self.internal_market_phase(order.model)? else {return Ok(None)};
             let (Side::Limit{tick,..}|Side::Replace{tick,..})=order.side else{return Ok(None)};
-            if !allowed || period!=signed || (period!=venue::CONTINUOUS && !(policy.low..=policy.high).contains(&tick)){return Ok(None);}
+            if !allowed || period != signed || !venue::tick_allowed(self,profile,order.model,period,tick)? {
+                return Ok(None);
+            }
             elapsed
         }else{now};
         let Some(prepared) = self.prepare_limit(profile, order, payer, daa, cut, local)? else {
@@ -394,6 +400,10 @@ impl PalwChainStateV2 {
         owner: Hash64,
         period: u64,
     ) -> bool {
+        let period = if self.t13_listing_enabled() {
+            let Some(inside) = venue::internal_period(true, period) else { return false };
+            inside
+        } else { period };
         self.kernel_route
             .as_ref()
             .and_then(|r| r.aux.get(&(TABLE, index(OPEN, id))))
@@ -551,6 +561,12 @@ fn accept_cached(
             order.side.deposit().map_or(0, |v| v.0),
         )
     };
+    // Transaction acceptance has already authenticated the original
+    // payload and sink. A stale signed version may only refund that sink.
+    let order = if profile.listing.is_some() {
+        let Some(inside) = venue::internal_order(builder.state.t13_listing_enabled(), order) else { return reject(builder) };
+        inside
+    } else { order };
     if order.bond.is_some() || ctx.daa_score > order.deadline {
         return reject(builder);
     }
@@ -564,10 +580,10 @@ fn accept_cached(
         _ => return Err(DeltaMismatch("wrong auction tag")),
     };
     if matches!(order.side,Side::Replace{..}) && (profile.listing.is_none() || period==venue::CONTINUOUS) {return reject(builder);}
-    let now=if let Some(policy)=profile.listing {
-        let Some((signed,elapsed,limits,cancels))=builder.state.market_phase(model)? else{return reject(builder)};
+    let now=if profile.listing.is_some() {
+        let Some((signed,elapsed,limits,cancels))=builder.state.internal_market_phase(model)? else{return reject(builder)};
         if period!=signed || !limits || (matches!(order.side,Side::Cancel{..}|Side::Replace{..}) && !cancels)
-            || (period!=venue::CONTINUOUS && matches!(order.side,Side::Limit{tick,..}|Side::Replace{tick,..} if !(policy.low..=policy.high).contains(&tick))) {
+            || matches!(order.side,Side::Limit{tick,..}|Side::Replace{tick,..} if !venue::tick_allowed(&builder.state,profile,model,period,tick)?) {
             return reject(builder);
         }
         elapsed
@@ -698,7 +714,8 @@ fn advance_at(
         || (old.is_some() && pin.is_some() != builder.extras.moe3_burn_only) {
         return Err(DeltaMismatch("cannot reprice an existing auction"));
     }
-    let initialize_fees = old.is_none() && builder.extras.moe3_burn_only;
+    let opening = old.is_none();
+    let initialize_fees = opening && builder.extras.moe3_burn_only;
     let (origin, last, saved): Clock = match old {
         Some(raw) => borsh::from_slice(raw).map_err(|_| DeltaMismatch("corrupt auction clock"))?,
         None => (time, time, profile),
@@ -708,11 +725,12 @@ fn advance_at(
     }
     let time = time.min(last.saturating_add(profile.max_step_ms));
     let now = time - origin;
+    venue::control::activate(builder, profile, opening)?;
     if let Some(trial) = profile.mdc {
         mdc::mature(builder, trial, now, ctx.daa_score)?;
     }
     if profile.listing.is_some(){
-        venue::advance(builder,ctx,profile,now)?;
+        venue::advance(builder,ctx,profile,origin,now)?;
     }else if now / PERIOD_MS != (last - origin) / PERIOD_MS {
         let books = group(&builder.state, profile, last - origin)?;
         if books
@@ -807,7 +825,11 @@ fn close(
     {
         return Err(DeltaMismatch("duplicate market auction settlement"));
     }
-    let listing_policy=builder.extras.batch_auction.and_then(|p|p.listing);
+    let listing_policy = if stage.is_some() {
+        let p = builder.extras.batch_auction.ok_or(DeltaMismatch("missing listing profile"))?;
+        let r = builder.state.kernel_route.as_ref().ok_or(DeltaMismatch("missing listing route"))?;
+        Some(venue::pricing::policy(r, p, model, venue::ROUND_BASE.checked_add(book.period).ok_or(DeltaMismatch("auction period"))?)?)
+    } else { None };
     let settle = |enabled: bool| {
         let eligible=|id:Hash64,_:Hash64|enabled && !expired.contains(&id);
         if let Some(clock)=stage {
@@ -877,7 +899,7 @@ fn close(
             Some(&result.after),
         )?;
     }
-    let fills = borsh::to_vec(&(result.fills, result.proceeds))
+    let fills = borsh::to_vec(&(&result.fills, &result.proceeds))
         .map_err(|_| DeltaMismatch("invalid batch output"))?;
     let receipt: Receipt = (
         (ctx.block, model, book.period, root),
@@ -895,6 +917,9 @@ fn close(
         return Err(DeltaMismatch("duplicate MDC clearing"));
     }
     builder.write_kernel_row_encoded_v1(TABLE, &index(CLOSE, digest), Some(&receipt))?;
+    if stage.is_some() {
+        venue::pricing::record(builder, ctx, &book, &result, digest)?;
+    }
     if let Some(trial) = builder.extras.batch_auction.and_then(|p| p.mdc) {
         mdc::enqueue(builder, trial, ctx.daa_score, digest, result.burn)?;
     }

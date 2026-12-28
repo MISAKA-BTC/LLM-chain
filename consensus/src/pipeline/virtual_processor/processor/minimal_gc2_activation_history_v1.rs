@@ -53,7 +53,11 @@ impl VirtualStateProcessor {
     /// native continuation before their resolver is available. Normal reader,
     /// cache and template APIs use the one-slice entry above.
     pub(crate) fn restore_minimal_gc2_activation_history_v1(&self, state: &PalwChainStateV2) -> io::Result<()> {
-        state.check_cycle_intake_history(&self.native_redemption_params_v33)?;
+        let params = &self.native_redemption_params_v33;
+        let listing = state.last_point().filter(|tip| tip.block != params.genesis.hash)
+            .and_then(|tip| params.listing_contract_at(tip.daa_score));
+        state.check_listing_contract_v1(listing).map_err(|_| invalid("missing or foreign T13 market supply"))?;
+        state.check_cycle_intake_history(params)?;
         state.check_permanent_lp_history(&self.native_redemption_params_v33)?;
         state.check_retired_pool_history(&self.native_redemption_params_v33)?;
         self.minimal_gc2_activation_history_in_capture_v1(state, true)

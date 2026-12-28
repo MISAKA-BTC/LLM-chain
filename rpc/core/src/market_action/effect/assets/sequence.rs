@@ -6,7 +6,7 @@ use super::*;
 mod consumed;
 mod alternatives;
 use crate::market_action::sources::{CheckedOrder, Locations};
-use kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::CONTINUOUS;
+use kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::{CONTINUOUS, MARKET_1_CONTINUOUS};
 use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -69,7 +69,7 @@ impl ForeignWriters {
 
 impl Packet {
     fn priority_cancel(&self, listing: bool) -> bool {
-        listing && matches!(self.order.side, Side::Cancel { period: CONTINUOUS, .. })
+        listing && matches!(self.order.side, Side::Cancel { period: CONTINUOUS | MARKET_1_CONTINUOUS, .. })
     }
 
     // The two packets have distinct payers. Two credits may share a wallet.
@@ -105,7 +105,7 @@ impl Positions {
     // Even a sale by the signer may credit an older bid belonging to
     // a recipient or a delegated owner. Include it in the slot replay.
     fn has_ask(&self) -> bool {
-        self.packets.values().any(|p| matches!(p.order.side, Side::Limit { period: CONTINUOUS, buy: false, .. }))
+        self.packets.values().any(|p| matches!(p.order.side, Side::Limit { period: CONTINUOUS | MARKET_1_CONTINUOUS, buy: false, .. }))
     }
 
     pub(super) fn overlaps(&self, signer: Hash64, local: &BTreeMap<Hash64, Order>, sellers: bool) -> bool {
@@ -138,7 +138,7 @@ impl Positions {
         }
         let mut count = 0;
         for (id, p) in &self.packets {
-            if p.payer != signer && matches!(p.order.side, Side::Limit { period: CONTINUOUS, buy: false, .. }) {
+            if p.payer != signer && matches!(p.order.side, Side::Limit { period: CONTINUOUS | MARKET_1_CONTINUOUS, buy: false, .. }) {
                 if p.order.bond.is_some() || sales.get(id) != Some(&(p.payer, p.order)) {
                     return false;
                 }
@@ -390,7 +390,7 @@ impl AssetRows {
         let change = |id, p: Packet| {
             let links = if p.payer == *signer { pairs } else { pairs_by_payer.get(&p.payer)? };
             let effect = self.book.change(&after.book, self.profile, p.payer, p.order, id, point, links)?;
-            if let Side::Limit { period: CONTINUOUS, buy: false, .. } = p.order.side {
+            if let Side::Limit { period: CONTINUOUS | MARKET_1_CONTINUOUS, buy: false, .. } = p.order.side {
                 let returned = effect.prevention.and_then(|x| x.returned_atoms).unwrap_or(0);
                 if effect.filled?.checked_add(effect.held_atoms?)?.checked_add(returned)? != effect.reserved_atoms? {
                     return None;

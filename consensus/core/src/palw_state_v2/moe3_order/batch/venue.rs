@@ -1,5 +1,5 @@
-//! Isolated v6. One authenticated start per new BFT-admitted market. No
-//! implicit adoption of a genesis or pre-existing market. Rolling clock rows
+//! Isolated v6 and contract-bound T13 listings. One authenticated start per
+//! new market. No implicit adoption of an earlier market. Rolling clock rows
 //! leave the active set after the last auction, even when the book is empty.
 use super::*;
 use crate::palw_kernel_route_v1::PalwKernelRouteStateV1 as Route;
@@ -10,7 +10,10 @@ use crate::palw_model_market_v1::moe3::auction::{
 };
 use std::collections::btree_map::Entry;
 mod audit;
-mod replay;
+pub(crate) mod control;
+pub mod supply;
+pub(super) mod pricing;
+pub(super) mod replay;
 pub(super) mod settlement;
 pub(super) use replay::check as check_replayed_trade;
 mod codec;
@@ -33,9 +36,36 @@ const HISTORY: &[u8] = b"MOE3/listing/v1/result/";
 const TRADE: &[u8] = b"MOE3/listing/v1/trade/";
 pub(super) const HEIGHT: &[u8] = b"MOE3/listing/v1/daa/";
 pub(super) const MAX_ACTIVE: usize = 256;
-// Signed period word, v6 only. The continuous code carries no auction round.
+// Internal ledger periods keep their existing representation. The ALL
+// signature, payer sink and transaction ID always cover the original wire
+// period, including the rules version, market stage and round.
+pub const MARKET_1_ROUND_BASE: u64 = 0x4c4d_0701_0000_0000;
+pub const MARKET_1_CONTINUOUS: u64 = 0x4c4d_0702_0000_0000;
 pub const ROUND_BASE: u64 = 0x4c4d_0601_0000_0000;
 pub const CONTINUOUS: u64 = 0x4c4d_0602_0000_0000;
+pub fn period_v7(signed: u64) -> bool {
+    signed == MARKET_1_CONTINUOUS || (MARKET_1_ROUND_BASE..MARKET_1_ROUND_BASE + u64::from(ROUNDS)).contains(&signed)
+}
+
+pub fn internal_period(v7: bool, signed: u64) -> Option<u64> {
+    let (first, running) = if v7 { (MARKET_1_ROUND_BASE, MARKET_1_CONTINUOUS) } else { (ROUND_BASE, CONTINUOUS) };
+    if signed == running { return Some(CONTINUOUS); }
+    signed.checked_sub(first).filter(|n| *n < u64::from(ROUNDS)).map(|n| ROUND_BASE + n)
+}
+
+pub fn signed_period(v7: bool, internal: u64) -> Option<u64> {
+    let period = internal_period(false, internal)?;
+    Some(if !v7 { period } else if period == CONTINUOUS { MARKET_1_CONTINUOUS } else { MARKET_1_ROUND_BASE + (period - ROUND_BASE) })
+}
+
+pub fn internal_order(v7: bool, mut order: Order) -> Option<Order> {
+    let period = match &mut order.side {
+        Side::Limit { period, .. } | Side::Replace { period, .. } | Side::Cancel { period, .. } => period,
+        _ => return None,
+    };
+    *period = internal_period(v7, *period)?;
+    Some(order)
+}
 type Rank = (u64, u64, u64); // priority, original lots, cumulative gross
 type State = (Listing, u64);
 type History = ((Hash64, Hash64, bool, u32), (u64, u64, u64, u64, u128), (u64, u64, u64, u8)); // lots, fills, gross, releases; fees, priority, terminal
@@ -62,6 +92,9 @@ fn id(k: &[u8]) -> ResultV<Hash64> {
     Ok(Hash64::from_slice(k))
 }
 pub(super) fn scan<R: io::Read>(k: &[u8], r: &mut NativeWireReaderV1<R>) -> Option<io::Result<NativeWireShapeV1>> {
+    if let Some(out) = control::scan(k, r).or_else(|| supply::scan(k, r)).or_else(|| pricing::scan(k, r)) {
+        return Some(out);
+    }
     let has = |p: &[u8], n| k.strip_prefix(p).is_some_and(|x| x.len() == n);
     if has(NEW, 64) {
         Some(Hash64::scan_native_wire_v1(r))
@@ -126,10 +159,17 @@ pub(super) fn state(r: &Route, model: Hash64, now: u64) -> ResultV<Option<State>
     clock.validate().map_err(|_| bad())?;
     clock.observed = now;
     clock.validate().map_err(|_| bad())?;
-    if !trial_draws(clock) {
+    if control::enabled(r) {
+        control::check_clock(r, clock)?;
+    } else if !trial_draws(clock) {
         return Err(bad());
     }
     Ok(Some((clock, rank)))
+}
+pub(super) fn tick_allowed(s: &PalwChainStateV2, p: Profile, model: Hash64, period: u64, tick: u32) -> ResultV<bool> {
+    if period == CONTINUOUS { return Ok((1..=p.max_tick).contains(&tick)); }
+    let band = pricing::policy(db(s)?, p, model, period)?;
+    Ok((band.low..=band.high).contains(&tick))
 }
 fn slot(c: Listing) -> u64 {
     if c.settled == ROUNDS { CONTINUOUS } else { ROUND_BASE + u64::from(c.settled) }
@@ -139,7 +179,7 @@ fn slot(c: Listing) -> u64 {
 /// a market clock or the final DAA of a round from local time.
 pub(in crate::palw_state_v2::moe3_order) fn listing_terms_fit(p: Profile, order: Order, daa: u64) -> bool {
     use crate::palw_model_market_v1::moe3::auction::listing::SWITCH_MS;
-    let Some(policy) = p.listing else { return false };
+    if p.listing.is_none() { return false; }
     if daa < p.activation_daa || order.deadline < daa || order.bond.is_some() {
         return false;
     }
@@ -163,12 +203,19 @@ pub(in crate::palw_state_v2::moe3_order) fn listing_terms_fit(p: Profile, order:
             expires >= start
                 && (1..=p.max_lots).contains(&lots)
                 && (1..=p.max_tick).contains(&tick)
-                && (period == CONTINUOUS || (policy.low..=policy.high).contains(&tick))
         })
 }
 
 impl PalwChainStateV2 {
+    pub fn t13_listing_enabled(&self) -> bool {
+        self.kernel_route.as_ref().is_some_and(control::enabled)
+    }
     pub fn market_phase(&self, model: Hash64) -> ResultV<Option<(u64, u64, bool, bool)>> {
+        let Some((period, elapsed, intake, cancel)) = self.internal_market_phase(model)? else { return Ok(None) };
+        let signed = signed_period(self.t13_listing_enabled(), period).ok_or_else(bad)?;
+        Ok(Some((signed, elapsed, intake, cancel)))
+    }
+    pub(super) fn internal_market_phase(&self, model: Hash64) -> ResultV<Option<(u64, u64, bool, bool)>> {
         let Some(now) = self.batch_elapsed_ms()? else { return Ok(None) };
         Ok(state(db(self)?, model, now)?.map(|(c, _)| {
             (slot(c), c.elapsed(), !matches!(c.phase(), Phase::Closed(_)), matches!(c.phase(), Phase::Open(_) | Phase::Continuous))
@@ -181,7 +228,7 @@ fn restored(model: Hash64, open: Listing, p: Profile) -> ResultV<Book> {
     }
     Book::listing(open, p.rules()).map_err(|_| bad())
 }
-fn restore_order(book: &mut Book, mut start: Listing, p: Profile, key: Hash64, row: Pending) -> ResultV<()> {
+fn restore_order(r: &Route, book: &mut Book, mut start: Listing, p: Profile, key: Hash64, row: Pending) -> ResultV<()> {
     if row.0.2 != slot(start) || book.model != row.0.0 {
         return Err(bad());
     }
@@ -190,7 +237,7 @@ fn restore_order(book: &mut Book, mut start: Listing, p: Profile, key: Hash64, r
     start.observed = start.opened + u64::from(start.settled) * ROUND_MS;
     start.tested = 0;
     start.cutoff = None;
-    book.submit_listing(start, p.listing.ok_or_else(bad)?, key, limit(row), creator(row)).map_err(|_| bad())?;
+    book.submit_listing(start, pricing::policy(r, p, start.model, slot(start))?, key, limit(row), creator(row)).map_err(|_| bad())?;
     Ok(())
 }
 fn creator(row: Pending) -> Creator {
@@ -236,19 +283,17 @@ impl ExpiryClocks {
     }
 }
 
-pub(super) fn advance(b: &mut TransitionBuilder<'_>, ctx: &PalwBlockContextV2, p: Profile, now: u64) -> ResultV<()> {
+pub(super) fn advance(b: &mut TransitionBuilder<'_>, ctx: &PalwBlockContextV2, p: Profile, origin: u64, now: u64) -> ResultV<()> {
     let r = db(&b.state)?;
+    let adopted = control::enabled(r);
     let mut updates = BTreeMap::new();
     for (k, raw) in entries(r, ACTIVE) {
         let model = id(k)?;
         let (old, rank): State = borsh::from_slice(raw).map_err(|_| bad())?;
-        if updates.len() >= MAX_ACTIVE || rank != 0 || model != old.model || old.settled >= ROUNDS || !trial_draws(old) {
+        if updates.len() >= MAX_ACTIVE || rank != 0 || model != old.model || old.settled >= ROUNDS || (!adopted && !trial_draws(old)) {
             return Err(bad());
         }
-        // The isolated v6 network has no adopted random provider. Fail closed
-        // at the first missing draw. Never derive a deadline from a block hash.
-        let next = old.advance(now, |_| None).map_err(|_| bad())?;
-        updates.insert(model, (old, next));
+        updates.insert(model, (old, old));
     }
     let new = entries(r, NEW)
         .take(MAX_ACTIVE - updates.len() + 1)
@@ -257,6 +302,17 @@ pub(super) fn advance(b: &mut TransitionBuilder<'_>, ctx: &PalwBlockContextV2, p
     if new.len() + updates.len() > MAX_ACTIVE {
         return Err(bad());
     }
+    // The parent order set is still intact here. No operation at this
+    // position can enter the freeze, including one at exactly the boundary.
+    for (old, next) in updates.values_mut() {
+        *next = if adopted {
+            control::advance(b, ctx, p, origin, *old, now)?
+        } else {
+            // Preserve the isolated v6 missing-draw contract byte for byte.
+            old.advance(now, |_| None).map_err(|_| bad())?
+        };
+    }
+    let r = db(&b.state)?;
     let mut groups = BTreeMap::new();
     let mut due = 0;
     let mut releases = Vec::new();
@@ -284,7 +340,7 @@ pub(super) fn advance(b: &mut TransitionBuilder<'_>, ctx: &PalwBlockContextV2, p
     let mut closing = independent::rebuild(p, &groups, due, |model, (rows, old, who)| {
         let mut book = restored(model, *old, p).ok()?;
         for &(key, row) in rows {
-            restore_order(&mut book, *old, p, key, row).ok()?;
+            restore_order(r, &mut book, *old, p, key, row).ok()?;
         }
         Some((book, *who))
     })?;
@@ -306,18 +362,27 @@ pub(super) fn advance(b: &mut TransitionBuilder<'_>, ctx: &PalwBlockContextV2, p
         if let Some((book, who)) = closing.remove(&model) {
             close(b, ctx, model, book, who, next.elapsed(), Some(next))?;
         }
+        if adopted {
+            pricing::advance(b, ctx, p, old, next)?;
+        }
         if next.settled == ROUNDS {
             b.write_kernel_row(TABLE, index(ACTIVE, model), None)?;
             b.write_kernel_row_encoded_v1(TABLE, &index(RUN, model), Some(&(next, 0u64)))?;
-        } else if (old.settled, old.tested) != (next.settled, next.tested) {
+        } else if (old.settled, old.tested, old.cutoff) != (next.settled, next.tested, next.cutoff) {
             b.write_kernel_row_encoded_v1(TABLE, &index(ACTIVE, model), Some(&(next, 0u64)))?;
         }
     }
     for (model, block) in new {
-        if ctx.block != block || state(db(&b.state)?, model, now)?.is_some() {
+        let route = db(&b.state)?;
+        if (ctx.block != block && !(adopted && now == 0 && !route.aux.contains_key(&(TABLE,CLOCK.to_vec()))
+            && control::genesis_opening(route,p,model,block))) || state(route, model, now)?.is_some() {
             return Err(bad());
         }
         let clock = Listing::new(model, block, now).map_err(|_| bad())?;
+        if adopted {
+            control::open(b, ctx, origin, clock)?;
+            pricing::open(b, p, clock)?;
+        }
         b.write_kernel_row(TABLE, index(NEW, model), None)?;
         b.write_kernel_row_encoded_v1(TABLE, &index(ACTIVE, model), Some(&(clock, 0u64)))?;
     }
@@ -330,6 +395,9 @@ pub(super) fn snapshot(
     refunded: &BTreeSet<Hash64>,
     payouts: Option<&BTreeMap<Hash64, PalwPayoutV2>>,
 ) -> ResultV<()> {
+    control::snapshot(r, clock)?;
+    pricing::snapshot(r, clock)?;
+    supply::snapshot(r)?;
     let Some((start, now, p)) = clock.filter(|c| c.2.listing.is_some()) else {
         if entries(r, ROOT).next().is_some() {
             return Err(bad());
@@ -374,7 +442,7 @@ pub(super) fn snapshot(
                 Entry::Occupied(entry) => entry.into_mut(),
                 Entry::Vacant(entry) => entry.insert(restored(model, c, p)?),
             };
-            restore_order(book, c, p, key, row)?;
+            restore_order(r, book, c, p, key, row)?;
         }
     }
     independent::rebuild(p, &continuous, ranks, |_, (orders, last, who)| {
@@ -389,11 +457,12 @@ pub(super) fn snapshot(
 // No cache survives a block, rollback, expiry pass or selected-branch change.
 pub(super) type Books = BTreeMap<Hash64, Clob>;
 
-fn ordered(orders: &[AcceptedOrder]) -> impl Iterator<Item = AcceptedOrder> + '_ {
-    fn priority(a: &&AcceptedOrder) -> bool {
-        matches!(a.0, AuthenticatedAction::Trade { order: Order { side: Side::Cancel { period: CONTINUOUS, .. }, .. }, .. })
-    }
-    orders.iter().filter(priority).chain(orders.iter().filter(|a| !priority(a))).copied()
+fn ordered(orders: &[AcceptedOrder], v7: bool) -> impl Iterator<Item = AcceptedOrder> + '_ {
+    let priority = move |a: &&AcceptedOrder| {
+        matches!(a.0, AuthenticatedAction::Trade { order: Order { side: Side::Cancel { period, .. }, .. }, .. }
+            if internal_period(v7, period) == Some(CONTINUOUS))
+    };
+    orders.iter().filter(priority).chain(orders.iter().filter(move |a| !priority(a))).copied()
 }
 
 pub(in crate::palw_state_v2) fn fold_orders(
@@ -418,7 +487,8 @@ fn fold_with_sources(
         let mut books = Books::new();
         let mut remaining = p.max_orders;
         let mut cold = true;
-        for a in ordered(orders) {
+        let v7 = b.state.t13_listing_enabled();
+        for a in ordered(orders, v7) {
             if let AuthenticatedAction::Trade { order, payer, txid } = a.0
                 && order.tag() == TAG
             {
@@ -426,7 +496,7 @@ fn fold_with_sources(
                     refund(b, ctx, txid, payer, order.side.deposit().map_or(0, |v| v.0))?;
                     continue;
                 }
-                if cold && matches!(order.side, Side::Limit { period: CONTINUOUS, .. }) {
+                if cold && matches!(order.side, Side::Limit { period, .. } if internal_period(v7,period) == Some(CONTINUOUS)) {
                     cold = false;
                     if remaining > 1 && open_count(&b.state) != 0 {
                         books = independent::warm(b, ctx, p, orders).unwrap_or_default();

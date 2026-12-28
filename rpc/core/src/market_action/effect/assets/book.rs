@@ -3,7 +3,7 @@
 use super::*;
 use kaspa_consensus_core::{
     palw_model_market_v1::moe3::auction::{Assets, Limit, Side as Direction},
-    palw_state_v2::moe3_order::batch::venue::CONTINUOUS,
+    palw_state_v2::moe3_order::batch::venue::{CONTINUOUS, MARKET_1_CONTINUOUS, internal_period, period_v7},
 };
 
 #[derive(Default)]
@@ -88,8 +88,9 @@ fn paired_orders(
             || closing == Hash64::default()
             || target == closing
             || period != start
-            || !(ROUND_BASE..ROUND_BASE + u64::from(ROUNDS)).contains(&period)
-            || !(policy.low..=policy.high).contains(&tick)
+            || !internal_period(period_v7(period), period).is_some_and(|v| (ROUND_BASE..ROUND_BASE + u64::from(ROUNDS)).contains(&v))
+            || (!period_v7(period) && !(policy.low..=policy.high).contains(&tick))
+            || open.model != close.model
             || nonce >= closing_nonce
             || !eligible(nonce)
             || !eligible(closing_nonce)
@@ -104,6 +105,7 @@ fn paired_orders(
         }
         let Some(row) = after.book.0.get(&target) else { continue };
         if row["status"] != "cancelled"
+            || (period_v7(period) && row["checkedPlacement"] != json!([period, tick]))
             || row["block"] != json!(point.accepting)
             || row["orderId"] != json!(target)
             || row["cancelBlock"] != json!(point.accepting)
@@ -133,7 +135,24 @@ impl Book {
         keep_links: bool,
     ) -> Self {
         let Some(profile) = profile else { return Self::default() };
-        Self::read_indexed(candidates, keep_links, |key| state.checked_auction_order(profile, key).ok())
+        Self::read_indexed(candidates, keep_links, |key| {
+            let mut row = state.checked_auction_order(profile, key).ok()?;
+            // Same-edge placements no longer have an OPEN row. Reopen
+            // their own historical band in the selected post-state.
+            if row["status"] == "cancelled"
+                && row.get("priority").is_none()
+                && let Some(order) = candidates.get(&key)
+                && let Side::Limit { tick, period, .. } | Side::Replace { tick, period, .. } = order.side
+                && (period_v7(period) || state.t13_listing_enabled())
+            {
+                let policy = state.selected_auction_band(profile, order.model, period).ok()?;
+                if !(policy.low..=policy.high).contains(&tick) {
+                    return None;
+                }
+                row["checkedPlacement"] = json!([period, tick]);
+            }
+            Some(row)
+        })
     }
 
     pub(super) fn read_indexed(
@@ -154,7 +173,7 @@ impl Book {
             if matches!(order.side, Side::Limit { .. } | Side::Replace { .. }) {
                 placements.insert(id);
             }
-            if let Side::Cancel { target, period: CONTINUOUS, .. } = order.side {
+            if let Side::Cancel { target, period: CONTINUOUS | MARKET_1_CONTINUOUS, .. } = order.side {
                 cancellations.insert(target);
             }
             if let Side::Cancel { target, .. } | Side::Replace { target, .. } = order.side {
@@ -245,11 +264,11 @@ impl Book {
                 || cancelled["heldSompi"] != 0
                 || cancelled["heldAtoms"] != "0"
                 || cancelled["remainingLots"] != 0
-                || matches!(o.side, Side::Replace { buy: new, .. } if new != buy || book.listing.is_none() || period == CONTINUOUS)
+                || matches!(o.side, Side::Replace { buy: new, .. } if new != buy || book.listing.is_none() || matches!(period,CONTINUOUS|MARKET_1_CONTINUOUS))
             {
                 return None;
             }
-            if period == CONTINUOUS {
+            if matches!(period, CONTINUOUS | MARKET_1_CONTINUOUS) {
                 // Continuous cancellations run before new limits. The legacy
                 // cumulative cash includes earlier price improvements.
                 if [
@@ -349,7 +368,7 @@ impl Book {
 // The checked history has no pending row or deadline after termination.
 // Its cumulative cash already includes the filled lots' price improvement.
 fn prevention(row: &Value, book: Profile, order: Order, payer: Hash64, id: Hash64, point: AssetPoint) -> Option<Amounts> {
-    let Side::Limit { buy, period: CONTINUOUS, tick, lots, .. } = order.side else { return None };
+    let Side::Limit { buy, period: CONTINUOUS | MARKET_1_CONTINUOUS, tick, lots, .. } = order.side else { return None };
     let filled = row["filledLots"].as_u64()?;
     let unfilled = lots.checked_sub(filled)?;
     if book.listing.is_none()
@@ -477,7 +496,7 @@ fn holding(row: &Value, book: Profile, id: Hash64, model: Hash64, payer: Hash64,
     if row["heldAtoms"] != held.atoms.to_string() || row["heldSompi"] != held.sompi {
         return None;
     }
-    if period == CONTINUOUS {
+    if matches!(period, CONTINUOUS | MARKET_1_CONTINUOUS) {
         let status = if left == 0 {
             "filled"
         } else if filled > 0 {

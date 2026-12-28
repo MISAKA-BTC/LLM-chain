@@ -25,12 +25,15 @@ impl Route {
                 _ => unreachable!(),
             };
             let Some(plan) = cycle.plan else { return Err(bad("cycle route lacks its native plan")) };
+            let purpose = if let Some(pair)=plan.listing_pair(){
+                PurposeV2::Market(pair*2+u16::from(self.purpose))
+            }else{purpose};
             let bound = match cycle.review {
                 Some(scope) => {
                     let context = if self.purpose == 0 { plan.exec_context } else { plan.panel_context };
                     scope.plan() == plan && round.round.context_commitment == context
                 }
-                None => plan.is_execution(),
+                None => plan.is_execution() || plan.listing_pair().is_some(),
             };
             if !bound
                 || round.round.cycle_sequence != self.sequence

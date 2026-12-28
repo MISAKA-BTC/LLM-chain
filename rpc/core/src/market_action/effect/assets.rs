@@ -270,7 +270,7 @@ impl AssetRows {
             Side::Approve { .. } | Side::Cancel { .. } | Side::Replace { .. } => observed(foreign),
             // A foreign sell can credit an observed resting buyer.
             Side::Limit { buy, period, .. } => {
-                observed(foreign) || (!buy && period == kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::CONTINUOUS)
+                observed(foreign) || (!buy && matches!(period, kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::CONTINUOUS | kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::MARKET_1_CONTINUOUS))
             }
             _ => true,
         }
@@ -405,7 +405,7 @@ impl AssetRows {
         // A maker may fill later in this very group. Never invent
         // an intra-group credit at placement time.
         let wallet = balances.wallet(self.scope.0)?;
-        if let Side::Limit { period: kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::CONTINUOUS, .. } = order.side
+        if let Side::Limit { period: kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::CONTINUOUS | kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::MARKET_1_CONTINUOUS, .. } = order.side
         {
             let priority = after.book.0.get(&id)?["priority"].as_u64()?;
             *wallet = wallet.checked_add(credits.before_limit(priority)?)?;

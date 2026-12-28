@@ -1,6 +1,7 @@
 //! Native common freeze, short-finality and share publication for both new
 //! execution purposes. Caller-owned consumer verification precedes freeze.
 use super::*;
+use crate::palw_state_v2::moe3_order::batch::venue::supply;
 use crate::palw_tb1::fast_cycle_release as wire;
 #[cfg(test)]
 #[path = "dispatch_tests.rs"]
@@ -277,7 +278,7 @@ pub(in crate::palw_state_v2) fn bind_round_freeze(
     transition::write(builder, cycle.plan.lease, key(CLOSE, point.block), Some(&row.round))
 }
 fn close_index(cycle: &CycleVssStateV1, freeze: &FastRoundFreezeReceiptV1) -> Vec<u8> {
-    if cycle.plan.version == 2 || (cycle.plan.version == CyclePlanV1::INDEPENDENT && freeze.purpose == 1) {
+    if cycle.plan.listing_pair().is_some() || cycle.plan.version == 2 || (cycle.plan.version == CyclePlanV1::INDEPENDENT && freeze.purpose == 1) {
         [REVIEW_CLOSE, freeze.close.block.as_byte_slice(), freeze.round.as_byte_slice()].concat()
     } else { key(CLOSE, freeze.close.block) }
 }
@@ -335,7 +336,7 @@ pub(super) fn bind_review_freeze(
     transition::write(builder, cycle.plan.lease, key(FREEZE, row.round), Some(&row))?;
     transition::write(builder, cycle.plan.lease, index, Some(&row.round))
 }
-fn scope(state: &PalwChainStateV2, round: Hash64) -> io::Result<(CycleVssStateV1, FastRoundFreezeReceiptV1, QualifiedRoundV1)> {
+fn scope(state: &PalwChainStateV2, round: Hash64, live: bool) -> io::Result<(CycleVssStateV1, FastRoundFreezeReceiptV1, QualifiedRoundV1)> {
     let freeze = state.fast_vss_freeze(round)?.ok_or_else(|| invalid("cycle publication lacks accepted freeze"))?;
     let row = state.fast_vss_cycle(freeze.cycle)?.ok_or_else(|| invalid("publication lost cycle"))?;
     let ready = row.ready().ok_or_else(|| invalid("publication lost complete Ready"))?;
@@ -357,12 +358,18 @@ fn scope(state: &PalwChainStateV2, round: Hash64) -> io::Result<(CycleVssStateV1
             || row.round_refs(state)?[freeze.purpose as usize].id() != round
         { return Err(invalid("review freeze changes its independent purpose or fixed candidates")); }
     }
+    if row.plan.listing_pair().is_some(){supply::window(state,&freeze,live)?;}
     Ok((row, freeze, qualified))
 }
 fn release_window(state: &PalwChainStateV2, row: &CycleVssStateV1, purpose: u8) -> io::Result<(u64, u64)> {
     if row.plan.version == 2 {
         let bounds = review::check_scope(state, row)?.bounds().map_err(invalid)?;
         return Ok((bounds[6].checked_add(1).ok_or_else(|| invalid("review release start overflow"))?, bounds[8]));
+    }
+    if row.plan.listing_pair().is_some(){
+        let round=row.round_refs(state)?.get(usize::from(purpose)).ok_or_else(||invalid("market publication purpose"))?.id();
+        let f=state.fast_vss_freeze(round)?.ok_or_else(||invalid("market release lacks selected freeze"))?;
+        return supply::window(state,&f,false);
     }
     let start = row.profile.cycle_start(row.plan.cycle_sequence).map_err(invalid)?;
     if purpose == 0 {
@@ -403,6 +410,9 @@ pub fn publication_window(
     let lease = state.fast_cycle_lease(cycle.plan.lease)?.ok_or_else(|| invalid("publication window lost lease"))?;
     successor_exec_job(state, cycle, freeze.purpose, Some(freeze))?;
     let service = lease.lease.original_service_until_exclusive_daa;
+    if cycle.plan.listing_pair().is_some() && !supply::pending(state,freeze.round)? {
+        return Ok(PublicationWindowV1{short_through:0,release_from:0,release_through:0,certificate_from:0,through:0,deadline_daa:0,deadline_ms:None});
+    }
     if cycle.plan.version == 2 {
         let scope = review::check_scope(state, cycle)?;
         let b = scope.bounds().map_err(invalid)?;
@@ -413,6 +423,9 @@ pub fn publication_window(
         });
     }
     let (from, through) = release_window(state, cycle, freeze.purpose)?;
+    let through = if cycle.plan.listing_pair().is_some() {
+        supply::raw_through(state,&cycle.profile,through,lease.lease.coverage_until_ms.min(cycle.expiry_ms(state)?))?
+    }else{through};
     let mut window = PublicationWindowV1 {
         short_through: through, release_from: from, release_through: through, certificate_from: from, through,
         deadline_daa: service, deadline_ms: None,
@@ -440,10 +453,17 @@ pub fn verify_publication(
     } else {
         wire::certificate_header(payload)?.0
     };
-    let (cycle, freeze, qualified) = scope(state, round)?;
+    let (cycle, freeze, qualified) = scope(state, round,true)?;
+    if cycle.plan.listing_pair().is_some() && !params.t13_market_1_at(point.daa_score){return Err(invalid("inactive listing publication"))}
     let parent = state.last_point().ok_or_else(|| invalid("cycle publication lacks exact parent"))?;
-    let clock = super::super::fast_jobs::inclusion_clock(params, native, state, &cycle.profile)?;
+    let raw_clock = super::super::fast_jobs::inclusion_clock(params, native, state, &cycle.profile)?;
     let lease = state.fast_cycle_lease(cycle.plan.lease)?.ok_or_else(|| invalid("cycle publication lost funded lease"))?;
+    let clock=if cycle.plan.listing_pair().is_some(){
+        if raw_clock.0>=lease.lease.coverage_until_ms.min(cycle.expiry_ms(state)?){
+            return Err(invalid("market publication outlives original service"));
+        }
+        supply::candidate_clock(state,&cycle.profile,raw_clock)?
+    }else{raw_clock};
     let (from, through) = release_window(state, &cycle, freeze.purpose)?;
     if params.palw_fast_final600_at(point.daa_score) != Some(cycle.profile)
         || clock.0 > through
@@ -477,7 +497,7 @@ pub fn verify_publication(
         }
         let mask = wire::verify_short(&keys, payload)?;
         for seat in (0..4).filter(|s| mask & (1 << s) != 0) {
-            if !state.fast_cycle_service_backed(cycle.plan.lease, seat, clock, &mut unspent)? {
+            if !state.fast_cycle_service_backed(cycle.plan.lease, seat, raw_clock, &mut unspent)? {
                 return Err(invalid("short-freeze vote lacks its real native held collateral"));
             }
         }
@@ -492,7 +512,7 @@ pub fn verify_publication(
             let release = wire::verify_release(&keys, &qualified, freeze.freeze, payload)?;
             let k = [SHARE, round.as_byte_slice(), &[release.holder]].concat();
             if state.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, k)))
-                || !state.fast_cycle_service_backed(cycle.plan.lease, release.holder as usize, clock, &mut unspent)?
+                || !state.fast_cycle_service_backed(cycle.plan.lease, release.holder as usize, raw_clock, &mut unspent)?
             {
                 return Err(invalid("cycle holder reused its release slot or lacks real funding"));
             }
@@ -533,7 +553,7 @@ pub(in crate::palw_state_v2) fn bind_publication(
         return Err(INVALID);
     }
     let round = proof.round();
-    let (cycle, freeze, _) = scope(&builder.state, round).map_err(|_| INVALID)?;
+    let (cycle, freeze, _) = scope(&builder.state, round,true).map_err(|_| INVALID)?;
     let (k, accepted) = match &proof.mutation {
         PublicationMutationV1::Short(r) => (key(SHORT, round), r.accepted),
         PublicationMutationV1::Share(r, seat) => ([SHARE, round.as_byte_slice(), &[*seat]].concat(), r.accepted),
@@ -563,6 +583,9 @@ pub(super) fn owns(k: &[u8]) -> bool {
     [FREEZE, CLOSE, REVIEW_CLOSE, SHORT, SHARE, CERT].iter().any(|p| k.starts_with(p))
 }
 pub(super) fn owner(state: &PalwChainStateV2, k: &[u8], raw: &[u8]) -> io::Result<Hash64> {
+    Ok(owner_cycle(state,k,raw)?.plan.lease)
+}
+fn owner_cycle(state: &PalwChainStateV2, k: &[u8], raw: &[u8]) -> io::Result<CycleVssStateV1> {
     let round = if let Some(v) = k.strip_prefix(FREEZE).or_else(|| k.strip_prefix(SHORT)).or_else(|| k.strip_prefix(CERT)) {
         Hash64::from_bytes(v.try_into().map_err(|_| invalid("bad cycle publication index"))?)
     } else if k.starts_with(CLOSE) || k.starts_with(REVIEW_CLOSE) {
@@ -580,7 +603,7 @@ pub(super) fn owner(state: &PalwChainStateV2, k: &[u8], raw: &[u8]) -> io::Resul
     if (k.starts_with(CLOSE) || k.starts_with(REVIEW_CLOSE)) && k != close_index(&cycle, &freeze) {
         return Err(invalid("cycle close index substitutes its actual native block"));
     }
-    Ok(cycle.plan.lease)
+    Ok(cycle)
 }
 pub(super) fn scan<R: io::Read>(k: &[u8], r: &mut NativeWireReaderV1<R>) -> io::Result<NativeWireShapeV1> {
     if k.strip_prefix(FREEZE).is_some_and(|s| s.len() == 64) {
@@ -637,11 +660,10 @@ pub(super) fn validate(state: &PalwChainStateV2, signatures: bool) -> io::Result
         let ready = cycle.ready().ok_or_else(|| invalid("freeze has no original Ready"))?;
         successor_exec_job(state, &cycle, freeze.purpose, Some(&freeze))?;
         let q = ready.rounds[freeze.purpose as usize];
-        let now = cycle
-            .profile
-            .origin_ms
-            .checked_add(state.selected_rate_clock_ms()?.ok_or_else(|| invalid("publication clock missing"))?)
-            .ok_or_else(|| invalid("publication clock overflow"))?;
+        let elapsed=state.selected_rate_clock_ms()?.ok_or_else(|| invalid("publication clock missing"))?;
+        let now = if cycle.plan.listing_pair().is_some(){
+            supply::selected_clock(state,&cycle.profile,elapsed)?
+        }else{cycle.profile.consensus_time(elapsed).map_err(invalid)?.0};
         let start = cycle.profile.cycle_start(cycle.plan.cycle_sequence).map_err(invalid)?;
         let (_, through) = release_window(state, &cycle, freeze.purpose)?;
         let review_scope = if cycle.plan.version == 2 { Some(review::check_scope(state, &cycle)?) } else { None };
@@ -652,10 +674,15 @@ pub(super) fn validate(state: &PalwChainStateV2, signatures: bool) -> io::Result
             && state.fast_cycle_lease(cycle.plan.lease)?.is_none_or(|d| d.lease.independent()) {
             return Err(invalid("retained G14 substitutes independent PANEL"));
         }
+        let service=if cycle.plan.listing_pair().is_some(){
+            let lease=state.fast_cycle_lease(cycle.plan.lease)?.ok_or_else(||invalid("market publication lost lease"))?;
+            Some((lease.lease.original_service_until_exclusive_daa,lease.lease.coverage_until_ms.min(cycle.expiry_ms(state)?)))
+        }else{None};
         let in_time = |at: PhaseCutV1| panel_scope.is_none_or(|s|
-            at.daa_score < s.original_deadline_daa && at.clock_ms < s.original_deadline_ms);
+            at.daa_score < s.original_deadline_daa && at.clock_ms < s.original_deadline_ms)
+            && service.is_none_or(|(daa,ms)|at.daa_score<daa && at.clock_ms<ms);
         let review_bounds = review_scope.as_ref().map(|s| s.bounds().map_err(invalid)).transpose()?;
-        let freeze_timing_valid = if let Some(bounds) = review_bounds {
+        let freeze_timing_valid = if cycle.plan.listing_pair().is_some(){supply::window(state,&freeze,false)?;true} else if let Some(bounds) = review_bounds {
             freeze.close.clock_ms > bounds[5] && freeze.close.clock_ms <= bounds[6]
         } else {
             freeze.close.clock_ms < if freeze.purpose == 0 { start } else { through }
@@ -690,6 +717,7 @@ pub(super) fn validate(state: &PalwChainStateV2, signatures: bool) -> io::Result
         if let Some(stable) = &stable {
             packet_scope(&cycle, &freeze, stable, *point, now)?;
             if !in_time(stable.accepted) || stable.accepted.blue_score <= freeze.close.blue_score || stable.accepted.clock_ms > through
+                || cycle.plan.listing_pair().is_some() && stable.accepted.clock_ms<freeze.close.clock_ms
                 || review_bounds.is_some_and(|b| stable.accepted.clock_ms > b[6]) {
                 return Err(invalid("short-freeze outside original publication window"));
             }
@@ -718,7 +746,7 @@ pub(super) fn validate(state: &PalwChainStateV2, signatures: bool) -> io::Result
         {
             packet_scope(&cycle, &freeze, &packet, *point, now)?;
             let stable = stable.as_ref().ok_or_else(|| invalid("shares lost prior short-freeze"))?;
-            if !in_time(packet.accepted) || packet.accepted.blue_score <= stable.accepted.blue_score || !(from..=through).contains(&packet.accepted.clock_ms)
+            if !in_time(packet.accepted) || packet.accepted.blue_score <= stable.accepted.blue_score || cycle.plan.listing_pair().is_some() && packet.accepted.clock_ms<stable.accepted.clock_ms || !(from..=through).contains(&packet.accepted.clock_ms)
                 || review_bounds.is_some_and(|b| packet.accepted.clock_ms > b[7]) {
                 return Err(invalid("shares precede stable freeze or differ from signed release interval"));
             }
@@ -758,7 +786,8 @@ pub(super) fn validate(state: &PalwChainStateV2, signatures: bool) -> io::Result
                 || review_bounds.is_some_and(|b| cert.accepted.clock_ms <= b[7])
                 || review_scope.is_some_and(|s| cert.accepted.daa_score >= s.original_deadline_daa)
                 || releases.len() < 3
-                || releases.iter().any(|r| r.accepted.blue_score >= cert.accepted.blue_score)
+                || releases.iter().any(|r| r.accepted.blue_score >= cert.accepted.blue_score
+                    || service.is_some() && (r.accepted.clock_ms>cert.accepted.clock_ms || r.accepted.daa_score>cert.accepted.daa_score))
             {
                 return Err(invalid("certificate differs from actually preceding native releases"));
             }
@@ -878,9 +907,16 @@ pub(super) fn finish_delta(state: &PalwChainStateV2, delta: &PalwStateDeltaV2) -
         if !owns(k) {
             continue;
         }
-        let lease = owner(state, k, raw).map_err(|_| INVALID)?;
+        let cycle=owner_cycle(state,k,raw).map_err(|_|INVALID)?;
+        let lease=cycle.plan.lease;
         let original = state.fast_cycle_lease(lease).map_err(|_| INVALID)?.ok_or(INVALID)?;
-        let expected_clock = original.profile.consensus_time(new_elapsed).map_err(|_| INVALID)?.0;
+        let raw_clock=original.profile.consensus_time(new_elapsed).map_err(|_| INVALID)?.0;
+        let expected_clock=if cycle.plan.listing_pair().is_some(){
+            if (k.starts_with(SHORT)||k.starts_with(SHARE)||k.starts_with(CERT)) &&
+                (raw_clock>=original.lease.coverage_until_ms.min(cycle.expiry_ms(state).map_err(|_|INVALID)?) ||
+                 delta.point.daa_score>=original.lease.original_service_until_exclusive_daa){return Err(INVALID)}
+            supply::replay_clock(state,&original.profile,&delta.entries,new_elapsed)?
+        }else{raw_clock};
         if k.starts_with(FREEZE) {
             let row: FastRoundFreezeReceiptV1 = borsh::from_slice(raw).map_err(|_| INVALID)?;
             if original.lease.version == crate::palw_fast_final600::cycle::CycleLeaseV1::CERTIFIED_SUCCESSOR {
@@ -895,7 +931,7 @@ pub(super) fn finish_delta(state: &PalwChainStateV2, delta: &PalwStateDeltaV2) -
             if packet.accepted != PhaseCutV1::at(delta.point, ConsensusTimeMs(expected_clock)) {
                 return Err(INVALID);
             }
-            let (_, freeze, qualified) = scope(state, packet.round).map_err(|_| INVALID)?;
+            let (_, freeze, qualified) = scope(state, packet.round,false).map_err(|_| INVALID)?;
             let keys = role_keys(state, lease).map_err(|_| INVALID)?;
             if k.starts_with(SHORT) {
                 wire::verify_short(&keys, &packet.payload).map_err(|_| INVALID)?;
@@ -907,7 +943,7 @@ pub(super) fn finish_delta(state: &PalwChainStateV2, delta: &PalwStateDeltaV2) -
             if row.parent != parent.block || row.accepted != PhaseCutV1::at(delta.point, ConsensusTimeMs(expected_clock)) {
                 return Err(INVALID);
             }
-            let (_, freeze, qualified) = scope(state, row.round).map_err(|_| INVALID)?;
+            let (_, freeze, qualified) = scope(state, row.round,false).map_err(|_| INVALID)?;
             let releases = state.fast_vss_releases(row.round).map_err(|_| INVALID)?;
             let packets: Vec<_> = releases.iter().map(|r| r.payload.as_slice()).collect();
             let reconstructed = wire::reconstruct(&qualified, freeze.freeze, &packets).map_err(|_| INVALID)?;
@@ -944,4 +980,43 @@ pub fn certificate_from_route(
         return Err(invalid("native certificate row changes its scope"));
     }
     Ok(Some(cert))
+}
+
+type ListingRoute = crate::palw_kernel_route_v1::PalwKernelRouteStateV1;
+pub(in crate::palw_state_v2) fn listing_freeze_from_route(r:&ListingRoute,id:Hash64)->io::Result<Option<FastRoundFreezeReceiptV1>> {
+    let Some(raw)=r.aux.get(&(TABLE,key(FREEZE,id))) else{return Ok(None)};
+    let f:FastRoundFreezeReceiptV1=borsh::from_slice(raw)?;
+    if f.round!=id || f.purpose>1 || f.freeze!=f.commitment(){return Err(invalid("listing freeze commitment mismatch"))}
+    Ok(Some(f))
+}
+pub(in crate::palw_state_v2) fn listing_shares_from_route(r:&ListingRoute,id:Hash64)->io::Result<Vec<FastPublicationPacketV1>>{
+    (0..4u8).filter_map(|i|r.aux.get(&(TABLE,[SHARE,id.as_byte_slice(),&[i]].concat())).map(|v|borsh::from_slice(v))).collect()
+}
+pub(in crate::palw_state_v2) fn listing_publication_keys(s:&PalwChainStateV2,id:Hash64)->io::Result<Vec<Vec<u8>>>{
+    let mut keys=vec![key(FREEZE,id),key(SHORT,id),key(CERT,id)];
+    if let Some(f)=s.fast_vss_freeze(id)? {
+        keys.push([REVIEW_CLOSE,f.close.block.as_byte_slice(),id.as_byte_slice()].concat());
+    }
+    keys.extend((0..4u8).map(|i|[SHARE,id.as_byte_slice(),&[i]].concat()));
+    Ok(keys)
+}
+pub(in crate::palw_state_v2) fn freeze_listing(b:&mut TransitionBuilder<'_>,point:&PalwBlockContextV2,
+    round:Hash64,policy_root:Hash64,consumer_root:Hash64,now:u64)->Result<(),PalwStateV2Error>{
+    let (cycle,purpose)=b.state.fast_vss_round(round).map_err(|_|INVALID)?.ok_or(INVALID)?;
+    let ready=cycle.ready().ok_or(INVALID)?;
+    if cycle.plan.listing_pair().is_none() || cycle.reclaimed_at.is_some() || point.blue_score<=ready.accepted.blue_score
+        || b.state.fast_vss_freeze(round).map_err(|_|INVALID)?.is_some()
+        || consumer_root==Hash64::default() || policy_root==Hash64::default() {return Err(INVALID)}
+    let mut f=FastRoundFreezeReceiptV1 {
+        cycle:cycle.id(),purpose,round,close:PhaseCutV1::at(*point,ConsensusTimeMs(now)),
+        selected_parent:b.state.last_point().ok_or(INVALID)?.block,
+        preparation:ready.accepted.block,qual_root:ready.rounds[usize::from(purpose)].qual_root,
+        freeze:Hash64::default(),consumer_root,policy_root,
+    };
+    f.freeze=f.commitment();
+    supply::window(&b.state,&f,true).map_err(|_|INVALID)?;
+    let idx=close_index(&cycle,&f);
+    if b.state.kernel_route.as_ref().ok_or(INVALID)?.aux.contains_key(&(TABLE,idx.clone())){return Err(INVALID)}
+    transition::write(b,cycle.plan.lease,key(FREEZE,round),Some(&f))?;
+    transition::write(b,cycle.plan.lease,idx,Some(&round))
 }

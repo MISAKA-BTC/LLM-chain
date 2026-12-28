@@ -3,7 +3,7 @@
 //! are excluded by SecurityParent, never by adjusting individual balances.
 use super::*;
 use kaspa_consensus_core::palw_state_v2::{
-    PalwDeltaEntryV2,
+    PalwBlockContextV2, PalwDeltaEntryV2,
     exec_carrier::throughput::SuffixReader,
     moe3_order::provisional::MarketCapacityV1,
     moe3_order::provisional::{MarketCheckpointV1, MarketLimitsV1, MarketWindowV1, accounting_root, is_order},
@@ -26,6 +26,16 @@ pub(super) fn unmarked_escrow_spend(
         return entries.iter().any(|entry| entry.script_public_key == escrow);
     }
     false
+}
+
+// Walk from the captured latest point towards the protected checkpoint.
+// Equal heights are not branch identities. A broken envelope cannot free
+// provisional capacity, including on an otherwise empty block.
+fn previous_market_point(
+    expected: PalwBlockContextV2, point: PalwBlockContextV2, parent: PalwBlockContextV2,
+) -> Option<PalwBlockContextV2> {
+    (expected == point && point.block != parent.block && point.blue_score > parent.blue_score
+        && point.daa_score >= parent.daa_score).then_some(parent)
 }
 
 struct Observation {
@@ -357,9 +367,11 @@ impl VirtualStateProcessor {
         if !txs.iter().zip(results.iter()).any(|(tx, result)| result.is_ok() && is_order(&tx.tx)) {
             return;
         }
+        let generation = self.lkg_virtual_state.load_versioned().0;
         let Some(mut window) = self.market_template_window_v1(state) else { return };
         let guard = self.virtual_stores.read();
-        let unchanged = guard.state.get().is_ok_and(|current| Arc::ptr_eq(state, &current));
+        let unchanged = guard.state.get().is_ok_and(|current| Arc::ptr_eq(state, &current))
+            && self.lkg_virtual_state.load_versioned().0 == generation;
         for (tx, result) in txs.iter().zip(results) {
             if result.is_ok()
                 && is_order(&tx.tx)
@@ -463,7 +475,7 @@ impl VirtualStateProcessor {
             || cursor != replay.read(|| self.gc2_template_security_parent(state).ok())? {
             return None;
         }
-        let checkpoint = {
+        let (checkpoint, settled_point) = {
             let owner = replay.read(|| self.palw_historical_state_checked_v1(prefix).ok())?;
             let header = replay.read(|| self.headers_store.get_header(prefix).ok())?;
             let utxo_root = replay.read(|| self.utxo_multisets_store.get(prefix).ok())?.finalize();
@@ -490,7 +502,7 @@ impl VirtualStateProcessor {
                 accounting: accounting_root(owner.state())?,
             };
             replay.read(|| self.check_palw_historical_state_v1(&owner).ok())?;
-            checkpoint
+            (checkpoint, owner.state().last_point().copied())
         };
         // Use the same GC2 ledger tip as the suffix, not the protected prefix
         // or an independently sampled DAG sink. Capture once before the virtual
@@ -498,13 +510,18 @@ impl VirtualStateProcessor {
         let selected = if self.native_redemption_params_v33.palw_market_book_at(state.daa_score).is_some_and(|p| p.listing.is_some())
         {
             let (tip, owner) = replay.read(|| self.palw_v2_reader_state(self.palw_state_params_v2.as_ref()?).ok()?)?;
-            if tip != cursor || owner.last_point()?.block != cursor {
+            if tip != cursor || owner.last_point()?.block != cursor || !owner.market_window_contract_matches_v1(params) {
                 return None;
             }
             if let Some(sample) = observation.as_deref_mut() {
                 sample.latest_root = Some(owner.state_root());
             }
             Some(owner)
+        } else {
+            None
+        };
+        let mut expected = if t13.is_some() {
+            Some(*selected.as_ref()?.last_point()?)
         } else {
             None
         };
@@ -587,6 +604,9 @@ impl VirtualStateProcessor {
             {
                 return None;
             }
+            if let Some(point) = expected {
+                expected = Some(previous_market_point(point, delta.point, old?)?);
+            }
             if let Some(sample) = observation.as_deref_mut() {
                 sample.suffix_blocks = sample.suffix_blocks.checked_add(1)?;
                 if let Some(reader) = sample.carriers.as_mut() {
@@ -599,6 +619,9 @@ impl VirtualStateProcessor {
                 }
             }
             cursor = parent;
+        }
+        if expected.is_some() && expected != settled_point {
+            return None;
         }
         // A query reports accepted usage only. A proposed next block must
         // additionally fit live settlement obligations before the first order.
@@ -620,6 +643,26 @@ mod tests {
 
     fn replay(start: Instant, exec_deadline: Option<Instant>) -> Replay<'static> {
         Replay { current: &|| true, start, exec_deadline, millis: 100, io: 32, ops: 2, ram: 64 }
+    }
+
+    #[test]
+    fn provisional_suffix_requires_the_exact_next_point_across_equal_daa_siblings() {
+        use super::{PalwBlockContextV2, previous_market_point};
+        let h = kaspa_consensus_core::Hash64::from_u64_word;
+        let parent = PalwBlockContextV2 { block: h(10), daa_score: 10, blue_score: 30, subsidy: 9 };
+        let tip = PalwBlockContextV2 { block: h(11), blue_score: 31, ..parent };
+        assert_eq!(previous_market_point(tip, tip, parent), Some(parent));
+        for other in [
+            PalwBlockContextV2 { block: h(12), ..tip },
+            PalwBlockContextV2 { subsidy: 8, ..tip },
+            PalwBlockContextV2 { blue_score: 32, ..tip },
+            PalwBlockContextV2 { daa_score: 11, ..tip },
+        ] {
+            assert_eq!(previous_market_point(tip, other, parent), None);
+        }
+        assert_eq!(previous_market_point(tip, tip, tip), None);
+        assert_eq!(previous_market_point(tip, tip, PalwBlockContextV2 { daa_score: 11, ..parent }), None);
+        assert_eq!(previous_market_point(tip, tip, PalwBlockContextV2 { blue_score: 31, ..parent }), None);
     }
 
     #[test]

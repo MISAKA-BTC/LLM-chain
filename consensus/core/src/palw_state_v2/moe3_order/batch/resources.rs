@@ -75,7 +75,31 @@ impl Profile {
         if self.listing.is_none() || !self.valid() {
             return None;
         }
-        self.budget_with_history(orders, self.mdc.is_some_and(mdc::Trial::rolling))
+        let mut q = self.budget_with_history(orders, self.mdc.is_some_and(mdc::Trial::rolling))?;
+        // All clocks can cross a boundary together, including empty books.
+        // Allow 9 old and 9 new grants (both row images), the live indices,
+        // lane, assignment, cutoff, prices and quote per crossed round. A
+        // skipped round cannot release. Only one already frozen publication
+        // per market can be reconstructed on this selected edge. Dealer stock
+        // and advance preparation remain reserved separately by SCHEDULE.
+        use crate::palw_model_market_v1::moe3::auction::listing::{ROUNDS, ROUND_MS};
+        let clocks = u64::try_from(venue::MAX_ACTIVE).ok()?;
+        let turns = self.max_step_ms.div_ceil(ROUND_MS).clamp(1, u64::from(ROUNDS));
+        let steps = clocks.checked_mul(turns)?;
+        let proofs = clocks.checked_mul(venue::supply::PUBLICATION_BYTES)?;
+        q.delta_bytes = q.delta_bytes.checked_add(proofs)?.checked_add(steps.checked_mul(65536)?)?;
+        q.changed_keys = q.changed_keys.checked_add(steps.checked_mul(64)?)?.checked_add(clocks.checked_mul(32)?)?;
+        q.workspace_bytes = q.workspace_bytes.checked_add(proofs)?.checked_add(clocks.checked_mul(65536)?)?;
+        q.max_price_probes = q.max_price_probes.checked_add(steps.checked_mul(1024)?)?;
+        Some(q)
+    }
+
+    pub(crate) fn fits_listing_supply(self, limits: MarketLimitsV1) -> bool {
+        let Some(q) = self.t13_market_budget(self.max_orders.into()) else { return false };
+        q.workspace_with_counters().is_some_and(|n| n <= limits.max_ram_bytes)
+            && q.replay_ops().is_some_and(|n| n <= limits.max_replay_ops)
+            && q.delta_bytes <= limits.max_delta_bytes && q.changed_keys <= limits.max_changed_keys
+            && q.delta_bytes <= limits.max_disk_bytes && q.delta_bytes <= limits.max_io_bytes / 2
     }
 
     /// Refuse a missing or stale total even when the selected prefix covers
@@ -244,7 +268,19 @@ fn t13_obligations_reopen_market_wide_reservations_before_any_new_order() {
     assert_eq!(held.orders, 2);
     assert_eq!(held.delta_bytes - fixed.delta_bytes, 2 * MarketLimitsV1::T13_MARKET_1.reserve_bytes_per_order);
     assert_eq!(held.changed_keys - fixed.changed_keys, 2 * MarketLimitsV1::T13_MARKET_1.reserve_keys_per_order);
-    assert_eq!(held, book.budget_with_history(2, true).unwrap());
+    assert_eq!(held, book.t13_market_budget(2).unwrap());
+    assert!(held.delta_bytes > book.budget_with_history(2, true).unwrap().delta_bytes);
+    let q = book.t13_market_budget(book.max_orders.into()).unwrap();
+    let limits = MarketLimitsV1 {
+        max_delta_bytes: q.delta_bytes, max_changed_keys: q.changed_keys,
+        max_ram_bytes: q.workspace_with_counters().unwrap(), max_replay_ops: q.replay_ops().unwrap(),
+        ..MarketLimitsV1::T13_MARKET_1
+    };
+    assert!(book.fits_listing_supply(limits));
+    assert!(!book.fits_listing_supply(MarketLimitsV1 { max_changed_keys: q.changed_keys - 1, ..limits }));
+    assert!(!book.fits_listing_supply(MarketLimitsV1 { max_delta_bytes: q.delta_bytes - 1, ..limits }));
+    assert!(!book.fits_listing_supply(MarketLimitsV1 { max_ram_bytes: limits.max_ram_bytes - 1, ..limits }));
+    assert!(!book.fits_listing_supply(MarketLimitsV1 { max_replay_ops: limits.max_replay_ops - 1, ..limits }));
     assert!(held.replay_ops().unwrap() > fixed.replay_ops().unwrap());
     assert_eq!(book.t13_market_budget(65), None);
     tip.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, index(OPEN, h(11))));

@@ -283,6 +283,7 @@ pub(super) struct UtxoProcessingContext<'a> {
     pub external_locks: Vec<kaspa_consensus_core::palw_state_v2::external_lock::AcceptedLock>,
     pub external_payouts: Vec<kaspa_consensus_core::palw_state_v2::external_payout::AcceptedPayout>,
     pub batch_protected_before: Option<u64>,
+    pub batch_confirmed: Option<(BlockHash, u64)>,
     pub private_moe3_orders: Vec<kaspa_consensus_core::palw_state_v2::moe3_order::AcceptedOrder>,
     pub private_model_burns: Vec<kaspa_consensus_core::palw_model_pause_v1::carrier::FundedControl>,
     /// Actual accepted carrier fee remaining after mandatory released-bond burn.
@@ -639,6 +640,7 @@ impl<'a> UtxoProcessingContext<'a> {
             external_locks: Vec::new(),
             external_payouts: Vec::new(),
             batch_protected_before: None,
+            batch_confirmed: None,
             private_moe3_orders: Vec::new(),
             private_model_burns: Vec::new(),
             palw_v2_accepted_tx_fees: Default::default(),
@@ -1496,6 +1498,7 @@ impl VirtualStateProcessor {
         let current_market = self.palw_current_protocol_active_at(pov_daa_score);
         let mut market_exit = None;
         ctx.batch_protected_before = None;
+        ctx.batch_confirmed = None;
         // Open the same selected ancestor as the external cash gate, including
         // on blocks without a cash spend. A local publication stop is not a vote.
         if self.native_redemption_params_v33.palw_market_book_at(pov_daa_score).is_some_and(|p| p.mdc.is_some())
@@ -1503,6 +1506,9 @@ impl VirtualStateProcessor {
         {
             let gate = market_exit::ExitGate::prepare(self, selected_parent, case_source_state, gc2, policy.market.max_blocks)?;
             ctx.batch_protected_before = gate.validated_bound(self)?;
+            if self.native_redemption_params_v33.t13_market_1_at(pov_daa_score) {
+                ctx.batch_confirmed = gate.confirmed_position(self)?;
+            }
             market_exit = Some(gate);
         }
         let mut available_refund_slots = None;

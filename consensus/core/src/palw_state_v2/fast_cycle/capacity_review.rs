@@ -80,6 +80,8 @@ fn cycle_usage(state: &PalwChainStateV2) -> io::Result<CycleUsage> {
         if row.lease.independent() {
             let held = super::super::fast_vss::prepared_stock(state, id)?;
             entry["preparationReservedBytes"] = json!(held.to_string());
+            let listing=super::super::moe3_order::batch::venue::supply::reserved_bytes(state,id)?;
+            if listing!=0{entry["listingPublicationReservedBytes"]=json!(listing.to_string());}
             entry["nextPreparationFloorBytes"] = json!(super::super::fast_vss::independent_stock_floor().to_string());
         }
         leases.push(entry);

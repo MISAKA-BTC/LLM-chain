@@ -133,7 +133,7 @@ fn valid_order_or_movement(e: &Value, side: Side, closed: bool) -> io::Result<bo
 // listing order. Its refund belongs to that action, never this placement.
 fn valid_auction_close(e: &Value, side: Side, transaction: Hash64, before: u64, after: u64) -> io::Result<bool> {
     use kaspa_consensus_core::{
-        palw_model_market_v1::moe3::auction::listing::ROUNDS, palw_state_v2::moe3_order::batch::venue::ROUND_BASE,
+        palw_model_market_v1::moe3::auction::listing::ROUNDS, palw_state_v2::moe3_order::batch::venue::{ROUND_BASE,MARKET_1_ROUND_BASE},
     };
     let (Side::Limit { period, nonce, buy, lots, tick, .. } | Side::Replace { period, nonce, buy, lots, tick, .. }) = side else {
         return Ok(false);
@@ -144,7 +144,7 @@ fn valid_auction_close(e: &Value, side: Side, transaction: Hash64, before: u64, 
     let Some(total) = amount(&close["lotAtoms"])?.and_then(|unit| unit.checked_mul(u128::from(lots))) else {
         return Ok(false);
     };
-    Ok((ROUND_BASE..ROUND_BASE + u64::from(ROUNDS)).contains(&period)
+    Ok([ROUND_BASE, MARKET_1_ROUND_BASE].into_iter().any(|base| (base..base + u64::from(ROUNDS)).contains(&period))
         && close["period"] == period.to_string()
         && close["lots"] == lots.to_string()
         && close["tick"] == tick.to_string()
@@ -161,8 +161,8 @@ fn valid_auction_close(e: &Value, side: Side, transaction: Hash64, before: u64, 
 // V2 is confined to a continuous incoming limit stopped against its own
 // resting order. No explicit cancellation or replacement leg is involved.
 fn valid_prevention(e: &Value, side: Side) -> Option<()> {
-    use kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::CONTINUOUS;
-    let Side::Limit { period: CONTINUOUS, buy, tick, lots, .. } = side else { return None };
+    use kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::{CONTINUOUS, MARKET_1_CONTINUOUS};
+    let Side::Limit { period: CONTINUOUS | MARKET_1_CONTINUOUS, buy, tick, lots, .. } = side else { return None };
     let r = &e["placementRelease"];
     let value = |v: &Value| amount(v).ok().flatten();
     let unit = value(&r["lotAtoms"])?;

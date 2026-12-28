@@ -69,7 +69,11 @@ impl Stage {
         } else {
             None
         };
-        let through = publication_end(round.round.purpose, round.round.start_ms, review_end)?;
+        let through = if matches!(round.round.purpose,PurposeV2::Market(_)) && review_end.is_none(){
+            // Snapshot and native publication_window already apply the
+            // capped exchange clock. The raw service limit remains hard.
+            snapshot.lease.lease.coverage_until_ms.checked_sub(1)?
+        }else{publication_end(round.round.purpose, round.round.start_ms, review_end)?};
         let ready = cycle.accepted.as_ref().is_some_and(|s| s.ready().is_some());
         let lease = snapshot.lease.id();
         let claim = cycle.review.as_ref().map(|s| s.claim);

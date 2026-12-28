@@ -209,6 +209,7 @@ pub enum PurposeV2 {
     Panel,
     Role,
     GateC,
+    Market(u16),
 }
 
 impl PurposeV2 {
@@ -218,6 +219,7 @@ impl PurposeV2 {
             Self::Panel => b"PANEL",
             Self::Role => b"ROLE",
             Self::GateC => b"GC2",
+            Self::Market(_) => b"T13-MARKET-1",
         }
     }
 }
@@ -240,7 +242,7 @@ pub struct ExecutionRoundRefV2 {
 
 impl ExecutionRoundRefV2 {
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.version != 2
+        if self.version != 2 || matches!(self.purpose, PurposeV2::Market(i) if i >= 2560)
             || [self.network, self.profile, self.role_assignment, self.source_anchor, self.context_commitment]
                 .contains(&Hash64::default())
             || self.start_ms >= self.end_exclusive_ms

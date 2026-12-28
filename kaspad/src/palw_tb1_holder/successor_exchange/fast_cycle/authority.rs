@@ -133,11 +133,11 @@ impl Authority {
                         return Err(bad("cycle authority round journal gap"));
                     }
                     let row: Round = borsh::from_slice(&bytes)?;
-                    if row.purpose > 1
+                    if row.purpose > 2
                         || out
                             .rounds
                             .iter()
-                            .any(|old| (old.lease, old.sequence, old.purpose) == (row.lease, row.sequence, row.purpose))
+                            .any(|old| (old.lease, old.sequence, old.purpose) == (row.lease, row.sequence, row.purpose) && (row.purpose!=2 || old.round==row.round))
                     {
                         return Err(bad("duplicate or invalid cycle authority round"));
                     }
@@ -195,6 +195,7 @@ impl Authority {
     }
     fn round_slot(&self, lease: Hash64, claim: Option<Hash64>, round: &ExecutionRoundRefV2) -> Option<&Round> {
         match (claim, round.purpose) {
+            (None, PurposeV2::Market(_)) => self.rounds.iter().find(|r| (r.lease,r.sequence,r.purpose,r.round)==(lease,round.cycle_sequence,2,round.id())),
             (None, PurposeV2::Exec | PurposeV2::Panel) => {
                 let purpose = u8::from(round.purpose == PurposeV2::Panel);
                 self.rounds.iter().find(|r| (r.lease, r.sequence, r.purpose) == (lease, round.cycle_sequence, purpose))
@@ -242,7 +243,7 @@ impl Authority {
             return false;
         }
         match (claim, round.purpose) {
-            (None, PurposeV2::Exec | PurposeV2::Panel) => true,
+            (None, PurposeV2::Exec | PurposeV2::Panel | PurposeV2::Market(0..=2559)) => true,
             (Some(id), PurposeV2::Panel | PurposeV2::GateC) => {
                 id != Hash64::default() && self.review_purposes.contains(&u8::from(round.purpose == PurposeV2::GateC))
             }
@@ -255,10 +256,11 @@ impl Authority {
         let purpose = match round.purpose {
             PurposeV2::Exec => 0,
             PurposeV2::Panel => 1,
+            PurposeV2::Market(0..=2559) => 2,
             _ => return Err(bad("unknown repeated worker purpose")),
         };
         let row = Round { lease, sequence: round.cycle_sequence, purpose, round: round.id() };
-        if let Some(old) = self.rounds.iter().find(|old| (old.lease, old.sequence, old.purpose) == (lease, row.sequence, purpose)) {
+        if let Some(old) = self.round_slot(lease,None,round) {
             self.check_time(daa, false)?;
             return if *old == row {
                 Ok(())

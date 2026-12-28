@@ -31,7 +31,7 @@ impl Read {
         }
         if row.plan.is_execution() {
             Ok(Some(Scope::Original(sequence)))
-        } else if row.plan.version == 2 {
+        } else if row.plan.version == 2 || row.plan.listing_pair().is_some() {
             Ok(Some(Scope::Review(row.id())))
         } else {
             Err(invalid("unknown selected cycle kind"))

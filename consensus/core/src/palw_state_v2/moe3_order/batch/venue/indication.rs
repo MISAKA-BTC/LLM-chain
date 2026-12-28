@@ -12,9 +12,26 @@ fn subtract(levels: &mut Prices, row: Pending) -> ResultV<()> {
 }
 
 pub(super) fn selected(state: &PalwChainStateV2, clock: Listing, p: Profile) -> ResultV<(Creator, Option<u32>, u64)> {
+    let daa = state.last_point().map_or(p.activation_daa, |point| point.daa_score);
+    aggregate(state, clock, p, daa, false)?.ok_or_else(bad)
+}
+
+/// Apply the publication threshold *after* excluding expired originals.
+/// This reads the model-local price and expiry indexes only at a sample.
+pub(super) fn sample(state: &PalwChainStateV2, clock: Listing, p: Profile, daa: u64) -> ResultV<Option<(Option<u32>, u64)>> {
+    Ok(aggregate(state, clock, p, daa, true)?.map(|(_, tick, lots)| (tick, lots)))
+}
+
+fn aggregate(
+    state: &PalwChainStateV2,
+    clock: Listing,
+    p: Profile,
+    daa: u64,
+    suppress: bool,
+) -> ResultV<Option<(Creator, Option<u32>, u64)>> {
     let r = db(state)?;
     let model = clock.model;
-    let policy = p.listing.ok_or_else(bad)?;
+    let policy = pricing::policy(r, p, model, slot(clock))?;
     let market = state.read_moe3_market(model)?.ok_or_else(bad)?;
     let mut prices = Prices::new();
     reservations::visit_prices(state, model, p.rules(), |tick, buy, sell| {
@@ -32,7 +49,7 @@ pub(super) fn selected(state: &PalwChainStateV2, clock: Listing, p: Profile) -> 
     let mut fee_contract = None;
     let start = u64::from(clock.settled) * ROUND_MS;
     let end = start + ROUND_MS;
-    let daa = state.last_point().map_or(p.activation_daa, |point| point.daa_score);
+    let mut visible = [BTreeSet::new(), BTreeSet::new()];
     for entry in expiry::market_orders(r, p, model)? {
         let (_, row) = entry?;
         let who = creator(row);
@@ -49,15 +66,20 @@ pub(super) fn selected(state: &PalwChainStateV2, clock: Listing, p: Profile) -> 
         // cannot recover on this branch. Both signed endpoints are inclusive.
         if row.1.3 < end || row.2.0 < daa {
             subtract(&mut prices, row)?;
+        } else if suppress {
+            visible[usize::from(row.0.3)].insert(row.0.1);
         }
     }
     if unseen.values().any(|&v| v != (0, 0)) {
         return Err(bad());
     }
+    if suppress && visible.iter().any(|owners| owners.len() < 2) {
+        return Ok(None);
+    }
     prices.retain(|_, v| *v != (0, 0));
     let who = fee_contract.unwrap_or(Creator::Genesis);
     let (tick, lots) = Book::indication_from_levels(p.rules(), policy, market, who, &prices).map_err(|_| bad())?;
-    Ok((who, tick, lots))
+    Ok(Some((who, tick, lots)))
 }
 
 #[test]
@@ -99,7 +121,7 @@ fn selected_indication_uses_both_inclusive_deadlines_and_keeps_holds() {
     let mut index_rows = reservations::Changes::new();
     for (id, owner, buy, expires, deadline) in rows {
         let row: Pending = ((model, owner, slot(clock), buy), (100, 1, 10000, expires), (deadline, false));
-        restore_order(&mut book, clock, p, id, row).unwrap();
+        restore_order(&r, &mut book, clock, p, id, row).unwrap();
         reservations::rebuild(&mut index_rows, p, row).unwrap();
         r.aux.insert((TABLE, index(OPEN, id)), borsh::to_vec(&row).unwrap());
     }
@@ -117,6 +139,7 @@ fn selected_indication_uses_both_inclusive_deadlines_and_keeps_holds() {
                 rows.iter().any(|&(key, _, _, _, deadline)| key == id && deadline >= daa)
             })
             .unwrap();
+        assert_eq!(sample(&state, clock, p, daa).unwrap(), None);
         let quote = state.listing_status(model).unwrap();
         assert_eq!(quote["indication"]["tick"], serde_json::json!(expected.tick));
         assert_eq!(quote["indication"]["lots"], expected.matched + expected.pool_lots);

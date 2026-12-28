@@ -107,8 +107,8 @@ pub(in crate::palw_state_v2) fn prepared_stock(state: &PalwChainStateV2, lease: 
         limit.checked_sub(n).ok_or_else(|| invalid("independent preparation exceeds packet bound"))
     };
     let mut total = 0u64;
-    for row in state.fast_vss_active()? {
-        if row.plan.lease != lease || row.plan.version != CyclePlanV1::INDEPENDENT || row.outcome.is_some() { continue; }
+    for row in state.fast_vss_active()?.into_iter().chain(state.fast_listing_active()?) {
+        if row.plan.lease != lease || (row.plan.version != CyclePlanV1::INDEPENDENT && row.plan.listing_pair().is_none()) || row.outcome.is_some() { continue; }
         // Reserve room for all remaining cuts and the terminal receipt.
         total = total.checked_add(4096).ok_or_else(|| invalid("cut reservation overflow"))?;
         for r in row.round_refs(state)? {
@@ -143,6 +143,10 @@ fn initialize(
     if clock.0 < bounds[0] {
         return Ok(());
     }
+    install(builder,point,clock,plan,profile)
+}
+pub(super) fn install(builder:&mut TransitionBuilder<'_>,point:PalwBlockContextV2,clock:ConsensusTimeMs,plan:CyclePlanV1,profile:FastFinalProfileV1)->Result<(),PalwStateV2Error>{
+    let lease=plan.lease;
     let mut row = CycleVssStateV1 {
         plan,
         profile,
@@ -151,12 +155,14 @@ fn initialize(
         outcome: None,
         reclaimed_at: None,
     };
+    let id = row.id();
+    if builder.state.fast_vss_cycle(id).map_err(|_|INVALID)?.is_some(){return Err(INVALID);}
     project_cuts(&builder.state, &mut row, point, clock).map_err(|_| INVALID)?;
     // No messages can precede this native row. A leap beyond Ready therefore
     // gives the genuine empty preparation result rather than fabricating Ready.
     finalize(&builder.state, &mut row, point, clock).map_err(|_| INVALID)?;
     let refs = row.round_refs(&builder.state).map_err(|_| INVALID)?;
-    if builder.state.fast_vss_active().map_err(|_| INVALID)?.len() >= 256 {
+    if row.plan.listing_pair().is_none() && builder.state.fast_vss_active().map_err(|_| INVALID)?.len() >= 256 {
         return Err(INVALID);
     }
     write(builder, lease, key(CYCLE, id), Some(&row))?;
@@ -167,7 +173,7 @@ fn initialize(
         }
         write(builder, lease, k, Some(&(id, purpose as u8)))?;
     }
-    write(builder, lease, key(ACTIVE, id), Some(&lease))
+    write(builder, lease, active_key(&row), Some(&lease))
 }
 fn has_open_case(state: &PalwChainStateV2, lease: Hash64) -> Result<bool, PalwStateV2Error> {
     let p = [b"FastCycle/v1/case/".as_slice(), lease.as_byte_slice()].concat();
@@ -194,7 +200,13 @@ fn reclaim(
     if clock.0 < end || row.outcome.is_none() || row.reclaimed_at.is_some() || has_open_case(&builder.state, row.plan.lease)? {
         return Ok(());
     }
-    for round in row.round_refs(&builder.state).map_err(|_| INVALID)? {
+    let rounds=row.round_refs(&builder.state).map_err(|_| INVALID)?;
+    if row.plan.listing_pair().is_some(){
+        for round in &rounds{
+            if super::super::moe3_order::batch::venue::supply::outstanding(&builder.state,round.id())? {return Ok(())}
+        }
+    }
+    for round in rounds {
         for prefix in [key(PUBLIC, round.id()), key(READY, round.id())] {
             let keys: Vec<_> = builder
                 .state
@@ -216,7 +228,7 @@ fn reclaim(
     }
     release::reclaim(builder, row)?;
     row.reclaimed_at = Some(PhaseCutV1::at(point, clock));
-    write(builder, row.plan.lease, key(ACTIVE, row.id()), None::<&Hash64>)?;
+    write(builder, row.plan.lease, active_key(row), None::<&Hash64>)?;
     Ok(())
 }
 
@@ -258,7 +270,8 @@ pub(in crate::palw_state_v2) fn advance(
                 < independent_stock_floor() { continue; }
         initialize(builder, *point, clock, duty.id(), n)?;
     }
-    for mut row in builder.state.fast_vss_active().map_err(|_| INVALID)? {
+    listing::initialize_due(builder,*point,elapsed_ms)?;
+    for mut row in builder.state.fast_vss_active().map_err(|_| INVALID)?.into_iter().chain(builder.state.fast_listing_active().map_err(|_|INVALID)?) {
         let clock = row.profile.consensus_time(elapsed_ms).map_err(|_| INVALID)?;
         let before = row.clone();
         if row.outcome.is_none() {

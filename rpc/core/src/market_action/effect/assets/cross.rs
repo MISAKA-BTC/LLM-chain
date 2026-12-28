@@ -5,7 +5,7 @@
 use super::*;
 mod execution;
 pub(super) use execution::Execution;
-use kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::CONTINUOUS;
+use kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::{CONTINUOUS, MARKET_1_CONTINUOUS};
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct ForeignWriters {
@@ -139,7 +139,7 @@ pub(super) fn maker_keys(
 ) -> Option<std::collections::BTreeSet<Hash64>> {
     let mut keys = std::collections::BTreeSet::new();
     for (&id, order) in orders {
-        if !matches!(order.side, Side::Limit { period: CONTINUOUS, buy: false, .. }) {
+        if !matches!(order.side, Side::Limit { period: CONTINUOUS | MARKET_1_CONTINUOUS, buy: false, .. }) {
             continue;
         }
         let row = post.0.get(&id)?;
@@ -185,7 +185,7 @@ impl ForeignWriters {
         if !AssetRows::possible_writer(target, signer, other, Some(payer)) {
             return;
         }
-        if !matches!(other.side, Side::Limit { buy: false, period: CONTINUOUS, .. })
+        if !matches!(other.side, Side::Limit { buy: false, period: CONTINUOUS | MARKET_1_CONTINUOUS, .. })
             || other.bond.is_some()
             || other.model != target.model
             || other.genesis != target.genesis
@@ -280,7 +280,7 @@ impl ForeignWriters {
             }
         }
         for (&id, &order) in local {
-            let Side::Limit { buy: true, period: CONTINUOUS, tick, .. } = order.side else { continue };
+            let Side::Limit { buy: true, period: CONTINUOUS | MARKET_1_CONTINUOUS, tick, .. } = order.side else { continue };
             let row = after.book.0.get(&id)?;
             if row["owner"] != json!(signer) || before.book.0.get(&id)?["status"] != "not-found" {
                 return None;

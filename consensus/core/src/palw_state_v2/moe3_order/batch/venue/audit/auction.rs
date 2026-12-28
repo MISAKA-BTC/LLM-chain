@@ -40,7 +40,9 @@ pub(super) fn reconcile(r: &Route, p: Profile, continuous: &mut Settlements) -> 
         rounds.push(raw.get(64..136).ok_or_else(bad)?.try_into().map_err(|_| bad())?);
         let (batch, rest) = pending.split_at(n);
         pending = rest;
-        check(r, p, batch, legs, root)?;
+        pricing::check_fills(r, model, period, id(key)?, batch.iter().map(|(_, raw)| raw.as_slice()))?;
+        let band = pricing::policy(r, p, model, ROUND_BASE + period)?;
+        check(r, p, band, batch, legs, root)?;
     }
     rounds.sort_unstable();
     if !pending.is_empty() || rounds.windows(2).any(|pair| pair[0] == pair[1]) {
@@ -49,9 +51,8 @@ pub(super) fn reconcile(r: &Route, p: Profile, continuous: &mut Settlements) -> 
     Ok(())
 }
 
-fn check(r: &Route, p: Profile, rows: &[Row<'_>], legs: (u64, u64, u64, u64, u64), root: Hash64) -> ResultV<()> {
+fn check(r: &Route, p: Profile, policy: Policy, rows: &[Row<'_>], legs: (u64, u64, u64, u64, u64), root: Hash64) -> ResultV<()> {
     let (price, matched, pool, burn, creator) = legs;
-    let policy = p.listing.ok_or_else(bad)?;
     let rate = Creator::Genesis; // pinned burn-only book
     let unit = rate.fees(100).net;
     let tick = price / unit;

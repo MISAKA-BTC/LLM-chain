@@ -187,6 +187,34 @@ fn read_selected(
         // Reviews can outlive the ordinary cycle lookback. Use the active
         // native set and the original review deadline, never the new roster.
         let active = if matches!(selection, Scope::Original(_)) { Vec::new() } else { state.fast_vss_active()? };
+        if params.t13_market_1_at(point.daa_score) && !matches!(selection,Scope::Original(_)) {
+            let market=state.fast_listing_active()?;
+            // Fetch one full preparation page at a time. Private exchanges
+            // and short release deadlines still circulate on every poll.
+            let mut pages=market.iter().filter(|r| r.plan.lease==lease_id && r.outcome.is_none()
+                && r.phase_bounds(state).is_ok_and(|bounds|clock.0>bounds[1] && clock.0<=bounds[5]))
+                .map(|r|r.id()).collect::<Vec<_>>();
+            pages.sort_unstable();
+            let page=if pages.is_empty(){None}else{Some(pages[(point.blue_score%pages.len() as u64) as usize])};
+            for accepted in market.into_iter().filter(|r|r.plan.lease==lease_id && selection.review(r.id())) {
+                let refs=accepted.round_refs(state)?;
+                let phases_ms=accepted.phase_bounds(state)?;
+                if clock.0>=lease.lease.coverage_until_ms || clock.0<phases_ms[0]
+                    || accepted.outcome.is_some() && accepted.ready().is_none() {continue;}
+                // A successful preparation is quiescent until the selected
+                // market fixes the consumer set. Never load whole old windows.
+                if accepted.ready().is_some() {
+                    let selected=crate::palw_state_v2::moe3_order::batch::venue::supply::candidate_clock(state,&profile,clock)?;
+                    if selected.0>=refs[0].end_exclusive_ms
+                        || clock.0>=refs[0].start_ms.saturating_add(crate::palw_fast_final600::PAYLOAD_EXPIRE_MS)
+                        || !fast_vss::listing::has_publication(state,&refs,selected)? {continue;}
+                }
+                if accepted.outcome.is_none() && clock.0>phases_ms[1] && page!=Some(accepted.id()){continue}
+                let rounds=selection.rounds(state,refs,accepted.ready().is_some(),clock.0,phases_ms,&mut bytes)?;
+                cycles.push(CycleSnapshotV1{sequence:accepted.plan.cycle_sequence,review:None,phases_ms,plan:Some(accepted.plan),
+                    offers:Vec::new(),queue:None,accepted:Some(accepted),rounds});
+            }
+        }
         for accepted in active.into_iter().filter(|r| r.plan.version == 2 && r.plan.lease == lease_id && selection.review(r.id())) {
             let scope = state.fast_vss_review_scope(accepted.id())?.ok_or_else(|| invalid("review snapshot lost native scope"))?;
             let bounds = scope.bounds().map_err(invalid)?;

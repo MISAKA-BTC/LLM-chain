@@ -36,6 +36,14 @@ impl ExitGate {
         Ok(self.protected_before)
     }
 
+    /// Resolve only after validated_bound authenticated the selected prefix.
+    pub(super) fn confirmed_position(&self, processor: &VirtualStateProcessor) -> Result<Option<(BlockHash, u64)>, NativeCoverageV1> {
+        let Some(block) = self.confirmed else { return Ok(None) };
+        let blue = processor.headers_store.get_blue_score(block)
+            .map_err(|_| NativeCoverageV1::unsupported::<Self>("listing prefix", "missing confirmed header"))?;
+        Ok(Some((block, blue)))
+    }
+
     fn held() -> Self {
         Self { pending: None, protected_before: None, confirmed: None, _lease: None }
     }

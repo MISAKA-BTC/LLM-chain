@@ -63,9 +63,9 @@ fn partition<T: Sync, U: Send>(
 pub(super) fn warm(b: &TransitionBuilder<'_>, ctx: &PalwBlockContextV2, p: Profile, orders: &[AcceptedOrder]) -> ResultV<Books> {
     let r = db(&b.state)?;
     let mut targets = BTreeMap::new();
-    for order in ordered(orders)
+    for order in ordered(orders, control::enabled(r))
         .filter_map(|item| match item.0 {
-            AuthenticatedAction::Trade { order, .. } if order.tag() == TAG => Some(order),
+            AuthenticatedAction::Trade { order, .. } if order.tag() == TAG => internal_order(control::enabled(r),order),
             _ => None,
         })
         .take(p.max_orders as usize)

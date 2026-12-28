@@ -1,6 +1,6 @@
 //! Market-only admission policy. No consensus delta, carriage or account is
 //! duplicated. Restart and branch changes always rebuild from accepted records.
-use super::{Order, POSITION_TAG, Side, TABLE, TAG};
+use super::{Order, POSITION_TAG, Side, TABLE, TAG, batch::venue};
 use crate::{
     BlockHash, Hash64,
     palw_native_resource_v1::NativeChainStateV1,
@@ -166,7 +166,10 @@ pub fn template_nonce_period_hint(tx: &Transaction) -> Option<(TemplateNonce, Op
     let (nonce, period) = match order.side {
         // Continuous cancels execute before all new limits. No candidate
         // limit can satisfy their nonce, even if it precedes them on wire.
-        Side::Cancel { period: super::batch::venue::CONTINUOUS, .. } => return None,
+        Side::Cancel { period, .. }
+            if venue::internal_period(venue::period_v7(period), period) == Some(venue::CONTINUOUS) => return None,
+        // Keep the signed word for dependencies. Two versions naming the
+        // same internal auction slot cannot unblock one another.
         Side::Limit { period, nonce, .. } | Side::Replace { period, nonce, .. } | Side::Cancel { period, nonce, .. } => (nonce, Some(period)),
         Side::Transfer { nonce, .. } | Side::Approve { nonce, .. } | Side::TransferFrom { nonce, .. } => (nonce, None),
         _ => return None,
@@ -256,6 +259,19 @@ pub struct MarketCapacityV1 {
     pub peak_account_bucket: u64,
     pub peak_model_bucket: u64,
     pub carriers: Option<crate::palw_state_v2::exec_carrier::throughput::CarrierCounts>,
+}
+
+impl crate::palw_state_v2::PalwChainStateV2 {
+    /// Hot-path identity check for a tip restored from the selected history.
+    /// Check the parent's own DAA, even if this candidate is the first at H.
+    /// The full cycle/assignment audit belongs to cold restore.
+    pub fn market_window_contract_matches_v1(&self, params: &crate::config::params::Params) -> bool {
+        let Some(point) = self.last_point() else { return false };
+        // The Genesis parent has no auction clock yet, including at H=0.
+        let expected = if point.block == params.genesis.hash { None } else { params.listing_contract_at(point.daa_score) };
+        let Some(route) = self.kernel_route.as_ref() else { return expected.is_none() };
+        venue::control::check_contract(route, expected).is_ok()
+    }
 }
 
 impl MarketWindowV1 {
@@ -405,7 +421,8 @@ impl MarketWindowV1 {
         }
         let Some(profile) = batch.filter(|p| p.activation_daa <= daa && p.valid()) else { return false };
         if profile.listing.is_none() {
-            return !matches!(order.side, Side::Replace { .. }) && self.charge_if(charge, true, reserve_payout);
+            let (Side::Limit { period, .. } | Side::Cancel { period, .. }) = order.side else { return false };
+            return !venue::period_v7(period) && self.charge_if(charge, true, reserve_payout);
         }
         let Some(owner) = charge.accounts[0] else { return false };
         let Some(tip) = self.selected.as_ref() else { return false };
@@ -477,6 +494,9 @@ impl MarketWindowV1 {
     /// including its fee, reward, nonce and refund entries. Other history
     /// only consumes the common reader's work and I/O budgets.
     pub fn record_delta(&mut self, delta: &PalwStateDeltaV2, extent: u64, has_order: bool) -> bool {
+        if self.template_started {
+            return false;
+        }
         let market = has_order
             || delta.entries.iter().any(|entry| match entry {
                 PalwDeltaEntryV2::KernelRouteRow { table, key, .. } if *table == TABLE => {
@@ -645,6 +665,24 @@ mod tests {
     }
 
     #[test]
+    fn historical_suffix_cannot_be_appended_to_a_candidate_after_a_reorg() {
+        let checkpoint = MarketCheckpointV1 {
+            profile: h(1), block: h(2), state_root: h(3), utxo_root: h(4), evm_root: h(5), accounting: h(6),
+        };
+        let mut window = MarketWindowV1::new(limits(), checkpoint).unwrap();
+        let point = PalwBlockContextV2 { block: h(7), daa_score: 8, blue_score: 11, subsidy: 9 };
+        let delta = PalwStateDeltaV2 { point, entries: Vec::new() };
+        let market = Charge { model: h(1), accounts: [Some(h(2)), None, None], cash: true };
+        assert!(window.charge(market, true));
+        let before = (window.blocks, window.bytes, window.keys, window.disk);
+        assert!(!window.record_delta(&delta, 32, true));
+        assert_eq!((window.blocks, window.bytes, window.keys, window.disk), before);
+        let mut restored = MarketWindowV1::new(limits(), checkpoint).unwrap();
+        assert!(restored.record_delta(&delta, 32, true));
+        assert_eq!((restored.blocks, restored.bytes, restored.orders), (1, 32, 0));
+    }
+
+    #[test]
     fn listing_template_reserves_only_eligible_orders_and_rolls_back_payout_refusal() {
         use crate::{
             mldsa87_primitives::{MLDSA87_PUBKEY_LEN, MLDSA87_SIGNATURE_LEN},
@@ -721,6 +759,16 @@ mod tests {
             assert!(!window.reserve_template_order_if(&order, h(1), daa, Some(p), || panic!("premature payout reservation")));
         }
         let valid = bid(last, 95, SWITCH_MS);
+        let v7 = venue::signed_period(true, last).unwrap();
+        for request in [
+            bid(v7, 95, SWITCH_MS),
+            tx(Side::Cancel { period: v7, target: h(11), nonce: 1 }),
+            tx(Side::Replace { period: v7, target: h(11), buy: true, tick: 100, lots: 1, max_fee: 10000, expires_ms: SWITCH_MS, nonce: 1 }),
+        ] {
+            for book in [p, Profile { listing: None, ..p }] {
+                assert!(!window.reserve_template_order_if(&request, h(1), 20, Some(book), || panic!("v7 charged on old book")));
+            }
+        }
         for book in [None, Some(Profile { activation_daa: 21, ..p }), Some(Profile { lot_atoms: 0, ..p })] {
             assert!(!window.reserve_template_order_if(&valid, h(1), 20, book, || panic!("unavailable book charged")));
         }
