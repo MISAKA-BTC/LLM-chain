@@ -690,16 +690,17 @@ pub(crate) fn create_core_with_runtime_inner(
     });
     let app_dir = get_app_dir_from_args(args);
     let db_dir = app_dir.join(network.to_prefixed()).join(DEFAULT_DATA_DIR);
+    let mut startup = startup::Startup::default();
     if let Some(expected) = release {
         let p = &config.params;
         if p.net != network || expected != (p.genesis.hash, p.consensus_params_id(), p.consensus_schedule_id()) {
             eprintln!("Mainnet runtime arguments changed the reviewed release");
             exit(1);
         }
-        if let Err(error) = startup::inspect(args, p, &app_dir) {
+        startup = startup::inspect(args, p, &app_dir).unwrap_or_else(|error| {
             eprintln!("Mainnet preflight refused before opening duties or writable storage: {error}");
             exit(1);
-        }
+        });
         if !args.palw_gc2_bootstrap_audit_only
             && let Err(error) = MultiConsensusManagementStore::preflight_mainnet(
                 &db_dir.join(META_DB), &db_dir.join(CONSENSUS_DB), &config, wal_dir.as_deref(),
@@ -1513,6 +1514,7 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
         let persisted_fee_outpoint = palw_panel_state_dir(&app_dir, network).join("palw-fee-outpoint");
         if matches!(config.params.palw_consensus_mode, kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(_))
             && args.palw_fee_outpoint.is_none()
+            && !startup.base_recovery_only
             && !persisted_fee_outpoint.exists()
         {
             panic!(
@@ -1561,7 +1563,9 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
             .palw_producer_bond
             .clone()
             .or_else(|| genesis_bond_free.then(kaspa_consensus_core::config::params::palw_base_coinbase_recovery_bond_label_v1));
-        if args.palw_producer_bond.is_none() && producer_bond.is_some() {
+        if startup.base_recovery_only {
+            info!("PALW BASE recovery only. No paid claims, bond registration or automatic promotion. Restart with funded duties after registration.");
+        } else if args.palw_producer_bond.is_none() && producer_bond.is_some() {
             info!(
                 "PALW genesis registers no bond: the base-class producer mines the existing idle-floor coinbase. \
                  Its attempt outpoint is not a bond and not a premine. --palw-register-bond spends a matured \
@@ -1572,6 +1576,7 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
             (Some(class_id), Some(key_path), Some(bond), Some(pay_address)) => {
                 let mut producer = crate::palw_producer::PalwProducerService::new(
                     crate::palw_producer::PalwProducerConfig {
+                        base_recovery_only: startup.base_recovery_only,
                         telemetry: palw_telemetry.clone(),
                         key_path: key_path.clone(),
                         bond: bond.clone(),

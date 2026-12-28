@@ -53,8 +53,11 @@ pub fn enrollment_params(args: &Args) -> Result<Params, String> {
 fn paid_requested(args: &Args) -> bool {
     // Default paid-ingress support and the deprecated panel/lane flags
     // do not request a duty. The operator must actually supply one.
-    args.palw_produce
-        || args.palw_moe3_source_only
+    args.palw_produce || other_duties(args)
+}
+
+fn other_duties(args: &Args) -> bool {
+    args.palw_moe3_source_only
         || args.palw_exec_realtime
         || args.palw_register_bond
         || args.palw_register_class.is_some()
@@ -71,14 +74,43 @@ fn paid_requested(args: &Args) -> bool {
         || args.palw_challenge
 }
 
-fn check_identity(args: &Args, p: &Params, app: &Path) -> Result<(), String> {
+#[derive(Debug, Default)]
+pub(super) struct Startup {
+    /// Fixed before opening the DB. No automatic promotion to paid work.
+    pub base_recovery_only: bool,
+}
+
+// Called only after verifying the funded Mainnet release. A present but
+// unreadable, dangling or malformed lineage must never select a new mode.
+fn base_only_request(args: &Args, no_genesis_bond: bool, lineage: &Path) -> bool {
+    no_genesis_bond
+        && args.palw_produce
+        && args.palw_fee_outpoint.is_none()
+        && !other_duties(args)
+        && args.palw_producer_class.is_none()
+        && args.palw_riders == 0
+        && args.palw_redemption_auth_dir.is_none()
+        && args.palw_redemption_providers.is_none()
+        && !args.palw_canonical_claims
+        && !args.palw_improve_evaluate
+        && args.palw_tir_shard_declare.is_none()
+        && fs::symlink_metadata(lineage).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
+fn check_identity(args: &Args, p: &Params, app: &Path) -> Result<Startup, String> {
+    let mut startup = Startup::default();
     let PalwConsensusMode::ConsensusV2(bundle) = &p.palw_consensus_mode else {
         return Err("paid duties require a funded PALW chain".into());
     };
     let bond = args.palw_producer_bond.as_deref().map(crate::palw_producer::parse_outpoint).transpose()?;
     let fee = args.palw_fee_outpoint.as_deref().map(crate::palw_producer::parse_outpoint).transpose()?;
     let initial = &bundle.genesis_objects;
-    if args.palw_produce && bond.is_none() && !kaspa_consensus_core::config::params::palw_genesis_objects_have_no_bond_v1(initial) {
+    let no_genesis_bond = kaspa_consensus_core::config::params::palw_genesis_objects_have_no_bond_v1(initial);
+    let placeholder = kaspa_consensus_core::config::params::palw_base_coinbase_recovery_bond_outpoint_v1();
+    if bond == Some(placeholder) || fee == Some(placeholder) {
+        return Err("the BASE recovery placeholder is neither a seat nor a payment input".into());
+    }
+    if args.palw_produce && bond.is_none() && !no_genesis_bond {
         return Err("production requires --palw-producer-bond for the signing identity".into());
     }
     if (args.palw_register_class.is_some() || args.palw_register_bond) && crate::palw_duties::palw_duty_plan_v1(args, p).panel.is_err()
@@ -99,19 +131,26 @@ fn check_identity(args: &Args, p: &Params, app: &Path) -> Result<(), String> {
         // The selected UTXO set decides which rolling candidate survived
         // reorg. Only rule out statically impossible spends here.
         let possible = |op: &kaspa_consensus_core::tx::TransactionOutpoint| {
-            op.transaction_id != genesis
+            *op != placeholder && Some(*op) != bond && (op.transaction_id != genesis
                 || (outputs.get(op).and_then(|entry| p2pkh_mldsa87_payload(&entry.script_public_key)) == Some(owner)
-                    && !initial.iter().any(|row| matches!(row, PalwConsensusObjectV2::BondRegistered { bond, .. } if bond.0 == *op)))
+                    && !initial.iter().any(|row| matches!(row, PalwConsensusObjectV2::BondRegistered { bond, .. } if bond.0 == *op))))
         };
         if let Some(op) = fee {
             if !possible(&op) {
-                return Err("Genesis fee outpoint is missing, locked or belongs to another key".into());
+                return Err("fee outpoint is missing, reserved for collateral or belongs to another key".into());
             }
         } else if args.palw_produce {
             let path = palw_panel_state_dir(app, p.net).join("palw-fee-outpoint");
-            let previous = fs::read_to_string(path).map_err(|_| "production needs --palw-fee-outpoint or a readable fee lineage")?;
-            if !crate::palw_panel::palw_fee_lineage_read_v1(&previous).iter().any(possible) {
-                return Err("no usable fee outpoint in the persisted lineage".into());
+            if base_only_request(args, no_genesis_bond, &path)
+                && std::env::var_os("MISAKA_MOE3_SOURCE_REQUEST").is_none()
+                && std::env::var_os("MISAKA_PRIVATE_SOURCE_ONLY").is_none()
+            {
+                startup.base_recovery_only = true;
+            } else {
+                let previous = fs::read_to_string(path).map_err(|_| "production needs --palw-fee-outpoint or a readable fee lineage")?;
+                if !crate::palw_panel::palw_fee_lineage_read_v1(&previous).iter().any(possible) {
+                    return Err("no usable fee outpoint in the persisted lineage".into());
+                }
             }
         }
         for row in initial {
@@ -131,12 +170,12 @@ fn check_identity(args: &Args, p: &Params, app: &Path) -> Result<(), String> {
     if let Some(class) = &args.palw_producer_class {
         class.parse::<kaspa_consensus_core::Hash64>().map_err(|_| "invalid producer class ID")?;
     }
-    Ok(())
+    Ok(startup)
 }
 
-pub(super) fn inspect(args: &Args, p: &Params, app: &Path) -> Result<(), String> {
+pub(super) fn inspect(args: &Args, p: &Params, app: &Path) -> Result<Startup, String> {
     if !p.net.is_mainnet() {
-        return Ok(());
+        return Ok(Startup::default());
     }
     let history = mainnet_activation::history(p)?;
     let Some(card) = p.mainnet_paid_tb1_profile() else {
@@ -145,7 +184,7 @@ pub(super) fn inspect(args: &Args, p: &Params, app: &Path) -> Result<(), String>
             return Err(missing.into());
         }
         info!("{missing}. Starting the hash-only profile.");
-        return Ok(());
+        return Ok(Startup::default());
     };
     let mut needs = Vec::new();
     if let Some(g) = p.palw_tb1_generation {
@@ -210,14 +249,40 @@ pub(super) fn inspect(args: &Args, p: &Params, app: &Path) -> Result<(), String>
         return Err("public Court service requires a reviewed Panel policy".into());
     }
     if paid_requested(args) {
-        check_identity(args, p, app)?;
+        return check_identity(args, p, app);
     }
-    Ok(())
+    Ok(Startup::default())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_fee_can_only_select_the_unseated_base_lane_without_other_duties() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("lineage");
+        let mut args = Args::default();
+        args.palw_produce = true;
+        assert!(base_only_request(&args, true, &file));
+        assert!(!base_only_request(&args, false, &file));
+        args.palw_register_bond = true;
+        assert!(!base_only_request(&args, true, &file));
+        args.palw_register_bond = false;
+        args.palw_moe3_source_only = true;
+        assert!(!base_only_request(&args, true, &file));
+        args.palw_moe3_source_only = false;
+        args.palw_producer_bond = Some("declared".into());
+        assert!(!base_only_request(&args, true, &file));
+        args.palw_producer_bond = None;
+        args.palw_riders = 1;
+        assert!(!base_only_request(&args, true, &file));
+        args.palw_riders = 0;
+        fs::write(&file, "malformed").unwrap();
+        assert!(!base_only_request(&args, true, &file));
+        let params = resolve(&args, None).unwrap();
+        assert!(inspect(&args, &params, dir.path()).unwrap_err().contains("funded Genesis"));
+    }
 
     #[test]
     fn hash_only_default_is_readable_but_cannot_start_paid_duties() {
