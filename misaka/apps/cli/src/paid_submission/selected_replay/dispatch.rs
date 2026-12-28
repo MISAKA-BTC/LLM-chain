@@ -211,6 +211,22 @@ impl Dispatch {
         Ok(Permit::Send(next))
     }
 
+    fn check_reservation(&self, record: Record) -> CliResult {
+        let bound = self.binding.ok_or_else(|| error("missing carrier dispatch authority"))?;
+        let anchor = self.directory.join(format!("{}.started", record.tip));
+        let retained: Option<Sealed> = read(&self.path(record.tip), 4096)?;
+        let expected = Sealed { value: record, checksum: digest(&record)? };
+        if record.outcome != Outcome::Reserved || record.scope != digest(&bound)?
+            || read::<Binding>(&self.directory.join("binding.json"), 4096)? != Some(bound)
+            || read::<Hash64>(&anchor, 4096)? != Some(digest(&(record.scope, record.tip, record.parent))?)
+            || retained != Some(expected)
+        {
+            return Err(error("signed group lost its exact dispatch reservation"));
+        }
+        signing_journal::Journal::resume(&self.directory, bound.packet)?;
+        Ok(())
+    }
+
     fn complete<T>(&self, record: Record, result: &Result<T, CliError>, now: u64) -> CliResult {
         let outcome = match result {
             Ok(_) => Outcome::Acknowledged,
@@ -218,6 +234,7 @@ impl Dispatch {
             Err(e) if matches!(e.code, crate::exit::CONNECTION | crate::exit::PAID_SUBMISSION_UNCONFIRMED) => Outcome::Unconfirmed,
             Err(_) => Outcome::Rejected,
         };
+        self.check_reservation(record)?;
         self.store(Record { outcome, at_ms: record.at_ms.max(now), ..record })
     }
 
@@ -240,7 +257,7 @@ impl Dispatch {
             return Ok(Submission::DispatchWait(None));
         }
         if !review.current(node).await? { return Ok(Submission::DispatchWait(Some(Duration::from_millis(500)))); }
-        let mut attempt = OriginalAttempt::new(self, review, false);
+        let mut attempt = CarrierAttempt::new(self, review, false);
         let result = super::super::submit_connected(node, stage.clone(), true, None, None, Some(&mut attempt)).await;
         attempt.finish(result)
     }
@@ -274,25 +291,32 @@ impl Dispatch {
         let result = if !review.current(node).await? {
             Err(CliError::new(crate::exit::CONNECTION, "claim publication changed after reservation"))
         } else {
-            submit_selected_claim(node, stage, tip, parent).await
+            // Use this very reservation through every RPC handoff. Opening
+            // another attempt here could debit one slot per group member.
+            let mut attempt = CarrierAttempt { journal: self, review, debit: CarrierDebit(Some(record)), signed_winner: false };
+            submit_selected_claim(node, stage, tip, parent, &mut attempt).await
         };
         self.complete(record, &result, now_ms()?)?;
         Ok(Some(result))
     }
 }
 
-// Original delivery can stop on a candidate clock before the first
-// carrier, or after one or more group members. Debit only at the RPC edge.
+// Claim followers carry their existing debit. Original and PANEL can stop
+// before the first wire handoff and reserve only at that boundary.
 #[derive(Default)]
-struct OriginalDebit(Option<Record>);
+struct CarrierDebit(Option<Record>);
 
-impl OriginalDebit {
+impl CarrierDebit {
     fn begin(&mut self, journal: &Dispatch, tip: Hash64, parent: Hash64, now: u64)
         -> Result<Option<Submission>, CliError> {
+        // The in-memory stage and an intact counter do not make a lost
+        // signed packet recoverable. Check the sealed packet on every send.
+        journal.load(None)?.ok_or_else(|| error("signed group lost its retained packet"))?;
         if let Some(record) = self.0 {
             if (record.tip, record.parent) != (tip, parent) {
-                return Err(error("Original group changed its selected parent mid-dispatch"));
+                return Err(error("signed group changed its selected parent mid-dispatch"));
             }
+            journal.check_reservation(record)?;
             return Ok(None);
         }
         match journal.reserve(tip, parent, now)? {
@@ -308,6 +332,7 @@ impl OriginalDebit {
         if partial {
             // A later carrier lost its admissible candidate. Keep the
             // original clock response for the caller's contract review.
+            journal.check_reservation(record)?;
             journal.store(Record { outcome: Outcome::Unconfirmed, at_ms: record.at_ms.max(now), ..record })?;
         } else {
             journal.complete(record, &result, now)?;
@@ -324,16 +349,16 @@ impl OriginalDebit {
     }
 }
 
-pub(in crate::paid_submission) struct OriginalAttempt<'a> {
+pub(in crate::paid_submission) struct CarrierAttempt<'a> {
     journal: &'a Dispatch,
     review: &'a Review,
-    debit: OriginalDebit,
+    debit: CarrierDebit,
     pub(in crate::paid_submission) signed_winner: bool,
 }
 
-impl<'a> OriginalAttempt<'a> {
+impl<'a> CarrierAttempt<'a> {
     pub(in crate::paid_submission) fn new(journal: &'a Dispatch, review: &'a Review, signed_winner: bool) -> Self {
-        Self { journal, review, debit: OriginalDebit::default(), signed_winner }
+        Self { journal, review, debit: CarrierDebit::default(), signed_winner }
     }
 
     pub(in crate::paid_submission) fn started(&self) -> bool {
@@ -347,11 +372,11 @@ impl<'a> OriginalAttempt<'a> {
     pub(in crate::paid_submission) fn before_carrier(&mut self, node: &wallet::NodeView, tip: Hash64, parent: Hash64)
         -> Result<Option<Submission>, CliError> {
         if tip != self.review.tip || !node.client.same_read_session(&self.review.session) {
-            return Err(CliError::new(crate::exit::CONNECTION, "Original review session changed before carrier"));
+            return Err(CliError::new(crate::exit::CONNECTION, "signed group review session changed before carrier"));
         }
         let destination = endpoint(node)?;
         if !self.journal.binding.is_some_and(|bound| bound.endpoint == destination) {
-            return Err(error("Original dispatch destination changed"));
+            return Err(error("signed group dispatch destination changed"));
         }
         self.debit.begin(self.journal, tip, parent, now_ms()?)
     }
@@ -412,7 +437,7 @@ mod tests {
             let tip = stage.pinned_block;
             log.bind_panel(&stage, h(4), fresh).unwrap();
             if fresh {
-                let mut debit = OriginalDebit::default();
+                let mut debit = CarrierDebit::default();
                 assert_eq!(debit.begin(&log, tip, stage.source_parent, 10).unwrap(), None);
                 debit.finish(&log, Ok(Submission::Complete), 20).unwrap();
             }
@@ -432,7 +457,7 @@ mod tests {
         let mut log = Dispatch::open(&path, 90).unwrap();
         log.bind(&packet(&path), h(8), None).unwrap();
         for wait in [Submission::WaitFinalClock, Submission::ReviewPanelClock((17, 23))] {
-            let debit = OriginalDebit::default();
+            let debit = CarrierDebit::default();
             assert!(debit.finish(&log, Ok(wait), 50).is_ok());
             assert!(!log.path(h(5)).exists());
         }
@@ -442,13 +467,44 @@ mod tests {
     }
 
     #[test]
+    fn predebited_claim_members_share_one_reservation_across_an_interrupted_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("claim.json");
+        let mut log = Dispatch::open(&path, 90).unwrap();
+        log.bind(&packet(&path), h(8), None).unwrap();
+        let first = send(&log, h(5), 50);
+        let mut group = CarrierDebit(Some(first));
+        for time in [51, 52] {
+            assert_eq!(group.begin(&log, h(5), h(7), time).unwrap(), None);
+            log.check_reservation(first).unwrap();
+        }
+        assert!(group.begin(&log, h(5), h(8), 53).is_err());
+        let interrupted: CliResult = Err(CliError::new(crate::exit::PAID_SUBMISSION_UNCONFIRMED, "publication changed"));
+        log.complete(first, &interrupted, 54).unwrap();
+        assert!(group.begin(&log, h(5), h(7), 55).is_err());
+        drop(log);
+        let log = Dispatch::open(&path, 120).unwrap();
+        assert_eq!(log.until, 90);
+        assert!(matches!(log.reserve(h(5), h(7), 2053).unwrap(), Permit::Wait(_)));
+        let next = send(&log, h(5), 2054);
+        assert_eq!(next.attempt, 2);
+        // A delayed result must not overwrite the second reservation.
+        assert!(log.complete(first, &Ok(()), 2055).is_err());
+        log.check_reservation(next).unwrap();
+        std::fs::rename(&path, dir.path().join("detached.json")).unwrap();
+        let mut retry = CarrierDebit(Some(next));
+        assert!(retry.begin(&log, h(5), h(7), 2056).is_err());
+        log.check_reservation(next).unwrap();
+    }
+
+    #[test]
     fn original_partial_group_keeps_one_debit_after_clock_change_and_restart() {
         for wait in [Submission::WaitFinalClock, Submission::ReviewPanelClock((17, 23))] {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("original.json");
             let mut log = Dispatch::open(&path, 90).unwrap();
             log.bind(&packet(&path), h(8), None).unwrap();
-            let mut debit = OriginalDebit::default();
+            let mut debit = CarrierDebit::default();
             for now in [50, 51] {
                 assert_eq!(debit.begin(&log, h(5), h(7), now).unwrap(), None);
                 let saved: Sealed = read(&log.path(h(5)), 4096).unwrap().unwrap();
@@ -458,7 +514,7 @@ mod tests {
             debit.finish(&log, Ok(wait), 53).unwrap();
             drop(log);
             let log = Dispatch::open(&path, 90).unwrap();
-            let mut next = OriginalDebit::default();
+            let mut next = CarrierDebit::default();
             assert_eq!(next.begin(&log, h(5), h(7), 2052).unwrap(),
                 Some(Submission::DispatchWait(Some(Duration::from_millis(1)))));
             assert_eq!(next.begin(&log, h(5), h(7), 2053).unwrap(), None);
@@ -477,7 +533,7 @@ mod tests {
         for tip in [h(5), h(6)] {
             for (i, delay) in [Some(2), Some(5), Some(15), None].into_iter().enumerate() {
                 let now = i as u64 * 20_000;
-                let mut debit = OriginalDebit::default();
+                let mut debit = CarrierDebit::default();
                 let gate = debit.begin(&log, tip, h(7), now).unwrap();
                 if tip == h(6) && i != 0 {
                     assert_eq!(gate, Some(Submission::DispatchWait(None)));

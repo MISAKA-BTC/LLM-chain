@@ -19,7 +19,7 @@ mod dispatch;
 mod receipt;
 pub(super) mod original;
 mod watch;
-pub(super) use dispatch::{Dispatch, OriginalAttempt};
+pub(super) use dispatch::{Dispatch, CarrierAttempt};
 pub(super) use watch::Review;
 
 /// Short-freeze profiles retain a direct round-to-close index. Other common
