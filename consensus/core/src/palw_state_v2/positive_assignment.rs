@@ -323,7 +323,7 @@ impl TransitionBuilder<'_> {
         Self::check_assignment_next_journal_extent_v2_at(&self.state, row, head, policy, storage_limit, native_body_bytes)
     }
 
-    fn check_assignment_next_journal_extent_v2_at(
+    pub(super) fn check_assignment_next_journal_extent_v2_at(
         state: &PalwChainStateV2,
         row: &AssignmentRow,
         head: &AssignmentJournalHeadRow,

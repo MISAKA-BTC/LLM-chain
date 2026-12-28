@@ -207,7 +207,6 @@ impl NativeAssignmentRulesV2 {
         let rooted = PositiveRowsV2::new(state).assignment(assignment).map_err(refusal)?;
         let a = &rooted.assignment;
         if assignment != checked.assignment
-            || receipts != [checked.receipt]
             || checked.original != a.admission_material
             || self.original_material() != Some(checked.original)
             || a.status != checked.status
@@ -218,6 +217,12 @@ impl NativeAssignmentRulesV2 {
         {
             return Err(refusal("refund does not match replayed close, current account or original policy"));
         }
+        super::super::positive_assignment_funds::check_partial_receipt_v2(
+            &receipts,
+            checked.receipt,
+            daa,
+            rooted.journal.retention_until_daa,
+        )?;
         TransitionBuilder::check_assignment_next_journal_extent_v2_at(
             state,
             a,

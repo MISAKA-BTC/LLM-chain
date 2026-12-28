@@ -1970,13 +1970,22 @@ fn qualify_checked_worker_payment_v2(
     let receipt = machine.accepted_finish.ok_or_else(|| refuse("missing accepted terminal"))?;
     // A later C payment can advance the journal without changing the
     // accepted terminal. Replay pins both its actual frame and the new tip.
-    if &a != backing.assignment() || &pin != backing.pin() || pin.case != case || receipts != [receipt] {
+    if &a != backing.assignment() || &pin != backing.pin() || pin.case != case {
         return Err(refuse("Assignment settlement requires its current authenticated terminal receipt"));
     }
     let session =
         (bundle.case.status == ClaimStatus::PositivePassed).then(|| machine.certification_session(state, ctx, backing)).transpose()?;
     let policy = &backing.material().assignment_policy;
     let rooted = PositiveRowsV2::new(state).assignment(id).map_err(refuse)?;
+    super::positive_assignment_funds::check_partial_receipt_v2(receipts, receipt, ctx.daa_score, rooted.journal.retention_until_daa)?;
+    TransitionBuilder::check_assignment_next_journal_extent_v2_at(
+        state,
+        &a,
+        &rooted.journal,
+        policy,
+        backing.material().native_assignment_journal_storage_limit_v2(),
+        transaction.payload.len().checked_sub(3).ok_or_else(|| refuse("missing op12 payload"))?,
+    )?;
     let plan = if super::positive_assignment_certification::failed_worker_condition_v2(
         state,
         ctx,
