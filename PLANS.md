@@ -8873,3 +8873,7 @@ Codex②の 083cac286c を祖先に含む本体に、Codex③の実装 cedf798d2
 ## 2026-12-28　統合54　役務通信・市場・提出処理
 
 12df15845a から本体 95eb76a124、Studio 3daf0d6 から 91582c1。[統合記録](docs/maintenance/t13-rfc-implementation.md)と[実証引継ぎ](docs/devnet/t13-market-rewards.md#market-54)を更新。変更したRustは本体13、Studio 2ファイルで構文読込と差分検査を実施。GPT API 4件の集計は ../evidence/integrated-operations54/notes.md。型検査・ビルド・試験実行・公開操作なし。[Codex②の無人採掘と報酬循環](docs/maintenance/t13-codex2-mining-goal.md)の専用ブランチは 854591eeab から分岐。①は通常版の提出処理を担当し、②の変更と最終統合する。
+
+## 2026-12-28　Codex③　clients55　複数署名者の明細と再開時の原本照合
+
+[実装順、再現手順と残件](docs/maintenance/t13-client-mixed.md)。専用ブランチ `codex/t13-complete-clients`。LLMarket実装末尾 `55d481c033`、Studio実装末尾 `7969f5d`、手順書込み `1dff66d`。元の取引位置と署名者別の通番、Falcon署名控えと決議世代、Jobと支払の再照会、有償workerの起動・停止を接続。未確定の途中明細、独立復旧・一般移行の本体状態、認証済み外部履行の接続に残件あり。静的確認まで。検証担当の型検査、ビルド、回帰、全46行の実測と公開再現は未実施。

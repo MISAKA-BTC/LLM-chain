@@ -74,3 +74,7 @@ GPT API は clients50/position 担当 tests、GPT-6.3 Astra high。合成例の�
 ### clients54　選択時点の売り拘束と受理履歴
 
 [通常経路と回帰](t13-client-publication.md)。既存読取RPCの `moe3-position-publication-v1` で `TIP` と `TIP/MODEL/OWNER` を照会。選択先の `openSellAtoms` と親の `committedOpenSellAtoms` を区別する。口座・モデル表示・受理の世代を再確認し、撤回時はV1・V2両方のページ内を照合。履歴不足、世代変更、照会上限、再受理原本未確認では旧明細を使わない。
+
+### clients55　複数の署名者と同じ受取先
+
+[入口、実効量と回帰](t13-client-mixed.md)。署名者別の通番と各bodyの取引位置で、同じ受取先への入金、先行する入金での売り拘束、許可変更を伴う代理移転を再照合する。所有者更新の後に残る許可と対象移転直後の残額を分ける。順序が定まらず結果が変わり得る場合は明細不明。実行判定待ち。
