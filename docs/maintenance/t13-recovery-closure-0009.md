@@ -150,7 +150,7 @@
 | `0009/搬送/残工程` | T13採択・未発効（GC2CRT03） | 前区間の未完・未決・再利用後の流入 | `qf1_split_usage→split_cases::counts→qf1_split_next` | 既予約を一回だけ算入 | 未使用を履行済みとしない | `existing_obligations_cannot_exceed_any_resource_axis` 先約を優先 | `8b22eee25469` 実装残。[§15.4](../rfc/0009-court-and-claim-final.md#t13-gc2-court)の将来の収録・履歴上限の同時判定 |
 | `0009/搬送/保持` | 同上 | 開始receipt・元lease・未決義務 | `fast_public_window→fast_final_payload_release` | bulkと履歴を分離 | 終了時に全削除不可 | `ordinary_undo_redo_preserves_obligation_pins_and_rejects_clock_scope_change` pin保存 | `8b22eee25469` 実装確認 |
 | `0009/搬送/互換` | 同上 | 旧wire、domain、予約・料金 | `split_cases→validate_snapshot` | 旧・最小の期限を区別 | 旧署名に遡及しない | `native_descriptor_codec_is_complete_and_legacy_profile_and_capacity_bytes_are_unchanged` 旧bytes維持 | `8b22eee25469` 実装確認 |
-| `0009/搬送/完了境界` | 同上 | 最大分割・圧縮不能・過大展開・cold/warm・再送・最遅競合 | `packed→split_filing→split_cases→restore::check_delta` | restart・reorg・両IBDで対照 | 待機と実包含を区別 | `maximum_registered_court_profile_replays_paid_branches_and_public_disclosures` 予約・最大展開・分割・支払復元と公開応答のundo/redo | `e9931582cb` 実装確認・同一入力で再送と最終組立も保存済み支払を照合。実データ取得と両IBDは未実行 |
+| `0009/搬送/完了境界` | 同上 | 最大分割・圧縮不能・過大展開・cold/warm・再送・最遅競合 | `packed→split_filing→split_cases→restore::check_delta` | restart・reorg・両IBDで対照 | 待機と実包含を区別 | `maximum_packed_operand_checks_expanded_size_and_incompressible_tails` 過大展開拒否・直接収容不能の判定 | `88f1c741e6` 接続待ち・最大仕事・供給停止・復帰・冷温cache・両IBD・最遅競合を①の単一profileで覆う回帰の接続 |
 | `0009/ADR/経済評価` | T13採択・未発効（GC2CRT03） | 相関席同一集計、実損失とp、最大利益 | `bmr1_supply_totals→評価資料` | 実回収と還流分を区別 | 有限額だけで抑止保証不可 | `one_source_two_roles_and_partial_recovery` 元本共有を反映 | `8b22eee25469` 実装残。[§15.8](../rfc/0009-court-and-claim-final.md#t13-gc2-court)のRFC-0012§12.2に沿う集計と不足時の保留 |
 | `0009/ADR/容量判断` | 公開判定 | 全開始位相、cold、同時最大、直列工程、実履行 | `deadline_calendar::check_periodic_deadlines→reserve_batch_with_stock→edge_booking` | 受理済み未完と後続流入 | 平均・総byteだけでは未達 | `complete_turns_cover_arbitrary_start_and_skipped_daa_scores` 位相とDAA差 | `8b22eee25469` 実装確認・上限検査。実包含と実負荷は未検証 |
 
@@ -158,6 +158,8 @@
 
 
 ## 統合85決定後の担当C差分
+
+統合85時点の `0009/搬送/完了境界` の「接続待ち」を `e9931582cb` で実装確認に更新。同じ `maximum_registered_court_profile_replays_paid_branches_and_public_disclosures` が予約・最大展開・分割・支払復元と公開応答のundo/redoを追う。
 
 冒頭の統合85集計に上記2行の回帰接続を反映した現時点の集計は採択128、実装確認114、実装残14、接続待ち0、仕様決定待ち0。対象外3は別。決定は `27100e304e` のRFC-0009 §15・ADR-0009、対応表は `b59b5c2695`。追加契約は公開未発効。
 
