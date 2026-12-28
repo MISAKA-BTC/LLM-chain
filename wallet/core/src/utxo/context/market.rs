@@ -65,11 +65,12 @@ impl UtxoContext {
             bond_txid,
             bond_index,
         };
-        self.read_market(&format!("position/{model}/{owner}"), genesis, None, Request::Position(request)).await
+        self.read_market(&format!("wallet/position/{model}/{owner}"), genesis, None, Request::Position(request)).await
     }
 
     /// Pin the trusted contract locally. Store nextPaymentCheckpoint
     /// after consuming both comparisons to track historical outputs.
+    /// A handle from remember_moe3_order_update can reopen this history.
     /// For settlement alone, nextCheckpoint is still accepted. Keep the
     /// prior string on null, a superseded read or error. Never send it
     /// to a peer or use it as a spendability decision.
@@ -80,25 +81,14 @@ impl UtxoContext {
         replaced: Option<&str>,
         checkpoint: Option<&str>,
     ) -> Result<String> {
-        let network = self.processor().network_id()?;
-        let request = OrderUpdate::parse(network, contract, order, replaced, checkpoint)?;
-        let scope: Value = serde_json::from_str(contract).map_err(|_| invalid())?;
-        let hash = |name: &str| scope[name].as_str().and_then(|s| s.parse::<Hash>().ok()).ok_or_else(invalid);
-        let genesis = id(scope["genesis"].as_str().ok_or_else(invalid)?)?;
-        self.read_market(
-            &format!("order/{order}"),
-            genesis,
-            Some((hash("consensusParamsId")?, hash("consensusScheduleId")?)),
-            Request::Order(request),
-        )
-        .await
+        receipts::observe_order(self, contract, order, replaced, checkpoint).await
     }
 
     pub async fn observe_moe3_market_capacity(&self, contract: &str, claim: Option<&str>, round: Option<&str>) -> Result<String> {
         let contract = CapacityContract::from_trusted_json(contract, self.processor().network_id()?).map_err(|_| invalid())?;
         let (genesis, params, schedule) = contract.identity();
-        let key = format!("capacity/{}", claim.unwrap_or(""));
         let claim = claim.map(id).transpose()?;
+        let key = CapacityContract::observation_key(claim);
         let round = round
             .map(|s| s.parse::<u64>().ok().filter(|n| n.to_string() == s && claim.is_some()).ok_or_else(invalid))
             .transpose()?;
@@ -113,7 +103,7 @@ impl UtxoContext {
         request: Request,
     ) -> Result<String> {
         let request = std::future::ready(Ok((genesis, profile, request)));
-        self.read_guarded_market(&format!("wallet/{subject}"), self.processor().network_id()?, request).await
+        self.read_guarded_market(subject, self.processor().network_id()?, request).await
     }
 
     async fn read_guarded_market(

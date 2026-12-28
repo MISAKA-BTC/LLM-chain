@@ -42,6 +42,12 @@ pub struct CapacityContract {
 }
 
 impl CapacityContract {
+    /// A new signed round supersedes an older lookup for the same Claim
+    /// across Wallet and direct wRPC reads on the same connection.
+    pub fn observation_key(claim: Option<Hash64>) -> String {
+        claim.map_or_else(|| "capacity".to_owned(), |id| format!("capacity/{id}"))
+    }
+
     pub(super) fn local(params: &Params, profile: TxProfile, activation: u64) -> Self {
         Self {
             network: params.net,
@@ -378,6 +384,13 @@ mod tests {
                     "childIndex":99,"permitIndex":2,"scheduleId":h(12),"templateAnchor":h(13),
                     "clockSlot":"14","scheduleGeneration":"15","scheduleRound":"16","reservation":h(17)}}});
         (rules, q, doc)
+    }
+
+    #[test]
+    fn latest_capacity_read_is_scoped_to_the_claim_without_the_round() {
+        assert_eq!(CapacityContract::observation_key(None), "capacity");
+        assert_eq!(CapacityContract::observation_key(Some(h(1))), format!("capacity/{}", h(1)));
+        assert_ne!(CapacityContract::observation_key(Some(h(1))), CapacityContract::observation_key(Some(h(2))));
     }
 
     #[test]

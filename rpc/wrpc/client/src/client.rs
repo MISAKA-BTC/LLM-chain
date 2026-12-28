@@ -87,7 +87,7 @@ fn superseded_failures_do_not_change_the_current_market_retry_class() {
     let failure = || RpcResult::<()>::Err(RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
         DiagnosticCode::Corrupt, RetryClass::AfterRecovery, "old response".into(),
     ))));
-    for key in ["capacity/claim", "market-action/tx", "payout/request"] {
+    for key in ["capacity/claim", "market-action/tx", "payout/request", "order/tx", "income/claim/recipient"] {
         let first = clock.begin(key).unwrap();
         let err = market_read_result(clock.current(&first), failure(), "superseded").unwrap_err();
         assert_eq!(err.diagnostic().unwrap().code, DiagnosticCode::Corrupt);
@@ -500,7 +500,7 @@ impl KaspaRpcClient {
         round: Option<u64>,
     ) -> RpcResult<serde_json::Value> {
         use kaspa_rpc_core::error::{DiagnosticCode, RetryClass, RpcDiagnostic, RpcError};
-        let key = claim.map_or_else(|| "capacity".to_string(), |id| format!("capacity/{id}"));
+        let key = kaspa_rpc_core::market_capacity::CapacityContract::observation_key(claim);
         let session = self.begin_observation(&key).ok_or_else(|| RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
             DiagnosticCode::RouteIsFull, RetryClass::AfterRecovery, "capacity observation limit reached".into(),
         ))))?;

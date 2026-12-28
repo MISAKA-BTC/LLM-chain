@@ -4,28 +4,33 @@ use super::{Error, NetworkId, Result, directory, disk};
 use std::path::Path;
 
 const LIMIT: usize = 16_384;
+// Only an order comparison may contain the 131 distinct public credits.
+const ORDER_LIMIT: usize = 128 * 1024;
 
-pub(in crate::utxo) async fn market_checkpoint(network: NetworkId, digest: [u8; 32], import: Option<Vec<u8>>) -> Result<Vec<u8>> {
-    let key = format!("market-checkpoint-v1-{network}-{}", faster_hex::hex_string(&digest));
+pub(in crate::utxo) async fn market_checkpoint(
+    network: NetworkId, digest: [u8; 32], import: Option<Vec<u8>>, order: bool,
+) -> Result<Vec<u8>> {
+    let (namespace, limit) = if order { ("order-comparison-v1", ORDER_LIMIT) } else { ("market-checkpoint-v1", LIMIT) };
+    let key = format!("{namespace}-{network}-{}", faster_hex::hex_string(&digest));
     if let Some(bytes) = &import {
-        check(bytes, None)?;
+        check(bytes, None, limit)?;
     }
     #[cfg(target_arch = "wasm32")]
     if !workflow_core::runtime::is_node() {
-        return browser(key, import).await;
+        return browser(key, import, limit).await;
     }
     let path = directory(network)?.with_file_name(key);
-    record(&path, import.as_deref())
+    record(&path, import.as_deref(), limit)
 }
 
-fn check(bytes: &[u8], expected: Option<&[u8]>) -> Result<()> {
-    if bytes.is_empty() || bytes.len() > LIMIT || expected.is_some_and(|raw| raw != bytes) {
+fn check(bytes: &[u8], expected: Option<&[u8]>, limit: usize) -> Result<()> {
+    if bytes.is_empty() || bytes.len() > limit || expected.is_some_and(|raw| raw != bytes) {
         return Err(Error::custom("invalid local market checkpoint"));
     }
     Ok(())
 }
 
-fn record(dir: &Path, import: Option<&[u8]>) -> Result<Vec<u8>> {
+fn record(dir: &Path, import: Option<&[u8]>, limit: usize) -> Result<Vec<u8>> {
     // Reuse private permissions and atomic link publication. Revision 1
     // is the only permitted row. Never recreate a primary from a seal.
     let file = dir.join("1.payment");
@@ -41,7 +46,7 @@ fn record(dir: &Path, import: Option<&[u8]>) -> Result<Vec<u8>> {
         return Err(Error::custom("missing or damaged local market checkpoint"));
     }
     let bytes = disk::read(&file)?;
-    check(&bytes, import)?;
+    check(&bytes, import, limit)?;
     // Only explicit imports may repair a missing second hard link.
     #[cfg(any(unix, target_arch = "wasm32"))]
     if import.is_some() {
@@ -51,7 +56,7 @@ fn record(dir: &Path, import: Option<&[u8]>) -> Result<Vec<u8>> {
 }
 
 #[cfg(target_arch = "wasm32")]
-async fn browser(key: String, import: Option<Vec<u8>>) -> Result<Vec<u8>> {
+async fn browser(key: String, import: Option<Vec<u8>>, limit: usize) -> Result<Vec<u8>> {
     use indexed_db_futures::prelude::*;
     use js_sys::Uint8Array;
     use wasm_bindgen::prelude::*;
@@ -70,11 +75,11 @@ async fn browser(key: String, import: Option<Vec<u8>>) -> Result<Vec<u8>> {
         let bytes = match store.get_owned(&key).map_err(failed)?.await.map_err(failed)? {
             Some(value) => {
                 let array = value.dyn_into::<Uint8Array>().map_err(|_| Error::StaleUtxoObservation)?;
-                if array.length() as usize > LIMIT {
+                if array.length() as usize > limit {
                     return Err(Error::StaleUtxoObservation);
                 }
                 let bytes = array.to_vec();
-                check(&bytes, import.as_deref())?;
+                check(&bytes, import.as_deref(), limit)?;
                 bytes
             }
             None => {
@@ -133,9 +138,9 @@ mod tests {
         }).to_string();
         ProtectedPayment::parse(&raw, network, id)?;
         let dir = std::env::temp_dir().join(format!("market-p2-{}", rand::random::<u128>()));
-        record(&dir, Some(raw.as_bytes()))?;
+        record(&dir, Some(raw.as_bytes()), LIMIT)?;
         drop(raw);
-        let restored = String::from_utf8(record(&dir, None)?).unwrap();
+        let restored = String::from_utf8(record(&dir, None, LIMIT)?).unwrap();
         let pin = ProtectedPayment::parse(&restored, network, id)?;
         assert_eq!(pin.identity(), (policy.genesis, params, schedule));
         assert_eq!(pin.request_id(), id);
@@ -148,18 +153,33 @@ mod tests {
     }
 
     #[test]
+    fn full_order_history_fits_without_relaxing_the_payout_checkpoint_limit() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("order-pin-{}", rand::random::<u128>()));
+        let bytes = vec![1u8; ORDER_LIMIT];
+        assert!(check(&bytes, None, LIMIT).is_err());
+        assert!(check(&vec![1u8; ORDER_LIMIT + 1], None, ORDER_LIMIT).is_err());
+        assert_eq!(record(&dir, Some(&bytes), ORDER_LIMIT)?, bytes);
+        assert_eq!(record(&dir, None, ORDER_LIMIT)?, bytes);
+        assert!(record(&dir, None, LIMIT).is_err());
+        std::fs::remove_file(dir.join("1.payment"))?;
+        std::fs::remove_file(dir.join("1.seal"))?;
+        std::fs::remove_dir(dir)?;
+        Ok(())
+    }
+
+    #[test]
     fn market_import_survives_reopen_and_never_overwrites_or_recreates_a_missing_primary() -> Result<()> {
         let dir = std::env::temp_dir().join(format!("market-pin-{}", rand::random::<u128>()));
-        assert!(record(&dir, None).is_err());
+        assert!(record(&dir, None, LIMIT).is_err());
         assert!(!dir.exists());
         let raw = b"trusted checkpoint";
-        assert_eq!(record(&dir, Some(raw))?, raw);
-        assert_eq!(record(&dir, Some(raw))?, raw);
-        assert!(record(&dir, Some(b"different")).is_err());
-        assert_eq!(record(&dir, None)?, raw);
+        assert_eq!(record(&dir, Some(raw), LIMIT)?, raw);
+        assert_eq!(record(&dir, Some(raw), LIMIT)?, raw);
+        assert!(record(&dir, Some(b"different"), LIMIT).is_err());
+        assert_eq!(record(&dir, None, LIMIT)?, raw);
         std::fs::remove_file(dir.join("1.payment"))?;
-        assert!(record(&dir, None).is_err());
-        assert!(record(&dir, Some(raw)).is_err());
+        assert!(record(&dir, None, LIMIT).is_err());
+        assert!(record(&dir, Some(raw), LIMIT).is_err());
         std::fs::remove_file(dir.join("1.seal"))?;
         std::fs::remove_dir(dir)?;
         Ok(())
