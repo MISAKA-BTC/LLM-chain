@@ -332,6 +332,49 @@ pub fn status(state: &PalwChainStateV2, round: Hash64) -> io::Result<Status> {
     })
 }
 
+/// Read-only policy for the currently selected ROLE round. A configured
+/// generation rule alone cannot open the first round's policy commitment.
+/// Accepted registrations (even withdrawn ones) witness the required policy,
+/// never the live UTXO checks that only a freeze can perform.
+pub fn selected_status(params: &Params, state: &PalwChainStateV2, round: Hash64) -> io::Result<(Option<bool>, Status)> {
+    let daa = state.last_point().ok_or_else(invalid)?.daa_score;
+    let source = RoleSource::selected(state)?.filter(|s| s.round() == round).ok_or_else(invalid)?;
+    let row = status(state, round)?;
+    let origin = state.tb1_common_initial_recovery()?.ok_or_else(invalid)?;
+    let possible = params.palw_tb1_generation.is_some_and(|rule| {
+        rule.candidate_intent && daa >= rule.activation_daa && origin.terms.valid_from_daa >= rule.activation_daa
+    });
+    let opened = if !possible {
+        Some(false)
+    } else {
+        let terms = if let Some(freeze) = state.tb1_common_role_freeze(round)? {
+            if freeze.round != round { return Err(invalid()); }
+            Some(freeze.terms)
+        } else if let Some(h) = state.tb1_common_handover(round)? {
+            let prior = state.tb1_common_role_freeze(h.source_round)?.ok_or_else(invalid)?;
+            if h.assignment != source.plan_id() || h.round() != round || prior.id() != h.assignment || prior.round != h.source_round {
+                return Err(invalid());
+            }
+            h.opening.following_terms(state, h.assignment, &prior.terms)?
+        } else {
+            None
+        };
+        terms.map(|terms| {
+            if terms.policy_root() != source.schedule().freeze_policy { return Err(invalid()); }
+            Ok(Rules::selected(params, state, &source, &terms, daa)?.is_some_and(|r| r.candidate_intent))
+        }).transpose()?
+    };
+    Ok((observed_requirement(opened, row.registered)?, row))
+}
+
+fn observed_requirement(opened: Option<bool>, registered: usize) -> io::Result<Option<bool>> {
+    match (opened, registered) {
+        (Some(false), 1..) => Err(invalid()),
+        (None, 1..) => Ok(Some(true)),
+        _ => Ok(opened),
+    }
+}
+
 pub fn check_quorum(
     params: &Params,
     state: &PalwChainStateV2,
@@ -437,6 +480,15 @@ mod tests {
             keys: [id(4 * n), id(4 * n + 1), id(4 * n + 2), id(4 * n + 3)],
             withdrawn: false,
         }
+    }
+
+    #[test]
+    fn unopened_first_contract_is_not_the_legacy_pool_and_withdrawal_does_not_change_policy() {
+        assert_eq!(observed_requirement(None, 0).unwrap(), None);
+        assert_eq!(observed_requirement(None, 1).unwrap(), Some(true));
+        assert_eq!(observed_requirement(Some(true), 0).unwrap(), Some(true));
+        assert_eq!(observed_requirement(Some(false), 0).unwrap(), Some(false));
+        assert!(observed_requirement(Some(false), 1).is_err());
     }
 
     #[test]

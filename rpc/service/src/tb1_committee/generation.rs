@@ -1,5 +1,5 @@
 use kaspa_consensus_core::{
-    Hash64,
+    Hash64, config::params::Params,
     palw_state_v2::PalwChainStateV2,
     palw_tb1::{rebootstrap::RecoveryPurpose, vss_public::successor_ready::common_round_ref},
 };
@@ -8,7 +8,7 @@ use std::io;
 
 /// A retained initial authorization is never evidence that the first cohort is still serving.
 /// Report only public records at this exact selected point. This view grants no signing authority.
-pub(crate) fn status(state: &PalwChainStateV2, tip: Hash64, daa: u64) -> io::Result<Value> {
+pub(crate) fn status(params: &Params, state: &PalwChainStateV2, tip: Hash64, daa: u64) -> io::Result<Value> {
     let missing = || io::Error::other("incomplete TB1 generation history");
     if state.last_point().is_none_or(|p| p.block != tip || p.daa_score != daa) {
         return Err(missing());
@@ -58,6 +58,16 @@ pub(crate) fn status(state: &PalwChainStateV2, tip: Hash64, daa: u64) -> io::Res
         },
         "signingAuthorized":false, "successor":null,
     });
+    if params.palw_tb1_generation.is_some_and(|rule| rule.candidate_intent && daa >= rule.activation_daa) {
+        let (required, rows) = kaspa_consensus_core::palw_tb1::common_role::intent::selected_status(params, state, round)?;
+        if rows.assigned != selected.is_some() || rows.frozen_candidates != freeze.as_ref().map(|f| f.candidates.len()) {
+            return Err(missing());
+        }
+        status["candidateIntentRequired"] = json!(required);
+        status["candidateIntent"] = json!(rows);
+        status["registrationUntilExclusiveBlue"] = json!(plan.rounds[2].vss_and_freeze_blue[5]);
+        status["registrationUntilExclusiveDaa"] = json!(plan.rounds[2].release_from_daa);
+    }
     let stage = if let Some(result) = selected {
         let frozen = freeze.filter(|f| f.id() == result.freeze).ok_or_else(missing)?;
         let keys = key_count(result.freeze)?;
@@ -113,4 +123,33 @@ pub(crate) fn status(state: &PalwChainStateV2, tip: Hash64, daa: u64) -> io::Res
     };
     status["stage"] = json!(stage);
     Ok(status)
+}
+
+// A generation profile may be installed for a future draw. Never infer
+// enrollment for the current assignment solely from its activation DAA.
+pub(crate) fn policy(common: bool, possible: bool, generation: &Value) -> &'static str {
+    if !common { return "preCommonRoles"; }
+    if !possible { return "allEligibleBondOwners"; }
+    match generation.get("candidateIntentRequired").and_then(Value::as_bool) {
+        Some(true) => "eligibleBondOwnersWithIntent",
+        Some(false) => "allEligibleBondOwners",
+        None => "undetermined",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn committee_policy_distinguishes_history_gaps_from_a_legacy_generation() {
+        let enrolled = json!({"candidateIntentRequired": true});
+        assert_eq!(policy(false, false, &enrolled), "preCommonRoles");
+        assert_eq!(policy(true, false, &Value::Null), "allEligibleBondOwners");
+        assert_eq!(policy(true, true, &enrolled), "eligibleBondOwnersWithIntent");
+        assert_eq!(policy(true, true, &json!({"candidateIntentRequired":false})), "allEligibleBondOwners");
+        for row in [Value::Null, json!({"stage":"HistoryUnavailable"}), json!({"candidateIntentRequired":null})] {
+            assert_eq!(policy(true, true, &row), "undetermined");
+        }
+    }
 }

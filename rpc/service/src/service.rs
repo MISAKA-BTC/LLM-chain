@@ -5420,7 +5420,10 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         }
         if request.view == "tb1-committee" {
             let session = self.consensus_manager.consensus().unguarded_session();
+            let publication = self.require_gc2_checkpoint(&session)?;
             let tip = session.clone().spawn_blocking(|c| c.get_checked_sink_v1()).await?;
+            let epoch = session.clone().spawn_blocking(|api| crate::resident_observation::import_epoch(api)).await
+                .map_err(|e| RpcError::General(e.to_string()))?;
             let header = session.async_get_header(tip).await.map_err(|e| RpcError::General(e.to_string()))?;
             let now_daa = header.daa_score;
             let params = &self.config.params;
@@ -5476,10 +5479,12 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 serde_json::json!({"state": "inactive"})
             };
             let generation = if recovery["profile"] == "commonBondDuties" {
+                let config = self.config.clone();
                 session.clone().spawn_blocking(move |api| {
                     let mut status = None;
                     api.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
-                        status = Some(crate::tb1_committee::generation_status(state, tip, now_daa)?);
+                        if status.is_some() { return Err(std::io::Error::other("repeated TB1 generation view")); }
+                        status = Some(crate::tb1_committee::generation_status(&config.params, state, tip, now_daa)?);
                         Ok(())
                     })?;
                     status.ok_or_else(|| std::io::Error::other("missing TB1 generation view"))
@@ -5491,11 +5496,13 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 "version": 1,
                 "kind": "palwTb1Committee",
                 "commonRolesActivationDaa": params.palw_tb1_common_roles_cut(),
-                "holderSelectionPolicy": if params.palw_tb1_common_roles_active_at(now_daa) {
-                    "allEligibleBondOwners"
-                } else {
-                    "preCommonRoles"
-                },
+                "holderSelectionPolicy": crate::tb1_committee::selection_policy(
+                    params.palw_tb1_common_roles_active_at(now_daa),
+                    params.palw_tb1_generation.is_some_and(|rule| rule.candidate_intent && now_daa >= rule.activation_daa),
+                    &generation,
+                ),
+                "importEpoch": epoch.to_string(),
+                "virtualGeneration": params.isolated_gc2_profile().map(|_| publication.to_string()),
                 "network": params.net.to_string(),
                 "nowDaa": now_daa,
                 "selectedTip": tip.to_string(),
@@ -5527,7 +5534,17 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 "scheduledTb1PlanId": params.palw_full_protocol_v1_fence().map(|_| kaspa_consensus_core::config::params::PALW_T12_PUBLIC_TB1_PLAN_ID_HEX_V1),
                 "scheduledPanelPolicyId": params.palw_full_protocol_v1_fence().map(|_| kaspa_consensus_core::config::params::PALW_T12_PUBLIC_PANEL_POLICY_ID_HEX_V1),
             });
-            return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa, view_json: doc.to_string() });
+            let manager = self.consensus_manager.clone();
+            let view_json = doc.to_string();
+            session.clone().spawn_blocking(move |api| {
+                let after = api.get_checked_sink_v1().map_err(std::io::Error::other)?;
+                let after_epoch = crate::resident_observation::import_epoch(api)?;
+                crate::resident_observation::check_point(tip, after, epoch, after_epoch)?;
+                if !manager.is_current_consensus_v1(api) { return Err(std::io::Error::other("TB1 reader changed")); }
+                Ok(())
+            }).await.map_err(|e| RpcError::General(e.to_string()))?;
+            same_gc2_publication(publication, self.require_gc2_checkpoint(&session)?)?;
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa, view_json });
         }
         if request.view == "pruned-storage" {
             if !request.key.is_empty() {
