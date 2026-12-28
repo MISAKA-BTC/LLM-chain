@@ -4,6 +4,18 @@ use super::*;
 use serde_json::{Value, json};
 
 impl PalwChainStateV2 {
+    // The direct refund key is distinct from sale proceeds and CLOB
+    // improvement. Absence is inconclusive: unpaid rows may still be
+    // deferred, or the selected coinbase prefix may have consumed them.
+    pub(super) fn check_order_refund(&self, order: Hash64, owner: Hash64, expected: u64) -> Result<(), PalwStateV2Error> {
+        if let Some(row) = self.pending_payout(&palw_model_refund_payout_key_v1(&order))
+            && (expected == 0 || row.payload != owner || row.amount != expected)
+        {
+            return Err(DeltaMismatch("queued market refund differs from selected order"));
+        }
+        Ok(())
+    }
+
     pub fn auction_status(&self, id: Option<Hash64>) -> Result<Value, PalwStateV2Error> {
         let route = self.kernel_route.as_ref().ok_or(DeltaMismatch("missing auction state"))?;
         let now = self.batch_elapsed_ms()?.ok_or(DeltaMismatch("auction not active on this branch"))?;
@@ -83,9 +95,14 @@ impl PalwChainStateV2 {
             (Some(raw), None, None) => {
                 let pending = decode(raw)?;
                 let ((model, owner, period, buy), (tick, lots, max_fee, expires), (deadline, registered)) = pending;
-                if period == venue::CONTINUOUS && p.listing.is_some() {
+                if let Some(policy) = p.listing
+                    && (period == venue::CONTINUOUS
+                        || !(policy.low..=policy.high).contains(&tick)
+                        || self.market_phase(model)?.is_none_or(|(selected, ..)| selected != period))
+                {
                     return Err(corrupt());
                 }
+                self.check_order_refund(id, owner, 0)?;
                 let held = limit(pending).reservation(p.rules()).map_err(|_| corrupt())?;
                 // Report the actual origin even when the book no longer pays a creator.
                 let registered = if burn_only_book(route) {
@@ -97,6 +114,9 @@ impl PalwChainStateV2 {
                     registered
                 };
                 let (cash, atoms) = reservations::open_balances(route, p, pending)?;
+                if !buy && p.listing.is_some() {
+                    self.checked_order_wallet(model, owner, Some(atoms))?;
+                }
                 json!({"ownerReservedSompi":cash.to_string(),"ownerReservedModelAtoms":atoms.to_string(),"status":"open","model":model,"owner":owner,"period":period,"buy":buy,"tick":tick,
                     "lots":lots,"maxFeeSompi":max_fee,"expiresMs":expires,"deadlineDaa":deadline,"registered":registered,
                     "orderId":id,"settlement":"provisional","lotAtoms":p.lot_atoms.to_string(),"filledLots":0,
@@ -122,23 +142,37 @@ impl PalwChainStateV2 {
                 let rate = auction_rate(route, model);
                 let unit = rate.fees(100).net;
                 let tick = price / unit;
+                let max_side = matched.checked_add(pool).ok_or_else(corrupt)?;
                 if price % unit != 0
+                    || filled > max_side
+                    || (max_side == 0) != (price == 0)
+                    || max_side.checked_add(matched).is_none_or(|volume| volume > p.max_lots)
+                    || p.listing.is_some_and(|policy| price != 0 && !(u64::from(policy.low)..=u64::from(policy.high)).contains(&tick))
                     || lots == 0
                     || lots > p.max_lots
                     || tick > u64::from(p.max_tick)
-                    || (filled != 0 && price == 0)
                     || (p.listing.is_some() && period >= u64::from(crate::palw_model_market_v1::moe3::auction::listing::ROUNDS))
                     || (!buy && Some(atoms) != u128::from(lots - filled).checked_mul(p.lot_atoms))
                 {
                     return Err(corrupt());
                 }
+                if p.listing.is_some() {
+                    let (selected, ..) = self.market_phase(model)?.ok_or_else(corrupt)?;
+                    // CLOSE stores a zero-based round, while OPEN and
+                    // market_phase use the signed period or CONTINUOUS.
+                    if selected != venue::CONTINUOUS && venue::ROUND_BASE + period >= selected {
+                        return Err(corrupt());
+                    }
+                    if !buy {
+                        self.checked_order_wallet(model, owner, None)?;
+                    }
+                }
+                self.check_order_refund(id, owner, sompi)?;
                 let gross = filled.checked_mul(if buy { tick * 100 } else { price }).ok_or_else(corrupt)?;
                 let fees = rate.fees(gross);
                 // Sellers settle once per owner/round. A per-order floor
                 // can differ from the actual marginal fee by one sompi.
-                let exact = buy
-                    || matched.checked_add(pool) == Some(filled)
-                    || (gross % 20 == 0 && (rate != Creator::LegacyRegistered || gross % 100 == 0));
+                let exact = buy || max_side == filled || (gross % 20 == 0 && (rate != Creator::LegacyRegistered || gross % 100 == 0));
                 let mut result = json!({"status":"closed","owner":owner,"buy":buy,"lots":lots,"filledLots":filled,
                     "model":model,"orderId":id,"remainingLots":0,"unfilledLots":lots-filled,"heldSompi":0,"heldAtoms":"0",
                     "lotAtoms":p.lot_atoms.to_string(),"settlement":"provisional","expiresMs":null,"deadlineDaa":null,
@@ -154,7 +188,12 @@ impl PalwChainStateV2 {
                     let reserve = gross.checked_add(sompi).ok_or_else(corrupt)?;
                     let scale = lots.checked_mul(100).ok_or_else(corrupt)?;
                     let limit = reserve / scale;
-                    if reserve % scale != 0 || limit == 0 || limit > u64::from(p.max_tick) || (filled > 0 && limit < tick) {
+                    if reserve % scale != 0
+                        || limit == 0
+                        || limit > u64::from(p.max_tick)
+                        || (filled > 0 && limit < tick)
+                        || p.listing.is_some_and(|policy| !(u64::from(policy.low)..=u64::from(policy.high)).contains(&limit))
+                    {
                         return Err(corrupt());
                     }
                     result["priceImprovementSompi"] = json!(filled * 100 * limit - gross);

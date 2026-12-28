@@ -371,6 +371,22 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         assert!(broken.checked_auction_order(p, h(51)).is_err());
         assert!(broken.auction_orders(&[h(51), h(52)]).is_err());
     }
+    {
+        let mut broken = b.state.clone();
+        broken.kernel_route.as_mut().unwrap().aux.insert((TABLE, wallet_position(model, s)), borsh::to_vec(&99u128).unwrap());
+        assert!(broken.checked_auction_order(p, h(51)).is_err());
+        let mut broken = b.state.clone();
+        let payout = palw_model_refund_payout_key_v1(&h(52));
+        broken.pending_payouts.insert(payout, PalwPayoutV2 { payload: a, amount: 10_100 });
+        assert!(broken.checked_auction_order(p, h(52)).is_err());
+        assert!(broken.auction_orders(&[h(51), h(52)]).is_err());
+        let mut stale = b.state.clone();
+        let route = stale.kernel_route.as_mut().unwrap();
+        let mut pending: Pending = read(route, OPEN, h(52)).unwrap().unwrap();
+        pending.0.2 -= 1;
+        route.aux.insert((TABLE, index(OPEN, h(52))), borsh::to_vec(&pending).unwrap());
+        assert!(stale.checked_auction_order(p, h(52)).is_err());
+    }
     assert_eq!(seller["deadlineDaa"], 70);
     assert_eq!(seller["expiresMs"], SWITCH_MS + 30_000);
     assert_eq!(seller["maxFeeSompi"], 10000);
@@ -403,6 +419,11 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         assert!(!fork.state.batch_order_owned_by(model, h(51), s, last));
         assert_eq!(fork.state.moe3_next_nonce(model, s).unwrap(), 2);
         assert_eq!(fork.state.pending_payout(&palw_model_refund_payout_key_v1(&h(52))).unwrap().amount, 10_100);
+        // The old cancellation stores no original price, quantity or
+        // owner. Never infer them from the current payout queue.
+        let cancelled = fork.state.checked_auction_order(p, h(52)).unwrap();
+        assert_eq!(cancelled["status"], "cancelled");
+        assert!(cancelled["releasedSompi"].is_null());
         assert_eq!(reservations::balances(&fork.state, model, a).unwrap(), (20_200, 0));
         check_snapshot(db(&fork.state).unwrap(), &BTreeSet::new(), Some(&fork.state.pending_payouts)).unwrap();
     }
@@ -529,7 +550,24 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
     assert_eq!(sale["priceSompi"], 9500);
     assert_eq!(sale["sellerNetSompi"], 9025);
     assert_eq!(sale["feeSompi"], 475);
-    assert_eq!(b.state.checked_auction_order(p, h(52)).unwrap()["priceImprovementSompi"], 100);
+    let purchase = b.state.checked_auction_order(p, h(52)).unwrap();
+    assert_eq!(purchase["priceImprovementSompi"], 100);
+    let queue = palw_model_refund_payout_key_v1(&h(52));
+    assert_eq!(b.state.pending_payout(&queue).unwrap().amount, 100);
+    for (payload, amount) in [(a, 101), (s, 100)] {
+        let mut broken = b.state.clone();
+        broken.pending_payouts.insert(queue, PalwPayoutV2 { payload, amount });
+        assert!(broken.checked_auction_order(p, h(52)).is_err());
+    }
+    {
+        let mut broken = b.state.clone();
+        let route = broken.kernel_route.as_mut().unwrap();
+        let ((receipt, _, _), _): Outcome = read(route, FILL, h(52)).unwrap().unwrap();
+        let mut close: Receipt = read(route, CLOSE, receipt).unwrap().unwrap();
+        close.1.1 = 0;
+        route.aux.insert((TABLE, index(CLOSE, receipt)), borsh::to_vec(&close).unwrap());
+        assert!(broken.checked_auction_order(p, h(52)).is_err());
+    }
     assert_eq!(b.state.moe3_wallet_atoms(model, a), 1);
     // Branch with no other order. Consume the normal scheduled prefix and
     // follow the sole eligible burn through protection and its first slice.
@@ -542,6 +580,7 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         for n in 17..=19 {
             drain_consumed_queues_v2(&mut payment, &ctx(n)).unwrap();
             assert_eq!(payment.state.pending_payouts_iter().count(), 0);
+            assert_eq!(payment.state.checked_auction_order(p, h(52)).unwrap(), purchase);
             advance_selected(&views, &mut payment, &ctx(n), p, 500 + SWITCH_MS + (n - 16) * 120_000).unwrap();
             let ledger = payment.state.mdc_trial().unwrap().unwrap();
             assert_eq!(ledger.credit().0, if n < 18 { 0 } else { 780 });
@@ -559,6 +598,15 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         }
         assert_eq!(payment.state.state_root(), after);
         assert_eq!(payment.state.pending_payouts_iter().count(), 0);
+        assert_eq!(payment.state.checked_auction_order(p, h(52)).unwrap(), purchase);
+        // The payout is consumed. A divisible reserve implying tick 106
+        // still violates the listing ceiling of 105, below max_tick 150.
+        let mut broken = payment.state.clone();
+        let route = broken.kernel_route.as_mut().unwrap();
+        let mut fill: Outcome = read(route, FILL, h(52)).unwrap().unwrap();
+        fill.1.2 = 600;
+        route.aux.insert((TABLE, index(FILL, h(52))), borsh::to_vec(&fill).unwrap());
+        assert!(broken.checked_auction_order(p, h(52)).is_err());
         assert_eq!(payment.state.mdc_trial().unwrap().unwrap().credit().0, 780);
         println!("listing-settlement {}", serde_json::json!(images));
     }
@@ -616,6 +664,10 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         }
         assert_eq!(fork.state.state_root(), after);
         assert_eq!(fork.state.pending_payout(&payout).unwrap().amount, 7000);
+        assert_eq!(fork.state.checked_auction_order(p, expired).unwrap()["releasedSompi"], 7000);
+        let mut wrong = fork.state.clone();
+        wrong.pending_payouts.insert(payout, PalwPayoutV2 { payload: a, amount: 6999 });
+        assert!(wrong.checked_auction_order(p, expired).is_err());
     }
     {
         // A completely different market occupies the last global slot.
@@ -894,6 +946,25 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         assert_eq!(later["heldSompi"], 8000);
         assert_eq!(later["grossSompi"], 43000);
         assert_eq!(later["fills"][2]["block"], later["fills"][0]["block"]);
+        {
+            // The original price improvement was a separate fee leg.
+            // Only the final resting lot belongs to the cancel refund.
+            let mut closing = TransitionBuilder::new(&fork.state, &params, false, false, false, false, &extras);
+            advance_selected(&views, &mut closing, &ctx(18), p, 501 + SWITCH_MS).unwrap();
+            let cancel = order(Side::Cancel { period: CONTINUOUS, target: h(610), nonce: 2 });
+            accept_order(&mut closing, &ctx(18), cancel, a, h(612)).unwrap();
+            let queue = palw_model_refund_payout_key_v1(&h(610));
+            assert_eq!(closing.state.pending_payout(&queue).unwrap().amount, 8000);
+            let closed = closing.state.checked_auction_order(p, h(610)).unwrap();
+            assert_eq!(closed["priceImprovementSompi"], 5000);
+            assert_eq!(closed["releasedSompi"], 13000);
+            for (payload, amount) in [(a, 13000), (s, 8000)] {
+                let mut broken = closing.state.clone();
+                broken.pending_payouts.insert(queue, PalwPayoutV2 { payload, amount });
+                assert!(broken.checked_auction_order(p, h(610)).is_err());
+                assert!(broken.continuous_order_snapshot(p, h(610), u64::MAX).is_err());
+            }
+        }
         assert_eq!(fork.state.state_root(), root);
         // Even matching copies do not explain a gap in the taker's indices.
         change_fill_index(&mut fork.state, h(56), h(610), 2);

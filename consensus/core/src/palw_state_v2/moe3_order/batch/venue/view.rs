@@ -194,7 +194,14 @@ fn amount(n: u64, text: bool) -> Value {
     if text { json!(n.to_string()) } else { json!(n) }
 }
 
-fn continuous_row(r: &Route, p: Profile, key: Hash64, history: History, text: bool) -> ResultV<(Value, Creator, Option<u128>)> {
+fn continuous_row(
+    state: &PalwChainStateV2,
+    p: Profile,
+    key: Hash64,
+    history: History,
+    text: bool,
+) -> ResultV<(Value, Creator, Option<u128>)> {
+    let r = db(state)?;
     let rate = audit::history_terms(r, p, key, history)?;
     let ((model, owner, buy, tick), (lots, filled, gross, cash, atoms), (burn, leg, priority, end)) = history;
     let (item, reserved) = if end == 0 {
@@ -222,6 +229,10 @@ fn continuous_row(r: &Route, p: Profile, key: Hash64, history: History, text: bo
     } else {
         0
     };
+    // finish_release refunds only the unfilled reservation on cancel
+    // or expiry. Earlier improvement and self-prevention use a separate leg.
+    let refund = if buy && matches!(end, 2 | 3) { cash.checked_sub(improvement).ok_or_else(bad)? } else { 0 };
+    state.check_order_refund(key, owner, refund)?;
     let num = |n| amount(n, text);
     let mut result = json!({
         "orderId":key,"model":model,"owner":owner,"buy":buy,"status":order_status(end,filled)?,
@@ -260,7 +271,7 @@ impl PalwChainStateV2 {
         if !matches!(clock.phase(), Phase::Continuous) || history.2.2 > last || history.2.3 != 0 {
             return Err(bad());
         }
-        let (mut bid, _, _) = continuous_row(r, p, key, history, false)?;
+        let (mut bid, _, _) = continuous_row(self, p, key, history, false)?;
         bid["lastPriority"] = json!(last);
         Ok(Some(bid))
     }
@@ -423,7 +434,7 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn order_view(state: &PalwChainS
     let r = db(state)?;
     let Some(history) = selected_history(r, key)? else { return Ok(None) };
     let (_, _, p): Clock = r.aux_row(TABLE, CLOCK).ok_or_else(bad)?;
-    let (mut v, rate, reserved) = continuous_row(r, p, key, history, false)?;
+    let (mut v, rate, reserved) = continuous_row(state, p, key, history, false)?;
     // A queried sell can belong to another signer. Reconcile that owner's
     // whole position on this branch, including sibling orders after release.
     let (model, owner, buy, _) = history.0;
@@ -534,7 +545,12 @@ fn single_fill(r: &Route, p: Profile, order: Hash64, history: History, rate: Cre
 }
 
 impl PalwChainStateV2 {
-    fn checked_order_wallet(&self, model: Hash64, owner: Hash64, reserved: Option<u128>) -> ResultV<u128> {
+    pub(in crate::palw_state_v2::moe3_order::batch) fn checked_order_wallet(
+        &self,
+        model: Hash64,
+        owner: Hash64,
+        reserved: Option<u128>,
+    ) -> ResultV<u128> {
         // Placement already debited the wallet. An outstanding reservation
         // is not a second deduction from the selected wallet balance.
         let wallet: u128 = self.position_value(&wallet_position(model, owner))?;
@@ -571,7 +587,7 @@ impl PalwChainStateV2 {
             }
             return Ok(None);
         };
-        let (mut row, rate, reserved) = continuous_row(r, p, order, history, true)?;
+        let (mut row, rate, reserved) = continuous_row(self, p, order, history, true)?;
         let (model, owner, _, _) = history.0;
         let wallet = self.checked_order_wallet(model, owner, reserved)?;
         let (fill, details) = single_fill(r, p, order, history, rate)?.unwrap_or_default();
