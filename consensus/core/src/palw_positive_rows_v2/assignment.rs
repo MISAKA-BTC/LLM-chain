@@ -49,6 +49,62 @@ fn measure_assignment_journal_v2(
     Ok(extent)
 }
 
+/// Check a projected list against the accepted journal. A joined account
+/// supplies its funding origin, never a local index or a replacement clock.
+/// An unavailable item is distinct from the end of the list.
+fn ordered_history(
+    head: &AssignmentJournalHeadRow,
+    origin: AcceptedOrigin,
+    use_row: Option<AssignmentUseRow>,
+    status: AssignmentStatusV2,
+    max_frames: u64,
+    max_record: u64,
+    total_bytes: u64,
+    mut joins: impl Iterator<Item = Option<AcceptedOrigin>>,
+    mut read: impl FnMut(u64) -> Result<AssignmentJournalFrameRow, PositiveRowErrorV2>,
+) -> Result<(), PositiveRowErrorV2> {
+    use misaka_palw_positive_contract::assignment::journal::AssignmentJournalEventKindV2 as Kind;
+    let wrong = PositiveRowErrorV2::InconsistentLinks;
+    let mut step = AssignmentStatusV2::Open;
+    let mut previous = None;
+    measure_assignment_journal_v2(head, origin, max_frames, max_record, total_bytes, |i| {
+        let frame = read(i)?;
+        let event = frame.header.origin;
+        if previous.is_some_and(|prev| !crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2(prev, event)) {
+            return Err(wrong);
+        }
+        previous = Some(event);
+        match frame.header.kind {
+            Kind::Open if i == 0 => {}
+            Kind::JoinProver if matches!(step, AssignmentStatusV2::Open | AssignmentStatusV2::Consumed { .. }) => {
+                if joins.next() != Some(Some(event)) {
+                    return Err(wrong);
+                }
+            }
+            Kind::BindResult if step == AssignmentStatusV2::Open => {
+                let u = use_row.ok_or(wrong)?;
+                if u.assignment != head.assignment
+                    || u.origin != event
+                    || u.binding.origin != event
+                    || u.binding.digest != frame.header.id()
+                {
+                    return Err(wrong);
+                }
+                step = AssignmentStatusV2::Consumed { case: u.case, result: u.result };
+            }
+            Kind::Cancel if step == AssignmentStatusV2::Open => step = AssignmentStatusV2::Cancelled,
+            Kind::Expire if step == AssignmentStatusV2::Open => step = AssignmentStatusV2::ExpiredUnconsumed,
+            Kind::MetadataReceipt | Kind::Settlement => {}
+            _ => return Err(wrong),
+        }
+        Ok(frame)
+    })?;
+    if status != step || joins.next().is_some() || use_row.is_some() != matches!(step, AssignmentStatusV2::Consumed { .. }) {
+        return Err(wrong);
+    }
+    Ok(())
+}
+
 pub struct PositiveAssignmentRowsV2 {
     pub assignment: AssignmentRow,
     pub funding: AssignmentFundingRow,
@@ -73,6 +129,34 @@ impl PositiveRowsV2<'_> {
                 _ => Err(PositiveRowErrorV2::WrongRowKind),
             }
         })
+    }
+
+    pub(crate) fn check_assignment_projection_v2(
+        &self,
+        rooted: &PositiveAssignmentRowsV2,
+        policy: &misaka_palw_positive_contract::assignment::policy::AssignmentPolicyV2,
+        total_bytes: u64,
+        joins: impl Iterator<Item = Option<AcceptedOrigin>>,
+    ) -> Result<(), PositiveRowErrorV2> {
+        let row = &rooted.assignment;
+        let assignment = row.id();
+        if row.assignment_policy != policy.id() || row.last_event != rooted.journal.origin || rooted.journal.assignment != assignment {
+            return Err(PositiveRowErrorV2::InconsistentLinks);
+        }
+        ordered_history(
+            &rooted.journal,
+            row.origin,
+            rooted.use_row,
+            row.status,
+            u64::from(policy.max_history_frames),
+            policy.max_frame_bytes.checked_add(ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64).ok_or(ContractError::Budget)?,
+            total_bytes,
+            joins,
+            |ordinal| match self.required(NativeRowKey::AssignmentJournalFrame { assignment, ordinal })? {
+                NativeRowBody::AssignmentJournalFrame(frame) => Ok(frame),
+                _ => Err(PositiveRowErrorV2::WrongRowKind),
+            },
+        )
     }
 
     pub fn assignment(&self, id: AssignmentId) -> Result<PositiveAssignmentRowsV2, PositiveRowErrorV2> {
@@ -137,6 +221,66 @@ mod assignment_journal_extent_tests {
             },
             payload: AcceptedMaterial { origin, digest: payload_digest },
         }
+    }
+
+    #[test]
+    fn projected_joins_follow_numeric_frames_including_retired_roles_on_a_clock_plateau() {
+        use AssignmentJournalEventKindV2 as E;
+        let open = frame(0, Digest([0; 64]), E::Open, 10);
+        let first = frame(1, open.header.id(), E::JoinProver, 10);
+        let fee = frame(2, first.header.id(), E::Settlement, 10);
+        let second = frame(3, fee.header.id(), E::JoinProver, 10);
+        let cancel = frame(4, second.header.id(), E::Cancel, 10);
+        let frames = [open, first, fee, second, cancel];
+        let mut head = None;
+        for f in frames {
+            head = Some(f.append_to(head.as_ref(), 100).unwrap());
+        }
+        let head = head.unwrap();
+        let check = |joins: &[Option<AcceptedOrigin>], status| {
+            ordered_history(&head, open.header.origin, None, status, 5, 1024, 5120, joins.iter().copied(), |i| Ok(frames[i as usize]))
+        };
+        let a = Some(first.header.origin);
+        let b = Some(second.header.origin);
+        let closed = AssignmentStatusV2::Cancelled;
+        check(&[a, b], closed).unwrap();
+        for bad in [&[a][..], &[b, a], &[a, a], &[None, b], &[a, b, None], &[a, Some(fee.header.origin)]] {
+            assert!(check(bad, closed).is_err());
+        }
+        assert!(check(&[a, b], AssignmentStatusV2::ExpiredUnconsumed).is_err());
+    }
+
+    #[test]
+    fn bound_case_projection_requires_the_exact_use_frame_across_post_bind_joins() {
+        use AssignmentJournalEventKindV2 as E;
+        let open = frame(0, Digest([0; 64]), E::Open, 10);
+        let bind = frame(1, open.header.id(), E::BindResult, 10);
+        let join = frame(2, bind.header.id(), E::JoinProver, 10);
+        let frames = [open, bind, join];
+        let mut head = None;
+        for f in frames {
+            head = Some(f.append_to(head.as_ref(), 100).unwrap());
+        }
+        let head = head.unwrap();
+        let case = CaseId(Digest([7; 64]));
+        let result = ResultId(Digest([8; 64]));
+        let status = AssignmentStatusV2::Consumed { case, result };
+        let mut u = AssignmentUseRow {
+            assignment: head.assignment,
+            case,
+            result,
+            origin: bind.header.origin,
+            binding: AcceptedMaterial { origin: bind.header.origin, digest: bind.header.id() },
+        };
+        let check = |use_row| {
+            ordered_history(&head, open.header.origin, use_row, status, 3, 1024, 3072, [Some(join.header.origin)].into_iter(), |i| {
+                Ok(frames[i as usize])
+            })
+        };
+        check(Some(u)).unwrap();
+        assert!(check(None).is_err());
+        u.binding.digest = join.header.id();
+        assert!(check(Some(u)).is_err());
     }
 
     #[test]

@@ -324,6 +324,13 @@ impl TransitionBuilder<'_> {
         {
             return Err(bad());
         }
+        rows.check_assignment_projection_v2(
+            &rooted,
+            policy,
+            rules.original_history_storage_limit_v2().ok_or_else(bad)?,
+            prefix.seats.iter().skip(1).map(|s| Some(s.admission.origin)),
+        )
+        .map_err(refused)?;
         let head = *prefix.seats.last().ok_or_else(bad)?;
         let next = next_seat(
             head,

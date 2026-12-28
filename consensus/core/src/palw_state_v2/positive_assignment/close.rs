@@ -90,6 +90,16 @@ impl NativeAssignmentRulesV2 {
         if records.len() != joins as usize + 1 {
             return Err(refusal("pre-Case journal includes an unmatched service, use or prior settlement"));
         }
+        // One frame per prior op13, followed by the accepted Cancel or
+        // Expire. Compare the complete journal with the independent carrier
+        // positions before using the resulting role/account snapshot.
+        rows.check_assignment_projection_v2(
+            &rooted,
+            policy,
+            material.native_assignment_journal_storage_limit_v2(),
+            records.iter().take(joins as usize).map(|r| Some(r.carriage().origin())),
+        )
+        .map_err(refusal)?;
         let mut previous = a.origin;
         let mut tip = None;
         for (index, record) in records.iter().enumerate() {
