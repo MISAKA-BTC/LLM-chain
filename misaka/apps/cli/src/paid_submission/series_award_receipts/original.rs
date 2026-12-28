@@ -5,7 +5,7 @@ use crate::paid_submission::MinerTicketMiss;
 use registration_resume::Outcome;
 
 pub(in crate::paid_submission::miner_series) enum Local {
-    Missing { miss: bool },
+    Missing { miss: Option<MinerTicketMiss> },
     Original { stage: SignedStage, digest: String, source: &'static str },
 }
 
@@ -18,9 +18,9 @@ pub(in crate::paid_submission::miner_series) fn inspect(path: &Path, retained: O
             if let Some(miss) = miss && signing_journal::digest(&miss)? != signing_journal::digest(&record)? {
                 return Err(error("exported ticket miss differs from its retained outcome"));
             }
-            Ok(Local::Missing { miss: true })
+            Ok(Local::Missing { miss: Some(record) })
         }
-        (None, None) => Ok(Local::Missing { miss: miss.is_some() }),
+        (None, None) => Ok(Local::Missing { miss }),
         (_, _) if miss.is_some() => Err(error("both a paid Original and a ticket miss exist")),
         (Some(Outcome::Original(stage)), None) => {
             // Same serialization as registration_resume::restore_outcome.
@@ -80,7 +80,7 @@ mod tests {
         let lost = |value| MinerTicketMiss {
             genesis:h(1),registration_tx:h(2),close:h(3),certificate:h(4),slot:5,ticket:[value;32],
         };
-        assert!(matches!(inspect(&path,Some(Outcome::Miss(lost(6)))).unwrap(), Local::Missing { miss:true }));
+        assert!(matches!(inspect(&path,Some(Outcome::Miss(lost(6)))).unwrap(), Local::Missing { miss:Some(_) }));
         assert!(!miss.exists());
         std::fs::write(&miss,serde_json::to_vec(&lost(6)).unwrap()).unwrap();
         assert!(inspect(&path,Some(Outcome::Original(stage(3)))).is_err());

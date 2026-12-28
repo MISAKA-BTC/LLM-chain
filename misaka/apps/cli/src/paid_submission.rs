@@ -2832,10 +2832,8 @@ async fn follow_registration_stage(ctx: &Ctx, stage: SignedStage, registration: 
         let window_closed = !selected && header.blue_score.saturating_add(1) >= rounds.panel().close_blue_score;
         let local_attempt = registration_resume::CertifiedAttempt::recorded(registration, stage.genesis, signed_hash, slot)?;
         let slot_attempt = registration_resume::CertifiedAttempt::recorded(registration, stage.genesis, slot_id, slot)?;
-        if let Some(attempt) = waiting_attempt.as_ref()
-            && (local_attempt.as_ref() != Some(attempt) || slot_attempt.is_none())
-        {
-            return Err(error("paused mining attempt lost its certified binding"));
+        if let Some(attempt) = waiting_attempt.as_ref() {
+            registration_resume::check_paused(attempt, slot_id, local_attempt.as_ref(), slot_attempt.as_ref())?;
         }
         let recorded = slot_attempt.as_ref().or(local_attempt.as_ref());
         let mut indexed = None;
@@ -3019,6 +3017,7 @@ async fn follow_registration_stage(ctx: &Ctx, stage: SignedStage, registration: 
                     continue 'selected;
                 }
                 Err(e) if e.is::<misaka_cli::paid_hex64::ModelFetchPending>() => {
+                    waiting_attempt = Some(binding);
                     eprintln!("{e}");
                     if registration_resume::idle(&node, turn.as_deref_mut(), 1000).await { return Ok(()); }
                     last_tip = None;

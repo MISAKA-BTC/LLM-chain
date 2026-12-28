@@ -91,16 +91,22 @@ fn same_record(expected: &fs::Metadata, actual: &fs::Metadata) -> bool {
 pub(super) fn sealed_job(
     directory: &Path, genesis: Hash64, assignment: Option<Hash64>, miner: &Path, inputs: &super::MinerInputs, shared: bool,
 ) -> Result<bool, CliError> {
+    Ok(sealed_registration(directory, genesis, assignment, miner, inputs, shared)?.is_some())
+}
+
+pub(super) fn sealed_registration(
+    directory: &Path, genesis: Hash64, assignment: Option<Hash64>, miner: &Path, inputs: &super::MinerInputs, shared: bool,
+) -> Result<Option<SignedStage>, CliError> {
     let output = directory.join("registration.json");
     let Some(assignment) = assignment else {
         check_new_miner_output(&output)?;
-        return Ok(false);
+        return Ok(None);
     };
     let journal = journal_path(&output, genesis, assignment, miner, &inputs.registration_bytes,
         &inputs.miner_bytes, inputs.signer_bytes.as_deref(), shared)?;
-    let Some(record) = inspect(&journal, &output)? else { return Ok(false) };
+    let Some(record) = inspect(&journal, &output)? else { return Ok(None) };
     if record.stage.genesis != genesis { return Err(error("sealed job belongs to another network")); }
-    Ok(true)
+    Ok(Some(record.stage))
 }
 
 pub(super) fn restore(journal: &Path, output: &Path) -> Result<Option<SignedStage>, CliError> {
@@ -184,6 +190,28 @@ pub(super) fn outcome_path(registration: &Path, genesis: Hash64, slot_id: Hash64
 pub(super) enum Outcome {
     Original(SignedStage),
     Miss(super::MinerTicketMiss),
+}
+
+pub(super) fn check_paused(expected: &CertifiedAttempt, slot_id: Hash64, local: Option<&CertifiedAttempt>,
+    slot: Option<&CertifiedAttempt>) -> CliResult {
+    if slot_id == expected.registration_tx || local != Some(expected)
+        || slot != Some(&CertifiedAttempt { registration_tx: slot_id, ..*expected }) {
+        return Err(error("paused mining attempt lost its certified binding"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn paused_model_fetch_keeps_both_guards_bound_to_the_same_certificate() {
+    let h = Hash64::from_u64_word;
+    let a = CertifiedAttempt { genesis:h(1), registration_tx:h(2), slot:3, close:h(4), certificate:h(5) };
+    let s = CertifiedAttempt { registration_tx:h(6), ..a };
+    check_paused(&a,h(6),Some(&a),Some(&s)).unwrap();
+    assert!(check_paused(&a,h(6),Some(&a),None).is_err());
+    assert!(check_paused(&a,h(6),None,Some(&s)).is_err());
+    assert!(check_paused(&a,h(6),Some(&a),Some(&CertifiedAttempt { certificate:h(7), ..s })).is_err());
+    assert!(check_paused(&a,h(6),Some(&a),Some(&CertifiedAttempt { close:h(7), ..s })).is_err());
 }
 
 impl CertifiedAttempt {
