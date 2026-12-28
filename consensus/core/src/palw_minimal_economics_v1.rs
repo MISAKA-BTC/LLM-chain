@@ -173,7 +173,7 @@ impl FrozenJobEconomicsV1 {
         if self.reserved_reward != job_reward(self.r_base, self.w_job_max, self.w_ref)? {
             return Err("Job maximum reward differs from its exact pre-EXEC reservation");
         }
-        Ok(())
+        Ok(target)
     }
     pub fn check_policy(&self, policy: &MinimalEconomicsPolicyV1) -> Result<(), &'static str> {
         self.validate()?;
@@ -181,7 +181,7 @@ impl FrozenJobEconomicsV1 {
         if self.meter != policy.meter || self.work_unit != policy.work_unit || self.target_cap != policy.target_cap || self.r_base != policy.base_reward_sompi {
             return Err("Job economics differs from the adopted common policy");
         }
-        Ok(target)
+        Ok(())
     }
     pub fn id(&self) -> Hash64 { digest(b"MISAKA/MinimalGC2/frozen-job-economics/v1", self) }
     pub fn target33(&self) -> [u8; 33] {

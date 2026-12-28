@@ -7382,6 +7382,7 @@ impl Params {
         if paid_mainnet && !keep_public_fences {
             return Err("Mainnet paid activation cannot change the native base parameters".into());
         }
+        let uses_genesis_contract = self.uses_genesis_contract();
         let mut configured = Self {
             dns_seeders: self.dns_seeders,
             net: self.net,
@@ -7563,7 +7564,7 @@ impl Params {
             palw_tb1_common_capacity: self.palw_tb1_common_capacity,
             palw_common_role_release_v2: None,
             palw_tb1_common_roles_v1: overrides.palw_common_duty.map(|p| ForkActivation::new(p.recovery_daa)).or(self.palw_tb1_common_roles_v1),
-            palw_t12_initial_recovery_v1: if self.uses_genesis_contract() {
+            palw_t12_initial_recovery_v1: if uses_genesis_contract {
                 self.palw_t12_initial_recovery_v1
             } else {
                 overrides.palw_common_duty.map(|p| ForkActivation::new(p.recovery_daa)).or(self.palw_t12_initial_recovery_v1)
