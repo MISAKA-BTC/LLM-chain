@@ -7052,7 +7052,7 @@ impl ConsensusApi for Consensus {
         } else { None };
         let (secure, confirmed) = row.as_ref().map(|r| gc2_reportable_heads(fault, r.secure_head, r.confirmed_head()))
             .unwrap_or_default();
-        let result=serde_json::json!({
+        let mut result=serde_json::json!({
             "retention":{
                 "servingUtxoAt":position,"servingSnapshotMissing":missing,
                 "servingPending":waiting || position!=Some(point) || missing,
@@ -7091,6 +7091,14 @@ impl ConsensusApi for Consensus {
                 "secureHead":secure,"confirmedHead":confirmed,"certifiedIndex":r.certified_index,
                 "palw":r.parent_palw_commitment,"utxo":r.parent_utxo_commitment,"evm":r.parent_evm_commitment}))
         });
+        if let Some((held, status)) = crate::model::stores::gc2_bootstrap::trust::distribution(&self.config.params)? {
+            result["trustAnchor"] = status;
+            if held && result["publication"].is_object() {
+                // Keep the observed heads as evidence only.
+                result["publication"]["secureHead"] = serde_json::Value::Null;
+                result["publication"]["confirmedHead"] = serde_json::Value::Null;
+            }
+        }
         let (after, after_stable, after_synced) = self.gc2_import_observation_v1()?;
         gc2_sync_observation_guard_v1(version, self.lkg_virtual_state.load_versioned().0, || {
             Ok((session.epoch,session.active,session.utxos_started,session.utxos_imported,stable,synced)

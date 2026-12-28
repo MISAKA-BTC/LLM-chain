@@ -821,11 +821,20 @@ impl Exchange {
         epoch: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch, seat: usize, key: &ml_dsa_87::MLDSA87KeyPair,
     ) -> io::Result<Option<handover_votes::Ballot>> {
         use kaspa_consensus_core::palw_tb1::common_role::handover::authorization::DOMAIN;
+        // The inline ballot and the extracted local_vote both use the
+        // same leaf gate. Keep the inline ballot's spelling local here.
+        mod ml_dsa_87 {
+            #[allow(unused_imports)]
+            pub(super) use kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf as sign;
+        }
         let first = initial_handover_opening(&self.root, epoch.epoch_number)?;
         let Some((statement, opening)) = native.palw_tb1_handover_ballot(
             tip, epoch.assignment, seat, first.as_ref().map(|bytes| bytes.as_slice()),
         )? else { return Ok(None) };
-        let current = || Self::ballot_current(native, tip, import_epoch, generation, statement.deadline_exclusive_daa);
+        let current = || {
+            kaspa_consensus::model::stores::gc2_bootstrap::trust::require_local_issuer()?;
+            Self::ballot_current(native, tip, import_epoch, generation, statement.deadline_exclusive_daa)
+        };
         use kaspa_consensus_core::palw_tb1::common_role::handover::authorization::VOTE_BYTES;
         use misaka_palw_remote::tb1_exposure::successor_dealer::common::release::successor_vote_intent;
         let directory = handover_votes::directory(&self.root, &statement)?;
@@ -839,7 +848,7 @@ impl Exchange {
         } else {
             current()?;
             let sig = timing::timed("handover_vote_sign_us", ||
-                crate::gc2_bootstrap::sign_leaf(&key.signing_key, &statement.message(), DOMAIN, [0; 32]))
+                ml_dsa_87::sign(&key.signing_key, &statement.message(), DOMAIN, [0; 32]))
                 .map_err(|_| io::Error::other("TB1 handover signing failed"))?;
             let mut vote = vec![seat as u8];
             vote.extend_from_slice(sig.as_slice());

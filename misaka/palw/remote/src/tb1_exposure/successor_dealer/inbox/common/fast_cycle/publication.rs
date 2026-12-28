@@ -64,7 +64,7 @@ impl DealerCustody<'_> {
         view::current(native, snapshot.tip, snapshot.import_epoch)?;
         signed_original::begin(&self.directory,name,message)?;
         let sig =
-            ml_dsa_87::sign(&key.signing_key, message, domain, [0; 32]).map_err(|_| invalid("cycle ML-DSA-87 signing failed"))?;
+            kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf(&key.signing_key, message, domain, [0; 32]).map_err(|_| invalid("cycle ML-DSA-87 signing failed"))?;
         let packet = [message, sig.as_slice()].concat();
         ml_dsa_87::portable::verify(&key.verification_key, message, domain, &sig)
             .map_err(|_|invalid("invalid newly signed cycle packet"))?;

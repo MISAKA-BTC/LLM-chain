@@ -87,7 +87,7 @@ impl DealerCustody<'_> {
                     retain_once(&self.directory, &format!("{name}.reserved"), message)?;
                     current(native, tip, epoch)?;
                     signed_original::begin(&self.directory,&name,message)?;
-                    let signature = ml_dsa_87::sign(&key.signing_key, message, VSS_PUBLIC_CONTEXT, [0; 32])
+                    let signature = kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf(&key.signing_key, message, VSS_PUBLIC_CONTEXT, [0; 32])
                         .map_err(|_| invalid("GC2 VSS public signing failed"))?;
                     let mut packet = Vec::with_capacity(expected);
                     packet.extend_from_slice(message);
@@ -269,7 +269,7 @@ fn retained_freeze_vote(
         signed_original::prepare(directory,&name,&bytes,prior.is_some())?;
         retain_once(directory, &format!("{name}.reserved"), &bytes)?;
         signed_original::begin(directory,&name,&bytes)?;
-        let signature = ml_dsa_87::sign(&key.signing_key, message.as_byte_slice(), FREEZE_CONSENT_DOMAIN, [0; 32])
+        let signature = kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf(&key.signing_key, message.as_byte_slice(), FREEZE_CONSENT_DOMAIN, [0; 32])
             .map_err(|_| invalid("GC2 freeze consent signing failed"))?;
         let mut raw = [0; 4628];
         raw[0] = seat as u8;

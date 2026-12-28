@@ -151,7 +151,7 @@ pub(super) fn sign(w:&ProducerWorkV1,n:&Numerical,binding:kaspa_consensus_core::
         quote:r.quote.ok_or_else(||invalid("original quote missing"))?};
     let reference=Moe2AwardReference::for_slot(n.claim,attempt,&slot);
     let cycle=r.fast_final.ok_or_else(||invalid("minimal Original lost original FastFinal terms"))?;
-    let sign=|key:usize,message:&[u8],domain:&[u8]|ml_dsa_87::sign(&keys[key].signing_key,message,domain,[0;32])
+    let sign=|key:usize,message:&[u8],domain:&[u8]|kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf(&keys[key].signing_key,message,domain,[0;32])
         .map_err(|_|invalid("Original purpose signature failed"));
     let msg=binding.message().map_err(|e|invalid(format!("{e:?}")))?;
     let opening=JobTokenOpening::from_tokens(prompt).map_err(invalid)?;

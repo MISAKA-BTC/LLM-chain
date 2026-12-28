@@ -153,7 +153,7 @@ fn sign_fow1_attestation(
     let bytes = misaka_palw_kernel::route::KernelRouteObjectV1::AttestEligibilityExamV1 { attestation }.encode();
     let message = palw_kernel_route_message_v1(network, &signer, &bytes);
     let signature =
-        ml_dsa_87::sign(&key.signing_key, message.as_byte_slice(), PALW_KERNEL_ROUTE_OBJECT_MLDSA87_CONTEXT_V1, randomness)
+        kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf(&key.signing_key, message.as_byte_slice(), PALW_KERNEL_ROUTE_OBJECT_MLDSA87_CONTEXT_V1, randomness)
             .map_err(|_| invalid("FOW1 verifier signature failed"))?;
     Ok(PalwConsensusObjectV2::KernelRouteV1 { bytes, signer, signature: signature.as_slice().to_vec() })
 }

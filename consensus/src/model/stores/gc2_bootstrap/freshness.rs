@@ -66,12 +66,18 @@ impl Adoption {
         Ok((Instant::now(), now_ms()?))
     }
 
-    pub(super) fn bind(&self, origin_ms: u64, (started, initial_ms): (Instant, u64)) -> io::Result<Arc<Window>> {
+    pub(super) fn bind(&self, origin_ms: u64, started: (Instant, u64)) -> io::Result<Arc<Window>> {
+        self.window(origin_ms, started, false)
+    }
+
+    // Kept held for the lifetime of this process. Only a physically
+    // rechecked VERIFIED owner can reopen, never an import or an upgrade.
+    pub(super) fn window(&self, origin_ms: u64, (started, initial_ms): (Instant, u64), held: bool) -> io::Result<Arc<Window>> {
         let exclusive_ms = origin_ms.checked_add(self.maximum_age_ms)
             .filter(|&end| origin_ms != 0 && end < u64::MAX)
             .ok_or_else(|| invalid("invalid GC2 checkpoint timestamp or maximum age"))?;
-        let window = Arc::new(Window { started, initial_ms, origin_ms, exclusive_ms, held: AtomicBool::new(false) });
-        window.ready()?;
+        let window = Arc::new(Window { started, initial_ms, origin_ms, exclusive_ms, held: AtomicBool::new(held) });
+        if !held { window.ready()?; }
         Ok(window)
     }
 }
@@ -125,6 +131,11 @@ mod tests {
         assert!(policy.bind(now-60000,(start,now)).is_err());
         assert!(policy.bind(now+1,(start,now)).is_err());
         assert!(policy.bind(u64::MAX,(start,now)).is_err());
+        let stopped=policy.window(now-60000,(start,now),true).unwrap();
+        assert_eq!(stopped.bounds(), (now-60000, now));
+        assert!(stopped.ready().is_err());
+        assert!(policy.window(now-100,(start,now),true).unwrap().ready().is_err());
+        assert!(policy.window(u64::MAX,(start,now),true).is_err());
         let adopted=policy.bind(now-100,(start,now)).unwrap();
         assert_eq!(adopted.bounds(),(now-100,now+59900));
         adopted.held.store(true,Ordering::Release);

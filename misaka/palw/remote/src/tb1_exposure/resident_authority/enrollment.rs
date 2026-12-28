@@ -132,7 +132,7 @@ impl Mandate {
         }
         let public = key.verification_key.as_slice();
         let message = self.message(role, public.try_into().map_err(bad)?)?;
-        let sig = ml_dsa_87::sign(&key.signing_key, &message, DOMAIN, [0; 32]).map_err(|_| bad("enrollment approval failed"))?;
+        let sig = kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf(&key.signing_key, &message, DOMAIN, [0; 32]).map_err(|_| bad("enrollment approval failed"))?;
         Ok([public, sig.as_slice()].concat())
     }
 

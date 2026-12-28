@@ -597,7 +597,7 @@ impl AsyncService for HolderService {
                 let collect_material = lane.idle();
                 let (bootstrap_delay, fees_open, material_tasks, transfer_work, delivery) = lane.drive(session
                     .spawn_blocking(move |api| {
-                        let head = (!api.is_consensus_in_transitional_ibd_state())
+                        let head = (crate::gc2_bootstrap::require_local_issuer().is_ok() && !api.is_consensus_in_transitional_ibd_state())
                             .then(|| api.get_header(api.get_sink()).ok()).flatten();
                         let Some(head) = head else {
                             if let Worker::Successor(exchange) = &mut holder.lock().unwrap().worker {
@@ -903,6 +903,7 @@ impl HolderService {
             .await?;
         let Some((tip, epoch, generation, pair)) = prepared else { return Ok(()) };
         // The flow checks selected tip/import again after the durable send reservation.
+        crate::gc2_bootstrap::require_local_issuer()?;
         self.flow.submit_qf1_material_pair_in_view(&session, tip, epoch, generation, pair).await
     }
 
@@ -1090,6 +1091,7 @@ impl HolderService {
                             let Some(snapshot) = notice else { return };
                             Some(self.relay_guard(tx.clone(), snapshot))
                         } else { None };
+                        if crate::gc2_bootstrap::require_local_issuer().is_err() { return; }
                         let submit = async {
                             if let Some(guard) = guard {
                                 self.flow.submit_rpc_transaction_guarded(
@@ -1221,6 +1223,7 @@ impl HolderService {
             }) {
                 continue;
             }
+            if crate::gc2_bootstrap::require_local_issuer().is_err() { return; }
             let id = tx.id();
             match tokio::time::timeout(
                 Duration::from_secs(2),

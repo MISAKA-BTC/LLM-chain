@@ -6475,6 +6475,7 @@ impl PalwPanelService {
         if self.shutdown.listener.is_triggered() {
             return Err("panel shutdown requested".into());
         }
+        crate::gc2_bootstrap::require_local_issuer().map_err(|e| e.to_string())?;
         let replaced = match (opening.as_ref(), guard) {
             (None, None) => {
                 return self.flow_context.submit_rpc_transaction(session, tx, Orphan::Forbidden).await.map_err(|e| e.to_string());
@@ -9131,6 +9132,10 @@ impl PalwPanelService {
             let txid = tx.id();
             if let Err(why) = lease.check(self.consensus_config.params.genesis.hash, &tx.inputs) {
                 complain(why);
+                continue;
+            }
+            if let Err(why) = crate::gc2_bootstrap::require_local_issuer() {
+                complain(why.to_string());
                 continue;
             }
             let submitted = self.flow_context.submit_rpc_transaction(&session, tx, Orphan::Forbidden).await;

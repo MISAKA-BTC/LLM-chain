@@ -30,7 +30,8 @@ impl Notice {
     }
 
     pub(super) fn current(&self, api: &dyn ConsensusApi) -> bool {
-        api.palw_producer_read_generation_v1() == Some(self.generation)
+        crate::gc2_bootstrap::require_local_issuer().is_ok()
+            && api.palw_producer_read_generation_v1() == Some(self.generation)
             && !api.is_consensus_in_transitional_ibd_state()
             && api.get_sink() == self.tip
             && api.pruning_import_status().is_ok_and(|(s, stable)| {

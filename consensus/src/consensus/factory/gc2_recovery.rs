@@ -380,6 +380,8 @@ impl Factory {
         };
         generation.check_config(params, profile)?;
         generation.check_destination(&self.db_root_dir)?;
+        let held_reader = trust::held_reader(params, &meta.props)?;
+        if !held_reader { freshness::ready(params, true)?; }
         if self.config.is_archival || self.wal_dir.is_some() {
             return Err(io::Error::other("GC2 portable import requires pruning and generation-local WAL"));
         }
@@ -406,12 +408,12 @@ impl Factory {
                 && !meta.props.contains_key(DISCARD)
                 && !meta.props.contains_key(CHECKING)
                 && token.starts_with(&mark(key, &generation.pin))
-                && trust::held_reader(params, &meta.props)?
+                && held_reader
             {
                 return Ok(None);
             }
         }
-        freshness::ready(params, true)?;
+        if held_reader { return Err(invalid("a stopped bootstrap can reopen only its unchanged verified owner")); }
         // A power loss after VERIFIED but before retirement may outlive
         // the old adoption. Require a fresh independent adoption above, but
         // do not require *starting* the node under the expired one first.

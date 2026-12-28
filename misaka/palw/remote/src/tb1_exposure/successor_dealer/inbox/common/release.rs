@@ -117,7 +117,7 @@ pub fn sign_schedule_release(
             let raw = row.strip_prefix(packet.as_slice()).ok_or_else(|| invalid("different SCHEDULE release statement"))?;
             ml_dsa_87::MLDSA87Signature::new(raw.try_into().map_err(|_| invalid("invalid SCHEDULE release extent"))?)
         }
-        None if fresh => ml_dsa_87::sign(&key.signing_key, &packet, signatures::RELEASE_CONTEXT, [0; 32])
+        None if fresh => kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf(&key.signing_key, &packet, signatures::RELEASE_CONTEXT, [0; 32])
             .map_err(|_| invalid("SCHEDULE release signing failed"))?,
         None => return Err(invalid("SigningStateUncertain: missing signed SCHEDULE release")),
     };
@@ -549,7 +549,7 @@ impl CommonRoleJournals {
             // reserve_and_sign_with has rechecked the original exposure,
             // branch and message before invoking this closure on a retry.
             if let Some(signature) = retained { return Ok(signature); }
-            let signature = ml_dsa_87::sign(&key.signing_key, message, signatures::COMMON_RELEASE_CONTEXT, [0; 32])
+            let signature = kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf(&key.signing_key, message, signatures::COMMON_RELEASE_CONTEXT, [0; 32])
                 .map_err(|_| invalid("common release signing failed"))?;
             ml_dsa_87::verify(&key.verification_key, message, signatures::COMMON_RELEASE_CONTEXT, &signature)
                 .map_err(|_| invalid("common release signature verification failed"))?;

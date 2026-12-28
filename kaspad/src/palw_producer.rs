@@ -2462,7 +2462,8 @@ impl PalwProducerService {
             let still_current = session.with_consensus_api_v1(|observed| {
                 active.with_consensus_api_v1(|current| std::ptr::eq(observed, current) && current.get_sink() == receipt.parent)
             });
-            if !still_current || !self.flow_context.is_consensus_participation_allowed() {
+            if !still_current || !self.flow_context.is_consensus_participation_allowed()
+                || crate::gc2_bootstrap::require_local_issuer().is_err() {
                 return true;
             }
             if let Some(Err(err)) =
@@ -2482,6 +2483,7 @@ impl PalwProducerService {
         pending: &mut Option<PendingReceiptBlock>,
     ) -> Result<(), String> {
         let hash = block.hash();
+        crate::gc2_bootstrap::require_local_issuer().map_err(|e| e.to_string())?;
         *pending = Some(PendingReceiptBlock { parent, block: block.clone(), last_submission: std::time::Instant::now() });
         palw_until_exit_v1(&self.shutdown.listener, self.flow_context.submit_rpc_block(session, block))
             .await
@@ -3939,6 +3941,7 @@ impl PalwProducerService {
                     template_at.elapsed().as_secs()
                 );
             }
+            crate::gc2_bootstrap::require_local_issuer().map_err(|e| e.to_string())?;
             observe_source("submitting", Some(nonce_bucket), Some(hash), Some(pre_pow));
             palw_until_exit_v1(&self.shutdown.listener, self.flow_context.submit_rpc_block(session, block))
                 .await

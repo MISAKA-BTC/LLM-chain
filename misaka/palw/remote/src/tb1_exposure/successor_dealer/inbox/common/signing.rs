@@ -66,7 +66,7 @@ impl<'a> Group<'a> {
         custody: impl FnOnce(bool) -> io::Result<()>,
     ) -> io::Result<()> {
         self.publish_with(dir, &key.verification_key, current, custody, |message| {
-            ml_dsa_87::sign(&key.signing_key, message, self.domain, [0; 32]).map_err(|_| invalid("common VSS signing failed"))
+            kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf(&key.signing_key, message, self.domain, [0; 32]).map_err(|_| invalid("common VSS signing failed"))
         })
     }
 

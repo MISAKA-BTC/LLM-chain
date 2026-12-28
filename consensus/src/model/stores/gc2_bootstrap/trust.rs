@@ -52,6 +52,7 @@ struct Clock {
     last_check: Option<Instant>,
     authenticated: Option<u64>,
     distribution_ok: bool,
+    candidate: Option<Hash64>,
 }
 
 #[derive(Debug)]
@@ -93,7 +94,13 @@ pub(super) fn check_input(
         operator: input.operator_digest,
         source: input.manifest.clone(),
         evidence,
-        clock: Mutex::new(Clock { high_water: now, last_check: Some(Instant::now()), authenticated: None, distribution_ok: true }),
+        clock: Mutex::new(Clock {
+            high_water: now,
+            last_check: Some(Instant::now()),
+            authenticated: None,
+            distribution_ok: true,
+            candidate: None,
+        }),
         held: AtomicBool::new(false),
         published: AtomicBool::new(false),
         writers: RwLock::new(()),
@@ -107,6 +114,10 @@ pub(super) fn check_input(
 }
 
 impl Guard {
+    pub(super) fn is_held(&self) -> bool {
+        self.held.load(Ordering::Acquire)
+    }
+
     fn healthy(&self, initial: bool) -> io::Result<bool> {
         let mut found = false;
         for entry in fs::read_dir(&self.evidence)? {
@@ -204,12 +215,21 @@ impl Guard {
         if clock.last_check.is_none_or(|last| last.elapsed() >= Duration::from_millis(DAY_MS)) {
             clock.last_check = Some(Instant::now());
             clock.distribution_ok = false;
+            clock.candidate = None;
             match read(&self.source) {
                 Ok(row) if row == self.manifest => clock.distribution_ok = true,
-                Ok(row) if row.network == self.manifest.network && row.genesis == self.manifest.genesis
-                    && row.generation == self.manifest.generation => {
-                    self.stop(&format!("conflicting-manifest-{}", row.digest()?), &borsh::to_vec(&(self.manifest,row))?)?;
+                Ok(row)
+                    if row.network == self.manifest.network
+                        && row.genesis == self.manifest.genesis
+                        && row.generation == self.manifest.generation =>
+                {
+                    self.stop(&format!("conflicting-manifest-{}", row.digest()?), &borsh::to_vec(&(self.manifest, row))?)?;
                     return Err(unavailable("conflicting local bootstrap manifest"));
+                }
+                Ok(row) if matches!(row.transition(Some(&self.manifest)), Ok(Decision::Update)) => {
+                    // A candidate never substitutes for the release, the
+                    // independent operator pin, or staged history validation.
+                    clock.candidate = Some(row.digest()?);
                 }
                 _ if bootstrap => return Err(unavailable("recheck the bootstrap distribution before adoption")),
                 _ => (), // Never invalidate continuously checked ledger history on expiry.
@@ -234,8 +254,11 @@ impl Guard {
 }
 
 fn issuer_permit() -> io::Result<std::sync::RwLockReadGuard<'static, ()>> {
-    super::VERIFIED.get().and_then(|proof| proof.anchor.as_deref())
-        .ok_or_else(|| unavailable("no independently verified issuer"))?.permit()
+    super::VERIFIED
+        .get()
+        .and_then(|proof| proof.anchor.as_deref())
+        .ok_or_else(|| unavailable("no independently verified issuer"))?
+        .permit()
 }
 
 /// A signing key alone cannot identify a network. Do not share the
@@ -271,6 +294,23 @@ fn guard(params: &Params) -> io::Result<Option<&'static Guard>> {
         return Err(unavailable("bootstrap release changed"));
     }
     Ok(Some(guard))
+}
+
+/// Observed only after freshness::ready rechecked the distribution.
+pub(crate) fn distribution(params: &Params) -> io::Result<Option<(bool, serde_json::Value)>> {
+    let Some(g) = guard(params)? else { return Ok(None) };
+    let clock = g.clock.lock().map_err(|_| unavailable("bootstrap clock unavailable"))?;
+    let held = g.is_held() || !g.published.load(Ordering::Acquire);
+    Ok(Some((
+        held,
+        serde_json::json!({
+            "generation":g.manifest.generation,
+            "digest":g.release.digest,
+            "protectionHold":held,
+            "distributionMatches":clock.distribution_ok,
+            "unverifiedSuccessorDigest":clock.candidate,
+        }),
+    )))
 }
 
 pub(crate) fn candidate(params: &Params) -> io::Result<Option<ManifestV1>> {
@@ -315,19 +355,23 @@ fn key(generation: u64) -> Vec<u8> {
 }
 
 /// The pinned head authenticates each retained original backwards.
-fn check_chain(props: &HashMap<Vec<u8>,Vec<u8>>, mut head: ManifestV1) -> io::Result<()> {
+fn check_chain(props: &HashMap<Vec<u8>, Vec<u8>>, mut head: ManifestV1) -> io::Result<()> {
     loop {
         let read = |generation| {
             let raw = props.get(&key(generation)).ok_or_else(|| invalid("missing retained bootstrap original"))?;
             ManifestV1::decode(raw)
         };
-        if read(head.generation)? != head {return Err(invalid("retained bootstrap original differs from head"));}
-        if head.previous == Hash64::default() {return Ok(());}
-        let previous = read(head.generation.checked_sub(1).ok_or_else(||invalid("bootstrap predecessor underflow"))?)?;
+        if read(head.generation)? != head {
+            return Err(invalid("retained bootstrap original differs from head"));
+        }
+        if head.previous == Hash64::default() {
+            return Ok(());
+        }
+        let previous = read(head.generation.checked_sub(1).ok_or_else(|| invalid("bootstrap predecessor underflow"))?)?;
         if head.transition(Some(&previous))? != Decision::Update {
             return Err(invalid("bootstrap original is not the direct predecessor"));
         }
-        head=previous;
+        head = previous;
     }
 }
 
@@ -335,9 +379,12 @@ fn check_chain(props: &HashMap<Vec<u8>,Vec<u8>>, mut head: ManifestV1) -> io::Re
 /// Callers must bind the existing physical owner and forbid pending work.
 pub(crate) fn held_reader(params: &Params, props: &HashMap<Vec<u8>, Vec<u8>>) -> io::Result<bool> {
     let Some(g) = guard(params)? else { return Ok(false) };
-    if !g.held.load(Ordering::Acquire) { return Ok(false); }
+    if !g.held.load(Ordering::Acquire) {
+        return Ok(false);
+    }
     let Some(raw) = props.get(HEAD) else { return Ok(false) };
-    Ok(ManifestV1::decode(raw)? == g.manifest && props.get(&key(g.manifest.generation)) == Some(raw)
+    Ok(ManifestV1::decode(raw)? == g.manifest
+        && props.get(&key(g.manifest.generation)) == Some(raw)
         && props.get(CUSTODY).map(Vec::as_slice) == Some(g.evidence.as_os_str().as_encoded_bytes()))
 }
 
@@ -376,7 +423,7 @@ pub(crate) fn stage(
         if super::freshness::now_ms()? < high_water {
             return Err(unavailable("bootstrap UTC moved backwards across restart"));
         }
-        check_chain(props,old)?;
+        check_chain(props, old)?;
         if old.generation == m.generation && old != m {
             guard.stop("conflicting-generation", &borsh::to_vec(&old)?)?;
             return Err(invalid("same generation has two pinned originals"));
@@ -487,11 +534,80 @@ mod tests {
             operator: digest,
             source: path.join("unavailable"),
             evidence: path.to_owned(),
-            clock: Mutex::new(Clock { high_water: 10, last_check: Some(Instant::now()), authenticated: None, distribution_ok: true }),
+            clock: Mutex::new(Clock {
+                high_water: 10,
+                last_check: Some(Instant::now()),
+                authenticated: None,
+                distribution_ok: true,
+                candidate: None,
+            }),
             held: AtomicBool::new(false),
             published: AtomicBool::new(false),
-        writers: RwLock::new(()),
+            writers: RwLock::new(()),
         }
+    }
+
+    #[test]
+    fn an_unpublished_or_held_signer_never_resumes_on_marker_recreation() {
+        let d = kaspa_database::utils::get_kaspa_tempdir();
+        let q = local(d.path());
+        q.seal(true).unwrap();
+        assert!(q.permit().is_err());
+        q.published.store(true, Ordering::Release);
+        let permit = q.permit().unwrap();
+        assert!(q.writers.try_write().is_err());
+        drop(permit);
+        assert!(q.writers.try_write().is_ok());
+        fs::remove_file(d.path().join(HEALTHY)).unwrap();
+        assert!(q.permit().is_err());
+        fs::write(d.path().join(HEALTHY), q.manifest.genesis.as_byte_slice()).unwrap();
+        assert!(q.permit().is_err());
+    }
+
+    #[test]
+    fn retained_manifest_chain_rejects_missing_or_replaced_predecessor() {
+        let d = kaspa_database::utils::get_kaspa_tempdir();
+        let first = local(d.path()).manifest;
+        let second = ManifestV1 { generation: 2, previous: first.digest().unwrap(), ..first };
+        let third = ManifestV1 { generation: 3, previous: second.digest().unwrap(), ..second };
+        let mut rows = HashMap::from([
+            (key(1), borsh::to_vec(&first).unwrap()),
+            (key(2), borsh::to_vec(&second).unwrap()),
+            (key(3), borsh::to_vec(&third).unwrap()),
+        ]);
+        check_chain(&rows, third).unwrap();
+        rows.remove(&key(1));
+        assert!(check_chain(&rows, third).is_err());
+        rows.insert(key(1), borsh::to_vec(&ManifestV1 { expires_ms: 19, ..first }).unwrap());
+        assert!(check_chain(&rows, third).is_err());
+    }
+
+    #[test]
+    fn a_daily_successor_is_not_adopted_and_only_scoped_conflicts_stop_the_signer() {
+        let d = kaspa_database::utils::get_kaspa_tempdir();
+        let channel = kaspa_database::utils::get_kaspa_tempdir();
+        let mut q = local(d.path());
+        q.source = channel.path().join("manifest");
+        q.seal(true).unwrap();
+        q.published.store(true, Ordering::Release);
+        let recheck = |row: ManifestV1| {
+            fs::write(&q.source, borsh::to_vec(&row).unwrap()).unwrap();
+            q.clock.lock().unwrap().last_check = None;
+            q.permit().map(drop)
+        };
+        recheck(ManifestV1 { genesis: Hash64::from_u64_word(44), ..q.manifest }).unwrap();
+        assert!(!q.clock.lock().unwrap().distribution_ok);
+        let successor = ManifestV1 { generation: 2, previous: q.manifest.digest().unwrap(), ..q.manifest };
+        recheck(successor).unwrap();
+        assert_eq!(q.clock.lock().unwrap().candidate, Some(successor.digest().unwrap()));
+        assert_eq!(q.manifest.generation, 1);
+        assert!(q.ready(true, u64::MAX, None).is_err());
+        recheck(q.manifest).unwrap();
+        assert_eq!(q.clock.lock().unwrap().candidate, None);
+        assert!(recheck(ManifestV1 { expires_ms: 19, ..q.manifest }).is_err());
+        assert!(q.is_held());
+        assert!(recheck(q.manifest).is_err());
+        assert!(local(d.path()).seal(false).is_err());
     }
 
     #[test]

@@ -177,7 +177,7 @@ pub fn public_packets(
     retain_once(&dir, &format!("reserved-{prefix}"), &borsh::to_vec(&digests)?)?;
     let mut packets = Vec::new();
     for (index, message) in messages.into_iter().enumerate() {
-        let sig = libcrux_ml_dsa::ml_dsa_87::sign(&key.signing_key, &message, VSS_PUBLIC_CONTEXT, [0; 32])
+        let sig = kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf(&key.signing_key, &message, VSS_PUBLIC_CONTEXT, [0; 32])
             .map_err(|_| invalid("SCHEDULE VSS signing failed"))?;
         let payload = [message.as_slice(), sig.as_slice()].concat();
         let name = format!("{prefix}-{index}.packet");

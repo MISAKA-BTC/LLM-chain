@@ -138,7 +138,7 @@ impl PreparedFeeCarrier {
         let mut tx = self.unsigned.tx.clone();
         for (i, input) in tx.inputs.iter_mut().enumerate() {
             let digest = calc_mldsa87_signature_hash(&self.unsigned.as_verifiable(), i, SIG_HASH_ALL, &reused);
-            let mut signature = ml_dsa_87::sign(&key.signing_key, digest.as_byte_slice(), MLDSA87_TX_CONTEXT, [0; 32])
+            let mut signature = kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf(&key.signing_key, digest.as_byte_slice(), MLDSA87_TX_CONTEXT, [0; 32])
                 .map_err(|e| format!("prepared carrier signing: {e:?}"))?.as_ref().to_vec();
             signature.push(SIG_HASH_ALL.to_u8());
             input.signature_script = carrier_signature_script(&signature, self.public_key.as_slice())?;
@@ -409,7 +409,7 @@ fn signed_carrier(config: &Config, kp: &ml_dsa_87::MLDSA87KeyPair, payload: Vec<
         funding_outpoint, funding, replaces_feerate, exact_fee, minimum)?;
     let reused = Mldsa87SigHashReusedValuesUnsync::new();
     let sighash = calc_mldsa87_signature_hash(&mtx.as_verifiable(), 0, SIG_HASH_ALL, &reused);
-    let mut sig_data = libcrux_ml_dsa::ml_dsa_87::sign(&kp.signing_key, sighash.as_bytes().as_slice(), MLDSA87_TX_CONTEXT, [0u8; 32])
+    let mut sig_data = kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf(&kp.signing_key, sighash.as_bytes().as_slice(), MLDSA87_TX_CONTEXT, [0u8; 32])
         .map_err(|e| format!("ML-DSA-87 sign: {e:?}"))?
         .as_ref()
         .to_vec();

@@ -315,3 +315,4 @@ pub(crate) fn audit_startup(params: &Params, input: Option<&str>, pin: Option<&s
 }
 
 pub(crate) use kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf;
+pub(crate) use gc2_bootstrap::trust::require_local_issuer;
