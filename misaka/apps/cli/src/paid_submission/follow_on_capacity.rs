@@ -1,6 +1,6 @@
 //! Read-only finite-series capacity preflight. Every exact demand comes from
 //! the ordinary native P2 booking validator. Future jobs have lower bounds only.
-use super::{error, input_binding, optional_record, JobGuard, MinerInputs, SignedStage};
+use super::{assignment::Assignment, error, input_binding, optional_record, JobGuard, MinerInputs, SignedStage};
 use super::super::miner_series::{QuotedAssignment, SeriesAssignment};
 use crate::{wallet, CliError};
 use kaspa_consensus_core::{

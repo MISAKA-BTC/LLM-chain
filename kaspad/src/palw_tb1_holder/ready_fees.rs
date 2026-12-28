@@ -1051,8 +1051,6 @@ impl ReadyFees {
         config: &Config,
         tip: kaspa_consensus_core::Hash64,
     ) -> io::Result<Option<[Transaction; 2]>> {
-        use kaspa_consensus_core::palw_tb1::panel_reply_carrier::actor_id;
-        use misaka_palw_remote::tb1_exposure::exec_input::material_request::{EndOpening, end_material_request_for_draw};
         let Some(plan) = &mut self.panel_material else { return Ok(None) };
         // Inspect the selected duty before choosing any payment source. An
         // unfunded disclosure never consumes the two independent filing inputs.
@@ -1097,6 +1095,8 @@ impl ReadyFees {
         payer: Hash64,
         current: impl Fn() -> bool,
     ) -> io::Result<Option<SelectedPair>> {
+        use kaspa_consensus_core::palw_tb1::panel_reply_carrier::actor_id;
+        use misaka_palw_remote::tb1_exposure::exec_input::material_request::{EndOpening, end_material_request_for_draw};
         let mut points = plan.points;
         if !plan.next_fee_pairs.is_empty() {
             let Some(next) = first_funded_pair(native, plan.points, &plan.next_fee_pairs)? else { return Ok(None) };
