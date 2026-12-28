@@ -251,7 +251,7 @@ impl PalwChainStateV2 {
             let active = params.autonomous_model_governance_at(point.daa_score);
             self.check_genesis_market_history(&models, active)?;
             let exec = params.first_exec_schedule().ok_or_else(|| invalid("missing original first EXEC schedule"))?;
-            if !exec.exec_checkpoint_matches(point.daa_score, self.bond_budget()) {
+            if !exec.exec_state_matches(point.daa_score, self) {
                 return Err(invalid("checkpoint differs from original first EXEC schedule"));
             }
         }

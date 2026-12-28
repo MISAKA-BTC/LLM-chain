@@ -3,6 +3,8 @@
 use super::*;
 use crate::palw_state_v2::PalwStateParamsV2;
 
+mod checkpoint;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GenesisExec {
     pub activation_daa: u64,

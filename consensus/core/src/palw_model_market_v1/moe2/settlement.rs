@@ -138,54 +138,31 @@ impl Moe2ExecSlot {
         }
         let key = self.reservation_key();
         let origin = self.budget_origin()?;
-        // A dedicated debit already owns the reward. Only an absent transfer
-        // permits a second lookup against ordinary allocation capacity.
-        if self.quote.plan == Moe2WorkerPlan::Moe3Atoms
-            && let Some(epoch) = budget
-                .reserve_first_exec_v1(
-                    policy, capital, key, self.quote.funding_bond, self.quote.model, self.close_daa, ask, origin, writes,
-                )
-                .map_err(Budget)?
-        {
-            let row = budget.claim_row(&key).ok_or(ReservationMismatch)?;
-            if epoch != u64::MAX
-                || row.model != Some((self.quote.model, epoch))
-                || row.bond != self.quote.funding_bond
-                || row.origin != origin
-                || row.accepted_daa != self.close_daa
-                || !row.open
-                || !row.live
-                || row.reserved.claims != 1
-                || row.reserved.reward_sompi != ask.reward_sompi
-                || row.liability_sompi != ask.liability_sompi
-                || !row.consumed.is_zero()
-            {
-                return Err(ReservationMismatch);
-            }
-            return Ok(epoch);
-        }
-        let granted = budget
-            .reserve_claim_v1(
-                policy,
-                capital,
-                key,
-                self.quote.funding_bond,
-                Some(self.quote.model),
-                self.close_daa,
-                ask,
-                origin,
-                writes,
+        budget
+            .reserve_quoted_exec(
+                policy, capital, key, self.quote.funding_bond, self.quote.model, self.close_daa, ask, origin,
+                self.quote.plan == Moe2WorkerPlan::Moe3Atoms, writes,
             )
-            .map_err(Budget)?;
-        if granted.reward_sompi != ask.reward_sompi {
+            .map_err(|reason| match reason {
+                PalwBudgetRefusalV1::Short { .. } => ReservationMismatch,
+                other => Budget(other),
+            })?;
+        let row = budget.claim_row(&key).ok_or(ReservationMismatch)?;
+        let (model, epoch) = row.model.ok_or(ReservationMismatch)?;
+        if model != self.quote.model
+            || row.bond != self.quote.funding_bond
+            || row.origin != origin
+            || row.accepted_daa != self.close_daa
+            || !row.open
+            || !row.live
+            || row.reserved.claims != 1
+            || row.reserved.reward_sompi != ask.reward_sompi
+            || row.liability_sompi != ask.liability_sompi
+            || !row.consumed.is_zero()
+        {
             return Err(ReservationMismatch);
         }
-        budget
-            .claim_row(&key)
-            .and_then(|r| r.model)
-            .filter(|(id, _)| *id == self.quote.model)
-            .map(|(_, epoch)| epoch)
-            .ok_or(ReservationMismatch)
+        Ok(epoch)
     }
 
     pub fn consent_ref(registration: [u8; 64], slot: u64) -> [u8; 64] {
@@ -289,14 +266,18 @@ impl Moe2PreDrawQuote {
     ) -> Result<(u64, crate::palw_bond_budget_v1::PalwBudgetAskV1), Moe2SettlementError> {
         use crate::palw_mode_v2::PalwConsensusMode;
         use Moe2SettlementError::UnknownClaimContext;
-        let from = match self.plan {
+        let from = self.budget_registration_from(config, daa).ok_or(UnknownClaimContext)?;
+        let PalwConsensusMode::ConsensusV2(bundle) = &config.palw_consensus_mode else { return Err(UnknownClaimContext) };
+        self.budget_ask_at_state(&bundle.state, from, state, daa, config.palw_current_protocol_cut())
+    }
+
+    pub(crate) fn budget_registration_from(&self, config: &crate::config::params::Params, daa: u64) -> Option<u64> {
+        match self.plan {
             Moe2WorkerPlan::Moe3Atoms => crate::palw_tb1::moe2_exec_close::Moe2ExecCloseRules::from_params(config)
                 .filter(|rules| rules.private_from <= daa)
                 .map(|rules| rules.private_from),
             _ => config.private_moe2_registration_from(),
-        }.ok_or(UnknownClaimContext)?;
-        let PalwConsensusMode::ConsensusV2(bundle) = &config.palw_consensus_mode else { return Err(UnknownClaimContext) };
-        self.budget_ask_at_state(&bundle.state, from, state, daa, config.palw_current_protocol_cut())
+        }
     }
 
     pub(crate) fn budget_ask_at_state(

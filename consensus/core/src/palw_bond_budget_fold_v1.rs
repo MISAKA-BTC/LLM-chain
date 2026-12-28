@@ -2372,6 +2372,16 @@ impl TransitionBuilder<'_> {
 /// accrue this block's carve. A no-op below the fence.
 pub(super) fn tick_bond_budget_v1(builder: &mut TransitionBuilder<'_>, ctx: &PalwBlockContextV2) -> Result<(), PalwStateV2Error> {
     let Some(mirror) = builder.bond_budget_mirror_at(ctx.daa_score) else { return Ok(()) };
+    // Check the selected parent's period before a new epoch or a
+    // skipped boundary can replace its pool with an empty one.
+    if let Some(parent) = builder.state.last_point()
+        && builder.params.first_exec_at(parent.daa_score).is_some()
+        && !builder.state.bond_budget().is_some_and(|b| {
+            crate::palw_bond_budget_v1::first_exec::current_pool(b, &mirror, parent.daa_score)
+        })
+    {
+        return Err(PalwStateV2Error::DeltaMismatch("missing or stale parent first EXEC pool"));
+    }
     if builder.state.bond_budget.is_none() {
         builder.create_bond_budget_v1(ctx, &mirror)?;
     }
@@ -2641,7 +2651,9 @@ pub(super) fn tick_bond_budget_v1(builder: &mut TransitionBuilder<'_>, ctx: &Pal
         }
         let carve = builder.params.worker_carve_at(ctx.subsidy, builder.extras.escrow_carve);
         let model_rows = builder.state.bond_budget.as_ref().map_or(0, |b| b.models.len());
-        builder.bond_budget_op(PalwBudgetGrowthV1::rows(model_rows), |budget, _, j| budget.accrue(carve, j))?;
+        let carve = builder.bond_budget_op(PalwBudgetGrowthV1::rows(model_rows), |budget, _, j| {
+            budget.accrue_realized(carve, j)
+        })?.unwrap_or(0);
         if let Some(fence) = builder.params.first_exec_at(now) {
             let price = fence.quote(builder.params.first_lead_policy.ok_or(PalwStateV2Error::InvalidParams("missing EXEC policy"))?);
             let cut = builder.extras.current_protocol_cut;
@@ -2651,8 +2663,14 @@ pub(super) fn tick_bond_budget_v1(builder: &mut TransitionBuilder<'_>, ctx: &Pal
             // The seven migration rows, the pool and the epoch refund counter
             // may all be new. Proposal pairs are already counted in model_rows.
             let growth = PalwBudgetGrowthV1::rows(model_rows.saturating_add(n).saturating_add(9));
+            let resident_ready = match &builder.extras.exec_carrier {
+                Some(Ok(carrier)) if carrier.block() == ctx.block => builder.state
+                    .first_exec_resident_ready(carrier.inclusion_window().rate_clock_ms, ctx.blue_score, now)
+                    .map_err(|_| PalwStateV2Error::DeltaMismatch("invalid recurring first EXEC service"))?,
+                _ => None,
+            };
             builder.bond_budget_op(growth, |book, state, j| {
-                crate::palw_bond_budget_v1::first_exec::tick(book, state, &mirror, fence, price, now, cut, carve, j)
+                crate::palw_bond_budget_v1::first_exec::tick_at(book, state, &mirror, fence, price, now, cut, carve, resident_ready, j)
             })?.ok_or(PalwStateV2Error::InvalidParams("missing first EXEC budget"))?
                 .map_err(PalwStateV2Error::InvalidParams)?;
         }

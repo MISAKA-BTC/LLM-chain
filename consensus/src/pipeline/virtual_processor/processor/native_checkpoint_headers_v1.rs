@@ -81,8 +81,8 @@ impl VirtualStateProcessor {
             .and_then(|header| checked_header(point.block, header))
             .map_err(|error| read.failure("first EXEC checkpoint header", error))?
             .daa_score;
-        if daa != point.daa_score || !fence.exec_checkpoint_matches(daa, state.bond_budget()) {
-            return Err(PalwStateV2Error::CarriageInconsistent("first EXEC pool differs from checkpoint height or allocation".into()));
+        if daa != point.daa_score || !fence.exec_state_matches(daa, state) {
+            return Err(PalwStateV2Error::CarriageInconsistent("first EXEC history differs from checkpoint, admission or allocation".into()));
         }
         Ok(())
     }

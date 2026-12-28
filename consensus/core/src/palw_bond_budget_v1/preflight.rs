@@ -258,9 +258,12 @@ impl Projection<'_> {
         let normal_reward = first_lead::ordinary(b, e.index, e.accrued_sompi, false);
         let rule = (self.rule)(b, daa, None)?;
         let plan = |model| rule.as_ref().and_then(|r| r.plans.iter().find(|p| p.model == model));
+        let ready = self.exec.filter(|(_, schedule, _, _)| schedule.active_at(daa))
+            .and_then(|(state, _, _, _)| first_exec::current_ready(state, daa).ok());
         let dedicated = |t: &Target| {
             if !t.user_escrow && t.block_units == 0 && self.exec.is_some() {
-                return first_exec::matches(b, t.model, t.reward_sompi);
+                return ready == Some(true) && first_exec::current_pool(b, self.mirror, daa)
+                    && first_exec::matches(b, t.model, t.reward_sompi);
             }
             !t.user_escrow
                 && t.block_units == PALW_BUDGET_BLOCK_UNIT_V1
@@ -356,7 +359,7 @@ impl Projection<'_> {
                 _ => None,
             };
             models.push(Model {
-                first_exec: self.exec.and_then(|_| first_exec::view(b, model, false)),
+                first_exec: self.exec.and_then(|_| first_exec::intake_view(b, model, false, mining_authorized, ready)),
                 first_lead,
                 model,
                 mining_authorized,
@@ -602,7 +605,7 @@ fn inspect_at(
         return Err("projection input exceeds local capacity");
     }
     if let Some(fence) = params.first_exec_schedule()
-        && (params.first_lead_policy.is_none() || !fence.exec_checkpoint_matches(tip.daa_score, Some(budget)))
+        && (params.first_lead_policy.is_none() || !fence.exec_state_matches(tip.daa_score, state))
     {
         return Err("missing or stale selected first EXEC allocation");
     }
@@ -663,7 +666,7 @@ impl Projection<'_> {
             next.bonds.insert(self.request.bond, *row);
         }
         next.assignments.clone_from(&budget.assignments);
-        next.accrue(carve, &mut vec![]);
+        let carve = next.accrue_realized(carve, &mut vec![]);
         if let Some((state, fence, price, cut)) = self.exec {
             // Only the concrete selected edge may earn another carve. Never
             // manufacture future income in the hypothetical capital rolls.
@@ -765,6 +768,26 @@ mod tests {
             request: req,
         }
     }
+    #[test]
+    fn first_exec_only_uses_the_realized_increment_on_a_saturated_plateau() {
+        let m = mirror();
+        let mut b = setup(&m);
+        let mut j = vec![];
+        let before = b.header.allocation.unwrap().accrued_sompi;
+        assert_eq!(b.accrue_realized(u64::MAX - before - 2, &mut j), u64::MAX - before - 2);
+        let original = b.header.clone();
+        j.clear();
+        assert_eq!(b.accrue_realized(5, &mut j), 2);
+        assert_eq!(b.accrue_realized(5, &mut j), 0);
+        assert_eq!(b.header.allocation.unwrap().accrued_sompi, u64::MAX);
+        assert_eq!(j.len(), 1);
+        assert!(matches!(&j[0], PalwBudgetWriteV1::Header { old: Some(old), new: Some(new) }
+            if old == &original && new == &b.header));
+        let mut empty = PalwBondBudgetStateV1::new(0, &m.policy);
+        assert_eq!(empty.accrue_realized(5, &mut j), 0);
+        assert_eq!(j.len(), 1);
+    }
+
     #[test]
     fn exact_room_and_required_accrual() {
         let w = PalwAllocationWeightV1::from_u64;

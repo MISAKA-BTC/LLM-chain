@@ -52,6 +52,32 @@ pub(super) fn has_history(b: &PalwBondBudgetStateV1, id: Hash64) -> bool {
     b.models.contains_key(&Plan::model_key(id))
 }
 
+// A hold, refusal or expiration is history, but does not prove that
+// an ordinary claim or a Lead reservation consumed the opportunity.
+pub(super) fn ordinary_consumed(b: &PalwBondBudgetStateV1, id: Hash64) -> bool {
+    b.models.get(&Plan::model_key(id)).is_some_and(|r| is_record(r) && matches!(r.capital, ORDINARY | ASSIGNED))
+}
+
+// Delta replay checks the encoded forward pair, including when applying undo.
+pub(super) fn valid_history_change(old: Option<&PalwModelBudgetRowV1>, new: Option<&PalwModelBudgetRowV1>) -> bool {
+    let Some(prior) = old.filter(|r| is_record(r)) else { return true };
+    let Some(next) = new.filter(|r| is_record(r)) else { return false };
+    if prior.capital == SPLIT {
+        return next.capital == SPLIT && next.epoch >= prior.epoch;
+    }
+    // The bootstrap placeholder may be bound to the actual plan in
+    // the same epoch. Its consumption remains permanent.
+    if prior.capital == ORDINARY {
+        return next.capital == ORDINARY && next.epoch == prior.epoch;
+    }
+    prior == next || (next.epoch == prior.epoch && next.weight == prior.weight
+        && match prior.capital {
+            HELD => matches!(next.capital, ASSIGNED | ORDINARY | EXPIRED),
+            NO_BOTH | NO_BLOCK | NO_REWARD | EXPIRED => next.capital == ORDINARY,
+            _ => false,
+        })
+}
+
 // With zero total weight an ordinary Rider or paid job may be accepted
 // before any allocation plan exists. Bind its consumption to the model
 // and the actual owner epoch without inventing a grant or opening rank.
@@ -184,7 +210,7 @@ impl Rule {
             || mirror.policy.digest() != b.header.policy_digest
             || !policy.average.is_some_and(|a| a.block_opportunity)
             || self.first_blocks > total_blocks
-            || self.first_reward > self.total_reward
+            || self.first_reward.checked_add(first_exec::deduction(b, e.index)).is_none_or(|n| n > self.total_reward)
         {
             return Err("invalid first Lead split");
         }
@@ -213,6 +239,11 @@ impl Rule {
         for p in ordered {
             if !seen.insert(p.model) || p.first_id == Hash64::default() || p.reward_sompi == 0 || p.owner_epoch > e.index {
                 return Err("invalid first Lead identity");
+            }
+            // The plan may have been prepared before an opening in the
+            // same selected block. Never publish a second first grant.
+            if first_exec::has_history(b, p.model) {
+                return Err("first Lead conflicts with first EXEC history");
             }
             bound_keys.insert(p.key());
             let valid = p.owner_epoch == e.index
@@ -272,7 +303,7 @@ impl Rule {
 impl Plan {
     fn key(&self) -> Hash64 { Self::model_key(self.model) }
 
-    fn model_key(model: Hash64) -> Hash64 {
+    pub(super) fn model_key(model: Hash64) -> Hash64 {
         // Never key the tombstone by epoch, assignment or mutable identity.
         keyed64(b"misaka-palw/bond-budget/first-lead/v1", &[model.as_byte_slice()])
     }
@@ -293,8 +324,10 @@ impl Plan {
 
     pub(crate) fn record_ordinary(&self, state: &mut PalwBondBudgetStateV1, j: &mut Vec<PalwBudgetWriteV1>) {
         if !first_exec::has_history(state, self.model)
-            && state.models.get(&self.key()).is_none_or(|r| matches!(r.capital, NO_BOTH | NO_BLOCK | NO_REWARD | EXPIRED | HELD)
-                || *r == bootstrap_ordinary(self.model, self.owner_epoch))
+            && state.models.get(&self.key()).is_none_or(|r| {
+                (matches!(r.capital, NO_BOTH | NO_BLOCK | NO_REWARD | EXPIRED | HELD) && *r == self.row(r.capital))
+                    || *r == bootstrap_ordinary(self.model, self.owner_epoch)
+            })
         {
             self.record(state, ORDINARY, j);
         }
@@ -600,6 +633,42 @@ mod tests {
         Rule { plans: plans.to_vec(), epoch: 2, first_blocks: 2 * PALW_BUDGET_BLOCK_UNIT_V1, first_reward: 10, total_reward: 100, actual_carve: false }
     }
     #[test]
+    fn first_lead_rechecks_exec_history_and_original_terms_before_writing() {
+        let (mirror, mut book, plan) = setup();
+        let stale = rule(&[plan]);
+        let mut overcommitted = book.clone();
+        first_exec::prefunded_listing_for_test(&mut overcommitted, h(3), 5);
+        let funded = overcommitted.clone();
+        let mut limited = stale.clone();
+        limited.total_reward = limited.first_reward + 4;
+        let mut writes = vec![];
+        assert!(limited.apply(&mut overcommitted, &mirror, 1440, |_| true, &mut writes).is_err());
+        assert!(writes.is_empty());
+        assert_eq!(overcommitted, funded);
+
+        first_exec::on_opening(&mut book, plan.model, 0, &mut vec![]).unwrap();
+        let before = book.clone();
+        let mut journal = vec![];
+        assert!(stale.apply(&mut book, &mirror, 1440, |_| true, &mut journal).is_err());
+        assert!(journal.is_empty());
+        assert_eq!(book, before);
+
+        let (mirror, mut book, plan) = setup();
+        rule(&[plan]).apply(&mut book, &mirror, 1440, |_| true, &mut vec![]).unwrap();
+        let before = book.clone();
+        Plan { expires_exclusive: plan.expires_exclusive + 1, ..plan }.record_ordinary(&mut book, &mut journal);
+        assert!(journal.is_empty());
+        assert_eq!(book, before);
+        assert!(!ordinary_consumed(&book, plan.model));
+        plan.record_ordinary(&mut book, &mut journal);
+        assert_eq!(plan.decision(&book), Some("ordinary"));
+        assert!(ordinary_consumed(&book, plan.model));
+        replay(&mut book, &journal, true);
+        assert!(!ordinary_consumed(&book, plan.model));
+        assert_eq!(book, before);
+    }
+
+    #[test]
     fn simultaneous_activation_with_zero_accrual_and_independent_pools() {
         let (m, mut b, p) = setup();
         let other = Plan { model: h(2), reward_sompi: 6, ..p };
@@ -656,11 +725,14 @@ mod tests {
         assert_eq!(b.models[&h(1)].reserved_sompi, 0);
         assert_eq!(b.model_blocks_available_v1(&h(1), 1442), held.model_blocks_available_v1(&h(1), 1442));
         assert!(p.transfer(&mut b, &m.policy, 10_000_000, h(11), bond(2), 1442, ask, mode, &mut j).is_err());
+        assert!(ordinary_consumed(&b, p.model));
         let accepted = b.clone();
         replay(&mut b, &j, true);
         assert_eq!(b, held);
+        assert!(!ordinary_consumed(&b, p.model));
         replay(&mut b, &j, false);
         assert_eq!(b, accepted);
+        assert!(ordinary_consumed(&b, p.model));
         let mut restored: PalwBondBudgetStateV1 = borsh::from_slice(&enc(&b)).unwrap();
         rule(&[p]).apply(&mut restored, &m, 1443, |_| true, &mut vec![]).unwrap();
         assert_eq!(restored, accepted);

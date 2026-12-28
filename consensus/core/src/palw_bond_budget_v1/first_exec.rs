@@ -63,6 +63,13 @@ pub(crate) fn needs_census(b: &Book) -> bool {
 pub(crate) fn pool_at_epoch(b: &Book, epoch: u64) -> bool {
     b.models.get(&pool()).is_some_and(|r| r.reserved_sompi == MARKER && r.epoch == epoch)
 }
+pub(crate) fn current_pool(b: &Book, mirror: &PalwBondBudgetMirrorV1, daa: u64) -> bool {
+    b.header.policy_digest == mirror.policy.digest()
+        && b.header.allocation.is_some_and(|e| {
+            e.start_daa <= daa && mirror.allocation_epoch_at(daa) == Some(e.index) && pool_at_epoch(b, e.index)
+        })
+}
+
 pub(super) fn plans_match(b: &Book, epoch: u64, now: u64) -> bool {
     plans::valid(b, epoch, now)
 }
@@ -94,8 +101,13 @@ pub(crate) fn on_admitted_opening(
     plans::check_opening(b, id, anchor, now)?;
     on_opening(b, id, position, j)
 }
+// The journal reserves ranks 0..7 for the historical cohort. This
+// encoding is independent of the number of models on a fresh chain.
+pub(crate) fn opening_rank(position: u64) -> Option<u64> {
+    position.checked_add(7).filter(|rank| *rank != WAIT_READY)
+}
 pub(crate) fn on_opening(b: &mut Book, id: Hash64, position: u64, j: &mut Writes) -> Result<(), &'static str> {
-    let rank = position.checked_add(7).filter(|rank| *rank != WAIT_READY).ok_or("first EXEC market position overflow")?;
+    let rank = opening_rank(position).ok_or("first EXEC market position overflow")?;
     if first_lead::has_history(b, id) {
         return Err("a first Lead market cannot be opened again as a new first EXEC listing");
     }
@@ -182,7 +194,17 @@ fn migrate_cohort(b: &mut Book, h: first_lead::ExecHistory, cohort: Vec<(u64, Ha
     }
 }
 // A previous generation's receipt cannot open a new reservation clock.
-fn current_ready(state: &PalwChainStateV2, now: u64) -> std::io::Result<bool> {
+pub(crate) fn current_ready(state: &PalwChainStateV2, now: u64) -> std::io::Result<bool> {
+    if let Some(elapsed) = state.selected_rate_clock_ms()?
+        && let Some(blue) = state.last_point().and_then(|point| point.blue_score.checked_add(1))
+        && let Some(ready) = state.first_exec_resident_ready(elapsed, blue, now)?
+    {
+        return Ok(ready);
+    }
+    common_ready(state, now)
+}
+
+fn common_ready(state: &PalwChainStateV2, now: u64) -> std::io::Result<bool> {
     let (id, plan) = if let Some(round) = state.tb1_current_common_handover()? {
         let Some(receipt) = state.tb1_common_handover(round)? else { return Ok(false) };
         if receipt.round() != round {
@@ -211,7 +233,22 @@ pub(crate) fn tick(
     carve: u64,
     j: &mut Writes,
 ) -> Result<(), &'static str> {
-    let f = f.into();
+    tick_at(b, state, mirror, f.into(), price, now, cut, carve, None, j)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn tick_at(
+    b: &mut Book,
+    state: &PalwChainStateV2,
+    mirror: &PalwBondBudgetMirrorV1,
+    f: Schedule,
+    price: u64,
+    now: u64,
+    cut: Option<u64>,
+    carve: u64,
+    resident_ready: Option<bool>,
+    j: &mut Writes,
+) -> Result<(), &'static str> {
     if !f.active_at(now) {
         return Ok(());
     }
@@ -222,6 +259,18 @@ pub(crate) fn tick(
         || b.header.policy_digest != mirror.policy.digest()
     {
         return Err("invalid first EXEC policy");
+    }
+    // Check the original increment before any policy cap, migration or
+    // expiry changes the journal. A zero-increment replay adds no income.
+    plans::checked_gross(b, epoch.index, carve)?;
+    // Current MAD2 retains the pending proposal or its first YES. A
+    // missing live anchor is not evidence that a refund became due.
+    if cut.is_some_and(|activation| now >= activation)
+        && !plans::match_selected(b, |id, anchor, deadline| {
+            state.first_exec_proposal_deadline(id, anchor, now) == (now < deadline).then_some(deadline)
+        })
+    {
+        return Err("first EXEC proposal differs from selected admission history");
     }
     let mut carve = carve;
     if let Schedule::Genesis(exec, policy) = f {
@@ -242,7 +291,10 @@ pub(crate) fn tick(
         migrate(b, state, mirror, fence, now, cut, j);
     }
     plans::prune(b, now, |id, anchor| state.first_exec_plan_live(id, anchor, now), j)?;
-    let ready = current_ready(state, now).map_err(|_| "invalid selected TB1 service")?;
+    let ready = match resident_ready {
+        Some(ready) => ready,
+        None => current_ready(state, now).map_err(|_| "invalid selected TB1 service")?,
+    };
     advance_with_limit(b, epoch.index, price, f.slots(), carve, ready, |id| state.model_mining_authorized_at_cut(id, now, cut), j)
 }
 
@@ -266,7 +318,10 @@ fn advance_with_limit(
 ) -> Result<(), &'static str> {
     let pk = pool();
     let prior = b.models.get(&pk).copied();
-    if prior.is_some_and(|p| p.reserved_sompi != MARKER || p.epoch > epoch) {
+    if price == 0 || price > crate::constants::MAX_SOMPI || !(1..=first_lead::t12::EXEC_V4_MAX_PRICES).contains(&slots) {
+        return Err("invalid first EXEC funding limits");
+    }
+    if prior.is_some_and(|p| p.reserved_sompi != MARKER || p.epoch > epoch || p.capital >> 64 > u128::from(price)) {
         return Err("first EXEC pool conflict");
     }
     let roll = prior.is_none_or(|p| p.epoch < epoch);
@@ -278,7 +333,7 @@ fn advance_with_limit(
     // The standby may refill after assignment, including in the same epoch.
     // Bound diversion even if several markets open in a burst.
     let limit = price.checked_mul(slots).ok_or("first EXEC cap overflow")?;
-    let gross = (control.capital as u64).checked_add(plans::refunded(b, epoch)).ok_or("first EXEC gross overflow")?;
+    let gross = plans::checked_gross(b, epoch, carve)?;
     let carve = carve.min(limit.checked_sub(gross).ok_or("first EXEC gross exceeds limit")?);
     // Derive the surviving partial reservation before routing this carve.
     // A stale pointer must not skip queued listings when the old owner loses
@@ -297,6 +352,11 @@ fn advance_with_limit(
         let id = model(r);
         if id == Hash64::default() || *k != key(id) {
             return Err("invalid first EXEC identity");
+        }
+        if r.capital != QUEUED
+            && (r.capital >> 64 != u128::from(price) || r.capital as u64 == 0 || r.capital as u64 > price)
+        {
+            return Err("invalid first EXEC listing funding");
         }
         let valid = eligible(b, id, epoch) && authorized(id);
         if r.capital == QUEUED {
@@ -456,7 +516,14 @@ impl PalwBondBudgetStateV1 {
 }
 
 /// Keep new listings visible before the first ordinary model allocation.
-pub(crate) fn pool_view(b: &Book, selected: Option<&Hash64>, roll_pending: bool, limit: usize) -> Option<serde_json::Value> {
+#[cfg(test)]
+fn pool_view(b: &Book, selected: Option<&Hash64>, roll_pending: bool, limit: usize) -> Option<serde_json::Value> {
+    pool_view_with(b, selected, limit, |id| view(b, id, roll_pending))
+}
+
+pub(crate) fn pool_view_with(
+    b: &Book, selected: Option<&Hash64>, limit: usize, observe: impl Fn(Hash64) -> Option<serde_json::Value>,
+) -> Option<serde_json::Value> {
     let e = b.header.allocation?;
     let pk = pool();
     let r = b.models.get(&pk).filter(|r| r.reserved_sompi == MARKER && r.epoch == e.index)?;
@@ -472,7 +539,7 @@ pub(crate) fn pool_view(b: &Book, selected: Option<&Hash64>, roll_pending: bool,
         }
         count += 1;
         if items.len() < limit {
-            let mut item = view(b, id, roll_pending)?;
+            let mut item = observe(id)?;
             item["model"] = serde_json::json!(id);
             items.push(item);
         }
@@ -494,6 +561,20 @@ pub(super) fn matches(b: &Book, id: Hash64, reward: u64) -> bool {
     entry(b, id).is_some_and(|r| live(&r, e.index) && eligible(b, id, e.index) && reward == r.capital as u64)
 }
 
+// Keep the funded amount and original expiry visible through a service
+// outage. Neither an old Ready nor a live budget authorizes a new Job.
+pub(crate) fn intake_view(
+    b: &Book, id: Hash64, roll_pending: bool, authorized: bool, ready: Option<bool>,
+) -> Option<serde_json::Value> {
+    let mut observation = view(b, id, roll_pending)?;
+    observation["miningAuthorized"] = serde_json::json!(authorized);
+    observation["jointReady"] = serde_json::json!(ready);
+    if !authorized || ready != Some(true) {
+        observation["budgetReady"] = serde_json::json!(false);
+    }
+    Some(observation)
+}
+
 pub(crate) fn view(b: &Book, id: Hash64, roll_pending: bool) -> Option<serde_json::Value> {
     let r = entry(b, id)?;
     let e = b.header.allocation?;
@@ -513,7 +594,7 @@ pub(crate) fn view(b: &Book, id: Hash64, roll_pending: bool) -> Option<serde_jso
       "rewardSompi":active.then_some((r.capital>>64) as u64),
       "fundedSompi":active.then_some(r.capital as u64),
       "expiresExclusiveEpoch":if started {r.epoch.checked_add(first_lead::t12::EXEC_V4_EPOCHS)}else{None},
-      "budgetReady":!roll_pending&&live(&r,e.index)&&eligible(b,id,e.index),
+      "budgetReady":!roll_pending&&pool_at_epoch(b,e.index)&&live(&r,e.index)&&eligible(b,id,e.index),
       "requiresSignedQuoteAndServiceChecks":true
     }))
 }
@@ -612,6 +693,14 @@ mod tests {
         assert!(schedule.exec_checkpoint_matches(1451, Some(&b)));
         let smaller = Schedule::Genesis(GenesisExec { slots: 1, ..exec }, card);
         assert!(!smaller.exec_checkpoint_matches(1451, Some(&b)));
+
+        // A structurally valid budget alone cannot establish a current
+        // proposal. Do not release its funds on missing admission history.
+        let before = b.clone();
+        j.clear();
+        assert!(tick(&mut b, &parent, &mirror, schedule, 5, 1451, Some(1), 0, &mut j).is_err());
+        assert_eq!(b, before);
+        assert!(j.is_empty());
     }
 
     fn step(b: &mut Book, carve: u64, ready: bool) {
@@ -669,6 +758,21 @@ mod tests {
         advance(&mut b, epoch, 5, 0, true, |_| true, &mut vec![]).unwrap();
         assert_eq!(b, before);
     }
+    #[test]
+    fn first_exec_intake_view_separates_current_service_from_protected_money() {
+        let (_, mut b) = book();
+        let id = h(90);
+        prefunded_listing_for_test(&mut b, id, 5);
+        for (authorized, ready) in [(true, None), (true, Some(false)), (false, Some(true)), (true, Some(true))] {
+            let observation = intake_view(&b, id, false, authorized, ready).unwrap();
+            assert_eq!(observation["budgetReady"], authorized && ready == Some(true));
+            assert_eq!(observation["fundedSompi"], 5);
+            assert_eq!(observation["status"], "reserved");
+        }
+        b.models.remove(&pool());
+        assert_eq!(intake_view(&b, id, false, true, Some(true)).unwrap()["budgetReady"], false);
+    }
+
     #[test]
     fn first_exec_stopped_market_and_ordinary_use_cannot_reopen() {
         let (_, mut b) = book();
