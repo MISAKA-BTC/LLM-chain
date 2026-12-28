@@ -56,3 +56,7 @@ GPT API は pqcli 担当 tests、GPT-6.3 Astra high。合成例のみ。プレ�
 - 静的に呼出元、契約、保存形式、差分を照合。型検査、ビルド、回帰実行、実 DB、署名・支出、4ノード実測、公開発効・配備は未実施。D07 全体の完了、実測合格、公開発効の判定なし。
 
 GPT API は clients51/wallet 担当 review、GPT-6.3 Astra high、合成例1件。プレビューと送信の SHA256 は `7f92c74afd50fe9eedb585eb41bded5819dc3372053d8d42675156a7f729623c`。完答、入力199、出力1,148（推論272を含む）、計1,347、推定0.047512米ドル。控えは専用 LLMarket の git-dir 配下 `clients51/wallet/{request,preview,reply,meter}`。別 view、tip・root・owner 照合、nonce と送信前後の再検査、独立手数料・移行資料欠落の保留を採用。payer と owner の一律不一致条件は採択根拠がなく不採用。回答の自動実行や独立監査への計上なし。
+
+### clients55　署名控えと受領の撤回
+
+[原本の照合、世代と回帰](t13-client-mixed.md)。送信権を発行しない控えからのreceipt、原署名時点のAccountとFalcon世代、旧POSITIONの移行明細、再編前の記録を照合。独立復旧・一般移行の合意要件は引き続き未接続。実行判定待ち。
