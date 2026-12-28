@@ -1722,3 +1722,12 @@ API review、gpt-6.3-astra high、合成例、完了。入力・出力・出力�
 ### 2026-12-28　Codex③　clients57
 
 [実装、回帰、再開条件](t13-client-source-order.md)。RFC-0015・0016・0019のGC2受理順と保存原本、0004〜0011・0018の報酬と役務再開を更新。0001・0012の独立復旧・一般移行と外部提供者への依存を継続。0020の公開条件を維持。実行検証待ち。
+
+<a id="integration-59"></a>
+### 2026-12-28　統合59　役務通信の継続、委員会照会と市場の受理順
+
+- RFC-0006。075694c7a4 の [通常巡回](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle.rs)と[対話再開](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/continuation.rs)は、選択先端が進んだ履歴待ちで常駐契約の接続を保持できる。保留し直す際に元の取込世代と選択枝の継続を照合し、元の要求期限、送信位置、回、票、Claimを維持。再開時に委任・担当席・鍵・経路・ステージを再確認する。失効した委任の全通信枠を別の回の巡回前に外す。32bad707da の[受付](../../kaspad/src/palw_tb1_holder/successor_exchange/ingress.rs)は対話待ちの再通知を全列合計で40msに最大1回とし、期限が来た対話だけを外す。切離し済みの署名本文は保持。
+- RFC-0006・0019。7df0697d1a の [就任意思照合](../../consensus/core/src/palw_tb1/common_role/intent.rs)と[委員会照会](../../rpc/service/src/tb1_committee/generation.rs)。getPalwFenceSchedule の tb1-committee は、選択済みの原契約が就任意思を要求する場合に holderSelectionPolicy を eligibleBondOwnersWithIntent とする。初回で契約を開けず登録も観測できない場合と、有効な規則下で履歴不足の場合は undetermined。旧契約の値を保つ。currentGeneration.candidateIntent の登録、撤回、同意残数、凍結候補、割当、当選鍵登録を別々に観測する。4同意だけでは担保適格性・将来の稼働を判定できない。応答前に先端、取込世代、現用DB、GC2公開世代を照合。選出・署名・公開発効の条件は変更していない。
+- RFC-0014。925d492077 の [EXEC](../../kaspad/src/palw_round_producer/realtime.rs)は未署名の空候補の照会を同じ秒内で最大5回に制限し、単調時計の期限後は新たな照会を開始しない。次の秒に前回の締切や回数を持ち越さない。進行中の読取の完了時刻、毎秒の生成と受理は未確認。
+- RFC-0016・0019。57060ad4e3 の [POSITION照会](../../rpc/core/src/market_action/effect/assets/sequence.rs)は、再構成したGC2受理順と支払者別の前後通番から不成立候補を除き、実際の移転額と残高を再計算する。旧買いと今回の買いへの不成立取消で約定履歴を落とさない。区間内の競合や欠落、元取引の位置や残高の不一致は個別額を未確認とする。③の[引継ぎ](t13-client-source-order.md) e1e8a8518f を a450582c8f で統合。
+- [検証担当への手順](../devnet/t13-market-rewards.md#market-59)。共有予約の加入・中断復旧は②の専用ブランチで進行中。通常の保守停止はT12の運用入口以外の接続も要確認。一般旧資産・独立復旧、外部履行、公開配布実値、全20 RFCの要件単位の完了判定は継続。

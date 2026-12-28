@@ -1,6 +1,6 @@
 # T13　統合状況と残件
 
-**2026-12-28　統合58**　[最新の統合箇所](t13-rfc-implementation.md#integration-58)と[次の検証項目](../devnet/t13-market-rewards.md#market-58)を参照。Mainnet初期設定担当の[起動処理](t13-mainnet-startup-handoff.md)も統合済み。下記の進度見積もりと優先順は12月27日時点の記録。
+**2026-12-28　統合59**　[最新の統合箇所](t13-rfc-implementation.md#integration-59)と[次の検証項目](../devnet/t13-market-rewards.md#market-59)を参照。Mainnet初期設定担当の[起動処理](t13-mainnet-startup-handoff.md)も統合済み。下記の進度見積もりと優先順は12月27日時点の記録。
 
 2026-12-27 JST。対象は本体・最小GC2復元・クライアントの3担当。実装入口、静的確認、実行結果、公開可否を区別する。**ソースを統合済み。Mainnet公開判定は保留。** [原則](../PRINCIPLES.md)、[20 RFC](../rfc/README.md)、[20 ADR](../adr/README.md)を適用し、[実装入口の一覧](t13-rfc-implementation.md)と併読する。
 
