@@ -118,6 +118,66 @@ pub(super) enum ServiceEnd {
     Unavailable,
 }
 
+/// A part from the selected, authenticated re-presentation journal. Keep
+/// the billable manifest and signed split order independent of transport.
+#[derive(Clone, Copy)]
+pub(super) struct Part<'a> {
+    pub source: NativeOutpoint,
+    pub manifest: Digest,
+    pub anchor: misaka_palw_positive_contract::rows::NativeHash64,
+    pub index: u32,
+    pub bytes: &'a [u8],
+    pub accepted: AcceptedMaterial,
+}
+
+impl Window {
+    pub(super) fn presentation(
+        self,
+        source: NativeOutpoint,
+        manifest: Digest,
+        before: misaka_palw_positive_contract::rows::AcceptedOrigin,
+        first: misaka_palw_positive_contract::rows::AcceptedOrigin,
+        expected: &[&[u8]],
+        parts: &[Part<'_>],
+        extent: u64,
+        max_parts: u32,
+    ) -> Option<AcceptedMaterial> {
+        use crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2 as precedes;
+        if before.accepted_daa >= self.check_at
+            || first.accepted_daa < self.check_at
+            || first.accepted_daa >= self.refund_at
+            || !precedes(before, first)
+            || parts.is_empty()
+            || parts.len() != expected.len()
+            || u32::try_from(parts.len()).ok()? > max_parts
+            || manifest.0 == [0; 64]
+        {
+            return None;
+        }
+        let mut last = first;
+        let mut used = 0u64;
+        for (index, (p, want)) in parts.iter().zip(expected).enumerate() {
+            let at = p.accepted.origin;
+            used = used.checked_add(u64::try_from(p.bytes.len()).ok()?)?;
+            if used > extent
+                || p.source != source
+                || p.manifest != manifest
+                || p.anchor != first.accepting_block
+                || p.index as usize != index
+                || p.bytes.is_empty()
+                || p.bytes != *want
+                || p.accepted.digest.0 == [0; 64]
+                || !precedes(last, at)
+                || at.accepted_daa >= self.refund_at
+            {
+                return None;
+            }
+            last = at;
+        }
+        (used == extent).then_some(parts.last()?.accepted)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Unit {
     pub account: NativeOutpoint,
@@ -312,6 +372,124 @@ impl Account<'_> {
         Some(Payment { outputs, burned, returned })
     }
 
+    fn selected_account(
+        &self,
+        rows: &PositiveRowsV2<'_>,
+        r: &misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayAuthorizationRowV2,
+        bound: misaka_palw_positive_contract::rows::AcceptedOrigin,
+    ) -> Option<()> {
+        use misaka_palw_positive_contract::assignment::{AssignmentRoleV2, rows::AssignmentStatusV2};
+        let id = self.assignment;
+        let NativeRowBody::Assignment(a) = rows.read(NativeRowKey::Assignment(id)).ok()??.body else { return None };
+        a.validate_shape().ok()?;
+        let t = &a.bundle.terms;
+        if a.id() != id
+            || r.terms.contract_anchor != t.branch_anchor
+            || r.terms.contract_network != t.network
+            || r.terms.contract_ruleset != t.ruleset
+            || self.outcome == Outcome::Pending
+            || self.refund != Digest(kaspa_hashes::blake2b_512_address_payload(&r.payer_key).as_bytes())
+        {
+            return None;
+        }
+        let worker = Digest(kaspa_hashes::blake2b_512_address_payload(&a.worker_key).as_bytes());
+        if matches!(self.outcome, Outcome::Success(dest) if dest!=worker) {
+            return None;
+        }
+        let used = match (a.status, rows.read(NativeRowKey::AssignmentUse(id)).ok()?.map(|v| v.body)) {
+            (AssignmentStatusV2::Consumed { case, result }, Some(NativeRowBody::AssignmentUse(u)))
+                if u.assignment == id && u.case == case && u.result == result =>
+            {
+                Some(u)
+            }
+            (AssignmentStatusV2::Cancelled | AssignmentStatusV2::ExpiredUnconsumed, None) if self.outcome == Outcome::Failure => None,
+            _ => return None,
+        };
+        if self.purpose != Purpose::ProverJoin
+            && (self.owner != t.payer || self.refund != t.refund_payload || r.terms.payer_bond != t.poster)
+        {
+            return None;
+        }
+        let zero = BalanceLeg { initial: 0, paid: 0, burned: 0, remaining: 0, refunded: 0 };
+        let (original, current, initial, legs, contract, key, accepted, last) = match self.purpose {
+            Purpose::PosterA => {
+                let NativeRowBody::AssignmentFunding(f) = rows.read(NativeRowKey::AssignmentFunding(id)).ok()??.body else {
+                    return None;
+                };
+                f.validate_shape().ok()?;
+                if f.assignment != id || f.funding_origin != a.origin || f.authorization.refund_payload != self.refund {
+                    return None;
+                }
+                (
+                    f.original_outpoint,
+                    f.current_outpoint,
+                    f.initial_locked,
+                    [f.worker, f.fee, f.capital, f.surplus],
+                    a.bundle.id(),
+                    f.payer_key,
+                    f.funding_origin,
+                    f.last_settlement,
+                )
+            }
+            Purpose::CaseC => {
+                let u = used?;
+                let NativeRowBody::Funding(f) = rows.read(NativeRowKey::Funding(u.case)).ok()??.body else { return None };
+                if f.consent.case != u.case
+                    || f.funding_origin != u.origin
+                    || f.consent.refund_payload != self.refund
+                    || f.consent.payer != self.owner
+                {
+                    return None;
+                }
+                (
+                    f.original_outpoint,
+                    f.current_outpoint,
+                    f.initial_locked,
+                    [zero, f.fee, f.capital, f.surplus],
+                    f.consent.id().0,
+                    f.payer_key,
+                    f.funding_origin,
+                    f.last_settlement,
+                )
+            }
+            Purpose::ProverJoin => {
+                let prover = r.terms.payer_bond;
+                let NativeRowBody::AssignmentProverFunding(f) =
+                    rows.read(NativeRowKey::AssignmentProverFunding { assignment: id, prover }).ok()??.body
+                else {
+                    return None;
+                };
+                let NativeRowBody::AssignmentRole(role) = rows
+                    .read(NativeRowKey::AssignmentRole { assignment: id, role: AssignmentRoleV2::Prover, bond: prover })
+                    .ok()??
+                    .body
+                else {
+                    return None;
+                };
+                role.authenticate(&a).ok()?;
+                crate::palw_positive_assignment_funds_v2::check_join_owner_v2(&a, &role, &f).ok()?;
+                (
+                    f.original_outpoint,
+                    f.current_outpoint,
+                    f.initial_locked,
+                    [zero, f.fee, f.capital, f.surplus],
+                    f.consent.id(),
+                    f.payer_key,
+                    f.funding_origin,
+                    f.last_settlement,
+                )
+            }
+        };
+        (original == self.original
+            && current == Some(self.current)
+            && initial == self.initial
+            && legs == self.legs
+            && contract == self.contract
+            && key == r.payer_key
+            && last.map_or(accepted, |s| s.origin) == bound)
+            .then_some(())
+    }
+
     /// Monetary comparison only. The ordinary Full verifier must separately
     /// validate every input, script, lock, maturity and the charged native fee.
     pub(super) fn check_current(
@@ -347,6 +525,7 @@ impl Account<'_> {
         };
         c.check_pair(&r).ok()?;
         let binding = c.binding?;
+        self.selected_account(&rows, &r, binding.origin)?;
         let t = r.terms;
         let amount = self.legs.iter().try_fold(0u64, |n, l| n.checked_add(l.remaining))?;
         if t.assignment != self.assignment
@@ -456,6 +635,37 @@ mod tests {
 
     fn leg(n: u64) -> BalanceLeg {
         BalanceLeg { initial: n, remaining: n, paid: 0, burned: 0, refunded: 0 }
+    }
+
+    #[test]
+    fn fixed_metadata_requires_the_original_split_and_first_selected_check_point() {
+        let (row, ..) = fixture(&[3; PUBKEY_BYTES]);
+        let w = Window::new(30, 40, 10, 5, 40, 30, 29).unwrap();
+        let source = row.original_outpoint;
+        let before = row.funding_origin;
+        let mut at = before;
+        at.accepted_daa = 26;
+        at.accepted_blue_score += 1;
+        at.accepting_block.0[0] ^= 1;
+        let manifest = row.reservation.digest;
+        let part = |index: u32, bytes: &'static [u8]| {
+            let mut accepted = row.reservation;
+            accepted.origin = at;
+            accepted.origin.event_ordinal += 1 + index;
+            Part { source, manifest, anchor: at.accepting_block, index, bytes, accepted }
+        };
+        let parts = [part(0, b"one"), part(1, b"two")];
+        let read = |items: &[Part<'_>]| w.presentation(source, manifest, before, at, &[b"one", b"two"], items, 6, 2);
+        assert_eq!(read(&parts), Some(parts[1].accepted));
+        assert!(read(&parts[..1]).is_none());
+        assert!(read(&[parts[1], parts[0]]).is_none());
+        assert!(read(&[parts[0], part(1, b"one")]).is_none());
+        let mut late = parts;
+        late[1].accepted.origin.accepted_daa = 30;
+        assert!(read(&late).is_none());
+        let mut changed = parts;
+        changed[0].anchor.0[0] ^= 1;
+        assert!(read(&changed).is_none());
     }
 
     #[test]
