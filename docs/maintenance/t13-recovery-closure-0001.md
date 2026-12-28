@@ -17,19 +17,17 @@
 - [起動・剪定](../../consensus/src/pipeline/virtual_processor/processor/moe3_maturity_restore.rs) → [元の保有・返金・報酬](../../consensus/core/src/palw_state_v2/moe3_order/batch/checkpoint/holdings.rs) と [EVM口座](../../misaka/evm/core/src/pq_assets/holdings.rs)。[移行中](../../consensus/core/src/palw_state_v2/moe3_migration.rs) は元保有順、既集計数と未決Claimを照合。①は同じtip・世代の `evm_binding`、nonce・残高、`pq_normal_active` から保留・置換・再告知を判定する。
 - [V2原本](../../consensus/src/model/stores/isolated_recovery_v2/owner.rs) → [資格と権限](../../consensus/core/src/pq_accounts/native/recovery_fee/transport_v2/owner/read.rs) → [通知・支払](../../consensus/src/model/stores/isolated_recovery_v2/notice.rs)。申請タイマー、現在資格、確定、後継支払を分ける。③は `OwnerRead`・`SuccessorPayments` の値を使い、通知や入金を認可に使わない。④は承認済みGenesisと元の規則IDを照合する。
 
-<!-- ①b59b5c2695の元集計を保管
-
-## 要件別の静的判定
-
-全214行。実装確認122、実装残3、接続待ち49、仕様決定待ち0、対象外40。対象外を除く分母174。接続待ちは担当間の同一候補での引継ぎ・照合を含む。commitは静的に参照した版。§11.9と§11.10は末尾の索引で同じ義務を参照する。
-
--->
-
 ## 最新の要件別判定
 
 全214行。実装確認132、実装残3、接続待ち39、仕様決定待ち0、対象外40。対象外を除く分母174。接続待ちは担当間の同一候補での引継ぎ・照合を含む。commitは静的に参照した版。§11.9と§11.10は末尾の索引で同じ義務を参照する。
 
 統合85で実装残へ変更した3行は、[採択後の進捗](#統合85の採択分)を併読する。各行に残した入口・回帰・不足は統合85の時点の記録。
+
+## 統合85の集計記録と最新の判定表
+
+直下は旧集計（①b59b5c2695）の引用。表は上記の最新判定を用いる。
+
+全214行。実装確認122、実装残3、接続待ち49、仕様決定待ち0、対象外40。対象外を除く分母174。接続待ちは担当間の同一候補での引継ぎ・照合を含む。commitは静的に参照した版。§11.9と§11.10は末尾の索引で同じ義務を参照する。
 
 | 要件ID・根拠節・版 | 採択状態・対象網・受付境界 | 入力・権限・時計・上限 | 通常入口→消費先 | 保存・undo・再開 | 外部観測と拒否理由 | 回帰名と期待値 | 実装commit・判定・残件 |
 |---|---|---|---|---|---|---|---|
