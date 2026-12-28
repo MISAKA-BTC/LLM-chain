@@ -165,12 +165,20 @@ pub(super) fn target(root: &Path) -> io::Result<Option<Target>> {
     Ok(Some(Target { path: pin.path, guard, member: pin.member }))
 }
 
+/// An authenticated original account journal entry. Only records predating
+/// the inventory may acquire a first reservation during enrollment.
+pub struct AccountSlot {
+    pub owner: Hash64,
+    pub key: Hash64,
+    pub predates_inventory: bool,
+}
+
 pub fn enroll(
     root: &Path,
     path: &Path,
     book: Hash64,
     slot: u8,
-    legacy_slots: impl FnOnce(&Path) -> io::Result<Vec<(Hash64, Hash64)>>,
+    account_slots: impl FnOnce(&Path) -> io::Result<Vec<AccountSlot>>,
 ) -> io::Result<bool> {
     let local = private(root)?;
     lock(&local, libc::LOCK_EX)?;
@@ -227,9 +235,19 @@ pub fn enroll(
     }
     let mode = if slot_owner.is_some() { Mode::Held } else { Mode::LegacyReplay };
     if slot_owner.is_none() {
-        let accounts = legacy_slots(root.parent().ok_or_else(invalid)?)?;
-        for (owner, key) in accounts {
-            prepare_inner(root, owner.as_bytes(), &[key.as_bytes()], Mode::LegacyReplay)?.commit()?;
+        let accounts = account_slots(root.parent().ok_or_else(invalid)?)?;
+        let mut seen = BTreeSet::new();
+        for entry in &accounts {
+            if entry.owner == Hash64::default() || entry.key == Hash64::default() || !seen.insert(entry.key) {
+                return Err(invalid());
+            }
+        }
+        // Validate modern entries before writing even one legacy hold.
+        for legacy in [false, true] {
+            let mode = if legacy { Mode::LegacyReplay } else { Mode::Held };
+            for entry in accounts.iter().filter(|e| e.predates_inventory == legacy) {
+                prepare_inner(root, entry.owner.as_bytes(), &[entry.key.as_bytes()], mode)?.commit()?;
+            }
         }
     }
     mirror(root, &pin, mode)?;
@@ -313,6 +331,26 @@ mod tests {
         initialize(&common, 2).unwrap();
         assert!(hold(&b, 6, 16, Mode::Fresh).is_err());
     }
+    #[test]
+    fn enrollment_never_rebuilds_a_missing_modern_account_hold() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = temp.path().join("home");
+        let common = temp.path().join("common");
+        let book = initialize(&common, 2)?.book;
+        let record = |n, legacy| AccountSlot {
+            owner: Hash64::from_bytes([n; 64]),
+            key: Hash64::from_bytes([n + 1; 64]),
+            predates_inventory: legacy,
+        };
+        let result = enroll(&home, &common, book, 0, |_| Ok(vec![record(3, true), record(5, false)]));
+        assert!(result.is_err());
+        assert!(member(&common, 0)?.is_none());
+        assert!(!home.join(name(&[4; 64])).try_exists()?);
+        assert!(!home.join(name(&[6; 64])).try_exists()?);
+        assert!(occupied(&home, &[6; 64]).is_err());
+        Ok(())
+    }
+
     #[test]
     fn enrollment_conflict_never_publishes_a_slot_or_releases_local_inputs() {
         let tmp = tempfile::tempdir().unwrap();

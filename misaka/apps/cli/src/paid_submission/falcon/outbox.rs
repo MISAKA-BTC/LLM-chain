@@ -60,9 +60,9 @@ impl Intent {
     }
 }
 
-/// Must run under the enrollment lock, before publishing this home. Import
-/// only pre-hold reviews. Never replace a missing modern authorization.
-pub(in crate::paid_submission) fn legacy_slots(home:&Path) -> Result<Vec<(Hash64,Hash64)>,CliError> {
+/// Inspect every local operation under the enrollment lock. A new-format
+/// journal without its original held link must block the entire enrollment.
+pub(in crate::paid_submission) fn account_slots(home:&Path) -> Result<Vec<misaka_input_reservations::shared::AccountSlot>,CliError> {
     let root = home.join(".misaka-account-v1");
     match root.symlink_metadata() {
         Err(e) if e.kind()==std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -81,8 +81,10 @@ pub(in crate::paid_submission) fn legacy_slots(home:&Path) -> Result<Vec<(Hash64
             return Err(error("account slot and journal directory disagree"));
         }
         Journal::resume(&path,digest(&intent)?)?;
-        let ids=intent.hold_ids()?;
-        if intent.slot_hold.is_none(){slots.push(ids);}
+        let (owner, key) = intent.hold_ids()?;
+        slots.push(misaka_input_reservations::shared::AccountSlot {
+            owner, key, predates_inventory: intent.slot_hold.is_none(),
+        });
     }
     Ok(slots)
 }

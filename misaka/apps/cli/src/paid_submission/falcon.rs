@@ -3,7 +3,7 @@
 mod account;
 mod migration;
 mod outbox;
-pub(super) use outbox::legacy_slots;
+pub(super) use outbox::account_slots;
 #[cfg(feature = "paid-devnet")]
 pub(crate) mod native;
 use super::{error, save, selected_carriage, spendable_fee_input};

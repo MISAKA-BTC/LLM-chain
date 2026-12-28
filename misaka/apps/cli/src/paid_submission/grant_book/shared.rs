@@ -34,7 +34,7 @@ pub(crate) fn run(command: Command) -> CliResult {
         }
         Command::Join { directory, book, slot } => {
             let ready = enroll(&grant_inventory::root()?, &directory, book, slot, |home| {
-                falcon::legacy_slots(home).map_err(|e| io::Error::other(e.msg))
+                falcon::account_slots(home).map_err(|e| io::Error::other(e.msg))
             })
             .map_err(error)?;
             serde_json::json!({"book":book,"slot":slot,"ready":ready,"newSignatures":0})
