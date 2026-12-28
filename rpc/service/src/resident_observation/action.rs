@@ -24,9 +24,11 @@ fn check_generation(expected: u64, observed: Option<u64>) -> io::Result<()> {
 // Discovery only. A source list alone confers no execution order. Both
 // readers must reopen the commitment with authenticated body locations.
 pub(super) fn source_hint(api: &dyn ConsensusApi, params: &Params, tip: Hash64, accepting: Hash64, epoch: u64) -> io::Result<Hint> {
-    let publication @ (generation, selected, confirmed) = api.palw_order_publication_v1()?;
-    check_generation(generation, api.palw_producer_read_generation_v1())?;
-    if selected != tip || !api.palw_gc2_checked_ancestor_v1(confirmed, tip)? || !api.palw_gc2_checked_ancestor_v1(accepting, tip)? {
+    at_publication(api, tip, epoch, |generation| read_hint(api, params, tip, accepting, epoch, generation))
+}
+
+fn read_hint(api: &dyn ConsensusApi, params: &Params, tip: Hash64, accepting: Hash64, epoch: u64, generation: u64) -> io::Result<Hint> {
+    if !api.palw_gc2_checked_ancestor_v1(accepting, tip)? {
         return Err(pending("POSITION source branch changed"));
     }
     let header = api.get_header(accepting).map_err(other)?;
@@ -51,9 +53,6 @@ pub(super) fn source_hint(api: &dyn ConsensusApi, params: &Params, tip: Hash64, 
         blocks = Some(ids);
         Ok(())
     })?;
-    super::check_point(tip, api.get_checked_sink_v1().map_err(other)?, epoch, super::import_epoch(api)?)?;
-    if api.palw_order_publication_v1()? != publication { return Err(pending("POSITION sources changed")); }
-    check_generation(generation, api.palw_producer_read_generation_v1())?;
     Ok(Hint {
         kind:sources::VIEW.into(), tip, accepting, ordered_root:pinned.effective_order(),
         import_epoch:epoch.to_string(), virtual_generation:generation.to_string(),
@@ -62,13 +61,26 @@ pub(super) fn source_hint(api: &dyn ConsensusApi, params: &Params, tip: Hash64, 
 }
 
 pub(super) fn observe(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64) -> io::Result<(Snapshot, Value)> {
+    at_publication(api, q.tip, epoch, |generation| read(api, params, q, epoch, generation))
+}
+
+// A historical lookup can fail during a branch switch or an import. Only
+// report the lookup result (including an error) for the publication we opened.
+fn at_publication<T>(
+    api: &dyn ConsensusApi, tip: Hash64, epoch: u64, read: impl FnOnce(u64) -> io::Result<T>,
+) -> io::Result<T> {
     let publication @ (generation, selected, confirmed) = api.palw_order_publication_v1()?;
     check_generation(generation, api.palw_producer_read_generation_v1())?;
-    if selected != q.tip || !api.palw_gc2_checked_ancestor_v1(confirmed, q.tip)? {
+    if selected != tip {
         return Err(pending("selected POSITION publication changed"));
     }
-    let result = read(api, params, q, epoch, generation);
-    super::check_point(q.tip, api.get_checked_sink_v1().map_err(other)?, epoch, super::import_epoch(api)?)?;
+    let result = api.palw_gc2_checked_ancestor_v1(confirmed, tip).and_then(|current| {
+        if !current {
+            return Err(pending("selected POSITION publication changed"));
+        }
+        read(generation)
+    });
+    super::check_point(tip, api.get_checked_sink_v1().map_err(other)?, epoch, super::import_epoch(api)?)?;
     if api.palw_order_publication_v1()? != publication {
         return Err(pending("market publication changed"));
     }
@@ -312,6 +324,41 @@ fn matches_location(q: Query, key: (Hash64, u32), id: Hash64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kaspa_consensus_core::{errors::pruning::PruningImportResult, pruning::PruningImportSessionStateV1};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct Reader(AtomicU64);
+
+    impl ConsensusApi for Reader {
+        fn get_sink(&self) -> Hash64 { Hash64::from_u64_word(1) }
+        fn palw_order_publication_v1(&self) -> io::Result<(u64, Hash64, Hash64)> {
+            Ok((self.0.load(Ordering::SeqCst), self.get_sink(), self.get_sink()))
+        }
+        fn palw_producer_read_generation_v1(&self) -> Option<u64> { Some(self.0.load(Ordering::SeqCst)) }
+        fn palw_gc2_checked_ancestor_v1(&self, low: Hash64, high: Hash64) -> io::Result<bool> { Ok(low == high) }
+        fn pruning_import_status(&self) -> PruningImportResult<(PruningImportSessionStateV1, bool)> {
+            Ok((Default::default(), true))
+        }
+        fn is_pruning_point_anticone_fully_synced(&self) -> bool { true }
+    }
+
+    #[test]
+    fn publication_change_invalidates_both_source_results_and_stale_history_errors() {
+        let reader = Reader(AtomicU64::new(10));
+        let tip = reader.get_sink();
+        let epoch = super::super::import_epoch(&reader).unwrap();
+        for result in [Ok(()), Err(bad("missing group"))] {
+            let read = at_publication(&reader, tip, epoch, |generation| {
+                reader.0.store(generation + 1, Ordering::SeqCst);
+                result
+            });
+            assert_eq!(read.unwrap_err().kind(), ErrorKind::WouldBlock);
+        }
+        let stable = at_publication::<()>(&reader, tip, epoch, |_| Err(bad("missing group")));
+        assert_eq!(stable.unwrap_err().kind(), bad("missing group").kind());
+        assert!(at_publication(&reader, tip, epoch, |_| Ok(())).is_ok());
+    }
+
     fn query() -> Query {
         let h = Hash64::from_u64_word;
         Query {

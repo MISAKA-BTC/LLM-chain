@@ -74,6 +74,22 @@ fn missing_source(gc2: bool, ordered: bool) -> Result<Observation, CliError> {
     }
 }
 
+// The commitment reader regroups the locations by source and slot. Compare
+// the two RPC pages' shared order before that normalization can hide a swap.
+// The caller visits the hinted groups in order and each body by rising index.
+fn record_location(
+    locations: &mut sources::Locations, ids: &[Hash64], id: Hash64, block: Hash64, index: u32,
+) -> Result<(), &'static str> {
+    if locations.contains_key(&id) {
+        return Err("duplicate-accepted-location");
+    }
+    if ids.get(locations.len()) != Some(&id) {
+        return Err("ordered-acceptance-mismatch");
+    }
+    locations.insert(id, (block, index));
+    Ok(())
+}
+
 /// The chained root commits a sorted set, not application order. Inspect
 /// authenticated bodies for all accepted IDs, including potential same-ID
 /// occurrences with a different witness in another merged body.
@@ -92,6 +108,9 @@ async fn accepted_orders(
     }
     let parent = details.selected_parent_hash;
     let gc2 = verified.version == kaspa_consensus_core::header::GC2_HEADER_VERSION;
+    if gc2 && verified.gc2_extension.security_parent != parent {
+        return Err(error("POSITION selected parent differs from the GC2 accepting header"));
+    }
     let profile = node.params.isolated_gc2_profile_at(verified.daa_score);
     let hint = if gc2 {
         match sources::read_hint(&node.client, view, &node.params, &verified).await {
@@ -151,24 +170,21 @@ async fn accepted_orders(
                 return Err(error("invalid transaction identity in POSITION merge set"));
             }
             if !pending.contains(&tx.id()) { continue; }
+            if tx.id() == original.id() {
+                observed_original |= original_at(source, source_index, block, index, &expected, &borsh::to_vec(tx).map_err(error)?)?;
+            }
             if ordered {
                 // Missing verbose fields on unrelated transactions can be
                 // recovered only for a unique slot that reopens the header.
                 // Every market candidate still needs its signed witness.
                 let exact = history.accepted_witnesses.get(&tx.id()).is_none_or(|w| *w == (block, hash(tx)));
-                if !exact {
-                    if tx.id() == original.id() {
-                        original_at(source, source_index, block, index, &expected, &borsh::to_vec(tx).map_err(error)?)?;
-                    }
-                    continue;
-                }
-                if locations.insert(tx.id(), (block, u32::try_from(index).map_err(error)?)).is_some() {
-                    return Ok(Observation::Unavailable("duplicate-accepted-location"));
+                if !exact { continue; }
+                if let Err(reason) = record_location(&mut locations, ids, tx.id(), block, u32::try_from(index).map_err(error)?) {
+                    return Ok(Observation::Unavailable(reason));
                 }
             }
             if tx.id() == original.id() {
                 foreign.record_position(tx.id(), order, Some(payer), block, index);
-                observed_original |= original_at(source, source_index, block, index, &expected, &borsh::to_vec(tx).map_err(error)?)?;
             } else if let Some(other) = candidate(&tx.payload, order) {
                 // One ID can occur in multiple merged bodies. Its payload is
                 // committed by the ID. Count the accepted action only once.
@@ -380,6 +396,28 @@ pub(super) fn link_order(
 mod tests {
     use super::*;
     use super::super::tests::{h, page, stamp};
+
+    #[test]
+    fn same_sorted_id_root_does_not_validate_swapped_acceptance_pages() {
+        let ids = [h(9), h(6), h(4), h(7)];
+        let root = chained_accepted_id_root(h(1), ids.to_vec());
+        let rows = [(h(9), h(8), 0), (h(6), h(8), 3), (h(4), h(8), 7), (h(7), h(2), 2)];
+        let review = |page: &[Hash64]| -> Result<sources::Locations, &'static str> {
+            assert!(checked_ids(h(1), root, page, h(6)).is_ok());
+            let mut locations = sources::Locations::new();
+            for (id, block, index) in rows {
+                record_location(&mut locations, page, id, block, index)?;
+            }
+            Ok(locations)
+        };
+        let mut locations = review(&ids).unwrap();
+        assert_eq!(record_location(&mut locations, &ids, h(6), h(2), 4), Err("duplicate-accepted-location"));
+        for (i, j) in [(1, 2), (2, 3)] {
+            let mut swapped = ids;
+            swapped.swap(i, j);
+            assert_eq!(review(&swapped), Err("ordered-acceptance-mismatch"));
+        }
+    }
 
     #[test]
     fn legacy_gc2_merge_metadata_cannot_disprove_a_missing_exec_source() {
