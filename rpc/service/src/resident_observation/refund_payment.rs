@@ -2,6 +2,7 @@
 //! follow each immediate child until the first parent that pays this key.
 use super::{ConsensusApi, Hash64, Params, bad, check_point, hash, import_epoch, other, payout, pending};
 use kaspa_consensus_core::{
+    errors::consensus::ConsensusError,
     header::GC2_HEADER_VERSION,
     palw_autonomous_income::{checked_income_block, credit::payment_acceptance},
     palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2,
@@ -10,6 +11,16 @@ use kaspa_consensus_core::{
 use kaspa_rpc_core::market_action::refund::origin::{ExpiryPage, Origin};
 use kaspa_rpc_core::market_action::refund::payment::{End, PAGE, Page, Position, ProceedsPage, ProceedsRequest, Request, Step};
 use std::io::{self, ErrorKind};
+
+pub(super) fn history(error: ConsensusError) -> io::Error {
+    match error {
+        ConsensusError::HeaderNotFound(_) | ConsensusError::BlockNotFound(_) | ConsensusError::MissingData(_) => {
+            io::Error::new(ErrorKind::WouldBlock, error)
+        }
+        ConsensusError::InvalidBlock(_) => io::Error::new(ErrorKind::InvalidData, error),
+        _ => error.into_history_io_v1(),
+    }
+}
 
 pub(super) fn observe(api: &dyn ConsensusApi, params: &Params, q: Request, epoch: u64) -> io::Result<Page> {
     checked(api, q.tip, q.start, epoch, |generation| {
@@ -42,11 +53,11 @@ pub(super) fn expiry(api: &dyn ConsensusApi, params: &Params, q: Request, epoch:
         let mut block = q.start;
         let mut candidate = None;
         for i in 0..PAGE {
-            let h = api.get_header(block).map_err(other)?;
+            let h = api.get_header(block).map_err(history)?;
             let profile = params.isolated_gc2_profile_at(h.daa_score).ok_or(ErrorKind::Unsupported)?;
             let book = params.palw_market_book_at(h.daa_score).ok_or(ErrorKind::Unsupported)?;
-            let history = profile.manifest().history;
-            limit = limit.min(history.max_parent_reads as usize).min(history.max_parent_edges as usize);
+            let limits = profile.manifest().history;
+            limit = limit.min(limits.max_parent_reads as usize).min(limits.max_parent_edges as usize);
             if h.version != GC2_HEADER_VERSION
                 || !params.palw_current_protocol_active_at(h.daa_score)
                 || !params.palw_common_admission_active_at(h.daa_score)
@@ -59,7 +70,7 @@ pub(super) fn expiry(api: &dyn ConsensusApi, params: &Params, q: Request, epoch:
                 || h.hash != block
                 || hash(&h) != block
                 || parent == block
-                || api.get_selected_parent_hash(block).map_err(other)? != parent
+                || api.get_selected_parent_hash(block).map_err(history)? != parent
             {
                 return Err(pending("expiry history parent or read budget changed"));
             }
@@ -92,10 +103,73 @@ pub(super) fn expiry(api: &dyn ConsensusApi, params: &Params, q: Request, epoch:
     })
 }
 
+// Historical listing cancellation retains only the order ID, cancelling
+// ID and block. Reopen both exact bodies after releasing the native state
+// callbacks. Never infer the old terms from the refund amount.
+fn listing_pair(
+    api: &dyn ConsensusApi,
+    params: &Params,
+    q: Request,
+    header: &kaspa_consensus_core::header::Header,
+    event: Hash64,
+) -> io::Result<[(Hash64, kaspa_consensus_core::palw_state_v2::moe3_order::Order); 2]> {
+    use kaspa_consensus_core::{
+        palw_state_v2::moe3_order::Order, palw_tb1::verify_accepted_body, subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+    };
+    use kaspa_rpc_core::market_action::{possible_payer, sources};
+    let profile = params.isolated_gc2_profile_at(header.daa_score).ok_or(ErrorKind::Unsupported)?;
+    let book = params.palw_market_book_at(header.daa_score).ok_or(ErrorKind::Unsupported)?;
+    let parent = header.gc2_extension.security_parent;
+    let previous = api.get_header(parent).map_err(history)?;
+    if previous.hash != parent || hash(&previous) != parent || previous.version != GC2_HEADER_VERSION {
+        return Err(bad("invalid original listing parent"));
+    }
+    if book.listing.is_none()
+        || params.palw_market_book_at(previous.daa_score) != Some(book)
+        || params.isolated_gc2_profile_at(previous.daa_score).map(|p| p.id()) != Some(profile.id())
+    {
+        return Err(ErrorKind::Unsupported.into());
+    }
+    let (blocks, locations) = super::trade_payment::acceptance(api, header, &previous, profile)?;
+    let mut headers = std::collections::BTreeMap::new();
+    for &block in &blocks {
+        let h = api.get_header(block).map_err(history)?;
+        if h.hash != block || hash(&h) != block {
+            return Err(bad("invalid listing source header"));
+        }
+        headers.insert(block, h);
+    }
+    if !sources::listing_precedes(profile, header, parent, &blocks, &headers, &locations, q.transaction, event)? {
+        return Err(bad("listing cancelled before placement"));
+    }
+    let packet = |id| -> io::Result<(Hash64, Order)> {
+        let &(source, index) = locations.get(&id).ok_or_else(|| bad("missing listing source"))?;
+        let body = api.get_block(source).map_err(history)?;
+        verify_accepted_body(&body, source).map_err(|_| bad("invalid listing source body"))?;
+        let tx = body.transactions.get(index as usize).ok_or_else(|| bad("missing listing transaction"))?;
+        let order: Order = borsh::from_slice(tx.payload.get(8..).ok_or(ErrorKind::InvalidData)?)?;
+        if index == 0
+            || tx.id() != id
+            || !tx.id_is_current()
+            || tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE
+            || tx.inputs.iter().any(|input| input.signature_script.is_empty())
+            || order.payload() != tx.payload
+            || order.genesis != params.genesis.hash
+            || order.deadline < header.daa_score
+        {
+            return Err(bad("inconsistent listing packet"));
+        }
+        // This key is a filter. Confirmation also requires the native
+        // CANCEL row, authenticated occurrence and exact queue recipient.
+        Ok((possible_payer(tx).ok_or_else(|| pending("listing payer unavailable"))?, order))
+    };
+    Ok([packet(q.transaction)?, packet(event)?])
+}
+
 pub(super) fn origin(api: &dyn ConsensusApi, params: &Params, q: Request, epoch: u64) -> io::Result<Origin> {
     checked(api, q.tip, q.start, epoch, |generation| {
-        let header = api.get_header(q.start).map_err(other)?;
-        let parent = api.get_selected_parent_hash(q.start).map_err(other)?;
+        let header = api.get_header(q.start).map_err(history)?;
+        let parent = api.get_selected_parent_hash(q.start).map_err(history)?;
         if header.hash != q.start
             || hash(&header) != q.start
             || header.version != GC2_HEADER_VERSION
@@ -105,7 +179,7 @@ pub(super) fn origin(api: &dyn ConsensusApi, params: &Params, q: Request, epoch:
             return Err(bad("refund origin parent mismatch"));
         }
         let load = |block| {
-            let h = api.get_header(block).map_err(other)?;
+            let h = api.get_header(block).map_err(history)?;
             let profile = params.isolated_gc2_profile_at(h.daa_score).ok_or(ErrorKind::Unsupported)?;
             let book = params.palw_market_book_at(h.daa_score).ok_or(ErrorKind::Unsupported)?;
             if h.hash != block
@@ -145,7 +219,7 @@ pub(super) fn origin(api: &dyn ConsensusApi, params: &Params, q: Request, epoch:
         }
         if q.start != q.tip {
             let next = child(api, q.start, q.tip)?;
-            let h = api.get_header(next).map_err(other)?;
+            let h = api.get_header(next).map_err(history)?;
             if h.hash != next
                 || hash(&h) != next
                 || h.version != GC2_HEADER_VERSION
@@ -154,6 +228,26 @@ pub(super) fn origin(api: &dyn ConsensusApi, params: &Params, q: Request, epoch:
             {
                 return Err(bad("refund post-state does not match selected child"));
             }
+        }
+        if old["status"] == "not-found" && row["status"] == "cancelled" && row["releasedSompi"].is_null() {
+            let event = row["cancelTransaction"]
+                .as_str()
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(|| bad("invalid cancellation event"))?;
+            let [opening, closing] = listing_pair(api, params, q, &header, event)?;
+            return Origin::from_listing_pair(
+                q,
+                epoch,
+                generation,
+                parent,
+                before,
+                after,
+                &row,
+                queued,
+                header.blue_score,
+                opening,
+                closing,
+            );
         }
         Origin::new(q, epoch, generation, parent, before, after, &old, &row, queued, header.blue_score, clock)
     })
@@ -186,7 +280,7 @@ pub(super) fn child(api: &dyn ConsensusApi, block: Hash64, tip: Hash64) -> io::R
     let next = api.palw_service_payment_child_v1(block, tip)?.ok_or_else(|| pending("missing market payment successor"))?;
     if next == block
         || next == Hash64::default()
-        || api.get_selected_parent_hash(next).map_err(other)? != block
+        || api.get_selected_parent_hash(next).map_err(history)? != block
         || !api.palw_gc2_checked_ancestor_v1(next, tip)?
     {
         return Err(pending("market payment branch changed"));
@@ -213,7 +307,7 @@ fn read(
     let mut limit = PAGE;
     let mut prior = None;
     let end = loop {
-        let header = api.get_header(block).map_err(other)?;
+        let header = api.get_header(block).map_err(history)?;
         let profile = params.isolated_gc2_profile_at(header.daa_score).ok_or(ErrorKind::Unsupported)?;
         if header.version != GC2_HEADER_VERSION
             || params.palw_market_book_at(header.daa_score).is_none()
@@ -223,7 +317,7 @@ fn read(
             return Err(ErrorKind::Unsupported.into());
         }
         let parent = header.gc2_extension.security_parent;
-        if header.hash != block || hash(&header) != block || parent != api.get_selected_parent_hash(block).map_err(other)? {
+        if header.hash != block || hash(&header) != block || parent != api.get_selected_parent_hash(block).map_err(history)? {
             return Err(bad("market payment parent differs from selected header"));
         }
         if prior.is_some_and(|(block, root)| parent != block || header.palw_state_root != root) {
@@ -284,13 +378,13 @@ fn read(
             }
             let credit =
                 payment_acceptance(api, tip, next, id, limits)?.ok_or_else(|| pending("market coinbase acceptance unavailable"))?;
-            let accepted = api.get_header(credit.block).map_err(other)?;
+            let accepted = api.get_header(credit.block).map_err(history)?;
             if accepted.version != GC2_HEADER_VERSION
                 || accepted.gc2_extension.security_parent != next
                 || accepted.hash != credit.block
                 || hash(&accepted) != credit.block
                 || accepted.daa_score != credit.utxo_daa
-                || api.get_selected_parent_hash(credit.block).map_err(other)? != next
+                || api.get_selected_parent_hash(credit.block).map_err(history)? != next
             {
                 return Err(bad("market coinbase accepting parent mismatch"));
             }
@@ -299,7 +393,7 @@ fn read(
         if steps.len() == limit {
             // The next call starts a new page. Bind the outgoing edge
             // before losing the current parent's committed opening.
-            let h = api.get_header(next).map_err(other)?;
+            let h = api.get_header(next).map_err(history)?;
             if h.hash != next
                 || hash(&h) != next
                 || h.version != GC2_HEADER_VERSION
@@ -361,5 +455,31 @@ mod tests {
             });
             assert_eq!(changed.unwrap_err().kind(), ErrorKind::WouldBlock);
         }
+    }
+}
+
+#[cfg(test)]
+mod payment_history_tests {
+    use super::*;
+    use kaspa_consensus_core::errors::consensus::HistoryReadV1;
+    #[test]
+    fn missing_listing_bodies_leave_payment_unknown_but_conflicts_are_not_downgraded() {
+        let block = Hash64::from_u64_word(8);
+        for error in [
+            ConsensusError::BlockNotFound(block),
+            ConsensusError::HeaderNotFound(block),
+            ConsensusError::MissingData(block),
+            ConsensusError::History(HistoryReadV1::Unavailable, "pending".into()),
+        ] {
+            let result = history(error);
+            assert_eq!(result.kind(), ErrorKind::WouldBlock);
+            assert!(result.get_ref().unwrap().is::<ConsensusError>());
+        }
+        assert_eq!(history(ConsensusError::InvalidBlock(block)).kind(), ErrorKind::InvalidData);
+        assert_eq!(
+            history(ConsensusError::History(HistoryReadV1::InvalidData, "conflict".into())).kind(),
+            ErrorKind::InvalidData
+        );
+        assert_eq!(history(ConsensusError::History(HistoryReadV1::Interrupted, "stopped".into())).kind(), ErrorKind::Interrupted);
     }
 }

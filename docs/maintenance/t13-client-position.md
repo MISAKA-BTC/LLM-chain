@@ -103,3 +103,7 @@ GPT API は clients50/position 担当 tests、GPT-6.3 Astra high。合成例の�
 ### 2026-12-28　Codex③　clients61
 
 取消・差替・上場清算・連続板失効を元注文IDで追跡。累積解放と今回の返金を別計算する。[変更順、受入手順と残件](t13-client-order-credits.md)。実行検証は未実施。
+
+### 2026-12-28　Codex③　clients62
+
+上場売りの所有者単位の手数料、連続板の売買代金と即時解放、同一ブロックで差し替えた元注文の返金を選択履歴に結合。[変更順、検証担当の再現手順と残件](t13-client-trade-payments.md)。実行検証は未実施。

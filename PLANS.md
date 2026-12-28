@@ -8986,3 +8986,7 @@ GPT APIの合成例レビューは主担当と子担当3名で4件完了。入�
 83bf43cdc4 から f254363fce、Studio 3842a4e から da83a88。[実装記録](docs/maintenance/t13-rfc-implementation.md#integration-67)、[全46項目の検証引継ぎ](docs/devnet/t13-market-rewards.md#market-67)。④の 725fb8b757 と 7beeb0e28d を取り込み、[次のGoal](docs/maintenance/t13-codex4-resume.md)を用意。公開用QF1は保留継続。
 
 本体Rust 76、Studio Rust 7とTS・TSX 21ファイルの構文、両リポジトリの差分を静的照合。GPT API合成例4件完了、入力981、出力5,085（推論1,291込み）、計6,066トークン、推定0.211248米ドル。../evidence/integrated-operations67/ 配下の各 notes.md に採否を記録。③④の利用分を除外。型検査、ビルド、試験実行、実DB操作、署名・送金、公開発効、配備、pushなし。
+
+### 2026-12-28　Codex③　clients62　混在約定の入金・P2復元・Claim再照合
+
+[実装表、検証手順と未実施項目](docs/maintenance/t13-client-trade-payments.md)。LLMarket実装末尾 `861b80cb30`、Studio実装末尾 `25b172b`、手順込み `f4fa88e`。連続売りと上場売りの所有者別入金、買いの即時解放、同一ブロック上場取消の元取引、P2の予約と送出、保存Claimと再選択を照合。独立復旧・旧資産、外部提供者の履行、Prunedの読取は各担当の権限と認証済み履歴に依存。型検査、ビルド、回帰実行、全46項目の実測、公開再現は未実施。
