@@ -16,6 +16,7 @@ struct Ledger {
     fault: bool,
     orphan: Option<Hash64>,
     missing: bool,
+    missing_root: Option<Hash64>,
     fail_pin: bool,
 }
 
@@ -54,6 +55,7 @@ impl Ledger {
             fault: false,
             orphan: None,
             missing: false,
+            missing_root: None,
             fail_pin: false,
         }
     }
@@ -101,6 +103,7 @@ impl GuardedLedger for Ledger {
         Ok(Publication { generation: self.generation.load(Ordering::SeqCst), ..self.p })
     }
     fn retained_root(&self, block: Hash64) -> io::Result<Hash64> {
+        if self.missing_root == Some(block) { return Err(ErrorKind::WouldBlock.into()); }
         (1..=50).find(|&n| id(n) == block).map(|n| point(n).root).ok_or_else(|| ErrorKind::WouldBlock.into())
     }
     fn reservation(&self, _: Hash64) -> io::Result<Option<Reservation>> {
@@ -262,4 +265,69 @@ fn tx07_receipt_reconciliation_never_delivers_or_rebinds_a_lost_response() {
     original.paid = Some(receipt);
     assert_eq!(reconcile(&mut original).unwrap(), Status::SafetyStop);
     assert_eq!(original.sent, 1);
+}
+
+#[test]
+fn a_newer_frontier_does_not_replace_the_original_protected_delivery() {
+    use super::super::{Entry, read, save};
+    let dir = tempfile::tempdir().unwrap();
+    let mut ledger = Ledger::new();
+    let request = ledger.reservation.request;
+    let key = request.id().unwrap();
+    let path = dir.path().join(format!("source-{}", request.source));
+    let mut provider = LocalService { lose_response: true, ..Default::default() };
+    assert_eq!(fulfill(dir.path(), request, &ledger, &mut provider).unwrap_err().kind(), ErrorKind::TimedOut);
+    let paid = provider.paid.unwrap();
+    // The journal can advance independently while the first provider's
+    // reply is lost. Only the shared high-water mark moves.
+    let owner = std::fs::File::open(dir.path()).unwrap();
+    save(&owner, &dir.path().join("protected-v1"), &point(40)).unwrap();
+    ledger.p.settled = point(45);
+    ledger.missing_root = Some(id(30));
+    let offline = review_delivery(dir.path(), request, &ledger, &mut |_| panic!("history missing")).unwrap();
+    assert_eq!(offline, ReceiptReview { status: Status::Held, checked: None });
+    assert!(read::<Entry>(&path).unwrap().unwrap().receipt.is_none());
+    ledger.missing_root = None;
+    let review = review_delivery(dir.path(), request, &ledger, &mut |lookup| {
+        assert_eq!(lookup, key);
+        Ok(Some(paid))
+    }).unwrap();
+    assert_eq!(review.status, Status::Fulfilled(paid));
+    assert_eq!(review.checked, Some((ledger.publication().unwrap(), ledger.reservation)));
+    let saved: Entry = read(&path).unwrap().unwrap();
+    assert_eq!(saved.protected_at, point(30));
+    assert_eq!(saved.receipt, Some(paid));
+    ledger.orphan = Some(id(30));
+    let stopped = review_delivery(dir.path(), request, &ledger, &mut |_| panic!("detached origin")).unwrap();
+    assert_eq!(stopped, ReceiptReview { status: Status::SafetyStop, checked: None });
+    assert_eq!(read::<Entry>(&path).unwrap().unwrap().receipt, Some(paid));
+    assert_eq!(provider.sent, 1);
+}
+
+#[test]
+fn a_later_intent_or_a_different_original_root_cannot_confirm_a_saved_receipt() {
+    use super::super::{Entry, read, save};
+    for changed_root in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ledger = Ledger::new();
+        let request = ledger.reservation.request;
+        let mut service = LocalService::default();
+        fulfill(dir.path(), request, &ledger, &mut service).unwrap();
+        ledger.p.settled = point(45);
+        let owner = std::fs::File::open(dir.path()).unwrap();
+        save(&owner, &dir.path().join("protected-v1"), &point(40)).unwrap();
+        let path = dir.path().join(format!("source-{}", request.source));
+        if changed_root {
+            let mut entry = read::<Entry>(&path).unwrap().unwrap();
+            entry.protected_at.root = id(812);
+            save(&owner, &path, &entry).unwrap();
+        } else {
+            ledger.reservation.intent.block = id(35);
+        }
+        let lookups = service.lookups;
+        assert_eq!(reconcile_delivery(dir.path(), request, &ledger, &mut service).unwrap(), Status::SafetyStop);
+        assert_eq!(service.lookups, lookups);
+        assert_eq!(read::<Entry>(&path).unwrap().unwrap().receipt, service.paid);
+        assert_eq!(service.sent, 1);
+    }
 }

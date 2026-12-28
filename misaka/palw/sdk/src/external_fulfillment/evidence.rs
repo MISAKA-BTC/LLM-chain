@@ -45,13 +45,24 @@ pub fn recorded_delivery(dir: &Path, genesis: Hash64, policy: Hash64, source: Ha
         return Err(io::Error::last_os_error());
     }
     let stop = read::<Hash64>(&dir.join("safety-stop-v1"))?;
+    let namespace = read::<(Hash64, Hash64, Hash64)>(&dir.join("namespace-v1"))?;
+    let frontier = read::<Prefix>(&dir.join("protected-v1"))?;
+    if stop == Some(Hash64::default())
+        || namespace.is_some_and(|(n, g, p)| n == Hash64::default() || g != genesis || p != policy)
+        || frontier.is_some_and(|p| namespace.is_none() || [p.block,p.root].contains(&Hash64::default()))
+    {
+        return Err(invalid());
+    }
+    // A stop is journal-wide, including when another request triggered
+    // it. Never report a later frontier as this request's original point.
     let mut doc = json!({"kind":"recorded-external-delivery-v1","readOnly":true,"resendAuthorized":false,
         "genesis":genesis,"policy":policy,"source":source,"request":request,"safetyStop":stop.is_some(),
-        "status":if stop.is_some(){"safety-stop"}else{"unobserved"},"recordedReceipt":null,"currentFulfillment":null});
+        "status":if stop.is_some(){"safety-stop"}else{"unobserved"},"recordedReceipt":null,"currentFulfillment":null,
+        "journalEvidence":{"stopRequest":stop,"frontier":frontier.map(|p|json!({"block":p.block,"root":p.root})),
+            "resumeCondition":if stop.is_some(){"reconcile-safety-stop"}else{"restore-original-reservation"}}});
     let Some(entry) = read::<Entry>(&dir.join(format!("source-{source}")))? else { return Ok(doc) };
     let req = entry.request;
-    let namespace = read::<(Hash64, Hash64, Hash64)>(&dir.join("namespace-v1"))?;
-    let protected = read::<Prefix>(&dir.join("protected-v1"))?.ok_or_else(invalid)?;
+    let protected = frontier.ok_or_else(invalid)?;
     if req.id()? != request
         || entry.key != request
         || req.source != source
@@ -68,6 +79,11 @@ pub fn recorded_delivery(dir: &Path, genesis: Hash64, policy: Hash64, source: Ha
         "amount":req.amount.to_string(),"nonce":req.nonce.to_string(),"protectedBlock":entry.protected_at.block,"protectedRoot":entry.protected_at.root});
     doc["recordedReceipt"] = json!(entry.receipt.map(|r| json!({"request":r.request,"externalReference":r.external_reference})));
     if stop.is_none() {
+        doc["journalEvidence"]["resumeCondition"] = json!(if entry.receipt.is_some() {
+            "recheck-recorded-receipt"
+        } else {
+            "lookup-original-request"
+        });
         doc["status"] = json!(if entry.receipt.is_some() { "receipt-recorded" } else { "awaiting-provider-lookup" });
     }
     Ok(doc)
