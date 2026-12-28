@@ -132,7 +132,7 @@ impl Policy {
         format!("tb1-source-v1-{}-{}", self.id, self.reservations.len())
     }
 
-    fn pending_pin(&self, root: &Path) -> io::Result<Option<(Hash64, TransactionOutpoint, u64)>> {
+    pub(super) fn pending_pin(&self, root: &Path) -> io::Result<Option<(Hash64, TransactionOutpoint, u64)>> {
         bounded_packet(&root.join(self.next_pin()), 256)?
             .map(|raw| borsh::from_slice(&raw).map_err(|_| invalid("SigningStateUncertain: invalid TB1 source pin")))
             .transpose()
@@ -159,6 +159,7 @@ impl Policy {
         for name in [
             format!("role-enrollment-{action}.borsh"),
             format!("funded-action-{action}.intent"), format!("funded-action-{action}.signed"),
+            format!("funded-action-{action}.guard"), format!("funded-action-{action}.witness"),
             format!("resident-duty-key-funded-{action}.borsh"), format!("resident-role-funded-{action}.borsh"),
         ] {
             match root.join(name).symlink_metadata() {
@@ -360,6 +361,17 @@ impl Policy {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         self.check_continuation_action(action, daa)?;
+        let _lock=self.journal.acquire(root)?;
+        self.journal.check(root,self.id,&[])?;
+        self.check_pending_pin(root)?;
+        let selected=native.get_checked_selected_utxo_entry_v1(point)?.ok_or(io::ErrorKind::WouldBlock)?;
+        if selected.amount!=amount || native.get_checked_virtual_utxo_entry_v1(point)?.as_ref()!=Some(&selected)
+            || native.palw_producer_read_generation_v1()!=Some(before) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        if let Some(debits)=&self.journal.debits {
+            return debits.pin_source(self.id,self.reservations.len(),(action,point,amount));
+        }
         let pin = borsh::to_vec(&(action, point, amount))?;
         super::super::super::retain_once(root, &self.next_pin(), &pin)
     }

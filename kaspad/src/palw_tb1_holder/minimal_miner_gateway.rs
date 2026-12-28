@@ -1,5 +1,5 @@
 //! Original owner numerical accounting gateway; no role or payer key is delegated.
-use super::gateway_delivery::{Delivery, prepare};
+use super::gateway_delivery::{Delivery, Publication, prepare};
 use super::*;
 use kaspa_consensus_core::Hash64;
 use misaka_palw_remote::tb1_exposure::resident_authority::MinimalGatewaySettingsV1 as Settings;
@@ -12,7 +12,7 @@ pub(super) struct Gateway {
     warned: Option<Instant>,
 }
 impl Gateway {
-    pub(super) fn open(root: &Path, params: &Params) -> io::Result<Option<Self>> {
+    fn read_settings(root: &Path, params: &Params) -> io::Result<Option<Settings>> {
         let Some(raw) = super::successor_exchange::funding::bounded_packet(&root.join("minimal-miner-gateway.json"), 4096)? else {
             return Ok(None);
         };
@@ -37,6 +37,19 @@ impl Gateway {
         if super::successor_exchange::funding::bounded_packet(&root.join("minimal-miner-worker.json"), 8192)?.is_none() {
             return Err(io::Error::new(io::ErrorKind::NotFound, "minimal gateway requires exact local replay settings"));
         }
+        Ok(Some(cfg))
+    }
+
+    pub(super) fn preflight(root: &Path, params: &Params) -> io::Result<bool> {
+        let configured = Self::read_settings(root, params)?.is_some();
+        if configured {
+            super::worker_authority::Authority::preflight(root, params, 3)?;
+        }
+        Ok(configured)
+    }
+
+    pub(super) fn open(root: &Path, params: &Params) -> io::Result<Option<Self>> {
+        let Some(cfg) = Self::read_settings(root, params)? else { return Ok(None) };
         Ok(Some(Self {
             root: root.into(),
             collectors: cfg.collectors,
@@ -78,9 +91,10 @@ impl Gateway {
         let result = (|| -> io::Result<Option<Delivery>> {
             for (claim, _) in page {
                 attempted = Some(claim);
+                let publication = Publication::capture(native, tip, epoch)?;
                 let Some(vote) = self.authority.poll_miner(native, params, tip, claim, &self.root)? else { continue };
                 let frame = super::minimal_wire::Kind::Miner.encode(&vote.payload, params.palw_fast_final600.and_then(|p| p.meter).ok_or(io::ErrorKind::InvalidInput)?.max_facts_bytes)?;
-                if let Some(work) = prepare(&self.root, &self.collectors, frame, native, tip, epoch, |bytes| {
+                if let Some(work) = prepare(&self.root, &self.collectors, frame, native, publication, |bytes| {
                     self.authority.reserve_miner_send(&self.root, bytes, kaspa_core::time::unix_now())
                 })? {
                     return Ok(Some(work));

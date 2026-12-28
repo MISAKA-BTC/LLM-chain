@@ -23,6 +23,7 @@ use misaka_pq_auth::{
 use std::{collections::BTreeMap, io};
 
 pub mod owner;
+mod replay;
 
 pub const VOTE_TAG: &[u8] = b"PQVOTE02";
 pub const APPLY_TAG: &[u8] = b"PQAPLY02";
@@ -128,14 +129,10 @@ impl State {
             return Err(invalid());
         }
         let state: Self = borsh::from_slice(bytes)?;
-        if borsh::to_vec(&state)? != bytes
-            || state.pending.as_ref().is_some_and(|p| p.votes.is_empty() || p.votes.keys().any(|&k| k >= 64))
-            || [&state.freeze, &state.successor].into_iter().flatten().any(|d| d.votes.keys().any(|&k| k >= 64))
-            || state.freeze.is_some() != state.enrolment.is_some()
-            || (state.successor.is_some() && (state.freeze.is_none() || state.pending.is_some()))
-        {
+        if borsh::to_vec(&state)? != bytes {
             return Err(invalid());
         }
+        state.check_rows()?;
         Ok(state)
     }
 
@@ -191,9 +188,10 @@ impl Effect {
             return Err(invalid());
         }
         let effect: Self = borsh::from_slice(bytes)?;
-        if borsh::to_vec(&effect)? != bytes || effect.before.nonce.checked_add(1) != Some(effect.after.nonce) {
+        if borsh::to_vec(&effect)? != bytes {
             return Err(invalid());
         }
+        effect.check_rows()?;
         Ok(effect)
     }
     /// Pin the isolated undo row to the same selected view used for validation.
@@ -226,6 +224,7 @@ impl Effect {
         &self, state: &mut State, funds: &mut UtxoCollection, before: &State, after: &State,
         remove: Option<&(TransactionOutpoint, UtxoEntry)>, add: Option<&(TransactionOutpoint, UtxoEntry)>,
     ) -> io::Result<()> {
+        self.check_rows()?;
         if state != before || remove.is_some_and(|(p, u)| funds.get(p) != Some(u)) || add.is_some_and(|(p, _)| funds.contains_key(p)) {
             return Err(invalid());
         }
@@ -445,6 +444,7 @@ pub fn preview(
     state: &State, params: &Params, policy: &Policy<'_>, block: &Block<'_>,
     decision: &FrozenDecision<'_>, tx: &impl VerifiableTransaction,
 ) -> io::Result<Effect> {
+    state.check_rows()?;
     let (ballot, enrolment, next_policy) = selected_ballot(state, params, policy, block, decision)?;
     let mut after = state.expired_at(block.accepting_daa);
     // Pin witness and interior-mutable storage Mass to the exact transaction
@@ -475,7 +475,8 @@ pub fn preview(
     }
     let input = raw.inputs[0].previous_outpoint;
     let funds = block.selected.ordinary_funds(&input, block.accepting_daa)?.filter(|u| tx.utxo(0) == Some(u)).ok_or_else(invalid)?;
-    if funds.amount > MAX_SOMPI || (funds.is_coinbase && block.accepting_daa.saturating_sub(funds.block_daa_score) < params.coinbase_maturity()) {
+    if funds.amount > MAX_SOMPI || funds.block_daa_score > block.accepting_daa
+        || (funds.is_coinbase && block.accepting_daa - funds.block_daa_score < params.coinbase_maturity()) {
         return Err(invalid());
     }
     let populated = PopulatedTransaction::new(raw, vec![funds.clone()]);
@@ -528,10 +529,14 @@ pub fn preview(
         UtxoEntry::new(out.value, out.script_public_key.clone(), block.accepting_daa, false)));
     after.nonce = state.nonce.checked_add(1).ok_or_else(invalid)?;
     after.last_block = Some(block.block);
-    Ok(Effect {
+    let effect = Effect {
         selected_parent: block.window.parent, before: state.clone(), after, input: (input, funds), change,
         fee, required, signed_tx_hash: hash(raw),
-    })
+    };
+    if block.selected.parent() != effect.selected_parent || !effect.matches_transaction(tx.tx()) {
+        return Err(invalid());
+    }
+    Ok(effect)
 }
 
 #[cfg(test)]

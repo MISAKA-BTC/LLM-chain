@@ -639,13 +639,14 @@ fn the_tick_answers_da_sessions_and_keeps_what_it_answers_from() {
     let retire = after(worker, 0, "self.retire_tick_v1(");
     assert!(court_call < seats && seats < seat_progress && seat_progress < provider_dispatch && provider_dispatch < retire);
     assert!(worker[retire..].contains_code("court_progress: &court_progress,"));
-    let reset = after(retirement, 0, "*self.foreign_pinned.lock().unwrap() = live.clone();");
+    let reset = after(retirement, 0, "let mut next_pins = if seat_r {");
     let keep_sessions = after(
         retirement,
         reset,
-        "self.foreign_pinned.lock().unwrap().extend(court_progress.disclosure_retain.iter().copied());",
+        "next_pins.extend(court_progress.disclosure_retain.iter().copied());",
     );
-    assert!(reset < keep_sessions, "retirement preserves the open sessions after refreshing live pins");
+    let publish = after(retirement, keep_sessions, "self.foreign_pinned.lock().unwrap().replace(&next_pins);");
+    assert!(reset < keep_sessions && keep_sessions < publish, "retirement preserves the open sessions after refreshing live pins");
 
     let fp = &worker[after(worker, 0, "async fn fp_seat_replay_pass_v1(")..];
     let fp = &fp[..fp.find("\n    }\n").expect("the end of the FP replay method")];

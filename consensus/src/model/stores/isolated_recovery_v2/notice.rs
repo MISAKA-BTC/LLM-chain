@@ -1,7 +1,9 @@
 //! RFC-0001 §11.5.1. A read-only public projection, never an input to replay.
 //! Keep the original signed sources and checkpoint bytes as the durable record.
 use super::*;
-use kaspa_consensus_core::pq_accounts::native::recovery_fee::transport_v2::owner::{Enrollment, Ledger, Receipt};
+use kaspa_consensus_core::pq_accounts::native::recovery_fee::transport_v2::owner::{
+    Enrollment, Ledger, OwnerObservation, OwnerRead, Receipt, SuccessorReceipt,
+};
 use kaspa_consensus_core::{header::Header, pq_accounts::native::recovery_fee::transport_v2::Selected};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -55,9 +57,38 @@ struct PublicHistory {
     requests: Vec<Application>,
 }
 
+/// Only the canonical payment suffix of a fully authenticated, read-only replay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SuccessorPayments {
+    pub first: SuccessorReceipt,
+    pub last: SuccessorReceipt,
+    pub count: u64,
+    pub fees: u64,
+}
+impl SuccessorPayments {
+    pub(super) fn advance(current: Option<Self>, next: SuccessorReceipt) -> io::Result<Self> {
+        let Some(old) = current else { return Ok(Self { first: next, last: next, count: 1, fees: next.fee }) };
+        if next.genesis != old.first.genesis
+            || next.owner != old.first.owner
+            || next.active != old.first.active
+            || next.block == old.last.block
+            || next.daa < old.last.daa
+        {
+            return Err(invalid());
+        }
+        Ok(Self {
+            first: old.first,
+            last: next,
+            count: old.count.checked_add(1).ok_or_else(invalid)?,
+            fees: old.fees.checked_add(next.fee).ok_or_else(invalid)?,
+        })
+    }
+}
+
 pub(crate) struct OwnerHistory {
     pub receipts: Vec<Receipt>,
-    committed: Option<(Hash64, Option<u64>)>,
+    payments: Option<SuccessorPayments>,
+    committed: Option<(Hash64, Option<u64>, OwnerObservation)>,
     // An unavailable projection is different from a verified empty branch.
     public: Option<PublicHistory>,
 }
@@ -80,7 +111,7 @@ impl OwnerHistory {
             max_lifetime: t.max_lifetime,
             requests: Vec::new(),
         });
-        Self { receipts: Vec::new(), committed: None, public }
+        Self { receipts: Vec::new(), payments: None, committed: None, public }
     }
 
     pub(super) fn push(&mut self, ledger: &Ledger, receipt: Receipt) {
@@ -115,19 +146,59 @@ impl OwnerHistory {
 
     /// Called only on read-only replay after checking the persisted payment
     /// suffix, journal tip and complete UTXO set. Never seal a proposed batch.
-    pub(super) fn seal(&mut self, tip: Hash64, spent_daa: Option<u64>) {
-        self.committed = Some((tip, spent_daa.or_else(|| self.receipts.last().map(|r| r.position().daa))));
+    pub(super) fn seal(&mut self, tip: Hash64, payments: Option<SuccessorPayments>, observation: OwnerObservation) {
+        self.payments = payments;
+        let spent_daa = payments.map(|p| p.last.daa);
+        self.committed = Some((tip, spent_daa.or_else(|| self.receipts.last().map(|r| r.position().daa)), observation));
     }
 
     /// Capture a detached snapshot under the host's selected read guard.
     /// A descendant without a new payment can still change deadline status.
-    pub fn take_notices(&mut self, header: &Header, selected: &dyn Selected) -> io::Result<Snapshot> {
-        let (last, score) = self.committed.ok_or_else(invalid)?;
+    pub fn read_owner_at(&self, header: &Header, selected: &dyn Selected) -> io::Result<OwnerRead> {
+        let &(last, score, ref observation) = self.committed.as_ref().ok_or_else(invalid)?;
         if header.hash == Hash64::default()
             || selected.parent() != header.hash
             || score.is_some_and(|daa| daa > header.daa_score || (last == header.hash && daa != header.daa_score))
             || (last != header.hash && !selected.contains(last)?)
         {
+            return Err(invalid());
+        }
+        observation.read_owner_at(header, selected)
+    }
+
+    /// Expose a transfer only after replaying the committed funding and
+    /// spend suffix. Keep isolated-owner-notices-v1 byte compatible.
+    pub fn last_successor_at(&self, header: &Header, selected: &dyn Selected) -> io::Result<Option<SuccessorReceipt>> {
+        Ok(self.successor_payments_at(header, selected)?.map(|payments| payments.last))
+    }
+
+    pub fn successor_payments_at(&self, header: &Header, selected: &dyn Selected) -> io::Result<Option<SuccessorPayments>> {
+        let owner = self.read_owner_at(header, selected)?;
+        let Some(payments) = self.payments else { return Ok(None) };
+        for payment in [payments.first, payments.last].into_iter().take(if payments.count == 1 { 1 } else { 2 }) {
+            if !owner.matches_successor(&payment) || !payment.retained(selected)? || selected.parent() != header.hash {
+                return Err(invalid());
+            }
+        }
+        Ok(Some(payments))
+    }
+
+    pub fn take_notices(&mut self, header: &Header, selected: &dyn Selected) -> io::Result<Snapshot> {
+        self.read_owner_at(header, selected)?;
+        // The exported history may include an earlier cancelled or expired
+        // request which is no longer the ledger's current application.
+        let history = self.public.as_ref().ok_or_else(invalid)?;
+        for request in &history.requests {
+            for at in std::iter::once(&request.accepted).chain(request.resolution.iter().map(|r| &r.at)) {
+                if at.daa > header.daa_score
+                    || (at.block == header.hash && at.daa != header.daa_score)
+                    || (at.block != header.hash && !selected.contains(at.block)?)
+                {
+                    return Err(invalid());
+                }
+            }
+        }
+        if selected.parent() != header.hash {
             return Err(invalid());
         }
         Ok(Snapshot {
@@ -248,4 +319,52 @@ fn wallet_snapshot_format() {
         serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
         serde_json::from_str::<serde_json::Value>(expected).unwrap()
     );
+}
+
+#[cfg(test)]
+mod payment_tests {
+    use super::*;
+    use kaspa_consensus_core::pq_accounts::native::recovery_fee::transport_v2::owner::spend::Active;
+    fn h(n: u64) -> Hash64 {
+        Hash64::from_u64_word(n)
+    }
+    fn payment(n: u64) -> SuccessorReceipt {
+        SuccessorReceipt {
+            genesis: h(1),
+            owner: h(2),
+            txid: h(n + 10),
+            signed_hash: h(n + 20),
+            block: h(n + 30),
+            index: 0,
+            daa: n,
+            fee: 7,
+            active: Active { history: h(3), finalized: h(4), generation: 2, key_commitment: h(5) },
+        }
+    }
+
+    #[test]
+    fn suffix_totals_keep_first_and_latest_and_drop_only_the_detached_spend() {
+        let first = SuccessorPayments::advance(None, payment(1)).unwrap();
+        let second = SuccessorPayments::advance(Some(first), payment(2)).unwrap();
+        let third = SuccessorPayments::advance(Some(second), payment(3)).unwrap();
+        assert_eq!((third.count, third.fees, third.first, third.last), (3, 21, payment(1), payment(3)));
+        let replacement = SuccessorReceipt { fee: 11, ..payment(4) };
+        let moved = SuccessorPayments::advance(Some(first), replacement).unwrap();
+        assert_eq!((moved.count, moved.fees, moved.first, moved.last), (2, 18, payment(1), replacement));
+    }
+
+    #[test]
+    fn successor_summary_rejects_owner_or_generation_changes_and_overflow() {
+        let prior = SuccessorPayments::advance(None, payment(2)).unwrap();
+        for other in [
+            payment(2),
+            payment(1),
+            SuccessorReceipt { owner: h(88), ..payment(3) },
+            SuccessorReceipt { genesis: h(88), ..payment(3) },
+            SuccessorReceipt { fee: u64::MAX, ..payment(3) },
+            SuccessorReceipt { active: Active { generation: 9, ..payment(3).active }, ..payment(3) },
+        ] {
+            assert!(SuccessorPayments::advance(Some(prior), other).is_err());
+        }
+    }
 }

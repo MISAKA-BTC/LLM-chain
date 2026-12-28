@@ -61,6 +61,18 @@ pub(super) fn within_preparation(lease: &CycleLeaseV1, first_start_ms: u64, proj
     Ok(projected_ms <= lease.phases.absolute(first_start_ms).map_err(bad)?[0])
 }
 
+// Read a child before authorizing legacy consent too when a resident
+// fence can change which version may enter the next block. A previously
+// accepted lease still runs under its original contract.
+pub(super) fn intake_clock(
+    native: &dyn ConsensusApi, params: &Params, tip: Hash64, version: u16,
+) -> io::Result<IntakeClock> {
+    let candidate = CycleLeaseV1::resident_version(version)
+        || (version == CycleLeaseV1::INDEPENDENT && params.is_paid_devnet())
+        || (version == 1 && super::super::has_resident_cut(params));
+    IntakeClock::read(native, tip, candidate)
+}
+
 impl LeaseSource {
     // Only suppress duplicate onboarding. Never authorize a signature or
     // release from a journal row. Re-read the selected receipt on every poll
@@ -87,8 +99,7 @@ impl LeaseSource {
     pub(super) fn draft_native(&mut self,native:&dyn ConsensusApi,params:&Params,tip:Hash64,import:u64,request:certified::Request)
         ->io::Result<Option<(Attempt,Context)>> {
         view::current(native,tip,import)?;
-        let clock = IntakeClock::read(native, tip, CycleLeaseV1::resident_version(self.terms.version)
-            || (params.is_paid_devnet() && self.terms.version == CycleLeaseV1::INDEPENDENT))?;
+        let clock = intake_clock(native, params, tip, self.terms.version)?;
         // A policy outside even its drain window cannot fund or sign an
         // independent lease. Do not require historical sources from it to
         // make progress on other lanes. A reorg re-evaluates this next poll.
@@ -123,9 +134,9 @@ impl LeaseSource {
         if self.terms.version == CycleLeaseV1::CERTIFIED_SUCCESSOR {
             self.turns.order(request, &mut selected);
         }
-        certified::first_eligible(selected, |target| {
+        origins::Origins::select(self.terms.version, request, selected, |origins, target| {
             let Some((attempt, context)) = self.eligible_draft(request, target, || {
-                self.draft_target(native, params, tip, import, clock, target)
+                self.draft_target(native, params, tip, import, clock, target, origins)
             })? else {
                 return Ok(None);
             };
@@ -141,16 +152,20 @@ impl LeaseSource {
 
     fn draft_target(
         &self, native: &dyn ConsensusApi, params: &Params, tip: Hash64, import: u64,
-        clock: IntakeClock, target: certified::Target,
+        clock: IntakeClock, target: certified::Target, origins: &mut origins::Origins,
     ) -> io::Result<Option<(Attempt, Context)>> {
         let (daa,source,assignment,generation,seat,certificate) = target;
-        if CycleLeaseV1::resident_version(self.terms.version) && !selected_ancestor(native, self.terms.version, source, tip)? {
-            return Ok(None);
-        }
-        let mut result=None;let mut called=false;
-        native.palw_tb1_read_schedule_state(tip,source,&mut|state|{
-            if called{return Err(bad("lease source callback repeated"));}called=true;
+        let mut result = None;
+        let recheck = || {
+            view::current(native, tip, import)?;
+            clock.recheck(native, Some(daa))
+        };
+        origins.read(native, tip, source, recheck, |state| {
             let (workers, owners, profile, facts, certified_scope) = if let Some(authority) = certificate {
+                let point = state.last_point().ok_or(io::ErrorKind::WouldBlock)?;
+                if !self.certificate_in_window(target, point.block, point.daa_score, params.palw_certified_successor_v4)? {
+                    return Ok(());
+                }
                 let row = view::lease_source::read_certified(native, params, state, source)?;
                 if row.authority != authority { return Err(bad("changed successor authority at the original certificate")); }
                 (row.keys, row.owners, row.profile, row.facts, Some((row.start_floor, row.certificate_leases)))
@@ -185,9 +200,6 @@ impl LeaseSource {
             let attempt=Attempt{lease,seat:seat as u8};self.terms.check_attempt(&attempt)?;
             result=Some((attempt,Context{daa,clock,owners,workers}));Ok(())
         })?;
-        view::current(native,tip,import)?;
-        if !called{return Err(io::ErrorKind::WouldBlock.into());}
-        clock.recheck(native, Some(daa))?;
         Ok(result)
     }
     // A retained attempt is only a lookup key. draft_native authenticates

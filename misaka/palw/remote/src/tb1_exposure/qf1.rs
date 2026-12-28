@@ -1,7 +1,7 @@
-//! RFC-0066 private, non-rewarding input adapter. The instance descriptor
-//! identifies the immutable conversion and program supplied by its registrant.
+//! RFC-0005 input adapter. Preserve the original private registration
+//! encodings without treating a signed quote as mining authorization.
 use super::invalid;
-use kaspa_consensus_core::{Hash64, palw_qf1 as qf1};
+use kaspa_consensus_core::{Hash64, palw_qf1 as qf1, palw_tb1::exec_registration::QF1_MINING_INTENT_HOLD};
 use std::io;
 
 /// Local inference, isolated trials and registered inputs retain separate admission rules.
@@ -17,10 +17,24 @@ pub enum Qf1Use<'a> {
 }
 
 impl<'a> Qf1Use<'a> {
+    /// A dual-signed private intent can still be opened as non-paying
+    /// evidence. Only the registration writer may use its prompt here.
+    pub(super) fn registration_prompt(self, has_quote: bool) -> io::Result<Option<&'a Qf1Prompt>> {
+        match self {
+            Self::LocalInference(prompt) => Ok(Some(prompt)),
+            Self::PrivateBallotIntent { .. } if !has_quote => Err(invalid("QF1 ballot intent requires a signed allocation")),
+            Self::PrivatePaid { .. } if !has_quote => Err(invalid("paid QF1 requires signed funding")),
+            Self::PrivateBallotIntent { prompt, .. } | Self::PrivatePaid { prompt, .. } => Ok(Some(prompt)),
+            Self::RegisteredHex64 { .. } => Ok(None),
+        }
+    }
+
+    /// The local decoder cannot interpret a registered HEX64 frame.
+    /// Neither a private intent nor its quote authorizes execution.
     pub(super) fn admitted(self) -> io::Result<&'a Qf1Prompt> {
         match self {
             Self::LocalInference(prompt) | Self::PrivatePaid { prompt, .. } => Ok(prompt),
-            Self::PrivateBallotIntent { .. } => Err(invalid("QF1 mining intent remains on REVIEW_HOLD")),
+            Self::PrivateBallotIntent { .. } => Err(invalid(QF1_MINING_INTENT_HOLD)),
             Self::RegisteredHex64 { .. } => Err(invalid("registered HEX64 requires its model-specific input frame")),
         }
     }
@@ -75,7 +89,11 @@ impl Qf1Prompt {
             return Err(invalid("QF1 token outside registered vocabulary"));
         }
         let source_digest = *blake2b_simd::blake2b(job.as_bytes()).as_array();
-        Ok(Self { tokenizer: expected, instance_descriptor, source_digest, prefix, middle, suffix, hex, job: job_ids })
+        let prompt = Self { tokenizer: expected, instance_descriptor, source_digest, prefix, middle, suffix, hex, job: job_ids };
+        // Even the shortest generation needs the complete fixed frame. The
+        // signed decode limit is enforced separately when the job is bound.
+        prompt.length()?;
+        Ok(prompt)
     }
 
     #[cfg(feature = "private-tb1-tir")]
@@ -88,10 +106,12 @@ impl Qf1Prompt {
     }
 
     pub(super) fn length(&self) -> io::Result<u32> {
-        [self.prefix.len(), 64, self.middle.len(), self.job.len(), self.suffix.len()]
+        let length = [self.prefix.len(), 64, self.middle.len(), self.job.len(), self.suffix.len()]
             .into_iter()
             .try_fold(0u32, |a, n| a.checked_add(n.try_into().ok()?))
-            .ok_or_else(|| invalid("QF1 frame length overflow"))
+            .ok_or_else(|| invalid("QF1 frame length overflow"))?;
+        qf1::check_capacity(length, 1).map_err(invalid)?;
+        Ok(length)
     }
 
     /// Check the immutable job before its native EXEC seed is available.
@@ -134,6 +154,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn qf1_all_bytes_keep_high_low_digit_and_segment_positions() {
+        let prompt = Qf1Prompt {
+            tokenizer: Hash64::default(), instance_descriptor: Hash64::default(), source_digest: [0; 64],
+            prefix: vec![90, 91], middle: vec![92], suffix: vec![93], job: vec![94, 95],
+            hex: std::array::from_fn(|i| i as u32 + 100),
+        };
+        for start in (0..256).step_by(32) {
+            let seed = std::array::from_fn(|i| (start + i) as u8);
+            let frame = prompt.frame(&seed);
+            assert_eq!(frame.len(), prompt.length().unwrap() as usize);
+            assert_eq!(&frame[..2], &[90, 91]);
+            assert_eq!(&frame[66..], &[92, 94, 95, 93]);
+            for (digits, byte) in frame[2..66].chunks_exact(2).zip(seed) {
+                assert_eq!(digits, [100 + u32::from(byte) / 16, 100 + u32::from(byte) % 16]);
+            }
+        }
+    }
+
+    #[test]
+    fn frame_budget_includes_all_segments_and_never_truncates_the_job() {
+        let mut prompt = Qf1Prompt {
+            tokenizer: Hash64::default(), instance_descriptor: Hash64::default(), source_digest: [0; 64],
+            prefix: vec![7], middle: vec![8], suffix: vec![9], hex: std::array::from_fn(|i| i as u32),
+            job: vec![17; qf1::CONTEXT as usize - 67],
+        };
+        assert_eq!(prompt.length().unwrap(), qf1::CONTEXT);
+        assert!(qf1::check_capacity(prompt.length().unwrap(), 2).is_err());
+        prompt.job.push(18);
+        assert!(prompt.length().is_err());
+        assert_eq!(prompt.job_tokens().last(), Some(&18));
+    }
+
+    #[test]
     fn ballot_intent_does_not_admit_mining() {
         let prompt = Qf1Prompt {
             tokenizer: Hash64::from_bytes([1; 64]),
@@ -146,7 +199,15 @@ mod tests {
             job: vec![1],
         };
         let intent = Qf1Use::PrivateBallotIntent { prompt: &prompt, accepted: Hash64::from_bytes([4; 64]) };
-        assert!(intent.admitted().err().unwrap().to_string().contains("REVIEW_HOLD"));
-        assert!(Qf1Use::LocalInference(&prompt).admitted().is_ok());
+        assert!(intent.registration_prompt(false).is_err());
+        assert!(intent.registration_prompt(true).unwrap().is_some());
+        assert_eq!(intent.admitted().err().unwrap().to_string(), QF1_MINING_INTENT_HOLD);
+        let local = Qf1Use::LocalInference(&prompt);
+        assert!(local.registration_prompt(false).unwrap().is_some());
+        assert!(local.admitted().is_ok());
+        let paid = Qf1Use::PrivatePaid { prompt: &prompt, accepted: Hash64::from_bytes([4; 64]) };
+        assert!(paid.registration_prompt(false).is_err());
+        assert!(paid.registration_prompt(true).unwrap().is_some());
+        assert!(paid.admitted().is_ok());
     }
 }

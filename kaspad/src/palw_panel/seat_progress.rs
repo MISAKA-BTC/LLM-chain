@@ -718,7 +718,7 @@ impl PalwPanelService {
                         self.config.retention_dir.join("foreign").join(format!("{}.material", duty.claim_id)),
                     ]
                     .into_iter()
-                    .filter_map(|path| std::fs::read(path).ok());
+                    .filter_map(|path| crate::palw_retention::read_retained(path).ok());
                     for bytes in pooled.into_iter().chain(disk) {
                         // **The answer beside the question** (ADR-0073 Decision 1a/1e). An
                         // `FPC1` payload carries the job, the user's prompt and the executor's
@@ -1286,7 +1286,7 @@ impl PalwPanelService {
                     // reproduces the roots the claim committed to.
                     if !(seat_r && evidence_kept.contains(&duty.claim_id))
                         && let Some(bytes) = self.retained_capture(&duty.claim_id).or_else(|| {
-                            std::fs::read(self.config.retention_dir.join("foreign").join(format!("{}.material", duty.claim_id))).ok()
+                            crate::palw_retention::read_retained(self.config.retention_dir.join("foreign").join(format!("{}.material", duty.claim_id))).ok()
                         })
                         && let Ok(backend) =
                             self.resolve_backend_for_claim_v1(session, duty.class_id, duty.artifact_root, Some(duty.claim_id))
@@ -1843,7 +1843,7 @@ impl PalwPanelService {
                 // not served is charged its exposure.
                 if valid
                     && let Some(bytes) = self.retained_capture(&duty.claim_id).or_else(|| {
-                        std::fs::read(self.config.retention_dir.join("foreign").join(format!("{}.material", duty.claim_id))).ok()
+                        crate::palw_retention::read_retained(self.config.retention_dir.join("foreign").join(format!("{}.material", duty.claim_id))).ok()
                     })
                     && let Some(held) =
                         vertex::palw_vertex_held_capture_leaf_v1(&duty.claim_id, duty.bound_daa, &bytes, self.config.vertex_full_refs)

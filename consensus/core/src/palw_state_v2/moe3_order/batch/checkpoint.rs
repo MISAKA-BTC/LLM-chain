@@ -2,6 +2,7 @@
 //! import. Never scan all accounts when processing an individual order.
 use super::*;
 mod authority;
+pub(super) mod holdings;
 mod replay;
 pub(super) use replay::check as check_replay;
 pub(super) use authority::verify as verify_journal;
@@ -47,6 +48,11 @@ impl PalwChainStateV2 {
             || self.selected_rate_clock_ms().map_err(|_| CLOCK_ERROR)?.is_none_or(|ms| current > ms)
         {
             return Err(CLOCK_ERROR);
+        }
+        if p.listing.is_some() {
+            // The route-only snapshot checks the listing clock and RANK
+            // bijection. Only the selected checkpoint also has the tip DAA.
+            venue::check_deadlines(self.kernel_route.as_ref().ok_or(CLOCK_ERROR)?, p, tip)?;
         }
         Ok(())
     }

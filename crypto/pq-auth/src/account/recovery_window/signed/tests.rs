@@ -79,6 +79,10 @@ fn signed_recovery_rechecks_credentials_and_binds_settlement_to_the_selected_req
     let at = Position { block: hash(24), index: 1, daa: 24 };
     let expires = 30;
     let request = selected.request(&initial, expires, &new).unwrap();
+    assert_eq!(selected.request_at(&initial, 19, expires, &new), Err(Error::TooEarly));
+    assert_eq!(selected.request_at(&initial, 21, 23, &new), Err(Error::Window));
+    assert_eq!(selected.request_at(&initial, 21, 32, &new), Err(Error::Window));
+    assert_eq!(selected.request_at(&initial, 21, expires, &new), Ok(request));
     let id = request.id;
     assert_eq!(request.successor_key, slh_commitment(&new));
     for invalid in [old, cancellation_key, [0; slh::PK_LEN]] {

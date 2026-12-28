@@ -128,10 +128,14 @@ impl Grant {
     }
 
     pub(super) fn restore(&self, index: usize, record: &Reservation) -> io::Result<()> {
-        self.window(record.admitted_daa)?;
-        self.check_source(index, record)?;
         let bytes = bounded_packet(&self.root.join(format!("tb1-child-{}", record.action)), 5 * 64)?
             .ok_or_else(|| invalid("SigningStateUncertain: missing TB1 child mandate"))?;
+        self.check_child(index,record,&bytes)
+    }
+
+    pub(super) fn check_child(&self,index:usize,record:&Reservation,bytes:&[u8])->io::Result<()> {
+        self.window(record.admitted_daa)?;
+        self.check_source(index,record)?;
         let (scope, parent, worker, assignment, action): (Hash64, Hash64, Hash64, Hash64, Hash64) = borsh::from_slice(&bytes)?;
         if (scope, parent, worker, action) != (self.id, self.terms.operation_policy, self.terms.duty_policy, record.action)
             || assignment == Hash64::default()
@@ -141,7 +145,7 @@ impl Grant {
         Ok(())
     }
 
-    pub(super) fn retain(&self, action: Hash64) -> io::Result<()> {
+    pub(super) fn child_image(&self, action: Hash64) -> io::Result<Vec<u8>> {
         let Some((current, assignment)) = self.current else {
             return Err(invalid("missing TB1 duty"));
         };
@@ -149,6 +153,11 @@ impl Grant {
             return Err(invalid("different TB1 action"));
         }
         let binding = borsh::to_vec(&(self.id, self.terms.operation_policy, self.terms.duty_policy, assignment, action))?;
+        Ok(binding)
+    }
+
+    pub(super) fn retain(&self, action: Hash64) -> io::Result<()> {
+        let binding=self.child_image(action)?;
         let name = format!("tb1-child-{action}");
         if let Some(old) = bounded_packet(&self.root.join(&name), binding.len())? {
             if old != binding {

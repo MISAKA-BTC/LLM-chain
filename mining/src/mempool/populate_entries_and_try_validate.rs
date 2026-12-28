@@ -44,14 +44,17 @@ impl Mempool {
         }
     }
 
-    pub(crate) fn populate_mempool_entries(&self, transaction: &mut MutableTransaction) {
+    pub(crate) fn populate_mempool_entries(&self, transaction: &mut MutableTransaction) -> RuleResult<()> {
         for (i, input) in transaction.tx.inputs.iter().enumerate() {
             if let Some(parent) = self.transaction_pool.get(&input.previous_outpoint.transaction_id) {
-                let output = &parent.mtx.tx.outputs[input.previous_outpoint.index as usize];
+                let Some(output) = parent.mtx.tx.outputs.get(input.previous_outpoint.index as usize) else {
+                    return Err(RuleError::RejectNonStandard(transaction.id(), "parent output index out of range".into()));
+                };
                 transaction.entries[i] =
                     Some(UtxoEntry::new(output.value, output.script_public_key.clone(), UNACCEPTED_DAA_SCORE, false));
             }
         }
+        Ok(())
     }
 }
 

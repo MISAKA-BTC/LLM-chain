@@ -52,17 +52,18 @@ impl ReadoutBinding {
         let vector = TensorType::new(DType::I16, vec![Dim::Fixed(WIDTH as u32)]);
         let mut producers = [(0, 0); ROLES];
         for (role, &b) in p.schedule.layers.iter().enumerate() {
-            let block = &p.blocks[usize::from(b)];
+            let block = p.blocks.get(usize::from(b)).ok_or("missing QF1 decoder block")?;
             let [out] = block.carry_out[..] else { return Err("QF1 requires a single residual carry") };
-            let node = &block.nodes[usize::from(out)];
+            let node = block.nodes.get(usize::from(out)).ok_or("missing QF1 residual producer")?;
             if !node.commit || node.out != vector || !depends(block, out, Ref::CarryIn(0), None) {
                 return Err("QF1 layer residual is not the committed A16 carry");
             }
             producers[role] = (b, out);
         }
-        let post = &p.blocks[usize::from(p.schedule.post)];
-        let logits = &post.nodes[usize::from(p.logits)];
+        let post = p.blocks.get(usize::from(p.schedule.post)).ok_or("missing QF1 post block")?;
+        let logits = post.nodes.get(usize::from(p.logits)).ok_or("missing QF1 logits")?;
         if !post.nodes.get(usize::from(final_norm)).is_some_and(|n| n.commit && n.out == vector)
+            || !logits.commit
             || logits.out != TensorType::new(DType::I32, vec![Dim::Fixed(VOCAB)])
             || !depends(post, final_norm, Ref::CarryIn(0), None)
             || !depends(post, p.logits, Ref::Node(final_norm), None)
@@ -146,11 +147,14 @@ impl ReadoutMetadata {
 fn depends(block: &Block, output: u16, source: Ref, cut: Option<u16>) -> bool {
     let mut reachable = Vec::with_capacity(usize::from(output) + 1);
     for (idx, node) in block.nodes.iter().enumerate().take(usize::from(output) + 1) {
+        if node.inputs.iter().any(|r| matches!(r, Ref::Node(n) if usize::from(*n) >= idx)) {
+            return false;
+        }
         let found = Some(idx as u16) != cut
             && node.inputs.iter().any(|r| *r == source || matches!(r, Ref::Node(n) if reachable[usize::from(*n)]));
         reachable.push(found);
     }
-    reachable[usize::from(output)]
+    reachable.get(usize::from(output)).copied().unwrap_or(false)
 }
 
 /// Identity of the model's numerical program, weights and Readout.
@@ -520,6 +524,23 @@ pub fn ticket(roots: [&TreeRoot; 4]) -> Result<[u8; 32], &'static str> {
 mod tests {
     use super::*;
     #[test]
+    fn malformed_readout_dependency_never_reaches_a_producer() {
+        let mut block = Block {
+            name: String::new(), carry_in: vec![], carry_out: vec![],
+            nodes: vec![misaka_palw_tir::Node {
+                prim: Prim::TopK { axis: 0, k: 1 }, inputs: vec![Ref::Node(0)],
+                out: TensorType::new(DType::I32, vec![Dim::Fixed(1)]), commit: true,
+            }],
+        };
+        assert!(!depends(&block, 0, Ref::CarryIn(0), None));
+        block.nodes[0].inputs = vec![Ref::CarryIn(0), Ref::Node(22)];
+        assert!(!depends(&block, 0, Ref::CarryIn(0), None));
+        block.nodes[0].inputs.pop();
+        assert!(depends(&block, 0, Ref::CarryIn(0), None));
+        assert!(!depends(&block, 1, Ref::CarryIn(0), None));
+    }
+
+    #[test]
     fn streamed_disclosures_verify_for_every_index_in_ragged_trees() {
         for count in 1usize..18 {
             let leaves: Vec<_> = (0..count as u32).map(u32::to_le_bytes).collect();
@@ -548,6 +569,10 @@ mod tests {
         let mut h = Readout::default();
         let mut invalid = views;
         invalid[36] = &[];
+        assert!(h.step(&invalid).is_err());
+        let mut reserved = vectors[36].clone();
+        reserved[WIDTH - 1] = i16::MIN;
+        invalid[36] = reserved.as_slice();
         assert!(h.step(&invalid).is_err());
         h.step(&views).unwrap();
         let (z, chunks) = h.finish(3, &[151645], 8).unwrap();

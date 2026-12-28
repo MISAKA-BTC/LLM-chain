@@ -33,15 +33,8 @@ pub(super) fn selected(state: &PalwChainStateV2, clock: Listing, p: Profile) -> 
     let start = u64::from(clock.settled) * ROUND_MS;
     let end = start + ROUND_MS;
     let daa = state.last_point().map_or(p.activation_daa, |point| point.daa_score);
-    for (i, (k, raw)) in entries(r, OPEN).enumerate() {
-        if i >= p.max_orders as usize {
-            return Err(bad());
-        }
-        let row = decode(raw)?;
-        if row.0.0 != model {
-            continue;
-        }
-        id(k)?;
+    for entry in expiry::market_orders(r, p, model)? {
+        let (_, row) = entry?;
         let who = creator(row);
         if row.0.2 != slot(clock)
             || row.1.3 < start
@@ -113,6 +106,7 @@ fn selected_indication_uses_both_inclusive_deadlines_and_keeps_holds() {
     for (key, value) in &index_rows {
         r.aux.insert((TABLE, key.clone()), borsh::to_vec(value).unwrap());
     }
+    r.rebuild_market_schedule().unwrap();
     state.kernel_route = Some(r);
     // A selected-branch rollback must recover the earlier quote.
     for (daa, lots) in [(20u64, 2u64), (21, 1), (22, 0), (23, 0), (20, 2)] {

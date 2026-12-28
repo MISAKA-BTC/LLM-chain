@@ -326,7 +326,9 @@ pub trait RpcApi: Sync + Send + AnySync {
         request: ResolveFinalityConflictRequest,
     ) -> RpcResult<ResolveFinalityConflictResponse>;
 
-    /// Shuts down this node.
+    /// Requests a planned shutdown. The response acknowledges acceptance,
+    /// not process exit. A TB1 service rechecks duties after response delivery
+    /// and may remain running. Confirm exit before replacing a live process.
     async fn shutdown(&self) -> RpcResult<()> {
         self.shutdown_call(None, ShutdownRequest {}).await?;
         Ok(())

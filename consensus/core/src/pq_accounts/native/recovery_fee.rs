@@ -19,6 +19,10 @@ pub mod isolated_v1;
 #[cfg(any(test, feature = "private-integration-config"))]
 pub mod acceptance;
 #[cfg(any(test, feature = "private-integration-config"))]
+mod carrier;
+#[cfg(any(test, feature = "private-integration-config"))]
+pub use carrier::{IsolatedCarrier, isolated_carrier};
+#[cfg(any(test, feature = "private-integration-config"))]
 pub mod ledger;
 #[cfg(any(test, feature = "private-integration-config"))]
 pub mod transport_capacity;

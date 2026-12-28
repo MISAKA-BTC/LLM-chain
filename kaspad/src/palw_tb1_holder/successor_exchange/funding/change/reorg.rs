@@ -165,7 +165,7 @@ fn restored_virtual_only_change_does_not_require_its_parent_or_block_an_independ
 fn receipt_inventory_requires_an_exact_prefix_even_for_sparse_large_limits() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let slots = |limit| change_slots(root, "autonomous-change-A-", limit);
+    let slots = |limit| receipt_slots(root, "autonomous-change-A-", limit);
     std::fs::write(root.join("autonomous-change-observed-A"), b"history").unwrap();
     std::fs::write(root.join("autonomous-change-B-9"), b"unrelated").unwrap();
     assert_eq!(slots(131072).unwrap(), 0);
@@ -200,4 +200,68 @@ fn a_batch_shares_one_root_but_rechecks_each_change_and_stops_on_publication_cha
     check(&branch).unwrap();
     assert_eq!(branch.state_reads.load(Ordering::SeqCst), 4);
     assert_eq!(policy.reservations.len(), 2);
+}
+
+#[test]
+fn change_reuse_rejects_a_damaged_or_swapped_first_observation_without_rewriting_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (config, policy, branch) = restored_pair(root);
+    let check = || policy.authorize_change_sources(root, &branch, &config, branch.get_sink(), 0, &branch.outputs);
+    check().unwrap();
+    let path = |index: usize| {
+        let point = branch.outputs[index].0;
+        let id = digest(&borsh::to_vec(&(b"MISAKA/change-observation/v1".as_slice(), policy.id, point)).unwrap());
+        root.join(format!("autonomous-change-observed-{id}"))
+    };
+    let first = std::fs::read(path(0)).unwrap();
+    for bad in [vec![1], std::fs::read(path(1)).unwrap()] {
+        std::fs::write(path(0), &bad).unwrap();
+        assert_eq!(check().unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(std::fs::read(path(0)).unwrap(), bad);
+    }
+    std::fs::write(path(0), &first).unwrap();
+    check().unwrap();
+    assert_eq!(std::fs::read(path(0)).unwrap(), first);
+}
+
+#[test]
+fn restart_cannot_reconstitute_change_from_a_lone_intent() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (_, mut policy, _) = restored_pair(root);
+    let action = policy.change.candidates.first_key_value().unwrap().1.parent_action;
+    let signed = root.join(format!("funded-action-{action}.signed"));
+    assert!(root.join(format!("funded-action-{action}.intent")).exists());
+    std::fs::remove_file(&signed).unwrap();
+    assert!(policy.validate_changes(root).unwrap_err().to_string().contains("SigningStateUncertain"));
+    // Simulate the same failure before the change receipt was durable.
+    policy.change.candidates.retain(|_, c| c.parent_action != action);
+    assert!(policy.reconcile_changes(root).unwrap_err().to_string().contains("SigningStateUncertain"));
+    assert!(!signed.exists());
+}
+
+#[test]
+fn missing_debit_and_seal_cannot_turn_signed_change_into_a_fresh_input() {
+    use kaspa_consensus_core::{subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::TransactionInput};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (_, policy, branch) = restored_pair(root);
+    let action = Hash64::from_u64_word(900);
+    let path = root.join(format!("funded-action-{action}.signed"));
+    let install = |point| {
+        let input = TransactionInput::new(point, vec![1], 0, 1);
+        let carrier = Transaction::new(0, vec![input], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, vec![2]);
+        let wire = borsh::to_vec(&carrier).unwrap();
+        let signed = [blake2b_simd::blake2b(&wire).as_bytes(), wire.as_slice()].concat();
+        std::fs::write(&path, signed).unwrap();
+    };
+    std::fs::write(root.join(format!("funded-action-{action}.intent")), [7; 64]).unwrap();
+    install(TransactionOutpoint::new(Hash64::from_u64_word(901), 0));
+    policy.validate_changes(root).unwrap();
+    install(branch.outputs[0].0);
+    let before = std::fs::read(&path).unwrap();
+    assert!(policy.validate_changes(root).unwrap_err().to_string().contains("SigningStateUncertain"));
+    assert_eq!(std::fs::read(path).unwrap(), before);
+    assert!(!policy.has_reservation(action));
 }

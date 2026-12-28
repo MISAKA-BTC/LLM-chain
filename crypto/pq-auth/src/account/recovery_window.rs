@@ -44,6 +44,18 @@ pub struct Pending {
     pub earliest: u64,
 }
 
+/// Selected-prefix observation only. Expiry is virtual and does not erase
+/// the accepting position or release a nonce. The window includes its end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Idle,
+    Waiting(Pending),
+    Eligible(Pending),
+    Expired(Pending),
+    Cancelled { request: Pending, at: Position },
+    Finalized { request: Pending, at: Position, generation: u64 },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Operation {
     Request(Request),
@@ -89,6 +101,9 @@ pub struct State {
     // Equal keys and nonces on sibling branches do not share an undo record.
     last: Option<Position>,
     pending: Option<Pending>,
+    // Retain the last resolved application for observers and undo. A
+    // newly accepted request replaces it. Never use it for authorization.
+    resolved: Option<Pending>,
     successor: Option<(u64, Hash64)>,
 }
 
@@ -97,7 +112,7 @@ impl State {
         if rules.binding == Hash64::default() || rules.wait == 0 || rules.wait > rules.max_lifetime {
             return Err(Error::InvalidRules);
         }
-        Ok(Self { original, rules, next_nonce, last: None, pending: None, successor: None })
+        Ok(Self { original, rules, next_nonce, last: None, pending: None, resolved: None, successor: None })
     }
 
     pub fn original(&self) -> AccountPolicy {
@@ -119,19 +134,104 @@ impl State {
     /// A successor is spendable only under the independently selected
     /// successor profile. A pending or cancelled request has no such key.
     pub fn finalized_key(&self, key: &[u8; 64]) -> Option<(u64, Position)> {
-        let (generation, commitment) = self.successor?;
-        if *key == [0; 64] || super::isolated_recovery::slh_commitment(key) != commitment {
+        let Status::Finalized { request, at, generation } = self.status_at(self.last?.daa).ok()? else { return None };
+        if *key == [0; 64] || super::isolated_recovery::slh_commitment(key) != request.request.successor_key {
             return None;
         }
-        Some((generation, self.last?))
+        Some((generation, at))
     }
 
-    /// The host must reject conflicting key changes and normal use while live.
-    pub fn pending_at(&self, daa: u64) -> Result<Option<Pending>, Error> {
+    /// Replay must retain the actual accepting position. Recompute the window
+    /// from that position even for a resolved request: reading a descendant
+    /// must not restart the timer or erase a resolution after its deadline.
+    fn check_application(&self, p: Pending) -> Result<(), Error> {
+        let r = p.request;
+        if p.accepted.block == Hash64::default()
+            || r.binding != self.rules.binding
+            || r.generation != self.original.generation
+            || r.nonce.checked_add(1) != Some(self.next_nonce)
+            || r.id == Hash64::default()
+            || r.successor_key == Hash64::default()
+            || p.accepted.daa.checked_add(self.rules.wait) != Some(p.earliest)
+            || p.earliest > r.expires
+            || r.expires - p.accepted.daa > self.rules.max_lifetime
+        {
+            return Err(Error::Stale);
+        }
+        Ok(())
+    }
+
+    pub fn status_at(&self, daa: u64) -> Result<Status, Error> {
         if self.last.is_some_and(|last| daa < last.daa) {
             return Err(Error::Stale);
         }
-        Ok(self.pending.filter(|p| daa <= p.request.expires))
+        Ok(match (self.pending, self.resolved, self.last, self.successor) {
+            (None, None, None, None) => Status::Idle,
+            (Some(p), None, Some(at), None) if p.accepted == at => {
+                self.check_application(p)?;
+                if daa > p.request.expires {
+                    Status::Expired(p)
+                } else if daa >= p.earliest {
+                    Status::Eligible(p)
+                } else {
+                    Status::Waiting(p)
+                }
+            }
+            (None, Some(request), Some(at), successor) => {
+                self.check_application(request)?;
+                let accepted = request.accepted;
+                if at.block == Hash64::default()
+                    || at.daa < accepted.daa
+                    || at.daa > request.request.expires
+                    || (at.block == accepted.block && (at.index <= accepted.index || at.daa != accepted.daa))
+                {
+                    return Err(Error::Stale);
+                }
+                match successor {
+                    None => Status::Cancelled { request, at },
+                    Some((generation, key))
+                        if key == request.request.successor_key
+                            && at.daa >= request.earliest
+                            && self.original.generation.checked_add(1) == Some(generation) =>
+                    {
+                        Status::Finalized { request, at, generation }
+                    }
+                    _ => return Err(Error::Stale),
+                }
+            }
+            _ => return Err(Error::Stale),
+        })
+    }
+
+    pub fn pending_at(&self, daa: u64) -> Result<Option<Pending>, Error> {
+        match self.status_at(daa)? {
+            Status::Waiting(p) | Status::Eligible(p) => Ok(Some(p)),
+            _ => Ok(None),
+        }
+    }
+
+    fn check_request(&self, daa: u64, r: Request) -> Result<u64, Error> {
+        if self.successor.is_some() {
+            return Err(Error::Finalized);
+        }
+        if self.pending_at(daa)?.is_some() {
+            return Err(Error::Busy);
+        }
+        if r.binding != self.rules.binding
+            || r.generation != self.original.generation
+            || r.nonce != self.next_nonce
+            || r.id == Hash64::default()
+            || r.successor_key == Hash64::default()
+        {
+            return Err(Error::InvalidRequest);
+        }
+        let earliest = daa.checked_add(self.rules.wait).ok_or(Error::Overflow)?;
+        if r.expires < earliest || r.expires - daa > self.rules.max_lifetime {
+            return Err(Error::Window);
+        }
+        r.generation.checked_add(1).ok_or(Error::Overflow)?;
+        r.nonce.checked_add(1).ok_or(Error::Overflow)?;
+        Ok(earliest)
     }
 
     fn plan(&self, at: Position, op: Operation, auth: &impl Authority) -> Result<Change, Error> {
@@ -143,35 +243,19 @@ impl State {
         {
             return Err(Error::Stale);
         }
-        let live = self.pending_at(at.daa)?;
         let mut after = *self;
         match op {
             Operation::Request(r) => {
-                if live.is_some() {
-                    return Err(Error::Busy);
-                }
-                if r.binding != self.rules.binding
-                    || r.generation != self.original.generation
-                    || r.nonce != self.next_nonce
-                    || r.id == Hash64::default()
-                    || r.successor_key == Hash64::default()
-                {
-                    return Err(Error::InvalidRequest);
-                }
-                let earliest = at.daa.checked_add(self.rules.wait).ok_or(Error::Overflow)?;
-                // A valid short lifetime near u64::MAX need not reach the maximum.
-                if r.expires < earliest || r.expires - at.daa > self.rules.max_lifetime {
-                    return Err(Error::Window);
-                }
-                r.generation.checked_add(1).ok_or(Error::Overflow)?;
+                let earliest = self.check_request(at.daa, r)?;
                 after.next_nonce = r.nonce.checked_add(1).ok_or(Error::Overflow)?;
+                after.resolved = None;
                 if !auth.request(self, at, &r) {
                     return Err(Error::Unauthorized);
                 }
                 after.pending = Some(Pending { request: r, accepted: at, earliest });
             }
             Operation::Cancel { id, accepted } | Operation::Finalize { id, accepted } => {
-                let pending = live.ok_or(Error::NoPending)?;
+                let pending = self.pending_at(at.daa)?.ok_or(Error::NoPending)?;
                 let r = pending.request;
                 if id != r.id
                     || accepted != pending.accepted
@@ -193,6 +277,7 @@ impl State {
                     return Err(Error::Unauthorized);
                 }
                 after.pending = None;
+                after.resolved = Some(pending);
             }
         }
         after.last = Some(at);

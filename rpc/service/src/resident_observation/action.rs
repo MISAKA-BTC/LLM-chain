@@ -1,7 +1,6 @@
 //! A bounded historical market read. The exact accepted location and the
 //! adjacent states must all be available from this consensus publication.
 use super::{ConsensusApi, Params, bad, hash, other, payout, pending};
-use kaspa_consensus_core::palw_tb1::verify_accepted_body;
 use kaspa_consensus_core::{
     Hash64, merkle::chained_accepted_id_root, palw_gc2::{header::PinnedGc2Header, profile::Gc2Profile}, header::{Header, GC2_HEADER_VERSION}, palw_state_v2::moe3_order::Order,
 };
@@ -123,7 +122,7 @@ fn read(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, generatio
     {
         return Err(ErrorKind::Unsupported.into());
     }
-    let at = |block| {
+    let at = |block, post: Option<&AssetRows>| {
         // The selected-parent chain was checked above. Avoid an unbounded
         // history walk for a long-lived order.
         payout::read(api, block, block, |state| {
@@ -131,7 +130,10 @@ fn read(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, generatio
             if state.gc2_consensus_fault_receipt(profile.id())?.is_some() {
                 return Err(bad("market history safety stop"));
             }
-            let mut rows = AssetRows::read_with_writers(state, book, q.signer, order, &candidates, &foreign)?;
+            let mut rows = match post {
+                Some(post) => post.read_predecessor(state)?,
+                None => AssetRows::read_with_writers(state, book, q.signer, order, &candidates, &foreign)?,
+            };
             let refund = match view {
                 REFUND_WRITERS_VIEW | WINDOW_WRITERS_VIEW => rows.read_refunds(state, q.transaction)?,
                 TARGET_VIEW | refund::VIEW => refund::Rows::read(state, q.transaction, order)?,
@@ -140,8 +142,8 @@ fn read(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, generatio
             Ok((Accounts::selected(state, q.signer, order)?, rows, refund))
         })
     };
-    let (before, first, prior_refund) = at(q.parent)?;
-    let (after, last, post_refund) = at(q.accepting)?;
+    let (after, last, post_refund) = at(q.accepting, None)?;
+    let (before, first, prior_refund) = at(q.parent, Some(&last))?;
     let point = AssetPoint {
         transaction: q.transaction,
         signed_hash: q.signed_hash,
@@ -248,8 +250,7 @@ fn candidates(
     let mut foreign = ForeignWriters::default();
     let mut matched = 0usize;
     for source in std::iter::once(q.source).chain(sources) {
-        let body = api.get_block(source).map_err(other)?;
-        verify_accepted_body(&body, source).map_err(|_| bad("POSITION source body mismatch"))?;
+        let body = super::refund_payment::market_body(api, source)?;
         if gc2 { headers.insert(source, body.header.clone()); }
         if source == q.parent && body.transactions.first().is_none_or(|tx| !tx.is_coinbase()) {
             return Err(bad("missing POSITION parent coinbase"));
@@ -329,6 +330,41 @@ fn matches_location(q: Query, key: (Hash64, u32), id: Hash64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kaspa_consensus_core::{errors::pruning::PruningImportResult, pruning::PruningImportSessionStateV1};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct Reader(AtomicU64);
+
+    impl ConsensusApi for Reader {
+        fn get_sink(&self) -> Hash64 { Hash64::from_u64_word(1) }
+        fn palw_order_publication_v1(&self) -> io::Result<(u64, Hash64, Hash64)> {
+            Ok((self.0.load(Ordering::SeqCst), self.get_sink(), self.get_sink()))
+        }
+        fn palw_producer_read_generation_v1(&self) -> Option<u64> { Some(self.0.load(Ordering::SeqCst)) }
+        fn palw_gc2_checked_ancestor_v1(&self, low: Hash64, high: Hash64) -> io::Result<bool> { Ok(low == high) }
+        fn pruning_import_status(&self) -> PruningImportResult<(PruningImportSessionStateV1, bool)> {
+            Ok((Default::default(), true))
+        }
+        fn is_pruning_point_anticone_fully_synced(&self) -> bool { true }
+    }
+
+    #[test]
+    fn publication_change_invalidates_both_source_results_and_stale_history_errors() {
+        let reader = Reader(AtomicU64::new(10));
+        let tip = reader.get_sink();
+        let epoch = super::super::import_epoch(&reader).unwrap();
+        for result in [Ok(()), Err(bad("missing group"))] {
+            let read = at_publication(&reader, tip, epoch, |generation| {
+                reader.0.store(generation + 1, Ordering::SeqCst);
+                result
+            });
+            assert_eq!(read.unwrap_err().kind(), ErrorKind::WouldBlock);
+        }
+        let stable = at_publication::<()>(&reader, tip, epoch, |_| Err(bad("missing group")));
+        assert_eq!(stable.unwrap_err().kind(), bad("missing group").kind());
+        assert!(at_publication(&reader, tip, epoch, |_| Ok(())).is_ok());
+    }
+
     fn query() -> Query {
         let h = Hash64::from_u64_word;
         Query {

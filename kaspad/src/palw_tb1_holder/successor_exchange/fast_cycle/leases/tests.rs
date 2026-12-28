@@ -25,7 +25,7 @@ fn attempt(t:&Terms,assignment:u64)->Attempt {
 }
 fn source(root:&Path,t:Terms)->LeaseSource {
     LeaseSource{root:root.into(),terms:t,id:Hash64::from_u64_word(30),owner:ml_dsa_87::generate_key_pair([7;32]),
-        attempts:Vec::new(),next_peer:0,turns:Default::default(),dials:Default::default(),replies:Default::default()}
+        attempts:Vec::new(),cursors:Default::default(),turns:Default::default(),dials:Default::default(),replies:Default::default()}
 }
 #[test]
 fn resumed_lease_drain_keeps_the_original_source_and_does_not_replenish_owner_budget() {
@@ -110,6 +110,57 @@ fn independent_consent_requires_both_v2_domains_for_the_same_message() {
     native::verify_seat(&signed(owner_v2, worker_v2), &context).unwrap();
     assert!(native::verify_seat(&signed(cycle::OWNER_DOMAIN, worker_v2), &context).is_err());
     assert!(native::verify_seat(&signed(owner_v2, cycle::WORKER_DOMAIN), &context).is_err());
+}
+
+#[test]
+fn legacy_lease_uses_the_child_at_a_scheduled_resident_fence_and_reopens_on_rollback() {
+    struct Child(Option<u64>, u64);
+    impl ConsensusApi for Child {
+        fn palw_producer_read_generation_v1(&self) -> Option<u64> { self.0 }
+        fn palw_tb1_candidate_clock(&self, _: Hash64) -> io::Result<(u64, u64)> { Ok((110, self.1)) }
+    }
+    let mut params = kaspa_consensus_core::config::params::palw_t12_shipped_params();
+    let tip = Hash64::from_u64_word(8);
+    for disabled in [None, Some(u64::MAX)] {
+        params.palw_resident_service_v3 = disabled;
+        let legacy = native::intake_clock(&Child(None, 51), &params, tip, 1).unwrap();
+        assert_eq!(legacy.scores(tip, 100, 49).unwrap(), (100, 49));
+    }
+    params.palw_resident_service_v3 = Some(50);
+    assert_eq!(native::intake_clock(&Child(None, 49), &params, tip, 1).err().unwrap().kind(), io::ErrorKind::WouldBlock);
+    let before = native::intake_clock(&Child(Some(1), 49), &params, tip, 1).unwrap();
+    for (generation, candidate, allowed) in [(1, 49, true), (2, 50, false), (3, 54, false), (4, 49, true)] {
+        let api = Child(Some(generation), candidate);
+        let live = native::intake_clock(&api, &params, tip, 1).unwrap();
+        let (blue, daa) = live.scores(tip, 100, 49).unwrap();
+        assert_eq!((blue, daa), (110, candidate));
+        assert_eq!(params.admits_new_cycle_version(1, daa), allowed);
+        assert_eq!(before.recheck(&api, Some(49)).is_ok(), generation == 1);
+    }
+}
+
+#[test]
+fn changed_child_during_journal_scan_does_not_spend_the_last_exchange_attempt() {
+    struct Child(u64);
+    impl ConsensusApi for Child {
+        fn palw_producer_read_generation_v1(&self) -> Option<u64> { Some(self.0) }
+        fn palw_tb1_candidate_clock(&self, _: Hash64) -> io::Result<(u64, u64)> { Ok((110, 6)) }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut policy = terms();
+    policy.maximum_exchange_attempts_per_peer = 1;
+    let worker = source(dir.path(), policy.clone());
+    let lease = attempt(&policy, 5).lease.id();
+    let tip = Hash64::from_u64_word(8);
+    let clock = IntakeClock::read(&Child(1), tip, true).unwrap();
+    let err = worker.reserve_exchange(lease, 2, b"consent", || clock.recheck(&Child(2), Some(6))).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+    assert!(!worker.send_record(lease, 2, 0).present(dir.path()).unwrap());
+    let current = IntakeClock::read(&Child(2), tip, true).unwrap();
+    assert!(worker.reserve_exchange(lease, 2, b"consent", || current.recheck(&Child(2), Some(6))).unwrap());
+    assert_eq!(current.recheck(&Child(3), Some(6)).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    let reopened = source(dir.path(), policy);
+    assert!(!reopened.reserve_exchange(lease, 2, b"consent", || panic!("already debited")).unwrap());
 }
 
 #[test]
@@ -379,6 +430,50 @@ fn certified_successor_starts_after_all_prior_resident_ranges() {
 }
 
 #[test]
+fn certified_pre_fence_incumbent_does_not_block_its_post_fence_successor() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut policy = terms();
+    policy.version = CycleLeaseV1::CERTIFIED_SUCCESSOR;
+    let worker = source(dir.path(), policy);
+    let h = Hash64::from_u64_word;
+    let active = (8, h(10), h(5), 2, 0, Some(h(6)));
+    let next = (8, h(11), h(7), 3, 1, Some(h(8)));
+    let mut visited = Vec::new();
+    let choice = certified::first_eligible(vec![active, next], |target| {
+        visited.push(target.2);
+        let daa = if target == active { 4 } else { 7 };
+        Ok(worker.certificate_in_window(target, target.1, daa, Some(5))?.then_some(target))
+    }).unwrap();
+    assert_eq!(visited, [active.2, next.2]);
+    assert_eq!(choice, Some(next));
+    assert!(worker.certificate_in_window(active, active.1, 5, Some(5)).unwrap());
+    assert!(worker.certificate_in_window(active, active.1, 8, Some(5)).unwrap());
+    assert!(worker.certificate_in_window(active, next.1, 4, Some(5)).is_err());
+    assert!(worker.certificate_in_window(active, active.1, 9, Some(5)).is_err());
+    for cut in [None, Some(9), Some(u64::MAX)] {
+        assert!(worker.certificate_in_window(active, active.1, 4, cut).is_err());
+    }
+}
+
+#[test]
+fn certified_pre_fence_origin_never_releases_a_reserved_assignment_or_generation() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut policy = terms();
+    policy.version = CycleLeaseV1::CERTIFIED_SUCCESSOR;
+    let mut saved = attempt(&policy, 5);
+    saved.lease.role_epoch = 2;
+    saved.lease.seal_intents();
+    let mut worker = source(dir.path(), policy);
+    worker.reserve(&saved, 5).unwrap();
+    let h = Hash64::from_u64_word;
+    for (assignment, generation) in [(h(5), 2), (h(5), 3), (h(7), 2)] {
+        let target = (8, h(11), assignment, generation, 0, Some(h(6)));
+        assert!(worker.certificate_in_window(target, target.1, 4, Some(5)).is_err());
+    }
+    assert_eq!(worker.attempts, [saved]);
+}
+
+#[test]
 fn certified_drafting_defers_conflicts_but_preserves_snapshot_errors() {
     let h = Hash64::from_u64_word;
     let pending = (5, h(31), h(7), 3, 1, Some(h(32)));
@@ -483,7 +578,7 @@ fn certified_poll_and_submission_rotate_independently_even_after_a_failed_read()
     ] {
         let mut targets = [pending, active];
         turns.order(request, &mut targets);
-        // The first historical lookup failed: the current pass must stop.
+        // An unclassified wait must still stop the current pass.
         let result = certified::first_eligible(targets.to_vec(), |target| {
             assert_eq!(target, expected);
             Err::<Option<()>, _>(io::ErrorKind::WouldBlock.into())
@@ -581,12 +676,12 @@ fn compact_records_keep_all_seats_and_retry_debits_after_restart() {
         assert!(peer.retain(dir.path(), &[seat + 1]).is_err());
     }
     assert!(worker.send_record(lease, 3, u16::MAX).name.len() <= 255);
-    assert!(worker.reserve_exchange(lease, 3, b"original").unwrap());
+    assert!(worker.reserve_exchange(lease, 3, b"original", || Ok(())).unwrap());
     let resumed = source(dir.path(), policy);
-    assert!(!resumed.reserve_exchange(lease, 3, b"original").unwrap());
-    assert!(resumed.reserve_exchange(lease, 3, b"changed").is_err());
-    assert!(resumed.reserve_exchange(other, 3, b"other").unwrap());
-    assert!(resumed.reserve_exchange(lease, 2, b"original").unwrap());
+    assert!(!resumed.reserve_exchange(lease, 3, b"original", || Ok(())).unwrap());
+    assert!(resumed.reserve_exchange(lease, 3, b"changed", || Ok(())).is_err());
+    assert!(resumed.reserve_exchange(other, 3, b"other", || Ok(())).unwrap());
+    assert!(resumed.reserve_exchange(lease, 2, b"original", || Ok(())).unwrap());
     worker.id = Hash64::from_u64_word(111);
     assert!(!worker.peer_record(lease, 0).present(dir.path()).unwrap());
 }
@@ -621,4 +716,33 @@ fn certified_idle_exchange_skips_only_its_own_history_before_drafting() {
     changed.lease.seal_intents();
     assert!(worker.eligible_draft(Request::Collect, target, || Ok(Some((changed, ())))).is_err());
     assert_eq!(worker.attempts, [saved]);
+}
+
+#[tokio::test]
+async fn separate_collectors_use_the_signed_seat_not_the_transport_slot() {
+    use std::net::TcpListener;
+    let dir = tempfile::tempdir().unwrap();
+    let mut worker = source(dir.path(), terms());
+    let h = Hash64::from_u64_word;
+    let (a,b) = (TcpListener::bind("127.0.0.1:0").unwrap(), TcpListener::bind("127.0.0.1:0").unwrap());
+    let prior = CollectorPeer { epoch: 11, lease:h(1), seat:1, address:a.local_addr().unwrap() };
+    let next = CollectorPeer { lease:h(2), address:b.local_addr().unwrap(), ..prior };
+    let budget = Duration::from_secs(2);
+    let wake = super::super::super::dial::Wake::default();
+    for (peer, lane) in [(prior,1), (next,2)] {
+        let turn = worker.turns.exchange(11, peer.lease, true);
+        assert_eq!(worker.free_lane(peer, &turn), Some(lane));
+        worker.dials.start_reserved((peer,h(3),h(4)),lane,peer.address,budget,wake.clone(),None).unwrap();
+        assert_eq!(worker.free_lane(peer, &turn), None);
+        tokio::time::timeout(budget, wake.notified()).await.unwrap();
+    }
+    let turn = worker.turns.exchange(11, prior.lease, true);
+    assert!(worker.free_lane(next, &turn).is_none());
+    for (peer, lane) in [(next,2), (prior,1)] {
+        let ready = worker.dials.take(|(p, ..)| p == peer).unwrap();
+        assert_eq!((ready.key.0.seat, ready.peer, ready.address), (1,lane,peer.address));
+        ready.stream(budget).unwrap();
+        assert!(worker.dials.lane_key(lane).is_none());
+    }
+    assert!(!worker.dials.pending());
 }

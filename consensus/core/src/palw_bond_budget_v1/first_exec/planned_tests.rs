@@ -441,3 +441,110 @@ fn first_exec_checkpoint_binds_simultaneous_listings_and_their_gross_transfer() 
     b.header.allocation.as_mut().unwrap().accrued_sompi = 4;
     assert!(!plans_match(&b, epoch, 1500));
 }
+
+#[test]
+fn first_exec_returned_direct_income_cannot_fund_another_transfer_without_new_accrual() {
+    let (_, mut book) = book();
+    let epoch = book.header.allocation.unwrap().index;
+    let (a, b, c) = (h(101), h(102), h(103));
+    let (pa, pb, pc) = (h(201), h(202), h(203));
+    let mut journal = vec![];
+    plan_with_limit(&mut book, a, pa, 3000, 2, &mut journal).unwrap();
+    book.accrue(4, &mut journal);
+    advance_with_limit(&mut book, epoch, 5, 2, 4, false, |_| true, &mut journal).unwrap();
+    reject_plan(&mut book, a, pa, &mut journal).unwrap();
+    plan_with_limit(&mut book, b, pb, 3000, 2, &mut journal).unwrap();
+    assert_eq!((deduction(&book, epoch), plans::refunded(&book, epoch)), (0, 4));
+    let before = book.clone();
+    journal.clear();
+    // The previous four units are ordinary again. Replaying the same
+    // increment without accruing it must not consume them a second time.
+    assert!(advance_with_limit(&mut book, epoch, 5, 2, 4, true, |_| true, &mut journal).is_err());
+    assert!(journal.is_empty());
+    assert_eq!(book, before);
+    book.accrue(4, &mut journal);
+    advance_with_limit(&mut book, epoch, 5, 2, 4, true, |_| true, &mut journal).unwrap();
+    reject_plan(&mut book, b, pb, &mut journal).unwrap();
+    plan_with_limit(&mut book, c, pc, 3000, 2, &mut journal).unwrap();
+    book.accrue(4, &mut journal);
+    advance_with_limit(&mut book, epoch, 5, 2, 4, true, |_| true, &mut journal).unwrap();
+    // Gross is capped by the configured two prices even after both returns.
+    assert_eq!((deduction(&book, epoch), plans::refunded(&book, epoch)), (2, 8));
+    assert_eq!(first_lead::ordinary(&book, epoch, 12, false), 10);
+    roll(&mut book, epoch + 1);
+    book.accrue(3, &mut journal);
+    advance_with_limit(&mut book, epoch + 1, 5, 2, 3, true, |_| true, &mut journal).unwrap();
+    reject_plan(&mut book, c, pc, &mut journal).unwrap();
+    assert_eq!((deduction(&book, epoch + 1), plans::refunded(&book, epoch + 1)), (0, 3));
+    assert_eq!(book.models[&pool()].capital >> 64, 2);
+    assert!(plans_match(&book, epoch + 1, 2160));
+}
+
+#[test]
+fn first_exec_opening_and_release_validate_the_whole_direct_balance_before_writing() {
+    let (_, mut b) = book();
+    let epoch = b.header.allocation.unwrap().index;
+    let (a, z) = (h(12).min(h(13)), h(12).max(h(13)));
+    let (pa, pz) = (h(22), h(23));
+    fund(&mut b, 2, false);
+    plan_opening(&mut b, a, pa, 2000, &mut vec![]).unwrap();
+    plan_opening(&mut b, z, pz, 2100, &mut vec![]).unwrap();
+    fund(&mut b, 5, false);
+    assert_eq!(deduction(&b, epoch), 7);
+    assert!(plans::match_selected(&b, |id, anchor, due| {
+        (id, anchor, due) == (a, pa, 2000) || (id, anchor, due) == (z, pz, 2100)
+    }));
+    let mut journal = vec![];
+    let before = b.clone();
+    plan_opening(&mut b, a, h(99), 3000, &mut journal).unwrap();
+    assert!(on_admitted_opening(&mut b, h(88), 0, pa, 1500, &mut journal).is_err());
+    assert!(on_admitted_opening(&mut b, a, 0, pa, 2000, &mut journal).is_err());
+    assert!(journal.is_empty());
+    assert_eq!(b, before);
+
+    // Each proposal separately fits four units, but together the two direct
+    // contributions require five. Never partially refund the first one.
+    b.models.get_mut(&pool()).unwrap().capital = 4;
+    let damaged = b.clone();
+    assert!(on_admitted_opening(&mut b, a, 0, pa, 1500, &mut journal).is_err());
+    assert!(reject_plan(&mut b, a, pa, &mut journal).is_err());
+    assert!(plans::prune(&mut b, 2100, |_, _| false, &mut journal).is_err());
+    assert!(!plans_match(&b, epoch, 1500));
+    assert!(journal.is_empty());
+    assert_eq!(b, damaged);
+}
+
+#[test]
+fn first_exec_configured_slots_preserve_transferred_priority_and_roll_without_redebit() {
+    let (_, mut b) = book();
+    let epoch = b.header.allocation.unwrap().index;
+    let mut j = vec![];
+    for (index, amount) in [(0, 5), (1, 2)] {
+        let (model, anchor) = (h(40 + index), h(50 + index));
+        plan_with_limit(&mut b, model, anchor, 2000, 2, &mut j).unwrap();
+        b.accrue(amount, &mut j);
+        advance_with_limit(&mut b, epoch, 5, 2, amount, false, |_| true, &mut j).unwrap();
+        on_admitted_opening(&mut b, model, index, anchor, 1500, &mut j).unwrap();
+    }
+    assert!(!plans::has_room_for(&b, 2));
+    let mut extra = vec![];
+    plan_with_limit(&mut b, h(42), h(52), 2000, 2, &mut extra).unwrap();
+    assert!(extra.is_empty());
+    on_admitted_opening(&mut b, h(42), 2, h(52), 1500, &mut j).unwrap();
+    b.accrue(3, &mut j);
+    advance_with_limit(&mut b, epoch, 5, 2, 3, false, |_| true, &mut j).unwrap();
+    for id in [h(40), h(41)] {
+        assert_eq!(view(&b, id, false).unwrap()["status"], "waitingForJointReady");
+    }
+    assert_eq!(entry(&b, h(42)).unwrap().capital, QUEUED);
+    assert_eq!(deduction(&b, epoch), 10);
+    let mut restored: Book = borsh::from_slice(&borsh::to_vec(&b).unwrap()).unwrap();
+    roll(&mut restored, epoch + 1);
+    restored.accrue(5, &mut j);
+    advance_with_limit(&mut restored, epoch + 1, 5, 2, 5, true, |_| true, &mut j).unwrap();
+    assert_eq!(deduction(&restored, epoch + 1), 5);
+    assert!(plans::has_room_for(&restored, 2));
+    for id in [h(40), h(41), h(42)] {
+        assert!(matches(&restored, id, 5));
+    }
+}

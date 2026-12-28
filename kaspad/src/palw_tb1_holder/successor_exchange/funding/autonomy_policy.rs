@@ -10,6 +10,8 @@ mod cycle;
 pub(super) use cycle::ResidentPacket;
 mod group;
 mod journal;
+mod recovery;
+pub(in crate::palw_tb1_holder) use recovery::check_inventory;
 mod key_pool;
 mod key_budget;
 pub(in crate::palw_tb1_holder) use key_pool::RelayPayment;
@@ -64,7 +66,7 @@ pub(in crate::palw_tb1_holder) struct Reservation {
     pub admitted_daa: u64,
 }
 
-fn digest(bytes: &[u8]) -> Hash64 {
+pub(super) fn digest(bytes: &[u8]) -> Hash64 {
     Hash64::from_bytes(*blake2b_simd::blake2b(bytes).as_array())
 }
 
@@ -183,6 +185,26 @@ pub(super) fn probe_job_inputs(
     Ok(view.probe(super::job_preflight::selected_inputs(native, points).map(Some))? == Some(true))
 }
 
+// Read the public limits only. The normal mount still verifies the actual
+// payer and signature, locks the journal and checks existing reservations.
+pub(in crate::palw_tb1_holder) fn preflight(
+    root: &Path, params: &kaspa_consensus_core::config::params::Params, plan: Hash64,
+) -> io::Result<()> {
+    let Some(raw) = bounded_packet(&root.join(journal::POLICY), MAX_POLICY_BYTES)? else {
+        if params.palw_fast_final600.is_some() {
+            return Err(invalid("FastFinal600 requires a signed operation policy"));
+        }
+        return Ok(());
+    };
+    let signed: SignedPolicy = serde_json::from_slice(&raw)?;
+    let declared = ml_dsa_87::MLDSA87VerificationKey::new(decode_hex::<2592>(&signed.verification_key_hex)?);
+    let (terms, _, _) = verified_payer(&raw, params.genesis.hash, &declared)?;
+    if plan != terms.fee_plan {
+        return Err(invalid("operation policy differs from the configured fee plan"));
+    }
+    terms.check_params(params)
+}
+
 fn verified_payer(raw: &[u8], genesis: Hash64, payer: &ml_dsa_87::MLDSA87VerificationKey)
     -> io::Result<(AutonomousOperationPolicyV1, Hash64, Vec<u8>)> {
     let signed: SignedPolicy = serde_json::from_slice(raw)?;
@@ -203,11 +225,98 @@ fn verified_payer(raw: &[u8], genesis: Hash64, payer: &ml_dsa_87::MLDSA87Verific
 }
 
 impl Policy {
-    pub(in crate::palw_tb1_holder) fn open(
+    pub(super) fn lock_job_budget(&self, root:&Path, cost:&Reservation) -> io::Result<std::fs::File> {
+        let writer = self.journal.acquire(root)?;
+        self.journal.check(root,self.id,&[])?;
+        if self.journal.debits.is_some() {
+            let current = super::job_resources::costs(root, self.terms.genesis, self.id)?;
+            if current.len() != self.journal.job_holds.len()
+                || current.iter().any(|(id, (held, _))| self.journal.job_holds.get(id) != Some(held))
+            {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+        }
+        if root.join(format!("autonomous-reservation-{}-{}",self.id,self.reservations.len())).try_exists()?
+            || root.join(format!("resident-prepared-v1-{}",self.id)).try_exists()? {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        self.check_continuation_action(cost.action, cost.admitted_daa)?;
+        if let Some(grant) = &self.continuation {
+            grant.check_source(self.reservations.len(), cost)?;
+        } else {
+            continuation::Grant::check_absent(root)?;
+        }
+        self.check_unsigned_cost(cost)?;
+        Ok(writer)
+    }
+
+    pub(super) fn refresh_job_budget(&mut self, root: &Path) -> io::Result<()> {
+        let _guard = self.journal.acquire(root)?;
+        self.refresh_job_holds(root)
+    }
+
+    fn refresh_job_holds(&mut self,root:&Path)->io::Result<()> {
+        if self.journal.debits.is_none() {return Ok(())}
+        let current=super::job_resources::costs(root, self.terms.genesis, self.id)?;
+        if self.journal.job_holds.iter().any(|(id,q)|current.get(id).map(|(cost,_)|cost)!=Some(q)) {
+            return Err(invalid("SigningStateUncertain: lost Job carrier hold"));
+        }
+        for (q,income) in current.values() {
+            if !self.journal.job_holds.contains_key(&q.action) { self.remember_job_cost(q)?; }
+            if !self.has_reservation(q.action) { self.restore_job_income(root,q,*income)?; }
+        }
+        Ok(())
+    }
+
+    pub(in crate::palw_tb1_holder) fn verify_held(&self, action: Hash64) -> io::Result<()> {
+        let row = self.reservations.get(&action).ok_or_else(|| invalid("lost resident input owner"))?;
+        if let Some(debits) = &self.journal.debits {
+            let _lock = self.journal.acquire(debits.directory())?;
+            self.journal.check(debits.directory(), self.id, std::slice::from_ref(row))?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::palw_tb1_holder) fn check_shared_send(&self, tx: &kaspa_consensus_core::tx::Transaction) -> io::Result<()> {
+        if let Some(debits) = &self.journal.debits {
+            if let Some(action) = tx.inputs.iter().find_map(|i| self.reserved_sources.get(&i.previous_outpoint)) {
+                self.verify_held(*action)?;
+            }
+            debits.check_send(tx,|action,original|{
+                let row=self.reservations.get(&action).filter(|r|r.binding==original)
+                    .ok_or_else(||invalid("missing signed resident reservation"))?;
+                recovery::signed_binding(debits.directory(),row)
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Install the restored monetary journal before exposing a worker to
+    /// any dispatch turn, including reads of earned income and change.
+    pub(in crate::palw_tb1_holder) fn mount(
+        root: &Path, genesis: Hash64, plan: Hash64,
+        payer: &libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey,
+    ) -> io::Result<Option<Self>> {
+        Self::load(root, genesis, plan, payer, true, None)
+    }
+
+    #[cfg(test)]
+    pub(super) fn open(
         root: &Path,
         genesis: Hash64,
         fee_plan: Hash64,
         payer: &ml_dsa_87::MLDSA87VerificationKey,
+    ) -> io::Result<Option<Self>> {
+        Self::load(root, genesis, fee_plan, payer, false, None)
+    }
+
+    fn load(
+        root: &Path,
+        genesis: Hash64,
+        fee_plan: Hash64,
+        payer: &ml_dsa_87::MLDSA87VerificationKey,
+        mounted: bool,
+        previous: Option<&Self>,
     ) -> io::Result<Option<Self>> {
         let Some(raw) = bounded_packet(&root.join(journal::POLICY), MAX_POLICY_BYTES)? else {
             journal::Journal::check_absent(root)?;
@@ -238,9 +347,21 @@ impl Policy {
             return Err(invalid("TB1 continuation requires separate seat, shared and successor sources"));
         }
         policy.journal.key_pool = key_pool::Pool::open(root, id, payer, &policy.terms, policy.continuation.as_ref())?;
+        if let Some(old) = previous {
+            if old.id != policy.id || !old.dedicated_key_inputs().eq(policy.dedicated_key_inputs()) {
+                return Err(invalid("changed resident payer during recovery"));
+            }
+            old.journal.check(root,id,&[])?;
+        }
         policy.restore_income(root)?;
         policy.restore_changes(root)?;
         policy.restore_reservations(root)?;
+        if let Some(old) = previous
+            && old.reservations.iter().any(|(action,row)| policy.reservations.get(action) != Some(row))
+        {
+            return Err(invalid("lost resident payment prefix during recovery"));
+        }
+        let ack = policy.resume_append(root)?;
         policy.check_pending_pin(root)?;
         // The relay can already have obtained acceptance while this process
         // was down. Recover from signed bytes even if the input is now spent.
@@ -248,12 +369,26 @@ impl Policy {
         policy.validate_changes(root)?;
         policy.reconcile_changes(root)?;
         policy.restore_income_scan(root)?;
-        let scope = crate::palw_tb1_holder::fee_scope::Lease::open(
-            genesis,
-            policy.terms.authorized_sources.iter().copied().chain(policy.reserved_sources.keys().copied()),
-            policy.dedicated_key_inputs(),
-        )?;
-        policy.journal.live_inputs = Some(scope);
+        if previous.is_none() {
+            let scope = crate::palw_tb1_holder::fee_scope::Lease::open(
+                genesis,
+                policy.terms.authorized_sources.iter().copied().chain(policy.reserved_sources.keys().copied()),
+                policy.dedicated_key_inputs(),
+            )?;
+            policy.journal.live_inputs = Some(scope);
+        }
+        if mounted {
+            let mut debits = crate::palw_tb1_holder::fee_scope::Debits::new(genesis, root)?;
+            debits.book(policy.reservations.values().flat_map(|r| r.sources.iter().map(move |&p| (p, r.action, r.binding))))?;
+            debits.connect(policy.id, || policy.journal.payment_groups(root, policy.id))?;
+            policy.check_pending_pin(root)?;
+            if policy.has_continuation() && let Some(pin) = policy.pending_pin(root)? {
+                debits.pin_source(policy.id, policy.reservations.len(), pin)?;
+            }
+            policy.journal.debits = Some(debits);
+            policy.refresh_job_holds(root)?;
+            if let Some(ack) = ack { ack.finish()?; }
+        }
         Ok(Some(policy))
     }
 
@@ -261,30 +396,35 @@ impl Policy {
         // Scan actual files once. The writer lease covers discovery and restoration.
         for entry in journal::Journal::entries(root, self.id, self.terms.maximum_actions as usize)? {
             let (index, bytes) = entry?;
-            // A multi-action file consumes several logical indices. Any file
-            // inside its span, or beyond a missing prefix, is inconsistent.
-            if index != self.reservations.len() {
-                return Err(invalid("SigningStateUncertain: autonomy reservation journal has a gap or overlap"));
+            self.restore_group(index, &bytes, false)?;
+        }
+        Ok(())
+    }
+
+    fn restore_group(&mut self, index: usize, bytes: &[u8], child_checked: bool) -> io::Result<()> {
+        // A multi-action file consumes several logical indices. Any file
+        // inside its span, or beyond a missing prefix, is inconsistent.
+        if index != self.reservations.len() {
+            return Err(invalid("SigningStateUncertain: autonomy reservation journal has a gap or overlap"));
+        }
+        let (records, hold) = group::restore(self.id, index, bytes)?;
+        if let Some(key) = &hold {
+            self.check_hold(&records[0], key)?;
+        }
+        if records.len() > 1 && self.continuation.is_some() {
+            return Err(invalid("resident group cannot reuse single-action continuation authority"));
+        }
+        self.journal.remember(index, bytes, &records);
+        for record in records {
+            if !child_checked && let Some(grant) = &self.continuation {
+                grant.restore(index, &record)?;
             }
-            let (records, hold) = group::restore(self.id, index, &bytes)?;
-            if let Some(key) = &hold {
-                self.check_hold(&records[0], key)?;
-            }
-            if records.len() > 1 && self.continuation.is_some() {
-                return Err(invalid("resident group cannot reuse single-action continuation authority"));
-            }
-            self.journal.remember(index, &bytes, &records);
-            for record in records {
-                if let Some(grant) = &self.continuation {
-                    grant.restore(index, &record)?;
-                }
-                self.check_real_payment(&record)?;
-                self.check_new(&record)?;
-                self.add(record)?;
-            }
-            if let Some(key) = hold {
-                self.journal.key_holds.insert(key.action, (index, key));
-            }
+            self.check_real_payment(&record)?;
+            self.check_new(&record)?;
+            self.add(record)?;
+        }
+        if let Some(key) = hold {
+            self.journal.key_holds.insert(key.action, (index, key));
         }
         Ok(())
     }
@@ -337,6 +477,10 @@ impl Policy {
     }
 
     fn publish(&mut self, root: &Path, fresh: Vec<Reservation>, hold: Option<Reservation>) -> io::Result<()> {
+        // Serialize with Job preflight, including a failed fsync whose head
+        // subsequently proved durable. Never spend another lane's budget.
+        self.refresh_job_holds(root)?;
+        self.check_budget(fresh.iter().chain(hold.iter()))?;
         for record in &fresh {
             self.check_real_payment(record)?;
             if hold.is_none() && self.journal.key_pool.enrollments.contains_key(&record.action) {
@@ -363,12 +507,30 @@ impl Policy {
         if let Some(scope) = &mut self.journal.live_inputs {
             scope.extend(fresh.iter().flat_map(|record| record.sources.iter().copied()))?;
         }
+        let append=if self.journal.debits.is_some() {
+            let child=self.continuation.as_ref().map(|g|g.child_image(fresh[0].action)).transpose()?;
+            let income=self.income_image(&fresh)?;
+            let group=crate::palw_tb1_holder::fee_scope::Group{
+                index,record:digest(&bytes),
+                inputs:fresh.iter().flat_map(|r|r.sources.iter().map(move|&p|(p,r.action,r.binding))).collect(),
+            };
+            Some(self.journal.debits.as_mut().unwrap().book_group(group,&bytes,
+                crate::palw_tb1_holder::fee_scope::Attachments::Ordinary{child,income})?)
+        }else{None};
         if let Some(grant) = &self.continuation {
             grant.retain(fresh[0].action)?;
         }
         self.commit_income(root, &fresh)?;
         super::super::retain_once(root, &format!("autonomous-reservation-{}-{index}", self.id), &bytes)?;
         journal::Journal::seal(root, self.id, index, &bytes)?;
+        if let Some(append) = append {
+            // All members share one ordered hold. Keep the image if the
+            // book or its source hold became unavailable during the append.
+            if let Some(debits) = &self.journal.debits {
+                debits.verify(fresh[0].action)?;
+            }
+            append.finish()?;
+        }
         self.journal.remember(index, &bytes, &fresh);
         for record in fresh { self.add(record)?; }
         if let Some(key) = hold {
@@ -378,6 +540,9 @@ impl Policy {
     }
 
     fn check_new(&self, record: &Reservation) -> io::Result<()> {
+        if record.sources.iter().any(|p|self.input_busy(record.action,*p)) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         if record.admitted_daa < self.terms.not_before_daa || record.admitted_daa >= self.terms.expires_daa {
             return Err(invalid("PolicyExpired: no new autonomous obligation is authorized"));
         }
@@ -519,6 +684,9 @@ impl Policy {
         if points.iter().any(|point| self.dedicated_key_input(*point)
             || crate::palw_tb1_holder::fee_scope::key_in_use(self.terms.genesis, *point))
             || points[1..].iter().any(|point| self.reserved_sources.contains_key(point))
+            || self.journal.debits.as_ref().is_some_and(|debits| {
+                points.iter().any(|point| debits.payment_probe(self.reserved_sources.get(point).copied().unwrap_or_default())(*point))
+            })
         {
             return OriginalUse::Hold;
         }
@@ -552,8 +720,25 @@ impl Policy {
 
     // A fresh owner signature must not count an input already debited by
     // another action, even if a reorg restores the UTXO after restart.
-    pub(super) fn job_inputs_unreserved(&self, points: [TransactionOutpoint; 4]) -> bool {
-        points.iter().all(|point| !self.reserved_sources.contains_key(point))
+    pub(super) fn job_inputs_unreserved<const N: usize>(&self, points: [TransactionOutpoint; N]) -> bool {
+        points.iter().all(|point| !self.reserved_sources.contains_key(point) && !self.journal.debits.as_ref().is_some_and(|d| d.payment_probe(Hash64::default())(*point)))
+    }
+
+    pub(super) fn input_busy(&self,action:Hash64,point:TransactionOutpoint)->bool {
+        self.journal.debits.as_ref().is_some_and(|d|d.busy(point,action))
+    }
+
+    pub(super) fn signing_directory(&self,tx:&kaspa_consensus_core::tx::Transaction)->Option<&Path>{
+        tx.inputs.iter().any(|i| self.reserved_sources.contains_key(&i.previous_outpoint))
+            .then(||self.journal.debits.as_ref().map(|d|d.directory())).flatten()
+    }
+
+    pub(super) fn gc2_inputs(&self,action:Hash64)->io::Result<Option<Vec<TransactionOutpoint>>> {
+        match self.reservations.get(&action) {
+            Some(r) if r.source_class==SourceClass::NativeGc2Reservation=>Ok(Some(r.sources.clone())),
+            Some(_)=>Err(invalid("GC2 payment changed funding class")),
+            None=>Ok(None),
+        }
     }
 
     pub(super) fn has_reservation(&self, action: Hash64) -> bool {
@@ -595,10 +780,16 @@ impl Policy {
         // A tip/import pair can survive publication of a different virtual
         // UTXO set. Do not turn that transition into a local funding miss.
         let view = source_view::SourceView::open(native, tip, epoch, fresh, cost.selected_job)?;
-        let unavailable = |point| spent(point) || cost.pending_sources.is_some_and(|used| used.contains(&point));
-        let bound_income = prior.as_ref().is_some_and(|r| r.source_class == SourceClass::EarnedServiceIncome);
+        let busy = self.journal.debits.as_ref().map(|d| d.probe(action));
+        let held = self.journal.job_holds.get(&action).map(|row| (row.sources[0],row.source_class));
+        let unavailable = |point| held.is_some_and(|(p,_)| p!=point)
+            || spent(point) || busy.as_ref().is_some_and(|check| check(point))
+            || cost.pending_sources.is_some_and(|used| used.contains(&point));
+        let bound_income = prior.as_ref().is_some_and(|r| r.source_class == SourceClass::EarnedServiceIncome)
+            || held.is_some_and(|(_,class)|class==SourceClass::EarnedServiceIncome);
         if fresh || bound_income {
-            if self.permits_income() && !self.journal.key_pool.is_key_action(action) {
+            if self.permits_income() && !self.journal.key_pool.is_key_action(action)
+                && held.is_none_or(|(_,class)|class==SourceClass::EarnedServiceIncome) {
                 let income = self.select_income(root, native, config, tip, action, cost, &unavailable);
                 if let Some(point) = view.probe(income)?
                     && let Some(entry) = self.confirm_income_entry(root, &view, action, point)?
@@ -729,7 +920,11 @@ impl Policy {
                 return Err(invalid("resident group requires distinct actions and fee inputs"));
             }
             self.check_reservation(record)?;
-            if !self.has_reservation(record.action) {
+            if self.has_reservation(record.action) {
+                if let Some(debits) = &self.journal.debits {
+                    debits.verify(record.action)?;
+                }
+            } else {
                 let view = (record.selected_tip, record.import_epoch, record.admitted_daa);
                 if snapshot.replace(view).is_some_and(|previous| previous != view) {
                     return Err(invalid("fresh group members must use the same selected view"));
@@ -892,6 +1087,30 @@ mod tests {
             import_epoch: 1,
             admitted_daa: 10,
         }
+    }
+
+    #[test]
+    fn held_carrier_converts_once_and_independent_action_uses_remaining_fee() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (config, key, terms) = fixture();
+        save(root.path(), &key, &terms);
+        let mut policy = Policy::open(root.path(), terms.genesis, terms.fee_plan, &key.verification_key)?.unwrap();
+        let mut held = record(1);
+        held.binding = digest(&[]);
+        policy.remember_job_cost(&held)?;
+        policy.remember_job_cost(&held)?;
+        let mut changed = held.clone();
+        changed.signed_bytes += 1;
+        assert!(policy.remember_job_cost(&changed).is_err());
+        let mut other = record(2);
+        other.fee_sompi = 51;
+        assert!(policy.check_budget(std::iter::once(&other)).is_err());
+        other.fee_sompi = 50;
+        policy.reserve(root.path(), &config, other)?;
+        policy.reserve(root.path(), &config, record(1))?;
+        let used = policy.usage(None);
+        assert_eq!((used.actions, used.fees, used.input, used.bytes), (2, 150, 2000, 200));
+        Ok(())
     }
 
     #[cfg(feature = "private-integration-config")]

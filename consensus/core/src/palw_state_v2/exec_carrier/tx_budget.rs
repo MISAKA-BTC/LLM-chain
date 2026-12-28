@@ -474,6 +474,8 @@ pub(in crate::palw_state_v2) fn validate_state(state: &PalwChainStateV2) -> Resu
 }
 
 pub(in crate::palw_state_v2) fn check_delta(delta: &PalwStateDeltaV2) -> Result<(), PalwStateV2Error> {
+    super::restore::check_debits(delta.point.block, &delta.entries)
+        .map_err(|_| PalwStateV2Error::DeltaMismatch("EXEC spend differs from original hold or carrier clock"))?;
     let bad = PalwStateV2Error::DeltaMismatch("EXEC_TX budget must be a single original issuance");
     let mut inserted = BTreeSet::new();
     let mut increments = 0;

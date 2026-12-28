@@ -4,11 +4,27 @@ mod authority;
 mod clock;
 mod dispatch;
 mod continuation;
+mod duty_window;
+use duty_window::DutyWindow;
 mod jobs;
 mod leases;
 pub(super) const LEASE_TAG: &[u8;4] = leases::TAG;
 pub(super) use jobs::{JobPacket, ready as job_packet_ready};
 pub(super) use leases::LeasePacket;
+/// Select the observation source before deciding whether the contract
+/// actually admits a Job. INDEPENDENT remains restricted to its manifest.
+/// A future resident cut must be inspected on the child even when its
+/// selected parent is still on an older contract.
+pub(super) fn uses_intake_clock(params: &Params) -> bool {
+    params.is_paid_devnet() || has_resident_cut(params)
+}
+
+// A scheduled V3 cut closes even a V1 Lease for new intake. This is
+// independent of eligibility for Devnet-only V2 and of V1 journal encoding.
+pub(super) fn has_resident_cut(params: &Params) -> bool {
+    params.palw_resident_service_v3.is_some_and(|at| at != u64::MAX)
+}
+
 mod progress;
 mod publication;
 mod round_window;
@@ -25,7 +41,7 @@ use kaspa_consensus_core::{
     palw_fast_final600::cycle::CycleLeaseV1,
     palw_fast_worker_v1::{self as view, CycleSnapshotV1, FastCycleSnapshotV1, RoundSnapshotV1},
     palw_tb1::{
-        common_keys::{CommonDutyKeyBinding, channel_commitment},
+        common_keys::channel_commitment,
         fast_cycle_vss as crypto,
         rebootstrap::RecoveryPurpose,
     },
@@ -89,21 +105,35 @@ pub(super) struct Pending {
     pub name: String,
     pub payload: Vec<u8>,
 }
-// Only get_block's explicit absence of this historical body permits a
-// request. Keep the previous independent-round wait when recovery is off.
-fn wait_for_channel(
-    error: ConsensusError,
-    tip: Hash64,
+// Only read_role's explicit absence permits a request. Keep independent
+// scheduling separate from the result of the request itself.
+fn resolve_channel(
+    read: io::Result<Option<[u8; 2592]>>,
     query: ChannelQuery,
     independent: bool,
+    defer: impl FnOnce(io::Error) -> io::Result<()>,
     request: impl FnOnce(ChannelQuery) -> io::Result<bool>,
-) -> io::Result<()> {
-    if matches!(&error, ConsensusError::BlockNotFound(hash) if *hash == query.block && *hash != tip)
-        && (request(query)? || independent)
-    {
-        return Ok(());
+) -> io::Result<Option<[u8; 2592]>> {
+    use kaspa_consensus_core::errors::consensus::HistoryReadV1;
+    match read {
+        Ok(Some(key)) => Ok(Some(key)),
+        Ok(None) => {
+            if request(query)? || independent {
+                Ok(None)
+            } else {
+                Err(io::Error::other(ConsensusError::BlockNotFound(query.block)))
+            }
+        }
+        Err(error) if independent && error.kind() == io::ErrorKind::WouldBlock => {
+            if matches!(error.get_ref().and_then(|e| e.downcast_ref::<ConsensusError>()),
+                Some(ConsensusError::History(HistoryReadV1::GenerationChanged, _))) {
+                return Err(error);
+            }
+            defer(error)?;
+            Ok(None)
+        }
+        Err(error) => Err(error),
     }
-    Err(io::Error::other(error))
 }
 
 struct ActiveWorker {
@@ -127,15 +157,32 @@ struct ActiveWorker {
     wake: super::dial::Wake,
     short_replies: super::response::Replies<publication::ShortReply>,
 }
+/// Validate the declared public authorities, without installing mandates,
+/// registering fee inputs or reading any private signing material.
+pub(super) fn preflight(root: &Path, params: &Params) -> io::Result<()> {
+    let Some((authority, key)) = authority::Authority::read_policy(root, params)? else {
+        for name in ["resident-job-template-v1.borsh", "resident-job-template-v2.borsh", "resident-cycle-lease-policy-v1.json"] {
+            if root.join(name).try_exists()? {
+                return Err(bad("Job or Lease lacks a resident cycle authority"));
+            }
+        }
+        return Ok(());
+    };
+    jobs::JobSource::read_authority(root, params, &authority)?;
+    leases::LeaseSource::read_authority(root, params, &key)?;
+    jobs::planned_sources(root)?;
+    Ok(())
+}
+
 impl ActiveWorker {
     pub fn open(root: &Path, params: &Params) -> io::Result<Option<Self>> {
         if bounded_packet(&root.join("fast-cycle-worker-policy-v1.json"), 65536)?.is_none() {
             return Ok(None);
         }
         let key = ml_dsa_87::generate_key_pair(read_key(&root.join("common-87-keys/common-signing-87.seed"))?);
-        let authority =
+        let mut authority =
             authority::Authority::open(root, params, &key.verification_key)?.ok_or_else(|| bad("missing cycle worker policy"))?;
-        let jobs = jobs::JobSource::open(root, params, &authority)?;
+        let jobs = jobs::JobSource::open(root, params, &mut authority)?;
         let leases = leases::LeaseSource::open(root, params, &key.verification_key)?;
         let storage = zeroize::Zeroizing::new(read_key(&root.join("common-87-keys/storage.key"))?);
         let mut worker = Self {
@@ -182,58 +229,41 @@ impl ActiveWorker {
     fn channels(
         &self, native: &dyn ConsensusApi, settings: &Settings, snapshot: &FastCycleSnapshotV1, purpose: usize,
     ) -> io::Result<Option<[[u8; 2592]; 4]>> {
+        self.channels_from(native, settings, snapshot, purpose, turns::OpeningTurn::default(), Err)
+    }
+    fn channels_from(
+        &self, native: &dyn ConsensusApi, settings: &Settings, snapshot: &FastCycleSnapshotV1, purpose: usize,
+        turn: turns::OpeningTurn, mut defer: impl FnMut(io::Error) -> io::Result<()>,
+    ) -> io::Result<Option<[[u8; 2592]; 4]>> {
         if purpose >= snapshot.channel_commitments[0].len() {
             return Err(bad("cycle channel purpose outside original lease"));
         }
-        let mut keys = [[0; 2592]; 4];
-        let legacy_purpose = RecoveryPurpose::ORDERED[purpose];
-        for seat in 0..4 {
+        let keys = turn.load(|seat| {
             let commitment = snapshot.channel_commitments[seat][purpose];
             let cache = format!("channel-{commitment}.pub");
             let bytes = match read_configuration(&self.root.join(&cache)) {
                 Ok(bytes) => bytes,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    let block = match native.get_block(snapshot.key_blocks[seat]) {
-                        Ok(block) => block,
-                        Err(error) => {
-                            let query = ChannelQuery {
-                                assignment: snapshot.lease.lease.role_assignment,
-                                seat: seat as u8,
-                                purpose: purpose as u8,
-                                commitment,
-                                block: snapshot.key_blocks[seat],
-                            };
-                            wait_for_channel(error, snapshot.tip, query, snapshot.lease.lease.independent(), |q| {
-                                // Derive destinations from the lease's original roster.
-                                // Incoming route bytes never supply a key or address.
-                                let local = self.seat(snapshot).ok_or_else(|| bad("lost original cycle seat"))?;
-                                let peers = self.peers(settings, snapshot, local)?;
-                                view::current(native, snapshot.tip, snapshot.import_epoch)?;
-                                settings.request_channel(q, snapshot.import_epoch, peers, local)
-                            })?;
-                            view::current(native, snapshot.tip, snapshot.import_epoch)?;
-                            kaspa_core::debug!("[palw-tb1-holder] waiting for channel opening {} seat={seat} purpose={purpose}", query.block);
-                            return Ok(None);
-                        }
+                    let query = ChannelQuery {
+                        assignment: snapshot.lease.lease.role_assignment,
+                        seat: seat as u8,
+                        purpose: purpose as u8,
+                        commitment,
+                        block: snapshot.key_blocks[seat],
                     };
-                    if block.hash() != snapshot.key_blocks[seat] {
-                        return Err(bad("new cycle lost original channel opening block"));
-                    }
-                    let key = block
-                        .transactions
-                        .iter()
-                        .filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE)
-                        .find_map(|tx| {
-                            CommonDutyKeyBinding::open_role_channel(
-                                &tx.payload,
-                                snapshot.lease.lease.role_assignment,
-                                seat as u8,
-                                legacy_purpose,
-                                &snapshot.holder_keys[seat],
-                                &snapshot.channel_commitments[seat],
-                            )
-                        })
-                        .ok_or_else(|| bad("new cycle channel opening is unavailable"))?;
+                    let read = super::channel_recovery::read_role(
+                        native, snapshot.tip, query, &snapshot.holder_keys[seat], &snapshot.channel_commitments[seat],
+                    );
+                    let Some(key) = resolve_channel(read, query, snapshot.lease.lease.independent(), &mut defer, |q| {
+                        // Only the lease's original roster supplies destinations.
+                        let local = self.seat(snapshot).ok_or_else(|| bad("lost original cycle seat"))?;
+                        let peers = self.peers(settings, snapshot, local)?;
+                        view::current(native, snapshot.tip, snapshot.import_epoch)?;
+                        settings.request_channel(q, snapshot.import_epoch, peers, local)
+                    })? else {
+                        kaspa_core::debug!("[palw-tb1-holder] waiting for channel opening {} seat={seat} purpose={purpose}", query.block);
+                        return Ok(None);
+                    };
                     view::current(native, snapshot.tip, snapshot.import_epoch)?;
                     retain_once(&self.root, &cache, &key)?;
                     key
@@ -243,10 +273,10 @@ impl ActiveWorker {
             if channel_commitment(&bytes) != commitment {
                 return Err(bad("new cycle channel differs from native consent"));
             }
-            keys[seat] = bytes;
-        }
+            Ok(Some(bytes))
+        })?;
         view::current(native, snapshot.tip, snapshot.import_epoch)?;
-        Ok(Some(keys))
+        Ok(keys)
     }
     fn custody<'a>(
         root: &Path,
@@ -282,7 +312,7 @@ impl ActiveWorker {
         view::current(native, tip, epoch)?;
         let authority = &self.authority.terms;
         let reserved = self.authority.reserved_leases();
-        let selected = leases
+        let selected: std::collections::BTreeSet<_> = leases
             .iter()
             .filter(|r| {
                 round_window::service_turn(
@@ -302,26 +332,54 @@ impl ActiveWorker {
         // Retire stale replies without materializing a new history view.
         let _ = self.short_replies.take_if(|key| key.epoch != epoch || !selected.contains(&key.route.lease));
         self.dials.retain(|k, _, _| k.import == epoch && selected.contains(&k.route.lease));
+        // Selection here is only a cheap eviction filter. A parked
+        // resident connection still has to reopen its exact route and
+        // establish ancestry before any bytes can move.
+        self.sessions.retain_selected(Instant::now(), tip, epoch, &selected);
         // One existing conversation and one ordinary scheduling turn.
         // A slow peer never monopolizes subsequent cycle preparation.
         let resumed = match self.sessions.take(|k| k.import == epoch && selected.contains(&k.route.lease)) {
-            Some(source) => self.resume_private(native, tip, epoch, settings, source),
+            Some(source) => self.resume_private(native, tip, epoch, settings, source, &mut continuation::DialTurn::default()),
             None => Ok(()),
         };
-        if let Some(connected) = self.dials.take(|_| true) {
-            let dial = self.resume_private(native, tip, epoch, settings, continuation::Source::Dial(connected));
-            return turns::combine([resumed, dial]);
-        }
+        let scheduled = if let Some(connected) = self.dials.take(|_| true) {
+            let round = connected.key.route.round;
+            let mut turn = continuation::DialTurn::default();
+            let dial = self.resume_private(native, tip, epoch, settings, continuation::Source::Dial(connected), &mut turn);
+            turn.finish(dial, || view::current(native, tip, epoch), || {
+                self.poll_selected(native, tip, epoch, settings, &selected, Some(round))
+            })
+        } else {
+            self.poll_selected(native, tip, epoch, settings, &selected, None).map(|_| ())
+        };
+        turns::combine([resumed, scheduled])
+    }
+
+    fn poll_selected(
+        &mut self,
+        native: &dyn ConsensusApi,
+        tip: Hash64,
+        epoch: u64,
+        settings: &Settings,
+        selected: &std::collections::BTreeSet<Hash64>,
+        excluded: Option<Hash64>,
+    ) -> io::Result<bool> {
         let mut last = self.last_lease;
         let mut reads = turns::LeaseReads::default();
-        let result = turns::visit(&selected, &mut last, |lease| {
+        let mut windows = turns::LeaseReads::default();
+        let mut acted = false;
+        let result = turns::visit(selected, &mut last, |lease| {
             let snapshot = view::read_for_poll(native, &self.params, tip, epoch, lease);
-            reads.probe(snapshot, || view::current(native, tip, epoch), |snapshot| {
-                self.poll_lease(native, settings, lease, snapshot.as_ref())
-            })
+            acted = reads.probe(snapshot, || view::current(native, tip, epoch), |snapshot| {
+                self.poll_lease(native, settings, lease, snapshot.as_ref(), &mut windows, excluded)
+            })?;
+            // The dial already used one lookup. Give only one more lease
+            // and one different round a chance, even if they are idle.
+            Ok(acted || excluded.is_some())
         });
         self.last_lease = last;
-        turns::combine([resumed, result, reads.finish()])
+        turns::combine([result, reads.finish(), windows.finish()])?;
+        Ok(acted)
     }
 
     fn poll_lease(
@@ -330,6 +388,8 @@ impl ActiveWorker {
         settings: &Settings,
         lease: Hash64,
         snapshot: Option<&FastCycleSnapshotV1>,
+        windows: &mut turns::LeaseReads,
+        excluded: Option<Hash64>,
     ) -> io::Result<bool> {
         let Some((snapshot, seat)) = snapshot.and_then(|s| self.seat(s).map(|seat| (s, seat))) else {
             let _ = self.short_replies.take_if(|key| key.route.lease == lease);
@@ -341,17 +401,26 @@ impl ActiveWorker {
         self.finish_short(native, snapshot, seat)?;
         // The dispatcher alone retires accepted or expired native packets.
         // Review publication continues beyond the Ready preparation boundary.
+        let candidate_daa = native.get_virtual_daa_score();
         let rounds: Vec<_> = snapshot
             .cycles
             .iter()
             .flat_map(|c| c.rounds.iter().enumerate().map(move |(p, r)| (c, p, r)))
+            // Starting a private exchange always needs a fresh attempt.
+            // Already-connected work resumes separately against its debit.
+            .filter(|(c, _, _)| snapshot.clock.0 > c.phases_ms[1] || candidate_daa < self.authority.terms.expires_daa)
+            .filter(|(c, _, _)| c.review.is_none_or(|s| candidate_daa < s.original_deadline_daa))
             .filter(|(c, _, r)| Stage::selected(&self.authority, snapshot, c, r).is_some())
             .collect();
         let candidates = || rounds.iter().map(|(cycle, _, round)| {
             let obligation = round.freeze.is_some() || cycle.review.is_some() || cycle.queue.is_some() || !cycle.offers.is_empty();
             (round.round.id(), obligation)
         });
-        let Some(first) = self.turns.select(lease, candidates()) else { return Ok(false) };
+        let first = match excluded {
+            Some(id) => self.turns.select_available(lease, candidates(), |i| rounds[i].2.round.id() != id),
+            None => self.turns.select(lease, candidates()),
+        };
+        let Some(first) = first else { return Ok(false) };
         let peers = self.peers(settings, snapshot, seat)?;
         // An idle round must not take the sole transfer opportunity from a
         // different round. Probe at most one other candidate. No retry after
@@ -360,23 +429,36 @@ impl ActiveWorker {
         for attempt in 0..2 {
             let (index, id, route) = candidate;
             let (cycle, purpose, round) = rounds[index];
-            let channels = self.channels(native, settings, snapshot, purpose)?;
-            if let Some(keys) = &channels {
+            // A missing Original view is specific to this frozen PANEL.
+            // Only a read wait before a peer request or a debit may yield.
+            let mut missing_channels = false;
+            let read = DutyWindow::read(native, snapshot, cycle, round, &self.authority);
+            let current = || view::current(native, snapshot.tip, snapshot.import_epoch);
+            let acted = windows.probe_with_reads(read, current, |window, reads| {
+                if !window.open(native)? { return Ok(false); }
+                let turn = if snapshot.lease.lease.independent() && settings.recovers_channels() {
+                    self.turns.next_opening(lease, purpose)?
+                } else {
+                    turns::OpeningTurn::default()
+                };
+                let Some(keys) = self.channels_from(native, settings, snapshot, purpose, turn, |wait| reads.defer(wait, current))? else {
+                    missing_channels = true;
+                    return Ok(false);
+                };
                 self.next_route = route;
-                let result = self.poll_round(native, snapshot, cycle, purpose, round, seat, &peers, keys);
+                let result = self.poll_round(native, snapshot, cycle, purpose, round, seat, &peers, &keys, *window);
                 // Keep an independent routing cursor even on peer failure.
                 self.turns.advance(lease, id, self.next_route);
-                if result? || !snapshot.lease.lease.independent() {
-                    return Ok(true);
-                }
-            }
-            if attempt == 1 {
+                Ok(result? || !snapshot.lease.lease.independent())
+            })?;
+            if acted { return Ok(true); }
+            if excluded.is_some() || attempt == 1 {
                 break;
             }
             view::current(native, snapshot.tip, snapshot.import_epoch)?;
             // A missing channel applies to every round of that purpose.
             let Some(other) = self.turns.select_available(lease, candidates(), |i| {
-                i != index && (channels.is_some() || rounds[i].1 != purpose)
+                i != index && (!missing_channels || rounds[i].1 != purpose)
             }) else { break };
             candidate = other;
         }
@@ -393,11 +475,14 @@ impl ActiveWorker {
         seat: usize,
         peers: &[SocketAddr; 4],
         channels: &[[u8; 2592]; 4],
+        window: DutyWindow,
     ) -> io::Result<bool> {
         let (tip, epoch, lease) = (snapshot.tip, snapshot.import_epoch, snapshot.lease.id());
         let claim = cycle.review.as_ref().map(|s| s.claim);
         let reserved = self.authority.has_round_slot(lease, claim, &round.round);
-        self.authority.round(&self.root, snapshot.point.daa_score, lease, claim, &round.round)?;
+        let Some(daa) = window.candidate(native)? else { return Ok(false) };
+        if snapshot.clock.0 <= cycle.phases_ms[1] && daa >= self.authority.terms.expires_daa { return Ok(false); }
+        self.authority.round(&self.root, daa, lease, claim, &round.round)?;
         let roster = snapshot.holder_keys.map(MLDSA87VerificationKey::new);
         let custody = Self::custody(&self.root, snapshot, cycle, round, seat, &roster, channels, &self.storage)?;
         if snapshot.clock.0 <= cycle.phases_ms[1] {
@@ -423,7 +508,7 @@ impl ActiveWorker {
                 let at = (self.next_route + n) % routes.len();
                 let route = &routes[at];
                 let peer = usize::from(route.sender.max(route.recipient));
-                if self.dials.busy(peer) || self.sessions.busy(route.purpose, peer) { continue; }
+                if self.dials.busy(peer) || self.sessions.waiting_for_view(peer) || self.sessions.busy(route.purpose, peer) { continue; }
                 let wire = borsh::to_vec(route)?;
                 let id = digest(&wire);
                 if let Some(sent) = bounded_packet(&self.root.join(format!("fast-cycle-transfer-{id}")), 256)? {
@@ -460,11 +545,14 @@ impl ActiveWorker {
                 if channel.verification_key.as_slice() != channels[seat].as_slice() {
                     return Err(bad("cycle channel seed differs from accepted operational key"));
                 }
-                view::current(native, tip, epoch)?;
-                self.authority.private_attempt(&self.root, snapshot.point.daa_score, &wire)?;
-                view::current(native, tip, epoch)?;
+                window.check(native)?;
+                self.dials.preflight(peer)?;
+                self.authority.private_attempt(&self.root, window.debit_daa(native)?, &wire)?;
+                window.check(native)?;
                 self.private_attempts.insert(id, Instant::now());
-                let key = continuation::Private { route: *route, tip, import: epoch, claim, vote: None };
+                let key = continuation::Private {
+                    route: *route, tip, import: epoch, claim, vote: None, resident: snapshot.lease.lease.resident(),
+                };
                 self.dials.start(key, peer, peers[peer], Duration::from_secs(2), self.wake.clone())?;
                 return Ok(true);
             }
@@ -474,11 +562,11 @@ impl ActiveWorker {
         } else if cycle.accepted.as_ref().is_some_and(|r| r.ready().is_some()) {
             // A retained, idle publication may yield the existing second
             // probe. poll_lease still pins the view and excludes legacy work.
-            let work = self.poll_publication(native, snapshot, cycle, round, purpose, seat, peers, &custody)?;
+            let work = self.poll_publication(native, snapshot, cycle, round, purpose, seat, peers, &custody, window)?;
             Ok(work.consumed_turn(reserved))
         } else {
             let packets = custody.packets(native, snapshot, cycle, round, &self.key, &self.storage, &mut |name, message| {
-                self.authority.packet(&self.root, snapshot.point.daa_score, round.round.id(), name, message)
+                self.authority.packet(&self.root, window.debit_daa(native)?, round.round.id(), name, message)
             })?;
             let acted = !reserved || !packets.is_empty();
             for (name, payload) in packets {
@@ -539,6 +627,8 @@ impl ActiveWorker {
         {
             return Err(bad("cycle private request outside its original active duty"));
         }
+        let window = DutyWindow::read(native, &snapshot, cycle, round, &self.authority)?;
+        window.check(native)?;
         // Authenticate a complete public vote before it can charge a
         // finite route or reserve a local round. Private traffic still
         // requires the original interactive exchange.
@@ -547,14 +637,14 @@ impl ActiveWorker {
                 return Err(bad("short-freeze route changes original peer order"));
             }
             publication::check_vote(&snapshot, round, usize::from(route.sender), packet)?;
-            publication::check_publication(&snapshot)(native)?;
+            window.check(native)?;
             // A public peer vote only needs the original holder key. Publication
             // already requires a retained slot. Validate its full binding before
             // storage, even if the historical private channel is being recovered.
-            self.authority.round(&self.root, snapshot.point.daa_score, route.lease, cycle.review.as_ref().map(|s| s.claim), &round.round)?;
-            publication::check_publication(&snapshot)(native)?;
+            self.authority.round(&self.root, window.debit_daa(native)?, route.lease, cycle.review.as_ref().map(|s| s.claim), &round.round)?;
+            window.check(native)?;
             publication::retain_checked_vote(&self.root, &snapshot, round, usize::from(route.sender), packet)?;
-            publication::check_publication(&snapshot)(native)?;
+            window.check(native)?;
             if stream.detached_body().is_some() {
                 // No outgoing attempt or local vote is required to keep a
                 // verified statement from a peer who has stopped waiting.
@@ -562,19 +652,20 @@ impl ActiveWorker {
                 return Ok(());
             }
         }
+        if !window.fresh(native)? { return Err(io::ErrorKind::WouldBlock.into()); }
         // Sending a response or beginning a private exchange still requires
         // all original channel openings, custody and the route budget.
         let channels = self.channels(native, settings, &snapshot, route.purpose as usize)?.ok_or(io::ErrorKind::WouldBlock)?;
+        window.check(native)?;
         if short_vote.is_none() {
-            self.authority.round(&self.root, snapshot.point.daa_score, route.lease, cycle.review.as_ref().map(|s| s.claim), &round.round)?;
-        } else {
-            publication::check_publication(&snapshot)(native)?;
+            self.authority.round(&self.root, window.debit_daa(native)?, route.lease, cycle.review.as_ref().map(|s| s.claim), &round.round)?;
+            window.check(native)?;
         }
         let check_row = snapshot.lease.lease.independent() && route.sender as usize == seat && route.cross < 4;
         if check_row {
-            self.authority.check_private_attempt(snapshot.point.daa_score, &raw)?;
+            self.authority.check_private_attempt(window.debit_daa(native)?, &raw)?;
         } else {
-            self.authority.private_attempt(&self.root, snapshot.point.daa_score, &raw)?;
+            self.authority.private_attempt(&self.root, window.debit_daa(native)?, &raw)?;
         }
         let roster = snapshot.holder_keys.map(MLDSA87VerificationKey::new);
         let custody = Self::custody(&self.root, &snapshot, cycle, round, seat, &roster, &channels, &self.storage)?;
@@ -582,26 +673,25 @@ impl ActiveWorker {
             if !custody.cross_source_present(route.cross as usize, &self.storage)? {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
-            view::current(native, tip, epoch)?;
-            self.authority.private_attempt(&self.root, snapshot.point.daa_score, &raw)?;
+            self.authority.private_attempt(&self.root, window.debit_daa(native)?, &raw)?;
         }
         if short_vote.is_some() {
-            return self.answer_short(native, &snapshot, cycle, round, seat, &custody, stream);
+            return self.answer_short(native, &snapshot, cycle, round, seat, &custody, stream, window);
         }
         let channel = ml_dsa_87::generate_key_pair(read_key(
             &self
                 .root
                 .join(format!("common-87-keys/common-channel-{}-87.seed", RecoveryPurpose::ORDERED[route.purpose as usize].name())),
         )?);
-        view::current(native, tip, epoch)?;
+        window.check(native)?;
         let key = continuation::Private {
-            tip, import: epoch, route, claim: cycle.review.as_ref().map(|s| s.claim), vote: None,
+            tip, import: epoch, route, claim: cycle.review.as_ref().map(|s| s.claim), vote: None, resident: snapshot.lease.lease.resident(),
         };
         let item = continuation::Conversation {
             key, peer, address: peers[peer], outgoing: false, stream: stream.cooperative(), written: 0, progress: None,
         };
         self.sessions.advance(item, &self.root, &custody, snapshot.clock, &channel, &self.storage, &raw,
-            || view::current(native, tip, epoch))
+            || window.check(native))
     }
 }
 
@@ -671,6 +761,7 @@ impl Worker {
     pub(super) fn reap(&mut self) {
         if let Some(active) = &mut self.active {
             active.dials.reap();
+            active.sessions.retain_waiting(Instant::now(), |_| true);
             if let Some(source) = &mut active.leases { source.dials.reap(); }
         }
     }
@@ -755,6 +846,24 @@ impl Worker {
         let source=active.leases.as_mut().ok_or_else(||bad("lease receiver lacks its explicit owner policy"))?;
         source.receive(native,&active.params,tip,epoch,&active.key,self.new_payload_allowed,stream)
     }
+    pub(super) fn follow_on_policy(
+        &self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64, demand: super::funding::Demand,
+    ) -> Option<Hash64> {
+        let active = self.active.as_ref()?;
+        let source = active.jobs.as_ref()?;
+        if !self.new_payload_allowed || !source.has_follow_on_room(demand.daa) { return None; }
+        // Failure to prove current intake only drops this priority hint.
+        // Ordinary Job rotation, including recovery, is unchanged.
+        match source.current_follow_on_slot(&active.params, native, tip, epoch, demand) {
+            Ok(true) => Some(active.authority.id()),
+            Ok(false) => None,
+            Err(e) => {
+                kaspa_core::debug!("[palw-tb1-holder] claim={} Job priority awaits selected intake: {e}", demand.job.claim);
+                None
+            }
+        }
+    }
+
     pub(super) fn fundable_job(
         &mut self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64, funding: &mut super::funding::JobFunding<'_>,
     ) -> io::Result<Option<(Hash64, jobs::JobPacket)>> {
@@ -767,6 +876,29 @@ impl Worker {
         let packet = source.fundable(&active.root, &mut active.authority, native, &active.params, tip, epoch,
             funding, &self.protected_sources, self.new_payload_allowed)?;
         Ok(packet.map(|packet| (active.authority.id(), packet)))
+    }
+    /// The payer separately verifies the exact outer transaction. Reopen
+    /// the owner's payload under one current candidate, including on reconnect.
+    pub(in crate::palw_tb1_holder) fn check_job_send(
+        &self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64, tx: &kaspa_consensus_core::tx::Transaction,
+    ) -> io::Result<()> {
+        if !kaspa_consensus_core::palw_fast_final600::offer::is_payload(&tx.payload) {
+            return Ok(());
+        }
+        if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE || !tx.id_is_current() || tx.inputs.len() != 1 {
+            return Err(bad("retained Job carrier differs from the original lifecycle payment"));
+        }
+        view::current(native, tip, epoch)?;
+        let generation = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
+        let clock = native.palw_tb1_candidate_clock(tip)?;
+        let worker = self.active.as_ref().ok_or_else(|| bad("missing Job worker at dispatch"))?;
+        let jobs = worker.jobs.as_ref().ok_or_else(|| bad("missing Job template at dispatch"))?;
+        worker.authority.check_dispatch(clock.1.max(native.get_virtual_daa_score()))?;
+        jobs.check_job_send(&worker.root, &worker.authority, &worker.params, native, tip, epoch, clock.1, &tx.payload)?;
+        if native.palw_tb1_candidate_clock(tip)? != clock || native.palw_producer_read_generation_v1() != Some(generation) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        view::current(native, tip, epoch)
     }
     pub fn receive(
         &mut self,
@@ -794,31 +926,86 @@ mod tests {
     fn only_the_original_historical_registration_can_request_a_channel() {
         let h = Hash64::from_u64_word;
         let query = ChannelQuery { assignment: h(1), seat: 2, purpose: 1, commitment: h(3), block: h(4) };
-        for (error, tip) in [
-            (ConsensusError::BlockNotFound(h(5)), h(6)),
-            (ConsensusError::BlockNotFound(h(4)), h(4)),
-            (ConsensusError::InvalidBlock(h(4)), h(6)),
-            (ConsensusError::MissingData(h(4)), h(6)),
-            (ConsensusError::General("read failure"), h(6)),
-        ] {
-            assert!(wait_for_channel(error, tip, query, true, |_| panic!("unrelated fetch")).is_err());
-        }
         for independent in [false, true] {
             let wait = |enabled| {
                 let mut sent = None;
-                let result = wait_for_channel(ConsensusError::BlockNotFound(h(4)), h(6), query, independent, |q| {
+                let result = resolve_channel(Ok(None), query, independent, |_| panic!("not a read wait"), |q| {
                     sent = Some(q);
                     Ok(enabled)
                 });
                 assert_eq!(sent, Some(query));
                 result
             };
-            assert!(wait(true).is_ok());
+            assert_eq!(wait(true).unwrap(), None);
             assert_eq!(wait(false).is_ok(), independent);
-            let stale = wait_for_channel(ConsensusError::BlockNotFound(h(4)), h(6), query, independent,
+            let stale = resolve_channel(Ok(None), query, independent, |_| panic!("request cannot yield"),
                 |_| Err(io::ErrorKind::WouldBlock.into()));
             assert_eq!(stale.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            let ready = resolve_channel(Ok(Some([9; 2592])), query, independent, |_| unreachable!(), |_| unreachable!());
+            assert_eq!(ready.unwrap(), Some([9; 2592]));
         }
+    }
+
+    #[test]
+    fn only_an_independent_local_read_can_yield_to_a_sibling_before_request() {
+        use kaspa_consensus_core::errors::consensus::HistoryReadV1 as H;
+        let h = Hash64::from_u64_word;
+        let query = ChannelQuery { assignment: h(1), seat: 2, purpose: 1, commitment: h(3), block: h(4) };
+        let pending = |kind| Err(ConsensusError::History(kind, "waiting".into()).into_history_io_v1());
+        for kind in [H::GenerationChanged, H::Interrupted, H::InvalidData] {
+            assert!(resolve_channel(pending(kind), query, true, |_| unreachable!(), |_| unreachable!()).is_err());
+        }
+        assert!(resolve_channel(pending(H::Storage), query, false, |_| unreachable!(), |_| unreachable!()).is_err());
+        // Non-poll callers have no other candidate and must propagate the wait.
+        assert!(resolve_channel(pending(H::Storage), query, true, Err, |_| unreachable!()).is_err());
+        for (stable, sibling) in [(false, false), (true, false), (true, true)] {
+            let mut windows = turns::LeaseReads::default();
+            let first = windows.probe_with_reads(Ok(()), || unreachable!(), |_, reads| {
+                let opening = resolve_channel(pending(H::Memory), query, true, |err| reads.defer(err, || {
+                    if stable { Ok(()) } else { Err(io::Error::new(io::ErrorKind::WouldBlock, "stale")) }
+                }), |_| unreachable!())?;
+                Ok(opening.is_some())
+            });
+            if !stable {
+                assert_eq!(first.unwrap_err().to_string(), "stale");
+                continue;
+            }
+            assert!(!first.unwrap());
+            assert_eq!(windows.probe(Ok(()), || unreachable!(), |_| Ok(sibling)).unwrap(), sibling);
+            assert_eq!(windows.finish().is_ok(), sibling);
+        }
+    }
+
+    #[test]
+    fn reconnect_defers_both_job_versions_during_import_without_blocking_other_payloads() {
+        use kaspa_consensus_core::{
+            errors::pruning::PruningImportResult, palw_fast_final600::offer, pruning::PruningImportSessionStateV1,
+            tx::{Transaction, TransactionInput, TransactionOutpoint},
+        };
+        struct Importing;
+        impl ConsensusApi for Importing {
+            fn is_consensus_in_transitional_ibd_state(&self) -> bool { true }
+            fn pruning_import_status(&self) -> PruningImportResult<(PruningImportSessionStateV1, bool)> {
+                Ok((Default::default(), false))
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let params = kaspa_consensus_core::config::params::palw_t12_shipped_params();
+        let worker = Worker {
+            job_inputs: crate::palw_tb1_holder::fee_scope::Lease::ordinary(params.genesis.hash, []).unwrap(),
+            params, root: root.path().into(), active: None, protected_sources: vec![],
+            last_progress: None, authority_wait: Default::default(), new_payload_allowed: false,
+        };
+        let check = |payload: &[u8]| {
+            let input = TransactionInput::new(TransactionOutpoint::new(Hash64::default(), 2), vec![1], 0, 1);
+            let tx = Transaction::new(0, vec![input], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload.to_vec());
+            worker.check_job_send(&Importing, Hash64::from_u64_word(7), 4, &tx)
+        };
+        check(b"TB1REL03").unwrap();
+        for tag in [offer::TAG, offer::REVIEW_TAG] {
+            assert_eq!(check(tag).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        }
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
     }
 
     #[test]

@@ -12,8 +12,11 @@ MARK = 'TX09_EXEC_POLL '
 TERMINAL = {'submitted', 'past-clock', 'production-error'}
 UNSIGNED = {'empty-unsigned', 'deferred-unsigned'}
 CHANGED = {'changed-parent', 'changed-daa', 'changed-generation'}
-OUTCOMES = TERMINAL | UNSIGNED | CHANGED | {'slice-slot', 'view-unavailable',
-                       'no-tx-permit', 'other-bond', 'already-used', 'plan-mismatch'}
+STATIC_HOLDS = {'outside-origin', 'protected'}
+CLOCK_HOLDS = STATIC_HOLDS | {'ahead-of-clock', 'expired', 'no-control'}
+OUTCOMES = TERMINAL | UNSIGNED | CHANGED | {
+    'clock-held', 'slice-slot', 'view-unavailable', 'no-tx-permit', 'other-bond', 'already-used', 'plan-mismatch',
+}
 PROFILE = ('genesisMs', 'originMs', 'execMask', 'lifetime')
 
 
@@ -70,6 +73,13 @@ def validate(row):
         raise ValueError('stale clock')
     if clock(row) != (row['slot'], row['clock']):
         raise ValueError('inconsistent rate clock or slot')
+    if row['outcome'] == 'clock-held':
+        # This records a decision before the permit read. The two static
+        # calendar exclusions do not sample the selected parent's clock.
+        if not row['stable'] or row['clock'] not in CLOCK_HOLDS:
+            raise ValueError('unconfirmed clock hold')
+        if (row['clock'] in STATIC_HOLDS) != (row['rateClockMs'] is None):
+            raise ValueError('inconsistent clock hold sample')
 
 
 def check_wake(row, prev):
@@ -130,12 +140,25 @@ def check_wake(row, prev):
 def audit(lines):
     prev = None
     counts, clocks, wakes = Counter(), Counter(), Counter()
-    outcomes_by_round, clocks_by_round = Counter(), Counter()
+    outcomes_by_round, clocks_by_round, holds_by_reason = Counter(), Counter(), Counter()
+
+    max_clock_shortfall_ms = None
+    submitted_after_hold = 0
 
     def close_round(last):
+        nonlocal max_clock_shortfall_ms
         # Use the last observation, never multiply an empty slot by its retries.
         outcomes_by_round[last['outcome']] += 1
         clocks_by_round[last['clock'] if last['stable'] else 'unstable'] += 1
+        # Older producers reported a post-attempt clock. A blocked
+        # sample by itself says nothing about whether a permit was read.
+        if last['outcome'] == 'clock-held':
+            holds_by_reason[last['clock']] += 1
+            if last['clock'] == 'ahead-of-clock':
+                # Both quantities are relative to the rate-clock origin.
+                # A slot shortfall is not a wall-time forecast.
+                missing_ms = last['slot'] * 1000 - last['rateClockMs']
+                max_clock_shortfall_ms = max(max_clock_shortfall_ms or 0, missing_ms)
 
     rounds = gaps = unstable = after_empty = fresh_view = submissions_after_empty = 0
     for number, line in enumerate(lines, 1):
@@ -159,7 +182,7 @@ def audit(lines):
                     close_round(prev)
                     gaps += row['round'] - prev['round'] - 1
                 rounds += 1
-                saw_empty = retried_view = False
+                saw_empty = saw_hold = retried_view = False
             else:
                 if row['read'] != prev['read'] + 1 or prev['outcome'] in TERMINAL:
                     raise ValueError('missing, repeated or sealed attempt')
@@ -176,6 +199,10 @@ def audit(lines):
                     raise ValueError('unexpected same-view retry')
                 if prev['outcome'] == 'view-unavailable':
                     retried_view = True
+            if row['outcome'] == 'clock-held':
+                saw_hold = True
+            if saw_hold and row['outcome'] == 'submitted':
+                submitted_after_hold += 1
             if row['outcome'] in UNSIGNED:
                 saw_empty = True
             if saw_empty and row['outcome'] == 'submitted':
@@ -191,6 +218,8 @@ def audit(lines):
     close_round(prev)
     return dict(profile={k: prev[k] for k in PROFILE}, polls=sum(counts.values()), observedRounds=rounds,
                 lastOutcomeByRound=dict(outcomes_by_round), lastClockByRound=dict(clocks_by_round),
+                clockHeldRoundsByReason=dict(holds_by_reason),
+                maxFinalClockShortfallMs=max_clock_shortfall_ms, submittedAfterClockHoldWithinRound=submitted_after_hold,
                 unobservedRounds=gaps, unstable=unstable, outcomes=dict(counts), clockSamples=dict(clocks),
                 sameViewRetriesAfterEmpty=after_empty, viewChangesWithinRound=fresh_view,
                 submittedAfterEmptyWithinRound=submissions_after_empty, wakeReasons=dict(wakes))

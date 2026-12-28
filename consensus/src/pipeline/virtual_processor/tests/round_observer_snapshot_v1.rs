@@ -37,6 +37,13 @@ async fn round_observer_cache_preserves_nonempty_status_permits_used_finals_and_
     assert_eq!(old.view.used, vec![0]);
     assert_eq!((old.accepted_in_span, old.finals_span, old.finals), (1, 0, 1));
     let before = vp.template_parent_snapshot_v1.loads.load(Ordering::Relaxed);
+    let daa = ctx.consensus.get_virtual_daa_score();
+    let other = vp.ghostdag_store.get_selected_parent(sink).unwrap();
+    assert_ne!(other, sink);
+    assert!(vp.palw_round_lane_at_v1(round, Some((other, daa))).is_none());
+    assert!(vp.palw_round_lane_at_v1(round, Some((sink, daa + 1))).is_none());
+    assert_eq!(vp.template_parent_snapshot_v1.loads.load(Ordering::Relaxed), before);
+    assert_eq!(vp.palw_round_lane_at_v1(round, Some((sink, daa))), Some(old.clone()));
     for _ in 0..3 {
         assert_eq!(vp.palw_round_lane_status_v1(round), Some(old.clone()));
         assert_eq!(vp.palw_round_view_v1(round), Some(old.view.clone()));

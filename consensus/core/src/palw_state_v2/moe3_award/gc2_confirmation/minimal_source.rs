@@ -151,7 +151,7 @@ impl MinimalSourceConfirmationV1 {
             let source=state.gc2_original_source(receipt.original)?.ok_or_else(||invalid("retained confirmer lacks original execution context"))?;
             source.check_manifest(&manifest)?;
             if source.subject.work_key!=work||source.subject.attempt!=receipt.attempt
-                ||source.work.execution_anchor!=receipt.execution_anchor||attempts.contains(&receipt.attempt) {
+                ||source.work.execution_anchor!=receipt.execution_anchor||receipt.attempt==own.attempt||receipt.original==claim||attempts.contains(&receipt.attempt) {
                 return Err(invalid("minimal confirmation changes its full-width Work, Attempt or anchor"))
             }
             let weight=Uint512::from_le_bytes(receipt.weight_le);
@@ -202,7 +202,7 @@ fn source_basis(state:&PalwChainStateV2,reference:&Moe2AwardReference,daa:u64,ma
     if offer.offer.version!=2||offer.offer.review.is_none(){return Ok(None)}
     if state.minimal_review_fee_finalization(offer.id())?.is_none(){return Ok(None)}
     let Some(finality)=state.minimal_native_final_receipt(claim)? else{return Ok(None)};
-    let Some(own)=state.gc2_selected_certification_receipt(source.subject.work_key)? else{return Ok(None)};
+    let Some(own)=state.gc2_confirmation_receipt(source.subject.work_key)? else{return Ok(None)};
     if own.original!=claim||own.attempt!=source.subject.attempt||own.execution_anchor!=source.work.execution_anchor {
         return Err(invalid("minimal source own certificate differs from immutable Original"))
     }
@@ -234,7 +234,7 @@ pub fn prepare_minimal_source_confirmation_v1<'a>(state:&'a PalwChainStateV2,ref
     };
     let (page,after)=search.page(route,capacity.min(manifest.history.max_parent_reads as usize))?;
     if let Some(owner)=&workspace{owner.materialized_v1()}
-    Ok(Gc2ConfirmationOpeningV1::Prepared(Gc2ConfirmationRequestV1{current:state,
+    Ok(Gc2ConfirmationOpeningV1::Prepared(Gc2ConfirmationRequestV1{parent:state,current:state,
         binding:Binding{purpose:ConfirmationPurpose::MinimalSource,profile,claim:reference.claim,
             selected_parent:point.block,parent_inner_root:state.state_root(),candidate:point.block,
             candidate_daa:daa,pre_maturity_inner_root:state.state_root()},

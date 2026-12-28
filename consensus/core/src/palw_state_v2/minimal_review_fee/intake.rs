@@ -11,6 +11,14 @@ pub(in crate::palw_state_v2) fn check_review_slots(
     state: &PalwChainStateV2,
     proposed: Option<&FastCycleLeaseReceipt>,
 ) -> io::Result<()> {
+    check_review_batch(state, proposed, u32::from(proposed.is_some()))
+}
+
+pub(in crate::palw_state_v2) fn check_review_batch(
+    state: &PalwChainStateV2,
+    proposed: Option<&FastCycleLeaseReceipt>,
+    additional: u32,
+) -> io::Result<()> {
     let mut required = proposed.is_some_and(|duty| duty.lease.independent());
     // Keep legacy-only history on its original admission rules. The original
     // evidence and coverage cuts outlive every unbound review on the lease.
@@ -54,7 +62,7 @@ pub(in crate::palw_state_v2) fn check_review_slots(
     if required {
         let (active, limit) = minimal_review::active_load(state, limit)?;
         let used = pending.checked_add(active).ok_or_else(|| invalid("review slot count overflow"))?;
-        if used > limit || (proposed.is_some() && used == limit) {
+        if used > limit || additional > limit - used {
             return Err(io::Error::new(io::ErrorKind::InvalidData, ClaimCapacityHold::Reviews { pending, active, limit }));
         }
     }

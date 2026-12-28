@@ -545,8 +545,8 @@ impl LoopbackNativeProviderV3 {
                 kaspa_core::warn!("RFC12 PRIVATE: PAV3 provider GC skipped a poisoned store; everything retained");
                 continue;
             };
-            let mut oracle = ConsensusGcOracleV3(&self.consensus_manager);
             let native = self.consensus_manager.consensus().unguarded_session_blocking();
+            let mut oracle = ConsensusGcOracleV3 { manager: &self.consensus_manager, native: &*native, planned: None };
             if let Err(error) = store.expire_unused_kernel_offer_tick_v4(&*native) {
                 kaspa_core::warn!("RFC08 kernel unused-offer metadata retained for retry: {error}");
             }
@@ -562,12 +562,14 @@ impl LoopbackNativeProviderV3 {
                         );
                     }
                     if let Some(reason) = report.refused {
-                        kaspa_core::warn!("RFC12 PRIVATE: PAV3 provider GC retained everything this round: {reason}");
+                        kaspa_core::warn!("RFC12 PRIVATE: PAV3 provider GC deferred: {reason}");
+                        continue;
                     }
                 }
-                Err(error) => kaspa_core::warn!(
-                    "RFC12 PRIVATE: PAV3 provider GC stopped; verified prior deletions may be durable, other material retained: {error}"
-                ),
+                Err(error) => {
+                    kaspa_core::warn!("RFC12 PRIVATE: PAV3 provider GC stopped; unconfirmed cleanup retained: {error}");
+                    continue;
+                }
             }
             // Expiry or the janitor may have renamed the snapshot and then
             // failed its durability barrier in this same tick. The diagnostic
@@ -577,7 +579,7 @@ impl LoopbackNativeProviderV3 {
                 kaspa_core::warn!("RFC08 provider metadata/ACK waits for snapshot reopen: {error}");
                 continue;
             }
-            if provider.recovery_ack_held {
+            if provider.recovery_ack_held || !self.consensus_manager.is_current_consensus_v1(&*native) {
                 continue;
             }
             // Receipts survive store deletion, marker replay and restart. Never
@@ -1419,9 +1421,49 @@ fn handle_authenticated_v3(mut stream: TcpStream, service: &LoopbackNativeProvid
 
 /// The node's own Consensus API as the janitor's oracle: coherent covenant read (sink unchanged across it), the selected
 /// chain after a point, and the physical-GC witness.
-struct ConsensusGcOracleV3<'a>(&'a kaspa_consensusmanager::ConsensusManager);
+struct ConsensusGcOracleV3<'a> {
+    manager: &'a kaspa_consensusmanager::ConsensusManager,
+    native: &'a dyn kaspa_consensus_core::api::ConsensusApi,
+    planned: Option<Option<(Hash64, u64)>>,
+}
+
+impl ConsensusGcOracleV3<'_> {
+    fn unpinned(&self, claims: &[Hash64], recheck: bool) -> Result<Option<Option<(Hash64, u64)>>, String> {
+        if claims.is_empty() || !self.manager.is_current_consensus_v1(self.native) {
+            return Err("provider GC requires the active consensus and the complete manifest".into());
+        }
+        let mut point = None;
+        for &claim in claims {
+            let (pinned, selected, _) = self.native.palw_material_gc_observed_v1(claim, recheck)?;
+            if pinned {
+                return Ok(None);
+            }
+            if point.replace(selected).is_some_and(|old| old != selected) {
+                return Err("provider GC selection moved between shared claims".into());
+            }
+        }
+        Ok(point)
+    }
+}
 
 impl MonetaryMaterialGcOracleV1 for ConsensusGcOracleV3<'_> {
+    fn references_clear(&mut self, claims: &[Hash64]) -> Result<bool, String> {
+        self.planned = self.unpinned(claims, false)?;
+        Ok(self.planned.is_some())
+    }
+
+    fn publish_deletion(&mut self, claims: &[Hash64], publish: &mut dyn FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+        let retry = || std::io::Error::new(std::io::ErrorKind::WouldBlock, "provider GC selection changed or retained");
+        let planned = self.planned.take().ok_or_else(retry)?;
+        if self.unpinned(claims, true).map_err(std::io::Error::other)? != Some(planned) {
+            return Err(retry());
+        }
+        // The only filesystem operation in this short guard is rename.
+        self.manager
+            .try_current_cache_gc_v1(self.native, || self.native.palw_with_material_gc_cut_v1(planned, claims, publish))
+            .ok_or_else(retry)?
+    }
+
     fn terminal_receipt(
         &mut self,
         root: Hash64,
@@ -1433,7 +1475,7 @@ impl MonetaryMaterialGcOracleV1 for ConsensusGcOracleV3<'_> {
         )>,
         String,
     > {
-        self.0.consensus().unguarded_session_blocking().palw_material_terminal_receipt_finalized_v2(root, stored)
+        self.native.palw_material_terminal_receipt_finalized_v2(root, stored)
     }
 
     fn covenant_rows(
@@ -1442,7 +1484,7 @@ impl MonetaryMaterialGcOracleV1 for ConsensusGcOracleV3<'_> {
         (kaspa_consensus_core::BlockHash, Vec<kaspa_consensus_core::palw_monetary_material_v1::PalwMonetaryMaterialRowV1>),
         String,
     > {
-        let session = self.0.consensus().unguarded_session_blocking();
+        let session = self.native;
         let before = session.get_sink();
         let rows = session.palw_monetary_material_covenants_v1()?;
         if session.get_sink() != before {
@@ -1455,7 +1497,7 @@ impl MonetaryMaterialGcOracleV1 for ConsensusGcOracleV3<'_> {
         low: kaspa_consensus_core::BlockHash,
         limit: usize,
     ) -> Result<Vec<kaspa_consensus_core::BlockHash>, String> {
-        let session = self.0.consensus().unguarded_session_blocking();
+        let session = self.native;
         session.get_virtual_chain_from_block(low, Some(limit)).map(|path| path.added).map_err(|e| e.to_string())
     }
     fn release_finalized(
@@ -1465,9 +1507,9 @@ impl MonetaryMaterialGcOracleV1 for ConsensusGcOracleV3<'_> {
         tail: Hash64,
         release_block: kaspa_consensus_core::BlockHash,
     ) -> Result<bool, String> {
-        let session = self.0.consensus().unguarded_session_blocking();
+        let session = self.native;
         misaka_palw_remote::monetary_material_gc::native_v4::native_material_release_finalized_v4(
-            &*session,
+            session,
             root,
             consent,
             tail,

@@ -3,7 +3,6 @@
 use crate::{
     Hash64,
     config::params::Params,
-    network::{NetworkId, NetworkType},
     palw_state_v2::PalwChainStateV2,
     pq_accounts::LaunchRules,
 };
@@ -23,9 +22,14 @@ struct FirstLaunch {
 // RFC-0001 §10.5.1 and §11. No suite, launch date or recovery seat is
 // assigned by this implementation. A released card needs independent review.
 const APPROVED: Option<FirstLaunch> = None;
+const T13: Option<FirstLaunch> = None;
+
+fn release(p: &Params) -> Option<FirstLaunch> {
+    if p.net.is_mainnet() { APPROVED } else if p.uses_genesis_contract() { T13 } else { None }
+}
 
 pub(crate) fn install(p: Params) -> Result<Params, &'static str> {
-    match APPROVED {
+    match release(&p) {
         None => Ok(p),
         Some(card) => card.install(p),
     }
@@ -39,6 +43,7 @@ impl FirstLaunch {
             || schedule.genesis != self.genesis
             || self.launch.activation_daa != self.evm_activation_daa
             || !self.launch.legacy_reserved.is_empty()
+            || [self.prior_params, self.prior_schedule, self.next_params, self.next_schedule].contains(&Hash::default())
             || self.prior_params == self.next_params
             || self.prior_schedule == self.next_schedule
         {
@@ -50,7 +55,7 @@ impl FirstLaunch {
     fn install(&self, mut p: Params) -> Result<Params, &'static str> {
         self.check_contract()?;
         let g = &p.genesis;
-        if p.net != NetworkId::new(NetworkType::Mainnet)
+        if !p.uses_genesis_contract()
             || g.daa_score != 0
             || g.hash != self.genesis
             || g.hash_merkle_root != crate::merkle::calc_hash_merkle_root(g.build_genesis_transactions().iter())
@@ -84,7 +89,7 @@ impl FirstLaunch {
     }
 
     fn check_installed(&self, p: &Params) -> Result<(), &'static str> {
-        if p.net != NetworkId::new(NetworkType::Mainnet)
+        if !p.uses_genesis_contract()
             || p.genesis.hash != self.genesis
             || p.native_pq_v1.is_some()
             || p.t12_pq_rules.is_some()
@@ -93,16 +98,24 @@ impl FirstLaunch {
         {
             return Err("Mainnet Falcon parameters differ from the release");
         }
-        // validate_palw_v2 authenticates the whole chain of predecessor
-        // fingerprints. Later stages retain the initial generation rules.
-        let ids = match p.palw_tb1_generation {
-            Some(generation) if generation.genesis == self.genesis => (generation.prior_params, generation.prior_schedule),
-            None if p.palw_public_court.is_none() && p.palw_public_gc2.is_none() => {
-                (p.consensus_params_id(), p.consensus_schedule_id())
-            }
+        // Reopen the retained ROLE predecessor even for standalone readers.
+        // A copied pair of IDs in a later generation is insufficient by itself.
+        let first = match (p.palw_public_court, p.public_court_predecessor()) {
+            (None, None) if p.palw_public_gc2.is_none() => p,
+            (Some(stage), Some(prior)) if stage.is_mainnet() && prior.palw_tb1_generation == p.palw_tb1_generation => prior,
             _ => return Err("missing Mainnet Falcon launch predecessor"),
         };
-        if ids != (self.next_params, self.next_schedule) {
+        let mut initial = first.clone();
+        if let Some(generation) = initial.palw_tb1_generation.take() {
+            if generation.genesis != self.genesis
+                || (generation.prior_params, generation.prior_schedule) != (self.next_params, self.next_schedule)
+            {
+                return Err("Mainnet Falcon generation pins differ from the release");
+            }
+        } else if p.palw_public_court.is_some() {
+            return Err("missing Mainnet Falcon generation");
+        }
+        if initial.consensus_params_id() != self.next_params || initial.consensus_schedule_id() != self.next_schedule {
             return Err("Mainnet Falcon predecessor IDs differ from the release");
         }
         Ok(())
@@ -112,10 +125,27 @@ impl FirstLaunch {
 /// The node and wallet must agree on a build-time card. Historical V1 launch
 /// rules never gain a Falcon schedule through a local Params override.
 pub fn checked(p: &Params) -> Result<Option<LaunchRules>, &'static str> {
-    if !p.net.is_mainnet() {
+    // Validate even for library callers that bypass the daemon. The T12
+    // reader uses its own fence and never supplies a fresh registry.
+    if p.is_palw_testnet12_genesis() {
         return Ok(None);
     }
-    let Some(card) = APPROVED else {
+    if p.genesis.hash == crate::config::genesis::PALW_T12_GENESIS.hash || p.t12_pq_rules.is_some() {
+        return Err("T12 authority on a different Genesis or network");
+    }
+    if !p.uses_genesis_contract() {
+        if p.net == crate::config::params::t13::NETWORK {
+            return Err("unapproved T13 Genesis");
+        }
+        if let Some(launch) = p.evm_pq_launch.filter(|rules| rules.falcon.is_some()) {
+            launch.validate_pins()?;
+            if !p.is_paid_devnet() || !launch.falcon.is_some_and(|s| s.genesis == p.genesis.hash) {
+                return Err("Falcon schedule outside the original paid Genesis");
+            }
+        }
+        return Ok(None);
+    }
+    let Some(card) = release(p) else {
         return if p.evm_pq_launch.is_some_and(|launch| launch.falcon.is_some()) {
             Err("no approved Mainnet Falcon launch")
         } else {
@@ -130,7 +160,18 @@ pub fn checked(p: &Params) -> Result<Option<LaunchRules>, &'static str> {
 /// Restarts and authenticated pruning imports share the first-launch
 /// registry rules. A T12 migration receipt has no meaning on this chain.
 pub fn check_restored_state(p: &Params, block: Hash64, state: &PalwChainStateV2) -> Result<(), &'static str> {
-    let Some(launch) = checked(p)? else { return Ok(()) };
+    let Some(launch) = checked(p)? else {
+        // Preserve original V1 authority and all unrelated auxiliary rows.
+        // A snapshot cannot silently lose its Falcon contract on restart.
+        if p.uses_genesis_contract()
+            && let Some(route) = state.kernel_route_state_v1()
+        {
+            if route.has_falcon_rows() || route.pq_t12_receipt().map_err(|_| "invalid foreign PQ receipt")?.is_some() {
+                return Err("unconfigured Falcon registry or Testnet12 receipt on Mainnet");
+            }
+        }
+        return Ok(());
+    };
     let point = state.last_point().filter(|point| point.block == block).ok_or("missing selected Mainnet Falcon restore point")?;
     let Some(route) = state.kernel_route_state_v1() else {
         return if point.daa_score < launch.activation_daa { Ok(()) } else { Err("missing activated Mainnet Falcon registry") };
@@ -140,7 +181,7 @@ pub fn check_restored_state(p: &Params, block: Hash64, state: &PalwChainStateV2)
         return Err("Mainnet Falcon registry belongs to another chain");
     }
     route
-        .check_initial_mainnet_registry(&launch, point.daa_score)
+        .check_fresh_registry(&launch, point.daa_score)
         .map_err(|_| "restored registry differs from Mainnet Falcon contract")
 }
 
@@ -197,6 +238,27 @@ mod tests {
     }
 
     #[test]
+    fn fresh_launch_rejects_a_relabelled_genesis_even_if_the_schedule_matches() {
+        use crate::config::{genesis::PALW_T12_GENESIS, params::{TESTNET_PARAMS, t13}};
+        let (card, mut p) = candidate();
+        p.net = t13::NETWORK;
+        assert!(checked(&p).is_err());
+        p.evm_pq_launch = None;
+        assert!(checked(&p).is_err());
+        p = MAINNET_PARAMS;
+        p.genesis = PALW_T12_GENESIS;
+        assert!(checked(&p).is_err());
+        p = TESTNET_PARAMS;
+        assert_eq!(checked(&p), Ok(None));
+        let mut launch = card.launch;
+        launch.falcon.as_mut().unwrap().genesis = p.genesis.hash;
+        p.evm_pq_launch = Some(launch);
+        assert!(checked(&p).is_err());
+        assert!(reader_launch(&p).is_none());
+        assert!(check_restored_state(&p, p.genesis.hash, &PalwChainStateV2::genesis()).is_err());
+    }
+
+    #[test]
     fn first_launch_binds_boundaries_and_forbids_migration() {
         let (card, _) = candidate();
         let mut bad = card;
@@ -246,8 +308,24 @@ mod tests {
         p.palw_tb1_generation.as_mut().unwrap().prior_params = card.prior_params;
         assert!(card.check_installed(&p).is_err());
         p.palw_tb1_generation.as_mut().unwrap().prior_params = card.next_params;
+        let mut altered = p.clone();
+        altered.max_block_mass += 1;
+        assert!(card.check_installed(&altered).is_err());
         p.evm_pq_launch.as_mut().unwrap().recovery_generation += 1;
         assert!(card.check_installed(&p).is_err());
+    }
+
+    #[test]
+    fn unconfigured_mainnet_restore_cannot_inherit_falcon_or_t12_rows() {
+        let mut state = PalwChainStateV2::genesis();
+        let point = MAINNET_PARAMS.genesis.hash;
+        state.set_kernel_aux_row_for_tests(212, b"other/".to_vec(), Some(vec![1]));
+        assert!(check_restored_state(&MAINNET_PARAMS, point, &state).is_ok());
+        for key in [crate::pq_accounts::falcon::PREFIX, crate::pq_accounts::T12_RECEIPT] {
+            state.set_kernel_aux_row_for_tests(212, key.to_vec(), Some(vec![1]));
+            assert!(check_restored_state(&MAINNET_PARAMS, point, &state).is_err());
+            state.set_kernel_aux_row_for_tests(212, key.to_vec(), None);
+        }
     }
 
     #[test]
@@ -258,9 +336,9 @@ mod tests {
         let mut route = PalwKernelRouteStateV1::new(policy, None, Default::default());
         let before = card.launch.activation_daa - 1;
         route.aux.insert((212, b"other/".to_vec()), vec![1]);
-        route.check_initial_mainnet_registry(&card.launch, before).unwrap();
-        route.check_initial_mainnet_registry(&card.launch, card.launch.activation_daa).unwrap();
+        route.check_fresh_registry(&card.launch, before).unwrap();
+        route.check_fresh_registry(&card.launch, card.launch.activation_daa).unwrap();
         route.aux.insert((212, crate::pq_accounts::PREFIX.to_vec()), vec![1]);
-        assert!(route.check_initial_mainnet_registry(&card.launch, before).is_err());
+        assert!(route.check_fresh_registry(&card.launch, before).is_err());
     }
 }

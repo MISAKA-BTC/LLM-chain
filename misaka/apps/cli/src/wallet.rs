@@ -153,7 +153,7 @@ pub(crate) fn chain_params(
     let params = kaspa_consensus_core::config::drill::palw_chain_params_v1(network, salt.as_ref())
         .map_err(|e| CliError::new(exit::CONFIG, format!("--palw-drill-genesis-salt: {e}")))?;
     let params = if let Some(path) = &ctx.override_params_file {
-        if network.is_mainnet() {
+        if params.uses_genesis_contract() {
             if salt.is_some() || ctx.network != network.to_string() {
                 return Err(CliError::new(exit::NETWORK_MISMATCH, "Mainnet activation cannot use a drill or another network"));
             }

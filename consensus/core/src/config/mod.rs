@@ -353,9 +353,12 @@ impl ConfigBuilder {
     ///
     /// No shipped preset can reach the panic: `palw_credit` is `None` on all of them, and
     /// [`Params::validate_palw_v1`] returns `Ok` for `None`.
-    pub fn build(mut self) -> Config {
-        self.config.params = self.config.params.validated_runtime_params()
-            .unwrap_or_else(|e| panic!("{e}. Refusing to start rather than run half a ruleset."));
-        self.config
+    pub fn build(self) -> Config {
+        self.try_build().unwrap_or_else(|e| panic!("{e}. Refusing to start rather than run half a ruleset."))
+    }
+
+    pub fn try_build(mut self) -> Result<Config, String> {
+        self.config.params = self.config.params.validated_runtime_params()?;
+        Ok(self.config)
     }
 }

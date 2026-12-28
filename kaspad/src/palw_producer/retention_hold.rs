@@ -129,6 +129,29 @@ impl AttemptStorage {
     }
 }
 
+/// Panel writes use the same volume ledger as in-flight producer attempts.
+/// A rename can have committed before a later sync error. In either case
+/// keep the quoted prefix charged until the next complete storage scan.
+pub(crate) struct PanelWrite(AttemptStorage);
+
+impl Drop for PanelWrite {
+    fn drop(&mut self) {
+        if let Some(reservation) = &mut self.0.budget {
+            reservation.handoff_retained(reservation.bytes());
+        }
+    }
+}
+
+pub(crate) fn reserve_panel_write(path: &Path, bytes: u64) -> std::io::Result<PanelWrite> {
+    let dir = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    std::fs::create_dir_all(dir)?;
+    let storage = AttemptStorage::acquire(dir, bytes).map_err(std::io::Error::other)?;
+    if let Some(reservation) = &storage.budget {
+        reservation.check_fresh_allocation(dir).map_err(|e| std::io::Error::other(e.to_string()))?;
+    }
+    Ok(PanelWrite(storage))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

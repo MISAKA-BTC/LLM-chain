@@ -13,6 +13,14 @@ mod paid_room;
 mod service_filter_tests;
 mod work_packet;
 
+/// Applies only to local selection. The accepted-order fold authenticates
+/// the actual carrier independently, including on replay of remote blocks.
+fn defer_book_order(tx: &Transaction, annex: bool, exec_tx: bool) -> bool {
+    annex && !exec_tx
+        && tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
+        && tx.payload.starts_with(kaspa_consensus_core::palw_state_v2::moe3_order::batch::TAG)
+}
+
 /// Selection has ended. A local deferral must leave the mempool alone and
 /// preserve the exact fee order of every remaining transaction.
 fn defer_packet_rows(txs: &mut Vec<Transaction>, fees: &mut Vec<u64>, defer: impl Fn(&Transaction) -> bool) {
@@ -270,7 +278,7 @@ impl VirtualStateProcessor {
         // payload by `evm_template_fields`; ignored pre-activation.
         evm_template_data: kaspa_consensus_core::evm::EvmTemplateData,
     ) -> Result<BlockTemplate, RuleError> {
-        self.build_block_template_with_selector_provider(miner_data, build_mode, evm_template_data, None, move |_, _| tx_selector)
+        self.build_block_template_with_selector_provider(miner_data, build_mode, evm_template_data, None, move |_, _| Ok(tx_selector))
     }
 
     pub fn build_block_template_with_selector_factory(
@@ -281,7 +289,7 @@ impl VirtualStateProcessor {
         evm_template_data: kaspa_consensus_core::evm::EvmTemplateData,
     ) -> Result<BlockTemplate, RuleError> {
         self.build_block_template_with_selector_provider(miner_data, build_mode, evm_template_data, Some(tx_selector_factory), |latest_ready_epoch, native| {
-            tx_selector_factory.build_selector_with_native_carriage(latest_ready_epoch, native)
+            tx_selector_factory.try_build_selector_with_native_carriage(latest_ready_epoch, native)
         })
     }
 
@@ -492,7 +500,7 @@ impl VirtualStateProcessor {
         F: FnOnce(
             Option<u64>,
             Option<kaspa_consensus_core::palw_native_carrier_index_v22::NativeCarriageSnapshotV22>,
-        ) -> Box<dyn TemplateTransactionSelector>,
+        ) -> Result<Box<dyn TemplateTransactionSelector>, RuleError>,
     {
         //
         // TODO (relaxed): additional tests
@@ -500,6 +508,7 @@ impl VirtualStateProcessor {
 
         // Sample the local cut once. Never consult a producer clock on
         // the block acceptance path or grant an extra refill after expiry.
+        let exec_tx = selector_factory.is_some_and(|factory| factory.is_exec_tx_template());
         let exec_deadline = selector_factory.and_then(|factory| factory.realtime_exec_deadline());
         let check_budget = |drops: &[kaspa_consensus_core::block::AttestationTemplateDrop]| {
             if exec_deadline.is_some_and(|end| std::time::Instant::now() >= end) {
@@ -529,6 +538,7 @@ impl VirtualStateProcessor {
             // Keep the same candidate IDs for warm-up and review, even if
             // another winner arrives while the anchor is being restored.
             let rows = warmed_rows.insert(selector_factory.map(|factory| factory.funded_original_candidates()).unwrap_or_default());
+            check_budget(&[])?;
             match prepared.state.as_ref() {
                 Some((_, state)) => Some(self.gc2_warm_original_contexts_v1(state, parent, rows.iter().map(|tx| tx.as_ref()))
                     .map_err(RuleError::LocalNativeCapacityUnavailable)?),
@@ -678,8 +688,10 @@ impl VirtualStateProcessor {
         let latest_ready_epoch = self.latest_ready_epoch_for_template_snapshot(&virtual_state);
         let native = self.native_carriage_for_template_snapshot_v22(&virtual_state, &prepared);
         check_budget(&[])?;
-        let mut tx_selector = tx_selector_provider(latest_ready_epoch, native.clone());
+        let mut tx_selector = tx_selector_provider(latest_ready_epoch, native.clone())?;
+        check_budget(&[])?;
         let mut txs = tx_selector.select_transactions();
+        check_budget(&[])?;
         let mut calculated_fees = Vec::with_capacity(txs.len());
         // kaspa-pq DNS-finality (§6.5): per-reason drop counters for diagnostics.
         let mut shards_seen = 0usize;
@@ -755,10 +767,19 @@ impl VirtualStateProcessor {
         // freed for the refill and it stays in the pool for a later template. `None` below the fence.
         let mut market_budget = self.palw_template_market_budget(virtual_state.daa_score);
         let mut market_deferred = 0usize;
+        let mut awaiting_exec = 0usize;
         let mut market_deferred_ids: std::collections::HashSet<kaspa_consensus_core::tx::TransactionId> =
             std::collections::HashSet::new();
         let active_book = self.native_redemption_params_v33.palw_market_book_at(virtual_state.daa_score);
+        let market_annex = self.native_redemption_params_v33.isolated_gc2_profile_at(virtual_state.daa_score)
+            .is_some_and(|profile| profile.exec_annex_at(virtual_state.daa_score));
         let mut market_room_for = |tx: &Transaction| -> bool {
+            // Initial and refill selections defer before charging either
+            // provisional orders or payouts. Keep the transaction in the pool.
+            if defer_book_order(tx, market_annex, exec_tx) {
+                awaiting_exec += 1;
+                return false;
+            }
             let mut reserve_payout = || {
                 let Some(budget) = market_budget.as_mut() else { return true };
                 let paid = self.palw_current_protocol_active_at(virtual_state.daa_score)
@@ -930,7 +951,9 @@ impl VirtualStateProcessor {
             tokenizer_budget.as_mut().is_none_or(|meter| meter.charge_v1(tx).is_ok())
                 && plain_output_budget.as_mut().is_none_or(|meter| meter.charge_v2(tx).is_ok())
         };
+        check_budget(&[])?;
         let mut results = self.validate_block_template_transactions_in_parallel(&txs, &virtual_state, &virtual_utxo_view);
+        check_budget(&[])?;
         let book_supplier_reply = |txs: &[Transaction], results: &[TxResult<u64>]| {
             prepared.state.as_ref().filter(|_| marker_gate).and_then(|(_, state)| {
                 let valid = txs.iter().zip(results).filter_map(|(tx, result)| result.is_ok().then_some(tx));
@@ -1000,6 +1023,7 @@ impl VirtualStateProcessor {
                 && let Some(factory) = selector_factory
             {
                 let candidates = warmed_rows.unwrap_or_else(|| factory.funded_original_candidates());
+                check_budget(&[])?;
                 let candidates: Vec<_> = candidates
                     .iter()
                     .filter(|tx| primary.is_none_or(|original| {
@@ -1013,7 +1037,9 @@ impl VirtualStateProcessor {
                     && primary.is_none_or(|tx| packet.contains(tx))
                     && let Some(mut supplied) = factory.build_selector_with_funded_original(latest_ready_epoch, native.as_ref(), &packet)
                 {
+                    check_budget(&[])?;
                     let supplied_txs = supplied.select_transactions();
+                    check_budget(&[])?;
                     let supplied_results = self.validate_block_template_transactions_in_parallel(&supplied_txs, &virtual_state, &virtual_utxo_view);
                     let valid: Vec<_> = supplied_txs.iter().zip(&supplied_results).filter_map(|(tx, result)| result.is_ok().then_some(tx)).collect();
                     let primary = valid.iter().copied().find(|tx| primary_tx(tx));
@@ -1027,6 +1053,8 @@ impl VirtualStateProcessor {
                         original_packet = Some(packet);
                     }
                 }
+                // The optional selector can also be absent on a timed-out pool read.
+                check_budget(&[])?;
             }
         }
 
@@ -1069,6 +1097,7 @@ impl VirtualStateProcessor {
                 && let Some(factory) = selector_factory
             {
                 let candidates = factory.paid_exec_candidates();
+                check_budget(&[])?;
                 let mut candidates: Vec<_> = candidates.iter().filter(|tx| primary.is_none_or(|close| {
                     exec_packet_policy::exec_template_role(tx) != Some(ExecTemplateRole::Close) || tx.id() == close.id()
                 })).map(|tx| tx.as_ref().clone()).collect();
@@ -1085,7 +1114,9 @@ impl VirtualStateProcessor {
                     && primary.is_none_or(|tx| packet.contains(tx))
                     && let Some(mut supplied) = factory.build_selector_with_paid_exec(latest_ready_epoch, native.as_ref(), &packet)
                 {
+                    check_budget(&[])?;
                     let supplied_txs = supplied.select_transactions();
+                    check_budget(&[])?;
                     let supplied_results = self.validate_block_template_transactions_in_parallel(&supplied_txs, &virtual_state, &virtual_utxo_view);
                     let valid: Vec<_> = supplied_txs.iter().zip(&supplied_results).filter_map(|(tx, result)| result.is_ok().then_some(tx)).collect();
                     let primary = valid.iter().copied().find(|tx| primary_tx(tx));
@@ -1100,6 +1131,8 @@ impl VirtualStateProcessor {
                         exec_packet = Some(packet);
                     }
                 }
+                // The optional selector can also be absent on a timed-out pool read.
+                check_budget(&[])?;
             }
         }
         // Keep existing native service, Original, EXEC, Court and in-flight
@@ -1172,6 +1205,7 @@ impl VirtualStateProcessor {
         };
         check_budget(&dropped_attestation_shards)?;
         let initial_holds = deferred_limits(&txs);
+        check_budget(&dropped_attestation_shards)?;
         for (tx, res) in txs.iter().zip(results) {
             match res {
                 Err(e) => {
@@ -1250,8 +1284,10 @@ impl VirtualStateProcessor {
             check_budget(&dropped_attestation_shards)?;
             has_rejections = false;
             let next_batch = tx_selector.select_transactions(); // Note that once next_batch is empty the loop will exit
+            check_budget(&dropped_attestation_shards)?;
             let next_batch_results =
                 self.validate_block_template_transactions_in_parallel(&next_batch, &virtual_state, &virtual_utxo_view);
+            check_budget(&dropped_attestation_shards)?;
             let defer_court_refill = court_off_turn(&txs, &next_batch);
             if booked_reply.is_none() && original_packet.is_none() && exec_packet.is_none() && marker_gate && !primary_kept && !role_selection.has_exclusive() {
                 booked_reply = prepared.state.as_ref().and_then(|(_, state)| {
@@ -1263,6 +1299,7 @@ impl VirtualStateProcessor {
                 });
             }
             let refill_holds = deferred_limits(&next_batch);
+            check_budget(&dropped_attestation_shards)?;
             for (tx, res) in next_batch.into_iter().zip(next_batch_results) {
                 match res {
                     Err(e) => {
@@ -1403,7 +1440,7 @@ impl VirtualStateProcessor {
         // EXEC_TX adaptation always discards the EVM payload. Do not load
         // and sort the bridge index for that local unsigned candidate. A
         // caller supplying any actual EVM inputs keeps the ordinary path.
-        let evm_template_data = if exec_deadline.is_some()
+        let evm_template_data = if (exec_tx || exec_deadline.is_some())
             && evm_template_data == kaspa_consensus_core::evm::EvmTemplateData::default()
         {
             evm_template_data
@@ -1504,11 +1541,12 @@ impl VirtualStateProcessor {
             }
         }
 
-        if market_deferred > 0 {
-            debug!(
-                "[palw-market] {market_deferred} market carrier(s) deferred from this template: the payout queue has no room left \
-                 for their moves or refunds after the ones it already carries (P-B1)"
-            );
+        if awaiting_exec > 0 {
+            debug!("[palw-market] {awaiting_exec} book order(s) deferred for EXEC_TX");
+        }
+        let capacity_deferred = market_deferred - awaiting_exec;
+        if capacity_deferred > 0 {
+            debug!("[palw-market] {capacity_deferred} market carrier(s) deferred by provisional or payout capacity");
         }
         // kaspa-pq DNS-finality (§6.5): emit the attestation-template diagnostics once
         // per build when any shard was seen (kept or dropped). Inert (no log) on a chain

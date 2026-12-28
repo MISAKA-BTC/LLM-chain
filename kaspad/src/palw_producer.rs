@@ -47,11 +47,13 @@ pub(crate) mod generation;
 pub(crate) mod local_publish;
 #[path = "palw_producer/source_request.rs"]
 mod source_request;
+pub(crate) use source_request::resident_queue_ready;
 #[path = "palw_producer/projection_retry.rs"]
 mod projection_retry;
 mod retention_hold;
 mod retention_quote;
 use retention_hold::AttemptStorage;
+pub(crate) use retention_hold::reserve_panel_write;
 
 use std::sync::Arc;
 
@@ -284,6 +286,9 @@ pub(crate) fn palw_drill_sparse_lie_leaf_v1(material: &[u8], seed: u64) -> Optio
 
 #[derive(Clone, Debug)]
 pub struct PalwProducerConfig {
+    /// Startup found no fee lineage. This instance has no authority to
+    /// promote itself to a registered bond or work on a paid contract.
+    pub base_recovery_only: bool,
     /// Path to the 32-byte hex ML-DSA-87 seed whose verification key the genesis bond registered.
     pub key_path: String,
     /// `<txid>:<index>` of the bond output — the same one the genesis card names.
@@ -1042,8 +1047,26 @@ impl ProducerWorkAuthority {
             let recovery = facts.is_base_class
                 && facts.bond.is_none()
                 && self.scope.bond == kaspa_consensus_core::config::params::palw_base_coinbase_recovery_bond_outpoint_v1();
-            if !recovery {
+            if recovery {
+                // Neither a missing *local* bond nor an empty wallet lock set
+                // proves that the selected registry is empty. Read every status
+                // (including retiring rows) at exactly the template parent.
+                if selected != (self.parent, self.daa) || self.funded_parent.is_some() {
+                    return Err("BASE recovery parent changed or carries funded work".into());
+                }
+                let mut due = false;
+                api.palw_tb1_read_schedule_state(self.parent, self.parent, &mut |state| {
+                    due = state.bonds_iter().next().is_none() && state.floor_state_v1().admits_floor_at(self.daa);
+                    Ok(())
+                }).map_err(|e| format!("BASE recovery registry unavailable: {e}"))?;
+                if !due {
+                    return Err("BASE recovery requires an empty live registry and idle floor".into());
+                }
+            } else {
                 facts.check_producer_bond_v3(local_pubkey, self.rcore_plus.is_some_and(|f| f.is_active(selected.1)))?;
+                if self.scope.bond == kaspa_consensus_core::config::params::palw_base_coinbase_recovery_bond_outpoint_v1() {
+                    return Err("the recovery placeholder is not a signing bond".into());
+                }
             }
             if api.is_consensus_in_transitional_ibd_state() {
                 return Err("producer consensus is transitioning".into());
@@ -1128,6 +1151,25 @@ pub(crate) fn palw_base_coinbase_recovery_draws_v1(bond_label: &str, facts: &Pal
         }
     }
     draw
+}
+
+// Match the existing BASE recovery envelope. This identity is derived
+// from the actual signer, never from the unregistered outpoint. Registered
+// attempts must keep the operator of record even when the keys differ.
+fn attempt_operator(
+    facts: &PalwProducerFactsV2,
+    bond: TransactionOutpoint,
+    genesis_bond_free: bool,
+    key: &[u8],
+) -> Result<Hash64, String> {
+    let placeholder = kaspa_consensus_core::config::params::palw_base_coinbase_recovery_bond_outpoint_v1();
+    match &facts.bond {
+        Some(row) if bond != placeholder => Ok(row.operator_id),
+        None if bond == placeholder && genesis_bond_free && facts.is_base_class && !key.is_empty() => {
+            Ok(kaspa_consensus_core::palw_state_v2::palw_operator_id_v2(key))
+        }
+        _ => Err("attempt requires a registered bond or an unseated BASE recovery".into()),
+    }
 }
 
 /// **RFC-0041:** leave the recovery placeholder once this key's ordinary bond is Active.
@@ -1677,10 +1719,12 @@ impl PalwProducerService {
         let mut redemption_sync: Option<std::thread::JoinHandle<std::io::Result<misaka_palw_remote::transport::RedemptionSyncV1>>> =
             None;
         let mut next_redemption_sync = std::time::Instant::now();
+        let mut resident_wait = None;
         loop {
             if !self.tick(std::time::Duration::from_millis(200)).await {
                 break;
             }
+            drop(resident_wait.take());
             // The retention prune is not this loop's any more: `palw_retention::PalwRetentionJanitor`
             // runs it on every node, producing or not, once a minute (it ran here, where a node that
             // did not produce never pruned, and where it ran every 300 draws rather than every minute).
@@ -1747,10 +1791,13 @@ impl PalwProducerService {
             // `--palw-register-bond` lands an ordinary Active bond for this key. From that block
             // the placeholder would be a missing bond on a non-empty registry, and the chain
             // disqualifies it. Production continues on the registered outpoint.
-            if let Some(adopted) = palw_adopt_ordinary_bond_v1(
-                bond,
-                session.palw_bond_of_pubkey_v2(&self.verification_key()).map(|(key, status)| (key.0, status)),
-            ) {
+            let registered = session.palw_bond_of_pubkey_v2(&self.verification_key()).map(|(key, status)| (key.0, status));
+            if self.config.base_recovery_only && registered.is_some() {
+                info!("[{PALW_PRODUCER}] ordinary bond observed; BASE recovery cannot promote itself to funded duties");
+                self.flow_context.update_palw_runtime(|r| r.set_producer("disabled", "bond registered; restart with funded duties"));
+                return;
+            }
+            if let Some(adopted) = palw_adopt_ordinary_bond_v1(bond, registered) {
                 info!(
                     "[{PALW_PRODUCER}] ordinary bond {}:{} is active. Recovery mining stops; PALW uses this bond.",
                     adopted.transaction_id, adopted.index
@@ -1841,7 +1888,8 @@ impl PalwProducerService {
             // only inside its use window, so the hold did not delay a free-prompt executor's pay, it
             // forfeited it. The bond that fills its ceiling is exactly the one committing
             // free-prompt claims.
-            if facts.ready_to_spend_receipts(&self.verification_key()).is_ok()
+            if bond != kaspa_consensus_core::config::params::palw_base_coinbase_recovery_bond_outpoint_v1()
+                && !self.config.base_recovery_only && facts.ready_to_spend_receipts(&self.verification_key()).is_ok()
                 && !self.retry_pending_receipt(&session, &mut receipt_retry, network_domain, bond).await
             {
                 match self.produce_receipt(&session, network_domain, bond, miner_data.clone(), &mut receipt_retry).await {
@@ -2200,6 +2248,7 @@ impl PalwProducerService {
                 let source = match request {
                     Some(Ok(Some(source))) => source,
                     Some(Ok(None)) => {
+                        resident_wait = Some(source_request::Waiting::advertise(self.config.genesis_hash, parent, facts.daa_score));
                         self.flow_context.update_palw_runtime(|r| r.set_producer("holding", "waiting for selected MOE3 source request"));
                         continue;
                     }
@@ -2209,6 +2258,10 @@ impl PalwProducerService {
                     }
                 };
                 required_source = Some(source_request::Required::Normal(source));
+            } else if facts.is_base_class && required_source.is_none() && self.config.riders == 0
+                && std::env::var_os("MISAKA_MOE3_SOURCE_REQUEST").is_some_and(|path| std::path::Path::new(&path).is_dir())
+            {
+                resident_wait = Some(source_request::Waiting::advertise(self.config.genesis_hash, facts.chain_point, facts.daa_score));
             }
             // Cleared so the next hold, whatever it is, prints immediately rather than being
             // suppressed as a repeat of one the node has since recovered from.
@@ -2358,6 +2411,18 @@ impl PalwProducerService {
                 }
                 // Stopping is not a failure: the next tick ends the loop.
                 Err(err) if self.exiting() => info!("[{PALW_PRODUCER}] {err}"),
+                Err(err) if self.config.base_recovery_only => {
+                    // The initial header window can last 30 minutes. Do not
+                    // spin on an unavailable registry or log every 200 ms.
+                    self.flow_context.update_palw_runtime(|r| r.set_producer("holding", &err));
+                    if last_hold_at.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(60)) {
+                        info!("[{PALW_PRODUCER}] BASE recovery holding: {err}");
+                        last_hold_at = Some(std::time::Instant::now());
+                    }
+                    if !self.tick(std::time::Duration::from_secs(5)).await {
+                        break;
+                    }
+                }
                 Err(err) => warn!("[{PALW_PRODUCER}] {err}"),
             }
         }
@@ -2881,7 +2946,19 @@ impl PalwProducerService {
         projection: &mut projection_retry::ProjectionRetryV1,
     ) -> Result<Option<(kaspa_consensus_core::BlockHash, Hash64)>, String> {
         let params = &self.consensus_config.params;
-        let public_path = if rider.is_none()
+        let recovery = bond == kaspa_consensus_core::config::params::palw_base_coinbase_recovery_bond_outpoint_v1();
+        if self.config.base_recovery_only && !recovery {
+            return Err("BASE recovery cannot promote itself to funded work".into());
+        }
+        if recovery && (required_source.is_some() || rider.is_some() || self.config.riders != 0) {
+            return Err("BASE recovery cannot carry reward requests or riders".into());
+        }
+        let genesis_bond_free = recovery && matches!(&params.palw_consensus_mode,
+            kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle)
+                if kaspa_consensus_core::config::params::palw_genesis_objects_have_no_bond_v1(&bundle.genesis_objects));
+        let executor_key = self.verification_key();
+        let operator_id = attempt_operator(facts, bond, genesis_bond_free, &executor_key)?;
+        let public_path = if !recovery && rider.is_none()
             && kaspa_consensus_core::palw_state_v2::moe3_award::public_source_active(params, session.get_virtual_daa_score())
         {
             std::env::var_os("MISAKA_MOE3_SOURCE_REQUEST").or_else(|| {
@@ -2895,7 +2972,7 @@ impl PalwProducerService {
         let source = read_public()?;
         source_request::require_matching(required_source.map(source_request::Required::source), source)?;
         #[cfg(feature = "private-integration-config")]
-        let source = if public_path.is_none() && self.consensus_config.params.private_paid_qf1() && rider.is_none() {
+        let source = if !recovery && public_path.is_none() && self.consensus_config.params.private_paid_qf1() && rider.is_none() {
             private_source::requested(self.config.genesis_hash, facts.chain_point)?
         } else { source };
         // A request is not a draw, and a submission is not a selected award.
@@ -2941,7 +3018,7 @@ impl PalwProducerService {
         // The shared template may also be adapted for EXEC or a heartbeat.
         // Attach only on our private, unsigned, non-award copy. Projection
         // retry must bind the final marker, including after a reorg.
-        let fresh = if source.is_none() && rider.is_none() && fresh.miner_data.extra_data.is_empty()
+        let fresh = if !recovery && source.is_none() && rider.is_none() && fresh.miner_data.extra_data.is_empty()
             && params.palw_active_exec_schedule_at(fresh.block.header.daa_score).is_some()
         {
             session.clone().spawn_blocking(move |native| {
@@ -2979,7 +3056,7 @@ impl PalwProducerService {
             observe_source("funding_checked", None, None, None);
         }
         #[cfg(feature = "private-integration-config")]
-        let award_export = if self.consensus_config.params.private_paid_qf1() && rider.is_none() {
+        let award_export = if !recovery && self.consensus_config.params.private_paid_qf1() && rider.is_none() {
             private_source::award_export(facts.chain_point, &template.block.transactions)?
         } else {
             None
@@ -2987,6 +3064,11 @@ impl PalwProducerService {
         // Even isSynced=true can describe a stranded local branch. The
         // existing PartitionWatch participation gate supplies the peer evidence;
         // a single heavy refused candidate is never a new stopping condition.
+        if recovery && !kaspa_consensus_core::config::params::palw_base_coinbase_recovery_wait_elapsed_v1(
+            params.genesis.timestamp, template.block.header.timestamp,
+        ) {
+            return Err("BASE recovery is waiting for the initial header timestamp window".into());
+        }
         let funded_parent = required_source.and_then(|pin| pin.private_parent(facts.chain_point));
         let context_epoch = self.checked_producer_context_v1(session, facts, &template, None, funded_parent).await?;
         // DRILL (`--palw-drill-real-submit-delay-s`): the clock a REAL attempt's delay is counted from.
@@ -3474,14 +3556,14 @@ impl PalwProducerService {
             timestamp,
             nonce,
             bond,
-            self.verification_key(),
+            executor_key,
             &kaspa_consensus_core::palw_attempt_v2::PalwAttemptChainFactsV1 {
                 class_id: facts.class_id,
                 artifact_root: facts.artifact_root,
                 pwu: facts.pwu,
                 min_trace_retention_daa: facts.min_trace_retention_daa,
                 witness_chunks: facts.witness_chunks,
-                operator_id: facts.bond.as_ref().ok_or("the bond vanished between the pre-flight and the build")?.operator_id,
+                operator_id,
             },
             &kaspa_consensus_core::palw_attempt_v2::PalwAttemptExecutionV1 {
                 trace_root: run.trace_root,
@@ -3601,11 +3683,11 @@ impl PalwProducerService {
         // (a class win) against what the forward cost (every draw, its time, its storage reads).
         self.config.telemetry.producer_draw(facts.class_id, class_won, search.is_some(), draw_millis, storage_read_mib.unwrap_or(0));
         if let Some((nonce, won)) = search {
-            // Only a local floor winner needs the short publication turn. Keep
-            // model work, external award handoff and the draw outside the lock.
+            // Preserve the isolated floor's pre-signature exclusion and
+            // exact-parent contract. Its external handoff never submits here.
             #[cfg(feature = "private-integration-config")]
             let local_turn = if let Some(gate) = &self.local_publish
-                && (facts.is_base_class || self.consensus_config.params.palw_tx_profile_at(facts.daa_score).is_some())
+                && (facts.is_base_class || gate.coordinates_at(params, facts.daa_score))
                 && award_export.is_none()
             {
                 let current = local_template_current(session, facts.chain_point, template.block.header.direct_parents());
@@ -3629,6 +3711,14 @@ impl PalwProducerService {
             require_fresh_routing_v2()?;
             if public_path.is_some() && (read_public()? != source || (source.is_some() && session.async_get_sink().await != facts.chain_point)) {
                 return Err("MOE3 source request changed before signing".into());
+            }
+            // Recovery has no registered operator. The exact parent whose
+            // registry was checked before inference must still be selected.
+            if recovery && !session.with_consensus_api_v1(|api| {
+                authority.matches_selected(api, (authority.parent, authority.daa))
+                    && self.consensus_manager.is_current_consensus_v1(api)
+            }) {
+                return Err("BASE recovery selected view changed before signing".into());
             }
             // Both under target. Sign the attempt id ONCE and publish.
             let kp = self.keypair.as_ref().ok_or("no signing key")?;
@@ -3787,6 +3877,18 @@ impl PalwProducerService {
                 }).inspect_err(|_| retention_failure())?;
             }
             drop(storage);
+            // Take the shared PALW/EXEC publication turn only after model
+            // work, custody, retention and any drill wait. Check the import,
+            // carrier and live authority after the preceding submit returns.
+            #[cfg(not(feature = "private-integration-config"))]
+            let local_turn = if let Some(gate) = &self.local_publish
+                && gate.coordinates_at(params, facts.daa_score)
+            {
+                Some(palw_until_exit_v1(&self.shutdown.listener, gate.ordinary()).await
+                    .ok_or_else(|| format!("{PALW_PRODUCER_EXITING}: waiting for shared publication"))?)
+            } else {
+                None
+            };
             self.checked_producer_publish_v1(session, context_epoch).await?;
             if self.consensus_config.params.palw_winner_schedule_policy().is_some_and(|p| block.header.daa_score >= p.activation_daa) {
                 session.async_palw_preflight_common_carrier(facts.chain_point,&block).await.map_err(|e| format!("native attempt preflight: {e}"))?;
@@ -3846,7 +3948,6 @@ impl PalwProducerService {
                 .await
                 .ok_or_else(|| format!("{PALW_PRODUCER_EXITING}: block {hash} was not submitted"))?
                 .map_err(|e| format!("the chain refused a block this node produced: {e}"))?;
-            #[cfg(feature = "private-integration-config")]
             drop(local_turn);
             observe_source("submitted", Some(nonce_bucket), Some(hash), Some(pre_pow));
             // DRILL (`--palw-drill-answer-only`): the answer envelope, never the capture.
@@ -4955,6 +5056,23 @@ mod p6_tests {
     }
 
     #[test]
+    fn only_unseated_base_derives_the_recovery_operator_from_the_signer() {
+        use kaspa_consensus_core::config::params::palw_base_coinbase_recovery_bond_outpoint_v1;
+        let placeholder = palw_base_coinbase_recovery_bond_outpoint_v1();
+        let mut view = facts(&state(AMPLE, 0, false), &params(1, false), 1);
+        let registered = view.bond.take().unwrap();
+        let operator = super::attempt_operator(&view, placeholder, true, &KEY).unwrap();
+        assert_eq!(operator, kaspa_consensus_core::palw_state_v2::palw_operator_id_v2(&KEY));
+        assert!(super::attempt_operator(&view, placeholder, false, &KEY).is_err());
+        assert!(super::attempt_operator(&view, outpoint(1), true, &KEY).is_err());
+        view.is_base_class = false;
+        assert!(super::attempt_operator(&view, placeholder, true, &KEY).is_err());
+        view.bond = Some(registered.clone());
+        assert_eq!(super::attempt_operator(&view, outpoint(1), false, &KEY).unwrap(), registered.operator_id);
+        assert!(super::attempt_operator(&view, placeholder, true, &KEY).is_err());
+    }
+
+    #[test]
     fn recovery_adopts_an_active_ordinary_bond_and_not_a_retiring_one() {
         use kaspa_consensus_core::config::params::palw_base_coinbase_recovery_bond_outpoint_v1;
         use kaspa_consensus_core::palw_state_v2::PalwBondStatusV2;
@@ -5521,8 +5639,13 @@ mod p6_tests {
         use kaspa_consensus_core::{
             errors::pruning::PruningImportResult, palw_producer_v2::PalwProducerClassHoldV1, pruning::PruningImportSessionStateV1,
         };
-        struct Selected(PalwProducerFactsV2);
+        struct Selected(PalwProducerFactsV2, Option<PalwChainStateV2>);
         impl super::ConsensusApi for Selected {
+            fn palw_tb1_read_schedule_state(&self, tip: Hash64, block: Hash64,
+                read: &mut dyn FnMut(&PalwChainStateV2) -> std::io::Result<()>) -> std::io::Result<()> {
+                assert_eq!((tip, block), (self.0.chain_point, self.0.chain_point));
+                read(self.1.as_ref().ok_or(std::io::ErrorKind::NotFound)?)
+            }
             fn palw_producer_facts_v2(&self, _: Hash64, _: Option<TransactionOutpoint>) -> Option<PalwProducerFactsV2> {
                 Some(self.0.clone())
             }
@@ -5543,7 +5666,7 @@ mod p6_tests {
                 Ok(true)
             }
         }
-        let mut live = Selected(facts(&state(AMPLE, 0, false), &params(1, false), 1));
+        let mut live = Selected(facts(&state(AMPLE, 0, false), &params(1, false), 1), None);
         let authority = super::ProducerWorkAuthority {
             scope: super::ProducerInferenceScope { genesis: h64(0), class: live.0.class_id, bond: outpoint(1), import_epoch: 7 },
             rcore_plus: None,
@@ -5586,11 +5709,17 @@ mod p6_tests {
             };
             live.0.bond = None;
             assert_eq!(check(ordinary, &live).unwrap_err(), PALW_NOT_READY_BOND_UNKNOWN_V2);
+            live.1 = None;
+            assert!(check(recovery, &live).is_err());
+            live.1 = Some(state(AMPLE, 0, false));
+            assert!(check(recovery, &live).is_err());
+            live.1 = Some(PalwChainStateV2::genesis());
             check(recovery, &live).unwrap();
             live.0.class_hold = Some(PalwProducerClassHoldV1::MiningAuthorityNotEnrolled);
             assert!(check(recovery, &live).is_err());
             live.0.class_hold = None;
             live.0.bond = Some(base_bond.clone());
+            assert!(check(recovery, &live).is_err());
             live.0.bond.as_mut().unwrap().registered_pubkey = KEY_2.to_vec();
             for worker in [ordinary, recovery] {
                 assert_eq!(check(worker, &live).unwrap_err(), PALW_NOT_READY_KEY_MISMATCH_V2);

@@ -24,9 +24,9 @@ pub fn main() {
 
     let args = parse_args();
     if let Some(directory) = &args.palw_tb1_enroll_dir {
-        let mut config = kaspa_consensus_core::config::Config::new(args.network().into());
-        args.apply_to_config(&mut config);
-        if let Err(error) = kaspad_lib::enroll_tb1_holder(&config.params, directory.as_ref()) {
+        if let Err(error) = kaspad_lib::daemon::enrollment_params(&args).and_then(|params| {
+            kaspad_lib::enroll_tb1_holder(&params, directory.as_ref()).map_err(|e| e.to_string())
+        }) {
             eprintln!("TB1 enrollment failed: {error}");
             std::process::exit(1);
         }

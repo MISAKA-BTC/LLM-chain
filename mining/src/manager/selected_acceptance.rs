@@ -19,16 +19,25 @@ type Publication = (u64, BlockHash);
 // spender index even if this node never admitted the selected parent.
 type Accepted = (TransactionId, usize);
 
+// A changed pool dependency invalidates this order's validation only.
+// A lost publication or an expired slot still stops the whole page.
+pub(super) struct Readmission {
+    pub(super) deadline: Option<std::time::Instant>,
+    pub(super) parents_changed: bool,
+}
+
 // The outer loop checks the full (generation, sink) publication before
 // and after revalidation. A generation identifies one immutable publication.
 // Recheck it on both sides of contextual validation and immediately after
 // acquiring the pool writer. Never read the ledger under that lock.
-fn retry_guard(generation: u64) -> LocalTransactionSubmissionGuard {
+fn retry_guard(generation: u64, deadline: Option<std::time::Instant>) -> LocalTransactionSubmissionGuard {
     let current = move |api: &dyn ConsensusApi| {
-        if api.palw_producer_read_generation_v1() == Some(generation) {
+        if api.palw_producer_read_generation_v1() == Some(generation)
+            && deadline.is_none_or(|end| std::time::Instant::now() < end)
+        {
             Ok(())
         } else {
-            Err("selected publication changed during market readmission".to_string())
+            Err("selected publication changed or market readmission expired".to_string())
         }
     };
     Box::new(move |api| {
@@ -430,7 +439,35 @@ impl Receipt {
     }
 }
 
+enum Refresh {
+    Selected(Vec<Arc<Transaction>>),
+    Legacy(u64),
+}
+
 impl MiningManager {
+    // The checked tip can require historical reads. Only compare its
+    // immutable process-local generation after taking the pool writer.
+    // A return to the same tip is not sufficient to reuse a staged receipt.
+    fn receipt_writer(
+        &self,
+        consensus: &dyn ConsensusApi,
+        generation: u64,
+        deadline: Option<std::time::Instant>,
+    ) -> io::Result<parking_lot::RwLockWriteGuard<'_, Mempool>> {
+        let pool = match deadline {
+            Some(end) => self.mempool.try_write_until(end).ok_or(ErrorKind::TimedOut)?,
+            None => self.mempool.write(),
+        };
+        let current = consensus.palw_producer_read_generation_v1();
+        if deadline.is_some_and(|end| std::time::Instant::now() >= end) {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        if current != Some(generation) {
+            return Err(ErrorKind::WouldBlock.into());
+        }
+        Ok(pool)
+    }
+
     #[cfg(test)]
     fn reconcile_selected(
         &self,
@@ -440,7 +477,7 @@ impl MiningManager {
         limit: usize,
         read: impl FnMut(BlockHash) -> io::Result<Option<Link>>,
     ) -> io::Result<Vec<Arc<Transaction>>> {
-        self.reconcile_selected_until(consensus, cursor, observed, limit, || Ok(()), read)
+        self.reconcile_selected_until(consensus, cursor, observed, limit, None, || Ok(()), read)
     }
 
     // The realtime caller owns the deadline. No cut is allowed from the
@@ -452,6 +489,7 @@ impl MiningManager {
         cursor: &mut Cursor,
         observed: Publication,
         limit: usize,
+        deadline: Option<std::time::Instant>,
         check: impl Fn() -> io::Result<()>,
         mut read: impl FnMut(BlockHash) -> io::Result<Option<Link>>,
     ) -> io::Result<Vec<Arc<Transaction>>> {
@@ -471,21 +509,14 @@ impl MiningManager {
             Ok(())
         };
         let mut relay = Vec::new();
-        let detach = |cursor: &mut Cursor, replacing: &[Accepted]| -> io::Result<()> {
-            if cursor.chain.len() > keep {
-                let result = cursor.detach_to(&mut self.mempool.write(), keep, replacing, self.config.mempool_size_limit);
-                if result.is_err() {
-                    self.publish_template_change();
-                }
-                result?;
-            }
-            Ok(())
-        };
         if path.is_empty() && keep < cursor.chain.len() {
             unchanged()?;
             check()?;
-            detach(cursor, &[])?;
+            let mut pool = self.receipt_writer(consensus, observed.0, deadline)?;
+            let result = cursor.detach_to(&mut pool, keep, &[], self.config.mempool_size_limit);
+            drop(pool);
             self.publish_template_change();
+            result?;
         }
         for (index, link) in path.into_iter().enumerate() {
             check()?;
@@ -507,10 +538,30 @@ impl MiningManager {
             if ids.windows(2).any(|pair| pair[0].0 == pair[1].0) {
                 return Err(ErrorKind::InvalidData.into());
             }
+            // On a straight extension the retry list is already final.
+            // Only a fork can add withdrawals to it under the writer.
+            let withdrawing = index == 0 && keep < cursor.chain.len();
+            let stage = |cursor: &Cursor| {
+                let conflicts = pending_conflicts(&cursor.retry, &ids, &receipt.transactions);
+                let promoted_roots = if conflicts.is_empty() {
+                    Vec::new()
+                } else {
+                    cursor.retry.iter().filter(|row| conflicts.contains(&row.tx.id())).map(|row| row.tx.clone()).collect()
+                };
+                (conflicts, promoted_roots)
+            };
+            let staged = (!withdrawing).then(|| stage(cursor));
+            check()?;
             unchanged()?;
             check()?;
+            if index == 0 { self.block_template_cache.clear(); }
+            let mut pool = self.receipt_writer(consensus, observed.0, deadline)?;
             if index == 0 {
-                detach(cursor, &ids)?;
+                if withdrawing && let Err(e) = cursor.detach_to(&mut pool, keep, &ids, self.config.mempool_size_limit) {
+                    drop(pool);
+                    self.publish_template_change();
+                    return Err(e);
+                }
                 if let Some((old, tip)) = gap {
                     warn!(
                         "GC2 mempool history incomplete between {old} and {tip}: no common point in {limit} parent reads; resuming at verified head only"
@@ -521,14 +572,8 @@ impl MiningManager {
                         order.uncertain = true;
                     }
                 }
-                self.block_template_cache.clear();
             }
-            let conflicts = pending_conflicts(&cursor.retry, &ids, &receipt.transactions);
-            let promoted_roots = if conflicts.is_empty() {
-                Vec::new()
-            } else {
-                cursor.retry.iter().filter(|row| conflicts.contains(&row.tx.id())).map(|row| row.tx.clone()).collect()
-            };
+            let (conflicts, promoted_roots) = staged.unwrap_or_else(|| stage(cursor));
             let mut edge = Edge {
                 promoted_roots,
                 block: link.block,
@@ -538,7 +583,7 @@ impl MiningManager {
                 _ids_lease: ids_lease,
                 orders: Vec::new(),
             };
-            let result = self.apply_accepted_transactions(consensus, link.daa, &receipt.transactions, Some(&mut edge));
+            let result = self.apply_accepted_transactions(consensus, link.daa, &receipt.transactions, Some(&mut edge), pool);
             edge.attach_retries(cursor, &conflicts);
             cursor.bytes = cursor.bytes.saturating_add(edge.bytes);
             cursor.chain.push_back(edge);
@@ -628,18 +673,28 @@ impl MiningManager {
                 }
             }
             check()?;
+            let mut retry = Readmission { deadline, parents_changed: false };
             let result = self.validate_and_insert_mutable_transaction_guarded(
                 consensus,
                 MutableTransaction::from_tx((*order.tx).clone()),
                 order.priority,
                 Orphan::Forbidden,
                 RbfPolicy::Forbidden,
-                Some(guard.get_or_init(|| retry_guard(observed.0))),
+                Some(guard.get_or_init(|| retry_guard(observed.0, deadline))),
+                Some(&mut retry),
             );
             unchanged()?;
+            if retry.parents_changed {
+                // Keep the signed row and its original charge. Retry at most
+                // once per page without preventing unrelated readmissions.
+                check()?;
+                cursor.retry.rotate_left(1);
+                continue;
+            }
             // A transiently unreadable pin is not a terminal rejection,
             // even if the publication is readable again after unlocking.
             if matches!(&result, Err(MiningManagerError::LocalSubmissionWithheld(_))) {
+                check()?;
                 return Err(ErrorKind::WouldBlock.into());
             }
             cursor.retry.pop_front();
@@ -663,7 +718,11 @@ impl MiningManager {
             // applied here. An intermediate promotion may have been mined,
             // evicted or replaced again before the final relay.
             {
-                let pool = self.mempool.read();
+                check()?;
+                let pool = match deadline {
+                    Some(end) => self.mempool.try_read_until(end).ok_or(ErrorKind::TimedOut)?,
+                    None => self.mempool.read(),
+                };
                 let mut seen = HashSet::new();
                 relay.retain(|tx| pool.still_pooled(tx) && seen.insert(tx.id()));
             }
@@ -690,13 +749,40 @@ impl MiningManager {
         let _ = self.refresh_selected(consensus, &mut cursor, **profile, deadline);
     }
 
+    // A rollback through activation is itself a branch change. A legacy
+    // body can be handled only while the pre-annex publication is current.
+    fn suspend_selected(
+        &self,
+        consensus: &dyn ConsensusApi,
+        cursor: &mut Cursor,
+        before: Option<u64>,
+        deadline: Option<std::time::Instant>,
+    ) -> Refresh {
+        let pending = || Refresh::Selected(vec![]);
+        let Some(generation) = before else { return pending() };
+        if consensus.palw_producer_read_generation_v1() != before { return pending(); }
+        if cursor.tip().is_some() {
+            let Ok(mut pool) = self.receipt_writer(consensus, generation, deadline) else { return pending() };
+            let result = cursor.suspend(&mut pool, self.config.mempool_size_limit);
+            drop(pool);
+            self.publish_template_change();
+            if let Err(error) = result {
+                warn!("GC2 mempool rollback deferred: {error}");
+                return pending();
+            }
+        }
+        if consensus.palw_producer_read_generation_v1() != before { return pending(); }
+        cursor.active_or_unknown = false;
+        Refresh::Legacy(generation)
+    }
+
     fn refresh_selected(
         &self,
         consensus: &dyn ConsensusApi,
         cursor: &mut Cursor,
         profile: Gc2Profile,
         deadline: Option<std::time::Instant>,
-    ) -> Option<Vec<Arc<Transaction>>> {
+    ) -> Refresh {
         let check = || -> io::Result<()> {
             if deadline.is_some_and(|end| std::time::Instant::now() >= end) {
                 return Err(ErrorKind::TimedOut.into());
@@ -704,30 +790,22 @@ impl MiningManager {
             Ok(())
         };
         cursor.active_or_unknown = true;
-        if check().is_err() { return Some(vec![]); }
+        let pending = || Refresh::Selected(vec![]);
+        if check().is_err() { return pending(); }
+        let before = consensus.palw_producer_read_generation_v1();
         let observed = match consensus.palw_exec_mempool_tip_v1() {
             Ok(publication) => publication,
             Err(e) if e.kind() == ErrorKind::Unsupported => {
-                if check().is_err() { return Some(vec![]); }
-                cursor.active_or_unknown = false;
-                if cursor.tip().is_some() {
-                    let result = cursor.suspend(&mut self.mempool.write(), self.config.mempool_size_limit);
-                    self.publish_template_change();
-                    if let Err(error) = result {
-                        cursor.active_or_unknown = true;
-                        warn!("GC2 mempool rollback deferred: {error}");
-                        return Some(vec![]);
-                    }
-                }
-                return None;
+                if check().is_err() { return pending(); }
+                return self.suspend_selected(consensus, cursor, before, deadline);
             }
             Err(e) => {
                 debug!("GC2 mempool publication pending: {e}");
-                return Some(vec![]);
+                return pending();
             }
         };
         let result =
-            self.reconcile_selected_until(consensus, cursor, observed, profile.manifest().history.max_parent_reads as usize, check, |block| {
+            self.reconcile_selected_until(consensus, cursor, observed, profile.manifest().history.max_parent_reads as usize, deadline, check, |block| {
                 if block == profile.manifest().bootstrap.block {
                     return Ok(None);
                 }
@@ -741,7 +819,7 @@ impl MiningManager {
                 }
                 Ok(Some(Link { block, parent: link.declared_security_parent(), daa: h.daa_score }))
             });
-        Some(result.unwrap_or_else(|e| {
+        Refresh::Selected(result.unwrap_or_else(|e| {
             if deadline.is_some() && e.kind() == ErrorKind::TimedOut {
                 debug!("GC2 realtime mempool catch-up deferred at {}", observed.1);
             } else {
@@ -760,9 +838,15 @@ impl MiningManager {
     ) -> MiningManagerResult<Vec<Arc<Transaction>>> {
         let mut cursor = self.selected_acceptance.lock();
         match self.refresh_selected(consensus, &mut cursor, profile, None) {
-            Some(admitted) => Ok(admitted),
-            None if profile.exec_annex_at(daa) => Ok(vec![]),
-            None => self.handle_new_block_transactions(consensus, daa, body),
+            Refresh::Selected(admitted) => Ok(admitted),
+            Refresh::Legacy(_) if profile.exec_annex_at(daa) => Ok(vec![]),
+            Refresh::Legacy(generation) => {
+                let Ok(pool) = self.receipt_writer(consensus, generation, None) else {
+                    cursor.active_or_unknown = true;
+                    return Ok(vec![]);
+                };
+                self.apply_accepted_transactions(consensus, daa, body.get(1..).unwrap_or_default(), None, pool)
+            }
         }
     }
 }
@@ -927,7 +1011,7 @@ mod tests {
                         select: &|_, _| Default::default(),
                         deferred: Default::default(),
                     };
-                    let candidate = self.manager.template_for_producer(self.native, self.miner, Some(&refill)).unwrap();
+                    let candidate = self.manager.template_for_producer(self.native, self.miner, TemplatePurpose::RealtimeTx(&refill)).unwrap();
                     assert_eq!(candidate.block.transactions[1].id(), self.order);
                 }
                 self.native.validate_mempool_transactions_in_parallel(txs, args)
@@ -980,7 +1064,7 @@ mod tests {
                     select: &|_, _| Default::default(),
                     deferred: Default::default(),
                 };
-                let fresh = manager.template_for_producer(&consensus, &miner, Some(&refill)).unwrap();
+                let fresh = manager.template_for_producer(&consensus, &miner, TemplatePurpose::RealtimeTx(&refill)).unwrap();
                 send.send(fresh.block.transactions[1].id()).unwrap();
             });
             let received = receive.recv_timeout(Duration::from_secs(5));
@@ -1287,6 +1371,97 @@ mod tests {
     }
 
     #[test]
+    fn stale_writer_never_withdraws_a_receipt_even_after_return_to_the_same_tip() {
+        struct Replaced<'a> {
+            manager: &'a MiningManager,
+            tip: BlockHash,
+            writer_generation: Option<u64>,
+            replacement: &'a Transaction,
+        }
+        impl ConsensusApi for Replaced<'_> {
+            fn palw_exec_mempool_tip_v1(&self) -> io::Result<Publication> {
+                assert!(self.manager.mempool.try_read().is_some());
+                Ok((4, self.tip))
+            }
+            fn palw_producer_read_generation_v1(&self) -> Option<u64> {
+                if self.manager.mempool.try_read().is_none() { self.writer_generation } else { Some(4) }
+            }
+            fn palw_exec_mempool_transactions_v1(
+                &self, block: BlockHash, visit: &mut dyn FnMut(&Transaction) -> io::Result<()>,
+            ) -> io::Result<()> {
+                assert!(self.manager.mempool.try_read().is_some());
+                assert_eq!(block, h(4));
+                visit(self.replacement)
+            }
+        }
+
+        let (manager, mut consensus, order, replacement) = fixture();
+        let mut cursor = Cursor::default();
+        manager.validate_and_insert_transaction(&consensus, order.clone(), Priority::High, Orphan::Forbidden, RbfPolicy::Forbidden).unwrap();
+        consensus.selected_receipts.insert(h(2), vec![]);
+        consensus.selected_receipts.insert(h(3), vec![order.clone()]);
+        apply(&manager, &mut consensus, &mut cursor, 2, 1).unwrap();
+        apply(&manager, &mut consensus, &mut cursor, 3, 2).unwrap();
+        let bytes = cursor.bytes;
+        for writer_generation in [None, Some(6)] {
+            // Rollback alone, replacement fork, and a straight extension.
+            for (target, parent) in [(2, 1), (4, 2), (4, 3)] {
+                let probe = Replaced { manager: &manager, tip: h(target), writer_generation, replacement: &replacement };
+                let error = manager.reconcile_selected(&probe, &mut cursor, (4, probe.tip), 8, |block| {
+                    Ok(Some(Link { block, parent: h(parent), daa: 100 }))
+                }).unwrap_err();
+                assert_eq!(error.kind(), ErrorKind::WouldBlock);
+                cursor.active_or_unknown = true;
+                assert!(matches!(manager.suspend_selected(&probe, &mut cursor, Some(4), None), Refresh::Selected(_)));
+                assert!(cursor.active_or_unknown);
+                assert_eq!(cursor.tip(), Some(h(3)));
+                assert_eq!(cursor.bytes, bytes);
+                assert!(cursor.retry.is_empty());
+                assert!(manager.has_accepted_transaction(&order.id()));
+                assert!(!manager.has_accepted_transaction(&replacement.id()));
+            }
+        }
+        consensus.selected_tip = Some((6, h(2)));
+        assert!(matches!(manager.suspend_selected(&consensus, &mut cursor, Some(6), None), Refresh::Legacy(6)));
+        assert!(!cursor.active_or_unknown);
+        assert_eq!(cursor.retry.len(), 1);
+        assert!(!manager.has_accepted_transaction(&order.id()));
+    }
+
+    #[test]
+    fn elapsed_slot_does_not_apply_a_ready_receipt_or_discard_a_retry() {
+        use std::time::Instant;
+        let (manager, mut consensus, order, _) = fixture();
+        let mut cursor = Cursor::default();
+        consensus.selected_receipts.insert(h(2), vec![order.clone()]);
+        consensus.selected_tip = Some((2, h(2)));
+        manager.validate_and_insert_transaction(&consensus, order.clone(), Priority::High, Orphan::Forbidden, RbfPolicy::Forbidden).unwrap();
+        let deadline = Some(Instant::now());
+        let result = manager.reconcile_selected_until(
+            &consensus, &mut cursor, (2, h(2)), 8, deadline, || Ok(()),
+            |block| Ok(Some(Link { block, parent: h(1), daa: 100 })),
+        );
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::TimedOut);
+        assert!(cursor.tip().is_none());
+        assert!(!manager.has_accepted_transaction(&order.id()));
+        let busy = manager.mempool.read();
+        assert!(matches!(manager.receipt_writer(&consensus, 2, deadline), Err(e) if e.kind() == ErrorKind::TimedOut));
+        drop(busy);
+        assert!(retry_guard(2, deadline)(&consensus).is_err());
+        apply(&manager, &mut consensus, &mut cursor, 2, 1).unwrap();
+        assert!(manager.has_accepted_transaction(&order.id()));
+        // Resume after a rollback with an already queued signed order.
+        consensus.selected_tip = Some((3, h(1)));
+        assert!(matches!(manager.suspend_selected(&consensus, &mut cursor, Some(3), None), Refresh::Legacy(3)));
+        let result = manager.reconcile_selected_until(
+            &consensus, &mut cursor, (3, h(1)), 8, deadline, || Ok(()), |_| Ok(None),
+        );
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::WouldBlock);
+        assert_eq!(cursor.retry.front().unwrap().tx.id(), order.id());
+        assert!(!manager.has_transaction(&order.id(), TransactionQuery::TransactionsOnly));
+    }
+
+    #[test]
     fn expiry_after_staging_never_detaches_the_selected_order() {
         use std::sync::atomic::{AtomicBool, Ordering};
         struct Staged {
@@ -1312,7 +1487,7 @@ mod tests {
         let before = cursor.bytes;
         let staged = Staged { expired: AtomicBool::new(false), replacement };
         let error = manager.reconcile_selected_until(
-            &staged, &mut cursor, (3, h(3)), 8,
+            &staged, &mut cursor, (3, h(3)), 8, None,
             || if staged.expired.load(Ordering::SeqCst) { Err(ErrorKind::TimedOut.into()) } else { Ok(()) },
             |block| Ok(Some(Link { block, parent: h(1), daa: 100 })),
         ).unwrap_err();
@@ -1335,7 +1510,7 @@ mod tests {
         consensus.selected_receipts.insert(h(4), vec![child.clone()]);
         consensus.selected_tip = Some((4, h(4)));
         let result = manager.reconcile_selected_until(
-            &consensus, &mut cursor, (4, h(4)), 8,
+            &consensus, &mut cursor, (4, h(4)), 8, None,
             || if manager.has_accepted_transaction(&order.id()) { Err(ErrorKind::TimedOut.into()) } else { Ok(()) },
             |block| Ok(Some(Link { block, parent: if block == h(4) { h(3) } else { h(2) }, daa: 100 })),
         );
@@ -1403,6 +1578,167 @@ mod tests {
     }
 
     #[test]
+    fn expired_invalid_batch_cannot_remove_an_order_or_its_cancel() {
+        use std::time::{Duration, Instant};
+        let (manager, consensus, order, _) = fixture();
+        let child = cancel(&order);
+        for tx in [&order, &child] {
+            manager.validate_and_insert_transaction(&consensus, tx.clone(), Priority::High, Orphan::Forbidden, RbfPolicy::Forbidden)
+                .unwrap();
+        }
+        let rejected = || HashMap::from([(order.id(), TxRuleError::PalwModelMarketNotEligible("old slot".into()))]);
+        let reader = manager.mempool.read();
+        let admissions = reader.order_admissions;
+        let deadline = Some(Instant::now() + Duration::from_millis(5));
+        let cleanup = || manager.remove_invalid_for_attempt(rejected(), admissions, deadline, PoolView::capture(&consensus));
+        assert!(matches!(cleanup(), Err(BlockRuleError::LocalExecTemplateExpired)));
+        drop(reader);
+        // Reusing the same deadline with a free writer is still too late.
+        assert!(matches!(cleanup(), Err(BlockRuleError::LocalExecTemplateExpired)));
+        for tx in [&order, &child] {
+            assert!(manager.has_transaction(&tx.id(), TransactionQuery::TransactionsOnly));
+        }
+        manager.remove_invalid_for_attempt(rejected(), admissions, None, PoolView::capture(&consensus)).unwrap();
+        for tx in [&order, &child] {
+            assert!(!manager.has_transaction(&tx.id(), TransactionQuery::TransactionsOnly));
+        }
+    }
+
+    // Model a publication change only at the point where the writer
+    // becomes available, without sleeping or changing a selected block ID.
+    struct WriterChange<'a> {
+        manager: &'a MiningManager,
+        native: &'a ConsensusMock,
+        writer_generation: Option<u64>,
+    }
+
+    impl ConsensusApi for WriterChange<'_> {
+        fn palw_producer_read_generation_v1(&self) -> Option<u64> {
+            if self.manager.mempool.try_read().is_none() { self.writer_generation } else { Some(4) }
+        }
+
+        fn palw_market_carrier_refusals_v1(&self, txs: &[Arc<Transaction>]) -> Vec<Option<String>> {
+            assert!(self.manager.mempool.try_read().is_some());
+            self.native.palw_market_carrier_refusals_v1(txs)
+        }
+
+        fn populate_mempool_transactions_in_parallel(
+            &self, txs: &mut [MutableTransaction],
+        ) -> Vec<kaspa_consensus_core::errors::tx::TxResult<()>> {
+            assert!(self.manager.mempool.try_read().is_some());
+            self.native.populate_mempool_transactions_in_parallel(txs)
+        }
+    }
+
+    #[test]
+    fn old_view_cannot_delete_an_unchanged_order_or_cancel_during_template_cleanup_or_sweep() {
+        let (manager, consensus, order, _) = fixture();
+        let child = cancel(&order);
+        for row in [&order, &child] {
+            manager.validate_and_insert_transaction(&consensus, row.clone(), Priority::High, Orphan::Forbidden, RbfPolicy::Forbidden).unwrap();
+        }
+        let id = order.id();
+        consensus.set_palw_market_carrier_refusal(id, Some("previous branch".into()));
+        let witness = manager.get_transaction(&id, TransactionQuery::TransactionsOnly).unwrap().tx;
+        let sweep = || PalwCarrierSweepV1 { h1: vec![], market: vec![(id, witness.clone())] };
+        for writer_generation in [None, Some(6)] {
+            let probe = WriterChange { manager: &manager, native: &consensus, writer_generation };
+            let rejected = HashMap::from([(id, TxRuleError::PalwModelMarketNotEligible("previous branch".into()))]);
+            manager.remove_invalid_block_template_transactions(&probe, rejected).unwrap();
+            assert_eq!(manager.evict_palw_refused_carriers(&probe, sweep()), 0);
+            assert!(manager.mempool.read().still_pooled(&witness));
+            assert!(manager.has_transaction(&child.id(), TransactionQuery::TransactionsOnly));
+        }
+        let stable = WriterChange { manager: &manager, native: &consensus, writer_generation: Some(4) };
+        assert_eq!(manager.evict_palw_refused_carriers(&stable, sweep()), 1);
+        assert!(!manager.has_transaction(&child.id(), TransactionQuery::All));
+    }
+
+    #[test]
+    fn a_stale_revalidation_cannot_rebroadcast_or_remove_the_original() {
+        let (manager, consensus, order, _) = fixture();
+        let id = order.id();
+        manager.validate_and_insert_transaction(&consensus, order, Priority::High, Orphan::Forbidden, RbfPolicy::Forbidden).unwrap();
+        let replay = |writer_generation| {
+            let probe = WriterChange { manager: &manager, native: &consensus, writer_generation };
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            manager.revalidate_high_priority_transactions(&probe, tx);
+            rx.try_recv().ok()
+        };
+        assert_eq!(replay(Some(5)), None);
+        assert_eq!(replay(Some(4)), Some(vec![id]));
+        consensus.set_status(id, Err(TxRuleError::MissingTxOutpoints));
+        assert_eq!(replay(None), None);
+        assert!(manager.has_transaction(&id, TransactionQuery::All));
+        assert_eq!(replay(Some(4)), None);
+        assert!(!manager.has_transaction(&id, TransactionQuery::All));
+    }
+
+    #[test]
+    fn a_changed_first_page_does_not_suppress_an_independent_rebroadcast() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        struct Pages<'a> {
+            native: &'a ConsensusMock,
+            calls: AtomicU64,
+            seen: std::sync::Mutex<Vec<TransactionId>>,
+        }
+        impl ConsensusApi for Pages<'_> {
+            fn palw_producer_read_generation_v1(&self) -> Option<u64> {
+                Some(self.calls.load(Ordering::SeqCst).min(1))
+            }
+
+            fn populate_mempool_transactions_in_parallel(
+                &self, rows: &mut [MutableTransaction],
+            ) -> Vec<kaspa_consensus_core::errors::tx::TxResult<()>> {
+                assert_eq!(rows.len(), 1);
+                self.seen.lock().unwrap().push(rows[0].id());
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                self.native.populate_mempool_transactions_in_parallel(rows)
+            }
+        }
+        let (mut manager, consensus, order, _) = fixture();
+        let funding = Transaction::new(
+            TX_VERSION, vec![], vec![TransactionOutput::new(501 * SOMPI_PER_KASPA, op_true_script().0)],
+            0, SUBNETWORK_ID_NATIVE, 0, vec![],
+        );
+        let other = create_transaction(&funding, 100_000);
+        consensus.add_transaction(funding, 1);
+        for row in [order, other] {
+            manager.validate_and_insert_transaction(&consensus, row, Priority::High, Orphan::Forbidden, RbfPolicy::Forbidden).unwrap();
+        }
+        // Force one transaction per page after ordinary admission.
+        Arc::make_mut(&mut manager.config).maximum_mass_per_block = 1;
+        let probe = Pages { native: &consensus, calls: AtomicU64::new(0), seen: Default::default() };
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        manager.revalidate_high_priority_transactions(&probe, tx);
+        let ids = probe.seen.into_inner().unwrap();
+        assert_eq!(ids.len(), 2);
+        assert!(manager.has_transaction(&ids[0], TransactionQuery::TransactionsOnly));
+        assert_eq!(rx.try_recv().unwrap(), vec![ids[1]]);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn revalidation_tracks_the_actual_parent_witness_across_pool_changes() {
+        let (manager, consensus, order, _) = fixture();
+        let child = cancel(&order);
+        let mut other = order.clone();
+        other.inputs[0].signature_script.push(0);
+        other.finalize();
+        assert_eq!(order.id(), other.id());
+        manager.validate_and_insert_transaction(&consensus, order.clone(), Priority::High, Orphan::Forbidden, RbfPolicy::Forbidden).unwrap();
+        let before = [manager.mempool.read().pooled_witness(&order.id()).cloned()];
+        assert!(before[0].is_some());
+        assert!(pool_view::same_parents(&manager.mempool.read(), &child, &before));
+        manager.mempool.write().remove_transaction(&order.id(), false, TxRemovalReason::Muted, "").unwrap();
+        assert!(!pool_view::same_parents(&manager.mempool.read(), &child, &before));
+        assert!(pool_view::same_parents(&manager.mempool.read(), &child, &[None]));
+        manager.validate_and_insert_transaction(&consensus, other, Priority::High, Orphan::Forbidden, RbfPolicy::Forbidden).unwrap();
+        assert!(!pool_view::same_parents(&manager.mempool.read(), &child, &before));
+        assert!(!pool_view::same_parents(&manager.mempool.read(), &child, &[None]));
+    }
+
+    #[test]
     fn detached_witness_refusal_does_not_evict_its_same_id_replacement() {
         let (manager, consensus, order, _) = fixture();
         let id = order.id();
@@ -1420,7 +1756,7 @@ mod tests {
             .unwrap();
         assert!(!manager.mempool.read().still_pooled(&detached));
         let stale = HashMap::from([(id, TxRuleError::PalwModelMarketNotEligible("older witness".into()))]);
-        manager.remove_invalid_for_attempt(stale, snapshot).unwrap();
+        manager.remove_invalid_for_attempt(stale, snapshot, None, PoolView::capture(&consensus)).unwrap();
         consensus.set_palw_market_carrier_refusal(id, Some("older witness".into()));
         let sweep = PalwCarrierSweepV1 { market: vec![(id, detached)], h1: vec![] };
         assert_eq!(manager.evict_palw_refused_carriers(&consensus, sweep), 0);
@@ -1522,7 +1858,7 @@ mod tests {
                 Ok(self.publication())
             }
             fn palw_producer_read_generation_v1(&self) -> Option<u64> {
-                if self.pin_only && self.manager.mempool.try_read().is_none() {
+                if self.pin_only && self.validated.load(Ordering::SeqCst) && self.manager.mempool.try_read().is_none() {
                     return None;
                 }
                 Some(self.publication().0)
@@ -1576,6 +1912,109 @@ mod tests {
             assert!(cursor.retry.is_empty());
             assert_eq!(cursor.bytes, baseline);
             assert!(manager.reconcile_selected(&consensus, &mut cursor, (5, h(2)), 8, |_| unreachable!()).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn readmission_rechecks_parent_sources_without_stalling_an_independent_order() {
+        use kaspa_consensus_core::{errors::tx::TxResult, mass::{ContextualMasses, NonContextualMasses}};
+
+        // Change only the pool while the detached cancel is outside its
+        // read lock. The selected generation and SecurityParent stay fixed.
+        struct Probe<'a> {
+            manager: &'a MiningManager,
+            native: &'a ConsensusMock,
+            parent: &'a Transaction,
+            child: TransactionId,
+            before: bool,
+            after: bool,
+        }
+        impl ConsensusApi for Probe<'_> {
+            fn palw_exec_mempool_tip_v1(&self) -> io::Result<Publication> { self.native.palw_exec_mempool_tip_v1() }
+            fn palw_producer_read_generation_v1(&self) -> Option<u64> { self.native.palw_producer_read_generation_v1() }
+            fn get_virtual_daa_score(&self) -> u64 { self.native.get_virtual_daa_score() }
+            fn get_sink_blue_score(&self) -> u64 { self.native.get_sink_blue_score() }
+            fn calculate_transaction_non_contextual_masses(&self, tx: &Transaction) -> NonContextualMasses {
+                self.native.calculate_transaction_non_contextual_masses(tx)
+            }
+            fn calculate_transaction_contextual_masses(&self, tx: &MutableTransaction) -> Option<ContextualMasses> {
+                self.native.calculate_transaction_contextual_masses(tx)
+            }
+            fn validate_mempool_transaction(&self, tx: &mut MutableTransaction, args: &TransactionValidationArgs) -> TxResult<()> {
+                let verdict = self.native.validate_mempool_transaction(tx, args);
+                if tx.id() == self.child {
+                    assert_eq!(verdict.is_ok(), self.before);
+                    if self.before {
+                        self.manager.mempool.try_write().unwrap()
+                            .remove_transaction(&self.parent.id(), false, TxRemovalReason::Muted, "").unwrap();
+                    }
+                    if self.after {
+                        let mut replacement = self.parent.clone();
+                        replacement.inputs[0].signature_script.push(0);
+                        replacement.finalize();
+                        assert_eq!(replacement.id(), self.parent.id());
+                        self.manager.validate_and_insert_transaction(
+                            self.native, replacement, Priority::High, Orphan::Forbidden, RbfPolicy::Forbidden,
+                        ).unwrap();
+                    }
+                }
+                verdict
+            }
+        }
+
+        for (before, after) in [(true, false), (true, true), (false, true)] {
+            let (manager, mut consensus, order, competitor) = fixture();
+            let child = cancel(&order);
+            let funding = Transaction::new(
+                TX_VERSION, vec![], vec![TransactionOutput::new(300 * SOMPI_PER_KASPA, op_true_script().0)],
+                0, SUBNETWORK_ID_NATIVE, 0, vec![],
+            );
+            let mut other = create_transaction(&funding, 100_000);
+            other.subnetwork_id = SUBNETWORK_ID_PALW_LIFECYCLE;
+            other.payload = TAG.to_vec();
+            other.finalize();
+            consensus.add_transaction(funding, 1);
+            for tx in [&order, &child, &other] {
+                manager.validate_and_insert_transaction(&consensus, tx.clone(), Priority::High, Orphan::Forbidden, RbfPolicy::Forbidden)
+                    .unwrap();
+            }
+            let mut cursor = Cursor::default();
+            consensus.selected_receipts.insert(h(2), vec![]);
+            consensus.selected_receipts.insert(h(3), vec![competitor, other.clone()]);
+            apply(&manager, &mut consensus, &mut cursor, 2, 1).unwrap();
+            let baseline = cursor.bytes;
+            apply(&manager, &mut consensus, &mut cursor, 3, 2).unwrap();
+            for tx in [&child, &other] {
+                consensus.set_status(
+                    tx.id(),
+                    Err(TxRuleError::LocalNativeStateContextUnavailable(
+                        kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+                    )),
+                );
+            }
+            assert_eq!(apply(&manager, &mut consensus, &mut cursor, 2, 1).unwrap(), vec![Arc::new(order.clone())]);
+            assert_eq!(cursor.retry.len(), 2);
+            assert_eq!(cursor.retry[0].tx.id(), child.id());
+            consensus.set_status(child.id(), Ok(()));
+            consensus.set_status(other.id(), Ok(()));
+            if !before {
+                manager.mempool.write().remove_transaction(&order.id(), false, TxRemovalReason::Muted, "").unwrap();
+            }
+            let probe = Probe { manager: &manager, native: &consensus, parent: &order, child: child.id(), before, after };
+            let relay = manager.reconcile_selected(&probe, &mut cursor, (2, h(2)), 8, |_| unreachable!()).unwrap();
+            assert_eq!(relay, vec![Arc::new(other)]);
+            assert_eq!(cursor.retry.len(), 1);
+            assert_eq!(cursor.retry[0].tx.as_ref(), &child);
+            assert_eq!(cursor.bytes, baseline + order_size(&child));
+            assert!(!manager.has_transaction(&child.id(), TransactionQuery::All));
+            if !after {
+                manager.validate_and_insert_transaction(&consensus, order, Priority::High, Orphan::Forbidden, RbfPolicy::Forbidden)
+                    .unwrap();
+            }
+            assert_eq!(apply(&manager, &mut consensus, &mut cursor, 2, 1).unwrap(), vec![Arc::new(child)]);
+            assert!(cursor.retry.is_empty());
+            assert_eq!(cursor.bytes, baseline);
+            assert!(apply(&manager, &mut consensus, &mut cursor, 2, 1).unwrap().is_empty());
         }
     }
 
@@ -1667,7 +2106,7 @@ mod tests {
             .unwrap();
         let mut guard = manager.selected_acceptance.lock();
         assert!(manager.protect_pending_orders());
-        manager.remove_invalid_block_template_transactions(HashMap::from([(order.id(), TxRuleError::MissingTxOutpoints)])).unwrap();
+        manager.remove_invalid_block_template_transactions(&consensus, HashMap::from([(order.id(), TxRuleError::MissingTxOutpoints)])).unwrap();
         assert!(manager.has_transaction(&order.id(), TransactionQuery::All));
         guard.active_or_unknown = true;
         drop(guard);
@@ -1678,7 +2117,7 @@ mod tests {
         assert!(manager.has_transaction(&order.id(), TransactionQuery::All));
         assert!(!manager.has_accepted_transaction(&order.id()));
         manager.selected_acceptance.lock().active_or_unknown = false;
-        manager.remove_invalid_block_template_transactions(HashMap::from([(order.id(), TxRuleError::MissingTxOutpoints)])).unwrap();
+        manager.remove_invalid_block_template_transactions(&consensus, HashMap::from([(order.id(), TxRuleError::MissingTxOutpoints)])).unwrap();
         assert!(!manager.has_transaction(&order.id(), TransactionQuery::All));
     }
 

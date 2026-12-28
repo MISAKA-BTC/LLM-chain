@@ -41,7 +41,7 @@ fn gc2_selected_service_delta_authenticates_income_after_4096_prior_awards() {
     release_and_undo(None, crate::palw_autonomous_income::MAX_PROVENANCE_ROWS);
 }
 
-fn add_prior_awards(state: &mut PalwChainStateV2, claim: Hash64, count: usize) {
+fn add_prior_awards(state: &mut PalwChainStateV2, claim: Hash64, count: usize, genesis: Hash64, coins: &mut UtxoCollection) {
     let route = state.kernel_route.as_mut().unwrap();
     let mut last = None;
     for index in 1..=count as u64 {
@@ -51,7 +51,10 @@ fn add_prior_awards(state: &mut PalwChainStateV2, claim: Hash64, count: usize) {
         bytes[56..].copy_from_slice(&index.to_be_bytes());
         let prior = Hash64::from_bytes(bytes);
         assert!(prior.as_byte_slice() < claim.as_byte_slice());
-        let (history, _, _, _, _, _) = maturity_receipt::restore_tests::fixture_at(true, prior, 1000 + index * 32);
+        let (history, _, _, award, funding, terms) = maturity_receipt::restore_tests::fixture_at(true, prior, 1000 + index * 32);
+        let script = deferred_source_script(genesis, terms.reference(prior, &funding, &award));
+        assert!(coins.insert(funding.outpoint, crate::tx::UtxoEntry::new(funding.output_value, script, 13, true)).is_none());
+        route.aux.insert((TABLE, funding_owner_key(funding.outpoint)), borsh::to_vec(&prior).unwrap());
         for (key, value) in history.aux {
             assert!(route.aux.insert(key, value).is_none());
         }
@@ -67,7 +70,8 @@ fn add_prior_awards(state: &mut PalwChainStateV2, claim: Hash64, count: usize) {
 fn release_and_undo(schedule: Option<crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy>, history: usize) {
     use crate::palw_fork_choice_rule_e_leaf_v3::palw_committed_state_root_v2;
     let (mut state,claim,_,award,funding,entry,genesis)=restorable_gc2_maturity_version(true);
-    add_prior_awards(&mut state, claim, history);
+    let mut base = UtxoCollection::default();
+    add_prior_awards(&mut state, claim, history, genesis, &mut base);
     let source=state.gc2_original_source(claim).unwrap().unwrap();
     let manifest=state.gc2_protocol_manifest().unwrap().unwrap();
     let profile=Gc2Profile::from_retained_original(manifest,&source.work,state.gc2_public_activation().unwrap()).unwrap();
@@ -119,7 +123,8 @@ fn release_and_undo(schedule: Option<crate::palw_unified_carrier_and_eligibility
     let next=point(h(950),201);
     builder.entries.push(PalwDeltaEntryV2::LastPoint{old:state.last_point().copied(),new:Some(next)});
     builder.state.set_last_point_for_tests(Some(next));
-    let mut base=UtxoCollection::default();base.insert(funding.outpoint,entry.clone());
+    base.insert(funding.outpoint,entry.clone());
+    state.check_moe3_maturity_utxos(genesis, |out| base.get(&out).cloned()).unwrap();
     let mut visited=0;
     let effect=maturity::advance_deferred_maturity_with_gc2(&mut builder,&state,tip.block(),next.block,genesis,
         DeferredMaturityBudget{max_original_depth:30,max_progress_bytes:6630,max_custody_bytes:6986},|_|Ok(()),
@@ -161,7 +166,9 @@ fn release_and_undo(schedule: Option<crate::palw_unified_carrier_and_eligibility
         phase => panic!("unexpected released custody phase {phase:?}"),
     };
     assert_eq!(builder.state.moe3_gc2_award_observation(claim).unwrap().unwrap()["status"], expected);
-    let before=MuHash::from_utxo(&funding.outpoint,&entry);let mut after=before.clone();let mut diff=UtxoDiff::default();
+    let mut before = MuHash::new();
+    for (id, utxo) in &base { before.add_utxo(id, utxo); }
+    let mut after=before.clone();let mut diff=UtxoDiff::default();
     effect.stage(&base,&mut diff,&mut after).unwrap();
     assert!((&base).compose(&diff).get(&funding.outpoint).is_none());
     assert_ne!(before.clone().finalize(),after.finalize());
@@ -218,6 +225,9 @@ fn release_and_undo(schedule: Option<crate::palw_unified_carrier_and_eligibility
     } else {
         assert_eq!(fallback.unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
     }
-    assert_eq!(revert_delta_v2(&builder.state,&delta,&fold_params).unwrap(),state);
+    let reverted = revert_delta_v2(&builder.state,&delta,&fold_params).unwrap();
+    assert_eq!(reverted,state);
+    reverted.check_moe3_maturity_utxos(genesis, |out| base.get(&out).cloned()).unwrap();
+    assert!(reverted.check_moe3_maturity_utxos(genesis, |out| (&base).compose(&diff).get(&out)).is_err());
     assert_eq!(diff.with_diff(&diff.as_reversed()).unwrap(),UtxoDiff::default());
 }

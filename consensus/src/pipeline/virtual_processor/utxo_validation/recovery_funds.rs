@@ -76,7 +76,11 @@ impl<'a> RecoveryFunds<'a> {
         {
             return Err(unavailable());
         }
-        if entries.is_some_and(|rows| rows.len() != tx.inputs.len()) {
+        if tx.inputs.is_empty()
+            || tx.inputs.len() > params.max_tx_inputs
+            || tx.outputs.len() > params.max_tx_outputs
+            || entries.is_some_and(|rows| rows.len() != tx.inputs.len())
+        {
             return Err(TxRuleError::MissingTxOutpoints);
         }
         let profile = params.palw_tx_profile_at(filter.daa_score);
@@ -84,13 +88,27 @@ impl<'a> RecoveryFunds<'a> {
         let payout = profile.and_then(|p| p.external_payout).map(|p| p.escrow_script());
         let reserved_script =
             |spk: &kaspa_consensus_core::tx::ScriptPublicKey| lock.as_ref() == Some(spk) || payout.as_ref() == Some(spk);
-        if tx.outputs.iter().any(|output| reserved_script(&output.script_public_key)) {
+        // Test the output keys against the very same prefix as the debit.
+        // A missing change entry in the sponsor's local view is insufficient.
+        if !tx.id_is_current()
+            || tx.outputs.iter().enumerate().any(|(index, output)| {
+                reserved_script(&output.script_public_key)
+                    || u32::try_from(index)
+                        .ok()
+                        .is_none_or(|index| self.coins.get(&TransactionOutpoint::new(tx.id(), index)).is_some())
+            })
+        {
             return Err(TxRuleError::PqInputUnauthorized(0));
         }
+        let mut seen = HashSet::new();
         for (index, input) in tx.inputs.iter().enumerate() {
             let point = &input.previous_outpoint;
             let coin = self.coins.get(point).ok_or(TxRuleError::MissingTxOutpoints)?;
-            if entries.is_some_and(|rows| coin != rows[index]) {
+            if !seen.insert(*point)
+                || coin.block_daa_score > filter.daa_score
+                || (coin.is_coinbase && filter.daa_score - coin.block_daa_score < params.coinbase_maturity())
+                || entries.is_some_and(|rows| coin != rows[index])
+            {
                 return Err(TxRuleError::PqInputUnauthorized(index));
             }
             if filter.locks(point) {
@@ -172,6 +190,12 @@ impl FundingFixture {
         let point = tx.tx.inputs[1].previous_outpoint;
         let check = |f: &Self| f.at(coins).check(params, block, tx.tx, &tx.entries);
         assert!(check(self).is_ok());
+        let mut duplicate = tx.tx.clone();
+        duplicate.inputs[1].previous_outpoint = duplicate.inputs[0].previous_outpoint;
+        duplicate.finalize();
+        let mut entries = tx.entries.clone();
+        entries[1] = entries[0].clone();
+        assert!(matches!(self.at(coins).check(params, block, &duplicate, &entries), Err(TxRuleError::PqInputUnauthorized(1))));
         let project = |f: &Self, expected| preflight::check_projection(params, tx.tx, &f.at(coins), expected);
         project(self, Some(true));
         let saved = self.ctx.recovery_funding_point.take();

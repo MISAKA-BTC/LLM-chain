@@ -41,6 +41,7 @@ impl CloseScope {
         state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
         subject: Hash64,
         params: &Params,
+        native: &dyn ConsensusApi,
         close_daa: u64,
     ) -> io::Result<Option<Self>> {
         let Some(cycle) = state.fast_vss_cycle(subject)? else { return Ok(None) };
@@ -50,9 +51,12 @@ impl CloseScope {
         }
         let Some(queue) = state.fast_cycle_queue(cycle.plan.lease, cycle.plan.cycle_sequence)? else { return Ok(None) };
         let lease = state.fast_cycle_lease(cycle.plan.lease)?.ok_or_else(|| invalid("resident EXEC lost original lease"))?;
-        let clock = cycle.profile.origin_ms.checked_add(state.selected_rate_clock_ms()?.ok_or(io::ErrorKind::WouldBlock)?)
-            .ok_or_else(|| invalid("resident EXEC clock overflow"))?;
-        if lease.closed() || clock >= cycle.profile.cycle_start(cycle.plan.cycle_sequence).map_err(invalid)? {
+        // Price the same prospective inclusion as native EXEC, including
+        // elapsed time at a quiet parent. Never use the worker's wall clock.
+        state.selected_rate_clock_ms()?.ok_or(io::ErrorKind::WouldBlock)?;
+        let clock = kaspa_consensus_core::palw_state_v2::fast_jobs::inclusion_clock(params, native, state, &cycle.profile)?;
+        if lease.closed() || close_daa >= lease.lease.original_service_until_exclusive_daa
+            || clock.0 >= cycle.profile.cycle_start(cycle.plan.cycle_sequence).map_err(invalid)? {
             return Ok(None);
         }
         if cycle.plan.version == CyclePlanV1::INDEPENDENT {

@@ -147,16 +147,29 @@ impl Book {
         // A stale cancellation may sort before the placement it names.
         // Classify keys before compacting fills, so neither that packet
         // nor a replacement can hide the original maker/taker evidence.
+        let mut cancellations = BTreeSet::new();
         let mut placements = BTreeSet::new();
         let mut targets = BTreeSet::new();
         for (&id, order) in candidates {
             if matches!(order.side, Side::Limit { .. } | Side::Replace { .. }) {
                 placements.insert(id);
             }
+            if let Side::Cancel { target, period: CONTINUOUS, .. } = order.side {
+                cancellations.insert(target);
+            }
             if let Side::Cancel { target, .. } | Side::Replace { target, .. } = order.side {
                 targets.insert(target);
             }
         }
+        // A continuous cancellation must bind the full history before
+        // compacting a placement or a resting maker shared with another leg.
+        let mut read = |id| {
+            let mut row = read(id)?;
+            if cancellations.contains(&id) && row.get("priority").is_some() && !bind_cancel_history(&mut row) {
+                return None;
+            }
+            Some(row)
+        };
         let mut makers = BTreeSet::new();
         for &id in &placements {
             let Some(mut row) = read(id) else { continue };
@@ -251,6 +264,11 @@ impl Book {
                     "priority",
                     "priceImprovementSompi",
                     "grossSompi",
+                    "cancelHistory",
+                    "executionSplit",
+                    "burnSompi",
+                    "creatorSompi",
+                    "sellerNetSompi",
                 ]
                 .iter()
                 .any(|&k| old[k] != cancelled[k])
@@ -392,6 +410,19 @@ fn prevention(row: &Value, book: Profile, order: Order, payer: Hash64, id: Hash6
     })
 }
 
+// A continuous cancel runs before new trades and cannot change past fills.
+// Bind their exact checked order before compacting the rows. This digest is
+// local to the two reads and never enters consensus or the public response.
+fn bind_cancel_history(row: &mut Value) -> bool {
+    if row["fillsTruncated"] == true {
+        return false;
+    }
+    let Some(fills) = row["fills"].as_array() else { return false };
+    let Ok(bytes) = serde_json::to_vec(fills) else { return false };
+    row["cancelHistory"] = json!(kaspa_hashes::blake2b_512_keyed(b"MISAKA/rpc/continuous-cancel/v1", &bytes));
+    true
+}
+
 pub(super) fn retain_links(row: &mut Value, budget: &mut usize) {
     if row["fillsTruncated"] == true {
         return;
@@ -467,4 +498,74 @@ fn holding(row: &Value, book: Profile, id: Hash64, model: Hash64, payer: Hash64,
         return None;
     }
     Some(held)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::Policy;
+
+    #[test]
+    fn partial_sell_cancel_releases_only_the_same_resting_history() {
+        let h = Hash64::from_u64_word;
+        let profile = Profile {
+            activation_daa: 10,
+            max_step_ms: 1000,
+            lot_atoms: 3,
+            max_tick: 150,
+            max_orders: 8,
+            max_lots: 50,
+            mdc: None,
+            listing: Some(Policy { low: 95, reference: 100, high: 105, max_matches: 4 }),
+        };
+        let point = AssetPoint {
+            transaction: h(7),
+            signed_hash: h(8),
+            source: h(9),
+            source_index: 4,
+            accepting: h(10),
+            committed_by: h(11),
+            before_root: h(12),
+            after_root: h(13),
+            daa: 20,
+        };
+        let order = Order {
+            genesis: h(1),
+            model: h(2),
+            bond: None,
+            deadline: 20,
+            side: Side::Cancel { period: CONTINUOUS, target: h(20), nonce: 6 },
+        };
+        let live = json!({"orderId":h(20),"owner":h(3),"model":h(2),"buy":false,"tick":100,"lots":5,"lotAtoms":"3",
+            "filledLots":2,"unfilledLots":3,"remainingLots":3,"heldAtoms":"9","heldSompi":0,"releasedSompi":0,
+            "releasedAtoms":"0","priority":4,"priceImprovementSompi":0,"grossSompi":19000,"status":"partial",
+            "fills":[{"maker":h(20),"taker":h(30),"block":h(40),"lots":2}]});
+        let candidates = BTreeMap::from([(point.transaction, order)]);
+        let read = |row: Value| {
+            Book::read_indexed(&candidates, true, |id| {
+                assert_eq!(id, h(20));
+                Some(row.clone())
+            })
+        };
+        let before = read(live.clone());
+        let mut closed = live;
+        closed.as_object_mut().unwrap().extend(
+            json!({"status":"cancelled","cancelBlock":h(10),
+            "cancelTransaction":h(7),"remainingLots":0,"heldAtoms":"0","releasedAtoms":"9"})
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        let change = |row| before.change(&read(row), Some(profile), h(3), order, h(7), point, &Pairs::new());
+        assert_eq!(change(closed.clone()).unwrap().released, Some(9));
+        for (field, value) in
+            [("releasedAtoms", json!("15")), ("status", json!("self-match-prevented")), ("fillsTruncated", json!(true))]
+        {
+            let mut wrong = closed.clone();
+            wrong[field] = value;
+            assert!(change(wrong).is_none());
+        }
+        closed["fills"][0]["taker"] = json!(h(31));
+        assert!(change(closed).is_none());
+    }
 }

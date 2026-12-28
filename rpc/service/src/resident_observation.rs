@@ -23,6 +23,8 @@ mod capacity;
 mod order;
 mod payout;
 mod refund_payment;
+mod proceeds;
+use kaspa_rpc_core::market_action::proceeds as proceeds_origin;
 mod trade_payment;
 use kaspa_rpc_core::market_action::refund::{origin,payment,trade};
 pub(crate) use kaspa_consensus_core::palw_market_observation_v1::SETTLEMENT_VIEW;
@@ -42,6 +44,8 @@ pub(crate) enum Query {
     PositionPublication { tip: Hash64, wallet: Option<(Hash64, Hash64)> },
     Action(kaspa_rpc_core::market_action::Query),
     OrderedAction(kaspa_rpc_core::market_action::Query),
+    ProceedsOrigin(proceeds_origin::Request),
+    ProceedsPayment(payment::ProceedsRequest),
     TargetAction(kaspa_rpc_core::market_action::Query),
     RefundWriters(kaspa_rpc_core::market_action::Query),
     WindowWriters(kaspa_rpc_core::market_action::Query),
@@ -73,7 +77,7 @@ impl Query {
     /// None of them authorizes a payment against the protected prefix.
     pub(crate) fn requires_checkpoint(self) -> bool {
         match self {
-            Self::Settlement { .. } | Self::Action(_) | Self::OrderedAction(_) | Self::TargetAction(_) | Self::RefundWriters(_) | Self::WindowWriters(_) | Self::RefundExpiry(_) | Self::TradeOrigin(_) | Self::TradePayment(_) | Self::TradePlacement(_) | Self::RefundOrigin(_) | Self::RefundPayment(_) | Self::FundedRefund(_) | Self::ActionSources { .. } | Self::Payout(_) | Self::Income(_) | Self::Reuse { .. } => true,
+            Self::Settlement { .. } | Self::Action(_) | Self::OrderedAction(_) | Self::TargetAction(_) | Self::ProceedsOrigin(_) | Self::ProceedsPayment(_) | Self::RefundWriters(_) | Self::WindowWriters(_) | Self::RefundExpiry(_) | Self::TradeOrigin(_) | Self::TradePayment(_) | Self::TradePlacement(_) | Self::RefundOrigin(_) | Self::RefundPayment(_) | Self::FundedRefund(_) | Self::ActionSources { .. } | Self::Payout(_) | Self::Income(_) | Self::Reuse { .. } => true,
             Self::OwnerBook { .. } | Self::PositionPublication { .. } | Self::Order { .. } | Self::Listing { .. } | Self::Capacity(_) | Self::RoundSupply(..) | Self::State { .. }
             | Self::LeaseSource { .. } | Self::CertifiedLeaseSource { .. } | Self::Stop { .. } | Self::Cycle { .. } | Self::Claim { .. } => false,
         }
@@ -81,6 +85,8 @@ impl Query {
 
     pub(crate) fn tip(self) -> Hash64 {
         match self {
+            Self::ProceedsOrigin(q) => q.tip,
+            Self::ProceedsPayment(q) => q.tip,
             Self::Income(q) => q.tip,
             Self::RefundExpiry(q) | Self::TradeOrigin(q) | Self::TradePayment(q) | Self::TradePlacement(q) | Self::RefundOrigin(q) | Self::RefundPayment(q) => q.tip,
             Self::Capacity(q) | Self::RoundSupply(q, _) => q.tip,
@@ -93,6 +99,8 @@ impl Query {
     }
     fn kind(self) -> &'static str {
         match self {
+            Self::ProceedsOrigin(_) => proceeds_origin::VIEW,
+            Self::ProceedsPayment(_) => payment::PROCEEDS_VIEW,
             Self::Income(_) => service_income::VIEW,
             Self::Capacity(_) | Self::RoundSupply(..) => kaspa_rpc_core::market_capacity::VIEW,
             Self::OwnerBook { .. } => kaspa_rpc_core::market_position::BOOK_VIEW,
@@ -159,6 +167,8 @@ pub(crate) fn parse(view: &str, key: &str) -> io::Result<Query> {
         let (tip, accepting) = key.split_once('/').ok_or_else(input)?;
         return Ok(Query::ActionSources { tip:id(tip)?, accepting:id(accepting)? });
     }
+    if view == proceeds_origin::VIEW { return proceeds_origin::Request::decode(key).map(Query::ProceedsOrigin); }
+    if view == payment::PROCEEDS_VIEW { return payment::ProceedsRequest::decode(key).map(Query::ProceedsPayment); }
     if view == origin::EXPIRY_VIEW { return payment::Request::decode(key).map(Query::RefundExpiry); }
     if view == trade::VIEW { return payment::Request::decode(key).map(Query::TradeOrigin); }
     if view == trade::PAYMENT { return payment::Request::decode(key).map(Query::TradePayment); }
@@ -721,6 +731,12 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
         let hint = action::source_hint(native, params, tip, accepting, epoch)?;
         return Ok((header.daa_score, true, serde_json::to_value(hint)?));
     }
+    if let Query::ProceedsOrigin(q) = query {
+        return Ok((header.daa_score, true, proceeds::observe(native, params, q, epoch)?.encode()?));
+    }
+    if let Query::ProceedsPayment(q) = query {
+        return Ok((header.daa_score, true, refund_payment::proceeds(native, params, q, epoch)?.encode()?));
+    }
     if let Query::RefundExpiry(q) = query {
         return Ok((header.daa_score,true,refund_payment::expiry(native,params,q,epoch,false)?.encode()?));
     }
@@ -858,7 +874,7 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
             (_,None) => None,
         };
         let body = match query {
-            Query::OwnerBook { .. } | Query::PositionPublication { .. } | Query::Capacity(_) | Query::RoundSupply(..) | Query::Action(_) | Query::OrderedAction(_) | Query::TargetAction(_) | Query::RefundWriters(_) | Query::WindowWriters(_) | Query::RefundExpiry(_) | Query::TradeOrigin(_) | Query::TradePayment(_) | Query::TradePlacement(_) | Query::RefundOrigin(_) | Query::RefundPayment(_) | Query::FundedRefund(_) | Query::ActionSources { .. } | Query::Payout(_) | Query::Settlement { .. } | Query::Listing { .. } | Query::Stop { .. } => return Err(bad("unexpected query in resident view")),
+            Query::OwnerBook { .. } | Query::PositionPublication { .. } | Query::Capacity(_) | Query::RoundSupply(..) | Query::Action(_) | Query::OrderedAction(_) | Query::TargetAction(_) | Query::ProceedsOrigin(_) | Query::ProceedsPayment(_) | Query::RefundWriters(_) | Query::WindowWriters(_) | Query::RefundExpiry(_) | Query::TradeOrigin(_) | Query::TradePayment(_) | Query::TradePlacement(_) | Query::RefundOrigin(_) | Query::RefundPayment(_) | Query::FundedRefund(_) | Query::ActionSources { .. } | Query::Payout(_) | Query::Settlement { .. } | Query::Listing { .. } | Query::Stop { .. } => return Err(bad("unexpected query in resident view")),
             Query::Order { order, .. } => {
                 let profile = params.palw_market_book_at(p.daa_score)
                     .ok_or_else(||pending("continuous market is not active at the selected point"))?;

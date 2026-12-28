@@ -595,9 +595,10 @@ impl VirtualStateProcessor {
         };
         let fault = |why| NativeCoverageV1::unsupported::<Self>("rooted relay archive", why);
         use misaka_palw_positive_contract::assignment::funding_relay::RelayTargetV2;
-        let (case_contract_material, case_contract_work) = if auth.terms.funding_purpose
-            == misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::CaseC
-        {
+        let (case_contract_material, case_contract_work) = if matches!(
+            auth.terms.target,
+            RelayTargetV2::InitialCase { .. } | RelayTargetV2::Continuation { .. }
+        ) {
             let (material, work) = self.case_relay_original_contract_v2(parent, state, &auth.terms, &auth.physical, workspace)
                 .map_err(|why| match why {
                     crate::pipeline::virtual_processor::processor::positive_assignment_archive::NativeAssignmentArchiveErrorV2::Resource(why) => why,
@@ -681,7 +682,8 @@ impl VirtualStateProcessor {
             // prefix in the payer replay. Its registration uses R's own policy.
             RelayTargetV2::InitialCase { .. } => true,
             RelayTargetV2::Continuation { .. } => {
-                auth.terms.funding_purpose == misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::CaseC
+                auth.terms.funding_purpose
+                    != misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::ProverJoin
             }
             _ => false,
         };
@@ -972,9 +974,10 @@ impl PositiveCarrierPhaseTwoV2 {
             let mut case_backing = None;
             let mut initial_a = None;
             let mut initial_c = None;
+            let mut worker_rotation = None;
             let output = if let Some(physical) = relay_cap {
                 let Ok(body) = FundingRelayRegistrationBodyV2::decode(&tx.payload[3..], physical.max_frame_bytes) else { continue };
-                let case_relay = body.terms.funding_purpose == RelayFundingPurposeV2::CaseC;
+                let case_relay = matches!(body.terms.funding_purpose, RelayFundingPurposeV2::CaseC | RelayFundingPurposeV2::PosterA);
                 if !matches!(body.terms.target, RelayTargetV2::InitialAssignment { .. } | RelayTargetV2::InitialCase { .. })
                     && !(case_relay && matches!(body.terms.target, RelayTargetV2::Continuation { .. }))
                 {
@@ -1006,7 +1009,7 @@ impl PositiveCarrierPhaseTwoV2 {
                         NativeCoverageV1::unsupported::<Self>("funding relay signed ancestor", "verified ancestor header unavailable")
                     })?;
                     signed_anchor = Some((anchor, daa));
-                    if body.terms.funding_purpose == RelayFundingPurposeV2::CaseC
+                    if matches!(body.terms.target, RelayTargetV2::InitialCase { .. } | RelayTargetV2::Continuation { .. })
                         && let Some(state) = selected_parent_state
                     {
                         let original = processor
@@ -1085,6 +1088,14 @@ impl PositiveCarrierPhaseTwoV2 {
                         }
                         Some(payload.consent.funding_output_index)
                     }
+                    A::SettleAssignment { assignment, case: None, .. } => {
+                        if rules.funding_relay_profile().requires_relay() {
+                            worker_rotation = Some(*assignment);
+                        }
+                        // A single signed payer receives the aggregate of the
+                        // unused worker and surplus legs. A remains output 1.
+                        worker_rotation.map(|_| 1u32)
+                    }
                     A::SettleAssignment { assignment, case: Some(case), .. } => {
                         use kaspa_consensus_core::{
                             palw_positive_assignment_funds_v2::native_assignment_outpoint_v2, palw_positive_rows_v2::PositiveRowsV2,
@@ -1107,6 +1118,9 @@ impl PositiveCarrierPhaseTwoV2 {
                                     funding(NativeRowKey::AssignmentFunding(*assignment))?,
                                     Some(NativeRowBody::AssignmentFunding(row)) if row.current_outpoint.is_some_and(spends)
                                 );
+                            if worker && rules.funding_relay_profile().requires_relay() {
+                                worker_rotation = Some(*assignment);
+                            }
                             if source || worker {
                                 case_backing = processor
                                     .prepare_committed_case_history_v2(carrier.prefix.selected_parent, state, (*case, None))
@@ -1118,7 +1132,9 @@ impl PositiveCarrierPhaseTwoV2 {
                                     })?;
                             }
                         }
-                        None
+                        // The exact worker payment has one payee. Only
+                        // output 1 can be the A continuation, never output 0.
+                        worker_rotation.map(|_| 1u32)
                     }
                     A::JoinAssignmentProver { consent, .. } => Some(consent.funding_output_index),
                     _ => None,
@@ -1128,6 +1144,21 @@ impl PositiveCarrierPhaseTwoV2 {
             if let (Some(index), Some(state), Some(entry)) = (output, selected_parent_state, current_output.as_ref()) {
                 let funding = NativeOutpoint { transaction: NativeHash64(tx.id().as_bytes()), index };
                 let now = point.daa_score;
+                if let Some(assignment) = worker_rotation {
+                    pending_relay = processor.check_pending_funding_relay_archive_v2(
+                        carrier.prefix.selected_parent,
+                        now,
+                        state,
+                        RelayFundingPurposeV2::PosterA,
+                        funding,
+                        |terms| {
+                            terms.assignment == assignment
+                                && matches!(terms.target, RelayTargetV2::Continuation { .. })
+                                && terms.expected_amount == entry.amount
+                                && now < terms.funding_admission_before_daa
+                        },
+                    )?;
+                }
                 if let Some(bundle) = initial_a {
                     pending_relay = processor.check_pending_funding_relay_archive_v2(
                         carrier.prefix.selected_parent,

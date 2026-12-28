@@ -1,5 +1,6 @@
 use std::{cmp::max, sync::Arc};
 
+use kaspa_consensus_core::errors::consensus::{ConsensusError, HistoryReadV1};
 use kaspa_consensus_core::BlockHash; // PR-9.5e: block hashes are Hash64
 use kaspa_consensus_core::api::{ChainAncestorSliceV1, ChainHistoryScopeV1, ConsensusApi};
 use kaspa_p2p_lib::{
@@ -91,6 +92,23 @@ impl Flow for RequestHeadersFlow {
     }
 }
 
+// Each frame can outlive its session while waiting for the next request.
+// The requested endpoints are immutable, so a longer tip is fine. Crossing
+// a DB, import epoch, pruning point or retention boundary requires a new read.
+type HeaderScope = Option<(ChainHistoryScopeV1, BlockHash)>;
+
+fn header_scope(api: &dyn ConsensusApi) -> Result<HeaderScope, ProtocolError> {
+    Ok(api.virtual_chain_stamp_v1()?.map(|stamp| (stamp.history, stamp.retention_root)))
+}
+
+fn check_header_scope(current: bool, expected: HeaderScope, observed: HeaderScope) -> Result<(), ProtocolError> {
+    if current && expected == observed {
+        Ok(())
+    } else {
+        Err(ConsensusError::History(HistoryReadV1::GenerationChanged, "header serving context changed".into()).into())
+    }
+}
+
 impl RequestHeadersFlow {
     pub fn new(ctx: FlowContext, router: Arc<Router>, incoming_route: IncomingRoute, header_format: HeaderFormat) -> Self {
         Self { ctx, router, incoming_route, header_format }
@@ -118,6 +136,10 @@ impl RequestHeadersFlow {
                 },
                 || self.incoming_route.is_closed(),
             ).await?;
+            let owner = session.weak_consensus_api_v1();
+            let current = || owner.ptr_eq(&self.ctx.consensus().unguarded_session().weak_consensus_api_v1());
+            let original = session.clone().spawn_blocking(|api| header_scope(api)).await?;
+            check_header_scope(current(), original, original)?;
             if !is_ancestor {
                 return Err(ProtocolError::OtherOwned(format!(
                     "get_hashes_between's low hash {} is not a chain ancestor of {}", low, high
@@ -132,7 +154,8 @@ impl RequestHeadersFlow {
                 let hashes = Arc::new(session.clone().spawn_blocking(move |c| {
                     c.get_hashes_between(low, high, max_blocks).map(|(hashes, _)| hashes)
                 }).await?);
-                let last = *hashes.last().expect("caller ensured that high and low are valid and different");
+                let last = *hashes.last().filter(|&&id| id != low).ok_or_else(||
+                    ConsensusError::History(HistoryReadV1::Unavailable, "header page made no progress".into()))?;
                 debug!("Got {} header hashes above {}", hashes.len(), low);
 
                 let mut page = 0..hashes.len();
@@ -142,6 +165,7 @@ impl RequestHeadersFlow {
                     let block_headers = session.clone().spawn_blocking(move |c| {
                         Self::read_header_page(c, &page_hashes[range], header_format)
                     }).await?;
+                    check_header_scope(current(), original, original)?;
                     let response = make_response!(Payload::BlockHeaders, BlockHeadersMessage { block_headers }, request_id);
                     if !advance_header_page(&mut page, hashes.len(), self.router.enqueue(response).await)? {
                         debug!("Retrying unsent headers above {low} at offset {} with {} headers", page.start, page.len());
@@ -151,6 +175,8 @@ impl RequestHeadersFlow {
                     drop(session);
                     dequeue!(self.incoming_route, Payload::RequestNextHeaders)?;
                     session = consensus.session().await;
+                    let observed = session.clone().spawn_blocking(|api| header_scope(api)).await?;
+                    check_header_scope(current(), original, observed)?;
                 }
                 low = last;
             }
@@ -206,6 +232,19 @@ mod ancestry_tests {
 
     fn scope(epoch: u64) -> ChainHistoryScopeV1 {
         ChainHistoryScopeV1 { import_epoch: epoch, pruning_point: BlockHash::default() }
+    }
+
+    #[test]
+    fn header_pages_do_not_cross_replacement_import_or_retention() {
+        let root = BlockHash::from_u64_word(3);
+        let original = Some((scope(4), root));
+        assert!(check_header_scope(true, original, original).is_ok());
+        assert!(check_header_scope(true, None, None).is_ok());
+        for (current, next) in [(false, original), (true, None), (true, Some((scope(5), root))),
+            (true, Some((scope(4), BlockHash::from_u64_word(7))))] {
+            assert!(matches!(check_header_scope(current, original, next),
+                Err(ProtocolError::ConsensusError(ConsensusError::History(HistoryReadV1::GenerationChanged, _)))));
+        }
     }
 
     fn step(epoch: u64, n: u64) -> ChainAncestorSliceV1 {

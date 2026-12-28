@@ -2,6 +2,7 @@
 //! failure may drive a retry. In particular WouldBlock also describes
 //! changed owners, a stale checkpoint and unfulfilled protocol conditions.
 use kaspa_database::prelude::StoreError;
+use kaspa_consensus_core::errors::consensus::{ConsensusError, HistoryReadV1};
 use kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1;
 use std::{fmt, io};
 
@@ -28,6 +29,16 @@ impl Wait {
             _ => {}
         }
         let cause = error.get_ref()?;
+        // Propagate explicit resource holds crossing ConsensusError -> io.
+        // A generic history Source does not prove that an unpublished DB
+        // can be repaired by polling the configured page mirrors.
+        if let Some(ConsensusError::History(reason, _)) = cause.downcast_ref::<ConsensusError>() {
+            return match reason {
+                HistoryReadV1::Memory => Some(Self::Memory),
+                HistoryReadV1::Storage => Some(Self::Storage),
+                _ => None,
+            };
+        }
         if cause.is::<kaspa_utils::fd_budget::Error>() {
             return Some(Self::Storage);
         }
@@ -47,6 +58,21 @@ impl Wait {
             };
         }
         cause.downcast_ref::<rocksdb::Error>().and_then(database_wait)
+    }
+}
+
+pub(crate) fn generation_changed(reason: &'static str) -> io::Error {
+    ConsensusError::History(HistoryReadV1::GenerationChanged, reason.into()).into_history_io_v1()
+}
+
+/// At an already-complete DB boundary the ordinary reader's KeyNotFound
+/// describes a missing required row. Keep unavailability of external
+/// history, resource refusal and changes of generation separate.
+pub(crate) fn completed_io(error: io::Error) -> io::Error {
+    if matches!(error.get_ref().and_then(|e| e.downcast_ref::<StoreError>()), Some(StoreError::KeyNotFound(_))) {
+        io::Error::new(io::ErrorKind::InvalidData, error)
+    } else {
+        error
     }
 }
 
@@ -85,7 +111,10 @@ pub(crate) fn iterator(error: Box<dyn std::error::Error>) -> io::Error {
         Ok(store) => completed(*store),
         Err(error) => match error.downcast::<rocksdb::Error>() {
             Ok(db) => database(*db),
-            Err(error) => super::invalid(error),
+            Err(error) => match error.downcast::<io::Error>() {
+                Ok(io) => completed_io(*io),
+                Err(error) => super::invalid(error),
+            },
         },
     }
 }
@@ -93,6 +122,29 @@ pub(crate) fn iterator(error: Box<dyn std::error::Error>) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn completed_iterator_keeps_resource_refusals_and_rejects_required_key_loss() {
+        for (reason, wait) in [
+            (HistoryReadV1::Memory, Some(Wait::Memory)),
+            (HistoryReadV1::Storage, Some(Wait::Storage)),
+            (HistoryReadV1::Source, None),
+            (HistoryReadV1::Continue, None),
+            (HistoryReadV1::GenerationChanged, None),
+            (HistoryReadV1::Interrupted, None),
+            (HistoryReadV1::InvalidData, None),
+            (HistoryReadV1::Unavailable, None),
+        ] {
+            let cause = ConsensusError::History(reason, "same diagnostic".into()).into_history_io_v1();
+            let error = iterator(Box::new(cause));
+            assert_eq!(Wait::classify(&error), wait);
+            assert_eq!(crate::pipeline::virtual_processor::VirtualStateProcessor::history_read_kind_v1(&error), reason);
+        }
+        let missing = StoreError::KeyNotFound(kaspa_database::prelude::DbKey::new(&[1], &[2u8][..]));
+        let issue = iterator(Box::new(crate::consensus::reader_store_io_error(missing)));
+        assert_eq!(issue.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(Wait::classify(&issue), None);
+    }
+
     #[test]
     fn complete_inventory_retries_only_typed_waits() {
         assert_eq!(Wait::classify(&native(NativeCoverageV1::zero())), None);

@@ -158,21 +158,15 @@ impl PalwChainStateV2 {
             return Err(bad());
         }
         let mut orders = Vec::new();
-        let mut count = 0;
-        let (mut cash, mut atoms) = (0u128, 0u128);
-        for (key, raw) in entries(r, OPEN) {
-            count += 1;
-            if count > p.max_orders as usize {
-                return Err(bad());
-            }
-            let row = decode(raw)?;
-            if row.0.1 != owner { continue; }
+        let mut totals = reservations::OwnerTotals::default();
+        for entry in expiry::owner_orders(r, p, owner)? {
+            let (order, row) = entry?;
             let held = limit(row).reservation(p.rules()).map_err(|_| bad())?;
-            cash = cash.checked_add(u128::from(held.sompi)).ok_or_else(bad)?;
-            if row.0.0 != model { continue; }
-            let order = id(key)?;
+            totals.add(row, &held)?;
+            if row.0.0 != model {
+                continue;
+            }
             let item = continuous::resting(r, order, row)?;
-            atoms = atoms.checked_add(held.atoms).ok_or_else(bad)?;
             orders.push(json!({
                 "orderId":order, "buy":row.0.3, "tick":item.order.tick.to_string(),
                 "priority":item.priority.to_string(), "lots":item.order.lots.to_string(),
@@ -181,9 +175,7 @@ impl PalwChainStateV2 {
                 "deadlineDaa":item.deadline.to_string(), "maxFeeSompi":item.order.max_fee.to_string()
             }));
         }
-        if count != open_count(self) || (cash, atoms) != reservations::balances(self, model, owner)? {
-            return Err(bad());
-        }
+        totals.reconcile(r, p, model, owner)?;
         Ok(orders)
     }
 
@@ -235,17 +227,26 @@ fn amount(n: u64, text: bool) -> Value {
     if text { json!(n.to_string()) } else { json!(n) }
 }
 
-fn continuous_row(r: &Route, p: Profile, key: Hash64, history: History, text: bool) -> ResultV<(Value, Creator)> {
+fn continuous_row(
+    state: &PalwChainStateV2,
+    p: Profile,
+    key: Hash64,
+    history: History,
+    text: bool,
+) -> ResultV<(Value, Creator, Option<u128>)> {
+    let r = db(state)?;
     let rate = audit::history_terms(r, p, key, history)?;
     let ((model, owner, buy, tick), (lots, filled, gross, cash, atoms), (burn, leg, priority, end)) = history;
-    let item = if end == 0 {
+    let (item, reserved) = if end == 0 {
         let row = read::<Pending>(r, OPEN, key)?.ok_or_else(bad)?;
-        Some(continuous::resting(r, key, row)?)
+        let item = continuous::resting(r, key, row)?;
+        let (_, reserved) = reservations::open_balances(r, p, row)?;
+        (Some(item), Some(reserved))
     } else {
         if r.aux.contains_key(&(TABLE, index(RANK, key))) {
             return Err(bad());
         }
-        None
+        (None, None)
     };
     let held = item.map(|v| v.held(p.rules())).transpose().map_err(|_| bad())?.unwrap_or_default();
     let cancel = read::<(Hash64, Hash64)>(r, CANCEL, key)?;
@@ -261,6 +262,10 @@ fn continuous_row(r: &Route, p: Profile, key: Hash64, history: History, text: bo
     } else {
         0
     };
+    // finish_release refunds only the unfilled reservation on cancel
+    // or expiry. Earlier improvement and self-prevention use a separate leg.
+    let refund = if buy && matches!(end, 2 | 3) { cash.checked_sub(improvement).ok_or_else(bad)? } else { 0 };
+    state.check_order_refund(key, owner, refund)?;
     let num = |n| amount(n, text);
     let mut result = json!({
         "orderId":key,"model":model,"owner":owner,"buy":buy,"status":order_status(end,filled)?,
@@ -277,15 +282,48 @@ fn continuous_row(r: &Route, p: Profile, key: Hash64, history: History, text: bo
     result["maxFeeSompi"] = json!(item.map(|v| num(v.order.max_fee)));
     result["cancelBlock"] = json!(cancel.map(|v| v.0));
     result["cancelTransaction"] = json!(cancel.map(|v| v.1));
-    Ok((result, rate))
+    Ok((result, rate, reserved))
+}
+
+impl PalwChainStateV2 {
+    /// One pre-existing continuous bid, addressed by a later mirrored fill.
+    /// The live OPEN, RANK and HISTORY must agree. No scan of other orders
+    /// or replay of this bid's historical fills is needed at the parent.
+    pub fn checked_resting_bid(&self, expected: Profile, model: Hash64, owner: Hash64, key: Hash64) -> ResultV<Option<Value>> {
+        let r = db(self)?;
+        let (start, current, p): Clock = r.aux_row(TABLE, CLOCK).ok_or_else(bad)?;
+        if !expected.valid() || expected != p || p.listing.is_none() || key == Hash64::default() {
+            return Err(bad());
+        }
+        let Some(row) = read::<Pending>(r, OPEN, key)? else { return Ok(None) };
+        if row.0 != (model, owner, CONTINUOUS, true) {
+            return Ok(None);
+        }
+        let (clock, last) = state(r, model, current.checked_sub(start).ok_or_else(bad)?)?.ok_or_else(bad)?;
+        let history = read::<History>(r, HISTORY, key)?.ok_or_else(bad)?;
+        if !matches!(clock.phase(), Phase::Continuous) || history.2.2 > last || history.2.3 != 0 {
+            return Err(bad());
+        }
+        let (mut bid, _, _) = continuous_row(self, p, key, history, false)?;
+        bid["lastPriority"] = json!(last);
+        Ok(Some(bid))
+    }
 }
 
 type IndexedFill = (Hash64, Hash64, u64, u32, TradeRow);
 
+// Keep the maker's authenticated FIFO position while sorting this one
+// order's bounded index. The wire record only contains the taker's rank.
+struct CheckedFill {
+    row: IndexedFill,
+    maker_priority: u64,
+    maker_complete: bool,
+}
+
 // Verify the two indexed observations before disclosing the counterparty.
 // A seller's actual charge is a cumulative difference. Never round the fee
 // again per leg, even if the incoming order was a buy.
-fn checked_fill(r: &Route, p: Profile, order: Hash64, history: History, suffix: &[u8], raw: &[u8]) -> ResultV<IndexedFill> {
+fn checked_fill(r: &Route, p: Profile, order: Hash64, history: History, suffix: &[u8], raw: &[u8]) -> ResultV<CheckedFill> {
     let other = id(suffix)?;
     if other == order
         || r.aux.get(&(TABLE, [TRADE, other.as_byte_slice(), order.as_byte_slice()].concat())).map(Vec::as_slice) != Some(raw)
@@ -295,7 +333,9 @@ fn checked_fill(r: &Route, p: Profile, order: Hash64, history: History, suffix: 
     let peer = read::<History>(r, HISTORY, other)?.ok_or_else(bad)?;
     let row: IndexedFill = borsh::from_slice(raw).map_err(|_| bad())?;
     let (_, taker, no, n, f) = row;
-    let (maker_id, taker_id, price) = if history.2.2 < peer.2.2 { (order, other, history.0.3) } else { (other, order, peer.0.3) };
+    let (maker_id, taker_id, maker, incoming) =
+        if history.2.2 < peer.2.2 { (order, other, &history, &peer) } else { (other, order, &peer, &history) };
+    let price = maker.0.3;
     let (bid, ask) = if history.0.2 { (history.0, peer.0) } else { (peer.0, history.0) };
     if bid.0 != ask.0
         || !bid.2
@@ -303,18 +343,28 @@ fn checked_fill(r: &Route, p: Profile, order: Hash64, history: History, suffix: 
         || bid.1 == ask.1
         || (f.buyer, f.seller) != (bid.1, ask.1)
         || history.2.2 == peer.2.2
+        // The matching loop takes min(maker.left, incoming.left). A
+        // self-prevented order never rests, and at least one side fills.
+        || maker.2.3 == 4
+        || (maker.2.3 != 1 && (incoming.2.3 != 1 || (n == 0 && f.lots != incoming.1.0)))
         || (f.maker, taker, f.tick, no) != (maker_id, taker_id, price, history.2.2.max(peer.2.2))
         || n >= p.listing.ok_or_else(bad)?.max_matches
         || price > bid.3
         || price < ask.3
         || f.lots == 0
-        || f.lots > history.1.1.min(peer.1.1)
+        || f.lots > maker.1.1
+        // Each preceding fill must account for at least one lot, even
+        // when a resident snapshot can see only this maker's single leg.
+        || f.lots.checked_add(u64::from(n)).is_none_or(|minimum| minimum > incoming.1.1)
         || f.lots.checked_mul(100 * u64::from(price)) != Some(f.paid)
         || f.proceeds.checked_add(f.burn).and_then(|n| n.checked_add(f.creator)) != Some(f.paid)
     {
         return Err(bad());
     }
-    Ok(row)
+    // Check the peer's lot, release and rank bounds before relying on its
+    // terminal status. Do not recursively walk the peer's own trade index.
+    audit::history_terms(r, p, other, peer)?;
+    Ok(CheckedFill { row, maker_priority: maker.2.2, maker_complete: maker.2.3 == 1 })
 }
 
 fn fill_details(rate: Creator, row: IndexedFill, text: bool) -> ResultV<Value> {
@@ -336,10 +386,94 @@ fn fill_details(rate: Creator, row: IndexedFill, text: bool) -> ResultV<Value> {
         "sellerBurnSompi":num(seller_burn),"sellerCreatorSompi":num(seller_creator)}))
 }
 
-pub(in crate::palw_state_v2::moe3_order::batch) fn order_view(r: &Route, key: Hash64) -> ResultV<Option<Value>> {
-    let Some(history) = read::<History>(r, HISTORY, key)? else { return Ok(None) };
+// Only a complete, ordered, mirrored index can distinguish an incoming
+// execution from subsequent hits on its residual, even in the same block.
+// These amounts describe this order, never the owner's intermediate balance.
+fn execution_split(p: Profile, history: History, rate: Creator, fills: &[CheckedFill]) -> ResultV<Value> {
+    let ((_, _, buy, tick), (lots, filled, gross, _, _), (_, _, priority, end)) = history;
+    let split = fills.partition_point(|r| r.row.2 == priority);
+    let (incoming, resting) = fills.split_at(split);
+    let (mut taken, mut basis, mut proceeds) = (0u64, 0u64, 0u64);
+    let mut previous = None;
+    for (i, fill) in incoming.iter().enumerate() {
+        let (block, _, _, index, f) = fill.row;
+        // A buy takes the lowest ask first, a sell the highest bid.
+        // Equal prices are broken by maker priority, never by order ID.
+        let rank = (if buy { f.tick } else { u32::MAX - f.tick }, fill.maker_priority);
+        taken = taken.checked_add(f.lots).ok_or_else(bad)?;
+        if index as usize != i
+            || block != incoming[0].row.0
+            || previous.is_some_and(|prev| prev >= rank)
+            || (!fill.maker_complete && taken != lots)
+        {
+            return Err(bad());
+        }
+        previous = Some(rank);
+        basis = basis.checked_add(if buy { f.paid } else { rate.fees(f.paid).net }).ok_or_else(bad)?;
+        if !buy {
+            proceeds = proceeds.checked_add(f.proceeds).ok_or_else(bad)?;
+            // The seller fee is cumulative, including the rounding carry.
+            if proceeds != rate.fees(basis).net {
+                return Err(bad());
+            }
+        }
+    }
+    // A taker can consume this specific maker only once. A self-prevented
+    // order never enters the book and cannot subsequently be a maker.
+    if resting.windows(2).any(|w| w[0].row.2 == w[1].row.2) || (end == 4 && !resting.is_empty()) {
+        return Err(bad());
+    }
+    let made = filled.checked_sub(taken).ok_or_else(bad)?;
+    let later_basis = gross.checked_sub(basis).ok_or_else(bad)?;
+    let residual = lots.checked_sub(taken).ok_or_else(bad)?;
+    let posted = if end == 4 { 0 } else { residual };
+    let unit = u64::from(tick) * 100;
+    let mut split = json!({
+        "takerLots":taken, "makerLots":made, "takerGrossSompi":basis, "makerGrossSompi":later_basis,
+        "postedLots":posted, "selfPreventedLots":residual - posted,
+    });
+    if buy {
+        if made.checked_mul(unit) != Some(later_basis) {
+            return Err(bad());
+        }
+        let improvement = taken.checked_mul(unit).and_then(|v| v.checked_sub(basis)).ok_or_else(bad)?;
+        split["priceImprovementSompi"] = json!(improvement);
+        split["postedSompi"] = json!(posted.checked_mul(unit).ok_or_else(bad)?);
+    } else {
+        split["postedAtoms"] = json!(u128::from(posted).checked_mul(p.lot_atoms).ok_or_else(bad)?.to_string());
+        split["takerSellerNetSompi"] = json!(proceeds);
+        split["makerSellerNetSompi"] = json!(rate.fees(gross).net.checked_sub(proceeds).ok_or_else(bad)?);
+    }
+    Ok(split)
+}
+
+// A live rank or an indexed trade is evidence of a continuous order,
+// even if the history record is missing. Inspect only the first key in
+// this order's trade range. An unrelated auction must still return None.
+fn selected_history(r: &Route, key: Hash64) -> ResultV<Option<History>> {
+    let history = read::<History>(r, HISTORY, key)?;
+    if history.is_none() {
+        let prefix = index(TRADE, key);
+        if r.aux.contains_key(&(TABLE, index(RANK, key)))
+            || r.aux.range((TABLE, prefix.clone())..).next().is_some_and(|((t, k), _)| *t == TABLE && k.starts_with(&prefix))
+        {
+            return Err(bad());
+        }
+    }
+    Ok(history)
+}
+
+pub(in crate::palw_state_v2::moe3_order::batch) fn order_view(state: &PalwChainStateV2, key: Hash64) -> ResultV<Option<Value>> {
+    let r = db(state)?;
+    let Some(history) = selected_history(r, key)? else { return Ok(None) };
     let (_, _, p): Clock = r.aux_row(TABLE, CLOCK).ok_or_else(bad)?;
-    let (mut v, rate) = continuous_row(r, p, key, history, false)?;
+    let (mut v, rate, reserved) = continuous_row(state, p, key, history, false)?;
+    // A queried sell can belong to another signer. Reconcile that owner's
+    // whole position on this branch, including sibling orders after release.
+    let (model, owner, buy, _) = history.0;
+    if !buy {
+        state.checked_order_wallet(model, owner, reserved)?;
+    }
     // The index is ordered by counterparty. Only a complete bounded result
     // is a chronological history. The two ordering keys identify each fill.
     let prefix = index(TRADE, key);
@@ -354,16 +488,12 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn order_view(r: &Route, key: Ha
             truncated = true;
             break;
         }
-        let row = checked_fill(r, p, key, history, &k[prefix.len()..], raw)?;
-        let (block, taker, no, n, f) = row;
+        let fill = checked_fill(r, p, key, history, &k[prefix.len()..], raw)?;
+        let f = fill.row.4;
         lots = lots.checked_add(f.lots).ok_or_else(bad)?;
         gross = gross.checked_add(if history.0.2 { f.paid } else { rate.fees(f.paid).net }).ok_or_else(bad)?;
         net = net.checked_add(f.proceeds).ok_or_else(bad)?;
-        let mut detail = fill_details(rate, row, false)?;
-        let fields = json!({"block":block,"taker":taker,"maker":f.maker,"tick":f.tick,"lots":f.lots,
-            "costSompi":f.paid,"sellerNetSompi":f.proceeds,"burnSompi":f.burn,"creatorSompi":f.creator});
-        detail.as_object_mut().ok_or_else(bad)?.extend(fields.as_object().ok_or_else(bad)?.clone());
-        fills.push(((no, n), detail));
+        fills.push(fill);
     }
     if !truncated && ((lots, gross) != (history.1.1, history.1.2) || (!history.0.2 && net != rate.fees(gross).net)) {
         return Err(bad());
@@ -374,11 +504,37 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn order_view(r: &Route, key: Ha
         }
         v["fillsTruncated"] = json!(true);
     }
-    fills.sort_by_key(|v| v.0);
-    if fills.windows(2).any(|w| w[0].0 == w[1].0) {
+    fills.sort_unstable_by_key(|r| (r.row.2, r.row.3));
+    if fills.windows(2).any(|w| (w[0].row.2, w[0].row.3) == (w[1].row.2, w[1].row.3)) {
         return Err(bad());
     }
-    v["fills"] = Value::Array(fills.into_iter().map(|x| x.1).collect());
+    if !truncated {
+        v["executionSplit"] = execution_split(p, history, rate, &fills)?;
+    }
+    let mut details = Vec::with_capacity(fills.len());
+    let mut seller_gross = 0u64;
+    for CheckedFill { row, .. } in fills {
+        let (block, taker, _, _, f) = row;
+        if !buy && !truncated {
+            // As in audit::lineage::seller, a one-sompi carry belongs to
+            // one specific fill even if the final proceeds are unchanged.
+            let buyer = rate.fees(f.paid);
+            let old = rate.fees(seller_gross);
+            seller_gross = seller_gross.checked_add(buyer.net).ok_or_else(bad)?;
+            let new = rate.fees(seller_gross);
+            if new.burn.checked_sub(old.burn).and_then(|v| v.checked_add(buyer.burn)) != Some(f.burn)
+                || new.registrant.checked_sub(old.registrant).and_then(|v| v.checked_add(buyer.registrant)) != Some(f.creator)
+            {
+                return Err(bad());
+            }
+        }
+        let mut detail = fill_details(rate, row, false)?;
+        let fields = json!({"block":block,"taker":taker,"maker":f.maker,"tick":f.tick,"lots":f.lots,
+            "costSompi":f.paid,"sellerNetSompi":f.proceeds,"burnSompi":f.burn,"creatorSompi":f.creator});
+        detail.as_object_mut().ok_or_else(bad)?.extend(fields.as_object().ok_or_else(bad)?.clone());
+        details.push(detail);
+    }
+    v["fills"] = Value::Array(details);
     Ok(Some(v))
 }
 
@@ -408,7 +564,7 @@ fn single_fill(r: &Route, p: Profile, order: Hash64, history: History, rate: Cre
     if rows.next().is_some() {
         return Ok(None);
     }
-    let row = checked_fill(r, p, order, history, &key[prefix.len()..], raw)?;
+    let row = checked_fill(r, p, order, history, &key[prefix.len()..], raw)?.row;
     let (block, taker, _, _, trade) = row;
     let gross = if history.0.2 { trade.paid } else { rate.fees(trade.paid).net };
     if trade.lots != filled || history.1.2 != gross || (!history.0.2 && rate.fees(gross).net != trade.proceeds) {
@@ -422,6 +578,32 @@ fn single_fill(r: &Route, p: Profile, order: Hash64, history: History, rate: Cre
 }
 
 impl PalwChainStateV2 {
+    pub(in crate::palw_state_v2::moe3_order::batch) fn checked_order_wallet(
+        &self,
+        model: Hash64,
+        owner: Hash64,
+        reserved: Option<u128>,
+    ) -> ResultV<u128> {
+        // Placement already debited the wallet. An outstanding reservation
+        // is not a second deduction from the selected wallet balance.
+        let wallet: u128 = self.position_value(&wallet_position(model, owner))?;
+        // As in moe3_position_view, the released wallet plus all open sells
+        // must fit the model's backing. A retired book can still report an
+        // old order, using the same recorded market as release-only clearing.
+        let held = match reserved {
+            Some(atoms) => atoms,
+            None => reservations::balances(self, model, owner)?.1,
+        };
+        let market = match self.read_moe3_market(model)? {
+            Some(market) => market,
+            None => self.bmr1_retirement(model).filter(|r| r.ballot.model == model).ok_or_else(bad)?.ballot.market,
+        };
+        if market.effective_reserve().is_err() || wallet.checked_add(held).is_none_or(|n| n > market.holders) {
+            return Err(bad());
+        }
+        Ok(wallet)
+    }
+
     /// A fixed number of indexed reads. The caller pins the post-state and
     /// checks paid Devnet activation. Never fall through to auction OPEN/CANCEL.
     pub fn continuous_order_snapshot(&self, expected: Profile, order: Hash64, rate_elapsed_ms: u64) -> ResultV<Option<Value>> {
@@ -432,14 +614,15 @@ impl PalwChainStateV2 {
         }
         let elapsed = now.checked_sub(start).ok_or_else(bad)?;
         let lag = rate_elapsed_ms.checked_sub(now).ok_or_else(bad)?;
-        let Some(history) = read::<History>(r, HISTORY, order)? else {
+        let Some(history) = selected_history(r, order)? else {
+            if read::<Pending>(r, OPEN, order)?.is_some_and(|row| row.0.2 == CONTINUOUS) {
+                return Err(bad());
+            }
             return Ok(None);
         };
-        let (mut row, rate) = continuous_row(r, p, order, history, true)?;
+        let (mut row, rate, reserved) = continuous_row(self, p, order, history, true)?;
         let (model, owner, _, _) = history.0;
-        // Placement already debited the wallet. An outstanding reservation
-        // is not a second deduction from the selected wallet balance.
-        let wallet: u128 = self.position_value(&wallet_position(model, owner))?;
+        let wallet = self.checked_order_wallet(model, owner, reserved)?;
         let (fill, details) = single_fill(r, p, order, history, rate)?.unwrap_or_default();
         row["singleFill"] = fill;
         row["singleFillDetails"] = details;

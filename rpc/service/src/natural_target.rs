@@ -48,7 +48,7 @@ pub(crate) fn parse_quote(key: &str) -> io::Result<(Hash64, u128, StaticJobV1)> 
 /// authoritative complete result for clients with narrower JSON number types.
 pub(crate) fn quote_view(tip: Hash64, candidate_daa: u64, input_job: Hash64,
     terms: &FrozenJobEconomicsV1) -> io::Result<serde_json::Value> {
-    terms.validate().map_err(|why| io::Error::new(io::ErrorKind::InvalidData, why))?;
+    let derived = terms.validated_target().map_err(|why| io::Error::new(io::ErrorKind::InvalidData, why))?;
     Ok(serde_json::json!({
         "version": 1, "selectedBlock": tip, "candidateDaa": candidate_daa,
         "inputJob": input_job, "economicsId": terms.id(),
@@ -62,6 +62,8 @@ pub(crate) fn quote_view(tip: Hash64, candidate_daa: u64, input_job: Hash64,
         "globalTarget": faster_hex::hex_string(&terms.global_target),
         "modelTarget": faster_hex::hex_string(&terms.model_target),
         "targetCap": faster_hex::hex_string(&terms.target_cap),
+        "targetCapReached": derived.cap_reached,
+        "targetDivisionRounded": derived.division_rounded,
         "canonicalEconomicsHex": faster_hex::hex_string(&borsh::to_vec(terms)?),
         "admissionProven": false, "fundsReserved": false, "signed": false
     }))
@@ -70,6 +72,27 @@ pub(crate) fn quote_view(tip: Hash64, candidate_daa: u64, input_job: Hash64,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quote_reports_cap_and_rounding_independently_from_frozen_inputs() {
+        let h = Hash64::from_u64_word(1);
+        let t = |v| { let mut bytes = [0u8; 32]; bytes[31] = v; bytes };
+        let mut terms = FrozenJobEconomicsV1 {
+            version: 1, network: h, profile: h, model_work_profile: h, model: h, meter: h, descriptor: h,
+            target_snapshot: h, budget_snapshot: h, w_ref: 3, w_max: 9, w_job_max: 6,
+            global_target: t(5), target_cap: t(7), model_target: t(7), work_unit: 2, r_base: 10, reserved_reward: 20,
+        };
+        for (global, cap, result, reached, rounded) in [(5,7,7,true,true), (6,8,8,true,false), (5,8,7,false,true)] {
+            terms.global_target = t(global);
+            terms.target_cap = t(cap);
+            terms.model_target = t(result);
+            let view = quote_view(h, 8, h, &terms).unwrap();
+            assert_eq!(view["targetCapReached"], reached);
+            assert_eq!(view["targetDivisionRounded"], rounded);
+            terms.model_target = t(result + 1);
+            assert!(quote_view(h, 8, h, &terms).is_err());
+        }
+    }
 
     #[test]
     fn snapshot_query_rejects_missing_zero_and_ambiguous_keys() {

@@ -11,10 +11,16 @@ impl PalwChainStateV2 {
         if !shared_job_capacity_at(params, daa) {
             return Ok(None);
         }
+        self.fast_job_batch_capacity_hold(params, daa, 1)
+    }
+
+    pub(in crate::palw_state_v2) fn fast_job_batch_capacity_hold(
+        &self, params: &Params, daa: u64, jobs: usize,
+    ) -> io::Result<Option<ClaimCapacityHold>> {
         let profile = params.palw_fast_final600_at(daa).ok_or_else(|| io::Error::other("missing active shared Job profile"))?;
         let native =
             params.palw_winner_service_capacity_at(daa).ok_or_else(|| io::Error::other("missing shared Job native supply"))?;
-        projected_hold_at(self, daa, profile.court, native, 1, true).map_err(io::Error::other)
+        projected_hold_at(self, daa, profile.court, native, jobs, shared_job_capacity_at(params, daa)).map_err(io::Error::other)
     }
 }
 

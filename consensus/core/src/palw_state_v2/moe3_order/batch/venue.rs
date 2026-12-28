@@ -11,11 +11,14 @@ use crate::palw_model_market_v1::moe3::auction::{
 use std::collections::btree_map::Entry;
 mod audit;
 mod replay;
+pub(super) mod settlement;
 pub(super) use replay::check as check_replayed_trade;
 mod codec;
 mod continuous;
 mod independent;
 mod indication;
+pub(crate) mod expiry;
+pub(super) use expiry::{check_deadlines, check_replayed_expiry};
 pub(super) use continuous::{execute, preview};
 mod view;
 pub(super) use view::order_view;
@@ -98,7 +101,7 @@ pub(in crate::palw_state_v2) fn opened(b: &mut TransitionBuilder<'_>, ctx: &Palw
 fn trial_draws(clock: Listing) -> bool {
     clock.tested == u8::from(clock.cutoff.is_some())
 }
-fn state(r: &Route, model: Hash64, now: u64) -> ResultV<Option<State>> {
+pub(super) fn state(r: &Route, model: Hash64, now: u64) -> ResultV<Option<State>> {
     let a = read::<State>(r, ACTIVE, model)?;
     let c = read::<State>(r, RUN, model)?;
     let Some((mut clock, rank)) = a.or(c) else { return Ok(None) };
@@ -183,6 +186,46 @@ fn restore_order(book: &mut Book, mut start: Listing, p: Profile, key: Hash64, r
 fn creator(row: Pending) -> Creator {
     if row.2.1 { Creator::LegacyRegistered } else { Creator::Genesis }
 }
+
+// Due IDs are ordered as in OPEN, so orders on one market need not be adjacent.
+// Cache only the elapsed time of a validated continuous clock, never the
+// expiry decision. One market needs no allocation. Each additional key
+// corresponds to at least one of the at most max_orders pending rows.
+#[derive(Default)]
+struct ExpiryClocks {
+    first: Option<(Hash64, u64)>,
+    others: BTreeMap<Hash64, u64>,
+}
+
+impl ExpiryClocks {
+    fn expired(&mut self, row: &Pending, daa: u64, load: impl FnOnce(Hash64) -> ResultV<Listing>) -> ResultV<bool> {
+        let (model, _, period, _) = row.0;
+        if period != CONTINUOUS {
+            return Err(bad());
+        }
+        let checked = || {
+            let clock = load(model)?;
+            if slot(clock) != CONTINUOUS {
+                return Err(bad());
+            }
+            Ok(clock.elapsed())
+        };
+        let elapsed = match self.first {
+            None => {
+                let elapsed = checked()?;
+                self.first = Some((model, elapsed));
+                elapsed
+            }
+            Some((first, elapsed)) if first == model => elapsed,
+            Some(_) => match self.others.entry(model) {
+                Entry::Occupied(entry) => *entry.get(),
+                Entry::Vacant(entry) => *entry.insert(checked()?),
+            },
+        };
+        Ok(row.1.3 < elapsed || row.2.0 < daa)
+    }
+}
+
 pub(super) fn advance(b: &mut TransitionBuilder<'_>, ctx: &PalwBlockContextV2, p: Profile, now: u64) -> ResultV<()> {
     let r = db(&b.state)?;
     let mut updates = BTreeMap::new();
@@ -197,23 +240,18 @@ pub(super) fn advance(b: &mut TransitionBuilder<'_>, ctx: &PalwBlockContextV2, p
         let next = old.advance(now, |_| None).map_err(|_| bad())?;
         updates.insert(model, (old, next));
     }
-    let new =
-        entries(r, NEW).map(|(k, v)| Ok((id(k)?, borsh::from_slice::<Hash64>(v).map_err(|_| bad())?))).collect::<ResultV<Vec<_>>>()?;
+    let new = entries(r, NEW)
+        .take(MAX_ACTIVE - updates.len() + 1)
+        .map(|(k, v)| Ok((id(k)?, borsh::from_slice::<Hash64>(v).map_err(|_| bad())?)))
+        .collect::<ResultV<Vec<_>>>()?;
     if new.len() + updates.len() > MAX_ACTIVE {
         return Err(bad());
     }
     let mut groups = BTreeMap::new();
     let mut due = 0;
     let mut releases = Vec::new();
-    // Constant space for runs of concentrated orders. Discard before
-    // releases or any transition that could change the selected clock.
-    let mut prior_run: Option<(Hash64, Listing)> = None;
-    for (i, ((_, k), raw)) in pending(&b.state).enumerate() {
-        if i >= p.max_orders as usize {
-            return Err(bad());
-        }
-        let key = id(&k[OPEN.len()..])?;
-        let row = decode(raw)?;
+    let mut clocks = ExpiryClocks::default();
+    expiry::visit_due(&b.state, p, &updates, now, ctx.daa_score, |key, row| {
         let model = row.0.0;
         if let Some(&(old, next)) = updates.get(&model) {
             if old.settled != next.settled {
@@ -224,23 +262,14 @@ pub(super) fn advance(b: &mut TransitionBuilder<'_>, ctx: &PalwBlockContextV2, p
                 rows.push((key, row));
                 due += 1;
             }
+        } else if clocks.expired(&row, ctx.daa_score, |id| Ok(state(r, id, now)?.ok_or_else(bad)?.0))? {
+            releases.push((key, row));
         } else {
-            let c = match prior_run {
-                Some((id, clock)) if id == model => clock,
-                _ => {
-                    let (clock, _) = state(r, model, now)?.ok_or_else(bad)?;
-                    prior_run = Some((model, clock));
-                    clock
-                }
-            };
-            if slot(c) != CONTINUOUS || row.0.2 != CONTINUOUS {
-                return Err(bad());
-            }
-            if row.1.3 < c.elapsed() || row.2.0 < ctx.daa_score {
-                releases.push((key, row));
-            }
+            return Err(bad());
         }
-    }
+        Ok(())
+    })?;
+    drop(clocks);
     let mut closing = independent::rebuild(&groups, due, |model, (rows, old, who)| {
         let mut book = restored(model, *old, p).ok()?;
         for &(key, row) in rows {
@@ -361,6 +390,19 @@ pub(in crate::palw_state_v2) fn fold_orders(
     ctx: &PalwBlockContextV2,
     orders: &[AcceptedOrder],
 ) -> ResultV<()> {
+    if orders.is_empty() {
+        return Ok(());
+    }
+    let sources = Sources::at(b.extras, ctx.daa_score);
+    fold_with_sources(b, ctx, orders, &sources)
+}
+
+fn fold_with_sources(
+    b: &mut TransitionBuilder<'_>,
+    ctx: &PalwBlockContextV2,
+    orders: &[AcceptedOrder],
+    sources: &Sources,
+) -> ResultV<()> {
     if let Some(p) = b.extras.batch_auction.filter(|p| p.listing.is_some()) {
         let mut books = Books::new();
         let mut remaining = p.max_orders;
@@ -380,14 +422,22 @@ pub(in crate::palw_state_v2) fn fold_orders(
                     }
                 }
                 remaining -= 1;
-                apply_cached(b, ctx, order, payer, txid, &mut books)?;
+                apply_cached(b, ctx, order, payer, txid, sources.permits(a.1), &mut books)?;
             } else {
                 fold(b, ctx, a)?;
             }
         }
     } else {
+        // Keep the legacy ordering and per-order book. Reuse the same
+        // permit index even if the listing profile has not started.
         for &a in orders {
-            fold(b, ctx, a)?;
+            if let AuthenticatedAction::Trade { order, payer, txid } = a.0
+                && order.tag() == TAG
+            {
+                apply_cached(b, ctx, order, payer, txid, sources.permits(a.1), &mut Books::new())?;
+            } else {
+                fold(b, ctx, a)?;
+            }
         }
     }
     Ok(())

@@ -45,6 +45,7 @@ fn recover_links_if(
             continue;
         }
         let id: Hash64 = fs::read_to_string(slot.join("claim"))?.parse()?;
+        let _publish = crate::palw_retention::pin_attempt_publication(id);
         let target = crate::palw_producer::palw_retained_material_path(retention, &id);
         if target.try_exists()? {
             continue;
@@ -139,6 +140,7 @@ pub(super) fn stage(slot: &Path, retention: &Path, id: Hash64, tx: &Transaction,
     fs::rename(pending, slot)?;
     fs::File::open(root)?.sync_all()?;
     fs::create_dir_all(retention)?;
+    let _publish = crate::palw_retention::pin_attempt_publication(id);
     let original = crate::palw_producer::palw_retained_material_path(retention, &id);
     fs::hard_link(slot.join(format!("{id}.material")), original)?;
     fs::File::open(retention)?.sync_all()

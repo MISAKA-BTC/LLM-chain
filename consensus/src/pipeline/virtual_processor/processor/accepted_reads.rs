@@ -7,7 +7,7 @@ use crate::{consensus::reader_store_io_error, processes::ghostdag::ordering::Sor
 use kaspa_consensus_core::{
     acceptance_data::MergesetBlockAcceptanceData as Group,
     block::{Block, BlockTransactionsV3},
-    palw_native_resource_v1::NativeDecodeErrorV1,
+    palw_native_resource_v1::{NativeChainStateV1, NativeDecodeErrorV1},
     palw_tb1::verify_accepted_body,
 };
 use std::io::{self, Error, ErrorKind};
@@ -54,7 +54,7 @@ impl VirtualStateProcessor {
         check_history_header_v1(&header, block)?;
         let body = self.block_transactions_store.get(block).map_err(reader_store_io_error)?;
         verify_accepted_body(&Block::from_arcs(header, body.clone()), block).map_err(|e| match e {
-            NativeDecodeErrorV1::Resource(_) => Error::new(ErrorKind::WouldBlock, "accepted body read resources unavailable"),
+            NativeDecodeErrorV1::Resource(reason) => Error::new(ErrorKind::WouldBlock, reason),
             NativeDecodeErrorV1::Decode(_) => invalid("accepted body differs from header"),
         })?;
         if body.is_empty() || body.iter().enumerate().any(|(i, tx)| !tx.id_is_current() || tx.is_coinbase() != (i == 0)) {
@@ -64,6 +64,14 @@ impl VirtualStateProcessor {
     }
 
     pub(crate) fn accepted_data_for_read_v1(&self, block: BlockHash) -> io::Result<Arc<AcceptanceData>> {
+        self.accepted_data_with_parent_v1(block, None)
+    }
+
+    // A historical fold already owns the authenticated parent. Asking for
+    // the same detached history again while holding its slot can deadlock.
+    pub(super) fn accepted_data_with_parent_v1(
+        &self, block: BlockHash, fold_parent: Option<&NativeChainStateV1>,
+    ) -> io::Result<Arc<AcceptanceData>> {
         let header = self.headers_store.get_header(block).map_err(reader_store_io_error)?;
         check_history_header_v1(&header, block)?;
         if block == self.genesis.hash {
@@ -76,10 +84,10 @@ impl VirtualStateProcessor {
                 self.with_accepted_link_inner_v1(block, |_, data| {
                     // Only copy results after the bounded decode and commitment check.
                     let mut out = Vec::new();
-                    out.try_reserve_exact(data.len()).map_err(|_| ErrorKind::WouldBlock)?;
+                    out.try_reserve_exact(data.len()).map_err(|_| ErrorKind::OutOfMemory)?;
                     for g in data {
                         let mut entries = Vec::new();
-                        entries.try_reserve_exact(g.accepted_transactions.len()).map_err(|_| ErrorKind::WouldBlock)?;
+                        entries.try_reserve_exact(g.accepted_transactions.len()).map_err(|_| ErrorKind::OutOfMemory)?;
                         entries.extend_from_slice(&g.accepted_transactions);
                         out.push(Group { block_hash: g.block_hash, accepted_transactions: entries });
                     }
@@ -96,9 +104,18 @@ impl VirtualStateProcessor {
                 .1
                 .is_some()
             {
-                let parent = self.palw_historical_state_checked_v1(gd.selected_parent)?;
+                let detached;
+                let parent = if let Some(parent) = fold_parent {
+                    if parent.last_point().map_or(self.genesis.hash, |p| p.block) != gd.selected_parent {
+                        return Err(invalid("EXEC history parent differs from folded state"));
+                    }
+                    parent
+                } else {
+                    detached = self.palw_historical_state_checked_v1(gd.selected_parent)?;
+                    detached.state()
+                };
                 let (augmented, closure) = self
-                    .palw_exec_v2_augment(block, &header, Some(parent.state()), gd)
+                    .palw_exec_v2_augment(block, &header, Some(parent), gd)
                     .map_err(|_| invalid("retained EXEC anchor cannot be verified"))?;
                 if closure.is_none() {
                     return Err(ErrorKind::WouldBlock.into());
@@ -140,6 +157,12 @@ impl VirtualStateProcessor {
         } else {
             data.as_slice()
         };
+        self.visit_accepted_groups_v1(groups, &mut visit)
+    }
+
+    pub(super) fn visit_accepted_groups_v1(
+        &self, groups: &[Group], mut visit: impl FnMut(&Transaction) -> io::Result<()>,
+    ) -> io::Result<()> {
         for group in groups {
             if group.accepted_transactions.is_empty() {
                 continue;

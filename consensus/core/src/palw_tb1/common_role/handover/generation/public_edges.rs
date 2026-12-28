@@ -1,0 +1,128 @@
+//! The activation export supplies preimages, never authority to adopt a
+//! selected-edge calendar. Only an independently reviewed release can pin
+//! a public initial schedule and its successor rule on the same Genesis.
+use super::{Hash, Hash64, Params, Rules};
+use crate::{
+    network::NetworkId,
+    palw_tb1::common_rebootstrap::{CommonRecovery, authorized_ruleset},
+};
+
+#[derive(Clone, Copy)]
+struct Approval {
+    network: NetworkId,
+    genesis: Hash64,
+    recovery_ruleset: Hash,
+    // CommonRecovery::schedule covers G1 suite, roster and all three
+    // original rounds, their absolute cuts and signed freeze policies.
+    initial_schedule: Hash64,
+    // Rules::id covers predecessor IDs, activation, service commitments,
+    // positional follow-on, intent, capacity and signed restart windows.
+    successor: Hash64,
+}
+
+// No public suite, dates or signer permission are inferred from a drill.
+// This table is part of the reviewed release, never the runtime overlay.
+const APPROVED: &[Approval] = &[];
+
+fn select(
+    records: &[Approval], network: NetworkId, genesis: Hash64, recovery: Hash, rules: &Rules,
+) -> Result<Approval, &'static str> {
+    rules.check_public_windows()?;
+    if rules.genesis != genesis || genesis == Hash64::default() || recovery == Hash::default()
+        || rules.activation_daa == 0 || rules.activation_daa == u64::MAX
+        || !rules.shared_job_capacity || rules.edge_commitments.is_none()
+        || rules.follow_plan.is_none_or(|plan| plan.terms().is_err())
+    {
+        return Err("public ROLE requires its own complete funded selected-edge calendar");
+    }
+    let mut matched = records.iter().filter(|row| row.network == network && row.genesis == genesis);
+    let row = matched.next().ok_or("public ROLE edge calendar is not approved for this network and Genesis")?;
+    if matched.next().is_some() || row.recovery_ruleset != recovery || row.initial_schedule == Hash64::default()
+        || row.successor != rules.id()
+    {
+        return Err("public ROLE edge approval is ambiguous or differs from the initial or successor contract");
+    }
+    Ok(*row)
+}
+
+impl Approval {
+    fn accepts_initial(&self, generation: u64, genesis: Hash64, recovery: Hash, signed: Hash64, opened: Hash64) -> bool {
+        generation == 1 && genesis == self.genesis && recovery == self.recovery_ruleset
+            && signed == self.initial_schedule && opened == self.initial_schedule
+    }
+}
+
+impl Rules {
+    fn public_approval(&self, params: &Params) -> Result<Approval, &'static str> {
+        if !params.uses_genesis_contract() || params.is_paid_devnet() {
+            return Err("public ROLE edges require the shipped public Genesis");
+        }
+        let recovery = authorized_ruleset(params).ok_or("missing public ROLE recovery authority")?;
+        select(APPROVED, params.net, params.genesis.hash, recovery, self)
+    }
+
+    pub(crate) fn check_public_successor(&self, params: &Params) -> Result<(), &'static str> {
+        self.public_approval(params).map(|_| ())
+    }
+
+    pub(crate) fn check_public_origin(&self, params: &Params, origin: &CommonRecovery) -> Result<(), &'static str> {
+        if !params.uses_genesis_contract() || self.edge_commitments.is_none() || origin.valid_from_daa < self.activation_daa {
+            return Ok(());
+        }
+        let approval = self.public_approval(params)?;
+        if !approval.accepts_initial(
+            origin.generation, origin.genesis, origin.ruleset, origin.terms.next_schedule, CommonRecovery::schedule(&origin.plan),
+        ) {
+            return Err("first ROLE recovery differs from the approved public edge origin");
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::network::NetworkType;
+    use super::super::{FollowPlan, edge_contract::plan::{Plan, Window}};
+    use crate::palw_tb1::common_role::handover::restart::RestartWindows;
+
+    #[test]
+    fn public_edge_approval_reopens_only_the_same_network_genesis_and_signed_calendar() {
+        let h = Hash64::from_u64_word;
+        let network = NetworkId::with_suffix(NetworkType::Testnet, 13);
+        let recovery = Hash::from_bytes([5; 32]);
+        let rules = Rules {
+            prior_params: Hash::from_bytes([6; 32]),
+            prior_schedule: Hash::from_bytes([7; 32]),
+            genesis: h(9), activation_daa: 500,
+            blue_after_result: [[110, 130, 150, 170, 190, 210], [60, 80, 100, 120, 140, 230], [240, 260, 280, 300, 320, 340]],
+            daa_after_start: [[100, 110], [112, 120], [160, 185]], max_shift: 3,
+            receipt_calendar: true, candidate_intent: true, bounded_role_controls: true,
+            protected_key_intake: true, shared_job_capacity: true, edge_commitments: Some([h(1), h(2), h(3)]),
+            follow_plan: Some(FollowPlan::new(Plan {
+                max_phase: 7, windows: [269, 285, 288].map(|earliest| Window {
+                    earliest, latest: earliest + 3, width: 2, load: [1; 9],
+                }),
+            }).unwrap()),
+            restart: Some(RestartWindows { normal_until_offset: 4, from_offset: 8, until_offset: 100 }),
+        };
+        let approved = Approval { network, genesis: h(9), recovery_ruleset: recovery, initial_schedule: h(10), successor: rules.id() };
+        let restored: Rules = serde_json::from_slice(&serde_json::to_vec(&rules).unwrap()).unwrap();
+        let checked = |records: &[Approval], value: &Rules| select(records, network, h(9), recovery, value);
+        let reopened = checked(&[approved], &restored).unwrap();
+        assert!(reopened.accepts_initial(1, h(9), recovery, h(10), h(10)));
+        assert!(!reopened.accepts_initial(2, h(9), recovery, h(10), h(10)));
+        assert!(!reopened.accepts_initial(1, h(9), recovery, h(11), h(10)));
+        assert!(!reopened.accepts_initial(1, h(9), recovery, h(10), h(11)));
+        assert!(!reopened.accepts_initial(1, h(9), recovery, h(11), h(11)));
+        assert!(checked(&[], &restored).is_err());
+        assert!(checked(&[approved, approved], &restored).is_err());
+        assert!(checked(&[Approval { network: NetworkId::new(NetworkType::Mainnet), ..approved }], &restored).is_err());
+        assert!(checked(&[Approval { genesis: h(11), ..approved }], &restored).is_err());
+        assert!(checked(&[Approval { recovery_ruleset: Hash::default(), ..approved }], &restored).is_err());
+        assert!(checked(&[Approval { initial_schedule: Hash64::default(), ..approved }], &restored).is_err());
+        assert!(checked(&[approved], &Rules { activation_daa: 501, ..restored }).is_err());
+        assert!(checked(&[approved], &Rules { edge_commitments: Some([h(2), h(1), h(3)]), ..restored }).is_err());
+        assert!(checked(&[approved], &Rules { follow_plan: None, ..restored }).is_err());
+    }
+}

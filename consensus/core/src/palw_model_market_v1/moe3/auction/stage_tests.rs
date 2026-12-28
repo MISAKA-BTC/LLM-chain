@@ -446,3 +446,79 @@ fn noncrossing_orders_match_preview_limits_and_restore_on_both_sides() {
     assert!(b.orders().is_empty());
     assert!(b.levels().is_empty());
 }
+
+
+#[test]
+fn abandoned_taker_plans_leave_fifo_volume_and_depth_unchanged() {
+    for rate in [Creator::Genesis, Creator::LegacyRegistered] {
+        let mut book = Clob::default();
+        for id in [9, 3] {
+            book.submit(RULES, rate, 4, h(id), limit(id, Side::Sell, 60, 3), 10, 0, 1, |_| true).unwrap();
+        }
+        let depth = book.levels().clone();
+        let initial = book.clone();
+        // Non-crossing, partial maker, exact maker, multiple makers and residual.
+        for (tick, lots, live) in [(59, 2, 3), (60, 1, 2), (60, 3, 1), (70, 4, 1), (70, 6, 0), (70, 7, 1)] {
+            let order = limit(11, Side::Buy, tick, lots);
+            let expected = book.projected_len(RULES, rate, 4, order, 10, 0, 1).unwrap();
+            let plan = book.stage(RULES, rate, 4, h(20), order, 10, 0, 1, |_| true).unwrap();
+            assert_eq!((plan.projected_len(), plan.priority()), (live, 3));
+            assert_eq!(expected, live);
+            drop(plan);
+            assert_eq!(book, initial);
+            assert_eq!(book.levels(), &depth);
+        }
+        let self_order = limit(3, Side::Buy, 70, 4);
+        let refused = book.stage(RULES, rate, 4, h(21), self_order, 10, 0, 1, |_| true).unwrap();
+        assert!(refused.execution().self_cancel);
+        assert_eq!(refused.projected_len(), 1);
+        drop(refused);
+        assert_eq!(book, initial);
+        let committed = book.stage(RULES, rate, 4, h(21), self_order, 10, 0, 1, |_| true).unwrap().commit();
+        assert_eq!(committed.fills.len(), 1);
+        assert_eq!(committed.fills[0].maker, h(9));
+        assert_eq!(book.last(), 3);
+        assert_eq!(book.orders()[&h(3)].priority, 2);
+        assert_eq!(book.levels(), &BTreeMap::from([((false, 60), 3)]));
+    }
+}
+
+#[test]
+fn global_cap_can_refuse_only_the_increment_and_accept_a_slot_replacement() {
+    let rules = Rules { max_orders: 2, ..RULES };
+    let mut book = Clob::default();
+    book.submit(rules, Creator::Genesis, 2, h(1), limit(1, Side::Sell, 2, 3), 7, 0, 1, |_| true).unwrap();
+    // The other market holds the last global slot.
+    let post = book.stage(rules, Creator::Genesis, 2, h(2), limit(2, Side::Buy, 1, 1), 7, 0, 1, |_| true).unwrap();
+    assert!(post.projected_len() + 1 > rules.max_orders as usize);
+    drop(post);
+    let trade = book.stage(rules, Creator::Genesis, 2, h(3), limit(2, Side::Buy, 3, 4), 7, 0, 1, |_| true).unwrap();
+    assert_eq!(trade.projected_len() + 1, rules.max_orders as usize);
+    let result = trade.commit();
+    assert_eq!(result.residual.unwrap().left, 1);
+    assert_eq!(book.last(), 2);
+    assert_eq!(book.best(), (Some(3), None));
+}
+
+#[test]
+fn bulk_expiry_matches_serial_release_order_and_keeps_inclusive_endpoints() {
+    let mut book = Clob::default();
+    for i in (1..=64u64).rev() {
+        let (side, price) = if i % 2 == 0 { (Side::Buy, 10) } else { (Side::Sell, 11) };
+        let order = Limit { expires_ms: 100 + (i % 3), ..limit(i, side, price, 2) };
+        book.submit(RULES, Creator::Genesis, 64, h(i), order, 10 + (i % 5), 1, 1, |_| true).unwrap();
+    }
+    let mut serial = book.clone();
+    for (ms, daa) in [(100, 10), (101, 11), (101, 14), (103, 14)] {
+        let expected: Vec<_> = serial.orders().iter()
+            .filter(|(_, row)| row.deadline < daa || row.order.expires_ms < ms)
+            .map(|(&id, &row)| (id, row)).collect();
+        for (id, row) in &expected {
+            assert_eq!(serial.cancel(*id, row.order.owner).unwrap(), *row);
+        }
+        let _ = book.levels();
+        assert_eq!(book.expire(ms, daa), expected);
+        assert_eq!(book, serial);
+        assert_eq!(book.levels(), serial.levels());
+    }
+}

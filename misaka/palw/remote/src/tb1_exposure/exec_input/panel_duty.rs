@@ -15,6 +15,10 @@ use kaspa_consensus_core::{
 use misaka_palw_tir_exec::node::qf1::LocalInstance;
 pub use kaspa_consensus_core::palw_tb1::panel_reply_carrier::{PublishedPanelApproval, REPLAY_SIGNATURE_DOMAIN, actor_id};
 
+#[path = "evaluation.rs"]
+mod evaluation;
+pub use evaluation::{EvaluationMismatch, EvaluationOutcome};
+
 /// Look up a signer's accepted replay approval and the first effective
 /// computational refutation on the same selected history. The replay identity
 /// still requires a separate liability contract before its bond can be debited.
@@ -60,9 +64,10 @@ impl BranchExecInput<'_> {
         instance: &LocalInstance<'_>,
         key: &MLDSA87VerificationKey,
     ) -> io::Result<[u8; 64]> {
+        let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
         let point = state.last_point().ok_or_else(|| invalid("missing native PANEL parent"))?;
         let check_tip = || {
-            if point.block != self.parent || native.get_sink() != self.parent {
+            if point.block != self.parent || native.get_sink() != self.parent || crate::tb1_exposure::stable_import_epoch(native)? != epoch {
                 return Err(io::Error::new(io::ErrorKind::WouldBlock, "native PANEL view moved"));
             }
             Ok(())
@@ -80,6 +85,11 @@ impl BranchExecInput<'_> {
         }
         if point.daa_score >= draw.deadline {
             return Err(io::ErrorKind::TimedOut.into());
+        }
+        if draw.selected.len() == 1 && evaluation::local(&self.input) {
+            let result = self.evaluate_native_original(native, state, original, instance, key, None)?;
+            check_tip()?;
+            return result.message();
         }
         let (claimed, replayed) = self.replay_accepted_original(native, draw.original_block, original, instance)?;
         if claimed != replayed {
@@ -384,6 +394,11 @@ impl LocalReplayDraw {
     ) -> io::Result<std::process::Command> {
         self.message(key)?;
         self.live(native)?;
+        if evaluation::local(input) && self.selected.len() == 1 {
+            if self.chain != input.chain || self.deadline != input.terms.deadline_exclusive_daa || actor_id(input.owner) == actor_id(key) {
+                return Err(invalid("invalid QF1 evaluation worker duty"));
+            }
+        }
         let (body, owner) = read_published_qf1_original(native, self.receipt)?;
         if input.read_qf1_original(native, self.receipt, &body, &owner)? != self.original {
             return Err(invalid("different PANEL Original"));
@@ -405,6 +420,11 @@ impl LocalReplayDraw {
         paths: &Qf1WorkerPaths<'_>,
         deadline: std::time::Instant,
     ) -> io::Result<[u8; 64]> {
+        if self.selected.len() == 1 && evaluation::local(input) {
+            return self.evaluate_published_worker(native, input, key, paths, deadline, None)?.message();
+        }
+        let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
+        let tip = native.get_sink();
         let mut tokens = tempfile::NamedTempFile::new()?;
         serde_json::to_writer(tokens.as_file_mut(), input.tokens())?;
         let command = self.published_worker_command(native, input, key, paths, tokens.path())?;
@@ -414,6 +434,7 @@ impl LocalReplayDraw {
             return Err(invalid("worker replay differs from published PANEL Original"));
         }
         self.live(native)?;
+        crate::tb1_exposure::exec_input::check_audit_view(native, tip, epoch)?;
         if std::time::Instant::now() >= deadline {
             return Err(io::ErrorKind::TimedOut.into());
         }
@@ -429,9 +450,16 @@ impl LocalReplayDraw {
         instance: &LocalInstance<'_>,
         key: &MLDSA87VerificationKey,
     ) -> io::Result<[u8; 64]> {
+        if self.selected.len() == 1 && evaluation::local(input) {
+            return self.evaluate_published_original(native, input, instance, key, None)?.message();
+        }
+        let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
+        let tip = native.get_sink();
         self.live(native)?;
         let (body, owner) = read_published_qf1_original(native, self.receipt)?;
-        self.replay_message(native, input, instance, &body, &owner, key)
+        let message = self.replay_message(native, input, instance, &body, &owner, key)?;
+        crate::tb1_exposure::exec_input::check_audit_view(native, tip, epoch)?;
+        Ok(message)
     }
 
     /// This producer path executes the selected Original from the registered
@@ -445,10 +473,17 @@ impl LocalReplayDraw {
         owner: &MLDSA87Signature,
         key: &MLDSA87VerificationKey,
     ) -> io::Result<[u8; 64]> {
+        let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
+        let tip = native.get_sink();
         let msg = self.message(key)?;
         self.live(native)?;
         if input.read_qf1_original(native, self.receipt, body, owner)? != self.original {
             return Err(invalid("different PANEL Original"));
+        }
+        if self.selected.len() == 1 && evaluation::local(input) {
+            let result = self.evaluate_published_original(native, input, instance, key, None)?;
+            crate::tb1_exposure::exec_input::check_audit_view(native, tip, epoch)?;
+            return result.message();
         }
         let len = u32::try_from(body.counts[1]).map_err(|_| invalid("answer length overflow"))?;
         let expected = misaka_palw_tir_exec::node::qf1::OriginalExpectation {
@@ -458,6 +493,7 @@ impl LocalReplayDraw {
         let replay = input.replay_qf1_with_expectation(native, instance, len, None, Some(expected)).map_err(io::Error::other)?;
         replay.verify(native, body, owner)?;
         self.live(native)?;
+        crate::tb1_exposure::exec_input::check_audit_view(native, tip, epoch)?;
         Ok(msg)
     }
     pub fn verify_reply(&self, native: &dyn ConsensusApi, key: &MLDSA87VerificationKey, sig: &MLDSA87Signature) -> io::Result<()> {

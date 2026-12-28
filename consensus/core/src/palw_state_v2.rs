@@ -2136,6 +2136,8 @@ pub struct PalwStateParamsV2 {
     pub(crate) first_lead_policy: Option<crate::palw_bond_budget_v1::first_lead::Policy>,
     #[borsh(skip)]
     pub(crate) first_lead_testnet12: Option<crate::palw_bond_budget_v1::first_lead::Testnet12Fence>,
+    #[borsh(skip)]
+    pub(crate) genesis_exec: Option<crate::palw_bond_budget_v1::first_exec::GenesisExec>,
     /// **ADR-0176 amendment (ユーザー判断 2026-10-15: bond式の再設計): `Params::palw_bond_formula_v2`, mirrored by
     /// `Params::sync_palw_bond_formula_v2`.** `None` on every shipped preset; validation refuses it armed.
     #[borsh(skip)]
@@ -12050,6 +12052,7 @@ pub use qf1_terminal_court::edge_booking::{CheckedBooking, Tb1FeeGrants, carrier
 pub(crate) use qf1_terminal_court::split_cases::split_case_stock_bytes;
 pub use qf1_terminal_court::{CertifiedExecReadError, Mad2Undecided, PublicFinalReceipt, Qf1CourtOutcome, Qf1OriginalVerification, Qf1PanelOriginal, Qf1TerminalUpdate};
 pub(crate) mod private_moe2_settlement;
+pub mod confirmation_quantity;
 pub mod moe3_award;
 pub mod exec_carrier;
 pub mod moe3_order;
@@ -17130,20 +17133,7 @@ fn apply_palw_transition_v7_inner(
     {
         let mut vacant = extras.pq_vacant_addresses.clone();
         if !vacant.is_empty() {
-            let holders: BTreeMap<_, _> = vacant.iter().map(|address| {
-                let evm_address = crate::evm::EvmAddress::from_bytes(*address);
-                (crate::evm::model_market::evm_holder_v1(crate::evm::EVM_CHAIN_ID, &evm_address), *address)
-            }).collect();
-            for ((_, holder), units) in parent.model_positions.iter().chain(builder.state.model_positions.iter()) {
-                if *units != 0 {
-                    if let Some(address) = holders.get(holder) {
-                        vacant.remove(address);
-                    }
-                }
-            }
-            for settlement in parent.evm_settlements.values() {
-                vacant.remove(&settlement.account.as_bytes());
-            }
+            parent.exclude_pq_position_owners(&mut vacant, Some(&builder.state));
             for action in &extras.evm_actions {
                 vacant.remove(&action.account.as_bytes());
             }
@@ -24902,6 +24892,7 @@ fn check_delta_before_replay_v2(
     if !revert { crate::pq_accounts::check_adoption(state, delta)?; }
     mad2_first::replay(state, delta, revert)?;
     gc2_protocol_profile::check_minimal_activation_replay_boundary(state, delta, revert)?;
+    qf1_terminal_court::restore::check_delta(state, delta, revert)?;
     court6h::check_delta(state, delta, revert)?;
     fast_cycle::check_delta(state, delta, revert)?;
     fast_jobs::check_delta(state, delta, revert)?;
@@ -24910,6 +24901,7 @@ fn check_delta_before_replay_v2(
     minimal_operator::check_delta(delta)?;
     natural_target::check_delta(state,delta)?;
     minimal_review::check_delta(delta)?;
+    if !revert { minimal_review::check_parent(state, delta)?; }
     minimal_review_fee::check_delta(delta)?;
     minimal_selection::check_delta(delta)?;
     exec_carrier::tx_budget::check_delta(delta)?;
@@ -24950,6 +24942,7 @@ fn check_delta_after_replay_v2(
     fast_jobs::finish_delta(state, delta)?;
     minimal_review_fee::finish_delta(state, delta)?;
     minimal_review::finish_delta(state, delta)?;
+    if revert { minimal_review::check_parent(state, delta)?; }
     fast_vss::finish_delta(state, delta)?;
     canonical_ccu::validate_state(state)
         .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("replayed canonical CCU state: {error}")))?;
@@ -25022,6 +25015,7 @@ fn apply_kernel_route_row_v1(
     kernel
         .update_positive_aux_indexes_v2(&k, install.as_deref())
         .map_err(|_| PalwStateV2Error::DeltaMismatch("a Positive indexed row does not match its canonical key"))?;
+    kernel.update_market_schedule(&k, install.as_deref())?;
     let map = if ledger_table { &mut kernel.rows } else { &mut kernel.aux };
     match install {
         Some(bytes) => {
@@ -27825,6 +27819,7 @@ impl PalwStateCarriageV2 {
                 duty_lot_owners: route.duty_lot_owners.clone(),
                 positive_job_owners_v2: route.positive_job_owners_v2.clone(),
                 positive_gate_c_schedule_v2: route.positive_gate_c_schedule_v2.clone(),
+                market_schedule: route.market_schedule.clone(),
                 ledger_cache: Default::default(),
             }
         })
@@ -29912,6 +29907,24 @@ pub use palw_actual_fp_carrier_observation_v1::{
 mod positive_assignment_tests;
 
 impl PalwChainStateV2 {
+    /// Exclude native rights from the candidate or the authenticated
+    /// pre-state of a historical enrollment in a single owner pass.
+    pub(crate) fn exclude_pq_position_owners(&self, vacant: &mut BTreeSet<[u8; 20]>, candidate: Option<&Self>) {
+        if vacant.is_empty() { return; }
+        let holders: BTreeMap<_, _> = vacant.iter().map(|address| {
+            let evm_address = crate::evm::EvmAddress::from_bytes(*address);
+            (crate::evm::model_market::evm_holder_v1(crate::evm::EVM_CHAIN_ID, &evm_address), *address)
+        }).collect();
+        for ((_, holder), units) in self.model_positions.iter().chain(candidate.into_iter().flat_map(|state| state.model_positions.iter())) {
+            if *units != 0 && let Some(address) = holders.get(holder) {
+                vacant.remove(address);
+            }
+        }
+        for settlement in self.evm_settlements.values() {
+            vacant.remove(&settlement.account.as_bytes());
+        }
+    }
+
     /// Selected-state portion of the enrollment guard. Candidate changes are
     /// still checked by the authority fold at acceptance.
     pub fn pq_position_or_settlement(&self, address: crate::evm::EvmAddress) -> bool {

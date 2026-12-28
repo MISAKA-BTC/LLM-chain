@@ -216,6 +216,49 @@ mod tests {
     }
 
     #[test]
+    fn resident_join_cannot_reuse_a_falcon_fee_and_rechecks_both_on_resume() {
+        use crate::paid_submission::grant_book::shared::enrollment_holds;
+        use misaka_input_reservations::shared::{
+            ResidentInventory, ResidentStatus, enroll, enroll_with_residents, resident_guard, resident_hold, resident_status,
+        };
+        let h = Hash64::from_u64_word;
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let [root, other, common, holder] = ["book", "other", "common", "holder"].map(|name| home.join(name));
+        let book = initialize(&common, 2).unwrap().book;
+        private_directory(&holder).unwrap();
+        drop(resident_guard(&root, &holder).unwrap());
+        let fee = TransactionOutpoint::new(h(50), 1);
+        let separate = TransactionOutpoint::new(h(51), 1);
+        let ledger = journal(&home, Some(fee));
+        assert!(ledger.retain_at(&root, || Err(error("result unknown"))).is_err());
+        let genesis = ledger.intent.genesis;
+        let holds = enrollment_holds(&home, &[]).unwrap();
+        assert_eq!(holds.len(), 2);
+        let group = |point| resident_hold(genesis, h(52), 0, h(53), &[(point, h(54), h(55))]).unwrap();
+        let join = |point| {
+            enroll_with_residents(
+                &root, &common, book, 0, &[], &[], |home| Ok(account_slots(home).unwrap()), enrollment_holds,
+                std::slice::from_ref(&holder),
+                |dirs| Ok(vec![ResidentInventory { root: dirs[0].clone(), genesis, policy: h(52), groups: vec![group(point)] }]),
+            )
+        };
+        holds[0].prepare(&root, Mode::Fresh).unwrap().commit().unwrap();
+        assert!(join(separate).is_err(), "missing fee reservation");
+        holds[1].prepare(&root, Mode::Fresh).unwrap().commit().unwrap();
+        assert!(join(fee).is_err(), "two owners for the same input");
+        assert_eq!(resident_status(&root).unwrap(), ResidentStatus::Standalone);
+        assert!(!join(separate).unwrap());
+        assert!(enroll(&other, &common, book, 1, |_| Ok(vec![])).unwrap());
+        assert!(join(separate).unwrap());
+        assert!(join(fee).is_err());
+        for hold in holds.iter().chain(std::iter::once(&group(separate))) {
+            hold.verify(&root).unwrap();
+            assert!(hold.prepare(&other, Mode::Fresh).is_err());
+        }
+    }
+
+    #[test]
     fn dispatch_requires_the_original_fee_and_enrollment_rechecks_both_delivery_markers() {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path();
@@ -293,7 +336,7 @@ mod tests {
         let ledger = journal(temp.path(),None);
         let point = TransactionOutpoint::new(Hash64::from_u64_word(70),3);
         let tx = Transaction::new(0,vec![TransactionInput::new(point,vec![1],0,1)], vec![],0,SUBNETWORK_ID_NATIVE,0,vec![]);
-        ledger.retain(|| Ok(borsh::to_vec(&tx).unwrap())).unwrap();
+        ledger.retain_at(&temp.path().join("book"), || Ok(borsh::to_vec(&tx).unwrap())).unwrap();
         assert_eq!(fee_input(&ledger).unwrap(),Some(point));
         std::fs::remove_file(ledger.directory.join("signed.completed.json")).unwrap();
         assert_eq!(fee_input(&ledger).unwrap(),Some(point));

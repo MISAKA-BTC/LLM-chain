@@ -36,6 +36,9 @@
 //! the view flips to the next span is lost, and the head of the window, which was the whole loss, is
 //! not.
 
+mod counters;
+mod import;
+use import::{ImportEpoch, ImportWatch};
 mod realtime;
 use realtime::{Interrupted, Production};
 use kaspa_consensus_core::coinbase::MinerData;
@@ -186,6 +189,9 @@ impl PalwRoundProducerService {
         let mut polled_round = 0u64;
         let mut polled_tip = None;
         let mut dispatch = realtime::Dispatch::default();
+        let mut clock = realtime::clock::Clock::default();
+        let mut imports = ImportWatch::default();
+        let track_import = self.realtime || public_exec.is_some();
         let mut recent = realtime::Recent::default();
         let mut produced = 0u64;
         // A slow template must not add a full sleep to every subsequent
@@ -202,32 +208,66 @@ impl PalwRoundProducerService {
                 break;
             }
             let session = self.consensus_manager.consensus().unguarded_session();
-            if session.async_is_consensus_in_transitional_ibd_state().await {
-                // A replacement consensus can resume at the same sink
-                // without the old instance's unmerged EXEC candidates.
+            let Ok(epoch) = session.clone().spawn_blocking(move |api| ImportEpoch::capture(api, track_import)).await else {
                 dispatch.observe_parent(None, &mut recent);
+                clock = Default::default();
                 continue;
+            };
+            // A replacement or a completed import can resume at the same
+            // sink and generation. Retire local hints, never the journals,
+            // signed-round high-water mark, deadline or probe budget.
+            if imports.changed(session.weak_consensus_api_v1(), epoch) {
+                dispatch.import_changed(&mut recent);
+                clock = Default::default();
+                polled_tip = None;
+                polled_round = 0;
             }
+            // get_sink reads the already published virtual state. Avoid a
+            // second blocking-pool queue after the IBD store check. This is
+            // only a poll hint. The permit lookup still checks the current
+            // instance, selected parent, score and publication on both sides.
+            let published_tip = || session.with_consensus_api_v1(|api| api.get_sink());
             // A round block nobody hears is a permit spent on nothing, and one on a chain this node
             // may not extend is a block the network refuses — the heartbeat miner's two holds.
             if !(self.flow_context.hub().has_peers() && self.flow_context.is_consensus_participation_allowed()) {
-                if self.realtime { dispatch.observe_parent(Some(session.async_get_sink().await), &mut recent); }
+                if self.realtime {
+                    // A handover or a changed score can leave the sink
+                    // unchanged and reverse again before peers return.
+                    let tip = published_tip();
+                    dispatch.observe_view(tip, session.get_virtual_daa_score(), session.weak_consensus_api_v1(), &mut recent);
+                }
                 continue;
             }
-            let tip = session.async_get_sink().await;
+            let tip = if self.realtime { published_tip() } else { session.async_get_sink().await };
             let observed = (self.realtime || public_exec.is_some()).then(|| session.get_virtual_daa_score());
             let active_daa = observed.filter(|&daa| self.realtime && self.realtime_active(daa));
             if active_daa.is_none() && public_exec.zip(observed).is_some_and(|(cut, daa)| daa >= cut) {
                 dispatch.observe_parent(None, &mut recent);
+                clock = Default::default();
                 continue;
             }
             let realtime = active_daa.is_some();
-            // Sample after the async peer/IBD and selected-parent checks:
-            // those reads can span the boundary of a one-second entitlement.
+            // Before a configured cut the old ticket scan is still legal.
+            // Its physical header can remain below the cut even as the
+            // candidate DAA advances at the very same selected parent.
+            let legacy = if let Some(daa) = observed.filter(|_| !realtime) {
+                let Ok(generation) = session.with_consensus_api_v1(|api| self.selected_generation(api, epoch, tip, daa)) else {
+                    continue;
+                };
+                Some(LegacyScan { tip, daa, generation })
+            } else {
+                None
+            };
+            // Sample after the peer, IBD and selected-parent checks. Those
+            // reads can span the boundary of a one-second entitlement.
             let sampled = std::time::Instant::now();
             let now_ms = kaspa_core::time::unix_now();
             let now_round = palw_execution_round_v1(now_ms, self.config.genesis_timestamp_ms);
-            if self.realtime { dispatch.observe_parent(realtime.then_some(tip), &mut recent); }
+            if let Some(daa) = active_daa {
+                dispatch.observe_view(tip, daa, session.weak_consensus_api_v1(), &mut recent);
+            } else if self.realtime {
+                dispatch.observe_parent(None, &mut recent);
+            }
             if realtime && !dispatch.due(now_round, now_ms.saturating_sub(self.config.genesis_timestamp_ms)) {
                 continue;
             }
@@ -242,7 +282,9 @@ impl PalwRoundProducerService {
                 // Both anchor policies use the same bounded poll. Only a
                 // selected, unused permit can reach template production.
                 session.with_consensus_api_v1(|api| {
-                    dispatch.revalidate_empty(now_round, &mut recent, |id| api.get_block_status(id));
+                    dispatch.revalidate_empty(now_round, &mut recent,
+                        || self.selected_generation(api, epoch, tip, candidate_daa),
+                        |id| realtime::candidate_status(api, id));
                 });
                 publication_change = dispatch.refresh_empty(tip, candidate_daa, now_round, || {
                     (session.weak_consensus_api_v1(), session.with_consensus_api_v1(|api| api.palw_producer_read_generation_v1()))
@@ -266,11 +308,14 @@ impl PalwRoundProducerService {
                 }
             };
             for round in rounds {
+                // A pre-cut scan can restart after an intervening publication.
+                // Never revisit its completed prefix or a prior journal entry.
+                if legacy.is_some() && round <= last_round { continue; }
                 let reads = dispatch.reads();
                 let wake = dispatch.wake();
-                let probe = |outcome: &'static str, empty_generation: Option<u64>| {
+                let probe = |outcome: &'static str, empty_generation: Option<u64>, observation| {
                     if let Some(daa) = active_daa {
-                        self.record_poll(&session, tip, daa, round, reads, wake, arrivals, outcome, publication_change, empty_generation);
+                        self.record_poll(&session, epoch, tip, daa, round, reads, wake, arrivals, outcome, publication_change, empty_generation, observation);
                     }
                 };
                 // Start the monotonic budget on the first read, even if the
@@ -279,45 +324,83 @@ impl PalwRoundProducerService {
                     let end = dispatch.limit_deadline(sampled, now_ms.saturating_sub(self.config.genesis_timestamp_ms));
                     (daa, end)
                 });
-                let (view, unsigned) = if let Some((daa, end)) = window {
+                let (view, unsigned, observation) = if let Some((daa, end)) = window {
                     // A permit lookup may have to restore selected history.
                     // Wait for this single worker, with queue time charged to
                     // the same round. Do not abandon a reader on each tick.
                     let producer = Arc::clone(self);
-                    let lookup = session.clone().spawn_blocking(move |api| {
-                        realtime::read_current(
+                    let Some(policy) = self.flow_context.config.params.palw_exec_schedule else {
+                        probe(dispatch.interrupted(Interrupted::Unavailable, &mut recent, &mut last_round), None, None);
+                        continue;
+                    };
+                    let owner = session.weak_consensus_api_v1();
+                    let mut prior = std::mem::take(&mut clock);
+                    let (lookup, returned) = session.clone().spawn_blocking(move |api| {
+                        let result = prior.lookup(
+                            owner, tip, daa,
                             || producer.check_current_round(round, end).is_ok(),
-                            || producer.selected_generation(api, tip, daa),
-                            || api.palw_round_view_v1(round),
-                        )
+                            || producer.selected_generation(api, epoch, tip, daa),
+                            |cached| {
+                                realtime::clock::Sample::at(&policy, producer.config.genesis_timestamp_ms, round, || {
+                                    cached.or_else(|| api.palw_schedule_rate_clock_ms(tip, daa).ok().flatten())
+                                })
+                            },
+                            || api.palw_round_view_for_candidate_v1(tip, daa, round),
+                        );
+                        (result, prior)
                     }).await;
+                    clock = returned;
                     match lookup {
-                        Ok((view, publication)) => (view, Some((daa, end, publication))),
+                        Ok((realtime::clock::Lookup::Held(sample), publication)) => {
+                            probe("clock-held", None, Some((sample, publication)));
+                            continue;
+                        }
+                        Ok((realtime::clock::Lookup::Checked(view, sample), publication)) => {
+                            (view, Some((daa, end, publication)), Some((sample, publication)))
+                        }
                         Err(reason) => {
-                            probe(dispatch.interrupted(reason, &mut recent, &mut last_round), None);
+                            probe(dispatch.interrupted(reason, &mut recent, &mut last_round), None, None);
                             continue;
                         }
                     }
                 } else {
-                    if session.async_get_sink().await != tip {
-                        dispatch.observe_parent(None, &mut recent);
-                        break;
-                    }
-                    (session.palw_round_view_v1(round), None)
+                    let view = if let Some(scan) = legacy {
+                        let Ok(view) = session.with_consensus_api_v1(|api| scan.read(
+                            || self.selected_generation(api, epoch, scan.tip, scan.daa),
+                            || api.palw_round_view_for_candidate_v1(scan.tip, scan.daa, round),
+                        )) else {
+                            polled_tip = None;
+                            polled_round = 0;
+                            break;
+                        };
+                        view
+                    } else {
+                        if session.async_get_sink().await != tip {
+                            dispatch.observe_parent(None, &mut recent);
+                            break;
+                        }
+                        session.palw_round_view_v1(round)
+                    };
+                    (view, None, None)
                 };
                 let Some(view) = view else {
                     if realtime {
                         dispatch.unavailable();
-                        probe("view-unavailable", None);
+                        probe("view-unavailable", None, observation);
                         trace!("[{PALW_ROUND_PRODUCER}] round {round}: selected permit view unavailable");
                     }
                     continue;
                 };
+                // The signed round starts at genesis. Its global SCHEDULE
+                // slot has a separate origin and owns the TX/SLICE journal.
+                let expected_slot = observation.and_then(|(sample, _)| sample.slot);
+                let matches = |plan: &kaspa_consensus_core::palw_state_v2::exec_carrier::PlannedPermit| {
+                    realtime::matches_plan(tip, round, expected_slot, plan.selected_parent, plan.signed_round, plan.slot)
+                };
                 let Some(permit) = view.permits.iter().find(|permit| permit.bond == bond && !view.used.contains(&permit.index)) else {
                     if realtime {
                         probe(if view.permits.is_empty() && view.scheduled.as_ref().is_some_and(|plan|
-                            realtime::matches_plan(tip, round, plan.selected_parent, plan.signed_round)
-                            && plan.hold.purpose == kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::ExecPurpose::Slice)
+                            matches(plan) && plan.hold.purpose == kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::ExecPurpose::Slice)
                         {
                             "slice-slot"
                         } else if view.permits.is_empty() {
@@ -326,26 +409,36 @@ impl PalwRoundProducerService {
                             "already-used"
                         } else {
                             "other-bond"
-                        }, None);
+                        }, None, observation);
                         trace!("[{PALW_ROUND_PRODUCER}] round {round}: no unused permit for this bond");
                     }
                     continue;
                 };
-                if realtime && !view.scheduled.as_ref().is_some_and(|plan|
-                    realtime::matches_plan(tip, round, plan.selected_parent, plan.signed_round)) {
-                    probe("plan-mismatch", None);
+                if realtime && !view.scheduled.as_ref().is_some_and(matches) {
+                    probe("plan-mismatch", None, observation);
                     trace!("[{PALW_ROUND_PRODUCER}] round {round}: selected plan mismatch");
                     continue;
                 }
-                if !realtime { last_round = round; }
-                let result = self.produce(&session, key, bond, network_domain, round, permit, view.scheduled.as_ref(),
-                    unsigned.map(|(daa, end, publication)| (daa, end, publication, &mut recent))).await;
+                let result = self.produce(&session, epoch, key, bond, network_domain, round, permit, view.scheduled.as_ref(),
+                    unsigned.map(|(daa, end, publication)| (daa, end, publication, &mut recent)), legacy).await;
+                if !realtime && !finish_legacy_scan(round, &result, &mut last_round) {
+                    polled_tip = None;
+                    polled_round = 0;
+                    break;
+                }
                 if realtime {
                     let outcome = dispatch.finish(&result, arrivals, &mut recent, &mut last_round);
                     let empty_generation = unsigned.and_then(|(_, _, publication)| {
                         dispatch.remember_empty(session.weak_consensus_api_v1(), publication)
                     });
-                    probe(outcome, empty_generation);
+                    // A subsequent successful read cannot undo an observed
+                    // change during the attempt, even at the original sink.
+                    let confirmed = match &result {
+                        Ok(Production::InterruptedUnsigned(Interrupted::Parent | Interrupted::Daa
+                            | Interrupted::Publication | Interrupted::Unavailable)) => None,
+                        _ => observation,
+                    };
+                    probe(outcome, empty_generation, confirmed);
                 }
                 match result {
                     Ok(Production::EmptyUnsigned | Production::DeferredUnsigned | Production::CandidateLostUnsigned
@@ -367,25 +460,23 @@ impl PalwRoundProducerService {
         info!("[{PALW_ROUND_PRODUCER}] stopping ({produced} round blocks this run)");
     }
 
-    // Read after the attempt, never on the signing path. Reject a stale
-    // diagnostic if its consensus owner, parent or candidate DAA has moved.
+    // A preflight hold already carries its stable sample. For later
+    // outcomes, reject stale post-attempt diagnostics independently.
     fn record_poll(
-        &self, session: &kaspa_consensusmanager::ConsensusProxy, tip: kaspa_consensus_core::BlockHash,
+        &self, session: &kaspa_consensusmanager::ConsensusProxy, epoch: ImportEpoch, tip: kaspa_consensus_core::BlockHash,
         daa: u64, round: u64, reads: u8, wake: &str, arrivals: realtime::Arrivals, outcome: &'static str,
         publication_change: Option<realtime::PublicationChange>, empty_generation: Option<u64>,
+        observation: Option<(realtime::clock::Sample, realtime::Publication)>,
     ) {
         let Some(policy) = self.flow_context.config.params.palw_exec_schedule else { return };
         crate::palw_producer::generation::exec_poll(|| {
-            let (stable, elapsed) = session.with_consensus_api_v1(|api| {
-                let current = || self.consensus_manager.is_current_consensus_v1(api)
-                    && !api.is_consensus_in_transitional_ibd_state()
-                    && api.get_checked_sink_v1().ok() == Some(tip) && api.get_virtual_daa_score() == daa;
-                let Some(generation) = api.palw_producer_read_generation_v1() else { return (false, None) };
-                if !current() { return (false, None); }
-                let ms = api.palw_schedule_rate_clock_ms(tip, daa).ok().flatten();
-                if current() && api.palw_producer_read_generation_v1() == Some(generation) { (true, ms) } else { (false, None) }
+            let confirmed = realtime::clock::Sample::for_report(observation, || {
+                session.with_consensus_api_v1(|api| self.selected_generation(api, epoch, tip, daa))
             });
-            let (slot, clock) = realtime::clock_sample(&policy, self.config.genesis_timestamp_ms, round, elapsed);
+            let stable = confirmed.is_some();
+            let sample = confirmed.unwrap_or_else(|| realtime::clock::Sample::at(&policy, self.config.genesis_timestamp_ms, round, || None));
+            let elapsed = sample.elapsed;
+            let (slot, clock) = (sample.slot, sample.status.label());
             serde_json::json!({
                 "parent": tip.to_string(), "daa": daa, "round": round, "read": reads, "slot": slot,
                 "wake": wake, "arrivals": arrivals,
@@ -398,37 +489,27 @@ impl PalwRoundProducerService {
     }
 
     fn realtime_active(&self, daa: u64) -> bool {
-        let params = &self.flow_context.config.params;
-        if !self.config.exec_v2_fence.is_some_and(|fence| fence.is_active(daa))
-            || params.palw_active_exec_schedule_at(daa).is_none()
-        {
-            return false;
-        }
-        // Preserve the extra TX/annex requirements on profiles that use them.
-        if params.palw_tx_profile.is_some() || params.isolated_gc2_profile_at(daa).is_some() {
-            return params.palw_tx_profile_at(daa).is_some()
-                && params.isolated_gc2_profile_at(daa).is_some_and(|p| p.exec_annex_at(daa));
-        }
-        true
+        self.config.exec_v2_fence.is_some_and(|fence| fence.is_active(daa))
+            && self.flow_context.config.params.realtime_exec_active_at(daa)
     }
 
     fn selected_generation(
         &self,
         api: &dyn kaspa_consensus_core::api::ConsensusApi,
+        epoch: ImportEpoch,
         tip: kaspa_consensus_core::BlockHash,
         daa: u64,
     ) -> Result<u64, Interrupted> {
         let generation = api.palw_producer_read_generation_v1().ok_or(Interrupted::Unavailable)?;
-        if !self.consensus_manager.is_current_consensus_v1(api) || api.is_consensus_in_transitional_ibd_state() {
-            return Err(Interrupted::Unavailable);
-        }
+        let current = || self.consensus_manager.is_current_consensus_v1(api) && !api.is_consensus_in_transitional_ibd_state();
+        if !current() { return Err(Interrupted::Unavailable); }
         let parent = api.get_checked_sink_v1().map_err(|_| Interrupted::Unavailable)?;
         if parent != tip { return Err(Interrupted::Parent); }
         if api.get_virtual_daa_score() != daa { return Err(Interrupted::Daa); }
-        if api.palw_producer_read_generation_v1() != Some(generation) {
-            return Err(Interrupted::Publication);
-        }
-        Ok(generation)
+        // The native metadata observation also checks the stable and
+        // anticone flags together. No stale epoch may authorize a permit.
+        epoch.confirm(api)?;
+        checked_publication(generation, api.palw_producer_read_generation_v1(), current())
     }
 
     fn check_current_round(&self, round: u64, deadline: std::time::Instant) -> Result<(), String> {
@@ -444,6 +525,7 @@ impl PalwRoundProducerService {
     async fn produce(
         &self,
         session: &kaspa_consensusmanager::ConsensusProxy,
+        epoch: ImportEpoch,
         key: &kaspa_pq_validator_core::ValidatorKey,
         bond: PalwBondKeyV2,
         network_domain: kaspa_hashes::Hash64,
@@ -451,6 +533,7 @@ impl PalwRoundProducerService {
         permit: &kaspa_consensus_core::palw_execution_lane_v1::PalwExecPermitV1,
         scheduled: Option<&kaspa_consensus_core::palw_state_v2::exec_carrier::PlannedPermit>,
         poll: Option<(u64, std::time::Instant, realtime::Publication, &mut realtime::Recent)>,
+        legacy: Option<LegacyScan>,
     ) -> Result<Production, String> {
         // One monotonic budget covers the view lookup, every template
         // attempt, nonce search and publication queue. It can only stop work.
@@ -467,10 +550,13 @@ impl PalwRoundProducerService {
         // within this slot. Never translate an error from the journal,
         // signing or submission into an unsigned outcome.
         let interrupted = || {
+            if let Some(scan) = legacy {
+                return scan.check(session.with_consensus_api_v1(|api| self.selected_generation(api, epoch, scan.tip, scan.daa))).err();
+            }
             let (daa, end, publication, tip) = unsigned?;
             publication.recheck(
                 || self.check_current_round(round, end).is_ok(),
-                || session.with_consensus_api_v1(|api| self.selected_generation(api, tip, daa)),
+                || session.with_consensus_api_v1(|api| self.selected_generation(api, epoch, tip, daa)),
             ).err()
         };
         let journal = &self.config.last_signed_round_path;
@@ -480,24 +566,47 @@ impl PalwRoundProducerService {
             // TX/SLICE journal without advancing the round journal.
             check_scheduled_round(journal, round, plan.slot)?;
         }
-        let payload = session.palw_bond_payout_payload_v2(bond);
-        if let Some(reason) = interrupted() { return Ok(Production::InterruptedUnsigned(reason)); }
-        let payload = payload.ok_or_else(|| "the bond is not registered on this node's chain".to_string())?;
+        let read = match unsigned.map(|(_, _, _, parent)| parent).or_else(|| legacy.map(|scan| scan.tip)) {
+            Some(parent) => session.palw_checked_bond_payout_v2(parent, bond),
+            None => Ok(session.palw_bond_payout_payload_v2(bond)),
+        };
+        let payload = match bond_payout(read, interrupted())? {
+            BondPayout::Registered(payload) => payload,
+            BondPayout::Interrupted(reason) => return Ok(Production::InterruptedUnsigned(reason)),
+        };
         let payout = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&payload.as_bytes());
         let marker = scheduled.map(|plan| plan.tx_binding()
             .map(|binding| binding.marker()).ok_or("SCHEDULE permit has the wrong purpose")).transpose()?;
         let extra = marker.map(|id| id.to_vec()).unwrap_or_default();
         let data = MinerData::new(payout.clone(), extra);
+        let carrier_status = |hash| session.with_consensus_api_v1(|api| realtime::candidate_status(api, hash));
         let built = if let (Some(cache), Some(end)) = (recent.as_deref_mut(), deadline) {
             self.check_current_round(round, end)?;
             let plan = scheduled.ok_or("realtime EXEC requires a selected permit")?;
-            session.with_consensus_api_v1(|api| cache.revalidate(|hash| api.get_block_status(hash)));
-            let refill = cache.refill(plan.selected_parent, round);
+            // Expired carriers must not hold up a fresh slot on a missing store read.
+            cache.retain_live(plan.selected_parent, round);
+            // An unreadable local carrier authorizes no exclusions. Preserve
+            // the original evidence and try the unfiltered selector once.
+            let mut unfiltered = realtime::Recent::default();
+            let verified = match cache.revalidate_checked(carrier_status, interrupted) {
+                Ok(_) => cache,
+                Err(Interrupted::CandidateStatus) => &mut unfiltered,
+                Err(reason) => return Ok(Production::InterruptedUnsigned(reason)),
+            };
+            let refill = verified.refill_while(plan.selected_parent, round, move || std::time::Instant::now() < end);
             self.mining_manager.clone().get_realtime_exec_template(session, data, refill, end).await
+        } else if scheduled.is_some() {
+            self.mining_manager.clone().get_scheduled_exec_template(session, data).await.map(|template| (template, false))
         } else {
             self.mining_manager.clone().get_block_template(session, data).await.map(|template| (template, false))
         };
         if let Some(reason) = interrupted() { return Ok(Production::InterruptedUnsigned(reason)); }
+        // A temporarily busy cache or missing capacity snapshot does
+        // not close an otherwise live unsigned slot. Share the original
+        // single view retry, deadline and attempt cap with permit reads.
+        if deadline.is_some() && built.as_ref().is_err_and(kaspa_mining::manager::exec_template_wait) {
+            return Ok(Production::InterruptedUnsigned(Interrupted::Unavailable));
+        }
         let (mut template, refill_deferred) = built.map_err(|e| {
             if deadline.is_some_and(|end| std::time::Instant::now() >= end) {
                 format!("{ROUND_PAST_THE_CLOCK_FLOOR}: expired building template: {e}")
@@ -511,8 +620,21 @@ impl PalwRoundProducerService {
             if template.selected_parent_hash != plan.selected_parent {
                 return Ok(Production::InterruptedUnsigned(Interrupted::Parent));
             }
-            let lost = session.with_consensus_api_v1(|api| cache.revalidate(|hash| api.get_block_status(hash)));
-            let dropped = cache.filter(plan.selected_parent, round, &mut template.block.transactions, &mut template.calculated_fees)?;
+            let (lost, mut partial) = match cache.revalidate_for_body(
+                carrier_status, interrupted, &template.block.transactions, refill_deferred, || std::time::Instant::now() < end,
+            ) {
+                Ok(result) => result,
+                Err(reason) => return Ok(Production::InterruptedUnsigned(reason)),
+            };
+            let Some(dropped) = partial.as_mut().unwrap_or(cache).filter_while(
+                plan.selected_parent, round, &mut template.block.transactions, &mut template.calculated_fees,
+                || std::time::Instant::now() < end,
+            )? else {
+                return Ok(Production::InterruptedUnsigned(Interrupted::Expired));
+            };
+            // A long dependency scan can outlive either clock or the pinned
+            // publication, even when only the coinbase remains.
+            if let Some(reason) = interrupted() { return Ok(Production::InterruptedUnsigned(reason)); }
             if dropped != 0 {
                 trace!("[{PALW_ROUND_PRODUCER}] round {round}: deferred {dropped} repeated market transactions");
             }
@@ -580,22 +702,28 @@ impl PalwRoundProducerService {
         let _turn = if let (Some(gate), Some(plan)) = (&self.local_publish, scheduled)
             && (recent.is_some() || self.flow_context.config.params.palw_tx_profile_at(adapted.block.header.daa_score).is_some())
         {
-            let current = async { session.async_get_sink().await == plan.selected_parent };
-            let wait = crate::palw_producer::palw_until_exit_v1(&self.shutdown.listener, gate.enter(current));
-            let guard = match deadline {
-                Some(end) => tokio::time::timeout_at(tokio::time::Instant::from_std(end), wait).await
-                    .map_err(|_| format!("{ROUND_PAST_THE_CLOCK_FLOOR}: publication turn unavailable before expiry"))?,
-                None => wait.await,
-            }.ok_or_else(|| format!("{}: waiting for EXEC publication", crate::palw_producer::PALW_PRODUCER_EXITING))?;
-            if guard.is_none() && unsigned.is_some() {
-                if let Some(reason) = interrupted() { return Ok(Production::InterruptedUnsigned(reason)); }
-                return Ok(Production::InterruptedUnsigned(Interrupted::Parent));
+            let turn = async {
+                if let Some(end) = deadline {
+                    // No blocking-pool sink task while holding the turn. The
+                    // pinned check below reads the authoritative sink, DAA,
+                    // generation and both clocks immediately after acquisition.
+                    gate.exec_before(end).await
+                } else {
+                    gate.enter(async { session.async_get_sink().await == plan.selected_parent }).await
+                }
+            };
+            let guard = crate::palw_producer::palw_until_exit_v1(&self.shutdown.listener, turn).await
+                .ok_or_else(|| format!("{}: waiting for EXEC publication", crate::palw_producer::PALW_PRODUCER_EXITING))?;
+            if guard.is_none() && deadline.is_some() {
+                return Ok(Production::InterruptedUnsigned(Interrupted::Expired));
             }
             Some(guard.ok_or("SCHEDULE parent changed before acquiring publication turn")?)
         } else { None };
         if let Some(reason) = interrupted() { return Ok(Production::InterruptedUnsigned(reason)); }
         if scheduled.is_none() {
-            let view = session.palw_round_view_v1(round).ok_or("permit view unavailable before signing")?;
+            let view = session.palw_round_view_v1(round);
+            if let Some(reason) = interrupted() { return Ok(Production::InterruptedUnsigned(reason)); }
+            let view = view.ok_or("permit view unavailable before signing")?;
             if view.scheduled.is_some() || !view.permits.contains(permit) || view.used.contains(&permit.index) {
                 return Err("permit or schedule changed before signing".into());
             }
@@ -619,38 +747,59 @@ impl PalwRoundProducerService {
         }
         // The virtual candidate DAA is the one sampled by dispatch. The
         // adapted round header can have a different DAA at its anchor.
-        let current_schedule = || scheduled.map_or(ScheduleCheck::Allowed, |plan| session.with_consensus_api_v1(|api| {
+        let original = unsigned.map(|(_, _, publication, _)| publication);
+        let current_schedule = |pending: Option<realtime::Publication>| scheduled.map_or(ScheduleCheck::Allowed, |plan| session.with_consensus_api_v1(|api| {
+            let allowed = || {
+                let grant = match candidate_daa.or_else(|| legacy.map(|scan| scan.daa)) {
+                    Some(daa) => api.palw_round_view_for_candidate_v1(plan.selected_parent, daa, round),
+                    None => api.palw_round_view_v1(round),
+                };
+                grant.map(|view|
+                    view.scheduled.as_ref() == Some(plan) && view.permits.contains(permit) && !view.used.contains(&permit.index)
+                )
+            };
+            if let Some(scan) = legacy {
+                return scan.grant(plan.selected_parent, || self.selected_generation(api, epoch, scan.tip, scan.daa), allowed);
+            }
+            if let Some((daa, end, ..)) = unsigned {
+                return ScheduleCheck::realtime(
+                    pending,
+                    || self.check_current_round(round, end).is_ok(),
+                    || self.selected_generation(api, epoch, plan.selected_parent, daa),
+                    || self.flow_context.hub().has_peers() && self.flow_context.chain_participation().allows_participation(),
+                    allowed,
+                );
+            }
             let current = || self.consensus_manager.is_current_consensus_v1(api)
                 && !api.is_consensus_in_transitional_ibd_state()
-                && api.get_checked_sink_v1().ok() == Some(plan.selected_parent)
-                && candidate_daa.is_none_or(|daa| api.get_virtual_daa_score() == daa
-                    && self.flow_context.hub().has_peers() && self.flow_context.chain_participation().allows_participation());
-            // Bracket each signing decision independently. A previously
-            // sampled generation never authorizes a reservation.
-            let generation = candidate_daa.and_then(|_| api.palw_producer_read_generation_v1());
+                && api.get_checked_sink_v1().ok() == Some(plan.selected_parent);
             if !current() { return ScheduleCheck::Denied; }
-            let allowed = api.palw_round_view_v1(round).map(|view|
-                view.scheduled.as_ref() == Some(plan) && view.permits.contains(permit) && !view.used.contains(&permit.index)
-            );
-            let stable = current() && (candidate_daa.is_none()
-                || generation.is_some_and(|g| api.palw_producer_read_generation_v1() == Some(g)));
-            ScheduleCheck::classify(allowed, stable)
+            ScheduleCheck::classify(allowed(), current())
         }));
         if let Some(plan) = scheduled {
-            let reservation = reserve_scheduled_round(journal, round, plan.slot, || {
-                let check = current_schedule();
+            let recheck = || {
+                // Counter reads may themselves outlast the original view or slot.
+                // Avoid a fresh history lookup if the unsigned work is stale.
+                if let Some(reason) = interrupted() { return Err(ReservationError::BeforeWrite(reason)); }
+                let check = current_schedule(original);
                 // This live schedule read can itself span a publication.
-                // This is the last point known to precede both writes.
-                check.before_write(unsigned.is_some(), interrupted())?;
+                let retry = unsigned.is_some() || (legacy.is_some() && matches!(check, ScheduleCheck::Interrupted(_)));
+                check.before_write(retry, interrupted())?;
                 if let Some(end) = deadline { self.check_current_round(round, end)?; }
                 Ok(())
-            });
+            };
+            let reservation = if unsigned.is_some() {
+                counters::reserve_live(journal, round, plan.slot, recheck, interrupted)
+            } else {
+                reserve_scheduled_round(journal, round, plan.slot, recheck)
+            };
             match reservation {
                 Err(ReservationError::BeforeWrite(reason)) => return Ok(Production::InterruptedUnsigned(reason)),
                 Err(ReservationError::Closed(err)) => return Err(err),
                 Ok(()) => {}
             }
         } else {
+            if let Some(reason) = interrupted() { return Ok(Production::InterruptedUnsigned(reason)); }
             record_signed_round(journal, round)?;
         }
         // The anchor a v2 envelope signs is the chain block the round block hangs from: the template's own selected parent.
@@ -660,7 +809,7 @@ impl PalwRoundProducerService {
         let pre_pow = kaspa_consensus_core::hashing::header::pre_pow_hash_64(header);
         // A stable new schedule with the same parent, DAA and permit
         // cannot authorize an older transaction view after journal I/O.
-        current_schedule().after_write(interrupted())?;
+        current_schedule(original).after_write(interrupted())?;
         header.palw_commitment = signed_round_commitment(
             key,
             network_domain,
@@ -678,28 +827,38 @@ impl PalwRoundProducerService {
         );
         header.finalize();
         crate::palw_producer::generation::record(header, if exec_v2 { "execTx" } else { "round" }, scheduled);
-        // A round ends a second after it starts; a block solved past it still carries its round's
-        // timestamp and stays valid while the chain can merge it, so it is submitted either way.
-        let late = kaspa_core::time::unix_now().saturating_sub(header.timestamp) > PALW_EXEC_ROUND_MS;
         let block: kaspa_consensus_core::block::Block =
             adapted.into_immutable_v3().map_err(|e| format!("local coinbase export capacity unavailable: {e:?}"))?;
         if let Some(plan) = scheduled {
             session.async_palw_preflight_common_carrier(plan.selected_parent,&block).await.map_err(|e| format!("signed SCHEDULE carrier: {e}"))?;
         }
         let hash = block.hash();
-        // Scope suppression to the selected view used by poll/filter. Using
-        // the signed anchor would evict ordinary entries on the next poll.
-        let submitted = recent.as_ref().and(scheduled)
-            .map(|plan| realtime::Submitted::capture(hash, plan.selected_parent, round, &block.transactions));
+        // Only the signed block may finish late under its live grant.
+        // Observe the actual hand-off after preflight and ID normalization.
+        // An adapted timestamp can be later than the start of its round.
+        let mut submitted = None;
+        let mut late = false;
         // T12-049: a submit past the exit signal waits on a stopped pipeline forever.
         let accepted = crate::palw_producer::palw_until_exit_v1(
             &self.shutdown.listener,
-            self.flow_context.submit_rpc_block_if_current(session, block, |_| candidate_daa.is_none() || current_schedule() == ScheduleCheck::Allowed),
+            self.flow_context.submit_rpc_block_if_current(session, block, |normalized| {
+                // Scope to the selected parent, not the ordinary signed anchor.
+                // No entry reaches Recent until submission actually succeeds.
+                if let Some((_, _, _, parent)) = unsigned {
+                    submitted = Some(realtime::Submitted::capture(hash, parent, round, &normalized.transactions));
+                    if current_schedule(None) != ScheduleCheck::Allowed { return false; }
+                } else if legacy.is_some() && (current_schedule(None) != ScheduleCheck::Allowed || interrupted().is_some()) {
+                    return false;
+                }
+                late = palw_execution_round_v1(kaspa_core::time::unix_now(), self.config.genesis_timestamp_ms) > round;
+                true
+            }),
         ).await
             .ok_or_else(|| format!("{}: round block {hash} was not submitted", crate::palw_producer::PALW_PRODUCER_EXITING))?
             .map_err(|e| format!("the chain refused a round block: {e}"))?;
         if !accepted {
-            return Err("realtime EXEC selected view changed before submission".into());
+            let lane = if legacy.is_some() { "pre-cut" } else { "realtime" };
+            return Err(format!("{lane} EXEC selected view changed before submission"));
         }
         if let (Some(cache), Some(entry)) = (recent, submitted) {
             cache.submitted(entry);
@@ -839,6 +998,88 @@ fn check_scheduled_round(path: &std::path::Path, round: u64, slot: u64) -> Resul
     Ok(())
 }
 
+// Only for the pre-cut scan on a node configured for realtime EXEC or
+// a public annex. The original grant and both journals remain mandatory.
+#[derive(Clone, Copy)]
+struct LegacyScan {
+    tip: kaspa_consensus_core::BlockHash,
+    daa: u64,
+    generation: u64,
+}
+
+impl LegacyScan {
+    fn check(self, current: Result<u64, Interrupted>) -> Result<(), Interrupted> {
+        if current? == self.generation { Ok(()) } else { Err(Interrupted::Publication) }
+    }
+
+    fn read<T>(
+        self, mut generation: impl FnMut() -> Result<u64, Interrupted>, read: impl FnOnce() -> T,
+    ) -> Result<T, Interrupted> {
+        self.check(generation())?;
+        let result = read();
+        self.check(generation())?;
+        Ok(result)
+    }
+
+    fn grant(
+        self, parent: kaspa_consensus_core::BlockHash, generation: impl FnMut() -> Result<u64, Interrupted>,
+        read: impl FnOnce() -> Option<bool>,
+    ) -> ScheduleCheck {
+        if self.tip != parent { return ScheduleCheck::Denied; }
+        match self.read(generation, read) {
+            Ok(grant) => ScheduleCheck::classify(grant, true),
+            Err(reason) => ScheduleCheck::Interrupted(reason),
+        }
+    }
+}
+
+// A change before any write must not suppress the first current-round
+// lookup after activation. Never reopen an attempted or uncertain write.
+fn finish_legacy_scan(round: u64, result: &Result<Production, String>, last: &mut u64) -> bool {
+    if matches!(result, Ok(Production::InterruptedUnsigned(_))) {
+        return false;
+    }
+    *last = (*last).max(round);
+    true
+}
+
+// A missing generation or a non-current manager read can also be a
+// transient lock or shutdown. It cannot prove a publication change.
+fn checked_publication(before: u64, after: Option<u64>, current: bool) -> Result<u64, Interrupted> {
+    match after {
+        Some(now) if current && now == before => Ok(now),
+        Some(_) if current => Err(Interrupted::Publication),
+        _ => Err(Interrupted::Unavailable),
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum BondPayout {
+    Registered(kaspa_consensus_core::Hash64),
+    Interrupted(Interrupted),
+}
+
+// Only before reservation. A temporary reader failure shares the permit
+// view's single retry. A missing bond in a complete view closes the round.
+fn bond_payout(
+    read: kaspa_consensus_core::errors::consensus::ConsensusResult<Option<kaspa_consensus_core::Hash64>>,
+    interrupted: Option<Interrupted>,
+) -> Result<BondPayout, String> {
+    use kaspa_consensus_core::errors::consensus::{ConsensusError, HistoryReadV1 as H};
+    if let Some(reason) = interrupted {
+        return Ok(BondPayout::Interrupted(reason));
+    }
+    match read {
+        Ok(Some(payload)) => Ok(BondPayout::Registered(payload)),
+        Ok(None) => Err("the bond is not registered on this node's chain".into()),
+        Err(ConsensusError::History(H::GenerationChanged, _)) => Ok(BondPayout::Interrupted(Interrupted::Parent)),
+        Err(ConsensusError::History(H::Memory | H::Storage | H::Source | H::Unavailable, _)) => {
+            Ok(BondPayout::Interrupted(Interrupted::Unavailable))
+        }
+        Err(error) => Err(format!("cannot read registered bond payout: {error}")),
+    }
+}
+
 // A missing native reader can cost the final unsigned probe even when
 // the selected parent is unchanged. Only a positive result authorizes work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -846,9 +1087,37 @@ enum ScheduleCheck {
     Allowed,
     Denied,
     MissingView,
+    Interrupted(Interrupted),
 }
 
 impl ScheduleCheck {
+    // Keep the observed reason even when the parent or score returns to its
+    // earlier value by the caller's next check. No permit or publication is
+    // cached here. Signed submission also checks the live grant, even if late.
+    fn realtime(
+        pending: Option<realtime::Publication>,
+        mut within_round: impl FnMut() -> bool,
+        generation: impl FnMut() -> Result<u64, Interrupted>,
+        mut participating: impl FnMut() -> bool,
+        read: impl FnOnce() -> Option<bool>,
+    ) -> Self {
+        if !participating() { return Self::Denied; }
+        // A journal write can consume the remaining slot. Do not start
+        // another history scan on an expired or replaced unsigned view.
+        // A signed hand-off still needs a stable current view and grant.
+        let grant = realtime::read_current(|| pending.is_none() || within_round(), generation, |published| {
+            if pending.is_some_and(|original| original != published) {
+                return Err(Interrupted::Publication);
+            }
+            Ok(read())
+        });
+        if !participating() { return Self::Denied; }
+        match grant {
+            Ok((Ok(allowed), _)) => Self::classify(allowed, true),
+            Ok((Err(reason), _)) | Err(reason) => Self::Interrupted(reason),
+        }
+    }
+
     fn classify(allowed: Option<bool>, stable: bool) -> Self {
         match (stable, allowed) {
             (true, Some(true)) => Self::Allowed,
@@ -860,20 +1129,23 @@ impl ScheduleCheck {
     // Both counters have already advanced. No outcome here can re-enter
     // the unsigned retry path, even if the original view becomes available.
     fn after_write(self, interrupted: Option<Interrupted>) -> Result<(), String> {
-        match interrupted {
-            Some(Interrupted::Expired) => Err(format!("{ROUND_PAST_THE_CLOCK_FLOOR}: expired after slot reservation")),
-            Some(reason) => Err(format!("EXEC view changed after slot reservation: {reason:?}")),
-            None if self == Self::Allowed => Ok(()),
-            None => Err("SCHEDULE changed while reserving the transaction slot".into()),
+        match (self, interrupted) {
+            (Self::Interrupted(Interrupted::Expired), _) | (_, Some(Interrupted::Expired)) => {
+                Err(format!("{ROUND_PAST_THE_CLOCK_FLOOR}: expired after slot reservation"))
+            }
+            (_, Some(reason)) => Err(format!("EXEC view changed after slot reservation: {reason:?}")),
+            (Self::Allowed, None) => Ok(()),
+            _ => Err("SCHEDULE changed while reserving the transaction slot".into()),
         }
     }
 
-    fn before_write(self, realtime: bool, interrupted: Option<Interrupted>) -> Result<(), ReservationError> {
+    fn before_write(self, retry: bool, interrupted: Option<Interrupted>) -> Result<(), ReservationError> {
         // Expiry and changes detected across this read take precedence.
         if let Some(reason) = interrupted { return Err(ReservationError::BeforeWrite(reason)); }
         match self {
             Self::Allowed => Ok(()),
-            Self::MissingView if realtime => Err(ReservationError::BeforeWrite(Interrupted::MissingPermitView)),
+            Self::MissingView if retry => Err(ReservationError::BeforeWrite(Interrupted::MissingPermitView)),
+            Self::Interrupted(reason) if retry => Err(ReservationError::BeforeWrite(reason)),
             _ => Err(ReservationError::Closed("SCHEDULE unavailable before reserving the transaction slot".into())),
         }
     }
@@ -915,45 +1187,7 @@ fn record_signed_round(path: &std::path::Path, round: u64) -> Result<(), String>
     reserve_counter(path, round)
 }
 
-/// Serialize reservations against a stable sibling inode. Re-read under the lock so
-/// that two producers sharing the journal cannot sign competing payloads for one round.
-fn reserve_counter(path: &std::path::Path, round: u64) -> Result<(), String> {
-    use crate::palw_retention::{RetainedPublication, publish_retained_file};
-    let reserve = || -> std::io::Result<()> {
-        let parent = path.parent().ok_or_else(|| std::io::Error::other("missing journal directory"))?;
-        std::fs::create_dir_all(parent)?;
-        let lock_path = counter_lock_path(path);
-        let mut options = std::fs::OpenOptions::new();
-        options.create(true).truncate(false).write(true);
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            options.share_mode(0);
-        }
-        let (lock, fresh) = match options.create_new(true).open(&lock_path) {
-            Ok(lock) => (lock, true),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                (options.create_new(false).create(false).open(lock_path)?, false)
-            }
-            Err(e) => return Err(e),
-        };
-        #[cfg(not(windows))]
-        let _guard = crate::palw_host_ledger::PalwHostFlockV1::acquire(lock)?;
-        #[cfg(windows)]
-        let _guard = lock;
-        let prior = match std::fs::read_to_string(path) {
-            Ok(text) => Some(text.trim().parse::<u64>().map_err(std::io::Error::other)?),
-            Err(e) if fresh && e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e),
-        };
-        if prior.is_some_and(|n| round <= n) {
-            return Err(std::io::Error::other("permit round already reserved"));
-        }
-        publish_retained_file(path, round.to_string().as_bytes(), RetainedPublication::DurableReplace)?;
-        Ok(())
-    };
-    reserve().map_err(|e| format!("cannot reserve permit round {round}: {e}"))
-}
+use counters::reserve_counter;
 
 impl AsyncService for PalwRoundProducerService {
     fn ident(self: Arc<Self>) -> &'static str {
@@ -983,6 +1217,109 @@ impl AsyncService for PalwRoundProducerService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pre_cut_ticket_lookup_discards_a_changed_candidate_even_under_the_same_tip() {
+        let tip = kaspa_consensus_core::Hash64::from_u64_word(5);
+        let scan = LegacyScan { tip, daa: 19, generation: 2 };
+        assert_eq!(scan.grant(tip, || Ok(2), || Some(true)), ScheduleCheck::Allowed);
+        assert_eq!(scan.grant(tip, || Ok(2), || Some(false)), ScheduleCheck::Denied);
+        assert_eq!(scan.grant(tip, || Ok(2), || None), ScheduleCheck::MissingView);
+        assert_eq!(scan.grant(Default::default(), || Ok(2), || panic!("foreign plan")), ScheduleCheck::Denied);
+        for (changed, reason) in [
+            (Err(Interrupted::Daa), Interrupted::Daa),
+            (Err(Interrupted::Parent), Interrupted::Parent),
+            (Err(Interrupted::Unavailable), Interrupted::Unavailable),
+            (Ok(3), Interrupted::Publication),
+        ] {
+            assert_eq!(scan.grant(tip, || changed, || panic!("stale scan")), ScheduleCheck::Interrupted(reason));
+            let mut generation = [Ok(2), changed].into_iter();
+            assert_eq!(scan.grant(tip, || generation.next().unwrap(), || Some(true)), ScheduleCheck::Interrupted(reason));
+        }
+    }
+
+    #[test]
+    fn crossing_the_cut_before_reservation_leaves_the_live_round_available() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("round");
+        let tip = kaspa_consensus_core::Hash64::from_u64_word(5);
+        let scan = LegacyScan { tip, daa: 19, generation: 2 };
+        let mut last = 9;
+        let mut daa = [19, 20].into_iter();
+        let check = scan.grant(tip, || {
+            if daa.next() == Some(scan.daa) { Ok(2) } else { Err(Interrupted::Daa) }
+        }, || Some(true));
+        let result = reserve_scheduled_round(&path, 10, 20, || check.before_write(true, None));
+        let Err(ReservationError::BeforeWrite(reason)) = result else { panic!("unexpected reservation") };
+        assert_eq!(reason, Interrupted::Daa);
+        assert!(!finish_legacy_scan(10, &Ok(Production::InterruptedUnsigned(reason)), &mut last));
+        assert_eq!(last, 9);
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+        assert!(realtime::Dispatch::default().poll(tip, 20, 10, last, (1, 0, 0)));
+    }
+
+    #[test]
+    fn crossing_the_cut_after_reservation_cannot_reopen_the_round_or_sign_again() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("round");
+        let tip = kaspa_consensus_core::Hash64::from_u64_word(5);
+        let scan = LegacyScan { tip, daa: 19, generation: 2 };
+        let mut last = 9;
+        reserve_scheduled_round(&path, 10, 20, || scan.grant(tip, || Ok(2), || Some(true)).before_write(false, None)).unwrap();
+        let stale = scan.grant(tip, || Err(Interrupted::Daa), || panic!("cut already crossed"));
+        let error = stale.after_write(None).unwrap_err();
+        assert!(finish_legacy_scan(10, &Err(error), &mut last));
+        assert_eq!(last, 10);
+        assert!(!realtime::Dispatch::default().poll(tip, 20, 10, last, (1, 0, 0)));
+        assert_eq!(last_signed_round(&path).unwrap(), 10);
+        assert_eq!(last_global_slot(&path).unwrap(), Some(20));
+        assert!(check_scheduled_round(&path, 10, 21).is_err());
+        assert!(check_scheduled_round(&path, 11, 20).is_err());
+    }
+
+    #[test]
+    fn payout_read_distinguishes_absence_corruption_and_stale_parent() {
+        use kaspa_consensus_core::errors::consensus::{ConsensusError, HistoryReadV1 as H};
+        let payload = kaspa_consensus_core::Hash64::from_u64_word(9);
+        assert_eq!(bond_payout(Ok(Some(payload)), None), Ok(BondPayout::Registered(payload)));
+        assert!(bond_payout(Ok(None), None).unwrap_err().contains("not registered"));
+        let error = |kind| Err(ConsensusError::History(kind, "payout".into()));
+        assert!(bond_payout(error(H::InvalidData), None).unwrap_err().contains("InvalidData"));
+        assert_eq!(bond_payout(error(H::GenerationChanged), None), Ok(BondPayout::Interrupted(Interrupted::Parent)));
+        // The closing check applies to positive and negative reads alike.
+        for read in [Ok(Some(payload)), Ok(None), error(H::Storage)] {
+            for reason in [Interrupted::Expired, Interrupted::Daa, Interrupted::Publication] {
+                assert_eq!(bond_payout(read.clone(), Some(reason)), Ok(BondPayout::Interrupted(reason)));
+            }
+        }
+    }
+
+    #[test]
+    fn unavailable_payout_shares_the_single_unsigned_permit_retry() {
+        use kaspa_consensus_core::errors::consensus::{ConsensusError, HistoryReadV1 as H};
+        let parent = kaspa_consensus_core::Hash64::from_u64_word(1);
+        let arrivals = (1, 2, 3);
+        for kind in [H::Memory, H::Storage, H::Source, H::Unavailable] {
+            let read = Err(ConsensusError::History(kind, "pending".into()));
+            let BondPayout::Interrupted(reason) = bond_payout(read, None).unwrap() else { panic!("unexpected payout") };
+            assert_eq!(reason, Interrupted::Unavailable);
+            for first in [Interrupted::MissingPermitView, reason] {
+                let mut dispatch = realtime::Dispatch::default();
+                let mut recent = realtime::Recent::default();
+                let mut last = 7;
+                for (attempt, failure) in [first, reason].into_iter().enumerate() {
+                    assert!(dispatch.poll(parent, 90, 8, last, arrivals));
+                    if attempt == 1 { assert_eq!(dispatch.wake(), "retry-view"); }
+                    let outcome = Ok(Production::InterruptedUnsigned(failure));
+                    assert_eq!(dispatch.finish(&outcome, arrivals, &mut recent, &mut last), "view-unavailable");
+                    assert_eq!(last, 7);
+                }
+                assert!(!dispatch.poll(parent, 90, 8, last, (2, 3, 4)));
+                assert_eq!(dispatch.reads(), 2);
+                assert!(dispatch.poll(parent, 90, 9, last, arrivals));
+            }
+        }
+    }
 
     fn facts_at(genesis_ms: u64, round: u64) -> RoundHeaderFacts {
         RoundHeaderFacts {
@@ -1056,11 +1393,101 @@ mod tests {
         assert!(matches!(reserve_scheduled_round(&path, 10, 20, changed), Err(ReservationError::Closed(_))));
     }
 
+    #[tokio::test]
+    async fn queued_exec_rechecks_both_clocks_and_the_pinned_view_after_a_local_winner() {
+        use crate::palw_producer::local_publish::Lanes;
+        use std::time::{Duration, Instant};
+        let lanes = Lanes::new(false, true, true, true, false);
+        let producer = lanes.producer.unwrap();
+        let exec = lanes.exec.unwrap();
+        let end = Instant::now() + Duration::from_secs(30);
+        for (same_round, now, reason) in [
+            (false, Ok(7), Interrupted::Expired),
+            (true, Ok(8), Interrupted::Publication),
+            (true, Err(Interrupted::Daa), Interrupted::Daa),
+            (true, Err(Interrupted::Parent), Interrupted::Parent),
+        ] {
+            let (_, publication) = realtime::read_current(|| true, || Ok(7), |_| ()).unwrap();
+            let winner = producer.ordinary().await;
+            let queued = exec.exec_before(end);
+            tokio::pin!(queued);
+            tokio::select! {
+                biased;
+                _ = &mut queued => panic!("EXEC passed the competing publisher"),
+                _ = std::future::ready(()) => {}
+            }
+            drop(winner);
+            let _turn = queued.await.unwrap();
+            assert_eq!(publication.recheck(|| same_round && Instant::now() < end, || now), Err(reason));
+        }
+    }
+
+    #[test]
+    fn observed_view_change_survives_a_return_to_the_initial_view_before_reservation() {
+        let (_, original) = realtime::read_current(|| true, || Ok(7), |_| ()).unwrap();
+        for (after, reason) in [
+            (Err(Interrupted::Parent), Interrupted::Parent),
+            (Err(Interrupted::Daa), Interrupted::Daa),
+            (Ok(8), Interrupted::Publication),
+            (Err(Interrupted::Unavailable), Interrupted::Unavailable),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("round");
+            let mut samples = [Ok(7), after].into_iter();
+            let check = ScheduleCheck::realtime(Some(original), || true, || samples.next().unwrap(), || true, || Some(true));
+            // The separate caller-side recheck succeeded again. The earlier
+            // observation must still discard the stale candidate before I/O.
+            let reserved = reserve_scheduled_round(&path, 10, 20, || check.before_write(true, None));
+            assert!(matches!(reserved, Err(ReservationError::BeforeWrite(r)) if r == reason));
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+            assert!(matches!(check.before_write(true, Some(Interrupted::Expired)),
+                Err(ReservationError::BeforeWrite(Interrupted::Expired))));
+            assert!(check.after_write(None).is_err());
+            assert!(matches!(check.before_write(false, None), Err(ReservationError::Closed(_))));
+
+            let (_, fresh) = realtime::read_current(|| true, || Ok(9), |_| ()).unwrap();
+            let allowed = ScheduleCheck::realtime(Some(fresh), || true, || Ok(9), || true, || Some(true));
+            reserve_scheduled_round(&path, 10, 20, || allowed.before_write(true, None)).unwrap();
+            assert_eq!(last_signed_round(&path).unwrap(), 10);
+            assert_eq!(last_global_slot(&path).unwrap(), Some(20));
+        }
+    }
+
+    #[test]
+    fn generation_gap_is_not_evidence_for_a_changed_view_retry() {
+        let (_, original) = realtime::read_current(|| true, || Ok(2), |_| ()).unwrap();
+        assert_eq!(checked_publication(2, Some(2), true), Ok(2));
+        assert_eq!(checked_publication(2, Some(3), true), Err(Interrupted::Publication));
+        for (after, current) in [(None, true), (Some(2), false), (Some(3), false)] {
+            let probe = || checked_publication(2, after, current);
+            let check = ScheduleCheck::realtime(Some(original), || true, probe, || true, || panic!("no grant on an unavailable reader"));
+            assert!(matches!(check.before_write(true, None), Err(ReservationError::BeforeWrite(Interrupted::Unavailable))));
+            assert!(check.after_write(None).is_err());
+        }
+    }
+
+    #[test]
+    fn an_explicit_refusal_or_lost_participation_does_not_reopen_the_round() {
+        let (_, original) = realtime::read_current(|| true, || Ok(7), |_| ()).unwrap();
+        let mut peers = [true, false].into_iter();
+        for check in [
+            ScheduleCheck::realtime(Some(original), || true, || Ok(7), || true, || Some(false)),
+            ScheduleCheck::realtime(Some(original), || true, || Ok(7), || peers.next().unwrap(), || Some(true)),
+            ScheduleCheck::realtime(Some(original), || true, || panic!(), || false, || panic!()),
+        ] {
+            assert_eq!(check, ScheduleCheck::Denied);
+            assert!(matches!(check.before_write(true, None), Err(ReservationError::Closed(_))));
+            assert!(check.after_write(None).is_err());
+        }
+        let missing = ScheduleCheck::realtime(Some(original), || true, || Ok(7), || true, || None);
+        assert_eq!(missing, ScheduleCheck::MissingView);
+    }
+
     #[test]
     fn unchanged_permit_does_not_reauthorize_an_older_template_after_both_writes() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("palw-round-last-signed");
-        let (_, original) = realtime::read_current(|| true, || Ok(8), || ()).unwrap();
+        let (_, original) = realtime::read_current(|| true, || Ok(8), |_| ()).unwrap();
         let allowed = ScheduleCheck::classify(Some(true), true);
         reserve_scheduled_round(&path, 10, 20, || allowed.before_write(true, None)).unwrap();
         let stale = original.recheck(|| true, || Ok(10)).err();
@@ -1069,6 +1496,47 @@ mod tests {
         assert_eq!(last_signed_round(&path).unwrap(), 10);
         assert_eq!(last_global_slot(&path).unwrap(), Some(20));
         assert!(matches!(reserve_scheduled_round(&path, 10, 20, || Ok(())), Err(ReservationError::Closed(_))));
+    }
+
+    #[test]
+    fn journal_delay_or_replaced_publication_skips_the_final_unsigned_lookup() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("round");
+        let (_, original) = realtime::read_current(|| true, || Ok(7), |_| ()).unwrap();
+        reserve_scheduled_round(&path, 10, 20, || Ok(())).unwrap();
+        let skip = || -> Option<bool> { panic!("stale work must not open grant history") };
+        let expired = ScheduleCheck::realtime(Some(original), || false, || panic!(), || true, skip);
+        assert_eq!(expired, ScheduleCheck::Interrupted(Interrupted::Expired));
+        assert!(expired.after_write(None).unwrap_err().starts_with(ROUND_PAST_THE_CLOCK_FLOOR));
+        let replaced = ScheduleCheck::realtime(Some(original), || true, || Ok(9), || true, skip);
+        assert_eq!(replaced, ScheduleCheck::Interrupted(Interrupted::Publication));
+        assert!(replaced.after_write(None).is_err());
+        assert_eq!(last_signed_round(&path).unwrap(), 10);
+        assert_eq!(last_global_slot(&path).unwrap(), Some(20));
+        assert!(check_scheduled_round(&path, 10, 20).is_err());
+        check_scheduled_round(&path, 11, 21).unwrap();
+    }
+
+    #[test]
+    fn expiry_during_grant_read_prevents_signing_but_a_signed_handoff_checks_the_live_grant() {
+        let (_, original) = realtime::read_current(|| true, || Ok(7), |_| ()).unwrap();
+        let open = std::cell::Cell::new(true);
+        let expired = ScheduleCheck::realtime(Some(original), || open.get(), || Ok(7), || true, || {
+            open.set(false);
+            Some(true)
+        });
+        assert_eq!(expired, ScheduleCheck::Interrupted(Interrupted::Expired));
+        assert!(expired.after_write(None).is_err());
+        for (grant, expected) in [
+            (Some(true), ScheduleCheck::Allowed),
+            (Some(false), ScheduleCheck::Denied),
+            (None, ScheduleCheck::MissingView),
+        ] {
+            assert_eq!(ScheduleCheck::realtime(None, || panic!(), || Ok(8), || true, || grant), expected);
+        }
+        let mut generations = [8, 9].into_iter();
+        let changed = ScheduleCheck::realtime(None, || panic!(), || Ok(generations.next().unwrap()), || true, || Some(true));
+        assert_eq!(changed, ScheduleCheck::Interrupted(Interrupted::Publication));
     }
 
     #[test]

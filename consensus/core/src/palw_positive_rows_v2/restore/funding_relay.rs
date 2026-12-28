@@ -49,13 +49,21 @@ impl Reader<'_> {
         };
         row.check_pair(&auth)?;
         if let Some(binding) = row.binding {
+            if !relay_origin_precedes_v2(auth.origin, binding.origin) {
+                return inconsistent();
+            }
             match auth.terms.target {
                 RelayTargetV2::InitialAssignment { .. } => self.validate_initial_assignment_relay_binding(&auth, binding)?,
                 RelayTargetV2::InitialCase { .. } => self.validate_initial_case_relay_binding(&auth, binding)?,
                 RelayTargetV2::Continuation { .. } if row.purpose == RelayFundingPurposeV2::CaseC => {
                     self.validate_case_relay_rotation(&auth, row, binding)?;
                 }
-                _ => {}
+                RelayTargetV2::Continuation { .. } if row.purpose == RelayFundingPurposeV2::PosterA => {
+                    self.validate_assignment_relay_rotation(&auth, row, binding)?;
+                }
+                // The active owner has no other binding transition. In
+                // particular a pending row cannot install a prover account.
+                _ => return inconsistent(),
             }
         }
         self.no_other_relay_purpose(row.funding_outpoint, row.purpose)
@@ -94,6 +102,20 @@ impl Reader<'_> {
                 .is_none_or(|service_cutoff| service_cutoff < assignment.bundle.terms.reserve_until_daa)
         {
             return inconsistent();
+        }
+        if let Some(funding) = account.current_outpoint.filter(|p| *p != account.original_outpoint) {
+            let NativeRowBody::FundingRelayCustody(current) =
+                self.required(NativeRowKey::FundingRelayCustody { funding, purpose: RelayFundingPurposeV2::PosterA })?
+            else {
+                return Err(PositiveRowErrorV2::WrongRowKind);
+            };
+            if current.binding.is_none_or(|b| {
+                b.original_funding != account.original_outpoint
+                    || b.original_contract != assignment.bundle.id()
+                    || account.last_settlement.is_none_or(|m| m.origin != b.origin)
+            }) {
+                return inconsistent();
+            }
         }
         Ok(())
     }
@@ -154,6 +176,89 @@ impl Reader<'_> {
         Ok(())
     }
 
+    fn validate_assignment_relay_rotation(
+        &mut self,
+        auth: &FundingRelayAuthorizationRowV2,
+        custody: &FundingRelayCustodyRowV2,
+        binding: FundingRelayBindingV2,
+    ) -> Result<(), PositiveRowErrorV2> {
+        let terms = &auth.terms;
+        let NativeRowBody::Assignment(a) = self.required(NativeRowKey::Assignment(terms.assignment))? else {
+            return Err(PositiveRowErrorV2::WrongRowKind);
+        };
+        let NativeRowBody::AssignmentFunding(account) = self.required(NativeRowKey::AssignmentFunding(terms.assignment))? else {
+            return Err(PositiveRowErrorV2::WrongRowKind);
+        };
+        let contract = &a.bundle.terms;
+        let Some(last) = account.last_settlement else {
+            return inconsistent();
+        };
+        if terms.contract_network != contract.network
+            || terms.contract_ruleset != contract.ruleset
+            || terms.contract_anchor != contract.branch_anchor
+            || terms.payer_bond != contract.poster
+            || terms.payer != contract.payer
+            || terms.refund_payload != contract.refund_payload
+            || auth.payer_key != account.payer_key
+            || binding.original_funding != account.original_outpoint
+            || binding.original_contract != a.bundle.id()
+            || !relay_origin_precedes_v2(account.funding_origin, auth.origin)
+            || (binding.origin != last.origin && !relay_origin_precedes_v2(binding.origin, last.origin))
+            || binding.reservation
+                != crate::palw_positive_assignment_funds_v2::assignment_relay_rotation_reservation_v2(
+                    binding.origin,
+                    a.reservation,
+                    custody.reservation,
+                )
+            || terms.expected_amount >= account.initial_locked
+            || custody
+                .retention_until_daa
+                .checked_sub(auth.policy.rollback_margin_daa)
+                .is_none_or(|end| end < contract.reserve_until_daa)
+            || (account.current_outpoint == Some(custody.funding_outpoint)) != (binding.origin == last.origin)
+            || (binding.origin == last.origin && terms.expected_amount != account.remaining()?)
+        {
+            return inconsistent();
+        }
+        self.validate_predecessor(auth, binding)
+    }
+
+    fn validate_predecessor(
+        &mut self,
+        auth: &FundingRelayAuthorizationRowV2,
+        binding: FundingRelayBindingV2,
+    ) -> Result<(), PositiveRowErrorV2> {
+        let terms = &auth.terms;
+        let Some(previous) = binding.predecessor else {
+            return inconsistent();
+        };
+        let purpose = terms.funding_purpose;
+        // A rollback package may have aged out. While present it must be
+        // bound to the very same contract and precede the registration.
+        let key = NativeRowKey::FundingRelayCustody { funding: previous, purpose }.encode();
+        let aux = self.aux;
+        add(&mut self.report.reference_reads, 1)?;
+        if let Some(bytes) = aux.get(&(KERNEL_AUX_TABLE, key.clone())) {
+            let NativeRowBody::FundingRelayCustody(old) = self.decode(&key, bytes)? else {
+                return Err(PositiveRowErrorV2::WrongRowKind);
+            };
+            let NativeRowBody::FundingRelayAuthorization(authorization) =
+                self.required(NativeRowKey::FundingRelayAuthorization { funding: previous, purpose })?
+            else {
+                return Err(PositiveRowErrorV2::WrongRowKind);
+            };
+            old.check_pair(&authorization)?;
+            let Some(bound) = old.binding else {
+                return inconsistent();
+            };
+            if authorization.terms.assignment != terms.assignment || authorization.payer_key != auth.payer_key {
+                return inconsistent();
+            }
+            check_retained_predecessor(&bound, authorization.terms.expected_amount, &binding, terms.expected_amount, auth.origin)?;
+        }
+        Ok(())
+    }
+
     fn validate_case_relay_rotation(
         &mut self,
         auth: &FundingRelayAuthorizationRowV2,
@@ -203,8 +308,27 @@ impl Reader<'_> {
         {
             return inconsistent();
         }
+        self.validate_predecessor(auth, binding)?;
         check_case_relay_rotation_cursor(&account, custody.funding_outpoint, terms.expected_amount, binding.origin, last.origin)
     }
+}
+
+fn check_retained_predecessor(
+    previous: &FundingRelayBindingV2,
+    previous_amount: u64,
+    next: &FundingRelayBindingV2,
+    amount: u64,
+    registration: AcceptedOrigin,
+) -> Result<(), PositiveRowErrorV2> {
+    if previous.original_contract != next.original_contract
+        || previous.original_funding != next.original_funding
+        || amount > previous_amount
+        || !relay_origin_precedes_v2(previous.origin, registration)
+        || !relay_origin_precedes_v2(registration, next.origin)
+    {
+        return inconsistent();
+    }
+    Ok(())
 }
 
 /// A retained relay can be older than the current cursor. Only the relay
@@ -234,6 +358,32 @@ fn check_case_relay_rotation_cursor(
 mod tests {
     use super::*;
     use crate::palw_positive_rows_v2::tests::signed_bundle;
+
+    #[test]
+    fn retained_case_predecessor_rejects_another_contract_later_origin_or_refilled_coin() {
+        let (_, _, _, account, _, _) = signed_bundle();
+        let origin = account.funding_origin;
+        let old = FundingRelayBindingV2 {
+            origin,
+            original_funding: account.original_outpoint,
+            predecessor: None,
+            original_contract: account.consent.id().0,
+            reservation: AcceptedMaterial { origin, digest: Digest([1; 64]) },
+        };
+        let registration = AcceptedOrigin { accepted_tx_ordinal: origin.accepted_tx_ordinal + 1, ..origin };
+        let next = FundingRelayBindingV2 {
+            origin: AcceptedOrigin { accepted_tx_ordinal: origin.accepted_tx_ordinal + 2, ..origin },
+            predecessor: Some(account.original_outpoint),
+            ..old
+        };
+        assert!(check_retained_predecessor(&old, 10, &next, 9, registration).is_ok());
+        assert!(check_retained_predecessor(&old, 10, &next, 11, registration).is_err());
+        assert!(check_retained_predecessor(&old, 10, &next, 9, origin).is_err());
+        assert!(check_retained_predecessor(&old, 10, &next, 9, next.origin).is_err());
+        let mut changed = old;
+        changed.original_contract.0[0] ^= 1;
+        assert!(check_retained_predecessor(&changed, 10, &next, 9, registration).is_err());
+    }
 
     #[test]
     fn case_relay_restore_matches_the_current_coin_amount_and_last_event() {

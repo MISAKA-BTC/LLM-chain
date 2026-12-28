@@ -611,6 +611,7 @@ pub struct Args {
     /// first valid claim per job takes its fee at `Final`). Off by default; the seat's replay of an
     /// evaluation claim it is drawn onto is a duty and is never optional. Needs `--palw-producer-key`,
     /// `--palw-producer-bond` and a fee float.
+    #[cfg_attr(not(feature = "private-integration-config"), serde(skip))]
     pub palw_improve_evaluate: bool,
     /// **RFC-0006: the layer shards this node answers and proves possession of** (`--palw-tir-shard-hold=0,2`); none named means all.
     #[serde(skip)]
@@ -811,6 +812,7 @@ pub struct Args {
     pub palw_shard_court_devnet_daa: Option<u64>,
     /// ADR-0100 Decision 4 on a private devnet: arm `Params::palw_shard_licensing` at this DAA
     /// (needs `palw_shard_court_devnet_daa` at or below it).
+    #[cfg_attr(not(feature = "private-integration-config"), serde(skip))]
     pub palw_shard_licensing_devnet_daa: Option<u64>,
     /// ADR-0103 on a private devnet: mint the held regime from genesis — the COMPLETE_V4 set, trace
     /// format 4 and the tiled prompt ids, the k-ary and one-move courts, `PanelDa`, and
@@ -832,8 +834,11 @@ pub struct Args {
     /// ADR-0132 S on a private devnet: arm the single lottery at this DAA score. Needs the work
     /// target at or below it.
     pub palw_single_lottery_devnet_daa: Option<u64>,
+    #[cfg_attr(not(feature = "private-integration-config"), serde(skip))]
     pub palw_verification_v2_devnet_daa: Option<u64>,
+    #[cfg_attr(not(feature = "private-integration-config"), serde(skip))]
     pub palw_verification_s3_devnet_daa: Option<u64>,
+    #[cfg_attr(not(feature = "private-integration-config"), serde(skip))]
     pub palw_verification_s2_devnet_daa: Option<u64>,
     pub palw_readiness_v2_devnet_daa: Option<u64>,
     pub palw_anchor_clock_devnet_daa: Option<u64>,
@@ -928,6 +933,7 @@ pub struct Args {
     /// **RFC-0007: name claims by whole id in this seat's verification vertices** (`--palw-vertex-full-refs`). Off by default: a vertex
     /// names a claim by the DAA its panel bound at and a 16-byte prefix of its id (20 bytes against 64), which is what takes the
     /// per-claim carriage of a licence to a few tens of bytes. Node policy: the chain takes both, and nothing changes below the fence.
+    #[cfg_attr(not(feature = "private-integration-config"), serde(skip))]
     pub palw_vertex_full_refs: bool,
     /// **RFC-0007 Part II (`--palw-sketch-check`)**: run the seat-local algebraic checker's mirror beside every full replay of an IR class this
     /// seat holds — the seat produces the claim's witness itself, checks it against its secret sketches, and compares the verdict with
@@ -1285,7 +1291,178 @@ fn pruned_minimal_budget_can_be_tuned_but_does_not_change_other_defaults() {
     assert_eq!(node_storage_cap(Some(0), false, true), Some(0));
 }
 
+// Resolve these before profile installation, including when the caller
+// supplies Args directly for enrollment or a startup preflight.
+pub(crate) fn has_drill_settings(args: &Args) -> bool {
+    args.has_retired_producer_options()
+        || args.palw_native_calibration_snapshot.is_some()
+        || args.palw_native_calibration_root.is_some()
+        || args.palw_native_calibration39_snapshot.is_some()
+        || args.palw_native_calibration39_root.is_some()
+        || args.palw_model_devnet_daa.is_some()
+        || args.palw_shard_court_devnet_daa.is_some()
+        || args.palw_held_context_devnet
+        || args.palw_execution_lane_devnet.is_some()
+        || args.palw_model_registry_devnet_daa.is_some()
+        || args.palw_economic_payout_devnet_daa.is_some()
+        || args.palw_work_target_devnet_daa.is_some()
+        || args.palw_single_lottery_devnet_daa.is_some()
+        || args.palw_readiness_v2_devnet_daa.is_some()
+        || args.palw_anchor_clock_devnet_daa.is_some()
+        || args.palw_artifact_root_ownership_devnet_daa.is_some()
+        || args.palw_canonical_work_devnet_daa.is_some()
+        || args.palw_admission_independence_devnet_daa.is_some()
+        || args.palw_fp_derived_work_devnet_daa.is_some()
+        || args.palw_devnet_floor_only
+        || args.palw_no_artifact_pin
+        || !args.palw_drill_kernel_inject.is_empty()
+        || args.palw_drill_kernel_flood != 0
+        || args.palw_drill_genesis_salt.is_some()
+        || args.palw_drill_manifest_ingress.is_some()
+        || args.palw_drill_protected_planning.is_some()
+        || args.palw_drill_write_keyring.is_some()
+        || args.palw_drill_fence_at.is_some()
+        || args.palw_drill_fence2_at.is_some()
+        || args.palw_drill_fence3_at.is_some()
+        || args.palw_drill_model_court_at.is_some()
+        || args.palw_drill_capacity_step2_at.is_some()
+        || args.palw_drill_capacity_network_room_at.is_some()
+        || args.palw_drill_capacity_network_verify_at.is_some()
+        || args.palw_drill_capacity_step3_at.is_some()
+        || args.palw_drill_capacity_rho100_at.is_some()
+        || args.palw_drill_capacity_step4_at.is_some()
+        || args.palw_drill_capacity_step5_at.is_some()
+        || args.palw_drill_capacity_emission_at.is_some()
+        || args.palw_drill_capacity_multi_claim_at.is_some()
+        || args.palw_drill_capacity_rho_breaker_at.is_some()
+        || args.palw_drill_tir_at.is_some()
+        || args.palw_drill_tir2_at.is_some()
+        || args.palw_drill_gen_at.is_some()
+        || args.palw_drill_useful_work_at.is_some()
+        || args.palw_drill_real_submit_delay_s.is_some()
+        || args.palw_drill_floor_ignore_policy
+        || args.palw_drill_anchor_duty_after_slots.is_some()
+        || args.palw_drill_decode_rules_at.is_some()
+        || args.palw_drill_fp_v5_at.is_some()
+        || args.palw_drill_fp_constraint_at.is_some()
+        || args.palw_drill_fp_prefix_at.is_some()
+        || args.palw_drill_fp_prefix_inherit_at.is_some()
+        || args.palw_drill_fp_tokenizer_at.is_some()
+        || args.palw_drill_fp_constraint2_at.is_some()
+        || args.palw_drill_adapter_at.is_some()
+        || args.palw_drill_held_chunks_at.is_some()
+        || args.palw_drill_witness_at.is_some()
+        || args.palw_drill_class_seating_at.is_some()
+        || args.palw_drill_panel_liveness_at.is_some()
+        || args.palw_drill_int11_at.is_some()
+        || args.palw_drill_int13_at.is_some()
+        || args.palw_drill_full_activation_at.is_some()
+        || args.palw_drill_fence4_at.is_some()
+        || args.palw_drill_tamper_leaf.is_some()
+        || args.palw_drill_tamper_boundary.is_some()
+        || args.palw_drill_tamper_fp_leaf.is_some()
+        || args.palw_drill_tamper_tir_frame.is_some()
+        || args.palw_drill_challenge_all
+        || args.palw_drill_answer_only
+        || args.palw_drill_refuse_leaf_evidence
+        || args.palw_drill_collude_with.is_some()
+        || args.palw_drill_withhold_held_da
+        || args.palw_drill_tamper_auto_leaf
+        || args.palw_drill_fault.is_some()
+        || args.palw_drill_sparse_fault_seed.is_some()
+        || args.palw_drill_fp_fault.is_some()
+        || args.palw_drill_withhold_all_da
+        || !args.palw_drill_extra_seat.is_empty()
+        || args.palw_drill_extra_seat_collude_with.is_some()
+}
+
+/// Only explicit historical fixture builds can request a retired producer.
+/// Shared evidence paths and existing debts are independent of these switches.
+pub(crate) fn check_panel_producers(p: &kaspa_consensus_core::config::params::Params, retired: bool) -> Result<(), String> {
+    check_producer_settings(p, retired, false)
+}
+
+fn check_producer_settings(
+    p: &kaspa_consensus_core::config::params::Params,
+    retired: bool,
+    installing_salt: bool,
+) -> Result<(), String> {
+    use kaspa_consensus_core::{config::params::{ForkActivation, t13}, palw_mode_v2::PalwConsensusMode};
+    if retired {
+        let fixture = match (p.net.network_type(), p.net.suffix) {
+            (NetworkType::Devnet | NetworkType::Simnet, None) => true,
+            (NetworkType::Testnet, Some(12)) => installing_salt || p.has_t12_drill_genesis_v1(),
+            _ => false,
+        };
+        if !cfg!(feature = "private-integration-config") || !fixture {
+            return Err("retired producer settings require a private historical drill".into());
+        }
+    }
+    if p.net.is_mainnet() || p.net == t13::NETWORK {
+        // The public model factory still pins the shared verification
+        // dependency at Genesis. It never schedules a legacy producer.
+        let retired_mirror = matches!(&p.palw_consensus_mode, PalwConsensusMode::ConsensusV2(bundle)
+            if bundle.state.improve_from_daa().is_some()
+                || bundle.state.vertex_from_daa().is_some()
+                || bundle.state.audit_mesh_from_daa().is_some()
+                || bundle.state.capped_from_daa().is_some()
+                || bundle.state.tir_shard_from_daa().is_some());
+        if retired_mirror
+            || p.palw_verification_v2.is_some_and(|f| f != ForkActivation::always())
+            || p.palw_shard_licensing.is_some()
+            || p.palw_verification_s2.is_some()
+            || p.palw_verification_s3.is_some()
+            || p.palw_tir_shard_v1.is_some()
+            || p.palw_verification_vertex_v1.is_some()
+            || p.palw_audit_mesh_v1.is_some()
+            || p.palw_capped_onboarding_v1.is_some()
+            || p.palw_improvement_v1.is_some()
+        {
+            return Err("public Genesis cannot install retired producer settings".into());
+        }
+    }
+    Ok(())
+}
+
 impl Args {
+    fn has_retired_producer_options(&self) -> bool {
+        self.palw_shard_licensing_devnet_daa.is_some()
+            || self.palw_verification_v2_devnet_daa.is_some()
+            || self.palw_verification_s3_devnet_daa.is_some()
+            || self.palw_verification_s2_devnet_daa.is_some()
+            || self.palw_improve_evaluate
+            || self.palw_tir_shard_declare.is_some()
+            || self.palw_vertex_full_refs
+            || self.palw_drill_vertex_at.is_some()
+            || self.palw_drill_audit_mesh_at.is_some()
+            || self.palw_drill_capped_at.is_some()
+            || self.palw_drill_improve_at.is_some()
+            || self.palw_drill_tir_shard_at.is_some()
+            || self.palw_drill_tamper_eval.is_some()
+            || self.palw_drill_vertex_equivocate_at.is_some()
+    }
+
+    /// A salted historical fixture changes its Genesis inside apply_to_config.
+    /// Only the installer may examine the pending salt. Consumers check the
+    /// actual installed Genesis, including on a direct worker launch.
+    pub(crate) fn check_install_inputs(&self, p: &kaspa_consensus_core::config::params::Params) -> Result<(), String> {
+        self.check_inputs(p, self.palw_drill_genesis_salt.is_some())
+    }
+
+    pub(crate) fn check_release_inputs(&self, p: &kaspa_consensus_core::config::params::Params) -> Result<(), String> {
+        self.check_inputs(p, false)
+    }
+
+    fn check_inputs(&self, p: &kaspa_consensus_core::config::params::Params, installing_salt: bool) -> Result<(), String> {
+        if [self.testnet, self.devnet, self.simnet].into_iter().filter(|on| *on).count() > 1 || self.network() != p.net {
+            return Err("requested network differs from the effective configuration".into());
+        }
+        if (p.net.is_mainnet() || p.net == kaspa_consensus_core::config::params::t13::NETWORK) && has_drill_settings(self) {
+            return Err("public Genesis release cannot use a private configuration or drill".into());
+        }
+        check_producer_settings(p, self.has_retired_producer_options(), installing_salt)
+    }
+
     pub(crate) fn effective_storage_cap(&self, config: &Config) -> Option<u64> {
         node_storage_cap(
             self.storage_cap_bytes,
@@ -1297,6 +1474,7 @@ impl Args {
     }
 
     pub fn apply_to_config(&self, config: &mut Config) {
+        self.check_install_inputs(&config.params).unwrap_or_else(|err| panic!("{err}"));
         config.utxoindex = self.utxoindex;
         config.disable_upnp = self.disable_upnp;
         config.unsafe_rpc = self.unsafe_rpc;
@@ -2323,17 +2501,6 @@ pub fn cli() -> Command {
                 ),
         )
         .arg(
-            Arg::new("palw-drill-vertex-equivocate-at")
-                .long("palw-drill-vertex-equivocate-at")
-                .require_equals(true)
-                .value_parser(clap::value_parser!(u64))
-                .help(
-                    "PALW DRILL ONLY (RFC-0007): this seat signs a second, different vertex for one round, once, at the first round \
-                     at or past this DAA — an equivocation, slashed 100 per mille with its locks forfeited and its bond ejected. \
-                     A SALTED TESTNET-12 DRILL ONLY (it needs --palw-drill-genesis-salt and --palw-drill-vertex-at).",
-                ),
-        )
-        .arg(
             Arg::new("palw-drill-tamper-fp-leaf")
                 .long("palw-drill-tamper-fp-leaf")
                 .env("KASPAD_PALW_DRILL_TAMPER_FP_LEAF")
@@ -2711,18 +2878,6 @@ pub fn cli() -> Command {
                 ),
         )
         .arg(
-            Arg::new("palw-drill-vertex-at")
-                .long("palw-drill-vertex-at")
-                .require_equals(true)
-                .value_parser(clap::value_parser!(u64))
-                .help(
-                    "With --palw-drill-genesis-salt only: arm RFC-0007's verification vertex (palw_verification_vertex_v1, object \
-                     tags 100 and 101) at this DAA on the drill chain. Nothing else moves. Refused without the salt, at 0, at a height \
-                     another fence uses, and unless palw_verification_v2, palw_rcore_plus, palw_unavailable_abstains, \
-                     palw_panel_economy and palw_objective_offence are in force at or below it.",
-                ),
-        )
-        .arg(
             Arg::new("palw-drill-witness-at")
                 .long("palw-drill-witness-at")
                 .require_equals(true)
@@ -2734,28 +2889,6 @@ pub fn cli() -> Command {
                 ),
         )
         .arg(
-            Arg::new("palw-drill-audit-mesh-at")
-                .long("palw-drill-audit-mesh-at")
-                .require_equals(true)
-                .value_parser(clap::value_parser!(u64))
-                .help(
-                    "With --palw-drill-genesis-salt only: arm RFC-0007 Part IV.1's audit mesh (palw_audit_mesh_v1, object tags 102 and \
-                     103) at this DAA on the drill chain. Nothing else moves. Refused without the salt, at 0, at a height another fence \
-                     uses, and unless palw_verification_vertex_v1, palw_tir_v1 and palw_panel_economy are in force at or below it.",
-                ),
-        )
-        .arg(
-            Arg::new("palw-drill-capped-at")
-                .long("palw-drill-capped-at")
-                .require_equals(true)
-                .value_parser(clap::value_parser!(u64))
-                .help(
-                    "With --palw-drill-genesis-salt only: arm RFC-0007 Part IV.2's capped onboarding (palw_capped_onboarding_v1) at \
-                     this DAA on the drill chain. Nothing else moves. Refused without the salt, at 0, at a height another fence uses, \
-                     and unless palw_audit_mesh_v1, palw_admission_independence and palw_registry_resilience are in force at or below it.",
-                ),
-        )
-        .arg(
             Arg::new("palw-sketch-check")
                 .long("palw-sketch-check")
                 .action(ArgAction::SetTrue)
@@ -2764,16 +2897,6 @@ pub fn cli() -> Command {
                      this seat holds — the seat produces the claim's witness itself, checks it against sketches only it can derive, and \
                      compares the verdict with the replay's. A disagreement is logged at error level and counted in the status line. \
                      Off by default; node policy only (the chain reads none of it).",
-                ),
-        )
-        .arg(
-            Arg::new("palw-vertex-full-refs")
-                .long("palw-vertex-full-refs")
-                .action(ArgAction::SetTrue)
-                .help(
-                    "MISAKA PALW (RFC-0007): name each claim by its whole 64-byte id in this seat's verification vertices, \
-                     instead of by the DAA its panel bound at and a 16-byte prefix (the default, 20 bytes a leaf). The chain \
-                     accepts both; this changes nothing below palw_verification_vertex_v1.",
                 ),
         )
         .arg(
@@ -2838,29 +2961,6 @@ pub fn cli() -> Command {
                 ),
         )
         .arg(
-            Arg::new("palw-drill-improve-at")
-                .long("palw-drill-improve-at")
-                .require_equals(true)
-                .value_parser(clap::value_parser!(u64))
-                .help(
-                    "With --palw-drill-genesis-salt only: arm RFC-0004's improvement fence (palw_improvement_v1) at this DAA on the \
-                     drill chain, with the drill's ceilings. Nothing else moves. Refused without the salt, at 0, at a height another \
-                     fence uses, and unless palw_tir_v1, palw_tir_fence2, palw_gen_v1, palw_kary_court and palw_fp_decode_rules are in \
-                     force at or below it.",
-                ),
-        )
-        .arg(
-            Arg::new("palw-drill-tir-shard-at")
-                .long("palw-drill-tir-shard-at")
-                .require_equals(true)
-                .value_parser(clap::value_parser!(u64))
-                .help(
-                    "With --palw-drill-genesis-salt only: arm RFC-0006's layer-sharded panels (palw_tir_shard_v1) at this DAA on the \
-                     drill chain. Nothing else moves. Refused without the salt, at 0, at a height another fence uses, and unless the \
-                     fences validate_palw_v2 names (palw_tir_v1, palw_tir_fence2, palw_kary_court, ...) are in force at or below it.",
-                ),
-        )
-        .arg(
             Arg::new("palw-tir-shard-hold")
                 .long("palw-tir-shard-hold")
                 .require_equals(true)
@@ -2869,15 +2969,6 @@ pub fn cli() -> Command {
                 .help(
                     "RFC-0006: the layer shards of a sharded IR class this node answers and proves possession of (comma-separated \
                      indices). None named: every shard of every class it holds.",
-                ),
-        )
-        .arg(
-            Arg::new("palw-tir-shard-declare")
-                .long("palw-tir-shard-declare")
-                .require_equals(true)
-                .help(
-                    "RFC-0006: declare a layer-shard plan for an IR class this node's bond registered: <class-id-hex>:<S_L>:<S_P>. \
-                     Signed by the bond and carried once; refused by the chain unless the fence is armed and the shape fits the class.",
                 ),
         )
         .arg(
@@ -2908,17 +2999,6 @@ pub fn cli() -> Command {
                 .help(
                     "RFC-0006: shadow mode — verify the cells of every sharded duty and log the verdicts; sign, gossip, accuse and \
                      carry nothing (the node-only period before the fence is armed).",
-                ),
-        )
-        .arg(
-            Arg::new("palw-improve-evaluate")
-                .long("palw-improve-evaluate")
-                .action(clap::ArgAction::SetTrue)
-                .help(
-                    "PALW (RFC-0004, A10): run the evaluation jobs of every governed line's open epoch whose subject class this node \
-                     holds, and carry their claims under the producer bond (the first valid claim per job takes its evaluation fee at \
-                     Final). Needs --palw-producer-key, --palw-producer-bond and a fee float. The seat's replay of an evaluation claim \
-                     it is drawn onto is a duty and is never optional.",
                 ),
         )
         .arg(
@@ -2960,20 +3040,6 @@ pub fn cli() -> Command {
                     "PALW (RFC-0004, D-M3): the directory this node retains the capture of every evaluation claim it carries in \
                      (<claim id>.capture) and reads an accused claim's capture from when it replays one that differs \
                      (--palw-challenge). The evidence transport of a drill on one machine; default: beside the node's retention.",
-                ),
-        )
-        .arg(
-            Arg::new("palw-drill-tamper-eval")
-                .long("palw-drill-tamper-eval")
-                .env("KASPAD_PALW_DRILL_TAMPER_EVAL")
-                .require_equals(true)
-                .value_parser(clap::value_parser!(String))
-                .help(
-                    "PALW DRILL ONLY (RFC-0004, D-M3): commit an evaluation of a line with a fault — leaf:<index>, output or \
-                     score, optionally @<line id hex prefix> and /<parent|candidate> — with the claim's roots re-derived so the \
-                     lie is self-consistent and only a replay can see it; told on one job at a time until a lie lands on the \
-                     chain, then honest. Exists so the evaluation court can be shown convicting on a live chain. \
-                     DEVNET/SIMNET OR A SALTED TESTNET-12 DRILL ONLY.",
                 ),
         )
         .arg(
@@ -3652,44 +3718,6 @@ pub fn cli() -> Command {
                 .env("KASPAD_PALW_SINGLE_LOTTERY_DEVNET"),
         )
         .arg(
-            Arg::new("palw-verification-v2-devnet")
-                .long("palw-verification-v2-devnet")
-                .value_name("daa-score")
-                .value_parser(clap::value_parser!(u64))
-                .require_equals(false)
-                .help(
-                    "ADR-0133 Verification V2 (S1) on a PRIVATE devnet: arm segment-scoped licensing at this DAA score — a \
-                     ReceiptLicensedV2 set licenses by coverage (the V1 quorum and every segment attested twice); a full mask \
-                     is V1's receipt. Needs --palw-model-registry-devnet at or below it. DEVNET/SIMNET ONLY.",
-                )
-                .env("KASPAD_PALW_VERIFICATION_V2_DEVNET"),
-        )
-        .arg(
-            Arg::new("palw-verification-s3-devnet")
-                .long("palw-verification-s3-devnet")
-                .value_name("daa-score")
-                .value_parser(clap::value_parser!(u64))
-                .require_equals(false)
-                .help(
-                    "ADR-0133 S3 on a PRIVATE devnet: arm post-execution layer/position sampling at this DAA score. Needs \
-                     --palw-verification-v2-devnet at or below it. Unused until this height is crossed. DEVNET/SIMNET ONLY.",
-                )
-                .env("KASPAD_PALW_VERIFICATION_S3_DEVNET"),
-        )
-        .arg(
-            Arg::new("palw-verification-s2-devnet")
-                .long("palw-verification-s2-devnet")
-                .value_name("daa-score")
-                .value_parser(clap::value_parser!(u64))
-                .require_equals(false)
-                .help(
-                    "ADR-0133 S2 on a PRIVATE devnet: arm optimistic licence from the full-replay seat at this DAA score. Needs \
-                     --palw-verification-v2-devnet at or below it, and S3 at or below it when S3 is armed. Unused until this \
-                     height is crossed. DEVNET/SIMNET ONLY.",
-                )
-                .env("KASPAD_PALW_VERIFICATION_S2_DEVNET"),
-        )
-        .arg(
             Arg::new("palw-readiness-v2-devnet")
                 .long("palw-readiness-v2-devnet")
                 .value_name("daa-score")
@@ -3808,18 +3836,6 @@ pub fn cli() -> Command {
                      has none. DEVNET/SIMNET ONLY; in the consensus fingerprint.",
                 )
                 .env("KASPAD_PALW_MODEL_REGISTRY_DEVNET"),
-        )
-        .arg(
-            Arg::new("palw-shard-licensing-devnet")
-                .long("palw-shard-licensing-devnet")
-                .value_name("daa-score")
-                .value_parser(clap::value_parser!(u64))
-                .require_equals(false)
-                .help(
-                    "ADR-0100 Decision 4 on a PRIVATE devnet: arm per-shard licensing at this DAA score. Needs \
-                     --palw-shard-court-devnet at or below it. DEVNET/SIMNET ONLY; in the consensus fingerprint.",
-                )
-                .env("KASPAD_PALW_SHARD_LICENSING_DEVNET"),
         )
         .arg(
             Arg::new("palw-model-devnet")
@@ -4230,6 +4246,173 @@ a large RAM (~64GB) can set this value to ~3.0-4.0 and gain superior performance
         )
         ;
 
+    // RFC-0020 §11.2. Only the historical private fixtures can request
+    // these producers. Public builds keep the data readers and shared tools.
+    #[cfg(feature = "private-integration-config")]
+    let cmd = cmd
+        .arg(
+            Arg::new("palw-drill-tir-shard-at")
+                .long("palw-drill-tir-shard-at")
+                .require_equals(true)
+                .value_parser(clap::value_parser!(u64))
+                .help(
+                    "With --palw-drill-genesis-salt only: arm RFC-0006's layer-sharded panels (palw_tir_shard_v1) at this DAA on the \
+                     drill chain. Nothing else moves. Refused without the salt, at 0, at a height another fence uses, and unless the \
+                     fences validate_palw_v2 names (palw_tir_v1, palw_tir_fence2, palw_kary_court, ...) are in force at or below it.",
+                ),
+        )
+        .arg(
+            Arg::new("palw-drill-vertex-equivocate-at")
+                .long("palw-drill-vertex-equivocate-at")
+                .require_equals(true)
+                .value_parser(clap::value_parser!(u64))
+                .help(
+                    "PALW DRILL ONLY (RFC-0007): this seat signs a second, different vertex for one round, once, at the first round \
+                     at or past this DAA — an equivocation, slashed 100 per mille with its locks forfeited and its bond ejected. \
+                     A SALTED TESTNET-12 DRILL ONLY (it needs --palw-drill-genesis-salt and --palw-drill-vertex-at).",
+                ),
+        )
+        .arg(
+            Arg::new("palw-drill-vertex-at")
+                .long("palw-drill-vertex-at")
+                .require_equals(true)
+                .value_parser(clap::value_parser!(u64))
+                .help(
+                    "With --palw-drill-genesis-salt only: arm RFC-0007's verification vertex (palw_verification_vertex_v1, object \
+                     tags 100 and 101) at this DAA on the drill chain. Nothing else moves. Refused without the salt, at 0, at a height \
+                     another fence uses, and unless palw_verification_v2, palw_rcore_plus, palw_unavailable_abstains, \
+                     palw_panel_economy and palw_objective_offence are in force at or below it.",
+                ),
+        )
+        .arg(
+            Arg::new("palw-drill-audit-mesh-at")
+                .long("palw-drill-audit-mesh-at")
+                .require_equals(true)
+                .value_parser(clap::value_parser!(u64))
+                .help(
+                    "With --palw-drill-genesis-salt only: arm RFC-0007 Part IV.1's audit mesh (palw_audit_mesh_v1, object tags 102 and \
+                     103) at this DAA on the drill chain. Nothing else moves. Refused without the salt, at 0, at a height another fence \
+                     uses, and unless palw_verification_vertex_v1, palw_tir_v1 and palw_panel_economy are in force at or below it.",
+                ),
+        )
+        .arg(
+            Arg::new("palw-drill-capped-at")
+                .long("palw-drill-capped-at")
+                .require_equals(true)
+                .value_parser(clap::value_parser!(u64))
+                .help(
+                    "With --palw-drill-genesis-salt only: arm RFC-0007 Part IV.2's capped onboarding (palw_capped_onboarding_v1) at \
+                     this DAA on the drill chain. Nothing else moves. Refused without the salt, at 0, at a height another fence uses, \
+                     and unless palw_audit_mesh_v1, palw_admission_independence and palw_registry_resilience are in force at or below it.",
+                ),
+        )
+        .arg(
+            Arg::new("palw-vertex-full-refs")
+                .long("palw-vertex-full-refs")
+                .action(ArgAction::SetTrue)
+                .help(
+                    "MISAKA PALW (RFC-0007): name each claim by its whole 64-byte id in this seat's verification vertices, \
+                     instead of by the DAA its panel bound at and a 16-byte prefix (the default, 20 bytes a leaf). The chain \
+                     accepts both; this changes nothing below palw_verification_vertex_v1.",
+                ),
+        )
+        .arg(
+            Arg::new("palw-drill-improve-at")
+                .long("palw-drill-improve-at")
+                .require_equals(true)
+                .value_parser(clap::value_parser!(u64))
+                .help(
+                    "With --palw-drill-genesis-salt only: arm RFC-0004's improvement fence (palw_improvement_v1) at this DAA on the \
+                     drill chain, with the drill's ceilings. Nothing else moves. Refused without the salt, at 0, at a height another \
+                     fence uses, and unless palw_tir_v1, palw_tir_fence2, palw_gen_v1, palw_kary_court and palw_fp_decode_rules are in \
+                     force at or below it.",
+                ),
+        )
+        .arg(
+            Arg::new("palw-tir-shard-declare")
+                .long("palw-tir-shard-declare")
+                .require_equals(true)
+                .help(
+                    "RFC-0006: declare a layer-shard plan for an IR class this node's bond registered: <class-id-hex>:<S_L>:<S_P>. \
+                     Signed by the bond and carried once; refused by the chain unless the fence is armed and the shape fits the class.",
+                ),
+        )
+        .arg(
+            Arg::new("palw-improve-evaluate")
+                .long("palw-improve-evaluate")
+                .action(clap::ArgAction::SetTrue)
+                .help(
+                    "PALW (RFC-0004, A10): run the evaluation jobs of every governed line's open epoch whose subject class this node \
+                     holds, and carry their claims under the producer bond (the first valid claim per job takes its evaluation fee at \
+                     Final). Needs --palw-producer-key, --palw-producer-bond and a fee float. The seat's replay of an evaluation claim \
+                     it is drawn onto is a duty and is never optional.",
+                ),
+        )
+        .arg(
+            Arg::new("palw-drill-tamper-eval")
+                .long("palw-drill-tamper-eval")
+                .env("KASPAD_PALW_DRILL_TAMPER_EVAL")
+                .require_equals(true)
+                .value_parser(clap::value_parser!(String))
+                .help(
+                    "PALW DRILL ONLY (RFC-0004, D-M3): commit an evaluation of a line with a fault — leaf:<index>, output or \
+                     score, optionally @<line id hex prefix> and /<parent|candidate> — with the claim's roots re-derived so the \
+                     lie is self-consistent and only a replay can see it; told on one job at a time until a lie lands on the \
+                     chain, then honest. Exists so the evaluation court can be shown convicting on a live chain. \
+                     DEVNET/SIMNET OR A SALTED TESTNET-12 DRILL ONLY.",
+                ),
+        )
+        .arg(
+            Arg::new("palw-verification-v2-devnet")
+                .long("palw-verification-v2-devnet")
+                .value_name("daa-score")
+                .value_parser(clap::value_parser!(u64))
+                .require_equals(false)
+                .help(
+                    "ADR-0133 Verification V2 (S1) on a PRIVATE devnet: arm segment-scoped licensing at this DAA score — a \
+                     ReceiptLicensedV2 set licenses by coverage (the V1 quorum and every segment attested twice); a full mask \
+                     is V1's receipt. Needs --palw-model-registry-devnet at or below it. DEVNET/SIMNET ONLY.",
+                )
+                .env("KASPAD_PALW_VERIFICATION_V2_DEVNET"),
+        )
+        .arg(
+            Arg::new("palw-verification-s2-devnet")
+                .long("palw-verification-s2-devnet")
+                .value_name("daa-score")
+                .value_parser(clap::value_parser!(u64))
+                .require_equals(false)
+                .help(
+                    "ADR-0133 S2 on a PRIVATE devnet: arm optimistic licence from the full-replay seat at this DAA score. Needs \
+                     --palw-verification-v2-devnet at or below it, and S3 at or below it when S3 is armed. Unused until this \
+                     height is crossed. DEVNET/SIMNET ONLY.",
+                )
+                .env("KASPAD_PALW_VERIFICATION_S2_DEVNET"),
+        )
+        .arg(
+            Arg::new("palw-verification-s3-devnet")
+                .long("palw-verification-s3-devnet")
+                .value_name("daa-score")
+                .value_parser(clap::value_parser!(u64))
+                .require_equals(false)
+                .help(
+                    "ADR-0133 S3 on a PRIVATE devnet: arm post-execution layer/position sampling at this DAA score. Needs \
+                     --palw-verification-v2-devnet at or below it. Unused until this height is crossed. DEVNET/SIMNET ONLY.",
+                )
+                .env("KASPAD_PALW_VERIFICATION_S3_DEVNET"),
+        )
+        .arg(
+            Arg::new("palw-shard-licensing-devnet")
+                .long("palw-shard-licensing-devnet")
+                .value_name("daa-score")
+                .value_parser(clap::value_parser!(u64))
+                .require_equals(false)
+                .help(
+                    "ADR-0100 Decision 4 on a PRIVATE devnet: arm per-shard licensing at this DAA score. Needs \
+                     --palw-shard-court-devnet at or below it. DEVNET/SIMNET ONLY; in the consensus fingerprint.",
+                )
+                .env("KASPAD_PALW_SHARD_LICENSING_DEVNET"),
+        );
+
     #[cfg(feature = "devnet-prealloc")]
     let cmd = cmd
         .arg(Arg::new("num-prealloc-utxos").long("num-prealloc-utxos").require_equals(true).value_parser(clap::value_parser!(u64)))
@@ -4455,12 +4638,24 @@ impl Args {
             palw_drill_fp_constraint2_at: m.get_one::<u64>("palw-drill-fp-constraint2-at").copied(),
             palw_drill_adapter_at: m.get_one::<u64>("palw-drill-adapter-at").copied(),
             palw_drill_held_chunks_at: m.get_one::<u64>("palw-drill-held-chunks-at").copied(),
+            #[cfg(feature = "private-integration-config")]
             palw_drill_vertex_at: m.get_one::<u64>("palw-drill-vertex-at").copied(),
+            #[cfg(not(feature = "private-integration-config"))]
+            palw_drill_vertex_at: None,
             palw_drill_witness_at: m.get_one::<u64>("palw-drill-witness-at").copied(),
+            #[cfg(feature = "private-integration-config")]
             palw_drill_audit_mesh_at: m.get_one::<u64>("palw-drill-audit-mesh-at").copied(),
+            #[cfg(not(feature = "private-integration-config"))]
+            palw_drill_audit_mesh_at: None,
+            #[cfg(feature = "private-integration-config")]
             palw_drill_capped_at: m.get_one::<u64>("palw-drill-capped-at").copied(),
+            #[cfg(not(feature = "private-integration-config"))]
+            palw_drill_capped_at: None,
             palw_sketch_check: arg_match_unwrap_or::<bool>(&m, "palw-sketch-check", defaults.palw_sketch_check),
+            #[cfg(feature = "private-integration-config")]
             palw_vertex_full_refs: arg_match_unwrap_or::<bool>(&m, "palw-vertex-full-refs", defaults.palw_vertex_full_refs),
+            #[cfg(not(feature = "private-integration-config"))]
+            palw_vertex_full_refs: false,
             palw_drill_class_seating_at: m.get_one::<u64>("palw-drill-class-seating-at").copied(),
             palw_drill_panel_liveness_at: m.get_one::<u64>("palw-drill-panel-liveness-at").copied(),
             palw_drill_useful_work_at: m.get_one::<u64>("palw-drill-useful-work-at").copied(),
@@ -4470,20 +4665,35 @@ impl Args {
             palw_drill_int11_at: m.get_one::<u64>("palw-drill-int11-at").copied(),
             palw_drill_int13_at: m.get_one::<u64>("palw-drill-int13-at").copied(),
             palw_drill_full_activation_at: m.get_one::<u64>("palw-drill-full-activation-at").copied(),
+            #[cfg(feature = "private-integration-config")]
             palw_drill_improve_at: m.get_one::<u64>("palw-drill-improve-at").copied(),
+            #[cfg(not(feature = "private-integration-config"))]
+            palw_drill_improve_at: None,
+            #[cfg(feature = "private-integration-config")]
             palw_drill_tir_shard_at: m.get_one::<u64>("palw-drill-tir-shard-at").copied(),
+            #[cfg(not(feature = "private-integration-config"))]
+            palw_drill_tir_shard_at: None,
             palw_tir_shard_hold: m.get_many::<u16>("palw-tir-shard-hold").map(|v| v.copied().collect()).unwrap_or_default(),
+            #[cfg(feature = "private-integration-config")]
             palw_tir_shard_declare: m.get_one::<String>("palw-tir-shard-declare").cloned(),
+            #[cfg(not(feature = "private-integration-config"))]
+            palw_tir_shard_declare: None,
             palw_tir_shard_gpu: m.get_one::<bool>("palw-tir-shard-gpu").copied().unwrap_or(false),
             palw_tir_shard_gpu_helper: m.get_one::<String>("palw-tir-shard-gpu-helper").cloned(),
             palw_tir_shard_gpu_mirror: m.get_one::<bool>("palw-tir-shard-gpu-mirror").copied().unwrap_or(false),
             palw_tir_shard_shadow: m.get_one::<bool>("palw-tir-shard-shadow").copied().unwrap_or(false),
+            #[cfg(feature = "private-integration-config")]
             palw_improve_evaluate: m.get_one::<bool>("palw-improve-evaluate").copied().unwrap_or(defaults.palw_improve_evaluate),
+            #[cfg(not(feature = "private-integration-config"))]
+            palw_improve_evaluate: false,
             palw_improve_artifact_dir: m.get_one::<String>("palw-improve-artifact-dir").cloned(),
             palw_root_fetch_cmd: m.get_one::<String>("palw-root-fetch-cmd").cloned(),
             palw_root_drop_dir: m.get_one::<String>("palw-root-drop-dir").cloned(),
             palw_improve_capture_dir: m.get_one::<String>("palw-improve-capture-dir").cloned(),
+            #[cfg(feature = "private-integration-config")]
             palw_drill_tamper_eval: m.get_one::<String>("palw-drill-tamper-eval").cloned(),
+            #[cfg(not(feature = "private-integration-config"))]
+            palw_drill_tamper_eval: None,
             palw_tir_fused_kernels: m.get_one::<bool>("palw-tir-fused-kernels").copied().unwrap_or(defaults.palw_tir_fused_kernels),
             palw_tir_metal: m.get_one::<bool>("palw-tir-metal").copied().unwrap_or(defaults.palw_tir_metal),
             palw_no_seat_conformance: m
@@ -4512,7 +4722,10 @@ impl Args {
                 .get_one::<bool>("palw-drill-refuse-leaf-evidence")
                 .copied()
                 .unwrap_or(defaults.palw_drill_refuse_leaf_evidence),
+            #[cfg(feature = "private-integration-config")]
             palw_drill_vertex_equivocate_at: m.get_one::<u64>("palw-drill-vertex-equivocate-at").copied(),
+            #[cfg(not(feature = "private-integration-config"))]
+            palw_drill_vertex_equivocate_at: None,
             palw_drill_collude_with: m.get_one::<String>("palw-drill-collude-with").cloned(),
             palw_drill_withhold_held_da: m.get_one::<bool>("palw-drill-withhold-held-da").copied().unwrap_or(false),
             palw_drill_tamper_auto_leaf: m.get_one::<bool>("palw-drill-tamper-auto-leaf").copied().unwrap_or(false),
@@ -4542,10 +4755,13 @@ impl Args {
             compute_endpoint: m.get_one::<String>("compute-endpoint").cloned().or(defaults.compute_endpoint),
             palw_model_devnet_daa: m.get_one::<u64>("palw-model-devnet").copied().or(defaults.palw_model_devnet_daa),
             palw_shard_court_devnet_daa: m.get_one::<u64>("palw-shard-court-devnet").copied().or(defaults.palw_shard_court_devnet_daa),
+            #[cfg(feature = "private-integration-config")]
             palw_shard_licensing_devnet_daa: m
                 .get_one::<u64>("palw-shard-licensing-devnet")
                 .copied()
                 .or(defaults.palw_shard_licensing_devnet_daa),
+            #[cfg(not(feature = "private-integration-config"))]
+            palw_shard_licensing_devnet_daa: None,
             palw_held_context_devnet: arg_match_unwrap_or::<bool>(&m, "palw-held-context-devnet", defaults.palw_held_context_devnet),
             palw_execution_lane_devnet: m
                 .get_one::<String>("palw-execution-lane-devnet")
@@ -4564,18 +4780,27 @@ impl Args {
                 .get_one::<u64>("palw-single-lottery-devnet")
                 .copied()
                 .or(defaults.palw_single_lottery_devnet_daa),
+            #[cfg(feature = "private-integration-config")]
             palw_verification_v2_devnet_daa: m
                 .get_one::<u64>("palw-verification-v2-devnet")
                 .copied()
                 .or(defaults.palw_verification_v2_devnet_daa),
+            #[cfg(not(feature = "private-integration-config"))]
+            palw_verification_v2_devnet_daa: None,
+            #[cfg(feature = "private-integration-config")]
             palw_verification_s3_devnet_daa: m
                 .get_one::<u64>("palw-verification-s3-devnet")
                 .copied()
                 .or(defaults.palw_verification_s3_devnet_daa),
+            #[cfg(not(feature = "private-integration-config"))]
+            palw_verification_s3_devnet_daa: None,
+            #[cfg(feature = "private-integration-config")]
             palw_verification_s2_devnet_daa: m
                 .get_one::<u64>("palw-verification-s2-devnet")
                 .copied()
                 .or(defaults.palw_verification_s2_devnet_daa),
+            #[cfg(not(feature = "private-integration-config"))]
+            palw_verification_s2_devnet_daa: None,
             palw_readiness_v2_devnet_daa: m
                 .get_one::<u64>("palw-readiness-v2-devnet")
                 .copied()
@@ -5739,5 +5964,34 @@ mod producer_policy_cli_tests {
         assert!(!super::Args::default().palw_moe3_source_only);
         let parsed = super::cli().try_get_matches_from(["kaspad", "--palw-produce", flag]).unwrap();
         assert!(parsed.get_flag("palw-moe3-source-only"));
+    }
+}
+
+#[test]
+fn retired_producer_options_belong_only_to_the_private_fixture_build() {
+    let cmd = cli();
+    for id in [
+        "palw-drill-tir-shard-at",
+        "palw-drill-vertex-equivocate-at",
+        "palw-drill-vertex-at",
+        "palw-drill-audit-mesh-at",
+        "palw-drill-capped-at",
+        "palw-vertex-full-refs",
+        "palw-drill-improve-at",
+        "palw-tir-shard-declare",
+        "palw-improve-evaluate",
+        "palw-drill-tamper-eval",
+        "palw-verification-v2-devnet",
+        "palw-verification-s2-devnet",
+        "palw-verification-s3-devnet",
+        "palw-shard-licensing-devnet",
+    ] {
+        assert_eq!(cmd.get_arguments().any(|arg| arg.get_id().as_str() == id), cfg!(feature = "private-integration-config"), "{id}");
+    }
+    #[cfg(not(feature = "private-integration-config"))]
+    {
+        assert!(Args::parse(["kaspad", "--palw-improve-evaluate"]).is_err());
+        assert!(from_str::<Args>("palw-improve-evaluate = true").is_err());
+        assert!(from_str::<Args>("palw-shard-licensing-devnet-daa = 1").is_err());
     }
 }

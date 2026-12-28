@@ -37,6 +37,13 @@ impl AssetRows {
             return Some(WriterEvidence::default());
         }
 
+        // Check the original body map before projecting out any slots.
+        // For movement reads the foreign ask list must also be complete.
+        // A placement query does not collect other sellers' fills.
+        let movement = matches!(target.side, Side::Transfer { .. } | Side::TransferFrom { .. } | Side::Approve { .. });
+        if !(if movement { self.foreign.matches_positions(*signer) } else { self.foreign.matches_slots() }) {
+            return None;
+        }
         let listing = self.profile.is_some_and(|p| p.listing.is_some());
         let ordered = positions.schedule(self.block, listing, &cross::Execution::default())?;
         let mut groups = BTreeMap::<Hash64, Vec<(Hash64, u64)>>::new();
@@ -221,7 +228,7 @@ impl AssetRows {
             for id in &inactive {
                 row.scope.2.remove(id);
                 row.foreign.positions.packets.remove(id);
-                row.foreign.discard_sale(id);
+                row.foreign.discard_inactive(id);
             }
         }
         evidence.foreign_ties = foreign_ties && !unresolved_local;

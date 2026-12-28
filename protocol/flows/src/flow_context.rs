@@ -1,6 +1,6 @@
 use crate::flowcontext::{
     evm_deposit_claims::EvmDepositClaimsSpread,
-    evm_transactions::EvmTransactionsSpread,
+    evm_transactions::{EvmRelayView, EvmTransactionsSpread},
     ibd_candidates::{CHALLENGER_VERIFICATION_LEASE, CandidateId, CandidateValidation, IbdCandidateRegistry, PreferredIbdCandidate},
     orphans::{OrphanBlocksPool, OrphanOutput},
     process_queue::ProcessQueue,
@@ -816,7 +816,7 @@ pub struct FlowContextInner {
     shared_transaction_requests: Arc<Mutex<HashMap<TransactionId, RequestScopeMetadata>>>,
     // kaspa-pq EVM Lane §14.2: pending-EVM-tx gossip state, fully separate from
     // the UTXO tx spread (independent queue, longer batching interval).
-    evm_transactions_spread: AsyncRwLock<EvmTransactionsSpread>,
+    evm_transactions_spread: EvmTransactionsSpread,
     shared_evm_transaction_requests: Arc<Mutex<HashMap<EvmH256, RequestScopeMetadata>>>,
     // ADR-0115: ticks of the EVM relay's own clock (`evm_relay_tick`), independent of block arrival.
     evm_relay_ticks: AtomicU64,
@@ -1330,7 +1330,7 @@ impl FlowContext {
                 shared_block_requests: Arc::new(Mutex::new(HashMap::new())),
                 transactions_spread: Arc::new(AsyncRwLock::new(TransactionsSpread::new(hub.clone()))),
                 shared_transaction_requests: Arc::new(Mutex::new(HashMap::new())),
-                evm_transactions_spread: AsyncRwLock::new(EvmTransactionsSpread::new(hub.clone())),
+                evm_transactions_spread: EvmTransactionsSpread::new(),
                 shared_evm_transaction_requests: Arc::new(Mutex::new(HashMap::new())),
                 evm_relay_ticks: AtomicU64::new(0),
                 evm_deposit_claims_spread: AsyncRwLock::new(EvmDepositClaimsSpread::new(hub.clone())),
@@ -1451,13 +1451,20 @@ impl FlowContext {
         if block.header.pow_algo_id != kaspa_consensus_core::pow_layer0::POW_ALGO_ID_PALW_ROUND_V1 {
             return true;
         }
+        // PXE2 uses its own signed anchor below, not a PXR1 selected parent.
+        if !block.header.palw_commitment.starts_with(&kaspa_consensus_core::palw_execution_lane_v1::PALW_EXEC_CARRIAGE_MAGIC_V1) {
+            return true;
+        }
         let hash = block.hash();
-        let anchor_daa = match consensus.async_get_ghostdag_data(hash).await {
-            Ok(ghostdag) => consensus.async_get_header(ghostdag.selected_parent).await.map(|h| h.daa_score).unwrap_or_default(),
-            Err(_) => 0,
+        let Ok(ghostdag) = consensus.async_get_ghostdag_data(hash).await else {
+            debug!("[palw-round-relay] {hash}: missing selected parent, keeping without announcement");
+            return false;
         };
-        let span =
-            kaspa_consensus_core::palw_execution_lane_v1::palw_execution_span_v1(anchor_daa, lane.schedule_span_daa_at(anchor_daa));
+        let anchor = consensus.async_get_header(ghostdag.selected_parent).await.ok();
+        let Some(span) = crate::palw_round_relay::anchor_span(&lane, ghostdag.selected_parent, anchor.as_deref()) else {
+            debug!("[palw-round-relay] {hash}: parent unavailable, keeping without announcement");
+            return false;
+        };
         match self.palw_round_relay.observe(hash, &block.header, span) {
             V::NotRound | V::First => true,
             V::Repeat => false,
@@ -1468,6 +1475,25 @@ impl FlowContext {
                 false
             }
         }
+    }
+
+    /// Ancestors validated on retry and released orphans share the same
+    /// EXEC relay memory as a direct arrival. No orphan lock is held here.
+    pub(crate) async fn broadcast_unblocked_blocks(
+        &self,
+        consensus: &ConsensusProxy,
+        blocks: Vec<&Block>,
+        exclude: Option<PeerKey>,
+    ) {
+        let inventory = crate::palw_round_relay::unblocked_inventory(blocks, self.config.params.palw_exec_payload_v2_fence(), |block| {
+            self.palw_lane_relay_admits(consensus, block)
+        })
+        .await;
+        let msgs = inventory
+            .into_iter()
+            .map(|hash| make_message!(Payload::InvRelayBlock, InvRelayBlockMessage { hash: Some(hash.into()) }))
+            .collect();
+        self.hub.broadcast_many(msgs, exclude).await;
     }
 
     /// **May this validated block be announced onward?** One door for both relay call sites:
@@ -1501,9 +1527,11 @@ impl FlowContext {
         let Ok(envelope) = PalwExecV2Envelope::decode(&block.header.palw_commitment) else {
             return true;
         };
-        let anchor_daa = consensus.async_get_header(envelope.anchor).await.map(|h| h.daa_score).unwrap_or_default();
-        let span =
-            kaspa_consensus_core::palw_execution_lane_v1::palw_execution_span_v1(anchor_daa, lane.schedule_span_daa_at(anchor_daa));
+        let anchor = consensus.async_get_header(envelope.anchor).await.ok();
+        let Some(span) = crate::palw_round_relay::anchor_span(&lane, envelope.anchor, anchor.as_deref()) else {
+            debug!("[palw-exec-v2-relay] {}: signed anchor unavailable, keeping without announcement", block.hash());
+            return false;
+        };
         let verdict = match (envelope.subtype, &envelope.tx_permit, &envelope.work_slice) {
             (PalwExecSubtypeV2::Tx, Some(permit), None) => {
                 self.palw_exec_v2_relay.observe_permit(block.hash(), span, permit.round, permit.permit_index)
@@ -2313,12 +2341,8 @@ impl FlowContext {
         let hash = block.hash();
         let mut blocks = self.unorphan_blocks(consensus, hash).await;
 
-        // Broadcast unorphaned blocks
-        let msgs = blocks
-            .iter()
-            .map(|(b, _)| make_message!(Payload::InvRelayBlock, InvRelayBlockMessage { hash: Some(b.hash().into()) }))
-            .collect();
-        self.hub.broadcast_many(msgs, None).await;
+        let unblocked = blocks.iter().map(|(block, _)| block).collect();
+        self.broadcast_unblocked_blocks(consensus, unblocked, None).await;
 
         // Process blocks in topological order
         blocks.sort_by(|a, b| a.0.header.blue_work.partial_cmp(&b.0.header.blue_work).unwrap());
@@ -2373,12 +2397,9 @@ impl FlowContext {
         // TODO: Throttle these transactions as well if needed
         self.broadcast_transactions(transactions_to_broadcast, false).await;
 
-        // §14.2: pump the EVM-tx relay spread on the same per-block cadence as
-        // the UTXO spread. The EVM spread is otherwise submit-driven, so a
-        // low-rate submitter's burst tail would linger unsent until its next
-        // submit; this flushes anything whose batch interval has elapsed.
-        self.evm_transactions_spread.write().await.flush_due().await;
-        // §14.2: pump the deposit-claim relay spread on the same cadence.
+        // EVM transaction inventory has its own service clock. Never wait
+        // here for a second selected-ledger read or low-priority EVM gossip.
+        // Deposit claims still flush on block arrival.
         self.evm_deposit_claims_spread.write().await.flush_due().await;
 
         if self.should_run_mempool_scanning_task().await {
@@ -2747,6 +2768,19 @@ impl FlowContext {
         epoch: u64,
         pair: [Transaction; 2],
     ) -> std::io::Result<()> {
+        self.submit_qf1_material_pair_in_view(session, tip, epoch, None, pair).await
+    }
+
+    /// A locally replayed approval also pins the virtual publication which
+    /// supplied its assignment and deadline. Check both members independently.
+    pub async fn submit_qf1_material_pair_in_view(
+        &self,
+        session: &ConsensusProxy,
+        tip: BlockHash,
+        epoch: u64,
+        generation: Option<u64>,
+        pair: [Transaction; 2],
+    ) -> std::io::Result<()> {
         use kaspa_mining::model::tx_query::TransactionQuery;
         use std::io;
         let pool = self.mining_manager();
@@ -2776,6 +2810,9 @@ impl FlowContext {
                 Ok(Box::new(move |api| {
                     if api.get_sink() != tip || !manager.is_current_consensus_v1(api) {
                         return Err("PANEL material selected parent changed".into());
+                    }
+                    if generation.is_some() && api.palw_producer_read_generation_v1() != generation {
+                        return Err("PANEL material publication changed".into());
                     }
                     Ok(())
                 }))
@@ -2819,28 +2856,101 @@ impl FlowContext {
     /// the spread batches on a longer interval and its invs are shed (not
     /// disconnected) on receiver overflow.
     pub async fn broadcast_evm_transactions<I: IntoIterator<Item = EvmH256>>(&self, tx_hashes: I) {
-        self.evm_transactions_spread.write().await.broadcast_evm_transactions(tx_hashes).await
+        self.evm_transactions_spread.enqueue(tx_hashes);
+    }
+
+    async fn selected_evm_inventory(&self) -> Option<(EvmRelayView, Vec<EvmH256>)> {
+        let session = self.consensus().session().await;
+        let view = EvmRelayView::capture(&session);
+        let hashes = self.mining_manager().clone().selected_evm_pending_hashes(&session).await.ok()?;
+        drop(session);
+        view.try_publish(&self.consensus_manager, || ())?;
+        Some((view, hashes))
+    }
+
+    /// The P2P service polls this single consumer until shutdown. Reconcile
+    /// after dequeue, including after a failed read or consensus replacement.
+    pub(crate) async fn run_evm_inventories(&self) {
+        loop {
+            let batch = self.evm_transactions_spread.next_batch().await;
+            let selected = if self.config.params.evm_pq_launch.is_some() {
+                let Some(selected) = self.selected_evm_inventory().await else {
+                    self.evm_transactions_spread.defer(batch);
+                    continue;
+                };
+                Some(selected)
+            } else {
+                None
+            };
+            if let Err(batch) = batch.send(&self.hub, &self.consensus_manager, selected) {
+                self.evm_transactions_spread.defer(batch);
+            }
+        }
     }
 
     #[cfg(feature = "evm")]
-    pub(crate) async fn pq_context_for_ingress(
-        &self, raw: &[u8],
-    ) -> Result<Option<kaspa_consensus_core::pq_accounts::SpendContext>, EvmMempoolError> {
-        let Some(cut) = self.config.params.evm_pq_launch.map(|p| p.activation_daa) else { return Ok(None) };
-        if raw.len() > kaspa_consensus_core::evm::MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK {
+    pub(crate) async fn submit_selected_evm_transaction(
+        &self, raw: Vec<u8>, rpc: bool,
+    ) -> Result<EvmH256, EvmMempoolError> {
+        use kaspa_consensus_core::evm::{EvmAddress, FlatHeadAccount, MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK};
+        let cut = self.config.params.evm_pq_launch.map(|p| p.activation_daa);
+        let mining = self.mining_manager().clone();
+        if !rpc && cut.is_none() {
+            return mining.submit_evm_transaction(raw);
+        }
+        if cut.is_some() && raw.len() > MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK {
             return Err(EvmMempoolError::Inadmissible("EVM payload exceeds the block limit".into()));
         }
-        let binding = kaspa_consensus_core::pq_accounts::claimed_binding(raw);
-        let session = self.consensus().session().await;
-        session.spawn_blocking(move |c| {
-            let tip = c.get_sink();
-            let daa = c.get_virtual_daa_score();
-            if daa < cut { return Ok(None) }
-            let (owner, sender) = binding.ok_or_else(|| EvmMempoolError::Inadmissible("PQ envelope required".into()))?;
-            c.pq_evm_spend_context(tip, daa, owner, sender)
-                .map_err(|e| EvmMempoolError::StateUnavailable(e.to_string()))?
-                .ok_or_else(|| EvmMempoolError::StateUnavailable("no selected-branch owner binding".into()))
-                .map(Some)
+        let salt = self.config.palw_drill_genesis_salt.clone();
+        // The session excludes pruning. MiningManager independently pins
+        // the active instance for the actual queue mutation.
+        self.consensus().session().await.spawn_blocking(move |c| {
+            let generation = c.palw_producer_read_generation_v1()
+                .ok_or_else(|| EvmMempoolError::StateUnavailable("no selected EVM publication".into()))?;
+            let pq = if cut.is_some_and(|start| c.get_virtual_daa_score() >= start) {
+                let binding = kaspa_consensus_core::pq_accounts::claimed_binding(&raw)
+                    .ok_or_else(|| EvmMempoolError::Inadmissible("PQ envelope required".into()))?;
+                let mut view = c.pq_evm_pool_view(&[binding])
+                    .map_err(|e| EvmMempoolError::StateUnavailable(e.to_string()))?
+                    .ok_or_else(|| EvmMempoolError::StateUnavailable("PQ activation changed".into()))?;
+                if view.generation != generation {
+                    return Err(EvmMempoolError::StateUnavailable("EVM publication changed before admission".into()));
+                }
+                let context = view.contexts.pop().flatten()
+                    .ok_or_else(|| EvmMempoolError::StateUnavailable("no selected-branch owner binding".into()))?;
+                Some((view, context))
+            } else {
+                None
+            };
+            let state = if rpc {
+                let sender = match &pq {
+                    Some((_, ctx)) => EvmAddress::from_bytes(ctx.sender),
+                    None => {
+                        let sender = mining.evm_recover_sender(&raw)?;
+                        if let Some(why) = kaspa_evm::tx::palw_drill_evm_sender_refusal_v1(salt.as_ref(), &sender.as_bytes()) {
+                            return Err(EvmMempoolError::Inadmissible(why));
+                        }
+                        sender
+                    }
+                };
+                Some(match c.get_evm_flat_account_at_head(sender) {
+                    Ok(FlatHeadAccount::AtHead(Some(a))) => (a.nonce, a.balance.try_to_u128().unwrap_or(u128::MAX)),
+                    Ok(FlatHeadAccount::AtHead(None)) => (0, 0),
+                    _ => c.get_evm_account_states(&[sender])
+                        .map_err(|e| EvmMempoolError::StateUnavailable(e.to_string()))?
+                        .get(&sender).copied().unwrap_or((0, 0)),
+                })
+            } else {
+                None
+            };
+            match pq {
+                Some((view, ctx)) => match mining.submit_pq_evm_transaction(c, &view, raw, ctx, state) {
+                    // A peer may have a different selected binding or deadline.
+                    Err(EvmMempoolError::Inadmissible(why)) if !rpc => Err(EvmMempoolError::StateUnavailable(why)),
+                    other => other,
+                },
+                None => mining.submit_legacy_evm_at(c, generation, raw, state),
+            }
         }).await
     }
 
@@ -2862,60 +2972,7 @@ impl FlowContext {
     /// native, non-evm build) this is byte-identical to the previous stateless ingress.
     #[cfg(feature = "evm")]
     pub async fn submit_rpc_evm_transaction(&self, raw: Vec<u8>) -> Result<EvmH256, EvmMempoolError> {
-        use kaspa_consensus_core::evm::FlatHeadAccount;
-        // Recover the class-1-admitted sender locally (same rule the stateful submit
-        // below re-applies, so the two never disagree on admissibility).
-        let pq = self.pq_context_for_ingress(&raw).await?;
-        let sender = match &pq {
-            Some(context) => kaspa_consensus_core::evm::EvmAddress::from_bytes(context.sender),
-            None => self.mining_manager().evm_recover_sender(&raw)?,
-        };
-        // **ADR-0152 §8.2 (P2-12 review finding 2): a testnet-12 drill signs with drill-only EVM
-        // accounts.** The EVM lane is the one the salt does not separate — one `EVM_CHAIN_ID` on
-        // every network and no genesis in the signature — so a transaction from an account that
-        // holds value on public testnet-12, admitted here, would be valid there at the same nonce
-        // and could be lifted out of a drill block by anyone who reaches the drill's P2P port. A
-        // public node (no salt) never enters this branch.
-        if pq.is_none() && let Some(why) =
-            kaspa_evm::tx::palw_drill_evm_sender_refusal_v1(self.config.palw_drill_genesis_salt.as_ref(), &sender.as_bytes())
-        {
-            return Err(EvmMempoolError::Inadmissible(why));
-        }
-        // Read the sender's canonical (nonce, balance) at the EVM head via the consensus
-        // session. PREFER the O(1) flat-head point-lookup (audit H-03 — avoids a
-        // full-snapshot scan per submit); fall back to the authoritative single-sender
-        // snapshot read when the flat store is not at the head. `Ok(None)` ⇒ no committed
-        // snapshot at the sink ⇒ fail closed (StateUnavailable); the absent-ACCOUNT case
-        // is `Ok(Some((0, 0)))`, which correctly rejects an unfunded sender downstream.
-        let session = self.consensus().session().await;
-        let st: Option<(u64, u128)> = session
-            .spawn_blocking(move |c| -> Option<(u64, u128)> {
-                // Flat head fast path: AtHead(Some) ⇒ the account; AtHead(None) ⇒ absent
-                // account at a materialized head ⇒ (0, 0). Stale ⇒ fall through.
-                match c.get_evm_flat_account_at_head(sender) {
-                    Ok(FlatHeadAccount::AtHead(Some(acct))) => {
-                        return Some((acct.nonce, acct.balance.try_to_u128().unwrap_or(u128::MAX)));
-                    }
-                    Ok(FlatHeadAccount::AtHead(None)) => return Some((0u64, 0u128)),
-                    _ => {}
-                }
-                // Authoritative single-sender read (same source the mining template path
-                // uses). `Err` ⇒ no committed snapshot at the sink ⇒ no canonical view.
-                match c.get_evm_account_states(&[sender]) {
-                    Ok(map) => Some(map.get(&sender).copied().unwrap_or((0u64, 0u128))),
-                    Err(_) => None,
-                }
-            })
-            .await;
-        let Some(st) = st else {
-            return Err(EvmMempoolError::StateUnavailable(
-                "no committed EVM state snapshot at the sink (early / pre-activation) — retry".to_string(),
-            ));
-        };
-        let submitted = match pq {
-            Some(context) => self.mining_manager().submit_pq_evm_transaction(raw, context, Some(st)),
-            None => self.mining_manager().clone().submit_evm_transaction_with_state(raw, Some(st)),
-        };
+        let submitted = self.submit_selected_evm_transaction(raw, true).await;
         let hash = match submitted {
             Ok(hash) => hash,
             // ADR-0115: a client sending a pending transaction again is asking for it to travel. The
@@ -2951,14 +3008,13 @@ impl FlowContext {
 
     /// **ADR-0115: the EVM relay's own clock.** Called every [`EVM_RELAY_TICK`] by the P2P service,
     /// whether or not blocks arrive (on testnet-11 they are 15–60 minutes apart, and the relay used to
-    /// move only when one did). Every tick flushes what the spread has queued; every
+    /// move only when one did). The spread drains independently. Every
     /// [`EVM_REANNOUNCE_EVERY_TICKS`] ticks the pool is expired and pruned against the committed state
     /// and every pending hash is announced again to every EVM-relay peer. A peer asks only for the
     /// hashes it lacks, so an announcement a peer already heard costs 32 bytes and nothing else — and a
     /// producer that restarted, or connected after the first announcement, gets the transaction at the
     /// next round instead of never.
     pub async fn evm_relay_tick(&self) {
-        self.evm_transactions_spread.write().await.flush_due().await;
         let tick = self.evm_relay_ticks.fetch_add(1, Ordering::Relaxed) + 1;
         if !tick.is_multiple_of(EVM_REANNOUNCE_EVERY_TICKS) {
             return;
@@ -2968,10 +3024,10 @@ impl FlowContext {
         if !self.is_nearly_synced(&session).await {
             return;
         }
-        self.mining_manager().clone().maintain_evm_pool(&session).await;
-        let hashes = self.mining_manager().clone().evm_pending_hashes();
+        let Some((_, hashes)) = self.selected_evm_inventory().await else { return };
         if !hashes.is_empty() {
             debug!("EVM relay: announcing {} pending transactions again (ADR-0115)", hashes.len());
+            // Only hints. PQ networks reselect the batch again at dispatch.
             self.broadcast_evm_transactions(hashes).await;
         }
     }
@@ -3258,14 +3314,15 @@ impl ConnectionInitializer for FlowContext {
         // **ADR-0115: a peer that connects after a transaction was announced never heard of it.** Tell
         // it what the pool holds, once, now — it asks only for what it lacks (and ignores all of it while
         // it is still syncing; the relay's clock covers that case a few minutes later).
-        if applied_protocol_version >= PROTOCOL_VERSION_EVM_RELAY {
-            let hashes = self.mining_manager().clone().evm_pending_hashes();
+        // A temporary history gap or instance swap skips only the inventory.
+        if applied_protocol_version >= PROTOCOL_VERSION_EVM_RELAY && let Some((view, hashes)) = self.selected_evm_inventory().await {
             for chunk in hashes.chunks(crate::flowcontext::evm_transactions::MAX_INV_PER_EVM_TX_INV_MSG) {
                 let msg = make_message!(
                     Payload::InvEvmTransactions,
                     kaspa_p2p_lib::pb::InvEvmTransactionsMessage { hashes: chunk.iter().map(|h| h.as_bytes().to_vec()).collect() }
                 );
-                if router.enqueue(msg).await.is_err() {
+                let Ok(enqueue) = router.prepare_enqueue(msg) else { break };
+                if view.try_publish(&self.consensus_manager, enqueue).is_none() {
                     break;
                 }
             }

@@ -50,6 +50,10 @@ fn trim(row: &mut Value) {
         if items.len() > DISPLAY_FILLS {
             items.truncate(DISPLAY_FILLS);
             row["fillsTruncated"] = json!(true);
+            // The client cannot reconcile an undisclosed part of this split.
+            if let Some(fields) = row.as_object_mut() {
+                fields.remove("executionSplit");
+            }
         }
     }
 }
@@ -325,7 +329,9 @@ mod tests {
         let mut missing = json!({"status":"not-found"});
         assert_eq!(classify(&mut missing.clone(), &mut missing).unwrap(), "not-observed");
         let mut end = json!({"status":"filled","fills":(0..=DISPLAY_FILLS as u64).map(leg).collect::<Vec<_>>()});
+        end["executionSplit"] = json!({"makerLots":65});
         assert_eq!(classify(&mut end.clone(), &mut end).unwrap(), "provisional");
+        assert!(end.get("executionSplit").is_none());
         assert_eq!(fills(&end).len(), DISPLAY_FILLS);
         assert_eq!(end["fillsTruncated"], true);
     }

@@ -102,6 +102,47 @@ fn autonomous_genesis_market_without_committee_survives_reorg_and_snapshot() {
 }
 
 #[test]
+fn genesis_zero_cut_opens_once_without_an_enrollment_or_addition_vote() {
+    use crate::palw_bond_budget_v1::{first_exec::GenesisExec, first_lead::Policy};
+    let mut p = params();
+    p.genesis_exec = Some(GenesisExec { activation_daa: 50, reward_sompi: 6, slots: 2 });
+    p.first_lead_policy = Some(Policy {
+        activation: 40, epoch_daa: 720, epoch_reward_limit: 100, dedicated_leads: 1, dedicated_reward: 5,
+        lead_reward: 5, lifetime_daa: 720, budget_digest: h64(3),
+    });
+    let models = [(h64(1), h64(11))];
+    let extras = PalwTransitionExtrasV1 {
+        private_common_admission: false,
+        common_admission_from_daa: Some(0),
+        current_protocol_cut: Some(0),
+        autonomous_genesis_models: Some(models.to_vec().into()),
+        kernel_route: Some(crate::palw_kernel_route_v1::PalwKernelRouteExtrasV1 {
+            network_domain: h64(1), ruleset_digest: h64(2), ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let parent = PalwChainStateV2::genesis();
+    let (selected, delta) = apply_palw_transition_v2_with_extras(
+        &parent, &p, &ctx(1, 0, 0), &register_class_and_bond(), None, false, false, false, false, &extras,
+    ).unwrap();
+    assert!(selected.mad2_admission_authority().is_none());
+    assert!(selected.model_mining_authorized_at_cut(h64(1), 0, Some(0)));
+    assert!(selected.check_genesis_market_history(&models, true).is_ok());
+    assert!(selected.check_genesis_market_history(&models, false).is_err());
+    assert!(selected.check_genesis_market_history(&[(h64(1), h64(12))], true).is_err());
+    let bytes = borsh::to_vec(&PalwStateCarriageV2::from_state(&selected)).unwrap();
+    let restored = borsh::from_slice::<PalwStateCarriageV2>(&bytes).unwrap().into_state(&p, Some(selected.state_root())).unwrap();
+    assert!(restored.check_genesis_market_history(&models, true).is_ok());
+    assert_eq!(revert_delta_v2(&restored, &delta, &p).unwrap(), parent);
+    let next = PalwTransitionExtrasV1 { private_common_admission: true, ..extras };
+    let (child, _) = apply_palw_transition_v2_with_extras(
+        &restored, &p, &ctx(2, 1, 1), &[], None, false, false, false, false, &next,
+    ).unwrap();
+    assert_eq!(child.moe3_market(h64(1)), restored.moe3_market(h64(1)));
+    assert!(child.check_genesis_market_history(&models, true).is_ok());
+}
+
+#[test]
 fn ordinary_registration_keeps_routing_profile_without_certification_or_price_index_changes() {
     let old = params();
     let (parent, _) = apply(&PalwChainStateV2::genesis(), &old, &ctx(1, 100, 1), &register_class_and_bond(), None);

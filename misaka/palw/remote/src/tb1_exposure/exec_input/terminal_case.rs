@@ -1,6 +1,6 @@
 //! Common case and verdict inclusion checks for the private terminal relations.
 use super::{
-    original::{decode_published_qf1_original, read_accepted_block, read_published_qf1_original},
+    original::{decode_published_qf1_original, read_published_qf1_original},
     stop_case::StopWitness,
     *,
 };
@@ -11,6 +11,8 @@ use kaspa_consensus_core::{
 };
 
 pub use kaspa_consensus_core::palw_qf1::terminal::TerminalOutcome;
+mod observation;
+pub(super) use observation::{body as read_accepted_block, history};
 
 pub struct LocalTerminalCase<'i, 't> {
     pub(super) input: &'i DerivedExecInput<'t>,
@@ -25,14 +27,14 @@ impl LocalTerminalCase<'_, '_> {
         self.marker
     }
     fn included(&self, native: &dyn ConsensusApi, tip: Hash64, previous: Hash64, block: Hash64, marker: [u8; 64]) -> io::Result<()> {
-        let daa = native.get_header(block).map_err(io::Error::other)?.daa_score;
+        let daa = observation::header(native, block)?.daa_score;
         if !(self.input.terms.open_daa..self.input.terms.deadline_exclusive_daa).contains(&daa) {
             return Err(io::Error::new(io::ErrorKind::TimedOut, "local terminal evidence outside original window"));
         }
-        let parent = native.get_ghostdag_data(block).map_err(io::Error::other)?.selected_parent;
-        if !native.is_chain_ancestor_of(previous, parent).map_err(io::Error::other)?
-            || !native.is_chain_ancestor_of(block, tip).map_err(io::Error::other)?
-            || !native.palw_coinbase_commits_to(self.input.chain, block, &marker).map_err(io::Error::other)?
+        let parent = native.get_ghostdag_data(block).map_err(history)?.selected_parent;
+        if !native.is_chain_ancestor_of(previous, parent).map_err(history)?
+            || !native.is_chain_ancestor_of(block, tip).map_err(history)?
+            || !native.palw_coinbase_commits_to(self.input.chain, block, &marker).map_err(history)?
         {
             return Err(invalid("local terminal case outside committed history"));
         }
@@ -218,7 +220,7 @@ impl BranchExecInput<'_> {
         if !self.native_certificate || draw.chain != self.input.chain || draw.original != original
             || draw.original_block != carrier.original_block || !draw.selected.contains(&actor)
             || state.qf1_original_receipt(original) != Some((carrier.original_block, draw.deadline))
-            || !native.is_chain_ancestor_of(draw.certificate, self.parent).map_err(io::Error::other)?
+            || !native.is_chain_ancestor_of(draw.certificate, self.parent).map_err(history)?
             || !matches!(carrier.relation, Qf1TerminalRelation::Stop | Qf1TerminalRelation::End | Qf1TerminalRelation::EarlyEos)
         {
             return Err(invalid("disclosure or signer differs from native PANEL duty"));
@@ -254,11 +256,37 @@ impl BranchExecInput<'_> {
         case: Hash64,
         verdict: Hash64,
     ) -> io::Result<TerminalOutcome> {
-        let source = read_accepted_block(native, case)?;
-        let carrier = Qf1TerminalCarrier::from_block(&source)
-            .map_err(|why| io::Error::new(io::ErrorKind::InvalidData, format!("QF1 terminal case carrier: {why:?}")))?;
+        observation::published(native, self.parent, || {
+            let source = read_accepted_block(native, case)?;
+            let carrier = Qf1TerminalCarrier::from_block(&source)
+                .map_err(|why| io::Error::new(io::ErrorKind::InvalidData, format!("QF1 terminal case carrier: {why:?}")))?;
+            let resolved = self.resolve_case(native, expected_original, carrier)?;
+            let decision = read_accepted_block(native, verdict)?;
+            let outcome = resolved.read_verdict_on_branch(native, self.parent, case, verdict)?;
+            for (block, expected) in [(&source, resolved.marker()), (&decision, resolved.recorded_verdict_marker(case))] {
+                if observation::marker(block)? != Some(expected) {
+                    return Err(invalid("QF1 terminal marker differs from authenticated body"));
+                }
+            }
+            Ok(outcome)
+        })
+    }
+
+    pub(super) fn resolve_case(
+        &self,
+        native: &dyn ConsensusApi,
+        expected_original: Hash64,
+        carrier: Qf1TerminalCarrier<'_>,
+    ) -> io::Result<LocalTerminalCase<'_, '_>> {
         let receipt = carrier.original_block;
-        let (body, signature) = read_published_qf1_original(native, receipt)?;
+        let source = read_accepted_block(native, receipt)?;
+        if !(self.input.terms.open_daa..self.input.terms.deadline_exclusive_daa).contains(&source.header.daa_score) {
+            return Err(invalid("QF1 terminal receipt outside the original window"));
+        }
+        if observation::marker(&source)? != Some(expected_original.as_bytes()) {
+            return Err(invalid("QF1 terminal receipt marker differs from Original"));
+        }
+        let (body, signature) = decode_published_qf1_original(&source)?;
         let original = if carrier.relation == Qf1TerminalRelation::ExecInput {
             let original = self.input.verify_original_signature(&body, &signature)?;
             self.input.verify_original_block(native, self.parent, receipt, original)?;
@@ -269,17 +297,7 @@ impl BranchExecInput<'_> {
         if original != expected_original {
             return Err(invalid("QF1 terminal case belongs to a different Original"));
         }
-        let resolved = self.judge_terminal_carrier(native, original, &body, carrier)?;
-        let decision = read_accepted_block(native, verdict)?;
-        let outcome = resolved.read_verdict_on_branch(native, self.parent, case, verdict)?;
-        for (block, expected) in [(&source, resolved.marker()), (&decision, resolved.recorded_verdict_marker(case))] {
-            let marker = block.transactions.first().filter(|tx| tx.is_coinbase())
-                .and_then(|tx| coinbase_payload_extra_data(&tx.payload)).and_then(palw_coinbase_marker);
-            if marker != Some(expected) {
-                return Err(invalid("QF1 terminal marker differs from authenticated body"));
-            }
-        }
-        Ok(outcome)
+        self.judge_terminal_carrier(native, original, &body, carrier)
     }
 }
 
@@ -291,7 +309,22 @@ impl<'t> BranchExecInput<'t> {
         body: &LocalOriginalBody,
         carrier: Qf1TerminalCarrier<'_>,
     ) -> io::Result<LocalTerminalCase<'_, 't>> {
-        let input = &self.input;
+        self.input.judge_disclosure(native, original, body, carrier, self.native_certificate)
+    }
+}
+
+impl<'t> DerivedExecInput<'t> {
+    // The private PANEL can check Stop and End without certifying the EXEC.
+    // The other relations require the selected native certificate.
+    pub(super) fn judge_disclosure(
+        &self,
+        native: &dyn ConsensusApi,
+        original: Hash64,
+        body: &LocalOriginalBody,
+        carrier: Qf1TerminalCarrier<'_>,
+        native_certificate: bool,
+    ) -> io::Result<LocalTerminalCase<'_, 't>> {
+        let input = self;
         let receipt = carrier.original_block;
         match carrier.relation {
             Qf1TerminalRelation::Stop => {
@@ -300,7 +333,7 @@ impl<'t> BranchExecInput<'t> {
             }
             Qf1TerminalRelation::End => input.judge_end_case(receipt, original, body, carrier.disclosure),
             relation => {
-                if !self.native_certificate {
+                if !native_certificate {
                     return Err(invalid("QF1 case requires a certified EXEC Original"));
                 }
                 let (case_domain, verdict_domain) = relation.certified_case_domains().expect("certified relation domains");
@@ -417,39 +450,31 @@ impl BranchExecInput<'_> {
         original_block: Hash64,
         max_blocks: usize,
     ) -> io::Result<BranchTerminalCourt> {
-        let (body, signature) = read_published_qf1_original(native, original_block)?;
+        observation::published(native, self.parent, || {
+            self.read_court_history(native, expected_original, original_block, max_blocks)
+        })
+    }
+
+    fn read_court_history(
+        &self,
+        native: &dyn ConsensusApi,
+        expected_original: Hash64,
+        original_block: Hash64,
+        max_blocks: usize,
+    ) -> io::Result<BranchTerminalCourt> {
+        let (body, signature) = decode_published_qf1_original(&read_accepted_block(native, original_block)?)?;
         let original = self.input.read_qf1_original_on_branch(native, self.parent, original_block, &body, &signature)?;
         if original != expected_original {
             return Err(invalid("QF1 terminal history belongs to a different Original"));
         }
-        let parent_header = native.get_header(self.parent).map_err(io::Error::other)?;
-        let window = self.input.terms.open_daa..self.input.terms.deadline_exclusive_daa;
-        let mut cursor = self.parent;
-        let mut budget = HistoryScanBudget::new("qf1_terminal", self.parent, max_blocks);
-        let mut timely = Vec::new();
-        while cursor != self.input.certificate {
-            budget.visit(cursor)?;
-            let header = native.get_header(cursor).map_err(io::Error::other)?;
-            if header.hash != cursor || kaspa_consensus_core::hashing::header::hash(&header) != cursor {
-                return Err(invalid("QF1 terminal history header hash differs"));
-            }
-            if window.contains(&header.daa_score) {
-                timely.push(cursor);
-            }
-            cursor = native.get_ghostdag_data(cursor).map_err(io::Error::other)?.selected_parent;
-        }
+        let parent_header = observation::header(native, self.parent)?;
+        let timely = self.timely_blocks(native, self.input.certificate, max_blocks)?;
         let mut receipts = BTreeSet::new();
         let mut pending: BTreeMap<[u8; 64], (usize, TerminalOutcome)> = BTreeMap::new();
         let mut cases: Vec<PublishedTerminalCase> = Vec::new();
         for block in timely.into_iter().rev() {
             let source = read_accepted_block(native, block)?;
-            let extra = source
-                .transactions
-                .first()
-                .filter(|tx| tx.is_coinbase())
-                .and_then(|tx| coinbase_payload_extra_data(&tx.payload))
-                .ok_or_else(|| invalid("QF1 terminal history coinbase missing or malformed"))?;
-            let Some(marker) = palw_coinbase_marker(extra) else { continue };
+            let Some(marker) = observation::marker(&source)? else { continue };
             if let Some((i, outcome)) = pending.remove(&marker) {
                 cases[i].verdict = Some((block, outcome));
                 continue;
@@ -481,6 +506,11 @@ impl BranchExecInput<'_> {
             pending.insert(resolved.recorded_verdict_marker(block), (cases.len(), resolved.outcome));
             cases.push(PublishedTerminalCase { block, receipt: carrier.original_block, relation: carrier.relation, verdict: None });
         }
-        Ok(BranchTerminalCourt { parent: self.parent, original, window_elapsed: parent_header.daa_score >= window.end, cases })
+        if !receipts.contains(&original_block) {
+            return Err(invalid("missing original receipt in QF1 terminal history"));
+        }
+        Ok(BranchTerminalCourt {
+            parent: self.parent, original, window_elapsed: parent_header.daa_score >= self.input.terms.deadline_exclusive_daa, cases,
+        })
     }
 }

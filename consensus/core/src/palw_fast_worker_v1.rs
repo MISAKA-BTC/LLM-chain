@@ -7,6 +7,7 @@ pub mod minimal_review;
 pub mod producer;
 mod publication;
 mod resident_read;
+mod selected;
 use resident_read::{Read, Scope, charge};
 
 use crate::{
@@ -82,21 +83,13 @@ pub fn current(native: &dyn ConsensusApi, tip: Hash64, epoch: u64) -> io::Result
 }
 
 pub fn discover(native: &dyn ConsensusApi, tip: Hash64, epoch: u64) -> io::Result<Vec<FastCycleLeaseReceipt>> {
-    current(native, tip, epoch)?;
-    let mut result = None;
-    native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
-        if result.is_some() {
-            return Err(invalid("cycle lease reader repeated selected callback"));
-        }
+    selected::at_tip(native, tip, epoch, |state, _| {
         let rows = state.fast_cycle_leases()?;
         if rows.len() > MAX_DISCOVERED_LEASES {
             return Err(invalid("finite active lease limit exceeded"));
         }
-        result = Some(rows);
-        Ok(())
-    })?;
-    current(native, tip, epoch)?;
-    result.ok_or_else(|| io::ErrorKind::WouldBlock.into())
+        Ok(rows)
+    })
 }
 
 pub fn read(
@@ -130,26 +123,15 @@ pub fn read_for_route(
 fn read_selected(
     native: &dyn ConsensusApi, params: &Params, tip: Hash64, epoch: u64, lease_id: Hash64, request: Read,
 ) -> io::Result<Option<FastCycleSnapshotV1>> {
-    current(native, tip, epoch)?;
-    let mut called = false;
-    let mut result = None;
-    native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
-        if called {
-            return Err(invalid("cycle snapshot repeated selected callback"));
-        }
-        called = true;
-        let point = state.last_point().ok_or(io::ErrorKind::WouldBlock)?;
-        if point.block != tip {
-            return Err(invalid("cycle snapshot is not the exact selected state"));
-        }
-        let Some(profile) = params.palw_fast_final600_at(point.daa_score) else { return Ok(()) };
-        let Some(lease) = state.fast_cycle_lease(lease_id)? else { return Ok(()) };
+    selected::at_tip(native, tip, epoch, |state, point| {
+        let Some(profile) = params.palw_fast_final600_at(point.daa_score) else { return Ok(None) };
+        let Some(lease) = state.fast_cycle_lease(lease_id)? else { return Ok(None) };
         if lease.closed() || lease.profile != profile {
-            return Ok(());
+            return Ok(None);
         }
-        let Some(selection) = request.resolve(state, lease_id)? else { return Ok(()) };
+        let Some(selection) = request.resolve(state, lease_id)? else { return Ok(None) };
         if selection != Scope::Full && point.daa_score >= lease.lease.original_service_until_exclusive_daa {
-            return Ok(());
+            return Ok(None);
         }
         let clock = inclusion_clock(params, native, state, &profile)?;
         let sequence = profile.cycle_at(clock).ok_or_else(|| invalid("cycle clock precedes adopted origin"))?;
@@ -218,7 +200,7 @@ fn read_selected(
             cycles.push(CycleSnapshotV1 { sequence: accepted.plan.cycle_sequence, review: Some(scope),
                 phases_ms, plan: Some(accepted.plan), offers: vec![offer], queue: None, accepted: Some(accepted), rounds });
         }
-        result = Some(FastCycleSnapshotV1 {
+        Ok(Some(FastCycleSnapshotV1 {
             tip,
             import_epoch: epoch,
             point: *point,
@@ -229,14 +211,8 @@ fn read_selected(
             channel_commitments,
             key_blocks,
             cycles,
-        });
-        Ok(())
-    })?;
-    current(native, tip, epoch)?;
-    if !called {
-        return Err(io::ErrorKind::WouldBlock.into());
-    }
-    Ok(result)
+        }))
+    })
 }
 
 /// Ordinary resident preview of a retained VSS payload. A Ready result is only
@@ -277,32 +253,15 @@ pub fn retained_packet_disposition(
     name: &str,
     payload: &[u8],
 ) -> io::Result<PacketDispositionV1> {
-    current(native, tip, epoch)?;
-    let mut called = false;
-    let mut result = PacketDispositionV1::Waiting;
-    native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
-        if called {
-            return Err(invalid("cycle packet preview repeated native callback"));
-        }
-        called = true;
-        let point = state.last_point().ok_or(io::ErrorKind::WouldBlock)?;
-        if point.block != tip {
-            return Err(invalid("cycle packet preview is not selected"));
-        }
-        let Some(lease) = state.fast_cycle_lease(lease_id)? else { return Ok(()) };
-        let Some(profile) = params.palw_fast_final600_at(point.daa_score) else { return Ok(()) };
+    selected::at_tip(native, tip, epoch, |state, point| {
+        let Some(lease) = state.fast_cycle_lease(lease_id)? else { return Ok(PacketDispositionV1::Waiting) };
+        let Some(profile) = params.palw_fast_final600_at(point.daa_score) else { return Ok(PacketDispositionV1::Waiting) };
         if lease.profile != profile {
             return Err(invalid("packet changes its adopted profile"));
         }
         let clock = inclusion_clock(params, native, state, &profile)?;
-        result = packet_at_parent(native, state, &lease, sequence, round_id, holder, clock, name, payload)?;
-        Ok(())
-    })?;
-    current(native, tip, epoch)?;
-    if !called {
-        return Err(io::ErrorKind::WouldBlock.into());
-    }
-    Ok(result)
+        packet_at_parent(native, state, &lease, sequence, round_id, holder, clock, name, payload)
+    })
 }
 
 /// Preview against one pinned parent. The public entry point above also guards

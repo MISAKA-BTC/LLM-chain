@@ -9,6 +9,9 @@ use crate::{Hash64, config::params::Params, palw_fast_final600::FastFinalProfile
 use borsh::{BorshDeserialize, BorshSerialize};
 use std::{collections::{BTreeMap, BTreeSet}, io};
 mod relations;
+mod chronology;
+use super::minimal_review::point_at_or_before;
+pub(super) use chronology::original_owner;
 
 pub const PREFIX: &[u8] = b"MinimalOperator/v2/";
 const REGISTRATION: &[u8] = b"MinimalOperator/v2/registration/";
@@ -59,15 +62,20 @@ impl VerifiedOperatorRegistrationV1 {
     pub fn registration(&self) -> &MinimalOperatorRegistrationV1 { &self.row.body }
 }
 
-fn history(state: &PalwChainStateV2, limit: Option<u32>) -> io::Result<Vec<NativeOperatorRegistrationV1>> {
+fn history(
+    state: &PalwChainStateV2, limit: Option<u32>, through: Option<PalwBlockContextV2>,
+) -> io::Result<Vec<NativeOperatorRegistrationV1>> {
     let Some(route) = &state.kernel_route else { return Ok(Vec::new()); };
     let mut rows = Vec::new();
     for ((table,k),raw) in route.aux.range((TABLE,REGISTRATION.to_vec())..) {
         if *table != TABLE || !k.starts_with(REGISTRATION) { break; }
-        if limit.is_some_and(|n| rows.len() >= n as usize) { return Err(invalid("operator registration history exceeds adopted bound")); }
         let row: NativeOperatorRegistrationV1 = borsh::from_slice(raw)?;
         row.validate()?;
         if *k != key(REGISTRATION,row.id()) { return Err(invalid("operator registration key mismatch")); }
+        // Later rows remain validated as retained records but cannot add
+        // links or substitute for candidates at the signed snapshot parent.
+        if let Some(cut) = through && !chronology::included(row.accepted, cut)? { continue; }
+        if limit.is_some_and(|n| rows.len() >= n as usize) { return Err(invalid("operator registration history exceeds adopted bound")); }
         rows.push(row);
     }
     Ok(rows)
@@ -89,7 +97,7 @@ fn check_native_body(state: &PalwChainStateV2, body: &MinimalOperatorRegistratio
     Ok(())
 }
 fn check_successor(state: &PalwChainStateV2, body: &MinimalOperatorRegistrationV1, policy: &MinimalReviewPolicyV1) -> io::Result<()> {
-    let rows = history(state,Some(policy.max_operator_registrations))?;
+    let rows = history(state, Some(policy.max_operator_registrations), None)?;
     let operators: BTreeSet<_> = rows.iter().map(|r| r.body.operator_id).chain(std::iter::once(body.operator_id)).collect();
     if rows.len() >= policy.max_operator_registrations as usize || operators.len() > policy.max_registered_operators as usize {
         return Err(invalid("operator registry reached its explicit participant or history stock bound"));
@@ -107,18 +115,19 @@ fn check_successor(state: &PalwChainStateV2, body: &MinimalOperatorRegistrationV
 
 /// Accepted Job consents also authenticate a delegated Miner owner key. Keep
 /// those links monotonically, even after the original Job or operator retires.
-fn bind_job_owners(state:&PalwChainStateV2,through_blue:Option<u64>,links:&mut relations::KnownControl)->io::Result<()> {
+fn bind_job_owners(state:&PalwChainStateV2,through:Option<PalwBlockContextV2>,links:&mut relations::KnownControl)->io::Result<()> {
     let Some(route)=&state.kernel_route else{return Ok(())};
     for ((table,k),raw) in route.aux.range((TABLE,super::fast_jobs::OFFER.to_vec())..) {
         if *table!=TABLE||!k.starts_with(super::fast_jobs::OFFER){break}
         let offer:super::fast_jobs::AcceptedJobOfferV1=borsh::from_slice(raw)?;
-        if through_blue.is_some_and(|blue|offer.accepted.blue_score>blue){continue}
         let Some(terms)=offer.offer.review.as_ref() else{continue};
+        if let Some(cut) = through && !chronology::included(offer.accepted, cut)? { continue; }
         let snapshot=state.minimal_review_candidate_snapshot(terms.candidate_snapshot)?
             .ok_or_else(||invalid("accepted Job lost its original Miner delegation snapshot"))?;
         if offer.offer.version!=2||snapshot.id()!=terms.candidate_snapshot||snapshot.miner_bond!=terms.miner_bond
-            ||snapshot.miner_owner_key!=offer.offer.job.owner||snapshot.parent.block!=offer.offer.source_anchor
-            ||snapshot.job_scope!=offer.offer.job.id()||snapshot.parent.blue_score>=offer.accepted.blue_score {
+            ||snapshot.parent.block!=offer.offer.source_anchor||snapshot.parent.block!=terms.snapshot_parent
+            ||snapshot.job_scope!=offer.offer.job.id()
+            ||!original_owner(&snapshot.miner_owner_key, &offer.offer.job.owner, snapshot.parent, offer.accepted) {
             return Err(invalid("accepted Job changes its original signed Miner delegation"))
         }
         links.bind_bond(snapshot.miner_bond,snapshot.miner_operator,&snapshot.miner_signing_key);
@@ -132,13 +141,9 @@ impl PalwChainStateV2 {
     /// headroom, new generations or later known-control relationships.
     pub(crate) fn verify_retained_minimal_candidates(&self, snapshot: &crate::palw_minimal_review_v1::MinimalCandidateSnapshotV1) -> io::Result<()> {
         snapshot.validate()?;
-        let mut rows = history(self,None)?;
-        rows.retain(|r| r.accepted.blue_score <= snapshot.parent.blue_score);
-        if rows.len() > snapshot.policy.max_operator_registrations as usize {
-            return Err(invalid("frozen candidates exceed original operator history bound"));
-        }
+        let rows = history(self, Some(snapshot.policy.max_operator_registrations), Some(snapshot.parent))?;
         let mut links = relations::KnownControl::from_history(&rows);
-        bind_job_owners(self,Some(snapshot.parent.blue_score),&mut links)?;
+        bind_job_owners(self,Some(snapshot.parent),&mut links)?;
         links.bind_bond(snapshot.miner_bond,snapshot.miner_operator,&snapshot.miner_signing_key);
         links.bind_bond(snapshot.miner_bond,snapshot.miner_operator,&snapshot.miner_owner_key);
         if links.control_group(snapshot.miner_operator) != snapshot.miner_control_group {
@@ -178,7 +183,7 @@ impl PalwChainStateV2 {
     /// Bond, including every prior declaration. This never rewrites a freeze.
     pub fn minimal_operator_control_group(&self,bond:PalwBondKeyV2)->io::Result<Option<Hash64>> {
         let Some(owner)=self.bond(&bond) else{return Ok(None)};
-        let rows=history(self,None)?;
+        let rows=history(self, None, None)?;
         let mut links=relations::KnownControl::from_history(&rows);
         bind_job_owners(self,None,&mut links)?;
         links.bind_bond(bond,owner.operator_id,&owner.pubkey);
@@ -207,10 +212,10 @@ impl PalwChainStateV2 {
         let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
             return Err(invalid("minimal operator candidates require native ConsensusV2"));
         };
-        let rows = history(self,Some(policy.max_operator_registrations))?;
+        let rows = history(self, Some(policy.max_operator_registrations), None)?;
         let miner = self.bond(&miner_bond).ok_or_else(|| invalid("candidate freeze lacks native Miner Bond"))?;
         let mut links = relations::KnownControl::from_history(&rows);
-        bind_job_owners(self,Some(at.blue_score),&mut links)?;
+        bind_job_owners(self,Some(at),&mut links)?;
         if miner_owner_key == [0;2592] { return Err(invalid("candidate freeze lacks the signed Job owner key")); }
         links.bind_bond(miner_bond,miner.operator_id,&miner.pubkey);
         links.bind_bond(miner_bond,miner.operator_id,&miner_owner_key);
@@ -313,7 +318,7 @@ pub(super) fn bind(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContext
 }
 
 pub(super) fn validate_state(state: &PalwChainStateV2) -> io::Result<()> {
-    let mut rows = history(state,None)?;
+    let mut rows = history(state, None, None)?;
     let by_id: BTreeMap<_,_> = rows.iter().map(|r| (r.id(),r)).collect();
     let mut expected_heads = BTreeMap::new();
     let mut generations = BTreeSet::new();
@@ -327,7 +332,8 @@ pub(super) fn validate_state(state: &PalwChainStateV2) -> io::Result<()> {
             let prior = by_id.get(&row.body.previous).ok_or_else(|| invalid("operator history lost previous generation"))?;
             if prior.body.bond != row.body.bond || prior.body.operator_id != row.body.operator_id
                 || prior.body.generation.checked_add(1) != Some(row.body.generation)
-                || prior.accepted.blue_score > row.source.blue_score {
+                || prior.bond_key != row.bond_key
+                || !point_at_or_before(prior.accepted, row.source) {
                 return Err(invalid("operator history generation or original native parent mismatch"));
             }
         }
@@ -356,7 +362,16 @@ pub(super) fn validate_state(state: &PalwChainStateV2) -> io::Result<()> {
     drop(expected_heads);
     rows.sort_by_key(|r| (r.accepted.blue_score,r.id()));
     let mut operators = BTreeSet::new();
+    let mut previous = None;
     for (n,row) in rows.iter().enumerate() {
+        // Each registration extends its exact selected source. Other
+        // operators may have registered between two generations of a Bond.
+        if previous.is_some_and(|point| !point_at_or_before(point, row.source))
+            || state.last_point().is_none_or(|tip| !point_at_or_before(row.accepted, *tip))
+        {
+            return Err(invalid("operator history differs from selected registration order"));
+        }
+        previous = Some(row.accepted);
         operators.insert(row.body.operator_id);
         let p = row.profile.review.ok_or_else(|| invalid("operator history lacks original limits"))?;
         if n >= p.max_operator_registrations as usize || operators.len() > p.max_registered_operators as usize {
@@ -388,7 +403,9 @@ pub(super) fn check_delta(delta: &PalwStateDeltaV2) -> Result<(),PalwStateV2Erro
         } else { return Err(INVALID); }
     }
     match registration {
-        Some(r) if heads.as_slice() == [(r.body.bond,r.id(),(r.body.generation > 1).then_some(r.body.previous))] => {},
+        Some(r) if heads.as_slice() == [(r.body.bond,r.id(),(r.body.generation > 1).then_some(r.body.previous))] => {
+            chronology::check_edge(delta, r.source)?;
+        }
         None if heads.is_empty() => {},
         _ => return Err(INVALID),
     }

@@ -1,4 +1,5 @@
 //! Bounded work preimages for a certified QF1 award candidate.
+use super::exec_registration::ExecRegistrationProfile;
 use super::qf1_original_carrier::{authenticate_admitted_original, check_original_target};
 use crate::{
     Hash64,
@@ -200,6 +201,22 @@ pub enum WorkError {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WorkPurpose { LegacyAward, Final, Moe3Award }
 
+impl WorkPurpose {
+    /// All three purposes construct a payment-capable work identity. Replay
+    /// and Court readouts intentionally remain available through their own API.
+    fn check_paid_profile(self, profile: ExecRegistrationProfile, ticket_qualified: bool) -> Result<(), &'static str> {
+        profile.paid_input()?;
+        let registered = matches!(profile, ExecRegistrationProfile::RegisteredPaidHex64 { .. });
+        if ticket_qualified && !registered {
+            return Err("winner-only work requires a registered HEX64 Original");
+        }
+        if registered && (self == Self::LegacyAward || (self == Self::Moe3Award && !ticket_qualified)) {
+            return Err("HEX64 settlement requires a registered winner-only MOE3 contract");
+        }
+        Ok(())
+    }
+}
+
 /// Verify the disclosure used to consume a public Final and its original winning Ticket.
 pub fn resolve_moe3_award_work<'a>(
     chain: &[u8; 64], parent: &PalwChainStateV2, source: Moe2AwardSource<'_>, close: &Block, original: &Block,
@@ -269,10 +286,8 @@ fn decode_work<'a>(
     let original_transactions = &original.transactions;
     let (original, registration, context) = authenticate_admitted_original(chain, parent, source, close, original)
         .map_err(crate::palw_qf1::hex64_input::selected_gc2::authentication_error)?;
-    if let super::exec_registration::ExecRegistrationProfile::RegisteredPaidHex64 { descriptor, .. } = registration.profile {
-        if purpose == WorkPurpose::LegacyAward || (purpose == WorkPurpose::Moe3Award && !registration.ticket_qualified_panel) {
-            return Err(Decode("HEX64 settlement requires a registered winner-only MOE3 contract"));
-        }
+    purpose.check_paid_profile(registration.profile, registration.ticket_qualified_panel).map_err(Decode)?;
+    if let ExecRegistrationProfile::RegisteredPaidHex64 { descriptor, .. } = registration.profile {
         let (model, record) = ReadoutRegistration::from_native(parent, &registration).map_err(Decode)?;
         let input = crate::palw_qf1::hex64_input::CertifiedInput::open_selected(
             parent, source.reference, original_block, &original, close, descriptor, &registration, disclosure,
@@ -333,7 +348,7 @@ fn decode_work<'a>(
     check_original_target(&original, &registration).map_err(Decode)?;
     let (model, record) = ReadoutRegistration::from_native(parent, &registration).map_err(Decode)?;
     let (space, binding, wire) = model.open_program(record, disclosure).map_err(Decode)?;
-    if matches!(registration.profile, super::exec_registration::ExecRegistrationProfile::PrivatePaidQf1 { .. }) {
+    if matches!(registration.profile, ExecRegistrationProfile::PrivatePaidQf1 { .. }) {
         let owner = libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey::new(*registration.owner);
         let actor = super::panel_reply_carrier::actor_id(&owner);
         if parent.qf1_panel_draw(source.reference.claim).is_none_or(|draw| draw.selected.contains(&actor)) {
@@ -393,4 +408,36 @@ fn decode_work<'a>(
         chain: *chain,
         panel_payees: Vec::new(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn evaluation_and_intent_never_open_final_or_award_work() {
+        let accepted = Hash64::from_u64_word(1);
+        let descriptor = Hash64::from_u64_word(2);
+        let source = Hash64::from_u64_word(3);
+        for purpose in [WorkPurpose::LegacyAward, WorkPurpose::Final, WorkPurpose::Moe3Award] {
+            for profile in [
+                ExecRegistrationProfile::Qf1Local { descriptor, source },
+                ExecRegistrationProfile::Qf1BallotIntent { accepted, descriptor, source },
+                ExecRegistrationProfile::TirByte3,
+            ] {
+                for ticket_qualified in [false, true] {
+                    assert!(purpose.check_paid_profile(profile, ticket_qualified).is_err());
+                }
+            }
+        }
+        let legacy = ExecRegistrationProfile::PrivatePaidQf1 { accepted, descriptor, source };
+        assert!(WorkPurpose::Final.check_paid_profile(legacy, false).is_ok());
+        assert!(WorkPurpose::Final.check_paid_profile(legacy, true).is_err());
+        assert!(WorkPurpose::LegacyAward.check_paid_profile(legacy, false).is_ok());
+        let registered = ExecRegistrationProfile::RegisteredPaidHex64 { accepted, descriptor, source };
+        assert!(WorkPurpose::Final.check_paid_profile(registered, false).is_ok());
+        assert!(WorkPurpose::LegacyAward.check_paid_profile(registered, true).is_err());
+        assert!(WorkPurpose::Moe3Award.check_paid_profile(registered, false).is_err());
+        assert!(WorkPurpose::Moe3Award.check_paid_profile(registered, true).is_ok());
+    }
 }

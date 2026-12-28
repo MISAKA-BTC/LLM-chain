@@ -24,7 +24,7 @@ pub fn reader_launch(params: &crate::config::params::Params) -> Option<LaunchRul
         return None;
     }
     let fence = crate::config::params::pq_fence::checked_t12_fence(params).ok()?;
-    if params.net.is_mainnet() {
+    if params.uses_genesis_contract() {
         return crate::config::params::pq_fence::mainnet::checked(params).ok()?;
     }
     if !params.is_paid_devnet() {
@@ -130,6 +130,13 @@ pub struct Freeze {
 }
 
 impl Freeze {
+    /// Admission and wallet observations must agree on the complete selected
+    /// decision, including its original roster, signed parent and boundary.
+    pub fn normal_active(registry: &PalwKernelRouteStateV1, profile: &LaunchRules, daa: u64) -> std::io::Result<bool> {
+        let freeze = Self::read(registry, profile)?;
+        Ok(daa >= profile.activation_daa && freeze.is_none_or(|row| daa < row.boundary))
+    }
+
     pub fn read(registry: &PalwKernelRouteStateV1, profile: &LaunchRules) -> std::io::Result<Option<Self>> {
         let Some(raw) = registry.aux.get(&(super::TABLE, super::FREEZE.to_vec())) else {
             return Ok(None);
@@ -290,13 +297,23 @@ mod reader_tests {
         };
         registry.aux.insert(key.clone(), borsh::to_vec(&record).unwrap());
         assert_eq!(Freeze::read(&registry, &rules).unwrap().unwrap().decision, record.decision);
+        assert!(!Freeze::normal_active(&registry, &rules, 0).unwrap());
+        assert!(Freeze::normal_active(&registry, &rules, 10).unwrap());
+        assert!(!Freeze::normal_active(&registry, &rules, 11).unwrap());
+        assert!(!Freeze::normal_active(&registry, &rules, 12).unwrap());
         assert!(registry.pq_normal_active(10).unwrap());
         assert!(!registry.pq_normal_active(11).unwrap());
         rules.recovery_generation += 1;
         assert!(Freeze::read(&registry, &rules).is_err());
+        assert!(Freeze::normal_active(&registry, &rules, 10).is_err());
+        rules.recovery_generation -= 1;
+        let bad = super::super::FreezeRecord { decision: h(99), ..record };
+        registry.aux.insert(key.clone(), borsh::to_vec(&bad).unwrap());
+        assert!(Freeze::normal_active(&registry, &rules, 11).is_err());
         registry.aux.remove(&key);
         assert!(Freeze::read(&registry, &rules).unwrap().is_none());
         assert!(registry.pq_normal_active(11).unwrap());
+        assert!(Freeze::normal_active(&registry, &rules, 11).unwrap());
     }
 
     #[test]

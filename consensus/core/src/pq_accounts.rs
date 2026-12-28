@@ -3,12 +3,15 @@
 use crate::{Hash64, palw_kernel_route_v1::PalwKernelRouteStateV1, palw_state_v2::PalwDeltaEntryV2};
 use borsh::{BorshDeserialize, BorshSerialize};
 use kaspa_hashes::blake2b_512_keyed;
-use misaka_pq_auth::account::AccountPolicy;
+pub use misaka_pq_auth::account::AccountPolicy;
 use std::io::{Error, ErrorKind, Result};
 
 pub mod wallet;
+pub mod pool;
 pub mod native;
 pub(crate) mod falcon;
+mod history;
+pub use history::{check_falcon_history, check_fresh_falcon_restore, fresh_falcon_profile, has_authority_delta};
 pub use misaka_pq_auth::evm::falcon512::Schedule as FalconSchedule;
 
 pub use misaka_pq_auth::evm::{SpendContext, claimed_binding};
@@ -98,6 +101,12 @@ const FREEZE_MAGIC: &[u8; 8] = b"LMCFRZ01";
 /// Accepted-order native lifecycle carriers recognized by the launch profile.
 pub fn is_authority_carrier(payload: &[u8]) -> bool {
     payload.starts_with(misaka_pq_auth::evm::falcon512::BIND) || payload.starts_with(FREEZE_MAGIC) || payload.starts_with(misaka_pq_auth::account::COMMAND_MAGIC)
+}
+
+/// Legacy command 2 can change policy immediately under a freeze. It
+/// cannot stand in for the fixed profile's independent request and wait.
+pub fn legacy_direct_recovery(payload: &[u8]) -> bool {
+    payload.strip_prefix(misaka_pq_auth::account::COMMAND_MAGIC).and_then(|body| body.first()) == Some(&2)
 }
 
 /// Locate a structurally complete enrollment for batched vacancy lookups. The
@@ -207,6 +216,11 @@ pub(crate) fn check_adoption(
     parent: &crate::palw_state_v2::PalwChainStateV2,
     delta: &crate::palw_state_v2::PalwStateDeltaV2,
 ) -> std::result::Result<(), crate::palw_state_v2::PalwStateV2Error> {
+    if !has_authority_delta(delta) {
+        return Ok(());
+    }
+    history::check_edge(parent, delta)
+        .map_err(|_| crate::palw_state_v2::PalwStateV2Error::DeltaMismatch("PQ journal parent or freeze boundary"))?;
     let bad = crate::palw_state_v2::PalwStateV2Error::DeltaMismatch("PQ adoption edge");
     let mut rows = delta.entries.iter().filter_map(|e| match e {
         PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old, new } if key == T12_RECEIPT => Some((old, new)),
@@ -409,14 +423,27 @@ impl PalwKernelRouteStateV1 {
         self.aux.get(&k).map(|raw| decode(network, &k.1, raw)).transpose().map(|p| p.filter(|p| p.owner == owner))
     }
 
-    /// A fresh Mainnet card cannot inherit enrollments or a T12 migration.
-    /// Other subsystems share the table, so look only at the account prefix.
-    pub(crate) fn check_initial_mainnet_registry(&self, profile: &LaunchRules, daa: u64) -> Result<()> {
-        if self.pq_t12_receipt()?.is_some()
-            || (daa < profile.activation_daa && self.aux.range((TABLE, PREFIX.to_vec())..).next()
-                .is_some_and(|((table, key), _)| *table == TABLE && key.starts_with(PREFIX)))
-        {
-            return Err(invalid("unexpected prior PQ authority on fresh Mainnet"));
+    /// A fresh network card cannot inherit enrollments or a T12 migration.
+    /// Only the registered PQ namespaces belong to this first-launch contract.
+    pub(crate) fn check_fresh_registry(&self, profile: &LaunchRules, daa: u64) -> Result<()> {
+        profile.validate_pins().map_err(invalid)?;
+        let domain = Hash64::from_bytes(self.header.policy.network_domain);
+        for ((table, k), raw) in self.aux.range((TABLE, b"PQ/".to_vec())..) {
+            if *table != TABLE || !k.starts_with(b"PQ/") {
+                break;
+            }
+            if daa < profile.activation_daa {
+                return Err(invalid("premature authority at fresh Falcon launch"));
+            }
+            if k.starts_with(PREFIX) {
+                let account = decode(domain, k, raw)?;
+                let address = internal_address(domain, account.owner);
+                if protocol_address(address) || address == crate::evm::WMISAKA_ADDRESS.as_bytes() {
+                    return Err(invalid("PQ account occupies a protocol address"));
+                }
+            } else if !k.starts_with(falcon::PREFIX) && k != FREEZE {
+                return Err(invalid("unexpected PQ receipt or row version at fresh launch"));
+            }
         }
         self.check_first_falcon_registry(profile, daa)
     }

@@ -207,11 +207,21 @@ fn autonomous_model_addition_preflight_preserves_genesis_and_yes_without_online_
         model, artifact, policy: proposal.policy, version: 1, parent: first.block, predecessor: None,
         sequence: 1, deadline: 20, action: Action::Stop { cause: h64(40) },
     };
-    common_admission::apply_safety(&mut b, &ctx(13, 13, 13), &stop).unwrap();
-    assert!(b.state.preflight_model_addition(&network, model, 4096).is_err());
-    assert!(!b.state.model_mining_authorized_at_cut(model, 4096, cut));
-    assert!(b.state.model_mining_authorized_at_cut(genesis, 4096, cut));
-    assert_eq!(b.state.common_admission_decision(first.block), Some(yes));
+    let mut selected = TransitionBuilder::new(&b.state, &p, false, false, false, false, &automatic);
+    assert!(common_admission::apply_safety(&mut selected, &ctx(13, stop.deadline, 13), &stop).is_err());
+    let stopped = ctx(13, 13, 13);
+    common_admission::apply_safety(&mut selected, &stopped, &stop).unwrap();
+    let release = Control {
+        action: Action::Release { stop: stopped.block }, sequence: 2, parent: stopped.block,
+        predecessor: Some(stopped.block), ..stop
+    };
+    let held = selected.state.state_root();
+    assert!(common_admission::apply_safety(&mut selected, &ctx(14, 14, 14), &release).is_err());
+    assert_eq!(selected.state.state_root(), held);
+    assert!(selected.state.preflight_model_addition(&network, model, 4096).is_err());
+    assert!(!selected.state.model_mining_authorized_at_cut(model, 4096, cut));
+    assert!(selected.state.model_mining_authorized_at_cut(genesis, 4096, cut));
+    assert_eq!(selected.state.common_admission_decision(first.block), Some(yes));
 }
 
 #[test]
@@ -527,6 +537,74 @@ fn first_exec_admission_fixture() -> (PalwChainStateV2, PalwStateParamsV2, PalwT
 }
 
 #[test]
+fn first_exec_active_parent_cannot_recreate_a_missing_pool_at_a_later_boundary() {
+    let (mut parent, params, extras) = first_exec_admission_fixture();
+    parent.last_point = Some(ctx(10, EXEC_FENCE_DAA, 10));
+    assert!(params.first_exec_schedule().unwrap().exec_state_matches(EXEC_FENCE_DAA, &parent));
+    parent.bond_budget.as_mut().unwrap().models.clear();
+    assert!(!params.first_exec_schedule().unwrap().exec_state_matches(EXEC_FENCE_DAA, &parent));
+    for daa in [EXEC_FENCE_DAA, EXEC_FENCE_DAA + 720, EXEC_FENCE_DAA + 3 * 720 + 1] {
+        let mut builder = TransitionBuilder::new(&parent, &params, false, false, false, false, &extras);
+        assert!(matches!(
+            super::super::palw_bond_budget_fold_v1::tick_bond_budget_v1(&mut builder, &ctx(11, daa, 11)),
+            Err(PalwStateV2Error::DeltaMismatch("missing or stale parent first EXEC pool"))
+        ));
+        assert!(builder.entries.is_empty());
+        assert_eq!(builder.state.bond_budget(), parent.bond_budget());
+    }
+}
+
+#[test]
+fn first_exec_yes_protects_only_its_original_registration_window_without_live_voters() {
+    use super::super::qf1_terminal_court::{TABLE, fold_terminal_court, key};
+    use crate::palw_tb1::mad2_admission::registration::RegistrationOpening;
+    let (parent, params, extras) = first_exec_admission_fixture();
+    let opening = ctx(10, EXEC_FENCE_DAA, 10);
+    let ballot = ctx(11, EXEC_FENCE_DAA + 1, 11);
+    let end = EXEC_FENCE_DAA + 10;
+    let proposal = AdmissionProposal { deadline_exclusive: end, ..admission_proposal() };
+    let model = proposal.model;
+    let anchor = opening.block;
+    let mut network = crate::config::params::palw_t12_shipped_params();
+    network.palw_first_lead_t12 = params.first_lead_testnet12;
+    let mut b = TransitionBuilder::new(&parent, &params, false, false, false, false, &extras);
+    common_admission::record_opening(&mut b, &opening, &proposal).unwrap();
+    let yes = AdmissionDecision { anchor, proposal, yes: true, marker: [31; 64] };
+    common_admission::record_decision(&mut b, &ballot, &yes).unwrap();
+    assert!(b.state.mad2_admission_authority().is_none());
+    let root = b.state.state_root();
+    let retry = AdmissionProposal { proposal_id: h64(77), generation: 2, deadline_exclusive: end + 10, ..proposal };
+    let update = || Qf1TerminalUpdate::CommonOpening(Box::new(retry), RegistrationOpening::NewRegistration);
+    for now in [ballot.daa_score, end - 1] {
+        assert!(b.state.preflight_model_addition(&network, model, now).is_err());
+        assert!(b.state.preflight_model_addition(&network, h64(99), now).is_ok());
+        assert!(common_admission::check_fold_addition(&b, h64(99), now).is_ok());
+        assert!(fold_terminal_court(&mut b, None, &ctx(12, now, 12), update()).is_err());
+        assert_eq!(b.state.state_root(), root);
+        assert!(b.state.first_exec_plan_live(model, anchor, now));
+    }
+    let mut missing = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
+    missing.write_kernel_row(TABLE, key(b'o', &model.as_bytes()), None).unwrap();
+    assert!(missing.state.preflight_model_addition(&network, model, end - 1).is_err());
+    assert!(common_admission::check_fold_addition(&missing, model, end - 1).is_err());
+    drop(missing);
+    assert!(b.state.preflight_model_addition(&network, model, end).is_ok());
+    for invalid in [
+        AdmissionProposal { generation: 1, ..retry },
+        AdmissionProposal { proposal_id: proposal.proposal_id, ..retry },
+        AdmissionProposal { deadline_exclusive: end, ..retry },
+    ] {
+        let stale = Qf1TerminalUpdate::CommonOpening(Box::new(invalid), RegistrationOpening::NewRegistration);
+        assert!(fold_terminal_court(&mut b, None, &ctx(13, end, 13), stale).is_err());
+        assert_eq!(b.state.state_root(), root);
+    }
+    fold_terminal_court(&mut b, None, &ctx(13, end, 13), update()).unwrap();
+    assert!(!b.state.first_exec_plan_live(model, anchor, end));
+    assert!(!b.state.first_exec_plan_live(model, h64(13), end));
+    assert_eq!(b.state.first_exec_proposal_deadline(model, h64(13), end), None);
+}
+
+#[test]
 fn first_exec_plan_follows_the_selected_proposal_through_vote_and_registration_wait() {
     let (parent, params, extras) = first_exec_admission_fixture();
     let opening = ctx(10, EXEC_FENCE_DAA, 10);
@@ -543,12 +621,20 @@ fn first_exec_plan_follows_the_selected_proposal_through_vote_and_registration_w
     let mut old = TransitionBuilder::new(&parent, &legacy, false, false, false, false, &extras);
     common_admission::record_opening(&mut old, &opening, &proposal).unwrap();
     assert_eq!(&old.state.bond_budget().unwrap().models, initial);
+    let legacy_vote = AdmissionDecision { anchor, proposal, yes: true, marker: [31; 64] };
+    common_admission::record_decision(&mut old, &ballot, &legacy_vote).unwrap();
+    assert!(common_admission::check_fold_addition(&old, model, end - 1).is_ok());
+    assert_eq!(&old.state.bond_budget().unwrap().models, initial);
 
     for yes in [false, true] {
         let mut b = TransitionBuilder::new(&parent, &params, false, false, false, false, &extras);
         common_admission::record_opening(&mut b, &opening, &proposal).unwrap();
         let planned = b.state.bond_budget().unwrap().models.clone();
         assert_eq!(planned.len(), initial.len() + 2);
+        assert_eq!(b.state.first_exec_proposal_deadline(model, anchor, end - 1), Some(end));
+        assert_eq!(b.state.first_exec_proposal_deadline(model, anchor, end), None);
+        assert_eq!(b.state.first_exec_proposal_deadline(h64(99), anchor, end - 1), None);
+        assert_eq!(b.state.first_exec_proposal_deadline(model, ballot.block, end - 1), None);
         assert!(b.state.first_exec_plan_live(model, anchor, end - 1));
         assert!(!b.state.first_exec_plan_live(model, anchor, end));
         assert!(!b.state.first_exec_plan_live(model, ballot.block, end - 1));
@@ -557,6 +643,7 @@ fn first_exec_plan_follows_the_selected_proposal_through_vote_and_registration_w
         common_admission::record_decision(&mut b, &ballot, &vote).unwrap();
         assert!(b.state.common_admission_pending(anchor, ballot.daa_score).is_none());
         assert_eq!(b.state.first_exec_plan_live(model, anchor, end - 1), yes);
+        assert_eq!(b.state.first_exec_proposal_deadline(model, anchor, end - 1), yes.then_some(end));
         assert!(!b.state.first_exec_plan_live(model, anchor, end));
         assert_eq!(&b.state.bond_budget().unwrap().models, if yes { &planned } else { initial });
         if yes {
@@ -574,6 +661,8 @@ fn first_exec_plan_follows_the_selected_proposal_through_vote_and_registration_w
             let opposite = AdmissionDecision { yes: false, marker: [32; 64], ..vote };
             common_admission::record_conflict(&mut b, &ctx(12, end - 1, 12), &opposite).unwrap();
             assert!(!b.state.first_exec_plan_live(model, anchor, end - 1));
+            assert_eq!(b.state.first_exec_proposal_deadline(model, anchor, end - 1), Some(end));
+            assert!(common_admission::check_fold_addition(&b, model, end - 1).is_ok());
         }
         let next = ctx(13, end, 13);
         let retry = AdmissionProposal { proposal_id: h64(77), generation: 2, deadline_exclusive: end + 10, ..proposal };
@@ -637,6 +726,137 @@ fn first_exec_plan_is_prospective_and_only_a_first_non_migrating_hex64_listing_c
         }
         assert!(!b.state.first_exec_plan_live(model, opening.block, ballot.daa_score));
     }
+}
+
+#[test]
+fn qf1_new_input_requires_the_selected_yes_and_compatible_kernel_at_the_same_daa() {
+    use super::super::qf1_terminal_court::{TABLE, fold_terminal_court, key};
+    use crate::palw_tb1::mad2_admission::{
+        control::{Action, Control}, registration::{RegistrationOpening, active_kernel},
+    };
+    let (parent, params, extras) = first_exec_admission_fixture();
+    let model = h64(2);
+    let network = crate::config::params::palw_t12_shipped_params();
+    let daa = EXEC_FENCE_DAA;
+    let kernel_contract = active_kernel(&network, daa).unwrap();
+    let artifact = parent.class(&model).unwrap().artifact_root;
+    let opening = ctx(10, daa, 10);
+    let ballot = ctx(11, daa, 11);
+    let proposal = AdmissionProposal {
+        model, artifact_root: artifact, kernel_contract, deadline_exclusive: daa + 10, ..admission_proposal()
+    };
+    let current = |s: &PalwChainStateV2| s.paid_model_input_at(&network, model, daa).unwrap();
+    let mut b = TransitionBuilder::new(&parent, &params, false, false, false, false, &extras);
+    let update = Qf1TerminalUpdate::CommonOpening(Box::new(proposal), RegistrationOpening::RegisteredHex64);
+    fold_terminal_court(&mut b, None, &opening, update).unwrap();
+    assert!(b.state.paid_kernel_matches(&network, model, daa, kernel_contract));
+    assert_eq!(current(&b.state), None);
+    let yes = AdmissionDecision { anchor: opening.block, proposal, yes: true, marker: [31; 64] };
+    let mut rejected = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
+    common_admission::record_decision(&mut rejected, &ctx(12, daa, 11), &AdmissionDecision { yes: false, ..yes }).unwrap();
+    assert_eq!(current(&rejected.state), None);
+    drop(rejected);
+    common_admission::record_decision(&mut b, &ballot, &yes).unwrap();
+    assert!(b.state.mad2_admission_authority().is_none());
+    let expected = Some((ballot.block, proposal.descriptor));
+    assert_eq!(current(&b.state), expected);
+    assert_eq!(b.state.paid_model_input_at(&network, model, proposal.deadline_exclusive).unwrap(), expected);
+    let mut unsupported = network.clone();
+    unsupported.palw_tir_v1 = None;
+    assert_eq!(b.state.paid_model_input_at(&unsupported, model, daa).unwrap(), None);
+    let mut missing = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
+    missing.write_kernel_row(TABLE, key(b'l', &proposal.proposal_id.as_bytes()), None).unwrap();
+    assert_eq!(current(&missing.state), None);
+    drop(missing);
+    let mut changed = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
+    let wrong = AdmissionDecision { proposal: AdmissionProposal { kernel_contract: h64(88), ..proposal }, ..yes };
+    changed.write_kernel_row_encoded_v1(TABLE, &key(b'k', &ballot.block.as_bytes()), Some(&wrong)).unwrap();
+    assert_eq!(current(&changed.state), None);
+    changed.write_kernel_row(TABLE, key(b'k', &ballot.block.as_bytes()), None).unwrap();
+    assert_eq!(current(&changed.state), None);
+    drop(changed);
+    let mut stopped = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
+    let control = Control {
+        model, artifact, policy: proposal.policy, version: 1, parent: ballot.block, predecessor: None,
+        sequence: 1, deadline: proposal.deadline_exclusive, action: Action::Stop { cause: h64(40) },
+    };
+    common_admission::apply_safety(&mut stopped, &ctx(13, daa, 12), &control).unwrap();
+    assert_eq!(current(&stopped.state), None);
+    assert_eq!(stopped.state.common_admission_decision(ballot.block), Some(yes));
+    assert_eq!(current(&b.state), expected);
+}
+
+#[test]
+fn first_exec_restores_the_first_market_rank_across_conflict_reapproval_and_stop() {
+    use super::super::qf1_terminal_court::{TABLE, fold_terminal_court, key};
+    use crate::palw_tb1::mad2_admission::{control::{Action, Control}, registration::RegistrationOpening};
+    let (parent, params, extras) = first_exec_admission_fixture();
+    let model = h64(2);
+    let artifact_root = parent.class(&model).unwrap().artifact_root;
+    let opening = ctx(10, EXEC_FENCE_DAA, 10);
+    let ballot = ctx(11, EXEC_FENCE_DAA + 1, 11);
+    let mut proposal = AdmissionProposal { model, artifact_root, deadline_exclusive: EXEC_FENCE_DAA + 10, ..admission_proposal() };
+    proposal.readout.final_norm = u16::MAX;
+    proposal.readout.scales.fill(Hash64::default());
+    let mut b = TransitionBuilder::new(&parent, &params, false, false, false, false, &extras);
+    let update = Qf1TerminalUpdate::CommonOpening(Box::new(proposal), RegistrationOpening::RegisteredHex64);
+    fold_terminal_court(&mut b, None, &opening, update).unwrap();
+    let rank = |s: &PalwChainStateV2| s.first_exec_opening_ranks().unwrap().get(&model).copied();
+    assert_eq!(rank(&b.state), None);
+    let yes = AdmissionDecision { anchor: opening.block, proposal, yes: true, marker: [31; 64] };
+    common_admission::record_decision(&mut b, &ballot, &yes).unwrap();
+    assert_eq!(rank(&b.state), Some(7));
+    let original = b.state.bond_budget().unwrap().models.clone();
+    let no = AdmissionDecision { yes: false, marker: [32; 64], ..yes };
+    common_admission::record_conflict(&mut b, &ctx(12, EXEC_FENCE_DAA + 2, 12), &no).unwrap();
+    assert!(!b.state.model_mining_authorized_at_cut(model, EXEC_FENCE_DAA + 2, extras.current_protocol_cut));
+    assert_eq!(rank(&b.state), Some(7));
+    let next = ctx(13, EXEC_FENCE_DAA + 3, 13);
+    let retry = AdmissionProposal { proposal_id: h64(77), generation: 2, ..proposal };
+    common_admission::record_opening(&mut b, &next, &retry).unwrap();
+    let reapproval = AdmissionDecision { anchor: next.block, proposal: retry, yes: true, marker: [33; 64] };
+    let accepted = ctx(14, EXEC_FENCE_DAA + 4, 14);
+    common_admission::record_decision(&mut b, &accepted, &reapproval).unwrap();
+    assert_eq!(rank(&b.state), Some(7));
+    let control = Control {
+        model, artifact: artifact_root, policy: proposal.policy, version: 1, parent: accepted.block, predecessor: None,
+        sequence: 1, deadline: proposal.deadline_exclusive, action: Action::Stop { cause: h64(40) },
+    };
+    let stopped = ctx(15, EXEC_FENCE_DAA + 5, 15);
+    common_admission::apply_safety(&mut b, &stopped, &control).unwrap();
+    assert_eq!(rank(&b.state), Some(7));
+    assert_eq!(b.state.bond_budget().unwrap().models, original);
+    // The legacy fixture permits a scoped release, unlike autonomous governance.
+    let resumed = ctx(16, EXEC_FENCE_DAA + 6, 16);
+    let release = Control {
+        action: Action::Release { stop: stopped.block }, sequence: 2, parent: stopped.block,
+        predecessor: Some(stopped.block), ..control
+    };
+    common_admission::apply_safety(&mut b, &resumed, &release).unwrap();
+    assert!(b.state.model_mining_authorized_at_cut(model, resumed.daa_score, extras.current_protocol_cut));
+    assert_eq!(rank(&b.state), Some(7));
+    assert_eq!(b.state.bond_budget().unwrap().models, original);
+
+    assert_eq!(b.state.first_exec_selected_opening(model), Some((0, opening.block, ballot.block, ballot.block)));
+    // A current YES or market row alone cannot replace the opening evidence.
+    for id in [
+        key(b'l', &proposal.proposal_id.as_bytes()),
+        key(b'k', &ballot.block.as_bytes()),
+        key(b'n', &model.as_bytes()),
+        [common_admission::OPENING_PREFIX, model.as_byte_slice()].concat(),
+    ] {
+        let mut lost = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
+        lost.write_kernel_row(TABLE, id, None).unwrap();
+        assert_eq!(rank(&lost.state), None);
+        assert_eq!(lost.state.first_exec_selected_opening(model), None);
+    }
+    let mut genesis = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
+    genesis.write_kernel_row_encoded_v1(TABLE, &key(b'z', &model.as_bytes()), Some(&artifact_root)).unwrap();
+    assert_eq!(rank(&genesis.state), None);
+    drop(genesis);
+    let active = [moe3_migration::ACTIVE, model.as_byte_slice()].concat();
+    b.write_kernel_row_encoded_v1(TABLE, &active, Some(&accepted.block)).unwrap();
+    assert_eq!(rank(&b.state), None);
 }
 
 #[test]
@@ -778,7 +998,23 @@ fn first_exec_selected_ledger_funds_and_reverses_mad2_yes_no_and_expiry() {
     assert_eq!(assigned["models"][0]["fundedSompi"], 5);
     assert_eq!(assigned["models"][0]["status"], "waitingForJointReady");
     assert_eq!(assigned["models"][0]["budgetReady"], false);
-    assert_eq!(pool(&fold(&yes, ctx(12, end, 6), None)), assigned);
+    let measurement = &assigned["models"][0]["measurement"];
+    assert_eq!(measurement["A"]["block"], last(7).block.to_string());
+    assert_eq!(measurement["A"]["proposalBlock"], opening.block.to_string());
+    assert_eq!(measurement["A"]["marketPosition"], 0);
+    assert_eq!(measurement["A"]["blueScore"], 5);
+    assert!(measurement["P"].is_null() && measurement["J"].is_null());
+    // A new block at the same DAA is not the YES. Without its header
+    // retain the opening identity but do not borrow the new tip's clock.
+    let later = fold(&yes, ctx(12, end - 1, 6), None);
+    let pruned = pool(&later);
+    assert_eq!(pruned["models"][0]["measurement"]["A"]["block"], last(7).block.to_string());
+    assert!(pruned["models"][0]["measurement"]["A"]["blueScore"].is_null());
+    let recovered = crate::palw_user_status_v1::palw_model_allocation_with_history_v1(
+        &later, &params, None, end - 1, None, |id| (id == last(7).block).then_some((end - 1, 5)), |_, _, _| None,
+    ).unwrap();
+    assert_eq!(recovered["firstExecPool"], assigned);
+    assert_eq!(pool(&fold(&later, ctx(17, end, 7), None)), pruned);
 
     // A YES for a new registration has no listing to consume the plan.
     // It survives the decision block but cannot reset the original deadline.
@@ -794,4 +1030,116 @@ fn first_exec_selected_ledger_funds_and_reverses_mad2_yes_no_and_expiry() {
     assert_eq!(pool(&approved)["planned"][0]["fundedSompi"], 5);
     let expired = fold(&approved, ctx(15, end, 5), None);
     assert_eq!(pool(&expired), pool(&no));
+}
+
+#[test]
+fn autonomous_restore_requires_each_stop_id_and_its_original_owner() {
+    use crate::palw_state_v2::qf1_terminal_court::{TABLE, key};
+    use crate::palw_tb1::mad2_admission::control::{Action, Control};
+
+    let (mut parent, p, classes) = chain_with_classes(2, 1_000_000);
+    install_admission_route(&mut parent);
+    let model = classes[1];
+    let artifact = parent.class(&model).unwrap().artifact_root;
+    let extras = PalwTransitionExtrasV1 { current_protocol_cut: Some(10), ..Default::default() };
+    let mut b = TransitionBuilder::new(&parent, &p, false, false, false, false, &extras);
+    let first = ctx(11, 11, 11);
+    let second = ctx(12, 12, 12);
+    let stop = Control {
+        model, artifact, policy: h64(28), version: 1, parent: h64(10), predecessor: None,
+        sequence: 1, deadline: 20, action: Action::Stop { cause: h64(40) },
+    };
+    common_admission::apply_safety(&mut b, &first, &stop).unwrap();
+    common_admission::apply_safety(&mut b, &second, &Control {
+        parent: first.block, sequence: 2, predecessor: Some(first.block), ..stop
+    }).unwrap();
+    let root = b.state.state_root();
+    assert!(b.state.check_genesis_market_history(&[], true).is_ok());
+    assert!(b.state.check_genesis_market_history(&[], false).is_err());
+    assert_eq!(b.state.model_safety_predecessor(model), Some((Some(second.block), 3)));
+    let head = key(b's', &model.as_bytes());
+    let prior = key(b't', &first.block.as_bytes());
+    for (k, row) in [
+        (prior.clone(), None),
+        (prior.clone(), Some(borsh::to_vec(&(model, false)).unwrap())),
+        (prior, Some(borsh::to_vec(&(classes[0], true)).unwrap())),
+        (head.clone(), None),
+        (head.clone(), Some(borsh::to_vec(&(second.block, 2u64, 0u64)).unwrap())),
+        (head, Some(borsh::to_vec(&(h64(90), 2u64, 2u64)).unwrap())),
+    ] {
+        let mut altered = TransitionBuilder::new(&b.state, &p, false, false, false, false, &extras);
+        altered.write_kernel_row(TABLE, k, row).unwrap();
+        assert!(altered.state.check_genesis_market_history(&[], true).is_err());
+    }
+    assert_eq!(b.state.state_root(), root);
+    assert!(b.state.common_model_stopped(model));
+    assert!(!parent.common_model_stopped(model));
+}
+
+#[test]
+fn malformed_safety_head_never_restarts_the_stop_sequence_or_enables_mining() {
+    use crate::palw_state_v2::qf1_terminal_court::{TABLE, key};
+
+    let (mut parent, p, classes) = chain_with_classes(1, 1_000_000);
+    install_admission_route(&mut parent);
+    let model = classes[0];
+    let artifact = parent.class(&model).unwrap().artifact_root;
+    let extras = PalwTransitionExtrasV1::default();
+    for row in [
+        vec![0],
+        borsh::to_vec(&(h64(10), 0u64, 0u64)).unwrap(),
+        borsh::to_vec(&(h64(10), 1u64, 0u64)).unwrap(),
+        borsh::to_vec(&(h64(10), 1u64, 2u64)).unwrap(),
+    ] {
+        let mut b = TransitionBuilder::new(&parent, &p, false, false, false, false, &extras);
+        b.write_kernel_row_encoded_v1(TABLE, &key(b'z', &model.as_bytes()), Some(&artifact)).unwrap();
+        assert!(b.state.model_mining_authorized_at_cut(model, 12, Some(10)));
+        b.write_kernel_row(TABLE, key(b's', &model.as_bytes()), Some(row)).unwrap();
+        assert_eq!(b.state.model_safety_predecessor(model), None);
+        assert!(!b.state.model_mining_authorized_at_cut(model, 12, Some(10)));
+    }
+}
+
+#[test]
+fn autonomous_restore_binds_live_registration_to_selected_yes_and_conflict() {
+    use crate::palw_state_v2::common_admission::{FIRST_DECISION, LIVE_HEAD};
+    use crate::palw_state_v2::qf1_terminal_court::{TABLE, key};
+
+    let (mut parent, p, classes) = chain_with_classes(1, 1_000_000);
+    install_admission_route(&mut parent);
+    let model = classes[0];
+    let proposal = AdmissionProposal { model, artifact_root: parent.class(&model).unwrap().artifact_root, ..admission_proposal() };
+    let opening = ctx(10, 10, 10);
+    let first = ctx(11, 11, 11);
+    let extras = PalwTransitionExtrasV1 { current_protocol_cut: Some(10), ..Default::default() };
+    let mut b = TransitionBuilder::new(&parent, &p, false, false, false, false, &extras);
+    let yes = AdmissionDecision { anchor: opening.block, proposal, yes: true, marker: [31; 64] };
+    common_admission::record_opening(&mut b, &opening, &proposal).unwrap();
+    common_admission::record_decision(&mut b, &first, &yes).unwrap();
+    common_admission::link_live_approval(&mut b, model, first.block).unwrap();
+    b.write_kernel_row_encoded_v1(TABLE, &key(b'v', &model.as_bytes()), Some(&first.block)).unwrap();
+    let live = [LIVE_HEAD, model.as_byte_slice()].concat();
+    assert!(b.state.check_genesis_market_history(&[], true).is_ok());
+    for k in [
+        live.clone(),
+        key(b'v', &model.as_bytes()),
+        [FIRST_DECISION, opening.block.as_byte_slice()].concat(),
+        key(b'l', &proposal.proposal_id.as_bytes()),
+        key(b'k', &first.block.as_bytes()),
+    ] {
+        let mut altered = TransitionBuilder::new(&b.state, &p, false, false, false, false, &extras);
+        altered.write_kernel_row(TABLE, k, None).unwrap();
+        assert!(altered.state.check_genesis_market_history(&[], true).is_err());
+    }
+    let mut altered = TransitionBuilder::new(&b.state, &p, false, false, false, false, &extras);
+    altered.write_kernel_row(TABLE, live.clone(), Some(vec![2])).unwrap();
+    assert_eq!(altered.state.effective_common_admission(model), None);
+    assert!(altered.state.check_genesis_market_history(&[], true).is_err());
+    drop(altered);
+    let no = AdmissionDecision { yes: false, marker: [32; 64], ..yes };
+    common_admission::record_conflict(&mut b, &ctx(12, 12, 12), &no).unwrap();
+    assert!(b.state.check_genesis_market_history(&[], true).is_ok());
+    assert!(!b.state.model_mining_authorized_at_cut(model, 13, Some(10)));
+    b.write_kernel_row_encoded_v1(TABLE, &live, Some(&Some(first.block))).unwrap();
+    assert!(b.state.check_genesis_market_history(&[], true).is_err());
 }

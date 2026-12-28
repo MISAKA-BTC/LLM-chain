@@ -81,6 +81,7 @@ impl MaturityReceipt {
         let mut claims=BTreeSet::new();
         let mut blocks=BTreeSet::new();
         if self.anchors.iter().any(|row| row.ordinal==0 || row.claim==claim || row.blue<=locked.award_blue
+            || [Hash64::default(),self.award,self.matured_at].contains(&row.block) || row.daa<locked.award_daa
             || row.daa>self.matured_daa || !claims.insert(row.claim) || !blocks.insert(row.block)) {
             return Err("maturity receipt repeats or misorders selected anchors");
         }
@@ -258,7 +259,7 @@ impl PalwChainStateV2 {
         let route=self.kernel_route.as_ref().ok_or(bad("missing restored maturity state"))?;
         self.check_worker_forfeiture_headers(claim,&mut header_daa)?;
         let Some(raw)=route.aux.get(&(TABLE,row(b'L',claim.as_byte_slice()))) else{return Ok(())};
-        let locked:LockedAward=borsh::from_slice(raw).map_err(|_|bad("malformed restored maturity custody"))?;
+        let locked=LockedAward::decode_bounded(raw,MAX_DEFERRED_AWARD_CUSTODY_BYTES).map_err(bad)?;
         let award=self.moe3_award_receipt(claim).ok_or(bad("missing restored maturity award"))?;
         let funding=self.moe3_issued_funding(claim).ok_or(bad("missing restored maturity funding"))?;
         let opening=custody_opening(route,claim,&locked,&award,&funding).map_err(bad)?;
@@ -266,6 +267,13 @@ impl PalwChainStateV2 {
         if header_daa(maturity.matured_at)?.is_some_and(|daa|daa!=maturity.matured_daa)
             || header_daa(maturity.award)?.is_some_and(|daa|daa!=locked.award_daa) {
             return Err(bad("maturity clocks differ from retained headers"));
+        }
+        if maturity.version == 1 {
+            let origin = self.qf1_g14_final_position(claim).map_err(bad)?;
+            if origin.subject != locked.subject || origin.blue > locked.award_blue || origin.daa > locked.award_daa
+                || maturity.anchors.iter().any(|row| row.ordinal <= origin.ordinal) {
+                return Err(bad("maturity origin does not precede its selected confirmations"));
+            }
         }
         for row in &maturity.anchors {
             if !self.qf1_same_v5_anchor(row).map_err(bad)? || header_daa(row.block)?.is_some_and(|daa|daa!=row.daa) {
@@ -292,11 +300,15 @@ impl PalwChainStateV2 {
         let route=self.kernel_route.as_ref().ok_or(bad("missing maturity UTXO state"))?;
         if self.check_worker_forfeiture_utxo(claim,genesis,&mut utxo)?{return Ok(())}
         let Some(raw)=route.aux.get(&(TABLE,row(b'L',claim.as_byte_slice()))) else{return Ok(())};
-        let locked:LockedAward=borsh::from_slice(raw).map_err(|_|bad("malformed maturity UTXO custody"))?;
+        let locked=LockedAward::decode_bounded(raw,MAX_DEFERRED_AWARD_CUSTODY_BYTES).map_err(bad)?;
         let award=self.moe3_award_receipt(claim).ok_or(bad("missing maturity UTXO award"))?;
         let funding=self.moe3_issued_funding(claim).ok_or(bad("missing maturity UTXO funding"))?;
         let opening=custody_opening(route,claim,&locked,&award,&funding).map_err(bad)?;
-        let Some(maturity)=opening.maturity else{return Ok(())};
+        locked.check_service_plan(self,claim,&award,&funding).map_err(bad)?;
+        super::restored_funding::reject_stale_changes(claim,&award,&funding,&locked,opening.current,&mut utxo)?;
+        let Some(maturity)=opening.maturity else {
+            return self.check_locked_source(genesis,claim,&locked,&award,&funding,&mut utxo);
+        };
         let reference=maturity.reference(claim,&funding,&award);
         if let Some((outpoint,amount))=opening.current {
             let entry=utxo(outpoint).ok_or(bad("missing retained maturity UTXO"))?;
@@ -396,6 +408,159 @@ pub(super) mod restore_tests {
             funding_utxo_daa:12,source_daa:11,expiry_source:expiry,close:h(7),slot:2,frontier_blue:20,frontier:receipt.block,
             anchors:vec![EconomicAnchorRow{ordinal:1,claim:h(22),subject:h(23),block:h(24),daa:14,blue:21}]};
         (route,claim,locked,receipt,funding,maturity)
+    }
+
+    fn selected_status_fixture() -> (PalwChainStateV2, Hash64) {
+        use crate::palw_state_v2::{PalwBlockContextV2, qf1_terminal_court::post_final_tests::selected_anchor_fixture};
+        let h = Hash64::from_u64_word;
+        let (mut state, _) = selected_anchor_fixture();
+        // At offset 85 the original locked subject is 101, the first
+        // selected Final in the shared fixture. Its own ordinal cannot count.
+        let (mut route, claim, mut locked, mut award, funding, _) = fixture_at(true, h(11), 85);
+        locked.award_blue = 21;
+        award.block = h(401);
+        route.aux.insert((TABLE, row(b'L', claim.as_byte_slice())), borsh::to_vec(&locked).unwrap());
+        route.aux.insert((TABLE, row(b'r', claim.as_byte_slice())), borsh::to_vec(&award).unwrap());
+        for key in [
+            row(b's', award.source.as_byte_slice()), funding_owner_key(funding.outpoint),
+            row(b'w', award.work.as_byte_slice()), row(b'a', &funding.attempt),
+        ] {
+            route.aux.insert((TABLE, key), borsh::to_vec(&claim).unwrap());
+        }
+        for (k, v) in route.aux.iter() {
+            state.kernel_route.as_mut().unwrap().aux.insert(k.clone(), v.clone());
+        }
+        state.safe_frontier = award.block;
+        state.safe_frontier_blue_score = locked.award_blue;
+        state.set_last_point_for_tests(Some(PalwBlockContextV2 { block:h(500), daa_score:14, blue_score:30, subsidy:0 }));
+        (state, claim)
+    }
+
+    #[test]
+    fn deferred_quantity_requires_selected_owners_after_restore() {
+        let (mut state, claim) = selected_status_fixture();
+        let parent = state.last_point().unwrap().block;
+        let first = state.moe3_confirmation_context(claim, parent).unwrap().unwrap();
+        let award = state.moe3_award_receipt(claim).unwrap();
+        let funding = state.moe3_issued_funding(claim).unwrap();
+        for key in [
+            row(b's', award.source.as_byte_slice()), funding_owner_key(funding.outpoint),
+            row(b'w', award.work.as_byte_slice()), row(b'a', &funding.attempt),
+        ] {
+            let k = (TABLE, key);
+            let original = state.kernel_route.as_mut().unwrap().aux.remove(&k).unwrap();
+            assert!(state.moe3_confirmation_context(claim, parent).is_err());
+            let wrong = borsh::to_vec(&Hash64::from_u64_word(777)).unwrap();
+            state.kernel_route.as_mut().unwrap().aux.insert(k.clone(), wrong);
+            assert!(state.moe3_deferred_award_status_with_history(claim, |_, _| true).is_err());
+            state.kernel_route.as_mut().unwrap().aux.insert(k, original);
+            assert_eq!(state.moe3_confirmation_context(claim, parent).unwrap(), Some(first));
+            let restored = state.moe3_deferred_award_status_with_history(claim, |_, _| true).unwrap().unwrap();
+            assert_eq!(restored["confirmationQuantity"]["certifiedDepth"], 1);
+        }
+    }
+
+    #[test]
+    fn gc2_confirmation_owner_never_falls_back_to_a_legacy_label() {
+        use crate::palw_state_v2::gc2_original_receipt::CONSUMED_ATTEMPT;
+        let (mut state, claim, _, award, funding, _, _) =
+            worker_forfeiture::tests::restorable_gc2_maturity_version(true);
+        let source = state.gc2_original_source(claim).unwrap().unwrap();
+        let k = (TABLE, [CONSUMED_ATTEMPT, source.subject.attempt.as_byte_slice()].concat());
+        let alias = (TABLE, row(b'a', &funding.attempt));
+        let original = state.kernel_route.as_mut().unwrap().aux.remove(&k).unwrap();
+        state.kernel_route.as_mut().unwrap().aux.insert(alias.clone(), borsh::to_vec(&claim).unwrap());
+        assert!(!state.confirmation_owners_match(claim, &award, &funding).unwrap());
+        let foreign = borsh::to_vec(&(Hash64::from_u64_word(777), award.work)).unwrap();
+        state.kernel_route.as_mut().unwrap().aux.insert(k.clone(), foreign);
+        assert!(!state.confirmation_owners_match(claim, &award, &funding).unwrap());
+        state.kernel_route.as_mut().unwrap().aux.remove(&alias);
+        state.kernel_route.as_mut().unwrap().aux.insert(k, original);
+        assert!(state.confirmation_owners_match(claim, &award, &funding).unwrap());
+    }
+
+    #[test]
+    fn missing_or_malformed_award_cannot_reopen_unissued_demand() {
+        let (mut state, claim) = selected_status_fixture();
+        let parent = state.last_point().unwrap().block;
+        let k = (TABLE, row(b'r', claim.as_byte_slice()));
+        let award = state.kernel_route.as_mut().unwrap().aux.remove(&k).unwrap();
+        for bad in [None, Some(vec![0])] {
+            if let Some(raw) = bad {
+                state.kernel_route.as_mut().unwrap().aux.insert(k.clone(), raw);
+            }
+            assert_eq!(state.moe3_confirmation_context(claim, parent).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        }
+        state.kernel_route.as_mut().unwrap().aux.insert(k, award);
+        assert!(state.moe3_confirmation_context(claim, parent).unwrap().is_some());
+    }
+
+    #[test]
+    fn confirmation_context_rejects_equal_daa_sibling_and_restores_original_limits_once() {
+        use crate::palw_state_v2::{PalwBlockContextV2, qf1_terminal_court::key};
+        let h = Hash64::from_u64_word;
+        let (mut state, claim) = selected_status_fixture();
+        let selected = *state.last_point().unwrap();
+        let first = state.moe3_confirmation_context(claim, selected.block).unwrap().unwrap();
+        assert_eq!(first.claim, claim);
+        assert_eq!(first.original_deadline_daa, 13);
+        assert_eq!(first.last_award_daa, Some(30));
+        assert_eq!(first.quote_deadline_daa, 200);
+        assert_eq!(first.gc2, None);
+        let sibling = PalwBlockContextV2 { block: h(503), ..selected };
+        state.set_last_point_for_tests(Some(sibling));
+        assert_eq!(state.moe3_confirmation_context(claim, selected.block).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        let hold = (TABLE, key(b'O', &claim.as_bytes()));
+        state.kernel_route.as_mut().unwrap().aux.insert(hold.clone(), borsh::to_vec(&(1u32, false)).unwrap());
+        assert!(state.moe3_confirmation_context(claim, sibling.block).unwrap().is_none());
+        let held = state.moe3_deferred_award_status_with_history(claim, |_, _| true).unwrap().unwrap();
+        assert!(held["confirmationQuantity"].is_null() && held["confirmationContext"].is_null());
+        // An adverse verdict keeps the debt inactive after the pending
+        // counter returns to zero. Only undo restores the previous branch.
+        state.kernel_route.as_mut().unwrap().aux.insert(hold.clone(), borsh::to_vec(&(0u32, true)).unwrap());
+        assert!(state.moe3_confirmation_context(claim, sibling.block).unwrap().is_none());
+        state.kernel_route.as_mut().unwrap().aux.remove(&hold);
+        state.set_last_point_for_tests(Some(selected));
+        let root = state.state_root();
+        for _ in 0..2 {
+            assert_eq!(state.moe3_confirmation_context(claim, selected.block).unwrap(), Some(first));
+            let restored = state.moe3_deferred_award_status_with_history(claim, |_, _| true).unwrap().unwrap();
+            assert_eq!(restored["confirmationContext"], serde_json::to_value(first).unwrap());
+            assert_eq!(restored["confirmationQuantity"]["certifiedDepth"], 1);
+            assert_eq!(state.state_root(), root);
+        }
+    }
+
+    #[test]
+    fn deferred_status_distinguishes_missing_history_from_zero_and_ready() {
+        let (state, claim) = selected_status_fixture();
+        let missing = state.moe3_deferred_award_status(claim).unwrap().unwrap();
+        assert_eq!(missing["economicPendingReason"], "selected-ancestry-unavailable");
+        assert!(missing["eligibleLaterAnchorsUpToRequired"].is_null());
+        assert!(missing["confirmationQuantity"].is_null());
+        let other = state.moe3_deferred_award_status_with_history(claim, |_, _| false).unwrap().unwrap();
+        assert_eq!(other["eligibleLaterAnchorsUpToRequired"], 0);
+        assert_eq!(other["confirmationQuantity"]["missingDepth"], 1);
+        assert_eq!(other["economicConditionsMet"], false);
+        let ok = state.moe3_deferred_award_status_with_history(claim, |_, _| true).unwrap().unwrap();
+        assert_eq!(ok["g14FinalPosition"]["ordinal"], "1");
+        assert_eq!(ok["eligibleLaterAnchorsUpToRequired"], 1);
+        assert_eq!(ok["confirmationQuantity"]["certifiedDepth"], 1);
+        assert_eq!(ok["confirmationQuantity"]["missingDepth"], 0);
+        assert!(ok["confirmationQuantity"]["work"].is_null());
+        assert_eq!(ok["economicConditionsMet"], true);
+        assert_eq!(ok["maturityCommitted"], false);
+        assert_eq!(ok["spendable"], false);
+    }
+
+    #[test]
+    fn restored_g14_maturity_rejects_award_and_release_as_confirmers() {
+        let (_, claim, locked, award, funding, mut receipt) = fixture(true);
+        receipt.check(claim, &locked, &award, &funding, 1).unwrap();
+        for block in [award.block, receipt.matured_at, Hash64::default()] {
+            receipt.anchors[0].block = block;
+            assert!(receipt.check(claim, &locked, &award, &funding, 1).is_err());
+        }
     }
 
     fn mature_service(route:&mut PalwKernelRouteStateV1,claim:Hash64,maturity:&MaturityReceipt)->(TransactionOutpoint,u64){

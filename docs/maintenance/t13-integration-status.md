@@ -1,4 +1,74 @@
-# T13　3担当の統合状況と残件
+# T13　統合状況と残件
+
+<a id="progress-82"></a>
+## 2026-12-28　統合82の静的確認
+
+LLMarket `6aed094fa1`、Studio `401dd0d`。[統合内容](t13-rfc-implementation.md#integration-82)と[実証の引継ぎ](../devnet/t13-market-rewards.md#market-82)。
+
+| 集計した台帳 | 対象 | 実装確認 | 実装残 | 接続待ち | 仕様決定待ち |
+|---|---:|---:|---:|---:|---:|
+| ① [TB1](t13-tb1-closure-matrix.md)・[EXEC](t13-exec-closure-matrix.md)・[決済](t13-settlement-closure-matrix.md)・[市場](t13-market-closure-matrix.md)の分解済み要件 | 81 | 47 | 1 | 31 | 2 |
+| ② [口座](t13-recovery-closure-0001.md)・[Court](t13-recovery-closure-0009.md)・[資料](t13-recovery-closure-0010.md)・[担保](t13-recovery-closure-0012.md)・[保存](t13-recovery-closure-0018.md) | 686 | 591 | 2 | 70 | 23 |
+| ③ [clients70の操作別受入表](t13-client-execution-contracts.md)のみ | 12 | 8 | 1 | 3 | 0 |
+| ④ [契約・発効の主担当10 RFC](t13-contract-closure-matrix.md) | 416 | 414 | 0 | 2 | 0 |
+| 台帳行の合計 | 1195 | 1060 | 4 | 106 | 25 |
+
+**確認済みの行は88.7%**。①〜③は上記各表の要件IDで始まる行の判定欄を集計し、対象外を除いた。④は主担当集計の10行を使用し、全20 RFCの横断表は除いた。統合82で①の選択辺・期限後復旧の2行を更新した。④の旧署名入口2行は追加変更を含めた配布範囲の再照合を待つ。
+
+各表の粒度、対象版、重複し得る接続作業は異なる。①と③の全要件の分母は未確定。行数から全20 RFCの完成率、残工数や実動合格率は算出できない。未確認135行には他担当の実装済み箇所を統合後に照合する作業も含む。
+
+**2026-12-28　統合81**　LLMarket `a03ce404a4`、Studio `1033151`。[統合した範囲](t13-rfc-implementation.md#integration-81) ／ [②と④の次の担当](t13-rfc-closure.md#handoff-81) ／ [実証引継ぎ](../devnet/t13-market-rewards.md#market-81)。担当台帳の分母と確認版は異なる。全20 RFCの要件別完了率は未確定。
+
+**2026-12-28　統合80**　LLMarket `775ee2566a`、Studio `ee743ab`。[①の実装と③の統合](t13-rfc-implementation.md#integration-80) ／ [実証担当への追記](../devnet/t13-market-rewards.md#market-80)。最小検証の後続認証不足を通常の有限Job巡回へ接続した。最後のJobまでの独立資源計画と、②④による復元・発効条件との照合が残る。要件別の完了率は未確定。
+
+**2026-12-28　統合79**　LLMarket `fdaa680ee8`、Studio `0bf6aa8`。[変更と担当間の接続](t13-rfc-implementation.md#integration-79) ／ [実測の引継ぎ](../devnet/t13-market-rewards.md#market-79)。[TB1](t13-tb1-closure-matrix.md)・[EXEC](t13-exec-closure-matrix.md)・[受賞と決済](t13-settlement-closure-matrix.md)・[市場](t13-market-closure-matrix.md)の照合範囲を記録。要件別の分母は確定前。
+
+**2026-12-28　統合78**　LLMarket `48bcc796cf`、Studio `0bf6aa8`。[通常経路の変更](t13-rfc-implementation.md#integration-78)と[実測の引継ぎ](../devnet/t13-market-rewards.md#market-78)。
+
+[全20 RFCの最終分担と完了条件](t13-rfc-closure.md) ／ [② 資産・Court・供給・全体復元](t13-codex2-closure-goal.md) ／ [④ 実行・資格・認証・全体発効](t13-codex4-closure-goal.md)。②の[共有資料](t13-codex2-material-retention-goal.md)は新しいGoalに含める。
+
+## 統合78の静的評価
+
+従来の[4点法](#implementation-estimate)で3点以上のRFCは **18 / 20件（90%）**。これは主要な通常経路に接続したと評価した文書の割合。旧契約・失敗処理・復元の網羅まで含めた点数は **58 / 80点（72.5%）**。各文書の分量は異なる。採択済み要件ごとの実装率、残工数、実動合格率、公開可否は未確定。RFC-0013は提案の境界を扱い、MWA1の採用を意味しない。
+
+| 段階 | RFC | 件数 | 小計 |
+|---|---|---:|---:|
+| 4点　通常経路・旧契約・失敗処理・復元まで採択範囲を網羅確認 | なし | 0 | 0 |
+| 3点　主要な通常経路に接続 | 0002、0003、0004、0006、0007、0008、0009、0010、0011、0012、0013、0014、0015、0016、0017、0018、0019、0020 | 18 | 54 |
+| 2点　主要規則と状態処理を実装 | 0001、0005 | 2 | 4 |
+
+統合76の57点からRFC-0020を2点から3点に変更した。[通常起動](../../kaspad/src/daemon.rs)の `startup::configured` と `prepare` から[事前判定](../../kaspad/src/daemon/startup.rs)の `readiness::evaluate`・`require_requested`、[Factory](../../consensus/src/consensus/factory.rs)の `prepare_writable_for_startup` と `require_history` を確認した。公開実値の承認と配布は別判定。RFC-0001と0005の据置きは採択範囲の接続確認が残るため。未採択の公開復旧契約やREVIEW_HOLDの解除を実装完了の要件に加えない。
+
+RFC-0012は②の[一括予約と復元](t13-job-resources-handoff.md)を受け、2点から3点へ変更。[Job選択と再開](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/jobs.rs)の `supply_once` から[共有予約](../../kaspad/src/palw_tb1_holder/successor_exchange/funding/job_resources.rs)の `acquire`・`Attempt::commit`・`recheck`、起動時の `prepared`・`restore` への接続を確認。独立ホストでは共有台帳への加入または支出権限の分離が必要。旧契約別の回収、全中断点と物理資源の復元までの網羅確認は保留。
+
+- 0001　③の[Falcon原本・入金照合](t13-client-restart-credits.md)を統合。②の[通常Falcon認可と資産保全](t13-asset-recovery-handoff.md)を統合。EVM保留の再照合を接続。独立復旧の有償搬送は隔離限定。統合77で[同一Genesisの履歴照合](t13-recovery-history-handoff.md)を追加。公開用の独立復旧契約、後継Falcon登録、独立復旧原本の網内配布は未接続。T12からの資産・DB・IBD移行は対象外。
+- 0005　④の[QF1資格・非報酬評価・復元](t13-qf1-eligibility-handoff.md)を統合。統合71で再実行、資料待ちからの再開、手数料担当への引渡し、選択受理と裁定の照合を追加。統合72で選択済み登録からの常駐再実行、明示した別原資による末尾資料の要求を接続。統合73で適用契約の選出席から承認を搬送し、選択枝で受理を照合する経路を追加。当選者限定の公開契約は新規非報酬評価と承認を受け付けない。REVIEW_HOLDを維持。
+- 0011　④の[契約別認証と後発反証](t13-credit-finality-handoff.md)を `8445f398de` で統合。標準G14の有償Final位置の保存、GC2の元契約別の認証、反証後の失権と報酬解放前の再照合、履歴復元を通常経路で確認し3点へ。旧契約別の全中断点、履歴不足時の再開の網羅確認は保留。
+- 0020　統合77で[起動と発効履歴](t13-launch-readiness-handoff.md)を統合。有償Genesisと実際の発効値の承認・配布は保留。T12履歴の取込みは不要。未承認の公開設定を使わない。
+
+前回の担当指示　[② 同一Genesisの復旧履歴とIBD](t13-codex2-recovery-history-goal.md)／[④ 起動・発効・網設定の整合](t13-codex4-launch-readiness-goal.md)。①はTB1・EXEC・市場・EVM保留処理と統合、③はクライアントと外部RPCを担当する。
+
+毎秒EXECの実受理、自然受賞から決済・再投資・後続Jobまでの同一会期での継続は未実証。
+
+統合76で③の[複数支払人・PANEL・外部履行照会](t13-client-shared-writers.md)まで取り込み、取引プールの親変更時の再検査を単件・一括・孤児昇格に接続。外部業者による実際の履行、連続再編時の再告知と実受理、同時負荷時の遅延は未確認。
+
+## 12月28日　統合60時点の実装見積もりと統合68の追記
+
+前回と同じ[4段階](#implementation-estimate)で、20 RFCを均等に採点した今回の見積もりは **55 / 80点（約7割）**。前回49点から、主な通常経路の接続を確認した5件を2点から3点、配布設定の1件を1点から2点に変更。要件数に対する完了率や残り日数、実動合格率には換算できない。
+
+| 点数 | RFC | 根拠と残件 |
+|---|---|---|
+| 3点を維持 | 0002、0003、0004、0007、0008、0009、0010、0013、0017、0018 | 前回と同じ。最小GC2とPruned IBDの復元追補も統合。旧契約、全障害、復元を含む網羅判定は保留。 |
+| 3点へ | 0006、0014 | [統合53以後](t13-rfc-implementation.md)の交代・独立回、通常の停止照合、毎秒EXECの起動・再照会・提出。世代をまたぐ連続供給と負荷下の毎秒受理は未実測。 |
+| 3点へ | 0015、0016、0019 | 05a697f054 で[採掘と報酬循環](t13-mining-cycle-handoff.md)を統合。約定、返金、POSITIONの受理順とCLI・RPC照合へ接続。外部提供者、全クライアントの復旧、同一会期での自然受賞後の継続が残る。 |
+| 2点を維持 | 0001、0005、0011、0012 | 一般旧資産の移行と独立復旧、QF1の公開資格、契約別の認証、共有資源の同時予約と中断復旧を継続。 |
+| 2点へ | 0020 | 7c70b66379 で[Mainnet起動と発効履歴](t13-mainnet-startup-handoff.md)を統合。承認済みの有償Genesis・発効値・実履歴が揃わず、現行配布設定では有償起動を拒否。 |
+
+統合68で②の[並列Jobの資源予約](t13-job-resources-handoff.md)、③の[同一ブロック内の取消と返金](t13-client-trade-payments.md)まで取り込んだ。④の[モデル認可・初回配賦](t13-model-first-exec-handoff.md)の発効条件を単独見積と複数予約で共通化。予約の排他は同じ予約ホームまたは加入済みの共有領域で働く。ホスト間の排他と障害時の復元は未実測。
+
+①はTB1・EXEC・市場と全体統合、③はクライアント・外部RPC、④は[QF1の資格、非報酬評価と復元](t13-codex4-resume.md)。契約ごとの認証、一般旧資産と独立復旧、認証済みの外部提供者、Mainnet配布実値の照合が残る。公開値の確定と発効は別途承認を要する。
+
+## 以下は12月27日の記録
 
 2026-12-27 JST。対象は本体・最小GC2復元・クライアントの3担当。実装入口、静的確認、実行結果、公開可否を区別する。**ソースを統合済み。Mainnet公開判定は保留。** [原則](../PRINCIPLES.md)、[20 RFC](../rfc/README.md)、[20 ADR](../adr/README.md)を適用し、[実装入口の一覧](t13-rfc-implementation.md)と併読する。
 

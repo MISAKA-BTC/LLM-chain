@@ -5498,6 +5498,7 @@ dependencies = [
  "log",
  "misaka-cli",
  "misaka-endpoints",
+ "misaka-input-reservations",
  "misaka-palw",
  "misaka-palw-base0",
  "misaka-palw-kernel",

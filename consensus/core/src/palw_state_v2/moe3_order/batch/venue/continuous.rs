@@ -53,19 +53,13 @@ fn store(b: &mut TransitionBuilder<'_>, key: Hash64, mut row: Pending, item: Res
     b.write_kernel_row_encoded_v1(TABLE, &index(HISTORY, key), Some(&h))
 }
 pub(super) fn load(r: &Route, p: Profile, model: Hash64, last: u64, who: Creator) -> ResultV<Clob> {
-    let mut orders = vec![];
-    for (i, (k, v)) in entries(r, OPEN).enumerate() {
-        if i >= p.max_orders as usize {
+    let mut orders = Vec::new();
+    for entry in expiry::market_orders(r, p, model)? {
+        let (key, row) = entry?;
+        if creator(row) != who {
             return Err(bad());
         }
-        let row = decode(v)?;
-        if row.0.0 == model {
-            if creator(row) != who {
-                return Err(bad());
-            }
-            let key = id(k)?;
-            orders.push((key, resting(r, key, row)?));
-        }
+        orders.push((key, resting(r, key, row)?));
     }
     Clob::restore(p.rules(), who, last, orders).map_err(|_| bad())
 }
@@ -86,12 +80,23 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn preview(
     let r = db(state)?;
     let model = prepared.row.0.0;
     let (_, last) = read::<State>(r, RUN, model)?.ok_or_else(bad)?;
-    let book = load(r, p, model, last, prepared.creator)?;
+    // Listing orders remain reserved until clearing even if ineligible.
+    let elapsed = state.batch_elapsed_ms()?.ok_or_else(bad)?;
+    let retired_elsewhere = expiry::retiring_elsewhere(r, p, model, elapsed, daa)?;
+    let mut book = load(r, p, model, last, prepared.creator)?;
+    // RFC-0016 §11.8(2): the signed parent can still contain a maker
+    // whose DAA deadline is behind the proposed acceptance. The selected
+    // fold releases it before matching. Project that same ordering on this
+    // private book, without crediting a balance or enqueuing a refund.
+    let before = book.orders().len().checked_add(retired_elsewhere).ok_or_else(bad)?;
+    drop(book.expire(now, daa));
     let cap = p.listing.ok_or_else(bad)?.max_matches;
     let Ok(after) = book.projected_len(p.rules(), prepared.creator, cap, limit(prepared.row), prepared.row.2.0, now, daa) else {
         return Ok(false);
     };
-    fits(state, p, book.orders().len(), after)
+    // The selected parent still counts expired orders. Subtract the
+    // original market and the known releases elsewhere exactly once.
+    fits(state, p, before, after)
 }
 
 pub(super) fn trade_root(fills: &[TradeRow]) -> ResultV<Hash64> {
@@ -151,19 +156,20 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn execute(
     }
     let before = book.orders().len();
     let taker = limit(row);
-    let Ok(out) =
-        book.submit(p.rules(), who, p.listing.ok_or_else(bad)?.max_matches, key, taker, order.deadline, now, ctx.daa_score, |_| true)
+    let Ok(staged) =
+        book.stage(p.rules(), who, p.listing.ok_or_else(bad)?.max_matches, key, taker, order.deadline, now, ctx.daa_score, |_| true)
     else {
         return Ok(false);
     };
-    if !fits(&b.state, p, before, book.orders().len())? {
-        // accept_cached discards the staged book on any rejection.
+    if !fits(&b.state, p, before, staged.projected_len())? {
         return Ok(false);
     }
+    let out = staged.execution();
+    let priority = staged.priority();
     let mut cash = BTreeMap::<Hash64, u64>::new();
     let mut atoms = BTreeMap::<Hash64, u128>::new();
     let mut h: History =
-        ((model, payer, row.0.3, taker.tick), (taker.lots, 0, 0, out.released.sompi, out.released.atoms), (0, 0, book.last(), 0));
+        ((model, payer, row.0.3, taker.tick), (taker.lots, 0, 0, out.released.sompi, out.released.atoms), (0, 0, priority, 0));
     let mut changes = vec![];
     let (mut burn, mut leg) = (0u64, 0u64);
     for fill in &out.fills {
@@ -231,7 +237,7 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn execute(
         b.write_kernel_row_encoded_v1(TABLE, &index(HISTORY, key), Some(&h))?;
     }
     for (owner, value) in cash {
-        b.write_model_fee(ctx, &model, &owner, b"moe3-clob-sell", Some(owner), value)?;
+        SellerLeg::Continuous { block: ctx.block, taker: key }.queue(b, ctx, model, owner, value)?;
     }
     for (owner, value) in atoms {
         credit(b, model, owner, value)?;
@@ -245,7 +251,7 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn execute(
         for (n, fill) in out.fills.iter().enumerate() {
             for (a, z) in [(key, fill.maker), (fill.maker, key)] {
                 let k = [TRADE, a.as_byte_slice(), z.as_byte_slice()].concat();
-                b.write_kernel_row_encoded_v1(TABLE, &k, Some(&(ctx.block, key, book.last(), n as u32, *fill)))?;
+                b.write_kernel_row_encoded_v1(TABLE, &k, Some(&(ctx.block, key, priority, n as u32, *fill)))?;
             }
         }
         // One burn leg for the entire taker. Individual prices remain in TRADE.
@@ -259,7 +265,10 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn execute(
             mdc::enqueue(b, t, ctx.daa_score, digest, burn)?;
         }
     }
-    b.write_kernel_row_encoded_v1(TABLE, &index(RUN, model), Some(&(clock, book.last())))?;
+    b.write_kernel_row_encoded_v1(TABLE, &index(RUN, model), Some(&(clock, priority)))?;
+    // Publish the block-local FIFO only after every ledger write succeeds.
+    // Dropping a refused plan leaves even the cached price depth untouched.
+    staged.commit();
     b.model_moves += 1;
     Ok(true)
 }

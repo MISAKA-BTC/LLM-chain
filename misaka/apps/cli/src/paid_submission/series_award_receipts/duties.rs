@@ -1,13 +1,21 @@
 //! Only called after both signed groups and the selected Original match.
 //! A local archive transfer is historical and never a selected Court receipt.
-use super::{ArchiveBinding, CliError, Hash64, Moe2AwardReference, Path, Value, error, json};
+use super::{ArchiveBinding, ArchiveDelivery, CliError, Hash64, Moe2AwardReference, Path, Value, error, json, signing_journal};
 use kaspa_consensus_core::{palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1, palw_state_v2::Qf1CourtOutcome};
 
 fn archive_history(directory: &Path, binding: Option<&ArchiveBinding>) -> Result<Option<Value>, CliError> {
-    let Some(binding) = binding else { return Ok(None) };
-    let expected = serde_json::to_value(binding).map_err(error)?;
-    Ok(super::super::archive_outcome(&directory.join("archive-delivery.json"), &expected)?
-        .map(|record| record["outcome"].clone()))
+    let outcome = binding.map(|saved| {
+        let expected = serde_json::to_value(saved).map_err(error)?;
+        super::super::archive_outcome(&directory.join("archive-delivery.json"), &expected)
+    }).transpose()?.flatten();
+    // Selection and body reads can overlap an independent archive worker.
+    // Never combine its new local handoff with the earlier binding, or
+    // report an absent intent if it appeared during the selected review.
+    let current = signing_journal::read::<ArchiveBinding>(&ArchiveDelivery::intent_path(directory), 4096)?;
+    if current.as_ref() != binding {
+        return Err(error("archive duty changed during reward inspection; repeat the selected review"));
+    }
+    Ok(outcome.map(|record| record["outcome"].clone()))
 }
 
 fn material_required(result: std::io::Result<bool>) -> Result<Option<bool>, CliError> {
@@ -75,12 +83,29 @@ mod tests {
         let mut binding = ArchiveBinding { version:1, genesis:h(1), manifest:h(2),
             assignment:super::super::super::Assignment::Exact(h(3)), provider:"127.0.0.1:5000".parse().unwrap(),
             original_sha256:"aa".repeat(32) };
-        assert_eq!(archive_history(dir.path(), Some(&binding)).unwrap(), None);
         let record = json!({"binding":binding, "outcome":"archive_delivered"});
         std::fs::write(dir.path().join("archive-delivery.json"), serde_json::to_vec(&record).unwrap()).unwrap();
         assert_eq!(archive_history(dir.path(), None).unwrap(), None);
+        signing_journal::retain(&ArchiveDelivery::intent_path(dir.path()), &binding, 4096).unwrap();
         assert_eq!(archive_history(dir.path(), Some(&binding)).unwrap(), Some(json!("archive_delivered")));
         binding.original_sha256 = "bb".repeat(32);
         assert!(archive_history(dir.path(), Some(&binding)).is_err());
+    }
+
+    #[test]
+    fn archive_intent_cannot_appear_disappear_or_switch_provider_during_reward_review() {
+        let h = Hash64::from_u64_word;
+        let dir = tempfile::tempdir().unwrap();
+        let binding = ArchiveBinding { version: 1, genesis: h(1), manifest: h(2),
+            assignment: super::super::super::Assignment::Exact(h(3)), provider: "127.0.0.1:5000".parse().unwrap(),
+            original_sha256: "aa".repeat(32) };
+        let path = ArchiveDelivery::intent_path(dir.path());
+        assert!(archive_history(dir.path(), Some(&binding)).is_err());
+        signing_journal::retain(&path, &binding, 4096).unwrap();
+        assert!(archive_history(dir.path(), None).is_err());
+        assert_eq!(archive_history(dir.path(), Some(&binding)).unwrap(), None);
+        let mut changed = binding;
+        changed.provider.set_port(5001);
+        assert!(archive_history(dir.path(), Some(&changed)).is_err());
     }
 }

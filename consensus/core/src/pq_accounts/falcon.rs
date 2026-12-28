@@ -5,7 +5,7 @@ use misaka_pq_auth::evm::falcon512::{Binding, Registration, Schedule};
 pub(crate) const PREFIX: &[u8] = b"PQ/evm/falcon512/v2/";
 pub(crate) type Row = ((Hash64, u64, u64, u32), (u64, Hash64));
 
-fn key(address: [u8; 20]) -> Vec<u8> {
+pub(super) fn key(address: [u8; 20]) -> Vec<u8> {
     [PREFIX, address.as_slice()].concat()
 }
 fn decode(network: Hash64, k: &[u8], raw: &[u8]) -> Result<Row> {
@@ -72,7 +72,7 @@ pub(super) fn check_installation(
 }
 
 impl PalwKernelRouteStateV1 {
-    pub(super) fn has_falcon_rows(&self) -> bool {
+    pub(crate) fn has_falcon_rows(&self) -> bool {
         self.aux.range((TABLE, PREFIX.to_vec())..).next()
             .is_some_and(|((t, k), _)| *t == TABLE && k.starts_with(PREFIX))
     }
@@ -422,6 +422,29 @@ mod tests {
             evm::authorize(&wire, &ctx(&reopened), 8192).unwrap().nonce,
             37
         );
+        // A key-only exchange keeps the same address, account generation and
+        // next EVM nonce. Only the binding selected on each branch may sign it.
+        let original = ctx(&reopened);
+        let queued = crate::pq_accounts::pool::Permit::for_context(&original, &wire).unwrap();
+        let exchange = Registration { prior: original.falcon_key, ..reg };
+        let replacement = WalletKey::generate().unwrap();
+        let approval = sign(exchange.management_digest(replacement.public()).unwrap(), MANAGE);
+        let update = exchange.command(&replacement, &keys, &approval).unwrap();
+        super::super::history::tests::signed_sequence(&reopened, &rules, &payload, &raw, &update);
+        let mut sibling = load(&reopened);
+        stage(&mut sibling, 8, &update);
+        let sibling = load(&sibling);
+        let changed = ctx(&sibling);
+        assert_eq!((changed.sender, changed.policy), (original.sender, original.policy));
+        assert_eq!(changed.falcon_key.unwrap().generation, 1);
+        assert!(sibling.pq_authority_change(&rules, genesis, 8, &update, |_| Ok(false)).is_err());
+        assert!(!queued.still_valid(&changed, &wire));
+        assert!(evm::authorize(&wire, &changed, 8192).is_none());
+        let new_wire = replacement.sign_call(&changed, &request, 18, 8192).unwrap();
+        assert_eq!(evm::authorize(&new_wire, &changed, 8192).unwrap().nonce, 37);
+        assert!(evm::authorize(&new_wire, &original, 8192).is_none());
+        assert!(queued.still_valid(&ctx(&load(&reopened)), &wire));
+
         let row = reopened.aux.remove(&(TABLE, k.clone())).unwrap();
         assert_eq!(reopened.aux_root(), old_root);
         assert!(evm::authorize(&wire, &ctx(&load(&reopened)), 8192).is_none());

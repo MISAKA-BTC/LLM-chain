@@ -11,11 +11,37 @@ RFC-0019の履歴・支払・§11を0001〜0005、0007、0008、0011、0014〜00
 
 **2026-12-28 [clients51 の実装と引継ぎ](t13-client-completion.md)**　20組の入口・復元・検証担当への受入表を更新。新しい供給側は選択市場受理とPQ資産の読取に限定。合意・公開条件の変更なし。 実行検証は別担当。以下の旧記録は各対象版の時点を示す。
 
-**最新の統合版**　[3担当の統合状況と残件](t13-integration-status.md)に、採用コミット、20 RFCの現在地、優先課題、実行担当への引継ぎを整理した。過去の件数・発効状況は記録時点のもの。
+**最新の統合版**　[統合状況と残件](t13-integration-status.md)に、採用コミット、20 RFCの現在地、優先課題、実行担当への引継ぎを整理した。過去の件数・発効状況は記録時点のもの。
 
 2026-12-26。基点は `56909e71efc5052f6462d2f4ecb2be73b00ad9a4`。調査時の作業差分を含むため、固定候補を作る際に各入口と有効条件を再照合する。[原則](../PRINCIPLES.md)を優先し、基点の祖先にない `78980b8305224fc28e2f04964f6cb43ae03e1ad5` の [常駐役務](../rfc/0006-tb1-randomness-and-release.md#resident-service)・[受付と性能検査](../rfc/0014-exec-schedule-and-capacity.md#resident-latency)も反映した。両節と対応するADRは調査時の作業ツリーにある。
 
 **判定範囲は静的照合。** 「入口」は読んだ処理、「制限」はコード上の拒否・必須条件、「未確認」は通常経路全体の成立をまだ判定できない箇所を指す。未確認箇所は担当箇所を追跡し、不足がある場合に実装する。未発効の採択事項は新しい受付契約で扱い、提案・未決定値を既定値にしない。実装確認、候補での試験、公開発効、公開再現を個別に管理する。
+
+### 2026-12-28　復元追補49
+
+[通常起動・世代回収・同期表示・DAA照会の追加条件](t13-gc2-pruned-recovery.md#recovery49)をRFC-0018・0019・0020の引継ぎに追加。`327c43d29e` でCodex②の3コミットを統合。`d5c120170c` と `39a4c73312` で指摘4件と資料CLIのページ連結に対応。旧版との互換は従来の受付契約・読取・RPC形式で維持する。管理DB昇格後の旧版起動は許可しない。静的照合のみ。
+
+レビュー基準 `a4277cbb4c`。下表の4件は実装・静的照合済み。[回帰名と定義元](t13-gc2-regressions.md)と[停止位置と外部観測](t13-gc2-pruned-recovery.md#recovery49)を参照。契約、発効条件、台帳、RPC成功形式は維持する。
+
+| 指摘 | RFC・ADR | 通常経路と保持・再開条件 | 参照回帰 |
+|---|---|---|---|
+| P0 退役 | 0010・0018・0020 | 通常IBDの切替と同じ管理更新で旧DBの退役を記録。起動時と容量回収で登録行、退役記録、DB識別子、最終利用者の解放を照合。未登録の旧世代と未確認の資産を保持 | N166、R82・N240 |
+| P0 起動 | 0001・0018・0020 | daemon・直接Factoryが現用ディレクトリと完全なGenesisヘッダを読取専用で検査。拒否時は旧版と原本のまま停止。成功後にv11を同期 | N243〜244、既存pq_db_compatibility |
+| P1 同期表示 | 0011・0018・0019 | GC2有効時の安定した仮想状態を検査。必須sidecar欠落は両モードでinvalidDataHold。修復・再検証まで保留 | N241〜242 |
+| P1 返金先 | 0015・0016・0019 | getUtxoReturnAddressは応答直前にConsensusManagerの現用と比較。交代時は成功・未検出・失敗を破棄しGenerationChanged。利用側は選択履歴から再照会 | N230、N245〜246 |
+
+### 2026-12-28　復元追補48
+
+[担当別の実装と再開条件](t13-gc2-recovery-48.md)は `79663c7f69` から `989d22156a`、`733ca7ba7b` までの差分。[保存・復元30項目](#t13-recovery-cases)は上からの順で照合。次表と[回帰索引](t13-gc2-regressions.md)は静的確認。すべて実行前。
+
+| 復元項目 | 通常経路と再開 | 外部観測・回帰 | 引継ぎ |
+|---|---|---|---|
+| 1〜7 | daemon・Factoryの版同期、起動目録、コピー、再open、現用化。別所有者・途中世代の流用を拒否 | 起動観測、N06〜11、N159〜161、N198、N202〜208、N217〜220 | 実証担当が移行前後と旧版拒否を確認 |
+| 8〜14 | UTXO移行、認証済み履歴と選択子、分割再生、GCと同期境界を照合 | 保持点、MuHash、選択枝、N123〜144、N179〜191、N201、N210〜215、N222〜228 | 同一枝でArchivalと比較 |
+| 15〜20 | 後継役務の元委任、独立回、元期限、署名・曝露原本と未決責任の復元 | 回単位のcarrierと拘束、R01〜14、N113〜120、N210〜211 | 本体担当が新規TB1・EXECを受理履歴と照合 |
+| 21〜24 | 未決の旧契約を補充、GC2の必須native欠落は拒否。資料、供給責任、bondを照合 | materialRecoveryと資料ページ、N15〜22、N93〜110、N199〜200 | 回収前後の所有者・残存参照を確認 |
+| 25〜28 | 報酬の受理子、成熟・UTXO、外部決済と市場・MDCの履歴復元 | R15〜27、N85〜91、N170〜178、N183、N209〜216 | 本体・利用側は未確認時の再送を禁止し原本を維持 |
+| 29〜30 | 受理V1/V2・同期RPC・CLI。選択変更後の成否を破棄 | N64〜65、N191〜197、N208、N221、N229〜230 | [同一会期の実証](t13-gc2-pruned-recovery.md#recovery48)と公開判定を分離 |
 
 ### 2026-12-27　復元追補47
 
@@ -1578,58 +1604,314 @@ API review、gpt-6.3-astra high、合成例、完了。入力・出力・出力�
 - [SCHEDULE凍結票](../../kaspad/src/palw_tb1_holder/successor_exchange/schedule/votes.rs)は定足数成立前の他席の票を保存し、現在の名簿で再確認。成立済み原本を優先。[再編時の注文再投入](../../mining/src/manager/selected_acceptance.rs)は検証とpool書込前に世代を再照合。[市場履歴](../../consensus/src/pipeline/virtual_processor/processor/template/market_window.rs)は公開世代が変われば中止し、外部V2の新規ロック容量と予約の確認を既存の払出と分離する。
 - [試験手順](../devnet/t13-market-rewards.md#exec-nonce-refill)を追加した。署名、資金、生成権、発効条件、合意の受理順は維持。実測は未実施。
 
+### 2026-12-27　RFC-0006・0014　現任と後継の委任同意を収集する通信枠
+
+[委任V4候補](../rfc/0006-tb1-randomness-and-release.md#certified-lease-v4)の[同意交換](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/leases/exchange.rs)で、自席0からの送信枠を既存の3枠で共有する。[割当処理](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/leases/lanes.rs)は同一取込世代で直前と今回の異なる委任を交互に巡回する際、同一委任が2枠使っていれば新規接続を保留する。切替前から3枠使用中のときは既存の通信を打ち切らず、空き次第ほかの委任も使える。相手の巡回位置は直近2委任まで保持する。任期ごとの専用物理枠を増設しない。
+
+接続、送信途中、応答取得までの占有を確認する。異なる相手が同じ席番号を持つ場合は別の空き枠を使用する。同じ委任と席、または同じIPとポートへの重複要求は開始しない。IPv4射影アドレスは同じIPとして扱う。取込世代、委任、接続先、元の選択親、原本、署名、試行予算は従来の契約で再照合する。送信記録、署名対象、応答の照合には元の席番号だけを使用する。ローカル枠の割当は公開発効や期限、合意条件を変更しない。
+
+実証担当は現任の1席が応答を待つ間に後継の同じ番号の別席が進むこと、同じ相手への二重送信がないこと、再編・取込世代変更・再起動後に試行上限が戻らないことを確認する。送信試行を開始できても期限内の同意、収録、後継の発効は別判定。
+
+### 2026-12-27　RFC-0006・0014　現任・後継の異なる証明起点の履歴待ち
+
+[委任候補の選択](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/leases/native.rs)から[起点照合](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/leases/origins.rs)へ接続。選択状態で認証されたV4の異なる2割当を同じDAAで巡回するとき、先端とは異なる起点の祖先照合または履歴を開く処理が訪問開始前にWouldBlockを返した場合、選択先端・取込世代・仮想候補世代とBlue/DAAを再照合する。一致時にもう一方を同じ巡回で照合できる。対象は同意の収集と送信準備。採用は最大1件。どちらも選べないときは最初の待ちを返し、未処理の通信を候補なしとして破棄しない。
+
+名指しの返信、旧版、単独候補、先端自身の読取、履歴の訪問開始後と署名記録の異常は迂回しない。後の候補の異常を先の待ちで隠さない。委任を決定する証明、原期限、所有者と役務鍵、署名と送信の上限、合意と発効条件を維持する。実証担当は現任・後継を入れ替えて各起点の欠落と復帰、読取中の再編・同期切替、両方の待ちと再開時の通信・署名試行数を確認する。
+
+### 2026-12-27　RFC-0015・0019　役務収入の支出確認と釣銭の復元
+
+[支出の観測](../../kaspad/src/palw_tb1_holder/successor_exchange/funding/income.rs)では同一巡回で最大2件を扱う。[元入力・釣銭の照合](../../kaspad/src/palw_tb1_holder/successor_exchange/funding/income_coins.rs)の4照会に限り、一時待ちの前後で先端、取込世代、公開世代、同期状態を再確認できれば独立した次の支出を照合できる。未確認の支出は残し、この待ちには履歴の優先枠を与えない。両台帳で元入力が消費済み、同じ釣銭が現存し署名済み取引の支払先と金額が一致してから従来の原資・履歴照合に進む。
+
+[署名記録](../../kaspad/src/palw_tb1_holder/successor_exchange/funding/action_journal.rs)の読取を[釣銭の復元](../../kaspad/src/palw_tb1_holder/successor_exchange/funding/change.rs)と再投資の観測で共有する。予約だけの段階と片方だけが残った署名記録を区別し、署名開始記録との対応、原本の検査値・符号化・取引IDを照合。初回の釣銭観測は版、認可、元支払いへの対応を検査し、再編後も上書きしない。保存記録のI/O待ちを個別UTXO待ちとして扱わない。署名と再送条件・支出認可・合意の発効条件は維持する。[実証の引継ぎ](../devnet/t13-market-rewards.md#income-observation-recovery)。
+
+### 2026-12-28　RFC-0014　リアルタイムEXECの時計保留
+
+4c36e442cd。T13の明示設定で、[生成側の時計照合](../../kaspad/src/palw_round_producer/realtime/clock.rs)と[合意側の座標計算](../../consensus/src/consensus/exec_carrier.rs)が同じ exec_round_slot を使う。予定表と選択親の時計で対象外と判定できる枠は許可履歴を開かず保留する。合意インスタンス、親、候補DAA、公開世代が一致するときだけ直近の時計値を再利用する。期限と同期状態は毎回照合し、対象になり得る枠では従来の生成権確認を必ず行う。時計取得不能時は既存の読取待ちに戻す。
+
+[観測と再開条件](../devnet/t13-market-rewards.md#exec-clock-hold)。保護枠、選択時計が進まない区間、権利や収録容量の不足は引き続き供給を制約する。毎秒の連続生成は未達。公開発効条件、生成権、署名、合意時計は変更していない。
+
+### 2026-12-28　RFC-0014・0016　注文の再選択、予約と売り手支払い
+
+- ec483c16a9　[注文の連番と期](../../consensus/core/src/palw_state_v2/moe3_order/provisional.rs)を[EXEC補充](../../mining/src/manager/exec_refill.rs)と[最終候補](../../kaspad/src/palw_round_producer/realtime.rs)で共用。注文の期が一致しない連番で再選択しない。期を持たないPOSITION、UTXOの入力関係、連続板での取消優先を維持する。
+- 99522d60ea　[予約の変更](../../consensus/core/src/palw_state_v2/moe3_order/batch/reservations.rs)を注文ごとに4行と買い手用1行で検査し、成功時だけまとめて反映する。連続板では同じ期限走査中の検査済み時計を市場単位で共有する。旧契約、個別の期限、巻戻し順を維持する。性能は未実測。
+- 9b33d01652　[売り手支払](../../consensus/core/src/palw_state_v2/moe3_order/batch/seller.rs)をCourt市場v3・v4の清算記録と連続板の約定に結合。CLIの一括注文照会は選択したCourt・P2と注文板を照合し、新方式だけ sellerPayoutScheme に market-seller-v1 を返す。単独の旧市場には変更を遡及しない。同じDAAで旧キーが重なる条件は旧版で引き続き区別できない。公開発効・実支払・既存網での被害有無は未確認。[検証担当への引継ぎ](../devnet/t13-market-rewards.md#seller-payment-tail)。
+
 ### 2026-12-28　Codex③　clients52
 
 [前回の全20組](t13-client-completion.md)に[今回の接続先と回帰](t13-client-continuation.md)を追補。RFC-0015・0016・0019 は同じ受理群の署名原本と上場取消、連続板の自己対当防止の明細をSDK・Wallet・WASM・CLI・Studioで照合。0001・0012・0019 は加入時の原予約と再読時の改訂番号を検査。0004〜0011・0015・0018・0019 は採掘・役務の接続世代と同期保留を反映。0020の発効条件は不変。独立復旧と一般移行、認証済みの途中行、外部履行、公開運転と実測には残件あり。
+
+### 2026-12-28　TB1の独立受付、報酬追跡、注文時点の約定
+
+- RFC-0006・0014、1dd0d5b8f5。[保持中のJob](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/jobs.rs)の事前検査で待ちが生じた場合に限り、常駐方式で[過去の入力の有無](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/jobs/ancestry.rs)を再確認する。選択先・取込世代・候補が変わらず、対象の状態を受け取る前に読取待ちとなった場合だけ、その原本を保留して独立候補へ進む。原本・期限・予約と通常の受理検査を維持する。実証では署名前後それぞれで欠落と復帰、照会途中の再編、成功時の追加照会がないことを確認する。
+- RFC-0010・0015、48ef4654a2。[有限の採掘系列](../../misaka/apps/cli/src/paid_submission/miner_series.rs)は採掘成功後、PANEL資料の配送中にも指定報酬の追跡を開始する。並行時は全配送の成功後に選択枝を再確認する。配送タスクの異常終了時も別Jobの配送を続け、失敗を返す。実証では配送先の遅延・異常、再編時の追跡と終了結果を確認する。全モデルの報酬再投資と次Jobの無人受理は別判定。
+- RFC-0016・0019、a4a9638720。[連続板の注文照会](../../consensus/core/src/palw_state_v2/moe3_order/batch/venue/view.rs)は双方の約定索引と累計が一致する完全な明細で executionSplit を返す。発注時の約定と板に残った後の約定、当初の拘束、自己対当防止の未約定数量を区別する。売手の手取りは累積手数料の差を維持。[RPCで明細を省略](../../rpc/service/src/resident_observation/order.rs)するときは内訳も省く。実証では同一ブロックの追加約定、失効、手数料の端数、欠番、64件超の応答、再編を照合する。途中の口座残高や支払完了はこの内訳から推測しない。[クライアント側の残件](t13-client-continuation.md)も参照。
+
+3件とも回帰定義を追加し、構文と差分のみ確認。合意規則と公開設定の変更なし。毎秒EXECの継続供給、複数操作の途中の口座増減の帰属、Mainnet起動設定との最終統合は引き続き確認が必要。
+
+### 2026-12-28　RFC-0006・0014・0016　EXEC割当の照合と供給待ちの分離
+
+- 8ce705040e。[リアルタイム生成](../../kaspad/src/palw_round_producer.rs)の初回と署名前に、[割当を導く実際の状態](../../consensus/src/pipeline/virtual_processor/processor/palw.rs)で親・候補DAAを照合。公開世代が変わった未署名候補は破棄する。[再収録保留](../../kaspad/src/palw_round_producer/realtime.rs)は同じ合意インスタンス・親・候補DAAで候補が有効な場合だけ維持。読取異常では保留を部分的に解除しない。
+- 43bde05bb0。[SCHEDULEの接続順](../../kaspad/src/palw_tb1_holder/successor_exchange/schedule/turns.rs)で未完了の資料交換と不足票取得を優先し、取得済みの応答も相手ごとに再確認する。
+- 29d37f1fa3。[注文の再補充](../../mining/src/manager/exec_refill.rs)で必要な親をたどり、無関係な重複の抑制を維持。部分復帰と全面復帰は通常の選択上限と同一の締切を共有する。従来の「再選択最大1回」の記述をこの実装で更新する。
+- d6c5d77b93。[複数Jobの事前検査](../../misaka/apps/cli/src/paid_submission/follow_on_capacity.rs)で期限切れの未署名原本に対する将来需要を再照合。配置探索が上限に達した場合は独立して扱える集合に限り再審査する。既存予約、元の期限、署名開始後の扱いを維持する。
+
+[検証担当への引継ぎ](../devnet/t13-market-rewards.md#exec-producer-51)。保護枠、時計、生成権、履歴上の消費、公開条件は変更していない。連続する全ての秒にEXECが供給される保証はなく、現行の64枠周期で最長63秒。実測・型検査は未実施。
 
 ### 2026-12-28　Codex③　clients53
 
 [全20組への追補と回帰](t13-client-recovery.md)。RFC-0015・0016・0019の取引順と受理子の交代、0001・0012・0015・0019のWallet送信境界、0004〜0011・0015・0016・0018・0019の役務報酬と後続Jobを接続。独立復旧・一般移行、途中状態の供給、外部履行は依存あり。0020の公開条件は変更せず、実測未実施。
 
+### 2026-12-28　RFC-0006・0014・0015・0016・0019　独立Jobと役務収入
+
+- 2f2ac5b648。[署名済みJobの選択](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/jobs.rs)で搬送予約を通常の支払キーから読んで、使用中・欠落・不一致が確かめられた入力を保留する。読取失敗は当該巡回に返す。予約も署名も置換しない。
+- 4a04efd493。[役務収入の探索](../../kaspad/src/palw_tb1_holder/successor_exchange/funding/income.rs)は送信候補のない巡回で先頭1件の原資を調べる。再起動後や本見積時は先読みを支出権限に使わない。
+- 9c19a81937。[報酬の照会](../../misaka/apps/cli/src/paid_submission/series_award_receipts/payments.rs)は受賞の選択枝を再確認した後で支払世代を照合する。Studio 3ad92fc まで統合。共同出力の識別情報が欠けた場合は金額を採用しない。
+
+[引継ぎと受入条件](../devnet/t13-market-rewards.md#retained-job-52)。今回の3件に回帰定義7件を追加。型検査と実行は未実施。RFC-0001 §11.5.1の独立復旧には、公開Account・EVMでの申請・取消・確定と費用処理、再編時の復元が残る。通常登録に適用される既存の凍結検査は独立復旧の成立を示さない。§11.6の隔離用契約を公開設定に流用しない。
+
+### 2026-12-28　統合53　任期交代・毎秒EXEC・市場とMainnet起動
+
+- RFC-0006。5a5dcfe679 は選択履歴の一時的な取得待ちで直前の探索位置を保つ。同じ起点と祖先を確認し、過去の該当行も再読する。現任と旧任期の中継は一時待ちの用途だけを外し、世代変化・破損時には結果を使わない。3df6a4319a は独立回で欠落した通信公開鍵の照会開始席を交代する。
+- RFC-0014。b645f76330 はEXECの最終照会時に確認できた親・DAA・世代の変化を未予約時の再照会へ渡す。7c70b66379 で[起動・発効処理](t13-mainnet-startup-handoff.md)の共通判定に接続。承認済みGenesis実値、発効審査、毎秒供給の実測は別判定。
+- RFC-0015・0016・0019。b82ba18f96 で既存買いの途中約定を前後の選択状態から検査。売りと移転の順序を裏付ける資料がない場合や照合上限を超える場合、個別の増減を推定しない。クライアントは本体 c7ec5ada91、Studio 3daf0d6 まで統合。
+- [Codex②の次の担当](t13-codex2-mining-goal.md)は全モデルの無人採掘と報酬循環。①はTB1・独立乱数・毎秒EXEC・市場と最終統合を継続する。実行担当は同一候補の[46項目](../devnet/verification-46.md)で任期交代時の複数席欠落、64件ごとの履歴読取中断、予約前後の世代変更、既存買いへの売りと移転の順序逆転を含める。
+
 ### 2026-12-28　Codex③　clients54
 
 [全20組への追補](t13-client-publication.md)。RFC-0007・0015・0016・0019のモデル表示・口座・受理履歴を選択世代と結合。0001・0012・0015・0019の複数ホーム排他と外部履行再照会を更新。独立復旧・一般移行、途中状態、認証済み提供者には残件あり。0020の発効条件は不変。実測未実施。
+
+### 2026-12-28　統合54　TB1の再試行・市場の提出順と失効
+
+- RFC-0006。ef646340d6 は通信鍵の照会開始前の保留と実接続を区別し、完了した照会の即時再登録を抑制する。974e1ae1f1 は分割JOINの交換資料が欠けた時に保管済みの受理控えと証明を再照合する。
+- RFC-0014・0016。bad2abe848 はEXEC補充時に署名済みの注文順と本文をまたぐUTXO依存順を照合する。b869c9c5a9 は連続板の署名前見積に他市場を含む失効を反映。95eb76a124 は通常版でHeartbeatの有無にかかわらず市場有効時のPALWとEXECの最終提出を直列化する。推論・資料保管は提出待ちの外で行う。
+- 854591eeab と Studio 91582c1 までの[クライアント変更](t13-client-publication.md)を統合。[検証担当への引継ぎ](../devnet/t13-market-rewards.md#market-54)は未実施。制御枠の割当、公開発効条件は変更していない。独立回の継続供給と無人再投資、毎秒の供給実績は別途判定する。
 
 ### 2026-12-28　Codex③　clients55
 
 [全20組への追補](t13-client-mixed.md)。RFC-0015・0016・0019の混在移転、0001・0012・0019のFalcon原本・凍結、0004〜0011・0015・0016・0018・0019の役務・受賞・後続JobとStudio起動を更新。適用順が定まらない明細、独立復旧・一般旧資産と外部履行の依存を継続。0020の公開条件は維持。実測未実施。
 
+### 2026-12-28　統合55　独立回・取引の重複・報酬とPOSITIONの表示
+
+- RFC-0006。da721eec04 は接続成功後、同一先端・取込世代での送信前の読取待ちを、元の接続開始から2秒の範囲で保留する。4席の発信枠を相手ごとに占有し、既存の8対話と巡回。再開時に委任・席・宛先・Claim・段階・保存票を再照合する。d65f6863a0 は認証時点BがV4発効前の旧任期を、同じ割当・世代の予約がない場合に限って見送り、後継のBを個別に検査する。公開設定に変更なし。
+- RFC-0014。f830ae2680 は一時的に世代を取得できない場合にも直近のEXEC提出記録を保つ。復帰時に親、DAA、合意インスタンス、元の期限と搬送状態を確認する。履歴だけで正規受理を認定しない。
+- RFC-0016・0019。e523b4c93d は注文、予約索引、POSITIONの残高と市場の保有量を照合。c96c9ed330 は[クライアント変更](t13-client-mixed.md)を統合。CLIとRPCは同じ受理本文の出現ごとに1回だけ位置を記録する。既存買いへの約定、別口座の移転と委任をそれぞれ元の位置・連番と照合し、金額を確定できた場合に限り表示上の未確定フラグを外す。複数の解釈が残る場合は個別額を保留する。
+- RFC-0007・0008・0015・0016・0018。②の 3984d7b612 までを 551c137f74、a5a04a7ade、ca7347336f で統合。通常の新規JobでGenesis・BFT採択と停止を照合し、同一プロセス内の入力一括予約、報酬拘束中の復元、役務配分、実支出と元のJobの再照合を追加した。支払を表示する前に、受賞の選択履歴、取込世代、支払の公開世代と先端を確認する。支払の観測が安定しない場合は受賞を再確認し、支払と再投資の確認を保留する。
+- [実証引継ぎ](../devnet/t13-market-rewards.md#market-55)。本体 76877e56b4、Studio 1dff66d。無人受賞要求の発行経路、別ホスト間の資源競合、独立復旧、承認済みの公開実値と発効条件を個別に追跡する。実運転での毎秒供給、自然受賞、再投資、無人後続Jobは未実証。
+
+### 2026-12-28　統合56　起動経路、送信待ち、受賞原資と市場
+
+- [Codex④の引継ぎ](t13-mainnet-startup-handoff.md)の実装 540a8c3476 と記録 1191ab4899 は統合済み。④の変更先51ファイル中、後続差分のある daemon.rs と palw_round_producer.rs で起動設定の照合と候補DAAでのEXEC発効確認を保持。PALW_MAINNET_GENESIS_BONDS は空で、有償運転に必要な承認済み配布値と発効履歴は未投入。
+- RFC-0006・0014。f4e05ee6bd は復元後の送信待ち上限で、選択先端の委任終端と4席解放を確認できた待機だけを外す。原本と予算を保つ。db6ee4a36f は市場設定がない通常EXECにもPALW・Heartbeatとの最終提出の排他を適用。元の期限と取得後の選択状態を再照合する。
+- RFC-0016・0019。cec26adcaf と 90fc96cb83 は売主の引当と保有量、累積手数料、取消時の約定列を照合し、既存買いへの入庫と別口座の移転を同じ順で再現する。本文位置、各口座の連番、両側の履歴と残高から個別額が一意に決まる場合だけ帰属させる。
+- RFC-0008・0011・0015・0016。②の 7d68ffa7f8 までを e9578b757a、69c9e07aaa、990c8fb166 で統合。明示的な有限枠を持つ常駐役務が、同一プロセスのBASE生成者の待機と選択親を照合し、3件分の原資を事前検査して要求する。選択された受賞原資と元の権利を照合後に予約する。Court資料解放後も期限内の未消費権利をPruning・IBDの取得対象に含める。支払入力の排他は同一ホスト・同一ユーザー・同一ロックファイルを利用する稼働中の役務に限る。
+- [実証引継ぎ](../devnet/t13-market-rewards.md#market-56)。別ホストの支払権限、曖昧な複数口座の明細、独立復旧、公開用実値と実際の無人運転を引き続き区別する。
+
 ### 2026-12-28　Codex③　clients56
 
 [実装、回帰、再開条件](t13-client-execution.md)。RFC-0015・0016・0019の約定入金と他者の注文、0001・0012・0019の入出金・Falcon・旧P2、0004〜0011・0018の採掘登録を更新。既存20組の対応と発効条件を維持。実行検証待ち。
 
+<a id="integration-57"></a>
+### 2026-12-28　統合57　独立回の再開と約定時点の入庫
+
+- RFC-0006・0014。fd4fd6638d は保存済みShortFreeze原本を個票数に依存せず検査し、通常の予算と送信待ちへ戻す。f6e72c06dc は毎秒EXECの起床時の先端照会と計測用の再読を減らし、元の選択世代と時計を結び付ける。毎秒生成の実測は保留。
+- RFC-0008・0011・0015。②の 5bb0e6c10e までを 2e40a01856、346ff51170 で統合。受賞用資料の取得前に実際のFinalとCourtの状態を照合。生成側の要求枠と支払元の保存記録を照合し、先行Jobの搬送待ちと新規Jobの巡回を分離する。
+- RFC-0016・0019。19eeb1b61f、83b2e4d417、e4c238f5d5 は価格・同価FIFOと数量、前状態の注文、買いと売りの約定列、各支払者の連番、元の本文位置を突き合わせる。既存買いに対する今回の約定は新規注文の処理位置で1回だけ入庫する。複数口座を一緒に読み取った場合、片方の残高差だけで成功を判定しない。順序不明、履歴不足、読取上限超過時は個別額を保留する。
+- RFC-0018・0019・0020。[③の引継ぎ](t13-client-execution.md)の本体 565cdc27e1、Studio 8e7849d を統合。P2の保存原本と入力予約、現在の受理、外部提供者の履行を別々に判定。独立復旧、一般旧資産、認証済み外部提供者との接続、別ホストの資金権限、Mainnet配布実値は引き続き個別に追跡する。
+- [検証担当への追加手順](../devnet/t13-market-rewards.md#market-57)。型検査、実行時の受理・再編、公開再現は未確認。
+
+<a id="integration-58"></a>
+### 2026-12-28　統合58　無人採掘、支払予約、EXECと受理順
+
+- [②の納品](t13-mining-cycle-handoff.md)は 854591eeab から 83ad45774b まで24件すべてを 05a697f054 で包含。56ファイル、追加のRust回帰定義40件。GC2 083cac286c、起動設定 1191ab4899 も包含。全6有償モデルの運転には個別の認可済みholderと独立原資が必要。最小検証の直接再投資は適格な決済済みBFT役務収入に限定する。
+- b4697e6604 で通常・最小レビューの常駐支払に、加入済みWallet・CLIと共通のPOSIX予約を接続。入力、操作、認可内の位置を一括で確保し、再起動と再送時に元の全組を照合する。加入時は全書込者を止め、旧台帳の全対象を照合してから運転する。未加入ホストは権限分離を維持。CLIの加入だけでは常駐原本の初回読込は済まない。共有予約後かつ原本保存前に中断し、同一原本を再現できない場合は予約を維持。[②の次の担当案](t13-resident-reservations-goal.md)に移行・中断時の残件を記録。
+- 4706fa8f32 で現任・後継の通信枠4席を巡回し失効分だけ解放。7d3037d252 でEXEC補充時に変化した候補順で必要な先行取引を再判定。38ba86808e で直接返金の受取人、価格改善分との区別、上場回と売主の残高を照合。返金待ち行の消失だけで着金としない。
+- ③の本体 a4f8f5c5c9 まで、Studio a392fa2 までを統合。e8aa341800 は受賞原本と同じ選択先端での公開世代を各試行で再確認。cffa0600f7、3f6d0659c9 はGC2の受理順と署名原本の位置を照合し、旧資料のEXEC省略は不明として扱う。Studioは a77ccfa29b。独立復旧と一般旧資産の移行、認証済み外部提供者との接続、Mainnetの承認済み配布値は別途追跡。
+- [検証担当への手順](../devnet/t13-market-rewards.md#market-58)。構文確認のみ。全20 RFCの通常経路完了と公開可否は未判定。
+
 ### 2026-12-28　Codex③　clients57
 
 [実装、回帰、再開条件](t13-client-source-order.md)。RFC-0015・0016・0019のGC2受理順と保存原本、0004〜0011・0018の報酬と役務再開を更新。0001・0012の独立復旧・一般移行と外部提供者への依存を継続。0020の公開条件を維持。実行検証待ち。
+
+<a id="integration-59"></a>
+### 2026-12-28　統合59　役務通信の継続、委員会照会と市場の受理順
+
+- RFC-0006。075694c7a4 の [通常巡回](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle.rs)と[対話再開](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/continuation.rs)は、選択先端が進んだ履歴待ちで常駐契約の接続を保持できる。保留し直す際に元の取込世代と選択枝の継続を照合し、元の要求期限、送信位置、回、票、Claimを維持。再開時に委任・担当席・鍵・経路・ステージを再確認する。失効した委任の全通信枠を別の回の巡回前に外す。32bad707da の[受付](../../kaspad/src/palw_tb1_holder/successor_exchange/ingress.rs)は対話待ちの再通知を全列合計で40msに最大1回とし、期限が来た対話だけを外す。切離し済みの署名本文は保持。
+- RFC-0006・0019。7df0697d1a の [就任意思照合](../../consensus/core/src/palw_tb1/common_role/intent.rs)と[委員会照会](../../rpc/service/src/tb1_committee/generation.rs)。getPalwFenceSchedule の tb1-committee は、選択済みの原契約が就任意思を要求する場合に holderSelectionPolicy を eligibleBondOwnersWithIntent とする。初回で契約を開けず登録も観測できない場合と、有効な規則下で履歴不足の場合は undetermined。旧契約の値を保つ。currentGeneration.candidateIntent の登録、撤回、同意残数、凍結候補、割当、当選鍵登録を別々に観測する。4同意だけでは担保適格性・将来の稼働を判定できない。応答前に先端、取込世代、現用DB、GC2公開世代を照合。選出・署名・公開発効の条件は変更していない。
+- RFC-0014。925d492077 の [EXEC](../../kaspad/src/palw_round_producer/realtime.rs)は未署名の空候補の照会を同じ秒内で最大5回に制限し、単調時計の期限後は新たな照会を開始しない。次の秒に前回の締切や回数を持ち越さない。進行中の読取の完了時刻、毎秒の生成と受理は未確認。
+- RFC-0016・0019。57060ad4e3 の [POSITION照会](../../rpc/core/src/market_action/effect/assets/sequence.rs)は、再構成したGC2受理順と支払者別の前後通番から不成立候補を除き、実際の移転額と残高を再計算する。旧買いと今回の買いへの不成立取消で約定履歴を落とさない。区間内の競合や欠落、元取引の位置や残高の不一致は個別額を未確認とする。③の[引継ぎ](t13-client-source-order.md) e1e8a8518f を a450582c8f で統合。
+- [検証担当への手順](../devnet/t13-market-rewards.md#market-59)。共有予約の加入・中断復旧は②の専用ブランチで進行中。通常の保守停止はT12の運用入口以外の接続も要確認。一般旧資産・独立復旧、外部履行、公開配布実値、全20 RFCの要件単位の完了判定は継続。
+
+<a id="integration-60"></a>
+### 2026-12-28　統合60　TB1の計画停止とPOSITIONの選択履歴
+
+- RFC-0006。ed0a5fb608 の[選択状態の照合](../../rpc/service/src/tb1_committee/maintenance.rs)は、保持中の独立回、初回復旧、EXEC・PANEL・ROLEの交換期限と後継の任期を照合する。未完の記録を保守的に扱い、当該席の役務終了を個別に証明できない場合も保留する。保守による期限の延長はない。
+- [RPC](../../rpc/service/src/service/maintenance.rs)の shutdown は従来の権限検査後、TB1 holder・待機・引継ぎ用ノードで受付時と1秒の応答猶予後に再読取する。同期、現用DB、取込世代と選択履歴の整合を要求。最初の観測から5秒経過、役務発生、読取失敗で通知を保留。要求の受理後も終了を確認する。
+- [監督CLI](../../misaka/apps/cli/src/operator/supervisor/maintenance.rs)では misaka mining stop、drain再起動と終了、初回の対話停止で役務とClaimを再確認。対象には数値loopbackのwRPC、監督と子のPID、起動ごとのID、Genesisと選択先端の一致が必要。補助プロセスの停止に時間がかかる場合も再読取する。設定ファイル経由で役務が不明な場合も照合。最終観測とOS停止の間の変化は排除できない。緊急停止、直接シグナル、起動失敗時の終了は別経路。外部の配備手順すべてを制御するものではない。
+- RFC-0016・0019。e131b7e811 の[CLI](../../misaka/apps/cli/src/palw_position/journal/observation/movement.rs)はGC2親とV1・V2の受理列を本文位置から復元した順に照合。整列後のID集合が同じでも入替を未確認とする。[履歴RPC](../../rpc/service/src/resident_observation/action.rs)は照会の成否にかかわらず公開世代・取込世代・選択先端を再確認する。
+- [検証引継ぎ](../devnet/t13-market-rewards.md#market-60)と[実装見積もり](t13-integration-status.md)。②の[次のGoal](t13-job-resources-goal.md)は進行中の支払復旧の後続。別ブランチの未納品分は今回の対象外。
 
 
 ### 2026-12-28　Codex③　clients58
 
 RFC 0001、0004〜0011、0015、0016、0018、0019のクライアント差分。市場v2、Falcon受領、失効後の登録結果と転送を追加。採択・公開条件に変更なし。[変更順、受入手順と残件](t13-client-ordered-writers.md)。実行検証は未実施。
 
+<a id="integration-61"></a>
+### 2026-12-28　統合61　採掘再開と取引原本の照会、TB1の計画停止
+
+- ③の[実装と引継ぎ](t13-client-ordered-writers.md)を本体 f49671dc36、c97cb6c15f と Studio d98cbb3 に統合。RFC-0004〜0011・0015・0018・0019。[採掘CLI](../../misaka/apps/cli/src/paid_submission/miner_series.rs)は期限切れを記録済みのJobの再採掘を防ぎ、元の配送義務を原本・委任・選択状態の再照合後に再開する。独立した採掘と保留中の配送を別に扱う。
+- RFC-0015・0016・0019。[POSITION](../../rpc/core/src/market_action/effect/assets/sequence/consumed.rs)では支払者ごとに一意に特定できた成立分を残高計算に用いる。取消優先と全候補の元位置を確認する。不成立候補を含む順序の追加記録と旧形式の記録を区別し、新しい原本を旧形式の応答だけで確認済みにしない。[Walletの履歴読取](../../rpc/core/src/market_action/client.rs)は失敗時も選択先端と公開世代を閉じて照合する。Studioは接続先別の公開IDを保存できる。原本をブラウザに渡さない。
+- RFC-0001・0016・0019。Falconの手数料入力と当時の権限、EVMの署名済み本文の位置と実行結果を区別する。GC2で親以外の搬送元の[受理群を復元する処理](../../rpc/core/src/market_action/sources/membership.rs)は採用元を照合してからV2応答の通し番号と元の添字順を比較する。空群や別の群の同一IDの不採用行を数えない。移行・独立復旧、認証済みの外部提供者との接続は引き続き別途確認する。
+- RFC-0006。0214bc8ce6 の[監督CLI](../../misaka/apps/cli/src/operator/supervisor/maintenance.rs)は保護対象で表示用の最新200件のほか、実際の子の担保に対する未決Executor Claimを1件まで照会し、同じ取込世代と公開世代の役務照会で挟む。未決があれば通常終了を保留し、drainでは守備を継続。子の終了確認失敗は再起動の根拠にしない。停止を要求した起動IDと結果を照合する。[RPC](../../rpc/service/src/service/maintenance.rs)は最後の読取後に接続と参加状態、先端の鮮度を再確認する。未決Claimの追加照会は監督CLI側。最終読取と停止通知の間の変更は排除できない。
+- [検証手順](../devnet/t13-market-rewards.md#market-61)。②の共有予約復旧は別ブランチで作業中。全20 RFC完了、配布値、公開発効は未判定。
+
+<a id="integration-62"></a>
+## 統合62　独立回の期限と市場注文の搬送元
+
+- RFC-0006。9c5c38f79b の[役務期限](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/duty_window.rs)でレビューと凍結済み独立PANELの元の公開窓を照合。親が同じでも仮想子のDAAを巡回と通信再開時に再読込。履歴の一時待ちは別回へ譲る。
+- RFC-0014。f0015ed630 の[EXEC候補](../../kaspad/src/palw_round_producer/realtime.rs)で補充と最終除外の走査に元の期限を適用。[テンプレート](../../consensus/src/pipeline/virtual_processor/processor/template.rs)で各走査の直後にも確認。補充側の Recovery::narrow は走査の外で期限を再検査する。毎秒の連続受理は未実測。
+- RFC-0016。ae3072c323 の[UTXO受付](../../consensus/src/pipeline/virtual_processor/utxo_validation.rs)で注文と元ブロックを対にする。GC2の既存EXEC付則の発効後は[搬送元照合](../../consensus/core/src/palw_state_v2/moe3_order/batch/sources.rs)でその注文を運んだ検証済みTransactionsの権限だけを使用。取消順と既存の返金を維持。付則前は従来判定。起動値・注文wireの変更なし。付則後の取引結果に影響するため公開採用前に対象履歴の再計算が必要。
+- [検証引継ぎ](../devnet/t13-market-rewards.md#market-62)。②の採掘納品は統合済み。[常駐支払復旧](t13-resident-reservations-goal.md)と③の後続変更は今回の取り込み対象外。[②の次のGoal](t13-job-resources-goal.md)に競合・再開条件を追記。
+
 ### 2026-12-28　Codex③　clients59
 
 RFC 0001、0004〜0011、0015、0016、0018、0019のクライアント差分。選択済み注文行、返金債務、登録と署名の中断復元、モデル承認を照合。発効条件は維持。[変更順、受入手順と残件](t13-client-indexed-orders.md)。実行検証は未実施。
+
+<a id="integration-63"></a>
+## 統合63　EXEC_TXの選択と役務・支払の復旧
+
+対象は 883f7171db から 82bd3561f4、Studio d98cbb3 から 66eb62d。[次会期の確認](../devnet/t13-market-rewards.md#market-63)は未実行。
+
+- RFC-0014・0016。c024d9b3ea の[ローカル選択](../../consensus/src/pipeline/virtual_processor/processor/template.rs)で、GC2のEXEC付則発効後は指値・取消・変更を通常テンプレートの初回と補充から外す。注文はプールに残す。[採掘側](../../mining/src/manager.rs)が期限あり・なしのEXEC_TXを明示し、BASE・Heartbeat・SLICE用のキャッシュから分離する。POSITION移転や旧契約への一律の保留は行わない。受信したブロックの判定は統合62の実搬送元と選択枝に従う。
+- 0fb8db9d10 の[再選別](../../mining/src/manager/exec_refill.rs)は元の単調期限を共有。ae28894718 の[予約](../../kaspad/src/palw_round_producer/counters.rs)はリアルタイムTXの処理で既存の共通slot・個別roundを順に非待機で排他し、書込前に再読する。取得競合は未署名の既存再照会枠だけを使う。初回のロック作成以降は結果不明でも再試行しない。共通slotの保存後に個別roundが失敗すれば共通slotが残る。両記録の一括確定や期限内の永続化完了は保証しない。
+- RFC-0006。c05bf1dcda の[接続後の巡回](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/continuation.rs)は、書込前の保留が成功した場合と、原期限の経過が確認できた場合に限り、親と世代を再検査し別回へ一度譲る。
+- RFC-0012・0015・0018〜0020。54478af51e に[常駐支払の初回移行と中断復旧](t13-resident-recovery-handoff.md)、63538fc9ea と Studio 66eb62d に[注文IDと資金付き返金の照合](t13-client-indexed-orders.md)を統合。CLIとRPCは受理後の行から直前の注文行を絞り、各状態を解放する前にその状態の返金を読む。失敗・撤回でも公開世代を再検査する。82bd3561f4 で[加入時の手数料入力と役務の競合](../../misaka/apps/cli/src/paid_submission/falcon/outbox/inventory.rs)を回帰定義に追加。
+- [複数Jobの一括予約](t13-job-resources-goal.md)、外部履行・一般旧資産と独立復旧、契約別認証、公開資格・発効履歴の照合が残る。今回のローカル選択や予約状態を公開発効・合意の根拠にしない。
 
 ### 2026-12-28　Codex③　clients60
 
 RFC 0001、0004〜0011、0015、0016、0018、0019のクライアント差分。支払先出力、登録原本、P2と外部履行の中断復元を追加。合意・公開条件は維持。[変更順、受入手順と残件](t13-client-refund-payments.md)。実行検証は未実施。
 
+<a id="integration-64"></a>
+## 統合64　候補DAA、元登録、再編と登録復元
+
+対象は b1fea9bee2 から 6675169320、Studio 66eb62d から 3842a4e。[次会期の確認](../devnet/t13-market-rewards.md#market-64)は未実行。
+
+- RFC-0014・0016。802ea509d6 の[注文の再編処理](../../mining/src/manager/selected_acceptance.rs)で、履歴確認からプールの書込権取得までに選択世代が変わった場合、同じ先端への復帰でも変更を保留する。旧契約への巻戻しでも照合。最初の撤回と差替えには同じ書込権を使い、期限付きの再受付では読取・書込待ちにも元の期限を使う。変更を始めた受理記録は記録または復旧まで処理する。処理完了までの所要時間は未実測。
+- RFC-0011。3719eed9ed の[最小GC2](../../consensus/core/src/palw_state_v2/minimal_operator/chronology.rs)は登録差分の遷移元と受理点、同一支配履歴の元の親、初回v2 Jobを含む委任元所有者を照合。不整合な差分・復元状態を拒否する。深い祖先の認証は選択履歴に依存する。保存形式と発効条件は維持。
+- RFC-0006。f84cae9320 の[常駐役務](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/duty_window.rs)は候補DAAを照合し、親が据置でも新規認可期限に達した試行を停止する。既存原本の再開上限と各役務の原期限を維持する。
+- RFC-0005・0007。ecc3849cd1 の[採掘worker](../../misaka/palw/remote/src/tb1_exposure/minimal_producer/preparation.rs)は候補DAAでモデル認可、停止、採択ID、Bond、Court原資を再確認する。読取中に選択状態が変われば再試行。QF1の公開保留は維持。
+- RFC-0015・0016・0018・0019。③の a6d9b46d34 と Studio 3ba0fb0 を統合。[返金の支払先出力、登録原本、預託、外部履行](t13-client-refund-payments.md)を参照。後続Jobの未署名期限切れと保存済み登録の識別を両立し、起動時に既存の期限記録と元の割当を照合してから登録を復元する。再見積もりによる署名済み登録の置換を拒否する。
+- ②へ[並列Jobの一括予約と復旧](t13-job-resources-goal.md)を引き継ぐ。従来の採掘・報酬循環24件と常駐支払復旧は統合済み。外部履行、一般旧資産、独立復旧、契約別の認証、公開用の資格・Genesis・発効履歴の確定は別途。
+
+<a id="integration-65"></a>
+## 統合65　EXECの期限と独立回、最小GC2の選択順
+
+85414ac59d から 6be1fda371。Studio 3842a4e は変更なし。[次会期の項目](../devnet/t13-market-rewards.md#market-65)は未実行。
+
+- RFC-0014・0016。90a635bc7b の[候補選別](../../mining/src/manager/template_pool.rs)は、期限付きEXECのキャッシュ取得、取引プールの読取、再選別と無効取引・attestationの整理に元の単調期限を適用。取得直後も切れた場合は LocalExecTemplateExpired を返す。[通常テンプレート](../../consensus/src/pipeline/virtual_processor/processor/template.rs)でも補助候補取得後に同じ期限を確認し、時間切れを空の候補として採用しない。開始済みの書込・検証を中断しない。期限なしの経路と受信ブロックの検査は維持。
+- bc23eeead7 の[生成側](../../kaspad/src/palw_round_producer.rs)は署名roundとRateClockのslotを独立に照合。未署名時は期限切れ・世代変更後に許可履歴を再読しない。署名済み原本は送出直前にも現行の許可と安定した選択状態を要求。提出が成功した場合に限り正規化済み取引の保留を元roundから数える。
+- RFC-0006。887e169758 の[常駐通信](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/continuation.rs)は交換段階が接続中に終わった場合、元の割当・予約・認可を確認し、未送信の接続に限り別回へ一度譲る。消費済み試行は戻さない。
+- RFC-0011。6be1fda371 の[最小GC2復元](../../consensus/core/src/palw_state_v2/minimal_review/validation.rs)は該当する二役務契約でG14応答、独立席の割当と交代、応答、仮承認、終端の順序を照合する。DAAと合意時刻の据置を許し、同じブロック内の正規の自動割当と裁定を維持する。
+- ②の 6c62364109 は 54478af51e に統合済み。[B04の支払・非支払資源の一括予約](t13-job-resources-goal.md)と複数Jobの障害分離を次の分担とする。新規の公開発効や配布設定変更はない。
+
+<a id="integration-66"></a>
+## 2026-12-28　統合66　初期BASE復旧、役務原本の配送と市場の再編
+
+- RFC-0012、0020　75a736edbd。審査済みの有償設定で初期担保がなく、他役務、手数料原資、既存履歴がない場合に限りBASE専用で起動できる。署名鍵から既存規則の主体を導出し、選択親の担保0件、Idle、30分と署名直前の選択状態を確認する。仮IDは支出不可。通常担保の登録後は有償設定で再起動する。現行配布設定と公開保留を維持。
+- RFC-0006、0008　8de0b5e72c。採掘・審査原本の配送は準備時の台帳個体、選択親、同期世代、公開世代、候補DAAを照合。祖先の履歴照会に失敗したJobは保管通知と試行消費を保ち再照会する。通信期限と元契約の期限を延長しない。
+- RFC-0014、0016　1288928041。テンプレートの後処理、定期点検、高優先度の再告知は書込権の取得後に公開世代を照合。再告知は親取引の実体も照合し、世代変更時は該当ページを保留する。番号の効力は同一プロセスの台帳個体内に限る。
+- RFC-0016　3454f83dd4。巻戻し前と再適用後に元注文と取消・変更、主体、nonce、約定、返却額、清算量を前向き記録から照合。連続板の部分約定・全量約定・失効を区別。支払・返金に関する全行の再計算は未実施。
+
+④に[モデル認可から初回有償EXECと通常配賦まで](t13-model-first-exec-goal.md)を割り当てた。②の[Jobごとの予約](t13-job-resources-goal.md)と分ける。両者の作業中の変更はこの版に含めていない。[検証引継ぎ](../devnet/t13-market-rewards.md#market-66)を参照。
+
 ### 2026-12-28　Codex③　clients61
 
 RFC 0001、0004〜0011、0015、0016、0018、0019のクライアントで注文返金、旧POSITION移行、後続Jobの照合を接続。[変更順、受入手順と残件](t13-client-order-credits.md)。実行検証は未実施。
+
+<a id="integration-67"></a>
+## 2026-12-28　統合67　初回有償EXECと売却代金の照会
+
+- RFC-0007・0012・0014・0017・0018。④の[モデル認可と初回配賦](t13-model-first-exec-handoff.md)を f254363fce で統合した。初回配賦の見積と署名付き受付、実際の加算、共同Ready、同じ選択枝での一回消費と再編後の復元を分ける。複数Jobの共有資源と支払をまとめる作業は②。④の[次の担当](t13-codex4-resume.md)はRFC-0005 §12の資格と非報酬評価。公開保留を維持する。
+- RFC-0015・0016・0019。③の本体 b3fc458f8e とStudio 25b172b まで取り込み。e71246bbcd、8bdbfe5123、5850d66789、Studio da83a88 で売却・買い差額を保存済みの選択履歴、元の注文、契約別の支払キー、受理されたcoinbase出力に対応付ける。複数注文の一括清算は所有者ごとに手数料を一度だけ算出。照会範囲外と履歴不足は支払不明。③の後続 861b80cb30 以降はこの統合に含めていない。
+- [検証引継ぎ](../devnet/t13-market-rewards.md#market-67)。公開用Genesisと発効値、型検査、実機の支払と無人継続は今回の判定外。
 
 ### 2026-12-28　Codex③　clients62
 
 RFC・ADR 0001、0004〜0012、0015、0016、0018、0019のクライアント読取・復元を更新。支払キーと元注文、P2の共有予約、保存Claimと選択受理を照合。合意と発効条件の変更なし。[変更順、検証担当の再現手順と残件](t13-client-trade-payments.md)。実行検証は未実施。
 
+<a id="integration-68"></a>
+## 2026-12-28　統合68　複数Jobの見積、EXEC時計、同一ブロックの返金
+
+- RFC-0006・0007・0012・0014・0018。d0cd376623 で[②の一括予約](t13-job-resources-handoff.md)を統合。17bcd81784 で[単独見積](../../consensus/core/src/palw_state_v2/fast_jobs.rs)と[複数予約](../../consensus/core/src/palw_state_v2/fast_jobs/resources.rs)の親台帳の確認を共通化。初回配賦の発効をまたぐ見積は選択親の更新を待つ。有効な親で初回枠が欠ける場合は通常枠に振り替えない。受付時の登録開始点と採択ブロックをメモリ集計対象に含めた。合意の最終判定は受付順の台帳上で行い、ローカル予約は合意入力にしない。
+- RFC-0014。cdf929d1d0 の[EXEC時計](../../kaspad/src/palw_round_producer/realtime/clock.rs)は合意個体、親、DAA、公開世代が一致し、保存した時刻だけで対象スロットと判定した場合に限り、割当読取前後の検査を共有する。割当は毎回取得。署名と提出の条件は維持。毎秒供給と負荷下の遅延は未実測。
+- RFC-0015・0016・0018・0019。79a8b39f30 で[③の上場取消](t13-client-trade-payments.md)を統合。e4ec28fc0d で、元注文と変更の[買い原資の出力](../../consensus/core/src/palw_state_v2/moe3_order.rs)を個別に照合し、受付順、取消行、支払キー、返金先と金額を結合。f0cf1264a8 で[同一ブロックの2取引](../../rpc/service/src/resident_observation/refund_payment.rs)は契約と既存のPOSITION索引の小さい方を上限に照合する。元ブロックが同じ場合は本文を一度だけ検査。旧売却照会の全注文走査は512件上限を維持。履歴不足・一時的な読取容量不足と不整合を分ける。
+- [同一会期の検証引継ぎ](../devnet/t13-market-rewards.md#market-68)。実行、型検査、実DB、公開運転の判定は別途必要。
+
+<a id="integration-69"></a>
+## 2026-12-28　統合69　交代証書の保全と独立したEXEC取引
+
+- RFC-0006。11e7cc3fc2 で[初回の交代証書](../../kaspad/src/palw_tb1_holder/successor_exchange/handover_votes.rs)を公開前に保存。片方だけを失ったときは選択状態と証書を検査して同じ原本を補う。支払は公開側を必要とし、控えとの不一致を拒否。両方を失って再起動した場合の同一性は保証しない。[受付](../../kaspad/src/palw_tb1_holder/successor_exchange/ingress.rs)では完全受信済みの票・一方向資料も再通知する。通知は全列共通で最短40ms、進捗のない完全受信分は2秒で高速通知を止め、資料を残す。通信鍵の登録本文照合と読取待ちの分離は別途追跡する。
+- RFC-0014。4b25964250 の[毎秒EXEC](../../kaspad/src/palw_round_producer/realtime.rs)は直近候補の状態が一時的に読めない場合に、候補による除外を使わず通常選択する。再読でも一時エラーの場合は保留による補充がなく、キャッシュ済み取引とその出力に依存しない取引を含む非空の候補だけを通常検査へ進める。生成権・世代・時刻の検査を維持する。[実測引継ぎ](../devnet/t13-market-rewards.md#market-69)。
+- RFC-0005。④の[再開指示](t13-codex4-resume.md)を現存のQF1差分と統合済みの②の資源予約に合わせた。④の未コミット差分は取り込んでいない。
+
 ### 2026-12-28　Codex③　clients63
 
 RFC・ADR 0001、0004〜0011、0015、0016、0018、0019。所有者と原本、入金履歴、Claim送出予約、注文・容量・役務の最新照会を接続。合意、発効、公開条件の変更なし。[対象版、復元手順、回帰と残件](t13-client-restart-credits.md)。実行検証は未実施。
 
+<a id="integration-70"></a>
+## 2026-12-28　統合70　TB1通信鍵・EXEC・QF1・クライアント
+
+- RFC-0006。9e4ce40a38 の[役務選択](../../consensus/core/src/palw_fast_worker_v1/selected.rs)は選択先端、取込世代、取得可能な公開世代、要求した状態点、読取コールバックの一回性、外側の成功を照合。公開世代を返さない旧アダプタでは同一先端での公開世代変更は検出できない。
+- RFC-0006。5c6eddb9f1 で[鍵登録本文](../../kaspad/src/palw_tb1_holder/successor_exchange/channel_recovery/body.rs)のヘッダーと取引ルート、役務取引1件、元の割当、席、用途とコミットメントを確認。現任と独立回では元の署名鍵・用途一覧も照合。明示された過去本文の不在だけが外部照会や保存原本の参照理由となる。先行取得は用途ごとに4席を巡回。[独立回](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle.rs)で履歴待ちがあれば選択状態を確認して別用途へ回す。照会自体の失敗、世代変更、資料不一致は引き継がない。
+- RFC-0014。122ed30154 の[直近候補照合](../../kaspad/src/palw_round_producer/realtime.rs)は1件の待ちで次の候補の検査を省かない。候補選択時の保留による除外がなく、未確認取引とその出力に依存しない場合のみ、確認できた候補の重複を手数料とともに除外する。制御枠、生成権、署名期限は維持。
+- RFC-0005・0008・0011・0012。3c19ecc897 で④の[評価専用入力とCourt復元](t13-qf1-eligibility-handoff.md)を統合。承認以外の戻り値の通常workerでの自動消費は追跡中。
+- RFC-0001・0015・0016・0019。565fb26877 と Studio 76089e5 に③の[clients63](t13-client-restart-credits.md)を統合。共有出力の所有者総額の表示は一度だけにし、移動番号を持たない決済受領の表示も維持。
+
+<a id="integration-71"></a>
+## 統合71　非報酬評価の再実行・資料待ち・反証
+
+2026-12-28。LLMarket `f97971e70e`。RFC-0005 §12と0008・0009・0011の適用契約に限定。REVIEW_HOLDを維持。選出・署名条件、公開設定、報酬の規則を変更しない。
+
+- [子プロセス](../../misaka/palw/sdk/src/qf1_cli/mod.rs)は `--worker-evaluation-body` で元の答え・Ticketや長さを渡さずに全件再実行し、4組のroot・件数とTicketを返す。親が元の署名、評価契約、選出と期限、同じ登録資料を照合する。実行失敗は反証に使わない。
+- [評価側](../../misaka/palw/remote/src/tb1_exposure/exec_input/evaluation_worker.rs)は `from_evaluation_context` で登録本文を再構成し、署名を検査したバッチに対して `EvaluationWorker::poll` を呼ぶ構成。選択状態のスナップショットを使用し、合意読取ロック外で実行する。不一致を保存して同じ選出と受付点で再開し、渡された開示または選択履歴のLastChunk・Endを再判定する。候補の保存、提出待ち、選択受理、裁定成立を区別する。承認用メッセージは送金や受賞の根拠に使わない。
+- [手数料担当](../../kaspad/src/palw_tb1_holder/ready_fees/evaluation.rs)には既存の明示的な原資・料金上限と `panel_material.public_request=true`、元Claimの `original`、専用の `evaluation_filing_directory` が必要。対象は `<claim>/evaluation-<登録ブロック>.filing` のみ。[合意側の事前検査](../../consensus/core/src/palw_tb1/qf1_terminal_carrier/evaluation.rs)で原本、独立席、期限、容量、反証、参照を再検査する。未決の裁定は空きマーカーの候補とし、[選択履歴](../../misaka/palw/remote/src/tb1_exposure/exec_input/terminal_case/observation.rs)とCourt状態を突き合わせる。
+- 残件は署名済みの非報酬登録を常駐側で読み、評価を定期的に呼ぶ処理、未取得の資料を要求して受け取るまでの自動化、複数ホストでの再送・支払排他の実証。既存の有償CLIを評価用に流用しない。新しい所有者復旧と合意creditの分担は[統合状況](t13-integration-status.md)を参照する。
+
 ### 2026-12-28　Codex③　clients64
 
 RFC・ADR 0001、0003〜0012、0015、0016、0018、0019。価格・予約と選択口座、支払、Original、役務の読取・復元を更新。従来の受付契約、合意、発効条件を維持。[適用順、操作、再現手順と残件](t13-client-selected-book.md)。実行検証は未実施。
+
+## T13のFalcon認可の対象範囲　2026-12-28 ユーザー決定
+
+[②の担当仕様](t13-codex2-asset-recovery-goal.md)を改定。T13は新規Genesisで開始する。従来の進捗表や引継ぎ中のT12資産・履歴移行は今回のT13実装の残件に含めない。T13内での初回登録、支出、鍵更新、独立復旧、未決権利の保全、同一Genesisの再起動・再編・Pruned IBDとD07の検証は維持する。T12の履歴と既存の互換処理は保全する。
+
+<a id="integration-72"></a>
+## 統合72　選択済みのQF1評価とclients64
+
+- LLMarket `8c26b2bd01`、Studio `8cf94ac` に[③のclients64](t13-client-selected-book.md)を統合。注文照会、通常支払の消費、Original再送を更新。注文一覧と売却代金の照会で従来のチェックポイント要否を維持した。
+- `0e45cdf5c5` で[②のFalconと復旧](t13-codex2-asset-recovery-goal.md)をT13新規Genesisに限定。T12の移行目録や同意をT13の起動条件に含めない。
+- LLMarket `0caac4e080`。[常駐役務](../../kaspad/src/palw_tb1_holder/evaluation.rs)は既存のCourt専用ディレクトリまたは資料専用holderの `qf1-evaluation.json` を明示した場合だけ起動する。ファイルは運転者所有でグループ・他者の書込不可。対象は設定した1件の非報酬Originalで、秘密鍵を要求しない。通常のkaspadで実時計を使い、隔離時計は有効にしない。
+- 設定は `genesis`、`original`、`public_key`（選出席の公開鍵原本）、`directory`、`executable`（絶対パス）、`model`、`runtime_config`、`tokenizer`、`tokenizer_id`、`descriptor`、`source`（元のUTF-8本文のパス）、`max_tokenizer_bytes`、`max_source_bytes`、`max_job_tokens`、`max_records`、`max_close_bytes`、`max_blocks`、`timeout_ms` を指定する。相対パスは役務ディレクトリ基準。原本と上限は登録時の契約に合わせる。手数料設定の `panel_material.original` と `evaluation_filing_directory` が評価対象、保存先と一致する必要がある。
+- [登録読取](../../misaka/palw/remote/src/tb1_exposure/exec_input/evaluation_worker/registration.rs)は選択されたEXECの全登録から集合を照合し、対象だけを復元。[完全再実行](../../misaka/palw/remote/src/tb1_exposure/exec_input/evaluation_worker/replay.rs)は合意セッションとholderのロックを解放してから行う。処理後に再取得した選択枝で、元先端の祖先関係、取込世代、選出、登録、原本、実行入力、期限を再検査する。元の枝を外れた結果から承認しない。終了時は子プロセスを回収する。
+- 不一致時の[公開資料要求](../../kaspad/src/palw_tb1_holder/ready_fees/evaluation/openings.rs)は `panel_material.evaluation_opening_fees` に `last_chunk` と `end` の専用outpointを各2件指定した場合に限る。提出原資と分離しLastChunkの回答後にEndへ進む。資料不足では成功させない。直接反証がある場合には新しい開示待ち記録を作らない。
+- 一致時は担当別の `.unsigned` に未署名の承認用原本を保管する。正規の承認署名と搬送は残件。[当選者限定の受付規則](../../consensus/core/src/palw_tb1/qf1_original_carrier.rs)では新しい非報酬Originalを受理できない。今回の処理は適用契約で既に受理されたものに限る。REVIEW_HOLD、公開発効、採掘・支出の権限を維持する。
+
+<a id="integration-73"></a>
+## 統合73　非報酬評価の承認と契約別の有償Final
+
+2026-12-28。基点 `37fcf7f0ad`、承認 `3c265f1cf0`、[④の契約別認証](t13-credit-finality-handoff.md)を `62be74fcbe` まで統合した `8445f398de`、送信と回帰 `cf76b4b2fa`。Studioは `8cf94ac`。静的照合のみ。
+
+### RFC-0005 §12、0008　選出済みの非報酬評価
+
+- [設定と再実行](../../kaspad/src/palw_tb1_holder/evaluation.rs)は統合72の設定を維持する。承認も行う場合は `qf1-evaluation.json` の `approval` に `receipt`（Originalの受理ブロック）、`duty`（選出された担当の64バイト識別子）、`signing_directory`（席の保管先）を指定する。鍵は既存の単独席読取で公開鍵原本と照合し、手数料鍵の兼用を拒否する。
+- [費用設定](../../kaspad/src/palw_tb1_holder/ready_fees/approval.rs)は `ready-fees.json` の `material_only_genesis` と同じGenesisを要求する。`panel_material.evaluation_approval_fees` に承認・元取引参照の順で専用outpointを2件指定する。反証提出・資料要求との重複、再利用、片側設定を拒否する。支出上限、利用権、保護原資と成熟の検査を維持する。
+- [承認処理](../../kaspad/src/palw_tb1_holder/evaluation/approval.rs)は完全再実行で一致後のメモリ上の許可を1回消費する。同じ合意インスタンス・取込世代・選択先端・公開世代、元の担当、期限と契約を再検査する。資料待ち、候補、反証と競合すれば保留する。再起動時に未署名記録や保存署名だけから再送しない。原本を再照合して既存の署名が有効なら再利用する。組の片方がプールに残れば同一取引の未収録側だけを送る。[送信時](../../protocol/flows/src/flow_context.rs)にも各取引の選択先端、取込世代と公開世代を再確認する。
+- [選択枝での収録確認](../../kaspad/src/palw_tb1_holder/evaluation/observed.rs)は元のEXEC登録、資金参照、証明書、承認本文と署名、coinbaseの対応を再読する。未収録と破損を区別する。履歴欠損では保留。登録署名群の検査結果は同一の担当、元契約、選択状態、本文に限定し1件を保持する。
+- [送信条件](../../consensus/core/src/palw_tb1/qf1_terminal_carrier/evaluation.rs)は既存の隔離登録条件、現行規則、公開Final条件、PANEL設定が揃った場合に限定する。公開側は [Original受付](../../consensus/core/src/palw_tb1/qf1_original_carrier.rs)と[終端処理](../../consensus/core/src/palw_state_v2/qf1_terminal_court.rs)に当選者限定の制約がある。公開網に非報酬枠を追加するには対象契約、選出、負担、反証と発効境界の明示的な採択が必要。今回の変更は受付条件を変更しない。実際に適用可能な登録と選出の成立は未実証。
+
+### RFC-0011、0015、0018　有償の確定位置
+
+承認行だけのClaimに経済的な確定位置を与えない。公開Finalで元の認可、予約と担保を確認し、対象契約の順序と逆索引を一緒に記録する。最小GC2の実Finalと供給開始、旧P2、標準G14を区別する。[解放候補](../../consensus/core/src/palw_state_v2/moe3_award/maturity_candidate.rs)は元の位置、親と候補の両方、未決のCourtと後続履歴を再照合する。[復元](../../consensus/core/src/palw_state_v2/qf1_terminal_court/restore/anchors.rs)では同数の別枝、孤立した索引と誤った契約を区別する。[検証引継ぎ](../devnet/t13-market-rewards.md#market-73)。
 
 ### 2026-12-28　Codex③　clients65
 
@@ -1639,9 +1921,65 @@ RFC・ADR 0001、0004、0007、0008、0011、0015〜0017、0019、0020。個別�
 
 RFC・ADR 0001、0004、0008、0011、0015〜0017、0019、0020。混在移転、登録履歴、共有予約、期限後の役務と受賞の再読を接続。合意、原期限、発効条件は維持。 LLMarket 3544f81f28、Studio 0e69b58。[変更先、回帰と再開条件](t13-client-movement-paths.md)。実行検証は未実施。
 
+<a id="integration-74"></a>
+## 統合74　T13口座の認可と保留取引の再判定
+
+2026-12-28。基点 `8c928cddc5`。[②の資産保全](t13-asset-recovery-handoff.md)を `a3e6413d8f` まで `1137ae2074` で統合。T12からの移行は対象外。復旧搬送のV2は従来の隔離契約に限定する。[次の②](t13-codex2-recovery-history-goal.md)は保存と同期後の再判定、[次の④](t13-codex4-launch-readiness-goal.md)は網設定と起動・発効判定を担当する。
+
+- [③の対象取引照合](t13-client-target-writers.md)と[口座・資金移動の再開](t13-client-movement-paths.md)はLLMarket `3eb4ba3115`・`61f1e406cf`、Studio `d1d0faf` で統合。9ファイルの競合を解消し、選択枝と公開世代の前後照合、売却代金・返金、対象の書込順が特定できる場合のPOSITION照合を併存させた。
+- `c56ec1749c`。[口座読取](../../consensus/core/src/pq_accounts/wallet.rs)とプールの認可は停止決議の世代、署名対象の親、決議ID、発効境界を照合する。[保留取引](../../mining/src/evm_mempool.rs)は対象senderとnonceの範囲を固定し、選択状態をプール書込ロックの外で取得する。権限、期限、確定nonce、署名済みの取引と世代を再確認してから失効分を除外する。
+- [ブロック候補と観測](../../mining/src/manager.rs)、[pending RPC](../../kaspad/src/eth_rpc.rs)、[P2P再告知](../../protocol/flows/src/flow_context.rs)、[本文要求](../../protocol/flows/src/v8/txrelay_evm.rs)から同じ判定を使う。読取不能や照合中の変更は再試行。RPCで未取得をnonce 0とみなさない。再告知を見送り、本文要求時は現時点で渡せる取引だけを返す。高負荷時の再試行頻度、実ノード間での収束は[次会期](../devnet/t13-market-rewards.md#market-74)に実測する。
+
+<a id="integration-75"></a>
+## 統合75　EXECの署名前再照会、再編後の注文、TB1後継委任
+
+2026-12-28。基点 `6c475ebe7c`、実装 `480b94e085`。[次会期の観測](../devnet/t13-market-rewards.md#market-75)。合意の生成権、制御枠、署名条件、原期限、公開設定は維持した。
+
+- RFC-0014。[毎秒EXEC](../../kaspad/src/palw_round_producer.rs) は未署名時に[選択親と担保支払先](../../consensus/src/pipeline/virtual_processor/processor/palw.rs)を照合する。一時的な読取不足は既存の再照会1回を割当照会と共有する。未登録・破損で同じ秒を閉じる。署名予約後の再試行は追加しない。
+- RFC-0016。[再編による注文再入場](../../mining/src/manager/selected_acceptance.rs)は入力補完時の親原本を[書込直前](../../mining/src/manager.rs)に比較する。親の消失・交代・到着で判定が変わり得る行だけを末尾に保留し、当該ページでの再検査と二重課金を避ける。通常の新規受付・一括受付・孤児昇格はこの再編用キューを使用しない。
+- RFC-0001・0014。[P2Pサービス](../../protocol/flows/src/service.rs)で低優先の[EVM取引告知](../../protocol/flows/src/flowcontext/evm_transactions.rs)を処理する。ブロック到着・RPC受付での告知用の追加照会待ちを除いた。通常2秒、512件で早期処理。待ち行列と処理中は各最大4,096件。PQ設定のある網では[選択状態](../../protocol/flows/src/flow_context.rs)の照会失敗や合意インスタンス交代時に送らず、待ち行列の空き分を戻して2秒待つ。上限超過の告知は破棄し、プールに残る取引は従来の定期再告知に委ねる。入金請求の配信とブロック受理条件は維持する。
+- RFC-0006。[現任Jobと後継委任の並行処理](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/turns.rs)でスレッド生成を拒否された場合、未開始の後継処理をJob供給後に同じ巡回内で1回実行する。開始済み処理の待機、エラー、panicでは再実行しない。
+
 ### 2026-12-28　Codex③　clients67
 
 RFC・ADR 0004、0008、0011、0014〜0016、0018〜0020。混在移転、PANEL・資料義務、外部履行の再照合を接続。原契約と発効条件を維持。 LLMarket 139bc0ad91、Studio 9d72a44。[適用順、回帰と再開条件](t13-client-shared-writers.md)。実行検証は未実施。
+
+<a id="integration-76"></a>
+## 統合76　親の変更を伴う注文受付とクライアントの原本照合
+
+2026-12-28。基点 `03754cff53`、LLMarket `ae32fde5a1`、Studio `0bf6aa8`。[次会期の観測](../devnet/t13-market-rewards.md#market-76)。Genesis・署名条件・公開設定・発効条件の変更なし。
+
+- RFC-0014・0016。[単件・一括・孤児昇格](../../mining/src/manager.rs)の補完時にプール親の有無、署名を含む原本の参照、台帳公開世代を保持する。[書込前の照合](../../mining/src/manager/admission.rs)で変化した行は[入力と手数料を再計算](../../mining/src/mempool/validate_and_insert_transaction.rs)する。検証中はプールの書込ロックを外す。ローカルの受付費用を再徴収しない。元の権限と再確認した権限を両方照合し、再度変化した場合は挿入を見送る。再編キューだけは統合75の期限・予約・再開順を維持する。
+- 同じ一括受付で先に入った親を使う子は、親到着前の入力不足を破棄して再判定する。孤児の古い入力はすべて再取得する。入力不足は孤児受付を許可した場合に限り保管対象に戻す。二度目の競合で保留したP2P取引の再到達は将来の再告知に依存する。取り込むブロックの受理規則は変更していない。[受付回帰9件](../../mining/src/manager/parent_admission_tests.rs)。
+- RFC-0004・0008・0011・0015・0016・0018・0019・0020。[③のclients67](t13-client-shared-writers.md)の `c0a74d6a2f` と `a5f70c6` を `2ef3b0744e` と `0bf6aa8` に統合。[POSITION](../../rpc/core/src/market_action/effect/assets/sequence.rs)で他の支払人と注文原本の競合を照合する。共同残高の欠落を本人の差額だけで補完しない。[PANEL](../../misaka/apps/cli/src/paid_submission/panel_archive.rs)は選択点・取込世代・再接続・原期限を照合し、資料なしの判定にも適用する。[資料の引渡し](../../misaka/apps/cli/src/paid_submission/series_award_receipts/duties.rs)は長い照会中に記録が変われば保留。[Walletの復元](../../wallet/core/src/utxo/context/market/delivery.rs)は依頼IDと既存記録を照合し、新たな履行判断や再送許可を与えない。
+
+<a id="integration-77"></a>
+## 2026-12-28　統合77　同一Genesisの履歴と通常役務の開始条件
+
+- RFC-0020　④の[起動・発効履歴](t13-launch-readiness-handoff.md)を `bc338d062c` で統合。`a5c6984dfe` で現用Factoryの準備時と書込時の発効情報を照合し、別ハンドルの更新後は再openを要求する。T13の独立GenesisとMainnetの有償設定に未承認の値を補わない。
+- RFC-0001・0018　②の[同一網での履歴復元](t13-recovery-history-handoff.md)を `a39fdc8a0f` で統合。[取込の切替](../../consensus/src/consensus/ctl.rs)でGC2、Falcon、Court資料、発効履歴を確認する。独立復旧V2は隔離限定。EVM保留取引の挿入・除去時に、同じ世代番号を持つ旧インスタンスと現用のインスタンスを識別する処理は①の確認対象。
+- RFC-0005・0006・0014　`89cde7c3ab` でEXECの旧走査から予約・提出まで候補の変更を再確認。予約済みの署名権は再利用しない。TB1は旧委任中も予定された発効境界を候補の時計で照合する。QF1常駐評価は選択先端・取込・公表世代と現用インスタンスの変更時に古い評価の起動を見送る。REVIEW_HOLDを維持する。
+
+[②の次の担当と受入条件](t13-codex2-material-retention-goal.md)・[実証担当への引継ぎ](../devnet/t13-market-rewards.md#market-77)。
+
+<a id="integration-78"></a>
+## 2026-12-28　統合78　現用インスタンスとEVMの保留取引
+
+本体 `48bcc796cf`。[daemon](../../kaspad/src/daemon.rs)で現用の合意管理を[MiningManager](../../mining/src/manager.rs)に結合する。[管理側](../../components/consensusmanager/src/lib.rs)で現用インスタンスを照合し、切替・pruningと競合する場合は更新を保留する。挿入、失効除去、テンプレートの手数料と入金請求の再判定、[キャッシュ](../../mining/src/cache.rs)の再使用で別DBの同じ世代番号を区別する。[pendingの応答](../../kaspad/src/eth_rpc/pending.rs)は取込epochも照合する。[P2P](../../protocol/flows/src/flowcontext/evm_transactions.rs)の確定点は送信キュー登録。既に登録した通信の取消しは含まない。PQ未設定網の遅延告知は従来の条件を維持する。eth_getLogs・eth_feeHistoryでpendingをlatestへ変換する既存仕様の扱いは③と確認する。
+
+[全20 RFCの分担と完了判定](t13-rfc-closure.md)に要件単位の判定方法を追加。②の復元、④の発効を通しても①・③の通常呼出側に残件があれば統合完了としない。
+
+<a id="integration-79"></a>
+## 統合79　2026-12-28　同期切替、報酬監視、連続注文板
+
+`8b22eee254` → `fdaa680ee8`。②の復旧履歴 `a9b2e96a7f` と④の3網共通化 `54be88967c` を含む。①の次の4表は調査済みの範囲を示す。要件の粒度が異なるので合算して実装率を出さない。
+
+- [0006](t13-tb1-closure-matrix.md)　交代票の署名前と原本保存後に同期状態を照合。合意実体が替わった場合は古い接続通知を破棄する。②が履歴、④が適用版、①が通常運転を照合する。
+- [0014](t13-exec-closure-matrix.md)　同じ選択親と公開世代でも取込世代が異なるときは古い生成候補を再利用しない。署名済み上限と読取り予算を維持する。現行64枠でEXEC単独は最長63秒連続。120秒連続の供給は未達。
+- [0015](t13-settlement-closure-matrix.md)　資料不足時の再読と報酬監視の巡回位置を保存。署名済み原本と所有者が一致する位置から再開する。最後のJobの後続認証不足と独立原資計画の接続は①に残る。
+- [0016](t13-market-closure-matrix.md)　連続板の約定と残量を先に計画し、台帳更新の成功後だけ板へ反映する。拒否で板を捨てず、複数失効はID順で解放する。性能は未測定。
+
+[共通の完了条件](t13-rfc-closure.md)に従って②④へ横断確認を割り当てる。③は0019、①は通常workerと統合後の最終照合を担当。[実証引継ぎ](../devnet/t13-market-rewards.md#market-79)は別判定。
 
 ### 2026-12-28　Codex③　clients68
 
@@ -1650,3 +1988,31 @@ RFC・ADR 0001、0003、0004、0008、0011、0014〜0016、0018〜0020。注文�
 ### 2026-12-28　Codex③　clients69
 
 RFC-0019の外部読取・型付き原因・送信予約・選択履歴をRFC-0001、0007、0015、0016と照合。統合版の公開世代検査、支払再確認と③の後続観測を合わせる手順を記録。 LLMarket 722d9d78b8、Studio 10e9de4。[要件、変更先、統合手順、回帰と再開条件](t13-client-acceptance-windows.md)。実行検証は未実施。
+
+<a id="integration-80"></a>
+## 統合80　2026-12-28　後続認証の不足、TB1再提示、EXEC予約と市場の履歴
+
+LLMarket `460dfa9ac0` → `0d85abaf0e` → `dd895ef3e3` → `775ee2566a`。Studio `0bf6aa8` → `ee743ab`。T13新規Genesisを前提に既存契約、制御枠、公開発効、REVIEW_HOLDを維持した。
+
+- [RFC-0006](t13-tb1-closure-matrix.md)　役務の開始と再提示で認証済みの起動原本、任期、4席の原資、消費キーと容量を再照合。独立保管先、収録枠、②の復元、④の発効版が照合待ち。
+- [RFC-0014](t13-exec-closure-matrix.md)　SCHEDULEの容量は設定されたTB1方針から取得する。現用実体と世代を確認し、古いテンプレート予約を解放する。現行のEXEC連続上限は63秒で、全体の1 BPSは未達。
+- [RFC-0015](t13-settlement-closure-matrix.md)　最小検証の後続認証を調べ、確定分と進行中分の不足を分ける。通常のJob巡回を同じターンに一度だけ前倒しできる。個別の署名・役務・資金の検査を維持。運転開始前に最後のJobまで独立して実行できるかの総合判定は残る。
+- [RFC-0016](t13-market-closure-matrix.md)　非締切時に連続注文が少なければ既存の索引から失効候補を読む。復元時のDAA超過と早すぎる失効を検査する。締切時・連続注文多数などの全件走査と負荷測定は引き続き対象。
+- [RFC-0019 clients68](t13-client-bid-refunds.md) と [clients69](t13-client-acceptance-windows.md) の固定末尾を統合。LLMarket `4a58421d82`、Studio `10e9de4`。①③で競合した7ソースと管理文書2件を解消。CLIとRPCが受理後の板から元の注文を特定し、前後それぞれで返金と期限を照合する。役務報酬の支払いが受賞より後なら支払側の選択親で後続Jobを照合する。外部事業者との実際の受領照合は別途必要。
+
+[次の実証](../devnet/t13-market-rewards.md#market-80)で同一候補の合否を判定する。今回の構文確認は実行を伴わない。
+
+<a id="integration-81"></a>
+## 統合81　役務・市場・搬送・後続原資と契約の照合
+
+LLMarket `5332e14bb7` から `a03ce404a4`。③ `dcab64a1d5`、② `f0b4876147`、④ `77d9bf7998` まで統合。Studioは `0e696e6` を `1033151` で統合した。後続の専用枝の変更はこの集計に含めない。
+
+- ① `be7f902590`、`a5c6436831`、`e96861553c`。[TB1](t13-tb1-closure-matrix.md)の原本と先行準備、[EXEC](t13-exec-closure-matrix.md)の中継、[決済](t13-settlement-closure-matrix.md)の後続原資と認証量、[市場](t13-market-closure-matrix.md)の注文期限索引を更新。将来の容量、末尾Jobの資源、注文処理の残る全体走査を追跡する。
+- [資料供給と精算](t13-recovery-closure-0010.md)の終了と全額、[契約と発効](t13-contract-closure-handoff.md)の旧認可・旧CLI、[クライアント](t13-client-execution-contracts.md)の未接続を[担当表](t13-rfc-closure.md#handoff-81)で分担。担当別の実装確認件数は全体の完了率に換算しない。
+
+<a id="integration-82"></a>
+## 統合82　常駐Jobの準備、役務交代、市場照会
+
+① `c8c4ee57ac` で[準備済み周期と保管余力](t13-settlement-closure-matrix.md)、[役務応募前の入力再確認](t13-tb1-closure-matrix.md)、[所有者別の注文と複数市場の拘束](t13-market-closure-matrix.md)、[資料搬送の事前確認](t13-delivery-preflight-82.md)を接続。後続資源は現見積に基づく診断。実配置の自動収集、全役務の将来枠、末尾までの支払可否を引き続き追う。
+
+LLMarketに② `ad2d1dc6db`、③ `cfb0b566fd`、④ `334fbad491` まで統合し `6aed094fa1`。Studioは `fbc4d31` を `401dd0d` で統合。元の入金と精算履歴、再取得の費用、選択済みnonce、旧CLI生成経路の除外、認証済みスロットと元の試行の対応を含む。[静的な集計範囲](t13-integration-status.md#progress-82)と実機判定を分ける。

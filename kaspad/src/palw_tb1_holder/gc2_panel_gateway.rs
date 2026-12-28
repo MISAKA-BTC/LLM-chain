@@ -1,5 +1,5 @@
 //! Independent selected P2 replay. The operator need not hold any TB1 dealer seat.
-use super::gateway_delivery::{Delivery, prepare};
+use super::gateway_delivery::{Delivery, Publication, prepare};
 use super::*;
 use kaspa_consensus_core::Hash64;
 
@@ -24,7 +24,7 @@ pub(super) struct Gateway {
 }
 
 impl Gateway {
-    pub(super) fn open(root: &Path, params: &Params) -> io::Result<Option<Self>> {
+    fn read_settings(root: &Path, params: &Params) -> io::Result<Option<Settings>> {
         let file = match OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -61,6 +61,19 @@ impl Gateway {
         if !root.join("gc2-panel-worker.json").try_exists()? {
             return Err(io::Error::other("P2 gateway needs gc2-panel-worker.json"));
         }
+        Ok(Some(cfg))
+    }
+
+    pub(super) fn preflight(root: &Path, params: &Params) -> io::Result<bool> {
+        let configured = Self::read_settings(root, params)?.is_some();
+        if configured {
+            super::worker_authority::Authority::preflight(root, params, 1)?;
+        }
+        Ok(configured)
+    }
+
+    pub(super) fn open(root: &Path, params: &Params) -> io::Result<Option<Self>> {
+        let Some(cfg) = Self::read_settings(root, params)? else { return Ok(None) };
         Ok(Some(Self {
             root: root.to_path_buf(),
             profile: cfg.profile,
@@ -100,6 +113,7 @@ impl Gateway {
         kaspa_consensus_core::palw_fast_worker_v1::current(native, tip, epoch)?;
         lane.save(&self.root, self.profile, tip, next)?;
         for slot in slots {
+            let publication = Publication::capture(native, tip, epoch)?;
             let Some(vote) = self.authority.poll(native, params, tip, slot, &self.root)? else {
                 continue;
             };
@@ -107,7 +121,7 @@ impl Gateway {
             frame.extend_from_slice(self.profile.as_byte_slice());
             frame.extend_from_slice(slot.as_byte_slice());
             borsh::to_writer(&mut frame, &vote)?;
-            return prepare(&self.root, &self.collectors, frame, native, tip, epoch, |_| {
+            return prepare(&self.root, &self.collectors, frame, native, publication, |_| {
                 self.authority.reserve_send(&self.root, self.profile, slot, &vote, kaspa_core::time::unix_now())
             });
         }

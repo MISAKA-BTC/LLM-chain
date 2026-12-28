@@ -19,6 +19,41 @@ pub enum HistoryReadV1 {
     Unavailable,
 }
 
+impl HistoryReadV1 {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Continue => "continue",
+            Self::Memory => "memory",
+            Self::Storage => "storage",
+            Self::Source => "source",
+            Self::GenerationChanged => "generationChanged",
+            Self::Interrupted => "interrupted",
+            Self::InvalidData => "invalidData",
+            Self::Unavailable => "unavailable",
+        }
+    }
+
+    /// Read recovery hint only. Never an instruction to retry a write.
+    pub const fn resume_key(self) -> &'static str {
+        match self {
+            Self::Continue => "sameCursor",
+            Self::Memory => "memoryAvailable",
+            Self::Storage => "storageAvailable",
+            Self::Source => "reacquireSource",
+            Self::GenerationChanged => "refreshGeneration",
+            Self::Interrupted => "restartRead",
+            Self::InvalidData => "repairAndReverify",
+            Self::Unavailable => "inspectAvailability",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        use HistoryReadV1::*;
+        [Continue, Memory, Storage, Source, GenerationChanged, Interrupted, InvalidData, Unavailable]
+            .into_iter().find(|value| value.as_str() == key)
+    }
+}
+
 #[derive(Error, Debug, Clone)]
 pub enum ConsensusError {
     #[error("history {0:?}: {1}")]
@@ -61,13 +96,22 @@ pub enum ConsensusError {
     General(&'static str),
 
     #[error("utxo inquirer error: {0}")]
-    UtxoInquirerError(#[from] UtxoInquirerError),
+    UtxoInquirerError(UtxoInquirerError),
 
     #[error("{0}")]
     GeneralOwned(String),
 }
 
 pub type ConsensusResult<T> = std::result::Result<T, ConsensusError>;
+
+impl From<UtxoInquirerError> for ConsensusError {
+    fn from(error: UtxoInquirerError) -> Self {
+        match error {
+            UtxoInquirerError::History(kind) => Self::History(kind, "accepted history read failed".into()),
+            other => Self::UtxoInquirerError(other),
+        }
+    }
+}
 
 impl ConsensusError {
     /// Retain the typed cause when crossing a local io::Result interface.

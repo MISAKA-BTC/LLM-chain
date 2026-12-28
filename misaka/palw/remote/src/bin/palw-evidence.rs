@@ -1,6 +1,8 @@
 //! `palw-evidence` — the independent DA transport for a PALW claim's evidence (RFC-0009 stage B, the network half). Std only; no node, no key.
 //!
 //! ```text
+//!   palw-evidence delivery-preflight --delivery-plan <json>  local limits only, also accepted on fetch, publish and artifact-fetch
+//!     An explicit execution plan uses absolute Unix ms and shares <json>.delivery-usage across all participants.
 //!   palw-evidence serve   --root <dir> --listen 0.0.0.0:8088            a reference provider: verifies what it is given, serves the layout over HTTP
 //!   palw-evidence publish --claim <hex> --from <rail --evidence-out dir> --providers <list> [--min-verified N]
 //!   palw-evidence status  --claim <hex> --roots <claim.json> --providers <list> [--now-daa N] [--min-copies K]
@@ -40,6 +42,7 @@
 use std::path::{Path, PathBuf};
 
 use kaspa_hashes::Hash64;
+use misaka_palw_remote::delivery::DeliveryRun;
 use misaka_palw_remote::evidence::{ClaimRoots, EvidenceManifestV1, ManifestLimits};
 use misaka_palw_remote::transport::{
     EvidenceProvider, ProbeMode, ProviderSpecV1, check_availability_v1, fetch_claim_material_any, open_providers_v1,
@@ -120,9 +123,14 @@ fn artifact_command(
     kernel_root: Option<Hash64>,
     providers: &str,
     into: Option<PathBuf>,
+    meter: Option<&DeliveryRun>,
 ) {
     use misaka_palw_remote::public_material::*;
-    let opened = open_material_providers_v1(&providers_of(providers));
+    let specs = providers_of(providers);
+    let opened = match meter {
+        Some(run) => run.artifact(&specs, network_domain, class, artifact_root, kernel_root),
+        None => open_material_providers_v1(&specs),
+    };
     let refs = material_refs(&opened);
     let seed = class;
     match command {
@@ -243,9 +251,11 @@ fn main() {
             None,
             &providers.unwrap_or_else(|| die("--providers is required")),
             Some(drop_dir.unwrap_or_else(|| die("drop_dir= is required"))),
+            None,
         );
         return;
     }
+    let mut delivery = None;
     let (mut claim, mut roots, mut providers, mut out, mut from, mut root, mut listen) = (None, None, None, None, None, None, None);
     let (mut min_verified, mut min_copies, mut now_daa, mut max_store_gb) = (1usize, 2usize, None::<u64>, 64u64);
     let (mut file, mut into, mut network_domain) = (None::<PathBuf>, None::<PathBuf>, None::<String>);
@@ -253,6 +263,7 @@ fn main() {
     while let Some(flag) = args.next() {
         let mut value = |name: &str| args.next().unwrap_or_else(|| die(format!("{name} needs a value")));
         match flag.as_str() {
+            "--delivery-plan" if delivery.is_none() => delivery = Some(PathBuf::from(value("--delivery-plan"))),
             "--claim" => claim = Some(value("--claim").to_ascii_lowercase()),
             "--roots" => roots = Some(PathBuf::from(value("--roots"))),
             "--providers" => providers = Some(value("--providers")),
@@ -277,6 +288,30 @@ fn main() {
             }
             other => die(format!("unknown flag {other}")),
         }
+    }
+    let mut meter = None;
+    if let Some(path) = delivery {
+        if !matches!(command.as_str(), "delivery-preflight" | "fetch" | "artifact-fetch" | "publish") {
+            die("unexpected delivery plan");
+        }
+        let (report, run) = DeliveryRun::prepare(&path, command == "delivery-preflight").unwrap_or_else(|e| die(e));
+        meter = run;
+        let encoded = serde_json::to_string(&report).unwrap_or_else(|e| die(e));
+        if command == "delivery-preflight" {
+            println!("{encoded}");
+        } else {
+            eprintln!("{encoded}");
+        }
+        if report.insufficient || report.missing_limits {
+            die("insufficient or unknown delivery capacity");
+        }
+        if command == "delivery-preflight" {
+            return;
+        }
+        let run = meter.as_ref().unwrap_or_else(|| die("missing delivery usage owner"));
+        eprintln!("delivery usage directory {}", run.directory().display());
+    } else if command == "delivery-preflight" {
+        die("--delivery-plan is required");
     }
     let need = |v: &Option<String>, name: &str| v.clone().unwrap_or_else(|| die(format!("{name} is required")));
     #[cfg(unix)]
@@ -308,6 +343,7 @@ fn main() {
             kernel_root.as_deref().map(|k| hex_arg("--kernel-root", k)),
             &need(&providers, "--providers"),
             into,
+            meter.as_ref(),
         );
         return;
     }
@@ -333,7 +369,21 @@ fn main() {
             let manifest =
                 local.manifest_for(&claim).unwrap_or_else(|| die(format!("{} holds no manifest for claim {claim}", from.display())));
             let specs = providers_of(&need(&providers, "--providers"));
-            let opened = open_providers_v1(&specs);
+            let opened = match &meter {
+                Some(run) => run.evidence(
+                    &specs,
+                    hex_arg("--claim", &claim),
+                    &ClaimRoots {
+                        network_domain: manifest.network_domain,
+                        trace_root: manifest.trace_root,
+                        output_root: manifest.output_root,
+                        execution_root: manifest.execution_root,
+                        trace_chunk_count: manifest.trace_chunk_count,
+                        retention_deadline: manifest.retention_until_daa,
+                    },
+                ),
+                None => open_providers_v1(&specs),
+            };
             let refs: Vec<&dyn EvidenceProvider> = opened.iter().map(|b| b.as_ref()).collect();
             let report = publish_from_provider_v1(&claim, &manifest, &local, &refs).unwrap_or_else(|e| die(e));
             let ok = report.verified_copies() >= min_verified.max(1);
@@ -402,7 +452,10 @@ fn main() {
             let roots =
                 read_roots(&roots.unwrap_or_else(|| die("--roots <claim.json> is required: the claim's commitments from the chain")));
             let specs = providers_of(&need(&providers, "--providers"));
-            let opened = open_providers_v1(&specs);
+            let opened = match &meter {
+                Some(run) => run.evidence(&specs, hex_arg("--claim", &claim), &roots),
+                None => open_providers_v1(&specs),
+            };
             let refs: Vec<&dyn EvidenceProvider> = opened.iter().map(|b| b.as_ref()).collect();
             if command == "fetch" {
                 let out = out.unwrap_or_else(|| die("--out is required"));

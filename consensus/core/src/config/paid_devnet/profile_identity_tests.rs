@@ -147,4 +147,9 @@ fn paid_falcon_restore_requires_the_same_kernel_network_and_no_public_receipt() 
     assert!(params.check_paid_falcon_restore(&restore(manifest.network, false)).is_ok());
     assert!(params.check_paid_falcon_restore(&restore(h(45), false)).is_err());
     assert!(params.check_paid_falcon_restore(&restore(manifest.network, true)).is_err());
+    let mut empty = PalwStateCarriageV2::from_state(&PalwChainStateV2::genesis());
+    empty.last_point = Some(PalwBlockContextV2 { block: h(7), daa_score: 10, blue_score: 8, subsidy: 0 });
+    assert!(params.check_paid_falcon_restore(&empty.into_state(&rules, None).unwrap()).is_err());
+    params.evm_pq_launch.as_mut().unwrap().falcon.as_mut().unwrap().genesis = h(45);
+    assert!(params.check_paid_falcon_restore(&restore(manifest.network, false)).is_err());
 }

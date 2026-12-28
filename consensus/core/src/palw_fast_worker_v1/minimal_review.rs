@@ -1,4 +1,6 @@
 //! Actual accepted replay sources for the two minimal-review roles.
+mod award;
+pub use award::AwardWorkV1;
 use crate::{
     Hash64, block::Block, palw_gc2::{WorkContext, CertificationSubject},
     palw_minimal_review_v1::ReviewRoleV1, palw_state_v2::PalwChainStateV2,
@@ -16,8 +18,11 @@ pub fn replay_window_open(
     assigned: &crate::palw_minimal_review_v1::MinimalAllocationV1,
     allocated_ms: u64, response_timeout_ms: u64, daa: u64, now_ms: u64,
 ) -> io::Result<bool> {
-    let end = allocated_ms.checked_add(response_timeout_ms).ok_or_else(|| invalid("role timeout overflows"))?;
-    Ok(daa <= assigned.original_deadline_daa && now_ms < assigned.original_deadline_ms && now_ms < end)
+    let end = crate::palw_state_v2::minimal_review::full_response_end(
+        allocated_ms, response_timeout_ms, assigned.original_deadline_ms,
+    ).ok_or_else(|| invalid("funded replay lacks its full original response window"))?;
+    Ok((assigned.accepted.daa_score..=assigned.original_deadline_daa).contains(&daa)
+        && (allocated_ms..end).contains(&now_ms))
 }
 
 pub fn replay_locator(
@@ -38,7 +43,7 @@ pub fn replay_locator(
     // A child can advance Blue at the same DAA. Do not discard this seat
     // at equality or turn an expired seat into a new replay reservation.
     if now < clock || !replay_window_open(&assigned, allocated_ms, set.policy.response_timeout_ms, point.daa_score, now)?
-        || state.minimal_work_fault(claim)?.is_some()
+        || state.minimal_replay_on_hold(claim)?
     { return Ok(None); }
     let source = state.gc2_original_source(claim)?.ok_or_else(|| invalid("minimal replay lost authenticated Original"))?;
     if source.subject.original_id != claim || source.original_block != set.source.original_block
@@ -281,11 +286,25 @@ fn selected_review_allows_same_daa_and_closes_at_the_first_ms_boundary() {
     for seat in seats {
         let daa = seat.original_deadline_daa;
         let end = seat.original_deadline_ms;
-        assert!(replay_window_open(&seat, end - 20, 30, daa, end - 1).unwrap());
-        assert!(!replay_window_open(&seat, end - 20, 30, daa + 1, end - 1).unwrap());
-        assert!(!replay_window_open(&seat, end - 20, 30, daa, end).unwrap());
+        assert!(replay_window_open(&seat, end - 30, 30, daa, end - 1).unwrap());
+        assert!(!replay_window_open(&seat, end - 30, 30, daa + 1, end - 1).unwrap());
+        assert!(!replay_window_open(&seat, end - 30, 30, daa, end).unwrap());
         assert!(replay_window_open(&seat, 200, 30, daa, 229).unwrap());
         assert!(!replay_window_open(&seat, 200, 30, daa, 230).unwrap());
         assert!(replay_window_open(&seat, u64::MAX, 30, daa, 230).is_err());
+    }
+}
+
+#[test]
+fn selected_replay_needs_a_full_window_and_cannot_start_before_the_lot() {
+    let (_, seats, _) = crate::palw_minimal_review_v1::test_candidate_fixture([[1; 2592], [2; 2592]]);
+    for seat in seats {
+        let start = seat.original_deadline_ms - 30;
+        let daa = seat.accepted.daa_score;
+        assert!(replay_window_open(&seat, start, 30, daa, start).unwrap());
+        assert!(!replay_window_open(&seat, start, 30, daa, start - 1).unwrap());
+        assert!(!replay_window_open(&seat, start, 30, daa - 1, start).unwrap());
+        assert!(replay_window_open(&seat, start + 1, 30, daa, start + 1).is_err());
+        assert!(replay_window_open(&seat, start, 0, daa, start).is_err());
     }
 }

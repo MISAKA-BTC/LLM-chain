@@ -246,6 +246,15 @@ impl PalwChainStateV2 {
     /// Compare the entire retained subset with the network configuration.
     /// A post-cut import cannot omit an entry or append an unsigned one.
     pub fn check_genesis_work_history(&self, params: &Params) -> io::Result<()> {
+        if let Some(models) = params.autonomous_genesis_models() {
+            let point = self.last_point().ok_or_else(|| invalid("missing Genesis registry checkpoint"))?;
+            let active = params.autonomous_model_governance_at(point.daa_score);
+            self.check_genesis_market_history(&models, active)?;
+            let exec = params.first_exec_schedule().ok_or_else(|| invalid("missing original first EXEC schedule"))?;
+            if !exec.exec_state_matches(point.daa_score, self) {
+                return Err(invalid("checkpoint differs from original first EXEC schedule"));
+            }
+        }
         let expected = params
             .palw_genesis_work_v1
             .as_deref()

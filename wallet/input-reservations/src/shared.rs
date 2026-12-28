@@ -5,6 +5,11 @@ use super::*;
 use kaspa_consensus_core::{Hash64, tx::TransactionOutpoint};
 use serde::{Deserialize, Serialize};
 
+mod resident;
+mod roster;
+pub use roster::{ResidentInventory, ResidentStatus, resident_guard, resident_hold, resident_status};
+pub use resident::Membership;
+
 const PIN: &str = "shared-book-v1";
 const HEADER: &str = "inventory-v1.json";
 const ROSTER: &str = "joined-slots-v1.json";
@@ -26,14 +31,20 @@ struct Pin {
     wallet_directories: Vec<PathBuf>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     payout_journals: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resident_digest: Option<Hash64>,
 }
 
 pub(super) struct Target {
     pub(super) path: PathBuf,
     pub(super) guard: File,
     member: Hash64,
+    book: Hash64,
 }
-fn scoped(member: Hash64, owner: [u8; 64]) -> [u8; 64] {
+pub(super) fn check_directory(file: &File, path: &Path) -> io::Result<()> {
+    roster::same_dir(file, path)
+}
+pub(super) fn scoped(member: Hash64, owner: [u8; 64]) -> [u8; 64] {
     let mut hash = blake2b_simd::State::new();
     hash.update(b"MISAKA/shared-grants/v1").update(&member.as_bytes()).update(&owner);
     *hash.finalize().as_array()
@@ -75,6 +86,27 @@ fn put(root: &Path, key: &str, value: &impl Serialize) -> io::Result<()> {
     tmp.persist_noclobber(root.join(key)).map_err(|e| e.error)?;
     existing(root)?.sync_all()
 }
+// A complete recovery image may be private to a different member. Repair
+// cannot determine its existence from the contents of this shared volume.
+pub(super) fn resident_stage(root: &Path, owner: &[u8; 64], install: bool) -> io::Result<bool> {
+    let label = format!("resident-stage-{}", name(owner));
+    let id = Hash64::from_bytes(*owner);
+    match get::<Hash64>(&root.join(&label))? {
+        Some(saved) if saved == id => (),
+        Some(_) => return Err(invalid()),
+        None if !install => return Ok(false),
+        None => put(root, &label, &id)?,
+    }
+    if install {
+        existing(root)?.sync_all()?;
+    }
+    Ok(true)
+}
+
+pub(super) fn sealed_resident_keys(root: &Path, keys: &[[u8; 64]]) -> io::Result<bool> {
+    roster::sealed::reserved(root, keys)
+}
+
 fn get<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
     let file = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
@@ -201,13 +233,14 @@ fn resolve(root: &Path, mode: libc::c_int, install: bool) -> io::Result<Option<T
     check_pin(root, false)?;
     let guard = existing(&pin.path)?;
     lock(&guard, mode)?;
-    if !ready(&pin, install)? {
+    if !ready(&pin, install)? || !roster::ready(root, &pin, false)? {
         return Err(waiting());
     }
     if install {
         guard.sync_all()?;
     }
-    Ok(Some(Target { path: pin.path, guard, member: pin.member }))
+    roster::same_dir(&guard, &pin.path)?;
+    Ok(Some(Target { path: pin.path, guard, member: pin.member, book: pin.header.book }))
 }
 
 // Hold the same home and volume locks across the complete observation.
@@ -304,7 +337,11 @@ impl RequiredHold {
     }
 
     fn verify_at(&self, path: &Path, owner: [u8; 64]) -> io::Result<()> {
-        if self.owner == Hash64::default() || self.keys.is_empty() || self.keys.len() > 64
+        self.verify_bounded(path, owner, 64)
+    }
+
+    pub(super) fn verify_bounded(&self, path: &Path, owner: [u8; 64], limit: usize) -> io::Result<()> {
+        if self.owner == Hash64::default() || self.keys.is_empty() || self.keys.len() > limit
             || self.keys.windows(2).any(|p| p[0].as_bytes() >= p[1].as_bytes())
         {
             return Err(invalid());
@@ -348,6 +385,32 @@ pub fn enroll_with_journals(
     account_slots: impl FnOnce(&Path) -> io::Result<Vec<AccountSlot>>,
     payout_holds: impl Fn(&Path, &[PathBuf]) -> io::Result<Vec<RequiredHold>>,
 ) -> io::Result<bool> {
+    enroll_inner(root, path, book, slot, wallet_directories, payout_journals, account_slots, payout_holds, &[], |_| Ok(vec![]), false)
+}
+
+/// Freeze every declared resident journal under the same exclusive home
+/// and shared-book locks as the wallet, account and payout inventories.
+pub fn enroll_with_residents(
+    root: &Path, path: &Path, book: Hash64, slot: u8,
+    wallet_directories: &[PathBuf], payout_journals: &[PathBuf],
+    account_slots: impl FnOnce(&Path) -> io::Result<Vec<AccountSlot>>,
+    payout_holds: impl Fn(&Path, &[PathBuf]) -> io::Result<Vec<RequiredHold>>,
+    resident_directories: &[PathBuf],
+    resident_scan: impl Fn(&[PathBuf]) -> io::Result<Vec<ResidentInventory>>,
+) -> io::Result<bool> {
+    enroll_inner(root, path, book, slot, wallet_directories, payout_journals, account_slots, payout_holds,
+        resident_directories, resident_scan, true)
+}
+
+fn enroll_inner(
+    root: &Path, path: &Path, book: Hash64, slot: u8,
+    wallet_directories: &[PathBuf], payout_journals: &[PathBuf],
+    account_slots: impl FnOnce(&Path) -> io::Result<Vec<AccountSlot>>,
+    payout_holds: impl Fn(&Path, &[PathBuf]) -> io::Result<Vec<RequiredHold>>,
+    resident_directories: &[PathBuf],
+    resident_scan: impl Fn(&[PathBuf]) -> io::Result<Vec<ResidentInventory>>,
+    upgrade: bool,
+) -> io::Result<bool> {
     let mut payout_journals = payout_journals.to_vec();
     payout_journals.sort();
     payout_journals.dedup();
@@ -369,6 +432,9 @@ pub fn enroll_with_journals(
     if path.starts_with(&home) || home.starts_with(&path) || root.join(HEADER).try_exists()? {
         return Err(invalid());
     }
+    roster::same_dir(&local, root)?;
+    roster::same_dir(&shared, &path)?;
+    let directories = roster::validate_paths(root, &path, resident_directories)?;
     let header: Header = get(&path.join(HEADER))?.ok_or_else(invalid)?;
     if header.book != book || book == Hash64::default() || !(2..=64).contains(&header.homes) || slot >= header.homes {
         return Err(invalid());
@@ -407,7 +473,7 @@ pub fn enroll_with_journals(
     };
     let preflight = |directories: &[PathBuf], journals: &[PathBuf]| -> io::Result<()> {
         let report = index::repair_exclusive(root)?;
-        payment_store::verify(root, directories)?;
+        payment_store::verify(root, directories, None)?;
         verify_payouts(journals, None)?;
         if report.protected_saves != 0 {
             for item in fs::read_dir(root)? {
@@ -418,7 +484,8 @@ pub fn enroll_with_journals(
         }
         Ok(())
     };
-    let pin = match previous {
+    let new_pin = previous.is_none();
+    let mut pin = match previous {
         Some(pin) if pin.path == path && pin.header == header && pin.slot == slot && pin.member != Hash64::default()
             && pin.wallet_directories == wallet_directories && pin.payout_journals == payout_journals => {
                 if joining.is_some_and(|id| id != pin.member) {
@@ -436,17 +503,29 @@ pub fn enroll_with_journals(
             // Verify before freezing, so legacy wallets can still perform
             // their selected-history migration. The home lock blocks saves.
             preflight(&wallet_directories, &payout_journals)?;
-            let pin = Pin { path, header, slot, member: random_id()?, wallet_directories, payout_journals };
-            if serde_json::to_vec(&pin)?.len() > 16384 {
-                return Err(invalid());
-            }
-            private(&frozen)?;
-            local.sync_all()?;
-            put(&frozen, "pin.json", &pin)?;
-            pin
+            Pin { path, header, slot, member: random_id()?, wallet_directories, payout_journals, resident_digest: None }
         }
         _ => return Err(invalid()),
     };
+    // An old owner journal may still need its standalone payer to finish an
+    // append. Validate it while both exclusive locks fence all publishers,
+    // before installing any new pin, slot claim or shared migration barrier.
+    let inventory = roster::scan(root, &pin, &directories, resident_scan)?;
+    roster::same_dir(&local, root)?;
+    roster::same_dir(&shared, &pin.path)?;
+    if new_pin {
+        inventory.check_new_home(root, &pin)?;
+        jobs::preflight(root, &pin.path)?;
+        // The first durable identity already includes every root, policy
+        // and original group, even before the joining claim is published.
+        pin.resident_digest = Some(inventory.digest()?);
+        if serde_json::to_vec(&pin)?.len() > 16384 {
+            return Err(invalid());
+        }
+        private(&frozen)?;
+        local.sync_all()?;
+        put(&frozen, "pin.json", &pin)?;
+    }
     local.sync_all()?;
     existing(&frozen)?.sync_all()?;
     check_pin(root, true)?;
@@ -454,34 +533,66 @@ pub fn enroll_with_journals(
         put(&pin.path, &claim, &pin.member)?;
     }
     shared.sync_all()?;
-    // Once every slot is published the shared volume is authoritative.
-    // Never copy a stale pre-enrollment hold back after a wallet rejection.
-    if slot_owner.is_some() && ready(&pin, true)? {
-        return Ok(true);
+    // A sealed legacy roster remains usable by its original clients.
+    // Explicit migration keeps all slots frozen after releasing the locks.
+    let joined = slot_owner.is_some() && ready(&pin, false)?;
+    if joined && !upgrade && roster::legacy(root, &pin)? {
+        return ready(&pin, true);
     }
-    let mode = if slot_owner.is_some() { Mode::Held } else { Mode::LegacyReplay };
-    if slot_owner.is_none() {
-        let accounts = account_slots(root.parent().ok_or_else(invalid)?)?;
+    let mut read_accounts = Some(account_slots);
+    if joined && roster::unsealed(&pin.path)? {
+        // A legacy member's authoritative holds have been on the volume
+        // since its first join. Its old local book may contain payments
+        // subsequently rejected, so never import it a second time.
+        payment_store::verify(root, &pin.wallet_directories, Some((&pin.path, pin.member)))?;
+        let read = read_accounts.take().ok_or_else(invalid)?;
+        let accounts = read(root.parent().ok_or_else(invalid)?)?;
         let mut seen = BTreeSet::new();
-        for entry in &accounts {
-            if entry.owner == Hash64::default() || entry.key == Hash64::default() || !seen.insert(entry.key) {
+        for entry in accounts {
+            if entry.key == Hash64::default() || !seen.insert(entry.key) {
                 return Err(invalid());
             }
-        }
-        // Validate modern entries before writing even one legacy hold.
-        for legacy in [false, true] {
-            let mode = if legacy { Mode::LegacyReplay } else { Mode::Held };
-            for entry in accounts.iter().filter(|e| e.predates_inventory == legacy) {
-                prepare_inner(root, entry.owner.as_bytes(), &[entry.key.as_bytes()], mode)?.commit()?;
-            }
+            let owner = scoped(pin.member, entry.owner.as_bytes());
+            RequiredHold { owner: entry.owner, keys: vec![entry.key] }.verify_at(&pin.path, owner)?;
         }
     }
-    mirror(root, &pin, mode)?;
+    let residents = roster::stage(root, &pin, directories, inventory)?;
+    // A joined wallet may have rejected an old payment. Never mirror a
+    // stale standalone record back into an authoritative shared book.
+    if !joined {
+        let mode = if slot_owner.is_some() { Mode::Held } else { Mode::LegacyReplay };
+        if slot_owner.is_none() {
+            let read = read_accounts.take().ok_or_else(invalid)?;
+            let accounts = read(root.parent().ok_or_else(invalid)?)?;
+            let mut seen = BTreeSet::new();
+            for entry in &accounts {
+                if entry.owner == Hash64::default() || entry.key == Hash64::default() || !seen.insert(entry.key) {
+                    return Err(invalid());
+                }
+            }
+            // Validate modern entries before writing even one legacy hold.
+            for legacy in [false, true] {
+                let mode = if legacy { Mode::LegacyReplay } else { Mode::Held };
+                for entry in accounts.iter().filter(|e| e.predates_inventory == legacy) {
+                    prepare_inner(root, entry.owner.as_bytes(), &[entry.key.as_bytes()], mode)?.commit()?;
+                }
+            }
+        }
+        mirror(root, &pin, mode)?;
+    }
+    roster::same_dir(&local, root)?;
+    roster::same_dir(&shared, &pin.path)?;
+    check_pin(root, false)?;
+    residents.commit(root, &pin)?;
     if slot_owner.is_none() {
+        residents.import_jobs(root, &pin)?;
         put(&pin.path, &format!("member-{slot}"), &pin.member)?;
     }
     shared.sync_all()?;
-    ready(&pin, true)
+    let complete = ready(&pin, true)? && roster::ready(root, &pin, true)?;
+    roster::same_dir(&local, root)?;
+    roster::same_dir(&shared, &pin.path)?;
+    Ok(complete)
 }
 
 // Retain the original local directory. Verify a bijection between every
@@ -495,7 +606,9 @@ fn mirror(root: &Path, pin: &Pin, mode: Mode) -> io::Result<()> {
         let path = entry.path();
         let filename = entry.file_name();
         let label = filename.to_str().ok_or_else(invalid)?;
-        if label == PIN || (label == index::DIR || label.starts_with("lock-")) && entry.file_type()?.is_dir() {
+        if label == PIN || roster::registration(label) || jobs::inventory_file(label)
+            || (label == index::DIR || label.starts_with("lock-")) && entry.file_type()?.is_dir()
+        {
             continue;
         }
         let (file, owner) = record(&path)?.ok_or_else(invalid)?;

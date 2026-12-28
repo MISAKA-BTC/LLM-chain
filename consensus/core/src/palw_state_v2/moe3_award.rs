@@ -38,6 +38,7 @@ mod worker_forfeiture_fold;
 pub(crate) use worker_forfeiture::is_terminal as is_worker_forfeiture_terminal;
 mod custody_view;
 mod immediate_custody;
+mod restored_funding;
 mod issued_income;
 pub(in crate::palw_state_v2) mod service_replay;
 pub use custody_view::{DeferredCustodyAmounts, DeferredCustodyDebitView, DeferredCustodyPhase, DeferredCustodyPoint, DeferredCustodyView, WorkerForfeitureView};
@@ -404,7 +405,8 @@ fn frontier_covers_award(
     let (frontier_blue, frontier_block) = frontier;
     frontier_block != Hash64::default() && frontier_blue >= award_blue
         && (frontier_blue != award_blue || frontier_block == award)
-        && is_chain_ancestor(award, frontier_block) && is_chain_ancestor(frontier_block, state_tip)
+        && (award == frontier_block || is_chain_ancestor(award, frontier_block))
+        && (frontier_block == state_tip || is_chain_ancestor(frontier_block, state_tip))
 }
 
 #[cfg(test)]
@@ -594,9 +596,11 @@ impl PalwChainStateV2 {
             }
             if let Some(funding) = funding {
                 let claim = Hash64::from_bytes(key[prefix.len()..].try_into().map_err(|_| invalid("invalid MOE3 award key"))?);
-                let locked: Option<LockedAward> = route.aux_row(TABLE, &row(b'L', claim.as_byte_slice()));
+                let locked = route.aux.get(&(TABLE, row(b'L', claim.as_byte_slice())))
+                    .map(|raw| LockedAward::decode_bounded(raw, MAX_DEFERRED_AWARD_CUSTODY_BYTES))
+                    .transpose().map_err(invalid)?;
                 if let Some(locked) = &locked {
-                    check_maturity_opening(route, claim, locked, &receipt, &funding).map_err(invalid)?;
+                    locked.check_service_plan(self, claim, &receipt, &funding).map_err(invalid)?;
                     self.check_moe3_maturity_headers(claim, &mut header_daa)?;
                     if included.is_some_and(|daa| daa != locked.award_daa) {
                         return Err(invalid("MOE3 custody DAA differs from its award header"));
@@ -625,14 +629,15 @@ impl PalwChainStateV2 {
                 if binding != expected_binding {
                     return Err(invalid("MOE3 service policy differs from the funding source"));
                 }
-                if params.palw_t12_model_authority.is_some_and(|cut| funding.source_daa >= cut.activation_daa) {
+                if params.restricted_model_authority_at(funding.source_daa) {
                     let policy = params.palw_bmr1_policy.filter(|p| funding.source_daa >= p.from_daa);
                     let period = expected_binding.map_or(funding.source_daa / crate::palw_tb1::mad2_admission::service::PERIOD_DAA, |v| v.1);
                     let planned = self.read_bmr1_service_plan(policy, period)?.map(|p| p.0);
-                    let owner = source_service_owner(self, true, false, funding.source_daa,
+                    let autonomous = params.autonomous_model_governance_at(funding.source_daa);
+                    let owner = source_service_owner(self, !autonomous, autonomous, funding.source_daa,
                         self.mad2_admission_authority().map(|a| a.block), planned)?;
                     if owner != receipt.bft_authority || locked.as_ref().map_or(receipt.bft_paid, LockedAward::bft_service_planned) != planned.is_some() {
-                        return Err(invalid("migrated MOE3 award differs from original service entitlement"));
+                        return Err(invalid("MOE3 award differs from original service entitlement"));
                     }
                 }
                 if source.is_some_and(|daa| daa != funding.source_daa) {
@@ -659,7 +664,7 @@ impl PalwChainStateV2 {
     /// Diagnostics for v5 custody on the exact selected state. The safe
     /// frontier is checked independently from later authenticated Finals.
     pub fn moe3_deferred_award_status(&self, claim: Hash64) -> Result<Option<serde_json::Value>, &'static str> {
-        self.moe3_deferred_award_status_with_history(claim, |low, high| low == high)
+        self.moe3_deferred_award_status_checked(claim, |_, _| None)
     }
 
     /// Scheduling only. An absent or orphaned prior Original cannot be
@@ -678,6 +683,15 @@ impl PalwChainStateV2 {
     pub fn moe3_deferred_award_status_with_history(
         &self, claim: Hash64, is_chain_ancestor: impl FnMut(Hash64, Hash64) -> bool,
     ) -> Result<Option<serde_json::Value>, &'static str> {
+        let mut history = is_chain_ancestor;
+        self.moe3_deferred_award_status_checked(claim, |low, high| Some(history(low, high)))
+    }
+
+    /// None means the ancestry could not be read. A partial depth is never
+    /// reported as selected evidence, even when a different check also fails.
+    pub fn moe3_deferred_award_status_checked(
+        &self, claim: Hash64, mut history: impl FnMut(Hash64, Hash64) -> Option<bool>,
+    ) -> Result<Option<serde_json::Value>, &'static str> {
         let Some(view)=self.moe3_deferred_custody_view(claim).map_err(|error|match error {
             PalwStateV2Error::DeltaMismatch(why)=>why,
             _=>"invalid deferred custody view",
@@ -688,13 +702,36 @@ impl PalwChainStateV2 {
         let receipt=self.moe3_award_receipt(claim).ok_or("missing deferred award receipt")?;
         let terms=super::qf1_terminal_court::deferred_award_contract(route,claim).ok_or("missing deferred award policy")?;
         let gc2_pending=view.phase==DeferredCustodyPhase::Locked && maturity::gc2_maturity_pending(self,self,claim)?;
+        let origin = if view.phase == DeferredCustodyPhase::Locked && !gc2_pending {
+            let row = self.qf1_g14_final_position(claim)?;
+            if row.subject != locked.subject || row.blue > locked.award_blue || row.daa > locked.award_daa {
+                return Err("G14 Final does not precede its award");
+            }
+            Some(row)
+        } else { None };
+        let mut unavailable = false;
         let readiness=if view.phase==DeferredCustodyPhase::Locked && !gc2_pending {
-            Some(self.deferred_economic_readiness(claim,&receipt,&locked,terms.economic_depth,is_chain_ancestor)?)
+            let observed = self.deferred_economic_readiness(claim, &receipt, &locked, terms.economic_depth, |low, high| {
+                history(low, high).unwrap_or_else(|| { unavailable = true; false })
+            })?;
+            (!unavailable).then_some(observed)
         }else{None};
+        // Count only selected, originally eligible later Finals. Loss of
+        // ancestry, a held Court or a terminal custody row is not zero work.
+        let mut quantity = if let Some(r) = &readiness
+            && r.court_ready && r.required != 0 && view.worker_forfeiture.is_none()
+        {
+            Some(super::confirmation_quantity::ConfirmationQuantity::g14(r.required, r.later_anchors))
+        } else { None };
         let mut status=serde_json::json!({
             "custody":view.phase.as_str(),
+            "confirmationQuantity":null,
+            "confirmationContext":null,
             "awardDaa":locked.award_daa,
             "awardBlue":locked.award_blue,
+            "g14FinalPosition":origin.map(|row| serde_json::json!({
+                "ordinal":row.ordinal.to_string(),"block":row.block,"daa":row.daa.to_string(),"blue":row.blue.to_string()
+            })),
             "fundedRewardSompi":receipt.coinbase,
             "outputRemainderSompi":locked.output_remainder,
             "courtReady":readiness.as_ref().map(|r|r.court_ready),
@@ -702,7 +739,7 @@ impl PalwChainStateV2 {
             "eligibleLaterAnchorsUpToRequired":readiness.as_ref().map(|r|r.later_anchors),
             "requiredLaterAnchors":if gc2_pending {None}else{Some(terms.economic_depth)},
             "economicConditionsMet":if gc2_pending {Some(false)}else{readiness.as_ref().map(|r|r.ready())},
-            "economicPendingReason":if gc2_pending {Some("gc2-selected-confirmation-unavailable")}else{None},
+            "economicPendingReason":if gc2_pending {Some("gc2-selected-confirmation-unavailable")}else if unavailable {Some("selected-ancestry-unavailable")}else{None},
             "maturityCommitted":view.maturity.is_some(),
             "marketTerminated":view.market_terminal.is_some(),
             "serviceDebitSompi":view.service.map_or(0,|debit|debit.debit),
@@ -720,7 +757,12 @@ impl PalwChainStateV2 {
             let point=self.last_point().ok_or("missing selected GC2 status point")?;
             let own=self.gc2_selected_certification_receipt(source.subject.work_key).map_err(|_|"invalid GC2 status certificate")?;
             let fault=self.gc2_consensus_fault_receipt(source.work.protocol_profile).map_err(|_|"invalid GC2 status fault")?.is_some();
-            let court=self.qf1_v5_release_court_ready(claim,point.daa_score)?;
+            if own.is_some_and(|r| r.original != claim || r.attempt != source.subject.attempt
+                || r.execution_anchor != source.work.execution_anchor) {
+                return Err("GC2 award certificate does not match Original");
+            }
+            let court=self.qf1_v5_release_court_ready(claim,point.daa_score)?
+                && self.qf1_confirmation_clear(claim).map_err(|_| "invalid GC2 confirmation Court")?;
             let issued=route.aux.get(&(TABLE,maturity_receipt::claim_key(maturity_receipt::MATURE,claim)))
                 .map(|raw|gc2_settlement::Record::read_verified(route,claim,raw)).transpose()?;
             let proof=issued.as_ref().map(|r|r.confirmed());
@@ -731,6 +773,16 @@ impl PalwChainStateV2 {
                 gc2_discovery::search_status(route, claim, receipt.block, source.work.protocol_profile,
                     terms.economic_depth, manifest.maturity)?
             } else { None };
+            // Do not infer Work from the cursor length. Only a complete
+            // selected sweep with still-live original certificates can
+            // provide a planning amount. A paid award has no further demand.
+            let selected = if search.is_some()
+                && view.worker_forfeiture.is_none()
+            {
+                self.moe3_follow_on_estimate(claim, &[]).map_err(|_| "invalid selected GC2 follow-on quantity")?
+                    .map(|estimate| estimate.confirmation_quantity())
+            } else { None };
+            quantity = selected;
             status["confirmationSearch"] = serde_json::json!(search);
             status["originalContractVersion"] = source.version.into();
             let reason=if view.worker_forfeiture.is_some(){Some("worker-forfeited")}
@@ -749,6 +801,18 @@ impl PalwChainStateV2 {
                 "committedWorkLeHex":proof.map(|p|Hash64::from_bytes(p.total)),"committedDepth":proof.map(|p|p.depth),
                 "settlementParent":proof.map(|p|p.selected_parent),"profileFault":fault});
         }
+        if let Some(observed) = quantity {
+            let parent = self.last_point().ok_or("missing selected confirmation point")?.block;
+            if let Some(context) = self.moe3_confirmation_context(claim, parent)
+                .map_err(|_| "invalid selected confirmation context")?
+            {
+                if observed.work.is_some() != context.gc2.is_some() {
+                    return Err("confirmation quantity differs from original award contract");
+                }
+                status["confirmationContext"] = serde_json::json!(context);
+                status["confirmationQuantity"] = serde_json::json!(observed);
+            }
+        }
         Ok(Some(status))
     }
 
@@ -756,18 +820,52 @@ impl PalwChainStateV2 {
     /// Caller validates the retained terms, receipt and custody opening at this state.
     pub(super) fn deferred_economic_readiness(
         &self, claim: Hash64, receipt: &AwardReceipt, locked: &LockedAward, required: u64,
-        is_chain_ancestor: impl FnMut(Hash64, Hash64) -> bool,
+        mut is_chain_ancestor: impl FnMut(Hash64, Hash64) -> bool,
     ) -> Result<DeferredEconomicReadiness, &'static str> {
         let tip = self.last_point().ok_or("missing deferred award selected point")?;
         let daa = tip.daa_score;
-        let covers_award = frontier_covers_award(receipt.block, locked.award_blue, self.safe_frontier(), tip.block, is_chain_ancestor);
-        let court_ready = self.qf1_g14_anchor_economically_valid(claim, daa);
-        let count = self.qf1_economic_anchor_depth(locked.award_blue, daa, required)?;
+        let covers_award = frontier_covers_award(receipt.block, locked.award_blue, self.safe_frontier(), tip.block, &mut is_chain_ancestor);
+        let court_ready = self.qf1_v5_release_court_ready(claim, daa)?;
+        let count = self.qf1_selected_anchor_depth(locked.award_blue, daa, required, |row| {
+            row.claim != claim && row.block != receipt.block && row.blue <= tip.blue_score && row.daa >= locked.award_daa
+                && is_chain_ancestor(receipt.block, row.block)
+                && (row.block == tip.block || is_chain_ancestor(row.block, tip.block))
+        })?;
         Ok(DeferredEconomicReadiness { court_ready, frontier_covers_award: covers_award, later_anchors: count, required })
     }
 
     pub fn moe3_award_receipt(&self, claim: Hash64) -> Option<AwardReceipt> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &row(b'r', claim.as_byte_slice()))
+    }
+
+    /// A damaged award or orphaned custody record cannot reopen an unissued
+    /// purchase after a branch switch. Immediate awards may have no lock.
+    pub(super) fn confirmation_award(&self, claim: Hash64) -> std::io::Result<Option<AwardReceipt>> {
+        use std::io::ErrorKind::InvalidData;
+        let route = self.kernel_route.as_ref().ok_or(InvalidData)?;
+        let key = |kind| (TABLE, row(kind, claim.as_byte_slice()));
+        if let Some(raw) = route.aux.get(&key(b'r')) {
+            return borsh::from_slice(raw).map(Some).map_err(|_| InvalidData.into());
+        }
+        if route.aux.contains_key(&key(b'U')) || route.aux.contains_key(&key(b'L')) {
+            return Err(InvalidData.into());
+        }
+        Ok(None)
+    }
+
+    /// Reopen every reverse owner of a locked award on this selected state.
+    /// GC2 uses its full attempt key, even when the container label survives.
+    pub(super) fn confirmation_owners_match(
+        &self, claim: Hash64, award: &AwardReceipt, funding: &IssuedFunding,
+    ) -> std::io::Result<bool> {
+        let Some(route) = &self.kernel_route else { return Ok(false) };
+        for key in [row(b's', award.source.as_byte_slice()), funding_owner_key(funding.outpoint)] {
+            if route.aux_row::<Hash64>(TABLE, &key) != Some(claim) { return Ok(false); }
+        }
+        self.award_owns_consumption_at(claim, &funding.attempt, award.work, |source| Moe2AwardReference {
+            claim, attempt: funding.attempt, close: source.work.execution_anchor, slot: source.work.exec_slot,
+            reservation: award.reservation,
+        })
     }
 
     pub fn moe3_position_atoms(&self, model: Hash64, miner: PalwBondKeyV2) -> u128 {
@@ -827,9 +925,7 @@ impl PalwChainStateV2 {
         let route = self.kernel_route.as_ref().ok_or("missing GC2 reward ledger")?;
         // The Court may already have ruled before the bounded one-Claim
         // sweep reaches this award. A ruling alone proves no money was burnt.
-        let refuted = route.aux.get(&(TABLE, key(b'F', claim.as_byte_slice()))).map(|raw|
-            borsh::from_slice::<crate::palw_tb1::qf1_terminal_carrier::Qf1RefutationReceipt>(raw)
-        ).transpose().map_err(|_| "invalid selected Court refutation")?.is_some();
+        let refuted = super::qf1_terminal_court::checked_first_refutation(route, claim)?.is_some();
         let immediate = if source.version == crate::palw_gc2::registration::MINIMAL_REVIEW_VERSION {
             if own.is_none() || view.is_some() { return Err("Minimal award differs from its selected contract"); }
             let (custody, daa, bound) = immediate_custody::ImmediateCustody::open(self, claim, &award)?;

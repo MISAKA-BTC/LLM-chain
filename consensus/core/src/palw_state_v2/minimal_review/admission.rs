@@ -47,6 +47,13 @@ pub(super) fn work_growth(work:&ReviewRecord)->io::Result<u64>{
 }
 
 impl PalwChainStateV2 {
+    /// The same selected Court rows that block a reward also bar a
+    /// replacement or provisional approval. Keep the original deadline
+    /// and all funded lots. A hold is neither a verdict nor a new draw.
+    pub(crate) fn minimal_replay_on_hold(&self, claim: Hash64) -> io::Result<bool> {
+        Ok(self.qf1_terminal_blocks_award(claim) || self.minimal_work_fault(claim)?.is_some())
+    }
+
     /// Funding preflight only. No reservation, vote or admission can be derived
     /// from this preview. Native verification repeats all checks at inclusion.
     pub fn minimal_review_funding_room(
@@ -90,18 +97,28 @@ pub fn verify_admission(params:&Params,native:&dyn ConsensusApi,state:&PalwChain
         return Err(invalid("minimal review acceptance does not follow selected parent"));
     }
     let update=if payload.starts_with(miner::MINER_ADMISSION_TAG){
-        let profile=params.palw_fast_final600_at(point.daa_score).filter(|p|p.review.is_some()).ok_or_else(||invalid("no adopted minimal review profile"))?;
-        let admission=MinimalMinerAdmissionV1::decode(payload,profile.meter.ok_or_else(||invalid("minimal review has no meter"))?.max_facts_bytes)?;
-        let hint=admission.unverified_statement()?;
-        if state.minimal_failed_review(hint.claim)?.is_some() || state.minimal_work_record(hint.claim)?.is_some(){return Err(invalid("duplicate Original facts admission"));}
-        let offer=state.minimal_review_original_offer(hint.claim)?.ok_or_else(||invalid("Miner facts have no exact native Job offer"))?;
+        params.palw_fast_final600_at(point.daa_score).filter(|p|p.review.is_some()).ok_or_else(||invalid("no adopted minimal review profile"))?;
+        let claim = MinimalMinerAdmissionV1::claim_hint(payload)?;
+        if state.minimal_failed_review(claim)?.is_some() || state.minimal_work_record(claim)?.is_some(){return Err(invalid("duplicate Original facts admission"));}
+        let offer=state.minimal_review_original_offer(claim)?.ok_or_else(||invalid("Miner facts have no exact native Job offer"))?;
         let terms=offer.offer.review.as_ref().ok_or_else(||invalid("legacy Original cannot enter minimal review"))?;
         let snapshot=state.minimal_review_candidate_snapshot(terms.candidate_snapshot)?.ok_or_else(||invalid("Miner lost pre-EXEC native candidate snapshot"))?;
         let lease=snapshot::check_retained_snapshot(state,&snapshot)?;
+        let meter = lease.profile.meter.ok_or_else(|| invalid("original minimal review has no meter"))?;
+        let admission = MinimalMinerAdmissionV1::decode(payload, meter.max_facts_bytes)?;
+        let hint = admission.unverified_statement()?;
+        if hint.claim != claim || hint.profile != snapshot.profile {
+            return Err(invalid("Miner statement does not belong to the original review contract"));
+        }
         let now=super::super::fast_jobs::inclusion_clock(params,native,state,&lease.profile)?.0;
         let original=state.gc2_original_source(hint.claim)?.ok_or_else(||invalid("Miner facts precede the natural Original"))?;
         let header=native.get_header(original.original_block).map_err(io::Error::other)?;
-        if crate::hashing::header::hash(&header)!=original.original_block {return Err(invalid("Original header differs from native inclusion"));}
+        if original.version != crate::palw_gc2::registration::MINIMAL_REVIEW_VERSION
+            || crate::hashing::header::hash(&header) != original.original_block
+            || !(original.open_daa..original.deadline).contains(&header.daa_score)
+        {
+            return Err(invalid("Original version or header differs from native minimal inclusion"));
+        }
         let accepted=PalwBlockContextV2 {block:original.original_block,daa_score:header.daa_score,blue_score:header.blue_score,subsidy:0};
         let checked=state.verify_canonical_job_work(params,hint.claim,&admission.facts)?;
         let statement=miner::verify_miner_work(&admission.signed_statement,&offer.offer.job.owner)?;
@@ -131,7 +148,10 @@ pub fn verify_admission(params:&Params,native:&dyn ConsensusApi,state:&PalwChain
         validate_work(state,&work)?;
         let a=state.minimal_review_allocation(hint.claim,hint.role)?.ok_or_else(||invalid("replay role has no actual funded assignment"))?;
         validate_allocation(state,&work,&a)?;
-        if state.minimal_work_fault(hint.claim)?.is_some() || state.minimal_review_signed_approval(hint.claim,hint.role)?.is_some(){return Err(invalid("duplicate replay role statement"));}
+        if state.minimal_replay_on_hold(hint.claim)? {
+            return Err(invalid("replay blocked by the original Court or material obligation"));
+        }
+        if state.minimal_review_signed_approval(hint.claim,hint.role)?.is_some(){return Err(invalid("duplicate replay role statement"));}
         let c=work.set.candidates.iter().find(|c|Some(c.panel_id)==a.selected()).ok_or_else(||invalid("replay selected actor absent"))?;
         let signed=verify_approval(payload,&c.signing_key)?;
         let checked=state.verify_canonical_job_work(params,hint.claim,&work.facts)?;
@@ -141,9 +161,11 @@ pub fn verify_admission(params:&Params,native:&dyn ConsensusApi,state:&PalwChain
             .ok_or_else(||invalid("replay allocation timing absent"))?;
         if !signed.matches_source(&work.set.source) || signed.work!=checked.binding() || signed.allocation!=a.id()
             || signed.panel_id!=c.panel_id || signed.operator_id!=c.operator_id || signed.selected_position!=a.position
-            || signed.verdict!=ReplayVerdictV1::Matches || point.blue_score<=a.accepted.blue_score
+            || signed.verdict!=ReplayVerdictV1::Matches
+            || !validation::prior_step(a.accepted, allocation_record.allocated_ms, point, now)
             || now>=work.set.original_deadline_ms || point.daa_score>work.set.original_deadline_daa
-            || now>=allocation_record.allocated_ms.checked_add(work.set.policy.response_timeout_ms).ok_or_else(||invalid("role timeout overflows"))?
+            || full_response_end(allocation_record.allocated_ms,work.set.policy.response_timeout_ms,work.set.original_deadline_ms)
+                .is_none_or(|end|now>=end)
         {return Err(invalid("replay does not approve the exact original CCU before its unchanged role deadline"));}
         MinimalUpdate::Replay(ReplayRecord {lease:work.lease,claim:hint.claim,role:hint.role,allocation:a.id(),signed:payload.to_vec(),accepted:point,accepted_ms:now})
     }else if payload.starts_with(crate::palw_minimal_review_v1::court::WORK_FAULT_TAG){
@@ -173,7 +195,7 @@ pub(in crate::palw_state_v2) fn bind(b:&mut TransitionBuilder<'_>,point:&PalwBlo
         MinimalUpdate::Fault(row,source)=>fault::bind(b,point,row,*source)?,
         MinimalUpdate::Replay(row)=>{
             if row.accepted!=*point || context_clock(b,point,row.lease)?!=row.accepted_ms
-                || b.state.minimal_work_fault(row.claim).map_err(|_|INVALID)?.is_some()
+                || b.state.minimal_replay_on_hold(row.claim).map_err(|_|INVALID)?
                 || b.state.minimal_review_signed_approval(row.claim,row.role).map_err(|_|INVALID)?.is_some()
                 || b.state.minimal_review_allocation(row.claim,row.role).map_err(|_|INVALID)?.map(|a|a.id())!=Some(row.allocation){return Err(INVALID)}
             write(b,row.lease,role_key(REPLAY,row.claim,row.role),Some(row))?;
@@ -188,28 +210,38 @@ pub(in crate::palw_state_v2) fn advance(b:&mut TransitionBuilder<'_>,point:&Palw
     for set in ids {
         let work=b.state.minimal_work_record(set.source.claim).map_err(|_|INVALID)?.ok_or(INVALID)?;
         let now=context_clock(b,point,work.lease)?;
-        if now>=set.original_deadline_ms || point.daa_score>set.original_deadline_daa
-            || b.state.minimal_work_fault(set.source.claim).map_err(|_|INVALID)?.is_some() {
+        if !validation::review_is_live(now,set.original_deadline_ms,point.daa_score,set.original_deadline_daa,
+            false,b.state.minimal_work_fault(set.source.claim).map_err(|_|INVALID)?.is_some()) {
             // An uncompleted Job grants no Final/credit. Evidence and every
             // already allocated lot remain retained for objective adjudication.
             write::<Hash64>(b,work.lease,key(ACTIVE,set.source.claim),None)?;
             continue;
         }
+        // Expiry above still retires the active slot during a dispute.
+        // A later clearance reopens only the unexpired original order.
+        if b.state.qf1_terminal_blocks_award(set.source.claim) { continue; }
+        // Do not decode the entire Work again for each role. The pair is
+        // authenticated against this same Work before issuing approval.
+        let route = b.state.kernel_route.as_ref().ok_or(INVALID)?;
+        let g14_signed = route.aux.contains_key(&(TABLE,role_key(REPLAY,set.source.claim,ReviewRoleV1::G14)));
+        let gate_signed = route.aux.contains_key(&(TABLE,role_key(REPLAY,set.source.claim,ReviewRoleV1::GateC)));
+        if gate_signed && !g14_signed { return Err(INVALID); }
         for role in [ReviewRoleV1::G14,ReviewRoleV1::GateC] {
-            if b.state.minimal_review_signed_approval(set.source.claim,role).map_err(|_|INVALID)?.is_some(){continue;}
+            if [g14_signed,gate_signed][role.index()] {continue;}
             // Freeze G14's completed actor before applying Gate C's independent
             // permutation. This keeps replacement from changing the other
             // role's exclusion set after that role starts work.
             let excluded=if role==ReviewRoleV1::GateC {
-                if b.state.minimal_review_signed_approval(set.source.claim,ReviewRoleV1::G14).map_err(|_|INVALID)?.is_none(){continue;}
-                let g=b.state.minimal_review_allocation(set.source.claim,ReviewRoleV1::G14).map_err(|_|INVALID)?.ok_or(INVALID)?;
-                Some(set.candidates.iter().find(|c|Some(c.panel_id)==g.selected()).ok_or(INVALID)?.control_group)
+                if !g14_signed {continue;}
+                let (g, _) = retained_replay(b.state.kernel_route.as_ref().ok_or(INVALID)?, &work, ReviewRoleV1::G14)
+                    .map_err(|_| INVALID)?;
+                Some(set.candidates.iter().find(|c|Some(c.panel_id)==g.allocation.selected()).ok_or(INVALID)?.control_group)
             }else{None};
             let Some(randomness)=b.state.minimal_review_randomness(set.source.claim,role,set.id()).map_err(|_|INVALID)? else{continue};
             if randomness.accepted.blue_score>=point.blue_score {continue;}
             let prior=b.state.minimal_review_allocation(set.source.claim,role).map_err(|_|INVALID)?;
             let prior_record=prior.as_ref().map(|a|read::<AllocationRecord>(b.state.kernel_route.as_ref().ok_or_else(||invalid("missing review route"))?,key(ALLOCATION,a.id()))).transpose().map_err(|_|INVALID)?.flatten();
-            let Some(position)=scheduled_position(&b.state,&work,role,prior_record.as_ref(),now).map_err(|_|INVALID)? else{continue};
+            let Some(position)=scheduled_position(&b.state,&work,role,prior_record.as_ref(),*point,now).map_err(|_|INVALID)? else{continue};
             let order=candidate_order(&set,&randomness,excluded).map_err(|_|INVALID)?;
             let Some(selected)=order.get(position as usize) else{continue};
             let candidate=set.candidates.iter().find(|c|c.panel_id==*selected).ok_or(INVALID)?;
@@ -229,13 +261,11 @@ pub(in crate::palw_state_v2) fn advance(b:&mut TransitionBuilder<'_>,point:&Palw
             write(b,work.lease,key(ALLOCATION,row.allocation.id()),Some(&row))?;
             write(b,work.lease,role_key(CURRENT,set.source.claim,role),Some(&row.allocation.id()))?;
         }
-        let signed=[ReviewRoleV1::G14,ReviewRoleV1::GateC].map(|r|b.state.minimal_review_signed_approval(set.source.claim,r));
-        let [g,c]=signed;
-        if let (Some(g),Some(c))=(g.map_err(|_|INVALID)?,c.map_err(|_|INVALID)?) {
-            let ga=b.state.minimal_review_allocation(set.source.claim,ReviewRoleV1::G14).map_err(|_|INVALID)?.ok_or(INVALID)?;
-            let ca=b.state.minimal_review_allocation(set.source.claim,ReviewRoleV1::GateC).map_err(|_|INVALID)?.ok_or(INVALID)?;
+        let route = b.state.kernel_route.as_ref().ok_or(INVALID)?;
+        if g14_signed && gate_signed {
+            let (allocations, [g, c]) = retained_pair(route, &work, *point, now).map_err(|_| INVALID)?;
             let checked=b.state.verify_retained_canonical_job_work(set.source.claim,&work.facts).map_err(|_|INVALID)?;
-            let receipt=calculate_provisional_approval(&set,&[ga,ca],[&g,&c],*point,now,&checked).map_err(|_|INVALID)?;
+            let receipt=calculate_provisional_approval(&set,&allocations,[&g,&c],*point,now,&checked).map_err(|_|INVALID)?;
             let approved=ApprovalRecord {lease:work.lease,receipt,clock_ms:now};
             let growth=frame_bytes(&key(APPROVED,set.source.claim),&approved).map_err(|_|INVALID)?
                 .checked_add(frame_bytes(&key(supply::SUPPLY_ACTIVE,set.source.claim),&work.lease).map_err(|_|INVALID)?).ok_or(INVALID)?;
@@ -250,18 +280,35 @@ pub(in crate::palw_state_v2) fn advance(b:&mut TransitionBuilder<'_>,point:&Palw
 
 /// Each elapsed unavailable slot advances only within the original frozen
 /// permutation. A skipped slot creates neither a duty lot nor actor liability.
-pub(super) fn scheduled_position(state:&PalwChainStateV2,work:&ReviewRecord,role:ReviewRoleV1,prior:Option<&AllocationRecord>,now:u64)
+pub(super) fn scheduled_position(state:&PalwChainStateV2,work:&ReviewRecord,role:ReviewRoleV1,prior:Option<&AllocationRecord>,point:PalwBlockContextV2,now:u64)
     ->io::Result<Option<u16>>{
     let base=work.frozen_clock_ms.checked_add(work.set.policy.randomness.certificate_end_ms)
         .ok_or_else(||invalid("review certificate deadline overflow"))?;
     let (start,position)=if let Some(old)=prior {
+        if !validation::prior_step(old.allocation.accepted, old.allocated_ms, point, now) {
+            return Err(invalid("replacement does not follow its original allocation"));
+        }
         let Some(position)=old.allocation.position.checked_add(1) else{return Ok(None)};
         (old.allocated_ms.checked_add(work.set.policy.response_timeout_ms).ok_or_else(||invalid("review response deadline overflow"))?,position)
     }else if role==ReviewRoleV1::GateC {
         let Some(route)=&state.kernel_route else{return Ok(None)};
         let Some(g):Option<ReplayRecord>=read(route,role_key(REPLAY,work.set.source.claim,ReviewRoleV1::G14))? else{return Ok(None)};
+        // advance() runs before the current carrier's replay is bound. A
+        // plateau in either clock cannot make that same block a predecessor.
+        if g.claim != work.set.source.claim || g.role != ReviewRoleV1::G14 || g.lease != work.lease
+            || !validation::prior_step(g.accepted, g.accepted_ms, point, now)
+        {
+            return Err(invalid("independent assignment precedes the accepted G14 replay"));
+        }
         (base.max(g.accepted_ms),0)
     }else{(base,0)};
+    // Both ordinary allocation and restored lot history use this gate.
+    // Time spent waiting for funding/certification is not response time.
+    if point.daa_score > work.set.original_deadline_daa
+        || full_response_end(now,work.set.policy.response_timeout_ms,work.set.original_deadline_ms).is_none()
+    {
+        return Ok(None);
+    }
     bounded_position(start,position,work.set.policy.response_timeout_ms,work.set.policy.max_replacements,now)
 }
 fn bounded_position(start:u64,position:u16,timeout:u64,maximum:u16,now:u64)->io::Result<Option<u16>>{

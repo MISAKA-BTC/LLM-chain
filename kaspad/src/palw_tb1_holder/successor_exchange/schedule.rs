@@ -33,6 +33,8 @@ type View = (Hash64, u64);
 #[derive(Clone, Copy)]
 enum Action {
     Fetch(Hash64),
+    // Same request on the wire. Only the local dial priority differs.
+    Monitor(Hash64),
     Transfer(usize),
 }
 
@@ -63,6 +65,7 @@ struct Seat {
     transfers: [bool; 40],
     next: turns::Messages,
     packet: Option<(Hash64, Vec<u8>)>,
+    monitor: [bool; 4],
     responses: [Option<Vec<u8>>; 4],
     response_leases: [Option<kaspa_consensus_core::palw_native_resource_v1::NativeDemandLeaseV1>; 4],
     max_row: usize,
@@ -82,7 +85,30 @@ struct Transfer {
 
 type Lanes = [Option<Box<Transfer>>; 4];
 
+// Discard stale sockets in every position before admitting another round.
+// This never resumes a transfer. Seat::advance still checks the selected
+// branch, route and original stream deadline on the single continuation.
+fn retire_transfers(lanes: &mut Lanes, seats: &BTreeMap<Hash64, Seat>, view: View, requested: Option<Hash64>) {
+    for (peer, lane) in lanes.iter_mut().enumerate() {
+        let Some(item) = lane else { continue };
+        let keep = item.view.1 == view.1 && seats.get(&item.round).is_some_and(|seat| {
+            // A targeted refresh checked the plan and its exchange cut for
+            // every sibling, but only reauthorized the requested seat.
+            seat.exchange_open && (requested.is_some_and(|id| id != item.round)
+                || (seat.view == Some(view) && seat.local == item.local && seat.peers[peer] == item.address))
+        });
+        if !keep { *lane = None; }
+    }
+}
+
 impl Seat {
+    // Reauthorize even on a repeated poll at the same parent. An incoming
+    // request may close a sibling's exchange but can never reopen it.
+    fn invalidate_view(&mut self, blue: u64, exchange_through: u64) {
+        self.view = None;
+        self.exchange_open &= blue < exchange_through;
+    }
+
     fn advance(
         &mut self, root: &Path, native: &dyn ConsensusApi, view: View, lanes: &mut Lanes, mut item: Transfer,
     ) -> io::Result<()> {
@@ -143,7 +169,7 @@ impl Seat {
         if self.view != Some(view) || peer == self.local || dialing { return None; }
         if let Some((id, _)) = &self.packet {
             // Continue monitoring after a quorum, including completed rows.
-            return (!fetching).then_some(Action::Fetch(*id));
+            return (!fetching).then_some(if self.monitor[peer] { Action::Monitor(*id) } else { Action::Fetch(*id) });
         }
         if !self.exchange_open || peer < self.local || transferring { return None; }
         self.next.pending(peer, &self.transfers).map(Action::Transfer)
@@ -153,7 +179,7 @@ impl Seat {
         self.view == Some(view) && key.view.1 == view.1 && self.local == key.local
             && self.peers[peer] == address && peer != self.local && self.round.round_ref() == key.round
             && match key.action {
-                Action::Fetch(token) => self.packet.as_ref().is_some_and(|(id, _)| *id == token),
+                Action::Fetch(token) | Action::Monitor(token) => self.packet.as_ref().is_some_and(|(id, _)| *id == token),
                 Action::Transfer(i) => self.packet.is_none() && self.exchange_open && i % 4 == peer
                     && peer > self.local && self.transfers.get(i) == Some(&false),
             }
@@ -193,7 +219,7 @@ impl Seat {
         current()?;
         let stream = dial.stream(TIMEOUT)?;
         match key.action {
-            Action::Fetch(token) => {
+            Action::Fetch(token) | Action::Monitor(token) => {
                 if replies.busy(peer) { return Ok(()); }
                 let permit = Frame::Length { max: self.max_row, allow_empty: true }.reserve()?;
                 let header = [FETCH, self.local as u8, peer as u8];
@@ -220,6 +246,7 @@ impl Seat {
     // Durable signed rows and quorum journals stay in their custody directory.
     fn retire_packet(&mut self) {
         self.packet = None;
+        self.monitor = [false; 4];
         self.responses = Default::default();
         self.response_leases = Default::default();
     }
@@ -325,10 +352,9 @@ impl Worker {
         }
         let plans = SchedulePlan::read_all(native, &policy, tip)?;
         self.seats.retain(|id, seat| {
-            // A poll may repeat at the same parent. Reauthorize the route
-            // even then, before serving any cached vote or release.
-            seat.view = None;
-            plans.iter().any(|plan| plan.round().round_ref() == *id && head.blue_score < plan.timing().deadline_exclusive)
+            let Some(plan) = plans.iter().find(|plan| plan.round().round_ref() == *id) else { return false };
+            seat.invalidate_view(head.blue_score, plan.timing().exchange_through);
+            head.blue_score < plan.timing().deadline_exclusive
         });
         // A retired plan can no longer absorb its own response. Release
         // completed slots here, without keeping any history reader alive.
@@ -363,6 +389,7 @@ impl Worker {
             if !visited { return Err(io::ErrorKind::WouldBlock.into()); }
         }
         handover_votes::current(native, tip, import)?;
+        retire_transfers(&mut self.lanes, &self.seats, (tip, import), requested);
         if requested.is_some() {
             if let Some(error) = error { return Err(error); }
             self.view = Some((tip, import));
@@ -386,8 +413,8 @@ impl Worker {
         self.dials.retain(|key, peer, address| {
             self.seats.get(&key.round).is_some_and(|seat| seat.matches(view, key, peer, address))
         });
-        // Only the full view can retire a sibling conversation. Continue
-        // one peer per turn without consuming the new-round dial opportunity.
+        // Continue one live peer per turn without consuming the new-round
+        // dial opportunity or spending this turn draining a closed lane.
         for _ in 0..self.lanes.len() {
             let peer = self.next_lane;
             self.next_lane = (peer + 1) % self.lanes.len();
@@ -411,7 +438,7 @@ impl Worker {
             let key = Opening { view, round: id, local: seat.local, action };
             handover_votes::current(native, tip, import)?;
             self.dials.start(key, peer, seat.peers[peer], TIMEOUT, self.wake.clone())?;
-            self.turns.started(peer, id);
+            self.turns.started(peer, id, action);
             if let Action::Transfer(i) = action { seat.next.started(i); }
         }
         error.map_or(Ok(()), Err)
@@ -472,6 +499,7 @@ impl Worker {
             transfers: [false; 40],
             next: Default::default(),
             packet: None,
+            monitor: [false; 4],
             responses: Default::default(),
             response_leases: Default::default(),
             max_row: 0,
@@ -566,6 +594,9 @@ impl Worker {
                 )
             });
             let rows = votes::freeze_rows(&dir, freeze_id, local, &keys, &seat.responses)?;
+            // Also count authenticated rows restored from the vote journal.
+            // These hints cannot substitute for the ordinary quorum checks.
+            seat.monitor = rows.each_ref().map(Option::is_some);
             if let Some(payload) = release::collect_schedule_votes(
                 native,
                 tip,
@@ -579,6 +610,7 @@ impl Worker {
                 rows.each_ref().map(Option::as_deref),
             )? {
                 retain_once(&dir, &format!("quorum-{freeze_id}"), &borsh::to_vec(&rows)?)?;
+                seat.monitor = [true; 4];
                 add(format!("schedule-freeze-{id}.packet"), payload);
             }
         } else {
@@ -659,6 +691,7 @@ impl Worker {
                 }
             }
             let rows = votes::quorum(&dir, token, seat.max_row)?.unwrap_or_else(|| seat.responses.clone());
+            seat.monitor = rows.each_ref().map(Option::is_some);
             if rows.iter().flatten().count() >= 3 {
                 let payload = release::collect_schedule_releases(
                     native,
@@ -675,6 +708,7 @@ impl Worker {
                     limits.publication(),
                 )?;
                 retain_once(&dir, &format!("quorum-{token}"), &borsh::to_vec(&rows)?)?;
+                seat.monitor = [true; 4];
                 add(format!("schedule-batch-{id}.packet"), payload);
             }
         }

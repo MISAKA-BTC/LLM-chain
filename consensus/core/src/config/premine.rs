@@ -154,17 +154,21 @@ pub const GENESIS_BOND_COLLATERAL_SOMPI: u64 = 10_000 * SOMPI_PER_KASPA;
 /// any drift, which is the discipline the genesis hash pins already live under.
 pub const PALW_T12_GENESIS_BOND_COLLATERAL_SOMPI: u64 = 93_906_321_001_040;
 
-/// The genesis-bond collateral `net` carves, per seat. **A mainnet card carves its producer floor**
-/// (`PALW_MAINNET_MIN_COLLATERAL_SOMPI`, 13,000 MSK since 2026-09-24): a card seat's output must
-/// cover the floor its bundle states, and mainnet's premine carries no card today
-/// (`PALW_MAINNET_GENESIS_BONDS` is empty), so its genesis does not move. testnet-11 and devnet keep
-/// [`GENESIS_BOND_COLLATERAL_SOMPI`] byte for byte.
+/// Release input, in sompi per registered seat. The producer floor is a
+/// lower bound, not a funding decision. No public seat is minted without this pin.
+pub const PALW_MAINNET_GENESIS_BOND_COLLATERAL_SOMPI: Option<u64> = None;
+
+/// Amount per seat. A bundle-free Mainnet has no seats. The floor remains
+/// available to the historical unpinned assembly helpers.
 pub fn genesis_bond_collateral_for(net: NetworkId) -> u64 {
+    if net == super::params::t13::NETWORK {
+        return super::params::t13::APPROVED.and_then(|r| r.collateral).unwrap_or(0);
+    }
     if net.network_type == NetworkType::Testnet && net.suffix == Some(12) {
         return PALW_T12_GENESIS_BOND_COLLATERAL_SOMPI;
     }
     if net.network_type == NetworkType::Mainnet {
-        return crate::palw_fp_devnet_v3::PALW_MAINNET_MIN_COLLATERAL_SOMPI;
+        return PALW_MAINNET_GENESIS_BOND_COLLATERAL_SOMPI.unwrap_or(crate::palw_fp_devnet_v3::PALW_MAINNET_MIN_COLLATERAL_SOMPI);
     }
     GENESIS_BOND_COLLATERAL_SOMPI
 }
@@ -244,6 +248,9 @@ fn main_address(network_type: NetworkType) -> &'static str {
 /// by type because that is the granularity the fact has: t11/t12 are the public PALW nets whose
 /// genesis this operator is setting.
 fn main_address_for(net: NetworkId) -> &'static str {
+    if net == super::params::t13::NETWORK {
+        return super::params::t13::APPROVED.expect("T13 custody is not approved").treasury;
+    }
     if net.network_type == NetworkType::Testnet && matches!(net.suffix, Some(11) | Some(12)) {
         return PALW_PUBLIC_MAIN_ADDRESS;
     }
@@ -309,6 +316,10 @@ fn premine_is_network_separated(net: NetworkId) -> bool {
 /// [`network_separated_txid`] so that no spend signed on a chain that shared the sentinel (the
 /// private testnet-12 instances with the same card keys) is a spend on it.
 pub fn premine_txid_for(net: NetworkId) -> Hash64 {
+    if net == super::params::t13::NETWORK {
+        // No outpoint exists before the release. The approved txid must be nonzero.
+        return super::params::t13::APPROVED.map(|r| r.txid).unwrap_or_default();
+    }
     if premine_is_network_separated(net) {
         network_separated_txid(&MISAKA_PREMINE_TXID, net, None)
     } else {
@@ -342,6 +353,9 @@ pub fn misaka_premine_utxos(network_type: NetworkType) -> UtxoCollection {
 /// their own address (see [`main_address_for`]). [`misaka_premine_utxos`] is this with a
 /// suffix-less id, which is what every non-suffixed caller means.
 pub fn misaka_premine_utxos_for(net: NetworkId) -> UtxoCollection {
+    if net == super::params::t13::NETWORK && super::params::t13::APPROVED.is_none() {
+        return UtxoCollection::new();
+    }
     misaka_premine_utxos_inner(main_address_for(net), premine_txid_for(net))
 }
 
@@ -654,6 +668,10 @@ fn palw_devnet_bond_money_rows_v1() -> Vec<(u32, [u8; 64])> {
 }
 
 pub fn genesis_premine_utxos_for(net: NetworkId) -> UtxoCollection {
+    if net == super::params::t13::NETWORK {
+        let Some(r) = super::params::t13::APPROVED else { return UtxoCollection::new(); };
+        return checked_t13_premine(r).expect("invalid T13 genesis allocation");
+    }
     if net.network_type == NetworkType::Devnet {
         return bonded_genesis_utxos(net, &palw_devnet_bond_money_rows_v1(), std::iter::empty());
     }
@@ -674,16 +692,57 @@ pub fn genesis_premine_utxos_for(net: NetworkId) -> UtxoCollection {
             testnet12_community_utxos(),
         );
     }
-    // **Mainnet takes the same shape the moment it has cards, and not before.** The list is empty
-    // until a genesis registry exists (real keys, held by the operators who will run those seats),
-    // so today this falls through and mainnet's premine is one main-wallet UTXO exactly as it was.
-    // What the branch buys is that enabling PALW on mainnet is *populating a list*, not writing a
-    // second premine builder — and a second builder is a second place for the 10B cap arithmetic
-    // to be got wrong, which is the mistake this function's own history records.
-    if net.network_type == NetworkType::Mainnet && !crate::config::params::PALW_MAINNET_GENESIS_BONDS.is_empty() {
-        return bonded_genesis_utxos(net, &bond_money_rows(crate::config::params::PALW_MAINNET_GENESIS_BONDS), std::iter::empty());
+    if net.network_type == NetworkType::Mainnet {
+        return checked_mainnet_premine(
+            net,
+            crate::config::params::PALW_MAINNET_GENESIS_BONDS,
+            PALW_MAINNET_GENESIS_BOND_COLLATERAL_SOMPI,
+        )
+        .expect("invalid Mainnet genesis allocation");
     }
     misaka_premine_utxos_for(net)
+}
+
+pub(super) fn checked_t13_premine(r: &super::params::t13::Release) -> Result<UtxoCollection, String> {
+    let address = Address::try_from(r.treasury).map_err(|_| "invalid T13 custody address")?;
+    if address.prefix != kaspa_addresses::Prefix::Testnet || address.version != Version::PubKeyHashMlDsa87
+        || [PALW_PUBLIC_MAIN_ADDRESS, main_address(NetworkType::Testnet), MAINNET_MAIN_ADDRESS, main_address(NetworkType::Devnet)]
+            .iter().any(|&other| Address::try_from(other).is_ok_and(|a| a.payload == address.payload)) {
+        return Err("T13 requires independently assigned ML-DSA-87 custody".into());
+    }
+    let owner: &[u8; 64] = address.payload.as_slice().try_into().map_err(|_| "invalid T13 custody payload")?;
+    let collateral = match (r.bonds.is_empty(),r.collateral) {
+        (true,None) => 0,
+        (false,Some(value)) if value >= crate::palw_fp_devnet_v3::PALW_MAINNET_MIN_COLLATERAL_SOMPI => value,
+        _ => return Err("missing, partial or insufficient T13 collateral".into()),
+    };
+    try_bonded_genesis_utxos_on(r.txid,owner,collateral,&bond_money_rows(r.bonds),std::iter::empty())
+}
+
+/// Shared by the offline pin generator, startup and initial ledger import.
+pub(super) fn checked_mainnet_premine(
+    net: NetworkId,
+    cards: &[crate::config::params::PalwRcGenesisBondCard],
+    collateral: Option<u64>,
+) -> Result<UtxoCollection, String> {
+    if net != NetworkId::new(NetworkType::Mainnet) {
+        return Err("Mainnet premine requires the Mainnet network ID".into());
+    }
+    let owner = Address::try_from(MAINNET_MAIN_ADDRESS).map_err(|e| format!("invalid Mainnet custody address: {e:?}"))?;
+    if owner.prefix != kaspa_addresses::Prefix::Mainnet || owner.version != Version::PubKeyHashMlDsa87 {
+        return Err("Mainnet custody requires a Mainnet ML-DSA-87 address".into());
+    }
+    let payload: &[u8; 64] = owner.payload.as_slice().try_into().map_err(|_| "invalid Mainnet custody payload")?;
+    let amount = match (cards.is_empty(), collateral) {
+        (true, None) => 0,
+        (true, Some(_)) => return Err("Mainnet collateral supplied without Genesis bond registrations".into()),
+        (false, None) => return Err("Mainnet Genesis bonds require approved PALW_MAINNET_GENESIS_BOND_COLLATERAL_SOMPI".into()),
+        (false, Some(value)) if value < crate::palw_fp_devnet_v3::PALW_MAINNET_MIN_COLLATERAL_SOMPI => {
+            return Err("Mainnet Genesis bond collateral below the producer floor".into());
+        }
+        (false, Some(value)) => value,
+    };
+    try_bonded_genesis_utxos_on(premine_txid_for(net), payload, amount, &bond_money_rows(cards), std::iter::empty())
 }
 
 /// The testnet-11 genesis set: main wallet + per-bond collateral and floats + community, built
@@ -724,43 +783,52 @@ pub(super) fn bonded_genesis_utxos_on(
     cards: &[(u32, [u8; 64])],
     community: impl IntoIterator<Item = (TransactionOutpoint, UtxoEntry)>,
 ) -> UtxoCollection {
+    try_bonded_genesis_utxos_on(premine_txid, main_payload, collateral, cards, community).expect("invalid genesis premine allocation")
+}
+
+fn try_bonded_genesis_utxos_on(
+    premine_txid: Hash64,
+    main_payload: &[u8; 64],
+    collateral: u64,
+    cards: &[(u32, [u8; 64])],
+    community: impl IntoIterator<Item = (TransactionOutpoint, UtxoEntry)>,
+) -> Result<UtxoCollection, String> {
+    if *main_payload == [0; 64] || cards.len() > MAIN_PREMINE_INDEX as usize {
+        return Err("missing genesis custody owner or too many collateral outputs".into());
+    }
     let main_spk = crate::mldsa87_primitives::p2pkh_mldsa87_spk(main_payload);
-    let outpoint = |index: u32| TransactionOutpoint { transaction_id: premine_txid, index };
-
-    let mut utxos: Vec<(TransactionOutpoint, UtxoEntry)> = Vec::with_capacity(2 * cards.len() + 1);
-    let mut carved: u64 = 0;
-
-    // Genesis-bond collateral, at each card's DECLARED index (the outpoint IS the bond's
-    // identity — `PalwBondKeyV2(premine_outpoint_for(net, card.premine_index))` — so the collateral goes
-    // where the bond points, not where the card happens to sit in the list), owned by the main
-    // wallet's key: "the main wallet bonds", there is no custody block.
-    for (premine_index, _) in cards {
-        assert!(*premine_index < MAIN_PREMINE_INDEX, "a genesis bond may not stake the main wallet itself or a float index");
-        utxos.push((outpoint(*premine_index), premine_entry(collateral, main_spk.clone())));
-        carved = carved.checked_add(collateral).expect("collateral cannot overflow");
+    let outpoint = |index| TransactionOutpoint { transaction_id: premine_txid, index };
+    let mut utxos = UtxoCollection::new();
+    let mut balance = MISAKA_PREMINE_CAP_SOMPI;
+    // Never collect unchecked pairs into a map. A repeated outpoint used to
+    // debit the treasury twice while silently overwriting the first output.
+    let mut carve = |op: TransactionOutpoint, entry: UtxoEntry| -> Result<(), String> {
+        if entry.amount == 0 || op == outpoint(MAIN_PREMINE_INDEX) {
+            return Err(format!("invalid or reserved genesis output {op:?}"));
+        }
+        balance = balance.checked_sub(entry.amount).ok_or("genesis allocations exceed the premine cap")?;
+        if utxos.insert(op, entry).is_some() {
+            return Err(format!("duplicate genesis output {op:?}"));
+        }
+        Ok(())
+    };
+    for (i, (index, payout)) in cards.iter().enumerate() {
+        if *index >= MAIN_PREMINE_INDEX || *payout == [0; 64] {
+            return Err(format!("invalid collateral index or missing payout for genesis bond #{index}"));
+        }
+        carve(outpoint(*index), premine_entry(collateral, main_spk.clone()))?;
+        // Fee floats use the approved row order, collateral uses the declared index.
+        let spk = crate::mldsa87_primitives::p2pkh_mldsa87_spk(payout);
+        carve(outpoint(MAIN_PREMINE_INDEX + 1 + i as u32), premine_entry(PALW_RC_BOND_FEE_FLOAT_SOMPI, spk))?;
     }
-
-    // Per-bond fee floats, after the main wallet's index, at each bond's own payout key.
-    for (i, (_, payout_payload)) in cards.iter().enumerate() {
-        let script_public_key = crate::mldsa87_primitives::p2pkh_mldsa87_spk(payout_payload);
-        utxos.push((outpoint(MAIN_PREMINE_INDEX + 1 + i as u32), premine_entry(PALW_RC_BOND_FEE_FLOAT_SOMPI, script_public_key)));
-        carved = carved.checked_add(PALW_RC_BOND_FEE_FLOAT_SOMPI).expect("floats cannot overflow");
+    for (op, entry) in community {
+        carve(op, entry)?;
     }
-
-    // The community allocation, on its own sentinel txid.
-    for (outpoint, entry) in community {
-        carved = carved.checked_add(entry.amount).expect("community cannot overflow");
-        utxos.push((outpoint, entry));
+    if balance == 0 {
+        return Err("genesis allocations leave an empty custody output".into());
     }
-
-    // The main wallet pays for every carve-out above. `checked_sub` IS the 10B cap enforcement:
-    // a carve list that outgrows the cap fails the build loudly, it never inflates the genesis.
-    let main_amount = MISAKA_PREMINE_CAP_SOMPI
-        .checked_sub(carved)
-        .expect("the 10B premine cap is a hard invariant: collateral + floats + community exceed it — shrink the carve-outs, never raise the cap");
-    utxos.push((outpoint(MAIN_PREMINE_INDEX), premine_entry(main_amount, main_spk)));
-
-    UtxoCollection::from_iter(utxos)
+    utxos.insert(outpoint(MAIN_PREMINE_INDEX), premine_entry(balance, main_spk));
+    Ok(utxos)
 }
 
 #[cfg(test)]

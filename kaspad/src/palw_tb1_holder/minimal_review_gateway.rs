@@ -1,6 +1,6 @@
 //! A replay requires a selected role allocation. Gate C is queried only
 //! for compatibility with contracts that actually carry that allocation.
-use super::gateway_delivery::{Delivery, prepare};
+use super::gateway_delivery::{Delivery, Publication, prepare};
 use super::*;
 use kaspa_consensus_core::{
     Hash64, palw_minimal_review_v1::{MinimalCandidateSetV1, ReviewRoleV1}, palw_state_v2::PalwChainStateV2,
@@ -79,7 +79,7 @@ pub(super) struct Gateway {
     warned: Option<Instant>,
 }
 impl Gateway {
-    pub(super) fn open(root: &Path, params: &Params) -> io::Result<Option<Self>> {
+    fn read_settings(root: &Path, params: &Params) -> io::Result<Option<(Settings, MinimalReviewSettingsV2)>> {
         let Some(raw) = super::successor_exchange::funding::bounded_packet(&root.join("minimal-review-gateway.json"), 4096)? else {
             return Ok(None);
         };
@@ -107,6 +107,19 @@ impl Gateway {
         if worker.version != 3 || worker.genesis != cfg.genesis || worker.profile != cfg.profile || worker.operator == Hash64::default() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "minimal review worker differs from the gateway"));
         }
+        Ok(Some((cfg, worker)))
+    }
+
+    pub(super) fn preflight(root: &Path, params: &Params) -> io::Result<bool> {
+        let configured = Self::read_settings(root, params)?.is_some();
+        if configured {
+            super::worker_authority::Authority::preflight(root, params, 2)?;
+        }
+        Ok(configured)
+    }
+
+    pub(super) fn open(root: &Path, params: &Params) -> io::Result<Option<Self>> {
+        let Some((cfg, worker)) = Self::read_settings(root, params)? else { return Ok(None) };
         Ok(Some(Self {
             operator: worker.operator,
             root: root.into(),
@@ -160,6 +173,7 @@ impl Gateway {
             // The probe authorizes nothing. The ordinary worker rereads the
             // selected seat, clocks, signed policy and exact journal bytes.
             for role in roles? {
+                let publication = Publication::capture(native, tip, epoch)?;
                 let vote = match self.authority.poll_minimal(native, params, tip, claim, role, &self.root)? {
                     MinimalReviewPoll::Pending => continue,
                     MinimalReviewPoll::Mismatch { diagnostic, first_observation, persistence_error } => {
@@ -179,7 +193,7 @@ impl Gateway {
                     MinimalReviewPoll::Approved(vote) => vote,
                 };
                 let frame = super::minimal_wire::Kind::Approval.encode(&vote.payload, 0)?;
-                if let Some(work) = prepare(&self.root, &self.collectors, frame, native, tip, epoch, |bytes| {
+                if let Some(work) = prepare(&self.root, &self.collectors, frame, native, publication, |bytes| {
                     self.authority.reserve_minimal_send(&self.root, bytes, kaspa_core::time::unix_now())
                 })? {
                     return Ok(Some(work));

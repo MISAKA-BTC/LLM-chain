@@ -54,7 +54,9 @@ async fn sign_common_recovery_for(
     let key = holder_key::load_signing_seat(root, &original.holder_keys, slot)?;
     // A v1 authorization occupies exactly this same persistent generation slot.
     use super::{signed_original, minimal_review_vote::optional_file};
-    let name = if params.net.network_type() == kaspa_consensus_core::network::NetworkType::Mainnet {
+    let name = if params.net == kaspa_consensus_core::config::params::t13::NETWORK && params.uses_genesis_contract() {
+        format!("testnet-13-{}-rebootstrap-generation-1", params.genesis.hash)
+    } else if params.net.network_type() == kaspa_consensus_core::network::NetworkType::Mainnet {
         format!("mainnet-{}-rebootstrap-generation-1", params.genesis.hash)
     } else {
         ORIGINAL_AUTHORITY_JOURNAL.to_owned()

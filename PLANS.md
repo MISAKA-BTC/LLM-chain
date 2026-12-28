@@ -1,4 +1,91 @@
 # 実装計画と進捗
+## 2026-12-28　T13 通常経路と復元の要件照合　Codex②
+
+`codex/t13-recovery-closure` の分岐元は `8b22eee2546959ab57eea52c2268e6e17d299a8d`。実装基準48bcc796cf・共有資料基準89cde7c3ab・②a9b2e96a7f・④54be88967cを含む。[担当仕様](docs/maintenance/t13-codex2-closure-goal.md)、[共通の20行と判定条件](docs/maintenance/t13-rfc-closure.md)、[共有資料の受入条件](docs/maintenance/t13-codex2-material-retention-goal.md)を適用。T13新規Genesis。T12移行、隔離V2の公開利用、実マージ、ビルド、型検査、試験実行、公開操作は対象外。
+
+| 担当・元契約 | 通常入口と保存先 | 解放・復元の証拠と失敗時の再開 |
+|---|---|---|
+| A　0001 | pq_accounts、Falcon履歴、隔離V2、holdingsとmoe3_migrationの進捗読取に限定 | 選択親、署名原本、世代、nonceと保有者の一致。未決は保持し復元後も再判定 |
+| B　0010と提供者GC | native_provider、monetary_material・GC、供給予約と役務receipt | 認証済み供給開始、最終解除、他Claim・未決と参照を再照合。削除前後の中断から再開 |
+| C　0009・0012 | Court、回収、palw_state_v2.rsの担保と個別回収、元契約別の裁定・会計差分 | 旧49/51・新40/60、実回収・端数・受取人を再生。未決事件と検証bondを保護 |
+| ②　旧P2・Minimalと全20行 | retention_hold、palw_retention、material_reorg、gc2_material_gate/finality、ConsensusApiの消去境界、Job予約、共有DB | 元の期限、6時間窓、確定receipt、競合のない選択世代、GC意図・完了、予約と実占有を別に追跡。原本欠落は再取得、世代変更は再計画、容量待ちは再計測 |
+
+[要件別台帳](docs/maintenance/t13-recovery-closure-matrix.md)・[引継ぎ](docs/maintenance/t13-recovery-closure-handoff.md)から同一版の実装・回帰・残件と全46項目を確認する。担当間未統合の状態で全体完了を判定しない。
+
+## 2026-12-28　T13 RFC-0020　Codex④
+
+[担当仕様](docs/maintenance/t13-codex4-launch-readiness-goal.md)に従い `codex/t13-integrated` の `7f4ecb9d43bb16ed07e933a3a62054105abaad2e` から専用 `codex/t13-launch-readiness` を作成。`61f1e406cf` と `62be74fcbe`、`a3e6413d8f`、`32c9bff7c5` の包含を確認。
+主担当は daemon の resolve・runtime_config・inspect・enrollment_params と起動順序、段階別事前検査を担当。発効担当は core/config/params の契約選択と履歴、履歴担当は factory の管理行と世代再開、役務担当は palw_duties と resident_preflight の条件確認を担当。①のEXEC・市場、②のFalcon・独立復旧、③のクライアント・RPC本体は変更しない。
+
+実装末尾 `16b8c7b66311ae84c83da677a3a938ef294b8c87`。Rust 38ファイル、新規回帰26件。要件、各回帰名、未実測条件と担当は[引継ぎ](docs/maintenance/t13-launch-readiness-handoff.md)に記録した。
+
+|要件|通常入口と消費先|保存と復元|回帰索引と次の確認|
+|---|---|---|---|
+|配布設定、担保、TIR、初期登録|configured → prepare → inspect → enrollment_params / daemon|網とGenesis、両ID、元の初期出力と手数料系列|01〜05、12〜19。3網の同一配布物、独立Genesis、鍵とUTXO|
+|発効、再編、再同期|network_history → preflight_selection → require_history → try_make_active|管理DBの契約列、必須印、選択先端、実行先端と取込世代|06〜11、16。選択親子列とPruned・Archivalの中断再開|
+|役務、Job、G14、GC2、報酬、EXEC、市場とFalcon|readiness::evaluate → palw_duty_preflight_v1 → 各worker、offer_scores|公開計画、元期限と予約、実候補時点の再判定。起動時の許可を保存しない|14、18〜26。選出、実受理、費用、決済、再投資と後続Job|
+
+差分・Rust構文と仮マージを静的確認。型検査、ビルド、回帰実行、[次会期全46項目](docs/devnet/verification-46.md)の実測は統合担当へ引き継ぐ。T13と有償Mainnetの配布値は承認待ち。公開発効・配備・実マージは行っていない。
+
+## 2026-12-28　T13 独立Genesisと契約別の実装確認　Codex④
+
+[担当仕様](docs/maintenance/t13-codex4-closure-goal.md)と[共通条件](docs/maintenance/t13-rfc-closure.md)を適用。専用 `codex/t13-contract-closure` は統合版 `8b22eee2546959ab57eea52c2268e6e17d299a8d` から分岐。基準48bcc796cf、②a9b2e96a7f、④54be88967cを含む。
+Aは実行・Ticket・QF1再実行と登録済みJob履歴、Bはモデル適格性・停止・BMR1と復元、Cは承認・失権・成熟と役務窓、主担当はGenesis設定・契約選択・計数・全20行と統合を受け持つ。共有箇所はAがready_feesのreplay_tip、Bがcanonical_ccu/genesisの状態復元、Cがminimal_review配下の役務窓、主担当がParamsと配布版の解決を編集する。実行・公開・実マージは担当外。
+
+実装末尾 `e06a5a8e797e0526191ea579267b5b1f3dfe8d4d`。①の `57846b33b7` に `ebb6583633` まで統合済み。[要件台帳](docs/maintenance/t13-contract-closure-matrix.md)で10 RFCと全20行を分け、[統合引継ぎ](docs/maintenance/t13-contract-closure-handoff.md)に発効条件、担当間の接続、回帰40件、API記録、次会期46項目を収録。主担当の採択416件中414件を静的確認し、旧認可の全受付と旧生成の製品別除外の2件は接続待ち。①がROLEと低活動時の最終Jobまでの原資を同一版で再照合する。型検査・回帰実行・実動・独立監査・公開承認は未判定。
+
+## 2026-12-28　T13 契約別認証・後発反証と確定位置　Codex④
+
+`codex/t13-credit-finality` は統合HEAD `724ecf45d6313a3126d2a76e850ae3d53701ed04` から開始。前回④ `ff16bc15ad` と② `4aba33e9cd` の包含を確認。[担当仕様](docs/maintenance/t13-codex4-credit-goal.md) と [引継ぎ](docs/maintenance/t13-credit-finality-handoff.md) を参照。
+
+- 主担当は `qf1_terminal_court.rs` のSuccessFinal、G14アンカー経済判定・後続検索、`chain_state.rs` の認証時計読取、GC2 creditとfrontierの消費先を担当。共有の `consensus/mod.rs` は `palw_gc2_dag_selection_v1`・`gc2_sync_status_v1` とMoe3Awardの履歴照会、`gc2_virtual_v1.rs` は確定読取とEVM safeの保留に限定する。
+- 認証担当は `gc2_certification::fold` と `minimal::parts/retain_closed`、`minimal_review` のsnapshot・承認照合、復元担当は `gc2_certification::validate_snapshot/delta_receipts` と `check_winner_stock_snapshot`、`restore::replay` を担当。
+- 失権担当は `qf1_terminal_blocks_award`、`qf1_v5_release_court_ready`、CourtStatusの裁定時読取、`moe3_award` の成熟・失権会計を担当。①の評価worker、提出、手数料予約は変更しない。
+
+実装 `b49d90725d`、コード末尾 `f8d3398d80`。元登録・両役務の署名 → 選択枝のFinalとWORK/ATTEMPT → Court → 親の確定位置と候補の未決・失権再判定 → 拘束原資への効果を接続。旧時計とG14の後続履歴を分け、undo/redo・snapshot復元とMoe3Award・GC2同期RPCで照合する。[引継ぎの回帰索引](docs/maintenance/t13-credit-finality-handoff.md#新規回帰の索引)に新規21件を記載。Rust 29ファイルの構文と差分を静的確認。型検査、ビルド、回帰実行、実DB、全46項目の実証、公開判定は未実施。①が統合後にA01〜A13・B01〜B15・C01〜C07・D01〜D11を同一会期で検証する。
+
+## 2026-12-28　T13 同一Genesis内の復旧履歴　Codex②
+
+[担当仕様](docs/maintenance/t13-codex2-recovery-history-goal.md)。専用 `codex/t13-recovery-history`。分岐元 `cc1e46c730d1526ba7461875a89c3b5b31314c02` は `7f4ecb9d43`、② `a3e6413d8f`、③ `32c9bff7c5`、④ `62be74fcbe` を含む。①の作業差分、旧worktree、T12環境は保全。RFC-0001 §§10.5・11.5.1・11.6・11.8、0018、0020を適用。独立復旧V2は既存隔離環境のみに限定。
+
+| 担当 | 編集する入口 | 受入判定 |
+|---|---|---|
+| 主担当 | virtual_processor/processor の historical_fold_v1、palw_historical_load_detached_v1、validate_maturity_cold_start_v1、accepted_reads、calculate_utxo_state_relatively_inner_v1、palw_pruning_capture_v1、Ctlのtry_make_active、gc2_bootstrap/recovery/pages。既存verify_recovery_v1への接続を確認 | 元の受理順、認証済みblockと差分、選択世代・ページ境界、障害時の保留と再開 |
+| 口座 | pq_accounts の check_falcon_history、check_registry_delta、palw_state_v2 の認可行の適用・逆適用、check_paid_falcon_restore | 複数ownerの鍵交代、停止、原本・旧世代の照合 |
+| 隔離保全 | isolated_recovery_v2 store の resume_owner、原本・索引・支出、paid_windowの欠損回帰 | 元の認証済み取引・差分、再生、修復と再開 |
+| 隔離判定 | transport_v2 の再生・読取、recovery_window、validatorの隔離V2受付・支出と回帰 | 期限・資格、元世代、nonce、費用、確定後の支出のみの撤回 |
+
+実装・回帰末尾 `ad65c5fa6937d289c3490282a7425ad0cf10b215`。[履歴別の保存・再開条件と新規20件の回帰索引](docs/maintenance/t13-recovery-history-handoff.md)。通常口座は受理原本とPALW差分を照合後にUTXOを進め、再起動とPruned昇格で同一の口座・拘束資産・未決支払を再判定する。代表回帰は `key_exchange_preserves_the_original_payee_and_unqueued_award_on_each_branch`、`verified_history_prefix_binds_the_skipped_pages_and_body_contract`。隔離V2は `paid_owner_window_after_both_seven_seat_decisions` を拡張。再認証後の原本欠落だけを補い、申請・確定・後継支出・費用を別々に照合する。
+
+Rust 30ファイルの構文、差分、呼出関係、統合 `bc338d062c` との仮マージを確認。④の昇格直前検査と重なったため、②の照合をCourt再確認の前に移して競合を解消。型検査・試験・実機は統合後に実施する。次会期は全46行、特にB08・D03・D07・D10。T12移行・実値収集は対象外。隔離V2の配布、公開費、後継Falcon登録の契約は未採択。公開有効化・配備と独立監査の判定は保留。
+
+## 2026-12-28　T13 QF1の採掘資格と評価　Codex④
+
+基点 `d195676808`、専用 `codex/t13-qf1-eligibility`、実装 `1e85b87394`。Rust 30ファイルを構文確認、新規回帰18件は定義照合のみ。[要件別引継ぎ](docs/maintenance/t13-qf1-eligibility-handoff.md)に入口、保存・復元、回帰、検証手順を集約する。
+共有箇所は④内の資格担当が `ExecRegistrationProfile::paid_input` と登録・見積・受付、報酬担当が `Qf1OriginalAdmission` と `fold_terminal_court` の新規受付・Final、復元担当が同Courtの `check_winner_stock_snapshot` と差分照合、主担当が `check_delta_before_replay_v2` からの呼出し、PANEL完全再実行と局所裁定への接続を持つ。
+新規採掘は `paid_model_input_at` で選択台帳のYESまたはGenesisとkernel・停止を照合し、`paid_input` で予約とFinalを制限する。非報酬評価は `evaluate_published_original` / `evaluate_native_original` → 元資料再取得・完全再実行 → 承認、直接反証または資料待ち。復元では `restore::validate_snapshot` / `check_delta` からR・I・D・A・O・V・M等を照合し、`qf1_evaluation_reply_open`、`qf1_court_outcome` と資産不変を確認する。新規回帰名は引継ぎの索引に記載。全会期A01〜A13、B01〜B15、C01〜C07、D01〜D11を省略せず、同一候補で評価と有償の別Claimを追う。
+
+①のEXEC搬送・市場、②のJob資源予約、③の外部クライアントは変更対象外。公開保留を維持し、型検査・ビルド・全46項目の実動判定は統合後の別担当へ渡す。
+
+## 2026-12-28　T13 新規Genesisからの資産保全と独立復旧　Codex②
+
+[担当仕様](docs/maintenance/t13-codex2-asset-recovery-goal.md)。分岐元 `codex/t13-integrated` の `9e92152c714c5015f433e372cc01d23c3df71023`、専用 `codex/t13-asset-recovery`。前回分と④を含む。①経由の最新指示によりT13新規Genesisに限定。T12からの資産・履歴・DB・IBD移行と目録作成、T12実値待ちは除外。T12互換を保全しT13内のrestart・reorg・Archival/Pruned IBDを追う。RFC-0001 §10.3〜10.6・§11、RFC-0020 §11〜12と元契約を優先。通常UTXOのML-DSA-87とAccount/EVMのFalcon、隔離限定の親目録V1・復旧手数料V1・票搬送V2、旧契約精算を分ける。公開定義・値・資料がない入口は閉じて不足を記録する。
+
+| 担当 | 共有箇所・対象関数 | 接続と回帰 |
+|---|---|---|
+| 資産保全 | misaka/evm/core/src の pq_assets、palw_state_v2 の chain_state.rs の model_positions_iter とMOE3 custody・権利の読取・復元（moe3_order/batch/checkpoint.rs check_market_checkpoint_v1・batch.rs re-export・check_restored_market_v1・processor/moe3_maturity_restore.rs） | T13選択枝でのPOSITION、元権利・未決義務とEVM資産を照合 |
+| 所有者 | crypto/pq-auth/src/account の Terms::enroll・Selected::apply・recover、recovery_fee/transport_v2/owner、consensus/src/model/stores/isolated_recovery_v2 の Ledger・履歴・notice・spend | 停止、申請・取消・失効・確定、nonce・原期限・後継支出、保存と復元 |
+| 費用 | consensus/core の pq_accounts/native/recovery_fee（上記ownerを除く）の verify・apply、transaction_validator の隔離受付、virtual_processor/utxo_validation/recovery_funds の preflight | 所有者・支払者、入力拘束・釣銭・Mass・検証上限と費用の同時反映 |
+| 主担当 | consensus/core の pq_accounts・wallet・falcon・native、config/paid_falcon.rs check_paid_falcon_restore・paid_devnet/profile_identity_tests、config/params/pq_fence/mainnet.rs check_restored_state の共通検査名、crypto/pq-auth/src/evm.rs の claimed_binding とヘッダ読取、consensus/src の consensus/mod.rs 読取（pq_publication・read_selected_pq_account・get_evm_flat_account_at_head）、virtual_processor の pq_enrollment・utxo_validation と選択受理・復元、consensus/core/src/api/mod.rs の pq_evm_spend_context・pq_evm_pool_view・pq_evm_pool_current、protocol/flows の submit_selected_evm_transaction・submit_rpc_evm_transaction・txrelay_evm、mining/src の manager.rs submit_pq_evm_transaction・テンプレートと evm_mempool の挿入・再照合、所有者担当完了後の OwnerHistory::seal と resume_owner・owner/read.rs の後継支出読取、費用担当完了後の Spent::read_receipt・paid_window.rs、consensus/services.rs の TransactionValidator 組立、transaction_validator の with_fresh_falcon・validate_tx_in_header_context・validate_with_native_registry・isolation回帰（新規Genesisの旧一段階命令拒否） | Falcon通常認可・登録と交代・後継支出、選択親と状態root、統合確認、①③への引継ぎ。市場順序・GC2・外部RPCは維持 |
+
+[適用表・受入条件・回帰24件・API使用記録・①③への引継ぎ](docs/maintenance/t13-asset-recovery-handoff.md)。実装末尾 `e3f5ea26c6ed09154a833db8a8021f53c1e2ced3`。Rust 54ファイルの構文と差分を静的照合。新規Genesisの通常経路で登録・交代からRPC/peer受付、テンプレート、実行、冷間復元と両IBDの同一選択点を追う。公開側の復旧と後継Falconへの接続は契約未確定で保留し、旧一段階命令を新規Falcon構成で拒否。隔離V2の独立申請・取消・失効・確定、費用と後継native支出は原本と選択履歴で照合する。次回検証は同一候補で全46項目を維持し、特にD07、D03、D10、B08で元権利・費用・鍵世代・nonce・受理位置と再編撤回を確認する。型検査、ビルド、試験実行、実DB操作、実鍵・署名・資金操作、公開設定・発効、配備、push、実マージは未実施。
+
+## 2026-12-28　T13 モデル認可と初回有償EXEC　Codex④
+
+専用 `codex/t13-model-first-exec` の基点 `d277e9f415` から実装終端 `725fb8b757`。[通常経路、保存・復元、回帰39件と引継ぎ](docs/maintenance/t13-model-first-exec-handoff.md)。Genesisと追加認可、登録待ち、同時上場、共同Ready、初回専用額・通常額の振替と一回消費、停止・復旧、再編とPruned IBDの履歴照合を対象とする。②の個別Job資源予約とは別に管理する。
+
+Rust 18ファイルの構文・差分と回帰定義（新規17件・既存または拡張22件）を静的照合。ビルド・型検査・試験実行・実DB操作・公開設定と発効は未実施。実証担当は同一候補・同一会期の全46行でB01〜B03、B06、B13、C01〜C07、D11の受付、資産、復元、自然受賞から次Jobまでを別々に記録する。
+
 ## 2026-12-28　T13 クライアント統合 clients51
 
 [20組の操作・復元・受入表とAPI利用記録](docs/maintenance/t13-client-completion.md)。専用ブランチの実装はLLMarket 79663c7f69 → f9653167f6 → 31863d7cb8 → f57d1f0fd9 → 9ef810cbd8、Studio 4a7c01ef3b → 2416ec8 → d8f7d8f → 6e40d5c。市場の個別効果、Falconの選択履歴、旧P2保護、Unix版WalletとCLIの入力予約、外部受領、役務支払と後続Jobを接続。原本と発効条件を維持し、公開世代の変化で再読する。
@@ -8,6 +95,52 @@
 **2026-12-28　Codex③　clients70の追記**　Falconの初回口座、再起動後の注文比較、競合移転とP2、外部履行の保存照合、GC2の登録前検査と受理後の比較を実装。実装残と担当間の依存は継続。 LLMarket 3286a9d725、Studio 0e696e6。[実装表、引継ぎと未実行回帰](docs/maintenance/t13-client-execution-contracts.md)。型検査・実動は未実施。
 
 変更ファイルと契約の静的照合のみ。回帰・ビルド・型検査・全46項目の実動は未実施。独立復旧と旧資産全般の認可、途中の市場適用履歴、外部履行の現在確認、別保管域の排他が残る。公開発効・配備なし。
+
+## 2026-12-28　T13 並列Jobの資源予約と復旧　Codex②
+
+基点 `2a807b6ce07ae5b63d5a720c57385b107a60e4ce`（`6c62364109` 取込済み）。専用 `codex/t13-job-resources`。[担当仕様](docs/maintenance/t13-job-resources-goal.md)。既存の支払予約、選択枝の容量検査、試行と署名原本は維持する。複数workerが最後の空きを同時に見た場合の排他、支払前の全量確保、未確定の巻戻し、世代変更時の復元を接続する。全46項目の実動は別担当。
+
+| 担当 | 共有ファイル・関数 | 競合と復元 |
+| --- | --- | --- |
+| 主担当 | successor_exchange/fast_cycle/jobs.rs の supply_once・resume・fundable・ready、funding/job_preflight.rs の quote・recheck、funding.rs の支払接続、Job別の予約処理と引継ぎ、fee_scope/debits・autonomy_policy の支払確定、palw_tb1_holder.rs の announce_on_connect と通常送信時の reserve_funded_send 呼出 | 見積 → 一括排他 → 再確認 → intent/署名 → 支払と送信。失敗時は未確定分のみ戻す |
+| 合意 | consensus/core の fast_cycle、court6h_shared_stock、関連する容量・Job受付関数 | 既存義務と未受理分の重複排除、候補DAAでの再判定 |
+| 台帳 | wallet/input-reservations の shared と Job予約・共通入力排他 | 同一ホスト・加入済み複数ホストの競合、原子的記録と復元 |
+| 並行運転 | successor_exchange/fast_cycle.rs と fast_cycle/ の dispatch・publication・turns・jobs/ 以下（新設の funding/job_resources は主担当） | 6モデルの選択、保留・中断・再送時の障害分離。選出・通信規則は維持 |
+
+[通常入口・保存場所・復元後の観測・回帰と全46項目の引継ぎ](docs/maintenance/t13-job-resources-handoff.md)。実装末尾 `a994f03540`。JobSource/JobFunding → 選択契約と未受理原本の再集計 → 共有入力と費用の一括確定 → 元の試行と支払への引渡し → 署名・再接続・再編時の再照合を接続した。前回の支払納品から持ち越したB04非支払資源とB05・B08を対象とし、未加入ホーム間は権限と原資の分離が前提。構文・差分は静的確認済み。追加回帰34件は未実行。型検査、ビルド、実動、公開判定は別担当。全46行を同一会期で管理し、特にB04・B05・B08・C03〜C05・D04・D11の証跡を突合する。
+
+## 2026-12-28　T13 常駐支払の共有予約・初回移行・異常復旧　Codex②
+
+[分担・変更50ファイル・復元後の観測と全46項目の検証手順](docs/maintenance/t13-resident-recovery-handoff.md)。基点 `a450582c8f`、専用 `codex/t13-resident-recovery`、実装末尾 `f3665c9e98`。wallet の加入・排他と CLI の payment-book join/status、holder の通常・最小レビュー・Ready 支払を一緒に統合する。初回は全ホームで旧writerを停止し全原本を列挙。Preflight → Debits → 共有確定前の準備記録 → 原本追記・確定印 → 署名・送信試行の順で保存し、起動・次回pollで元の予約、残枠、署名原本、送信回数と選択枝を再照合する。
+
+構文・差分の静的確認まで。追加回帰40件は未実行。型検査・ビルド・実動・公開操作なし。検証担当は各会期46行を維持し、同じ履歴で B04・B05・B08、C03〜C05、D10・D11 を追う。B04 の担保・検証量・資料保管・収録枠と支払の一括確保は別範囲で未接続。支払の実装だけで行全体を合格にしない。
+
+## 2026-12-28　T13 採掘・受賞・再投資　Codex②
+
+[通常workerの遷移、予約・復元、変更コミットと検証引継ぎ](docs/maintenance/t13-mining-cycle-handoff.md)。基点 `854591eeab`、実装末尾 `e199f6a72a`。静的確認まで。検証担当は同一会期の全46項目でB01〜B09、C01〜C07、D11を個別に追跡する。
+
+## 2026-12-28　T13 復元追補49　独立レビュー後の4件
+
+Codex②専用 `codex/t13-complete-gc2`。レビュー対象 `a4277cbb4c` に続いて、管理DBと退役処理 `6b05654b3a578533126cd22455408b10385ac913`、同期表示とDAA返金先 `7437de771b86d752f4a51e27f828294a68e20be9` の順に統合する。共有箇所はFactory・起動daemon、GC2復元、Consensusの同期表示、RPC service。別担当の市場・EXEC、注文再投入、クライアントの送金処理は変更していない。
+
+[担当表](docs/maintenance/t13-rfc-implementation.md)と[追補49の実証手順・API記録](docs/maintenance/t13-gc2-pruned-recovery.md#recovery49)、[回帰索引](docs/maintenance/t13-gc2-regressions.md)のN231〜238を照合。保全・読取専用検査・世代再確認・必須情報欠損の4件を実装。全8 Rustファイルを構文読取し、コード先端と統合候補 `6534266e9e` をgit merge-treeで確認。実マージなし。型検査・ビルド・回帰実行・実DB移行・全46項目の実測・独立再監査・公開可否は未判定。
+
+## 2026-12-28　T13 MainnetのGenesis・初期台帳・発効履歴
+
+Codex④ `codex/t13-mainnet-startup`、基点 `1eead6e7f1`、実装 `540a8c347648f757aa4ea867aa1c8e3fd4b053f5`。[20組の起動経路と引継ぎ](docs/maintenance/t13-mainnet-startup-handoff.md)に入力、拒否条件、保存・復元、回帰名、公開値と検証の残件を記録。通常kaspadからGenesis・初期役務、配賦、ROLE、Court、P2、Minimalと後続契約を照合する。新規回帰25件は未実行。配布値未設定のため有償運転と公開発効は保留。
+
+## 2026-12-28　T13 最小GC2・Pruned復元追補48
+
+Codex②の専用ブランチ `codex/t13-complete-gc2`。基点 `79663c7f69`、実装 `989d22156abaf58ca01b56173b25699b5ad53619`、受理履歴の上限境界を含む最終コード `733ca7ba7b2f0ff5365450c13c88fbcdb53f2e21`。対象は採択済みprofileの通常実装。実装44ファイル、[追加回帰34件](docs/maintenance/t13-gc2-regressions.md)、[全20組の担当表と障害別の再開条件](docs/maintenance/t13-gc2-recovery-48.md)、[保存・復元30項目](docs/maintenance/t13-rfc-implementation.md#t13-recovery-cases)。
+
+| 入口 | 保存・復元後の照合 | 判定と次工程 |
+|---|---|---|
+| daemon → Factory → recovery → IBD | v11の同期、所有者、目録、段階別の取込・再読、実行可能状態と認証indexを照合。空DBと停止中の既存DBを分離 | N197〜198、N202〜208、N217〜220、N222〜228。実証担当が中断、別取得先、世代切替を確認 |
+| 履歴・市場決済・後継役務 → Pruning worker | 受理子、分岐、旧契約、保持点、未決参照と解放。遅延した索引を次の本文走査で再確認 | N199〜201、N209〜216。実証担当が複数GCのRAM・DB・I/O・一時量と資産を比較 |
+| 仮想チェーンV1/V2 → 同期RPC・CLI | 世代が変わった応答を破棄。起動記録、読取原因、再開条件、資料と保持状況を観測 | N191〜196、N221、N229〜230。本体担当・クライアント担当に履歴型を引継ぎ |
+
+実施したのはソースの構文、参照、差分の静的確認。ビルド、型検査、実行、実DB、公開操作なし。[実証手順](docs/maintenance/t13-gc2-pruned-recovery.md#recovery48)に従い全46項目を同一会期に記録。実測、独立監査と公開は未判定。
+
 
 ## 2026-12-27　T13 最小GC2・Pruned復元追補47
 
@@ -8761,57 +8894,244 @@ LLMarket 56909e71ef、Studio a79f6e5e6c と既存作業差分。[通常操作と
 
 合成例のGPT API review 1件完答。入力SHA-256 d840afde7ea953efa796e6ecbddc1db44326339bf8da2fca6d71340346666ed8、入力263・出力1514、推定0.062664米ドル。通番一致の必要性、種別をまたぐ競合、逆行時の保留を採用。証跡は ../evidence/integrated-market04/。
 
+### 2026-12-27　T13　統合後の担当別Goalと後継委任の並行通信
+
+統合基点79663c7f69。[Codex②の実装Goal](docs/maintenance/t13-gc2-integration-goal.md)は最小GC2・Pruned IBD・保存復元・同期RPC。[Codex③の実装Goal](docs/maintenance/t13-client-integration-goal.md)はクライアント・外部RPC・SDKとStudio 4a7c01ef3b。専用ブランチにソースだけを展開。統合ブランチが本体を担当し、各担当のローカルコミットと未接続事項を確認して統合する。Devnet固定版、進行中のビルド、共有元の差分は変更しない。
+
+RFC-0006・0014、実装8b456a5236。Job受付と後継同意が並行するとき、[後継用スレッド](kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/turns.rs)でTokioの実行環境を引き継いでいなかった。有限の送信試行を保存した後で接続開始に失敗し得る静的指摘。親の既存Handleを後継処理の期間だけ使用し、委任・秘密資料・公開票の各経路で実行環境と相手枠の空きを試行記録より先に確認する。接続開始時も再確認し、送信時の選択状態、署名、通信期限、原本と試行上限を維持。過去の試行を巻き戻さない。
+
+parallel_lease_connect_uses_the_holders_runtime_and_keeps_intake_independent、absent_runtime_stops_before_a_finite_attempt_and_job_intake_still_runsを追加。直列・並行の両方で親と同じランタイム、接続先、接続の一回取得、競合時の保留、実行環境欠落時に試行を消費しないことを対象とする。Rust 5ファイルの構文と差分空白を確認。型検査・実行・全46項目の検証は別担当。署名・配備・公開発効なし。合成例によるGPT API review 1件完答、入力169・出力821、推定0.034192米ドル。親の実行環境を引き継ぐ助言を採用。入力ハッシュと採否は ../evidence/integrated-tb105/notes.md。
+
+### 2026-12-27　T13　現任・後継の同番号の席が通信を待つ場合の進行
+
+基点f165e8a836、実装33c4f9d371。[実装管理表](docs/maintenance/t13-rfc-implementation.md)のRFC-0006・0014の追記。委任の同意を収集する3枠と実際の席番号を分離。2委任の独立巡回、同じ席番号の別宛先とIPv4射影、切替前の3枠占有、接続した相手と元の席の対応を回帰4件に追加。既存の送信末尾・期限切れ・応答読取の2件にも所有者の照合を追加。Rust 7ファイルの構文・差分空白を確認。型検査・ビルド・実行は別担当。全46項目のうちB06などで世代交代を追う。公開操作なし。
+
+合成例のGPT API review 1件完答、入力250・出力1895、推定0.077800米ドル。全寿命の占有確認と重複防止を採用。ハッシュと採否の記録は ../evidence/integrated-tb106/notes.md。Codex②・③から専用Goalの有効化と作業開始の報告を確認した。両担当の作業は専用ブランチに分離中。
+
+### 2026-12-27　T13　委任V4の履歴待ちを起点ごとに扱う
+
+基点7de3b7eb5f、実装9faec50aa2。[実装管理表](docs/maintenance/t13-rfc-implementation.md)に通常経路と実証条件を追記。[起点照合の回帰4件](kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/leases/origins.rs)で候補の順序と履歴取得箇所、最初の待機理由と後続エラー、訪問開始と世代の境界、単独候補・名指し・旧版・先端の扱いを対象とした。Rust 5ファイルの構文と差分空白を確認。型検査、実行、全46項目の実証は別担当。公開操作なし。
+
+合成例によるGPT API review 1件完答、入力214・出力783、推定0.033032米ドル。訪問開始と終了後の区別、再照合と先行待ちの保全を採用。ハッシュと採否は ../evidence/integrated-tb107/notes.md。
+
+### 2026-12-27　T13　役務収入の再投資と釣銭の復元
+
+基点2ffa971bdd、実装edbb9d7510。[実装管理表](docs/maintenance/t13-rfc-implementation.md)と[実証手順](docs/devnet/t13-market-rewards.md#income-observation-recovery)を追記。支出の両台帳照合、個別待ちと世代変更、独立した2件目の進行、予約と署名原本、釣銭観測の入替え、署名原本欠落時の再起動を回帰6件に追加。Rust 6ファイルの構文・差分空白を確認。型検査・実行と全46項目は別担当。対象は既存の役務収入の認可範囲。自然受賞から採掘報酬の決済、全モデルの無人後続Jobは未実証。公開操作なし。
+
+合成例のGPT API review 1件完答、入力199・出力867、推定0.036272米ドル。個別照会の範囲と世代変更の境界、両台帳の一致・不一致の回帰を採用。ハッシュと採否は ../evidence/integrated-income08/notes.md。
+
+### 2026-12-28　T13　生成権照会前のEXEC時計照合
+
+基点1675e8bc0f、実装4c36e442cd。選択親の時計で生成できない枠を事前に除外し、同じ秒の親変更で元の期限内に照会を再開する。[実装表](docs/maintenance/t13-rfc-implementation.md)と[観測手順](docs/devnet/t13-market-rewards.md#exec-clock-hold)を更新。Rustの回帰7件、Pythonの回帰5件を追加。変更したRust 5ファイルとPython 2ファイルの構文および差分空白を確認。型検査、試験実行、全46項目の実機検証は別担当。毎秒供給の達成判定・公開操作なし。
+
+主担当と子担当2名でGPT APIの合成例4件完答。入力887、出力19,601（推論10,773を含む）、合計20,488、推定0.791136米ドル。照会前後の世代確認、時刻変換と最終保留の集計を採用。工程別のハッシュ・利用量・採否は ../evidence/integrated-exec04/notes.md に記録。独立監査は未実施。
+
+### 2026-12-28　EXEC再補充と市場の売手決済
+
+基点 `5d7d83faea`。実装の変更点と試験担当向けの条件は[市場と報酬](docs/devnet/t13-market-rewards.md#seller-payment-tail)に記録した。
+
+- `ec483c16a9`。EXECの再補充と最終本文の依存判定で署名済みの注文期を照合する。期指定のないPOSITIONとUTXO依存を保つ。
+- `99522d60ea`。市場予約の各変更を検査後に反映し、期限走査の間だけ同じ市場の検査済み時計を再利用する。
+- `9b33d01652`。同じDAAで売手への支払が未処理のまま次の取引が成立する場合を扱う。Court v3/v4と対応するP2の条件で、板寄せの受領記録または連続板のブロックと注文に支払を結合する。旧契約は従来の識別規則を維持。上書きによる実損の観測はない。公開発効なし。
+
+Rust 11ファイルとPython 2ファイルの構文、差分を静的確認。回帰定義はRust 10件、Python 3件を追加。型検査・ビルド・試験実行・実測は未実施。別担当が固定版の全46項目の会期で再編前後の残債・残高と決済を照合する。GPT APIの合成例レビュー4件は入力890、出力4,077（推論636を含む）、合計4,967トークン、推定0.170200米ドル。記録は `../evidence/integrated-market05/notes.md`。
+
+### 2026-12-28　Codex②の統合とGC2復元追補49
+
+- `327c43d29e` が `6534266e9e` に Codex② の `989d22156a`、`733ca7ba7b`、`a4277cbb4c` を統合。専用ブランチは変更していない。
+- `d5c120170c` で登録のある退役世代だけを容量回収の候補に限定。未登録世代を自動削除せず、管理記録と実ディレクトリの不整合を保留。daemonと直接Factoryで同じ読取専用Genesis検査を実施し、旧版では承認後にファイルと管理DBの更新を再確認してからv11へ同期する。
+- `39a4c73312` で前身再生・移植で発効後に必須のsidecarがない場合を区別し、DAA返金先照会の現用DB交換で旧結果を返さない。資料CLIはnextPinnedでtip、generation、importEpochを継続照合できる。
+- [追補49の入口・再開条件・確認方法](docs/maintenance/t13-gc2-pruned-recovery.md#recovery49)を参照。Rust 8ファイルの構文読取と差分検査、[回帰索引](docs/maintenance/t13-gc2-regressions.md)の321件の定義・属性・所在・packageを静的に照合。今回の新規定義は9件。型検査、ビルド、試験実行、実DB、実網は別担当。固定版の全46項目で再開。署名、資金操作、公開発効、配備なし。
+- `../evidence/integrated-gc2-49/` に静的照合手順とAPI利用記録。合成例4件、計7,352トークン、推定0.275456米ドル。採用内容と実装の照合は独立監査の代替にしない。
+
+### 2026-12-28　GC2世代の退役証跡
+
+`c2c9692a35`。Codex②の `a4277cbb4c` 後の作業中差分から、通常の世代交代時の退役記録、旧DBの識別子と読取終了の確認、退役中断時の再開を選択して統合。元の2ファイルのスナップショットのSHA256は `../evidence/integrated-gc2-49/owner/inputs.sha256`。専用worktreeへの書込みなし。後続の専用ブランチのコミットを統合する際は、重複するFactory・daemon・RPC処理を再照合する。
+
+[回収の条件](docs/maintenance/t13-gc2-pruned-recovery.md#recovery49)を更新。N240を追加し、全322件の回帰定義を静的照合。対象9ファイルを構文確認。実行と実DBでの中断復元確認は未実施。
+
+### 2026-12-28　追補49の統合確定
+
+Codex②の後続 `6b05654b3a`・`7437de771b` を `a99aae10fb` で統合。専用側の復元記録 `083cac286c` は統合側の重複する番号を関数名で照合。専用N231・232は統合R82・N240、専用N233〜238は統合N241〜246。[回帰索引](docs/maintenance/t13-gc2-regressions.md)の328件は全て定義・属性・格納先・packageを静的照合した。基点 `327c43d29e` 以来、テスト属性の純増は16件。実行判定は未実施。
+
+共通起動検査はモード変更承認・管理DB更新番号・Genesis再検査を維持し、移行中のGC2所有者と採択点の事前照合を追加。通常のFactory::try_newで失敗理由を返す。同期RPCは共通の公開状態検査を用い、返金先は照会完了時点の現用交換を確認する。変更したRustファイルを構文確認。別担当による型検査、ビルド、回帰、実DB、全46項目の実証が残る。
+
 ## 2026-12-28　Codex③　clients52　注文・支払・役務の再開
 
 [担当表、コミット、受入手順と残件](docs/maintenance/t13-client-continuation.md)を[全20 RFC・ADRの照合](docs/maintenance/t13-client-completion.md)に追補。LLMarket `79663c7f69` から実装 `e1450dbd3d`、Studio `4a7c01ef3b` から実装 `da55f4b` と記録 `fb3aa12`。両方とも `codex/t13-complete-clients`。同一署名原本の重複、自己対当防止、同一受理群での上場注文の取消と差替、Wallet加入と保存中断、WASM再読、採掘・役務・報酬の接続世代を照合。未確定の途中約定、独立復旧・一般移行の状態、外部提供者の履行、履歴供給は担当表の再開条件に従う。静的確認と回帰作成のみ。ビルド・型検査・全46件の実測、全体完成、公開発効は未判定。
+
+## 2026-12-28　T13統合と独立処理の修正
+
+Codex②の 083cac286c を含む統合版へ、Codex③の LLMarket a7566322f6 までを 3637ae2502 で統合。Studio は fb3aa12 まで反映。PLANS.md と実装管理表で重なった追記は両者を保存。[実装・受入手順](docs/maintenance/t13-rfc-implementation.md)の12月28日分にTB1の原本保留、PANEL資料配送と報酬追跡、連続板の発注時点と後続約定を記録。APIの4件は ../evidence/integrated-operations50/notes.md に集約。静的確認のみ。型検査、ビルド、回帰実行、実DBと全46項目は実証担当に引き継ぐ。Mainnet初期設定の作業中の差分は未統合。
+
+## 2026-12-28　EXEC候補、SCHEDULE接続順、独立Jobの見積もり
+
+0c7a3b60c7 から d6c5d77b93 の4コミット。[実装管理表](docs/maintenance/t13-rfc-implementation.md)と[受入条件・観測箇所](docs/devnet/t13-market-rewards.md#exec-producer-51)を更新。Rust 12ファイルの構文と差分を確認し、回帰定義を12件追加。個別のGPT API利用記録は ../evidence/integrated-operations51/notes.md に集約。追加のビルド、型検査、実走、公開操作なし。発効済みの契約と隔離向けの明示設定の区別を維持する。
 
 ## 2026-12-28　Codex③　clients53　途中約定・送信試行・共同出力
 
 [実装順・受入手順・残件](docs/maintenance/t13-client-recovery.md)。LLMarket実装末尾 `cedf798d2d`、Studio実装末尾 `004dae7`、同記録 `3ad92fc`。両方とも `codex/t13-complete-clients`。新規買いへの途中約定、受理子の交代、支払の送信試行、役務報酬と後続Originalを照合。順序不明、独立復旧・一般移行の本体状態、外部履行、履歴供給は記載の条件で再開。静的確認と回帰作成まで。全46件未実測、公開条件は維持。
 
+## 2026-12-28　統合52　独立Job、役務収入、受賞後の再編
+
+Codex②の 083cac286c を祖先に含む本体に、Codex③の実装 cedf798d2d と記録 79a22c988e を dc06d3417f、676d287d39 で統合。Studio は 3ad92fc まで反映。実装 2f2ac5b648、9c19a81937、4a04efd493 の[通常経路と未接続箇所](docs/maintenance/t13-rfc-implementation.md)、[実行担当への引継ぎ](docs/devnet/t13-market-rewards.md#retained-job-52)。今回の主担当と子担当のAPI記録は worktree 外の ../evidence/integrated-operations52/notes.md に集約。Mainnet起動担当の進行中差分は未統合。構文・差分確認のみ。ビルド、型検査、試験実行、台帳操作、公開条件の変更なし。
+
+## 2026-12-28　統合53とCodex②の次のGoal
+
+基点 4b9d29a669。[②の分担と完了条件](docs/maintenance/t13-codex2-mining-goal.md)は 3a1ba01bc4 に保存。新しい専用worktreeで開始時点の統合HEADを使用する。①は 5a5dcfe679、3df6a4319a、b645f76330、b82ba18f96 を実装。④の 540a8c3476 と 1191ab4899、③の a8568bdce0 と c7ec5ada91、Studio 3daf0d6 を統合。[実装管理表](docs/maintenance/t13-rfc-implementation.md)と ../evidence/integrated-operations53/notes.md を参照。変更Rustは本体85、Studio 3ファイルを構文読込し差分検査。型検査・ビルド・試験・実台帳操作・配備は未実施。
+
 ## 2026-12-28　Codex③　clients54　選択世代・売り拘束・予約復旧
 
 [実装順、検証手順と残件](docs/maintenance/t13-client-publication.md)。LLMarket実装末尾 `a4b0376ac5`、Studio実装末尾 `ee1fcbb` と手順書 `91582c1`。専用ブランチ `codex/t13-complete-clients`。POSITIONの選択時点と親の拘束、画像承認、撤回履歴、共有入力予約、当初の外部履行保護点を照合。Falcon独立復旧・一般移行、複数の適用順が残る途中状態、認証済み提供者の接続は担当記録に従う。静的確認のみ。型検査・ビルド・全46件実測と公開再現は未実施。
+
+## 2026-12-28　統合54　役務通信・市場・提出処理
+
+12df15845a から本体 95eb76a124、Studio 3daf0d6 から 91582c1。[統合記録](docs/maintenance/t13-rfc-implementation.md)と[実証引継ぎ](docs/devnet/t13-market-rewards.md#market-54)を更新。変更したRustは本体13、Studio 2ファイルで構文読込と差分検査を実施。GPT API 4件の集計は ../evidence/integrated-operations54/notes.md。型検査・ビルド・試験実行・公開操作なし。[Codex②の無人採掘と報酬循環](docs/maintenance/t13-codex2-mining-goal.md)の専用ブランチは 854591eeab から分岐。①は通常版の提出処理を担当し、②の変更と最終統合する。
 
 ## 2026-12-28　Codex③　clients55　複数署名者の明細と再開時の原本照合
 
 [実装順、再現手順と残件](docs/maintenance/t13-client-mixed.md)。専用ブランチ `codex/t13-complete-clients`。LLMarket実装末尾 `55d481c033`、Studio実装末尾 `7969f5d`、手順書込み `1dff66d`。元の取引位置と署名者別の通番、Falcon署名控えと決議世代、Jobと支払の再照会、有償workerの起動・停止を接続。未確定の途中明細、独立復旧・一般移行の本体状態、認証済み外部履行の接続に残件あり。静的確認まで。検証担当の型検査、ビルド、回帰、全46行の実測と公開再現は未実施。
 
+## 2026-12-28　統合55　独立乱数・毎秒EXEC・市場と無人採掘
+
+本体 378a185790 から 76877e56b4、Studio 91582c1 から 1dff66d。①の接続保持、後継認証、再収録抑制、注文と予約の照合に加え、②の 3984d7b612、③の ec72908491 までを統合。[実装記録](docs/maintenance/t13-rfc-implementation.md)と[次会期の確認事項](docs/devnet/t13-market-rewards.md#market-55)を参照。③とのコード競合6ファイルは支払照合の再試行と世代検査、既存買いと複数口座の両方を保持。文書2件は両担当の追補を保全した。GPT API 4件の記録は ../evidence/integrated-operations55/notes.md。変更Rustは本体69、Studio 5ファイルで構文読込を確認し、両リポジトリの差分検査を実施。型検査・ビルド・実行試験・公開操作なし。
+
+## 2026-12-28　統合56　Codex④の統合確認と無人受賞要求
+
+本体 f443df20b0 から 990c8fb166、Studio 1dff66d。④の 1191ab4899 は既に統合済み。②の 7d68ffa7f8 までを統合し、独立回の復元、通常EXECとPALWの競合、受賞原資、市場の複数口座の照合を更新。[実装と残件](docs/maintenance/t13-rfc-implementation.md)、[次会期の観測点](docs/devnet/t13-market-rewards.md#market-56)、GPT APIの4件は ../evidence/integrated-operations56/notes.md。Rust 36ファイルの構文読取と差分検査を実施。型検査、ビルド、試験、署名、公開操作なし。
+
 ### 2026-12-28　Codex③　clients56　約定入金と予約の再照合
 
 [変更順、再現手順と残件](docs/maintenance/t13-client-execution.md)。専用ブランチ `codex/t13-complete-clients` のLLMarket実装末尾 `970ec930ef` とStudio実装末尾 `31f5899`、手順書込み `8e7849d`。市場の約定を実際の入金時点で照合。通常送金、Falcon、POSITION、役務の原本と受理、旧P2の予約、共有採掘登録の送信許可を再確認。途中の適用順が不明な競合、独立復旧・一般旧資産の本体状態、外部提供者との接続が残る。構文と差分確認まで。型検査、ビルド、回帰実行、46行の実測と公開再現は未実施。
+
+## 2026-12-28　統合57　注文の受理位置と独立回の再開
+
+本体 1c43eb34c8 から e4c238f5d5、Studio 1dff66d から 8e7849d。[採用箇所と残件](docs/maintenance/t13-rfc-implementation.md#integration-57)と[次会期の照合事項](docs/devnet/t13-market-rewards.md#market-57)。② 5bb0e6c10e、③ 565cdc27e1、④ 1191ab4899、GC2 083cac286c の包含を照合。市場3ファイルの競合は既存注文の前状態と複数口座の処理を両方保持して解消。引継ぎ2文書は各担当の記録を保全。構文読取はRust本体40、Studio 1、TS・TSX 6ファイル。双方の差分検査を実施。GPT API 4件の記録は ../evidence/integrated-operations57/notes.md。型検査、ビルド、試験実行、署名・送金・公開操作なし。
+
+## 2026-12-28　統合58　常駐支払と複数本文の受理順
+
+[通常経路と残件](docs/maintenance/t13-rfc-implementation.md#integration-58)、[次の担当案](docs/maintenance/t13-resident-reservations-goal.md)、[全46項目への追加](docs/devnet/t13-market-rewards.md#market-58)。本体 3f6d0659c9、Studio a77ccfa29b。②の全24件を祖先照合。③のCLI受賞照会、POSITION照会と回帰定義の競合を解消し、原本・選択世代・受理順を併せて検査する。②納品と追加統合分でRust本体87、Studio 3、TS・TSX 7、JS 1ファイルの構文と両リポジトリの差分を確認。GPT API 4件の記録は ../evidence/integrated-operations58/notes.md。他担当分と重複集計しない。型検査・ビルド・試験実行・実DB・署名・資金・公開操作なし。
 
 ### 2026-12-28　Codex③　clients57　GC2受理順と再起動後の原本照合
 
 [変更順、再現手順と残件](docs/maintenance/t13-client-source-order.md)。専用ブランチ `codex/t13-complete-clients` のLLMarket実装末尾 `a4f8f5c5c9`、Studio実装末尾 `46c9608`、手順書込み `a392fa2`。別bodyからの約定入金と移転をGC2順序rootで照合。Wallet・WASMの保存原本とCLIの報酬登録、Studioの役務照会を再起動後に読み直す。独立復旧、一般旧資産、途中明細の不足、外部提供者認証は引き続き本体・運用側に依存。構文と差分の確認まで。型検査、ビルド、回帰実行、全46行の実測と公開再現は未実施。
 
+## 2026-12-28　統合59　常駐接続、就任意思、EXECと市場
+
+本体 63a19335eb から 7df0697d1a、Studio a77ccfa29b。[実装入口と残件](docs/maintenance/t13-rfc-implementation.md#integration-59)、[全46項目の追加手順](docs/devnet/t13-market-rewards.md#market-59)。③ e1e8a8518f までを統合。② codex/t13-resident-recovery は作業中。変更Rust14ファイルの構文読取、差分、回帰定義13件を確認。GPT API review 4件の採否と使用記録は ../evidence/integrated-operations59/notes.md。型検査、ビルド、試験実行、署名、資金・公開操作なし。
+
+### 2026-12-28　統合60　計画停止・市場履歴・②の次の分担
+
+基点 d686878f67。ed0a5fb608 で通常のTB1保守停止前の同期・役務照合、e131b7e811 でGC2のPOSITION受理順と公開世代の再照合を追加。Rust 11ファイルの構文と差分検査。回帰定義12件、実行は別担当。[通常入口と制約](docs/maintenance/t13-rfc-implementation.md#integration-60)、[全46項目への引継ぎ](docs/devnet/t13-market-rewards.md#market-60)、[進捗と残件](docs/maintenance/t13-integration-status.md)。
+
+②の 854591eeab から 83ad45774b まで24件、56ファイルを 05a697f054 で統合済み。codex/t13-resident-recovery の完了後に[並列Jobの資源予約](docs/maintenance/t13-job-resources-goal.md)を分担する案。未納品の作業は加算しない。GPT APIは合成例レビュー4件完了、入力1,151、出力6,626（うち推論999）、合計7,777、推定0.274248米ドル。担当別の入力ハッシュ・採否は ../evidence/integrated-operations60/ の各 notes.md。型検査、実動、DB、署名、資金、配備、公開発効、pushは行っていない。
+
 ### 2026-12-28　Codex③　clients58　市場の通番、Falconの受領と期限後の役務
 
 [両リポジトリの変更順と検証担当向け手順](docs/maintenance/t13-client-ordered-writers.md)。LLMarket実装末尾 `cf6c41b180`、Studio実装末尾 `29f8d2d`、手順込み `90d917a`。認証済みの処理順で候補が一意のときだけ消費原本を特定し、追加のv2保存原本でWallet・WASMから再照合する。Falconの支出と移行記録、失効後の保存結果と役務を再読込。途中の注文履歴、独立復旧、一般旧資産、認証済みの外部履行は本体・運用側に依存。型検査、ビルド、回帰実行、46行の実測、公開再現は未実施。
+
+### 2026-12-28　統合61　採掘・市場・保守停止
+
+17b4fdc788 から f49671dc36、c97cb6c15f、0214bc8ce6。Studio a77ccfa29b から d98cbb3。③の 435e6a70bd と 90d917a を取り込み、保持済み配送と期限、GC2の不成立候補と約定順の競合を解消。未決Claim、接続、起動IDを停止前後で照合。[実装と制約](docs/maintenance/t13-rfc-implementation.md#integration-61)と[検証引継ぎ](docs/devnet/t13-market-rewards.md#market-61)。
+
+Rust 37ファイル、TS・TSX 9ファイル、CJS 1ファイルの構文、両リポジトリの差分を確認。本体でRust回帰定義30件増。GPT API合成例レビュー4件完了、入力977、出力11,166（推論2,639を含む）、計12,143、推定0.454456米ドル。入力ハッシュと採否は ../evidence/integrated-operations61/ 各担当の notes.md。統合前の担当セッションの利用分は含めない。型検査、ビルド、試験実行、DB、実際の停止、署名、送金、公開発効、配備、pushなし。②の未納品差分は含めない。
+
+### 2026-12-28　統合62　独立回・EXEC・注文
+
+8ee62c14f9 から f0015ed630、9c5c38f79b、ae3072c323。[通常の処理と残件](docs/maintenance/t13-rfc-implementation.md#integration-62)と[次会期の全46項目への追加](docs/devnet/t13-market-rewards.md#market-62)。②の 854591eeab 以後 83ad45774b までの24コミットは 05a697f054 の第2親経由で統合済み。進行中の常駐支払復旧を終えてから[並列Job予約](docs/maintenance/t13-job-resources-goal.md)へ進む案。統合60の55/80点を据え置き。
+
+Rust 14ファイルの構文読取と差分検査、回帰定義6件追加。GPT API 合成例4件完了、入力1,113、出力7,672（推論1,814を含む）、計8,785、推定0.315784米ドル。ハッシュと採否は ../evidence/integrated-operations62/ 各担当の notes.md。型検査、ビルド、試験実行、実DB、署名・資金操作、配備、公開発効、pushなし。
 
 ### 2026-12-28　Codex③　clients59　注文と返金の原本、Falconの手数料、後続Jobの登録
 
 [両リポジトリの変更順と再現手順](docs/maintenance/t13-client-indexed-orders.md)。LLMarket実装末尾 `f7ef80a7cf`、Studio実装末尾 `e358586`、手順込み `de45d19`。選択枝の注文IDと候補全列を照合し、買い注文の返金待ちを入金と区別する。所持確認済みの手数料署名は未着手の場合だけ明示指定で継続。後続Jobの再選択を元の署名と期限で待つ。途中注文と返金先の出力履歴、独立復旧、旧権利別の受領、認証済みの外部履行は本体・復元・運用側に依存。型検査、ビルド、回帰実行、46項目の実測と公開再現は未実施。
 
+### 2026-12-28　統合63　常駐支払・クライアント・EXEC選択
+
+883f7171db から 0fb8db9d10、ae28894718、c05bf1dcda、c024d9b3ea、54478af51e、63538fc9ea、82bd3561f4。Studio d98cbb3 から 66eb62d。②の 6c62364109、③の 22ab613049 と de45d19 までを統合。②統合後に③と競合した文書2件とRust4件を解消し、支払加入と返金の前後状態の照合を維持。[実装と制約](docs/maintenance/t13-rfc-implementation.md#integration-63)、[検証への引継ぎ](docs/devnet/t13-market-rewards.md#market-63)、[②の次のGoal](docs/maintenance/t13-job-resources-goal.md)。
+
+LLMarketのRust 90ファイル、CJS 1ファイル、StudioのRust 4ファイル、TS・TSX 10ファイルの構文と差分を確認。本体のRust test属性は差分上の純増67件。GPT API合成例4件完了、入力932、出力5,945（推論1,132を含む）、計6,877、推定0.245256米ドル。入力ハッシュと採否は ../evidence/integrated-operations63/ 各担当の notes.md。納品側の利用分は再計上しない。型検査、ビルド、試験実行、実DB、署名、送金、配備、発効、pushなし。統合60の55/80点を再採点していない。
+
 ### 2026-12-28　Codex③　clients60　返金先出力、支払引き渡しと登録原本
 
 [両リポジトリの実装順と再現手順](docs/maintenance/t13-client-refund-payments.md)。LLMarket実装末尾 `a16836a3d0`、Studio実装末尾 `198feb1`、手順込み `3ba0fb0`。非消費買いの返金を選択子のcoinbase受理まで追跡。支払列が複数一致する場合は不明。P2は預託出力を送出前に予約。外部履行は原受理組を固定し、結果不明時は照会に限定。登録とOriginalの公開リンクを失った場合に署名原本と対の予約を再照合する。途中注文、独立復旧、一般旧資産、認証済みの提供者とPruned履歴は本体・復元・運用との接続が残る。型検査、ビルド、回帰実行、全46項目の実測、公開再現は未実施。
+
+### 2026-12-28　統合64　役務・市場・最小GC2・クライアント
+
+b1fea9bee2 から 802ea509d6、3719eed9ed、f84cae9320、ecc3849cd1、6675169320。Studio 66eb62d から 3842a4e。③の a6d9b46d34 と 3ba0fb0 を統合し、文書2件とRust2件の競合を解消。[実装と制約](docs/maintenance/t13-rfc-implementation.md#integration-64)、[次会期の検証](docs/devnet/t13-market-rewards.md#market-64)、[②へのGoal](docs/maintenance/t13-job-resources-goal.md)。②の 854591eeab から 83ad45774b の24件は 05a697f054 で統合済み。再計上しない。
+
+LLMarketのRust 41ファイル・CJS 1ファイル、StudioのRust 2ファイル・TS/TSX 11ファイルの構文と差分を確認。LLMarketのRust test属性は24件純増。GPT API合成例4件完了、入力1,020、出力10,658（推論1,307を含む）、計11,678、推定0.434480米ドル。ハッシュと採否は ../evidence/integrated-operations64/ 内の各 notes.md。③の利用分を含めない。型検査、ビルド、試験実行、実DB操作、署名、送金、公開発効、配備、pushなし。統合60の55/80点は据置。
+
+### 2026-12-28　統合65　EXEC期限・常駐通信・最小GC2
+
+85414ac59d から 90a635bc7b、bc23eeead7、887e169758、6be1fda371。Studio 3842a4e は変更なし。[実装と制約](docs/maintenance/t13-rfc-implementation.md#integration-65)、[検証への引継ぎ](docs/devnet/t13-market-rewards.md#market-65)、[②向けのB04・B05・B08の分担](docs/maintenance/t13-job-resources-goal.md)。6c62364109 は統合済み。非支払資源と支払の一括確保を未接続とする。
+
+Rust 19ファイルの構文、差分を静的確認。test属性の純増14件。合成例のGPT APIは4件完了、入力1,130、出力4,679（推論944込み）、計5,809、推定0.196200米ドル。各SHA256と採否は ../evidence/integrated-operations65/ 配下の notes.md に保存。型検査、ビルド、回帰実行、実DB操作、署名、送金、公開発効、配備、pushなし。全20 RFCの採点は更新していない。
+
+## 2026-12-28　統合66とCodex④の再開
+
+基点2a807b6ce0。d277e9f415で[④の再開仕様](docs/maintenance/t13-model-first-exec-goal.md)を作成。前回の1191ab4899は統合済み。B01〜B03・B06は④、B04は②。両者の専用作業ツリーと③の変更は保持。
+[実装表](docs/maintenance/t13-rfc-implementation.md#integration-66)にプール1288928041、市場3454f83dd4、TB1配送8de0b5e72c、BASE起動75a736edbdを記録。[次会期の観測点](docs/devnet/t13-market-rewards.md#market-66)を追加。Rust16ファイルの構文と差分を静的確認。回帰コード10件追加。型検査、ビルド、試験実行、実DB、署名、資金操作、公開発効、配備、pushなし。公開値、QF1の保留、実動判定は変更なし。
+
+GPT APIの合成例レビューは主担当と子担当3名で4件完了。入力1,030、出力5,282（推論1,175を含む）、計6,312トークン、推定0.219520米ドル。プレビューの入力ハッシュと各担当の記録を照合。重複なし。採否は ../evidence/integrated-operations66/ の各 notes.md に保存。独立監査は未実施。
 
 ### 2026-12-28　Codex③　clients61　注文返金・移行受領・後続Job
 
 [両リポジトリの変更順、照合条件と回帰](docs/maintenance/t13-client-order-credits.md)。LLMarket実装末尾 `dd99d4b0aa`、Studio実装末尾 `09830a2`、手順込み `75c4ff8`。取消・差替・上場清算・期限切れの返金を元注文と出力で照合。Falconの旧POSITION受領・撤回を記録し、外部の再投資先を指定Claimと同じ受賞親で再確認。次は連続板の別支払キーと途中注文。独立復旧、旧資産、外部履行とPruned保持は本体・復元・運用の契約を照合する。型検査、ビルド、回帰実行、全46項目の実測と公開再現は未実施。
 
+### 2026-12-28　統合67　初回配賦と市場支払
+
+83bf43cdc4 から f254363fce、Studio 3842a4e から da83a88。[実装記録](docs/maintenance/t13-rfc-implementation.md#integration-67)、[全46項目の検証引継ぎ](docs/devnet/t13-market-rewards.md#market-67)。④の 725fb8b757 と 7beeb0e28d を取り込み、[次のGoal](docs/maintenance/t13-codex4-resume.md)を用意。公開用QF1は保留継続。
+
+本体Rust 76、Studio Rust 7とTS・TSX 21ファイルの構文、両リポジトリの差分を静的照合。GPT API合成例4件完了、入力981、出力5,085（推論1,291込み）、計6,066トークン、推定0.211248米ドル。../evidence/integrated-operations67/ 配下の各 notes.md に採否を記録。③④の利用分を除外。型検査、ビルド、試験実行、実DB操作、署名・送金、公開発効、配備、pushなし。
+
 ### 2026-12-28　Codex③　clients62　混在約定の入金・P2復元・Claim再照合
 
 [実装表、検証手順と未実施項目](docs/maintenance/t13-client-trade-payments.md)。LLMarket実装末尾 `861b80cb30`、Studio実装末尾 `25b172b`、手順込み `f4fa88e`。連続売りと上場売りの所有者別入金、買いの即時解放、同一ブロック上場取消の元取引、P2の予約と送出、保存Claimと再選択を照合。独立復旧・旧資産、外部提供者の履行、Prunedの読取は各担当の権限と認証済み履歴に依存。型検査、ビルド、回帰実行、全46項目の実測、公開再現は未実施。
+
+### 2026-12-28　統合68　Job予約・EXEC時計・市場原資
+
+基点 d195676808、実装終端 f0cf1264a8。Studio da83a88 から 0012a47 は文書のみ。②の 4aba33e9cd と③の e3b5c49f7b、Studio f4fa88e を統合。③の履歴欠落時の扱いと①の選択世代の固定を両方維持。④の初回枠と②の並列予約を接続。[実装・制約](docs/maintenance/t13-rfc-implementation.md#integration-68)、[全46項目の検証引継ぎ](docs/devnet/t13-market-rewards.md#market-68)。
+
+変更Rust 51ファイルの構文、両リポジトリの差分を静的確認。test属性の純増45件は担当者の納品分を含む。consensus/coreの同一ファイルで単純照合できる構造体307件は集計マクロのフィールド名と一致。型検査・ビルド・試験実行・実DB操作・署名・支出・公開発効・配備・pushなし。GPT APIの合成例4件完了。入力852、出力4,521（推論1,170込み）、計5,373トークン、推定0.187656米ドル。②③側の利用分を除く。../evidence/integrated-operations68/ 配下の各 notes.md にハッシュと採否を記録。
+
+## 2026-12-28　統合69　TB1交代、受付と毎秒EXEC
+
+統合68の 1874e3da41 を基点に 0d2cb93ae2 で[④の再開指示](docs/maintenance/t13-codex4-resume.md)を更新。②の 4aba33e9cd は d0cd376623 の第2親で、17bcd81784 の初回EXEC共通化まで統合済み。11e7cc3fc2 と 4b25964250 の[通常経路と残件](docs/maintenance/t13-rfc-implementation.md#integration-69)を[全46項目の検証担当](docs/devnet/t13-market-rewards.md#market-69)へ渡す。Rust 5ファイルの構文読取りと差分検査を実施。追加回帰5件は未実行。型検査、ビルド、実DB、署名、資金操作、公開変更、pushなし。
+
+主担当と子担当3名のGPT API reviewは合成例4件完了。入力873、出力4514（推論964を含む）、計5387トークン、推定USD 0.187544。ハッシュと採否は checkout 外の `../evidence/integrated-operations69/notes.md` と各担当記録に保存。②の利用実績は含めない。
 
 ### 2026-12-28　Codex③　clients63　入金履歴・Falcon復元・外部Claim
 
 [専用版、通常入口、保存形式、受入手順と未実行の回帰](docs/maintenance/t13-client-restart-credits.md)。LLMarket `4a90e4b090` → `5c9d9dcf52` → `69fbd3794f` → `afcf894128` → `c8e3865af7`、Studio `b6250b1` → `8999bd9`。差替前後の受理出力を重複排除し、Wallet・WASMへ明示保存と再読込を接続。Falcon原本検索・共有消費、凍結後継候補と旧POSITION受領、Claimの送出前予約、古い成功・失敗の破棄を追加。未加入端末、全記録の同時巻戻し、認証済み独立復旧と一般移行、外部履行には依存が残る。差分・Rust構文・呼出元のみ静的確認。ビルド、型検査、回帰・実動、隔離全46項目、公開再現は未実施。
 
+## 2026-12-28　統合70　通常経路の再集計
+
+LLMarket 18637c8883 → 565fb26877、Studio 0012a47 → 76089e5。[変更と担当](docs/maintenance/t13-rfc-implementation.md#integration-70)、[採点と残件](docs/maintenance/t13-integration-status.md)、[全46項目の追加観測](docs/devnet/t13-market-rewards.md#market-70)。④のff16bc15ad、③の6755ce27d9とStudio 8999bd9を統合。LLMarketの引継ぎ2文書は両履歴を保ち、Studioの共有決済表示を調整。
+
+変更Rustの構文読取りは本体68、Studio 1ファイル。両方の差分検査を実施。本体のtest属性は純増49件、うち①の直接変更12件。型検査・ビルド・試験実行・実DB・署名・資金操作・配備・公開発効・pushなし。主担当と子担当3名の合成例review 4件完了。入力958、出力5540（推論1245込み）、計6498トークン、推定USD 0.229264。担当別の入力ハッシュと採否は checkout 外の `../evidence/integrated-operations70/notes.md` から参照。③④の納品分と合算しない。
+
+## 2026-12-28　統合71　評価workerと次の担当
+
+LLMarket `f97971e70e`。[評価処理と残件](docs/maintenance/t13-rfc-implementation.md#integration-71)、[実証引継ぎ](docs/devnet/t13-market-rewards.md#market-71)。[②の旧資産移行と独立復旧](docs/maintenance/t13-codex2-asset-recovery-goal.md)は `c7aec9c7dc`、[④の契約別認証と後発反証](docs/maintenance/t13-codex4-credit-goal.md)は `724ecf45d6`。両方とも次の担当指示。前回の② `4aba33e9cd` と④ `ff16bc15ad` の統合済み履歴を確認した。
+
+Rust 19ファイルの構文確認と差分検査。test属性追加19件。型検査・ビルド・実行・実DB・署名・資金操作・公開操作・pushなし。主担当と子担当3名の合成例review 4件完了。入力864、出力4432（うち推論607）、合計5296、推定USD 0.184192。記録は作業ツリー外の `../evidence/integrated-operations71/notes.md`。独立監査・実証は未実施。[見積もり](docs/maintenance/t13-integration-status.md)は56/80点を維持。
+
 ### 2026-12-28　Codex③　clients64　選択板・通常支払・Original・役務収入
 
 [両専用版、実装入口、復元と回帰の対応表](docs/maintenance/t13-client-selected-book.md)。LLMarket `1cd0dc4e57` → `2f3a7270df` → `31278bd464`、Studio `d7337a0` → `837ca99` → `175b198`。選択口座と同じ公開世代の上場予想・連続板・所有者残量をRPC、SDK、Wallet、WASM、CLI、Studioに接続。Unix予約台帳で通常支払を一回消費し、署名済みOriginalの送信枠を再起動後に照合。役務の共有出力と個別持分を分け、同世代のWalletで再読。独立復旧と一般移行、履行原本、Pruned履歴は担当別の契約を要する。差分・Rust構文・呼出元を静的確認。ビルド、型検査、回帰、隔離全46項目の実測、公開再現は未実施。
+
+## 2026-12-28　統合72　T13の確認範囲と常駐再実行
+
+[実装入口](docs/maintenance/t13-rfc-implementation.md#integration-72)、[次会期の引継ぎ](docs/devnet/t13-market-rewards.md#market-72)。②へユーザー承認のもとT12からの移行を除外する指示を送り、T13の新規Genesisに切り替えた旨の回答を確認。③のclients64を LLMarket `8c26b2bd01` と Studio `8cf94ac` に統合。担当指示 `0e45cdf5c5`、評価処理 `0caac4e080`。未署名の原本からの承認搬送、新規受付の適用条件が残る。56/80点を維持。
+
+統合時のRust構文読取はclients64で本体26、Studio 4、評価処理で本体16ファイル。評価処理にtest属性11件追加。差分を静的に確認。主担当と子担当のGPT API合成例review 4件完了、入力829、出力4758（推論1128込み）、計5587、推定USD 0.196952。記録は `../evidence/integrated-operations72/notes.md`。型検査、ビルド、試験実行、実DB操作、署名、資金操作、公開発効、配備、pushなし。
+
+## 2026-12-28　統合73　非報酬承認・有償Finalと報酬解放の分離
+
+[通常実装と適用契約](docs/maintenance/t13-rfc-implementation.md#integration-73)、[次会期の追加観測点](docs/devnet/t13-market-rewards.md#market-73)。`37fcf7f0ad` から `3c265f1cf0`、④の `62be74fcbe` を統合した `8445f398de`、`cf76b4b2fa` まで。非報酬の選出席と専用支払の照合、承認送信、収録の観測、契約別の後発反証と確定位置を接続。公開側の非報酬契約は未採択。②は引き続きT13新規Genesisのみ。
+
+変更Rust 46ファイルの構文、差分を静的確認。test属性追加34件。型検査、ビルド、回帰・Devnet実行、実DB操作、署名、支出、公開発効、配備、pushなし。主担当と子担当3名のGPT API reviewは合成例4件完了、入力804、出力4130（推論1239込み）、計4934、推定USD 0.171632。記録は `../evidence/integrated-operations73/notes.md`。④の別記録を含めない。独立監査は未実施。
 
 ### 2026-12-28　Codex③　clients65　通番競合・原本復元・外部提出
 
@@ -8821,9 +9141,45 @@ LLMarket 56909e71ef、Studio a79f6e5e6c と既存作業差分。[通常操作と
 
 [通常入口、復元・再現手順、回帰と残件](docs/maintenance/t13-client-movement-paths.md)。LLMarket f0945e195f → a0bdcbcf59 → 3544f81f28、Studio 101f2fd → 0e69b58 → 8cee576。候補の残るGC2の移転で全経路一致を求め、公開鍵束と確定登録、標準UTXO、共有予約を照合。保存済みClaimの監視期限後は受領の再読に限り、役務・市場の引落しと残額をStudioへ接続した。未確定の途中明細、独立復旧と一般移行、外部履行と履歴復元の依存を継承。差分、呼出元、Rust構文の静的確認のみ。ビルド、型検査、回帰実行、隔離全46項目の実測と公開再現は未実施。
 
+## 2026-12-28　統合74　②のT13資産保全・③のクライアントとEVM保留処理
+
+[実装記録](docs/maintenance/t13-rfc-implementation.md#integration-74)と[次会期の観測点](docs/devnet/t13-market-rewards.md#market-74)。LLMarket `1137ae2074`、`3eb4ba3115`、`61f1e406cf`、`c56ec1749c` とStudio `d1d0faf`。次の担当仕様は[②の復旧履歴](docs/maintenance/t13-codex2-recovery-history-goal.md)と[④の網別起動判定](docs/maintenance/t13-codex4-launch-readiness-goal.md)。公開復旧搬送は未採択。57/80点を維持。
+
+本体92・Studio 7ファイルのRust構文と差分を静的確認。保留取引の追加回帰コード7件。主担当と子担当3名のGPT API reviewは合成例4件完了、入力810、出力9861（推論1801込み）、計10671、推定USD 0.400920。記録は `../evidence/integrated-operations74/notes.md`。②・③の別記録は合算せず。型検査・ビルド・試験実行・実DB・署名・支出・公開操作・pushは未実施。
+
+## 2026-12-28　統合75　市場再入場、EXEC、TB1
+
+`6c475ebe7c` → `480b94e085`。[実装先と再開条件](docs/maintenance/t13-rfc-implementation.md#integration-75)、[全46項目への引継ぎ](docs/devnet/t13-market-rewards.md#market-75)。②の[復旧履歴Goal](docs/maintenance/t13-codex2-recovery-history-goal.md)は `cc1e46c730` で分担済み。T13同一Genesis内に限定する。推定57/80点を維持。
+
+Rust 11ファイルの構文・差分と呼出先を静的確認。回帰コード8件を追加。担保照会2、TB1の起動拒否と開始済みの区別2、再編後の親原本1、EVM告知3。主担当・子担当3名のGPT API reviewは合成例4件完了。入力834、出力5,401（うち推論1,051）、計6,235トークン、推定USD 0.222712。採否は `../evidence/integrated-operations75/notes.md`。型検査・ビルド・試験実行・実DB・署名・支出・公開操作・pushは未実施。
+
 ### 2026-12-28　Codex③　clients67　複数支払人、PANEL再開、外部履行の再照合
 
 [通常入口、復元と再現手順、残件](docs/maintenance/t13-client-shared-writers.md)。LLMarket 55018d0a10 → 095bfc6c19 → 323561856c → 139bc0ad91、Studio 4bfe5d1 → 6d6d842 → 9d72a44 → a5f70c6。支払人ごとの通番と共通口座、選択PANELの送信予約とClaim別原期限、外部履行の元予約と照会を接続。未確定の途中明細、独立復旧・一般移行、サービス提供者とPruned履歴の依存を継承。差分、呼出元と構文の静的確認のみ。ビルド、型検査、回帰実行、隔離全46項目の実測と公開再現は未実施。
+
+## 2026-12-28　統合76　通常の注文受付と③のclients67
+
+LLMarket `03754cff53` → `2ef3b0744e` → `ae32fde5a1`、Studio `d1d0faf` → `0bf6aa8`。[通常経路と残件](docs/maintenance/t13-rfc-implementation.md#integration-76)、[全46項目の検証引継ぎ](docs/devnet/t13-market-rewards.md#market-76)。③の本体 `c0a74d6a2f` とStudio `a5f70c6` を統合。文書2件、CLI 1件、RPC 2件の競合を解消。実装見積もり57/80点を維持。
+
+Rust本体29・Studio 3ファイルの構文を確認。Rust回帰コードの追加は本体24件・Studio 3件。型検査・ビルド・試験実行・DB・署名・支出・公開操作・pushなし。主担当と子担当3名のGPT API reviewは公開用合成例4件完了、入力767、出力4,714（うち推論812）、計5,481トークン、推定USD 0.194696。採否は `../evidence/integrated-operations76/notes.md`。③の別記録は合算しない。
+
+## 2026-12-28　統合77　起動・履歴の統合と②の次の担当
+
+本体 `ad8213dfd4` → `bc338d062c` → `a5c6984dfe` → `a39fdc8a0f` → `89cde7c3ab`。④の `54be88967c` と②の `a9b2e96a7f` を含む。[実装と残件](docs/maintenance/t13-rfc-implementation.md#integration-77)、[実証引継ぎ](docs/devnet/t13-market-rewards.md#market-77)、[②の共有資料・回収Goal](docs/maintenance/t13-codex2-material-retention-goal.md)。②の次の担当は指示書作成まで。独立復旧V2の公開化とT12からの移行は含めない。
+
+変更したRust 75ファイルを構文解析し差分を静的確認。型検査・ビルド・試験実行・実DB・署名・支出・公開操作・pushなし。主担当と子担当3名のGPT API reviewは公開用合成例4件完了、入力769、出力5,689（うち推論1,231）、計6,458トークン、推定USD 0.233712。採否は `../evidence/integrated-operations77/notes.md`。
+
+## 2026-12-28　統合78　EVMの保留処理と20 RFCの最終分担
+
+本体 `e765c2875e` → `48bcc796cf`。②の `a9b2e96a7f` と④の `54be88967c` の包含を確認。[実装](docs/maintenance/t13-rfc-implementation.md#integration-78)と[全46項目への追記](docs/devnet/t13-market-rewards.md#market-78)。変更Rust 13ファイルの構文・差分を静的確認。新規回帰コード14件。型検査・ビルド・試験実行・実DB操作・署名・支出・公開操作・pushなし。GPT API reviewは合成例3件、入力615、出力6925（うち推論1096）、計7540トークン、推定USD 0.281920。採否は `../evidence/integrated-operations78/notes.md`。
+
+[全20 RFCの完了条件](docs/maintenance/t13-rfc-closure.md)、[② 資産と全体復元](docs/maintenance/t13-codex2-closure-goal.md)、[④ 実行と全体発効](docs/maintenance/t13-codex4-closure-goal.md)を作成。①は0006・0014〜0016と統合、③は0019を担当する。主要経路への接続18/20、従来見積もり58/80、要件単位の実装率は未集計。依頼文の作成と担当の着手・完了は区別する。
+
+## 2026-12-28　統合79　②④の最終Goalと①の実装
+
+`8b22eee254` → `fdaa680ee8`。[共通条件](docs/maintenance/t13-rfc-closure.md)、[② 復元](docs/maintenance/t13-codex2-closure-goal.md)、[④ 契約と資格](docs/maintenance/t13-codex4-closure-goal.md)に[①の実装と残件](docs/maintenance/t13-rfc-implementation.md#integration-79)を接続した。別チャットへの送信・開始は行っていない。[次回の全46項目](docs/devnet/t13-market-rewards.md#market-79)は実証担当。
+
+Rust 14ファイル、+836/−115、新規回帰定義16件。構文解析と差分を静的確認。型検査・ビルド・試験実行・実DB・ノード・署名・資金操作・公開発効・配備・pushなし。主担当と子担当3名のGPT API reviewは合成例4件完了、入力837、出力5,901（推論894を含む）、計6,738トークン、推定USD 0.242736。採否は `../evidence/integrated-operations79/notes.md`。
 
 ### 2026-12-28　Codex③　clients68　買いの競合、口座履歴と後続Job
 
@@ -8832,3 +9188,29 @@ LLMarket 56909e71ef、Studio a79f6e5e6c と既存作業差分。[通常操作と
 ### 2026-12-28　Codex③　clients69
 
 受理時の期限と競合通番、PQ口座の2点間の受領追跡、送信枠、3ピアの読取、後続Jobと支払の別々の世代を接続。統合先460dfa9ac0との仮統合で7ソースと管理記録2件が競合。公開復旧と注文途中行、外部履行の依存を継続。 LLMarket 722d9d78b8、Studio 10e9de4。[要件、変更先、統合手順、回帰と再開条件](docs/maintenance/t13-client-acceptance-windows.md)。実行検証は未実施。
+
+## 2026-12-28　統合80　通常運転とクライアント68・69
+
+[実装と統合経緯](docs/maintenance/t13-rfc-implementation.md#integration-80) ／ [実証引継ぎ](docs/devnet/t13-market-rewards.md#market-80)。LLMarket `775ee2566a`、Studio `ee743ab`。③の固定済み `4a58421d82` と `10e9de4` を統合した。②④の進行中の変更と③の後続作業は別管理。
+
+統合79からの差分はLLMarket Rust 67ファイル、新規回帰定義47件、削除なし。Studio Rust 5、TS/TSX 11ファイル。構文と差分、CJS 1件の構文を確認。型検査、ビルド、試験実行、実DB、ノード、署名、支出、公開発効、配備、pushは行っていない。主担当と子担当3名のGPT API reviewは合成例4件完了。入力916、出力5,776（推論1,526を含む）、計6,692トークン、推定USD 0.238368。採否と個別の送信ハッシュは `../evidence/integrated-operations80/notes.md` から参照。
+
+## 2026-12-28　統合80後の②④への追加Goal
+
+[②の復元・精算](docs/maintenance/t13-codex2-closure-goal.md)と[④の契約・発効](docs/maintenance/t13-codex4-closure-goal.md)を既存作業の継続用に改訂。[共通条件と競合](docs/maintenance/t13-rfc-closure.md#handoff-80)に① `c465013d89`、② `5493c1c009`、④ `1196ed0017` の静的照合を記録。②④間のFalconの競合2箇所は未解消。指示書のみ、実マージ・実行・公開操作・他チャットへの送信なし。合成例のGPT API review 4件、入力835、出力5037（推論894を含む）、計5872トークン、推定USD 0.208160。採否は `../evidence/integrated-operations81/notes.md`。
+
+## 2026-12-28　T13統合81と次の担当
+
+[統合記録](docs/maintenance/t13-rfc-implementation.md#integration-81) ／ [完了条件](docs/maintenance/t13-rfc-closure.md#handoff-81) ／ [②](docs/maintenance/t13-codex2-closure-goal.md) ／ [④](docs/maintenance/t13-codex4-closure-goal.md) ／ [全46項目への引継ぎ](docs/devnet/t13-market-rewards.md#market-81)。
+
+LLMarket `5332e14bb7..a03ce404a4` は257ファイル、+13159/−1231。Rust 231ファイルのrustfmt構文読取り、Python 2ファイルのAST、差分検査。追加行のtest属性106件は実行件数ではない。Studio `ee743ab..1033151` はRust 4ファイルの構文と差分を確認。型検査、ビルド、UI・実動試験、実DB操作、署名、資金操作、公開発効、配備、pushは行っていない。
+
+①の追加GPT APIは合成例のreview 1件。プレビューと送信のSHA256 `87d1493cf9f8866bcdc2b9025600dced0ebaa245b8fad161a8b84b69f9405dd8`、入力241、出力1132（うち推論257）、完了、推定USD 0.047208。現Jobの控除、周期別の重複排除、仮予約と部分走査の区別を採用。将来の支出権限は追加しない。詳細は作業先の `../evidence/integrated-operations81/settlement/notes.md`。記録済み4件は再計上しない。
+
+## 2026-12-28　T13統合82
+
+[実装と統合末尾](docs/maintenance/t13-rfc-implementation.md#integration-82) ／ [静的確認の内訳](docs/maintenance/t13-integration-status.md#progress-82) ／ [実証担当への引継ぎ](docs/devnet/t13-market-rewards.md#market-82)。
+
+LLMarket `37f6e9dfac..6aed094fa1` の77ファイル、+3828/−1519。Rust 64ファイルの構文、Python 1ファイルのAST、Cargo.tomlとCargo.lockのTOML、差分を静的確認。追加行にtest属性42件、うち①の変更12件。Studio `1033151..401dd0d` はRust 3ファイルの構文と差分を確認。型検査・ビルド・試験実行・実DB・署名・資金操作・公開発効・配備・pushは未実施。
+
+GPT APIは①後続Job・TB1・市場・資料搬送の合成例review計4件完了。入力835、出力6396（うち推論1183）、計7231、推定USD 0.262520。工程別の送信ハッシュ・利用量・採否は `../evidence/integrated-operations82/notes.md` と各担当の記録に保存。専用枝の実績は加算しない。

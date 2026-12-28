@@ -426,6 +426,10 @@ pub struct PalwKernelRouteStateV1 {
     /// Drawn P rows can instead have a pending attestation decision.
     #[borsh(skip)]
     pub(crate) positive_gate_c_schedule_v2: std::collections::BTreeSet<(u8, u64, Hash64)>,
+    /// Derived from the selected OPEN originals and immutable RUN opening times.
+    /// Never part of the wire format, aux root, or journal.
+    #[borsh(skip)]
+    pub(crate) market_schedule: crate::palw_state_v2::moe3_order::batch::venue::expiry::Schedule,
     /// **GAP 8: the ledger the rows describe, cached** — never state: not hashed, not encoded, not in a delta, equal for every
     /// comparison. Set by the fold's flush to exactly what [`KernelLedgerV1::from_rows`] would rebuild
     /// ([`KernelLedgerV1::as_rebuilt_from_v1`]); cleared by every other write of a ledger row or of the header (a delta applied or
@@ -797,10 +801,11 @@ impl BorshDeserialize for PalwKernelRouteStateV1 {
                 return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "duplicate kernel aux key"));
             }
         }
-        let route = Self {
+        let mut route = Self {
             header,
             rows,
             aux,
+            market_schedule: Default::default(),
             retirement_lots,
             duty_lot_owners,
             positive_job_owners_v2,
@@ -809,6 +814,7 @@ impl BorshDeserialize for PalwKernelRouteStateV1 {
         };
         route.check_pq_accounts()?;
         route.check_moe3_snapshot(None)?;
+        route.rebuild_market_schedule()?;
         Ok(route)
     }
 }
@@ -1228,6 +1234,7 @@ impl PalwKernelRouteStateV1 {
             duty_lot_owners: Default::default(),
             positive_job_owners_v2: Default::default(),
             positive_gate_c_schedule_v2: Default::default(),
+            market_schedule: Default::default(),
             ledger_cache: KernelLedgerCacheV1::default(),
         }
     }
@@ -1245,6 +1252,7 @@ impl PalwKernelRouteStateV1 {
             duty_lot_owners: Default::default(),
             positive_job_owners_v2: Default::default(),
             positive_gate_c_schedule_v2: Default::default(),
+            market_schedule: Default::default(),
         }
     }
 
@@ -1894,6 +1902,7 @@ impl PalwKernelRouteStateV1 {
             duty_lot_owners: Default::default(),
             positive_job_owners_v2: Default::default(),
             positive_gate_c_schedule_v2: Default::default(),
+            market_schedule: Default::default(),
             ledger_cache: KernelLedgerCacheV1::default(),
         };
         for (table, key, row) in rows {
@@ -1921,6 +1930,7 @@ impl PalwKernelRouteStateV1 {
             .map_err(|error| format!("inconsistent Positive aux rows: {error:?}"))?;
         route.check_pq_accounts().map_err(|e| e.to_string())?;
         route.check_moe3_snapshot(None).map_err(|e| e.to_string())?;
+        route.rebuild_market_schedule().map_err(|e| e.to_string())?;
         Ok(route)
     }
 

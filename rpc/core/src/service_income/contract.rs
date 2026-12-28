@@ -101,7 +101,7 @@ impl IncomeContract {
         } else {
             super::receipt::preflight_public_activation(bytes.get(8..).ok_or_else(bad)?)?;
             let public = kaspa_consensus_core::palw_gc2::public_minimal_activation_v1::PublicMinimalActivationV1::from_bytes(&bytes)?;
-            if !(public.is_mainnet() && network == NetworkId::new(NetworkType::Mainnet)
+            if !(public.is_mainnet() && network == kaspa_consensus_core::palw_gc2::public_activation::genesis_contract_network(public.genesis)
                 || !public.is_mainnet() && network == NetworkId::with_suffix(NetworkType::Testnet, 12))
             {
                 return Err(bad());

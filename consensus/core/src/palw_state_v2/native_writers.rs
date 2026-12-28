@@ -304,6 +304,9 @@ impl<'a> TransitionBuilder<'a> {
         q.member_if::<(u8, u64, Hash64), ()>(
             new.is_some() && crate::palw_kernel_route_v1::is_positive_gate_c_schedule_row_v2(table, key),
         )?;
+        if absent && super::moe3_order::batch::venue::expiry::is_open(table, key) {
+            q.member::<(Hash64, Hash64), ()>(2)?.member::<(u64, Hash64), ()>(2)?;
+        }
         if retained_caller_buffers {
             q.exact::<u8>(key_len)?.exact::<u8>(value_len)?;
         }

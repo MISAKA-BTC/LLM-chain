@@ -48,9 +48,12 @@ pub(super) struct Journal {
     // layouts. Retain the actual file identity for every action in either.
     pub(super) key_pool: super::key_pool::Pool,
     // Reconstructed from the actual approved roots and journal at open.
+    pub(super) debits: Option<crate::palw_tb1_holder::fee_scope::Debits>,
     pub(super) live_inputs: Option<crate::palw_tb1_holder::fee_scope::Lease>,
     // Index of the originating JOIN, not the future payment's index.
     pub(super) key_holds: BTreeMap<Hash64, (usize, Reservation)>,
+    // A committed Job may have owner signatures but no funded carrier yet.
+    pub(super) job_holds: BTreeMap<Hash64, Reservation>,
     indices: BTreeMap<Hash64, usize>,
     files: BTreeMap<usize, Hash64>,
 }
@@ -143,6 +146,23 @@ impl Journal {
         }))
     }
 
+    // Both standalone and enrolled payers replay the original physical groups.
+    // Re-read under the writer lease and compare with the validated prefix.
+    pub(super) fn payment_groups(
+        &self, root: &Path, policy: Hash64,
+    ) -> io::Result<Vec<crate::palw_tb1_holder::fee_scope::Group>> {
+        let mut groups = Vec::new();
+        for (&index, &record) in &self.files {
+            let path = root.join(format!("autonomous-reservation-{policy}-{index}"));
+            let raw = bounded_packet(&path, MAX_RESERVATION_BYTES)?.ok_or_else(uncertain)?;
+            if digest(&raw) != record { return Err(uncertain()); }
+            let (rows, _) = super::group::restore(policy, index, &raw)?;
+            let inputs = rows.iter().flat_map(|r| r.sources.iter().map(move |&p| (p, r.action, r.binding))).collect();
+            groups.push(crate::palw_tb1_holder::fee_scope::Group { index, record, inputs });
+        }
+        Ok(groups)
+    }
+
     pub(super) fn check(&self, root: &Path, id: Hash64, records: &[Reservation]) -> io::Result<()> {
         self.key_pool.check_pin(root)?;
         let canonical = root.join(format!("autonomous-policy-{id}"));
@@ -150,6 +170,7 @@ impl Journal {
             return Err(uncertain());
         }
         let mut touched = BTreeSet::new();
+        let mut verified = BTreeSet::new();
         if let Some((&last, _)) = self.files.last_key_value() {
             touched.insert(last);
         }
@@ -158,6 +179,9 @@ impl Journal {
                 touched.insert(*index);
             }
             if let Some(&index) = self.indices.get(&row.action) {
+                if verified.insert(index) && let Some(debits) = &self.debits {
+                    debits.verify(row.action)?;
+                }
                 touched.insert(index);
             }
         }

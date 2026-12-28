@@ -55,10 +55,11 @@ impl ConsensusCtl for Ctl {
         }
         db.flush_wal(true).map_err(availability::database)?;
         self.consensus.gc2_checkpoint_ready_v1()?;
+        self.consensus.virtual_processor.validate_falcon_staging_v1(completed)?;
         if self.consensus.gc2_material_refill_needed_v1(completed.epoch) {
             return Err(Error::new(ErrorKind::InvalidData, "staging Court inventory changed before publication").into());
         }
-        self.management_store.write().commit_staging_owner(Some(&self.consensus_db_path))
+        self.management_store.write().commit_staging_checked(&self.consensus_db_path, &self.consensus.config, &db)
     }
 }
 

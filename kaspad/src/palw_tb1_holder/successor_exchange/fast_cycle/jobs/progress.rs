@@ -52,6 +52,10 @@ struct Positions {
 pub(super) struct Progress {
     current: Positions,
     saved: Positions,
+    fresh: bool,
+    saved_fresh: bool,
+    prior_fresh: bool,
+    saved_prior_fresh: bool,
 }
 
 fn path(root: &Path, template: Hash64) -> PathBuf {
@@ -69,16 +73,44 @@ impl Progress {
             _ => (),
         }
         if let Some(raw) = bounded_packet(&location, LIMIT)?
-            && let Ok((1u8, id, current)) = borsh::from_slice::<(u8, Hash64, Positions)>(&raw)
+            && let Some((id, current, fresh, prior_fresh)) = match raw.first() {
+                Some(1) => borsh::from_slice::<(u8, Hash64, Positions)>(&raw).ok().map(|(_, id, pos)| (id, pos, false, false)),
+                Some(2) => {
+                    borsh::from_slice::<(u8, Hash64, Positions, bool)>(&raw).ok().map(|(_, id, pos, fresh)| (id, pos, fresh, false))
+                }
+                Some(3) => borsh::from_slice::<(u8, Hash64, Positions, bool, bool)>(&raw)
+                    .ok()
+                    .map(|(_, id, pos, fresh, prior)| (id, pos, fresh, prior)),
+                _ => None,
+            }
             && id == template
             && current.active.valid(count, slots)
             && current
                 .prior
                 .is_none_or(|prior| prior.valid(count, slots) && !prior.matches(&(current.active.start..current.active.end)))
         {
-            return Ok(Self { current, saved: current });
+            return Ok(Self { current, saved: current, fresh, saved_fresh: fresh, prior_fresh, saved_prior_fresh: prior_fresh });
         }
         Ok(Self::default())
+    }
+
+    // This bit changes probe order only. Even on a fresh-first turn,
+    // next_draft excludes every ordinal with a retained intent.
+    pub(super) fn take_fresh(&mut self, enabled: bool) -> bool {
+        enabled && std::mem::take(&mut self.fresh)
+    }
+
+    /// An I/O fault is terminal for this publication, exactly like an
+    /// ambiguous response. Persist only the next turn, never permission to
+    /// replace the failed ordinal or charge its reservation a second time.
+    pub(super) fn after_retained<T>(&mut self, compete: bool, fresh_tried: bool, result: &io::Result<Option<T>>) {
+        if compete && !fresh_tried && !matches!(result, Ok(None)) {
+            self.yield_to_fresh();
+        }
+    }
+
+    fn yield_to_fresh(&mut self) {
+        self.fresh = true;
     }
 
     pub(super) fn active(&mut self) -> &mut Window {
@@ -106,12 +138,17 @@ impl Progress {
         for start in (old.start.max(range.start)..old.end.min(range.end)).step_by(step) {
             next.slots[((start - range.start) / slots) as usize] = old.slots[((start - old.start) / slots) as usize];
         }
+        // Keep independent rotation for each selected window. A branch
+        // switch must not spend another window's fresh-first turn.
+        let prior_fresh = self.fresh;
+        self.fresh = self.current.prior.is_some_and(|w| w.matches(&range)) && self.prior_fresh;
+        self.prior_fresh = old.start < old.end && prior_fresh;
         self.current = Positions { active: next, prior: (old.start < old.end).then_some(old) };
         Ok(())
     }
 
     fn save(&mut self, root: &Path, template: Hash64) -> io::Result<()> {
-        if self.current == self.saved {
+        if self.current == self.saved && self.fresh == self.saved_fresh && self.prior_fresh == self.saved_prior_fresh {
             return Ok(());
         }
         let location = path(root, template);
@@ -120,7 +157,7 @@ impl Progress {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => (),
         }
-        let bytes = borsh::to_vec(&(1u8, template, self.current))?;
+        let bytes = borsh::to_vec(&(3u8, template, self.current, self.fresh, self.prior_fresh))?;
         if bytes.len() > LIMIT {
             return Err(bad("Job cursor exceeds storage bound"));
         }
@@ -130,6 +167,8 @@ impl Progress {
         file.persist(location).map_err(|e| e.error)?;
         fs::File::open(root)?.sync_all()?;
         self.saved = self.current;
+        self.saved_fresh = self.fresh;
+        self.saved_prior_fresh = self.prior_fresh;
         Ok(())
     }
 
@@ -223,6 +262,76 @@ mod tests {
         reopened.select(100..300, 100).unwrap();
         assert_eq!(reopened.active().slots[0], 0);
         assert_eq!(reopened.active().pending, 100);
+    }
+
+    #[test]
+    fn repeated_signed_offer_yields_one_unsigned_probe_across_restart_and_intake_pause() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let id = Hash64::from_u64_word(17);
+        let mut p = Progress::default();
+        p.select(0..3, 3).unwrap();
+        p.active().signed = 2;
+        fs::write(path(root, id), borsh::to_vec(&(1u8, id, p.current)).unwrap()).unwrap();
+        let mut p = Progress::open(root, id, 3, 3).unwrap();
+        assert!(!p.take_fresh(true));
+        p.yield_to_fresh();
+        p.finish(root, id, Ok(())).unwrap();
+        let mut p = Progress::open(root, id, 3, 3).unwrap();
+        assert!(!p.take_fresh(false));
+        assert!(p.take_fresh(true));
+        assert_eq!(p.active().signed, 2);
+        p.finish::<()>(root, id, Err(io::ErrorKind::WouldBlock.into())).unwrap_err();
+        let mut p = Progress::open(root, id, 3, 3).unwrap();
+        assert!(!p.take_fresh(true));
+        assert_eq!(p.active().signed, 2);
+    }
+
+    #[test]
+    fn hard_retained_fault_or_lost_submit_cannot_monopolize_a_returning_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for (index, result) in [
+            Err(io::ErrorKind::WouldBlock.into()),
+            Err(io::ErrorKind::InvalidData.into()),
+            Err(io::ErrorKind::PermissionDenied.into()),
+            Ok(Some(11u64)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = Hash64::from_u64_word(100 + index as u64);
+            let mut p = Progress::open(root, id, 12, 6).unwrap();
+            p.select(0..6, 6).unwrap();
+            p.active().signed = 3;
+            p.after_retained(true, false, &result);
+            let failure = result.as_ref().err().map(io::Error::kind);
+            assert_eq!(p.finish(root, id, result).err().map(|e| e.kind()), failure);
+            let mut p = Progress::open(root, id, 12, 6).unwrap();
+            p.select(6..12, 6).unwrap();
+            assert!(!p.take_fresh(true));
+            p.finish(root, id, Ok(())).unwrap();
+            let mut p = Progress::open(root, id, 12, 6).unwrap();
+            p.select(0..6, 6).unwrap();
+            assert_eq!(p.active().signed, 3);
+            assert!(!p.take_fresh(false));
+            assert!(p.take_fresh(true));
+            p.after_retained(true, true, &Ok(Some(12)));
+            assert!(!p.take_fresh(true));
+        }
+    }
+
+    #[test]
+    fn version_two_cursor_preserves_next_unsigned_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = Hash64::from_u64_word(80);
+        let mut p = Progress::default();
+        p.select(0..6, 6).unwrap();
+        p.active().pending = 2;
+        fs::write(path(dir.path(), id), borsh::to_vec(&(2u8, id, p.current, true)).unwrap()).unwrap();
+        let mut restored = Progress::open(dir.path(), id, 6, 6).unwrap();
+        assert_eq!(restored.active().pending, 2);
+        assert!(restored.take_fresh(true));
     }
 
     #[test]

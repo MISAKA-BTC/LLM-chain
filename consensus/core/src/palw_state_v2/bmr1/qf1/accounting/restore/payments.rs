@@ -28,6 +28,15 @@ impl PalwChainStateV2 {
     pub fn check_restored_reporter_payments_v1(&self, params: &PalwStateParamsV2) -> Result<(), PalwStateV2Error> {
         let Some(point) = self.last_point() else { return Ok(()) };
         let now = point.daa_score;
+        // Every opener (including split filings and named verdicts) uses
+        // the offence acceptance DAA, never today's tip or disclosure time.
+        for (id, pending) in &self.reward_pending {
+            let conviction = self.consumed_offence(id).ok_or(RIGHT)?;
+            if conviction.accepted_daa.checked_add(params.window_receipt()) != Some(pending.reveal_until) || pending.reveal_until < now
+            {
+                return Err(RIGHT);
+            }
+        }
         // A migrated old award can have a binding and legacy cash together.
         // Only post-fence awards require the permanent funded debt row.
         if params.reporter_income_active_at(now) {
@@ -89,6 +98,8 @@ impl PalwChainStateV2 {
                 || o.ordinal != 0
                 || r.accepted_daa > m.settled_daa
                 || m.amount > r.collected
+                || self.qf1_bmr1_recovery(id).is_some_and(|receipt| receipt.awarded != m.amount)
+                || producer_award::settled_amount(self, id)?.is_some_and(|amount| amount != m.amount)
                 || self.reward_pending(&id).is_some()
                 || cash.is_some_and(|p| p.amount != m.amount)
                 || (params.reporter_income_active_at(m.settled_daa) && winner.is_none())

@@ -163,7 +163,7 @@ pub(in crate::palw_tb1_holder) struct KeyRelay {
 }
 
 impl KeyRelay {
-    pub(in crate::palw_tb1_holder) fn open(root: &Path, params: &Params) -> io::Result<Option<Self>> {
+    fn read_settings(root: &Path, params: &Params) -> io::Result<Option<(Mode, Mandate, Hash64)>> {
         let Some(raw) = bounded_packet(&root.join(MODE), 4096)? else { return Ok(None) };
         let mode: Mode = serde_json::from_slice(&raw)?;
         let grant = grant_at(root)?;
@@ -192,6 +192,18 @@ impl KeyRelay {
                 return Err(invalid("KEY relay must have separate read-only custody"));
             }
         }
+        Ok(Some((mode, grant, id)))
+    }
+
+    pub(in crate::palw_tb1_holder) fn preflight(root: &Path, params: &Params) -> io::Result<bool> {
+        let Some((_, grant, _)) = Self::read_settings(root, params)? else { return Ok(false) };
+        let (terms, _, _) = Worker::read_policy(root, params)?.ok_or_else(|| invalid("missing signed duty contract"))?;
+        grant.scope(&terms)?;
+        Ok(true)
+    }
+
+    pub(in crate::palw_tb1_holder) fn open(root: &Path, params: &Params) -> io::Result<Option<Self>> {
+        let Some((mode, grant, id)) = Self::read_settings(root, params)? else { return Ok(None) };
         let worker = Worker::open(root, params)?.ok_or_else(|| invalid("missing signed duty contract"))?;
         if worker.activation.is_some() || !worker.intents.is_empty() {
             return Err(invalid("KEY relay cannot share signing records"));
@@ -314,15 +326,7 @@ impl KeyRelay {
             native.palw_tb1_read_schedule_state(tip, tip, &mut |s| visit(s, s))?;
         }
         if !called
-            || !super::super::edge_review::successor_binding(
-                native,
-                tip,
-                import,
-                intent.parent_assignment,
-                intent.parent_authority,
-                intent.assignment,
-                edge,
-            )?
+            || !worker.selected_key_authority(native, tip, import, intent, edge)?
             || !native.palw_tb1_check_duty_key_packet(tip, intent.assignment, intent.seat, body)?
         {
             return Err(io::ErrorKind::WouldBlock.into());
@@ -471,11 +475,15 @@ impl KeyRelay {
         Ok(true)
     }
 
-    pub(in crate::palw_tb1_holder) fn reserve(&self, tx: &Transaction, now: u64, daa: u64) -> io::Result<SendPermit> {
+    pub(in crate::palw_tb1_holder) fn reserve(&self, tx: &Transaction, now: u64, daa: u64, tip: Hash64) -> io::Result<SendPermit> {
         if !self.authorized(tx, daa)? {
             return Ok(SendPermit::Backoff);
         }
-        action_journal::key_permit(&self.worker.root, tx, now, action_journal::KeySender::Relay, true)
+        let permit = action_journal::reserve_key_at(&self.worker.root, tx, now, action_journal::KeySender::Relay, tip)?;
+        if permit == SendPermit::Ready && !self.authorized(tx, daa)? {
+            return Ok(SendPermit::Backoff);
+        }
+        Ok(permit)
     }
 }
 

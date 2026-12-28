@@ -16,8 +16,11 @@ class AuctionPaymentTest(unittest.TestCase):
     def setUp(self):
         self.a, self.b = observations()
         self.report = verify_pair(self.a, self.b)
+        self.prepare_queue()
+
+    def prepare_queue(self):
         view = self.b["observations"][0]["order"]
-        self.expected = pay.obligations(self.report, view["auction"]["orders"], 12)
+        self.expected = pay.obligations(self.report, view["auction"]["orders"], 12, pay.seller_scheme(view))
         self.assertEqual(set(self.expected.values()), {(h(21), 10000), (h(22), 9025)})
         self.parents = [h(55), h(56), h(57), h(58)]
         self.views, self.blocks, self.points, self.accepted = {}, {}, {}, []
@@ -56,6 +59,32 @@ class AuctionPaymentTest(unittest.TestCase):
         settled = self.read()["settlement"]
         self.assertEqual(settled["utxos"], self.points)
         self.assertEqual([b["due"] for b in settled["batches"]], [[k] for k in sorted(self.expected)])
+
+    def test_seller_receipt_separates_identical_daa_and_keeps_the_buyer_refund(self):
+        orders = self.b["observations"][0]["order"]["auction"]["orders"]
+        receipt = pay.obligations(self.report, orders, 12, "market-seller-v1")
+        self.assertEqual(receipt, pay.obligations(self.report, orders, 13, "market-seller-v1"))
+        other = pay.obligations(dict(self.report, receipt=h(71)), orders, 12, "market-seller-v1")
+        for previous in (other, self.expected):
+            common = set(receipt) & set(previous)
+            self.assertEqual([receipt[k] for k in common], [(h(21), 10000)])
+            self.assertEqual(sorted(receipt.values()), sorted(previous.values()))
+        with self.assertRaisesRegex(ValueError, "unknown seller"):
+            pay.seller_scheme({"auction": {"sellerPayoutScheme": None}})
+
+    def test_receipt_bound_queue_through_coinbase_and_unspent_output(self):
+        for capture in (self.a, self.b):
+            for row in capture["observations"]:
+                row["order"]["auction"]["sellerPayoutScheme"] = "market-seller-v1"
+        self.prepare_queue()
+        settled = self.read()["settlement"]
+        self.assertEqual(settled["queue"], self.expected)
+        self.assertEqual(settled["utxos"], self.points)
+
+    def test_payment_rejects_a_scheme_change_even_with_the_same_order_projection(self):
+        self.views[h(57)]["auction"]["sellerPayoutScheme"] = "market-seller-v1"
+        with self.assertRaisesRegex(ValueError, "wrong payout state"):
+            self.read()
 
     def test_queue_overflow_is_not_paid_early(self):
         self.views[h(56)]["auction"]["payouts"][-1]["scheduled"] = True

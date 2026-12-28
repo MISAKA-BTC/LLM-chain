@@ -19,15 +19,18 @@
 use crate::{
     flow_context::{FlowContext, RequestScope},
     flow_trait::Flow,
-    flowcontext::evm_transactions::MAX_INV_PER_EVM_TX_INV_MSG,
+    flowcontext::evm_transactions::{EvmRelayView, MAX_INV_PER_EVM_TX_INV_MSG},
 };
+use kaspa_consensusmanager::ConsensusManager;
 use kaspa_hashes::EvmH256;
 use kaspa_mining::evm_mempool::EvmMempoolError;
 use kaspa_p2p_lib::{
     IncomingRoute, Router,
     common::{DEFAULT_TIMEOUT, ProtocolError},
     dequeue, make_message,
-    pb::{EvmTransactionMessage, EvmTransactionNotFoundMessage, RequestEvmTransactionsMessage, kaspad_message::Payload},
+    pb::{
+        EvmTransactionMessage, EvmTransactionNotFoundMessage, KaspadMessage, RequestEvmTransactionsMessage, kaspad_message::Payload,
+    },
 };
 use std::sync::Arc;
 use tokio::time::timeout;
@@ -172,15 +175,9 @@ impl RelayEvmTransactionsFlow {
             // obtained (audit #8): otherwise a peer could "fulfill" request X by
             // returning a different valid tx Y that our pool happens to reject.
             #[cfg(feature = "evm")]
-            let submitted = match self.ctx.pq_context_for_ingress(&raw).await {
-                Ok(Some(context)) => match self.ctx.mining_manager().submit_pq_evm_transaction(raw, context, None) {
-                    // Binding, generation, freeze and expiry are branch-dependent.
-                    Err(EvmMempoolError::Inadmissible(_)) => continue,
-                    other => other,
-                },
-                Ok(None) => self.ctx.mining_manager().clone().submit_evm_transaction(raw),
+            let submitted = match self.ctx.submit_selected_evm_transaction(raw, false).await {
                 Err(EvmMempoolError::StateUnavailable(_)) => continue,
-                Err(e) => Err(e),
+                other => other,
             };
             #[cfg(not(feature = "evm"))]
             let submitted = self.ctx.mining_manager().clone().submit_evm_transaction(raw);
@@ -283,14 +280,124 @@ impl RequestedEvmTransactionsFlow {
             }
             for hash_bytes in msg.hashes {
                 let tx_hash = evm_hash_from_wire(&hash_bytes)?;
-                if let Some(raw) = self.ctx.mining_manager().clone().get_evm_transaction_raw(&tx_hash) {
-                    self.router.enqueue(make_message!(Payload::EvmTransaction, EvmTransactionMessage { raw })).await?;
-                } else {
-                    self.router
-                        .enqueue(make_message!(Payload::EvmTransactionNotFound, EvmTransactionNotFoundMessage { hash: hash_bytes }))
-                        .await?;
-                }
+                // A request may follow an earlier branch's inventory. Do not
+                // serve a detached authorization or hold a session during I/O.
+                let session = self.ctx.consensus().session().await;
+                let view = EvmRelayView::capture(&session);
+                let pending = self.ctx.mining_manager().clone().selected_evm_pending_raw(&session, tx_hash).await;
+                drop(session);
+                let router = self.router.as_ref();
+                respond_pending(&self.ctx.consensus_manager, &view, hash_bytes, pending.ok().flatten(), |msg| {
+                    router.prepare_enqueue(msg)
+                })?;
             }
         }
+    }
+}
+
+fn respond_pending<F: FnOnce()>(
+    manager: &ConsensusManager,
+    view: &EvmRelayView,
+    hash: Vec<u8>,
+    pending: Option<Vec<u8>>,
+    mut prepare: impl FnMut(KaspadMessage) -> Result<F, ProtocolError>,
+) -> Result<(), ProtocolError> {
+    if let Some(raw) = pending {
+        let msg = make_message!(Payload::EvmTransaction, EvmTransactionMessage { raw });
+        // A transport failure must not generate a second response.
+        if view.try_publish(manager, prepare(msg)?).is_some() {
+            return Ok(());
+        }
+    }
+    // A stale or unavailable read carries no authority. Complete this request
+    // in order without disclosing the old body or penalizing the requester.
+    let enqueue = prepare(make_message!(Payload::EvmTransactionNotFound, EvmTransactionNotFoundMessage { hash }))?;
+    enqueue();
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_consensus_core::api::ConsensusApi;
+    use kaspa_consensusmanager::ConsensusCtl;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[derive(Default)]
+    struct Ledger(AtomicU64);
+
+    impl ConsensusApi for Ledger {
+        fn palw_producer_read_generation_v1(&self) -> Option<u64> {
+            let version = self.0.load(Ordering::SeqCst);
+            (version != u64::MAX).then_some(version)
+        }
+    }
+
+    impl ConsensusCtl for Ledger {
+        fn start(&self) -> Vec<std::thread::JoinHandle<()>> {
+            vec![]
+        }
+        fn stop(&self) {}
+        fn make_active(&self) {}
+    }
+
+    fn reply(manager: &ConsensusManager, view: &EvmRelayView, body: Option<Vec<u8>>) -> Payload {
+        let messages = std::cell::RefCell::new(Vec::new());
+        let replies = &messages;
+        respond_pending(manager, view, vec![8; 32], body, |msg| Ok(move || replies.borrow_mut().push(msg.payload.unwrap()))).unwrap();
+        let mut messages = messages.into_inner();
+        assert_eq!(messages.len(), 1);
+        messages.pop().unwrap()
+    }
+
+    #[test]
+    fn equal_generation_on_a_replacement_database_does_not_authorize_an_old_body() {
+        let old = ConsensusManager::from_consensus(Arc::new(Ledger::default()));
+        let new = ConsensusManager::from_consensus(Arc::new(Ledger::default()));
+        let view = EvmRelayView::capture(&old.consensus().unguarded_session());
+        assert!(matches!(reply(&old, &view, Some(vec![7])), Payload::EvmTransaction(tx) if tx.raw == [7]));
+        assert!(matches!(reply(&new, &view, Some(vec![7])), Payload::EvmTransactionNotFound(m) if m.hash == [8; 32]));
+        let fresh = EvmRelayView::capture(&new.consensus().unguarded_session());
+        assert!(matches!(reply(&new, &fresh, Some(vec![9])), Payload::EvmTransaction(tx) if tx.raw == [9]));
+    }
+
+    #[test]
+    fn changed_publication_stops_later_inventory_chunks_and_answers_not_found() {
+        let ledger = Arc::new(Ledger::default());
+        let manager = ConsensusManager::from_consensus(ledger.clone());
+        let view = EvmRelayView::capture(&manager.consensus().unguarded_session());
+        let mut sent = Vec::new();
+        assert_eq!(view.try_publish(&manager, || sent.push(1)), Some(()));
+        ledger.0.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(view.try_publish(&manager, || sent.push(2)), None);
+        assert_eq!(sent, [1]);
+        assert!(matches!(reply(&manager, &view, Some(vec![7])), Payload::EvmTransactionNotFound(m) if m.hash == [8; 32]));
+    }
+
+    #[test]
+    fn lost_or_missing_publication_cannot_authorize_a_body_even_on_the_same_instance() {
+        let ledger = Arc::new(Ledger::default());
+        let manager = ConsensusManager::from_consensus(ledger.clone());
+        let session = manager.consensus().unguarded_session();
+        let before = EvmRelayView::capture(&session);
+        ledger.0.store(u64::MAX, Ordering::SeqCst);
+        for view in [before, EvmRelayView::capture(&session)] {
+            assert!(matches!(reply(&manager, &view, Some(vec![7])), Payload::EvmTransactionNotFound(m) if m.hash == [8; 32]));
+        }
+    }
+
+    #[test]
+    fn unavailable_body_and_transport_failure_each_make_only_one_reply_attempt() {
+        let manager = ConsensusManager::from_consensus(Arc::new(Ledger::default()));
+        let view = EvmRelayView::capture(&manager.consensus().unguarded_session());
+        assert!(matches!(reply(&manager, &view, None), Payload::EvmTransactionNotFound(m) if m.hash == [8; 32]));
+        let mut attempted = 0;
+        let result = respond_pending(&manager, &view, vec![8; 32], Some(vec![7]), |msg| {
+            attempted += 1;
+            assert!(matches!(msg.payload, Some(Payload::EvmTransaction(_))));
+            Err::<fn(), _>(ProtocolError::ConnectionClosed)
+        });
+        assert!(matches!(result, Err(ProtocolError::ConnectionClosed)));
+        assert_eq!(attempted, 1);
     }
 }

@@ -14,6 +14,28 @@ pub(super) struct Cursor<T> {
     recheck: bool,
 }
 
+// A busy lookup must not erase earlier pages. Keep only scan coordinates,
+// never an authorization. scan() checks the joint and ancestry on reuse and
+// fetches a hit again. Hard failures drop the affected cursor and propagate.
+pub(super) fn advance<T: Copy>(
+    cursors: &mut std::collections::BTreeMap<(Hash64, u64), Cursor<T>>,
+    key: (Hash64, u64),
+    lookup: impl FnOnce(Option<Cursor<T>>) -> io::Result<(Cursor<T>, Option<T>)>,
+) -> io::Result<Option<T>> {
+    match lookup(cursors.get(&key).copied()) {
+        Ok((cursor, hit)) => {
+            cursors.insert(key, cursor);
+            Ok(hit)
+        }
+        Err(error) => {
+            if error.kind() != io::ErrorKind::WouldBlock {
+                cursors.remove(&key);
+            }
+            Err(error)
+        }
+    }
+}
+
 fn scan<T: Copy + Eq>(
     tip: T,
     joint: T,
@@ -150,6 +172,23 @@ mod tests {
         )
         .unwrap()
     }
+    #[test]
+    fn interrupted_page_preserves_position_but_never_certifies_a_hit() {
+        let key = (Hash64::from_u64_word(8), 0);
+        let mut cursors = std::collections::BTreeMap::new();
+        let first = advance(&mut cursors, key, |prior| Ok(step(175, 1, prior, 55))).unwrap();
+        assert_eq!(first, None);
+        let busy = |_: Option<Cursor<u64>>| Err(io::Error::from(io::ErrorKind::WouldBlock));
+        assert!(advance(&mut cursors, key, busy).is_err());
+        assert_eq!(advance(&mut cursors, key, |prior| Ok(step(180, 1, prior, 55))).unwrap(), Some(55));
+        assert!(advance(&mut cursors, key, busy).is_err());
+        assert_eq!(advance(&mut cursors, key, |prior| Ok(step(182, 1, prior, 0))).unwrap(), None);
+        // The former pass started at 175. Its progress is invalid on a shorter fork.
+        assert_eq!(advance(&mut cursors, key, |prior| Ok(step(120, 1, prior, 119))).unwrap(), Some(119));
+        assert!(advance(&mut cursors, key, |_| Err(io::ErrorKind::InvalidData.into())).is_err());
+        assert!(!cursors.contains_key(&key));
+    }
+
     #[test]
     fn cold_cursor_progresses_and_rechecks_receipt() {
         let (a, r) = step(131, 1, None, 2);

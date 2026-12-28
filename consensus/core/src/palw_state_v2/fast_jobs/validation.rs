@@ -14,6 +14,7 @@ fn check_offer(state: &PalwChainStateV2, id: Hash64) -> Result<(), PalwStateV2Er
         state.verify_retained_fast_job_economics(&offer.job, offer.source_anchor, row.accepted, &lease.profile)
             .map_err(|_| INVALID)?;
     }
+    let at = state.last_point().ok_or(INVALID)?;
     if let Some(terms) = &offer.review {
         let snapshot = state.minimal_review_candidate_snapshot(terms.candidate_snapshot)
             .map_err(|_| INVALID)?.ok_or(INVALID)?;
@@ -22,8 +23,13 @@ fn check_offer(state: &PalwChainStateV2, id: Hash64) -> Result<(), PalwStateV2Er
             && (snapshot.parent.daa_score < v.activation_daa || snapshot.parent.blue_score <= v.adoption_anchor.blue_score)
         { return Err(INVALID); }
         if snapshot.network != offer.network || snapshot.profile != offer.profile || snapshot.lease != offer.lease
+            || !super::super::minimal_review::point_at_or_before(row.accepted, *at)
             || snapshot.parent.block != offer.source_anchor || snapshot.parent.block != terms.snapshot_parent
-            || snapshot.parent.blue_score >= row.accepted.blue_score
+            // The first v2 Job must already bind its delegated owner on
+            // restore, even when no later snapshot or review references it.
+            || !super::super::minimal_operator::original_owner(
+                &snapshot.miner_owner_key, &offer.job.owner, snapshot.parent, row.accepted,
+            )
             || snapshot.job_scope != offer.job.id() || snapshot.model != offer.job.class_id
             || snapshot.execution_contract != offer.job.gc2.rule || snapshot.miner_bond != terms.miner_bond
             || snapshot.policy.id() != terms.policy
@@ -32,7 +38,6 @@ fn check_offer(state: &PalwChainStateV2, id: Hash64) -> Result<(), PalwStateV2Er
             return Err(INVALID);
         }
     }
-    let at = state.last_point().ok_or(INVALID)?;
     let now = lease.elapsed_clock(state.selected_rate_clock_ms().map_err(|_| INVALID)?.ok_or(INVALID)?).map_err(|_| INVALID)?;
     let route = state.kernel_route.as_ref().ok_or(INVALID)?;
     let start = lease.profile.cycle_start(offer.cycle_sequence).map_err(|_| INVALID)?;

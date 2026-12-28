@@ -6,6 +6,7 @@ mod edge_booking;
 mod minimal_payment;
 mod joint_fee;
 mod job_preflight;
+pub(super) mod job_resources;
 mod turns;
 mod schedule_fee;
 
@@ -14,7 +15,21 @@ fn lease_capacity_hold(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::InvalidData && error.get_ref().is_some_and(|cause| cause.is::<LeaseCapacityHold>())
 }
 
+/// A transient reason to examine an existing authorization sooner.
+/// It cannot authorize a Job, change its terms or certify a payment.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Demand {
+    pub job: kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
+    pub root: Hash64,
+    pub selected: kaspa_consensus_core::palw_state_v2::confirmation_quantity::ConfirmationQuantity,
+    pub depth: u32,
+    pub work_le: Hash64,
+    pub generation: u64,
+    pub daa: u64,
+}
+
 pub(super) struct JobFunding<'a> {
+    pub(super) demand: Option<Demand>,
     fees: &'a mut Fees,
     config: &'a Config,
     spent: &'a dyn Fn(TransactionOutpoint) -> bool,
@@ -84,6 +99,46 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
+// Match the public fee authority without mounting a signer or its journal.
+// A generation extension must retain the complete original scope. The worker
+// verifies its selected role and generation before using any appended input.
+pub(in crate::palw_tb1_holder) fn preflight(
+    root: &Path, params: &kaspa_consensus_core::config::params::Params, publication: Option<Hash64>,
+) -> io::Result<()> {
+    let duty = super::duty_keys::Worker::read_policy(root, params)?;
+    let Some(plan) = read_fee_plan(&root.join("common-fees.json"))? else {
+        if params.palw_fast_final600.is_some() {
+            return Err(invalid("FastFinal600 requires common fee authority"));
+        }
+        return Ok(());
+    };
+    if plan.genesis != params.genesis.hash || plan.maximum_fee_sompi == 0 {
+        return Err(invalid("common fee authority differs from the configured genesis or lacks a cap"));
+    }
+    let generation_pool = duty.as_ref().is_some_and(|(terms, _, _)| terms.version == 2);
+    let next = if super::allows_fee_extension(params) || generation_pool {
+        read_fee_plan(&root.join("common-fees-next.json"))?
+    } else {
+        None
+    };
+    if let Some(next) = &next {
+        if next.genesis != plan.genesis || next.maximum_fee_sompi != plan.maximum_fee_sompi
+            || next.entries.len() <= plan.entries.len() || !next.entries.starts_with(&plan.entries)
+        {
+            return Err(invalid("successor fee plan changes the original authority"));
+        }
+    }
+    let effective = next.as_ref().unwrap_or(&plan);
+    effective.validate()?;
+    if publication.is_some_and(|id| !effective.entries.iter().any(|row|
+        row.assignment == id && row.packet == "resident-mining-group-v2.packet" && row.outpoint == "ordinary-policy"
+    )) {
+        return Err(invalid("resident mining publication lacks approved fee authority for this schedule"));
+    }
+    let id = autonomy_policy::plan_id(&borsh::to_vec(effective)?);
+    autonomy_policy::preflight(root, params, id)
+}
+
 fn read_fee_plan(path: &Path) -> io::Result<Option<Plan>> {
     let Some(bytes) = bounded_packet(path, 1024 * 1024)? else { return Ok(None) };
     Ok(Some(serde_json::from_slice(&bytes)?))
@@ -104,7 +159,7 @@ fn uses_original_source(
 /// Both generations recheck their chosen coin at the journal's signature boundary.
 fn check_role_source(native: &dyn ConsensusApi, point: TransactionOutpoint, entry: &kaspa_consensus_core::tx::UtxoEntry,
     spent: &impl Fn(TransactionOutpoint) -> bool) -> io::Result<()> {
-    if native.is_consensus_in_transitional_ibd_state() || spent(point) || native.get_checked_virtual_utxo_entry_v1(point)?.as_ref() != Some(entry)
+    if native.is_consensus_in_transitional_ibd_state() || spent(point) || job_preflight::selected_coin(native, point)?.as_ref() != Some(entry)
         || native.palw_locked_bond_outpoints_checked_v3().map_err(io::Error::other)?.contains(&point) {
         return Err(io::ErrorKind::WouldBlock.into());
     }
@@ -112,6 +167,13 @@ fn check_role_source(native: &dyn ConsensusApi, point: TransactionOutpoint, entr
 }
 
 impl Fees {
+    fn reload_ordinary_if_pending(&mut self) -> io::Result<()> {
+        if let Some(policy) = &mut self.policy {
+            policy.reload_if_pending(&self.journal)?;
+        }
+        Ok(())
+    }
+
     /// An absent worker cannot spend, but its previous resident reservations
     /// still exclude duplicate payment by the named packet lane.
     pub(super) fn restore_public_reservations(&mut self) -> io::Result<()> {
@@ -145,7 +207,12 @@ impl Fees {
         allow_extension: bool,
         v7: Option<(Hash64, Hash64, Hash64)>,
     ) -> io::Result<Option<Self>> {
-        let Some(mut plan) = read_fee_plan(&journal.join("common-fees.json"))? else { return Ok(None) };
+        let Some(mut plan) = read_fee_plan(&journal.join("common-fees.json"))? else {
+            if !journal.join("ready-fees.json").try_exists()? && journal.try_exists()? {
+                autonomy_policy::check_inventory(journal, None, None)?;
+            }
+            return Ok(None);
+        };
         if plan.genesis != genesis || plan.maximum_fee_sompi == 0 || (plan.entries.is_empty() && v7.is_none()) {
             return Err(invalid("invalid common TB1 fee authority"));
         }
@@ -253,7 +320,7 @@ impl Fees {
             rows.push((e.assignment, e.packet, point));
         }
         let payer = libcrux_ml_dsa::ml_dsa_87::generate_key_pair(read_key(&custody.join("ready-fee.seed"))?);
-        let policy = autonomy_policy::Policy::open(journal, genesis, plan_id, &payer.verification_key)?;
+        let policy = autonomy_policy::Policy::mount(journal, genesis, plan_id, &payer.verification_key)?;
         if policy.as_ref().is_some_and(|p| p.has_continuation() && (!split_role || !p.supports_three_lanes())) {
             return Err(invalid("TB1 continuation requires the isolated split fee token"));
         }
@@ -275,6 +342,7 @@ impl Fees {
             }
         }
         let minimal_payments = minimal_payment::Policy::open(journal, genesis, plan_id, &payer.verification_key)?;
+        autonomy_policy::check_inventory(journal, policy.as_ref(), minimal_payments.as_ref().map(|p| p.inventory_id()))?;
         if (!resident_lease_policies.is_empty() || !resident_job_policies.is_empty() || !resident_policies.is_empty() || !minimal_randomness_policies.is_empty() || !minimal_review_policies.is_empty() || !minimal_miner_policies.is_empty() || !resident_mining_policies.is_empty() || !role_publication_policies.is_empty()) && policy.is_none() {
             return Err(invalid("resident fee plan requires signed finite operation authority"));
         }
@@ -457,13 +525,23 @@ fn gc2_budget_transaction(
     if original.as_ref().is_some_and(|v| v.is_empty() || v.len() > 64 || v.iter().enumerate().any(|(i, p)| v[..i].contains(p))) {
         return Err(invalid("GC2 stored sponsor intent lost its unique original source subset"));
     }
-    let selected = original.as_deref().unwrap_or(&hints);
+    // A crash after committing the payer row but before the GC2 input
+    // projection must never cause the selector to sort a different subset.
+    let action=action_id(config.params.genesis.hash,slot,name)?;
+    let booked=policy.as_deref().map(|p|p.gc2_inputs(action)).transpose()?.flatten();
+    if let (Some(saved),Some(held))=(&original,&booked) && saved!=held {
+        return Err(invalid("GC2 input projection differs from the original payer reservation"));
+    }
+    let pinned=original.as_ref().or(booked.as_ref());
+    let selected=pinned.map(Vec::as_slice).unwrap_or(&hints);
+    let generation=native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
     let mut candidates = Vec::new();
     for point in selected {
         if spent(*point) || kaspa_consensus_core::config::drill::palw_t12_public_genesis_txid_v1(&point.transaction_id) {
             continue;
         }
-        let Some(entry) = native.get_virtual_utxo_entry(*point) else {
+        if policy.as_deref().is_some_and(|p|p.input_busy(action,*point)){continue;}
+        let Some(entry) = job_preflight::selected_coin(native,*point)? else {
             continue;
         };
         if kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_payload(&entry.script_public_key) != Some(payer_id)
@@ -484,7 +562,7 @@ fn gc2_budget_transaction(
         }
         candidates.push((*point, entry));
     }
-    if let Some(original) = &original {
+    if let Some(original) = pinned {
         if candidates.iter().map(|(p, _)| *p).ne(original.iter().copied()) {
             return Ok(None);
         }
@@ -501,7 +579,7 @@ fn gc2_budget_transaction(
         let fee_cap = cap.min(quote.maximum_fee());
         proofs.push(quote);
         usable.push((point, entry));
-        if original.as_ref().is_some_and(|v| usable.len() < v.len()) {
+        if pinned.is_some_and(|v| usable.len() < v.len()) {
             continue;
         }
         handover_votes::current(native, tip, epoch)?;
@@ -517,7 +595,6 @@ fn gc2_budget_transaction(
             continue;
         };
         let points: Vec<_> = usable.iter().map(|(point, _)| *point).collect();
-        let action = action_id(config.params.genesis.hash, slot, name)?;
         let binding = borsh::to_vec(&(
             config.params.genesis.hash,
             config.params.consensus_params_id(),
@@ -528,6 +605,16 @@ fn gc2_budget_transaction(
             &usable,
             prepared.unsigned_transaction(),
         ))?;
+        let current = || -> io::Result<()> {
+            job_preflight::check_publication(native,(tip,epoch,generation))?;
+            for (point,entry) in &usable {
+                if spent(*point) || job_preflight::selected_coin(native,*point)?.as_ref()!=Some(entry){
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+            }
+            job_preflight::check_publication(native,(tip,epoch,generation))
+        };
+        current()?;
         if let Some(policy) = policy.as_deref_mut() {
             policy.authorize_change_sources(root, native, config, tip, epoch, &usable)?;
             let record = autonomy_policy::reservation(
@@ -542,7 +629,7 @@ fn gc2_budget_transaction(
             )?;
             policy.reserve(root, config, record)?;
         }
-        let tx = action_journal::sign_once(
+        let tx = action_journal::sign_checked(
             root,
             action,
             &binding,
@@ -551,14 +638,21 @@ fn gc2_budget_transaction(
             &prepared,
             payer,
             || {
-                handover_votes::current(native, tip, epoch)?;
+                if let Some(policy) = policy.as_deref() {
+                    policy.verify_held(action)?;
+                }
+                current()
+            },
+            || {
+                current()?;
                 super::retain_once(root, &intent, &borsh::to_vec(&points)?)?;
                 for point in &points {
                     super::retain_once(root, &format!("common-fee-{}-{}", point.transaction_id, point.index), digest.as_bytes())?;
                 }
-                handover_votes::current(native, tip, epoch)
+                current()
             },
         )?;
+        current()?;
         Gc2StageFunding::verify_group(
             &config.params,
             &proofs,
@@ -654,7 +748,7 @@ fn check_group_mass(quotes: &[kaspa_pq_validator_core::palw_carrier::CarrierFeeQ
 fn saved_final_spend(
     kind: u8, saved: Option<&[Transaction]>, index: usize, point: TransactionOutpoint,
 ) -> Option<&Transaction> {
-    let tx = saved.filter(|txs| kind == 1 && txs.len() == 3)?.get(index)?;
+    let tx = saved.filter(|txs| matches!(kind, 1 | 5) && txs.len() == 3)?.get(index)?;
     (tx.inputs.len() == 1 && tx.inputs[0].previous_outpoint == point).then_some(tx)
 }
 
@@ -677,7 +771,12 @@ impl Exchange {
         let Some(fees)=&mut self.fees else{return Ok(false)};
         if !fees.resident_mining_policies.contains(&worker.id()){return Ok(false)}
         worker.check_successor_payer(&fees.payer.verification_key)?;
-        let Some(plan) = worker.next_plan(native, &config.params, tip, epoch, fees.payer.verification_key.as_slice(),
+        let view = (tip, epoch, native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?);
+        job_preflight::check_publication(native, view)?;
+        // The scheduler takes a boolean hint. Never let an I/O failure there
+        // turn into permission to reserve a different group.
+        let read_error = std::cell::Cell::new(None);
+        let choice = worker.next_plan(native, &config.params, tip, epoch, fees.payer.verification_key.as_slice(),
             |points, daa| {
                 let policy = fees.policy.as_ref().ok_or_else(|| invalid("resident Original lacks signed monetary authority"))?;
                 if points.iter().any(|point| pool_conflict(*point, None)) {
@@ -691,8 +790,14 @@ impl Exchange {
             },
             |point, saved, original_fee| {
                 (original_fee || !protected.contains(&point)) && !pool_conflict(point, saved)
-                    && native.get_virtual_utxo_entry(point).is_some()
-            })? else { return Ok(false) };
+                    && match job_preflight::selected_coin(native, point) {
+                        Ok(entry) => entry.is_some(),
+                        Err(error) => { read_error.set(Some(error)); false }
+                    }
+            })?;
+        if let Some(error) = read_error.into_inner() { return Err(error); }
+        job_preflight::check_publication(native, view)?;
+        let Some(plan) = choice else { return Ok(false) };
         if plan.original.as_ref().is_some_and(|p|p.original_fee_payer!=*fees.payer.verification_key.as_ref()){return Ok(false)}
         let policy=fees.policy.as_mut().ok_or_else(||invalid("resident mining group lacks signed finite monetary authority"))?;
         let saved = worker.saved_members(&plan)?;
@@ -708,7 +813,7 @@ impl Exchange {
             let action = action_id(config.params.genesis.hash, worker.id(), &format!("mining-{}-{index}", plan.id))?;
             Ok((index, payload, action))
         }).collect::<io::Result<Vec<_>>>()?;
-        if plan.kind == 1 {
+        if matches!(plan.kind, 1 | 5) {
             // Account for pinned spends first, then price the largest disclosure
             // before an inexpensive member can take its only eligible input.
             order.sort_by_key(|(_, payload, action)| (!policy.has_reservation(*action), std::cmp::Reverse(payload.len())));
@@ -716,9 +821,10 @@ impl Exchange {
         for (index, payload, action) in order {
             let(point,entry,class,prepared)=if let Some(original)=plan.original.as_ref().filter(|_|index==0){
                 let point=original.original_fee_input;if conflicts(index, point){return Ok(false)}
-                let Some(entry)=native.get_virtual_utxo_entry(point) else{return Ok(false)};
+                let Some(entry)=job_preflight::selected_coin(native, point)? else{return Ok(false)};
                 let Some(authority)=native.palw_fast_job_original_funding_v1(tip,original.offer,payload,point)? else{return Ok(false)};
                 if authority.claim()!=original.claim||authority.maximum_fee()!=original.original_fee_maximum{return Err(invalid("resident Original fee changes native signed scope"))}
+                job_resources::bind(&self.root, config.params.genesis.hash, original.offer, point, action)?;
                 let prepared=kaspa_pq_validator_core::palw_carrier::prepare_native_original_carrier(config,
                     &fees.payer.verification_key,&authority,&entry,payload.clone(),fees.cap).map_err(io::Error::other)?;
                 let quote = kaspa_pq_validator_core::palw_carrier::quote_holder_carrier(
@@ -732,7 +838,7 @@ impl Exchange {
                 } else {
                     fees.cap.min(plan.group_cap.saturating_sub(total_fee)).min(policy.remaining_fees_after(pending_fees))
                 };
-                let cost = PacketCost { pending_sources: Some(&used), pending_input, pending_storage, ..PacketCost::single(payload, fee_cap) };
+                let cost = PacketCost { pending_sources: Some(&used), pending_input, pending_storage, ..PacketCost::selected_job(payload, fee_cap) };
                 let Some((point,entry,class))=policy.select_ordinary(&self.root,native,config,tip,epoch,action,cost,
                     &|point|conflicts(index, point)||protected.contains(&point)||used.contains(&point)||plan.original.as_ref().is_some_and(|p|p.response_inputs.contains(&point)))? else{return Ok(false)};
                 let (prepared, quote) = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier_with_quote(
@@ -752,7 +858,7 @@ impl Exchange {
             let binding=borsh::to_vec(&(b"MISAKA/resident-funded-group-member/v2".as_slice(),config.params.genesis.hash,
                 config.params.consensus_params_id(),config.params.consensus_schedule_id(),worker.id(),plan.id,plan.lease,
                 index as u32,plan.group_cap,fees.cap,point,&entry,prepared.unsigned_transaction()))?;
-            let binding = policy.resident_binding(action, binding, (plan.kind == 1).then_some(plan.deadline), saved.is_some())?;
+            let binding = policy.resident_binding(action, binding, matches!(plan.kind, 1 | 5).then_some(plan.deadline), saved.is_some())?;
             used.insert(point);
             members.push((index, (action, point, entry, class, prepared, binding)));
         }
@@ -763,7 +869,7 @@ impl Exchange {
         let records = members.iter().map(|(action, point, entry, class, prepared, binding)| {
             autonomy_policy::reservation(*action, binding, &[(*point, entry.clone())], *class, prepared, tip, epoch, daa)
         }).collect::<io::Result<Vec<_>>>()?;
-        if plan.kind == 1 {
+        if matches!(plan.kind, 1 | 5) {
             check_final_mass(&group_quotes, config.params.max_block_mass)?;
             policy.preflight_final(config, &records)?;
         } else if plan.original.is_some() {
@@ -786,11 +892,11 @@ impl Exchange {
             return Ok(false);
         }
         let all_unspent=||->io::Result<()>{
-            handover_votes::current(native,tip,epoch)?;
+            job_preflight::check_publication(native, view)?;
             plan.check_original_window(native)?;
             let locked=native.palw_locked_bond_outpoints_checked_v3().map_err(io::Error::other)?;
             for (index, (_,point,entry,class,_,_)) in members.iter().enumerate() {
-                if conflicts(index, *point)||native.get_virtual_utxo_entry(*point).as_ref()!=Some(entry){return Err(io::ErrorKind::WouldBlock.into())}
+                if conflicts(index, *point)||job_preflight::selected_coin(native, *point)?.as_ref()!=Some(entry){return Err(io::ErrorKind::WouldBlock.into())}
                 if *class==SourceClass::NativeOriginalReservation{
                     let original=plan.original.as_ref().ok_or_else(||invalid("dedicated Original source lost exact Job"))?;
                     let Some(authority)=native.palw_fast_job_original_funding_v1(tip,original.offer,&plan.payloads[0],*point)? else{return Err(io::ErrorKind::WouldBlock.into())};
@@ -798,11 +904,15 @@ impl Exchange {
                 }else if locked.contains(point){return Err(io::ErrorKind::WouldBlock.into())}
             }
             let current=worker.preview(native,&config.params,tip,epoch,plan.kind,plan.subject)?.ok_or(io::ErrorKind::WouldBlock)?;
-            if current.id!=plan.id||current.payloads!=plan.payloads||current.deadline!=plan.deadline||current.stage!=plan.stage{return Err(io::ErrorKind::WouldBlock.into())}Ok(())
+            if current.id!=plan.id||current.payloads!=plan.payloads||current.deadline!=plan.deadline||current.stage!=plan.stage{return Err(io::ErrorKind::WouldBlock.into())}
+            job_preflight::check_publication(native, view)
         };
         // A stale member must not consume the group's finite budget.
         all_unspent()?;
-        if plan.kind == 1 || plan.original.is_some() {
+        if worker.needs_source(native, &config.params, &plan, || job_preflight::check_publication(native, view))? {
+            return Ok(false);
+        }
+        if matches!(plan.kind, 1 | 5) || plan.original.is_some() {
             policy.reserve_resident_group(&self.root, config, records)?;
         } else if records.len() == 1 {
             policy.reserve(&self.root, config, records.into_iter().next().unwrap())?;
@@ -818,7 +928,10 @@ impl Exchange {
                 action_journal::restore_group_member(&self.root, *action, binding, prepared, &previous[index])?
             } else {
                 action_journal::sign_reserved(&self.root,*action,binding,&format!("resident-group-member-{action}.borsh"),
-                    prepared,&fees.payer,&all_unspent)?
+                    prepared, &fees.payer, || {
+                        policy.verify_held(*action)?;
+                        all_unspent()
+                    })?
             };
             if *class==SourceClass::NativeOriginalReservation{
                 let original=plan.original.as_ref().ok_or_else(||invalid("Original funding scope disappeared"))?;
@@ -828,15 +941,21 @@ impl Exchange {
             policy.note_signed_change(&self.root,*action,&tx)?;transactions.push(tx);
         }
         all_unspent()?;
-        worker.publish(native,&config.params,tip,epoch,&plan,transactions)
+        worker.publish(native,&config.params,tip,epoch,&plan,transactions, |tx| policy.check_shared_send(tx))
     }
     fn funded_minimal_payment(
         &mut self,native:&dyn ConsensusApi,config:&Config,tip:Hash64,epoch:u64,spent:&impl Fn(TransactionOutpoint)->bool,
     )->io::Result<Option<Transaction>>{
         let Some(fees)=&mut self.fees else{return Ok(None)};
         let Some(policy)=&mut fees.minimal_payments else{return Ok(None)};
+        // This grant is independent of the ordinary payer. Recovery failure
+        // closes this turn only; Lane::run has already advanced the cursor.
+        policy.reload_if_pending(&fees.journal)?;
+        handover_votes::current(native, tip, epoch)?;
         policy.check_params(&config.params)?;
         let progress = fees.progress.as_mut().ok_or_else(|| invalid("missing payment scan position"))?;
+        let view = (tip, epoch, native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?);
+        job_preflight::check_publication(native, view)?;
         let mut page = None;
         native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
             if page.is_some() || state.last_point().is_none_or(|p| p.block != tip) {
@@ -860,8 +979,8 @@ impl Exchange {
             return Err(invalid("review fee quote differs from the selected offer, role, input or payer"));
         }
         let action=policy.action(offer,allocation);
-        if spent(estimate.input)||policy.source_busy(action,estimate.input){return Ok(None)}
-        let Some(entry)=native.get_virtual_utxo_entry(estimate.input) else{return Ok(None)};
+        if spent(estimate.input) {return Ok(None)}
+        let Some(entry)=job_preflight::selected_coin(native, estimate.input)? else{return Ok(None)};
         let cap=fees.cap.min(policy.cap());
         let price=kaspa_pq_validator_core::palw_carrier::quote_minimal_review_fee_carrier(config,&estimate,&entry,cap).map_err(io::Error::other)?;
         let Some(quote)=native.palw_minimal_review_fee_quote_v1(tip,offer,allocation,price.fee_sompi)? else{return Ok(None)};
@@ -874,18 +993,24 @@ impl Exchange {
             config.params.consensus_params_id(),config.params.consensus_schedule_id(),lease,quote.instruction,
             quote.input,&entry,quote.payer_key,quote.recipient,quote.service_sompi,quote.transaction_fee_sompi,quote.change_sompi,
             quote.envelope,cap,prepared.unsigned_transaction()))?;
+        job_preflight::check_publication(native, view)?;
+        job_resources::bind(&self.root, config.params.genesis.hash, offer, quote.input, action)?;
+        if policy.source_busy(action,quote.input){return Ok(None)}
         let action=policy.reserve(&self.root,&config.params,lease,&quote,&binding,&prepared,native.get_virtual_daa_score(),native,tip,epoch)?;
         let tx=action_journal::sign_reserved(&self.root,action,&binding,&format!("minimal-review-payment-{action}.borsh"),
             &prepared,&fees.payer,||{
+                policy.verify_row(&self.root, action)?;
                 handover_votes::current(native,tip,epoch)?;
-                if spent(quote.input)||native.get_virtual_utxo_entry(quote.input).as_ref()!=Some(&entry)
+                if spent(quote.input)||job_preflight::selected_coin(native, quote.input)?.as_ref()!=Some(&entry)
                     ||native.palw_minimal_review_fee_quote_v1(tip,offer,allocation,quote.transaction_fee_sompi)?.as_ref()!=Some(&quote){
                     return Err(io::ErrorKind::WouldBlock.into());
                 }
-                handover_votes::current(native,tip,epoch)
+                job_preflight::check_publication(native, view)
             })?;
         quote.verify_transaction(&config.params,&kaspa_consensus_core::tx::PopulatedTransaction::new(&tx,vec![entry]))?;
-        handover_votes::current(native,tip,epoch)?;
+        policy.verify_row(&self.root, action)?;
+        policy.check_shared_send(&tx)?;
+        job_preflight::check_publication(native, view)?;
         // Change remains under the original native fee lock; only the next actual debit
         // receipt can make it the source of a later earned-service quote.
         Ok(Some(tx))
@@ -908,7 +1033,7 @@ impl Exchange {
         if !(if packet.is_miner(){&fees.minimal_miner_policies}else{&fees.minimal_review_policies}).contains(&worker_policy){return Ok(None)}
         let policy=fees.policy.as_mut().ok_or_else(||invalid("minimal collector lacks explicit monetary authority"))?;
         let action=action_id(config.params.genesis.hash,worker_policy,&format!("minimal-review-{}",packet.action))?;
-        let Some((point,entry,source_class))=policy.select_ordinary(&self.root,native,config,tip,epoch,action,PacketCost::single(&packet.payload, fees.cap),&|p|spent(p)||protected.contains(&p))? else{return Ok(None)};
+        let Some((point,entry,source_class))=policy.select_ordinary(&self.root,native,config,tip,epoch,action,PacketCost::selected_job(&packet.payload, fees.cap),&|p|spent(p)||protected.contains(&p))? else{return Ok(None)};
         let prepared=kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
             config,&fees.payer.verification_key,point,&entry,packet.payload.clone(),fees.cap).map_err(io::Error::other)?;
         let binding=borsh::to_vec(&(b"MISAKA/minimal-review-funded/v2".as_slice(),
@@ -916,20 +1041,27 @@ impl Exchange {
             worker_policy,&packet,point,&entry,fees.cap,prepared.unsigned_transaction()))?;
         let reservation = autonomy_policy::reservation(action,&binding,&[(point,entry.clone())],source_class,
             &prepared,tip,epoch,native.get_virtual_daa_score())?;
+        let view = (tip, epoch, generation.ok_or(io::ErrorKind::WouldBlock)?);
+        if job_preflight::selected_coin(native, point)?.as_ref() != Some(&entry) || spent(point) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        job_preflight::check_publication(native, view)?;
         clock.check(native)?;
         policy.reserve(&self.root,config,reservation)?;
         let tx=action_journal::sign_reserved(&self.root,action,&binding,&format!("minimal-review-funded-{action}.borsh"),
             &prepared,&fees.payer,||{
+                policy.verify_held(action)?;
                 handover_votes::current(native,tip,epoch)?;
-                if spent(point)||native.get_virtual_utxo_entry(point).as_ref()!=Some(&entry)
+                if spent(point)||job_preflight::selected_coin(native, point)?.as_ref()!=Some(&entry)
                     ||native.palw_locked_bond_outpoints_checked_v3().map_err(io::Error::other)?.contains(&point)
                     ||worker.disposition(native,tip,epoch,&packet.payload,true)?!=super::minimal_review::Disposition::Ready {
                     return Err(io::ErrorKind::WouldBlock.into());
                 }
-                handover_votes::current(native,tip,epoch)?;
+                job_preflight::check_publication(native, view)?;
                 clock.check(native)
             })?;
         policy.note_signed_change(&self.root,action,&tx)?;
+        job_preflight::check_publication(native, view)?;
         Ok(Some(tx))
     }
     fn funded_fast_lease(
@@ -987,11 +1119,16 @@ impl Exchange {
         tip: Hash64,
         epoch: u64,
         spent: &impl Fn(TransactionOutpoint) -> bool,
+        demand: Option<Demand>,
     ) -> io::Result<Option<Transaction>> {
         let Some(worker) = &mut self.fast_cycle else { return Ok(None) };
         let generation = native.palw_producer_read_generation_v1();
+        if demand.is_some_and(|d| generation != Some(d.generation)) { return Ok(None); }
         let Some(fees) = &mut self.fees else { return Ok(None) };
-        let mut funding = JobFunding { fees, config, spent, selected: None };
+        if let Some(policy) = fees.policy.as_mut() {
+            policy.refresh_job_budget(&self.root)?;
+        }
+        let mut funding = JobFunding { fees, config, spent, selected: None, demand };
         let Some((worker_policy, packet)) = worker.fundable_job(native, tip, epoch, &mut funding)? else { return Ok(None) };
         // Applies also to retained packets with no fresh quote. The static
         // KEY pool is pinned for this policy. Recheck mutable spends again
@@ -1000,6 +1137,11 @@ impl Exchange {
             return Ok(None);
         }
         let quote = funding.selected;
+        let trial = misaka_palw_remote::tb1_exposure::resident_authority::ResidentJobTrialV1 {
+            template: packet.template, ordinal: packet.ordinal, offer: packet.offer.clone(),
+        };
+        let root = &self.root;
+        job_resources::recheck(root, &config.params, native, tip, epoch, worker_policy, &trial)?;
         let guard = CandidateGuard::for_resident(&packet.payload, generation, config)?;
         guard.check(native)?;
         if !(if packet.offer.version == 2 { &fees.resident_job_policies } else { &fees.resident_policies }).contains(&worker_policy) {
@@ -1010,6 +1152,7 @@ impl Exchange {
             &self.root, native, config, tip, epoch, worker_policy, ResidentPacket::Job(&packet), guard, quote.as_ref(),
             &fees.payer, fees.cap, &|point| spent(point) || worker.protects_job_source(point),
             || {
+                job_resources::recheck(root, &config.params, native, tip, epoch, worker_policy, &trial)?;
                 if job_preflight::conflicted(&packet.offer, &|point| spent(point)
                     || crate::palw_tb1_holder::fee_scope::key_in_use(config.params.genesis.hash, point))
                     || !super::fast_cycle::job_packet_ready(native, &config.params, tip, epoch, &packet)?
@@ -1110,6 +1253,11 @@ impl Exchange {
         if params.palw_fast_final600.is_some() && policy.is_none() {
             return Err(invalid("FastFinal600 requires a verified signed autonomous operation policy before activation"));
         }
+        if let Some(worker) = &self.resident_mining {
+            let fees = self.fees.as_ref().filter(|fees| fees.resident_mining_policies.contains(&worker.id()))
+                .ok_or_else(|| invalid("resident publication lacks its exact approved group fee policy"))?;
+            worker.check_successor_payer(&fees.payer.verification_key)?;
+        }
         if let Some(policy) = policy { policy.check_configured(params)?; }
         if let Some(policy) = self.fees.as_ref().and_then(|fees|fees.minimal_payments.as_ref()) { policy.check_params(params)?; }
         Ok(())
@@ -1132,9 +1280,9 @@ impl Exchange {
         CandidateGuard::for_resident(&tx.payload, generation, config)
     }
 
-    // Dispatch is throttled by complete transaction bytes across all ROLE
-    // scopes. Restarting or selecting another scope cannot reset this budget.
-    pub(in crate::palw_tb1_holder) fn reserve_funded_send(&self, tx: &Transaction, now_ms: u64, daa: u64) -> io::Result<SendPermit> {
+    // Signature origins belong to the individual payer scopes, including
+    // the additional successor; only dispatch attempts use the holder root.
+    fn check_funded_send(&self, tx: &Transaction, daa: u64) -> io::Result<()> {
         let duty = self.current_assignment.map(|s| s.assignment).zip(self.selected_seat);
         if let Some(publication) = self.edge_outbox.iter().find(|item|item.packet()==tx.payload.as_slice()) {
             publication.recheck(&self.root, duty)?;
@@ -1143,8 +1291,13 @@ impl Exchange {
         }
         let enrollment = tx.payload.starts_with(kaspa_consensus_core::palw_tb1::common_role::intent::JOIN);
         let mut covered = false;
+        if let Some(payer)=&self.edge_payer { payer.check_shared_send(tx)?; }
         for fees in self.funding_scopes() {
+            if let Some(policy) = &fees.minimal_payments {
+                policy.check_shared_send(tx)?;
+            }
             if let Some(policy) = &fees.policy {
+                policy.check_shared_send(tx)?;
                 if enrollment && policy.check_enrollment_send(&fees.journal, tx, daa)? {
                     if covered { return Err(invalid("ambiguous enrollment payer")); }
                     covered = true;
@@ -1155,11 +1308,51 @@ impl Exchange {
             }
         }
         if enrollment && !covered { return Err(invalid("missing enrollment payer reservation")); }
-        if let [input] = tx.inputs.as_slice()
+        Ok(())
+    }
+
+    pub(in crate::palw_tb1_holder) fn reserve_funded_send(
+        &self, native: &dyn ConsensusApi, config: &Config, tx: &Transaction, now_ms: u64, daa: u64, tip: Hash64, epoch: u64,
+        start: &super::StartDispatch,
+    ) -> io::Result<SendPermit> {
+        let recheck = || {
+            if kaspa_consensus_core::palw_fast_final600::offer::is_payload(&tx.payload) {
+                let view = (tip, epoch, native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?);
+                job_preflight::check_publication(native, view)?;
+                self.fast_cycle.as_ref().ok_or_else(||invalid("missing Job owner at dispatch"))?
+                    .check_job_send(native, tip, epoch, tx)?;
+                let payer = self.fees.as_ref().and_then(|fees| fees.policy.as_ref())
+                    .ok_or_else(|| invalid("missing Job payer at dispatch"))?;
+                payer.check_job_source_at_send(&self.root, native, config, tip, epoch, tx)?;
+                job_preflight::check_publication(native, view)?;
+            }
+            self.check_funded_send(tx, daa)?;
+            start.check(native, tip, epoch, daa, &tx.payload)
+        };
+        recheck()?;
+        let projection=|publish|->io::Result<()> {
+            for policy in self.funding_scopes().filter_map(|fees|fees.policy.as_ref()).chain(self.edge_payer.iter()) {
+                if let Some(dir)=policy.signing_directory(tx) {
+                    action_journal::forward(&self.root,dir,tx,publish)?;
+                }
+            }
+            Ok(())
+        };
+        projection(false)?;
+        // Opening another payer's journal can span a publication change.
+        start.check(native, tip, epoch, daa, &tx.payload)?;
+        let permit = if let [input] = tx.inputs.as_slice()
             && self.funding_scopes().any(|fees| fees.policy.as_ref().is_some_and(|p| p.relay_input(input.previous_outpoint))) {
-            return action_journal::key_permit(&self.root, tx, now_ms, action_journal::KeySender::Primary, true);
+            action_journal::reserve_key_at(&self.root, tx, now_ms, action_journal::KeySender::Primary, tip)?
+        } else {
+            action_journal::reserve_send_at(&self.root, tx, now_ms, tip, "holder")?
+        };
+        if permit == SendPermit::Ready {
+            // A failed recheck leaves this attempt charged as unknown.
+            projection(true)?;
+            recheck()?;
         }
-        action_journal::reserve_send(&self.root, tx, now_ms)
+        Ok(permit)
     }
 
     /// Select only an artifact the worker authenticated on the current branch.
@@ -1290,13 +1483,12 @@ impl Exchange {
             && self.ballot_visible(native, tip, import)
             && name == format!("{}.packet", ballot.statement.parent_authority)
         {
-            use kaspa_consensus_core::palw_tb1::common_role::handover::authorization::CERTIFICATE_BYTES;
-            let Some(raw) = handover_votes::read_record::<CERTIFICATE_BYTES>(&ballot.directory.join(name))? else { return Ok(None) };
+            let Some(raw) = handover_votes::read_packet(&ballot.directory.join(name))? else { return Ok(None) };
             ballot.statement.verify_packet(&ballot.opening, &epoch.keys, &raw)?;
             if native.palw_tb1_handover_preview(tip, &raw)?.is_none() {
                 return Ok(None);
             }
-            return Ok(Some(raw.to_vec()));
+            return Ok(Some(raw));
         }
         Ok(None)
     }
@@ -1313,6 +1505,12 @@ impl Exchange {
         }
         let tip = native.get_sink();
         let (status, _) = native.pruning_import_status().map_err(io::Error::other)?;
+        handover_votes::current(native, tip, status.epoch)?;
+        // Only the primary ordinary grant is shared by the lanes below.
+        // Each separate authority reloads on entry to its own turn.
+        if let Some(fees) = &mut self.fees {
+            fees.reload_ordinary_if_pending()?;
+        }
         handover_votes::current(native, tip, status.epoch)?;
         let owner_root = self.root.join("resident-duty-owner");
         let owner = match std::fs::symlink_metadata(&owner_root) {
@@ -1358,6 +1556,14 @@ impl Exchange {
         if let Some(fees) = &mut self.fees {
             fees.observe_income(native, config, tip)?;
         }
+        // This is a separate heartbeat mailbox. Never defer its immediate
+        // child behind an ordinary fee transaction, or overwrite it twice
+        // during one pass. The role close still owns the first fee slot.
+        let immediate = self.resident_mining.as_mut().is_some_and(|worker|
+            worker.immediate_source(native, &config.params, tip));
+        if immediate {
+            self.funded_resident_group(native, config, tip, status.epoch, &pool_conflict)?;
+        }
         // A signed close has only one eligible parent. Give its payer a
         // single attempt before the other lanes can return a transaction.
         // A missing or throttled publication must not starve accepted work.
@@ -1402,21 +1608,35 @@ impl Exchange {
         }
         let Some(fees) = self.fees.as_ref() else { return Ok(None) };
         let mut first = fees.progress.as_ref().map_or(turns::Lane::default(), |p| p.position.lane);
+        let mut job_turn = turns::JobTurn::default();
         let result = first.run(|lane| {
             use turns::Lane;
             handover_votes::current(native, tip, status.epoch)?;
             let tx = match lane {
                 Lane::Lease => self.funded_fast_lease(native, config, tip, status.epoch, &spent)?,
+                Lane::Group if immediate => return Ok(None),
                 Lane::Group => {
                     // This worker stages a separate authenticated group. Its
                     // publication path still owns exact ordering and retries.
-                    self.funded_resident_group(native, config, tip, status.epoch, &pool_conflict)?;
-                    return Ok(None);
+                    if let Some(worker) = self.resident_mining.as_mut() {
+                        worker.discard_follow_on_turn();
+                    }
+                    let published = self.funded_resident_group(native, config, tip, status.epoch, &pool_conflict)?;
+                    // Only change the order of one already authorized Job
+                    // probe. Never synthesize a request per locked reward.
+                    let requested = self.resident_mining.as_mut()
+                        .and_then(|w| w.take_follow_on_turn(native, tip, status.epoch));
+                    let eligible = !published && self.new_payload_admission
+                        && requested.and_then(|d| self.fast_cycle.as_ref()?.follow_on_policy(native, tip, status.epoch, d))
+                            .is_some_and(|id| self.fees.as_ref().is_some_and(|f| f.resident_job_policies.contains(&id)));
+                    if !job_turn.take(eligible) { return Ok(None); }
+                    self.funded_fast_job(native, config, tip, status.epoch, &spent, requested)?
                 }
                 Lane::Payment => self.funded_minimal_payment(native, config, tip, status.epoch, &spent)?,
                 Lane::Review => self.funded_minimal_review(native, config, tip, status.epoch, &spent)?,
                 Lane::Cycle => self.funded_fast_cycle(native, config, tip, status.epoch, &spent)?,
-                Lane::Job => self.funded_fast_job(native, config, tip, status.epoch, &spent)?,
+                Lane::Job if !job_turn.take(true) => return Ok(None),
+                Lane::Job => self.funded_fast_job(native, config, tip, status.epoch, &spent, None)?,
                 Lane::Named => return self.funded_fee_rows(native, config, tip, status.epoch, &spent, None),
             };
             let Some(tx) = tx else { return Ok(None) };
@@ -1438,6 +1658,12 @@ impl Exchange {
         let selected = result?;
         if selected.is_some() {
             handover_votes::current(native, tip, status.epoch)?;
+        } else if self.new_payload_admission && !fees.resident_job_policies.is_empty()
+            && let Some(policy) = &mut fees.policy
+            && let Err(error) = policy.prime_idle_income(&fees.journal, native, tip, status.epoch)
+            && error.kind() != io::ErrorKind::WouldBlock
+        {
+            return Err(error);
         }
         Ok(selected)
     }
@@ -1455,6 +1681,10 @@ impl Exchange {
                 additional.restore(&self.root, &config.params)?;
             }
             let Some((worker, fees)) = &mut additional.active else { return Ok(None); };
+            // Keep a damaged successor journal inside the ROLE failure
+            // boundary. The main payer's distinct inputs remain eligible.
+            fees.reload_ordinary_if_pending()?;
+            handover_votes::current(native, tip, import)?;
             fees.observe_income(native, config, tip)?;
             self.funded_role_with(worker, fees, native, config, tip, import, spent)
         })();
@@ -1627,7 +1857,7 @@ impl Exchange {
                 if spent(point) || self.fast_cycle.as_ref().is_some_and(|worker| worker.protects_job_source(point)) {
                     continue;
                 }
-                let Some(entry) = native.get_virtual_utxo_entry(point) else { continue };
+                let Some(entry) = job_preflight::selected_coin(native,point)? else { continue };
                 Some((point, entry))
             } else {
                 None
@@ -1770,7 +2000,7 @@ impl Exchange {
                     }
                     let Some(seat) = self.common_journals.mining_seat(source) else { continue };
                     let close = match stage {
-                        Publication::Freeze => self.scheduled_mining_close(native, assignment, purpose)?,
+                        Publication::Freeze => self.scheduled_mining_close(native, tip, assignment, purpose)?,
                         _ => self.publication_close(native, tip, source, purpose)?.map(|gate| gate.block),
                     };
                     let Some(close) = close else { continue };
@@ -1911,7 +2141,7 @@ impl Exchange {
                 clock.check(native)?;
                 handover_votes::current(native, tip, import)?;
                 if native.is_consensus_in_transitional_ibd_state() || spent(point)
-                    || native.get_virtual_utxo_entry(point).as_ref() != Some(&entry)
+                    || job_preflight::selected_coin(native,point)?.as_ref() != Some(&entry)
                     || native.palw_bond_payout_payload_v2(PalwBondKeyV2(point)).is_some()
                     || !native.palw_locked_bond_outpoints_checked_v3().map_err(io::Error::other)?.contains(&point)
                     || !native.palw_tb1_check_duty_key_packet(tip, assignment, seat, &tx.payload)?
@@ -1969,6 +2199,9 @@ impl Exchange {
             // to GC2's explicitly reserved sponsor input.
             let current = || -> io::Result<()> {
                 handover_votes::current(native, tip, import)?;
+                if let Some(policy) = fee_policy.as_deref() {
+                    policy.verify_held(action)?;
+                }
                 if edge_key.is_some() {
                     check_edge(prepared.unsigned_transaction(), false)?;
                 } else if ordinary || is_original_named_fee {
@@ -2031,20 +2264,25 @@ impl Exchange {
 pub(in crate::palw_tb1_holder) struct CandidateGuard(Option<u64>);
 
 impl CandidateGuard {
-    fn uses_intake_clock(config: &Config) -> bool {
-        config.params.is_paid_devnet() || config.params.palw_resident_service_v3.is_some()
-    }
-
     /// Bind independent intake to the prepared candidate through signing and submission.
     /// The lease tag is shared with v1. Its Borsh body starts with version.
     fn for_resident(packet: &[u8], generation: Option<u64>, config: &Config) -> io::Result<Self> {
         use kaspa_consensus_core::palw_fast_final600::{cycle, offer};
-        let candidate_clock = Self::uses_intake_clock(config);
-        let independent = packet.strip_prefix(cycle::LEASE_TAG)
-            .is_some_and(|body| body.starts_with(&cycle::CycleLeaseV1::INDEPENDENT.to_le_bytes())
+        let candidate_clock = super::fast_cycle::uses_intake_clock(&config.params);
+        let clock_bound_lease = packet.strip_prefix(cycle::LEASE_TAG).is_some_and(|body| {
+            if body.starts_with(&1u16.to_le_bytes()) {
+                return super::fast_cycle::has_resident_cut(&config.params);
+            }
+            candidate_clock && (body.starts_with(&cycle::CycleLeaseV1::INDEPENDENT.to_le_bytes())
                 || body.starts_with(&cycle::CycleLeaseV1::RESIDENT.to_le_bytes())
-                || body.starts_with(&cycle::CycleLeaseV1::CERTIFIED_SUCCESSOR.to_le_bytes()));
-        if candidate_clock && (independent || packet.starts_with(offer::REVIEW_TAG)) {
+                || body.starts_with(&cycle::CycleLeaseV1::CERTIFIED_SUCCESSOR.to_le_bytes()))
+        });
+        // A shared capacity or KEY reservation forces offer_scores to
+        // read the child even for a legacy offer. Keep that generation
+        // until submission so a reorg cannot release an obsolete hold.
+        let protected_offer = config.params.palw_tb1_generation.is_some_and(|r| r.protected_key_intake || r.shared_job_capacity)
+            && (packet.starts_with(offer::TAG) || packet.starts_with(offer::REVIEW_TAG));
+        if protected_offer || clock_bound_lease || (candidate_clock && packet.starts_with(offer::REVIEW_TAG)) {
             return generation.map(|n| Self(Some(n))).ok_or_else(|| io::ErrorKind::WouldBlock.into());
         }
         Self::for_packet(packet, generation)
@@ -2115,6 +2353,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn interrupted_minimal_payment_yields_to_an_independent_job_on_next_poll() {
+        use turns::Lane;
+        let mut next = Lane::Payment;
+        let mut visit = |lane| match lane {
+            Lane::Payment => Err(io::Error::new(io::ErrorKind::InvalidData, "pending payment image")),
+            Lane::Job => Ok(Some(lane)),
+            _ => Ok(None),
+        };
+        assert_eq!(next.run(&mut visit).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(next, Lane::Review);
+        assert_eq!(next.run(&mut visit).unwrap(), Some(Lane::Job));
+    }
+
+    #[test]
     fn resident_final_checks_three_signed_carriers_on_each_mass_axis() {
         use kaspa_pq_validator_core::palw_carrier::CarrierFeeQuote;
         let quotes = vec![CarrierFeeQuote {
@@ -2145,6 +2397,7 @@ mod tests {
         }).collect();
         for (i, tx) in group.iter().enumerate() {
             assert_eq!(saved_final_spend(1, Some(&group), i, source(i as u32)), Some(tx));
+            assert_eq!(saved_final_spend(5, Some(&group), i, source(i as u32)), Some(tx));
         }
         for kind in [0, 2, 3, 4] {
             assert!(saved_final_spend(kind, Some(&group), 0, source(0)).is_none());
@@ -2189,15 +2442,13 @@ mod tests {
         params.palw_resident_service_v3 = Some(100);
         let resident = Config::new(params);
         let lease = |version: u16| [cycle::LEASE_TAG.as_slice(), &version.to_le_bytes()].concat();
-        for packet in [lease(cycle::CycleLeaseV1::INDEPENDENT), lease(cycle::CycleLeaseV1::RESIDENT), lease(cycle::CycleLeaseV1::CERTIFIED_SUCCESSOR), offer::REVIEW_TAG.to_vec()] {
+        for packet in [lease(1), lease(cycle::CycleLeaseV1::INDEPENDENT), lease(cycle::CycleLeaseV1::RESIDENT), lease(cycle::CycleLeaseV1::CERTIFIED_SUCCESSOR), offer::REVIEW_TAG.to_vec()] {
             assert!(CandidateGuard::for_resident(&packet, None, &legacy).unwrap().check(&Moved).is_ok());
             assert!(CandidateGuard::for_resident(&packet, None, &resident).is_err());
             assert!(CandidateGuard::for_resident(&packet, Some(7), &resident).unwrap().check(&Moved).is_err());
             CandidateGuard::for_resident(&packet, Some(8), &resident).unwrap().check(&Moved).unwrap();
         }
-        for packet in [lease(1), offer::TAG.to_vec()] {
-            CandidateGuard::for_resident(&packet, None, &resident).unwrap().check(&Moved).unwrap();
-        }
+        CandidateGuard::for_resident(offer::TAG, None, &resident).unwrap().check(&Moved).unwrap();
     }
 
     #[test]

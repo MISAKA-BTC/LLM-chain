@@ -5,7 +5,6 @@
 use super::*;
 use crate::{node::Ctx, paid_submission, wallet};
 use kaspa_consensus_core::{
-    palw_native_carriage_v22::NativeCarriageMassParamsV22,
     palw_state_v2::{PalwChainStateV2, exec_carrier::tx_budget::{ReservablePermits, permit_budget_id}},
     palw_unified_carrier_and_eligibility_v1::{
         UAI1_CARRIER_SLOT_MS_V1,
@@ -343,9 +342,7 @@ fn prepare(
         }
         return Ok(Prepared { awaiting_schedule: targets.len(), ..Default::default() });
     }
-    let plans = SchedulePlan::read_retained(
-        state, policy, NativeCarriageMassParamsV22::from_consensus_params(&node.params),
-    ).map_err(error)?;
+    let plans = SchedulePlan::read_retained(state, policy, &node.params).map_err(error)?;
     let plans: BTreeMap<Round, _> = plans.into_iter().map(|plan| {
         let r = plan.round();
         ((r.generation, r.round), plan)

@@ -21,7 +21,7 @@ use super::process_queue::ProcessQueue;
 /// armed fence) a coinbase is the miner's bytes and is never read: the X8R review found the unconditional read let any miner end its
 /// tag in a trailer naming hashes nobody has, which held its block in this pool forever on an upgraded node while an older node
 /// released it — a relay split with the fence off.
-fn block_deps(block: &Block, exec_v2: Option<ForkActivation>) -> Vec<BlockHash> {
+pub(crate) fn block_deps(block: &Block, exec_v2: Option<ForkActivation>) -> Vec<BlockHash> {
     let heads = if exec_v2.is_some_and(|fence| fence.is_active(block.header.daa_score)) {
         kaspa_consensus_core::palw_exec_v2_anchor::palw_exec_v2_anchor_heads_of_block(block)
     } else {
@@ -502,6 +502,29 @@ mod tests {
         let mut block = Block::from_precomputed_hash(hash.into(), vec![parent.into()]);
         block.transactions = Arc::new(vec![coinbase]).into();
         block
+    }
+
+    #[tokio::test]
+    async fn exec_batch_inventory_orders_coinbase_heads_only_after_the_fence() {
+        use crate::palw_round_relay::unblocked_inventory;
+        use kaspa_consensus_core::pow_layer0::POW_ALGO_ID_PALW_ROUND_V1;
+
+        let anchoring = anchoring_block(30, 1, &[20]);
+        let mut head = Block::from_precomputed_hash(20.into(), vec![1.into()]);
+        Arc::make_mut(&mut head.header).pow_algo_id = POW_ALGO_ID_PALW_ROUND_V1;
+        for fence in [None, Some(ForkActivation::new(1_000)), ARMED] {
+            let mut seen = vec![];
+            let inventory = unblocked_inventory(vec![&anchoring, &head], fence, |block| {
+                seen.push(block.hash());
+                std::future::ready(true)
+            })
+            .await;
+            assert_eq!(seen, vec![head.hash()]);
+            let expected = if fence == ARMED { vec![head.hash(), anchoring.hash()] } else { vec![anchoring.hash(), head.hash()] };
+            assert_eq!(inventory, expected);
+        }
+        let inventory = unblocked_inventory(vec![&anchoring, &head], ARMED, |_| std::future::ready(false)).await;
+        assert_eq!(inventory, vec![anchoring.hash()], "the head is still fetchable as a dependency");
     }
 
     /// **An anchoring block waits for the lane heads it names** (RFC-0008 v2) exactly as it waits for a parent. The heads are no parent of

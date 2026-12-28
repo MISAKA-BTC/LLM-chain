@@ -26,12 +26,19 @@ const MDC_DOMAIN: &[u8] = b"MISAKA/mainnet/TB1-GC2/public-activation/v4";
 const MAINNET_MAGIC: &[u8; 8] = b"MSKMNG03";
 const MAINNET_DOMAIN: &[u8] = b"MISAKA/mainnet/TB1-GC2/public-activation/v3";
 
+/// Select only the domain for this descriptor version. The caller still
+/// authenticates the full release (including the header and predecessor).
+pub fn genesis_contract_network(genesis: Hash64) -> NetworkId {
+    use crate::config::params::t13;
+    if t13::owns_genesis(genesis) { t13::NETWORK } else { NetworkId::new(NetworkType::Mainnet) }
+}
+
 /// The full network and authenticated Genesis are checked again against Params.
 /// No suffix, rehearsal Genesis or legacy T12 identifier selects this contract.
 pub(crate) fn mainnet_scope(network: Hash64, genesis: Hash64) -> bool {
     genesis != Hash64::default() && genesis != PALW_T12_GENESIS.hash
         && network == crate::palw_attempt_v2::palw_network_domain_v2_for(
-            NetworkId::new(NetworkType::Mainnet).to_string().as_bytes(), Some(genesis))
+            genesis_contract_network(genesis).to_string().as_bytes(), Some(genesis))
 }
 
 const MAGIC_V2: &[u8; 8] = b"MSKT12G2";
@@ -301,7 +308,7 @@ impl PublicActivationV1 {
     /// by silently clearing unrelated future schedules or trying fallback IDs.
     pub fn validate_against_base(&self, base: &Params) -> Result<(), ProfileError> {
         self.validate()?;
-        let network = if self.is_mainnet() { NetworkId::new(NetworkType::Mainnet) } else { NetworkId::with_suffix(NetworkType::Testnet, 12) };
+        let network = if self.is_mainnet() { genesis_contract_network(self.manifest.genesis) } else { NetworkId::with_suffix(NetworkType::Testnet, 12) };
         if base.net != network
             || (self.is_mainnet() && (base.palw_public_court.is_none()
                 || base.mainnet_tb1_generation_profile_at(self.manifest.bootstrap.daa_score).is_none()))
@@ -455,7 +462,13 @@ impl PublicActivationV1 {
             return Err(invalid("wrong framing or excessive activation bytes"));
         }
         let value: Self = borsh::from_slice(&bytes[MAGIC.len()..])?;
-        value.validate().map_err(invalid)?;
+        value.validate().map_err(|why| match (value.version, why) {
+            (MAINNET_MDC_VERSION, ProfileError::Bootstrap) => io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Mainnet P2 v4 bootstrap mismatch. Check the approved MDC-24 issuance and debt history, network, selected parent, state root and activation DAA before enabling the market and Court split",
+            ),
+            _ => invalid(why),
+        })?;
         if !bytes.starts_with(value.magic()) { return Err(invalid("framing and body version differ")); }
         Ok(value)
     }
@@ -564,7 +577,7 @@ impl<'de> serde::Deserialize<'de> for PublicActivationV1 {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let value = <String as serde::Deserialize>::deserialize(deserializer)?;
         if value.len() > 2 * MAX_BYTES || value.len() % 2 != 0 {
-            return Err(serde::de::Error::custom("public T12 activation hex exceeds its bound"));
+            return Err(serde::de::Error::custom("public GC2 activation hex exceeds its bound or has odd length"));
         }
         let mut bytes = vec![0; value.len() / 2];
         faster_hex::hex_decode(value.as_bytes(), &mut bytes).map_err(serde::de::Error::custom)?;
@@ -649,6 +662,18 @@ pub(crate) fn fixture_v2() -> (Params, PublicActivationV1) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn v4_opening_needs_approved_mdc_history_before_market_or_split() {
+        let (_, mut public, _) = super::super::mainnet_contract_tests::chain();
+        public.version = MAINNET_MDC_VERSION;
+        public.rules.version = MAINNET_MDC_VERSION;
+        let mut bytes = MDC_MAGIC.to_vec();
+        bytes.extend(borsh::to_vec(&public).unwrap());
+        let error = PublicActivationV1::from_bytes(&bytes).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("MDC-24"));
+    }
 
     #[test]
     fn public_descriptor_is_explicit_bounded_and_cannot_cross_networks() {

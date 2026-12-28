@@ -50,7 +50,7 @@ impl<'a, F: FnMut(BlockHash) -> std::io::Result<BlockTransactionsV3>> Accepted<'
         match self.bodies.entry(group) {
             Entry::Occupied(entry) => Ok(entry.get().clone()),
             Entry::Vacant(entry) => {
-                let body = (self.read)(block).map_err(|_| UtxoInquirerError::MissingBlockFromBlockTxStore(block))?;
+                let body = (self.read)(block).map_err(history_error)?;
                 for row in &data.accepted_transactions {
                     let index = row.index_within_block as usize;
                     let tx = body.get(index).ok_or(UtxoInquirerError::MissingTransactionIndexOfBlock(index, block))?;
@@ -67,7 +67,7 @@ impl<'a, F: FnMut(BlockHash) -> std::io::Result<BlockTransactionsV3>> Accepted<'
         &mut self,
         tx: &Transaction,
         group: usize,
-        mut unaccepted: impl FnMut(&TransactionOutpoint) -> Option<UtxoEntry>,
+        mut unaccepted: impl FnMut(&TransactionOutpoint) -> UtxoInquirerResult<Option<UtxoEntry>>,
     ) -> UtxoInquirerResult<Vec<UtxoEntry>> {
         let mut entries = Vec::with_capacity(tx.inputs.len());
         for input in &tx.inputs {
@@ -86,7 +86,7 @@ impl<'a, F: FnMut(BlockHash) -> std::io::Result<BlockTransactionsV3>> Accepted<'
                 let output = parent.outputs.get(outpoint.index as usize).ok_or(missing)?;
                 UtxoEntry::new(output.value, output.script_public_key.clone(), self.daa, parent.is_coinbase())
             } else {
-                unaccepted(outpoint).ok_or(missing)?
+                unaccepted(outpoint)?.ok_or(missing)?
             };
             entries.push(entry);
         }
@@ -129,7 +129,7 @@ impl<'a, F: FnMut(BlockHash) -> std::io::Result<BlockTransactionsV3>> Accepted<'
                 let body = self.body(group)?;
                 let index = row.index_within_block as usize;
                 let tx = body.get(index).ok_or(UtxoInquirerError::MissingTransactionIndexOfBlock(index, data.block_hash))?;
-                let entries = self.entries(tx, group, |_| None)?;
+                let entries = self.entries(tx, group, |_| Ok(None))?;
                 result.push(SignableTransaction::with_entries(tx.clone(), entries));
             }
         }
@@ -152,7 +152,7 @@ impl<'a, F: FnMut(BlockHash) -> std::io::Result<BlockTransactionsV3>> Accepted<'
         &mut self,
         group: usize,
         txs: Vec<Transaction>,
-        mut unspent: impl FnMut(&TransactionOutpoint) -> Option<UtxoEntry>,
+        mut unspent: impl FnMut(&TransactionOutpoint) -> UtxoInquirerResult<Option<UtxoEntry>>,
     ) -> UtxoInquirerResult<Vec<SignableTransaction>> {
         let block = self.groups.get(group).ok_or(UtxoInquirerError::TransactionNotFound)?.block_hash;
         let body = self.body(group)?;
@@ -169,7 +169,7 @@ impl<'a, F: FnMut(BlockHash) -> std::io::Result<BlockTransactionsV3>> Accepted<'
                 return Err(UtxoInquirerError::InvalidAcceptanceData(block));
             }
             let accepted = self.positions.get(&tx.id()).is_some_and(|p| p.group == group && p.index == index);
-            let entries = self.entries(&tx, group, |point| if accepted { None } else { unspent(point) })?;
+            let entries = self.entries(&tx, group, |point| if accepted { Ok(None) } else { unspent(point) })?;
             result.push(SignableTransaction::with_entries(tx, entries));
         }
         Ok(result)

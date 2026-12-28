@@ -1,15 +1,12 @@
 //! Current-prefix money derivation and the same native checkpoint's settlement
 //! writer. A persisted pass, caller boolean or arbitrary provider trait cannot
-//! create the authenticated P/service/liability replay session missing below.
+//! create the authenticated P/service/liability replay session.
 use super::*;
 use crate::tx::Transaction;
 use crate::{
-    palw_positive_assignment_funds_v2::{
-        AssignmentAuthorizedDueV2, AssignmentFundsErrorV2, AssignmentSpendAuthorizationV2, AssignmentSpendPlanV2,
-        native_assignment_outpoint_v2, qualify_assignment_spend_v2,
-    },
+    palw_positive_assignment_funds_v2::{AssignmentAuthorizedDueV2, AssignmentSpendPlanV2, native_assignment_outpoint_v2},
     palw_positive_court_v2::coordinator::assignment_body::{
-        AssignmentBodyLimitsV2, PositiveAssignmentNativeBodyV2, PositiveAssignmentNativeOperationV2, decode_assignment_body_v2,
+        PositiveAssignmentNativeBodyV2, PositiveAssignmentNativeOperationV2, decode_assignment_body_v2,
     },
     palw_positive_rows_v2::PositiveRowsV2,
     palw_settlement_once_v1::{
@@ -21,86 +18,69 @@ use misaka_palw_positive_contract::{
     assignment::{
         AssignmentId,
         journal::{AssignmentJournalEventKindV2, assignment_frame_v2},
-        rows::{
-            AssignmentFundingRow, AssignmentSettlementFundingV2, AssignmentSettlementLegV2, AssignmentSettlementRow,
-            AssignmentStatusV2,
-        },
+        rows::{AssignmentFundingRow, AssignmentSettlementFundingV2, AssignmentSettlementLegV2, AssignmentSettlementRow},
     },
-    identity::Digest,
+    identity::{Digest, PrincipalId},
     native::{KERNEL_AUX_TABLE, NativeRowKey},
-    rows::{AcceptedMaterial, NativeRowBody, NativeRowValue},
+    rows::{AcceptedMaterial, NativeOutpoint, NativeRowBody, NativeRowValue},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AssignmentMoneyOwnerErrorV2 {
-    Payload,
     CurrentFunding,
-    MissingAssignment,
-    WrongCase,
-    /// Exact native source history, P draw/decision, earned receipts, remaining
-    /// duties and liability have not been replayed by their authenticated owner.
-    AuthenticatedNativeMoneySessionUnavailable,
-    Funds(AssignmentFundsErrorV2),
 }
 fn refused(why: impl std::fmt::Debug) -> PalwStateV2Error {
     PalwStateV2Error::KernelRouteRefused(format!("Assignment money: {why:?}"))
 }
 
-/// The shared mempool/template/block entrypoint reads a real current-prefix
-/// snapshot and exact candidate. It creates no accepted origin and grants no
-/// positive authority from stored status/floor rows. The complete native replay
-/// session is intentionally unavailable until its actual owner is connected.
+/// Recheck a first return against the exact selected-parent history.
+/// Consumed A and distinct C accounts have Case-specific replay owners.
 pub fn qualify_rooted_assignment_candidate_v2(
     state: &PalwChainStateV2,
     transaction: &Transaction,
     input_amounts: &[u64],
     now: u64,
-    limits: AssignmentBodyLimitsV2,
-) -> Result<AssignmentSpendPlanV2, AssignmentMoneyOwnerErrorV2> {
-    let authorization = derive_rooted_assignment_authorization_v2(state, transaction, input_amounts, now, limits)?;
-    qualify_assignment_spend_v2(&authorization.before, &authorization, transaction, input_amounts, now)
-        .map_err(AssignmentMoneyOwnerErrorV2::Funds)
+    rules: &NativeAssignmentRulesV2,
+) -> Result<AssignmentSpendPlanV2, PalwStateV2Error> {
+    rules.qualify_unconsumed_return_v2(state, transaction, input_amounts, now)
 }
 
-fn derive_rooted_assignment_authorization_v2(
-    state: &PalwChainStateV2,
-    transaction: &Transaction,
-    input_amounts: &[u64],
+/// Mirror the exclusive retention bound of AssignmentJournalFrameRow::append_to
+/// in both UTXO preview and the writer. A relay with no receipt cannot assert
+/// that service, capital or an unpaid obligation has ended.
+pub(super) fn check_partial_receipt_v2(
+    supplied: &[AcceptedMaterial],
+    accepted: AcceptedMaterial,
     now: u64,
-    limits: AssignmentBodyLimitsV2,
-) -> Result<AssignmentSpendAuthorizationV2, AssignmentMoneyOwnerErrorV2> {
-    if transaction.subnetwork_id != crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
-        || !transaction.id_is_current()
-        || !crate::palw_lifecycle_objects_v2::palw_positive_lifecycle_payload_v2(&transaction.payload)
-        || transaction.payload.get(..2) != Some(&[1, 0])
-    {
-        return Err(AssignmentMoneyOwnerErrorV2::Payload);
+    retention_until: u64,
+) -> Result<(), PalwStateV2Error> {
+    if supplied != [accepted] || now < accepted.origin.accepted_daa || now >= retention_until || retention_until == u64::MAX {
+        return Err(refused("partial op12 requires the exact accepted receipt in its original journal window"));
     }
-    let decoded = decode_assignment_body_v2(&transaction.payload[3..], limits).map_err(|_| AssignmentMoneyOwnerErrorV2::Payload)?;
-    let PositiveAssignmentNativeOperationV2::SettleAssignment { assignment, case, .. } = decoded.operation else {
-        return Err(AssignmentMoneyOwnerErrorV2::Payload);
-    };
-    let rooted = PositiveRowsV2::new(state).assignment(assignment).map_err(|_| AssignmentMoneyOwnerErrorV2::MissingAssignment)?;
-    if case.is_some_and(|case| !matches!(rooted.assignment.status, AssignmentStatusV2::Consumed {case:current,..} if current==case)) {
-        return Err(AssignmentMoneyOwnerErrorV2::WrongCase);
-    }
-    let current = rooted.funding.current_outpoint.ok_or(AssignmentMoneyOwnerErrorV2::CurrentFunding)?;
-    if transaction.inputs.first().is_none_or(|i| i.previous_outpoint != native_assignment_outpoint_v2(current))
-        || transaction.inputs.len() != input_amounts.len()
-        || input_amounts.first().copied() != Some(rooted.funding.remaining().map_err(|_| AssignmentMoneyOwnerErrorV2::CurrentFunding)?)
-        || now < rooted.funding.funding_origin.accepted_daa
-    {
-        return Err(AssignmentMoneyOwnerErrorV2::CurrentFunding);
-    }
-    // Required future connection: resolve the ORIGINAL accepted policy/material
-    // and native P/source/liability sessions at this exact prefix. Readiness
-    // does not follow from PositivePassed, saved floors, zero pending counters,
-    // arbitrary AcceptedMaterial refs or a user-implemented trait.
-    Err(AssignmentMoneyOwnerErrorV2::AuthenticatedNativeMoneySessionUnavailable)
+    Ok(())
 }
 
 fn source_leg(row: &AssignmentFundingRow, leg: u8) -> Result<misaka_palw_positive_contract::rows::BalanceLeg, PalwStateV2Error> {
     [row.worker, row.fee, row.capital, row.surplus].get(leg as usize).copied().ok_or_else(|| refused("unknown source leg"))
+}
+
+impl PalwSettlementObligationV1 {
+    /// The cursor is denominated in returned sompi for one original
+    /// funding leg, independent of the account's current UTXO or row key.
+    pub(crate) fn assignment_return_v2(
+        assignment: AssignmentId,
+        original: NativeOutpoint,
+        source: u8,
+        party: PrincipalId,
+        returned: u64,
+    ) -> Self {
+        let leg = if source == 2 { PalwSettlementLegV1::AssignmentCapitalReturn } else { PalwSettlementLegV1::AssignmentRefund };
+        let subject = palw_settlement_subject_v1(
+            b"assignment-return/v2",
+            &[&assignment.0.0, &original.transaction.0, &original.index.to_le_bytes(), &[source]],
+        );
+        Self::with_party(leg, subject, party.0.0, returned)
+    }
 }
 
 /// Service/worker/burn identity is independent of which funding account pays
@@ -125,18 +105,17 @@ fn obligation(row: &AssignmentFundingRow, due: &AssignmentAuthorizedDueV2) -> Re
             0,
         ),
         L::CapitalReturn | L::Refund => {
-            let index = row.original_outpoint.index.to_le_bytes();
-            let source = [due.source_leg];
-            let subject = palw_settlement_subject_v1(
-                b"assignment-return/v2",
-                &[&row.assignment.0.0, &row.original_outpoint.transaction.0, &index, &source],
-            );
-            let leg = if due.kind == L::CapitalReturn {
-                PalwSettlementLegV1::AssignmentCapitalReturn
-            } else {
-                PalwSettlementLegV1::AssignmentRefund
-            };
-            (leg, subject, source_leg(row, due.source_leg)?.refunded)
+            let returned = source_leg(row, due.source_leg)?.refunded;
+            if (due.kind == L::CapitalReturn) != (due.source_leg == 2) {
+                return Err(refused("return does not match its original funding leg"));
+            }
+            return Ok(PalwSettlementObligationV1::assignment_return_v2(
+                row.assignment,
+                row.original_outpoint,
+                due.source_leg,
+                due.party,
+                returned,
+            ));
         }
     };
     Ok(PalwSettlementObligationV1::with_party(leg, subject, due.party.0.0, ordinal))
@@ -187,7 +166,10 @@ impl TransitionBuilder<'_> {
             PositiveAssignmentNativeOperationV2::SettleAssignment { assignment, case: Some(case), receipts } => {
                 self.qualify_replayed_worker_payment_v2(ctx, action, *assignment, *case, receipts, &amounts)?
             }
-            _ => qualify_rooted_assignment_candidate_v2(&self.state, tx, &amounts, ctx.daa_score, limits).map_err(refused)?,
+            PositiveAssignmentNativeOperationV2::SettleAssignment { case: None, .. } => {
+                qualify_rooted_assignment_candidate_v2(&self.state, tx, &amounts, ctx.daa_score, action.rules())?
+            }
+            _ => return Err(refused("expected Assignment settlement")),
         };
         self.commit_authorized_assignment_spend_v2(ctx, action, &plan)
     }
@@ -271,6 +253,7 @@ impl TransitionBuilder<'_> {
         if let Some(point) = new.current_outpoint {
             self.require_assignment_output_unlocked_v2(point)?;
         }
+        let successor = self.bind_poster_successor_v2(ctx, action, &rooted.assignment, plan)?;
         let checkpoint = self.try_checkpoint()?;
         let result = (|| {
             for due in &plan.authorization.dues {
@@ -309,6 +292,9 @@ impl TransitionBuilder<'_> {
                     return Err(refused("settlement key already exists"));
                 }
                 self.write_assignment_aux_v2(NativeRowBody::AssignmentSettlement(row))?;
+            }
+            if let Some((custody, _lease)) = successor {
+                self.write_assignment_aux_v2(NativeRowBody::FundingRelayCustody(custody))?;
             }
             self.write_assignment_aux_v2(NativeRowBody::AssignmentFunding(new))?;
             let mut assignment = rooted.assignment;
@@ -383,15 +369,15 @@ pub fn validate_assignment_once_reference_v2(
             if row.party != payer || row.recipient != refund {
                 return Err(AssignmentMoneyOwnerErrorV2::CurrentFunding);
             }
-            let index = original.index.to_le_bytes();
             (0u8..4).any(|source| {
-                let allowed = if row.leg == AssignmentSettlementLegV2::CapitalReturn { source == 2 } else { source != 2 };
-                allowed
-                    && marker.obligation.subject
-                        == palw_settlement_subject_v1(
-                            b"assignment-return/v2",
-                            &[&row.assignment.0.0, &original.transaction.0, &index, &[source]],
-                        )
+                marker.obligation
+                    == PalwSettlementObligationV1::assignment_return_v2(
+                        row.assignment,
+                        original,
+                        source,
+                        row.party,
+                        marker.obligation.ordinal,
+                    )
                     && marker.obligation.ordinal.checked_add(row.amount).is_some_and(|n| n <= legs[source as usize].refunded)
             })
         }
@@ -411,4 +397,39 @@ pub fn validate_assignment_once_reference_v2(
         return Err(AssignmentMoneyOwnerErrorV2::CurrentFunding);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use misaka_palw_positive_contract::rows::{AcceptedOrigin, NativeHash64};
+
+    #[test]
+    fn partial_op12_does_not_turn_empty_receipts_or_expiry_into_liability_release() {
+        let receipt = AcceptedMaterial {
+            digest: Digest([7; 64]),
+            origin: AcceptedOrigin {
+                accepting_block: NativeHash64([1; 64]),
+                carrier_block: NativeHash64([2; 64]),
+                carrier_transaction: NativeHash64([3; 64]),
+                accepted_tx_ordinal: 2,
+                event_ordinal: 0,
+                accepted_daa: 11,
+                accepted_blue_score: 10,
+            },
+        };
+        let mut other = receipt;
+        other.origin.accepting_block = NativeHash64([4; 64]);
+        let check = |receipts: &[AcceptedMaterial], now| check_partial_receipt_v2(receipts, receipt, now, 20);
+        for now in [11, 19] {
+            check(&[receipt], now).unwrap();
+            assert!(check(&[], now).is_err());
+            assert!(check(&[other], now).is_err());
+            assert!(check(&[receipt, receipt], now).is_err());
+        }
+        for now in [10, 20, u64::MAX] {
+            assert!(check(&[receipt], now).is_err());
+            assert!(check(&[], now).is_err());
+        }
+    }
 }

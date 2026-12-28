@@ -31,8 +31,8 @@ fn retained_capture_v1(
     ledger: &Arc<crate::palw_memory_ledger::PalwMemoryLedgerV1>,
 ) -> Result<RetainedCaptureV1, String> {
     use kaspa_consensus_core::palw_backend::PalwOriginalCaptureReaderV1;
-    use misaka_palw_base0::flat_public_source::{Base0OriginalCaptureFileV1, Base0OriginalCaptureRangeV1};
-    let file = Arc::new(Base0OriginalCaptureFileV1::open_v1(path)?);
+    use misaka_palw_base0::flat_public_source::Base0OriginalCaptureRangeV1;
+    let file = Arc::new(crate::palw_retention::RetainedReader::open_v1(path)?);
     let magic = file.read_v1(0, file.len_v1().min(8) as u32)?;
     let source: Arc<dyn PalwOriginalCaptureReaderV1> = if magic.starts_with(b"FPC1") {
         Arc::new(Base0OriginalCaptureRangeV1::fp_capture_v1(file, job)?)

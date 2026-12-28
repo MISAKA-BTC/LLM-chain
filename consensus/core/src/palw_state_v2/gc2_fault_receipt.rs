@@ -65,10 +65,7 @@ impl Gc2FaultReceipt {
 fn key(profile: Hash64) -> Vec<u8> { [PREFIX, profile.as_byte_slice()].concat() }
 fn refutation_key(claim: Hash64) -> Vec<u8> { [b"F".as_slice(), claim.as_byte_slice()].concat() }
 fn read_refutation(route: &PalwKernelRouteStateV1, claim: Hash64) -> io::Result<Option<Qf1RefutationReceipt>> {
-    route.aux.get(&(TABLE, refutation_key(claim))).map(|raw| {
-        if raw.len() > 389 { return Err(invalid()); }
-        borsh::from_slice(raw)
-    }).transpose()
+    super::qf1_terminal_court::checked_first_refutation(route, claim).map_err(|_| invalid())
 }
 fn state_refutation(state: &PalwChainStateV2, claim: Hash64) -> io::Result<Option<Qf1RefutationReceipt>> {
     state.kernel_route.as_ref().map_or(Ok(None), |route| read_refutation(route, claim))
@@ -129,24 +126,27 @@ pub(super) struct PreparedGc2Fault {
     binding: ParentBinding,
     point: PalwBlockContextV2,
     expected_case: Hash64,
+    expected_marker: Option<[u8; 64]>,
 }
 pub(super) fn prepare(
     parent: &PalwChainStateV2, point: PalwBlockContextV2, update: &Qf1TerminalUpdate,
 ) -> Result<Option<PreparedGc2Fault>, PalwStateV2Error> {
-    let (claim, expected_case) = match update {
-        Qf1TerminalUpdate::OpenCertified { ruling, .. } if ruling.refutes_original() => (ruling.original, ruling.case),
-        Qf1TerminalUpdate::SplitFiling(part) => (part.manifest.claim, point.block),
+    let (claim, expected_case, expected_marker) = match update {
+        Qf1TerminalUpdate::OpenCertified { ruling, .. } if ruling.refutes_original() => (ruling.original, ruling.case, Some(ruling.verdict)),
+        // The final split part derives its marker during Court verification.
+        Qf1TerminalUpdate::SplitFiling(part) => (part.manifest.claim, point.block, None),
         Qf1TerminalUpdate::Verdict { block, marker } if *block == point.block => {
             let ruling: Option<Qf1TerminalRuling> = parent.kernel_route.as_ref().and_then(|route|
                 route.aux_row(TABLE, &[b"V".as_slice(), marker.as_slice()].concat()));
             let Some(ruling) = ruling.filter(|r| r.refutes_original()) else { return Ok(None) };
-            (ruling.original, ruling.case)
+            if ruling.verdict != *marker { return Err(bad()); }
+            (ruling.original, ruling.case, Some(*marker))
         }
         _ => return Ok(None),
     };
     let Some(binding) = parent_binding(parent, claim)? else { return Ok(None) };
     if state_refutation(parent, claim).map_err(|_| bad())?.is_some() { return Ok(None); }
-    Ok(Some(PreparedGc2Fault { binding, point, expected_case }))
+    Ok(Some(PreparedGc2Fault { binding, point, expected_case, expected_marker }))
 }
 
 fn receipt(binding: &ParentBinding, point: PalwBlockContextV2, refutation: Qf1RefutationReceipt)
@@ -172,6 +172,7 @@ pub(super) fn commit(
     let original = binding.certificate.original;
     let Some(first) = state_refutation(&builder.state, original).map_err(|_| bad())? else { return Ok(()) };
     if first.case != prepared.expected_case || first.decision != point.block
+        || prepared.expected_marker.is_some_and(|expected| first.verdict_marker != expected)
         || builder.state.gc2_original_source(original).map_err(|_| bad())? != Some(binding.source)
         || builder.state.gc2_selected_certification_receipt(binding.source.subject.work_key).map_err(|_| bad())? != Some(binding.certificate)
     { return Err(bad()); }
@@ -235,23 +236,50 @@ fn check_parent(parent: &PalwChainStateV2, delta: &PalwStateDeltaV2, row: Option
     if row.is_some() != matched { return Err(bad()); }
     Ok(())
 }
-fn check_applied(state: &PalwChainStateV2, row: Option<Gc2FaultReceipt>) -> Result<(), PalwStateV2Error> {
+// The stop is per profile, but the computational refutation and P2
+// position recoveries belong to each individual certified Original.
+fn check_recovery(route: &PalwKernelRouteStateV1, source: &OriginalSource, cert: &SelectedCertificationReceipt) -> io::Result<()> {
+    if !crate::palw_gc2::registration::funds_court_fault(source.version) { return Ok(()); }
+    let claim = source.subject.original_id;
+    if cert.original != claim || read_refutation(route, claim)?.is_none() { return Err(invalid()); }
+    read(route, source.work.protocol_profile)?.ok_or_else(invalid)?;
+    if super::gc2_protocol_profile::read(route)?.is_some_and(|p| p.manifest.version == 2)
+        && !super::gc2_panel_v2::has_recovery_archive(route, claim)?
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn check_applied(state: &PalwChainStateV2, delta: &PalwStateDeltaV2, row: Option<Gc2FaultReceipt>) -> Result<(), PalwStateV2Error> {
     if let Some(row) = row
         && state.gc2_consensus_fault_receipt(row.profile).map_err(|_| bad())? != Some(row)
     { return Err(bad()); }
+    for entry in &delta.entries {
+        let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, new: Some(_), .. } = entry else { continue };
+        if key.len() == 65 && key.first() == Some(&b'F') {
+            let claim = Hash64::from_bytes(key[1..].try_into().map_err(|_| bad())?);
+            let route = state.kernel_route.as_ref().ok_or_else(bad)?;
+            let Some(source) = gc2_original_receipt::read_source(route, claim).map_err(|_| bad())? else { continue };
+            if !crate::palw_gc2::registration::funds_court_fault(source.version) { continue; }
+            if let Some(cert) = gc2_certification::checked_work(route, source.subject.work_key).map_err(|_| bad())? {
+                check_recovery(route, &source, &cert).map_err(|_| bad())?;
+            }
+        }
+    }
     Ok(())
 }
 pub(super) fn before_replay(state: &PalwChainStateV2, delta: &PalwStateDeltaV2, revert: bool)
     -> Result<Option<Gc2FaultReceipt>, PalwStateV2Error>
 {
     let row = delta_receipt(delta)?;
-    if revert { check_applied(state, row)?; } else { check_parent(state, delta, row)?; }
+    if revert { check_applied(state, delta, row)?; } else { check_parent(state, delta, row)?; }
     Ok(row)
 }
 pub(super) fn after_replay(state: &PalwChainStateV2, delta: &PalwStateDeltaV2, revert: bool, row: Option<Gc2FaultReceipt>)
     -> Result<(), PalwStateV2Error>
 {
-    if revert { check_parent(state, delta, row) } else { check_applied(state, row) }
+    if revert { check_parent(state, delta, row) } else { check_applied(state, delta, row) }
 }
 
 pub(super) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
@@ -270,9 +298,7 @@ pub(super) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()
         let certificate = gc2_certification::checked_work(route, work)?.ok_or_else(invalid)?;
         if route.aux.contains_key(&(TABLE, refutation_key(certificate.original))) {
             let source = gc2_original_receipt::read_source(route, certificate.original)?.ok_or_else(invalid)?;
-            if crate::palw_gc2::registration::funds_court_fault(source.version) {
-                read(route, source.work.protocol_profile)?.ok_or_else(invalid)?;
-            }
+            check_recovery(route, &source, &certificate)?;
         }
     }
     Ok(())
@@ -357,6 +383,11 @@ mod tests {
             assert_eq!(builder.state,before);assert!(builder.entries.is_empty());
             assert!(prepare(&parent,point(),&update(claim,false)).unwrap().is_none());
             builder.write_kernel_row_encoded_v1(TABLE,&refutation_key(claim),Some(&first())).unwrap();
+            if certified {
+                assert!(commit(&mut builder,point(),prepare(&parent,point(),&update(claim,true)).unwrap()).is_err());
+                assert!(builder.state.gc2_consensus_fault_receipt(profile).unwrap().is_none());
+            }
+            builder.write_kernel_row_encoded_v1(TABLE,&[b"O".as_slice(),claim.as_byte_slice()].concat(),Some(&(0u32,true))).unwrap();
             commit(&mut builder,point(),prepare(&parent,point(),&update(claim,true)).unwrap()).unwrap();
             assert_eq!(builder.state.gc2_consensus_fault_receipt(profile).unwrap().is_some(),certified);
         }
@@ -369,6 +400,8 @@ mod tests {
         builder.entries.push(PalwDeltaEntryV2::LastPoint{old:parent.last_point().copied(),new:Some(point())});
         builder.state.set_last_point_for_tests(Some(point()));
         builder.write_kernel_row_encoded_v1(TABLE,&refutation_key(claim),Some(&first())).unwrap();
+        // The ordinary Court fold records a refutation and its status together.
+        builder.write_kernel_row_encoded_v1(TABLE,&[b"O".as_slice(),claim.as_byte_slice()].concat(),Some(&(0u32,true))).unwrap();
         commit(&mut builder,point(),prepare(&parent,point(),&update(claim,true)).unwrap()).unwrap();
         let after=builder.state.clone();
         let row=after.gc2_consensus_fault_receipt(profile).unwrap().unwrap();
@@ -396,6 +429,19 @@ mod tests {
         let encoded=borsh::to_vec(after.kernel_route.as_ref().unwrap()).unwrap();
         let mut restored:PalwKernelRouteStateV1=borsh::from_slice(&encoded).unwrap();
         validate_snapshot(&restored).unwrap();assert_eq!(&restored,after.kernel_route.as_ref().unwrap());
+        let archive_key = [b"gc2/p2-recovery/v2/".as_slice(), claim.as_byte_slice()].concat();
+        let archive = restored.aux.remove(&(TABLE, archive_key.clone())).unwrap();
+        assert!(validate_snapshot(&restored).is_err());
+        restored.aux.insert((TABLE, archive_key.clone()), archive);
+        let mut missing_recovery = delta.clone();
+        missing_recovery.entries.retain(|entry| !matches!(entry,
+            PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, .. } if *key == archive_key));
+        assert!(apply_delta_v2(&parent, &missing_recovery, &p).is_err());
+        let status = [b"O".as_slice(), claim.as_byte_slice()].concat();
+        let kept_status = restored.aux.remove(&(TABLE, status.clone())).unwrap();
+        assert!(validate_snapshot(&restored).is_err());
+        restored.aux.insert((TABLE, status), kept_status);
+        validate_snapshot(&restored).unwrap();
         let kept=restored.aux.remove(&(TABLE,key(profile))).unwrap();
         assert!(validate_snapshot(&restored).is_err());restored.aux.insert((TABLE,key(profile)),kept);
         let mut wrong=row;wrong.subject=Hash64::from_u64_word(99);
@@ -415,9 +461,71 @@ mod tests {
                 relation:Qf1TerminalRelation::End,filing:Some(first().filing)};
             let mut builder=TransitionBuilder::new(&parent,&p,false,false,false,false,&extras);
             builder.write_kernel_row_encoded_v1(TABLE,&refutation_key(claim),Some(&first())).unwrap();
+            builder.write_kernel_row_encoded_v1(TABLE,&[b"O".as_slice(),claim.as_byte_slice()].concat(),Some(&(0u32,true))).unwrap();
             commit(&mut builder,accepted,prepare(&parent,accepted,&court).unwrap()).unwrap();
             assert_eq!(builder.state.gc2_consensus_fault_receipt(profile).unwrap().unwrap().accepted_daa(),daa);
         }
+    }
+    #[test]
+    fn retained_case_waits_for_verdict_after_notice_and_keeps_its_hard_end() {
+        use super::super::qf1_terminal_court::{fold_terminal_court, key as court_key};
+        let h = Hash64::from_u64_word;
+        let p = params();
+        let extras = PalwTransitionExtrasV1 {
+            private_moe2_registration: true,
+            kernel_route: Some(crate::palw_kernel_route_v1::PalwKernelRouteExtrasV1 {
+                network_domain: h(19), ruleset_digest: h(20), ..Default::default()
+            }),
+            ..Default::default()
+        };
+        // Retained notice at 82, filing at 85, notice end 94 and inclusive
+        // hard end 130. A later verdict is not a new public filing.
+        let (base, claim, profile) = parent(true);
+        let marker = first().verdict_marker;
+        for refuted in [false, true] {
+            let mut parent = base.clone();
+            let route = parent.kernel_route.as_mut().unwrap();
+            let ruling = Qf1TerminalRuling { original: claim, case: first().case, verdict: marker, deadline: 131, refuted };
+            route.aux.insert((TABLE, court_key(b'V', &marker)), borsh::to_vec(&ruling).unwrap());
+            route.aux.insert((TABLE, court_key(b'O', claim.as_byte_slice())), borsh::to_vec(&(1u32, false)).unwrap());
+            if refuted {
+                route.aux.insert((TABLE, court_key(b'K', &marker)), borsh::to_vec(&first().filing).unwrap());
+            }
+            for daa in [93, 94, 95, 129, 130, 131] {
+                let at = PalwBlockContextV2 { block: h(62), daa_score: daa, ..point() };
+                let mut b = TransitionBuilder::new(&parent, &p, false, false, false, false, &extras);
+                let update = Qf1TerminalUpdate::Verdict { block: at.block, marker };
+                assert!(parent.qf1_terminal_blocks_award(claim));
+                assert_eq!(parent.qf1_terminal_verdict_pending(&marker, daa), daa <= 130);
+                let binding = prepare(&parent, at, &update).unwrap();
+                let result = fold_terminal_court(&mut b, Some(h(60)), &at, update);
+                if daa > 130 {
+                    assert!(result.is_err());
+                    assert!(b.state.qf1_terminal_blocks_award(claim));
+                    assert!(b.state.gc2_consensus_fault_receipt(profile).unwrap().is_none());
+                    continue;
+                }
+                result.unwrap();
+                commit(&mut b, at, binding).unwrap();
+                assert_eq!(b.state.qf1_terminal_blocks_award(claim), refuted);
+                assert_eq!(b.state.gc2_consensus_fault_receipt(profile).unwrap().map(|r| r.accepting_block), refuted.then_some(at.block));
+                assert!(!b.state.qf1_terminal_verdict_pending(&marker, daa));
+                assert!(parent.gc2_consensus_fault_receipt(profile).unwrap().is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn gc2_fault_rejects_a_different_verdict_for_the_same_claim_and_case() {
+        let p=params();let extras=PalwTransitionExtrasV1::default();let (parent,claim,profile)=parent(true);
+        let mut builder=TransitionBuilder::new(&parent,&p,false,false,false,false,&extras);
+        let switched=Qf1RefutationReceipt{verdict_marker:[19;64],..first()};
+        builder.write_kernel_row_encoded_v1(TABLE,&refutation_key(claim),Some(&switched)).unwrap();
+        builder.write_kernel_row_encoded_v1(TABLE,&[b"O".as_slice(),claim.as_byte_slice()].concat(),Some(&(0u32,true))).unwrap();
+        let before=builder.state.clone();let count=builder.entries.len();
+        assert!(commit(&mut builder,point(),prepare(&parent,point(),&update(claim,true)).unwrap()).is_err());
+        assert_eq!(builder.state,before);assert_eq!(builder.entries.len(),count);
+        assert!(builder.state.gc2_consensus_fault_receipt(profile).unwrap().is_none());
     }
     #[test]
     fn gc2_fault_rejects_a_different_accepting_point_without_writing_a_receipt() {

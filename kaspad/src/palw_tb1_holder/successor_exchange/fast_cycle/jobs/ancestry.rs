@@ -23,6 +23,55 @@ pub(super) fn selected(native: &dyn ConsensusApi, version: u16, source: Hash64, 
     }
 }
 
+// Never infer the cause of a generic preflight wait. A separately
+// confirmed missing input is sufficient to defer (never approve) this
+// retained offer. If it is readable, preserve the original error.
+pub(super) fn retained_preflight(
+    checked: io::Result<bool>,
+    resident: bool,
+    available: impl FnOnce() -> io::Result<bool>,
+) -> io::Result<bool> {
+    match checked {
+        Err(error) if resident && error.kind() == io::ErrorKind::WouldBlock => {
+            if available()? {
+                Err(error)
+            } else {
+                Ok(false)
+            }
+        }
+        other => other,
+    }
+}
+
+// Only a wait before the checked source callback can establish a gap.
+// A callback or post-read failure always ends this pass.
+pub(super) fn source_available(
+    source: Hash64,
+    tip: Hash64,
+    current: impl Fn() -> io::Result<()>,
+    read: impl FnOnce(&mut dyn FnMut(Option<Hash64>) -> io::Result<()>) -> io::Result<()>,
+) -> io::Result<bool> {
+    if source == tip {
+        return Ok(true);
+    }
+    current()?;
+    let mut seen = false;
+    let result = read(&mut |block| {
+        if std::mem::replace(&mut seen, true) || block != Some(source) {
+            return Err(super::bad("retained Job history changed its source"));
+        }
+        Ok(())
+    });
+    let available = match result {
+        Err(error) if !seen && error.kind() == io::ErrorKind::WouldBlock => false,
+        Err(error) => return Err(error),
+        Ok(()) if !seen => return Err(io::ErrorKind::WouldBlock.into()),
+        Ok(()) => true,
+    };
+    current()?;
+    Ok(available)
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::dispatch::{self, Lane};
@@ -44,6 +93,103 @@ mod tests {
 
     fn h(n: u64) -> Hash64 {
         Hash64::from_u64_word(n)
+    }
+
+    #[test]
+    fn only_resident_preflight_wait_probes_history_and_cannot_grant_admission() {
+        for ready in [true, false] {
+            assert_eq!(retained_preflight(Ok(ready), true, || panic!()).unwrap(), ready);
+        }
+        let wait = || Err(io::Error::new(io::ErrorKind::WouldBlock, "original pending read"));
+        assert_eq!(retained_preflight(wait(), false, || panic!()).unwrap_err().to_string(), "original pending read");
+        assert_eq!(retained_preflight(wait(), true, || Ok(true)).unwrap_err().to_string(), "original pending read");
+        assert!(!retained_preflight(wait(), true, || Ok(false)).unwrap());
+        let error = retained_preflight(wait(), true, || Err(io::ErrorKind::InvalidData.into())).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        let hard = Err(io::ErrorKind::InvalidData.into());
+        assert_eq!(retained_preflight(hard, true, || panic!()).unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn known_ancestor_without_post_state_yields_to_the_other_lane_then_recovers() {
+        for first in [Lane::Pending, Lane::Signed] {
+            let mut next = first;
+            let mut visited = Vec::new();
+            let chosen = dispatch::retained(&mut next, true, |lane| {
+                let source = if lane == first { h(1) } else { h(2) };
+                assert!(selected(&Checked(Ok(true)), CycleLeaseV1::CERTIFIED_SUCCESSOR, source, h(3))?);
+                visited.push(source);
+                let available = source_available(
+                    source,
+                    h(3),
+                    || Ok(()),
+                    |visit| {
+                        if source == h(1) {
+                            return Err(io::ErrorKind::WouldBlock.into());
+                        }
+                        visit(Some(source))
+                    },
+                )?;
+                Ok(available.then_some(source))
+            })
+            .unwrap();
+            assert_eq!(chosen, Some(h(2)));
+            assert_eq!(visited, [h(1), h(2)]);
+            assert!(source_available(h(1), h(3), || Ok(()), |visit| visit(Some(h(1)))).unwrap());
+        }
+        assert!(source_available(h(3), h(3), || panic!(), |_| panic!()).unwrap());
+    }
+
+    #[test]
+    fn a_gap_in_each_retained_lane_leaves_the_fresh_probe_reachable() {
+        let mut next = Lane::Signed;
+        let mut seen = Vec::new();
+        let retained = dispatch::retained(&mut next, true, |lane| {
+            seen.push(lane);
+            let source = if lane == Lane::Pending { h(1) } else { h(2) };
+            let ready = retained_preflight(Err(io::ErrorKind::WouldBlock.into()), true, || {
+                source_available(source, h(3), || Ok(()), |_| Err(io::ErrorKind::WouldBlock.into()))
+            })?;
+            Ok(ready.then_some(source))
+        })
+        .unwrap();
+        assert_eq!(seen, [Lane::Signed, Lane::Pending]);
+        assert_eq!(retained, None);
+        assert_eq!(next, Lane::Pending);
+    }
+
+    #[test]
+    fn only_a_pre_callback_wait_on_the_same_candidate_can_yield() {
+        use std::cell::Cell;
+        let calls = Cell::new(0);
+        let result = source_available(
+            h(1),
+            h(3),
+            || {
+                calls.set(calls.get() + 1);
+                if calls.get() == 1 { Ok(()) } else { Err(io::ErrorKind::WouldBlock.into()) }
+            },
+            |_| Err(io::ErrorKind::WouldBlock.into()),
+        );
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(calls.get(), 2);
+        let late = source_available(
+            h(1),
+            h(3),
+            || Ok(()),
+            |visit| {
+                visit(Some(h(1)))?;
+                Err(io::ErrorKind::WouldBlock.into())
+            },
+        );
+        assert_eq!(late.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        for kind in [io::ErrorKind::InvalidData, io::ErrorKind::PermissionDenied] {
+            let error = source_available(h(1), h(3), || Ok(()), |_| Err(kind.into())).unwrap_err();
+            assert_eq!(error.kind(), kind);
+        }
+        for blocks in [vec![], vec![None], vec![Some(h(2))], vec![Some(h(1)); 2]] {
+            assert!(source_available(h(1), h(3), || Ok(()), |visit| blocks.into_iter().try_for_each(visit)).is_err());
+        }
     }
 
     #[test]

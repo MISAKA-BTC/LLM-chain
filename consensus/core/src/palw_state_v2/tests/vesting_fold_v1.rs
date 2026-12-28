@@ -265,6 +265,42 @@ fn t13_a_final_names_a_row_with_the_payout_amounts_and_writes_no_payout() {
     assert_eq!(s5.vesting_rows_of_payee(&bond_key(4)).count(), 0, "a bond off the panel pays nothing");
 }
 
+#[test]
+fn selected_reward_reopens_only_for_the_original_final_across_undo_and_import() {
+    let p = vp();
+    let (child, delta, id) = economy_final(&p);
+    let tip = delta.point.block;
+    let parent = revert_delta_v2(&child, &delta, &p).unwrap();
+    assert_eq!(parent.selected_holdings_v1(parent.last_point().unwrap().block, None).unwrap().vesting_sompi, 0);
+    let replay = apply_delta_v2(&parent, &delta, &p).unwrap();
+    let saved = borsh::to_vec(&PalwStateCarriageV2::from_state(&replay)).unwrap();
+    let restored = borsh::from_slice::<PalwStateCarriageV2>(&saved).unwrap().into_state(&p, Some(child.state_root())).unwrap();
+    let before = child.selected_holdings_v1(tip, None).unwrap();
+    let after = restored.selected_holdings_v1(tip, None).unwrap();
+    assert_eq!((after.vesting_sompi, after.root()), (620, before.root()));
+    assert_eq!(after.vesting().next().unwrap().producer, before.vesting().next().unwrap().producer);
+    let changes: [fn(&mut PalwVestingRowV1); 5] = [
+        |row| row.producer_bond = bond_key(2),
+        |row| row.class_id = h64(9),
+        |row| row.execution_root = if row.execution_root == h64(11) { h64(12) } else { h64(11) },
+        |row| row.final_daa -= 1,
+        |row| row.escrowed_reward += 1,
+    ];
+    for change in changes {
+        let mut mixed = restored.clone();
+        let row = mixed.vesting.get_mut(&id).unwrap();
+        let previous = row.clone();
+        change(row);
+        assert_ne!(*row, previous);
+        assert_eq!(row.total_sompi_u128(), previous.total_sompi_u128());
+        assert!(mixed.selected_holdings_v1(tip, None).is_err());
+    }
+    let mut retired = restored.clone();
+    retired.claims.remove(&id);
+    let retained = retired.selected_holdings_v1(tip, None).unwrap();
+    assert_eq!(retained.vesting().next(), after.vesting().next());
+}
+
 /// **T13 / V-2: the work-price remainder is never vested.** ADR-0124 Decision 6's lighter class
 /// is paid 40/400 of its 620 escrow (producer 50, each of its three seats 4): its row holds 62 and
 /// records the 620 it withheld; the 558 in between is named nowhere — neither row, nor payout, nor

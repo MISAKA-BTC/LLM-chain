@@ -36,7 +36,35 @@ fn first_hold(rows: &[(Resource, u64, u64, u64)]) -> io::Result<Option<Hold>> {
 #[derive(Default)]
 pub(super) struct Reporter(Option<(Hold, Instant)>);
 
+// An upper bound, not an authorization or a promise of future Work. Only
+// fee limits and signed ordinal counts are known before the native quote.
+// This check only affects priority; ordinary signed replays still run.
+fn remaining_trials(
+    count: usize, retained: usize, original: (u64, u64, u64), review: (u64, u64, u64),
+) -> Option<u64> {
+    let slots = u64::try_from(count.checked_sub(retained)?).ok()?;
+    [original, review].into_iter().try_fold(slots, |left, (limit, used, fee)| {
+        Some(left.min(limit.checked_sub(used)?.checked_div(fee)?))
+    })
+}
+
 impl JobSource {
+    pub(in crate::palw_tb1_holder::successor_exchange::fast_cycle) fn has_follow_on_room(&self, daa: u64) -> bool {
+        let Some(template) = &self.minimal else { return false };
+        let terms = &self.terms;
+        if !(terms.not_before_daa..terms.expires_daa).contains(&daa)
+            || self.reserved_reward >= terms.maximum_total_reward_sompi
+        {
+            return false;
+        }
+        remaining_trials(
+            terms.original_fee_inputs.len(),
+            self.trials.len(),
+            (terms.maximum_total_original_fees_sompi, self.reserved_original_fees, terms.original_fee.maximum_fee),
+            (template.maximum_total_review_fees_sompi, self.reserved_review_fees, template.review.fee_maximum_sompi),
+        ).is_some_and(|n| n > 0)
+    }
+
     pub(super) fn budget_available(&mut self, trial: &Trial, authority: &Authority, daa: u64, message: &[u8]) -> io::Result<bool> {
         let economics = trial.offer.job.economics.ok_or_else(|| bad("unsigned Job lost its frozen economics"))?;
         if economics.w_job_max != self.terms.w_job_max {
@@ -87,6 +115,20 @@ impl JobSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn follow_on_capacity_never_borrows_an_earlier_payment_or_another_fee_limit() {
+        let original = (u64::MAX, u64::MAX - 20, 5);
+        let review = (60, 20, 20);
+        assert_eq!(remaining_trials(10, 0, original, review), Some(2));
+        assert_eq!(remaining_trials(10, 9, original, review), Some(1));
+        assert_eq!(remaining_trials(10, 10, original, review), Some(0));
+        assert_eq!(remaining_trials(10, 0, original, (60, 41, 20)), Some(0));
+        assert_eq!(remaining_trials(10, 0, (60, 56, 5), review), Some(0));
+        assert_eq!(remaining_trials(10, 11, original, review), None);
+        assert_eq!(remaining_trials(10, 0, original, (60, 61, 20)), None);
+        assert_eq!(remaining_trials(10, 0, (60, 0, 0), review), None);
+    }
 
     #[test]
     fn fresh_shortfall_is_exact_for_each_limit_and_never_frees_restored_debits() {

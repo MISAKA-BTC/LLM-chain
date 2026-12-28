@@ -1,6 +1,8 @@
 //! Checked historical owners. Transport/RPC readers retain invalid versus
 //! retryable causes; the existing NativeCoverage interfaces remain wrappers.
 mod rpc;
+mod carrier;
+pub(super) use carrier::CarrierFloorV1;
 pub(super) use rpc::ReaderPaths;
 use super::*;
 use super::gc2_history_v1::LedgerChainPathV1;
@@ -64,12 +66,19 @@ fn binding_error(error: HeaderBindingError) -> Error {
 }
 
 impl VirtualStateProcessor {
-    pub(crate) fn history_read_error_v1(error: io::Error) -> kaspa_consensus_core::errors::consensus::ConsensusError {
+    pub(crate) fn history_read_kind_v1(error: &io::Error) -> kaspa_consensus_core::errors::consensus::HistoryReadV1 {
+        use crate::processes::palw_state_walk::PalwStateWalkError;
         use crate::model::stores::gc2_bootstrap::recovery::availability::Wait;
         use kaspa_consensus_core::errors::consensus::{ConsensusError, HistoryReadV1 as H};
         use super::palw_historical_state_v1::{HistoryGenerationChanged, MissingHistory};
         let cause = error.get_ref();
-        let category = match error.kind() {
+        match cause.and_then(|e| e.downcast_ref::<ConsensusError>()) {
+            Some(ConsensusError::History(category, _)) => return *category,
+            Some(ConsensusError::BlockNotFound(_) | ConsensusError::HeaderNotFound(_) | ConsensusError::MissingData(_))
+                if error.kind() != ErrorKind::InvalidData => return H::Source,
+            _ => {}
+        }
+        match error.kind() {
             ErrorKind::Interrupted => H::Interrupted,
             ErrorKind::InvalidData => H::InvalidData,
             ErrorKind::NotFound => H::Source,
@@ -77,16 +86,25 @@ impl VirtualStateProcessor {
             ErrorKind::WouldBlock if cause.is_some_and(|e|
                 e.is::<HistoricalPathTooLong>() || e.is::<super::gc2_ancestry_v1::Gc2RouteContinuationV1>()) => H::Continue,
             ErrorKind::WouldBlock if cause.is_some_and(|e| e.is::<MissingHistory>() ||
+                matches!(e.downcast_ref::<PalwStateWalkError>(),
+                    Some(PalwStateWalkError::MissingDelta(_) | PalwStateWalkError::NoAnchor)) ||
                 matches!(e.downcast_ref::<kaspa_database::prelude::StoreError>(),
                     Some(kaspa_database::prelude::StoreError::KeyNotFound(_)))) => H::Source,
-            _ => match Wait::classify(&error) {
+            _ => match Wait::classify(error) {
                 Some(Wait::Memory) => H::Memory,
                 Some(Wait::Storage) => H::Storage,
                 Some(Wait::Source) => H::Source,
                 None => H::Unavailable,
             }
-        };
-        ConsensusError::History(category, error.to_string())
+        }
+    }
+
+    pub(crate) fn history_read_error_v1(error: io::Error) -> kaspa_consensus_core::errors::consensus::ConsensusError {
+        use kaspa_consensus_core::errors::consensus::ConsensusError;
+        if let Some(ConsensusError::History(category, message)) = error.get_ref().and_then(|e| e.downcast_ref::<ConsensusError>()) {
+            return ConsensusError::History(*category, message.clone());
+        }
+        ConsensusError::History(Self::history_read_kind_v1(&error), error.to_string())
     }
 
     /// Only a locally verified, matching four-DB adoption can introduce the first GC2 history.
@@ -205,7 +223,7 @@ impl VirtualStateProcessor {
     }
 
     pub(crate) fn compact_gc2_body_page(
-        &self, sweep: &mut crate::model::stores::block_transactions::BodySweep,
+        &self, sweep: &mut crate::model::stores::block_transactions::BodySweep, idle: std::time::Duration,
     ) -> io::Result<()> {
         use kaspa_database::prelude::StoreError;
         // Single pruning worker. Pin the import epoch through the whole
@@ -213,15 +231,23 @@ impl VirtualStateProcessor {
         let _pruning = self.pruning_lock.blocking_read();
         let view = self.palw_historical_view_checked_v1()?;
         sweep.begin_page(view.chain_history_scope_v1());
-        self.block_transactions_store.compact_bodies(sweep, || {
-            if kaspa_utils::storage_budget::global().is_some_and(|b| b.is_paused()) {
-                return Err(StoreError::LocalResourceUnavailable("GC2 body compaction paused for storage".into()));
-            }
-            self.gc2_recovery_guard_v1(view).map_err(|e| match e.kind() {
-                ErrorKind::InvalidData => StoreError::DataInconsistency(e.to_string()),
-                _ => StoreError::LocalResourceUnavailable(e.to_string()),
+        sweep.revisit(self.db.latest_sequence_number(), std::time::Instant::now(), idle);
+        let cause = std::cell::Cell::new(None);
+        let result = self.block_transactions_store.compact_bodies(sweep, || {
+            self.gc2_compaction_guard_v1(view).map_err(|error| {
+                cause.set(Some(error));
+                StoreError::LocalResourceUnavailable("GC2 body compaction held".into())
             })
-        }).map_err(reader_store_io_error)
+        });
+        result.map_err(|error| cause.take().unwrap_or_else(|| reader_store_io_error(error)))
+    }
+
+    fn gc2_compaction_guard_v1(&self, view: super::palw_historical_state_v1::PalwHistoricalViewV1) -> io::Result<()> {
+        if kaspa_utils::storage_budget::global().is_some_and(|b| b.is_paused()) {
+            use crate::model::stores::gc2_bootstrap::recovery::availability::Wait;
+            return Err(Wait::Storage.error("GC2 compaction paused for storage"));
+        }
+        self.gc2_recovery_guard_v1(view)
     }
 
     pub(crate) fn compact_gc2_link_page(
@@ -230,20 +256,18 @@ impl VirtualStateProcessor {
         use kaspa_database::prelude::StoreError;
         let _pruning = self.pruning_lock.blocking_read();
         let view = self.palw_historical_view_checked_v1()?;
-        self.gc2_recovery_guard_v1(view)?;
-        let transient = |e: io::Error| if e.kind() == ErrorKind::InvalidData {
-            StoreError::DataInconsistency(e.to_string())
-        } else { StoreError::LocalResourceUnavailable(e.to_string()) };
+        self.gc2_compaction_guard_v1(view)?;
+        let cause = std::cell::Cell::new(None);
+        let transient = |error: io::Error| {
+            cause.set(Some(error));
+            StoreError::LocalResourceUnavailable("GC2 accepted-link compaction held".into())
+        };
         sweep.begin_import(view.chain_history_scope_v1().import_epoch);
-        DbGc2LedgerStore::new(self.db.clone()).compact_links(sweep,
+        let result = DbGc2LedgerStore::new(self.db.clone()).compact_links(sweep,
             |block| self.gc2_accepted_link_inner_checked_v1(block).map(|link| link.record()).map_err(transient),
-            || {
-                if kaspa_utils::storage_budget::global().is_some_and(|b| b.is_paused()) {
-                    return Err(StoreError::LocalResourceUnavailable("GC2 compaction paused for storage".into()));
-                }
-                self.gc2_recovery_guard_v1(view).map_err(transient)
-            },
-        ).map_err(reader_store_io_error)
+            || self.gc2_compaction_guard_v1(view).map_err(transient),
+        );
+        result.map_err(|error| cause.take().unwrap_or_else(|| reader_store_io_error(error)))
     }
 
     pub(crate) fn gc2_accepted_link_checked_v1(&self, block: BlockHash) -> io::Result<Gc2AcceptedLink> {
@@ -324,7 +348,7 @@ impl VirtualStateProcessor {
             if let Some(scope) = expected {
                 let current = self.palw_historical_view_checked_v1()?;
                 if current.chain_history_scope_v1() != scope {
-                    return Err(io::Error::new(io::ErrorKind::WouldBlock, "authenticated history scope changed"));
+                    return Err(pending(super::palw_historical_state_v1::HistoryGenerationChanged));
                 }
             }
             Ok(())
@@ -625,6 +649,21 @@ mod checked_history_tests {
         assert_eq!(path.removed, vec![h(4), h(3)]);
         assert_eq!(path.added, vec![h(5), h(6)]);
     }
+    #[test]
+    fn history_cause_survives_payment_and_startup_io_wrappers() {
+        use crate::processes::palw_state_walk::PalwStateWalkError;
+        use kaspa_consensus_core::errors::consensus::{ConsensusError, HistoryReadV1 as H};
+        for cause in [PalwStateWalkError::MissingDelta(h(4)), PalwStateWalkError::NoAnchor] {
+            assert_eq!(VirtualStateProcessor::history_read_kind_v1(&pending(cause)), H::Source);
+        }
+        for category in [H::Source, H::Storage, H::Memory, H::Continue, H::GenerationChanged, H::Interrupted, H::InvalidData] {
+            let wrapped = io::Error::other(ConsensusError::History(category, "original".into()));
+            assert_eq!(VirtualStateProcessor::history_read_kind_v1(&wrapped), category);
+            assert!(matches!(VirtualStateProcessor::history_read_error_v1(wrapped),
+                ConsensusError::History(actual, text) if actual == category && text == "original"));
+        }
+    }
+
     #[test]
     fn short_history_slice_is_distinct_from_absent_or_corrupt_inputs() {
         let rows = graph();

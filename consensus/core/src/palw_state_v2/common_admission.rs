@@ -1,10 +1,13 @@
 //! Selected-branch RFC-0007 opening, decision and registration rows.
+pub(super) mod retired_index;
 use super::qf1_terminal_court::{TABLE, key};
 use super::*;
 use crate::palw_model_market_v1::moe3::MarketAmounts;
 use crate::palw_tb1::mad2_admission::{self, AdmissionDecision, AdmissionProposal};
 
 use crate::palw_tb1::mad2_admission::{retirement, review};
+
+mod model_history;
 
 // Bound for the isolated MAD2CM1 profile, in DAA units.
 const PRIVATE_REVIEW_LIMIT: u64 = 64;
@@ -131,11 +134,11 @@ impl Mad2SignedVote {
 
 impl PalwChainStateV2 {
     pub fn bmr1_retirement(&self, model: Hash64) -> Option<retirement::Record> {
-        self.kernel_route.as_ref()?.aux_row(TABLE, &retirement_key(b"BMR1/retired-model/", model))
+        self.kernel_route.as_ref()?.aux_row(TABLE, &retirement_key(retired_index::MODEL, model))
     }
 
     pub fn retired_artifact(&self, root: Hash64) -> bool {
-        self.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, retirement_key(b"BMR1/retired-root/", root))))
+        self.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, retirement_key(retired_index::ARTIFACT, root))))
     }
 
     pub fn retirement_review(&self, model: Hash64) -> Option<review::Record> {
@@ -192,6 +195,59 @@ impl PalwChainStateV2 {
         self.bmr1_retirement(model).is_none() && self.model_authorized_at_cut(model, daa, cut) && !self.retirement_review(model).is_some_and(|r| r.active(daa))
     }
 
+    /// Technical part of RFC-0005 §10, for new paid inputs only. A vote
+    /// persists across committee outages, but cannot enable an unknown
+    /// primitive set or a different version of the selected TIR rules.
+    pub(crate) fn paid_kernel_matches(
+        &self, params: &crate::config::params::Params, model: Hash64, daa: u64, kernel: Hash64,
+    ) -> bool {
+        let Some(record) = self.tir_class_v1(&model) else { return false };
+        record.facts.class_id == model
+            && params.palw_tir_v1_fence().is_some_and(|f| f.prim_set_id == record.prim_set_id)
+            && mad2_admission::registration::active_kernel(params, daa) == Some(kernel)
+    }
+
+    /// Scope the check to a new Job or EXEC. A retained obligation is
+    /// reopened against its original profile, even after a stop or change.
+    pub(crate) fn paid_model_input_at(
+        &self, params: &crate::config::params::Params, model: Hash64, daa: u64,
+    ) -> std::io::Result<Option<(Hash64, Hash64)>> {
+        let cut = params.palw_current_protocol_cut();
+        if !self.model_mining_authorized_at_cut(model, daa, cut) || self.moe3_market(model).is_none() {
+            return Ok(None);
+        }
+        if let Some(row) = self.genesis_work(model)? {
+            let id = row.id();
+            let valid = row.bound_at(self, daa) && params.resident_service_v3_active_at(daa)
+                && self.common_admission_decision(id).is_none()
+                && self.paid_kernel_matches(params, model, daa, row.model.kernel_contract)
+                && params.palw_genesis_work_v1.as_ref().is_some_and(|rows| {
+                    rows.binary_search_by_key(&model, |entry| entry.model.model).is_ok_and(|i| rows[i] == row)
+                });
+            return Ok(valid.then_some((id, row.model.descriptor)));
+        }
+        let Some((block, vote)) = self.effective_admission_receipt_at_cut(model, daa, cut) else { return Ok(None) };
+        Ok(self.paid_decision_matches(params, model, daa, block, &vote).then_some((block, vote.proposal.descriptor)))
+    }
+
+    /// The caller resolves the effective receipt at this exact selected point.
+    pub(crate) fn paid_decision_matches(
+        &self, params: &crate::config::params::Params, model: Hash64, daa: u64, block: Hash64, vote: &AdmissionDecision,
+    ) -> bool {
+        let p = vote.proposal;
+        let anchor = self.kernel_route.as_ref()
+            .and_then(|route| route.aux_row::<Hash64>(TABLE, &key(b'l', &p.proposal_id.as_bytes())));
+        // Pre-cut decisions did not index opposing ballots. A fresh
+        // autonomous chain records the primary decision from the outset.
+        let primary = !params.autonomous_model_governance_at(daa)
+            || self.admission_index::<Hash64>(FIRST_DECISION, vote.anchor) == Some(block);
+        primary && anchor == Some(vote.anchor)
+            && vote.yes && p.model == model && p.generation != 0
+            && self.class(&model).is_some_and(|class| class.artifact_root == p.artifact_root)
+            && self.common_admission_conflict(vote.anchor).is_none()
+            && self.paid_kernel_matches(params, model, daa, p.kernel_contract)
+    }
+
     /// A worker may wait for another selected point under the same signed registration.
     /// This neither authorizes work nor extends the intake window. Recheck all admission
     /// conditions (including the producer bond) against the new candidate before mining.
@@ -220,8 +276,7 @@ impl PalwChainStateV2 {
                 }
             }
         }
-        let safety: Option<(Hash64, u64, u64)> =
-            self.kernel_route.as_ref().and_then(|r| r.aux_row(TABLE, &key(b's', &model.as_bytes())));
+        let Ok(safety) = self.selected_safety_head(model) else { return false };
         safety.is_some_and(|(_, _, count)| count > 0)
             || self.model_burn_receipt(model).is_some_and(|r| r.class() == model && r.paused())
             || self.retirement_review(model).is_some_and(|r| r.terms.model == model && r.terms.artifact == artifact && r.active(daa))
@@ -266,7 +321,8 @@ impl PalwChainStateV2 {
 
     /// Read the same predecessor row as safety_next. Never guess the sequence after a release.
     pub fn model_safety_predecessor(&self, model: Hash64) -> Option<(Option<Hash64>, u64)> {
-        let head: Option<(Hash64, u64, u64)> = self.kernel_route.as_ref()?.aux_row(TABLE, &key(b's', &model.as_bytes()));
+        self.kernel_route.as_ref()?;
+        let head = self.selected_safety_head(model).ok()?;
         Some((head.map(|h| h.0), head.map_or(0, |h| h.1).checked_add(1)?))
     }
 
@@ -276,7 +332,7 @@ impl PalwChainStateV2 {
             return None;
         }
         let route = self.kernel_route.as_ref()?;
-        let head: Option<(Hash64, u64, u64)> = route.aux_row(TABLE, &key(b's', &model.as_bytes()));
+        let head = self.selected_safety_head(model).ok()?;
         if head.map(|h| h.0) != control.predecessor || head.map_or(0, |h| h.1).checked_add(1)? != control.sequence {
             return None;
         }
@@ -292,8 +348,7 @@ impl PalwChainStateV2 {
     }
 
     pub fn common_model_stopped(&self, model: Hash64) -> bool {
-        let safety: Option<(Hash64, u64, u64)> =
-            self.kernel_route.as_ref().and_then(|r| r.aux_row(TABLE, &key(b's', &model.as_bytes())));
+        let Ok(safety) = self.selected_safety_head(model) else { return true };
         self.bmr1_retirement(model).is_some()
             || self.class(&model).is_some_and(|r| self.retired_artifact(r.artifact_root))
             || safety.is_some_and(|(_, _, count)| count > 0)
@@ -347,8 +402,11 @@ impl PalwChainStateV2 {
     }
 
     fn live_admission_block(&self, model: Hash64) -> Option<Hash64> {
-        self.admission_index::<Option<Hash64>>(LIVE_HEAD, model)
-            .unwrap_or_else(|| self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'v', &model.as_bytes())))
+        let route = self.kernel_route.as_ref()?;
+        match route.aux.get(&(TABLE, retirement_key(LIVE_HEAD, model))) {
+            Some(raw) => borsh::from_slice::<Option<Hash64>>(raw).ok().flatten(),
+            None => route.aux_row(TABLE, &key(b'v', &model.as_bytes())),
+        }
     }
 
     pub fn effective_admission_at_cut(&self, model: Hash64, daa: u64, cut: Option<u64>) -> Option<AdmissionDecision> {
@@ -450,6 +508,35 @@ impl PalwChainStateV2 {
             && self.common_admission_conflict(anchor).is_none()).then_some(p)
     }
 
+    // A checkpoint at the end of a block can still contain the plan
+    // whose stop or conflicting decision was just accepted. Reopen the
+    // original proposal independently of the next tick's liveness test.
+    fn first_exec_proposal(&self, model: Hash64, anchor: Hash64) -> Option<(AdmissionProposal, Option<Hash64>)> {
+        let route = self.kernel_route.as_ref()?;
+        let pending = route.aux.get(&(TABLE, key(b'j', &anchor.as_bytes())));
+        let decision = route.aux.get(&(TABLE, retirement_key(FIRST_DECISION, anchor)));
+        let (proposal, registration) = match (pending, decision) {
+            (Some(raw), None) => (borsh::from_slice::<AdmissionProposal>(raw).ok()?, None),
+            (None, Some(_)) => {
+                let (block, vote) = self.first_admission_decision(anchor)?;
+                if !vote.yes || vote.anchor != anchor { return None; }
+                (vote.proposal, Some(block))
+            }
+            _ => return None,
+        };
+        if proposal.model != model || proposal.generation != 1
+            || route.aux_row::<Hash64>(TABLE, &key(b'l', &proposal.proposal_id.as_bytes())) != Some(anchor)
+        {
+            return None;
+        }
+        Some((proposal, registration))
+    }
+
+    pub(crate) fn first_exec_proposal_deadline(&self, model: Hash64, anchor: Hash64, now: u64) -> Option<u64> {
+        let (proposal, _) = self.first_exec_proposal(model, anchor)?;
+        (now < proposal.deadline_exclusive).then_some(proposal.deadline_exclusive)
+    }
+
     /// A plan follows the selected first proposal, never the current committee.
     /// A YES consumes the pending row. Only its unconsumed registration pointer
     /// may keep that same plan alive, and only until the original deadline.
@@ -463,15 +550,9 @@ impl PalwChainStateV2 {
         {
             return false;
         }
-        let pending: Option<AdmissionProposal> = route.aux_row(TABLE, &key(b'j', &anchor.as_bytes()));
-        let proposal = match (pending, self.first_admission_decision(anchor)) {
-            (Some(proposal), None) => proposal,
-            (None, Some((block, vote))) if vote.yes && vote.anchor == anchor
-                && route.aux_row::<Hash64>(TABLE, &key(b'o', &model.as_bytes())) == Some(block) => vote.proposal,
-            _ => return false,
-        };
-        if proposal.model != model || proposal.generation != 1 || now >= proposal.deadline_exclusive
-            || self.retired_artifact(proposal.artifact_root)
+        let Some((proposal, registration)) = self.first_exec_proposal(model, anchor) else { return false };
+        if now >= proposal.deadline_exclusive || self.retired_artifact(proposal.artifact_root)
+            || registration.is_some_and(|block| route.aux_row::<Hash64>(TABLE, &key(b'o', &model.as_bytes())) != Some(block))
         {
             return false;
         }
@@ -485,6 +566,38 @@ impl PalwChainStateV2 {
         }
     }
 
+    // YES consumes the ballot row, not the registration window. Replacing
+    // the model head would invalidate apply_registration and release any
+    // first-EXEC plan prematurely, even when there was no budget at opening.
+    fn check_registration_wait(&self, model: Hash64, daa: u64) -> Result<(), &'static str> {
+        let Some(route) = self.kernel_route.as_ref() else { return Ok(()) };
+        let Some(raw) = route.aux.get(&(TABLE, key(b'o', &model.as_bytes()))) else {
+            // A missing pointer cannot turn a retained YES for a not-yet
+            // registered class into permission to overwrite the proposal.
+            if self.class(&model).is_none()
+                && let Some((anchor, generation)) = route.aux_row::<(Hash64, u64)>(TABLE, &key(b'm', &model.as_bytes()))
+                && let Some((_, vote)) = self.first_admission_decision(anchor)
+                && vote.yes && vote.anchor == anchor && vote.proposal.model == model && vote.proposal.generation == generation
+                && daa < vote.proposal.deadline_exclusive && self.common_admission_conflict(anchor).is_none()
+            {
+                return Err("missing registration pointer for an outstanding YES");
+            }
+            return Ok(());
+        };
+        let block = borsh::from_slice::<Hash64>(raw).map_err(|_| "invalid model registration pointer")?;
+        let vote = self.common_admission_decision(block).ok_or("missing model registration decision")?;
+        if !vote.yes || vote.proposal.model != model {
+            return Err("model registration pointer does not name its YES");
+        }
+        let head: (Hash64, u64) = route.aux_row(TABLE, &key(b'm', &model.as_bytes())).ok_or("missing model proposal head")?;
+        if head == (vote.anchor, vote.proposal.generation) && daa < vote.proposal.deadline_exclusive
+            && self.common_admission_conflict(vote.anchor).is_none()
+        {
+            return Err("model YES is still awaiting registration under its original deadline");
+        }
+        Ok(())
+    }
+
     /// RFC-0007: shared preflight for an addition proposal or a new YES.
     /// A pending request cannot replace the selected authorization, even with
     /// a different descriptor. Keep this out of replay, NO and evidence paths.
@@ -492,7 +605,11 @@ impl PalwChainStateV2 {
     pub fn preflight_model_addition(
         &self, params: &crate::config::params::Params, model: Hash64, daa: u64,
     ) -> Result<(), &'static str> {
-        if !params.autonomous_model_governance_at(daa) { return Ok(()); }
+        let autonomous = params.autonomous_model_governance_at(daa);
+        if autonomous || params.first_exec_schedule().is_some_and(|s| s.active_at(daa)) {
+            self.check_registration_wait(model, daa)?;
+        }
+        if !autonomous { return Ok(()); }
         self.check_new_model_addition(model, daa, params.palw_current_protocol_cut())
     }
 
@@ -512,12 +629,22 @@ impl PalwChainStateV2 {
     /// Generation permitted by the selected branch when opening a new model proposal.
     pub fn next_admission_generation(&self, model: Hash64, daa: u64) -> Option<u64> {
         let route = self.kernel_route.as_ref()?;
-        let head: Option<(Hash64, u64)> = route.aux_row(TABLE, &key(b'm', &model.as_bytes()));
+        let head = route.aux.get(&(TABLE, key(b'm', &model.as_bytes())))
+            .map(|raw| borsh::from_slice::<(Hash64, u64)>(raw)).transpose().ok()?;
         match head {
             Some((anchor, generation)) if self.common_admission_pending(anchor, daa).is_none() => generation.checked_add(1),
             Some(_) => None,
             None => Some(1),
         }
+    }
+
+    fn opening_matches_selected_history(&self, p: &AdmissionProposal, daa: u64) -> bool {
+        let Some(route) = self.kernel_route.as_ref() else { return false };
+        daa < p.deadline_exclusive
+            && !route.aux.contains_key(&(TABLE, key(b'l', &p.proposal_id.as_bytes())))
+            && !self.retired_artifact(p.artifact_root)
+            && self.bmr1_retirement(p.model).is_none()
+            && self.next_admission_generation(p.model, daa) == Some(p.generation)
     }
 
     /// Only the proposal and signed decision enter this journal. Registration and
@@ -535,7 +662,6 @@ impl PalwChainStateV2 {
         }
         crate::palw_tb1::candidate_carriage::transition_tag_for_profile(txs, true, true, false, params.public_model_profile_at(daa).is_some()).ok()??;
         let authority = self.mad2_admission_authority()?;
-        let route = self.kernel_route.as_ref()?;
         let policy = params.palw_bmr1_policy.filter(|p| daa >= p.from_daa);
         let parent = self.last_point()?.block;
         let profile = if params.public_model_profile_at(daa).is_some() { Some(self.model_governance_profile_at(params, daa)?) } else { None };
@@ -600,11 +726,9 @@ impl PalwChainStateV2 {
         }
         if let Some(p) = mad2_admission::opening(txs, authority, daa) {
             self.preflight_model_addition(params, p.model, daa).ok()?;
-            let seen: Option<Hash64> = route.aux_row(TABLE, &key(b'l', &p.proposal_id.as_bytes()));
-            if profile.is_some_and(|profile| p.deadline_exclusive > profile.service_until_exclusive) || seen.is_some() || self.retired_artifact(p.artifact_root) || self.bmr1_retirement(p.model).is_some() {
-                return None;
-            }
-            if p.generation != self.next_admission_generation(p.model, daa)? {
+            if profile.is_some_and(|profile| p.deadline_exclusive > profile.service_until_exclusive)
+                || !self.opening_matches_selected_history(&p, daa)
+            {
                 return None;
             }
             let opening = mad2_admission::registration::compatible(&p, txs, params, self, daa, signed)?;
@@ -637,6 +761,50 @@ impl PalwChainStateV2 {
 }
 
 impl PalwChainStateV2 {
+    /// Match immutable origins at cold restore. A stopped model keeps its
+    /// original market. A pending migration has no mining authorization yet.
+    pub(super) fn check_genesis_market_history(
+        &self, models: &[(Hash64, Hash64)], active: bool,
+    ) -> std::io::Result<()> {
+        self.check_autonomous_model_history(active)?;
+        let mut expected = std::collections::BTreeMap::new();
+        let head: Option<(Hash64, u64)> = self.kernel_route.as_ref().and_then(|r| r.aux_row(TABLE, OPENING_HEAD));
+        for &(model, artifact) in models {
+            let Some(class) = self.class(&model) else {
+                return Err(std::io::Error::other("missing registered Genesis model"));
+            };
+            if class.artifact_root != artifact || class.registered_daa != 0 || class.registrant_bond.is_some() {
+                return Err(std::io::Error::other("Genesis model registration changed"));
+            }
+            let pending = self.moe3_legacy_market_pending(model);
+            let installed = self.moe3_market(model).is_some();
+            if (pending || installed) != active || !self.genesis_migration_matches(model, artifact, installed) {
+                return Err(std::io::Error::other("Genesis market differs from its activation or migration"));
+            }
+            let position = self.first_lead_market_position(model);
+            if installed != position.is_some() || position.is_some_and(|rank| head.is_none_or(|(_, last)| rank > last)) {
+                return Err(std::io::Error::other("inconsistent Genesis market opening order"));
+            }
+            if installed {
+                expected.insert(key(b'z', &model.as_bytes()), artifact);
+            }
+        }
+        if let Some(route) = &self.kernel_route {
+            for ((table, k), raw) in route.aux.range((TABLE, vec![b'z'])..) {
+                if *table != TABLE || k.first() != Some(&b'z') {
+                    break;
+                }
+                if k.len() == 65 && expected.remove(k).is_none_or(|id| raw.as_slice() != id.as_byte_slice()) {
+                    return Err(std::io::Error::other("unexpected Genesis authorization or artifact"));
+                }
+            }
+        }
+        if !expected.is_empty() {
+            return Err(std::io::Error::other("missing Genesis authorization"));
+        }
+        Ok(())
+    }
+
     /// Validate genesis rows before funding enrollment, using the same rules as the authority fold.
     pub fn check_admission_genesis_market(&self, model: Hash64, artifact: Hash64, migrate: bool) -> Result<(), PalwStateV2Error> {
         if migrate {
@@ -662,6 +830,80 @@ pub(super) const OPENING_HEAD: &[u8] = b"FIRSTL01/head";
 impl PalwChainStateV2 {
     pub(crate) fn first_lead_market_position(&self, model: Hash64) -> Option<u64> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &[OPENING_PREFIX, model.as_byte_slice()].concat())
+    }
+
+    /// Read the historical effective opening, not the currently live vote.
+    /// ACTIVE records either the direct YES or the later registration that
+    /// installed its market. A new generation cannot impersonate the first.
+    pub(crate) fn first_exec_selected_opening(&self, model: Hash64) -> Option<(u64, Hash64, Hash64, Hash64)> {
+        let route = self.kernel_route.as_ref()?;
+        let position = self.first_lead_market_position(model)?;
+        let (head, last): (Hash64, u64) = route.aux_row(TABLE, OPENING_HEAD)?;
+        let opened: Hash64 = self.admission_index(super::moe3_migration::ACTIVE, model)?;
+        if position > last || (position == last) != (opened == head)
+            || self.model_market(&model).is_some() || self.moe3_legacy_market_pending(model)
+            || route.aux.contains_key(&(TABLE, retirement_key(super::moe3_migration::HISTORICAL, model)))
+            || route.aux.contains_key(&(TABLE, key(b'z', &model.as_bytes())))
+        {
+            return None;
+        }
+        self.moe3_market(model)?.effective_reserve().ok()?;
+        let decision = if self.common_admission_decision(opened).is_some_and(|v| v.proposal.model == model) {
+            opened
+        } else {
+            route.aux_row(TABLE, &key(b'v', &model.as_bytes()))?
+        };
+        let vote = self.common_admission_decision(decision)?;
+        let class = self.class(&model)?;
+        if !vote.yes || self.first_exec_proposal(model, vote.anchor) != Some((vote.proposal, Some(decision)))
+            || class.artifact_root != vote.proposal.artifact_root || class.registered_daa >= vote.proposal.deadline_exclusive
+            || (vote.proposal.readout.final_norm == u16::MAX && decision != opened)
+            || route.aux_row::<Hash64>(TABLE, &key(b'o', &model.as_bytes())) == Some(decision)
+        {
+            return None;
+        }
+        Some((position, vote.anchor, decision, opened))
+    }
+
+    /// Recovery only. The live YES chain can bypass an earlier conflicted
+    /// opening. Scan retained ballots once for all models, never once per
+    /// allocation. These ranks can corroborate a listing, never create one.
+    pub(crate) fn first_exec_opening_ranks(&self) -> Option<std::collections::BTreeMap<Hash64, u64>> {
+        let mut ranks = std::collections::BTreeMap::new();
+        let Some(route) = self.kernel_route.as_ref() else { return Some(ranks) };
+        let head: Option<(Hash64, u64)> = route.aux_row(TABLE, OPENING_HEAD);
+        for ((_, k), raw) in route.aux.range((TABLE, vec![b'k'])..(TABLE, vec![b'l'])) {
+            if k.len() != 65 { continue; }
+            let vote = borsh::from_slice::<AdmissionDecision>(raw).ok()?;
+            let p = vote.proposal;
+            let model = p.model;
+            if !vote.yes || p.generation != 1 || route.aux.contains_key(&(TABLE, key(b'z', &model.as_bytes())))
+                || self.moe3_legacy_market_pending(model) || self.model_market(&model).is_some()
+                || route.aux.contains_key(&(TABLE, retirement_key(super::moe3_migration::HISTORICAL, model)))
+            {
+                continue;
+            }
+            let Some(position) = self.first_lead_market_position(model) else { continue };
+            let Some(market) = self.moe3_market(model) else { continue };
+            let block = Hash64::from_slice(&k[1..]);
+            // A YES reported against a first NO is evidence, not approval.
+            if self.first_exec_proposal(model, vote.anchor) != Some((p, Some(block))) { continue; }
+            let Some(class) = self.class(&model) else { continue };
+            if class.artifact_root != p.artifact_root || class.registered_daa >= p.deadline_exclusive
+                || route.aux_row::<Hash64>(TABLE, &key(b'o', &model.as_bytes())) == Some(block)
+            {
+                continue;
+            }
+            // ACTIVE is written for direct markets too. A registered HEX64
+            // class can open directly only in its own YES block. A later
+            // close of the whole market is a migration, even with no holders.
+            let Some(opened) = self.admission_index::<Hash64>(super::moe3_migration::ACTIVE, model) else { continue };
+            if p.readout.final_norm == u16::MAX && opened != block { continue; }
+            market.effective_reserve().ok()?;
+            let rank = crate::palw_bond_budget_v1::first_exec::opening_rank(position)?;
+            if position > head?.1 || ranks.insert(model, rank).is_some() { return None; }
+        }
+        Some(ranks)
     }
 }
 
@@ -698,7 +940,7 @@ pub(super) fn note_opening(builder: &mut TransitionBuilder<'_>, point: &PalwBloc
 fn note_admitted_opening(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2,
     model: Hash64, generation: u64, anchor: Hash64) -> Result<(), PalwStateV2Error> {
     note_opening(builder, point, model)?;
-    if generation == 1 && builder.params.first_lead_testnet12.is_some_and(|f| f.exec_v4() && point.daa_score >= f.activation_daa) {
+    if generation == 1 && builder.params.first_exec_at(point.daa_score).is_some() {
         let position = builder.state.first_lead_market_position(model)
             .ok_or(PalwStateV2Error::DeltaMismatch("missing first EXEC opening position"))?;
         builder.bond_budget_op(palw_bond_budget_fold_v1::PalwBudgetGrowthV1::point(), |b, _, j| {
@@ -713,21 +955,30 @@ fn note_admitted_opening(builder: &mut TransitionBuilder<'_>, point: &PalwBlockC
 /// PREPARED also starts the clock for an already funded listing, even at
 /// the last block of an epoch. The pre-block tick alone credits the carve.
 pub(super) fn finish_listings(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2) -> Result<(), PalwStateV2Error> {
-    let Some(fence) = builder.params.first_lead_testnet12.filter(|f| f.exec_v4() && point.daa_score >= f.activation_daa)
+    let Some(fence) = builder.params.first_exec_at(point.daa_score)
     else { return Ok(()) };
     let head: Option<(Hash64, u64)> = builder.state.kernel_route.as_ref().and_then(|r| r.aux_row(TABLE, OPENING_HEAD));
-    if !head.is_some_and(|(block, _)| block == point.block)
+    // Recurring VSS advances after the income tick. Use this exact
+    // carrier clock so a Ready at the last selected point of an epoch
+    // starts protection here. Only a later child may bind the signed Job.
+    let resident_ready = match (&builder.extras.exec_carrier, point.blue_score.checked_add(1)) {
+        (Some(Ok(carrier)), Some(blue)) if carrier.block() == point.block => builder.state
+            .first_exec_resident_ready(carrier.inclusion_window().rate_clock_ms, blue, point.daa_score)
+            .map_err(|_| PalwStateV2Error::DeltaMismatch("invalid selected recurring Ready"))?,
+        _ => None,
+    };
+    if resident_ready != Some(true) && !head.is_some_and(|(block, _)| block == point.block)
         && builder.state.tb1_common_preparation_assignment(point.block).is_none()
     {
         return Ok(());
     }
     let params = builder.params;
     let mirror = params.bond_budget().ok_or(PalwStateV2Error::InvalidParams("missing EXEC budget"))?;
-    let price = params.first_lead_policy.ok_or(PalwStateV2Error::InvalidParams("missing EXEC quote"))?.lead_reward;
+    let price = fence.quote(params.first_lead_policy.ok_or(PalwStateV2Error::InvalidParams("missing EXEC quote"))?);
     let cut = builder.extras.current_protocol_cut;
     let n = builder.state.bond_budget().map_or(0, |b| b.models.len());
     builder.bond_budget_op(palw_bond_budget_fold_v1::PalwBudgetGrowthV1::rows(n.saturating_add(1)), |book, state, j| {
-        crate::palw_bond_budget_v1::first_exec::tick(book, state, mirror, fence, price, point.daa_score, cut, 0, j)
+        crate::palw_bond_budget_v1::first_exec::tick_at(book, state, mirror, fence, price, point.daa_score, cut, 0, resident_ready, j)
     })?.ok_or(PalwStateV2Error::InvalidParams("missing first EXEC budget"))?
         .map_err(PalwStateV2Error::InvalidParams)
 }
@@ -739,7 +990,13 @@ pub(super) fn activate_genesis_models(
     models: &[(Hash64, Hash64)],
 ) -> Result<(), PalwStateV2Error> {
     let cut = builder.extras.current_protocol_cut.ok_or(PalwStateV2Error::DeltaMismatch("missing model activation"))?;
-    if !builder.extras.private_common_admission || point.daa_score < cut || models.is_empty() {
+    // process_genesis keeps ordinary BFT registration disabled during
+    // initial class registration. A reviewed zero cut still has to open
+    // those exact markets now, before its first child observes an active parent.
+    let initial = cut == 0 && point.daa_score == 0 && point.blue_score == 0
+        && parent.last_point().is_none() && builder.params.genesis_exec.is_some()
+        && builder.extras.common_admission_from_daa == Some(0);
+    if (!initial && !builder.extras.private_common_admission) || point.daa_score < cut || models.is_empty() {
         return Err(PalwStateV2Error::DeltaMismatch("incomplete autonomous genesis profile"));
     }
     if parent.last_point().is_some_and(|p| p.daa_score >= cut) {
@@ -827,6 +1084,9 @@ pub(super) fn apply_registration(
 pub(super) fn check_fold_addition(
     builder: &TransitionBuilder<'_>, model: Hash64, daa: u64,
 ) -> Result<(), PalwStateV2Error> {
+    if builder.extras.autonomous_genesis_models.is_some() || builder.params.first_exec_at(daa).is_some() {
+        builder.state.check_registration_wait(model, daa).map_err(PalwStateV2Error::DeltaMismatch)?;
+    }
     if let Some(genesis) = &builder.extras.autonomous_genesis_models {
         if genesis.iter().any(|(id, _)| *id == model) {
             return Err(PalwStateV2Error::DeltaMismatch("genesis model cannot be added a second time"));
@@ -842,6 +1102,11 @@ pub(super) fn record_opening(
     point: &PalwBlockContextV2,
     p: &AdmissionProposal,
 ) -> Result<(), PalwStateV2Error> {
+    if (builder.extras.autonomous_genesis_models.is_some() || builder.params.first_exec_at(point.daa_score).is_some())
+        && !builder.state.opening_matches_selected_history(p, point.daa_score)
+    {
+        return Err(PalwStateV2Error::DeltaMismatch("MAD2 opening no longer matches the selected proposal history"));
+    }
     if builder.extras.model_review_limit_daa.is_some() {
         let frozen = builder.state.mad2_admission_authority().ok_or(PalwStateV2Error::DeltaMismatch("missing opening authority"))?;
         builder.write_kernel_row_encoded_v1(TABLE, &retirement_key(FROZEN_AUTHORITY, point.block), Some(&frozen))?;
@@ -853,11 +1118,11 @@ pub(super) fn record_opening(
         Some(borsh::to_vec(&(point.block, p.generation)).expect("fixed generation")),
     )?;
     builder.write_kernel_row(TABLE, key(b'j', &point.block.as_bytes()), Some(borsh::to_vec(&p).expect("bounded proposal")))?;
-    if builder.params.first_lead_testnet12.is_some_and(|f| f.exec_v4() && point.daa_score >= f.activation_daa)
+    if let Some(schedule) = builder.params.first_exec_at(point.daa_score)
         && builder.state.first_exec_plan_live(p.model, point.block, point.daa_score)
     {
         builder.bond_budget_op(palw_bond_budget_fold_v1::PalwBudgetGrowthV1::point(), |book, _, j| {
-            crate::palw_bond_budget_v1::first_exec::plan_opening(book, p.model, point.block, p.deadline_exclusive, j)
+            crate::palw_bond_budget_v1::first_exec::plan_with_limit(book, p.model, point.block, p.deadline_exclusive, schedule.slots(), j)
         })?.ok_or(PalwStateV2Error::InvalidParams("first EXEC requires a budget"))?
             .map_err(PalwStateV2Error::InvalidParams)?;
     }
@@ -879,7 +1144,7 @@ pub(super) fn record_decision(
     builder.write_kernel_row(TABLE, key(b'j', &vote.anchor.as_bytes()), None)?;
     let model = vote.proposal.model;
     if !vote.yes && vote.proposal.generation == 1
-        && builder.params.first_lead_testnet12.is_some_and(|f| f.exec_v4() && point.daa_score >= f.activation_daa)
+        && builder.params.first_exec_at(point.daa_score).is_some()
     {
         builder.bond_budget_op(palw_bond_budget_fold_v1::PalwBudgetGrowthV1::point(), |book, _, j| {
             crate::palw_bond_budget_v1::first_exec::reject_plan(book, model, vote.anchor, j)
@@ -1040,8 +1305,8 @@ pub(super) fn apply_retirement(
             ballot.receipts.unissued_budget_sompi)?;
     }
     builder.write_kernel_row(TABLE, key(b'n', &ballot.model.as_bytes()), None)?;
-    builder.write_kernel_row_encoded_v1(TABLE, &retirement_key(b"BMR1/retired-model/", ballot.model), Some(&record))?;
-    builder.write_kernel_row_encoded_v1(TABLE, &retirement_key(b"BMR1/retired-root/", ballot.artifact), Some(&ballot.model))
+    builder.write_kernel_row_encoded_v1(TABLE, &retirement_key(retired_index::MODEL, ballot.model), Some(&record))?;
+    builder.write_kernel_row_encoded_v1(TABLE, &retirement_key(retired_index::ARTIFACT, ballot.artifact), Some(&ballot.model))
 }
 
 pub(super) fn apply_safety(
@@ -1049,6 +1314,14 @@ pub(super) fn apply_safety(
     point: &PalwBlockContextV2,
     control: &mad2_admission::control::Control,
 ) -> Result<(), PalwStateV2Error> {
+    if builder.extras.autonomous_genesis_models.is_some() {
+        if point.daa_score >= control.deadline {
+            return Err(PalwStateV2Error::DeltaMismatch("expired autonomous model stop"));
+        }
+        if !matches!(control.action, mad2_admission::control::Action::Stop { .. }) {
+            return Err(PalwStateV2Error::DeltaMismatch("release outside autonomous model authority"));
+        }
+    }
     if builder.extras.t12_model_authority_cut.is_some_and(|cut| point.daa_score >= cut)
         && !matches!(control.action, mad2_admission::control::Action::Stop { .. })
     {

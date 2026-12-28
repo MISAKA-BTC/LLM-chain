@@ -1414,10 +1414,10 @@ impl VirtualStateProcessor {
         let Some(params) = self.palw_state_params_v2.as_ref() else { return Ok(None) };
         let epoch = self.palw_provider_da_stable_epoch_v1().ok_or("provider DA import status unavailable or unstable")?;
         let before = self.palw_provider_da_committed_virtual_v1().ok_or("provider DA committed virtual unavailable")?;
-        let sink = before.ghostdag_data.selected_parent;
+        let sink = self.gc2_virtual_ledger_tip_store_v1(&before).map_err(|_| "provider DA ledger unavailable")?;
         let now = before.daa_score;
         let (at, state) = self
-            .palw_v2_gc_reader_state_v1()
+            .palw_resident_at_v1(sink)
             .map_err(|_| "provider DA resident state unavailable")?
             .ok_or("provider DA resident state absent")?;
         if at != sink {
@@ -1451,7 +1451,8 @@ impl VirtualStateProcessor {
     fn palw_provider_da_stable_epoch_v1(&self) -> Option<u64> {
         let meta = self.pruning_meta_stores.try_read()?;
         let session = meta.import_session().ok()?;
-        (session.active.is_none() && meta.try_pruning_utxoset_stable_flag().ok()?).then_some(session.epoch)
+        (session.active.is_none() && !session.utxos_started && !session.utxos_imported
+            && meta.try_pruning_utxoset_stable_flag().ok()? && meta.try_is_anticone_fully_synced().ok()?).then_some(session.epoch)
     }
 
     pub(crate) fn palw_provider_da_view_current_v1(
@@ -3764,9 +3765,25 @@ impl VirtualStateProcessor {
         &self,
         bond: &kaspa_consensus_core::palw_state_v2::PalwBondKeyV2,
     ) -> Option<kaspa_consensus_core::Hash64> {
-        let state_params = self.palw_state_params_v2.as_ref()?;
-        let (_, state) = self.palw_v2_reader_state(state_params).ok().flatten()?;
-        state.bond(bond).map(|b| b.payout_payload)
+        self.palw_checked_bond_payout_v2_impl(None, bond).ok().flatten()
+    }
+
+    pub(crate) fn palw_checked_bond_payout_v2_impl(
+        &self,
+        expected_parent: Option<BlockHash>,
+        bond: &kaspa_consensus_core::palw_state_v2::PalwBondKeyV2,
+    ) -> kaspa_consensus_core::errors::consensus::ConsensusResult<Option<kaspa_consensus_core::Hash64>> {
+        use kaspa_consensus_core::errors::consensus::{ConsensusError, HistoryReadV1 as H};
+        let params = self.palw_state_params_v2.as_ref()
+            .ok_or_else(|| ConsensusError::History(H::Unavailable, "missing PALW state parameters".into()))?;
+        let (parent, state) = self.palw_v2_reader_state(params)
+            .map_err(crate::consensus::reader_store_io_error)
+            .map_err(Self::history_read_error_v1)?
+            .ok_or_else(|| ConsensusError::History(H::Unavailable, "missing PALW payout state".into()))?;
+        if expected_parent.is_some_and(|expected| expected != parent) {
+            return Err(ConsensusError::History(H::GenerationChanged, "bond payout parent changed".into()));
+        }
+        Ok(state.bond(bond).map(|b| b.payout_payload))
     }
 
     /// The bond this key already registered, if any. See the trait doc: this is what keeps a
@@ -5638,12 +5655,13 @@ impl VirtualStateProcessor {
 
     /// Retention reads borrow only resident state; they never reconstruct or
     /// deep-clone the complete native state to decide whether a file may be deleted.
-    pub(crate) fn palw_v2_gc_reader_state_v1(
-        &self,
+    /// GC2 uses the authenticated ledger tip, which can differ from the
+    /// GhostDAG parent. Never substitute a snapshot for another branch.
+    pub(crate) fn palw_resident_at_v1(
+        &self, sink: BlockHash,
     ) -> kaspa_database::prelude::StoreResult<
         Option<(BlockHash, Arc<kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1>)>,
     > {
-        let sink = self.lkg_virtual_state.load().ghostdag_data.selected_parent;
         if let Some((at, state)) = self.palw_reader_snapshot.lock().as_ref()
             && *at == sink
         {
@@ -9289,7 +9307,7 @@ impl VirtualStateProcessor {
         self.native_redemption_params_v33.palw_fow1_public_final_active_at(daa_score)
     }
 
-    /// Full RFC-0005..0020 public activation helpers (QF1 REVIEW_HOLD lifted, TB1/MAD2 4-node committee).
+    /// TB1 bootstrap activation is independent of QF1 mining eligibility and REVIEW_HOLD.
     pub(in crate::pipeline::virtual_processor) fn palw_tb1_bootstrap_plan_at(&self, daa_score: u64) -> Option<kaspa_consensus_core::Hash64> {
         self.private_tb1_bootstrap_plan.or_else(|| self.native_redemption_params_v33.palw_tb1_bootstrap_plan_at(daa_score))
     }
@@ -13226,9 +13244,18 @@ impl VirtualStateProcessor {
     /// participants, waiting for their seed) is not a schedule and is never reported as one, and a
     /// span whose snapshot found no seed anchor answers with no schedule and no permits.
     pub fn palw_round_lane_status_v1(&self, round: u64) -> Option<kaspa_consensus_core::palw_execution_lane_v1::PalwExecLaneStatusV1> {
+        self.palw_round_lane_at_v1(round, None)
+    }
+
+    // A publication fence around the read cannot by itself establish which
+    // virtual snapshot the grant was derived from. Check the actual snapshot
+    // before opening the potentially large history for a producer.
+    pub(crate) fn palw_round_lane_at_v1(
+        &self, round: u64, expected: Option<(BlockHash, u64)>,
+    ) -> Option<kaspa_consensus_core::palw_execution_lane_v1::PalwExecLaneStatusV1> {
         let lane = self.palw_execution_lane?;
-        let virtual_state = self.virtual_stores.read().state.get().unwrap();
-        if !lane.activation.is_active(virtual_state.daa_score) {
+        let virtual_state = self.virtual_stores.read().state.get().ok()?;
+        if expected.is_some_and(|(_, daa)| daa != virtual_state.daa_score) || !lane.activation.is_active(virtual_state.daa_score) {
             return None;
         }
         let annex = self.native_redemption_params_v33.isolated_gc2_profile_at(virtual_state.daa_score)
@@ -13242,6 +13269,9 @@ impl VirtualStateProcessor {
                 .filter(|anchor| !kaspa_consensus_core::blockhash::BlockHashExtensions::is_origin(anchor))?;
             (sink, anchor)
         };
+        if expected.is_some_and(|(parent, _)| sink != parent) {
+            return None;
+        }
         let span_daa = lane.schedule_span_daa_at(virtual_state.daa_score);
         let span = kaspa_consensus_core::palw_execution_lane_v1::palw_execution_span_v1(
             self.headers_store.get_daa_score(anchor).ok()?,

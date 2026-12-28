@@ -5,6 +5,8 @@ use crate::tx::{TransactionId, TransactionOutpoint};
 
 #[derive(Error, Debug, Clone)]
 pub enum UtxoInquirerError {
+    #[error("accepted history read {0:?}")]
+    History(crate::errors::consensus::HistoryReadV1),
     #[error("Transaction return address is coinbase")]
     TxFromCoinbase,
     #[error("Transaction not found at given accepting daa score")]

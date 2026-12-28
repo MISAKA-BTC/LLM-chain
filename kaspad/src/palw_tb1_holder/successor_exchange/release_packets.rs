@@ -48,6 +48,48 @@ pub(super) struct Close {
     pub certificate: Option<Hash64>,
 }
 
+#[derive(Default)]
+pub(super) struct Closes {
+    pub ready: [Option<Close>; 3],
+    deferred: [bool; 3],
+}
+
+impl Closes {
+    pub(super) fn role_only(close: Option<Close>) -> Self {
+        Self { ready: [None, None, close], ..Self::default() }
+    }
+
+    pub(super) fn get(&self, purpose: RecoveryPurpose) -> io::Result<Option<Close>> {
+        let i = purpose.ordinal() as usize;
+        if self.deferred[i] { return Err(io::ErrorKind::WouldBlock.into()); }
+        Ok(self.ready[i])
+    }
+}
+
+// A cold selected-history page for EXEC must not starve PANEL or ROLE.
+// Never infer a missing close from a failed read. Skip only the affected
+// relay on a stable publication, with no legacy fallback or extra send.
+pub(super) fn available_closes(
+    original: bool,
+    mut resolve: impl FnMut(RecoveryPurpose) -> io::Result<Option<Close>>,
+    check: impl Fn() -> io::Result<()>,
+) -> io::Result<Closes> {
+    let mut closes = Closes::default();
+    for purpose in RecoveryPurpose::ORDERED {
+        if original && purpose == RecoveryPurpose::Role { continue; }
+        match resolve(purpose) {
+            Ok(close) => closes.ready[purpose.ordinal() as usize] = close,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                check()?;
+                closes.deferred[purpose.ordinal() as usize] = true;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    if closes.deferred.contains(&true) { check()?; }
+    Ok(closes)
+}
+
 pub(super) fn receive(
     stream: &mut impl Read,
     root: &Path,
@@ -126,12 +168,16 @@ impl Exchange {
         let dir = directory(root, epoch.assignment);
         // Never let a resumed attempt fall through to a different purpose.
         let count = if connected.is_some() { 1 } else { routes };
+        let start = self.next;
         for offset in 0..count {
-            let index = connected.as_ref().map_or((self.next + offset) % routes, |c| c.key.route);
+            let index = connected.as_ref().map_or((start + offset) % routes, |c| c.key.route);
             let peer = index % 4;
             if peer == seat || dials.busy(peer) || writes.busy(peer) { continue; }
             let purpose = RecoveryPurpose::ORDERED[index / 4];
             let Some(Close { block: close, .. }) = closes[index / 4] else { continue };
+            // A failed read at the first peer must not monopolize future
+            // polls. A resumed socket already consumed its turn at dial.
+            if connected.is_none() { self.next = (index + 1) % routes; }
             if original_mining && native.palw_tb1_funded_mining_duty(view.0, epoch.assignment, seat, close, purpose)?.is_none() {
                 continue;
             }
@@ -146,7 +192,6 @@ impl Exchange {
                 round: epoch.round_ref(purpose), close, freeze: None };
             if connected.as_ref().is_some_and(|ready| ready.key != key) { continue; }
             if connected.is_none() {
-                self.next = (index + 1) % routes;
                 self.last_send = Some(Instant::now());
             }
             native.palw_tb1_verify_common_share(view.0, epoch.assignment, purpose, close, seat, &raw)?;
@@ -333,6 +378,54 @@ pub(super) fn reference(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blocked_history_does_not_withhold_sibling_publications_or_grant_a_legacy_close() {
+        use RecoveryPurpose::*;
+        for original in [true, false] {
+            let block = Hash64::from_u64_word(3);
+            let mut visited = vec![];
+            let closes = available_closes(original, |purpose| {
+                visited.push(purpose.ordinal());
+                if purpose == Exec { return Err(io::ErrorKind::WouldBlock.into()); }
+                Ok(Some(Close { block, certificate: Some(block) }))
+            }, || Ok(())).unwrap();
+            assert_eq!(visited, if original { vec![0, 1] } else { vec![0, 1, 2] });
+            assert!(closes.ready[0].is_none());
+            assert_eq!(closes.get(Exec).err().unwrap().kind(), io::ErrorKind::WouldBlock);
+            assert_eq!(closes.get(Panel).unwrap().unwrap().certificate, Some(block));
+            assert_eq!(closes.get(Role).unwrap().is_none(), original);
+        }
+        let waiting = available_closes(false, |_| Err(io::ErrorKind::WouldBlock.into()), || Ok(())).unwrap();
+        assert!(waiting.ready.iter().all(Option::is_none));
+        assert!(RecoveryPurpose::ORDERED.into_iter().all(|p| waiting.get(p).is_err()));
+    }
+
+    #[test]
+    fn a_moving_publication_or_invalid_record_discards_partial_relay_results() {
+        use std::cell::Cell;
+        for failure in [1, 2] {
+            let guards = Cell::new(0);
+            let mut reads = 0;
+            let result = available_closes(false, |purpose| {
+                reads += 1;
+                if purpose == RecoveryPurpose::Panel { return Err(io::ErrorKind::WouldBlock.into()); }
+                Ok(Some(Close { block: Hash64::from_u64_word(2), certificate: None }))
+            }, || {
+                guards.set(guards.get() + 1);
+                if guards.get() == failure { return Err(io::ErrorKind::WouldBlock.into()); }
+                Ok(())
+            });
+            assert_eq!(result.err().unwrap().kind(), io::ErrorKind::WouldBlock);
+            assert_eq!(reads, failure + 1);
+        }
+        let corrupt = available_closes(false, |purpose| match purpose {
+            RecoveryPurpose::Exec => Err(io::ErrorKind::WouldBlock.into()),
+            RecoveryPurpose::Panel => Err(io::ErrorKind::InvalidData.into()),
+            _ => panic!("corruption must stop the lookup"),
+        }, || Ok(()));
+        assert_eq!(corrupt.err().unwrap().kind(), io::ErrorKind::InvalidData);
+    }
 
     #[test]
     fn damaged_fourth_share_does_not_block_three_candidates_or_replace_a_pinned_seat() {

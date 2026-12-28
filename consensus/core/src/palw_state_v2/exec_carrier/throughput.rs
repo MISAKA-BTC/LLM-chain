@@ -187,7 +187,19 @@ mod tests {
                 old.clone_from(new);
             }
             let mut reader = SuffixReader::default();
-            let entries = [debit, exec, close];
+            let held = PalwDeltaEntryV2::KernelRouteRow {
+                table: TABLE,
+                key: super::super::key(super::super::HELD, spend.work),
+                old: Some(borsh::to_vec(&receipt.reservation).unwrap()),
+                new: None,
+            };
+            let entries = [held, debit, exec, close];
+            let check = super::super::restore::check_debits;
+            check(h(22), &entries).unwrap();
+            assert!(check(h(23), &entries).is_err());
+            assert!(check(h(22), &entries[1..]).is_err());
+            assert!(check(h(22), &entries[..2]).is_err());
+            assert!(check(h(22), &entries[2..]).is_err());
             reader.prepend(h(22), h(20), POW_ALGO_ID_HEARTBEAT_V1, &entries).unwrap();
             let c = reader.finish(h(20)).unwrap();
             assert_eq!(

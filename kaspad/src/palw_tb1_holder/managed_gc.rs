@@ -42,7 +42,7 @@ fn claim_name(name: &str) -> Option<Hash64> {
     (claim != Hash64::default() && claim.to_string() == raw).then_some(claim)
 }
 impl Controller {
-    pub(super) fn open(root: &Path, params: &Params) -> io::Result<Option<Self>> {
+    fn read_settings(root: &Path, params: &Params) -> io::Result<Option<Plan>> {
         let Some(raw) = bounded_packet(&root.join("managed-court-archives-v1.json"), 32 << 10)? else { return Ok(None) };
         let mut plan: Plan = serde_json::from_slice(&raw)?;
         if plan.version != 1
@@ -71,6 +71,16 @@ impl Controller {
         if paths.iter().any(|a| paths.iter().any(|b| a != b && a.starts_with(b))) {
             return Err(invalid("managed archive roots must not be nested"));
         }
+        Ok(Some(plan))
+    }
+
+    pub(super) fn preflight(root: &Path, params: &Params) -> io::Result<bool> {
+        let configured = Self::read_settings(root, params)?.is_some();
+        Ok(configured)
+    }
+
+    pub(super) fn open(root: &Path, params: &Params) -> io::Result<Option<Self>> {
+        let Some(plan) = Self::read_settings(root, params)? else { return Ok(None) };
         let bytes = serde_json::to_vec(&plan)?;
         let id = Hash64::from_bytes(*blake2b_simd::blake2b(&bytes).as_array());
         retain_once(root, "managed-court-archive-authority-v1", &bytes)?;

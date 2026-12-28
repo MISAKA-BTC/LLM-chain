@@ -21,6 +21,7 @@ struct Position {
 pub struct Replay {
     pub local_cache_until: Option<u64>,
     pub(super) claim: Hash64,
+    pub(super) local_replay_key: Hash64,
     pub(super) original_block: Hash64,
     pub(super) pending_operand: Option<PendingOperand>,
     inputs: HistoryInputTokens,
@@ -160,7 +161,7 @@ fn replay_live_original_inner(
     let mut tokens = inputs;
     work.append_replay_generated_prefix(&mut tokens, &generated[..generated.len()-1])?;
     let post = artifact.plan().program.schedule.layers.len() + 1;
-    Ok(Replay { local_cache_until: work.local_cache_until, post_slot: artifact.plan().slot_bases[post], post_occurrence: u32::try_from(post).map_err(invalid)?,
+    Ok(Replay { local_replay_key: work.local_replay_key_v1(claim)?, local_cache_until: work.local_cache_until, post_slot: artifact.plan().slot_bases[post], post_occurrence: u32::try_from(post).map_err(invalid)?,
         local_openings: LocalPositionOpenings::default(), pending_operand: None, claim, original_block: work.original_block, inputs: tokens, positions, matches, facts, roots: result.roots, last: *generated.last().expect("nonempty answer") })
 }
 
@@ -366,7 +367,7 @@ fn direct_job(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, work: &Hist
 pub(super) fn discover(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, model: &Path, work: &HistoryWork,
     directory: Option<&Path>, cache: &mut Option<Replay>) -> io::Result<Finding> {
     if let Some(dir)=directory { super::super::opening_journal::payload_retirement::require_available(dir,claim)?; }
-    if cache.as_ref().is_none_or(|r| (r.claim, r.original_block) != (claim, work.original_block)) {
+    if cache.is_none() {
         // Local job material is an optional acquisition shortcut. Only a matching
         // commitment may replace the selected Input openings, including after restart.
         let local = retained_job(directory, work).ok().flatten()

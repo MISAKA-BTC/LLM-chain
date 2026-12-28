@@ -162,6 +162,9 @@ pub struct GetPalwFenceScheduleRequest {
     pub view: String,
     #[serde(default)]
     /// For tb1-committee, empty or the public Borsh bootstrap plan encoded as hex.
+    /// For tb1-maintenance-v1, selected tip and local supervisor instance
+    /// (128/64 lowercase hex digits, slash-separated). Read only, single
+    /// observation. Never use the response as a reusable stop permit.
     pub key: String,
 }
 

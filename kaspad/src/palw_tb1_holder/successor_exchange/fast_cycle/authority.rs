@@ -102,21 +102,29 @@ impl Authority {
     pub(super) fn check_dispatch(&self, daa: u64) -> io::Result<()> {
         self.check_time(daa, false)
     }
-    pub fn open(root: &Path, params: &Params, key: &MLDSA87VerificationKey) -> io::Result<Option<Self>> {
+    pub(super) fn read_policy(root: &Path, params: &Params) -> io::Result<Option<(Self, MLDSA87VerificationKey)>> {
         let Some(bytes) = bounded_packet(&root.join("fast-cycle-worker-policy-v1.json"), 65536)? else { return Ok(None) };
         let signed: Signed = serde_json::from_slice(&bytes)?;
-        signed.terms.validate(params, key)?;
-        if hex::<2592>(&signed.verification_key_hex)?.as_slice() != key.as_slice() {
-            return Err(bad("resident cycle policy signer differs"));
-        }
+        let key = MLDSA87VerificationKey::new(hex::<2592>(&signed.verification_key_hex)?);
+        signed.terms.validate(params, &key)?;
         let message = borsh::to_vec(&signed.terms)?;
-        ml_dsa_87::portable::verify(key, &message, DOMAIN, &MLDSA87Signature::new(hex::<4627>(&signed.signature_hex)?))
+        ml_dsa_87::portable::verify(&key, &message, DOMAIN, &MLDSA87Signature::new(hex::<4627>(&signed.signature_hex)?))
             .map_err(|_| bad("resident cycle policy signature invalid"))?;
         let id = authority_id(DOMAIN, &message);
+        Ok(Some((Self {
+            terms: signed.terms, id, rounds: Vec::new(), review_rounds: Vec::new(), review_purposes: Vec::new(),
+            actions: BTreeMap::new(), signed_bytes: 0, private_bytes: 0,
+        }, key)))
+    }
+
+    pub fn open(root: &Path, params: &Params, key: &MLDSA87VerificationKey) -> io::Result<Option<Self>> {
+        let Some((mut out, declared)) = Self::read_policy(root, params)? else { return Ok(None) };
+        if declared.as_slice() != key.as_slice() {
+            return Err(bad("resident cycle policy signer differs"));
+        }
+        let id = out.id;
         retain_once(root, "fast-cycle-authority", id.as_byte_slice())?;
-        let review_purposes=read_review_permit(root,&signed.terms,id,key)?;
-        let mut out =
-            Self { terms: signed.terms, id, rounds: Vec::new(), review_rounds: Vec::new(), review_purposes, actions: BTreeMap::new(), signed_bytes: 0, private_bytes: 0 };
+        out.review_purposes = read_review_permit(root, &out.terms, id, key)?;
         let mut gap = false;
         for index in 0..out.terms.maximum_rounds {
             match bounded_packet(&root.join(format!("fast-cycle-round-{id}-{index}")), 512)? {
@@ -185,20 +193,39 @@ impl Authority {
         }
         Ok(())
     }
-    // Presence only. Keep a changed native round in the validation path
-    // so round() can reject the conflict with its original custody binding.
-    pub(super) fn has_round_slot(&self, lease: Hash64, claim: Option<Hash64>, round: &ExecutionRoundRefV2) -> bool {
+    fn round_slot(&self, lease: Hash64, claim: Option<Hash64>, round: &ExecutionRoundRefV2) -> Option<&Round> {
         match (claim, round.purpose) {
             (None, PurposeV2::Exec | PurposeV2::Panel) => {
                 let purpose = u8::from(round.purpose == PurposeV2::Panel);
-                self.rounds.iter().any(|r| (r.lease, r.sequence, r.purpose) == (lease, round.cycle_sequence, purpose))
+                self.rounds.iter().find(|r| (r.lease, r.sequence, r.purpose) == (lease, round.cycle_sequence, purpose))
             }
             (Some(claim), PurposeV2::Panel | PurposeV2::GateC) => {
                 let purpose = u8::from(round.purpose == PurposeV2::GateC);
-                self.review_rounds.iter().any(|r| (r.claim, r.duty.lease, r.duty.purpose) == (claim, lease, purpose))
+                self.review_rounds.iter().find(|r| (r.claim, r.duty.lease, r.duty.purpose) == (claim, lease, purpose)).map(|r| &r.duty)
             }
-            _ => false,
+            _ => None,
         }
+    }
+
+    // Presence only. Keep a changed native round in the validation path
+    // so round() can reject the conflict with its original custody binding.
+    pub(super) fn has_round_slot(&self, lease: Hash64, claim: Option<Hash64>, round: &ExecutionRoundRefV2) -> bool {
+        self.round_slot(lease, claim, round).is_some()
+    }
+
+    // A superseded connection must never create a reservation. Even if
+    // nothing will be sent, require the exact original duty before yielding.
+    pub(super) fn check_retained_round(
+        &self, daa: u64, lease: Hash64, claim: Option<Hash64>, round: &ExecutionRoundRefV2,
+    ) -> io::Result<()> {
+        self.check_time(daa, false)?;
+        let slot = self.round_slot(lease, claim, round).ok_or_else(|| bad("missing retained round reservation"))?;
+        if slot.sequence != round.cycle_sequence || slot.round != round.id()
+            || claim.is_some() && !self.review_purposes.contains(&slot.purpose)
+        {
+            return Err(bad("SigningStateUncertain: retained cycle no longer matches its reservation"));
+        }
+        Ok(())
     }
 
     // A scheduling hint only. A retained slot may drain after fresh intake

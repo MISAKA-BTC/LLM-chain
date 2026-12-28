@@ -131,6 +131,12 @@ mod receipt_tests {
         let original_key = [b"R".as_slice(), id.as_byte_slice()].concat();
         let approval_key = [b"A".as_slice(), id.as_byte_slice()].concat();
         route.aux.insert((TABLE, original_key), borsh::to_vec(&(opening.original_block, 400u64)).unwrap());
+        // Even the pre-profile approval came from a selected replay duty.
+        let draw = crate::palw_tb1::panel_reply_carrier::PanelReplayDuty {
+            chain: [1; 64], original: id, original_block: opening.original_block, certificate: h(34),
+            deadline: 400, duty: [2; 64], selected: vec![h(35)],
+        };
+        route.aux.insert((TABLE, [b"D".as_slice(), id.as_byte_slice()].concat()), borsh::to_vec(&draw).unwrap());
         route.aux.insert((TABLE, approval_key.clone()), borsh::to_vec(&opening.g14_block).unwrap());
         parent.kernel_route = Some(route);
         assert_eq!(parent.gc2_selected_original_receipt(id).unwrap(), None);

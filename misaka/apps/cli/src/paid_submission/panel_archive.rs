@@ -62,6 +62,30 @@ fn archive_expired(
     closed || (!selected && blue >= panel_blue) || daa >= release.min(original_end)
 }
 
+/// A descendant can advance while reading both signed bodies. Keep the
+/// exact committing header selected and reject an import, reconnect or
+/// republication at the same tip. Check the optional pin even on expiry.
+pub(super) async fn confirm_selection(
+    node: &NodeView,
+    session: &kaspa_wrpc_client::client::ReadSession,
+    before: &kaspa_rpc_core::market_position::PositionPublication,
+    view: &kaspa_consensus_core::palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1,
+    checkpoint: Option<super::PaidCheckpoint>,
+) -> CliResult {
+    if let Some(anchor) = checkpoint { anchor.check(node).await?; }
+    let tip = before.selected_block();
+    let current = worker_sink(node).await?;
+    let after = misaka_palw_sdk::resident_job::live_publication(&node.client, &node.params, current).await.map_err(error)?;
+    super::selected_carriage_header(node, tip, view.parent, view.committed_root).await?;
+    if before.import_epoch() != after.import_epoch() || (current == tip && before != &after)
+        || misaka_palw_sdk::resident_job::checked_import(&node.client, &node.params).await.map_err(error)? != before.import_epoch()
+        || !node.client.same_read_session(session)
+    {
+        return Err(error("archive publication changed during selected Original review"));
+    }
+    Ok(())
+}
+
 async fn selection(
     node: &NodeView,
     tip: Hash64,
@@ -71,6 +95,7 @@ async fn selection(
     claim: Hash64,
     original: Hash64,
     signed: Option<&[Transaction]>,
+    checkpoint: Option<super::PaidCheckpoint>,
 ) -> Result<SelectedArchive, CliError> {
     if node.params.genesis.hash != genesis {
         return Err(error("archive belongs to another genesis"));
@@ -78,22 +103,10 @@ async fn selection(
     let session = node.client.read_session();
     let before = misaka_palw_sdk::resident_job::live_publication(&node.client, &node.params, tip).await.map_err(error)?;
     let (view, header) = selected_carriage(node, tip).await?;
-    let check_publication = || async {
-        let current = worker_sink(node).await?;
-        let after = misaka_palw_sdk::resident_job::live_publication(&node.client, &node.params, current).await.map_err(error)?;
-        // A descendant can advance while reading both bodies. Keep checking
-        // the selected carriage and its original deadline. A new publication
-        // at exactly the same tip cannot inherit the old review.
-        super::selected_carriage_header(node, tip, view.parent, view.committed_root).await?;
-        if before.import_epoch() != after.import_epoch()
-            || before.selected_daa().is_some_and(|daa| daa != header.daa_score)
-            || (current == tip && before != after)
-            || !node.client.same_read_session(&session)
-        {
-            return Err(error("archive publication changed during selected Original review"));
-        }
-        Ok(())
-    };
+    if before.selected_daa().is_some_and(|daa| daa != header.daa_score) {
+        return Err(error("archive publication differs from the selected header"));
+    }
+    let check_publication = || confirm_selection(node, &session, &before, &view, checkpoint);
     let (receipt, _) = view
         .state
         .read_certified_exec(view.parent, close)
@@ -244,6 +257,7 @@ pub(super) async fn upload(
         job.claim,
         original,
         Some(&native),
+        checkpoint,
     )
     .await?;
     let auth = MinerAuthorization::load(mine_request).map_err(error)?;
@@ -287,7 +301,7 @@ pub(super) async fn upload(
         };
         if let Some(anchor) = checkpoint { anchor.check(&node).await?; }
         let current = selection(&node, tip, manifest.genesis, manifest.close, manifest.slot,
-                                manifest.claim, manifest.original_block, Some(&native)).await?;
+                                manifest.claim, manifest.original_block, Some(&native), checkpoint).await?;
         manifest.check_sizes(&current.work).map_err(error)?;
         if current.chain != chain || current.provider_key != provider_key || current.owner_key != owner_key
             || (current.work.original_block, current.work.job, current.work.roots, current.work.counts) != work
@@ -414,6 +428,7 @@ pub(crate) async fn serve(
                                 manifest.slot,
                                 manifest.claim,
                                 manifest.original_block,
+                                None,
                                 None,
                             )
                             .await

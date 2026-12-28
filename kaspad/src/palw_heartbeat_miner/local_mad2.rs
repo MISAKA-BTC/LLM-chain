@@ -218,6 +218,7 @@ struct ResidentPacketV2{
 #[derive(Deserialize)]
 #[serde(tag="kind",rename_all="snake_case",deny_unknown_fields)]
 enum ResidentStageV2{
+    Award{claim:Hash64},
     Exec{cycle:Hash64},
     Final{terms:kaspa_consensus_core::palw_tb1::qf1_work_carrier::FinalPacketTerms},
     Supply{claim:Hash64},
@@ -225,6 +226,20 @@ enum ResidentStageV2{
     WorkFault{claim:Hash64},
     MaterialRequest{claim:Hash64},
 }
+pub(crate) fn check_resident_award(claim: Hash64, transactions: &[Transaction]) -> io::Result<()> {
+    use kaspa_consensus_core::{palw_state_v2::moe3_award, palw_tb1::qf1_work_carrier,
+        palw_model_market_v1::moe2::award_reference::Moe2AwardSource};
+    let [marker, source, disclosure] = transactions else {
+        return Err(io::Error::other("resident award requires three exact carriers"));
+    };
+    let job = Moe2AwardSource::from_transactions([source]).map_err(|e|io::Error::other(e.reason()))?;
+    if marker.payload.as_slice()!=moe3_award::TAG || job.reference.claim!=claim || job.registration_context().is_none()
+        || qf1_work_carrier::work_disclosure(std::slice::from_ref(disclosure)).is_err() {
+        return Err(io::Error::other("resident award changed its winning Original or disclosure"));
+    }
+    Ok(())
+}
+
 impl ResidentPacketV2{
     fn into_local(self,params:&Params,daa:u64)->io::Result<LocalMad2>{
         let profile=params.palw_fast_final600_at(daa).filter(|p|p.id()==self.profile)
@@ -243,6 +258,12 @@ impl ResidentPacketV2{
         }
         let resident_final = matches!(&self.stage, ResidentStageV2::Final { .. });
         let (commitment,native_marker)=match self.stage{
+            ResidentStageV2::Award{claim}=>{
+                check_resident_award(claim, &transactions)?;
+                // Template eligibility reopens the selected subsidy, work and
+                // Ticket. This packet never supplies a synthetic Final marker.
+                (Hash64::default(),true)
+            },
             ResidentStageV2::Exec{cycle}=>{
                 use kaspa_consensus_core::palw_state_v2::fast_jobs::execution::ExecCloseV2;
                 let close=ExecCloseV2::decode(&transactions[0].payload,profile.max_jobs_per_cycle,profile.max_payload_bytes)?;
@@ -421,7 +442,7 @@ impl LocalMad2 {
     }
 
     fn read_bytes(path: &Path, params: &Params, daa: u64) -> io::Result<Option<Vec<u8>>> {
-        if params.net.network_type() == kaspa_consensus_core::network::NetworkType::Mainnet && params.public_model_profile_at(daa).is_none() {
+        if params.uses_genesis_contract() && params.public_model_profile_at(daa).is_none() {
             return Ok(None);
         }
         if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
@@ -1166,6 +1187,26 @@ mod tests {
         assert!(terms.check_group(&group[..1]).is_err());
         assert!(G14PacketTerms { claim: Hash64::default(), ..terms }.check_group(&group).is_err());
         assert!(terms.check_group(&[carrier(TAG), group[1].clone()]).is_err());
+    }
+
+    #[test]
+    fn award_packet_binds_the_claim_and_requires_embedded_registration_and_work() {
+        use kaspa_consensus_core::{
+            palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
+            palw_state_v2::moe3_award, palw_tb1::qf1_work_carrier::{FINAL_TAG, TAG},
+        };
+        let h = Hash64::from_u64_word;
+        let job = Moe2AwardReference { claim: h(3), attempt: [4; 32], close: h(5), slot: 1, reservation: h(6) };
+        let source = carrier(&job.encode_with_registration(&[9]).unwrap());
+        let packet = [carrier(moe3_award::TAG), source, carrier(&[TAG.as_slice(), &[1]].concat())];
+        assert!(check_resident_award(job.claim, &packet).is_ok());
+        assert!(check_resident_award(h(7), &packet).is_err());
+        assert!(check_resident_award(job.claim, &packet[..2]).is_err());
+        for (index, replacement) in [(0, carrier(FINAL_TAG)), (1, carrier(&job.encode())), (2, carrier(TAG))] {
+            let mut changed = packet.clone();
+            changed[index] = replacement;
+            assert!(check_resident_award(job.claim, &changed).is_err());
+        }
     }
 
     #[test]

@@ -5,7 +5,7 @@ use super::*;
 use kaspa_consensus_core::{
     config::{genesis::PALW_T12_GENESIS, params::PqEnforcementMode},
     network::NetworkType,
-    pq_accounts::native::recovery_fee::transport_v2::{self, owner},
+    pq_accounts::native::recovery_fee::{IsolatedCarrier, isolated_carrier},
 };
 
 fn enabled(params: &Params, daa: u64) -> bool {
@@ -17,7 +17,7 @@ fn enabled(params: &Params, daa: u64) -> bool {
 }
 
 fn frame(tx: &Transaction) -> bool {
-    transport_v2::is_frame(tx) || owner::is_frame(tx) || owner::spend::is_frame(tx)
+    isolated_carrier(tx).is_some_and(IsolatedCarrier::uses_v2_funds)
 }
 
 #[derive(Default)]

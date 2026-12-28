@@ -16,6 +16,7 @@ use std::{
 };
 
 pub mod shared;
+pub mod jobs;
 mod wallet;
 mod delivery;
 pub use delivery::{DeliveryEvidence, PaymentDelivery};
@@ -74,9 +75,22 @@ fn with_book<T: Default>(root: &Path, inspect: impl FnOnce(&Path) -> io::Result<
 }
 
 fn occupied_at(path: &Path, key: &[u8; 64]) -> io::Result<bool> {
+    if occupied_base(path, key)? {
+        return Ok(true);
+    }
+    match jobs::check_inputs(path, std::slice::from_ref(key), None) {
+        Ok(()) => Ok(false),
+        Err(e) if e.kind() == ErrorKind::WouldBlock => Ok(true),
+        Err(e) => Err(e),
+    }
+}
+
+fn occupied_base(path: &Path, key: &[u8; 64]) -> io::Result<bool> {
     match path.join(name(key)).symlink_metadata() {
         Ok(_) => Ok(true),
-        Err(e) if e.kind() == ErrorKind::NotFound => index::occupied(path, key),
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            Ok(index::occupied(path, key)? || shared::sealed_resident_keys(path, std::slice::from_ref(key))?)
+        }
         Err(e) => Err(e),
     }
 }
@@ -234,6 +248,12 @@ fn prepare_set(root: &Path, owner: [u8; 64], keys: &[[u8; 64]], mode: Mode) -> i
 }
 
 fn prepare_inner(root: &Path, owner: [u8; 64], keys: &[[u8; 64]], mode: Mode) -> io::Result<Preparation> {
+    let (dir, locks) = lock_shards(root, keys)?;
+    jobs::check_inputs(root, keys, None)?;
+    prepare_locked(root, owner, keys, mode, dir, locks)
+}
+
+fn lock_shards(root: &Path, keys: &[[u8; 64]]) -> io::Result<(File, Vec<File>)> {
     if keys.is_empty() || keys.len() > 65_536 || keys.windows(2).any(|p| p[0] >= p[1]) {
         return Err(invalid());
     }
@@ -255,6 +275,12 @@ fn prepare_inner(root: &Path, owner: [u8; 64], keys: &[[u8; 64]], mode: Mode) ->
         }
         locks.push(lock);
     }
+    Ok((dir, locks))
+}
+
+fn prepare_locked(
+    root: &Path, owner: [u8; 64], keys: &[[u8; 64]], mode: Mode, dir: File, locks: Vec<File>,
+) -> io::Result<Preparation> {
     let pending = root.join(format!("{}.pending", name(&owner)));
     let committed = root.join(format!("{}.held", name(&owner)));
     let entries: Vec<_> = keys.iter().map(|id| root.join(name(id))).collect();
@@ -305,6 +331,11 @@ fn prepare_inner(root: &Path, owner: [u8; 64], keys: &[[u8; 64]], mode: Mode) ->
             }
             abandoned.push(entry);
         }
+    }
+    // One snapshot lookup per proposed set. The initial resident keys
+    // cannot be freed by simultaneous loss of primary and index links.
+    if shared::sealed_resident_keys(root, keys)? {
+        return Err(invalid());
     }
     for entry in abandoned {
         fs::remove_file(entry)?;

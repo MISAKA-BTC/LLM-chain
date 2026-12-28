@@ -151,14 +151,23 @@ impl AssetRows {
         let action = ActionRows::read(state, signer, order)?;
         let mut foreign = foreign.clone();
         let movement = matches!(order.side, Side::Transfer { .. } | Side::TransferFrom { .. } | Side::Approve { .. });
-        foreign.conflict |= movement && foreign.positions.overlaps(signer, candidates);
-        let shared = (movement && (foreign.conflict || foreign.has_sells() || foreign.positions.mixed_candidates(signer, candidates)))
+        // Snapshot all payers when independently sourced packets can
+        // interleave with local alternatives. A failed joint read must
+        // not silently downgrade a transfer to a local wallet delta.
+        foreign.conflict |= movement
+            && (foreign.positions.overlaps(signer, candidates, foreign.has_sells())
+                || foreign.positions.mixed_candidates(signer, candidates));
+        let shared = (movement && foreign.conflict)
             .then(|| foreign.positions.read(state, signer, order, candidates))
             .flatten();
-        let all = if shared.is_some() { Some(foreign.positions.orders()) } else { foreign.orders(candidates) };
+        let balances = (movement && !foreign.conflict).then(|| Balances::read(state, signer, candidates)).flatten();
+        let all = if shared.is_some() {
+            Some(foreign.positions.orders())
+        } else {
+            balances.as_ref().and_then(|_| foreign.orders(candidates))
+        };
         let keep_links = all.is_some() || (movement && foreign.positions.verified.is_some());
         let book = Book::read(state, profile, all.as_ref().unwrap_or(candidates), keep_links);
-        let balances = (movement && !foreign.conflict).then(|| Balances::read(state, signer, candidates)).flatten();
         let point = state.last_point().ok_or_else(|| std::io::Error::other("missing POSITION checkpoint"))?;
         Ok(Self {
             scope: (signer, order, candidates.clone()),
@@ -173,6 +182,37 @@ impl AssetRows {
             balances,
             shared,
         })
+    }
+
+    /// Read the predecessor after the accepting projection. Index only
+    /// makers named by verified sells. The ordinary compare checks both
+    /// state roots and never substitutes a current-tip order for a missing bid.
+    pub fn read_predecessor(&self, state: &PalwChainStateV2) -> std::io::Result<Self> {
+        let (signer, order, candidates) = &self.scope;
+        let mut prior = Self::read_with_writers(state, self.profile, *signer, *order, candidates, &self.foreign)?;
+        let orders = if self.shared.is_some() {
+            Some(self.foreign.positions.orders())
+        } else {
+            self.balances.as_ref().and_then(|_| self.foreign.orders(candidates))
+        };
+        if let (Some(profile), Some(orders)) = (self.profile, orders)
+            && let Some(keys) = cross::maker_keys(&orders, &self.book, self.block)
+        {
+            for id in keys {
+                // The buyer may be the recipient or a third payer. Resolve
+                // ownership at both roots before allowing a single credit.
+                let Some(post) = self.book.0.get(&id) else { continue };
+                let Ok(owner) = serde_json::from_value::<Hash64>(post["owner"].clone()) else { continue };
+                // An unsuccessful cancellation can name this same maker.
+                // Its compact history does not supply the parent's last rank.
+                if owner == Hash64::default() {
+                    continue;
+                }
+                let Ok(Some(bid)) = state.checked_resting_bid(profile, order.model, owner, id) else { continue };
+                prior.book.0.insert(id, bid);
+            }
+        }
+        Ok(prior)
     }
 
     /// Opt in only on a local read or a v4 query. Return the target row
@@ -279,10 +319,17 @@ impl AssetRows {
             self.resolve_writers(&mut after, p, scope)?
         };
         let (signer, order, candidates) = &self.scope;
-        let credits = self.foreign.credits(&self, &after, p);
+        let credits = if self.shared.is_some() || after.shared.is_some() {
+            None
+        } else {
+            self.foreign.credits(&self, &after, p)
+        };
         let overlap = credits.is_none();
+        // Neither a shared payer interval nor a resting bid credit can be
+        // attributed by comparing the target wallet in isolation.
+        let mixed = credits.as_ref().is_some_and(cross::Credits::has_maker_credits);
         let mut report = self.action.compare_writers(
-            after.action, p.daa, p.transaction, candidates, interference || overlap, !ordered.is_empty(),
+            after.action, p.daa, p.transaction, candidates, interference || overlap || mixed, !ordered.is_empty(),
         )?;
         let partial = ordered.iter().any(|row| row["applied"].is_null());
         if !ordered.is_empty() {
@@ -305,10 +352,12 @@ impl AssetRows {
         } else if placement || cancelled.is_some() {
             self.book.change(&after.book, self.profile, *signer, *order, p.transaction, p, &pairs)
         } else {
-            self.replay(&after, p, &pairs, credits?).or_else(|| self.replay_shared(&after, p, &pairs))
+            self.replay(&after, p, &pairs, credits?)
         };
         if let Some(a) = amounts {
-            if overlap {
+            // All relevant writers have now been reconciled. Clients
+            // reject receipts that claim both an effect and an unknown writer.
+            if overlap || mixed {
                 report.as_object_mut()?.remove("interferingWriter");
             }
             report["assetEffect"] = json!({
@@ -369,23 +418,14 @@ impl AssetRows {
         Some(())
     }
 
-    // In a mixed group all candidates must exhaust this signer's unique
-    // nonce interval. Reconstruct debits, credits and allowances separately.
+    // The applied candidates must exhaust this signer's unique nonce
+    // interval. Reconstruct debits, credits and allowances separately.
     // A conflicting candidate or an unexplained write leaves the effect unknown.
     fn replay(&self, after: &Self, p: AssetPoint, pairs: &book::Pairs, mut credits: cross::Credits) -> Option<Amounts> {
-        let (signer, _, candidates) = &self.scope;
+        let signer = &self.scope.0;
         let mut balances = self.balances.clone()?;
         let end = after.balances.as_ref()?;
-        let mut steps = BTreeMap::new();
-        if balances.next.checked_add(candidates.len() as u64)? != end.next {
-            return None;
-        }
-        for (&id, &order) in candidates {
-            let (_, nonce, _) = action(order.side)?;
-            if steps.insert(nonce, (id, order)).is_some() {
-                return None;
-            }
-        }
+        let steps = self.local_steps(p, &balances, end)?;
         let mut target = None;
         for (nonce, (id, order)) in steps {
             if balances.next != nonce {
@@ -396,6 +436,11 @@ impl AssetRows {
                 Side::Transfer { .. } | Side::Approve { .. } | Side::TransferFrom { .. } => {
                     if palw_model_sell_window_v1(p.daa, order.deadline) != PalwModelSellWindowV1::Live {
                         return None;
+                    }
+                    let ready = credits.before_debit(&self.foreign, id)?;
+                    if ready != 0 {
+                        let wallet = balances.wallet(*signer)?;
+                        *wallet = wallet.checked_add(ready)?;
                     }
                     let effect = balances.apply(*signer, order)?;
                     if id == p.transaction {

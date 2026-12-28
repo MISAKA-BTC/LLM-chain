@@ -125,6 +125,7 @@ impl PalwChainStateV2{
         let locked=LockedAward::decode_bounded(raw,raw.len()).map_err(bad)?;
         let award=self.moe3_award_receipt(claim).ok_or(bad("missing deferred custody view award"))?;
         let funding=self.moe3_issued_funding(claim).ok_or(bad("missing deferred custody view source"))?;
+        locked.check_service_plan(self,claim,&award,&funding).map_err(bad)?;
         let opening=custody_opening(route,claim,&locked,&award,&funding).map_err(bad)?;
         let lost=worker_forfeiture::opening(route,claim,&locked,&award,&funding).map_err(bad)?;
         let mut retained=DeferredCustodyAmounts{

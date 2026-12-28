@@ -15,6 +15,7 @@ pub fn derive_candidate_snapshot(
     if offer.profile != lease.profile.id() || offer.network != lease.profile.network
         || params.palw_fast_final600_at(parent.daa_score).map(|p| p.id()) != Some(offer.profile)
         || offer.source_anchor != parent.block || terms.snapshot_parent != parent.block
+        || !lease.review_window_possible(offer, parent.daa_score)?
         || terms.original_deadline_daa > offer.job.quote.deadline
         || terms.original_deadline_daa >= lease.lease.original_evidence_until_exclusive_daa
         || lease.profile.court.stages(terms.original_deadline_ms).map_err(invalid)?.inclusion_end_ms > lease.lease.coverage_until_ms
@@ -93,7 +94,7 @@ pub(super) fn check_retained_snapshot(
     row.validate()?;
     let lease = state.fast_cycle_lease(row.lease)?.ok_or_else(|| invalid("snapshot lost native profile lease"))?;
     if row.network != lease.profile.network || row.profile != lease.profile.id() || lease.profile.review != Some(row.policy)
-        || row.parent.blue_score > state.last_point().ok_or_else(|| invalid("missing selected state point"))?.blue_score
+        || !point_at_or_before(row.parent, *state.last_point().ok_or_else(|| invalid("missing selected state point"))?)
     { return Err(invalid("candidate snapshot changes its historical native scope")); }
     state.verify_retained_minimal_candidates(row)?;
     Ok(lease)

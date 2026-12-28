@@ -2,12 +2,16 @@
 //! Every new trial pins a native economics snapshot before any offer signature.
 use super::*;
 use super::clock::IntakeClock;
-use super::super::funding::JobFunding;
+use super::super::funding::{JobFunding, job_resources as resources};
+mod signing;
 mod template;
+mod models;
 mod dispatch;
 mod progress;
 mod ancestry;
 mod budget;
+mod follow_on;
+mod delivery;
 use dispatch::{pending_pass, rotate};
 use misaka_palw_remote::tb1_exposure::resident_authority::{
     authority_id, JobTemplateV1 as Template, SignedJobTemplateV1 as SignedTemplate, ResidentJobTrialV1 as Trial,
@@ -287,7 +291,9 @@ impl JobSource {
         if let Some(m) = &self.minimal { out.extend(&m.review_fee_inputs); out.push(m.review.miner_bond.0); }
         out
     }
-    pub fn open(root: &Path, params: &Params, authority: &authority::Authority) -> io::Result<Option<Self>> {
+    pub(super) fn read_authority(
+        root: &Path, params: &Params, authority: &authority::Authority,
+    ) -> io::Result<Option<(SignedTemplate, Option<TemplateV2>, Template, usize, Hash64)>> {
         let Some((signed, minimal_version)) = read_template(root)? else { return Ok(None); };
         let minimal: Option<TemplateV2> = if minimal_version { Some(borsh::from_slice(&signed.body)?) } else { None };
         let terms: Template = match &minimal { Some(m) => m.base.clone(), None => borsh::from_slice(&signed.body)? };
@@ -314,6 +320,11 @@ impl JobSource {
         }
         let domain: &[u8] = if minimal_version { JOB_ID_DOMAIN_V2 } else { JOB_ID_DOMAIN_V1 };
         let id = authority_id(domain, &signed.body);
+        Ok(Some((signed, minimal, terms, count, id)))
+    }
+
+    pub fn open(root: &Path, params: &Params, authority: &mut authority::Authority) -> io::Result<Option<Self>> {
+        let Some((signed, minimal, terms, count, id)) = Self::read_authority(root, params, authority)? else { return Ok(None) };
         retain_once(root, "resident-job-template-authority", id.as_byte_slice())?;
         let keys = [
             ml_dsa_87::generate_key_pair(misaka_palw_remote::tb1_exposure::common_keys::read_operator_seed(&root.join("resident-job-input-87.seed"))?),
@@ -325,10 +336,22 @@ impl JobSource {
         }
         let profile = params.palw_fast_final600.ok_or_else(|| bad("missing job profile"))?;
         let mut out = Self { terms, minimal, network: profile.network, profile, id, keys, trials: BTreeMap::new(), pending: BTreeSet::new(), progress: progress::Progress::default(), reporter: budget::Reporter::default(), reserved_reward: 0, reserved_original_fees: 0, reserved_review_fees: 0 };
+        for (trial, daa) in resources::prepared(root, params.genesis.hash, authority.id(), id)? {
+            out.check_trial(&trial)?;
+            if !authority.has_job_action(id, trial.ordinal)? {
+                let staged = bounded_packet(&root.join(scratch_name(id)), offer::MAX_BODY_BYTES + 128)?;
+                if staged.as_deref() != Some(borsh::to_vec(&trial)?.as_slice())
+                    || trial_records(root,id,trial.ordinal)?.is_some()
+                    || !(out.terms.not_before_daa..out.terms.expires_daa).contains(&daa) {
+                    return Err(bad("SigningStateUncertain: missing staged Job resource debit"));
+                }
+                authority.job(root, daa, id, trial.ordinal, trial.offer.cycle_sequence, &trial.offer.message()?)?;
+            }
+        }
         out.reconcile_preparing(root, authority, true)?;
         let mut retained_bytes = 0u64;
         for ordinal in 0..count as u64 {
-            if let Some((intent, packet)) = trial_records(root, id, ordinal)? {
+            if let Some((intent, packet)) = signing::restore(root, id, ordinal)? {
                 let trial: Trial = borsh::from_slice(&intent)?;
                 if trial.template != id || trial.ordinal != ordinal {
                     return Err(bad("SigningStateUncertain: Job intent changes its original template or ordinal"));
@@ -355,6 +378,7 @@ impl JobSource {
                 return Err(bad("SigningStateUncertain: reserved Job lost its frozen intent"));
             }
         }
+        resources::restore(root, params.genesis.hash, authority.id(), &out.trials)?;
         // Cursors can only order work already authenticated above.
         out.progress = progress::Progress::open(root, id, count as u64, out.terms.jobs_per_cycle)?;
         Ok(Some(out))
@@ -367,7 +391,7 @@ impl JobSource {
         if trial.template != self.id || trial.ordinal >= self.terms.original_fee_inputs.len() as u64 {
             return Err(bad("SigningStateUncertain: scratch Job leaves its template"));
         }
-        let recorded = trial_records(root, self.id, trial.ordinal)?;
+        let recorded = signing::restore(root, self.id, trial.ordinal)?;
         let reserved = authority.has_job_action(self.id, trial.ordinal)?;
         if reserved {
             authority.check_job_reservation(self.id, trial.ordinal, trial.offer.cycle_sequence, &trial.offer.message()?)?;
@@ -379,6 +403,35 @@ impl JobSource {
             self.check_trial(&trial)?;
             retain_once(root, &trial_name(self.id, trial.ordinal, "intent"), &bytes)?;
         }
+        Ok(())
+    }
+
+    // A failed append need not wait for process restart. The scratch slot
+    // cannot be replaced while its shared debit has no matching local row.
+    fn resume_committed(&mut self,root:&Path,params:&Params,authority:&mut authority::Authority)->io::Result<()> {
+        let Some(bytes)=bounded_packet(&root.join(scratch_name(self.id)), offer::MAX_BODY_BYTES+128)? else{return Ok(())};
+        let trial:Trial=borsh::from_slice(&bytes)?;
+        if let Some(prior)=self.trials.get(&trial.ordinal){return check_frozen_trial(prior,&trial)}
+        self.check_trial(&trial)?;
+        let committed=resources::prepared(root,params.genesis.hash,authority.id(),self.id)?
+            .into_iter().find(|(saved,_)|saved.ordinal==trial.ordinal);
+        let Some((saved,daa))=committed else {
+            if authority.has_job_action(self.id,trial.ordinal)?||root.join(resources::receipt(&trial)).try_exists()? {
+                return Err(bad("lost committed Job resource row"));
+            }
+            return Ok(());
+        };
+        check_frozen_trial(&saved,&trial)?;
+        if !(self.terms.not_before_daa..self.terms.expires_daa).contains(&daa) {
+            return Err(bad("Job commitment is outside its original authority"));
+        }
+        if !authority.has_job_action(self.id,trial.ordinal)? {
+            authority.job(root,daa,self.id,trial.ordinal,trial.offer.cycle_sequence,&trial.offer.message()?)?;
+        }
+        self.reconcile_preparing(root,authority,true)?;
+        self.account(&trial)?;
+        self.pending.insert(trial.ordinal);
+        self.trials.insert(trial.ordinal,trial);
         Ok(())
     }
 
@@ -484,6 +537,7 @@ impl JobSource {
             self.progress.select(begin..after, slots)?;
             // A snapshot or lease-specific hold must not monopolize every
             // heartbeat. A successful signing restores earliest-first order.
+            let mut checked_model = false;
             let order = rotate(first..end + 1, first + self.progress.active().next_sequence);
             for sequence in order.into_iter().flatten() {
                 // A failing lease or Ready lookup must not monopolize the
@@ -531,6 +585,13 @@ impl JobSource {
                     // guard pins tip and import epoch across the entire pass.
                     if !draft_fees_ready(fees, fresh_resident,
                         || admission.recheck(native, Some(daa)))? { continue; }
+                    // Only a new, prepared trial can consume a fresh model
+                    // authorization. Pending intent recovery and old signed
+                    // offers retain their own immutable admission contract.
+                    if !checked_model {
+                        if !models::eligible(params, state, &profile, daa, &self.terms)? { return Ok(()); }
+                        checked_model = true;
+                    }
                     let Some(owner) = state.bond(&self.terms.job.quote.funding_bond) else {
                         // The immutable template shares this Bond across its
                         // slots. A rollback can temporarily remove it.
@@ -567,7 +628,11 @@ impl JobSource {
             // The snapshot reader runs native unsigned preflight too. A
             // capacity hold here has the same scope as one at final preflight.
             let (checked_daa, snapshot) = match native.palw_minimal_review_candidate_snapshot_v1(tip, &trial.offer) {
-                Err(error) if capacity_hold(&error) => return Ok(None),
+                Err(error) if capacity_hold(&error) => {
+                    kaspa_core::debug!("[palw-tb1-holder] Job template={} ordinal={} waits for selected capacity at next preflight: {error}",
+                        self.id, trial.ordinal);
+                    return Ok(None);
+                }
                 result => result?,
             };
             if checked_daa != daa { return Err(io::ErrorKind::WouldBlock.into()); }
@@ -610,15 +675,16 @@ impl JobSource {
         mut funding: Option<&mut JobFunding<'_>>, protected: &[TransactionOutpoint],
     ) -> io::Result<Option<u64>> {
         view::current(native, tip, epoch)?;
-        let mut admission = IntakeClock::read(native, tip, (params.is_paid_devnet() || params.palw_resident_service_v3.is_some()) && self.minimal.is_some())?;
+        let mut admission = IntakeClock::read(native, tip, super::uses_intake_clock(params) && self.minimal.is_some())?;
         // Legacy supply remains parallel to succession. V3 can create a new
         // signing action only inside the payer's serialized dispatch turn.
         let resident = admission.candidate_daa().is_some_and(|daa| params.resident_service_v3_active_at(daa));
         if resident != funding.is_some() { return Ok(None); }
+        self.resume_committed(root,params,authority)?;
         // One extra unsigned probe, only within the same intake clock. Never
         // retry a different slot after staging bytes or debiting an action.
         let mut skipped = None;
-        let (trial, daa, budget, review_budget, message) = loop {
+        let (trial, daa, budget, review_budget, message, attempt) = loop {
             let Some(mut candidate) = self.next_draft(params, native, tip, epoch, &mut admission, funding.as_deref(), skipped)?
                 else { return Ok(None) };
             if let Some((daa, message)) = self.price_draft(root, authority, params, native, tip, epoch, admission, &mut candidate)? {
@@ -630,8 +696,35 @@ impl JobSource {
                         |p| protected.contains(&p) || self.protects_source(p))?,
                     None => true,
                 };
-                if quoted { break (candidate, daa, budget, review_budget, message); }
+                if quoted && (!resident || delivery::ready(root, self, &candidate, daa)) {
+                    // A later sequence's missing input cannot veto a real, independent
+                    // Job. The current quote, payer and all native holds are mandatory.
+                    let forecast = funding.as_deref().map(|payer| {
+                        self.forecast(params, native, &candidate, authority, daa, &message, payer)
+                    });
+                    if let Some(payer) = &funding { payer.recheck(native, &candidate.offer)?; }
+                    match resources::acquire(root, params, native, tip, epoch, authority.id(), &candidate, funding.as_deref(), daa) {
+                        Ok(attempt) => {
+                            match forecast {
+                                Some(Ok(plan)) => plan.report(&attempt, funding.as_deref().and_then(|p|p.demand), candidate.offer.profile),
+                                Some(Err(e)) => kaspa_core::warn!(
+                                    "[palw-tb1-holder] Job {} later funding unknown, terminalFundingProven=false: {e}",
+                                    candidate.offer.id()
+                                ),
+                                None => (),
+                            }
+                            break (candidate, daa, budget, review_budget, message, attempt);
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                            kaspa_core::debug!("[palw-tb1-holder] Job {} waits for resource refresh: {e}",candidate.offer.id());
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
             }
+            // A priced draft that lost the last shared slot cannot lend
+            // its payer or input to the signed lane later in this turn.
+            if let Some(payer) = funding.as_deref_mut() { payer.discard_quote(); }
             // An unpriced carrier and a native capacity hold share the same
             // single extra probe. Neither can create a second signing turn.
             view::current(native, tip, epoch)?;
@@ -641,9 +734,10 @@ impl JobSource {
         };
         let frozen = borsh::to_vec(&trial)?;
         stage_unsigned(root, self.id, &frozen)?;
-        if let Some(payer) = &funding { payer.recheck(native, &trial.offer)?; }
         view::current(native, tip, epoch)?;
         admission.recheck(native, Some(daa))?;
+        signing::prepare(root,self.id,trial.ordinal,&frozen)?;
+        attempt.commit(root, params, native, funding.as_deref_mut())?;
         authority.job(root, daa, self.id, trial.ordinal, trial.offer.cycle_sequence, &message)?;
         retain_once(root, &trial_name(self.id, trial.ordinal, "intent"), &frozen)?;
         // The native source and exact action are already frozen. Once intent is
@@ -654,6 +748,7 @@ impl JobSource {
         self.pending.insert(trial.ordinal);
         self.trials.insert(trial.ordinal, trial.clone());
         self.sign_retained(root, authority, &trial, || {
+            resources::recheck(root, params, native, tip, epoch, authority.id(), &trial)?;
             if let Some(payer) = &funding { payer.recheck(native, &trial.offer)?; }
             view::current(native, tip, epoch)?;
             admission.recheck(native, Some(daa))
@@ -662,34 +757,10 @@ impl JobSource {
         self.progress.active().next_sequence = 0;
         Ok(Some(trial.ordinal))
     }
-    fn sign_retained(&self, root: &Path, authority: &authority::Authority, trial: &Trial,
-        before_sign: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
-        self.check_trial(trial)?;
-        let message=trial.offer.message()?;
-        authority.check_job_reservation(self.id,trial.ordinal,trial.offer.cycle_sequence,&message)?;
-        let Some((intent,packet))=trial_records(root,self.id,trial.ordinal)? else{
-            return Err(bad("SigningStateUncertain: retained Job intent disappeared"));
-        };
-        let saved:Trial=borsh::from_slice(&intent)?;
-        check_frozen_trial(&saved,trial)?;
-        if let Some(packet)=packet {
-            let reward:[u8;2592]=self.keys[1].verification_key.as_slice().try_into().map_err(bad)?;
-            if offer::decode_and_verify(&packet,&self.profile,|_|Some(reward))?!=trial.offer {
-                return Err(bad("SigningStateUncertain: saved Job packet changes its exact intent"));
-            }
-            return Ok(());
-        }
-        let domains = trial.offer.signature_domains()?;
-        before_sign()?;
-        let signatures=signatures_for_reserved(authority,self.id,trial.ordinal,trial.offer.cycle_sequence,&message,domains,&self.keys)?;
-        let payload = trial.offer.payload([signatures[0].as_ref(), signatures[1].as_ref(), signatures[2].as_ref()])?;
-        retain_once(root, &trial_name(self.id, trial.ordinal, "signed"), &payload)?;
-        Ok(())
-    }
     fn dispatch_window(&self, native: &dyn ConsensusApi, params: &Params, tip: Hash64, epoch: u64)
         -> io::Result<std::ops::Range<u64>> {
         view::current(native, tip, epoch)?;
-        let mut admission = IntakeClock::read(native, tip, (params.is_paid_devnet() || params.palw_resident_service_v3.is_some()) && self.minimal.is_some())?;
+        let mut admission = IntakeClock::read(native, tip, super::uses_intake_clock(params) && self.minimal.is_some())?;
         let mut window = None;
         native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
             if window.is_some() { return Err(bad("repeated Job dispatch callback")); }
@@ -719,6 +790,7 @@ impl JobSource {
         funding: &mut JobFunding<'_>, protected: &[TransactionOutpoint])->io::Result<Option<u64>> {
         for ordinal in pending_pass(&self.pending, window, self.progress.active().pending) {
             self.progress.active().pending = ordinal + 1;
+            if !signing::can_resume(root,self.id,ordinal)? { continue; }
             let trial=self.trials.get(&ordinal).ok_or_else(||bad("pending Job lost its original intent"))?;
             authority.check_job_reservation(self.id,ordinal,trial.offer.cycle_sequence,&trial.offer.message()?)?;
             authority.check_dispatch(native.get_virtual_daa_score())?;
@@ -731,6 +803,7 @@ impl JobSource {
                 authority.id(), trial_action(self.id, ordinal)?, false, &trial.offer,
                 |p| protected.contains(&p) || self.protects_source(p))? { continue; }
             self.sign_retained(root, authority, trial, || {
+                resources::recheck(root, params, native, tip, epoch, authority.id(), trial)?;
                 funding.recheck(native, &trial.offer)?;
                 if let Some(daa) = admission.candidate_daa() {
                     authority.check_dispatch(daa)?;
@@ -767,12 +840,25 @@ impl JobSource {
         epoch: u64,
         funding: &mut JobFunding<'_>, protected: &[TransactionOutpoint], allow_new: bool,
     ) -> io::Result<Option<JobPacket>> {
+        self.resume_committed(root,params,authority)?;
+        let allow_supply = allow_new && params.palw_resident_service_v3.is_some();
+        let mut fresh_tried = false;
         if !self.trials.is_empty() {
             let window = self.dispatch_window(native, params, tip, epoch)?;
             if window.is_empty() { return Ok(None); }
             // Advance the hint even on a transient failed probe. An error
             // still aborts this pass; the next one reads a new dispatch window.
             self.progress.select(window.clone(), self.terms.jobs_per_cycle)?;
+            // A signed but unaccepted packet may stay selectable forever
+            // (e.g. a lost response or a depleted send allowance). Rotate
+            // before its next retry without changing any frozen ordinal.
+            let compete = allow_supply && window.end - window.start > 1 && self.trials.range(window.clone()).next().is_some();
+            fresh_tried = self.progress.take_fresh(compete);
+            if fresh_tried && let Some(ordinal) = self.supply_once(
+                root, params, authority, native, tip, epoch, Some(&mut *funding), protected,
+            )? {
+                return self.read_signed(root, native, params, tip, epoch, ordinal);
+            }
             let mut next = self.progress.active().lane;
             let result = dispatch::retained(&mut next, allow_new, |lane| match lane {
                 dispatch::Lane::Pending => {
@@ -790,6 +876,12 @@ impl JobSource {
                         if self.pending.contains(&ordinal) || funding.conflicts(&trial.offer) { continue; }
                         if let Some(packet) = self.read_signed(root, native, params, tip, epoch, ordinal)? {
                             if funding.conflicts(&packet.offer) { continue; }
+                            // An already submitted carrier can remain absent
+                            // from one ledger while its Job is still open.
+                            // Do not let it repeatedly win this pass and
+                            // then fail at the payer ahead of all new work.
+                            if !funding.retained_carrier_available(native, tip, epoch, authority.id(), &packet,
+                                |p| protected.contains(&p) || self.protects_source(p))? { continue; }
                             return Ok(Some(Some(packet)));
                         }
                     }
@@ -801,24 +893,15 @@ impl JobSource {
             if self.pending.range(window).next().is_some() {
                 self.progress.active().lane = next;
             }
+            self.progress.after_retained(compete, fresh_tried, &result);
             if let Some(packet) = result? { return Ok(packet); }
         }
-        if !allow_new || params.palw_resident_service_v3.is_none() { return Ok(None); }
+        if !allow_supply || fresh_tried { return Ok(None); }
         let Some(ordinal) = self.supply_once(root, params, authority, native, tip, epoch, Some(funding), protected)?
             else { return Ok(None) };
         self.read_signed(root, native, params, tip, epoch, ordinal)
     }
 
-    // Re-read the packet and verify its original signatures, branch, fees and
-    // capacity even when the signing action just completed in this turn.
-    fn read_signed(&self, root: &Path, native: &dyn ConsensusApi, params: &Params, tip: Hash64,
-        epoch: u64, ordinal: u64) -> io::Result<Option<JobPacket>> {
-        let trial = self.trials.get(&ordinal).ok_or_else(|| bad("missing signed Job trial"))?;
-        let payload = bounded_packet(&root.join(trial_name(self.id, ordinal, "signed")), offer::MAX_PAYLOAD_BYTES)?
-            .ok_or_else(|| bad("SigningStateUncertain: resident job lost its signed packet"))?;
-        let packet = JobPacket { action: trial_action(self.id, ordinal)?, template: self.id, ordinal, offer: trial.offer.clone(), payload };
-        Ok(ready(native, params, tip, epoch, &packet)?.then_some(packet))
-    }
 }
 
 /// Read live eligibility for the exact retained proposal. Expiry or a target
@@ -845,7 +928,9 @@ fn offer_scores(
     admission: &mut IntakeClock, native: &dyn ConsensusApi, params: &Params, tip: Hash64, state: &PalwChainStateV2,
 ) -> io::Result<Option<(u64, u64)>> {
     let point = state.last_point().ok_or(io::ErrorKind::WouldBlock)?;
-    if key_intake::enabled(params, point.daa_score)
+    // A child can activate protected KEY intake before the selected
+    // parent. The callback resolves actual eligibility at the child DAA.
+    if params.palw_tb1_generation.is_some_and(|rules| rules.protected_key_intake)
         && !key_intake_open(admission, native, tip, (point.block, point.blue_score, point.daa_score),
             |daa| key_intake::protected_at(params, state, native, daa))? {
         return Ok(None);
@@ -859,7 +944,11 @@ fn offer_scores(
         let scores = admission.scores(point.block, point.blue_score, point.daa_score)?;
         let hold = state.fast_job_shared_capacity_hold(params, scores.1)?;
         admission.recheck(native, Some(scores.1))?;
-        return Ok(hold.is_none().then_some(scores));
+        if let Some(reason) = hold {
+            kaspa_core::debug!("[palw-tb1-holder] Job intake waits for selected shared capacity at next preflight: {reason}");
+            return Ok(None);
+        }
+        return Ok(Some(scores));
     }
     admission.scores(point.block, point.blue_score, point.daa_score).map(Some)
 }
@@ -886,6 +975,7 @@ fn review_preflight(version: u16, review: bool, check: impl FnOnce() -> io::Resu
         (1, false) => Ok(true),
         (2, true) => match check() {
             Err(error) if capacity_hold(&error) => {
+                kaspa_core::debug!("[palw-tb1-holder] Job review waits for selected capacity at next preflight: {error}");
                 // No local refund, intent removal or replacement. The next
                 // bounded pass reads capacity from the selected ledger again.
                 Ok(false)
@@ -993,7 +1083,7 @@ fn selected_offer_ready(
     proof: OfferProof<'_>,
 ) -> io::Result<Option<IntakeClock>> {
     view::current(native, tip, epoch)?;
-    let mut admission = IntakeClock::read(native, tip, (params.is_paid_devnet() || params.palw_resident_service_v3.is_some()) && body.version == 2)?;
+    let mut admission = IntakeClock::read(native, tip, super::uses_intake_clock(params) && body.version == 2)?;
     let mut result = false;
     let mut called = false;
     native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
@@ -1101,9 +1191,21 @@ fn selected_offer_ready(
         return Err(io::ErrorKind::WouldBlock.into());
     }
     if !result { return Ok(None); }
-    if admission.candidate_daa().is_some_and(|daa| params.resident_service_v3_active_at(daa))
-        && !JobFunding::selected_inputs(native, body)? { return Ok(None); }
-    let checked = review_preflight(body.version, body.review.is_some(), || native.palw_fast_job_preflight_v1(tip, body))?;
+    let resident = admission.candidate_daa().is_some_and(|daa| params.resident_service_v3_active_at(daa));
+    if resident && !JobFunding::selected_inputs(native, body)? { return Ok(None); }
+    let checked = review_preflight(body.version, body.review.is_some(), || native.palw_fast_job_preflight_v1(tip, body));
+    let checked = ancestry::retained_preflight(checked, resident, || {
+        // A checked link need not imply that the historical post-state
+        // has been restored. Probe outside the borrowed parent callback.
+        ancestry::source_available(body.source_anchor, tip, || {
+            view::current(native, tip, epoch)?;
+            admission.recheck(native, None)
+        }, |visit| {
+            native.palw_tb1_read_schedule_state(tip, body.source_anchor, &mut |state| {
+                visit(state.last_point().map(|point| point.block))
+            })
+        })
+    })?;
     view::current(native, tip, epoch)?;
     admission.recheck(native, None)?;
     Ok(checked.then_some(admission))
@@ -1253,6 +1355,27 @@ mod tests {
         assert!(!distinct_fee_sources((1, 10), Some((2, u64::MAX)), usable).unwrap());
         assert!(distinct_fee_sources((1, 10), Some((2, 5)), usable).unwrap());
         assert!(distinct_fee_sources((2, 6), None, usable).unwrap());
+    }
+
+    #[test]
+    fn key_protection_follows_child_activation_and_reorg_across_a_blue_jump() {
+        struct Child(u64, u64);
+        impl ConsensusApi for Child {
+            fn palw_producer_read_generation_v1(&self) -> Option<u64> { Some(self.1) }
+            fn palw_tb1_candidate_clock(&self, _: Hash64) -> io::Result<(u64, u64)> { Ok((190, self.0)) }
+        }
+        let tip = Hash64::from_u64_word(42);
+        let parent = (tip, 100, 20);
+        let selected = |daa| Ok((daa >= 21).then_some(key_intake::Hold {
+            assignment: Hash64::from_u64_word(9), edge: 3, pending: 1,
+        }));
+        let mut clock = IntakeClock::legacy(tip);
+        assert!(key_intake_open(&mut clock, &Child(20, 2), tip, parent, selected).unwrap());
+        assert!(key_intake_open(&mut clock, &Child(21, 3), tip, parent, selected).is_err());
+        for (daa, generation, expected) in [(21, 4, false), (25, 6, false), (20, 8, true)] {
+            let mut current = IntakeClock::legacy(tip);
+            assert_eq!(key_intake_open(&mut current, &Child(daa, generation), tip, parent, selected).unwrap(), expected);
+        }
     }
 
     #[test]

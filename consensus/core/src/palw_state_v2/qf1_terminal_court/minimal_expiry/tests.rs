@@ -674,3 +674,64 @@ fn public_job_contract_row_follows_original_acceptance_and_survives_reload() {
     assert_eq!(state.fast_job_public_contract(old).unwrap(), None);
     assert_eq!(state.gc2_original_source(claim).unwrap(), Some(original));
 }
+
+#[test]
+fn award_inventory_keeps_original_locators_without_a_court_body_until_the_signed_due() {
+    let mut f = fixture();
+    let claim = f.claims[0];
+    let state = &mut f.parent;
+    let (origin, _) = state.qf1_original_receipt(claim).unwrap();
+    let close = state.qf1_source_close(claim).unwrap();
+    assert!(!state.qf1_has_source_body(origin) && !state.qf1_has_source_body(close));
+    // Both seeded failures must be ignored. Removing one failed receipt
+    // models the unspent source projection only, never an approved Final.
+    assert!(state.qf1_award_original_page(None).unwrap().0.is_empty());
+    state.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, k(b"MinimalReview/v2/failed/", claim)));
+    assert!(PalwStateCarriageV2::from_state(state).qf1_needs_legacy_scan_v1().unwrap());
+    let row = (claim, origin);
+    assert_eq!(state.qf1_award_original_page(None).unwrap(), (vec![row], None));
+    assert!(state.qf1_source_inventory_page(None).unwrap().0.contains(&row));
+    assert!(state.qf1_award_original_page(Some(claim)).unwrap().0.is_empty());
+    assert!(state.verified_minimal_approval(claim).unwrap().is_none());
+
+    let before = point(f.due[0] - 1);
+    state.last_point = Some(before);
+    assert!(state.qf1_award_source_pending(claim).unwrap());
+    state.last_point = Some(point(f.due[0]));
+    assert!(!state.qf1_award_source_pending(claim).unwrap());
+    state.last_point = Some(before);
+    assert_eq!(state.qf1_award_original_page(None).unwrap().0, vec![row]);
+    let window = public_key(DEFERRED_AWARD_WINDOW, claim);
+    put(state.kernel_route.as_mut().unwrap(), window, &(f.reservations[1], f.due[0]));
+    assert_eq!(state.qf1_award_original_page(None).unwrap_err().kind(), io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn award_inventory_continues_across_filtered_receipts_and_rechecks_consumption() {
+    let mut f = fixture();
+    let claim = f.claims[0];
+    let state = &mut f.parent;
+    let route = state.kernel_route.as_mut().unwrap();
+    route.aux.remove(&(TABLE, k(b"MinimalReview/v2/failed/", claim)));
+    for n in 1..=130 {
+        put(route, k(b"R", h(n)), &(h(10_000 + n), 1u64));
+    }
+    let mut after = None;
+    let mut found = Vec::new();
+    for _ in 0..3 {
+        let (page, next) = state.qf1_award_original_page(after).unwrap();
+        found.extend(page.into_iter().map(|r| r.0));
+        assert!(next.is_none_or(|at| after.is_none_or(|old| old < at)));
+        after = next;
+        if after.is_none() { break; }
+    }
+    assert_eq!(after, None);
+    assert_eq!(found, vec![claim]);
+    // Presence is enough to suppress discovery. Authenticating a payment
+    // still requires the real native receipt and the actual UTXO.
+    let receipt = (TABLE, crate::palw_state_v2::moe3_award::row(b'r', claim.as_byte_slice()));
+    state.kernel_route.as_mut().unwrap().aux.insert(receipt.clone(), Vec::new());
+    assert!(!state.qf1_award_source_pending(claim).unwrap());
+    state.kernel_route.as_mut().unwrap().aux.remove(&receipt);
+    assert!(state.qf1_award_source_pending(claim).unwrap());
+}

@@ -282,7 +282,8 @@ impl DurableMonetaryMaterialProviderV1 {
             kaspa_consensus_core::palw_native_resource_v1::reserve_native_requests_v1(len.checked_mul(2).ok_or(E::Capacity)?)
                 .map_err(E::LocalResource)?;
         let raw = borsh::to_vec(&*candidate).map_err(|e| E::Authentication(e.to_string()))?;
-        self.publish_encoded_v4(&raw).map_err(E::Authentication)?;
+        let shared = candidate.shared_provider_file_v1(&raw);
+        self.publish_encoded_v4(raw.len(), shared.as_ref().map_or(raw.as_slice(), |v| v.as_slice())).map_err(E::Authentication)?;
         self.store = candidate;
         self.sweep_routed_authorities_v2()?;
         Ok(())
@@ -684,16 +685,47 @@ impl DurableMonetaryMaterialProviderV1 {
         candidate: kaspa_consensus_core::palw_native_resource_v1::NativeRetainedV1<PalwMonetaryMaterialProviderStoreV1>,
     ) -> Result<(), String> {
         self.ensure_published_state_v4()?;
-        let encoded = candidate.provider_encoded_v1()?;
-        self.publish_encoded_v4(&encoded)?;
+        let canonical = candidate.provider_encoded_v1()?;
+        let cold = canonical.len();
+        let encoded = candidate.shared_provider_file_v1(&canonical).unwrap_or(canonical);
+        self.publish_encoded_v4(cold, &encoded)?;
         self.store = candidate;
         self.sweep_routed_authorities_v2().map_err(|e| e.to_string())?;
         Ok(())
     }
-    fn publish_encoded_v4(&mut self, encoded: &[u8]) -> Result<(), String> {
+    fn publish_encoded_v4(&mut self, cold: usize, encoded: &[u8]) -> Result<(), String> {
+        self.publish_with_guard(cold, encoded, |publish| publish())
+    }
+
+    /// Compute and sync the replacement before acquiring a short native
+    /// publication guard. Keep directory IO and decoding outside that guard.
+    fn publish_with_guard(
+        &mut self,
+        cold: usize,
+        encoded: &[u8],
+        guard: impl FnOnce(&mut dyn FnMut() -> std::io::Result<()>) -> std::io::Result<()>,
+    ) -> Result<(), String> {
         self.ensure_published_state_v4()?;
         let parent = self.file.parent().ok_or("provider file has no parent directory")?;
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        // The previous generation stays live until rename. Reserve the
+        // unshared image, even when the current generation happens to pack.
+        // Never run reclamation while holding the provider writer lease.
+        let required = provider_stage_bytes(cold, encoded.len())?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut reservation = {
+            use kaspa_utils::storage_budget::{StorageCategory, global, volume_free_bytes};
+            if let Some(budget) = global() {
+                let hold = budget.reserve(StorageCategory::PalwRetained, required).map_err(|e| e.to_string())?;
+                hold.check_fresh_allocation(parent).map_err(|e| e.to_string())?;
+                Some(hold)
+            } else {
+                if volume_free_bytes(parent).is_none_or(|n| n < required) {
+                    return Err("provider snapshot staging capacity unavailable".into());
+                }
+                None
+            }
+        };
         let name = self.file.file_name().and_then(|name| name.to_str()).ok_or("provider filename is not UTF-8")?;
         let temporary = parent.join(format!("{name}.pending-{}", std::process::id()));
         // Before rename, failure leaves the old generation usable. Once the
@@ -703,10 +735,29 @@ impl DurableMonetaryMaterialProviderV1 {
         let result = (|| {
             output.write_all(encoded)?;
             output.sync_all()?;
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(hold) = &mut reservation {
+                let actual = kaspa_utils::storage_budget::allocated_bytes(&output.metadata()?);
+                hold.ensure(actual).map_err(std::io::Error::other)?;
+                // Charge even if the rename succeeds but its directory
+                // barrier fails, or an interrupted cleanup leaves a sibling.
+                hold.handoff_retained(actual);
+            }
             #[cfg(test)]
             publication_checkpoint_v4(1)?;
-            self.publication_uncertain = true;
-            fs::rename(&temporary, &self.file)?;
+            let mut renamed = false;
+            guard(&mut || {
+                if self.publication_uncertain {
+                    return Err(std::io::Error::other("duplicate provider snapshot publication"));
+                }
+                self.publication_uncertain = true;
+                fs::rename(&temporary, &self.file)?;
+                renamed = true;
+                Ok(())
+            })?;
+            if !renamed {
+                return Err(std::io::Error::other("provider snapshot publication deferred"));
+            }
             #[cfg(test)]
             publication_checkpoint_v4(2)?;
             File::open(parent)?.sync_all()?;
@@ -806,9 +857,47 @@ impl DurableMonetaryMaterialProviderV1 {
         self.store.held_contracts_v1()
     }
     /// The snapshot file this store publishes to (the janitor keeps its journal and intent marker beside it).
+    #[cfg(test)]
+    pub(crate) fn unshared_file_for_comparison(&self) -> Vec<u8> {
+        self.store.provider_encoded_v1().unwrap().to_vec()
+    }
+
     pub fn file(&self) -> &Path {
         &self.file
     }
+    pub(crate) fn retained_manifest(&self, consent: Hash64) -> Option<&PalwMaterialManifestV1> {
+        self.store.retained_manifest_v1(consent)
+    }
+
+    /// The janitor owns the sole durable intent. Recheck every scope after
+    /// staging, with the provider writer still held. An interrupted metadata
+    /// removal is separately replayed by complete_metadata_gc_v4.
+    pub(crate) fn gc_under_guard(
+        &mut self,
+        intent: &crate::monetary_material_gc::MonetaryGcIntentV1,
+        claims: &[Hash64],
+        oracle: &mut impl crate::monetary_material_gc::MonetaryMaterialGcOracleV1,
+    ) -> Result<bool, String> {
+        self.ensure_published_state_v4()?;
+        let (candidate, released) = self.store.provider_release_finalized_v1(
+            intent.root,
+            intent.stored_consent,
+            intent.release_consent,
+            intent.tail,
+            intent.release_block,
+            |r, c, t, b| oracle.release_finalized(r, c, t, b),
+        )?;
+        if !released {
+            return Ok(false);
+        }
+        let canonical = candidate.provider_encoded_v1()?;
+        let cold = canonical.len();
+        let encoded = candidate.shared_provider_file_v1(&canonical).unwrap_or(canonical);
+        self.publish_with_guard(cold, &encoded, |publish| oracle.publish_deletion(claims, publish))?;
+        self.store = candidate;
+        Ok(true)
+    }
+
     pub fn gc_finalized(
         &mut self,
         root: Hash64,
@@ -843,6 +932,9 @@ impl DurableMonetaryMaterialProviderV1 {
         mut witness: impl FnMut(Hash64, Hash64, Hash64, kaspa_consensus_core::BlockHash) -> Result<bool, String>,
     ) -> Result<bool, String> {
         self.ensure_published_state_v4()?;
+        // Retry the metadata sweep even after the raw replacement made
+        // the consent disappear. A failed sync cannot authorize an ACK.
+        self.sweep_routed_authorities_v2().map_err(|e| e.to_string())?;
         let Some(archive) = self.contexts.as_mut() else { return Ok(true) };
         if archive.get(stored)?.is_none() {
             return Ok(true);
@@ -1058,4 +1150,20 @@ thread_local! {
 #[cfg(test)]
 fn publication_checkpoint_v4(stage: u8) -> std::io::Result<()> {
     PUBLICATION_CHECKPOINT_V4.with(|hook| hook.get().map_or(Ok(()), |call| call(stage)))
+}
+
+
+fn provider_stage_bytes(canonical: usize, stored: usize) -> Result<u64, String> {
+    if stored == 0 || stored > canonical {
+        return Err("invalid provider snapshot size".into());
+    }
+    u64::try_from(canonical).map_err(|_| "provider snapshot length overflow".into())
+}
+
+#[test]
+fn provider_replacement_never_budgets_a_shared_discount() {
+    assert_eq!(provider_stage_bytes(4_096, 512), Ok(4_096));
+    assert_eq!(provider_stage_bytes(4_096, 4_096), Ok(4_096));
+    assert!(provider_stage_bytes(4_096, 4_097).is_err());
+    assert!(provider_stage_bytes(0, 0).is_err());
 }

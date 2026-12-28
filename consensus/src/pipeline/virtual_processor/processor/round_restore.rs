@@ -4,8 +4,8 @@
 use super::VirtualStateProcessor;
 use crate::{
     consensus::reader_store_io_error,
-    model::stores::{headers::HeaderStoreReader, pruning::PruningStoreReader},
-    pipeline::virtual_processor::processor::gc2_history_checked_v1::check_history_header_v1,
+    model::stores::headers::HeaderStoreReader,
+    pipeline::virtual_processor::processor::gc2_history_checked_v1::{CarrierFloorV1, check_history_header_v1},
 };
 use kaspa_consensus_core::{
     BlockHash,
@@ -26,9 +26,7 @@ type Event = (u64, BlockHash, Option<u64>, Option<NativeDemandLeaseV1>);
 
 struct History<'a> {
     vp: &'a VirtualStateProcessor,
-    floor: BlockHash,
-    floor_blue: u64,
-    floor_daa: u64,
+    floor: CarrierFloorV1,
     events: Vec<Event>,
 }
 
@@ -53,8 +51,8 @@ impl History<'_> {
     ) -> io::Result<Option<u64>> {
         if self.vp.is_consensus_exiting.load(Ordering::Acquire) { return Err(ErrorKind::Interrupted.into()); }
         let Some(header) = self.vp.headers_store.get_header(hash).optional().map_err(reader_store_io_error)? else {
-            if self.floor != self.vp.genesis.hash && blue.is_none_or(|n| n < self.floor_blue)
-                && daa.is_none_or(|n| n <= self.floor_daa) {
+            if self.floor.point.0 != self.vp.genesis.hash && blue.is_none_or(|n| n < self.floor.point.2)
+                && daa.is_none_or(|n| n <= self.floor.point.1) {
                 return Ok(None);
             }
             return Err(pending("retained cycle header unavailable"));
@@ -63,8 +61,8 @@ impl History<'_> {
         if blue.is_some_and(|n| n != header.blue_score) || daa.is_some_and(|n| n != header.daa_score) {
             return Err(invalid("cycle receipt differs from carrier Blue or DAA"));
         }
-        if header.blue_score < self.floor_blue || hash == self.floor { return Ok(None); }
-        if header.blue_score == self.floor_blue { return Err(invalid("cycle receipt conflicts with pruning point")); }
+        if header.blue_score < self.floor.point.2 || hash == self.floor.point.0 { return Ok(None); }
+        if header.blue_score == self.floor.point.2 { return Err(invalid("cycle receipt conflicts with pruning point")); }
         let quota = reserve_native_requests_v1(4 * size_of::<Event>() as u64).map_err(|e| io::Error::new(ErrorKind::WouldBlock, e))?;
         self.events.try_reserve(1).map_err(|e| io::Error::new(ErrorKind::OutOfMemory, e))?;
         self.events.push((header.blue_score, hash, clock, quota));
@@ -90,7 +88,7 @@ impl History<'_> {
 
     fn cut(&mut self, at: PhaseCutV1, parent: Option<BlockHash>, packet: Option<&[u8]>) -> io::Result<()> {
         if self.remember(at.block, Some(at.blue_score), Some(at.daa_score), Some(at.clock_ms))?.is_some() {
-            if let Some(expected) = parent && self.vp.gc2_security_parent_inner_checked_v1(at.block)? != expected {
+            if let Some(expected) = parent && self.floor.parent(self.vp, at.block)? != expected {
                 return Err(invalid("cycle freeze or certificate changed its security parent"));
             }
             if let Some(payload) = packet { self.carrier(at.block, payload, 0)?; }
@@ -100,14 +98,15 @@ impl History<'_> {
 
     // Walk the accepted suffix once. A Blue jump may skip numeric scores.
     // Each parent's timestamp contributes to the child's monotonic clock.
-    fn finish(self, block: BlockHash, clock: u64) -> io::Result<()> {
+    fn finish(mut self, block: BlockHash, clock: u64) -> io::Result<()> {
         let vp = self.vp;
         walk(self.events, block, clock, |block| {
             if vp.is_consensus_exiting.load(Ordering::Acquire) { return Err(ErrorKind::Interrupted.into()); }
             let header = vp.headers_store.get_header(block).map_err(reader_store_io_error)?;
             check_history_header_v1(&header, block)?;
             Ok((header.blue_score, header.timestamp))
-        }, |block| vp.gc2_security_parent_inner_checked_v1(block))
+        }, |block| self.floor.parent(vp, block))?;
+        self.floor.check(vp)
     }
 }
 
@@ -161,11 +160,7 @@ impl VirtualStateProcessor {
         let profile = params.palw_fast_final600_at(tip.daa_score).ok_or_else(|| invalid("missing restored cycle profile"))?;
         let elapsed = state.selected_rate_clock_ms()?.ok_or_else(|| invalid("missing selected cycle clock"))?;
         let now = profile.origin_ms.checked_add(elapsed).ok_or_else(|| invalid("cycle clock overflow"))?;
-        let floor = self.pruning_point_store.try_read().ok_or_else(|| pending("changing pruning point"))?
-            .pruning_point().map_err(reader_store_io_error)?;
-        let h = self.headers_store.get_header(floor).map_err(reader_store_io_error)?;
-        check_history_header_v1(&h, floor)?;
-        let mut history = History { vp: self, floor, floor_blue: h.blue_score, floor_daa: h.daa_score, events: Vec::new() };
+        let mut history = History { vp: self, floor: self.carrier_floor_v1()?, events: Vec::new() };
         // The original acceptance fence was checked by check_cycle_intake_history.
         // No new intake, current-duty or unexpired-work requirement is imposed.
         for duty in leases {

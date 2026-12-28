@@ -145,6 +145,10 @@ impl ConsensusApi for CloseHistory<'_> {
         match self.1 { Some(state) => state.retained_schedule_acceptance(block), None => Ok(None) }
     }
 
+    fn palw_schedule_tb1_capacity(&self) -> Option<&kaspa_consensus_core::palw_tb1::stage_capacity::Policy> {
+        self.0.native_redemption_params_v33.palw_tb1_stage_capacity_policy()
+    }
+
     fn palw_schedule_mass_parameters(&self) -> std::io::Result<kaspa_consensus_core::palw_native_carriage_v22::NativeCarriageMassParamsV22> {
         Ok(kaspa_consensus_core::palw_native_carriage_v22::NativeCarriageMassParamsV22::from_consensus_params(&self.0.native_redemption_params_v33))
     }
@@ -333,6 +337,9 @@ impl ConsensusApi for CandidateCloseHistory<'_> {
     fn palw_schedule_acceptance(&self, block: Hash64)
         -> std::io::Result<Option<kaspa_consensus_core::palw_state_v2::exec_carrier::history::ScheduleAcceptance>> {
         self.base.palw_schedule_acceptance(block)
+    }
+    fn palw_schedule_tb1_capacity(&self) -> Option<&kaspa_consensus_core::palw_tb1::stage_capacity::Policy> {
+        self.base.palw_schedule_tb1_capacity()
     }
     fn palw_schedule_mass_parameters(&self) -> std::io::Result<kaspa_consensus_core::palw_native_carriage_v22::NativeCarriageMassParamsV22> {
         self.base.palw_schedule_mass_parameters()

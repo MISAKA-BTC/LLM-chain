@@ -4,7 +4,7 @@ mod tests {
         MiningCounters,
         block_template::builder::BlockTemplateBuilder,
         errors::{MiningManagerError, MiningManagerResult},
-        manager::MiningManager,
+        manager::{MiningManager, PoolView},
         mempool::{
             attestation::AttestationMempoolPolicy,
             config::{Config, DEFAULT_MINIMUM_RELAY_TRANSACTION_FEE},
@@ -1484,10 +1484,15 @@ mod tests {
         validate_and_insert_mutable_transaction(&mining_manager, consensus.as_ref(), shard).unwrap();
         assert!(contained_by(shard_id, &mining_manager.get_all_transactions(TransactionQuery::TransactionsOnly).0));
 
-        mining_manager.reconcile_attestation_template_drops(
-            &[AttestationTemplateDrop { tx_id: shard_id, kind: AttestationTemplateDropKind::Terminal }],
-            Some(0),
+        let drops = [AttestationTemplateDrop { tx_id: shard_id, kind: AttestationTemplateDropKind::Terminal }];
+        let late = mining_manager.reconcile_attestation_template_drops(
+            &drops, Some(0), Some(std::time::Instant::now()), PoolView::capture(consensus.as_ref()),
         );
+        assert!(matches!(late, Err(kaspa_consensus_core::errors::block::RuleError::LocalExecTemplateExpired)));
+        assert!(contained_by(shard_id, &mining_manager.get_all_transactions(TransactionQuery::TransactionsOnly).0));
+        assert_eq!(counters.attestation_template_evicted_counts.load(std::sync::atomic::Ordering::Relaxed), 0);
+        assert_eq!(counters.attestation_quarantined_counts.load(std::sync::atomic::Ordering::Relaxed), 0);
+        mining_manager.reconcile_attestation_template_drops(&drops, Some(0), None, PoolView::capture(consensus.as_ref())).unwrap();
 
         assert!(
             !contained_by(shard_id, &mining_manager.get_all_transactions(TransactionQuery::TransactionsOnly).0),
@@ -1510,10 +1515,15 @@ mod tests {
         let shard_id = shard.id();
         validate_and_insert_mutable_transaction(&mining_manager, consensus.as_ref(), shard).unwrap();
 
-        mining_manager.reconcile_attestation_template_drops(
-            &[AttestationTemplateDrop { tx_id: shard_id, kind: AttestationTemplateDropKind::Quarantine }],
-            Some(0),
+        let drops = [AttestationTemplateDrop { tx_id: shard_id, kind: AttestationTemplateDropKind::Quarantine }];
+        let late = mining_manager.reconcile_attestation_template_drops(
+            &drops, Some(0), Some(std::time::Instant::now()), PoolView::capture(consensus.as_ref()),
         );
+        assert!(matches!(late, Err(kaspa_consensus_core::errors::block::RuleError::LocalExecTemplateExpired)));
+        assert!(contained_by(shard_id, &mining_manager.get_all_transactions(TransactionQuery::TransactionsOnly).0));
+        assert_eq!(counters.attestation_template_evicted_counts.load(std::sync::atomic::Ordering::Relaxed), 0);
+        assert_eq!(counters.attestation_quarantined_counts.load(std::sync::atomic::Ordering::Relaxed), 0);
+        mining_manager.reconcile_attestation_template_drops(&drops, Some(0), None, PoolView::capture(consensus.as_ref())).unwrap();
 
         assert!(
             contained_by(shard_id, &mining_manager.get_all_transactions(TransactionQuery::TransactionsOnly).0),
@@ -2455,7 +2465,7 @@ mod tests {
             let invalid = std::collections::HashMap::from([(spend.id(), error)]);
             assert!(
                 matches!(
-                    manager.remove_invalid_block_template_transactions(invalid),
+                    manager.remove_invalid_block_template_transactions(consensus.as_ref(), invalid),
                     Err(kaspa_consensus_core::errors::block::RuleError::LocalNativeCapacityUnavailable(_)
                         | kaspa_consensus_core::errors::block::RuleError::LocalNativeStateContextUnavailable(_))
                 ),

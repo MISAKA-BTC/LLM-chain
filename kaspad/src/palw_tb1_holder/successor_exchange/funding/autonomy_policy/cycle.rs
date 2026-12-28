@@ -3,7 +3,7 @@
 //! non-coinbase input, not to its transaction or its signed spending terms.
 use super::super::{CandidateGuard, action_id, action_journal, check_role_source, handover_votes};
 use super::{PacketCost, Policy, SourceClass, digest, reservation};
-use crate::palw_tb1_holder::successor_exchange::fast_cycle::{JobPacket, LeasePacket, Pending};
+use crate::palw_tb1_holder::successor_exchange::fast_cycle::{JobPacket, LeasePacket, Pending, uses_intake_clock};
 use kaspa_consensus_core::{
     Hash64,
     api::ConsensusApi,
@@ -91,6 +91,33 @@ impl<'a> ResidentPacket<'a> {
 }
 
 impl Policy {
+    // A signed Job may already own a carrier reservation. The read-only
+    // dispatcher must use exactly the same action key as fund_resident.
+    pub(in super::super) fn retained_job_input(
+        &self,
+        network: Hash64,
+        worker: Hash64,
+        job: &JobPacket,
+    ) -> io::Result<Option<TransactionOutpoint>> {
+        let packet = ResidentPacket::Job(job);
+        let (lane, _, id, _) = packet.identity();
+        let action = action_id(network, worker, &format!("{lane}-{id}"))?;
+        let paid = self.reservations.get(&action);
+        let Some(row) = paid.or_else(|| self.journal.job_holds.get(&action)) else { return Ok(None) };
+        let [point] = row.sources.as_slice() else {
+            return Err(super::invalid("retained Job carrier requires exactly one reserved input"));
+        };
+        if row.action != action
+            || !matches!(row.source_class, SourceClass::SpendableNative | SourceClass::EarnedServiceIncome)
+            || (paid.is_some() && self.reserved_sources.get(point) != Some(&action))
+            || self.reserved_sources.get(point).is_some_and(|owner| *owner != action)
+            || !packet.permits_source(*point)
+        {
+            return Err(super::invalid("retained Job carrier reservation changed its input or authority"));
+        }
+        Ok(Some(*point))
+    }
+
     pub(super) fn cycle_binding(
         &self,
         action: Hash64,
@@ -103,7 +130,7 @@ impl Policy {
         cap: u64,
         unsigned: &Transaction,
     ) -> io::Result<Vec<u8>> {
-        let height_independent = packet.height_independent(CandidateGuard::uses_intake_clock(config), class, entry);
+        let height_independent = packet.height_independent(uses_intake_clock(&config.params), class, entry);
         let encode = |v2| packet.encode(config, worker, point, entry, cap, unsigned, v2);
         let prior = self.reservations.get(&action);
         if !height_independent || prior.is_some() {
@@ -165,7 +192,7 @@ impl Policy {
         if !packet.permits_source(point) {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "carrier would spend a reserved Job fee source"));
         }
-        let prepared = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
+        let (prepared, price) = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier_with_quote(
             config,
             &payer.verification_key,
             point,
@@ -178,6 +205,12 @@ impl Policy {
             self.cycle_binding(action, config, worker, packet, point, &entry, class, cap, prepared.unsigned_transaction())?;
         let daa = native.get_virtual_daa_score();
         let record = reservation(action, &binding, &[(point, entry.clone())], class, &prepared, tip, epoch, daa)?;
+        if let ResidentPacket::Job(row) = packet {
+            super::super::job_resources::check_carrier(
+                root, &config.params, row.offer.id(), self.id, &record,
+                [price.compute_mass, price.transient_mass, price.storage_mass],
+            )?;
+        }
         handover_votes::current(native, tip, epoch)?;
         if daa < self.terms.not_before_daa {
             return Err(io::ErrorKind::WouldBlock.into());
@@ -197,7 +230,10 @@ impl Policy {
         // durable reservation still leaves its exact source pinned for retry.
         if fresh { check_live()?; }
         self.reserve(root, config, record)?;
-        let tx = action_journal::sign_reserved(root, action, &binding, &format!("{file}-{action}.borsh"), &prepared, payer, check_live)?;
+        let tx = action_journal::sign_reserved(root, action, &binding, &format!("{file}-{action}.borsh"), &prepared, payer, || {
+            self.verify_held(action)?;
+            check_live()
+        })?;
         handover_votes::current(native, tip, epoch)?;
         self.note_signed_change(root, action, &tx)?;
         guard.check(native)?;
@@ -312,8 +348,10 @@ mod tests {
         // The V3 lease keeps a V2 Job. Only ordinary, non-coinbase
         // carriers can move confirmation score on the replacement branch.
         let mut params = kaspa_consensus_core::config::params::palw_t12_shipped_params();
+        params.palw_resident_service_v3 = Some(u64::MAX);
+        assert!(!uses_intake_clock(&params));
         params.palw_resident_service_v3 = Some(100);
-        let candidate_clock = CandidateGuard::uses_intake_clock(&Config::new(params));
+        let candidate_clock = uses_intake_clock(&params);
         lease_row.lease.version = CycleLeaseV1::RESIDENT;
         for packet in [ResidentPacket::Lease(&lease_row), ResidentPacket::Job(&job_row)] {
             assert!(packet.height_independent(candidate_clock, SourceClass::SpendableNative, &coin));

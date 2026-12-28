@@ -30,6 +30,7 @@ fn bounded_file(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     if path.canonicalize()? != path || !fs::symlink_metadata(path)?.file_type().is_file() {
         return Err(bad("retained capture must name its original regular file"));
     }
+    let _reader = crate::palw_retention::pin_retained_path(path);
     let file = fs::File::open(path)?;
     let length = file.metadata()?.len();
     if length == 0 || length > limit {

@@ -587,6 +587,89 @@ fn later_limit_priority_can_establish_a_maker_fill_before_a_transfer() {
     assert!(run(3, 5).is_null());
 }
 
+fn prior_bid_rows() -> (AssetRows, AssetRows) {
+    // The buyer takes one lot in a previous block. Only the next three
+    // atoms arrive in this acceptance. They finance the ninth atom.
+    let (mut first, mut last) = cross_rows(6);
+    let mut group = first.scope.2;
+    group.remove(&h(5));
+    let mut bid = partial(h(5));
+    bid["lastPriority"] = json!(4);
+    bid["grossSompi"] = json!(9700);
+    bid["filledLots"] = json!(1);
+    bid["remainingLots"] = json!(4);
+    bid["unfilledLots"] = json!(4);
+    bid["heldSompi"] = json!(40000);
+    first.book.0.insert(h(5), bid);
+    last.book.0.get_mut(&h(5)).unwrap()["tradeLinks"][0]["block"] = json!(h(6));
+    let mut a = rows(false, &group, 6, first.book, 6, 0, 0);
+    let mut b = rows(true, &group, 7, last.book, 0, 9, 0);
+    a.foreign = first.foreign;
+    b.foreign = last.foreign;
+    (a, b)
+}
+
+fn with_source(mut pair: (AssetRows, AssetRows), source: Hash64, index: usize) -> (AssetRows, AssetRows) {
+    for rows in [&mut pair.0, &mut pair.1] {
+        rows.foreign.record_position(h(40), limit(false, CONTINUOUS, 6), Some(h(30)), source, index);
+        rows.foreign.record_position(h(7), rows.scope.1, Some(h(3)), point().source, point().source_index as usize);
+    }
+    pair
+}
+
+#[test]
+fn resolved_maker_credit_and_unresolved_writer_are_mutually_exclusive() {
+    for (index, resolved) in [(3, true), (5, false)] {
+        let (before, after) = with_source(prior_bid_rows(), point().source, index);
+        let report = before.compare(after, point()).unwrap();
+        assert_eq!(report["status"], "nonce-only");
+        assert_eq!(report["nonceUse"]["consumed"], true);
+        assert_eq!(report.get("interferingWriter").is_none(), resolved);
+        assert_eq!(report["assetEffect"].is_object(), resolved);
+    }
+}
+
+#[test]
+fn prior_bid_needs_the_exact_mirrored_suffix_and_a_preceding_sale() {
+    let (a, b) = with_source(prior_bid_rows(), h(9), 3);
+    let report = a.compare(b, point()).unwrap();
+    assert_eq!(report["nonceUse"]["writers"].as_array().unwrap().len(), 1);
+    assert_eq!(report["assetEffect"]["effectiveAtoms"], "9");
+    assert_eq!(report["before"]["sourceAtoms"], "6");
+    assert_eq!(report["after"]["sourceAtoms"], "0");
+    for (source, index) in [(h(9), 5), (h(9), 4), (h(99), 3), (h(9), 0)] {
+        let (a, b) = with_source(prior_bid_rows(), source, index);
+        assert!(a.compare(b, point()).unwrap()["assetEffect"].is_null());
+    }
+    for (key, value) in [
+        ("lastPriority", json!(5)),
+        ("priority", json!(3)),
+        ("heldSompi", json!(39999)),
+        ("grossSompi", json!(9701)),
+        ("owner", json!(h(30))),
+    ] {
+        let (mut a, b) = with_source(prior_bid_rows(), h(9), 3);
+        a.book.0.get_mut(&h(5)).unwrap()[key] = value;
+        assert!(a.compare(b, point()).unwrap()["assetEffect"].is_null());
+    }
+    let (a, mut b) = with_source(prior_bid_rows(), h(9), 3);
+    b.book.0.get_mut(&h(5)).unwrap()["tradeLinks"][0]["block"] = json!(h(10));
+    assert!(a.compare(b, point()).unwrap()["assetEffect"].is_null());
+}
+
+#[test]
+fn same_source_can_order_a_maker_credit_but_merge_duplicates_cannot() {
+    let (a, b) = with_source(cross_rows(5), h(9), 3);
+    assert_eq!(a.compare(b, point()).unwrap()["assetEffect"]["effectiveAtoms"], "9");
+    for id in [h(40), h(7)] {
+        let (mut a, mut b) = with_source(cross_rows(5), h(9), 3);
+        for rows in [&mut a, &mut b] {
+            rows.foreign.observe_position(id, h(88), 1);
+        }
+        assert!(a.compare(b, point()).unwrap()["assetEffect"].is_null());
+    }
+}
+
 fn shared_transfer(source: Hash64, index: usize, recipient: Hash64, next: u64, dest: u128) -> (AssetRows, AssetRows) {
     let signed = order(Side::Transfer { recipient: h(4), atoms: 9, nonce: 6 });
     let other = order(Side::Transfer { recipient, atoms: 5, nonce: 6 });
@@ -701,6 +784,68 @@ fn incoming_credit_and_listing_hold_need_the_signed_open_order() {
     assert_eq!(run(1, open(h(5), false))["effectiveAtoms"], "9");
     assert!(run(3, open(h(5), false)).is_null());
     assert!(run(1, open(h(50), false)).is_null());
+}
+
+// The transfer needs both the three atoms from a resting bid and one
+// atom transferred by that same seller after reserving all five lots.
+fn mixed_resting_sale(source: Hash64, sale_slot: usize, gift_slot: usize) -> (AssetRows, AssetRows) {
+    let (before, after) = prior_bid_rows();
+    let local = before.scope.2;
+    let mut writers = before.foreign;
+    let transfer = local[&h(7)];
+    let gift = order(Side::Transfer { recipient: h(3), atoms: 1, nonce: 7 });
+    writers.record_position(h(40), limit(false, CONTINUOUS, 6), Some(h(30)), source, sale_slot);
+    writers.record_position(h(41), gift, Some(h(30)), source, gift_slot);
+    writers.record_position(h(7), transfer, Some(h(3)), point().source, point().source_index as usize);
+    writers.observe(transfer, h(3), h(41), gift, h(30));
+    let mut first = rows(false, &local, 6, before.book, 5, 0, 0);
+    let mut last = rows(true, &local, 7, after.book, 0, 9, 0);
+    first.shared = Some(first.balances.take().unwrap().with_account(h(30), 6, 16, h(30), 0));
+    last.shared = Some(last.balances.take().unwrap().with_account(h(30), 8, 0, h(30), 0));
+    first.foreign = writers.clone();
+    last.foreign = writers;
+    (first, last)
+}
+
+#[test]
+fn resting_fill_and_shared_credit_require_both_sides_and_the_complete_seller_interval() {
+    for source in [point().source, h(6)] {
+        let (a, b) = mixed_resting_sale(source, 2, 3);
+        let result = a.compare(b, point()).unwrap();
+        assert_eq!(result["assetEffect"]["effectiveAtoms"], "9");
+        assert_eq!(result["nonceUse"]["writers"].as_array().unwrap().len(), 1);
+        assert!(result.get("interferingWriter").is_none());
+    }
+    // Same aggregate delta, but either the sale occurs too late, the
+    // seller's nonce order is impossible, or the source is unordered.
+    for (source, sale, gift) in [(h(9), 5, 6), (h(9), 2, 5), (h(9), 3, 2), (h(9), 2, 2), (h(88), 2, 3)] {
+        let (a, b) = mixed_resting_sale(source, sale, gift);
+        let result = a.compare(b, point()).unwrap();
+        assert_eq!(result["interferingWriter"], true);
+        assert!(result["assetEffect"].is_null());
+    }
+}
+
+#[test]
+fn a_lost_mirror_or_mismatched_seller_debit_keeps_the_mixed_delta_unattributed() {
+    for case in 0..6 {
+        let (mut a, mut b) = mixed_resting_sale(h(9), 2, 3);
+        match case {
+            0 => b.book.0.get_mut(&h(5)).unwrap()["tradeLinks"][1]["taker"] = json!(h(44)),
+            1 => b.book.0.get_mut(&h(40)).unwrap()["heldAtoms"] = json!("15"),
+            2 => *a.shared.as_mut().unwrap().wallet(h(30)).unwrap() = 15,
+            3 => *b.shared.as_mut().unwrap().wallet(h(30)).unwrap() = 1,
+            4 => b.shared = Some(b.shared.take().unwrap().with_account(h(30), 7, 0, h(30), 0)),
+            _ => {
+                for row in [&mut a, &mut b] {
+                    row.foreign.record_position(h(40), limit(false, CONTINUOUS, 6), Some(h(30)), h(8), 1);
+                }
+            }
+        }
+        let result = a.compare(b, point()).unwrap();
+        assert!(result["assetEffect"].is_null());
+        assert_eq!(result["interferingWriter"], true);
+    }
 }
 
 mod execution;

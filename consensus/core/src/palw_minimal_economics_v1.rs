@@ -153,6 +153,11 @@ pub struct FrozenJobEconomicsV1 {
 }
 impl FrozenJobEconomicsV1 {
     pub fn validate(&self) -> Result<(), &'static str> {
+        self.validated_target().map(|_| ())
+    }
+    /// Reconstruct observations from the signed inputs. They have no wire
+    /// representation in consensus and cannot change a frozen Ticket.
+    pub fn validated_target(&self) -> Result<DerivedModelTargetV1, &'static str> {
         if self.version != VERSION
             || [self.network, self.profile, self.model_work_profile, self.model, self.meter,
                 self.descriptor, self.target_snapshot, self.budget_snapshot].contains(&Hash64::default())
@@ -176,7 +181,7 @@ impl FrozenJobEconomicsV1 {
         if self.meter != policy.meter || self.work_unit != policy.work_unit || self.target_cap != policy.target_cap || self.r_base != policy.base_reward_sompi {
             return Err("Job economics differs from the adopted common policy");
         }
-        Ok(())
+        Ok(target)
     }
     pub fn id(&self) -> Hash64 { digest(b"MISAKA/MinimalGC2/frozen-job-economics/v1", self) }
     pub fn target33(&self) -> [u8; 33] {

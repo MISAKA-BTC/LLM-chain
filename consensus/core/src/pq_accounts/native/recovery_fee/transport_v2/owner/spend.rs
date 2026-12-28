@@ -49,12 +49,19 @@ impl Ledger {
         enrollment: &Enrollment,
         key: &[u8; KEY],
     ) -> io::Result<Hash64> {
+        self.check_counters()?;
         check_decisions(params, policy, block, &self.transport, enrollment)?;
         let active = self.finalized().ok_or_else(invalid)?;
         let original = self.owner.original();
         let activation = self.transport.successor().ok_or_else(invalid)?;
         let (generation, position) = self.owner.finalized_key(key).ok_or_else(invalid)?;
-        if self.grant.consent != enrollment.id()
+        let window::Status::Finalized { request, at, .. } = self.owner.status_at(block.containing_daa).map_err(|_| invalid())? else {
+            return Err(invalid());
+        };
+        if self.genesis != params.genesis.hash
+            || self.grant.consent != enrollment.id()
+            || at != position
+            || !block.selected.contains(request.accepted.block)?
             || self.grant.payment != payment_id(policy, enrollment.id())?
             || enrollment.terms().account != original
             || generation != active.generation
@@ -106,9 +113,11 @@ impl Ledger {
         let binding = self.spend_binding(params, policy, block, enrollment, key)?;
         let cache = Mldsa87SigHashReusedValuesUnsync::new();
         let mut digests = Vec::with_capacity(raw.inputs.len());
+        let mut seen = std::collections::HashSet::with_capacity(raw.inputs.len());
         for (index, input) in raw.inputs.iter().enumerate() {
             let entry = tx.utxo(index).ok_or_else(invalid)?;
-            if public_key(&input.signature_script)? != key
+            if !seen.insert(input.previous_outpoint)
+                || public_key(&input.signature_script)? != key
                 || p2pkh_mldsa87_payload(&entry.script_public_key) != Some(self.owner.original().owner)
                 || entry.amount > MAX_SOMPI
                 || entry.block_daa_score > block.accepting_daa
@@ -120,6 +129,11 @@ impl Ledger {
             let native = native::digest(enrollment.terms().network, tx, index, &cache);
             let preimage = [binding.as_byte_slice().as_slice(), native.as_byte_slice()].concat();
             digests.push(blake2b_512_keyed(DOMAIN, &preimage));
+        }
+        if block.selected.parent() != block.window.parent
+            || block.selected.active_successor(self.owner.original().owner)? != self.finalized()
+        {
+            return Err(invalid());
         }
         Ok(digests)
     }

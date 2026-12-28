@@ -249,6 +249,7 @@ fn wallet_contract_matches_network_profile_activation_and_exact_fee_rules() {
     };
     let network = NetworkId::new(NetworkType::Devnet);
     let contract = OrderContract {
+        seller_receipts: false,
         network,
         genesis: h(10),
         params: Hash::from_u64_word(11),
@@ -261,6 +262,13 @@ fn wallet_contract_matches_network_profile_activation_and_exact_fee_rules() {
     let encoded = contract.encode().unwrap();
     let loaded = OrderContract::from_trusted_json(&encoded, network).unwrap();
     assert_eq!(loaded.encode().unwrap(), encoded);
+    assert_eq!(loaded.seller_payment_rules(17), None);
+    assert_eq!(loaded.seller_payment_rules(18), Some((false,true)));
+    let mut public = loaded.clone();
+    public.seller_receipts = true;
+    let text = public.encode().unwrap();
+    assert_eq!(OrderContract::from_trusted_json(&text,network).unwrap().seller_payment_rules(18),Some((true,true)));
+    assert!(OrderContract::from_trusted_json(&text.replace("market-seller-v1","unknown"),network).is_err());
     assert!(OrderContract::from_trusted_json(&encoded, NetworkId::new(NetworkType::Mainnet)).is_err());
     assert!(OrderContract::from_trusted_json(&" ".repeat(16 * 1024 + 1), network).is_err());
     let mut d = doc();
@@ -369,6 +377,7 @@ fn retained_ancestors_must_agree_even_when_both_could_extend_to_latest() {
 fn tracked(order: Hash64) -> (OrderContract, Value) {
     use crate::{Hash, network::{NetworkId, NetworkType}};
     let contract = OrderContract {
+        seller_receipts: false,
         network: NetworkId::new(NetworkType::Devnet),
         genesis: h(10),
         params: Hash::from_u64_word(11),

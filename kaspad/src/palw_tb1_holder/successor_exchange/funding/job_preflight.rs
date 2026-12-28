@@ -2,7 +2,7 @@
 //! A quote is neither a reservation nor permission to relay a transaction.
 use super::{
     JobFunding, PacketCost, action_id,
-    autonomy_policy::{Policy, SourceClass, probe_job_inputs, reservation},
+    autonomy_policy::{Policy, Reservation, SourceClass, probe_job_inputs, reservation},
     check_role_source, invalid,
 };
 use kaspa_consensus_core::{
@@ -17,6 +17,8 @@ use libcrux_ml_dsa::ml_dsa_87::MLDSA87KeyPair;
 use std::{io, path::Path};
 
 pub(super) struct QuotedSource {
+    mass: [u64;3],
+    cost: Reservation,
     action: Hash64,
     point: TransactionOutpoint,
     entry: UtxoEntry,
@@ -26,17 +28,44 @@ pub(super) struct QuotedSource {
     view: (Hash64, u64, u64),
 }
 
+pub(super) fn check_publication(native: &dyn ConsensusApi, (tip, epoch, generation): (Hash64, u64, u64)) -> io::Result<()> {
+    super::super::handover_votes::current(native, tip, epoch)?;
+    if native.is_consensus_in_transitional_ibd_state()
+        || native.get_checked_sink_v1().map_err(io::Error::other)? != tip
+        || native.palw_producer_read_generation_v1() != Some(generation)
+    {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    Ok(())
+}
+
+/// A merge-only output or a different creation score cannot back a resident
+/// debit. The caller brackets the complete group with check_publication.
+pub(super) fn selected_coin(native: &dyn ConsensusApi, point: TransactionOutpoint) -> io::Result<Option<UtxoEntry>> {
+    let Some(coin) = native.get_checked_virtual_utxo_entry_v1(point)? else { return Ok(None) };
+    Ok((native.get_checked_selected_utxo_entry_v1(point)?.as_ref() == Some(&coin)).then_some(coin))
+}
+
+// A negative result is only a scheduling hint. An eligible result must
+// still pass the entire ordinary selector, binding and signing journal.
+// In particular, a failed lookup never stands in for an absent output.
+fn retained_input_visible(
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    epoch: u64,
+    point: TransactionOutpoint,
+    unavailable: impl FnOnce(TransactionOutpoint) -> bool,
+) -> io::Result<bool> {
+    let view = (tip, epoch, native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?);
+    check_publication(native, view)?;
+    let visible = !unavailable(point) && selected_coin(native, point)?.is_some();
+    check_publication(native, view)?;
+    Ok(visible)
+}
+
 impl QuotedSource {
     fn check_publication(&self, native: &dyn ConsensusApi) -> io::Result<()> {
-        let (tip, epoch, generation) = self.view;
-        super::super::handover_votes::current(native, tip, epoch)?;
-        if native.is_consensus_in_transitional_ibd_state()
-            || native.get_checked_sink_v1().map_err(io::Error::other)? != tip
-            || native.palw_producer_read_generation_v1() != Some(generation)
-        {
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
-        Ok(())
+        check_publication(native, self.view)
     }
 
     fn check_coin(&self, native: &dyn ConsensusApi, unavailable: &impl Fn(TransactionOutpoint) -> bool) -> io::Result<()> {
@@ -115,15 +144,83 @@ fn job_inputs(offer: &JobOfferV1) -> io::Result<[TransactionOutpoint; 4]> {
 // a new V3 Job. The caller pins the publication across the complete read.
 pub(super) fn selected_inputs(native: &dyn ConsensusApi, points: [TransactionOutpoint; 4]) -> io::Result<bool> {
     for point in points {
-        let Some(coin) = native.get_checked_virtual_utxo_entry_v1(point)? else { return Ok(false) };
-        if native.get_checked_selected_utxo_entry_v1(point)? != Some(coin) {
+        if selected_coin(native, point)?.is_none() {
             return Ok(false);
         }
     }
     Ok(true)
 }
 
+fn job_payer_scope(workers: &std::collections::HashSet<Hash64>, worker: Hash64, shared: bool) -> io::Result<()> {
+    if !workers.contains(&worker) || (!shared && workers.len() != 1) {
+        return Err(io::Error::new(io::ErrorKind::WouldBlock, "Job requires a dedicated payer or enrolled homes"));
+    }
+    Ok(())
+}
+
 impl JobFunding<'_> {
+    pub(in crate::palw_tb1_holder::successor_exchange) fn carrier_forecast(&self) -> Option<(u64, u64, u64)> {
+        let policy = self.fees.policy.as_ref()?;
+        let cost = &self.selected.as_ref()?.cost;
+        Some((policy.job_quote_count(cost)?, cost.fee_sompi, policy.admission_window().end))
+    }
+
+    pub(in crate::palw_tb1_holder::successor_exchange) fn available_fee_pair(
+        &self, original: TransactionOutpoint, review: TransactionOutpoint,
+    ) -> bool {
+        let Some(policy) = self.fees.policy.as_ref() else { return false };
+        // The template already excludes the two bonds and repeats. Reopen
+        // the mutable ownership and payment locks for these specific inputs.
+        policy.job_inputs_unreserved([original, review]) && [original, review].into_iter().all(|point| {
+            !policy.dedicated_key_input(point) && !(self.spent)(point)
+                && !crate::palw_tb1_holder::fee_scope::key_in_use(self.config.params.genesis.hash, point)
+                && !policy.input_busy(Hash64::default(), point)
+                && self.selected.as_ref().is_none_or(|q| q.point != point)
+        })
+    }
+
+    pub(in crate::palw_tb1_holder::successor_exchange) fn discard_quote(&mut self) {
+        self.selected = None;
+    }
+
+    pub(super) fn job_writer(&self, root:&Path) -> io::Result<Option<std::fs::File>> {
+        let Some(quote)=&self.selected else { return Ok(None) };
+        let payer=self.fees.policy.as_ref().ok_or_else(||invalid("missing Job payer"))?;
+        payer.lock_job_budget(root, &quote.cost).map(Some)
+    }
+
+    pub(super) fn job_cost(&self, worker:Hash64, shared:bool) -> io::Result<Option<(Hash64,Reservation,[u64;3])>> {
+        let Some(quote)=&self.selected else {return Ok(None)};
+        // A private book cannot arbitrate a payer delegated to different
+        // worker policies on separate machines. No implicit fleet authority.
+        job_payer_scope(&self.fees.resident_job_policies, worker, shared)?;
+        let policy=self.fees.policy.as_ref().ok_or_else(||invalid("missing Job carrier policy"))?;
+        Ok(Some((policy.sponsor_id(),quote.cost.clone(),quote.mass)))
+    }
+
+    pub(super) fn job_income(&self)->io::Result<Option<Hash64>> {
+        let Some(quote)=&self.selected else{return Ok(None)};
+        let payer=self.fees.policy.as_ref().ok_or_else(||invalid("missing payer"))?;
+        payer.job_income(&quote.cost)
+    }
+
+    // Called under the payer writer and the Job's tentative input locks.
+    // Do not recursively acquire a shard held by this same attempt.
+    pub(super) fn stage_job_source(&self,root:&Path,native:&dyn ConsensusApi,offer:&JobOfferV1,income:Option<Hash64>)->io::Result<()> {
+        let Some(quote)=&self.selected else{return Ok(())};
+        if self.conflicts(offer) || !selected_inputs(native,job_inputs(offer)?)? { return Err(io::ErrorKind::WouldBlock.into()) }
+        let payer=self.fees.policy.as_ref().ok_or_else(||invalid("missing payer"))?;
+        payer.stage_job_income(root,&quote.cost,income)?;
+        quote.check_live(native,&self.spent)
+    }
+
+    pub(super) fn remember_job_cost(&mut self,root:&Path, policy:Hash64, cost:&Reservation,income:Option<Hash64>) -> io::Result<()> {
+        let payer=self.fees.policy.as_mut().filter(|p|p.sponsor_id()==policy)
+            .ok_or_else(||invalid("Job carrier payer changed"))?;
+        payer.remember_job_cost(cost)?;
+        payer.restore_job_income(root,cost,income)
+    }
+
     pub(in crate::palw_tb1_holder::successor_exchange) fn selected_inputs(
         native: &dyn ConsensusApi,
         offer: &JobOfferV1,
@@ -138,6 +235,30 @@ impl JobFunding<'_> {
             self.fees.policy.as_ref().is_some_and(|p| p.dedicated_key_input(point))
                 || crate::palw_tb1_holder::fee_scope::key_in_use(self.config.params.genesis.hash, point)
         })
+    }
+
+    // Check only a previously bound V3/V4 carrier. An owner-signed
+    // packet without a transport reservation still needs normal discovery.
+    pub(in crate::palw_tb1_holder::successor_exchange) fn retained_carrier_available(
+        &self,
+        native: &dyn ConsensusApi,
+        tip: Hash64,
+        epoch: u64,
+        worker: Hash64,
+        packet: &super::super::fast_cycle::JobPacket,
+        protected: impl FnOnce(TransactionOutpoint) -> bool,
+    ) -> io::Result<bool> {
+        if packet.offer.version != 2 || !self.config.params.resident_service_v3_active_at(native.get_virtual_daa_score()) {
+            return Ok(true);
+        }
+        if !self.fees.resident_job_policies.contains(&worker) {
+            return Ok(false);
+        }
+        let policy = self.fees.policy.as_ref().ok_or_else(|| invalid("retained Job lacks monetary authority"))?;
+        let Some(point) = policy.retained_job_input(self.config.params.genesis.hash, worker, packet)? else {
+            return Ok(true);
+        };
+        retained_input_visible(native, tip, epoch, point, |p| (self.spent)(p) || protected(p))
     }
 
     pub(in crate::palw_tb1_holder::successor_exchange) fn quote(
@@ -206,7 +327,9 @@ impl JobFunding<'_> {
         if let Some(quote) = &self.selected {
             let points = job_inputs(offer)?;
             if self.conflicts(offer)
-                || !self.fees.policy.as_ref().is_some_and(|policy| policy.job_inputs_unreserved(points))
+                || !self.fees.policy.as_ref().is_some_and(|policy| {
+                    policy.job_inputs_unreserved(points) && !policy.input_busy(quote.action, quote.point)
+                })
                 || !selected_inputs(native, points)?
             {
                 return Err(io::ErrorKind::WouldBlock.into());
@@ -246,7 +369,7 @@ impl Policy {
         else {
             return Ok(None);
         };
-        let prepared = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
+        let (prepared, price) = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier_with_quote(
             config,
             &payer.verification_key,
             point,
@@ -263,13 +386,29 @@ impl Policy {
         let view = (tip, epoch, generation.ok_or(io::ErrorKind::WouldBlock)?);
         // The caller checks the priced source before retaining it. Only that
         // caller knows whether the original Job intent is already frozen.
-        Ok(Some(QuotedSource { action, point, entry, class, view }))
+        // FastJob admission permits exactly one lifecycle carrier per block.
+        // Reserve its three real Mass dimensions in that slot. Other jobs
+        // occupy separate slots, not additional transactions in this block.
+        let mass=[price.compute_mass,price.transient_mass,price.storage_mass];
+        if mass.iter().any(|n|*n>config.params.max_block_mass) {return Ok(None)}
+        Ok(Some(QuotedSource { mass, cost, action, point, entry, class, view }))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ambiguous_unjoined_payer_does_not_block_an_independent_authority() {
+        let h = Hash64::from_u64_word;
+        let shared = [h(1), h(2)].into_iter().collect();
+        let separate = [h(3)].into_iter().collect();
+        assert!(job_payer_scope(&shared, h(1), false).is_err());
+        assert!(job_payer_scope(&separate, h(3), false).is_ok());
+        assert!(job_payer_scope(&shared, h(2), true).is_ok());
+        assert!(job_payer_scope(&shared, h(3), true).is_err());
+    }
 
     struct Inputs {
         entry: UtxoEntry,
@@ -393,15 +532,21 @@ mod tests {
             Ok(Vec::new())
         }
 
-        fn get_checked_virtual_utxo_entry_v1(&self, _: TransactionOutpoint) -> io::Result<Option<UtxoEntry>> {
-            Ok(Some(self.coin.clone()))
+        fn get_checked_virtual_utxo_entry_v1(&self, point: TransactionOutpoint) -> io::Result<Option<UtxoEntry>> {
+            Ok((point.index != 3).then(|| self.coin.clone()))
         }
 
         fn get_checked_selected_utxo_entry_v1(&self, point: TransactionOutpoint) -> io::Result<Option<UtxoEntry>> {
-            if point.index == 1 {
-                return Err(self.error.into());
+            match point.index {
+                1 => Err(self.error.into()),
+                4 => Ok(None),
+                5 => {
+                    let mut different = self.coin.clone();
+                    different.block_daa_score += 1;
+                    Ok(Some(different))
+                }
+                _ => Ok(Some(self.coin.clone())),
             }
-            Ok(Some(self.coin.clone()))
         }
     }
 
@@ -415,6 +560,12 @@ mod tests {
             ibd: false,
         };
         let quote = QuotedSource {
+            mass: [1,2,3],
+            cost: Reservation {
+                action: h(4), binding:h(5), sources:vec![TransactionOutpoint::new(h(8), 1)],
+                source_class: SourceClass::SpendableNative, fee_sompi:1, input_sompi:view.coin.amount,
+                signed_bytes:10, selected_tip:view.get_sink(), import_epoch:0, admitted_daa:0,
+            },
             action: h(4),
             point: TransactionOutpoint::new(h(8), 1),
             entry: view.coin.clone(),
@@ -422,6 +573,58 @@ mod tests {
             view: (view.get_sink(), 0, 10),
         };
         (view, quote)
+    }
+
+    #[test]
+    fn resident_group_checks_both_views_and_propagates_payment_read_errors() {
+        let (mut view, quote) = carrier();
+        let point = |index| TransactionOutpoint::new(quote.point.transaction_id, index);
+        for i in [3, 4, 5] {
+            assert_eq!(selected_coin(&view, point(i)).unwrap(), None);
+        }
+        assert_eq!(selected_coin(&view, point(2)).unwrap(), Some(quote.entry));
+        view.error = io::ErrorKind::InvalidData;
+        assert_eq!(selected_coin(&view, point(1)).unwrap_err().kind(), view.error);
+        check_publication(&view, quote.view).unwrap();
+        view.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(check_publication(&view, quote.view).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn missing_bound_carrier_yields_without_substituting_a_later_jobs_source() {
+        let (view, quote) = carrier();
+        let point = |index| TransactionOutpoint::new(quote.point.transaction_id, index);
+        let mut attempted = vec![];
+        for index in [3, 4, 5, 6, 2] {
+            let ready = retained_input_visible(&view, view.get_sink(), 0, point(index), |input| {
+                attempted.push(input);
+                input == point(6)
+            }).unwrap();
+            assert_eq!(ready, index == 2);
+        }
+        assert_eq!(attempted, [3, 4, 5, 6, 2].map(point).to_vec());
+        // A later pass still considers the same point after a pool conflict clears.
+        assert!(retained_input_visible(&view, view.get_sink(), 0, point(6), |_| false).unwrap());
+    }
+
+    #[test]
+    fn retained_carrier_lookup_faults_and_publication_changes_abort_the_pass() {
+        let (mut view, quote) = carrier();
+        for kind in [io::ErrorKind::WouldBlock, io::ErrorKind::InvalidData] {
+            view.error = kind;
+            assert_eq!(retained_input_visible(&view, view.get_sink(), 0, quote.point, |_| false).unwrap_err().kind(), kind);
+        }
+        for busy in [true, false] {
+            let point = TransactionOutpoint::new(quote.point.transaction_id, 2);
+            let result = retained_input_visible(&view, view.get_sink(), 0, point, |_| {
+                view.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                busy
+            });
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        }
+        view.ibd = true;
+        let result = retained_input_visible(&view, view.get_sink(), 0, quote.point, |_| panic!("IBD cannot classify a funded Job"));
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
     }
 
     #[test]

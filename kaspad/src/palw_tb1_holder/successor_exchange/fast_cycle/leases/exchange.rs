@@ -21,7 +21,9 @@ fn read_frame(stream:&mut impl Read)->io::Result<Consent> {
     let mut raw=vec![0u8;n];stream.read_exact(&mut raw)?;borsh::from_slice(&raw)
 }
 impl LeaseSource {
-    pub(super) fn reserve_exchange(&self,lease:Hash64,seat:usize,raw:&[u8])->io::Result<bool> {
+    pub(super) fn reserve_exchange(
+        &self, lease: Hash64, seat: usize, raw: &[u8], recheck: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<bool> {
         let binding=digest(raw);let now=kaspa_core::time::unix_now();
         let mut used=0u16;let mut previous=None;let mut gap=false;
         for i in 0..self.terms.maximum_exchange_attempts_per_peer {
@@ -34,7 +36,11 @@ impl LeaseSource {
         if used==self.terms.maximum_exchange_attempts_per_peer{return Ok(false);}
         let backoff=1000u64.checked_shl(u32::from(used.saturating_sub(1))).unwrap_or(u64::MAX).min(30000);
         if previous.is_some_and(|at|now.checked_sub(at).is_none_or(|elapsed|elapsed<backoff)){return Ok(false);}
-        self.send_record(lease, seat, used).retain(&self.root, &borsh::to_vec(&(binding, now))?)?;
+        // The journal scan can outlive this candidate. A failed check
+        // before the debit costs no attempt. Never refund a durable row.
+        let record = borsh::to_vec(&(binding, now))?;
+        recheck()?;
+        self.send_record(lease, seat, used).retain(&self.root, &record)?;
         Ok(true)
     }
     pub fn poll(&mut self,native:&dyn ConsensusApi,params:&Params,tip:Hash64,epoch:u64,
@@ -61,9 +67,9 @@ impl LeaseSource {
         if attempt.seat!=0{return Ok(());}
         let lease = attempt.lease.id();
         let turn = self.turns.exchange(epoch, lease, attempt.lease.version == CycleLeaseV1::CERTIFIED_SUCCESSOR);
-        let _ = self.replies.take_if(|(import, id, _)| !turn.retained(*import, *id));
-        if let Some(reply) = self.replies.take_if(|(import, id, _)| turn.current(*import, *id)) {
-            let (import, lease, seat) = reply.key;
+        let _ = self.replies.take_if(|peer| !turn.retained(peer.epoch, peer.lease));
+        if let Some(reply) = self.replies.take_if(|peer| turn.current(peer.epoch, peer.lease)) {
+            let CollectorPeer { epoch: import, lease, seat, .. } = reply.key;
             if import == epoch && lease == attempt.lease.id() {
                 match reply.bytes {
                     Ok(raw) => {
@@ -90,23 +96,28 @@ impl LeaseSource {
             _=>return Err(bad("lease collector has no authorized peer route")),
         };
         super::super::super::check_peers(&peers)?;
-        // Keep the other generation in its original bounded seat. Its
-        // address, ancestry, payload binding and permit are checked when
-        // that exact lease is chosen again, never under this committee.
-        self.dials.retain(|(import, _, id, _), peer, addr| {
-            turn.retained(import, id) && (!turn.current(import, id) || peers[peer] == addr)
+        // Do not interpret a physical slot as a seat, including when a
+        // connection established under the preceding lease finishes late.
+        self.dials.retain(|(peer, _, _), lane, address| {
+            (1..=3).contains(&lane) && (1..=3).contains(&peer.seat) && peer.address == address
+                && turn.retained(peer.epoch, peer.lease)
+                && (!turn.current(peer.epoch, peer.lease) || peers[peer.seat] == address)
         });
-        let mut connected = self.dials.take(|(import, _, id, _)| turn.current(import, id));
+        let mut connected = self.dials.take(|(peer, _, _)| turn.current(peer.epoch, peer.lease));
         let count = if connected.is_some() { 1 } else { 3 };
         for _ in 0..count {
-            let seat = if let Some(ready) = &connected {
-                ready.peer
+            let (peer, lane) = if let Some(ready) = &connected {
+                (ready.key.0, ready.peer)
             } else {
-                let seat = 1 + self.next_peer % 3;
-                self.next_peer = (self.next_peer + 1) % 3;
-                seat
+                let seat = self.cursors.next(epoch, lease);
+                let peer = CollectorPeer { epoch, lease, seat, address: peers[seat] };
+                let Some(lane) = self.free_lane(peer, &turn) else { continue };
+                (peer, lane)
             };
-            if self.replies.busy(seat) || self.dials.busy(seat) { continue; }
+            let seat = peer.seat;
+            if self.replies.busy(lane) || self.dials.busy(lane) {
+                return Err(bad("lease connection slot changed during dispatch"));
+            }
             if let Some(raw) = self.peer_record(lease, seat as u8).read(&self.root, MAX_CONSENT)? {
                 let saved:Consent=borsh::from_slice(&raw)?;native::verify_seat(&saved,&context)?;
                 if saved.attempt.lease!=attempt.lease||usize::from(saved.attempt.seat)!=seat{return Err(bad("retained peer consent changes lease or seat"));}
@@ -117,7 +128,7 @@ impl LeaseSource {
             context.recheck(native, tip, epoch)?;
             let timeout = Duration::from_secs(2);
             if let Some(mut ready) = connected.take() {
-                let (_, parent, _, expected) = ready.key;
+                let (_, parent, expected) = ready.key;
                 if !selected_ancestor(native, attempt.lease.version, parent, tip)? {
                     return Ok(());
                 }
@@ -132,12 +143,13 @@ impl LeaseSource {
                 };
                 let len = (payload.len() as u32).to_be_bytes();
                 return self.replies.dispatch(native, stream, [TAG, &len, &payload],
-                    Some((seat, (epoch, lease, seat), permit)), check_send(&context, tip, epoch));
+                    Some((lane, peer, permit)), check_send(&context, tip, epoch));
             }
+            self.dials.preflight(lane)?;
             let permit = super::super::super::response::Frame::Length { max: MAX_CONSENT, allow_empty: false }.reserve()?;
-            if !self.reserve_exchange(lease, seat, &payload)? { continue; }
+            if !self.reserve_exchange(lease, seat, &payload, || context.recheck(native, tip, epoch))? { continue; }
             context.recheck(native, tip, epoch)?;
-            return self.dials.start_reserved((epoch, tip, lease, binding), seat, peers[seat], timeout, wake.clone(), Some(permit));
+            return self.dials.start_reserved((peer, tip, binding), lane, peer.address, timeout, wake.clone(), Some(permit));
         }
         Ok(())
     }

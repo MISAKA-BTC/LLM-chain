@@ -9,7 +9,7 @@ impl Params {
     /// `None` and `Some(never())` pass. Since 2026-10-18 D2 and X3 are gated like the other G14 fences: armed at a real height they need a
     /// pinned arm-readiness record for that network and height, and an X3 policy with an unmeasured (0) term is refused.
     pub fn validate_palw_2026_10_12_ruling_fences_v1(&self) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
-        self.validate_palw_2026_10_12_ruling_fences_in_v1(crate::palw_g14_gates_v1::PALW_G14_ARMING_RECORDS_V1)
+        self.validate_palw_2026_10_12_ruling_fences_in_v1(self.g14_arming_records())
     }
 
     /// [`Self::validate_palw_2026_10_12_ruling_fences_v1`] against `records` in place of the pinned arm-readiness list
@@ -89,9 +89,9 @@ impl Params {
     pub fn validate_palw_v2(&self) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
         self.validate_palw_v2_inner(
             false,
-            crate::palw_g14_gates_v1::PALW_G14_ARMING_RECORDS_V1,
+            self.g14_arming_records(),
             crate::palw_tir_frame_cost_v1::PALW_TIR_FRAME_COST_RECORDS_V1,
-            crate::palw_kernel_route_arming_v1::PALW_KERNEL_ROUTE_ARMING_RECORDS_V1,
+            self.kernel_arming_records(),
         )
     }
 
@@ -109,7 +109,7 @@ impl Params {
             false,
             records,
             crate::palw_tir_frame_cost_v1::PALW_TIR_FRAME_COST_RECORDS_V1,
-            crate::palw_kernel_route_arming_v1::PALW_KERNEL_ROUTE_ARMING_RECORDS_V1,
+            self.kernel_arming_records(),
         )
     }
 
@@ -136,7 +136,7 @@ impl Params {
             false,
             records,
             cost_records,
-            crate::palw_kernel_route_arming_v1::PALW_KERNEL_ROUTE_ARMING_RECORDS_V1,
+            self.kernel_arming_records(),
         )
     }
 
@@ -316,6 +316,10 @@ impl Params {
         cost_records: &[crate::palw_tir_frame_cost_v1::PalwTirFrameCostRecordV1],
         kernel_records: &[crate::palw_kernel_route_arming_v1::PalwKernelRouteArmingRecordV1],
     ) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
+        if self.net == super::t13::NETWORK && !self.uses_genesis_contract() {
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("unapproved testnet-13 Genesis"));
+        }
+        super::public_review::check(self).map_err(crate::palw_mode_v2::PalwModeV2Error::Invalid)?;
         // Check proposed market terms independently of whether this network
         // has an adoption mechanism. A successful check grants no capability.
         if self.palw_tx_profile.is_some() || self.palw_batch_auction.is_some() {
@@ -369,7 +373,7 @@ impl Params {
             if profile.mdc.is_some() {
                 let supported = match self.net.network_type() {
                     NetworkType::Devnet => self.isolated_gc2_profile_at(profile.activation_daa).is_some(),
-                    NetworkType::Mainnet => self.mainnet_market_at(profile.activation_daa).is_some_and(|m| m.book == profile),
+                    _ if self.uses_genesis_contract() => self.mainnet_market_at(profile.activation_daa).is_some_and(|m| m.book == profile),
                     _ => false,
                 };
                 if !supported {
@@ -1918,7 +1922,7 @@ impl Params {
         let pinned_model = self.paid_devnet_manifest().is_some_and(|m| m.matches_model_row(bundle));
         #[cfg(not(feature = "private-integration-config"))]
         let pinned_model = false;
-        if self.net.network_type() == NetworkType::Mainnet {
+        if self.uses_genesis_contract() {
             mainnet_tir::validate(self, bundle)?;
         } else if crate::palw_tir_class_v1::palw_genesis_registers_tir_class_v1(bundle) && !self.has_tfo3_model_genesis() && !pinned_model {
             return Err(PalwModeV2Error::Invalid(

@@ -2,7 +2,7 @@
 //! enter this book. The caller journals debit, owner nonce and outputs together.
 use super::*;
 use crate::palw_model_market_v1::PalwModelFeeSplitV1;
-use std::{collections::btree_map::Entry, sync::OnceLock};
+use std::sync::OnceLock;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Resting {
@@ -86,6 +86,64 @@ impl PartialEq for Clob {
     }
 }
 impl Eq for Clob {}
+
+/// A preview holds the only mutable reference to this exact book. Dropping
+/// it on a ledger refusal releases the borrow without publishing any change.
+/// The fills already contain the full maker prefix; only its tail may be partial.
+#[must_use]
+pub(crate) struct Staged<'a> {
+    book: &'a mut Clob,
+    id: Hash64,
+    buy: bool,
+    priority: u64,
+    out: Execution,
+    partial: Option<Resting>,
+}
+
+impl Staged<'_> {
+    pub(crate) fn execution(&self) -> &Execution {
+        &self.out
+    }
+
+    pub(crate) fn priority(&self) -> u64 {
+        self.priority
+    }
+
+    pub(crate) fn projected_len(&self) -> usize {
+        self.out.resulting_len(self.book.live.len(), self.partial.is_some())
+    }
+
+    pub(crate) fn commit(self) -> Execution {
+        let Self { book, id, buy, priority, out, partial } = self;
+        book.levels.take();
+        let n = out.fills.len() - usize::from(partial.is_some());
+        if n != 0 {
+            let makers = if buy { &mut book.asks } else { &mut book.bids };
+            makers.truncate(makers.len() - n);
+            for fill in &out.fills[..n] {
+                let r = book.live.remove(&fill.maker).expect("executed maker");
+                book.volume -= r.left;
+            }
+        }
+        if let Some(r) = partial {
+            let fill = &out.fills[n];
+            *book.live.get_mut(&fill.maker).expect("live partial") = r;
+            book.volume -= fill.lots;
+        }
+        book.last = priority;
+        if let Some(r) = out.residual {
+            book.live.insert(id, r);
+            book.index(id, &r);
+        }
+        out
+    }
+}
+
+impl Execution {
+    fn resulting_len(&self, before: usize, partial: bool) -> usize {
+        before - self.fills.len() + usize::from(partial) + usize::from(self.residual.is_some())
+    }
+}
 
 impl Clob {
     pub fn orders(&self) -> &BTreeMap<Hash64, Resting> {
@@ -174,8 +232,25 @@ impl Clob {
         Ok(self.remove(id))
     }
     pub fn expire(&mut self, now: u64, daa: u64) -> Vec<(Hash64, Resting)> {
-        let ids: Vec<_> = self.live.iter().filter(|(_, r)| r.order.expires_ms < now || r.deadline < daa).map(|(&id, _)| id).collect();
-        ids.into_iter().map(|id| (id, self.remove(id))).collect()
+        // BTreeMap iteration preserves the ID order of releases. Compact
+        // each price queue once, even if a clock jump empties the book.
+        let mut expired = Vec::new();
+        let live = &mut self.live;
+        let volume = &mut self.volume;
+        live.retain(|&id, row| {
+            if row.order.expires_ms >= now && row.deadline >= daa {
+                return true;
+            }
+            *volume -= row.left;
+            expired.push((id, *row));
+            false
+        });
+        if !expired.is_empty() {
+            self.levels.take();
+            self.bids.retain(|(_, id)| live.contains_key(id));
+            self.asks.retain(|(_, id)| live.contains_key(id));
+        }
+        expired
     }
     /// Stage at most max_matches maker edits. A failure (including the next
     /// crossing beyond that budget) leaves every original rank and lot intact.
@@ -191,44 +266,27 @@ impl Clob {
         daa: u64,
         eligible: impl Fn(Hash64) -> bool,
     ) -> Result<Execution, Refusal> {
-        let buy = order.side == Side::Buy;
-        let makers = if buy { &self.asks } else { &self.bids };
-        let count = self.live.len();
-        let Entry::Vacant(slot) = self.live.entry(id) else { return Err(OutsideQuote) };
+        Ok(self.stage(rules, c, cap, id, order, deadline, now, daa, eligible)?.commit())
+    }
+
+    pub(crate) fn stage(
+        &mut self,
+        rules: Rules,
+        c: Creator,
+        cap: u32,
+        id: Hash64,
+        order: Limit,
+        deadline: u64,
+        now: u64,
+        daa: u64,
+        eligible: impl Fn(Hash64) -> bool,
+    ) -> Result<Staged<'_>, Refusal> {
+        if self.live.contains_key(&id) {
+            return Err(OutsideQuote);
+        }
         let taker = Self::validate_taker(rules, c, cap, order, deadline, now, daa, self.last, &eligible)?;
-        // No crossing means no maker can free capacity. Keep the result of
-        // the duplicate check and insert directly at that vacant position.
-        if makers.last().is_none_or(|&((price, _), _)| !crosses(buy, order.tick, price)) {
-            check_capacity(rules, count, self.volume, taker.left)?;
-            slot.insert(taker);
-            self.levels.take();
-            self.index(id, &taker);
-            self.last = taker.priority;
-            return Ok(Execution { fills: Vec::new(), released: Assets::default(), self_cancel: false, residual: Some(taker) });
-        }
-        let priority = taker.priority;
         let (out, partial) = self.plan(rules, c, cap, taker, now, daa, eligible)?;
-        self.levels.take();
-        let n = out.fills.len() - usize::from(partial.is_some());
-        if n != 0 {
-            let makers = if buy { &mut self.asks } else { &mut self.bids };
-            makers.truncate(makers.len() - n);
-            for fill in &out.fills[..n] {
-                let r = self.live.remove(&fill.maker).expect("executed maker");
-                self.volume -= r.left;
-            }
-        }
-        if let Some(r) = partial {
-            let fill = &out.fills[n];
-            *self.live.get_mut(&fill.maker).expect("live partial") = r;
-            self.volume -= fill.lots;
-        }
-        self.last = priority;
-        if let Some(r) = out.residual {
-            self.live.insert(id, r);
-            self.index(id, &r);
-        }
-        Ok(out)
+        Ok(Staged { book: self, id, buy: order.side == Side::Buy, priority: taker.priority, out, partial })
     }
 
     /// The selected-parent preview has no transaction ID yet. Use the same
@@ -245,7 +303,7 @@ impl Clob {
     ) -> Result<usize, Refusal> {
         let taker = Self::validate_taker(rules, c, cap, order, deadline, now, daa, self.last, |_| true)?;
         let (out, partial) = self.plan(rules, c, cap, taker, now, daa, |_| true)?;
-        Ok(self.live.len() - out.fills.len() + usize::from(partial.is_some()) + usize::from(out.residual.is_some()))
+        Ok(out.resulting_len(self.live.len(), partial.is_some()))
     }
 
     fn validate_taker(

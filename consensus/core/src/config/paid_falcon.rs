@@ -60,22 +60,34 @@ impl Params {
         &self,
         state: &crate::palw_state_v2::PalwChainStateV2,
     ) -> Result<(), &'static str> {
-        let Some(profile) = self.evm_pq_launch.filter(|p| p.falcon.is_some()) else { return Ok(()) };
+        let Some(profile) = self.evm_pq_launch.filter(|p| p.falcon.is_some()) else {
+            if self.is_paid_devnet() && state.kernel_route_state_v1().is_some_and(|route| route.has_falcon_rows()) {
+                return Err("paid registry has Falcon bindings without their original contract");
+            }
+            return Ok(());
+        };
         if !self.is_paid_devnet() || self.is_palw_testnet12_genesis() || self.t12_pq_rules.is_some() {
             return Err("expected a fresh paid Falcon genesis");
         }
-        let Some(route) = state.kernel_route_state_v1() else { return Ok(()) };
+        if !profile.falcon.is_some_and(|s| s.genesis == self.genesis.hash && s.valid(profile.activation_daa)) {
+            return Err("paid Falcon schedule belongs to a different genesis or boundary");
+        }
+        let Some(route) = state.kernel_route_state_v1() else {
+            return if state.last_point().is_some_and(|p| p.daa_score >= profile.activation_daa) {
+                Err("missing activated paid Falcon registry")
+            } else {
+                Ok(())
+            };
+        };
         let point = state.last_point().ok_or("missing paid Falcon restore point")?;
         let domain = crate::palw_attempt_v2::palw_network_domain_v2_for(
             self.net.to_string().as_bytes(),
             Some(self.genesis.hash),
         );
-        if route.header.policy.network_domain != domain.as_bytes()
-            || route.pq_t12_receipt().map_err(|_| "invalid paid Falcon receipt")?.is_some()
-        {
+        if route.header.policy.network_domain != domain.as_bytes() {
             return Err("paid Falcon authority does not belong to this genesis");
         }
-        route.check_first_falcon_registry(&profile, point.daa_score).map_err(|_| "paid Falcon registry differs from profile")
+        route.check_fresh_registry(&profile, point.daa_score).map_err(|_| "paid Falcon registry differs from profile")
     }
 
     /// Called before the independently pinned GC2 and common-role layers.

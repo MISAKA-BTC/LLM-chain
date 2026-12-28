@@ -182,23 +182,10 @@ impl PalwChainStateV2 {
         &self, params: &Params, model: Hash64, decision: Hash64, daa: u64,
     ) -> io::Result<Option<VerifiedModelWorkV1>> {
         let Some(profile) = params.palw_fast_final600_at(daa).filter(|p| p.meter.is_some()) else { return Ok(None); };
-        if let Some(row) = self.genesis_work(model)? {
-            if !params.resident_service_v3_active_at(daa) || !row.bound_at(self, daa) || row.id() != decision
-                || !self.model_mining_authorized_at_cut(model, daa, params.palw_current_protocol_cut())
-                || params.palw_genesis_work_v1.as_ref().is_none_or(|rows| {
-                    rows.binary_search_by_key(&model, |entry| entry.model.model).ok().is_none_or(|i| rows[i] != row)
-                })
-            {
-                return Ok(None);
-            }
-            return self.retained_model_work(model, decision, &profile).map(|(work, _)| Some(work));
-        }
-        let Some((current, vote)) = self.effective_admission_receipt_at_cut(model, daa, params.palw_current_protocol_cut()) else { return Ok(None); };
-        if current != decision || !vote.yes || self.common_admission_conflict(vote.anchor).is_some()
-            || !self.model_mining_authorized_at_cut(model, daa, params.palw_current_protocol_cut()) {
-            return Ok(None);
-        }
-        self.retained_model_work(model, decision, &profile).map(|(model, _)| Some(model))
+        let Some((selected, descriptor)) = self.paid_model_input_at(params, model, daa)? else { return Ok(None) };
+        if selected != decision { return Ok(None); }
+        let (work, _) = self.retained_model_work(model, decision, &profile)?;
+        Ok((work.model().descriptor == descriptor).then_some(work))
     }
 
     /// Recompute the exact worst-case Job from its signed input/decode bounds.

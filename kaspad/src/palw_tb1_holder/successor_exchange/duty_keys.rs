@@ -5,6 +5,7 @@ mod worker_split;
 pub(crate) mod transfer;
 mod opening;
 mod incoming;
+pub(super) mod startup;
 mod owner_pending;
 use owner_pending::OwnerMode;
 mod owner;
@@ -151,13 +152,20 @@ impl Worker {
     pub(super) fn open(root: &Path, params: &Params) -> io::Result<Option<Self>> {
         Self::open_in(root, root, params)
     }
-    pub(super) fn open_in(root: &Path, journal: &Path, params: &Params) -> io::Result<Option<Self>> {
+    pub(super) fn read_policy(
+        journal: &Path, params: &Params,
+    ) -> io::Result<Option<(DutyKeyPolicyTermsV1, [[u8; 2592]; 2], Hash64)>> {
         let Some(raw) = bounded_packet(&journal.join(DUTY_KEY_POLICY_FILE), 65536)? else { return Ok(None); };
         let signed: SignedDutyKeyPolicyV1 = serde_json::from_slice(&raw)?;
         let keys = signed.verify()?;
         let terms = signed.terms;
         check_profile(params, &terms)?;
         let id = terms.id()?;
+        Ok(Some((terms, keys, id)))
+    }
+
+    pub(super) fn open_in(root: &Path, journal: &Path, params: &Params) -> io::Result<Option<Self>> {
+        let Some((terms, keys, id)) = Self::read_policy(journal, params)? else { return Ok(None) };
         retain_duty_record(journal, "resident-duty-key-authority-v1", id.as_byte_slice())?;
         let mut me = Self { root: root.into(), journal: journal.into(), params: params.clone(), terms, id, keys,
             activation: deferred::restored_cut(journal)?, intents: Vec::new(), role_cursor: 0, role_references: BTreeMap::new() };
@@ -367,6 +375,7 @@ impl Worker {
             return Ok(None);
         }
         let Some(parent) = epoch.authority_id else { return Ok(None); };
+        let clock = super::epoch_start::StartClock::read(native, tip, import, daa)?;
         // The native builder verifies the retained certificate, full signed
         // opening, service start, Blue lead, all four bindings and allocation.
         let Some(packet) = native.palw_tb1_epoch_start_payload(tip, epoch.assignment)? else { return Ok(None); };
@@ -408,8 +417,7 @@ impl Worker {
             }
             Ok(())
         })?;
-        handover_votes::current(native, tip, import)?;
-        if native.get_virtual_daa_score() != daa { return Err(io::ErrorKind::WouldBlock.into()); }
+        clock.check(native)?;
         Ok(checked.ok_or(io::ErrorKind::WouldBlock)?.map(|(seat, generation)| (seat, generation, packet)))
     }
     pub(super) fn current_generation(&self, native: &dyn ConsensusApi, tip: Hash64, import: u64,
@@ -436,6 +444,45 @@ impl Worker {
     pub(super) fn next_intent(&self, native: &dyn ConsensusApi, tip: Hash64, import: u64,
         new_payload_allowed: bool) -> io::Result<Option<Intent>> {
         self.selected_intent(native, tip, import, new_payload_allowed, None)
+    }
+
+    // A successor may use an edge only under its own signed grant.
+    // Approval of a schedule alone never grants an operator a key.
+    fn edge_scope(version: u16, public: bool, scoped: bool, expected: Hash64, installed: Option<Hash64>) -> bool {
+        scoped && installed == Some(expected) && expected != Hash64::default()
+            && matches!((version, public), (4, false) | (5 | 6, true))
+    }
+
+    fn selected_key_authority(
+        &self, native: &dyn ConsensusApi, tip: Hash64, import: u64, intent: &Intent, edge: Option<Hash64>,
+    ) -> io::Result<bool> {
+        use kaspa_consensus_core::palw_tb1::common_role::RoleSource;
+        let daa = native.get_virtual_daa_score();
+        let public = self.params.uses_genesis_contract();
+        let rules = self.params.palw_tb1_generation.filter(|r| r.edge_commitments.is_some());
+        if let Some(expected) = edge {
+            if !Self::edge_scope(self.terms.version, public, self.staged_scope(daa), expected, rules.map(|r| r.id())) {
+                return Ok(false);
+            }
+        }
+        if public && rules.is_some() {
+            if !matches!(self.terms.version,5|6) || !self.staged_scope(daa) { return Ok(false); }
+            let Some(RoleSource::Common(epoch)) = native.palw_tb1_role_source(tip)? else {
+                return Err(io::ErrorKind::WouldBlock.into());
+            };
+            if epoch.assignment != intent.parent_assignment || epoch.authority_id != Some(intent.parent_authority) {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            // The native reader checks G1's original recovery and the last
+            // key block, or the successor's accepted child and reservation.
+            // Do not infer a successor reservation from G1's certificate.
+            let projection = super::edge_review::live(native, tip, import, &epoch)?;
+            if projection.as_ref().map(|p| p.receipt().selected.rules_id) != edge {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+        }
+        super::edge_review::successor_binding(native, tip, import, intent.parent_assignment,
+            intent.parent_authority, intent.assignment, edge)
     }
 
     fn selected_intent(&self, native: &dyn ConsensusApi, tip: Hash64, import: u64,
@@ -578,11 +625,7 @@ impl Worker {
         // booking before creating or replaying a public intent. No new authority
         // is inferred from the presence of a timing projection.
         if let Some(intent) = &found {
-            if edge_rules.is_some() && !(self.isolated_generation() && self.staged_scope(native.get_virtual_daa_score())) {
-                return Ok(None);
-            }
-            if !super::edge_review::successor_binding(native, tip, import, intent.parent_assignment,
-                intent.parent_authority, intent.assignment, edge_rules)? {
+            if !self.selected_key_authority(native, tip, import, intent, edge_rules)? {
                 return Ok(None);
             }
         }

@@ -15,7 +15,15 @@ fn changed() -> RpcError {
     RpcError::General("inconsistent or unavailable GC2 source history".into())
 }
 
-fn origins(page: &Page, accepting: Hash64, extension: Gc2HeaderExtension) -> RpcResult<BTreeMap<Hash64, Hash64>> {
+// Keep the wire ordinal until the source scan. The ID root is sorted and
+// regrouping alone would normalize a reordered acceptance page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Origin {
+    source: Hash64,
+    ordinal: usize,
+}
+
+fn origins(page: &Page, accepting: Hash64, extension: Gc2HeaderExtension) -> RpcResult<BTreeMap<Hash64, Origin>> {
     let group = page.chain_block_accepted_transactions.first().ok_or_else(changed)?;
     let parent = extension.security_parent;
     if !page.removed_chain_block_hashes.is_empty()
@@ -34,17 +42,20 @@ fn origins(page: &Page, accepting: Hash64, extension: Gc2HeaderExtension) -> Rpc
         let data = tx.verbose_data.as_ref().ok_or_else(changed)?;
         let id = data.transaction_id.ok_or_else(changed)?;
         let source = data.block_hash.ok_or_else(changed)?;
-        if (i == 0 && source != parent) || source == Hash64::default() || ids.insert(id, source).is_some() {
+        if (i == 0 && source != parent) || source == Hash64::default() || ids.insert(id, Origin { source, ordinal: i }).is_some() {
             return Err(changed());
         }
     }
     Ok(ids)
 }
 
-fn collect_slots(source: Hash64, body: &[Hash64], ids: &BTreeMap<Hash64, Hash64>, locations: &mut Locations) -> RpcResult<()> {
+fn collect_slots(source: Hash64, body: &[Hash64], ids: &BTreeMap<Hash64, Origin>, locations: &mut Locations) -> RpcResult<()> {
     for (n, &id) in body.iter().enumerate() {
-        if ids.get(&id) != Some(&source) {
-            continue;
+        // The same ID can be unaccepted in another source. Only the
+        // occurrence selected by this row advances the acceptance cursor.
+        let Some(origin) = ids.get(&id).filter(|row| row.source == source) else { continue };
+        if origin.ordinal != locations.len() {
+            return Err(changed());
         }
         let index = u32::try_from(n).map_err(|_| changed())?;
         if locations.insert(id, (source, index)).is_some() {
@@ -92,13 +103,11 @@ pub async fn read_verified_sources(
     }
     let prior = headers.get(&parent).ok_or_else(changed)?;
     if locations.len() != ids.len()
-        || chained_accepted_id_root(prior.accepted_id_merkle_root, ids.keys().copied().collect())
-            != accepting.accepted_id_merkle_root
+        || chained_accepted_id_root(prior.accepted_id_merkle_root, ids.keys().copied().collect()) != accepting.accepted_id_merkle_root
     {
         return Err(changed());
     }
-    CheckedOrder::reopen(profile, accepting, parent, &blocks, &headers, &locations)
-        .map_err(|e| RpcError::General(e.to_string()))?;
+    CheckedOrder::reopen(profile, accepting, parent, &blocks, &headers, &locations).map_err(|e| RpcError::General(e.to_string()))?;
     Ok(blocks)
 }
 
@@ -107,9 +116,7 @@ mod tests {
     use super::*;
     #[test]
     fn source_page_requires_the_original_gc2_extension_and_unique_ids() {
-        use crate::{
-            RpcChainBlockAcceptedTransactions, RpcOptionalHeader, RpcOptionalTransaction, RpcOptionalTransactionVerboseData,
-        };
+        use crate::{RpcChainBlockAcceptedTransactions, RpcOptionalHeader, RpcOptionalTransaction, RpcOptionalTransactionVerboseData};
         let h = Hash64::from_u64_word;
         let extension = Gc2HeaderExtension { contract_id: h(1), security_parent: h(2), ordered_acceptance_root: h(3) };
         let tx = |n, source| RpcOptionalTransaction {
@@ -144,16 +151,36 @@ mod tests {
             .into(),
         };
         let original = page(vec![tx(5, 2), tx(6, 7)]);
-        assert_eq!(origins(&original, h(4), extension).unwrap()[&h(6)], h(7));
+        assert_eq!(origins(&original, h(4), extension).unwrap()[&h(6)], Origin { source: h(7), ordinal: 1 });
         assert!(origins(&original, h(4), Gc2HeaderExtension { ordered_acceptance_root: h(9), ..extension }).is_err());
         assert!(origins(&page(vec![tx(5, 2), tx(5, 7)]), h(4), extension).is_err());
         assert!(origins(&page(vec![tx(5, 7)]), h(4), extension).is_err());
     }
 
     #[test]
+    fn sorted_root_cannot_hide_reordered_rows_inside_or_across_sources() {
+        let h = Hash64::from_u64_word;
+        let rows = [(h(8), h(6)), (h(4), h(6)), (h(2), h(6)), (h(7), h(5))];
+        let scan = |page: &[(Hash64, Hash64)]| {
+            let ids = page.iter().enumerate().map(|(ordinal, &(id, source))| (id, Origin { source, ordinal })).collect();
+            let mut locations = Locations::new();
+            collect_slots(h(6), &[h(8), h(7), h(4), h(2)], &ids, &mut locations)?;
+            collect_slots(h(9), &[], &ids, &mut locations)?;
+            collect_slots(h(5), &[h(1), h(7)], &ids, &mut locations)?;
+            Ok::<_, RpcError>(locations)
+        };
+        assert_eq!(scan(&rows).unwrap()[&h(4)], (h(6), 2));
+        for (a, b) in [(1, 2), (2, 3)] {
+            let mut swapped = rows;
+            swapped.swap(a, b);
+            assert!(scan(&swapped).is_err());
+        }
+    }
+
+    #[test]
     fn only_the_accepted_native_occurrence_supplies_the_evm_group_slot() {
         let h = Hash64::from_u64_word;
-        let ids = BTreeMap::from([(h(1), h(7)), (h(2), h(9))]);
+        let ids = BTreeMap::from([(h(1), Origin { source: h(7), ordinal: 0 }), (h(2), Origin { source: h(9), ordinal: 1 })]);
         let mut locations = Locations::new();
         collect_slots(h(7), &[h(1), h(2)], &ids, &mut locations).unwrap();
         collect_slots(h(8), &[], &ids, &mut locations).unwrap();

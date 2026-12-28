@@ -23,6 +23,12 @@ impl Journal {
     /// Compare only this journal's dedicated namespace. The host's signed
     /// source bounds the scan even if an unrelated branch left stale rows.
     pub(super) fn exact_keys(&self, prefix: &[u8], expected: impl Iterator<Item = Vec<u8>>) -> io::Result<()> {
+        self.check_keys(prefix, expected, false)
+    }
+
+    // A replay may defer missing copies until after checking every
+    // authoritative effect. Duplicate expectations and orphans are fatal.
+    pub(super) fn check_keys(&self, prefix: &[u8], expected: impl Iterator<Item = Vec<u8>>, allow_missing: bool) -> io::Result<()> {
         let mut keys = std::collections::HashSet::new();
         for k in expected {
             if !keys.insert(k) {
@@ -38,7 +44,7 @@ impl Journal {
             rows.next();
         }
         rows.status().map_err(io::Error::other)?;
-        if !keys.is_empty() {
+        if !allow_missing && !keys.is_empty() {
             return Err(invalid());
         }
         Ok(())
@@ -73,8 +79,9 @@ impl Journal {
         source: RegisteredHistory<'_>,
         suffix: &[(Origin, &Transaction)],
         spends: &[(Origin, &Transaction)],
-        mut validate: impl FnMut(&State, &UtxoCollection, Origin, &Transaction) -> io::Result<Effect>,
-    ) -> io::Result<(Enrollment, State, UtxoCollection)> {
+        mut validate: impl FnMut(&State, &UtxoCollection, Origin, &Transaction) -> io::Result<Replayed<Effect>>,
+    ) -> io::Result<(Enrollment, State, UtxoCollection, repair::Audit)> {
+        let sequence = self.db.latest_sequence_number();
         let prefix = source.committee;
         let head = spends.last().or_else(|| suffix.last()).or_else(|| prefix.last()).map(|(origin, _)| origin.accepting);
         if self.tip()? != head {
@@ -84,6 +91,7 @@ impl Journal {
         self.exact_keys(owner::OWNER, suffix.iter().map(|(o, _)| owner::key(o.accepting)))?;
         self.exact_keys(spend::SPEND, spends.iter().map(|(o, _)| spend::key(o.accepting)))?;
         let enrollment = self.match_enrollment(source)?;
+        let mut audit = repair::Audit::begin(self, sequence, head, prefix, suffix, spends)?;
         let mut funds = source.funding.clone();
         let mut state = State::new(source.payer_nonce);
         let mut previous = None;
@@ -91,8 +99,9 @@ impl Journal {
             if state.successor().is_some() || origin.accepting != origin.carrier || !is_frame(tx) {
                 return Err(invalid());
             }
-            let effect = validate(&state, &funds, origin, tx)?;
+            let effect = validate(&state, &funds, origin, tx)?.at(origin)?;
             check(origin, tx, &effect)?;
+            audit.observe(self, origin, tx)?;
             self.match_row(origin, previous, &effect)?;
             effect.apply(&mut state, &mut funds)?;
             if state.freeze().is_some_and(|decision| decision.anchor != source.grant.anchor) {
@@ -100,7 +109,7 @@ impl Journal {
             }
             previous = Some(origin.accepting);
         }
-        Ok((enrollment, state, funds))
+        Ok((enrollment, state, funds, audit))
     }
 
     /// This operation is for detaching the original registration itself.
@@ -110,17 +119,19 @@ impl Journal {
     pub fn detach_registration(
         &mut self,
         source: RegisteredHistory<'_>,
-        validate: impl FnMut(&State, &UtxoCollection, Origin, &Transaction) -> io::Result<Effect>,
+        validate: impl FnMut(&State, &UtxoCollection, Origin, &Transaction) -> io::Result<Replayed<Effect>>,
         limit: u64,
     ) -> io::Result<WriteBatch> {
-        let (_, _, current) = self.replay_committee(source, &[], &[], validate)?;
+        let (_, _, current, audit) = self.replay_committee(source, &[], &[], validate)?;
         self.check_funds(&current)?;
+        audit.finish(self)?;
         let mut batch = WriteBatch::default();
         batch.delete(registration::REGISTRY);
         if !source.committee.is_empty() {
             batch.delete(TIP);
         }
-        for (origin, _) in source.committee {
+        for &(origin, tx) in source.committee {
+            self.remove_original(&mut batch, origin, tx)?;
             batch.delete(row_key(origin.accepting));
             if batch.size_in_bytes() as u64 > limit {
                 return Err(invalid());

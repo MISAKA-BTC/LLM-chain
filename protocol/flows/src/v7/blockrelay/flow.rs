@@ -414,13 +414,9 @@ impl HandleRelayInvsFlow {
             // heartbeat only when it is the first for its slot.
             let broadcast = broadcast && self.ctx.palw_lane_relay_admits(&session, &block).await;
             if broadcast {
-                let msgs = ancestor_batch
-                    .blocks
-                    .iter()
-                    .map(|b| make_message!(Payload::InvRelayBlock, InvRelayBlockMessage { hash: Some(b.hash().into()) }))
-                    .collect();
-                // we filter out the current peer to avoid sending it back invs we know it already has
-                self.ctx.hub().broadcast_many(msgs, Some(self.router.key())).await;
+                // Filter only inventory. Keep all validated ancestors and their
+                // original virtual tasks for on_new_block, even on a permit repeat.
+                self.ctx.broadcast_unblocked_blocks(&session, ancestor_batch.blocks.iter().collect(), Some(self.router.key())).await;
 
                 // we filter out the current peer to avoid sending it back the same invs
                 self.ctx

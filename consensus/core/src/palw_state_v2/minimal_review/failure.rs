@@ -111,6 +111,7 @@ pub(super) fn validate_row(state:&PalwChainStateV2,k:&[u8],raw:&[u8])->io::Resul
     if !k.starts_with(FAILED){return Ok(false)}
     let row:FailedMinimalReviewV1=borsh::from_slice(raw)?;
     if k!=key(FAILED,row.claim){return Err(invalid("failed Job key differs"))}
+    validation::check_terminal_history(state, row.claim, row.closed, row.closed_ms)?;
     let expected=state.minimal_failed_review(row.claim)?.ok_or_else(||invalid("missing native failed Job"))?;
     let offer=state.minimal_review_original_offer(row.claim)?.ok_or_else(||invalid("failed Job lost original signed Offer"))?;
     let terms=offer.offer.review.as_ref().ok_or_else(||invalid("legacy Job cannot use minimal failure release"))?;

@@ -13,12 +13,44 @@ pub(super) fn sources(
     if !both {
         return (succession(), intake());
     }
-    thread::scope(|scope| {
-        let exchange = thread::Builder::new().name("tb1-lease".into()).spawn_scoped(scope, succession);
+    let mut unstarted = Some(succession);
+    let (exchange, job) = thread::scope(|scope| {
+        let exchange = thread::Builder::new().name("tb1-lease".into()).spawn_scoped(scope, lease_task(&mut unstarted));
         let job = intake();
-        let lease = exchange.and_then(|worker| worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)));
-        (lease, job)
-    })
+        let exchange = exchange.map(|worker| worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)));
+        (exchange, job)
+    });
+    (complete_succession(exchange, unstarted), job)
+}
+
+// A scoped thread does not inherit the holder's Tokio runtime. Capture
+// its handle here and enter it only in the worker. spawn_scoped drops
+// the task on failure, so borrow the poll until the thread starts.
+fn lease_task<F>(slot: &mut Option<F>) -> impl FnOnce() -> io::Result<()> + Send + '_
+where
+    F: FnOnce() -> io::Result<()> + Send,
+{
+    let runtime = tokio::runtime::Handle::try_current().ok();
+    move || {
+        let _entered = runtime.as_ref().map(|handle| handle.enter());
+        slot.take().expect("lease poll started twice")()
+    }
+}
+
+// Only failure to create the thread leaves the whole poll untouched.
+// A worker error (even WouldBlock) may follow a debit and must never retry.
+fn complete_succession(
+    exchange: io::Result<io::Result<()>>,
+    unstarted: Option<impl FnOnce() -> io::Result<()>>,
+) -> io::Result<()> {
+    match exchange {
+        Ok(result) => result,
+        Err(error) => {
+            let poll = unstarted.ok_or(error)?;
+            super::super::timing::sample("lease_thread_fallback_count", 1);
+            poll()
+        }
+    }
 }
 
 // All lanes have already run. An earlier wait must not mask a later
@@ -50,15 +82,33 @@ impl LeaseReads {
         current: impl FnOnce() -> io::Result<()>,
         poll: impl FnOnce(&T) -> io::Result<bool>,
     ) -> io::Result<bool> {
+        self.probe_with_reads(snapshot, current, |view, _| poll(view))
+    }
+
+    // Only call at a read boundary. A wait returned by the subsequent
+    // action (including a request to a peer) always propagates directly.
+    pub(super) fn defer(&mut self, error: io::Error, current: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+        if error.kind() != io::ErrorKind::WouldBlock {
+            return Err(error);
+        }
+        current()?;
+        self.0.get_or_insert(error);
+        Ok(())
+    }
+
+    pub(super) fn probe_with_reads<T>(
+        &mut self,
+        snapshot: io::Result<T>,
+        current: impl FnOnce() -> io::Result<()>,
+        poll: impl FnOnce(&T, &mut Self) -> io::Result<bool>,
+    ) -> io::Result<bool> {
         match snapshot {
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                current()?;
-                self.0.get_or_insert(error);
+            Err(error) => {
+                self.defer(error, current)?;
                 Ok(false)
             }
-            Err(error) => Err(error),
             Ok(view) => {
-                let acted = poll(&view)?;
+                let acted = poll(&view, self)?;
                 if acted {
                     self.0 = None;
                 }
@@ -108,10 +158,43 @@ struct LeaseTurns {
     obligations: Option<Hash64>,
     preparations: Option<Hash64>,
     consecutive_obligations: u8,
+    openings: [OpeningTurn; 2],
     routes: BTreeMap<Hash64, usize>,
 }
 
+// A pruned registration may need another holder's public opening.
+// Rotate only the read order. Every key keeps its exact native seat and
+// no partial roster can escape while any one of the four is missing.
+#[derive(Clone, Copy, Default)]
+pub(super) struct OpeningTurn(usize);
+
+impl OpeningTurn {
+    pub(super) fn load(
+        self,
+        mut read: impl FnMut(usize) -> io::Result<Option<[u8; 2592]>>,
+    ) -> io::Result<Option<[[u8; 2592]; 4]>> {
+        let mut keys = [[0; 2592]; 4];
+        for offset in 0..keys.len() {
+            let seat = (self.0 + offset) % keys.len();
+            let Some(key) = read(seat)? else { return Ok(None) };
+            keys[seat] = key;
+        }
+        Ok(Some(keys))
+    }
+}
+
 impl Turns {
+    // Advance before probing, even if the first missing seat ends the
+    // turn. An inbound request or a socket continuation cannot rotate it.
+    pub(super) fn next_opening(&mut self, lease: Hash64, purpose: usize) -> io::Result<OpeningTurn> {
+        let next = self.leases.get_mut(&lease)
+            .and_then(|state| state.openings.get_mut(purpose))
+            .ok_or(io::ErrorKind::InvalidData)?;
+        let first = *next;
+        next.0 = (first.0 + 1) % 4;
+        Ok(first)
+    }
+
     pub(super) fn retain(&mut self, selected: &BTreeSet<Hash64>) {
         self.leases.retain(|lease, _| selected.contains(lease));
     }
@@ -180,6 +263,58 @@ impl Turns {
 mod tests {
     use super::Hash64 as H;
     use super::*;
+
+    #[test]
+    fn missing_public_openings_rotate_per_lease_and_purpose_even_during_handover() {
+        let [old, new] = [1, 2].map(H::from_u64_word);
+        let mut turns = Turns::default();
+        for lease in [old, new] {
+            turns.select(lease, [(H::from_u64_word(3), false)].into_iter()).unwrap();
+        }
+        for first in [0, 1, 2, 3, 0] {
+            for (lease, purpose) in [(old, 0), (new, 0), (old, 1), (new, 1)] {
+                let mut requested = vec![];
+                let keys = turns.next_opening(lease, purpose).unwrap().load(|seat| {
+                    requested.push(seat);
+                    Ok(None)
+                }).unwrap();
+                assert!(keys.is_none());
+                assert_eq!(requested, [first]);
+            }
+        }
+        turns.retain(&[new].into_iter().collect());
+        assert!(turns.next_opening(old, 0).is_err());
+        assert!(turns.next_opening(new, 2).is_err());
+        assert_eq!(turns.next_opening(new, 1).unwrap().0, 1);
+    }
+
+    #[test]
+    fn rotated_openings_keep_the_native_roster_and_cannot_hide_missing_or_bad_keys() {
+        let mut visited = vec![];
+        let keys = OpeningTurn(2).load(|seat| {
+            visited.push(seat);
+            Ok(Some([seat as u8; 2592]))
+        }).unwrap().unwrap();
+        assert_eq!(visited, [2, 3, 0, 1]);
+        assert_eq!(keys.map(|key| key[0]), [0, 1, 2, 3]);
+        for first in 0..4 {
+            let mut requested = Vec::new();
+            let missing = OpeningTurn(first).load(|seat| {
+                if seat == 0 || seat == 3 {
+                    requested.push(seat);
+                    return Ok(None);
+                }
+                Ok(Some([seat as u8; 2592]))
+            }).unwrap();
+            assert!(missing.is_none());
+            assert_eq!(requested, [if first == 0 { 0 } else { 3 }]);
+            let bad = OpeningTurn(first).load(|seat| {
+                if seat == 0 { return Err(io::ErrorKind::InvalidData.into()); }
+                Ok(Some([seat as u8; 2592]))
+            });
+            assert_eq!(bad.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        }
+    }
 
     #[test]
     fn waiting_snapshot_yields_in_the_same_turn_and_gets_revisited() {
@@ -290,6 +425,98 @@ mod tests {
         assert_eq!(seen, [b, c, a, b, a]);
         visit(&BTreeSet::new(), &mut last, |_| unreachable!()).unwrap();
         assert!(last.is_none());
+    }
+
+    #[tokio::test]
+    async fn parallel_lease_connect_uses_the_holders_runtime_and_keeps_intake_independent() {
+        use crate::palw_tb1_holder::successor_exchange::dial::{Dials, Wake};
+        use std::time::Duration;
+
+        let runtime = tokio::runtime::Handle::current().id();
+        let server = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = server.local_addr().unwrap();
+        let budget = Duration::from_secs(2);
+        for parallel in [false, true] {
+            let wake = Wake::default();
+            let signal = wake.clone();
+            let mut dials = tokio::task::spawn_blocking(move || {
+                let caller = thread::current().id();
+                let mut dials = Dials::<u64>::default();
+                let (lease, job) = sources(
+                    parallel,
+                    || {
+                        assert_eq!(thread::current().id() != caller, parallel);
+                        assert_eq!(dials.preflight(1)?.id(), runtime);
+                        dials.start_reserved(7, 1, address, budget, signal, None)?;
+                        assert_eq!(dials.preflight(1).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+                        Ok(())
+                    },
+                    || {
+                        assert_eq!(thread::current().id(), caller);
+                        Err(io::ErrorKind::WouldBlock.into())
+                    },
+                );
+                lease.unwrap();
+                assert_eq!(job.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+                dials
+            }).await.unwrap();
+            tokio::time::timeout(budget, wake.notified()).await.unwrap();
+            assert!(dials.take(|id| id != 7).is_none());
+            let connected = dials.take(|id| id == 7).unwrap();
+            assert_eq!(connected.address, address);
+            connected.stream(budget).unwrap();
+            assert!(!dials.pending());
+        }
+    }
+
+    #[test]
+    fn failed_thread_creation_preserves_the_unstarted_lease_poll() {
+        let mut calls = 0;
+        let mut unstarted = Some(|| {
+            calls += 1;
+            Err(io::Error::other("lease read failed"))
+        });
+        // Reproduce the ownership effect of a rejected spawn without
+        // exhausting OS threads. The rejected closure must not run.
+        fn reject(_: impl FnOnce() -> io::Result<()>) -> io::Result<io::Result<()>> {
+            Err(io::ErrorKind::WouldBlock.into())
+        }
+        let exchange = reject(lease_task(&mut unstarted));
+        let error = complete_succession(exchange, unstarted).unwrap_err();
+        assert_eq!(error.to_string(), "lease read failed");
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn a_started_lease_wait_is_never_retried_as_a_spawn_failure() {
+        let wait = io::Error::new(io::ErrorKind::WouldBlock, "already reserved");
+        let result = complete_succession(Ok(Err(wait)), Some(|| -> io::Result<()> { panic!("second lease attempt") }));
+        assert_eq!(result.unwrap_err().to_string(), "already reserved");
+    }
+
+    #[test]
+    fn absent_runtime_stops_before_a_finite_attempt_and_job_intake_still_runs() {
+        use crate::palw_tb1_holder::successor_exchange::dial::Dials;
+
+        for parallel in [true, false] {
+            let mut spent = false;
+            let mut intake = false;
+            let (lease, job) = sources(
+                parallel,
+                || {
+                    Dials::<u64>::default().preflight(2)?;
+                    spent = true;
+                    Ok(())
+                },
+                || {
+                    intake = true;
+                    Ok(())
+                },
+            );
+            assert!(lease.is_err());
+            job.unwrap();
+            assert!(intake && !spent);
+        }
     }
 
     #[test]

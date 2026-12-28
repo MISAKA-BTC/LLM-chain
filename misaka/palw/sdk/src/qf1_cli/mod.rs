@@ -448,6 +448,7 @@ struct RunOptions<'a> {
     expected_trace_count: Option<std::num::NonZeroU64>,
     retained_input_root: Option<Hash64>,
     worker_original_body: bool,
+    worker_evaluation_body: bool,
     worker_retained_original: bool,
     exec_binding: Option<(misaka_palw_tir_exec::node::qf1::Identity, Hash64)>,
     fixed_target: Option<kaspa_consensus_core::palw_an1_input_binding_and_panel_court_v1::An1TargetThreshold257V1>,
@@ -543,6 +544,10 @@ impl<'a> RunOptions<'a> {
                     options.worker_retained_original = true;
                     rest
                 }
+                [flag, rest @ ..] if flag == "--worker-evaluation-body" && !options.worker_evaluation_body => {
+                    options.worker_evaluation_body = true;
+                    rest
+                }
                 [flag, rest @ ..] if flag == "--worker-original-body" && !options.worker_original_body => {
                     options.worker_original_body = true;
                     rest
@@ -574,6 +579,17 @@ impl<'a> RunOptions<'a> {
                 _ => return Err("invalid or duplicate QF1 run option".into()),
             }
         }
+        // A non-paying evaluator determines EOS and all four counts independently.
+        // The parent compares a complete result; no miner-supplied expected
+        // result, sealed producer generation or retained input enters this run.
+        if options.worker_evaluation_body
+            && (options.exec_binding.is_none() || options.expected.is_some() || options.expected_trace_count.is_some()
+                || options.retention.is_some() || options.body_bytes.is_some() || options.retained_input_root.is_some()
+                || options.worker_original_body || options.worker_retained_original
+                || options.job_timeout_ms.is_none_or(|ms| ms == 0))
+        {
+            return Err("--worker-evaluation-body requires a bound, time-limited independent EXEC".into());
+        }
         if options.worker_retained_original && (options.exec_binding.is_none() || options.retention.is_none() || options.expected.is_some()) {
             return Err("--worker-retained-original requires a bound producer with retention".into());
         }
@@ -593,6 +609,61 @@ impl<'a> RunOptions<'a> {
             return Err("producer storage options supplied for complete Original replay".into());
         }
         Ok(options)
+    }
+}
+
+#[cfg(test)]
+mod evaluation_options {
+    use super::RunOptions;
+
+    fn bound() -> Vec<String> {
+        let root = "01".repeat(64);
+        let seed = "02".repeat(32);
+        let target = format!("01{}", "00".repeat(32));
+        format!("--trace-context {root} {seed} {root} --fixed-target {target} --exec-binding {root} {root} {root} {root} {root}")
+            .split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn independent_panel_requires_binding_and_deadline_without_an_expected_output() {
+        let mut args = bound();
+        args.push("--worker-evaluation-body".into());
+        assert!(RunOptions::parse(&args).is_err());
+        args.extend(["--job-timeout-ms".to_owned(), "0".to_owned()]);
+        assert!(RunOptions::parse(&args).is_err());
+        *args.last_mut().unwrap() = "1000".into();
+        let opts = RunOptions::parse(&args).unwrap();
+        assert!(opts.worker_evaluation_body && opts.expected.is_none() && opts.retention.is_none());
+        // Remove the context, fixed target, or binding as a unit.
+        for range in [0..4, 4..6, 6..12] {
+            let mut short = args.clone();
+            short.drain(range);
+            assert!(RunOptions::parse(&short).is_err());
+        }
+        for suffix in [
+            "--worker-evaluation-body".to_owned(),
+            "--worker-original-body".into(),
+            "--retain archive 128 --worker-retained-original".into(),
+            "--retain archive 128".into(),
+            "--body-spool-bytes 128".into(),
+            format!("--verify-original 1 {}", "03".repeat(32)),
+            format!("--retained-input-root {}", "04".repeat(64)),
+        ] {
+            let mut mixed = args.clone();
+            mixed.extend(suffix.split_whitespace().map(str::to_owned));
+            assert!(RunOptions::parse(&mixed).is_err(), "{suffix}");
+        }
+    }
+
+    #[test]
+    fn original_worker_still_requires_the_expected_ticket_and_trace_count() {
+        let mut args = bound();
+        args.push("--worker-original-body".into());
+        assert!(RunOptions::parse(&args).is_err());
+        args.extend(["--verify-original".to_owned(), "1".into(), "05".repeat(32)]);
+        assert!(RunOptions::parse(&args).is_err());
+        args.extend(["--verify-trace-count".to_owned(), "2".into()]);
+        assert!(RunOptions::parse(&args).unwrap().worker_original_body);
     }
 }
 
@@ -1061,7 +1132,7 @@ fn replay(
         if !run.roots[3].verify_opening(opening.index, &opening.record, &opening.siblings) {
             return Err("local trace opening failed verification".into());
         }
-        if options.worker_original_body || options.worker_retained_original {
+        if options.worker_original_body || options.worker_evaluation_body || options.worker_retained_original {
             if let Some(control) = &open_control { control.check()?; }
             let body = json!({
                 "counts":run.roots.map(|root| root.count()),
@@ -1780,7 +1851,7 @@ pub(crate) fn run() -> Result<()> {
             "pack <inventory.json> <new.palwtir> [--output-budget-bytes N] [--keep-free-bytes N] | ",
             "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> [cpu|(metal|metal-gqa) <heap-budget-bytes>] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--wgpu-projection-tile-bytes <weight-tile-bytes>] [--check-scratch] [--storage <archive-parent>] [--verify-answer-length <positions>] | ",
             "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> [<mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu|--scalar-cpu] [--job-timeout-ms <milliseconds>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory> [--host-pool-admission <new|ongoing|panel|court> <ongoing-bytes> <panel-bytes> <court-bytes>]]] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--metal-buffer-bytes <bytes>] [--metal-shared-weights]] | ",
-            "trace <model.palwtir> <input-ids.json|generation-dir> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu|--scalar-cpu] [--job-timeout-ms <milliseconds>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory> [--host-pool-admission <new|ongoing|panel|court> <ongoing-bytes> <panel-bytes> <court-bytes>]]] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--metal-shared-weights] [--prefill-batch <positions>] [--trace-context <job-hex> <attempt-hex> <context-digest-hex> [--fixed-target <33-byte-be-hex> [--exec-binding <descriptor> <inventory> <class> <tokenizer> <input-root>]]] [--verify-original <answer-count> <ticket-hex> [--verify-trace-count <count>] [--retained-input-root <trace-root-hex>]] [--worker-original-body|--worker-retained-original] | ",
+            "trace <model.palwtir> <input-ids.json|generation-dir> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu|--scalar-cpu] [--job-timeout-ms <milliseconds>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory> [--host-pool-admission <new|ongoing|panel|court> <ongoing-bytes> <panel-bytes> <court-bytes>]]] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--metal-shared-weights] [--prefill-batch <positions>] [--trace-context <job-hex> <attempt-hex> <context-digest-hex> [--fixed-target <33-byte-be-hex> [--exec-binding <descriptor> <inventory> <class> <tokenizer> <input-root>]]] [--verify-original <answer-count> <ticket-hex> [--verify-trace-count <count>] [--retained-input-root <trace-root-hex>]] [--worker-original-body|--worker-evaluation-body|--worker-retained-original] | ",
             "recover-originals <parent-dir> | ",
             "open-trace <generation-dir> <attempt-hex> <count> <trace-root-hex> <index> [additional-indices...] [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
             "export-tokens <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer> [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",

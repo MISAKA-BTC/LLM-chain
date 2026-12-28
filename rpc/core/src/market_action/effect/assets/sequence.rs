@@ -47,6 +47,9 @@ impl ForeignWriters {
     /// Record accepted slots (all possible occurrences for legacy bodies), including local
     /// candidates. A second occurrence cannot establish a unique body slot.
     pub fn record_position(&mut self, id: Hash64, order: Order, payer: Option<Hash64>, source: Hash64, index: usize) {
+        // Keep authenticated body order even if the payer cannot be used
+        // for multi-account replay. Record each occurrence exactly once.
+        self.observe_position(id, source, index);
         let rows = &mut self.positions;
         if rows.verified.is_some() { rows.unavailable = true; }
         if rows.unavailable {
@@ -99,12 +102,50 @@ impl Packet {
 }
 
 impl Positions {
-    pub(super) fn overlaps(&self, signer: Hash64, local: &BTreeMap<Hash64, Order>) -> bool {
+    // Even a sale by the signer may credit an older bid belonging to
+    // a recipient or a delegated owner. Include it in the slot replay.
+    fn has_ask(&self) -> bool {
+        self.packets.values().any(|p| matches!(p.order.side, Side::Limit { period: CONTINUOUS, buy: false, .. }))
+    }
+
+    pub(super) fn overlaps(&self, signer: Hash64, local: &BTreeMap<Hash64, Order>, sellers: bool) -> bool {
+        // The legacy observer records no packets and can only use the
+        // checked single-wallet path. A partial scan is never a legacy read.
+        if self.unavailable || self.has_ask() || (sellers && !self.packets.is_empty()) {
+            return true;
+        }
         self.packets.values().any(|p| {
-            p.payer != signer
-                && !matches!(p.order.side, Side::Limit { period: CONTINUOUS, buy: false, .. })
-                && local.values().any(|&o| AssetRows::possible_writer(o, signer, p.order, Some(p.payer)))
+            p.payer != signer && local.values().any(|&o| AssetRows::possible_writer(o, signer, p.order, Some(p.payer)))
         })
+    }
+
+    pub(super) fn matches_slots(&self, slots: &BTreeMap<Hash64, Option<(Hash64, usize)>>) -> bool {
+        self.packets.len() == slots.len() && self.packets.iter().all(|(id, p)| {
+            slots.get(id) == Some(&Some((p.source, p.index as usize)))
+        })
+    }
+
+    // The body scan and the fill reader must describe exactly the same
+    // sells. A foreign nonce cannot supply a missing maker or its price.
+    pub(super) fn matches_sources(
+        &self,
+        signer: Hash64,
+        sales: &BTreeMap<Hash64, (Hash64, Order)>,
+        slots: &BTreeMap<Hash64, Option<(Hash64, usize)>>,
+    ) -> bool {
+        if !self.matches_slots(slots) {
+            return false;
+        }
+        let mut count = 0;
+        for (id, p) in &self.packets {
+            if p.payer != signer && matches!(p.order.side, Side::Limit { period: CONTINUOUS, buy: false, .. }) {
+                if p.order.bond.is_some() || sales.get(id) != Some(&(p.payer, p.order)) {
+                    return false;
+                }
+                count += 1;
+            }
+        }
+        count == sales.len()
     }
 
     // Even independent foreign packets are part of the complete ordered
@@ -119,7 +160,7 @@ impl Positions {
     fn complete(&self, signer: Hash64, target: Order, local: &BTreeMap<Hash64, Order>) -> bool {
         matches!(target.side, Side::Transfer { .. } | Side::TransferFrom { .. } | Side::Approve { .. })
             && !self.unavailable
-            && (self.packets.len() > local.len() || self.verified.is_some())
+            && (self.packets.len() > local.len() || self.has_ask() || self.verified.is_some())
             && self.packets.len() <= MAX_TRANSFERS
             && local.iter().all(|(id, order)| self.packets.get(id).is_some_and(|p| p.payer == signer && p.order == *order))
             && self.packets.iter().all(|(id, p)| {
@@ -142,6 +183,52 @@ impl Positions {
     ) -> Option<Balances> {
         self.complete(signer, target, local).then_some(())?;
         Balances::read_for(state, target.model, signer, self.packets.values().map(|p| (p.payer, p.order)))
+    }
+
+    // Accepted transactions need not have advanced POSITION state. Only
+    // successful operations consume the payer's exact next nonce. Keep
+    // every original for source/slot checks, then discard only packets
+    // outside the interval authenticated by the two neighboring states.
+    // A competing packet *inside* the interval is still ambiguous.
+    fn applied(
+        &self, before: &AssetRows, point: AssetPoint, start: &Balances, end: &Balances, local_only: bool,
+    ) -> Option<Vec<(Hash64, Packet)>> {
+        let (signer, _, local) = &before.scope;
+        let original = self.packets.get(&point.transaction)?;
+        if self.unavailable || self.verified.as_ref()?.accepting != point.accepting
+            || (original.source, original.index) != (point.source, point.source_index)
+            || !before.foreign.matches_positions(*signer)
+            || !local.iter().all(|(id, o)| self.packets.get(id).is_some_and(|p| p.payer == *signer && p.order == *o))
+        {
+            return None;
+        }
+        // The reopened plan fixes the entire order without using fill
+        // priorities. Those are checked again while applying actual trades.
+        let listing = before.profile.is_some_and(|profile| profile.listing.is_some());
+        let mut progress = BTreeMap::new();
+        let mut applied = Vec::new();
+        for (id, packet) in self.schedule(before.block, listing, &cross::Execution::default())? {
+            if packet.payer != *signer && local_only {
+                continue;
+            }
+            if (packet.payer == *signer) != local.contains_key(&id) {
+                return None;
+            }
+            let first = start.nonce(*signer, packet.payer)?;
+            let last = end.nonce(*signer, packet.payer)?;
+            let (next, _) = progress.entry(packet.payer).or_insert((first, last));
+            let nonce = action(packet.order.side)?.1;
+            if !(first..last).contains(&nonce) {
+                continue;
+            }
+            if *next != nonce {
+                return None;
+            }
+            *next = nonce.checked_add(1)?;
+            applied.push((id, packet));
+        }
+        (progress.values().all(|(n, end)| n == end)
+            && applied.iter().any(|(id, _)| *id == point.transaction)).then_some(applied)
     }
 
     // Only an independently reopened GC2 order may contain competing
@@ -216,6 +303,31 @@ impl Positions {
 }
 
 impl AssetRows {
+    // Preserve the legacy all-candidates rule without an authenticated
+    // order. With GC2 verify source order even for a single payer.
+    pub(super) fn local_steps(
+        &self, point: AssetPoint, start: &Balances, end: &Balances,
+    ) -> Option<BTreeMap<u64, (Hash64, Order)>> {
+        let positions = &self.foreign.positions;
+        let mut steps = BTreeMap::new();
+        if positions.verified.is_some() {
+            for (id, packet) in positions.applied(self, point, start, end, true)? {
+                steps.insert(action(packet.order.side)?.1, (id, packet.order));
+            }
+        } else {
+            let candidates = &self.scope.2;
+            if start.next.checked_add(candidates.len() as u64)? != end.next {
+                return None;
+            }
+            for (&id, &order) in candidates {
+                if steps.insert(action(order.side)?.1, (id, order)).is_some() {
+                    return None;
+                }
+            }
+        }
+        Some(steps)
+    }
+
     pub(super) fn replay_shared(&self, after: &Self, point: AssetPoint, pairs: &book::Pairs) -> Option<Amounts> {
         self.replay_schedule(after, point, pairs, false)
     }
@@ -227,7 +339,10 @@ impl AssetRows {
     fn replay_schedule(&self, after: &Self, point: AssetPoint, pairs: &book::Pairs, alternatives: bool) -> Option<Amounts> {
         let (signer, target, local) = &self.scope;
         let positions = &self.foreign.positions;
-        if self.foreign != after.foreign || !positions.complete(*signer, *target, local) {
+        if self.foreign != after.foreign
+            || !positions.complete(*signer, *target, local)
+            || !self.foreign.matches_positions(*signer)
+        {
             return None;
         }
         if positions.verified.as_ref().is_some_and(|plan| plan.accepting != point.accepting) {
@@ -260,11 +375,28 @@ impl AssetRows {
             let interval = balances.nonce(*signer, payer)?..end.nonce(*signer, payer)?;
             pairs_by_payer.insert(payer, book::pairs_for(self, after, point, payer, orders, interval));
         }
-        let mut trades = cross::Execution::read(&positions.orders(), &after.book, self.profile, point.accepting)?;
-        let schedule = positions.schedule(self.block, listing, &trades)?;
+        // The strict path requires a single packet per consumed nonce.
+        // Partial replay must retain every viable candidate in authenticated
+        // order until its alternatives agree on both the target and balances.
+        let (mut trades, schedule) = if positions.verified.is_some() && !alternatives {
+            let schedule = positions.applied(self, point, &balances, end, false)?;
+            let orders = schedule.iter().map(|(id, p)| (*id, p.order)).collect();
+            (cross::Execution::read(&orders, &self.book, &after.book, self.profile, point.accepting)?, schedule)
+        } else {
+            let trades = cross::Execution::read(&positions.orders(), &self.book, &after.book, self.profile, point.accepting)?;
+            let schedule = positions.schedule(self.block, listing, &trades)?;
+            (trades, schedule)
+        };
         let change = |id, p: Packet| {
             let links = if p.payer == *signer { pairs } else { pairs_by_payer.get(&p.payer)? };
-            self.book.change(&after.book, self.profile, p.payer, p.order, id, point, links)
+            let effect = self.book.change(&after.book, self.profile, p.payer, p.order, id, point, links)?;
+            if let Side::Limit { period: CONTINUOUS, buy: false, .. } = p.order.side {
+                let returned = effect.prevention.and_then(|x| x.returned_atoms).unwrap_or(0);
+                if effect.filled?.checked_add(effect.held_atoms?)?.checked_add(returned)? != effect.reserved_atoms? {
+                    return None;
+                }
+            }
+            Some(effect)
         };
         if alternatives {
             return alternatives::replay(*signer, point, balances, end, &schedule, trades, change);

@@ -31,6 +31,7 @@ pub use misaka_palw_remote::tb1_exposure::recovery_review::review_common_recover
 mod gateway_delivery;
 mod minimal_wire;
 mod material_lane;
+mod evaluation;
 mod gc2_panel_gateway;
 mod minimal_review_gateway;
 mod minimal_miner_gateway;
@@ -84,6 +85,7 @@ mod operation;
 mod ready_fees;
 mod reconnect;
 mod relay_submission;
+pub(crate) mod resident_preflight;
 mod successor_exchange;
 pub(crate) use successor_exchange::DutyTransfer;
 mod standby;
@@ -263,13 +265,7 @@ pub fn enroll_tb1_holder(params: &Params, root: &Path) -> io::Result<()> {
         Tb1ExposureJournal,
         vss_link::{BootstrapVssLink, Phase},
     };
-    if params.palw_tb1_common_roles_cut().is_some() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "common TB1 duty uses the selected common Bond roster"));
-    }
-    let plan: Tb1BootstrapPlan = read_configuration(&root.join("plan.borsh"))?;
-    if holder_plan_at(params, u64::MAX) != Some(plan.id()) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "holder plan differs from node genesis"));
-    }
+    let plan = resident_preflight::enrollment_plan(params, root)?;
     let key = holder_key::load(root, &plan.holder_keys)?;
     let storage = read_key(&root.join("storage.key"))?;
     ReleaseOutbox::open(&root.join("outbox"))?;
@@ -386,7 +382,7 @@ enum Worker {
     Minimal(minimal_review_gateway::Gateway),
     MinimalMiner(minimal_miner_gateway::Gateway),
     Bootstrap { release: Arc<Mutex<Holder>>, fees: Option<ReadyFees> },
-    Material { fees: ReadyFees },
+    Material { fees: ReadyFees, evaluation: Option<Arc<evaluation::Service>> },
 }
 
 impl ConfiguredHolder {
@@ -404,7 +400,7 @@ impl ConfiguredHolder {
                 "expected Court funding for this genesis and a replay model, held evidence, explicit public openings or material responses",
             ));
         }
-        Ok(Self { service_name: "palw-qf1-court-worker", worker: Worker::Material { fees }, managed_gc, _directory_lease: Some(file) })
+        Ok(Self { service_name: "palw-qf1-court-worker", worker: Worker::Material { evaluation: evaluation::Service::open(root, &fees, params)?, fees }, managed_gc, _directory_lease: Some(file) })
     }
 
     fn lease_directory(root: &Path) -> io::Result<std::fs::File> {
@@ -515,7 +511,7 @@ impl ConfiguredHolder {
                     "material-only holder requires its pinned PANEL genesis and material funding",
                 ));
             }
-            Worker::Material { fees: material }
+            Worker::Material { evaluation: evaluation::Service::open(root, &material, params)?, fees: material }
         } else {
             Worker::Bootstrap { release: Arc::new(Mutex::new(Holder::open_bootstrap(params, root, &fees)?)), fees }
         };
@@ -524,14 +520,15 @@ impl ConfiguredHolder {
 
     fn reserve_legacy_send(
         &self,
+        tip: kaspa_consensus_core::Hash64,
         transactions: &[&kaspa_consensus_core::tx::Transaction],
     ) -> io::Result<successor_exchange::SendPermit> {
         let fees = match &self.worker {
-            Worker::Material { fees } => fees,
+            Worker::Material { fees, .. } => fees,
             Worker::Bootstrap { fees, .. } => fees.as_ref().ok_or(io::ErrorKind::NotFound)?,
             _ => return Err(io::ErrorKind::InvalidInput.into()),
         };
-        fees.reserve_funded_send(transactions, kaspa_core::time::unix_now())
+        fees.reserve_funded_send(transactions, kaspa_core::time::unix_now(), tip)
     }
 
     pub(super) fn service(mut self, manager: Arc<ConsensusManager>, config: Arc<Config>, flow: Arc<FlowContext>) -> HolderService {
@@ -556,6 +553,11 @@ impl AsyncService for HolderService {
     }
     fn start(self: Arc<Self>) -> AsyncServiceFuture {
         Box::pin(async move {
+            let evaluation = match &self.holder.lock().unwrap().worker {
+                Worker::Material { evaluation, .. } => evaluation.clone(),
+                _ => None,
+            };
+            let evaluation_task = evaluation.map(|worker| tokio::spawn(worker.run(self.clone())));
             let gc_task = self.managed_gc.as_ref().map(|_| {
                 let service = self.clone();
                 tokio::spawn(async move { service.run_managed_gc().await })
@@ -576,6 +578,9 @@ impl AsyncService for HolderService {
             loop {
                 let instance = self.manager.consensus();
                 let session = tokio::select! {_=self.shutdown.listener.clone()=>break,s=instance.session()=>s};
+                let poll_source = session.weak_consensus_api_v1();
+                let replaced = pending.bind(&poll_source);
+                let manager = self.manager.clone();
                 let holder = self.holder.clone();
                 let config = self.config.clone();
                 // A busy collector or unknown inventory closes new payload
@@ -605,7 +610,7 @@ impl AsyncService for HolderService {
                             Worker::Panel(panel) => {
                                 return (None, false, Vec::new(), None, panel.poll(api, &config.params, head.hash));
                             }
-                            Worker::Material { fees } => {
+                            Worker::Material { fees, .. } => {
                                 let tasks = holder_panel_policy_at(&config.params, head.daa_score)
                                     .filter(|_| collect_material)
                                     .map(|_| fees.material_tasks())
@@ -613,6 +618,13 @@ impl AsyncService for HolderService {
                                 return (None, false, tasks, None, None);
                             }
                             Worker::Successor(exchange) => {
+                                if replaced {
+                                    exchange.cancel_sessions();
+                                }
+                                if !manager.is_current_consensus_v1(api) {
+                                    exchange.cancel_sessions();
+                                    return (None, false, Vec::new(), None, None);
+                                }
                                 exchange.set_new_payload_admission(archive_admission);
                                 if config.params.palw_fast_final600.is_some()
                                     || config.params.palw_t12_initial_recovery_active_at(head.daa_score)
@@ -623,6 +635,10 @@ impl AsyncService for HolderService {
                                     #[cfg(not(feature = "private-integration-clock"))]
                                     let measured = false;
                                     let transfer = exchange.poll(api, measured);
+                                    if !manager.is_current_consensus_v1(api) || api.is_consensus_in_transitional_ibd_state() {
+                                        exchange.cancel_sessions();
+                                        return (None, false, Vec::new(), None, None);
+                                    }
                                     return (None, exchange.has_funding(), Vec::new(), transfer, None);
                                 }
                                 exchange.cancel_sessions();
@@ -677,7 +693,7 @@ impl AsyncService for HolderService {
                     }
                 }
                 if let Some(delivery) = delivery {
-                    if let Err(e) = delivery.send(&self.manager).await {
+                    if let Err(e) = delivery.send(&self.manager, instance).await {
                         warn!("[palw-tb1-holder] gateway delivery: {e}");
                     }
                 }
@@ -709,14 +725,14 @@ impl AsyncService for HolderService {
                             // Reconcile in observation order, never socket completion order.
                             let mut fresh = reconnect::Pending::default();
                             tokio::join!(
-                                self.announce_on_connect(notice, &mut pending),
-                                self.publish_funded(&mut last_fee_warning, &mut fresh, Some(notice)),
+                                self.announce_on_connect(&poll_source, notice, &mut pending),
+                                self.publish_funded(&poll_source, &mut last_fee_warning, &mut fresh, Some(notice)),
                             );
                             while let Some(next) = fresh.next(true) {
                                 pending.remember(next);
                             }
                         } else {
-                            self.publish_funded(&mut last_fee_warning, &mut pending, None).await;
+                            self.publish_funded(&poll_source, &mut last_fee_warning, &mut pending, None).await;
                         }
                     }).await;
                 }
@@ -750,6 +766,9 @@ impl AsyncService for HolderService {
                 }
             }
             lane.drain().await;
+            if let Some(task) = evaluation_task {
+                task.await.map_err(|error| kaspa_core::task::service::AsyncServiceError::Service(format!("QF1 evaluation failed: {error}")))?;
+            }
             if let Some(task) = gc_task {
                 task.await.map_err(|error| kaspa_core::task::service::AsyncServiceError::Service(format!("managed archive task failed: {error}")))?;
             }
@@ -795,12 +814,12 @@ impl HolderService {
             .clone()
             .spawn_blocking(move |api| {
                 let mut h = holder.lock().unwrap();
-                let fees = match &mut h.worker {
-                    Worker::Material { fees, .. } => fees,
+                let (fees, evaluation) = match &mut h.worker {
+                    Worker::Material { fees, evaluation } => (fees, evaluation.as_deref()),
                     Worker::KeyRelay(_) | Worker::Successor(_) | Worker::Panel(_) | Worker::Minimal(_) | Worker::MinimalMiner(_) => return Ok(None),
                     Worker::Bootstrap { fees, .. } => {
                         let Some(fees) = fees else { return Ok(None) };
-                        fees
+                        (fees, None)
                     }
                 };
                 let tip = api.get_sink();
@@ -814,7 +833,7 @@ impl HolderService {
                 {
                     return Ok(None);
                 }
-                fees.bind_material_view(material_instance, status.epoch);
+                fees.bind_material_view(material_instance.clone(), status.epoch);
                 if matches!(task, MaterialTask::Request) {
                     fees.observe_verdicts(api, tip)?;
                 }
@@ -822,8 +841,17 @@ impl HolderService {
                 if points.iter().all(|point| flow.mining_manager().outpoint_is_spent_in_mempool(point)) {
                     return Ok(None);
                 }
+                let generation = if matches!(task, MaterialTask::EvaluationApproval) {
+                    Some(api.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?)
+                } else {
+                    None
+                };
                 let pair = match task {
                     MaterialTask::Request => fees.material_pair(api, &config, tip)?,
+                    MaterialTask::EvaluationApproval => {
+                        let Some(service) = evaluation else { return Ok(None) };
+                        fees.approval_pair(api, &config, tip, service, &material_instance, status.epoch)?
+                    }
                     MaterialTask::Answer(i) => fees.answer_pair(i, api, &config, tip)?,
                 };
                 let Some(pair) = pair else { return Ok(None) };
@@ -832,25 +860,29 @@ impl HolderService {
                 }) || api.is_consensus_in_transitional_ibd_state() {
                     return Ok(None);
                 }
+                if generation.is_some() && api.palw_producer_read_generation_v1() != generation {
+                    return Ok(None);
+                }
                 // Journal the pair once on the blocking worker before any socket exposure.
-                match fees.reserve_funded_send(&[&pair[0], &pair[1]], kaspa_core::time::unix_now())? {
-                    successor_exchange::SendPermit::Ready => Ok(Some((tip, status.epoch, pair))),
+                match fees.reserve_funded_send(&[&pair[0], &pair[1]], kaspa_core::time::unix_now(), tip)? {
+                    successor_exchange::SendPermit::Ready => Ok(Some((tip, status.epoch, generation, pair))),
                     successor_exchange::SendPermit::Backoff => Ok(None),
                     successor_exchange::SendPermit::Exhausted => Err(io::Error::other("RetryBudgetExhausted: material duty retained")),
                 }
             })
             .await?;
-        let Some((tip, epoch, pair)) = prepared else { return Ok(()) };
+        let Some((tip, epoch, generation, pair)) = prepared else { return Ok(()) };
         // The flow checks selected tip/import again after the durable send reservation.
-        self.flow.submit_qf1_material_pair(&session, tip, epoch, pair).await
+        self.flow.submit_qf1_material_pair_in_view(&session, tip, epoch, generation, pair).await
     }
 
-    async fn announce_on_connect(&self, notice: reconnect::Notice, pending: &mut reconnect::Pending) {
+    async fn announce_on_connect(&self, source: &reconnect::PollSource, notice: reconnect::Notice, pending: &mut reconnect::Pending) {
         use kaspa_mining::model::tx_query::TransactionQuery;
         use successor_exchange::SendPermit;
         let instance = self.manager.consensus();
         let session = instance.session().await;
-        let current = || session.with_consensus_api_v1(|api| notice.current(api));
+        if !source.ptr_eq(&session.weak_consensus_api_v1()) { return; }
+        let current = || session.with_consensus_api_v1(|api| notice.current(api) && self.manager.is_current_consensus_v1(api));
         if !current() { return; }
         let Some(row) = self.flow.mining_manager().clone().get_transaction(notice.id, TransactionQuery::TransactionsOnly).await
             else { return };
@@ -860,14 +892,26 @@ impl HolderService {
             return;
         }
         let send_daa = session.with_consensus_api_v1(|api| api.get_virtual_daa_score());
+        let start = match successor_exchange::StartDispatch::read(&session, notice.tip, notice.epoch, send_daa, &row.tx.payload).await {
+            Ok(Some(start)) => start,
+            Ok(None) => return,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock && current() => return pending.remember(notice),
+            Err(e) => {
+                warn!("[palw-tb1-holder] reconnect epoch start: {e}");
+                return;
+            }
+        };
         let permit = {
             let Ok(holder) = self.holder.try_lock() else {
                 return pending.remember(notice);
             };
+            if !current() { return; }
             match &holder.worker {
-                Worker::Successor(exchange) => exchange.reserve_funded_send(row.tx.as_ref(), kaspa_core::time::unix_now(), send_daa),
+                Worker::Successor(exchange) => session.with_consensus_api_v1(|api| {
+                    exchange.reserve_funded_send(api, &self.config, row.tx.as_ref(), kaspa_core::time::unix_now(), send_daa, notice.tip, notice.epoch, &start)
+                }),
                 Worker::KeyRelay(relay) if self.flow.is_consensus_participation_allowed() =>
-                    relay.reserve(row.tx.as_ref(), kaspa_core::time::unix_now(), send_daa),
+                    relay.reserve(row.tx.as_ref(), kaspa_core::time::unix_now(), send_daa, notice.tip),
                 _ => return,
             }
         };
@@ -875,6 +919,7 @@ impl HolderService {
             Ok(SendPermit::Ready) => (),
             Ok(SendPermit::Backoff) => return pending.remember(notice),
             Ok(SendPermit::Exhausted) => return,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && current() => return pending.remember(notice),
             Err(e) => {
                 warn!("[palw-tb1-holder] reconnect send journal: {e}");
                 return;
@@ -889,11 +934,15 @@ impl HolderService {
             pending.remember(notice);
             return;
         }
-        self.flow.broadcast_transactions([notice.id], true).await;
+        if current() && session.with_consensus_api_v1(|api| {
+            start.check(api, notice.tip, notice.epoch, send_daa, &still.tx.payload).is_ok()
+        }) {
+            self.flow.broadcast_transactions([notice.id], true).await;
+        }
     }
 
     async fn publish_funded(
-        &self, last_warning: &mut Option<Instant>, pending: &mut reconnect::Pending, announcing: Option<reconnect::Notice>,
+        &self, source: &reconnect::PollSource, last_warning: &mut Option<Instant>, pending: &mut reconnect::Pending, announcing: Option<reconnect::Notice>,
     ) {
         let mut warn_pending = |reason: std::fmt::Arguments<'_>| {
             if last_warning.is_none_or(|at| at.elapsed() >= Duration::from_secs(30)) {
@@ -904,6 +953,10 @@ impl HolderService {
         if matches!(&self.holder.lock().unwrap().worker, Worker::Successor(_) | Worker::KeyRelay(_)) {
             let instance = self.manager.consensus();
             let session = instance.session().await;
+            // A poll's open duties and volatile routes cannot be transferred to
+            // another database, even when the selected scores match.
+            if !source.ptr_eq(&session.weak_consensus_api_v1()) { return; }
+            let manager = self.manager.clone();
             let holder = self.holder.clone();
             let config = self.config.clone();
             let flow = self.flow.clone();
@@ -912,6 +965,7 @@ impl HolderService {
                 .clone()
                 .spawn_blocking(move |api| {
                     let mut holder = holder.lock().unwrap();
+                    if !manager.is_current_consensus_v1(api) { return Ok(None); }
                     if let Worker::KeyRelay(relay) = &mut holder.worker {
                         if !flow.is_consensus_participation_allowed() { return Ok(None); }
                         return relay.prepare(api, &config, flow.hub().has_peers(),
@@ -966,21 +1020,35 @@ impl HolderService {
                         tx
                     };
                     if session.with_consensus_api_v1(|api| {
-                        !api.is_consensus_in_transitional_ibd_state()
+                        self.manager.is_current_consensus_v1(api) && !api.is_consensus_in_transitional_ibd_state()
                             && api.get_sink() == tip && clock.check(api).is_ok()
                             && api.pruning_import_status().is_ok_and(|(s, stable)| {
                                 stable && s.active.is_none() && !s.utxos_started && !s.utxos_imported && s.epoch == epoch
                             })
                     }) {
                         let send_daa = session.with_consensus_api_v1(|api| api.get_virtual_daa_score());
+                        let start = match successor_exchange::StartDispatch::read(&session, tip, epoch, send_daa, &tx.payload).await {
+                            Ok(Some(start)) => start,
+                            Ok(None) => return,
+                            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return,
+                            Err(e) => {
+                                warn_pending(format_args!("funded epoch start: {e}"));
+                                return;
+                            }
+                        };
                         let (permit, relay_submission) = {
                             let holder = self.holder.lock().unwrap();
+                            if !session.with_consensus_api_v1(|api| {
+                                self.manager.is_current_consensus_v1(api) && clock.check(api).is_ok()
+                            }) { return; }
                             match &holder.worker {
-                                Worker::Successor(exchange) => (exchange.reserve_funded_send(&tx, kaspa_core::time::unix_now(), send_daa), false),
+                                Worker::Successor(exchange) => (session.with_consensus_api_v1(|api| {
+                                    exchange.reserve_funded_send(api, &self.config, &tx, kaspa_core::time::unix_now(), send_daa, tip, epoch, &start)
+                                }), false),
                                 Worker::KeyRelay(relay) if self.flow.hub().has_peers() && self.flow.is_consensus_participation_allowed() => {
                                     let [input] = tx.inputs.as_slice() else { return };
                                     if self.flow.mining_manager().outpoint_is_spent_in_mempool(&input.previous_outpoint) { return; }
-                                    (relay.reserve(&tx, kaspa_core::time::unix_now(), send_daa), true)
+                                    (relay.reserve(&tx, kaspa_core::time::unix_now(), send_daa, tip), true)
                                 }
                                 _ => return,
                             }
@@ -999,7 +1067,7 @@ impl HolderService {
                         }
                         // Journal fsync can span a selected/import transition.
                         if !session.with_consensus_api_v1(|api| {
-                            !api.is_consensus_in_transitional_ibd_state()
+                            self.manager.is_current_consensus_v1(api) && !api.is_consensus_in_transitional_ibd_state()
                                 && api.get_sink() == tip && clock.check(api).is_ok()
                                 && api.pruning_import_status().is_ok_and(|(s, stable)| {
                                     stable && s.active.is_none() && !s.utxos_started && !s.utxos_imported && s.epoch == epoch
@@ -1023,7 +1091,14 @@ impl HolderService {
                         let guard = if relay_submission {
                             let Some(snapshot) = notice else { return };
                             Some(self.relay_guard(tx.clone(), snapshot))
-                        } else { None };
+                        } else {
+                            let manager = self.manager.clone();
+                            start.submission_guard(move |api| manager.is_current_consensus_v1(api))
+                        };
+                        if !session.with_consensus_api_v1(|api| {
+                            self.manager.is_current_consensus_v1(api) && clock.check(api).is_ok()
+                                && start.check(api, tip, epoch, send_daa, &tx.payload).is_ok()
+                        }) { return; }
                         let submit = async {
                             if let Some(guard) = guard {
                                 self.flow.submit_rpc_transaction_guarded(
@@ -1134,7 +1209,7 @@ impl HolderService {
             }) {
                 continue;
             }
-            match self.holder.lock().unwrap().reserve_legacy_send(&[&tx]) {
+            match self.holder.lock().unwrap().reserve_legacy_send(tip, &[&tx]) {
                 Ok(successor_exchange::SendPermit::Ready) => (),
                 Ok(successor_exchange::SendPermit::Backoff) => continue,
                 Ok(successor_exchange::SendPermit::Exhausted) => {

@@ -110,11 +110,8 @@ impl Worker {
         if replay_only && prepare_only {
             return Ok(None);
         }
-        let published: std::collections::BTreeSet<_> = if prepare_only || replay_only {
-            self.groups.iter().filter(|row| row.kind == 3).map(|row| row.subject).collect()
-        } else {
-            Default::default()
-        };
+        // A restored payment is replay-only even when new admission is
+        // open. Never recompute a signed offer after a detached branch.
         let mut pending = jobs
             .iter()
             .enumerate()
@@ -125,9 +122,9 @@ impl Worker {
                     return false;
                 }
                 if replay_only {
-                    return published.contains(&row.id());
+                    return self.signed.has_original(row.id());
                 }
-                !prepare_only || !published.contains(&row.id())
+                !prepare_only || !self.signed.has_original(row.id())
             })
             .map(|(index, row)| (row.id(), index, row.offer.job.owner.as_slice()))
             .peekable();
@@ -190,16 +187,16 @@ impl Worker {
                             replay = Some((id, action));
                             return Ok(None);
                         }
-                        OriginalUse::Fresh if replay_only => continue,
+                        OriginalUse::Fresh if replay_only || self.signed.has_original(id) => continue,
                         OriginalUse::Fresh => (),
                     }
-                } else if replay_only {
+                } else if replay_only || self.signed.has_original(id) {
                     // A legacy offer has no independent funding decision.
-                    // Full storage only permits its exact saved packet.
+                    // Require its exact saved packet for any replay.
                     saved_legacy = Some(id);
                     return Ok(None);
                 }
-                handover_votes::current(native, tip, epoch)?;
+                current()?;
                 return Ok(Some(id));
             }
             Ok(None)

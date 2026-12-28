@@ -319,6 +319,31 @@ pub(crate) fn decode_profile_candidate(
     Ok(crate::tx::decode_pq_tx_to_env(raw, |_, _| binding))
 }
 
+/// Compare the claimed PQ nonce against the committed prefix before signature
+/// work. The comparison is not permission to use the claimed sender. An
+/// unauthenticated body must still be classified as class 1, and a gas skip
+/// takes precedence over a state mismatch in both execution contracts.
+pub(crate) fn decode_selected_candidate(
+    db: &CacheDB<EmptyDB>, raw: &[u8], pq: Option<&PqExecutionAuthority>, chain_id: u64, daa: u64,
+) -> Result<Result<(revm::primitives::TxEnv, bool), crate::tx::TxDecodeError>, EvmExecError> {
+    use revm::DatabaseRef;
+    let mut mismatch = false;
+    if pq.is_some() {
+        let Some((_, sender)) = misaka_pq_auth::evm::claimed_binding(raw) else {
+            return Ok(Err(crate::tx::TxDecodeError::Decode("missing PQ binding".into())));
+        };
+        let Some((nonce, expires)) = misaka_pq_auth::evm::claimed_nonce_and_deadline(raw) else {
+            return Ok(Err(crate::tx::TxDecodeError::Decode("missing PQ nonce".into())));
+        };
+        if expires < daa {
+            return Ok(Err(crate::tx::TxDecodeError::Decode("expired PQ spend".into())));
+        }
+        let prior = db.basic_ref(Address::from(sender)).map_err(|e| EvmExecError::InvariantViolation(format!("{e:?}")))?;
+        mismatch = nonce != prior.map_or(0, |a| a.nonce);
+    }
+    Ok(decode_profile_candidate(raw, pq, chain_id, daa)?.map(|tx| (tx, mismatch)))
+}
+
 fn check_recipient(
     db: &mut CacheDB<EmptyDB>,
     pq: Option<&PqExecutionAuthority>,
@@ -373,7 +398,7 @@ fn execute_block_evm_inner_v2(
     // block was validated with, and a block that claims another cap does not reconstruct.
     let derived = env::EvmDerivedEnv { gas_limit: input.user_gas_cap.max(MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK), ..derived };
 
-    let decode_candidate = |raw: &[u8]| decode_profile_candidate(raw, pq, derived.chain_id, input.daa_score);
+    let decode_candidate = |db: &CacheDB<EmptyDB>, raw: &[u8]| decode_selected_candidate(db, raw, pq, derived.chain_id, input.daa_score);
 
     let mut gas_used: u64 = 0;
     let mut applied_claims: Vec<DepositClaim> = Vec::new();
@@ -528,44 +553,10 @@ fn execute_block_evm_inner_v2(
     // §16: per-candidate outcomes (parallel to input order) — store/RPC data
     // feeding the tx-lookup index, never part of the commitment.
     let mut outcomes: Vec<Option<kaspa_consensus_core::evm::EvmCandidateOutcome>> = vec![None; input.accepted_txs.len()];
-    let mut planned: Vec<(revm::primitives::TxEnv, &AcceptedTxCandidate, usize)> = Vec::with_capacity(input.accepted_txs.len());
-    if !gas_pool_v2 {
-        let mut cumulative_gas_limit: u64 = 0;
-        let mut over_cap = false;
-        for (cand_idx, cand) in input.accepted_txs.iter().enumerate() {
-            if over_cap {
-                skipped_tx_count += 1; // class 5 (strict prefix: everything after the first over-cap tx)
-                outcomes[cand_idx] = Some(kaspa_consensus_core::evm::EvmCandidateOutcome::Skipped { class: 5 });
-                continue;
-            }
-            let txenv = match decode_candidate(&cand.raw)? {
-                Ok(t) => t,
-                Err(_) => {
-                    // Defensive: class-1 material (syntactically inadmissible) that
-                    // slipped past admission — unreachable for a body-validated
-                    // payload, but recorded under its DESIGN class (1) so the
-                    // tx-lookup index stays truthful. The label is store/RPC data
-                    // only, never part of the commitment (audit L5).
-                    skipped_tx_count += 1;
-                    outcomes[cand_idx] = Some(kaspa_consensus_core::evm::EvmCandidateOutcome::Skipped { class: 1 });
-                    continue;
-                }
-            };
-            cumulative_gas_limit = cumulative_gas_limit.saturating_add(txenv.gas_limit);
-            if cumulative_gas_limit > user_gas_budget {
-                over_cap = true;
-                skipped_tx_count += 1; // class 5
-                outcomes[cand_idx] = Some(kaspa_consensus_core::evm::EvmCandidateOutcome::Skipped { class: 5 });
-                continue;
-            }
-            planned.push((txenv, cand, cand_idx));
-        }
-    }
-
     // 3. Accepted user txs in canonical order.
     let accepting_coinbase = derived.coinbase;
-    let mut receipts: Vec<EvmReceipt> = Vec::with_capacity(planned.len() + 1);
-    let mut executed_raws: Vec<Vec<u8>> = Vec::with_capacity(planned.len());
+    let mut receipts: Vec<EvmReceipt> = Vec::with_capacity(input.accepted_txs.len() + 1);
+    let mut executed_raws: Vec<Vec<u8>> = Vec::with_capacity(input.accepted_txs.len());
     // ADR-0089 Decision 6: the settlements' events ride ONE system receipt at index 0, pushed
     // before any user receipt so every receipt index recorded below stays what it says.
     let system_receipts = usize::from(!system_logs.is_empty());
@@ -628,8 +619,41 @@ fn execute_block_evm_inner_v2(
         }))
         .build();
     if !gas_pool_v2 {
-        // === v1: execute the prefix-take-selected `planned` set (UNCHANGED) ===
-        for (txenv, cand, cand_idx) in planned {
+        // Preserve the v1 declared-gas strict prefix, including class-2
+        // candidates, while opening the actual sender after prior commits.
+        let mut cumulative_gas_limit: u64 = 0;
+        let mut over_cap = false;
+        for (cand_idx, cand) in input.accepted_txs.iter().enumerate() {
+            if over_cap {
+                skipped_tx_count += 1; // class 5 (strict prefix: everything after the first over-cap tx)
+                outcomes[cand_idx] = Some(kaspa_consensus_core::evm::EvmCandidateOutcome::Skipped { class: 5 });
+                continue;
+            }
+            let (txenv, nonce_mismatch) = match decode_candidate(evm.db_mut(), &cand.raw)? {
+                Ok(t) => t,
+                Err(_) => {
+                    // Defensive: class-1 material (syntactically inadmissible) that
+                    // slipped past admission — unreachable for a body-validated
+                    // payload, but recorded under its DESIGN class (1) so the
+                    // tx-lookup index stays truthful. The label is store/RPC data
+                    // only, never part of the commitment (audit L5).
+                    skipped_tx_count += 1;
+                    outcomes[cand_idx] = Some(kaspa_consensus_core::evm::EvmCandidateOutcome::Skipped { class: 1 });
+                    continue;
+                }
+            };
+            cumulative_gas_limit = cumulative_gas_limit.saturating_add(txenv.gas_limit);
+            if cumulative_gas_limit > user_gas_budget {
+                over_cap = true;
+                skipped_tx_count += 1; // class 5
+                outcomes[cand_idx] = Some(kaspa_consensus_core::evm::EvmCandidateOutcome::Skipped { class: 5 });
+                continue;
+            }
+            if nonce_mismatch {
+                skipped_tx_count += 1;
+                outcomes[cand_idx] = Some(kaspa_consensus_core::evm::EvmCandidateOutcome::Skipped { class: 2 });
+                continue;
+            }
             // ADR-0089 Decision 5: the writer's running count is the COMMITTED count.
             if let Some(m) = &market {
                 m.set_committed(&market_actions);
@@ -766,7 +790,7 @@ fn execute_block_evm_inner_v2(
                 outcomes[cand_idx] = Some(kaspa_consensus_core::evm::EvmCandidateOutcome::Skipped { class: 3 });
                 continue;
             }
-            let txenv = match decode_candidate(&cand.raw)? {
+            let (txenv, nonce_mismatch) = match decode_candidate(evm.db_mut(), &cand.raw)? {
                 Ok(t) => t,
                 Err(_) => {
                     skipped_tx_count += 1; // class 1 (defensive; unreachable for a body-valid payload)
@@ -779,6 +803,11 @@ fn execute_block_evm_inner_v2(
                 // WITHOUT blocking later (smaller) txs (the liveness fix vs v1's strict prefix).
                 skipped_tx_count += 1; // class 5
                 outcomes[cand_idx] = Some(kaspa_consensus_core::evm::EvmCandidateOutcome::Skipped { class: 5 });
+                continue;
+            }
+            if nonce_mismatch {
+                skipped_tx_count += 1;
+                outcomes[cand_idx] = Some(kaspa_consensus_core::evm::EvmCandidateOutcome::Skipped { class: 2 });
                 continue;
             }
             let max_fee = txenv.gas_price;

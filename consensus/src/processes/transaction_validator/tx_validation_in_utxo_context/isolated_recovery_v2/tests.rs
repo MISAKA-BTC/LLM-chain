@@ -124,14 +124,41 @@ fn isolated_v2_native_acceptance_only_allows_valid_frames_and_preserves_rbf() {
     ));
     let effect = call(&raw, &block, None).unwrap();
     assert_eq!(effect.fee, 100_000);
+    assert!(effect.matches_transaction(&raw));
+    let mut aliased = coins.clone();
+    let (change, output) = effect.change().unwrap();
+    aliased.insert(*change, output.clone());
+    assert!(matches!(
+        validator.accept_isolated_recovery_v2(&params, &state, &policy, &block,
+            &FundingFixture::new(&block).at(&aliased), &decision, &populated, 0, None),
+        Err(TxRuleError::PqInputUnauthorized(0))
+    ));
+    let mut future = parent.funds.clone();
+    future.block_daa_score = block.accepting_daa + 1;
+    let new_view: UtxoCollection = [(parent.point, future.clone())].into_iter().collect();
+    assert!(matches!(
+        FundingFixture::new(&block).at(&new_view).check(&params, &block, &raw, &[future]),
+        Err(TxRuleError::PqInputUnauthorized(0))
+    ));
     let mass = validator.mass_calculator.calc_non_contextual_masses(&raw).max().max(raw.mass());
     assert!(call(&raw, &block, Some((mass, 0.0))).is_ok());
     assert!(matches!(call(&raw, &block, Some((mass, 1.0))), Err(TxRuleError::FeerateTooLow)));
     assert!(matches!(call(&raw, &block, Some((mass + 1, 0.0))), Err(TxRuleError::FeerateTooLow)));
+    assert!(matches!(call(&raw, &block, Some((mass, -0.5))), Err(TxRuleError::FeerateTooLow)));
+    assert!(matches!(call(&raw, &block, Some((mass, f64::NAN))), Err(TxRuleError::FeerateTooLow)));
     let early = Block { containing_daa: 99, ..block };
     assert!(call(&raw, &early, None).is_err());
     let busy = Block { reserved: Reservations { court: Resources([0, 499_999, 0, 0, 0, 0]), ..reserved }, ..block };
     assert!(call(&raw, &busy, None).is_err());
+    // One signature for the vote and one for its independent sponsor.
+    assert_eq!(effect.required.0[2], 254);
+    let mut boundary = block;
+    boundary.reserved.tb1.0[2] = 500_000 - 254;
+    assert!(call(&raw, &boundary, None).is_ok());
+    boundary.reserved.gc2.0[2] = 1;
+    assert!(call(&raw, &boundary, None).is_err());
+    let storage = Block { reserved: Reservations { storage_mass: 500_001, ..reserved }, ..block };
+    assert!(call(&raw, &storage, None).is_err());
     journal::check_vote_lifecycle(&raw, &state, &effect, || call(&raw, &block, None).unwrap());
     let mut truncated = raw.clone();
     truncated.inputs[0].signature_script.pop();

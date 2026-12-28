@@ -150,10 +150,11 @@ pub(in crate::palw_tb1_holder::successor_exchange::funding) fn restore(
         if check != &digest(body) || local.as_ref().is_some_and(|l| l.as_slice() != body) {
             return Err(uncertain("different private KEY originals"));
         }
+        let tx: Transaction = borsh::from_slice(body)?;
+        require_original(root, action, row.binding, &tx)?;
+        verify_payment(&tx, &basis, payer, terms, worker, point, row)?;
         // The private write can also have succeeded during an outbox outage.
         if local.is_none() {
-            let tx: Transaction = borsh::from_slice(body)?;
-            verify_payment(&tx, &basis, payer, terms, worker, point, row)?;
             retain_once(root, &legacy, body)?;
         }
         return Ok(());
@@ -169,7 +170,7 @@ pub(in crate::palw_tb1_holder::successor_exchange::funding) fn restore(
     }
     verify_payment(&tx, &basis, payer, terms, worker, point, row)?;
     // These writes neither advance the attempt counter nor touch a ledger.
-    retain_once(root, &signed, &signed_record(&tx)?)?;
+    super::original::store_signature(root, action, row.binding, &tx)?;
     retain_once(root, &legacy, &borsh::to_vec(&tx)?)
 }
 

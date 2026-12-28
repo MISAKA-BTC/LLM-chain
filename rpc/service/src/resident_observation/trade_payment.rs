@@ -128,11 +128,30 @@ fn auction(state: &PalwChainStateV2, row: &Value, owner: Hash64, open: &BTreeSet
     Ok(Distribution { event: receipt, sequence: amount(&row["clearing"]["period"])?, ordinal: 0, amount: net, orders })
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum ReadScope {
+    ListingPair,
+    LegacySales,
+}
+
+impl ReadScope {
+    fn id_limit(self, contract_limit: usize) -> usize {
+        // The listing path reopens the ordered commitment but decodes
+        // just two transactions. The legacy view scans every order.
+        let local = match self {
+            Self::ListingPair => sources::MAX_IDS,
+            Self::LegacySales => 512,
+        };
+        local.min(contract_limit)
+    }
+}
+
 pub(super) fn acceptance(
     api: &dyn ConsensusApi,
     h: &Header,
     prior: &Header,
     profile: Gc2Profile,
+    scope: ReadScope,
 ) -> io::Result<(Vec<Hash64>, sources::Locations)> {
     let parent = prior.hash;
     let limits = profile.manifest().history;
@@ -157,7 +176,7 @@ pub(super) fn acceptance(
             blocks.push(group.block_hash);
             let mut last = None;
             for entry in &group.accepted_transactions {
-                if accepted.len() >= 512 || accepted.len() >= limits.max_accepted_transactions as usize {
+                if accepted.len() >= scope.id_limit(limits.max_accepted_transactions as usize) {
                     return Err(pending("trade source read over budget"));
                 }
                 if last.replace(entry.index_within_block).is_some_and(|i| i >= entry.index_within_block)
@@ -183,7 +202,7 @@ pub(super) fn acceptance(
 }
 
 pub(super) fn observe(api: &dyn ConsensusApi, params: &Params, q: Request, epoch: u64) -> io::Result<Origin> {
-    refund_payment::checked(api, q, epoch, |generation| {
+    refund_payment::checked(api, q.tip, q.start, epoch, |generation| {
         let h = api.get_header(q.start).map_err(refund_payment::history)?;
         let parent = api.get_selected_parent_hash(q.start).map_err(refund_payment::history)?;
         let prior = api.get_header(parent).map_err(refund_payment::history)?;
@@ -200,6 +219,10 @@ pub(super) fn observe(api: &dyn ConsensusApi, params: &Params, q: Request, epoch
         }
         let book = params.palw_market_book_at(h.daa_score).ok_or(ErrorKind::Unsupported)?;
         let profile = params.isolated_gc2_profile_at(h.daa_score).ok_or(ErrorKind::Unsupported)?;
+        // The legacy envelope can only express ordinal keys.
+        if profile.public_activation().is_some() {
+            return Err(ErrorKind::Unsupported.into());
+        }
         let limits = profile.manifest().history;
         if limits.max_parent_reads < 2
             || book.listing.is_none()
@@ -232,7 +255,7 @@ pub(super) fn observe(api: &dyn ConsensusApi, params: &Params, q: Request, epoch
         }
         // Auction clearing is independent of accepted order packets at this height.
         let accepted =
-            if old["status"] != "open" { acceptance(api, &h, &prior, profile)?.1.into_keys().collect() } else { BTreeSet::new() };
+            if old["status"] != "open" { acceptance(api, &h, &prior, profile, ReadScope::LegacySales)?.1.into_keys().collect() } else { BTreeSet::new() };
         let result = payout::read(api, q.start, q.start, |state| {
             let after = opening(state)?;
             let row = state.checked_auction_order(book, q.transaction).map_err(|_| bad("invalid trade order"))?;
@@ -299,4 +322,19 @@ pub(super) fn observe(api: &dyn ConsensusApi, params: &Params, q: Request, epoch
         }
         Ok(result)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_packets_can_use_the_full_bounded_order_index_without_enlarging_a_legacy_scan() {
+        for scope in [ReadScope::ListingPair, ReadScope::LegacySales] {
+            assert_eq!(scope.id_limit(127), 127);
+        }
+        assert_eq!(ReadScope::LegacySales.id_limit(513), 512);
+        assert_eq!(ReadScope::ListingPair.id_limit(513), 513);
+        assert_eq!(ReadScope::ListingPair.id_limit(usize::MAX), sources::MAX_IDS);
+    }
 }

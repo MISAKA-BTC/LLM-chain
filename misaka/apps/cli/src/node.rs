@@ -56,6 +56,7 @@ impl Ctx {
     pub fn paid_network_selected(&self) -> bool {
         self.palw_drill_genesis_salt.is_none()
             && (matches!(self.network.as_str(), "testnet-12" | "mainnet")
+                || (self.network == "testnet-13" && kaspa_consensus_core::config::params::t13::shipped().is_ok())
                 || self.paid_devnet.as_ref().is_some_and(|p| p.is_paid_devnet() && p.net.to_string() == self.network))
     }
 }

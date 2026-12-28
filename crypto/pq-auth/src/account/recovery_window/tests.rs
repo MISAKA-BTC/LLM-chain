@@ -224,3 +224,89 @@ fn cancellation_retains_order_and_fork_even_after_pending_is_cleared() {
         assert_eq!(plan(&state, at, op), Err(Error::Stale));
     }
 }
+
+#[test]
+fn observation_keeps_original_timer_through_expiration_and_reorg() {
+    let at = pos(1, 10);
+    let mut state = base();
+    assert_eq!(state.status_at(10), Ok(Status::Idle));
+    let change = plan(&state, at, Operation::Request(request())).unwrap();
+    change.apply(at, &mut state).unwrap();
+    let p = Pending { request: request(), accepted: at, earliest: 13 };
+    assert_eq!(state.status_at(9), Err(Error::Stale));
+    assert_eq!(state.status_at(12), Ok(Status::Waiting(p)));
+    assert_eq!(state.status_at(13), Ok(Status::Eligible(p)));
+    assert_eq!(state.status_at(18), Ok(Status::Eligible(p)));
+    assert_eq!(state.status_at(19), Ok(Status::Expired(p)));
+    assert_eq!(state.status_at(18), Ok(Status::Eligible(p)));
+    assert_eq!(state.next_nonce(), 13);
+    change.undo(at, &mut state).unwrap();
+    assert_eq!(state.status_at(19), Ok(Status::Idle));
+    assert_eq!(state.next_nonce(), 12);
+    let other = accept(pos(2, 11), 14);
+    assert!(matches!(other.status_at(13), Ok(Status::Waiting(later)) if later.accepted != p.accepted));
+}
+
+#[test]
+fn committed_resolution_retains_its_application_and_excludes_sibling_settlement() {
+    let accepted = pos(1, 10);
+    let original = accept(accepted, 13);
+    let pending = original.pending_at(11).unwrap().unwrap();
+    let at = pos(2, 18);
+    let next = Position { index: 1, ..at };
+    let mut state = original;
+    let stop = plan(&original, at, cancel(accepted)).unwrap();
+    let confirm = plan(&original, at, finish(accepted)).unwrap();
+    stop.apply(at, &mut state).unwrap();
+    assert_eq!(state.status_at(19), Ok(Status::Cancelled { request: pending, at }));
+    assert_eq!(state.next_nonce(), 13);
+    assert_eq!(plan(&state, next, finish(accepted)), Err(Error::NoPending));
+    assert_eq!(confirm.apply(at, &mut state), Err(Error::Stale));
+    stop.undo(at, &mut state).unwrap();
+    confirm.apply(at, &mut state).unwrap();
+    assert_eq!(state.status_at(19), Ok(Status::Finalized { request: pending, at, generation: 8 }));
+    assert_eq!(state.next_nonce(), 13);
+    assert_eq!(plan(&state, next, cancel(accepted)), Err(Error::Finalized));
+    confirm.undo(at, &mut state).unwrap();
+    assert_eq!(state, original);
+}
+
+#[test]
+fn preflight_uses_the_same_live_request_and_lifetime_as_acceptance() {
+    let active = accept(pos(1, 10), 13);
+    let candidate = Request { id: id(8), nonce: 13, expires: 22, ..request() };
+    assert_eq!(active.check_request(18, candidate), Err(Error::Busy));
+    assert_eq!(active.check_request(19, candidate), Ok(22));
+    for expires in [21, 22, 27, 28] {
+        let next = Request { expires, ..candidate };
+        let preview = active.check_request(19, next);
+        let acceptance = plan(&active, pos(2, 19), Operation::Request(next));
+        assert_eq!(preview, acceptance.map(|change| change.after.pending.unwrap().earliest));
+    }
+}
+
+#[test]
+fn resolved_projection_rechecks_nonce_generation_and_original_window() {
+    let start = pos(1, 10);
+    let pending = accept(start, 13);
+    let resolved = roundtrip(pending, pos(2, 13), finish(start));
+    assert!(matches!(resolved.status_at(50), Ok(Status::Finalized { .. })));
+    for change in [
+        (|s: &mut State| s.next_nonce -= 1) as fn(&mut State),
+        |s| s.resolved.as_mut().unwrap().earliest -= 1,
+        |s| s.resolved.as_mut().unwrap().request.expires += 1,
+        |s| s.resolved.as_mut().unwrap().request.binding = id(8),
+        |s| s.successor.as_mut().unwrap().0 += 1,
+        |s| s.last.as_mut().unwrap().daa -= 1,
+        |s| s.last.as_mut().unwrap().daa = 19,
+        |s| s.last.as_mut().unwrap().block = id(1),
+    ] {
+        let mut damaged = resolved;
+        change(&mut damaged);
+        assert_eq!(damaged.status_at(50), Err(Error::Stale));
+    }
+    let cancelled = roundtrip(pending, Position { index: 1, ..start }, cancel(start));
+    assert!(matches!(cancelled.status_at(50), Ok(Status::Cancelled { .. })));
+    let stale = State { last: Some(start), ..cancelled };
+    assert_eq!(stale.status_at(50), Err(Error::Stale));
+}

@@ -13,6 +13,7 @@ pub(in super::super) struct Execution {
 impl Execution {
     pub(in super::super) fn read(
         orders: &BTreeMap<Hash64, Order>,
+        before: &Book,
         book: &Book,
         profile: Option<Profile>,
         block: Hash64,
@@ -29,7 +30,7 @@ impl Execution {
                 return None;
             }
             plan.priorities.insert(id, priority);
-            for f in fills(row, id, block)? {
+            for f in fills(row, id, Some(block))? {
                 let group = if f.taker == id { &mut incoming } else { &mut mirror };
                 if (buy && f.tick > tick)
                     || (!buy && f.tick < tick)
@@ -39,6 +40,30 @@ impl Execution {
                     return None;
                 }
             }
+        }
+        // Old bids have no packet in this group. Require their complete
+        // accepting suffix, including fills made by other incoming asks.
+        // One missing or extra leg makes the whole attribution inconclusive.
+        let mut previous_end = None;
+        for id in maker_keys(orders, book, block)? {
+            let prior = before.0.get(&id)?;
+            let post = book.0.get(&id)?;
+            let owner = account(post)?;
+            let model = serde_json::from_value::<Hash64>(post["model"].clone()).ok()?;
+            let last = prior["lastPriority"].as_u64()?;
+            if previous_end.replace(last).is_some_and(|end| end != last)
+                || !used.insert(prior["priority"].as_u64()?)
+            {
+                return None;
+            }
+            for f in resting_fills(prior, post, id, owner, model, profile?, block)? {
+                if mirror.len() >= MAX_TRANSFERS || mirror.insert((f.trade_sequence, f.trade_index), f).is_some() {
+                    return None;
+                }
+            }
+        }
+        if previous_end.is_some_and(|end| plan.priorities.values().any(|&priority| priority <= end)) {
+            return None;
         }
         for (key, f) in incoming {
             let taker = book.0.get(&f.taker)?;
@@ -65,24 +90,7 @@ impl Execution {
             } else {
                 let maker = book.0.get(&f.maker)?;
                 let buyer = account(maker)?;
-                if maker["orderId"] != json!(f.maker)
-                    || maker["buy"] != true
-                    || buyer == owner
-                    || maker["model"] != taker["model"]
-                    || maker["tick"] != f.tick
-                    || maker["priority"].as_u64()? >= f.trade_sequence
-                    || maker["fillsTruncated"] == true
-                    || !matches!(maker["status"].as_str(), Some("partial" | "filled"))
-                {
-                    return None;
-                }
-                // Older fills can be from unrelated blocks. Only the exact
-                // current leg may be credited to a projected wallet.
-                let mut legs = maker["tradeLinks"]
-                    .as_array()?
-                    .iter()
-                    .filter(|r| r["tradeSequence"] == f.trade_sequence && r["tradeIndex"] == f.trade_index);
-                if serde_json::from_value::<Fill>(legs.next()?.clone()).ok()? != f || legs.next().is_some() {
+                if buyer == owner || maker["model"] != taker["model"] || mirror.remove(&key)? != f {
                     return None;
                 }
                 buyer

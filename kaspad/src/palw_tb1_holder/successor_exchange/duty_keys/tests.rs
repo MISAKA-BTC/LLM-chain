@@ -714,3 +714,30 @@ fn scheduled_pending_owner_keeps_the_proposal_and_original_key_proofs_across_res
     restored.check_owner_request(slot, &i, &checked, &original).unwrap();
     assert!(restored.signing_record(&i, 7, true).is_err());
 }
+
+#[test]
+fn selected_edge_separates_reviewed_public_grants_from_isolated_and_legacy_duties() {
+    for version in 1..=7 {
+        for public in [false,true] {
+            let accepts = |active, installed| Worker::edge_scope(version,public,active,h(9),installed);
+            assert_eq!(accepts(true,Some(h(9))),if public { matches!(version,5|6) } else { version==4 });
+            assert!(!accepts(false,Some(h(9))));
+            assert!(!accepts(true,Some(h(10))));
+            assert!(!accepts(true,None));
+        }
+    }
+    assert!(!Worker::edge_scope(6,true,true,Hash64::default(),Some(Hash64::default())));
+}
+
+#[test]
+fn staged_public_version_alone_cannot_supply_the_selected_authority() {
+    struct NoReader;
+    impl ConsensusApi for NoReader {
+        fn get_virtual_daa_score(&self) -> u64 { 6 }
+    }
+    let mut w = worker(Path::new("."));
+    for version in [5,6] {
+        w.terms.version=version;
+        assert!(!w.selected_key_authority(&NoReader,h(1),0,&intent(4,8,1),Some(h(9))).unwrap());
+    }
+}

@@ -9,6 +9,7 @@ use kaspa_consensus_core::{
         CommonRoleSeat, CommonRoleTerms,
         intent::{self, Statement},
     },
+    tx::UtxoEntry,
 };
 use libcrux_ml_dsa::ml_dsa_87;
 use misaka_palw_remote::tb1_exposure::{
@@ -165,6 +166,29 @@ impl Worker {
     }
 }
 
+// The network evaluates the next candidate, while fee selection uses the
+// virtual view. Neither view alone can approve the same JOIN. A retained
+// bond with sufficient value but a different acceptance point is stale too.
+fn check_join_view(
+    planned: (u64, u64),
+    actual: (u64, u64),
+    virtual_daa: u64,
+    expires: u64,
+    collateral: u64,
+    selected: Option<&UtxoEntry>,
+    virtual_coin: Option<&UtxoEntry>,
+) -> io::Result<()> {
+    if actual != planned
+        || virtual_daa != planned.1
+        || planned.1 >= expires
+        || selected.is_none_or(|u| u.amount < collateral)
+        || selected != virtual_coin
+    {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    Ok(())
+}
+
 impl Plan {
     fn label(&self) -> io::Result<String> {
         Ok(format!("enroll-{}-{}", self.grant.id()?, self.generation))
@@ -173,16 +197,20 @@ impl Plan {
         handover_votes::current(native, self.tip, self.import)?;
         self.clock.check(native)?;
         let daa = native.get_virtual_daa_score();
-        if read_grant(worker)?.as_ref() != Some(&self.grant)
-            || daa >= self.grant.expires_daa
-            || native.palw_tb1_candidate_clock(self.tip)? != self.candidate
-            || native.is_consensus_in_transitional_ibd_state()
-            || native.get_checked_selected_utxo_entry_v1(self.grant.bond.0)?.is_none_or(|u| u.amount < self.collateral)
-            || native.get_checked_virtual_utxo_entry_v1(self.grant.bond.0)?.is_none_or(|u| u.amount < self.collateral)
-        {
+        if read_grant(worker)?.as_ref() != Some(&self.grant) || native.is_consensus_in_transitional_ibd_state() {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         worker.time(daa, true)?;
+        check_join_view(
+            self.candidate,
+            native.palw_tb1_candidate_clock(self.tip)?,
+            daa,
+            self.grant.expires_daa,
+            self.collateral,
+            native.get_checked_selected_utxo_entry_v1(self.grant.bond.0)?.as_ref(),
+            native.get_checked_virtual_utxo_entry_v1(self.grant.bond.0)?.as_ref(),
+        )?;
+        handover_votes::current(native, self.tip, self.import)?;
         self.clock.check(native)
     }
 
@@ -262,6 +290,9 @@ impl Plan {
                     if mldsa87_key_id(pair.verification_key.as_slice()) != self.grant.owner {
                         return Err(invalid("different owner key"));
                     }
+                    // Pinning and syncing the request may outlive the candidate.
+                    custody()?;
+                    self.live(worker, native)?;
                     signer::complete_request(&self.statement, proof, &pair, &worker.journal).map_err(invalid)?
                 } else {
                     proof.to_vec()
@@ -326,17 +357,28 @@ impl Plan {
         worker: &Worker,
         native: &dyn ConsensusApi,
         first_slot: impl FnOnce() -> io::Result<()>,
+        funding: impl Fn() -> io::Result<()>,
     ) -> io::Result<Option<Vec<u8>>> {
         approved(worker, &self.grant)?;
         worker.check_staged_custody()?;
         let split = worker.split_worker()?;
         self.live(worker, native)?;
         self.pin(worker, split, first_slot)?;
+        let custody = || {
+            if worker.split_worker()? != split {
+                return Err(invalid("enrollment custody changed during review"));
+            }
+            Ok(())
+        };
         let label = self.label()?;
         let name = format!("{label}.proof");
         let proof = if let Some(saved) = bounded_packet(&worker.journal.join(&name), intent::REQUEST_LEN)? {
             saved
         } else {
+            // A pinned slot bypasses the first-route probe on restart. Reprice
+            // neither coin here: both must still match the original funding view.
+            custody()?;
+            funding()?;
             let operator = worker.root.join("resident-duty-operator-87.seed");
             let bytes =
                 signer::resident_bundle(&self.statement, &worker.root, (!self.same_owner(worker)).then_some(operator.as_path()))
@@ -345,14 +387,16 @@ impl Plan {
             bytes
         };
         self.check_request(worker, &proof)?;
-        self.live(worker, native)?;
+        // Recheck before publishing a detached request or asking the local
+        // owner to sign. Keep funding reads outside the schedule callback.
+        custody()?;
+        funding()?;
         let packet = if split {
             let exchange = worker.root.join("exchange");
-            retain_duty_record(&exchange, &name, &proof)?;
-            let Some(packet) = bounded_packet(&exchange.join(format!("{label}.packet")), intent::JOIN_LEN)? else { return Ok(None) };
+            let Some(packet) = split_response(&worker.journal, &exchange, &label, &proof)? else { return Ok(None) };
             packet
         } else {
-            self.owner_packet(worker, native, &proof, false, || Ok(()))?
+            self.owner_packet(worker, native, &proof, false, custody)?
         };
         self.check_reply(worker, &proof, &packet)?;
         let mut seen = false;
@@ -366,10 +410,33 @@ impl Plan {
         if !seen {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        self.live(worker, native)?;
+        custody()?;
+        funding()?;
         retain_duty_record(&worker.journal, &format!("{label}.accepted"), &packet)?;
         Ok(Some(packet))
     }
+}
+
+// Losing the public response after private acceptance does not require a
+// second round trip to the owner. Never republish a request in that case.
+// The caller verifies the exact slot, proof, response and current selection
+// on both paths before the payer may create or recover a reservation.
+fn split_response(journal: &Path, exchange: &Path, label: &str, proof: &[u8]) -> io::Result<Option<Vec<u8>>> {
+    let name = format!("{label}.proof");
+    let reply = exchange.join(format!("{label}.packet"));
+    let Some(saved) = bounded_packet(&journal.join(format!("{label}.accepted")), intent::JOIN_LEN)? else {
+        retain_duty_record(exchange, &name, proof)?;
+        return bounded_packet(&reply, intent::JOIN_LEN);
+    };
+    if saved.len() != intent::JOIN_LEN
+        || !saved.starts_with(intent::JOIN)
+        || bounded_packet(&journal.join(&name), intent::REQUEST_LEN)?.as_deref() != Some(proof)
+        || bounded_packet(&exchange.join(&name), intent::REQUEST_LEN)?.is_some_and(|row| row != proof)
+        || bounded_packet(&reply, intent::JOIN_LEN)?.is_some_and(|row| row != saved)
+    {
+        return Err(invalid("SigningStateUncertain: split enrollment response differs from the retained original"));
+    }
+    Ok(Some(saved))
 }
 
 fn check_history(slot: bool, proof: bool, received: bool, request: bool, owner: bool, accepted: bool, split: bool) -> io::Result<()> {
@@ -389,7 +456,81 @@ fn check_history(slot: bool, proof: bool, received: bool, request: bool, owner: 
 
 #[cfg(test)]
 mod tests {
-    use super::check_history;
+    use super::{UtxoEntry, check_history, check_join_view, intent, split_response};
+    use std::fs;
+
+    #[test]
+    fn enrollment_never_substitutes_a_virtual_deadline_or_another_candidate() {
+        let bond = UtxoEntry { amount: 5, ..Default::default() };
+        let check = |candidate, daa, end| check_join_view((41, 9), candidate, daa, end, 5, Some(&bond), Some(&bond));
+        assert!(check((41, 9), 9, 10).is_ok());
+        assert!(check((41, 9), 9, 9).is_err());
+        assert!(check((42, 9), 9, 10).is_err());
+        assert!(check((41, 10), 9, 11).is_err());
+        assert!(check((41, 9), 8, 10).is_err());
+    }
+
+    #[test]
+    fn enrollment_requires_the_same_collateral_coin_on_both_views() {
+        let bond = UtxoEntry { amount: 5, block_daa_score: 3, ..Default::default() };
+        let other = UtxoEntry { block_daa_score: 4, ..bond.clone() };
+        let check = |selected, coin, min| check_join_view((41, 9), (41, 9), 9, 10, min, selected, coin);
+        assert!(check(Some(&bond), Some(&bond), 5).is_ok());
+        assert!(check(Some(&bond), Some(&bond), 6).is_err());
+        assert!(check(Some(&bond), Some(&other), 5).is_err());
+        assert!(check(Some(&bond), None, 5).is_err());
+        assert!(check(None, None, 5).is_err());
+    }
+
+    #[test]
+    fn split_join_resumes_the_private_original_without_republishing_a_request() {
+        let journal = tempfile::tempdir().unwrap();
+        let exchange = tempfile::tempdir().unwrap();
+        let response = || split_response(journal.path(), exchange.path(), "first", b"proof");
+        let request = exchange.path().join("first.proof");
+        let reply = exchange.path().join("first.packet");
+        fs::write(journal.path().join("first.proof"), b"proof").unwrap();
+        assert_eq!(response().unwrap(), None);
+        assert_eq!(fs::read(&request).unwrap(), b"proof");
+        let mut original = vec![1; intent::JOIN_LEN];
+        original[..8].copy_from_slice(intent::JOIN);
+        fs::write(&reply, &original).unwrap();
+        assert_eq!(response().unwrap().as_ref(), Some(&original));
+        fs::write(journal.path().join("first.accepted"), &original).unwrap();
+        assert_eq!(response().unwrap().as_ref(), Some(&original));
+        fs::remove_file(&reply).unwrap();
+        fs::remove_file(&request).unwrap();
+        assert_eq!(response().unwrap().as_ref(), Some(&original));
+        assert!(!request.exists() && !reply.exists());
+        assert_eq!(split_response(journal.path(), exchange.path(), "next", b"proof").unwrap(), None);
+    }
+
+    #[test]
+    fn split_join_rejects_conflicts_and_read_errors_instead_of_falling_back() {
+        let journal = tempfile::tempdir().unwrap();
+        let exchange = tempfile::tempdir().unwrap();
+        let response = || split_response(journal.path(), exchange.path(), "first", b"proof");
+        let request = exchange.path().join("first.proof");
+        let reply = exchange.path().join("first.packet");
+        let saved = journal.path().join("first.accepted");
+        let mut original = vec![1; intent::JOIN_LEN];
+        original[..8].copy_from_slice(intent::JOIN);
+        fs::write(&saved, &original).unwrap();
+        assert!(response().is_err());
+        fs::write(journal.path().join("first.proof"), b"proof").unwrap();
+        fs::write(&request, b"other").unwrap();
+        assert!(response().is_err());
+        fs::remove_file(&request).unwrap();
+        fs::create_dir(&reply).unwrap();
+        assert!(response().is_err());
+        fs::remove_dir(&reply).unwrap();
+        original[intent::JOIN_LEN - 1] ^= 1;
+        fs::write(&reply, &original).unwrap();
+        assert!(response().is_err());
+        fs::write(&saved, intent::JOIN).unwrap();
+        assert!(response().is_err());
+    }
+
     #[test]
     fn split_owner_and_worker_accept_only_coherent_prefixes() {
         for split in [true, false] {

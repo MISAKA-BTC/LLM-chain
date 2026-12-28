@@ -181,6 +181,12 @@ pub trait TemplateTransactionSelector {
 /// Builds a transaction selector from the exact consensus snapshot used by a block-template build:
 /// the template's latest ready attestation epoch, fixed by consensus under the same read lock.
 pub trait TemplateTransactionSelectorFactory {
+    /// Local selection only. A scheduled transaction producer can request
+    /// book orders even without a realtime deadline. This is never a permit.
+    fn is_exec_tx_template(&self) -> bool {
+        false
+    }
+
     /// Producer hint only. EXEC_TX adaptation emits an empty EVM payload.
     /// Ordinary templates, including custom factories, retain automatic
     /// selection of indexed bridge claims.
@@ -220,6 +226,23 @@ pub trait TemplateTransactionSelectorFactory {
         _native: Option<crate::palw_native_carrier_index_v22::NativeCarriageSnapshotV22>,
     ) -> Box<dyn TemplateTransactionSelector> {
         self.build_selector(latest_ready_epoch)
+    }
+
+    /// Timed producers may fail while waiting for the pool snapshot.
+    /// A missed slot must not be reported as an empty transaction batch.
+    /// Keep the plain and native dispatch distinct for custom factories.
+    fn try_build_selector(
+        &self, latest_ready_epoch: Option<u64>,
+    ) -> Result<Box<dyn TemplateTransactionSelector>, crate::errors::block::RuleError> {
+        Ok(self.build_selector(latest_ready_epoch))
+    }
+
+    fn try_build_selector_with_native_carriage(
+        &self,
+        latest_ready_epoch: Option<u64>,
+        native: Option<crate::palw_native_carrier_index_v22::NativeCarriageSnapshotV22>,
+    ) -> Result<Box<dyn TemplateTransactionSelector>, crate::errors::block::RuleError> {
+        Ok(self.build_selector_with_native_carriage(latest_ready_epoch, native))
     }
 
     /// Untrusted ready hints, at most two per selected seat. The producer

@@ -52,6 +52,23 @@ impl HistoryInputTokens {
 }
 
 impl HistoryWork {
+    /// Local replay reuse only. Recompute from the selected, authenticated
+    /// history before touching cached openings or reporting a match. Neither
+    /// a signed identity nor a substitute for the current Court view.
+    pub fn local_replay_key_v1(&self, claim: Hash64) -> io::Result<Hash64> {
+        use sha3::{Digest, Sha3_512};
+        let mut hash = Sha3_512::new().chain_update(b"MISAKA/local/QF1/history-replay/v1");
+        let decoder = &self.decoder;
+        borsh::to_writer(&mut hash, &(
+            (claim, self.original_block, self.job, self.job_tokens, self.descriptor, &self.frame),
+            (decoder.descriptor, decoder.class_id, &decoder.spec, decoder.vocab, decoder.max_positions, decoder.frame_tokens),
+            (self.attempt, self.ticket, self.limit, self.eos, self.counts, self.roots),
+            (self.service_policy, self.local_cache_until),
+            self.gc2_input.as_ref().map(|input| (input.canonical_attempt(), input.work_key(), input.tokens())),
+        ))?;
+        Ok(Hash64::from_bytes(hash.finalize().into()))
+    }
+
 
     /// Extend a local numerical replay with its already computed answer prefix.
     /// This grants no signed-input authority. The replacement allocation is
@@ -199,6 +216,42 @@ mod tests {
             eos: decoder.spec.eos, service_policy: None, counts: [count, 4, 8, count+4],
             roots: [root, Hash64::default(), Hash64::default(), Hash64::default()],
             decoder, frame: b"deliberately not a legacy frame".to_vec(), gc2_input: Some(input), _frame_native: None,
+        }
+    }
+
+    #[test]
+    fn local_replay_reuse_binds_selected_input_contract_and_all_four_trees() {
+        let claim = Hash64::from_u64_word(100);
+        let original = gc2_work().local_replay_key_v1(claim).unwrap();
+        let key = |work: &HistoryWork| work.local_replay_key_v1(claim).unwrap();
+        assert_eq!(key(&gc2_work()), original);
+        assert_ne!(gc2_work().local_replay_key_v1(Hash64::from_u64_word(101)).unwrap(), original);
+        for index in 0..4 {
+            let mut work = gc2_work();
+            work.counts[index] += 1;
+            assert_ne!(key(&work), original);
+            work.counts[index] -= 1;
+            work.roots[index] = claim;
+            assert_ne!(key(&work), original);
+        }
+        let changes: &[fn(&mut HistoryWork)] = &[
+            |w| w.original_block = Hash64::default(),
+            |w| w.descriptor = Hash64::from_u64_word(900),
+            |w| w.decoder.spec.tokenizer_id[1] ^= 1,
+            |w| w.decoder.spec.program_digest[2] ^= 1,
+            |w| w.decoder.spec.inventory_root[3] ^= 1,
+            |w| w.job = Hash64::default(),
+            |w| w.frame.push(1),
+            |w| w.attempt[0] ^= 1,
+            |w| w.ticket[1] ^= 1,
+            |w| w.limit += 1,
+            |w| w.gc2_input = None,
+            |w| w.local_cache_until = Some(55),
+        ];
+        for change in changes {
+            let mut work = gc2_work();
+            change(&mut work);
+            assert_ne!(key(&work), original);
         }
     }
 

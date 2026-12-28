@@ -13,7 +13,7 @@ use crate::tx::{ScriptPublicKey, VerifiableTransaction};
 use crate::palw_native_resource_v1::{NativeCoverageV1, NativeHeapV1, native_enum, native_struct, native_tuple_struct};
 native_enum!(Side; Buy { gross, min_atoms, sink_index }, Sell { atoms, min_net }, ClaimLegacy, Transfer { recipient, atoms, nonce }, Approve { spender, atoms, nonce }, TransferFrom { owner, recipient, atoms, nonce }, Limit { buy, period, tick, lots, max_fee, expires_ms, nonce }, Cancel { period, target, nonce }, Replace { target, buy, period, tick, lots, max_fee, expires_ms, nonce });
 native_struct!(Order; genesis, model, bond, deadline, side);
-native_tuple_struct!(AcceptedOrder; action);
+native_tuple_struct!(AcceptedOrder; action, source);
 native_enum!(AuthenticatedAction; Trade { order, payer, txid }, Legacy { model, deadline, owner, payer });
 
 /// Native payout row identity shared by the order fold and the committed-state reader.
@@ -68,7 +68,7 @@ pub struct Order {
     pub side: Side,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct AcceptedOrder(AuthenticatedAction);
+pub struct AcceptedOrder(AuthenticatedAction, Option<Hash64>);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum AuthenticatedAction {
@@ -283,6 +283,12 @@ impl Side {
     }
 }
 impl AcceptedOrder {
+    /// Attach the actual transaction body block during UTXO acceptance.
+    /// Transient replay context only, never decoded from the order payload.
+    pub fn with_source(self, source: Hash64) -> Self {
+        Self(self.0, Some(source))
+    }
+
     /// The validated transaction commits the complete deposit to either the
     /// native market or its payer's funded refund.
     pub fn buy_deposit(&self) -> Option<(crate::tx::TransactionOutpoint, u64, ScriptPublicKey)> {
@@ -322,6 +328,18 @@ impl Order {
         crate::mldsa87_primitives::p2pkh_mldsa87_spk(&payload)
     }
 
+    /// Reopen the original cash output for a funded order. This check
+    /// does not authenticate the payer or establish transaction acceptance.
+    pub fn deposit_matches(&self, payer: Hash64, outputs: &[crate::tx::TransactionOutput]) -> bool {
+        match self.side.deposit() {
+            Some((gross, index)) => gross != 0 && outputs.get(index as usize).is_some_and(|out| {
+                out.value == gross && out.script_public_key == self.sink(payer)
+            }),
+            // A failed multiplication on a bid cannot turn it into a sale.
+            None => !matches!(self.side, Side::Limit { buy: true, .. } | Side::Replace { buy: true, .. }),
+        }
+    }
+
     pub fn accepted(tx: &impl VerifiableTransaction, genesis: Hash64) -> Option<AcceptedOrder> {
         Self::accepted_at(tx, genesis, false)
     }
@@ -345,14 +363,10 @@ impl Order {
         if claim {
             if order.bond.is_some() { return None; }
             let owner = crate::palw_model_market_v1::palw_model_holder_of_pubkey_v1(signer);
-            return Some(AcceptedOrder(AuthenticatedAction::Legacy { model: order.model, deadline: order.deadline, owner, payer }));
+            return Some(AcceptedOrder(AuthenticatedAction::Legacy { model: order.model, deadline: order.deadline, owner, payer }, None));
         }
-        if matches!(order.side,Side::Limit{buy:true,..}|Side::Replace{buy:true,..}) && order.side.deposit().is_none(){return None}
-        if let Some((gross,sink_index)) = order.side.deposit() {
-            let out = tx.tx().outputs.get(sink_index as usize)?;
-            if gross == 0 || out.value != gross || out.script_public_key != order.sink(payer) { return None; }
-        }
-        Some(AcceptedOrder(AuthenticatedAction::Trade { order, payer, txid: tx.tx().id() }))
+        if !order.deposit_matches(payer, &tx.tx().outputs) { return None; }
+        Some(AcceptedOrder(AuthenticatedAction::Trade { order, payer, txid: tx.tx().id() }, None))
     }
 }
 
@@ -437,7 +451,7 @@ pub(super) fn fold(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContext
         AuthenticatedAction::Trade { order, payer, txid } => (order, payer, txid),
     };
     if order.tag()==batch::TAG {
-        return batch::apply(builder,point,order,payer,txid);
+        return batch::apply(builder,point,order,payer,txid,accepted.1);
     }
     if order.tag() == POSITION_TAG { return fold_position(builder, point, order, payer); }
     let refund = |builder: &mut TransitionBuilder<'_>| {
@@ -485,6 +499,51 @@ mod refund_tests {
     use super::*;
 
     #[test]
+    fn reopened_listing_and_replacement_require_their_own_funded_output() {
+        use crate::tx::TransactionOutput;
+        let h = Hash64::from_u64_word;
+        let order = Order {
+            genesis: h(1), model: h(2), bond: None, deadline: 9,
+            side: Side::Limit { buy: true, period: 0, tick: 1, lots: 2, max_fee: 5, expires_ms: 8000, nonce: 1 },
+        };
+        let payer = h(3);
+        let first = TransactionOutput::new(200, order.sink(payer));
+        assert!(order.deposit_matches(payer, std::slice::from_ref(&first)));
+        assert!(!order.deposit_matches(h(4), std::slice::from_ref(&first)));
+        assert!(!order.deposit_matches(payer, &[]));
+        assert!(!order.deposit_matches(payer, &[TransactionOutput::new(199, order.sink(payer))]));
+        let replacement = |lots| Order {
+            side: Side::Replace { target: h(7), buy: true, period: 0, tick: 1, lots, max_fee: 5, expires_ms: 8000, nonce: 2 },
+            ..order
+        };
+        let second = TransactionOutput::new(200, replacement(2).sink(payer));
+        assert!(!replacement(2).deposit_matches(payer, &[first, second.clone()]));
+        assert!(replacement(2).deposit_matches(payer, &[second]));
+        assert!(!replacement(u64::MAX).deposit_matches(payer, &[]));
+        let cancellation = Order { side: Side::Cancel { period: 0, target: h(8), nonce: 3 }, ..order };
+        assert!(cancellation.deposit_matches(payer, &[]));
+    }
+
+    #[test]
+    fn replay_distinguishes_order_sources_without_changing_the_deposit() {
+        let h = Hash64::from_u64_word;
+        let order = Order {
+            genesis: h(1),
+            model: h(2),
+            bond: None,
+            deadline: 9,
+            side: Side::Limit { buy: true, period: 0, tick: 1, lots: 2, max_fee: 5, expires_ms: 8000, nonce: 1 },
+        };
+        let raw = AcceptedOrder(AuthenticatedAction::Trade { order, payer: h(3), txid: h(4) }, None);
+        let sourced = raw.with_source(h(5));
+        assert_ne!(sourced, raw);
+        assert_ne!(sourced, raw.with_source(h(6)));
+        assert_eq!(sourced, raw.with_source(h(5)));
+        assert_eq!(sourced.buy_deposit().unwrap().1, 200);
+        assert_eq!(sourced.buy_deposit(), raw.buy_deposit());
+    }
+
+    #[test]
     fn funded_refund_waits_at_the_cap_then_pays_once_and_reverts() {
         use crate::palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1};
         use misaka_palw_kernel::rows::LedgerScalarsV1;
@@ -509,7 +568,7 @@ mod refund_tests {
             deadline: 9,
             side: Side::Buy { gross: 73, min_atoms: 1, sink_index: 0 },
         };
-        let action = AcceptedOrder(AuthenticatedAction::Trade { order, payer: row.payload, txid });
+        let action = AcceptedOrder(AuthenticatedAction::Trade { order, payer: row.payload, txid }, None);
         fold(&mut b, &point, action).unwrap();
         assert_eq!(b.state.pending_payouts.len(), PALW_V2_MAX_PENDING_PAYOUTS);
         assert_eq!(deferred_count(&b.state), 1);
@@ -589,8 +648,14 @@ impl PalwChainStateV2 {
     }
 
     pub(super) fn position_value<T: borsh::BorshDeserialize + Default>(&self, key: &[u8]) -> Result<T, PalwStateV2Error> {
+        self.position_row(&(TABLE, key.to_vec()))
+    }
+
+    // The reservation planner already owns this key. Borrow it through
+    // decoding so the same allocation can move into the staged index.
+    fn position_row<T: borsh::BorshDeserialize + Default>(&self, key: &(u8, Vec<u8>)) -> Result<T, PalwStateV2Error> {
         let route = self.kernel_route.as_ref().ok_or(PalwStateV2Error::DeltaMismatch("missing MOE3 ledger"))?;
-        match route.aux.get(&(TABLE, key.to_vec())) {
+        match route.aux.get(key) {
             None => Ok(T::default()),
             Some(bytes) => borsh::from_slice(bytes).map_err(|_| PalwStateV2Error::DeltaMismatch("corrupt MOE3 position row")),
         }

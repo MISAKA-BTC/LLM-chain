@@ -3,8 +3,7 @@
 //! below the authenticated pruning checkpoint.
 use super::*;
 use crate::{
-    model::stores::pruning::PruningStoreReader,
-    pipeline::virtual_processor::processor::gc2_history_checked_v1::check_history_header_v1,
+    pipeline::virtual_processor::processor::gc2_history_checked_v1::{CarrierFloorV1, check_history_header_v1},
 };
 use kaspa_consensus_core::{
     market_external_v1 as v1, market_external_v2::Payment,
@@ -13,24 +12,17 @@ use kaspa_consensus_core::{
 
 #[derive(Default)]
 pub(super) struct Events {
-    floor: Option<(BlockHash, u64, u64)>,
+    floor: Option<CarrierFloorV1>,
     points: Vec<(u64, BlockHash, Option<NativeDemandLeaseV1>)>,
 }
 
 impl Events {
-    // Only rows strictly above the pruning point have mandatory body, UTXO
+    // Rows strictly above the replay floor have mandatory body, UTXO
     // and acceptance archives. Equal DAA is not evidence of the same block.
     fn remember(&mut self, vp: &VirtualStateProcessor, hash: BlockHash, daa: Option<u64>, earliest: u64) -> io::Result<bool> {
         if vp.is_consensus_exiting.load(Ordering::Acquire) { return Err(ErrorKind::Interrupted.into()); }
-        let (floor, floor_daa, floor_blue) = if let Some(f) = self.floor { f } else {
-            let floor = vp.pruning_point_store.try_read().ok_or_else(|| pending("pruning point is changing"))?
-                .pruning_point().map_err(reader_store_io_error)?;
-            let h = vp.headers_store.get_header(floor).map_err(reader_store_io_error)?;
-            check_history_header_v1(&h, floor)?;
-            let f = (floor, h.daa_score, h.blue_score);
-            self.floor = Some(f);
-            f
-        };
+        if self.floor.is_none() { self.floor = Some(vp.carrier_floor_v1()?); }
+        let (floor, floor_daa, floor_blue) = self.floor.as_ref().expect("carrier floor installed").point;
         let Some(h) = vp.headers_store.get_header(hash).optional().map_err(reader_store_io_error)? else {
             if floor != vp.genesis.hash && earliest <= floor_daa { return Ok(false); }
             return Err(pending("retained market acceptance header missing"));
@@ -46,6 +38,7 @@ impl Events {
     }
 
     pub(super) fn finish(mut self, vp: &VirtualStateProcessor, mut tip: BlockHash) -> io::Result<()> {
+        let Some(mut floor) = self.floor else { return Ok(()) };
         // A single reverse walk, even when many orders share a payment block.
         self.points.sort_unstable_by_key(|p| p.0);
         while let Some((blue, expected, _)) = self.points.last() {
@@ -57,11 +50,11 @@ impl Events {
                 self.points.pop();
                 continue;
             }
-            tip = vp.gc2_security_parent_inner_checked_v1(tip)?;
+            tip = floor.parent(vp, tip)?;
             let prior = vp.headers_store.get_header(tip).map_err(reader_store_io_error)?;
             required(prior.blue_score < header.blue_score, "non-descending external payment history")?;
         }
-        Ok(())
+        floor.check(vp)
     }
 
     pub(super) fn lock(&mut self, vp: &VirtualStateProcessor, cash: &Cash<'_>, p: v1::LockPolicy, row: &v1::LockRow) -> io::Result<()> {
@@ -93,7 +86,7 @@ impl Events {
                 && vp.native_redemption_params_v33.market_external_payout_policy(h.daa_score) == Some(p),
                 "external payment did not open the signed protected prefix")?;
         }
-        if prefix || self.floor.is_some_and(|(floor, _, _)| floor == pay.prefix.block) {
+        if prefix || self.floor.as_ref().is_some_and(|f| f.point.0 == pay.prefix.block) {
             required(vp.gc2_palw_inner_root_checked_v1(pay.prefix.block)? == pay.prefix.root,
                 "external payment changed the signed protected state root")?;
         }

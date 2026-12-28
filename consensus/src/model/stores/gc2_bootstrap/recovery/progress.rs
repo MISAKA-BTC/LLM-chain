@@ -3,6 +3,8 @@
 //! from a different attempt with the same manifest and generation number.
 use super::{availability::Wait, Hash64, Params, configured, freshness, invalid, pages::Transfer};
 use serde::{Deserialize, Serialize};
+use kaspa_consensus_core::errors::consensus::HistoryReadV1;
+use crate::pipeline::virtual_processor::VirtualStateProcessor;
 use std::{
     fs,
     io::{self, Read, Write},
@@ -41,6 +43,42 @@ enum Hold {
     InvalidData,
     GenerationChanged,
     Interrupted,
+    Continue,
+    Unavailable,
+}
+
+impl Hold {
+    fn history(self) -> Option<HistoryReadV1> {
+        Some(match self {
+            Self::Checkpoint => return None,
+            Self::Memory => HistoryReadV1::Memory,
+            Self::Storage => HistoryReadV1::Storage,
+            Self::Source => HistoryReadV1::Source,
+            Self::GenerationChanged => HistoryReadV1::GenerationChanged,
+            Self::InvalidData => HistoryReadV1::InvalidData,
+            Self::Interrupted => HistoryReadV1::Interrupted,
+            Self::Continue => HistoryReadV1::Continue,
+            Self::Unavailable => HistoryReadV1::Unavailable,
+        })
+    }
+
+    fn from_error(error: &io::Error) -> Self {
+        // ConnBuilder retains RocksDB's error behind io::Error::other.
+        if error.get_ref().and_then(|cause| cause.downcast_ref::<rocksdb::Error>())
+            .is_some_and(|db| matches!(db.kind(), rocksdb::ErrorKind::Corruption | rocksdb::ErrorKind::NotFound)) {
+            return Self::InvalidData;
+        }
+        match VirtualStateProcessor::history_read_kind_v1(error) {
+            HistoryReadV1::Continue => Self::Continue,
+            HistoryReadV1::Memory => Self::Memory,
+            HistoryReadV1::Storage => Self::Storage,
+            HistoryReadV1::Source => Self::Source,
+            HistoryReadV1::GenerationChanged => Self::GenerationChanged,
+            HistoryReadV1::InvalidData => Self::InvalidData,
+            HistoryReadV1::Interrupted => Self::Interrupted,
+            HistoryReadV1::Unavailable => Self::Unavailable,
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -181,10 +219,19 @@ pub fn read_startup(root: &Path, params: &Params, pin: &str) -> io::Result<serde
     {
         return Err(invalid("GC2 startup scope differs from local network, genesis, profile or manifest"));
     }
+    Ok(observation(row, done))
+}
+
+fn observation(row: Sample, done: u64) -> serde_json::Value {
+    let history = row.hold.and_then(Hold::history);
     let resume = match (row.hold, row.stage) {
         (Some(Hold::Checkpoint), _) => "independentlyAdoptFreshCheckpoint",
         (Some(Hold::Storage), _) => "restoreStorageHeadroom",
         (Some(Hold::Memory), _) => "restoreMemoryHeadroom",
+        (Some(Hold::Continue), _) => "continueAtCheckedCursor",
+        (Some(Hold::Unavailable), _) => "inspectStartupAvailability",
+        (Some(Hold::Source), Stage::CheckingMaterials) => "restoreRequiredCourtSources",
+        (Some(Hold::Source), Stage::CheckingHistory) => "restoreAuthenticatedSelectedHistory",
         (Some(Hold::Source), _) => "restorePinnedMirrorAvailability",
         (Some(Hold::InvalidData), _) => "inspectRejectedInventoryAndPinnedSources",
         (Some(Hold::GenerationChanged), _) => "recheckGenerationOwner",
@@ -196,8 +243,9 @@ pub fn read_startup(root: &Path, params: &Params, pin: &str) -> io::Result<serde
         (_, Stage::Retiring) => "recheckRetiredOwner",
         _ => "recheckGenerationAndStartupLog",
     };
-    Ok(serde_json::json!({"kind":"gc2StartupSample","version":1,"live":false,
-        "synchronizationConfirmed":false,"resume":resume,"checkedPages":done,"sample":row}))
+    serde_json::json!({"kind":"gc2StartupSample","version":1,"live":false,
+        "historyRead":history.map(HistoryReadV1::as_str),"historyResume":history.map(HistoryReadV1::resume_key),
+        "synchronizationConfirmed":false,"resume":resume,"checkedPages":done,"sample":row})
 }
 
 #[derive(Default, Debug)]
@@ -291,8 +339,15 @@ impl<'a> Recorder<'a> {
         }
     }
 
-    pub(crate) fn generation_changed(&mut self) {
-        self.set_hold(Some(Hold::GenerationChanged));
+    pub(crate) fn note_error(&mut self, error: &io::Error) {
+        if self.sample.is_none() { return; }
+        let reason = Hold::from_error(error);
+        let hold = if reason == Hold::Unavailable && freshness::ready(self.params, true).is_err() {
+            Hold::Checkpoint
+        } else {
+            reason
+        };
+        self.set_hold(Some(hold));
     }
 
     // Only for restartable operations, outside management locks and before
@@ -305,8 +360,8 @@ impl<'a> Recorder<'a> {
             return attempt(self);
         }
         let result = retry(self, attempt, Self::pause);
-        if let Err(e) = &result && e.kind() == io::ErrorKind::InvalidData {
-            self.set_hold(Some(Hold::InvalidData));
+        if let Err(e) = &result {
+            self.note_error(e);
         }
         result
     }
@@ -340,7 +395,11 @@ impl<'a> Recorder<'a> {
         row.sampled_at_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
         if let Err(e) = row.write(&self.root) {
             kaspa_core::warn!("GC2 startup telemetry unavailable: {}", e);
-            self.sample = None;
+            // A full volume can recover during a bounded storage wait. Keep
+            // the one in-memory sample and let the next update republish it.
+            if Wait::classify(&e).is_none() {
+                self.sample = None;
+            }
         }
         self.last = Some(Instant::now());
     }
@@ -370,17 +429,17 @@ impl Drop for Recorder<'_> {
         if let Some(row) = &mut self.sample
             && row.stage != Stage::AwaitingRpc
         {
-            row.hold = Some(if freshness::ready(self.params, true).is_err() {
-                Hold::Checkpoint
-            } else if let Some(hold) = row.hold {
-                hold
-            } else if kaspa_utils::storage_budget::global().is_some_and(|b| b.is_paused())
-                || kaspa_utils::storage_budget::volume_free_bytes(&self.root).is_some_and(|n| n < (12u64 << 30))
-            {
-                Hold::Storage
-            } else {
-                Hold::Interrupted
-            });
+            // Preserve the actual failure. Incidental disk pressure or
+            // clock expiry during teardown is never evidence of its cause.
+            if row.hold.is_none() {
+                row.hold = Some(if freshness::ready(self.params, true).is_err() {
+                    Hold::Checkpoint
+                } else if std::thread::panicking() {
+                    Hold::Interrupted
+                } else {
+                    Hold::Unavailable
+                });
+            }
             self.flush();
         }
     }
@@ -437,6 +496,32 @@ mod tests {
             staged_bytes: 9,
         }
     }
+    #[test]
+    fn startup_readout_preserves_history_reason_and_never_claims_live_sync() {
+        use kaspa_consensus_core::errors::consensus::ConsensusError;
+        for history in [HistoryReadV1::Memory, HistoryReadV1::Storage, HistoryReadV1::Source, HistoryReadV1::Continue,
+            HistoryReadV1::GenerationChanged, HistoryReadV1::InvalidData, HistoryReadV1::Interrupted, HistoryReadV1::Unavailable] {
+            let error = ConsensusError::History(history, "identical diagnostic".into()).into_history_io_v1();
+            let mut r = row();
+            r.hold = Some(Hold::from_error(&error));
+            let restored: Sample = serde_json::from_slice(&serde_json::to_vec(&r).unwrap()).unwrap();
+            let doc = observation(restored, r.validate().unwrap());
+            assert_eq!(doc["historyRead"], history.as_str());
+            assert_eq!(doc["historyResume"], history.resume_key());
+            assert_eq!(doc["checkedPages"], 65535);
+            assert_eq!(doc["live"], false);
+            assert_eq!(doc["synchronizationConfirmed"], false);
+        }
+        let mut r = row();
+        r.hold = Some(Hold::Checkpoint);
+        let doc = observation(r, 65535);
+        assert!(doc["historyRead"].is_null());
+        assert!(doc["historyResume"].is_null());
+        assert_eq!(doc["resume"], "independentlyAdoptFreshCheckpoint");
+        let bare = io::Error::new(io::ErrorKind::WouldBlock, "invalid data");
+        assert_eq!(Hold::from_error(&bare), Hold::Unavailable);
+    }
+
     #[test]
     fn startup_counts_only_durable_pages_and_checks_the_last_page() {
         let mut r = row();

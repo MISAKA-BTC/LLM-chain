@@ -1,6 +1,7 @@
 //! Core server implementation for ClientAPI
 
 mod pq_account;
+mod maintenance;
 
 use super::collector::{CollectorFromConsensus, CollectorFromIndex};
 use crate::converter::feerate_estimate::{FeeEstimateConverter, FeeEstimateVerboseConverter};
@@ -555,6 +556,7 @@ pub struct RpcCoreService {
     wrpc_json_counters: Arc<WrpcServerCounters>,
     shutdown: SingleTrigger,
     core_shutdown_request: SingleTrigger,
+    maintenance: maintenance::Gate,
     perf_monitor: Arc<PerfMonitor<Arc<TickService>>>,
     p2p_tower_counters: Arc<TowerConnectionCounters>,
     grpc_tower_counters: Arc<TowerConnectionCounters>,
@@ -607,25 +609,16 @@ impl RpcCoreService {
     /// serving this read. Neither the caller's DAA nor a recent peer tip
     /// can renew a local adoption. A portable checkpoint also requires accepted ancestry.
     fn require_gc2_checkpoint(&self, session: &ConsensusSessionOwned) -> RpcResult<u64> {
-        use kaspa_rpc_core::error::{DiagnosticCode, RetryClass, RpcDiagnostic};
+        use kaspa_consensus_core::errors::consensus::HistoryReadV1;
         if self.config.params.isolated_gc2_profile().is_none() {
             return Ok(0);
         }
         session.with_consensus_api_v1(|api| {
             if !self.consensus_manager.is_current_consensus_v1(api) {
-                return Err(RpcError::ConsensusInTransitionalIbdState);
+                return Err(history_failure(HistoryReadV1::GenerationChanged));
             }
-            let version = api.gc2_publication_ready_v1().map_err(|error| {
-                RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
-                    DiagnosticCode::NativeUnavailable,
-                    RetryClass::AfterRecovery,
-                    format!("GC2 checkpoint unavailable: {error}"),
-                )))
-            })?;
-            if !self.consensus_manager.is_current_consensus_v1(api) {
-                return Err(RpcError::ConsensusInTransitionalIbdState);
-            }
-            Ok(version)
+            let result = api.gc2_publication_ready_v1().map_err(|error| history_failure(api.history_read_kind_v1(&error)));
+            current_history_result(self.consensus_manager.is_current_consensus_v1(api), result)
         })
     }
 
@@ -938,6 +931,7 @@ impl RpcCoreService {
             wrpc_json_counters,
             shutdown: SingleTrigger::default(),
             core_shutdown_request: SingleTrigger::default(),
+            maintenance: maintenance::Gate::new(false, None),
             perf_monitor,
             p2p_tower_counters,
             grpc_tower_counters,
@@ -4390,22 +4384,29 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         _connection: Option<&DynRpcConnection>,
         request: GetPalwFenceScheduleRequest,
     ) -> RpcResult<GetPalwFenceScheduleResponse> {
+        if request.view == maintenance::VIEW {
+            return self.tb1_maintenance_view(&request.key).await;
+        }
         if matches!(request.view.as_str(),"gc2-sync-v1"|"gc2-materials-v1") {
             let materials=request.view=="gc2-materials-v1";
             if !request.key.is_empty() && (!materials || request.key.len()!=257) {
                 return Err(RpcError::General("invalid GC2 progress cursor".into()));
             }
+            use kaspa_consensus_core::errors::consensus::HistoryReadV1 as H;
             static GC2_SYNC_READ: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
-            let permit = GC2_SYNC_READ.try_acquire().map_err(|_| RpcError::General("GC2 progress reader busy".into()))?;
+            let permit = GC2_SYNC_READ.try_acquire().map_err(|_| history_failure(H::Unavailable))?;
             let manager = self.consensus_manager.clone();
             let instance = manager.consensus();
             let session = instance.session().await;
             let (now_daa, view) = session.spawn_blocking(move |api| {
                 let _permit = permit;
-                if !manager.is_current_consensus_v1(api) {return Err(RpcError::ConsensusInTransitionalIbdState);}
-                let status = if materials {api.gc2_material_status_v1(&request.key)} else {api.gc2_sync_status_v1()}.map_err(|e| RpcError::General(e.to_string()))?;
-                if !manager.is_current_consensus_v1(api) {return Err(RpcError::ConsensusInTransitionalIbdState);}
-                Ok(status)
+                if !manager.is_current_consensus_v1(api) { return Err(history_failure(H::GenerationChanged)); }
+                let status = if materials { api.gc2_material_status_v1(&request.key) } else { api.gc2_sync_status_v1() };
+                current_history_result(manager.is_current_consensus_v1(api), status.map_err(|e| match e.kind() {
+                    std::io::ErrorKind::InvalidInput => RpcError::General("invalid GC2 progress cursor".into()),
+                    std::io::ErrorKind::Unsupported => RpcError::General("GC2 progress unsupported".into()),
+                    _ => history_failure(api.history_read_kind_v1(&e)),
+                }))
             }).await?;
             return Ok(GetPalwFenceScheduleResponse {available:true,found:true,now_daa,view_json:view.to_string()});
         }
@@ -4485,6 +4486,8 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             request.view.as_str(),
             kaspa_rpc_core::market_payout::VIEW
                 | kaspa_rpc_core::market_action::VIEW
+                | kaspa_rpc_core::market_action::proceeds::VIEW
+                | kaspa_rpc_core::market_action::refund::payment::PROCEEDS_VIEW
                 | kaspa_rpc_core::market_action::refund::origin::EXPIRY_VIEW
                 | kaspa_rpc_core::market_action::refund::trade::VIEW
                 | kaspa_rpc_core::market_action::refund::trade::PLACEMENT
@@ -4916,16 +4919,25 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             if let Some(owner) = &wire_owner { owner.materialized_v1(); }
             let instance = self.consensus_manager.consensus();
             let session = instance.session().await;
-            let result = session.spawn_blocking(move |api| {
+            let result = session.clone().spawn_blocking(move |api| {
                 let _permit = permit;
                 let _wire_owner = wire_owner;
                 api.palw_gc2_selected_calendar_quote(tip, origin, accepted_daa, version, &packet)
+                    .map_err(|err| (api.history_read_kind_v1(&err), err))
             }).await;
+            let result = current_history_result(session.with_consensus_api_v1(|api| self.consensus_manager.is_current_consensus_v1(api)), Ok(result))?;
             let (now_daa, profile, adopted, allocation, current) = match result {
                 Ok(quote) => quote,
-                Err(err) => {
+                Err((kind, err)) => {
                     use std::io::ErrorKind;
+                    use kaspa_consensus_core::errors::consensus::{ConsensusError, HistoryReadV1 as H};
                     let capacity = kaspa_consensus_core::palw_gc2::selected_calendar::capacity_failure(&err);
+                    let typed = matches!(err.get_ref().and_then(|e| e.downcast_ref::<ConsensusError>()), Some(ConsensusError::History(..)));
+                    // An allocation rejection has a different meaning from an
+                    // incomplete history read. Never expose the latter as a quote.
+                    if !capacity && (typed || matches!(kind, H::GenerationChanged | H::Interrupted | H::Storage | H::Memory | H::Source)) {
+                        return Err(history_failure(kind));
+                    }
                     let retry = err.kind() == ErrorKind::WouldBlock && !capacity;
                     let category = match err.kind() {
                         _ if capacity => "insufficientReservedCapacity",
@@ -4938,6 +4950,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                     return Ok(GetPalwFenceScheduleResponse { available: !retry && err.kind() != ErrorKind::Unsupported, found: false, now_daa: 0,
                         view_json: serde_json::json!({"version":version,"point":tip,"origin":origin,
                             "acceptedDaa":accepted_daa,"category":category,"retrySameParent":retry,
+                            "historyRead":retry.then_some(kind.as_str()),"historyResume":retry.then_some(kind.resume_key()),
                             "reason":err.to_string()}).to_string() });
                 }
             };
@@ -5427,7 +5440,10 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         }
         if request.view == "tb1-committee" {
             let session = self.consensus_manager.consensus().unguarded_session();
+            let publication = self.require_gc2_checkpoint(&session)?;
             let tip = session.clone().spawn_blocking(|c| c.get_checked_sink_v1()).await?;
+            let epoch = session.clone().spawn_blocking(|api| crate::resident_observation::import_epoch(api)).await
+                .map_err(|e| RpcError::General(e.to_string()))?;
             let header = session.async_get_header(tip).await.map_err(|e| RpcError::General(e.to_string()))?;
             let now_daa = header.daa_score;
             let params = &self.config.params;
@@ -5483,10 +5499,12 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 serde_json::json!({"state": "inactive"})
             };
             let generation = if recovery["profile"] == "commonBondDuties" {
+                let config = self.config.clone();
                 session.clone().spawn_blocking(move |api| {
                     let mut status = None;
                     api.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
-                        status = Some(crate::tb1_committee::generation_status(state, tip, now_daa)?);
+                        if status.is_some() { return Err(std::io::Error::other("repeated TB1 generation view")); }
+                        status = Some(crate::tb1_committee::generation_status(&config.params, state, tip, now_daa)?);
                         Ok(())
                     })?;
                     status.ok_or_else(|| std::io::Error::other("missing TB1 generation view"))
@@ -5498,11 +5516,13 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 "version": 1,
                 "kind": "palwTb1Committee",
                 "commonRolesActivationDaa": params.palw_tb1_common_roles_cut(),
-                "holderSelectionPolicy": if params.palw_tb1_common_roles_active_at(now_daa) {
-                    "allEligibleBondOwners"
-                } else {
-                    "preCommonRoles"
-                },
+                "holderSelectionPolicy": crate::tb1_committee::selection_policy(
+                    params.palw_tb1_common_roles_active_at(now_daa),
+                    params.palw_tb1_generation.is_some_and(|rule| rule.candidate_intent && now_daa >= rule.activation_daa),
+                    &generation,
+                ),
+                "importEpoch": epoch.to_string(),
+                "virtualGeneration": params.isolated_gc2_profile().map(|_| publication.to_string()),
                 "network": params.net.to_string(),
                 "nowDaa": now_daa,
                 "selectedTip": tip.to_string(),
@@ -5534,7 +5554,17 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 "scheduledTb1PlanId": params.palw_full_protocol_v1_fence().map(|_| kaspa_consensus_core::config::params::PALW_T12_PUBLIC_TB1_PLAN_ID_HEX_V1),
                 "scheduledPanelPolicyId": params.palw_full_protocol_v1_fence().map(|_| kaspa_consensus_core::config::params::PALW_T12_PUBLIC_PANEL_POLICY_ID_HEX_V1),
             });
-            return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa, view_json: doc.to_string() });
+            let manager = self.consensus_manager.clone();
+            let view_json = doc.to_string();
+            session.clone().spawn_blocking(move |api| {
+                let after = api.get_checked_sink_v1().map_err(std::io::Error::other)?;
+                let after_epoch = crate::resident_observation::import_epoch(api)?;
+                crate::resident_observation::check_point(tip, after, epoch, after_epoch)?;
+                if !manager.is_current_consensus_v1(api) { return Err(std::io::Error::other("TB1 reader changed")); }
+                Ok(())
+            }).await.map_err(|e| RpcError::General(e.to_string()))?;
+            same_gc2_publication(publication, self.require_gc2_checkpoint(&session)?)?;
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa, view_json });
         }
         if request.view == "pruned-storage" {
             if !request.key.is_empty() {
@@ -6688,13 +6718,15 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         request: GetVirtualChainFromBlockRequest,
     ) -> RpcResult<GetVirtualChainFromBlockResponse> {
         let session = self.consensus_manager.consensus().session().await;
-
-        let page = self.consensus_converter.acceptance_page(
-            &session, request.start_hash, request.min_confirmation_count, request.include_accepted_transaction_ids,
-        ).await?;
-        let accepted_transaction_ids = page.ids();
-        let path = page.finish(&session).await?;
-        Ok(GetVirtualChainFromBlockResponse::new(path.removed, path.added, accepted_transaction_ids))
+        let result = async {
+            let page = self.consensus_converter.acceptance_page(
+                &session, request.start_hash, request.min_confirmation_count, request.include_accepted_transaction_ids,
+            ).await?;
+            let accepted_transaction_ids = page.ids();
+            let path = page.finish(&session).await?;
+            Ok(GetVirtualChainFromBlockResponse::new(path.removed, path.added, accepted_transaction_ids))
+        }.await;
+        current_history_result(session.with_consensus_api_v1(|api| self.consensus_manager.is_current_consensus_v1(api)), result)
     }
 
     async fn get_block_count_call(
@@ -7069,40 +7101,23 @@ Use getBalancesByAddresses for balances, or consolidate the address's UTXOs.",
     ) -> RpcResult<GetUtxoReturnAddressResponse> {
         let session = self.consensus_manager.consensus().session().await;
 
-        // do not retrieve utxos while in unstable ibd state.
-        if session.async_is_consensus_in_transitional_ibd_state().await {
-            return Err(RpcError::ConsensusInTransitionalIbdState);
-        }
-
-        match session
-            .async_get_transactions_by_accepting_daa_score(
-                request.accepting_block_daa_score,
-                Some(vec![request.txid]),
-                TransactionType::SignableTransaction,
-            )
-            .await?
-        {
-            TransactionQueryResult::SignableTransaction(txs) => {
-                if txs.is_empty() {
-                    return Err(RpcError::ConsensusError(UtxoInquirerError::TransactionNotFound.into()));
-                };
-
-                if txs[0].tx.inputs.is_empty() || txs[0].entries.is_empty() {
-                    return Err(RpcError::ConsensusError(UtxoInquirerError::TxFromCoinbase.into()));
-                }
-
-                if let Some(utxo_entry) = &txs[0].entries[0] {
-                    if let Ok(address) = extract_script_pub_key_address(&utxo_entry.script_public_key, self.config.prefix()) {
-                        Ok(GetUtxoReturnAddressResponse { return_address: address })
-                    } else {
-                        Err(RpcError::ConsensusError(UtxoInquirerError::NonStandard.into()))
-                    }
-                } else {
-                    Err(RpcError::ConsensusError(UtxoInquirerError::UnfilledUtxoEntry.into()))
-                }
+        let lookup = async {
+            if session.async_is_consensus_in_transitional_ibd_state().await {
+                return Err(RpcError::ConsensusInTransitionalIbdState);
             }
-            TransactionQueryResult::Transaction(_) => Err(RpcError::ConsensusError(UtxoInquirerError::TransactionNotFound.into())),
-        }
+            session
+                .async_get_transactions_by_accepting_daa_score(
+                    request.accepting_block_daa_score,
+                    Some(vec![request.txid]),
+                    TransactionType::SignableTransaction,
+                )
+                .await
+                .map_err(RpcError::from)
+        };
+        current_utxo_return_address(lookup, self.config.prefix(), || {
+            session.with_consensus_api_v1(|api| self.consensus_manager.is_current_consensus_v1(api))
+        })
+        .await
     }
 
     async fn ping_call(&self, _connection: Option<&DynRpcConnection>, _: PingRequest) -> RpcResult<PingResponse> {
@@ -7243,6 +7258,9 @@ Use getBalancesByAddresses for balances, or consolidate the address's UTXOs.",
         if !self.config.unsafe_rpc {
             warn!("Shutdown RPC command called while node in safe RPC mode -- ignoring.");
             return Err(RpcError::UnavailableInSafeMode);
+        }
+        if self.maintenance.protected {
+            return self.request_tb1_shutdown().await;
         }
         warn!("Shutdown RPC command was called, shutting down in 1 second...");
 
@@ -7451,21 +7469,24 @@ Use getBalancesByAddresses for balances, or consolidate the address's UTXOs.",
         request: GetVirtualChainFromBlockV2Request,
     ) -> RpcResult<GetVirtualChainFromBlockV2Response> {
         let session = self.consensus_manager.consensus().session().await;
-        // sets to full by default
-        let data_verbosity_level = request.data_verbosity_level.or(Some(RpcDataVerbosityLevel::Full));
-        let verbosity: RpcAcceptanceDataVerbosity = data_verbosity_level.map(RpcAcceptanceDataVerbosity::from).unwrap_or_default();
-        let page = self.consensus_converter.acceptance_page(
-            &session, request.start_hash, request.min_confirmation_count, true,
-        ).await?;
-        let chain_blocks_accepted_transactions = self.consensus_converter
-            .accepted_transactions_for_page(&session, &verbosity, &page).await?;
-        let chain_path = page.finish(&session).await?;
+        let result = async {
+            // sets to full by default
+            let data_verbosity_level = request.data_verbosity_level.or(Some(RpcDataVerbosityLevel::Full));
+            let verbosity: RpcAcceptanceDataVerbosity = data_verbosity_level.map(RpcAcceptanceDataVerbosity::from).unwrap_or_default();
+            let page = self.consensus_converter.acceptance_page(
+                &session, request.start_hash, request.min_confirmation_count, true,
+            ).await?;
+            let chain_blocks_accepted_transactions = self.consensus_converter
+                .accepted_transactions_for_page(&session, &verbosity, &page).await?;
+            let chain_path = page.finish(&session).await?;
 
-        Ok(GetVirtualChainFromBlockV2Response {
-            removed_chain_block_hashes: chain_path.removed.into(),
-            added_chain_block_hashes: chain_path.added.into(),
-            chain_block_accepted_transactions: chain_blocks_accepted_transactions.into(),
-        })
+            Ok(GetVirtualChainFromBlockV2Response {
+                removed_chain_block_hashes: chain_path.removed.into(),
+                added_chain_block_hashes: chain_path.added.into(),
+                chain_block_accepted_transactions: chain_blocks_accepted_transactions.into(),
+            })
+        }.await;
+        current_history_result(session.with_consensus_api_v1(|api| self.consensus_manager.is_current_consensus_v1(api)), result)
     }
 
     // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -8584,7 +8605,7 @@ fn palw_carriage_from_current_instance<T>(current: impl Fn() -> bool, read: impl
 
 fn same_gc2_publication(before: u64, after: u64) -> RpcResult<()> {
     if before != after {
-        return Err(RpcError::General("GC2 publication changed during the read; retry".into()));
+        return Err(history_failure(kaspa_consensus_core::errors::consensus::HistoryReadV1::GenerationChanged));
     }
     Ok(())
 }
@@ -8593,7 +8614,8 @@ fn same_gc2_publication(before: u64, after: u64) -> RpcResult<()> {
 fn gc2_external_read_rejects_same_tip_credit_republication() {
     assert!(same_gc2_publication(0, 0).is_ok());
     assert!(same_gc2_publication(8, 8).is_ok());
-    assert!(same_gc2_publication(8, 9).is_err());
+    assert_eq!(same_gc2_publication(8, 9).unwrap_err().history_read_v1(),
+        Some(kaspa_consensus_core::errors::consensus::HistoryReadV1::GenerationChanged));
     assert!(same_gc2_publication(9, 8).is_err());
 }
 
@@ -9473,4 +9495,143 @@ mod storage_metrics_tests {
             assert_eq!(storage_metrics_from_sample(true, || Some(bytes)).unwrap().storage_size_bytes, bytes);
         }
     }
+}
+
+// Expose only stable categories on the public transport, never local paths.
+fn history_failure(kind: kaspa_consensus_core::errors::consensus::HistoryReadV1) -> RpcError {
+    kaspa_consensus_core::errors::consensus::ConsensusError::History(kind, "selected history read unavailable".into()).into()
+}
+
+fn current_history_result<T>(current: bool, result: RpcResult<T>) -> RpcResult<T> {
+    if !current {
+        return Err(history_failure(kaspa_consensus_core::errors::consensus::HistoryReadV1::GenerationChanged));
+    }
+    result
+}
+
+// The DAA query checks changes within the pinned instance. A manager
+// replacement can leave that instance readable, including stale misses.
+async fn current_utxo_return_address(
+    lookup: impl std::future::Future<Output = RpcResult<TransactionQueryResult>>,
+    prefix: kaspa_addresses::Prefix,
+    is_current: impl FnOnce() -> bool,
+) -> RpcResult<GetUtxoReturnAddressResponse> {
+    let result = lookup.await.and_then(|transactions| {
+        let failure = |error: UtxoInquirerError| RpcError::ConsensusError(error.into());
+        let TransactionQueryResult::SignableTransaction(txs) = transactions else {
+            return Err(failure(UtxoInquirerError::TransactionNotFound));
+        };
+        let tx = txs.first().ok_or_else(|| failure(UtxoInquirerError::TransactionNotFound))?;
+        if tx.tx.inputs.is_empty() || tx.entries.is_empty() {
+            return Err(failure(UtxoInquirerError::TxFromCoinbase));
+        }
+        let entry = tx.entries[0].as_ref().ok_or_else(|| failure(UtxoInquirerError::UnfilledUtxoEntry))?;
+        extract_script_pub_key_address(&entry.script_public_key, prefix)
+            .map(GetUtxoReturnAddressResponse::new)
+            .map_err(|_| failure(UtxoInquirerError::NonStandard))
+    });
+    current_history_result(is_current(), result)
+}
+
+#[cfg(test)]
+mod return_address_tests {
+    use super::*;
+    use kaspa_addresses::{Address, Prefix, Version};
+    use kaspa_consensus_core::{
+        errors::consensus::{ConsensusError, HistoryReadV1},
+        tx::{SignableTransaction, TransactionInput, UtxoEntry},
+    };
+    use std::{cell::RefCell, future::Future, pin::pin, task::{Context, Poll, Waker}};
+
+    fn address() -> Address {
+        Address::new(Prefix::Testnet, Version::PubKeyHashMlDsa87, &[0x5a; 64])
+    }
+
+    fn found() -> TransactionQueryResult {
+        let mut tx = Transaction::default();
+        let point = TransactionOutpoint::new(kaspa_hashes::Hash64::from_u64_word(42), 0);
+        tx.inputs.push(TransactionInput::new(point, vec![], 0, 0));
+        let entry = UtxoEntry::new(1, pay_to_address_script(&address()), 42, false);
+        TransactionQueryResult::SignableTransaction(Arc::new(vec![SignableTransaction::with_entries(tx, vec![entry])]))
+    }
+
+    fn read(replace: bool, result: RpcResult<TransactionQueryResult>) -> RpcResult<GetUtxoReturnAddressResponse> {
+        let pinned = Arc::new(42u64);
+        let active = RefCell::new(pinned.clone());
+        let (finish, pending) = tokio::sync::oneshot::channel();
+        let mut rpc = pin!(current_utxo_return_address(
+            async { pending.await.unwrap() },
+            Prefix::Testnet,
+            || Arc::ptr_eq(&pinned, &active.borrow()),
+        ));
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(rpc.as_mut().poll(&mut context).is_pending());
+        if replace {
+            // Same DAA score and data, distinct active instance.
+            active.replace(Arc::new(*pinned));
+        }
+        finish.send(result).unwrap();
+        let Poll::Ready(response) = rpc.as_mut().poll(&mut context) else { panic!("lookup did not finish") };
+        response
+    }
+
+    #[test]
+    fn daa_return_address_swap_during_lookup_invalidates_address_and_miss() {
+        for result in [
+            Ok(found()),
+            Ok(TransactionQueryResult::SignableTransaction(Arc::new(vec![]))),
+            Err(RpcError::ConsensusInTransitionalIbdState),
+            Err(history_failure(HistoryReadV1::Storage)),
+        ] {
+            assert_eq!(read(true, result).unwrap_err().history_read_v1(), Some(HistoryReadV1::GenerationChanged));
+        }
+    }
+
+    #[test]
+    fn daa_return_address_same_instance_preserves_address_and_errors() {
+        assert_eq!(read(false, Ok(found())).unwrap().return_address, address());
+        let miss = Ok(TransactionQueryResult::SignableTransaction(Arc::new(vec![])));
+        assert!(matches!(
+            read(false, miss),
+            Err(RpcError::ConsensusError(ConsensusError::UtxoInquirerError(UtxoInquirerError::TransactionNotFound)))
+        ));
+        assert!(matches!(
+            read(false, Err(RpcError::ConsensusInTransitionalIbdState)),
+            Err(RpcError::ConsensusInTransitionalIbdState)
+        ));
+        assert_eq!(
+            read(false, Err(history_failure(HistoryReadV1::Storage))).unwrap_err().history_read_v1(),
+            Some(HistoryReadV1::Storage)
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn replaced_history_instance_invalidates_success_and_failure() {
+    use kaspa_consensus_core::errors::consensus::HistoryReadV1 as H;
+    for result in [Ok(1), Err(history_failure(H::InvalidData)), Err(history_failure(H::Source))] {
+        assert_eq!(current_history_result(false, result).unwrap_err().history_read_v1(), Some(H::GenerationChanged));
+    }
+    assert_eq!(current_history_result::<()>(true, Err(history_failure(H::Storage))).unwrap_err().history_read_v1(), Some(H::Storage));
+}
+
+#[cfg(test)]
+#[test]
+fn return_address_read_discards_old_address_absence_and_import_hold_on_swap() {
+    use kaspa_addresses::{Address, Prefix, Version};
+    use kaspa_consensus_core::errors::consensus::HistoryReadV1;
+    let address = Address::new(Prefix::Testnet, Version::PubKeyHashMlDsa87, &[0x5a; 64]);
+    let found = || Ok(GetUtxoReturnAddressResponse::new(address.clone()));
+    let absent = || Err(RpcError::ConsensusError(UtxoInquirerError::TransactionNotFound.into()));
+    for result in [found(), absent(), Err(RpcError::ConsensusInTransitionalIbdState)] {
+        assert_eq!(current_history_result(false, result).unwrap_err().history_read_v1(), Some(HistoryReadV1::GenerationChanged));
+    }
+    assert_eq!(current_history_result(true, found()).unwrap().return_address, address);
+    assert!(matches!(
+        current_history_result::<GetUtxoReturnAddressResponse>(true, absent()),
+        Err(RpcError::ConsensusError(kaspa_consensus_core::errors::consensus::ConsensusError::UtxoInquirerError(
+            UtxoInquirerError::TransactionNotFound
+        )))
+    ));
 }

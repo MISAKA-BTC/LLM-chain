@@ -204,9 +204,19 @@ fn next_pair(native: &dyn ConsensusApi, tip: Hash64, epoch: u64, claim: Hash64, 
     -> io::Result<Option<[Vec<u8>; 2]>> {
     if matches!(native.palw_qf1_selected_verdict(tip, claim)?,
         Some((kaspa_consensus_core::palw_state_v2::Qf1CourtOutcome::Refuted, _))) {
+        *cache = None;
         return Ok(None);
     }
-    let Some(work) = native.palw_qf1_history_work(tip, claim)? else { return Ok(None) };
+    let Some(work) = native.palw_qf1_history_work(tip, claim)? else {
+        *cache = None;
+        return Ok(None);
+    };
+    // The caller may lend a previous Claim's replay. Invalidate before even
+    // looking at pending requests or returning an availability wait.
+    if let Some(replay) = cache.as_ref()
+        && replay.local_replay_key != work.local_replay_key_v1(claim)? {
+        *cache = None;
+    }
     if let Some(replay) = cache.as_mut() {
         if let Some(wait) = replay.pending_operand.take()
             && replay.claim == claim && replay.original_block == work.original_block

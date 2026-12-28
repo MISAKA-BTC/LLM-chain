@@ -11,6 +11,7 @@
 //! All of them are view kinds of op 227 (no new op numbers): a node built before them refuses the version-2 request.
 
 use kaspa_consensus_core::palw_user_status_v1::{PALW_STATUS_CODE_TEXTS_V1, palw_status_code_text_v1};
+use kaspa_consensus_core::errors::consensus::HistoryReadV1;
 use kaspa_rpc_core::GetPalwFenceScheduleRequest;
 use kaspa_rpc_core::api::rpc::RpcApi;
 use serde_json::Value;
@@ -51,6 +52,11 @@ pub(crate) async fn status_view(ctx: &Ctx, view: &str, key: String) -> Result<(b
     let answer = reader.client.get_palw_fence_schedule(GetPalwFenceScheduleRequest { view: view.into(), key }).await;
     let _ = reader.client.disconnect().await;
     let r = answer.map_err(|e| {
+        if matches!(view, "gc2-sync-v1" | "gc2-materials-v1") && let Some(kind) = e.history_read_v1() {
+            let mut error = CliError::rpc(&e, CliError::generic("GC2 read failed"));
+            error.msg.push_str(&format!(" (historyRead={} historyResume={})", kind.as_str(), kind.resume_key()));
+            return error;
+        }
         read_error(
             &format!("getPalwFenceSchedule view {view}"),
             227,
@@ -386,10 +392,12 @@ pub(crate) fn gc2_startup(ctx:&Ctx, root:&std::path::Path, pin:&str, json:bool)-
         .map_err(|e|CliError::generic(format!("GC2 local startup sample unavailable: {e}")))?;
     emit(ctx,json,doc,|v|{
         let s=&v["sample"];
-        format!("Last local startup sample (not live, synchronization unconfirmed)  {} ms  attempt {} #{}\nCheckpoint {}  stage {}  hold {}  next {}\nPages checked {}/{}  resumed {}  local {}  HTTPS {}  attempts {}  new bytes {}\n",
+        let mut status = format!("Last local startup sample (not live, synchronization unconfirmed)  {} ms  attempt {} #{}\nCheckpoint {}  stage {}  hold {}  next {}\nPages checked {}/{}  resumed {}  local {}  HTTPS {}  attempts {}  new bytes {}\n",
             text(&s["sampledAtMs"]),text(&s["attempt"]),text(&s["sequence"]),text(&s["block"]),
             text(&s["stage"]),text(&s["hold"]),text(&v["resume"]),text(&v["checkedPages"]),text(&s["inventoryPages"]),
-            text(&s["resumedPages"]),text(&s["localPages"]),text(&s["httpsPages"]),text(&s["attemptedReads"]),text(&s["stagedBytes"]))
+            text(&s["resumedPages"]),text(&s["localPages"]),text(&s["httpsPages"]),text(&s["attemptedReads"]),text(&s["stagedBytes"]));
+        append_history(&mut status, v);
+        status
     });
     Ok(())
 }
@@ -415,6 +423,7 @@ pub(crate) async fn gc2_sync(ctx: &Ctx, compare_archival: Option<&std::path::Pat
             text(&v["checkpoint"]["mode"]),text(&v["checkpoint"]["inventoryPages"]),
             text(&v["checkpoint"]["adoptedRoots"]["requiredSourcePairs"]),text(&v["pruningPoint"]),text(&v["publication"]["tip"]),
             text(&v["holdReason"]),text(&v["resume"]));
+        append_history(&mut status, v);
         if let Some(retries) = v["checkpoint"].get("startupRetriesThisProcess").filter(|r| r.is_object()) {
             status.push_str(&format!("Startup retries this process   memory {}   storage {}   source {}\n",
                 text(&retries["memory"]), text(&retries["storage"]), text(&retries["source"])));
@@ -425,11 +434,15 @@ pub(crate) async fn gc2_sync(ctx: &Ctx, compare_archival: Option<&std::path::Pat
                 status.push_str(&format!("GC2 body scan complete {}   passes {}   converted this instance {}   logical bytes saved {}\n",
                     text(&storage["scanComplete"]),text(&storage["completedPassesThisInstance"]),
                     text(&storage["convertedThisInstance"]),text(&storage["logicalBytesSavedThisInstance"])));
+                append_history(&mut status, storage);
             }
             if let Some(readers) = retention.get("historyReaders").filter(|v| v.is_object()) {
                 status.push_str(&format!("GC2 pending paths {} / {}   vector reservation {} B   epoch {}   point {}\n",
                     text(&readers["active"]),text(&readers["slots"]),text(&readers["vectorReservationBytes"]),
                     text(&readers["importEpoch"]),text(&readers["pruningPoint"])));
+                if let Some(stalled) = readers["stalled"].as_u64() {
+                    status.push_str(&format!("GC2 stalled paths {stalled}\n"));
+                }
                 if let Some(r) = readers.get("detached").filter(|v| v.is_object()) {
                     status.push_str(&format!("GC2 historical replay in progress {}   at target {}   waiting for row {}   stalled {}   snapshot sources {}   slots {}   idle expiry {} s\n",
                         text(&r["inProgress"]), text(&r["atTarget"]), text(&r["waitingForRow"]), text(&r["stalled"]),
@@ -439,6 +452,7 @@ pub(crate) async fn gc2_sync(ctx: &Ctx, compare_archival: Option<&std::path::Pat
             if let Some(storage) = retention.get("acceptedLinkStorage").filter(|s| s.is_object()) {
                 status.push_str(&format!("GC2 link scan complete {}   converted this instance {}   logical bytes saved {}\n",
                     text(&storage["scanComplete"]),text(&storage["convertedThisInstance"]),text(&storage["logicalBytesSavedThisInstance"])));
+                append_history(&mut status, storage);
             }
             if retention.get("servingPending").is_some() {
                 status.push_str(&format!("Serving UTXO at {}   snapshot missing {}   pending {}\n",
@@ -500,11 +514,75 @@ fn valid_material_transfers(v: &Value) -> Option<bool> {
         })
 }
 
+fn append_history(status: &mut String, doc: &Value) {
+    if let Some(key) = doc["historyRead"].as_str() {
+        status.push_str(&format!("History read {key}   next {}\n", text(&doc["historyResume"])));
+    }
+}
+
+fn valid_history(doc: &Value) -> bool {
+    use HistoryReadV1 as H;
+    let phase = doc["phase"].as_str();
+    let (read, resume) = match (doc.get("historyRead"), doc.get("historyResume")) {
+        (None, None) => return true, // Existing V1 responses.
+        (Some(Value::Null), Some(Value::Null)) => {
+            return !matches!(phase, Some("memoryHold" | "storageHold" | "invalidDataHold" | "historyHold"));
+        }
+        (Some(Value::String(read)), Some(Value::String(resume))) => (read, resume),
+        _ => return false,
+    };
+    let Some(kind) = H::from_key(read) else { return false };
+    let expected = match kind {
+        H::Memory => "memoryHold",
+        H::Storage => "storageHold",
+        H::InvalidData => "invalidDataHold",
+        _ => "historyHold",
+    };
+    (phase == Some(expected) || phase == Some("materialHold")) && resume.as_str() == kind.resume_key()
+}
+
+#[cfg(test)]
+#[test]
+fn gc2_history_requires_the_matching_read_resume_and_phase_but_accepts_legacy() {
+    use HistoryReadV1::*;
+    let mut doc = serde_json::json!({"version":1, "phase":"historyHold", "resume":"restoreAuthenticatedSelectedHistory",
+        "holdReason":"waiting", "virtualDaa":8, "importEpoch":9, "checkpoint":{"block":"a"}});
+    assert!(valid_gc2_sync(&doc));
+    for kind in [Continue, Memory, Storage, Source, GenerationChanged, Interrupted, InvalidData, Unavailable] {
+        let (phase, resume) = match kind {
+            Memory => ("memoryHold", "restoreMemoryHeadroom"),
+            Storage => ("storageHold", "restoreStorageHeadroom"),
+            InvalidData => ("invalidDataHold", "inspectRejectedSelectedHistory"),
+            _ => ("historyHold", "restoreAuthenticatedSelectedHistory"),
+        };
+        doc["phase"] = phase.into();
+        doc["resume"] = resume.into();
+        doc["historyRead"] = kind.as_str().into();
+        doc["historyResume"] = kind.resume_key().into();
+        assert!(valid_gc2_sync(&doc));
+        doc["historyResume"] = "sendAgain".into();
+        assert!(!valid_gc2_sync(&doc));
+    }
+    assert!(!valid_history(&serde_json::json!({"phase":"published","historyRead":"continue","historyResume":"sameCursor"})));
+    assert!(!valid_history(&serde_json::json!({"phase":"historyHold","historyRead":"unknown"})));
+}
+
 fn valid_gc2_sync(doc: &Value) -> bool {
+    if !valid_history(doc) { return false; }
     if doc.get("materialTransfersThisInstance").is_some_and(|v| valid_material_transfers(v) != Some(true)) {
         return false;
     }
     if let Some(retention)=doc.get("retention") {
+        for key in ["retainedBodyStorage", "acceptedLinkStorage"] {
+            if let Some(scan) = retention.get(key).filter(|s| !s.is_null()) {
+                match (scan.get("historyRead"), scan.get("historyResume")) {
+                    (None, None) | (Some(Value::Null), Some(Value::Null)) => {}
+                    (Some(Value::String(kind)), Some(Value::String(resume))) if scan["scanComplete"] == false
+                        && HistoryReadV1::from_key(kind).is_some_and(|k| k.resume_key() == resume.as_str()) => {}
+                    _ => return false,
+                }
+            }
+        }
         if let Some(readers) = retention.get("historyReaders").filter(|r| !r.is_null()) {
             let Some(slots) = readers["slots"].as_u64().filter(|&n| n > 0) else {return false};
             let Some(count) = readers["active"].as_u64().filter(|&n| n <= slots) else {return false};
@@ -517,7 +595,8 @@ fn valid_gc2_sync(doc: &Value) -> bool {
                     || r.get("stalled").is_some_and(|n| !n.as_u64().is_some_and(|v| v <= used))
                     || !r["snapshotSources"].as_u64().is_some_and(|v| v <= used) {return false;}
             }
-            if !readers["vectorReservationBytes"].is_u64()
+            if readers.get("stalled").is_some_and(|n| !n.as_u64().is_some_and(|n| n <= count))
+                || !readers["vectorReservationBytes"].is_u64()
                 || !(readers["importEpoch"].is_u64() && readers["pruningPoint"].is_string()
                     || count == 0 && readers["importEpoch"].is_null() && readers["pruningPoint"].is_null())
             {return false;}
@@ -697,17 +776,67 @@ fn gc2_sync_hold_never_renders_as_published() {
 }
 
 pub(crate) async fn gc2_materials(ctx: &Ctx, cursor: String, json: bool) -> CliResult {
-    let (available, found, data) = status_view(ctx, "gc2-materials-v1", cursor.clone()).await?;
+    let request = MaterialCursor::parse(&cursor)?;
+    let (available, found, data) = status_view(ctx, "gc2-materials-v1", request.wire.to_owned()).await?;
     let doc = parse_view("getPalwFenceSchedule", available, found, &data, "GC2 retention metadata")?;
-    if !valid_material_page(&doc, &cursor) {
-        return Err(CliError::new(exit::GENERIC, "invalid or mixed GC2 material page"));
-    }
-    emit(ctx, json, doc, render_flat);
+    emit(ctx, json, request.checked_page(doc)?, render_flat);
     Ok(())
 }
 
+fn material_hex(s: &str) -> bool {
+    s.len() == 128 && s.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
+/// nextPinned belongs to the CLI. Only the original tip/claim pair goes on the wire.
+struct MaterialCursor<'a> {
+    wire: &'a str,
+    pin: Option<(u64, u64)>,
+}
+
+impl<'a> MaterialCursor<'a> {
+    fn parse(cursor: &'a str) -> Result<Self, CliError> {
+        let bad = || CliError::generic("invalid GC2 material cursor, use nextPinned from the previous page");
+        if cursor.is_empty() {
+            return Ok(Self { wire: "", pin: None });
+        }
+        let (wire, pin) = if let Some(rest) = cursor.strip_prefix("v1:") {
+            let number = |s: &str| s.parse::<u64>().ok().filter(|n| n.to_string() == s).ok_or_else(bad);
+            let (generation, rest) = rest.split_once(':').ok_or_else(bad)?;
+            let (epoch, wire) = rest.split_once(':').ok_or_else(bad)?;
+            let generation = number(generation)?;
+            if generation == 0 {
+                return Err(bad());
+            }
+            (wire, Some((generation, number(epoch)?)))
+        } else {
+            (cursor, None)
+        };
+        if !wire.split_once('/').is_some_and(|(tip, claim)| material_hex(tip) && material_hex(claim)) {
+            return Err(bad());
+        }
+        Ok(Self { wire, pin })
+    }
+
+    fn checked_page(&self, mut doc: Value) -> Result<Value, CliError> {
+        if doc.get("nextPinned").is_some() || !valid_material_page(&doc, self.wire) {
+            return Err(CliError::generic("invalid or mixed GC2 material page, restart from the first page"));
+        }
+        let observed = doc["generation"].as_u64().filter(|&g| g != 0).zip(doc["importEpoch"].as_u64());
+        if self.pin.is_some() && self.pin != observed {
+            return Err(CliError::generic("GC2 generation or import epoch changed or unavailable, restart from the first page"));
+        }
+        // An unbound legacy continuation cannot attest to its earlier pages.
+        // Only a first page or a verified continuation can extend a pinned scan.
+        if (self.wire.is_empty() || self.pin.is_some()) && let Some((generation, epoch)) = observed {
+            let next = doc["next"].as_str().map(|wire| format!("v1:{generation}:{epoch}:{wire}"));
+            doc["nextPinned"] = Value::from(next);
+        }
+        Ok(doc)
+    }
+}
+
 fn valid_material_page(doc: &Value, cursor: &str) -> bool {
-    let hex = |s: &str| s.len() == 128 && s.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c));
+    let hex = material_hex;
     let Some(tip) = doc["tip"].as_str().filter(|s| hex(s)) else { return false };
     let key = |value: &str| value.split_once('/').is_some_and(|(at, claim)| at == tip && hex(claim));
     if !cursor.is_empty() && !key(cursor) { return false; }
@@ -762,6 +891,58 @@ fn gc2_material_pages_can_be_empty_with_more_work_but_cannot_cross_tips() {
     assert!(!valid_material_page(&doc, &second));
     doc["tip"] = Value::from("4".repeat(128));
     assert!(!valid_material_page(&doc, &first));
+}
+
+#[cfg(test)]
+#[test]
+fn gc2_pinned_material_cursor_checks_each_epoch_before_exposing_a_page() {
+    let tip = "1".repeat(128);
+    let first = format!("{tip}/{}", "2".repeat(128));
+    let second = format!("{tip}/{}", "3".repeat(128));
+    let mut doc = serde_json::json!({"version":1,"scope":"nativeRetentionMetadata","tip":tip,
+        "generation":7,"importEpoch":0,"missingRequiredExtentsOnPage":0,"rows":[],"next":first});
+    let start = MaterialCursor::parse("").unwrap();
+    let page = start.checked_page(doc.clone()).unwrap();
+    assert_eq!(page["next"], first);
+    let cursor = MaterialCursor::parse(page["nextPinned"].as_str().unwrap()).unwrap();
+    assert_eq!(cursor.wire, first);
+    doc["next"] = Value::from(second.clone());
+    let more = cursor.checked_page(doc.clone()).unwrap();
+    let last = MaterialCursor::parse(more["nextPinned"].as_str().unwrap()).unwrap();
+    assert_eq!(last.wire, second);
+    doc["next"] = Value::Null;
+    assert_eq!(last.checked_page(doc.clone()).unwrap()["nextPinned"], Value::Null);
+    for (key, changed) in [("generation", Value::from(8)), ("importEpoch", Value::from(1)), ("tip", Value::from("4".repeat(128)))] {
+        let mut different = doc.clone();
+        different[key] = changed;
+        assert!(last.checked_page(different).is_err());
+        let mut missing = doc.clone();
+        missing.as_object_mut().unwrap().remove(key);
+        assert!(last.checked_page(missing).is_err());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn gc2_legacy_material_cursor_cannot_silently_resume_a_pinned_scan() {
+    let tip = "1".repeat(128);
+    let legacy = format!("{tip}/{}", "2".repeat(128));
+    let mut doc = serde_json::json!({"version":1,"scope":"nativeRetentionMetadata","tip":tip,
+        "missingRequiredExtentsOnPage":0,"rows":[],"next":format!("{tip}/{}", "3".repeat(128))});
+    let pinned = format!("v1:1:{}:{legacy}", u64::MAX);
+    let request = MaterialCursor::parse(&pinned).unwrap();
+    assert!(request.checked_page(doc.clone()).is_err());
+    assert_eq!(MaterialCursor::parse("").unwrap().checked_page(doc.clone()).unwrap(), doc);
+    doc["generation"] = Value::from(1);
+    doc["importEpoch"] = Value::from(u64::MAX);
+    assert_eq!(MaterialCursor::parse(&legacy).unwrap().checked_page(doc.clone()).unwrap(), doc);
+    assert!(request.checked_page(doc.clone()).is_ok());
+    doc["nextPinned"] = Value::from("unexpected");
+    assert!(request.checked_page(doc).is_err());
+    for prefix in ["v2:1:1:", "v1:0:1:", "v1:1:01:", "v1:1:18446744073709551616:", "v1:1:", "v1:1:1:extra:"] {
+        assert!(MaterialCursor::parse(&format!("{prefix}{legacy}")).is_err());
+    }
+    assert!(MaterialCursor::parse("v1:7:0:").is_err());
 }
 
 #[cfg(test)]

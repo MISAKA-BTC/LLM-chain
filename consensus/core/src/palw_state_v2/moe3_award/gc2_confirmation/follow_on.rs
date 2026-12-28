@@ -3,30 +3,59 @@
 use super::{Hash64, PalwChainStateV2, Uint512, invalid, io};
 use crate::palw_state_v2::{court6h::CourtTerminalKindV1, qf1_terminal_court::deferred_award_contract};
 use std::collections::BTreeSet;
+use crate::palw_state_v2::confirmation_quantity::ConfirmationQuantity;
 
-#[derive(Debug, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug)]
 pub struct FollowOnEstimate {
     retained_gap: Gap,
     projected_gap: Gap,
     projected_jobs: usize,
 }
 
+impl serde::Serialize for FollowOnEstimate {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut fields = serializer.serialize_struct("FollowOnEstimate", 4)?;
+        fields.serialize_field("retainedGap", &self.retained_gap)?;
+        fields.serialize_field("projectedGap", &self.projected_gap)?;
+        fields.serialize_field("projectedJobs", &self.projected_jobs)?;
+        fields.serialize_field("confirmationQuantity", &self.confirmation_quantity())?;
+        fields.end()
+    }
+}
+
 impl FollowOnEstimate {
+    /// Captured before any in-flight Job was added to the forecast.
+    pub fn confirmation_quantity(&self) -> ConfirmationQuantity {
+        let selected = &self.retained_gap;
+        ConfirmationQuantity::gc2(selected.required_depth, selected.depth,
+            selected.required_work, Uint512::from_le_bytes(selected.work_le_hex.as_bytes()))
+    }
+
     /// A positive estimate may only withhold a fresh signature.
     pub fn wait_for_work(&self) -> bool {
         self.projected_gap.depth == 0 && self.projected_gap.work_le_hex == Hash64::default()
+    }
+
+    /// Scheduling only. In-flight work can reduce a purchase estimate,
+    /// never a certified balance, a required depth or a native debit.
+    pub fn projected_shortfall(&self) -> (u32, Hash64) {
+        (self.projected_gap.depth, self.projected_gap.work_le_hex)
     }
 }
 
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Gap {
+pub(super) struct Gap {
     depth: u32,
     work_le_hex: Hash64,
+    #[serde(skip)]
+    required_depth: u32,
+    #[serde(skip)]
+    required_work: Uint512,
 }
 
-struct Projection {
+pub(super) struct Projection {
     own: Hash64,
     capacity: usize,
     required_depth: u32,
@@ -37,7 +66,27 @@ struct Projection {
 }
 
 impl Projection {
-    fn add(&mut self, work: Hash64, attempt: Hash64, anchor: Hash64, weight: Uint512) -> io::Result<()> {
+    pub(super) fn for_request(request: &super::Gc2ConfirmationRequestV1<'_>) -> Self {
+        Self {
+            own: request.source.subject.work_key,
+            capacity: request.capacity,
+            required_depth: request.manifest.confirmation_depth,
+            required_work: Uint512::from_le_bytes(request.manifest.confirmation_work_le),
+            works: BTreeSet::new(),
+            attempts: BTreeSet::new(),
+            rows: Vec::new(),
+        }
+    }
+
+    pub(super) fn snapshot(&mut self) -> (Gap, usize) {
+        (self.gap(), self.rows.len())
+    }
+
+    pub(super) fn finish(mut self, retained_gap: Gap, retained: usize) -> FollowOnEstimate {
+        FollowOnEstimate { retained_gap, projected_jobs: self.rows.len() - retained, projected_gap: self.gap() }
+    }
+
+    pub(super) fn add(&mut self, work: Hash64, attempt: Hash64, anchor: Hash64, weight: Uint512) -> io::Result<()> {
         if work == self.own || weight == Uint512::ZERO || self.works.contains(&work) || self.attempts.contains(&attempt) {
             return Err(invalid("invalid or repeated follow-on Work/Attempt"));
         }
@@ -69,8 +118,11 @@ impl Projection {
                 remaining = if remaining > weight { remaining - weight } else { Uint512::ZERO };
             }
         }
+        let depth = self.required_depth - anchors.len().min(self.required_depth as usize) as u32;
         Gap {
-            depth: self.required_depth.saturating_sub(anchors.len().min(self.required_depth as usize) as u32),
+            depth,
+            required_depth: self.required_depth,
+            required_work: self.required_work,
             work_le_hex: Hash64::from_bytes(remaining.to_le_bytes()),
         }
     }
@@ -97,9 +149,14 @@ impl PalwChainStateV2 {
         if !crate::palw_gc2::registration::funds_court_fault(source.version)
             || self.gc2_consensus_fault_receipt(profile)?.is_some()
             || !self.qf1_v5_release_court_ready(claim, point.daa_score).map_err(invalid)?
-            || self.gc2_selected_certification_receipt(source.subject.work_key)?.is_none()
+            || custody.worker_forfeiture.is_some()
         {
             return Ok(None);
+        }
+        let Some(own) = self.gc2_confirmation_receipt(source.subject.work_key)? else { return Ok(None) };
+        if own.original != claim || own.attempt != source.subject.attempt || own.execution_anchor != source.work.execution_anchor
+            || award.work != source.subject.work_key || award.reservation != source.reservation {
+            return Err(invalid("follow-on origin differs from selected award"));
         }
         let Some((search, capacity)) =
             super::super::gc2_discovery::selected_search(route, claim, award.block, profile, terms.economic_depth, manifest.maturity)
@@ -120,9 +177,9 @@ impl PalwChainStateV2 {
             rows: Vec::new(),
         };
         for &work in search.keys() {
-            let Some(cert) = self.gc2_selected_certification_receipt(work)? else { return Ok(None) };
-            if !self.fast_final_confirmation_allowed(cert.original)? {
-                return Ok(None);
+            let Some(cert) = self.gc2_confirmation_receipt(work)? else { return Ok(None) };
+            if cert.original == claim || cert.attempt == source.subject.attempt {
+                return Err(invalid("retained follow-on confirmation aliases its origin"));
             }
             let Some(original) = self.gc2_original_source(cert.original)? else { return Ok(None) };
             original.check_manifest(&manifest)?;
@@ -134,8 +191,7 @@ impl PalwChainStateV2 {
             }
             projection.add(work, cert.attempt, cert.execution_anchor, Uint512::from_le_bytes(cert.weight_le))?;
         }
-        let retained_gap = projection.gap();
-        let retained = projection.rows.len();
+        let (retained_gap, retained) = projection.snapshot();
         for &prior in pending {
             if self.moe3_follow_on_resolved(prior)? {
                 continue;
@@ -153,7 +209,7 @@ impl PalwChainStateV2 {
                 .map_err(|_| invalid("ineligible follow-on Ticket"))?;
             projection.add(job.subject.work_key, job.subject.attempt, job.work.execution_anchor, weight)?;
         }
-        Ok(Some(FollowOnEstimate { retained_gap, projected_jobs: projection.rows.len() - retained, projected_gap: projection.gap() }))
+        Ok(Some(projection.finish(retained_gap, retained)))
     }
 }
 
@@ -178,6 +234,27 @@ mod tests {
     }
 
     #[test]
+    fn projected_jobs_never_enter_selected_quantity_and_reorg_reopens_both_gaps() {
+        let mut p = projection();
+        p.add(h(2), h(12), h(42), Uint512::from(6u64)).unwrap();
+        let retained_gap = p.gap();
+        p.add(h(3), h(13), h(43), Uint512::from(4u64)).unwrap();
+        let estimate = FollowOnEstimate { retained_gap, projected_gap: p.gap(), projected_jobs: 1 };
+        assert!(estimate.wait_for_work());
+        assert!(estimate.confirmation_quantity().needs_follow_on());
+        let observed = serde_json::to_value(&estimate).unwrap();
+        assert_eq!(observed["confirmationQuantity"]["certifiedDepth"], 1);
+        assert_eq!(observed["confirmationQuantity"]["missingDepth"], 1);
+        assert_eq!(observed["projectedGap"]["depth"], 0);
+        assert!(observed["projectedGap"].get("coverage").is_none());
+        assert_eq!(estimate.confirmation_quantity().work.unwrap().certified_le_hex, Hash64::from_bytes(Uint512::from(6u64).to_le_bytes()));
+        let lost = FollowOnEstimate { retained_gap: projection().gap(), projected_gap: projection().gap(), projected_jobs: 0 }
+            .confirmation_quantity();
+        assert_eq!((lost.certified_depth, lost.missing_depth), (0, 2));
+        assert_eq!(lost.work.unwrap().missing_le_hex, Hash64::from_bytes(Uint512::from(10u64).to_le_bytes()));
+    }
+
+    #[test]
     fn only_independent_anchors_and_sufficient_weight_defer_fresh_purchases() {
         let mut p = projection();
         p.add(h(2), h(12), h(42), Uint512::from(6u64)).unwrap();
@@ -194,6 +271,28 @@ mod tests {
         let estimate = FollowOnEstimate { retained_gap, projected_gap: p.gap(), projected_jobs: 3 };
         assert!(estimate.wait_for_work());
         assert_eq!(estimate.retained_gap.depth, 1);
+    }
+
+    #[test]
+    fn in_flight_jobs_change_only_the_purchase_projection_and_must_be_reobserved() {
+        for (anchor, enough) in [(42, false), (43, true)] {
+            let mut p = projection();
+            p.add(h(2), h(12), h(42), Uint512::from(6u64)).unwrap();
+            let (gap, count) = p.snapshot();
+            p.add(h(3), h(13), h(anchor), Uint512::from(4u64)).unwrap();
+            let estimate = p.finish(gap, count);
+            assert_eq!(estimate.projected_jobs, 1);
+            assert_eq!(estimate.retained_gap.depth, 1);
+            assert_eq!(estimate.retained_gap.work_le_hex, Hash64::from_bytes(Uint512::from(4u64).to_le_bytes()));
+            assert_eq!(estimate.wait_for_work(), enough);
+            assert_eq!(estimate.projected_shortfall(), (if enough { 0 } else { 1 }, Hash64::default()));
+        }
+        let mut restored = projection();
+        restored.add(h(2), h(12), h(42), Uint512::from(6u64)).unwrap();
+        let (gap, count) = restored.snapshot();
+        let estimate = restored.finish(gap, count);
+        assert_eq!(estimate.projected_jobs, 0);
+        assert!(!estimate.wait_for_work());
     }
 
     #[test]

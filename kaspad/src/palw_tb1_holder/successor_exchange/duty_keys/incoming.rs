@@ -2,7 +2,7 @@
 //! signing scope, lease or epoch-start packet is created by this read.
 use super::super::channel_recovery::Query;
 use super::*;
-use kaspa_consensus_core::palw_tb1::common_role::handover::authorization::Statement;
+use kaspa_consensus_core::palw_tb1::common_role::handover::{ScheduleOpening, authorization::Statement};
 
 fn queries(assignment: Hash64, blocks: [Hash64; 4], channels: [[Hash64; 3]; 4]) -> [Query; 12] {
     std::array::from_fn(|i| Query {
@@ -28,9 +28,19 @@ impl Worker {
         epoch: &CommonVssEpoch,
         slot: [Hash64; 3],
     ) -> io::Result<Option<[Query; 12]>> {
+        Ok(self.certified_successor(state, epoch, slot, false)?.map(|(_, _, _, channels)| channels))
+    }
+
+    pub(super) fn certified_successor(
+        &self,
+        state: &PalwChainStateV2,
+        epoch: &CommonVssEpoch,
+        slot: [Hash64; 3],
+        draining: bool,
+    ) -> io::Result<Option<(usize, Statement, ScheduleOpening, [Query; 12])>> {
         let point = state.last_point().ok_or(io::ErrorKind::WouldBlock)?;
         let daa = point.daa_score;
-        if !self.prepares_channels() || !(self.terms.not_before_daa..self.terms.expires_daa).contains(&daa) || !self.staged_scope(daa)
+        if !self.prepares_channels() || self.time(daa, !draining).is_err() || !self.staged_scope(daa)
         {
             return Ok(None);
         }
@@ -78,14 +88,14 @@ impl Worker {
         self.check_duty(state, assignment, seat, daa)?;
         // Reopen the exact schedule, four duty bindings and predecessor quorum
         // without pretending the successor is the current CommonVssEpoch.
-        let (statement, _) = Statement::certified_opening(&self.params, state, authority)?;
+        let (statement, opening) = Statement::certified_opening(&self.params, state, authority)?;
         if statement.parent_assignment != epoch.assignment
             || statement.role_round != round
             || Some(statement.generation) != epoch.epoch_number.checked_add(1)
         {
             return Err(invalid("incoming channel roster changed generation"));
         }
-        Ok(Some(queries(assignment, blocks, std::array::from_fn(|i| bindings[i].channels))))
+        Ok(Some((seat, statement, opening, queries(assignment, blocks, std::array::from_fn(|i| bindings[i].channels)))))
     }
 }
 

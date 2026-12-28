@@ -123,13 +123,19 @@ impl Exchange {
             plan.clock.check(native)
         };
         current()?;
-        let Some(packet) = plan.packet(worker, native, || {
-            if !restored {
-                self.check_first_enrollment(worker, mandate, plan.statement.id(), import)?;
-                current()?;
-            }
-            Ok(())
-        })? else {
+        let Some(packet) = plan.packet(
+            worker,
+            native,
+            || {
+                if !restored {
+                    self.check_first_enrollment(worker, mandate, plan.statement.id(), import)?;
+                    current()?;
+                }
+                Ok(())
+            },
+            &current,
+        )?
+        else {
             return Ok(None);
         };
         let prepared = prepare_holder_carrier(config, payer, point, &entry, packet, cap).map_err(io::Error::other)?;
@@ -161,6 +167,7 @@ impl Exchange {
             &prepared,
             &fees.payer,
             || {
+                policy.verify_held(action)?;
                 policy.check_continuation_send(native.get_virtual_daa_score())?;
                 current()
             },

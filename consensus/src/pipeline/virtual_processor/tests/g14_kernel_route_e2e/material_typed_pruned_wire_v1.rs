@@ -1551,6 +1551,11 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
             }
             let epoch = session.with_consensus_api_v1(|api| api.pruning_import_status().unwrap().0.epoch);
             let carriers = || std::array::from_fn(|i| pair[i].clone());
+            let version = session.with_consensus_api_v1(|api| api.palw_producer_read_generation_v1().unwrap());
+            let error = source.flow.submit_qf1_material_pair_in_view(
+                &session, tip, epoch, Some(version.wrapping_sub(1)), carriers(),
+            ).await.unwrap_err();
+            assert!(error.to_string().contains("PANEL material publication changed"), "{error}");
             for (stale_tip, stale_epoch, reason) in [
                 (tip, epoch + 1, "PANEL material import epoch changed"),
                 (cfg.params.genesis.hash, epoch, "PANEL material selected parent changed"),

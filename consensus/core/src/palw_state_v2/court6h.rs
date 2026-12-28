@@ -41,6 +41,41 @@ fn bad(why: impl std::fmt::Display) -> PalwStateV2Error {
 fn key(prefix: &[u8], claim: Hash64) -> Vec<u8> {
     [prefix, claim.as_byte_slice()].concat()
 }
+
+/// Reversible Original and Court journal rows still own their captures even
+/// on a sibling where the current selected ledger has no such Original.
+pub fn retained_claim_from_delta(table: u8, raw: &[u8]) -> io::Result<Option<Hash64>> {
+    if table != TABLE {
+        return Ok(None);
+    }
+    for prefix in [CONTRACT, FINAL, TERMINAL, RELEASE, PUBLIC_WINDOW, NOTICE, b"R"] {
+        if let Some(id) = raw.strip_prefix(prefix) {
+            return Ok(Some(Hash64::from_bytes(id.try_into().map_err(|_| invalid())?)));
+        }
+    }
+    Ok(None)
+}
+
+impl PalwChainStateV2 {
+    pub fn retained_original_checked(&self, claim: Hash64) -> io::Result<Option<(Hash64, u64)>> {
+        let Some(route) = self.kernel_route.as_ref() else { return Ok(None) };
+        read(route, b"R", claim)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn reversible_material_keys_include_original_and_release_but_exclude_clock() {
+    let id = Hash64::from_bytes([13; 64]);
+    for prefix in [CONTRACT, FINAL, TERMINAL, RELEASE, PUBLIC_WINDOW, NOTICE, b"R"] {
+        let encoded = key(prefix, id);
+        assert_eq!(retained_claim_from_delta(TABLE, &encoded).unwrap(), Some(id));
+        assert!(retained_claim_from_delta(TABLE, &encoded[..encoded.len() - 1]).is_err());
+        assert_eq!(retained_claim_from_delta(TABLE - 1, &encoded).unwrap(), None);
+    }
+    assert_eq!(retained_claim_from_delta(TABLE, CLOCK).unwrap(), None);
+}
+
 fn read<T: BorshDeserialize>(route: &PalwKernelRouteStateV1, prefix: &[u8], claim: Hash64) -> io::Result<Option<T>> {
     route.aux.get(&(TABLE, key(prefix, claim))).map(|raw| borsh::from_slice(raw)).transpose()
 }
@@ -1057,8 +1092,19 @@ pub(super) fn validate_completed_state(state: &PalwChainStateV2) -> io::Result<(
 /// silently discard the clock/index half of a transition.
 pub(super) fn check_delta(state: &PalwChainStateV2, delta: &PalwStateDeltaV2, revert: bool) -> Result<(), PalwStateV2Error> {
     let mut changed = false;
+    let mut public_final = None;
+    let mut native_final = None;
     for entry in &delta.entries {
         let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: k, old, new } = entry else { continue };
+        if let Some(raw) = k.strip_prefix(super::qf1_terminal_court::POST_FINAL_SUBJECT.as_slice()) {
+            let claim = Hash64::from_bytes(raw.try_into().map_err(bad)?);
+            if state.fast_final_contract_exists(claim).map_err(bad)? {
+                let subject: Hash64 = borsh::from_slice(new.as_ref().ok_or_else(|| bad("removed Final subject"))?).map_err(bad)?;
+                if public_final.replace((claim, subject)).is_some() {
+                    return Err(bad("duplicate minimal Final subject"));
+                }
+            }
+        }
         if !k.starts_with(b"fast600/") {
             continue;
         }
@@ -1101,6 +1147,13 @@ pub(super) fn check_delta(state: &PalwChainStateV2, delta: &PalwStateDeltaV2, re
             if old.is_some() || new.is_none() {
                 return Err(bad("overwritten immutable fast Court row"));
             }
+            if let Some(raw) = k.strip_prefix(FINAL) {
+                let claim = Hash64::from_bytes(raw.try_into().map_err(bad)?);
+                let row: Final = borsh::from_slice(new.as_ref().ok_or_else(|| bad("removed native Final"))?).map_err(bad)?;
+                if row.block != delta.point.block || native_final.replace((claim, row.subject)).is_some() {
+                    return Err(bad("duplicate or misplaced native Final"));
+                }
+            }
         } else if k.starts_with(ACTIVE_SERVICE) || k.starts_with(ACTIVE_STOCK) {
             if old.is_some() == new.is_some() {
                 return Err(bad("due index is neither inserted nor consumed"));
@@ -1108,6 +1161,9 @@ pub(super) fn check_delta(state: &PalwChainStateV2, delta: &PalwStateDeltaV2, re
         } else {
             return Err(bad("unknown fast Court journal row"));
         }
+    }
+    if native_final != public_final {
+        return Err(bad("native Final and selected public subject must replay together"));
     }
     if changed || state.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, CLOCK.to_vec()))) {
         validate_completed_state(state).map_err(bad)?;
@@ -1128,9 +1184,19 @@ fn validate_claim_snapshot(route: &PalwKernelRouteStateV1, claim: Hash64) -> io:
     }
     let now = absolute_clock(&c, clock.elapsed_ms)?;
     let finality = read::<Final>(route, FINAL, claim)?;
-    if finality.is_some() {
+    let selected = read::<Hash64>(route, super::qf1_terminal_court::POST_FINAL_SUBJECT, claim)?;
+    if selected != finality.map(|f| f.subject) {
+        return Err(invalid());
+    }
+    if let Some(f) = finality {
         let approval = super::minimal_review::approval_from_route(route, claim)?.ok_or_else(invalid)?;
-        if approval.profile != c.terms.profile || approval.claim != claim || approval.original_block != c.original_block {
+        let public = read::<super::qf1_terminal_court::PublicFinalReceipt>(
+            route, super::qf1_terminal_court::PUBLIC_FINAL, f.subject,
+        )?.ok_or_else(invalid)?;
+        if approval.profile != c.terms.profile || approval.claim != claim || approval.original_block != c.original_block
+            || public.claim != claim || public.approval != approval.accepted.block
+            || public.duty != approval.allocations[0].as_bytes() || public.final_daa < approval.accepted.daa_score
+        {
             return Err(invalid());
         }
     }
@@ -1465,6 +1531,33 @@ mod tests {
         policy_view.unresolved = false;
         assert!(!policy_view.hard_open());
     }
+    #[test]
+    fn minimal_final_cannot_replay_or_restore_with_a_missing_or_other_public_subject() {
+        let (state, c) = fixture(10);
+        let point = *state.last_point().unwrap();
+        let subject = Hash64::from_u64_word(15);
+        let finality = Final { block: point.block, subject, accepted_ms: c.terms.cycle_start_ms + 10 };
+        let add = |key, raw| PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old: None, new: Some(raw) };
+        let marker = key(super::super::qf1_terminal_court::POST_FINAL_SUBJECT, c.claim);
+        let mut delta = PalwStateDeltaV2 { point, entries: vec![add(key(FINAL, c.claim), borsh::to_vec(&finality).unwrap())] };
+        for reverse in [false, true] {
+            assert!(check_delta(&state, &delta, reverse).is_err());
+        }
+        delta.entries.push(add(marker.clone(), borsh::to_vec(&subject).unwrap()));
+        for reverse in [false, true] {
+            check_delta(&state, &delta, reverse).unwrap();
+            delta.entries[1] = add(marker.clone(), borsh::to_vec(&c.claim).unwrap());
+            assert!(check_delta(&state, &delta, reverse).is_err());
+            delta.entries[1] = add(marker.clone(), borsh::to_vec(&subject).unwrap());
+        }
+        delta.entries.remove(0);
+        assert!(check_delta(&state, &delta, false).is_err());
+        let mut route = state.kernel_route.unwrap();
+        validate_claim_snapshot(&route, c.claim).unwrap();
+        route.aux.insert((TABLE, marker), borsh::to_vec(&subject).unwrap());
+        assert!(validate_claim_snapshot(&route, c.claim).is_err());
+    }
+
     #[test]
     fn ordinary_undo_redo_preserves_obligation_pins_and_rejects_clock_scope_change() {
         use super::super::{PalwStateParamsV2, apply_delta_v2, revert_delta_v2};

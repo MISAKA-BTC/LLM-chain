@@ -23,6 +23,7 @@ pub struct TransactionValidator {
     /// live build's reading, and every shipped preset's.
     palw_lifecycle_kind_fences: kaspa_consensus_core::palw_lifecycle_objects_v2::PalwLifecycleKindFencesV1,
     native_pq_from_daa: Option<u64>,
+    fresh_falcon: bool,
     max_tx_inputs: usize,
     max_tx_outputs: usize,
     max_signature_script_len: usize,
@@ -226,6 +227,7 @@ impl TransactionValidator {
             mass_calculator,
             pq_enforcement,
             native_pq_from_daa: None,
+            fresh_falcon: false,
             pq_activation_daa_score,
             palw_panel_da_admissible,
             palw_prompt_ids_form,
@@ -280,6 +282,23 @@ impl TransactionValidator {
     pub fn with_native_pq_activation(mut self, daa: Option<u64>) -> Self {
         self.native_pq_from_daa = daa;
         self
+    }
+
+    pub(crate) fn with_fresh_falcon(mut self, fresh: bool) -> Self {
+        self.fresh_falcon = fresh;
+        self
+    }
+
+    fn check_owner_recovery_profile(&self, tx: &kaspa_consensus_core::tx::Transaction, daa: u64) -> errors::TxResult<()> {
+        use kaspa_consensus_core::{palw_lifecycle_objects_v2::PalwLifecycleTxError, pq_accounts, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
+        if self.fresh_falcon && self.native_pq_from_daa.is_some_and(|cut| daa >= cut)
+            && tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && pq_accounts::legacy_direct_recovery(&tx.payload)
+        {
+            return Err(errors::TxRuleError::InvalidPalwLifecyclePayload(PalwLifecycleTxError::ObjectMayNotRide(
+                "fresh Falcon requires independent two-stage owner recovery",
+            )));
+        }
+        Ok(())
     }
 
     pub fn with_current_protocol(mut self, cut: Option<kaspa_consensus_core::config::params::ForkActivation>) -> Self {
@@ -477,6 +496,7 @@ impl TransactionValidator {
             // explicitly exercises PQ-only via the script engine directly.
             pq_enforcement: PqEnforcementMode::Disabled,
             native_pq_from_daa: None,
+            fresh_falcon: false,
             pq_activation_daa_score: 0,
             // Every shipped preset's door: no mode-2 shape, flat prompt digests.
             palw_panel_da_admissible: false,

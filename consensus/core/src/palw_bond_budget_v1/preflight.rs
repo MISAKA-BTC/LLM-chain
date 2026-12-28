@@ -239,7 +239,7 @@ impl Report {
 type Verifier = BTreeMap<PalwBondKeyV2, BTreeMap<Hash64, u64>>;
 
 struct Projection<'a> {
-    exec: Option<(&'a PalwChainStateV2, first_lead::Testnet12Fence, u64, Option<u64>)>,
+    exec: Option<(&'a PalwChainStateV2, first_exec::Schedule, u64, Option<u64>)>,
     migration: &'a dyn Fn(&PalwBondBudgetStateV1, u64) -> Result<Option<BTreeMap<Hash64, u64>>, &'static str>,
     rule: &'a dyn Fn(&PalwBondBudgetStateV1, u64, Option<&BTreeMap<Hash64, u64>>) -> Result<Option<first_lead::Rule>, &'static str>,
     mirror: &'a PalwBondBudgetMirrorV1,
@@ -248,6 +248,9 @@ struct Projection<'a> {
     verifier: Verifier,
     capital: &'a dyn Fn(&PalwBondKeyV2) -> (u64, bool),
     authorized: &'a dyn Fn(Hash64, u64) -> bool,
+    // New work must be compatible at the projected point. Keep the
+    // established allocation rule independent of this intake check.
+    input_ready: &'a dyn Fn(Hash64, u64) -> bool,
     request: &'a Request,
 }
 
@@ -258,9 +261,12 @@ impl Projection<'_> {
         let normal_reward = first_lead::ordinary(b, e.index, e.accrued_sompi, false);
         let rule = (self.rule)(b, daa, None)?;
         let plan = |model| rule.as_ref().and_then(|r| r.plans.iter().find(|p| p.model == model));
+        let ready = self.exec.filter(|(_, schedule, _, _)| schedule.active_at(daa))
+            .and_then(|(state, _, _, _)| first_exec::current_ready(state, daa).ok());
         let dedicated = |t: &Target| {
             if !t.user_escrow && t.block_units == 0 && self.exec.is_some() {
-                return first_exec::matches(b, t.model, t.reward_sompi);
+                return ready == Some(true) && first_exec::current_pool(b, self.mirror, daa)
+                    && first_exec::matches(b, t.model, t.reward_sompi);
             }
             !t.user_escrow
                 && t.block_units == PALW_BUDGET_BLOCK_UNIT_V1
@@ -272,7 +278,7 @@ impl Projection<'_> {
             let weight = row.map_or(PalwAllocationWeightV1::ZERO, |r| r.weight);
             let target = self.request.continuity.iter().find(|t| t.model == model);
             let user_escrow = target.is_some_and(|t| t.user_escrow);
-            let mining_authorized = (self.authorized)(model, daa);
+            let mining_authorized = (self.authorized)(model, daa) && (self.input_ready)(model, daa);
             let reward = (!bootstrap).then(|| {
                 room(
                     normal_reward,
@@ -356,7 +362,7 @@ impl Projection<'_> {
                 _ => None,
             };
             models.push(Model {
-                first_exec: self.exec.and_then(|_| first_exec::view(b, model, false)),
+                first_exec: self.exec.and_then(|_| first_exec::intake_view(b, model, false, mining_authorized, ready)),
                 first_lead,
                 model,
                 mining_authorized,
@@ -601,8 +607,8 @@ fn inspect_at(
     if budget.models.len() > MAX_ROWS || budget.assignments.len() > MAX_ROWS || budget.claims.len() > MAX_ROWS {
         return Err("projection input exceeds local capacity");
     }
-    if let Some(fence) = params.first_lead_testnet12.filter(|f| f.exec_v4())
-        && (params.first_lead_policy.is_none() || !fence.exec_checkpoint_matches(tip.daa_score, Some(budget)))
+    if let Some(fence) = params.first_exec_schedule()
+        && (params.first_lead_policy.is_none() || !fence.exec_state_matches(tip.daa_score, state))
     {
         return Err("missing or stale selected first EXEC allocation");
     }
@@ -614,8 +620,8 @@ fn inspect_at(
         |bond: &PalwBondKeyV2| state.bond(bond).map_or((0, false), |b| (b.collateral, matches!(b.status, PalwBondStatusV2::Active)));
     let authorized = |model, daa| state.model_mining_authorized_at_cut(model, daa, network.palw_current_protocol_cut());
     let projection = Projection {
-        exec: params.first_lead_testnet12.filter(|f| f.exec_v4()).zip(params.first_lead_policy)
-            .map(|(f, card)| (state, f, card.lead_reward, network.palw_current_protocol_cut())),
+        exec: params.first_exec_schedule().zip(params.first_lead_policy)
+            .map(|(f, card)| (state, f, f.quote(card), network.palw_current_protocol_cut())),
         migration: &|book, index| if let Some(fence) = params.first_lead_testnet12 {
             first_lead::t12::migration(state, book, mirror, index, fence).map(Some)
         } else {
@@ -632,6 +638,19 @@ fn inspect_at(
         },
         capital: &capital,
         authorized: &authorized,
+        input_ready: &|model, daa| {
+            if network.palw_fast_final600_at(daa).is_some_and(|p| p.meter.is_some()) {
+                return state.paid_model_input_at(network, model, daa).is_ok_and(|input| input.is_some());
+            }
+            // Earlier common-admission contracts can also name a registered
+            // TIR decision. Other allocation profiles retain their own rules.
+            if network.palw_current_protocol_active_at(daa)
+                && let Some((block, vote)) = state.effective_admission_receipt_at_cut(model, daa, network.palw_current_protocol_cut())
+            {
+                return state.paid_decision_matches(network, model, daa, block, &vote);
+            }
+            true
+        },
         request: req,
     };
     if let Some((block, daa, carve)) = child {
@@ -663,7 +682,7 @@ impl Projection<'_> {
             next.bonds.insert(self.request.bond, *row);
         }
         next.assignments.clone_from(&budget.assignments);
-        next.accrue(carve, &mut vec![]);
+        let carve = next.accrue_realized(carve, &mut vec![]);
         if let Some((state, fence, price, cut)) = self.exec {
             // Only the concrete selected edge may earn another carve. Never
             // manufacture future income in the hypothetical capital rolls.
@@ -762,9 +781,30 @@ mod tests {
             verifier: BTreeMap::new(),
             capital: &|_| (7000, true),
             authorized: &|_, _| true,
+            input_ready: &|_, _| true,
             request: req,
         }
     }
+    #[test]
+    fn first_exec_only_uses_the_realized_increment_on_a_saturated_plateau() {
+        let m = mirror();
+        let mut b = setup(&m);
+        let mut j = vec![];
+        let before = b.header.allocation.unwrap().accrued_sompi;
+        assert_eq!(b.accrue_realized(u64::MAX - before - 2, &mut j), u64::MAX - before - 2);
+        let original = b.header.clone();
+        j.clear();
+        assert_eq!(b.accrue_realized(5, &mut j), 2);
+        assert_eq!(b.accrue_realized(5, &mut j), 0);
+        assert_eq!(b.header.allocation.unwrap().accrued_sompi, u64::MAX);
+        assert_eq!(j.len(), 1);
+        assert!(matches!(&j[0], PalwBudgetWriteV1::Header { old: Some(old), new: Some(new) }
+            if old == &original && new == &b.header));
+        let mut empty = PalwBondBudgetStateV1::new(0, &m.policy);
+        assert_eq!(empty.accrue_realized(5, &mut j), 0);
+        assert_eq!(j.len(), 1);
+    }
+
     #[test]
     fn exact_room_and_required_accrual() {
         let w = PalwAllocationWeightV1::from_u64;
@@ -777,6 +817,32 @@ mod tests {
         assert_eq!(room(u64::MAX, w(0), w(4), 0, 2).required_accrual, None);
         assert_eq!(room(u64::MAX, w(1), w(4), u64::MAX, 1).required_accrual, None);
     }
+    #[test]
+    fn incompatible_new_input_holds_only_its_model_without_reallocating_capital() {
+        let m = mirror();
+        let req = owner();
+        let mut projection = project(&m, &req);
+        let budget = setup(&m);
+        let baseline = projection.simulate(&budget, 719, req.vector(true).unwrap()).unwrap();
+        assert!(!baseline.hold);
+        projection.input_ready = &|model, daa| model != h(2) || daa < 1440;
+        let held = projection.simulate(&budget, 719, req.vector(true).unwrap()).unwrap();
+        assert!(held.hold);
+        for (before, after) in baseline.observations.iter().zip(&held.observations) {
+            assert_eq!(before.sum_weight, after.sum_weight);
+            assert_eq!(before.epoch_room, after.epoch_room);
+            for (old, row) in before.models.iter().zip(&after.models) {
+                if row.model == h(2) && after.daa >= 1440 {
+                    assert!(!row.mining_authorized && row.holds_continuity);
+                    assert_eq!(row.capital_sompi, old.capital_sompi);
+                    assert_eq!(row.weight, old.weight);
+                } else {
+                    assert_eq!(old, row);
+                }
+            }
+        }
+    }
+
     #[test]
     fn one_bond_seven_models_replan_without_future_income() {
         let m = mirror();
@@ -901,7 +967,7 @@ mod tests {
         first_exec::prefunded_listing_for_test(&mut b, req.primary, 5);
         let before = b.clone();
         let mut p = project(&m, &req);
-        p.exec = Some((&state, f, 5, Some(0)));
+        p.exec = Some((&state, f.into(), 5, Some(0)));
         let next = m.next_allocation_boundary(now).unwrap();
         let report = p.report(&b, h(8), next - 1, next).unwrap();
         let status = |s: &Snapshot| {

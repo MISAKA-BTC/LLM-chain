@@ -48,7 +48,7 @@ mod native {
         length
             .and_then(|n| usize::try_from(n).ok())
             .filter(|n| *n != 0 && (*n == size || (compressed && *n < size)))
-            .ok_or_else(|| unavailable("GC2 HTTPS extent differs from adopted page"))
+            .ok_or_else(|| invalid("GC2 HTTPS extent differs from adopted page"))
     }
 
     #[cfg(test)]
@@ -64,21 +64,23 @@ mod native {
     }
 
     async fn download(client: &Client, request: &Request) -> io::Result<Vec<u8>> {
-        let fail = || unavailable("GC2 HTTPS mirror transfer failed");
+        let fail = || Wait::Source.error("GC2 HTTPS mirror transfer failed");
         let mut response = client.get(&request.url).header(header::ACCEPT_ENCODING, "identity").send().await.map_err(|_| fail())?;
-        if response.status() != reqwest::StatusCode::OK
-            || response.headers().contains_key(header::CONTENT_ENCODING)
+        if response.status() != reqwest::StatusCode::OK {
+            return Err(fail());
+        }
+        if response.headers().contains_key(header::CONTENT_ENCODING)
             || response.headers().contains_key(header::TRANSFER_ENCODING)
             || response.headers().contains_key(header::CONTENT_RANGE)
         {
-            return Err(fail());
+            return Err(invalid("unsupported GC2 HTTPS response framing"));
         }
         let n = extent(response.content_length(), request.size, request.compressed)?;
         let mut raw = Vec::new();
         raw.try_reserve_exact(n).map_err(|e| Wait::Memory.error(e))?;
         while let Some(chunk) = response.chunk().await.map_err(|_| fail())? {
             if chunk.len() > n - raw.len() {
-                return Err(fail());
+                return Err(invalid("GC2 HTTPS page exceeds declared extent"));
             }
             raw.extend_from_slice(&chunk);
         }
@@ -201,9 +203,11 @@ fn receive(
                 *first = i;
                 return Ok(raw);
             }
-            Err(e) if Wait::classify(&e) == Some(Wait::Memory) => return Err(e),
+            Err(e) if Wait::classify(&e) == Some(Wait::Source) => offline = true,
             Err(e) if e.kind() == io::ErrorKind::InvalidData => {}
-            Err(_) => offline = true,
+            // Do not turn a lost owner, a local worker error, an interrupted
+            // read or an admission refusal into a network retry.
+            Err(e) => return Err(e),
         }
     }
     if offline {
@@ -240,13 +244,31 @@ mod tests {
         let mut first = 0;
         let verify = |_: Vec<u8>| Err(invalid("wrong digest"));
         let mut attempt = |online: bool| receive(&roots, &mut first, &digest, &mut |_| Ok(()), |url| {
-            if online || url.starts_with(&roots[0]) { Ok(vec![7]) } else { Err(unavailable("offline")) }
+            if online || url.starts_with(&roots[0]) { Ok(vec![7]) } else { Err(Wait::Source.error("offline")) }
         }, verify).unwrap_err();
         assert_eq!(Wait::classify(&attempt(false)), Some(Wait::Source));
         for _ in 0..2 {
             let bad = attempt(true);
             assert_eq!(bad.kind(), io::ErrorKind::InvalidData);
             assert_eq!(Wait::classify(&bad), None);
+        }
+    }
+    #[test]
+    fn https_local_holds_and_interrupts_do_not_rotate_mirrors() {
+        let roots = ["https://a.example/".to_string(), "https://b.example/".to_string()];
+        for (error, wait) in [
+            (Wait::Memory.error("lease"), Some(Wait::Memory)),
+            (Wait::Storage.error("disk"), Some(Wait::Storage)),
+            (io::ErrorKind::Interrupted.into(), None),
+            (unavailable("worker"), None),
+        ] {
+            let expected = error.kind();
+            let mut first = 0;
+            let mut issue = Some(error);
+            let failed = receive(&roots, &mut first, &"ab".repeat(32), &mut |_| Ok(()),
+                |_| Err(issue.take().expect("local failure cannot be healed by another mirror")), Ok).unwrap_err();
+            assert_eq!(failed.kind(), expected);
+            assert_eq!(Wait::classify(&failed), wait);
         }
     }
     #[test]

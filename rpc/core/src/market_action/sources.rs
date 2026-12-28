@@ -140,6 +140,11 @@ impl CheckedOrder {
     fn earlier(&self, ids: &Locations, original: Hash64, cancellation: Hash64) -> io::Result<bool> {
         let position = |id| {
             let &(block, index) = ids.get(&id).ok_or_else(malformed)?;
+            // The ordered commitment includes the parent's coinbase.
+            // It is never an opening or cancelling order.
+            if index == 0 || id == Hash64::default() {
+                return Err(malformed());
+            }
             Ok::<_, io::Error>((*self.ranks.get(&block).ok_or_else(malformed)?, index))
         };
         Ok(position(original)? < position(cancellation)?)
@@ -262,13 +267,21 @@ mod listing_tests {
     fn listing_pair_uses_verified_body_rank_then_transaction_index() {
         let h = Hash64::from_u64_word;
         let plan = CheckedOrder { accepting: h(10), parent: h(9), ranks: BTreeMap::from([(h(9), 0), (h(1), 1)]) };
-        let ids = Locations::from([(h(5), (h(9), 8)), (h(6), (h(1), 2)), (h(7), (h(1), 1)), (h(8), (h(4), 3))]);
+        let ids = Locations::from([
+            (h(5), (h(9), 8)),
+            (h(6), (h(1), 2)),
+            (h(7), (h(1), 1)),
+            (h(8), (h(4), 3)),
+            (h(12), (h(9), 0)),
+            (Hash64::default(), (h(9), 1)),
+        ]);
         assert!(plan.earlier(&ids, h(5), h(7)).unwrap());
         assert!(plan.earlier(&ids, h(7), h(6)).unwrap());
         assert!(!plan.earlier(&ids, h(6), h(5)).unwrap());
         assert!(!plan.earlier(&ids, h(5), h(5)).unwrap());
-        for unknown in [h(8), h(11)] {
+        for unknown in [h(8), h(11), h(12), Hash64::default()] {
             assert!(plan.earlier(&ids, h(5), unknown).is_err());
+            assert!(plan.earlier(&ids, unknown, h(5)).is_err());
         }
     }
 }

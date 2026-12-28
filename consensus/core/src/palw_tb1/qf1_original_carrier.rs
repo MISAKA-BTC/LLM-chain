@@ -103,6 +103,9 @@ impl<'a> Qf1OriginalCarrier<'a> {
 /// The signed subject and original deadline used by the native Court.
 #[derive(Clone)]
 pub struct Qf1OriginalAdmission {
+    // Taken from the exact owner-signed registration. A quote, a later model
+    // decision and the availability of a replay seat cannot change this role.
+    profile: ExecRegistrationProfile,
     pub(crate) fast_final: Option<crate::palw_fast_final600::CycleTermsV1>,
     pub(crate) fast_court: Option<crate::palw_tb1::winner_capacity::fast_court::FastCourtPolicyV1>,
     pub(crate) fast_court_consents: Option<[super::fast_court_consent::VerifiedDutyConsentV1;2]>,
@@ -117,6 +120,8 @@ pub struct Qf1OriginalAdmission {
     pub(crate) local_evidence: Option<(crate::palw_tb1::winner_capacity::LocalEvidencePolicy, Hash64)>,
     pub(crate) service_policy: Option<super::winner_clock::Policy>,
     pub(crate) clocks: Option<super::winner_clock::Deadlines>,
+    // Keep the draw contract even when this registration cannot receive Final.
+    pub(crate) evaluation_g14: bool,
     pub(crate) public_final: bool,
     pub(crate) class: Hash64,
     pub(crate) original: Hash64,
@@ -187,8 +192,42 @@ impl Qf1OriginalAdmission {
         {
             return None;
         }
-        self.public_final = self.panel_intake.is_some() && public_final;
+        let current_panel = public_final && self.panel_intake.is_some();
+        self.evaluation_g14 = current_panel && matches!(self.profile, ExecRegistrationProfile::Qf1Local { .. });
+        self.public_final = current_panel && self.profile.paid_input().is_ok();
+        self.check_reward_terms().ok()?;
         Some(self)
+    }
+
+    /// Only a replay receipt may be created for a local evaluation, even when
+    /// the close carried a quote. Recheck before the fold writes any liability.
+    pub(crate) fn check_reward_terms(&self) -> Result<(), &'static str> {
+        let winner = self.panel_intake.and_then(|intake| intake.winner_reservation);
+        if matches!(self.profile, ExecRegistrationProfile::Qf1Local { .. }) {
+            if self.public_final || winner.is_some() || self.gc2.is_some() || self.fast_final.is_some()
+                || self.supplier.is_some() || self.fast_court.is_some() || self.fast_court_consents.is_some()
+                || self.service_policy.is_some() || self.clocks.is_some() || self.local_evidence.is_some()
+                || self.signed_local_registration.is_some() || self.split_filing_policy.is_some()
+                || self.deferred_award.is_some() || self.post_final.is_some() || self.supplier.is_some() || self.supplier_funding.is_some()
+            {
+                return Err("local QF1 evaluation cannot enter a paid Original contract");
+            }
+            return Ok(());
+        }
+        if self.evaluation_g14 {
+            return Err("paid QF1 registration cannot use the evaluation duty");
+        }
+        let (accepted, descriptor) = self.profile.paid_input()?;
+        if let Some((reference, pinned_descriptor, pinned_accepted)) = winner {
+            if !matches!(self.profile, ExecRegistrationProfile::RegisteredPaidHex64 { .. })
+                || (pinned_accepted, pinned_descriptor) != (accepted, descriptor)
+                || reference.claim != self.original
+                || !self.panel_intake.is_some_and(|i| (i.close, i.slot) == (reference.close, reference.slot))
+            {
+                return Err("winner reservation differs from the Original registration");
+            }
+        }
+        Ok(())
     }
 
     pub fn prepare(
@@ -207,7 +246,8 @@ impl Qf1OriginalAdmission {
             return Err("winner-only Original requires the certified EXEC registration");
         }
         Ok(Self {
-            fast_final: None, fast_court: None, fast_court_consents: None, gc2: None, source_bodies: None, supplier: None, supplier_funding: None, post_final: None, deferred_award: None, split_filing_policy: None, signed_local_registration: None, local_evidence: None, service_policy: None, clocks: None, public_final: false,
+            fast_final: None, fast_court: None, fast_court_consents: None, gc2: None, source_bodies: None, supplier: None, supplier_funding: None, post_final: None, deferred_award: None, split_filing_policy: None, signed_local_registration: None, local_evidence: None, service_policy: None, clocks: None, evaluation_g14: false, public_final: false,
+            profile: registration.profile,
             class: registration.class_id,
             original: source.reference.claim,
             block: block.hash(),
@@ -360,7 +400,8 @@ impl Qf1OriginalAdmission {
             Hash64::from_bytes(registration.key),reference.claim,producer,supplier.map(|(terms,_)|terms))?;
         let source_bodies = clocks.map(|clock| owned::pack_sources(block, close, clock.source_body_bytes)).transpose()?;
         Ok(Self {
-            fast_final: registration.fast_final, fast_court: None, fast_court_consents, gc2: verified_gc2.cloned(), source_bodies, supplier: supplier.map(|(terms, _)| terms), supplier_funding: supplier.and_then(|(_, funding)| funding), post_final: registration.post_final, deferred_award: registration.deferred_award, split_filing_policy: registration.split_filing_policy, signed_local_registration: registration.local_evidence_policy.and(registration.court_policy).map(|p| (p, Hash64::from_bytes(registration.key))), local_evidence: registration.local_evidence_policy.map(|policy| (policy, registration.model_root)), service_policy: storage_policy, clocks, public_final: false,
+            fast_final: registration.fast_final, fast_court: None, fast_court_consents, gc2: verified_gc2.cloned(), source_bodies, supplier: supplier.map(|(terms, _)| terms), supplier_funding: supplier.and_then(|(_, funding)| funding), post_final: registration.post_final, deferred_award: registration.deferred_award, split_filing_policy: registration.split_filing_policy, signed_local_registration: registration.local_evidence_policy.and(registration.court_policy).map(|p| (p, Hash64::from_bytes(registration.key))), local_evidence: registration.local_evidence_policy.map(|policy| (policy, registration.model_root)), service_policy: storage_policy, clocks, evaluation_g14: false, public_final: false,
+            profile: registration.profile,
             class: registration.class_id,
             original: source.reference.claim,
             block: block.hash(),
@@ -451,6 +492,7 @@ pub fn check_certified_original_target(
     block: &Block,
 ) -> Result<(), &'static str> {
     let (original, registration, _) = authenticate_admitted_original(chain, parent, source, close, block)?;
+    registration.profile.paid_input()?;
     check_original_target(&original, &registration)
 }
 
@@ -866,27 +908,65 @@ mod tests {
         assert!(!winner_consent_shape(&wrapper(b"FCMSPAN1", b"G14LOT01"), DutyRoleV1::Panel, true));
     }
 
-    #[test]
-    fn public_original_policy_requires_a_checked_winner_reservation_after_the_cut() {
+    fn original_fixture() -> (Qf1OriginalAdmission, CertifiedQf1Original, Moe2AwardReference) {
         let id = Hash64::from_u64_word;
-        let mut admission = Qf1OriginalAdmission {
+        let admission = Qf1OriginalAdmission {
+            profile: ExecRegistrationProfile::RegisteredPaidHex64 { accepted: id(10), descriptor: id(9), source: id(11) },
             fast_final: None, fast_court: None, fast_court_consents: None, gc2: None, source_bodies: None, supplier: None, supplier_funding: None, post_final: None, deferred_award: None, split_filing_policy: None, signed_local_registration: None, local_evidence: None, service_policy: None, clocks: None,
-            public_final: false, class: id(1), original: id(2), block: id(3),
+            evaluation_g14: false, public_final: false, class: id(1), original: id(2), block: id(3),
             deadline: 50, panel_intake: None, producer: None,
         };
-        assert!(admission.clone().bind_original_policy(true, true).is_none());
-        assert!(!admission.clone().bind_original_policy(false, true).unwrap().public_final);
-        let mut intake = CertifiedQf1Original {
+        let intake = CertifiedQf1Original {
             winner_reservation: None, executor_actor: id(4), close: id(5), slot: 0,
             registration: id(6), funding_ref: id(7),
         };
-        admission.panel_intake = Some(intake.clone());
+        let reference = Moe2AwardReference { claim: id(2), attempt: [1; 32], close: id(5), slot: 0, reservation: id(8) };
+        (admission, intake, reference)
+    }
+
+    #[test]
+    fn public_original_policy_requires_a_checked_winner_reservation_after_the_cut() {
+        let id = Hash64::from_u64_word;
+        let (mut admission, mut intake, reference) = original_fixture();
+        assert!(admission.clone().bind_original_policy(true, true).is_none());
+        assert!(!admission.clone().bind_original_policy(false, true).unwrap().public_final);
+        admission.panel_intake = Some(intake);
         assert!(admission.clone().bind_original_policy(true, true).is_none());
         assert!(admission.clone().bind_original_policy(false, true).unwrap().public_final);
-        let reference = Moe2AwardReference { claim: id(2), attempt: [1; 32], close: id(5), slot: 0, reservation: id(8) };
         intake.winner_reservation = Some((reference, id(9), id(10)));
         admission.panel_intake = Some(intake);
-        assert!(admission.bind_original_policy(true, true).unwrap().public_final);
+        assert!(admission.clone().bind_original_policy(true, true).unwrap().public_final);
+        admission.profile = ExecRegistrationProfile::RegisteredPaidHex64 { accepted: id(12), descriptor: id(9), source: id(11) };
+        assert!(admission.clone().bind_original_policy(true, true).is_none());
+        admission.profile = ExecRegistrationProfile::PrivatePaidQf1 { accepted: id(10), descriptor: id(9), source: id(11) };
+        assert!(admission.clone().bind_original_policy(true, true).is_none());
+        intake.winner_reservation = None;
+        admission.panel_intake = Some(intake);
+        assert!(admission.bind_original_policy(false, true).unwrap().public_final);
+    }
+
+    #[test]
+    fn local_replay_does_not_acquire_public_winner_terms() {
+        let id = Hash64::from_u64_word;
+        let (mut admission, mut intake, reference) = original_fixture();
+        admission.panel_intake = Some(intake);
+        admission.profile = ExecRegistrationProfile::Qf1Local { descriptor: id(9), source: id(11) };
+        let mut replay = admission.clone().bind_original_policy(false, true).unwrap();
+        assert!(!replay.public_final);
+        assert!(replay.evaluation_g14);
+        assert!(!admission.clone().bind_original_policy(false, false).unwrap().evaluation_g14);
+        assert!(replay.panel_intake.is_some());
+        replay.public_final = true;
+        assert!(replay.check_reward_terms().is_err());
+        intake.winner_reservation = Some((reference, id(9), id(10)));
+        admission.panel_intake = Some(intake);
+        assert!(admission.clone().bind_original_policy(true, true).is_none());
+        intake.winner_reservation = None;
+        admission.panel_intake = Some(intake);
+        admission.profile = ExecRegistrationProfile::Qf1BallotIntent { accepted: id(10), descriptor: id(9), source: id(11) };
+        assert!(admission.clone().bind_original_policy(false, true).is_none());
+        admission.profile = ExecRegistrationProfile::TirByte3;
+        assert!(admission.bind_original_policy(false, false).is_none());
     }
 
     #[test]

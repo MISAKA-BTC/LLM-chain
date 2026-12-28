@@ -471,11 +471,9 @@ pub fn verify_exec_close_with_rules(
         slots.push(Moe2ExecSlot { registration: row.key, slot, close, close_daa: point.daa_score, quote });
         // A close reserves the full authenticated batch. Every quoted slot must
         // independently authorize mining under its signed execution profile.
-        let eligibility = match row.profile {
-            ExecRegistrationProfile::PrivatePaidQf1 { accepted, descriptor, .. }
-            | ExecRegistrationProfile::RegisteredPaidHex64 { accepted, descriptor, .. } => {
+        let eligibility = match row.profile.paid_input() {
+            Ok((accepted, descriptor)) => {
                 use crate::palw_qf1::{private_paid, readout_court::ReadoutRegistration};
-                use crate::palw_tb1::mad2_admission::registration::active_kernel;
                 let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &config.palw_consensus_mode else {
                     return Err(invalid("private paid execution requires the native Court"));
                 };
@@ -516,12 +514,18 @@ pub fn verify_exec_close_with_rules(
                     for (state, daa) in [(preparation_state, preparation.daa_score), (parent, point.daa_score)] {
                         let (decision_block, decision) = state.effective_admission_receipt_at_cut(row.class_id, daa, cut)
                             .ok_or_else(|| invalid("missing effective signed common vote"))?;
+                        // Earlier schedules retain their original checker contract.
+                        let compatible = if config.palw_current_protocol_active_at(daa) {
+                            state.paid_decision_matches(config, row.class_id, daa, decision_block, &decision)
+                        } else {
+                            super::mad2_admission::registration::active_kernel(config, daa) == Some(decision.proposal.kernel_contract)
+                        };
                         if crate::palw_model_pause_v1::blocks_new_effect(state, &bundle.state, row.class_id, daa)
                             || !decision.yes || decision_block != accepted
                             || !state.model_mining_authorized_at_cut(row.class_id, daa, config.palw_current_protocol_cut())
                             || state.moe3_market(row.class_id).is_none()
                             || decision.proposal.model != row.class_id || decision.proposal.descriptor != descriptor || decision.proposal.artifact_root != row.model_root
-                            || active_kernel(config, daa) != Some(decision.proposal.kernel_contract)
+                            || !compatible
                         {
                             return Err(invalid("paid QF1 requires the active registered common YES and its checker"));
                         }
@@ -662,9 +666,7 @@ pub fn verify_exec_close_with_rules(
                 }
                 Ok(())
             }
-            ExecRegistrationProfile::Qf1Local { .. } => Err("local QF1 inference cannot reserve a mining reward"),
-            ExecRegistrationProfile::Qf1BallotIntent { .. } => Err("QF1 mining intent remains on REVIEW_HOLD"),
-            ExecRegistrationProfile::TirByte3 => Err("TIR input has no admitted FOW1 mining profile"),
+            Err(reason) => Err(reason),
         };
         mining_eligibility = mining_eligibility.and(eligibility);
     }
@@ -774,6 +776,28 @@ mod disclosure_tests {
         assert_eq!(exec_disclosure_count(&params, cut + 1, [profile].into_iter()).unwrap(), 1);
         params.palw_t12_initial_recovery_v1 = None;
         assert!(exec_disclosure_count(&params, cut + 1, [profile].into_iter()).is_err());
+    }
+
+    #[test]
+    fn identical_descriptor_and_quote_cannot_promote_local_or_held_input() {
+        use super::super::exec_registration::QF1_MINING_INTENT_HOLD;
+        let accepted = Hash64::from_u64_word(1);
+        let descriptor = Hash64::from_u64_word(2);
+        let source = Hash64::from_u64_word(3);
+        let local = ExecRegistrationProfile::Qf1Local { descriptor, source };
+        let held = ExecRegistrationProfile::Qf1BallotIntent { accepted, descriptor, source };
+        assert_eq!(held.paid_input(), Err(QF1_MINING_INTENT_HOLD));
+        assert!(local.paid_input().is_err());
+        assert!(ExecRegistrationProfile::TirByte3.paid_input().is_err());
+        for paid in [
+            ExecRegistrationProfile::PrivatePaidQf1 { accepted, descriptor, source },
+            ExecRegistrationProfile::RegisteredPaidHex64 { accepted, descriptor, source },
+        ] {
+            assert_eq!(paid.paid_input(), Ok((accepted, descriptor)));
+            for pair in [[paid, held], [held, paid], [local, paid]] {
+                assert!(!pair.into_iter().all(|p| p.paid_input().is_ok()));
+            }
+        }
     }
 
     #[test]

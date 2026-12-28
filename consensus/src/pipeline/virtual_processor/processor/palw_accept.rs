@@ -4251,6 +4251,11 @@ impl VirtualStateProcessor {
             self.native_redemption_params_v33.check_paid_falcon_restore(state)
                 .map_err(|why| Error::new(ErrorKind::InvalidData, why))?;
         }
+        let params = &self.native_redemption_params_v33;
+        if !params.net.is_mainnet() && !params.is_paid_devnet() {
+            kaspa_consensus_core::pq_accounts::check_fresh_falcon_restore(params, point, state)
+                .map_err(|why| Error::new(ErrorKind::InvalidData, why))?;
+        }
         if let Ok(Some(fence)) = &self.t12_pq_fence {
             fence.check_restored_registry(state)
                 .map_err(|why| Error::new(ErrorKind::InvalidData, why))?;

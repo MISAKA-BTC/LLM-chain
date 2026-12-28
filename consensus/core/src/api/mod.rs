@@ -327,7 +327,7 @@ pub trait ConsensusApi: Send + Sync {
         tx_selector_factory: &dyn TemplateTransactionSelectorFactory,
         build_mode: TemplateBuildMode,
     ) -> Result<BlockTemplate, RuleError> {
-        let tx_selector = tx_selector_factory.build_selector(None);
+        let tx_selector = tx_selector_factory.try_build_selector(None)?;
         self.build_block_template(miner_data, tx_selector, build_mode)
     }
 
@@ -340,7 +340,7 @@ pub trait ConsensusApi: Send + Sync {
         build_mode: TemplateBuildMode,
         evm_template_data: crate::evm::EvmTemplateData,
     ) -> Result<BlockTemplate, RuleError> {
-        let tx_selector = tx_selector_factory.build_selector(None);
+        let tx_selector = tx_selector_factory.try_build_selector(None)?;
         self.build_block_template_with_evm(miner_data, tx_selector, build_mode, evm_template_data)
     }
 
@@ -390,6 +390,15 @@ pub trait ConsensusApi: Send + Sync {
     fn palw_round_view_v1(&self, round: u64) -> Option<crate::palw_execution_lane_v1::PalwExecRoundViewV1> {
         let _ = round;
         unimplemented!()
+    }
+
+    /// Current-round producer read. The virtual snapshot used for the
+    /// actual grant must match both coordinates of the published candidate.
+    /// Never substitute an unbound legacy view during publication or IBD.
+    fn palw_round_view_for_candidate_v1(
+        &self, _parent: BlockHash, _daa: u64, _round: u64,
+    ) -> Option<crate::palw_execution_lane_v1::PalwExecRoundViewV1> {
+        None
     }
 
     /// ADR-0125 §7.4: the view of `round` with the span's schedule, its accepted permits and the
@@ -594,6 +603,18 @@ pub trait ConsensusApi: Send + Sync {
         &self, _tip: BlockHash, _daa: u64, _owner: BlockHash, _address: [u8; 20],
     ) -> std::io::Result<Option<crate::pq_accounts::SpendContext>> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "PQ branch registry unavailable"))
+    }
+
+    /// Local pool projection. Legacy implementations have no PQ launch.
+    /// A configured ingress must require a versioned response after activation.
+    fn pq_evm_pool_view(&self, _owners: &[(BlockHash, [u8; 20])])
+        -> std::io::Result<Option<crate::pq_accounts::pool::View>>
+    {
+        Ok(None)
+    }
+
+    fn pq_evm_pool_current(&self, _view: &crate::pq_accounts::pool::View) -> bool {
+        false
     }
 
     fn palw_exec_tx_live_claims(&self, _tip: BlockHash) -> std::io::Result<(u64, BlockHash, Vec<BlockHash>)> {
@@ -842,6 +863,12 @@ pub trait ConsensusApi: Send + Sync {
         self.palw_tb1_assemble_release_batch(tip, purpose, close, packets)
     }
 
+    /// The adopted six-axis TB1 capacity for SCHEDULE on this network.
+    /// Adapters without the signed profile cannot authorize a roster.
+    fn palw_schedule_tb1_capacity(&self) -> Option<&crate::palw_tb1::stage_capacity::Policy> {
+        None
+    }
+
     fn palw_schedule_mass_parameters(&self) -> std::io::Result<crate::palw_native_carriage_v22::NativeCarriageMassParamsV22> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "native SCHEDULE mass parameters unavailable"))
     }
@@ -878,6 +905,15 @@ pub trait ConsensusApi: Send + Sync {
         &self, _tip: BlockHash, _assignment: BlockHash, _seat: usize, _initial_opening: Option<&[u8]>,
     ) -> std::io::Result<Option<(crate::palw_tb1::common_role::handover::authorization::Statement, crate::palw_tb1::common_role::handover::ScheduleOpening)>> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 handover authorization unavailable"))
+    }
+
+    /// Reopen the current holder's original G1 or successor evidence using
+    /// this consensus instance's parameters. Historical lookups and expired
+    /// successor recovery use their own contracts, not a new service grant.
+    fn palw_tb1_live_holder(
+        &self, _tip: BlockHash, _assignment: BlockHash,
+    ) -> std::io::Result<Option<crate::palw_tb1::common_role::handover::generation::edge_contract::anchor::holder::Selected>> {
+        Err(std::io::ErrorKind::Unsupported.into())
     }
 
     /// A present edge contract must never fall back to Blue-based signing.
@@ -999,6 +1035,18 @@ pub trait ConsensusApi: Send + Sync {
 
     fn palw_qf1_history_filing_for(&self, tip: BlockHash, claim: BlockHash, evidence: &[u8], _payer: Option<BlockHash>)
         -> std::io::Result<Option<[Vec<u8>; 2]>> { self.palw_qf1_checked_history_filing(tip, claim, evidence) }
+
+    /// A retained, budgeted view for local evaluation only. Drop this
+    /// handle and the consensus session before running the replay process.
+    fn palw_qf1_evaluation_state(&self, _tip: BlockHash, _claim: BlockHash, _actor: BlockHash)
+        -> std::io::Result<Option<std::sync::Arc<crate::palw_native_resource_v1::NativeChainStateV1>>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Preflight only for a separately configured non-paying G14 evaluation.
+    /// Never fall back to a paid history filing or infer a funding authority.
+    fn palw_qf1_evaluation_filing(&self, _tip: BlockHash, _claim: BlockHash, _evidence: &[u8])
+        -> std::io::Result<Option<[Vec<u8>; 2]>> { Err(std::io::ErrorKind::Unsupported.into()) }
 
     /// Live QF1 claim and Original block IDs at one selected tip. A monitor
     /// continues with the returned cursor even when this page has no live rows.
@@ -1155,6 +1203,18 @@ pub trait ConsensusApi: Send + Sync {
     /// One authenticated market generation, selected block and protected prefix.
     /// Read-only even when no external lock or withdrawal policy exists.
     fn palw_order_publication_v1(&self) -> std::io::Result<(u64, BlockHash, BlockHash)> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Retained market move on a checked branch. The caller also pins
+    /// the publication and opens the adjacent parent before using the row.
+    fn palw_market_payment_v1(
+        &self, _tip: BlockHash, _block: BlockHash, _parent: BlockHash, _order: BlockHash,
+        _leg: crate::palw_state_v2::moe3_order::batch::settlement::Leg,
+    ) -> std::io::Result<(
+        crate::palw_state_v2::moe3_order::batch::settlement::Payment,
+        crate::palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2,
+    )> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
@@ -1381,9 +1441,20 @@ pub trait ConsensusApi: Send + Sync {
         -> std::io::Result<Option<crate::palw_fast_worker_v1::minimal_review::FactsWorkV1>> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
+    fn palw_minimal_award_payloads_v1(&self, _tip: BlockHash, _claim: Hash64)
+        -> std::io::Result<Option<crate::palw_fast_worker_v1::minimal_review::AwardWorkV1>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
     fn palw_minimal_reward_source_quote_v1(&self, _tip: BlockHash,
         _reference: crate::palw_model_market_v1::moe2::award_reference::Moe2AwardReference)
         -> std::io::Result<Option<crate::palw_state_v2::minimal_review_fee::MinimalReviewRewardQuoteV1>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    /// Single bounded read for the resident observer. A scheduling estimate
+    /// is never consumed by a producer or by the accepting fold.
+    fn palw_minimal_reward_source_watch_v1(&self, _tip: BlockHash,
+        _reference: crate::palw_model_market_v1::moe2::award_reference::Moe2AwardReference)
+        -> std::io::Result<crate::palw_state_v2::moe3_award::gc2_confirmation::MinimalSourceWatchV1> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
     fn palw_minimal_supply_work_v1(&self, _tip: BlockHash, _claim: Hash64)
@@ -1557,6 +1628,18 @@ pub trait ConsensusApi: Send + Sync {
     fn palw_material_gc_observed_v1(&self, claim: Hash64, recheck: bool) -> Result<PalwMaterialGcObservationV1, String> {
         let pinned = if recheck { self.palw_material_gc_recheck_v1(claim)? } else { self.palw_material_gc_pinned_v1(claim)? };
         Ok((pinned, None, "unattributed"))
+    }
+
+    /// Local cache only. Under the manager's current-instance guard, after
+    /// a negative recheck, perform a short non-reentrant retirement. No
+    /// network, lock waits, journal sync or consensus calls in the callback.
+    fn palw_with_material_gc_cut_v1(
+        &self,
+        _selected: Option<(Hash64, u64)>,
+        _claims: &[Hash64],
+        _action: &mut dyn FnMut() -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
     }
 
     /// Coherent signed service terms, recovery state and native payment/tail
@@ -2380,6 +2463,22 @@ pub trait ConsensusApi: Send + Sync {
     /// reorg ends at the original tip. This conveys no release authority.
     fn gc2_material_scope_v1(&self, _tip: BlockHash) -> std::io::Result<(u64, u64)> {
         Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Classify local read errors before crossing a transport boundary.
+    /// Backends with additional typed causes override this method.
+    fn history_read_kind_v1(&self, error: &std::io::Error) -> crate::errors::consensus::HistoryReadV1 {
+        use crate::errors::consensus::{ConsensusError, HistoryReadV1 as H};
+        use std::io::ErrorKind;
+        if let Some(ConsensusError::History(kind, _)) = error.get_ref().and_then(|e| e.downcast_ref::<ConsensusError>()) {
+            return *kind;
+        }
+        match error.kind() {
+            ErrorKind::Interrupted => H::Interrupted,
+            ErrorKind::InvalidData => H::InvalidData,
+            ErrorKind::NotFound => H::Source,
+            _ => H::Unavailable,
+        }
     }
 
     /// Page of current retention obligations. Never a release authorization.
@@ -3624,6 +3723,17 @@ pub trait ConsensusApi: Send + Sync {
         None
     }
 
+    /// Read the registered payout at the selected parent of an unsigned EXEC.
+    /// Only a successful read can establish that the bond is absent. The
+    /// legacy optional API cannot distinguish absence from an unreadable tip.
+    fn palw_checked_bond_payout_v2(
+        &self,
+        _parent: BlockHash,
+        _bond: crate::palw_state_v2::PalwBondKeyV2,
+    ) -> ConsensusResult<Option<Hash64>> {
+        Err(ConsensusError::History(crate::errors::consensus::HistoryReadV1::Unavailable, "checked bond payout unavailable".into()))
+    }
+
     /// **Does this chain already hold a bond registered by this key?**
     ///
     /// Asked before minting a new one. A bond LOCKS COLLATERAL, and its key is the carrier's own
@@ -4559,6 +4669,13 @@ pub trait ConsensusApi: Send + Sync {
         Ok(self.get_block_status(hash))
     }
 
+    /// A locator can name a genuinely unknown block. Only a successful
+    /// lookup that found no key is absence. Payment readers require a row
+    /// and continue to use get_block_status_checked_v1.
+    fn ibd_block_status_v1(&self, hash: BlockHash) -> ConsensusResult<Option<BlockStatus>> {
+        self.get_block_status_checked_v1(hash)
+    }
+
     fn get_block_status(&self, hash: BlockHash) -> Option<BlockStatus> {
         unimplemented!()
     }
@@ -4637,6 +4754,26 @@ pub trait ConsensusApi: Send + Sync {
         unimplemented!()
     }
 
+    /// Session, stable marker and anticone readiness from one metadata read
+    /// on the native backend. Adapters may use their existing status API.
+    fn checked_pruning_import_v1(&self) -> ConsensusResult<(PruningImportSessionStateV1, bool, bool)> {
+        use crate::errors::consensus::{ConsensusError, HistoryReadV1 as H};
+        let (state, stable) = self.pruning_import_status().map_err(|error| {
+            use crate::errors::pruning::PruningImportError;
+            let kind = match error {
+                PruningImportError::PruningValidationInterrupted => H::Interrupted,
+                PruningImportError::PruningUtxoResourceWait(_, kind, _) => kind,
+                _ => H::Unavailable,
+            };
+            ConsensusError::History(kind, "pruning import state unavailable".into())
+        })?;
+        Ok((state, stable, self.is_pruning_point_anticone_fully_synced()))
+    }
+
+    fn checked_pruning_point_v1(&self) -> ConsensusResult<BlockHash> {
+        Ok(self.pruning_point())
+    }
+
     fn pruning_point(&self) -> BlockHash {
         unimplemented!()
     }
@@ -4691,6 +4828,15 @@ pub trait ConsensusApi: Send + Sync {
     }
 
     /// Returns the n most recent pruning points (including the current pruning point)
+    fn ibd_recent_pruning_points_v1(&self, expected: BlockHash, n: usize) -> ConsensusResult<Vec<BlockHash>> {
+        use crate::errors::consensus::{ConsensusError, HistoryReadV1};
+        let points = self.get_n_last_pruning_points(n);
+        if n > 0 && points.first() != Some(&expected) {
+            return Err(ConsensusError::History(HistoryReadV1::GenerationChanged, "pruning point changed during IBD".into()));
+        }
+        Ok(points)
+    }
+
     fn get_n_last_pruning_points(&self, n: usize) -> Vec<BlockHash> {
         unimplemented!()
     }

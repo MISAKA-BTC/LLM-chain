@@ -649,6 +649,12 @@ impl PalwMonetaryMaterialProviderStoreV1 {
     pub fn encoded(&self) -> Result<Vec<u8>, PalwMaterialCapacityErrorV1> {
         borsh::to_vec(self).map_err(|_| PalwMaterialCapacityErrorV1::Capacity)
     }
+    /// Authenticated at preparation and again when opening the physical
+    /// snapshot. This covers *all* codecs, unlike the native metadata index.
+    pub fn retained_manifest_v1(&self, consent: Hash64) -> Option<&PalwMaterialManifestV1> {
+        self.contracts.get(&consent).map(|(_, manifest, _)| manifest)
+    }
+
     /// Every retained obligation as `(stored consent, signed root)`, in key order, for a provider janitor that asks the
     /// native GC witness about each one. Reading it authorizes nothing: deletion stays [`Self::release_if_finalized`]'s.
     /// Exact retained native codec claims, grouped by stored consent. Metadata

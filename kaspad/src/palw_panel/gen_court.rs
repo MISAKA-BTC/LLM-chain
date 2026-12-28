@@ -127,7 +127,7 @@ impl super::PalwPanelService {
         pooled: &[Vec<u8>],
         replays: &mut PalwSeatReplaysV1,
     ) -> PalwGenSeatPassV1 {
-        let disk = self.fp_retained_payload_paths(&duty.claim_id).into_iter().filter_map(|path| std::fs::read(path).ok());
+        let disk = self.fp_retained_payload_paths(&duty.claim_id).into_iter().filter_map(|path| crate::palw_retention::read_retained(path).ok());
         let held = captures_of_v1(duty.class_id, &duty.executor_bond, pooled.iter().cloned().chain(disk));
         let served = !held.is_empty();
         let mut waiting = false;
@@ -322,7 +322,7 @@ impl super::PalwPanelService {
             // The accused capture: a served payload that rebuilds to the claim's own roots — the close is an
             // assertion about the ACCUSED's leaves (audit3 S-01).
             let pool = materials.get(&target.claim_id).map(|v| v.to_vec()).unwrap_or_default();
-            let disk = self.fp_retained_payload_paths(&target.claim_id).into_iter().filter_map(|path| std::fs::read(path).ok());
+            let disk = self.fp_retained_payload_paths(&target.claim_id).into_iter().filter_map(|path| crate::palw_retention::read_retained(path).ok());
             let accused_capture = captures_of_v1(target.class_id, &target.executor_bond, pool.into_iter().chain(disk))
                 .into_iter()
                 .find(|(_, capture, _)| {

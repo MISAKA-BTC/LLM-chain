@@ -18,7 +18,7 @@ pub(super) const PREFIX:&[u8]=b"MOE3/v5/worker-forfeit";
 pub(super) const RECEIPT:&[u8]=b"MOE3/v5/worker-forfeit/";
 pub(super) const TOTAL_D:&[u8]=b"MOE3/v5/worker-forfeit-total";
 pub(super) const RECEIPT_MAX_BYTES:usize=578;
-const LOSS_REMAINDER:&[u8]=b"MISAKA/MOE3/worker-forfeit-remainder/v1";
+pub(super) const LOSS_REMAINDER:&[u8]=b"MISAKA/MOE3/worker-forfeit-remainder/v1";
 const AUTHORITY_DOMAIN:&[u8]=b"MISAKA/MOE3/worker-forfeit-authority/v1";
 const REFUTATION_DOMAIN:&[u8]=b"MISAKA/MOE3/worker-forfeit-refutation/v1";
 
@@ -34,13 +34,6 @@ pub(super) fn authority_digest(a:&Gc2ForfeitureAuthorization)->Hash64{
 fn refutation_digest(r:&Qf1RefutationReceipt)->Hash64{
     let wire=borsh::to_vec(r).expect("fixed refutation encodes");
     Hash64::from_bytes(Sha3_512::new().chain_update(REFUTATION_DOMAIN).chain_update(wire).finalize().into())
-}
-fn refutation(route:&PalwKernelRouteStateV1,claim:Hash64)->Result<Option<Qf1RefutationReceipt>,&'static str>{
-    let key=super::super::qf1_terminal_court::key(b'F',claim.as_byte_slice());
-    let Some(bytes)=raw(route,&key) else{return Ok(None)};
-    // Three hashes, transaction hash and an optional 68-byte outpoint + owner.
-    if bytes.len()!=257 && bytes.len()!=389{return Err("invalid first-refutation receipt length")}
-    borsh::from_slice(bytes).map(Some).map_err(|_|"malformed first-refutation receipt")
 }
 fn remainder(domain:&[u8],claim:Hash64,input:TransactionOutpoint,amount:u64,debit:u64)
     ->Result<Option<(TransactionOutpoint,u64)>,&'static str>{
@@ -86,15 +79,26 @@ impl ForfeitureReceipt{
             source_daa:funding.source_daa,worker_d,residual_market,
             remainder:remainder(LOSS_REMAINDER,authority.claim,funding.outpoint,funding.output_value,worker_d)?})
     }
+    // A bounded maturity cursor may debit later than the Court decision.
+    // Retained headers strengthen the check, while pruned history still
+    // authenticates the complete first-refutation receipt by its digest.
+    fn check_decision(&self, first:&Qf1RefutationReceipt, decision_daa:Option<u64>)->Result<(),&'static str>{
+        if self.refutation!=refutation_digest(first)
+            || decision_daa.is_some_and(|at|at>self.daa || (first.decision==self.at && at!=self.daa)){
+            return Err("worker forfeiture differs from its Court decision or predates it");
+        }
+        Ok(())
+    }
     fn check(&self,claim:Hash64,authority:&Gc2ForfeitureAuthorization,refuted:&Qf1RefutationReceipt,
         locked:&LockedAward,award:&AwardReceipt,funding:&IssuedFunding)->Result<(),&'static str>{
+        self.check_decision(refuted,None)?;
         let worker=award.purchase.checked_sub(award.lp_cash).ok_or("invalid original worker leg")?;
         let lp=award.lp_cash.checked_mul(2).ok_or("original LP remainder overflows")?;
         if self.version!=1 || authority.claim!=claim || authority.reservation!=award.reservation
             || authority.open_daa<authority.from_daa || self.daa<authority.from_daa || self.daa<authority.open_daa
             || funding.source_daa<authority.open_daa || self.daa<locked.award_daa || self.at==award.block || self.at==Hash64::default()
             || self.protocol_profile!=authority.protocol_profile || self.rules_id!=authority.rules_id
-            || self.authorization!=authority_digest(authority) || self.refutation!=refutation_digest(refuted)
+            || self.authorization!=authority_digest(authority)
             || self.award!=award.block || self.input!=funding.outpoint || self.input_amount!=funding.output_value
             || self.source_daa!=funding.source_daa || self.worker_d!=worker || self.residual_market!=lp
             || funding.expiry_close_slot.is_some_and(|pair|pair!=(authority.execution_anchor,authority.slot))
@@ -126,7 +130,7 @@ pub(super) fn opening(route:&PalwKernelRouteStateV1,claim:Hash64,locked:&LockedA
     locked.check(route,claim,award,funding)?;
     let (authority,source)=forfeiture_contract(route,claim).map_err(|_|"invalid signed GC2 forfeiture source")?
         .ok_or("worker forfeiture has no original GC2 consent")?;
-    let refuted=refutation(route,claim)?.ok_or("worker forfeiture has no authenticated first refutation")?;
+    let refuted=super::super::qf1_terminal_court::checked_first_refutation(route,claim)?.ok_or("worker forfeiture has no authenticated first refutation")?;
     loss.check(claim,&authority,&refuted,locked,award,funding)?;
     let current=loss.remainder;
     let kept=locked.output_remainder.checked_add(award.panel).and_then(|n|n.checked_add(award.bft))
@@ -199,7 +203,12 @@ impl PalwChainStateV2{
         let bad=PalwStateV2Error::DeltaMismatch;
         let route=self.kernel_route.as_ref().ok_or(bad("missing forfeiture state"))?;
         let Some(loss)=ForfeitureReceipt::read(route,claim).map_err(bad)? else{return Ok(())};
-        if self.last_point().is_none_or(|p|loss.daa>p.daa_score) || header(loss.at)?.is_some_and(|daa|daa!=loss.daa){
+        let first=super::super::qf1_terminal_court::checked_first_refutation(route,claim).map_err(bad)?
+            .ok_or(bad("worker forfeiture lacks the selected Court receipt"))?;
+        let debit_daa=header(loss.at)?;
+        let decision_daa=if first.decision==loss.at{debit_daa}else{header(first.decision)?};
+        loss.check_decision(&first,decision_daa).map_err(bad)?;
+        if self.last_point().is_none_or(|p|loss.daa>p.daa_score) || debit_daa.is_some_and(|daa|daa!=loss.daa){
             return Err(bad("worker forfeiture clock differs from restored state"));
         }
         Ok(())
@@ -210,10 +219,12 @@ impl PalwChainStateV2{
         let route=self.kernel_route.as_ref().ok_or(bad("missing forfeiture UTXO state"))?;
         let Some(loss)=ForfeitureReceipt::read(route,claim).map_err(bad)? else{return Ok(false)};
         let locked_raw=raw(route,&row(b'L',claim.as_byte_slice())).ok_or(bad("missing forfeiture custody"))?;
-        let locked=LockedAward::decode_bounded(locked_raw,locked_raw.len()).map_err(bad)?;
+        let locked=LockedAward::decode_bounded(locked_raw,MAX_DEFERRED_AWARD_CUSTODY_BYTES).map_err(bad)?;
         let award=self.moe3_award_receipt(claim).ok_or(bad("missing forfeiture award"))?;
         let funding=self.moe3_issued_funding(claim).ok_or(bad("missing forfeiture funding"))?;
         let view=opening(route,claim,&locked,&award,&funding).map_err(bad)?.ok_or(bad("missing forfeiture opening"))?;
+        locked.check_service_plan(self,claim,&award,&funding).map_err(bad)?;
+        super::restored_funding::reject_stale_changes(claim,&award,&funding,&locked,view.current,&mut lookup)?;
         if lookup(loss.input).is_some(){return Err(bad("forfeited original source remains spendable"))}
         if let Some((outpoint,amount))=view.current{
             let entry=lookup(outpoint).ok_or(bad("missing forfeiture custody remainder"))?;
@@ -246,6 +257,22 @@ pub(super) mod tests{
         let entry=UtxoEntry::new(funding.output_value,deferred_source_script(h(41),reference),12,true);
         let loss=ForfeitureReceipt::create(&authorization,&refuted,&award,&funding,h(42),100,&entry).unwrap();
         (claim,locked,award,funding,authorization,refuted,entry,loss)
+    }
+
+    #[test]
+    fn worker_forfeiture_rebinds_the_first_court_case_and_never_predates_its_decision(){
+        let (_,_,_,_,_,first,_,loss)=loss_fixture(true);
+        for daa in [None, Some(loss.daa-1), Some(loss.daa)] {
+            loss.check_decision(&first,daa).unwrap();
+        }
+        assert!(loss.check_decision(&first,Some(loss.daa+1)).is_err());
+        let mut other=first;
+        other.case=Hash64::from_u64_word(301);
+        assert!(loss.check_decision(&other,None).is_err());
+        let mut same=loss.clone();
+        same.at=first.decision;
+        assert!(same.check_decision(&first,Some(loss.daa-1)).is_err());
+        same.check_decision(&first,Some(loss.daa)).unwrap();
     }
 
     #[test]
@@ -644,10 +671,12 @@ pub(super) mod tests{
         let mut builder=TransitionBuilder::new(&parent,&params,false,false,false,false,&extras);
         builder.entries.push(PalwDeltaEntryV2::LastPoint{old:parent.last_point().copied(),new:Some(point)});
         builder.state.set_last_point_for_tests(Some(point));
-        let refuted=Qf1RefutationReceipt{case:h(35),decision:h(36),verdict_marker:[37;64],
+        let refuted=Qf1RefutationReceipt{case:h(35),decision:point.block,verdict_marker:[37;64],
             filing:Qf1FilingSource{transaction:h(38),funding:None}};
         let refutation_key=super::super::super::qf1_terminal_court::key(b'F',claim.as_byte_slice());
         builder.write_kernel_row_encoded_v1(TABLE,&refutation_key,Some(&refuted)).unwrap();
+        let status_key=super::super::super::qf1_terminal_court::key(b'O',claim.as_byte_slice());
+        builder.write_kernel_row_encoded_v1(TABLE,&status_key,Some(&(0u32,true))).unwrap();
         assert!(parent.qf1_first_refutation(claim).is_none());
         let pending=builder.state.moe3_gc2_award_observation(claim).unwrap().unwrap();
         assert_eq!(pending["status"],"courtRefuted");
@@ -657,6 +686,19 @@ pub(super) mod tests{
         assert!(malformed.moe3_gc2_award_observation(claim).is_err());
         let budget=DeferredMaturityBudget{max_original_depth:30,max_custody_bytes:6986,max_progress_bytes:6630};
         let mut base=UtxoCollection::default();base.insert(funding.outpoint,entry.clone());
+        // Neither an unpaired receipt nor a decision backdated to a
+        // different candidate may authorize a debit or reset the award.
+        for (decision, confirmed) in [(point.block,false), (h(59),true)] {
+            let mut rejected=TransitionBuilder::new(&parent,&params,false,false,false,false,&extras);
+            rejected.state.set_last_point_for_tests(Some(point));
+            let key=super::super::super::qf1_terminal_court::key(b'F',claim.as_byte_slice());
+            rejected.write_kernel_row_encoded_v1(TABLE,&key,Some(&Qf1RefutationReceipt{decision,..refuted})).unwrap();
+            if confirmed {rejected.write_kernel_row_encoded_v1(TABLE,&status_key,Some(&(0u32,true))).unwrap();}
+            assert!(super::super::maturity::advance_deferred_maturity(&mut rejected,&parent,h(60),point.block,genesis,budget,
+                |_|Ok(()),|_,_|Ok(true),&base).is_err());
+            assert_eq!(rejected.state.moe3_total_worker_forfeit().unwrap(),0);
+            assert_eq!(rejected.state.kernel_route.as_ref().unwrap().aux.get(&(TABLE,row(b'r',claim.as_byte_slice()))).unwrap(),&source_bytes);
+        }
         let effect=super::super::maturity::advance_deferred_maturity(&mut builder,&parent,h(60),point.block,genesis,budget,
             |charge|{assert!(charge.custody_bytes<=24*6986+2*5658);Ok(())},
             |low,high|{assert_eq!((low,high),(award.block,h(60)));Ok(true)},&base).unwrap().unwrap();
@@ -710,6 +752,9 @@ pub(super) mod tests{
         let mut restored=after.kernel_route.as_ref().unwrap().clone();
         restored.aux=borsh::from_slice(&encoded).unwrap();
         check_snapshot(&restored).unwrap();
+        let mut missing_status=restored.clone();
+        missing_status.aux.remove(&(TABLE,status_key));
+        assert!(check_snapshot(&missing_status).is_err());
         // A legacy-shaped row cannot repair a missing, foreign or malformed
         // GC2 receipt, including on a pruned checkpoint.
         let original=parent.gc2_original_source(claim).unwrap().unwrap();

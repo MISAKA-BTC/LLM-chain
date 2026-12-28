@@ -8,6 +8,10 @@ use std::{
     sync::{LazyLock, Mutex},
 };
 
+mod debits;
+mod host;
+pub(super) use debits::{reservation_home, Append, Debits, Group, Attachments, Image};
+
 type Point = TransactionOutpoint;
 #[derive(Default)]
 struct Index {

@@ -17,6 +17,7 @@ use std::io::{self, ErrorKind::InvalidInput};
 mod client;
 pub mod effect;
 pub mod refund;
+pub mod proceeds;
 pub mod sources;
 pub(crate) use client::{order_payment,trade_payments};
 pub use client::{ActionCheckpoint, read_action};
@@ -75,7 +76,12 @@ impl Query {
             return Err(InvalidInput.into());
         }
         let order: Order = borsh::from_slice(tx.payload.get(8..).ok_or(InvalidInput)?)?;
-        if order.genesis != genesis || order.model != self.model || order.payload() != tx.payload || terms(order.side).is_none() {
+        if order.genesis != genesis
+            || order.model != self.model
+            || order.payload() != tx.payload
+            || terms(order.side).is_none()
+            || !order.deposit_matches(self.signer, &tx.outputs)
+        {
             return Err(InvalidInput.into());
         }
         Ok(order)

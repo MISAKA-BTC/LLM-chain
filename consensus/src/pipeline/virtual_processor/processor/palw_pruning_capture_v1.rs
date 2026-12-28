@@ -2,6 +2,7 @@
 //! the delta history used to reconstruct it. Local faults never invalidate work.
 mod retry;
 mod confirmed_prefix;
+mod relay;
 use super::*;
 use crate::model::stores::palw_state_v2::DbPalwStateV2Store;
 use crate::processes::palw_state_walk::PalwStateWalkError;
@@ -329,11 +330,7 @@ impl VirtualStateProcessor {
             for (blocks, revert) in [(&path.removed, true), (&path.added, false)] {
                 for block in blocks.iter() {
                     state = retry::replay(&mut delays, &checkpoint, || {
-                        let (_, delta) = detached.delta_of_retained_v1(*block).map_err(|error| match error {
-                            StoreError::KeyNotFound(_) => PalwStateWalkError::MissingDelta(*block),
-                            other => PalwStateWalkError::Store(other),
-                        })?;
-                        state.try_delta_v1(&delta, params, revert).map_err(PalwStateWalkError::from)
+                        self.checked_retained_step_v1(&detached, params, &state, *block, revert)
                     })?;
                     checkpoint()?;
                     completed += 1;
@@ -350,6 +347,11 @@ impl VirtualStateProcessor {
         }
         if state.last_point().is_some_and(|last| last.block != point) || (state.last_point().is_none() && point != self.genesis.hash) {
             return Err(PalwPruningCaptureFaultV1::Context("reconstructed snapshot last point differs"));
+        }
+        if self.falcon_history_profile_v1().is_some() {
+            self.check_pq_restored_state(point, &state)
+                .map_err(super::palw_historical_state_v1::falcon::walk_fault)
+                .map_err(PalwPruningCaptureFaultV1::walk)?;
         }
         checkpoint()?;
         // Serialize only publication with import/point changes. A busy writer

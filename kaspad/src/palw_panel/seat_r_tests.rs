@@ -1702,7 +1702,8 @@ fn the_foreign_retention_keeps_a_live_claims_material_past_the_age_bound() {
     }
     prune_foreign_retention_v1(&dir, &pinned, std::time::SystemTime::now(), 1, |_| Ok(false));
     let left = std::fs::read_dir(&dir).unwrap().count();
-    assert_eq!(left, 4, "two live captures, one unowed capture and the unidentified file");
+    assert!(dir.join(".retention-gc-last-v1").is_file());
+    assert_eq!(left, 5, "two live captures, one unowed capture, one local GC record and the unidentified file");
     assert!(dir.join(format!("{live}.material")).exists());
     let _ = std::fs::remove_dir_all(&dir);
 }

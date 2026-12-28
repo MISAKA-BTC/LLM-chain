@@ -23,6 +23,8 @@
 //! the attempt lane's bare capture — so a capture whose block the chain has not accepted yet, or never
 //! will, is classified the same way as one it holds.
 
+mod retire;
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -55,6 +57,7 @@ const ATTEMPT_PRESSURE_GRACE_BYTES: usize = 4 + 64 + 64 + 40;
 
 // Lead and rider publications stay registered through their in-process handoff.
 // The guard can cross asynchronous submission without holding the mutex.
+static RETENTION_PASS: Mutex<()> = Mutex::new(());
 static ACTIVE_ATTEMPT_PUBLICATIONS: Mutex<std::collections::BTreeMap<Hash64, usize>> = Mutex::new(std::collections::BTreeMap::new());
 
 pub(crate) struct AttemptPublicationGuard(Hash64);
@@ -62,6 +65,62 @@ pub(crate) struct AttemptPublicationGuard(Hash64);
 pub(crate) fn pin_attempt_publication(claim: Hash64) -> AttemptPublicationGuard {
     *ACTIVE_ATTEMPT_PUBLICATIONS.lock().unwrap().entry(claim).or_default() += 1;
     AttemptPublicationGuard(claim)
+}
+
+/// Mirror the panel's live duties in the same registry used by the node
+/// janitor. Acquire new pins before retiring the prior duty set.
+#[derive(Default)]
+pub(crate) struct PanelPins(std::collections::BTreeMap<Hash64, AttemptPublicationGuard>);
+
+impl PanelPins {
+    pub(crate) fn insert(&mut self, claim: Hash64) {
+        self.0.entry(claim).or_insert_with(|| pin_attempt_publication(claim));
+    }
+    pub(crate) fn extend(&mut self, claims: impl IntoIterator<Item = Hash64>) {
+        for claim in claims {
+            self.insert(claim);
+        }
+    }
+    pub(crate) fn replace(&mut self, live: &std::collections::HashSet<Hash64>) {
+        self.extend(live.iter().copied());
+        self.0.retain(|id, _| live.contains(id));
+    }
+    pub(crate) fn claims(&self) -> std::collections::HashSet<Hash64> {
+        self.0.keys().copied().collect()
+    }
+}
+
+pub(crate) fn pin_retained_path(path: &Path) -> Option<AttemptPublicationGuard> {
+    path.file_stem()?.to_str()?.parse().ok().map(pin_attempt_publication)
+}
+
+pub(crate) fn read_retained(path: impl AsRef<Path>) -> std::io::Result<Vec<u8>> {
+    let _reader = pin_retained_path(path.as_ref());
+    std::fs::read(path)
+}
+
+/// A range reader can outlive the request that opened it. Keep the claim
+/// pinned until the backend drops its last Arc, including on cancellation.
+pub(crate) struct RetainedReader {
+    file: misaka_palw_base0::flat_public_source::Base0OriginalCaptureFileV1,
+    _reader: Option<AttemptPublicationGuard>,
+}
+
+impl RetainedReader {
+    pub(crate) fn open_v1(path: &Path) -> Result<Self, String> {
+        let reader = pin_retained_path(path);
+        let file = misaka_palw_base0::flat_public_source::Base0OriginalCaptureFileV1::open_v1(path)?;
+        Ok(Self { file, _reader: reader })
+    }
+}
+
+impl kaspa_consensus_core::palw_backend::PalwOriginalCaptureReaderV1 for RetainedReader {
+    fn len_v1(&self) -> u64 {
+        self.file.len_v1()
+    }
+    fn read_v1(&self, offset: u64, length: u32) -> Result<Vec<u8>, String> {
+        self.file.read_v1(offset, length)
+    }
 }
 
 impl AttemptPublicationGuard {
@@ -89,6 +148,7 @@ impl Drop for AttemptPublicationGuard {
 #[derive(Clone, Copy)]
 pub(crate) enum RetainedPublication {
     Replace,
+    PanelReplace,
     KeepExisting,
     DurableReplace,
 }
@@ -97,8 +157,7 @@ pub(crate) enum RetainedPublication {
 /// Callers retain their claim pin for the full write and publication.
 pub(crate) fn publish_retained_file(path: &Path, bytes: &[u8], mode: RetainedPublication) -> std::io::Result<bool> {
     publish_retained_file_with_reservation(path, bytes, mode, |size| {
-        kaspa_utils::storage_budget::reserve_global(kaspa_utils::storage_budget::StorageCategory::PalwRetained, size)
-            .map_err(|e| std::io::Error::other(e.to_string()))
+        crate::palw_producer::reserve_panel_write(path, size)
     })
 }
 
@@ -180,13 +239,17 @@ fn publish_retained_file_with_reservation<T>(
     use std::io::{Error, ErrorKind, Write};
     let dir = path.parent().ok_or_else(|| Error::other("retention directory absent"))?;
     let name = path.file_name().ok_or_else(|| Error::other("retention filename absent"))?;
+    let _pin = pin_retained_path(path);
     let is_capture = path.extension().is_some_and(|ext| ext == "material")
         && path.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.parse::<Hash64>().is_ok());
     let existing = || std::fs::symlink_metadata(path).map(|meta| meta.is_file());
     let check_existing = || {
-        if is_capture && !exact_retained_bytes(&mut std::fs::File::open(path)?, bytes)? {
+        let mut file = std::fs::File::open(path)?;
+        if is_capture && !exact_retained_bytes(&mut file, bytes)? {
             return Err(Error::new(ErrorKind::InvalidData, "existing claim capture differs from submitted bytes"));
         }
+        file.sync_all()?;
+        sync_retained_directory(dir)?;
         Ok(false)
     };
     // The producer and replay writers cover replacement staging at their call sites.
@@ -198,6 +261,8 @@ fn publish_retained_file_with_reservation<T>(
             Err(e) if e.kind() == ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
+        Some(reserve_foreign(bytes.len() as u64)?)
+    } else if matches!(mode, RetainedPublication::PanelReplace) {
         Some(reserve_foreign(bytes.len() as u64)?)
     } else {
         None
@@ -221,20 +286,16 @@ fn publish_retained_file_with_reservation<T>(
         pending.write_all(bytes)?;
         pending
     };
-    if matches!(mode, RetainedPublication::DurableReplace) {
-        pending.as_file().sync_all()?;
-    }
+    pending.as_file().sync_all()?;
     if matches!(mode, RetainedPublication::KeepExisting) {
         return match pending.persist_noclobber(path) {
-            Ok(_) => Ok(true),
+            Ok(_) => sync_retained_directory(dir).map(|_| true),
             Err(e) if e.error.kind() == ErrorKind::AlreadyExists && matches!(existing(), Ok(true)) => check_existing(),
             Err(e) => Err(e.error),
         };
     }
     pending.persist(path).map_err(|e| e.error)?;
-    if matches!(mode, RetainedPublication::DurableReplace) {
-        sync_retained_directory(dir)?;
-    }
+    sync_retained_directory(dir)?;
     Ok(true)
 }
 
@@ -748,11 +809,22 @@ fn prune_retained_claims_v1(
     prune_with_inventory(claims, doomed, |row| GcCheck::unattributed(material_owed(row)), &mut ReclaimInventory::default())
 }
 
+#[cfg(test)]
 fn prune_with_inventory(
     claims: &[RetainedClaimV1],
     doomed: Vec<usize>,
     material_owed: impl Fn(&RetainedClaimV1) -> GcCheck,
     inventory: &mut ReclaimInventory,
+) -> (usize, u64) {
+    prune_guarded(claims, doomed, material_owed, inventory, |_, _, action| action())
+}
+
+fn prune_guarded(
+    claims: &[RetainedClaimV1],
+    doomed: Vec<usize>,
+    material_owed: impl Fn(&RetainedClaimV1) -> GcCheck,
+    inventory: &mut ReclaimInventory,
+    retire: impl Fn(Option<(Hash64, u64)>, Hash64, &mut dyn FnMut() -> std::io::Result<()>) -> std::io::Result<()>,
 ) -> (usize, u64) {
     let mut removed = 0usize;
     let mut bytes = 0u64;
@@ -760,14 +832,30 @@ fn prune_with_inventory(
     'claims: for (position, i) in doomed.into_iter().enumerate() {
         let c = &claims[i];
         let plan = if position < inventory.due_by_age { "age_clear" } else { "pressure_clear" };
-        // Keep registration serialized with the final check and unlink.
-        let active = ACTIVE_ATTEMPT_PUBLICATIONS.lock().unwrap();
-        if active.contains_key(&c.claim) {
+        if ACTIVE_ATTEMPT_PUBLICATIONS.lock().unwrap().contains_key(&c.claim) {
             inventory.note(i, plan, "publication", "kept");
             continue;
         }
-        if let Some(reason) = material_owed(c).hold(i, c, inventory, true) {
+        let Ok(intent) = retire::Intent::prepare(c) else {
+            inventory.pending(c);
+            inventory.note(i, plan, "intent_unavailable", "kept");
+            continue;
+        };
+        let check = material_owed(c);
+        let selected = match &check {
+            GcCheck::Oracle(Ok((_, cut, _))) => *cut,
+            _ => None,
+        };
+        if let Some(reason) = check.hold(i, c, inventory, true) {
+            let _ = intent.map(retire::Intent::cancel);
             inventory.note(i, plan, reason, "kept");
+            continue;
+        }
+        let active = ACTIVE_ATTEMPT_PUBLICATIONS.lock().unwrap();
+        if active.contains_key(&c.claim) {
+            drop(active);
+            let _ = intent.map(retire::Intent::cancel);
+            inventory.note(i, plan, "publication", "kept");
             continue;
         }
         // A publication can replace a file and release its guard between the
@@ -779,6 +867,8 @@ fn prune_with_inventory(
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 _ => {
                     inventory.pending(c);
+                    drop(active);
+                    let _ = intent.map(retire::Intent::cancel);
                     inventory.note(i, plan, "oracle_clear", "metadata_changed_or_unavailable");
                     continue 'claims;
                 }
@@ -786,30 +876,40 @@ fn prune_with_inventory(
         }
         let mut removed_file = false;
         let mut first_error = None;
-        let mut previous = None;
-        for (file, meta) in unchanged.drain(..) {
-            match std::fs::remove_file(&file.path) {
-                Ok(()) => {
-                    removed_file = true;
-                    bytes = bytes.saturating_add(capture_unlink_allocation(&meta, previous));
-                    previous = Some(file);
-                    if c.kind != RetainedKindV1::Foreign && file.path.extension().is_some_and(|ext| ext == "material") {
-                        let marker = file.path.with_extension(ATTEMPT_PRESSURE_GRACE_EXTENSION);
-                        if let Ok(meta) = std::fs::symlink_metadata(&marker)
-                            && meta.is_file()
-                            && std::fs::remove_file(marker).is_ok()
-                        {
-                            bytes = bytes.saturating_add(unlink_allocation(&meta));
+        let mut allocated = 0u64;
+        let result = retire(selected, c.claim, &mut || {
+            let mut previous = None;
+            for (file, meta) in unchanged.drain(..) {
+                match std::fs::remove_file(&file.path) {
+                    Ok(()) => {
+                        removed_file = true;
+                        allocated = allocated.saturating_add(capture_unlink_allocation(&meta, previous));
+                        previous = Some(file);
+                        if c.kind != RetainedKindV1::Foreign && file.path.extension().is_some_and(|ext| ext == "material") {
+                            let marker = file.path.with_extension(ATTEMPT_PRESSURE_GRACE_EXTENSION);
+                            if let Ok(meta) = std::fs::symlink_metadata(&marker)
+                                && meta.is_file()
+                                && std::fs::remove_file(marker).is_ok()
+                            {
+                                allocated = allocated.saturating_add(unlink_allocation(&meta));
+                            }
                         }
                     }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => {
-                    first_error.get_or_insert(e.kind());
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        first_error.get_or_insert(e.kind());
+                    }
                 }
             }
-        }
+            Ok(())
+        });
         drop(active);
+        let completion = intent.map(|log| log.finish(result.is_ok() && first_error.is_none() && removed_file, allocated)).transpose();
+        if let Err(error) = result.and(completion) {
+            first_error.get_or_insert(error.kind());
+        } else {
+            bytes = bytes.saturating_add(allocated);
+        }
         let failed = first_error.is_some();
         if let Some(kind) = first_error {
             inventory.pending(c);
@@ -831,6 +931,18 @@ fn prune_with_inventory(
         inventory.note(i, plan, "oracle_clear", outcome);
     }
     (removed, bytes)
+}
+
+/// The panel has an additional age/count policy. Its physical deletion
+/// must use the same instance fence, read pins and intent as pressure GC.
+pub(crate) fn retire_foreign(
+    claim: Hash64,
+    file: RetainedFileV1,
+    recheck: impl Fn() -> Result<kaspa_consensus_core::api::PalwMaterialGcObservationV1, String>,
+    retire: impl Fn(Option<(Hash64, u64)>, Hash64, &mut dyn FnMut() -> std::io::Result<()>) -> std::io::Result<()>,
+) -> bool {
+    let row = RetainedClaimV1 { claim, bytes: file.bytes, files: vec![file], age: None, kind: RetainedKindV1::Foreign };
+    prune_guarded(&[row], vec![0], |_| GcCheck::Oracle(recheck()), &mut ReclaimInventory::default(), retire).0 == 1
 }
 
 type RetentionScan = (Vec<RetainedClaimV1>, Vec<(Option<Hash64>, RetainedFileV1)>);
@@ -856,6 +968,10 @@ fn scan_retention_v1(dir: &Path, now: std::time::SystemTime) -> std::io::Result<
                 continue;
             }
             let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned) else { continue };
+            if let Some(claim) = name.strip_suffix(".gc-intent").and_then(|stem| stem.parse().ok()) {
+                retire::recover(&path, claim)?;
+                continue;
+            }
             let age = age_of(&meta);
             if name.ends_with(".partial") {
                 if age.is_some_and(|a| a >= PALW_RETENTION_PARTIAL_HORIZON) {
@@ -971,6 +1087,7 @@ impl PalwRetentionJanitor {
     /// plan still pins every capture the chain can demand, so a target it cannot reach is reported,
     /// never met by deleting owed material).
     fn pass(&self) -> (usize, u64, u64) {
+        let Ok(_pass) = RETENTION_PASS.try_lock() else { return (0,0,0) };
         let budget = kaspa_utils::storage_budget::global();
         let volume_before = volume_space_v1(&self.dir);
         let (free, reserve) = match budget {
@@ -995,12 +1112,21 @@ impl PalwRetentionJanitor {
         let free_after = self.report_reclaim(removed, allocated, free_prompts, volume_before.map(|(free, _)| free));
         // Shared extents or concurrent writers can absorb most of an unlink.
         // The physical floor is met only by observed free space on this volume.
-        let short = if budget.is_none() {
-            free_after.map_or(reserve, |after| reserve.saturating_sub(after))
+        let measured = retire::measured(allocated, volume_before.map(|v| v.0), free_after);
+        let short = if let Some(budget) = budget {
+            budget.refresh_measurement();
+            let now = budget.snapshot();
+            let i = kaspa_utils::storage_budget::StorageCategory::PalwRetained.index();
+            let over = now.scanned[i].saturating_sub(budget.config().budgets[i]);
+            if now.usage_known && now.physical_free.is_some() {
+                budget.config().resume_margin_bytes.saturating_add(over).saturating_sub(now.headroom)
+            } else {
+                reserve
+            }
         } else {
-            budget_shortfall
+            free_after.map_or(reserve, |after| reserve.saturating_sub(after))
         };
-        (removed, allocated, short)
+        (removed, measured, short)
     }
 
     /// **The storage budget's reclaimer** (G14): the time rule and abandoned partial writes in
@@ -1008,11 +1134,14 @@ impl PalwRetentionJanitor {
     /// UNOWED captures only (`retention_prune_plan_with_material_v1` pins everything the chain can
     /// still demand). Returns the bytes removed.
     pub fn reclaim_for_budget(&self, mode: kaspa_utils::storage_budget::ReclaimMode) -> u64 {
+        let Ok(_pass) = RETENTION_PASS.try_lock() else { return 0 };
         let need = crate::storage_capacity::reclaim_need(mode);
         // `free = need, reserve = 2·need` asks the space rule for exactly `need` bytes (0: time rule only).
         let before = volume_space_v1(&self.dir).map(|(free, _)| free);
-        let (removed, bytes, short, free_prompts) = self.pass_with(need, need.saturating_mul(2));
-        if removed > 0 { self.report_reclaim(removed, bytes, free_prompts, before); }
+        let (removed, bytes, _, free_prompts) = self.pass_with(need, need.saturating_mul(2));
+        let after = (removed > 0).then(|| self.report_reclaim(removed, bytes, free_prompts, before)).flatten();
+        let bytes = retire::measured(bytes, before, after);
+        let short = need.saturating_sub(bytes);
         if short > 0 {
             warn!(
                 "[{PALW_RETENTION}] the storage budget asked for {need} bytes; {short} bytes of requested allocation remain after pruning eligible files"
@@ -1091,17 +1220,20 @@ impl PalwRetentionJanitor {
                 inventory.pending(row);
             }
         }
-        let (removed, bytes) = prune_with_inventory(&claims, doomed, |row| {
+        let (removed, bytes) = prune_guarded(&claims, doomed, |row| {
             if free < reserve && attempt_pressure_grace_v1(row, std::time::SystemTime::now(), self.attempt_horizon) {
                 return GcCheck::PressureGrace;
             }
             // Planning can race a new income hold or DA obligation. The
             // resident oracle checks both rules at the current branch and DAA.
-            GcCheck::Oracle(self.consensus_manager
-                .consensus()
-                .unguarded_session()
-                .with_consensus_api_v1(|consensus| consensus.palw_material_gc_observed_v1(row.claim, true)))
-        }, &mut inventory);
+            GcCheck::Oracle(session.with_consensus_api_v1(|consensus| consensus.palw_material_gc_observed_v1(row.claim, true)))
+        }, &mut inventory, |cut, claim, action| {
+            session.with_consensus_api_v1(|api| {
+                self.consensus_manager.try_current_cache_gc_v1(api, || {
+                    api.palw_with_material_gc_cut_v1(cut, &[claim], action)
+                }).ok_or(std::io::ErrorKind::WouldBlock)?
+            })
+        });
         // Formatting and logging happen only after the publication locks are released.
         for (index, trace) in &inventory.tracked {
             log::debug!(target: GC_LOG, "[{PALW_RETENTION}] {}", trace.line(&claims[*index], now_daa));

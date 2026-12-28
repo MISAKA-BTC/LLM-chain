@@ -45,6 +45,8 @@ pub struct VerifiedFee {
     fee: u64,
     txid: Hash64,
     signed: Hash64,
+    entries: Hash64,
+    params_id: kaspa_hashes::Hash,
     selected_parent: Hash64,
     accepting_daa: u64,
 }
@@ -97,7 +99,7 @@ pub fn verify(
     if parent.txid_applied(tx.id()).map_err(|_| Error::Unavailable)? {
         return Err(Error::DuplicateTransaction);
     }
-    if selected_parent != parent.selected_parent() {
+    if selected_parent != parent.selected_parent() || hash(tx) != checked.signed {
         return Err(Error::Changed);
     }
     Ok(VerifiedFee {
@@ -108,6 +110,8 @@ pub fn verify(
         fee: checked.fee,
         txid: tx.id(),
         signed: checked.signed,
+        entries: checked.entries,
+        params_id: params.consensus_params_id(),
         selected_parent,
         accepting_daa: daa,
     })

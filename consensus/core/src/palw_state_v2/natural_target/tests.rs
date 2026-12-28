@@ -41,6 +41,25 @@ fn initial(capacity: Option<u64>) -> (
 }
 
 #[test]
+fn target_snapshot_rejects_a_sibling_at_equal_blue_and_reopens_on_rollback() {
+    let (_, _, mut child, _, w, s, _) = initial(None);
+    let original = s.accepted;
+    for changed in [
+        PalwBlockContextV2 { block: h(999), ..original },
+        PalwBlockContextV2 { daa_score: original.daa_score + 1, ..original },
+    ] {
+        child.last_point = Some(changed);
+        assert!(validate_state(&child).is_err());
+        assert!(child.check_current_fast_job_target(&w.profile, w.snapshot).is_err());
+    }
+    for valid in [PalwBlockContextV2 { block: h(999), blue_score: original.blue_score + 1, ..original }, original] {
+        child.last_point = Some(valid);
+        validate_state(&child).unwrap();
+        child.check_current_fast_job_target(&w.profile, w.snapshot).unwrap();
+    }
+}
+
+#[test]
 fn target_frames_are_charged_to_real_lease_and_replay_undo_preserve_state() {
     let (params, parent, child, delta, w, s, original_stock) = initial(None);
     validate_state(&child).unwrap();

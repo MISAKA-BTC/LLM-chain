@@ -863,8 +863,7 @@ async fn inspect_one(
     if let Some(service) = service {
         report["serviceIncome"] = service;
     }
-    if !node.client.same_read_session(&session)
-    {
+    if !node.client.same_read_session(&session) {
         return Err(error("reward series connection or import changed; repeat the selected review"));
     }
     if follow_on::sha(&misaka_cli::paid_hex64::read(manifest_path, 4 << 20).map_err(error)?) != manifest_sha256

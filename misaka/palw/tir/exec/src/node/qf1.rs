@@ -1327,6 +1327,34 @@ mod control_tests {
         assert_eq!(replay.kv_spill.unwrap().batched_positions, 6);
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn replay_rejects_changed_ticket_or_count_without_publishing_an_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let staging = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fixture.palwtir");
+        let norm = prediction_fixture::write(&path, false, true, [8; 64]);
+        let artifact = TirArtifactV1::open(&path).unwrap();
+        let id = Hash64::from_u64_word(5);
+        let prompt = [9, 2];
+        let model = LocalInstance::bind(&artifact, id, norm, &[id; ROLES]).unwrap();
+        let original = model.produce_trace(&prompt, 1, 400000, id, [3; 32], id, None).unwrap();
+        let verifier = model.for_job(RunControl::new(None)).with_retained_trace(staging.path(), 128 << 20).unwrap();
+        let request = TraceRequest { context_digest: id, answer_len: 1, open: None };
+        let replay = |ticket, count| verifier.replay_trace_with_original(
+            &prompt, 1, 400000, id, [3; 32], request, Some(OriginalExpectation { ticket, trace_count: Some(count) }),
+        );
+        let count = original.roots[3].count();
+        let mut changed = original.ticket;
+        changed[31] ^= 1;
+        assert!(replay(original.ticket, count + 1).err().unwrap().contains("TRACE count"));
+        assert_eq!(replay(changed, count).err().as_deref(), Some("complete replay differs from external Original ticket"));
+        let verified = replay(original.ticket, count).unwrap();
+        assert_eq!(verified.roots, original.roots);
+        assert!(verified.retained_generation.is_none());
+        assert_eq!(staging.path().read_dir().unwrap().count(), 0);
+    }
+
     #[test]
     fn interrupted_generation_has_no_sealed_original() {
         let dir = tempfile::tempdir().unwrap();

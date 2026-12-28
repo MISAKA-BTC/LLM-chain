@@ -13,6 +13,8 @@
 //! [`PALW_ROUND_RELAY_MAX_EVIDENCE`] evidence waiting.
 
 use kaspa_consensus_core::BlockHash;
+use kaspa_consensus_core::block::Block;
+use kaspa_consensus_core::config::params::{ForkActivation, PalwExecutionLaneV1};
 use kaspa_consensus_core::header::Header;
 use kaspa_consensus_core::palw_execution_lane_v1::{
     PALW_EXEC_EQUIVOCATION_VERSION_V1, PalwExecEnvelopeV1, PalwExecEquivocationV1, PalwExecSignedRoundV1,
@@ -21,6 +23,49 @@ use kaspa_consensus_core::palw_state_v2::PalwBondKeyV2;
 use kaspa_consensus_core::pow_layer0::POW_ALGO_ID_PALW_ROUND_V1;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Mutex;
+
+/// Missing local history is not a span-zero observation. In particular it must
+/// not create a permit, charge a slice quota, or attach evidence to that span.
+pub(crate) fn anchor_span(lane: &PalwExecutionLaneV1, expected: BlockHash, anchor: Option<&Header>) -> Option<u64> {
+    let daa = anchor.filter(|header| header.hash == expected)?.daa_score;
+    Some(kaspa_consensus_core::palw_execution_lane_v1::palw_execution_span_v1(daa, lane.schedule_span_daa_at(daa)))
+}
+
+/// Only the outgoing inventory is filtered. All body/virtual task pairs stay
+/// with their caller, including those needed by a child we do announce.
+pub(crate) async fn unblocked_inventory<'a, F>(
+    mut blocks: Vec<&'a Block>,
+    exec_v2: Option<ForkActivation>,
+    mut admit: impl FnMut(&'a Block) -> F,
+) -> Vec<BlockHash>
+where
+    F: std::future::Future<Output = bool>,
+{
+    let round = |block: &Block| block.header.pow_algo_id == POW_ALGO_ID_PALW_ROUND_V1;
+    if !blocks.iter().any(|block| round(block)) {
+        return blocks.into_iter().map(Block::hash).collect();
+    }
+    // Orphan batches can arrive in hash-map order. Equal blue work cannot
+    // resolve these ties. Use the orphan pool's own fenced lane dependencies.
+    let mut seen = BTreeSet::new();
+    // Any duplicate (including an ordinary ancestor) would make the
+    // topological sorter return the original unsorted list.
+    blocks.retain(|block| seen.insert(block.hash()));
+    let blocks = kaspa_consensus_core::topological_order::stable_topological_order(
+        blocks,
+        |block| block.hash(),
+        |block| crate::flowcontext::orphans::block_deps(block, exec_v2),
+    );
+    let mut inventory = Vec::with_capacity(blocks.len());
+    for block in blocks {
+        // Use the same node-local memory as RPC and direct P2P in that
+        // order, without changing other lanes' batch relay policy.
+        if !round(block) || admit(block).await {
+            inventory.push(block.hash());
+        }
+    }
+    inventory
+}
 
 /// The most permits the relay remembers.
 pub const PALW_ROUND_RELAY_MAX_PERMITS: usize = 65_536;
@@ -156,6 +201,77 @@ mod tests {
         }
         .encode();
         header
+    }
+
+    #[test]
+    fn missing_or_mismatched_anchor_is_not_a_zero_span_observation() {
+        use kaspa_consensus_core::config::params::PalwExecSpanShortV1;
+
+        let lane = PalwExecutionLaneV1 {
+            activation: ForkActivation::always(),
+            permits_per_round: 1,
+            widenings: PalwExecutionLaneV1::NO_WIDENINGS,
+            max_per_mergeset: 16,
+            schedule_span_daa: 5,
+            short_span: PalwExecSpanShortV1 { activation: ForkActivation::new(100), schedule_span_daa: 1 },
+        };
+        let expected = Hash64::from_u64_word(1);
+        let mut anchor = Header::from_precomputed_hash(expected, vec![]);
+        assert_eq!(anchor_span(&lane, expected, None), None);
+        assert_eq!(anchor_span(&lane, Hash64::from_u64_word(2), Some(&anchor)), None);
+        assert_eq!(anchor_span(&lane, expected, Some(&anchor)), Some(0));
+        anchor.daa_score = 99;
+        assert_eq!(anchor_span(&lane, expected, Some(&anchor)), Some(19));
+        anchor.daa_score = 100;
+        assert_eq!(anchor_span(&lane, expected, Some(&anchor)), Some(100));
+    }
+
+    #[tokio::test]
+    async fn unblocked_exec_shares_direct_permits_and_preserves_unannounced_dependencies() {
+        let relay = PalwRoundRelayV1::default();
+        let direct = round_header(10, 0, 7, 1, 1);
+        assert_eq!(relay.observe(direct.hash, &direct, 3), PalwRoundRelayVerdictV1::First);
+        let repeat = Block::from_header(direct);
+        let conflict = Block::from_header(round_header(10, 0, 7, 2, 1));
+        let ordinary_child = Block::from_precomputed_hash(Hash64::from_u64_word(8), vec![conflict.hash()]);
+        let other = Block::from_header(round_header(11, 0, 7, 3, 1));
+        let batch = [repeat, conflict, ordinary_child, other];
+        let inventory = unblocked_inventory(batch.iter().collect(), None, |block| {
+            std::future::ready(relay.observe(block.hash(), &block.header, 3) == PalwRoundRelayVerdictV1::First)
+        })
+        .await;
+        assert_eq!(inventory, vec![batch[2].hash(), batch[3].hash()]);
+        assert_eq!(batch[2].header.direct_parents(), &[batch[1].hash()]);
+        let evidence = relay.take_evidence().expect("the distinct round block is still observed");
+        assert_eq!((evidence.span, evidence.first.nonce, evidence.second.nonce), (3, 1, 2));
+        assert!(relay.take_evidence().is_none());
+        assert_eq!(relay.observe(batch[3].hash(), &batch[3].header, 3), PalwRoundRelayVerdictV1::Repeat);
+    }
+
+    #[tokio::test]
+    async fn unblocked_inventory_visits_equal_work_parents_once_before_children() {
+        let parent = Block::from_header(round_header(12, 0, 8, 1, 1));
+        let mut child = round_header(13, 0, 8, 2, 1);
+        child.parents_by_level = Header::from_precomputed_hash(child.hash, vec![parent.hash()]).parents_by_level;
+        let child = Block::from_header(child);
+        let mut visited = vec![];
+        let inventory = unblocked_inventory(vec![&child, &parent, &parent], None, |block| {
+            visited.push(block.hash());
+            std::future::ready(block.hash() != parent.hash())
+        })
+        .await;
+        assert_eq!(visited, vec![parent.hash(), child.hash()]);
+        assert_eq!(inventory, vec![child.hash()]);
+    }
+
+    #[tokio::test]
+    async fn repeated_base_parent_in_mixed_inventory_cannot_disable_dependency_ordering() {
+        let parent = Block::from_precomputed_hash(Hash64::from_u64_word(88), vec![]);
+        let mut child = round_header(19, 0, 8, 2, 1);
+        child.parents_by_level = Header::from_precomputed_hash(child.hash, vec![parent.hash()]).parents_by_level;
+        let child = Block::from_header(child);
+        let inventory = unblocked_inventory(vec![&child, &parent, &parent], None, |_| std::future::ready(true)).await;
+        assert_eq!(inventory, vec![parent.hash(), child.hash()]);
     }
 
     #[test]

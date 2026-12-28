@@ -72,6 +72,14 @@ fn linked(file: &File, entry: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
+// At the final enrollment barrier, inspect earlier slots without
+// requiring access to other hosts' private payer directories.
+pub(super) fn enrollment_keys(root: &Path, owner: &Id) -> io::Result<Vec<Hash64>> {
+    existing(&root.join(DIR))?;
+    let (_, recorded) = read(&path(root, owner), owner)?;
+    Ok(recorded.into_iter().map(Hash64::from_bytes).collect())
+}
+
 pub(super) fn check_existing(root: &Path, owner: &Id, keys: &[Hash64]) -> io::Result<()> {
     if !indexed(root, owner)? {
         // Older holds can be verified from their complete primary set.
@@ -288,7 +296,8 @@ pub fn repair_links(root: &Path) -> io::Result<RepairReport> {
 
 /// Called only while holding the book exclusively. This is the same dead
 /// .pending state as normal shard reclamation, including a staging inode
-/// with no item links left. A protected save is never collected.
+/// with no item links left. Protected saves and resident recovery stages
+/// are retained even if no private journal is mounted on this host.
 pub(super) fn repair_exclusive(path: &Path) -> io::Result<RepairReport> {
     use std::collections::BTreeMap;
     let mut owners = inventory(path)?;
@@ -327,6 +336,9 @@ pub(super) fn repair_exclusive(path: &Path) -> io::Result<RepairReport> {
             if !linked(&file, entry)? || present(&path.join(DIR).join(entry.file_name().ok_or_else(invalid)?))? {
                 return Err(invalid());
             }
+        }
+        if shared::resident_stage(path, &owner, false)? {
+            continue;
         }
         for entry in links {
             fs::remove_file(entry)?;

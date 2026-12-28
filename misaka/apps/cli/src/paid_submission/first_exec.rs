@@ -19,11 +19,11 @@ use kaspa_consensus_core::{
 use std::collections::BTreeMap;
 
 pub(super) fn configured(params: &Params) -> bool {
-    params.palw_first_lead_t12.is_some_and(|fence| fence.exec_history.is_some())
+    params.first_exec_schedule().is_some()
 }
 
 fn active(params: &Params, daa: u64) -> bool {
-    params.palw_first_lead_t12.is_some_and(|fence| fence.exec_history.is_some() && daa >= fence.activation_daa)
+    params.first_exec_schedule().is_some_and(|fence| fence.active_at(daa))
 }
 
 pub(super) fn current_registered(params: &Params, daa: u64) -> bool {
@@ -119,7 +119,7 @@ pub(super) fn review_verified(
     let point = selected.last_point().ok_or_else(|| error("missing paid EXEC parent"))?;
     let anchor = prepared.last_point().ok_or_else(|| error("missing paid EXEC preparation parent"))?;
     if active(params, close_daa) {
-        let fence = params.palw_first_lead_t12.as_ref().ok_or_else(|| error("missing first EXEC fence"))?;
+        let fence = params.first_exec_schedule().ok_or_else(|| error("missing first EXEC fence"))?;
         misaka_cli::paid_registration::check_first_exec_parent(fence, selected.bond_budget(), point.daa_score, close_daa)
             .map_err(error)?;
     }

@@ -18,7 +18,7 @@ use kaspa_consensus_core::{
 use kaspa_consensus_notify::{root::ConsensusNotificationRoot, service::NotifyService};
 use kaspa_core::{chain_participation::ChainParticipationGate, core::Core, debug, info, warn};
 use kaspa_core::{kaspad_env::version, task::tick::TickService};
-use kaspa_database::prelude::{CachePolicy, RocksDbPreset};
+use kaspa_database::prelude::RocksDbPreset;
 use kaspa_grpc_server::service::GrpcService;
 use kaspa_notify::{address::tracker::Tracker, subscription::context::SubscriptionContext};
 use kaspa_p2p_lib::Hub;
@@ -31,12 +31,12 @@ use kaspa_utils_tower::counters::TowerConnectionCounters;
 
 use kaspa_addressmanager::AddressManager;
 use kaspa_consensus::{
-    consensus::factory::MultiConsensusManagementStore, model::stores::headers::DbHeadersStore, pipeline::monitor::ConsensusMonitor,
-};
-use kaspa_consensus::{
-    consensus::factory::{Factory as ConsensusFactory, LATEST_DB_VERSION, PRE_GC2_COMPACTION_DB_VERSION, PRE_GC2_HEADER_DB_VERSION, UNTAGGED_UTXO_STATE_DB_VERSION},
+    consensus::factory::{
+        Factory as ConsensusFactory, LATEST_DB_VERSION, MultiConsensusManagementStore, PRE_GC2_COMPACTION_DB_VERSION,
+        PRE_GC2_HEADER_DB_VERSION, UNTAGGED_UTXO_STATE_DB_VERSION,
+    },
     params::{OverrideParams, Params},
-    pipeline::ProcessingCounters,
+    pipeline::{ProcessingCounters, monitor::ConsensusMonitor},
 };
 use kaspa_consensusmanager::ConsensusManager;
 use kaspa_core::task::runtime::AsyncRuntime;
@@ -69,6 +69,8 @@ const ONE_GIGABYTE: f64 = 1_000_000_000.0;
 use crate::args::{Args, NodeProfile, VPS_8GB_MIN_SYSTEM_MEMORY_BYTES};
 
 use kaspa_consensus_core::config::params::mainnet_activation;
+mod startup;
+pub use startup::{enrollment_params, readiness};
 
 const DEFAULT_DATA_DIR: &str = "datadir";
 const CONSENSUS_DB: &str = "consensus";
@@ -112,6 +114,10 @@ pub fn palw_rcore_build_can_run_v1(
 }
 
 pub fn validate_args(args: &Args) -> ConfigResult<()> {
+    startup::configured(args, None).map(|_| ())
+}
+
+pub(crate) fn validate_resolved_args(args: &Args, params: &Params) -> ConfigResult<()> {
     #[cfg(feature = "devnet-prealloc")]
     {
         if args.num_prealloc_utxos.is_some() && !(args.devnet || args.simnet) {
@@ -120,6 +126,13 @@ pub fn validate_args(args: &Args) -> ConfigResult<()> {
 
         if args.prealloc_address.is_some() ^ args.num_prealloc_utxos.is_some() {
             return Err(ConfigError::MissingPreallocNumOrAddress);
+        }
+        if let Some(value) = args.prealloc_address.as_deref() {
+            let address = kaspa_addresses::Address::try_from(value)
+                .map_err(|_| ConfigError::ConsensusStartup("invalid initial allocation address".into()))?;
+            if address.prefix != params.prefix() {
+                return Err(ConfigError::ConsensusStartup("initial allocation address belongs to another network".into()));
+            }
         }
     }
 
@@ -135,7 +148,9 @@ pub fn validate_args(args: &Args) -> ConfigResult<()> {
     // loses the lane moves this with it, and the check cannot go stale.
     #[cfg(not(feature = "evm"))]
     {
-        let params: kaspa_consensus_core::config::params::Params = args.network().into();
+        if !matches!(params.evm_activation_daa_score, 0 | u64::MAX) {
+            return Err(ConfigError::ConsensusStartup("the scheduled EVM lane requires an evm build".into()));
+        }
         if params.evm_activation_daa_score == 0 {
             return Err(ConfigError::EvmLaneRequiresEvmBuild(params.net.to_string()));
         }
@@ -155,7 +170,7 @@ pub fn validate_args(args: &Args) -> ConfigResult<()> {
 
     // **ADR-0152 (the S re-review's N1): never RUN R-core+ without the vesting rows.** Read from the
     // network's own params, like the EVM check above.
-    palw_rcore_build_can_run_v1(&args.network().into(), kaspa_consensus_core::palw_state_v2::PALW_RCORE_VESTING_ROWS_LANDED_V1)?;
+    palw_rcore_build_can_run_v1(params, kaspa_consensus_core::palw_state_v2::PALW_RCORE_VESTING_ROWS_LANDED_V1)?;
 
     // **ADR-0152 §8.2 (P2-12): a testnet-12 drill node's own rules** — testnet-12 only, no
     // discovery, the shipping rules unedited, drill-only keys (`palw_drill.rs`). A no-op without
@@ -497,7 +512,19 @@ pub(crate) fn create_core_with_runtime_inner(
 ) -> (Arc<Core>, Arc<RpcCoreService>) {
     #[cfg(feature = "private-integration-config")]
     let private_native_startup = private_config.is_some();
-    let network = args.network();
+    let salted = private_config.as_ref().is_some_and(|config| config.palw_drill_genesis_salt.is_some());
+    let config = Arc::new(startup::configured(args, private_config).unwrap_or_else(|err| {
+        eprintln!("Consensus configuration refused before startup: {err}");
+        exit(1);
+    }));
+    let params = &config.params;
+    let network = params.net;
+    let app_dir = get_app_dir_from_args(args);
+    let db_dir = app_dir.join(network.to_prefixed()).join(DEFAULT_DATA_DIR);
+    let startup = startup::prepare(args, &config, &app_dir, false).unwrap_or_else(|error| {
+        eprintln!("Startup preflight refused before opening duties or writable storage: {error}");
+        exit(1);
+    });
     let mut fd_remaining = fd_total_budget;
     let utxo_files_limit = if args.utxoindex {
         let utxo_files_limit = fd_remaining / 10;
@@ -508,13 +535,7 @@ pub(crate) fn create_core_with_runtime_inner(
     };
 
     // Configure RocksDB parameters
-    let (rocksdb_preset, cache_budget, wal_dir) = configure_rocksdb(args, private_config.as_ref().is_some_and(|config| config.palw_drill_genesis_salt.is_some()));
-
-    // Make sure args forms a valid set of properties
-    if let Err(err) = validate_args(args) {
-        println!("{}", err);
-        exit(1);
-    }
+    let (rocksdb_preset, cache_budget, wal_dir) = configure_rocksdb(args, salted);
 
     let (evidence_provider_dirs, evidence_provider_http, rejected_evidence_providers) =
         misaka_palw_remote::transport::split_verifier_evidence_sources_v1(args.palw_evidence_provider_dir.as_deref().unwrap_or(""));
@@ -594,37 +615,6 @@ pub(crate) fn create_core_with_runtime_inner(
         args.ram_scale,
     );
 
-    let params = {
-        let params: Params = private_config.as_ref().map(|config| config.params.clone()).unwrap_or_else(|| network.into());
-        match &args.override_params_file {
-            Some(path) if network.is_mainnet() => {
-                if private_config.is_some() || args.palw_drill_genesis_salt.is_some() || args.palw_drill_write_keyring.is_some() {
-                    eprintln!("Mainnet public activation cannot use a private configuration or drill");
-                    exit(1);
-                }
-                mainnet_activation::load(params, std::path::Path::new(path)).unwrap_or_else(|err| {
-                    eprintln!("Invalid Mainnet public activation: {err}");
-                    exit(1);
-                })
-            }
-            Some(path) => {
-                let file_content = fs::read_to_string(path).unwrap_or_else(|err| {
-                    println!("Failed to read override params file '{}': {}", path, err);
-                    exit(1);
-                });
-                let override_params: OverrideParams = serde_json::from_str(&file_content).unwrap_or_else(|err| {
-                    println!("Failed to parse override params file '{}': {}", path, err);
-                    exit(1);
-                });
-                params.override_params(override_params).unwrap_or_else(|err| {
-                    println!("Invalid consensus override configuration: {err}");
-                    exit(1);
-                })
-            }
-            None => params,
-        }
-    };
-
     // ADR-0042 PR-10: the PALW-RC identity (testnet-12) without its ruleset bundle.
     //
     // `Params::from(NetworkId)` returns the RC IDENTITY — the RC genesis, the frozen cadence, no
@@ -687,40 +677,7 @@ pub(crate) fn create_core_with_runtime_inner(
         }
     }
 
-    let config = Arc::new(match private_config {
-        Some(mut config) => {
-            // Available only to the library's feature-gated private constructor.
-            // Args validation above remains the production validation. A private
-            // profile has already validated its complete Params before opening DB.
-            if args.override_params_file.is_some() { config.params = params; }
-            args.apply_to_config(&mut config);
-            config
-        }
-        None => ConfigBuilder::new(params)
-            .adjust_perf_params_to_consensus_params()
-            .apply_args(|config| args.apply_to_config(config))
-            .build(),
-    });
-
-    // Complete the original four-state/journal/material audit in this actual
-    // process before any local holder or writable consensus DB is opened.
-    match crate::gc2_bootstrap::audit_startup(&config.params,
-        args.palw_gc2_bootstrap_inputs.as_deref(),
-        args.palw_gc2_bootstrap_inputs_sha256.as_deref(),
-        args.palw_gc2_bootstrap_audit_only) {
-        Ok(true) => exit(0),
-        Ok(false) => {},
-        Err(error) => {
-            eprintln!("Public GC2 bootstrap refused: {error}");
-            exit(1);
-        }
-    }
-
     let gc2_recovery = kaspa_consensus::model::stores::gc2_bootstrap::recovery::using_pinned_generation(&config.params);
-    if gc2_recovery && (args.reset_db || args.palw_verified_resync || config.is_archival || wal_dir.is_some()) {
-        eprintln!("GC2 recovery requires the incumbent DB, pruning and a generation-local WAL. Reset and separate resync cannot be combined with recovery.");
-        exit(1);
-    }
 
     // Private runners can add a holder after parsing. Reject a mixed role
     // before opening any custody, even for a caller bypassing the CLI.
@@ -737,8 +694,6 @@ pub(crate) fn create_core_with_runtime_inner(
         crate::palw_tb1_holder::Standby::open(&config.params, spec)
             .unwrap_or_else(|error| panic!("could not pin TB1 standby: {error}"))
     });
-    let app_dir = get_app_dir_from_args(args);
-    let db_dir = app_dir.join(network.to_prefixed()).join(DEFAULT_DATA_DIR);
     let check_custody = || {
         if let Err(error) = crate::gc2_bootstrap::validate_custody_paths(
             &config.params, args, &db_dir, &app_dir.join(network.to_prefixed()),
@@ -930,13 +885,32 @@ pub(crate) fn create_core_with_runtime_inner(
     let utxoindex_db_dir = db_dir.join(UTXOINDEX_DB);
     let meta_db_dir = db_dir.join(META_DB);
 
-    let mut is_db_reset_needed = args.reset_db;
-
-    // Reset Condition: User explicitly requested a reset
-    if is_db_reset_needed && db_dir.exists() {
+    // --yes alone never opts into wiping a database. Even an explicit
+    // reset must recognize the existing owner and honor its recovery journal.
+    if args.reset_db && db_dir.exists() {
         let msg = "Reset DB was requested -- this means the current databases will be fully deleted,
 do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm all interactive questions)";
         get_user_approval_or_exit(msg, args.yes);
+        let preflight = || -> Result<(), Box<dyn std::error::Error>> {
+            if meta_db_dir.try_exists()? {
+                let db = kaspa_database::prelude::ConnBuilder::default()
+                    .with_db_path(meta_db_dir.clone())
+                    .with_create_if_missing(false)
+                    .with_files_limit(META_DB_FILE_LIMIT)
+                    .with_preset(rocksdb_preset)
+                    .with_wal_dir(wal_dir.clone())
+                    .with_cache_budget(cache_budget)
+                    .try_build()?;
+                MultiConsensusManagementStore::open_existing(db).check_explicit_reset()?;
+            } else if fs::read_dir(&db_dir)?.next().is_some() {
+                return Err("existing database has no management inventory".into());
+            }
+            Ok(())
+        };
+        if let Err(error) = preflight() {
+            eprintln!("Cannot verify the database before reset: {error}. Existing files have been preserved.");
+            exit(1);
+        }
         info!("Deleting databases");
         check_custody();
         fs::remove_dir_all(&db_dir).unwrap();
@@ -1005,21 +979,22 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
     }
 
     // DB used for addresses store and for multi-consensus management
-    let mut meta_db = kaspa_database::prelude::ConnBuilder::default()
+    let meta_db = kaspa_database::prelude::ConnBuilder::default()
         .with_db_path(meta_db_dir.clone())
         .with_files_limit(META_DB_FILE_LIMIT)
         .with_preset(rocksdb_preset)
         .with_wal_dir(wal_dir.clone())
         .with_cache_budget(cache_budget)
         .with_storage_bounds(small_db_bounds)
-        .build()
-        .unwrap();
+        .try_build()
+        .unwrap_or_else(|error| {
+            eprintln!("Cannot open the management database: {error}. Startup stopped before consensus writes.");
+            exit(1);
+        });
 
-    // Check the writer format before genesis inspection or any automatic
-    // reset/deletion path. An unsupported version is never a reason to delete
-    // or relabel data: only v8 through v11 can enter the normal startup path.
-    // The v8 → v9 transition only tags future accumulator rows; the v8 rows
-    // remain readable and no consensus or UTXO database is rewritten here.
+    // Reject unsupported formats before inspecting consensus files. For existing
+    // generations, verify the active genesis and obtain any mode-change consent
+    // before making the management version incompatible with older binaries.
     {
         let mut management = MultiConsensusManagementStore::open_for_startup(meta_db.clone(), &consensus_db_dir)
             .unwrap_or_else(|error| {
@@ -1038,97 +1013,27 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
             );
             exit(1);
         }
-        let upgraded = management.prepare_writable_version().unwrap_or_else(|error| {
-            println!("Cannot durably prepare the node database writer version: {error}. Startup stopped before consensus writes.");
-            exit(1);
-        });
+        let upgraded = management
+            .prepare_writable_for_startup(&consensus_db_dir, &config, wal_dir.as_deref(), |previously_archival| {
+                if previously_archival && !config.is_archival {
+                    get_user_approval_or_exit(
+                        "--archival is set to false although the node was previously archival. Proceeding may delete archived data. Do you confirm? (y/n)",
+                        args.yes,
+                    );
+                }
+                Ok(())
+            })
+            .unwrap_or_else(|error| {
+                eprintln!("Cannot verify the active generation or prepare the node database writer version: {error}. Startup stopped before consensus writes.");
+                exit(1);
+            });
         if upgraded {
             info!(
                 "Node database metadata upgraded from version {version} to {LATEST_DB_VERSION}; \
-                 consensus generations and UTXO rows were retained. Returning to an older binary requires a pre-upgrade database backup."
+                 consensus generations and UTXO rows were retained. An older binary requires a stopped pre-upgrade database backup. \
+                 Keep the latest independent signature and exposure journals."
             );
         }
-    }
-
-    // Reset Condition: Need to reset DB if we can't find genesis in current DB
-    if !is_db_reset_needed && (args.testnet || args.devnet || args.simnet) {
-        // Non-mainnet can be restarted, and when it does we need to reset the DB.
-        // This will check if the current Genesis can be found the active consensus
-        // DB (if one exists), and if not then ask to reset the DB.
-        let active_consensus_dir_name = MultiConsensusManagementStore::open_existing(meta_db.clone())
-            .active_consensus_dir_name().unwrap_or_else(|error| {
-                eprintln!("Cannot identify the active consensus directory: {error}. Database reset was not attempted.");
-                exit(1);
-            });
-
-        match active_consensus_dir_name {
-            Some(dir_name) => {
-                let consensus_db = kaspa_database::prelude::ConnBuilder::default()
-                    .with_create_if_missing(false)
-                    .with_db_path(consensus_db_dir.clone().join(dir_name))
-                    .with_files_limit(1)
-                    .with_preset(rocksdb_preset)
-                    .with_wal_dir(wal_dir.clone())
-                    .with_cache_budget(cache_budget)
-                    .build()
-                    .unwrap();
-
-                let headers_store = DbHeadersStore::new(consensus_db, CachePolicy::Empty, CachePolicy::Empty);
-
-                if headers_store.has(config.genesis.hash).unwrap() {
-                    debug!("Genesis is found in active consensus DB. No action needed.");
-                } else {
-                    if gc2_recovery {
-                        eprintln!("GC2 recovery held. The incumbent genesis is missing. Existing data has been preserved.");
-                        exit(1);
-                    }
-                    let msg = "Genesis not found in active consensus DB. This happens when Testnets are restarted and your database needs to be fully deleted. Do you confirm the delete? (y/n)";
-                    get_user_approval_or_exit(msg, args.yes);
-
-                    is_db_reset_needed = true;
-                }
-            }
-            None => {
-                debug!("Consensus not initialized yet. Skipping genesis check.");
-            }
-        }
-    }
-
-    // Will be true if any of the other condition above except args.reset_db
-    // has set is_db_reset_needed to true
-    if is_db_reset_needed && !args.reset_db {
-        // Drop so that deletion works
-        drop(meta_db);
-
-        // Delete
-        check_custody();
-        fs::remove_dir_all(db_dir.clone()).unwrap();
-
-        // Recreate the empty folders
-        fs::create_dir_all(consensus_db_dir.as_path()).unwrap();
-        fs::create_dir_all(meta_db_dir.as_path()).unwrap();
-
-        if args.utxoindex {
-            fs::create_dir_all(utxoindex_db_dir.as_path()).unwrap();
-        }
-
-        // Reopen the DB
-        meta_db = kaspa_database::prelude::ConnBuilder::default()
-            .with_db_path(meta_db_dir)
-            .with_files_limit(META_DB_FILE_LIMIT)
-            .with_preset(rocksdb_preset)
-            .with_wal_dir(wal_dir.clone())
-            .with_cache_budget(cache_budget)
-            .with_storage_bounds(small_db_bounds)
-            .build()
-            .unwrap();
-    }
-
-    if !args.archival && MultiConsensusManagementStore::open_existing(meta_db.clone()).is_archival_node().unwrap() {
-        get_user_approval_or_exit(
-            "--archival is set to false although the node was previously archival. Proceeding may delete archived data. Do you confirm? (y/n)",
-            args.yes,
-        );
     }
 
     let connect_peers = args.connect_peers.iter().map(|x| x.normalize(config.default_p2p_port())).collect::<Vec<_>>();
@@ -1191,7 +1096,7 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
     // Use `num_cpus` background threads for the consensus database as recommended by rocksdb
     let mining_rules = Arc::new(MiningRules::default());
     let consensus_db_parallelism = num_cpus::get();
-    let consensus_factory = Arc::new(ConsensusFactory::new(
+    let consensus_factory = Arc::new(ConsensusFactory::try_new(
         meta_db.clone(),
         &config,
         consensus_db_dir,
@@ -1204,7 +1109,10 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
         rocksdb_preset,
         wal_dir.clone(),
         cache_budget,
-    ));
+    ).unwrap_or_else(|error| {
+        eprintln!("Cannot admit consensus writer: {error}. Verify the active DB, genesis and network. No reset was attempted.");
+        exit(1);
+    }));
     // G14 capacity lane: reclaim before use — obsolete consensus dirs, abandoned temp files, old log
     // archives — and the meta DB's WAL fsync on entering the low-space pause.
     if let Some(budget) = &storage_budget {
@@ -1243,10 +1151,14 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
     // a typo) or a node on the wrong chain. Caught here, on the synced fleet at the upgrade, before
     // fresh nodes refuse and ban every honest peer over it. Logged, not fatal: a public node that
     // refused to start would crash-loop the fleet over a node-policy list.
-    for cp in kaspa_consensus_core::config::ibd_checkpoint::own_chain_contradictions(
+    let own_checkpoints = kaspa_consensus_core::config::ibd_checkpoint::checked_own_chain_contradictions_v1(
         &config.ibd_checkpoints,
         &*consensus_manager.consensus().unguarded_session_blocking(),
-    ) {
+    );
+    if let Err(hold) = &own_checkpoints {
+        kaspa_core::warn!("IBD startup checkpoint self-check deferred until a stable local view is available: {hold}");
+    }
+    for cp in own_checkpoints.into_iter().flatten() {
         kaspa_core::error!(
             "IBD checkpoint {} is contradicted by this node's OWN selected chain (it covers DAA {} but does not pass through \
              that block there): the entry is wrong or this node is on the wrong chain. Peers on this chain are refused but \
@@ -1362,7 +1274,8 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
                 .filter(|f| f.activation != kaspa_consensus_core::config::params::ForkActivation::never())
                 .map(|f| f.policy.queue_policy.clone()),
         )
-        .expect("native Final queue30 startup contract must be provisionable"),
+        .expect("native Final queue30 startup contract must be provisionable")
+        .with_consensus_owner(&consensus_manager),
     ));
     let mining_monitor =
         Arc::new(MiningMonitor::new(mining_manager.clone(), mining_counters, tx_script_cache_counters.clone(), tick_service.clone()));
@@ -1507,12 +1420,15 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
             exit(1);
         })
     });
-    let realtime_exec = args.palw_exec_realtime && palw_duty_plan.round_lane.is_ok()
-        && config.params.palw_exec_payload_v2_fence().is_some()
-        && config.params.palw_winner_schedule_policy().is_some();
-    if args.palw_exec_realtime && !realtime_exec {
-        warn!("--palw-exec-realtime inactive: no eligible bonded lane, EXEC v2 fence or validated schedule");
-    }
+    // Preflight permits starting a worker. Each selected round still checks its own DAA.
+    let realtime_exec = startup.realtime_exec;
+    let publication_lanes = crate::palw_producer::local_publish::Lanes::new(
+        config.params.palw_tx_profile.is_some(),
+        realtime_exec,
+        args.palw_heartbeat_miner_address.is_some() && config.params.palw_heartbeat_lane_fence().is_some(),
+        palw_duty_plan.round_lane.is_ok(),
+        config.params.is_paid_devnet(),
+    );
     let palw_producer_service = if args.palw_produce {
         // **A producer with no way to carry a lifecycle object must not start** (audit M2-10).
         //
@@ -1541,6 +1457,7 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
         let persisted_fee_outpoint = palw_panel_state_dir(&app_dir, network).join("palw-fee-outpoint");
         if matches!(config.params.palw_consensus_mode, kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(_))
             && args.palw_fee_outpoint.is_none()
+            && !startup.base_recovery_only
             && !persisted_fee_outpoint.exists()
         {
             panic!(
@@ -1589,7 +1506,9 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
             .palw_producer_bond
             .clone()
             .or_else(|| genesis_bond_free.then(kaspa_consensus_core::config::params::palw_base_coinbase_recovery_bond_label_v1));
-        if args.palw_producer_bond.is_none() && producer_bond.is_some() {
+        if startup.base_recovery_only {
+            info!("PALW BASE recovery only. No paid claims, bond registration or automatic promotion. Restart with funded duties after registration.");
+        } else if args.palw_producer_bond.is_none() && producer_bond.is_some() {
             info!(
                 "PALW genesis registers no bond: the base-class producer mines the existing idle-floor coinbase. \
                  Its attempt outpoint is not a bond and not a premine. --palw-register-bond spends a matured \
@@ -1600,6 +1519,7 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
             (Some(class_id), Some(key_path), Some(bond), Some(pay_address)) => {
                 let mut producer = crate::palw_producer::PalwProducerService::new(
                     crate::palw_producer::PalwProducerConfig {
+                        base_recovery_only: startup.base_recovery_only,
                         telemetry: palw_telemetry.clone(),
                         key_path: key_path.clone(),
                         bond: bond.clone(),
@@ -1775,11 +1695,7 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
                     flow_context.clone(),
                     config.clone(),
                 );
-                if (config.params.is_paid_devnet() || realtime_exec) && args.palw_heartbeat_miner_address.is_some()
-                    && config.params.palw_heartbeat_lane_fence().is_some()
-                {
-                    producer.local_publish = Some(Default::default());
-                }
+                producer.local_publish = publication_lanes.producer;
                 Some(Arc::new(producer))
             }
             (None, _, _, _) => {
@@ -1830,8 +1746,7 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
                 mining_manager.clone(),
                 flow_context.clone(),
             );
-            heartbeat.local_publish = palw_producer_service.as_ref().and_then(|producer| producer.local_publish.clone())
-                .or_else(|| (realtime_exec || config.params.palw_tx_profile.is_some()).then(Default::default));
+            heartbeat.local_publish = publication_lanes.heartbeat;
             Some(Arc::new(heartbeat))
         }
         (Some(_), None) => {
@@ -1869,9 +1784,7 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
                 flow_context.clone(),
             );
             service.realtime = realtime_exec;
-            if realtime_exec || config.params.palw_tx_profile.is_some() {
-                service.local_publish = palw_heartbeat_miner_service.as_ref().and_then(|h| h.local_publish.clone());
-            }
+            service.local_publish = publication_lanes.exec;
             Some(Arc::new(service))
         }
         Err(_) => None,
@@ -1994,6 +1907,11 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
             telemetry: palw_telemetry.clone(),
         }) as Arc<dyn PalwClassLedgerProvider>
     });
+    // Includes a standby that may have taken over since startup and the
+    // scheduled-duty relay. A Court-only monitor is not a TB1 exchange seat.
+    let tb1_maintenance = tb1_holder.is_some() || tb1_standby.is_some() || tb1_duty_transfer.is_some();
+    #[cfg(feature = "private-integration-config")]
+    let tb1_maintenance = tb1_maintenance || args.private_extra_tb1_holder_dir.is_some();
     let rpc_core_service = Arc::new(
         RpcCoreService::new(
             consensus_manager.clone(),
@@ -2016,6 +1934,7 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
             mining_rule_engine.clone(),
         )
         .with_palw_class_ledger_provider(palw_class_ledger_provider)
+        .with_tb1_maintenance(tb1_maintenance, std::env::var("MISAKA_TB1_MAINTENANCE_ID").ok())
         .with_local_fee_inputs(kaspa_rpc_service::local_fee_inputs::LocalFeeInputs {
             snapshot: crate::palw_tb1_holder::exclusive_fee_inputs,
             hold: crate::palw_tb1_holder::hold_rpc_inputs,

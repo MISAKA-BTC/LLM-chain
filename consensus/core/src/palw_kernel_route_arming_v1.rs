@@ -218,7 +218,7 @@ pub fn palw_kernel_route_arming_record_admits_v1(
 impl Params {
     /// **One kernel route fence's record gate** against the binary's pinned (empty) list.
     pub fn validate_palw_kernel_route_fence_record_v1(&self, fence: PalwKernelRouteGatedFenceV1) -> Result<(), PalwModeV2Error> {
-        self.validate_palw_kernel_route_fence_record_in_v1(fence, PALW_KERNEL_ROUTE_ARMING_RECORDS_V1)
+        self.validate_palw_kernel_route_fence_record_in_v1(fence, self.kernel_arming_records())
     }
 
     /// The record gate against `records`: `Ok` when the fence is not armed (`None`, `never()`); otherwise the ordering (the onboarding

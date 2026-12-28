@@ -74,23 +74,43 @@ fn missing_source(gc2: bool, ordered: bool) -> Result<Observation, CliError> {
     }
 }
 
+// The commitment reader regroups the locations by source and slot. Compare
+// the two RPC pages' shared order before that normalization can hide a swap.
+// The caller visits the hinted groups in order and each body by rising index.
+fn record_location(
+    locations: &mut sources::Locations, ids: &[Hash64], id: Hash64, block: Hash64, index: u32,
+) -> Result<(), &'static str> {
+    if locations.contains_key(&id) {
+        return Err("duplicate-accepted-location");
+    }
+    if ids.get(locations.len()) != Some(&id) {
+        return Err("ordered-acceptance-mismatch");
+    }
+    locations.insert(id, (block, index));
+    Ok(())
+}
+
 /// The chained root commits a sorted set, not application order. Inspect
 /// authenticated bodies for all accepted IDs, including potential same-ID
 /// occurrences with a different witness in another merged body.
 async fn accepted_orders(
-    node: &NodeView, parent: Hash64, header: &kaspa_rpc_core::RpcHeader, ids: &[Hash64],
+    node: &NodeView, rpc: kaspa_rpc_core::RpcBlock, accepting: Hash64, ids: &[Hash64],
     source: Hash64, original: &Transaction, order: Order, payer: Hash64, history: &History,
     view: &PositionPublication,
 ) -> Result<Observation, CliError> {
-    let rpc = node.client.get_block(header.hash, false).await.map_err(rpc_failure)?;
+    let header = &rpc.header;
     let verified = kaspa_consensus_core::header::Header::try_from(&rpc.header).map_err(rpc_failure)?;
     let details = rpc.verbose_data.ok_or_else(|| error("missing POSITION merge set"))?;
-    if details.hash != header.hash || rpc.header.hash != header.hash || !details.is_chain_block
-        || details.selected_parent_hash != parent || kaspa_consensus_core::hashing::header::hash(&verified) != header.hash
+    if details.hash != accepting || header.hash != accepting || !details.is_chain_block
+        || kaspa_consensus_core::hashing::header::hash(&verified) != header.hash
     {
         return Err(error("POSITION accepting header changed during application review"));
     }
+    let parent = details.selected_parent_hash;
     let gc2 = verified.version == kaspa_consensus_core::header::GC2_HEADER_VERSION;
+    if gc2 && verified.gc2_extension.security_parent != parent {
+        return Err(error("POSITION selected parent differs from the GC2 accepting header"));
+    }
     let profile = node.params.isolated_gc2_profile_at(verified.daa_score);
     let hint = if gc2 {
         match sources::read_hint(&node.client, view, &node.params, &verified).await {
@@ -150,24 +170,21 @@ async fn accepted_orders(
                 return Err(error("invalid transaction identity in POSITION merge set"));
             }
             if !pending.contains(&tx.id()) { continue; }
+            if tx.id() == original.id() {
+                observed_original |= original_at(source, source_index, block, index, &expected, &borsh::to_vec(tx).map_err(error)?)?;
+            }
             if ordered {
                 // Missing verbose fields on unrelated transactions can be
                 // recovered only for a unique slot that reopens the header.
                 // Every market candidate still needs its signed witness.
                 let exact = history.accepted_witnesses.get(&tx.id()).is_none_or(|w| *w == (block, hash(tx)));
-                if !exact {
-                    if tx.id() == original.id() {
-                        original_at(source, source_index, block, index, &expected, &borsh::to_vec(tx).map_err(error)?)?;
-                    }
-                    continue;
-                }
-                if locations.insert(tx.id(), (block, u32::try_from(index).map_err(error)?)).is_some() {
-                    return Ok(Observation::Unavailable("duplicate-accepted-location"));
+                if !exact { continue; }
+                if let Err(reason) = record_location(&mut locations, ids, tx.id(), block, u32::try_from(index).map_err(error)?) {
+                    return Ok(Observation::Unavailable(reason));
                 }
             }
             if tx.id() == original.id() {
                 foreign.record_position(tx.id(), order, Some(payer), block, index);
-                observed_original |= original_at(source, source_index, block, index, &expected, &borsh::to_vec(tx).map_err(error)?)?;
             } else if let Some(other) = candidate(&tx.payload, order) {
                 // One ID can occur in multiple merged bodies. Its payload is
                 // committed by the ID. Count the accepted action only once.
@@ -227,19 +244,12 @@ pub(super) async fn effect(
     let Some((accepting, source)) = history.accepted else { return Ok(unknown("no-selected-acceptance")) };
     let Some(child) = history.acceptance_child else { return Ok(unknown("awaiting-committing-child")) };
     let Some(ids) = &history.acceptance_ids else { return Ok(unknown("acceptance-review-limit")) };
-    // Release the first carriage before fetching the second. The two small
-    // projections retain the exact numeric values even beyond JS precision.
-    let Ok((prior, header)) = crate::paid_submission::selected_carriage(node, accepting).await else {
-        return Ok(unknown("prior-carriage-unavailable"));
-    };
-    let parent = prior.parent;
-    let old_root = prior.state_root;
+    // The accepting projection names any older maker ids to read at the
+    // parent. Keep one full carriage live at a time.
+    let rpc = node.client.get_block(accepting, false).await.map_err(rpc_failure)?;
+    let parent = rpc.verbose_data.as_ref().ok_or_else(|| error("missing POSITION merge set"))?.selected_parent_hash;
+    let header = rpc.header.clone();
     let daa = header.daa_score;
-    if prior.state.last_point().is_none_or(|p| p.block != parent || p.daa_score != prior.parent_daa)
-        || (review.parent == parent && review.root.is_some_and(|root| root != old_root))
-    {
-        return Err(error("POSITION review and committed predecessor disagree"));
-    }
     if !node.params.palw_common_admission_active_at(daa) || !node.params.palw_current_protocol_active_at(daa) {
         return Ok(unknown("movement-contract-inactive"));
     }
@@ -254,22 +264,15 @@ pub(super) async fn effect(
     {
         return Err(error("POSITION original is not authenticated under the accepting contract"));
     }
-    let (candidates, foreign) = match accepted_orders(node, parent, &header, ids, source, tx, order, review.payer, history, view).await? {
+    let (candidates, foreign) = match accepted_orders(node, rpc, accepting, ids, source, tx, order, review.payer, history, view).await? {
         Observation::Unavailable(reason) => return Ok(unknown(reason)),
         Observation::Candidates(candidates, foreign) => (candidates, foreign),
     };
     let profile = node.params.palw_market_book_at(daa);
-    let Ok(mut before) = AssetRows::read_with_writers(&prior.state, profile, review.payer, order, &candidates, &foreign) else {
-        return Ok(unknown("prior-account-unavailable"));
-    };
-    let before_commitment = prior.committed_root;
     let account = |state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2| {
         kaspa_rpc_core::market_action::Accounts::selected(state, review.payer, order).and_then(|row| row.encode()).ok()
     };
     use kaspa_rpc_core::market_action::refund;
-    let prior_refund = before.read_refunds(&prior.state, tx.id()).map_err(error)?;
-    let first_account = account(&prior.state);
-    drop(prior);
     let Ok((post, _)) = crate::paid_submission::selected_carriage(node, child).await else {
         return Ok(unknown("post-carriage-unavailable"));
     };
@@ -281,12 +284,32 @@ pub(super) async fn effect(
     let Ok(mut after) = AssetRows::read_with_writers(&post.state, profile, review.payer, order, &candidates, &foreign) else {
         return Ok(unknown("post-account-unavailable"));
     };
+    let post_root = post.state_root;
+    let post_commitment = post.committed_root;
+    let post_account = account(&post.state);
+    let post_refund = after.read_refunds(&post.state, tx.id()).map_err(error)?;
+    drop(post);
+    let Ok((prior, _)) = crate::paid_submission::selected_carriage(node, accepting).await else {
+        return Ok(unknown("prior-carriage-unavailable"));
+    };
+    let old_root = prior.state_root;
+    if prior.parent != parent || prior.state.last_point().is_none_or(|p| p.block != parent || p.daa_score != prior.parent_daa)
+        || (review.parent == parent && review.root.is_some_and(|root| root != old_root))
+    {
+        return Err(error("POSITION review and committed predecessor disagree"));
+    }
+    let Ok(mut before) = after.read_predecessor(&prior.state) else {
+        return Ok(unknown("prior-account-unavailable"));
+    };
+    let before_commitment = prior.committed_root;
+    let first_account = account(&prior.state);
+    let prior_refund = before.read_refunds(&prior.state, tx.id()).map_err(error)?;
+    drop(prior);
     let point = AssetPoint {
         transaction: tx.id(), signed_hash: hash(tx), source,
         source_index: history.source_index.ok_or_else(|| error("missing signed POSITION source index"))?,
-        accepting, committed_by: child, before_root: old_root, after_root: post.state_root, daa,
+        accepting, committed_by: child, before_root: old_root, after_root: post_root, daa,
     };
-    let post_refund = after.read_refunds(&post.state, tx.id()).map_err(error)?;
     let Some(mut result) = before.compare_with_windows(after, point) else {
         return Ok(unknown("inconsistent-action-rows"));
     };
@@ -297,8 +320,8 @@ pub(super) async fn effect(
     }
     result["prior"] = json!({"block":parent,"root":old_root,"committedBy":accepting,
         "commitment":before_commitment,"account":first_account});
-    result["accepted"] = json!({"block":accepting,"root":post.state_root,"committedBy":child,
-        "commitment":post.committed_root,"account":account(&post.state),
+    result["accepted"] = json!({"block":accepting,"root":post_root,"committedBy":child,
+        "commitment":post_commitment,"account":post_account,
         "daa":daa.to_string(),"transaction":tx.id(),"signedHash":hash(tx),
         "acceptedIdRoot":header.accepted_id_merkle_root,"groupSize":ids.len()});
     Ok(result)
@@ -389,6 +412,28 @@ pub(super) fn link_order(
 mod tests {
     use super::*;
     use super::super::tests::{h, page, stamp};
+
+    #[test]
+    fn same_sorted_id_root_does_not_validate_swapped_acceptance_pages() {
+        let ids = [h(9), h(6), h(4), h(7)];
+        let root = chained_accepted_id_root(h(1), ids.to_vec());
+        let rows = [(h(9), h(8), 0), (h(6), h(8), 3), (h(4), h(8), 7), (h(7), h(2), 2)];
+        let review = |page: &[Hash64]| -> Result<sources::Locations, &'static str> {
+            assert!(checked_ids(h(1), root, page, h(6)).is_ok());
+            let mut locations = sources::Locations::new();
+            for (id, block, index) in rows {
+                record_location(&mut locations, page, id, block, index)?;
+            }
+            Ok(locations)
+        };
+        let mut locations = review(&ids).unwrap();
+        assert_eq!(record_location(&mut locations, &ids, h(6), h(2), 4), Err("duplicate-accepted-location"));
+        for (i, j) in [(1, 2), (2, 3)] {
+            let mut swapped = ids;
+            swapped.swap(i, j);
+            assert_eq!(review(&swapped), Err("ordered-acceptance-mismatch"));
+        }
+    }
 
     #[test]
     fn legacy_gc2_merge_metadata_cannot_disprove_a_missing_exec_source() {

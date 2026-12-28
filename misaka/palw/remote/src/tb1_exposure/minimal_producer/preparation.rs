@@ -277,7 +277,13 @@ pub(super) fn check_selected(
 ) -> io::Result<()> {
     use kaspa_consensus_core::{
         mldsa87_primitives::p2pkh_mldsa87_payload, palw_fast_worker_v1::producer::producer_locator,
+        palw_mode_v2::PalwConsensusMode,
+        palw_model_market_v1::moe2::{award_reference::Moe2AwardReference, settlement::Moe2ExecSlot},
         palw_state_v2::fast_jobs::inclusion_clock,
+        palw_tb1::{
+            exec_registration::ExecRegistrationProfile,
+            qf1_original_carrier::{check_winner_funding, check_winner_intake_authority},
+        },
     };
     let proposal = &work.proposal;
     let context = proposal.context().map_err(|e| invalid(format!("producer work context: {e:?}")))?;
@@ -303,6 +309,37 @@ pub(super) fn check_selected(
     state.selected_rate_clock_ms()?.ok_or(io::ErrorKind::WouldBlock)?;
     let clock = inclusion_clock(params, native, state, &lease.profile)?;
     check_deadlines(candidate_daa, clock.0, review.original_deadline_daa, review.original_deadline_ms)?;
+    // ProducerWorkV1 authenticated the semantic parent. A model decision,
+    // pause, Bond or funding window can change before candidate admission.
+    // Only check a pending new Original here, never an accepted Claim.
+    let ExecRegistrationProfile::RegisteredPaidHex64 { accepted, descriptor, .. } = row.profile else {
+        return Err(invalid("producer EXEC lost its registered HEX64 profile"));
+    };
+    let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
+        return Err(invalid("producer needs native consensus authority"));
+    };
+    let slot = Moe2ExecSlot {
+        registration: row.key,
+        slot: context.exec_slot,
+        close: proposal.execution_close,
+        close_daa: work.close_daa,
+        quote: row.quote.ok_or_else(|| invalid("producer lost its signed funding quote"))?,
+    };
+    let reference = Moe2AwardReference::for_slot(Hash64::default(), work.input.container_label(), &slot);
+    if reference.reservation != proposal.reservation || work.producer != review.miner_bond {
+        return Err(invalid("producer reservation or Bond differs from committed Job"));
+    }
+    check_winner_intake_authority(
+        state,
+        &bundle.state,
+        params.palw_current_protocol_cut(),
+        candidate_daa,
+        (row.class_id, accepted, descriptor),
+        work.producer,
+    )
+    .map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why))?;
+    check_winner_funding(reference, state, candidate_daa, row, work.close_daa)
+        .map_err(|why| funding_error(candidate_daa, slot.quote.deadline, why))?;
     let input = body.original_fee.input;
     if !state.fast_job_locked_fee_outpoints()?.contains(&input) {
         return Err(io::ErrorKind::WouldBlock.into());
@@ -312,6 +349,21 @@ pub(super) fn check_selected(
         return Err(invalid("producer Original input differs from selected fee grant"));
     }
     Ok(())
+}
+
+// A signed quote covers its deadline inclusively. Do not treat a broken
+// booking inside that window as ordinary expiry.
+fn funding_error(daa: u64, deadline: u64, why: &'static str) -> io::Error {
+    if daa > deadline { io::Error::new(io::ErrorKind::WouldBlock, why) } else { invalid(why) }
+}
+
+// Recheck publication even on missing or invalid input. A mixed read
+// cannot establish that durable Job data is inconsistent.
+pub(super) fn checked_read<T>(current: impl Fn() -> io::Result<()>, read: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    current()?;
+    let result = read();
+    current()?;
+    result
 }
 
 fn check_deadlines(daa: u64, clock_ms: u64, until_daa: u64, until_ms: u64) -> io::Result<()> {
@@ -342,6 +394,32 @@ pub(super) fn spendable(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn candidate_quote_is_inclusive_and_preserves_booking_errors() {
+        assert_eq!(funding_error(99, 100, "booking").kind(), io::ErrorKind::InvalidData);
+        assert_eq!(funding_error(100, 100, "booking").kind(), io::ErrorKind::InvalidData);
+        assert_eq!(funding_error(101, 100, "expired").kind(), io::ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn changed_publication_supersedes_missing_invalid_and_successful_reads() {
+        for result in [Ok(Some(1)), Ok(None), Err(invalid("transient mismatch"))] {
+            let generation = std::cell::Cell::new(Some(1));
+            let read = checked_read(
+                || same_generation(Some(1), generation.get()),
+                || {
+                    generation.set(Some(3));
+                    result
+                },
+            );
+            assert_eq!(read.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        }
+        let stable = checked_read(|| Ok(()), || Err::<(), _>(invalid("real mismatch")));
+        assert_eq!(stable.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        let stale = checked_read::<()>(|| same_generation(Some(1), None), || panic!("stale read"));
+        assert_eq!(stale.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    }
 
     fn key() -> Key {
         let h = Hash64::from_u64_word;

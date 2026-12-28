@@ -1,11 +1,16 @@
 //! Realized income is separate from initial authority and wallet change.
 //! This module only accepts complete bundles returned by the own native reader.
 use super::*;
+use super::super::action_journal::{journal_error, original_state, OriginalState};
 use kaspa_consensus_core::{api::ConsensusApi, palw_autonomous_income::NativeServiceIncomeV1, tx::Transaction};
 use std::collections::VecDeque;
 
 #[path = "income_scan.rs"]
 mod scan;
+#[path = "income_coins.rs"]
+mod coins;
+#[path = "income_job.rs"]
+mod job;
 
 const MAX_INCOME_BYTES: usize = 64 << 10;
 
@@ -25,8 +30,12 @@ type ObservationV1 = (u16, Hash64, Hash64, Hash64, TransactionOutpoint, Hash64, 
 #[derive(Default)]
 pub(super) struct Book {
     scan: scan::Scan,
+    // One speculative read after an otherwise idle funding pass. Neither
+    // hint is recovered as authority or as a quoted receipt on restart.
+    idle_candidate: Option<Hash64>,
+    idle_checked: Option<(Hash64, u64, u64, Hash64)>,
     previews: VecDeque<Preview>,
-    receipts: BTreeMap<(Hash64, u32), NativeServiceIncomeV1>,
+    receipts: BTreeMap<(Hash64, u32), (usize, NativeServiceIncomeV1)>,
     total: u64,
     // Scheduling only. A retained output may temporarily disappear on reorg.
     // Always revisit the next receipt before retrying the same unavailable one.
@@ -37,6 +46,10 @@ pub(super) struct Book {
     // In-memory work list only. Policy::add reconstructs it from original
     // reservations on every restart, including groups.
     observations: VecDeque<Hash64>,
+    // Only reduces polling at a stationary tip. Never restored or consulted
+    // by a funding decision. Every publication reopens the exact payment.
+    checked_view: Option<(Hash64, u64, u64)>,
+    checked_jobs: HashSet<Hash64>,
     // Unlike observations, this survives a historical spend being recorded.
     // Rebuild from the original reservations, including after a reorg.
     actions: BTreeMap<(Hash64, u32), Hash64>,
@@ -65,13 +78,20 @@ impl Book {
         let next = self.receipt_cursor
             .and_then(|key| self.receipts.range((Excluded(key), Unbounded)).next())
             .or_else(|| self.receipts.first_key_value());
-        let (&key, proof) = next?;
+        let (&key, (_, proof)) = next?;
         let point = proof.outpoint;
         if self.receipt_cursor.is_some_and(|last| key <= last) {
             self.wrap_retained();
         }
         self.receipt_cursor = Some(key);
         Some(point)
+    }
+
+    fn needs_observation(&mut self, view: (Hash64, u64, u64)) -> bool {
+        if self.checked_view.replace(view) != Some(view) {
+            self.checked_jobs.clear();
+        }
+        self.checked_jobs.len() != self.observations.len()
     }
 
     fn next_observation(&mut self) -> Option<Hash64> {
@@ -81,7 +101,7 @@ impl Book {
     }
 
     pub(super) fn proof(&self, point: TransactionOutpoint) -> Option<&NativeServiceIncomeV1> {
-        self.receipts.get(&(point.transaction_id, point.index))
+        self.receipts.get(&(point.transaction_id, point.index)).map(|(_, proof)| proof)
     }
 
     pub(super) fn preview_or_proof(&self, point: TransactionOutpoint) -> Option<&NativeServiceIncomeV1> {
@@ -108,9 +128,9 @@ impl Book {
     }
 }
 
-// Only fresh quotes use this path. A reservation never substitutes a
-// different input. Preserve a permanent failure, and reject even a pending
-// result from a different publication before recording a scheduling hint.
+// Fresh quotes and read-only spend observations can defer an origin.
+// A reservation never substitutes a different input. Preserve a permanent
+// failure and recheck the publication before recording a scheduling hint.
 fn origin_result<T>(
     result: io::Result<Option<T>>,
     current: impl FnOnce() -> io::Result<()>,
@@ -131,6 +151,8 @@ fn origin_result<T>(
 
 enum SpendRead {
     Observed,
+    // A direct Job remains in rotation even after acceptance.
+    SelectedJob,
     Unconfirmed,
     Pending { continues: bool },
 }
@@ -145,6 +167,7 @@ impl Policy {
             || proof.recipient != self.terms.payer
             || proof.events.iter().any(|event| Some(event.protocol_profile) != self.terms.gc2_profile)
             || self.terms.authorized_sources.contains(&proof.outpoint)
+            || self.change.contains(proof.outpoint)
             || self.income.receipts.contains_key(&(proof.outpoint.transaction_id, proof.outpoint.index))
         {
             return Err(invalid("service income bundle is duplicate or outside signed authority"));
@@ -156,30 +179,37 @@ impl Policy {
     fn add_income(&mut self, proof: NativeServiceIncomeV1) -> io::Result<()> {
         self.income.total = self.income.total.checked_add(proof.sompi).ok_or_else(|| invalid("income sum overflow"))?;
         self.income.previews.retain(|p| p.proof.outpoint != proof.outpoint);
-        self.income.receipts.insert((proof.outpoint.transaction_id, proof.outpoint.index), proof);
+        let slot = self.income.receipts.len();
+        self.income.receipts.insert((proof.outpoint.transaction_id, proof.outpoint.index), (slot, proof));
         Ok(())
     }
 
     pub(super) fn restore_income(&mut self, root: &Path) -> io::Result<()> {
         let Some(authority) = self.terms.service_income else { return Ok(()) };
-        let mut missing = false;
-        for index in 0..authority.maximum_outputs as usize {
-            let name = format!("autonomous-income-{}-{index}", self.id);
-            match bounded_packet(&root.join(name), MAX_INCOME_BYTES)? {
-                Some(raw) => {
-                    if missing {
-                        return Err(invalid("SigningStateUncertain: income journal has a gap"));
-                    }
-                    let proof: NativeServiceIncomeV1 = borsh::from_slice(&raw)?;
-                    if !self.income_fits(&proof)? {
-                        return Err(invalid("SigningStateUncertain: retained income exceeds the finite reinvestment budget"));
-                    }
-                    self.add_income(proof)?;
-                }
-                None => missing = true,
+        let prefix = format!("autonomous-income-{}-", self.id);
+        let count = super::change::receipt_slots(root, &prefix, authority.maximum_outputs)?;
+        for index in 0..count {
+            let raw = bounded_packet(&root.join(format!("{prefix}{index}")), MAX_INCOME_BYTES).map_err(journal_error)?
+                .ok_or_else(|| invalid("SigningStateUncertain: income receipt disappeared"))?;
+            let proof: NativeServiceIncomeV1 = borsh::from_slice(&raw)?;
+            if !self.income_fits(&proof)? {
+                return Err(invalid("SigningStateUncertain: retained income exceeds the finite reinvestment budget"));
             }
+            self.add_income(proof)?;
         }
         Ok(())
+    }
+
+    // The receipt and debit are separate durable appends. A cached proof
+    // must never hide a missing, swapped or damaged file after recovery.
+    pub(super) fn retained_income(&self, root: &Path, point: TransactionOutpoint) -> io::Result<&NativeServiceIncomeV1> {
+        let (index, proof) = self.income.receipts.get(&(point.transaction_id, point.index))
+            .ok_or_else(|| invalid("SigningStateUncertain: missing retained income"))?;
+        let path = root.join(format!("autonomous-income-{}-{index}", self.id));
+        if bounded_packet(&path, MAX_INCOME_BYTES).map_err(journal_error)? != Some(borsh::to_vec(proof)?) {
+            return Err(invalid("SigningStateUncertain: retained income changed"));
+        }
+        Ok(proof)
     }
 
     pub(in crate::palw_tb1_holder::successor_exchange::funding) fn spends_income(&self, tx: &Transaction) -> bool {
@@ -210,6 +240,7 @@ impl Policy {
             .get(&(point.transaction_id, point.index))
             .and_then(|id| self.reservations.get(id))
             .ok_or_else(|| invalid("SigningStateUncertain: service income spend lacks its original reservation"))?;
+        self.retained_income(root, point)?;
         super::super::action_journal::require_original(root, record.action, record.binding, tx)
     }
 
@@ -218,6 +249,34 @@ impl Policy {
         // Preserve WouldBlock from the bounded GC2 ancestry walk. An
         // incomplete walk is neither a broken journal nor a spending grant.
         native.palw_gc2_checked_ancestor_v1(authority.from_block, allocation)
+    }
+
+    pub(in crate::palw_tb1_holder::successor_exchange::funding) fn check_job_source_at_send(
+        &self, root: &Path, native: &dyn ConsensusApi, config: &Config, tip: Hash64, epoch: u64, tx: &Transaction,
+    ) -> io::Result<()> {
+        let [input] = tx.inputs.as_slice() else { return Err(invalid("Job needs its original carrier input")) };
+        let point = input.previous_outpoint;
+        let row = self.reserved_sources.get(&point).and_then(|action| self.reservations.get(action))
+            .filter(|r| r.sources.as_slice() == [point]).ok_or_else(|| invalid("missing Job payment reservation"))?;
+        let entry = super::super::job_preflight::selected_coin(native, point)?.ok_or(io::ErrorKind::WouldBlock)?;
+        if entry.amount != row.input_sompi { return Err(io::ErrorKind::WouldBlock.into()); }
+        super::super::check_role_source(native, point, &entry, &|_| false)?;
+        match row.source_class {
+            SourceClass::EarnedServiceIncome => {
+                let proof = self.retained_income(root, point)?;
+                if !entry.is_coinbase || entry.block_daa_score != proof.utxo_daa
+                    || kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_payload(&entry.script_public_key) != Some(proof.recipient)
+                    || !kaspa_consensus_core::dns_finality::coinbase_spend_settled(
+                        proof.utxo_daa, native.get_virtual_daa_score(), config.params.coinbase_spend_maturity(), None)
+                    || !self.receipt_live(native, tip, proof)?
+                {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                Ok(())
+            }
+            SourceClass::SpendableNative => self.authorize_change_sources(root, native, config, tip, epoch, &[(point, entry)]),
+            _ => Err(invalid("unexpected Job carrier funding class")),
+        }
     }
 
     fn receipt_live(&self, native: &dyn ConsensusApi, tip: Hash64, proof: &NativeServiceIncomeV1) -> io::Result<bool> {
@@ -246,9 +305,16 @@ impl Policy {
         cost: PacketCost<'_>,
         spent: &impl Fn(TransactionOutpoint) -> bool,
     ) -> io::Result<Option<TransactionOutpoint>> {
+        // Even an unsuccessful quote has used this turn's discovery opportunity.
+        self.income.idle_candidate = None;
+        self.income.idle_checked = None;
         let genesis = self.terms.genesis;
+        // Named income actions do not pass through select_ordinary. Skip
+        // another mounted payer's debit before consuming this quote turn.
+        let busy = self.journal.debits.as_ref().map(|d| d.probe(action));
         let result = self.select_income_once(native, config, tip, action, cost, &|point| {
-            spent(point) || crate::palw_tb1_holder::fee_scope::key_in_use(genesis, point)
+            spent(point) || busy.as_ref().is_some_and(|probe| probe(point))
+                || crate::palw_tb1_holder::fee_scope::key_in_use(genesis, point)
         });
         // Persist progress even when one unavailable receipt yielded WouldBlock.
         let saved = self.income.save(root, self.id);
@@ -286,7 +352,7 @@ impl Policy {
         mut cost: PacketCost<'_>,
         spent: &impl Fn(TransactionOutpoint) -> bool,
     ) -> io::Result<Option<TransactionOutpoint>> {
-        let used = self.usage(None);
+        let used = self.usage(Some(action));
         let room = self.terms.maximum_reserved_input_sompi.saturating_sub(used.input).saturating_sub(cost.pending_input);
         cost.fee_cap = cost
             .fee_cap
@@ -305,15 +371,12 @@ impl Policy {
         };
         self.terms.check_params(&config.params)?;
         let authority = self.terms.service_income.ok_or_else(|| invalid("service-income row lacks signed source authority"))?;
-        if let Some(record) = self.reservations.get(&action) {
+        if let Some(record) = self.reservations.get(&action).or_else(|| self.journal.job_holds.get(&action)) {
             if record.source_class != SourceClass::EarnedServiceIncome || record.sources.len() != 1 {
                 return Err(invalid("SigningStateUncertain: income action changed its original source class"));
             }
             let point = record.sources[0];
-            let proof = self
-                .income
-                .receipts
-                .get(&(point.transaction_id, point.index))
+            let proof = self.income.proof(point)
                 .ok_or_else(|| invalid("SigningStateUncertain: reserved income proof is missing"))?;
             return Ok((!spent(point) && self.receipt_live(native, tip, proof)?).then_some(point));
         }
@@ -536,8 +599,56 @@ impl Policy {
         Ok(())
     }
 
+    // Existing receipts have their own protected rows. Only the exact
+    // suffix to be appended can be recovered from a private preparation.
+    pub(super) fn income_image(&self, records:&[Reservation])->io::Result<Vec<(u32,Vec<u8>)>> {
+        self.check_income_group(records)?;
+        let mut rows=Vec::new();
+        for row in records.iter().filter(|r|r.source_class==SourceClass::EarnedServiceIncome) {
+            let [point]=row.sources.as_slice() else{return Err(invalid("missing income debit"))};
+            if self.income.proof(*point).is_none() {
+                let index=u32::try_from(self.income.receipts.len()+rows.len()).map_err(io::Error::other)?;
+                rows.push((index,borsh::to_vec(self.income.preview(row,*point)?)?));
+            }
+        }
+        Ok(rows)
+    }
+
+    pub(super) fn validate_income_image(&mut self,root:&Path,records:&[Reservation],image:&[(u32,Vec<u8>)])->io::Result<()> {
+        if image.is_empty(){return Ok(());}
+        let bad=||invalid("SigningStateUncertain: interrupted income differs from the payer or source");
+        let authority=self.terms.service_income.ok_or_else(bad)?;
+        let prefix=format!("autonomous-income-{}-",self.id);
+        let count=super::change::receipt_slots(root,&prefix,authority.maximum_outputs)?;
+        let mut next=image[0].0;
+        if next>count{return Err(bad());}
+        let mut earned=records.iter().filter(|r|r.source_class==SourceClass::EarnedServiceIncome);
+        for (i,raw) in image {
+            if *i!=next || *i>=authority.maximum_outputs || raw.len()>MAX_INCOME_BYTES{return Err(bad());}
+            let proof:NativeServiceIncomeV1=borsh::from_slice(raw)?;
+            let row=earned.find(|r|r.sources.as_slice()==[proof.outpoint]).ok_or_else(bad)?;
+            if row.input_sompi!=proof.sompi {return Err(bad());}
+            if *i>=count {
+                if *i as usize!=self.income.receipts.len() || !self.income_fits(&proof)? {return Err(bad());}
+                self.add_income(proof)?;
+            }
+            if *i<count && bounded_packet(&root.join(format!("{prefix}{i}")),MAX_INCOME_BYTES)?.as_ref()!=Some(raw){
+                return Err(bad());
+            }
+            next=next.checked_add(1).ok_or_else(bad)?;
+        }
+        if count>next{return Err(bad());}
+        Ok(())
+    }
+
     pub(super) fn commit_income(&mut self, root: &Path, records: &[Reservation]) -> io::Result<()> {
         self.check_income_group(records)?;
+        for row in records.iter().filter(|row| row.source_class == SourceClass::EarnedServiceIncome) {
+            let [point] = row.sources.as_slice() else { return Err(invalid("missing income debit source")) };
+            if self.income.proof(*point).is_some() {
+                self.retained_income(root, *point)?;
+            }
+        }
         for row in records {
             if row.source_class != SourceClass::EarnedServiceIncome || self.has_reservation(row.action) {
                 continue;
@@ -551,9 +662,48 @@ impl Policy {
         Ok(())
     }
 
+    // Private evidence is staged by content, never by a reusable numeric
+    // slot. Only a committed Job can add it to the finite income journal.
+    pub(in crate::palw_tb1_holder::successor_exchange::funding) fn job_income(&self,cost:&Reservation)->io::Result<Option<Hash64>>{
+        if cost.source_class!=SourceClass::EarnedServiceIncome {return Ok(None)}
+        self.check_income_group(std::slice::from_ref(cost))?;
+        let proof=self.income.preview_or_proof(cost.sources[0]).ok_or(io::ErrorKind::WouldBlock)?;
+        Ok(Some(digest(&borsh::to_vec(proof)?)))
+    }
+
+    pub(in crate::palw_tb1_holder::successor_exchange::funding) fn stage_job_income(
+        &self,root:&Path,cost:&Reservation,id:Option<Hash64>
+    )->io::Result<()>{
+        if self.job_income(cost)?!=id {return Err(io::ErrorKind::WouldBlock.into())}
+        if let Some(id)=id {
+            let proof=self.income.preview_or_proof(cost.sources[0]).ok_or(io::ErrorKind::WouldBlock)?;
+            super::super::super::retain_once(root,&format!("resident-job-income-v1-{id}"),&borsh::to_vec(proof)?)?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::palw_tb1_holder::successor_exchange::funding) fn restore_job_income(
+        &mut self,root:&Path,cost:&Reservation,id:Option<Hash64>
+    )->io::Result<()>{
+        let damaged=||invalid("SigningStateUncertain: missing or changed Job income");
+        if (cost.source_class==SourceClass::EarnedServiceIncome)!=id.is_some(){return Err(damaged())}
+        let Some(id)=id else{return Ok(())};
+        let [point]=cost.sources.as_slice() else{return Err(damaged())};
+        if self.income.proof(*point).is_some(){
+            let prior=self.retained_income(root,*point)?;
+            if digest(&borsh::to_vec(prior)?)!=id || cost.input_sompi!=prior.sompi{return Err(damaged())}
+            return Ok(());
+        }
+        let raw=bounded_packet(&root.join(format!("resident-job-income-v1-{id}")),MAX_INCOME_BYTES)?.ok_or_else(damaged)?;
+        if digest(&raw)!=id{return Err(damaged())}
+        let proof:NativeServiceIncomeV1=borsh::from_slice(&raw)?;
+        if proof.outpoint!=*point || proof.sompi!=cost.input_sompi || !self.income_fits(&proof)? {return Err(damaged())}
+        self.append_income(root,proof)
+    }
+
     fn append_income(&mut self, root: &Path, proof: NativeServiceIncomeV1) -> io::Result<()> {
         let raw = borsh::to_vec(&proof)?;
-        super::super::super::retain_once(root, &format!("autonomous-income-{}-{}", self.id, self.income.receipts.len()), &raw)?;
+        super::super::super::retain_once(root, &format!("autonomous-income-{}-{}", self.id, self.income.receipts.len()), &raw).map_err(journal_error)?;
         self.add_income(proof)
     }
 
@@ -575,8 +725,8 @@ impl Policy {
     }
 
     /// Evidence of an actual accepted spend, not merely a signed or submitted
-    /// transaction. Its exact change output must be in the native UTXO set and
-    /// its earned input consumed. Own change never becomes another income row.
+    /// transaction. A Job requires selected acceptance of the exact carrier,
+    /// including after its change was reused. Own change is never new income.
     pub(in crate::palw_tb1_holder) fn observe_reinvestment(
         &mut self,
         root: &Path,
@@ -592,9 +742,12 @@ impl Policy {
         // Preserve any hard journal error, even if the other read needs retry.
         let observed = self.observe_spends(root, native, config, tip);
         let prepared = self.prepare_income(native, tip);
+        if !matches!(observed, Ok(false)) || prepared.is_err() {
+            self.income.idle_candidate = None;
+        }
         let saved = self.income.save(root, self.id);
         let mut pending = false;
-        for result in [observed, prepared, saved] {
+        for result in [observed.map(|_| ()), prepared, saved] {
             match result {
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => pending = true,
                 other => other?,
@@ -602,6 +755,43 @@ impl Policy {
         }
         if pending { return Err(io::ErrorKind::WouldBlock.into()); }
         Ok(())
+    }
+
+    // At most one allocation after every normal lane has yielded. Leave
+    // the first usable ID in place: even on this exact publication the
+    // actual quote must re-open its origin, maturity, locks and both coins.
+    pub(in crate::palw_tb1_holder::successor_exchange::funding) fn prime_idle_income(
+        &mut self, root: &Path, native: &dyn ConsensusApi, tip: Hash64, epoch: u64,
+    ) -> io::Result<()> {
+        let Some(id) = self.income.idle_candidate.take() else { return Ok(()) };
+        if self.income.pending.front() != Some(&id) { return Ok(()); }
+        let view = super::source_view::SourceView::open(native, tip, epoch, true, true)?;
+        let generation = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
+        let probe = (tip, epoch, generation, id);
+        if self.income.idle_checked == Some(probe) { return Ok(()); }
+        let selected = self.income_anchor_selected(native, id)?;
+        view.check()?;
+        let proof = if selected {
+            native.palw_autonomous_service_income_v1(tip, id, self.terms.payer)?
+        } else { None };
+        view.check()?;
+        if let Some(proof) = proof {
+            if proof.allocation_block != id {
+                return Err(invalid("idle service receipt belongs to another allocation"));
+            }
+            // Mempool conflicts, transaction price and temporary bookings
+            // belong to the later action. Never charge a preview here.
+            if self.eligible_income(&proof, &|_| false, |_| Ok(true))? {
+                self.income.idle_checked = Some(probe);
+                return Ok(());
+            }
+        }
+        // A true miss advances only the current page, never a retained
+        // receipt or a continuation. Discovery retries on the next sweep.
+        view.check()?;
+        self.income.pending.pop_front();
+        self.income.idle_checked = None;
+        self.income.save(root, self.id)
     }
 
     fn reinvestment_name(&self, action: Hash64) -> io::Result<String> {
@@ -626,7 +816,7 @@ impl Policy {
         {
             return Err(invalid("missing original income reservation"));
         }
-        let proof = self.income.proof(point).ok_or_else(|| invalid("missing retained reinvestment origin"))?;
+        let proof = self.retained_income(root, point)?;
         if !tx.id_is_current()
             || tx.inputs.len() != 1
             || tx.inputs[0].previous_outpoint != point
@@ -656,7 +846,7 @@ impl Policy {
             ))
         };
         let name = self.reinvestment_name(record.action)?;
-        if let Some(raw) = bounded_packet(&root.join(&name), MAX_INCOME_BYTES)? {
+        if let Some(raw) = bounded_packet(&root.join(&name), MAX_INCOME_BYTES).map_err(journal_error)? {
             // An observation is historical, never a new spending grant.
             let (.., block, state, epoch): ObservationV1 = borsh::from_slice(&raw)?;
             if encode(block, state, epoch)? != raw {
@@ -665,7 +855,7 @@ impl Policy {
             return Ok(true);
         }
         let Some((block, state, epoch)) = selected else { return Ok(false) };
-        super::super::super::retain_once(root, &name, &encode(block, state, epoch)?)?;
+        super::super::super::retain_once(root, &name, &encode(block, state, epoch)?).map_err(journal_error)?;
         Ok(true)
     }
 
@@ -675,9 +865,9 @@ impl Policy {
         native: &dyn ConsensusApi,
         config: &Config,
         tip: Hash64,
-    ) -> io::Result<()> {
+    ) -> io::Result<bool> {
         if self.income.observations.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         let generation = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
         let (before, stable) = native.pruning_import_status().map_err(io::Error::other)?;
@@ -705,33 +895,43 @@ impl Policy {
             }
             Ok(())
         };
+        current()?;
+        let view = (tip, before.epoch, generation);
+        if !self.income.needs_observation(view) {
+            return Ok(false);
+        }
         let observe = |policy: &Self, action: Hash64| -> io::Result<SpendRead> {
+            if policy.income.checked_jobs.contains(&action) {
+                return Ok(SpendRead::SelectedJob);
+            }
             let record = policy.reservations.get(&action).ok_or_else(|| invalid("missing income reservation"))?;
             let point = *record.sources.first().ok_or_else(|| invalid("missing reinvestment input"))?;
             let proof = policy.income.proof(point).ok_or_else(|| invalid("missing retained reinvestment origin"))?;
-            let Some(raw) = bounded_packet(&root.join(format!("funded-action-{}.signed", record.action)), 16 << 20)? else {
-                if bounded_packet(&root.join(policy.reinvestment_name(action)?), MAX_INCOME_BYTES)?.is_some() {
-                    return Err(invalid("missing original signed reinvestment"));
+            let tx = match original_state(root, action, record.binding)? {
+                OriginalState::Unsigned | OriginalState::IntentOnly => None,
+                OriginalState::Signed(tx) | OriginalState::DispatchUnknown(tx) => Some(tx),
+            };
+            let Some(tx) = tx else {
+                if bounded_packet(&root.join(policy.reinvestment_name(action)?), MAX_INCOME_BYTES).map_err(journal_error)?.is_some() {
+                    return Err(invalid("SigningStateUncertain: missing original signed reinvestment"));
                 }
                 return Ok(SpendRead::Unconfirmed);
             };
-            let (checksum, wire) = raw.split_first_chunk::<64>().ok_or_else(|| invalid("truncated signed reinvestment"))?;
-            if checksum != blake2b_simd::blake2b(wire).as_bytes() {
-                return Err(invalid("corrupt signed reinvestment"));
+            let historical = policy.reinvestment_evidence(root, record, &tx, None)?;
+            if let Some(offer) = job::offer_hint(&tx.payload)? {
+                return policy.observe_job_payment(
+                    root, native, config, view, record, &tx, proof, &offer, &current,
+                );
             }
-            let tx: kaspa_consensus_core::tx::Transaction = borsh::from_slice(wire)?;
-            super::super::action_journal::require_original(root, action, record.binding, &tx)?;
-            if policy.reinvestment_evidence(root, record, &tx, None)? {
+            // Non-Job carriers only keep historical expenditure evidence.
+            if historical {
                 return Ok(SpendRead::Observed);
             }
             let change = TransactionOutpoint::new(tx.id(), 0);
-            if native.get_checked_virtual_utxo_entry_v1(point)?.is_some() || native.get_checked_selected_utxo_entry_v1(point)?.is_some() {
-                return Ok(SpendRead::Unconfirmed);
-            }
-            let Some(entry) = native.get_checked_virtual_utxo_entry_v1(change)? else { return Ok(SpendRead::Unconfirmed) };
-            if native.get_checked_selected_utxo_entry_v1(change)?.as_ref() != Some(&entry) { return Ok(SpendRead::Unconfirmed); }
-            if entry.is_coinbase || entry.amount != tx.outputs[0].value || entry.script_public_key != tx.outputs[0].script_public_key {
-                return Err(invalid("native reinvestment change differs from the signed spend"));
+            match coins::check(native, point, change, &tx.outputs[0], &current)? {
+                coins::State::Matched => (),
+                coins::State::Unconfirmed => return Ok(SpendRead::Unconfirmed),
+                coins::State::Waiting => return Ok(SpendRead::Pending { continues: false }),
             }
             // Only the original income's typed history walk can ask for
             // another slot. A journal error must never become a retry hint.
@@ -753,7 +953,9 @@ impl Policy {
             policy.reinvestment_evidence(root, record, &tx, Some((tip, root_at_tip, before.epoch)))?;
             Ok(SpendRead::Observed)
         };
-        self.observe_spend_pass(before.epoch, observe)
+        self.observe_spend_pass(before.epoch, observe)?;
+        current()?;
+        Ok(true)
     }
 
     fn observe_spend_pass(&mut self, epoch: u64, mut observe: impl FnMut(&Self, Hash64) -> io::Result<SpendRead>) -> io::Result<()> {
@@ -770,6 +972,9 @@ impl Policy {
                 }
             };
             pending |= matches!(read, SpendRead::Pending { .. });
+            if matches!(read, SpendRead::SelectedJob) {
+                self.income.checked_jobs.insert(action);
+            }
             self.income.finish_spend(epoch, action, read)?;
         }
         if pending {
@@ -785,7 +990,7 @@ mod tests {
     use super::*;
     use kaspa_consensus_core::palw_autonomous_income::ServiceIncomeEventV1;
 
-    fn open(root: &Path, count: u32, limit: u64) -> io::Result<Policy> {
+    pub(super) fn open(root: &Path, count: u32, limit: u64) -> io::Result<Policy> {
         let (_, key, mut terms) = fixture();
         terms.gc2_profile = Some(Hash64::from_u64_word(11));
         terms.service_income =
@@ -794,7 +999,7 @@ mod tests {
         Policy::open(root, terms.genesis, terms.fee_plan, &key.verification_key)?.ok_or_else(|| invalid("missing test policy"))
     }
 
-    fn proof(policy: &Policy, n: u64, sompi: u64) -> NativeServiceIncomeV1 {
+    pub(super) fn proof(policy: &Policy, n: u64, sompi: u64) -> NativeServiceIncomeV1 {
         let h = Hash64::from_u64_word;
         let recipient = policy.terms.payer;
         let allocation_block = h(n + 1);
@@ -830,6 +1035,59 @@ mod tests {
         assert!(policy.eligible_income(&proof, &|_| false, |_| Ok(true)).unwrap());
         policy.income.stage(Preview { action: row.action, tip: row.selected_tip, epoch: row.import_epoch, proof });
         row
+    }
+
+    #[test]
+    fn committed_job_replays_exact_income_only_once_and_rejects_a_substitution() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let mut p = open(root, 1, 1000)?;
+        let row = stage(&mut p, 20);
+        let id = p.job_income(&row)?;
+        assert!(id.is_some());
+        p.stage_job_income(root, &row, id)?;
+        drop(p);
+        let mut restored = open(root, 1, 1000)?;
+        assert_eq!(restored.income.total, 0);
+        let mut wrong = row.clone();
+        wrong.sources = record(21).sources;
+        assert!(restored.restore_job_income(root, &wrong, id).is_err());
+        restored.restore_job_income(root, &row, id)?;
+        drop(restored);
+        let mut restored = open(root, 1, 1000)?;
+        restored.restore_job_income(root, &row, id)?;
+        assert_eq!((restored.income.receipts.len(), restored.income.total), (1, 1000));
+        assert!(restored.restore_job_income(root, &row, None).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn prepared_income_recovers_only_the_exact_unwritten_suffix() -> io::Result<()> {
+        let tmp=tempfile::tempdir()?;
+        let root=tmp.path();
+        let mut p=open(root,2,2000)?;
+        let records=[stage(&mut p,20),stage(&mut p,30)];
+        let image=p.income_image(&records)?;
+        assert_eq!(image.len(),2);
+        let id=p.id;
+        drop(p);
+        std::fs::write(root.join(format!("autonomous-income-{id}-0")),&image[0].1)?;
+        let mut restored=open(root,2,2000)?;
+        assert_eq!(restored.income.total,1000);
+        let mut wrong=image.clone();
+        wrong.swap(0,1);
+        assert!(restored.validate_income_image(root,&records,&wrong).is_err());
+        let mut wrong=image.clone();
+        wrong[0].1[0]^=1;
+        assert!(restored.validate_income_image(root,&records,&wrong).is_err());
+        restored.validate_income_image(root,&records,&image)?;
+        assert_eq!((restored.income.receipts.len(),restored.income.total),(2,2000));
+        let group=super::super::group::encode(id,0,&records)?;
+        restored.restore_group(0,&group,false)?;
+        assert_eq!((restored.reserved_fees,restored.reserved_input),(100,2000));
+        assert!(restored.restore_group(0,&group,false).is_err());
+        assert_eq!((restored.reserved_fees,restored.reserved_input),(100,2000));
+        Ok(())
     }
 
     #[test]
@@ -882,6 +1140,78 @@ mod tests {
         assert!(reserved.commit_income(root, &[other]).is_err());
         assert_eq!(reserved.income.actions.len(), 1);
         assert_eq!(reserved.income.total, 1000);
+    }
+
+    #[test]
+    fn pooled_income_debits_one_slot_once_and_never_repairs_a_missing_or_aliased_receipt() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let mut policy = open(root, 2, 2000).unwrap();
+        let mut row = stage(&mut policy, 20);
+        let mut second = proof(&policy, 40, 650).events[0];
+        let pooled = &mut policy.income.previews.back_mut().unwrap().proof;
+        pooled.events[0].sompi = 350;
+        second.allocated_at = pooled.allocation_block;
+        pooled.events.push(second);
+        pooled.check_bundle().unwrap();
+        let original = borsh::to_vec(pooled).unwrap();
+        policy.commit_income(root, std::slice::from_ref(&row)).unwrap();
+        assert_eq!((policy.income.receipts.len(), policy.income.total), (1, 1000));
+        let slot = |n: &str| root.join(format!("autonomous-income-{}-{n}", policy.id));
+        std::fs::write(root.join(format!("autonomous-reservation-{}-0", policy.id)), borsh::to_vec(&row).unwrap()).unwrap();
+        let mut restored = open(root, 2, 2000).unwrap();
+        assert_eq!(restored.retained_income(root, row.sources[0]).unwrap().events.len(), 2);
+        row.action = Hash64::from_u64_word(99);
+        assert!(restored.commit_income(root, &[row.clone()]).is_err());
+        assert_eq!((restored.income.actions.len(), restored.income.total), (1, 1000));
+        for alias in ["00", "2", "1"] {
+            std::fs::write(slot(alias), &original).unwrap();
+            assert!(open(root, 2, 2000).is_err());
+            std::fs::remove_file(slot(alias)).unwrap();
+        }
+        std::fs::remove_file(slot("0")).unwrap();
+        assert!(restored.retained_income(root, row.sources[0]).is_err());
+        assert!(open(root, 2, 2000).is_err());
+        assert!(!slot("0").exists());
+    }
+
+    #[test]
+    fn selected_jobs_remain_observable_across_payment_only_reorg_and_restart() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let mut policy = open(root, 2, 2000).unwrap();
+        let rows = [stage(&mut policy, 20), stage(&mut policy, 30)];
+        policy.commit_income(root, &rows).unwrap();
+        let name = format!("autonomous-reservation-{}-0", policy.id);
+        std::fs::write(root.join(name), group::encode(policy.id, 0, &rows).unwrap()).unwrap();
+        let mut recovered = open(root, 2, 2000).unwrap();
+        let original = recovered.reservations.clone();
+        for pass in 0..4 {
+            let view = (Hash64::from_u64_word(42), 4, pass);
+            assert!(recovered.income.needs_observation(view));
+            let mut visits = HashSet::new();
+            let result = recovered.observe_spend_pass(4, |_, action| {
+                assert!(visits.insert(action));
+                Ok(match (pass, action == rows[0].action) {
+                    (1, true) => SpendRead::Unconfirmed,
+                    (2, true) => SpendRead::Pending { continues: false },
+                    _ => SpendRead::SelectedJob,
+                })
+            });
+            assert_eq!(visits.len(), 2);
+            if pass == 2 {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+                recovered.income.save(root, recovered.id).unwrap();
+                recovered = open(root, 2, 2000).unwrap();
+            } else {
+                result.unwrap();
+            }
+            assert_eq!(recovered.income.needs_observation(view), matches!(pass, 1 | 2));
+            assert_eq!(recovered.reservations, original);
+            assert_eq!(recovered.income.observations.len(), 2);
+            assert_eq!(recovered.income.total, 2000);
+            assert_eq!(recovered.income.actions.len(), 2);
+        }
     }
 
     #[test]
@@ -979,6 +1309,43 @@ mod tests {
             assert_eq!(restored.income.actions.len(), 2);
             assert_eq!(restored.reservations.len(), 2);
         }
+    }
+
+    #[test]
+    fn payment_only_reorg_disables_just_the_held_income_until_exact_restoration() -> io::Result<()> {
+        struct Payments(Vec<NativeServiceIncomeV1>);
+        impl ConsensusApi for Payments {
+            fn palw_gc2_checked_ancestor_v1(&self, _: Hash64, _: Hash64) -> io::Result<bool> { Ok(true) }
+            fn palw_autonomous_service_income_v1(&self, _: Hash64, block: Hash64, payer: Hash64)
+                -> io::Result<Option<NativeServiceIncomeV1>>
+            {
+                Ok(self.0.iter().find(|p| p.allocation_block == block && p.recipient == payer).cloned())
+            }
+        }
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let mut payer = open(root, 2, 2000)?;
+        let a = stage(&mut payer, 20);
+        let c = stage(&mut payer, 30);
+        for row in [&a, &c] {
+            let id = payer.job_income(row)?;
+            payer.stage_job_income(root, row, id)?;
+            payer.restore_job_income(root, row, id)?;
+            payer.remember_job_cost(row)?;
+        }
+        let prior = payer.retained_income(root, a.sources[0])?;
+        let other = payer.retained_income(root, c.sources[0])?;
+        let tip = Hash64::from_u64_word(90);
+        let mut view = Payments(vec![other.clone()]);
+        assert!(!payer.receipt_live(&view, tip, prior)?);
+        assert!(payer.receipt_live(&view, tip, other)?);
+        view.0.push(prior.clone());
+        view.0[1].payment_block = tip;
+        assert!(!payer.receipt_live(&view, tip, prior)?);
+        view.0[1] = prior.clone();
+        assert!(payer.receipt_live(&view, tip, prior)?);
+        assert_eq!(payer.usage(None).actions, 2);
+        Ok(())
     }
 
     struct PinnedView {
@@ -1278,6 +1645,28 @@ mod tests {
         }
         assert_eq!(completed.len(), ids.len());
         assert!(policy.income.observations.is_empty() && policy.income.actions.is_empty() && policy.income.total == 0);
+    }
+
+    #[test]
+    fn a_plain_coin_wait_keeps_the_first_payment_and_retires_the_independent_second() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut policy = open(tmp.path(), 2, 2000).unwrap();
+        let h = Hash64::from_u64_word;
+        policy.income.observations = VecDeque::from([h(1), h(2)]);
+        let mut visited = Vec::new();
+        let pass = policy.observe_spend_pass(3, |_, action| {
+            visited.push(action);
+            if action == h(1) { return Ok(SpendRead::Pending { continues: false }); }
+            Ok(SpendRead::Observed)
+        });
+        assert_eq!(pass.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(visited, [h(1), h(2)]);
+        assert_eq!(policy.income.observations, VecDeque::from([h(1)]));
+        policy.observe_spend_pass(3, |_, action| {
+            assert_eq!(action, h(1));
+            Ok(SpendRead::Observed)
+        }).unwrap();
+        assert!(policy.income.observations.is_empty());
     }
 
     #[test]

@@ -1,0 +1,187 @@
+//! RFC-0012 §3.5. Reopen accepted receipts on this selected branch. Neither
+//! a joint Ready, the signed quote anchor, nor a later queue freeze proves
+//! this was the first opportunity at which a miner could prepare the Job.
+use super::*;
+use crate::{
+    palw_bond_budget_v1::PalwBudgetOriginV1,
+    palw_model_market_v1::moe2::settlement::Moe2ExecSlot,
+    palw_state_v2::{PalwBlockContextV2, fast_jobs::JobPhaseV1},
+    palw_tb1::exec_close_carrier::ExecCloseCarrier,
+};
+
+type Header = (u64, u64); // DAA, selected Blue score
+type Debit<'a> = (Hash64, &'a PalwBudgetClaimRowV1);
+
+fn within_tip(block: Hash64, (daa, blue): Header, tip: &PalwBlockContextV2) -> bool {
+    if block == tip.block { (daa, blue) == (tip.daa_score, tip.blue_score) } else { daa <= tip.daa_score && blue < tip.blue_score }
+}
+
+fn registration(
+    state: &PalwChainStateV2,
+    id: Hash64,
+    (reservation, claim): Debit<'_>,
+    slot_body: &impl Fn(Hash64, u64, Hash64) -> Option<(Hash64, Moe2ExecSlot)>,
+) -> Option<(Hash64, Option<u64>, Value)> {
+    use PalwBudgetOriginV1::{FastExecBound, FastJobOffer, Moe2ExecBound};
+    let daa = claim.accepted_daa;
+    let (offer, source_anchor, expires_at, bound) = match claim.origin {
+        Moe2ExecBound { close, slot, expires_at } => {
+            let preparation = state.tb1_exec_close_receipt(close)?.preparation_for(close)?;
+            let (prepared, actual) = slot_body(close, slot, reservation)?;
+            if prepared != preparation
+                || (actual.close, actual.close_daa, actual.slot) != (close, daa, slot)
+                || actual.reservation_key() != reservation
+                || actual.quote.model != id
+                || actual.quote.funding_bond != claim.bond
+                || actual.quote.deadline.checked_add(1) != Some(expires_at)
+            {
+                return None;
+            }
+            let window = state
+                .tb1_prepared_mining_pair(preparation, state.last_point()?.block)
+                .ok()
+                .flatten()
+                .map(|pair| json!({"closeBlueScore":pair.exec().close_blue_score, "releaseFromDaa":pair.exec().release_from_daa}));
+            return Some((
+                close,
+                None,
+                json!({
+                    "origin":"execClose","slot":slot,"registration":Hash64::from_bytes(actual.registration),
+                    "preparedBlock":preparation,"signedQuoteAnchor":actual.quote.quote_anchor,"serviceWindow":window,
+                }),
+            ));
+        }
+        FastJobOffer { offer, source_anchor, expires_at } => (offer, source_anchor, expires_at, None),
+        FastExecBound { offer, source_anchor, expires_at, close, slot, offer_accepted_daa } if offer_accepted_daa == daa => {
+            (offer, source_anchor, expires_at, Some((close, slot)))
+        }
+        _ => return None,
+    };
+    let row = state.fast_cycle_offer(offer).ok()??;
+    let job = &row.offer.job;
+    if row.accepted.daa_score != daa
+        || job.class_id != id
+        || job.quote.model != id
+        || job.quote.funding_bond != claim.bond
+        || job.quote.deadline.checked_add(1) != Some(expires_at)
+        || row.offer.source_anchor != source_anchor
+        || job.quote.quote_anchor != source_anchor
+    {
+        return None;
+    }
+    // After an EXEC handoff the key belongs to the actual slot. The
+    // acceptance point remains that of the signed pre-VSS offer.
+    match (&row.phase, bound) {
+        (JobPhaseV1::Queued | JobPhaseV1::Unexecuted { .. }, None) if row.reward_reservation == reservation => {}
+        (JobPhaseV1::ExecBound { close, slot, reservation: key }, Some((block, index)))
+            if (*close, *slot, *key) == (block, index, reservation) =>
+        {
+            let receipt = state.fast_exec_close(block).ok()??;
+            let entry = receipt.close.rows.get(usize::try_from(index).ok()?)?;
+            if entry.offer != offer
+                || receipt.lease != row.offer.lease
+                || !within_tip(row.accepted.block, (daa, row.accepted.blue_score), &receipt.accepted)
+                || block == row.accepted.block
+            {
+                return None;
+            }
+            let (_, actual) =
+                ExecCloseCarrier::open_reserved_context(block, receipt.accepted.daa_score, index, reservation, &entry.context).ok()?;
+            if actual.quote != job.quote {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    let cut = state
+        .fast_cycle_lease(row.offer.lease)
+        .ok()
+        .flatten()
+        .and_then(|d| d.lease.intake_cut(&d.profile, row.offer.cycle_sequence).ok());
+    Some((
+        row.accepted.block,
+        Some(row.accepted.blue_score),
+        json!({
+            "origin":"fastJobOffer","offer":offer,"initialReservation":row.reward_reservation,
+            "modelDecisionBlock":job.accepted_model,"signedQuoteAnchor":source_anchor,
+            "execCloseBlock":bound.map(|b|b.0),"slot":bound.map(|b|b.1),
+            "serviceWindow":{"lease":row.offer.lease,"cycle":row.offer.cycle_sequence,
+                "intakeExclusiveMs":cut,"acceptedClockMs":row.accepted_clock_ms},
+        }),
+    ))
+}
+
+fn ordered(opened: Hash64, first: Option<Header>, block: Hash64, daa: u64, blue: Option<u64>, tip: &PalwBlockContextV2) -> bool {
+    opened != block
+        && daa <= tip.daa_score
+        && blue.is_none_or(|score| within_tip(block, (daa, score), tip))
+        && first.is_none_or(|(a, rank)| a <= daa && blue.is_none_or(|score| rank < score))
+}
+
+pub(super) fn read(
+    state: &PalwChainStateV2,
+    model: Hash64,
+    debit: Option<Option<Debit<'_>>>,
+    header: &impl Fn(Hash64) -> Option<Header>,
+    slot_body: &impl Fn(Hash64, u64, Hash64) -> Option<(Hash64, Moe2ExecSlot)>,
+    intake: &Value,
+    ready_at_opening: impl FnOnce(u64) -> Option<bool>,
+) -> Value {
+    let mut observation = json!({
+        "A":null,"P":null,"J":null,"additionalBudgetDaa":null,
+        "preparationReason":"firstOpportunityNotRecorded",
+        "registrationReason":"openingUnavailable",
+    });
+    let Some(tip) = state.last_point() else { return observation };
+    let Some((position, proposal, decision, opened)) = state.first_exec_selected_opening(model) else { return observation };
+    let resolve = |block| if tip.block == block { Some((tip.daa_score, tip.blue_score)) } else { header(block) };
+    let first = resolve(opened);
+    if first.is_some_and(|point| !within_tip(opened, point, tip)) {
+        return observation;
+    }
+    observation["A"] = json!({
+        "block":opened, "marketPosition":position, "proposalBlock":proposal,"decisionBlock":decision,
+        "daa":first.map(|p|p.0),"blueScore":first.map(|p|p.1),
+    });
+    // A later read at the same DAA is not evidence of the balance at A.
+    if opened == tip.block && ready_at_opening(tip.daa_score) == Some(true) {
+        observation["additionalBudgetDaa"] = json!(0);
+    }
+    observation["registrationReason"] = json!(match debit {
+        None if intake["status"] == "used" => "dedicatedReceiptNotRetainedOrOrdinaryUse",
+        None => "noDedicatedRegistration",
+        Some(_) => "registrationEvidenceUnavailable",
+    });
+    let Some(Some((key, claim))) = debit else { return observation };
+    let Some((block, retained_blue, mut point)) = registration(state, model, (key, claim), slot_body) else { return observation };
+    let stamp = resolve(block);
+    let daa = claim.accepted_daa;
+    let blue = retained_blue.or_else(|| stamp.map(|p| p.1));
+    if stamp.is_some_and(|p| p.0 != daa || Some(p.1) != blue) || !ordered(opened, first, block, daa, blue, tip) {
+        return observation;
+    }
+    point["block"] = json!(block);
+    point["daa"] = json!(daa);
+    point["blueScore"] = json!(blue);
+    point["reservation"] = json!(key);
+    observation["J"] = point;
+    observation["registrationReason"] = Value::Null;
+    observation
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn first_exec_same_daa_requires_distinct_selected_blocks_in_blue_order() {
+        let id = |b| Hash64::from_bytes([b; 64]);
+        let tip = PalwBlockContextV2 { block: id(3), daa_score: 42, blue_score: 20, subsidy: 0 };
+        let first = Some((42, 18));
+        assert!(ordered(id(1), first, id(2), 42, Some(19), &tip));
+        assert!(ordered(id(1), first, id(3), 42, Some(20), &tip));
+        assert!(!ordered(id(1), first, id(1), 42, Some(19), &tip));
+        assert!(!ordered(id(1), first, id(2), 42, Some(18), &tip));
+        assert!(!ordered(id(1), first, id(2), 42, Some(20), &tip));
+        assert!(!ordered(id(1), first, id(2), 41, Some(19), &tip));
+    }
+}

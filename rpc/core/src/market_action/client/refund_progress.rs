@@ -150,9 +150,14 @@ async fn page(
     row: PalwPayoutV2,
     trade: bool,
 ) -> RpcResult<Page> {
+    if trade {
+        let q = refund::payment::ProceedsRequest { tip: request.tip, start: request.start, key: request.transaction };
+        let p = proceeds_review::page(client, q, daa, snapshot, row).await?;
+        return Ok(Page { request, epoch: p.epoch, generation: p.generation, row: p.row, steps: p.steps, end: p.end });
+    }
     let reply = client
         .get_palw_fence_schedule(GetPalwFenceScheduleRequest {
-            view: (if trade { refund::trade::PAYMENT } else { PAYMENT_VIEW }).into(),
+            view: PAYMENT_VIEW.into(),
             key: request.encode().map_err(|_| corrupt())?,
         })
         .await?;
@@ -163,7 +168,7 @@ async fn page(
         return Err(corrupt());
     }
     let Unique(doc) = serde_json::from_str(&reply.view_json).map_err(|_| corrupt())?;
-    let page = Page::decode_named(&doc, trade).map_err(|_| corrupt())?;
+    let page = Page::decode(&doc).map_err(|_| corrupt())?;
     if page.epoch != snapshot.epoch || page.generation != snapshot.generation {
         return Err(changed());
     }
@@ -174,14 +179,21 @@ async fn page(
 }
 
 async fn check_credit(client: &(impl RpcApi + ?Sized), page: &Page, key: Hash64) -> RpcResult<()> {
-    let End::Credited { payment, coinbase, index, accepting, daa } = page.end else { return Err(corrupt()) };
     let step = page.steps.last().ok_or_else(corrupt)?;
+    check_output(client, step, page.end, key, page.row).await
+}
+
+async fn check_output(
+    client: &(impl RpcApi + ?Sized),
+    step: &refund::payment::Step,
+    end: End,
+    key: Hash64,
+    row: PalwPayoutV2,
+) -> RpcResult<()> {
+    let End::Credited { payment, coinbase, index, accepting, daa } = end else { return Err(corrupt()) };
     let raw = client.get_block(payment, true).await?;
     if raw.header.hash != payment
-        || raw
-            .verbose_data
-            .as_ref()
-            .is_none_or(|d| !d.is_chain_block || d.hash != payment || d.selected_parent_hash != step.block)
+        || raw.verbose_data.as_ref().is_none_or(|d| !d.is_chain_block || d.hash != payment || d.selected_parent_hash != step.block)
     {
         return Err(changed());
     }
@@ -195,7 +207,7 @@ async fn check_credit(client: &(impl RpcApi + ?Sized), page: &Page, key: Hash64)
         || !tx.id_is_current()
         || tx.id() != coinbase
         || body.transactions.iter().skip(1).any(|x| x.is_coinbase())
-        || step.position.index_for_key(key, page.row, &tx.outputs).map_err(|_| corrupt())? != Some(index)
+        || step.position.proceeds_output_index(key, row, &tx.outputs).map_err(|_| corrupt())? != Some(index)
     {
         return Err(corrupt());
     }
@@ -212,13 +224,7 @@ async fn check_credit(client: &(impl RpcApi + ?Sized), page: &Page, key: Hash64)
     verify_coinbase_acceptance(&path, accepting, coinbase, root, child.accepted_id_merkle_root)
 }
 
-fn verify_coinbase_acceptance(
-    path: &PathPage,
-    accepting: Hash64,
-    coinbase: Hash64,
-    root: Hash64,
-    expected: Hash64,
-) -> RpcResult<()> {
+fn verify_coinbase_acceptance(path: &PathPage, accepting: Hash64, coinbase: Hash64, root: Hash64, expected: Hash64) -> RpcResult<()> {
     let group = path.accepted_transaction_ids.first().ok_or_else(missing)?;
     let ids = &group.accepted_transaction_ids;
     if !path.removed_chain_block_hashes.is_empty()
@@ -319,7 +325,9 @@ async fn follow_with_budget(
 
 fn unavailable(e: &RpcError) -> Option<&'static str> {
     if matches!(e, RpcError::General(msg) | RpcError::RpcSubsystem(msg)
-        if msg.contains("unknown view 'moe3-trade-placement-v1' (fence-schedule,") || msg.contains("unknown view 'moe3-trade-origin-v1' (fence-schedule,") || msg.contains("unknown view 'moe3-trade-payment-v1' (fence-schedule,") || msg.contains("unknown view 'moe3-order-expiry-v1' (fence-schedule,") || msg.contains("unknown view 'moe3-order-refund-origin-v1' (fence-schedule,") || msg.contains("unknown view 'moe3-refund-payment-v1' (fence-schedule,"))
+        if msg.contains("unknown view 'moe3-market-proceeds-origin-v1' (fence-schedule,")
+        || msg.contains("unknown view 'moe3-market-proceeds-payment-v1' (fence-schedule,")
+        || msg.contains("unknown view 'moe3-trade-placement-v1' (fence-schedule,") || msg.contains("unknown view 'moe3-trade-origin-v1' (fence-schedule,") || msg.contains("unknown view 'moe3-trade-payment-v1' (fence-schedule,") || msg.contains("unknown view 'moe3-order-expiry-v1' (fence-schedule,") || msg.contains("unknown view 'moe3-order-refund-origin-v1' (fence-schedule,") || msg.contains("unknown view 'moe3-refund-payment-v1' (fence-schedule,"))
     {
         return Some("unsupported");
     }
@@ -355,6 +363,7 @@ pub(super) async fn observe(
 }
 
 mod orders;
+mod proceeds_review;
 mod trades;
 pub(in crate::market_action::client) use orders::cancel_payment;
 pub(crate) use orders::order_payment;

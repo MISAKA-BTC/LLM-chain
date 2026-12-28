@@ -50,7 +50,7 @@ impl PruningProcessor {
             return Ok(());
         }
         let mut updated = self.court_evm_pins(point)?;
-        let old = self.legacy_court_pins(point)?;
+        let old = self.legacy_court_pins(point, &mut self.virtual_processor.qf1_legacy.lock())?;
         if self.court_cut(point)? != next {
             return Err("Court tip changed while refreshing pins".into());
         }
@@ -61,7 +61,9 @@ impl PruningProcessor {
         Ok(())
     }
 
-    pub(super) fn legacy_court_pins(&self, point: BlockHash) -> Result<BlockHashSet, String> {
+    pub(super) fn legacy_court_pins(
+        &self, point: BlockHash, inventory: &mut qf1_legacy::Inventory,
+    ) -> Result<BlockHashSet, String> {
         let mut pins = BlockHashSet::default();
         let params = &self.config.params;
         let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { return Ok(pins) };
@@ -74,13 +76,15 @@ impl PruningProcessor {
                         if self.is_consensus_exiting.load(std::sync::atomic::Ordering::Acquire) {
                             return Err(io::ErrorKind::Interrupted.into());
                         }
-                        let (page, next) = state.qf1_retained_original_page(after)?;
+                        let (page, next) = state.qf1_source_inventory_page(after)?;
                         for (claim, origin) in page {
                             let clocked = state.qf1_deadlines(claim).is_some();
                             if state.qf1_source_close(claim).is_some() != clocked {
                                 return Err(io::ErrorKind::InvalidData.into());
                             }
-                            if !state.qf1_material_required_at_tip(claim)? {
+                            let court = state.qf1_material_required_at_tip(claim)?;
+                            let award = state.qf1_award_source_pending(claim)?;
+                            if !court && !award {
                                 continue;
                             }
                             let close = match state.qf1_source_close(claim) {
@@ -90,13 +94,15 @@ impl PruningProcessor {
                             for hash in [origin, close] {
                                 // Clocked native extents have their own durable pins.
                                 // Never let auxiliary history repair a broken native root.
-                                if clocked {
-                                    if state.qf1_has_source_body(hash) {
-                                        continue;
-                                    }
-                                    if state.gc2_protocol_manifest()?.is_some() {
+                                if clocked && court {
+                                    let native = state.qf1_has_source_body(hash);
+                                    if !native && state.gc2_protocol_manifest()?.is_some() {
                                         return Err(io::ErrorKind::InvalidData.into());
                                     }
+                                    // Pin the ordinary block before pruning even while
+                                    // Court retains a copy. Release can occur before
+                                    // a subsequent pass, including at ClosedVerified.
+                                    if native && !award { continue; }
                                 }
                                 if !pins.insert(hash) {
                                     continue;
@@ -104,11 +110,23 @@ impl PruningProcessor {
                                 if pins.len() > qf1_legacy::MAX_ROWS {
                                     return Err(io::Error::new(io::ErrorKind::WouldBlock, "legacy source pin capacity"));
                                 }
-                                let header = body(&self.db, state, hash)?.header;
+                                let source = body(&self.db, state, hash)?;
+                                let header = &source.header;
                                 let payload =
                                     self.evm_payload_store.get(hash).optional().map_err(io::Error::other)?.unwrap_or_default();
-                                if !evm_payload_matches_header(&header, &payload) {
+                                if !evm_payload_matches_header(header, &payload) {
                                     return Err(io::Error::new(io::ErrorKind::WouldBlock, "legacy Court EVM payload unavailable"));
+                                }
+                                // A pruning snapshot imported by IBD can own the only
+                                // remaining copy. There is no ordinary body traversal
+                                // for that block, so preserve it before native release.
+                                if award && state.qf1_has_source_body(hash)
+                                    && !self.block_transactions_store.has(hash).map_err(io::Error::other)?
+                                    && qf1_legacy::read(&self.db, hash)?.is_none()
+                                {
+                                    let daa = state.last_point().ok_or(io::ErrorKind::InvalidData)?.daa_score;
+                                    let stock = params.palw_winner_material_stock_at(daa).ok_or(io::ErrorKind::InvalidData)?;
+                                    inventory.persist_bounded(&self.db, &source, rocksdb::WriteBatch::default(), Some(stock))?;
                                 }
                             }
                         }

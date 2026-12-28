@@ -1,5 +1,7 @@
 //! Bounded publication through the existing authorized local heartbeat packet.
+mod award;
 mod execution_turn;
+mod journal;
 mod reporter;
 mod original_funding;
 mod original_turn;
@@ -16,16 +18,21 @@ struct Saved{group:Hash64,kind:u8,subject:Hash64,lease:Hash64,payloads:Vec<Vec<u
 pub(super) struct Plan{
     pub id:Hash64,pub kind:u8,pub subject:Hash64,pub lease:Hash64,pub parent:Hash64,pub deadline:u64,
     pub payloads:Vec<Vec<u8>>,pub stage:serde_json::Value,pub group_cap:u64,
+    request:Option<award::Request>,
     pub original:Option<misaka_palw_remote::tb1_exposure::minimal_producer::PreparedOriginalV2>,
 }
 impl Plan {
+    fn window_open(&self, native: &dyn ConsensusApi) -> io::Result<bool> {
+        let (_, daa) = native.palw_tb1_candidate_clock(self.parent)?;
+        Ok(!matches!(self.deadline, 0 | u64::MAX)
+            && self.original.as_ref().is_none_or(|packet| self.deadline == packet.deadline_exclusive)
+            && daa.max(native.get_virtual_daa_score()) < self.deadline)
+    }
+
+    // Called again by funding before every reservation and signature.
     pub(super) fn check_original_window(&self, native: &dyn ConsensusApi) -> io::Result<()> {
-        if let Some(packet) = &self.original {
-            let (_, daa) = native.palw_tb1_candidate_clock(self.parent)?;
-            if self.deadline != packet.deadline_exclusive || daa >= self.deadline
-                || native.get_virtual_daa_score() >= self.deadline {
-                return Err(io::Error::new(io::ErrorKind::WouldBlock, "Original window closed; retain signed group and inputs"));
-            }
+        if !self.window_open(native)? {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, "resident publication window closed; retain signed group and inputs"));
         }
         Ok(())
     }
@@ -39,6 +46,8 @@ pub(super) enum OriginalUse {
 }
 
 pub(super) struct Worker{
+    signed: journal::SignedGroups,
+    award_cursor: award::Turns,
     // The notification itself stays pinned until the publication path
     // releases it. A bounded independent computation can still make progress.
     active_turn: Option<(Hash64, Hash64, u8)>,
@@ -62,6 +71,13 @@ fn check_record_size(size: usize) -> io::Result<()> {
 
 fn invalid(s:&str)->io::Error{io::Error::new(io::ErrorKind::InvalidData,s)}
 fn digest(raw:&[u8])->Hash64{Hash64::from_bytes(*blake2b_simd::blake2b(raw).as_array())}
+// Skip disabled lanes without consuming a tick. Keep the existing order:
+// close, Final, Original, supply, objective evidence.
+fn next_turn(last: u8, enabled: impl Fn(u8) -> bool) -> Option<u8> {
+    const KINDS: [u8; 5] = [0, 1, 3, 2, 4];
+    (1..=5).map(|step| (last + step) % 5).find(|&turn| enabled(KINDS[turn as usize]))
+}
+
 type LiveOriginalPage = (Vec<(Hash64, Hash64)>, Option<Hash64>);
 
 // A saved cursor can outlive the last active Claim in its suffix. Retry
@@ -72,10 +88,25 @@ fn final_page(
     mut read: impl FnMut(Option<Hash64>) -> io::Result<LiveOriginalPage>,
     current: impl Fn() -> io::Result<()>,
 ) -> io::Result<LiveOriginalPage> {
-    let mut fetch = |cursor| {
+    let mut fetch = |cursor: Option<Hash64>| {
         let page = read(cursor)?;
         if page.0.len() > 256 {
             return Err(invalid("native Original page exceeds resident polling bound"));
+        }
+        // R keys are ordered by raw bytes. The continuation can also
+        // refer to a filtered-out row, but must advance beyond the cursor.
+        let mut previous = cursor;
+        for &(claim, _) in &page.0 {
+            if previous.is_some_and(|id| id.as_bytes() >= claim.as_bytes()) {
+                return Err(invalid("unordered native Original page"));
+            }
+            previous = Some(claim);
+        }
+        if let Some(next) = page.1
+            && (cursor.is_some_and(|id| id.as_bytes() >= next.as_bytes())
+                || previous.is_some_and(|id| id.as_bytes() > next.as_bytes()))
+        {
+            return Err(invalid("non-advancing native Original continuation"));
         }
         current()?;
         Ok(page)
@@ -319,13 +350,13 @@ fn probe_work<T, C>(
     Ok(work)
 }
 
-// Match funding's original-input exception without giving a non-Final
-// pooled spend the exact-spender exemption reserved for a signed Final.
+// Match funding's original-input exception without giving an unrelated
+// pooled spend the exact-spender exemption reserved for a signed Final or Award.
 fn active_inputs_available(
     kind: u8, txs: &[Transaction],
     available: &impl Fn(TransactionOutpoint, Option<&Transaction>, bool) -> bool,
 ) -> io::Result<bool> {
-    if kind == 1 {
+    if matches!(kind, 1 | 5) {
         return saved_final_available(txs, &|point, tx| available(point, Some(tx), false));
     }
     let mut ready = true;
@@ -352,17 +383,14 @@ fn active_priority(defer_stale: &mut bool, current: bool) -> bool {
 }
 
 impl Worker{
-    pub(super) fn open(root:&Path,params:&Params)->io::Result<Option<Self>>{
+    pub(super) fn read_settings(
+        root: &Path, params: &Params,
+    ) -> io::Result<Option<(Settings, Hash64, Option<super::successor_scope::SignedPublication>)>> {
         let Some(raw)=bounded_packet(&root.join("resident-mining-publication-v2.json"),16384)? else{return Ok(None)};
         let cfg:Settings=serde_json::from_slice(&raw)?;
-        if cfg.version!=2||cfg.genesis!=params.genesis.hash||params.palw_fast_final600.is_none_or(|p|p.id()!=cfg.profile)
-            ||cfg.packet_name.len()>128||!cfg.packet_name.ends_with(".json")
-            ||!cfg.packet_name.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'.'|b'_'))
-            ||cfg.leases.is_empty()||cfg.leases.len()>512||cfg.leases.iter().enumerate().any(|(i,id)|*id==Hash64::default()||cfg.leases[..i].contains(id))
-            ||cfg.maximum_groups==0||cfg.maximum_groups>4096||cfg.maximum_retained_bytes==0||cfg.maximum_retained_bytes>1<<30||cfg.maximum_group_fee_sompi==0
-            ||cfg.purposes.is_empty()||cfg.purposes.len()>5||cfg.purposes.iter().enumerate().any(|(i,p)|cfg.purposes[..i].contains(p))
-            ||cfg.maximum_tracked_claims>256||(cfg.purposes.contains(&Purpose::WorkFault)&&cfg.maximum_tracked_claims==0){
-            return Err(invalid("resident mining publication lacks exact profile, finite original leases or budgets"));
+        cfg.validate()?;
+        if cfg.genesis != params.genesis.hash || params.palw_fast_final600.is_none_or(|p| p.id() != cfg.profile) {
+            return Err(invalid("resident mining publication differs from the adopted network or profile"));
         }
         let resident = crate::palw_heartbeat_miner::resident_mailbox();
         let operator = std::env::var_os("MISAKA_HEARTBEAT_MAD2_PACKET").map(PathBuf::from);
@@ -383,7 +411,6 @@ impl Worker{
                 pair.get("directory").and_then(serde_json::Value::as_str).is_some_and(|dir|root.join(dir).canonicalize().ok().as_ref()==Some(&current))));
             if !covered{return Err(invalid("producer evidence directory is outside the explicit managed archive roots"))}
         }
-        cfg.validate()?;
         let id=cfg.configuration_id(params.consensus_params_id(),params.consensus_schedule_id())?;
         let successors=bounded_packet(&root.join("resident-mining-successors-v3.json"),32768)?
             .map(|raw|serde_json::from_slice::<super::successor_scope::SignedPublication>(&raw)).transpose()?;
@@ -393,10 +420,15 @@ impl Worker{
                 return Err(invalid("resident successor scope changes its exact original publication configuration"));
             }
         }
+        Ok(Some((cfg, id, successors)))
+    }
+
+    pub(super) fn open(root:&Path,params:&Params)->io::Result<Option<Self>>{
+        let Some((cfg, id, successors)) = Self::read_settings(root, params)? else { return Ok(None) };
         // The extension consumes the original journal and group/byte limits.
         // Its payer signature is checked at the funding boundary; no new ID
         // resets already spent local or monetary authority.
-        let mut me=Self{active_turn:None,resume_job:true,original_watch:None,archive_controller:None,root:root.into(),settings:cfg,id,successors,groups:Vec::new(),retained:0,claims:VecDeque::new(),resume_scans:true,reap_after:None,defer_stale:false,claim_cursor:None,cycle_cursor:None,job_cursor:None,supply_cursor:None,turn:0,new_payload_admission:false,fault_page:VecDeque::new(),fault_cursor:None,fault_checks:BTreeMap::new(),fault_pending:None};
+        let mut me=Self{award_cursor:Default::default(),signed:Default::default(),active_turn:None,resume_job:true,original_watch:None,archive_controller:None,root:root.into(),settings:cfg,id,successors,groups:Vec::new(),retained:0,claims:VecDeque::new(),resume_scans:true,reap_after:None,defer_stale:false,claim_cursor:None,cycle_cursor:None,job_cursor:None,supply_cursor:None,turn:0,new_payload_admission:false,fault_page:VecDeque::new(),fault_cursor:None,fault_checks:BTreeMap::new(),fault_pending:None};
         let mut missing=false;
         for i in 0..me.settings.maximum_groups{
             match bounded_packet(&root.join(format!("resident-mining-group-{id}-{i}")),me.settings.maximum_retained_bytes.min(MAX_RESIDENT_RECORD as u64)as usize)?{
@@ -405,10 +437,12 @@ impl Worker{
                     let row:Saved=borsh::from_slice(&raw)?;me.check_saved(&row)?;
                     me.retained=me.retained.checked_add(raw.len()as u64).filter(|n|*n<=me.settings.maximum_retained_bytes)
                         .ok_or_else(||invalid("resident group retained byte limit exceeded"))?;
+                    me.signed.remember(&row);
                     me.groups.push(row);
                 },None=>missing=true,
             }
         }
+        me.active_group()?;
         Ok(Some(me))
     }
     pub(super) fn id(&self)->Hash64{self.id}
@@ -421,7 +455,10 @@ impl Worker{
     fn permits_lease(&self,native:&dyn ConsensusApi,tip:Hash64,epoch:u64,lease:Hash64)->io::Result<bool>{
         scope_permits(&self.settings, self.successors.as_ref(), native, tip, epoch, lease)
     }
-    fn allows(&self,kind:u8)->bool{Purpose::for_kind(kind).is_some_and(|p|self.settings.purposes.contains(&p))}
+    fn allows(&self, kind: u8) -> bool {
+        if kind == 5 { return self.settings.award_limits().is_some(); }
+        Purpose::for_kind(kind).is_some_and(|p| self.settings.purposes.contains(&p))
+    }
     pub(super) fn set_new_payload_admission(&mut self,allowed:bool){self.new_payload_admission=allowed;}
     fn group_id(&self,kind:u8,subject:Hash64,lease:Hash64,payloads:&[Vec<u8>])->Hash64{
         digest(&borsh::to_vec(&(b"MISAKA/resident-mining-group/v2".as_slice(),self.id,kind,subject,lease,payloads)).expect("bounded resident group"))
@@ -431,12 +468,18 @@ impl Worker{
             ||row.payloads.len()!=row.transactions.len()||row.payloads.is_empty()||self.groups.iter().any(|g|g.group==row.group)
             ||row.transactions.iter().zip(&row.payloads).any(|(tx,payload)|tx.payload!=*payload||!tx.id_is_current()){
             return Err(invalid("resident group changes its original exact carrier set"));
-        }Ok(())
+        }
+        if row.kind == 5 {
+            crate::palw_heartbeat_miner::check_resident_award(row.subject, &row.transactions)?;
+        }
+        self.signed.check(row)
     }
     fn plan(&self,kind:u8,subject:Hash64,lease:Hash64,parent:Hash64,deadline:u64,payloads:Vec<Vec<u8>>,stage:serde_json::Value)->io::Result<Option<Plan>>{
         if !self.allows(kind){return Ok(None)}
         if payloads.is_empty()||deadline==0||deadline==u64::MAX{return Err(invalid("resident plan lacks finite original scope"));}
-        Ok(Some(Plan{id:self.group_id(kind,subject,lease,&payloads),kind,subject,lease,parent,deadline,payloads,stage,group_cap:self.settings.maximum_group_fee_sompi,original:None}))
+        let id = self.group_id(kind, subject, lease, &payloads);
+        if !self.signed.permits(kind, subject, id) { return Ok(None); }
+        Ok(Some(Plan{request:None,id,kind,subject,lease,parent,deadline,payloads,stage,group_cap:self.settings.maximum_group_fee_sompi,original:None}))
     }
     pub(super) fn preview(&self,native:&dyn ConsensusApi,params:&Params,tip:Hash64,epoch:u64,kind:u8,subject:Hash64)->io::Result<Option<Plan>>{
         if !self.allows(kind){return Ok(None)}
@@ -453,7 +496,7 @@ impl Worker{
                     if scope.is_some() || state.last_point().is_none_or(|point| point.block != tip) {
                         return Err(io::ErrorKind::WouldBlock.into());
                     }
-                    scope = Some(execution_turn::CloseScope::read(state, subject, params, close_daa)?);
+                    scope = Some(execution_turn::CloseScope::read(state, subject, params, native, close_daa)?);
                     Ok(())
                 })?;
                 current()?;
@@ -510,10 +553,11 @@ impl Worker{
                 }else{return Err(invalid("objective evidence group has the wrong carrier count"))};
                 self.plan(4,subject,work.lease,tip,work.deadline_exclusive,payloads,stage)?
             },
+            5=>self.award_plan(native,params,tip,epoch,subject)?,
             _=>return Err(invalid("unknown resident publication purpose")),
         };
         let allowed = match &plan {
-            Some(p) => self.permits_lease(native, tip, epoch, p.lease)?,
+            Some(p) => self.permits_lease(native, tip, epoch, p.lease)? && p.window_open(native)?,
             None => false,
         };
         current()?;
@@ -536,22 +580,38 @@ impl Worker{
         let packet:serde_json::Value=serde_json::from_slice(&raw)?;
         let owner=packet.get("payerPolicy").cloned().map(serde_json::from_value::<Hash64>).transpose()?;
         let group=packet.get("groupId").cloned().map(serde_json::from_value::<Hash64>).transpose()?;
-        if owner!=Some(self.id)||group.is_none_or(|id|!self.groups.iter().any(|g|g.group==id)){
-            return Err(invalid("resident packet path contains a different publication authority"));
-        }
-        let parent = serde_json::from_value::<Hash64>(packet["selectedParent"].clone())?;
-        Ok(group.map(|id| (id, parent)))
+        let row = self.groups.iter().find(|r| Some(r.group) == group).filter(|_| owner == Some(self.id))
+            .ok_or_else(|| invalid("resident packet path contains a different publication authority"))?;
+        let parent = journal::check_notice(&packet, row, self.settings.genesis, self.settings.profile)?;
+        Ok(Some((row.group, parent)))
     }
     pub(super) fn next_plan(
         &mut self, native: &dyn ConsensusApi, params: &Params, tip: Hash64, epoch: u64,
         fee_payer: &[u8], usage: impl Fn([TransactionOutpoint; 4], u64) -> io::Result<OriginalUse>,
         available: impl Fn(TransactionOutpoint, Option<&Transaction>, bool) -> bool,
     ) -> io::Result<Option<Plan>> {
+        let generation = native.palw_producer_read_generation_v1();
+        let current = || original_turn::current_view(native, tip, epoch, generation);
+        current()?;
+        // Check a restored or externally changed mailbox before selecting
+        // anything that could reserve a new fee, including an Award.
+        let active = self.active_group()?;
+        current()?;
+        if self.allows(5) && let Some(plan) = self.next_award(native, params, tip, epoch)? {
+            current()?;
+            return Ok(Some(plan));
+        }
+        if let Err(error) = self.watch_reward(native, params, tip, epoch) {
+            // This read owns no payment authority. An unavailable old reward
+            // must not stall other contracts or count as a released input.
+            kaspa_core::debug!("[palw-tb1-holder] reward history unavailable at {tip}: {error}");
+        }
+        current()?;
         if self.original_watch.as_mut().is_some_and(|watch| watch.poll(native, tip, epoch)) {
             self.original_watch = None;
         }
         let mut unavailable = None;
-        if let Some((id, parent)) = self.active_group()? {
+        if let Some((id, parent)) = active {
             let saved = self.groups.iter().find(|r| r.group == id)
                 .ok_or_else(|| invalid("active group lost immutable signed journal"))?;
             // The mempool can change even when tip does not. Keep a usable
@@ -567,8 +627,8 @@ impl Worker{
                     self.fault_pending = Some((saved.subject, saved.lease, saved.payloads.clone()));
                 }
                 if let Some(plan) = final_preview(self.preview(native, params, tip, epoch, saved.kind, saved.subject),
-                    &mut unavailable, || handover_votes::current(native,tip,epoch))?
-                    && plan.id == id
+                    &mut unavailable, current)?
+                    && plan.id == id && plan.request.is_none()
                 {
                     // The same live notice can outlast many poll cycles.
                     // Keep servicing it, but yield a bounded turn to an
@@ -582,24 +642,25 @@ impl Worker{
         }
         self.active_turn = None;
         if self.resume_scans {
-            self.claim_cursor = Lane::Final.resume(&self.root, self.id, native, tip)?;
-            self.fault_cursor = Lane::Fault.resume(&self.root, self.id, native, tip)?;
-            self.supply_cursor = Lane::Supply.resume(&self.root, self.id, native, tip)?;
+            if self.allows(1) { self.claim_cursor = Lane::Final.resume(&self.root, self.id, native, tip)?; }
+            if self.allows(4) { self.fault_cursor = Lane::Fault.resume(&self.root, self.id, native, tip)?; }
+            if self.allows(2) { self.supply_cursor = Lane::Supply.resume(&self.root, self.id, native, tip)?; }
             if self.allows(0) {
                 self.cycle_cursor = Lane::ExecClose.resume(&self.root, self.id, native, tip)?;
             }
+            current()?;
             self.resume_scans = false;
         }
-        self.turn=(self.turn+1)%5;
+        let Some(next) = next_turn(self.turn, |purpose| self.allows(purpose)) else { return Ok(None) };
+        self.turn = next;
         if self.turn==4{
             if !self.allows(4){return Ok(None)}
             if self.fault_page.is_empty(){
-                let(page,next)=native.palw_qf1_live_original_page(tip,self.fault_cursor)?;
-                if page.len()>256{return Err(invalid("native Original page exceeds objective polling bound"))}
+                let (page, next) = final_page(self.fault_cursor, |after| native.palw_qf1_live_original_page(tip, after), current)?;
                 self.fault_cursor=next;self.fault_page.extend(page.into_iter().map(|(claim,_)|claim));
             }
             let offset = if self.fault_page.len() > 1 { self.fault_page.front().copied() } else { self.fault_cursor };
-            handover_votes::current(native, tip, epoch)?;
+            current()?;
             Lane::Fault.save(&self.root, self.id, tip, offset)?;
             let Some(claim)=self.fault_page.pop_front() else{return Ok(None)};
             let settings = &self.settings;
@@ -607,10 +668,10 @@ impl Worker{
             let selected_work = |id| permitted_work(
                 native.palw_minimal_facts_work_v1(tip, id).map_err(final_source_error)?,
                 |work| scope_permits(settings, successors, native, tip, epoch, work.lease),
-                || handover_votes::current(native, tip, epoch),
+                current,
             );
             let Some(work) = probe_work(&mut self.fault_checks, claim, selected_work(claim),
-                || handover_votes::current(native, tip, epoch))? else { return Ok(None) };
+                current)? else { return Ok(None) };
             if work.parent!=tip||work.claim!=claim{return Err(io::ErrorKind::WouldBlock.into())}
             let resume = !self.fault_checks.contains_key(&claim);
             if resume&&self.fault_checks.len()>=self.settings.maximum_tracked_claims as usize{
@@ -629,7 +690,7 @@ impl Worker{
             } else { None };
             let result=poll_probe(&mut self.fault_checks,claim,
                 |cursor|minimal_facts::poll_after_request(native,tip,&work,cursor,&self.root,previous),
-                ||handover_votes::current(native,tip,epoch))?;
+                current)?;
             let payloads=match result{
                 Probe::Proof(bytes) => {
                     // Only a separately requested, finite local handoff may
@@ -648,6 +709,7 @@ impl Worker{
                 },
                 Probe::Waiting|Probe::Complete=>return Ok(None),
             };
+            current()?;
             self.fault_pending=Some((claim,work.lease,payloads));return self.preview(native,params,tip,epoch,4,claim)
         }
         if self.turn==3{
@@ -661,8 +723,6 @@ impl Worker{
             if !self.allows(1){return Ok(None)}
             // A same-tip publication can change between a predecessor's
             // disclosure and a successor's preview. Keep the old cursor then.
-            let generation = native.palw_producer_read_generation_v1();
-            let current = || original_turn::current_view(native, tip, epoch, generation);
             if self.claims.is_empty(){
                 let (page, next) = final_page(self.claim_cursor, |after| native.palw_qf1_live_original_page(tip, after), current)?;
                 self.claim_cursor=next;self.claims.extend(page.into_iter().map(|(claim,_)|claim));
@@ -673,10 +733,6 @@ impl Worker{
             let choice = select_final(&mut queue, |claim| {
                 let Some(plan) = final_preview(self.preview(native, params, tip, epoch, 1, claim),
                     &mut unavailable, current)? else { return Ok(None) };
-                if self.groups.iter().any(|g| g.kind == 1 && g.subject == claim && g.group != plan.id) {
-                    // A different reference/disclosure is not a retry of this Final.
-                    return Ok(None);
-                }
                 if let Some(txs) = self.saved_members(&plan)?
                     && (!action_journal::group_ready(&self.root, txs, kaspa_core::time::unix_now())?
                         || !active_inputs_available(1, txs, &available)?)
@@ -699,9 +755,16 @@ impl Worker{
         if !self.allows(0){return Ok(None)}
         self.next_execution(native, params, tip, epoch, &available)
     }
-    pub(super) fn publish(&mut self,native:&dyn ConsensusApi,params:&Params,tip:Hash64,epoch:u64,plan:&Plan,txs:Vec<Transaction>)->io::Result<bool>{
+    pub(super) fn publish(&mut self,native:&dyn ConsensusApi,params:&Params,tip:Hash64,epoch:u64,plan:&Plan,txs:Vec<Transaction>,
+        check_shared: impl Fn(&Transaction) -> io::Result<()>)->io::Result<bool>{
+        let generation = native.palw_producer_read_generation_v1();
+        let current_view = || original_turn::current_view(native, tip, epoch, generation);
+        current_view()?;
+        if plan.request.is_some() { return Err(invalid("source request cannot publish an award")); }
         let current=self.preview(native,params,tip,epoch,plan.kind,plan.subject)?.ok_or(io::ErrorKind::WouldBlock)?;
-        if current.id!=plan.id||current.payloads!=plan.payloads||current.parent!=plan.parent||current.deadline!=plan.deadline||current.stage!=plan.stage{return Err(io::ErrorKind::WouldBlock.into())}
+        if current.request.is_some() { return Err(io::ErrorKind::WouldBlock.into()); }
+        current_view()?;
+        if current.id!=plan.id||current.group_cap!=plan.group_cap||current.lease!=plan.lease||current.payloads!=plan.payloads||current.parent!=plan.parent||current.deadline!=plan.deadline||current.stage!=plan.stage{return Err(io::ErrorKind::WouldBlock.into())}
         let row=Saved{group:plan.id,kind:plan.kind,subject:plan.subject,lease:plan.lease,payloads:plan.payloads.clone(),transactions:txs};
         if let Some(old)=self.groups.iter().find(|old|old.group==row.group){
             if borsh::to_vec(old)?!=borsh::to_vec(&row)?{return Err(invalid("SigningStateUncertain: resident group signature bytes changed"));}
@@ -712,8 +775,35 @@ impl Worker{
             let total=self.retained.checked_add(raw.len()as u64).filter(|n|*n<=self.settings.maximum_retained_bytes).ok_or_else(||invalid("resident group bytes exhausted"))?;
             if self.groups.len()>=self.settings.maximum_groups as usize{return Err(invalid("resident group count exhausted"));}
             retain_once(&self.root,&format!("resident-mining-group-{}-{}",self.id,self.groups.len()),&raw)?;
+            self.signed.remember(&row);
             self.groups.push(row.clone());self.retained=total;
         }
+        let recheck = || -> io::Result<()> {
+            for tx in &row.transactions {
+                check_shared(tx)?;
+            }
+            plan.check_original_window(native)?;
+            current_view()
+        };
+        recheck()?;
+        let transactions=row.transactions.iter().map(kaspa_rpc_core::RpcTransaction::from).collect::<Vec<_>>();
+        let bytes = serde_json::to_vec(&self.notice(params, &current, &transactions))?;
+        check_record_size(bytes.len())?;
+        let path=self.root.join(&self.settings.packet_name);
+        self.active_group()?;
+        current_view()?;
+        plan.check_original_window(native)?;
+        if bounded_packet(&path,MAX_RESIDENT_RECORD)?.as_deref()==Some(bytes.as_slice()){return Ok(true)}
+        let profile=params.palw_fast_final600.ok_or_else(||invalid("resident publication lost its profile"))?;
+        let members:Vec<_>=row.transactions.iter().collect();
+        plan.check_original_window(native)?;
+        current_view()?;
+        let permit=action_journal::reserve_group_at(&self.root,&members,kaspa_core::time::unix_now(),
+            profile.max_jobs_per_cycle.saturating_add(3),tip,&self.settings.packet_name)?;
+        if permit!=action_journal::SendPermit::Ready{return Ok(false)}
+        // The redundant Final copy is already external exposure. The same
+        // durable group decision covers it and the primary mailbox rename.
+        recheck()?;
         if row.kind == 1 {
             let terms = serde_json::from_value(current.stage["terms"].clone())?;
             if let Err(e) = crate::palw_heartbeat_miner::replicate_resident_final(
@@ -722,31 +812,16 @@ impl Worker{
                 kaspa_core::warn!("[palw-tb1-holder] Final redundancy unavailable for {}: {e}", row.subject);
             }
         }
-        let transactions=row.transactions.iter().map(kaspa_rpc_core::RpcTransaction::from).collect::<Vec<_>>();
-        let bytes = serde_json::to_vec(&self.notice(params, &current, &transactions))?;
-        check_record_size(bytes.len())?;
-        let path=self.root.join(&self.settings.packet_name);
-        self.active_group()?;
-        if bounded_packet(&path,MAX_RESIDENT_RECORD)?.as_deref()==Some(bytes.as_slice()){return Ok(true)}
-        let profile=params.palw_fast_final600.ok_or_else(||invalid("resident publication lost its profile"))?;
-        let members:Vec<_>=row.transactions.iter().collect();
-        plan.check_original_window(native)?;
-        let permit=action_journal::reserve_group(&self.root,&members,kaspa_core::time::unix_now(),
-            profile.max_jobs_per_cycle.saturating_add(3))?;
-        if permit!=action_journal::SendPermit::Ready{return Ok(false)}
-        handover_votes::current(native,tip,epoch)?;
         let temporary=self.root.join(format!(".resident-mining-{}.pending",self.id));
         if temporary.try_exists()?{std::fs::remove_file(&temporary)?;}
         let mut file=OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK).open(&temporary)?;
         file.write_all(&bytes)?;file.sync_all()?;
-        handover_votes::current(native,tip,epoch)?;
+        recheck()?;
+        std::fs::rename(&temporary,path)?;std::fs::File::open(&self.root)?.sync_all()?;
         if let Some(packet) = &plan.original {
             self.original_watch = misaka_palw_remote::tb1_exposure::runtime_events::original_carriage(
                 Some((packet.offer, packet.claim)), tip, plan.deadline, &row.transactions);
-            plan.check_original_window(native)?;
-            handover_votes::current(native,tip,epoch)?;
         }
-        std::fs::rename(&temporary,path)?;std::fs::File::open(&self.root)?.sync_all()?;
         Ok(true)
     }
 }
@@ -754,6 +829,47 @@ impl Worker{
 #[cfg(test)]
 mod tests{
     use super::*;
+
+    #[test]
+    fn every_publication_stops_at_either_exclusive_clock() {
+        struct View(u64, u64);
+        impl ConsensusApi for View {
+            fn palw_tb1_candidate_clock(&self, tip: Hash64) -> io::Result<(u64,u64)> {
+                assert_eq!(tip, Hash64::from_u64_word(4));
+                Ok((0, self.0))
+            }
+            fn get_virtual_daa_score(&self) -> u64 { self.1 }
+        }
+        let h = Hash64::from_u64_word;
+        for kind in 0..=5 {
+            let plan = Plan { request: None, id: h(1), kind, subject: h(2), lease: h(3), parent: h(4), deadline: 10,
+                payloads: vec![], stage: serde_json::Value::Null, group_cap: 1, original: None };
+            plan.check_original_window(&View(9, 9)).unwrap();
+            for closed in [View(10, 9), View(9, 10), View(11, 11)] {
+                assert_eq!(plan.check_original_window(&closed).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            }
+        }
+    }
+
+    #[test]
+    fn enabled_turns_rotate_without_spending_ticks_on_disabled_lanes() {
+        let mut turn = 0;
+        for expected in [2, 4, 0, 2, 4, 0] {
+            turn = next_turn(turn, |kind| matches!(kind, 0 | 3 | 4)).unwrap();
+            assert_eq!(turn, expected);
+        }
+        assert_eq!(next_turn(3, |kind| kind == 2), Some(3));
+        assert_eq!(next_turn(3, |_| false), None);
+    }
+
+    #[test]
+    fn live_claim_pages_cannot_repeat_a_cursor_or_a_duty() {
+        let h = Hash64::from_u64_word;
+        for page in [(vec![], Some(h(1))), (vec![(h(2), h(8)), (h(2), h(9))], None)] {
+            assert!(final_page(Some(h(1)), |_| Ok(page.clone()), || Ok(())).is_err());
+        }
+    }
+
     #[test]
     fn failed_material_and_stale_parent_do_not_occupy_or_advance_another_claim() {
         let h=Hash64::from_u64_word;

@@ -592,3 +592,65 @@ fn case_relay_continuation_registration_uses_the_actual_predecessor() {
     let other = FundingRelayTermsV2 { payer_bond: signed.prover, ..terms };
     assert_eq!(check(&other, &account, registration), Err(ContractError::Identity));
 }
+
+#[test]
+fn poster_successor_registration_requires_original_contract_and_live_unspent_cursor() {
+    use misaka_palw_positive_contract::{
+        ContractError,
+        assignment::funding_relay::{FundingRelayTermsV2, RelayFundingPurposeV2, RelayTargetV2, RelayTemplateV2},
+    };
+    let (a, account, _, _, _) = assigned();
+    let bundle = a.bundle;
+    let funding = NativeOutpoint { transaction: NativeHash64([90; 64]), index: 1 };
+    let terms = FundingRelayTermsV2 {
+        version: 2,
+        revision: 1,
+        contract_network: bundle.terms.network,
+        contract_ruleset: bundle.terms.ruleset,
+        assignment: bundle.terms.id(),
+        contract_anchor: bundle.terms.branch_anchor,
+        relay_ruleset: Digest([91; 64]),
+        relay_policy: Digest([92; 64]),
+        payer_bond: bundle.terms.poster,
+        payer: bundle.terms.payer,
+        refund_payload: bundle.terms.refund_payload,
+        funding_purpose: RelayFundingPurposeV2::PosterA,
+        target: RelayTargetV2::Continuation {
+            original_funding: account.original_outpoint,
+            predecessor: account.original_outpoint,
+            parent_spend: funding.transaction,
+            original_contract: a.bundle.id(),
+        },
+        funding_outpoint: funding,
+        expected_amount: account.initial_locked - 1,
+        template: RelayTemplateV2::NativeOp12NoCaseNoReceiptsV1,
+        register_before_daa: 60,
+        funding_admission_before_daa: 70,
+        custody_until_daa: 1000,
+        metadata_fee_schedule: Digest([93; 64]),
+        physical_custody_profile: Digest([94; 64]),
+        max_metadata_fee: 1_000_000,
+    };
+
+    let registration =
+        AcceptedOrigin { accepting_block: NativeHash64([77; 64]), accepted_daa: 51, accepted_blue_score: 51, ..a.origin };
+    let check = |t: &FundingRelayTermsV2| check_assignment_relay_continuation_account_v2(t, &a, &account, registration);
+    assert_eq!(check(&terms), Ok(()));
+    assert_eq!(check(&FundingRelayTermsV2 { expected_amount: account.initial_locked, ..terms }), Err(ContractError::Budget));
+    assert!(check(&FundingRelayTermsV2 { funding_purpose: RelayFundingPurposeV2::CaseC, ..terms }).is_err());
+    let mut altered = terms;
+    if let RelayTargetV2::Continuation { predecessor, .. } = &mut altered.target {
+        predecessor.index ^= 1;
+    }
+    assert!(check(&altered).is_err());
+    let mut altered = terms;
+    if let RelayTargetV2::Continuation { original_contract, .. } = &mut altered.target {
+        original_contract.0[0] ^= 1;
+    }
+    assert!(check(&altered).is_err());
+    assert!(check_assignment_relay_continuation_account_v2(&terms, &a, &account, a.origin).is_err());
+    assert!(
+        check_assignment_relay_continuation_account_v2(&terms, &a, &account, AcceptedOrigin { accepted_daa: 60, ..registration })
+            .is_err()
+    );
+}

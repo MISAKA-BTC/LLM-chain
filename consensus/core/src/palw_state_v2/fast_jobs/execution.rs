@@ -124,9 +124,8 @@ fn build(
         }
         state.verify_retained_fast_job_economics(&offer.job,offer.source_anchor,accepted.accepted,&cycle.profile)?;
         let (_,opening)=state.retained_model_work(offer.job.class_id,offer.job.accepted_model,&cycle.profile)?;
-        if !state.model_mining_authorized_at_cut(offer.job.class_id,close_daa,params.palw_current_protocol_cut())
-            || !state.effective_paid_model_is(offer.job.class_id,offer.job.accepted_model,offer.job.descriptor,
-                close_daa,params.palw_current_protocol_cut()) {
+        if state.paid_model_input_at(params, offer.job.class_id, close_daa)?
+            != Some((offer.job.accepted_model, offer.job.descriptor)) {
             return Err(invalid("EXEC model no longer has the exact effective authorization"));
         }
         let context=registration::from_frozen_offer(params,offer,terms(state,&cycle,offer)?,&ready,close_daa)?;

@@ -40,6 +40,83 @@ class DispatchLog(unittest.TestCase):
             with self.subTest(fields=fields):
                 self.assertEqual(clock(event(**fields)), expected)
 
+    def test_clock_hold_requires_a_stable_exclusion_and_exact_sample(self):
+        for reason, fields in [
+            ('outside-origin', dict(round=0, slot=None, rateClockMs=None)),
+            ('protected', dict(round=3, slot=2, rateClockMs=None)),
+            ('ahead-of-clock', dict(rateClockMs=2999)),
+            ('expired', dict(rateClockMs=6000)),
+            ('no-control', dict(execMask='fffffffffffffffe', rateClockMs=3000)),
+        ]:
+            with self.subTest(reason=reason):
+                held = dict(fields, outcome='clock-held', clock=reason)
+                result = audit([line(**held)])
+                self.assertEqual(result['clockHeldRoundsByReason'], {reason: 1})
+                self.assertEqual(result['lastOutcomeByRound'], {'clock-held': 1})
+                with self.assertRaises(ValueError):
+                    audit([line(**held, stable=False)])
+                wrong = 0 if held['rateClockMs'] is None else None
+                with self.assertRaises(ValueError):
+                    audit([line(**dict(held, rateClockMs=wrong))])
+        for fields in [dict(), dict(clock='unavailable', rateClockMs=None), dict(clock='expired', rateClockMs=5999)]:
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                audit([line(outcome='clock-held', **fields)])
+
+    def test_clock_hold_reopens_only_at_new_parent_or_daa(self):
+        def probe(**kw):
+            return line(emptyGeneration=None, publicationChange=None, arrivals=[1, 2, 3], **kw)
+        held = probe(wake='initial', outcome='clock-held', clock='ahead-of-clock', rateClockMs=2999)
+        for changed in [dict(daa=91), dict(parent='b' * 128)]:
+            result = audit([held, probe(read=2, wake='new-view', outcome='submitted', **changed)])
+            self.assertEqual(result['viewChangesWithinRound'], 1)
+            self.assertEqual(result['clockHeldRoundsByReason'], {})
+            self.assertEqual(result['lastOutcomeByRound'], {'submitted': 1})
+            self.assertEqual(result['submittedAfterEmptyWithinRound'], 0)
+            self.assertEqual(result['submittedAfterClockHoldWithinRound'], 1)
+            self.assertIsNone(result['maxFinalClockShortfallMs'])
+        for wake in ['new-view', 'retry-view', 'candidate-lost', 'demand', 'retry-changed']:
+            with self.subTest(wake=wake), self.assertRaises(ValueError):
+                audit([held, probe(read=2, wake=wake, outcome='submitted')])
+        with self.assertRaises(ValueError):
+            audit([line(outcome='clock-held', clock='expired', rateClockMs=6000), line(read=2)])
+
+    def test_clock_hold_cannot_arm_an_unsigned_publication_retry(self):
+        held = line(wake='initial', arrivals=[1, 2, 3], outcome='clock-held', clock='ahead-of-clock',
+                    rateClockMs=2999, emptyGeneration=None, publicationChange=None)
+        retry = line(read=2, wake='new-publication', arrivals=[1, 2, 3], outcome='submitted',
+                     emptyGeneration=None, publicationChange=[7, 8, False])
+        with self.assertRaises(ValueError):
+            audit([held, retry])
+        with self.assertRaises(ValueError):
+            audit([line(wake='initial', arrivals=[1, 2, 3], outcome='clock-held', clock='ahead-of-clock',
+                        rateClockMs=2999, emptyGeneration=7, publicationChange=None)])
+
+    def test_final_clock_hold_is_distinct_from_skipped_rounds_and_old_post_read_samples(self):
+        result = audit([
+            line(outcome='clock-held', clock='ahead-of-clock', rateClockMs=2999),
+            line(read=2, parent='b' * 128, outcome='clock-held', clock='expired', rateClockMs=6000),
+            line(round=6, slot=5, outcome='no-tx-permit', clock='ahead-of-clock', rateClockMs=4000),
+            line(round=7, slot=6, outcome='clock-held', clock='protected', rateClockMs=None),
+        ])
+        self.assertEqual(result['unobservedRounds'], 1)
+        self.assertEqual(result['observedRounds'], 3)
+        self.assertEqual(result['outcomes']['clock-held'], 3)
+        self.assertEqual(result['clockHeldRoundsByReason'], {'expired': 1, 'protected': 1})
+        self.assertEqual(result['lastOutcomeByRound'], {'clock-held': 2, 'no-tx-permit': 1})
+
+    def test_clock_shortfall_uses_slot_origin_and_only_final_measurements(self):
+        rows = [
+            line(outcome='clock-held', clock='ahead-of-clock', rateClockMs=0),
+            line(read=2, parent='b' * 128, outcome='clock-held', clock='ahead-of-clock', rateClockMs=2999),
+            line(round=6, slot=5, outcome='clock-held', clock='ahead-of-clock', rateClockMs=3601),
+            line(round=8, slot=7, outcome='submitted', rateClockMs=7000),
+        ]
+        report = audit(rows)
+        self.assertEqual(report['maxFinalClockShortfallMs'], 1399)
+        self.assertEqual(report['clockHeldRoundsByReason'], {'ahead-of-clock': 2})
+        self.assertEqual(report['submittedAfterClockHoldWithinRound'], 0)
+        self.assertEqual(report['unobservedRounds'], 2)
+
     def test_no_heartbeat_or_daa_conversion(self):
         for daa in (0, 1, 316, MAX):
             self.assertEqual(clock(event(daa=daa, ns=MAX)), (3, 'within-clock'))

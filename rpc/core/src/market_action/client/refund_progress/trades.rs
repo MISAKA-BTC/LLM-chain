@@ -2,109 +2,14 @@
 //! readers, and a lost queue page never erases the observed obligation.
 use super::*;
 use crate::market_order::Publication;
-use refund::trade::{self, Distribution, Leg, Origin};
+use kaspa_consensus_core::palw_market_observation_v1::OrderContract;
+use refund::trade;
 
 fn hash(v: &Value) -> RpcResult<Hash64> {
     id(v).map_err(|_| corrupt())
 }
 fn n(v: &Value) -> RpcResult<u64> {
     v.as_str().and_then(|s| s.parse().ok()).ok_or_else(corrupt)
-}
-
-async fn read_origin(client: &(impl RpcApi + ?Sized), q: Request, daa: u64) -> RpcResult<Origin> {
-    let reply = client
-        .get_palw_fence_schedule(GetPalwFenceScheduleRequest {
-            view: trade::VIEW.into(),
-            key: q.encode().map_err(|_| corrupt())?,
-        })
-        .await?;
-    if !reply.available || !reply.found {
-        return Err(missing());
-    }
-    if reply.now_daa != daa || reply.view_json.len() > trade::MAX_BYTES + 128 {
-        return Err(corrupt());
-    }
-    let Unique(doc) = serde_json::from_str(&reply.view_json).map_err(|_| corrupt())?;
-    let data = Origin::decode(&doc).map_err(|_| corrupt())?;
-    if data.request != q {
-        return Err(corrupt());
-    }
-    Ok(data)
-}
-
-fn distribution(origin: &Origin, group: &Distribution, row: &Value) -> RpcResult<Value> {
-    let order = origin.request.transaction;
-    let share = group.orders.get(&order).copied().ok_or_else(corrupt)?;
-    let auction = origin.leg == Leg::Auction;
-    let pooled = group.orders.len() > 1;
-    let members: Vec<_> = group.orders.iter().map(|(id, v)| json!({"orderId":id,"sompi":v.to_string()})).collect();
-    let mut due = json!({"orderId":order,"recipient":origin.owner,"model":origin.model,
-        "event":group.event,"sequence":group.sequence.to_string(),"moveIndex":group.ordinal.to_string(),
-        "leg":origin.leg.name(),"payoutKey":origin.key(group.ordinal),"sompi":group.amount.to_string(),
-        "allocationBlock":origin.request.start,"allocationDaa":origin.daa.to_string(),
-        "allocationRoot":origin.after,"beforeRoot":origin.before,"stage":"coinbaseQueue",
-        "members":members,"basis":if auction {"gross"}else{"net"},
-        "orderNetSompi":if auction {(!pooled).then(||group.amount.to_string())}else{Some(share.to_string())},
-        "progress":null});
-    if auction {
-        let gross = group.orders.values().try_fold(0u64, |t, &a| t.checked_add(a)).ok_or_else(corrupt)?;
-        due["ownerFeeSompi"] = json!(gross.checked_sub(group.amount).ok_or_else(corrupt)?.to_string());
-    }
-    if origin.leg == Leg::Improvement {
-        let (improved, rest) = trade::release(row).ok_or_else(corrupt)?;
-        due["priceImprovementSompi"] = json!(improved.to_string());
-        due["preventedSompi"] = json!(rest.to_string());
-    }
-    Ok(due)
-}
-
-async fn block_payments(
-    client: &(impl RpcApi + ?Sized),
-    doc: &Value,
-    q: Request,
-    epoch: u64,
-    generation: u64,
-    daa: u64,
-    budget: &mut usize,
-) -> RpcResult<Vec<Value>> {
-    let row = &doc["latest"]["row"];
-    let data = read_origin(client, q, daa).await?;
-    if data.epoch != epoch || data.generation != generation {
-        return Err(changed());
-    }
-    if !data.matches(row) || q.start == q.tip && doc["latest"]["root"] != json!(data.after) {
-        return Err(corrupt());
-    }
-    let (parent, h, child) = orders::headers(client, q, daa, data.parent, data.commitments()).await?;
-    if data.daa != h.daa_score {
-        return Err(corrupt());
-    }
-    let cut = Cut { epoch, generation, root: data.after };
-    let mut results = Vec::new();
-    for group in data.rows.iter().filter(|g| g.orders.contains_key(&q.transaction)) {
-        let mut due = distribution(&data, group, row)?;
-        let route = Route {
-            tip: q.tip,
-            parent,
-            accepting: q.start,
-            child,
-            transaction: data.key(group.ordinal),
-            signer: data.owner,
-            trade: true,
-        };
-        match follow_with_budget(client, route, cut, daa, h.blue_score, &due, budget).await {
-            Ok(progress) => due["progress"] = progress,
-            Err(e) => {
-                let Some(reason) = unavailable(&e) else { return Err(e) };
-                due["reason"] = json!(reason);
-            }
-        }
-        results.push(due)
-    }
-    if read_origin(client, q, daa).await? != data {
-        return Err(changed());
-    }
-    Ok(results)
 }
 
 fn work(row: &Value, order: Hash64) -> RpcResult<Vec<Option<Hash64>>> {
@@ -142,6 +47,7 @@ pub(crate) async fn trade_payments(
     tip: Hash64,
     doc: &Value,
     publication: &Publication,
+    contract: &OrderContract,
 ) -> RpcResult<Value> {
     let row = &doc["latest"]["row"];
     let order = hash(&doc["order"])?;
@@ -152,7 +58,7 @@ pub(crate) async fn trade_payments(
     }
     let daa = n(&doc["daa"])?;
     let generation = n(&doc["generation"])?;
-    let mut budget = 64;
+    let mut budget = proceeds_review::Budget::default();
     let mut keys = BTreeSet::new();
     let mut payments = Vec::new();
     let mut unknown = Vec::new();
@@ -165,7 +71,7 @@ pub(crate) async fn trade_payments(
                 let epoch = publication.epoch.ok_or_else(missing)?;
                 let q = Request { tip, transaction: order, start: start.unwrap_or(tip) };
                 let q = if start.is_none() { orders::locate(client, q, daa, epoch, generation, true).await? } else { q };
-                block_payments(client, doc, q, epoch, generation, daa, &mut budget).await
+                proceeds_review::block_payments(client, contract, doc, q, epoch, generation, daa, &mut budget).await
             }
             .await;
             match result {

@@ -15,6 +15,8 @@ use kaspa_consensus_core::{
 
 #[derive(PartialEq)]
 struct Cut {
+    generation: u64,
+    gc2: bool,
     sink: BlockHash,
     boundary: BlockHash,
     epoch: u64,
@@ -27,6 +29,7 @@ pub(super) struct ReorgCache {
     epoch: Option<u64>,
     blocks: HashMap<BlockHash, Pins>,
     claim_entries: usize,
+    approvals: Approvals,
     complete: Option<(Cut, Pins, bool)>,
 }
 
@@ -97,6 +100,11 @@ impl Pins {
                     self.claims.insert(Hash64::from_bytes(row.claim));
                 }
             }
+            D::KernelRouteRow { table, key, .. } => {
+                self.claims.extend(
+                    kaspa_consensus_core::palw_state_v2::court6h::retained_claim_from_delta(*table, key).map_err(|e| e.to_string())?,
+                );
+            }
             _ => {}
         }
         Ok(())
@@ -104,44 +112,48 @@ impl Pins {
 }
 
 impl Consensus {
-    /// Called only in ConsensusV2 mode. Attribute the decision to the very
-    /// snapshot checked here, even if the virtual view moves on return.
+    pub(super) fn material_import_epoch(&self) -> Result<u64, String> {
+        let (session, stable) = self.virtual_processor.pruning_import_status().map_err(|e| e.to_string())?;
+        if self.is_consensus_in_transitional_ibd_state()
+            || !stable
+            || session.active.is_some()
+            || session.utxos_started
+            || session.utxos_imported
+        {
+            return Err("material GC import is incomplete".into());
+        }
+        Ok(session.epoch)
+    }
+
     pub(super) fn selected_material_owed(&self, claim: Hash64) -> Result<(bool, (Hash64, u64)), String> {
-        let before = self.lkg_virtual_state.load();
-        let complete = || {
-            self.virtual_processor
-                .pruning_import_status()
-                .map_err(|error| error.to_string())
-                .map(|(session, stable)| (stable && session.active.is_none()).then_some(session.epoch))
-        };
-        let import_before = complete()?;
-        let snapshot = self.virtual_processor.palw_v2_gc_reader_state_v1();
-        let after = self.lkg_virtual_state.load();
-        let stable = import_before.is_some()
-            && import_before == complete()?
-            && before.ghostdag_data.selected_parent == after.ghostdag_data.selected_parent
-            && before.daa_score == after.daa_score;
-        let now = after.daa_score;
-        let owed = palw_material_hold::material_owed_from_snapshot_v1(stable, after.ghostdag_data.selected_parent, snapshot, |state| {
+        let epoch = self.material_import_epoch()?;
+        let (version, tip, view) = self.checked_sink_io_v1().map_err(|e| e.to_string())?;
+        let now = view.daa_score;
+        let snapshot = self.virtual_processor.palw_resident_at_v1(tip);
+        let owed = palw_material_hold::material_owed_from_snapshot_v1(true, tip, snapshot, |state| {
             kaspa_consensus_core::palw_da_rcore_v1::palw_capture_owed_v1(state, &self.config.params, claim, now)
+                || self.court_material_owed_v1(state, claim).unwrap_or(true)
         })?;
-        Ok((owed, (after.ghostdag_data.selected_parent, now)))
+        let (after, at, _) = self.checked_sink_io_v1().map_err(|e| e.to_string())?;
+        if epoch != self.material_import_epoch()? || (version, tip) != (after, at) {
+            return Err("material GC selected ledger changed".into());
+        }
+        Ok((owed, (tip, now)))
     }
 
     fn material_reorg_cut(&self) -> Result<Cut, String> {
-        let (session, stable) = self.virtual_processor.pruning_import_status().map_err(|e| e.to_string())?;
-        if !stable || session.active.is_some() {
-            return Err("material GC import is incomplete".into());
-        }
-        let view = self.lkg_virtual_state.load();
+        let epoch = self.material_import_epoch()?;
+        let (generation, sink, view) = self.checked_sink_io_v1().map_err(|e| e.to_string())?;
         let mut tips = self.body_tips_store.read().get().map_err(|e| e.to_string())?.read().iter().copied().collect_vec();
         tips.sort_unstable();
         let point = self.pruning_point_store.read().pruning_point().map_err(|e| e.to_string())?;
         Ok(Cut {
-            sink: view.ghostdag_data.selected_parent,
+            generation,
+            sink,
+            gc2: self.config.params.isolated_gc2_profile_at(view.daa_score).is_some(),
             boundary: self.virtual_processor.virtual_finality_point(&view.ghostdag_data, point),
             daa: view.daa_score,
-            epoch: session.epoch,
+            epoch,
             body_tips: tips,
         })
     }
@@ -151,11 +163,19 @@ impl Consensus {
         else {
             return Ok((false, None, "inactive"));
         };
+        let sequence = self.db.latest_sequence_number();
+        let before = self.material_reorg_cut()?;
         if let (true, point) = self.selected_material_owed(claim)? {
             return Ok((true, Some(point), "selected"));
         }
         let _pruning = self.pruning_lock.blocking_read();
         let cut = self.material_reorg_cut()?;
+        if before != cut {
+            return Err("material GC selected state changed before inventory".into());
+        }
+        if cut.gc2 && cut.boundary != self.config.params.genesis.hash {
+            self.check_material_finality(cut.generation, cut.sink, cut.boundary)?;
+        }
         let mut cached = self.reorg_material.try_lock().ok_or("material GC history reader busy")?;
         if recheck && cached.complete.as_ref().is_none_or(|(previous, _, _)| *previous != cut) {
             return Err("material GC needs a new planning pass".into());
@@ -164,6 +184,9 @@ impl Consensus {
             *cached = ReorgCache { epoch: Some(cut.epoch), ..Default::default() };
         }
         if cached.complete.as_ref().is_none_or(|(previous, _, volatile)| *previous != cut || *volatile) {
+            if cached.complete.as_ref().is_none_or(|(old, _, _)| old != &cut) {
+                cached.approvals = Approvals::default();
+            }
             let mut pending = VecDeque::from([cut.boundary]);
             let mut visited = HashSet::from([cut.boundary]);
             let mut inventory = Pins::default();
@@ -182,7 +205,13 @@ impl Consensus {
                     }
                     // DAG merge links also point here. A chain that cannot extend
                     // the finality point cannot be restored by a permitted reorg.
-                    if !self.services.reachability_service.try_is_chain_ancestor_of(cut.boundary, child).map_err(|e| e.to_string())? {
+                    let reach = &self.services.reachability_service;
+                    let reversible = if cut.gc2 {
+                        reach.try_is_dag_ancestor_of(cut.boundary, child)
+                    } else {
+                        reach.try_is_chain_ancestor_of(cut.boundary, child)
+                    };
+                    if !reversible.map_err(|e| e.to_string())? {
                         continue;
                     }
                     pending.push_back(child);
@@ -246,7 +275,7 @@ impl Consensus {
             return Ok((true, point, "reversible"));
         }
         let boundary_daa = self.headers_store.get_daa_score(cut.boundary).map_err(|e| e.to_string())?;
-        let snapshot = self.virtual_processor.palw_v2_gc_reader_state_v1();
+        let snapshot = self.virtual_processor.palw_resident_at_v1(cut.sink);
         let pinned = palw_material_hold::material_owed_from_snapshot_v1(true, cut.sink, snapshot, |state| {
             let params = &self.config.params;
             let old = inventory.unscoped_income
@@ -275,6 +304,123 @@ impl Consensus {
         if !pinned && *cut != self.material_reorg_cut()? {
             return Err("material GC reversible view changed".into());
         }
+        if recheck && !pinned {
+            if sequence != self.db.latest_sequence_number() {
+                return Err("material GC database changed during recheck".into());
+            }
+            cached.approvals.record(sequence, claim)?;
+        }
         Ok((pinned, point, if pinned { "reversible_window" } else { "clear" }))
+    }
+}
+
+/// Only rechecks from one database sequence and one Cut can be consumed
+/// together. Planning, a lost race or an interrupted unlink confers no right.
+#[derive(Default)]
+struct Approvals {
+    sequence: Option<u64>,
+    clear: HashSet<Hash64>,
+}
+
+impl Approvals {
+    fn record(&mut self, sequence: u64, claim: Hash64) -> Result<(), String> {
+        if self.sequence != Some(sequence) {
+            self.clear.clear();
+            self.sequence = Some(sequence);
+        }
+        if self.clear.len() >= 131_072 {
+            *self = Self::default();
+            return Err("material GC approval inventory full".into());
+        }
+        self.clear.insert(claim);
+        Ok(())
+    }
+
+    fn consume(&mut self, sequence: u64, claims: &[Hash64]) -> bool {
+        let valid = self.sequence == Some(sequence) && !claims.is_empty() && claims.iter().all(|id| self.clear.contains(id));
+        for id in claims {
+            self.clear.remove(id);
+        }
+        valid
+    }
+}
+
+impl Consensus {
+    /// The caller already pins the manager instance and pruning session.
+    /// Never block on a writer or do journal fsync inside this short section.
+    pub(super) fn with_material_gc_cut(
+        &self,
+        selected: Option<(Hash64, u64)>,
+        claims: &[Hash64],
+        action: &mut dyn FnMut() -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        use std::io::ErrorKind::WouldBlock;
+        if !matches!(&self.config.params.palw_consensus_mode, kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(_)) {
+            return if selected.is_none() && !claims.is_empty() { action() } else { Err(WouldBlock.into()) };
+        }
+        let mut cached = self.reorg_material.try_lock().ok_or(WouldBlock)?;
+        let _import = self.virtual_processor.pruning_import_session_lock.try_lock().ok_or(WouldBlock)?;
+        let _view = self.virtual_stores.try_read().ok_or(WouldBlock)?;
+        let meta = self.pruning_meta_stores.try_read().ok_or(WouldBlock)?;
+        let import = meta.import_session().map_err(|_| WouldBlock)?;
+        if !self.processors_started.load(Ordering::Acquire)
+            || self.is_consensus_exiting.load(Ordering::Acquire)
+            || !meta.try_is_anticone_fully_synced().unwrap_or(false)
+            || !meta.try_pruning_utxoset_stable_flag().unwrap_or(false)
+            || import.active.is_some()
+            || import.utxos_started
+            || import.utxos_imported
+        {
+            return Err(WouldBlock.into());
+        }
+        let _tips = self.body_tips_store.try_read().ok_or(WouldBlock)?;
+        let _statuses = self.statuses_store.try_read().ok_or(WouldBlock)?;
+        let _native = self.storage.palw_state_v2_store.try_read().ok_or(WouldBlock)?;
+        let (version, tip, view) = self.checked_sink_io_v1()?;
+        let (cut, _, _) = cached.complete.as_ref().ok_or(WouldBlock)?;
+        if cut.epoch != import.epoch
+            || (cut.generation, cut.sink, cut.daa) != (version, tip, view.daa_score)
+            || selected != Some((tip, view.daa_score))
+            || !cached.approvals.consume(self.db.latest_sequence_number(), claims)
+        {
+            return Err(WouldBlock.into());
+        }
+        action()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_unlink_requires_all_claims_in_one_cut_and_consumes_once() {
+        let [a, b] = [1, 2].map(Hash64::from_u64_word);
+        let mut checks = Approvals::default();
+        checks.record(3, a).unwrap();
+        checks.record(4, b).unwrap();
+        assert!(!checks.consume(4, &[a, b]));
+        assert!(!checks.consume(4, &[]));
+        checks.record(4, a).unwrap();
+        checks.record(4, b).unwrap();
+        assert!(checks.consume(4, &[a, b]));
+        assert!(!checks.consume(4, &[a]));
+        checks.record(4, a).unwrap();
+        assert!(!checks.consume(5, &[a]));
+    }
+
+    #[test]
+    fn equal_height_and_tip_cannot_reuse_import_or_branch_approvals() {
+        let cut = |generation, epoch| Cut {
+            generation,
+            epoch,
+            sink: Hash64::from_u64_word(4),
+            boundary: Hash64::from_u64_word(2),
+            daa: 64,
+            gc2: true,
+            body_tips: vec![],
+        };
+        assert!(cut(1, 1) != cut(3, 1));
+        assert!(cut(1, 1) != cut(1, 2));
     }
 }

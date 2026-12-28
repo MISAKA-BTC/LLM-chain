@@ -355,11 +355,11 @@ fn check_duty_context(ctx: &Ctx, kind: Kind, draft: &Draft) -> Result<(), CliErr
             let params = ctx.paid_devnet.as_deref().ok_or_else(|| fail("isolated duty requires a pinned paid devnet"))?;
             terms.check_isolated_generation(params, terms.not_before_daa).map_err(fail)?;
         } else if matches!(terms.version, 5 | 6) {
-            use kaspa_consensus_core::network::{NetworkId, NetworkType};
-            if ctx.network != "mainnet" || !ctx.paid_network_selected() || ctx.paid_devnet.is_some() {
-                return Err(fail("the v5 or v6 duty mandate requires the public Mainnet context"));
+            let network = kaspa_consensus_core::palw_gc2::public_activation::genesis_contract_network(terms.genesis);
+            if ctx.network != network.to_string() || !ctx.paid_network_selected() || ctx.paid_devnet.is_some() {
+                return Err(fail("the duty mandate requires its own approved public Genesis"));
             }
-            let (params, _) = crate::wallet::chain_params(ctx, NetworkId::new(NetworkType::Mainnet))?;
+            let (params, _) = crate::wallet::chain_params(ctx, network)?;
             if terms.version == 6 {
                 terms.check_mainnet_schedule(&params, terms.not_before_daa).map_err(fail)?;
             } else {

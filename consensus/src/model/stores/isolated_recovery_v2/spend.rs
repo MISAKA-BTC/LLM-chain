@@ -68,6 +68,7 @@ impl Journal {
         coins: UtxoCollection,
         current: &[(Origin, &Transaction)],
         change: Option<SpendSwitch<'_>>,
+        mut audit: repair::Audit,
         mut verify: impl FnMut(&UtxoCollection, Origin, &Transaction) -> io::Result<Spent>,
     ) -> io::Result<(UtxoCollection, Option<WriteBatch>)> {
         let keep = change.as_ref().map_or(current.len(), |plan| plan.keep);
@@ -76,6 +77,7 @@ impl Journal {
         let mut replay = |branch: &mut Branch, rows: &[(Origin, &Transaction)]| -> io::Result<()> {
             for &(origin, tx) in rows {
                 let row = branch.advance(ledger, origin, tx, &mut verify)?;
+                audit.observe(self, origin, tx)?;
                 let saved = self.db.get_pinned(key(origin.accepting)).map_err(io::Error::other)?;
                 if saved.as_deref() != Some(row.as_slice())
                     || self.owner_link(origin.accepting)?.is_some()
@@ -93,6 +95,7 @@ impl Journal {
             return Err(invalid());
         }
         self.check_funds(&old.coins)?;
+        audit.finish(self)?;
         let Some(plan) = change else {
             return Ok((old.coins, None));
         };
@@ -101,18 +104,24 @@ impl Journal {
             return Err(invalid());
         }
         let mut batch = WriteBatch::default();
-        for (origin, _) in retired {
+        for &(origin, tx) in retired {
+            self.remove_original(&mut batch, origin, tx)?;
             batch.delete(key(origin.accepting));
             if batch.size_in_bytes() as u64 > plan.limit {
                 return Err(invalid());
             }
         }
+        // A transaction may be accepted again on a sibling. Only a
+        // verified, retired record may lose its reverse binding here.
+        let removed: std::collections::HashSet<_> = retired.iter().map(|(_, tx)| tx.id()).collect();
         let mut inserted = std::collections::HashSet::new();
+        let mut transactions = std::collections::HashSet::new();
         for &(origin, tx) in plan.replacement {
             let id = origin.accepting;
             // Never repaint an existing block with a different spend, even
             // when it is being detached by this very batch.
-            if !inserted.insert(id)
+            if !transactions.insert(tx.id())
+                || !inserted.insert(id)
                 || self.db.get_pinned(key(id)).map_err(io::Error::other)?.is_some()
                 || self.db.get_pinned(row_key(id)).map_err(io::Error::other)?.is_some()
                 || self.owner_link(id)?.is_some()
@@ -120,6 +129,7 @@ impl Journal {
                 return Err(invalid());
             }
             let row = next.advance(ledger, origin, tx, &mut verify)?;
+            self.append_original(&mut batch, origin, tx, removed.contains(&tx.id()))?;
             batch.put(key(id), row);
             if batch.size_in_bytes() as u64 > plan.limit {
                 return Err(invalid());

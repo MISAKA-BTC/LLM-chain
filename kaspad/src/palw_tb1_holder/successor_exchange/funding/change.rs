@@ -1,6 +1,7 @@
 //! Reuse of exact confirmed payer change is separately authorized. It is never
 //! new income, and a native GC2/supplier source still needs its own spend quote.
 use super::*;
+use super::super::action_journal::{journal_error, read_original};
 use kaspa_consensus_core::{
     api::ConsensusApi,
     tx::{Transaction, UtxoEntry},
@@ -30,8 +31,8 @@ impl Book {
         self.candidates.contains_key(&(point.transaction_id, point.index))
     }
 }
-fn change_slots(root: &Path, prefix: &str, limit: u32) -> io::Result<u32> {
-    let bad = || invalid("SigningStateUncertain: noncanonical or incomplete change journal");
+pub(super) fn receipt_slots(root: &Path, prefix: &str, limit: u32) -> io::Result<u32> {
+    let bad = || invalid("SigningStateUncertain: noncanonical or incomplete funding receipt journal");
     let mut slots = std::collections::BTreeSet::new();
     for file in std::fs::read_dir(root)? {
         let name = file?.file_name();
@@ -48,14 +49,6 @@ fn change_slots(root: &Path, prefix: &str, limit: u32) -> io::Result<u32> {
     Ok(count)
 }
 
-fn signed(root: &Path, action: Hash64) -> io::Result<Option<Transaction>> {
-    let Some(raw) = bounded_packet(&root.join(format!("funded-action-{action}.signed")), 16 << 20)? else { return Ok(None) };
-    let (checksum, body) = raw.split_first_chunk::<64>().ok_or_else(|| invalid("truncated signed change origin"))?;
-    if checksum != blake2b_simd::blake2b(body).as_bytes() {
-        return Err(invalid("corrupt signed change origin"));
-    }
-    Ok(Some(borsh::from_slice(body)?))
-}
 impl Policy {
     /// Follow the restored, signed change journal. Output zero on a change
     /// transaction does not identify the original fee pool.
@@ -121,6 +114,7 @@ impl Policy {
             || value.depth > authority.maximum_depth
             || self.terms.authorized_sources.contains(&value.point)
             || value.amount == 0
+            || self.income.preview_or_proof(value.point).is_some()
             || self.change.contains(value.point)
             || self.change.candidates.len() >= authority.maximum_outputs as usize
             || self.change.total.checked_add(value.amount).is_none_or(|total| total > authority.maximum_total_sompi)
@@ -137,9 +131,9 @@ impl Policy {
         // The writer lease covers enumeration and recovery. Inspect the
         // populated prefix only, but never let a gap conceal a later receipt.
         let prefix = format!("autonomous-change-{}-", self.id);
-        let slots = change_slots(root, &prefix, authority.maximum_outputs)?;
+        let slots = receipt_slots(root, &prefix, authority.maximum_outputs)?;
         for index in 0..slots {
-            let raw = bounded_packet(&root.join(format!("{prefix}{index}")), MAX_CHANGE_BYTES)?
+            let raw = bounded_packet(&root.join(format!("{prefix}{index}")), MAX_CHANGE_BYTES).map_err(journal_error)?
                 .ok_or_else(|| invalid("SigningStateUncertain: change receipt disappeared"))?;
             self.add_change(borsh::from_slice(&raw)?)?;
         }
@@ -147,16 +141,47 @@ impl Policy {
     }
 
     fn change_origin(&self, root: &Path, candidate: &Candidate) -> io::Result<Transaction> {
-        let tx = signed(root, candidate.parent_action)?
+        let parent=self.reservations.get(&candidate.parent_action).ok_or_else(||invalid("lost change parent"))?;
+        let tx = read_original(root, candidate.parent_action, recovery::signed_binding(root,parent)?)?
             .ok_or_else(|| invalid("SigningStateUncertain: change origin bytes are missing"))?;
-        super::super::action_journal::require_original(root, candidate.parent_action, candidate.parent_binding, &tx)?;
         if self.change_candidate(candidate.parent_action, &tx)? != *candidate {
             return Err(invalid("SigningStateUncertain: retained change ancestry differs"));
         }
         Ok(tx)
     }
 
+    // Both the row and its seal might be missing from a partial restore.
+    // An earlier payer may legitimately have signed unrelated named packets
+    // in this directory. Only an overlap with this policy's funding sources
+    // is a lost debit. A legacy intent supplies a lookup key, never authority.
+    fn check_orphan_spends(&self, root: &Path) -> io::Result<()> {
+        let roots: HashSet<_> = self.terms.authorized_sources.iter().copied().collect();
+        for item in std::fs::read_dir(root)? {
+            let name = item?.file_name();
+            let Some(raw) = name.to_str().and_then(|s| s.strip_prefix("funded-action-"))
+                .and_then(|s| s.strip_suffix(".signed")) else { continue };
+            let bad = || invalid("SigningStateUncertain: orphan funded payment changed or lost its reservation");
+            let action = raw.parse::<Hash64>().map_err(|_| bad())?;
+            if action.to_string() != raw { return Err(bad()); }
+            if self.has_reservation(action) { continue; }
+            let bytes = bounded_packet(&root.join(format!("funded-action-{action}.intent")), 64).map_err(journal_error)?
+                .ok_or_else(bad)?;
+            let binding = Hash64::from_bytes(bytes.try_into().map_err(|_| bad())?);
+            let original = read_original(root, action, binding)?.ok_or_else(bad)?;
+            if original.inputs.iter().any(|input| {
+                let point = input.previous_outpoint;
+                roots.contains(&point) || self.change.contains(point) || self.income.proof(point).is_some()
+            }) {
+                return Err(bad());
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn validate_changes(&self, root: &Path) -> io::Result<()> {
+        if self.terms.service_income.is_some() || self.terms.confirmed_change.is_some() {
+            self.check_orphan_spends(root)?;
+        }
         for candidate in self.change.candidates.values() {
             self.change_origin(root, candidate)?;
         }
@@ -175,10 +200,11 @@ impl Policy {
         }
         let actions: Vec<_> = self.reservations.keys().copied().filter(|id| !recorded.contains(id)).collect();
         for action in actions {
-            if let Some(tx) = signed(root, action)? {
-                let record = self.reservations.get(&action).ok_or_else(|| invalid("missing restored change action"))?;
-                super::super::action_journal::require_original(root, action, record.binding, &tx)?;
-                self.note_signed_change(root, action, &tx)?;
+            let record = self.reservations.get(&action).ok_or_else(|| invalid("missing restored change action"))?;
+            use super::super::action_journal::{original_state,OriginalState::*};
+            match original_state(root, action, recovery::signed_binding(root,record)?)? {
+                Unsigned | IntentOnly => continue,
+                Signed(tx) | DispatchUnknown(tx) => self.note_signed_change(root, action, &tx)?,
             }
         }
         Ok(())
@@ -193,6 +219,9 @@ impl Policy {
         if let Some(old) = self.change.candidates.get(&(candidate.point.transaction_id, candidate.point.index)) {
             return if old == &candidate { Ok(()) } else { Err(invalid("signed change candidate changed")) };
         }
+        if self.terms.authorized_sources.contains(&candidate.point) || self.income.preview_or_proof(candidate.point).is_some() {
+            return Err(invalid("SigningStateUncertain: change aliases a funding root"));
+        }
         // Exhausting optional change reuse must not obstruct a previously
         // authorized payment; the output simply receives no new reuse authority.
         if candidate.depth > authority.maximum_depth
@@ -202,7 +231,7 @@ impl Policy {
             return Ok(());
         }
         let raw = borsh::to_vec(&candidate)?;
-        super::super::super::retain_once(root, &format!("autonomous-change-{}-{}", self.id, self.change.candidates.len()), &raw)?;
+        super::super::super::retain_once(root, &format!("autonomous-change-{}-{}", self.id, self.change.candidates.len()), &raw).map_err(journal_error)?;
         self.add_change(candidate)
     }
 
@@ -229,7 +258,7 @@ impl Policy {
         if matches.next().is_some() {
             return Err(invalid("SigningStateUncertain: multiple actions claim the same change"));
         }
-        super::super::action_journal::require_original(root, row.action, row.binding, tx)
+        super::super::action_journal::require_original(root, row.action, recovery::signed_binding(root,row)?, tx)
     }
 
     pub(in crate::palw_tb1_holder) fn authorize_change_sources(
@@ -299,7 +328,7 @@ impl Policy {
                 let ancestor = self.reservations.get(&action).ok_or_else(|| invalid("missing authorized change ancestor"))?;
                 if ancestor.source_class == SourceClass::EarnedServiceIncome {
                     let root_point = *ancestor.sources.first().ok_or_else(|| invalid("missing earned change root"))?;
-                    let proof = self.income.proof(root_point).ok_or_else(|| invalid("missing earned change origin proof"))?;
+                    let proof = self.retained_income(root, root_point)?;
                     earned_roots.push(proof);
                 }
                 for point in &ancestor.sources {
@@ -314,6 +343,9 @@ impl Policy {
                         return Err(io::Error::new(io::ErrorKind::WouldBlock, "change ancestor remains unspent"));
                     }
                     if let Some(prior) = self.change.candidates.get(&(point.transaction_id, point.index)) {
+                        // Reopen every signed link, including non-leaf ancestors.
+                        // A restored index alone cannot authenticate a missing witness.
+                        self.change_origin(root, prior)?;
                         pending.push(prior.parent_action);
                     }
                 }
@@ -344,9 +376,17 @@ impl Policy {
             let name = format!("autonomous-change-observed-{observation_id}");
             // Preserve the first accepted observation; it is evidence only.
             // Every later spend still rechecks this exact current native source.
-            if bounded_packet(&root.join(&name), MAX_CHANGE_BYTES)?.is_none() {
+            if let Some(raw) = bounded_packet(&root.join(&name), MAX_CHANGE_BYTES).map_err(journal_error)? {
+                // A reorg may change the historical tip and root. The payment
+                // itself must still be exactly the one recorded in this slot.
+                let (version, policy, saved, ..): (u16, Hash64, Candidate, Hash64, Hash64, u64) =
+                    borsh::from_slice(&raw).map_err(|_| invalid("SigningStateUncertain: corrupt change observation"))?;
+                if version != 1 || policy != self.id || &saved != candidate {
+                    return Err(invalid("SigningStateUncertain: change observation refers to a different payment"));
+                }
+            } else {
                 let raw = borsh::to_vec(&(1u16, self.id, candidate, tip, state_root, epoch))?;
-                super::super::super::retain_once(root, &name, &raw)?;
+                super::super::super::retain_once(root, &name, &raw).map_err(journal_error)?;
             }
         }
         current()

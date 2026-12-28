@@ -1,6 +1,6 @@
 //! Mainnet model governance parameters committed by the genesis coinbase.
 //! The fixed-size trailer is independent of the resulting genesis block hash.
-use crate::{Hash64, config::params::Params, network::NetworkType, palw_model_pause_v1::ModelPauseBurnPolicyV1};
+use crate::{Hash64, config::params::Params, palw_model_pause_v1::ModelPauseBurnPolicyV1};
 use borsh::{BorshDeserialize, BorshSerialize};
 use std::num::NonZeroU64;
 
@@ -84,7 +84,7 @@ impl Params {
     pub fn with_mainnet_model_manifest(mut self) -> Result<Self, crate::palw_mode_v2::PalwModeV2Error> {
         use crate::config::params::ForkActivation;
         use crate::palw_mode_v2::PalwModeV2Error;
-        if self.net.network_type() != NetworkType::Mainnet {
+        if !self.uses_genesis_contract() {
             return Err(PalwModeV2Error::Invalid("model governance manifest requires mainnet"));
         }
         let profile = ModelGovernanceProfile::from_genesis_payload(self.genesis.coinbase_payload)
@@ -107,7 +107,7 @@ impl Params {
     }
 
     pub fn mainnet_model_profile(&self) -> Option<ModelGovernanceProfile> {
-        if self.net.network_type() != NetworkType::Mainnet { return None; }
+        if !self.uses_genesis_contract() { return None; }
         let p = ModelGovernanceProfile::from_genesis_payload(self.genesis.coinbase_payload)?;
         let autonomous = self.genesis.coinbase_payload.ends_with(ModelGovernanceProfile::AUTONOMOUS_TAG);
         if !p.valid_terms() || (!autonomous && p.burn_policy().is_none()) || self.palw_full_protocol_v1_fence()?.daa_score() != p.full_protocol_daa
@@ -118,7 +118,7 @@ impl Params {
     }
 
     pub fn autonomous_model_governance_at(&self, daa: u64) -> bool {
-        self.net.network_type() == NetworkType::Mainnet
+        self.uses_genesis_contract()
             && self.genesis.coinbase_payload.ends_with(ModelGovernanceProfile::AUTONOMOUS_TAG)
             && self.mainnet_model_profile_at(daa).is_some()
     }
@@ -131,7 +131,7 @@ impl Params {
     /// Testnet upgrades bind the full prospective profile in both schedule fingerprints.
     /// The original testnet assignment and genesis remain the authority for enrollment.
     pub fn public_model_profile_at(&self, daa: u64) -> Option<ModelGovernanceProfile> {
-        if self.net.network_type() == NetworkType::Mainnet {
+        if self.uses_genesis_contract() {
             return self.mainnet_model_profile_at(daa);
         }
         let profile = self.palw_t12_model_governance?;

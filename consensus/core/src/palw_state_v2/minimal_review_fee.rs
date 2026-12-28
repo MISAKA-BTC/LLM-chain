@@ -18,7 +18,7 @@ pub use scan::{FeeScanCandidate, FeeScanPage, FeeScanPosition};
 mod validation;
 mod intake;
 pub(super) mod ownership;
-pub(super) use intake::{bound_review_claim,check_review_slots};
+pub(super) use intake::{bound_review_claim,check_review_slots,check_review_batch};
 mod slots;
 mod finalization;
 use slots::{PaidIndex,ReleaseSlot,ClaimSlot,PaymentSlot,payment_key};

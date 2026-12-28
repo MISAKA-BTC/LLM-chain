@@ -3,7 +3,7 @@
 use super::*;
 use kaspa_consensus_core::{
     palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
-    palw_state_v2::{PalwChainStateV2,minimal_review_fee::MinimalReviewRewardQuoteV1},
+    palw_state_v2::{PalwChainStateV2,moe3_award::gc2_confirmation::MinimalSourceWatchV1,minimal_review_fee::MinimalReviewRewardQuoteV1},
     palw_minimal_reward_v1,
 };
 use std::io;
@@ -26,6 +26,19 @@ fn invalid(why:impl std::fmt::Display)->io::Error{
 impl VirtualStateProcessor{
     pub(crate) fn minimal_source_quote_v1(&self,state:&PalwChainStateV2,
         reference:Moe2AwardReference,daa:u64)->io::Result<Option<MinimalReviewRewardQuoteV1>>{
+        self.minimal_source_quote_checked_v1(state,reference,daa,None)
+    }
+
+    pub(crate) fn minimal_source_watch_v1(&self,state:&PalwChainStateV2,
+        reference:Moe2AwardReference,daa:u64)->io::Result<MinimalSourceWatchV1>{
+        let mut watch = MinimalSourceWatchV1::AwaitingBasis;
+        let quote = self.minimal_source_quote_checked_v1(state,reference,daa,Some(&mut watch))?;
+        Ok(quote.map_or(watch, MinimalSourceWatchV1::Ready))
+    }
+
+    fn minimal_source_quote_checked_v1(&self,state:&PalwChainStateV2,
+        reference:Moe2AwardReference,daa:u64, watch: Option<&mut MinimalSourceWatchV1>)
+        ->io::Result<Option<MinimalReviewRewardQuoteV1>>{
         let Some(amount)=state.minimal_review_nominal_reward(reference.claim)? else{return Ok(None)};
         let profile=self.native_redemption_params_v33.palw_fast_final600_at(daa)
             .ok_or_else(||invalid("minimal reward source has no adopted profile"))?;
@@ -34,7 +47,11 @@ impl VirtualStateProcessor{
         // source set excludes only its subsidy from the legacy block carve.
         state.moe3_template_original(reference,daa,self.native_redemption_params_v33.palw_current_protocol_cut())
             .map_err(invalid)?;
-        if !self.minimal_reward_source_ready_v1(state,&reference,daa)?{
+        if let Some(observation) = watch {
+            if !self.observe_minimal_reward_source_v1(state,&reference,daa,observation)? {
+                return Ok(None);
+            }
+        } else if !self.minimal_reward_source_ready_v1(state,&reference,daa)?{
             return Err(io::Error::new(io::ErrorKind::WouldBlock,"minimal reward awaits original confirmation Work and depth"))
         }
         let quote=state.minimal_review_reward_quote(reference.claim,amount.reward)?
