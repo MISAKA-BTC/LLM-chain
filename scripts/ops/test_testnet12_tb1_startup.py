@@ -45,6 +45,18 @@ class Startup(TestCase):
                          currentGeneration=current)
         return current
 
+    def test_predecessor_expiry_precedes_role_expiry(self):
+        for phase in ("AwaitingSuccessorKeys", "AwaitingCertificate"):
+            row = self.generation(phase)
+            row.update(roleProtection={}, roleDeadlineExclusiveDaa=220)
+            self.assertEqual(route(self.view, 101, 199)["reason"], "MissingCertificateDeadline")
+            for cut in (None, 0, True, 221):
+                row["successor"]["certificateDeadlineExclusiveDaa"] = cut
+                self.assertEqual(route(self.view, 101, 199)["reason"], "InvalidCertificateDeadline")
+            row["successor"]["certificateDeadlineExclusiveDaa"] = 200
+            self.assertEqual(route(self.view, 101, 199)["stage"], "RestoreOriginal")
+            self.assertEqual(route(self.view, 101, 200)["reason"], "CertificateExpired")
+
     def test_reconnected_candidate_must_fit_original_window(self):
         for stage, reason in (("AwaitingRolePublication", "RoleExpired"), ("AwaitingCertificate", "CertificateExpired")):
             self.generation(stage)["roleDeadlineExclusiveDaa"] = 200

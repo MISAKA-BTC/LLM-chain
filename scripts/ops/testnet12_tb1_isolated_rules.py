@@ -41,28 +41,50 @@ def follow_bytes(text):
     return raw
 
 
+# Same ordered extensions as Rules::calendar_id. This is a private
+# inspection tool. The public T12 signing contract remains unchanged.
+CONTROLS = (
+    ("candidate_intent", "intent/v1"),
+    ("bounded_role_controls", "funded-controls/v1"),
+    ("protected_key_intake", "protected-key-intake/v1"),
+    ("shared_job_capacity", "shared-job-capacity/v1"),
+)
+
+
 def isolated_id(rules):
     """Inspection only. Do not change the legacy signing or public review path."""
-    if "edge_commitments" not in rules and "follow_plan" not in rules:
+    if not any(name in rules for name, _ in CONTROLS[2:]) and "edge_commitments" not in rules and "follow_plan" not in rules:
         return gen.rule_id(rules)
     base = dict(rules)
+    require(base.get("receipt_calendar") is True and "restart" in base and base["genesis"] != tb.GENESIS,
+            "isolated receipt and restart required")
+    flags = [base.pop(k, False) for k, _ in CONTROLS]
+    require(all(type(v) is bool for v in flags) and all(not b or a for a,b in zip(flags, flags[1:])),
+            "missing ROLE protection prerequisite")
     ids = base.pop("edge_commitments", None)
-    require(base.get("receipt_calendar") is True and "restart" in base and base["genesis"] != tb.GENESIS
-            and isinstance(ids, list) and len(ids) == 3 and all(isinstance(v, str) for v in ids)
-            and len(set(ids)) == 3, "expected three distinct isolated service commitments")
+    if "edge_commitments" in rules or "follow_plan" in rules:
+        require(isinstance(ids, list) and len(ids) == 3 and all(isinstance(v, str) for v in ids)
+                and len(set(ids)) == 3, "expected three distinct isolated service commitments")
     plan = follow_bytes(base.pop("follow_plan")) if "follow_plan" in base else None
     gen.rule_id(base)  # validate the complete original envelope, including restart
     restart = base.pop("restart")
     domain = "MISAKA/TB1/selected-generation/"
-    original = bytes.fromhex(gen.rule_id(base))
-    calendar = tb.hash_bytes(domain + "edges/v1", original + b"".join(tb.digest(v, 64) for v in ids))
+    if flags[2]:
+        require(all(tb.uint(row[0] + base["max_shift"]) >= 11 for row in base["blue_after_result"]),
+                "insufficient protected KEY positions")
+    calendar = bytes.fromhex(gen.rule_id(base))
+    if ids is not None:
+        calendar = tb.hash_bytes(domain + "edges/v1", calendar + b"".join(tb.digest(v, 64) for v in ids))
     if plan is not None:
         calendar = tb.hash_bytes(domain + "follow/v1", calendar + plan)
+    for enabled, (_, suffix) in zip(flags, CONTROLS, strict=True):
+        if enabled:
+            calendar = tb.hash_bytes(domain + suffix, calendar)
     offsets = struct.pack("<3Q", restart["normal_until_offset"], restart["from_offset"], restart["until_offset"])
     return tb.hash_bytes(domain + "restart/v1", calendar + offsets).hex()
 
 
-def descriptor(summary, manifest_sha256, trial, activation, *, restart=None, edge=None):
+def descriptor(summary, manifest_sha256, trial, activation, *, restart=None, edge=None, controls=None):
     trial = candidate_trial(trial)
     tb.digest(manifest_sha256, 32)
     require(summary["network"] == "devnet-1" and summary["genesis"] != tb.GENESIS
@@ -83,6 +105,9 @@ def descriptor(summary, manifest_sha256, trial, activation, *, restart=None, edg
     if edge is not None:
         tb.fields(edge, "edge_commitments follow_plan")
         rules.update(edge)
+    if controls is not None:
+        require(type(controls) is dict and set(controls) <= {k for k, _ in CONTROLS}, "unexpected ROLE control")
+        rules.update(controls)
     isolated_id(rules)
     _, _, profile, _ = gen.preview.inputs()
     rounds = {name: dict(vssAndFreezeBlue=cuts, releaseFromDaa=lo, deadlineExclusiveDaa=hi)
@@ -100,7 +125,8 @@ def reproduce(before, pin, trial, installed):
     if 'edge_commitments' in rules or 'follow_plan' in rules:
         require('edge_commitments' in rules and 'follow_plan' in rules, "incomplete selected calendar")
         edge = {key: rules[key] for key in ('edge_commitments', 'follow_plan')}
-    result = descriptor(before, pin, trial, rules['activation_daa'], restart=rules.get('restart'), edge=edge)
+    result = descriptor(before, pin, trial, rules['activation_daa'], restart=rules.get('restart'), edge=edge,
+                        controls={k:rules[k] for k, _ in CONTROLS if k in rules})
     compare(before, result, installed)
     return result
 
@@ -148,11 +174,13 @@ def main():
     parser.add_argument("--installed", type=Path)
     parser.add_argument("--restart", type=Path, help="private receipt calendar and explicit three-offset restart JSON")
     parser.add_argument("--edge", type=Path, help="unsigned private service commitments and TB1FPL01 plan")
+    parser.add_argument("--role-controls", type=Path, help="explicit isolated ROLE control flags in JSON")
     args = parser.parse_args()
     summary = document(args.summary.read_bytes())
     rules = descriptor(summary, args.manifest_sha256, document(args.trial.read_bytes()), args.activation_daa,
                        restart=document(args.restart.read_bytes()) if args.restart else None,
-                       edge=document(args.edge.read_bytes()) if args.edge else None)
+                       edge=document(args.edge.read_bytes()) if args.edge else None,
+                       controls=document(args.role_controls.read_bytes()) if args.role_controls else None)
     raw = canonical(rules)
     path = args.out.absolute()
     private_directory(path.parent)
