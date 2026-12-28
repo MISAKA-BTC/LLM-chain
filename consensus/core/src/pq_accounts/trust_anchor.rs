@@ -15,6 +15,16 @@ pub fn install_issuer_guard(check: fn() -> io::Result<Permit>) -> io::Result<()>
     ISSUER.set(check).map_err(|_| io::Error::other("a signing guard is already installed"))
 }
 
+/// For existing infallible synchronous signing methods only. The caller
+/// must end the scope before journalling, submission or another permit.
+pub fn signing_permit() -> io::Result<Option<std::sync::RwLockReadGuard<'static, ()>>> {
+    checked_permit(ISSUER.get().copied())
+}
+
+fn checked_permit(check: Option<fn() -> io::Result<Permit>>) -> io::Result<Option<Permit>> {
+    check.map(|check| check()).transpose()
+}
+
 /// A synchronous leaf call only. Retain even a signature racing a stop in
 /// its original journal. Publication separately rechecks the current hold.
 pub fn sign_leaf(
@@ -23,7 +33,7 @@ pub fn sign_leaf(
     domain: &[u8],
     randomness: [u8; 32],
 ) -> io::Result<libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature> {
-    let _permit = ISSUER.get().map(|check| check()).transpose()?;
+    let _permit = signing_permit()?;
     libcrux_ml_dsa::ml_dsa_87::sign(key, message, domain, randomness)
         .map_err(|_| io::Error::other("ML-DSA-87 signing failed"))
 }
@@ -169,6 +179,17 @@ impl ManifestV1 {
 mod tests {
     use super::*;
     use crate::network::NetworkType;
+
+    #[test]
+    fn a_failed_installed_guard_cannot_fall_back_to_the_unarmed_contract() {
+        static WRITERS: std::sync::RwLock<()> = std::sync::RwLock::new(());
+        assert!(checked_permit(None).unwrap().is_none());
+        assert!(checked_permit(Some(|| Err(io::Error::other("held")))).is_err());
+        let gate = checked_permit(Some(|| Ok(WRITERS.read().unwrap()))).unwrap();
+        assert!(WRITERS.try_write().is_err());
+        drop(gate);
+        assert!(WRITERS.try_write().is_ok());
+    }
 
     fn fixture() -> ManifestV1 {
         let h = Hash64::from_u64_word;

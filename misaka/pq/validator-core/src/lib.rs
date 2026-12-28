@@ -232,6 +232,7 @@ impl MessageSigner for ValidatorKey {
         if context.len() > 255 {
             return Err(format!("an ML-DSA signing context is at most 255 bytes, got {}", context.len()));
         }
+        let _permit = kaspa_consensus_core::pq_accounts::trust_anchor::signing_permit().map_err(|e| e.to_string())?;
         Ok(self.sign_with_context(message, context).to_vec())
     }
 }
@@ -1005,6 +1006,7 @@ impl ValidatorKey {
         shaped.signature = vec![0u8; kaspa_consensus_core::dns_finality::STAKE_ATTESTATION_SIG_LEN];
         shaped.validate_shape().map_err(|e| format!("refusing to sign a commitment consensus would reject: {e}"))?;
         let message = shaped.message(network_id, pre_pow_hash, timestamp, nonce);
+        let _permit = kaspa_consensus_core::pq_accounts::trust_anchor::signing_permit().map_err(|e| e.to_string())?;
         Ok(self
             .sign_with_context(
                 message.as_bytes().as_slice(),

@@ -2570,7 +2570,13 @@ impl PalwProducerService {
             .clone()
             .spawn_blocking(move |consensus| {
                 let key = kaspa_pq_validator_core::ValidatorKey::from_seed(seed);
-                consensus.finalize_palw_receipt_template_v3(template, &mut |header| {
+                let mut hold = None;
+                let result = consensus.finalize_palw_receipt_template_v3(template, &mut |header| {
+                    if hold.is_some() { return; }
+                    let _permit = match kaspa_consensus_core::pq_accounts::trust_anchor::signing_permit() {
+                        Ok(permit) => permit,
+                        Err(error) => { hold = Some(error); return; }
+                    };
                     let pre_pow = kaspa_consensus_core::hashing::header::pre_pow_hash_64(header);
                     header.palw_commitment = key
                         .build_fp_receipt_spend_envelope(
@@ -2584,9 +2590,11 @@ impl PalwProducerService {
                             beacon_block,
                         )
                         .encode();
-                })
+                });
+                hold.map_or(Ok(result), Err)
             })
             .await
+            .map_err(|error| error.to_string())?
             .map_err(|why| format!("receipt template could not converge: {why}"))?;
         generation::record(&template.block.header, "receipt", None);
         if !self.receipt_template_is_current_v1(session, &template, quoted_parent, next_daa) {
@@ -2686,7 +2694,13 @@ impl PalwProducerService {
                 .clone()
                 .spawn_blocking(move |consensus| {
                     let key = kaspa_pq_validator_core::ValidatorKey::from_seed(seed);
-                    consensus.finalize_palw_receipt_template_v3(template, &mut |header| {
+                    let mut hold = None;
+                    let result = consensus.finalize_palw_receipt_template_v3(template, &mut |header| {
+                        if hold.is_some() { return; }
+                        let _permit = match kaspa_consensus_core::pq_accounts::trust_anchor::signing_permit() {
+                            Ok(permit) => permit,
+                            Err(error) => { hold = Some(error); return; }
+                        };
                         let pre_pow = kaspa_consensus_core::hashing::header::pre_pow_hash_64(header);
                         header.palw_commitment = key
                             .build_fp_receipt_spend_envelope_v4(
@@ -2703,9 +2717,11 @@ impl PalwProducerService {
                                 executor_signature.clone(),
                             )
                             .encode();
-                    })
+                    });
+                    hold.map_or(Ok(result), Err)
                 })
                 .await
+                .map_err(|error| error.to_string())?
                 .map_err(|why| format!("redemption template could not converge: {why}"))?;
             generation::record(&template.block.header, "receipt", None);
             if !self.receipt_template_is_current_v1(session, &template, quoted_parent, next_daa) {
