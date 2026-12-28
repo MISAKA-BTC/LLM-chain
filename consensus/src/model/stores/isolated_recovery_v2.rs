@@ -6,6 +6,7 @@ mod notice;
 mod original;
 mod owner;
 mod registration;
+mod repair;
 mod spend;
 use crate::processes::transaction_validator::tx_validation_in_utxo_context::isolated_recovery_v2::Spent;
 pub(crate) use history::RegisteredHistory;
@@ -120,7 +121,7 @@ impl Journal {
         }
         // Losing the tip cannot turn a partially retained history into
         // a fresh registration or permit a second initial fee.
-        for prefix in [RECORD, owner::OWNER, spend::SPEND, original::ORIGINAL] {
+        for prefix in [RECORD, owner::OWNER, spend::SPEND, original::ORIGINAL, original::REVERSE] {
             self.exact_keys(prefix, std::iter::empty())?;
         }
         Ok(None)
@@ -170,7 +171,7 @@ impl Journal {
             return Err(invalid());
         }
         let row = encode(origin, previous, effect)?;
-        self.append_original(&mut batch, origin, tx)?;
+        self.append_original(&mut batch, origin, tx, false)?;
         batch.put(row_key(origin.accepting), row);
         batch.put(TIP, borsh::to_vec(&origin.accepting)?);
         self.stage(batch, effect.previous_state().clone(), effect, false, limit)

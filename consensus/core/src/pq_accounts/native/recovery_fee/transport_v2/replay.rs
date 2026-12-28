@@ -7,6 +7,7 @@ impl State {
     pub(super) fn check_rows(&self) -> io::Result<()> {
         let zero = Hash64::default();
         if self.last_block == Some(zero)
+            || self.enrolment.is_some_and(|(plan, roster, descriptor)| [plan, roster, descriptor].contains(&zero))
             || self.freeze.is_some() != self.enrolment.is_some()
             || (self.successor.is_some() && (self.freeze.is_none() || self.pending.is_some()))
             || (self.last_block.is_none() && (self.freeze.is_some() || self.pending.is_some()))
@@ -61,6 +62,11 @@ impl State {
                 }
             }
         }
+        // Expired seats and earlier owner operations need not remain in this
+        // snapshot. Every retained carrier, however, consumed a distinct fee.
+        if self.nonce < blocks.len() as u64 {
+            return Err(invalid());
+        }
         Ok(())
     }
 }
@@ -107,7 +113,19 @@ impl Effect {
             return Err(invalid());
         }
         if prev.successor.is_some() {
-            if prev.freeze != next.freeze || prev.successor != next.successor || prev.enrolment != next.enrolment {
+            if prev.freeze != next.freeze
+                || prev.successor != next.successor
+                || prev.enrolment != next.enrolment
+                || prev
+                    .freeze
+                    .iter()
+                    .chain(prev.successor.iter())
+                    .any(|d| d.block == block || d.votes.values().any(|v| v.block == block))
+                || self
+                    .change
+                    .as_ref()
+                    .is_some_and(|(_, u)| prev.successor.as_ref().is_some_and(|d| u.block_daa_score < d.activation_daa))
+            {
                 return Err(invalid());
             }
             return Ok(Step::Owner);
@@ -199,7 +217,7 @@ impl Effect {
             return false;
         }
         match step {
-            Step::Owner => true,
+            Step::Owner => owner::matches_expiry(tx, w.expires_daa, self.change.as_ref().map(|(_, u)| u.block_daa_score)),
             Step::Vote(pending, seat, vote) => {
                 vote.tx == tx.id()
                     && w.expires_daa == pending.expires
@@ -243,6 +261,15 @@ mod tests {
             required: Resources([100, 400, 2, 100, 100, 100]),
             signed_tx_hash: h(21),
         }
+    }
+
+    #[test]
+    fn retained_paid_vote_cannot_restore_an_unspent_counter() {
+        let mut state = vote().after;
+        state.nonce = 0;
+        assert!(State::restore(&borsh::to_vec(&state).unwrap()).is_err());
+        state.nonce = 1;
+        assert_eq!(State::restore(&borsh::to_vec(&state).unwrap()).unwrap(), state);
     }
 
     #[test]

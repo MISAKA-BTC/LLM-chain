@@ -78,6 +78,10 @@ impl Journal {
     /// Rebuild the entire accepted prefix from the host's original signed
     /// sources and historical selected views. An activation row read from
     /// the DB cannot bootstrap a successor or a pending request by itself.
+    /// If a local copy alone is absent, pass the returned error to
+    /// repair_originals under this same writer guard. Commit at most the
+    /// returned page, then restart here with freshly authenticated views.
+    /// A repair page never authorizes reuse of an earlier replay result.
     pub fn resume_owner(
         &self,
         source: RegisteredHistory<'_>,
@@ -89,7 +93,7 @@ impl Journal {
         change: Option<SpendSwitch<'_>>,
         mut verify_spend: impl FnMut(&Enrollment, &Ledger, &UtxoCollection, Origin, &Transaction) -> io::Result<Spent>,
     ) -> io::Result<(Ledger, UtxoCollection, notice::OwnerHistory, Option<WriteBatch>)> {
-        let (enrollment, state, mut funds) = self.replay_committee(source, suffix, spends, committee)?;
+        let (enrollment, state, mut funds, mut audit) = self.replay_committee(source, suffix, spends, committee)?;
         let mut previous = state.successor().ok_or_else(invalid)?.block;
         let mut ledger = initialize(&enrollment, state.clone())?;
         if ledger.grant() != source.grant
@@ -107,7 +111,7 @@ impl Journal {
             let link = ledger.history();
             let receipt = replay(&enrollment, &mut ledger, &mut funds, origin, tx)?;
             validate(origin, tx, &receipt)?;
-            self.match_original(origin, tx)?;
+            audit.observe(self, origin, tx)?;
             self.match_row(origin, Some(previous), receipt.transport())?;
             let checkpoint = self.db.get_pinned(key(origin.accepting)).map_err(io::Error::other)?.ok_or_else(invalid)?;
             if receipt.links().0 != link
@@ -120,14 +124,24 @@ impl Journal {
             previous = origin.accepting;
             receipts.push(&ledger, receipt);
         }
-        let mut last_spend = None;
-        let (coins, batch) = self.reconcile_spends(previous, &ledger, funds, spends, change, |coins, origin, tx| {
+        // Counter and generation checks precede any proposal to repair a
+        // missing copy. Even a repair page must not mask a broken ledger.
+        let observation = ledger.observation()?;
+        let mut payments = None;
+        let reading = change.is_none();
+        let (coins, batch) = self.reconcile_spends(previous, &ledger, funds, spends, change, audit, |coins, origin, tx| {
             let spent = verify_spend(&enrollment, &ledger, coins, origin, tx)?;
-            last_spend = Some(spent.read_receipt(tx));
+            let payment = spent.read_receipt();
+            if payment.genesis != source.terms.genesis || payment.owner != source.terms.account.owner {
+                return Err(invalid());
+            }
+            if reading {
+                payments = Some(notice::SuccessorPayments::advance(payments, payment)?);
+            }
             Ok(spent)
         })?;
         if batch.is_none() {
-            receipts.seal(spends.last().map_or(previous, |(origin, _)| origin.accepting), last_spend, ledger.observation()?);
+            receipts.seal(spends.last().map_or(previous, |(origin, _)| origin.accepting), payments, observation);
         }
         Ok((ledger, coins, receipts, batch))
     }

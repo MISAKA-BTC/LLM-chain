@@ -17132,20 +17132,7 @@ fn apply_palw_transition_v7_inner(
     {
         let mut vacant = extras.pq_vacant_addresses.clone();
         if !vacant.is_empty() {
-            let holders: BTreeMap<_, _> = vacant.iter().map(|address| {
-                let evm_address = crate::evm::EvmAddress::from_bytes(*address);
-                (crate::evm::model_market::evm_holder_v1(crate::evm::EVM_CHAIN_ID, &evm_address), *address)
-            }).collect();
-            for ((_, holder), units) in parent.model_positions.iter().chain(builder.state.model_positions.iter()) {
-                if *units != 0 {
-                    if let Some(address) = holders.get(holder) {
-                        vacant.remove(address);
-                    }
-                }
-            }
-            for settlement in parent.evm_settlements.values() {
-                vacant.remove(&settlement.account.as_bytes());
-            }
+            parent.exclude_pq_position_owners(&mut vacant, Some(&builder.state));
             for action in &extras.evm_actions {
                 vacant.remove(&action.account.as_bytes());
             }
@@ -29915,6 +29902,24 @@ pub use palw_actual_fp_carrier_observation_v1::{
 mod positive_assignment_tests;
 
 impl PalwChainStateV2 {
+    /// Exclude native rights from the candidate or the authenticated
+    /// pre-state of a historical enrollment in a single owner pass.
+    pub(crate) fn exclude_pq_position_owners(&self, vacant: &mut BTreeSet<[u8; 20]>, candidate: Option<&Self>) {
+        if vacant.is_empty() { return; }
+        let holders: BTreeMap<_, _> = vacant.iter().map(|address| {
+            let evm_address = crate::evm::EvmAddress::from_bytes(*address);
+            (crate::evm::model_market::evm_holder_v1(crate::evm::EVM_CHAIN_ID, &evm_address), *address)
+        }).collect();
+        for ((_, holder), units) in self.model_positions.iter().chain(candidate.into_iter().flat_map(|state| state.model_positions.iter())) {
+            if *units != 0 && let Some(address) = holders.get(holder) {
+                vacant.remove(address);
+            }
+        }
+        for settlement in self.evm_settlements.values() {
+            vacant.remove(&settlement.account.as_bytes());
+        }
+    }
+
     /// Selected-state portion of the enrollment guard. Candidate changes are
     /// still checked by the authority fold at acceptance.
     pub fn pq_position_or_settlement(&self, address: crate::evm::EvmAddress) -> bool {

@@ -4,10 +4,28 @@ use super::*;
 use crate::header::Header;
 pub use window::Status;
 
+/// Live facts observed under one selected guard. These do not authorize
+/// an operation. In particular, the cancellation credential is independent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CredentialRead {
+    pub recovery: bool,
+    pub cancellation: bool,
+    pub sponsor: bool,
+    pub successor_policy_active: bool,
+}
+
 /// Waiting and Eligible are timer states, not proof of live credentials.
 /// Compare both the request id and its accepting position after a reorg.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OwnerRead {
+    pub genesis: Hash64,
+    pub payer: Hash64,
+    /// Paid owner operations only. Excludes committee and transfer charges.
+    pub recovery_fees: u64,
+    /// Not applicable after finalization. Missing required source data is an error.
+    pub credentials: Option<CredentialRead>,
+    /// Current isolated native authority, independent of historical finalization.
+    pub native_successor_active: bool,
     pub tip: Hash64,
     pub daa: u64,
     pub owner: Hash64,
@@ -26,6 +44,8 @@ pub struct OwnerRead {
 /// fee and finalization. Never use a receipt as a spending credential.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SuccessorReceipt {
+    pub genesis: Hash64,
+    pub owner: Hash64,
     pub txid: Hash64,
     pub signed_hash: Hash64,
     pub block: Hash64,
@@ -44,7 +64,9 @@ impl SuccessorReceipt {
             return Err(invalid());
         }
         let retained = self.block == tip || selected.contains(self.block)?;
-        if tip != selected.parent() {
+        if (retained && (self.block == self.active.finalized || !selected.contains(self.active.finalized)?))
+            || tip != selected.parent()
+        {
             return Err(invalid());
         }
         Ok(retained)
@@ -56,6 +78,12 @@ impl SuccessorReceipt {
 /// view can also observe expiry on descendants with no new paid action.
 #[derive(Clone, Copy)]
 pub struct OwnerObservation {
+    genesis: Hash64,
+    grant: Grant,
+    payer: AccountPolicy,
+    fees: u64,
+    freeze_block: Hash64,
+    activation_block: Hash64,
     owner: window::State,
     payer_nonce: u64,
     history: Option<Hash64>,
@@ -69,13 +97,22 @@ pub struct OwnerObservation {
 
 impl Ledger {
     pub fn observation(&self) -> io::Result<OwnerObservation> {
+        self.check_counters()?;
+        self.transport.check_rows()?;
         let activation = self.transport.successor().ok_or_else(invalid)?;
+        let freeze = self.transport.freeze().ok_or_else(invalid)?;
         Ok(OwnerObservation {
+            genesis: self.genesis,
+            grant: self.grant,
+            payer: self.payer,
+            fees: self.fees(),
+            freeze_block: freeze.block,
+            activation_block: activation.block,
             owner: self.owner,
             payer_nonce: self.payer_nonce(),
             history: self.history(),
             last: self.transport.last_block.ok_or_else(invalid)?,
-            freeze: self.transport.freeze().ok_or_else(invalid)?.id,
+            freeze: freeze.id,
             activation: activation.id,
             policy: activation.policy,
             generation: activation.generation,
@@ -89,6 +126,27 @@ impl Ledger {
 }
 
 impl OwnerObservation {
+    fn credentials(&self, selected: &dyn Selected) -> io::Result<CredentialRead> {
+        let account = self.owner.original();
+        let registration = selected.owner_registration(account.owner, self.grant.anchor)?.ok_or_else(invalid)?;
+        if registration.consent != self.grant.consent
+            || registration.payment != self.grant.payment
+            || registration.initial_nonce != self.grant.initial_nonce
+            || selected.payer_account(account.owner)? != Some(account)
+        {
+            return Err(invalid());
+        }
+        let sponsor = registration.payer_healthy
+            && (self.payer.owner != account.owner || registration.recovery_healthy)
+            && selected.payer_account(self.payer.owner)? == Some(self.payer);
+        Ok(CredentialRead {
+            recovery: registration.dependencies_healthy && registration.recovery_healthy,
+            cancellation: registration.dependencies_healthy && registration.cancellation_healthy,
+            successor_policy_active: registration.active,
+            sponsor,
+        })
+    }
+
     /// The caller holds the same selected guard across authenticated replay
     /// and this read. A mere ancestor match is not permission to reuse an
     /// old observation after new effects have been accepted.
@@ -97,23 +155,55 @@ impl OwnerObservation {
             || selected.parent() != header.hash
             || header.daa_score < self.activation_daa
             || (self.last != header.hash && !selected.contains(self.last)?)
+            || !selected.contains(self.grant.anchor)?
+            || !selected.contains(self.freeze_block)?
+            || (self.activation_block != header.hash && !selected.contains(self.activation_block)?)
             || selected.policy_generation()? != (self.policy, self.generation)
         {
             return Err(invalid());
         }
         let status = self.owner.status_at(header.daa_score).map_err(|_| invalid())?;
-        let last = match status {
-            Status::Idle => None,
-            Status::Waiting(p) | Status::Eligible(p) | Status::Expired(p) => Some(p.accepted),
-            Status::Cancelled { at, .. } | Status::Finalized { at, .. } => Some(at),
+        let (request, last) = match status {
+            Status::Idle => (None, None),
+            Status::Waiting(p) | Status::Eligible(p) | Status::Expired(p) => (Some(p), Some(p.accepted)),
+            Status::Cancelled { request, at } | Status::Finalized { request, at, .. } => (Some(request), Some(at)),
         };
         if last.is_some() != self.history.is_some()
             || last.is_some_and(|at| at.block != self.last || at.block == header.hash && at.daa != header.daa_score)
-            || selected.parent() != header.hash
         {
             return Err(invalid());
         }
+        if let Some(p) = request
+            && (p.accepted.daa < self.activation_daa || (p.accepted.block != header.hash && !selected.contains(p.accepted.block)?))
+        {
+            return Err(invalid());
+        }
+        let current = selected.active_successor(self.owner.original().owner)?;
+        let credentials = match status {
+            Status::Finalized { request, at, generation } => {
+                let expected = spend::Active {
+                    history: self.history.ok_or_else(invalid)?,
+                    finalized: at.block,
+                    generation,
+                    key_commitment: request.request.successor_key,
+                };
+                if current.is_some_and(|active| active != expected) {
+                    return Err(invalid());
+                }
+                None
+            }
+            _ if current.is_some() => return Err(invalid()),
+            _ => Some(self.credentials(selected)?),
+        };
+        if selected.parent() != header.hash {
+            return Err(invalid());
+        }
         Ok(OwnerRead {
+            genesis: self.genesis,
+            payer: self.payer.owner,
+            recovery_fees: self.fees,
+            credentials,
+            native_successor_active: current.is_some(),
             tip: header.hash,
             daa: header.daa_score,
             owner: self.owner.original().owner,
@@ -139,6 +229,21 @@ pub enum Retraction {
 }
 
 impl OwnerRead {
+    /// Match a historical payment after replay, including the specific
+    /// successor key. Current authority may already be inactive.
+    pub fn matches_successor(&self, payment: &SuccessorReceipt) -> bool {
+        let Status::Finalized { request, at, generation } = self.status else { return false };
+        self.genesis == payment.genesis
+            && self.owner == payment.owner
+            && self.history == Some(payment.active.history)
+            && self.original_generation.checked_add(1) == Some(generation)
+            && request.request.successor_key == payment.active.key_commitment
+            && (at.block, generation) == (payment.active.finalized, payment.active.generation)
+            && payment.block != at.block
+            && (at.daa..=self.daa).contains(&payment.daa)
+            && (payment.block != self.tip || payment.daa == self.daa)
+    }
+
     /// Compare the *previous* view with newly selected ancestry. On any branch
     /// change still read a fresh view for nonce, eligibility and the timer.
     /// Unavailable ancestry is an error and must not produce a retraction.

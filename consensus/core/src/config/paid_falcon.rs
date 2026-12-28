@@ -60,7 +60,12 @@ impl Params {
         &self,
         state: &crate::palw_state_v2::PalwChainStateV2,
     ) -> Result<(), &'static str> {
-        let Some(profile) = self.evm_pq_launch.filter(|p| p.falcon.is_some()) else { return Ok(()) };
+        let Some(profile) = self.evm_pq_launch.filter(|p| p.falcon.is_some()) else {
+            if self.is_paid_devnet() && state.kernel_route_state_v1().is_some_and(|route| route.has_falcon_rows()) {
+                return Err("paid registry has Falcon bindings without their original contract");
+            }
+            return Ok(());
+        };
         if !self.is_paid_devnet() || self.is_palw_testnet12_genesis() || self.t12_pq_rules.is_some() {
             return Err("expected a fresh paid Falcon genesis");
         }

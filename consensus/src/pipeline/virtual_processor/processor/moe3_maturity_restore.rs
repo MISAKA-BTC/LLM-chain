@@ -38,7 +38,7 @@ impl VirtualStateProcessor {
 
     /// Activation belongs to the selected state, not the later virtual
     /// acceptance DAA. Genesis installs native objects without running a book.
-    fn check_restored_market_v1(
+    pub(super) fn check_restored_market_v1(
         &self, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
     ) -> std::io::Result<()> {
         use std::io::{Error, ErrorKind};
@@ -200,6 +200,7 @@ impl VirtualStateProcessor {
             return Err(bad("native state and virtual sink differ"));
         }
         self.check_pq_restored_state(sink, &state)?;
+        self.check_falcon_suffix_v1(sink, &state)?;
         self.validate_first_exec_checkpoint_v4(&state).map_err(bmr1_restore::state_error)?;
         state.check_gc2_configured_state(&self.native_redemption_params_v33)?;
         self.check_restored_market_v1(&state)?;
