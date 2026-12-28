@@ -31,6 +31,13 @@ pub struct AssetPoint {
     pub daa: u64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WriterScope {
+    Complete,
+    Target,
+    WithWindows,
+}
+
 /// Project only the relevant indexed rows while each carriage is in memory.
 pub struct AssetRows {
     scope: (Hash64, Order, BTreeMap<Hash64, Order>),
@@ -227,14 +234,20 @@ impl AssetRows {
     /// A local receipt or an explicit v3 request may identify one writer
     /// without resolving every other tie. Older wire readers keep v1/v2.
     pub fn compare_target(self, after: Self, p: AssetPoint) -> Option<Value> {
-        self.compare_scope(after, p, false, true)
+        self.compare_scope(after, p, false, WriterScope::Target)
+    }
+
+    /// Local receipts and the v5 query may use the original execution
+    /// window to rule out a competing writer. Never use today's tip DAA.
+    pub fn compare_with_windows(self, after: Self, p: AssetPoint) -> Option<Value> {
+        self.compare_scope(after, p, false, WriterScope::WithWindows)
     }
 
     pub fn compare_writers(self, after: Self, p: AssetPoint, interference: bool) -> Option<Value> {
-        self.compare_scope(after, p, interference, false)
+        self.compare_scope(after, p, interference, WriterScope::Complete)
     }
 
-    fn compare_scope(mut self, mut after: Self, p: AssetPoint, interference: bool, allow_partial: bool) -> Option<Value> {
+    fn compare_scope(mut self, mut after: Self, p: AssetPoint, interference: bool, scope: WriterScope) -> Option<Value> {
         if self.scope != after.scope
             || self.profile != after.profile
             || self.root != p.before_root
@@ -254,7 +267,7 @@ impl AssetRows {
         let (ordered, foreign_ties) = if interference {
             (Vec::new(), false)
         } else {
-            self.resolve_writers(&mut after, p, allow_partial)?
+            self.resolve_writers(&mut after, p, scope)?
         };
         let (signer, order, candidates) = &self.scope;
         let credits = self.foreign.credits(&self, &after, p);

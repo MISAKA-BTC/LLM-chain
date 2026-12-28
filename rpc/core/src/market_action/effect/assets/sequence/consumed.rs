@@ -12,7 +12,8 @@ impl AssetRows {
     /// account projection even when a packet didn't consume its nonce. A debit
     /// or grant on any of these accounts must still reconcile. Failed deposits
     /// may have a separate refund, never reported as a POSITION movement here.
-    pub(in super::super) fn resolve_writers(&mut self, after: &mut Self, point: AssetPoint, allow_partial: bool) -> Option<(Vec<Value>, bool)> {
+    pub(in super::super) fn resolve_writers(&mut self, after: &mut Self, point: AssetPoint, scope: WriterScope) -> Option<(Vec<Value>, bool)> {
+        let allow_partial = scope != WriterScope::Complete;
         let (signer, target, local) = &self.scope;
         let positions = &self.foreign.positions;
         let Some(plan) = &positions.verified else { return Some((Vec::new(), false)) };
@@ -105,10 +106,29 @@ impl AssetRows {
                     }
                 }
             }
-            let resolved = if refunds.is_empty() {
+            // Keep earlier refund evidence when both checks rule out the
+            // same bid. A window alone never establishes a funded refund.
+            let mut windows = BTreeMap::new();
+            if scope == WriterScope::WithWindows && payer == *signer && let Trace::Ambiguous(states) = &resolved {
+                for (&id, applied) in states {
+                    if applied.is_some() || refunds.contains_key(&id) { continue; }
+                    let order = positions.packets[&id].order;
+                    let (kind, _, target) = action(order.side)?;
+                    let Some(reason) = crate::market_action::skipped_window(kind, point.daa, order.deadline) else { continue };
+                    // Do not explain away a contradictory indexed transition.
+                    if matches!(order.side, Side::Limit { .. } | Side::Replace { .. })
+                        && [&self.book, &after.book].iter().any(|book| book.0.get(&id).is_some_and(|r| r["status"] != "not-found"))
+                        || target.is_some_and(|key| after.book.0.get(&key).is_some_and(|r| r["cancelTransaction"] == json!(id)))
+                    {
+                        return None;
+                    }
+                    windows.insert(id, json!({"kind":kind,"deadline":order.deadline.to_string(),"reason":reason}));
+                }
+            }
+            let resolved = if refunds.is_empty() && windows.is_empty() {
                 resolved
             } else {
-                excluding(&rows, first, end, &required, &refunds.keys().copied().collect())?
+                excluding(&rows, first, end, &required, &refunds.keys().chain(windows.keys()).copied().collect())?
             };
             let statuses: BTreeMap<Hash64, Option<bool>> = match resolved {
                 Trace::Unique(ids) if ids.len() == rows.len() => continue,
@@ -147,6 +167,9 @@ impl AssetRows {
                     }
                     if let Some(record) = refunds.get(id) {
                         row["refundRecord"] = record.clone();
+                    }
+                    if let Some(record) = windows.get(id) {
+                        row["windowRecord"] = record.clone();
                     }
                     all.push(row);
                 }

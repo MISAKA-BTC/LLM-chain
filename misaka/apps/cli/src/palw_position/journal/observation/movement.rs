@@ -287,7 +287,7 @@ pub(super) async fn effect(
         accepting, committed_by: child, before_root: old_root, after_root: post.state_root, daa,
     };
     let post_refund = after.read_refunds(&post.state, tx.id()).map_err(error)?;
-    let Some(mut result) = before.compare_target(after, point) else {
+    let Some(mut result) = before.compare_with_windows(after, point) else {
         return Ok(unknown("inconsistent-action-rows"));
     };
     refund::Rows::attach(prior_refund,post_refund,point,review.payer,&mut result).map_err(error)?;

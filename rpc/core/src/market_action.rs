@@ -22,6 +22,7 @@ pub(crate) use client::{order_payment,trade_payments};
 pub use client::{ActionCheckpoint, read_action};
 
 pub const VIEW: &str = "moe3-action-acceptance-v1";
+pub const WINDOW_WRITERS_VIEW: &str = "moe3-action-acceptance-v5";
 pub const REFUND_WRITERS_VIEW: &str = "moe3-action-acceptance-v4";
 pub const TARGET_VIEW: &str = "moe3-action-acceptance-v3";
 pub const ORDERED_VIEW: &str = "moe3-action-acceptance-v2";
@@ -78,6 +79,22 @@ impl Query {
             return Err(InvalidInput.into());
         }
         Ok(order)
+    }
+}
+
+// fold_position and batch::accept_cached have different DAA rules.
+// Only a negative result can identify a non-writer. A live window does
+// not establish authentication, solvency, placement or refund.
+fn skipped_window(kind: &str, daa: u64, deadline: u64) -> Option<&'static str> {
+    use kaspa_consensus_core::palw_model_market_v1::{PalwModelSellWindowV1, palw_model_sell_window_v1};
+    match kind {
+        "transfer" | "transferFrom" | "approve" => match palw_model_sell_window_v1(daa, deadline) {
+            PalwModelSellWindowV1::Expired => Some("expired"),
+            PalwModelSellWindowV1::TooLong { .. } => Some("too-long"),
+            PalwModelSellWindowV1::Live => None,
+        },
+        "limit" | "cancel" | "replace" if daa > deadline => Some("expired"),
+        _ => None,
     }
 }
 

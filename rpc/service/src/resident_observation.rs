@@ -44,6 +44,7 @@ pub(crate) enum Query {
     OrderedAction(kaspa_rpc_core::market_action::Query),
     TargetAction(kaspa_rpc_core::market_action::Query),
     RefundWriters(kaspa_rpc_core::market_action::Query),
+    WindowWriters(kaspa_rpc_core::market_action::Query),
     RefundPayment(payment::Request),
     TradeOrigin(payment::Request),
     TradePayment(payment::Request),
@@ -72,7 +73,7 @@ impl Query {
     /// None of them authorizes a payment against the protected prefix.
     pub(crate) fn requires_checkpoint(self) -> bool {
         match self {
-            Self::Settlement { .. } | Self::Action(_) | Self::OrderedAction(_) | Self::TargetAction(_) | Self::RefundWriters(_) | Self::RefundExpiry(_) | Self::TradeOrigin(_) | Self::TradePayment(_) | Self::TradePlacement(_) | Self::RefundOrigin(_) | Self::RefundPayment(_) | Self::FundedRefund(_) | Self::ActionSources { .. } | Self::Payout(_) | Self::Income(_) | Self::Reuse { .. } => true,
+            Self::Settlement { .. } | Self::Action(_) | Self::OrderedAction(_) | Self::TargetAction(_) | Self::RefundWriters(_) | Self::WindowWriters(_) | Self::RefundExpiry(_) | Self::TradeOrigin(_) | Self::TradePayment(_) | Self::TradePlacement(_) | Self::RefundOrigin(_) | Self::RefundPayment(_) | Self::FundedRefund(_) | Self::ActionSources { .. } | Self::Payout(_) | Self::Income(_) | Self::Reuse { .. } => true,
             Self::OwnerBook { .. } | Self::PositionPublication { .. } | Self::Order { .. } | Self::Listing { .. } | Self::Capacity(_) | Self::RoundSupply(..) | Self::State { .. }
             | Self::LeaseSource { .. } | Self::CertifiedLeaseSource { .. } | Self::Stop { .. } | Self::Cycle { .. } | Self::Claim { .. } => false,
         }
@@ -83,7 +84,7 @@ impl Query {
             Self::Income(q) => q.tip,
             Self::RefundExpiry(q) | Self::TradeOrigin(q) | Self::TradePayment(q) | Self::TradePlacement(q) | Self::RefundOrigin(q) | Self::RefundPayment(q) => q.tip,
             Self::Capacity(q) | Self::RoundSupply(q, _) => q.tip,
-            Self::Action(q) | Self::OrderedAction(q) | Self::TargetAction(q) | Self::RefundWriters(q) | Self::FundedRefund(q) => q.tip,
+            Self::Action(q) | Self::OrderedAction(q) | Self::TargetAction(q) | Self::RefundWriters(q) | Self::WindowWriters(q) | Self::FundedRefund(q) => q.tip,
             Self::ActionSources { tip, .. } => tip,
             Self::Payout(q) => q.tip,
             Self::OwnerBook { tip, .. } | Self::PositionPublication { tip, .. } | Self::Settlement { tip, .. } | Self::Order { tip, .. } | Self::Listing { tip, .. } | Self::Stop { tip, .. } | Self::State { tip } | Self::LeaseSource { tip } | Self::CertifiedLeaseSource { tip, .. }
@@ -105,6 +106,7 @@ impl Query {
             Self::RefundExpiry(_) => origin::EXPIRY_VIEW,
             Self::FundedRefund(_) => kaspa_rpc_core::market_action::refund::VIEW,
             Self::RefundWriters(_) => kaspa_rpc_core::market_action::REFUND_WRITERS_VIEW,
+            Self::WindowWriters(_) => kaspa_rpc_core::market_action::WINDOW_WRITERS_VIEW,
             Self::TargetAction(_) => kaspa_rpc_core::market_action::TARGET_VIEW,
             Self::OrderedAction(_) => kaspa_rpc_core::market_action::ORDERED_VIEW,
             Self::ActionSources { .. } => kaspa_rpc_core::market_action::sources::VIEW,
@@ -164,6 +166,9 @@ pub(crate) fn parse(view: &str, key: &str) -> io::Result<Query> {
     if view == origin::VIEW { return payment::Request::decode(key).map(Query::RefundOrigin); }
     if view == payment::PAYMENT_VIEW { return payment::Request::decode(key).map(Query::RefundPayment); }
     if view == kaspa_rpc_core::market_action::refund::VIEW { return kaspa_rpc_core::market_action::Query::decode(key).map(Query::FundedRefund); }
+    if view == kaspa_rpc_core::market_action::WINDOW_WRITERS_VIEW {
+        return kaspa_rpc_core::market_action::Query::decode(key).map(Query::WindowWriters);
+    }
     if view == kaspa_rpc_core::market_action::REFUND_WRITERS_VIEW {
         return kaspa_rpc_core::market_action::Query::decode(key).map(Query::RefundWriters);
     }
@@ -735,14 +740,14 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
         let page = refund_payment::observe(native, params, q, epoch)?;
         return Ok((header.daa_score, true, page.encode()?));
     }
-    if let Query::Action(q) | Query::OrderedAction(q) | Query::TargetAction(q) | Query::RefundWriters(q) | Query::FundedRefund(q) = query {
-        let refund = matches!(query, Query::TargetAction(_) | Query::RefundWriters(_) | Query::FundedRefund(_));
+    if let Query::Action(q) | Query::OrderedAction(q) | Query::TargetAction(q) | Query::RefundWriters(q) | Query::WindowWriters(q) | Query::FundedRefund(q) = query {
+        let refund = matches!(query, Query::TargetAction(_) | Query::RefundWriters(_) | Query::WindowWriters(_) | Query::FundedRefund(_));
         let (snapshot, report) = action::observe(native, params, q, epoch, query.kind())?;
         let mut doc = json!({"kind":query.kind(),"key":q.encode()?,"observation":snapshot.encode()?,"assetEffect":report["assetEffect"]});
         if refund {
             doc["fundedRefund"] = report["fundedRefund"].clone();
         }
-        if matches!(query, Query::OrderedAction(_) | Query::TargetAction(_) | Query::RefundWriters(_) | Query::FundedRefund(_)) {
+        if matches!(query, Query::OrderedAction(_) | Query::TargetAction(_) | Query::RefundWriters(_) | Query::WindowWriters(_) | Query::FundedRefund(_)) {
             doc["orderedWriters"] = report["nonceUse"]["orderedWriters"].clone();
         }
         return Ok((header.daa_score, true, doc));
@@ -853,7 +858,7 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
             (_,None) => None,
         };
         let body = match query {
-            Query::OwnerBook { .. } | Query::PositionPublication { .. } | Query::Capacity(_) | Query::RoundSupply(..) | Query::Action(_) | Query::OrderedAction(_) | Query::TargetAction(_) | Query::RefundWriters(_) | Query::RefundExpiry(_) | Query::TradeOrigin(_) | Query::TradePayment(_) | Query::TradePlacement(_) | Query::RefundOrigin(_) | Query::RefundPayment(_) | Query::FundedRefund(_) | Query::ActionSources { .. } | Query::Payout(_) | Query::Settlement { .. } | Query::Listing { .. } | Query::Stop { .. } => return Err(bad("unexpected query in resident view")),
+            Query::OwnerBook { .. } | Query::PositionPublication { .. } | Query::Capacity(_) | Query::RoundSupply(..) | Query::Action(_) | Query::OrderedAction(_) | Query::TargetAction(_) | Query::RefundWriters(_) | Query::WindowWriters(_) | Query::RefundExpiry(_) | Query::TradeOrigin(_) | Query::TradePayment(_) | Query::TradePlacement(_) | Query::RefundOrigin(_) | Query::RefundPayment(_) | Query::FundedRefund(_) | Query::ActionSources { .. } | Query::Payout(_) | Query::Settlement { .. } | Query::Listing { .. } | Query::Stop { .. } => return Err(bad("unexpected query in resident view")),
             Query::Order { order, .. } => {
                 let profile = params.palw_market_book_at(p.daa_score)
                     .ok_or_else(||pending("continuous market is not active at the selected point"))?;
@@ -1153,6 +1158,7 @@ mod tests {
         for (view, expected) in [(VIEW, Query::Action(q)), (ORDERED_VIEW,Query::OrderedAction(q)),
             (kaspa_rpc_core::market_action::TARGET_VIEW, Query::TargetAction(q)),
             (kaspa_rpc_core::market_action::REFUND_WRITERS_VIEW, Query::RefundWriters(q)),
+            (kaspa_rpc_core::market_action::WINDOW_WRITERS_VIEW, Query::WindowWriters(q)),
             (kaspa_rpc_core::market_action::refund::VIEW, Query::FundedRefund(q))] {
             let query = parse(view, &key).unwrap();
             assert_eq!(query,expected);

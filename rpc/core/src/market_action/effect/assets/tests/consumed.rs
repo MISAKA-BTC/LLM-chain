@@ -459,3 +459,69 @@ fn full_funded_refund_excludes_only_the_unplaced_bid_on_checked_roots() {
         assert!(unknown["nonceUse"].get("orderedWriters").is_none());
     }
 }
+
+#[test]
+fn acceptance_window_excludes_only_dead_candidates_and_does_not_create_a_refund() {
+    let send = order(Side::Transfer { recipient: h(4), atoms: 9, nonce: 5 });
+    let read = |other: Order, windows: bool, authenticated: bool, before: u128| {
+        let group = BTreeMap::from([(h(7), send), (h(15), other)]);
+        let mut f = ForeignWriters::default();
+        f.record_position(h(15), other, Some(h(3)), h(9), 2);
+        f.record_position(h(7), send, Some(h(3)), h(9), 4);
+        if authenticated { f.positions.verified = Some(verified(&[6, 9])); }
+        let mut a = rows(false, &group, 5, Book::default(), before, 0, 0);
+        let mut b = rows(true, &group, 6, Book::default(), 0, 9, 0);
+        a.foreign = f.clone();
+        b.foreign = f;
+        if windows { a.compare_with_windows(b, point()) } else { a.compare_target(b, point()) }.unwrap()
+    };
+    for (other, kind, reason) in [
+        (Order { deadline: 19, ..send }, "transfer", "expired"),
+        (Order { deadline: 4021, ..send }, "transfer", "too-long"),
+        (Order { deadline: u64::MAX, ..order(Side::Approve { spender: h(3), atoms: 1, nonce: 5 }) }, "approve", "too-long"),
+        (Order { deadline: 19, ..limit(true, ROUND_BASE, 5) }, "limit", "expired"),
+    ] {
+        let result = read(other, true, true, 9);
+        let writers = &result["nonceUse"]["orderedWriters"];
+        assert_eq!(writers[0]["windowRecord"], json!({"kind":kind,"deadline":other.deadline.to_string(),"reason":reason}));
+        assert_eq!(writers[0]["applied"], false);
+        assert!(writers[0].get("refundRecord").is_none() && result.get("fundedRefund").is_none());
+        assert_eq!(writers[1]["applied"], true);
+        assert_eq!(result["assetEffect"]["effectiveAtoms"], "9");
+        for old in [read(other, false, true, 9), read(other, true, false, 9), read(other, true, true, 8)] {
+            assert!(old["assetEffect"].is_null());
+        }
+    }
+    for other in [send, Order { deadline: 4020, ..send }, Order { deadline: 4021, ..limit(false, ROUND_BASE, 5) }] {
+        let result = read(other, true, true, 9);
+        assert!(result["nonceUse"]["orderedWriters"].is_null());
+        assert!(result["assetEffect"].is_null());
+    }
+}
+
+#[test]
+fn deadline_and_refund_can_jointly_identify_one_of_three_candidates() {
+    let bid = limit(true, ROUND_BASE, 5);
+    let send = order(Side::Transfer { recipient: h(4), atoms: 9, nonce: 5 });
+    let stale = Order { deadline: 19, ..send };
+    let group = BTreeMap::from([(h(7), send), (h(15), stale), (h(16), bid)]);
+    let mut f = ForeignWriters::default();
+    for (id, index) in [(h(15), 2), (h(16), 3), (h(7), 4)] {
+        f.record_position(id, group[&id], Some(h(3)), h(9), index);
+    }
+    f.positions.verified = Some(verified(&[6, 9]));
+    let book = || Book(BTreeMap::from([(h(16), json!({"status":"not-found"}))]));
+    let mut a = rows(false, &group, 5, book(), 9, 0, 0);
+    let mut b = rows(true, &group, 6, book(), 0, 9, 0);
+    a.foreign = f.clone();
+    b.foreign = f;
+    a.refunds.insert(h(16), refund::Rows::fixture(h(6), h(12), h(16), bid, None));
+    b.refunds.insert(h(16), refund::Rows::fixture(h(10), h(13), h(16), bid, Some((h(3), 50_000))));
+    let result = a.compare_with_windows(b, point()).unwrap();
+    let writers = &result["nonceUse"]["orderedWriters"];
+    assert_eq!(writers[0]["windowRecord"]["reason"], "expired");
+    assert_eq!(writers[1]["refundRecord"]["sompi"], "50000");
+    assert_eq!(writers[2]["applied"], true);
+    assert_eq!(result["assetEffect"]["effectiveAtoms"], "9");
+    assert!(result.get("fundedRefund").is_none());
+}
