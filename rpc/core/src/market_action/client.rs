@@ -288,6 +288,10 @@ impl ActionCheckpoint {
         let bytes = hex::decode(&record.order).map_err(|_| InvalidInput)?;
         let order: Order = borsh::from_slice(bytes.get(8..).ok_or(InvalidInput)?)?;
         let daa = record.accepting_daa.parse::<u64>().map_err(|_| InvalidInput)?;
+        let before = Accounts::decode(&record.before_account)?;
+        let after = Accounts::decode(&record.after_account)?;
+        let delegated = matches!(order.side, Side::TransferFrom { owner,.. } if owner != original.signer);
+        let recipient = matches!(order.side, Side::Transfer { .. } | Side::TransferFrom { .. });
         if record.kind != FORMAT
             || record.network != network
             || original.transaction != transaction
@@ -295,8 +299,13 @@ impl ActionCheckpoint {
             || record.consensus_schedule_id == Hash::default()
             || [record.genesis, record.before_root, record.after_root, record.accepted_id_root].contains(&Hash64::default())
             || [record.before_commitment, record.after_commitment].contains(&Hash64::default())
-            || Accounts::decode(&record.before_account)?.root != record.before_root
-            || Accounts::decode(&record.after_account)?.root != record.after_root
+            || before.root != record.before_root
+            || after.root != record.after_root
+            || after.signer_nonce < before.signer_nonce
+            || after.owner_nonce < before.owner_nonce
+            || [before, after]
+                .iter()
+                .any(|a| a.recipient.is_some() != recipient || (!delegated && a.owner_nonce != a.signer_nonce))
             || record.genesis != order.genesis
             || original.model != order.model
             || record.order != hex::encode(order.payload())
@@ -306,7 +315,7 @@ impl ActionCheckpoint {
             return Err(InvalidInput.into());
         }
         let pin = Self { record, original, order, daa };
-        pin.validate_effect()?;
+        pin.validate_effect(before, after)?;
         Ok(pin)
     }
 
@@ -317,13 +326,27 @@ impl ActionCheckpoint {
         self.original.transaction
     }
 
-    fn validate_effect(&self) -> io::Result<()> {
+    fn validate_effect(&self, before: Accounts, after: Accounts) -> io::Result<()> {
         let e = &self.record.asset_effect;
         if e.is_null() {
             return Ok(());
         }
         let q = self.original;
         let (kind, nonce) = terms(self.order.side).ok_or(InvalidInput)?;
+        if !(before.signer_nonce..after.signer_nonce).contains(&nonce) {
+            return Err(InvalidInput.into());
+        }
+        // A separate owner may reset the allowance between two delegated
+        // spends. Without an owner nonce advance, only this delegate can
+        // reduce this allowance, and each spend must fit inside the interval.
+        if let Side::TransferFrom { owner, .. } = self.order.side
+            && owner != q.signer
+            && before.owner_nonce == after.owner_nonce
+            && (amount(&e["allowanceBeforeAtoms"])?.is_none_or(|v| v > before.allowance)
+                || amount(&e["allowanceAfterAtoms"])?.is_none_or(|v| v < after.allowance))
+        {
+            return Err(InvalidInput.into());
+        }
         match e["version"].as_u64() {
             Some(1)
                 if e.get("placementRelease").is_none()
@@ -335,13 +358,7 @@ impl ActionCheckpoint {
             Some(2) if e.get("auctionClose").is_none() => valid_prevention(e, self.order.side).ok_or(InvalidInput)?,
             Some(3)
                 if e.get("placementRelease").is_none()
-                    && valid_auction_close(
-                        e,
-                        self.order.side,
-                        q.transaction,
-                        Accounts::decode(&self.record.before_account)?.signer_nonce,
-                        Accounts::decode(&self.record.after_account)?.signer_nonce,
-                    )? =>
+                    && valid_auction_close(e, self.order.side, q.transaction, before.signer_nonce, after.signer_nonce)? =>
             {
                 ()
             }
@@ -809,9 +826,45 @@ mod tests {
     }
 
     #[test]
+    fn delegated_checkpoint_preserves_a_later_owner_reset_without_reassigning_the_spend() {
+        let (mut record, mut snapshot) = fixture();
+        let order = Order {
+            genesis: h(1),
+            model: h(2),
+            bond: None,
+            deadline: 55,
+            side: Side::TransferFrom { owner: h(20), recipient: h(3), atoms: 9007199254740993, nonce: 7 },
+        };
+        record.order = hex::encode(order.payload());
+        record.asset_effect["kind"] = json!("transferFrom");
+        record.asset_effect["allowanceBeforeAtoms"] = json!("9007199254740995");
+        record.asset_effect["allowanceAfterAtoms"] = json!("2");
+        snapshot.before.allowance = 9007199254740995;
+        snapshot.after.allowance = 19;
+        record.before_account = snapshot.before.encode().unwrap();
+        record.after_account = snapshot.after.encode().unwrap();
+        let pin = parse(&record).unwrap();
+        let result = pin.reopened(pin.original, snapshot, &record.asset_effect).unwrap();
+        assert_eq!(result["assetEffect"]["allowanceAfterAtoms"], "2");
+        assert_eq!(result["after"]["allowanceAtoms"], "19");
+        for owner_nonce in [6, 7] {
+            record.after_account = Accounts { owner_nonce, ..snapshot.after }.encode().unwrap();
+            assert!(parse(&record).is_err());
+        }
+        record.after_account = Accounts { owner_nonce: 7, allowance: 2, ..snapshot.after }.encode().unwrap();
+        assert!(parse(&record).is_ok());
+        record.after_account = Accounts { signer_nonce: 7, ..snapshot.after }.encode().unwrap();
+        assert!(parse(&record).is_err());
+    }
+
+    #[test]
     fn listing_close_requires_a_later_nonce_and_never_refunds_the_new_order_twice() {
         use kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::ROUND_BASE;
         let (mut record, mut s) = fixture();
+        s.before.recipient = None;
+        s.after.recipient = None;
+        record.before_account = s.before.encode().unwrap();
+        record.after_account = s.after.encode().unwrap();
         let order = Order {
             genesis: h(1),
             model: h(2),
@@ -833,6 +886,7 @@ mod tests {
         let expected = e.clone();
         assert!(parse(&record).is_err());
         s.after.signer_nonce = 9;
+        s.after.owner_nonce = 9;
         record.after_account = s.after.encode().unwrap();
         assert!(parse(&record).is_ok());
         for (key, bad) in [
@@ -863,7 +917,9 @@ mod tests {
     #[test]
     fn terminal_buy_receipt_cannot_double_count_savings_or_change_signed_terms() {
         use kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::CONTINUOUS;
-        let (mut record, _) = fixture();
+        let (mut record, s) = fixture();
+        record.before_account = Accounts { recipient: None, ..s.before }.encode().unwrap();
+        record.after_account = Accounts { recipient: None, ..s.after }.encode().unwrap();
         let order = Order {
             genesis: h(1),
             model: h(2),
