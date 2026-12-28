@@ -1,7 +1,7 @@
 //! RFC-0006. A planned stop is checked by both the requesting CLI and the
 //! supervisor that owns the child. A view is never a reusable stop permit.
-use super::{Child, CliError, Cmd, Duration, Plan, Profile, Snapshot, State, owed_known, spawn_inner, stop_child};
-use kaspa_rpc_core::{GetPalwFenceScheduleRequest, GetPalwFenceScheduleResponse, api::rpc::RpcApi};
+use super::{Child, CliError, Cmd, Duration, Plan, Profile, Snapshot, State, owed_known, spawn_inner, stop_child_checked};
+use kaspa_rpc_core::{GetPalwClaimsResponse, GetPalwFenceScheduleRequest, GetPalwFenceScheduleResponse, api::rpc::RpcApi};
 
 const VIEW: &str = "tb1-maintenance-v1";
 pub(super) const ID_ENV: &str = "MISAKA_TB1_MAINTENANCE_ID";
@@ -69,6 +69,8 @@ struct View {
     network: String,
     selected_tip: String,
     selected_daa: String,
+    virtual_generation: String,
+    import_epoch: String,
     protected_holder: bool,
     can_stop: bool,
     reason: String,
@@ -85,7 +87,18 @@ struct Pin<'a> {
     explicit: bool,
 }
 
-fn validate(reply: &GetPalwFenceScheduleResponse, pin: &Pin<'_>) -> Result<(), &'static str> {
+#[derive(Debug, PartialEq, Eq)]
+struct Publication {
+    protected: bool,
+    generation: u64,
+    epoch: u64,
+}
+
+fn counter(value: &str) -> Result<u64, &'static str> {
+    value.parse::<u64>().ok().filter(|n| n.to_string() == value).ok_or(MISMATCH)
+}
+
+fn validate(reply: &GetPalwFenceScheduleResponse, pin: &Pin<'_>) -> Result<Publication, &'static str> {
     if !reply.available || !reply.found {
         return Err(UNAVAILABLE);
     }
@@ -107,12 +120,32 @@ fn validate(reply: &GetPalwFenceScheduleResponse, pin: &Pin<'_>) -> Result<(), &
     if !v.can_stop || v.reason != "quiet" {
         return Err("protected exchange or outstanding duty; retry after the exchange");
     }
-    Ok(())
+    Ok(Publication { protected: v.protected_holder, generation: counter(&v.virtual_generation)?, epoch: counter(&v.import_epoch)? })
 }
 
-/// True requires a guarded supervisor request. Plain nodes retain their
+// Snapshot::gather is a display read. Its last 200 rows include terminal
+// claims and it can fall back to the local log. Ask separately whether any
+// live executor claim exists for the actual child, across both lanes.
+fn pending_claims(reply: &GetPalwClaimsResponse, bond: &str, daa: u64) -> Result<bool, &'static str> {
+    if !reply.available
+        || reply.tip_daa != daa
+        || reply.bond != bond
+        || reply.role != "executor"
+        || (reply.truncated && reply.claims.is_empty())
+    {
+        return Err("unconfirmed live executor claims");
+    }
+    Ok(!reply.claims.is_empty())
+}
+
+pub(super) struct Check {
+    pub(super) guarded: bool,
+    pub(super) pending: bool,
+}
+
+/// Inspect the managed process before requesting a stop. Plain nodes retain their
 /// existing behavior, including when paired with pre-maintenance binaries.
-pub(super) async fn check(snap: &Snapshot, state: Option<&State>) -> Result<bool, &'static str> {
+pub(super) async fn check(snap: &Snapshot, state: Option<&State>) -> Result<Check, &'static str> {
     let p = &snap.profile;
     let extras = p.config.as_ref().map(|c| c.advanced.extra_kaspad_args.as_slice()).unwrap_or_default();
     let args = p.kaspad.as_ref().map(|(proc, _)| proc.args.as_slice()).unwrap_or_default();
@@ -124,11 +157,11 @@ pub(super) async fn check(snap: &Snapshot, state: Option<&State>) -> Result<bool
         return Err(MISMATCH);
     }
     if id.is_none() && !explicit && !indirect(args) && !indirect(extras) {
-        return Ok(false);
+        return Ok(Check { guarded: false, pending: false });
     }
     let id = id.filter(|s| canonical(s, 64)).ok_or("no matching supervisor maintenance ID")?;
     let state = state.ok_or(MISMATCH)?;
-    let (proc, _) = p.kaspad.as_ref().ok_or(MISMATCH)?;
+    let (proc, actual) = p.kaspad.as_ref().ok_or(MISMATCH)?;
     let node = snap.node.as_ref().map_err(|_| UNAVAILABLE)?;
     if proc.pid == 0
         || !matches!(state.phase.as_str(), "mining" | "draining")
@@ -151,18 +184,27 @@ pub(super) async fn check(snap: &Snapshot, state: Option<&State>) -> Result<bool
         if header.hash != tip || !canonical(&tip_hex, 128) {
             return Err(MISMATCH);
         }
-        let reply = client
-            .get_palw_fence_schedule(GetPalwFenceScheduleRequest { view: VIEW.into(), key: format!("{tip_hex}/{id}") })
-            .await
-            .map_err(|_| UNAVAILABLE)?;
-        validate(&reply, &Pin { pid: proc.pid, network: &p.network, genesis, tip: &tip_hex, daa: header.daa_score, explicit })?;
+        let pin = Pin { pid: proc.pid, network: &p.network, genesis, tip: &tip_hex, daa: header.daa_score, explicit };
+        let request = || GetPalwFenceScheduleRequest { view: VIEW.into(), key: format!("{tip_hex}/{id}") };
+        let reply = client.get_palw_fence_schedule(request()).await.map_err(|_| UNAVAILABLE)?;
+        let publication = validate(&reply, &pin)?;
+        let mut pending = false;
+        if publication.protected {
+            let bond = actual.bond.as_ref().filter(|b| Some(*b) == p.bond.as_ref()).ok_or("producer bond changed or missing")?;
+            let live = client.get_palw_claims(bond.clone(), "executor".into(), false, 1).await.map_err(|_| UNAVAILABLE)?;
+            pending = pending_claims(&live, bond, header.daa_score)?;
+            let last = client.get_palw_fence_schedule(request()).await.map_err(|_| UNAVAILABLE)?;
+            if publication != validate(&last, &pin)? {
+                return Err("claim and duty observations changed");
+            }
+        }
         if !client.get_sync_status().await.map_err(|_| UNAVAILABLE)?
             || client.get_sink().await.map_err(|_| UNAVAILABLE)?.sink != tip
             || !client.same_read_session(&session)
         {
             return Err(UNAVAILABLE);
         }
-        Ok(true)
+        Ok(Check { guarded: true, pending })
     })
     .await
     .map_err(|_| UNAVAILABLE)?
@@ -185,7 +227,11 @@ async fn recheck(
     if owed_known(&snap).is_none_or(|owed| !draining && !owed.is_empty()) {
         return Err("claims outstanding or unreadable");
     }
-    if !check(&snap, Some(state)).await? || !matches!(child.child.try_wait(), Ok(None)) {
+    let check = check(&snap, Some(state)).await?;
+    if check.pending && !draining {
+        return Err("executor claims still in flight");
+    }
+    if !check.guarded || !matches!(child.child.try_wait(), Ok(None)) {
         return Err(MISMATCH);
     }
     Ok(())
@@ -209,11 +255,19 @@ pub(super) async fn prepare(
         // not carry permission across that wait, even on an unchanged tip.
         helpers.sort_by_key(|h| h.cmd.name != "rail");
         for h in helpers.iter_mut() {
-            let _ = stop_child(h, Duration::from_secs(60)).await;
+            if stop_child_checked(h, Duration::from_secs(60)).await.is_err() {
+                checked = Err("helper exit unconfirmed");
+                break;
+            }
+            match h.cmd.name {
+                "rail" => state.rail_pid = None,
+                "gateway" => state.gateway_pid = None,
+                _ => {}
+            }
         }
-        state.rail_pid = None;
-        state.gateway_pid = None;
-        checked = recheck(plan, state, child, reprofile, draining).await;
+        if checked.is_ok() {
+            checked = recheck(plan, state, child, reprofile, draining).await;
+        }
         if checked.is_ok() {
             helpers.clear();
         } else {
@@ -241,7 +295,22 @@ pub(super) fn same_owner(old: Option<&State>, new: Option<&State>) -> bool {
         && a.kaspad_pid == b.kaspad_pid
         && a.maintenance_id.is_some()
         && a.maintenance_id == b.maintenance_id
+        && a.maintenance_holds == b.maintenance_holds
         && a.phase == b.phase
+}
+
+// A supervisor may replace a crashed child while the CLI waits. Even
+// "stopped" is insufficient unless the terminal record names the same run.
+pub(super) fn same_run(request: &State, observed: &State) -> bool {
+    request.supervisor_pid == observed.supervisor_pid
+        && request.maintenance_id.is_some()
+        && request.maintenance_id == observed.maintenance_id
+        && request.maintenance_holds == observed.maintenance_holds
+        && if observed.phase == "stopped" {
+            observed.kaspad_pid.is_none() && observed.gateway_pid.is_none() && observed.rail_pid.is_none()
+        } else {
+            request.kaspad_pid == observed.kaspad_pid
+        }
 }
 
 // A stale supervisor state file must never turn PID reuse into a SIGUSR2
@@ -315,6 +384,49 @@ mod tests {
     }
 
     #[test]
+    fn stopped_record_is_scoped_to_the_requested_child() {
+        let run = State {
+            supervisor_pid: 3,
+            kaspad_pid: Some(4),
+            phase: "mining".into(),
+            maintenance_id: Some("ab".repeat(32)),
+            ..Default::default()
+        };
+        let done = State { phase: "stopped".into(), kaspad_pid: None, ..run.clone() };
+        assert!(same_run(&run, &done));
+        for other in [
+            State { maintenance_id: None, ..done.clone() },
+            State { maintenance_id: Some("cd".repeat(32)), ..done.clone() },
+            State { supervisor_pid: 9, ..done.clone() },
+            State { maintenance_holds: 1, ..done.clone() },
+            State { kaspad_pid: Some(4), ..done.clone() },
+            State { rail_pid: Some(6), ..done },
+        ] {
+            assert!(!same_run(&run, &other));
+        }
+    }
+
+    #[test]
+    fn incomplete_live_query_cannot_clear_the_stop_gate() {
+        let mut page =
+            GetPalwClaimsResponse { available: true, role: "executor".into(), bond: "A".into(), tip_daa: 44, ..Default::default() };
+        assert_eq!(pending_claims(&page, "A", 44), Ok(false));
+        assert!(pending_claims(&page, "B", 44).is_err());
+        assert!(pending_claims(&page, "A", 45).is_err());
+        page.truncated = true;
+        assert!(pending_claims(&page, "A", 44).is_err());
+        page.claims.push(Default::default());
+        assert_eq!(pending_claims(&page, "A", 44), Ok(true));
+        page.truncated = false;
+        assert_eq!(pending_claims(&page, "A", 44), Ok(true));
+        page.available = false;
+        assert!(pending_claims(&page, "A", 44).is_err());
+        page.available = true;
+        page.role = "seat".into();
+        assert!(pending_claims(&page, "A", 44).is_err());
+    }
+
+    #[test]
     fn only_pinned_quiet_view_allows_planned_stop() {
         use serde_json::json;
         let pin = Pin { network: "devnet", genesis: &"ab".repeat(64), tip: &"cd".repeat(64), pid: 7, daa: 42, explicit: true };
@@ -324,7 +436,7 @@ mod tests {
             "virtualGeneration":"9","importEpoch":"1",
         });
         let mut response = GetPalwFenceScheduleResponse { available: true, found: true, now_daa: 42, view_json: good.to_string() };
-        assert_eq!(validate(&response, &pin), Ok(()));
+        assert_eq!(validate(&response, &pin), Ok(Publication { protected: true, generation: 9, epoch: 1 }));
         response.available = false;
         assert!(validate(&response, &pin).is_err());
         response.available = true;
@@ -342,6 +454,8 @@ mod tests {
             ("selectedTip", json!(pin.genesis)),
             ("selectedDaa", json!("042")),
             ("selectedDaa", json!(42)),
+            ("virtualGeneration", json!("09")),
+            ("importEpoch", json!("18446744073709551616")),
             ("readOnly", json!(false)),
             ("pid", json!(9)),
             ("protectedHolder", json!(false)),
@@ -360,6 +474,9 @@ mod tests {
         let mut plain = good;
         plain["protectedHolder"] = json!(false);
         response.view_json = plain.to_string();
-        assert_eq!(validate(&response, &Pin { explicit: false, ..pin }), Ok(()));
+        assert_eq!(
+            validate(&response, &Pin { explicit: false, ..pin }),
+            Ok(Publication { protected: false, generation: 9, epoch: 1 })
+        );
     }
 }

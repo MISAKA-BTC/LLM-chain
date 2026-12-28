@@ -1,8 +1,8 @@
 //! RFC-0006 planned stops. Direct emergency signals do not traverse this
 //! gate. The diagnostic response cannot authorize a future shutdown.
 use super::{
-    Config, ConsensusManager, ConsensusSessionOwned, FlowContext, GetPalwFenceScheduleResponse, MiningRuleEngine, RpcCoreService,
-    RpcError, RpcResult, Shutdown, ShutdownResponse,
+    Config, ConsensusManager, ConsensusSessionOwned, DaaScoreTimestamp, FlowContext, GetPalwFenceScheduleResponse, MiningRuleEngine,
+    RpcCoreService, RpcError, RpcResult, Shutdown, ShutdownResponse,
 };
 use crate::{resident_observation::import_epoch, tb1_committee::maintenance::hold};
 use kaspa_consensus_core::{Hash64, api::ConsensusApi};
@@ -73,6 +73,7 @@ struct Reader {
 struct Point {
     tip: Hash64,
     daa: u64,
+    timestamp: u64,
     epoch: u64,
     generation: u64,
 }
@@ -88,6 +89,16 @@ fn changed() -> io::Error {
 }
 
 impl Observation {
+    // Generation alone does not reflect a lost peer or a participation hold.
+    // Re-evaluate the live mining gate using the already verified header.
+    fn check_delivery(&self, current: bool, connected: impl FnOnce(DaaScoreTimestamp) -> bool, now: Instant) -> RpcResult<()> {
+        let sink = DaaScoreTimestamp { daa_score: self.point.daa, timestamp: self.point.timestamp };
+        if !current || !connected(sink) || now < self.started || now.duration_since(self.started) >= MAX_AGE {
+            return Err(denied("stale observation"));
+        }
+        Ok(())
+    }
+
     fn admit(&self, expected_epoch: Option<u64>, now: Instant) -> RpcResult<()> {
         if let Some(reason) = self.reason {
             return Err(denied(reason));
@@ -136,6 +147,7 @@ impl Reader {
             return Err(changed());
         }
         let daa = header.daa_score;
+        let timestamp = header.timestamp;
         // The sync predicates of getSyncStatus, without a mining override.
         if !self.flow.is_consensus_participation_allowed()
             || !self.mining.is_sink_recent_and_connected(header.into())
@@ -146,7 +158,7 @@ impl Reader {
         {
             return Err(changed());
         }
-        Ok(Point { tip, daa, epoch, generation })
+        Ok(Point { tip, daa, timestamp, epoch, generation })
     }
 
     // No signal or shutdown side effect in the blocking worker, even if
@@ -182,10 +194,7 @@ impl Reader {
                 && api.palw_producer_read_generation_v1() == Some(row.point.generation)
                 && self.manager.is_current_consensus_v1(api)
         });
-        if !valid || row.started.elapsed() >= MAX_AGE {
-            return Err(denied("stale observation"));
-        }
-        Ok(())
+        row.check_delivery(valid, |sink| self.mining.is_sink_recent_and_connected(sink), Instant::now())
     }
 }
 
@@ -244,7 +253,10 @@ impl RpcCoreService {
                     &first,
                     &last,
                     Instant::now(),
-                    || reader.fresh(&last),
+                    || {
+                        reader.fresh(&last)?;
+                        first.admit(None, Instant::now())
+                    },
                     || {
                         trigger.trigger();
                         core.shutdown();
@@ -265,7 +277,11 @@ mod tests {
     use super::*;
 
     fn observed(started: Instant, n: u64) -> Observation {
-        Observation { point: Point { tip: Hash64::from_u64_word(n), daa: 12, epoch: 7, generation: n }, reason: None, started }
+        Observation {
+            point: Point { tip: Hash64::from_u64_word(n), daa: 12, timestamp: 55, epoch: 7, generation: n },
+            reason: None,
+            started,
+        }
     }
 
     #[test]
@@ -291,6 +307,16 @@ mod tests {
         assert!(gate.reserve().is_err());
         drop(permit);
         assert!(gate.reserve().is_ok());
+    }
+
+    #[test]
+    fn loss_of_participation_after_history_read_cancels_delivery_even_at_the_same_tip() {
+        let start = Instant::now();
+        let row = observed(start, 10);
+        assert!(row.check_delivery(true, |sink| (sink.daa_score, sink.timestamp) == (12, 55), start).is_ok());
+        assert!(row.check_delivery(true, |_| false, start).is_err());
+        assert!(row.check_delivery(false, |_| true, start).is_err());
+        assert!(row.check_delivery(true, |_| true, start + MAX_AGE).is_err());
     }
 
     #[test]
