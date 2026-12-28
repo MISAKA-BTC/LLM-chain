@@ -129,17 +129,18 @@ impl Journal {
         let observation = ledger.observation()?;
         let mut payments = None;
         let reading = change.is_none();
-        let (coins, batch) = self.reconcile_spends(previous, &ledger, funds, spends, change, audit, |coins, origin, tx| {
-            let spent = verify_spend(&enrollment, &ledger, coins, origin, tx)?.at(origin)?;
-            let payment = spent.read_receipt();
-            if payment.genesis != source.terms.genesis || payment.owner != source.terms.account.owner {
-                return Err(invalid());
-            }
-            if reading {
-                payments = Some(notice::SuccessorPayments::advance(payments, payment)?);
-            }
-            Ok(spent)
-        })?;
+        let (coins, batch) =
+            self.reconcile_spends(previous, &ledger, funds, spends, change, audit, |previous_paid, coins, origin, tx| {
+                let spent = verify_spend(&enrollment, &ledger, coins, origin, tx)?.after(origin, previous_paid)?;
+                let payment = spent.read_receipt();
+                if payment.genesis != source.terms.genesis || payment.owner != source.terms.account.owner {
+                    return Err(invalid());
+                }
+                if reading {
+                    payments = Some(notice::SuccessorPayments::advance(payments, payment)?);
+                }
+                Ok(spent)
+            })?;
         if batch.is_none() {
             receipts.seal(spends.last().map_or(previous, |(origin, _)| origin.accepting), payments, observation);
         }

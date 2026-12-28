@@ -835,7 +835,7 @@ impl PalwChainStateV2 {
     /// Read the historical effective opening, not the currently live vote.
     /// ACTIVE records either the direct YES or the later registration that
     /// installed its market. A new generation cannot impersonate the first.
-    pub(crate) fn first_exec_selected_opening(&self, model: Hash64) -> Option<(u64, Hash64, Hash64, Hash64)> {
+    pub fn first_exec_selected_opening(&self, model: Hash64) -> Option<(u64, Hash64, Hash64, Hash64)> {
         let route = self.kernel_route.as_ref()?;
         let position = self.first_lead_market_position(model)?;
         let (head, last): (Hash64, u64) = route.aux_row(TABLE, OPENING_HEAD)?;

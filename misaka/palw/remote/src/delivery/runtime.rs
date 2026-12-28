@@ -10,7 +10,10 @@ use std::{
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
+mod booking;
 mod provider;
+#[cfg(unix)]
+mod selected;
 #[cfg(test)]
 mod tests;
 
@@ -37,6 +40,10 @@ struct Inventory {
     plan: PathBuf,
     hash: [u8; 32],
     transfers: Vec<Transfer>,
+    lanes: Vec<u32>,
+    lane: u32,
+    #[cfg(unix)]
+    selected: Option<selected::Selected>,
 }
 struct Grant {
     _lease: File,
@@ -67,9 +74,13 @@ fn save(file: &mut File, bytes: &[u8]) -> io::Result<()> {
 }
 impl DeliveryRun {
     pub fn prepare(path: &Path, checking_only: bool) -> io::Result<(Report, Option<Self>)> {
+        Self::open(path, checking_only, true, false)
+    }
+    fn open(path: &Path, checking_only: bool, initialize: bool, resident: bool) -> io::Result<(Report, Option<Self>)> {
         let plan = path.canonicalize()?;
         let bytes = bounded_file(&plan)?;
-        let Plan { scope, transfers, rates, limits } = serde_json::from_slice(&bytes)?;
+        let (Plan { scope, transfers, rates, limits }, hash, lanes) =
+            if resident { booking::load(&plan, &bytes)? } else { (serde_json::from_slice(&bytes)?, digest(&bytes), vec![]) };
         let report = preflight(Plan { scope, transfers: transfers.clone(), rates, limits }).map_err(io::Error::other)?;
         if checking_only || report.insufficient || report.missing_limits {
             return Ok((report, None));
@@ -77,38 +88,50 @@ impl DeliveryRun {
         let mut name = plan.as_os_str().to_os_string();
         name.push(".delivery-usage");
         let directory = PathBuf::from(name);
-        let hash = digest(&bytes);
-        match fs::create_dir(&directory) {
-            Ok(()) => {
-                let mut file = File::options().read(true).write(true).create_new(true).open(directory.join("spent"))?;
-                file.try_lock().map_err(io::Error::from)?;
-                let mut data = vec![0; PREFIX + transfers.len() * SLOT];
-                data[..32].copy_from_slice(&hash);
-                save(&mut file, &data)?;
-                File::open(&directory)?.sync_all()?;
-                File::open(plan.parent().ok_or_else(|| io::Error::other("missing plan directory"))?)?.sync_all()?;
+
+        if !initialize {
+            if !fs::symlink_metadata(&directory)?.is_dir() {
+                return Err(io::Error::other("missing original delivery meter"));
             }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && fs::symlink_metadata(&directory)?.is_dir() => {}
-            Err(e) => return Err(e),
+        } else {
+            match fs::create_dir(&directory) {
+                Ok(()) => {
+                    let mut file = File::options().read(true).write(true).create_new(true).open(directory.join("spent"))?;
+                    file.try_lock().map_err(io::Error::from)?;
+                    let mut data = vec![0; PREFIX + transfers.len() * SLOT];
+                    data[..32].copy_from_slice(&hash);
+                    save(&mut file, &data)?;
+                    File::open(&directory)?.sync_all()?;
+                    File::open(plan.parent().ok_or_else(|| io::Error::other("missing plan directory"))?)?.sync_all()?;
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && fs::symlink_metadata(&directory)?.is_dir() => {}
+                Err(e) => return Err(e),
+            }
         }
-        Ok((report, Some(Self(Arc::new(Inventory { directory, plan, hash, transfers })))))
+        Ok((
+            report,
+            Some(Self(Arc::new(Inventory {
+                directory,
+                plan,
+                hash,
+                transfers,
+                lanes,
+                lane: booking::PRODUCER,
+                #[cfg(unix)]
+                selected: None,
+            }))),
+        ))
     }
     pub fn directory(&self) -> &Path {
         &self.0.directory
     }
-    fn reserve_at(
-        &self,
-        job: &str,
-        binding: [u8; 32],
-        peer: &str,
-        upload: bool,
-        required: u64,
-        clock: impl Fn() -> io::Result<u64>,
-    ) -> io::Result<Grant> {
+    fn read_spent(&self, clock: impl Fn() -> io::Result<u64>) -> io::Result<(File, Vec<u8>, u64)> {
         let inv = &self.0;
         let mut spent = File::options().read(true).write(true).open(inv.directory.join("spent"))?;
         spent.try_lock().map_err(io::Error::from)?;
-        if digest(&bounded_file(&inv.plan)?) != inv.hash {
+        let raw = bounded_file(&inv.plan)?;
+        let hash = if inv.lanes.is_empty() { digest(&raw) } else { booking::hash(&inv.plan, &raw)? };
+        if hash != inv.hash {
             return Err(io::Error::other("delivery scope or plan changed"));
         }
         let mut data = vec![0; PREFIX + inv.transfers.len() * SLOT];
@@ -122,6 +145,23 @@ impl DeliveryRun {
         if at < u64::from_le_bytes(data[32..PREFIX].try_into().unwrap()) {
             return Err(io::Error::other("delivery clock moved backwards"));
         }
+        Ok((spent, data, at))
+    }
+    fn reserve_at(
+        &self,
+        job: &str,
+        binding: [u8; 32],
+        peer: &str,
+        upload: bool,
+        required: u64,
+        clock: impl Fn() -> io::Result<u64>,
+    ) -> io::Result<Grant> {
+        let inv = &self.0;
+        let (mut spent, mut data, at) = self.read_spent(&clock)?;
+        #[cfg(unix)]
+        if let Some(selected) = &inv.selected {
+            selected.validate(self, job, binding)?;
+        }
         let mut chosen = None;
         let mut overruns = Vec::new();
         let mut endpoint = None;
@@ -132,7 +172,9 @@ impl DeliveryRun {
                 return Err(io::Error::other("delivery usage or original job binding mismatch"));
             }
             let end = t.deadline_ms - t.tail_ms;
-            let matches = t.job == job && if upload { t.to == peer } else { t.from == peer };
+            let matches = t.job == job
+                && (inv.lanes.is_empty() || inv.lanes[index] == inv.lane)
+                && if upload { t.to == peer } else { t.from == peer };
             if matches {
                 let local = if upload { &t.from } else { &t.to };
                 if endpoint.replace(local).is_some_and(|v| v != local) {

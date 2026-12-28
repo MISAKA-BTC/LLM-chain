@@ -565,6 +565,75 @@ fn authenticated_public_window(route: &PalwKernelRouteStateV1, claim: Hash64) ->
     Ok(Some(w))
 }
 
+/// Split headers carry DAA locators even when the original contract uses
+/// RateClock. The retained start and first notice must both be authentic;
+/// neither a stale DAA deadline nor an unverified window is a substitute.
+pub(super) fn split_snapshot_clock(
+    route: &PalwKernelRouteStateV1, claim: Hash64, opened_daa: u64, released: bool,
+) -> io::Result<bool> {
+    if !split_uses_rate_clock(route, claim) { return Ok(false); }
+    let window = authenticated_public_window(route, claim)?.ok_or_else(invalid)?;
+    let (block, accepted) = read::<(Hash64, u64)>(route, NOTICE, claim)?.ok_or_else(invalid)?;
+    if block == Hash64::default() || !window.contains(accepted) || opened_daa < window.opened.daa_score
+        || read::<PayloadReleaseReceiptV1>(route, RELEASE, claim)?.is_some() != released
+    {
+        return Err(invalid());
+    }
+    Ok(true)
+}
+
+pub(super) fn split_uses_rate_clock(route: &PalwKernelRouteStateV1, claim: Hash64) -> bool {
+    route.aux.contains_key(&(TABLE, key(CONTRACT, claim)))
+}
+
+/// A split can exist only after public opening. Failure before opening
+/// cannot authorize discarding paid parts.
+pub(super) fn split_release_owner(k: &[u8], raw: Option<&[u8]>, block: Hash64) -> io::Result<Option<Hash64>> {
+    let Some(id) = k.strip_prefix(RELEASE) else { return Ok(None) };
+    let receipt: PayloadReleaseReceiptV1 = borsh::from_slice(raw.ok_or_else(invalid)?)?;
+    if receipt.released_block != block || receipt.claim.as_byte_slice() != id { return Err(invalid()); }
+    Ok(Some(receipt.claim))
+}
+
+/// Reopen the forward accepting time on either side of a reorg. A first
+/// split part needs its own public turn; later parts may use the signed
+/// filing tail only under the original timely notice.
+pub(super) fn split_replay_clock(
+    route: &PalwKernelRouteStateV1, claim: Hash64, delta: &PalwStateDeltaV2, first: bool,
+) -> io::Result<bool> {
+    let Some(c) = checked_contract(route, claim)? else { return Ok(false) };
+    let window = authenticated_public_window(route, claim)?.ok_or_else(invalid)?;
+    let mut clock = None;
+    let mut turn = None;
+    let mut notice = read::<(Hash64, u64)>(route, NOTICE, claim)?;
+    let mut inserted = false;
+    for entry in &delta.entries {
+        let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: k, new: Some(raw), .. } = entry else { continue };
+        if k == CLOCK {
+            clock = Some(borsh::from_slice::<Clock>(raw)?);
+        } else if k == SERVICE_CURSOR {
+            turn = Some(borsh::from_slice::<ServiceCursor>(raw)?);
+        } else if k.strip_prefix(NOTICE).is_some_and(|id| id == claim.as_byte_slice()) {
+            if !first || inserted { return Err(invalid()); }
+            inserted = true;
+            notice = Some(borsh::from_slice(raw)?);
+        }
+    }
+    let clock = clock.ok_or_else(invalid)?;
+    let now = absolute_clock(&c, clock.elapsed_ms)?;
+    let turn = turn.ok_or_else(invalid)?;
+    let (block, at) = notice.ok_or_else(invalid)?;
+    if clock.block != delta.point.block || clock.profile != c.terms.profile || clock.origin_ms != c.terms.origin_ms
+        || turn.claim != claim || turn.block != delta.point.block || turn.profile != c.terms.profile
+        || owns_turn(&c, now)? != (true, turn.bucket) || block == Hash64::default() || !window.contains(at) || at > now
+        || (inserted && (block, at) != (delta.point.block, now))
+        || (first && !window.contains(now)) || now >= c.court.stages(window.opened_ms).map_err(|_| invalid())?.filing_end_ms
+    {
+        return Err(invalid());
+    }
+    Ok(true)
+}
+
 /// The ordinary material fold calls this only after the last required paid
 /// opening and its native service receipt have been persisted in the same delta.
 pub(super) fn open_native_supply_window(b:&mut TransitionBuilder<'_>,point:&PalwBlockContextV2,supply:&super::minimal_review::NativeSupplyStartV1)
@@ -1508,6 +1577,7 @@ mod tests {
         let w = window_fixture(&mut state, &c, 800_000);
         assert!(w.valid());
         assert!(state.fast_public_window(c.claim).is_err());
+        assert!(split_snapshot_clock(state.kernel_route.as_ref().unwrap(), c.claim, w.opened.daa_score, false).is_err());
         assert!(state.fast_payload_pins(c.claim).is_err());
         assert!(validate_snapshot(state.kernel_route.as_ref().unwrap()).is_err());
         assert!(validate_completed_state(&state).is_err());

@@ -240,6 +240,12 @@ pub(in crate::palw_tb1_holder::successor_exchange) fn acquire(
     if snapshot.daa != daa {
         return Err(io::ErrorKind::WouldBlock.into());
     }
+    // The unsigned lane may yield to another funded Job on a local
+    // capacity hold. Do not first write a signing intent or charge a fee.
+    if let Err(e) = misaka_palw_remote::delivery::DeliveryRun::preview_resident_job(root, params, trial) {
+        kaspa_core::debug!("[palw-tb1-holder] Job {} delivery reservation unavailable: {e}", trial.offer.id());
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
     let carrier = payer.map(|p| p.job_cost(worker, ledger.shared())).transpose()?.flatten();
     if root.join(receipt(trial)).try_exists()? {
         return Err(uncertain());
@@ -291,6 +297,9 @@ impl Attempt {
     ) -> io::Result<()> {
         let s = &self.snapshot;
         let offer = &self.bundle.trial.offer;
+        // Freeze only a real priced trial. The final native view check
+        // below still precedes commitment of the signing reservation.
+        misaka_palw_remote::delivery::DeliveryRun::bind_resident_job(root, params, &self.bundle.trial)?;
         if let Some(p) = payer.as_deref() {
             p.stage_job_source(root, native, offer, self.bundle.income)?;
         }
@@ -325,6 +334,7 @@ pub(in crate::palw_tb1_holder::successor_exchange) fn recheck(
     worker: Hash64,
     trial: &Trial,
 ) -> io::Result<()> {
+    misaka_palw_remote::delivery::DeliveryRun::recheck_resident_job(root, params.genesis.hash, trial)?;
     let book = ledger(root, params.genesis.hash)?;
     let (item, pending) = inspect(&book, params.genesis.hash, worker, trial)?;
     let item = item.ok_or_else(uncertain)?;

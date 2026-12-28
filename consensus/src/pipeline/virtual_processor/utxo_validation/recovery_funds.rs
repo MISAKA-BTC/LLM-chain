@@ -5,10 +5,101 @@ pub(super) mod preflight;
 use kaspa_consensus_core::{config::params::Params, pq_accounts::native::recovery_fee::transport_v2::Block as RecoveryBlock};
 use std::collections::HashSet;
 
+/// Private, non-serializable witness of the exact native input check.
+/// A historical balance or a local journal cannot construct this object.
+pub(crate) struct CheckedInputs {
+    genesis: BlockHash,
+    params_id: kaspa_consensus_core::Hash,
+    parent: BlockHash,
+    accepting: BlockHash,
+    daa: u64,
+    signed: BlockHash,
+    index: usize,
+    entries: Vec<UtxoEntry>,
+}
+
+pub(crate) struct RecoveryFunds<'a>(Source<'a>);
+
+enum Source<'a> {
+    Current(Live<'a>),
+    Retained(&'a CheckedInputs),
+}
+
+impl CheckedInputs {
+    pub(crate) fn reopen(&self, index: usize) -> std::io::Result<RecoveryFunds<'_>> {
+        if self.index != index {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        Ok(RecoveryFunds(Source::Retained(self)))
+    }
+}
+
+impl<'a> RecoveryFunds<'a> {
+    pub(in crate::pipeline::virtual_processor::utxo_validation) fn from_prefix(
+        ctx: &'a UtxoProcessingContext<'_>,
+        accepting: BlockHash,
+        daa: u64,
+        parent: &'a impl UtxoView,
+        dns: &'a ActiveBondView,
+        rewards: Option<&'a market_exit::ExitGate>,
+    ) -> Self {
+        Self(Source::Current(Live::from_prefix(ctx, accepting, daa, parent, dns, rewards)))
+    }
+
+    pub(crate) fn check(&self, params: &Params, block: &RecoveryBlock<'_>, tx: &Transaction, entries: &[UtxoEntry]) -> TxResult<()> {
+        match &self.0 {
+            Source::Current(live) => live.check(params, block, tx, entries),
+            Source::Retained(row) => {
+                if row.genesis != params.genesis.hash
+                    || row.params_id != params.consensus_params_id()
+                    || row.parent != block.selected.parent()
+                    || row.accepting != block.block
+                    || row.daa != block.accepting_daa
+                    || row.daa != block.containing_daa
+                    || row.entries.as_slice() != entries
+                    || !tx.id_is_current()
+                    || row.signed != kaspa_consensus_core::hashing::tx::hash(tx)
+                {
+                    return Err(TxRuleError::PqInputUnauthorized(0));
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn inputs(&self, params: &Params, tx: &Transaction, entries: Option<&[UtxoEntry]>) -> TxResult<()> {
+        let Source::Current(live) = &self.0 else { return Err(TxRuleError::PqInputUnauthorized(0)) };
+        live.inputs(params, tx, entries)
+    }
+
+    fn retain(&self, params: &Params, tx: &Transaction, index: usize) -> TxResult<CheckedInputs> {
+        let Source::Current(live) = &self.0 else { return Err(TxRuleError::PqInputUnauthorized(0)) };
+        if index == 0 || tx.inputs.len() > params.max_tx_inputs {
+            return Err(TxRuleError::PqInputUnauthorized(0));
+        }
+        let entries = tx
+            .inputs
+            .iter()
+            .map(|input| live.coins.get(&input.previous_outpoint).ok_or(TxRuleError::MissingTxOutpoints))
+            .collect::<TxResult<Vec<_>>>()?;
+        live.inputs(params, tx, Some(&entries))?;
+        Ok(CheckedInputs {
+            genesis: params.genesis.hash,
+            params_id: params.consensus_params_id(),
+            parent: live.parent,
+            accepting: live.accepting,
+            daa: live.filter.daa_score,
+            signed: kaspa_consensus_core::hashing::tx::hash(tx),
+            index,
+            entries,
+        })
+    }
+}
+
 /// Borrow the same selected state through validation. The host supplies
 /// the complete post-declaration DNS view and reward confirmation window.
 /// Resolve bridge locks from actual coins, never from the virtual tip index.
-pub(crate) struct RecoveryFunds<'a> {
+struct Live<'a> {
     parent: BlockHash,
     accepting: BlockHash,
     coins: Box<dyn UtxoView + 'a>,
@@ -22,7 +113,7 @@ pub(crate) struct RecoveryFunds<'a> {
     coinbase: Option<TransactionId>,
 }
 
-impl<'a> RecoveryFunds<'a> {
+impl<'a> Live<'a> {
     pub(in crate::pipeline::virtual_processor::utxo_validation) fn from_prefix(
         ctx: &'a UtxoProcessingContext<'_>,
         accepting: BlockHash,
@@ -190,6 +281,16 @@ impl FundingFixture {
         let point = tx.tx.inputs[1].previous_outpoint;
         let check = |f: &Self| f.at(coins).check(params, block, tx.tx, &tx.entries);
         assert!(check(self).is_ok());
+        let retained = preflight::check_retained(params, tx.tx, &self.at(coins));
+        assert!(retained.reopen(2).is_err());
+        let reopened = retained.reopen(1).unwrap();
+        reopened.check(params, block, tx.tx, &tx.entries).unwrap();
+        let other = RecoveryBlock { accepting_daa: block.accepting_daa ^ 1, ..*block };
+        assert!(reopened.check(params, &other, tx.tx, &tx.entries).is_err());
+        let mut changed = tx.tx.clone();
+        changed.inputs[1].signature_script.push(0);
+        changed.finalize();
+        assert!(reopened.check(params, block, &changed, &tx.entries).is_err());
         let mut duplicate = tx.tx.clone();
         duplicate.inputs[1].previous_outpoint = duplicate.inputs[0].previous_outpoint;
         duplicate.finalize();

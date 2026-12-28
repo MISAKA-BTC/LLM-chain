@@ -36,9 +36,9 @@ fn retain(file:tempfile::NamedTempFile,root:&Path,name:&str)->io::Result<()>{
     }
     File::open(root)?.sync_all()
 }
-pub(super) fn load(model:&Path,w:&ProducerWorkV1)->io::Result<misaka_palw_tir_exec::node::TirArtifactV1>{
+pub(super) fn load(model:&Path,w:&ProducerWorkV1,delivery:Option<&crate::delivery::DeliveryRun>)->io::Result<misaka_palw_tir_exec::node::TirArtifactV1>{
     let r=ExecRegistration::inspect_context(&w.context).map_err(|_|invalid("invalid producer execution context"))?;
-    let artifact=crate::registered_artifact::open_selected(model,w.offer.offer.network,r.class_id,r.model_root)?;
+    let artifact=crate::registered_artifact::open_selected_with_delivery(model,w.offer.offer.network,r.class_id,r.model_root,delivery)?;
     artifact.check_weights_unmodified().map_err(invalid)?;
     Ok(artifact)
 }

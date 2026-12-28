@@ -29,12 +29,12 @@ impl Branch {
         ledger: &Ledger,
         origin: Origin,
         tx: &Transaction,
-        verify: &mut impl FnMut(&UtxoCollection, Origin, &Transaction) -> io::Result<Spent>,
+        verify: &mut impl FnMut(Hash64, &UtxoCollection, Origin, &Transaction) -> io::Result<Spent>,
     ) -> io::Result<Vec<u8>> {
-        if origin.parent != self.tip || !is_frame(tx) {
+        if origin.accepting == self.tip || !is_frame(tx) {
             return Err(invalid());
         }
-        let spent = verify(&self.coins, origin, tx)?;
+        let spent = verify(self.tip, &self.coins, origin, tx)?;
         if ledger.finalized() != Some(spent.active()) || spent.daa() < self.daa {
             return Err(invalid());
         }
@@ -69,7 +69,7 @@ impl Journal {
         current: &[(Origin, &Transaction)],
         change: Option<SpendSwitch<'_>>,
         mut audit: repair::Audit,
-        mut verify: impl FnMut(&UtxoCollection, Origin, &Transaction) -> io::Result<Spent>,
+        mut verify: impl FnMut(Hash64, &UtxoCollection, Origin, &Transaction) -> io::Result<Spent>,
     ) -> io::Result<(UtxoCollection, Option<WriteBatch>)> {
         let keep = change.as_ref().map_or(current.len(), |plan| plan.keep);
         let (prefix, retired) = current.split_at_checked(keep).ok_or_else(invalid)?;

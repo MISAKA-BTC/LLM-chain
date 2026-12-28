@@ -6,6 +6,7 @@ use super::super::funding::{JobFunding, job_resources as resources};
 mod signing;
 mod template;
 mod models;
+mod measurement;
 mod dispatch;
 mod progress;
 mod ancestry;
@@ -505,7 +506,7 @@ impl JobSource {
     fn next_draft(
         &mut self, params: &Params, native: &dyn ConsensusApi, tip: Hash64, epoch: u64,
         admission: &mut IntakeClock, funding: Option<&JobFunding<'_>>, skip: Option<u64>,
-    ) -> io::Result<Option<Trial>> {
+    ) -> io::Result<Option<(Trial, Option<measurement::Probe>)>> {
         view::current(native, tip, epoch)?;
         let mut proposal = None;
         let mut called = false;
@@ -603,7 +604,10 @@ impl JobSource {
                     let draft = self.draft(lease.id(), tip, sequence, slot, ordinal)?;
                     if !lease.review_window_possible(&draft.offer, daa)? { continue; }
                     if funding.is_some_and(|payer| payer.conflicts(&draft.offer)) { continue; }
-                    proposal = Some(draft);
+                    let probe = fresh_resident.then(|| measurement::Probe::capture(
+                        state, &draft, epoch, clock.0, lease.lease.intake_cut(&profile, sequence).ok(),
+                    )).flatten();
+                    proposal = Some((draft, probe));
                     return Ok(());
                 }
             }
@@ -684,9 +688,11 @@ impl JobSource {
         // One extra unsigned probe, only within the same intake clock. Never
         // retry a different slot after staging bytes or debiting an action.
         let mut skipped = None;
+        let mut observation;
         let (trial, daa, budget, review_budget, message, attempt) = loop {
-            let Some(mut candidate) = self.next_draft(params, native, tip, epoch, &mut admission, funding.as_deref(), skipped)?
+            let Some((mut candidate, probe)) = self.next_draft(params, native, tip, epoch, &mut admission, funding.as_deref(), skipped)?
                 else { return Ok(None) };
+            observation = probe;
             if let Some((daa, message)) = self.price_draft(root, authority, params, native, tip, epoch, admission, &mut candidate)? {
                 let budget = self.projected_budget(&candidate)?;
                 let review_budget = self.review_budget(&candidate)?;
@@ -721,6 +727,11 @@ impl JobSource {
                         Err(e) => return Err(e),
                     }
                 }
+                if let Some(p) = observation {
+                    p.report(&candidate, Some(if quoted { "resourceOrDeliveryWait" } else { "carrierQuoteWait" }));
+                }
+            } else if let Some(p) = observation {
+                p.report(&candidate, Some("pricingOrAdmissionWait"));
             }
             // A priced draft that lost the last shared slot cannot lend
             // its payer or input to the signed lane later in this turn.
@@ -753,6 +764,9 @@ impl JobSource {
             view::current(native, tip, epoch)?;
             admission.recheck(native, Some(daa))
         })?;
+        if let Some(p) = observation {
+            p.report(&trial, None);
+        }
         self.pending.remove(&trial.ordinal);
         self.progress.active().next_sequence = 0;
         Ok(Some(trial.ordinal))
@@ -1084,6 +1098,7 @@ fn selected_offer_ready(
 ) -> io::Result<Option<IntakeClock>> {
     view::current(native, tip, epoch)?;
     let mut admission = IntakeClock::read(native, tip, super::uses_intake_clock(params) && body.version == 2)?;
+    let mut registration = None;
     let mut result = false;
     let mut called = false;
     native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
@@ -1093,7 +1108,9 @@ fn selected_offer_ready(
         called = true;
         let Some((blue, daa)) = offer_scores(&mut admission, native, params, tip, state)? else { return Ok(()) };
         let Some(profile) = params.palw_fast_final600_at(daa) else { return Ok(()) };
-        if profile.id() != body.profile || state.fast_cycle_offer(body.id())?.is_some() {
+        if profile.id() != body.profile { return Ok(()); }
+        if let Some(row) = state.fast_cycle_offer(body.id())? {
+            registration = measurement::Registration::read(state, tip, body, &row);
             return Ok(());
         }
         let Some(lease) = state.fast_cycle_lease(body.lease)? else { return Ok(()) };
@@ -1190,6 +1207,7 @@ fn selected_offer_ready(
     if !called {
         return Err(io::ErrorKind::WouldBlock.into());
     }
+    if let Some(j) = registration { j.report(body, tip, epoch); }
     if !result { return Ok(None); }
     let resident = admission.candidate_daa().is_some_and(|daa| params.resident_service_v3_active_at(daa));
     if resident && !JobFunding::selected_inputs(native, body)? { return Ok(None); }

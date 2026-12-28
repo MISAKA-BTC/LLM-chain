@@ -2,6 +2,7 @@
 //! MISAKA_PAID_ARTIFACT_FETCH_CONFIG (helper = absolute palw-evidence binary, providers = provider
 //! list or list file, cache_dir = absolute path, max_file_bytes, max_memory_bytes, timeout_seconds).
 //! The request and the chain cannot select an executable, provider or cache destination.
+use crate::delivery::DeliveryRun;
 use kaspa_consensus_core::Hash64;
 use misaka_palw_tir_exec::node::TirArtifactV1;
 use serde::Deserialize;
@@ -80,12 +81,25 @@ pub fn open_for_stage(
     root: Hash64,
     stage: FetchStage,
 ) -> Result<(TirArtifactV1, bool)> {
+    open_for_delivery(path, network, class, root, stage, None)
+}
+fn open_for_delivery(
+    path: Option<&Path>,
+    network: Hash64,
+    class: Hash64,
+    root: Hash64,
+    stage: FetchStage,
+    delivery: Option<&DeliveryRun>,
+) -> Result<(TirArtifactV1, bool)> {
+    if let Some(meter) = delivery {
+        meter.check_asset(network, class, root)?;
+    }
     if let Some(path) = path
         && let Some(artifact) = local(path)?
     {
         return Ok((artifact, false));
     }
-    read_policy(false)?.0.fetch(network, class, root, stage)
+    read_policy(false)?.0.fetch_with_delivery(network, class, root, stage, delivery)
 }
 
 fn read_policy(passive: bool) -> Result<(Policy, Hash64)> {
@@ -113,7 +127,16 @@ fn read_policy(passive: bool) -> Result<(Policy, Hash64)> {
 /// A resident worker releases its old chain view after a cold fetch. Its next ordinary poll checks the
 /// current offer or allocation and the original deadline before starting any numerical work.
 pub(crate) fn open_selected(path: &Path, network: Hash64, class: Hash64, root: Hash64) -> io::Result<TirArtifactV1> {
-    let artifact = match open(Some(path), network, class, root) {
+    open_selected_with_delivery(path, network, class, root, None)
+}
+pub(crate) fn open_selected_with_delivery(
+    path: &Path,
+    network: Hash64,
+    class: Hash64,
+    root: Hash64,
+    delivery: Option<&DeliveryRun>,
+) -> io::Result<TirArtifactV1> {
+    let artifact = match open_for_delivery(Some(path), network, class, root, FetchStage::RegisteredExecution, delivery) {
         Ok((artifact, false)) => artifact,
         Ok((_, true)) => return Err(io::Error::new(ErrorKind::WouldBlock, ModelFetchPending::refresh())),
         Err(error) if error.is::<ModelFetchPending>() => return Err(io::Error::new(ErrorKind::WouldBlock, error.to_string())),
@@ -170,7 +193,18 @@ impl Policy {
         Ok((self.cache_dir.join(network.to_string()).join(class.to_string()), format!("{root}.palwtir"), deadline))
     }
 
-    fn fetch(&self, network: Hash64, class: Hash64, root: Hash64, stage_kind: FetchStage) -> Result<(TirArtifactV1, bool)> {
+    #[cfg(test)]
+    fn fetch(&self, network: Hash64, class: Hash64, root: Hash64, stage: FetchStage) -> Result<(TirArtifactV1, bool)> {
+        self.fetch_with_delivery(network, class, root, stage, None)
+    }
+    fn fetch_with_delivery(
+        &self,
+        network: Hash64,
+        class: Hash64,
+        root: Hash64,
+        stage_kind: FetchStage,
+        delivery: Option<&DeliveryRun>,
+    ) -> Result<(TirArtifactV1, bool)> {
         let (dir, name, deadline) = self.destination(network, class, root)?;
         fs::create_dir_all(&dir)?;
         let target = dir.join(&name);
@@ -205,7 +239,7 @@ impl Policy {
             return Err("insufficient cache space for the bounded registered model download".into());
         }
         let stage = tempfile::tempdir_in(&dir)?;
-        self.run_hook(stage.path(), network, class, root, deadline, stage_kind)?;
+        self.run_hook(stage.path(), network, class, root, deadline, stage_kind, delivery)?;
         let staged = stage.path().join(name);
         let meta = fs::symlink_metadata(&staged)?;
         if !meta.is_file() || meta.len() == 0 || meta.len() > self.max_file_bytes {
@@ -223,7 +257,16 @@ impl Policy {
         Ok((TirArtifactV1::open(&target)?, true))
     }
 
-    fn run_hook(&self, dir: &Path, network: Hash64, class: Hash64, root: Hash64, deadline: Instant, stage: FetchStage) -> Result<()> {
+    fn run_hook(
+        &self,
+        dir: &Path,
+        network: Hash64,
+        class: Hash64,
+        root: Hash64,
+        deadline: Instant,
+        stage: FetchStage,
+        delivery: Option<&DeliveryRun>,
+    ) -> Result<()> {
         if Instant::now() >= deadline {
             return Err("registered model acquisition timed out".into());
         }
@@ -232,6 +275,10 @@ impl Policy {
         let mut drop_arg = std::ffi::OsString::from("drop_dir=");
         drop_arg.push(dir);
         cmd.arg("artifact-hook").arg("--network-domain").arg(network.to_string()).arg("--providers").arg(&self.providers);
+        if let Some(meter) = delivery {
+            meter.check_asset(network, class, root)?;
+            meter.hook(&mut cmd)?;
+        }
         if self.whole_container {
             cmd.arg("--max-container-bytes").arg(self.max_file_bytes.to_string());
         }
@@ -333,7 +380,7 @@ printf '%s' "$MISAKA_ARTIFACT_FETCH_STAGE" > "$dest/observed"
         for (stage, expected) in
             [(FetchStage::PaidRegistration, "paid_registration"), (FetchStage::RegisteredExecution, "registered_execution")]
         {
-            policy.run_hook(dir.path(), id, id, id, Instant::now() + Duration::from_secs(10), stage).unwrap();
+            policy.run_hook(dir.path(), id, id, id, Instant::now() + Duration::from_secs(10), stage, None).unwrap();
             assert_eq!(fs::read_to_string(dir.path().join("observed")).unwrap(), expected);
         }
     }

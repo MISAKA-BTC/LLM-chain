@@ -146,6 +146,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn maximum_packed_operand_checks_expanded_size_and_incompressible_tails() {
+        use crate::palw_qf1::hex64_tiles::MAX_TICKET_TILE_BYTES;
+        let head = headers(&[1; 4], &[Hash64::default(); 4]);
+        let prefix = b"PALWTOP1";
+        let max = MAX_TICKET_TILE_BYTES - head.len() - prefix.len();
+        let mut packed = Vec::new();
+        let repeated = vec![23; max];
+        assert!(encode_tail(&mut packed, &mut BTreeMap::new(), &repeated, true).unwrap());
+        assert!(packed.len() < max);
+        let mut bytes = packed.as_slice();
+        let expanded = Words::default().read_tail(&mut bytes, prefix, &head).unwrap();
+        assert_eq!(expanded.len(), MAX_TICKET_TILE_BYTES);
+        assert!(bytes.is_empty());
+        packed[..2].copy_from_slice(&(TILE | (max + 1) as u16).to_le_bytes());
+        assert_eq!(Words::default().read_tail(&mut packed.as_slice(), prefix, &head).unwrap_err(), "oversized packed operand");
+
+        // Each word is distinct. Compression must decline the direct
+        // carrier instead of silently truncating or borrowing extra space.
+        let mut tails = vec![vec![0u8; max]; MAX_FILING_BYTES / max + 1];
+        for (i, tail) in tails.iter_mut().enumerate() {
+            for (j, word) in tail.rchunks_exact_mut(CHUNK).enumerate() {
+                word[..8].copy_from_slice(&((i * max + j) as u64).to_le_bytes());
+            }
+        }
+        let mut words = BTreeMap::new();
+        let mut wire = TAG.to_vec();
+        assert!(tails.iter().any(|tail| !encode_tail(&mut wire, &mut words, tail, true).unwrap()));
+    }
+
+    #[test]
     fn shared_siblings_round_trip_with_a_literal_prefix_and_backward_references() {
         let part = [&[1,2,3][..], &[7; 64], &[8; 64], &[7; 64]].concat();
         let mut wire = Vec::new();

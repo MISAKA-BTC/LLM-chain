@@ -3,6 +3,7 @@
 //! ```text
 //!   palw-evidence delivery-preflight --delivery-plan <json>  local limits only, also accepted on fetch, publish and artifact-fetch
 //!     An explicit execution plan uses absolute Unix ms and shares <json>.delivery-usage across all participants.
+//!     With --delivery-job <accepted offer id> artifact-hook, artifact-fetch and container-publish reopen only the selected Job.
 //!   palw-evidence serve   --root <dir> --listen 0.0.0.0:8088            a reference provider: verifies what it is given, serves the layout over HTTP
 //!   palw-evidence publish --claim <hex> --from <rail --evidence-out dir> --providers <list> [--min-verified N]
 //!   palw-evidence status  --claim <hex> --roots <claim.json> --providers <list> [--now-daa N] [--min-copies K]
@@ -196,6 +197,15 @@ fn hex_arg(what: &str, v: &str) -> Hash64 {
     v.parse::<Hash64>().unwrap_or_else(|_| die(format!("{what} is not a 128-hex hash")))
 }
 
+fn selected_meter(path: &Path, job: &str) -> DeliveryRun {
+    #[cfg(unix)]
+    {
+        DeliveryRun::resume_selected(path, hex_arg("--delivery-job", job)).unwrap_or_else(|e| die(e))
+    }
+    #[cfg(not(unix))]
+    die("resident delivery requires a Unix holder")
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let command = args.next().unwrap_or_else(|| die("usage: palw-evidence <serve|publish|status|fetch|repair|artifact-…> …"));
@@ -208,10 +218,22 @@ fn main() {
     let byte_limit = |v: String| {
         v.parse::<u64>().ok().filter(|n| *n > 0 && *n <= i64::MAX as u64).unwrap_or_else(|| die("invalid --max-container-bytes"))
     };
+    let mut delivery = None;
+    let mut delivery_job = None;
     if command == "artifact-hook" {
+        let mut reader = None;
         let (mut network_domain, mut providers, mut positional, mut drop_dir) = (None, None, Vec::new(), None);
         while let Some(a) = args.next() {
             match a.as_str() {
+                "--delivery-reader" if reader.is_none() => {
+                    reader = Some(args.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or_else(|| die("invalid review turn")))
+                }
+                "--delivery-plan" if delivery.is_none() => {
+                    delivery = Some(PathBuf::from(args.next().unwrap_or_else(|| die("missing delivery plan"))))
+                }
+                "--delivery-job" if delivery_job.is_none() => {
+                    delivery_job = Some(args.next().unwrap_or_else(|| die("missing selected offer")))
+                }
                 "--network-domain" => network_domain = args.next(),
                 "--providers" => providers = args.next(),
                 "--max-container-bytes" => {
@@ -223,18 +245,31 @@ fn main() {
             }
         }
         let [class, root] = positional.as_slice() else { die("artifact-hook needs <class> <root>") };
+        let meter = match (delivery, delivery_job) {
+            (None, None) => None,
+            (Some(path), Some(job)) => Some(selected_meter(&path, &job)),
+            _ => die("artifact-hook requires both --delivery-plan and --delivery-job for resident acquisition"),
+        };
+        #[cfg(unix)]
+        let meter = match reader {
+            None => meter,
+            Some(turn) => {
+                Some(meter.unwrap_or_else(|| die("missing selected delivery")).resume_reader(turn).unwrap_or_else(|e| die(e)))
+            }
+        };
         if let Some(limit) = max_container_bytes {
             #[cfg(unix)]
             {
                 let network = hex_arg("--network-domain", &network_domain.unwrap_or_else(|| die("--network-domain is required")));
                 let specs = providers_of(&providers.unwrap_or_else(|| die("--providers is required")));
-                let path = misaka_palw_remote::registered_container::fetch(
+                let path = misaka_palw_remote::registered_container::fetch_selected(
                     &specs,
                     &drop_dir.unwrap_or_else(|| die("drop_dir= is required")),
                     network,
                     hex_arg("class", class),
                     hex_arg("root", root),
                     limit,
+                    meter.as_ref(),
                 )
                 .unwrap_or_else(|e| die(e));
                 println!("{}", serde_json::json!({"container":path}));
@@ -251,11 +286,10 @@ fn main() {
             None,
             &providers.unwrap_or_else(|| die("--providers is required")),
             Some(drop_dir.unwrap_or_else(|| die("drop_dir= is required"))),
-            None,
+            meter.as_ref(),
         );
         return;
     }
-    let mut delivery = None;
     let (mut claim, mut roots, mut providers, mut out, mut from, mut root, mut listen) = (None, None, None, None, None, None, None);
     let (mut min_verified, mut min_copies, mut now_daa, mut max_store_gb) = (1usize, 2usize, None::<u64>, 64u64);
     let (mut file, mut into, mut network_domain) = (None::<PathBuf>, None::<PathBuf>, None::<String>);
@@ -264,6 +298,7 @@ fn main() {
         let mut value = |name: &str| args.next().unwrap_or_else(|| die(format!("{name} needs a value")));
         match flag.as_str() {
             "--delivery-plan" if delivery.is_none() => delivery = Some(PathBuf::from(value("--delivery-plan"))),
+            "--delivery-job" if delivery_job.is_none() => delivery_job = Some(value("--delivery-job")),
             "--claim" => claim = Some(value("--claim").to_ascii_lowercase()),
             "--roots" => roots = Some(PathBuf::from(value("--roots"))),
             "--providers" => providers = Some(value("--providers")),
@@ -290,7 +325,13 @@ fn main() {
         }
     }
     let mut meter = None;
-    if let Some(path) = delivery {
+    if let Some(job) = delivery_job {
+        if !matches!(command.as_str(), "artifact-fetch" | "container-publish") {
+            die("unexpected --delivery-job")
+        }
+        let path = delivery.unwrap_or_else(|| die("selected Job requires --delivery-plan"));
+        meter = Some(selected_meter(&path, &job));
+    } else if let Some(path) = delivery {
         if !matches!(command.as_str(), "delivery-preflight" | "fetch" | "artifact-fetch" | "publish") {
             die("unexpected delivery plan");
         }
@@ -316,13 +357,14 @@ fn main() {
     let need = |v: &Option<String>, name: &str| v.clone().unwrap_or_else(|| die(format!("{name} is required")));
     #[cfg(unix)]
     if command == "container-publish" {
-        let target = misaka_palw_remote::registered_container::publish(
+        let target = misaka_palw_remote::registered_container::publish_selected(
             &file.unwrap_or_else(|| die("--file is required")),
             &root.unwrap_or_else(|| die("--root is required")),
             hex_arg("--network-domain", &need(&network_domain, "--network-domain")),
             hex_arg("--class", &need(&class, "--class")),
             hex_arg("--artifact-root", &need(&artifact_root, "--artifact-root")),
             max_container_bytes.unwrap_or_else(|| die("--max-container-bytes is required")),
+            meter.as_ref(),
         )
         .unwrap_or_else(|e| die(e));
         println!("{}", serde_json::json!({"provider_directory":target}));
