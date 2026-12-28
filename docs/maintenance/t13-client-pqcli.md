@@ -69,3 +69,7 @@ GPT API は clients51/wallet 担当 review、GPT-6.3 Astra high、合成例1件�
 ### 2026-12-28　Codex③　clients58
 
 管理原本と公開手数料、凍結境界、受理元の署名バイト列、撤回後の同一実行と移行記録を照合。独立復旧と一般旧資産は引き続き本体契約に依存。[変更順、受入手順と残件](t13-client-ordered-writers.md)。実行検証は未実施。
+
+### 2026-12-28　Codex③　clients59
+
+Falconの所持確認が完了し手数料署名が未着手の場合に限り、明示的な --continue-funding を追加。既存の --resume で再署名しない。EVM送信観測を保持。[変更順、受入手順と残件](t13-client-indexed-orders.md)。実行検証は未実施。
