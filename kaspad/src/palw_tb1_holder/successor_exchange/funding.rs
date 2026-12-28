@@ -1438,6 +1438,12 @@ impl Exchange {
         let selected = result?;
         if selected.is_some() {
             handover_votes::current(native, tip, status.epoch)?;
+        } else if self.new_payload_admission && !fees.resident_job_policies.is_empty()
+            && let Some(policy) = &mut fees.policy
+            && let Err(error) = policy.prime_idle_income(&fees.journal, native, tip, status.epoch)
+            && error.kind() != io::ErrorKind::WouldBlock
+        {
+            return Err(error);
         }
         Ok(selected)
     }

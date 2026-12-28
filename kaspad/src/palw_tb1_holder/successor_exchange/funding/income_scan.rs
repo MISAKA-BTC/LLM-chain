@@ -223,6 +223,7 @@ impl Book {
                     self.pending.clear();
                     self.scan.page_tip = None;
                     self.scan.idle_end = None;
+                    self.idle_checked = None;
                     self.scan.walk = None;
                     other?;
                 }
@@ -342,9 +343,10 @@ impl Policy {
         Ok(())
     }
 
-    // Never admit, reserve, spend, or charge a service-income slot while
-    // idle. Stop after one page or once a candidate awaits a priced request.
+    // Prepare at most one page. Only the tail of an unused funding turn
+    // can probe a queued ID, never admit, reserve, spend or charge it.
     pub(super) fn prepare_income(&mut self, native: &dyn ConsensusApi, tip: Hash64) -> io::Result<()> {
+        self.income.idle_candidate = None;
         let Some(authority) = self.terms.service_income else { return Ok(()) };
         if self.income.receipts.len() >= authority.maximum_outputs as usize
             || self.income.total >= authority.maximum_sompi
@@ -353,7 +355,9 @@ impl Policy {
         {
             return Ok(());
         }
-        self.income.prepare_page(native, tip, self.terms.payer, true)
+        self.income.prepare_page(native, tip, self.terms.payer, true)?;
+        self.income.idle_candidate = self.income.pending.front().copied();
+        Ok(())
     }
 }
 
@@ -703,6 +707,99 @@ mod tests {
         assert_eq!(clean.pending.pop_front(), Some(h(4)));
         assert!(clean.receipt_cursor.is_none() && clean.observations.is_empty());
         assert!(clean.receipts.is_empty() && clean.actions.is_empty() && clean.total == 0);
+    }
+
+    struct IncomeReader {
+        receipt: NativeServiceIncomeV1,
+        reads: std::sync::atomic::AtomicUsize,
+        generation: std::sync::atomic::AtomicU64,
+        move_during_read: bool,
+        error: Option<io::ErrorKind>,
+    }
+
+    impl ConsensusApi for IncomeReader {
+        fn get_sink(&self) -> Hash64 { h(99) }
+        fn get_virtual_daa_score(&self) -> u64 { 15 }
+        fn is_consensus_in_transitional_ibd_state(&self) -> bool { false }
+        fn pruning_import_status(&self) -> Result<
+            (kaspa_consensus_core::pruning::PruningImportSessionStateV1, bool),
+            kaspa_consensus_core::errors::pruning::PruningImportError,
+        > {
+            Ok((Default::default(), true))
+        }
+        fn palw_producer_read_generation_v1(&self) -> Option<u64> {
+            Some(self.generation.load(std::sync::atomic::Ordering::SeqCst))
+        }
+        fn palw_gc2_checked_ancestor_v1(&self, anchor: Hash64, _: Hash64) -> io::Result<bool> {
+            assert_eq!(anchor, h(10));
+            Ok(true)
+        }
+        fn palw_autonomous_service_income_v1(
+            &self, tip: Hash64, id: Hash64, recipient: Hash64,
+        ) -> io::Result<Option<NativeServiceIncomeV1>> {
+            use std::sync::atomic::Ordering::SeqCst;
+            assert_eq!((tip, recipient), (h(99), self.receipt.recipient));
+            self.reads.fetch_add(1, SeqCst);
+            if self.move_during_read { self.generation.fetch_add(1, SeqCst); }
+            if let Some(kind) = self.error { return Err(kind.into()); }
+            Ok((id == self.receipt.allocation_block).then(|| self.receipt.clone()))
+        }
+    }
+
+    fn idle_pair(root: &Path) -> (Policy, IncomeReader) {
+        let mut policy = super::super::tests::open(root, 1, 2000).unwrap();
+        let mut ids = [h(21), h(31)];
+        ids.sort();
+        policy.income.prepare_page_with(h(99), true, |_, _| panic!(), |_| Ok((ids.to_vec(), Some(h(41))))).unwrap();
+        let number = if ids[1] == h(31) { 30 } else { 20 };
+        let receipt = super::super::tests::proof(&policy, number, 1000);
+        (policy, IncomeReader {
+            receipt, reads: Default::default(), generation: Default::default(), move_during_read: false, error: None,
+        })
+    }
+
+    #[test]
+    fn idle_origin_skips_one_miss_and_keeps_a_revalidated_id_across_restart() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (mut policy, native) = idle_pair(root);
+        let idle = |policy: &mut Policy| {
+            policy.prepare_income(&native, h(99)).unwrap();
+            policy.prime_idle_income(root, &native, h(99), 0).unwrap();
+        };
+        idle(&mut policy);
+        assert_eq!(native.reads.load(SeqCst), 1);
+        assert_eq!(policy.income.pending, VecDeque::from([native.receipt.allocation_block]));
+        let mut restored = super::super::tests::open(root, 1, 2000).unwrap();
+        assert_eq!(restored.income.pending, policy.income.pending);
+        assert_eq!(restored.income.cursor, Some(h(41)));
+        idle(&mut restored);
+        idle(&mut restored);
+        assert_eq!(native.reads.load(SeqCst), 2);
+        native.generation.fetch_add(1, SeqCst);
+        idle(&mut restored);
+        assert_eq!(native.reads.load(SeqCst), 3);
+        assert!(restored.income.previews.is_empty() && restored.income.receipts.is_empty());
+        assert!(restored.reservations.is_empty() && restored.income.total == 0);
+        assert_eq!(restored.income.pending, VecDeque::from([native.receipt.allocation_block]));
+    }
+
+    #[test]
+    fn an_idle_read_cannot_advance_on_error_or_a_changed_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (mut policy, mut native) = idle_pair(root);
+        let initial = policy.income.pending.clone();
+        for error in [Some(io::ErrorKind::WouldBlock), Some(io::ErrorKind::InvalidData), None] {
+            native.error = error;
+            native.move_during_read = error.is_none();
+            policy.prepare_income(&native, h(99)).unwrap();
+            let result = policy.prime_idle_income(root, &native, h(99), 0);
+            assert_eq!(result.unwrap_err().kind(), error.unwrap_or(io::ErrorKind::WouldBlock));
+            assert_eq!(policy.income.pending, initial);
+            assert!(policy.income.idle_candidate.is_none() && policy.income.idle_checked.is_none());
+        }
     }
 
     #[test]

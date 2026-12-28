@@ -28,6 +28,10 @@ type ObservationV1 = (u16, Hash64, Hash64, Hash64, TransactionOutpoint, Hash64, 
 #[derive(Default)]
 pub(super) struct Book {
     scan: scan::Scan,
+    // One speculative read after an otherwise idle funding pass. Neither
+    // hint is recovered as authority or as a quoted receipt on restart.
+    idle_candidate: Option<Hash64>,
+    idle_checked: Option<(Hash64, u64, u64, Hash64)>,
     previews: VecDeque<Preview>,
     receipts: BTreeMap<(Hash64, u32), NativeServiceIncomeV1>,
     total: u64,
@@ -249,6 +253,9 @@ impl Policy {
         cost: PacketCost<'_>,
         spent: &impl Fn(TransactionOutpoint) -> bool,
     ) -> io::Result<Option<TransactionOutpoint>> {
+        // Even an unsuccessful quote has used this turn's discovery opportunity.
+        self.income.idle_candidate = None;
+        self.income.idle_checked = None;
         let genesis = self.terms.genesis;
         let result = self.select_income_once(native, config, tip, action, cost, &|point| {
             spent(point) || crate::palw_tb1_holder::fee_scope::key_in_use(genesis, point)
@@ -593,8 +600,12 @@ impl Policy {
         self.terms.check_params(&config.params)?;
         // The end of one payment and the next discovery are independent.
         // Preserve any hard journal error, even if the other read needs retry.
+        let observing = !self.income.observations.is_empty();
         let observed = self.observe_spends(root, native, config, tip);
         let prepared = self.prepare_income(native, tip);
+        if observing || prepared.is_err() {
+            self.income.idle_candidate = None;
+        }
         let saved = self.income.save(root, self.id);
         let mut pending = false;
         for result in [observed, prepared, saved] {
@@ -605,6 +616,43 @@ impl Policy {
         }
         if pending { return Err(io::ErrorKind::WouldBlock.into()); }
         Ok(())
+    }
+
+    // At most one allocation after every normal lane has yielded. Leave
+    // the first usable ID in place: even on this exact publication the
+    // actual quote must re-open its origin, maturity, locks and both coins.
+    pub(in crate::palw_tb1_holder::successor_exchange::funding) fn prime_idle_income(
+        &mut self, root: &Path, native: &dyn ConsensusApi, tip: Hash64, epoch: u64,
+    ) -> io::Result<()> {
+        let Some(id) = self.income.idle_candidate.take() else { return Ok(()) };
+        if self.income.pending.front() != Some(&id) { return Ok(()); }
+        let view = super::source_view::SourceView::open(native, tip, epoch, true, true)?;
+        let generation = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
+        let probe = (tip, epoch, generation, id);
+        if self.income.idle_checked == Some(probe) { return Ok(()); }
+        let selected = self.income_anchor_selected(native, id)?;
+        view.check()?;
+        let proof = if selected {
+            native.palw_autonomous_service_income_v1(tip, id, self.terms.payer)?
+        } else { None };
+        view.check()?;
+        if let Some(proof) = proof {
+            if proof.allocation_block != id {
+                return Err(invalid("idle service receipt belongs to another allocation"));
+            }
+            // Mempool conflicts, transaction price and temporary bookings
+            // belong to the later action. Never charge a preview here.
+            if self.eligible_income(&proof, &|_| false, |_| Ok(true))? {
+                self.income.idle_checked = Some(probe);
+                return Ok(());
+            }
+        }
+        // A true miss advances only the current page, never a retained
+        // receipt or a continuation. Discovery retries on the next sweep.
+        view.check()?;
+        self.income.pending.pop_front();
+        self.income.idle_checked = None;
+        self.income.save(root, self.id)
     }
 
     fn reinvestment_name(&self, action: Hash64) -> io::Result<String> {
@@ -779,7 +827,7 @@ mod tests {
     use super::*;
     use kaspa_consensus_core::palw_autonomous_income::ServiceIncomeEventV1;
 
-    fn open(root: &Path, count: u32, limit: u64) -> io::Result<Policy> {
+    pub(super) fn open(root: &Path, count: u32, limit: u64) -> io::Result<Policy> {
         let (_, key, mut terms) = fixture();
         terms.gc2_profile = Some(Hash64::from_u64_word(11));
         terms.service_income =
@@ -788,7 +836,7 @@ mod tests {
         Policy::open(root, terms.genesis, terms.fee_plan, &key.verification_key)?.ok_or_else(|| invalid("missing test policy"))
     }
 
-    fn proof(policy: &Policy, n: u64, sompi: u64) -> NativeServiceIncomeV1 {
+    pub(super) fn proof(policy: &Policy, n: u64, sompi: u64) -> NativeServiceIncomeV1 {
         let h = Hash64::from_u64_word;
         let recipient = policy.terms.payer;
         let allocation_block = h(n + 1);
