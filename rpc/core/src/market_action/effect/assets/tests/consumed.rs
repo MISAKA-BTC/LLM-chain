@@ -754,7 +754,7 @@ fn replacement_steps_distinguish_the_prior_refund_and_the_next_close() {
 
 #[test]
 fn provisional_fills_require_later_maker_credit_and_exact_fee_and_improvement() {
-    let inspect = |index, burn, improvement| {
+    let inspect = |index, burn, improvement, maker: Option<(usize, u64, u32)>| {
         let mut row = partial(h(7));
         row["tradeLinks"] = json!([
             {"maker":h(29),"taker":h(7),"tradeSequence":4,"tradeIndex":0,"tick":97,"lots":1,
@@ -769,6 +769,10 @@ fn provisional_fills_require_later_maker_credit_and_exact_fee_and_improvement() 
         let mut a = rows(false, &candidates, 5, Book::default(), 0, 0, 0);
         let mut b = rows(true, &candidates, 6, Book(BTreeMap::from([(h(7),row)])), 0, 0, 0);
         let mut f = ForeignWriters::default();
+        if let Some((slot, owner, tick)) = maker {
+            let ask = order(Side::Limit { buy: false, period: CONTINUOUS, nonce: 1, lots: 1, tick, max_fee: 9000, expires_ms: 600 });
+            f.record_position(h(29), ask, Some(h(owner)), h(9), slot);
+        }
         f.record_position(h(7), o, Some(h(3)), h(9), 4);
         f.record_position(h(30), limit(false, CONTINUOUS, 1), Some(h(66)), h(9), index);
         f.positions.verified = Some(verified(&[6,9]));
@@ -776,11 +780,15 @@ fn provisional_fills_require_later_maker_credit_and_exact_fee_and_improvement() 
         b.foreign = f;
         a.order_steps(&b, point(), &Amounts { filled: Some(6), improvement: Some(300), ..Default::default() })
     };
-    let events = &inspect(5, 700, 300).unwrap()["events"];
+    let events = &inspect(5, 700, 300, None).unwrap()["events"];
     assert_eq!(events[1]["priceImprovementSompi"], "300");
     assert_eq!(events[2]["taker"]["sourceIndex"], 5);
     assert_eq!(events[2]["sellerOrder"], json!(h(30)));
-    assert!(inspect(3, 700, 300).is_none());
-    assert!(inspect(5, 701, 300).is_none());
-    assert!(inspect(5, 700, 301).is_none());
+    assert!(inspect(5, 700, 300, Some((3, 65, 97))).is_some());
+    for maker in [(6, 65, 97), (3, 3, 97), (3, 65, 96)] {
+        assert!(inspect(5, 700, 300, Some(maker)).is_none());
+    }
+    assert!(inspect(3, 700, 300, None).is_none());
+    assert!(inspect(5, 701, 300, None).is_none());
+    assert!(inspect(5, 700, 301, None).is_none());
 }

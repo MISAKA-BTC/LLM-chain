@@ -64,20 +64,16 @@ impl AssetRows {
                 for (fill, raw) in links.iter().zip(details) {
                     let current = slot(fill.taker)?;
                     let incoming = fill.taker == id;
-                    if incoming {
-                        if current != at || last != at {
-                            return None;
-                        }
-                        taken = taken.checked_add(fill.lots)?;
-                    } else {
-                        // The resting order's later credit belongs at its
-                        // taker's actual slot, even within this same block.
-                        let peer = positions.packets.get(&fill.taker)?;
-                        let Side::Limit { period: peer_period, buy: peer_buy, tick, lots: capacity, .. } = peer.order.side else {
+                    // The incoming order can match an earlier block's resting
+                    // order. When both were placed here, we have both signed
+                    // packets and must also check their relative execution.
+                    let peer_id = if incoming { fill.maker } else { fill.taker };
+                    if let Some(peer) = positions.packets.get(&peer_id) {
+                        let Side::Limit { period: peer_period, buy: peer_buy, tick: price, lots: capacity, .. } = peer.order.side
+                        else {
                             return None;
                         };
-                        if current <= last
-                            || peer.payer == *payer
+                        if peer.payer == *payer
                             || peer.order.model != order.model
                             || peer.order.genesis != order.genesis
                             || peer_period != period
@@ -85,9 +81,22 @@ impl AssetRows {
                             || peer.order.bond.is_some()
                             || point.daa > peer.order.deadline
                             || capacity < fill.lots
-                            || (peer_buy && tick < fill.tick)
-                            || (!peer_buy && tick > fill.tick)
+                            || (incoming && (slot(peer_id)? >= at || price != fill.tick))
+                            || (peer_buy && price < fill.tick)
+                            || (!peer_buy && price > fill.tick)
                         {
+                            return None;
+                        }
+                    } else if !incoming {
+                        return None;
+                    }
+                    if incoming {
+                        if current != at || last != at || (buy && tick < fill.tick) || (!buy && tick > fill.tick) {
+                            return None;
+                        }
+                        taken = taken.checked_add(fill.lots)?;
+                    } else {
+                        if current <= last {
                             return None;
                         }
                         last = current;
