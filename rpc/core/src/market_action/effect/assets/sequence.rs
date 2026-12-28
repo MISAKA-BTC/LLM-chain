@@ -168,6 +168,52 @@ impl Positions {
         Balances::read_for(state, target.model, signer, self.packets.values().map(|p| (p.payer, p.order)))
     }
 
+    // Accepted transactions need not have advanced POSITION state. Only
+    // successful operations consume the payer's exact next nonce. Keep
+    // every original for source/slot checks, then discard only packets
+    // outside the interval authenticated by the two neighboring states.
+    // A competing packet *inside* the interval is still ambiguous.
+    fn applied(
+        &self, before: &AssetRows, point: AssetPoint, start: &Balances, end: &Balances, local_only: bool,
+    ) -> Option<Vec<(Hash64, Packet)>> {
+        let (signer, _, local) = &before.scope;
+        let original = self.packets.get(&point.transaction)?;
+        if self.unavailable || self.verified.as_ref()?.accepting != point.accepting
+            || (original.source, original.index) != (point.source, point.source_index)
+            || !before.foreign.matches_positions(*signer)
+            || !local.iter().all(|(id, o)| self.packets.get(id).is_some_and(|p| p.payer == *signer && p.order == *o))
+        {
+            return None;
+        }
+        // The reopened plan fixes the entire order without using fill
+        // priorities. Those are checked again while applying actual trades.
+        let listing = before.profile.is_some_and(|profile| profile.listing.is_some());
+        let mut progress = BTreeMap::new();
+        let mut applied = Vec::new();
+        for (id, packet) in self.schedule(before.block, listing, &cross::Execution::default())? {
+            if packet.payer != *signer && local_only {
+                continue;
+            }
+            if (packet.payer == *signer) != local.contains_key(&id) {
+                return None;
+            }
+            let first = start.nonce(*signer, packet.payer)?;
+            let last = end.nonce(*signer, packet.payer)?;
+            let (next, _) = progress.entry(packet.payer).or_insert((first, last));
+            let nonce = action(packet.order.side)?.1;
+            if !(first..last).contains(&nonce) {
+                continue;
+            }
+            if *next != nonce {
+                return None;
+            }
+            *next = nonce.checked_add(1)?;
+            applied.push((id, packet));
+        }
+        (progress.values().all(|(n, end)| n == end)
+            && applied.iter().any(|(id, _)| *id == point.transaction)).then_some(applied)
+    }
+
     // Every packet must have consumed its own unique nonce below. Therefore
     // one payer's nonces also constrain the order of entire, contiguous bodies.
     // A GC2 acceptance has an additional, independently reopened order.
@@ -240,6 +286,31 @@ impl Positions {
 }
 
 impl AssetRows {
+    // Preserve the legacy all-candidates rule without an authenticated
+    // order. With GC2 verify source order even for a single payer.
+    pub(super) fn local_steps(
+        &self, point: AssetPoint, start: &Balances, end: &Balances,
+    ) -> Option<BTreeMap<u64, (Hash64, Order)>> {
+        let positions = &self.foreign.positions;
+        let mut steps = BTreeMap::new();
+        if positions.verified.is_some() {
+            for (id, packet) in positions.applied(self, point, start, end, true)? {
+                steps.insert(action(packet.order.side)?.1, (id, packet.order));
+            }
+        } else {
+            let candidates = &self.scope.2;
+            if start.next.checked_add(candidates.len() as u64)? != end.next {
+                return None;
+            }
+            for (&id, &order) in candidates {
+                if steps.insert(action(order.side)?.1, (id, order)).is_some() {
+                    return None;
+                }
+            }
+        }
+        Some(steps)
+    }
+
     pub(super) fn replay_shared(&self, after: &Self, point: AssetPoint, pairs: &book::Pairs) -> Option<Amounts> {
         let (signer, target, local) = &self.scope;
         let positions = &self.foreign.positions;
@@ -271,8 +342,16 @@ impl AssetRows {
             let interval = balances.nonce(*signer, payer)?..end.nonce(*signer, payer)?;
             pairs_by_payer.insert(payer, book::pairs_for(self, after, point, payer, orders, interval));
         }
-        let mut trades = cross::Execution::read(&positions.orders(), &self.book, &after.book, self.profile, point.accepting)?;
-        for (id, p) in positions.schedule(self.block, listing, &trades)? {
+        let (mut trades, schedule) = if positions.verified.is_some() {
+            let schedule = positions.applied(self, point, &balances, end, false)?;
+            let orders = schedule.iter().map(|(id, p)| (*id, p.order)).collect();
+            (cross::Execution::read(&orders, &self.book, &after.book, self.profile, point.accepting)?, schedule)
+        } else {
+            let trades = cross::Execution::read(&positions.orders(), &self.book, &after.book, self.profile, point.accepting)?;
+            let schedule = positions.schedule(self.block, listing, &trades)?;
+            (trades, schedule)
+        };
+        for (id, p) in schedule {
             balances.advance(*signer, p.payer, action(p.order.side)?.1)?;
             match p.order.side {
                 Side::Transfer { .. } | Side::TransferFrom { .. } | Side::Approve { .. } => {

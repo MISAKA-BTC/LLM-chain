@@ -142,7 +142,14 @@ pub(super) fn maker_keys(
         if !matches!(order.side, Side::Limit { period: CONTINUOUS, buy: false, .. }) {
             continue;
         }
-        for f in fills(post.0.get(&id)?, id, Some(block))? {
+        let row = post.0.get(&id)?;
+        // Projection also sees rejected asks. They cannot have named
+        // makers. Execution::read still requires complete links on every
+        // applied ask, including an ask which had no fills.
+        if row["status"] == "not-found" {
+            continue;
+        }
+        for f in fills(row, id, Some(block))? {
             if f.taker == id && !orders.contains_key(&f.maker) {
                 keys.insert(f.maker);
             }

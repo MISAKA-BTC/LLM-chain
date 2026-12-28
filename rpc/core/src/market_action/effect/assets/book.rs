@@ -129,9 +129,10 @@ impl Book {
                     if cancellations.contains(&key) && row.get("priority").is_some() && !bind_cancel_history(&mut row) {
                         continue;
                     }
-                    // Keep complete, bounded links only for new orders.
-                    // Missing details inhibit attribution, never truncate a sum.
-                    if keep_links && new == Some(key) {
+                    // A rejected cancellation may name a new order before
+                    // its own entry in the ID map. Determine placement from
+                    // the entire candidate set, independent of lookup order.
+                    if keep_links && candidates.get(&key).is_some_and(|o| matches!(o.side, Side::Limit { .. } | Side::Replace { .. })) {
                         retain_links(&mut row, &mut link_budget);
                     }
                     compact_fills(&mut row, key);
@@ -150,7 +151,9 @@ impl Book {
                 if link_budget == 0 {
                     break;
                 }
-                if rows.0.contains_key(&key) {
+                // A rejected cancellation may also have populated a
+                // compact row here. The maker still needs its exact fills.
+                if rows.0.get(&key).is_some_and(|r| r.get("tradeLinks").is_some()) {
                     continue;
                 }
                 if let Ok(mut row) = state.checked_auction_order(profile, key) {

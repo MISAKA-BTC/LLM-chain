@@ -179,7 +179,9 @@ impl AssetRows {
                 // ownership at both roots before allowing a single credit.
                 let Some(post) = self.book.0.get(&id) else { continue };
                 let Ok(owner) = serde_json::from_value::<Hash64>(post["owner"].clone()) else { continue };
-                if prior.book.0.contains_key(&id) || owner == Hash64::default() {
+                // An unsuccessful cancellation can name this same maker.
+                // Its compact history does not supply the parent's last rank.
+                if owner == Hash64::default() {
                     continue;
                 }
                 let Ok(Some(bid)) = state.checked_resting_bid(profile, order.model, owner, id) else { continue };
@@ -330,23 +332,14 @@ impl AssetRows {
         Some(())
     }
 
-    // In a mixed group all candidates must exhaust this signer's unique
-    // nonce interval. Reconstruct debits, credits and allowances separately.
+    // The applied candidates must exhaust this signer's unique nonce
+    // interval. Reconstruct debits, credits and allowances separately.
     // A conflicting candidate or an unexplained write leaves the effect unknown.
     fn replay(&self, after: &Self, p: AssetPoint, pairs: &book::Pairs, mut credits: cross::Credits) -> Option<Amounts> {
-        let (signer, _, candidates) = &self.scope;
+        let signer = &self.scope.0;
         let mut balances = self.balances.clone()?;
         let end = after.balances.as_ref()?;
-        let mut steps = BTreeMap::new();
-        if balances.next.checked_add(candidates.len() as u64)? != end.next {
-            return None;
-        }
-        for (&id, &order) in candidates {
-            let (_, nonce, _) = action(order.side)?;
-            if steps.insert(nonce, (id, order)).is_some() {
-                return None;
-            }
-        }
+        let steps = self.local_steps(p, &balances, end)?;
         let mut target = None;
         for (nonce, (id, order)) in steps {
             if balances.next != nonce {

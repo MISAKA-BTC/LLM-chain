@@ -184,3 +184,89 @@ fn reopened_credit_must_precede_debit_in_the_same_selected_acceptance() {
     assert!(scheduled(h(10), &[6, 9]).is_null());
     assert!(scheduled(h(44), &[6, 50, 9]).is_null());
 }
+
+fn reopen(rows: &mut AssetRows, blocks: &[u64]) {
+    rows.foreign.positions.verified = Some(crate::market_action::sources::CheckedOrder {
+        parent: h(6),
+        accepting: point().accepting,
+        ranks: blocks.iter().enumerate().map(|(i, id)| (h(*id), i)).collect(),
+    });
+}
+
+#[test]
+fn reopened_local_application_keeps_rejected_orders_in_the_observation() {
+    let run = |extra_nonce, blocks: &[u64], received| {
+        let target = order(Side::TransferFrom { owner: h(3), recipient: h(4), atoms: 9, nonce: 6 });
+        let approval = order(Side::Approve { spender: h(3), atoms: 20, nonce: 5 });
+        let extra = order(Side::Cancel { target: h(82), period: CONTINUOUS, nonce: extra_nonce });
+        let local = BTreeMap::from([(h(7), target), (h(51), approval), (h(52), extra)]);
+        let mut a = rows(false, &local, 5, Book::default(), 9, 0, 0);
+        let mut b = rows(true, &local, 7, Book::default(), 0, received, 11);
+        a.foreign.record_position(h(7), target, Some(h(3)), h(9), 4);
+        a.foreign.record_position(h(51), approval, Some(h(3)), h(50), 2);
+        a.foreign.record_position(h(52), extra, Some(h(3)), h(9), 5);
+        if !blocks.is_empty() {
+            reopen(&mut a, blocks);
+        }
+        b.foreign = a.foreign.clone();
+        a.compare(b, point()).unwrap()
+    };
+    for nonce in [4, 7, u64::MAX] {
+        let doc = run(nonce, &[6, 50, 9], 9);
+        assert_eq!(doc["assetEffect"]["effectiveAtoms"], "9");
+        assert_eq!(doc["assetEffect"]["allowanceBeforeAtoms"], "20");
+        assert_eq!(doc["assetEffect"]["allowanceAfterAtoms"], "11");
+        assert_eq!(doc["nonceUse"]["writers"].as_array().unwrap().len(), 3);
+    }
+    assert!(run(4, &[6, 9, 50], 9)["assetEffect"].is_null());
+    assert!(run(4, &[6, 50, 9], 10)["assetEffect"].is_null());
+    assert!(run(5, &[6, 50, 9], 9)["assetEffect"].is_null());
+    assert!(run(6, &[6, 50, 9], 9)["assetEffect"].is_null());
+    assert!(run(4, &[], 9)["assetEffect"].is_null());
+}
+
+#[test]
+fn reopened_maker_credit_survives_only_a_provably_unused_foreign_nonce() {
+    let run = |nonce, slot, end, blocks: &[u64]| {
+        let (mut a, mut b) = scheduled_cross(h(50), 3, true);
+        let ask = limit(false, CONTINUOUS, nonce);
+        a.foreign.record_position(h(42), ask, Some(h(30)), h(50), slot);
+        a.foreign.observe(a.scope.1, h(3), h(42), ask, h(30));
+        a.book.0.insert(h(42), json!({"status":"not-found"}));
+        b.book.0.insert(h(42), json!({"status":"not-found"}));
+        b.shared = Some(b.balances.clone().unwrap().with_account(h(30), end, 0, h(30), 0));
+        if !blocks.is_empty() {
+            reopen(&mut a, blocks);
+        }
+        b.foreign = a.foreign.clone();
+        // Projection needs the previous bid even with another rejected ask.
+        let keys = cross::maker_keys(&b.foreign.positions.orders(), &b.book, point().accepting).unwrap();
+        assert_eq!(keys, std::collections::BTreeSet::from([h(5)]));
+        effect((a, b))
+    };
+    for n in [5, 7] {
+        assert_eq!(run(n, 1, 7, &[6, 50, 9])["effectiveAtoms"], "9");
+    }
+    assert!(run(6, 1, 7, &[6, 50, 9]).is_null());
+    assert!(run(5, 3, 7, &[6, 50, 9]).is_null());
+    assert!(run(5, 1, 8, &[6, 50, 9]).is_null());
+    assert!(run(5, 1, 5, &[6, 50, 9]).is_null());
+    assert!(run(5, 1, 7, &[6, 9, 50]).is_null());
+    assert!(run(5, 1, 7, &[]).is_null());
+}
+
+#[test]
+fn rejected_cancel_cannot_hide_a_resting_or_new_bid_credit() {
+    for resting in [false, true] {
+        let (mut a, mut b) = scheduled_cross(h(9), 3, resting);
+        let cancel = order(Side::Cancel { target: h(5), period: CONTINUOUS, nonce: 4 });
+        for row in [&mut a, &mut b] {
+            row.scope.2.insert(h(1), cancel);
+            row.foreign.record_position(h(1), cancel, Some(h(3)), h(9), 5);
+            reopen(row, &[6, 9]);
+        }
+        let doc = a.compare(b, point()).unwrap();
+        assert_eq!(doc["assetEffect"]["effectiveAtoms"], "9");
+        assert!(doc["assetEffect"]["refundSompi"].is_null());
+    }
+}
