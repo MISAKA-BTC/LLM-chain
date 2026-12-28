@@ -242,8 +242,8 @@ pub(super) async fn effect(
 
 /// Called only after next_order_checkpoint has validated the documents,
 /// their common publication and the selected tip. The old auction format
-/// retains a cancellation ID but no amount. Only the adjacent archived
-/// OPEN row can establish that refund. Never infer it from this latest row.
+/// retains a cancellation ID but no amount. Require the prior OPEN row or a signed
+/// opening and matching close in this very group. Never infer it from this latest row.
 pub(super) fn link_order(
     effect: &mut Value, order: Order, payer: Hash64, txid: Hash64,
     current: &Value, replaced: Option<&Value>,
@@ -277,6 +277,15 @@ pub(super) fn link_order(
         Side::Limit { .. } | Side::Replace { .. } => matches_row(current, txid, false)?,
         _ => return Err(error("unexpected POSITION action for order comparison")),
     };
+    if primary == Some(true) && effect["assetEffect"]["version"] == 3 {
+        let row = &current["latest"]["row"];
+        let closing = &effect["assetEffect"]["auctionClose"]["transaction"];
+        if row["status"] != "cancelled" || &row["cancelBlock"] != accepting
+            || closing.is_null() || &row["cancelTransaction"] != closing
+        {
+            return Err(error("POSITION listing order closed by a different transaction or block"));
+        }
+    }
     let secondary = if let Side::Replace { target, .. } = order.side {
         let old = replaced.ok_or_else(|| error("missing replaced POSITION order"))?;
         let cancelled = matches_row(old, target, true)?;
@@ -388,6 +397,23 @@ mod tests {
 
     fn cancellation(id: Hash64, tx: Hash64, block: Hash64) -> Value {
         json!({"latest":{"row":{"status":"cancelled","orderId":id,"cancelTransaction":tx,"cancelBlock":block}}})
+    }
+
+    #[test]
+    fn listing_close_link_must_survive_the_latest_order_read() {
+        let order = Order { genesis:h(1), model:h(5), bond:None, deadline:30,
+            side:Side::Limit { buy:true, period:0x4c4d060100000000, nonce:3, tick:100, lots:5, max_fee:9000, expires_ms:600 } };
+        let mut effect = json!({"accepted":{"block":h(3)},"nonceUse":{"consumed":true},
+            "assetEffect":{"version":3,"auctionClose":{"transaction":h(6)}}});
+        let check = |e: &mut Value, tx, block| {
+            let mut doc=cancellation(h(2),tx,block);
+            doc["generation"]=json!("1");
+            link_order(e, order, h(4), h(2), &doc, None)
+        };
+        check(&mut effect,h(6),h(3)).unwrap();
+        assert_eq!(effect["assetEffect"]["version"],3);
+        assert!(check(&mut effect,h(7),h(3)).is_err());
+        assert!(check(&mut effect,h(6),h(4)).is_err());
     }
 
     #[test]

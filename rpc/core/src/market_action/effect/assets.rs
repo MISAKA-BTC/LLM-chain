@@ -52,6 +52,16 @@ struct Amounts {
     released: Option<u128>,
     refund: Option<u64>,
     prevention: Option<Prevention>,
+    auction_close: Option<AuctionClose>,
+}
+
+struct AuctionClose {
+    transaction: Hash64,
+    nonce: u64,
+    period: u64,
+    lot_atoms: u128,
+    lots: u64,
+    tick: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -166,10 +176,11 @@ impl AssetRows {
         }
         let (kind, nonce, cancelled) = action(order.side)?;
         let placement = matches!(order.side, Side::Limit { .. } | Side::Replace { .. });
+        let pairs = book::auction_pairs(&self, &after, p);
         let amounts = if placement || cancelled.is_some() {
-            self.book.change(&after.book, self.profile, *signer, *order, p.transaction, p)
+            self.book.change(&after.book, self.profile, *signer, *order, p.transaction, p, &pairs)
         } else {
-            self.replay(&after, p)
+            self.replay(&after, p, &pairs)
         };
         if let Some(a) = amounts {
             report["assetEffect"] = json!({
@@ -193,6 +204,12 @@ impl AssetRows {
                 report["assetEffect"]["version"] = json!(2);
                 report["assetEffect"]["placementRelease"] = release.document();
             }
+            if let Some(close) = a.auction_close {
+                report["assetEffect"]["version"] = json!(3);
+                report["assetEffect"]["auctionClose"] = json!({"transaction":close.transaction,"nonce":close.nonce.to_string(),
+                    "period":close.period.to_string(),"lotAtoms":close.lot_atoms.to_string(),
+                    "tick":close.tick.to_string(),"lots":close.lots.to_string()});
+            }
         }
         Some(report)
     }
@@ -200,7 +217,7 @@ impl AssetRows {
     // In a mixed group all candidates must exhaust this signer's unique
     // nonce interval. Reconstruct debits, credits and allowances separately.
     // A conflicting candidate or an unexplained write leaves the effect unknown.
-    fn replay(&self, after: &Self, p: AssetPoint) -> Option<Amounts> {
+    fn replay(&self, after: &Self, p: AssetPoint, pairs: &book::Pairs) -> Option<Amounts> {
         let (signer, _, candidates) = &self.scope;
         let mut balances = self.balances.clone()?;
         let end = after.balances.as_ref()?;
@@ -231,7 +248,7 @@ impl AssetRows {
                     }
                 }
                 _ => {
-                    let a = self.book.change(&after.book, self.profile, *signer, order, id, p)?;
+                    let a = self.book.change(&after.book, self.profile, *signer, order, id, p, pairs)?;
                     // A maker may fill later in this very group. Never invent
                     // an intra-group credit at placement time.
                     let wallet = balances.wallet(*signer)?;
