@@ -250,6 +250,32 @@ mod tests {
     use kaspa_hashes::{blake2b_512_address_payload, blake2b_512_keyed};
     use libcrux_ml_dsa::ml_dsa_87 as mldsa;
 
+    #[test]
+    fn failed_f003_call_pays_before_checking_the_witness() {
+        use kaspa_consensus_core::evm::F003_VERIFY_GAS;
+        let env = EthCallEnv { chain_id: EVM_CHAIN_ID, gas_limit: 30_000_000, f003_active: true, ..Default::default() };
+        let snapshot = EvmStateSnapshot::default();
+        // No valid key or signature. The cost is in addition to the same
+        // calldata intrinsic gas, even when verification fails on length.
+        let mut call = EthCall {
+            to: Some(MISAKA_MLDSA_VERIFY_PRECOMPILE),
+            data: vec![F003_VERSION_PREA_ROOT],
+            ..Default::default()
+        };
+        let inert = simulate_call(&snapshot, &EthCallEnv { f003_active: false, ..env.clone() }, &call).unwrap();
+        let invalid = simulate_call(&snapshot, &env, &call).unwrap();
+        assert!(inert.success && invalid.success);
+        assert_eq!(invalid.output, vec![0; 32]);
+        assert_eq!(invalid.gas_used, inert.gas_used + F003_VERIFY_GAS);
+        call.gas_limit = invalid.gas_used - 1;
+        assert!(!simulate_call(&snapshot, &env, &call).unwrap().success);
+        call.gas_limit += 1;
+        let exact = simulate_call(&snapshot, &env, &call).unwrap();
+        assert!(exact.success);
+        assert_eq!(exact.output, invalid.output);
+        assert_eq!(exact.gas_used, invalid.gas_used);
+    }
+
     /// PREA P0-1: a CALL to F003 with a valid version-0x02 input through the REAL
     /// simulation seam returns the 32-byte ABI `true` WHEN the fence is active, and
     /// behaves as a call to an empty account (success, empty output) when inert.
