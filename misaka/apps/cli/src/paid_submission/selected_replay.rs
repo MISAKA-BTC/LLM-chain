@@ -17,7 +17,7 @@ use std::{path::Path, time::Duration};
 
 mod dispatch;
 mod watch;
-pub(super) use dispatch::Dispatch;
+pub(super) use dispatch::{Dispatch, OriginalAttempt};
 pub(super) use watch::Review;
 
 /// Short-freeze profiles retain a direct round-to-close index. Other common
@@ -291,7 +291,7 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
             }
         };
         if !node.client.same_read_session(&review.session) { last_tip = None; continue; }
-        if review.publication.selected_daa().is_some_and(|daa| daa != head.daa_score) {
+        if !review.matches_header(&head) {
             return Err(error("claim review publication differs from its selected header"));
         }
         last_tip = Some(tip);

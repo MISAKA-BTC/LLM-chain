@@ -1,7 +1,7 @@
 //! One dispatch means one selected-group reconciliation and at most one
 //! RPC submission per carrier. A lost process consumes its reservation.
 use super::{CliError, CliResult, Hash64, Path, Review, SignedRetry, SignedStage, error, wallet, watch};
-use super::super::{signing_journal::{self, digest, read}, submit_selected_claim, write_new_json};
+use super::super::{Submission, signing_journal::{self, digest, read}, submit_selected_claim, write_new_json};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::File, io, os::fd::AsRawFd, path::PathBuf,
@@ -74,7 +74,7 @@ pub(in crate::paid_submission) struct Dispatch {
 }
 
 impl Dispatch {
-    pub(super) fn open(output: &Path, until: u64) -> Result<Self, CliError> {
+    pub(in crate::paid_submission) fn open(output: &Path, until: u64) -> Result<Self, CliError> {
         let base = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let name = output.file_name().ok_or_else(|| error("missing claim packet name"))?;
         let directory = base.join(format!(".claim-dispatch-{}", digest(&name.as_encoded_bytes())?));
@@ -107,7 +107,7 @@ impl Dispatch {
         Ok(log)
     }
 
-    pub(super) fn load(&self, previous: Option<&SignedStage>) -> Result<Option<SignedStage>, CliError> {
+    pub(in crate::paid_submission) fn load(&self, previous: Option<&SignedStage>) -> Result<Option<SignedStage>, CliError> {
         let stage = watch::read(&self.output, previous)?;
         if let Some(bound) = self.binding {
             let original = stage.as_ref().ok_or_else(|| error("claim dispatch journal lost its signed packet"))?;
@@ -134,7 +134,7 @@ impl Dispatch {
         Ok(())
     }
 
-    pub(super) fn resume(&mut self, node: &wallet::NodeView, stage: &SignedStage, tip: Hash64) -> Result<u64, CliError> {
+    pub(in crate::paid_submission) fn resume(&mut self, node: &wallet::NodeView, stage: &SignedStage, tip: Hash64) -> Result<u64, CliError> {
         self.bind(stage, endpoint(node)?, Some(tip))?;
         Ok(self.until)
     }
@@ -199,9 +199,9 @@ impl Dispatch {
         Ok(Permit::Send(next))
     }
 
-    fn complete(&self, record: Record, result: &CliResult, now: u64) -> CliResult {
+    fn complete<T>(&self, record: Record, result: &Result<T, CliError>, now: u64) -> CliResult {
         let outcome = match result {
-            Ok(()) => Outcome::Acknowledged,
+            Ok(_) => Outcome::Acknowledged,
             Err(e) if e.code == crate::exit::NOT_READY => Outcome::AwaitSelection,
             Err(e) if matches!(e.code, crate::exit::CONNECTION | crate::exit::PAID_SUBMISSION_UNCONFIRMED) => Outcome::Unconfirmed,
             Err(_) => Outcome::Rejected,
@@ -245,6 +245,85 @@ impl Dispatch {
     }
 }
 
+// Original delivery can stop on a candidate clock before the first
+// carrier, or after one or more group members. Debit only at the RPC edge.
+#[derive(Default)]
+struct OriginalDebit(Option<Record>);
+
+impl OriginalDebit {
+    fn begin(&mut self, journal: &Dispatch, tip: Hash64, parent: Hash64, now: u64)
+        -> Result<Option<Submission>, CliError> {
+        if let Some(record) = self.0 {
+            if (record.tip, record.parent) != (tip, parent) {
+                return Err(error("Original group changed its selected parent mid-dispatch"));
+            }
+            return Ok(None);
+        }
+        match journal.reserve(tip, parent, now)? {
+            Permit::Watch => Ok(Some(Submission::DispatchWait(None))),
+            Permit::Wait(delay) => Ok(Some(Submission::DispatchWait(Some(delay)))),
+            Permit::Send(record) => { self.0 = Some(record); Ok(None) }
+        }
+    }
+
+    fn finish(self, journal: &Dispatch, result: Result<Submission, CliError>, now: u64) -> Result<Submission, CliError> {
+        let Some(record) = self.0 else { return result };
+        let partial = matches!(&result, Ok(Submission::ReviewPanelClock(_) | Submission::WaitFinalClock));
+        if partial {
+            // A later carrier lost its admissible candidate. Keep the
+            // original clock response for the caller's contract review.
+            journal.store(Record { outcome: Outcome::Unconfirmed, at_ms: record.at_ms.max(now), ..record })?;
+        } else {
+            journal.complete(record, &result, now)?;
+        }
+        match result {
+            Err(e) if matches!(e.code, crate::exit::CONNECTION | crate::exit::PAID_SUBMISSION_UNCONFIRMED) => {
+                eprintln!("Original awaiting selected reconciliation: {}", e.msg);
+                let delay = DELAYS.get(usize::from(record.attempt) - 1).map(|&s| Duration::from_secs(s));
+                Ok(Submission::DispatchWait(delay))
+            }
+            Err(e) if e.code == crate::exit::NOT_READY => Ok(Submission::DispatchWait(None)),
+            other => other,
+        }
+    }
+}
+
+pub(in crate::paid_submission) struct OriginalAttempt<'a> {
+    journal: &'a Dispatch,
+    review: &'a Review,
+    debit: OriginalDebit,
+}
+
+impl<'a> OriginalAttempt<'a> {
+    pub(in crate::paid_submission) fn new(journal: &'a Dispatch, review: &'a Review) -> Self {
+        Self { journal, review, debit: OriginalDebit::default() }
+    }
+
+    pub(in crate::paid_submission) fn started(&self) -> bool {
+        self.debit.0.is_some()
+    }
+
+    pub(in crate::paid_submission) async fn current(&self, node: &wallet::NodeView) -> Result<bool, CliError> {
+        self.review.current(node).await
+    }
+
+    pub(in crate::paid_submission) fn before_carrier(&mut self, node: &wallet::NodeView, tip: Hash64, parent: Hash64)
+        -> Result<Option<Submission>, CliError> {
+        if tip != self.review.tip || !node.client.same_read_session(&self.review.session) {
+            return Err(CliError::new(crate::exit::CONNECTION, "Original review session changed before carrier"));
+        }
+        let destination = endpoint(node)?;
+        if !self.journal.binding.is_some_and(|bound| bound.endpoint == destination) {
+            return Err(error("Original dispatch destination changed"));
+        }
+        self.debit.begin(self.journal, tip, parent, now_ms()?)
+    }
+
+    pub(in crate::paid_submission) fn finish(self, result: Result<Submission, CliError>) -> Result<Submission, CliError> {
+        self.debit.finish(self.journal, result, now_ms()?)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,6 +346,74 @@ mod tests {
     }
 
     #[test]
+    fn original_preflight_wait_keeps_all_dispatch_slots_across_turns() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("original.json");
+        let mut log = Dispatch::open(&path, 90).unwrap();
+        log.bind(&packet(&path), h(8), None).unwrap();
+        for wait in [Submission::WaitFinalClock, Submission::ReviewPanelClock((17, 23))] {
+            let debit = OriginalDebit::default();
+            assert!(debit.finish(&log, Ok(wait), 50).is_ok());
+            assert!(!log.path(h(5)).exists());
+        }
+        drop(log);
+        let log = Dispatch::open(&path, 90).unwrap();
+        assert_eq!(send(&log, h(5), 500).attempt, 1);
+    }
+
+    #[test]
+    fn original_partial_group_keeps_one_debit_after_clock_change_and_restart() {
+        for wait in [Submission::WaitFinalClock, Submission::ReviewPanelClock((17, 23))] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("original.json");
+            let mut log = Dispatch::open(&path, 90).unwrap();
+            log.bind(&packet(&path), h(8), None).unwrap();
+            let mut debit = OriginalDebit::default();
+            for now in [50, 51] {
+                assert_eq!(debit.begin(&log, h(5), h(7), now).unwrap(), None);
+                let saved: Sealed = read(&log.path(h(5)), 4096).unwrap().unwrap();
+                assert_eq!((saved.value.attempt, saved.value.outcome), (1, Outcome::Reserved));
+            }
+            assert!(debit.begin(&log, h(6), h(7), 52).is_err());
+            debit.finish(&log, Ok(wait), 53).unwrap();
+            drop(log);
+            let log = Dispatch::open(&path, 90).unwrap();
+            let mut next = OriginalDebit::default();
+            assert_eq!(next.begin(&log, h(5), h(7), 2052).unwrap(),
+                Some(Submission::DispatchWait(Some(Duration::from_millis(1)))));
+            assert_eq!(next.begin(&log, h(5), h(7), 2053).unwrap(), None);
+            assert_eq!(next.0.unwrap().attempt, 2);
+            next.finish(&log, Ok(Submission::Complete), 2054).unwrap();
+            assert!(matches!(log.reserve(h(5), h(7), 90_000).unwrap(), Permit::Watch));
+        }
+    }
+
+    #[test]
+    fn original_response_loss_and_duplicate_never_authorize_a_fifth_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("original.json");
+        let mut log = Dispatch::open(&path, 90).unwrap();
+        log.bind(&packet(&path), h(8), None).unwrap();
+        for tip in [h(5), h(6)] {
+            for (i, delay) in [Some(2), Some(5), Some(15), None].into_iter().enumerate() {
+                let now = i as u64 * 20_000;
+                let mut debit = OriginalDebit::default();
+                let gate = debit.begin(&log, tip, h(7), now).unwrap();
+                if tip == h(6) && i != 0 {
+                    assert_eq!(gate, Some(Submission::DispatchWait(None)));
+                    continue;
+                }
+                assert_eq!(gate, None);
+                let code = if tip == h(6) { crate::exit::NOT_READY } else { crate::exit::PAID_SUBMISSION_UNCONFIRMED };
+                let result = debit.finish(&log, Err(CliError::new(code, "no selected receipt")), now).unwrap();
+                let expected = if tip == h(6) { None } else { delay.map(Duration::from_secs) };
+                assert_eq!(result, Submission::DispatchWait(expected));
+            }
+            assert!(matches!(log.reserve(tip, h(7), 99_999).unwrap(), Permit::Watch));
+        }
+    }
+
+    #[test]
     fn reserved_attempt_survives_crash_and_reselection_without_resetting_backoff() {
         let dir = tempfile::tempdir().unwrap();
         let output = dir.path().join("signed.json");
@@ -286,7 +433,7 @@ mod tests {
         assert_eq!(send(&log, b, 12_000).attempt, 1);
         let second = send(&log, a, 12_000);
         assert_eq!(second.attempt, 2);
-        let lost = Err(CliError::new(crate::exit::PAID_SUBMISSION_UNCONFIRMED, "missing response"));
+        let lost: CliResult = Err(CliError::new(crate::exit::PAID_SUBMISSION_UNCONFIRMED, "missing response"));
         log.complete(second, &lost, 15_000).unwrap();
         drop(log);
         let log = Dispatch::open(&output, 70).unwrap();

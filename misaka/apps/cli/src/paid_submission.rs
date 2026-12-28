@@ -2927,7 +2927,7 @@ async fn follow_registration_stage(ctx: &Ctx, stage: SignedStage, registration: 
                     turn.hold(registration, &binding, slot_id)?;
                     turn.original(&original)?;
                 }
-                return follow_original_stage(ctx, original, Some(cert.certificate()), checkpoint, None, turn).await;
+                return follow_original_stage(ctx, output, None, original, Some(cert.certificate()), checkpoint, None, turn).await;
             }
             if registered.ticket_qualified_panel {
                 let end = IntakeEnd::for_contract(selected, header.blue_score, header.daa_score, rounds.panel().close_blue_score,
@@ -2990,6 +2990,7 @@ async fn follow_registration_stage(ctx: &Ctx, stage: SignedStage, registration: 
                 binding.reserve(registration)?;
             }
             if let Some(turn) = turn.as_deref_mut() { turn.hold(registration, &binding, slot_id)?; }
+            let original_deadline = registered.deadline_exclusive_daa;
             let packet = match mine_selected_registration_timed(&node.client, &node.params, &view.state, authorization.clone(), &header, body, timing.as_mut()).await {
                 Ok(packet) => packet,
                 Err(e) if e.is::<misaka_cli::paid_hex64::CandidateTipChanged>() => {
@@ -3042,7 +3043,12 @@ async fn follow_registration_stage(ctx: &Ctx, stage: SignedStage, registration: 
             binding.restore_outcome(registration,slot_id,output)?;
             let original = signing_journal::read(output,64 << 20)?.ok_or_else(||error("missing retained Original"))?;
             if let Some(turn) = turn.as_deref_mut() { turn.original(&original)?; }
-            return follow_original_stage(ctx, original, Some(cert.certificate()), checkpoint, timing, turn).await;
+            // Capture the destination while this worker still owns the
+            // newly installed outcome, before reconnecting or yielding.
+            let mut dispatch = selected_replay::Dispatch::open(output, original_deadline)?;
+            let _ = dispatch.load(Some(&original))?;
+            let _ = dispatch.saved(&node)?;
+            return follow_original_stage(ctx, output, Some(dispatch), original, Some(cert.certificate()), checkpoint, timing, turn).await;
         }
         // A funded registration cannot produce a Ticket after the original
         // EXEC publication window closes without a certified registration.
@@ -3080,8 +3086,8 @@ fn contains_signed_group(block: &[Transaction], expected: &[Transaction]) -> boo
 /// Drive a saved Original until the selected parent's receipt authenticates the
 /// exact signed group. A tip body can already carry it one header before that.
 pub async fn follow_original(ctx: &Ctx, path: &Path) -> CliResult {
-    let stage = serde_json::from_reader(File::open(path).map_err(error)?).map_err(error)?;
-    follow_original_stage(ctx, stage, None, None, None, None).await
+    let stage = signing_journal::read(path, 64 << 20)?.ok_or_else(|| error("missing signed Original"))?;
+    follow_original_stage(ctx, path, None, stage, None, None, None, None).await
 }
 
 /// Only the post-tip native state can price a conditional claim. A carriage opened by
@@ -3195,14 +3201,28 @@ fn require_empty_intake(
     Ok(())
 }
 
-async fn follow_original_stage(ctx: &Ctx, stage: SignedStage, registered_certificate: Option<Hash64>, checkpoint: Option<PaidCheckpoint>,
+fn detached_original_exec(
+    cause: &kaspa_consensus_core::palw_state_v2::CertifiedExecReadError, close: Hash64, parent: Hash64,
+    committed_daa: u64, deadline_exclusive: u64,
+) -> Option<&'static str> {
+    use kaspa_consensus_core::palw_state_v2::CertifiedExecReadError::*;
+    if committed_daa >= deadline_exclusive { return None; }
+    match cause {
+        MissingClose { close: id, tip } if (*id, *tip) == (close, parent) => Some("exec-close-not-visible"),
+        MissingCertificate { close: id, tip } if (*id, *tip) == (close, parent) => Some("exec-certificate-not-visible"),
+        _ => None,
+    }
+}
+
+async fn follow_original_stage(ctx: &Ctx, output: &Path, installed: Option<selected_replay::Dispatch>,
+    stage: SignedStage, registered_certificate: Option<Hash64>, checkpoint: Option<PaidCheckpoint>,
     mut timing: Option<misaka_cli::paid_hex64::worker_timing::WorkerTiming>,
     mut turn: Option<&mut registration_resume::SignedTurn>,
 ) -> CliResult {
     use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
     use kaspa_consensus_core::palw_tb1::qf1_original_carrier::{Qf1OriginalAdmission, TAG};
 
-    let node = wallet::connect(ctx).await?;
+    let mut node = wallet::connect(ctx).await?;
     check_paid_profile(&node).await?;
     if stage.genesis != node.params.genesis.hash { return Err(error("Original belongs to another genesis")); }
     let native = stage.transactions.iter().cloned().map(Transaction::try_from).collect::<Result<Vec<_>, _>>().map_err(error)?;
@@ -3236,28 +3256,95 @@ async fn follow_original_stage(ctx: &Ctx, stage: SignedStage, registered_certifi
         return Err(error("signed Original differs from the certified EXEC attempt"));
     }
     let needs_panel_intake = registration.ticket_qualified_panel;
+    let mut dispatch = match installed {
+        Some(dispatch) => dispatch,
+        None => selected_replay::Dispatch::open(output, registration.deadline_exclusive_daa)?,
+    };
+    let _ = dispatch.load(Some(&stage))?;
     drop(review);
     let chain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
         node.params.net.to_string().as_bytes(), Some(stage.genesis),
     );
     let mut last_tip = turn.as_deref_mut().and_then(|turn| turn.original_tip.take());
+    let mut previous: Option<selected_replay::Review> = None;
+    let mut last_sample = std::time::Instant::now();
     loop {
         if turn.as_deref_mut().is_some_and(|t| t.yield_before_original(last_tip)) {
             let _ = node.client.disconnect().await;
             return Ok(());
         }
-        let tip = worker_sink(&node).await?;
-        if last_tip == Some(tip) {
+        let tip = match worker_sink(&node).await {
+            Ok(tip) => tip,
+            Err(e) if e.code == exit::CONNECTION => {
+                if turn.as_ref().is_some_and(|turn| turn.has_peer)
+                    && registration_resume::idle(&node, turn.as_deref_mut(), 500).await { return Ok(()); }
+                node = selected_replay::reconnect_follower(ctx, &node).await?;
+                last_tip = None;
+                timing = None;
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        if last_tip == Some(tip) && previous.is_some() && last_sample.elapsed() < std::time::Duration::from_secs(2) {
             if registration_resume::idle(&node, turn.as_deref_mut(), 500).await { return Ok(()); }
             continue;
         }
+        let next = match selected_replay::Review::open(&node, tip).await {
+            Ok(Some(next)) => next,
+            Ok(None) => {
+                if registration_resume::idle(&node, turn.as_deref_mut(), 500).await { return Ok(()); }
+                last_tip = None;
+                continue;
+            }
+            Err(e) if e.code == exit::CONNECTION => {
+                if turn.as_ref().is_some_and(|turn| turn.has_peer)
+                    && registration_resume::idle(&node, turn.as_deref_mut(), 500).await { return Ok(()); }
+                node = selected_replay::reconnect_follower(ctx, &node).await?;
+                last_tip = None;
+                timing = None;
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        last_sample = std::time::Instant::now();
+        if let Some(prior) = &previous {
+            let changed = prior.changed(&node, &next);
+            if !changed && last_tip == Some(tip) { continue; }
+            if changed { timing = None; }
+        }
+        let selected_review = previous.insert(next);
+        dispatch.resume(&node, &stage, tip)?;
         if let Some(anchor) = checkpoint {
             anchor.check(&node).await?;
             if worker_sink(&node).await? != tip { continue; }
         }
-        let (live, header) = selected_carriage(&node, tip).await?;
-        let (live_receipt, selected) = live.state.read_certified_exec(live.parent, job.close)
-            .map_err(|e| error(format!("Original lost its certified EXEC: {e:?}")))?;
+        let (live, header) = match selected_carriage(&node, tip).await {
+            Ok(live) => live,
+            Err(e) => {
+                if !selected_review.current(&node).await? { last_tip = None; continue; }
+                return Err(e);
+            }
+        };
+        if !selected_review.matches_header(&header) { return Err(error("Original publication differs from the selected header")); }
+        let _ = dispatch.load(Some(&stage))?;
+        let (live_receipt, selected) = match live.state.read_certified_exec(live.parent, job.close) {
+            Ok(pair) => pair,
+            Err(cause) => {
+                if !selected_review.current(&node).await? { last_tip = None; continue; }
+                let Some(reason) = detached_original_exec(&cause, job.close, live.parent, live.parent_daa,
+                    registration.deadline_exclusive_daa) else {
+                    return Err(error(format!("Original lost its certified EXEC: {cause}; retain signed packet and attempt guards")));
+                };
+                eprintln!("{}", serde_json::json!({"outcome":"original_reconciliation_pending","reason":reason,
+                    "claim":job.claim,"slot":job.slot,"execClose":job.close,"certificate":certificate.certificate(),
+                    "sink":tip,"stateParent":live.parent,"stateRoot":live.committed_root,"stateDaa":live.parent_daa.to_string(),
+                    "deadlineExclusiveDaa":registration.deadline_exclusive_daa.to_string(),"newSignatures":0,
+                    "resumeCondition":"reselect-original-exec-certificate"}));
+                timing = None;
+                last_tip = Some(tip);
+                continue;
+            }
+        };
         if selected.certificate() != certificate.certificate() { return Err(error("Original EXEC certificate changed")); }
         if let Some((block, deadline)) = live.state.qf1_original_receipt(job.claim) {
             let original = qf1_source_body(&node, &live.state, block).await?;
@@ -3266,7 +3353,7 @@ async fn follow_original_stage(ctx: &Ctx, stage: SignedStage, registered_certifi
                 || Moe2AwardReference::from_transactions(original.transactions.iter()).ok() != Some(job) {
                 return Err(error("selected claim receipt differs from signed Original group"));
             }
-            if worker_sink(&node).await? != tip { continue; }
+            if !selected_review.current(&node).await? { last_tip = None; continue; }
             if let Some(clock) = timing.take() {
                 clock.selected("original", stage.genesis, job.claim, block, Some(block), tip);
             }
@@ -3284,7 +3371,7 @@ async fn follow_original_stage(ctx: &Ctx, stage: SignedStage, registered_certifi
                 if let Some(end) = IntakeEnd::for_contract(selected, header.blue_score, header.daa_score, rounds.panel().close_blue_score,
                     registration.post_final.map(|terms| terms.last_final_daa)) {
                     require_empty_intake(&live, job.close, job.slot)?;
-                    if worker_sink(&node).await? != tip { continue; }
+                    if !selected_review.current(&node).await? { last_tip = None; continue; }
                     let (blue, daa) = end.limits();
                     return Err(expired_mining_window("signed_original", serde_json::json!({"claim":job.claim,"close":job.close,"slot":job.slot}),
                         &header, live.parent, blue, daa));
@@ -3327,7 +3414,21 @@ async fn follow_original_stage(ctx: &Ctx, stage: SignedStage, registered_certifi
                 continue;
             }
             // The regular submission path checks current UTXOs and accepts exact mempool duplicates.
-            match submit_selected_packet(ctx, &stage, tip, live.parent, panel_close).await {
+            if !selected_review.current(&node).await? { last_tip = None; continue; }
+            let mut attempt = selected_replay::OriginalAttempt::new(&dispatch, selected_review);
+            let result = submit_selected_packet(&node, &stage, tip, live.parent, panel_close, &mut attempt).await;
+            match attempt.finish(result) {
+                Ok(Submission::DispatchWait(wait)) => {
+                    timing = None;
+                    if let Some(delay) = wait {
+                        // A sibling job keeps its own scan allowance and can
+                        // advance before this Original is eligible again.
+                        let delay_ms = delay.as_millis().clamp(1, 500) as u64;
+                        if registration_resume::idle(&node, turn.as_deref_mut(), delay_ms).await { return Ok(()); }
+                        last_tip = None;
+                        continue;
+                    }
+                }
                 Ok(Submission::Complete) => {
                     if let Some(clock) = timing.as_mut() { clock.submitted(); }
                 }
@@ -3366,12 +3467,14 @@ enum Submission {
     Complete,
     ReviewPanelClock((u64, u64)),
     WaitFinalClock,
+    DispatchWait(Option<std::time::Duration>),
 }
 
 impl Submission {
     fn require_complete(self) -> CliResult {
         match self {
             Self::Complete => Ok(()),
+            Self::DispatchWait(_) => Err(CliError::new(exit::NOT_READY, "waiting for the signed Original receipt")),
             Self::WaitFinalClock => Err(CliError::new(exit::NOT_READY, FinalClockWait.to_string())),
             Self::ReviewPanelClock(_) => Err(CliError::new(exit::NOT_READY, "candidate reached PANEL close")),
         }
@@ -3384,20 +3487,36 @@ async fn submit_selected_claim(node: &wallet::NodeView, stage: &SignedStage, tip
     let mut current = stage.clone();
     current.pinned_block = tip;
     current.source_parent = parent;
-    submit_connected(node, current, true, Some(stage), None).await?.require_complete()
+    submit_connected(node, current, true, Some(stage), None, None).await?.require_complete()
 }
 
 // Only an Original follower provides the PANEL close from this selected
 // parent. Other stages retain the ordinary bounded submission policy.
 async fn submit_selected_packet(
-    ctx: &Ctx, stage: &SignedStage, tip: Hash64, parent: Hash64, panel_close: Option<u64>,
+    node: &wallet::NodeView, stage: &SignedStage, tip: Hash64, parent: Hash64, panel_close: Option<u64>,
+    attempt: &mut selected_replay::OriginalAttempt<'_>,
 ) -> Result<Submission, CliError> {
     let mut current = stage.clone();
     current.pinned_block = tip;
     current.source_parent = parent;
     // Revalidate against the live tip, but search acceptance from the original
     // signature review. Replacing both pins loses already accepted carriers.
-    submit_saved_from(ctx, &current, None, Some(stage), panel_close).await
+    let mut delays = [250, 500, 1000].into_iter();
+    loop {
+        let result = submit_connected(node, current.clone(), true, Some(stage), panel_close, Some(&mut *attempt)).await;
+        // A clock or read failure before the first wire handoff retains the
+        // ordinary bounded review loop. Never nest retries after a debit.
+        if !attempt.started() && matches!(&result, Err(e) if e.code == exit::PAID_SUBMISSION_UNCONFIRMED)
+            && let Some(ms) = delays.next()
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+            if !attempt.current(node).await? {
+                return Ok(Submission::DispatchWait(Some(std::time::Duration::from_millis(500))));
+            }
+            continue;
+        }
+        return result;
+    }
 }
 
 async fn submit_saved_stage(ctx: &Ctx, stage: &SignedStage) -> CliResult {
@@ -3417,10 +3536,10 @@ async fn submit_saved_from(
         // First send may share the authenticated connection. Transport retries
         // still reconnect, revalidate the profile and submit exactly the saved bytes.
         let result = match first.take() {
-            Some(node) => submit_connected(node, stage.clone(), true, review, panel_close).await,
+            Some(node) => submit_connected(node, stage.clone(), true, review, panel_close, None).await,
             None => {
                 let node = wallet::connect(ctx).await?;
-                submit_connected(&node, stage.clone(), true, review, panel_close).await
+                submit_connected(&node, stage.clone(), true, review, panel_close, None).await
             }
         };
         match result {
@@ -3435,7 +3554,7 @@ async fn submit_saved_from(
 
 async fn submit_stage(ctx: &Ctx, stage: SignedStage, require_pinned_tip: bool) -> CliResult {
     let node = wallet::connect(ctx).await?;
-    submit_connected(&node, stage, require_pinned_tip, None, None).await?.require_complete()
+    submit_connected(&node, stage, require_pinned_tip, None, None, None).await?.require_complete()
 }
 
 // A node can evict a carrier from its mempool before the accepting child
@@ -3755,7 +3874,7 @@ async fn review_public_phases(
 
 async fn submit_connected(
     node: &wallet::NodeView, stage: SignedStage, require_pinned_tip: bool, review: Option<&SignedStage>,
-    panel_close: Option<u64>,
+    panel_close: Option<u64>, mut original_attempt: Option<&mut selected_replay::OriginalAttempt<'_>>,
 ) -> Result<Submission, CliError> {
     check_saved_producer(node, stage.expected_producer_peer.as_deref(), stage.pinned_block).await?;
     check_paid_profile(node).await?;
@@ -4388,6 +4507,11 @@ async fn submit_connected(
                 return Err(error(format!("EXEC parent {} moved to {sink} before carrier {id}; preserve the signed group", stage.pinned_block)));
             }
         }
+        if let Some(attempt) = original_attempt.as_deref()
+            && !attempt.current(node).await? {
+            if attempt.started() { return Err(carrier_unconfirmed("Original publication changed between carriers")); }
+            return Ok(Submission::DispatchWait(Some(std::time::Duration::from_millis(500))));
+        }
         if let Some((header, original_tx, reviewed_clock, last_final)) = &original_review {
             // Every carrier, including fee/support carriers, relies on the
             // Original's reviewed candidate. Reconciliation may have taken time.
@@ -4431,8 +4555,13 @@ async fn submit_connected(
         if let Some(publication) = &exec_publication {
             publication.check(node, &head).await?;
         }
+        if let Some(attempt) = original_attempt.as_deref_mut()
+            && let Some(wait) = attempt.before_carrier(node, tip, view.parent)? {
+            return Ok(wait);
+        }
         match node.client.submit_transaction(wire, false).await {
             Ok(actual) if actual == id => (),
+            Ok(_) if original_attempt.is_some() => return Err(carrier_unconfirmed("Original response ID differs; recheck the signed group")),
             Ok(_) => return Err(error("node returned a different carrier ID")),
             Err(reason) => {
                 // The rejection text selects a read-only recovery path, never success.
@@ -4486,6 +4615,25 @@ mod tests {
         for kind in ["original", "g14"] {
             assert!(!closed_claim_service(kind, tip, other).unwrap());
             assert_eq!(closed_claim_service(kind, tip, tip).unwrap_err().code, exit::PAID_WINDOW_EXPIRED);
+        }
+    }
+
+    #[test]
+    fn signed_original_waits_only_for_its_own_missing_exec_before_deadline() {
+        use kaspa_consensus_core::palw_state_v2::CertifiedExecReadError::*;
+        let h = Hash64::from_u64_word;
+        let (close, tip) = (h(1), h(2));
+        for (cause, expected) in [
+            (MissingClose { close, tip }, Some("exec-close-not-visible")),
+            (MissingCertificate { close, tip }, Some("exec-certificate-not-visible")),
+            (MissingCertificate { close: h(3), tip }, None),
+            (MissingClose { close, tip: h(3) }, None),
+            (CertificateWithoutClose { close, tip }, None),
+            (FreezeMismatch { close, tip }, None),
+            (InvalidCertificateRow { close, tip }, None),
+        ] {
+            assert_eq!(detached_original_exec(&cause, close, tip, 9, 10), expected);
+            assert_eq!(detached_original_exec(&cause, close, tip, 10, 10), None);
         }
     }
 
