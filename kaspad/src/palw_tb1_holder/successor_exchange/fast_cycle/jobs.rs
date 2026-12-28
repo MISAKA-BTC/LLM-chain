@@ -753,7 +753,7 @@ impl JobSource {
                     match resources::acquire(root, params, native, tip, epoch, authority.id(), &candidate, funding.as_deref(), daa) {
                         Ok(attempt) => {
                             match forecast {
-                                Some(Ok(plan)) => plan.report(&attempt, funding.as_deref().and_then(|p|p.demand), candidate.offer.profile),
+                                Some(Ok(plan)) => plan.report(root, native, &candidate, &attempt, funding.as_deref().and_then(|p|p.demand)),
                                 Some(Err(e)) => kaspa_core::warn!(
                                     "[palw-tb1-holder] Job {} later funding unknown, terminalFundingProven=false: {e}",
                                     candidate.offer.id()

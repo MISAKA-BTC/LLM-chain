@@ -9,6 +9,8 @@ use kaspa_consensus_core::{Hash64, palw_fast_final600::offer::JobOfferV1, palw_f
 use kaspa_consensus_core::{config::params::Params, palw_gc2::CertificationSubject, palw_minimal_review_v1::MinimalAllocationV1};
 use std::os::unix::fs::MetadataExt;
 
+mod projection;
+
 const PLAN: &str = "resident-job-delivery-v1.json";
 const PIN: &str = "resident-delivery-owner-v1";
 

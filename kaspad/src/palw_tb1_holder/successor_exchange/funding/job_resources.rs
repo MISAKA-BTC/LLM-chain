@@ -280,6 +280,15 @@ impl Attempt {
         self.snapshot.generation
     }
 
+    pub(in crate::palw_tb1_holder::successor_exchange) fn forecast_current(&self, native: &dyn ConsensusApi) -> io::Result<()> {
+        let s = &self.snapshot;
+        self.ledger.check()?;
+        if native.palw_tb1_candidate_clock(s.parent)? != (s.blue, s.daa) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        check_publication(native, (s.parent, s.epoch, s.generation))
+    }
+
     pub(in crate::palw_tb1_holder::successor_exchange) fn claimed_inputs(&self, points: &[TransactionOutpoint]) -> io::Result<Vec<bool>> {
         self.ledger.claimed_inputs(points)
     }

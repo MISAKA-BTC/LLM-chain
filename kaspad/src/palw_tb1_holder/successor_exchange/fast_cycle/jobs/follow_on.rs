@@ -57,7 +57,8 @@ pub(super) struct Forecast {
     repeat_limit: u64,
     pairs: Pairs,
     slots: Vec<(u64, u64)>,
-    delivery: Option<BTreeSet<u64>>,
+    delivery: Option<DeliveryProjection>,
+    truncated_roots: Option<bool>,
     direct: Option<Vec<(u64, TransactionOutpoint)>>,
 }
 
@@ -190,6 +191,7 @@ impl JobSource {
         let mut trials = Vec::new();
         let mut slots = Vec::new();
         let mut direct = Some(Vec::new());
+        let mut truncated_roots = None;
         let pairs = if remaining == 0 || begin >= end || daa >= expires {
             Pairs::default()
         } else {
@@ -227,13 +229,16 @@ impl JobSource {
             if !trials.is_empty() {
                 direct = funding.direct_follow_on_inputs(native, &trial.offer, authority.id(), &trials, |p| {
                     locked.contains(&p) || protected.contains(&p) || self.protects_source(p)
+                }).map(|(rows, truncated)| {
+                    truncated_roots = Some(truncated);
+                    rows
                 }).map_err(|e| {
                     kaspa_core::debug!("[palw-tb1-holder] direct carrier visibility unknown: {e}");
                 }).ok();
             }
             pairs
         };
-        Ok(Forecast { generation, expires, carrier_fee, remaining, repeat_limit, pairs, slots, delivery: None, direct })
+        Ok(Forecast { generation, expires, carrier_fee, remaining, repeat_limit, pairs, slots, delivery: None, truncated_roots, direct })
     }
 }
 
@@ -306,14 +311,47 @@ fn prepared_direct(direct: Option<&[u64]>, ready: &[u64], room: Option<u64>) -> 
     Some(direct?.iter().copied().filter(|seq| ready.contains(seq)).take(limit).collect())
 }
 
+struct DeliveryProjection {
+    booking: Vec<u8>,
+    // Native review turns are checked by exact template ordinal. Do not
+    // substitute another slot of a cycle in the Unix-time inventory.
+    ordinals: BTreeMap<u64, u64>,
+}
+
+impl DeliveryProjection {
+    fn metered(&self, root: &Path, trial: &Trial, direct: &[u64]) -> io::Result<Option<BTreeSet<u64>>> {
+        let later: Vec<_> = direct.iter().filter_map(|s| self.ordinals.get(s).copied()).collect();
+        if later.is_empty() {
+            // No applicable transfer evidence. Avoid re-opening the meter
+            // under the shared ledger lock just to repeat the current quote.
+            return Ok(None);
+        }
+        let Some(fresh) = misaka_palw_remote::delivery::DeliveryRun::resident_delivery_room(
+            root, &self.booking, trial.template, trial.ordinal, &later,
+        )? else { return Ok(None) };
+        Ok(Some(direct.iter().copied().filter(|s| self.ordinals.get(s).is_some_and(|n| fresh.contains(n))).collect()))
+    }
+}
+
+// Separate scenarios, never additive. A future service plan is not a Ready
+// certificate, a spendable reward or an additional confirmed anchor.
+fn with_delivery(sequences: Option<&[u64]>, available: Option<&BTreeSet<u64>>) -> Option<Vec<u64>> {
+    let available = available?;
+    Some(sequences?.iter().copied().filter(|s| available.contains(s)).collect())
+}
+
 impl Forecast {
-    pub(super) fn check_delivery(&mut self, mut check: impl FnMut(u64, u64) -> bool) {
-        self.delivery = Some(self.slots.iter().filter_map(|&(seq, ordinal)| check(seq, ordinal).then_some(seq)).collect());
+    pub(super) fn check_delivery(&mut self, booking: Vec<u8>, mut check: impl FnMut(u64, u64) -> bool) {
+        let ordinals = self.slots.iter().copied().filter(|&(seq, ordinal)| check(seq, ordinal)).collect();
+        self.delivery = Some(DeliveryProjection { booking, ordinals });
     }
 
-    pub(super) fn report(mut self, attempt: &resources::Attempt, demand: Option<Demand>, profile: Hash64) {
+    pub(super) fn report(
+        mut self, root: &Path, native: &dyn ConsensusApi, trial: &Trial, attempt: &resources::Attempt, demand: Option<Demand>,
+    ) {
+        let profile = trial.offer.profile;
         let r = &attempt.inventory.checked;
-        if self.generation != attempt.current_generation() {
+        if self.generation != attempt.current_generation() || trial.offer.id() != r.offer {
             kaspa_core::debug!("[palw-tb1-holder] Job {} discarded obsolete fee projection", r.offer);
             return;
         }
@@ -348,8 +386,37 @@ impl Forecast {
         });
         let first = prepared.as_ref().and_then(|v| v.first().copied());
         let planned = prepared.as_ref().zip(self.delivery.as_ref()).map(|(seqs, booked)| {
-            seqs.iter().copied().filter(|seq| booked.contains(seq)).collect::<Vec<_>>()
+            seqs.iter().copied().filter(|seq| booked.ordinals.contains_key(seq)).collect::<Vec<_>>()
         });
+        let preparing = room.as_ref().ok().and_then(|plan| {
+            let partial = !covers_prepared(self.pairs.first_unchecked, &plan.preparing);
+            let capacity = projected_room(&unclaimed, &plan.preparing, plan.projected_additional, limit, partial);
+            prepared_direct(direct.as_deref(), &plan.preparing, capacity)
+        });
+        // A distant fee-only slot cannot consume headroom in the current
+        // lease estimate. Intersect before advancing any Unix-time windows.
+        let relevant = direct.as_ref().map(|rows| {
+            rows.iter().copied().filter(|seq| {
+                prepared.as_ref().is_some_and(|v| v.contains(seq)) || preparing.as_ref().is_some_and(|v| v.contains(seq))
+            }).collect::<Vec<_>>()
+        });
+        let metered = self.delivery.as_ref().zip(relevant.as_deref()).and_then(|(plan, seqs)| {
+            match plan.metered(root, trial, seqs) {
+                Ok(available) => available,
+                Err(e) => {
+                    kaspa_core::debug!("[palw-tb1-holder] Job {} later transfer capacity unknown: {e}", r.offer);
+                    None
+                }
+            }
+        });
+        let fresh = with_delivery(prepared.as_deref(), metered.as_ref());
+        let provisional = with_delivery(preparing.as_deref(), metered.as_ref());
+        let fresh_gap = attempt.inventory.confirmation.zip(fresh.as_ref())
+            .map(|((depth, _), seqs)| u64::from(depth).saturating_sub(seqs.len() as u64));
+        if attempt.forecast_current(native).is_err() {
+            kaspa_core::debug!("[palw-tb1-holder] Job {} discarded changed publication during projection", r.offer);
+            return;
+        }
         let delivery_gap = attempt.inventory.confirmation.zip(planned.as_ref())
             .map(|((depth, _), seqs)| u64::from(depth).saturating_sub(seqs.len() as u64));
         let direct_gap = attempt.inventory.confirmation.zip(prepared.as_ref())
@@ -365,7 +432,10 @@ impl Forecast {
              priorDemand={:?} priorDepthWithoutVisibleFees={:?} sameLeaseRoomAtQuote={:?} preparedWithFees={:?} \
              newDepthBeyondPrepared={:?} explicitCarrierSequenceAtQuote={:?} explicitCarrierSequencesAtQuote={:?} \
              preparedWithExplicitCarriers={:?} newDepthBeyondExplicitPrepared={:?} \
-             preparedWithDeliveryPlan={:?} newDepthBeyondDeliveryPlan={:?} terminalFundingProven=false. No future payment or capacity reserved. \
+             preparedWithDeliveryPlan={:?} newDepthBeyondDeliveryPlan={:?} explicitRootsTruncated={:?} \
+             preparedWithUnusedTransferWindows={:?} newDepthBeyondUnusedWindows={:?} \
+             preparingWithExplicitCarriers={:?} preparingWithUnusedTransferWindows={:?} currentReleaseSupport={:?} \
+             terminalFundingProven=false. No future payment or capacity reserved. \
              Recheck each actual quote, roles, carrier, funding, Work and selected history.",
             r.offer,
             r.parent,
@@ -396,7 +466,13 @@ impl Forecast {
             prepared,
             direct_gap,
             planned,
-            delivery_gap
+            delivery_gap,
+            self.truncated_roots,
+            fresh,
+            fresh_gap,
+            preparing,
+            provisional,
+            room.as_ref().ok().and_then(|r| r.current_release_support)
         );
     }
 }
@@ -404,6 +480,16 @@ impl Forecast {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unmetered_and_spent_turns_never_promote_preparing_jobs_or_transfer_budget() {
+        let fresh = BTreeSet::from([8, 11]);
+        assert_eq!(with_delivery(Some(&[7, 8]), None), None);
+        assert_eq!(with_delivery(None, Some(&fresh)), None);
+        assert_eq!(with_delivery(Some(&[7]), Some(&fresh)), Some(vec![]));
+        assert_eq!(with_delivery(Some(&[7, 8]), Some(&fresh)), Some(vec![8]));
+        assert_eq!(with_delivery(Some(&[9, 11]), Some(&fresh)), Some(vec![11]));
+    }
 
     #[test]
     fn partial_fee_scan_only_invalidates_the_unread_horizon() {

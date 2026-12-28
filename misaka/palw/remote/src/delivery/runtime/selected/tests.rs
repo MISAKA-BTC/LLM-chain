@@ -190,3 +190,55 @@ fn a_review_booking_never_implicitly_supplies_a_unix_clock() {
     fs::write(&windows, serde_json::to_vec(&bad).unwrap()).unwrap();
     assert!(DeliveryRun::resident(root, true).is_err());
 }
+
+#[test]
+fn projecting_a_later_transfer_requires_the_pinned_plan_without_spending_or_initializing() {
+    let holder = tempfile::tempdir().unwrap();
+    let root = holder.path();
+    let path = root.join(PLAN);
+    let project = |bytes: &[u8], later: &[u64]| DeliveryRun::resident_delivery_room(root, bytes, h(3), 0, later);
+    assert_eq!(project(&[], &[1]).unwrap(), None);
+    write_plan(&path);
+    let booking = fs::read(&path).unwrap();
+    assert!(project(&booking, &[1]).is_err());
+    assert!(!root.join(PIN).exists());
+    let (run, _) = selected(root);
+    let before = fs::read(run.directory().join("spent")).unwrap();
+    assert_eq!(project(&booking, &[1]).unwrap(), Some(vec![]));
+    assert!(project(&booking, &[0]).is_err());
+    assert!(project(&booking, &[4, 4]).is_err());
+    assert!(project(&booking, &[5, 4]).is_err());
+    assert!(project(&booking, &(1..=17).collect::<Vec<_>>()).is_err());
+    let mut changed = booking;
+    changed.push(b' ');
+    assert!(project(&changed, &[1]).is_err());
+    assert_eq!(fs::read(run.directory().join("spent")).unwrap(), before);
+}
+
+#[test]
+fn future_windows_recheck_every_lane_and_shared_deadline_at_one_meter_read() {
+    let holder = tempfile::tempdir().unwrap();
+    let path = holder.path().join(PLAN);
+    write_plan(&path);
+    let (mut plan, _, _) = booking::load(&path, &fs::read(&path).unwrap()).unwrap();
+    // Keep two transfers for today's Job. The later Job has two more.
+    let next = format!("{}/9", h(3));
+    for transfer in &mut plan.transfers[2..] {
+        transfer.job = next.clone();
+        transfer.deadline_ms = 110;
+    }
+    let limit = plan.limits.iter_mut().find(|l| l.resource == Resource::Job(format!("producer/{}/0", h(3)))).unwrap();
+    limit.resource = Resource::Job(next);
+    let mut data = vec![0; PREFIX + plan.transfers.len() * SLOT];
+    let project = |data: &[u8], at| super::projection::project(plan.clone(), data, at, h(3), 0, &[7, 9]);
+    // Two 80-byte rows at 1Mbit/s fit 2 ms but not 1 ms on their common link.
+    assert_eq!(project(&data, 98).unwrap(), vec![9]);
+    assert!(project(&data, 99).is_err());
+    assert!(project(&data, 100).unwrap().is_empty());
+    data[PREFIX + 3 * SLOT] = 1;
+    assert!(project(&data, 98).unwrap().is_empty());
+    data[32..PREFIX].copy_from_slice(&99u64.to_le_bytes());
+    assert!(project(&data, 98).is_err());
+    data[PREFIX] = 1;
+    assert!(project(&data, 100).is_err());
+}

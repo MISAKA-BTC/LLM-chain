@@ -5,6 +5,42 @@ use super::*;
 const MAX_ROOTS: usize = 16;
 const MAX_TRIALS: usize = 16;
 
+// The ordinary selector already walked the declared roots in order to
+// choose the current carrier. Charging that prefix again can hide every
+// later input once the first MAX_ROOTS have been spent. Only walk the
+// immutable in-memory list here, never reopen an earlier coin or lock.
+// Service income and confirmed change have no direct-root cursor.
+struct RootWindow {
+    remaining: std::vec::IntoIter<TransactionOutpoint>,
+    truncated: bool,
+}
+
+fn future_roots(
+    mut roots: impl Iterator<Item = TransactionOutpoint>,
+    current: TransactionOutpoint,
+    class: SourceClass,
+) -> RootWindow {
+    // One spare in-memory identifier distinguishes an unexamined suffix
+    // from the exact end of the list. It is never priced or read on-chain.
+    let mut head = Vec::with_capacity(MAX_ROOTS + 1);
+    while let Some(point) = roots.next() {
+        if class == SourceClass::SpendableNative && point == current {
+            head.clear();
+            head.extend(roots.take(MAX_ROOTS + 1));
+            break;
+        }
+        if head.len() <= MAX_ROOTS {
+            head.push(point);
+        }
+        if class == SourceClass::EarnedServiceIncome && head.len() > MAX_ROOTS {
+            break;
+        }
+    }
+    let truncated = head.len() > MAX_ROOTS;
+    head.truncate(MAX_ROOTS);
+    RootWindow { remaining: head.into_iter(), truncated }
+}
+
 // A missing funding source ends this particular projection. A failed
 // read invalidates even the earlier rows, as does a changed publication.
 fn carrier_prefix(
@@ -29,6 +65,8 @@ fn carrier_prefix(
 }
 
 impl JobFunding<'_> {
+    // The flag records a known suffix beyond the bounded window. A false
+    // flag cannot prove exhaustion (a trial may itself lack authority).
     pub(in crate::palw_tb1_holder::successor_exchange) fn direct_follow_on_inputs(
         &self,
         native: &dyn ConsensusApi,
@@ -36,7 +74,7 @@ impl JobFunding<'_> {
         worker: Hash64,
         next_trials: &[(u64, Hash64)],
         unavailable: impl Fn(TransactionOutpoint) -> bool,
-    ) -> io::Result<Vec<(u64, TransactionOutpoint)>> {
+    ) -> io::Result<(Vec<(u64, TransactionOutpoint)>, bool)> {
         if next_trials.first().is_some_and(|(sequence, _)| *sequence <= offer.cycle_sequence) {
             return Err(invalid("Job carrier projection must follow the current sequence"));
         }
@@ -50,10 +88,9 @@ impl JobFunding<'_> {
         }
         let packet = offer.payload([&[0; MLDSA87_SIGNATURE_LEN]; 3])?;
         let (parent, epoch, _) = quote.view;
-        // Scan the same delegated source order at most once across all
-        // sequences. Skipping a root can lower the estimate, never create
-        // a new permission to use that root for a different action.
-        let mut scanned = 0;
+        // All actions see the same immutable ordered list, but authorization
+        // is action-specific. Recheck it even when the window is cached.
+        let mut window = None;
         let prefix = carrier_prefix(next_trials, |trial, prior| {
             let action = action_id(params.genesis.hash, worker, &format!("job-{trial}"))?;
             if action == quote.action || prior.iter().any(|row| row.action == action) {
@@ -64,8 +101,8 @@ impl JobFunding<'_> {
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
                 Err(e) => return Err(e),
             };
-            for point in roots.take(MAX_ROOTS).skip(scanned) {
-                scanned += 1;
+            let candidates = window.get_or_insert_with(|| future_roots(roots, quote.point, quote.class));
+            for point in candidates.remaining.by_ref() {
                 if point == quote.point || unavailable(point) || (self.spent)(point)
                     || policy.dedicated_key_input(point) || !policy.job_inputs_unreserved([point])
                     || policy.input_busy(action, point)
@@ -97,13 +134,48 @@ impl JobFunding<'_> {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         quote.check_publication(native)?;
-        Ok(prefix)
+        Ok((prefix, window.is_some_and(|w| w.truncated)))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn current_root_advances_one_bounded_window_across_projected_jobs() {
+        let point = |n| TransactionOutpoint::new(Hash64::from_u64_word(n as u64), 0);
+        let roots = || (0..MAX_ROOTS * 3).map(point);
+        for index in [0, MAX_ROOTS - 1, MAX_ROOTS, MAX_ROOTS + 3] {
+            let candidates = future_roots(roots(), point(index), SourceClass::SpendableNative);
+            assert!(candidates.truncated);
+            let mut window = candidates.remaining;
+            assert_eq!(window.len(), MAX_ROOTS);
+            // A miss and a successful quote both consume an input probe.
+            assert_eq!(window.nth(1), Some(point(index + 2)));
+            assert_eq!(window.next(), Some(point(index + 3)));
+            assert_eq!(window.len(), MAX_ROOTS - 3);
+            assert_eq!(window.last(), Some(point(index + MAX_ROOTS)));
+        }
+        for count in [0, 1, MAX_ROOTS, MAX_ROOTS + 1] {
+            let index = 3 * MAX_ROOTS - count - 1;
+            let candidates = future_roots(roots(), point(index), SourceClass::SpendableNative);
+            assert_eq!(candidates.truncated, count > MAX_ROOTS);
+            assert_eq!(candidates.remaining.len(), count.min(MAX_ROOTS));
+        }
+    }
+
+    #[test]
+    fn earned_or_change_quote_never_shifts_the_direct_root_window() {
+        let roots = || (1..=40).map(|n| TransactionOutpoint::new(Hash64::from_u64_word(n), 0));
+        let expected = roots().take(MAX_ROOTS).collect::<Vec<_>>();
+        let change = TransactionOutpoint::new(expected[2].transaction_id, 1);
+        for (point, class) in [(change, SourceClass::SpendableNative), (expected[2], SourceClass::EarnedServiceIncome)] {
+            assert_eq!(future_roots(roots(), point, class).remaining.collect::<Vec<_>>(), expected);
+        }
+        assert_eq!(future_roots(roots().take(2), change, SourceClass::SpendableNative).remaining.collect::<Vec<_>>(), expected[..2]);
+        assert!(future_roots(std::iter::empty(), change, SourceClass::SpendableNative).remaining.next().is_none());
+    }
 
     #[test]
     fn projected_carriers_stop_at_first_gap_and_discard_a_failed_read() {

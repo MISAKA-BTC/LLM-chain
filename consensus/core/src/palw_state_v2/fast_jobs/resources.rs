@@ -3,11 +3,11 @@
 //! The accepting fold reopens its own ordered prefix in bind().
 use super::*;
 mod prepared;
-pub use prepared::PreparedJobRoomV1;
 use crate::{
     palw_state_v2::{fast_cycle, minimal_review_fee},
     palw_tb1::{stage_capacity, winner_capacity::ServiceVector},
 };
+pub use prepared::PreparedJobRoomV1;
 use std::collections::{BTreeMap, HashSet};
 
 /// Candidate-specific observations, valid only for the caller's checked
@@ -212,11 +212,7 @@ impl Batch {
     }
 }
 
-fn charge_quote(
-    preview: &mut PalwBondBudgetStateV1,
-    mirror: &PalwBondBudgetMirrorV1,
-    request: &RewardReservation,
-) -> io::Result<()> {
+fn charge_quote(preview: &mut PalwBondBudgetStateV1, mirror: &PalwBondBudgetMirrorV1, request: &RewardReservation) -> io::Result<()> {
     request.preview(preview, mirror)?;
     let grant = request.reserve(preview, &mirror.policy, &mut Vec::new()).map_err(|e| io::Error::other(e.to_string()))?;
     if grant.reward_sompi != request.ask.reward_sompi {
@@ -239,15 +235,15 @@ pub(super) fn check_rewards(
     Ok(preview)
 }
 
-fn supported_seats(
+fn supported_seat_mask(
     state: &PalwChainStateV2,
     native: &dyn ConsensusApi,
     duty: &fast_cycle::FastCycleLeaseReceipt,
     clock: ConsensusTimeMs,
-) -> io::Result<bool> {
+) -> io::Result<u8> {
     // Fast-cycle SHORT requires three authenticated votes from four seats.
     // Service lots were funded at lease acceptance, never again per Job.
-    let mut backed = 0;
+    let mut backed = 0u8;
     for (index, (_, bond)) in duty.seats.iter().enumerate() {
         let coin = native.get_checked_virtual_utxo_entry_v1(bond.0)?;
         if coin.is_some()
@@ -256,10 +252,10 @@ fn supported_seats(
                 coin.as_ref().filter(|_| *p == bond.0).map(|coin| coin.amount)
             })?
         {
-            backed += 1;
+            backed |= 1 << index;
         }
     }
-    Ok(backed >= 3)
+    Ok(backed)
 }
 
 fn check_batch_stock(state: &PalwChainStateV2, batch: &Batch) -> io::Result<()> {
@@ -420,7 +416,8 @@ impl PalwChainStateV2 {
                     JobResourceHoldV1::Carrier { lease: body.lease, need: carrier.0, available: duty.lease.resources.0 }.wait()
                 );
             }
-            if current && !supported_seats(self, native, &duty, clock)? {
+            let backed = if current { supported_seat_mask(self, native, &duty, clock)? } else { 0 };
+            if current && backed.count_ones() < 3 {
                 return Err(JobResourceHoldV1::ServiceCollateral { lease: body.lease }.wait());
             }
             // Job offers do not transfer the live funding bond. A known
@@ -538,7 +535,7 @@ impl PalwChainStateV2 {
             let (bytes, review) = initial_stock_parts(self, &row, snapshot.as_ref(), fee.as_ref(), first_cycle, first_snapshot)?;
             batch.stock.entry(body.lease).or_default().add(bytes, review)?;
             if current {
-                candidate_stock = Some((bytes, review, reward.ask, carrier));
+                candidate_stock = Some((bytes, review, reward.ask, carrier, backed, snapshot));
             }
             batch.rewards.push(reward);
         }
@@ -559,10 +556,21 @@ impl PalwChainStateV2 {
         if native.get_sink() != parent.block {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        let (initial_lease_bytes, initial_review_bytes, ask, carrier) =
+        let (initial_lease_bytes, initial_review_bytes, ask, carrier, backed, snapshot) =
             candidate_stock.ok_or_else(|| invalid("missing candidate projection"))?;
         if let Some(room) = room {
-            *room = batch.prepared_room(self, params, candidate, clock, point, initial_lease_bytes, initial_review_bytes)
+            *room = batch
+                .prepared_room(
+                    self,
+                    params,
+                    candidate,
+                    clock,
+                    point,
+                    backed,
+                    initial_lease_bytes,
+                    initial_review_bytes,
+                    snapshot.as_ref(),
+                )
                 .and_then(|room| prepared::with_rewards(room, budget, &mut projected_budget, mirror, &batch.rewards));
         }
         Ok(JobResourcesV1 {

@@ -138,7 +138,7 @@ fn assess(
     // Do not multiply the current transfer budget by a number of cycles.
     // Missing later rows do not invalidate today's complete reservation.
     if let Some(plan) = forecast {
-        plan.check_delivery(|sequence, ordinal| check(sequence, ordinal).is_ok());
+        plan.check_delivery(bytes, |sequence, ordinal| check(sequence, ordinal).is_ok());
     }
     // Charge every competing transfer once, including all later candidates.
     // A failed preflight discards the whole forecast before it can be used.

@@ -15,7 +15,10 @@ pub(super) struct Watch {
     // Only the same Group turn may pass it to the existing Job lane.
     follow_on: Option<(Hash64, u64, Demand)>,
     after: usize,
-    saved_after: Option<usize>,
+    // Freeze the exclusive end for one sweep. Appends must not keep a
+    // held claim behind an ever-growing tail, even across worker restarts.
+    end: usize,
+    saved_range: Option<(usize, usize)>,
     last: BTreeMap<Hash64, Hash64>,
 }
 
@@ -26,29 +29,44 @@ impl Watch {
         })
     }
 
-    // Only a rotation offset into the append-only signed inventory. This
-    // inventory survives reorgs. No chain result or payment right survives
-    // restart here, and every pass wraps around to retry unavailable rows.
+    // A cursor only schedules a read. The v1 tuple carried the same
+    // exclusive offset without the high-water mark. Retain that offset
+    // after checking its owner and anchor, then freeze the present length.
+    fn decode(raw: &[u8], owner: Hash64, groups: &[Saved]) -> Option<(usize, usize)> {
+        let anchor = |n: usize| groups.get(n.checked_sub(1)?).map(|row| row.group);
+        let (scope, after, group, end) =
+            if let Ok((version, scope, after, group, end, tail)) = borsh::from_slice::<(u8, Hash64, u64, Hash64, u64, Hash64)>(raw) {
+                let end = usize::try_from(end).ok()?;
+                if version != 2 || anchor(end)? != tail {
+                    return None;
+                }
+                (scope, after, group, end)
+            } else {
+                let (scope, after, group) = borsh::from_slice::<(Hash64, u64, Hash64)>(raw).ok()?;
+                (scope, after, group, groups.len())
+            };
+        let after = usize::try_from(after).ok()?;
+        (scope == owner && after <= end && anchor(after)? == group).then_some((after, end))
+    }
+
     fn resume(&mut self, root: &Path, owner: Hash64, groups: &[Saved]) {
-        if self.saved_after.is_some() || groups.is_empty() {
+        if self.saved_range.is_some() || groups.is_empty() {
             return;
         }
-        self.after = bounded_packet(&root.join(OFFSET_FILE), 256)
+        (self.after, self.end) = bounded_packet(&root.join(OFFSET_FILE), 256)
             .ok()
             .flatten()
-            .and_then(|raw| borsh::from_slice::<(Hash64, u64, Hash64)>(&raw).ok())
-            .and_then(|(scope, after, group)| {
-                let after = usize::try_from(after).ok()?;
-                let row = groups.get(after.checked_sub(1)?)?;
-                (scope == owner && row.group == group).then_some(after)
-            })
-            .unwrap_or(0);
-        self.saved_after = Some(self.after);
+            .and_then(|raw| Self::decode(&raw, owner, groups))
+            .unwrap_or((0, groups.len()));
+        self.saved_range = Some((self.after, self.end));
     }
 
     fn checkpoint(&mut self, root: &Path, owner: Hash64, groups: &[Saved]) -> io::Result<()> {
-        if self.after == 0 || self.saved_after == Some(self.after) {
+        if self.after == 0 || self.saved_range == Some((self.after, self.end)) {
             return Ok(());
+        }
+        if self.after > self.end || self.end > groups.len() {
+            return Err(io::ErrorKind::InvalidData.into());
         }
         let path = root.join(OFFSET_FILE);
         match std::fs::symlink_metadata(&path) {
@@ -59,17 +77,24 @@ impl Watch {
         }
         let row = groups.get(self.after - 1).ok_or(io::ErrorKind::InvalidData)?;
         let mut file = tempfile::NamedTempFile::new_in(root)?;
-        borsh::to_writer(&mut file, &(owner, self.after as u64, row.group))?;
+        let tail = groups[self.end - 1].group;
+        borsh::to_writer(&mut file, &(2u8, owner, self.after as u64, row.group, self.end as u64, tail))?;
         file.as_file().sync_all()?;
         file.persist(path).map_err(|e| e.error)?;
         std::fs::File::open(root)?.sync_all()?;
-        self.saved_after = Some(self.after);
+        self.saved_range = Some((self.after, self.end));
         Ok(())
     }
 
     fn next(&mut self, groups: &[Saved]) -> Option<usize> {
-        for _ in 0..groups.len().min(64) {
-            let at = self.after % groups.len();
+        // An empty page or an unavailable read must never replay the
+        // previous hint, including when the parent has not advanced.
+        self.follow_on = None;
+        if self.after >= self.end || self.end > groups.len() {
+            self.after = 0;
+            self.end = groups.len();
+        }
+        for at in self.after..self.end.min(self.after.saturating_add(64)) {
             self.after = at + 1;
             if matches!(groups[at].kind, 1 | 3 | 5) {
                 return Some(at);
@@ -85,13 +110,21 @@ impl Watch {
     }
 }
 
-fn inspect(state: &PalwChainStateV2, params: &Params, job: Moe2AwardReference, lease: Hash64, daa: u64) -> io::Result<(Value, bool)> {
+fn signed_subject_matches(row: &Saved, claim: Hash64, offer: Hash64) -> bool {
+    match row.kind {
+        1 | 5 => row.subject == claim,
+        3 => row.subject == offer,
+        _ => false,
+    }
+}
+
+fn inspect(state: &PalwChainStateV2, params: &Params, job: Moe2AwardReference, signed: &Saved, daa: u64) -> io::Result<(Value, bool)> {
     let claim = job.claim;
     let Some(offer) = state.minimal_review_original_offer(claim)? else {
         return Ok((json!({"phase":"originalAbsent"}), false));
     };
-    if offer.offer.lease != lease || offer.offer.review.is_none() {
-        return Err(invalid("selected reward changed the signed Job lease"));
+    if !signed_subject_matches(signed, claim, offer.id()) || offer.offer.lease != signed.lease || offer.offer.review.is_none() {
+        return Err(invalid("selected reward changed the signed Job subject or lease"));
     }
     let profile = state.gc2_protocol_manifest()?.ok_or_else(|| invalid("selected reward lost GC2 profile"))?;
     let finality = state.minimal_native_final_receipt(claim)?;
@@ -172,7 +205,13 @@ impl Worker {
     ) -> io::Result<()> {
         self.award_cursor.watch.resume(&self.root, self.id, &self.groups);
         let result = match self.award_cursor.watch.next(&self.groups) {
-            Some(at) => self.inspect_reward_at(native, params, tip, epoch, at),
+            Some(at) => self.inspect_reward_at(native, params, tip, epoch, at).map_err(|error| {
+                let row = &self.groups[at];
+                io::Error::new(error.kind(), format!(
+                    "reward group={} purpose={} subject={} shortage=unknown; retry signed inventory against selected history next sweep: {error}",
+                    row.group, row.kind, row.subject
+                ))
+            }),
             None => Ok(()),
         };
         // Save even a page without matches or an unavailable claim. A bad
@@ -193,7 +232,7 @@ impl Worker {
             if result.is_some() || state.last_point().is_none_or(|p| p.block != tip) {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
-            result = Some((state.state_root(), inspect(state, params, job, row.lease, daa)?));
+            result = Some((state.state_root(), inspect(state, params, job, row, daa)?));
             Ok(())
         })?;
         let (root, (mut facts, quote)) = result.ok_or(io::ErrorKind::WouldBlock)?;
@@ -223,7 +262,7 @@ impl Worker {
                     // establish validity on the candidate's DAA boundary.
                     let mut context = None;
                     native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
-                        if context.is_some() || state.state_root() != root {
+                        if context.is_some() || state.last_point().is_none_or(|p| p.block != tip) || state.state_root() != root {
                             return Err(io::ErrorKind::WouldBlock.into());
                         }
                         context = Some(state.moe3_confirmation_context(job.claim, tip)?);
@@ -255,6 +294,9 @@ impl Worker {
                 Err(e) => return Err(e),
             };
             facts["phase"] = phase;
+        }
+        if native.palw_tb1_candidate_clock(tip)?.1 != daa {
+            return Err(io::ErrorKind::WouldBlock.into());
         }
         original_turn::current_view(native, tip, epoch, Some(generation))?;
         self.award_cursor.watch.follow_on = request.map(|d| (tip, epoch, d));
@@ -308,6 +350,9 @@ mod tests {
                 ok.then_some((job, h(10), 5, 3, h(6)))
             );
             assert!(watch.take_turn(h(1), 2, Some(3), Some(4)).is_none());
+            watch.follow_on = Some((h(1), 2, demand));
+            assert_eq!(watch.next(&[]), None);
+            assert!(watch.take_turn(h(1), 2, Some(3), Some(4)).is_none());
         }
     }
 
@@ -350,6 +395,62 @@ mod tests {
             assert!((0..=len.div_ceil(64)).any(|_| poll(&groups) == Some(len)));
             groups[0].kind = 1;
             assert_eq!(poll(&groups), Some(0));
+        }
+    }
+
+    #[test]
+    fn reward_rotation_rechecks_the_head_despite_continuous_appends_and_restarts() {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = Hash64::from_u64_word(7);
+        let mut groups = inventory(9);
+        for row in &mut groups {
+            row.kind = 3;
+        }
+        // The first sweep has one row. The second freezes two even
+        // though the first matched offset is again 1. New rows only
+        // extend the next sweep. Every probe is a fresh process.
+        for (len, at, end) in [(1, 0, 1), (2, 0, 2), (3, 1, 2), (4, 0, 4), (5, 1, 4), (6, 2, 4), (7, 3, 4), (8, 0, 8)] {
+            let mut watch = Watch::default();
+            let rows = &groups[..len];
+            watch.resume(dir.path(), owner, rows);
+            assert!(watch.follow_on.is_none());
+            assert_eq!(watch.next(rows), Some(at));
+            assert_eq!(watch.end, end);
+            watch.checkpoint(dir.path(), owner, rows).unwrap();
+        }
+    }
+
+    #[test]
+    fn reward_sweep_rejects_replaced_truncated_or_invalid_cursor_boundaries() {
+        let h = Hash64::from_u64_word;
+        let groups = inventory(4);
+        let read = |version: u8, cursor: u64, after: u64, tail: u64, end: u64, len: usize| {
+            let raw = borsh::to_vec(&(version, h(90), after, h(cursor), end, h(tail))).unwrap();
+            assert!(raw.len() <= 256);
+            Watch::decode(&raw, h(90), &groups[..len])
+        };
+        assert_eq!(read(2, 2, 2, 3, 3, 4), Some((2, 3)));
+        assert_eq!(read(3, 2, 2, 3, 3, 4), None);
+        assert_eq!(read(2, 2, 2, 3, 3, 2), None);
+        assert_eq!(read(2, 2, 2, 1, 1, 4), None);
+        assert_eq!(read(2, 2, 2, 9, 3, 4), None);
+        assert_eq!(read(2, 9, 2, 3, 3, 4), None);
+        assert_eq!(read(2, 2, 2, 3, u64::MAX, 4), None);
+        assert_eq!(read(2, 2, 0, 3, 3, 4), None);
+        assert_eq!(read(2, 2, 2, 3, 0, 4), None);
+        let prior = borsh::to_vec(&(h(90), 2u64, h(2))).unwrap();
+        assert_eq!(Watch::decode(&prior, h(90), &groups), Some((2, 4)));
+    }
+
+    #[test]
+    fn reward_hint_must_match_the_signed_offer_or_claim_for_its_group_kind() {
+        let h = Hash64::from_u64_word;
+        let mut row = inventory(1).pop().unwrap();
+        for kind in 0..=5 {
+            row.kind = kind;
+            assert_eq!(signed_subject_matches(&row, h(2), h(4)), matches!(kind, 1 | 5));
+            assert_eq!(signed_subject_matches(&row, h(4), h(2)), kind == 3);
+            assert!(!signed_subject_matches(&row, h(4), h(5)));
         }
     }
 
