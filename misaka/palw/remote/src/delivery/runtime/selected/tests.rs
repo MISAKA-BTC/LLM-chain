@@ -151,6 +151,9 @@ fn selected_review_debits_only_its_own_turn_and_rechecks_four_roots() {
         let after = reopen().resume_reader(lane).unwrap().observe_usage(target).unwrap();
         assert_eq!(after.charged_attempts, "1");
         assert_eq!(after.verified_container_digest, Some(file));
+        assert_eq!(after.slots.len(), 1);
+        assert_eq!(after.slots[0].unmeasured_attempts, 0);
+        assert_eq!(after.slots[0].observed.as_ref().unwrap()[0]["forward_bytes"], "42");
         assert!(!after.validated_fetch_observed);
         assert!(reopen().observe_usage(target).unwrap().verified_container_digest.is_none());
         assert!(reopen().resume_reader(lane).unwrap().container::<()>("provider", false, 1, |_| panic!("turn crossed")).is_err());

@@ -3,7 +3,7 @@
 //! ```text
 //!   palw-evidence delivery-usage --delivery-plan <json> [--delivery-job <selected offer id>]  read shared local counters
 //!   palw-evidence delivery-preflight --delivery-plan <json>  local limits only, also accepted on fetch, publish and artifact-fetch
-//!   palw-evidence delivery-usage --delivery-plan <existing> (--claim ID --roots FILE | --network-domain ID --class ID --artifact-root ID [--kernel-root ID])
+//!   palw-evidence delivery-usage --delivery-plan <existing> [--delivery-job OFFER [--delivery-reader N]] (--claim ID --roots FILE | --network-domain ID --class ID --artifact-root ID [--kernel-root ID])
 //!     Explicit resume on fetch, publish or artifact-fetch takes --resume-usage <usageDigest> and never initializes new counters.
 //!     An explicit execution plan uses absolute Unix ms and shares <json>.delivery-usage across all participants.
 //!     With --delivery-job <accepted offer id> artifact-hook, artifact-fetch and container-publish reopen only the selected Job.
@@ -316,6 +316,7 @@ fn main() {
         return;
     }
     let mut resume_usage = None;
+    let mut observed_reader = None::<u32>;
     let (mut claim, mut roots, mut providers, mut out, mut from, mut root, mut listen) = (None, None, None, None, None, None, None);
     let (mut min_verified, mut min_copies, mut now_daa, mut max_store_gb) = (1usize, 2usize, None::<u64>, 64u64);
     let (mut file, mut into, mut network_domain) = (None::<PathBuf>, None::<PathBuf>, None::<String>);
@@ -323,6 +324,9 @@ fn main() {
     while let Some(flag) = args.next() {
         let mut value = |name: &str| args.next().unwrap_or_else(|| die(format!("{name} needs a value")));
         match flag.as_str() {
+            "--delivery-reader" if observed_reader.is_none() => {
+                observed_reader = Some(value("--delivery-reader").parse().unwrap_or_else(|_| die("invalid review turn")));
+            }
             "--resume-usage" if resume_usage.is_none() => resume_usage = Some(value("--resume-usage")),
             "--delivery-plan" if delivery.is_none() => delivery = Some(PathBuf::from(value("--delivery-plan"))),
             "--delivery-job" if delivery_job.is_none() => delivery_job = Some(value("--delivery-job")),
@@ -351,6 +355,9 @@ fn main() {
             other => die(format!("unknown flag {other}")),
         }
     }
+    if observed_reader.is_some() && (command != "delivery-usage" || delivery_job.is_none() || artifact_root.is_none()) {
+        die("--delivery-reader requires an exact resident artifact usage query");
+    }
     if resume_usage.is_some() && (delivery.is_none() || !matches!(command.as_str(), "fetch" | "artifact-fetch" | "publish")) {
         die("--resume-usage requires a metered transfer");
     }
@@ -373,7 +380,15 @@ fn main() {
             _ => die("specify one exact claim and roots file or one artifact identity"),
         };
         let usage = match delivery_job {
-            Some(job) => selected_meter(path,&job).observe_usage(target),
+            Some(job) => {
+                let run = selected_meter(path, &job);
+                #[cfg(unix)]
+                let run = match observed_reader {
+                    Some(n) => run.resume_reader(n).unwrap_or_else(|e| die(e)),
+                    None => run,
+                };
+                run.observe_usage(target)
+            }
             None => DeliveryRun::inspect(path, target),
         }.unwrap_or_else(|e| die(e));
         println!("{}", serde_json::json!({"schema":"misaka.palw.delivery-usage.v1","usage":usage,

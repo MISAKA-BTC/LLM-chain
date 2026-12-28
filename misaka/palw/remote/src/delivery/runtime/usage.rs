@@ -26,9 +26,11 @@ impl Measurement {
     }
     // curl's counters describe its application layer. Do not silently
     // substitute the planned upload or the local pipe for a missing report.
-    pub(crate) const CURL_STATS: &'static str = "%{stderr}\nPALW1 %{size_request} %{size_upload} %{size_header} %{size_download}\n";
+    pub(crate) const CURL_STATS: &'static str =
+        "%{stderr}\nPALW1 %{size_request} %{size_upload} %{size_header} %{size_download}\n";
     pub(crate) fn end_curl(&mut self, stderr: &[u8]) {
-        let Some(line) = std::str::from_utf8(stderr).ok().and_then(|s| s.lines().last()).and_then(|s| s.strip_prefix("PALW1 ")) else {
+        let Some(line) = std::str::from_utf8(stderr).ok().and_then(|s| s.lines().last()).and_then(|s| s.strip_prefix("PALW1 "))
+        else {
             return;
         };
         let mut fields = line.split_ascii_whitespace();
@@ -141,6 +143,25 @@ impl Totals {
         }
         Ok(t)
     }
+    /// Diagnostic counters shared by the aggregate report and an exact
+    /// material read. The latter omits private endpoint and link names.
+    pub(super) fn observation(&self, uses: u32) -> io::Result<(u32, Vec<Value>)> {
+        let missing = uses.checked_sub(self.samples()?).ok_or_else(invalid)?;
+        let observed = LAYERS
+            .into_iter()
+            .zip(&self.layers)
+            .filter(|(_, c)| c.samples > 0)
+            .map(|(layer, c)| {
+                json!({"layer":layer,"samples":c.samples,"failed":c.failed,"incomplete":c.incomplete,
+                    "above_plan":c.over_budget,"forward_bytes":c.forward.to_string(),"reverse_bytes":c.reverse.to_string(),
+                    "repeat_forward_bytes":c.repeated_forward.to_string(),"repeat_reverse_bytes":c.repeated_reverse.to_string(),
+                    "curl_request_bytes":c.curl_request.to_string(),"curl_upload_bytes":c.curl_upload.to_string(),
+                    "sum_us":c.elapsed_us.to_string(),"max_us":c.max_us.to_string(),"latency_ms_pow2":c.latency_ms})
+            })
+            .collect();
+        Ok((missing, observed))
+    }
+
     fn samples(&self) -> io::Result<u32> {
         self.layers.iter().try_fold(0u32, |a, b| a.checked_add(b.samples).ok_or_else(invalid))
     }
@@ -213,9 +234,8 @@ impl DeliveryRun {
             let mut file = File::options().read(true).write(true).open(inv.directory.join(i.to_string()))?;
             file.try_lock().map_err(io::Error::from)?;
             let t = Totals::load(&mut file, inv.hash, i, binding, uses)?;
-            let missing = uses - t.samples()?;
+            let (missing, observed) = t.observation(uses)?;
             unknown += u64::from(missing);
-            let mut observed = vec![];
             for (layer, c) in LAYERS.into_iter().zip(&t.layers) {
                 if c.samples == 0 {
                     continue;
@@ -233,11 +253,6 @@ impl DeliveryRun {
                 for link in &row.links {
                     add(Axis::Link(link.clone()), c.forward.checked_add(c.reverse).ok_or_else(invalid)?)?;
                 }
-                observed.push(json!({"layer":layer,"samples":c.samples,"failed":c.failed,"incomplete":c.incomplete,
-                    "above_plan":c.over_budget,"forward_bytes":c.forward.to_string(),"reverse_bytes":c.reverse.to_string(),
-                    "repeat_forward_bytes":c.repeated_forward.to_string(),"repeat_reverse_bytes":c.repeated_reverse.to_string(),
-                    "curl_request_bytes":c.curl_request.to_string(),"curl_upload_bytes":c.curl_upload.to_string(),
-                    "sum_us":c.elapsed_us.to_string(),"max_us":c.max_us.to_string(),"latency_ms_pow2":c.latency_ms}));
             }
             rows.push(json!({"index":i,"job":row.job,"lane":inv.lanes.get(i),"binding":faster_hex::hex_string(&binding),
                 "from":row.from,"to":row.to,"links":row.links,"release_ms":row.release_ms,"end_ms":row.deadline_ms-row.tail_ms,
@@ -246,8 +261,10 @@ impl DeliveryRun {
                 "last_recorded_attempt":t.last_attempt,"first_ms":(t.last_attempt>0).then_some(t.first_ms),
                 "last_ms":(t.last_attempt>0).then_some(t.last_ms),"observed":observed}));
         }
-        let totals =
-            axes.into_iter().map(|((layer, axis), n)| json!({"layer":layer,"axis":axis,"bytes":n.to_string()})).collect::<Vec<_>>();
+        let totals = axes
+            .into_iter()
+            .map(|((layer, axis), n)| json!({"layer":layer,"axis":axis,"bytes":n.to_string()}))
+            .collect::<Vec<_>>();
         Ok(json!({"scope":inv.scope,"plan_blake2b_256":faster_hex::hex_string(&inv.hash),"at_unix_ms":at,
             "selected_job":selected.as_ref().map(|s|&s.0),"offer":selected.as_ref().map(|s|&s.1),
             "unknown_attempts":unknown,"incomplete_samples":incomplete,"rows":rows,"axes":totals}))

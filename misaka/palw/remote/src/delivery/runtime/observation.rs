@@ -71,6 +71,10 @@ pub struct SlotUse {
     pub index: usize,
     pub charged: u32,
     pub unused: u32,
+    pub unmeasured_attempts: u32,
+    /// None means the measurement lease was busy. An empty array means
+    /// no durable sample was observed, even for a charged attempt.
+    pub observed: Option<Vec<serde_json::Value>>,
     pub release_unix_ms: String,
     pub transfer_end_exclusive_unix_ms: String,
 }
@@ -163,12 +167,25 @@ impl Inventory {
             }
             let count = uses(data, i);
             let off = PREFIX + i * SLOT;
-            if count > 0 {
-                regular(&self.directory.join(i.to_string()))?;
+            let (unmeasured_attempts, observed) = if count > 0 {
+                let path = self.directory.join(i.to_string());
+                regular(&path)?;
                 if data[off + 4..off + SLOT] != binding {
                     return Err(refuse("charged material differs from requested identity"));
                 }
-            }
+                let mut file = File::open(path)?;
+                match file.try_lock_shared() {
+                    Ok(()) => {
+                        let totals = usage::Totals::load(&mut file, self.hash, i, binding, count)?;
+                        let (missing, rows) = totals.observation(count)?;
+                        (missing, Some(rows))
+                    }
+                    Err(TryLockError::WouldBlock) => (count, None),
+                    Err(e) => return Err(e.into()),
+                }
+            } else {
+                (0, Some(Vec::new()))
+            };
             charged += u64::from(count);
             unused += u64::from(t.attempts - count);
             wire += u128::from(count) * (u128::from(t.canonical_bytes) + u128::from(t.framing_and_openings));
@@ -176,6 +193,8 @@ impl Inventory {
                 index: i,
                 charged: count,
                 unused: t.attempts - count,
+                unmeasured_attempts,
+                observed,
                 release_unix_ms: t.release_ms.to_string(),
                 transfer_end_exclusive_unix_ms: (t.deadline_ms - t.tail_ms).to_string(),
             });

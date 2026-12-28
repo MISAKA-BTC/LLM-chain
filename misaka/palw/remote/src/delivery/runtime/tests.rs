@@ -202,7 +202,8 @@ fn observations_follow_retries_handoff_and_unknown_debits_across_reopen() {
     assert_eq!(DeliveryRun::read_usage(&path).unwrap()["unknown_attempts"], 1);
     assert!(reserve("b", 220).finish(sample(1, 10), true, 290).is_err());
     let report = DeliveryRun::read_usage(&path).unwrap();
-    let axis = |key: serde_json::Value| report["axes"].as_array().unwrap().iter().find(|v| v["axis"] == key).unwrap()["bytes"].clone();
+    let axis =
+        |key: serde_json::Value| report["axes"].as_array().unwrap().iter().find(|v| v["axis"] == key).unwrap()["bytes"].clone();
     assert_eq!(axis(json!({"out":"a"})), "12");
     assert_eq!(axis(json!({"out":"b"})), "10");
     assert_eq!(axis(json!({"in":"host"})), "22");
@@ -326,8 +327,13 @@ fn delivery_inspection_and_explicit_resume_never_initialize_missing_or_regressed
     let zero = inspect().unwrap();
     assert_eq!(zero.charged_attempts, "0");
     let charge = |run: &DeliveryRun| run.reserve_at(&h(3).to_string(), target.binding(), "a", false, 1, || Ok(110));
-    drop(charge(&first).unwrap());
+    let grant = charge(&first).unwrap();
+    let in_flight = inspect().unwrap();
+    assert!(in_flight.slots[0].observed.is_none());
+    drop(grant);
     let used = inspect().unwrap();
+    assert_eq!(used.slots[0].unmeasured_attempts, 1);
+    assert_eq!(used.slots[0].observed.as_ref().unwrap().len(), 0);
     assert_eq!(used.charged_attempts, "1");
     assert_eq!(used.charged_wire_allowance_bytes, "50");
     assert!(!used.validated_fetch_observed);
