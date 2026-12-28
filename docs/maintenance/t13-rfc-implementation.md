@@ -1857,3 +1857,13 @@ RFC・ADR 0001、0004〜0011、0015、0016、0018、0019。所有者と原本、
 - RFC-0014。122ed30154 の[直近候補照合](../../kaspad/src/palw_round_producer/realtime.rs)は1件の待ちで次の候補の検査を省かない。候補選択時の保留による除外がなく、未確認取引とその出力に依存しない場合のみ、確認できた候補の重複を手数料とともに除外する。制御枠、生成権、署名期限は維持。
 - RFC-0005・0008・0011・0012。3c19ecc897 で④の[評価専用入力とCourt復元](t13-qf1-eligibility-handoff.md)を統合。承認以外の戻り値の通常workerでの自動消費は追跡中。
 - RFC-0001・0015・0016・0019。565fb26877 と Studio 76089e5 に③の[clients63](t13-client-restart-credits.md)を統合。共有出力の所有者総額の表示は一度だけにし、移動番号を持たない決済受領の表示も維持。
+
+<a id="integration-71"></a>
+## 統合71　非報酬評価の再実行・資料待ち・反証
+
+2026-12-28。LLMarket `f97971e70e`。RFC-0005 §12と0008・0009・0011の適用契約に限定。REVIEW_HOLDを維持。選出・署名条件、公開設定、報酬の規則を変更しない。
+
+- [子プロセス](../../misaka/palw/sdk/src/qf1_cli/mod.rs)は `--worker-evaluation-body` で元の答え・Ticketや長さを渡さずに全件再実行し、4組のroot・件数とTicketを返す。親が元の署名、評価契約、選出と期限、同じ登録資料を照合する。実行失敗は反証に使わない。
+- [評価側](../../misaka/palw/remote/src/tb1_exposure/exec_input/evaluation_worker.rs)は `from_evaluation_context` で登録本文を再構成し、署名を検査したバッチに対して `EvaluationWorker::poll` を呼ぶ構成。選択状態のスナップショットを使用し、合意読取ロック外で実行する。不一致を保存して同じ選出と受付点で再開し、渡された開示または選択履歴のLastChunk・Endを再判定する。候補の保存、提出待ち、選択受理、裁定成立を区別する。承認用メッセージは送金や受賞の根拠に使わない。
+- [手数料担当](../../kaspad/src/palw_tb1_holder/ready_fees/evaluation.rs)には既存の明示的な原資・料金上限と `panel_material.public_request=true`、元Claimの `original`、専用の `evaluation_filing_directory` が必要。対象は `<claim>/evaluation-<登録ブロック>.filing` のみ。[合意側の事前検査](../../consensus/core/src/palw_tb1/qf1_terminal_carrier/evaluation.rs)で原本、独立席、期限、容量、反証、参照を再検査する。未決の裁定は空きマーカーの候補とし、[選択履歴](../../misaka/palw/remote/src/tb1_exposure/exec_input/terminal_case/observation.rs)とCourt状態を突き合わせる。
+- 残件は署名済みの非報酬登録を常駐側で読み、評価を定期的に呼ぶ処理、未取得の資料を要求して受け取るまでの自動化、複数ホストでの再送・支払排他の実証。既存の有償CLIを評価用に流用しない。新しい所有者復旧と合意creditの分担は[統合状況](t13-integration-status.md)を参照する。

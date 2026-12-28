@@ -9033,3 +9033,9 @@ GPT APIの合成例レビューは主担当と子担当3名で4件完了。入�
 LLMarket 18637c8883 → 565fb26877、Studio 0012a47 → 76089e5。[変更と担当](docs/maintenance/t13-rfc-implementation.md#integration-70)、[採点と残件](docs/maintenance/t13-integration-status.md)、[全46項目の追加観測](docs/devnet/t13-market-rewards.md#market-70)。④のff16bc15ad、③の6755ce27d9とStudio 8999bd9を統合。LLMarketの引継ぎ2文書は両履歴を保ち、Studioの共有決済表示を調整。
 
 変更Rustの構文読取りは本体68、Studio 1ファイル。両方の差分検査を実施。本体のtest属性は純増49件、うち①の直接変更12件。型検査・ビルド・試験実行・実DB・署名・資金操作・配備・公開発効・pushなし。主担当と子担当3名の合成例review 4件完了。入力958、出力5540（推論1245込み）、計6498トークン、推定USD 0.229264。担当別の入力ハッシュと採否は checkout 外の `../evidence/integrated-operations70/notes.md` から参照。③④の納品分と合算しない。
+
+## 2026-12-28　統合71　評価workerと次の担当
+
+LLMarket `f97971e70e`。[評価処理と残件](docs/maintenance/t13-rfc-implementation.md#integration-71)、[実証引継ぎ](docs/devnet/t13-market-rewards.md#market-71)。[②の旧資産移行と独立復旧](docs/maintenance/t13-codex2-asset-recovery-goal.md)は `c7aec9c7dc`、[④の契約別認証と後発反証](docs/maintenance/t13-codex4-credit-goal.md)は `724ecf45d6`。両方とも次の担当指示。前回の② `4aba33e9cd` と④ `ff16bc15ad` の統合済み履歴を確認した。
+
+Rust 19ファイルの構文確認と差分検査。test属性追加19件。型検査・ビルド・実行・実DB・署名・資金操作・公開操作・pushなし。主担当と子担当3名の合成例review 4件完了。入力864、出力4432（うち推論607）、合計5296、推定USD 0.184192。記録は作業ツリー外の `../evidence/integrated-operations71/notes.md`。独立監査・実証は未実施。[見積もり](docs/maintenance/t13-integration-status.md)は56/80点を維持。
