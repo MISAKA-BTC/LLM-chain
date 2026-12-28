@@ -122,13 +122,13 @@ pub fn native_selection(
     epoch: u64,
     previous: Option<Hash64>,
 ) -> io::Result<NativeSelectionObservationV1> {
-    super::current(native, tip, epoch)?;
-    let extends_previous = match previous {
-        Some(parent) => native.is_chain_ancestor_of(parent, tip).map_err(io::Error::other)?,
-        None => true,
-    };
-    super::current(native, tip, epoch)?;
-    Ok(NativeSelectionObservationV1 { tip, import_epoch: epoch, previous, extends_previous })
+    super::selected::in_view(native, tip, epoch, || {
+        let extends_previous = match previous {
+            Some(parent) => native.is_chain_ancestor_of(parent, tip).map_err(|e| e.into_history_io_v1())?,
+            None => true,
+        };
+        Ok(NativeSelectionObservationV1 { tip, import_epoch: epoch, previous, extends_previous })
+    })
 }
 
 fn require_live_source(tip: Hash64, accepted_block: Hash64) -> io::Result<()> {
@@ -150,59 +150,39 @@ pub fn legacy_native_final(
     claim: Hash64,
 ) -> io::Result<Option<ActualNativeFinalObservationV1>> {
     require_live_source(tip, accepted_block)?;
-    super::current(native, tip, epoch)?;
-    if claim == Hash64::default()
-        || subject == Hash64::default()
-        || !native.is_chain_ancestor_of(accepted_block, tip).map_err(io::Error::other)?
-    {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "Final source is outside the selected branch"));
-    }
-    let parent = native.get_selected_parent_hash(accepted_block).map_err(io::Error::other)?;
-    let mut prior = None;
-    native.palw_tb1_read_schedule_state(tip, parent, &mut |state| {
-        if prior.is_some() || state.last_point().is_none_or(|p| p.block != parent) {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "Final parent reader disagrees"));
+    super::selected::in_view(native, tip, epoch, || {
+        if claim == Hash64::default()
+            || subject == Hash64::default()
+            || !native.is_chain_ancestor_of(accepted_block, tip).map_err(|e| e.into_history_io_v1())?
+        {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "Final source is outside the selected branch"));
         }
-        prior = Some(state.fow1_public_final_receipt(&subject.as_bytes()).is_some());
-        Ok(())
-    })?;
-    if prior != Some(false) {
-        return if prior == Some(true) { Ok(None) } else { Err(io::ErrorKind::WouldBlock.into()) };
-    }
-    let mut seen = false;
-    let mut result = None;
-    native.palw_tb1_read_schedule_state(tip, accepted_block, &mut |state| {
-        if seen {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "Final source callback repeated"));
+        let parent = native.get_selected_parent_hash(accepted_block).map_err(|e| e.into_history_io_v1())?;
+        let prior = super::selected::at_block(native, tip, parent, |state, _| {
+            Ok(state.fow1_public_final_receipt(&subject.as_bytes()).is_some())
+        })?;
+        if prior {
+            return Ok(None);
         }
-        seen = true;
-        let point = state
-            .last_point()
-            .filter(|p| p.block == accepted_block)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Final source point differs"))?;
-        if state.fast_final_contract_exists(claim)? {
-            return Err(io::Error::new(io::ErrorKind::Unsupported, "minimal-profile native Final source is unavailable"));
-        }
-        let Some(receipt) = state.fow1_public_final_receipt(&subject.as_bytes()) else {
-            return Ok(());
-        };
-        if receipt.claim != claim || receipt.final_daa != point.daa_score || state.qf1_original_receipt(claim).is_none() {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "Final receipt differs from its first accepted source"));
-        }
-        result = Some(ActualNativeFinalObservationV1 {
-            claim,
-            accepted_block,
-            accepted_blue: point.blue_score,
-            selected_tip: tip,
-            import_epoch: epoch,
-        });
-        Ok(())
-    })?;
-    super::current(native, tip, epoch)?;
-    if !seen {
-        return Err(io::ErrorKind::WouldBlock.into());
-    }
-    Ok(result)
+        super::selected::at_block(native, tip, accepted_block, |state, point| {
+            if state.fast_final_contract_exists(claim)? {
+                return Err(io::Error::new(io::ErrorKind::Unsupported, "minimal-profile native Final source is unavailable"));
+            }
+            let Some(receipt) = state.fow1_public_final_receipt(&subject.as_bytes()) else {
+                return Ok(None);
+            };
+            if receipt.claim != claim || receipt.final_daa != point.daa_score || state.qf1_original_receipt(claim).is_none() {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "Final receipt differs from its first accepted source"));
+            }
+            Ok(Some(ActualNativeFinalObservationV1 {
+                claim,
+                accepted_block,
+                accepted_blue: point.blue_score,
+                selected_tip: tip,
+                import_epoch: epoch,
+            }))
+        })
+    })
 }
 
 /// Bounded state: 64 recent claims plus an 8 KiB no-deletion filter. A possible
