@@ -168,7 +168,7 @@ impl ForeignWriters {
     }
 
     pub(super) fn matches_positions(&self, signer: Hash64) -> bool {
-        self.positions.matches_sellers(signer, &self.sells)
+        self.positions.matches_sources(signer, &self.sells, &self.body_slots)
     }
 
     /// Call for every canonical foreign occurrence, before excluding any

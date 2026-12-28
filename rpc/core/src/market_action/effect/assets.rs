@@ -132,7 +132,7 @@ impl AssetRows {
         let action = ActionRows::read(state, signer, order)?;
         let mut foreign = foreign.clone();
         let movement = matches!(order.side, Side::Transfer { .. } | Side::TransferFrom { .. } | Side::Approve { .. });
-        foreign.conflict |= movement && (foreign.has_sells() || foreign.positions.overlaps(signer, candidates));
+        foreign.conflict |= movement && foreign.positions.overlaps(signer, candidates, foreign.has_sells());
         // When the complete set of payers can be read, require the joint
         // replay. A failed seller debit must never fall back to a local delta.
         let shared = (movement && foreign.conflict)

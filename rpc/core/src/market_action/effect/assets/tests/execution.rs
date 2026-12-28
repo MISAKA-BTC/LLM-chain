@@ -135,7 +135,7 @@ fn a_signers_own_sale_can_also_credit_the_transfer_recipient() {
         let mut f = ForeignWriters::default();
         f.record_position(h(40), sale, Some(h(3)), h(9), 2);
         f.record_position(h(7), transfer, Some(h(3)), h(9), 4);
-        assert!(f.positions.overlaps(h(3), &local));
+        assert!(f.positions.overlaps(h(3), &local, false));
         a.book.0.get_mut(&h(5)).unwrap()["owner"] = json!(original);
         b.book.0.get_mut(&h(5)).unwrap()["owner"] = json!(h(4));
         b.book.0.get_mut(&h(40)).unwrap()["owner"] = json!(h(3));
@@ -154,4 +154,15 @@ fn a_signers_own_sale_can_also_credit_the_transfer_recipient() {
     assert!(run(24, 0, 9, h(4)).is_null());
     assert!(run(24, 0, 15, h(4)).is_null());
     assert!(run(24, 0, 12, h(30)).is_null());
+}
+
+#[test]
+fn shared_packets_never_override_an_ambiguous_source_position() {
+    for id in [h(7), h(40)] {
+        let (mut a, mut b) = scheduled_cross(h(9), 3, true);
+        for r in [&mut a, &mut b] {
+            r.foreign.observe_position(id, h(88), 1);
+        }
+        assert!(effect((a, b)).is_null());
+    }
 }

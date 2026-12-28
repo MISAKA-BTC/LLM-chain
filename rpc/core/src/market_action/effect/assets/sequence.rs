@@ -80,17 +80,33 @@ impl Positions {
         self.packets.values().any(|p| matches!(p.order.side, Side::Limit { period: CONTINUOUS, buy: false, .. }))
     }
 
-    pub(super) fn overlaps(&self, signer: Hash64, local: &BTreeMap<Hash64, Order>) -> bool {
-        self.has_ask() || self.packets.values().any(|p| {
+    pub(super) fn overlaps(&self, signer: Hash64, local: &BTreeMap<Hash64, Order>, sellers: bool) -> bool {
+        // The legacy observer records no packets and can only use the
+        // checked single-wallet path. A partial scan is never a legacy read.
+        if self.unavailable || self.has_ask() || (sellers && !self.packets.is_empty()) {
+            return true;
+        }
+        self.packets.values().any(|p| {
             p.payer != signer && local.values().any(|&o| AssetRows::possible_writer(o, signer, p.order, Some(p.payer)))
         })
     }
 
     // The body scan and the fill reader must describe exactly the same
     // sells. A foreign nonce cannot supply a missing maker or its price.
-    pub(super) fn matches_sellers(&self, signer: Hash64, sales: &BTreeMap<Hash64, (Hash64, Order)>) -> bool {
+    pub(super) fn matches_sources(
+        &self,
+        signer: Hash64,
+        sales: &BTreeMap<Hash64, (Hash64, Order)>,
+        slots: &BTreeMap<Hash64, Option<(Hash64, usize)>>,
+    ) -> bool {
+        if self.packets.len() != slots.len() {
+            return false;
+        }
         let mut count = 0;
         for (id, p) in &self.packets {
+            if slots.get(id) != Some(&Some((p.source, p.index as usize))) {
+                return false;
+            }
             if p.payer != signer && matches!(p.order.side, Side::Limit { period: CONTINUOUS, buy: false, .. }) {
                 if p.order.bond.is_some() || sales.get(id) != Some(&(p.payer, p.order)) {
                     return false;
