@@ -1,8 +1,10 @@
 # Codex④から①への統合引継ぎ　T13契約と発効
 
 - 専用ブランチ `codex/t13-contract-closure`。基点 `8b22eee2546959ab57eea52c2268e6e17d299a8d`。統合先 `codex/t13-integrated` の指示書は `5332e14bb749e89d35da58247b517c469b693295` を使用。新しいGenesisを対象としT12移行は行わない。
-- [一意な主担当要件と全20行](t13-contract-closure-matrix.md)に採択416件、実装確認414件、実装残0件、接続待ち2件、採択義務の仕様決定待ち0件を記載した。横断の受渡しは下記の元IDに集約。新規網と元契約で異なる判断を二重計上していない。①の同一統合版で全件照合が済むまで実装100%の判定は保留。
-- 実装末尾 `e06a5a8e797e0526191ea579267b5b1f3dfe8d4d`。基点以降のソース79ファイルで3,011行追加・408行削除。Rust 77、Python 2。回帰の新規定義40件。統合対象はこの引継ぎを含む専用ブランチの最終コミット。①が `57846b33b7` ですでに `ebb6583633` まで取り込んだ。重ねて適用せず残りを取り込む。
+- [要件台帳](t13-contract-closure-matrix.md)は担当10 RFCの採択417件、実装確認417件、実装残・接続待ち・採択義務の仕様決定待ちは各0件。前回416件中の未確認2件を照合し、§11.3の同一受付を1件追加した。横断20行は合算しない。判定は④の通常入口・適用版・復元の静的確認に限る。
+- 実装末尾 `00441f3e8b3e75d6480ea8b110a3e30a9cac4b0d`。基点からのソース84ファイルで3,472行追加・442行削除。Rust 81、Python 3。新規Rust回帰49件。①は `d543d35dcf` と `e41479821b` で実装を取込済み。① `41125a0d82` には② `345b9eeba9` と③ `627472dc6a` も含まれる。以後は未取込の台帳差分だけを統合する。
+- 統合81の指示書 `37f6e9dfac` を追加適用。①の統合82集計は更新前の数であり、主担当10行を差し替える。①の全候補待機・将来収録枠・末尾Jobまでの独立資源、②③の個別残件、公開値・実配布は④の集計に含めない。
+
 - ④で実マージ、push、Cargo、型検査、回帰実行、実DB・ノード、鍵・署名・支出、配備、公開値の割当、REVIEW_HOLD解除は行っていない。
 
 ## 実装列
@@ -16,10 +18,13 @@
 | 5 | `93ed839b9adf76053b1f9e9b6ecb1665ca1c86ec` | EXECのGC2 annex・SCHEDULE・TX予算とGenesis、公開履歴での等号検査 |
 | 6 | `ebb6583633caa1e36a00831e0510b99c2d545e91` | ROLEの受理済み選択辺、後続資金向け元契約、MDC-24履歴照合 |
 | 7 | `e06a5a8e797e0526191ea579267b5b1f3dfe8d4d` | 通常ノードの旧生成・評価・ライセンス設定13件を隔離用featureに分離、旧検証V2継承拒否 |
+| 8 | `761c09a818efa663b0f6128cd1e84d7bac893489` | 旧ライセンスの受付、起動設定と配布検査 |
+| 9 | `334fbad49161611f8b155ca83738da5ba08a36b3` | 元の受賞・Attempt・Work・資金の復元時照合 |
+| 10 | `00441f3e8b3e75d6480ea8b110a3e30a9cac4b0d` | 旧計画からの自動参加と宣言署名を公開Panelから除外 |
 
 ### 仮マージ
 
-`git merge-tree --write-tree --name-only` で照合。実装末尾に対し、① `57846b33b7341e5c2086e8254ec5e6cda3150ad3` は `7d4e0c5b61d00a6b9323c30e58c1f0e7d3e2a90d`、② `c3cf0b9b6b5c6632899536b73b7a3a8d6753a8f8` は `c211f9aaace1a65e9b9a53a4d6eae4b61249d809`。両方とも競合なし。① `a5c643683112f9dffa5e14d8337b9cd494a4d688` と② `9190f7b38869904722f92af920a85a96a48a5f3c` でも再確認。順に `1d04ae4b98e9f159db1a9c6f3e81eb6680dab983` と `5c485276246838db9238e4c9993ecfdd72f34512`、競合なし。最終台帳を含む再照合結果は納品時の報告を参照。②との先行競合は[3網Falconの表](t13-contract-closure-falcon.md)と② `4b31ddd968` の共通関数で解消。統合先にも `803aa32c33` で反映された。
+実装末尾に対し `git merge-tree --write-tree --name-only` で照合。① `41125a0d827c13cdbad56199c8811ea4ca7d87cf` は `8ea0882e84d75242c83bc43b107016b1a57915d6`、② `345b9eeba9a234ace3cb941d2a4c32b150edb861` は `991932074203dd75e48627d7665ea4ca4fddfdea`、いずれも競合なし。先行するFalconの差は[3網の表](t13-contract-closure-falcon.md)の共通関数で解消済み。
 
 ## ①の通常運転・②の復元・③の表示との照合
 
@@ -32,9 +37,9 @@
 | ①元ID | 生成・消費と共通入力 | 成功、拒否と再開 | 判定 |
 |---|---|---|---|
 | 0006/9.2/選択辺 | ①a5c6436831のH edge_review.rs::live → Native::palw_tb1_live_holder → ④ anchor::holder::read(params,native,tip,assignment) | 初代の受理・4鍵と後継の実予約を区別。旧Projectionが空の場合も初代を旧版と判定しない。Selected::checked_scheduleでepoch、publicationとrootを再読 | ①の読取りを確認 |
-| 0006/9.4.2/候補交代 | ①a5c6436831のH duty_keys::selected_intent → selected_key_authority → KEY06と④ check_public_successor。網、原任期、就任意思、委任、予備順位 | 全候補の原署名と選出席が一致した時だけ進める。未委任・他世代は保留し期限内に再選択 | ①接続待ち |
+| 0006/9.4.2/候補交代 | ①a5c6436831のH duty_keys::selected_intent → selected_key_authority → KEY06と④ check_public_successor。網、原任期、就任意思、委任、予備順位 | 全候補の原署名と選出席が一致した時だけ進める。未委任・他世代は保留し期限内に再選択 | ①c8c4ee57acで選択親と仮想UTXOの担保一致を確認。全候補の待機は① |
 | 0006/9.5/認証済みの起動 | H duty_keys/startup.rs::start_original → epoch_start/replicas.rs::Stores::poll → funding/role/start.rs、元の署名済みpacket | ①be7f902590で別保管先からの読取りを追加済み。書込成功と復旧読取りは区別。同じ公開選択辺・原期限で再提示を確認する | 保存と復旧の呼出しを確認 |
-| 0006/9.6/期限後復旧 | ② restart_receipts::tb1_restart_recordと①の再提示、④の起点と原期限 | 期限までは正規開始だけ、排他終端後は未消費の原任期だけ。撤回・中断で消費キーと予約索引を再読。現在の空きだけで将来の予約取得としない | ①②統合確認待ち |
+| 0006/9.6/期限後復旧 | ② restart_receipts::tb1_restart_recordと①の再提示、④の起点と原期限 | 期限までは正規開始だけ、排他終端後は未消費の原任期だけ。撤回・中断で消費キーと予約索引を再読。現在の空きだけで将来の予約取得としない | 統合82で原契約と消費の復元を確認 |
 
 ### 受賞・決済
 
@@ -44,8 +49,8 @@
 |---|---|---|---|
 | 0015/5/包含境界、0015/11.1/受賞境界 | 凍結Jobのwork、Ticket、親、選択順 → S moe3_award/maturity_receipt.rs | 自然当選・選択受賞・拘束・成熟・UTXOを別々に観測。二重使用と等高の兄弟を拒否 | 適用版を確認 |
 | 0015/6/取消、0015/10/係争 | ②の原Court、後発反証 → S confirmation_quantity.rs::moe3_confirmation_context(claim,selected_parent) | 旧親・失権・未決・探索中は発注権限を与えない。undo後の元親で再計算。標準G14は深度と原Work、GC2は加えて元Ticketと認証済みWork | 適用版を確認 |
-| 0015/低活動/見積り | H resident_mining/award/watch.rs::inspect_reward_at → MinimalSourceWatchV1::Shortfall(plan)。④のcontextとplan.confirmation_quantity() | ①はprojected_shortfallをDemandへ渡す。元親でmatches_unissued(job,tip,daa)を照合し、認証済みと見込量を別に渡す。Heartbeatと実行中Jobは認証量に含めない | ①接続待ち |
-| 0015/低活動/後続Job | H funding.rs::take_follow_on_turn → fast_cycle.rs::follow_on_policy → fast_cycle/jobs/follow_on.rs::forecast、budget.rs::budget_available | ①で残る署名済み順番とOriginal・レビューの独立費用を予測済み。terminalFundingProven=falseを維持。終端までの責任・保管・担保・搬送枠を照合し各Job前に再読。旧報酬の先借りは禁止 | ①資金計画待ち |
+| 0015/低活動/見積り | H resident_mining/award/watch.rs::inspect_reward_at → MinimalSourceWatchV1::Shortfall(plan)。④のcontextとplan.confirmation_quantity() | ①はprojected_shortfallをDemandへ渡す。元親でmatches_unissued(job,tip,daa)を照合し、認証済みと見込量を別に渡す。Heartbeatと実行中Jobは認証量に含めない | ①e96861553cでcurrent_follow_on_slotからfunded_fast_jobまで接続済み |
+| 0015/低活動/後続Job | H funding.rs::take_follow_on_turn → fast_cycle.rs::follow_on_policy → fast_cycle/jobs/follow_on.rs::forecast、budget.rs::budget_available | ①で残る署名済み順番とOriginal・レビューの独立費用を予測済み。terminalFundingProven=falseを維持。終端までの責任・保管・担保・搬送枠を照合し各Job前に再読。旧報酬の先借りは禁止 | ①c8c4ee57acでpreparedと未使用の費用組を同じ順番で照合。全期間は①の残件 |
 
 ### EXEC
 
@@ -71,27 +76,37 @@
 
 ### 廃止対象の境界
 
-- **0020/11.2/29**　`35f8d023ef` の `MisakaPqSmartAccount.sol` とEntryPointは旧session発行を除外し、`test_removed_selectors_at_account_and_relay` と `test_relay_rejects_foreign_deployment_and_replaced_code` がある。②の `0001/10.5/旧EOA` は確認済み。② `9190f7b388` で `mining/src/manager.rs::checked_pq_admission` がRPCとpeerの選択nonceを事前照合。`0001/10.5/事前上限` と `0001/10.5/全入口` の全消費先と同一版の統合が未確認のため外部公開の全入口照合は保留。元の選択nonceと費用を認可前に照合し、proxy・relay・bridge等を含む配布対象で合わせる。
-- **0020/11.2/32**　④の `kaspad/src/args.rs::cli` と `Args::parse` は旧13引数を通常版から除外し、直接構築も公開起動で検査。共有artifact、既履行の資料保全と旧readerは残す。① `57846b33b7` の `misaka/apps/cli/src/main.rs` に `PalwCmd::ShardPlan`・`BondShards` から `palw_shard_licensing.rs` への署名ファイル生成が残る。③の専有箇所で新規公開生成を外し、旧契約の保有宣言が必要な場合は元の契約を照合し鍵を読む前に拒否する。公開機能一覧とSDK、配布依存を①が照合する。
+① `41125a0d82` の実装で以下を照合した。④単独の分岐には③の変更は含まれない。配布用の検査は①の統合版で行う。
+
+| 元IDと適用面 | 実装と拒否条件 | 保全・回帰 |
+|---|---|---|
+| 0020/11.2/29・旧認可 | [ECの照合表](t13-contract-closure-ec.md)。②の `0001/10.5` と選択親・世代・署名前nonce・費用の上限を照合。proxy、relay、bridge、session、permit、ERC1271に旧EC権限を付けない | 元の発効条件で旧blockを読む。未承認の実値では起動・新規認可を許さない |
+| 0020/11.2/32・CLIと依存 | ③ `884666355f` が旧EOA生成と専用依存を削除。`evm-send` はPREAのみ。④の [配布検査](../../scripts/verify/t13-route-audit.py) は旧module・command・依存の復帰を検出する | PREA、Falcon、旧受領照会を維持。`evm_features_preserve_history_without_reopening_eoa_signing`。旧市場の `misaka-palw-model-market-devnet-e2e.sh` は現行有償会期に使用しない |
+| 0020/11.2/32・生成と一括受付 | ③ `960dd7d089` でShardPlan、BondShardsと専用実装を削除。`submit_objects_with_funding_and_journal` は各入力を検査後にjournal・鍵・資金へ進む。直接の `carrier_body_v1` も同条件 | `shard_licensing_has_no_signing_command_but_local_court_evidence_remains` と `historical_licence_bytes_remain_readable_but_cannot_acquire_fresh_funding`。SDKに専用の新規宣言はない |
+| 0020/11.2/32・起動とPanel | 旧設定14件を通常版から除外。直接設定、登録前、readinessとPanel起動で実効網を検査。公開版から計画署名と保存計画由来の自動参加を外した。隔離feature付きでも元の専用fixtureを要求 | 旧Claimの資料・部品、Court、計測と再読は維持。通常起動はエラー。Resultを返さない直接setterとPanelコンストラクタでは不正な入力を処理前にpanicで停止 |
+| 0020/11.3・受付と復元 | `check_licence_issuer` と③の `check_new_licence_carrier_v1` の列挙は10種一致。RPC・peerのmempool、template、blockのheader contextと受理列の抽出で同じ規則を選ぶ。外部送信、再送、merge-setでも有償新Genesisに旧発行を持ち込めない | 網名や現在DAAによる旧網への遡及なし。新しい有償Genesisでは最初のJob前から禁止。wire形式、旧期限とCourtの起点、既存データの読取りを維持 |
+
+Studioは①の統合82記録 `401dd0d` を参照。④の直接照合はLLMarket内のノード・SDK・CLIと配布検査であり、別リポジトリのUI実行や配布物の依存グラフ検証は含まない。
 
 ## 回帰索引
 
-Rustの新規定義を基点と比較し、①仮マージ上も同名の関数が該当ファイルに1件ずつ存在することを確認した。既存回帰の拡張とPythonの `scripts/release/misaka-release-info.py::selftest`・`misaka-release-manifest.py::self_test` は40件の外。検査にはファイル単位のrustfmt構文読取り、Python ASTとGitの差分検査を使用した。
+Rustの新規定義を基点と比較し、①仮マージ上も同名の関数が該当ファイルに1件ずつ存在することを確認した。既存回帰の拡張とPythonの `scripts/release/misaka-release-info.py::selftest`・`misaka-release-manifest.py::self_test` は49件の外。検査にはファイル単位のrustfmt構文読取り、Python ASTとGitの差分検査を使用した。担当10 RFCの回帰欄に明記した337種類の関数名を① `41125a0d82` のRust・Python・Solidity定義と突合し、欠落0件。定義の存在確認であり、型・実行結果は未判定。
 
 | 実装・回帰定義 | 新規Rust回帰 |
 |---|---|
-| [consensus/core/src/config/params/current_protocol_config_tests.rs](../../consensus/core/src/config/params/current_protocol_config_tests.rs) | `every_rotation_keeps_one_control_turn_out_of_sixty_four_exec_positions` |
+| [consensus/core/src/config/params/current_protocol_config_tests.rs](../../consensus/core/src/config/params/current_protocol_config_tests.rs) | `every_rotation_keeps_one_control_turn_out_of_sixty_four_exec_positions`、`paid_genesis_cannot_issue_legacy_licences_even_before_its_first_job` |
 | [consensus/core/src/config/params/pq_fence/mainnet.rs](../../consensus/core/src/config/params/pq_fence/mainnet.rs) | `fresh_launch_rejects_a_relabelled_genesis_even_if_the_schedule_matches` |
 | [consensus/core/src/config/params/public_review.rs](../../consensus/core/src/config/params/public_review.rs) | `risk_limit_is_exact_and_must_cover_the_whole_review_capacity`、`isolated_threshold_cannot_supply_missing_or_foreign_public_review` |
 | [consensus/core/src/config/params/t13.rs](../../consensus/core/src/config/params/t13.rs) | `t13_has_no_predecessor_or_retired_issuer`、`independent_header_excludes_every_shipped_predecessor`、`unapproved_release_never_uses_default_testnet_funding_or_model_terms` |
 | [consensus/core/src/palw_fast_final600/tests.rs](../../consensus/core/src/palw_fast_final600/tests.rs) | `native_activation_accounts_for_both_roles_and_every_replacement_before_supply` |
 | [consensus/core/src/palw_fast_worker_v1/minimal_review.rs](../../consensus/core/src/palw_fast_worker_v1/minimal_review.rs) | `selected_replay_needs_a_full_window_and_cannot_start_before_the_lot` |
 | [consensus/core/src/palw_gc2/mainnet_contract_tests.rs](../../consensus/core/src/palw_gc2/mainnet_contract_tests.rs) | `realtime_exec_reopens_only_the_matching_annex_schedule_and_tx_budget` |
+| [consensus/core/src/palw_lifecycle_objects_v2.rs](../../consensus/core/src/palw_lifecycle_objects_v2.rs) | `new_paid_genesis_refuses_licence_writers_but_retains_original_readers` |
 | [consensus/core/src/palw_state_v2/confirmation_quantity.rs](../../consensus/core/src/palw_state_v2/confirmation_quantity.rs) | `g14_depth_shortfall_never_creates_a_gc2_work_requirement`、`gc2_follow_on_keeps_full_width_work_separate_from_anchor_depth`、`minimal_context_requires_the_signed_slot_and_preserves_the_last_quote_daa` |
 | [consensus/core/src/palw_state_v2/minimal_review/tests.rs](../../consensus/core/src/palw_state_v2/minimal_review/tests.rs) | `delayed_allocation_never_shortens_the_first_or_replacement_response`、`active_review_slot_closes_on_expiry_fault_or_approval_and_reopens_on_rollback`、`stale_replay_cannot_suppress_the_current_worker_after_reorg`、`pending_material_or_refutation_holds_only_its_original_review_until_undo`、`replayed_assignment_signature_and_approval_require_the_same_open_parent` |
 | [consensus/core/src/palw_state_v2/minimal_review/window.rs](../../consensus/core/src/palw_state_v2/minimal_review/window.rs) | `preflight_cannot_fund_original_at_exclusive_certificate_daa` |
 | [consensus/core/src/palw_state_v2/moe3_award/gc2_confirmation/follow_on.rs](../../consensus/core/src/palw_state_v2/moe3_award/gc2_confirmation/follow_on.rs) | `projected_jobs_never_enter_selected_quantity_and_reorg_reopens_both_gaps` |
-| [consensus/core/src/palw_state_v2/moe3_award/maturity_receipt.rs](../../consensus/core/src/palw_state_v2/moe3_award/maturity_receipt.rs) | `confirmation_context_rejects_equal_daa_sibling_and_restores_original_limits_once` |
+| [consensus/core/src/palw_state_v2/moe3_award/maturity_receipt.rs](../../consensus/core/src/palw_state_v2/moe3_award/maturity_receipt.rs) | `deferred_quantity_requires_selected_owners_after_restore`、`gc2_confirmation_owner_never_falls_back_to_a_legacy_label`、`missing_or_malformed_award_cannot_reopen_unissued_demand`、`confirmation_context_rejects_equal_daa_sibling_and_restores_original_limits_once` |
 | [consensus/core/src/palw_state_v2/moe3_order/batch/mdc/history.rs](../../consensus/core/src/palw_state_v2/moe3_order/batch/mdc/history.rs) | `mdc_history_lookup_reopens_only_the_selected_network_and_rejects_duplicate_pins` |
 | [consensus/core/src/palw_state_v2/moe3_order/batch/mdc/history/activation_boundary.rs](../../consensus/core/src/palw_state_v2/moe3_order/batch/mdc/history/activation_boundary.rs) | `mdc_boundary_reselects_the_approved_network_parent_and_root_after_undo`、`mdc_issuance_separates_no_contract_from_missing_or_foreign_history`、`moe3_reselects_the_original_source_and_acceptance_fee_fences`、`mdc_saved_clock_reopens_only_once_after_listing_fork_switch` |
 | [consensus/core/src/palw_state_v2/natural_target/tests.rs](../../consensus/core/src/palw_state_v2/natural_target/tests.rs) | `target_snapshot_rejects_a_sibling_at_equal_blue_and_reopens_on_rollback` |
@@ -101,11 +116,10 @@ Rustの新規定義を基点と比較し、①仮マージ上も同名の関数�
 | [consensus/core/src/palw_tb1/common_role/handover/generation/public_edges.rs](../../consensus/core/src/palw_tb1/common_role/handover/generation/public_edges.rs) | `public_edge_approval_reopens_only_the_same_network_genesis_and_signed_calendar` |
 | [consensus/core/src/palw_tb1/qf1_terminal_carrier/replay.rs](../../consensus/core/src/palw_tb1/qf1_terminal_carrier/replay.rs) | `local_replay_reuse_binds_selected_input_contract_and_all_four_trees` |
 | [kaspad/src/args.rs](../../kaspad/src/args.rs) | `retired_producer_options_belong_only_to_the_private_fixture_build` |
-| [kaspad/src/daemon/startup/readiness.rs](../../kaspad/src/daemon/startup/readiness.rs) | `public_profiles_refuse_drill_inputs_before_any_release_or_key_access` |
+| [kaspad/src/daemon/startup/readiness.rs](../../kaspad/src/daemon/startup/readiness.rs) | `public_profiles_refuse_drill_inputs_before_any_release_or_key_access`、`retired_producer_inputs_are_rejected_before_setters_or_worker_readiness`、`a_private_build_cannot_redirect_setters_to_a_public_or_paid_genesis`、`direct_preflight_rejects_a_late_license_without_rewriting_the_shared_genesis_term`、`direct_panel_launch_needs_an_installed_fixture_and_preserves_history_only_inputs` |
 | [misaka/palw/remote/src/tb1_exposure/qf1.rs](../../misaka/palw/remote/src/tb1_exposure/qf1.rs) | `frame_budget_includes_all_segments_and_never_truncates_the_job` |
 | [misaka/palw/tir/exec/src/node/qf1.rs](../../misaka/palw/tir/exec/src/node/qf1.rs) | `replay_rejects_changed_ticket_or_count_without_publishing_an_original` |
 | [rpc/service/src/natural_target.rs](../../rpc/service/src/natural_target.rs) | `quote_reports_cap_and_rounding_independently_from_frozen_inputs` |
-
 
 ## API利用記録
 
@@ -119,7 +133,11 @@ GPT-6.3 Astra、review、high。公開可能な合成入力のみで事前確認
 | C | `402ac2cf1f27c43f3af73cc1d97b212a5ea33947755d242843e2101a506ab28b` | 164 | 4121 | 240 | 元の担当席・署名・窓 |
 | A追補 | `bc8b5b86b2024944fb6f5c21393e43935278fccf977de28a84e5436b697c9390` | 148 | 1909 | 262 | 初代と後継の証拠の区別と世代再照合 |
 | C追補 | `285d162da1bcee6bf725ecd8546b058d0efdadb62a79c676de8c344ec1665df4` | 135 | 626 | 102 | 元条件、別枝、発効境界、承認欠落 |
-| 合計 | 6件 | 1014 | 21278 | 1864 | 延べ22,292トークン、台帳上の見積合計0.859232米ドル |
+| 主・再照合 | `792e4cd7fc6d91da88d0adb90dd630856757dcbf93cbcfe9bada47b96fbf07fc` | 181 | 3703 | 471 | 生成・新規受付と履歴読取りの分離 |
+| A・起動 | `0d4ba31c69f41b3496d229b8059e1eb355d462ccda9ac199e099a1e0a2c94258` | 149 | 1121 | 303 | 設定経由と直接起動の双方を検査 |
+| B・数量 | `b78d1c91c202016f9a8056c309926adef264734d0ed3eb69a0c47d3a928a5f6c` | 176 | 2756 | 337 | 復元後の所有者の再読 |
+| C・旧認可 | `59152c77c9d92897428da7197c97079438f39692c87c812b1de037c44a4a46ce` | 161 | 700 | 147 | 受付・履歴・nonce・費用を区別 |
+| 合計 | 10件 | 1681 | 29558 | 3122 | 延べ31,239トークン、台帳上の見積合計1.195768米ドル |
 
 ## 次会期の全46項目
 
