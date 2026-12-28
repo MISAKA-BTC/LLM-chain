@@ -686,6 +686,8 @@ type Issued = std::collections::BTreeSet<(u8, [u8; 64])>;
 /// decisions and authorizations for burns remain the writer's inputs.
 pub(super) struct Closed<'a> {
     pub prefix: &'a PalwChainStateV2,
+    pub context: &'a PalwBlockContextV2,
+    pub consumed: Option<&'a NativeCommittedAssignedCaseV2>,
     pub open: &'a crate::palw_positive_assignment_material_v2::AssignmentAdmissionMaterialV2,
     pub accounts: &'a [Account<'a>],
     pub issued: &'a [Issued],
@@ -711,6 +713,15 @@ fn locked_input(
     Some(first)
 }
 
+fn matches_worker(outcome: Outcome, amount: u64, decision: Option<(Digest, u64)>) -> bool {
+    match (outcome, decision) {
+        (Outcome::Failure, None) => true,
+        (Outcome::Success(to), Some((recipient, due))) => to == recipient && due == amount && due > 0,
+        // A distinct inconclusive disposition requires its own Court original.
+        _ => false,
+    }
+}
+
 impl Closed<'_> {
     /// Reconstruct the count and use from selected rows, including every
     /// retired join. Each distinct cursor must also have a bound R at close.
@@ -721,7 +732,10 @@ impl Closed<'_> {
         let rooted = rows.assignment(a.assignment).ok()?;
         let row = &rooted.assignment;
         self.open.check_row(row).ok()?;
-        if !self.open.funding_relay.requires_relay()
+        if a.close.origin.accepting_block.0 != self.context.block.as_bytes()
+            || a.close.origin.accepted_blue_score != self.context.blue_score
+            || a.close.origin.accepted_daa != self.context.daa_score
+            || !self.open.funding_relay.requires_relay()
             || rooted.funding.original_outpoint != a.original
             || row.last_event != rooted.journal.origin
             || !precedes(rooted.journal.origin, a.close.origin)
@@ -750,11 +764,23 @@ impl Closed<'_> {
         )?;
         let (_, count) =
             TransitionBuilder::assignment_role_accounts_v2_at(self.prefix, row, p.max_role_candidates, p.max_prover_joins).ok()?;
-        let case = if let Some(u) = rooted.use_row {
-            let NativeRowBody::Funding(f) = rows.read(NativeRowKey::Funding(u.case)).ok()??.body else { return None };
-            Some(f.original_outpoint)
-        } else {
-            None
+        let case = match (rooted.use_row, self.consumed) {
+            (Some(u), Some(archive)) if archive.assignment() == row && archive.material() == self.open => {
+                let due = super::super::positive_assignment_case::worker_at_assignment_close_v2(
+                    self.prefix,
+                    self.context,
+                    archive,
+                    a.close.origin,
+                )
+                .ok()?;
+                if !matches_worker(a.outcome, a.legs[0].initial, due.map(|d| (d.recipient, d.amount))) {
+                    return None;
+                }
+                let NativeRowBody::Funding(f) = rows.read(NativeRowKey::Funding(u.case)).ok()??.body else { return None };
+                Some(f.original_outpoint)
+            }
+            (None, None) => None,
+            _ => return None,
         };
         let start = 1 + usize::from(case.is_some());
         let joined = self.accounts.get(start..)?;
@@ -834,6 +860,22 @@ mod tests {
 
     fn leg(n: u64) -> BalanceLeg {
         BalanceLeg { initial: n, remaining: n, paid: 0, burned: 0, refunded: 0 }
+    }
+
+    #[test]
+    fn all_account_close_requires_the_exact_decided_worker_leg() {
+        let payee = Digest([4; 64]);
+        let due = Some((payee, 7));
+        assert!(matches_worker(Outcome::Success(payee), 7, due));
+        assert!(matches_worker(Outcome::Failure, 7, None));
+        assert!(!matches_worker(Outcome::Failure, 7, due));
+        assert!(!matches_worker(Outcome::Success(payee), 7, None));
+        assert!(!matches_worker(Outcome::Success(payee), 8, due));
+        assert!(!matches_worker(Outcome::Success(Digest([3; 64])), 7, due));
+        for disposition in [Outcome::Pending, Outcome::Inconclusive] {
+            assert!(!matches_worker(disposition, 7, None));
+            assert!(!matches_worker(disposition, 7, due));
+        }
     }
 
     #[test]

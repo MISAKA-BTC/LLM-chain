@@ -1921,6 +1921,59 @@ fn replay_assigned_court_history_v2(
     Ok(machine)
 }
 
+/// Reopen the original Case for the *first* all-account close. A missing
+/// decision, missing history or unsupported terminal must never be interpreted
+/// as an unsuccessful worker. Only a checked negative P yields Ok(None).
+/// This is distinct from the pre-close, receipt-bearing op12 path.
+pub(super) fn worker_at_assignment_close_v2(
+    state: &PalwChainStateV2,
+    ctx: &PalwBlockContextV2,
+    backing: &NativeCommittedAssignedCaseV2,
+    close: AcceptedOrigin,
+) -> Result<Option<crate::palw_positive_assignment_funds_v2::AssignmentAuthorizedDueV2>, PalwStateV2Error> {
+    use super::positive_assignment_certification::{approve_positive_worker_payment_v2, failed_worker_condition_v2};
+    use misaka_palw_positive_contract::messages::ClaimStatus;
+    let id = backing.assignment().id();
+    let (a, bundle, pin) = rooted_bundle(state, id)?;
+    if backing.parent_state_root() != state.state_root()
+        || &a != backing.assignment()
+        || &pin != backing.pin()
+        || !crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2(pin.head.history.origin, close)
+        || !matches!(bundle.case.status, ClaimStatus::PositivePassed | ClaimStatus::EndedUnverified)
+        || bundle.case.unresolved_fraud != 0
+        || ctx.daa_score < bundle.case.maturity_daa
+    {
+        return Err(refuse("cannot close a pending or different selected Assignment Case"));
+    }
+    let rooted = PositiveRowsV2::new(state).assignment(id).map_err(refuse)?;
+    super::positive_assignment::check_poster_open_v2(state, backing.open_carriage(), &a, &rooted.funding)?;
+    let machine = replay_assigned_court_history_v2(state, backing, &bundle)?;
+    let receipt = machine.accepted_finish.ok_or_else(missing)?;
+    let end = receipt
+        .origin
+        .accepted_daa
+        .checked_add(backing.material().certification_policy.prosecution_window_daa)
+        .ok_or_else(|| refuse("close prosecution window overflow"))?;
+    if end >= ctx.daa_score || !crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2(receipt.origin, close) {
+        return Err(refuse("Assignment close precedes end of prosecution"));
+    }
+    let session =
+        (bundle.case.status == ClaimStatus::PositivePassed).then(|| machine.certification_session(state, ctx, backing)).transpose()?;
+    if failed_worker_condition_v2(state, ctx, backing, &bundle, receipt, session.as_ref())? {
+        return Ok(None);
+    }
+    let payment = approve_positive_worker_payment_v2(state, ctx, session.as_ref().ok_or_else(missing)?)?;
+    if payment.assignment() != id || payment.case() != pin.case || payment.result() != pin.result {
+        return Err(refuse("close certification differs from selected Use or Finish"));
+    }
+    let original = backing.records().first().ok_or_else(missing)?.carriage();
+    let due = payment.due_v2(original.prefix_state().map_err(|_| missing())?)?;
+    if due.receipt != receipt {
+        return Err(refuse("close worker due is for a different Finish"));
+    }
+    Ok(Some(due))
+}
+
 /// Recheck a candidate spend against the selected-parent archive. The
 /// block writer separately binds the same authorization to its running state.
 pub fn qualify_worker_payment_candidate_v2(
