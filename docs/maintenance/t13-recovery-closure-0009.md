@@ -25,7 +25,7 @@
 | `0009/4/有効反証優先` | 全契約 | 個々の元commitmentへの有罪事実 | `qf1_court_outcome_at→受賞資格` | F・O・未決を正逆照合 | 多数票で免責しない | `post_final_receipt_opens_award_and_later_refutation_preserves_receipt` 受賞前提を再検査 | `8b22eee25469` 実装確認 |
 | `0009/4/対話廃止` | T13新規 | 直接証拠、Open/Part/Finish | `eligible_on_testnet→Qf1TerminalUpdate` | 旧履歴は元規則 | 旧新規対話拒否 | `public_fold_rejects_legacy_cases_and_unregistered_claims` 未登録・旧経路不可 | `8b22eee25469` 実装確認 |
 | `0009/4/実行方式中立` | 全契約 | 規範値と認証経路 | `Qf1TerminalRuling→judge` | 原署名・責任lot | 高速・root差だけで罰しない | `shared_disclosure_judge_requires_an_authenticated_contradiction_in_the_original_window` 客観的違反のみ | `8b22eee25469` 実装確認 |
-| `0009/5/計算違反` | 全契約 | 認証済み反証 | `before_court→settle` | F・O・回収行 | 成功不可 | `qf1_immediate_refutation_requires_a_paid_source_and_current_decision` 正規の有償決定 | `f464f4beeadd` 実装確認 |
+| `0009/5/計算違反` | 全契約 | 認証済み反証 | `before_court→settle→restore::cases::Journal::check` | V・K・Xと最初のF・O・回収行 | 成功、原資と裁定の差替え不可 | `qf1_immediate_refutation_requires_a_paid_source_and_current_decision` 正規の有償決定、`qf1_replay_preserves_the_first_adverse_filing_and_exact_verdict` 正逆差分の初回証跡 | `f464f4beeadd` 実装確認 |
 | `0009/5/供給不履行` | 契約者限定 | 契約・支払・期限・包含機会 | `supplier_turn→settle_supplier` | 元要求、座標、支払 | 対象PartyDefaultだけ | `court_f02_supplied_opportunity_inside_actor_window_defaults` 正規機会必須 | `8b22eee25469` 実装確認 |
 | `0009/5/帰責不能` | 全契約 | 検閲・通信・局所故障 | `palw_court_service_binding_v1→保留` | 不足事由を保持 | 不達・URL・ACKだけで返金不可 | `court_f02_missing_supply_is_no_slash_hold` 無罰保留 | `8b22eee25469` 実装確認 |
 | `0009/5/未検証終端` | 全契約 | 元期限・未完case | `qf1_original_verification_at→Unverified` | Oと期限を再読 | Final不可 | `qf1_overlapping_stops_preserve_unresolved_court_on_restart` 停止解除後も未検証 | `8b22eee25469` 実装確認 |
