@@ -9059,3 +9059,9 @@ Rust 19ファイルの構文確認と差分検査。test属性追加19件。型�
 [実装入口](docs/maintenance/t13-rfc-implementation.md#integration-72)、[次会期の引継ぎ](docs/devnet/t13-market-rewards.md#market-72)。②へユーザー承認のもとT12からの移行を除外する指示を送り、T13の新規Genesisに切り替えた旨の回答を確認。③のclients64を LLMarket `8c26b2bd01` と Studio `8cf94ac` に統合。担当指示 `0e45cdf5c5`、評価処理 `0caac4e080`。未署名の原本からの承認搬送、新規受付の適用条件が残る。56/80点を維持。
 
 統合時のRust構文読取はclients64で本体26、Studio 4、評価処理で本体16ファイル。評価処理にtest属性11件追加。差分を静的に確認。主担当と子担当のGPT API合成例review 4件完了、入力829、出力4758（推論1128込み）、計5587、推定USD 0.196952。記録は `../evidence/integrated-operations72/notes.md`。型検査、ビルド、試験実行、実DB操作、署名、資金操作、公開発効、配備、pushなし。
+
+## 2026-12-28　統合73　非報酬承認・有償Finalと報酬解放の分離
+
+[通常実装と適用契約](docs/maintenance/t13-rfc-implementation.md#integration-73)、[次会期の追加観測点](docs/devnet/t13-market-rewards.md#market-73)。`37fcf7f0ad` から `3c265f1cf0`、④の `62be74fcbe` を統合した `8445f398de`、`cf76b4b2fa` まで。非報酬の選出席と専用支払の照合、承認送信、収録の観測、契約別の後発反証と確定位置を接続。公開側の非報酬契約は未採択。②は引き続きT13新規Genesisのみ。
+
+変更Rust 46ファイルの構文、差分を静的確認。test属性追加34件。型検査、ビルド、回帰・Devnet実行、実DB操作、署名、支出、公開発効、配備、pushなし。主担当と子担当3名のGPT API reviewは合成例4件完了、入力804、出力4130（推論1239込み）、計4934、推定USD 0.171632。記録は `../evidence/integrated-operations73/notes.md`。④の別記録を含めない。独立監査は未実施。

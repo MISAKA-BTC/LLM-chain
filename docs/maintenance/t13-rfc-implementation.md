@@ -1886,3 +1886,20 @@ RFC・ADR 0001、0003〜0012、0015、0016、0018、0019。価格・予約と選
 - [登録読取](../../misaka/palw/remote/src/tb1_exposure/exec_input/evaluation_worker/registration.rs)は選択されたEXECの全登録から集合を照合し、対象だけを復元。[完全再実行](../../misaka/palw/remote/src/tb1_exposure/exec_input/evaluation_worker/replay.rs)は合意セッションとholderのロックを解放してから行う。処理後に再取得した選択枝で、元先端の祖先関係、取込世代、選出、登録、原本、実行入力、期限を再検査する。元の枝を外れた結果から承認しない。終了時は子プロセスを回収する。
 - 不一致時の[公開資料要求](../../kaspad/src/palw_tb1_holder/ready_fees/evaluation/openings.rs)は `panel_material.evaluation_opening_fees` に `last_chunk` と `end` の専用outpointを各2件指定した場合に限る。提出原資と分離しLastChunkの回答後にEndへ進む。資料不足では成功させない。直接反証がある場合には新しい開示待ち記録を作らない。
 - 一致時は担当別の `.unsigned` に未署名の承認用原本を保管する。正規の承認署名と搬送は残件。[当選者限定の受付規則](../../consensus/core/src/palw_tb1/qf1_original_carrier.rs)では新しい非報酬Originalを受理できない。今回の処理は適用契約で既に受理されたものに限る。REVIEW_HOLD、公開発効、採掘・支出の権限を維持する。
+
+<a id="integration-73"></a>
+## 統合73　非報酬評価の承認と契約別の有償Final
+
+2026-12-28。基点 `37fcf7f0ad`、承認 `3c265f1cf0`、[④の契約別認証](t13-credit-finality-handoff.md)を `62be74fcbe` まで統合した `8445f398de`、送信と回帰 `cf76b4b2fa`。Studioは `8cf94ac`。静的照合のみ。
+
+### RFC-0005 §12、0008　選出済みの非報酬評価
+
+- [設定と再実行](../../kaspad/src/palw_tb1_holder/evaluation.rs)は統合72の設定を維持する。承認も行う場合は `qf1-evaluation.json` の `approval` に `receipt`（Originalの受理ブロック）、`duty`（選出された担当の64バイト識別子）、`signing_directory`（席の保管先）を指定する。鍵は既存の単独席読取で公開鍵原本と照合し、手数料鍵の兼用を拒否する。
+- [費用設定](../../kaspad/src/palw_tb1_holder/ready_fees/approval.rs)は `ready-fees.json` の `material_only_genesis` と同じGenesisを要求する。`panel_material.evaluation_approval_fees` に承認・元取引参照の順で専用outpointを2件指定する。反証提出・資料要求との重複、再利用、片側設定を拒否する。支出上限、利用権、保護原資と成熟の検査を維持する。
+- [承認処理](../../kaspad/src/palw_tb1_holder/evaluation/approval.rs)は完全再実行で一致後のメモリ上の許可を1回消費する。同じ合意インスタンス・取込世代・選択先端・公開世代、元の担当、期限と契約を再検査する。資料待ち、候補、反証と競合すれば保留する。再起動時に未署名記録や保存署名だけから再送しない。原本を再照合して既存の署名が有効なら再利用する。組の片方がプールに残れば同一取引の未収録側だけを送る。[送信時](../../protocol/flows/src/flow_context.rs)にも各取引の選択先端、取込世代と公開世代を再確認する。
+- [選択枝での収録確認](../../kaspad/src/palw_tb1_holder/evaluation/observed.rs)は元のEXEC登録、資金参照、証明書、承認本文と署名、coinbaseの対応を再読する。未収録と破損を区別する。履歴欠損では保留。登録署名群の検査結果は同一の担当、元契約、選択状態、本文に限定し1件を保持する。
+- [送信条件](../../consensus/core/src/palw_tb1/qf1_terminal_carrier/evaluation.rs)は既存の隔離登録条件、現行規則、公開Final条件、PANEL設定が揃った場合に限定する。公開側は [Original受付](../../consensus/core/src/palw_tb1/qf1_original_carrier.rs)と[終端処理](../../consensus/core/src/palw_state_v2/qf1_terminal_court.rs)に当選者限定の制約がある。公開網に非報酬枠を追加するには対象契約、選出、負担、反証と発効境界の明示的な採択が必要。今回の変更は受付条件を変更しない。実際に適用可能な登録と選出の成立は未実証。
+
+### RFC-0011、0015、0018　有償の確定位置
+
+承認行だけのClaimに経済的な確定位置を与えない。公開Finalで元の認可、予約と担保を確認し、対象契約の順序と逆索引を一緒に記録する。最小GC2の実Finalと供給開始、旧P2、標準G14を区別する。[解放候補](../../consensus/core/src/palw_state_v2/moe3_award/maturity_candidate.rs)は元の位置、親と候補の両方、未決のCourtと後続履歴を再照合する。[復元](../../consensus/core/src/palw_state_v2/qf1_terminal_court/restore/anchors.rs)では同数の別枝、孤立した索引と誤った契約を区別する。[検証引継ぎ](../devnet/t13-market-rewards.md#market-73)。
