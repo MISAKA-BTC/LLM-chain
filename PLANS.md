@@ -1,4 +1,10 @@
 # 実装計画と進捗
+## 2026-12-28　T13 モデル認可と初回有償EXEC　Codex④
+
+専用 `codex/t13-model-first-exec` の基点 `d277e9f415` から実装終端 `725fb8b757`。[通常経路、保存・復元、回帰39件と引継ぎ](docs/maintenance/t13-model-first-exec-handoff.md)。Genesisと追加認可、登録待ち、同時上場、共同Ready、初回専用額・通常額の振替と一回消費、停止・復旧、再編とPruned IBDの履歴照合を対象とする。②の個別Job資源予約とは別に管理する。
+
+Rust 18ファイルの構文・差分と回帰定義（新規17件・既存または拡張22件）を静的照合。ビルド・型検査・試験実行・実DB操作・公開設定と発効は未実施。実証担当は同一候補・同一会期の全46行でB01〜B03、B06、B13、C01〜C07、D11の受付、資産、復元、自然受賞から次Jobまでを別々に記録する。
+
 ## 2026-12-28　T13 クライアント統合 clients51
 
 [20組の操作・復元・受入表とAPI利用記録](docs/maintenance/t13-client-completion.md)。専用ブランチの実装はLLMarket 79663c7f69 → f9653167f6 → 31863d7cb8 → f57d1f0fd9 → 9ef810cbd8、Studio 4a7c01ef3b → 2416ec8 → d8f7d8f → 6e40d5c。市場の個別効果、Falconの選択履歴、旧P2保護、Unix版WalletとCLIの入力予約、外部受領、役務支払と後続Jobを接続。原本と発効条件を維持し、公開世代の変化で再読する。
