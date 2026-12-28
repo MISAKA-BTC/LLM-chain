@@ -446,7 +446,7 @@ class SuccessorTest(TestCase):
         nxt = dict(assignment=new.hex(), keysRegistered=4, serviceFromDaa=509, serviceUntilExclusive=877,
                    derivedSchedule=sha3_512(b'MISAKA/TB1/common-role/rolling-schedule/v1'+opening).hexdigest())
         prior = dict(generation=1, assignment=old.hex(), roleRound=role(old).hex(), roleDeadlineExclusiveDaa=485,
-                     stage='WaitingForService', successor=nxt)
+                     exchangeUntilExclusiveDaa=509, stage='WaitingForService', successor=nxt)
         self.generation = dict(generation=2, assignment=new.hex(), authority='77'*64, keysRegistered=4,
                                startBlock=records[-1]['selectedBlock'], roleRound=role(new).hex(),
                                roleDeadlineExclusiveDaa=829, stage='AwaitingRoleFreeze')

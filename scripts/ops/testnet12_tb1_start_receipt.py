@@ -49,13 +49,13 @@ def activation_limits(prior, offsets, packet):
     """Read the selected certificate, never an extrapolated successor calendar."""
     info = prior['successor']
     service, end = info['serviceFromDaa'], info['serviceUntilExclusive']
-    old_end = prior['exchangeUntilExclusiveDaa']
+    old_end = prior.get('exchangeUntilExclusiveDaa')
     phase_at(service, offsets, service)
     opening = packet[8:408]
     require(packet[:8] == b'TB1HCR01' and len(opening) == 400
             and sha3_512(b'MISAKA/TB1/common-role/rolling-schedule/v1'+opening).hexdigest() == info['derivedSchedule']
             and uint(end) and service < end and uint(old_end)
-            and uint(prior['roleDeadlineExclusiveDaa']) and old_end >= prior['roleDeadlineExclusiveDaa']
+            and uint(prior.get('roleDeadlineExclusiveDaa')) and old_end >= prior['roleDeadlineExclusiveDaa']
             and opening[384:] == pack('<QQ', 0, end-service), 'unbound restart clock')
     rounds = [unpack_from('<8Q', opening, i*128) for i in range(3)]
     first = min(r[0] for r in rounds)

@@ -402,6 +402,7 @@ class Monitor(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, RETRY_SCOPE=parent.PAIRED))
         self.enterContext(patch.object(parent.runtime, 'SETUP_SECONDS', 3000))
         self.root = Path(self.enterContext(TemporaryDirectory())).resolve()/'run'
+        self.root.mkdir(mode=0o700)
         self.path = self.root/'paid-worker-runtime/started.json'
         self.path.parent.mkdir(mode=0o700,parents=True)
         self.start = 1000

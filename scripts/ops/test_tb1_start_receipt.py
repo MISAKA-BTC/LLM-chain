@@ -150,6 +150,25 @@ class SelectedStart(TestCase):
         self.assertEqual(len(set(calls)),8*len(cuts))
         return result
 
+    def test_exchange_closes_before_the_new_start_and_requires_two_blue_of_lead(self):
+        packet = bytes.fromhex(self.records[-2]['payload'])
+        limits = restart.activation_limits(self.prior, (4,8,10), packet)
+        self.assertEqual(limits['latestStartBlue'], 1069)
+        self.assertEqual(limits['firstReleaseDaa'], 701)
+        for blue, daa, valid in [(1069,509,True), (1070,509,False), (1069,513,False),
+                                 (1069,517,True), (1069,519,False)]:
+            with self.subTest(blue=blue, daa=daa):
+                self.assertIs(restart.activation_clock(limits, dict(blue=blue, daa=daa))['clocksMatch'], valid)
+        for old_end in [484, True, None]:
+            prior = dict(self.prior, exchangeUntilExclusiveDaa=old_end)
+            if old_end is None:
+                del prior['exchangeUntilExclusiveDaa']
+            with self.assertRaises(ValueError):
+                restart.activation_limits(prior, (4,8,10), packet)
+        self.prior['exchangeUntilExclusiveDaa'] = 518
+        with self.assertRaisesRegex(ValueError, 'unfinished duty'):
+            self.observe()
+
     def test_recovery_at_lower_bound_delayed_child(self):
         result = self.observe()
         self.assertEqual((result['window'],result['matchingPeers'],result['consumedAt']), ('recovery',8,517))

@@ -1,6 +1,8 @@
 """Local eight-observer fixtures, no signing or network."""
 from copy import deepcopy
 from pathlib import Path
+from hashlib import sha3_512
+from struct import pack
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
@@ -346,9 +348,18 @@ class SixStarts(TestCase):
             start = incoming['startBlock']
             cert, accepted, child = (self.key(base+i) for i in (11, 12, 13))
             at = base + (5 if n == 5 else 0)
+            prior.update(roleDeadlineExclusiveDaa=base-10, exchangeUntilExclusiveDaa=base)
+            opening = b''.join(pack('<8Q', *range(base+i, base+i+6), base+70+i, base+78+i)+bytes(64)
+                               for i in (10, 12, 14)) + pack('<QQ', 0, 100)
+            schedule = sha3_512(b'MISAKA/TB1/common-role/rolling-schedule/v1'+opening).hexdigest()
+            packet = b'TB1HCR01'+opening+bytes(4628*3)
             prior['successor'] = dict(assignment=incoming['assignment'], authority=incoming['authority'],
+                serviceUntilExclusive=base+100, derivedSchedule=schedule,
                 certificateBlock=cert, serviceFromDaa=base, commitment=self.key(2), keysRegistered=4)
-            self.capture.save(n-1, 'certified', dict(committee=dict(currentGeneration=prior),
+            limits = dict(serviceFromDaa=base, serviceUntilExclusive=base+100, exchangeUntilExclusiveDaa=base,
+                          offsets=[3,5,9], firstVssBlue=base+10, latestStartBlue=base+8, firstReleaseDaa=base+80,
+                          schedule=schedule)
+            self.capture.save(n-1, 'certified', dict(committee=dict(currentGeneration=prior), activationLimits=limits,
                 acceptedAt=dict(sink=accepted, parent=cert, blue=base-2, daa=base-3)))
             self.point = dict(sink=child, parent=start, blue=base+11, daa=base+10)
             receipt = dict(boundaries=[dict(block=b, parentStateRoot=self.key(3)) for b in (cert, accepted, start, child)],
@@ -357,9 +368,11 @@ class SixStarts(TestCase):
                 serviceFromDaa=base, normalUntilExclusive=base+3, recoveryFromDaa=base+5,
                 recoveryUntilExclusive=base+9, certifiedAt=base-4, consumedAt=at, consumedBlock=start,
                 signingAuthorized=False)
+            receipt['activation'] = dict(blue=base+6, daa=at, phase=receipt['window'], elapsed=[],
+                                         priorPending=False, clocksMatch=True)
             self.capture.save(n, 'restart', dict(selected=self.point, receipt=receipt))
             self.capture.start_keys.add(receipt['consumptionKey'])
-            records = [dict() for _ in range(4)] + [dict(selectedBlock=cert, blue=base-4, daa=base-4),
+            records = [dict() for _ in range(4)] + [dict(selectedBlock=cert, blue=base-4, daa=base-4, payload=packet.hex()),
                                                     dict(selectedBlock=start, blue=base+6, daa=at)]
             self.capture.records = records
             self.capture.save_start(n, self.point, dict(selectedTip=child, currentGeneration=incoming))
@@ -411,6 +424,9 @@ class SixStarts(TestCase):
             ('5-restart', ('receipt', 'boundaries', 2, 'block'), self.key(70)),
             ('7-start', ('committee', 'currentGeneration', 'keysRegistered'), 3),
             ('6-start', ('records', 4, 'blue'), 500),
+            ('6-start', ('records', 4, 'payload'), '00'*408),
+            ('2-certified', ('activationLimits', 'latestStartBlue'), 207),
+            ('2-restart', ('receipt', 'activation', 'priorPending'), True),
             ('7-start', ('selected', 'parent'), self.key(70)),
         ]
         for stem, fields, value in cases:
