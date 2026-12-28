@@ -52,6 +52,8 @@ struct Positions {
 pub(super) struct Progress {
     current: Positions,
     saved: Positions,
+    fresh: bool,
+    saved_fresh: bool,
 }
 
 fn path(root: &Path, template: Hash64) -> PathBuf {
@@ -69,16 +71,30 @@ impl Progress {
             _ => (),
         }
         if let Some(raw) = bounded_packet(&location, LIMIT)?
-            && let Ok((1u8, id, current)) = borsh::from_slice::<(u8, Hash64, Positions)>(&raw)
+            && let Some((id, current, fresh)) = match raw.first() {
+                Some(1) => borsh::from_slice::<(u8, Hash64, Positions)>(&raw).ok().map(|(_, id, pos)| (id, pos, false)),
+                Some(2) => borsh::from_slice::<(u8, Hash64, Positions, bool)>(&raw).ok().map(|(_, id, pos, fresh)| (id, pos, fresh)),
+                _ => None,
+            }
             && id == template
             && current.active.valid(count, slots)
             && current
                 .prior
                 .is_none_or(|prior| prior.valid(count, slots) && !prior.matches(&(current.active.start..current.active.end)))
         {
-            return Ok(Self { current, saved: current });
+            return Ok(Self { current, saved: current, fresh, saved_fresh: fresh });
         }
         Ok(Self::default())
+    }
+
+    // This bit changes probe order only. Even on a fresh-first turn,
+    // next_draft excludes every ordinal with a retained intent.
+    pub(super) fn take_fresh(&mut self, enabled: bool) -> bool {
+        enabled && std::mem::take(&mut self.fresh)
+    }
+
+    pub(super) fn yield_to_fresh(&mut self) {
+        self.fresh = true;
     }
 
     pub(super) fn active(&mut self) -> &mut Window {
@@ -111,7 +127,7 @@ impl Progress {
     }
 
     fn save(&mut self, root: &Path, template: Hash64) -> io::Result<()> {
-        if self.current == self.saved {
+        if self.current == self.saved && self.fresh == self.saved_fresh {
             return Ok(());
         }
         let location = path(root, template);
@@ -120,7 +136,7 @@ impl Progress {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => (),
         }
-        let bytes = borsh::to_vec(&(1u8, template, self.current))?;
+        let bytes = borsh::to_vec(&(2u8, template, self.current, self.fresh))?;
         if bytes.len() > LIMIT {
             return Err(bad("Job cursor exceeds storage bound"));
         }
@@ -130,6 +146,7 @@ impl Progress {
         file.persist(location).map_err(|e| e.error)?;
         fs::File::open(root)?.sync_all()?;
         self.saved = self.current;
+        self.saved_fresh = self.fresh;
         Ok(())
     }
 
@@ -223,6 +240,29 @@ mod tests {
         reopened.select(100..300, 100).unwrap();
         assert_eq!(reopened.active().slots[0], 0);
         assert_eq!(reopened.active().pending, 100);
+    }
+
+    #[test]
+    fn repeated_signed_offer_yields_one_unsigned_probe_across_restart_and_intake_pause() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let id = Hash64::from_u64_word(17);
+        let mut p = Progress::default();
+        p.select(0..3, 3).unwrap();
+        p.active().signed = 2;
+        fs::write(path(root, id), borsh::to_vec(&(1u8, id, p.current)).unwrap()).unwrap();
+        let mut p = Progress::open(root, id, 3, 3).unwrap();
+        assert!(!p.take_fresh(true));
+        p.yield_to_fresh();
+        p.finish(root, id, Ok(())).unwrap();
+        let mut p = Progress::open(root, id, 3, 3).unwrap();
+        assert!(!p.take_fresh(false));
+        assert!(p.take_fresh(true));
+        assert_eq!(p.active().signed, 2);
+        p.finish::<()>(root, id, Err(io::ErrorKind::WouldBlock.into())).unwrap_err();
+        let mut p = Progress::open(root, id, 3, 3).unwrap();
+        assert!(!p.take_fresh(true));
+        assert_eq!(p.active().signed, 2);
     }
 
     #[test]

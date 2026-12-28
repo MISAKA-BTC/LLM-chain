@@ -776,12 +776,24 @@ impl JobSource {
         epoch: u64,
         funding: &mut JobFunding<'_>, protected: &[TransactionOutpoint], allow_new: bool,
     ) -> io::Result<Option<JobPacket>> {
+        let allow_supply = allow_new && params.palw_resident_service_v3.is_some();
+        let mut fresh_tried = false;
         if !self.trials.is_empty() {
             let window = self.dispatch_window(native, params, tip, epoch)?;
             if window.is_empty() { return Ok(None); }
             // Advance the hint even on a transient failed probe. An error
             // still aborts this pass; the next one reads a new dispatch window.
             self.progress.select(window.clone(), self.terms.jobs_per_cycle)?;
+            // A signed but unaccepted packet may stay selectable forever
+            // (e.g. a lost response or a depleted send allowance). Rotate
+            // before its next retry without changing any frozen ordinal.
+            let compete = allow_supply && window.end - window.start > 1 && self.trials.range(window.clone()).next().is_some();
+            fresh_tried = self.progress.take_fresh(compete);
+            if fresh_tried && let Some(ordinal) = self.supply_once(
+                root, params, authority, native, tip, epoch, Some(&mut *funding), protected,
+            )? {
+                return self.read_signed(root, native, params, tip, epoch, ordinal);
+            }
             let mut next = self.progress.active().lane;
             let result = dispatch::retained(&mut next, allow_new, |lane| match lane {
                 dispatch::Lane::Pending => {
@@ -816,9 +828,14 @@ impl JobSource {
             if self.pending.range(window).next().is_some() {
                 self.progress.active().lane = next;
             }
+            if compete && !fresh_tried && (matches!(&result, Ok(Some(_)))
+                || result.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::WouldBlock))
+            {
+                self.progress.yield_to_fresh();
+            }
             if let Some(packet) = result? { return Ok(packet); }
         }
-        if !allow_new || params.palw_resident_service_v3.is_none() { return Ok(None); }
+        if !allow_supply || fresh_tried { return Ok(None); }
         let Some(ordinal) = self.supply_once(root, params, authority, native, tip, epoch, Some(funding), protected)?
             else { return Ok(None) };
         self.read_signed(root, native, params, tip, epoch, ordinal)

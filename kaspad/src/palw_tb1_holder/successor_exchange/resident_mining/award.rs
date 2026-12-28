@@ -246,8 +246,15 @@ impl Worker {
             .ok_or_else(|| invalid("missing producer request queue"))?;
         let extra = moe3_award::source_template_request_at(genesis, request.reference, params.moe3_market_burn_active(request.daa));
         let packet = serde_json::json!({"parent":plan.parent,"extraData":std::str::from_utf8(&extra).map_err(io::Error::other)?});
-        let published =
-            queue::publish(Path::new(&path), genesis, request.reference.reservation, plan.parent, limits, &packet, || {
+        let published = queue::publish(
+            Path::new(&path),
+            &self.root,
+            genesis,
+            request.reference.reservation,
+            plan.parent,
+            limits,
+            &packet,
+            || {
                 current()?;
                 if !crate::palw_producer::resident_queue_ready(genesis, plan.parent, request.daa)
                     || native.palw_tb1_candidate_clock(plan.parent)?.1 != request.daa
@@ -255,7 +262,8 @@ impl Worker {
                     return Err(io::ErrorKind::WouldBlock.into());
                 }
                 Ok(())
-            })?;
+            },
+        )?;
         kaspa_core::debug!("[palw-tb1-holder] source request claim={} parent={} published={published}", plan.subject, plan.parent);
         Ok(true)
     }
