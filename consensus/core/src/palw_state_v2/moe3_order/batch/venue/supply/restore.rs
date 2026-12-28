@@ -68,7 +68,7 @@ pub(crate) fn window(s: &PalwChainStateV2, f: &FastRoundFreezeReceiptV1, live: b
     let row = grant(db(s).map_err(invalid)?, f.round).map_err(invalid)?;
     let profile = row.profile(db(s).map_err(invalid)?).map_err(invalid)?;
     let (lo, hi) = row.absolute_window(&profile).map_err(invalid)?;
-    if f.policy_root != row.policy(f.round).map_err(invalid)?
+    if f.policy_root != row.frozen_policy(f.round, f.close).map_err(invalid)?
         || f.qual_root != row.qualification
         || !(lo..=hi).contains(&f.close.clock_ms)
         || live && (row.finished.is_some() || row.conflict.is_some())
@@ -165,7 +165,7 @@ pub(in super::super) fn check_event(
     }
     if let Some(f) = f {
         let (from, to) = g.absolute_window(&profile)?;
-        if f.policy_root != g.policy(id)?
+        if f.policy_root != g.frozen_policy(id, f.close)?
             || f.qual_root != g.qualification
             || !(from..=to).contains(&f.close.clock_ms)
             || cert.is_some_and(|c| {

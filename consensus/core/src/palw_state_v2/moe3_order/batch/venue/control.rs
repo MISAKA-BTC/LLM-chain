@@ -117,11 +117,20 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn activate(b: &mut TransitionBu
         if p.activation_daa == 0
             && let Some(models) = b.extras.autonomous_genesis_models.clone()
         {
-            for &(model, _) in models.iter() {
-                if genesis_opening(db(&b.state)?, p, model, c.1) {
-                    let k = index(NEW, model);
-                    if db(&b.state)?.aux.contains_key(&(TABLE, k.clone())) {
+            for &(model, artifact) in models.iter() {
+                let r = db(&b.state)?;
+                if genesis_opening(r, p, model, c.1) {
+                    if r.aux_row::<Hash64>(TABLE, &key(b'z', model.as_byte_slice())) != Some(artifact) {
                         return Err(MISSING);
+                    }
+                    let k = index(NEW, model);
+                    // A zero-cut registration may already have queued this
+                    // opening on the very edge that installs the book.
+                    if r.aux.contains_key(&(TABLE, k.clone())) {
+                        if r.aux_row::<Hash64>(TABLE, &k) != Some(c.1) {
+                            return Err(MISSING);
+                        }
+                        continue;
                     }
                     b.write_kernel_row_encoded_v1(TABLE, &k, Some(&c.1))?;
                 }

@@ -54,6 +54,12 @@ impl Grant {
         self.conflict = None;
         Ok(kaspa_hashes::blake2b_512_keyed(b"MISAKA/T13-MARKET-1/grant", &borsh::to_vec(&(self, id)).map_err(|_| MISSING)?))
     }
+    // The short vote binds the close directly. Also bind that same position
+    // into the release statement, even on sibling blocks with identical orders.
+    fn frozen_policy(self, id: Hash64, close: fast_vss::PhaseCutV1) -> ResultV<Hash64> {
+        let encoded = borsh::to_vec(&(self.policy(id)?, close)).map_err(|_| MISSING)?;
+        Ok(kaspa_hashes::blake2b_512_keyed(b"MISAKA/T13-MARKET-1/frozen-grant", &encoded))
+    }
     fn live_key(&self, id: Hash64) -> Vec<u8> {
         index(&index(LIVE, self.lease), id)
     }
@@ -188,7 +194,8 @@ pub(super) fn freeze(b: &mut TransitionBuilder<'_>, p: &PalwBlockContextV2, id: 
         return Err(MISSING);
     }
     let clock = row.profile(db(&b.state)?)?.consensus_time(now).map_err(|_| MISSING)?;
-    fast_vss::freeze_listing(b, p, id, row.policy(id)?, input, clock.0)
+    let close = fast_vss::PhaseCutV1 { block: p.block, blue_score: p.blue_score, daa_score: p.daa_score, clock_ms: clock.0 };
+    fast_vss::freeze_listing(b, p, id, row.frozen_policy(id, close)?, input, clock.0)
 }
 pub(super) fn release(
     b: &mut TransitionBuilder<'_>,
@@ -208,7 +215,7 @@ pub(super) fn release(
         || Some(row.terms) != b.extras.t13_market_1
         || f.close.block != block
         || f.consumer_root != input
-        || f.policy_root != row.policy(id)?
+        || f.policy_root != row.frozen_policy(id, f.close)?
         || f.close.blue_score >= p.blue_score
         || f.close.block == p.block
         || f.close.clock_ms > clock.0

@@ -199,3 +199,39 @@ fn simultaneous_selected_clock_jump_restores_both_books_and_detects_missing_hist
     assert!(check_contract(r, None).is_err());
     assert!(check_contract(r, Some((terms.0, h(777), terms.2))).is_err());
 }
+
+#[test]
+fn only_explicit_zero_cut_queues_the_original_genesis_pool_once() {
+    let (model, artifact, genesis) = (h(10), h(11), h(2));
+    let params = PalwStateParamsV2::new(100, 10, 40, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0).unwrap();
+    let base = fixture_market_stage().market.unwrap().book;
+    for (cut, queued, declared, accepted) in
+        [(0, false, artifact, true), (0, true, artifact, true), (0, false, h(99), false), (1, false, artifact, true)]
+    {
+        let p = Profile { activation_daa: cut, ..base };
+        let mut initial = PalwChainStateV2::genesis();
+        let mut r = Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, LedgerScalarsV1 { daa: cut, burned: 0 });
+        let active = crate::palw_state_v2::moe3_migration::ACTIVE;
+        r.aux.insert((TABLE, index(active, model)), borsh::to_vec(&genesis).unwrap());
+        r.aux.insert((TABLE, key(b'z', model.as_byte_slice())), borsh::to_vec(&artifact).unwrap());
+        if queued {
+            r.aux.insert((TABLE, index(NEW, model)), borsh::to_vec(&genesis).unwrap());
+        }
+        initial.kernel_route = Some(r);
+        let book = crate::palw_tx_profile::TxProfile::market_1_book_id(h(1), genesis, &p);
+        let extras = PalwTransitionExtrasV1 {
+            batch_auction: Some(p),
+            t13_market_1: Some((h(1), genesis, book)),
+            autonomous_genesis_models: Some(std::sync::Arc::new(vec![(model, declared)])),
+            ..Default::default()
+        };
+        let mut b = TransitionBuilder::new(&initial, &params, false, false, false, false, &extras);
+        assert_eq!(activate(&mut b, p, true).is_ok(), accepted);
+        if accepted {
+            let r = db(&b.state).unwrap();
+            assert_eq!(entries(r, NEW).count(), usize::from(cut == 0));
+            assert_eq!(read::<Hash64>(r, NEW, model).unwrap(), (cut == 0).then_some(genesis));
+            assert!(activate(&mut b, p, true).is_err());
+        }
+    }
+}

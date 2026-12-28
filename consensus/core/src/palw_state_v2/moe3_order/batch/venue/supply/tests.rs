@@ -59,6 +59,9 @@ fn listing_market_freeze_commits_opening_assignment_and_generation_before_reorg(
         assert_ne!(original, row.policy(h(9)).unwrap());
     }
     assert_ne!(original, g.policy(h(11)).unwrap());
+    let close = fast_vss::PhaseCutV1 { block: h(12), blue_score: 70, daa_score: 70, clock_ms: g.window().unwrap().0 };
+    let sibling = fast_vss::PhaseCutV1 { block: h(13), ..close };
+    assert_ne!(g.frozen_policy(h(9), close).unwrap(), g.frozen_policy(h(9), sibling).unwrap());
     assert_eq!(original, Grant { finished: Some(h(12)), ..g }.policy(h(9)).unwrap());
 }
 #[test]
