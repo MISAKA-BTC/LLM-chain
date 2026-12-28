@@ -330,7 +330,11 @@ fn unique_pin<T>(pins: &[T], network: Hash64, domain: impl Fn(&T) -> Hash64) -> 
 }
 
 fn approved(network: Hash64) -> Checked<Option<&'static Book>> {
-    let Some(pin) = unique_pin(APPROVED, network, |p| p.manifest.network)? else { return Ok(None) };
+    lookup(APPROVED, network)
+}
+
+fn lookup(pins: &[Approved], network: Hash64) -> Checked<Option<&Book>> {
+    let Some(pin) = unique_pin(pins, network, |p| p.manifest.network)? else { return Ok(None) };
     let m = pin.manifest;
     if m.profile.mdc != Some(Trial::MAINNET_V4) { return Err(BAD); }
     pin.book.get_or_init(|| Book::authenticate(m, pin.digest).ok()).as_ref().map(Some).ok_or(BAD)
@@ -338,7 +342,7 @@ fn approved(network: Hash64) -> Checked<Option<&'static Book>> {
 
 fn selected_pin(state: &PalwChainStateV2) -> Checked<Option<&'static Book>> {
     let Some(route) = &state.kernel_route else { return Ok(None) };
-    approved(Hash64::from_bytes(route.header.policy.network_domain))
+    for_route(route)
 }
 /// No config flag or submitted replay can replace a reviewed release pin.
 pub(crate) fn approved_opening(network: Hash64, parent: Hash64, root: Hash64, at: u64) -> Checked<Hash64> {
@@ -365,7 +369,7 @@ pub(crate) fn migration(network: Hash64, profile: Profile) -> Checked<bool> {
     Ok(true)
 }
 fn for_route(r: &PalwKernelRouteStateV1) -> Checked<Option<&'static Book>> {
-    let approved = approved(Hash64::from_bytes(r.header.policy.network_domain));
+    let approved = approved(Hash64::from_bytes(r.header.policy.network_domain))?;
     if approved.is_none() && rows(r, b"MOE3/mdc24/").next().is_some() {
         return Err(BAD);
     }
@@ -569,9 +573,21 @@ fn validate_selected(s: &PalwChainStateV2, r: &PalwKernelRouteStateV1, book: &Bo
 // Net supply changes, refunds and transfers of issued custody never enter here.
 impl PalwChainStateV2 {
     pub fn mdc24_new_issuance(&self, parent: &Self, expected: Option<Profile>, genesis: Hash64) -> Checked<Option<u64>> {
+        // A missing activation or a different network cannot turn an
+        // already active journal into a fresh ledger with zero prior issue.
         let pin = selected_pin(self)?;
-        if pin.is_none() && expected.and_then(|p| p.mdc).is_none() {
-            return Ok(None);
+        let clock = |s: &Self| -> Checked<Option<Clock>> {
+            let Some(raw) = s.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, CLOCK.to_vec()))) else {
+                return Ok(None);
+            };
+            borsh::from_slice(raw).map(Some).map_err(|_| BAD)
+        };
+        let current = clock(self)?;
+        if expected.and_then(|p| p.mdc).is_none() {
+            if current.is_some_and(|(_, _, p)| p.mdc.is_some()) || clock(parent)?.is_some_and(|(_, _, p)| p.mdc.is_some()) {
+                return Err(BAD);
+            }
+            if pin.is_none() { return Ok(None); }
         }
         let tip = self.last_point().ok_or(BAD)?;
         let book = pin.filter(|b| tip.daa_score >= b.profile.activation_daa
@@ -581,22 +597,23 @@ impl PalwChainStateV2 {
         }
         let Some(p) = expected.filter(|p| p.mdc.is_some()) else { return Ok(None) };
         let selected = parent.last_point().ok_or(BAD)?;
-        let clock = |s: &Self| -> Checked<Option<Profile>> {
-            let Some(raw) = s.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, CLOCK.to_vec()))) else {
-                return Ok(None);
-            };
-            Ok(Some(borsh::from_slice::<Clock>(raw).map_err(|_| BAD)?.2))
-        };
-        if tip.daa_score < p.activation_daa || selected.daa_score > tip.daa_score || clock(self)? != Some(p) {
+        let (origin, now, active) = current.ok_or(BAD)?;
+        let domain = route(self)?.header.policy.network_domain;
+        if tip.daa_score < p.activation_daa || selected.daa_score > tip.daa_score || active != p || now < origin
+            || parent.kernel_route.as_ref().is_some_and(|r| r.header.policy.network_domain != domain)
+        {
             return Err(BAD);
         }
         // Only the first selected block may start without a parent ledger.
         // A historical cut imports its reviewed cumulative issue exactly once.
         let prior = if selected.block == genesis || selected.daa_score < p.activation_daa {
-            if clock(parent)?.is_some() { return Err(BAD); }
+            if clock(parent)?.is_some() || book.is_some_and(|b| b.parent != selected.block || b.opening.cut_ms != origin) {
+                return Err(BAD);
+            }
             book.map_or(0, |b| b.opening.issued_total)
         } else {
-            if clock(parent)? != Some(p) { return Err(BAD); }
+            let (start, previous, original) = clock(parent)?.ok_or(BAD)?;
+            if original != p || start != origin || previous > now { return Err(BAD); }
             parent.mdc_trial()?.ok_or(BAD)?.balances().1
         };
         let issued = self.mdc_trial()?.ok_or(BAD)?.balances().1;
@@ -606,6 +623,8 @@ impl PalwChainStateV2 {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod activation_boundary;
 
 #[test]
 fn mdc_history_lookup_reopens_only_the_selected_network_and_rejects_duplicate_pins() {
