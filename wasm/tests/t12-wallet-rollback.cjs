@@ -344,16 +344,22 @@ async function checkSameTipReservation(api, rpc, ctx, input) {
         await refused(() => ctx.observeMoe3ActionReceipt(id, raw), badPin);
     }
     await refused(() => ctx.rememberMarketPayoutReceipt(id, '{}'), badPin);
+    assert.equal(typeof ctx.rememberMoe3OrderUpdate, 'function');
+    // A replacement must name another original even before opening storage.
+    await refused(() => ctx.rememberMoe3OrderUpdate('{}', id, id, '{}'), badPin);
+    await refused(() => ctx.observeMoe3OrderUpdate('{}', id, id, undefined), badPin);
     for (const tail of ['../', 'A'.repeat(64), '1'.repeat(63), '0'.repeat(64) + '/']) {
         const reference = 'wallet-market-v1:' + tail;
         await refused(() => ctx.observeMoe3ActionReceipt(id, reference), badPin);
         await refused(() => ctx.observeMarketPayoutReceipt(id, reference), badPin);
+        await refused(() => ctx.observeMoe3OrderUpdate('{}', id, undefined, reference), badPin);
     }
     // A well-formed but absent handle must not fall back to a peer receipt.
     const absent = 'wallet-market-v1:' + '0'.repeat(64);
     const missing = 'missing or damaged local market checkpoint';
     await refused(() => ctx.observeMoe3ActionReceipt(id, absent), missing);
     await refused(() => ctx.observeMarketPayoutReceipt(id, absent), missing);
+    await refused(() => ctx.observeMoe3OrderUpdate('{}', id, undefined, absent), missing);
     await refused(() => ctx.observeMoe3MarketCapacity('{}', id, '18446744073709551615'), 'invalid market subject or pinned contract');
     assert.equal(typeof ctx.observeMoe3OrderUpdate, 'function');
     await refused(() => ctx.observeModelDisplay('1'.repeat(128), 'A'.repeat(128)), 'invalid display identifier');
