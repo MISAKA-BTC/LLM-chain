@@ -3378,8 +3378,13 @@ impl Submission {
     }
 }
 
-async fn submit_selected_claim(ctx: &Ctx, stage: &SignedStage, tip: Hash64, parent: Hash64) -> CliResult {
-    submit_selected_packet(ctx, stage, tip, parent, None).await?.require_complete()
+async fn submit_selected_claim(node: &wallet::NodeView, stage: &SignedStage, tip: Hash64, parent: Hash64) -> CliResult {
+    // The follower durably reserved one attempt. Never nest the ordinary
+    // transport retry loop inside it. Retain the original acceptance pin.
+    let mut current = stage.clone();
+    current.pinned_block = tip;
+    current.source_parent = parent;
+    submit_connected(node, current, true, Some(stage), None).await?.require_complete()
 }
 
 // Only an Original follower provides the PANEL close from this selected

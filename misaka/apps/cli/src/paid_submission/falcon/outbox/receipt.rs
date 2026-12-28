@@ -166,6 +166,7 @@ impl Receipt {
                 // Check the retained signed request at its original boundary.
                 // A subsequent freeze or rotation must not prevent a receipt read.
                 report["originalAuthorityVerified"] = Value::Null;
+                report["originalLegacyPosition"] = Value::Null;
                 let call = if let Some(saved) = intent.call_review {
                     let a = saved.authority;
                     let (generation, key_digest) = a.falcon.ok_or_else(|| error("missing historical Falcon binding"))?;
@@ -184,6 +185,14 @@ impl Receipt {
                             || !request.data.is_empty() || request.value == [0; 32])
                     {
                         return Err(error("retained payment differs from the original call review"));
+                    }
+                    if let Some(position) = saved.position {
+                        use kaspa_consensus_core::evm::{EvmAddress, model_market::evm_holder_v1};
+                        let holder = evm_holder_v1(EVM_CHAIN_ID, &EvmAddress::from_bytes(sender));
+                        if !position.matches(&request, holder) {
+                            return Err(error("legacy POSITION review differs from the original signed call"));
+                        }
+                        report["originalLegacyPosition"] = position.display(intent.selected);
                     }
                     report["originalAuthorityVerified"] = json!(true);
                     report["originalAccountGeneration"] = json!(a.generation.to_string());

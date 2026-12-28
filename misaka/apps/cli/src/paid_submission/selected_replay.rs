@@ -1,6 +1,6 @@
 //! The selected G14 seat follows one common assignment using its local model and fee authority.
 use super::{
-    SignedStage, worker_sink, read_with_transport_retry, check_paid_profile, contains_signed_group, error, qf1_source_body, save, selected_carriage, submit_selected_claim,
+    SignedStage, worker_sink, read_with_transport_retry, check_paid_profile, contains_signed_group, error, qf1_source_body, save, selected_carriage,
 };
 use crate::{CliError, CliResult, node::Ctx, wallet};
 use kaspa_consensus_core::{
@@ -15,7 +15,9 @@ use kaspa_rpc_core::api::rpc::RpcApi;
 use misaka_cli::paid_hex64::{ApprovalClockWait, AssignmentClaimAuthorization, FinalNotReady, worker_timing::WorkerTiming};
 use std::{path::Path, time::Duration};
 
+mod dispatch;
 mod watch;
+pub(super) use dispatch::Dispatch;
 pub(super) use watch::Review;
 
 /// Short-freeze profiles retain a direct round-to-close index. Other common
@@ -179,7 +181,7 @@ impl SignedRetry {
         }
         // After the bounded same-tip budget, keep watching for a new branch
         // or child. Never manufacture another signature or extend the grant.
-        self.due = [2, 5, 15].get(self.attempts).map(|&s| now + Duration::from_secs(s));
+        self.due = dispatch::DELAYS.get(self.attempts).map(|&s| now + Duration::from_secs(s));
         self.attempts = self.attempts.saturating_add(1);
         true
     }
@@ -196,7 +198,8 @@ impl SignedRetry {
 pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::Selector,
     auth: AssignmentClaimAuthorization, output: &Path, until: u64) -> CliResult {
     let slot = auth.slot;
-    let mut saved = watch::read(output, None)?;
+    let mut dispatch = Dispatch::open(output, until)?;
+    let mut saved = dispatch.load(None)?;
     let mut last_review: Option<Review> = None;
     let mut last_sample = std::time::Instant::now();
     let mut node = wallet::connect(ctx).await?;
@@ -267,7 +270,7 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
             if !changed && last_tip == Some(tip) { continue; }
             if changed {
                 check_paid_profile(&node).await?;
-                saved = watch::read(output, saved.as_ref())?;
+                saved = dispatch.load(saved.as_ref())?;
                 cached_close = None;
                 court_handoff = None;
                 inspected_duty = None;
@@ -292,6 +295,10 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
             return Err(error("claim review publication differs from its selected header"));
         }
         last_tip = Some(tip);
+        let until = match saved.as_ref() {
+            Some(stage) => dispatch.resume(&node, stage, tip)?,
+            None => until,
+        };
         if head.daa_score >= until {
             if !review.current(&node).await? { last_tip = None; continue; }
             return Err(error("assignment watch reached its DAA limit"));
@@ -430,7 +437,7 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
         }
         if auth.award {
             if super::selected_award::follow_tip(
-                ctx,
+                &mut dispatch,
                 &node,
                 &view,
                 &head,
@@ -451,7 +458,7 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
             continue;
         }
         let Some(actor) = auth.actor else {
-            if follow_final(ctx, &node, &view, &head, &auth, claim, close, intake.original_block, &draw, output, &mut saved, &mut retry,
+            if follow_final(&mut dispatch, &node, &view, &head, &auth, claim, close, intake.original_block, &draw, output, &mut saved, &mut retry,
                 &mut final_timing, &mut final_attempted, review).await? {
                 return Ok(());
             }
@@ -541,7 +548,7 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
                     Err(e) => return Err(error(e)),
                 };
                 save(output, tip, &node.params, &packet)?;
-                saved = Some(watch::read(output, None)?.ok_or_else(|| error("signed packet disappeared after save"))?);
+                saved = Some(dispatch.saved(&node)?);
                 replay_timing = clock.map(|clock| (duty, clock));
             }
         }
@@ -570,8 +577,8 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
                     last_tip = None;
                     continue;
                 }
-                if !review.current(&node).await? || !retry.begin_submission(tip) { continue; }
-                if let Err(e) = submit_selected_claim(ctx, stage, tip, view.parent).await {
+                let Some(result) = dispatch.submit(&node, review, view.parent, stage, &mut retry).await? else { continue };
+                if let Err(e) = result {
                     replay_timing = None;
                     if retry.await_selected(tip, e.code, std::time::Instant::now()) {
                         eprintln!("G14 awaiting selected reconciliation: {}", e.msg);
@@ -631,7 +638,7 @@ fn final_in_tip(txs: &[Transaction]) -> Option<Moe2AwardReference> {
 }
 
 async fn follow_final(
-    ctx: &Ctx,
+    dispatch: &mut Dispatch,
     node: &wallet::NodeView,
     view: &kaspa_consensus_core::palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1,
     head: &kaspa_rpc_core::RpcHeader,
@@ -754,7 +761,7 @@ async fn follow_final(
             Err(e) => return Err(error(e)),
         };
         save(output, head.hash, &node.params, &packet)?;
-        *saved = Some(watch::read(output, None)?.ok_or_else(|| error("signed packet disappeared after save"))?);
+        *saved = Some(dispatch.saved(node)?);
     }
     let stage = saved.as_ref().ok_or_else(|| error("missing signed Final"))?;
     let terms = stage.public_final.ok_or_else(|| error("missing Final terms"))?;
@@ -765,8 +772,8 @@ async fn follow_final(
     if head.daa_score >= terms.deadline_exclusive {
         return Err(error("signed Final reservation expired"));
     }
-    if !review.current(node).await? || !retry.begin_submission(head.hash) { return Ok(false); }
-    if let Err(e) = submit_selected_claim(ctx, stage, head.hash, view.parent).await {
+    let Some(result) = dispatch.submit(node, review, view.parent, stage, retry).await? else { return Ok(false) };
+    if let Err(e) = result {
         *timing = None;
         if retry.await_selected(head.hash, e.code, std::time::Instant::now()) {
             eprintln!("Final awaiting selected reconciliation: {}", e.msg);

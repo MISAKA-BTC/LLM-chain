@@ -1,6 +1,6 @@
 //! Retain only a trusted, local receipt checkpoint. A handle identifies
 //! that exact import, never the latest acceptance or permission to spend.
-use super::{ActionCheckpoint, Error, Hash64, MarketRequest, ProtectedPayment, Request, Result, UtxoContext, Value, id, invalid, json};
+use super::{ActionCheckpoint, Error, Hash, Hash64, MarketRequest, OrderUpdate, ProtectedPayment, Request, Result, UtxoContext, Value, id, invalid, json};
 use crate::utxo::payments::market_checkpoint;
 use kaspa_consensus_core::network::NetworkId;
 use sha2::{Digest, Sha256};
@@ -8,14 +8,29 @@ use sha2::{Digest, Sha256};
 const PREFIX: &str = "wallet-market-v1:";
 
 #[derive(Clone, Copy)]
-enum Subject {
+enum Subject<'a> {
+    Order { contract: &'a str, order: Hash64, replaced: Option<Hash64> },
     Action(Hash64),
     Payout(Hash64),
 }
 
-impl Subject {
+impl<'a> Subject<'a> {
+    fn order(contract: &'a str, order: &str, replaced: Option<&str>) -> Result<Self> {
+        let order = id(order)?;
+        let replaced = replaced.map(id).transpose()?;
+        if replaced == Some(order) {
+            return Err(invalid());
+        }
+        Ok(Self::Order { contract, order, replaced })
+    }
+
+    fn is_order(self) -> bool {
+        matches!(self, Self::Order { .. })
+    }
+
     fn scope(self) -> String {
         match self {
+            Self::Order { order, .. } => format!("order/{order}"),
             Self::Action(tx) => format!("market-action/{tx}"),
             Self::Payout(request) => format!("payout/{request}"),
         }
@@ -24,18 +39,30 @@ impl Subject {
     fn digest(self, network: NetworkId, raw: &[u8]) -> [u8; 32] {
         let mut digest = Sha256::new();
         digest.update(format!("{PREFIX}{network}/{}/", self.scope()));
+        if let Self::Order { replaced, .. } = self {
+            // OrderUpdate also checks the canonical contract and both order IDs.
+            digest.update(replaced.unwrap_or_default().as_bytes());
+        }
         digest.update(raw);
         digest.finalize().into()
     }
 
-    fn parse(self, network: NetworkId, raw: &str) -> Result<MarketRequest> {
+    fn parse(self, network: NetworkId, raw: Option<&str>) -> Result<MarketRequest> {
         let ((genesis, params, schedule), request) = match self {
+            Subject::Order { contract, order, replaced } => {
+                let replaced = replaced.map(|h| h.to_string());
+                let update = OrderUpdate::parse(network, contract, &order.to_string(), replaced.as_deref(), raw)?;
+                let scope: Value = serde_json::from_str(contract).map_err(|_| invalid())?;
+                let hash = |name: &str| scope[name].as_str().and_then(|s| s.parse::<Hash>().ok()).ok_or_else(invalid);
+                let genesis = id(scope["genesis"].as_str().ok_or_else(invalid)?)?;
+                ((genesis, hash("consensusParamsId")?, hash("consensusScheduleId")?), Request::Order(update))
+            }
             Subject::Action(tx) => {
-                let pin = ActionCheckpoint::parse(raw, network, tx).map_err(|_| invalid())?;
+                let pin = ActionCheckpoint::parse(raw.ok_or_else(invalid)?, network, tx).map_err(|_| invalid())?;
                 (pin.identity(), Request::Action(Box::new(pin)))
             }
             Subject::Payout(id) => {
-                let pin = ProtectedPayment::parse(raw, network, id).map_err(|_| invalid())?;
+                let pin = ProtectedPayment::parse(raw.ok_or_else(invalid)?, network, id).map_err(|_| invalid())?;
                 (pin.identity(), Request::Payout(Box::new(pin)))
             }
         };
@@ -44,22 +71,22 @@ impl Subject {
 
     async fn remember(self, ctx: &UtxoContext, raw: &str) -> Result<String> {
         let network = ctx.processor().network_id()?;
-        self.parse(network, raw)?;
+        self.parse(network, Some(raw))?;
         if !ctx.network_matches_processor() {
             return Err(Error::StaleUtxoObservation);
         }
         let digest = self.digest(network, raw.as_bytes());
-        market_checkpoint(network, digest, Some(raw.as_bytes().to_vec())).await?;
+        market_checkpoint(network, digest, Some(raw.as_bytes().to_vec()), self.is_order()).await?;
         if !ctx.network_matches_processor() || ctx.processor().network_id()? != network {
             return Err(Error::StaleUtxoObservation);
         }
         Ok(format!("{PREFIX}{}", faster_hex::hex_string(&digest)))
     }
 
-    async fn observe(self, ctx: &UtxoContext, source: &str) -> Result<String> {
+    async fn observe(self, ctx: &UtxoContext, source: Option<&str>) -> Result<String> {
         let network = ctx.processor().network_id()?;
         let scope = self.scope();
-        let Some(reference) = source.strip_prefix(PREFIX) else {
+        let Some(reference) = source.and_then(|s| s.strip_prefix(PREFIX)) else {
             let request = self.parse(network, source)?;
             return ctx.read_guarded_market(&scope, network, std::future::ready(Ok(request))).await;
         };
@@ -67,11 +94,11 @@ impl Subject {
         // Enter the same request clock as a direct wRPC read *before*
         // waiting on IndexedDB. A late load must not replace a newer read.
         ctx.read_guarded_market(&scope, network, async {
-            let raw = market_checkpoint(network, digest, None).await?;
+            let raw = market_checkpoint(network, digest, None, self.is_order()).await?;
             if self.digest(network, &raw) != digest {
                 return Err(invalid());
             }
-            self.parse(network, std::str::from_utf8(&raw).map_err(|_| invalid())?)
+            self.parse(network, Some(std::str::from_utf8(&raw).map_err(|_| invalid())?))
         })
         .await
     }
@@ -86,7 +113,22 @@ fn decode_reference(reference: &str) -> Result<[u8; 32]> {
     Ok(digest)
 }
 
+pub(super) async fn observe_order(
+    ctx: &UtxoContext, contract: &str, order: &str, replaced: Option<&str>, checkpoint: Option<&str>,
+) -> Result<String> {
+    Subject::order(contract, order, replaced)?.observe(ctx, checkpoint).await
+}
+
 impl UtxoContext {
+    /// Retain a trusted local nextPaymentCheckpoint (or legacy nextCheckpoint)
+    /// only after consuming the order comparison. The handle is immutable.
+    pub async fn remember_moe3_order_update(
+        &self, contract: &str, order: &str, replaced: Option<&str>, checkpoint: &str,
+    ) -> Result<String> {
+        Subject::order(contract, order, replaced)?.remember(self, checkpoint).await
+    }
+
+
     /// Import the original local actionCheckpoint, orderedActionCheckpoint or refundActionCheckpoint. Keep the
     /// returned handle with the independently known transaction ID.
     pub async fn remember_moe3_action_receipt(&self, transaction: &str, checkpoint: &str) -> Result<String> {
@@ -102,13 +144,13 @@ impl UtxoContext {
     /// Recheck a trusted action checkpoint or its local handle. Historical
     /// account changes must never be added to current UTXO totals.
     pub async fn observe_moe3_action_receipt(&self, transaction: &str, checkpoint: &str) -> Result<String> {
-        Subject::Action(id(transaction)?).observe(self, checkpoint).await
+        Subject::Action(id(transaction)?).observe(self, Some(checkpoint)).await
     }
 
     /// Recheck a previously protected P2 checkpoint or its local handle.
     /// This cannot release a local input or authorize an external provider.
     pub async fn observe_market_payout_receipt(&self, request: &str, checkpoint: &str) -> Result<String> {
-        Subject::Payout(id(request)?).observe(self, checkpoint).await
+        Subject::Payout(id(request)?).observe(self, Some(checkpoint)).await
     }
 }
 
@@ -185,6 +227,21 @@ mod tests {
         assert_ne!(original, Subject::Payout(tx).digest(main, raw));
         assert_ne!(original, Subject::Action(Hash64::from_u64_word(2)).digest(main, raw));
         assert_ne!(original, subject.digest(main, b"new acceptance"));
+    }
+
+    #[test]
+    fn order_history_shares_the_direct_read_clock_but_never_another_replacement_handle() {
+        let network = NetworkId::new(NetworkType::Mainnet);
+        let order = Hash64::from_u64_word(1).to_string();
+        let old = Hash64::from_u64_word(2).to_string();
+        let a = Subject::order("contract", &order, None).unwrap();
+        let b = Subject::order("contract", &order, Some(&old)).unwrap();
+        assert_eq!(a.scope(), format!("order/{order}"));
+        assert_eq!(a.scope(), b.scope());
+        assert_ne!(a.digest(network, b"pin"), b.digest(network, b"pin"));
+        assert_ne!(a.digest(network, b"pin"), Subject::Action(id(&order).unwrap()).digest(network, b"pin"));
+        assert!(Subject::order("contract", &order, Some(&order)).is_err());
+        assert!(b.parse(network, Some("untrusted")).is_err());
     }
 
     #[test]

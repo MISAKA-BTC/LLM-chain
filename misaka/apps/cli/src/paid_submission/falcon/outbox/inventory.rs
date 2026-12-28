@@ -6,7 +6,7 @@ use crate::paid_submission::grant_inventory;
 use kaspa_consensus_core::tx::{Transaction, TransactionOutpoint};
 use misaka_input_reservations::shared::{AccountSlot, RequiredHold};
 
-fn scan(home: &Path, mut visit: impl FnMut(Outbox) -> CliResult) -> CliResult {
+pub(super) fn scan(home: &Path, mut visit: impl FnMut(Outbox) -> CliResult) -> CliResult {
     let root = home.join(".misaka-account-v1");
     match root.symlink_metadata() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),

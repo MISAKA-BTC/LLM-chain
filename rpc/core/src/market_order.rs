@@ -5,6 +5,8 @@ use kaspa_consensus_core::{
     palw_market_observation_v1::{Anchor, OrderContract, SETTLEMENT_VIEW, check_order_result, valid_query},
 };
 use serde_json::Value;
+mod credits;
+pub use credits::{CreditHistory, compare_order_credits};
 
 /// Network and local import generation must not change across a market
 /// read, including a read spanning both sides of a replacement. Legacy
@@ -259,6 +261,7 @@ pub struct OrderUpdate {
     order: Hash64,
     replaced: Option<Hash64>,
     saved: Option<kaspa_consensus_core::palw_market_observation_v1::OrderCheckpoint>,
+    prior_credits: Option<CreditHistory>,
 }
 
 impl OrderUpdate {
@@ -280,14 +283,14 @@ impl OrderUpdate {
             return Err(invalid("replacement repeats its original order"));
         }
         let contract = OrderContract::from_trusted_json(contract, network).map_err(invalid)?;
-        let saved = if let Some(raw) = saved {
-            let point = decode_checkpoint(raw).ok_or_else(|| invalid("invalid local market checkpoint"))?;
+        let (saved, prior_credits) = if let Some(raw) = saved {
+            let (point, credits) = credits::decode(raw).map_err(invalid)?;
             point.check_scope(&contract, order, replaced).map_err(invalid)?;
-            Some(point)
+            (Some(point), credits)
         } else {
-            None
+            (None, None)
         };
-        Ok(Self { contract, order, replaced, saved })
+        Ok(Self { contract, order, replaced, saved, prior_credits })
     }
 
     /// Call both reads at the same selected tip. Network errors retain the
@@ -323,6 +326,9 @@ impl OrderUpdate {
         Ok((primary, old))
     }
 
+    /// nextPaymentCheckpoint is optional and local. Consumers tracking
+    /// outputs retain their prior string on incomplete reads. The legacy
+    /// nextCheckpoint continues to represent the order snapshots only.
     pub async fn read_with_refunds(
         &self, client:&(impl crate::api::rpc::RpcApi + ?Sized), tip:Hash64,
     )->crate::RpcResult<String>{
@@ -342,6 +348,12 @@ impl OrderUpdate {
             || Publication::read(client,tip).await?!=before || client.get_sink().await?.sink!=tip {
             return Err(moved(tip))
         }
+        credits::attach(&mut result,self.prior_credits.as_ref(),before.epoch).map_err(|why|{
+            use crate::error::{DiagnosticCode, RetryClass, RpcDiagnostic, RpcError};
+            let mut d=RpcDiagnostic::new(DiagnosticCode::Corrupt, RetryClass::AfterRecovery, why.into());
+            d.parent=Some(tip);
+            RpcError::Diagnostic(Box::new(d))
+        })?;
         Ok(result.to_string())
     }
 

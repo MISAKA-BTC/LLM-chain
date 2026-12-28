@@ -6,6 +6,7 @@ use crate::paid_submission::{
     write_new_json,
 };
 use funding::{Input, Plan};
+use kaspa_rpc_core::market_order::CreditHistory;
 use kaspa_consensus_core::{config::params::Params, hashing::tx::hash};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -415,14 +416,14 @@ pub(super) async fn receipt(ctx: &Ctx, id: Hash64, remember: bool) -> CliResult 
             if attempt == 0 { continue; }
             return Err(error("POSITION receipt disconnected. Reconnect and repeat the review without re-signing."));
         }
-        let (cursor, result, next, selected) = result?;
-        return deliver_receipt(cursor, result, next, selected);
+        let (cursor, result, next, selected, credits) = result?;
+        return deliver_receipt(cursor, result, next, selected, credits);
     }
     unreachable!()
 }
 
 type Receipt = (Option<comparison::Comparison>, Value,
-    Option<comparison::Update>, Option<Acceptance>);
+    Option<comparison::Update>, Option<Acceptance>, Option<CreditHistory>);
 
 fn submission_stage(directory: &Path, stamp: &Stamp) -> Result<&'static str, CliError> {
     let dispatch = read::<Stamp>(&directory.join("dispatch.json"), 4096)?;
@@ -491,7 +492,11 @@ async fn read_receipt(node: &NodeView, id: Hash64, remember: bool) -> Result<Rec
     result["inputReservationVerified"] = json!(held);
     result["transportAttempt"] = json!(attempt);
     result["originalEndpointMatches"] = json!(review.endpoint.map(|e| dispatch::endpoint(node).map(|now| e == now)).transpose()?);
+    let mut credits = None;
     if let Some(saved_cursor) = cursor.as_ref() {
+        if !result["settlement"].is_null() {
+            credits = saved_cursor.compare_credits(&mut result, next.is_some())?;
+        }
         let verified = result["acceptanceComparison"]["status"] != "historyUnavailable";
         result["acceptanceComparison"]["lastWithdrawn"] = json!(saved_cursor.last_withdrawn(selected,verified));
         result["comparisonMode"] = json!(if remember { "remember" } else { "read-only" });
@@ -502,18 +507,18 @@ async fn read_receipt(node: &NodeView, id: Hash64, remember: bool) -> Result<Rec
             "previousSnapshotSaved":saved.is_some(), "previousSnapshotMatched":saved.is_some() && next.is_some(),
         });
     }
-    Ok((cursor, result, if remember { next } else { None }, selected))
+    Ok((cursor, result, if remember { next } else { None }, selected, credits))
 }
 
 fn deliver_receipt(
     cursor: Option<comparison::Comparison>, result: Value,
-    next: Option<comparison::Update>, selected: Option<Acceptance>,
+    next: Option<comparison::Update>, selected: Option<Acceptance>, credits: Option<CreditHistory>,
 ) -> CliResult {
     if let Some(cursor) = cursor {
         // Do not advance past a removed fill if the consumer never receives
         // its comparison. A failed publication can be read again.
         use std::io::Write;
-        cursor.commit(next, selected, || {
+        cursor.commit_with_credits(next, selected, credits, || {
             let mut out = std::io::stdout().lock();
             writeln!(out, "{result}").and_then(|_| out.flush()).map_err(error)
         })?;

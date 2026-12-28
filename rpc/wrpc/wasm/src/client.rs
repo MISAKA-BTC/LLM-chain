@@ -375,18 +375,21 @@ impl RpcClient {
         })?;
         let result = kaspa_rpc_core::market_order::read_order_json(
             self.client().as_ref(), network, &contract, &order, previous_block.as_deref(), previous_root.as_deref(),
-        ).await.map_err(failure)?;
+        ).await;
         if self.network_id() != Some(network) || !self.client().same_read_session(&session) {
             return Err(failure(RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
                 DiagnosticCode::Conflict, RetryClass::Replan, "wallet connection or network changed during order read".into(),
             )))));
         }
-        Ok(result)
+        result.map_err(failure)
     }
 
     /// Read an order and optionally its replaced order at one publication.
-    /// Supply a trusted local contract. Save nextCheckpoint only after
-    /// consuming both comparisons. On null or error keep the old string.
+    /// Pin the trusted contract locally. Store nextPaymentCheckpoint
+    /// after consuming both comparisons to track historical outputs.
+    /// For settlement alone, nextCheckpoint is still accepted. Keep the
+    /// prior string on null, a superseded read or error. Never send it
+    /// to a peer or use it as a spendability decision.
     #[wasm_bindgen(js_name = getMoe3OrderUpdate)]
     pub async fn get_moe3_order_update(
         &self,
@@ -409,14 +412,22 @@ impl RpcClient {
         })?;
         let update = OrderUpdate::parse(network, &contract, &order, replaced.as_deref(), checkpoint.as_deref()).map_err(failure)?;
         let client = self.client();
-        let tip = client.get_sink().await.map_err(failure)?.sink;
-        let report = update.read_with_refunds(client.as_ref(), tip).await.map_err(failure)?;
-        if client.get_sink().await.map_err(failure)?.sink != tip || self.network_id() != Some(network) || !client.same_read_session(&session) {
+        let result = async {
+            let tip = client.get_sink().await?.sink;
+            let report = update.read_with_refunds(client.as_ref(), tip).await?;
+            if client.get_sink().await?.sink != tip {
+                return Err(RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
+                    DiagnosticCode::Conflict, RetryClass::Replan, "market tip changed during order update".into(),
+                ))));
+            }
+            Ok(report)
+        }.await;
+        if self.network_id() != Some(network) || !client.same_read_session(&session) {
             return Err(failure(RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
                 DiagnosticCode::Conflict, RetryClass::Replan, "wallet endpoint, network or market tip changed during order update".into(),
             )))));
         }
-        Ok(report)
+        result.map_err(failure)
     }
 
     /// Pin the exact local 'palw market-capacity-contract' text. Optional
@@ -440,13 +451,13 @@ impl RpcClient {
         let claim = claim.map(|id| id.parse::<Hash64>().ok().filter(|v| *v != Hash64::default() && v.to_string() == id)
             .ok_or_else(invalid)).transpose()?;
         let round = signed_round.map(|s| s.parse::<u64>().ok().filter(|n| n.to_string() == s).ok_or_else(invalid)).transpose()?;
-        let doc = self.client().read_market_capacity(&rules, claim, round).await.map_err(|e| JsValue::from_str(&e.wrpc_message()))?;
+        let doc = self.client().read_market_capacity(&rules, claim, round).await;
         if self.network_id() != Some(network) {
             return Err(JsValue::from_str(&RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
                 DiagnosticCode::Conflict, RetryClass::Replan, "capacity network changed".into(),
             ))).wrpc_message()));
         }
-        Ok(doc.to_string())
+        doc.map(|v| v.to_string()).map_err(|e| JsValue::from_str(&e.wrpc_message()))
     }
 
     /// Recheck the txid against actionCheckpoint from a trusted local
@@ -462,13 +473,13 @@ impl RpcClient {
         let network=self.network_id().ok_or_else(invalid)?;
         let id=transaction.parse::<Hash64>().ok().filter(|id| id.to_string()==transaction).ok_or_else(invalid)?;
         let pin=ActionCheckpoint::parse(&checkpoint,network,id).map_err(|_|invalid())?;
-        let doc=self.client().read_market_action(&pin).await.map_err(|e|JsValue::from_str(&e.wrpc_message()))?;
+        let doc=self.client().read_market_action(&pin).await;
         if self.network_id()!=Some(network) {
             return Err(JsValue::from_str(&RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
                 DiagnosticCode::Conflict, RetryClass::Replan, "POSITION network changed".into(),
             ))).wrpc_message()));
         }
-        Ok(doc.to_string())
+        doc.map(|v| v.to_string()).map_err(|e| JsValue::from_str(&e.wrpc_message()))
     }
 
     /// Check a protected native payment against its original request and a
@@ -484,13 +495,13 @@ impl RpcClient {
         let network=self.network_id().ok_or_else(invalid)?;
         let id=request.parse::<Hash64>().ok().filter(|id| id.to_string()==request).ok_or_else(invalid)?;
         let pin=ProtectedPayment::parse(&checkpoint,network,id).map_err(|_|invalid())?;
-        let doc=self.client().read_market_payout(&pin).await.map_err(|e|JsValue::from_str(&e.wrpc_message()))?;
+        let doc=self.client().read_market_payout(&pin).await;
         if self.network_id()!=Some(network) {
             return Err(JsValue::from_str(&RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
                 DiagnosticCode::Conflict, RetryClass::Replan, "payout network changed".into(),
             ))).wrpc_message()));
         }
-        Ok(doc.to_string())
+        doc.map(|v| v.to_string()).map_err(|e| JsValue::from_str(&e.wrpc_message()))
     }
 
     /// Read a selected service payment and, optionally, its direct spend on
@@ -520,13 +531,13 @@ impl RpcClient {
         })?;
         let result = kaspa_rpc_core::service_income::read_income_json(
             self.client().as_ref(), network, &contract, &claim, &recipient, successor.as_deref(),
-        ).await.map_err(failure)?;
+        ).await;
         if self.network_id() != Some(network) || !self.client().same_read_session(&session) {
             return Err(failure(RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
                 DiagnosticCode::Conflict, RetryClass::Replan, "wallet connection or network changed during service income read".into(),
             )))));
         }
-        Ok(result)
+        result.map_err(failure)
     }
 
     /// Set the resolver for the RPC client.
