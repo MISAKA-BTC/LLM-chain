@@ -25,18 +25,6 @@ pub(super) fn check_vote(snapshot: &FastCycleSnapshotV1, round: &RoundSnapshotV1
         &MLDSA87Signature::new(packet[wire::SHORT_MESSAGE_BYTES..].try_into().map_err(bad)?),
     ).map_err(|_| bad("short vote is not an original holder signature"))
 }
-pub(super) fn check_publication(
-    snapshot: &FastCycleSnapshotV1,
-) -> impl Fn(&dyn ConsensusApi) -> io::Result<()> + Send + Sync + 'static {
-    let (tip, epoch) = (snapshot.tip, snapshot.import_epoch);
-    let end = snapshot.lease.lease.original_service_until_exclusive_daa;
-    move |api| {
-        view::current(api, tip, epoch)?;
-        if api.get_virtual_daa_score() >= end { return Err(io::ErrorKind::WouldBlock.into()); }
-        Ok(())
-    }
-}
-
 fn retain_vote(root: &Path, snapshot: &FastCycleSnapshotV1, round: &RoundSnapshotV1, seat: usize, packet: &[u8]) -> io::Result<()> {
     check_vote(snapshot, round, seat, packet)?;
     retain_checked_vote(root, snapshot, round, seat, packet)
@@ -138,10 +126,11 @@ impl ActiveWorker {
     pub(super) fn poll_publication(
         &mut self, native: &dyn ConsensusApi, snapshot: &FastCycleSnapshotV1,
         cycle: &CycleSnapshotV1, round: &RoundSnapshotV1, purpose: usize, seat: usize,
-        peers: &[SocketAddr; 4], custody: &DealerCustody<'_>,
+        peers: &[SocketAddr; 4], custody: &DealerCustody<'_>, window: DutyWindow,
     ) -> io::Result<PublicationWork> {
         let mut work = PublicationWork::default();
         let vote = custody.short_vote(native, snapshot, cycle, round, &self.key, &self.storage, &mut |name, message| {
+            window.check(native)?;
             work.journal = true;
             self.authority.packet(&self.root, snapshot.point.daa_score, round.round.id(), name, message)
         })?;
@@ -160,9 +149,9 @@ impl ActiveWorker {
             }
             let freeze = round.freeze.ok_or_else(|| bad("short quorum lost native freeze"))?;
             let scope = (round.round.id(), freeze.close.block, freeze.freeze);
-            check_publication(snapshot)(native)?;
+            window.check(native)?;
             if let Some(packet) = short_quorum(&self.root, &snapshot.holder_keys, scope, &votes)? {
-                check_publication(snapshot)(native)?;
+                window.check(native)?;
                 self.authority.packet(&self.root, snapshot.point.daa_score, round.round.id(), "short-freeze", &packet)?;
                 self.queue_publication(snapshot.lease.id(), cycle.sequence, round.round.id(), "short-freeze".into(), packet)?;
                 // Share publication requires the native acceptance of this packet.
@@ -192,9 +181,9 @@ impl ActiveWorker {
                         self.private_attempts.insert(id, Instant::now());
                         let timeout = Duration::from_secs(2);
                         let exchange = (|| -> io::Result<()> {
-                            view::current(native, snapshot.tip, snapshot.import_epoch)?;
+                            window.check(native)?;
                             self.authority.private_attempt(&self.root, snapshot.point.daa_score, &body)?;
-                            view::current(native, snapshot.tip, snapshot.import_epoch)?;
+                            window.check(native)?;
                             // Reopen the exact saved vote after connect. A
                             // lost continuation cannot create another debit.
                             let key = continuation::Private {
@@ -214,6 +203,7 @@ impl ActiveWorker {
             }
         }
         let packets = custody.release_packets(native, snapshot, cycle, round, &self.key, &self.storage, &mut |name, message| {
+            window.check(native)?;
             work.journal = true;
             self.authority.packet(&self.root, snapshot.point.daa_score, round.round.id(), name, message)
         })?;
@@ -230,14 +220,15 @@ impl ActiveWorker {
     pub(super) fn answer_short(
         &mut self, native: &dyn ConsensusApi, snapshot: &FastCycleSnapshotV1,
         cycle: &CycleSnapshotV1, round: &RoundSnapshotV1, seat: usize,
-        custody: &DealerCustody<'_>, stream: TimedStream,
+        custody: &DealerCustody<'_>, stream: TimedStream, window: DutyWindow,
     ) -> io::Result<()> {
-        check_publication(snapshot)(native)?;
+        window.check(native)?;
         let own = custody.short_vote(native, snapshot, cycle, round, &self.key, &self.storage, &mut |name, message| {
+            window.check(native)?;
             self.authority.packet(&self.root, snapshot.point.daa_score, round.round.id(), name, message)
         })?.ok_or(io::ErrorKind::WouldBlock)?;
         retain_vote(&self.root, snapshot, round, seat, &own)?;
-        self.short_replies.dispatch(native, stream, [&own], None, check_publication(snapshot))?;
+        self.short_replies.dispatch(native, stream, [&own], None, move |api| window.check(api))?;
         view::current(native, snapshot.tip, snapshot.import_epoch)
     }
 }

@@ -300,10 +300,20 @@ impl ActiveWorker {
         {
             return Ok(());
         }
+        // A temporary Original lookup wait keeps the same permit and socket
+        // cutoff. A completed lookup with an expired duty retires this route.
+        let result = DutyWindow::read(native, &snapshot, cycle, round).map(Some);
+        let Some((source, window)) = self.sessions.after_read(
+            source, tip, epoch, result,
+            |previous, next| dispatch::extends_selection(native, (previous, import), (next, epoch), resident),
+            || view::current(native, tip, epoch),
+        )? else { return Ok(()) };
+        if !window.open(native)? { return Ok(()); }
         let Some(channels) = self.channels(native, settings, &snapshot, purpose)? else { return Ok(()) };
+        window.check(native)?;
         self.authority.round(&self.root, snapshot.point.daa_score, route.lease, claim, &round.round)?;
         let body = borsh::to_vec(&route)?;
-        let current = || view::current(native, tip, epoch);
+        let current = || window.check(native);
         let timeout = Duration::from_secs(2);
         if let Some(expected) = vote {
             let Source::Dial(mut dial) = source else {
@@ -326,7 +336,7 @@ impl ActiveWorker {
             let permit = dial.permit.take().ok_or_else(|| bad("short-vote connection lost reply reservation"))?;
             let statement = digest(&signed[..kaspa_consensus_core::palw_tb1::fast_cycle_release::SHORT_MESSAGE_BYTES]);
             return self.short_replies.dispatch(native, dial.stream(timeout)?, [TAG, &body, &signed],
-                Some((peer, publication::ShortReply { epoch, route, claim, statement }, permit)), publication::check_publication(&snapshot));
+                Some((peer, publication::ShortReply { epoch, route, claim, statement }, permit)), move |api| window.check(api));
         }
 
         if route.cross != 255 && route.cross >= 4 {
