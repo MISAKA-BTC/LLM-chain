@@ -83,15 +83,78 @@ fn validate_hold(
     Ok(())
 }
 
+/// The original journal runs in forward order even for undo. Each accepted
+/// spend removes its own hold and writes its cursor before the next carrier.
+/// Do not confuse a merged carrier's identity with the accepting block.
+pub(super) fn check_debits(block: Hash64, entries: &[crate::palw_state_v2::PalwDeltaEntryV2]) -> io::Result<()> {
+    use crate::palw_state_v2::PalwDeltaEntryV2::KernelRouteRow;
+    let mut previous: Option<&crate::palw_state_v2::PalwDeltaEntryV2> = None;
+    let mut pending = None;
+    let mut last: Option<&[u8]> = None;
+    for e in entries {
+        let KernelRouteRow { table: TABLE, key, old, new } = e else { continue };
+        if let Some(work) = key.strip_prefix(USED) {
+            let Some(KernelRouteRow { table: TABLE, key: held, old: Some(before), new: None }) = previous else {
+                return Err(invalid());
+            };
+            let credit: ConsumedCredit = borsh::from_slice(new.as_deref().ok_or_else(invalid)?)?;
+            if old.is_some() || pending.is_some() || held.strip_prefix(HELD) != Some(work)
+                || credit.accepting != block || credit.spend.work.as_byte_slice() != work
+                || credit.reservation != borsh::from_slice::<CreditHold>(before)?
+                || credit.reservation.purpose != credit.spend.purpose
+                || !(credit.reservation.freeze.first_slot..credit.reservation.freeze.end_slot_exclusive).contains(&credit.spend.slot)
+            {
+                return Err(invalid());
+            }
+            pending = Some((credit.carrier, credit.spend.slot));
+        } else if key == CURSOR {
+            let bytes = new.as_deref().ok_or_else(invalid)?;
+            let (slot, clock) = super::decode_carrier_cursor(bytes)?;
+            if last.is_some_and(|expected| old.as_deref() != Some(expected))
+                || old.as_deref().map(super::decode_carrier_cursor).transpose()?.is_some_and(|(prior, _)| prior >= slot)
+            {
+                return Err(invalid());
+            }
+            match (clock, pending.take()) {
+                (Some(c), Some((carrier, used))) if !c.control && (c.block, slot) == (carrier, used) => {}
+                (Some(c), None) if c.control && c.block == block => {}
+                // Legacy u64 cursors do not attest a carrier identity.
+                (None, Some((_, used))) if used == slot => {}
+                (None, None) => {}
+                _ => return Err(invalid()),
+            }
+            last = Some(bytes);
+        } else if pending.is_some() {
+            return Err(invalid());
+        }
+        previous = Some(e);
+    }
+    if pending.is_some() { return Err(invalid()); }
+    Ok(())
+}
+
 fn check_acceptance_ring(route: &PalwKernelRouteStateV1) -> io::Result<()> {
     use super::history::{NEXT, PLAN, POINT, SLOT, ScheduleAcceptance, is_retained_payload};
     for (suffix, raw) in rows(route, PLAN) {
-        id(suffix)?;
-        if let Some(view) = borsh::from_slice::<Option<ScheduleAcceptance>>(super::history::plan_record(raw)?.1)? {
+        let anchor = id(suffix)?;
+        let (score, payload) = super::history::plan_record(raw)?;
+        if let Some(view) = borsh::from_slice::<Option<ScheduleAcceptance>>(payload)? {
             let mut positions = BTreeSet::new();
-            if view.rows.len() as u64 > view.entries || view.rows.iter().any(|(source, index, _, payload)|
-                *index == 0 || !positions.insert((*source, *index)) || !payload.starts_with(b"TB1SPL01")
+            let mut transactions = BTreeSet::new();
+            if view.rows.len() as u64 > view.entries || view.rows.iter().any(|(source, index, tx, payload)|
+                *index == 0 || !positions.insert((*source, *index)) || !transactions.insert(*tx) || !payload.starts_with(b"TB1SPL01")
             ) { return Err(invalid()); }
+            // Modern captures split a single native acceptance at the anchor.
+            // The rolling half can rotate out or exceed its own byte allowance.
+            if score.is_some()
+                && let Some(other) = route.aux.get(&(TABLE, super::key(POINT, anchor)))
+                && let Some(other) = borsh::from_slice::<Option<ScheduleAcceptance>>(other)?
+                && (view.entries != other.entries || other.rows.len() as u64 > view.entries - view.rows.len() as u64
+                    || other.rows.iter().any(|(source, index, tx, payload)| positions.contains(&(*source, *index))
+                        || transactions.contains(tx) || payload.starts_with(b"TB1SPL01")))
+            {
+                return Err(invalid());
+            }
         }
     }
     let mut blocks = BTreeSet::new();
@@ -406,6 +469,28 @@ mod tests {
         palw_unified_carrier_and_eligibility_v1::schedule::{ExecPurpose, ScheduledSpend},
         tx::TransactionOutpoint,
     };
+
+    #[test]
+    fn retained_plan_and_packets_cannot_share_a_position_or_an_accepted_transaction() {
+        use super::super::history::{NEXT, PLAN, POINT, SLOT, ScheduleAcceptance};
+        let id = Hash64::from_u64_word;
+        let mut route = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(id(1), id(2)), None, Default::default());
+        let packet = |index, tx, entries, data: &[u8]| borsh::to_vec(&Some(ScheduleAcceptance {
+            entries, rows: vec![(id(8), index, id(tx), data.to_vec())]
+        })).unwrap();
+        let plan = [b"TB1SAP01".as_slice(), &42u64.to_be_bytes(), &packet(1, 9, 2, b"TB1SPL01")].concat();
+        route.aux.insert((TABLE, super::super::key(PLAN, id(7))), plan);
+        check_acceptance_ring(&route).unwrap();
+        route.aux.insert((TABLE, NEXT.to_vec()), borsh::to_vec(&1u32).unwrap());
+        route.aux.insert((TABLE, [SLOT, &0u32.to_be_bytes()].concat()), borsh::to_vec(&id(7)).unwrap());
+        let point = (TABLE, super::super::key(POINT, id(7)));
+        for (index, tx, count, ok) in [(2, 10, 2, true), (2, 9, 2, false), (1, 10, 2, false), (2, 10, 3, false)] {
+            route.aux.insert(point.clone(), packet(index, tx, count, b"TB1VSP01"));
+            assert_eq!(check_acceptance_ring(&route).is_ok(), ok);
+        }
+        route.aux.insert(point, vec![0]);
+        check_acceptance_ring(&route).unwrap();
+    }
 
     #[test]
     fn acceptance_snapshot_binds_positions_to_the_rotating_block_index() {
