@@ -1,8 +1,10 @@
 # T13　統合状況と残件
 
-**2026-12-28　統合76**　LLMarket `ae32fde5a1`、Studio `0bf6aa8`。[通常経路の変更](t13-rfc-implementation.md#integration-76)と[実測の引継ぎ](../devnet/t13-market-rewards.md#market-76)。
+**2026-12-28　統合77**　LLMarket `89cde7c3ab`、Studio `0bf6aa8`。[通常経路の変更](t13-rfc-implementation.md#integration-77)と[実測の引継ぎ](../devnet/t13-market-rewards.md#market-77)。
 
-## 統合76の実装進捗　57 / 80点（71.25%）
+[②の次の担当](t13-codex2-material-retention-goal.md)はRFC-0018の共有資料、保持期限と中断後の回収。①はTB1・EXEC・市場・EVM保留処理と統合、③はクライアントと外部RPCを担当する。
+
+## 統合76時点の実装進捗　57 / 80点（71.25%）
 
 採択済みの20 RFCを[従来と同じ基準](#implementation-estimate)で各4点満点とした静的な見積もり。統合75から据え置き。全20件の内訳は次のとおり。
 
@@ -14,12 +16,12 @@
 
 RFC-0012は②の[一括予約と復元](t13-job-resources-handoff.md)を受け、2点から3点へ変更。[Job選択と再開](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/jobs.rs)の `supply_once` から[共有予約](../../kaspad/src/palw_tb1_holder/successor_exchange/funding/job_resources.rs)の `acquire`・`Attempt::commit`・`recheck`、起動時の `prepared`・`restore` への接続を確認。独立ホストでは共有台帳への加入または支出権限の分離が必要。旧契約別の回収、全中断点と物理資源の復元までの網羅確認は保留。
 
-- 0001　③の[Falcon原本・入金照合](t13-client-restart-credits.md)を統合。②の[通常Falcon認可と資産保全](t13-asset-recovery-handoff.md)を統合。EVM保留の再照合を接続。独立復旧の有償搬送は隔離限定。後継Falcon登録と認証済み履歴の網内復元が残る。T12からの資産・DB・IBD移行は対象外。
+- 0001　③の[Falcon原本・入金照合](t13-client-restart-credits.md)を統合。②の[通常Falcon認可と資産保全](t13-asset-recovery-handoff.md)を統合。EVM保留の再照合を接続。独立復旧の有償搬送は隔離限定。統合77で[同一Genesisの履歴照合](t13-recovery-history-handoff.md)を追加。公開用の独立復旧契約、後継Falcon登録、独立復旧原本の網内配布は未接続。T12からの資産・DB・IBD移行は対象外。
 - 0005　④の[QF1資格・非報酬評価・復元](t13-qf1-eligibility-handoff.md)を統合。統合71で再実行、資料待ちからの再開、手数料担当への引渡し、選択受理と裁定の照合を追加。統合72で選択済み登録からの常駐再実行、明示した別原資による末尾資料の要求を接続。統合73で適用契約の選出席から承認を搬送し、選択枝で受理を照合する経路を追加。当選者限定の公開契約は新規非報酬評価と承認を受け付けない。REVIEW_HOLDを維持。
 - 0011　④の[契約別認証と後発反証](t13-credit-finality-handoff.md)を `8445f398de` で統合。標準G14の有償Final位置の保存、GC2の元契約別の認証、反証後の失権と報酬解放前の再照合、履歴復元を通常経路で確認し3点へ。旧契約別の全中断点、履歴不足時の再開の網羅確認は保留。
-- 0020　有償Genesis、実際の発効値と同一網内の契約履歴の照合を保留。T12履歴の取込みは不要。未承認の公開設定を使わない。
+- 0020　統合77で[起動と発効履歴](t13-launch-readiness-handoff.md)を統合。有償Genesisと実際の発効値の承認・配布は保留。T12履歴の取込みは不要。未承認の公開設定を使わない。
 
-担当指示　[② 同一Genesisの復旧履歴とIBD](t13-codex2-recovery-history-goal.md)／[④ 起動・発効・網設定の整合](t13-codex4-launch-readiness-goal.md)。①はTB1・EXEC・市場・EVM保留処理と統合、③はクライアントと外部RPCを担当する。
+前回の担当指示　[② 同一Genesisの復旧履歴とIBD](t13-codex2-recovery-history-goal.md)／[④ 起動・発効・網設定の整合](t13-codex4-launch-readiness-goal.md)。①はTB1・EXEC・市場・EVM保留処理と統合、③はクライアントと外部RPCを担当する。
 
 各RFCの重みは同じ。71.25%を要件件数、残り工数、実動合格率、公開可能性には換算しない。毎秒EXECの実受理、自然受賞から決済・再投資・後続Jobまでの同一会期での継続は未実証。
 

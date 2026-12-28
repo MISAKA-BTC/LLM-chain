@@ -1943,3 +1943,12 @@ RFC・ADR 0004、0008、0011、0014〜0016、0018〜0020。混在移転、PANEL�
 - RFC-0014・0016。[単件・一括・孤児昇格](../../mining/src/manager.rs)の補完時にプール親の有無、署名を含む原本の参照、台帳公開世代を保持する。[書込前の照合](../../mining/src/manager/admission.rs)で変化した行は[入力と手数料を再計算](../../mining/src/mempool/validate_and_insert_transaction.rs)する。検証中はプールの書込ロックを外す。ローカルの受付費用を再徴収しない。元の権限と再確認した権限を両方照合し、再度変化した場合は挿入を見送る。再編キューだけは統合75の期限・予約・再開順を維持する。
 - 同じ一括受付で先に入った親を使う子は、親到着前の入力不足を破棄して再判定する。孤児の古い入力はすべて再取得する。入力不足は孤児受付を許可した場合に限り保管対象に戻す。二度目の競合で保留したP2P取引の再到達は将来の再告知に依存する。取り込むブロックの受理規則は変更していない。[受付回帰9件](../../mining/src/manager/parent_admission_tests.rs)。
 - RFC-0004・0008・0011・0015・0016・0018・0019・0020。[③のclients67](t13-client-shared-writers.md)の `c0a74d6a2f` と `a5f70c6` を `2ef3b0744e` と `0bf6aa8` に統合。[POSITION](../../rpc/core/src/market_action/effect/assets/sequence.rs)で他の支払人と注文原本の競合を照合する。共同残高の欠落を本人の差額だけで補完しない。[PANEL](../../misaka/apps/cli/src/paid_submission/panel_archive.rs)は選択点・取込世代・再接続・原期限を照合し、資料なしの判定にも適用する。[資料の引渡し](../../misaka/apps/cli/src/paid_submission/series_award_receipts/duties.rs)は長い照会中に記録が変われば保留。[Walletの復元](../../wallet/core/src/utxo/context/market/delivery.rs)は依頼IDと既存記録を照合し、新たな履行判断や再送許可を与えない。
+
+<a id="integration-77"></a>
+## 2026-12-28　統合77　同一Genesisの履歴と通常役務の開始条件
+
+- RFC-0020　④の[起動・発効履歴](t13-launch-readiness-handoff.md)を `bc338d062c` で統合。`a5c6984dfe` で現用Factoryの準備時と書込時の発効情報を照合し、別ハンドルの更新後は再openを要求する。T13の独立GenesisとMainnetの有償設定に未承認の値を補わない。
+- RFC-0001・0018　②の[同一網での履歴復元](t13-recovery-history-handoff.md)を `a39fdc8a0f` で統合。[取込の切替](../../consensus/src/consensus/ctl.rs)でGC2、Falcon、Court資料、発効履歴を確認する。独立復旧V2は隔離限定。EVM保留取引の挿入・除去時に、同じ世代番号を持つ旧インスタンスと現用のインスタンスを識別する処理は①の確認対象。
+- RFC-0005・0006・0014　`89cde7c3ab` でEXECの旧走査から予約・提出まで候補の変更を再確認。予約済みの署名権は再利用しない。TB1は旧委任中も予定された発効境界を候補の時計で照合する。QF1常駐評価は選択先端・取込・公表世代と現用インスタンスの変更時に古い評価の起動を見送る。REVIEW_HOLDを維持する。
+
+[②の次の担当と受入条件](t13-codex2-material-retention-goal.md)・[実証担当への引継ぎ](../devnet/t13-market-rewards.md#market-77)。

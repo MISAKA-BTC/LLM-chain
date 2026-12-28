@@ -9138,3 +9138,9 @@ Rust 11ファイルの構文・差分と呼出先を静的確認。回帰コー�
 LLMarket `03754cff53` → `2ef3b0744e` → `ae32fde5a1`、Studio `d1d0faf` → `0bf6aa8`。[通常経路と残件](docs/maintenance/t13-rfc-implementation.md#integration-76)、[全46項目の検証引継ぎ](docs/devnet/t13-market-rewards.md#market-76)。③の本体 `c0a74d6a2f` とStudio `a5f70c6` を統合。文書2件、CLI 1件、RPC 2件の競合を解消。実装見積もり57/80点を維持。
 
 Rust本体29・Studio 3ファイルの構文を確認。Rust回帰コードの追加は本体24件・Studio 3件。型検査・ビルド・試験実行・DB・署名・支出・公開操作・pushなし。主担当と子担当3名のGPT API reviewは公開用合成例4件完了、入力767、出力4,714（うち推論812）、計5,481トークン、推定USD 0.194696。採否は `../evidence/integrated-operations76/notes.md`。③の別記録は合算しない。
+
+## 2026-12-28　統合77　起動・履歴の統合と②の次の担当
+
+本体 `ad8213dfd4` → `bc338d062c` → `a5c6984dfe` → `a39fdc8a0f` → `89cde7c3ab`。④の `54be88967c` と②の `a9b2e96a7f` を含む。[実装と残件](docs/maintenance/t13-rfc-implementation.md#integration-77)、[実証引継ぎ](docs/devnet/t13-market-rewards.md#market-77)、[②の共有資料・回収Goal](docs/maintenance/t13-codex2-material-retention-goal.md)。②の次の担当は指示書作成まで。独立復旧V2の公開化とT12からの移行は含めない。
+
+変更したRust 75ファイルを構文解析し差分を静的確認。型検査・ビルド・試験実行・実DB・署名・支出・公開操作・pushなし。主担当と子担当3名のGPT API reviewは公開用合成例4件完了、入力769、出力5,689（うち推論1,231）、計6,458トークン、推定USD 0.233712。採否は `../evidence/integrated-operations77/notes.md`。
