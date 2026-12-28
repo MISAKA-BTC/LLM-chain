@@ -567,6 +567,35 @@ impl CoinbaseManager {
             palw_escrow_withheld == 0 || !mergeset_non_daa.contains(&ghostdag_data.selected_parent),
             "a selected parent that escrowed a reward must be inside the DAA window, or its escrow is unfunded"
         );
+        // Only the immediate selected parent may release MNRISS02 subsidy.
+        // The other branch's local award and its partial withholding do not
+        // follow a declaration through the mergeset. These two transient
+        // projections are prepared locally. A mismatch must stop both build
+        // and comparison without marking an otherwise valid peer block bad.
+        if !minimal_sources.is_empty() {
+            let parent = ghostdag_data.selected_parent;
+            let mismatch = || CoinbaseError::LocalNativeCapacityUnavailable(
+                kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
+                    "minimal reward source", "inconsistent selected or merged subsidy projection",
+                ),
+            );
+            for id in minimal_sources {
+                if mergeset_non_daa.contains(id) || palw_unentitled_blues.contains(id) || palw_round_blocks.contains(id) {
+                    continue;
+                }
+                let nominal = mergeset_rewards.get(id).ok_or_else(mismatch)?.subsidy;
+                if *id == parent {
+                    if palw_escrow_withheld > nominal
+                        || ghostdag_data.mergeset_blues.iter().filter(|blue| **blue == parent).count() != 1
+                        || ghostdag_data.mergeset_reds.contains(&parent)
+                    {
+                        return Err(mismatch());
+                    }
+                } else if palw_merged_escrow_withheld.get(id).copied() != Some(nominal) {
+                    return Err(mismatch());
+                }
+            }
+        }
         let classified = stream::CoinbaseMergesetV2::new(ghostdag_data, palw_round_blocks);
         let mut worker_inclusion_pool = 0u64;
         let mut outputs = match compare {

@@ -56,13 +56,18 @@ impl PalwChainStateV2 {
         Ok(selected)
     }
     pub(crate) fn gc2_final_attempt_for(&self, reference: Moe2AwardReference) -> io::Result<Option<Hash64>> {
+        Ok(self.gc2_award_identity_for(reference)?.map(|(attempt, _)| attempt))
+    }
+
+    /// Resolve both replay guards from a single authenticated Original.
+    pub(crate) fn gc2_award_identity_for(&self, reference: Moe2AwardReference) -> io::Result<Option<(Hash64, Hash64)>> {
         let Some(route) = &self.kernel_route else { return Ok(None) };
         let Some(source) = source_for_claim(route, reference.claim)? else { return Ok(None) };
         if reference.close != source.work.execution_anchor || reference.slot != source.work.exec_slot
             || reference.reservation != source.reservation
             || reference.attempt != container_attempt_label(source.subject.attempt)
         { return Err(invalid()); }
-        Ok(Some(source.subject.attempt))
+        Ok(Some((source.subject.attempt, source.subject.work_key)))
     }
     pub fn qf1_final_attempt_owner_for(&self, reference: Moe2AwardReference) -> io::Result<Option<Hash64>> {
         match self.gc2_final_attempt_for(reference)? {

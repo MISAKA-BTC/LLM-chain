@@ -25,10 +25,11 @@ fn minimal_nominal_bypasses_only_subsidy_carve_and_build_matches_compare(){
     let non_daa:BlockHashSet=[h(4),h(6)].into_iter().collect();
     let rounds:BlockHashSet=[h(6)].into_iter().collect();
     let sources:BlockHashSet=[h(1),h(3),h(4)].into_iter().collect();
-    let withheld:BlockHashMap<u64>=[(h(3),50),(h(4),500)].into_iter().collect();
+    let withheld:BlockHashMap<u64>=[(h(3),500),(h(4),500)].into_iter().collect();
+    // The nonselected red keeps only fees. A partial subsidy release is parent-only.
     // Normal fee 60 -> worker54/validator6; finality fee40 -> worker10/validator30.
     // Only the two ordinary subsidy sources fund the 120 inclusion pool.
-    for (fs,pool_expected,total_expected) in [(split(6200,2500,500),555,3455),(split(9200,0,0),180,3530)]{
+    for (fs,pool_expected,total_expected) in [(split(6200,2500,500),555,3005),(split(9200,0,0),180,3080)]{
         let pool=cbm.coinbase_validator_pool_with_minimal_sources_v1(&dag,&rewards,&non_daa,&fs,
             &Default::default(),&rounds,&sources);
         assert_eq!(pool,pool_expected);
@@ -40,11 +41,11 @@ fn minimal_nominal_bypasses_only_subsidy_carve_and_build_matches_compare(){
             let value=|who|built.tx.outputs.iter().filter(|o|o.script_public_key==script(who)).map(|o|o.value).sum::<u64>();
             assert_eq!(value(1),1044,"C-U plus the unchanged worker fees");
             assert_eq!(value(2),u64::from(fs.subsidy_worker_base_bps)/10+64);
-            assert_eq!(value(3),if own_red{514}else{0});
+            assert_eq!(value(3),if own_red{64}else{0});
             assert_eq!(value(5),if own_red{u64::from(fs.subsidy_worker_base_bps)/20+64}else{0});
             assert_eq!(value(6),100,"round fees retain their original whole payout");
             assert_eq!(value(88),pool_expected);
-            assert_eq!(value(99),if own_red{64+120}else{514+64+u64::from(fs.subsidy_worker_base_bps)/20+64+120});
+            assert_eq!(value(99),if own_red{64+120}else{64+64+u64::from(fs.subsidy_worker_base_bps)/20+64+120});
             assert_eq!(built.tx.outputs.iter().map(|o|o.value).sum::<u64>(),total_expected);
             assert!(cbm.compare_coinbase_transaction_with_minimal_sources_v1(&built.tx,10,0,miner.clone(),&dag,&rewards,&non_daa,
                 &payouts,Some(&fs),(1,1),20,&Default::default(),own_red,&withheld,&rounds,&Default::default(),&sources).unwrap().matches);
@@ -233,5 +234,57 @@ fn t12_fallback_normal_fees_round_per_source_and_reorg_restores_each_payee_once(
         assert_eq!(&selected, new);
         assert_eq!(selected.add.values().map(|entry| entry.amount).sum::<u64>(), totals.1);
         assert!(selected.with_diff(new).is_err(), "duplicate coinbase outpoints must be rejected");
+    }
+}
+
+#[test]
+fn only_the_selected_minimal_source_can_release_subsidy_after_a_parent_change() {
+    let cbm = manager();
+    let h = BlockHash::from_u64_word;
+    let script = |n| ScriptPublicKey::new(0, scriptvec![0xAA, n]);
+    let miner = MinerData::new(script(7), vec![]);
+    let sources: BlockHashSet = [h(1), h(2), h(3)].into_iter().collect();
+    let rewards: BlockHashMap<_> = (1..=3)
+        .map(|n| (h(n), BlockRewardData::new(n * 100, 5, 0, script(n as u8))))
+        .collect();
+    let fs = split(6200, 2500, 500);
+    for (selected, sibling) in [(1, 2), (2, 1)] {
+        let dag = GhostdagData::new(10, 0.into(), h(selected), BlockHashes::new(vec![h(selected), h(sibling)]),
+            BlockHashes::new(vec![h(3)]), Default::default());
+        let held: BlockHashMap<u64> = [(h(sibling), sibling * 100), (h(3), 300)].into_iter().collect();
+        for carve in [None, Some(&fs)] {
+            for own_red in [false, true] {
+                let build = |dag: &GhostdagData, parent_hold, others: &BlockHashMap<u64>| {
+                    cbm.expected_coinbase_transaction_with_minimal_sources_v1(10, 0, miner.clone(), dag, &rewards,
+                        &Default::default(), &[], carve, (0, 0), parent_hold, &Default::default(), own_red, others,
+                        &Default::default(), &Default::default(), &sources)
+                };
+                let fees = if carve.is_some() { split_normal_tx_fees(5, &fs).worker_sompi } else { 5 };
+                for parent_hold in [0, 11, selected * 100] {
+                    let built = build(&dag, parent_hold, &held).unwrap();
+                    assert_eq!(built.tx.outputs.iter().map(|o| o.value).sum::<u64>(), selected * 100 - parent_hold + 3 * fees);
+                }
+                let actual = build(&dag, 11, &held).unwrap().tx;
+                for n in [sibling, 3] {
+                    for other_hold in [None, Some(0), Some(n * 100 - 1), Some(n * 100 + 1)] {
+                        let mut bad = held.clone();
+                        bad.remove(&h(n));
+                        if let Some(v) = other_hold { bad.insert(h(n), v); }
+                        assert!(matches!(build(&dag, 11, &bad), Err(CoinbaseError::LocalNativeCapacityUnavailable(_))));
+                        assert!(matches!(cbm.compare_coinbase_transaction_with_minimal_sources_v1(
+                            &actual, 10, 0, miner.clone(), &dag, &rewards, &Default::default(), &[], carve,
+                            (0, 0), 11, &Default::default(), own_red, &bad, &Default::default(), &Default::default(), &sources,
+                        ), Err(NativeDecodeErrorV1::Resource(_))));
+                    }
+                }
+                assert!(build(&dag, selected * 100 + 1, &held).is_err());
+                let mut duplicate = dag.clone();
+                BlockHashes::make_mut(&mut duplicate.mergeset_reds).push(h(selected));
+                assert!(build(&duplicate, 11, &held).is_err());
+                let mut repeated = dag.clone();
+                BlockHashes::make_mut(&mut repeated.mergeset_blues).push(h(selected));
+                assert!(build(&repeated, 11, &held).is_err());
+            }
+        }
     }
 }

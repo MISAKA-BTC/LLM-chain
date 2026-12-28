@@ -64,9 +64,15 @@ impl Moe2AwardReference {
         if parent.private_moe2_exec_settlement(&self.claim).is_some() || parent.moe3_award_receipt(self.claim).is_some() {
             return Err("private MOE2 claim has already settled on this branch");
         }
-        let consumed = match parent.gc2_final_attempt_for(*self).map_err(|_| "invalid GC2 Original source")? {
-            Some(attempt) => parent.gc2_consumed_attempt_work(attempt)
-                .map_err(|_| "invalid GC2 consumed attempt")?.is_some(),
+        let consumed = match parent.gc2_award_identity_for(*self).map_err(|_| "invalid GC2 Original source")? {
+            Some((attempt, work)) => {
+                // A distinct attempt for identical Work must not open a new
+                // monetary source while the earlier consumption is selected.
+                if parent.moe3_work_consumed(work) || parent.private_moe2_work_claim(&work).is_some() {
+                    return Err("GC2 work has already settled on this branch");
+                }
+                parent.gc2_consumed_attempt_work(attempt).map_err(|_| "invalid GC2 consumed attempt")?.is_some()
+            }
             None => parent.private_moe2_attempt_work(&self.attempt).is_some() || parent.moe3_attempt_consumed(&self.attempt),
         };
         if consumed {
