@@ -26,7 +26,7 @@ pub(super) struct QuotedSource {
     view: (Hash64, u64, u64),
 }
 
-fn check_publication(native: &dyn ConsensusApi, (tip, epoch, generation): (Hash64, u64, u64)) -> io::Result<()> {
+pub(super) fn check_publication(native: &dyn ConsensusApi, (tip, epoch, generation): (Hash64, u64, u64)) -> io::Result<()> {
     super::super::handover_votes::current(native, tip, epoch)?;
     if native.is_consensus_in_transitional_ibd_state()
         || native.get_checked_sink_v1().map_err(io::Error::other)? != tip
@@ -35,6 +35,13 @@ fn check_publication(native: &dyn ConsensusApi, (tip, epoch, generation): (Hash6
         return Err(io::ErrorKind::WouldBlock.into());
     }
     Ok(())
+}
+
+/// A merge-only output or a different creation score cannot back a resident
+/// debit. The caller brackets the complete group with check_publication.
+pub(super) fn selected_coin(native: &dyn ConsensusApi, point: TransactionOutpoint) -> io::Result<Option<UtxoEntry>> {
+    let Some(coin) = native.get_checked_virtual_utxo_entry_v1(point)? else { return Ok(None) };
+    Ok((native.get_checked_selected_utxo_entry_v1(point)?.as_ref() == Some(&coin)).then_some(coin))
 }
 
 // A negative result is only a scheduling hint. An eligible result must
@@ -49,13 +56,7 @@ fn retained_input_visible(
 ) -> io::Result<bool> {
     let view = (tip, epoch, native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?);
     check_publication(native, view)?;
-    let visible = if unavailable(point) {
-        false
-    } else if let Some(coin) = native.get_checked_virtual_utxo_entry_v1(point)? {
-        native.get_checked_selected_utxo_entry_v1(point)?.as_ref() == Some(&coin)
-    } else {
-        false
-    };
+    let visible = !unavailable(point) && selected_coin(native, point)?.is_some();
     check_publication(native, view)?;
     Ok(visible)
 }
@@ -141,8 +142,7 @@ fn job_inputs(offer: &JobOfferV1) -> io::Result<[TransactionOutpoint; 4]> {
 // a new V3 Job. The caller pins the publication across the complete read.
 pub(super) fn selected_inputs(native: &dyn ConsensusApi, points: [TransactionOutpoint; 4]) -> io::Result<bool> {
     for point in points {
-        let Some(coin) = native.get_checked_virtual_utxo_entry_v1(point)? else { return Ok(false) };
-        if native.get_checked_selected_utxo_entry_v1(point)? != Some(coin) {
+        if selected_coin(native, point)?.is_none() {
             return Ok(false);
         }
     }
@@ -478,6 +478,21 @@ mod tests {
             view: (view.get_sink(), 0, 10),
         };
         (view, quote)
+    }
+
+    #[test]
+    fn resident_group_checks_both_views_and_propagates_payment_read_errors() {
+        let (mut view, quote) = carrier();
+        let point = |index| TransactionOutpoint::new(quote.point.transaction_id, index);
+        for i in [3, 4, 5] {
+            assert_eq!(selected_coin(&view, point(i)).unwrap(), None);
+        }
+        assert_eq!(selected_coin(&view, point(2)).unwrap(), Some(quote.entry));
+        view.error = io::ErrorKind::InvalidData;
+        assert_eq!(selected_coin(&view, point(1)).unwrap_err().kind(), view.error);
+        check_publication(&view, quote.view).unwrap();
+        view.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(check_publication(&view, quote.view).unwrap_err().kind(), io::ErrorKind::WouldBlock);
     }
 
     #[test]
