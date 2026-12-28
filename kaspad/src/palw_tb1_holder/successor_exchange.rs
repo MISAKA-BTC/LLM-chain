@@ -1034,7 +1034,7 @@ impl Exchange {
         let Some(RoleSource::Common(ref epoch)) = active else { return Ok(()) };
         // This dispatch precedes the operational key, custody preparation,
         // signed VSS, handover ballot and release paths for this assignment.
-        let edge = match edge_review::selected(native, tip, status.epoch, epoch) {
+        let edge = match edge_review::live(native, tip, status.epoch, epoch) {
             Ok(value) => value,
             Err(error) => {
                 // A moving historical view revokes all authority immediately.

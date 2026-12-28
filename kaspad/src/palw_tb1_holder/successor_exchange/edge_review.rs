@@ -16,6 +16,18 @@ fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "selected TB1 edge contract differs from the current common duty")
 }
 
+/// The initial cohort activates on its last key, not on its recovery
+/// carrier. Reopen both forms of evidence before selecting a live signer.
+pub(super) fn live(native: &dyn ConsensusApi, tip: Hash64, import: u64, epoch: &CommonVssEpoch) -> io::Result<Option<Projection>> {
+    handover_votes::current(native, tip, import)?;
+    let projection = match native.palw_tb1_live_holder(tip, epoch.assignment)? {
+        None => None, // Pre-activation duty from the native reader only.
+        Some(selected) => selected.checked_schedule(native, epoch, tip, import)?,
+    };
+    handover_votes::current(native, tip, import)?;
+    Ok(projection)
+}
+
 /// Only the native selected-state reader can indicate an original contract
 /// with None. In particular, Err must not be converted to None.
 pub(super) fn selected(native: &dyn ConsensusApi, tip: Hash64, import: u64, epoch: &CommonVssEpoch) -> io::Result<Option<Projection>> {
@@ -48,14 +60,14 @@ pub(super) fn successor_binding(
     parent: Hash64,
     authority: Hash64,
     assignment: Hash64,
-    isolated_rules: Option<Hash64>,
+    selected_rules: Option<Hash64>,
 ) -> io::Result<bool> {
     let Some(projection) = native.palw_tb1_edge_projection(tip, parent)? else {
         // A decision read independently at this tip must not lose its
         // reservation and silently fall back to the original contract.
-        return if isolated_rules.is_none() { Ok(true) } else { Err(io::ErrorKind::WouldBlock.into()) };
+        return if selected_rules.is_none() { Ok(true) } else { Err(io::ErrorKind::WouldBlock.into()) };
     };
-    let Some(rules) = isolated_rules else { return Ok(false) };
+    let Some(rules) = selected_rules else { return Ok(false) };
     let selected = projection.receipt().selected;
     projection.check_view(native)?;
     handover_votes::current(native, tip, import)?;
@@ -181,6 +193,8 @@ mod tests {
             }
         }
         let h = Hash64::from_u64_word;
+        // A historical reader returning None is insufficient to authorize a new live duty.
+        assert!(matches!(Read.palw_tb1_live_holder(h(31), h(4)), Err(e) if e.kind() == io::ErrorKind::Unsupported));
         assert!(legacy(&Read, h(31), h(4)).unwrap());
         assert!(successor_binding(&Read, h(31), 0, h(4), h(7), h(8), None).unwrap());
         assert_eq!(successor_binding(&Read, h(31), 0, h(4), h(7), h(8), Some(h(9))).unwrap_err().kind(),

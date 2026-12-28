@@ -373,7 +373,13 @@ impl Exchange {
         }
         let isolated_sponsor = fees.split_role && worker.isolated_generation()
             && kaspa_consensus_core::palw_state_v2::tb1_booking_carrier::enabled(&config.params,native.get_virtual_daa_score());
-        let edge = match super::super::edge_review::selected(native, tip, import, &epoch) {
+        // An expired predecessor may still have a certified, unconsumed
+        // restart. Reopen that historical booking under the restart rules,
+        // never require a new live mandate from the predecessor.
+        let daa = native.get_virtual_daa_score();
+        let incoming = worker.incoming_phase(epoch.plan.rounds.each_ref().map(|r| r.deadline_exclusive_daa), daa);
+        let read = if incoming { super::super::edge_review::selected } else { super::super::edge_review::live };
+        let edge = match read(native, tip, import, &epoch) {
             Err(e) if isolated_sponsor && e.kind() == io::ErrorKind::WouldBlock => {
                 // Until admission the exchange is on standby. Authorize this
                 // seat from the native duty, never from cached selection.
@@ -392,8 +398,8 @@ impl Exchange {
             other => other?,
         };
         let publication_generation = native.palw_producer_read_generation_v1();
-        let daa = native.get_virtual_daa_score();
-        if worker.incoming_phase(epoch.plan.rounds.each_ref().map(|r| r.deadline_exclusive_daa), daa) {
+        if native.get_virtual_daa_score() != daa { return Err(io::ErrorKind::WouldBlock.into()); }
+        if incoming {
             let name = "epoch-start.packet";
             let resident = if ordinary {
                 fees.ordinary_role_lane(config.params.genesis.hash, worker_policy, epoch.assignment, name)? == Lane::Resident

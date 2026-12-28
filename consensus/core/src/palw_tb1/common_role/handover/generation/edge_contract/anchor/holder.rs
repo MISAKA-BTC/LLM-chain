@@ -119,6 +119,22 @@ impl Selected {
         }
     }
 
+    /// G1 retains its signed first schedule. Only a replayed successor
+    /// supplies a booking to the round worker. Validate before separating
+    /// these variants so a missing current G1 can never select older cuts.
+    pub fn checked_schedule(self, native: &dyn ConsensusApi, epoch: &CommonVssEpoch, tip: Hash64, import: u64)
+        -> io::Result<Option<Projection>>
+    {
+        if self.edge.tip != tip || self.edge.import_epoch != import {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        self.check_view(native, epoch)?;
+        Ok(match self.evidence {
+            Evidence::Initial(..) => None,
+            Evidence::Successor(projection) => Some(projection),
+        })
+    }
+
     /// Recheck immediately before acting on a retained observation. G1's
     /// activated_at is the last owner key, not the recovery carrier.
     pub fn check_view(&self, native: &dyn ConsensusApi, epoch: &CommonVssEpoch) -> io::Result<()> {

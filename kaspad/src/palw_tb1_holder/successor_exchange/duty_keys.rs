@@ -446,6 +446,45 @@ impl Worker {
         self.selected_intent(native, tip, import, new_payload_allowed, None)
     }
 
+    // A successor may use an edge only under its own signed grant.
+    // Approval of a schedule alone never grants an operator a key.
+    fn edge_scope(version: u16, public: bool, scoped: bool, expected: Hash64, installed: Option<Hash64>) -> bool {
+        scoped && installed == Some(expected) && expected != Hash64::default()
+            && matches!((version, public), (4, false) | (5 | 6, true))
+    }
+
+    fn selected_key_authority(
+        &self, native: &dyn ConsensusApi, tip: Hash64, import: u64, intent: &Intent, edge: Option<Hash64>,
+    ) -> io::Result<bool> {
+        use kaspa_consensus_core::palw_tb1::common_role::RoleSource;
+        let daa = native.get_virtual_daa_score();
+        let public = self.params.uses_genesis_contract();
+        let rules = self.params.palw_tb1_generation.filter(|r| r.edge_commitments.is_some());
+        if let Some(expected) = edge {
+            if !Self::edge_scope(self.terms.version, public, self.staged_scope(daa), expected, rules.map(|r| r.id())) {
+                return Ok(false);
+            }
+        }
+        if public && rules.is_some() {
+            if !matches!(self.terms.version,5|6) || !self.staged_scope(daa) { return Ok(false); }
+            let Some(RoleSource::Common(epoch)) = native.palw_tb1_role_source(tip)? else {
+                return Err(io::ErrorKind::WouldBlock.into());
+            };
+            if epoch.assignment != intent.parent_assignment || epoch.authority_id != Some(intent.parent_authority) {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            // The native reader checks G1's original recovery and the last
+            // key block, or the successor's accepted child and reservation.
+            // Do not infer a successor reservation from G1's certificate.
+            let projection = super::edge_review::live(native, tip, import, &epoch)?;
+            if projection.as_ref().map(|p| p.receipt().selected.rules_id) != edge {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+        }
+        super::edge_review::successor_binding(native, tip, import, intent.parent_assignment,
+            intent.parent_authority, intent.assignment, edge)
+    }
+
     fn selected_intent(&self, native: &dyn ConsensusApi, tip: Hash64, import: u64,
         new_payload_allowed: bool, owner_exchange: Option<&Path>) -> io::Result<Option<Intent>> {
         handover_votes::current(native, tip, import)?;
@@ -586,11 +625,7 @@ impl Worker {
         // booking before creating or replaying a public intent. No new authority
         // is inferred from the presence of a timing projection.
         if let Some(intent) = &found {
-            if edge_rules.is_some() && !(self.isolated_generation() && self.staged_scope(native.get_virtual_daa_score())) {
-                return Ok(None);
-            }
-            if !super::edge_review::successor_binding(native, tip, import, intent.parent_assignment,
-                intent.parent_authority, intent.assignment, edge_rules)? {
+            if !self.selected_key_authority(native, tip, import, intent, edge_rules)? {
                 return Ok(None);
             }
         }

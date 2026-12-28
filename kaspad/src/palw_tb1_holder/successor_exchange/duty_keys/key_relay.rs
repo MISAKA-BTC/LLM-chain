@@ -326,15 +326,7 @@ impl KeyRelay {
             native.palw_tb1_read_schedule_state(tip, tip, &mut |s| visit(s, s))?;
         }
         if !called
-            || !super::super::edge_review::successor_binding(
-                native,
-                tip,
-                import,
-                intent.parent_assignment,
-                intent.parent_authority,
-                intent.assignment,
-                edge,
-            )?
+            || !worker.selected_key_authority(native, tip, import, intent, edge)?
             || !native.palw_tb1_check_duty_key_packet(tip, intent.assignment, intent.seat, body)?
         {
             return Err(io::ErrorKind::WouldBlock.into());

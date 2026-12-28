@@ -907,6 +907,15 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 handover authorization unavailable"))
     }
 
+    /// Reopen the current holder's original G1 or successor evidence using
+    /// this consensus instance's parameters. Historical lookups and expired
+    /// successor recovery use their own contracts, not a new service grant.
+    fn palw_tb1_live_holder(
+        &self, _tip: BlockHash, _assignment: BlockHash,
+    ) -> std::io::Result<Option<crate::palw_tb1::common_role::handover::generation::edge_contract::anchor::holder::Selected>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     /// A present edge contract must never fall back to Blue-based signing.
     /// Implementations unable to read the selected state must return an error.
     fn palw_tb1_edge_projection(&self, _tip: BlockHash, _assignment: BlockHash)

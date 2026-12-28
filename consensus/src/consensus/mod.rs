@@ -3604,6 +3604,14 @@ impl ConsensusApi for Consensus {
         kaspa_consensus_core::palw_autonomous_income::read(self, &self.config.params, tip, allocation, recipient)
     }
 
+    fn palw_tb1_live_holder(
+        &self, tip: BlockHash, assignment: BlockHash,
+    ) -> std::io::Result<Option<kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::anchor::holder::Selected>> {
+        kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::anchor::holder::read(
+            &self.config.params, self, tip, assignment,
+        )
+    }
+
     fn palw_tb1_edge_projection(&self, tip: BlockHash, assignment: BlockHash)
         -> std::io::Result<Option<kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::anchor::Projection>> {
         kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::anchor::from_selected(
