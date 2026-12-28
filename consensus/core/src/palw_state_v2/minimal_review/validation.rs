@@ -45,8 +45,8 @@ pub(super) fn validate_allocation(state:&PalwChainStateV2,work:&ReviewRecord,a:&
     let c=set.candidates.iter().find(|c|Some(c.panel_id)==a.selected()).ok_or_else(||invalid("allocation candidate missing"))?;
     if a.version!=VERSION || a.accepted.block==Hash64::default() || a.claim!=set.source.claim || a.original_admission!=set.source.original_admission
         || a.candidate_set!=set.id() || a.randomness!=randomness || a.ordered_candidates!=candidate_order(set,&randomness,exclude)?
-        || a.position>set.policy.max_replacements || a.accepted.blue_score<=randomness.accepted.blue_score
-        || a.accepted.daa_score<randomness.accepted.daa_score || a.original_deadline_ms!=set.original_deadline_ms
+        || a.position>set.policy.max_replacements || a.accepted.block==randomness.accepted.block
+        || !point_at_or_before(randomness.accepted, a.accepted) || a.original_deadline_ms!=set.original_deadline_ms
         || a.original_deadline_daa!=set.original_deadline_daa || a.accepted.daa_score>set.original_deadline_daa
         || c.liability_sompi[a.role.index()]<set.policy.role_liability_sompi[a.role.index()]
         || c.fee_cap_sompi[a.role.index()]<if a.position==0{set.policy.role_fee_cap_sompi[a.role.index()]}else{set.policy.replacement_fee_cap_sompi[a.role.index()]}
@@ -109,6 +109,44 @@ pub(in crate::palw_state_v2) fn point_at_or_before(first: PalwBlockContextV2, la
         && (first == last || (first.block != last.block && first.blue_score < last.blue_score && first.daa_score <= last.daa_score))
 }
 
+/// A step consumed from the parent must precede the accepting block.
+/// Both DAA and the absolute lease clock may stay unchanged across blocks.
+pub(super) fn prior_step(first: PalwBlockContextV2, first_ms: u64, next: PalwBlockContextV2, next_ms: u64) -> bool {
+    first.block != next.block && first_ms <= next_ms && point_at_or_before(first, next)
+}
+
+/// The latest pointer is checked against the whole replacement chain by
+/// validate_restored_state. Include unsigned assignments too: they still
+/// own liability lots even when no replay ever arrived.
+pub(super) fn check_terminal_history(
+    state: &PalwChainStateV2, claim: Hash64, end: PalwBlockContextV2, end_ms: u64,
+) -> io::Result<()> {
+    let route = state.kernel_route.as_ref().ok_or_else(|| invalid("missing terminal review route"))?;
+    let through = |point, ms| point_at_or_before(point, end) && ms <= end_ms
+        && (point.block != end.block || ms == end_ms);
+    for role in [ReviewRoleV1::G14, ReviewRoleV1::GateC] {
+        if let Some((seat, allocated_ms)) = state.minimal_review_allocation_with_clock(claim, role)?
+            && !through(seat.accepted, allocated_ms)
+        {
+            return Err(invalid("role allocation follows the terminal review decision"));
+        }
+        // Replay and fault carriers are mutually exclusive. An expired
+        // review also cannot take a new replay at its closing point.
+        if let Some(replay) = read::<ReplayRecord>(route, role_key(REPLAY, claim, role))?
+            && !prior_step(replay.accepted, replay.accepted_ms, end, end_ms)
+        {
+            return Err(invalid("review closure lacks a preceding replay"));
+        }
+    }
+    // advance() may issue approval before a same-block Court decision.
+    if let Some(approval) = read::<ApprovalRecord>(route, key(APPROVED, claim))?
+        && !through(approval.receipt.accepted, approval.clock_ms)
+    {
+        return Err(invalid("review approval follows the terminal decision"));
+    }
+    Ok(())
+}
+
 pub(in crate::palw_state_v2) fn validate_restored_state(state:&PalwChainStateV2)->Result<(),PalwStateV2Error>{
     let Some(route)=&state.kernel_route else{return Ok(())};
     if route.aux.keys().any(|(_,k)|k.starts_with(LEGACY_PREFIX)){return Err(INVALID);}
@@ -160,12 +198,12 @@ pub(in crate::palw_state_v2) fn validate_restored_state(state:&PalwChainStateV2)
             let c=work.set.candidates.iter().find(|c|Some(c.panel_id)==a.selected()).ok_or(INVALID)?;
             let signed=verify_approval(&row.signed,&c.signing_key).map_err(|_|INVALID)?;
             let allocated:AllocationRecord=read(route,key(ALLOCATION,a.id())).map_err(|_|INVALID)?.ok_or(INVALID)?;
-            if row.accepted.block==Hash64::default()||row.accepted_ms<allocated.allocated_ms||row.accepted_ms>=work.set.original_deadline_ms
+            if row.accepted.block==Hash64::default()||row.accepted_ms>=work.set.original_deadline_ms
                 ||row.accepted_ms>=allocated.allocated_ms.checked_add(work.set.policy.response_timeout_ms).ok_or(INVALID)?
                 ||*k!=role_key(REPLAY,row.claim,row.role)||row.lease!=work.lease||row.allocation!=a.id()
                 || signed.role!=row.role||signed.allocation!=a.id()||signed.panel_id!=c.panel_id||signed.operator_id!=c.operator_id
                 ||signed.selected_position!=a.position||!signed.matches_source(&work.set.source)||signed.verdict!=ReplayVerdictV1::Matches
-                ||row.accepted.blue_score<=a.accepted.blue_score || row.accepted.daa_score < a.accepted.daa_score
+                || !prior_step(a.accepted, allocated.allocated_ms, row.accepted, row.accepted_ms)
                 ||row.accepted.daa_score>work.set.original_deadline_daa||at.is_none_or(|p|!point_at_or_before(row.accepted,p)){return Err(INVALID)}
         }else if k.starts_with(APPROVED){
             let row:ApprovalRecord=borsh::from_slice(raw).map_err(|_|INVALID)?;
@@ -175,6 +213,7 @@ pub(in crate::palw_state_v2) fn validate_restored_state(state:&PalwChainStateV2)
             let claim=Hash64::from_bytes(k[ACTIVE.len()..].try_into().map_err(|_|INVALID)?);
             let work=state.minimal_work_record(claim).map_err(|_|INVALID)?.ok_or(INVALID)?;
             if borsh::from_slice::<Hash64>(raw).map_err(|_|INVALID)?!=work.lease || route.aux.contains_key(&(TABLE,key(APPROVED,claim)))
+                || route.aux.contains_key(&(TABLE,key(failure::FAILED,claim)))
                 || state.minimal_work_fault(claim).map_err(|_|INVALID)?.is_some(){return Err(INVALID)}
             active=active.checked_add(1).ok_or(INVALID)?;
             active_limit=active_limit.min(work.set.policy.max_active_reviews);
@@ -189,7 +228,7 @@ pub(in crate::palw_state_v2) fn validate_restored_state(state:&PalwChainStateV2)
         let work=state.minimal_work_record(claim).map_err(|_|INVALID)?.ok_or(INVALID)?;
         for (i,row) in rows.iter().enumerate(){
             if row.previous!=i.checked_sub(1).map(|j|rows[j].allocation.id())
-                ||admission::scheduled_position(state,&work,row.allocation.role,i.checked_sub(1).map(|j|&rows[j]),row.allocated_ms)
+                ||admission::scheduled_position(state,&work,row.allocation.role,i.checked_sub(1).map(|j|&rows[j]),row.allocation.accepted,row.allocated_ms)
                     .map_err(|_|INVALID)?!=Some(row.allocation.position){return Err(INVALID)}
             if i>0 {
                 let prior=&rows[i-1];

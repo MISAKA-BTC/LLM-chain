@@ -141,7 +141,8 @@ pub fn verify_admission(params:&Params,native:&dyn ConsensusApi,state:&PalwChain
             .ok_or_else(||invalid("replay allocation timing absent"))?;
         if !signed.matches_source(&work.set.source) || signed.work!=checked.binding() || signed.allocation!=a.id()
             || signed.panel_id!=c.panel_id || signed.operator_id!=c.operator_id || signed.selected_position!=a.position
-            || signed.verdict!=ReplayVerdictV1::Matches || point.blue_score<=a.accepted.blue_score
+            || signed.verdict!=ReplayVerdictV1::Matches
+            || !validation::prior_step(a.accepted, allocation_record.allocated_ms, point, now)
             || now>=work.set.original_deadline_ms || point.daa_score>work.set.original_deadline_daa
             || now>=allocation_record.allocated_ms.checked_add(work.set.policy.response_timeout_ms).ok_or_else(||invalid("role timeout overflows"))?
         {return Err(invalid("replay does not approve the exact original CCU before its unchanged role deadline"));}
@@ -209,7 +210,7 @@ pub(in crate::palw_state_v2) fn advance(b:&mut TransitionBuilder<'_>,point:&Palw
             if randomness.accepted.blue_score>=point.blue_score {continue;}
             let prior=b.state.minimal_review_allocation(set.source.claim,role).map_err(|_|INVALID)?;
             let prior_record=prior.as_ref().map(|a|read::<AllocationRecord>(b.state.kernel_route.as_ref().ok_or_else(||invalid("missing review route"))?,key(ALLOCATION,a.id()))).transpose().map_err(|_|INVALID)?.flatten();
-            let Some(position)=scheduled_position(&b.state,&work,role,prior_record.as_ref(),now).map_err(|_|INVALID)? else{continue};
+            let Some(position)=scheduled_position(&b.state,&work,role,prior_record.as_ref(),*point,now).map_err(|_|INVALID)? else{continue};
             let order=candidate_order(&set,&randomness,excluded).map_err(|_|INVALID)?;
             let Some(selected)=order.get(position as usize) else{continue};
             let candidate=set.candidates.iter().find(|c|c.panel_id==*selected).ok_or(INVALID)?;
@@ -250,16 +251,26 @@ pub(in crate::palw_state_v2) fn advance(b:&mut TransitionBuilder<'_>,point:&Palw
 
 /// Each elapsed unavailable slot advances only within the original frozen
 /// permutation. A skipped slot creates neither a duty lot nor actor liability.
-pub(super) fn scheduled_position(state:&PalwChainStateV2,work:&ReviewRecord,role:ReviewRoleV1,prior:Option<&AllocationRecord>,now:u64)
+pub(super) fn scheduled_position(state:&PalwChainStateV2,work:&ReviewRecord,role:ReviewRoleV1,prior:Option<&AllocationRecord>,point:PalwBlockContextV2,now:u64)
     ->io::Result<Option<u16>>{
     let base=work.frozen_clock_ms.checked_add(work.set.policy.randomness.certificate_end_ms)
         .ok_or_else(||invalid("review certificate deadline overflow"))?;
     let (start,position)=if let Some(old)=prior {
+        if !validation::prior_step(old.allocation.accepted, old.allocated_ms, point, now) {
+            return Err(invalid("replacement does not follow its original allocation"));
+        }
         let Some(position)=old.allocation.position.checked_add(1) else{return Ok(None)};
         (old.allocated_ms.checked_add(work.set.policy.response_timeout_ms).ok_or_else(||invalid("review response deadline overflow"))?,position)
     }else if role==ReviewRoleV1::GateC {
         let Some(route)=&state.kernel_route else{return Ok(None)};
         let Some(g):Option<ReplayRecord>=read(route,role_key(REPLAY,work.set.source.claim,ReviewRoleV1::G14))? else{return Ok(None)};
+        // advance() runs before the current carrier's replay is bound. A
+        // plateau in either clock cannot make that same block a predecessor.
+        if g.claim != work.set.source.claim || g.role != ReviewRoleV1::G14 || g.lease != work.lease
+            || !validation::prior_step(g.accepted, g.accepted_ms, point, now)
+        {
+            return Err(invalid("independent assignment precedes the accepted G14 replay"));
+        }
         (base.max(g.accepted_ms),0)
     }else{(base,0)};
     bounded_position(start,position,work.set.policy.response_timeout_ms,work.set.policy.max_replacements,now)

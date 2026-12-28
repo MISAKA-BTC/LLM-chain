@@ -98,13 +98,7 @@ fn check_record(state:&PalwChainStateV2,row:&FaultRecord)->io::Result<()> {
             || !super::validation::point_at_or_before(row.accepted,failed.closed)) {
         return Err(invalid("CCU judgement is outside its original filing or recovery interval"));
     }
-    let route=state.kernel_route.as_ref().ok_or_else(||invalid("missing CCU judgement route"))?;
-    for role in [ReviewRoleV1::G14,ReviewRoleV1::GateC] {
-        let replay:Option<ReplayRecord>=read(route,role_key(REPLAY,row.case.claim,role))?;
-        if replay.is_some_and(|r|r.accepted_ms>row.clock_ms||!super::validation::point_at_or_before(r.accepted,row.accepted)){
-            return Err(invalid("CCU judgement precedes an attributed review signature"));
-        }
-    }
+    validation::check_terminal_history(state, row.case.claim, row.accepted, row.clock_ms)?;
     let original=state.gc2_original_source(row.case.claim)?.ok_or_else(||invalid("CCU judgement source missing"))?;
     for actor in &actors {
         let offence=super::super::bmr1::qf1::minimal_work_offence_id(actor);

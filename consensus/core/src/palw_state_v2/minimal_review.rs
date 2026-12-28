@@ -168,7 +168,7 @@ impl PalwChainStateV2 {
         let cs=self.minimal_review_signed_approval(claim,ReviewRoleV1::GateC)?.ok_or_else(|| invalid("missing Gate C signature"))?;
         for role in [ReviewRoleV1::G14,ReviewRoleV1::GateC] {
             let replay:ReplayRecord=read(route,role_key(REPLAY,claim,role))?.ok_or_else(||invalid("missing accepted replay metadata"))?;
-            if replay.accepted.blue_score>=stored.receipt.accepted.blue_score||replay.accepted_ms>stored.clock_ms {
+            if !validation::prior_step(replay.accepted, replay.accepted_ms, stored.receipt.accepted, stored.clock_ms) {
                 return Err(invalid("dual approval predates a real accepted replay"));
             }
         }
@@ -194,8 +194,8 @@ pub(super) fn approval_from_route(route: &PalwKernelRouteStateV1, claim: Hash64)
         let signed=verify_approval(&s.signed,&c.signing_key)?;
         if a.allocation.id()!=row.receipt.allocations[i] || signed.id()!=row.receipt.approval_ids[i]
             || signed.role!=role || signed.allocation!=a.allocation.id() || !signed.matches_source(&work.set.source)
-            || signed.verdict!=ReplayVerdictV1::Matches || s.accepted.blue_score>=row.receipt.accepted.blue_score
-            ||s.accepted_ms>row.clock_ms {return Err(invalid("approval route changes exact signed evidence"));}
+            || signed.verdict!=ReplayVerdictV1::Matches
+            || !validation::prior_step(s.accepted, s.accepted_ms, row.receipt.accepted, row.clock_ms) {return Err(invalid("approval route changes exact signed evidence"));}
     }
     Ok(Some(row.receipt))
 }

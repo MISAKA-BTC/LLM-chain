@@ -181,3 +181,81 @@ pub(in crate::palw_state_v2) fn install_slot_fixture(state: &mut PalwChainStateV
     assert!(aux.insert((TABLE, key(ACTIVE, claim)), borsh::to_vec(&lease).unwrap()).is_none());
     claim
 }
+
+// These fixtures exercise schedule and ordering checks only. Candidate
+// authentication, signatures and BMR lots remain separate requirements.
+#[test]
+fn independent_assignment_waits_for_g14_on_the_parent_even_on_a_clock_plateau() {
+    let mut state = PalwChainStateV2::genesis();
+    state.kernel_route = Some(empty_route());
+    let claim = install_slot_fixture(&mut state, h(810), h(811));
+    let work = state.minimal_work_record(claim).unwrap().unwrap();
+    let cut = work.frozen_clock_ms + work.set.policy.randomness.certificate_end_ms;
+    let point = PalwBlockContextV2 { block: h(820), blue_score: 25, daa_score: 15, subsidy: 0 };
+    let next = PalwBlockContextV2 { block: h(821), blue_score: 30, ..point };
+    let schedule = |state: &PalwChainStateV2, at, ms| {
+        admission::scheduled_position(state, &work, ReviewRoleV1::GateC, None, at, ms)
+    };
+    assert_eq!(schedule(&state, next, cut).unwrap(), None);
+    let g = ReplayRecord {
+        claim, lease: work.lease, role: ReviewRoleV1::G14, allocation: h(812),
+        signed: vec![], accepted: point, accepted_ms: cut,
+    };
+    let k = (TABLE, role_key(REPLAY, claim, ReviewRoleV1::G14));
+    state.kernel_route.as_mut().unwrap().aux.insert(k, borsh::to_vec(&g).unwrap());
+    assert_eq!(schedule(&state, next, cut).unwrap(), Some(0));
+    for wrong in [
+        point,
+        PalwBlockContextV2 { block: h(822), ..point },
+        PalwBlockContextV2 { block: point.block, ..next },
+        PalwBlockContextV2 { daa_score: 14, ..next },
+        PalwBlockContextV2 { blue_score: 24, ..next },
+    ] {
+        assert!(schedule(&state, wrong, cut).is_err());
+    }
+    assert!(schedule(&state, next, cut - 1).is_err());
+}
+
+#[test]
+fn elapsed_response_time_alone_cannot_replace_a_seat_on_the_same_block() {
+    let mut state = PalwChainStateV2::genesis();
+    state.kernel_route = Some(empty_route());
+    let claim = install_slot_fixture(&mut state, h(840), h(841));
+    let work = state.minimal_work_record(claim).unwrap().unwrap();
+    let (_, [allocation, _], _) = crate::palw_minimal_review_v1::test_candidate_fixture([[1; 2592], [2; 2592]]);
+    let allocated_ms = work.frozen_clock_ms + work.set.policy.randomness.certificate_end_ms;
+    let prior = AllocationRecord { lease: work.lease, allocated_ms, previous: None, allocation };
+    let point = prior.allocation.accepted;
+    let next = PalwBlockContextV2 { block: h(842), blue_score: point.blue_score + 2, ..point };
+    let limit = allocated_ms + work.set.policy.response_timeout_ms;
+    let schedule = |at, ms| admission::scheduled_position(&state, &work, ReviewRoleV1::G14, Some(&prior), at, ms);
+    assert_eq!(schedule(next, limit - 1).unwrap(), None);
+    assert_eq!(schedule(next, limit).unwrap(), Some(1));
+    assert!(schedule(point, limit).is_err());
+    assert!(schedule(PalwBlockContextV2 { block: point.block, ..next }, limit).is_err());
+}
+
+#[test]
+fn terminal_history_includes_unsigned_lots_and_requires_prior_replays() {
+    let mut state = PalwChainStateV2::genesis();
+    let mut route = empty_route();
+    let (_, [allocation, _], _) = crate::palw_minimal_review_v1::test_candidate_fixture([[1; 2592], [2; 2592]]);
+    let (claim, role, id, point) = (allocation.claim, allocation.role, allocation.id(), allocation.accepted);
+    let seat = AllocationRecord { lease: h(851), allocated_ms: 400, previous: None, allocation };
+    route.aux.insert((TABLE, key(ALLOCATION, id)), borsh::to_vec(&seat).unwrap());
+    route.aux.insert((TABLE, role_key(CURRENT, claim, role)), borsh::to_vec(&id).unwrap());
+    state.kernel_route = Some(route);
+    let check = |s: &PalwChainStateV2, at, ms| validation::check_terminal_history(s, claim, at, ms);
+    // A fault can be bound after the automatic assignment on the same block.
+    check(&state, point, 400).unwrap();
+    assert!(check(&state, point, 401).is_err());
+    assert!(check(&state, PalwBlockContextV2 { block: h(852), ..point }, 400).is_err());
+    let accepted = PalwBlockContextV2 { block: h(853), blue_score: point.blue_score + 1, ..point };
+    assert!(check(&state, accepted, 399).is_err());
+    let replay = ReplayRecord { claim, lease: seat.lease, role, allocation: id, signed: vec![], accepted, accepted_ms: 401 };
+    state.kernel_route.as_mut().unwrap().aux.insert((TABLE, role_key(REPLAY, claim, role)), borsh::to_vec(&replay).unwrap());
+    assert!(check(&state, accepted, 401).is_err());
+    let end = PalwBlockContextV2 { block: h(854), blue_score: accepted.blue_score + 1, ..accepted };
+    assert!(check(&state, end, 400).is_err());
+    check(&state, end, 401).unwrap();
+}
