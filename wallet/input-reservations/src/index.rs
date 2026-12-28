@@ -72,6 +72,14 @@ fn linked(file: &File, entry: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
+// At the final enrollment barrier, inspect earlier slots without
+// requiring access to other hosts' private payer directories.
+pub(super) fn enrollment_keys(root: &Path, owner: &Id) -> io::Result<Vec<Hash64>> {
+    existing(&root.join(DIR))?;
+    let (_, recorded) = read(&path(root, owner), owner)?;
+    Ok(recorded.into_iter().map(Hash64::from_bytes).collect())
+}
+
 pub(super) fn check_existing(root: &Path, owner: &Id, keys: &[Hash64]) -> io::Result<()> {
     if !indexed(root, owner)? {
         // Older holds can be verified from their complete primary set.
