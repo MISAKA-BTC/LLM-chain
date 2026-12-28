@@ -19,7 +19,8 @@ pub use evidence::{recorded_delivery, recorded_delivery_by_source};
 mod isolated;
 mod native;
 pub use isolated::{IsolatedLedger, SourceLocator, fulfill_isolated};
-pub use native::{Accepted, Delivery, GuardedLedger, Publication, ReceiptReview, Reservation, fulfill, reconcile_delivery, reconcile_recorded_delivery, review_delivery};
+pub use native::{Accepted, Delivery, GuardedLedger, Publication, ReceiptReview, Reservation, fulfill, reconcile_delivery, reconcile_recorded_delivery,
+    review_delivery, review_recorded_delivery};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Receipt {

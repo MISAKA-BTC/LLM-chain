@@ -280,6 +280,12 @@ fn tx07_saved_request_rechecks_the_original_without_replaying_delivery() {
     assert_eq!(recover(&ledger, &mut service, key).unwrap_err().kind(), ErrorKind::TimedOut);
     assert_eq!(history(), pending);
     service.unknown = false;
+    let current = review_recorded_delivery(dir.path(), req.genesis, req.policy, req.source, key, &ledger, &mut |requested| {
+        assert_eq!(requested, key);
+        Ok(Some(receipt))
+    }).unwrap();
+    assert_eq!(current.status, Status::Fulfilled(receipt));
+    assert_eq!(current.checked, Some((ledger.publication().unwrap(), ledger.reservation)));
     assert_eq!(recover(&ledger, &mut service, key).unwrap(), Status::Fulfilled(receipt));
     let recorded = history();
     assert!(recorded["currentFulfillment"].is_null());
@@ -287,6 +293,9 @@ fn tx07_saved_request_rechecks_the_original_without_replaying_delivery() {
     service.paid = None;
     assert_eq!(recover(&ledger, &mut service, key).unwrap(), Status::SafetyStop);
     let stopped = history();
+    let review = review_recorded_delivery(dir.path(), req.genesis, req.policy, req.source, key, &ledger,
+        &mut |_| panic!("lookup after safety stop")).unwrap();
+    assert_eq!(review, ReceiptReview { status: Status::SafetyStop, checked: None });
     assert_eq!(stopped["status"], "safety-stop");
     assert_eq!(stopped["recordedReceipt"], recorded["recordedReceipt"]);
     let lookups = service.lookups;

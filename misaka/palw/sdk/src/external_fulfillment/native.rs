@@ -282,12 +282,23 @@ pub fn reconcile_recorded_delivery(
     dir: &Path, genesis: Hash64, policy: Hash64, source: Hash64, request: Hash64,
     ledger: &dyn GuardedLedger, delivery: &mut dyn Delivery,
 ) -> io::Result<Status> {
+    let mut lookup = |key| delivery.lookup(key);
+    Ok(review_recorded_delivery(dir, genesis, policy, source, request, ledger, &mut lookup)?.status)
+}
+
+/// An observer may have only the authenticated lookup capability. Keep the
+/// checked publication and reservation in its reply so a caller can discard
+/// a stale result on reconnect without reconstructing any payment fields.
+pub fn review_recorded_delivery(
+    dir: &Path, genesis: Hash64, policy: Hash64, source: Hash64, request: Hash64,
+    ledger: &dyn GuardedLedger, lookup: &mut dyn FnMut(Hash64) -> io::Result<Option<Receipt>>,
+) -> io::Result<ReceiptReview> {
     let (_, original, stopped) = super::evidence::inspect(dir, genesis, policy, source, Some(request))?;
-    if stopped {
-        return Ok(Status::SafetyStop);
+    match (stopped, original) {
+        (true, _) => Ok(ReceiptReview { status: Status::SafetyStop, checked: None }),
+        (false, None) => Ok(ReceiptReview { status: Status::Held, checked: None }),
+        (false, Some(original)) => review_delivery(dir, original, ledger, lookup),
     }
-    let Some(original) = original else { return Ok(Status::Held) };
-    reconcile_delivery(dir, original, ledger, delivery)
 }
 
 /// A point-in-time observation. Only Fulfilled carries a verified receipt.
