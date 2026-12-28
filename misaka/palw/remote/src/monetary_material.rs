@@ -283,7 +283,7 @@ impl DurableMonetaryMaterialProviderV1 {
                 .map_err(E::LocalResource)?;
         let raw = borsh::to_vec(&*candidate).map_err(|e| E::Authentication(e.to_string()))?;
         let shared = candidate.shared_provider_file_v1(&raw);
-        self.publish_encoded_v4(shared.as_ref().map_or(raw.as_slice(), |v| v.as_slice())).map_err(E::Authentication)?;
+        self.publish_encoded_v4(raw.len(), shared.as_ref().map_or(raw.as_slice(), |v| v.as_slice())).map_err(E::Authentication)?;
         self.store = candidate;
         self.sweep_routed_authorities_v2()?;
         Ok(())
@@ -686,26 +686,46 @@ impl DurableMonetaryMaterialProviderV1 {
     ) -> Result<(), String> {
         self.ensure_published_state_v4()?;
         let canonical = candidate.provider_encoded_v1()?;
+        let cold = canonical.len();
         let encoded = candidate.shared_provider_file_v1(&canonical).unwrap_or(canonical);
-        self.publish_encoded_v4(&encoded)?;
+        self.publish_encoded_v4(cold, &encoded)?;
         self.store = candidate;
         self.sweep_routed_authorities_v2().map_err(|e| e.to_string())?;
         Ok(())
     }
-    fn publish_encoded_v4(&mut self, encoded: &[u8]) -> Result<(), String> {
-        self.publish_with_guard(encoded, |publish| publish())
+    fn publish_encoded_v4(&mut self, cold: usize, encoded: &[u8]) -> Result<(), String> {
+        self.publish_with_guard(cold, encoded, |publish| publish())
     }
 
     /// Compute and sync the replacement before acquiring a short native
     /// publication guard. Keep directory IO and decoding outside that guard.
     fn publish_with_guard(
         &mut self,
+        cold: usize,
         encoded: &[u8],
         guard: impl FnOnce(&mut dyn FnMut() -> std::io::Result<()>) -> std::io::Result<()>,
     ) -> Result<(), String> {
         self.ensure_published_state_v4()?;
         let parent = self.file.parent().ok_or("provider file has no parent directory")?;
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        // The previous generation stays live until rename. Reserve the
+        // unshared image, even when the current generation happens to pack.
+        // Never run reclamation while holding the provider writer lease.
+        let required = provider_stage_bytes(cold, encoded.len())?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut reservation = {
+            use kaspa_utils::storage_budget::{StorageCategory, global, volume_free_bytes};
+            if let Some(budget) = global() {
+                let hold = budget.reserve(StorageCategory::PalwRetained, required).map_err(|e| e.to_string())?;
+                hold.check_fresh_allocation(parent).map_err(|e| e.to_string())?;
+                Some(hold)
+            } else {
+                if volume_free_bytes(parent).is_none_or(|n| n < required) {
+                    return Err("provider snapshot staging capacity unavailable".into());
+                }
+                None
+            }
+        };
         let name = self.file.file_name().and_then(|name| name.to_str()).ok_or("provider filename is not UTF-8")?;
         let temporary = parent.join(format!("{name}.pending-{}", std::process::id()));
         // Before rename, failure leaves the old generation usable. Once the
@@ -715,6 +735,14 @@ impl DurableMonetaryMaterialProviderV1 {
         let result = (|| {
             output.write_all(encoded)?;
             output.sync_all()?;
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(hold) = &mut reservation {
+                let actual = kaspa_utils::storage_budget::allocated_bytes(&output.metadata()?);
+                hold.ensure(actual).map_err(std::io::Error::other)?;
+                // Charge even if the rename succeeds but its directory
+                // barrier fails, or an interrupted cleanup leaves a sibling.
+                hold.handoff_retained(actual);
+            }
             #[cfg(test)]
             publication_checkpoint_v4(1)?;
             let mut renamed = false;
@@ -863,8 +891,9 @@ impl DurableMonetaryMaterialProviderV1 {
             return Ok(false);
         }
         let canonical = candidate.provider_encoded_v1()?;
+        let cold = canonical.len();
         let encoded = candidate.shared_provider_file_v1(&canonical).unwrap_or(canonical);
-        self.publish_with_guard(&encoded, |publish| oracle.publish_deletion(claims, publish))?;
+        self.publish_with_guard(cold, &encoded, |publish| oracle.publish_deletion(claims, publish))?;
         self.store = candidate;
         Ok(true)
     }
@@ -1121,4 +1150,20 @@ thread_local! {
 #[cfg(test)]
 fn publication_checkpoint_v4(stage: u8) -> std::io::Result<()> {
     PUBLICATION_CHECKPOINT_V4.with(|hook| hook.get().map_or(Ok(()), |call| call(stage)))
+}
+
+
+fn provider_stage_bytes(canonical: usize, stored: usize) -> Result<u64, String> {
+    if stored == 0 || stored > canonical {
+        return Err("invalid provider snapshot size".into());
+    }
+    u64::try_from(canonical).map_err(|_| "provider snapshot length overflow".into())
+}
+
+#[test]
+fn provider_replacement_never_budgets_a_shared_discount() {
+    assert_eq!(provider_stage_bytes(4_096, 512), Ok(4_096));
+    assert_eq!(provider_stage_bytes(4_096, 4_096), Ok(4_096));
+    assert!(provider_stage_bytes(4_096, 4_097).is_err());
+    assert!(provider_stage_bytes(0, 0).is_err());
 }
