@@ -124,3 +124,5 @@
 `24db5a1fdf`・`8dcedc8763` で[ローカル容量予約](../../utils/src/storage_budget/volume.rs)を統一。プロセス内の同一ボリュームで進行中の書込を合計し、必要な余白の最大値を守る。再取得中は全走査成功後に残量を減らし、公開時のmanifest予約はディレクトリ同期まで保持する。別プロセス、独立ホスト、同時compaction、物理回収は実配置での観測が必要。回帰は `concurrent_attempts_preserve_margin_and_release_refused_growth` と `unbudgeted_rechecks_partial_writes_and_preserves_the_initial_quote`。
 
 `85e5adf133` の [market-capacity](../../consensus/core/examples/market-capacity.rs) に `MARKET SHA256 --t13-market-1 LIMITS SHA256` を渡すと、原本と固定上限14項目を照合する。① `dd7303e270` の版別上限と一致。既存履歴の読出しは43,200まで、新規候補は43,199までの親を許す。回帰は `t13_market_one_binds_every_axis_and_protects_the_full_checkpoint_suffix`。新規の公開設定は未発効。4台の同時負荷と測定資料の照合、発効候補での再検証を残す。
+
+`5d8a8a9474` の[市場計測の再計算](t13-recovery-market-measurements.md)は固定計画の4台、57条件、冷温各3回以上を原記録から照合する。欠測を別会期で埋めない。実機での採取と原本・対象版の認証は別担当。

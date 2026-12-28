@@ -147,3 +147,11 @@ python3 scripts/ops/t13_court_economics.py PLAN.json PINNED_SHA256 OBSERVATIONS.
 初回は `HOLD` で計画・観測・結果の3つのdigestを出す。各審査者が同じ入力から独立計算し、actor、independentlyRecomputed、3つのdigestを記録する。計画の支配関係を推移的に統合し、役務・開発・参加連合と審査者の重複を除外する。違反・役割・連合・資源の4軸から区分数Dを決め、各通貨で同じ格子を使う。各100件以上で期限、実回収、帰属等の一つでも欠ける標本は失敗。標本そのものの欠落、重複、未確定上限は保留。片側下限の整数ppmと純損益の厳密な正の余裕を照合する。
 
 二者の一致時も最大で `MATCHED_ARITHMETIC_ONLY`。実支配、標本の独立性、利益上限の網羅、原本と審査者の真正性は別途証跡が必要。公開承認、実回収、§12.1の解除処理はこの算術で代替できない。
+
+## §12.1の終端明細と復元
+
+`2d8a591374`・`193cf549af`・`3bc83e2204` では[原資別の精算](../../consensus/core/src/palw_gc2/court_v3/settlement.rs)と[選択履歴の再照合](../../consensus/core/src/palw_gc2/court_v3/settlement/history.rs)を追加した。元の全原資、失敗時の処分計画、公開起点・証明書・期限、元本の既払と既burn、成立済みの実回収、既存債務が入力。未発行枠を返還し、発行済み成功対価、役務債権、本人返還、継続する拘束を区別する。公開失敗後に時計がlockを越えても先の失敗区分を維持する。
+
+`history::Index::apply` は再導出した一括明細を全件比較してから使用済みIDを反映する。`undo` は同じ受理位置と直近の全明細を要求し、`restore` は選択履歴に対する欠落と余分な記録を拒否する。回帰は `selected_failure_restores_all_sources_or_none_and_undo_requires_the_same_branch` と `unresolved_lot_preserves_other_obligations_until_the_original_lock`。
+
+`0012/GC2/立証不能` は実装残。失敗区分だけで未決lotを解放できない。期限内の成立事実と実原資・専用債権を選択台帳から供給し、実際の会計・予約・使用済みIDと同じ差分に保存し、両IBDで再読する接続が必要。
