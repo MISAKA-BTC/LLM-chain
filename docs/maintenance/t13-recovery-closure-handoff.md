@@ -1,5 +1,7 @@
 # T13　Codex②から統合担当への引継ぎ
 
+**2026-12-28 追補**　[統合85の仕様決定](t13-spec-decisions-85.md)を優先する。以下は採択前の引継ぎ記録。②の25件は実装残に移行。全役務終了・全額精算は[RFC-0010 §11](../rfc/0010-materials-and-funded-delivery.md#t13-assignment-settlement)に従い接続する。
+
 対象は `codex/t13-recovery-closure`、基点 `8b22eee2546959ab57eea52c2268e6e17d299a8d`。T13の新規Genesisから始める。T12の資産、旧権利、履歴、DB、checkpoint、IBDの移行や目録作成、T12実値待ちは含まない。既存T12の互換処理は保全し、T13内では受理済み契約と未決権利を原期限で復元する。①の担当指定は `5332e14bb7` と `37f6e9dfac` の統合81で照合した。
 
 [5本の要件別集計と全20本の復元](t13-recovery-closure-matrix.md) ／ [未解消ID・入力・担当・再開条件](t13-recovery-closure-open.md) ／ [変更回帰](t13-recovery-closure-regressions.md) ／ [全46項目](t13-recovery-closure-drill.md) ／ [API利用](t13-recovery-closure-api.md)

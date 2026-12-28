@@ -1,5 +1,7 @@
 # RFC-0016　市場・POSITION・報酬の通常経路
 
+[統合85の仕様決定](t13-spec-decisions-85.md)により該当行を実装残に更新。既存の入口と回帰名は変更前の参照先を含む。
+
 [共通の完了条件](t13-rfc-closure.md) ／ [RFC-0016](../rfc/0016-position-market-and-rewards.md) ／ [ADR-0016](../adr/0016-position-economics-and-permanent-liquidity.md)
 
 ①の統合79・80。基点は `8b22eee254`、追加は `fdaa680ee8`、統合80は `0d85abaf0e`。T13新規Genesis内の同一契約を3網で扱う。以下は静的に追った範囲。複数の義務をまとめた行があり、全規範要件の分母には使わない。試験実行、実測、監査、公開承認は未判定。
@@ -23,7 +25,7 @@
 | 0016/11.6.6/一括保存 | 選択受理 | 約定と残高差分 | TransitionBuilder → 選択状態 | HISTORY・TRADE・RUNと元帳を一括復元 | 未完保存は現用化しない | native_last_round_partial_fifo_restart_and_boundary_reorg に加えDB中断を照合 | 追加・接続待ち。②のDB境界 |
 | 0016/11.6.7/容量 | 新規受付 | 総注文枠・約定数 | staged.projected_len → fits | 拒否時の板を維持 | 満枠でも枠の置換を許す | global_cap_can_refuse_only_the_increment_and_accept_a_slot_replacement で純増だけ拒否 | 統合84・実装確認。全市場の同時上限を受付と起動で共有。索引復元の並列化は既存の作業領域内に限定。実測待ち |
 | 0016/11.6.8/同時負荷 | 実証担当 | 同一機材・固定負荷 | PALW併走と締切 | 同一履歴を再生 | p95/p99・CPU・RSS・滞留 | compare_market_load の比較範囲とD04の実機条件を照合 | 基点・接続待ち。性能未測定 |
-| 0016/11.7/受付終了 | 設計のみ | 乱数窓・価格帯・有効版 | listingの時計 → market_phase | 不足地点から再判定 | 不足回を飛ばさない | failed_clock_checks_are_never_cached_and_cached_clocks_do_not_override_order_phase で期限再確認 | 基点・仕様決定待ち。未採択値を公開へ補完しない |
+| 0016/11.7/受付終了 | T13採択・未発効 | 乱数窓・価格帯・有効版 | listingの時計 → market_phase | 不足地点から再判定 | 不足回を飛ばさない | failed_clock_checks_are_never_cached_and_cached_clocks_do_not_override_order_phase で期限再確認 | 基点・ 実装残。[§11.7.1–3](../rfc/0016-position-market-and-rewards.md#auction-controls)の専用乱数・凍結・欠落・価格帯・公開表示の接続 |
 | 0016/11.8/連続板 | 正規の連続期間 | 注文ID・価格時間順・残高 | accept_cached → continuous::execute → stage → 台帳更新 → commit | 拒否時は計画破棄。再起動時は原本から再構築 | 拒否で次の有効注文の順位を変えない | abandoned_taker_plans_leave_fifo_volume_and_depth_unchanged と native_last_round_partial_fifo_restart_and_boundary_reorg で板とrootを比較 | 追加・実装確認 |
 | 0016/12/発行履歴 | MDC-24 | 成熟Burn・120秒・720周期 | mdc::enqueue → mature → issue | restoreで過去の上限も再検査 | 期間超過や過大計上を拒否 | mdc24_import_rejects_old_tick_overdraft_even_with_balanced_prefixes で相殺済み超過も拒否 | 基点・接続待ち。②と枝別の復元 |
 | 0016/12/発効 | 採択済み・公開未発効 | 対象網と元契約履歴 | preflight_market_tx_terms → 有効版 | 同一網の履歴を検査 | 条件不足時は発効不可 | mainnet_mdc_reserves_history_before_approval_but_cannot_activate_without_it で承認欠落を拒否 | 基点・接続待ち。④の発効表と照合。公開実値は別管理 |

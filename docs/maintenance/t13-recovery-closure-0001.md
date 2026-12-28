@@ -1,5 +1,7 @@
 # RFC-0001　T13同一Genesisの認可・権利・復旧
 
+[統合85の仕様決定](t13-spec-decisions-85.md)により該当行を実装残に更新。既存の入口と回帰名は変更前の参照先を含む。
+
 分岐元 `8b22eee2546959ab57eea52c2268e6e17d299a8d`（表中は `8b22eee254`）、実装 `83d78fe046e0c23e00a70e17c40c1fe9bb695dbf`（表中は `83d78fe046`）。[RFC-0001](../rfc/0001-principles-and-governance.md) の規範行と [ADR-0001](../adr/0001-principles-and-authority.md) の判断を同じIDへ関連付けた。版の優先は [原則](../PRINCIPLES.md) のMainnet初回署名境界と権限限定、RFCの各用途別追補、元契約の順。12月3日の鍵派生固定、4日の旧EOA例外撤回、9日の旧移行案を改めた14日のT12専用境界、20日の固定署名を区別する。ADRの代替案と付録Aの旧ZIP調査記録は新たな承認・発効・独立監査の根拠にしていない。
 
 ## 読み方
@@ -17,7 +19,7 @@
 
 ## 要件別の静的判定
 
-全214行。実装確認122、実装残0、接続待ち49、仕様決定待ち3、対象外40。対象外を除く分母174。接続待ちは担当間の同一候補での引継ぎ・照合を含む。commitは静的に参照した版。§11.9と§11.10は末尾の索引で同じ義務を参照する。
+全214行。実装確認122、実装残3、接続待ち49、仕様決定待ち0、対象外40。対象外を除く分母174。接続待ちは担当間の同一候補での引継ぎ・照合を含む。commitは静的に参照した版。§11.9と§11.10は末尾の索引で同じ義務を参照する。
 
 | 要件ID・根拠節・版 | 採択状態・対象網・受付境界 | 入力・権限・時計・上限 | 通常入口→消費先 | 保存・undo・再開 | 外部観測と拒否理由 | 回帰名と期待値 | 実装commit・判定・残件 |
 |---|---|---|---|---|---|---|---|
@@ -220,8 +222,8 @@
 |0001/11.7/分割|V・票と適用|全署名取得後に一決定|Writer::step → accept_isolated_recovery_v2 → Effect::apply|replay_committee、元有償差分と逆索引|票・認可・費用不一致|`isolated_seven_seat_v2_collects_both_quorums_and_reverses_atomic_apply`。閾値低下・検査省略・上限拡大なし|`0e0bdee4ef` 接続待ち。隔離原本の供給元|
 |0001/11.7/失敗|F・支出切替|方式別費用、EVM内失敗gasと不正native無課金を区別|register_for_profile → register_versioned_verify、recovery_preflight → accept_isolated_recovery_v2|EVMは実消費gasを記録。不正nativeは有償差分を作らない|失敗時もF003費用を先取り。gas不足はPrecompileOOG|`failed_f003_call_pays_before_checking_the_witness`、`protected_calls_use_runtime_hash_and_pq_asset_rules`。不正入力の境界とSLH価格|`①37f6e9dfac・②ad2d1dc6db` 実装確認。未確定の合意資源表は別行|
 |0001/11.7/識別|共通・ネイティブ|hash・KEM・AEAD・commitment別版、元データ再計算|tb1-channel::context → progress、Params::utxo_commitment_scheme_at → multiset_for_utxo_view_v2|通信の方向・phaseと原契約、UTXO原本・差分から再計算|元データなしに別方式へ付替え不可。用途外の資格は与えない|`context_encoding_binds_direction_phase_and_field_count`、`utxo_commitment_v2_is_not_armed_or_retimed_by_the_palw_sweep`。旧署名条件を保全|`①37f6e9dfac` 実装確認。旧アドレス・Genesis・経済・DAGの暗黙切替なし|
-|0001/11.7.1/資源|共通・資源|鍵・署名・作業量・AND・txとblock総量、内部失敗も計上|call_limit → verify_at、F003とRecoveryの方式別上限|元の規則IDと期限で再生。費用やcacheで緩和しない|発効前に版付き総枠・超過処理を固定|`frozen_layout_lengths_and_caps` は個別の上限のみ。全方式の総量回帰は要件決定後|`①37f6e9dfac` 仕様決定待ち。④の採択表・処理・適用版が必要|
-|0001/11.7.1/先取り|共通・資源|静的分は割当前、動的分は実行前、料金とcacheで緩和しない|call_limit → checked_pq_admission、register_versioned_verify → record_cost|元の受付順で実行、trace・再生でも同じ費用を課す|局所の負荷拒否と有償検証の上限を分離|`failed_f003_call_pays_before_checking_the_witness` は失敗・不足の費用のみ。動的な合意総枠は未確定|`①37f6e9dfac・②3442356d97・ad2d1dc6db` 仕様決定待ち。実行前の総枠と超過時の判定を④と確定して接続|
+|0001/11.7.1/資源| T13採択・未発効 |鍵・署名・作業量・AND・txとblock総量、内部失敗も計上|call_limit → verify_at、F003とRecoveryの方式別上限|元の規則IDと期限で再生。費用やcacheで緩和しない|発効前に版付き総枠・超過処理を固定|`frozen_layout_lengths_and_caps` は個別の上限のみ。全方式の総量回帰は未追加| `①37f6e9dfac` 実装残。[§11.7.2](../rfc/0001-principles-and-governance.md#t13-auth-budget)の全認可入口で回数・バイト・作業量を合算 |
+|0001/11.7.1/先取り| T13採択・未発効 |静的分は割当前、動的分は実行前、料金とcacheで緩和しない|call_limit → checked_pq_admission、register_versioned_verify → record_cost|元の受付順で実行、trace・再生でも同じ費用を課す|局所の負荷拒否と有償検証の上限を分離|`failed_f003_call_pays_before_checking_the_witness` は失敗・不足の費用のみ。動的な合意総枠は未接続| `①37f6e9dfac・②3442356d97・ad2d1dc6db` 実装残。[§11.7.2](../rfc/0001-principles-and-governance.md#t13-auth-budget)の失敗・キャッシュ・再生時にも同じ上限を適用 |
 |0001/11.7.1/前段|F・支出切替|未知suite・形式・件数・重複・失効の軽量検査|decode_profile_candidate → authorize|親の登録・実行nonceを再照合|呼出者・期限・不認可|`registered_call_cutover_and_external_verification`。過長・未知・期限超過拒否|`8b22eee254` 実装確認|
 |0001/11.7.1/地域負荷|共通・資源|送信元別・全体検証・queue・並列数|checked_pq_admission → pq_work::Work::begin → current_pq_duplicate → admit_pq_tx_info|同一managerでRPCと転送を共有。検証・挿入終了で枠を返す。保留と有効期限は変更しない|StateUnavailableは再試行。既知・同一認可の原本のみDuplicate|`busy_pq_sender_is_retryable_without_touching_selected_pending`、`sender_and_global_work_are_reserved_before_checks_and_released_on_error`。同一sender・全体の競合と解放|`②3442356d97` 実装確認。ローカル負荷を合意の無効理由にしない|
 |0001/11.8/保存|F・再起動|口座世代・規則・決定・code・nonce・原資を同一時点で再検査|check_pq_restored_state → check_fresh_registry|Genesis・domain・元の選択点|不一致なら昇格拒否|`first_launch_restore_follows_installed_rules_and_preserves_t12_boundary`。欠落・未知を現在値で補完しない|`83d78fe046` 実装確認|
@@ -229,7 +231,7 @@
 |0001/11.8/中断|F・選択履歴|同一tip・root・取込世代・公表世代のみ再開|historical_fold_v1 → check_falcon_history|認証済み差分と全受理原本の再判定|欠損保留・枝違い拒否|`cold_replay_resumes_only_verified_edges_and_drops_mixed_generation`。入替えで途中結果破棄|`83d78fe046` 実装確認|
 |0001/11.8/署名履歴|共通・資源|署名・曝露・二重署名lockは可逆台帳から分離|handover_votes::local_vote → 送信前の選択位置再確認|署名原本を残して再開|別枝の相反署名を作らない|`transition_after_signing_preserves_the_only_original_before_relay_and_resumes_without_resigning`。再編やDB復元で消さない|`①c465013d89` 接続待ち。①の交代票。③を含む全writerの原本管理を統合|
 |0001/11.8/旧検証|F・選択履歴|旧verifierを元履歴だけに限定|historical_fold_v1 → check_falcon_history|認証済み差分と全受理原本の再判定|欠損保留・枝違い拒否|`fresh_falcon_cannot_use_direct_emergency_rotation_after_activation`。旧認可への自動復帰不可|`83d78fe046` 実装確認|
-|0001/11.8/信頼起点|公開未採択|破綻前commitment・取得・更新・異議停止|隔離V2の許可を拡張しない|既存の状態と保全停止を維持|公開受付なし|未定義。隔離回帰を代用しない。BFT決定をfinalityにしない|`8b22eee254` 仕様決定待ち。公開移行時の事前承認起点と配布方式が必要|
+|0001/11.8/信頼起点| T13採択・未発効 |破綻前commitment・取得・更新・異議停止|隔離V2の許可を拡張しない|既存の状態と保全停止を維持|公開受付なし|通常版は未接続。隔離回帰を代用しない。BFT決定をfinalityにしない| `8b22eee254` 実装残。[§11.8.1](../rfc/0001-principles-and-governance.md#t13-trust-anchor)の配布・更新・異議停止と復元時の再照合 |
 |0001/11.8/独立原本|公開未採択|隔離原本を無認証peerで補わない|隔離V2の許可を拡張しない|既存の状態と保全停止を維持|公開受付なし|未定義。隔離回帰を代用しない。ローカル複製と広域配布を区別|`8b22eee254` 対象外。独立復旧原本の公開配布未採択|
 |0001/並列/独立|共通・資源|選択親・世代・契約・権限・共有予算・期限・市場順|successor_exchange::funding::turns::take|未資金グループと独立した実行可能な手番を維持|同じ手番を再使用しない|`idle_group_can_advance_but_never_repeat_or_starve_a_funded_job_turn`。独立仕事を止めず競合は正規順で確定|`①c465013d89` 接続待ち。①統合済み。④の選択順と同じ候補で照合|
 |0001/並列/実行|共通・資源|通信別期限・再試行・共有ロック外計算・送信前再照合|epoch_start::submission_guard → 送信前の世代照合|送信journal同期後も選択状態を再検査|更新中は前の結果を捨てる|`an_epoch_start_is_rechecked_after_the_send_journal_sync`。古い結果を捨て不明原資を保護|`①c465013d89` 接続待ち。①統合済み。③端末の再送と同じ予約を確認|
@@ -274,12 +276,11 @@
 - §§10.2・11.7　Genesisの `verify_outputs` は同じDAAの `recomputed` とUTXO・Merkle・headerを比較。[選択枝](../../consensus/src/pipeline/virtual_processor/processor/utxo_commitment_v2.rs) は `LegacyV1`・`Shake256V2` を受理headerの明示cutだけで選ぶ。両方向で未消費行と差分を使い、元方式のcommitmentも再計算。Prunedは `import_commitment` と保存後の再走査で同じheaderを照合。`approved_order_fixes_fee_outputs_and_reconstruction_uses_the_header_scheme` と `utxo_commitment_v2_rehashes_old_unspent_rows_and_composed_reorg_views`。TB1は `common_channel_authenticates_only_the_common_duty_domain` と `replayed_receiver_confirmation_cannot_release_a_second_record` で旧原本と異なる用途・連番を拒否。
 - §11.7　[有償の内部検証](../../misaka/evm/core/src/mldsa_verify.rs) は有効なEVM取引内の不正な署名にも、F003の規定費用またはSLH設定費用との最大値を検証前に課す。`simulate_call_with_authority`・実行・traceが同じhandlerを使用。外側の認可不成立と区別。nativeでは `recovery_preflight` は支払の承認を返さず、原本・入力・予約の照合後だけ効果を適用。`unreserved_buy_does_not_spend_inputs_collect_fees_or_contribute_to_the_multiset` と `paid_owner_window_after_both_seven_seat_decisions` は不成立時の原資を保護。
 - §11.7.1　② `3442356d979bd324319399c351b7f2aae034568d` の [検証枠](../../mining/src/manager/pq_work.rs) は送信者別に同時1件、全体は利用可能CPU数と既存pool件数上限の小さい方。ML・SLH・Falconの回数とraw合計bytesを予約し、両署名はMLとSLHの両方を使用。重い処理中にpoolロックを保持しない。追加の待ち列は持たず、混雑時は `StateUnavailable` で再試行。選択世代・nonce・期限・認可・署名bytes・TTLを再確認し、同一の既知行に対してもRPCの残高確認を維持。`current_pq_duplicate_never_renews_or_reuses_a_sibling_authority` は期限の延長、別鍵・別bytesの再使用を拒否。
-- **未確定の合意上限**　`MAX_MLDSA_VERIFY_PER_TX` と `MAX_MLDSA_AUTH_BYTES_PER_EVM_BLOCK` はF003の想定値。実行時に全方式を合算するカウンタではない。方式別作業メモリ、複数入力・内部呼出し・失敗を含む取引とblockの認可bytes・検証単位、上限超過時の処理と適用版を④から受領後、事前引当・実行・trace・履歴再生に同じ規則を接続し、境界とcache有無の一致を確認する。公開発効条件に未採択値や上記のローカル制限を転用しない。現行T13の `APPROVED=None` を維持。
+- **新規合意上限の接続**　`MAX_MLDSA_VERIFY_PER_TX` と `MAX_MLDSA_AUTH_BYTES_PER_EVM_BLOCK` はF003の想定値。実行時に全方式を合算するカウンタではない。方式別作業メモリ、複数入力・内部呼出し・失敗を含む取引とblockの認可bytes・検証単位、上限超過時の処理と適用版を[RFC-0001 §11.7.2](../rfc/0001-principles-and-governance.md#t13-auth-budget)に固定し、事前引当・実行・trace・履歴再生に同じ規則を接続し、境界とcache有無の一致を確認する。公開発効条件に未採択値や上記のローカル制限を転用しない。現行T13の `APPROVED=None` を維持。
 
 ## 未完ID（0001/を省略）
 
-- 実装残0件。以下の接続待ち・決定待ちを除く
-- 仕様決定待ち3件　11.7.1/資源、11.7.1/先取り、11.8/信頼起点
+- 実装残3件　11.7.1/資源、11.7.1/先取り、11.8/信頼起点
 - 隔離ホスト・端末接続待ち31件　10.3/用途nonce、10.4/資格、10.4/復旧、11.5/停止、11.5/後継、11.5/所有者、11.5/再開、11.5.1/同意、11.5.1/申請、11.5.1/時計、11.5.1/競合、11.5.1/通知、11.5.1/確定、11.5.1/取消、11.5.1/失効、11.5.1/再編、11.5.1/権限、11.6/支払者、11.6/入力、11.6/出力、11.6/署名、11.6/許可、11.6/原子性、11.6/予約、11.6/冪等、11.6/釣銭、11.6/事前資金、11.6/票V2、11.6/適用V2、11.6/撤回V2、11.7/分割
 - 他の接続待ち18件　3/Miner、3/選外監視、3/観測単位、3.1/運転継続、6/原資、9.1/移動、9.3/幅、9.4/配布、10.2/日常、10.4/鍵、10.5/利用案内、10.5.1/発効前、10.5.2/表示、11.7/測定、11.8/署名履歴、並列/独立、並列/実行、並列/負荷
 

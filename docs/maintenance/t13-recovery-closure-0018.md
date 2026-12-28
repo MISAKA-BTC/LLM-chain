@@ -1,8 +1,10 @@
 # RFC-0018　同一Genesisでの保存・復元と解放
 
+[統合85の仕様決定](t13-spec-decisions-85.md)により該当行を実装残に更新。既存の入口と回帰名は変更前の参照先を含む。
+
 [規範](../rfc/0018-storage-pruning-and-ibd.md)・[ADR](../adr/0018-bounded-storage-pruning-and-ibd.md)・[共通条件](t13-rfc-closure.md)。分岐元 `8b22eee2546959ab57eea52c2268e6e17d299a8d`。表の「共通」はDevnet・Testnet・Mainnetに同じ契約が発効した場合を指す。GC2は採択済みprofileを設定した範囲に限定。元契約は受付時の署名・義務・上限が判断基準。採択済みの未発効設計と公開設定を別に扱う。
 
-85行中、対象外5行。分母80件のうち静的な実装確認77件、接続待ち2件、仕様決定待ち1件。試験名はコードの照合先であり実行結果を示さない。ADRの同じ義務、末尾の受入8行は重複加算しない。§9は既存形式の実装と保存互換だけを確認した。
+85行中、対象外5行。分母80件のうち静的な実装確認77件、実装残1件、接続待ち2件、仕様決定待ち0件。試験名はコードの照合先であり実行結果を示さない。ADRの同じ義務、末尾の受入8行は重複加算しない。§9は既存形式の実装と保存互換だけを確認した。
 
 ## 復元経路
 
@@ -99,7 +101,7 @@
 | 0018/市場/上限と保護 | 採択未発効 | block数・tx数・変更key・実差分と仮予約 | budget_with_history→admit_market_mempool_v1 | 既存市場債務を上書きしない | Court・control・償還を保護 | `full_lock_queue_does_not_spend_history_turns_or_block_existing_payouts` 未確定長期化でも既存を処理 | `8b22eee254` 実装確認 |
 | 0018/市場/原子性 | 採択未発効 | prefix更新・新旧suffix・会計 | historical_fold_v1→apply_delta_v2／revert_delta_v2 | 前後root・保留金・外部履行を再照合 | 枝更新中の観測は破棄 | `tx06_native_two_market_suffix_reverts_prices_allowance_nonce_and_payout` 両市場の全状態を復元 | `8b22eee254` 実装確認 |
 | 0018/市場/外部決済 | 採択未発効 | 決済済み境界・認証仕事・保留原資 | open_market_payout_checked_v2→check_virtual_market_payout_v2 | PrunedとArchivalで履行証跡を再読 | 深いreorg・不足は履行保全停止 | `external_restore_local_pressure_is_not_a_negative_authorization` 出金再実行なし | `8b22eee254` 実装確認 |
-| 0018/市場/実測上限 | 採択未発効 | 最大同時資源と長期suffix | MarketLimitsV1::valid→read_market_window_v1 | 上限の発効版を保持 | 実測なしの数値を設定しない | `a_body_must_fit_both_remaining_budgets_before_it_can_be_charged` 実上限は別採択 | `8b22eee254` 仕様決定待ち・採択済みの公開上限が必要 |
+| 0018/市場/実測上限 | T13採択・未発効 | 最大同時資源と長期suffix | MarketLimitsV1::valid→read_market_window_v1 | 上限の発効版を保持 | 未測定なら公開保留 | `a_body_must_fit_both_remaining_budgets_before_it_can_be_charged` 実測は別判定 | `8b22eee254` 実装残。[§11.1–11.1.1](../rfc/0018-storage-pruning-and-ibd.md#t13-market-envelope)の上限の同時検査と4台の測定結果による公開判定 |
 | 0018/T12/専用境界 | 旧網専用 | 境界親・署名・既存資産と移行 | 旧readerを維持 | T13新規Genesisへ持越しなし | 旧網を変更しない | `なし` 移行を計画しない | `8b22eee254` 対象外・別網 |
 
 ## 受入表8行と後続の観測

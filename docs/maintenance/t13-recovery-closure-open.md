@@ -5,8 +5,33 @@
 
 | 元要件 | 担当 | 未達理由・再開に必要な判断又は接続 | 対象入力 |
 |---|---|---|---|
-| [0010/9.7.2/終了](t13-recovery-closure-0010.md) | ②・①③ | U　全役務・残責任の[終了原本と残余の帰属](t13-recovery-closure-0010-terminal.md)確定後、現在Rと全出力をop12で照合 | 全役務とfraud・P・資本終了 |
-| [0010/9.7.2/全額](t13-recovery-closure-0010.md) | ②・①③ | U　全役務・残責任の[終了原本と残余の帰属](t13-recovery-closure-0010-terminal.md)確定後、現在Rと全出力をop12で照合 | 適格worker・provider・burn・返金・foreign fee |
+| [0010/9.7.2/終了](t13-recovery-closure-0010.md) | ②・①③ | U　全役務・残責任の[終了原本と残余の帰属](t13-recovery-closure-0010-terminal.md)をRFC-0010 §11に従い実装し、現在Rと全出力をop12で照合 | 全役務とfraud・P・資本終了 |
+| [0010/9.7.2/全額](t13-recovery-closure-0010.md) | ②・①③ | U　全役務・残責任の[終了原本と残余の帰属](t13-recovery-closure-0010-terminal.md)をRFC-0010 §11に従い実装し、現在Rと全出力をop12で照合 | 適格worker・provider・burn・返金・foreign fee |
+| [0001/11.7.1/資源](t13-recovery-closure-0001.md) | ②・統合① | [§11.7.2](../rfc/0001-principles-and-governance.md#t13-auth-budget)　全認可入口で回数・バイト・作業量を合算 | 鍵・署名・作業量・AND・txとblock総量、内部失敗も計上 |
+| [0001/11.7.1/先取り](t13-recovery-closure-0001.md) | ②・統合① | [§11.7.2](../rfc/0001-principles-and-governance.md#t13-auth-budget)　失敗・キャッシュ・再生時にも同じ上限を適用 | 静的分は割当前、動的分は実行前、料金とcacheで緩和しない |
+| [0001/11.8/信頼起点](t13-recovery-closure-0001.md) | ②・統合① | [§11.8.1](../rfc/0001-principles-and-governance.md#t13-trust-anchor)　配布・更新・異議停止と復元時の再照合 | 破綻前commitment・取得・更新・異議停止 |
+| [0009/GC2/進行中](t13-recovery-closure-0009.md) | ②・統合① | [§15.2](../rfc/0009-court-and-claim-final.md#t13-gc2-court)　事件と世代の固定、次の連続partだけを受理 | 有償upload、申立途中 |
+| [0009/GC2/放棄](t13-recovery-closure-0009.md) | ②・統合① | [§15.2](../rfc/0009-court-and-claim-final.md#t13-gc2-court)　放棄記録と未使用額の一回返還 | upload・進捗期限 |
+| [0009/GC2/再利用](t13-recovery-closure-0009.md) | ②・統合① | [§15.4](../rfc/0009-court-and-claim-final.md#t13-gc2-court)　世代別の再割当と旧原本の保全 | 現active・bytes・検証量・総枠 |
+| [0009/GC2/全費用](t13-recovery-closure-0009.md) | ②・統合① | [§15.3](../rfc/0009-court-and-claim-final.md#t13-gc2-court)　見積と受取先の照合、終端で差額精算 | 先頭占有、全part、裁定、保存 |
+| [0009/GC2/費用分離](t13-recovery-closure-0009.md) | ②・統合① | [§15.3](../rfc/0009-court-and-claim-final.md#t13-gc2-court)　費目・受取先別の残高と一回支出 | 占有料・実費・返金・没収 |
+| [0009/GC2/告知起点](t13-recovery-closure-0009.md) | ②・統合① | [§15.1](../rfc/0009-court-and-claim-final.md#t13-gc2-court)　公開原本の照合と再編時の起点再導出 | 初回PublicationReceipt・lease、notice＋upload＋judge＋包含≦resolve＜lock |
+| [0009/GC2/進捗期限](t13-recovery-closure-0009.md) | ②・統合① | [§15.1–2](../rfc/0009-court-and-claim-final.md#t13-gc2-court)　原期限での受付・期限掃引の順序を固定 | upload=min(受付＋幅,resolve−judge)、次=min(有効part＋幅,upload) |
+| [0009/GC2/不確定終端](t13-recovery-closure-0009.md) | ②・統合① | [§15.5](../rfc/0009-court-and-claim-final.md#t13-gc2-close)　適時事件と供給障害の判定・終端原本 | lockまで不可、未成熟・履行済み・未決・通常送金 |
+| [0009/GC2/不成功plan](t13-recovery-closure-0009.md) | ②・統合① | [§15.5](../rfc/0009-court-and-claim-final.md#t13-gc2-close)　原資別の返還・支払・失効を照合 | NOT_CERTIFIED・CERTIFIED_UNSETTLED・INCONCLUSIVE、user・役務・未発行 |
+| [0009/GC2/通知](t13-recovery-closure-0009.md) | ②・統合① | [§15.6](../rfc/0009-court-and-claim-final.md#t13-gc2-notice)　通知の送受信と起点・分岐・証拠の再検査 | 自己完結certificate・文脈・反証・信頼起点・旧鍵 |
+| [0009/GC2/ローカル停止](t13-recovery-closure-0009.md) | ②・統合① | [§15.6](../rfc/0009-court-and-claim-final.md#t13-gc2-notice)　停止の永続化と署名・外部履行の抑止 | 確定表示・署名・外部送信 |
+| [0009/GC2/復帰](t13-recovery-closure-0009.md) | ②・統合① | [§15.7](../rfc/0009-court-and-claim-final.md#t13-gc2-notice)　復旧起点と解除権限を再検査 | 原因修正・profile・anchor |
+| [0009/搬送/残工程](t13-recovery-closure-0009.md) | ②・統合① | [§15.4](../rfc/0009-court-and-claim-final.md#t13-gc2-court)　将来の収録・履歴上限の同時判定 | 前区間の未完・未決・再利用後の流入 |
+| [0009/ADR/経済評価](t13-recovery-closure-0009.md) | ②・統合① | [§15.8](../rfc/0009-court-and-claim-final.md#t13-gc2-court)　RFC-0012§12.2に沿う集計と不足時の保留 | 相関席同一集計、実損失とp、最大利益 |
+| [0010/8.4/交代](t13-recovery-closure-0010.md) | ②・統合① | [§11.2](../rfc/0010-materials-and-funded-delivery.md#t13-assignment-settlement)　既得債権を維持したまま担当を切替 | 新purpose・実bond・本人資本 |
+| [0010/8.6/返金](t13-recovery-closure-0010.md) | ②・統合① | [§11.3–5](../rfc/0010-materials-and-funded-delivery.md#t13-assignment-settlement)　終了原本・所有者別の返還照合 | 実提供分と未提供分・資本期限 |
+| [0010/8.8/料金](t13-recovery-closure-0010.md) | ②・統合① | [§11.3–5](../rfc/0010-materials-and-funded-delivery.md#t13-assignment-settlement)　実提供原本に基づく未払額の導出 | P未完でも実receipt・適格due・floor |
+| [0010/8.9/受入](t13-recovery-closure-0010.md) | ②・統合① | [§11.6](../rfc/0010-materials-and-funded-delivery.md#t13-assignment-settlement)　受付・支払・再編を通す回帰と観測 | 全branch・復元・全consumer・負荷 |
+| [0010/9.6/初期追加](t13-recovery-closure-0010.md) | ②・統合① | [§11.1–2](../rfc/0010-materials-and-funded-delivery.md#t13-assignment-settlement)　本人の原資・先行R・担当開始を一括照合 | join本人と期待原資 |
+| [0010/9.12/受入](t13-recovery-closure-0010.md) | ②・統合① | [§11.6](../rfc/0010-materials-and-funded-delivery.md#t13-assignment-settlement)　旧契約互換・最大負荷・復元を含む回帰 | 必須試験1〜10・旧互換・最大負荷 |
+| [0012/GC2/立証不能](t13-recovery-closure-0012.md) | ②・統合① | [§12.1](../rfc/0012-bonds-budgets-and-slashing.md#t13-gc2-release)　GC2CRT03の終端と担保の対応付け | 元のresolve・lock、適時未了 |
+| [0018/市場/実測上限](t13-recovery-closure-0018.md) | ②・統合① | [§11.1–11.1.1](../rfc/0018-storage-pruning-and-ibd.md#t13-market-envelope)　上限の同時検査と4台の測定結果による公開判定 | 最大同時資源と長期suffix |
 
 ## 接続待ち
 
@@ -78,33 +103,7 @@
 
 ## 仕様決定待ち
 
-| 元要件 | 担当 | 未達理由・再開に必要な判断又は接続 | 対象入力 |
-|---|---|---|---|
-| [0001/11.7.1/資源](t13-recovery-closure-0001.md) | ②・採択担当 | ④の採択表・処理・適用版が必要 | 鍵・署名・作業量・AND・txとblock総量、内部失敗も計上 |
-| [0001/11.7.1/先取り](t13-recovery-closure-0001.md) | ②・採択担当 | 実行前の総枠と超過時の判定を④と確定して接続 | 静的分は割当前、動的分は実行前、料金とcacheで緩和しない |
-| [0001/11.8/信頼起点](t13-recovery-closure-0001.md) | ②・採択担当 | 公開移行時の事前承認起点と配布方式が必要 | 破綻前commitment・取得・更新・異議停止 |
-| [0009/GC2/進行中](t13-recovery-closure-0009.md) | ②・採択担当 | 従来GC2専用の先頭占有契約が未定 | 有償upload、申立途中 |
-| [0009/GC2/放棄](t13-recovery-closure-0009.md) | ②・採択担当 | 進捗期限と未使用escrowが元版にない | upload・進捗期限 |
-| [0009/GC2/再利用](t13-recovery-closure-0009.md) | ②・採択担当 | 累積を外す新規版と履歴保持上限 | 現active・bytes・検証量・総枠 |
-| [0009/GC2/全費用](t13-recovery-closure-0009.md) | ②・採択担当 | 受付前の総額・配分先・返金条件 | 先頭占有、全part、裁定、保存 |
-| [0009/GC2/費用分離](t13-recovery-closure-0009.md) | ②・採択担当 | 全費用版に占有料と返還先が必要 | 占有料・実費・返金・没収 |
-| [0009/GC2/告知起点](t13-recovery-closure-0009.md) | ②・採択担当 | 新規版のPublicationReceiptと期限導出 | 初回PublicationReceipt・lease、notice＋upload＋judge＋包含≦resolve＜lock |
-| [0009/GC2/進捗期限](t13-recovery-closure-0009.md) | ②・採択担当 | 署名済みmax_upload_spanとmax_interpart_spanが不足 | upload=min(受付＋幅,resolve−judge)、次=min(有効part＋幅,upload) |
-| [0009/GC2/不確定終端](t13-recovery-closure-0009.md) | ②・採択担当 | 署名済みINCONCLUSIVE全額処理 | lockまで不可、未成熟・履行済み・未決・通常送金 |
-| [0009/GC2/不成功plan](t13-recovery-closure-0009.md) | ②・採択担当 | 版別原資・返還先・burn先と拒否境界 | NOT_CERTIFIED・CERTIFIED_UNSETTLED・INCONCLUSIVE、user・役務・未発行 |
-| [0009/GC2/通知](t13-recovery-closure-0009.md) | ②・採択担当 | 独立検証可能な通知wire、証明範囲、checkpoint以前の信頼起点が未定。送受信の実装なし | 自己完結certificate・文脈・反証・信頼起点・旧鍵 |
-| [0009/GC2/ローカル停止](t13-recovery-closure-0009.md) | ②・採択担当 | 正規通知の検査・解除権限未定。合意receipt経路のみ実装 | 確定表示・署名・外部送信 |
-| [0009/GC2/復帰](t13-recovery-closure-0009.md) | ②・採択担当 | 復旧anchorの承認条件 | 原因修正・profile・anchor |
-| [0009/搬送/残工程](t13-recovery-closure-0009.md) | ②・採択担当 | 旧版累計は維持。従来GC2新規の再利用後の受付境界未定 | 前区間の未完・未決・再利用後の流入 |
-| [0009/ADR/経済評価](t13-recovery-closure-0009.md) | ②・採択担当 | 公開検出率・独立性下限と利益上限 | 相関席同一集計、実損失とp、最大利益 |
-| [0010/8.4/交代](t13-recovery-closure-0010.md) | ②・採択担当 | J　交代時の新役務と退任、追加資本の帰属、支出権限の採択後にwriterと要求者を接続 | 新purpose・実bond・本人資本 |
-| [0010/8.6/返金](t13-recovery-closure-0010.md) | ②・採択担当 | Uの残資本　全役務・残責任の[終了原本と残余の帰属](t13-recovery-closure-0010-terminal.md)確定後、現在Rと全出力をop12で照合 | 実提供分と未提供分・資本期限 |
-| [0010/8.8/料金](t13-recovery-closure-0010.md) | ②・採択担当 | UのA役務　全役務・残責任の[終了原本と残余の帰属](t13-recovery-closure-0010-terminal.md)確定後、現在Rと全出力をop12で照合 | P未完でも実receipt・適格due・floor |
-| [0010/8.9/受入](t13-recovery-closure-0010.md) | ②・採択担当 | J/U、独立監査別　交代時の新役務と退任、追加資本の帰属、支出権限の採択後にwriterと要求者を接続　全役務・残責任の[終了原本と残余の帰属](t13-recovery-closure-0010-terminal.md)確定後、現在Rと全出力をop12で照合 | 全branch・復元・全consumer・負荷 |
-| [0010/9.6/初期追加](t13-recovery-closure-0010.md) | ②・採択担当 | J　交代時の新役務と退任、追加資本の帰属、支出権限の採択後にwriterと要求者を接続 | join本人と期待原資 |
-| [0010/9.12/受入](t13-recovery-closure-0010.md) | ②・採択担当 | J/U　交代時の新役務と退任、追加資本の帰属、支出権限の採択後にwriterと要求者を接続　全役務・残責任の[終了原本と残余の帰属](t13-recovery-closure-0010-terminal.md)確定後、現在Rと全出力をop12で照合 | 必須試験1〜10・旧互換・最大負荷 |
-| [0012/GC2/立証不能](t13-recovery-closure-0012.md) | ②・採択担当 | 0009の新規INCONCLUSIVE版に対応する受付・返金境界 | 元のresolve・lock、適時未了 |
-| [0018/市場/実測上限](t13-recovery-closure-0018.md) | ②・採択担当 | 採択済みの公開上限が必要 | 最大同時資源と長期suffix |
+0件。[統合85の仕様決定](t13-spec-decisions-85.md)により25件を実装残へ移した。
 
 ## 対象外
 

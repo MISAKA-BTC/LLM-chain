@@ -9227,3 +9227,9 @@ GPT APIは①後続Job・TB1・市場・資料搬送の合成例review計4件完
 ## 2026-12-28　統合84
 
 LLMarket 22484895e3 → 78588359f5 → 1b9775a2cf → 60ec533674 → 95d54742b1、Studio fc163c2 → ae717af。[実装](docs/maintenance/t13-rfc-implementation.md#integration-84)・[現状](docs/maintenance/t13-integration-status.md#progress-84)・[全46行への追加観測](docs/devnet/t13-market-rewards.md#market-84)。LLMarket Rust77ファイル、Studio Rust2・TS/TSX6ファイルの構文、差分を静的確認。型検査・試験・公開操作なし。①主担当と子3担当は合成例のGPT APIレビュー4件を完了、入力799・出力4449（推論1017を含む）計5248、推定$0.184352。各入力の照合と採否は ../evidence/integrated-operations84/notes.md に集約。独立監査は別途。
+
+## 2026-12-28　T13統合85　決定待ち27件の採択
+
+新規Genesisの[要件別判断・残実装](docs/maintenance/t13-spec-decisions-85.md)を `27100e304e` のRFC・ADRに対応付けた。[集計](docs/maintenance/t13-integration-status.md#progress-85)は同じ1196件。②25件は全体27件の内数。原本・責任・支出・期限は受付時の契約を維持し、未実装の版を公開に設定しない。[次回全46行の観測](docs/devnet/t13-market-rewards.md#market-85)に引き継ぐ。型検査・ビルド・実動・実DB・署名・支出・配備・発効・pushなし。REVIEW_HOLDを維持。
+
+主担当は認可、起点、EXEC、全体表、子担当はCourt・担保、資料精算、市場・保存を分担。GPT APIの4担当計5件（うち先行レビュー1件）は11,390トークン、推定$0.421744。工程別のハッシュ・使用量・採否を `../evidence/integrated-operations85/` に保存。設計補助であり、独立監査・実測の証跡には算入しない。

@@ -2039,3 +2039,10 @@ LLMarketに② `ad2d1dc6db`、③ `cfb0b566fd`、④ `334fbad491` まで統合�
 - ① 78588359f5 は[後続Job](t13-settlement-closure-matrix.md)の原資見積りを選択親の引当後の予算と照合。1b9775a2cf は[TB1](t13-tb1-closure-matrix.md)の起動・復旧期間の容量、[市場](t13-market-closure-matrix.md)の同時上限、[EXEC](t13-settlement-dag-84.md)の署名別の重複判定を修正した。回帰定義14件を追加した。
 - ② 88f1c741e6 までを60ec533674で統合。[資料の精算](../../consensus/core/src/palw_state_v2/positive_assignment_funds/settlement.rs)、Court・BMR1の再生、[常駐Jobの原本](../../misaka/palw/remote/src/delivery/runtime/selected.rs)を取り込んだ。選択親での余力試算、実際の搬送予約、署名前の再照合は別処理。
 - ③ f29b2f7487 までを95d54742b1、Studio 73a8655 までをae717afで統合。[外部Jobの資料](../../misaka/palw/remote/src/review_delivery.rs)、[支払照合](../../misaka/palw/sdk/src/moe3_settlement/payments.rs)、[CLIの再開](../../misaka/apps/cli/src/paid_submission/manual_job/dispatch/recovery.rs)とStudioの売り手受領表示を含む。未実証。
+
+<a id="integration-85"></a>
+## 2026-12-28　統合85　T13新規契約の採択
+
+[27件の要件IDと対応節](t13-spec-decisions-85.md)に従い、`27100e304e` で7組のRFC・ADRとRFC-0020を更新。[集計](t13-integration-status.md#progress-85)の同じIDを実装残へ移した。決定だけで実装確認に加算しない。②の引継ぎは `1320946af4`、③は `df80ef427d` とStudio `a869dd1` に反映。実動・公開は別判定。
+
+各入口は元の受付契約と選択枝から版を解決し、新しい上限・予約・支払を保存・復元時も再照合する。制御枠に市場注文を同載する案は未採択。暫定と正規の速度は[別に測定する](../devnet/t13-market-rewards.md#market-85)。
