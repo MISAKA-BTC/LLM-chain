@@ -114,7 +114,7 @@ Job は `funding/job_resources.rs` の選択親照合と `wallet/input-reservati
 | `0012/GC2/一回回収` | 同上 | 原契約ごとの累積額、上限、実回収 | `individual_share→slash_bond→write_consumed_offence` | 決済済みID、debit＝増分枠＋burn | 判決・予定額だけで払い出し不可 | `gc2_p2_two_signed_positions_collect_once_and_leave_an_unsigned_lot_intact_across_replay` 正規枝一回、`gc2_fault_journal_and_restore_keep_the_complete_first_cause` 原因と履歴の欠落拒否 | `e0cf853c0d` 実装確認 |
 | `0012/GC2/出力` | 同上 | 実回収枠、原受取先、支払原本 | `pay_finder→check_restored_reporter_payments_v1` | cash・未払queue・既払いを照合 | 手取額の水増し不可、実支出は実動待ち | `restored_tranches_must_cover_only_post_fence_progress_and_exact_queue` 元金と決済一致 | `f464f4beeadd` 実装確認 |
 | `0012/GC2/解除` | 同上 | notice終端・適時事件・債務精算、残りlot | `schedule_final_release→release` | 未決を保持、解放済みの再利用拒否 | lockだけの返還不可 | `contested_expiry_retains_the_lot_and_other_releases_continue` 他件独立 | `8b22eee25469` 実装確認 |
-| `0012/GC2/立証不能` | T13採択・未発効（GC2CRT03） | 元のresolve・lock、適時未了 | `split_cases::fold→release` | 現版は既存契約の時限を保全 | 未証明の処分・永久拘束を避ける | `pending_court_keeps_bond_material_and_service_while_public_opening_is_unavailable` 係争保全 | `8b22eee25469` 実装残。[§12.1](../rfc/0012-bonds-budgets-and-slashing.md#t13-gc2-release)のGC2CRT03の終端と担保の対応付け |
+| `0012/GC2/立証不能` | T13採択・未発効（GC2CRT03） | 元のresolve・lock、適時未了 | `selected_v3::supply::pending → qf1_material_obligation_open → still_owed` | 現版は既存契約の時限を保全 | 未証明の処分・永久拘束を避ける | `pending_court_keeps_bond_material_and_service_while_public_opening_is_unavailable` 係争保全・`inconclusive_never_releases_an_unrelated_or_unreadable_supplier_obligation` 他責任は継続 | `db8c28ea8b` `16bd49dba1` `fc42d9c6a8` `8b22eee25469` 実装残。[§12.1](../rfc/0012-bonds-budgets-and-slashing.md#t13-gc2-release)のGC2CRT03の終端と担保の対応付け |
 | `0012/GC2/抑止条件` | 経済評価 | G＋C−p(S−R_return)−他費用、失権分はG外 | `CourtSplit::reserve→実額S` | 外部利益の限度・実測pは別評価 | p_min×0.60S＞G_max＋C、別名還流0を仮定しない | `finder40_split_two_then_three_binds_one_offence_after_replay` 1.5、8、30％なら＋0.06、均衡31.25％ | `8b22eee25469` 実装確認・算術例のみ、公開安全性の判定外 |
 | `0012/GC2/役務費` | 共通Panel | 登録時quote、G14・Gate C区分、実施・失敗・受取先 | `check_rewards→minimal_review_fee` | 事前escrowと支払・返金索引 | YESだけの賞金なし、MOE3配分不変 | `empty_slots_never_claim_money_and_fixed_index_is_one_use` 空席に支払わない | `8b22eee25469` 実装確認 |
 | `0012/最小/実役務` | 最小GC2 | 元担当・実施・供給・反証、元解放時計 | `open_native_supply_window→collect_roles` | 署名者・元期限、未決担保 | 同じ余力の二重予約不可 | `pending_court_keeps_bond_material_and_service_while_public_opening_is_unavailable` 供給不足中の保全 | `8b22eee25469` 実装確認 |
@@ -159,3 +159,11 @@ python3 scripts/ops/t13_court_economics.py PLAN.json PINNED_SHA256 OBSERVATIONS.
 ### GC2CRT03の選択原資と未決権利
 
 `937992f3b3`・`899d657703` の [選択原本](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3.rs) と [原資別の照合](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/liability.rs) で、実EXECの予約、署名者、選択上の不成功と未決資金を保持する。`gc2_court_pending_v3` は原資ごとの未決を返し、`check_gc2_court_failure_batch_v3` は精算候補を照合する。未払と実支払を分け、旧分割料金や成功対価から立替を作らない。[復元](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/replay.rs)は選択原本と子差分を再照合する。担当者の供給原本、専用全額拘束と受取先、検査実費・既払、実支出と解放の同時確定が残る。立証不能の行は実装残を維持する。
+
+### 2026-12-29　立証不能と実際の供給費
+
+`db8c28ea8b` の [選択枝の供給記録](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/supply.rs) は、要求の初回位置、供給者・契約、応答、支払取引と入力を同一の差分に保存する。複数の応答を一緒に支払っても取引ごとに一回だけ計上する。復元・再編では親の未決座標と支払済みの明細を再読する。
+
+`16bd49dba1`・`fc42d9c6a8` の [期限と残る義務](../../consensus/core/src/palw_state_v2/qf1_terminal_court.rs) は、公開上限と各原期限を実際のRateClockで照合する。lock到達時の有効な応答を先に処理する。未回答が全件とも立証不能の原本と一致したときだけ、この供給に由来する保留理由を除く。他の役務・未決回収・解放期限は維持する。上限から初回公開を推定しない。
+
+[0009の追補](t13-recovery-closure-0009.md)と同じGC2CRT03の未発効経路。実施済みの供給原本を読み取れる範囲を拡張した。専用の初回公開、署名済みlease、先頭の全額と各受取人への実精算・解放を同じ差分にする入口が残る。実装残1件、接続待ち2件を維持する。

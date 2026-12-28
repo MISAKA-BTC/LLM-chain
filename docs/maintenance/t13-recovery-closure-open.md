@@ -7,8 +7,8 @@
 
 | 元要件 | 担当 | 未達理由・再開に必要な判断又は接続 | 対象入力 |
 |---|---|---|---|
-| [0010/9.7.2/終了](t13-recovery-closure-0010.md) | ②・①③ | U　全役務・残責任の[終了原本と残余の帰属](t13-recovery-closure-0010-terminal.md)をRFC-0010 §11に従い実装し、現在Rと全出力をop12で照合 | 全役務とfraud・P・資本終了 |
-| [0010/9.7.2/全額](t13-recovery-closure-0010.md) | ②・①③ | U　全役務・残責任の[終了原本と残余の帰属](t13-recovery-closure-0010-terminal.md)をRFC-0010 §11に従い実装し、現在Rと全出力をop12で照合 | 適格worker・provider・burn・返金・foreign fee |
+| [0010/9.7.2/終了](t13-recovery-closure-0010.md) | ②・①③ | U　[全役務と資本](t13-recovery-closure-0010-terminal.md)の原本を両journalと照合し、終局・未決・未取得を区別して終了枠へ保存 | 全役務とfraud・P・資本終了 |
+| [0010/9.7.2/全額](t13-recovery-closure-0010.md) | ②・①③ | U　[終了枠・現在Rと全出力](t13-recovery-closure-0010-terminal.md)を照合し、実UTXO・残高・既払い・役務と同時に確定、撤回する | 適格worker・provider・burn・返金・foreign fee |
 | [0001/11.7.1/資源](t13-recovery-closure-0001.md) | ②・統合① | [§11.7.2](../rfc/0001-principles-and-governance.md#t13-auth-budget)　全認可入口で回数・バイト・作業量を合算 | 鍵・署名・作業量・AND・txとblock総量、内部失敗も計上 |
 | [0001/11.7.1/先取り](t13-recovery-closure-0001.md) | ②・統合① | [§11.7.2](../rfc/0001-principles-and-governance.md#t13-auth-budget)　失敗・キャッシュ・再生時にも同じ上限を適用 | 静的分は割当前、動的分は実行前、料金とcacheで緩和しない |
 | [0001/11.8/信頼起点](t13-recovery-closure-0001.md) | ②・統合① | [§11.8.1](../rfc/0001-principles-and-governance.md#t13-trust-anchor)　配布・更新・異議停止と復元時の再照合 | 破綻前commitment・取得・更新・異議停止 |
@@ -32,7 +32,7 @@
 | [0010/8.9/受入](t13-recovery-closure-0010.md) | ②・統合① | [§11.6](../rfc/0010-materials-and-funded-delivery.md#t13-assignment-settlement)　受付・支払・再編を通す回帰と観測 | 全branch・復元・全consumer・負荷 |
 | [0010/9.6/初期追加](t13-recovery-closure-0010.md) | ②・統合① | [§11.1–2](../rfc/0010-materials-and-funded-delivery.md#t13-assignment-settlement)　本人の原資・先行R・担当開始を一括照合 | join本人と期待原資 |
 | [0010/9.12/受入](t13-recovery-closure-0010.md) | ②・統合① | [§11.6](../rfc/0010-materials-and-funded-delivery.md#t13-assignment-settlement)　旧契約互換・最大負荷・復元を含む回帰 | 必須試験1〜10・旧互換・最大負荷 |
-| [0012/GC2/立証不能](t13-recovery-closure-0012.md) | ②・統合① | [§12.1](../rfc/0012-bonds-budgets-and-slashing.md#t13-gc2-release)　GC2CRT03の終端と担保の対応付け | 元のresolve・lock、適時未了 |
+| [0012/GC2/立証不能](t13-recovery-closure-0012.md) | ②・統合① | [§12.1](../rfc/0012-bonds-budgets-and-slashing.md#t13-gc2-release)　GC2CRT03の署名済み供給lease・初回公開、先頭全額と実支払・解放の同時保存 | 元のresolve・lock、適時未了 |
 | [0018/市場/実測上限](t13-recovery-closure-0018.md) | ②・統合① | [§11.1–11.1.1](../rfc/0018-storage-pruning-and-ibd.md#t13-market-envelope)　上限の同時検査と4台の測定結果による公開判定 | 最大同時資源と長期suffix |
 
 ## 接続待ち

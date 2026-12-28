@@ -93,15 +93,15 @@
 | 0018/共有/再取得 | GC2 | 失われた必要本文と元要求 | check_cold_materials→material_resume→require_materials | 欠落した最初の頁を再読 | 未検証の署名・確定保留 | `temporary_material_refusal_preserves_only_the_same_selected_prefix` 再認証後に再開 | `8b22eee254` 実装確認 |
 | 0018/共有/復元信頼 | GC2 | Pruned起点・Archival履歴 | Generation::verify_inventory→verify_recovery_v1 | 本文・署名・元の信頼境界を保持 | 未検証履歴は採用しない | `compact_link_extent_and_page_digest_do_not_replace_reconstruction` 索引で代用不可 | `8b22eee254` 実装確認 |
 | 0018/共有/過負荷 | 元契約 | 未決pin・旧新役務・新規Job | DealerCalendar::load→fast_job_batch_capacity_hold | 保護枠と各原期限を保持 | 不足理由と再判定を返す | `fast_job_stock_requires_both_ledgers_and_protects_future_tb1_phases` 未決を成功にしない | `8b22eee254` 実装確認 |
-| 0018/共有/ホスト横断 | 運用 | 単独・兼任・複製・temp・展開・compaction・復旧 | StorageDbBounds→StorageBudget→publish_with_guard、delivery::preflight・preview_resident_job | ホスト別の同時上界を全役務で照合 | 論理・実割当・最大peakを別記 | `resumed_pages_are_charged_once_and_keep_reopen_space` 一台の不足を他台と相殺しない | `d73dfe7358・d069bfa37c・94141b0c7f・f6e081b36b` 接続待ち・全ホスト配置と最大流入の実入力D |
-| 0018/共有/期限と転送 | 運用 | 送受信・cold・共有回線・再送 | DeliveryRun::prepare→bind_resident_job→selected_replay→reserve_at→元反証期限 | 同じ選択枝と対象構成で再計測 | 取得失敗を有罪扱いしない | `partial_retention_resume_reorg_and_original_send_budget` 元予算に合算 | `ea348bb8bd・94141b0c7f・f6e081b36b` 接続待ち・0010のDと同じ独立拠点・実送信量と全種別の照合 |
+| 0018/共有/ホスト横断 | 運用 | 単独・兼任・複製・temp・展開・compaction・復旧 | StorageDbBounds→StorageBudget→publish_with_guard、delivery::preflight・preview_resident_job | ホスト別の同時上界を全役務で照合 | 論理・実割当・最大peakを別記 | `resumed_pages_are_charged_once_and_keep_reopen_space` 一台の不足を他台と相殺しない・`live_claim_readers_exclude_retirement_until_the_last_transfer_closes` 最後の読取まで保護 | `1a01215fa2` `ad21c6e04b` `d73dfe7358・d069bfa37c・94141b0c7f・f6e081b36b` 接続待ち・全ホスト配置と最大流入の実入力D |
+| 0018/共有/期限と転送 | 運用 | 送受信・cold・共有回線・再送 | DeliveryRun::prepare→bind_resident_job→selected_replay→reserve_at→元反証期限 | 同じ選択枝と対象構成で再計測 | 取得失敗を有罪扱いしない | `partial_retention_resume_reorg_and_original_send_budget` 元予算に合算・`archive_reconnect_keeps_selected_reservation_peer_and_exact_stream_debits` 実送信分を再読 | `060c011c8a` `ea348bb8bd・94141b0c7f・f6e081b36b` 接続待ち・0010のDと同じ独立拠点・実送信量と全種別の照合 |
 | 0018/市場/依存prefix | 採択未発効 | block・position・profile・全rootと会計 | selected_market_capacity_v1→read_market_window_v1 | 認証checkpointと実効順suffix | 不完全範囲で候補を採用しない | `capacity_distinguishes_full_suffix_and_candidate_reservations` 祖先全列挙を避ける | `8b22eee254` 実装確認 |
 | 0018/市場/元取引 | 採択未発効 | 元参照・原資・nonce・支出 | MarketCheckpointV1→accounting_root | 変更前後の要素と受理順を保持 | 別親・DAA拒否 | `accepted_market_replay_wrong_parent_or_daa_refuses_before_interpretation` 異枝を再利用しない | `8b22eee254` 実装確認 |
 | 0018/市場/有界再生 | 採択未発効 | RAM・IO・disk・replay・時間・peer | MarketLimitsV1→Replay::consume | archiveを一件ずつ有界読取 | 上限超過で新規市場だけ保留 | `expired_replay_never_opens_a_new_archive_or_charges_a_body` 時間切れは無効化しない | `8b22eee254` 実装確認 |
 | 0018/市場/上限と保護 | 採択未発効 | block数・tx数・変更key・実差分と仮予約 | budget_with_history→admit_market_mempool_v1 | 既存市場債務を上書きしない | Court・control・償還を保護 | `full_lock_queue_does_not_spend_history_turns_or_block_existing_payouts` 未確定長期化でも既存を処理 | `8b22eee254` 実装確認 |
 | 0018/市場/原子性 | 採択未発効 | prefix更新・新旧suffix・会計 | historical_fold_v1→apply_delta_v2／revert_delta_v2 | 前後root・保留金・外部履行を再照合 | 枝更新中の観測は破棄 | `tx06_native_two_market_suffix_reverts_prices_allowance_nonce_and_payout` 両市場の全状態を復元 | `8b22eee254` 実装確認 |
 | 0018/市場/外部決済 | 採択未発効 | 決済済み境界・認証仕事・保留原資 | open_market_payout_checked_v2→check_virtual_market_payout_v2 | PrunedとArchivalで履行証跡を再読 | 深いreorg・不足は履行保全停止 | `external_restore_local_pressure_is_not_a_negative_authorization` 出金再実行なし | `8b22eee254` 実装確認 |
-| 0018/市場/実測上限 | T13採択・未発効 | 最大同時資源と長期suffix | MarketLimitsV1::valid→read_market_window_v1 | 上限の発効版を保持 | 未測定なら公開保留 | `a_body_must_fit_both_remaining_budgets_before_it_can_be_charged` 実測は別判定 | `8b22eee254` 実装残。[§11.1–11.1.1](../rfc/0018-storage-pruning-and-ibd.md#t13-market-envelope)の上限の同時検査と4台の測定結果による公開判定 |
+| 0018/市場/実測上限 | T13採択・未発効 | 最大同時資源と長期suffix | MarketLimitsV1::valid→read_market_window_v1 | 上限の発効版を保持 | 未測定なら公開保留 | `a_body_must_fit_both_remaining_budgets_before_it_can_be_charged` と①の `t13_template_replaces_history_charges_once_and_defers_only_new_operations`。実測は別判定 | `85e5adf133`・① `dd7303e270`・`e54313cd82` 実装残。[§11.1–11.1.1](../rfc/0018-storage-pruning-and-ibd.md#t13-market-envelope)の上限の同時検査と4台の測定結果による公開判定 |
 | 0018/T12/専用境界 | 旧網専用 | 境界親・署名・既存資産と移行 | 旧readerを維持 | T13新規Genesisへ持越しなし | 旧網を変更しない | `なし` 移行を計画しない | `8b22eee254` 対象外・別網 |
 
 ## 受入表8行と後続の観測
@@ -126,3 +126,13 @@
 `85e5adf133` の [market-capacity](../../consensus/core/examples/market-capacity.rs) に `MARKET SHA256 --t13-market-1 LIMITS SHA256` を渡すと、原本と固定上限14項目を照合する。① `dd7303e270` の版別上限と一致。既存履歴の読出しは43,200まで、新規候補は43,199までの親を許す。回帰は `t13_market_one_binds_every_axis_and_protects_the_full_checkpoint_suffix`。新規の公開設定は未発効。4台の同時負荷と測定資料の照合、発効候補での再検証を残す。
 
 `5d8a8a9474` の[市場計測の再計算](t13-recovery-market-measurements.md)は固定計画の4台、57条件、冷温各3回以上を原記録から照合する。欠測を別会期で埋めない。実機での採取と原本・対象版の認証は別担当。
+
+## 2026-12-29　実配送中の共有資料と解放後の観測
+
+`1a01215fa2`・`060c011c8a`・`ad21c6e04b` の [配送元の読取](../../misaka/palw/remote/src/delivery/runtime/sites/archive.rs) と [管理対象のGC](../../misaka/palw/remote/src/tb1_exposure/exec_input/managed_archive_gc.rs) を照合。PANELの実送信は同じJob・予約・提供者・接続先と資料を再確認し、再接続後も消費済みの転送量を引き継ぐ。最後の読取が終わるまで同じ実体の削除を止める。unlink後は排他用の記述子も閉じてから空き容量を観測する。
+
+回帰 `live_claim_readers_exclude_retirement_until_the_last_transfer_closes` と `archive_reconnect_keeps_selected_reservation_peer_and_exact_stream_debits` は未実行。すべての役務の自動計画、独立した拠点・共有回線の最大流量、計画と使用記録全体の巻戻し検出、4台の物理回収量と市場上限の計測は未確認。①③への入力は[配送台帳](t13-recovery-closure-0010.md)に記録した。
+
+### ①の市場実装との対応
+
+① `09a8ed59f1` の `read_market_window_v1` は明示されたT13-MARKET-1と全14欄を検査し、同時処理の作業領域を差し引き、同じ世代とcheckpointで空ブロックを含む選択履歴を辿る。履歴への実量計上と次の候補予約を分離し、旧枝の残枠を別枝に再使用しない。専用枝との差分は①側に保持する。[計測記録の再計算](t13-recovery-market-measurements.md)は物理ピークの実測、全役務との同時収容、連続市場との比較・監査を代替しない。実測値を補わず公開保留を維持する。

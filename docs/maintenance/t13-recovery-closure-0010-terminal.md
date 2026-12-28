@@ -50,6 +50,21 @@
 
 残る接続は版付きの署名対象・役務一覧と確認資料の受理、各元原資の既払明細と全責任の選択履歴からの再構成、実際の取引検証と同じ差分での終端保存、正逆再生と両IBDでの再照合。検査用の構造体に支出権限はない。新しいwire値や署名domainは割り当てていない。現行の空receipt拒否と通常の入力検証を維持する。
 
+## 2026-12-29　交代順と既払いの復元
+
+①の `c9770eae5e` のCourt照合2ファイルを②の `2b73c05fd4` に反映した。以下は同一T13内でその前後に行う検査。支出権限と発効条件を維持する。
+
+| 段階 | 通常入口と原本 | 復元後の判定 |
+|---|---|---|
+| 就任と退任 | `d2373946fd`・`5657820b1b` の [ProverHeadと履歴照合](../../consensus/core/src/palw_positive_rows_v2/assignment.rs) | Open、Use、退任者を含む全Joinと本人原資を数値順に比較する。新規試行は最後の一人、受理済みの試行は元の権利者を照合する |
+| 支払順 | `d7f1b40e54` の [check_payment_tail](../../consensus/core/src/palw_state_v2/positive_assignment_funds/settlement.rs) | Assignment・用途・受取人ごとに口を横断して連番。撤回は末尾から。同じ取引の分割では一入力と異なる一回消費印を要求する |
+| Case供給 | `0afc7ec0d4` の [Useからの読取](../../consensus/core/src/palw_positive_rows_v2/restore/assignment/source.rs)、`8ce58c1cb4`・`d031a709ab` の [履歴再生](../../consensus/core/src/palw_state_v2/positive_assignment_case/source.rs) | 復元時に初回の要求・応答、担当、実支出、出力数と継続先を突合。Case再生では応答・作業量・料金表・受付時の原資・実入力と選択末尾の全受領行を照合する |
+| 全口照合 | `a1909fbfb8` の [prior_payments](../../consensus/core/src/palw_state_v2/positive_assignment_funds/terminal/prior.rs) と [check_replayed_worker_receipt_v2](../../consensus/core/src/palw_state_v2/positive_assignment_case.rs) | 呼出側の既払一覧を廃止。A・Jの原資と担当、Cの初回応答と元単価、実受取人、一回消費印、支払額から控除対象を決める。成功対価はResult受理時bondの支払先とFinish、固定資料・source料金は初期worker鍵から導いた支払先を使う |
+
+①は同額の別資料への振替、退任前後のJoin、別枝への撤回と再受理、支払済み印だけが残った状態を検査する。Pruned取込の構造検査と原本再取得後のCase再生を分け、Archivalと次の支出可否を比較する。[要件台帳](t13-recovery-closure-0010.md)の回帰は未実行。
+
+残る入力は署名された版付き目録、前任と交代位置、固定資料の実計量と未提供確定、source以外のC全役務、資本・fraud・burnの終局原本。終了専用枠の確保と全額支払の一括確定・撤回・再適用も未接続。内部比較はこれらを生成しない。旧op12の空receiptは拒否を維持する。
+
 ## 選択親の拘束と閉鎖時点の全口照合
 
 `0d10715cb9` の [SelectedFundingV2::read](../../consensus/core/src/palw_positive_assignment_funds_v2.rs) は同じ選択親のA・C・加入者Jを一走査で読み、口座間と既存escrowの重複を拒否する。[通常候補・選択・再生](../../consensus/src/pipeline/virtual_processor/processor/selected_funding.rs) と [mempool](../../consensus/src/pipeline/virtual_processor/processor/palw.rs) で使用する。復号不能時にmempoolの `assignment_invalid` を保持する。個別の旧読取は元の範囲を維持する。
