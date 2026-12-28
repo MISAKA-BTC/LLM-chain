@@ -17,9 +17,17 @@
 - [起動・剪定](../../consensus/src/pipeline/virtual_processor/processor/moe3_maturity_restore.rs) → [元の保有・返金・報酬](../../consensus/core/src/palw_state_v2/moe3_order/batch/checkpoint/holdings.rs) と [EVM口座](../../misaka/evm/core/src/pq_assets/holdings.rs)。[移行中](../../consensus/core/src/palw_state_v2/moe3_migration.rs) は元保有順、既集計数と未決Claimを照合。①は同じtip・世代の `evm_binding`、nonce・残高、`pq_normal_active` から保留・置換・再告知を判定する。
 - [V2原本](../../consensus/src/model/stores/isolated_recovery_v2/owner.rs) → [資格と権限](../../consensus/core/src/pq_accounts/native/recovery_fee/transport_v2/owner/read.rs) → [通知・支払](../../consensus/src/model/stores/isolated_recovery_v2/notice.rs)。申請タイマー、現在資格、確定、後継支払を分ける。③は `OwnerRead`・`SuccessorPayments` の値を使い、通知や入金を認可に使わない。④は承認済みGenesisと元の規則IDを照合する。
 
+<!-- ①b59b5c2695の元集計を保管
+
+全214行。実装確認122、実装残3、接続待ち49、仕様決定待ち0、対象外40。対象外を除く分母174。接続待ちは担当間の同一候補での引継ぎ・照合を含む。commitは静的に参照した版。§11.9と§11.10は末尾の索引で同じ義務を参照する。
+
+-->
+
 ## 要件別の静的判定
 
 全214行。実装確認132、実装残3、接続待ち39、仕様決定待ち0、対象外40。対象外を除く分母174。接続待ちは担当間の同一候補での引継ぎ・照合を含む。commitは静的に参照した版。§11.9と§11.10は末尾の索引で同じ義務を参照する。
+
+統合85で実装残へ変更した3行は、[採択後の進捗](#統合85の採択分)を併読する。各行に残した入口・回帰・不足は統合85の時点の記録。
 
 | 要件ID・根拠節・版 | 採択状態・対象網・受付境界 | 入力・権限・時計・上限 | 通常入口→消費先 | 保存・undo・再開 | 外部観測と拒否理由 | 回帰名と期待値 | 実装commit・判定・残件 |
 |---|---|---|---|---|---|---|---|
@@ -222,8 +230,8 @@
 |0001/11.7/分割|V・票と適用|全署名取得後に一決定|Writer::step → accept_isolated_recovery_v2 → Effect::apply|replay_committee、元有償差分と逆索引|票・認可・費用不一致|`isolated_seven_seat_v2_collects_both_quorums_and_reverses_atomic_apply`。閾値低下・検査省略・上限拡大なし|`0e0bdee4ef` 接続待ち。隔離原本の供給元|
 |0001/11.7/失敗|F・支出切替|方式別費用、EVM内失敗gasと不正native無課金を区別|register_for_profile → register_versioned_verify、recovery_preflight → accept_isolated_recovery_v2|EVMは実消費gasを記録。不正nativeは有償差分を作らない|失敗時もF003費用を先取り。gas不足はPrecompileOOG|`failed_f003_call_pays_before_checking_the_witness`、`protected_calls_use_runtime_hash_and_pq_asset_rules`。不正入力の境界とSLH価格|`①37f6e9dfac・②ad2d1dc6db` 実装確認。未確定の合意資源表は別行|
 |0001/11.7/識別|共通・ネイティブ|hash・KEM・AEAD・commitment別版、元データ再計算|tb1-channel::context → progress、Params::utxo_commitment_scheme_at → multiset_for_utxo_view_v2|通信の方向・phaseと原契約、UTXO原本・差分から再計算|元データなしに別方式へ付替え不可。用途外の資格は与えない|`context_encoding_binds_direction_phase_and_field_count`、`utxo_commitment_v2_is_not_armed_or_retimed_by_the_palw_sweep`。旧署名条件を保全|`①37f6e9dfac` 実装確認。旧アドレス・Genesis・経済・DAGの暗黙切替なし|
-|0001/11.7.1/資源| T13採択・未発効 |鍵・署名・作業量・AND・txとblock総量、内部失敗も計上|authority_static → pq_authority_change・Work::reserve → verify_at|元の規則IDと期限で再生。費用やcacheで緩和しない|発効前に版付き総枠・超過処理を固定|`three_dual_seats_and_distinct_rotation_approvals_count_each_key`|`2b047442e7` 実装残。他のnative・system・全方式の全経路合算と方式別の作業領域の実測が必要|
-|0001/11.7.1/先取り| T13採択・未発効 |静的分は割当前、動的分は実行前、料金とcacheで緩和しない|Declaration::read → Block::reserve → Execution::charge・finish（新規版の呼出元待ち）|元の受付順で実行、trace・再生でも同じ費用を課す|局所の負荷拒否と有償検証の上限を分離|`f003_suballocation_is_signed_sticky_and_capped_across_the_block`|`2b047442e7` 実装残。新版署名D・F003と候補/実行/trace/履歴の同一適用が未接続|
+|0001/11.7.1/資源| T13採択・未発効 |鍵・署名・作業量・AND・txとblock総量、内部失敗も計上|call_limit → verify_at、F003とRecoveryの方式別上限|元の規則IDと期限で再生。費用やcacheで緩和しない|発効前に版付き総枠・超過処理を固定|`frozen_layout_lengths_and_caps` は個別の上限のみ。全方式の総量回帰は未追加| `①37f6e9dfac` 実装残。[§11.7.2](../rfc/0001-principles-and-governance.md#t13-auth-budget)の全認可入口で回数・バイト・作業量を合算 |
+|0001/11.7.1/先取り| T13採択・未発効 |静的分は割当前、動的分は実行前、料金とcacheで緩和しない|call_limit → checked_pq_admission、register_versioned_verify → record_cost|元の受付順で実行、trace・再生でも同じ費用を課す|局所の負荷拒否と有償検証の上限を分離|`failed_f003_call_pays_before_checking_the_witness` は失敗・不足の費用のみ。動的な合意総枠は未接続| `①37f6e9dfac・②3442356d97・ad2d1dc6db` 実装残。[§11.7.2](../rfc/0001-principles-and-governance.md#t13-auth-budget)の失敗・キャッシュ・再生時にも同じ上限を適用 |
 |0001/11.7.1/前段|F・支出切替|未知suite・形式・件数・重複・失効の軽量検査|decode_profile_candidate → authorize|親の登録・実行nonceを再照合|呼出者・期限・不認可|`registered_call_cutover_and_external_verification`。過長・未知・期限超過拒否|`8b22eee254` 実装確認|
 |0001/11.7.1/地域負荷|共通・資源|送信元別・全体検証・queue・並列数|checked_pq_admission → pq_work::Work::begin → current_pq_duplicate → admit_pq_tx_info|同一managerでRPCと転送を共有。検証・挿入終了で枠を返す。保留と有効期限は変更しない|StateUnavailableは再試行。既知・同一認可の原本のみDuplicate|`busy_pq_sender_is_retryable_without_touching_selected_pending`、`sender_and_global_work_are_reserved_before_checks_and_released_on_error`。同一sender・全体の競合と解放|`②3442356d97` 実装確認。ローカル負荷を合意の無効理由にしない|
 |0001/11.8/保存|F・再起動|口座世代・規則・決定・code・nonce・原資を同一時点で再検査|check_pq_restored_state → check_fresh_registry|Genesis・domain・元の選択点|不一致なら昇格拒否|`first_launch_restore_follows_installed_rules_and_preserves_t12_boundary`。欠落・未知を現在値で補完しない|`83d78fe046` 実装確認|
@@ -231,7 +239,7 @@
 |0001/11.8/中断|F・選択履歴|同一tip・root・取込世代・公表世代のみ再開|historical_fold_v1 → check_falcon_history|認証済み差分と全受理原本の再判定|欠損保留・枝違い拒否|`cold_replay_resumes_only_verified_edges_and_drops_mixed_generation`。入替えで途中結果破棄|`83d78fe046` 実装確認|
 |0001/11.8/署名履歴|共通・資源|署名・曝露・二重署名lockは可逆台帳から分離|handover_votes::local_vote → 送信前の選択位置再確認|署名原本を残して再開|別枝の相反署名を作らない|`transition_after_signing_preserves_the_only_original_before_relay_and_resumes_without_resigning`。再編やDB復元で消さない|`①c465013d89` 接続待ち。①の交代票。③を含む全writerの原本管理を統合|
 |0001/11.8/旧検証|F・選択履歴|旧verifierを元履歴だけに限定|historical_fold_v1 → check_falcon_history|認証済み差分と全受理原本の再判定|欠損保留・枝違い拒否|`fresh_falcon_cannot_use_direct_emergency_rotation_after_activation`。旧認可への自動復帰不可|`83d78fe046` 実装確認|
-|0001/11.8/信頼起点| T13採択・未発効 |破綻前commitment・取得・更新・異議停止|audit_with_adoption → Generation::verify → trust::stage → recovery_batch・recheck_verified_owner|独立pin・管理DBの原本・停止記録。発効前は現行規則を維持|時刻・世代・前digest・位置・rootの不一致で昇格保留|`both_pins_cover_every_root_and_do_not_authorize_generation_jumps`|`fadd097d25` 実装残。新規の版付き原本と停止を追加。破綻時の独立した復帰記録と全writer停止を要する|
+|0001/11.8/信頼起点| T13採択・未発効 |破綻前commitment・取得・更新・異議停止|隔離V2の許可を拡張しない|既存の状態と保全停止を維持|公開受付なし|通常版は未接続。隔離回帰を代用しない。BFT決定をfinalityにしない| `8b22eee254` 実装残。[§11.8.1](../rfc/0001-principles-and-governance.md#t13-trust-anchor)の配布・更新・異議停止と復元時の再照合 |
 |0001/11.8/独立原本|公開未採択|隔離原本を無認証peerで補わない|隔離V2の許可を拡張しない|既存の状態と保全停止を維持|公開受付なし|未定義。隔離回帰を代用しない。ローカル複製と広域配布を区別|`8b22eee254` 対象外。独立復旧原本の公開配布未採択|
 |0001/並列/独立|共通・資源|選択親・世代・契約・権限・共有予算・期限・市場順|pending_pass → signed_intake_current・prepared_room → Ledger → venue::independent::rebuild|未資金グループと独立した実行可能な手番を維持|同じ手番を再使用しない|`idle_group_can_advance_but_never_repeat_or_starve_a_funded_job_turn`。独立仕事を止めず競合は正規順で確定、`six_independent_paid_holders_continue_across_partial_failure_and_recovery`|`①da1662db13・③69ae8ea45f` 実装確認。独立Jobと正規市場順を同じ候補で照合。実負荷は別行|
 |0001/並列/実行|共通・資源|通信別期限・再試行・共有ロック外計算・送信前再照合|gateway_delivery::fanout・PublicRead::select → reserve_funded_send・submit_selected_claim → submit_connected|送信journal同期後も選択状態を再検査|更新中は前の結果を捨てる|`an_epoch_start_is_rechecked_after_the_send_journal_sync`。古い結果を捨て不明原資を保護、`predebited_claim_members_share_one_reservation_across_an_interrupted_publication`|`7f852aa2af・①da1662db13・③69ae8ea45f` 実装確認。通信別期限と署名済み再送、共有原資の直列化。継続比較は別行|
@@ -277,25 +285,6 @@
 - §11.7　[有償の内部検証](../../misaka/evm/core/src/mldsa_verify.rs) は有効なEVM取引内の不正な署名にも、F003の規定費用またはSLH設定費用との最大値を検証前に課す。`simulate_call_with_authority`・実行・traceが同じhandlerを使用。外側の認可不成立と区別。nativeでは `recovery_preflight` は支払の承認を返さず、原本・入力・予約の照合後だけ効果を適用。`unreserved_buy_does_not_spend_inputs_collect_fees_or_contribute_to_the_multiset` と `paid_owner_window_after_both_seven_seat_decisions` は不成立時の原資を保護。
 - §11.7.1　② `3442356d979bd324319399c351b7f2aae034568d` の [検証枠](../../mining/src/manager/pq_work.rs) は送信者別に同時1件、全体は利用可能CPU数と既存pool件数上限の小さい方。ML・SLH・Falconの回数とraw合計bytesを予約し、両署名はMLとSLHの両方を使用。重い処理中にpoolロックを保持しない。追加の待ち列は持たず、混雑時は `StateUnavailable` で再試行。選択世代・nonce・期限・認可・署名bytes・TTLを再確認し、同一の既知行に対してもRPCの残高確認を維持。`current_pq_duplicate_never_renews_or_reuses_a_sibling_authority` は期限の延長、別鍵・別bytesの再使用を拒否。
 - **新規合意上限の接続**　`MAX_MLDSA_VERIFY_PER_TX` と `MAX_MLDSA_AUTH_BYTES_PER_EVM_BLOCK` はF003の想定値。実行時に全方式を合算するカウンタではない。方式別作業メモリ、複数入力・内部呼出し・失敗を含む取引とblockの認可bytes・検証単位、上限超過時の処理と適用版を[RFC-0001 §11.7.2](../rfc/0001-principles-and-governance.md#t13-auth-budget)に固定し、事前引当・実行・trace・履歴再生に同じ規則を接続し、境界とcache有無の一致を確認する。公開発効条件に未採択値や上記のローカル制限を転用しない。現行T13の `APPROVED=None` を維持。
-
-## 2026-12-28　端末・並行実行の再照合
-
-基点② `3cca461355`。① `95d54742b1` → `df80ef427d` → `da1662db13`、③ `93385c2195` → `69ae8ea45f`、④ `61d47d36e9` と照合。①に③の初期版・④が含まれる。作業枝や他枝の更新は仮マージとソース照合で確認した。独立の端末原本、公開値、負荷・会期試験は未確認。隔離31件の部品は追加していない。
-
-- §3 選外監視。① `kaspad/src/daemon.rs` の専用workerから `ReadyFees::public_court_tasks_only` と `registered_audit::next_pair` に到達する。選択されたOriginalの公開資料で再実行し、欠損なら `palw_qf1_public_opening_request`、違反なら `palw_qf1_history_filing_for` に進む。取得不能を有罪にしない。前回の③端末待ちは、この権限に必要な操作がすべて通常の公開監視workerで可能と確認した。② `7f852aa2af` は公開読取中にholderロックを外し、payer、署名、journalを保持側へ残す。選択親、取込epoch、公開世代、DAAと再読した二入力の一致を求め、変更時は検証結果・ページ位置を無効にして再取得する。旧seatと評価課題は従来の資金順。`configured_openings_can_request_a_second_batch_while_the_first_is_pending`、`retry_reopens_on_split_selected_change_and_stops_after_one_spend` も参照。
-- §3.1。① `late_paid_install_after_committee_expiry_needs_no_governance_mailbox` の通常起動、保持済み認可と原期限の `paid_winner_intake_keeps_the_selected_yes_after_service_plan_and_committee_expiry`、`moe3_award/market_expiry.rs` の発行済み原資との照合を接続。PanelとBFTの権利は分け、`bft_paid` が偽のとき委員分を支払済みにしない。委員の有効性を新規採択から外す変更はない。
-- §9.1、9.3、10.5、10.5.2。② `3655edf40f`。12語復元時に別途24語を独立生成する通常の `Mnemonic::random`、同じ網の受取先・backup、通常送金を案内。`Signer::try_sign` 以降を維持。完全長IDは①通常/optionalのRPC、gRPCと `consensus/client/src/{header,optional_header,outpoint}.rs` を照合。`gc2_grpc_full_raw_and_optional_views_preserve_the_same_identity` と `gc2_rpc_roundtrips_fixed_suffix_in_borsh_workflow_and_json` に加え、WASMのsetterとconstructorは32/63/65Bを拒否し、展開した親IDの後半まで保持する。EVM内部の型とは別。端末は許可ABIとPQ署名の相違を表示。`owner_inventory::report`、`rotation_review` は鍵変更前に、変わらないowner参照型、成熟・拘束・未決、利用可能、移行必要、移行不能を区別する。対象網では移行対象となる旧直接鍵出力を導入していない。二読で確認した参照型だけは後二者が0。登録世代、凍結、未取得、索引外の出力を0と扱わず、全額や署名可能性を保証しない。
-- §9.4、10.2。① `startup::configured` と `readiness::evaluate` から網別DB・署名入力・Genesis・有効規則を検査してworkerを生成。`public_profiles_refuse_drill_inputs_before_any_release_or_key_access`、`three_networks_keep_independent_registration_and_spend_boundaries`、`unarmed_genesis_refuses_worker_before_opening_keys`。日常署名は送金、Minimalのminer、`panel_reply_carrier::panel_reply_commitment`、GC2の `panel_v2::verify_signatures` と `fast_court_consent::verify` のML-DSA-87を元の契約と役割で照合する。高保護管理操作の両署名、既存の旧契約、EVMの例外は変更しない。
-- 並列の独立・実行。① `fast_cycle/jobs.rs` の `pending_pass`、`signed_intake_current` と `funding/job_resources.rs::acquire` が持越しと未決予算を確認。③ `miner_series::independent_jobs` は版付き独立Jobに限り次の手番を許し、`submit_selected_claim` から `submit_connected` は同じ署名済み原本と初回の受理探索範囲を用いる。`one_owner_wins_but_an_independent_job_and_other_genesis_continue`、`signed_unaccepted_resident_trial_waits_through_handover_and_reopens_only_on_exact_rollback`、`signed_storage_failure_keeps_the_trial_and_its_budget_visible`、`same_tip_reconnect_and_republication_cannot_dispatch_or_reset_retry_budget`。Ticketと発行枠は `recorded_ticket_is_bound_to_the_certified_attempt_and_exact_unsigned_threshold`、`prepared_room_counts_all_workers_but_only_this_lease_stock`、市場は `fifo_and_rejection_match_serial_across_uneven_shards` と `selected_schedule_visits_only_due_orders_in_original_order_once`。通信は `gateway_delivery::fanout` で同じ有界期限を各接続に課し、接続後の更新時に送信しない。`timeout_cancels_only_the_unresponsive_peer`、`changed_tip_after_connect_exposes_no_frame`、`publication_change_during_send_reservation_keeps_the_debit_and_original_backoff`。同一payerと署名予算を共有するバッチは直列を維持。全処理の負荷・待ち時間・公平性は未実測。
-
-残る8件は、Studioの別リポジトリ `3b10ab9` 相当から同一署名原本への追跡、実監視者数を含む独立した役割記録、0010の一般原資と返金、秘密鍵の独立保管・復元、Falconの発効前の独立監査、認可検証の実測、署名履歴を全writerで再開する照合、並列負荷の実測。3読取先の一致から監視者数・定足数を推定しない。
-
-## 統合85の採択分
-
-① `27100e304e` と台帳 `b59b5c2695` を照合。§11.7.2は既存の11.7.1/資源・先取りの2行、§11.8.1は11.8/信頼起点の1行に含めた。公開未発効。合成例のAPIは上記作業を通じ既存回答を再利用し、再送なし。
-
-- ② `2b047442e7` の `pq_accounts/auth_limits.rs` は三次元のS、署名対象のD・F003内数の固定長読取、各取引とblockの先取り、失敗時にも戻さない内部累積U、超過後の取引全体失敗判定を定義した。通常の鍵管理は検証前の正規形状確認、端末は認可部分の作業量見積、`mining/src/manager/pq_work.rs` はRPC・中継共通で最大4件・作業領域配分16MiBを上限とする。元の小さい上限を優先し、新たな未検証待ち行列を作らない。`all_three_limits_are_inclusive_and_never_return_unused_or_failed_work`、`four_heavy_local_verifications_fill_the_scratch_limit_without_adding_a_queue`。作業領域は予算であり実測ではない。依然必要なのは網・用途・版・発効点の承認済み設定、新規D署名本文、native入力とsystem・全経路の同一事前予約、内部呼出しのgas後の検証前課金、超過のtransaction全体巻戻し、traceと履歴照合、全workerの共通枠および未検証待ちのpeer別・総量の確認。旧署名へのD追加は禁止。現行版で新規合意上限を強制しない。
-- ② `fadd097d25` の `ManifestV1`、`gc2_bootstrap::trust` は承認済みリリースと独立固定の原本一致、SHA3-512、世代直前digest、時計巻戻り、対象時刻と発行時刻の排他7日上限、元の有効期限を検査。`bootstrap_uses_both_exclusive_clocks_and_respects_the_original_deadline`。GC2復元は保護済みpruning点でpositionにblue score、認証indexに同点を保護する確認済み履歴の再構成index、policyにprofile IDを参照する。取込stageで原本・RateClock・各rootを比較し、確認済み祖先と前起点からの連続性を検査して、既存のVERIFIED管理batchに原本・時計を同時保存。日次再読での同世代矛盾と検証済み `VerifiedNotice` は停止原因を保管する。期限切れだけで連続検証中の合意規則は変えない。配布固定値は空で、実際の原本・独立固定・検証器版を要する。現状は未発効時に既存判定のまま。位置と各rootの供給者との一致、破綻・失効の監視と原本再取得、通知搬送と全署名者・外部履行の停止、停止記録の独立保全と全原因の解消を証明する復帰承認、全同期形式の同一照合が残る。自動再開や旧署名からの再承認を追加していない。
 
 ## 未完ID（0001/を省略）
 
@@ -351,6 +340,31 @@ T12固有の公開移行ゲートは対象外。以下は同じ義務に対す�
 4. 追加回帰は `restart_requires_a_pinned_prefix_and_undo_requires_the_same_retired_head`、`private_replay_never_reinterprets_success_or_an_unrelated_native_refusal`、`private_capture_never_reuses_a_missing_nested_or_failed_walk` と `paid_owner_window_after_both_seven_seat_decisions` の資金再検査。従来の `direct_body_requires_original_witness_parent_and_position`、`private_prefix_does_not_guess_anchor_or_successor`、`stale_writer_discards_both_success_and_conflict` を維持。単一writer全体の実DB再開と再編、発効版の適合性は未実測。
 
 **接続待ち31件の内訳**　認証済み原本を供給する隔離ホストの呼出元が必要な28件は§10.3の1、§10.4の1、§11.5の4、§11.5.1の9、§11.6の12、§11.7の1。上の入口を呼ぶ独立した選択ログ保管元が未接続。登録前のgrant・terms・原署名、資格の独立性と現在の健全性、名簿・EmergencyPlan・元policy・決議、各時点の受理順と署名済み本文、payer nonce・原資・鍵の世代・共有予約・期限、各受理時点のnative走査、選択ガードと専用DBの供給を要する。公開ノードの拒否記録や隔離DBの複製からは生成できない。通常搬送、独立原本の配布、公開網の新権限は採択範囲外。残る3件は同じ供給に加え、§10.4/資格の③wallet・SDK登録とbackup、§11.5.1/通知の③財布への同一選択点での通知引渡し、§11.6/事前資金の③原資準備と①の4台確認が必要。従って31件を静的な実装確認に振り替えていない。
+
+## 2026-12-28　端末・並行実行の再照合
+
+基点② `3cca461355`。① `95d54742b1` → `df80ef427d` → `da1662db13`、③ `93385c2195` → `69ae8ea45f`、④ `61d47d36e9` と照合。①に③の初期版・④が含まれる。作業枝や他枝の更新は仮マージとソース照合で確認した。独立の端末原本、公開値、負荷・会期試験は未確認。隔離31件の部品は追加していない。
+
+- §3 選外監視。① `kaspad/src/daemon.rs` の専用workerから `ReadyFees::public_court_tasks_only` と `registered_audit::next_pair` に到達する。選択されたOriginalの公開資料で再実行し、欠損なら `palw_qf1_public_opening_request`、違反なら `palw_qf1_history_filing_for` に進む。取得不能を有罪にしない。前回の③端末待ちは、この権限に必要な操作がすべて通常の公開監視workerで可能と確認した。② `7f852aa2af` は公開読取中にholderロックを外し、payer、署名、journalを保持側へ残す。選択親、取込epoch、公開世代、DAAと再読した二入力の一致を求め、変更時は検証結果・ページ位置を無効にして再取得する。旧seatと評価課題は従来の資金順。`configured_openings_can_request_a_second_batch_while_the_first_is_pending`、`retry_reopens_on_split_selected_change_and_stops_after_one_spend` も参照。
+- §3.1。① `late_paid_install_after_committee_expiry_needs_no_governance_mailbox` の通常起動、保持済み認可と原期限の `paid_winner_intake_keeps_the_selected_yes_after_service_plan_and_committee_expiry`、`moe3_award/market_expiry.rs` の発行済み原資との照合を接続。PanelとBFTの権利は分け、`bft_paid` が偽のとき委員分を支払済みにしない。委員の有効性を新規採択から外す変更はない。
+- §9.1、9.3、10.5、10.5.2。② `3655edf40f`。12語復元時に別途24語を独立生成する通常の `Mnemonic::random`、同じ網の受取先・backup、通常送金を案内。`Signer::try_sign` 以降を維持。完全長IDは①通常/optionalのRPC、gRPCと `consensus/client/src/{header,optional_header,outpoint}.rs` を照合。`gc2_grpc_full_raw_and_optional_views_preserve_the_same_identity` と `gc2_rpc_roundtrips_fixed_suffix_in_borsh_workflow_and_json` に加え、WASMのsetterとconstructorは32/63/65Bを拒否し、展開した親IDの後半まで保持する。EVM内部の型とは別。端末は許可ABIとPQ署名の相違を表示。`owner_inventory::report`、`rotation_review` は鍵変更前に、変わらないowner参照型、成熟・拘束・未決、利用可能、移行必要、移行不能を区別する。対象網では移行対象となる旧直接鍵出力を導入していない。二読で確認した参照型だけは後二者が0。登録世代、凍結、未取得、索引外の出力を0と扱わず、全額や署名可能性を保証しない。
+- §9.4、10.2。① `startup::configured` と `readiness::evaluate` から網別DB・署名入力・Genesis・有効規則を検査してworkerを生成。`public_profiles_refuse_drill_inputs_before_any_release_or_key_access`、`three_networks_keep_independent_registration_and_spend_boundaries`、`unarmed_genesis_refuses_worker_before_opening_keys`。日常署名は送金、Minimalのminer、`panel_reply_carrier::panel_reply_commitment`、GC2の `panel_v2::verify_signatures` と `fast_court_consent::verify` のML-DSA-87を元の契約と役割で照合する。高保護管理操作の両署名、既存の旧契約、EVMの例外は変更しない。
+- 並列の独立・実行。① `fast_cycle/jobs.rs` の `pending_pass`、`signed_intake_current` と `funding/job_resources.rs::acquire` が持越しと未決予算を確認。③ `miner_series::independent_jobs` は版付き独立Jobに限り次の手番を許し、`submit_selected_claim` から `submit_connected` は同じ署名済み原本と初回の受理探索範囲を用いる。`one_owner_wins_but_an_independent_job_and_other_genesis_continue`、`signed_unaccepted_resident_trial_waits_through_handover_and_reopens_only_on_exact_rollback`、`signed_storage_failure_keeps_the_trial_and_its_budget_visible`、`same_tip_reconnect_and_republication_cannot_dispatch_or_reset_retry_budget`。Ticketと発行枠は `recorded_ticket_is_bound_to_the_certified_attempt_and_exact_unsigned_threshold`、`prepared_room_counts_all_workers_but_only_this_lease_stock`、市場は `fifo_and_rejection_match_serial_across_uneven_shards` と `selected_schedule_visits_only_due_orders_in_original_order_once`。通信は `gateway_delivery::fanout` で同じ有界期限を各接続に課し、接続後の更新時に送信しない。`timeout_cancels_only_the_unresponsive_peer`、`changed_tip_after_connect_exposes_no_frame`、`publication_change_during_send_reservation_keeps_the_debit_and_original_backoff`。同一payerと署名予算を共有するバッチは直列を維持。全処理の負荷・待ち時間・公平性は未実測。
+
+残る8件は、Studioの別リポジトリ `3b10ab9` 相当から同一署名原本への追跡、実監視者数を含む独立した役割記録、0010の一般原資と返金、秘密鍵の独立保管・復元、Falconの発効前の独立監査、認可検証の実測、署名履歴を全writerで再開する照合、並列負荷の実測。3読取先の一致から監視者数・定足数を推定しない。
+
+## 統合85の採択分
+
+- 11.8/信頼起点　audit_with_adoption → Generation::verify → trust::stage → recovery_batch・recheck_verified_owner。`both_pins_cover_every_root_and_do_not_authorize_generation_jumps`。`fadd097d25` 実装残。新規の版付き原本と停止を追加。破綻時の独立した復帰記録と全writer停止を要する。
+
+- 11.7.1/先取り　Declaration::read → Block::reserve → Execution::charge・finish（新規版の呼出元待ち）。`f003_suballocation_is_signed_sticky_and_capped_across_the_block`。`2b047442e7` 実装残。新版署名D・F003と候補/実行/trace/履歴の同一適用が未接続。
+
+- 11.7.1/資源　authority_static → pq_authority_change・Work::reserve → verify_at。`three_dual_seats_and_distinct_rotation_approvals_count_each_key`。`2b047442e7` 実装残。他のnative・system・全方式の全経路合算と方式別の作業領域の実測が必要。
+
+① `27100e304e` と台帳 `b59b5c2695` を照合。§11.7.2は既存の11.7.1/資源・先取りの2行、§11.8.1は11.8/信頼起点の1行に含めた。公開未発効。合成例のAPIは上記作業を通じ既存回答を再利用し、再送なし。
+
+- ② `2b047442e7` の `pq_accounts/auth_limits.rs` は三次元のS、署名対象のD・F003内数の固定長読取、各取引とblockの先取り、失敗時にも戻さない内部累積U、超過後の取引全体失敗判定を定義した。通常の鍵管理は検証前の正規形状確認、端末は認可部分の作業量見積、`mining/src/manager/pq_work.rs` はRPC・中継共通で最大4件・作業領域配分16MiBを上限とする。元の小さい上限を優先し、新たな未検証待ち行列を作らない。`all_three_limits_are_inclusive_and_never_return_unused_or_failed_work`、`four_heavy_local_verifications_fill_the_scratch_limit_without_adding_a_queue`。作業領域は予算であり実測ではない。依然必要なのは網・用途・版・発効点の承認済み設定、新規D署名本文、native入力とsystem・全経路の同一事前予約、内部呼出しのgas後の検証前課金、超過のtransaction全体巻戻し、traceと履歴照合、全workerの共通枠および未検証待ちのpeer別・総量の確認。旧署名へのD追加は禁止。現行版で新規合意上限を強制しない。
+- ② `fadd097d25` の `ManifestV1`、`gc2_bootstrap::trust` は承認済みリリースと独立固定の原本一致、SHA3-512、世代直前digest、時計巻戻り、対象時刻と発行時刻の排他7日上限、元の有効期限を検査。`bootstrap_uses_both_exclusive_clocks_and_respects_the_original_deadline`。GC2復元は保護済みpruning点でpositionにblue score、認証indexに同点を保護する確認済み履歴の再構成index、policyにprofile IDを参照する。取込stageで原本・RateClock・各rootを比較し、確認済み祖先と前起点からの連続性を検査して、既存のVERIFIED管理batchに原本・時計を同時保存。日次再読での同世代矛盾と検証済み `VerifiedNotice` は停止原因を保管する。期限切れだけで連続検証中の合意規則は変えない。配布固定値は空で、実際の原本・独立固定・検証器版を要する。現状は未発効時に既存判定のまま。位置と各rootの供給者との一致、破綻・失効の監視と原本再取得、通知搬送と全署名者・外部履行の停止、停止記録の独立保全と全原因の解消を証明する復帰承認、全同期形式の同一照合が残る。自動再開や旧署名からの再承認を追加していない。
 
 ### その他の確認条件
 
