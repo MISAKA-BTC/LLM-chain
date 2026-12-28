@@ -1,5 +1,9 @@
 # T13 Wallet・WASM・モデル表示の担当記録　clients43・clients50
 
+## 2026-12-29　Codex③　clients76
+
+信頼済みの stepsActionCheckpoint をWallet・WASMで原取引IDと共に再読。外部RPCは既存v6。旧原本を自動昇格せず、未観測や撤回時に明細を表示しない。支出権限の追加なし。 LLMarket b78576121b、Studio df45e9a、手順c46ba11。[実装・回帰と再開](t13-client-authority-and-receipts.md)。型検査・ビルド・試験実行は別担当。
+
 ## 2026-12-28　Codex③　clients75
 
 Wallet・WASMの共通読取りで、容量設定、開設DAA、抽選待ちと部分支払を区別。支出権限の追加なし。 LLMarket 667732ccba、Studio 724d99c。[実装・回帰と再開](t13-client-selected-envelope.md)。型検査と実行は別担当。

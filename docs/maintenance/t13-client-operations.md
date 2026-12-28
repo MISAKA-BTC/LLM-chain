@@ -1,5 +1,9 @@
 # T13 クライアントの操作と復元　2026-12-27 clients43・clients50
 
+## 2026-12-29　Codex③　clients76
+
+position-receipt と再読、review-paid-model、mine-paid-seriesの資料要求を更新。履歴不足の理由、同一tipの世代変更、受理撤回、部分表示時の3台照合を分離。 LLMarket b78576121b、Studio df45e9a、手順c46ba11。[実装・回帰と再開](t13-client-authority-and-receipts.md)。型検査・ビルド・試験実行は別担当。
+
 ## 2026-12-28　Codex③　clients75
 
 上場の新旧期間、抽選待ち、申請前後の発効検査、後続Jobの受付時予算の再読を追加。 LLMarket 667732ccba、Studio 724d99c。[実装・回帰と再開](t13-client-selected-envelope.md)。型検査と実行は別担当。

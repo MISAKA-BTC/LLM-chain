@@ -1,5 +1,9 @@
 # T13 市場クライアントの署名原本・資産・出金の照合
 
+## 2026-12-29　Codex③　clients76
+
+同一受理内の予約・解放・約定のうちローカル再構成とv6応答が一致する操作を保存・再照合。通番書込順、選択子の変更、履歴不足、再編を区別し、決済と外部出金は引き続き別判定。 LLMarket b78576121b、Studio df45e9a、手順c46ba11。[実装・回帰と再開](t13-client-authority-and-receipts.md)。型検査・ビルド・試験実行は別担当。
+
 ## 2026-12-28　Codex③　clients75
 
 開設IDと選択世代、5秒表示と非表示、v7取引、同一ブロックの売却代金を照合。 LLMarket 667732ccba、Studio 724d99c。[実装・回帰と再開](t13-client-selected-envelope.md)。型検査と実行は別担当。

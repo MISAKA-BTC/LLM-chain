@@ -1,5 +1,9 @@
 # T13 クライアント統合引継ぎ　clients51
 
+## 2026-12-29　Codex③　clients76
+
+注文の個別明細を再読し、モデルの発効済み権限、資料要求と既払手数料を選択履歴に接続。Falcon独立復旧・外部履行の現在照合は②の引継ぎ待ち。全モデルでの無人循環も未判定。 LLMarket b78576121b、Studio df45e9a、手順c46ba11。[実装・回帰と再開](t13-client-authority-and-receipts.md)。型検査・ビルド・試験実行は別担当。
+
 ## 2026-12-28　Codex③　clients75
 
 選択履歴の部分支払、上場版、Genesis参照と後続Jobの予約を追加。規則更新と外部依存を継続。 LLMarket 667732ccba、Studio 724d99c。[実装・回帰と再開](t13-client-selected-envelope.md)。型検査と実行は別担当。

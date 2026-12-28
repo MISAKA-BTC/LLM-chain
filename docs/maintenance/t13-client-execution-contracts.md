@@ -9,6 +9,10 @@
 
 統合側のLLMarket 5332e14bb7とStudio ee743abには前回分まで反映済み。今回のコードとそれぞれの統合版を git merge-tree で照合し、テキスト競合なし。統合側の AssetRows の事前確認と discard_inactive、報酬照会の通信世代検査を維持する。統合先は編集していない。
 
+## 2026-12-29　初期Mainnetの対象に関する訂正
+
+[採択範囲](../rfc/0007-bft-model-admission.md)に従い、下表の「0019/11/モデル別規則の更新」の新規決議は初期Mainnetの対象外。当時の12件は実装の静的確認8件、初期対象外1件、当時の接続待ち3件。旧記載を履歴として残す。現行の原契約と選択規則の診断は継続する。[clients76の実装と回帰](t13-client-authority-and-receipts.md)でモデル権限と途中注文の再照合を更新した。
+
 ## 操作別の受入表
 
 [正本](../rfc/0019-clients-rpc-and-diagnostics.md)と[ADR](../adr/0019-clients-and-cause-preserving-diagnostics.md)に基づく今回の12件。実装確認8件、実装残1件、接続待ち3件。前回から掘り下げた論点を含むので合算しない。全20 RFCの完了率は未確定。実装確認は通常経路と回帰定義の静的照合に限る。各網で元の採択版が発効した操作にのみ適用する。
