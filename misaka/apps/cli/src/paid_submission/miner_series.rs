@@ -380,16 +380,18 @@ async fn selected_archive_original(
     Ok(Some(follow_on::sha(&bytes)))
 }
 
-async fn with_archive_deliveries<Mine, Mining, Deliver, Delivery>(
+async fn with_archive_deliveries<Mine, Mining, Deliver, Delivery, Observation>(
     jobs: usize,
     mine: Mine,
     mut deliver: Deliver,
+    mut observe_target: impl FnMut() -> Observation,
 ) -> CliResult
 where
     Mine: FnOnce(tokio::sync::mpsc::Sender<ArchiveDelivery>) -> Mining,
     Mining: std::future::Future<Output = CliResult>,
     Deliver: FnMut(ArchiveDelivery) -> Delivery + Send + 'static,
     Delivery: std::future::Future<Output = CliResult> + 'static,
+    Observation: std::future::Future<Output = CliResult>,
 {
     let (sender, mut receiver) = tokio::sync::mpsc::channel::<ArchiveDelivery>(jobs);
     // The CLI's current-thread runtime can be blocked by synchronous inference.
@@ -401,19 +403,22 @@ where
         tasks.block_on(&runtime, async move {
             const MAX_ACTIVE_PROVIDERS: usize = 2;
             let mut pending = std::collections::VecDeque::<ArchiveDelivery>::new();
-            let mut active = HashSet::new();
+            // A failed task cannot return its provider. Keep ownership here
+            // until join so a panic releases only that transfer's slot.
+            let mut active = std::collections::HashMap::<tokio::task::Id, (std::net::SocketAddr, PathBuf)>::new();
             let mut transfers = tokio::task::JoinSet::new();
             let mut input_open = true;
             let mut result = Ok(());
             loop {
                 while active.len() < MAX_ACTIVE_PROVIDERS {
-                    let Some(index) = pending.iter().position(|job| !active.contains(&job.binding.provider)) else { break };
+                    let Some(index) = pending.iter().position(|job| {
+                        !active.values().any(|(provider, _)| *provider == job.binding.provider)
+                    }) else { break };
                     let job = pending.remove(index).expect("queued archive index");
                     let provider = job.binding.provider;
-                    active.insert(provider);
                     let directory = job.directory.clone();
-                    let transfer = deliver(job);
-                    transfers.spawn_local(async move { (provider, directory, transfer.await) });
+                    let task = transfers.spawn_local(deliver(job));
+                    active.insert(task.id(), (provider, directory));
                 }
                 if !input_open && transfers.is_empty() {
                     break;
@@ -423,9 +428,12 @@ where
                         Some(job) => pending.push_back(job),
                         None => input_open = false,
                     },
-                    Some(completed) = transfers.join_next(), if !transfers.is_empty() => {
-                        let (provider, directory, outcome) = completed.map_err(error)?;
-                        active.remove(&provider);
+                    Some(completed) = transfers.join_next_with_id(), if !transfers.is_empty() => {
+                        let (id, outcome) = match completed {
+                            Ok(joined) => joined,
+                            Err(why) => (why.id(), Err(error(why))),
+                        };
+                        let (_, directory) = active.remove(&id).ok_or_else(|| error("missing PANEL archive task binding"))?;
                         if let Err(why) = outcome {
                             eprintln!("PANEL archive delivery failed for {}: {}", directory.display(), why.msg);
                             result = result.and(Err(why));
@@ -437,8 +445,17 @@ where
         })
     });
     let mining = Box::pin(mine(sender)).await;
+    // The finite authorizations must be exhausted before observing the
+    // target. A slow or failed provider must not suppress that observation.
+    // The archive runtime keeps draining, and every duty still counts.
+    let concurrent = mining.is_ok() && !archive.is_finished();
+    let observation = if mining.is_ok() { observe_target().await } else { Ok(()) };
     let archived = archive.await.map_err(error)?;
-    mining.and(archived)
+    mining.and(archived).and(observation)?;
+    // The selected branch can change while the final delivery is pending.
+    // Keep the original post-drain check before returning success.
+    if concurrent { observe_target().await?; }
+    Ok(())
 }
 
 fn reserve_job_inputs(
@@ -920,9 +937,10 @@ pub(crate) async fn run(
     }, move |job| {
         let archive_ctx = archive_ctx.clone();
         async move { job.deliver(&archive_ctx, checkpoint).await }
-    }).await?;
-    if let Some(target)=target {target.finish(ctx,checkpoint).await?;}
-    Ok(())
+    }, || async {
+        if let Some(target) = &target { target.finish(ctx, checkpoint).await?; }
+        Ok(())
+    }).await
 }
 
 #[cfg(test)]
@@ -1044,8 +1062,109 @@ mod tests {
                     Ok(())
                 }
             },
+            || std::future::ready(Ok(())),
         )).await.expect("both worker paths must progress");
         assert_eq!(result.unwrap_err().msg, "first archive failed");
+    }
+
+    #[tokio::test]
+    async fn target_observation_starts_after_mining_while_archive_is_still_pending() {
+        let (started, waiting) = tokio::sync::oneshot::channel();
+        let (observed, resume) = tokio::sync::oneshot::channel();
+        let mut observed = Some(observed);
+        let mut handoff = Some((started, resume));
+        let mined = std::cell::Cell::new(false);
+        let miner_flag = &mined;
+        let timeout = std::time::Duration::from_secs(5);
+        let result = tokio::time::timeout(timeout, with_archive_deliveries(
+            1,
+            |queue| async move {
+                assert!(queue.try_send(archive_job(PathBuf::from("pending"))).is_ok());
+                waiting.await.unwrap();
+                miner_flag.set(true);
+                Ok(())
+            },
+            move |_| {
+                let (started, resume) = handoff.take().unwrap();
+                async move {
+                    started.send(()).unwrap();
+                    resume.await.unwrap();
+                    Err(error("archive duty still failed"))
+                }
+            },
+            || {
+                assert!(mined.get());
+                observed.take().unwrap().send(()).unwrap();
+                std::future::ready(Ok(()))
+            },
+        )).await.expect("observing the target must not wait for the provider");
+        assert_eq!(result.unwrap_err().msg, "archive duty still failed");
+    }
+
+    #[tokio::test]
+    async fn concurrent_delivery_cannot_return_success_from_a_stale_target() {
+        let (release, receiver) = tokio::sync::oneshot::channel();
+        let mut release = Some(release);
+        let mut receiver = Some(receiver);
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), with_archive_deliveries(
+            1,
+            |queue| async move {
+                assert!(queue.try_send(archive_job(PathBuf::from("pending"))).is_ok());
+                Ok(())
+            },
+            move |_| {
+                let wait = receiver.take().unwrap();
+                async move { wait.await.map_err(error) }
+            },
+            || std::future::ready(match release.take() {
+                Some(signal) => signal.send(()).map_err(|_| error("delivery lost")),
+                None => Err(error("target left selected branch")),
+            }),
+        )).await.expect("recheck after successful delivery");
+        assert_eq!(result.unwrap_err().msg, "target left selected branch");
+    }
+
+    #[tokio::test]
+    async fn a_failed_miner_does_not_enter_the_exhausted_authorizations_watch() {
+        let result = with_archive_deliveries(
+            1,
+            |_| async { Err(error("miner stopped")) },
+            |_| async { panic!("no archive queued") },
+            || async { panic!("the series did not finish mining") },
+        ).await;
+        assert_eq!(result.unwrap_err().msg, "miner stopped");
+    }
+
+    #[cfg(panic = "unwind")]
+    #[tokio::test]
+    async fn archive_task_panic_releases_its_provider_and_preserves_queued_peers() {
+        let (done, mut receipts) = tokio::sync::mpsc::unbounded_channel();
+        let timeout = std::time::Duration::from_secs(5);
+        let result = tokio::time::timeout(timeout, with_archive_deliveries(
+            3,
+            |queue| async move {
+                assert!(queue.try_send(archive_job(PathBuf::from("failed"))).is_ok());
+                assert!(queue.try_send(archive_job(PathBuf::from("same"))).is_ok());
+                let mut other = archive_job(PathBuf::from("other"));
+                other.binding.provider.set_port(1235);
+                assert!(queue.try_send(other).is_ok());
+                Ok(())
+            },
+            move |job| {
+                let done = done.clone();
+                async move {
+                    if job.directory == Path::new("failed") { panic!("archive task stopped"); }
+                    done.send(job.directory).unwrap();
+                    Ok(())
+                }
+            },
+            || std::future::ready(Ok(())),
+        )).await.expect("remaining archive slots must drain");
+        assert!(result.unwrap_err().msg.contains("archive task stopped"));
+        let mut completed = vec![receipts.try_recv().unwrap(), receipts.try_recv().unwrap()];
+        completed.sort();
+        assert_eq!(completed, vec![PathBuf::from("other"), PathBuf::from("same")]);
+        assert!(receipts.try_recv().is_err());
     }
 
     #[tokio::test]
@@ -1092,6 +1211,7 @@ mod tests {
                     Ok(())
                 }
             },
+            || std::future::ready(Ok(())),
         )).await.expect("archive reconciliation must not block the miner");
         result.unwrap();
         assert!(intent.exists());
