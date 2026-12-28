@@ -618,6 +618,11 @@ fn require_manifest_pin(bytes: &[u8], pin: Option<&str>) -> CliResult {
     Ok(())
 }
 
+fn target_binding(manifest_sha256: &str, genesis: Hash64, target: Option<&Target>) -> Result<serde_json::Value, crate::CliError> {
+    Ok(serde_json::json!({"manifestSha256":manifest_sha256,"genesis":genesis,
+        "target":target.map(Target::identity),"workingDirectory":std::env::current_dir().map_err(error)?}))
+}
+
 pub(crate) async fn run(
     ctx: &Ctx, manifest: &Path, manifest_sha256: Option<&str>, outbox: &Path, inspect_authority: bool, inspect_rewards: bool, expected_reward_peer: Option<&str>,
     service_recipient: Option<Hash64>, service_successor: &[String], quote_only: bool,
@@ -634,7 +639,8 @@ pub(crate) async fn run(
     }
     if inspect_rewards {
         let checkpoint = checkpoint.ok_or_else(|| error("reward review requires an authorized checkpoint"))?;
-        return award_receipts::inspect(ctx, &series, base, signing_journal::digest(&bytes)?, outbox, checkpoint, expected_reward_peer, service_recipient, service_successor).await;
+        return award_receipts::inspect(ctx, &series, manifest, signing_journal::digest(&bytes)?, &follow_on::sha(&bytes),
+            outbox, checkpoint, expected_reward_peer, service_recipient, service_successor).await;
     }
     let root = outbox.canonicalize().map_err(error)?;
     if series.assignments.iter().any(|job| matches!(job.assignment, SeriesAssignment::Prior { .. })) {
@@ -652,8 +658,7 @@ pub(crate) async fn run(
     }
     let funding_limit = series.follow_on.as_ref().map(|goal| goal.funding_total(series.assignments.len())).transpose()?.flatten();
     let target=series.follow_on.as_ref().map(|goal|Target::load(base,&root,series.genesis,goal)).transpose()?;
-    let binding=serde_json::json!({"manifestSha256":follow_on::sha(&bytes),"genesis":series.genesis,
-        "target":target.as_ref().map(|t|t.identity()),"workingDirectory":std::env::current_dir().map_err(error)?});
+    let binding = target_binding(&follow_on::sha(&bytes), series.genesis, target.as_deref())?;
     if !quote_only && !inspect_authority && target.is_some() {
         super::signing_journal::retain(&root.join(".follow-on-series.json"),&binding,16<<10)?;
     }
@@ -785,7 +790,10 @@ pub(crate) async fn run(
             Some(capacity)=>capacity.evaluate(&node,&view,&head,None).await?.report,
             None=>ordinary.ok_or_else(||error("missing ordinary series capacity inspection"))?.finish(&node,&view,&head)?,
         };
-        let target=match target {Some(t)=>Some(t.observe(&node,&view,None).await?.report),None=>None};
+        let target = match target {
+            Some(t) => Some(award_receipts::observe_target(&node, &view, &t, base, &root, &binding).await.map_err(error)?),
+            None => None,
+        };
         if let Some(anchor)=anchor {anchor.check(&node).await?;}
         let independent_inputs=match (&series_funding, &series.follow_on) {
             (Some(funding),Some(goal)) if view.state.moe3_deferred_custody_view(goal.claim).map_err(error)?.is_some() => {

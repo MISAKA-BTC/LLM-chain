@@ -109,6 +109,32 @@ mod tests {
     fn h(id: u64) -> Hash64 { Hash64::from_u64_word(id) }
 
     #[test]
+    fn reward_target_inspection_never_creates_or_replaces_a_series_binding() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".follow-on-series.json");
+        let expected = json!({"manifestSha256":"m","genesis":h(1),"target":{"claim":h(2),
+            "originalSha256":"old","untilDaa":80},"workingDirectory":"/one"});
+        let unsigned = TargetRecords::read(dir.path(), &expected).unwrap();
+        let pin = dir.path().join(".follow-on-target.json");
+        signing_journal::retain(&pin, &json!({"claim":h(2)}), 4096).unwrap();
+        assert_eq!(TargetRecords::read(dir.path(), &expected).unwrap_err(), "target-authorization-changed");
+        let worker = tempfile::tempdir().unwrap();
+        signing_journal::retain(&worker.path().join("miner-series-authority.json"), &json!({"version":1}), 4096).unwrap();
+        assert_eq!(TargetRecords::read(worker.path(), &expected).unwrap_err(), "target-authorization-changed");
+        assert!(!path.exists());
+        signing_journal::retain(&path, &expected, 16 << 10).unwrap();
+        for key in ["manifestSha256", "genesis", "target", "workingDirectory"] {
+            let mut other = expected.clone();
+            other[key] = Value::Null;
+            assert!(TargetRecords::read(dir.path(), &other).is_err());
+        }
+        let mut replacement = expected.clone();
+        replacement["target"]["originalSha256"] = json!("new");
+        assert!(TargetRecords::read(dir.path(), &replacement).is_err());
+        assert_ne!(TargetRecords::read(dir.path(), &expected).unwrap(), unsigned);
+    }
+
+    #[test]
     fn reward_payment_republication_only_joins_a_matching_generation_at_the_same_tip() {
         let known = Some(9_007_199_254_740_993);
         let payment = json!({"selectedBlock":h(1),"virtualGeneration":"9007199254740993"});
@@ -345,19 +371,69 @@ pub(super) fn retained_assignment(
     }
 }
 
+// Read-only preflight is allowed before the first worker run. After the
+// worker has retained either record, a missing series binding is a conflict.
+#[derive(Debug, PartialEq)]
+struct TargetRecords {
+    authority: Option<Value>,
+    pin: Option<Value>,
+    series: Option<Value>,
+}
+
+impl TargetRecords {
+    fn read(outbox: &Path, expected: &Value) -> Result<Self, &'static str> {
+        let load = |name: &str, limit| signing_journal::read::<Value>(&outbox.join(name), limit)
+            .map_err(|_| "target-authorization-unavailable");
+        let authority = load("miner-series-authority.json", 1 << 20)?;
+        let pin = load(".follow-on-target.json", 4096)?;
+        let series = load(".follow-on-series.json", 16 << 10)?;
+        if series.as_ref().map_or(authority.is_some() || pin.is_some(), |record| record != expected) {
+            return Err("target-authorization-changed");
+        }
+        Ok(Self { authority, pin, series })
+    }
+}
+
+pub(super) async fn observe_target(
+    node: &wallet::NodeView, view: &kaspa_consensus_core::palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1,
+    target: &follow_on::Target, base: &Path, outbox: &Path, binding: &Value,
+) -> Result<Value, &'static str> {
+    let prior = TargetRecords::read(outbox, binding)?;
+    let observed = target.observe(node, view, None).await;
+    if !target.original_unchanged(base) || prior != TargetRecords::read(outbox, binding)? {
+        return Err("target-authorization-changed");
+    }
+    observed.map(|v| v.report).map_err(|_| "target-observation-unavailable")
+}
+
+// Missing history for an older target need not suppress unrelated series jobs.
+async fn read_target(
+    node: &wallet::NodeView, view: &kaspa_consensus_core::palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1,
+    series: &Series, base: &Path, outbox: &Path, manifest_sha256: &str,
+) -> Result<Option<(Value, Value)>, &'static str> {
+    let Some(goal) = series.follow_on.as_ref() else { return Ok(None) };
+    let target = follow_on::Target::load(base, outbox, series.genesis, goal).map_err(|_| "target-original-unavailable")?;
+    let binding = super::target_binding(manifest_sha256, series.genesis, Some(target.as_ref()))
+        .map_err(|_| "target-authorization-unavailable")?;
+    let report = observe_target(node, view, &target, base, outbox, &binding).await?;
+    Ok(Some((target.identity(), report)))
+}
+
 /// Re-read every local signed Original at a stable selected point. Missing
 /// receipts stay pending so a previous positive observation cannot hide a reorg.
 pub(super) async fn inspect(
     ctx: &Ctx,
     series: &Series,
-    base: &Path,
+    manifest_path: &Path,
     manifest: Hash64,
+    manifest_sha256: &str,
     outbox: &Path,
     checkpoint: PaidCheckpointPin,
     expected_peer: Option<&str>,
     service_recipient: Option<Hash64>,
     service_successor: &[String],
 ) -> CliResult {
+    let base = manifest_path.parent().unwrap_or(Path::new("."));
     let mut review = payments::Review::new(service_recipient, service_successor, series.assignments.len())?;
     let authority = signing_journal::read::<Value>(&outbox.join("miner-series-authority.json"), 1 << 20)?;
     if let Some(saved) = &authority {
@@ -701,6 +777,10 @@ pub(super) async fn inspect(
             "gc2Execution":gc2_execution,
         }));
     }
+    let (target, target_wait) = match read_target(&node, &view, series, base, outbox, manifest_sha256).await {
+        Ok(value) => (value, None),
+        Err(why) => (None, Some(why)),
+    };
     anchor.check(&node).await?;
     check_reward_peer(&node, expected_peer).await?;
     // The selected sink can advance during a long series inspection. The
@@ -741,6 +821,8 @@ pub(super) async fn inspect(
     let mut report = json!({"genesis": series.genesis, "sink": tip, "stateRoot": view.committed_root, "stateParent":view.parent,
             "stateParentDaa":view.parent_daa.to_string(),"innerStateRoot":view.state_root,"claims": results,
             "seriesManifest":manifest,"seriesAuthorityPresent":authority.is_some(),"seriesJobs":jobs,
+            "targetConfigured":series.follow_on.is_some(),"targetIdentity":target.as_ref().map(|v|&v.0),
+            "target":target.as_ref().map(|v|&v.1),"targetWaitReason":target_wait,
             "profileChecked":true,"isolatedGc2Profile":node.params.isolated_gc2_profile().map(|profile| profile.id()),
             "activeInputProfile":if node.params.isolated_gc2_profile_at(view.parent_daa).is_some() { "gc2-byte64-v1" } else { "original-contract" }});
     if let Some(service) = service {
@@ -750,6 +832,11 @@ pub(super) async fn inspect(
         || !node.client.same_read_session(&session)
     {
         return Err(error("reward series connection or import changed; repeat the selected review"));
+    }
+    if follow_on::sha(&misaka_cli::paid_hex64::read(manifest_path, 4 << 20).map_err(error)?) != manifest_sha256
+        || signing_journal::read::<Value>(&outbox.join("miner-series-authority.json"), 1 << 20)? != authority
+    {
+        return Err(error("reward series manifest or worker authority changed during inspection"));
     }
     report["importEpoch"] = json!(import.map(|n|n.to_string()));
     report["virtualGeneration"] = json!(publication.virtual_generation().map(|n|n.to_string()));
