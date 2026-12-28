@@ -226,6 +226,23 @@ impl UtxoContext {
         self.inner().observe_moe3_order_update(&contract,&order,replaced.as_deref(),checkpoint.as_deref()).await
     }
 
+    /// Save the complete trusted local palw delivery-receipt JSON, never peer data.
+    /// This is a historical copy, not a provider lookup or a P2 payment.
+    #[wasm_bindgen(js_name = rememberExternalDelivery)]
+    pub async fn remember_external_delivery(
+        &self, genesis: String, policy: String, source: String, request: String, record: String,
+    ) -> Result<String> {
+        self.inner().remember_external_delivery(&genesis, &policy, &source, &request, &record).await
+    }
+
+    /// Reopen the exact saved copy offline. Current fulfillment remains unknown.
+    #[wasm_bindgen(js_name = readExternalDelivery)]
+    pub async fn read_external_delivery(
+        &self, genesis: String, policy: String, source: String, request: String, handle: String,
+    ) -> Result<String> {
+        self.inner().read_external_delivery(&genesis, &policy, &source, &request, &handle).await
+    }
+
     /// Save a trusted local four-reader protectedPaymentCheckpoint.
     /// Keep the returned handle with the independent request id for reopening.
     #[wasm_bindgen(js_name = rememberMarketPayoutReceipt)]

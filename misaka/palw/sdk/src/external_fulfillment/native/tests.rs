@@ -249,6 +249,53 @@ fn tx07_isolated_receiver_is_guarded_and_shared_across_reopened_journals() {
 }
 
 #[test]
+fn tx07_saved_request_rechecks_the_original_without_replaying_delivery() {
+    use super::super::recorded_delivery_by_source;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut ledger = Ledger::new();
+    let req = ledger.reservation.request;
+    let key = req.id().unwrap();
+    let recover = |ledger: &Ledger, service: &mut LocalService<'_>, key| {
+        reconcile_recorded_delivery(dir.path(), req.genesis, req.policy, req.source, key, ledger, service)
+    };
+    let history = || recorded_delivery_by_source(dir.path(), req.genesis, req.policy, req.source).unwrap();
+    let mut service = LocalService { lose_response:true, ..Default::default() };
+    assert_eq!(recover(&ledger, &mut service, key).unwrap(), Status::Held);
+    assert_eq!(fulfill(dir.path(), req, &ledger, &mut service).unwrap_err().kind(), ErrorKind::TimedOut);
+    let receipt = service.paid.unwrap();
+    let pending = history();
+    assert_eq!(pending["request"], key.to_string());
+    assert_eq!(pending["journalEvidence"]["handoff"], "provider-outcome-unknown");
+    let lookups = service.lookups;
+    assert_eq!(recover(&ledger, &mut service, id(888)).unwrap_err().kind(), ErrorKind::InvalidInput);
+    let wrong = reconcile_recorded_delivery(dir.path(), req.genesis, id(99), req.source, key, &ledger, &mut service);
+    assert_eq!(wrong.unwrap_err().kind(), ErrorKind::InvalidInput);
+    ledger.missing_root = Some(ledger.p.settled.block);
+    assert_eq!(recover(&ledger, &mut service, key).unwrap(), Status::Held);
+    assert_eq!(service.lookups, lookups);
+    ledger.missing_root = None;
+    service.unknown = true;
+    assert_eq!(recover(&ledger, &mut service, key).unwrap_err().kind(), ErrorKind::TimedOut);
+    assert_eq!(history(), pending);
+    service.unknown = false;
+    assert_eq!(recover(&ledger, &mut service, key).unwrap(), Status::Fulfilled(receipt));
+    let recorded = history();
+    assert!(recorded["currentFulfillment"].is_null());
+    assert_eq!(recorded["recordedReceipt"]["externalReference"], receipt.external_reference.to_string());
+    service.paid = None;
+    assert_eq!(recover(&ledger, &mut service, key).unwrap(), Status::SafetyStop);
+    let stopped = history();
+    assert_eq!(stopped["status"], "safety-stop");
+    assert_eq!(stopped["recordedReceipt"], recorded["recordedReceipt"]);
+    let lookups = service.lookups;
+    assert_eq!(recover(&ledger, &mut service, key).unwrap(), Status::SafetyStop);
+    assert_eq!(service.lookups, lookups);
+    assert_eq!(service.sent, 1);
+}
+
+#[test]
 fn tx07_receipt_reconciliation_never_delivers_or_rebinds_a_lost_response() {
     let dir = tempfile::tempdir().unwrap();
     let ledger = Ledger::new();

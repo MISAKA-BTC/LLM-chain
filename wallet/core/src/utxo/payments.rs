@@ -106,13 +106,13 @@ pub(crate) fn session_guard(rpc: &Arc<DynRpcApi>) -> impl Fn() -> Result<()> + u
 // Custom RpcApi adapters do not expose the wRPC clock. Scope overlapping
 // reads to the adapter itself, without retaining it or reviving old reads
 // after a newer caller cancels. Processor generation still guards rebinding.
-struct ActiveRead<T: ?Sized> {
+pub(super) struct ActiveRead<T: ?Sized> {
     source: Weak<T>,
     key: String,
     current: Weak<AtomicBool>,
 }
 
-fn begin_adapter_read<T: ?Sized>(
+pub(super) fn begin_adapter_read<T: ?Sized>(
     registry: &Mutex<Vec<ActiveRead<T>>>, rpc: &Arc<T>, key: &str,
 ) -> Result<Arc<AtomicBool>> {
     let full = || Error::custom("wallet observation limit reached");

@@ -274,6 +274,22 @@ pub fn reconcile_delivery(dir: &Path, request: Request, ledger: &dyn GuardedLedg
     Ok(review_delivery(dir, request, ledger, &mut lookup)?.status)
 }
 
+/// Service restart with only the original identities, never a reconstructed
+/// request or caller-provided receipt. Reconciliation reacquires the writer
+/// lock and reopens the exact reservation before any authenticated lookup.
+/// A missing reservation or changed scope cannot create a delivery right.
+pub fn reconcile_recorded_delivery(
+    dir: &Path, genesis: Hash64, policy: Hash64, source: Hash64, request: Hash64,
+    ledger: &dyn GuardedLedger, delivery: &mut dyn Delivery,
+) -> io::Result<Status> {
+    let (_, original, stopped) = super::evidence::inspect(dir, genesis, policy, source, Some(request))?;
+    if stopped {
+        return Ok(Status::SafetyStop);
+    }
+    let Some(original) = original else { return Ok(Status::Held) };
+    reconcile_delivery(dir, original, ledger, delivery)
+}
+
 /// A point-in-time observation. Only Fulfilled carries a verified receipt.
 /// Recheck on reconnect. These local coordinates confer no spending rights.
 #[derive(Debug, PartialEq, Eq)]
