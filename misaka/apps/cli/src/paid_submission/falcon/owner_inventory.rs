@@ -1,0 +1,196 @@
+//! Only the standard native owner script is indexed here. A direct-key
+//! script, refund branch or legacy EOA needs its own authenticated evidence.
+//! These amounts never authorize an ordinary or recovery spend.
+use super::{CliError, Hash64, RpcApi, account, error, wallet};
+use kaspa_addresses::{Address, Version};
+use kaspa_consensus_core::{
+    mldsa87_primitives::p2pkh_mldsa87_payload,
+    pq_accounts::wallet::{Authority, Snapshot},
+    tx::{TransactionOutpoint, UtxoEntry},
+};
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+
+#[derive(PartialEq, Eq)]
+struct Observed {
+    entry: UtxoEntry,
+    bonded: bool,
+    reserved: bool,
+    shared: bool,
+    pending: bool,
+    mature: bool,
+}
+
+type Inventory = HashMap<TransactionOutpoint, Observed>;
+
+fn collect(
+    owner: Hash64, rows: Vec<wallet::Funding>, held: &HashSet<TransactionOutpoint>, pending: &HashSet<TransactionOutpoint>,
+) -> Result<Inventory, CliError> {
+    let mut outputs = Inventory::new();
+    for row in rows {
+        if row.entry.amount != row.amount || p2pkh_mldsa87_payload(&row.entry.script_public_key) != Some(owner) {
+            return Err(error("native owner inventory contains a foreign or inconsistent output"));
+        }
+        let record = Observed {
+            entry: row.entry,
+            bonded: row.bonded,
+            reserved: row.reserved,
+            shared: held.contains(&row.outpoint),
+            pending: pending.contains(&row.outpoint),
+            mature: row.mature,
+        };
+        if outputs.insert(row.outpoint, record).is_some() {
+            return Err(error("native owner inventory repeated an output"));
+        }
+    }
+    Ok(outputs)
+}
+
+// Compare individual outputs and all hold flags before collapsing overlapping
+// reasons into one amount. Equal totals alone cannot detect a changed input.
+fn report(owner: Hash64, selected: Hash64, generation: Option<u64>, before: &Inventory, after: &Inventory) -> Result<Value, CliError> {
+    if before != after {
+        return Err(error("native owner inventory changed during review"));
+    }
+    let (mut bonded, mut reserved, mut pending, mut immature, mut mature) = (0u128, 0u128, 0u128, 0u128, 0u128);
+    let mut total = 0u128;
+    for row in before.values() {
+        let target = if row.bonded {
+            &mut bonded
+        } else if row.reserved || row.shared {
+            &mut reserved
+        } else if row.pending {
+            &mut pending
+        } else if !row.mature {
+            &mut immature
+        } else {
+            &mut mature
+        };
+        let amount = u128::from(row.entry.amount);
+        total = total.checked_add(amount).ok_or_else(|| error("native owner total overflow"))?;
+        *target = target.checked_add(amount).ok_or_else(|| error("native owner subtotal overflow"))?;
+    }
+    Ok(json!({
+        "scope":"native-ml-dsa-87-p2pkh","owner":owner,"selected":selected,
+        "outputCount":before.len().to_string(),"accountGeneration":generation.map(|n|n.to_string()),
+        "totalSompi":total.to_string(),"bondedSompi":bonded.to_string(),"reservedSompi":reserved.to_string(),
+        "pendingSompi":pending.to_string(),"immatureSompi":immature.to_string(),"matureUnreservedSompi":mature.to_string(),
+        "spendingAuthorized":false,
+    }))
+}
+
+impl account::Review<'_> {
+    async fn scan_owner(&self, address: &Address) -> Result<Inventory, CliError> {
+        let rows = wallet::page_all(self.node, address).await?;
+        let groups = self.node.client.get_mempool_entries_by_addresses(vec![address.clone()], true, false).await.map_err(error)?;
+        let [group] = groups.as_slice() else {
+            return Err(error("missing or duplicated pending spend inventory"));
+        };
+        if &group.address != address {
+            return Err(error("pending spend inventory belongs to another owner"));
+        }
+        let pending = group.sending.iter().chain(&group.receiving)
+            .flat_map(|row| &row.transaction.inputs)
+            .map(|input| TransactionOutpoint::from(input.previous_outpoint.clone()))
+            .collect();
+        let held = misaka_input_reservations::shared::reserved_read_only(
+            &crate::paid_submission::grant_inventory::root()?, self.node.params.genesis.hash, rows.iter().map(|r| r.outpoint),
+        ).map_err(error)?.into_iter().collect();
+        collect(self.owner, rows, &held, &pending)
+    }
+
+    async fn native_inventory(&self, generation: Option<u64>) -> Result<Value, CliError> {
+        let sample = &self.window.sample;
+        if self.window.epoch.is_none() || sample.virtual_generation().is_none() || sample.selected_block() != self.pinned {
+            return Err(error("native owner inventory lacks a pinned publication"));
+        }
+        let address = Address::new(self.node.params.prefix(), Version::PubKeyHashMlDsa87, &self.owner.as_bytes());
+        let before = self.scan_owner(&address).await?;
+        self.stable().await?;
+        let after = self.scan_owner(&address).await?;
+        let end = kaspa_rpc_core::market_position::PositionPublication::read(
+            &self.node.client, self.node.params.net, self.node.params.genesis.hash, self.pinned,
+        ).await.map_err(error)?;
+        sample.check_again(&end, self.daa, self.node.virtual_daa).map_err(error)?;
+        report(self.owner, self.pinned, generation, &before, &after)
+    }
+
+    pub(super) async fn owner_status(&self) -> Result<(Snapshot, Value), CliError> {
+        let (latest, mut authorization) = self.inspect().await?;
+        let registry = self.view.state.kernel_route().ok_or_else(|| error("missing current account registry"))?;
+        let committed = Authority::read_for(registry, self.owner, self.launch.falcon).map_err(error)?;
+        let generation = committed
+            .filter(|_| self.view.parent_daa >= self.launch.activation_daa && committed == latest.account)
+            .map(|row| row.generation);
+        // A legacy or unavailable inventory must not suppress the existing
+        // freeze/account view. A changed publication invalidates both.
+        authorization["nativeOwnerInventory"] = self.native_inventory(generation).await.unwrap_or(Value::Null);
+        if account::selected(self.node, self.pinned, self.daa, latest.network, self.owner, &self.launch).await? != latest {
+            return Err(error("selected account changed during native owner scan"));
+        }
+        self.stable().await?;
+        Ok((latest, authorization))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk;
+
+    fn point(index: u32) -> TransactionOutpoint {
+        TransactionOutpoint::new(Hash64::from_u64_word(42), index)
+    }
+
+    fn fund(index: u32, amount: u64) -> wallet::Funding {
+        let script = p2pkh_mldsa87_spk(&Hash64::from_u64_word(1).as_bytes());
+        wallet::Funding {
+            outpoint: point(index), entry: UtxoEntry::new(amount, script, 123, false),
+            amount, bonded: false, reserved: false, mature: true,
+        }
+    }
+
+    #[test]
+    fn owner_inventory_counts_each_hold_once_and_preserves_integer_amounts() {
+        let h = Hash64::from_u64_word;
+        let rows = vec![
+            wallet::Funding { bonded: true, reserved: true, ..fund(0, 1) },
+            wallet::Funding { reserved: true, ..fund(1, 2) },
+            fund(2, 4),
+            wallet::Funding { mature: false, ..fund(3, 8) },
+            wallet::Funding { mature: false, ..fund(4, 16) },
+            fund(5, u64::MAX),
+        ];
+        let held = HashSet::from([point(0), point(2)]);
+        let pending = HashSet::from([point(0), point(1), point(2), point(3)]);
+        let outputs = collect(h(1), rows, &held, &pending).unwrap();
+        let result = report(h(1), h(2), Some(u64::MAX), &outputs, &outputs).unwrap();
+        assert_eq!(result["outputCount"], "6");
+        assert_eq!(result["accountGeneration"], u64::MAX.to_string());
+        assert_eq!(result["totalSompi"], (u128::from(u64::MAX) + 31).to_string());
+        assert_eq!(result["bondedSompi"], "1");
+        assert_eq!(result["reservedSompi"], "6");
+        assert_eq!(result["pendingSompi"], "8");
+        assert_eq!(result["immatureSompi"], "16");
+        assert_eq!(result["matureUnreservedSompi"], u64::MAX.to_string());
+        assert_eq!(result["spendingAuthorized"], false);
+    }
+
+    #[test]
+    fn owner_inventory_rejects_foreign_rows_duplicate_points_and_equal_total_replacements() {
+        let h = Hash64::from_u64_word;
+        let none = HashSet::new();
+        assert!(collect(h(2), vec![fund(0, 5)], &none, &none).is_err());
+        assert!(collect(h(1), vec![fund(0, 5), fund(0, 5)], &none, &none).is_err());
+        let held = HashSet::from([point(0), point(1)]);
+        let before = collect(h(1), vec![fund(0, 5)], &held, &none).unwrap();
+        let replaced = collect(h(1), vec![fund(1, 5)], &held, &none).unwrap();
+        let changed = collect(h(1), vec![fund(0, 5)], &held, &held).unwrap();
+        for after in [replaced, changed, Inventory::new()] {
+            assert!(report(h(1), h(2), None, &before, &after).is_err());
+        }
+        let empty = report(h(1), h(2), None, &Inventory::new(), &Inventory::new()).unwrap();
+        assert_eq!(empty["totalSompi"], "0");
+        assert!(empty["accountGeneration"].is_null());
+    }
+}

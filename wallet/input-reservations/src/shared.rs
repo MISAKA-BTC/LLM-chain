@@ -2,7 +2,7 @@
 //! durable POSIX volume. Every participant must stop older writers first.
 //! There is intentionally no detach, slot reassignment or timeout release.
 use super::*;
-use kaspa_consensus_core::Hash64;
+use kaspa_consensus_core::{Hash64, tx::TransactionOutpoint};
 use serde::{Deserialize, Serialize};
 
 const PIN: &str = "shared-book-v1";
@@ -210,16 +210,53 @@ fn resolve(root: &Path, mode: libc::c_int, install: bool) -> io::Result<Option<T
     Ok(Some(Target { path: pin.path, guard, member: pin.member }))
 }
 
-/// Observe a prior consumption marker without installing a roster, creating
-/// a home or repairing any missing links. Absence never authorizes a write.
-pub fn occupied_read_only(root: &Path, key: &[u8; 64]) -> io::Result<bool> {
+// Hold the same home and volume locks across the complete observation.
+// Standalone clients have no roster. A pinned volume without its final
+// roster can still prove a positive hold, but cannot prove absence.
+fn observe_book<T: Default>(root: &Path, inspect: impl FnOnce(&Path, bool) -> io::Result<T>) -> io::Result<T> {
     let local = match existing(root) {
-        Err(e) if e.kind() == ErrorKind::NotFound => return standalone(root).map(|_| false),
+        Err(e) if e.kind() == ErrorKind::NotFound => return standalone(root).map(|_| T::default()),
         result => result?,
     };
     lock(&local, libc::LOCK_SH)?;
-    let target = resolve(root, libc::LOCK_SH, false)?;
-    occupied_at(target.as_ref().map_or(root, |t| t.path.as_path()), key)
+    match resolve(root, libc::LOCK_SH, false)? {
+        Some(target) => {
+            let sealed = get::<(Header, Vec<Hash64>)>(&target.path.join(ROSTER))?.is_some();
+            inspect(&target.path, sealed)
+        }
+        None => inspect(root, true),
+    }
+}
+
+/// Observe a prior consumption marker without installing a roster, creating
+/// a home or repairing any missing links. Absence never authorizes a write.
+pub fn occupied_read_only(root: &Path, key: &[u8; 64]) -> io::Result<bool> {
+    observe_book(root, |path, sealed| {
+        let occupied = occupied_at(path, key)?;
+        if !occupied && !sealed {
+            return Err(waiting());
+        }
+        Ok(occupied)
+    })
+}
+
+/// Snapshot the held subset without finishing an interrupted enrollment.
+/// A missing shared roster withholds the entire inventory, not just a row.
+pub fn reserved_read_only(
+    root: &Path, genesis: Hash64, points: impl IntoIterator<Item = TransactionOutpoint>,
+) -> io::Result<Vec<TransactionOutpoint>> {
+    observe_book(root, |path, sealed| {
+        if !sealed {
+            return Err(waiting());
+        }
+        let mut held = Vec::new();
+        for point in points {
+            if occupied_at(path, &input_key(genesis, point)?.as_bytes())? {
+                held.push(point);
+            }
+        }
+        Ok(held)
+    })
 }
 
 /// An authenticated original account journal entry. Only records predating
@@ -523,6 +560,34 @@ mod tests {
         assert!(!witness.exists());
         assert_eq!(repair_links(&a)?.restored_links, 1);
         verify_held(&a, owner, &keys)
+    }
+
+    #[test]
+    fn read_only_owner_inventory_requires_the_complete_pinned_roster() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let [a, b, common] = ["a", "b", "shared"].map(|s| tmp.path().join(s));
+        let genesis = Hash64::from_u64_word(1);
+        let [paid, free] = [0, 1].map(|i| TransactionOutpoint::new(Hash64::from_u64_word(2), i));
+        let scan = |root: &Path| reserved_read_only(root, genesis, [free, paid]);
+        assert!(scan(&a)?.is_empty());
+        assert!(!a.exists());
+        let key = input_key(genesis, paid)?.as_bytes();
+        prepare(&a, [4; 64], &[key], Mode::Fresh)?.commit()?;
+        assert_eq!(scan(&a)?, vec![paid]);
+        let book = initialize(&common, 2)?.book;
+        assert!(!join(&a, &common, book, 0)?);
+        assert!(scan(&a).is_err());
+        assert!(join(&b, &common, book, 1)?);
+        assert_eq!(scan(&b)?, vec![paid]);
+        fs::remove_file(common.join(ROSTER))?;
+        assert!(scan(&a).is_err());
+        assert!(scan(&b).is_err());
+        assert!(occupied_read_only(&b, &key)?);
+        assert!(occupied_read_only(&b, &input_key(genesis, free)?.as_bytes()).is_err());
+        assert!(!common.join(ROSTER).exists());
+        fs::rename(&a, tmp.path().join("saved"))?;
+        assert!(scan(&a).is_err());
+        Ok(())
     }
 
     #[test]
