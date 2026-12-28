@@ -5004,7 +5004,7 @@ try_from!(item: &protowire::GetCurrentBlockColorResponseMessage, RpcResult<kaspa
 try_from!(item: &protowire::GetUtxoReturnAddressRequestMessage, kaspa_rpc_core::GetUtxoReturnAddressRequest , {
     Self {
         // PR-9.5f: txid widened to Hash64.
-        txid: kaspa_consensus_core::Hash64::from_str(&item.txid).unwrap_or_default(),
+        txid: kaspa_consensus_core::Hash64::from_str(&item.txid)?,
         accepting_block_daa_score: item.accepting_block_daa_score
     }
 });
@@ -5344,6 +5344,23 @@ mod tests {
     use kaspa_rpc_core::{RpcError, RpcResult, SubmitBlockRejectReason, SubmitBlockReport, SubmitBlockResponse};
 
     use crate::protowire::{self, SubmitBlockResponseMessage, submit_block_response_message::RejectReason};
+
+    #[test]
+    fn utxo_return_address_requires_a_full_transaction_id() {
+        use kaspa_rpc_core::GetUtxoReturnAddressRequest;
+
+        let mut wire = protowire::GetUtxoReturnAddressRequestMessage {
+            txid: format!("{}{}", "00".repeat(32), "a5".repeat(32)),
+            accepting_block_daa_score: 17,
+        };
+        let request = GetUtxoReturnAddressRequest::try_from(&wire).unwrap();
+        assert_eq!(request.txid.to_string(), wire.txid);
+        assert_eq!(request.accepting_block_daa_score, 17);
+        for malformed in [String::new(), "01".repeat(32), "ab".repeat(63), "ff".repeat(65), "gg".repeat(64)] {
+            wire.txid = malformed;
+            assert!(GetUtxoReturnAddressRequest::try_from(&wire).is_err());
+        }
+    }
 
     #[test]
     fn test_submit_block_response() {
