@@ -55,7 +55,7 @@ Job は `funding/job_resources.rs` の選択親照合と `wallet/input-reservati
 | `0012/3.5/低活動` | 同上 | 満額かつ共同Readyの期と翌期 | `current_ready→tick_at` | 個別待機と開始期 | Ready未成立を利用可としない | `first_exec_partial_before_roll_then_wait_for_tb1_and_expire_once` 期越し・失効 | `8b22eee25469` 実装確認 |
 | `0012/3.5/原期限` | 同上 | 失効は通常へ戻さず同一payerとmodelのみ | `reserve_first_exec_v1→FastExecBound` | FastJobの先行額を移管 | 期限再設定・再予約不可 | `first_exec_fast_job_handoff_across_epoch_keeps_original_bond_and_clocks` 同じ担保と時計 | `8b22eee25469` 実装確認 |
 | `0012/3.5/旧市場` | T12候補v3・v4限定 | 33520以後の4台共通履歴 | `T13対象外` | 旧履歴保全 | 遡及発行なし | `first_lead_t12_v4_preserves_v3_wire_and_binds_the_entire_history` 元wire維持 | 対象外 |
-| `0012/3.5/測定点` | 採択時 | A・P・Jのblockと順序、用意済みなら追加0 DAA | `first_exec_selected_opening→selected_debits→exec_observation::read` | 原YES・実slot・FastJob原本、現選択親で再読 | 同DAAを分離、P未観測・原本欠落は不明 | `first_exec_same_daa_requires_distinct_selected_blocks_in_blue_order` 逆順拒否、`first_exec_selected_ledger_funds_and_reverses_mad2_yes_no_and_expiry` ヘッダー復元 | `2837933d38` 接続待ち・①最初の準備点、見送り理由と通常枠先行時の原本を③で照合 |
+| `0012/3.5/測定点` | 採択時 | A・P・Jのblockと順序、用意済みなら追加0 DAA | `first_exec_selected_opening→selected_debits→exec_observation::read` | 原YES・実slot・FastJob原本、現選択親で再読 | 同DAAを分離、Pの実観測と原本欠落を区別 | `first_exec_same_daa_requires_distinct_selected_blocks_in_blue_order` 逆順拒否、`first_exec_selected_ledger_funds_and_reverses_mad2_yes_no_and_expiry` ヘッダー復元、`selected_registration_distinguishes_order_and_exact_tip_even_when_daa_is_unchanged` 同高別枝を区別 | `2837933d38・a801e14285` 接続待ち・①③で準備観測前の欠測、通常枠先行と全経路の最初のPを照合 |
 | `0012/3.6/予約キー` | Mainnet初回 | genesis、Job、payer、世代、同内容 | `job_resources::acquire→Ledger::reserve` | events・head・署名原本 | 同鍵別内容拒否 | `one_owner_wins_but_an_independent_job_and_other_genesis_continue` 独立Job維持 | `8b22eee25469` 実装確認 |
 | `0012/3.6/共有EXEC` | 同上 | 全6モデル、担保、検証、通信、保管、収録枠 | `check_fast_job_resources_v1→check_batch_stock` | 既存義務と未受理分を投影 | 二重控除不可 | `six_models_reproject_after_restore_and_same_parent_return` 同親復帰 | `8b22eee25469` 実装確認 |
 | `0012/3.6/同一親原子予約` | 同上 | 親と先行受理差分、実Mass、費用上限 | `live→acquire→require_same_view→commit` | 未確定rollback | 不足・再取込で停止 | `same_parent_reimport_and_clock_change_invalidate_final_check` 親再取得で再検査 | `8b22eee25469` 実装確認 |
@@ -126,3 +126,9 @@ Job は `funding/job_resources.rs` の選択親照合と `wallet/input-reservati
 | `0012/ADR/原子的な資産保護` | Mainnet初回未発効 | 初回枠、Job・payer・入力、原署名と再開先 | `job_resources::acquire→commit→recheck→restore` | 親変更・移管・別ホスト確認 | 未確定分を解放、署名分を保全 | `drop_before_commit_restores_all_inputs_and_only_committed_jobs_resume` commit前後を区別 | `8b22eee25469` 実装確認 |
 
 再照合対象は `0012/2/共用見積`、`0012/3.5/測定点`、`0012/GC2/立証不能`。公開実値待ち、実装の未確定、実走の未確認は独立の判定とする。
+
+## 初回登録の実観測と再開
+
+`a801e14285` の通常常駐経路 [JobSource](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/jobs.rs) から [measurement](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/jobs/measurement.rs) へ、初代の有効な開設A・提案・決定と実際の選択親、Blue、DAA、epoch、役務、受付時計と排他上限を渡す。候補は採択済みモデルと同じ原決定に限定する。価格・受付、carrier見積、配送・共有資源の待ちをdebugで区別。予約と署名処理の後に `preparedAtOpening` 又は `preparedAfterOpening` を記録する。受付前に止まった場合の権利や支払をログから作らない。
+
+`selected_offer_ready` が保持中のJobを再確認した時は、通常枠の利用を含め実際の登録内容と報酬予約、選択枝の現点を照合し、debugに `stage=accepted` とJの受理block・DAA・Blueを記録する。別枝への切替時は同じofferであっても、同じ開設・親・予約が残るか再読する。初回の判定では同じ会期の同じモデルについて対象全workerの受付窓と見送り理由を時系列で突合する。開設後の観測だけから、それ以前の最初の機会を断定しない。観測前の空白、署名後の停止や未再照会、端末の表示未接続は未確認として扱う。RPCのPを参照blockだけで補わない。
