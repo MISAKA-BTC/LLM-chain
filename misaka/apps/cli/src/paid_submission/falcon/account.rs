@@ -336,6 +336,44 @@ impl Review<'_> {
         Ok(result)
     }
 
+    // Historical account material can be matched to the PALW post-state
+    // only once its committing child is selected. Never use the tip's
+    // parent state as the result of a transaction at the tip itself.
+    pub(super) async fn check_position_history(
+        &self, detail: &kaspa_rpc_core::pq_account::Detail,
+    ) -> Result<Option<Hash64>, CliError> {
+        if detail.block == self.pinned {
+            return Ok(None);
+        }
+        let verify = |post: &PalwStateCarriageVerifiedV1| -> CliResult {
+            detail.check_position_carriage(post).map_err(error)?;
+            let registry = post.state.kernel_route().ok_or_else(|| error("missing historical account registry"))?;
+            let network = Hash64::from_bytes(registry.header.policy.network_domain);
+            Authority::read_for(registry, detail.owner, self.launch.falcon).map_err(error)?;
+            if detail.owner != self.owner || internal_address(network, detail.owner) != detail.address.as_bytes()
+                || detail.freeze != Freeze::read(registry, &self.launch).map_err(error)?
+                || detail.normal_active != registry.pq_normal_active(detail.daa).map_err(error)?
+            {
+                return Err(error("selected historical owner or freeze differs from its committing child"));
+            }
+            Ok(())
+        };
+        let child = if self.view.parent == detail.block {
+            verify(self.view)?;
+            self.pinned
+        } else {
+            let page = self.node.client.get_virtual_chain_from_block(detail.block, false, Some(0)).await.map_err(error)?;
+            let child = page.added_chain_block_hashes.first().copied()
+                .filter(|_| page.removed_chain_block_hashes.is_empty())
+                .ok_or_else(|| error("selected account history lacks its committing child"))?;
+            let (post, _) = selected_carriage(self.node, child).await?;
+            verify(&post)?;
+            child
+        };
+        self.stable().await?;
+        Ok(Some(child))
+    }
+
     // Recovery authority and the migration inventory are distinct from
     // the selected ordinary account. Do not turn a missing row into a
     // successful recovery or an asset with zero value.

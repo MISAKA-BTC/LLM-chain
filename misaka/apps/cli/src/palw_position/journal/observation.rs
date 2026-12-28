@@ -242,6 +242,24 @@ fn compare_acceptance(
     Ok(if current.is_some() { "reaccepted" } else { "removed" })
 }
 
+async fn reviewed_orders(node:&NodeView,tip:Hash64,primary:Option<Hash64>,old:Option<Hash64>,previous:Option<Anchor>,epoch:Option<u64>)
+    -> Result<[(Option<Value>,Value);2],CliError> {
+    let mut results=[(None,Value::Null),(None,Value::Null)];
+    // One resident observation permit per server. Complete each review
+    // before opening the next and recheck the primary in the caller.
+    for (out,id) in results.iter_mut().zip([primary,old]) {
+        if let Some(id)=id {
+            let (doc,payment,publication)=misaka_palw_sdk::moe3_settlement::read_order_review(&node.client,&node.params,tip,id,previous)
+                .await.map_err(rpc_failure)?;
+            if publication!=epoch {
+                return Err(error("POSITION import changed while checking order payments"))
+            }
+            *out=(Some(doc),payment);
+        }
+    }
+    Ok(results)
+}
+
 async fn order_result(
     node: &NodeView, tip: Hash64, order: Option<Hash64>, previous: Option<Anchor>,
 ) -> Result<Option<Value>, CliError> {
@@ -398,10 +416,9 @@ pub(super) async fn observe(
         if first.sink.parse::<Hash64>().map_err(error)? != tip { continue; }
         let reads = tokio::try_join!(
             pool_status(node, stamp, tx),
-            order_result(node, tip, order_id, previous),
-            order_result(node, tip, replaced_id, previous),
+            reviewed_orders(node,tip,order_id,replaced_id,previous,import),
         );
-        let (pool, settlement, replaced) = match reads {
+        let (pool, [(settlement,primary_payment),(replaced,old_payment)]) = match reads {
             Err(e) if pass == 0 && e.diagnostic.as_ref().is_some_and(|d|
                 d.parent == Some(tip) && d.code == DiagnosticCode::Conflict && d.retry == RetryClass::Replan) => continue,
             other => other?,
@@ -500,6 +517,8 @@ pub(super) async fn observe(
             "selectedAcceptance":acceptance,
             "acceptanceComparison":{"previous":prior.flatten(),"status":change},
             "settlementOrder":order_id,"settlement":settlement,"readOnly":true,"resendAuthorized":false});
+        if !primary_payment.is_null() { result["orderRefund"]=primary_payment; }
+        if !old_payment.is_null() { result["replacedOrderRefund"]=old_payment; }
         if let Some((_, accounts)) = movement {
             result["movement"] = accounts;
         } else if let Some(effect) = order_observation {
@@ -525,6 +544,21 @@ pub(super) async fn observe(
                         continue;
                     }
                     result["observed"]["virtualGeneration"] = doc["virtualGeneration"].clone();
+                    if let Some(payment)=doc.get("cancelledOrderRefund") {
+                        let slot=if replaced_id.is_some() {"replacedOrderRefund"} else {"orderRefund"};
+                        let prior=&result[slot];
+                        if !prior.is_null() && (["orderId","cause","allocationBlock"].iter().any(|k| prior[*k]!=payment[*k])
+                            || !prior["sompi"].is_null() && ["event","recipient","model","sompi","payoutKey","allocationRoot","beforeRoot","allocationDaa"]
+                                .iter().any(|k|prior[*k]!=payment[*k])
+                            || !prior["progress"].is_null() && !payment["progress"].is_null() && prior["progress"]!=payment["progress"]) {
+                            return Err(error("POSITION cancellation refund changed during order review"))
+                        }
+                        if prior["sompi"].is_null() { result[slot]=payment.clone(); }
+                        else if prior["progress"].is_null() && !payment["progress"].is_null() {
+                            result[slot]["progress"]=payment["progress"].clone();
+                            result[slot].as_object_mut().unwrap().remove("reason");
+                        }
+                    }
                     if refund.is_some() {
                         result["refundProgress"] = doc["refundProgress"].clone();
                         if let Some(reason) = doc.get("refundProgressReason") {

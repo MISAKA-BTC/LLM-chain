@@ -4486,6 +4486,8 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             request.view.as_str(),
             kaspa_rpc_core::market_payout::VIEW
                 | kaspa_rpc_core::market_action::VIEW
+                | kaspa_rpc_core::market_action::refund::origin::EXPIRY_VIEW
+                | kaspa_rpc_core::market_action::refund::origin::VIEW
                 | kaspa_rpc_core::market_action::refund::payment::PAYMENT_VIEW
                 | kaspa_rpc_core::market_action::refund::VIEW
                 | kaspa_rpc_core::market_action::ORDERED_VIEW

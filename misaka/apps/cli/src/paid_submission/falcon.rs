@@ -247,6 +247,7 @@ impl Command {
                             {
                                 return Err(error("selected account publication changed during historical review"));
                             }
+                            result["historicalPositionCommittedBy"] = json!(review.check_position_history(&row).await?);
                             result["historicalAssetDetail"] = detail;
                         }
                         result["selectedPostState"] = json!(latest);

@@ -4,11 +4,141 @@ use super::{ConsensusApi, Hash64, Params, bad, check_point, hash, import_epoch, 
 use kaspa_consensus_core::{
     header::GC2_HEADER_VERSION,
     palw_autonomous_income::{checked_income_block, credit::payment_acceptance},
+    palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2,
 };
+use kaspa_rpc_core::market_action::refund::origin::{ExpiryPage, Origin};
 use kaspa_rpc_core::market_action::refund::payment::{End, PAGE, Page, Position, Request, Step};
 use std::io::{self, ErrorKind};
 
 pub(super) fn observe(api: &dyn ConsensusApi, params: &Params, q: Request, epoch: u64) -> io::Result<Page> {
+    checked(api, q, epoch, |generation| read(api, params, q, epoch, generation))
+}
+
+// No expiry block is saved in HISTORY. Seek the resting -> expired
+// edge with a bounded number of direct native state reads per page.
+pub(super) fn expiry(api: &dyn ConsensusApi, params: &Params, q: Request, epoch: u64) -> io::Result<ExpiryPage> {
+    checked(api, q, epoch, |generation| {
+        let mut limit = PAGE;
+        let mut block = q.start;
+        let mut expired = None;
+        for i in 0..PAGE {
+            let h = api.get_header(block).map_err(other)?;
+            let profile = params.isolated_gc2_profile_at(h.daa_score).ok_or(ErrorKind::Unsupported)?;
+            let book = params.palw_market_book_at(h.daa_score).ok_or(ErrorKind::Unsupported)?;
+            let history = profile.manifest().history;
+            limit = limit.min(history.max_parent_reads as usize).min(history.max_parent_edges as usize);
+            if h.version != GC2_HEADER_VERSION
+                || !params.palw_current_protocol_active_at(h.daa_score)
+                || !params.palw_common_admission_active_at(h.daa_score)
+                || limit < 2
+            {
+                return Err(ErrorKind::Unsupported.into());
+            }
+            let parent = h.gc2_extension.security_parent;
+            if i >= limit
+                || h.hash != block
+                || hash(&h) != block
+                || parent == block
+                || api.get_selected_parent_hash(block).map_err(other)? != parent
+            {
+                return Err(pending("expiry history parent or read budget changed"));
+            }
+            let row = payout::read(api, block, block, |state| {
+                state.check_gc2_configured_state(params)?;
+                if state.gc2_consensus_fault_receipt(profile.id())?.is_some() {
+                    return Err(bad("expiry safety stop"));
+                }
+                state.checked_auction_order(book, q.transaction).map_err(|_| bad("invalid expiry order"))
+            })?;
+            match row["status"].as_str() {
+                Some("expired") if row["buy"] == true => expired = Some(block),
+                Some("partial" | "resting") if row["buy"] == true => {
+                    let edge = expired.ok_or_else(|| pending("expiry not observed"))?;
+                    return Ok(ExpiryPage { request: q, epoch, generation, block: edge, found: true });
+                }
+                _ => return Err(pending("missing expiry predecessor")),
+            }
+            if i + 1 == limit {
+                // Include the boundary state on both pages.
+                return Ok(ExpiryPage { request: q, epoch, generation, block, found: false });
+            }
+            block = parent;
+        }
+        Err(pending("expiry not found in retained history"))
+    })
+}
+
+pub(super) fn origin(api: &dyn ConsensusApi, params: &Params, q: Request, epoch: u64) -> io::Result<Origin> {
+    checked(api, q, epoch, |generation| {
+        let header = api.get_header(q.start).map_err(other)?;
+        let parent = api.get_selected_parent_hash(q.start).map_err(other)?;
+        if header.hash != q.start
+            || hash(&header) != q.start
+            || header.version != GC2_HEADER_VERSION
+            || header.gc2_extension.security_parent != parent
+            || !api.palw_gc2_checked_ancestor_v1(parent, q.start)?
+        {
+            return Err(bad("refund origin parent mismatch"));
+        }
+        let load = |block| {
+            let h = api.get_header(block).map_err(other)?;
+            let profile = params.isolated_gc2_profile_at(h.daa_score).ok_or(ErrorKind::Unsupported)?;
+            let book = params.palw_market_book_at(h.daa_score).ok_or(ErrorKind::Unsupported)?;
+            if h.hash != block
+                || hash(&h) != block
+                || h.version != GC2_HEADER_VERSION
+                || profile.manifest().history.max_parent_reads < 2
+                || !params.palw_current_protocol_active_at(h.daa_score)
+                || !params.palw_common_admission_active_at(h.daa_score)
+            {
+                return Err(ErrorKind::Unsupported.into());
+            }
+            payout::read(api, block, block, |state| {
+                state.check_gc2_configured_state(params)?;
+                if state.gc2_consensus_fault_receipt(profile.id())?.is_some() {
+                    return Err(bad("refund origin safety stop"));
+                }
+                let row =
+                    state.checked_auction_order(book, q.transaction).map_err(|_| bad("inconsistent retained refund order"))?;
+                let opening = PalwCommittedOpeningV2::of(state, params).ok_or_else(|| bad("refund state opening unavailable"))?;
+                let clock = if row["status"] == "expired" && block == q.start {
+                    let model = row["model"]
+                        .as_str()
+                        .and_then(|s| s.parse::<Hash64>().ok())
+                        .ok_or_else(|| bad("invalid expiry model"))?;
+                    let market = state.listing_status(model).map_err(|_| bad("expiry clock unavailable"))?;
+                    Some((h.daa_score, market["elapsedMs"].as_u64().ok_or_else(|| pending("expiry clock missing"))?))
+                } else {
+                    None
+                };
+                Ok((opening, row, Position::read(state, q.transaction)?, clock))
+            })
+        };
+        let (before, old, prior, _) = load(parent)?;
+        if prior.is_some() {
+            return Err(bad("refund already present before closing order"));
+        }
+        let (after, row, queued, clock) = load(q.start)?;
+        if header.palw_state_root != before.committed_root() {
+            return Err(bad("refund parent does not match closing header"));
+        }
+        if q.start != q.tip {
+            let next = child(api, q.start, q.tip)?;
+            let h = api.get_header(next).map_err(other)?;
+            if h.hash != next
+                || hash(&h) != next
+                || h.version != GC2_HEADER_VERSION
+                || h.gc2_extension.security_parent != q.start
+                || h.palw_state_root != after.committed_root()
+            {
+                return Err(bad("refund post-state does not match selected child"));
+            }
+        }
+        Origin::new(q, epoch, generation, parent, before, after, &old, &row, queued, header.blue_score, clock)
+    })
+}
+
+fn checked<T>(api: &dyn ConsensusApi, q: Request, epoch: u64, action: impl FnOnce(u64) -> io::Result<T>) -> io::Result<T> {
     let publication @ (generation, selected, confirmed) = api.palw_order_publication_v1()?;
     if selected != q.tip
         || api.palw_producer_read_generation_v1() != Some(generation)
@@ -17,7 +147,7 @@ pub(super) fn observe(api: &dyn ConsensusApi, params: &Params, q: Request, epoch
     {
         return Err(pending("refund history publication changed"));
     }
-    let result = read(api, params, q, epoch, generation);
+    let result = action(generation);
     check_point(q.tip, api.get_checked_sink_v1().map_err(other)?, epoch, import_epoch(api)?)?;
     if api.palw_order_publication_v1()? != publication || api.palw_producer_read_generation_v1() != Some(generation) {
         return Err(pending("refund history publication changed"));

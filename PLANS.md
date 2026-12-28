@@ -8970,3 +8970,7 @@ Rust 19ファイルの構文、差分を静的確認。test属性の純増14件�
 [実装表](docs/maintenance/t13-rfc-implementation.md#integration-66)にプール1288928041、市場3454f83dd4、TB1配送8de0b5e72c、BASE起動75a736edbdを記録。[次会期の観測点](docs/devnet/t13-market-rewards.md#market-66)を追加。Rust16ファイルの構文と差分を静的確認。回帰コード10件追加。型検査、ビルド、試験実行、実DB、署名、資金操作、公開発効、配備、pushなし。公開値、QF1の保留、実動判定は変更なし。
 
 GPT APIの合成例レビューは主担当と子担当3名で4件完了。入力1,030、出力5,282（推論1,175を含む）、計6,312トークン、推定0.219520米ドル。プレビューの入力ハッシュと各担当の記録を照合。重複なし。採否は ../evidence/integrated-operations66/ の各 notes.md に保存。独立監査は未実施。
+
+### 2026-12-28　Codex③　clients61　注文返金・移行受領・後続Job
+
+[両リポジトリの変更順、照合条件と回帰](docs/maintenance/t13-client-order-credits.md)。LLMarket実装末尾 `dd99d4b0aa`、Studio実装末尾 `09830a2`、手順込み `75c4ff8`。取消・差替・上場清算・期限切れの返金を元注文と出力で照合。Falconの旧POSITION受領・撤回を記録し、外部の再投資先を指定Claimと同じ受賞親で再確認。次は連続板の別支払キーと途中注文。独立復旧、旧資産、外部履行とPruned保持は本体・復元・運用の契約を照合する。型検査、ビルド、回帰実行、全46項目の実測と公開再現は未実施。

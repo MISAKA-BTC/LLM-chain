@@ -1,11 +1,14 @@
 //! Lookup stays available after a rotation, account freeze or spent fee.
 //! Neither nonce advancement nor the presence of an account proves execution.
+mod history;
 mod payload;
 use super::*;
 use kaspa_consensus_core::tx::Transaction;
 use kaspa_rpc_core::{GetEvmTransactionReceiptResponse, GetEvmTxInclusionStatusResponse};
 use serde_json::Value;
 use std::io::Write;
+
+const MAX_OBSERVATION_BYTES: usize = 8192;
 
 #[derive(Debug, clap::Args)]
 pub struct Receipt {
@@ -37,9 +40,10 @@ pub(super) async fn call_seen(node: &wallet::NodeView, raw: &[u8]) -> Result<boo
 pub(super) fn check_saved_history(directory: &Path, binding: Hash64, endpoint: Hash64) -> CliResult {
     let scope = digest(&(binding, endpoint))?;
     let path = directory.join(format!("acceptance-{scope}.json"));
-    if let Some(previous) = read::<Observation>(&path, 4096)?
+    if let Some(previous) = read::<Observation>(&path, MAX_OBSERVATION_BYTES)?
         && (previous.scope != scope || previous.accepted.is_some() || previous.withdrawn.is_some()
-            || previous.evidence.is_some() || previous.migration.is_some())
+            || previous.evidence.is_some() || previous.migration.is_some()
+            || previous.position.is_some() || previous.withdrawn_position.is_some())
     {
         return Err(error("previously observed Falcon execution; no new delivery authorized"));
     }
@@ -203,16 +207,21 @@ impl Receipt {
                 let id = evm_id(&raw);
                 let scope = digest(&(binding, destination))?;
                 let path = ledger.directory.join(format!("acceptance-{scope}.json"));
-                let previous = read::<Observation>(&path, 4096)?;
+                let previous = read::<Observation>(&path, MAX_OBSERVATION_BYTES)?;
                 if previous.as_ref().is_some_and(|prior| prior.scope != scope) {
                     return Err(error("EVM receipt checkpoint differs from this call"));
+                }
+                if let Some(saved) = previous {
+                    history::validate(saved, &id, &call)?;
                 }
                 let (inclusion, receipt) = tokio::try_join!(
                     node.client.get_evm_tx_inclusion_status(id.clone()),
                     node.client.get_evm_transaction_receipt(id.clone()),
                 ).map_err(error)?;
                 let accepted = checked_acceptance(&inclusion, &receipt)?;
+                let mut position = None;
                 report["positionMigrationReceipts"] = Value::Null;
+                report["migrationStateCommittedBy"] = Value::Null;
                 report["execution"] = Value::Null;
                 if let Some(row) = accepted {
                     let payload = payload::verify(review, row.block, &inclusion.included_in, &raw).await?;
@@ -224,7 +233,12 @@ impl Receipt {
                     if row.succeeded && review.daa >= review.launch.activation_daa {
                         let subject = account::selected(node, review.pinned, review.daa, network, intent.owner, &review.launch).await?;
                         if let Some(detail) = review.detail(&subject, row.block).await? {
-                            report["positionMigrationReceipts"] = migration_receipts(&detail, &receipt, &id, &call)?;
+                            let effect = migration_receipt(&detail, &receipt, &id, &call)?;
+                            if let Some(claim) = effect {
+                                report["migrationStateCommittedBy"] = json!(review.check_position_history(&detail).await?);
+                                position = Some(history::PositionReceipt::new(scope, row, detail.state_root, claim)?);
+                            }
+                            report["positionMigrationReceipts"] = json!(effect.iter().map(|m| m.display()).collect::<Vec<_>>());
                             report["migrationStateRoot"] = json!(detail.state_root);
                         }
                     }
@@ -238,6 +252,7 @@ impl Receipt {
                 let migration = report["positionMigrationReceipts"].as_array()
                     .filter(|rows| !rows.is_empty()).map(digest).transpose()?;
                 let (mut next, change) = advance(scope, previous, accepted, old_selected, evidence, migration)?;
+                report["positionMigrationHistory"] = history::attach(&mut next, previous, position, &id, &call)?;
                 next.observed = Some(Observed {
                     tip:review.pinned, parent:review.view.parent, state_root:review.view.state_root,
                     import_epoch:review.window.epoch, virtual_generation:review.window.sample.virtual_generation(),
@@ -291,50 +306,28 @@ fn deliver_observation(guard: &File, path: &Path, next: Option<&Observation>, de
     let Some(next) = next else { return deliver() };
     let mut tmp = tempfile::NamedTempFile::new_in(path.parent().ok_or_else(|| error("missing receipt directory"))?).map_err(error)?;
     serde_json::to_writer(tmp.as_file_mut(), next).map_err(error)?;
+    if tmp.as_file().metadata().map_err(error)?.len() > MAX_OBSERVATION_BYTES as u64 {
+        return Err(error("Falcon receipt exceeds the retained comparison limit"));
+    }
     tmp.as_file().sync_all().map_err(error)?;
     deliver()?;
     tmp.persist(path).map_err(error)?;
     guard.sync_all().map_err(error)
 }
 
-fn migration_receipts(
+fn migration_receipt(
     detail: &kaspa_rpc_core::pq_account::Detail, receipt: &GetEvmTransactionReceiptResponse, id: &str, call: &EvmRequest<'_>,
-) -> Result<Value, CliError> {
-    use kaspa_consensus_core::evm::model_market::{
-        MISAKA_MODEL_WRITER, PALW_EVM_ACTION_CLAIM_LEGACY_POSITION, send_action_claim_legacy_position_calldata,
-    };
-    use kaspa_consensus_core::pq_accounts::wallet::action_queued_topic;
-    let wrong = || error("legacy POSITION transfer does not match the selected EVM receipt");
-    if !receipt.found || !receipt.succeeded || receipt.accepting_block != detail.block.to_string() {
-        return Err(wrong());
-    }
-    let topic = action_queued_topic().to_string();
-    let source = format!("{:024}{}", 0, detail.address);
-    let action = format!("{PALW_EVM_ACTION_CLAIM_LEGACY_POSITION:064x}");
-    let mut logs = receipt.logs.iter().filter(|l| l.address == MISAKA_MODEL_WRITER.to_string()
-        && l.topics.first() == Some(&topic) && l.topics.get(1) == Some(&source) && l.data.starts_with(&action));
-    let mut effects = vec![];
-    for row in &detail.migrations {
-        let matches_id = format!("0x{}", row.transaction) == id;
-        if matches_id != (row.transaction_index == receipt.receipt_index) {
-            return Err(wrong());
-        }
-        if matches_id {
-            if call.destination != Some(MISAKA_MODEL_WRITER.as_bytes()) || call.value != [0; 32]
-                || call.data != send_action_claim_legacy_position_calldata(&row.model, &row.recipient).as_slice()
-                || !row.matches_log(detail.address, logs.next().ok_or_else(wrong)?)
-            {
-                return Err(wrong());
-            }
-            effects.push(row.display());
-        }
-    }
+) -> Result<Option<kaspa_rpc_core::pq_account::Migration>, CliError> {
+    use kaspa_consensus_core::evm::model_market::{MISAKA_MODEL_WRITER, send_action_claim_legacy_position_calldata};
+    let effects = detail.migration_receipts(id, receipt).map_err(error)?;
     // A successful direct claim emits exactly one writer record. Do not
     // display an empty list if both RPC projections omit that same record.
     let prefix = send_action_claim_legacy_position_calldata(&Hash64::default(), &Hash64::default());
     let direct = call.destination == Some(MISAKA_MODEL_WRITER.as_bytes()) && call.data.starts_with(&prefix[..72]);
-    if logs.next().is_some() || effects.len() != usize::from(direct) { return Err(wrong()); }
-    Ok(json!(effects))
+    if effects.len() != usize::from(direct) || effects.first().is_some_and(|row| !history::matches_call(row, id, call)) {
+        return Err(error("legacy POSITION transfer differs from the signed call"));
+    }
+    Ok(effects.first().copied())
 }
 
 fn publish(report: &Value) -> CliResult {
@@ -343,7 +336,7 @@ fn publish(report: &Value) -> CliResult {
 }
 
 fn check_previous(path: &Path, previous: Option<Observation>) -> CliResult {
-    if read::<Observation>(path, 4096)? != previous {
+    if read::<Observation>(path, MAX_OBSERVATION_BYTES)? != previous {
         return Err(error("account receipt checkpoint changed during read; reload the original operation"));
     }
     Ok(())
@@ -387,6 +380,10 @@ struct Observation {
     withdrawn_evidence: Option<Hash64>,
     #[serde(default)]
     withdrawn_migration: Option<Hash64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    position: Option<history::PositionReceipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    withdrawn_position: Option<history::PositionReceipt>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
@@ -416,6 +413,7 @@ fn advance(
 ) -> Result<(Observation, &'static str), CliError> {
     let mut next = Observation {
         scope, observed:None, accepted, withdrawn:None, evidence, migration, withdrawn_evidence:None, withdrawn_migration:None,
+        position:None, withdrawn_position:None,
     };
     let Some(previous) = prior else { return Ok((next, "noPriorObservation")) };
     if previous.scope != scope {
@@ -425,6 +423,7 @@ fn advance(
     next.withdrawn = previous.withdrawn;
     next.withdrawn_evidence = previous.withdrawn_evidence;
     next.withdrawn_migration = previous.withdrawn_migration;
+    next.withdrawn_position = previous.withdrawn_position;
     if let (Some(prior), Some(current)) = (previous.withdrawn, accepted)
         && prior.block == current.block
         && (prior != current
@@ -447,6 +446,9 @@ fn advance(
             next.withdrawn = Some(row);
             next.withdrawn_evidence = previous.evidence;
             next.withdrawn_migration = previous.migration;
+            if previous.accepted.is_some() {
+                next.withdrawn_position = previous.position;
+            }
             if accepted.is_none() {
                 next.evidence = previous.evidence;
                 next.migration = previous.migration;
@@ -531,20 +533,20 @@ mod tests {
             nonce:0, destination:Some(MISAKA_MODEL_WRITER.as_bytes()), value:[0; 32],
             gas_limit:0, max_fee:0, priority_fee:0, data:&payload,
         };
-        let effects = migration_receipts(&row, &receipt, &id, &call).unwrap();
-        assert_eq!(effects[0]["creditedAtoms"], "1100000000");
-        assert!(migration_receipts(&row, &receipt, &format!("0x{}", "09".repeat(32)), &call).is_err());
+        let effects = migration_receipt(&row, &receipt, &id, &call).unwrap();
+        assert_eq!(effects.unwrap().display()["creditedAtoms"], "1100000000");
+        assert!(migration_receipt(&row, &receipt, &format!("0x{}", "09".repeat(32)), &call).is_err());
         receipt.receipt_index += 1;
-        assert!(migration_receipts(&row, &receipt, &id, &call).is_err());
+        assert!(migration_receipt(&row, &receipt, &id, &call).is_err());
         receipt.receipt_index -= 1;
         row.migrations[0].recipient = h(11);
-        assert!(migration_receipts(&row, &receipt, &id, &call).is_err());
+        assert!(migration_receipt(&row, &receipt, &id, &call).is_err());
         row.migrations.clear();
-        assert!(migration_receipts(&row, &receipt, &id, &call).is_err());
+        assert!(migration_receipt(&row, &receipt, &id, &call).is_err());
         receipt.logs.clear();
-        assert!(migration_receipts(&row, &receipt, &id, &call).is_err());
+        assert!(migration_receipt(&row, &receipt, &id, &call).is_err());
         call.data = &[];
-        assert_eq!(migration_receipts(&row, &receipt, &id, &call).unwrap(), json!([]));
+        assert_eq!(migration_receipt(&row, &receipt, &id, &call).unwrap(), None);
     }
 
     #[test]

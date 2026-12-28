@@ -23,7 +23,7 @@ mod capacity;
 mod order;
 mod payout;
 mod refund_payment;
-use kaspa_rpc_core::market_action::refund::payment;
+use kaspa_rpc_core::market_action::refund::{origin,payment};
 pub(crate) use kaspa_consensus_core::palw_market_observation_v1::SETTLEMENT_VIEW;
 mod reuse;
 pub(crate) const INCOME_VIEW: &str = "resident-service-income-v1";
@@ -41,6 +41,8 @@ pub(crate) enum Query {
     Action(kaspa_rpc_core::market_action::Query),
     OrderedAction(kaspa_rpc_core::market_action::Query),
     RefundPayment(payment::Request),
+    RefundOrigin(payment::Request),
+    RefundExpiry(payment::Request),
     FundedRefund(kaspa_rpc_core::market_action::Query),
     ActionSources { tip: Hash64, accepting: Hash64 },
     Payout(kaspa_rpc_core::market_payout::Query),
@@ -63,7 +65,7 @@ impl Query {
     /// None of them authorizes a payment against the protected prefix.
     pub(crate) fn requires_checkpoint(self) -> bool {
         match self {
-            Self::Settlement { .. } | Self::Action(_) | Self::OrderedAction(_) | Self::RefundPayment(_) | Self::FundedRefund(_) | Self::ActionSources { .. } | Self::Payout(_) | Self::Income(_) | Self::Reuse { .. } => true,
+            Self::Settlement { .. } | Self::Action(_) | Self::OrderedAction(_) | Self::RefundExpiry(_) | Self::RefundOrigin(_) | Self::RefundPayment(_) | Self::FundedRefund(_) | Self::ActionSources { .. } | Self::Payout(_) | Self::Income(_) | Self::Reuse { .. } => true,
             Self::PositionPublication { .. } | Self::Order { .. } | Self::Listing { .. } | Self::Capacity(_) | Self::RoundSupply(..) | Self::State { .. }
             | Self::LeaseSource { .. } | Self::CertifiedLeaseSource { .. } | Self::Stop { .. } | Self::Cycle { .. } | Self::Claim { .. } => false,
         }
@@ -72,7 +74,7 @@ impl Query {
     pub(crate) fn tip(self) -> Hash64 {
         match self {
             Self::Income(q) => q.tip,
-            Self::RefundPayment(q) => q.tip,
+            Self::RefundExpiry(q) | Self::RefundOrigin(q) | Self::RefundPayment(q) => q.tip,
             Self::Capacity(q) | Self::RoundSupply(q, _) => q.tip,
             Self::Action(q) | Self::OrderedAction(q) | Self::FundedRefund(q) => q.tip,
             Self::ActionSources { tip, .. } => tip,
@@ -88,6 +90,8 @@ impl Query {
             Self::PositionPublication { .. } => kaspa_rpc_core::market_position::PUBLICATION_VIEW,
             Self::Action(_) => kaspa_rpc_core::market_action::VIEW,
             Self::RefundPayment(_) => payment::PAYMENT_VIEW,
+            Self::RefundOrigin(_) => origin::VIEW,
+            Self::RefundExpiry(_) => origin::EXPIRY_VIEW,
             Self::FundedRefund(_) => kaspa_rpc_core::market_action::refund::VIEW,
             Self::OrderedAction(_) => kaspa_rpc_core::market_action::ORDERED_VIEW,
             Self::ActionSources { .. } => kaspa_rpc_core::market_action::sources::VIEW,
@@ -134,6 +138,8 @@ pub(crate) fn parse(view: &str, key: &str) -> io::Result<Query> {
         let (tip, accepting) = key.split_once('/').ok_or_else(input)?;
         return Ok(Query::ActionSources { tip:id(tip)?, accepting:id(accepting)? });
     }
+    if view == origin::EXPIRY_VIEW { return payment::Request::decode(key).map(Query::RefundExpiry); }
+    if view == origin::VIEW { return payment::Request::decode(key).map(Query::RefundOrigin); }
     if view == payment::PAYMENT_VIEW { return payment::Request::decode(key).map(Query::RefundPayment); }
     if view == kaspa_rpc_core::market_action::refund::VIEW { return kaspa_rpc_core::market_action::Query::decode(key).map(Query::FundedRefund); }
     if view == kaspa_rpc_core::market_action::ORDERED_VIEW { return kaspa_rpc_core::market_action::Query::decode(key).map(Query::OrderedAction); }
@@ -673,6 +679,12 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
         let hint = action::source_hint(native, params, tip, accepting, epoch)?;
         return Ok((header.daa_score, true, serde_json::to_value(hint)?));
     }
+    if let Query::RefundExpiry(q) = query {
+        return Ok((header.daa_score,true,refund_payment::expiry(native,params,q,epoch)?.encode()?));
+    }
+    if let Query::RefundOrigin(q) = query {
+        return Ok((header.daa_score,true,refund_payment::origin(native,params,q,epoch)?.encode()?));
+    }
     if let Query::RefundPayment(q) = query {
         let page = refund_payment::observe(native, params, q, epoch)?;
         return Ok((header.daa_score, true, page.encode()?));
@@ -755,7 +767,7 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
             (_,None) => None,
         };
         let body = match query {
-            Query::PositionPublication { .. } | Query::Capacity(_) | Query::RoundSupply(..) | Query::Action(_) | Query::OrderedAction(_) | Query::RefundPayment(_) | Query::FundedRefund(_) | Query::ActionSources { .. } | Query::Payout(_) | Query::Settlement { .. } | Query::Listing { .. } | Query::Stop { .. } => return Err(bad("unexpected query in resident view")),
+            Query::PositionPublication { .. } | Query::Capacity(_) | Query::RoundSupply(..) | Query::Action(_) | Query::OrderedAction(_) | Query::RefundExpiry(_) | Query::RefundOrigin(_) | Query::RefundPayment(_) | Query::FundedRefund(_) | Query::ActionSources { .. } | Query::Payout(_) | Query::Settlement { .. } | Query::Listing { .. } | Query::Stop { .. } => return Err(bad("unexpected query in resident view")),
             Query::Order { order, .. } => {
                 let profile = params.palw_market_book_at(p.daa_score)
                     .ok_or_else(||pending("continuous market is not active at the selected point"))?;
@@ -1010,6 +1022,13 @@ mod tests {
     fn ordered_action_uses_the_same_public_query_and_checkpoint_gate() {
         let request = payment::Request{tip:h(10),start:h(2),transaction:h(4)};
         let key = request.encode().unwrap();
+        let expiry=parse(origin::EXPIRY_VIEW,&key).unwrap();
+        assert_eq!(expiry,Query::RefundExpiry(request));
+        assert_eq!((expiry.tip(),expiry.kind(),expiry.requires_checkpoint()),(h(10),origin::EXPIRY_VIEW,true));
+        let origin = parse(origin::VIEW,&key).unwrap();
+        assert_eq!(origin,Query::RefundOrigin(request));
+        assert_eq!((origin.tip(),origin.kind(),origin.requires_checkpoint()), (h(10),origin::VIEW,true));
+        assert!(parse(origin::VIEW,&format!("{key}00")).is_err());
         let query = parse(payment::PAYMENT_VIEW,&key).unwrap();
         assert_eq!(query,Query::RefundPayment(request));
         assert_eq!((query.tip(),query.kind(),query.requires_checkpoint()), (h(10),payment::PAYMENT_VIEW,true));

@@ -355,13 +355,61 @@ fn pending_phase(phase: &JobPhaseV1, claim: Option<Hash64>) -> Option<(&'static 
     }
 }
 
+// Reading an immutable ancestor needs its committing header, not the
+// generation of today's tip. If this exact block is live at both ends, its
+// publication must be unchanged. A formerly historical child becoming the
+// live tip requires a fresh read before exposing that new selection.
+fn stable_job_cut<T: PartialEq>(before: Option<&T>, after: Option<&T>) -> bool {
+    after.is_none() || before == after
+}
+
+async fn current_job_cut(
+    client: &KaspaRpcClient, params: &Params, block: Hash64, import: Option<u64>,
+) -> io::Result<Option<PositionPublication>> {
+    if client.get_sink().await.map_err(|e| io::Error::other(e.to_string()))?.sink != block {
+        return Ok(None);
+    }
+    let publication = live_publication(client, params, block).await;
+    // Concurrent advancement is fine only if the caller independently
+    // rechecks the historical child on the selected chain.
+    if client.get_sink().await.map_err(|e| io::Error::other(e.to_string()))?.sink != block {
+        return Ok(None);
+    }
+    let publication = publication?;
+    if publication.import_epoch() != import { return Err(bad("resident Job import changed during publication read")); }
+    Ok(Some(publication))
+}
+
 /// Inspect the parent state committed by a selected block. A missing receipt
 /// (including a reorg) cannot authorize reassignment or a second signature.
 /// Look up the original duty by ID even after the active committee has rotated.
 pub async fn accepted(client: &KaspaRpcClient, params: &Params, block: Hash64, offer: &JobOfferV1) -> io::Result<Value> {
     let session = client.begin_observation(&format!("job/{}",offer.id())).ok_or_else(||bad("resident read limit reached"))?;
     let import = checked_import(client, params).await?;
+    let before = current_job_cut(client, params, block, import).await?;
     let view = crate::state_carriage_rpc::fetch_state_carriage_v1(client, params, block).await.map_err(io::Error::other)?;
+    let result = accepted_in_carriage(&view, block, offer, import)?;
+    // The selected tip may have advanced during the paged read. Recheck the
+    // pinned child on the selected chain instead of requiring a stationary tip.
+    let after = current_job_cut(client, params, block, import).await?;
+    let header = selected_header(client, block).await?;
+    if !stable_job_cut(before.as_ref(), after.as_ref())
+        || after.as_ref().and_then(|cut| cut.selected_daa()).is_some_and(|daa| daa != header.daa_score)
+        || checked_import(client, params).await? != import || header.palw_state_root != view.committed_root
+        || !client.same_read_session(&session) {
+        return Err(bad("resident Job connection, import or committing header changed"));
+    }
+    Ok(result)
+}
+
+/// Project the same receipt for a batch already using this verified op-243
+/// parent. The caller pins the child and import, then rechecks the selected
+/// header, publication and read session after completing the entire batch.
+/// No observed phase can confer a new signing or submission grant.
+pub fn accepted_in_carriage(
+    view: &kaspa_consensus_core::palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1,
+    block: Hash64, offer: &JobOfferV1, import: Option<u64>,
+) -> io::Result<Value> {
     let state = &view.state;
     let row = state
         .fast_cycle_offer(offer.id())?
@@ -417,12 +465,6 @@ pub async fn accepted(client: &KaspaRpcClient, params: &Params, block: Hash64, o
     let pending = pending_phase(&row.phase, selected_claim);
     let wait = pending.map(|p| p.0).or_else(|| duty_progress.as_ref()?["waitReason"].as_str());
     let resume = pending.map(|p| p.1).or_else(|| duty_progress.as_ref()?["resumeCondition"].as_str());
-    // The selected tip may have advanced during the paged read. Recheck the
-    // pinned child on the selected chain instead of requiring a stationary tip.
-    if checked_import(client, params).await? != import || selected_header(client, block).await?.palw_state_root != view.committed_root
-        || !client.same_read_session(&session) {
-        return Err(bad("resident Job connection, import or committing header changed"));
-    }
     Ok(json!({"version":1,"kind":"accepted-review-job","duty":duty_progress,"importEpoch":import.map(|v|v.to_string()),
         "waitReason":wait,"resumeCondition":resume,"resendAuthorized":false,
         "committedRoot":view.committed_root,"reservedRewardSompi":row.reserved_reward_sompi.to_string(),
@@ -441,6 +483,20 @@ pub async fn accepted(client: &KaspaRpcClient, params: &Params, block: Hash64, o
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn job_generation_is_bound_only_to_the_live_committing_child() {
+        let old = (7u64, Some(9_007_199_254_740_992u64));
+        let next = (7u64, Some(9_007_199_254_740_993u64));
+        let legacy = (7u64, None);
+        assert!(stable_job_cut(Some(&old), Some(&old)));
+        assert!(stable_job_cut(Some(&legacy), Some(&legacy)));
+        assert!(!stable_job_cut(Some(&old), Some(&next)));
+        assert!(!stable_job_cut(Some(&old), Some(&legacy)));
+        assert!(!stable_job_cut(None, Some(&old)));
+        assert!(stable_job_cut(Some(&old), None));
+        assert!(stable_job_cut::<(u64, Option<u64>)>(None, None));
+    }
+
     #[test]
     fn job_waits_for_its_bound_original_without_redrawing_a_missing_claim() {
         let h = Hash64::from_u64_word;

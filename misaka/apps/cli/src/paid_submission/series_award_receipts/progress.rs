@@ -89,6 +89,20 @@ pub(super) fn attach(jobs: &mut [Value], rewards: &[Value], service: Option<&Val
         {
             return Err(error("successor terms do not match the selected Job"));
         }
+        let next = &spend["successorObservation"];
+        let phase = &next["phase"];
+        let duty_after_spend = &next["duty"];
+        if !next.is_null() && (next["offer"] != spend["offer"] || next["job"] != terms["staticJobId"]
+            || next["rewardReservation"] != spend["rewardReservation"]
+            || phase["claim"] == claim || phase["claim"] != duty_after_spend["claim"]
+            || (!duty_after_spend.is_null() && (phase["kind"] != "exec-bound"
+                || duty_after_spend["originalBlock"].is_null()
+                || duty_after_spend["offer"] != next["offer"] || duty_after_spend["job"] != next["job"]
+                || duty_after_spend["close"] != phase["close"] || duty_after_spend["slot"] != phase["slot"]
+                || duty_after_spend["reservation"] != phase["reservation"])))
+        {
+            return Err(error("service successor duty differs from the nominated Job or EXEC slot"));
+        }
         let wait = if !spend.is_null() {
             Some(("successor-accepted", "observe-same-successor-original"))
         } else if payment["sourceLive"] == false {
@@ -133,6 +147,9 @@ pub(super) fn attach(jobs: &mut [Value], rewards: &[Value], service: Option<&Val
                 "paymentWaitReason":wait.map(|w|w.0), "paymentResumeCondition":wait.map(|w|w.1),
                 "coinbaseMaturityDaa":payment["coinbaseMaturityDaa"],"maturityFloorReached":payment["maturityFloorReached"],
                 "successorTerms":terms,
+                "successorClaim":phase["claim"],"successorOriginalBlock":duty_after_spend["originalBlock"],
+                "successorFinalBlock":duty_after_spend["finalBlock"],
+                "successorWaitReason":next["waitReason"],"successorResumeCondition":next["resumeCondition"],
                 "incomeId":share["incomeId"], "paymentAcceptingBlock":payment["paymentAcceptingBlock"],
                 "sourceLive":payment["sourceLive"], "reinvestmentTxid":spend["transactionId"],
                 "successorOffer":spend["offer"], "successorJob":spend["job"],
@@ -222,6 +239,47 @@ mod tests {
         assert!(jobs[0]["milestones"]["maturityBlock"].is_null());
         assert!(jobs[0]["milestones"]["service"]["reinvestmentTxid"].is_null());
         assert!(attach(&mut jobs, &waiting, Some(&service)).is_err());
+    }
+
+    #[test]
+    fn successor_duty_tracks_only_its_nominated_share_and_disappears_on_reorg() {
+        let mut jobs = ["a", "b"].map(|claim| json!({"claim":claim,"status":"awarded"}));
+        let rewards = ["a", "b"].map(|claim| json!({"claim":claim,"status":"awarded","awardBlock":claim,
+            "selectedEconomics":{"model":"m"}}));
+        let mut service = json!({"status":"observed","claims":[
+            {"claim":"a","sourceLive":false,"incomeId":"i","verifiedSuccessor":"offer"},
+            {"claim":"b","sourceLive":false,"incomeId":"i"}],
+            "verifiedPayments":[{"incomeId":"i","sourceLive":false,"directSpend":{
+                "class":"m","job":"payload","offer":"offer","rewardReservation":"reward","acceptingBlock":"p",
+                "successorTerms":{"offer":"offer","job":"payload","staticJobId":"static","reservation":"reward"},
+                "successorObservation":{"offer":"offer","job":"static","rewardReservation":"reward",
+                    "phase":{"kind":"exec-bound","claim":"next","close":"close","slot":"7","reservation":"exec"},
+                    "waitReason":"public-window","resumeCondition":"recheck-original-public-deadline",
+                    "duty":{"offer":"offer","job":"static","close":"close","slot":"7","reservation":"exec",
+                        "claim":"next","originalBlock":"original","finalBlock":"final"}}}}]});
+        attach(&mut jobs, &rewards, Some(&service)).unwrap();
+        let first = &jobs[0]["milestones"]["service"];
+        assert_eq!(first["successorClaim"], "next");
+        assert_eq!(first["successorOriginalBlock"], "original");
+        assert_eq!(first["successorFinalBlock"], "final");
+        assert_eq!(first["successorWaitReason"], "public-window");
+        assert_eq!(first["successorResumeCondition"], "recheck-original-public-deadline");
+        for key in ["successorClaim", "successorOriginalBlock", "successorFinalBlock",
+            "successorWaitReason", "successorResumeCondition"] {
+            assert!(jobs[1]["milestones"]["service"][key].is_null());
+        }
+        for key in ["job","offer","claim","close","slot","reservation"] {
+            let mut other = service.clone();
+            other["verifiedPayments"][0]["directSpend"]["successorObservation"]["duty"][key] = json!("other");
+            assert!(attach(&mut jobs.clone(), &rewards, Some(&other)).is_err(), "{key}");
+        }
+        service["verifiedPayments"][0]["directSpend"]["successorObservation"] = Value::Null;
+        attach(&mut jobs, &rewards, Some(&service)).unwrap();
+        let first = &jobs[0]["milestones"]["service"];
+        assert_eq!(first["successorJob"], "payload");
+        assert!(first["successorClaim"].is_null());
+        assert!(first["successorFinalBlock"].is_null());
+        assert!(first["successorWaitReason"].is_null());
     }
 
     #[test]

@@ -125,6 +125,26 @@ pub(super) fn bind_publication(
     {
         return Err(Error::StaleUtxoObservation);
     }
+    if let Some(due)=doc.get("cancelledOrderRefund") {
+        let effect=&doc["assetEffect"];
+        let target=id(due["orderId"].as_str().ok_or(Error::StaleUtxoObservation)?)?;
+        let key=kaspa_consensus_core::palw_state_v2::palw_model_refund_payout_key_v1(&target);
+        let progress=&due["progress"];
+        if payout || doc["kind"]!=kaspa_rpc_core::market_action::VIEW || doc["status"]!="selected"
+            || due["cause"]!="cancelled" || due["event"]!=doc["transaction"] || due["orderId"]==due["event"]
+            || due["orderId"]!=effect["cancelledOrderId"] || due["recipient"]!=doc["signer"]
+            || due["model"]!=doc["model"] || due["allocationBlock"]!=doc["accepting"]
+            || due["beforeRoot"]!=doc["before"]["root"] || due["allocationRoot"]!=doc["after"]["root"]
+            || due["allocationDaa"]!=doc["acceptingDaa"] || due["payoutKey"]!=key.to_string()
+            || due["sompi"].is_null() || due["sompi"]!=effect["refundSompi"]
+            || !progress.is_null() && (progress["kind"]!=kaspa_rpc_core::market_action::refund::payment::PAYMENT_VIEW
+                || progress["tip"]!=doc["tip"] || progress["importEpoch"]!=doc["importEpoch"]
+                || progress["virtualGeneration"]!=generation || progress["transaction"]!=due["orderId"]
+                || ["payoutKey","recipient","sompi"].iter().any(|k| progress[*k]!=due[*k])
+                || (progress["status"]=="credited")!=progress["credit"].is_object()) {
+            return Err(Error::StaleUtxoObservation);
+        }
+    }
     if let Some(progress) = doc.get("refundProgress").filter(|v|!v.is_null()) {
         let obligation = &doc["fundedRefund"];
         if payout || doc["kind"] != kaspa_rpc_core::market_action::refund::VIEW
@@ -176,6 +196,30 @@ mod tests {
         let raw = bind_publication(doc.clone(),tip,Some(3),Some(6),false).unwrap();
         assert_eq!(serde_json::from_str::<Value>(&raw).unwrap(),doc);
         assert!(bind_publication(doc,tip,Some(3),Some(7),false).is_err());
+    }
+
+    #[test]
+    fn cancellation_payment_uses_the_original_order_and_current_acceptance() {
+        let h = Hash64::from_u64_word;
+        let key=kaspa_consensus_core::palw_state_v2::palw_model_refund_payout_key_v1(&h(3));
+        let doc=json!({"kind":kaspa_rpc_core::market_action::VIEW,"tip":h(1),"status":"selected","importEpoch":"3",
+            "virtualGeneration":"6","transaction":h(2),"accepting":h(5),"acceptingDaa":"9","model":h(6),"signer":h(4),
+            "before":{"root":h(7)},"after":{"root":h(8)},"assetEffect":{"cancelledOrderId":h(3),"refundSompi":"2000"},
+            "cancelledOrderRefund":{"orderId":h(3),"event":h(2),"cause":"cancelled","recipient":h(4),"allocationBlock":h(5),
+                "model":h(6),"beforeRoot":h(7),"allocationRoot":h(8),"allocationDaa":"9","payoutKey":key,"sompi":"2000",
+                "progress":{"kind":kaspa_rpc_core::market_action::refund::payment::PAYMENT_VIEW,
+                    "tip":h(1),"importEpoch":"3","virtualGeneration":"6","transaction":h(3),"payoutKey":key,
+                    "recipient":h(4),"sompi":"2000","status":"coinbaseQueue","credit":null}}});
+        let check=|v|bind_publication(v,h(1),Some(3),Some(6),false);
+        assert!(check(doc.clone()).is_ok());
+        for k in ["event","allocationRoot","beforeRoot","allocationDaa","recipient","payoutKey","sompi"] {
+            let mut changed=doc.clone();
+            changed["cancelledOrderRefund"][k]=Value::Null;
+            assert!(check(changed).is_err());
+        }
+        let mut wrong=doc;
+        wrong["cancelledOrderRefund"]["progress"]["transaction"]=json!(h(2));
+        assert!(check(wrong).is_err());
     }
 
     #[test]

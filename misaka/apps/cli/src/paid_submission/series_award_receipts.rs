@@ -22,6 +22,8 @@ pub(super) mod original;
 mod payments;
 #[path = "series_award_receipts/progress.rs"]
 mod progress;
+#[path = "series_award_receipts/successor.rs"]
+mod successor;
 
 fn check_authority(saved: &Value, genesis: Hash64, manifest: Hash64, count: usize) -> CliResult {
     if saved["version"] != 1 || saved["genesis"] != json!(genesis) || saved["manifest"] != json!(manifest)
@@ -722,7 +724,7 @@ pub(super) async fn inspect(
         Ok(())
     };
     let service = if let Some(review) = review {
-        Some(review.inspect(&node, tip, view.parent, view.committed_root, import, publication.virtual_generation(), confirm_award_cut).await?)
+        Some(review.inspect(&node, tip, &view, import, publication.virtual_generation(), confirm_award_cut).await?)
     } else {
         confirm_award_cut().await?;
         None

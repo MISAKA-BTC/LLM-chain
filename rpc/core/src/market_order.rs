@@ -54,6 +54,28 @@ pub async fn read_order_settlement(
     read(client, tip, order, previous, |doc| check_order_result(doc, params, tip, order, previous)).await
 }
 
+fn moved(tip:Hash64) -> crate::error::RpcError {
+    use crate::error::{DiagnosticCode,RetryClass,RpcDiagnostic,RpcError};
+    let mut d=RpcDiagnostic::new(DiagnosticCode::Conflict,RetryClass::Replan,"order changed while reading refund history".into());
+    d.parent=Some(tip);
+    RpcError::Diagnostic(Box::new(d))
+}
+
+/// Read a strict order projection and a separate, optional repayment.
+/// A payment cannot change the protected order prefix or authorize a spend.
+pub async fn read_order_review(
+    client:&(impl crate::api::rpc::RpcApi + ?Sized), params:&Params, tip:Hash64, order:Hash64, previous:Option<Anchor>,
+)->crate::RpcResult<(Value,Value,Option<u64>)>{
+    let before=Publication::read(client,tip).await?;
+    let doc=read_order_settlement(client,params,tip,order,previous).await?;
+    let payment=crate::market_action::order_payment(client,tip,&doc,&before).await?;
+    if !before.matches(&doc) || !payment.is_null() && doc!=read_order_settlement(client,params,tip,order,previous).await?
+        || Publication::read(client,tip).await?!=before || client.get_sink().await?.sink!=tip {
+        return Err(moved(tip))
+    }
+    Ok((doc,payment,before.epoch))
+}
+
 /// Pinned, read-only transport for clients without native genesis assembly.
 pub async fn read_pinned(
     client: &(impl crate::api::rpc::RpcApi + ?Sized),
@@ -281,6 +303,26 @@ impl OrderUpdate {
             return Err(RpcError::Diagnostic(Box::new(d)));
         }
         Ok((primary, old))
+    }
+
+    pub async fn read_with_refunds(
+        &self, client:&(impl crate::api::rpc::RpcApi + ?Sized), tip:Hash64,
+    )->crate::RpcResult<String>{
+        let before=Publication::read(client,tip).await?;
+        let (primary,old)=self.read_pair(client,tip).await?;
+        let mut result:Value=serde_json::from_str(&self.finish(tip,primary.clone(),old.clone())?).map_err(|_|moved(tip))?;
+        let mut observed=false;
+        for (name,doc) in [("orderRefund",primary.as_ref()),("replacedOrderRefund",old.as_ref())] {
+            let Some(doc)=doc else {continue};
+            if !before.matches(doc) {return Err(moved(tip))}
+            let payment=crate::market_action::order_payment(client,tip,doc,&before).await?;
+            if !payment.is_null() {observed=true; result[name]=payment;}
+        }
+        if observed && self.read_pair(client,tip).await? != (primary,old)
+            || Publication::read(client,tip).await?!=before || client.get_sink().await?.sink!=tip {
+            return Err(moved(tip))
+        }
+        Ok(result.to_string())
     }
 
     pub fn finish(&self, tip: Hash64, primary: Option<Value>, old: Option<Value>) -> Result<String, crate::error::RpcError> {

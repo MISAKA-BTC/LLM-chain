@@ -601,6 +601,7 @@ fn withdrawal_page(
 
 mod history;
 mod refund_progress;
+pub(crate) use refund_progress::order_payment;
 mod writers;
 
 fn check_branch(q: Query, tip: Hash64, selected: bool) -> RpcResult<()> {
@@ -718,6 +719,8 @@ async fn read_action_at(
         let mut reopened = pin.reopen_answer(q, first.0, &first.1)?;
         if let Some(obligation) = &pin.record.funded_refund {
             refund_progress::observe(client,q,first.0,sink.daa_score,a.blue_score,obligation,&mut reopened).await?;
+        } else if !pin.record.asset_effect["refundSompi"].is_null() {
+            reopened["cancelledOrderRefund"]=refund_progress::cancel_payment(client,q,first.0,sink.daa_score,a.blue_score,&pin.record.asset_effect).await?;
         }
         reopened
     };

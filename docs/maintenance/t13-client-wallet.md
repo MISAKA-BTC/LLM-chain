@@ -87,3 +87,7 @@ Wallet・WASMで追加の orderedActionCheckpoint を従来の照会入口から
 ### 2026-12-28　Codex③　clients60
 
 Wallet・WASMの返金履歴を元取引と公開世代に結合。P2はロック署名後、送出記録の前に預託出力を予約し、提供者への引き渡し履歴は元の受理組に固定する。[変更順、受入手順と残件](t13-client-refund-payments.md)。実行検証は未実施。
+
+### 2026-12-28　Codex③　clients61
+
+Wallet・WASMで旧注文と新注文の返金を分離。旧POSITION受領をEVMログと照合する。[変更順、受入手順と残件](t13-client-order-credits.md)。実行検証は未実施。
