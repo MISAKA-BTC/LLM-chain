@@ -7512,3 +7512,10 @@ a80008af22 の独立回と b38af94906 の初回1件の実行・証跡を統合�
 - 134d2ae407d19554cab1223e64d40a2e7b0b7695。evidence/resume9/linux-70eb7e2f36/expired-test-134d2ae407-1798448974678628000 で合意処理70件合格（3除外、7,264対象外）、ノード・CLIのEVM型検査は警告ありで終了0、CLI 21件合格（539対象外）。新旧設定、未選択の空台帳、旧契約指定の拒否を含む。
 - Linuxは旧ノードビルド先の空き72,576,765,952 Bが既存の最低68 GiB未満。evidence/resume9/linux-134d2ae407 に新しい差分と実行前検査を保全。現行70eb7e2f36からのdiff.packのSHA256は5c841b5539cfe64eec1fdd8d97ff20d585c10d650fc8231bde2592c5e5cb86c1。IBMの/root/t12-build-134d2ae407で固定ソースとコミット埋込検査。pre-1798449957346561000 は空き98,005,381,120 B／必要76,235,669,504 B、rustc 1.93.0、kaspad EVM・misaka CLIの依存関係を検査。実行前検査のみ、停止・配布ビルド・配備なし。配布対象のソースは134d2ae407で固定する。以降の変更は報告書・観測データ・本記録のみ。
 - [後継認証の詳細報告](docs/maintenance/t12-final-t13-handover-1228.md)と[観測データ](docs/maintenance/t12-final-t13-handover-1228.json)を追加確認。52観測、33選択ブロック、4席の割当と18照会、受理点、登録本文を照合。次期網cda0d50a0bの追加観測・既存回帰4定義を照合。配布候補での実走は別判定。
+
+### 2026-12-28　通常Fenceの起算点変更と既存TB1契約の区別
+
+- 18:34:47 JST 初回。公開4台でselected DAA 37,205、選択先 `bebc274bf983d4d8a123fd2a6da978a62d88c1f24bb7ce1d6d92a94979e5323fc8fea40666e559021d503ef026157b3f441ba560143f96e3eb49f0eaf2d4928b` が一致。記録は `evidence/resume9/linux-134d2ae407/build-request.json`。
+- 19:06:47 JST 同一候補の再試行。公開4台でselected DAA 37,216、選択先 `f146c3c442b1885bdde0e7467b623d5ef7ecb5e9102556d8d483a8572ee714c35e93dde86032da8480db4e7c99f62148420fe8b4cecd79872c7fd2d637071990` が一致。記録は `evidence/resume9/linux-134d2ae407/retry2/build-request.json`。
+- [通常Fenceの起算規則](AGENTS.md)は新規候補の初回ビルド開始時に適用する。今回の初回値で計算すると37,205＋100＝37,305（比較用、発効しない）。再試行で再計算しない。
+- 今回のソース `134d2ae407d19554cab1223e64d40a2e7b0b7695` は[既に承認されたTB1失効復旧の専用契約](docs/rfc/0006-tb1-randomness-and-release.md) `bd5392178c9a3f04b59397452c053f684bcaee9549a70b2557760d22f4f4d6573cef0b207006d77ad3ed267545d26da0fa9c1a96c8470f60c959b6c64e78c642` を使用。発効点37,500（初回値＋295）、受付終了37,516未満を維持。発効点を変えると承認された契約IDと一致しなくなる。配備・発効・Finalはこの記録では未判定。
