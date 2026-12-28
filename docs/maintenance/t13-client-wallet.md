@@ -50,3 +50,7 @@ GPT APIは今回1件。開発元Agent Graphの独立会話で合成例をreview 
 ### clients50 統合時の追補　通常署名と初回送信
 
 新しい通常署名と署名済み取込みは SignedBound、DispatchBound、RpcReceivedBound の追記タグで元の genesis を引き継ぐ。paymentStatus の genesis は古い未記録行では null。旧タグの番号は維持し、旧行の履歴照会・元の親の検査を継続する。Recovered には未送信への遷移も ACK への遷移も許さない。通常送信と resumeSignedPayment は RPC の返答後にも取込世代を再読する。古い拒否で入力を解放せず、元の記録から再照会する。回帰 signing_intent_survives_restart_and_only_exact_original_dispatches_once に各状態の再読と同名網・異なる genesis の拒否を追加。same_sink_different_import_epoch_invalidates_payment_review と合わせて未実行。
+
+### clients52　加入前検査と再開
+
+[接続先と未実行の回帰](t13-client-continuation.md)。Unixの加入前に既定および明示したWalletの保存原本・照合リンク・予約を検査。改訂番号の競合と保存途中の予約を区別し、原本不明時は保留。ブラウザは同一IndexedDBの照合値、Node.jsは同一ファイルのリンクを再読する。保存領域全体の巻戻し、異なるorigin、未加入ホームは共通排他の対象外。原予約・原本の照合ができるまで新しい送信権を作らない。

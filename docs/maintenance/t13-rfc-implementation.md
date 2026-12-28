@@ -1568,3 +1568,7 @@ API review、gpt-6.3-astra high、合成例、完了。入力・出力・出力�
 - [補充で残った注文](../../mining/src/manager/exec_refill.rs)が前段で実際に保留した指値に依存するとき、[生成担当](../../mining/src/manager.rs)は通常の試行上限・同じ締切内で最大1回、早期除外を外して再選択する。最終的な重複照合は維持する。取引の再選出や同一秒への収録を保証しない。
 - [SCHEDULE凍結票](../../kaspad/src/palw_tb1_holder/successor_exchange/schedule/votes.rs)は定足数成立前の他席の票を保存し、現在の名簿で再確認。成立済み原本を優先。[再編時の注文再投入](../../mining/src/manager/selected_acceptance.rs)は検証とpool書込前に世代を再照合。[市場履歴](../../consensus/src/pipeline/virtual_processor/processor/template/market_window.rs)は公開世代が変われば中止し、外部V2の新規ロック容量と予約の確認を既存の払出と分離する。
 - [試験手順](../devnet/t13-market-rewards.md#exec-nonce-refill)を追加した。署名、資金、生成権、発効条件、合意の受理順は維持。実測は未実施。
+
+### 2026-12-28　Codex③　clients52
+
+[前回の全20組](t13-client-completion.md)に[今回の接続先と回帰](t13-client-continuation.md)を追補。RFC-0015・0016・0019 は同じ受理群の署名原本と上場取消、連続板の自己対当防止の明細をSDK・Wallet・WASM・CLI・Studioで照合。0001・0012・0019 は加入時の原予約と再読時の改訂番号を検査。0004〜0011・0015・0018・0019 は採掘・役務の接続世代と同期保留を反映。0020の発効条件は不変。独立復旧と一般移行、認証済みの途中行、外部履行、公開運転と実測には残件あり。
