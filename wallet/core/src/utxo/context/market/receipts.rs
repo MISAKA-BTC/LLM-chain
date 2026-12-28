@@ -87,7 +87,7 @@ fn decode_reference(reference: &str) -> Result<[u8; 32]> {
 }
 
 impl UtxoContext {
-    /// Import the original local actionCheckpoint or orderedActionCheckpoint. Keep the
+    /// Import the original local actionCheckpoint, orderedActionCheckpoint or refundActionCheckpoint. Keep the
     /// returned handle with the independently known transaction ID.
     pub async fn remember_moe3_action_receipt(&self, transaction: &str, checkpoint: &str) -> Result<String> {
         Subject::Action(id(transaction)?).remember(self, checkpoint).await

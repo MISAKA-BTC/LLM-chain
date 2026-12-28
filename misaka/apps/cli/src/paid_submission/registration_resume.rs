@@ -235,6 +235,7 @@ pub(super) struct SignedTurn {
     journal: PathBuf,
     packet: Hash64,
     following: bool,
+    last_wait: Option<(bool, bool)>,
     scans_left: u8,
     guards: Option<(CertifiedAttempt, Hash64)>,
     original: Option<Hash64>,
@@ -247,7 +248,7 @@ impl SignedTurn {
     pub(super) fn open(journal: PathBuf, registration: &Path) -> Result<Option<Self>, CliError> {
         let Some(stage) = restore(&journal, registration)? else { return Ok(None) };
         Ok(Some(Self {
-            journal, packet: super::signing_journal::digest(&stage)?, following: false, scans_left: SIGNED_SCANS_PER_POLL,
+            journal, packet: super::signing_journal::digest(&stage)?, following: false, last_wait: None, scans_left: SIGNED_SCANS_PER_POLL,
             guards: None, original: None, original_tip: None, retry: None, has_peer: false,
         }))
     }
@@ -316,7 +317,7 @@ impl SignedTurn {
         super::check_paid_profile(&node).await?;
         let checkpoint = match checkpoint { Some(pin) => Some(pin.open(&node).await?), None => None };
         let result = drive(ctx, &node, stage, super::assignment::Assignment::Exact(assignment), assignment,
-            registration, inputs.miner.clone(), output, checkpoint, &inputs.route, Some(self)).await;
+            registration, inputs.miner.clone(), output, checkpoint, &inputs.route, true, Some(self)).await;
         let _ = node.client.disconnect().await;
         result
     }
@@ -335,6 +336,71 @@ pub(super) async fn idle(
     false
 }
 
+/// This observation describes a saved registration, never permission to
+/// sign or resend it. The normal attempt and dispatch guards remain in drive.
+pub(super) fn registration_wait(
+    assignment: Hash64, signed_tx: Hash64, state_parent: Hash64, state_daa: u64,
+    deadline: u64, selected: bool, prepared: Option<Hash64>,
+) -> Result<Option<serde_json::Value>, CliError> {
+    if selected && let Some(id) = prepared {
+        if id != assignment { return Err(error("saved registration differs from the selected preparation")); }
+        return Ok(None);
+    }
+    let reached = state_daa >= deadline;
+    Ok(Some(serde_json::json!({
+        "outcome":"registration_reconciliation_pending",
+        "reason":if selected { "preparation-absent" } else { "assignment-detached" },
+        "assignment":assignment,"registrationTx":signed_tx,"stateParent":state_parent,
+        "stateDaa":state_daa.to_string(),"deadlineExclusiveDaa":deadline.to_string(),
+        "deadlineReached":reached,"newSignatures":0,
+        "resumeCondition":if reached { "preserve-original-and-reconcile-expiry" }
+            else if selected { "reselect-original-preparation" } else { "reselect-recorded-successor" },
+    })))
+}
+
+/// Follow the same authorization across submission, certificate polling and
+/// re-selection. Standalone historical registration followers have no such
+/// selector and retain their original PREPARED decoder.
+pub(super) struct RegistrationWatch {
+    selector: super::assignment::Assignment,
+    assignment: Hash64,
+    guarded: bool,
+    last_wait: Option<(bool, bool)>,
+}
+
+impl RegistrationWatch {
+    fn selected(
+        &self, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2, genesis: Hash64, registration: &Path,
+    ) -> Result<bool, CliError> {
+        let (id, selected) = super::miner_series::registration_binding(
+            state, genesis, self.selector, registration, self.guarded,
+        )?;
+        if id != self.assignment { return Err(error("saved registration differs from its retained assignment")); }
+        Ok(selected)
+    }
+
+    pub(super) async fn pending(
+        &mut self, node: &wallet::NodeView, tip: Hash64,
+        view: &kaspa_consensus_core::palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1,
+        registration: &Path, close: &ExecCloseCarrier<'_>, signed_tx: Hash64,
+    ) -> Result<bool, CliError> {
+        let selected = self.selected(&view.state, node.params.genesis.hash, registration)?;
+        let prepared = view.state.tb1_common_prepared_epoch(close.preparation).map_err(error)?.map(|epoch| epoch.assignment);
+        let deadline = close.closure.round.deadline_exclusive_daa;
+        let Some(wait) = registration_wait(self.assignment, signed_tx, view.parent, view.parent_daa, deadline, selected, prepared)?
+        else {
+            self.last_wait = None;
+            return Ok(false);
+        };
+        let reason = (selected, view.parent_daa >= deadline);
+        if self.last_wait != Some(reason) && worker_sink(node).await? == tip {
+            println!("{wait}");
+            self.last_wait = Some(reason);
+        }
+        Ok(true)
+    }
+}
+
 pub(super) async fn drive(
     ctx: &Ctx,
     node: &wallet::NodeView,
@@ -346,6 +412,7 @@ pub(super) async fn drive(
     output: &Path,
     checkpoint: Option<PaidCheckpoint>,
     route: &super::ExecDraftRoute,
+    guarded: bool,
     mut turn: Option<&mut SignedTurn>,
 ) -> CliResult {
     if stage.genesis != node.params.genesis.hash {
@@ -363,6 +430,7 @@ pub(super) async fn drive(
     let slot_id = slot_attempt_id(&close, miner.slot())?;
     check_outcome_guards(registration, stage.genesis, signed_tx, slot_id, miner.slot())?;
     let mut last_tip = None;
+    let mut watch = RegistrationWatch { selector, assignment, guarded, last_wait: turn.as_ref().and_then(|t| t.last_wait) };
     let (tip, view, header) = loop {
         if turn.as_deref_mut().is_some_and(SignedTurn::yield_before_scan) { return Ok(()); }
         let tip = worker_sink(node).await?;
@@ -379,12 +447,9 @@ pub(super) async fn drive(
             anchor.check(node).await?;
             if worker_sink(node).await? != tip { continue; }
         }
-        let selected = selector.resolve(&view.state, stage.genesis, registration)?;
-        let prepared = view.state.tb1_common_prepared_epoch(close.preparation).map_err(error)?.map(|epoch| epoch.assignment);
-        if selected.is_some_and(|id| id != assignment) || prepared.is_some_and(|id| id != assignment) {
-            return Err(error("saved registration differs from the selected assignment"));
-        }
-        if selected.is_some() && prepared.is_some() { break (tip, view, header); }
+        let pending = watch.pending(node, tip, &view, registration, &close, signed_tx).await?;
+        if let Some(turn) = turn.as_deref_mut() { turn.last_wait = watch.last_wait; }
+        if !pending { break (tip, view, header); }
         if view.parent_daa >= close.closure.round.deadline_exclusive_daa {
             if worker_sink(node).await? != tip { continue; }
             ensure_unattempted(registration, stage.genesis, signed_tx, miner.slot(), output)?;
@@ -433,7 +498,10 @@ pub(super) async fn drive(
         }
     }
     if let Some(turn) = turn.as_deref_mut() { turn.following = true; }
-    follow_registration_stage(ctx, stage, registration, miner, output, checkpoint, route.shared(), turn).await
+    let result = follow_registration_stage(ctx, stage, registration, miner, output, checkpoint, route.shared(),
+        Some(&mut watch), turn.as_deref_mut()).await;
+    if let Some(turn) = turn { turn.last_wait = watch.last_wait; }
+    result
 }
 
 async fn send_exec_draft(
@@ -554,12 +622,68 @@ pub(super) fn ensure_unattempted(registration: &Path, genesis: Hash64, signed_tx
 mod tests {
     use super::*;
 
+    #[test]
+    fn signed_registration_watch_is_read_only_across_submission_and_reselection() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("registration.json");
+        let state = kaspa_consensus_core::palw_state_v2::PalwChainStateV2::genesis();
+        let h = Hash64::from_u64_word;
+        let mut watch = RegistrationWatch {
+            selector: super::super::assignment::Assignment::Successor { successor_of:h(2) },
+            assignment:h(3), guarded:true, last_wait:None,
+        };
+        assert!(watch.selected(&state, h(1), &output).is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        let name = blake2b_simd::blake2b(b"registration.json").to_hex();
+        let path = dir.path().join(format!(".palw-successor-{name}.json"));
+        let bytes = serde_json::json!({"genesis":h(1),"predecessor":h(2),"assignment":h(3),"authority":h(4)}).to_string();
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(!watch.selected(&state, h(1), &output).unwrap());
+        watch.assignment = h(5);
+        assert!(watch.selected(&state, h(1), &output).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), bytes);
+        watch.selector = super::super::assignment::Assignment::Exact(h(5));
+        assert!(watch.selected(&state, h(1), &output).unwrap());
+        let pin = serde_json::json!({"genesis":h(1),"assignment":h(5),"authority":h(9)});
+        std::fs::write(dir.path().join(".follow-on-assignment.json"), pin.to_string()).unwrap();
+        assert!(!watch.selected(&state, h(1), &output).unwrap());
+        watch.guarded = false;
+        assert!(watch.selected(&state, h(1), &output).unwrap());
+    }
+
+    #[test]
+    fn registration_wait_keeps_the_original_deadline_and_never_authorizes_a_signature() {
+        let h = Hash64::from_u64_word;
+        let deadline = 9_007_199_254_740_993_u64;
+        let observe = |daa, selected, prepared| registration_wait(h(1), h(2), h(3), daa, deadline, selected, prepared);
+        let detached = observe(deadline - 1, false, Some(h(4))).unwrap().unwrap();
+        assert_eq!(detached["reason"], "assignment-detached");
+        assert_eq!(detached["resumeCondition"], "reselect-recorded-successor");
+        assert_eq!(detached["registrationTx"], serde_json::json!(h(2)));
+        assert_eq!(detached["stateParent"], serde_json::json!(h(3)));
+        assert_eq!(detached["stateDaa"], "9007199254740992");
+        assert_eq!(detached["deadlineExclusiveDaa"], "9007199254740993");
+        assert_eq!(detached["deadlineReached"], false);
+        let unprepared = observe(deadline - 1, true, None).unwrap().unwrap();
+        assert_eq!(unprepared["reason"], "preparation-absent");
+        assert_eq!(unprepared["resumeCondition"], "reselect-original-preparation");
+        for selected in [false, true] {
+            let expired = observe(deadline, selected, None).unwrap().unwrap();
+            assert_eq!(expired["deadlineReached"], true);
+            assert_eq!(expired["resumeCondition"], "preserve-original-and-reconcile-expiry");
+            assert_eq!(expired["newSignatures"], 0);
+        }
+        assert!(observe(deadline, true, Some(h(4))).is_err());
+        assert!(observe(deadline, true, Some(h(1))).unwrap().is_none());
+    }
+
     fn signed_peer() -> SignedTurn {
         let id = Hash64::from_u64_word;
         SignedTurn {
             journal: PathBuf::from("registration.json"),
             packet: id(1),
             following: true,
+            last_wait: None,
             scans_left: SIGNED_SCANS_PER_POLL,
             guards: None,
             original: Some(id(2)),

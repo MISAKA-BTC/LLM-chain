@@ -511,8 +511,10 @@ pub(super) async fn observe(
         }
         let checkpoint = kaspa_rpc_core::market_action::ActionCheckpoint::export(&node.params, r.payer, tx, &result)
             .map_err(error)?;
+        let refund = kaspa_rpc_core::market_action::ActionCheckpoint::export_refund(&node.params, r.payer, tx, &result)
+            .map_err(error)?;
         result["actionPublication"] = Value::Null;
-        if let (Some(raw), Some(epoch)) = (&checkpoint, import) {
+        if let (Some(raw), Some(epoch)) = (refund.as_ref().or(checkpoint.as_ref()), import) {
             let pin = kaspa_rpc_core::market_action::ActionCheckpoint::parse(raw, node.params.net, stamp.txid).map_err(error)?;
             match node.client.read_market_action(&pin).await {
                 Ok(doc) => {
@@ -551,6 +553,9 @@ pub(super) async fn observe(
                 .map_err(error)?;
             if let Some(raw) = ordered {
                 result["orderedActionCheckpoint"] = json!(raw);
+            }
+            if let Some(raw) = refund {
+                result["refundActionCheckpoint"] = json!(raw);
             }
         }
         result["actionCheckpoint"] = json!(checkpoint);

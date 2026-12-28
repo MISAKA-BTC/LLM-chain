@@ -16,6 +16,9 @@ pub(in crate::paid_submission::falcon) struct CarrierReview {
     #[serde(deserialize_with = "Deserialize::deserialize")]
     prior: Option<Authority>,
     output: String,
+    // Needed to recover the hold even if the signing result was lost.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) point: Option<kaspa_consensus_core::tx::TransactionOutpoint>,
     accepting_daa: u64,
     cap: u64,
 }
@@ -24,7 +27,7 @@ impl CarrierReview {
     pub(in crate::paid_submission::falcon) fn new(prior: Option<Authority>, fee: &paid_hex64::Funding) -> Result<Self, CliError> {
         Ok(Self {
             prior, output:serde_json::to_string(&fee.output).map_err(error)?,
-            accepting_daa:fee.accepting_daa, cap:fee.approved_fee_cap(),
+            point:Some(fee.point), accepting_daa:fee.accepting_daa, cap:fee.approved_fee_cap(),
         })
     }
 
@@ -86,7 +89,8 @@ impl CarrierReview {
         };
         let sequence = (name, self.prior.map(|a| a.generation), generation);
         if intent.slot != digest(&("account-client-v1", intent.genesis, intent.owner, sequence))?
-            || tx.inputs.len() != 1 || self.accepting_daa > intent.daa
+            || tx.inputs.len() != 1 || self.point.is_some_and(|p| p != tx.inputs[0].previous_outpoint)
+            || self.accepting_daa > intent.daa
         {
             return Err(bad());
         }
@@ -138,6 +142,11 @@ mod tests {
         assert_eq!(exact.value, output.value);
         assert_eq!(exact.script_public_key, output.script_public_key);
         assert_eq!(restored.prior, Some(original));
+        assert_eq!(restored.point, Some(fee.point));
+        let mut legacy = serde_json::to_value(&saved).unwrap();
+        legacy.as_object_mut().unwrap().remove("point");
+        let old: CarrierReview = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&old).unwrap(), legacy);
         let mut changed = restored;
         changed.cap += 1;
         assert_ne!(digest(&saved).unwrap(), digest(&changed).unwrap());

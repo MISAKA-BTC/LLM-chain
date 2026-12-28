@@ -79,3 +79,7 @@ GPT APIは今回1件。開発元Agent Graphの独立会話で合成例をreview 
 ### 2026-12-28　Codex③　clients58
 
 Wallet・WASMで追加の orderedActionCheckpoint を従来の照会入口から再読込。v2の候補列を両時点で再確認し、手数料支払原本とFalcon実行の照合を追加。[変更順、受入手順と残件](t13-client-ordered-writers.md)。実行検証は未実施。
+
+### 2026-12-28　Codex③　clients59
+
+追加の refundActionCheckpoint をSDK・Wallet・WASMで再読込。同一通番の競合時には保存した注文行と候補列を要求。共有予約への参加時はFalcon手数料入力を確認。[変更順、受入手順と残件](t13-client-indexed-orders.md)。実行検証は未実施。

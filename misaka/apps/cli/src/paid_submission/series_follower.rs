@@ -44,6 +44,12 @@ pub(super) fn directory_id(path: &Path) -> Result<(u64, u64), CliError> {
     Ok((meta.dev(), meta.ino()))
 }
 
+fn target_pin(directory: &Path, genesis: Hash64) -> Result<Option<super::AssignmentPin>, CliError> {
+    if !directory.try_exists().map_err(error)? { return Ok(None); }
+    directory_id(directory)?;
+    JobGuard::recorded_assignment(directory, genesis)
+}
+
 fn matches_record(path: &Path, expected: &Value, limit: usize) -> Result<bool, CliError> {
     match signing_journal::read::<Value>(path, limit)? {
         None => Ok(false),
@@ -142,16 +148,26 @@ impl Selector {
         if genesis != series.genesis { return Err(error("relative follower genesis differs from selected network")); }
         if !series.ready()? { return Ok(true); }
         let pins = resolve_chain(&series.root, genesis, &series.chain, |_, _, _| Ok(true))?;
-        Ok(pins.is_none())
+        Ok(pins.is_none() || target_pin(&series.directory, genesis)?.is_none())
     }
 
     pub(crate) fn resolve(&self, state: &PalwChainStateV2, genesis: Hash64, output: &Path) -> Result<Option<Hash64>, CliError> {
         let Some(series) = &self.series else {
-            return self.assignment.resolve(0, &[])?.resolve(state, genesis, output);
+            return self.assignment.resolve(0, &[])?.resolve_retained(state, genesis, output);
         };
         if genesis != series.genesis { return Err(error("relative follower genesis differs from selected network")); }
         let Some(selector) = series.predecessor(state)? else { return Ok(None) };
-        selector.resolve(state, genesis, output)
+        // A predecessor can have different successors across a reorg. Wait
+        // for the miner to bind the target before pinning the follower.
+        let Some(pin) = target_pin(&series.directory, genesis)? else { return Ok(None) };
+        let (original, selected) = award_receipts::retained_assignment(state, genesis, selector,
+            &series.directory.join("registration.json"), Some(&pin))?;
+        if !selected { return Ok(None); }
+        let follower = selector.resolve_retained(state, genesis, output)?;
+        if follower.is_some_and(|id| id != original) {
+            return Err(error("follower successor differs from the retained miner assignment"));
+        }
+        Ok(follower)
     }
 
     pub(crate) async fn verify_claim(&self, node: &wallet::NodeView, view: &PalwStateCarriageVerifiedV1,
@@ -228,9 +244,7 @@ impl Relative {
         if !self.ready()? { return Ok(None); }
         resolve_chain(&self.root, self.genesis, &self.chain, |selector, registration, pin| {
             // An observing node may be behind the miner on the same chain.
-            if state.tb1_cohort_authority(pin.assignment).map_err(error)?.is_none() { return Ok(false); }
-            checked_assignment(state, self.genesis, selector, registration, Some(pin))?;
-            Ok(true)
+            Ok(award_receipts::retained_assignment(state, self.genesis, selector, registration, Some(pin))?.1)
         })
     }
 }
@@ -265,6 +279,26 @@ fn resolve_chain(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relative_follower_waits_for_the_target_job_pin_without_writing_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap().join("next");
+        let h = Hash64::from_u64_word;
+        assert!(target_pin(&dir, h(1)).unwrap().is_none());
+        assert!(!dir.exists());
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = dir.join(".follow-on-assignment.json");
+        assert!(target_pin(&dir, h(1)).unwrap().is_none());
+        assert!(!path.exists());
+        let bytes = json!({"genesis":h(1),"assignment":h(2),"authority":h(3)}).to_string();
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(target_pin(&dir, h(1)).unwrap().unwrap().assignment, h(2));
+        assert!(target_pin(&dir, h(4)).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), bytes);
+    }
 
     #[test]
     fn empty_outbox_waits_for_each_predecessor_and_uses_its_selected_authority() {

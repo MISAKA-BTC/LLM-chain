@@ -2,7 +2,13 @@
 //! the original checkpoint bounded even with all 64 candidate writers.
 //! It never crosses the wire. Recheck the detailed rows on both reads.
 use super::*;
-use crate::market_action::{effect, sources};
+use crate::market_action::{
+    effect::{
+        self,
+        order_trace::{Trace, consumed},
+    },
+    sources,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) const ORDERED_FORMAT: &str = "moe3-action-checkpoint-v2";
@@ -55,14 +61,44 @@ impl ActionCheckpoint {
         let mut ids = BTreeSet::new();
         let mut slots = BTreeSet::new();
         let mut ordered = Vec::with_capacity(raw.len());
-        let mut cursor = first;
+        let mut required = BTreeMap::new();
+        let mut markers = BTreeMap::new();
+        let mut serials = Vec::with_capacity(raw.len());
         let mut prior = None;
         let mut target = None;
         for value in raw {
-            let w: Writer = serde_json::from_value(value.clone()).map_err(|_| InvalidInput)?;
+            let mut body = value.clone();
+            let marker = body.as_object_mut().ok_or(InvalidInput)?.remove("orderRecord");
+            let w: Writer = serde_json::from_value(body).map_err(|_| InvalidInput)?;
             let n = w.nonce.parse::<u64>().map_err(|_| InvalidInput)?;
             let location = (!w.priority_cancel, w.rank, w.source_index);
-            let applied = cursor < end && n == cursor;
+            serials.push((w.transaction, n));
+            if let Some(record) = marker {
+                let kind = record["kind"].as_str().ok_or(InvalidInput)?;
+                let key = id(&record["orderId"])?;
+                if record.as_object().ok_or(InvalidInput)?.len() != 2
+                    || !w.applied
+                    || !(first..end).contains(&n)
+                    || !matches!(kind, "limit" | "replace" | "cancel")
+                    || (kind == "limit") != (key == w.transaction)
+                    || (w.priority_cancel && kind != "cancel")
+                    || required.insert(n, w.transaction).is_some()
+                {
+                    return Err(InvalidInput.into());
+                }
+                if w.transaction == q.transaction {
+                    let expected = match self.order.side {
+                        Side::Limit { .. } => ("limit", q.transaction),
+                        Side::Cancel { target, .. } => ("cancel", target),
+                        Side::Replace { target, .. } => ("replace", target),
+                        _ => return Err(InvalidInput.into()),
+                    };
+                    if (kind, key) != expected {
+                        return Err(InvalidInput.into());
+                    }
+                }
+                markers.insert(w.transaction, (kind.to_owned(), key));
+            }
             if w.nonce != n.to_string()
                 || id(&value["transaction"])? != w.transaction
                 || id(&value["source"])? != w.source
@@ -75,7 +111,6 @@ impl ActionCheckpoint {
                 || sources.insert(w.source, w.rank).is_some_and(|r| r != w.rank)
                 || ranks.insert(w.rank, w.source).is_some_and(|s| s != w.source)
                 || prior.is_some_and(|p| p >= location)
-                || applied != w.applied
             {
                 return Err(InvalidInput.into());
             }
@@ -83,41 +118,70 @@ impl ActionCheckpoint {
                 let (kind, nonce) = terms(self.order.side).ok_or(InvalidInput)?;
                 if (w.source, w.source_index, n) != (q.source, q.index, nonce)
                     || (w.priority_cancel && kind != "cancel")
-                    || (!applied && !self.record.asset_effect.is_null())
+                    || (!w.applied && !self.record.asset_effect.is_null())
                 {
                     return Err(InvalidInput.into());
                 }
-                target = Some(applied);
-            }
-            if applied {
-                cursor += 1;
+                target = Some(w.applied);
             }
             prior = Some(location);
             ordered.push(w);
         }
-        if cursor != end {
+        let Some(Trace::Unique(winners)) = consumed(&serials, first, end, &required) else {
+            return Err(InvalidInput.into());
+        };
+        if ordered.iter().any(|row| row.applied != winners.contains(&row.transaction)) {
             return Err(InvalidInput.into());
         }
-        for w in ordered.iter().rev() {
-            let applied = cursor > first && w.nonce == (cursor - 1).to_string();
-            if applied != w.applied {
+        // Keep the exact v2 preimage for all existing pins. Only an
+        // ambiguous ordering can require indexed order evidence.
+        let mut bytes = borsh::to_vec(&ordered)?;
+        if !markers.is_empty() {
+            if !matches!(consumed(&serials, first, end, &BTreeMap::new()), Some(Trace::Ambiguous)) {
                 return Err(InvalidInput.into());
             }
-            if applied {
-                cursor -= 1;
-            }
+            bytes.extend_from_slice(&borsh::to_vec(&markers)?);
         }
-        if cursor != first {
-            return Err(InvalidInput.into());
-        }
-        Ok((
-            kaspa_hashes::blake2b_512_keyed(b"MISAKA/wallet/ordered-writers/v2", &borsh::to_vec(&ordered)?),
-            target.ok_or(InvalidInput)?,
-        ))
+        Ok((kaspa_hashes::blake2b_512_keyed(b"MISAKA/wallet/ordered-writers/v2", &bytes), target.ok_or(InvalidInput)?))
     }
 
     pub(super) fn reopen_answer(&self, q: Query, snapshot: Snapshot, answer: &Value) -> RpcResult<Value> {
-        let Some(expected) = self.record.ordered_digest else { return self.reopened(q, snapshot, answer) };
+        if let Some(refund_row) = &self.record.funded_refund {
+            if answer["fundedRefund"].is_null() {
+                return Err(missing());
+            }
+            if &answer["fundedRefund"] != refund_row || !answer["assetEffect"].is_null() {
+                return Err(corrupt());
+            }
+            let mut doc = if self.record.ordered_digest.is_some() {
+                let verified = self.reopen_ordered(q, snapshot, answer)?;
+                if verified["nonceConsumedByOriginal"] != false {
+                    return Err(corrupt());
+                }
+                verified
+            } else {
+                // A local out-of-range nonce already excludes consumption.
+                // Validate any additional sequence without importing it as
+                // trusted history or allowing a contradictory application.
+                let rows = &answer["orderedWriters"];
+                if !rows.is_null() && self.review_rows(rows).map_err(|_| corrupt())?.1 {
+                    return Err(corrupt());
+                }
+                self.reopened(q, snapshot, &Value::Null)?
+            };
+            doc["kind"] = json!(refund::VIEW);
+            doc["fundedRefund"] = refund_row.clone();
+            doc["nonceConsumedByOriginal"] = json!(false);
+            return Ok(doc);
+        }
+        if self.record.ordered_digest.is_none() {
+            return self.reopened(q, snapshot, answer);
+        }
+        self.reopen_ordered(q, snapshot, answer)
+    }
+
+    fn reopen_ordered(&self, q: Query, snapshot: Snapshot, answer: &Value) -> RpcResult<Value> {
+        let expected = self.record.ordered_digest.ok_or_else(corrupt)?;
         let rows = &answer["orderedWriters"];
         if rows.is_null() {
             return Err(missing());

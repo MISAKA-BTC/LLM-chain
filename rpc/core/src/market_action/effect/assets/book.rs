@@ -35,14 +35,42 @@ pub(super) fn pairs_for(
     candidates: &BTreeMap<Hash64, Order>,
     interval: std::ops::Range<u64>,
 ) -> Pairs {
+    paired_orders(before, after, point, payer, candidates, interval, true)
+}
+
+// Only for resolving serial candidates. A checked CANCEL record binds
+// both transaction IDs, even if the accepted list includes other packets
+// at either nonce. Asset reporting still goes through pairs_for after
+// the full nonce sequence has independently passed.
+pub(super) fn indexed_pairs(
+    before: &AssetRows,
+    after: &AssetRows,
+    point: AssetPoint,
+    payer: Hash64,
+    candidates: &BTreeMap<Hash64, Order>,
+    interval: std::ops::Range<u64>,
+) -> Pairs {
+    paired_orders(before, after, point, payer, candidates, interval, false)
+}
+
+fn paired_orders(
+    before: &AssetRows,
+    after: &AssetRows,
+    point: AssetPoint,
+    payer: Hash64,
+    candidates: &BTreeMap<Hash64, Order>,
+    interval: std::ops::Range<u64>,
+    require_unique: bool,
+) -> Pairs {
     use kaspa_consensus_core::palw_model_market_v1::moe3::auction::listing::ROUNDS;
     use kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::ROUND_BASE;
     let mut pairs = Pairs::new();
     let Some(profile) = before.profile else { return pairs };
     let Some(policy) = profile.listing else { return pairs };
-    let unique = |nonce| {
+    let eligible = |nonce| {
         interval.contains(&nonce)
-            && candidates.values().filter(|order| action(order.side).is_some_and(|(_, n, _)| n == nonce)).count() == 1
+            && (!require_unique
+                || candidates.values().filter(|order| action(order.side).is_some_and(|(_, n, _)| n == nonce)).count() == 1)
     };
     for (&closing, close) in candidates {
         let (Side::Cancel { target, period, nonce: closing_nonce } | Side::Replace { target, period, nonce: closing_nonce, .. }) =
@@ -63,8 +91,8 @@ pub(super) fn pairs_for(
             || !(ROUND_BASE..ROUND_BASE + u64::from(ROUNDS)).contains(&period)
             || !(policy.low..=policy.high).contains(&tick)
             || nonce >= closing_nonce
-            || !unique(nonce)
-            || !unique(closing_nonce)
+            || !eligible(nonce)
+            || !eligible(closing_nonce)
             || open.bond.is_some()
             || close.bond.is_some()
             || point.daa > open.deadline.min(close.deadline)

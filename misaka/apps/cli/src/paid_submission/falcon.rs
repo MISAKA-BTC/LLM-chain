@@ -3,7 +3,7 @@
 mod account;
 mod migration;
 mod outbox;
-pub(super) use outbox::account_slots;
+pub(super) use outbox::{account_fee_holds, account_slots};
 #[cfg(feature = "paid-devnet")]
 pub(crate) mod native;
 use super::{error, save, selected_carriage, spendable_fee_input};
@@ -63,11 +63,15 @@ pub enum Command {
     Register {
         #[arg(long)]
         owner: Hash64,
-        #[arg(long, required_unless_present = "resume", conflicts_with = "resume")]
+        #[arg(long, required_unless_present_any = ["resume", "continue_funding"], conflicts_with_all = ["resume", "continue_funding"])]
         secret: Option<PathBuf>,
         /// Reopen the saved registration and fee packet without new signatures.
         #[arg(long)]
         resume: bool,
+        /// Use a completed possession proof to sign the first fee carrier
+        /// only. Requires its unused continuation and fresh shared holds.
+        #[arg(long, conflicts_with = "resume")]
+        continue_funding: bool,
         #[arg(long)]
         expires: u64,
         #[arg(long)]
@@ -323,6 +327,7 @@ impl Command {
             Self::Register {
                 secret,
                 resume,
+                continue_funding,
                 keys,
                 approval,
                 funding,
@@ -349,7 +354,13 @@ impl Command {
                 let fee = review.registration_fee(&funding, resume).await?;
                 check().await?;
                 let sequence = ("falcon-possession", account.generation, prior.map(|b| b.generation));
-                let ledger = outbox::Outbox::open(&review, outbox::Kind::Possession, sequence, (&keys, &approval, expires, selected.account, fee), None, resume, None, None).await?;
+                let opening = if continue_funding { outbox::Opening::ContinueFunding } else { outbox::Opening::from(resume) };
+                let ledger = outbox::Outbox::open(
+                    &review, outbox::Kind::Possession, sequence, (&keys, &approval, expires, selected.account, fee),
+                    None, opening, None, None,
+                ).await?;
+                eprintln!("Falcon possession operation {}", ledger.slot());
+                ledger.verify_slot()?;
                 let payload = ledger.retain(|| {
                     reg.command(key.as_ref().ok_or_else(|| error("missing Falcon key"))?, &keys, &approval)
                         .ok_or_else(|| error("management approval or possession failed"))
@@ -358,7 +369,7 @@ impl Command {
                 let mut expected = selected.account.ok_or_else(|| error("missing binding owner"))?;
                 expected.falcon = Some((binding.generation, binding.key_digest));
                 check().await?;
-                return review.fund(expected, Some(fee), payload, &funding, &out, resume, submit).await;
+                return review.fund(expected, Some((&ledger, fee)), payload, &funding, &out, resume, submit).await;
             }
             Self::Call {
                 secret,
@@ -486,6 +497,7 @@ impl Command {
                 };
                 eprintln!("account operation {}", ledger.slot());
                 recheck().await?;
+                ledger.verify_slot()?;
                 let raw = ledger.retain(|| {
                     key.as_ref().ok_or_else(|| error("missing Falcon key path"))?
                         .sign_call(&auth, &request, m.expires, call_limit())
@@ -518,6 +530,7 @@ impl Command {
                     println!("{result}");
                 } else {
                     recheck().await?;
+                    ledger.verify_slot()?;
                     println!("{wire}")
                 }
             }
@@ -565,6 +578,25 @@ mod tests {
         assert!(parse("review-emergency", &["--freeze", "a"]).is_ok());
         assert!(parse("review-emergency", &["--recovery", "b"]).is_ok());
         assert!(parse("review-emergency", &["--recovery", "b", "--submit"]).is_err());
+    }
+
+    #[test]
+    fn falcon_continue_funding_is_explicit_and_never_loads_the_possession_key() {
+        let owner = "01".repeat(64);
+        let parse = |args: &[&str]| {
+            let base = ["falcon", "register", "--owner", &owner, "--expires", "30", "--keys", "keys",
+                "--approval", "approval", "--funding", "fee", "--out", "carrier"];
+            Wallet::try_parse_from(base.into_iter().chain(args.iter().copied()))
+        };
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["--secret", "key"]).is_ok());
+        assert!(parse(&["--resume"]).is_ok());
+        assert!(parse(&["--continue-funding", "--resume"]).is_err());
+        assert!(parse(&["--continue-funding", "--secret", "key"]).is_err());
+        let parsed = parse(&["--continue-funding"]).unwrap();
+        assert!(matches!(parsed.command, Command::Register {
+            secret:None, resume:false, continue_funding:true, submit:false, ..
+        }));
     }
 
     #[test]

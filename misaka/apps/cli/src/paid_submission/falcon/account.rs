@@ -427,14 +427,20 @@ impl Review<'_> {
         Ok(binding)
     }
 
-    pub async fn fund(&self, expected: Authority, prior_fee: Option<Hash64>, payload: Vec<u8>, funding: &Path, out: &Path, resume: bool, submit: bool) -> CliResult {
+    pub(super) async fn fund(
+        &self, expected: Authority, possession: Option<(&outbox::Outbox, Hash64)>, payload: Vec<u8>,
+        funding: &Path, out: &Path, resume: bool, submit: bool,
+    ) -> CliResult {
         let exported = out.try_exists().map_err(error)?;
         if exported && !resume {
             return Err(error("packet already exists; review the original with --resume"));
         }
         let (input, payer, prepared, quote, fee) = self.priced_fee(funding, payload.clone()).await?;
-        if prior_fee.is_some_and(|original| original != fee) {
+        if possession.is_some() != payload.starts_with(BIND) || possession.is_some_and(|(_, original)| original != fee) {
             return Err(error("registration fee differs from the reviewed possession stage"));
+        }
+        if !resume && let Some((original, _)) = possession {
+            original.check_funding(&payload)?;
         }
         let config = Config::new(self.node.params.clone());
         let authority = self.current(self.owner).await?;
@@ -499,6 +505,13 @@ impl Review<'_> {
         ledger.reserve_input(point, resume)?;
         ledger.check_input(self, point).await?;
         self.unchanged(&authority).await?;
+        ledger.verify_slot()?;
+        if let Some((original, _)) = possession {
+            if !resume {
+                original.claim_funding(&payload, ledger.slot())?;
+            }
+            original.verify_funding_link(&ledger)?;
+        }
         let raw = ledger.retain(|| {
             let tx = paid_hex64::fund(&config, input, payload).map_err(error)?;
             let native = Transaction::try_from(tx).map_err(error)?;

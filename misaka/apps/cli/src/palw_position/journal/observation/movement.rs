@@ -272,6 +272,7 @@ pub(super) async fn effect(
     let account = |state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2| {
         kaspa_rpc_core::market_action::Accounts::selected(state, review.payer, order).and_then(|row| row.encode()).ok()
     };
+    use kaspa_rpc_core::market_action::refund;
     let Ok((post, _)) = crate::paid_submission::selected_carriage(node, child).await else {
         return Ok(unknown("post-carriage-unavailable"));
     };
@@ -286,6 +287,7 @@ pub(super) async fn effect(
     let post_root = post.state_root;
     let post_commitment = post.committed_root;
     let post_account = account(&post.state);
+    let post_refund = refund::Rows::read(&post.state, tx.id(), order).map_err(error)?;
     drop(post);
     let Ok((prior, _)) = crate::paid_submission::selected_carriage(node, accepting).await else {
         return Ok(unknown("prior-carriage-unavailable"));
@@ -301,6 +303,7 @@ pub(super) async fn effect(
     };
     let before_commitment = prior.committed_root;
     let first_account = account(&prior.state);
+    let prior_refund = refund::Rows::read(&prior.state, tx.id(), order).map_err(error)?;
     drop(prior);
     let point = AssetPoint {
         transaction: tx.id(), signed_hash: hash(tx), source,
@@ -310,6 +313,7 @@ pub(super) async fn effect(
     let Some(mut result) = before.compare(after, point) else {
         return Ok(unknown("inconsistent-action-rows"));
     };
+    refund::Rows::attach(prior_refund,post_refund,point,review.payer,&mut result).map_err(error)?;
     if result.get("nonceUse").is_some() {
         result["nonceUse"]["source"] = json!(source);
         result["nonceUse"]["sourceIndex"] = json!(history.source_index);

@@ -6,7 +6,7 @@ use kaspa_consensus_core::{
     Hash64, merkle::chained_accepted_id_root, palw_gc2::{header::PinnedGc2Header, profile::Gc2Profile}, header::{Header, GC2_HEADER_VERSION}, palw_state_v2::moe3_order::Order,
 };
 use kaspa_rpc_core::market_action::{
-    Accounts, Query, Snapshot, sources::{self, Hint},
+    Accounts, Query, Snapshot, refund, sources::{self, Hint},
     effect::{AssetPoint, AssetRows, ForeignWriters, MAX_TRANSFERS},
     possible_payer,
 };
@@ -60,8 +60,8 @@ fn read_hint(api: &dyn ConsensusApi, params: &Params, tip: Hash64, accepting: Ha
     })
 }
 
-pub(super) fn observe(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64) -> io::Result<(Snapshot, Value)> {
-    at_publication(api, q.tip, epoch, |generation| read(api, params, q, epoch, generation))
+pub(super) fn observe(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, include_refund: bool) -> io::Result<(Snapshot, Value)> {
+    at_publication(api, q.tip, epoch, |generation| read(api, params, q, epoch, generation, include_refund))
 }
 
 // A historical lookup can fail during a branch switch or an import. Only
@@ -88,7 +88,7 @@ fn at_publication<T>(
     result
 }
 
-fn read(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, generation: u64) -> io::Result<(Snapshot, Value)> {
+fn read(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, generation: u64, include_refund: bool) -> io::Result<(Snapshot, Value)> {
     let a = api.get_header(q.accepting).map_err(other)?;
     let child = api.get_header(q.child).map_err(other)?;
     let daa = a.daa_score;
@@ -134,27 +134,25 @@ fn read(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, generatio
                 Some(post) => post.read_predecessor(state)?,
                 None => AssetRows::read_with_writers(state, book, q.signer, order, &candidates, &foreign)?,
             };
-            Ok((Accounts::selected(state, q.signer, order)?, rows))
+            let refund = if include_refund { refund::Rows::read(state, q.transaction, order)? } else { None };
+            Ok((Accounts::selected(state, q.signer, order)?, rows, refund))
         })
     };
-    let (after, last) = at(q.accepting, None)?;
-    let (before, first) = at(q.parent, Some(&last))?;
-    let report = first
-        .compare(
-            last,
-            AssetPoint {
-                transaction: q.transaction,
-                signed_hash: q.signed_hash,
-                source: q.source,
-                source_index: q.index,
-                accepting: q.accepting,
-                committed_by: q.child,
-                before_root: before.root,
-                after_root: after.root,
-                daa,
-            },
-        )
-        .ok_or_else(|| bad("inconsistent POSITION action states"))?;
+    let (after, last, post_refund) = at(q.accepting, None)?;
+    let (before, first, prior_refund) = at(q.parent, Some(&last))?;
+    let point = AssetPoint {
+        transaction: q.transaction,
+        signed_hash: q.signed_hash,
+        source: q.source,
+        source_index: q.index,
+        accepting: q.accepting,
+        committed_by: q.child,
+        before_root: before.root,
+        after_root: after.root,
+        daa,
+    };
+    let mut report = first.compare(last, point).ok_or_else(|| bad("inconsistent POSITION action states"))?;
+    refund::Rows::attach(prior_refund, post_refund, point, q.signer, &mut report)?;
     let snapshot = Snapshot { epoch, generation, daa, accepted_root: a.accepted_id_merkle_root, before, after };
     Ok((snapshot, report))
 }

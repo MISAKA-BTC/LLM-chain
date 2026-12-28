@@ -1,6 +1,7 @@
 //! Project accepted effects from authenticated before and after rows.
 mod action;
 mod assets;
+pub(super) mod order_trace;
 pub use assets::{AssetPoint, AssetRows, ForeignWriters};
 mod group;
 pub use action::ActionRows;

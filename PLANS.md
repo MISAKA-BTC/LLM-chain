@@ -8937,3 +8937,7 @@ Rust 37ファイル、TS・TSX 9ファイル、CJS 1ファイルの構文、両�
 8ee62c14f9 から f0015ed630、9c5c38f79b、ae3072c323。[通常の処理と残件](docs/maintenance/t13-rfc-implementation.md#integration-62)と[次会期の全46項目への追加](docs/devnet/t13-market-rewards.md#market-62)。②の 854591eeab 以後 83ad45774b までの24コミットは 05a697f054 の第2親経由で統合済み。進行中の常駐支払復旧を終えてから[並列Job予約](docs/maintenance/t13-job-resources-goal.md)へ進む案。統合60の55/80点を据え置き。
 
 Rust 14ファイルの構文読取と差分検査、回帰定義6件追加。GPT API 合成例4件完了、入力1,113、出力7,672（推論1,814を含む）、計8,785、推定0.315784米ドル。ハッシュと採否は ../evidence/integrated-operations62/ 各担当の notes.md。型検査、ビルド、試験実行、実DB、署名・資金操作、配備、公開発効、pushなし。
+
+### 2026-12-28　Codex③　clients59　注文と返金の原本、Falconの手数料、後続Jobの登録
+
+[両リポジトリの変更順と再現手順](docs/maintenance/t13-client-indexed-orders.md)。LLMarket実装末尾 `f7ef80a7cf`、Studio実装末尾 `e358586`、手順込み `de45d19`。選択枝の注文IDと候補全列を照合し、買い注文の返金待ちを入金と区別する。所持確認済みの手数料署名は未着手の場合だけ明示指定で継続。後続Jobの再選択を元の署名と期限で待つ。途中注文と返金先の出力履歴、独立復旧、旧権利別の受領、認証済みの外部履行は本体・復元・運用側に依存。型検査、ビルド、回帰実行、46項目の実測と公開再現は未実施。

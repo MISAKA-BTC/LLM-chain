@@ -232,6 +232,10 @@ mod tests {
         let bytes=serde_json::to_vec(&json!({"genesis":h(1),"predecessor":h(2),"assignment":h(3),"authority":h(4)})).unwrap();
         std::fs::write(&path,&bytes).unwrap();
         assert_eq!(retained_assignment(&state,h(1),selector,&registration,None).unwrap(),(h(3),false));
+        let pin = |authority| serde_json::from_value::<super::super::AssignmentPin>(
+            json!({"genesis":h(1),"assignment":h(3),"authority":authority})).unwrap();
+        assert_eq!(retained_assignment(&state,h(1),selector,&registration,Some(&pin(h(4)))).unwrap(),(h(3),false));
+        assert!(retained_assignment(&state,h(1),selector,&registration,Some(&pin(h(9)))).is_err());
         assert!(retained_assignment(&state,h(5),selector,&registration,None).is_err());
         assert_eq!(std::fs::read(path).unwrap(),bytes);
         assert!(!registration.exists());
@@ -323,24 +327,23 @@ pub(super) fn retained_assignment(
     state:&kaspa_consensus_core::palw_state_v2::PalwChainStateV2, genesis:Hash64,
     selector:super::Assignment, registration:&Path, pin:Option<&super::AssignmentPin>,
 ) -> Result<(Hash64,bool),CliError> {
-    let assignment = match selector {
-        super::Assignment::Exact(id) => id,
-        super::Assignment::Successor{..} => selector.recorded_successor(genesis,registration)?
-            .ok_or_else(||error("missing retained successor for reward journal"))?,
-    };
-    if pin.is_some_and(|p|p.assignment!=assignment) {
-        return Err(error("retained reward selector differs from local job binding"));
+    match selector {
+        super::Assignment::Exact(id) => {
+            let Some(pin) = pin else { return Ok((id, true)) };
+            if pin.assignment != id { return Err(error("retained reward selector differs from local job binding")); }
+            let current = state.tb1_cohort_authority(id).map_err(error)?;
+            Ok((id, current == Some(pin.authority)))
+        }
+        super::Assignment::Successor { .. } => {
+            let saved = selector.retained_successor(state, genesis, registration)?
+                .ok_or_else(|| error("missing retained successor for reward journal"))?;
+            // Two local records must agree even when neither is selected.
+            if let Some(pin) = pin {
+                super::check_assignment_pin(pin, saved.assignment, Some(saved.authority))?;
+            }
+            Ok((saved.assignment, saved.selected))
+        }
     }
-    if let super::Assignment::Successor{successor_of}=selector
-        && state.tb1_cohort_successor(successor_of).map_err(error)?.is_none_or(|[id,_,_]|id!=assignment) {
-        return Ok((assignment,false));
-    }
-    if pin.is_some() && state.tb1_cohort_authority(assignment).map_err(error)?.is_none() {
-        return Ok((assignment,false));
-    }
-    let checked=super::checked_assignment(state,genesis,selector,registration,pin)?;
-    if checked!=assignment { return Err(error("reward assignment changed during inspection")); }
-    Ok((checked,true))
 }
 
 /// Re-read every local signed Original at a stable selected point. Missing
@@ -446,8 +449,20 @@ pub(super) async fn inspect(
         let (stage, digest, source) = match original::inspect(&path, retained)? {
             original::Local::Missing { miss } => {
                 let status = missing_status(miss, expired, archive.is_some())?;
-                jobs.push(json!({"index":index,"selector":authorization.assignment,"status":status,
-                    "assignmentReconciled":selected,"originalSource":null,"outcomeMatched":outcome_matched}));
+                let recovery = if status == "missingOriginal" {
+                    let prepared = view.state.tb1_common_prepared_epoch(proposed.preparation)
+                        .map_err(error)?.map(|epoch| epoch.assignment);
+                    registration_resume::registration_wait(assignment, registration_tx, view.parent, view.parent_daa,
+                        proposed.closure.round.deadline_exclusive_daa, selected, prepared)?
+                } else { None };
+                let mut row = json!({"index":index,"selector":authorization.assignment,"status":status,
+                    "assignmentReconciled":selected,"originalSource":null,"outcomeMatched":outcome_matched});
+                if let Some(wait) = recovery {
+                    row["assignment"] = json!(assignment);
+                    row["registrationTxHash"] = json!(registration_tx);
+                    row["registrationRecovery"] = wait;
+                }
+                jobs.push(row);
                 continue;
             }
             original::Local::Original { stage, digest, source } => (stage, digest, source),
@@ -496,7 +511,8 @@ pub(super) async fn inspect(
             "originalSha256":digest,"originalSource":source,"outcomeMatched":outcome_matched,
             "claim":job.claim,"reservation":job.reservation,"close":job.close,
             "slot":job.slot,"registrationTxHash":registration_tx,"certificate":attempt.certificate,"expiryRecorded":expired});
-        let Some((original, _)) = view.state.qf1_original_receipt(job.claim) else {
+        let Some((original, _)) = view.state.qf1_original_receipt(job.claim).filter(|_| selected) else {
+            if let Some(review) = &mut review { review.defer_source(&view.state, job.claim)?; }
             observation["status"] = json!("awaitingOriginal");
             jobs.push(observation);
             results.push(json!({"claim":job.claim,"status":"awaitingOriginal","index":index,
@@ -504,7 +520,6 @@ pub(super) async fn inspect(
                 "resumeCondition":if selected {"selected-original"} else {"retained-assignment-reconciliation"}}));
             continue;
         };
-        if !selected {return Err(error("selected Original has no matching selected assignment"));}
         let (receipt, certificate) = view.state.read_certified_exec(view.parent, job.close).map_err(error)?;
         if receipt.selected_parent() != signed.pinned_block || receipt.preparation_for(job.close) != Some(proposed.preparation)
             || view.state.tb1_common_preparation_assignment(proposed.preparation) != Some(assignment)

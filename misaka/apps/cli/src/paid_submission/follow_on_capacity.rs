@@ -1,7 +1,7 @@
 //! Read-only finite-series capacity preflight. Every exact demand comes from
 //! the ordinary native P2 booking validator. Future jobs have lower bounds only.
 use super::{error, input_binding, optional_record, JobGuard, MinerInputs, SignedStage};
-use super::super::{assignment::Assignment, miner_series::SeriesAssignment};
+use super::super::{assignment::Assignment, miner_series::{QuotedAssignment, SeriesAssignment}};
 use crate::{wallet, CliError};
 use kaspa_consensus_core::{
     Hash64, palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1,
@@ -148,6 +148,16 @@ fn unique_assignment(
         return Err(error("two finite series slots name the same selected or retained assignment"));
     }
     Ok(())
+}
+
+fn detached_assignment(index: usize, id: Hash64, parent: Hash64) -> CapacityObservation {
+    CapacityObservation {
+        peers: DeferredPeers::default(), no_known_overcommit: false,
+        report: json!({"status":"assignment-reconciliation-pending","reason":"assignment-detached",
+            "job":index,"retainedAssignment":id,"stateParent":parent,"resumeCondition":"reselect-recorded-successor",
+            "fullSeriesAdmissionProven":false,"currentNativeAdmissionStillRequired":true,
+            "reservationsCreated":0,"signatures":0}),
+    }
 }
 
 // Registration may have been reserved, partially signed or sealed before
@@ -362,11 +372,14 @@ impl SeriesCapacity {
         ))).transpose()?;
         for (index,job) in self.jobs.iter().enumerate() {
             let retained=JobGuard::recorded_assignment(&job.directory,self.genesis)?;
-            let resolved=match job.selector.resolve(index,&prior) {
-                Ok(Assignment::Exact(id))=>Some(id),
-                Ok(Assignment::Successor{successor_of})=>view.state.tb1_cohort_successor(successor_of)
-                    .map_err(error)?.map(|r|r[0]),
-                Err(_)=>None,
+            let resolved = match job.selector.quote_assignment(
+                &view.state, self.genesis, index, &prior, &job.directory, retained.as_ref(),
+            )? {
+                QuotedAssignment::Current(id) => id,
+                QuotedAssignment::Detached(id) => {
+                    unique_assignment(&mut assigned, None, Some(id))?;
+                    return Ok(detached_assignment(index, id, view.parent));
+                }
             };
             unique_assignment(&mut assigned,resolved,retained.as_ref().map(|pin|pin.assignment))?;
             let signing=current.is_some_and(|(at,_,_)|at==index);
@@ -630,6 +643,19 @@ mod tests {
         assert!(same_candidate(&quote, head, parent, (13,8), None).is_err());
         assert!(same_candidate(&quote, parent, head, (12,8), None).is_err());
         assert!(same_candidate(&quote, parent, head, (13,7), None).is_err());
+    }
+
+    #[test]
+    fn detached_assignment_cannot_clear_the_pre_signature_capacity_check() {
+        let h = Hash64::from_u64_word;
+        let wait = detached_assignment(2, h(3), h(4));
+        assert!(!wait.no_known_overcommit);
+        assert!(wait.peers.directories.is_empty());
+        assert_eq!(wait.report["retainedAssignment"], json!(h(3)));
+        assert_eq!(wait.report["stateParent"], json!(h(4)));
+        assert_eq!(wait.report["signatures"], 0);
+        assert_eq!(wait.report["reservationsCreated"], 0);
+        assert_eq!(wait.report["fullSeriesAdmissionProven"], false);
     }
 
     #[test]

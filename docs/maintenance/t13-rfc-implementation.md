@@ -1762,3 +1762,7 @@ RFC 0001、0004〜0011、0015、0016、0018、0019のクライアント差分。
 - RFC-0014。f0015ed630 の[EXEC候補](../../kaspad/src/palw_round_producer/realtime.rs)で補充と最終除外の走査に元の期限を適用。[テンプレート](../../consensus/src/pipeline/virtual_processor/processor/template.rs)で各走査の直後にも確認。補充側の Recovery::narrow は走査の外で期限を再検査する。毎秒の連続受理は未実測。
 - RFC-0016。ae3072c323 の[UTXO受付](../../consensus/src/pipeline/virtual_processor/utxo_validation.rs)で注文と元ブロックを対にする。GC2の既存EXEC付則の発効後は[搬送元照合](../../consensus/core/src/palw_state_v2/moe3_order/batch/sources.rs)でその注文を運んだ検証済みTransactionsの権限だけを使用。取消順と既存の返金を維持。付則前は従来判定。起動値・注文wireの変更なし。付則後の取引結果に影響するため公開採用前に対象履歴の再計算が必要。
 - [検証引継ぎ](../devnet/t13-market-rewards.md#market-62)。②の採掘納品は統合済み。[常駐支払復旧](t13-resident-reservations-goal.md)と③の後続変更は今回の取り込み対象外。[②の次のGoal](t13-job-resources-goal.md)に競合・再開条件を追記。
+
+### 2026-12-28　Codex③　clients59
+
+RFC 0001、0004〜0011、0015、0016、0018、0019のクライアント差分。選択済み注文行、返金債務、登録と署名の中断復元、モデル承認を照合。発効条件は維持。[変更順、受入手順と残件](t13-client-indexed-orders.md)。実行検証は未実施。
