@@ -292,11 +292,12 @@ pub(in crate::paid_submission) struct OriginalAttempt<'a> {
     journal: &'a Dispatch,
     review: &'a Review,
     debit: OriginalDebit,
+    pub(in crate::paid_submission) signed_winner: bool,
 }
 
 impl<'a> OriginalAttempt<'a> {
-    pub(in crate::paid_submission) fn new(journal: &'a Dispatch, review: &'a Review) -> Self {
-        Self { journal, review, debit: OriginalDebit::default() }
+    pub(in crate::paid_submission) fn new(journal: &'a Dispatch, review: &'a Review, signed_winner: bool) -> Self {
+        Self { journal, review, debit: OriginalDebit::default(), signed_winner }
     }
 
     pub(in crate::paid_submission) fn started(&self) -> bool {

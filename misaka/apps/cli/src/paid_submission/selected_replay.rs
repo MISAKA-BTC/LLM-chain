@@ -16,6 +16,7 @@ use misaka_cli::paid_hex64::{ApprovalClockWait, AssignmentClaimAuthorization, Fi
 use std::{path::Path, time::Duration};
 
 mod dispatch;
+pub(super) mod original;
 mod watch;
 pub(super) use dispatch::{Dispatch, OriginalAttempt};
 pub(super) use watch::Review;

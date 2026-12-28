@@ -2927,7 +2927,7 @@ async fn follow_registration_stage(ctx: &Ctx, stage: SignedStage, registration: 
                     turn.hold(registration, &binding, slot_id)?;
                     turn.original(&original)?;
                 }
-                return follow_original_stage(ctx, output, None, original, Some(cert.certificate()), checkpoint, None, turn).await;
+                return follow_original_stage(ctx, output, None, original, Some((cert.certificate(), registered.deadline_exclusive_daa)), checkpoint, None, turn).await;
             }
             if registered.ticket_qualified_panel {
                 let end = IntakeEnd::for_contract(selected, header.blue_score, header.daa_score, rounds.panel().close_blue_score,
@@ -3048,7 +3048,7 @@ async fn follow_registration_stage(ctx: &Ctx, stage: SignedStage, registration: 
             let mut dispatch = selected_replay::Dispatch::open(output, original_deadline)?;
             let _ = dispatch.load(Some(&original))?;
             let _ = dispatch.saved(&node)?;
-            return follow_original_stage(ctx, output, Some(dispatch), original, Some(cert.certificate()), checkpoint, timing, turn).await;
+            return follow_original_stage(ctx, output, Some(dispatch), original, Some((cert.certificate(), original_deadline)), checkpoint, timing, turn).await;
         }
         // A funded registration cannot produce a Ticket after the original
         // EXEC publication window closes without a certified registration.
@@ -3215,11 +3215,12 @@ fn detached_original_exec(
 }
 
 async fn follow_original_stage(ctx: &Ctx, output: &Path, installed: Option<selected_replay::Dispatch>,
-    stage: SignedStage, registered_certificate: Option<Hash64>, checkpoint: Option<PaidCheckpoint>,
+    stage: SignedStage, registered_certificate: Option<(Hash64, u64)>, checkpoint: Option<PaidCheckpoint>,
     mut timing: Option<misaka_cli::paid_hex64::worker_timing::WorkerTiming>,
     mut turn: Option<&mut registration_resume::SignedTurn>,
 ) -> CliResult {
-    use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
+    use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::{Moe2AwardReference, Moe2AwardSource};
+    use self::selected_replay::original;
     use kaspa_consensus_core::palw_tb1::qf1_original_carrier::{Qf1OriginalAdmission, TAG};
 
     let mut node = wallet::connect(ctx).await?;
@@ -3229,18 +3230,27 @@ async fn follow_original_stage(ctx: &Ctx, output: &Path, installed: Option<selec
     if native.iter().filter(|tx| tx.payload.starts_with(TAG)).count() != 1 {
         return Err(error("expected one signed Original carrier"));
     }
-    let job = Moe2AwardReference::from_transactions(&native).map_err(|e| error(e.reason()))?;
-    let pin = if registered_certificate.is_some() {
-        worker_sink(&node).await?
-    } else { stage.pinned_block };
-    let (review, _) = selected_carriage(&node, pin).await?;
-    if pin == stage.pinned_block && review.parent != stage.source_parent { return Err(error("Original review parent changed")); }
+    let chain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
+        node.params.net.to_string().as_bytes(), Some(stage.genesis),
+    );
+    let source = Moe2AwardSource::from_transactions(&native).map_err(|e| error(e.reason()))?;
+    let job = source.reference;
+    let signed_deadline = original::signed_deadline(&chain.as_bytes(), &native, job)?;
+    let certified = registered_certificate.map(|(cert, _)| cert);
+    let deadline = original::review_deadline(signed_deadline, registered_certificate.map(|(_, end)| end))?;
+    let Some(review) = original::initial_review(ctx, &mut node, &stage, job, certified,
+        deadline, turn.as_deref_mut()).await? else { return Ok(()) };
     let (receipt, certificate) = review.state.read_certified_exec(review.parent, job.close)
         .map_err(|e| error(format!("Original review lacks its certified EXEC: {e:?}")))?;
     let close = qf1_source_body(&node, &review.state, job.close).await?;
     let (context, registration, _) = kaspa_consensus_core::palw_tb1::exec_close_carrier::ExecCloseCarrier::read_accepted_registration(
         &close, &receipt, job.slot,
     ).map_err(|e| error(format!("invalid Original registration: {e:?}")))?;
+    original::check_context(source.registration_context(), context, signed_deadline, registration.deadline_exclusive_daa)?;
+    if signed_deadline.is_some() && registration.quote.is_some() {
+        source.open_registration(close.header.daa_score).map_err(|why| error(why.reason()))?
+            .ok_or_else(|| error("signed Original lacks its EXEC reservation context"))?;
+    }
     let gc2 = registration.gc2_terms.is_some();
     let registered_slot = Hash64::from_bytes(kaspa_consensus_core::palw_model_market_v1::moe2::settlement::Moe2ExecSlot::consent_ref(registration.key, job.slot));
     let expected_attempt = if gc2 {
@@ -3252,7 +3262,8 @@ async fn follow_original_stage(ctx: &Ctx, output: &Path, installed: Option<selec
         let binding = carrier.gc2.ok_or_else(|| error("signed GC2 Original has no work binding"))?.binding;
         kaspa_consensus_core::palw_gc2::container_attempt_label(binding.attempt)
     } else { kaspa_consensus_core::palw_qf1::attempt(context, &certificate.beacon_seed()).map_err(error)? };
-    if registered_certificate.is_some_and(|expected| certificate.certificate() != expected) || expected_attempt != job.attempt {
+    if certified.is_some_and(|expected| certificate.certificate() != expected)
+        || deadline.is_some_and(|end| end != registration.deadline_exclusive_daa) || expected_attempt != job.attempt {
         return Err(error("signed Original differs from the certified EXEC attempt"));
     }
     let needs_panel_intake = registration.ticket_qualified_panel;
@@ -3262,9 +3273,6 @@ async fn follow_original_stage(ctx: &Ctx, output: &Path, installed: Option<selec
     };
     let _ = dispatch.load(Some(&stage))?;
     drop(review);
-    let chain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
-        node.params.net.to_string().as_bytes(), Some(stage.genesis),
-    );
     let mut last_tip = turn.as_deref_mut().and_then(|turn| turn.original_tip.take());
     let mut previous: Option<selected_replay::Review> = None;
     let mut last_sample = std::time::Instant::now();
@@ -3413,9 +3421,25 @@ async fn follow_original_stage(ctx: &Ctx, output: &Path, installed: Option<selec
                 last_tip = None;
                 continue;
             }
-            // The regular submission path checks current UTXOs and accepts exact mempool duplicates.
+            // A receipt can be read after old review data disappears. Sending
+            // still requires the exact review or its authenticated sibling.
+            if let Some(reason) = original::history_wait(&node, &stage, tip, signed_deadline.is_some()).await? {
+                if !selected_review.current(&node).await? { last_tip = None; continue; }
+                if live.parent_daa >= registration.deadline_exclusive_daa {
+                    return Err(error(format!("{reason}: signed Original expired without a recoverable review; preserve all records")));
+                }
+                eprintln!("{}", serde_json::json!({"outcome":"original_reconciliation_pending","reason":reason,
+                    "claim":job.claim,"execClose":job.close,"slot":job.slot,"reviewBlock":stage.pinned_block,
+                    "reviewParent":stage.source_parent,"certificate":certificate.certificate(),
+                    "sink":tip,"stateParent":live.parent,"stateRoot":live.committed_root,
+                    "stateDaa":live.parent_daa.to_string(),"deadlineExclusiveDaa":registration.deadline_exclusive_daa.to_string(),
+                    "newSignatures":0,"resumeCondition":"restore-authenticated-original-review-or-selected-receipt"}));
+                if registration_resume::idle(&node, turn.as_deref_mut(), 1000).await { return Ok(()); }
+                last_tip = None;
+                continue;
+            }
             if !selected_review.current(&node).await? { last_tip = None; continue; }
-            let mut attempt = selected_replay::OriginalAttempt::new(&dispatch, selected_review);
+            let mut attempt = selected_replay::OriginalAttempt::new(&dispatch, selected_review, signed_deadline.is_some());
             let result = submit_selected_packet(&node, &stage, tip, live.parent, panel_close, &mut attempt).await;
             match attempt.finish(result) {
                 Ok(Submission::DispatchWait(wait)) => {
@@ -3641,7 +3665,12 @@ fn check_claim_group_acceptance(expected: &[Transaction], accepted: &[Hash64], t
         return Err(CliError::new(exit::PAID_SUBMISSION_UNCONFIRMED, "selected tip moved during claim group reconciliation"));
     }
     let ids = expected.iter().map(Transaction::id).collect::<std::collections::HashSet<_>>();
-    if !(2..=3).contains(&expected.len()) || ids.len() != expected.len() {
+    // A reviewed Original can carry producer and supplier consent. Do
+    // not expand the shape of any G14, Final, Court or award group.
+    let supplied_original = expected.len() == 4
+        && expected[0].payload.starts_with(kaspa_consensus_core::palw_tb1::qf1_original_carrier::TAG)
+        && kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference::is_carrier(&expected[1]);
+    if (!(2..=3).contains(&expected.len()) && !supplied_original) || ids.len() != expected.len() {
         return Err(error("invalid signed claim group"));
     }
     if !ids.iter().all(|id| accepted.iter().filter(|other| *other == id).count() == 1) || together != expected.len() {
@@ -4456,12 +4485,14 @@ async fn submit_connected(
     }
     // Never fill in missing claim group members after a partial selected spend.
     // Reconcile once before the first send, including retries of the original pin.
-    let atomic_group = court_pair || native.iter().any(|tx| claim_group_marker(&tx.payload));
+    let followed_original = original_attempt.is_some() && original_review.is_some();
+    let atomic_group = followed_original || court_pair || native.iter().any(|tx| claim_group_marker(&tx.payload));
     let acceptance_pin = review.unwrap_or(&stage).pinned_block;
-    let review_parent = review.filter(|saved| atomic_group
+    let sibling_review = followed_original && original_attempt.as_ref().is_some_and(|attempt| attempt.signed_winner);
+    let review_parent = review.filter(|saved| sibling_review || (atomic_group
         && saved.genesis == kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash
         && !node.params.is_paid_devnet() && node.params.isolated_gc2_profile().is_none()
-        && (saved.g14_approval.is_some() != saved.public_final.is_some()))
+        && (saved.g14_approval.is_some() != saved.public_final.is_some())))
         .map(|saved| saved.source_parent);
     let report = |recovered| {
         if let Some(value) = submission_report(&native, recovered && require_pinned_tip) {
@@ -4960,6 +4991,30 @@ mod tests {
         let changed = tx(3);
         changed.set_mass(1);
         assert!(signed_members_in_source(&[tx(1), tx(2), changed], &group).is_err());
+    }
+
+    #[test]
+    fn original_supplier_acceptance_never_authorizes_filling_in_missing_members() {
+        use kaspa_consensus_core::{palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
+            palw_tb1::qf1_original_carrier, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
+        let h = Hash64::from_u64_word;
+        let reference = Moe2AwardReference { claim:h(1), close:h(2), slot:3, reservation:h(4), attempt:[5;32] };
+        let tx = |payload| Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload);
+        let group = [tx(qf1_original_carrier::TAG.to_vec()), tx(reference.encode().to_vec()), tx(vec![3]), tx(vec![4])];
+        let ids = group.each_ref().map(Transaction::id);
+        for n in [3, 4] {
+            let expected = &group[..n];
+            assert!(check_claim_group_acceptance(expected, &ids[..n], n, true).is_ok());
+            for missing in 0..n {
+                let mut partial = ids[..n].to_vec();
+                partial.remove(missing);
+                assert!(check_claim_group_acceptance(expected, &partial, n, true).is_err());
+            }
+            assert!(check_claim_group_acceptance(expected, &ids[..n], n-1, true).is_err());
+            assert!(check_claim_group_acceptance(expected, &ids[..n], n, false).is_err());
+        }
+        let unrelated = [tx(vec![1]), tx(vec![2]), tx(vec![3]), tx(vec![4])];
+        assert!(check_claim_group_acceptance(&unrelated, &unrelated.each_ref().map(Transaction::id), 4, true).is_err());
     }
 
     #[test]
