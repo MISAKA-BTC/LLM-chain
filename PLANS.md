@@ -8915,3 +8915,7 @@ Codex②の 083cac286c を祖先に含む本体に、Codex③の実装 cedf798d2
 基点 d686878f67。ed0a5fb608 で通常のTB1保守停止前の同期・役務照合、e131b7e811 でGC2のPOSITION受理順と公開世代の再照合を追加。Rust 11ファイルの構文と差分検査。回帰定義12件、実行は別担当。[通常入口と制約](docs/maintenance/t13-rfc-implementation.md#integration-60)、[全46項目への引継ぎ](docs/devnet/t13-market-rewards.md#market-60)、[進捗と残件](docs/maintenance/t13-integration-status.md)。
 
 ②の 854591eeab から 83ad45774b まで24件、56ファイルを 05a697f054 で統合済み。codex/t13-resident-recovery の完了後に[並列Jobの資源予約](docs/maintenance/t13-job-resources-goal.md)を分担する案。未納品の作業は加算しない。GPT APIは合成例レビュー4件完了、入力1,151、出力6,626（うち推論999）、合計7,777、推定0.274248米ドル。担当別の入力ハッシュ・採否は ../evidence/integrated-operations60/ の各 notes.md。型検査、実動、DB、署名、資金、配備、公開発効、pushは行っていない。
+
+### 2026-12-28　Codex③　clients58　市場の通番、Falconの受領と期限後の役務
+
+[両リポジトリの変更順と検証担当向け手順](docs/maintenance/t13-client-ordered-writers.md)。LLMarket実装末尾 `cf6c41b180`、Studio実装末尾 `29f8d2d`、手順込み `90d917a`。認証済みの処理順で候補が一意のときだけ消費原本を特定し、追加のv2保存原本でWallet・WASMから再照合する。Falconの支出と移行記録、失効後の保存結果と役務を再読込。途中の注文履歴、独立復旧、一般旧資産、認証済みの外部履行は本体・運用側に依存。型検査、ビルド、回帰実行、46行の実測、公開再現は未実施。

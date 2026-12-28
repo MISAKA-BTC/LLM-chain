@@ -74,3 +74,8 @@ GPT APIは今回1件。開発元Agent Graphの独立会話で合成例をreview 
 ### 2026-12-28　Codex③　clients57
 
 [実装、回帰、再開条件](t13-client-source-order.md)。WalletとWASMにPOSITIONとP2の明示的な原本保存を追加。独立IDとハンドルを再入力し、最新の選択枝で再照会。送信権や利用可能額は復元しない。実行検証待ち。
+
+
+### 2026-12-28　Codex③　clients58
+
+Wallet・WASMで追加の orderedActionCheckpoint を従来の照会入口から再読込。v2の候補列を両時点で再確認し、手数料支払原本とFalcon実行の照合を追加。[変更順、受入手順と残件](t13-client-ordered-writers.md)。実行検証は未実施。

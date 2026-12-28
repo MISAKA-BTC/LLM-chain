@@ -86,3 +86,8 @@ GPT API は clients50/position 担当 tests、GPT-6.3 Astra high。合成例の�
 ### 2026-12-28　Codex③　clients57
 
 [実装、回帰、再開条件](t13-client-source-order.md)。親・空グループ・直接EXECを含む元のGC2受理順を再照合。別bodyの買い約定で賄う後続移転を追跡。旧応答でEXEC元を取得できない場合は効果不明。実行検証待ち。
+
+
+### 2026-12-28　Codex③　clients58
+
+同一通番の候補を完全なGC2受理順と前後の通番で照合。曖昧な効果は保留し、非消費原本に返金を帰属しない。[変更順、受入手順と残件](t13-client-ordered-writers.md)。実行検証は未実施。

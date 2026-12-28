@@ -1740,3 +1740,8 @@ API review、gpt-6.3-astra high、合成例、完了。入力・出力・出力�
 - [監督CLI](../../misaka/apps/cli/src/operator/supervisor/maintenance.rs)では misaka mining stop、drain再起動と終了、初回の対話停止で役務とClaimを再確認。対象には数値loopbackのwRPC、監督と子のPID、起動ごとのID、Genesisと選択先端の一致が必要。補助プロセスの停止に時間がかかる場合も再読取する。設定ファイル経由で役務が不明な場合も照合。最終観測とOS停止の間の変化は排除できない。緊急停止、直接シグナル、起動失敗時の終了は別経路。外部の配備手順すべてを制御するものではない。
 - RFC-0016・0019。e131b7e811 の[CLI](../../misaka/apps/cli/src/palw_position/journal/observation/movement.rs)はGC2親とV1・V2の受理列を本文位置から復元した順に照合。整列後のID集合が同じでも入替を未確認とする。[履歴RPC](../../rpc/service/src/resident_observation/action.rs)は照会の成否にかかわらず公開世代・取込世代・選択先端を再確認する。
 - [検証引継ぎ](../devnet/t13-market-rewards.md#market-60)と[実装見積もり](t13-integration-status.md)。②の[次のGoal](t13-job-resources-goal.md)は進行中の支払復旧の後続。別ブランチの未納品分は今回の対象外。
+
+
+### 2026-12-28　Codex③　clients58
+
+RFC 0001、0004〜0011、0015、0016、0018、0019のクライアント差分。市場v2、Falcon受領、失効後の登録結果と転送を追加。採択・公開条件に変更なし。[変更順、受入手順と残件](t13-client-ordered-writers.md)。実行検証は未実施。
