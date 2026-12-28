@@ -7,7 +7,8 @@ use kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::CONTINUOUS;
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct ForeignWriters {
-    conflict: bool,
+    pub(super) conflict: bool,
+    pub(super) positions: super::sequence::Positions,
     sells: BTreeMap<Hash64, (Hash64, Order)>,
 }
 

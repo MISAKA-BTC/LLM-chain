@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 mod balances;
 mod book;
 mod cross;
+mod sequence;
 use balances::Balances;
 use book::Book;
 pub use cross::ForeignWriters;
@@ -40,6 +41,7 @@ pub struct AssetRows {
     foreign: ForeignWriters,
     book: Book,
     balances: Option<Balances>,
+    shared: Option<Balances>,
 }
 
 #[derive(Default)]
@@ -116,11 +118,13 @@ impl AssetRows {
             return Err(std::io::Error::other("POSITION observation budget exceeded"));
         }
         let action = ActionRows::read(state, signer, order)?;
+        let mut foreign = foreign.clone();
+        let movement = matches!(order.side, Side::Transfer { .. } | Side::TransferFrom { .. } | Side::Approve { .. });
+        foreign.conflict |= movement && foreign.positions.overlaps(signer, candidates);
         let all = foreign.orders(candidates);
         let book = Book::read(state, profile, all.as_ref().unwrap_or(candidates), all.is_some());
-        let balances = matches!(order.side, Side::Transfer { .. } | Side::TransferFrom { .. } | Side::Approve { .. })
-            .then(|| Balances::read(state, signer, candidates))
-            .flatten();
+        let balances = (movement && !foreign.conflict).then(|| Balances::read(state, signer, candidates)).flatten();
+        let shared = foreign.conflict.then(|| foreign.positions.read(state, signer, order, candidates)).flatten();
         let point = state.last_point().ok_or_else(|| std::io::Error::other("missing POSITION checkpoint"))?;
         Ok(Self {
             scope: (signer, order, candidates.clone()),
@@ -129,15 +133,16 @@ impl AssetRows {
             daa: point.daa_score,
             profile,
             action,
-            foreign: foreign.clone(),
+            foreign,
             book,
             balances,
+            shared,
         })
     }
 
     /// The caller may exclude only a canonical, distinct first payer. If
-    /// that payer can also touch an observed account, still suppress asset
-    /// attribution with compare_writers(..., true). Never add their nonce
+    /// that payer can also touch an observed account, retain its source
+    /// and signer for a separate checked replay. Never add their nonce
     /// to the local payer's interval.
     pub fn possible_writer(order: Order, payer: Hash64, other: Order, other_payer: Option<Hash64>) -> bool {
         let Some(foreign) = other_payer else { return true };
@@ -154,7 +159,7 @@ impl AssetRows {
         let observed = |id| id == payer || id == owner || Some(id) == recipient;
         match other.side {
             Side::Transfer { recipient, .. } => observed(foreign) || observed(recipient),
-            Side::TransferFrom { owner, recipient, .. } => observed(owner) || observed(recipient),
+            Side::TransferFrom { owner, recipient, .. } => observed(foreign) || observed(owner) || observed(recipient),
             Side::Approve { .. } | Side::Cancel { .. } | Side::Replace { .. } => observed(foreign),
             // A foreign sell can credit an observed resting buyer.
             Side::Limit { buy, period, .. } => {
@@ -187,8 +192,8 @@ impl AssetRows {
             return None;
         }
         let credits = self.foreign.credits(&self, &after, p);
-        let interference = interference || credits.is_none();
-        let mut report = self.action.compare_writers(after.action, p.daa, p.transaction, candidates, interference)?;
+        let overlap = credits.is_none();
+        let mut report = self.action.compare_writers(after.action, p.daa, p.transaction, candidates, interference || overlap)?;
         // Positive nonce evidence is necessary, never sufficient. In particular
         // a duplicate candidate cannot inherit another packet's effect.
         report["assetEffect"] = Value::Null;
@@ -198,12 +203,17 @@ impl AssetRows {
         let (kind, nonce, cancelled) = action(order.side)?;
         let placement = matches!(order.side, Side::Limit { .. } | Side::Replace { .. });
         let pairs = book::auction_pairs(&self, &after, p);
-        let amounts = if placement || cancelled.is_some() {
+        let amounts = if overlap {
+            self.replay_shared(&after, p, &pairs)
+        } else if placement || cancelled.is_some() {
             self.book.change(&after.book, self.profile, *signer, *order, p.transaction, p, &pairs)
         } else {
             self.replay(&after, p, &pairs, credits?)
         };
         if let Some(a) = amounts {
+            if overlap {
+                report.as_object_mut()?.remove("interferingWriter");
+            }
             report["assetEffect"] = json!({
                 "version":1, "kind":kind, "transaction":p.transaction, "signedHash":p.signed_hash,
                 "model":order.model, "signer":signer, "nonce":nonce.to_string(), "source":p.source,
@@ -233,6 +243,38 @@ impl AssetRows {
             }
         }
         Some(report)
+    }
+
+    fn apply_book(
+        &self,
+        after: &Self,
+        p: AssetPoint,
+        pairs: &book::Pairs,
+        balances: &mut Balances,
+        credits: &mut cross::Credits,
+        id: Hash64,
+        order: Order,
+    ) -> Option<()> {
+        let a = self.book.change(&after.book, self.profile, self.scope.0, order, id, p, pairs)?;
+        // A maker may fill later in this very group. Never invent
+        // an intra-group credit at placement time.
+        let wallet = balances.wallet(self.scope.0)?;
+        if let Side::Limit { period: kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::CONTINUOUS, .. } = order.side
+        {
+            let priority = after.book.0.get(&id)?["priority"].as_u64()?;
+            *wallet = wallet.checked_add(credits.before_limit(priority)?)?;
+        }
+        *wallet = wallet.checked_add(a.released.unwrap_or(0))?.checked_sub(a.reserved_atoms.unwrap_or(0))?;
+        // The residual is credited after the full reservation
+        // debit in this action, not before the funding check.
+        if let Some(returned) = a.prevention.and_then(|r| r.returned_atoms) {
+            *wallet = wallet.checked_add(returned)?;
+        }
+        if a.reserved_sompi.is_some() && a.filled.is_some_and(|n| n != 0) {
+            let available = credits.at_placement(id, a.filled?, after.book.taker_only(id, p.accepting))?;
+            *wallet = wallet.checked_add(available)?;
+        }
+        Some(())
     }
 
     // In a mixed group all candidates must exhaust this signer's unique
@@ -269,27 +311,7 @@ impl AssetRows {
                     }
                 }
                 _ => {
-                    let a = self.book.change(&after.book, self.profile, *signer, order, id, p, pairs)?;
-                    // A maker may fill later in this very group. Never invent
-                    // an intra-group credit at placement time.
-                    let wallet = balances.wallet(*signer)?;
-                    if let Side::Limit {
-                        period: kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::CONTINUOUS, ..
-                    } = order.side
-                    {
-                        let priority = after.book.0.get(&id)?["priority"].as_u64()?;
-                        *wallet = wallet.checked_add(credits.before_limit(priority)?)?;
-                    }
-                    *wallet = wallet.checked_add(a.released.unwrap_or(0))?.checked_sub(a.reserved_atoms.unwrap_or(0))?;
-                    // The residual is credited after the full reservation
-                    // debit in this action, not before the funding check.
-                    if let Some(returned) = a.prevention.and_then(|r| r.returned_atoms) {
-                        *wallet = wallet.checked_add(returned)?;
-                    }
-                    if a.reserved_sompi.is_some() && a.filled.is_some_and(|n| n != 0) {
-                        let available = credits.at_placement(id, a.filled?, after.book.taker_only(id, p.accepting))?;
-                        *wallet = wallet.checked_add(available)?;
-                    }
+                    self.apply_book(after, p, pairs, &mut balances, &mut credits, id, order)?;
                 }
             }
         }

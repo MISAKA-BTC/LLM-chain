@@ -13,13 +13,25 @@ pub(super) struct Balances {
 impl Balances {
     pub(super) fn read(state: &PalwChainStateV2, signer: Hash64, candidates: &BTreeMap<Hash64, Order>) -> Option<Self> {
         let model = candidates.first_key_value()?.1.model;
+        Self::read_for(state, model, signer, candidates.values().map(|&o| (signer, o)))
+    }
+
+    pub(super) fn read_for(
+        state: &PalwChainStateV2,
+        model: Hash64,
+        signer: Hash64,
+        rows: impl Iterator<Item = (Hash64, Order)>,
+    ) -> Option<Self> {
         let mut b = Self { next: state.moe3_next_nonce(model, signer).ok()?, ..Self::default() };
-        for &o in candidates.values() {
+        for (payer, o) in rows {
+            if payer != signer && !b.other_nonces.contains_key(&payer) {
+                b.other_nonces.insert(payer, state.moe3_next_nonce(model, payer).ok()?);
+            }
             let (owner, spender, destination) = match o.side {
-                Side::Transfer { recipient, .. } => (signer, signer, Some(recipient)),
-                Side::TransferFrom { owner, recipient, .. } => (owner, signer, Some(recipient)),
-                Side::Approve { spender, .. } => (signer, spender, None),
-                Side::Limit { .. } | Side::Cancel { .. } | Side::Replace { .. } => (signer, signer, None),
+                Side::Transfer { recipient, .. } => (payer, payer, Some(recipient)),
+                Side::TransferFrom { owner, recipient, .. } => (owner, payer, Some(recipient)),
+                Side::Approve { spender, .. } => (payer, spender, None),
+                Side::Limit { .. } | Side::Cancel { .. } | Side::Replace { .. } => (payer, payer, None),
                 _ => return None,
             };
             if o.model != model {
@@ -40,6 +52,15 @@ impl Balances {
             }
         }
         Some(b)
+    }
+
+    pub(super) fn advance(&mut self, signer: Hash64, payer: Hash64, nonce: u64) -> Option<()> {
+        let next = if payer == signer { &mut self.next } else { self.other_nonces.get_mut(&payer)? };
+        if *next != nonce {
+            return None;
+        }
+        *next = nonce.checked_add(1)?;
+        Some(())
     }
 
     pub(super) fn observes(&self, owner: Hash64) -> bool {
@@ -81,6 +102,14 @@ impl Balances {
             a.effective = Some(amount);
         }
         Some(a)
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_account(mut self, payer: Hash64, nonce: u64, balance: u128, spender: Hash64, allowance: u128) -> Self {
+        self.other_nonces.insert(payer, nonce);
+        self.atoms.insert((payer, None), balance);
+        self.allowances.insert(((payer, None), spender), allowance);
+        self
     }
 
     #[cfg(test)]

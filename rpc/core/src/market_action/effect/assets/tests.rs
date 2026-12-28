@@ -91,6 +91,7 @@ fn rows(
         daa: if post { 20 } else { 19 },
         profile: Some(profile()),
         foreign: ForeignWriters::default(),
+        shared: None,
         action: ActionRows::fixture(order, signer, next, movement),
         book,
         balances: Some(Balances::fixture(next, signer, h(4), source, dest, allowance)),
@@ -583,4 +584,120 @@ fn later_limit_priority_can_establish_a_maker_fill_before_a_transfer() {
     assert!(run(5, 6).is_null());
     assert!(run(5, 5).is_null());
     assert!(run(3, 5).is_null());
+}
+
+fn shared_transfer(source: Hash64, index: usize, recipient: Hash64, next: u64, dest: u128) -> (AssetRows, AssetRows) {
+    let signed = order(Side::Transfer { recipient: h(4), atoms: 9, nonce: 6 });
+    let other = order(Side::Transfer { recipient, atoms: 5, nonce: 6 });
+    let local = BTreeMap::from([(h(7), signed)]);
+    let mut foreign = ForeignWriters::default();
+    foreign.observe(signed, h(3), h(40), other, h(30));
+    foreign.record_position(h(7), signed, Some(h(3)), h(9), 4);
+    foreign.record_position(h(40), other, Some(h(30)), source, index);
+    let pair = |post, signer_next, value, received, foreign_next, foreign_value| {
+        let mut row = rows(post, &local, signer_next, Book::default(), value, received, 0);
+        row.foreign = foreign.clone();
+        row.shared = Some(row.balances.clone().unwrap().with_account(h(30), foreign_next, foreign_value, h(30), 0));
+        row
+    };
+    let incoming = recipient == h(3);
+    (pair(false, 6, if incoming { 4 } else { 9 }, 0, 6, 12), pair(true, 7, 0, dest, next, 7))
+}
+
+#[test]
+fn overlapping_credits_need_each_payers_nonce_and_all_wallets() {
+    let run = |(a, b): (AssetRows, AssetRows)| a.compare(b, point()).unwrap();
+    let result = run(shared_transfer(h(50), 1, h(4), 7, 14));
+    assert_eq!(result["assetEffect"]["effectiveAtoms"], "9");
+    assert_eq!(result["nonceUse"]["writers"].as_array().unwrap().len(), 1);
+    assert!(result.get("interferingWriter").is_none());
+    assert!(result["confirmed"].is_null());
+    assert_eq!(result["after"]["recipientAtoms"], "14");
+    for rows in [shared_transfer(h(50), 1, h(4), 8, 14), shared_transfer(h(50), 1, h(4), 7, 9)] {
+        let out = run(rows);
+        assert_eq!(out["interferingWriter"], true);
+        assert!(out["assetEffect"].is_null());
+    }
+    let (mut a, mut b) = shared_transfer(h(50), 1, h(4), 7, 14);
+    let target = a.scope.1;
+    a.foreign.record_position(h(7), target, Some(h(3)), h(60), 1);
+    b.foreign = a.foreign.clone();
+    assert!(run((a, b))["assetEffect"].is_null());
+}
+
+#[test]
+fn incoming_funds_require_an_earlier_slot_or_selected_parent() {
+    let effect = |source, index| {
+        let (a, b) = shared_transfer(source, index, h(3), 7, 9);
+        a.compare(b, point()).unwrap()["assetEffect"].clone()
+    };
+    assert_eq!(effect(h(9), 3)["effectiveAtoms"], "9");
+    assert_eq!(effect(h(6), 8)["effectiveAtoms"], "9");
+    for (source, index) in [(h(9), 4), (h(9), 5), (h(50), 1)] {
+        assert!(effect(source, index).is_null());
+    }
+}
+
+#[test]
+fn delegated_allowance_uses_the_exact_approval_slot() {
+    let delegated = order(Side::TransferFrom { owner: h(30), recipient: h(4), atoms: 9, nonce: 6 });
+    let approval = order(Side::Approve { spender: h(3), atoms: 12, nonce: 20 });
+    let local = BTreeMap::from([(h(7), delegated)]);
+    let run = |source, index, left| {
+        let mut foreign = ForeignWriters::default();
+        foreign.observe(delegated, h(3), h(40), approval, h(30));
+        foreign.record_position(h(7), delegated, Some(h(3)), h(9), 4);
+        foreign.record_position(h(40), approval, Some(h(30)), source, index);
+        let snapshot = |post, next, owner_nonce, held, dest, allowed| {
+            let mut r = rows(post, &local, next, Book::default(), held, dest, allowed);
+            let m = MovementRows {
+                order: delegated,
+                signer: h(3),
+                nonce: next,
+                owner_nonce,
+                source: held,
+                destination: Some(dest),
+                allowance: allowed,
+            };
+            r.action = ActionRows::fixture(delegated, h(3), next, Some(m));
+            r.shared =
+                Some(Balances::fixture(next, h(3), h(4), 0, dest, 0).with_account(h(30), owner_nonce, held, h(3), allowed));
+            r.foreign = foreign.clone();
+            r
+        };
+        snapshot(false, 6, 20, 10, 0, 11).compare(snapshot(true, 7, 21, 1, 9, left), point()).unwrap()["assetEffect"].clone()
+    };
+    let first = run(h(9), 2, 3);
+    assert_eq!(first["allowanceBeforeAtoms"], "12");
+    assert_eq!(first["allowanceAfterAtoms"], "3");
+    let later = run(h(9), 7, 12);
+    assert_eq!(later["allowanceBeforeAtoms"], "11");
+    assert_eq!(later["allowanceAfterAtoms"], "2");
+    assert!(run(h(9), 7, 3).is_null());
+    assert!(run(h(50), 1, 3).is_null());
+}
+
+#[test]
+fn incoming_credit_and_listing_hold_need_the_signed_open_order() {
+    let transfer = order(Side::Transfer { recipient: h(4), atoms: 9, nonce: 6 });
+    let sell = limit(false, ROUND_BASE, 5);
+    let credit = order(Side::Transfer { recipient: h(3), atoms: 15, nonce: 8 });
+    let local = BTreeMap::from([(h(7), transfer), (h(5), sell)]);
+    let run = |index, record| {
+        let mut foreign = ForeignWriters::default();
+        foreign.observe(transfer, h(3), h(49), credit, h(30));
+        foreign.record_position(h(5), sell, Some(h(3)), h(9), 2);
+        foreign.record_position(h(7), transfer, Some(h(3)), h(9), 4);
+        foreign.record_position(h(49), credit, Some(h(30)), h(9), index);
+        let mut a = rows(false, &local, 5, Book(BTreeMap::from([(h(5), json!({"status":"not-found"}))])), 9, 0, 0);
+        let mut b = rows(true, &local, 7, Book(BTreeMap::from([(h(5), record)])), 0, 9, 0);
+        a.shared = Some(a.balances.take().unwrap().with_account(h(30), 8, 15, h(30), 0));
+        b.shared = Some(b.balances.take().unwrap().with_account(h(30), 9, 0, h(30), 0));
+        a.foreign = foreign.clone();
+        b.foreign = foreign;
+        a.compare(b, point()).unwrap()["assetEffect"].clone()
+    };
+    assert_eq!(run(1, open(h(5), false))["effectiveAtoms"], "9");
+    assert!(run(3, open(h(5), false)).is_null());
+    assert!(run(1, open(h(50), false)).is_null());
 }

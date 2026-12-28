@@ -191,6 +191,7 @@ fn candidates(
                 matched += 1;
             }
             if id == q.transaction {
+                foreign.record_position(id, *target, Some(q.signer), source, index);
                 check_original(q, source, index, bytes, &borsh::to_vec(tx)?)?;
             } else if let Some(raw) = tx.payload.get(8..)
                 && let Ok(candidate) = borsh::from_slice::<Order>(raw)
@@ -200,6 +201,7 @@ fn candidates(
             {
                 rows.insert(id, candidate);
                 let key = possible_payer(tx);
+                foreign.record_position(id, candidate, key, source, index);
                 // Only exclude an ID if every occurrence had a canonical
                 // foreign key. Foreign credits still inhibit attribution.
                 if let Some(payer) = key.filter(|k| *k != q.signer) {
