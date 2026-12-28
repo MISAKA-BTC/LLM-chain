@@ -51,6 +51,40 @@ pub(super) fn retain_checked_vote(
     }
     retain_once(root, &name, packet)
 }
+
+// The aggregate is the exact public packet retained before the action debit
+// and outbox entry. Reopen it before spending another peer attempt, even if
+// some intermediate vote files are unavailable after a restart. The caller
+// still checks its own vote, custody and every individual file that exists.
+fn short_quorum(
+    root: &Path,
+    keys: &[[u8; 2592]; 4],
+    scope: (Hash64, Hash64, Hash64),
+    votes: &[(usize, Vec<u8>)],
+) -> io::Result<Option<Vec<u8>>> {
+    let (round, close, freeze) = scope;
+    let name = format!("fast-cycle-short-aggregate-{round}");
+    if let Some(prior) = bounded_packet(&root.join(&name), wire::SHORT_PACKET_BYTES)? {
+        if wire::short_header(&prior)? != scope {
+            return Err(bad("original short-freeze quorum changed scope"));
+        }
+        wire::verify_short(keys, &prior)?;
+        return Ok(Some(prior));
+    }
+    if votes.len() < 3 { return Ok(None); }
+    let mut packet = wire::short_message(round, close, freeze);
+    for (seat, signed) in votes.iter().take(3) {
+        if signed.len() != VOTE_BYTES || !signed.starts_with(&packet[..wire::SHORT_MESSAGE_BYTES]) {
+            return Err(bad("short-freeze vote differs from selected scope"));
+        }
+        packet.push(u8::try_from(*seat).map_err(bad)?);
+        packet.extend_from_slice(&signed[wire::SHORT_MESSAGE_BYTES..]);
+    }
+    wire::verify_short(keys, &packet)?;
+    retain_once(root, &name, &packet)?;
+    Ok(Some(packet))
+}
+
 // A successful read may find no publication yet, for example when our
 // release is already accepted but a third holder is still outstanding.
 // Even a replayed vote or an attempted journal debit consumes the turn.
@@ -124,6 +158,17 @@ impl ActiveWorker {
                     votes.push((voter, packet));
                 }
             }
+            let freeze = round.freeze.ok_or_else(|| bad("short quorum lost native freeze"))?;
+            let scope = (round.round.id(), freeze.close.block, freeze.freeze);
+            check_publication(snapshot)(native)?;
+            if let Some(packet) = short_quorum(&self.root, &snapshot.holder_keys, scope, &votes)? {
+                check_publication(snapshot)(native)?;
+                self.authority.packet(&self.root, snapshot.point.daa_score, round.round.id(), "short-freeze", &packet)?;
+                self.queue_publication(snapshot.lease.id(), cycle.sequence, round.round.id(), "short-freeze".into(), packet)?;
+                // Share publication requires the native acceptance of this packet.
+                work.packet = true;
+                return Ok(work);
+            }
             let peers_to_poll: Vec<_> = (seat + 1..4).collect();
             let resident = snapshot.lease.lease.resident();
             // A retained vote, local cooldown or exhausted route must not
@@ -131,7 +176,6 @@ impl ActiveWorker {
             // One real attempt at most, including on network failure.
             let probes = if resident { peers_to_poll.len() } else { peers_to_poll.len().min(1) };
             for _ in 0..probes {
-                if votes.len() >= 3 { break; }
                 let peer = peers_to_poll[self.next_route % peers_to_poll.len()];
                 self.next_route = self.next_route.wrapping_add(1);
                 if self.short_replies.busy(peer) || self.dials.busy(peer) || self.sessions.waiting_for_view(peer) { continue; }
@@ -168,24 +212,6 @@ impl ActiveWorker {
                     }
                 }
             }
-            if votes.len() >= 3 {
-                view::current(native, snapshot.tip, snapshot.import_epoch)?;
-                let freeze = round.freeze.ok_or_else(|| bad("short quorum lost native freeze"))?;
-                let mut packet = wire::short_message(round.round.id(), freeze.close.block, freeze.freeze);
-                for (seat, signed) in votes.into_iter().take(3) {
-                    packet.push(seat as u8);
-                    packet.extend_from_slice(&signed[wire::SHORT_MESSAGE_BYTES..]);
-                }
-                wire::verify_short(&snapshot.holder_keys, &packet)?;
-                let name = format!("fast-cycle-short-aggregate-{}", round.round.id());
-                if let Some(prior) = bounded_packet(&self.root.join(&name), wire::SHORT_PACKET_BYTES)? {
-                    wire::verify_short(&snapshot.holder_keys, &prior)?;
-                    if wire::short_header(&prior)? != wire::short_header(&packet)? { return Err(bad("original short-freeze quorum changed scope")); }
-                    packet = prior;
-                } else { retain_once(&self.root, &name, &packet)?; }
-                self.authority.packet(&self.root, snapshot.point.daa_score, round.round.id(), "short-freeze", &packet)?;
-                self.queue_publication(snapshot.lease.id(), cycle.sequence, round.round.id(), "short-freeze".into(), packet)?;
-            }
         }
         let packets = custody.release_packets(native, snapshot, cycle, round, &self.key, &self.storage, &mut |name, message| {
             work.journal = true;
@@ -219,6 +245,56 @@ impl ActiveWorker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn quorum_fixture(scope: (Hash64, Hash64, Hash64)) -> ([[u8; 2592]; 4], Vec<(usize, Vec<u8>)>) {
+        let message = wire::short_message(scope.0, scope.1, scope.2);
+        let mut keys = [[0; 2592]; 4];
+        let mut votes = Vec::new();
+        for (seat, public) in keys.iter_mut().enumerate() {
+            let key = ml_dsa_87::generate_key_pair([seat as u8 + 1; 32]);
+            *public = *key.verification_key.as_ref();
+            let signature = ml_dsa_87::sign(&key.signing_key, &message, wire::SHORT_DOMAIN, [0; 32]).unwrap();
+            let mut vote = message.clone();
+            vote.extend_from_slice(signature.as_slice());
+            votes.push((seat, vote));
+        }
+        (keys, votes)
+    }
+
+    #[test]
+    fn retained_short_quorum_survives_missing_votes_and_a_different_available_subset() {
+        let dir = tempfile::tempdir().unwrap();
+        let h = Hash64::from_u64_word;
+        let scope = (h(1), h(2), h(3));
+        let (keys, votes) = quorum_fixture(scope);
+        let read = |rows: &[(usize, Vec<u8>)]| short_quorum(dir.path(), &keys, scope, rows);
+        assert!(read(&votes[..2]).unwrap().is_none());
+        let first = read(&votes[1..]).unwrap().unwrap();
+        assert_eq!(wire::verify_short(&keys, &first).unwrap(), 0b1110);
+        for rows in [&votes[1..2], &votes[1..3], &votes[..]] {
+            assert_eq!(read(rows).unwrap().as_ref(), Some(&first));
+        }
+    }
+
+    #[test]
+    fn retained_short_quorum_rejects_branch_key_or_signature_changes_without_reassembly() {
+        let dir = tempfile::tempdir().unwrap();
+        let h = Hash64::from_u64_word;
+        let scope = (h(1), h(2), h(3));
+        let (keys, votes) = quorum_fixture(scope);
+        let mut first = short_quorum(dir.path(), &keys, scope, &votes).unwrap().unwrap();
+        for changed in [(h(1), h(9), h(3)), (h(1), h(2), h(9))] {
+            assert!(short_quorum(dir.path(), &keys, changed, &votes[..1]).is_err());
+        }
+        let mut replaced = keys;
+        replaced.swap(0, 3);
+        assert!(short_quorum(dir.path(), &replaced, scope, &votes[..1]).is_err());
+        let path = dir.path().join(format!("fast-cycle-short-aggregate-{}", scope.0));
+        first[wire::SHORT_PACKET_BYTES - 1] ^= 1;
+        std::fs::write(&path, &first).unwrap();
+        assert!(short_quorum(dir.path(), &keys, scope, &votes).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), first);
+    }
 
     #[test]
     fn empty_retained_publication_yields_to_an_independent_round_in_the_same_lease() {
