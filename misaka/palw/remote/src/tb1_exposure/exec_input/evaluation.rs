@@ -1,6 +1,7 @@
 //! Non-paying, one-seat replay. A local mismatch is not a Court decision.
 //! Only a disclosure authenticated by the existing local relation can be filed.
 use super::*;
+use std::time::Instant;
 use crate::tb1_exposure::{
     exec_input::{check_audit_view, terminal_case::TerminalOutcome},
     qf1::Qf1Use,
@@ -77,12 +78,78 @@ fn resolve(
     Ok(EvaluationOutcome::ApprovalMessage(replay_message(&draw.duty, actor)))
 }
 
+// Neither origin can choose a different actor, deadline, or Original.
+enum Replay<'a, 'b> {
+    Local(&'a LocalInstance<'b>),
+    Worker(&'a Qf1WorkerPaths<'b>, Instant),
+}
+
+fn independent_body(mut command: std::process::Command, deadline: Instant) -> io::Result<LocalOriginalBody> {
+    // Supplying the producer's length or ticket could cause an early exit
+    // on mismatch, before the child has completed its own replay.
+    command.arg("--worker-evaluation-body");
+    worker::run(command, deadline)
+}
+
+impl Replay<'_, '_> {
+    fn check_time(&self) -> io::Result<()> {
+        if let Self::Worker(_, deadline) = self
+            && Instant::now() >= *deadline
+        {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        Ok(())
+    }
+
+    fn produce(&self, native: &dyn ConsensusApi, input: &DerivedExecInput<'_>, view: &EvaluationView) -> io::Result<LocalOriginalBody> {
+        match self {
+            Self::Local(instance) => Ok(input.produce_qf1_original(native, instance, None).map_err(io::Error::other)?.body()),
+            Self::Worker(paths, deadline) => {
+                self.check_time()?;
+                let mut tokens = tempfile::NamedTempFile::new()?;
+                serde_json::to_writer(tokens.as_file_mut(), input.tokens())?;
+                let command = input.qf1_worker_command(native, paths, tokens.path())?;
+                view.check(native)?;
+                let body = independent_body(command, *deadline)?;
+                self.check_time()?;
+                input.checked_qf1_roots(&body)?;
+                Ok(body)
+            }
+        }
+    }
+}
+
+struct EvaluationView {
+    tip: Hash64,
+    epoch: u64,
+    publication: Option<u64>,
+}
+
+impl EvaluationView {
+    fn capture(native: &dyn ConsensusApi, tip: Hash64) -> io::Result<Self> {
+        let publication = native.palw_producer_read_generation_v1();
+        let epoch = stable_import_epoch(native)?;
+        let view = Self { tip, epoch, publication };
+        view.check(native)?;
+        Ok(view)
+    }
+
+    fn check(&self, native: &dyn ConsensusApi) -> io::Result<()> {
+        check_audit_view(native, self.tip, self.epoch)?;
+        if self.publication != native.palw_producer_read_generation_v1() {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(())
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn evaluate(
     native: &dyn ConsensusApi,
     input: &DerivedExecInput<'_>,
     draw: &PanelReplayDuty,
-    instance: &LocalInstance<'_>,
+    run: &Replay<'_, '_>,
+    view: &EvaluationView,
     key: &MLDSA87VerificationKey,
     producer: Option<Hash64>,
     certified: bool,
@@ -93,14 +160,26 @@ fn evaluate(
     }
     let actor = actor_id(key);
     check_seat(&draw.selected, actor, actor_id(input.owner), producer)?;
-    let (body, owner) = read_published_qf1_original(native, draw.original_block)?;
-    if input.read_qf1_original(native, draw.original_block, &body, &owner)? != draw.original {
-        return Err(invalid("different QF1 evaluation Original"));
+    let read_claim = || {
+        let (body, owner) = read_published_qf1_original(native, draw.original_block)?;
+        if input.read_qf1_original(native, draw.original_block, &body, &owner)? != draw.original {
+            return Err(invalid("different QF1 evaluation Original"));
+        }
+        Ok(body)
+    };
+    let body = read_claim()?;
+    view.check(native)?;
+    let replay = run.produce(native, input, view)?;
+    view.check(native)?;
+    if matches!(run, Replay::Worker(..)) && read_claim()? != body {
+        return Err(invalid("QF1 evaluation Original changed during worker replay"));
     }
-    // Determine EOS, counts, roots and ticket independently of the producer.
-    let replay = input.produce_qf1_original(native, instance, None).map_err(io::Error::other)?.body();
+    // Only an authenticated disclosure can establish a direct case. A
+    // subprocess returns roots, never Court evidence or a local verdict.
     let program;
-    let disclosure = if body != replay && evidence.is_none() && certified && body.counts[3] != replay.counts[3] {
+    let disclosure = if let Replay::Local(instance) = run
+        && evidence.is_none() && certified && body.counts[3] != replay.counts[3]
+    {
         program = instance.program_disclosure().map_err(io::Error::other)?;
         Some(Qf1TerminalCarrier {
             relation: Qf1TerminalRelation::TraceGeometry,
@@ -127,12 +206,38 @@ impl LocalReplayDraw {
         key: &MLDSA87VerificationKey,
         evidence: Option<Qf1TerminalCarrier<'_>>,
     ) -> io::Result<EvaluationOutcome> {
-        let epoch = stable_import_epoch(native)?;
-        let tip = native.get_sink();
+        self.evaluate_published(native, input, key, Replay::Local(instance), evidence)
+    }
+
+    /// One-seat non-paying evaluation with an operator-configured verifier.
+    /// The parent authenticates both the Original and any supplied disclosure.
+    pub fn evaluate_published_worker(
+        &self,
+        native: &dyn ConsensusApi,
+        input: &DerivedExecInput<'_>,
+        key: &MLDSA87VerificationKey,
+        paths: &Qf1WorkerPaths<'_>,
+        deadline: Instant,
+        evidence: Option<Qf1TerminalCarrier<'_>>,
+    ) -> io::Result<EvaluationOutcome> {
+        self.evaluate_published(native, input, key, Replay::Worker(paths, deadline), evidence)
+    }
+
+    fn evaluate_published(
+        &self,
+        native: &dyn ConsensusApi,
+        input: &DerivedExecInput<'_>,
+        key: &MLDSA87VerificationKey,
+        run: Replay<'_, '_>,
+        evidence: Option<Qf1TerminalCarrier<'_>>,
+    ) -> io::Result<EvaluationOutcome> {
+        run.check_time()?;
+        let view = EvaluationView::capture(native, native.get_sink())?;
         self.live(native)?;
-        let result = evaluate(native, input, &self.replay_duty(), instance, key, None, false, evidence)?;
+        let result = evaluate(native, input, &self.replay_duty(), &run, &view, key, None, false, evidence)?;
         self.live(native)?;
-        check_audit_view(native, tip, epoch)?;
+        view.check(native)?;
+        run.check_time()?;
         Ok(result)
     }
 }
@@ -149,8 +254,36 @@ impl BranchExecInput<'_> {
         key: &MLDSA87VerificationKey,
         evidence: Option<Qf1TerminalCarrier<'_>>,
     ) -> io::Result<EvaluationOutcome> {
-        let epoch = stable_import_epoch(native)?;
-        check_audit_view(native, self.parent, epoch)?;
+        self.evaluate_native(native, state, original, key, Replay::Local(instance), evidence)
+    }
+
+    /// Keep the original native draw and Court checks when replay is delegated
+    /// to a local child process. Child output alone is never a refutation.
+    #[allow(clippy::too_many_arguments)]
+    pub fn evaluate_native_worker(
+        &self,
+        native: &dyn ConsensusApi,
+        state: &PalwChainStateV2,
+        original: Hash64,
+        key: &MLDSA87VerificationKey,
+        paths: &Qf1WorkerPaths<'_>,
+        deadline: Instant,
+        evidence: Option<Qf1TerminalCarrier<'_>>,
+    ) -> io::Result<EvaluationOutcome> {
+        self.evaluate_native(native, state, original, key, Replay::Worker(paths, deadline), evidence)
+    }
+
+    fn evaluate_native(
+        &self,
+        native: &dyn ConsensusApi,
+        state: &PalwChainStateV2,
+        original: Hash64,
+        key: &MLDSA87VerificationKey,
+        run: Replay<'_, '_>,
+        evidence: Option<Qf1TerminalCarrier<'_>>,
+    ) -> io::Result<EvaluationOutcome> {
+        run.check_time()?;
+        let view = EvaluationView::capture(native, self.parent)?;
         let point = state.last_point().ok_or(io::ErrorKind::WouldBlock)?;
         let draw = state.qf1_panel_draw(original).ok_or(io::ErrorKind::WouldBlock)?;
         if !self.native_certificate
@@ -173,11 +306,13 @@ impl BranchExecInput<'_> {
                 Ok::<_, io::Error>(actor_id(&MLDSA87VerificationKey::new(key)))
             })
             .transpose()?;
-        let mut result = evaluate(native, &self.input, &draw, instance, key, producer, true, evidence)?;
+        let mut result = evaluate(native, &self.input, &draw, &run, &view, key, producer, true, evidence)?;
         // Use the same bounded selected-chain reader as the public monitor.
         // Do not derive an award reference or a funded request for evaluation.
         use kaspa_consensus_core::palw_tb1::panel_material::PublicEndRecord::{End, LastChunk};
-        if matches!(result, EvaluationOutcome::NeedsOpening { .. })
+        // The supervised worker journals the mismatch before doing any history I/O.
+        if matches!(run, Replay::Local(_))
+            && matches!(result, EvaluationOutcome::NeedsOpening { .. })
             && evidence.is_none()
             && [LastChunk, End].into_iter().all(|record| state.qf1_public_answer_request(original, record).is_some())
         {
@@ -202,7 +337,9 @@ impl BranchExecInput<'_> {
         if matches!(result, EvaluationOutcome::ApprovalMessage(_)) && !state.qf1_evaluation_reply_open(original) {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        check_audit_view(native, self.parent, epoch)?;
+        self.input.check_live(native)?;
+        view.check(native)?;
+        run.check_time()?;
         Ok(result)
     }
 }
@@ -225,6 +362,78 @@ mod tests {
 
     fn body() -> LocalOriginalBody {
         LocalOriginalBody { counts: [1, 1, 1, 100], roots: [Hash64::from_bytes([7; 64]); 4], ticket: [8; 32] }
+    }
+
+    #[test]
+    fn evaluation_rechecks_publication_epoch_and_tip_after_full_replay() {
+        use kaspa_consensus_core::{errors::pruning::PruningImportResult, pruning::PruningImportSessionStateV1};
+
+        #[derive(Clone, Copy)]
+        struct Branch {
+            tip: Hash64,
+            epoch: u64,
+            publication: Option<u64>,
+        }
+
+        impl ConsensusApi for Branch {
+            fn get_sink(&self) -> Hash64 {
+                self.tip
+            }
+
+            fn pruning_import_status(&self) -> PruningImportResult<(PruningImportSessionStateV1, bool)> {
+                Ok((PruningImportSessionStateV1 { epoch: self.epoch, ..Default::default() }, true))
+            }
+
+            fn palw_producer_read_generation_v1(&self) -> Option<u64> {
+                self.publication
+            }
+        }
+
+        let branch = Branch { tip: draw().certificate, epoch: 3, publication: Some(10) };
+        let pinned = EvaluationView::capture(&branch, branch.tip).unwrap();
+        pinned.check(&branch).unwrap();
+        for changed in [
+            Branch { publication: Some(12), ..branch },
+            Branch { publication: None, ..branch },
+            Branch { epoch: 4, ..branch },
+            Branch { tip: draw().original_block, ..branch },
+        ] {
+            assert_eq!(pinned.check(&changed).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worker_mismatch_returns_original_coordinates_but_exit_and_bad_output_do_not() {
+        let duty = draw();
+        let claimed = body();
+        let mut different = claimed.clone();
+        different.roots[3] = Hash64::default();
+        let run = |value: &str, exit: u8, deadline: Instant| {
+            let mut command = std::process::Command::new("/bin/sh");
+            command.args([
+                "-c",
+                r#"test "$#" = 3 && test "$1" = --worker-evaluation-body && test "$2" = --job-timeout-ms || exit 3
+                   printf '%s' "$BODY"; exit "$STATUS""#,
+                "worker",
+            ]);
+            command.env("BODY", value).env("STATUS", exit.to_string());
+            let replay = independent_body(command, deadline)?;
+            resolve(&duty, duty.selected[0], &claimed, &replay, None, |_| unreachable!())
+        };
+        let end = || Instant::now() + std::time::Duration::from_secs(5);
+        let matched = serde_json::to_string(&claimed).unwrap();
+        let mismatch = serde_json::to_string(&different).unwrap();
+        let outcome = run(&mismatch, 0, end()).unwrap();
+        let error = outcome.message().unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        let missing = error.get_ref().unwrap().downcast_ref::<EvaluationMismatch>().unwrap();
+        assert_eq!(missing.0, EvaluationOutcome::NeedsOpening { original: duty.original, block: duty.original_block });
+        assert!(matches!(run(&matched, 0, end()).unwrap(), EvaluationOutcome::ApprovalMessage(_)));
+        for failure in [run(&matched, 1, end()), run(&mismatch, 1, end()), run("{", 0, end())] {
+            assert!(failure.unwrap_err().get_ref().and_then(|e| e.downcast_ref::<EvaluationMismatch>()).is_none());
+        }
+        assert_eq!(run(&matched, 0, Instant::now()).unwrap_err().kind(), io::ErrorKind::TimedOut);
     }
 
     #[test]

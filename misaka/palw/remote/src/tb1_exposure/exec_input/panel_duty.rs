@@ -420,6 +420,9 @@ impl LocalReplayDraw {
         paths: &Qf1WorkerPaths<'_>,
         deadline: std::time::Instant,
     ) -> io::Result<[u8; 64]> {
+        if self.selected.len() == 1 && evaluation::local(input) {
+            return self.evaluate_published_worker(native, input, key, paths, deadline, None)?.message();
+        }
         let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
         let tip = native.get_sink();
         let mut tokens = tempfile::NamedTempFile::new()?;

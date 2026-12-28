@@ -245,3 +245,38 @@ fn qf1_evaluation_reply_needs_live_draw_and_no_pending_verdict() {
     state.set_last_point_for_tests(Some(PalwBlockContextV2 { daa_score: 10, ..delta(vec![]).point }));
     assert!(!state.qf1_evaluation_reply_open(claim));
 }
+
+#[test]
+fn only_current_nonpaying_g14_refutation_uses_an_idle_verdict_slot() {
+    let mut state = PalwChainStateV2::genesis();
+    state.set_last_point_for_tests(Some(delta(vec![]).point));
+    let claim = h(1);
+    let mut r = route();
+    let ruling = Qf1TerminalRuling { original: claim, case: h(6), verdict: [9; 64], deadline: 10, refuted: true };
+    let pending = (TABLE, key(b'V', &ruling.verdict));
+    r.aux.insert(pending.clone(), bytes(&ruling));
+    r.aux.insert((TABLE, row(b'O')), bytes(CourtStatus { pending: 1, refuted: false }));
+    let excluded = (TABLE, public_key(G14_EXCLUDED_ACTORS, claim));
+    let selected = |r: &Route, daa| {
+        let mut state = PalwChainStateV2::genesis();
+        state.set_last_point_for_tests(Some(delta(vec![]).point));
+        state.kernel_route = Some(r.clone());
+        state.next_winner_verdict(daa, &mut None).unwrap()
+    };
+    assert_eq!(selected(&r, 9), None);
+    for (owner, producer) in [(h(5), Some(h(8))), (h(8), Some(h(5)))] {
+        r.aux.insert(excluded.clone(), bytes((owner, producer)));
+        assert_eq!(selected(&r, 9), None);
+    }
+    r.aux.insert(excluded, bytes((h(7), Some(h(8)))));
+    state.kernel_route = Some(r.clone());
+    assert_eq!(state.qf1_evaluation_actor(claim), Some(h(5)));
+    assert!(!state.qf1_evaluation_reply_open(claim));
+    assert_eq!(selected(&r, 9), Some(ruling.verdict));
+    assert_eq!(selected(&r, 10), None);
+    r.aux.insert(pending.clone(), bytes(Qf1TerminalRuling { refuted: false, ..ruling.clone() }));
+    assert_eq!(selected(&r, 9), None);
+    r.aux.insert(pending, bytes(&ruling));
+    r.aux.insert((TABLE, public_key(PUBLIC_ORIGINAL, claim)), bytes(h(2)));
+    assert_eq!(selected(&r, 9), None);
+}

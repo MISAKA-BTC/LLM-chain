@@ -191,6 +191,10 @@ mod tests {
             command
         };
         let parent = tempfile::tempdir().unwrap();
+        let mut evaluation = bound_command();
+        evaluation.arg("--worker-evaluation-body");
+        let independent: LocalOriginalBody = run(evaluation, Instant::now() + Duration::from_secs(300)).unwrap();
+        assert_eq!(independent, body);
         let mut producer = bound_command();
         producer.arg("--retain").arg(parent.path()).args(["8388608", "--worker-retained-original"]);
         let produced: ProducerResponse = run(producer, Instant::now() + Duration::from_secs(300)).unwrap();

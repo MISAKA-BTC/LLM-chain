@@ -411,7 +411,7 @@ impl Consensus {
         self.virtual_processor.install_exec_carrier_source(source)
     }
 
-    fn qf1_holder_history_pair(&self, tip: BlockHash, claim: BlockHash, preparation: &[u8], evidence: &[u8], payer: Option<BlockHash>)
+    fn qf1_holder_history_pair(&self, tip: BlockHash, claim: BlockHash, preparation: Option<&[u8]>, evidence: &[u8], payer: Option<BlockHash>)
         -> std::io::Result<Option<[Vec<u8>; 2]>> {
         use kaspa_consensus_core::{palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
             palw_state_v2::Qf1CourtOutcome, palw_tb1::qf1_terminal_carrier::Qf1TerminalCarrier};
@@ -430,10 +430,16 @@ impl Consensus {
             let params = &self.config.params;
             let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
                 params.net.to_string().as_bytes(), Some(params.genesis.hash));
-            let packet = (if preparation.is_empty() {
-                Qf1TerminalCarrier::prepared_history_filing_for_native_v1(network.as_bytes(), state, claim, &origin, &close, evidence, params, daa, payer)
-            } else {
-                Qf1TerminalCarrier::next_history_step_native_v1(network.as_bytes(), state, claim, &origin, &close, preparation, evidence, params, daa)
+            let packet = (match preparation {
+                None => Qf1TerminalCarrier::checked_evaluation_filing_native_v1(
+                    network.as_bytes(), state, claim, &origin, &close, evidence, params, daa,
+                ),
+                Some([]) => Qf1TerminalCarrier::prepared_history_filing_for_native_v1(
+                    network.as_bytes(), state, claim, &origin, &close, evidence, params, daa, payer,
+                ),
+                Some(preparation) => Qf1TerminalCarrier::next_history_step_native_v1(
+                    network.as_bytes(), state, claim, &origin, &close, preparation, evidence, params, daa,
+                ),
             })
                 .map_err(|error| match error {
                     kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::Decode(why) => Error::new(ErrorKind::InvalidData, why),
@@ -3693,12 +3699,17 @@ impl ConsensusApi for Consensus {
 
     fn palw_qf1_next_history_step(&self, tip: BlockHash, claim: BlockHash, preparation: &[u8], evidence: &[u8])
         -> std::io::Result<Option<[Vec<u8>; 2]>> {
-        self.qf1_holder_history_pair(tip, claim, preparation, evidence, None)
+        self.qf1_holder_history_pair(tip, claim, Some(preparation), evidence, None)
     }
 
     fn palw_qf1_history_filing_for(&self, tip: BlockHash, claim: BlockHash, evidence: &[u8], payer: Option<BlockHash>)
         -> std::io::Result<Option<[Vec<u8>; 2]>> {
-        self.qf1_holder_history_pair(tip, claim, &[], evidence, payer)
+        self.qf1_holder_history_pair(tip, claim, Some(&[]), evidence, payer)
+    }
+
+    fn palw_qf1_evaluation_filing(&self, tip: BlockHash, claim: BlockHash, evidence: &[u8])
+        -> std::io::Result<Option<[Vec<u8>; 2]>> {
+        self.qf1_holder_history_pair(tip, claim, None, evidence, None)
     }
 
     fn palw_qf1_live_original_page(&self, tip: BlockHash, after: Option<BlockHash>)

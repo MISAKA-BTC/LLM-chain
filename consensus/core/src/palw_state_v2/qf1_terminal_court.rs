@@ -2762,7 +2762,24 @@ impl PalwChainStateV2 {
             .is_some_and(|ruling| self.qf1_case_window_open_at(ruling.original,ruling.deadline,daa))
     }
 
-    /// Select a verified winner case for the next otherwise available block marker.
+    /// The selected, non-paying G14 intake writes exclusions without
+    /// recording a public Final entitlement. Older private draws alone do
+    /// not identify the new duty, even if they also contain just one seat.
+    pub fn qf1_evaluation_actor(&self, claim: Hash64) -> Option<Hash64> {
+        let route = self.kernel_route.as_ref()?;
+        if route.aux.contains_key(&(TABLE, public_key(PUBLIC_ORIGINAL, claim)))
+            || route.aux.contains_key(&(TABLE, public_key(WINNER_TRACE_DESCRIPTOR, claim)))
+        {
+            return None;
+        }
+        let (owner, producer) = self.g14_excluded_actors(claim)?;
+        let draw = self.qf1_panel_draw(claim)?;
+        let [actor] = draw.selected.as_slice() else { return None };
+        (draw.original == claim && self.qf1_original_receipt(claim) == Some((draw.original_block, draw.deadline))
+            && *actor != Hash64::default() && *actor != owner && producer != Some(*actor)).then_some(*actor)
+    }
+
+    /// Select a verified winner or evaluation case for an otherwise idle marker.
     /// The cursor is local template policy. Imported blocks use the exact pending
     /// verdict from the selected parent irrespective of the template scan order.
     pub fn next_winner_verdict(
@@ -2790,7 +2807,8 @@ impl PalwChainStateV2 {
             }
             *after = Some(marker);
             if self.qf1_case_window_open_at(ruling.original,ruling.deadline,daa) && (self.qf1_bmr1_requires_consent(ruling.original)
-                || route.aux.contains_key(&(TABLE, public_key(WINNER_TRACE_DESCRIPTOR, ruling.original)))) {
+                || route.aux.contains_key(&(TABLE, public_key(WINNER_TRACE_DESCRIPTOR, ruling.original)))
+                || (ruling.refuted && self.qf1_evaluation_actor(ruling.original).is_some())) {
                 return Ok(Some(marker));
             }
         }

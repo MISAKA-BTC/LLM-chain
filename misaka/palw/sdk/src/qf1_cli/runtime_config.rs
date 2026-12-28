@@ -243,7 +243,7 @@ impl RuntimeConfig {
         options.kv = self.kv;
         options.host_bytes = Some(self.host);
         if let Some((directory, reserved_bytes)) = &self.host_pool {
-            let priority = if options.worker_original_body {
+            let priority = if options.worker_original_body || options.worker_evaluation_body {
                 HostPriority::Panel
             } else if options.worker_retained_original {
                 HostPriority::Ongoing
@@ -353,12 +353,14 @@ mod tests {
         let source = format!("{CPU}[host_pool]\ndirectory='ledger'\nongoing_reserve_mib=128\npanel_reserve_mib=256\ncourt_reserve_mib=512");
         fs::write(&path, &source).unwrap();
         let cfg = RuntimeConfig::open(&path).unwrap();
-        for (producer, verifier, priority, mib) in [
-            (false, false, HostPriority::New, 3200u64),
-            (true, false, HostPriority::Ongoing, 3328),
-            (false, true, HostPriority::Panel, 3584),
+        for (producer, verifier, evaluation, priority, mib) in [
+            (false, false, false, HostPriority::New, 3200u64),
+            (true, false, false, HostPriority::Ongoing, 3328),
+            (false, true, false, HostPriority::Panel, 3584),
+            (false, false, true, HostPriority::Panel, 3584),
         ] {
-            let mut opts = RunOptions { worker_retained_original: producer, worker_original_body: verifier, ..Default::default() };
+            let mut opts = RunOptions { worker_retained_original: producer, worker_original_body: verifier,
+                worker_evaluation_body: evaluation, ..Default::default() };
             cfg.configure_run(&mut opts).unwrap();
             assert_eq!(cfg.host_ceiling(priority), mib << 20);
             assert_eq!(opts.host_pool.unwrap(), dir.path().join("ledger"));

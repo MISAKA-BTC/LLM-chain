@@ -4,6 +4,7 @@ use super::*;
 use super::operation::selected_coin;
 #[path = "public_scan.rs"]
 mod public_scan;
+mod evaluation;
 use kaspa_consensus_core::{
     Hash64,
     config::Config,
@@ -41,6 +42,8 @@ struct PanelMaterialFunding {
     public_openings: Vec<PublicOpening>,
     history_model: Option<std::path::PathBuf>,
     history_filing_directory: Option<std::path::PathBuf>,
+    /// Only an explicitly funded, named local evaluation. No public discovery.
+    evaluation_filing_directory: Option<std::path::PathBuf>,
     #[serde(default)]
     public_request: bool,
     #[serde(default)]
@@ -511,6 +514,7 @@ impl ReadyFees {
         let panel_material = spec
             .panel_material
             .map(|mut spec| -> io::Result<_> {
+                evaluation::bind(root, &mut spec)?;
                 if !spec.public_openings.is_empty()
                     && (!spec.public_request
                         || spec.after_public_last_chunk
@@ -665,7 +669,8 @@ impl ReadyFees {
             && self.panel_material.as_ref().is_none_or(|request| {
                 let spec = &request.spec;
                 spec.public_request
-                    && (spec.history_model.is_some() || spec.history_filing_directory.is_some() || !spec.public_openings.is_empty())
+                    && (spec.history_model.is_some() || spec.history_filing_directory.is_some()
+                        || spec.evaluation_filing_directory.is_some() || !spec.public_openings.is_empty())
             })
             && self.answers.iter().all(|answer| !matches!(answer.spec.actor, Some(AnswerActor::Fixed(_))))
     }
@@ -928,7 +933,7 @@ impl ReadyFees {
         // Public requests can acquire a new service opportunity at the same selected tip.
         let view = MaterialScanView { tip, public_daa: plan.spec.public_request.then(|| native.get_virtual_daa_score()) };
         let after = match plan.scan {
-            Some((scanned, None)) if scanned == view => return Ok(None),
+            Some((scanned, None)) if scanned == view && plan.spec.evaluation_filing_directory.is_none() => return Ok(None),
             Some((scanned, after)) if scanned == view => after,
             Some((scanned, Some(cursor))) if plan.seat.is_some() && same_material_branch(native, scanned.tip, tip)? => {
                 plan.deferred_draw = true;
@@ -940,7 +945,14 @@ impl ReadyFees {
             }
         };
         let mut retry_draw = None;
-        let (original_block, [packet, reference]) = if let Some(seat) = &plan.seat {
+        let (original_block, [packet, reference]) = if let Some(dir) = &plan.spec.evaluation_filing_directory {
+            // No history, opening or other-Claim fallback. The evaluator may
+            // install its evidence after the first poll of this very tip.
+            let claim = plan.spec.original.ok_or_else(|| invalid("unnamed QF1 evaluation"))?;
+            let epoch = self.material_view.as_ref().ok_or(io::ErrorKind::WouldBlock)?.1;
+            let Some(pair) = evaluation::prepare(native, tip, epoch, claim, dir)? else { return Ok(None) };
+            pair
+        } else if let Some(seat) = &plan.seat {
             let actor = actor_id(&seat.verification_key);
             let page = native.palw_qf1_material_duties(tip, actor, after, 64)?;
             let Some(draw) = page.draws.iter().find(|draw| plan.spec.original.is_none_or(|id| id == draw.original)) else {

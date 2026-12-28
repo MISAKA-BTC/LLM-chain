@@ -18,6 +18,7 @@ use crate::{
 
 use crate::palw_native_resource_v1::{NativeDecodeErrorV1, NativeDemandLeaseV1};
 use crate::palw_qf1::hex64_input::selected_gc2::SelectedGc2Input;
+mod evaluation;
 mod replay;
 pub use replay::HistoryInputTokens;
 
@@ -907,9 +908,39 @@ impl Qf1TerminalRuling {
         if registration.gc2_terms.is_some() != gc2.is_some() {
             return Err("GC2 Court requires its authenticated full-width selected input".into());
         }
+        let carrier = Qf1TerminalCarrier::from_block(candidate).map_err(|_| "invalid native QF1 terminal carrier")?;
+        let (refuted, case_marker, verdict_domain, hard_end) = Self::judge_disclosure(
+            chain, reference, original_block, original, registration, carrier, candidate.header.daa_score,
+            REQUIRE_COMMITMENT.then_some(candidate), certified, gc2,
+        )?;
+        use sha3::{Digest, Sha3_512};
+        let verdict = Sha3_512::new()
+            .chain_update(verdict_domain)
+            .chain_update(candidate.hash().as_bytes())
+            .chain_update(case_marker)
+            .chain_update([u8::from(refuted)])
+            .finalize()
+            .into();
+        Ok((Self { original: reference.claim, case: candidate.hash(), verdict, deadline: hard_end, refuted }, case_marker))
+    }
+
+    // The local preflight may judge an opening, never construct a ruling.
+    // Only judge(), with an actual candidate, derives a verdict commitment.
+    #[allow(clippy::too_many_arguments)]
+    fn judge_disclosure(
+        chain: [u8; 64],
+        reference: Moe2AwardReference,
+        original_block: Hash64,
+        original: Qf1OriginalCarrier<'_>,
+        registration: &ExecRegistration<'_>,
+        carrier: Qf1TerminalCarrier<'_>,
+        candidate_daa: u64,
+        committed: Option<&Block>,
+        certified: Option<(&PalwChainStateV2, &[u8], &Block)>,
+        gc2: Option<&SelectedGc2Input>,
+    ) -> Result<(bool, [u8; 64], &'static [u8], u64), replay::ReplayFailure> {
         use crate::palw_qf1::terminal::{Qf1TerminalContext, TerminalOutcome};
         use sha3::{Digest, Sha3_512};
-        let carrier = Qf1TerminalCarrier::from_block(candidate).map_err(|_| "invalid native QF1 terminal carrier")?;
         let (filing_end, hard_end) = match certified {
             Some((parent, _, _)) => (parent.qf1_filing_end(reference.claim).ok_or("missing filing deadline")?,
                 parent.qf1_hard_end(reference.claim).ok_or("missing adjudication deadline")?),
@@ -917,8 +948,8 @@ impl Qf1TerminalRuling {
         };
         let window = registration.open_daa..filing_end;
         let in_window=match certified {Some((state,_,_)) if state.fast_final_contract_exists(reference.claim).map_err(|_|"invalid ms Court contract")?=>
-            candidate.header.daa_score>=registration.open_daa && state.qf1_filing_open_at(reference.claim,candidate.header.daa_score),
-            _=>window.contains(&candidate.header.daa_score)};
+            candidate_daa>=registration.open_daa && state.qf1_filing_open_at(reference.claim,candidate_daa),
+            _=>window.contains(&candidate_daa)};
         if carrier.original_block != original_block || !in_window {
             return Err("QF1 terminal case differs from its committed Original or window".into());
         }
@@ -936,12 +967,12 @@ impl Qf1TerminalRuling {
             Some((parent, _, _)) => certified_hex64_descriptor(parent, reference.close, registration)?,
             None => None,
         };
-        let (outcome, case_marker, verdict_domain): (_, [u8; 64], &[u8]) = match (hex64, carrier.relation) {
+        let (outcome, case_marker, verdict_domain): (_, [u8; 64], &'static [u8]) = match (hex64, carrier.relation) {
             (Some(descriptor), relation) => {
                 use crate::palw_qf1::{hex64_terminal, hex64_tiles};
 
                 let spec = descriptor.as_bytes();
-                let (refuted, case_domain, verdict_domain): (bool, &[u8], &[u8]) = match relation {
+                let (refuted, case_domain, verdict_domain): (bool, &[u8], &'static [u8]) = match relation {
                     Qf1TerminalRelation::End => {
                         let end = hex64_terminal::check_ticket_end(&spec, &reference.attempt, original.ticket(), carrier.disclosure)
                             .map_err(|_| "invalid HEX64 terminal opening")?;
@@ -1022,7 +1053,7 @@ impl Qf1TerminalRuling {
                 let (case_domain, verdict_domain) = relation.certified_case_domains().expect("certified relation domains");
                 let marker = hash(case_domain).chain_update(carrier.disclosure).finalize().into();
                 // A template computes its marker here. Imported blocks must already commit it.
-                if REQUIRE_COMMITMENT && qf1_marker(candidate) != Some(marker) {
+                if committed.is_some_and(|candidate| qf1_marker(candidate) != Some(marker)) {
                     return Err("QF1 case differs from the candidate commitment".into());
                 }
                 let outcome = match relation {
@@ -1058,13 +1089,6 @@ impl Qf1TerminalRuling {
             }
         };
         let refuted = outcome.map_err(|_| "invalid native QF1 terminal disclosure")? == TerminalOutcome::ComputationRefuted;
-        let verdict = Sha3_512::new()
-            .chain_update(verdict_domain)
-            .chain_update(candidate.hash().as_bytes())
-            .chain_update(case_marker)
-            .chain_update([u8::from(refuted)])
-            .finalize()
-            .into();
-        Ok((Self { original: reference.claim, case: candidate.hash(), verdict, deadline: hard_end, refuted }, case_marker))
+        Ok((refuted, case_marker, verdict_domain, hard_end))
     }
 }
