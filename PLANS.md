@@ -8777,3 +8777,9 @@ parallel_lease_connect_uses_the_holders_runtime_and_keeps_intake_independent、a
 基点2ffa971bdd、実装edbb9d7510。[実装管理表](docs/maintenance/t13-rfc-implementation.md)と[実証手順](docs/devnet/t13-market-rewards.md#income-observation-recovery)を追記。支出の両台帳照合、個別待ちと世代変更、独立した2件目の進行、予約と署名原本、釣銭観測の入替え、署名原本欠落時の再起動を回帰6件に追加。Rust 6ファイルの構文・差分空白を確認。型検査・実行と全46項目は別担当。対象は既存の役務収入の認可範囲。自然受賞から採掘報酬の決済、全モデルの無人後続Jobは未実証。公開操作なし。
 
 合成例のGPT API review 1件完答、入力199・出力867、推定0.036272米ドル。個別照会の範囲と世代変更の境界、両台帳の一致・不一致の回帰を採用。ハッシュと採否は ../evidence/integrated-income08/notes.md。
+
+### 2026-12-28　T13　生成権照会前のEXEC時計照合
+
+基点1675e8bc0f、実装4c36e442cd。選択親の時計で生成できない枠を事前に除外し、同じ秒の親変更で元の期限内に照会を再開する。[実装表](docs/maintenance/t13-rfc-implementation.md)と[観測手順](docs/devnet/t13-market-rewards.md#exec-clock-hold)を更新。Rustの回帰7件、Pythonの回帰5件を追加。変更したRust 5ファイルとPython 2ファイルの構文および差分空白を確認。型検査、試験実行、全46項目の実機検証は別担当。毎秒供給の達成判定・公開操作なし。
+
+主担当と子担当2名でGPT APIの合成例4件完答。入力887、出力19,601（推論10,773を含む）、合計20,488、推定0.791136米ドル。照会前後の世代確認、時刻変換と最終保留の集計を採用。工程別のハッシュ・利用量・採否は ../evidence/integrated-exec04/notes.md に記録。独立監査は未実施。

@@ -1586,3 +1586,9 @@ API review、gpt-6.3-astra high、合成例、完了。入力・出力・出力�
 [支出の観測](../../kaspad/src/palw_tb1_holder/successor_exchange/funding/income.rs)では同一巡回で最大2件を扱う。[元入力・釣銭の照合](../../kaspad/src/palw_tb1_holder/successor_exchange/funding/income_coins.rs)の4照会に限り、一時待ちの前後で先端、取込世代、公開世代、同期状態を再確認できれば独立した次の支出を照合できる。未確認の支出は残し、この待ちには履歴の優先枠を与えない。両台帳で元入力が消費済み、同じ釣銭が現存し署名済み取引の支払先と金額が一致してから従来の原資・履歴照合に進む。
 
 [署名記録](../../kaspad/src/palw_tb1_holder/successor_exchange/funding/action_journal.rs)の読取を[釣銭の復元](../../kaspad/src/palw_tb1_holder/successor_exchange/funding/change.rs)と再投資の観測で共有する。予約だけの段階と片方だけが残った署名記録を区別し、署名開始記録との対応、原本の検査値・符号化・取引IDを照合。初回の釣銭観測は版、認可、元支払いへの対応を検査し、再編後も上書きしない。保存記録のI/O待ちを個別UTXO待ちとして扱わない。署名と再送条件・支出認可・合意の発効条件は維持する。[実証の引継ぎ](../devnet/t13-market-rewards.md#income-observation-recovery)。
+
+### 2026-12-28　RFC-0014　リアルタイムEXECの時計保留
+
+4c36e442cd。T13の明示設定で、[生成側の時計照合](../../kaspad/src/palw_round_producer/realtime/clock.rs)と[合意側の座標計算](../../consensus/src/consensus/exec_carrier.rs)が同じ exec_round_slot を使う。予定表と選択親の時計で対象外と判定できる枠は許可履歴を開かず保留する。合意インスタンス、親、候補DAA、公開世代が一致するときだけ直近の時計値を再利用する。期限と同期状態は毎回照合し、対象になり得る枠では従来の生成権確認を必ず行う。時計取得不能時は既存の読取待ちに戻す。
+
+[観測と再開条件](../devnet/t13-market-rewards.md#exec-clock-hold)。保護枠、選択時計が進まない区間、権利や収録容量の不足は引き続き供給を制約する。毎秒の連続生成は未達。公開発効条件、生成権、署名、合意時計は変更していない。
