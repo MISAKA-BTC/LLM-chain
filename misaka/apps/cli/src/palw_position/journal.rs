@@ -470,6 +470,11 @@ async fn read_receipt(node: &NodeView, id: Hash64, remember: bool) -> Result<Rec
     if remember && matches!(order.side, Side::Buy { .. } | Side::Sell { .. } | Side::ClaimLegacy) {
         return Err(error("settlement comparisons require a nonce-bearing POSITION action"));
     }
+    let verify = || (review.version == 2).then(|| {
+        crate::paid_submission::grant_inventory::client_held(review.genesis, &directory, STAGE, id, stamp.review,
+            review.inputs.iter().map(|i| i.0)).ok().map(|_| true)
+    }).flatten();
+    let held = verify();
     let comparable = !matches!(order.side, Side::Buy { .. } | Side::Sell { .. } | Side::ClaimLegacy);
     let cursor = comparable.then(|| comparison::Comparison::open(&directory, node, &stamp)).transpose()?;
     let original = review.root.map(|root| (review.parent, root));
@@ -479,10 +484,11 @@ async fn read_receipt(node: &NodeView, id: Hash64, remember: bool) -> Result<Rec
     let (mut result, next, selected) = observation::observe(node, &review, order, &stamp, stage, &tx, previous, saved.as_ref(), prior).await?;
     // A long history walk can span the original submitter's dispatch or
     // acknowledgement. Never pair newer ledger data with a stale stage.
-    check_inputs(&base, &review)?;
-    if submission_stage(&directory, &stamp)? != stage || dispatch::attempt(&directory, &review, &stamp)? != attempt {
+    let (_, _, _, reopened) = load(&base, &directory, &node.params, id)?;
+    if reopened != stamp || verify() != held || submission_stage(&directory, &stamp)? != stage || dispatch::attempt(&directory, &review, &stamp)? != attempt {
         return Err(error("POSITION submission changed during review. Repeat the read without sending."));
     }
+    result["inputReservationVerified"] = json!(held);
     result["transportAttempt"] = json!(attempt);
     result["originalEndpointMatches"] = json!(review.endpoint.map(|e| dispatch::endpoint(node).map(|now| e == now)).transpose()?);
     if let Some(saved_cursor) = cursor.as_ref() {

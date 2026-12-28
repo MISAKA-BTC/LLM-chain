@@ -336,7 +336,11 @@ pub(crate) async fn receipt(ctx: &crate::node::Ctx, output: &Path, remember: boo
         "submission":status,"resendAuthorized":false,"purposeAccepted":null});
     crate::palw_position::service_acceptance(&node, &dir, d.subject, record.binding, d.parent, &tx, report, remember, || {
         let (now, current) = stage(&dir)?;
-        if now != status || current != record || !node.client.same_read_session(&session) {
+        let saved = Journal::resume(&dir, record.binding)?.inspect::<Vec<u8>>(STEP, &record.binding, MAX_BYTES * 5)?;
+        if now != status || current != record || saved.as_ref() != Some(&bytes)
+            || read::<Destination>(&dir.join("destination.json"), 8192)?.as_ref() != Some(d)
+            || crate::natural_target::read_bounded(output, MAX_BYTES)? != bytes
+            || !node.client.same_read_session(&session) {
             return Err(error("service dispatch or observation changed during history review"));
         }
         Ok(())
