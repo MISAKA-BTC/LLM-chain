@@ -1917,6 +1917,7 @@ fn replay_assigned_court_history_v2(
         }
     }
     check_replayed_court_projection_v2(state, &rooted.case, &machine)?;
+    machine.check_selected_source_receipts_v2(state, backing.assignment(), rooted)?;
     Ok(machine)
 }
 

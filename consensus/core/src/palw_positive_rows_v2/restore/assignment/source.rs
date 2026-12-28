@@ -55,7 +55,7 @@ impl Reader<'_> {
         &mut self,
         u: &AssignmentUseRow,
         provider: PrincipalId,
-        mut visit: impl FnMut(&ServiceReceiptRow, Option<u64>) -> Result<(), PositiveRowErrorV2>,
+        mut visit: impl FnMut(&ServiceReceiptRow, Option<(TransactionOutpoint, u64)>) -> Result<(), PositiveRowErrorV2>,
     ) -> Result<(), PositiveRowErrorV2> {
         use crate::palw_positive_assignment_funds_v2::native_assignment_outpoint_v2 as point;
         let NativeRowBody::Funding(f) = self.required(NativeRowKey::Funding(u.case))? else {
@@ -108,7 +108,7 @@ impl Reader<'_> {
                     observe_debit(&mut predecessor, r.settlement.ok_or(PositiveRowErrorV2::MissingRequiredRow)?.origin)?;
                 }
             }
-            visit(&r, paid.map(|(_, n)| n))?;
+            visit(&r, paid)?;
         }
         // The current source writer emits one output per paid receipt and
         // then the Case continuation. Foreign change comes after that coin.
@@ -129,7 +129,7 @@ pub(crate) fn visit_assigned_sources_v2(
     aux: &PositiveAuxRowsV2,
     u: &AssignmentUseRow,
     provider: PrincipalId,
-    visit: impl FnMut(&ServiceReceiptRow, Option<u64>) -> Result<(), PositiveRowErrorV2>,
+    visit: impl FnMut(&ServiceReceiptRow, Option<(TransactionOutpoint, u64)>) -> Result<(), PositiveRowErrorV2>,
 ) -> Result<(), PositiveRowErrorV2> {
     Reader { aux, report: PositiveRestoreReportV2::default() }.visit_sources(u, provider, visit)
 }

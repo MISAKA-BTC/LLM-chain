@@ -93,6 +93,71 @@ pub(super) struct CheckedAssignedSourceResponseV2 {
     fee: SourceFeeDeltaIntent,
     duty: AcceptedMaterial,
     data_bytes: u64,
+    payment: Option<(AcceptedMaterial, NativeOutpoint)>,
+}
+
+impl CheckedAssignedSourceResponseV2 {
+    fn matches_selected(&self, r: &ServiceReceiptRow, debit: Option<(crate::tx::TransactionOutpoint, u64)>) -> bool {
+        let fee = &self.fee;
+        fee.receipt_key == NativeRowBody::ServiceReceipt(*r).key()
+            && fee.result == r.result
+            && fee.provider == r.provider
+            && fee.accepted_response == r.response
+            && self.duty == r.duty
+            && self.data_bytes == r.bytes
+            && r.settlement == self.payment.map(|(event, _)| event)
+            && debit
+                == self
+                    .payment
+                    .map(|(_, point)| (crate::palw_positive_assignment_funds_v2::native_assignment_outpoint_v2(point), fee.amount))
+    }
+}
+
+impl NativeAssignedCourtV2 {
+    /// Intermediate prefixes checked each literal spend. Compare the final
+    /// selected rows as well, including receipts untouched by the last event.
+    pub(super) fn check_selected_source_receipts_v2(
+        &self,
+        state: &PalwChainStateV2,
+        a: &AssignmentRow,
+        rooted: &PositiveRowBundleV2,
+    ) -> Result<(), PalwStateV2Error> {
+        use crate::palw_positive_rows_v2::{PositiveRowErrorV2, restore::visit_assigned_sources_v2};
+        let NativeRowBody::AssignmentUse(u) = required(state, NativeRowKey::AssignmentUse(a.id()))? else {
+            return Err(refuse("missing source Use"));
+        };
+        if u.case != rooted.case.case || u.result != rooted.case.result || u.origin != rooted.result.origin {
+            return Err(refuse("source Use differs from selected Result"));
+        }
+        let route = state.kernel_route_state_v1().ok_or_else(missing)?;
+        let mut count = 0usize;
+        let mut paid = 0u64;
+        let wrong = PositiveRowErrorV2::InconsistentLinks;
+        visit_assigned_sources_v2(&route.aux, &u, principal(&a.worker_key), |r, debit| {
+            let accepted = self.source_responses.get(&r.response.digest).ok_or(wrong)?;
+            if !accepted.matches_selected(r, debit)
+                || accepted.fee.schedule != rooted.funding.basis.schedule
+                || accepted.fee.funding_scope != rooted.funding.consent.scope
+            {
+                return Err(wrong);
+            }
+            count = count.checked_add(1).ok_or(wrong)?;
+            if let Some((_, amount)) = debit {
+                paid = paid.checked_add(amount).ok_or(wrong)?;
+            }
+            Ok(())
+        })
+        .map_err(|e| match e {
+            PositiveRowErrorV2::MissingRequiredRow => missing(),
+            _ => refuse(e),
+        })?;
+        // Each selected receipt key maps to exactly one checked first
+        // response. The native map cannot contain the same key twice.
+        if count != self.source_responses.len() || paid != self.settled_source_fee {
+            return Err(refuse("selected Case source totals differ from replay"));
+        }
+        Ok(())
+    }
 }
 
 fn source_material(origin: AcceptedOrigin) -> Result<AcceptedMaterial, PalwStateV2Error> {
@@ -489,6 +554,7 @@ impl NativeAssignedCourtV2 {
             },
             duty: duty.material,
             data_bytes,
+            payment: None,
         }))
     }
 }
@@ -843,7 +909,7 @@ impl NativeAssignedCourtV2 {
         }
         let route = after.kernel_route_state_v1().ok_or_else(missing)?;
         for supplied in &receipts {
-            let checked = self.source_responses.get(&supplied.digest).ok_or_else(missing)?;
+            let checked = self.source_responses.get_mut(&supplied.digest).ok_or_else(missing)?;
             let fee = &checked.fee;
             let NativeRowBody::ServiceReceipt(mut expected) = required(prefix, fee.receipt_key)? else {
                 return Err(refuse("missing pre-payment source receipt"));
@@ -854,7 +920,8 @@ impl NativeAssignedCourtV2 {
             let recorded = route.aux.get(&(PALW_SETTLEMENT_ONCE_TABLE_V1, id.to_vec())).ok_or_else(missing)?;
             let marker: PalwSettlementOnceRowV1 = borsh::from_slice(recorded).map_err(refuse)?;
             marker.validate_v1(&id).map_err(refuse)?;
-            if required(after, fee.receipt_key)? != NativeRowBody::ServiceReceipt(expected)
+            if checked.payment.is_some()
+                || required(after, fee.receipt_key)? != NativeRowBody::ServiceReceipt(expected)
                 || marker.obligation != obligation
                 || marker.consumer != PalwSettlementConsumerV1::AssignmentNativeUtxo
                 || marker.amount != fee.amount
@@ -867,6 +934,7 @@ impl NativeAssignedCourtV2 {
             {
                 return Err(refuse("source settlement receipt or once marker differs from replay"));
             }
+            checked.payment = Some((material, payment.debit));
         }
         self.settled_source_fee = self.settled_source_fee.checked_add(paid).ok_or_else(capacity)?;
         Ok(())
@@ -1039,4 +1107,73 @@ pub fn qualify_case_source_spend_v2(
         debit: native_assignment_outpoint_v2(payment.debit),
         continuation: payment.funding.current_outpoint.map(native_assignment_outpoint_v2),
     })
+}
+
+#[cfg(test)]
+mod selected_source_tests {
+    use super::*;
+    use misaka_palw_positive_contract::identity::{CaseId, PrincipalId, ResultId};
+
+    #[test]
+    fn case_source_replay_rejects_equal_value_reassignment_and_stale_payment_after_detach() {
+        let event = |n: u8| AcceptedMaterial {
+            digest: Digest([n; 64]),
+            origin: AcceptedOrigin {
+                accepting_block: NativeHash64([1; 64]),
+                carrier_block: NativeHash64([2; 64]),
+                carrier_transaction: NativeHash64([n; 64]),
+                accepted_tx_ordinal: n.into(),
+                event_ordinal: 0,
+                accepted_daa: 5,
+                accepted_blue_score: 7,
+            },
+        };
+        let r = ServiceReceiptRow {
+            case: CaseId(Digest([2; 64])),
+            kind: SourceKind::Input,
+            source: Digest([4; 64]),
+            unit: 0,
+            result: ResultId(Digest([5; 64])),
+            duty: event(6),
+            response: event(7),
+            provider: PrincipalId(Digest([8; 64])),
+            bytes: 17,
+            additional_work: 14,
+            settlement: Some(event(9)),
+        };
+        let input = NativeOutpoint { transaction: NativeHash64([3; 64]), index: 1 };
+        let mut checked = CheckedAssignedSourceResponseV2 {
+            fee: SourceFeeDeltaIntent {
+                receipt_key: NativeRowBody::ServiceReceipt(r).key(),
+                result: r.result,
+                funding_scope: FundingScopeId(Digest([9; 64])),
+                schedule: Digest([10; 64]),
+                provider: r.provider,
+                amount: 9,
+                accepted_response: r.response,
+            },
+            duty: r.duty,
+            data_bytes: r.bytes,
+            payment: Some((event(9), input)),
+        };
+        let point = crate::palw_positive_assignment_funds_v2::native_assignment_outpoint_v2(input);
+        let paid = Some((point, 9));
+        assert!(checked.matches_selected(&r, paid));
+        for other in [
+            ServiceReceiptRow { unit: 1, ..r },
+            ServiceReceiptRow { duty: event(5), ..r },
+            ServiceReceiptRow { response: event(8), ..r },
+            ServiceReceiptRow { settlement: Some(event(10)), ..r },
+            ServiceReceiptRow { provider: PrincipalId(Digest([11; 64])), ..r },
+        ] {
+            assert!(!checked.matches_selected(&other, paid));
+        }
+        assert!(!checked.matches_selected(&r, Some((point, 8))));
+        assert!(!checked.matches_selected(&r, Some((crate::tx::TransactionOutpoint { index: 0, ..point }, 9))));
+        let unpaid = ServiceReceiptRow { settlement: None, ..r };
+        assert!(!checked.matches_selected(&unpaid, None));
+        checked.payment = None;
+        assert!(checked.matches_selected(&unpaid, None));
+        assert!(!checked.matches_selected(&r, paid));
+    }
 }
