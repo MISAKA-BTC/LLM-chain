@@ -78,7 +78,7 @@ impl Request<'_> {
         if !matches {
             return Err(error("selected EXEC lacks the original signed slot"));
         }
-        let (_, row, _) = ExecCloseCarrier::read_accepted_registration(&block, &receipt, a.slot)
+        let (context, row, _) = ExecCloseCarrier::read_accepted_registration(&block, &receipt, a.slot)
             .map_err(|e| error(format!("invalid certified EXEC registration: {e:?}")))?;
         let (_, proposed) = self.proposed.proposed_registration(a.slot).map_err(|_| error("missing proposed slot"))?;
         if row.key != proposed.key {
@@ -98,13 +98,9 @@ impl Request<'_> {
         } else {
             "noLocalResult"
         };
-        let mut contract = misaka_palw_sdk::registered_execution::observe(
-            &node.params,
-            &view.state,
-            &row,
-            misaka_palw_sdk::registered_execution::Context::Accepted,
-        )
-        .map_err(error)?;
+        let mut contract =
+            misaka_palw_sdk::registered_execution::observe_accepted(&node.params, &view.state, &row, &block, context)
+                .map_err(error)?;
         if let Some(doc) = &mut contract {
             doc["stateRoot"] = json!(view.state_root);
         }

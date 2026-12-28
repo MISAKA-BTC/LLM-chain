@@ -1,6 +1,9 @@
 //! Public fields of a paid GC2 contract and the separate model record at a
 //! selected parent. The caller verifies the Original (or builds the unsigned
 //! quote), pins the enclosing state root and closes the publication.
+mod reopen;
+pub use reopen::observe_accepted;
+
 use kaspa_consensus_core::{
     Hash64,
     config::params::Params,
