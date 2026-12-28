@@ -8841,3 +8841,7 @@ Codex②の後続 `6b05654b3a`・`7437de771b` を `a99aae10fb` で統合。専�
 ## 2026-12-28　Codex③　clients52　注文・支払・役務の再開
 
 [担当表、コミット、受入手順と残件](docs/maintenance/t13-client-continuation.md)を[全20 RFC・ADRの照合](docs/maintenance/t13-client-completion.md)に追補。LLMarket `79663c7f69` から実装 `e1450dbd3d`、Studio `4a7c01ef3b` から実装 `da55f4b` と記録 `fb3aa12`。両方とも `codex/t13-complete-clients`。同一署名原本の重複、自己対当防止、同一受理群での上場注文の取消と差替、Wallet加入と保存中断、WASM再読、採掘・役務・報酬の接続世代を照合。未確定の途中約定、独立復旧・一般移行の状態、外部提供者の履行、履歴供給は担当表の再開条件に従う。静的確認と回帰作成のみ。ビルド・型検査・全46件の実測、全体完成、公開発効は未判定。
+
+## 2026-12-28　T13統合と独立処理の修正
+
+Codex②の 083cac286c を含む統合版へ、Codex③の LLMarket a7566322f6 までを 3637ae2502 で統合。Studio は fb3aa12 まで反映。PLANS.md と実装管理表で重なった追記は両者を保存。[実装・受入手順](docs/maintenance/t13-rfc-implementation.md)の12月28日分にTB1の原本保留、PANEL資料配送と報酬追跡、連続板の発注時点と後続約定を記録。APIの4件は ../evidence/integrated-operations50/notes.md に集約。静的確認のみ。型検査、ビルド、回帰実行、実DBと全46項目は実証担当に引き継ぐ。Mainnet初期設定の作業中の差分は未統合。
