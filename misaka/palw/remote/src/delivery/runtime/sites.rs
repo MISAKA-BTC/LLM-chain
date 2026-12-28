@@ -2,6 +2,8 @@
 //! This is a local planning format. All rows still consume the existing
 //! spent file and in-flight locks. No inter-host lease or clock is assumed.
 use super::*;
+#[cfg(unix)]
+mod archive;
 mod collect;
 mod external;
 #[cfg(test)]
@@ -142,7 +144,7 @@ impl Site {
         for cold in &shared.cold {
             let binding = pin(&cold.binding)?;
             if cold.bytes == 0
-                || !matches!(cold.kind.as_str(), "trace" | "artifact" | "original" | "container")
+                || !matches!(cold.kind.as_str(), "trace" | "artifact" | "original" | "container" | "archive")
                 || [&cold.job, &cold.role, &cold.material, &cold.kind, &cold.receiver].iter().any(|s| s.trim().is_empty())
                 || !demands.insert((&cold.job, &cold.role, &cold.material, &cold.receiver))
                 || originals.insert(&cold.material, (binding, &cold.kind)).is_some_and(|old| old != (binding, &cold.kind))
@@ -157,6 +159,11 @@ impl Site {
         for (t, path) in projection.transfers.iter_mut().zip(&shared.paths) {
             let cold = shared.cold.get(path.cold).ok_or_else(bad)?;
             path.validate(t)?;
+            if cold.kind == "archive"
+                && (!path.upload || cold.role != "panel-provider" || path.offset != 0 || t.canonical_bytes != cold.bytes || cold.review_offset.is_some())
+            {
+                return Err(bad());
+            }
             if cold.material != t.job || t.to != cold.receiver {
                 return Err(bad());
             }
@@ -230,6 +237,51 @@ pub(super) fn load(path: &Path, bytes: &[u8]) -> io::Result<(Report, Vec<Transfe
 }
 
 impl DeliveryRun {
+    /// Remember opt-in outside the mutable plan and its usage directory.
+    /// This is a local downgrade guard, never another attempt counter. A
+    /// replacement plan cannot hand out new attempts for an old reservation.
+    #[cfg(unix)]
+    pub fn check_archive_origin(directory: &Path, reservation: kaspa_hashes::Hash64) -> io::Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let path = directory.join("archive-delivery-v1.json");
+        let origin = directory.join(format!(".archive-delivery-v1-{reservation}.origin"));
+        let present = match fs::symlink_metadata(&origin) {
+            Ok(m) if m.is_file() && m.len() == 32 => true,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Ok(_) => return Err(bad()),
+            Err(e) => return Err(e),
+        };
+        match fs::symlink_metadata(&path) {
+            Err(e) if !present && e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Ok(m) if m.is_file() => {}
+            Err(e) => return Err(e),
+            Ok(_) => return Err(bad()),
+        }
+        let run = Self::open_site(&path)?;
+        let site = run.0.site.as_ref().ok_or_else(bad)?;
+        let job = reservation.to_string();
+        if !site.shared.paths.iter().enumerate().any(|(i, route)| {
+            let row = &site.shared.cold[route.cold];
+            site.owners[i] == site.id && row.job == job && row.kind == "archive"
+        }) {
+            return Err(bad());
+        }
+        let (spent, _, _) = run.read_spent(now)?;
+        let file = spent.metadata()?;
+        let key = digest(&borsh::to_vec(&(1u8, reservation, run.0.hash, file.dev(), file.ino()))?);
+        if !present {
+            let mut tmp = tempfile::NamedTempFile::new_in(directory)?;
+            tmp.write_all(&key)?;
+            tmp.as_file().sync_all()?;
+            tmp.persist_noclobber(&origin).map_err(|e| e.error)?;
+            File::open(directory)?.sync_all()?;
+        }
+        if bounded_file(&origin)? != key {
+            return Err(bad());
+        }
+        Ok(())
+    }
+
     /// Inspect the common inventory without creating any counters.
     pub fn inspect_site(path: &Path) -> io::Result<serde_json::Value> {
         let path = path.canonicalize()?;

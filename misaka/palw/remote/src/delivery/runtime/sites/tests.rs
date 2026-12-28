@@ -262,3 +262,99 @@ fn provider_charges_real_directory_publication_and_original_replay_by_path() {
     }
     assert!(DeliveryRun::collect_sites(&[a, p], None).is_err());
 }
+
+#[cfg(unix)]
+#[test]
+fn archive_reconnect_keeps_selected_reservation_peer_and_exact_stream_debits() {
+    use crate::tb1_exposure::exec_input::opening_journal::provider_archive::{ArchiveFile, ProviderArchiveV1};
+    use kaspa_hashes::Hash64;
+    let id = Hash64::from_u64_word;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("archive-delivery-v1.json");
+    let reservation = id(1);
+    let chain = id(2);
+    let provider = b"fixture";
+    let peer: std::net::SocketAddr = "127.0.0.1:8080".parse().unwrap();
+    let archive = ProviderArchiveV1 {
+        genesis: id(3),
+        close: id(4),
+        slot: 1,
+        claim: id(5),
+        original_block: id(6),
+        journal: ArchiveFile { bytes: 30, digest: id(7) },
+        tiles: Some(ArchiveFile { bytes: 10, digest: id(8) }),
+    };
+    let binding = digest(&borsh::to_vec(&(2u8, chain, reservation, archive.commitment(), digest(provider))).unwrap());
+    let input = inventory("p")
+        .to_string()
+        .replace(r#""a""#, &json!(peer.to_string()).to_string())
+        .replace(r#""offer""#, &json!(reservation.to_string()).to_string())
+        .replace(r#""m1""#, &json!(archive.commitment().to_string()).to_string());
+    let mut v: Value = serde_json::from_str(&input).unwrap();
+    v["shared"]["cold"][0]["kind"] = json!("archive");
+    v["shared"]["cold"][0]["role"] = json!("panel-provider");
+    v["shared"]["cold"][0]["binding"] = json!(faster_hex::hex_string(&binding));
+    v["shared"]["paths"][0]["upload"] = json!(true);
+    for i in 0usize..2 {
+        v["shared"]["plan"]["transfers"][i]["deadline_ms"] = json!(u64::MAX);
+        for key in ["verify", "replay", "assemble", "accept_parts", "adjudicate", "include"] {
+            v["shared"]["paths"][i][key][1] = json!(u64::MAX);
+        }
+    }
+    let attempt =
+        |job, a: &ProviderArchiveV1, key: &[u8], address| DeliveryRun::archive_attempt(directory.path(), job, a, chain, key, address);
+    let start = || attempt(reservation, &archive, provider, peer);
+    // No plan preserves the existing exchange. Once supplied, a missing
+    // meter or an absent plan after provisioning must stop new attempts.
+    drop(start().unwrap());
+    save_site(&path, &v);
+    assert!(start().is_err());
+    init(&path, &v);
+    let displaced = directory.path().join("displaced");
+    fs::rename(&path, &displaced).unwrap();
+    assert!(start().is_err());
+    fs::rename(&displaced, &path).unwrap();
+    assert!(attempt(id(10), &archive, provider, peer).is_err());
+    assert!(attempt(reservation, &archive, b"other", peer).is_err());
+    assert!(attempt(reservation, &archive, provider, "127.0.0.1:8090".parse().unwrap()).is_err());
+    let mut moved = archive.clone();
+    moved.original_block = id(9);
+    assert!(attempt(reservation, &moved, provider, peer).is_err());
+
+    let check = || DeliveryRun::check_archive_origin(directory.path(), reservation);
+    check().unwrap();
+    let usage = directory.path().join("archive-delivery-v1.json.delivery-usage");
+    let moved_usage = directory.path().join("moved-usage");
+    fs::rename(&path, &displaced).unwrap();
+    fs::rename(&usage, &moved_usage).unwrap();
+    assert!(check().is_err());
+    fs::rename(&displaced, &path).unwrap();
+    fs::rename(&moved_usage, &usage).unwrap();
+    check().unwrap();
+    let first = start().unwrap();
+    assert!(start().is_err());
+    drop(first); // interrupted before the TCP connection, no measurement
+    let mut resumed = start().unwrap();
+    let mut io = io::Cursor::new(vec![0u8; 12]);
+    {
+        let mut frames = resumed.stream(&mut io);
+        let mut buf = [0; 11];
+        assert_eq!(frames.read(&mut buf).unwrap(), 10);
+        assert!(frames.read(&mut buf).is_err());
+        assert_eq!(frames.write(&[1; 41]).unwrap(), 40);
+        assert!(frames.write(&[2]).is_err());
+    }
+    assert!(resumed.finish::<()>(Err(io::ErrorKind::UnexpectedEof.into())).is_err());
+    assert!(start().is_err());
+    let report = DeliveryRun::read_usage(&path).unwrap();
+    let row = &report["rows"][0];
+    assert_eq!(row["charged_attempts"], 2);
+    assert_eq!(row["unknown"], 1);
+    assert_eq!(row["remaining_attempts"], 0);
+    let sample = &row["observed"][0];
+    assert_eq!(sample["layer"], "archive_stream");
+    assert_eq!(sample["repeat_forward_bytes"], "40");
+    assert_eq!(sample["repeat_reverse_bytes"], "10");
+    assert_eq!(sample["failed"], 1);
+    assert!(report["axes"].as_array().unwrap().iter().all(|a| a["layer"] == "archive_stream"));
+}

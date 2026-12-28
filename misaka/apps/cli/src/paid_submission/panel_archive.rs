@@ -318,25 +318,31 @@ pub(super) async fn upload(
         let archive = manifest.clone();
         let key = signer.clone();
         let transfer = tokio::task::spawn_blocking(move || {
+            misaka_palw_remote::delivery::DeliveryRun::check_archive_origin(&local, job.reservation)?;
             let sign = |data: &[u8], domain: &[u8]| {
                 ml_dsa_87::sign(&key.signing_key, data, domain, randomness()?)
                     .map(|sig| sig.as_slice().to_vec())
                     .map_err(|_| io_error("owner archive signature failed"))
             };
-            tcp_meter::observe(
+            let mut attempt = misaka_palw_remote::delivery::DeliveryRun::archive_attempt(
+                &local, job.reservation, &archive, chain, &provider, address,
+            )?;
+            let result = tcp_meter::observe(
                 "miner-provider-upload",
                 archive.genesis,
                 archive.claim,
                 address,
                 configure_stream,
                 |stream, initial| {
-                    exchange::send_with_proof(stream, &local, &archive, chain, &provider, &sign, |receipt| {
+                    let mut frames = attempt.stream(stream);
+                    exchange::send_with_proof(&mut frames, &local, &archive, chain, &provider, &sign, |receipt| {
                         *initial = Some(serde_json::json!({
                             "journalOffset":receipt.journal_offset, "tilesOffset":receipt.tiles_offset, "complete":receipt.complete,
                         }));
                     })
                 },
-            )
+            );
+            attempt.finish(result)
         })
         .await
         .map_err(error)?;
