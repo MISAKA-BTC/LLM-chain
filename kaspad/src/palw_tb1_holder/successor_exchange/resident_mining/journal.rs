@@ -30,7 +30,7 @@ impl SignedGroups {
 
     pub(super) fn check(&self, row: &Saved) -> io::Result<()> {
         if !self.permits(row.kind, row.subject, row.group) {
-            return Err(invalid("SigningStateUncertain: resident Original or Final changed after signing"));
+            return Err(invalid("SigningStateUncertain: resident Original, Final or Award changed after signing"));
         }
         let mut seen = HashSet::new();
         for tx in &row.transactions {
@@ -50,7 +50,7 @@ impl SignedGroups {
 
     // Only after checking the entire row and making it durable.
     pub(super) fn remember(&mut self, row: &Saved) {
-        if matches!(row.kind, 1 | 3) {
+        if matches!(row.kind, 1 | 3 | 5) {
             self.sealed.insert((row.kind, row.subject), row.group);
         }
         for tx in &row.transactions {
@@ -140,6 +140,13 @@ mod tests {
         index.check(&row(4, 10, 2, 23)).unwrap();
         index.remember(&row(5, 10, 1, 24));
         assert!(index.check(&row(6, 10, 1, 25)).is_err());
+        let award = row(7, 10, 5, 26);
+        index.check(&award).unwrap();
+        index.remember(&award);
+        index.check(&award).unwrap();
+        assert!(index.check(&row(8, 10, 5, 27)).is_err());
+        assert!(index.check(&row(8, 11, 5, 26)).is_err());
+        index.check(&row(8, 11, 5, 27)).unwrap();
     }
 
     #[test]
