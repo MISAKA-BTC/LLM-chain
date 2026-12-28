@@ -85,10 +85,14 @@ impl Mempool {
         transaction.map(|x| x.mtx.clone())
     }
 
+    pub(crate) fn pooled_witness(&self, id: &TransactionId) -> Option<&Arc<kaspa_consensus_core::tx::Transaction>> {
+        self.transaction_pool.get(id).map(|row| &row.mtx.tx)
+    }
+
     /// All unlocked validation/sweep reads clone the pooled Arc. Reject
     /// a detached instance even if its replacement has the same txid.
     pub(crate) fn still_pooled(&self, tx: &Arc<kaspa_consensus_core::tx::Transaction>) -> bool {
-        self.transaction_pool.get(&tx.id()).is_some_and(|row| Arc::ptr_eq(&row.mtx.tx, tx))
+        self.pooled_witness(&tx.id()).is_some_and(|row| Arc::ptr_eq(row, tx))
     }
 
     pub(crate) fn has_transaction(&self, transaction_id: &TransactionId, query: TransactionQuery) -> bool {

@@ -1575,7 +1575,7 @@ mod tests {
         let reader = manager.mempool.read();
         let admissions = reader.order_admissions;
         let deadline = Some(Instant::now() + Duration::from_millis(5));
-        let cleanup = || manager.remove_invalid_for_attempt(rejected(), admissions, deadline);
+        let cleanup = || manager.remove_invalid_for_attempt(rejected(), admissions, deadline, PoolView::capture(&consensus));
         assert!(matches!(cleanup(), Err(BlockRuleError::LocalExecTemplateExpired)));
         drop(reader);
         // Reusing the same deadline with a free writer is still too late.
@@ -1583,10 +1583,144 @@ mod tests {
         for tx in [&order, &child] {
             assert!(manager.has_transaction(&tx.id(), TransactionQuery::TransactionsOnly));
         }
-        manager.remove_invalid_for_attempt(rejected(), admissions, None).unwrap();
+        manager.remove_invalid_for_attempt(rejected(), admissions, None, PoolView::capture(&consensus)).unwrap();
         for tx in [&order, &child] {
             assert!(!manager.has_transaction(&tx.id(), TransactionQuery::TransactionsOnly));
         }
+    }
+
+    // Model a publication change only at the point where the writer
+    // becomes available, without sleeping or changing a selected block ID.
+    struct WriterChange<'a> {
+        manager: &'a MiningManager,
+        native: &'a ConsensusMock,
+        writer_generation: Option<u64>,
+    }
+
+    impl ConsensusApi for WriterChange<'_> {
+        fn palw_producer_read_generation_v1(&self) -> Option<u64> {
+            if self.manager.mempool.try_read().is_none() { self.writer_generation } else { Some(4) }
+        }
+
+        fn palw_market_carrier_refusals_v1(&self, txs: &[Arc<Transaction>]) -> Vec<Option<String>> {
+            assert!(self.manager.mempool.try_read().is_some());
+            self.native.palw_market_carrier_refusals_v1(txs)
+        }
+
+        fn populate_mempool_transactions_in_parallel(
+            &self, txs: &mut [MutableTransaction],
+        ) -> Vec<kaspa_consensus_core::errors::tx::TxResult<()>> {
+            assert!(self.manager.mempool.try_read().is_some());
+            self.native.populate_mempool_transactions_in_parallel(txs)
+        }
+    }
+
+    #[test]
+    fn old_view_cannot_delete_an_unchanged_order_or_cancel_during_template_cleanup_or_sweep() {
+        let (manager, consensus, order, _) = fixture();
+        let child = cancel(&order);
+        for row in [&order, &child] {
+            manager.validate_and_insert_transaction(&consensus, row.clone(), Priority::High, Orphan::Forbidden, RbfPolicy::Forbidden).unwrap();
+        }
+        let id = order.id();
+        consensus.set_palw_market_carrier_refusal(id, Some("previous branch".into()));
+        let witness = manager.get_transaction(&id, TransactionQuery::TransactionsOnly).unwrap().tx;
+        let sweep = || PalwCarrierSweepV1 { h1: vec![], market: vec![(id, witness.clone())] };
+        for writer_generation in [None, Some(6)] {
+            let probe = WriterChange { manager: &manager, native: &consensus, writer_generation };
+            let rejected = HashMap::from([(id, TxRuleError::PalwModelMarketNotEligible("previous branch".into()))]);
+            manager.remove_invalid_block_template_transactions(&probe, rejected).unwrap();
+            assert_eq!(manager.evict_palw_refused_carriers(&probe, sweep()), 0);
+            assert!(manager.mempool.read().still_pooled(&witness));
+            assert!(manager.has_transaction(&child.id(), TransactionQuery::TransactionsOnly));
+        }
+        let stable = WriterChange { manager: &manager, native: &consensus, writer_generation: Some(4) };
+        assert_eq!(manager.evict_palw_refused_carriers(&stable, sweep()), 1);
+        assert!(!manager.has_transaction(&child.id(), TransactionQuery::All));
+    }
+
+    #[test]
+    fn a_stale_revalidation_cannot_rebroadcast_or_remove_the_original() {
+        let (manager, consensus, order, _) = fixture();
+        let id = order.id();
+        manager.validate_and_insert_transaction(&consensus, order, Priority::High, Orphan::Forbidden, RbfPolicy::Forbidden).unwrap();
+        let replay = |writer_generation| {
+            let probe = WriterChange { manager: &manager, native: &consensus, writer_generation };
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            manager.revalidate_high_priority_transactions(&probe, tx);
+            rx.try_recv().ok()
+        };
+        assert_eq!(replay(Some(5)), None);
+        assert_eq!(replay(Some(4)), Some(vec![id]));
+        consensus.set_status(id, Err(TxRuleError::MissingTxOutpoints));
+        assert_eq!(replay(None), None);
+        assert!(manager.has_transaction(&id, TransactionQuery::All));
+        assert_eq!(replay(Some(4)), None);
+        assert!(!manager.has_transaction(&id, TransactionQuery::All));
+    }
+
+    #[test]
+    fn a_changed_first_page_does_not_suppress_an_independent_rebroadcast() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        struct Pages<'a> {
+            native: &'a ConsensusMock,
+            calls: AtomicU64,
+            seen: std::sync::Mutex<Vec<TransactionId>>,
+        }
+        impl ConsensusApi for Pages<'_> {
+            fn palw_producer_read_generation_v1(&self) -> Option<u64> {
+                Some(self.calls.load(Ordering::SeqCst).min(1))
+            }
+
+            fn populate_mempool_transactions_in_parallel(
+                &self, rows: &mut [MutableTransaction],
+            ) -> Vec<kaspa_consensus_core::errors::tx::TxResult<()>> {
+                assert_eq!(rows.len(), 1);
+                self.seen.lock().unwrap().push(rows[0].id());
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                self.native.populate_mempool_transactions_in_parallel(rows)
+            }
+        }
+        let (mut manager, consensus, order, _) = fixture();
+        let funding = Transaction::new(
+            TX_VERSION, vec![], vec![TransactionOutput::new(501 * SOMPI_PER_KASPA, op_true_script().0)],
+            0, SUBNETWORK_ID_NATIVE, 0, vec![],
+        );
+        let other = create_transaction(&funding, 100_000);
+        consensus.add_transaction(funding, 1);
+        for row in [order, other] {
+            manager.validate_and_insert_transaction(&consensus, row, Priority::High, Orphan::Forbidden, RbfPolicy::Forbidden).unwrap();
+        }
+        // Force one transaction per page after ordinary admission.
+        Arc::make_mut(&mut manager.config).maximum_mass_per_block = 1;
+        let probe = Pages { native: &consensus, calls: AtomicU64::new(0), seen: Default::default() };
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        manager.revalidate_high_priority_transactions(&probe, tx);
+        let ids = probe.seen.into_inner().unwrap();
+        assert_eq!(ids.len(), 2);
+        assert!(manager.has_transaction(&ids[0], TransactionQuery::TransactionsOnly));
+        assert_eq!(rx.try_recv().unwrap(), vec![ids[1]]);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn revalidation_tracks_the_actual_parent_witness_across_pool_changes() {
+        let (manager, consensus, order, _) = fixture();
+        let child = cancel(&order);
+        let mut other = order.clone();
+        other.inputs[0].signature_script.push(0);
+        other.finalize();
+        assert_eq!(order.id(), other.id());
+        manager.validate_and_insert_transaction(&consensus, order.clone(), Priority::High, Orphan::Forbidden, RbfPolicy::Forbidden).unwrap();
+        let before = [manager.mempool.read().pooled_witness(&order.id()).cloned()];
+        assert!(before[0].is_some());
+        assert!(pool_view::same_parents(&manager.mempool.read(), &child, &before));
+        manager.mempool.write().remove_transaction(&order.id(), false, TxRemovalReason::Muted, "").unwrap();
+        assert!(!pool_view::same_parents(&manager.mempool.read(), &child, &before));
+        assert!(pool_view::same_parents(&manager.mempool.read(), &child, &[None]));
+        manager.validate_and_insert_transaction(&consensus, other, Priority::High, Orphan::Forbidden, RbfPolicy::Forbidden).unwrap();
+        assert!(!pool_view::same_parents(&manager.mempool.read(), &child, &before));
+        assert!(!pool_view::same_parents(&manager.mempool.read(), &child, &[None]));
     }
 
     #[test]
@@ -1607,7 +1741,7 @@ mod tests {
             .unwrap();
         assert!(!manager.mempool.read().still_pooled(&detached));
         let stale = HashMap::from([(id, TxRuleError::PalwModelMarketNotEligible("older witness".into()))]);
-        manager.remove_invalid_for_attempt(stale, snapshot, None).unwrap();
+        manager.remove_invalid_for_attempt(stale, snapshot, None, PoolView::capture(&consensus)).unwrap();
         consensus.set_palw_market_carrier_refusal(id, Some("older witness".into()));
         let sweep = PalwCarrierSweepV1 { market: vec![(id, detached)], h1: vec![] };
         assert_eq!(manager.evict_palw_refused_carriers(&consensus, sweep), 0);
@@ -1854,7 +1988,7 @@ mod tests {
             .unwrap();
         let mut guard = manager.selected_acceptance.lock();
         assert!(manager.protect_pending_orders());
-        manager.remove_invalid_block_template_transactions(HashMap::from([(order.id(), TxRuleError::MissingTxOutpoints)])).unwrap();
+        manager.remove_invalid_block_template_transactions(&consensus, HashMap::from([(order.id(), TxRuleError::MissingTxOutpoints)])).unwrap();
         assert!(manager.has_transaction(&order.id(), TransactionQuery::All));
         guard.active_or_unknown = true;
         drop(guard);
@@ -1865,7 +1999,7 @@ mod tests {
         assert!(manager.has_transaction(&order.id(), TransactionQuery::All));
         assert!(!manager.has_accepted_transaction(&order.id()));
         manager.selected_acceptance.lock().active_or_unknown = false;
-        manager.remove_invalid_block_template_transactions(HashMap::from([(order.id(), TxRuleError::MissingTxOutpoints)])).unwrap();
+        manager.remove_invalid_block_template_transactions(&consensus, HashMap::from([(order.id(), TxRuleError::MissingTxOutpoints)])).unwrap();
         assert!(!manager.has_transaction(&order.id(), TransactionQuery::All));
     }
 

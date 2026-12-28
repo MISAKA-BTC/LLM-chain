@@ -74,6 +74,8 @@ pub(crate) struct PalwCarrierSweepV1 {
 mod selected_acceptance;
 mod exec_refill;
 mod template_pool;
+mod pool_view;
+pub(crate) use pool_view::PoolView;
 
 pub struct MiningManager {
     // Published after releasing the pool writer and invalidating the
@@ -777,6 +779,7 @@ impl MiningManager {
                 self.build_evm_template_data(consensus)
             };
 
+            let view = PoolView::capture(consensus);
             let order_admissions = self.template_read_until(deadline).map_err(BuilderError::ConsensusError)?.order_admissions;
             if let Some(refill) = exec_refill {
                 // A pool writer may have held the admission snapshot past
@@ -818,29 +821,31 @@ impl MiningManager {
                     if !evm_template_data.system_ops.is_empty() {
                         let stale: std::collections::HashSet<_> = block_template.stale_evm_claims.iter().map(|(op, _)| *op).collect();
                         let mut pool = self.evm_mempool.write();
-                        for claim in &evm_template_data.system_ops {
-                            if !stale.contains(&claim.deposit_outpoint) {
-                                pool.note_claim_present(&claim.deposit_outpoint);
-                            }
-                        }
-                        for (outpoint, kind) in &block_template.stale_evm_claims {
-                            match kind {
-                                EvmClaimStaleKind::Invalid => {
-                                    pool.remove_claim(outpoint);
+                        if view.current(self) {
+                            for claim in &evm_template_data.system_ops {
+                                if !stale.contains(&claim.deposit_outpoint) {
+                                    pool.note_claim_present(&claim.deposit_outpoint);
                                 }
-                                EvmClaimStaleKind::Absent => {
-                                    if pool.note_claim_absent(outpoint) {
-                                        warn!(
-                                            "EVM: evicting deposit claim {outpoint} — its lock stayed absent from the selected chain for {} consecutive templates; re-submit submitEvmDepositClaim once the deposit-lock tx is confirmed on the selected chain",
-                                            crate::evm_mempool::MAX_CLAIM_ABSENT_STRIKES
-                                        );
+                            }
+                            for (outpoint, kind) in &block_template.stale_evm_claims {
+                                match kind {
+                                    EvmClaimStaleKind::Invalid => {
                                         pool.remove_claim(outpoint);
+                                    }
+                                    EvmClaimStaleKind::Absent => {
+                                        if pool.note_claim_absent(outpoint) {
+                                            warn!(
+                                                "EVM: evicting deposit claim {outpoint} — its lock stayed absent from the selected chain for {} consecutive templates; re-submit submitEvmDepositClaim once the deposit-lock tx is confirmed on the selected chain",
+                                                crate::evm_mempool::MAX_CLAIM_ABSENT_STRIKES
+                                            );
+                                            pool.remove_claim(outpoint);
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                    self.reconcile_attestation_template_drops(&block_template.dropped_attestation_shards, latest_ready_epoch, deadline)
+                    self.reconcile_attestation_template_drops(&block_template.dropped_attestation_shards, latest_ready_epoch, deadline, view)
                         .map_err(BuilderError::ConsensusError)?;
                     // kaspa-pq audit v26 (M-4): the per-build cleanup metadata
                     // (`dropped_attestation_shards`, `stale_evm_claims`) has already been
@@ -891,7 +896,8 @@ impl MiningManager {
                     // Consensus-generated miner data belongs to this build.
                     // A cache hit may replace the entire coinbase extra data.
                     let Some(turn) = ordinary else { return Ok(block_template) };
-                    if block_template.miner_data != *miner_data
+                    if !view.current(self)
+                        || block_template.miner_data != *miner_data
                         || selector_factory.scanned_elected_keys.get()
                         || block_template.block.transactions.iter().any(Self::requires_fresh_selection)
                     {
@@ -901,12 +907,12 @@ impl MiningManager {
                     return Ok(block_template.try_clone_v2().map_err(BuilderError::from)?);
                 }
                 Err(BuilderError::ConsensusError(BlockRuleError::TemplateBuildFailedAfterAttestationDrops(source, dropped))) => {
-                    self.reconcile_attestation_template_drops(&dropped, latest_ready_epoch, deadline)
+                    self.reconcile_attestation_template_drops(&dropped, latest_ready_epoch, deadline, view)
                         .map_err(BuilderError::ConsensusError)?;
                     match *source {
                         err @ BlockRuleError::LocalExecTemplateExpired => return Err(BuilderError::ConsensusError(err).into()),
                         BlockRuleError::InvalidTransactionsInNewBlock(invalid_transactions) => {
-                            self.remove_invalid_for_attempt(invalid_transactions, order_admissions, deadline)
+                            self.remove_invalid_for_attempt(invalid_transactions, order_admissions, deadline, view)
                                 .map_err(BuilderError::ConsensusError)?;
                         }
                         err => {
@@ -916,7 +922,7 @@ impl MiningManager {
                     }
                 }
                 Err(BuilderError::ConsensusError(BlockRuleError::InvalidTransactionsInNewBlock(invalid_transactions))) => {
-                    self.remove_invalid_for_attempt(invalid_transactions, order_admissions, deadline).map_err(BuilderError::ConsensusError)?;
+                    self.remove_invalid_for_attempt(invalid_transactions, order_admissions, deadline, view).map_err(BuilderError::ConsensusError)?;
                 }
                 Err(err @ BuilderError::ConsensusError(BlockRuleError::LocalExecTemplateExpired)) => return Err(err.into()),
                 Err(err) => {
@@ -935,10 +941,11 @@ impl MiningManager {
     #[cfg(test)]
     pub(crate) fn remove_invalid_block_template_transactions(
         &self,
+        consensus: &dyn ConsensusApi,
         invalid_transactions: HashMap<TransactionId, TxRuleError>,
     ) -> Result<(), BlockRuleError> {
         let admissions = self.mempool.read().order_admissions;
-        self.remove_invalid_for_attempt(invalid_transactions, admissions, None)
+        self.remove_invalid_for_attempt(invalid_transactions, admissions, None, PoolView::capture(consensus))
     }
 
     fn remove_invalid_for_attempt(
@@ -946,6 +953,7 @@ impl MiningManager {
         invalid_transactions: HashMap<TransactionId, TxRuleError>,
         order_admissions: u64,
         deadline: Option<std::time::Instant>,
+        view: PoolView<'_>,
     ) -> Result<(), BlockRuleError> {
         // A local retry ends this build attempt. It must not enter the manager's
         // remove-and-rebuild loop, evict the transaction, or spin on the same set.
@@ -965,6 +973,11 @@ impl MiningManager {
 
         let protect_market = self.protect_pending_orders();
         let mut mempool_write = self.template_write_until(deadline)?;
+        if !view.current(self) {
+            // The next bounded attempt must reclassify this batch. Do not
+            // apply the old verdict even to an unchanged signed witness.
+            return Ok(());
+        }
         invalid_transactions.iter().for_each(|(x, err)| {
             // The builder returns only IDs. A new signed row with the same
             // ID can arrive between selection and cleanup. Revalidate it on
@@ -1028,6 +1041,7 @@ impl MiningManager {
         dropped_attestation_shards: &[AttestationTemplateDrop],
         latest_ready_epoch: Option<u64>,
         deadline: Option<std::time::Instant>,
+        view: PoolView<'_>,
     ) -> Result<(), BlockRuleError> {
         if dropped_attestation_shards.is_empty() {
             return Ok(());
@@ -1040,6 +1054,11 @@ impl MiningManager {
         let quarantine_until =
             latest_ready_epoch.map(|e| e.saturating_add(self.config.attestation_policy.quarantine_epochs.clamp(1, 3)));
         let mut mempool_write = self.template_write_until(deadline)?;
+        if !view.current(self) {
+            // The next bounded attempt must reclassify this batch. Do not
+            // apply the old verdict even to an unchanged signed witness.
+            return Ok(());
+        }
         let mut evicted = 0u64;
         let mut quarantined = 0u64;
         for drop in dropped_attestation_shards {
@@ -1690,14 +1709,22 @@ impl MiningManager {
             window.iter().zip(ask(&txs))
                 .filter_map(|((id, tx), refusal)| refusal.map(|why| (*id, tx.clone(), why))).collect::<Vec<_>>()
         };
+        if h1.is_empty() && market.is_empty() {
+            return 0;
+        }
+        let h1_view = PoolView::capture(consensus);
         let h1_refused = judged(&h1, &|txs| consensus.palw_h1_carrier_refusals_v1(txs));
+        let market_view = PoolView::capture(consensus);
         let market_refused = judged(&market, &|txs| consensus.palw_market_carrier_refusals_v1(txs));
         if h1_refused.is_empty() && market_refused.is_empty() {
             return 0;
         }
         let (mut h1_evicted, mut market_evicted) = (0usize, 0usize);
         let mut mempool = self.mempool.write();
-        for (market, refused) in [(false, h1_refused), (true, market_refused)] {
+        for (market, refused, view) in [(false, h1_refused, h1_view), (true, market_refused, market_view)] {
+            if refused.is_empty() || !view.current(self) {
+                continue;
+            }
             for (id, tx, why) in refused {
                 // An ID omits the signature script. A reorg may replace
                 // exactly this ID with a different, independently signed row.
@@ -1816,7 +1843,6 @@ impl MiningManager {
         // read lock on mempool
         // Also drive catch-up on nodes that do not produce templates.
         self.poll_selected_acceptance(consensus);
-        let protect_market = self.protect_pending_orders();
         // Prepare a vector with clones of high priority transactions found in the mempool
         let mempool = self.mempool.read();
         let transaction_ids = mempool.all_transaction_ids_with_priority(Priority::High);
@@ -1846,59 +1872,60 @@ impl MiningManager {
         let sorted_transactions = transactions.topological_into_iter();
         drop(_swo);
 
-        // read lock on mempool by transaction chunks
-        // As the revalidation process is no longer atomic, we filter the transactions ready for revalidation,
-        // keeping only the ones actually present in the mempool (see comment above).
-        let _swo = Stopwatch::<900>::with_threshold("revalidate populate_mempool_entries op");
-        let mut transactions = Vec::with_capacity(sorted_transactions.len());
-        for chunk in &sorted_transactions.chunks(TRANSACTION_CHUNK_SIZE) {
-            let mempool = self.mempool.read();
-            let txs = chunk.filter_map(|mut x| {
-                let transaction_id = x.id();
-                if mempool.has_accepted_transaction(&transaction_id) {
-                    accepted += 1;
-                    None
-                } else if mempool.still_pooled(&x.tx) {
-                    x.clear_entries();
-                    mempool.populate_mempool_entries(&mut x);
-                    match x.is_fully_populated() {
-                        false => Some(x),
-                        true => {
-                            // If all entries are populated with mempool UTXOs, we already know the transaction is valid
+        // Validate one mass-bounded page at a time, in dependency order.
+        // A publication change discards this page only. Do not make early
+        // pages wait for every other virtual read before acquiring a writer.
+        let mut pending = sorted_transactions.collect::<Vec<_>>().into_iter();
+        while !pending.as_slice().is_empty() {
+            let count = pending.len().min(TRANSACTION_CHUNK_SIZE);
+            let count = self.next_transaction_chunk_upper_bound(&pending.as_slice()[..count], 0).expect("nonempty page");
+            let view = PoolView::capture(consensus);
+            let protect_market = self.protect_pending_orders();
+            let mut page = Vec::with_capacity(count);
+            let mut parents = Vec::new();
+            {
+                let _swo = Stopwatch::<60>::with_threshold("revalidate populate_mempool_entries op");
+                let pool = self.mempool.read();
+                for mut row in pending.by_ref().take(count) {
+                    if pool.has_accepted_transaction(&row.id()) {
+                        accepted += 1;
+                    } else if !pool.still_pooled(&row.tx) {
+                        other += 1;
+                    } else {
+                        row.clear_entries();
+                        pool.populate_mempool_entries(&mut row);
+                        if row.is_fully_populated() {
+                            // Nothing to revalidate or announce from the ledger.
                             valid += 1;
-                            None
+                            continue;
                         }
+                        parents.extend(row.tx.inputs.iter().map(|input|
+                            pool.pooled_witness(&input.previous_outpoint.transaction_id).cloned()));
+                        page.push(row);
                     }
-                } else {
-                    other += 1;
-                    None
                 }
-            });
-            transactions.extend(txs);
-        }
-        drop(_swo);
-
-        // no lock on mempool
-        // We process the transactions by chunks of max block mass to prevent locking the virtual processor for too long.
-        let mut lower_bound: usize = 0;
-        let mut validation_results = Vec::with_capacity(transactions.len());
-        while let Some(upper_bound) = self.next_transaction_chunk_upper_bound(&transactions, lower_bound) {
-            assert!(lower_bound < upper_bound, "the chunk is never empty");
-            let _swo = Stopwatch::<60>::with_threshold("revalidate validate_mempool_transactions_in_parallel op");
-            validation_results
-                .extend(populate_mempool_transactions_in_parallel(consensus, &mut transactions[lower_bound..upper_bound]));
-            drop(_swo);
-            lower_bound = upper_bound;
-        }
-        assert_eq!(transactions.len(), validation_results.len(), "every transaction should have a matching validation result");
-
-        // write lock on mempool
-        // Depending on the validation result, transactions are either accepted or removed
-        for chunk in &transactions.into_iter().zip(validation_results).chunks(TRANSACTION_CHUNK_SIZE) {
-            let mut valid_ids = Vec::with_capacity(TRANSACTION_CHUNK_SIZE);
+            }
+            if page.is_empty() { continue; }
+            let results = {
+                let _swo = Stopwatch::<60>::with_threshold("revalidate validate_mempool_transactions_in_parallel op");
+                populate_mempool_transactions_in_parallel(consensus, &mut page)
+            };
+            assert_eq!(page.len(), results.len(), "every transaction should have a matching validation result");
             let mut mempool = self.mempool.write();
+            if !view.current(self) {
+                other += page.len();
+                continue;
+            }
+            let mut valid_ids = Vec::with_capacity(page.len());
+            let mut remaining = parents.as_slice();
             let _swo = Stopwatch::<60>::with_threshold("revalidate update_revalidated_transaction op");
-            for (transaction, validation_result) in chunk {
+            for (transaction, validation_result) in page.into_iter().zip(results) {
+                let (sources, rest) = remaining.split_at(transaction.tx.inputs.len());
+                remaining = rest;
+                if !pool_view::same_parents(&mempool, &transaction.tx, sources) {
+                    other += 1;
+                    continue;
+                }
                 let transaction_id = transaction.id();
                 // A stale validation cannot replace the new witness, evict
                 // its descendants or authorize rebroadcast on its behalf.
@@ -1910,12 +1937,6 @@ impl MiningManager {
                     Ok(()) => {
                         // Only consider transactions still being in the mempool since during the validation some might have been removed.
                         if mempool.update_revalidated_transaction(transaction) {
-                            // A following transaction should not remove this one from the pool since we process in a topological order.
-                            // Still, considering the (very unlikely) scenario of two high priority txs sandwiching a low one, where
-                            // in this case topological order is not guaranteed since we only considered chained dependencies of
-                            // high-priority transactions, we might wrongfully return as valid the id of a removed transaction.
-                            // However, as only consequence, said transaction would then be advertised to registered peers and not be
-                            // provided upon request.
                             valid_ids.push(transaction_id);
                             valid += 1;
                         } else {
@@ -1980,11 +2001,15 @@ impl MiningManager {
                     }
                 }
             }
-            if !valid_ids.is_empty() {
+            // A low-priority intermediate parent may be absent from the
+            // sorted page. Filter descendants removed by a later verdict.
+            valid_ids.retain(|id| mempool.has_transaction(id, TransactionQuery::TransactionsOnly));
+            if !valid_ids.is_empty() && view.current(self) {
                 let _ = transaction_ids_sender.send(valid_ids);
             }
-            drop(_swo);
-            drop(mempool);
+        }
+        if missing_outpoint != 0 || invalid != 0 {
+            self.publish_template_change();
         }
         match accepted + missing_outpoint + invalid {
             0 => {
@@ -2001,7 +2026,7 @@ impl MiningManager {
                 );
                 if other > 0 {
                     debug!(
-                        "During revalidation of high priority transactions {} txs were removed from the mempool by concurrent flows",
+                        "During high priority revalidation {} transactions were skipped after a concurrent change",
                         other
                     )
                 }
