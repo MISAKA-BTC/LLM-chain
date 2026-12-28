@@ -266,7 +266,29 @@ impl Journal {
             Ok(Stage::Signed{id:tx.id(),hash:kaspa_consensus_core::hashing::tx::hash(&tx),
                 handed_off:attempt.dispatch_may_have_started()})
         };
-        Ok([stage(&record.lock,false)?,stage(&record.pay,true)?])
+        let stages = [stage(&record.lock, false)?, stage(&record.pay, true)?];
+        let [source, lock_fee, pay_fee] = record.plan.funding.map(|f| f.point);
+        if let Some(a) = &record.lock {
+            use kaspa_consensus_core::market_external_v2::LOCK_TAG;
+            let tx = &a.intent.tx;
+            let request: Request = borsh::from_slice(tx.payload.strip_prefix(LOCK_TAG).ok_or(InvalidData)?)?;
+            if request != record.plan.request || tx.inputs.len() != 2
+                || tx.inputs[0].previous_outpoint != source || tx.inputs[1].previous_outpoint != lock_fee
+            {
+                return Err(InvalidData.into());
+            }
+        }
+        if let Some(a) = &record.pay {
+            let (_, row, prefix) = record.protected.ok_or(InvalidData)?;
+            self.verify_lock(row)?;
+            let tx = &a.intent.tx;
+            if a.intent.prefix != prefix || tx.inputs.len() != 2
+                || tx.inputs[0].previous_outpoint != Point::new(row.intent_tx, 0) || tx.inputs[1].previous_outpoint != pay_fee
+            {
+                return Err(InvalidData.into());
+            }
+        }
+        Ok(stages)
     }
 
     pub fn created_here(&self) -> bool {

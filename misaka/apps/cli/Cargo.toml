@@ -104,3 +104,6 @@ kaspa-evm.workspace = true
 
 [lints]
 workspace = true
+
+[target.'cfg(unix)'.dependencies]
+misaka-input-reservations.workspace = true

@@ -64,6 +64,29 @@ pub(super) fn attach(jobs: &mut [Value], rewards: &[Value], service: Option<&Val
         } else {
             &Value::Null
         };
+        // The original deadline belongs to the nominated successor only.
+        // Other shares of the pooled output may use another model entirely.
+        let terms = &spend["successorTerms"];
+        if !terms.is_null() && (terms["offer"] != spend["offer"] || terms["job"] != spend["job"]
+            || terms["reservation"] != spend["rewardReservation"] || terms["reservation"].is_null())
+        {
+            return Err(error("successor terms do not match the selected Job"));
+        }
+        let wait = if !spend.is_null() {
+            Some(("successor-accepted", "observe-same-successor-original"))
+        } else if payment["sourceLive"] == false {
+            Some(("pool-spent", "verify-nominated-successor-for-claim"))
+        } else if payment["maturityFloorReached"] == false {
+            Some(("payment-maturity", "recheck-same-output-at-maturity"))
+        } else if payment["sourceLive"] == true && payment["maturityFloorReached"] == true {
+            Some(("wallet-unobserved", "review-same-output-in-wallet"))
+        } else if share["poolAwaitingSourceBodies"] == true {
+            Some(("source-body-unavailable", "restore-retained-payment-and-award-bodies"))
+        } else if share["status"] == "paymentUnverified" {
+            Some(("payment-unverified", "repeat-service-review"))
+        } else {
+            None
+        };
         // Keep the award cut and the descendant service cut separate. Use
         // receipt identifiers instead of duplicating amounts across shares.
         let milestones = json!({
@@ -75,6 +98,9 @@ pub(super) fn attach(jobs: &mut [Value], rewards: &[Value], service: Option<&Val
             "service":{
                 "importEpoch":review["importEpoch"],"virtualGeneration":review["virtualGeneration"],
                 "nativePostStateRoot":review["nativePostStateRoot"],"selectedBlock":review["selectedBlock"], "recipient":review["recipient"], "status":share["status"],
+                "paymentWaitReason":wait.map(|w|w.0), "paymentResumeCondition":wait.map(|w|w.1),
+                "coinbaseMaturityDaa":payment["coinbaseMaturityDaa"],"maturityFloorReached":payment["maturityFloorReached"],
+                "successorTerms":terms,
                 "incomeId":share["incomeId"], "paymentAcceptingBlock":payment["paymentAcceptingBlock"],
                 "sourceLive":payment["sourceLive"], "reinvestmentTxid":spend["transactionId"],
                 "successorOffer":spend["offer"], "successorJob":spend["job"],
@@ -120,6 +146,23 @@ mod tests {
         assert_eq!(jobs[1]["milestones"]["service"]["paymentAcceptingBlock"], "paid");
         assert!(jobs[1]["milestones"]["service"]["successorJob"].is_null());
         assert!(jobs[2]["milestones"].is_null());
+
+        let mut with_terms = service.clone();
+        let direct = &mut with_terms["verifiedPayments"][0]["directSpend"];
+        direct["rewardReservation"] = json!("r");
+        direct["successorTerms"] = json!({"job":"job","offer":"offer","reservation":"r",
+            "originalDeadlineDaa":"9007199254740997"});
+        attach(&mut jobs, &rewards, Some(&with_terms)).unwrap();
+        let first = &jobs[0]["milestones"]["service"];
+        assert_eq!(first["successorTerms"]["originalDeadlineDaa"], "9007199254740997");
+        assert_eq!(first["paymentWaitReason"], "successor-accepted");
+        assert!(jobs[1]["milestones"]["service"]["successorTerms"].is_null());
+        assert_eq!(jobs[1]["milestones"]["service"]["paymentWaitReason"], "pool-spent");
+        for field in ["job", "offer", "reservation"] {
+            let mut other = with_terms.clone();
+            other["verifiedPayments"][0]["directSpend"]["successorTerms"][field] = json!("other");
+            assert!(attach(&mut jobs.clone(), &rewards, Some(&other)).is_err());
+        }
 
         let pending = json!({"status":"publicationChanged","resumeCondition":"repeat-service-review"});
         attach(&mut jobs, &rewards, Some(&pending)).unwrap();

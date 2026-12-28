@@ -100,7 +100,7 @@ impl State {
         let row = self.rows.iter().find(|r| r.original.id() == tx.id()).ok_or_else(|| Error::custom("missing payment signing intent"))?;
         let sources = source_digest(&backup.signed)?;
         let (fee, legacy, installed) = match row.phase {
-            Phase::Signing { fee } => (fee, true, false),
+            Phase::Signing { fee } | Phase::LegacySigningBound { fee, .. } => (fee, true, false),
             Phase::SigningBound { fee, sources: expected, .. } if expected == sources => (fee, false, false),
             Phase::Recovered { fee, sources: expected, backup: digest, .. }
                 if expected == sources && digest == backup.digest && row.original == *tx => (fee, false, true),

@@ -186,7 +186,11 @@ pub(crate) async fn run(ctx:&Ctx,a:JobArgs)->CliResult{
         report["reinvestment"] = serde_json::json!({"claim":claim, "incomeId":id,
             "recipient":Hash64::from_bytes(payer.reward_spk_payload()),"successor":offer.id(),
             "paymentSompi":income.source().amount.to_string(),"changeSompi":tx.outputs[0].value.to_string(),
-            "acceptanceConfirmed":false,"resumeCondition":"verify-service-income-with-successor"});
+            "paymentTransaction":income.source().point.transaction_id,"paymentIndex":income.source().point.index,
+            "paymentAcceptingBlock":income.progress()["paymentAcceptingBlock"],
+            "successorTerms":kaspa_rpc_core::service_income::progress::successor_terms(&offer).map_err(fail)?,
+            "waitReason":if a.submit {"awaiting-selected-spend"} else {"signed-not-submitted"},
+            "acceptanceConfirmed":false,"resumeCondition":if a.submit {"verify-service-income-with-successor"} else {"review-retained-job-before-first-dispatch"}});
     }
     if let Some(intake)=observation.get("residentIntake"){report["residentIntake"]=intake.clone();}
     emit(ctx,a.json,report,

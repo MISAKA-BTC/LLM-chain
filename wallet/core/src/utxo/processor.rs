@@ -332,6 +332,30 @@ impl UtxoProcessor {
             return Err(Error::StaleUtxoObservation);
         }
         session()?;
+        #[cfg(unix)]
+        let held = {
+            let book = misaka_input_reservations::root()?;
+            // Check the enrollment witness even when the home directory
+            // disappeared. Avoid requiring a new RPC on unprovisioned homes.
+            let mut held = held;
+            if book.try_exists()? {
+                let publication = crate::utxo::payments::Publication::read(rpc.as_ref()).await?;
+                let contexts: HashMap<_, _> = self.inner.address_to_utxo_context_map.iter()
+                    .map(|entry| (entry.value().id(), entry.value().clone())).collect();
+                let mut points = Vec::<kaspa_consensus_core::tx::TransactionOutpoint>::new();
+                for context in contexts.into_values() {
+                    for entry in context.context().map.values() {
+                        points.push(entry.outpoint().into());
+                    }
+                }
+                held.extend(misaka_input_reservations::reserved(&book, publication.genesis, points)?);
+                publication.recheck(rpc.as_ref()).await?;
+                session()?;
+            } else {
+                misaka_input_reservations::reserved(&book, kaspa_consensus_core::Hash64::default(), [])?;
+            }
+            held
+        };
         let locks = Arc::new(PalwLocks::from_checked(view, held));
         self.with_utxo_observation_generation(generation, || {
             let mut current = self.inner.palw_locks.lock().unwrap();

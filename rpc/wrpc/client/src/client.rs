@@ -480,6 +480,25 @@ impl KaspaRpcClient {
 
     /// A new observation for this request supersedes an older one, including
     /// after reconnecting to the same URL. The pin never comes from the peer.
+    pub async fn read_market_action(
+        &self, pin: &kaspa_rpc_core::market_action::ActionCheckpoint,
+    ) -> RpcResult<serde_json::Value> {
+        use kaspa_rpc_core::error::{DiagnosticCode, RetryClass, RpcDiagnostic, RpcError};
+        let key = format!("market-action/{}", pin.transaction());
+        let session = self.begin_observation(&key).ok_or_else(|| RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
+            DiagnosticCode::RouteIsFull, RetryClass::AfterRecovery, "market action observation limit reached".into(),
+        ))))?;
+        let doc = kaspa_rpc_core::market_action::read_action(self, pin).await;
+        if !self.same_read_session(&session) {
+            return Err(RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
+                DiagnosticCode::Conflict, RetryClass::Replan, "market action receipt superseded".into(),
+            ))));
+        }
+        doc
+    }
+
+    /// A new observation for this request supersedes an older one, including
+    /// after reconnecting to the same URL. The pin never comes from the peer.
     pub async fn read_market_payout(
         &self, pin: &kaspa_rpc_core::market_payout::ProtectedPayment,
     ) -> RpcResult<serde_json::Value> {

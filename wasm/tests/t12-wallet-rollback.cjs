@@ -328,12 +328,14 @@ async function checkSameTipReservation(api, rpc, ctx, input) {
     assert.equal(typeof pending.signMlDsa87Checked, 'function');
     const id = '1'.repeat(128);
     await refused(() => ctx.observeMoe3Position(id, id, id, undefined, id + ':00'), 'invalid market subject or pinned contract');
+    await refused(() => ctx.observeMoe3ActionReceipt(id, '{}'), 'invalid market subject or pinned contract');
     await refused(() => ctx.observeMarketPayoutReceipt(id, '{}'), 'invalid market subject or pinned contract');
     await refused(() => ctx.observeMoe3MarketCapacity('{}', id, '18446744073709551615'), 'invalid market subject or pinned contract');
     assert.equal(typeof ctx.observeMoe3OrderUpdate, 'function');
     await refused(() => ctx.observeModelDisplay('1'.repeat(128), 'A'.repeat(128)), 'invalid display identifier');
     await refused(() => ctx.observePqAccount('{}', '2'.repeat(128)), 'invalid or unapproved PQ account read contract');
     await refused(() => ctx.observePqAccount('{}', '2'.repeat(64)), 'invalid or unapproved PQ account read contract');
+    await refused(() => ctx.observePqAccountAt('{}', id, '2'.repeat(64)), 'invalid or unapproved PQ account read contract');
     const beforeRecovery = factsReads;
     const backup = pending.serializeToSafeJSON();
     await refused(() => ctx.recoverSignedPayment(pending.id, backup, '0'.repeat(64)), 'invalid local signed payment backup');

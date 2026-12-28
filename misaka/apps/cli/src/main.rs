@@ -2264,6 +2264,13 @@ enum PalwCmd {
     #[cfg(unix)]
     #[command(subcommand)]
     MarketPayout(market_payout::Command),
+    /// Inspect a local provider receipt. No delivery, provider lookup or payout submission.
+    #[cfg(unix)]
+    DeliveryReceipt(market_payout::DeliveryReceipt),
+    /// Enroll cooperating signer homes in a private POSIX reservation book. Offline.
+    #[cfg(unix)]
+    #[command(subcommand)]
+    PaymentBook(paid_submission::PaymentBook),
     /// Encode, prepare or inspect public Court, P2 and Minimal GC2 activation inputs offline.
     #[command(subcommand)]
     Gc2Activation(public_gc2::PublicGc2Cmd),
@@ -5485,6 +5492,10 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Evm(EvmCmd::Tx(EvmTxCmd::Wait { hash, timeout, poll })) => {
             Box::pin(async move { eth::tx_wait(ctx, &hash, timeout, poll) })
         }
+        #[cfg(unix)]
+        Command::Palw(PalwCmd::DeliveryReceipt(cmd)) => Box::pin(async move { cmd.inspect(ctx) }),
+        #[cfg(unix)]
+        Command::Palw(PalwCmd::PaymentBook(cmd)) => Box::pin(async move { paid_submission::payment_book(cmd) }),
         #[cfg(unix)]
         Command::Palw(PalwCmd::MarketPayout(cmd)) => Box::pin(async move { market_payout::run(ctx, cmd).await }),
         #[cfg(all(unix, feature = "paid-devnet"))]

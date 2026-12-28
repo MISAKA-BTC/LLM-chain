@@ -14,6 +14,8 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
+mod evidence;
+pub use evidence::recorded_delivery;
 mod isolated;
 mod native;
 pub use isolated::{IsolatedLedger, SourceLocator, fulfill_isolated};
@@ -215,6 +217,11 @@ mod tests {
         };
         let mut service = TestService { lock, fault: false, sent: 0, receipt: None };
         let dir = tempfile::tempdir().unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.path(),std::fs::Permissions::from_mode(0o700)).unwrap();
+        let saved = |key| recorded_delivery(dir.path(),request.genesis,request.policy,request.source,key);
+        let key = request.id().unwrap();
+        assert_eq!(saved(key).unwrap()["status"],"unobserved");
         let attempt = |service: &mut TestService| run_journal(dir.path(), request, service);
         assert_eq!(attempt(&mut service).unwrap(), Status::Held);
         service.lock.mature = true;
@@ -223,9 +230,17 @@ mod tests {
         assert_eq!(service.sent, 0);
         service.lock.funds.debits = 0;
         assert_eq!(attempt(&mut service).unwrap_err().kind(), ErrorKind::TimedOut);
+        let pending=saved(key).unwrap();
+        assert_eq!(pending["status"],"awaiting-provider-lookup");
+        assert!(pending["recordedReceipt"].is_null());
+        assert!(saved(id(54)).is_err());
         for _ in 0..2 {
             assert_eq!(attempt(&mut service).unwrap(), Status::Fulfilled(service.receipt.unwrap()));
         }
+        let observed=saved(key).unwrap();
+        assert_eq!(observed["status"],"receipt-recorded");
+        assert_eq!(observed["recordedReceipt"]["externalReference"],id(11).to_string());
+        assert!(observed["currentFulfillment"].is_null());
         service.lock.request.destination = id(12);
         assert_eq!(run_journal(dir.path(), service.lock.request, &mut service).unwrap(), Status::Held);
         service.lock = lock;
@@ -234,6 +249,9 @@ mod tests {
         service.lock = lock;
         assert_eq!(attempt(&mut service).unwrap(), Status::SafetyStop);
         assert_eq!(service.sent, 1);
+        let stopped=saved(key).unwrap();
+        assert_eq!(stopped["status"],"safety-stop");
+        assert_eq!(stopped["recordedReceipt"],observed["recordedReceipt"]);
         let entry: Entry = read(&dir.path().join(format!("source-{}", request.source))).unwrap().unwrap();
         assert_eq!(entry.receipt, service.receipt);
     }

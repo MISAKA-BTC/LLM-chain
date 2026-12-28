@@ -1,7 +1,9 @@
 //! Selected-parent Falcon management and calls. Key generation is offline.
 //! No Falcon key is accepted for UTXO fees, administration or recovery.
 mod account;
+mod migration;
 mod outbox;
+pub(super) use outbox::account_slots;
 #[cfg(feature = "paid-devnet")]
 pub(crate) mod native;
 use super::{error, save, selected_carriage, spendable_fee_input};
@@ -38,6 +40,9 @@ pub enum Command {
     Status {
         #[arg(long)]
         owner: Option<Hash64>,
+        /// Read the selected POSITION migration and freeze records for one block.
+        #[arg(long, requires = "owner")]
+        at: Option<Hash64>,
     },
     /// Verify a detached freeze or recovery packet on the authenticated parent. Never sends.
     ReviewEmergency(account::Emergency),
@@ -101,12 +106,14 @@ pub enum Command {
 struct Call {
     nonce: u64,
     expires: u64,
-    destination: String,
+    destination: Option<String>,
     value: String,
     gas_limit: u64,
     max_fee: u128,
     priority_fee: u128,
-    calldata: String,
+    calldata: Option<String>,
+    legacy_position: Option<migration::Claim>,
+    recipient_owner: Option<Hash64>,
 }
 
 fn decode(s: &str) -> Result<Vec<u8>, CliError> {
@@ -164,7 +171,7 @@ impl Command {
                 println!("{}", faster_hex::hex_string(key.public()));
                 return Ok(());
             }
-            Self::Status { owner } => *owner,
+            Self::Status { owner, .. } => *owner,
             Self::Receipt(receipt) => Some(receipt.owner),
             Self::ReviewEmergency(packet) => Some(packet.owner),
             Self::Account(account::Packet { owner, .. })
@@ -193,7 +200,10 @@ impl Command {
         }
         let pinned = node.client.get_sink().await.map_err(error)?.sink;
         let (view, head) = selected_carriage(&node, pinned).await?;
-        if matches!(&self, Self::Status { .. }) {
+        if let Self::Status { at, .. } = &self {
+            if at.is_some() && (head.daa_score < launch.activation_daa || view.state.kernel_route().is_none()) {
+                return Err(error("selected PQ asset history is not available before activation"));
+            }
             // The committing header authenticates the parent, not its own post-state.
             let daa = view.parent_daa;
             let registry = view.state.kernel_route();
@@ -223,6 +233,18 @@ impl Command {
                     if head.daa_score >= launch.activation_daa {
                         let review = account::Review { window:&window, node:&node, view:&view, pinned, daa:head.daa_score, launch, owner };
                         let (latest, authorization) = review.inspect().await?;
+                        if let Some(block) = at {
+                            let row = review.detail(&latest, *block).await?
+                                .ok_or_else(|| error("selected PQ asset history unavailable"))?;
+                            let detail = row.display();
+                            let current = &authorization["assetDetail"];
+                            if current.is_null() || current["importEpoch"] != detail["importEpoch"]
+                                || current["virtualGeneration"] != detail["virtualGeneration"]
+                            {
+                                return Err(error("selected account publication changed during historical review"));
+                            }
+                            result["historicalAssetDetail"] = detail;
+                        }
                         result["selectedPostState"] = json!(latest);
                         result["authorization"] = authorization;
                     }
@@ -351,17 +373,32 @@ impl Command {
                         .map_err(error)?,
                 )
                 .map_err(error)?;
-                let data = decode(&m.calldata)?;
+                let (destination, data, value) = m.target(network)?;
+                let recipient = if let Some(receiver) = m.recipient_owner {
+                    let row = review.current(receiver).await?;
+                    if row.address.as_bytes() != destination || row.account.is_none()
+                        || launch.legacy_reserved.binary_search(&destination).is_ok()
+                        || launch.contracts.iter().any(|pin| pin.address == destination)
+                        || kaspa_consensus_core::pq_accounts::protocol_address(destination)
+                    {
+                        return Err(error("recipient is not a confirmed ordinary PQ account"));
+                    }
+                    Some(row)
+                } else { None };
+                let recheck = || async {
+                    if let Some(receiver) = &recipient {
+                        review.unchanged(receiver).await?;
+                    }
+                    check().await
+                };
+                let migration = match &m.legacy_position {
+                    Some(claim) => Some(claim.review(&review, &selected).await?),
+                    None => None,
+                };
                 let request = EvmRequest {
                     nonce: m.nonce,
-                    destination: Some(
-                        decode(&m.destination)?
-                            .try_into()
-                            .map_err(|_| error("invalid destination"))?,
-                    ),
-                    value: decode(&m.value)?
-                        .try_into()
-                        .map_err(|_| error("expected 32-byte value"))?,
+                    destination: Some(destination),
+                    value,
                     gas_limit: m.gas_limit,
                     max_fee: m.max_fee,
                     priority_fee: m.priority_fee,
@@ -383,6 +420,11 @@ impl Command {
                 let quote = selected.check_call(pinned, network, &auth, &request, m.expires).map_err(error)?;
                 let summary = || json!({
                     "nonce":m.nonce, "selected":pinned, "daa":daa, "owner":owner,
+                    "nonceDecimal":m.nonce.to_string(), "expiresDaa":m.expires.to_string(),
+                    "legacyPosition":migration, "destination":faster_hex::hex_string(&destination),
+                    "recipientOwner":m.recipient_owner, "valueWeiHex":faster_hex::hex_string(&value),
+                    "recipientGeneration":recipient.as_ref().and_then(|r|r.account).map(|a|a.generation.to_string()),
+                    "accountGeneration":account.generation.to_string(),"falconGeneration":prior.map(|b| b.generation.to_string()),
                     "wireBytes":quote.resources.wire_bytes, "intrinsicGas":quote.resources.intrinsic_gas,
                     "verifications":quote.resources.verifications, "gasFeeCap":quote.gas_fee_cap,
                     "maximumDebit":quote.maximum_debit, "unit":"wei"
@@ -391,7 +433,7 @@ impl Command {
                     if submit || secret.is_some() {
                         return Err(error("quote-only cannot sign or submit"));
                     }
-                    check().await?;
+                    recheck().await?;
                     println!("{}", summary());
                     return Ok(());
                 }
@@ -424,13 +466,21 @@ impl Command {
                     Ok(())
                 };
                 check_remote()?;
-                check().await?;
+                recheck().await?;
                 let terms = (selected.account, m.nonce, m.expires, request.destination, request.value, m.gas_limit,
                     m.max_fee.to_string(), m.priority_fee.to_string(), faster_hex::hex_string(&data), submit);
-                let ledger = outbox::Outbox::open(
-                    &review, outbox::Kind::Call, ("evm-call", m.nonce), terms, submit.then_some(ctx.evm_rpc.as_str()), resume,
-                ).await?;
+                let endpoint = submit.then_some(ctx.evm_rpc.as_str());
+                let sequence = ("evm-call", m.nonce);
+                let ledger = if let Some(row) = &recipient {
+                    outbox::Outbox::open(
+                        &review, outbox::Kind::Call, sequence, (terms, row.owner, row.account), endpoint, resume,
+                    ).await?
+                } else {
+                    // Preserve the exact review digest for pre-existing raw calls.
+                    outbox::Outbox::open(&review, outbox::Kind::Call, sequence, terms, endpoint, resume).await?
+                };
                 eprintln!("account operation {}", ledger.slot());
+                recheck().await?;
                 let raw = ledger.retain(|| {
                     key.as_ref().ok_or_else(|| error("missing Falcon key path"))?
                         .sign_call(&auth, &request, m.expires, call_limit())
@@ -438,7 +488,7 @@ impl Command {
                 })?;
                 let restored = misaka_pq_auth::evm::authorize(&raw, &auth, call_limit())
                     .ok_or_else(|| error("saved Falcon call does not match the selected authority"))?;
-                if restored.nonce != request.nonce || restored.destination != request.destination || restored.value != request.value
+                if !migration::matches_expiry(&raw, m.expires) || restored.nonce != request.nonce || restored.destination != request.destination || restored.value != request.value
                     || restored.data != request.data || restored.gas_limit != request.gas_limit
                     || restored.max_fee != request.max_fee || restored.priority_fee != request.priority_fee
                 {
@@ -448,11 +498,12 @@ impl Command {
                 if submit {
                     let binding = ledger.grant(&raw)?;
                     check_remote()?;
-                    check().await?;
+                    recheck().await?;
                     ledger.dispatch(binding, &review)?;
                     let id = crate::eth::rpc_call(ctx, "eth_sendRawTransaction", json!([wire]))
                         .map_err(|_| error(format!("delivery of {} unknown; inspect operation {}", outbox::evm_id(&raw), ledger.slot())))?;
                     outbox::verify_reply(&raw, &id)?;
+                    review.stable().await?;
                     ledger.acknowledge(binding)?;
                     let mut result = summary();
                     result["transactionId"] = id;
@@ -460,7 +511,7 @@ impl Command {
                     result["submission"] = json!("rpc-acknowledged");
                     println!("{result}");
                 } else {
-                    check().await?;
+                    recheck().await?;
                     println!("{wire}")
                 }
             }
@@ -499,6 +550,8 @@ mod tests {
             let base = ["falcon", cmd, "--owner", owner.as_str()];
             Wallet::try_parse_from(base.into_iter().chain(args.iter().copied()))
         };
+        assert!(parse("status", &["--at", &owner]).is_ok());
+        assert!(Wallet::try_parse_from(["falcon", "status", "--at", &owner]).is_err());
         assert!(parse("receipt", &["--operation", &owner, "--remember"]).is_ok());
         assert!(parse("receipt", &["--operation", &owner, "--submit"]).is_err());
         assert!(parse("review-emergency", &[]).is_err());

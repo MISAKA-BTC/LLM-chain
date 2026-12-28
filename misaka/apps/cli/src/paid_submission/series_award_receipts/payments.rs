@@ -142,12 +142,16 @@ impl Review {
     ) -> Result<Value, CliError> {
         let mut status = "publicationChanged";
         for _ in 0..2 {
+            let session = node.client.read_session();
+            let epoch = crate::palw_position::publication_epoch(node).await?;
             let tip = worker_sink(node).await?;
             // The signed awards are pinned to an older committed state. A
             // fresher payment publication may only extend that same branch.
             super::super::super::selected_carriage_header(node, award_tip, parent, root).await?;
             let result = self.publication(node, tip).await;
-            if worker_sink(node).await? != tip {
+            if worker_sink(node).await? != tip || crate::palw_position::publication_epoch(node).await? != epoch
+                || !node.client.same_read_session(&session)
+            {
                 status = "publicationChanged";
                 continue;
             }
@@ -334,12 +338,14 @@ fn payment(income: &Income) -> Value {
     let doc = income.document();
     let row = &doc["state"];
     let spend = &row["directSpend"];
-    json!({"incomeId":row["incomeId"], "allocationBlock":row["allocationBlock"], "allocationRoot":row["allocationRoot"],
+    let progress = income.progress();
+    json!({"coinbaseMaturityDaa":progress["coinbaseMaturityDaa"],"maturityFloorReached":progress["maturityFloorReached"],
+        "incomeId":row["incomeId"], "allocationBlock":row["allocationBlock"], "allocationRoot":row["allocationRoot"],
         "paymentBlock":row["paymentBlock"],"paymentAcceptingBlock":row["paymentAcceptingBlock"],
         "transactionId":row["transactionId"], "index":row["index"],"outputSompi":income.source().amount.to_string(),
         "sourceLive":income.source().live, "contributions":row["contributions"],
         "nativePostStateRoot":doc["nativePostStateRoot"],"importEpoch":doc["importEpoch"],"virtualGeneration":doc["virtualGeneration"],
-        "directSpend":income.change().map(|change|json!({"offer":spend["offer"],"job":spend["job"],
+        "directSpend":income.change().map(|change|json!({"successorTerms":progress["successor"],"offer":spend["offer"],"job":spend["job"],
             "class":spend["acceptedOffer"]["class"],"rewardReservation":spend["acceptedOffer"]["rewardReservation"],
             "carrierBlock":spend["carrierBlock"],"carrierDaa":spend["acceptedOffer"]["accepted"]["daa"],
             "acceptingBlock":spend["acceptingBlock"],"acceptingDaa":spend["acceptingDaa"],

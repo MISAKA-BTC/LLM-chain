@@ -32,7 +32,7 @@ pub struct IncomeContract {
     params: Hash,
     schedule: Hash,
     resident: u64,
-    maturity: u64,
+    pub(super) maturity: u64,
     pub(super) stage: MinimalContract,
 }
 
@@ -162,7 +162,7 @@ impl Binding {
             || doc["kind"] != VIEW
             || doc["readOnly"] != true
             || doc["spendingAuthorized"] != false
-            || doc.get("walletReview").is_some()
+            || doc.get("walletReview").is_some() || doc.get("serviceProgress").is_some()
             || doc["found"] != true
             || hash(&doc["selectedBlock"])? != q.tip
             || number(&doc["selectedDaa"])? != daa

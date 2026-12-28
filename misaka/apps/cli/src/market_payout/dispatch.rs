@@ -183,6 +183,45 @@ impl Guard {
     }
 }
 
+/// Inspect the original sealed journal under its exclusive guard. This path
+/// only adds a hold. In particular it cannot recreate a missing route or shot.
+pub(super) fn protect_legacy(dir: &Path, book: &Journal, genesis: Hash64) -> Result<serde_json::Value, CliError> {
+    let query = book.query(genesis);
+    let req = query.request;
+    let request = req.id().map_err(error)?;
+    let dir = dir.canonicalize().map_err(error)?;
+    for suffix in ["route", "lock", "lock-ack", "pay", "pay-ack"] {
+        let path = dir.join(format!("client-v1-{request}-{suffix}.json"));
+        match path.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(error(e)),
+            Ok(_) => return Err(error("modern payout evidence exists; preserve and inspect the original route")),
+        }
+    }
+    let [lock, pay] = book.stages().map_err(error)?;
+    let identity = |s: Stage| match s {
+        Stage::Absent => None,
+        Stage::Intent => Some(None),
+        Stage::Signed { id, hash, handed_off } => Some(Some((id, hash, handed_off))),
+    };
+    if lock == Stage::Absent || req.genesis != genesis {
+        return Err(error("no original payout intent in this journal"));
+    }
+    let escrow = match lock {
+        Stage::Signed { id, .. } => Some(TransactionOutpoint::new(id, 0)),
+        _ => None,
+    };
+    let funding = query.funding.map(|f| (f.point, f.accepting_block));
+    let binding = digest(&("legacy-payout-hold-v1", request, funding, lock == Stage::Intent,
+        pay == Stage::Intent, identity(lock), identity(pay)))?;
+    let nonce = digest(&("payout-nonce-v1", req.owner, req.policy, req.nonce))?;
+    crate::paid_submission::grant_inventory::protect_payout(
+        genesis, &dir, nonce, binding, funding.map(|f| f.0).into_iter().chain(escrow),
+    )?;
+    Ok(serde_json::json!({"requestId":request,"binding":binding,"fundingInputsHeld":3,"nonceHeld":true,
+        "escrowHeld":escrow,"resendAuthorized":false,"paymentConfirmed":null,"externalFulfillment":null}))
+}
+
 /// Report the saved sender's route even if the current readers differ.
 /// A missing handoff from an older release never means "unsent".
 pub(super) fn report(

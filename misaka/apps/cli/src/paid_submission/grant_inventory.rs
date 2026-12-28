@@ -7,7 +7,7 @@ use kaspa_consensus_core::{Hash64, tx::TransactionOutpoint};
 use std::path::Path;
 
 pub(super) fn root() -> Result<std::path::PathBuf, CliError> {
-    Ok(dirs::home_dir().ok_or_else(|| error("missing EXEC signer home"))?.join(".misaka-exec-grants-v1"))
+    misaka_input_reservations::root().map_err(error)
 }
 
 pub(super) fn prepare(
@@ -35,7 +35,7 @@ pub(super) fn prepare_at(
 ) -> Result<super::grant_book::Preparation, CliError> {
     let directory = journal.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let path = directory.canonicalize().map_err(error)?.join(journal.file_name().ok_or_else(|| error("missing EXEC journal name"))?);
-    let mut keys = inputs.into_iter().map(|input| digest(&("EXEC/input/v1", genesis, input))).collect::<Result<Vec<_>, _>>()?;
+    let mut keys = inputs.into_iter().map(|input| misaka_input_reservations::input_key(genesis, input).map_err(error)).collect::<Result<Vec<_>, _>>()?;
     if keys.is_empty() {
         return Err(error("empty EXEC payment inventory"));
     }
@@ -49,7 +49,7 @@ pub(super) fn prepare_at(
 }
 
 fn held_at(root: &Path, genesis: Hash64, point: TransactionOutpoint) -> Result<bool, CliError> {
-    let key = digest(&("EXEC/input/v1", genesis, point))?;
+    let key = misaka_input_reservations::input_key(genesis, point).map_err(error)?;
     super::grant_book::occupied(root, &key.as_bytes()).map_err(error)
 }
 
@@ -69,9 +69,41 @@ pub(crate) fn client_grant(
     prepare(genesis,journal,assignment,None,binding,inputs,mode)?.commit().map_err(error)
 }
 
+/// One atomic hold over legacy P2 funding, its nonce and the known escrow.
+/// This owner can never satisfy a live sender's route or escrow grant.
+pub(crate) fn protect_payout(
+    genesis: Hash64, journal: &Path, nonce: Hash64, binding: Hash64,
+    inputs: impl IntoIterator<Item = TransactionOutpoint>,
+) -> Result<(), CliError> {
+    let assignment = digest(&("client-assignment-v1", "market-payout", nonce))?;
+    prepare(genesis, journal, assignment, None, binding, inputs, super::grant_book::Mode::LegacyReplay)?
+        .commit().map_err(error)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn old_payout_protects_fees_nonce_and_escrow_as_one_hold() {
+        use super::super::grant_book::Mode;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("book");
+        let h = Hash64::from_u64_word;
+        let points = [1,2,3,4].map(|i|TransactionOutpoint::new(h(i),0));
+        let hold = |nonce, binding, points:Vec<_>, mode| {
+            prepare_at(&root,h(10),&tmp.path().join("p2"),h(nonce),None,h(binding),points,mode)
+                .and_then(|p|p.commit().map_err(error))
+        };
+        for _ in 0..2 { hold(5,6,points.to_vec(),Mode::LegacyReplay).unwrap(); }
+        for p in points {
+            assert!(held_at(&root,h(10),p).unwrap());
+            assert!(hold(7,8,vec![p],Mode::Fresh).is_err());
+        }
+        assert!(hold(5,9,vec![TransactionOutpoint::new(h(11),0)],Mode::Fresh).is_err());
+        assert!(hold(5,8,points.to_vec(),Mode::LegacyReplay).is_err());
+        assert!(hold(5,8,points.to_vec(),Mode::Held).is_err());
+    }
+
     #[test]
     fn client_input_hold_survives_reopen_and_blocks_other_purposes() {
         use super::super::grant_book::Mode;
@@ -81,6 +113,7 @@ mod tests {
         let point = TransactionOutpoint::new(h(44), 2);
         let reserve = |slot, mode| prepare_at(&root,h(1),&tmp.path().join("client"),h(slot),None,h(5),[point],mode)
             .and_then(|p|p.commit().map_err(error));
+        assert_eq!(misaka_input_reservations::input_key(h(1), point).unwrap(), digest(&("EXEC/input/v1",h(1),point)).unwrap());
         assert!(!held_at(&root,h(1),point).unwrap());
         assert!(reserve(9,Mode::Held).is_err());
         reserve(9,Mode::Fresh).unwrap();

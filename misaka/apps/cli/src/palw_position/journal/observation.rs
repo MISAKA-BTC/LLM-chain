@@ -100,6 +100,7 @@ struct History {
     first_child: Option<Hash64>,
     acceptance_child: Option<Hash64>,
     acceptance_ids: Option<Vec<Hash64>>,
+    accepted_witnesses: std::collections::BTreeMap<Hash64, (Hash64, Hash64)>,
     through: Option<Hash64>,
     accepted: Option<(Hash64, Hash64)>,
 }
@@ -138,6 +139,10 @@ impl History {
                 if group.accepted_transactions.len() <= movement::MAX_IDS {
                     self.acceptance_ids = group.accepted_transactions.iter()
                         .map(|tx| tx.verbose_data.as_ref()?.transaction_id).collect();
+                    self.accepted_witnesses = group.accepted_transactions.iter().filter_map(|tx| {
+                        let data = tx.verbose_data.as_ref()?;
+                        Some((data.transaction_id?, (data.block_hash?, data.hash?)))
+                    }).collect();
                 }
             }
         }
@@ -387,6 +392,18 @@ pub(super) async fn observe(
             }
             _ => None,
         };
+        // The body walk above can span a new publication even when the
+        // selected tip and import epoch do not move. Sample the primary
+        // order again. The replacement must match that same generation too.
+        if let Some(current) = settlement.as_ref() {
+            match order_result(node, tip, order_id, previous).await {
+                Err(e) if pass == 0 && e.diagnostic.as_ref().is_some_and(|d|
+                    d.parent == Some(tip) && d.code == DiagnosticCode::Conflict && d.retry == RetryClass::Replan) => continue,
+                Err(e) => return Err(e),
+                Ok(last) if last.as_ref() != Some(current) => continue,
+                _ => {}
+            }
+        }
         if publication_epoch(node).await? != import || snapshot(node, r).await? != first || sink(node).await? != tip
             || !node.client.same_read_session(&session)
         {
@@ -433,10 +450,14 @@ pub(super) async fn observe(
             movement::link_order(effect, order, r.payer, stamp.txid, doc, replaced.as_ref())?;
         }
         let next = next.filter(|_| change != "historyUnavailable");
+        // Only the order document publishes a virtual generation. An import
+        // epoch, DAA or tip is not a substitute on the account-only route.
+        let generation = settlement.as_ref().and_then(|doc| doc["generation"].as_str());
         let mut result = json!({"operation":stamp.operation,"genesis":r.genesis,"network":r.network,"txid":stamp.txid,
             "signedHash":stamp.signed_hash,"feeSompi":r.fee,"submission":stage,"mempool":pool,
             "review":{"block":r.parent,"root":r.root,"daa":r.daa,"removed":h.review_removed},
             "observed":{"tip":tip,"virtualDaa":first.virtual_daa,"deadline":order.deadline,
+                "importEpoch":import.map(|n|n.to_string()),"virtualGeneration":generation,
                 "withinOriginalWindow":palw_model_sell_window_v1(first.virtual_daa,order.deadline)==PalwModelSellWindowV1::Live,
                 "inputsPresent":remaining,"inputCount":r.inputs.len()},
             "history":{"start":r.parent,"through":tip,"pages":h.pages,"complete":true},
@@ -452,6 +473,38 @@ pub(super) async fn observe(
             result["replacedOrder"] = json!(replaced_id);
             result["replacedSettlement"] = old;
         }
+        let checkpoint = kaspa_rpc_core::market_action::ActionCheckpoint::export(&node.params, r.payer, tx, &result)
+            .map_err(error)?;
+        result["actionPublication"] = Value::Null;
+        if let (Some(raw), Some(epoch)) = (&checkpoint, import) {
+            let pin = kaspa_rpc_core::market_action::ActionCheckpoint::parse(raw, node.params.net, stamp.txid).map_err(error)?;
+            match node.client.read_market_action(&pin).await {
+                Ok(doc) => {
+                    if doc["status"] != "selected" || doc["tip"] != tip.to_string()
+                        || doc["importEpoch"] != epoch.to_string()
+                        || generation.is_some_and(|g| doc["virtualGeneration"] != g)
+                    {
+                        continue;
+                    }
+                    result["observed"]["virtualGeneration"] = doc["virtualGeneration"].clone();
+                    result["actionPublication"] = json!({"kind":doc["kind"],"matched":true,
+                        "importEpoch":doc["importEpoch"],"virtualGeneration":doc["virtualGeneration"]});
+                }
+                Err(e) if e.diagnostic().is_some_and(|d| d.code == DiagnosticCode::Conflict) && pass == 0 => continue,
+                Err(e) if e.diagnostic().is_some_and(|d| matches!(d.code,DiagnosticCode::Conflict|DiagnosticCode::Corrupt))
+                    || kaspa_wrpc_client::error::rpc_error_is_connection_loss(&e) => return Err(rpc_failure(e)),
+                // Old peers may only expose the authenticated carriages. Never
+                // infer the supplemental publication from their tip or DAA.
+                Err(e) => result["actionPublication"] = json!({"matched":null,"reason":e.to_string(),
+                    "virtualGeneration":null,"resendAuthorized":false}),
+            }
+            if !node.client.same_read_session(&session) || publication_epoch(node).await? != import
+                || snapshot(node, r).await? != first || sink(node).await? != tip || !node.client.same_read_session(&session)
+            {
+                continue;
+            }
+        }
+        result["actionCheckpoint"] = json!(checkpoint);
         return Ok((result, next, acceptance));
     }
     Err(error("POSITION receipt view changed; retry the read without re-signing"))

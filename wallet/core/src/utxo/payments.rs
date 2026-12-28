@@ -3,6 +3,8 @@
 //! identity of its spender. Never resubmit an ambiguous payment here.
 mod acceptance;
 mod recovery;
+#[cfg(unix)]
+mod reservations;
 mod resume;
 mod signing;
 pub(crate) use signing::SigningIntent;
@@ -128,6 +130,9 @@ enum Phase {
     SignedBound(TransactionId),
     DispatchBound(TransactionId),
     RpcReceivedBound(TransactionId),
+    // Older unsigned rows lack a source digest. Keep the mandatory local
+    // input rescan even after migration has pinned the reservation genesis.
+    LegacySigningBound { fee: u64, genesis: TransactionId },
 }
 
 impl Phase {
@@ -154,14 +159,14 @@ impl Phase {
 
     fn signing_fee(self) -> Option<u64> {
         match self {
-            Self::Signing { fee } | Self::SigningBound { fee, .. } => Some(fee),
+            Self::Signing { fee } | Self::SigningBound { fee, .. } | Self::LegacySigningBound { fee, .. } => Some(fee),
             _ => None,
         }
     }
 
     fn genesis(self) -> Option<TransactionId> {
         match self {
-            Self::SigningBound { genesis, .. } | Self::SignedBound(genesis)
+            Self::SigningBound { genesis, .. } | Self::LegacySigningBound { genesis, .. } | Self::SignedBound(genesis)
             | Self::DispatchBound(genesis) | Self::RpcReceivedBound(genesis) => Some(genesis),
             Self::Recovered { genesis, .. } => genesis,
             _ => None,
@@ -318,8 +323,19 @@ pub(crate) async fn prepare(network: NetworkId, tx: Transaction, rpc: &Arc<DynRp
     locks.check(tx.inputs.iter().map(|input| input.previous_outpoint))?;
     let mut state = store::load(network).await?;
     state.check_genesis(publication.genesis)?;
+    #[cfg(unix)]
+    state.verify_reservations(network, publication.genesis)?;
+    #[cfg(unix)]
+    let id = tx.id();
     state.add(tx, locks.sink)?;
     state.rows.last_mut().ok_or(Error::StaleUtxoObservation)?.phase = Phase::SignedBound(publication.genesis);
+    #[cfg(unix)]
+    {
+        let hold = state.reserve_last(network, publication.genesis)?;
+        store::save_reserved(network, &mut state, hold).await?;
+        state.check_hold(network, publication.genesis, id)?;
+    }
+    #[cfg(not(unix))]
     store::save(network, &mut state).await?;
     let row = state.rows.last_mut().ok_or(Error::StaleUtxoObservation)?;
     row.phase = row.phase.claim_dispatch()?;
@@ -344,6 +360,12 @@ pub(crate) async fn finish(network: NetworkId, id: TransactionId, release: bool)
     let pos = state.rows.iter().position(|row| row.original.id() == id).ok_or(Error::StaleUtxoObservation)?;
     let row = &mut state.rows[pos];
     let received = row.phase.after_dispatch(true)?;
+    #[cfg(unix)]
+    let rejected = if release && state.version == 3 {
+        Some(row.hold(network, row.phase.genesis().ok_or(Error::StaleUtxoObservation)?)?)
+    } else {
+        None
+    };
     if release {
         if row.selected.is_some() || row.revoked.is_some() {
             return Err(Error::StaleUtxoObservation);
@@ -355,7 +377,12 @@ pub(crate) async fn finish(network: NetworkId, id: TransactionId, release: bool)
     } else {
         row.phase = received;
     }
-    store::save(network, &mut state).await
+    store::save(network, &mut state).await?;
+    #[cfg(unix)]
+    if let Some(hold) = rejected {
+        hold.release_rejected(&misaka_input_reservations::root()?)?;
+    }
+    Ok(())
 }
 
 pub(super) async fn reconcile(processor: &UtxoProcessor) -> Result<State> {
@@ -369,6 +396,8 @@ pub(super) async fn reconcile(processor: &UtxoProcessor) -> Result<State> {
     };
     let publication = Publication::read(rpc.as_ref()).await?;
     state.check_genesis(publication.genesis)?;
+    #[cfg(unix)]
+    state.verify_reservations(network, publication.genesis)?;
     let info = rpc.get_server_info().await?;
     let tip = rpc.get_sink().await?.sink;
     let daa = info.virtual_daa_score;
@@ -432,7 +461,11 @@ pub(super) async fn reconcile(processor: &UtxoProcessor) -> Result<State> {
     }
     publication.recheck(rpc.as_ref()).await?;
     current()?;
-    if cursor != tip || upgrade {
+    #[cfg(unix)]
+    let migrated = complete && state.migrate_holds(network, publication.genesis)?;
+    #[cfg(not(unix))]
+    let migrated = false;
+    if cursor != tip || upgrade || migrated {
         store::save(network, &mut state).await?;
     } else if store::load(network).await?.revision != state.revision {
         return Err(Error::StaleUtxoObservation);
@@ -547,6 +580,8 @@ mod tests {
             assert!(loaded.version == 1 && loaded.rows[0].phase == phase);
         }
         state.version = 3;
+        assert_eq!(store::decode(&store::encode(&state)?, network).is_ok(), cfg!(unix));
+        state.version = 4;
         assert!(store::decode(&store::encode(&state)?, network).is_err());
         Ok(())
     }

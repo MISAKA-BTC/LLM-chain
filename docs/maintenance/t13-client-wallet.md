@@ -1,5 +1,7 @@
 # T13 Wallet・WASM・モデル表示の担当記録　clients43・clients50
 
+**2026-12-28 [clients51 の実装と引継ぎ](t13-client-completion.md)**　Unixの通常支払に共通入力予約とv3保存を追加。旧版は選択履歴の照合後に移行。WASMの別origin・独立端末には共有排他なし。observeMoe3ActionReceiptとobservePqAccountAtはローカルで固定した契約と公開履歴の読取専用。 実行検証は別担当。以下の旧記録は各対象版の時点を示す。
+
 2026-12-27。LLMarketのHEADは `56909e71efc5052f6462d2f4ecb2be73b00ad9a4`。保存点 `7713ee77590bc897b4c396756b69edbe231a9558` 後の未追跡 `payments/resume.rs`、送信前の再照合、署名記録と復元処理を引き継いだ。Studioの変更は別担当。作業版は未固定。根拠は [原則](../PRINCIPLES.md)、[RFC-0019 §§5–7](../rfc/0019-clients-rpc-and-diagnostics.md)、[ADR-0019](../adr/0019-clients-and-cause-preserving-diagnostics.md)、[RFC-0001 §§10–11](../rfc/0001-principles-and-governance.md)、[D07の管理表](t13-pq.md)。
 
 ## 操作から再読込まで

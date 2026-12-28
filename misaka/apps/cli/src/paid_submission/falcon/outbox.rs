@@ -23,6 +23,9 @@ pub(super) enum Kind {
 #[derive(Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Intent {
+    // Absent in pre-enrollment journals. Omission preserves their scope digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    slot_hold: Option<u8>,
     slot: Hash64,
     kind: Kind,
     evm_endpoint: bool,
@@ -36,6 +39,54 @@ struct Intent {
     parent: Hash64,
     root: Hash64,
     daa: u64,
+}
+
+impl Intent {
+    fn hold_ids(&self) -> Result<(Hash64,Hash64),CliError> {
+        if self.slot_hold.is_some_and(|v| v != 1) || [self.owner,self.slot,self.genesis].contains(&Hash64::default()) {
+            return Err(error("invalid account operation slot"));
+        }
+        let key = digest(&("pq-account-sequence-v1",self.genesis,self.owner,self.slot))?;
+        let owner = digest(&("pq-account-review-v1",key,digest(self)?))?;
+        Ok((owner,key))
+    }
+
+    fn hold(&self, fresh:bool) -> CliResult {
+        use crate::paid_submission::{grant_book::{self,Mode},grant_inventory};
+        let root = grant_inventory::root()?;
+        let (owner,key) = self.hold_ids()?;
+        let mode = if fresh { Mode::Fresh } else if self.slot_hold.is_some() { Mode::Held } else { Mode::LegacyReplay };
+        grant_book::prepare(&root,owner.as_bytes(),&[key.as_bytes()],mode).map_err(error)?.commit().map_err(error)
+    }
+}
+
+/// Inspect every local operation under the enrollment lock. A new-format
+/// journal without its original held link must block the entire enrollment.
+pub(in crate::paid_submission) fn account_slots(home:&Path) -> Result<Vec<misaka_input_reservations::shared::AccountSlot>,CliError> {
+    let root = home.join(".misaka-account-v1");
+    match root.symlink_metadata() {
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Ok(m) if m.is_dir() && m.permissions().mode() & 0o077 == 0 => (),
+        _ => return Err(error("unprotected account journal root")),
+    }
+    let mut slots=Vec::new();
+    for item in std::fs::read_dir(root).map_err(error)? {
+        let path=item.map_err(error)?.path();
+        let meta=path.symlink_metadata().map_err(error)?;
+        if !meta.is_dir() || meta.permissions().mode() & 0o077 != 0 {
+            return Err(error("unexpected file in account journal root"));
+        }
+        let intent=read::<Intent>(&path.join("review.json"),4096)?.ok_or_else(||error("missing original account review"))?;
+        if path.file_name()!=Some(std::ffi::OsStr::new(&intent.slot.to_string())) {
+            return Err(error("account slot and journal directory disagree"));
+        }
+        Journal::resume(&path,digest(&intent)?)?;
+        let (owner, key) = intent.hold_ids()?;
+        slots.push(misaka_input_reservations::shared::AccountSlot {
+            owner, key, predates_inventory: intent.slot_hold.is_none(),
+        });
+    }
+    Ok(slots)
 }
 
 pub(super) struct Outbox {
@@ -98,7 +149,7 @@ impl Outbox {
         let slot = digest(&("account-client-v1", genesis, owner, sequence))?;
         let endpoint = review.node.client.url().ok_or_else(|| error("missing account endpoint"))?;
         let mut intent = Intent {
-            slot, kind, evm_endpoint: evm.is_some(), committed_root: review.view.committed_root,
+            slot_hold:Some(1), slot, kind, evm_endpoint: evm.is_some(), committed_root: review.view.committed_root,
             genesis, owner, terms: digest(&terms)?, endpoint: digest(&(endpoint, evm))?,
             profile: digest(&(params.net.to_string(), params.consensus_params_id(), params.consensus_schedule_id()))?,
             selected: review.pinned, parent: review.view.parent, root: review.view.state_root, daa: review.daa,
@@ -120,6 +171,7 @@ impl Outbox {
                 return Err(error("account review on an ineligible parent"));
             }
             let (original, header) = selected_carriage(review.node, prior.selected).await?;
+            intent.slot_hold = prior.slot_hold;
             intent.selected = prior.selected;
             intent.parent = original.parent;
             intent.root = original.state_root;
@@ -128,12 +180,16 @@ impl Outbox {
             if prior != intent {
                 return Err(error("original account review, endpoint, contract or request differs"));
             }
+            intent.hold(false)?;
             journal
         } else {
             private_directory(&root)?;
             if directory.symlink_metadata().is_ok() {
                 return Err(error(format!("account operation {slot} reserved; inspect the original packet before --resume")));
             }
+            // No signature stage exists before the account sequence is held,
+            // even if another home chose a different fee or RPC endpoint.
+            intent.hold(true)?;
             let journal = Journal::open(&directory, digest(&intent)?)?;
             write_new_json(&path, &intent)?;
             journal
@@ -198,6 +254,7 @@ impl Outbox {
     pub(super) fn dispatch(&self, binding: Hash64, review: &account::Review<'_>) -> CliResult {
         let guard = File::open(&self.directory).map_err(error)?;
         guard.try_lock().map_err(|_| error("account dispatch busy"))?;
+        self.intent.hold(false)?;
         claim(&self.directory, binding)?;
         write_new_json(&self.directory.join("attempt.json"), &Attempt {
             binding, selected:review.pinned, root:review.view.state_root, parent:review.view.parent, attempt:1, remaining:0,
@@ -249,9 +306,18 @@ mod tests {
         let dir = tmp.path().join("account");
         let h = Hash64::from_u64_word;
         let intent = Intent {
-            slot:h(1), kind:Kind::Call, evm_endpoint:true, committed_root:h(2), genesis:h(3),
+            slot_hold:None, slot:h(1), kind:Kind::Call, evm_endpoint:true, committed_root:h(2), genesis:h(3),
             owner:h(4), terms:h(5), endpoint:h(6), profile:h(7), selected:h(8), parent:h(9), root:h(10), daa:11,
         };
+        let (owner,key)=intent.hold_ids().unwrap();
+        assert!(serde_json::to_value(&intent).unwrap().get("slot_hold").is_none());
+        let mut other=Intent {slot_hold:Some(1), ..intent};
+        assert_eq!(other.hold_ids().unwrap().1,key);
+        other.endpoint=h(90);
+        assert_ne!(other.hold_ids().unwrap().0,owner);
+        assert_eq!(other.hold_ids().unwrap().1,key);
+        other.slot=h(65);
+        assert_ne!(other.hold_ids().unwrap().1,key);
         let scope = digest(&intent).unwrap();
         let journal = Journal::open(&dir, scope).unwrap();
         let ledger = Outbox { directory:dir.clone(), intent, journal, resumed:false };

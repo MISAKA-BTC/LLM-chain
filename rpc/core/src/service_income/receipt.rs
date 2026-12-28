@@ -133,12 +133,13 @@ fn offer_message(payload: &[u8]) -> io::Result<(JobOfferV1, &[u8])> {
 
 // Signature validation and acceptance remain the native engine's job. Match
 // the signed message bytes and actual carrier to its selected receipt.
-fn spend(profile: &FastFinalProfileV1, q: Query, row: &Value, source: Output, block: &Block) -> io::Result<Output> {
+fn spend(profile: &FastFinalProfileV1, q: Query, row: &Value, source: Output, block: &Block) -> io::Result<(Output, Value)> {
     let d = &row["directSpend"];
     let a = &d["acceptedOffer"];
     let tx = block.transactions.get(index(&d["carrierIndex"])? as usize).ok_or_else(|| bad("missing Job transaction"))?;
     let (offer, message) = offer_message(&tx.payload)?;
     offer.validate(profile)?;
+    let review = offer.review.as_ref().ok_or_else(|| bad("missing signed successor review"))?;
     let amount = number(&d["changeSompi"])?;
     let [input] = tx.inputs.as_slice() else { return Err(bad("Job must directly spend just the payment output")) };
     let [output] = tx.outputs.as_slice() else { return Err(bad("Job must return a single change output")) };
@@ -167,18 +168,19 @@ fn spend(profile: &FastFinalProfileV1, q: Query, row: &Value, source: Output, bl
         || a["rewardReservation"] != json!(offer.reward_reservation())
         || a["ownerKeyId"] != json!(mldsa87_key_id(&offer.job.owner))
         || a["feePayer"] != json!(kaspa_hashes::blake2b_512_address_payload(&offer.original_fee.payer_key))
+        || review.fee_input == source.point || review.miner_bond.0 == source.point
         || offer.original_fee.input == source.point
         || offer.job.quote.funding_bond.0 == source.point
     {
         return Err(bad("accepted Job does not match the direct payment carrier"));
     }
-    Ok(Output {
+    Ok((Output {
         point: TransactionOutpoint::new(tx.id(), 0),
         amount,
         daa: number(&d["acceptingDaa"])?,
         coinbase: false,
         live: d["changeLive"].as_bool().ok_or_else(|| bad("missing Job change disposition"))?,
-    })
+    }, super::progress::successor_terms(&offer)?))
 }
 
 fn payment_source(q: Query, document: &Value) -> io::Result<Output> {
@@ -212,25 +214,26 @@ pub(super) async fn verify_receipt(
     q: Query,
     document: &Value,
     profile_at: impl FnOnce(u64) -> Option<FastFinalProfileV1>,
-) -> io::Result<(Output, Option<Output>)> {
+) -> io::Result<(Output, Option<Output>, Value)> {
     let source = payment_source(q, document)?;
     let row = &document["state"];
     let payment = body(client, hash(&row["paymentBlock"])?, number(&row["paymentDaa"])?).await?;
     payment_output(payment.transactions.first().ok_or_else(|| bad("missing payment coinbase"))?, q.recipient, source)?;
     drop(payment);
-    let change = if q.successor.is_some() {
+    let (change, terms) = if q.successor.is_some() {
         let d = &row["directSpend"];
         let block = body(client, hash(&d["carrierBlock"])?, number(&d["acceptedOffer"]["accepted"]["daa"])?).await?;
         let daa = block.header.daa_score;
         let profile = profile_at(daa).filter(|p| p.active_at(daa)).ok_or_else(|| bad("inactive Job profile"))?;
-        Some(spend(&profile, q, row, source, &block)?)
+        let (output, terms) = spend(&profile, q, row, source, &block)?;
+        (Some(output), terms)
     } else {
-        None
+        (None, Value::Null)
     };
     if client.get_sink().await.map_err(|e| io::Error::other(e.to_string()))?.sink != q.tip {
         return Err(bad("selected tip changed during service income query"));
     }
-    Ok((source, change))
+    Ok((source, change, terms))
 }
 
 #[cfg(test)]

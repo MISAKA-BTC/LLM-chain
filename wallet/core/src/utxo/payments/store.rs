@@ -24,7 +24,7 @@ pub(super) fn decode(bytes: &[u8], network: NetworkId) -> Result<State> {
         return Err(bad());
     }
     let state: State = borsh::from_slice(data)?;
-    if state.network != network.to_string() || !matches!(state.version, 1 | 2) || state.revision == 0 {
+    if state.network != network.to_string() || !(matches!(state.version, 1 | 2) || cfg!(unix) && state.version == 3) || state.revision == 0 {
         return Err(bad());
     }
     state.validate()?;
@@ -41,14 +41,41 @@ pub(super) async fn load(network: NetworkId) -> Result<State> {
     if rev == 0 {
         return Ok(State::empty(network));
     }
-    let state = decode(&disk::read(&dir.join(format!("{rev}.payment")))?, network)?;
+    let path = dir.join(format!("{rev}.payment"));
+    let bytes = disk::read(&path)?;
+    let state = decode(&bytes, network)?;
     if rev != state.revision {
         return Err(Error::StaleUtxoObservation);
     }
+    #[cfg(unix)]
+    disk::check_seal(&dir, &path, rev, &bytes)?;
     Ok(state)
 }
 
 pub(super) async fn save(network: NetworkId, state: &mut State) -> Result<()> {
+    save_inner(network, state, || Ok(())).await
+}
+
+#[cfg(unix)]
+pub(super) async fn save_reserved(
+    network: NetworkId, state: &mut State, mut hold: misaka_input_reservations::Preparation,
+) -> Result<()> {
+    let mut publishing = false;
+    let result = save_inner(network, state, || {
+        publishing = true;
+        Ok(hold.protect_wallet_save()?)
+    }).await;
+    if !publishing {
+        hold.cancel_unpublished_wallet()?;
+        result?;
+        return Err(Error::StaleUtxoObservation);
+    }
+    result?;
+    hold.commit()?;
+    Ok(())
+}
+
+async fn save_inner(network: NetworkId, state: &mut State, before_link: impl FnOnce() -> Result<()>) -> Result<()> {
     state.validate()?;
     state.revision = state.revision.checked_add(1).ok_or(Error::StaleUtxoObservation)?;
     let bytes = encode(state)?;
@@ -64,7 +91,7 @@ pub(super) async fn save(network: NetworkId, state: &mut State) -> Result<()> {
     // Only one writer can link the next generation. A late writer must
     // recheck the head even if that generation has already been collected.
     let tmp = dir.join(format!("{}.tmp", rand::random::<u128>()));
-    let result = disk::publish(&dir, &tmp, &dir.join(format!("{rev}.payment")), &bytes);
+    let result = disk::publish(&dir, &tmp, &dir.join(format!("{rev}.payment")), &bytes, before_link);
     disk::remove(&tmp);
     result?;
     if disk::revision(&dir)? != rev {
@@ -77,7 +104,7 @@ pub(super) async fn save(network: NetworkId, state: &mut State) -> Result<()> {
     Ok(())
 }
 
-fn directory(network: NetworkId) -> Result<std::path::PathBuf> {
+pub(super) fn directory(network: NetworkId) -> Result<std::path::PathBuf> {
     let root = workflow_store::fs::resolve_path(crate::storage::local::default_storage_folder())
         .map_err(|_| Error::custom("invalid payment recovery path"))?;
     Ok(root.join(format!("payment-v1-{network}")))
@@ -123,7 +150,38 @@ mod disk {
         Ok(bytes)
     }
 
-    pub(super) fn publish(dir: &Path, tmp: &Path, file: &Path, bytes: &[u8]) -> Result<()> {
+    /// The primary is the revision CAS. Reinstall only its second link
+    /// after rechecking the current, decoded original. A seal alone never
+    /// restores a lost primary or a right to dispatch an older revision.
+    #[cfg(unix)]
+    pub(super) fn check_seal(dir: &Path, path: &Path, rev: u64, original: &[u8]) -> Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let seal = path.with_extension("seal");
+        let primary = path.symlink_metadata()?;
+        if !primary.is_file() || primary.mode() & 0o077 != 0 {
+            return Err(Error::StaleUtxoObservation);
+        }
+        let matches = |other: fs::Metadata| {
+            other.is_file() && (other.dev(), other.ino()) == (primary.dev(), primary.ino())
+        };
+        match seal.symlink_metadata() {
+            Ok(meta) if matches(meta) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            _ => return Err(Error::StaleUtxoObservation),
+        }
+        let guard = fs::File::open(dir)?;
+        misaka_input_reservations::shared::lock_payment_writer(&guard).map_err(|_| Error::StaleUtxoObservation)?;
+        if revision(dir)? != rev || !matches(path.symlink_metadata()?) || read(path)? != original {
+            return Err(Error::StaleUtxoObservation);
+        }
+        fs::hard_link(path, &seal)?;
+        guard.sync_all()?;
+        Ok(())
+    }
+
+    pub(super) fn publish(
+        dir: &Path, tmp: &Path, file: &Path, bytes: &[u8], before_link: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         let mut folder = fs::DirBuilder::new();
         let mut options = fs::OpenOptions::new();
         #[cfg(unix)]
@@ -136,6 +194,19 @@ mod disk {
         let mut out = options.create_new(true).write(true).open(tmp)?;
         out.write_all(bytes)?;
         out.sync_all()?;
+        // Recheck CAS after serializing local publishers. A losing writer
+        // must not leave a protected reservation for an unpublished row.
+        #[cfg(unix)]
+        let _writer = {
+            let lock = fs::File::open(dir)?;
+            misaka_input_reservations::shared::lock_payment_writer(&lock).map_err(|_| Error::StaleUtxoObservation)?;
+            let next = number(file.file_name().and_then(|s| s.to_str()).ok_or(Error::StaleUtxoObservation)?)?;
+            if revision(dir)?.checked_add(1) != Some(next) {
+                return Err(Error::StaleUtxoObservation);
+            }
+            lock
+        };
+        before_link()?;
         fs::hard_link(tmp, file)?;
         fs::hard_link(tmp, file.with_extension("seal"))?;
         #[cfg(unix)]
@@ -204,7 +275,9 @@ mod disk {
         Ok(Uint8Array::new(&fs::read_file_sync(file, Object::new()).map_err(failure)?).to_vec())
     }
 
-    pub(super) fn publish(dir: &Path, tmp: &Path, file: &Path, bytes: &[u8]) -> Result<()> {
+    pub(super) fn publish(
+        dir: &Path, tmp: &Path, file: &Path, bytes: &[u8], before_link: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         let module: FileSystem = workflow_node::require("fs").unchecked_into();
         let opts = Object::new();
         Reflect::set(&opts, &"mode".into(), &0o700.into()).map_err(failure)?;
@@ -221,6 +294,7 @@ mod disk {
             synced
         };
         sync(path(tmp)?)?;
+        before_link()?;
         module.link(path(tmp)?, path(file)?).map_err(failure)?;
         module.link(path(tmp)?, path(&file.with_extension("seal"))?).map_err(failure)?;
         sync(path(dir)?)?;
@@ -290,10 +364,22 @@ mod tests {
         let a = dir.join("a.tmp");
         let b = dir.join("b.tmp");
         let c = dir.join("c.tmp");
-        disk::publish(&dir, &a, &first, b"signed")?;
-        disk::publish(&dir, &b, &next, b"uncertain")?;
-        assert!(disk::publish(&dir, &c, &next, b"competing").is_err());
+        disk::publish(&dir, &a, &first, b"signed", || Ok(()))?;
+        disk::publish(&dir, &b, &next, b"uncertain", || Ok(()))?;
+        assert!(disk::publish(&dir, &c, &next, b"competing", || Ok(())).is_err());
         assert_eq!(disk::read(&next)?, b"uncertain");
+        #[cfg(unix)]
+        {
+            let seal = next.with_extension("seal");
+            std::fs::remove_file(&seal)?;
+            assert!(disk::check_seal(&dir, &next, 2, b"signed").is_err());
+            disk::check_seal(&dir, &next, 2, b"uncertain")?;
+            std::fs::remove_file(&seal)?;
+            std::fs::hard_link(&first, &seal)?;
+            assert!(disk::check_seal(&dir, &next, 2, b"uncertain").is_err());
+            std::fs::remove_file(&seal)?;
+            std::fs::hard_link(&next, &seal)?;
+        }
         std::fs::remove_file(&next)?;
         assert_eq!(disk::revision(&dir)?, 2);
         assert!(disk::read(&next).is_err());

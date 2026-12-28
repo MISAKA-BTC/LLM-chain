@@ -1,5 +1,7 @@
 //! Core server implementation for ClientAPI
 
+mod pq_account;
+
 use super::collector::{CollectorFromConsensus, CollectorFromIndex};
 use crate::converter::feerate_estimate::{FeeEstimateConverter, FeeEstimateVerboseConverter};
 use crate::converter::{consensus::ConsensusConverter, index::IndexConverter, protocol::ProtocolConverter};
@@ -4421,6 +4423,28 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             });
         }
         use kaspa_consensus_core::pq_accounts::wallet::Reader as AccountReader;
+        if let Some(reader) = kaspa_rpc_core::pq_account::reader(&request.view) {
+            let invalid = || RpcError::General("expected selected hash, owner and accepting block as full IDs".into());
+            let mut fields = request.key.split(':');
+            let mut next = || fields.next().filter(|v| v.len() == 128).and_then(|v| v.parse::<kaspa_hashes::Hash64>().ok())
+                .ok_or_else(invalid);
+            let (tip, owner, block) = (next()?, next()?, next()?);
+            if fields.next().is_some() { return Err(invalid()); }
+            static ACCOUNT_DETAIL: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+            let permit = ACCOUNT_DETAIL.try_acquire().map_err(|_| RpcError::General("account detail reader busy".into()))?;
+            let manager = self.consensus_manager.clone();
+            let config = self.config.clone();
+            let instance = manager.consensus();
+            let session = instance.session().await;
+            let (now_daa, view_json) = session.spawn_blocking(move |api| {
+                let _permit = permit;
+                if !manager.is_current_consensus_v1(api) { return Err(std::io::Error::other("account reader changed")); }
+                let result = pq_account::read(api, &config.params, reader, request.view, tip, owner, block)?;
+                if !manager.is_current_consensus_v1(api) { return Err(std::io::Error::other("account reader changed")); }
+                Ok(result)
+            }).await.map_err(|e| moe3_rpc_error(e, tip, None))?;
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa, view_json });
+        }
         if let Some(reader) = AccountReader::from_view(&request.view) {
             if reader.launch(&self.config.params).is_none() {
                 let message = match reader {
@@ -4455,6 +4479,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         if matches!(
             request.view.as_str(),
             kaspa_rpc_core::market_payout::VIEW
+                | kaspa_rpc_core::market_action::VIEW
                 | kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::LISTING_VIEW
                 | crate::resident_observation::ORDER_VIEW
                 | crate::resident_observation::SETTLEMENT_VIEW

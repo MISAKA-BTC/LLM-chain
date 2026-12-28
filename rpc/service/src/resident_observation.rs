@@ -18,6 +18,7 @@ use kaspa_rpc_core::service_income;
 use serde_json::{Value, json};
 use std::io;
 
+mod action;
 mod capacity;
 mod order;
 mod payout;
@@ -34,6 +35,7 @@ const MAX_JSON_BYTES: usize = 512 * 1024;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Query {
     Income(service_income::Query),
+    Action(kaspa_rpc_core::market_action::Query),
     Payout(kaspa_rpc_core::market_payout::Query),
     Capacity(kaspa_rpc_core::market_capacity::Query),
     RoundSupply(kaspa_rpc_core::market_capacity::Query, u64),
@@ -54,7 +56,7 @@ impl Query {
     /// None of them authorizes a payment against the protected prefix.
     pub(crate) fn requires_checkpoint(self) -> bool {
         match self {
-            Self::Settlement { .. } | Self::Payout(_) | Self::Income(_) | Self::Reuse { .. } => true,
+            Self::Settlement { .. } | Self::Action(_) | Self::Payout(_) | Self::Income(_) | Self::Reuse { .. } => true,
             Self::Order { .. } | Self::Listing { .. } | Self::Capacity(_) | Self::RoundSupply(..) | Self::State { .. }
             | Self::LeaseSource { .. } | Self::CertifiedLeaseSource { .. } | Self::Stop { .. } | Self::Cycle { .. } | Self::Claim { .. } => false,
         }
@@ -64,6 +66,7 @@ impl Query {
         match self {
             Self::Income(q) => q.tip,
             Self::Capacity(q) | Self::RoundSupply(q, _) => q.tip,
+            Self::Action(q) => q.tip,
             Self::Payout(q) => q.tip,
             Self::Settlement { tip, .. } | Self::Order { tip, .. } | Self::Listing { tip, .. } | Self::Stop { tip, .. } | Self::State { tip } | Self::LeaseSource { tip } | Self::CertifiedLeaseSource { tip, .. }
             | Self::Cycle { tip, .. } | Self::Claim { tip, .. } | Self::Reuse { tip, .. } => tip,
@@ -73,6 +76,7 @@ impl Query {
         match self {
             Self::Income(_) => service_income::VIEW,
             Self::Capacity(_) | Self::RoundSupply(..) => kaspa_rpc_core::market_capacity::VIEW,
+            Self::Action(_) => kaspa_rpc_core::market_action::VIEW,
             Self::Payout(_) => kaspa_rpc_core::market_payout::VIEW,
             Self::Listing { .. } => LISTING_VIEW,
             Self::Settlement { .. } => SETTLEMENT_VIEW,
@@ -100,6 +104,7 @@ fn id(text: &str) -> io::Result<Hash64> {
 }
 pub(crate) fn parse(view: &str, key: &str) -> io::Result<Query> {
     if view == service_income::VIEW { return service_income::Query::decode(key).map(Query::Income); }
+    if view == kaspa_rpc_core::market_action::VIEW { return kaspa_rpc_core::market_action::Query::decode(key).map(Query::Action); }
     if view == kaspa_rpc_core::market_payout::VIEW { return kaspa_rpc_core::market_payout::Query::decode(key).map(Query::Payout); }
     if view == kaspa_rpc_core::market_capacity::VIEW {
         // The original TIP and TIP/CLAIM replies are canonical. Only this
@@ -594,6 +599,10 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
         if serde_json::to_vec(&doc)?.len() > MAX_JSON_BYTES { return Err(bad("oversized market observation")); }
         return Ok((header.daa_score, true, doc));
     }
+    if let Query::Action(q) = query {
+        let (snapshot, effect) = action::observe(native, params, q, epoch)?;
+        return Ok((header.daa_score, true, json!({"kind":query.kind(),"key":q.encode()?,"observation":snapshot.encode()?,"assetEffect":effect})));
+    }
     if let Query::Payout(q) = query {
         let answer = payout::observe(native, params, header.daa_score, q)?;
         check_point(tip, native.get_checked_sink_v1().map_err(other)?, epoch, import_epoch(native)?)?;
@@ -661,7 +670,7 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
             (_,None) => None,
         };
         let body = match query {
-            Query::Capacity(_) | Query::RoundSupply(..) | Query::Payout(_) | Query::Settlement { .. } | Query::Listing { .. } | Query::Stop { .. } => return Err(bad("unexpected query in resident view")),
+            Query::Capacity(_) | Query::RoundSupply(..) | Query::Action(_) | Query::Payout(_) | Query::Settlement { .. } | Query::Listing { .. } | Query::Stop { .. } => return Err(bad("unexpected query in resident view")),
             Query::Order { order, .. } => {
                 let profile = params.palw_market_book_at(p.daa_score)
                     .ok_or_else(||pending("continuous market is not active at the selected point"))?;

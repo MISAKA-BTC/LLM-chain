@@ -49,7 +49,7 @@ impl UtxoContext {
         if !self.addresses().contains(&address) {
             return Err(Error::custom("service recipient is not tracked by this wallet context"));
         }
-        let (mut document, source, change) = contract.read(rpc.as_ref(), query).await?;
+        let (mut document, source, change, mut progress) = contract.read_progress(rpc.as_ref(), query).await?;
 
         // Use this connection's observations without replacing the processor's
         // selection cache. In particular a local outgoing hold can precede
@@ -77,7 +77,15 @@ impl UtxoContext {
         if view.network_id != network || view.daa_score != daa || view.sink != tip {
             return Err(Error::StaleUtxoObservation);
         }
-        let locks = PalwLocks::from_checked(view, []);
+        #[cfg(unix)]
+        let local = {
+            let genesis = document["genesis"].as_str().and_then(|s| s.parse().ok()).ok_or(Error::StaleUtxoObservation)?;
+            let points = std::iter::once(source.point).chain(change.map(|output| output.point));
+            misaka_input_reservations::reserved(&misaka_input_reservations::root()?, genesis, points)?
+        };
+        #[cfg(not(unix))]
+        let local = [];
+        let locks = PalwLocks::from_checked(view, local);
         if crate::utxo::payments::held(network).await? != held {
             return Err(Error::StaleUtxoObservation);
         }
@@ -137,6 +145,8 @@ impl UtxoContext {
                 "sourceSelectable": null, "changeSelectable": null, "spendingAuthorized": false,
             }))
         })?;
+        kaspa_rpc_core::service_income::progress::wallet(&mut progress, &review);
+        document["serviceProgress"] = progress;
         document["walletReview"] = review;
         Ok(document.to_string())
     }

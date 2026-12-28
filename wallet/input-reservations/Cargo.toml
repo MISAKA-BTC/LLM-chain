@@ -1,0 +1,21 @@
+[package]
+name = "misaka-input-reservations"
+description = "Shared local input reservations for native wallets and the paid CLI"
+rust-version.workspace = true
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+include.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+blake2b_simd.workspace = true
+borsh.workspace = true
+dirs.workspace = true
+kaspa-consensus-core.workspace = true
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true

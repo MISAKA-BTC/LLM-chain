@@ -677,7 +677,7 @@ pub(crate) async fn run(
             if let Some(review)=&mut ordinary {review.observe(&node,&view,&head,inputs,&registration_quote).await?;}
             jobs.push(serde_json::json!({"job":index,"assignment":selector,"selectedAssignment":resolved,
                 "retainedAssignment":retained.as_ref().map(|pin|pin.assignment),"prerequisites":prerequisites,"slot":inputs.intent.slot(),
-                "funding":quoted_funding[index],
+                "funding":quoted_funding[index],"deadlineExclusiveDaa":inputs.intent.deadline(),
                 "registrationQuote":registration_quote}));
             prior.push(retained);
         }

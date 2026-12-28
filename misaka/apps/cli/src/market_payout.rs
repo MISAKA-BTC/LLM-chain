@@ -34,6 +34,29 @@ fn millis() -> Result<u64, CliError> {
     SystemTime::now().duration_since(UNIX_EPOCH).map_err(error)?.as_millis().try_into().map_err(error)
 }
 
+#[derive(Args, Debug)]
+pub(crate) struct DeliveryReceipt {
+    #[arg(long)]
+    journal: PathBuf,
+    #[arg(long)]
+    source: Hash64,
+    #[arg(long)]
+    policy: Hash64,
+    #[arg(long)]
+    request: Hash64,
+}
+
+impl DeliveryReceipt {
+    pub(crate) fn inspect(&self, ctx: &Ctx) -> CliResult {
+        let (params, _) = wallet::chain_params(ctx,ctx.network.parse().map_err(error)?)?;
+        let doc = misaka_palw_sdk::external_fulfillment::recorded_delivery(
+            &self.journal,params.genesis.hash,self.policy,self.source,self.request,
+        ).map_err(error)?;
+        println!("{doc}");
+        Ok(())
+    }
+}
+
 #[derive(Subcommand, Debug)]
 pub(crate) enum Command {
     /// Create a fresh private namespace once, outside node snapshots and IBD.
@@ -42,6 +65,15 @@ pub(crate) enum Command {
         policy: Hash64,
         #[arg(long)]
         journal: PathBuf,
+    },
+    /// Permanently hold the inputs of a pre-route journal. Offline, no keys, never authorizes submission.
+    ProtectInputs {
+        #[arg(long)]
+        policy: Hash64,
+        #[arg(long)]
+        journal: PathBuf,
+        #[arg(long)]
+        request: Hash64,
     },
     /// Reconcile an existing request on four readers without keys or submissions.
     /// As in Run, contradictions persist a safety stop in this journal.
@@ -344,6 +376,14 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
     let (params, _) = wallet::chain_params(ctx, ctx.network.parse().map_err(error)?)?;
     let p = configured_policy(&params).ok_or_else(|| error("no adopted P2 payout policy on this network"))?;
     let observers = match &cmd {
+        Command::ProtectInputs { policy, journal, request } => {
+            if *policy != p.id() {
+                return Err(error("payout policy mismatch"));
+            }
+            let book = Journal::existing(journal, p, *request).map_err(error)?;
+            println!("{}", dispatch::protect_legacy(journal, &book, p.genesis)?);
+            return Ok(());
+        }
         Command::Initialize { policy, journal } => {
             if *policy != p.id() {
                 return Err(error("payout policy mismatch"));
@@ -370,7 +410,7 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
     let directory = match &cmd {
         Command::Run(a) => a.journal.clone(),
         Command::Status {journal,..} => journal.clone(),
-        Command::Initialize {..} => unreachable!(),
+        Command::Initialize {..} | Command::ProtectInputs {..} => unreachable!(),
     };
     let (mut journal, signing) = match cmd {
         Command::Run(args) => {
@@ -391,7 +431,7 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
             (journal, Some((plan, owner, escrow)))
         }
         Command::Status { request, journal, .. } => (Journal::existing(&journal, p, request).map_err(error)?, None),
-        Command::Initialize { .. } => unreachable!(),
+        Command::Initialize { .. } | Command::ProtectInputs { .. } => unreachable!(),
     };
     let mut nodes = Vec::new();
     let mut ids = Vec::new();
@@ -541,6 +581,20 @@ mod tests {
         assert!(super::payment_order(30, 31, 32, 35));
         assert!(!super::payment_order(30, 32, 31, 35));
         assert!(!super::payment_order(30, 31, 32, 31));
+    }
+
+    #[test]
+    fn protect_payout_is_offline_and_never_takes_keys_or_dispatch_permission() {
+        let policy = super::Hash64::from_u64_word(1).to_string();
+        let request = super::Hash64::from_u64_word(2).to_string();
+        let mut args = vec!["misaka","palw","market-payout","protect-inputs","--journal","vault",
+            "--policy",&policy,"--request",&request];
+        assert!(crate::Cli::try_parse_from(&args).is_ok());
+        args.push("--yes");
+        assert!(crate::Cli::try_parse_from(&args).is_err());
+        args.pop();
+        args.extend(["--owner-key-file", "secret"]);
+        assert!(crate::Cli::try_parse_from(&args).is_err());
     }
 
     #[test]

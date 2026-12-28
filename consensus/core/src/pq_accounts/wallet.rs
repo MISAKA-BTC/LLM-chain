@@ -118,6 +118,43 @@ pub struct Snapshot {
     pub position_or_settlement: bool,
 }
 
+/// Read an existing, branch-local stop decision. No new authorization, fee
+/// carrier, registry row or codec is introduced by this projection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Freeze {
+    pub roster_generation: u64,
+    pub signed_parent: Hash64,
+    pub boundary: u64,
+    pub decision: Hash64,
+}
+
+impl Freeze {
+    pub fn read(registry: &PalwKernelRouteStateV1, profile: &LaunchRules) -> std::io::Result<Option<Self>> {
+        let Some(raw) = registry.aux.get(&(super::TABLE, super::FREEZE.to_vec())) else {
+            return Ok(None);
+        };
+        let row: super::FreezeRecord = borsh::from_slice(raw)?;
+        let context = misaka_pq_auth::freeze::FreezeContext {
+            network: Hash64::from_bytes(registry.header.policy.network_domain),
+            parent: row.signed_parent, generation: profile.recovery_generation, recovery_keys: profile.recovery_roster,
+        };
+        if row.roster_generation != profile.recovery_generation || row.signed_parent == Hash64::default()
+            || row.boundary <= profile.activation_daa || context.message(row.boundary) != Some(row.decision)
+        {
+            return Err(std::io::Error::other("selected freeze differs from approved profile"));
+        }
+        Ok(Some(Self { roster_generation: row.roster_generation, signed_parent: row.signed_parent,
+            boundary: row.boundary, decision: row.decision }))
+    }
+}
+
+/// Event identifier shared by the read-only wallet and the RPC projection.
+pub fn action_queued_topic() -> kaspa_hashes::EvmH256 {
+    use sha3::{Digest, Keccak256};
+    kaspa_hashes::EvmH256::from_bytes(Keccak256::digest(b"ActionQueued(address,uint8,bytes)").into())
+}
+
 /// Signed EVM maximum, in wei. No local verification tariff or cache
 /// discount enters this bound. The actual debit depends on execution.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -233,6 +270,34 @@ impl Snapshot {
 #[cfg(test)]
 mod reader_tests {
     use super::*;
+
+    #[test]
+    fn selected_stop_rechecks_roster_generation_and_survives_only_its_branch() {
+        use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
+        let h = Hash64::from_u64_word;
+        let mut rules = LaunchRules {
+            activation_daa:1, falcon:None, slh_verify_gas:1u64.try_into().unwrap(), contracts:&[], legacy_reserved:&[],
+            recovery_roster:&[[1; 64], [2; 64], [3; 64], [4; 64]], recovery_generation:7,
+        };
+        let policy = palw_kernel_route_policy_v1(h(1), h(2));
+        let context = misaka_pq_auth::freeze::FreezeContext {
+            network:Hash64::from_bytes(policy.network_domain), parent:h(3), generation:7, recovery_keys:rules.recovery_roster,
+        };
+        let mut registry = PalwKernelRouteStateV1::new(policy, None, Default::default());
+        let key = (super::super::TABLE, super::super::FREEZE.to_vec());
+        let record = super::super::FreezeRecord {
+            roster_generation:7, signed_parent:h(3), boundary:11, decision:context.message(11).unwrap(),
+        };
+        registry.aux.insert(key.clone(), borsh::to_vec(&record).unwrap());
+        assert_eq!(Freeze::read(&registry, &rules).unwrap().unwrap().decision, record.decision);
+        assert!(registry.pq_normal_active(10).unwrap());
+        assert!(!registry.pq_normal_active(11).unwrap());
+        rules.recovery_generation += 1;
+        assert!(Freeze::read(&registry, &rules).is_err());
+        registry.aux.remove(&key);
+        assert!(Freeze::read(&registry, &rules).unwrap().is_none());
+        assert!(registry.pq_normal_active(11).unwrap());
+    }
 
     #[test]
     fn selected_falcon_quote_binds_nonce_balance_and_authority() {
