@@ -1,4 +1,6 @@
 //! Actual accepted replay sources for the two minimal-review roles.
+mod award;
+pub use award::AwardWorkV1;
 use crate::{
     Hash64, block::Block, palw_gc2::{WorkContext, CertificationSubject},
     palw_minimal_review_v1::ReviewRoleV1, palw_state_v2::PalwChainStateV2,

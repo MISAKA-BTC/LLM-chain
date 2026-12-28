@@ -1390,6 +1390,10 @@ pub trait ConsensusApi: Send + Sync {
         -> std::io::Result<Option<crate::palw_fast_worker_v1::minimal_review::FactsWorkV1>> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
+    fn palw_minimal_award_payloads_v1(&self, _tip: BlockHash, _claim: Hash64)
+        -> std::io::Result<Option<crate::palw_fast_worker_v1::minimal_review::AwardWorkV1>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
     fn palw_minimal_reward_source_quote_v1(&self, _tip: BlockHash,
         _reference: crate::palw_model_market_v1::moe2::award_reference::Moe2AwardReference)
         -> std::io::Result<Option<crate::palw_state_v2::minimal_review_fee::MinimalReviewRewardQuoteV1>> {

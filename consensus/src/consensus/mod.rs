@@ -3259,6 +3259,19 @@ impl ConsensusApi for Consensus {
             }))
         })
     }
+    fn palw_minimal_award_payloads_v1(&self, tip: BlockHash, claim: Hash64)
+        -> std::io::Result<Option<kaspa_consensus_core::palw_fast_worker_v1::minimal_review::AwardWorkV1>> {
+        use kaspa_consensus_core::palw_fast_worker_v1::minimal_review::AwardWorkV1;
+        self.with_gc2_candidate_clock(tip, |_, daa| {
+            self.virtual_processor.gc2_checked_history_read_v1(|| self.read_holder_state(tip, |state, _| {
+                AwardWorkV1::read(&self.config.params, state, claim, daa, |original, execution| {
+                    let load = |block| self.virtual_processor.qf1_source_block_at(state, block).map_err(std::io::Error::other);
+                    Ok((load(original)?, load(execution)?))
+                })
+            }))
+        })
+    }
+
     fn palw_minimal_reward_source_quote_v1(&self, tip: BlockHash,
         reference: kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference)
         -> std::io::Result<Option<kaspa_consensus_core::palw_state_v2::minimal_review_fee::MinimalReviewRewardQuoteV1>> {
