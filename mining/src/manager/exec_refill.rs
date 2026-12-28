@@ -1,7 +1,7 @@
-//! Per-attempt hint for a nonce chain split by selector refill. An earlier
-//! batch cannot foresee the child. Two phase-bound orders must share a
-//! signed period in the same fold. Rebuild once without early deferral,
-//! leaving full selection, fees, validation and the final EXEC filter intact.
+//! Per-attempt hints for orders split by selector refill. A later batch
+//! may require a parent that the local repeat filter has already held.
+//! On the first recovery attempt, leave room for the child by continuing
+//! to refill unrelated repeats. Never splice rows into a validated body.
 use kaspa_consensus_core::{Hash64, hashing};
 use kaspa_consensus_core::{
     palw_state_v2::moe3_order::provisional::{TemplateNonce, template_nonce_period_hint},
@@ -9,36 +9,94 @@ use kaspa_consensus_core::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+// The producer caches two pages of up to 4096 repeats. Bound *additional*
+// input references independently of per-transaction fan-in. Exhaustion only
+// restores the original unfiltered retry; it never authorizes a hold.
+const MAX_INPUT_HINTS: usize = 2 * 4096;
+
+struct Parent {
+    signed: Hash64,
+    previous: Option<(TemplateNonce, u64)>,
+    inputs: Vec<TransactionId>,
+}
+
 #[derive(Default)]
 pub(super) struct SplitOrders {
-    held: BTreeSet<(TemplateNonce, u64)>,
+    held: BTreeMap<(TemplateNonce, u64), Vec<TransactionId>>,
+    parents: BTreeMap<TransactionId, Parent>,
+    input_count: usize,
     children: BTreeMap<TransactionId, Hash64>,
 }
 
+// Only the normal producer filter can hold an exact recent signed repeat.
+// This allowlist can narrow that filter, never add to it.
+#[derive(Default)]
+pub(super) struct Recovery {
+    known: BTreeMap<TransactionId, Hash64>,
+    independent: BTreeSet<TransactionId>,
+}
+
+impl Recovery {
+    pub(super) fn unfiltered(&self) -> bool {
+        self.independent.is_empty()
+    }
+
+    pub(super) fn narrow(&self, batch: &[Transaction], holds: &mut BTreeSet<TransactionId>) {
+        if holds.is_empty() {
+            return;
+        }
+        // An additional repeat or changed witness may have its own chain.
+        // Do not apply a partial dependency graph to that batch.
+        if self.unfiltered()
+            || batch
+                .iter()
+                .any(|tx| holds.contains(&tx.id()) && self.known.get(&tx.id()).is_none_or(|hash| *hash != hashing::tx::hash(tx)))
+        {
+            holds.clear();
+            return;
+        }
+        holds.retain(|id| self.independent.contains(id));
+    }
+}
+
 impl SplitOrders {
-    // Only the factory's exact local repeats reach this hook. The producer's
-    // two cache pages bound the first set; selected mass bounds the
-    // second. Neither transactions nor credentials are retained.
+    // Only actual holds reach this hook. Retain no transactions or credentials.
     pub(super) fn deferred(&mut self, tx: &Transaction) {
-        if let Some((key, Some(period))) = template_nonce_period_hint(tx) {
-            self.held.insert((key, period));
+        let edge = match template_nonce_period_hint(tx) {
+            Some((key, Some(period))) => {
+                self.held.entry((key, period)).or_default().push(tx.id());
+                key.previous().map(|prev| (prev, period))
+            }
+            _ => None,
+        };
+        self.input_count = self.input_count.saturating_add(tx.inputs.len());
+        let inputs = if self.input_count <= MAX_INPUT_HINTS {
+            tx.inputs.iter().map(|input| input.previous_outpoint.transaction_id).collect()
+        } else {
+            Vec::new()
+        };
+        if self.parents.insert(tx.id(), Parent { signed: hashing::tx::hash(tx), previous: edge, inputs }).is_some() {
+            // Repeated IDs across batches have no unique dependency graph.
+            self.input_count = MAX_INPUT_HINTS + 1;
         }
     }
 
+    fn needs_input(&self, tx: &Transaction) -> bool {
+        tx.inputs.iter().any(|input| self.parents.contains_key(&input.previous_outpoint.transaction_id))
+    }
+
     pub(super) fn kept_on_refill(&mut self, tx: &Transaction) {
-        if self.held.is_empty() {
+        if self.parents.is_empty() {
             return;
         }
-        let Some((key, period)) = template_nonce_period_hint(tx) else { return };
-        let Some(previous) = key.previous() else { return };
-        // A parent from another auction or across the continuous cutover
-        // cannot advance this child's nonce. POSITION has no signed period:
-        // check the bounded key range without guessing the active phase.
-        let needs_parent = match period {
-            Some(period) => self.held.contains(&(previous, period)),
-            None => self.held.range((previous, 0)..=(previous, u64::MAX)).next().is_some(),
-        };
-        if needs_parent {
+        let nonce_edge = template_nonce_period_hint(tx).is_some_and(|(key, period)| {
+            let Some(previous) = key.previous() else { return false };
+            match period {
+                Some(period) => self.held.contains_key(&(previous, period)),
+                None => self.held.range((previous, 0)..=(previous, u64::MAX)).next().is_some(),
+            }
+        });
+        if nonce_edge || self.needs_input(tx) {
             self.children.insert(tx.id(), hashing::tx::hash(tx));
         }
     }
@@ -49,6 +107,60 @@ impl SplitOrders {
             && attempt.saturating_add(1) < maximum
             && !self.children.is_empty()
             && body.iter().any(|tx| self.children.get(&tx.id()).is_some_and(|signed| *signed == hashing::tx::hash(tx)))
+    }
+
+    pub(super) fn next_recovery(self, body: &[Transaction], prior: Option<&Recovery>, attempt: u64, maximum: u64) -> Option<Recovery> {
+        if !self.retry(body, prior.is_some_and(Recovery::unfiltered), attempt, maximum) {
+            return None;
+        }
+        // A changed selection can introduce a previously unseen child in
+        // a later batch. Reserve a final *standard* unfiltered attempt for
+        // that case, or go directly to unfiltered when only one remains.
+        if prior.is_some() || attempt.saturating_add(2) >= maximum {
+            return Some(Recovery::default());
+        }
+        Some(self.recovery(body))
+    }
+
+    pub(super) fn recovery(mut self, body: &[Transaction]) -> Recovery {
+        if self.input_count > MAX_INPUT_HINTS {
+            return Recovery::default();
+        }
+        let known = self.parents.iter().map(|(&id, parent)| (id, parent.signed)).collect();
+        let mut needed = Vec::new();
+        // Protect all live dependencies, including input links from rows
+        // that survived another stage of ordinary template reconstruction.
+        for tx in body {
+            needed.extend(
+                tx.inputs.iter().map(|input| input.previous_outpoint.transaction_id).filter(|id| self.parents.contains_key(id)),
+            );
+            let Some((key, period)) = template_nonce_period_hint(tx) else { continue };
+            let Some(previous) = key.previous() else { continue };
+            if let Some(period) = period {
+                if let Some(mut ids) = self.held.remove(&(previous, period)) {
+                    needed.append(&mut ids);
+                }
+            } else {
+                // POSITION signs no period. Drain matching periods just once;
+                // the pending parent itself still has an exact signed period.
+                let range = (previous, 0)..=(previous, u64::MAX);
+                while let Some((&key, _)) = self.held.range(range.clone()).next() {
+                    if let Some(mut ids) = self.held.remove(&key) {
+                        needed.append(&mut ids);
+                    }
+                }
+            }
+        }
+        // The same parent may be needed through both edges, and several
+        // competing orders may share a nonce. Expand each row at most once.
+        while let Some(id) = needed.pop() {
+            let Some(parent) = self.parents.remove(&id) else { continue };
+            needed.extend(parent.inputs);
+            if let Some(mut ids) = parent.previous.and_then(|edge| self.held.remove(&edge)) {
+                needed.append(&mut ids);
+            }
+        }
+        Recovery { known, independent: self.parents.into_keys().collect() }
     }
 }
 
@@ -83,7 +195,7 @@ mod tests {
     }
 
     #[test]
-    fn only_an_actual_exec_hold_can_trigger_one_unfiltered_selection_with_the_original_deadline() {
+    fn only_an_actual_exec_hold_triggers_recovery_with_the_original_deadline() {
         use super::super::{ExecRefill, MiningCounters, MiningManager, MiningSelectorFactory, TemplateTransactionSelectorFactory};
         use std::{
             sync::Arc,
@@ -94,30 +206,155 @@ mod tests {
         let body = [order(9, 1)];
         let tip = Hash64::from_u64_word(12);
         let end = Instant::now() + Duration::from_secs(1);
-        let refill = ExecRefill { deadline: end, deferred: Default::default(), select: &|_, _| BTreeSet::from([parent.id()]) };
+        let unrelated = order(10, 2);
+        let filter = |selected: Hash64, txs: &[Transaction]| -> BTreeSet<TransactionId> {
+            txs.iter()
+                .filter(|tx| selected == tip && (tx.id() == parent.id() || tx.id() == unrelated.id()))
+                .map(Transaction::id)
+                .collect()
+        };
+        let refill = ExecRefill { deadline: end, deferred: Default::default(), select: &filter };
         let mut factory = MiningSelectorFactory {
             manager: &manager,
             exec_refill: Some(&refill),
             scanned_elected_keys: Default::default(),
             split_orders: Default::default(),
-            rebuild_orders: false,
+            recovery: None,
         };
         let initial = std::slice::from_ref(&parent);
         assert!(factory.deferred_exec_limits(tip, initial).contains(&parent.id()));
         factory.note_exec_refill_kept(&body[0]);
         assert!(!factory.split_orders.borrow().retry(&body, false, 1, 5));
         factory.note_exec_held_order(&parent);
+        factory.note_exec_held_order(&unrelated);
         factory.note_exec_refill_kept(&body[0]);
         assert!(refill.deferred.get());
         assert!(factory.split_orders.borrow().retry(&body, false, 1, 5));
 
-        factory.rebuild_orders = true;
+        factory.recovery = Some(factory.split_orders.take().recovery(&body));
         assert!(factory.deferred_exec_limits(tip, initial).is_empty());
+        let candidates = [parent.clone(), unrelated.clone()];
+        assert_eq!(factory.deferred_exec_limits(tip, &candidates), BTreeSet::from([unrelated.id()]));
+        assert!(factory.deferred_exec_limits(Hash64::from_u64_word(77), &candidates).is_empty());
         assert_eq!(factory.realtime_exec_deadline(), Some(end));
         factory.exec_refill = None;
-        factory.rebuild_orders = false;
+        factory.recovery = None;
         assert!(factory.deferred_exec_limits(tip, initial).is_empty());
         assert_eq!(factory.realtime_exec_deadline(), None);
+    }
+
+    #[test]
+    fn recovery_releases_unrelated_repeat_capacity_but_keeps_all_matching_ancestors() {
+        let first = limit(2, 1, 4);
+        let left = limit(3, 1, 4);
+        let right = action(30, 1, Side::Limit { buy: false, period: 4, tick: 2, lots: 1, max_fee: 1, expires_ms: 10000, nonce: 3 });
+        let unrelated = limit(7, 2, 4);
+        let other_period = limit(3, 1, 5);
+        let child = limit(4, 1, 4);
+        let orders = [first, left, right, unrelated, other_period];
+        let mut split = SplitOrders::default();
+        for tx in &orders {
+            split.deferred(tx);
+        }
+        split.kept_on_refill(&child);
+        assert!(split.retry(std::slice::from_ref(&child), false, 1, 5));
+        let repair = split.recovery(&[child]);
+        let ids = orders.each_ref().map(Transaction::id);
+        let mut holds = BTreeSet::from(ids);
+        repair.narrow(&orders, &mut holds);
+        assert_eq!(holds, BTreeSet::from([ids[3], ids[4]]));
+        let other_witness = limit(7, 3, 4);
+        assert_eq!(other_witness.id(), ids[3]);
+        repair.narrow(&[other_witness, orders[4].clone()], &mut holds);
+        assert!(holds.is_empty());
+    }
+
+    #[test]
+    fn position_recovery_covers_each_period_and_follows_both_kinds_of_input_edges() {
+        let first = limit(6, 2, 1);
+        let mut middle = limit(3, 1, 7);
+        middle.inputs[0].previous_outpoint.transaction_id = first.id();
+        middle.finalize();
+        let alternative = limit(3, 1, 8);
+        let unrelated = limit(10, 2, 1);
+        let transfer = action(4, 1, Side::Transfer { recipient: Hash64::from_u64_word(10), atoms: 1, nonce: 4 });
+        let mut by_input = order(5, 4);
+        by_input.inputs[0].previous_outpoint.transaction_id = middle.id();
+        by_input.finalize();
+        let orders = [first, middle, alternative, unrelated];
+        for (child, expected) in [(transfer, vec![3]), (by_input, vec![2, 3])] {
+            let mut split = SplitOrders::default();
+            for tx in &orders {
+                split.deferred(tx);
+            }
+            split.kept_on_refill(&child);
+            assert!(split.retry(std::slice::from_ref(&child), false, 1, 5));
+            let repair = split.recovery(&[child]);
+            let mut holds = BTreeSet::from(orders.each_ref().map(Transaction::id));
+            repair.narrow(&orders, &mut holds);
+            assert_eq!(holds, expected.into_iter().map(|i: usize| orders[i].id()).collect::<BTreeSet<_>>());
+        }
+    }
+
+    #[test]
+    fn new_refill_child_during_recovery_can_only_request_one_final_standard_selection() {
+        let parent = order(3, 1);
+        let child = order(4, 1);
+        let unrelated = order(10, 2);
+        let later = order(11, 2);
+        let first = || {
+            let mut split = SplitOrders::default();
+            split.deferred(&parent);
+            split.deferred(&unrelated);
+            split.kept_on_refill(&child);
+            split
+        };
+        let first_body = std::slice::from_ref(&child);
+        let repair = first().next_recovery(first_body, None, 1, 5).unwrap();
+        let mut ids = BTreeSet::from([unrelated.id()]);
+        repair.narrow(std::slice::from_ref(&unrelated), &mut ids);
+        assert!(ids.contains(&unrelated.id()));
+
+        // This new child was absent from the successful first body. Only
+        // a child still in the returned second body can cause a third build.
+        let second = || {
+            let mut split = SplitOrders::default();
+            split.deferred(&unrelated);
+            split.kept_on_refill(&later);
+            split
+        };
+        assert!(second().next_recovery(first_body, Some(&repair), 2, 5).is_none());
+        let later_body = std::slice::from_ref(&later);
+        let full = second().next_recovery(later_body, Some(&repair), 2, 5).unwrap();
+        full.narrow(std::slice::from_ref(&unrelated), &mut ids);
+        assert!(ids.is_empty());
+        assert!(second().next_recovery(later_body, Some(&full), 3, 5).is_none());
+
+        // With just one standard attempt left, skip partial filtering.
+        assert!(first().next_recovery(first_body, None, 3, 5).unwrap().independent.is_empty());
+        assert!(first().next_recovery(first_body, None, 4, 5).is_none());
+    }
+
+    #[test]
+    fn incomplete_recovery_hints_revert_to_the_original_unfiltered_retry() {
+        let parent = order(3, 1);
+        let sibling = order(10, 2);
+        let child = order(4, 1);
+        for over_limit in [false, true] {
+            let mut split = SplitOrders::default();
+            split.deferred(&parent);
+            split.deferred(&sibling);
+            if over_limit {
+                split.input_count = MAX_INPUT_HINTS + 1;
+            } else {
+                split.deferred(&parent);
+            }
+            split.kept_on_refill(&child);
+            let repair = split.recovery(std::slice::from_ref(&child));
+            let mut holds = BTreeSet::from([sibling.id()]);
+            repair.narrow(std::slice::from_ref(&sibling), &mut holds);
+            assert!(holds.is_empty());
+        }
     }
 
     #[test]

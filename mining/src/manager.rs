@@ -122,7 +122,7 @@ struct MiningSelectorFactory<'a> {
     // same parent. Never turn this page into a cached negative result.
     scanned_elected_keys: std::cell::Cell<bool>,
     split_orders: std::cell::RefCell<exec_refill::SplitOrders>,
-    rebuild_orders: bool,
+    recovery: Option<exec_refill::Recovery>,
     manager: &'a MiningManager,
     exec_refill: Option<&'a ExecRefill<'a>>,
 }
@@ -137,10 +137,15 @@ impl TemplateTransactionSelectorFactory for MiningSelectorFactory<'_> {
         selected_parent: kaspa_consensus_core::BlockHash,
         batch: &[Transaction],
     ) -> std::collections::BTreeSet<TransactionId> {
-        if self.rebuild_orders {
+        let Some(refill) = self.exec_refill else { return Default::default() };
+        if self.recovery.as_ref().is_some_and(exec_refill::Recovery::unfiltered) {
             return Default::default();
         }
-        self.exec_refill.map(|refill| (refill.select)(selected_parent, batch)).unwrap_or_default()
+        let mut holds = (refill.select)(selected_parent, batch);
+        if let Some(recovery) = &self.recovery {
+            recovery.narrow(batch, &mut holds);
+        }
+        holds
     }
 
     fn note_exec_held_order(&self, tx: &Transaction) {
@@ -709,7 +714,7 @@ impl MiningManager {
         debug!("Building a new block template...");
         let _swo = Stopwatch::<22>::with_threshold("build_block_template full loop");
 
-        let mut recovery_attempt = None;
+        let mut recovery = None;
         let mut attempts: u64 = 0;
         loop {
             attempts += 1;
@@ -736,7 +741,7 @@ impl MiningManager {
             }
             let selector_factory = MiningSelectorFactory {
                 manager: self, exec_refill, scanned_elected_keys: Default::default(), split_orders: Default::default(),
-                rebuild_orders: recovery_attempt == Some(attempts),
+                recovery: recovery.take(),
             };
             let block_template_builder = BlockTemplateBuilder::new();
             let build_mode = if attempts < self.config.maximum_build_block_template_attempts {
@@ -799,13 +804,13 @@ impl MiningManager {
                     block_template.stale_evm_claims.clear();
                     if let Some(refill) = exec_refill {
                         refill.check_time()?;
-                        if selector_factory.split_orders.borrow().retry(
-                            &block_template.block.transactions, recovery_attempt.is_some(), attempts, self.config.maximum_build_block_template_attempts,
+                        // Never splice rows into a validated body. A changed
+                        // refill can split a different chain during recovery.
+                        if let Some(next) = selector_factory.split_orders.take().next_recovery(
+                            &block_template.block.transactions, selector_factory.recovery.as_ref(),
+                            attempts, self.config.maximum_build_block_template_attempts,
                         ) {
-                            // A later batch kept a child of an earlier held order.
-                            // Re-run ordinary selection within the same lane and
-                            // deadline. Never splice rows into a validated body.
-                            recovery_attempt = attempts.checked_add(1);
+                            recovery = Some(next);
                             continue;
                         }
                     }
@@ -870,6 +875,11 @@ impl MiningManager {
                     warn!("Building a new block template failed: {}", err);
                     return Err(err)?;
                 }
+            }
+            if selector_factory.recovery.is_some() {
+                // Ordinary invalid-transaction cleanup changed the selection.
+                // An already required retry cannot reuse stale partial hints.
+                recovery = Some(exec_refill::Recovery::default());
             }
         }
     }
