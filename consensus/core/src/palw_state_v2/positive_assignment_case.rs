@@ -1977,6 +1977,7 @@ fn qualify_checked_worker_payment_v2(
         (bundle.case.status == ClaimStatus::PositivePassed).then(|| machine.certification_session(state, ctx, backing)).transpose()?;
     let policy = &backing.material().assignment_policy;
     let rooted = PositiveRowsV2::new(state).assignment(id).map_err(refuse)?;
+    super::positive_assignment::check_poster_open_v2(state, backing.open_carriage(), &a, &rooted.funding)?;
     super::positive_assignment_funds::check_partial_receipt_v2(receipts, receipt, ctx.daa_score, rooted.journal.retention_until_daa)?;
     TransitionBuilder::check_assignment_next_journal_extent_v2_at(
         state,

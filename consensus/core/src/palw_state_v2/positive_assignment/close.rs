@@ -58,6 +58,7 @@ impl NativeAssignmentRulesV2 {
         {
             return Err(refusal("unconsumed return differs from original Open, journal or account"));
         }
+        check_poster_open_v2(state, open, a, f)?;
         let raw = &open.transaction().payload[3..];
         material.check_native_open_quote_v2(a, raw).map_err(refusal)?;
         check_archived_assignment_funding_v2(&a.bundle, f, open.transaction(), &material.money).map_err(refusal)?;

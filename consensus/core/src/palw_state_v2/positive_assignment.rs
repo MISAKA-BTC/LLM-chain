@@ -76,6 +76,40 @@ fn open_role_signature_bytes_v2<'a>(
     Ok(fixed)
 }
 
+/// A later Open may advance the same poster's cursor. Require the exact
+/// nonce at the historical prefix and monotonic consumption at the tip.
+pub(super) fn check_poster_open_v2(
+    state: &PalwChainStateV2,
+    open: &NativeAcceptedCaseCarriageV2,
+    a: &AssignmentRow,
+    f: &AssignmentFundingRow,
+) -> Result<(), PalwStateV2Error> {
+    let terms = &a.bundle.terms;
+    let prefix = open.prefix_state().map_err(|_| missing_assignment_history())?;
+    let nonce = |s: &PalwChainStateV2| -> Result<AssignmentNonceV2, PalwStateV2Error> {
+        match PositiveRowsV2::new(s).read(NativeRowKey::AssignmentNonce(terms.poster)).map_err(refusal)?.map(|v| v.body) {
+            None => Ok(AssignmentNonceV2::default()),
+            Some(NativeRowBody::AssignmentNonce(row)) if row.poster == terms.poster => Ok(row.nonce),
+            _ => Err(refusal("invalid Assignment poster nonce")),
+        }
+    };
+    let accepted = nonce(prefix)?.after_accepting(terms.poster_nonce).map_err(refusal)?;
+    let current = nonce(state)?;
+    if open.origin() != a.origin
+        || f.assignment != a.id()
+        || f.funding_origin != a.origin
+        || f.reservation != a.reservation
+        || f.liability != a.liability
+        || f.authorization != a.bundle.funding
+        || current.next < accepted.next
+        || (current.exhausted && current.next != u64::MAX)
+        || (accepted.exhausted && !current.exhausted)
+    {
+        return Err(refusal("Assignment settlement lost its original nonce or funding obligations"));
+    }
+    Ok(())
+}
+
 pub(super) enum InitialRelayFeeStageV2 {
     Preview,
     Observed,
