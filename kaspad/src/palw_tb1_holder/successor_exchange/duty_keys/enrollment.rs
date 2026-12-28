@@ -348,8 +348,7 @@ impl Plan {
         self.live(worker, native)?;
         let packet = if split {
             let exchange = worker.root.join("exchange");
-            retain_duty_record(&exchange, &name, &proof)?;
-            let Some(packet) = bounded_packet(&exchange.join(format!("{label}.packet")), intent::JOIN_LEN)? else { return Ok(None) };
+            let Some(packet) = split_response(&worker.journal, &exchange, &label, &proof)? else { return Ok(None) };
             packet
         } else {
             self.owner_packet(worker, native, &proof, false, || Ok(()))?
@@ -367,9 +366,34 @@ impl Plan {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         self.live(worker, native)?;
+        if split && !worker.split_worker()? {
+            return Err(invalid("split enrollment custody changed during review"));
+        }
         retain_duty_record(&worker.journal, &format!("{label}.accepted"), &packet)?;
         Ok(Some(packet))
     }
+}
+
+// Losing the public response after private acceptance does not require a
+// second round trip to the owner. Never republish a request in that case.
+// The caller verifies the exact slot, proof, response and current selection
+// on both paths before the payer may create or recover a reservation.
+fn split_response(journal: &Path, exchange: &Path, label: &str, proof: &[u8]) -> io::Result<Option<Vec<u8>>> {
+    let name = format!("{label}.proof");
+    let reply = exchange.join(format!("{label}.packet"));
+    let Some(saved) = bounded_packet(&journal.join(format!("{label}.accepted")), intent::JOIN_LEN)? else {
+        retain_duty_record(exchange, &name, proof)?;
+        return bounded_packet(&reply, intent::JOIN_LEN);
+    };
+    if saved.len() != intent::JOIN_LEN
+        || !saved.starts_with(intent::JOIN)
+        || bounded_packet(&journal.join(&name), intent::REQUEST_LEN)?.as_deref() != Some(proof)
+        || bounded_packet(&exchange.join(&name), intent::REQUEST_LEN)?.is_some_and(|row| row != proof)
+        || bounded_packet(&reply, intent::JOIN_LEN)?.is_some_and(|row| row != saved)
+    {
+        return Err(invalid("SigningStateUncertain: split enrollment response differs from the retained original"));
+    }
+    Ok(Some(saved))
 }
 
 fn check_history(slot: bool, proof: bool, received: bool, request: bool, owner: bool, accepted: bool, split: bool) -> io::Result<()> {
@@ -389,7 +413,58 @@ fn check_history(slot: bool, proof: bool, received: bool, request: bool, owner: 
 
 #[cfg(test)]
 mod tests {
-    use super::check_history;
+    use super::{check_history, intent, split_response};
+    use std::fs;
+
+    #[test]
+    fn split_join_resumes_the_private_original_without_republishing_a_request() {
+        let journal = tempfile::tempdir().unwrap();
+        let exchange = tempfile::tempdir().unwrap();
+        let response = || split_response(journal.path(), exchange.path(), "first", b"proof");
+        let request = exchange.path().join("first.proof");
+        let reply = exchange.path().join("first.packet");
+        fs::write(journal.path().join("first.proof"), b"proof").unwrap();
+        assert_eq!(response().unwrap(), None);
+        assert_eq!(fs::read(&request).unwrap(), b"proof");
+        let mut original = vec![1; intent::JOIN_LEN];
+        original[..8].copy_from_slice(intent::JOIN);
+        fs::write(&reply, &original).unwrap();
+        assert_eq!(response().unwrap().as_ref(), Some(&original));
+        fs::write(journal.path().join("first.accepted"), &original).unwrap();
+        assert_eq!(response().unwrap().as_ref(), Some(&original));
+        fs::remove_file(&reply).unwrap();
+        fs::remove_file(&request).unwrap();
+        assert_eq!(response().unwrap().as_ref(), Some(&original));
+        assert!(!request.exists() && !reply.exists());
+        assert_eq!(split_response(journal.path(), exchange.path(), "next", b"proof").unwrap(), None);
+    }
+
+    #[test]
+    fn split_join_rejects_conflicts_and_read_errors_instead_of_falling_back() {
+        let journal = tempfile::tempdir().unwrap();
+        let exchange = tempfile::tempdir().unwrap();
+        let response = || split_response(journal.path(), exchange.path(), "first", b"proof");
+        let request = exchange.path().join("first.proof");
+        let reply = exchange.path().join("first.packet");
+        let saved = journal.path().join("first.accepted");
+        let mut original = vec![1; intent::JOIN_LEN];
+        original[..8].copy_from_slice(intent::JOIN);
+        fs::write(&saved, &original).unwrap();
+        assert!(response().is_err());
+        fs::write(journal.path().join("first.proof"), b"proof").unwrap();
+        fs::write(&request, b"other").unwrap();
+        assert!(response().is_err());
+        fs::remove_file(&request).unwrap();
+        fs::create_dir(&reply).unwrap();
+        assert!(response().is_err());
+        fs::remove_dir(&reply).unwrap();
+        original[intent::JOIN_LEN - 1] ^= 1;
+        fs::write(&reply, &original).unwrap();
+        assert!(response().is_err());
+        fs::write(&saved, intent::JOIN).unwrap();
+        assert!(response().is_err());
+    }
+
     #[test]
     fn split_owner_and_worker_accept_only_coherent_prefixes() {
         for split in [true, false] {
