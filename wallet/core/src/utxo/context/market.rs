@@ -184,7 +184,7 @@ impl UtxoContext {
                     // A wallet sell never encumbers its owner's bond.
                     None
                 };
-                let board = cut.owner_book(rpc, id(&q.owner)?, &row, reserved, None).await?;
+                let (board, opening) = cut.owner_book_with_opening(rpc, id(&q.owner)?, &row, reserved, None).await?;
                 let again = read_position(rpc, q.clone()).await?;
                 if json!(row) != json!(again) {
                     return Err(Error::StaleUtxoObservation);
@@ -193,7 +193,7 @@ impl UtxoContext {
                     "request":q,"account":row,"releasedAtoms":row.balance_atoms,"settlement":row.settlement,
                     "selectedBlock":tip,"selectedDaa":cut.selected_daa().map(|v|v.to_string()),"selectedRoot":row.root,
                     "importEpoch":cut.import_epoch().map(|v|v.to_string()),"virtualGeneration":cut.virtual_generation().map(|v|v.to_string()),
-                    "selectedBook":board,"openSellAtoms":reserved.map(|v|v.to_string()),"spendableAtoms":null,"externalWithdrawalAuthorized":false})
+                    "selectedBook":board,"selectedListingOrigin":opening,"openSellAtoms":reserved.map(|v|v.to_string()),"spendableAtoms":null,"externalWithdrawalAuthorized":false})
                 .to_string()
             }
             Request::Order(update) => {

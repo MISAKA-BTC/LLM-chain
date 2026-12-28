@@ -19,6 +19,8 @@ use kaspa_consensus_core::{
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod opening;
+
 pub const BOOK_VIEW: &str = "moe3-owner-book-v1";
 
 type Check<T> = Result<T, ()>;
@@ -363,7 +365,7 @@ pub async fn read_owner_book(
     };
     let account = read_position(client, q.clone()).await?;
     let reserved = cut.wallet_open_sells(client, owner, &account).await?;
-    let board = cut.owner_book(client, owner, &account, reserved, None).await?;
+    let (board, opening) = cut.owner_book_with_opening(client, owner, &account, reserved, None).await?;
     let again = read_position(client, q).await?;
     if json!(account) != json!(again)
         || cut != PositionPublication::read(client, network, genesis, tip).await?
@@ -374,7 +376,7 @@ pub async fn read_owner_book(
     Ok(json!({"network":network.to_string(),"genesis":genesis,"model":model,"owner":owner,"selectedBlock":tip,
         "selectedDaa":cut.selected_daa().map(|n|n.to_string()),"selectedRoot":account.root,
         "importEpoch":cut.import_epoch().map(|n|n.to_string()),"virtualGeneration":cut.virtual_generation().map(|n|n.to_string()),
-        "openSellAtoms":reserved.map(|n|n.to_string()),"selectedBook":board,"readOnly":true,
+        "openSellAtoms":reserved.map(|n|n.to_string()),"selectedBook":board,"selectedListingOrigin":opening,"readOnly":true,
         "orderAuthorized":false,"externalWithdrawalAuthorized":false}))
 }
 

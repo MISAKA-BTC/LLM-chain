@@ -573,7 +573,7 @@ fn decode_snapshot(key: &str, view: &str, raw: &str) -> RpcResult<(Snapshot,Valu
     Ok((Snapshot::decode(&answer.observation).map_err(|_| corrupt())?, effect))
 }
 
-async fn header(client: &(impl RpcApi + ?Sized), block: Hash64) -> RpcResult<(bool, Hash64, crate::RpcHeader)> {
+pub(crate) async fn header(client: &(impl RpcApi + ?Sized), block: Hash64) -> RpcResult<(bool, Hash64, crate::RpcHeader)> {
     let raw = client.get_block(block, false).await?;
     let h = kaspa_consensus_core::header::Header::try_from(&raw.header).map_err(|_| corrupt())?;
     let details = raw.verbose_data.ok_or_else(missing)?;
