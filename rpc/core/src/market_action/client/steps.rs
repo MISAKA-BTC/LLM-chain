@@ -19,22 +19,24 @@ pub(super) fn unavailable(doc: &mut Value, status: &str) {
     doc["orderStepsStatus"] = json!(status);
 }
 
-fn absence(error: &RpcError) -> Option<&'static str> {
-    if matches!(error, RpcError::General(s) | RpcError::RpcSubsystem(s)
-        if s.contains("unknown view 'moe3-action-acceptance-v6' (fence-schedule,"))
-    {
-        return Some("unsupported");
-    }
-    match error.diagnostic()?.code {
-        DiagnosticCode::Unsupported => Some("unsupported"),
-        DiagnosticCode::NativeUnavailable => Some("historyUnavailable"),
-        DiagnosticCode::OutsideWindow => Some("outsideWindow"),
-        DiagnosticCode::NotFinalized => Some("notFinalized"),
-        _ => None,
-    }
-}
-
 impl ActionCheckpoint {
+    /// The caller can still display the independently verified action on a
+    /// legacy or partial reader. Other errors invalidate the observation.
+    pub fn order_steps_absence(error: &RpcError) -> Option<&'static str> {
+        if matches!(error, RpcError::General(s) | RpcError::RpcSubsystem(s)
+        if s.contains("unknown view 'moe3-action-acceptance-v6' (fence-schedule,"))
+        {
+            return Some("unsupported");
+        }
+        match error.diagnostic()?.code {
+            DiagnosticCode::Unsupported => Some("unsupported"),
+            DiagnosticCode::NativeUnavailable => Some("historyUnavailable"),
+            DiagnosticCode::OutsideWindow => Some("outsideWindow"),
+            DiagnosticCode::NotFinalized => Some("notFinalized"),
+            _ => None,
+        }
+    }
+
     /// Keep the original confirmation API for callers without private storage.
     pub async fn confirm_order_steps(
         &self,
@@ -143,7 +145,7 @@ impl ActionCheckpoint {
         let expected = self.steps_digest.ok_or_else(corrupt)?;
         let (cut, mut response) = match result {
             Err(error) => {
-                let Some(status) = absence(&error) else { return Err(error) };
+                let Some(status) = Self::order_steps_absence(&error) else { return Err(error) };
                 unavailable(doc, status);
                 return Ok(());
             }

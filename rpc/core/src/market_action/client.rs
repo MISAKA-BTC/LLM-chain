@@ -951,7 +951,12 @@ mod tests {
         assert!(pin.restore_steps(q, cut, Err(changed()), &mut doc).is_err());
         assert!(pin.restore_steps(q, cut, Err(corrupt()), &mut doc).is_err());
         pin.restore_steps(q, cut, Ok((cut, answer.clone())), &mut doc).unwrap();
+        for failure in [changed(), corrupt(), RpcError::General("unexpected error".into())] {
+            assert!(ActionCheckpoint::order_steps_absence(&failure).is_none());
+        }
         for (error, reason) in [(missing(), "historyUnavailable"),
+            (fault(DiagnosticCode::NotFinalized, RetryClass::AfterStateChange, "pending"), "notFinalized"),
+            (fault(DiagnosticCode::OutsideWindow, RetryClass::AfterRecovery, "outside"), "outsideWindow"),
             (RpcError::General(format!("unknown view '{ORDER_STEPS_VIEW}' (fence-schedule, ...)")), "unsupported")]
         {
             pin.restore_steps(q, cut, Err(error), &mut doc).unwrap();

@@ -541,6 +541,9 @@ pub(super) async fn observe(
         // action and the supplemental publication agree on this session.
         let local_steps = result.get_mut("orderObservation").and_then(Value::as_object_mut)
             .and_then(|row| row.remove("orderSteps")).filter(Value::is_object);
+        if local_steps.is_some() && !result["orderObservation"]["assetEffect"].is_null() {
+            result["orderObservation"]["orderStepsStatus"] = json!("unobserved");
+        }
         let checkpoint = kaspa_rpc_core::market_action::ActionCheckpoint::export(&node.params, r.payer, tx, &result)
             .map_err(error)?;
         let refund = kaspa_rpc_core::market_action::ActionCheckpoint::export_refund(&node.params, r.payer, tx, &result)
@@ -592,13 +595,16 @@ pub(super) async fn observe(
                         match steps_pin.confirmed_order_steps_checkpoint(&node.client, &steps, &doc, daa).await {
                             Ok(raw) => {
                                 result["orderObservation"]["orderSteps"] = steps;
+                                result["orderObservation"]["orderStepsStatus"] = json!("matched");
                                 result["stepsActionCheckpoint"] = json!(raw);
                             }
                             Err(e) if e.diagnostic().is_some_and(|d| d.code == DiagnosticCode::Conflict) && pass == 0 => continue,
-                            Err(e) if e.diagnostic().is_some_and(|d| matches!(d.code, DiagnosticCode::Conflict | DiagnosticCode::Corrupt))
-                                || kaspa_wrpc_client::error::rpc_error_is_connection_loss(&e) => return Err(rpc_failure(e)),
-                            // Legacy servers can still confirm the ordinary action.
-                            Err(_) => {}
+                            Err(e) if kaspa_wrpc_client::error::rpc_error_is_connection_loss(&e) => return Err(rpc_failure(e)),
+                            Err(e) => {
+                                let Some(reason) = kaspa_rpc_core::market_action::ActionCheckpoint::order_steps_absence(&e)
+                                    else { return Err(rpc_failure(e)) };
+                                result["orderObservation"]["orderStepsStatus"] = json!(reason);
+                            }
                         }
                     }
                     result["actionPublication"] = json!({"kind":doc["kind"],"matched":true,
