@@ -8909,3 +8909,9 @@ Codex②の 083cac286c を祖先に含む本体に、Codex③の実装 cedf798d2
 ## 2026-12-28　統合59　常駐接続、就任意思、EXECと市場
 
 本体 63a19335eb から 7df0697d1a、Studio a77ccfa29b。[実装入口と残件](docs/maintenance/t13-rfc-implementation.md#integration-59)、[全46項目の追加手順](docs/devnet/t13-market-rewards.md#market-59)。③ e1e8a8518f までを統合。② codex/t13-resident-recovery は作業中。変更Rust14ファイルの構文読取、差分、回帰定義13件を確認。GPT API review 4件の採否と使用記録は ../evidence/integrated-operations59/notes.md。型検査、ビルド、試験実行、署名、資金・公開操作なし。
+
+### 2026-12-28　統合60　計画停止・市場履歴・②の次の分担
+
+基点 d686878f67。ed0a5fb608 で通常のTB1保守停止前の同期・役務照合、e131b7e811 でGC2のPOSITION受理順と公開世代の再照合を追加。Rust 11ファイルの構文と差分検査。回帰定義12件、実行は別担当。[通常入口と制約](docs/maintenance/t13-rfc-implementation.md#integration-60)、[全46項目への引継ぎ](docs/devnet/t13-market-rewards.md#market-60)、[進捗と残件](docs/maintenance/t13-integration-status.md)。
+
+②の 854591eeab から 83ad45774b まで24件、56ファイルを 05a697f054 で統合済み。codex/t13-resident-recovery の完了後に[並列Jobの資源予約](docs/maintenance/t13-job-resources-goal.md)を分担する案。未納品の作業は加算しない。GPT APIは合成例レビュー4件完了、入力1,151、出力6,626（うち推論999）、合計7,777、推定0.274248米ドル。担当別の入力ハッシュ・採否は ../evidence/integrated-operations60/ の各 notes.md。型検査、実動、DB、署名、資金、配備、公開発効、pushは行っていない。

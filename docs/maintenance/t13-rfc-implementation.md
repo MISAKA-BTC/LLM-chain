@@ -1731,3 +1731,12 @@ API review、gpt-6.3-astra high、合成例、完了。入力・出力・出力�
 - RFC-0014。925d492077 の [EXEC](../../kaspad/src/palw_round_producer/realtime.rs)は未署名の空候補の照会を同じ秒内で最大5回に制限し、単調時計の期限後は新たな照会を開始しない。次の秒に前回の締切や回数を持ち越さない。進行中の読取の完了時刻、毎秒の生成と受理は未確認。
 - RFC-0016・0019。57060ad4e3 の [POSITION照会](../../rpc/core/src/market_action/effect/assets/sequence.rs)は、再構成したGC2受理順と支払者別の前後通番から不成立候補を除き、実際の移転額と残高を再計算する。旧買いと今回の買いへの不成立取消で約定履歴を落とさない。区間内の競合や欠落、元取引の位置や残高の不一致は個別額を未確認とする。③の[引継ぎ](t13-client-source-order.md) e1e8a8518f を a450582c8f で統合。
 - [検証担当への手順](../devnet/t13-market-rewards.md#market-59)。共有予約の加入・中断復旧は②の専用ブランチで進行中。通常の保守停止はT12の運用入口以外の接続も要確認。一般旧資産・独立復旧、外部履行、公開配布実値、全20 RFCの要件単位の完了判定は継続。
+
+<a id="integration-60"></a>
+### 2026-12-28　統合60　TB1の計画停止とPOSITIONの選択履歴
+
+- RFC-0006。ed0a5fb608 の[選択状態の照合](../../rpc/service/src/tb1_committee/maintenance.rs)は、保持中の独立回、初回復旧、EXEC・PANEL・ROLEの交換期限と後継の任期を照合する。未完の記録を保守的に扱い、当該席の役務終了を個別に証明できない場合も保留する。保守による期限の延長はない。
+- [RPC](../../rpc/service/src/service/maintenance.rs)の shutdown は従来の権限検査後、TB1 holder・待機・引継ぎ用ノードで受付時と1秒の応答猶予後に再読取する。同期、現用DB、取込世代と選択履歴の整合を要求。最初の観測から5秒経過、役務発生、読取失敗で通知を保留。要求の受理後も終了を確認する。
+- [監督CLI](../../misaka/apps/cli/src/operator/supervisor/maintenance.rs)では misaka mining stop、drain再起動と終了、初回の対話停止で役務とClaimを再確認。対象には数値loopbackのwRPC、監督と子のPID、起動ごとのID、Genesisと選択先端の一致が必要。補助プロセスの停止に時間がかかる場合も再読取する。設定ファイル経由で役務が不明な場合も照合。最終観測とOS停止の間の変化は排除できない。緊急停止、直接シグナル、起動失敗時の終了は別経路。外部の配備手順すべてを制御するものではない。
+- RFC-0016・0019。e131b7e811 の[CLI](../../misaka/apps/cli/src/palw_position/journal/observation/movement.rs)はGC2親とV1・V2の受理列を本文位置から復元した順に照合。整列後のID集合が同じでも入替を未確認とする。[履歴RPC](../../rpc/service/src/resident_observation/action.rs)は照会の成否にかかわらず公開世代・取込世代・選択先端を再確認する。
+- [検証引継ぎ](../devnet/t13-market-rewards.md#market-60)と[実装見積もり](t13-integration-status.md)。②の[次のGoal](t13-job-resources-goal.md)は進行中の支払復旧の後続。別ブランチの未納品分は今回の対象外。
