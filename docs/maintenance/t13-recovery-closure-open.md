@@ -91,7 +91,6 @@
 | [0010/12-10/並列](t13-recovery-closure-0010.md) | ②・①③ | D　共用配置の常駐Jobを接続。①③で独立拠点、全資料種別、外部Jobの計画と実消費、実送信量と残容量を突合。[計測条件](t13-material-retention-handoff.md) | 相手・Job・host接続とin-flight・再試行 |
 | [0010/12-10/最悪](t13-recovery-closure-0010.md) | ②・①③ | D　共用配置の常駐Jobを接続。①③で独立拠点、全資料種別、外部Jobの計画と実消費、実送信量と残容量を突合。[計測条件](t13-material-retention-handoff.md) | cold最大Job・異素材・全交代 |
 | [0010/12-10/転送量](t13-recovery-closure-0010.md) | ②・①③ | D　共用配置の常駐Jobを接続。①③で独立拠点、全資料種別、外部Jobの計画と実消費、実送信量と残容量を突合。[計測条件](t13-material-retention-handoff.md) | 提供者out・取得者in・共有回線e |
-| [0010/12-10/必要帯域](t13-recovery-closure-0010.md) | ②・①③ | D　共用配置の常駐Jobを接続。①③で独立拠点、全資料種別、外部Jobの計画と実消費、実送信量と残容量を突合。[計測条件](t13-material-retention-handoff.md) | Bcap・各wire量・L |
 | [0010/12-10/実効](t13-recovery-closure-0010.md) | ②・①③ | D　共用配置の常駐Jobを接続。①③で独立拠点、全資料種別、外部Jobの計画と実消費、実送信量と残容量を突合。[計測条件](t13-material-retention-handoff.md) | Bobs・損失・停止・分位・最大 |
 | [0010/12-10/依存](t13-recovery-closure-0010.md) | ②・①③ | D　共用配置の常駐Jobを接続。①③で独立拠点、全資料種別、外部Jobの計画と実消費、実送信量と残容量を突合。[計測条件](t13-material-retention-handoff.md) | 取得→認証→再実行→組立→受理→裁定 |
 | [0010/12-10/RAM](t13-recovery-closure-0010.md) | ②・①③ | D　共用配置の常駐Jobを接続。①③で独立拠点、全資料種別、外部Jobの計画と実消費、実送信量と残容量を突合。[計測条件](t13-material-retention-handoff.md) | in-flight・組立・同時IO・再開索引 |

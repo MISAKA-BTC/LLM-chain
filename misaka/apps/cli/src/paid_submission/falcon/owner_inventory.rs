@@ -79,6 +79,33 @@ fn report(owner: Hash64, selected: Hash64, generation: Option<u64>, before: &Inv
     }))
 }
 
+// Only a registered, current stable owner resolves through the native
+// policy after rotation. A script outside the address index is unknown.
+// Keep encumbrances separate from assets that cannot be migrated.
+fn rotation_review(inventory: &Value, normal: bool) -> Value {
+    let known = normal && inventory["accountGeneration"].as_str().is_some();
+    let amount = known.then(|| inventory["matureUnreservedSompi"].as_str()).flatten();
+    json!({
+        "scope":"native-ml-dsa-87-p2pkh",
+        "unit":"sompi",
+        "ownerReference":{
+            "usable":amount,
+            "requiresMigration":amount.map(|_|"0"),
+            "nonMigratable":amount.map(|_|"0"),
+            "unchangedByRotation":amount.and_then(|_|inventory["totalSompi"].as_str()),
+            "existingLocksRemain":true,
+            "pendingOrLockedIncludedInUsable":false,
+        },
+        "directKeyOrOtherScripts":{
+            "usable":null,"requiresMigration":null,"nonMigratable":null,
+            "reason":"notCoveredByOwnerAddressIndex",
+        },
+        "inventoryKnown":amount.is_some(),
+        "completeWalletInventory":false,
+        "spendingAuthorized":false,
+    })
+}
+
 impl account::Review<'_> {
     async fn scan_owner(&self, address: &Address) -> Result<Inventory, CliError> {
         let rows = wallet::page_all(self.node, address).await?;
@@ -125,6 +152,9 @@ impl account::Review<'_> {
         // A legacy or unavailable inventory must not suppress the existing
         // freeze/account view. A changed publication invalidates both.
         authorization["nativeOwnerInventory"] = self.native_inventory(generation).await.unwrap_or(Value::Null);
+        let normal = self.first_launch() && latest.normal_active && registry.pq_normal_active(self.daa).map_err(error)?;
+        let amounts = rotation_review(&authorization["nativeOwnerInventory"], normal);
+        authorization["beforeKeyRotation"] = amounts;
         if account::selected(self.node, self.pinned, self.daa, latest.network, self.owner, &self.launch).await? != latest {
             return Err(error("selected account changed during native owner scan"));
         }
@@ -174,6 +204,31 @@ mod tests {
         assert_eq!(result["immatureSompi"], "16");
         assert_eq!(result["matureUnreservedSompi"], u64::MAX.to_string());
         assert_eq!(result["spendingAuthorized"], false);
+        let view = rotation_review(&result, true);
+        assert_eq!(view["ownerReference"]["usable"], u64::MAX.to_string());
+        assert_eq!(view["ownerReference"]["unchangedByRotation"], (u128::from(u64::MAX) + 31).to_string());
+        assert_eq!(view["ownerReference"]["requiresMigration"], "0");
+        assert_eq!(view["ownerReference"]["nonMigratable"], "0");
+        assert!(view["directKeyOrOtherScripts"]["nonMigratable"].is_null());
+        assert_eq!(view["completeWalletInventory"], false);
+        assert_eq!(view["spendingAuthorized"], false);
+    }
+
+    #[test]
+    fn rotation_amounts_keep_unknown_generation_freeze_and_unindexed_scripts_distinct_from_zero() {
+        let h=Hash64::from_u64_word;
+        let empty=Inventory::new();
+        let registered=report(h(1),h(2),Some(0),&empty,&empty).unwrap();
+        let unknown=report(h(1),h(2),None,&empty,&empty).unwrap();
+        assert_eq!(rotation_review(&registered,true)["ownerReference"]["usable"],"0");
+        for view in [rotation_review(&registered,false),rotation_review(&unknown,true),rotation_review(&Value::Null,true)] {
+            assert_eq!(view["inventoryKnown"],false);
+            for scope in ["ownerReference","directKeyOrOtherScripts"] {
+                for key in ["usable","requiresMigration","nonMigratable"] {
+                    assert!(view[scope][key].is_null());
+                }
+            }
+        }
     }
 
     #[test]

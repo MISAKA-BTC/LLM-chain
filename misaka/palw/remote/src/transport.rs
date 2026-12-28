@@ -240,6 +240,19 @@ fn split_url(url: &str) -> Result<(String, String), String> {
 
 impl HttpTransport for StdHttp {
     fn request(&self, method: &str, url: &str, body: Option<&[u8]>, max_response: usize) -> Result<HttpResponse, String> {
+        self.measured(method, url, body, max_response, &mut Default::default())
+    }
+}
+impl StdHttp {
+    pub(crate) fn measured(
+        &self,
+        method: &str,
+        url: &str,
+        body: Option<&[u8]>,
+        max_response: usize,
+        measurement: &mut crate::delivery::Measurement,
+    ) -> Result<HttpResponse, String> {
+        measurement.http();
         let (host, path) = split_url(url)?;
         let addr: SocketAddr =
             host.to_socket_addrs().map_err(|e| format!("{host}: {e}"))?.next().ok_or_else(|| format!("{host}: no address"))?;
@@ -249,7 +262,10 @@ impl HttpTransport for StdHttp {
         let body = body.unwrap_or(&[]);
         let head = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n", body.len());
         // A provider may refuse before it has read the body (413 on an oversized chunk): keep reading even if the write broke.
-        let wrote = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(body));
+        let wrote = {
+            let mut measured = measurement.writer(&mut stream, true);
+            measured.write_all(head.as_bytes()).and_then(|()| measured.write_all(body))
+        };
         // Read the response, never more than the header allowance plus what the caller asked for.
         let cap = max_response.saturating_add(16 * 1024);
         let mut raw = Vec::new();
@@ -266,6 +282,7 @@ impl HttpTransport for StdHttp {
             if n == 0 {
                 break;
             }
+            measurement.received = measurement.received.checked_add(n as u64).ok_or("HTTP response counter overflow")?;
             raw.extend_from_slice(&buf[..n]);
             if raw.len() > cap {
                 return Err(format!("{host}: the response is larger than the {max_response} bytes asked for"));
@@ -471,8 +488,30 @@ impl Default for CurlHttp {
 
 impl HttpTransport for CurlHttp {
     fn request(&self, method: &str, url: &str, body: Option<&[u8]>, max_response: usize) -> Result<HttpResponse, String> {
+        self.measured(method, url, body, max_response, None)
+    }
+}
+impl CurlHttp {
+    pub(crate) fn measured(
+        &self,
+        method: &str,
+        url: &str,
+        body: Option<&[u8]>,
+        max_response: usize,
+        mut measurement: Option<&mut crate::delivery::Measurement>,
+    ) -> Result<HttpResponse, String> {
+        let mut format = "\n%{http_code}".to_string();
+        if let Some(sample) = measurement.as_deref_mut() {
+            sample.begin_curl();
+            format.push_str(crate::delivery::Measurement::CURL_STATS);
+        }
         use std::process::{Command, Stdio};
         let mut cmd = Command::new("curl");
+        if measurement.is_some() {
+            // One planned request must not expand URL patterns or inherit
+            // retries and redirects from a local curl configuration.
+            cmd.args(["--disable", "--globoff"]);
+        }
         cmd.args([
             "-sS",
             "--max-time",
@@ -484,7 +523,7 @@ impl HttpTransport for CurlHttp {
             "-o",
             "-",
             "-w",
-            "\n%{http_code}",
+            &format,
         ]);
         if body.is_some() {
             cmd.args(["--data-binary", "@-"]);
@@ -497,6 +536,9 @@ impl HttpTransport for CurlHttp {
             stdin.write_all(b).map_err(|e| format!("curl: {e}"))?;
         }
         let out = child.wait_with_output().map_err(|e| format!("curl: {e}"))?;
+        if let Some(sample) = measurement.as_deref_mut() {
+            sample.end_curl(&out.stderr);
+        }
         if !out.status.success() {
             return Err(format!("curl: {}", String::from_utf8_lossy(&out.stderr).trim()));
         }
@@ -505,6 +547,9 @@ impl HttpTransport for CurlHttp {
             .ok()
             .and_then(|s| s.trim().parse::<u16>().ok())
             .ok_or("curl printed no status")?;
+        if let Some(sample) = measurement {
+            sample.keep_body_prefix(split as u64);
+        }
         Ok(HttpResponse { status, body: out.stdout[..split].to_vec() })
     }
 }

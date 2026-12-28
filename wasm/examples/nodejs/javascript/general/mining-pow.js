@@ -11,19 +11,20 @@ kaspa.initConsolePanicHook();
         "b000000000000002" +
         "c000000000000003");
     console.log("blueWork:", blueWork);
+    // Synthetic 64-byte native identities. Each pair is one byte.
     const header = new kaspa.Header({
         version: 0,
-        parentsByLevel: [["0000000000000000000000000000000000000000000000000000000000000000"]],
-        hashMerkleRoot: "5510d0c31d6ae3491d6ce8af8e1048c3f287d9c47e4361bd21a9a5fb033a0c1a",
-        acceptedIdMerkleRoot: "0000000000000000000000000000000000000000000000000000000000000000",
-        utxoCommitment: "0000000000000000000000000000000000000000000000000000000000000000",
+        parentsByLevel: [["00".repeat(64)]],
+        hashMerkleRoot: "55".repeat(64),
+        acceptedIdMerkleRoot: "00".repeat(64),
+        utxoCommitment: "00".repeat(64),
         timestamp: 0n,
         bits: 0,
         nonce: 0n,
         daaScore: 0n,
         blueWork,
         blueScore: 0n,
-        pruningPoint: "0000000000000000000000000000000000000000000000000000000000000000",
+        pruningPoint: "00".repeat(64),
     });
 
     const header_hash = header.finalize();

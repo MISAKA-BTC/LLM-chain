@@ -22176,6 +22176,8 @@ pub struct PalwTransitionExtrasV1 {
     /// Isolated RFC-0064 registration cohort. No shipped network selects this
     /// path. Classification uses the active catalog in the native state params.
     pub private_moe2_registration: bool,
+    /// Resolved from the paid Genesis, never from the incoming award.
+    pub record_permanent_lp: bool,
     pub paid_devnet_rules: PaidDevnetTransitionRulesV1,
     /// Isolated GC2 dealer grants authenticated at the original selected parent.
     pub gc2_dealer_activation: Option<gc2_dealer_fold::DealerFoldInput>,
@@ -24891,6 +24893,7 @@ fn check_delta_before_replay_v2(
         block_preparation::queue_drain_workspace_v2::check_replayed_payouts(state, delta)?;
     }
     if !revert { crate::pq_accounts::check_adoption(state, delta)?; }
+    if !revert { moe3_order::batch::mdc::history::edge::check_parent(state, delta)?; }
     mad2_first::replay(state, delta, revert)?;
     gc2_protocol_profile::check_minimal_activation_replay_boundary(state, delta, revert)?;
     qf1_terminal_court::restore::check_delta(state, delta, revert)?;
@@ -24955,6 +24958,7 @@ fn check_delta_after_replay_v2(
     fast_cycle::validate_state(state)
         .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 replayed lease: {error}")))?;
     if revert { crate::pq_accounts::check_adoption(state, delta)?; }
+    if revert { moe3_order::batch::mdc::history::edge::check_parent(state, delta)?; }
     mad2_first::replay(state, delta, !revert)?;
     gc2_protocol_profile::check_minimal_activation_replay_boundary(state, delta, !revert)?;
     Ok(())

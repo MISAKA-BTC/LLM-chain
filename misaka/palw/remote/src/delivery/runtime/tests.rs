@@ -113,6 +113,12 @@ fn evidence_directory_attempts_bind_the_claim_and_are_charged_even_for_a_missing
     assert!(open(&ClaimRoots { trace_root: Hash64::default(), ..roots })[0].fetch_chunk(id, 0).is_err());
     assert_eq!(open(&roots)[0].fetch_chunk(id, 0).unwrap(), b"body");
     assert!(open(&roots)[0].fetch_chunk(id, 0).is_err());
+    let report = DeliveryRun::read_usage(&path).unwrap();
+    let received = &report["rows"][0]["observed"][0];
+    assert_eq!(received["samples"], 2);
+    assert_eq!(received["layer"], "directory_object");
+    assert_eq!(received["forward_bytes"], "4");
+    assert_eq!(report["unknown_attempts"], 0);
 }
 
 #[cfg(unix)]
@@ -168,6 +174,136 @@ fn metered_retention_extension_keeps_the_old_manifest_until_new_chunks_exist() {
     for m in [&old, &next] {
         assert_eq!(fs::read(store::chunk_path(&dir, manifest_id_v1(m), 0)).unwrap(), chunks[0]);
     }
+}
+
+#[test]
+fn observations_follow_retries_handoff_and_unknown_debits_across_reopen() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("original");
+    inventory(&path, "selected");
+    assert!(DeliveryRun::read_usage(&path).is_err());
+    assert!(!tmp.path().join("original.delivery-usage").exists());
+    let reserve = |peer, at| {
+        DeliveryRun::prepare(&path, false).unwrap().1.unwrap().reserve_at("work", [1; 32], peer, false, 1, || Ok(at)).unwrap()
+    };
+    let sample = |sent, received| {
+        let mut m = Measurement::default();
+        m.http();
+        m.sent = sent;
+        m.received = received;
+        m
+    };
+    let active = reserve("a", 100);
+    assert!(DeliveryRun::read_usage(&path).is_err());
+    active.finish(sample(3, 4), false, 101).unwrap();
+    reserve("a", 105).finish(sample(4, 8), true, 121).unwrap();
+    // Debit survives interruption and counts against b's remaining attempt.
+    drop(reserve("b", 200));
+    assert_eq!(DeliveryRun::read_usage(&path).unwrap()["unknown_attempts"], 1);
+    assert!(reserve("b", 220).finish(sample(1, 10), true, 290).is_err());
+    let report = DeliveryRun::read_usage(&path).unwrap();
+    let axis = |key: serde_json::Value| report["axes"].as_array().unwrap().iter().find(|v| v["axis"] == key).unwrap()["bytes"].clone();
+    assert_eq!(axis(json!({"out":"a"})), "12");
+    assert_eq!(axis(json!({"out":"b"})), "10");
+    assert_eq!(axis(json!({"in":"host"})), "22");
+    assert_eq!(axis(json!({"out":"host"})), "8");
+    assert_eq!(axis(json!({"link":"shared"})), "30");
+    let a = &report["rows"][0];
+    assert_eq!(a["charged_attempts"], 2);
+    assert_eq!(a["reserved_bytes"], "100");
+    assert_eq!(a["observed"][0]["failed"], 1);
+    assert_eq!(a["observed"][0]["repeat_forward_bytes"], "8");
+    let b = &report["rows"][1];
+    assert_eq!(b["unknown"], 1);
+    assert_eq!(b["remaining_attempts"], 0);
+    assert_eq!(b["observed"][0]["failed"], 1);
+    assert_eq!(b["observed"][0]["forward_bytes"], "10");
+}
+
+#[test]
+fn changed_or_truncated_observations_never_replace_a_transfer_or_refill_credit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("original");
+    inventory(&path, "selected");
+    let run = DeliveryRun::prepare(&path, false).unwrap().1.unwrap();
+    let reserve = |peer, at| run.reserve_at("work", [1; 32], peer, false, 1, || Ok(at));
+    reserve("a", 100).unwrap().finish(Measurement::default(), true, 105).unwrap();
+    reserve("b", 205).unwrap().finish(Measurement::default(), true, 210).unwrap();
+    let a = run.directory().join("0");
+    let b = run.directory().join("1");
+    let good = fs::read(&b).unwrap();
+    fs::copy(&a, &b).unwrap();
+    assert!(run.usage().is_err());
+    assert!(reserve("b", 211).is_err());
+    fs::write(&b, &good[..good.len() - 1]).unwrap();
+    assert!(run.usage().is_err());
+    assert!(reserve("b", 212).is_err());
+    fs::write(&b, &good).unwrap();
+    assert_eq!(run.usage().unwrap()["rows"][1]["remaining_attempts"], 1);
+    reserve("b", 215).unwrap().finish(Measurement::default(), true, 220).unwrap();
+    assert!(reserve("b", 221).is_err());
+}
+
+#[test]
+fn curl_counters_distinguish_header_body_and_unobserved_transfers() {
+    let mut sample = Measurement::default();
+    sample.begin_curl();
+    sample.writer(&mut Vec::new(), false).write_all(b"prefix").unwrap();
+    sample.end_curl(b"PALW1 0 12 18446744073709551615 2\n");
+    assert_eq!((sample.sent, sample.received), (12, 6));
+    assert!(sample.incomplete);
+    sample.end_curl(b"noise\nPALW1 21 10 42 53\n");
+    assert_eq!((sample.sent, sample.received), (21, 95));
+    assert!(sample.incomplete);
+    let mut get = Measurement::default();
+    get.begin_curl();
+    get.end_curl(b"PALW1 13 0 4 7\n");
+    assert_eq!((get.sent, get.received), (13, 11));
+    assert!(!get.incomplete);
+}
+
+#[test]
+fn http_evidence_keeps_request_and_response_frames_separate_from_body_budget() {
+    use crate::evidence::{ClaimRoots, fs::chunk_path};
+    use crate::transport::{ProviderSpecV1, server};
+    use kaspa_hashes::Hash64;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("peer");
+    let id = Hash64::from_bytes([3; 64]);
+    let chunk = chunk_path(&root, id, 0);
+    fs::create_dir_all(chunk.parent().unwrap()).unwrap();
+    fs::write(&chunk, b"body").unwrap();
+    let http = server::start("127.0.0.1:0", root, Default::default()).unwrap();
+    let peer = http.url();
+    let path = tmp.path().join("plan");
+    let peak = json!({"connections":1,"ranges":1,"in_flight":4096,"ram":32768,"io_bytes":4096});
+    let rate = |axis: serde_json::Value| json!({"axis":axis,"cap_bps":1_000_000,"evidence":"fixture"});
+    let limit = |resource: serde_json::Value| json!({"resource":resource,"peak":peak,"wire_bytes":4096});
+    let plan = json!({
+       "scope":"http1_stream",
+       "transfers":[{"job":id.to_string(),"from":peer,"to":"host","links":[],"release_ms":0,"deadline_ms":u64::MAX-1,"tail_ms":10,
+            "canonical_bytes":4,"framing_and_openings":4092,"attempts":1,"peak":peak}],
+       "rates":[rate(json!({"out":peer})),rate(json!({"in":"host"}))],
+       "limits":[limit(json!({"host":peer})),limit(json!({"host":"host"})),limit(json!({"job":id.to_string()})),limit(json!({"peer":[peer,"host"]}))],
+    });
+    fs::write(&path, serde_json::to_vec(&plan).unwrap()).unwrap();
+    let run = DeliveryRun::prepare(&path, false).unwrap().1.unwrap();
+    let roots = ClaimRoots {
+        network_domain: id,
+        trace_root: id,
+        output_root: id,
+        execution_root: id,
+        trace_chunk_count: 1,
+        retention_deadline: 100,
+    };
+    assert_eq!(run.evidence(&[ProviderSpecV1::Http(peer)], id, &roots)[0].fetch_chunk(id, 0).unwrap(), b"body");
+    http.stop();
+    let doc = DeliveryRun::read_usage(&path).unwrap();
+    let sample = &doc["rows"][0]["observed"][0];
+    assert_eq!(sample["layer"], "http1_stream");
+    assert!(sample["forward_bytes"].as_str().unwrap().parse::<u64>().unwrap() > 4);
+    assert!(sample["reverse_bytes"].as_str().unwrap().parse::<u64>().unwrap() > 0);
+    assert_eq!(sample["above_plan"], 0);
 }
 
 #[test]

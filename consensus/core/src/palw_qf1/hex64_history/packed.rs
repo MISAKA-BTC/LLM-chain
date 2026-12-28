@@ -141,38 +141,54 @@ pub(super) fn judge(
     Ok(computed != recorded)
 }
 
+// Use the selected work headers for both the direct decoder and the
+// independent paid transport. Returning the uncompressed operands lets
+// the Court regression replay exactly the bytes which failed to fit.
+#[cfg(test)]
+pub(crate) fn append_maximum_test_operands(raw: &mut Vec<u8>, head: &[u8]) {
+    use crate::palw_qf1::hex64_tiles::MAX_TICKET_TILE_BYTES;
+    let prefix = b"PALWTOP1";
+    let max = MAX_TICKET_TILE_BYTES - head.len() - prefix.len();
+    let mut packed = Vec::new();
+    let repeated = vec![23; max];
+    assert!(encode_tail(&mut packed, &mut BTreeMap::new(), &repeated, true).unwrap());
+    assert!(packed.len() < max);
+    let mut bytes = packed.as_slice();
+    let expanded = Words::default().read_tail(&mut bytes, prefix, head).unwrap();
+    assert_eq!(expanded.len(), MAX_TICKET_TILE_BYTES);
+    assert_eq!(&expanded[prefix.len()..prefix.len() + head.len()], head);
+    assert!(bytes.is_empty());
+    packed[..2].copy_from_slice(&(TILE | (max + 1) as u16).to_le_bytes());
+    assert_eq!(Words::default().read_tail(&mut packed.as_slice(), prefix, head).unwrap_err(), "oversized packed operand");
+
+    // No duplicate complete words in the final, variable part of each
+    // operand. A direct encoding must decline without truncating.
+    let start = raw.len();
+    for i in 0..=MAX_TILES {
+        raw.extend((MAX_TICKET_TILE_BYTES as u32).to_le_bytes());
+        raw.extend(prefix);
+        raw.extend(head);
+        let offset = raw.len();
+        raw.resize(offset + max, 0);
+        for (j, word) in raw[offset..].rchunks_exact_mut(CHUNK).enumerate() {
+            word[..8].copy_from_slice(&((i * max + j) as u64).to_le_bytes());
+        }
+    }
+    let mut words = BTreeMap::new();
+    let mut wire = TAG.to_vec();
+    let tails = raw[start..].chunks_exact(4 + MAX_TICKET_TILE_BYTES);
+    assert_eq!(tails.len(), MAX_TILES + 1);
+    assert!(tails.into_iter().any(|field| {
+        !encode_tail(&mut wire, &mut words, &field[4 + prefix.len() + head.len()..], true).unwrap()
+    }));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
     fn maximum_packed_operand_checks_expanded_size_and_incompressible_tails() {
-        use crate::palw_qf1::hex64_tiles::MAX_TICKET_TILE_BYTES;
-        let head = headers(&[1; 4], &[Hash64::default(); 4]);
-        let prefix = b"PALWTOP1";
-        let max = MAX_TICKET_TILE_BYTES - head.len() - prefix.len();
-        let mut packed = Vec::new();
-        let repeated = vec![23; max];
-        assert!(encode_tail(&mut packed, &mut BTreeMap::new(), &repeated, true).unwrap());
-        assert!(packed.len() < max);
-        let mut bytes = packed.as_slice();
-        let expanded = Words::default().read_tail(&mut bytes, prefix, &head).unwrap();
-        assert_eq!(expanded.len(), MAX_TICKET_TILE_BYTES);
-        assert!(bytes.is_empty());
-        packed[..2].copy_from_slice(&(TILE | (max + 1) as u16).to_le_bytes());
-        assert_eq!(Words::default().read_tail(&mut packed.as_slice(), prefix, &head).unwrap_err(), "oversized packed operand");
-
-        // Each word is distinct. Compression must decline the direct
-        // carrier instead of silently truncating or borrowing extra space.
-        let mut tails = vec![vec![0u8; max]; MAX_FILING_BYTES / max + 1];
-        for (i, tail) in tails.iter_mut().enumerate() {
-            for (j, word) in tail.rchunks_exact_mut(CHUNK).enumerate() {
-                word[..8].copy_from_slice(&((i * max + j) as u64).to_le_bytes());
-            }
-        }
-        let mut words = BTreeMap::new();
-        let mut wire = TAG.to_vec();
-        assert!(tails.iter().any(|tail| !encode_tail(&mut wire, &mut words, tail, true).unwrap()));
+        append_maximum_test_operands(&mut Vec::new(), &headers(&[1; 4], &[Hash64::default(); 4]));
     }
 
     #[test]

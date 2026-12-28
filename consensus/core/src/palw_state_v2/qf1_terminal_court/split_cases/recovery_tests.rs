@@ -4,6 +4,8 @@ use super::*;
 use crate::palw_qf1::hex64_history::{MAX_LOCAL_FILING_BYTES, PARAM_FRAGMENT_BYTES};
 use sha3::Digest as _;
 
+mod maximum_profile;
+
 fn id(n: u64) -> Hash64 {
     Hash64::from_u64_word(n)
 }

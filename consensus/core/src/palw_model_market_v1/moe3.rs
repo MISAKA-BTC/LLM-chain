@@ -1,4 +1,4 @@
-//! RFC-0068 integer accounting, independent of the legacy whole-POSITION market.
+//! RFC-0016 integer accounting, independent of the legacy whole-POSITION market.
 //! The caller authenticates the coinbase source, model weights and pre-draw limits.
 pub mod auction;
 pub mod mdc24;
@@ -85,6 +85,16 @@ fn apportion(amount: u128, weights: &BTreeMap<Hash64, u128>, total: u128) -> BTr
     result
 }
 
+/// The source allocation and every restored single-model receipt use the
+/// same integer cut. Only D absorbs the four independent floor residues.
+pub(crate) fn source_legs(coinbase: u128) -> (u128, u128, ModelBudget) {
+    let verification = coinbase / 20;
+    let bft = coinbase / 20;
+    let lp = coinbase / 5;
+    let miner_purchase = coinbase - verification - bft - 2 * lp;
+    (verification, bft, ModelBudget { lp, miner_purchase })
+}
+
 pub fn allocate_coinbase(coinbase: u128, max_coinbase: u128, weights: &[(Hash64, u128)]) -> Result<Allocation, Refusal> {
     if coinbase > max_coinbase {
         return Err(Refusal::OutsideQuote);
@@ -100,12 +110,9 @@ pub fn allocate_coinbase(coinbase: u128, max_coinbase: u128, weights: &[(Hash64,
     if total == 0 {
         return Err(Refusal::ZeroWeight);
     }
-    let verification = coinbase / 20;
-    let bft = coinbase / 20;
-    let lp = coinbase / 5;
-    let miner = coinbase - verification - bft - 2 * lp;
-    let extra = apportion(miner - 2 * lp, &unique, total);
-    let models = apportion(lp, &unique, total)
+    let (verification, bft, budget) = source_legs(coinbase);
+    let extra = apportion(budget.miner_purchase - 2 * budget.lp, &unique, total);
+    let models = apportion(budget.lp, &unique, total)
         .into_iter()
         .map(|(id, leg)| (id, ModelBudget { lp: leg, miner_purchase: 2 * leg + extra[&id] }))
         .collect();
@@ -221,6 +228,32 @@ mod tests {
         let seats = [9, 3, 7];
         assert_eq!(service_payments(&seats, 11).collect::<Vec<_>>(), [(9, 4), (3, 4), (7, 3)]);
         assert_eq!(service_payments(&seats, 1).collect::<Vec<_>>(), [(9, 1), (3, 0), (7, 0)]);
+    }
+
+    #[test]
+    fn every_source_residue_balances_before_model_and_service_rounding() {
+        let weights = [(id(3), 2), (id(1), 3), (id(2), 2)];
+        for c in (0u128..=101).chain([u64::MAX as u128, u128::MAX]) {
+            let a = allocate_coinbase(c, c, &weights).unwrap();
+            assert_eq!((a.verification, a.bft), (c / 20, c / 20));
+            assert_eq!(a.models.values().map(|m| m.lp_leg()).sum::<u128>(), c / 5);
+            let cash = a.models.values().map(|m| m.lp_leg() + m.purchase()).sum::<u128>();
+            assert_eq!(cash + a.verification + a.bft, c);
+            for budget in a.models.values() {
+                assert!(budget.miner_purchase() >= 2 * budget.lp_leg());
+                if budget.purchase() == 0 {
+                    assert_eq!(MarketAmounts::at_registration().quote(*budget, LIMITS).unwrap(), None);
+                }
+            }
+            if let Ok(pool) = u64::try_from(a.verification) {
+                // A repeated recipient may own two authenticated seats.
+                let seats = [id(7), id(8), id(7)];
+                let rows = service_payments(&seats, pool).collect::<Vec<_>>();
+                assert_eq!(rows.iter().map(|(_, n)| *n).sum::<u64>(), pool);
+                assert_eq!(rows[0].1, pool / 3 + u64::from(pool % 3 != 0));
+                assert_eq!(rows[2].1, pool / 3);
+            }
+        }
     }
 
     #[test]

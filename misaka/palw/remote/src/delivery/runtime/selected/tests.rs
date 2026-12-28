@@ -79,15 +79,26 @@ fn native_delivery_cannot_spend_a_forecast_or_reset_on_different_exec_or_model()
     assert_eq!(zero.resident_lane.as_deref(), Some("producer"));
     assert_eq!(zero.charged_attempts, "0");
     assert!(meter.observe_usage(DeliveryTarget::Artifact(h(4), h(5), h(9), None)).is_err());
-    let denied = || -> Result<(), Box<dyn std::error::Error>> { panic!("unexpected I/O") };
+    let denied = |_: &mut Measurement| -> Result<(), Box<dyn std::error::Error>> { panic!("unexpected I/O") };
     assert!(meter.container("provider", false, 71, denied).is_err());
-    assert!(meter.container::<()>("provider", false, 70, || Err("connection lost".into())).is_err());
+    assert!(meter.container::<()>("provider", false, 70, |_| Err("connection lost".into())).is_err());
     assert!(reopen().unwrap().container("provider", false, 70, denied).is_err());
     assert!(reopen().unwrap().check_usage(&zero.usage_digest).is_err());
     let lost = reopen().unwrap().observe_usage(target).unwrap();
     assert_eq!(lost.charged_attempts, "1");
     assert!(!lost.validated_fetch_observed && lost.verified_container_digest.is_none());
-    reopen().unwrap().container("provider", true, 70, || Ok(())).unwrap();
+    reopen()
+        .unwrap()
+        .container("provider", true, 70, |m| {
+            m.sent = 11;
+            m.received = 3;
+            Ok(())
+        })
+        .unwrap();
+    let report = reopen().unwrap().usage().unwrap();
+    let put = &report["rows"][1]["observed"][0];
+    assert_eq!(put["forward_bytes"], "11");
+    assert_eq!(put["reverse_bytes"], "3");
     assert!(meter.container("provider", true, 1, denied).is_err());
     assert!(run.check_slot(&selected.original, true).is_err());
     fs::rename(run.directory().join("spent"), run.directory().join("old")).unwrap();
@@ -129,7 +140,12 @@ fn selected_review_debits_only_its_own_turn_and_rechecks_four_roots() {
         assert_eq!(before.charged_attempts, "0");
         assert_eq!(before.resident_lane, Some(lane.to_string()));
         assert!(before.verified_container_digest.is_none());
-        reader.container("provider", false, 70, || Ok(())).unwrap();
+        reader
+            .container("provider", false, 70, |m| {
+                m.received = 42;
+                Ok(())
+            })
+            .unwrap();
         let file = h(20 + u64::from(lane));
         reader.record_verified_container(h(4), h(5), h(6), file).unwrap();
         let after = reopen().resume_reader(lane).unwrap().observe_usage(target).unwrap();
@@ -137,12 +153,18 @@ fn selected_review_debits_only_its_own_turn_and_rechecks_four_roots() {
         assert_eq!(after.verified_container_digest, Some(file));
         assert!(!after.validated_fetch_observed);
         assert!(reopen().observe_usage(target).unwrap().verified_container_digest.is_none());
-        assert!(reopen().resume_reader(lane).unwrap().container::<()>("provider", false, 1, || panic!("turn crossed")).is_err());
+        assert!(reopen().resume_reader(lane).unwrap().container::<()>("provider", false, 1, |_| panic!("turn crossed")).is_err());
     }
-    writer.container("provider", false, 70, || Ok(())).unwrap();
+    writer.container("provider", false, 70, |_| Ok(())).unwrap();
+    let report = reopen().usage().unwrap();
+    assert_eq!(report["offer"], h(7).to_string());
+    assert_eq!(report["rows"][1]["lane"], 0);
+    assert_eq!(report["rows"][2]["lane"], 1);
+    assert!(report["axes"].as_array().unwrap().iter().any(|a| a["axis"] == json!({"link":"common"}) && a["bytes"] == "84"));
     let open = reopen().resume_reader(0).unwrap();
     fs::write(run.directory().join("original-".to_owned() + &h(7).to_string()), b"torn").unwrap();
     assert!(open.check_asset(h(4), h(5), h(6)).is_err());
+    assert!(reopen().usage().is_err());
 }
 
 #[test]

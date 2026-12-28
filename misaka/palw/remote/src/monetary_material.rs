@@ -713,17 +713,15 @@ impl DurableMonetaryMaterialProviderV1 {
         // Never run reclamation while holding the provider writer lease.
         let required = provider_stage_bytes(cold, encoded.len())?;
         #[cfg(not(target_arch = "wasm32"))]
-        let mut reservation = {
-            use kaspa_utils::storage_budget::{StorageCategory, global, volume_free_bytes};
+        let (mut reservation, _local) = {
+            use kaspa_utils::storage_budget::{LocalVolumeHold, StorageCategory, global};
             if let Some(budget) = global() {
                 let hold = budget.reserve(StorageCategory::PalwRetained, required).map_err(|e| e.to_string())?;
                 hold.check_fresh_allocation(parent).map_err(|e| e.to_string())?;
-                Some(hold)
+                (Some(hold), None)
             } else {
-                if volume_free_bytes(parent).is_none_or(|n| n < required) {
-                    return Err("provider snapshot staging capacity unavailable".into());
-                }
-                None
+                let hold = LocalVolumeHold::acquire(parent, required, Default::default()).map_err(|e| e.to_string())?;
+                (None, Some(hold))
             }
         };
         let name = self.file.file_name().and_then(|name| name.to_str()).ok_or("provider filename is not UTF-8")?;
@@ -732,6 +730,8 @@ impl DurableMonetaryMaterialProviderV1 {
         // rename is attempted, a failure requires reopen; no signature or
         // answer may rely on the old in-memory generation.
         let mut output = OpenOptions::new().write(true).create_new(true).open(&temporary).map_err(|e| e.to_string())?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut allocated = None;
         let result = (|| {
             output.write_all(encoded)?;
             output.sync_all()?;
@@ -739,9 +739,7 @@ impl DurableMonetaryMaterialProviderV1 {
             if let Some(hold) = &mut reservation {
                 let actual = kaspa_utils::storage_budget::allocated_bytes(&output.metadata()?);
                 hold.ensure(actual).map_err(std::io::Error::other)?;
-                // Charge even if the rename succeeds but its directory
-                // barrier fails, or an interrupted cleanup leaves a sibling.
-                hold.handoff_retained(actual);
+                allocated = Some(actual);
             }
             #[cfg(test)]
             publication_checkpoint_v4(1)?;
@@ -763,6 +761,13 @@ impl DurableMonetaryMaterialProviderV1 {
             File::open(parent)?.sync_all()?;
             Ok::<_, std::io::Error>(())
         })();
+        // Do not hand a pending file to the scanner before rename. A scan
+        // during publication can otherwise miss both the pending and final name.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(hold) = &mut reservation {
+            // A failed sync or cleanup can leave a prefix or the full generation.
+            hold.handoff_retained(allocated.unwrap_or(hold.bytes()));
+        }
         if let Err(error) = result {
             let _ = fs::remove_file(temporary);
             return Err(error.to_string());

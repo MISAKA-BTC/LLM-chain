@@ -535,10 +535,6 @@ fn persist_attempt_material(path: &std::path::Path, bytes: &[u8]) -> std::io::Re
     publish_retained_file(path, bytes, RetainedPublication::DurableReplace).map(|_| ())
 }
 
-fn unbudgeted_attempt_storage_available(free: u64, total: u64, bytes: u64) -> bool {
-    crate::palw_retention::retention_reserve_bytes_v1(total).checked_add(bytes).is_some_and(|required| free >= required)
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct ProducerInferenceScope {
     genesis: Hash64,
@@ -4874,10 +4870,10 @@ mod tests {
         let gib = 1 << 30;
         let capture = 2_409_135;
         for (total, reserve) in [(100 * gib, 8 * gib), (1_000 * gib, 50 * gib)] {
-            assert!(super::unbudgeted_attempt_storage_available(reserve + capture, total, capture));
-            assert!(!super::unbudgeted_attempt_storage_available(reserve + capture - 1, total, capture));
+            assert!(crate::palw_retention::RETENTION_MARGIN.fits(reserve + capture, total, capture));
+            assert!(!crate::palw_retention::RETENTION_MARGIN.fits(reserve + capture - 1, total, capture));
         }
-        assert!(!super::unbudgeted_attempt_storage_available(u64::MAX, 100 * gib, u64::MAX));
+        assert!(!crate::palw_retention::RETENTION_MARGIN.fits(u64::MAX, 100 * gib, u64::MAX));
     }
     #[test]
     fn attempt_material_persist_is_atomic_and_retryable() {

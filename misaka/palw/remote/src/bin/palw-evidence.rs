@@ -1,6 +1,7 @@
 //! `palw-evidence` — the independent DA transport for a PALW claim's evidence (RFC-0009 stage B, the network half). Std only; no node, no key.
 //!
 //! ```text
+//!   palw-evidence delivery-usage --delivery-plan <json> [--delivery-job <selected offer id>]  read shared local counters
 //!   palw-evidence delivery-preflight --delivery-plan <json>  local limits only, also accepted on fetch, publish and artifact-fetch
 //!   palw-evidence delivery-usage --delivery-plan <existing> (--claim ID --roots FILE | --network-domain ID --class ID --artifact-root ID [--kernel-root ID])
 //!     Explicit resume on fetch, publish or artifact-fetch takes --resume-usage <usageDigest> and never initializes new counters.
@@ -355,6 +356,15 @@ fn main() {
     }
     if command == "delivery-usage" {
         let path = delivery.as_deref().unwrap_or_else(|| die("--delivery-plan is required"));
+        if claim.is_none() && roots.is_none() && network_domain.is_none() && class.is_none()
+            && artifact_root.is_none() && kernel_root.is_none() {
+            let report = match delivery_job {
+                Some(job) => selected_meter(path, &job).usage(),
+                None => DeliveryRun::read_usage(path),
+            }.unwrap_or_else(|e| die(e));
+            println!("{report}");
+            return;
+        }
         let target = match (claim.as_deref(), roots.as_deref(), network_domain.as_deref(), class.as_deref(), artifact_root.as_deref(), kernel_root.as_deref()) {
             (Some(c), Some(r), None, None, None, None) => DeliveryTarget::Evidence(hex_arg("--claim", c), read_roots(r)),
             (None, None, Some(n), Some(c), Some(a), kernel) => DeliveryTarget::Artifact(

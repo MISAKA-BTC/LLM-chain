@@ -10,6 +10,7 @@ pub(in crate::palw_state_v2) fn check(
     entries: &[PalwDeltaEntryV2],
 ) -> Result<(), PalwStateV2Error> {
     super::super::checkpoint::check_replay(state, point, entries)?;
+    history::edge::check_child(state, point, entries)?;
     for entry in entries {
         let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old, new } = entry else { continue };
         let Some(suffix) = key.strip_prefix(PENDING) else { continue };

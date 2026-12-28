@@ -1,6 +1,6 @@
 //! Optional off-chain transport of a complete PALWTIR1. The operator chooses the provider and size
 //! limit. Neither this local binding nor a transport checksum supplies consensus evidence.
-use crate::delivery::DeliveryRun;
+use crate::delivery::{DeliveryRun, Measurement};
 use crate::transport::ProviderSpecV1;
 use kaspa_hashes::Hash64;
 use misaka_palw_tir_artifact::{file_digest_v1, open_artifact_file};
@@ -93,18 +93,30 @@ pub fn publish_selected(
     // One atomic directory publication includes both the bounded model and
     // its binding. An existing destination must also pass the same read-back.
     let amount = limit.checked_add(4096).ok_or("container publication bound overflow")?;
-    meter.container(&ProviderSpecV1::Dir(provider.to_owned()).id(), true, amount, || {
-        publish(source, provider, network, class, root, limit)
+    meter.container(&ProviderSpecV1::Dir(provider.to_owned()).id(), true, amount, |sample| {
+        publish_inner(source, provider, network, class, root, limit, sample)
     })
 }
 
 pub fn publish(source: &Path, provider: &Path, network: Hash64, class: Hash64, root: Hash64, limit: u64) -> Result<PathBuf> {
+    publish_inner(source, provider, network, class, root, limit, &mut Measurement::default())
+}
+
+fn publish_inner(
+    source: &Path,
+    provider: &Path,
+    network: Hash64,
+    class: Hash64,
+    root: Hash64,
+    limit: u64,
+    sample: &mut Measurement,
+) -> Result<PathBuf> {
     let target = provider.join(relative(network, class, root));
     let parent = target.parent().ok_or("invalid provider directory")?;
     fs::create_dir_all(parent)?;
     if target.exists() {
         let mut old = Vec::new();
-        copy_file(&target.join("binding.json"), &mut old, 4096)?;
+        copy_file(&target.join("binding.json"), &mut sample.writer(&mut old, false), 4096)?;
         let binding: Binding = serde_json::from_slice(&old)?;
         if binding != verify(source, network, class, root, limit)?
             || binding != verify(&target.join("model.palwtir"), network, class, root, limit)?
@@ -121,11 +133,11 @@ pub fn publish(source: &Path, provider: &Path, network: Hash64, class: Hash64, r
     let stage = tempfile::tempdir_in(parent)?;
     let body = stage.path().join("model.palwtir");
     let mut file = File::create(&body)?;
-    copy_file(source, &mut file, length)?;
+    copy_file(source, &mut sample.writer(&mut file, true), length)?;
     file.sync_all()?;
     let binding = verify(&body, network, class, root, limit)?;
     let mut meta = File::create(stage.path().join("binding.json"))?;
-    serde_json::to_writer(&mut meta, &binding)?;
+    serde_json::to_writer(sample.writer(&mut meta, true), &binding)?;
     meta.sync_all()?;
     File::open(stage.path())?.sync_all()?;
     // A complete directory is installed in one rename. Existing nonempty provider directories
@@ -135,7 +147,7 @@ pub fn publish(source: &Path, provider: &Path, network: Hash64, class: Hash64, r
             return Err(error.into());
         }
         let mut old = Vec::new();
-        copy_file(&target.join("binding.json"), &mut old, 4096)?;
+        copy_file(&target.join("binding.json"), &mut sample.writer(&mut old, false), 4096)?;
         if serde_json::from_slice::<Binding>(&old)? != binding
             || verify(&target.join("model.palwtir"), network, class, root, limit)? != binding
         {
@@ -148,7 +160,14 @@ pub fn publish(source: &Path, provider: &Path, network: Hash64, class: Hash64, r
 
 pub(crate) const RANGE_BYTES: u64 = 4 << 20;
 
-fn http_get(url: &str, out: &mut impl Write, limit: u64, range: Option<(u64, u64)>, deadline: Instant) -> Result<u64> {
+fn http_get(
+    url: &str,
+    out: &mut impl Write,
+    limit: u64,
+    range: Option<(u64, u64)>,
+    deadline: Instant,
+    mut sample: Option<&mut Measurement>,
+) -> Result<u64> {
     let remaining = deadline.checked_duration_since(Instant::now()).ok_or("container download deadline expired")?;
     if remaining.as_millis() == 0 {
         return Err("container download deadline expired".into());
@@ -169,10 +188,20 @@ fn http_get(url: &str, out: &mut impl Write, limit: u64, range: Option<(u64, u64
     if let Some((first, last)) = range {
         cmd.arg("--range").arg(format!("{first}-{last}"));
     }
-    let mut child = cmd.arg("--").arg(url).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    if let Some(m) = sample.as_deref_mut() {
+        m.begin_curl();
+        cmd.args(["--write-out", Measurement::CURL_STATS]).stderr(Stdio::piped());
+    } else {
+        cmd.stderr(Stdio::null());
+    }
+    let mut child = cmd.arg("--").arg(url).stdin(Stdio::null()).stdout(Stdio::piped()).spawn()?;
     let mut input = child.stdout.take().ok_or("missing container transport stream")?;
     let result = (|| -> Result<u64> {
-        let got = io::copy(&mut (&mut input).take(limit), out)?;
+        let mut bounded = (&mut input).take(limit);
+        let got = match sample.as_deref_mut() {
+            Some(m) => io::copy(&mut bounded, &mut m.writer(out, false))?,
+            None => io::copy(&mut bounded, out)?,
+        };
         if got == 0 || input.read(&mut [0])? != 0 {
             return Err("empty or oversized container transport response".into());
         }
@@ -182,7 +211,11 @@ fn http_get(url: &str, out: &mut impl Write, limit: u64, range: Option<(u64, u64
     if result.is_err() {
         let _ = child.kill();
     }
-    let status = child.wait()?;
+    let output = child.wait_with_output()?;
+    let status = output.status;
+    if let Some(m) = sample {
+        m.end_curl(&output.stderr);
+    }
     let got = result?;
     if !status.success() {
         return Err(format!("container transport {status}").into());
@@ -190,8 +223,13 @@ fn http_get(url: &str, out: &mut impl Write, limit: u64, range: Option<(u64, u64
     Ok(got)
 }
 
-fn metered(meter: Option<&DeliveryRun>, provider: &ProviderSpecV1, required: u64, read: impl FnOnce() -> Result<u64>) -> Result<u64> {
-    if let Some(meter) = meter { meter.container(&provider.id(), false, required, read) } else { read() }
+fn metered(
+    meter: Option<&DeliveryRun>,
+    provider: &ProviderSpecV1,
+    required: u64,
+    read: impl FnOnce(Option<&mut Measurement>) -> Result<u64>,
+) -> Result<u64> {
+    if let Some(meter) = meter { meter.container(&provider.id(), false, required, |m| read(Some(m))) } else { read(None) }
 }
 
 fn get(
@@ -203,11 +241,14 @@ fn get(
     meter: Option<&DeliveryRun>,
 ) -> Result<u64> {
     match provider {
-        ProviderSpecV1::Dir(dir) => metered(meter, provider, limit, || copy_file(&dir.join(path), out, limit)),
+        ProviderSpecV1::Dir(dir) => metered(meter, provider, limit, |sample| match sample {
+            Some(m) => copy_file(&dir.join(path), &mut m.writer(out, false), limit),
+            None => copy_file(&dir.join(path), out, limit),
+        }),
         ProviderSpecV1::Http(base) => {
             let url = format!("{base}/{path}");
             if limit <= RANGE_BYTES {
-                return metered(meter, provider, limit, || http_get(&url, out, limit, None, deadline));
+                return metered(meter, provider, limit, |sample| http_get(&url, out, limit, None, deadline, sample));
             }
             // The reference provider has a bounded request lifetime. Small ranges also work over
             // slower links; a static origin ignoring Range can return the complete first response.
@@ -218,7 +259,8 @@ fn get(
                 // A bounded range may not silently become a whole-file
                 // attempt outside the original per-request allowance.
                 let maximum = if first == 0 && meter.is_none() { limit } else { size };
-                let n = metered(meter, provider, maximum, || http_get(&url, out, maximum, Some((first, last)), deadline))?;
+                let n =
+                    metered(meter, provider, maximum, |sample| http_get(&url, out, maximum, Some((first, last)), deadline, sample))?;
                 if first == 0 && n == limit {
                     return Ok(n);
                 }
@@ -322,9 +364,9 @@ mod tests {
         let end = Instant::now() + Duration::from_secs(20);
         let mut bytes = Vec::new();
         let final_byte = body.len() as u64 - 1;
-        assert_eq!(http_get(&url, &mut bytes, 4, Some((RANGE_BYTES, final_byte)), end).unwrap(), 4);
+        assert_eq!(http_get(&url, &mut bytes, 4, Some((RANGE_BYTES, final_byte)), end, None).unwrap(), 4);
         assert_eq!(bytes, b"last");
-        assert!(http_get(&url, &mut Vec::new(), 4, Some((RANGE_BYTES, final_byte + 1)), end).is_err());
+        assert!(http_get(&url, &mut Vec::new(), 4, Some((RANGE_BYTES, final_byte + 1)), end, None).is_err());
         bytes.clear();
         get(&ProviderSpecV1::Http(server.url()), &path, &mut bytes, body.len() as u64, end, None).unwrap();
         assert_eq!(bytes, body);

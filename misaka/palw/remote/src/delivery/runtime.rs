@@ -10,9 +10,11 @@ use std::{
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
+mod usage;
+pub(crate) use usage::Measurement;
 mod booking;
-mod provider;
 mod observation;
+mod provider;
 pub use observation::{DeliveryTarget, DeliveryUsage, SlotUse};
 #[cfg(unix)]
 mod selected;
@@ -38,10 +40,10 @@ const SLOT: usize = 4 + 32;
 #[derive(Clone)]
 pub struct DeliveryRun(Arc<Inventory>);
 struct Inventory {
+    scope: String,
     directory: PathBuf,
     plan: PathBuf,
     hash: [u8; 32],
-    scope: String,
     floor: std::sync::Mutex<Vec<u8>>,
     transfers: Vec<Transfer>,
     lanes: Vec<u32>,
@@ -50,7 +52,12 @@ struct Inventory {
     selected: Option<selected::Selected>,
 }
 struct Grant {
-    _lease: File,
+    lease: File,
+    totals: usage::Totals,
+    ordinal: u32,
+    upload: bool,
+    launched: std::time::Instant,
+    wire: u128,
     start: u64,
     end: u64,
     cap: usize,
@@ -85,8 +92,7 @@ impl DeliveryRun {
         let bytes = bounded_file(&plan)?;
         let (Plan { scope, transfers, rates, limits }, hash, lanes) =
             if resident { booking::load(&plan, &bytes)? } else { (serde_json::from_slice(&bytes)?, digest(&bytes), vec![]) };
-        let report =
-            preflight(Plan { scope: scope.clone(), transfers: transfers.clone(), rates, limits }).map_err(io::Error::other)?;
+        let report = preflight(Plan { scope, transfers: transfers.clone(), rates, limits }).map_err(io::Error::other)?;
         if checking_only || report.insufficient || report.missing_limits {
             return Ok((report, None));
         }
@@ -113,14 +119,15 @@ impl DeliveryRun {
                 Err(e) => return Err(e),
             }
         }
+        let label = report.scope.clone();
         Ok((
             report,
             Some(Self(Arc::new(Inventory {
+                scope: label,
                 directory,
                 plan,
                 hash,
                 transfers,
-                scope,
                 floor: Default::default(),
                 lanes,
                 lane: booking::PRODUCER,
@@ -181,7 +188,7 @@ impl DeliveryRun {
             if !eligible && (uses == 0 || at < t.deadline_ms) {
                 continue;
             }
-            let slot = File::options()
+            let mut slot = File::options()
                 .read(true)
                 .write(true)
                 .create(uses == 0)
@@ -197,7 +204,12 @@ impl DeliveryRun {
                         index,
                         uses,
                         Grant {
-                            _lease: slot,
+                            totals: usage::Totals::load(&mut slot, inv.hash, index, binding, uses)?,
+                            ordinal: uses + 1,
+                            lease: slot,
+                            upload,
+                            launched: std::time::Instant::now(),
+                            wire: u128::from(t.canonical_bytes) + u128::from(t.framing_and_openings),
                             start: at,
                             end,
                             cap: usize::try_from(cap).unwrap_or(usize::MAX),

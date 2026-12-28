@@ -3,6 +3,7 @@
 //! digest are journalled. The immutable opening must also ship to pruned readers.
 use super::*;
 mod debt;
+pub(in crate::palw_state_v2) mod edge;
 pub mod input;
 pub(super) mod replay;
 use crate::palw_model_market_v1::moe3::mdc24::{
@@ -395,7 +396,12 @@ pub(super) fn scan<R: io::Read>(key: &[u8], f: &mut NativeWireReaderV1<R>) -> Op
 }
 
 fn check_pre_cut(r: &PalwKernelRouteStateV1) -> Checked<()> {
-    if r.aux.contains_key(&(TABLE, CLOCK.to_vec())) || rows(r, b"MOE3/mdc24/").next().is_some() {
+    if r.aux.contains_key(&(TABLE, CLOCK.to_vec()))
+        || rows(r, b"MOE3/mdc24/").next().is_some()
+        || rolling::present(r)
+        || rows(r, PENDING).next().is_some()
+        || rows(r, EVENTS).next().is_some()
+    {
         return Err(BAD);
     }
     Ok(())
@@ -544,6 +550,7 @@ fn restore_book(r: &PalwKernelRouteStateV1, book: &Book, start: u64, current: u6
 pub(in crate::palw_state_v2) fn validate_state(s: &PalwChainStateV2) -> Checked<()> {
     let Some(r) = &s.kernel_route else { return Ok(()) };
     if let Some(book) = for_route(r)? {
+        edge::check_contract(s, book)?;
         return validate_selected(s, r, book);
     }
     // Fresh ledgers also need a selected DAA for every pending burn.
@@ -562,7 +569,7 @@ fn validate_selected(s: &PalwChainStateV2, r: &PalwKernelRouteStateV1, book: &Bo
         return Err(BAD);
     }
     if !after {
-        return Ok(());
+        return check_pre_cut(r);
     }
     book.check_selected_clock(s, r)?;
     rolling::credits::check_selected_daa(r, book.profile.activation_daa, s.last_point().ok_or(BAD)?.daa_score)?;
@@ -576,6 +583,11 @@ impl PalwChainStateV2 {
         // A missing activation or a different network cannot turn an
         // already active journal into a fresh ledger with zero prior issue.
         let pin = selected_pin(self)?;
+        if let Some(old) = selected_pin(parent)? {
+            if pin.is_none_or(|next| next.anchor() != old.anchor()) {
+                return Err(BAD);
+            }
+        }
         let clock = |s: &Self| -> Checked<Option<Clock>> {
             let Some(raw) = s.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, CLOCK.to_vec()))) else {
                 return Ok(None);

@@ -7796,6 +7796,13 @@ impl ConsensusApi for Consensus {
             }
             if let PalwStatusViewV1::Moe3Award(claim) = view
                 && let Some(doc) = doc.as_mut()
+                && let Some(contribution) = state.permanent_lp_observation(claim, &self.config.params)
+                    .map_err(|error| kaspa_consensus_core::palw_state_v2::moe3_award::SelectedStateError::attach(state.state_root(), error))?
+            {
+                doc["permanentLp"] = contribution;
+            }
+            if let PalwStatusViewV1::Moe3Award(claim) = view
+                && let Some(doc) = doc.as_mut()
                 && let Some(custody) = state.moe3_deferred_award_status_checked(claim, |low, high| {
                     self.is_chain_ancestor_of(low, high).ok()
                 }).map_err(|reason|

@@ -152,36 +152,45 @@ impl PalwChainStateV2 {
         }
         Ok(Some((h.manifest, h.manifest.payer, h.next)))
     }
-    /// Compare borrowed bytes without duplicating the retained witness in memory.
-    pub(crate) fn qf1_split_prefix_matches(&self, m: &Manifest, case: Hash64, mut prefix: &[u8]) -> Result<bool, &'static str> {
+    // The payer resumes from exactly the same ordered payments and bytes
+    // used on final admission, cold import and compaction undo. Do not
+    // reassemble or hash an extra copy just to compare an open prefix.
+    fn visit_paid_split_prefix(
+        &self, claim: Hash64, case: Hash64, m: &Manifest, mut visit: impl FnMut(&[u8]),
+    ) -> Result<(), &'static str> {
         let route = self.kernel_route.as_ref().ok_or("missing split state")?;
-        let (saved, _, next) = self.qf1_split_next(m.claim, case)?.ok_or("missing partial witness")?;
-        if saved != *m { return Ok(false); }
-        let p = self.qf1_split_filing_policy(m.claim).ok_or("missing split contract")?;
-        for i in 0..next {
-            let (_, bytes) = part(route, m, case, i)?;
-            if Some(bytes.len()) != part_size(m, p, i) { return Err("invalid retained split witness part"); }
-            let Some(tail) = prefix.strip_prefix(bytes) else { return Ok(false) };
-            prefix = tail;
+        let (saved, _, _) = self.qf1_split_next(claim, case)?.ok_or("missing partial witness")?;
+        let h = header(route, claim, case)?.ok_or("missing partial witness")?;
+        let p = self.qf1_split_filing_policy(claim).ok_or("missing split contract")?;
+        let clock = self.qf1_deadlines(claim).ok_or("missing split clock")?;
+        if saved != *m || m.hard_until != clock.hard_until || h.opened_daa < clock.accepted
+            || self.qf1_original_receipt(claim).map(|r| r.0) != Some(m.original)
+            || (!super::super::court6h::split_uses_rate_clock(route, claim)
+                && (h.opened_daa > clock.notice_until || h.last_daa > clock.hard_until))
+        {
+            return Err("invalid open split case");
         }
-        Ok(prefix.is_empty())
+        validate_parts(&h, p, None, |i| {
+            let raw = route.aux.get(&(TABLE, piece_key(claim, case, i)))?;
+            let bytes = raw.get(PART_META..)?;
+            if bytes.len() != part_size(m, p, i)? { return None; }
+            visit(bytes);
+            Some(raw.as_slice())
+        }).map_err(|_| "invalid paid split witness prefix")?;
+        Ok(())
+    }
+
+    pub(crate) fn qf1_split_prefix_matches(&self, m: &Manifest, case: Hash64, prefix: &[u8]) -> Result<bool, &'static str> {
+        let mut tail = Some(prefix);
+        self.visit_paid_split_prefix(m.claim, case, m, |bytes| {
+            tail = tail.and_then(|rest| rest.strip_prefix(bytes));
+        })?;
+        Ok(tail == Some(&[][..]))
     }
 
     pub fn qf1_split_witness_prefix(&self, claim: Hash64, case: Hash64, m: &Manifest) -> Result<Vec<u8>, &'static str> {
-        let route = self.kernel_route.as_ref().ok_or("missing split state")?;
-        let Some(h) = header(route, claim, case)? else { return Ok(Vec::new()) };
-        let p = self.qf1_split_filing_policy(claim).ok_or("missing split contract")?;
-        if h.manifest != *m || h.status != OPEN || h.released_daa != 0 || !shape(m, p) || h.next >= m.parts {
-            return Err("invalid open split case");
-        }
         let mut out = Vec::new();
-        for n in 0..h.next {
-            let (_, bytes) = part(route, m, case, n)?;
-            if Some(bytes.len()) != part_size(m, p, n) {
-                return Err("invalid split evidence part size");
-            }
-            out.extend_from_slice(bytes);
-        }
+        self.visit_paid_split_prefix(claim, case, m, |bytes| out.extend_from_slice(bytes))?;
         Ok(out)
     }
 }
@@ -363,6 +372,16 @@ pub(super) fn scan<R: std::io::Read>(k: &[u8], frame: &mut NativeWireReaderV1<R>
     Some(if ok { frame.skip(n).map(|_| NativeWireShapeV1::default()) } else { Err(std::io::ErrorKind::InvalidData.into()) })
 }
 
+// One part per marker. Replaying an adjacent marker or either of its
+// prevouts cannot extend a prefix, even with identical DAA scores. The
+// complete selected UTXO check remains authoritative across all blocks.
+fn new_payment_pair(prior: Payment, block: Hash64, filing: MaterialPayment, reference: MaterialPayment) -> bool {
+    let (previous, _, first, second) = prior;
+    previous != block && [first, second].into_iter().all(|old| {
+        [filing, reference].into_iter().all(|new| old.transaction != new.transaction && old.input != new.input)
+    })
+}
+
 /// The selected prefix, the last paid update and the reverse of a
 /// compaction must all reconstruct the same ordered witness and fee total.
 fn validate_parts<'a>(
@@ -378,6 +397,7 @@ fn validate_parts<'a>(
     let mut stream = crate::palw_tb1::split_filing::WitnessDigest::new();
     let mut evidence = (h.status == REFUTED).then(|| m.evidence_hasher());
     let mut previous = h.opened_daa;
+    let mut preceding: Option<Payment> = None;
     for i in 0..h.next {
         let ((block, daa, filing, reference), data) = decode_part(read(i).ok_or_else(err)?).map_err(|_| err())?;
         if filing.payer != m.payer
@@ -387,6 +407,9 @@ fn validate_parts<'a>(
             || reference.input == filing.input
             || filing.fee < m.min_fee
             || part_size(m, p, i) != Some(data.len())
+            || (i != 0 && block == h.opened)
+            || (i + 1 != h.next && block == h.last)
+            || preceding.is_some_and(|prior| !new_payment_pair(prior, block, filing, reference))
             || daa < previous
             || daa > h.last_daa
             || (i == 0 && (block != h.opened || daa != h.opened_daa))
@@ -401,6 +424,7 @@ fn validate_parts<'a>(
             };
             if receipt != Some(expected) { return Err(err()); }
         }
+        preceding = Some((block, daa, filing, reference));
         previous = daa;
         fees += u128::from(filing.fee) + u128::from(reference.fee);
         if complete { stream.push(data); }

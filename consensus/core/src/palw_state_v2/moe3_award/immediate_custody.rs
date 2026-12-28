@@ -72,6 +72,12 @@ impl ImmediateCustody {
         let funding = state.moe3_issued_funding(claim).ok_or("missing Minimal award funding")?;
         let offer = state.minimal_review_original_offer(claim).map_err(|_| "invalid Minimal award Job")?
             .ok_or("missing Minimal award Job")?;
+        award.check_minimal_window(&offer.offer.job.quote, issued)?;
+        if award.market_terminal.is_none()
+            && state.check_pending_clock(claim, award, &funding, Some(issued))?.offer != offer.offer.job.quote
+        {
+            return Err("Minimal retry differs from the original signed Job");
+        }
         let retained = minimal_review::checked(route, claim, award)?.ok_or("missing Minimal issuance")?;
         if offer.id() != retained.quote.offer || offer.offer.job.class_id != award.model
             || issued > tip.daa_score || (tip.block == award.block && issued != tip.daa_score)

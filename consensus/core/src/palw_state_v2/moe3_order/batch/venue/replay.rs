@@ -50,8 +50,19 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn check(
     } else if let Some(suffix) = key.strip_prefix(HISTORY) {
         let order = id(suffix)?;
         let next: History = borsh::from_slice(new.ok_or_else(bad)?).map_err(|_| bad())?;
+        // Undo exposes the old row, including intermediate maker fills. A
+        // valid final aggregate cannot repair an incorrect earlier fee carry.
+        let last = read::<History>(r, HISTORY, order)?.ok_or_else(bad)?;
+        let (_, _, p): Clock = r.aux_row(TABLE, CLOCK).ok_or_else(bad)?;
+        let rate = audit::history_terms(r, p, order, last)?;
+        let valid_fees = |row: History| {
+            let fees = rate.fees(row.1.2);
+            row.0 == last.0 && (row.2.0, row.2.1) == (fees.burn, fees.registrant)
+        };
+        if !valid_fees(next) { return Err(bad()); }
         if let Some(bytes) = old {
             let prior: History = borsh::from_slice(bytes).map_err(|_| bad())?;
+            if !valid_fees(prior) { return Err(bad()); }
             if prior.0 != next.0
                 || prior.1.0 != next.1.0
                 || prior.2.2 != next.2.2
@@ -66,9 +77,6 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn check(
         }
         // Multiple takers may update one maker in this block. Its final
         // receipt, rather than an intermediate release, must match the book.
-        let last = read::<History>(r, HISTORY, order)?.ok_or_else(bad)?;
-        let (_, _, p): Clock = r.aux_row(TABLE, CLOCK).ok_or_else(bad)?;
-        audit::history_terms(r, p, order, last)?;
         if last.2.3 == 0 {
             continuous::resting(r, order, read::<Pending>(r, OPEN, order)?.ok_or_else(bad)?)?;
         } else if r.aux.contains_key(&(TABLE, index(RANK, order))) {

@@ -4,6 +4,8 @@ use super::*;
 use crate::palw_model_market_v1::moe3::MarketQuote;
 use kaspa_math::Uint256;
 
+pub(crate) mod permanent;
+
 impl AwardReceipt {
     /// The original nominal amount sets both market legs. The actual
     /// issuance includes only the effective Panel amount, plus the full
@@ -80,6 +82,9 @@ pub(super) fn install_market(
     let held = builder.state.position_value::<u128>(&account)?;
     let live = builder.state.read_moe3_market(receipt.model)?.ok_or(bad("MOE3 missing market at settlement"))?;
     let (filled, atoms) = receipt.checked_fill(block, live, held, &quote).map_err(bad)?;
+    if builder.extras.record_permanent_lp {
+        permanent::record(builder, &filled, live, quote.after)?;
+    }
     builder.write_kernel_row_encoded_v1(TABLE, &key(b'n', &receipt.model.as_bytes()), Some(&quote.after))?;
     builder.write_kernel_row_encoded_v1(TABLE, &account, Some(&atoms))?;
     *receipt = filled;
@@ -180,6 +185,53 @@ mod tests {
     }
 
     #[test]
+    fn permanent_lp_reopens_original_curve_without_turning_receipt_into_balance() {
+        let h = Hash64::from_u64_word;
+        let claim = h(10);
+        let (mut award, live) = opening();
+        let mut route = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+        route.aux.insert((TABLE, key(b'n', award.model.as_byte_slice())), borsh::to_vec(&live).unwrap());
+        let mut parent = PalwChainStateV2::genesis();
+        parent.kernel_route = Some(route);
+        let params = PalwStateParamsV2::new(100, 10, 40, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0).unwrap();
+        let extras = PalwTransitionExtrasV1 { record_permanent_lp: true, ..Default::default() };
+        let mut builder = TransitionBuilder::new(&parent, &params, false, false, false, false, &extras);
+        let quote = price(&award, live);
+        let after = quote.after;
+        install_market(&mut builder, h(15), &mut award, quote).unwrap();
+        let len = builder.entries.len();
+        assert!(permanent::record(&mut builder, &award, live, after).is_err());
+        assert_eq!(builder.entries.len(), len);
+        assert_eq!(after.seed_floor, live.seed_floor);
+        assert_eq!(after.inventory + award.miner_atoms, live.inventory);
+        let route = builder.state.kernel_route.as_mut().unwrap();
+        let receipt = (TABLE, row(b'r', claim.as_byte_slice()));
+        let source = (TABLE, row(b's', award.source.as_byte_slice()));
+        let lp = (TABLE, row(b'I', award.source.as_byte_slice()));
+        route.aux.insert(receipt.clone(), borsh::to_vec(&award).unwrap());
+        route.aux.insert(source.clone(), borsh::to_vec(&claim).unwrap());
+        permanent::check_history(route, true).unwrap();
+        let opening = route.aux.remove(&lp).unwrap();
+        assert!(permanent::check_history(route, true).is_err());
+        permanent::check_history(route, false).unwrap();
+        let (_, digest) = borsh::from_slice::<(MarketAmounts, Hash64)>(&opening).unwrap();
+        let shifted = MarketAmounts { real_cash: live.real_cash + 1, ..live };
+        route.aux.insert(lp.clone(), borsh::to_vec(&(shifted, digest)).unwrap());
+        assert!(permanent::snapshot(route).is_err());
+        route.aux.insert(lp, opening);
+        route.aux.insert(source.clone(), borsh::to_vec(&h(11)).unwrap());
+        assert!(permanent::snapshot(route).is_err());
+        route.aux.insert(source, borsh::to_vec(&claim).unwrap());
+        // A later service payment is independent of the original fill.
+        award.bft_paid = true;
+        route.aux.insert(receipt.clone(), borsh::to_vec(&award).unwrap());
+        permanent::check_history(route, true).unwrap();
+        award.miner.0.index += 1;
+        route.aux.insert(receipt, borsh::to_vec(&award).unwrap());
+        assert!(permanent::snapshot(route).is_err());
+    }
+
+    #[test]
     fn mdc24_issue_position_and_permanent_lp_share_one_reversible_journal() {
         let (mut r, live) = opening();
         let h = Hash64::from_u64_word;
@@ -203,7 +255,7 @@ mod tests {
         let mut parent = PalwChainStateV2::genesis();
         parent.kernel_route = Some(route);
         let params = PalwStateParamsV2::new(100, 10, 40, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0).unwrap();
-        let extras = PalwTransitionExtrasV1 { batch_auction: Some(profile), ..Default::default() };
+        let extras = PalwTransitionExtrasV1 { batch_auction: Some(profile), record_permanent_lp: true, ..Default::default() };
         let mut b = TransitionBuilder::new(&parent, &params, false, false, false, false, &extras);
         let mut bad_quote = price(&r, live);
         bad_quote.lp_atoms += 1;
@@ -244,9 +296,23 @@ mod tests {
             let selected = state.kernel_route.as_ref().unwrap();
             let restored: PalwKernelRouteStateV1 = borsh::from_slice(&borsh::to_vec(selected).unwrap()).unwrap();
             assert_eq!(&restored, selected);
+            permanent::check_history(&restored, true).unwrap();
+            assert!(permanent::check_history(&restored, false).is_err());
         };
         check(&b.state);
         let delta: Vec<PalwDeltaEntryV2> = borsh::from_slice(&borsh::to_vec(&b.entries).unwrap()).unwrap();
+        let at = PalwBlockContextV2 { block: r.block, daa_score: 12, blue_score: 12, subsidy: 103 };
+        permanent::check_replay(&b.state, at, &delta).unwrap();
+        assert!(permanent::check_replay(&b.state, PalwBlockContextV2 { block: h(55), ..at }, &delta).is_err());
+        let mut bad = delta.clone();
+        let i = bad.iter().position(|entry|
+            matches!(entry, PalwDeltaEntryV2::KernelRouteRow { key, .. } if key.starts_with(b"MOE3I"))
+        ).unwrap();
+        let mut missing = bad.clone();
+        missing.remove(i);
+        assert!(permanent::check_replay(&b.state, at, &missing).is_err());
+        bad.swap(i + 1, i + 2);
+        assert!(permanent::check_replay(&b.state, at, &bad).is_err());
         for e in delta.iter().rev() {
             apply_delta_entry(&mut b.state, e, true).unwrap();
         }
@@ -255,6 +321,7 @@ mod tests {
         assert_eq!(b.state.moe3_position_atoms(r.model, r.miner), 7);
         assert_eq!(b.state.moe3_market(r.model), Some(live));
         assert!(b.state.moe3_award_receipt(claim).is_none());
+        assert!(!b.state.kernel_route.as_ref().unwrap().aux.contains_key(&(TABLE, row(b'I', r.source.as_byte_slice()))));
         for e in &delta {
             apply_delta_entry(&mut b.state, e, false).unwrap();
         }

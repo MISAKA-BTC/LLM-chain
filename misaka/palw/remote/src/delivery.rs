@@ -2,6 +2,7 @@
 //! reservation release, or consensus decision follows from these bounds.
 mod runtime;
 pub use runtime::{DeliveryRun, DeliveryTarget, DeliveryUsage, SlotUse};
+pub(crate) use runtime::Measurement;
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -98,6 +99,9 @@ pub struct Demand {
     pub rate: Option<Rate>,
     pub critical: Window,
     pub total_wire_bytes: u128,
+    /// Full scope. The window of highest necessary bps can be much shorter.
+    pub total_lower_ms: Option<u128>,
+    pub total_observed_estimate_ms: Option<u128>,
 }
 
 #[derive(Debug, Serialize)]
@@ -112,6 +116,9 @@ pub struct Usage {
 pub struct Report {
     pub scope: String,
     pub demand: Vec<Demand>,
+    /// Maximum of the full-scope per-axis lower bounds, only when every
+    /// loaded axis has a positive cap. A zero cap also sets insufficient.
+    pub transfer_lower_ms: Option<u128>,
     pub usage: Vec<Usage>,
     pub insufficient: bool,
     pub missing_limits: bool,
@@ -230,8 +237,15 @@ pub fn preflight(plan: Plan) -> ResultD<Report> {
             resources.entry(k).or_default().push(held);
         }
     }
-    let mut report =
-        Report { scope, demand: vec![], usage: vec![], insufficient: false, missing_limits: false, missing_observations: false };
+    let mut report = Report {
+        scope,
+        demand: vec![],
+        transfer_lower_ms: Some(0),
+        usage: vec![],
+        insufficient: false,
+        missing_limits: false,
+        missing_observations: false,
+    };
     for (axis, mut flows) in axes {
         let rate = by_rate.remove(&axis);
         let critical = critical(&mut flows, rate.as_ref())?;
@@ -240,7 +254,13 @@ pub fn preflight(plan: Plan) -> ResultD<Report> {
             None => report.missing_limits = true,
         }
         report.missing_observations |= rate.as_ref().and_then(|r| r.observed_bps).is_none_or(|n| n == 0);
-        report.demand.push(Demand { axis, rate, critical, total_wire_bytes: flows.iter().map(|f| f.wire).sum() });
+        let total_wire_bytes = flows.iter().try_fold(0u128, |n, f| n.checked_add(f.wire).ok_or("total wire overflow"))?;
+        let work = total_wire_bytes.checked_mul(8000).ok_or("wire time overflow")?;
+        let duration = |n: u64| (n > 0).then(|| work.div_ceil(u128::from(n)));
+        let total_lower_ms = rate.as_ref().and_then(|r| r.cap_bps).and_then(duration);
+        let total_observed_estimate_ms = rate.as_ref().and_then(|r| r.observed_bps).and_then(duration);
+        report.transfer_lower_ms = report.transfer_lower_ms.zip(total_lower_ms).map(|(a, b)| a.max(b));
+        report.demand.push(Demand { axis, rate, critical, total_wire_bytes, total_lower_ms, total_observed_estimate_ms });
     }
     for (resource, flows) in resources {
         let peak = occupancy(&flows)?;
@@ -303,6 +323,21 @@ mod tests {
         assert_eq!((job.peak.ram, job.peak.connections, job.wire_bytes), (288, 3, 600));
         let at_limit = preflight(plan(Some(320_000))).unwrap();
         assert!(!at_limit.insufficient && at_limit.missing_limits);
+    }
+
+    #[test]
+    fn full_interval_lower_bound_includes_quiet_receivers_outside_the_busiest_window() {
+        let mut p = plan(Some(320_000));
+        let link_only = preflight(plan(Some(320_000))).unwrap();
+        assert_eq!(link_only.transfer_lower_ms, None);
+        for axis in [Axis::Out("p".into()), Axis::In("a".into()), Axis::In("b".into()), Axis::In("c".into())] {
+            let cap = if axis == Axis::In("a".into()) { 16_000 } else { 1_000_000 };
+            p.rates.push(Rate { axis, evidence: "interval".into(), cap_bps: Some(cap), observed_bps: None });
+        }
+        let report = preflight(p).unwrap();
+        let link = report.demand.iter().find(|d| matches!(&d.axis, Axis::Link(_))).unwrap();
+        assert_eq!((link.critical.lower_ms, link.total_lower_ms, link.total_observed_estimate_ms), (Some(10), Some(15), Some(6)));
+        assert_eq!(report.transfer_lower_ms, Some(100));
     }
 
     #[test]
