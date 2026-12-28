@@ -1,5 +1,5 @@
 use crate::{KaspadMessagePayloadType, convert::error::ConversionError, core::peer::PeerKey};
-use kaspa_consensus_core::errors::{block::RuleError, consensus::ConsensusError, pruning::PruningImportError};
+use kaspa_consensus_core::errors::{block::RuleError, consensus::{ConsensusError, HistoryReadV1}, pruning::PruningImportError};
 use kaspa_mining_errors::manager::MiningManagerError;
 use std::time::Duration;
 use thiserror::Error;
@@ -148,6 +148,10 @@ impl ProtocolError {
                 | Self::LocalNativeResourceUnavailable(_)
                 | Self::LocalTransportCapacityUnavailable(_)
                 | Self::OutgoingRouteCapacityReached(_)
+                | Self::ConsensusError(ConsensusError::History(
+                    HistoryReadV1::Continue | HistoryReadV1::Memory | HistoryReadV1::Storage | HistoryReadV1::Source
+                    | HistoryReadV1::GenerationChanged | HistoryReadV1::Unavailable, _
+                ))
                 | Self::RuleError(RuleError::LocalNativeCapacityUnavailable(_))
                 | Self::RuleError(RuleError::LocalNativeStateContextUnavailable(_))
                 | Self::PruningImportError(PruningImportError::PruningPointImportContextUnavailable(_, _))
@@ -164,6 +168,7 @@ impl ProtocolError {
         matches!(
             self,
             Self::RuleError(RuleError::ConsensusExiting)
+                | Self::ConsensusError(ConsensusError::History(HistoryReadV1::Interrupted, _))
                 | Self::PruningImportError(PruningImportError::PruningValidationInterrupted)
                 | Self::PruningImportError(PruningImportError::PruningImportRuleError(RuleError::ConsensusExiting))
         )
@@ -177,6 +182,8 @@ impl ProtocolError {
         !matches!(
             self,
             Self::ConnectionClosed | Self::OutgoingRouteCapacityReached(_) | Self::LocalTransportCapacityUnavailable(_)
+                // Local history diagnostics describe our reader, never the peer's claim.
+                | Self::ConsensusError(ConsensusError::History(..))
                 | Self::PruningImportError(PruningImportError::PruningUtxoLocalDataInvalid(..) | PruningImportError::PruningUtxoResourceWait(..))
         )
     }
@@ -327,6 +334,22 @@ macro_rules! dequeue_with_request_id {
 
 #[cfg(test)]
 mod reject_classification_tests {
+    #[test]
+    fn local_history_holds_do_not_send_rejects_or_hide_peer_faults() {
+        use HistoryReadV1::*;
+        for kind in [Continue, Memory, Storage, Source, GenerationChanged, Unavailable, InvalidData, Interrupted] {
+            let error = ProtocolError::from(ConsensusError::History(kind, "identical detail".into()));
+            assert!(!error.can_send_outgoing_message());
+            assert_eq!(error.is_local_consensus_exiting(), kind == Interrupted);
+            assert_eq!(error.is_local_native_resource_unavailable(), !matches!(kind, InvalidData | Interrupted));
+        }
+        for other in [ProtocolError::MisbehavingPeer("identical detail".into()), ProtocolError::IbdPruningPointOutsideTolerance] {
+            assert!(other.can_send_outgoing_message());
+            assert!(!other.is_local_native_resource_unavailable());
+            assert!(!other.is_local_consensus_exiting());
+        }
+    }
+
     #[test]
     fn local_consensus_shutdown_is_quiet_and_distinct_from_block_invalidity() {
         use super::*;

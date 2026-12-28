@@ -29,24 +29,23 @@ pub struct MergesetAcceptanceMetaData {
     pub mergeset_idx: usize,
 }
 
+// A refused reservation, an interrupted read, and malformed data must
+// never look like a transaction that was absent at the queried score.
+fn history_error(error: std::io::Error) -> UtxoInquirerError {
+    UtxoInquirerError::History(VirtualStateProcessor::history_read_kind_v1(&error))
+}
+
+fn store_error(error: kaspa_database::prelude::StoreError) -> UtxoInquirerError {
+    history_error(crate::consensus::reader_store_io_error(error))
+}
+
 impl VirtualStateProcessor {
     fn inquiry_acceptance(&self, accepting: BlockHash) -> UtxoInquirerResult<Arc<AcceptanceData>> {
-        self.accepted_data_for_read_v1(accepting).map_err(|err| {
-            if err.kind() == std::io::ErrorKind::NotFound
-                || matches!(
-                    err.get_ref().and_then(|e| e.downcast_ref::<kaspa_database::prelude::StoreError>()),
-                    Some(kaspa_database::prelude::StoreError::KeyNotFound(_))
-                )
-            {
-                UtxoInquirerError::MissingAcceptanceDataForChainBlock(accepting)
-            } else {
-                UtxoInquirerError::InvalidAcceptanceData(accepting)
-            }
-        })
+        self.accepted_data_for_read_v1(accepting).map_err(history_error)
     }
 
     fn inquiry_daa(&self, block: BlockHash) -> UtxoInquirerResult<u64> {
-        self.headers_store.get_daa_score(block).map_err(|_| UtxoInquirerError::MissingCompactHeaderForBlockHash(block))
+        self.headers_store.get_daa_score(block).map_err(store_error)
     }
 
     pub fn find_accepting_data(
@@ -64,8 +63,8 @@ impl VirtualStateProcessor {
         let Some(ancestor) = first.first().copied() else { return Ok(None) };
         let (low, high) = {
             let chain = self.selected_chain_store.read();
-            let low = chain.get_by_hash(ancestor).map_err(|_| UtxoInquirerError::MissingIndexForHash(ancestor))?;
-            let (high, tip) = chain.get_tip().map_err(|_| UtxoInquirerError::MissingTipData)?;
+            let low = chain.get_by_hash(ancestor).map_err(store_error)?;
+            let (high, tip) = chain.get_tip().map_err(store_error)?;
             if tip != sink_hash || high < low {
                 return Err(UtxoInquirerError::MissingIndexForHash(sink_hash));
             }
@@ -73,7 +72,7 @@ impl VirtualStateProcessor {
         };
         for index in low..=high {
             let candidate =
-                self.selected_chain_store.read().get_by_index(index).map_err(|_| UtxoInquirerError::MissingHashAtIndex(index))?;
+                self.selected_chain_store.read().get_by_index(index).map_err(store_error)?;
             let acceptance_data = self.inquiry_acceptance(candidate)?;
             if let Some(mergeset_idx) = acceptance_data.iter().position(|group| group.block_hash == block_hash) {
                 return Ok(Some(MergesetAcceptanceMetaData {
@@ -94,13 +93,16 @@ impl VirtualStateProcessor {
         retention_period_root_hash: BlockHash,
     ) -> UtxoInquirerResult<Vec<SignableTransaction>> {
         let virtual_read = self.virtual_stores.read();
-        let (_, sink_hash) = self.selected_chain_store.read().get_tip().map_err(|_| UtxoInquirerError::MissingTipData)?;
-        let unspent = |point: &TransactionOutpoint| virtual_read.utxo_set.get(point).ok().map(|entry| (*entry).clone());
+        let (_, sink_hash) = self.selected_chain_store.read().get_tip().map_err(store_error)?;
+        let unspent = |point: &TransactionOutpoint| {
+            use kaspa_database::prelude::StoreResultExt;
+            virtual_read.utxo_set.get(point).optional().map_err(store_error).map(|entry| entry.map(|value| (*value).clone()))
+        };
         if let Some(meta) = self.find_accepting_data(block_hash, retention_period_root_hash, sink_hash)? {
             let diff = self
                 .utxo_diffs_store
                 .get(meta.accepting_block_hash)
-                .map_err(|_| UtxoInquirerError::MissingUtxoDiffForChainBlock(meta.accepting_block_hash))?;
+                .map_err(store_error)?;
             let mut accepted = Accepted::new(&meta.acceptance_data, meta.accepting_daa_score, diff.removed(), |hash| {
                 self.accepted_body_for_read_v1(hash)
             })?;
@@ -113,7 +115,7 @@ impl VirtualStateProcessor {
                         .inputs
                         .iter()
                         .map(|input| {
-                            unspent(&input.previous_outpoint)
+                            unspent(&input.previous_outpoint)?
                                 .ok_or(UtxoInquirerError::MissingUtxoEntryForOutpoint(input.previous_outpoint))
                         })
                         .collect::<UtxoInquirerResult<Vec<_>>>()?;
@@ -131,7 +133,7 @@ impl VirtualStateProcessor {
     ) -> UtxoInquirerResult<Vec<SignableTransaction>> {
         let groups = self.inquiry_acceptance(accepting)?;
         let daa = self.inquiry_daa(accepting)?;
-        let diff = self.utxo_diffs_store.get(accepting).map_err(|_| UtxoInquirerError::MissingUtxoDiffForChainBlock(accepting))?;
+        let diff = self.utxo_diffs_store.get(accepting).map_err(store_error)?;
         let mut accepted = Accepted::new(&groups, daa, diff.removed(), |hash| self.accepted_body_for_read_v1(hash))?;
         accepted.query(group, tx_ids)
     }
@@ -203,13 +205,13 @@ impl VirtualStateProcessor {
 
     fn selected_score_range(&self, target: u64, root: BlockHash, search: Search) -> UtxoInquirerResult<Vec<BlockHash>> {
         let chain = self.selected_chain_store.read();
-        let low = chain.get_by_hash(root).map_err(|_| UtxoInquirerError::MissingIndexForHash(root))?;
-        let (high, tip) = chain.get_tip().map_err(|_| UtxoInquirerError::MissingTipData)?;
-        if low > high || chain.get_by_index(low).ok() != Some(root) {
+        let low = chain.get_by_hash(root).map_err(store_error)?;
+        let (high, tip) = chain.get_tip().map_err(store_error)?;
+        if low > high || chain.get_by_index(low).map_err(store_error)? != root {
             return Err(UtxoInquirerError::MissingIndexForHash(root));
         }
         score_range(low, high, target, search, |index| {
-            let block = chain.get_by_index(index).map_err(|_| UtxoInquirerError::MissingHashAtIndex(index))?;
+            let block = chain.get_by_index(index).map_err(store_error)?;
             if index == high && block != tip {
                 return Err(UtxoInquirerError::MissingTipData);
             }

@@ -1614,9 +1614,19 @@ impl Consensus {
                     result.push(tx.clone());
                 }
                 Ok(())
-            }).map_err(|e| ConsensusError::GeneralOwned(format!("reading accepted transactions at {block}: {e}")))?;
+            }).map_err(VirtualStateProcessor::history_read_error_v1)?;
         }
         Ok(TransactionQueryResult::Transaction(Arc::new(result)))
+    }
+
+    // Status RPCs need the typed DB error, not the formatted import error.
+    fn gc2_import_observation_v1(&self) -> std::io::Result<(PruningImportSessionStateV1, bool, bool)> {
+        let meta = self.pruning_meta_stores.read();
+        Ok((
+            meta.import_session().map_err(reader_store_io_error)?,
+            meta.try_pruning_utxoset_stable_flag().map_err(reader_store_io_error)?,
+            meta.try_is_anticone_fully_synced().map_err(reader_store_io_error)?,
+        ))
     }
 
     fn checked_sink_generation_v1(&self) -> ConsensusResult<(u64, BlockHash, Arc<crate::model::stores::virtual_state::VirtualState>)> {
@@ -3743,31 +3753,31 @@ impl ConsensusApi for Consensus {
         use std::io::{Error, ErrorKind};
         self.read_holder_state(tip, |state, _| {
             let (expected, _) = state.qf1_original_receipt(claim).ok_or(ErrorKind::InvalidData)?;
-            let deadline = state.qf1_retention_end(claim).ok_or(ErrorKind::InvalidData)?;
+            state.qf1_retention_end(claim).ok_or(ErrorKind::InvalidData)?;
             let daa = state.last_point().ok_or(ErrorKind::InvalidData)?.daa_score;
             if self.config.params.palw_tb1_panel_policy_at(daa).is_none() { return Err(ErrorKind::Unsupported.into()); }
             let hash = block.hash();
             let close = state.qf1_source_close(claim);
             if close.is_some() != state.qf1_deadlines(claim).is_some() { return Err(ErrorKind::InvalidData.into()); }
-            if !state.qf1_material_required_at_tip(claim)? { return Err(ErrorKind::WouldBlock.into()); }
-            if daa >= deadline && close.is_some() && !(state.qf1_has_source_body(expected) && state.qf1_has_source_body(hash)) {
-                return Err(ErrorKind::WouldBlock.into());
-            }
-            if close.is_none() {
+            let required = state.qf1_material_required_at_tip(claim)?;
+            let Some(close) = close else {
+                if !required { return Err(ErrorKind::WouldBlock.into()); }
                 return self.import_legacy_court_source(state,claim,expected,&block);
-            }
-            if hash != expected && close != Some(hash) { return Err(ErrorKind::InvalidData.into()); }
-            if let Some(header) = self.storage.headers_store.get_header(hash).optional().map_err(Error::other)? {
+            };
+            let native = legacy_court::clocked_refill_native(
+                (expected, close), hash, required, state.gc2_protocol_manifest()?.is_some(), |id| state.qf1_has_source_body(id),
+            )?;
+            if let Some(header) = self.storage.headers_store.get_header(hash).optional().map_err(reader_store_io_error)? {
                 if header.hash != hash || kaspa_consensus_core::hashing::header::hash(&header)!=hash {
-                    return Err(Error::new(ErrorKind::WouldBlock,"retained source header identity mismatch"));
+                    return Err(Error::new(ErrorKind::InvalidData,"retained source header identity mismatch"));
                 }
-            } else if !state.qf1_has_source_body(hash) {
-                return Err(ErrorKind::InvalidData.into());
+            } else if !native {
+                return Err(Error::new(ErrorKind::WouldBlock, "legacy clocked Court needs its accepted header"));
             }
             use kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1;
             kaspa_consensus_core::palw_tb1::verify_accepted_body(&block, hash).map_err(|e| match e {
                 NativeDecodeErrorV1::Decode(()) => Error::from(ErrorKind::InvalidData),
-                NativeDecodeErrorV1::Resource(why) => Error::other(why.to_string()),
+                NativeDecodeErrorV1::Resource(why) => crate::model::stores::gc2_bootstrap::recovery::availability::native(why),
             })?;
             if !kaspa_consensus_core::evm::evm_payload_matches_header(&block.header, &block.evm_payload) {
                 return Err(ErrorKind::InvalidData.into());
@@ -3776,11 +3786,7 @@ impl ConsensusApi for Consensus {
             if state.qf1_deadlines(claim).is_none_or(|clock| size > clock.source_body_bytes) { return Err(ErrorKind::InvalidData.into()); }
             let mut inventory = self.virtual_processor.qf1_legacy.lock();
             let batch = self.source_payload_batch(&block)?;
-            let native = state.qf1_has_source_body(hash);
-            if !native && state.gc2_protocol_manifest()?.is_some() {
-                return Err(Error::new(ErrorKind::WouldBlock, "missing committed GC2 Court extent"));
-            }
-            if !native && !self.storage.block_transactions_store.has(hash).map_err(Error::other)? {
+            if !native && !self.storage.block_transactions_store.has(hash).map_err(reader_store_io_error)? {
                 let limit = self.config.params.palw_winner_material_stock_at(daa).ok_or(ErrorKind::InvalidData)?;
                 return inventory.persist_bounded(&self.db, &block, batch, Some(limit));
             }
@@ -6411,23 +6417,30 @@ impl ConsensusApi for Consensus {
         tx_type: TransactionType,
     ) -> ConsensusResult<TransactionQueryResult> {
         let _guard = self.pruning_lock.blocking_read();
+        use kaspa_consensus_core::errors::consensus::HistoryReadV1;
+        let scope = || self.config.params.isolated_gc2_profile()
+            .map(|_| self.virtual_processor.checked_history_scope_v1().map_err(VirtualStateProcessor::history_read_error_v1))
+            .transpose();
+        let history = scope()?;
         let (generation, tip, _) = self.checked_sink_generation_v1()?;
-        let root = self.pruning_point_store.read().retention_period_root()
-            .map_err(|e| ConsensusError::GeneralOwned(format!("retention root for acceptance: {e}")))?;
-        let result = match tx_type {
-            TransactionType::Transaction => {
-                let blocks = self.virtual_processor.accepting_chain_blocks_at_daa_score(accepting_daa_score, root)?;
-                self.accepted_transactions_read_v1(&blocks, None, tx_ids)?
+        let result = (|| {
+            let root = self.pruning_point_store.read().retention_period_root()
+                .map_err(reader_store_io_error).map_err(VirtualStateProcessor::history_read_error_v1)?;
+            match tx_type {
+                TransactionType::Transaction => {
+                    let blocks = self.virtual_processor.accepting_chain_blocks_at_daa_score(accepting_daa_score, root)?;
+                    self.accepted_transactions_read_v1(&blocks, None, tx_ids)
+                }
+                TransactionType::SignableTransaction => Ok(TransactionQueryResult::SignableTransaction(Arc::new(
+                    self.virtual_processor.get_populated_transactions_by_accepting_daa_score(tx_ids, accepting_daa_score, root)?,
+                ))),
             }
-            TransactionType::SignableTransaction => TransactionQueryResult::SignableTransaction(Arc::new(
-                self.virtual_processor.get_populated_transactions_by_accepting_daa_score(tx_ids, accepting_daa_score, root)?,
-            )),
-        };
+        })();
         let (after, selected, _) = self.checked_sink_generation_v1()?;
-        if generation != after || tip != selected {
-            return Err(ConsensusError::General("selected chain changed during acceptance query"));
+        if generation != after || tip != selected || history != scope()? {
+            return Err(ConsensusError::History(HistoryReadV1::GenerationChanged, "selected chain changed during acceptance query".into()));
         }
-        Ok(result)
+        result
     }
 
     fn get_transactions_by_block_acceptance_data(
@@ -6647,11 +6660,24 @@ impl ConsensusApi for Consensus {
         if let Some(profile) = self.config.params.isolated_gc2_profile()
             && let Some(generation) = gc2_bootstrap::recovery::configured(profile)
         {
-            let (version, _, row) = self.lkg_virtual_state.load_gc2_versioned();
-            let tip = row.ok_or(std::io::ErrorKind::WouldBlock)?.ledger_tip;
-            if !self.virtual_processor.gc2_is_chain_ancestor_checked_v1(generation.block(), tip)?
-                || self.lkg_virtual_state.load_versioned().0 != version
-            {
+            let (version, state, row) = self.lkg_virtual_state.load_gc2_versioned();
+            let Some(row) = row else {
+                // No publication before activation or while building the
+                // first view. A published active sink requires its sidecar.
+                if self.config.params.isolated_gc2_profile_at(state.daa_score).is_some()
+                    && !self.is_consensus_in_transitional_ibd_state()
+                {
+                    self.checked_sink_io_v1()?;
+                }
+                return Err(std::io::ErrorKind::WouldBlock.into());
+            };
+            let tip = row.ledger_tip;
+            let ancestry = self.virtual_processor.gc2_is_chain_ancestor_checked_v1(generation.block(), tip);
+            if self.lkg_virtual_state.load_versioned().0 != version {
+                use kaspa_consensus_core::errors::consensus::HistoryReadV1;
+                return Err(ConsensusError::History(HistoryReadV1::GenerationChanged, "GC2 checkpoint view changed".into()).into_history_io_v1());
+            }
+            if !ancestry? {
                 return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "GC2 adopted checkpoint outside stable selected history"));
             }
         }
@@ -6686,21 +6712,25 @@ impl ConsensusApi for Consensus {
         self.material_scope(tip)
     }
 
+    fn history_read_kind_v1(&self, error: &std::io::Error) -> kaspa_consensus_core::errors::consensus::HistoryReadV1 {
+        VirtualStateProcessor::history_read_kind_v1(error)
+    }
+
     fn gc2_material_status_v1(&self, cursor:&str) -> std::io::Result<(u64,serde_json::Value)> {
         self.material_status_page(cursor)
     }
 
     fn gc2_sync_status_v1(&self) -> std::io::Result<(u64, serde_json::Value)> {
         use std::io::{Error, ErrorKind};
-        use crate::model::stores::gc2_bootstrap::recovery::availability::Wait;
+        use kaspa_consensus_core::errors::consensus::HistoryReadV1 as H;
+        let changed = || ConsensusError::History(H::GenerationChanged, "GC2 sync generation changed during observation".into()).into_history_io_v1();
         let profile=self.config.params.isolated_gc2_profile().ok_or(ErrorKind::Unsupported)?;
         let (version,state,row)=self.lkg_virtual_state.load_gc2_versioned();
-        let (session,stable)=self.pruning_import_status().map_err(Error::other)?;
-        let synced=self.pruning_meta_stores.read().try_is_anticone_fully_synced().map_err(reader_store_io_error)?;
+        let (session, stable, synced) = self.gc2_import_observation_v1()?;
         let clock=crate::model::stores::gc2_bootstrap::freshness::ready(&self.config.params,!self.config.is_archival);
         let check=self.gc2_checkpoint_ready_v1().and_then(|_| {
             if row.is_some() && self.checked_sink_io_v1()?.0 != version {
-                return Err(Error::new(ErrorKind::WouldBlock, "GC2 sink changed during observation"));
+                return Err(changed());
             }
             Ok(())
         });
@@ -6712,17 +6742,26 @@ impl ConsensusApi for Consensus {
         let memory=kaspa_core::memory_budget::global_memory_budget().snapshot();
         let material_view=||self.material_gate.progress.lock().at_detach(self.lkg_virtual_state.last_gc2_detach());
         let materials=material_view();
+        let history = if clock.is_err() {
+            None
+        } else if paused {
+            Some(H::Storage)
+        } else if waiting {
+            None
+        } else {
+            check.as_ref().err().map(|error| self.history_read_kind_v1(error))
+        };
         let (phase,resume)=if clock.is_err() {
             ("checkpointHold","independentlyAdoptFreshCheckpoint")
         } else if paused {
             ("storageHold","restoreStorageHeadroom")
         } else if waiting {
             ("importing","resumeSamePruningPoint")
-        } else if let Err(error) = &check {
-            match Wait::classify(error) {
-                Some(Wait::Memory) => ("memoryHold","restoreMemoryHeadroom"),
-                Some(Wait::Storage) => ("storageHold","restoreStorageHeadroom"),
-                _ if error.kind() == ErrorKind::InvalidData => ("invalidDataHold","inspectRejectedSelectedHistory"),
+        } else if let Some(kind) = history {
+            match kind {
+                H::Memory => ("memoryHold","restoreMemoryHeadroom"),
+                H::Storage => ("storageHold","restoreStorageHeadroom"),
+                H::InvalidData => ("invalidDataHold","inspectRejectedSelectedHistory"),
                 _ => ("historyHold","restoreAuthenticatedSelectedHistory"),
             }
         } else if materials.held(session.epoch) {
@@ -6734,6 +6773,7 @@ impl ConsensusApi for Consensus {
         } else {
             ("published","none")
         };
+        let history = if phase == "materialHold" { materials.cause(session.epoch) } else { history };
         let retention=|| -> std::io::Result<_> {
             let store=self.pruning_point_store.try_read().ok_or(ErrorKind::WouldBlock)?;
             let point=store.pruning_point().map_err(reader_store_io_error)?;
@@ -6742,8 +6782,14 @@ impl ConsensusApi for Consensus {
             drop(store);
             let position=self.pruning_meta_stores.try_read().ok_or(ErrorKind::WouldBlock)?
                 .utxoset_position().optional().map_err(reader_store_io_error)?;
+            use crate::pipeline::virtual_processor::PalwPruningCaptureFaultV1;
             let missing=self.virtual_processor.palw_pruning_snapshot_missing_at_v1(point)
-                .map_err(|e|Error::other(e.to_string()))?;
+                .map_err(|e| match e {
+                    PalwPruningCaptureFaultV1::Store(error) => reader_store_io_error(error),
+                    PalwPruningCaptureFaultV1::NativeResource(reason) =>
+                        crate::model::stores::gc2_bootstrap::recovery::availability::native(reason),
+                    _ => Error::other(e.to_string()),
+                })?;
             Ok((point,target,completed,position,missing))
         };
         let (point,target,completed,position,missing)=retention()?;
@@ -6761,6 +6807,7 @@ impl ConsensusApi for Consensus {
                 "pendingCompactionBytes":self.db.property_int_value("rocksdb.estimate-pending-compaction-bytes").ok().flatten()
             },
             "version":1,"phase":phase,"resume":resume,"checkpoint":crate::model::stores::gc2_bootstrap::recovery::status(profile),
+            "historyRead":history.map(H::as_str),"historyResume":history.map(H::resume_key),
             "creditPublicationPending":unpublished,
             "materialRecovery":materials.status(session.epoch),
             "materialTransfersThisInstance":self.material_gate.transfers.snapshot(),
@@ -6789,14 +6836,14 @@ impl ConsensusApi for Consensus {
                 "secureHead":r.secure_head,"confirmedHead":r.confirmed_head(),"certifiedIndex":r.certified_index,
                 "palw":r.parent_palw_commitment,"utxo":r.parent_utxo_commitment,"evm":r.parent_evm_commitment}))
         });
-        let (after,after_stable)=self.pruning_import_status().map_err(Error::other)?;
+        let (after, after_stable, after_synced) = self.gc2_import_observation_v1()?;
         if version!=self.lkg_virtual_state.load_versioned().0 || (point,target,completed,position,missing)!=retention()?
             || materials!=material_view()
             || archive.publication_pending(profile).map_err(reader_store_io_error)? != unpublished
             || (session.epoch,session.active,session.utxos_started,session.utxos_imported,stable)
                 != (after.epoch,after.active,after.utxos_started,after.utxos_imported,after_stable)
-            || synced!=self.pruning_meta_stores.read().try_is_anticone_fully_synced().map_err(reader_store_io_error)? {
-            return Err(Error::new(ErrorKind::WouldBlock,"GC2 sync generation changed during observation"));
+            || synced != after_synced {
+            return Err(changed());
         }
         if phase == "published" {
             self.require_materials(version)?;
@@ -8434,16 +8481,11 @@ impl ConsensusApi for Consensus {
     fn chain_ancestor_slice_v1(
         &self, low: BlockHash, high: BlockHash, expected: Option<kaspa_consensus_core::api::ChainHistoryScopeV1>,
     ) -> ConsensusResult<kaspa_consensus_core::api::ChainAncestorSliceV1> {
-        use kaspa_consensus_core::api::ChainAncestorSliceV1;
         let _guard = self.pruning_lock.blocking_read();
         self.validate_block_exists(low)?;
         self.validate_block_exists(high)?;
-        match self.virtual_processor.p2p_chain_ancestor_slice_v1(low, high, expected) {
-            Ok(result) => Ok(result),
-            Err(err) if matches!(err.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::NotFound) =>
-                Ok(ChainAncestorSliceV1::LocalUnavailable(err.to_string())),
-            Err(err) => Err(ConsensusError::GeneralOwned(format!("native semantic chain read: {err}"))),
-        }
+        self.virtual_processor.p2p_chain_ancestor_slice_v1(low, high, expected)
+            .map_err(VirtualStateProcessor::history_read_error_v1)
     }
 
     fn is_chain_ancestor_of(&self, low: BlockHash, high: BlockHash) -> ConsensusResult<bool> {
@@ -9368,6 +9410,11 @@ impl ConsensusApi for Consensus {
             .map_err(reader_store_io_error).map_err(VirtualStateProcessor::history_read_error_v1)
     }
 
+    fn ibd_block_status_v1(&self, hash: BlockHash) -> ConsensusResult<Option<BlockStatus>> {
+        self.statuses_store.read().get(hash).optional()
+            .map_err(reader_store_io_error).map_err(VirtualStateProcessor::history_read_error_v1)
+    }
+
     fn get_block_status(&self, hash: BlockHash) -> Option<BlockStatus> {
         self.statuses_store.read().get(hash).optional().unwrap()
     }
@@ -9453,6 +9500,14 @@ impl ConsensusApi for Consensus {
         let mut batch = rocksdb::WriteBatch::default();
         pruning_meta_write.set_body_missing_anticone(&mut batch, vec![]).unwrap();
         self.db.write(batch).unwrap();
+    }
+
+    fn checked_pruning_import_v1(&self) -> ConsensusResult<(PruningImportSessionStateV1, bool, bool)> {
+        self.gc2_import_observation_v1().map_err(VirtualStateProcessor::history_read_error_v1)
+    }
+
+    fn checked_pruning_point_v1(&self) -> ConsensusResult<BlockHash> {
+        self.pruning_point_store.read().pruning_point().map_err(reader_store_io_error).map_err(VirtualStateProcessor::history_read_error_v1)
     }
 
     fn pruning_point(&self) -> BlockHash {
@@ -9579,6 +9634,23 @@ impl ConsensusApi for Consensus {
         let pruning_meta_read = self.pruning_meta_stores.read();
         !pruning_meta_read.try_is_anticone_fully_synced().unwrap_or(false)
             || !pruning_meta_read.try_pruning_utxoset_stable_flag().unwrap_or(false)
+    }
+
+    fn ibd_recent_pruning_points_v1(&self, expected: BlockHash, n: usize) -> ConsensusResult<Vec<BlockHash>> {
+        use kaspa_consensus_core::errors::consensus::HistoryReadV1;
+        let store = self.pruning_point_store.read();
+        let (point, index) = store.pruning_point_and_index()
+            .map_err(reader_store_io_error).map_err(VirtualStateProcessor::history_read_error_v1)?;
+        if point != expected {
+            return Err(ConsensusError::History(HistoryReadV1::GenerationChanged, "pruning point changed during IBD".into()));
+        }
+        let points = (0..=index).rev().take(n).map(|i| {
+            self.past_pruning_points_store.get(i).map_err(reader_store_io_error).map_err(VirtualStateProcessor::history_read_error_v1)
+        }).collect::<ConsensusResult<Vec<_>>>()?;
+        if n > 0 && points.first() != Some(&point) {
+            return Err(ConsensusError::History(HistoryReadV1::InvalidData, "pruning index does not name its point".into()));
+        }
+        Ok(points)
     }
 
     fn get_n_last_pruning_points(&self, n: usize) -> Vec<BlockHash> {

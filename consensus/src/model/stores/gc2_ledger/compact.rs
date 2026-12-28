@@ -83,6 +83,7 @@ pub(super) fn decode(bytes: &[u8], expected: Gc2LinkRecord) -> StoreResult<Gc2St
 pub(crate) struct Sweep {
     epoch: Option<u64>,
     pub after: Option<BlockHash>,
+    pub hold: Option<kaspa_consensus_core::errors::consensus::HistoryReadV1>,
     pub complete: bool,
     pub rewritten: u64,
     pub saved: u64,

@@ -4,7 +4,8 @@
 //! bit, no external callback to clear a hold and no unbounded per-claim map.
 use super::{Consensus, ConsensusApi};
 use crate::model::stores::gc2_bootstrap::recovery::availability::Wait;
-use kaspa_consensus_core::BlockHash;
+use kaspa_consensus_core::{BlockHash, errors::consensus::{ConsensusError, HistoryReadV1 as H}};
+use crate::model::stores::gc2_bootstrap::recovery::availability::generation_changed;
 use parking_lot::Mutex;
 use std::io;
 
@@ -26,17 +27,17 @@ pub(super) struct Progress {
     pages: u64,
     missing: usize,
     first: Option<(BlockHash, BlockHash)>,
-    reason: Option<&'static str>,
+    reason: Option<(&'static str, H)>,
 }
 impl Progress {
-    fn refuse(&mut self, why: &'static str) {
+    fn refuse(&mut self, why: &'static str, kind: H) {
         self.pending = true;
         self.cut = None;
         self.next = None;
         self.pages = 0;
         self.missing = 0;
         self.first = None;
-        self.reason = Some(why);
+        self.reason = Some((why, kind));
     }
     fn resume(self, cut: Cut) -> Option<BlockHash> {
         if self.cut == Some(cut) && self.pages != 0 {
@@ -53,7 +54,7 @@ impl Progress {
         next: Option<BlockHash>,
     ) -> io::Result<()> {
         if next.is_some() && next <= after {
-            self.refuse("nonadvancingInventory");
+            self.refuse("nonadvancingInventory", H::InvalidData);
             return Err(io::ErrorKind::InvalidData.into());
         }
         if after.is_none() {
@@ -64,10 +65,10 @@ impl Progress {
         let contiguous = self.cut == Some(cut) && after == self.next;
         if !missing.is_empty() {
             if !contiguous {
-                self.refuse("missingSourceOrPayload");
+                self.refuse("missingSourceOrPayload", H::Source);
             }
             self.pending = true;
-            self.reason = Some("missingSourceOrPayload");
+            self.reason = Some(("missingSourceOrPayload", H::Source));
             self.missing = missing.len();
             self.first = missing.first().copied();
         }
@@ -86,21 +87,21 @@ impl Progress {
             self.pending = false;
             self.reason = None;
         } else if self.pending || self.complete_epoch != Some(cut.epoch) {
-            self.reason = Some("checkingRemainingPages");
+            self.reason = Some(("checkingRemainingPages", H::Continue));
         }
         Ok(())
     }
     fn suspend(&mut self, cut: Cut, after: Option<BlockHash>, wait: Wait) {
-        let why = match wait {
-            Wait::Memory => "memoryUnavailable",
-            Wait::Storage => "storageUnavailable",
-            Wait::Source => "sourceUnavailable",
+        let (why, kind) = match wait {
+            Wait::Memory => ("memoryUnavailable", H::Memory),
+            Wait::Storage => ("storageUnavailable", H::Storage),
+            Wait::Source => ("sourceUnavailable", H::Source),
         };
         if self.cut == Some(cut) && self.next == after {
             self.pending = true;
-            self.reason = Some(why);
+            self.reason = Some((why, kind));
         } else {
-            self.refuse(why);
+            self.refuse(why, kind);
         }
     }
     fn observe(
@@ -124,27 +125,28 @@ impl Progress {
                 {
                     self.suspend(cut, after, wait);
                 } else {
-                    self.refuse("inventoryUnavailable");
+                    self.refuse("inventoryUnavailable", super::VirtualStateProcessor::history_read_kind_v1(&error));
                 }
                 return Err(error);
             }
         };
         if now != cut {
             if !matches!(&result, Ok((missing, _)) if missing.is_empty()) {
-                self.refuse("inventoryChanged");
+                self.refuse("inventoryChanged", H::GenerationChanged);
             }
-            return Err(io::ErrorKind::WouldBlock.into());
+            return Err(generation_changed("GC2 inventory changed during page read"));
         }
         if started != self.gap_version && matches!(&result, Ok((missing,_)) if missing.is_empty()) {
             // Do not clear a newer negative RPC observation with an older
             // successful read, even on the last page of the same ledger.
-            return Err(io::ErrorKind::WouldBlock.into());
+            return Err(generation_changed("GC2 inventory changed during page read"));
         }
         match &result {
             Ok((missing, next)) => self.page(cut, after, missing, *next)?,
             Err(e) => match Wait::classify(e) {
                 Some(wait) => self.suspend(cut, after, wait),
-                None => self.refuse(if e.kind() == io::ErrorKind::InvalidData { "invalidSource" } else { "inventoryUnavailable" }),
+                None => self.refuse(if e.kind() == io::ErrorKind::InvalidData { "invalidSource" } else { "inventoryUnavailable" },
+                    super::VirtualStateProcessor::history_read_kind_v1(e)),
             },
         }
         result
@@ -154,24 +156,35 @@ impl Progress {
     pub(super) fn report_gap(&mut self, epoch: u64, claim: Option<BlockHash>) {
         self.gap_version = self.gap_version.wrapping_add(1);
         if !self.held(epoch) || self.next.is_some_and(|checked| claim.is_none_or(|id| id <= checked)) {
-            self.refuse("missingSourceOrPayload");
+            self.refuse("missingSourceOrPayload", H::Source);
         }
     }
     pub(super) fn at_detach(mut self, detached: u64) -> Self {
         if self.completed_at < detached && !self.pending {
             self.pending = true;
-            self.reason = Some("selectedChainChanged");
+            self.reason = Some(("selectedChainChanged", H::GenerationChanged));
         }
         self
     }
     pub(super) fn held(self, epoch: u64) -> bool {
         self.pending || self.complete_epoch != Some(epoch)
     }
+    pub(super) fn cause(self, epoch: u64) -> Option<H> {
+        if !self.held(epoch) { return None; }
+        if self.cut.is_some_and(|cut| cut.epoch != epoch) { return Some(H::GenerationChanged); }
+        Some(self.reason.map_or(H::GenerationChanged, |r| r.1))
+    }
+
+    pub(super) fn report_invalid(&mut self) {
+        self.gap_version = self.gap_version.wrapping_add(1);
+        self.refuse("invalidSource", H::InvalidData);
+    }
+
     pub(super) fn status(self, epoch: u64) -> serde_json::Value {
         serde_json::json!({"held":self.held(epoch),"lastScanTip":self.cut.map(|c|c.tip),
             "scanEpoch":self.cut.map(|c|c.epoch),"completePages":self.pages,"after":self.next,
             "missingOnPage":self.missing,"firstClaim":self.first.map(|v|v.0),"firstSource":self.first.map(|v|v.1),
-            "reason":self.reason.or_else(||(self.complete_epoch!=Some(epoch)).then_some("newImport")),
+            "reason":self.reason.map(|r|r.0).or_else(||(self.complete_epoch!=Some(epoch)).then_some("newImport")),
             "scope":"selectedOriginalExecAndPayload"})
     }
 }
@@ -273,7 +286,7 @@ impl Consensus {
         let cut = self.material_cut()?;
         let after = self.material_gate.progress.lock().resume(cut);
         if cut.tip != tip || self.material_cut()? != cut {
-            return Err(io::ErrorKind::WouldBlock.into());
+            return Err(generation_changed("GC2 material scope changed"));
         }
         Ok(after)
     }
@@ -281,7 +294,7 @@ impl Consensus {
         let cut = self.material_cut()?;
         let detached = self.lkg_virtual_state.last_gc2_detach();
         if cut.tip != tip || self.material_cut()? != cut {
-            return Err(io::ErrorKind::WouldBlock.into());
+            return Err(generation_changed("GC2 material scope changed"));
         }
         Ok((cut.epoch, detached))
     }
@@ -297,7 +310,7 @@ impl Consensus {
         let _reader = self.material_gate.scan.try_lock().ok_or(io::ErrorKind::WouldBlock)?;
         let cut = self.material_cut()?;
         if cut.tip != tip {
-            return Err(io::ErrorKind::WouldBlock.into());
+            return Err(generation_changed("GC2 material scope changed"));
         }
         let started = self.material_gate.progress.lock().gap_version;
         let result = read();
@@ -311,7 +324,7 @@ impl Consensus {
         if self.config.params.isolated_gc2_profile().is_none() {
             return;
         }
-        self.material_gate.progress.lock().refuse("coldInventory");
+        self.material_gate.progress.lock().refuse("coldInventory", H::Continue);
         let Ok(cut) = self.material_cut() else { return };
         let mut after = None;
         while !self.is_consensus_exiting.load(std::sync::atomic::Ordering::Acquire) {
@@ -327,15 +340,22 @@ impl Consensus {
     pub(super) fn require_recovery_materials(&self, version: u64) -> io::Result<()> {
         let cut = self.material_cut()?;
         if cut.version != version {
-            return Err(io::ErrorKind::WouldBlock.into());
+            return Err(generation_changed("GC2 Court material generation changed during recovery"));
         }
         if self.material_gate.progress.lock().held(cut.epoch) {
             let mut after = self.material_gate.progress.lock().resume(cut);
             loop {
-                if self.material_cut()? != cut || self.is_consensus_exiting.load(std::sync::atomic::Ordering::Acquire) {
-                    return Err(io::ErrorKind::WouldBlock.into());
+                if self.is_consensus_exiting.load(std::sync::atomic::Ordering::Acquire) {
+                    return Err(io::ErrorKind::Interrupted.into());
                 }
-                let (missing, next) = self.palw_qf1_missing_original_page(cut.tip, after)?;
+                if self.material_cut()? != cut {
+                    return Err(generation_changed("GC2 Court material generation changed during recovery"));
+                }
+                let result = self.palw_qf1_missing_original_page(cut.tip, after);
+                if self.material_cut()? != cut {
+                    return Err(generation_changed("GC2 Court material generation changed while reading"));
+                }
+                let (missing, next) = result?;
                 if !missing.is_empty() {
                     return Err(io::Error::new(io::ErrorKind::InvalidData, "completed GC2 inventory lacks required Court sources"));
                 }
@@ -345,19 +365,25 @@ impl Consensus {
                 after = next;
             }
         }
-        self.require_materials(version)
+        let result = self.require_materials(version);
+        if self.material_cut()? != cut {
+            return Err(generation_changed("GC2 Court material generation changed before publication"));
+        }
+        result
     }
 
     pub(super) fn require_materials(&self, version: u64) -> io::Result<()> {
         let cut = self.material_cut()?;
-        if !self.pruning_meta_stores.read().try_is_anticone_fully_synced().map_err(super::reader_store_io_error)?
-            || cut.version != version
-            || self.material_gate.progress.lock().at_detach(self.lkg_virtual_state.last_gc2_detach()).held(cut.epoch)
-        {
-            return Err(io::Error::new(io::ErrorKind::WouldBlock, "GC2 selected Court inventory needs verified source recovery"));
+        let synced = self.pruning_meta_stores.read().try_is_anticone_fully_synced().map_err(super::reader_store_io_error)?;
+        let progress = self.material_gate.progress.lock().at_detach(self.lkg_virtual_state.last_gc2_detach());
+        if cut.version != version || self.material_cut()? != cut {
+            return Err(generation_changed("GC2 Court material generation changed"));
         }
-        if self.material_cut()? != cut {
+        if !synced {
             return Err(io::ErrorKind::WouldBlock.into());
+        }
+        if let Some(kind) = progress.cause(cut.epoch) {
+            return Err(ConsensusError::History(kind, "GC2 selected Court inventory is not verified".into()).into_history_io_v1());
         }
         Ok(())
     }
@@ -456,6 +482,23 @@ mod tests {
     }
 
     #[test]
+    fn inventory_read_distinguishes_refill_from_invalid_native_and_new_epoch() {
+        let mut p = Progress::default();
+        let cut = Cut { tip: h(4), epoch: 4, version: 5 };
+        p.page(cut, None, &[], Some(h(1))).unwrap();
+        assert_eq!(p.cause(4), Some(H::Continue));
+        p.page(cut, Some(h(1)), &[(h(2), h(3))], None).unwrap();
+        assert_eq!(p.cause(4), Some(H::Source));
+        assert_eq!(p.cause(5), Some(H::GenerationChanged));
+        let old = p.gap_version;
+        p.report_invalid();
+        assert!(p.observe(old, cut, None, Ok((vec![], None)), Ok(cut)).is_err());
+        assert_eq!(p.cause(4), Some(H::InvalidData));
+        p.observe(p.gap_version, cut, None, Ok((vec![], None)), Ok(cut)).unwrap();
+        assert_eq!(p.cause(4), None);
+    }
+
+    #[test]
     fn temporary_material_refusal_preserves_only_the_same_selected_prefix() {
         let cut = Cut { tip: h(9), epoch: 1, version: 1 };
         let mut progress = Progress::default();
@@ -464,16 +507,16 @@ mod tests {
         assert!(progress.held(cut.epoch));
         assert_eq!(progress.resume(cut), Some(h(1)));
         assert_eq!(progress.resume(Cut { epoch: 2, ..cut }), None);
-        assert_eq!(progress.reason, Some("memoryUnavailable"));
+        assert_eq!(progress.reason, Some(("memoryUnavailable", H::Memory)));
         let error = progress.observe(0, cut, Some(h(1)), Ok((vec![], None)), Err(Wait::Storage.error("metadata"))).unwrap_err();
         assert_eq!(Wait::classify(&error), Some(Wait::Storage));
-        assert_eq!(progress.reason, Some("storageUnavailable"));
+        assert_eq!(progress.reason, Some(("storageUnavailable", H::Storage)));
         assert_eq!(progress.resume(cut), Some(h(1)));
         progress.observe(0, cut, Some(h(1)), Ok((vec![], None)), Ok(cut)).unwrap();
         assert!(!progress.held(cut.epoch));
         progress.observe(0, cut, None, Err(io::ErrorKind::InvalidData.into()), Ok(cut)).unwrap_err();
         assert!(progress.held(cut.epoch));
-        assert_eq!(progress.reason, Some("invalidSource"));
+        assert_eq!(progress.reason, Some(("invalidSource", H::InvalidData)));
         assert_eq!(progress.pages, 0);
     }
 
@@ -521,7 +564,7 @@ mod tests {
         p.page(cut, Some(h(7)), &[(h(8), h(9))], None).unwrap();
         p.page(cut, Some(h(2)), &[], None).unwrap();
         assert!(p.held(1));
-        p.refuse("invalidSource");
+        p.refuse("invalidSource", H::InvalidData);
         p.page(cut, Some(h(8)), &[], None).unwrap();
         assert!(p.held(1));
         p.page(cut, None, &[], None).unwrap();

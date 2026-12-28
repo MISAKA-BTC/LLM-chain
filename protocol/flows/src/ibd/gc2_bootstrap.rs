@@ -1,12 +1,16 @@
 //! GC2 adoption authorizes one pre-activation replay origin. It does not
 //! authorize the peer's current GC2 pruning point as a replacement ledger.
-use super::flow::{IbdType, import_context_header};
+use super::flow::{IbdType, import_context_header, import_context_status};
 use kaspa_consensus_core::{
     BlockHash,
-    api::ConsensusApi,
+    api::{ConsensusApi, VirtualChainStampV1},
     blockstatus::BlockStatus,
     config::params::Params,
-    errors::pruning::{PruningImportError, PruningImportResult},
+    errors::{
+        consensus::{ConsensusError, HistoryReadV1},
+        pruning::{PruningImportError, PruningImportResult},
+    },
+    pruning::PruningImportSessionV1,
     hashing,
     header::{GC2_HEADER_VERSION, Header},
 };
@@ -29,12 +33,26 @@ impl Checkpoint {
 
     /// The adopted window is local to the process. No peer header, DAA or
     /// system clock supplied by the sender can renew it.
-    pub(super) fn check(self, api: &dyn ConsensusApi) -> Result<(), ProtocolError> {
+    fn read(self, api: &dyn ConsensusApi) -> Result<(), ConsensusError> {
         if self.0 {
-            api.gc2_checkpoint_ready_v1()
-                .map_err(|err| ProtocolError::LocalNativeResourceUnavailable(format!("GC2 checkpoint hold: {err}")))?;
+            api.gc2_checkpoint_ready_v1().map_err(|err| {
+                ConsensusError::History(api.history_read_kind_v1(&err), format!("GC2 checkpoint hold: {err}"))
+            })?;
         }
         Ok(())
+    }
+
+    pub(super) fn check(self, api: &dyn ConsensusApi) -> Result<(), ProtocolError> {
+        self.read(api).map_err(Into::into)
+    }
+
+    /// A closed window and invalid local history require intervention. A
+    /// missing publication, including during a first import, stays pollable.
+    /// Check both on this instance, never on a separately reopened session.
+    pub(super) fn at_start(self, session: &ConsensusProxy) -> Result<(), (bool, ProtocolError)> {
+        session.with_consensus_api_v1(|api| {
+            self.read(api).map_err(|error| (api.gc2_checkpoint_window_open_v1(), error.into()))
+        })
     }
 
     pub(super) fn ready(self, session: &ConsensusProxy) -> Result<(), ProtocolError> {
@@ -51,11 +69,10 @@ impl Checkpoint {
         import: impl FnOnce(&dyn ConsensusApi) -> PruningImportResult<T> + Send + 'static,
     ) -> PruningImportResult<T> {
         session.clone().spawn_blocking(move |api| {
-            if self.0 {
-                api.gc2_checkpoint_ready_v1().map_err(|err| {
-                    PruningImportError::PruningPointImportContextUnavailable(point, format!("GC2 checkpoint hold: {err}"))
-                })?;
-            }
+            self.read(api).map_err(|error| match error {
+                ConsensusError::History(HistoryReadV1::Interrupted, _) => PruningImportError::PruningValidationInterrupted,
+                _ => PruningImportError::PruningPointImportContextUnavailable(point, error.to_string()),
+            })?;
             import(api)
         }).await
     }
@@ -116,6 +133,22 @@ enum Route {
     Resume,
     Bootstrap,
     Wait,
+}
+
+/// An unfinished import has no readable sink. Its epoch is still mandatory:
+/// an aborted session may be replaced by another at the exact same point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RouteScope {
+    local: BlockHash,
+    epoch: u64,
+    active: Option<PruningImportSessionV1>,
+    started: bool,
+    imported: bool,
+    stable: bool,
+    anticone: bool,
+    generation: u64,
+    virtual_daa: u64,
+    publication: Option<VirtualChainStampV1>,
 }
 
 impl Fence {
@@ -206,6 +239,41 @@ impl Fence {
         Route::Bootstrap
     }
 
+    async fn capture(self, consensus: &ConsensusProxy) -> Result<RouteScope, ProtocolError> {
+        consensus.clone().spawn_blocking(move |api| {
+            let changed = || ProtocolError::from(ConsensusError::History(
+                HistoryReadV1::GenerationChanged, "GC2 import or publication changed during IBD selection".into(),
+            ));
+            let generation = api.palw_producer_read_generation_v1()
+                .ok_or_else(|| self.unavailable("GC2 publication generation unavailable"))?;
+            let (state, stable, anticone) = api.checked_pruning_import_v1()?;
+            let local = api.checked_pruning_point_v1()?;
+            let virtual_daa = api.get_virtual_daa_score();
+            if state.active.is_some_and(|session| session.point != local || session.epoch != state.epoch) {
+                return Err(changed());
+            }
+            let publication = if stable && anticone {
+                if state.active.is_some() || state.utxos_started || state.utxos_imported {
+                    return Err(changed());
+                }
+                let stamp = api.virtual_chain_stamp_v1()?.ok_or_else(|| self.unavailable("GC2 publication unavailable"))?;
+                if stamp.generation != generation || stamp.history.import_epoch != state.epoch || stamp.history.pruning_point != local {
+                    return Err(changed());
+                }
+                Some(stamp)
+            } else {
+                None
+            };
+            if api.palw_producer_read_generation_v1() != Some(generation) {
+                return Err(changed());
+            }
+            Ok(RouteScope {
+                local, epoch: state.epoch, active: state.active, started: state.utxos_started, imported: state.utxos_imported,
+                stable, anticone, generation, virtual_daa, publication,
+            })
+        }).await
+    }
+
     /// None rejoins the normal proof/catch-up algorithm, including its work,
     /// finality and fork-choice checks. No implicit common genesis is invented.
     pub(super) async fn select(
@@ -215,13 +283,29 @@ impl Fence {
         shared: Option<BlockHash>,
         peer: BlockHash,
     ) -> Result<Option<IbdType>, ProtocolError> {
-        let stable = consensus.async_is_pruning_utxoset_stable().await;
-        let anticone = consensus.async_is_pruning_point_anticone_fully_synced().await;
-        let complete = stable && anticone;
-        // During recovery the old sink header may have gone away. Do not
-        // call the infallible timestamp getter before the import finishes.
-        let virtual_daa = consensus.clone().spawn_blocking(|api| api.get_virtual_daa_score()).await;
-        let selected = if complete { Some(consensus.async_get_sink().await) } else { None };
+        let before = self.capture(consensus).await?;
+        let route = self.select_at(before, consensus, relay, shared, peer).await;
+        // Includes pre-activation fallback and a fresh proof download. A
+        // changed generation also invalidates a negative locator decision.
+        if before != self.capture(consensus).await? {
+            return Err(ConsensusError::History(
+                HistoryReadV1::GenerationChanged, "GC2 history changed while selecting the replay route".into(),
+            ).into());
+        }
+        route
+    }
+
+    async fn select_at(
+        self,
+        scope: RouteScope,
+        consensus: &ConsensusProxy,
+        relay: &Header,
+        shared: Option<BlockHash>,
+        peer: BlockHash,
+    ) -> Result<Option<IbdType>, ProtocolError> {
+        let RouteScope { local, virtual_daa, publication, stable, anticone, .. } = scope;
+        let selected = publication.map(|stamp| stamp.sink);
+        let complete = selected.is_some();
         let local_active = if virtual_daa >= self.activation {
             true
         } else if let Some(sink) = selected {
@@ -233,10 +317,9 @@ impl Fence {
         if !self.active_header(relay) && !local_active && peer != self.block {
             return Ok(None);
         }
-        let local = consensus.async_pruning_point().await;
         let retained = if complete
             && (shared.is_none() || !local_active && peer == self.block)
-            && consensus.async_get_block_status(self.block).await == Some(BlockStatus::StatusUTXOValid)
+            && import_context_status(consensus, self.block).await? == Some(BlockStatus::StatusUTXOValid)
         {
             let header = import_context_header(consensus, self.block).await?;
             self.check_header(&header, self.block, relay)?;
@@ -245,7 +328,10 @@ impl Fence {
                 || consensus
                     .async_is_chain_ancestor_of(self.block, sink)
                     .await
-                    .map_err(|_| self.unavailable("GC2 bootstrap ancestry is not locally available"))?
+                    .map_err(|error| match error {
+                        ConsensusError::History(..) => error.into(),
+                        _ => self.unavailable("GC2 bootstrap ancestry is not locally available"),
+                    })?
         } else {
             false
         };
@@ -265,20 +351,6 @@ impl Fence {
             }
             Route::Wait => return Err(self.unavailable("GC2 history unavailable from a shared locator or the adopted bootstrap")),
         };
-        // A resume may legitimately have no published sink. In either
-        // case never combine a locator from one import with another's
-        // stability flags or a different selected history.
-        if local != consensus.async_pruning_point().await
-            || stable != consensus.async_is_pruning_utxoset_stable().await
-            || anticone != consensus.async_is_pruning_point_anticone_fully_synced().await
-        {
-            return Err(self.unavailable("GC2 pruning import changed while selecting the replay route"));
-        }
-        if let Some(sink) = selected
-            && sink != consensus.async_get_sink().await
-        {
-            return Err(self.unavailable("GC2 selected history changed while choosing the replay locator"));
-        }
         Ok(Some(IbdType::Sync { highest_known_syncer_chain_hash: locator, is_utxo_stable: stable, is_pp_anticone_synced: anticone }))
     }
 }
@@ -358,8 +430,13 @@ mod tests {
             fn pruning_point(&self) -> BlockHash {
                 self.header.hash
             }
-            fn is_pruning_utxoset_stable(&self) -> bool {
-                false
+            fn palw_producer_read_generation_v1(&self) -> Option<u64> {
+                Some(9)
+            }
+            fn pruning_import_status(&self) -> PruningImportResult<(kaspa_consensus_core::pruning::PruningImportSessionStateV1, bool)> {
+                Ok((kaspa_consensus_core::pruning::PruningImportSessionStateV1 {
+                    epoch: 7, active: Some(PruningImportSessionV1 { epoch: 7, point: self.header.hash }), ..Default::default()
+                }, false))
             }
             fn is_pruning_point_anticone_fully_synced(&self) -> bool {
                 true
@@ -389,6 +466,85 @@ mod tests {
                 assert!(matches!(route,Err(e) if e.is_local_native_resource_unavailable()));
             }
             assert!(f.select(&session, &relay, Some(h(5)), h(4)).await.is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn replay_and_bootstrap_discard_same_point_generation_changes() {
+        use kaspa_consensus_core::{
+            api::ChainHistoryScopeV1, errors::consensus::ConsensusResult, pruning::PruningImportSessionStateV1,
+        };
+        use kaspa_consensusmanager::{ConsensusInstance, SessionLock};
+        use std::sync::{Arc, atomic::{AtomicU64, Ordering::SeqCst}};
+
+        struct View {
+            complete: bool,
+            switch: bool,
+            generation_reads: AtomicU64,
+            epoch_reads: AtomicU64,
+        }
+        impl ConsensusApi for View {
+            fn get_virtual_daa_score(&self) -> u64 { if self.complete { 20 } else { 0 } }
+            fn checked_pruning_point_v1(&self) -> ConsensusResult<BlockHash> { Ok(h(7)) }
+            fn is_pruning_point_anticone_fully_synced(&self) -> bool { self.complete }
+            fn palw_producer_read_generation_v1(&self) -> Option<u64> {
+                let previous = self.generation_reads.fetch_add(1, SeqCst);
+                Some(9 + u64::from(self.complete && self.switch && previous >= 2))
+            }
+            fn pruning_import_status(&self) -> PruningImportResult<(PruningImportSessionStateV1, bool)> {
+                let previous = self.epoch_reads.fetch_add(1, SeqCst);
+                let epoch = 3 + u64::from(!self.complete && self.switch && previous > 0);
+                Ok((PruningImportSessionStateV1 { epoch, ..Default::default() }, self.complete))
+            }
+            fn virtual_chain_stamp_v1(&self) -> ConsensusResult<Option<VirtualChainStampV1>> {
+                assert!(self.complete);
+                Ok(Some(VirtualChainStampV1 {
+                    sink: h(4),
+                    generation: 9 + u64::from(self.switch && self.generation_reads.load(SeqCst) > 2),
+                    history: ChainHistoryScopeV1 { import_epoch: 3, pruning_point: h(7) },
+                    retention_root: h(1),
+                }))
+            }
+            fn gc2_pruned_bootstrap_allowed_v1(&self, _: BlockHash) -> bool { true }
+        }
+        let (f, mut relay) = fixture();
+        relay.daa_score = f.activation;
+        for complete in [false, true] {
+            for switch in [false, true] {
+                let instance = ConsensusInstance::new(SessionLock::new(), Arc::new(View {
+                    complete, switch, generation_reads: AtomicU64::new(0), epoch_reads: AtomicU64::new(0),
+                }));
+                let route = f.select(&instance.unguarded_session(), &relay, Some(h(4)), f.block).await;
+                if switch {
+                    assert!(matches!(route, Err(ProtocolError::ConsensusError(ConsensusError::History(HistoryReadV1::GenerationChanged, _)))));
+                } else if complete {
+                    assert!(matches!(route, Ok(Some(IbdType::Sync { highest_known_syncer_chain_hash, .. })) if highest_known_syncer_chain_hash == h(4)));
+                } else {
+                    assert!(matches!(route, Ok(None)));
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn checkpoint_probe_uses_one_local_window_and_preserves_typed_history() {
+        use kaspa_consensusmanager::{ConsensusInstance, SessionLock};
+        use std::sync::Arc;
+        struct Read(bool, HistoryReadV1);
+        impl ConsensusApi for Read {
+            fn gc2_checkpoint_window_open_v1(&self) -> bool { self.0 }
+            fn gc2_checkpoint_ready_v1(&self) -> std::io::Result<()> {
+                Err(std::io::Error::other(ConsensusError::History(self.1, "same detail".into())))
+            }
+        }
+        for open in [true, false] {
+            for kind in [HistoryReadV1::Unavailable, HistoryReadV1::InvalidData, HistoryReadV1::GenerationChanged, HistoryReadV1::Interrupted] {
+                let instance = ConsensusInstance::new(SessionLock::new(), Arc::new(Read(open, kind)));
+                let session = instance.unguarded_session();
+                Checkpoint(false).at_start(&session).unwrap();
+                assert!(matches!(Checkpoint(true).at_start(&session),
+                    Err((window, ProtocolError::ConsensusError(ConsensusError::History(reason, _)))) if window == open && reason == kind));
+            }
         }
     }
 

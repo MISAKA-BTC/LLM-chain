@@ -351,9 +351,13 @@ fn fetch(page: &Page, mirrors: &[PathBuf], mut before: impl FnMut() -> io::Resul
     let mut unavailable_source = mirrors.is_empty();
     for root in mirrors {
         let path = root.join(&page.sha256);
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            unavailable_source = true;
-            continue;
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                unavailable_source = true;
+                continue;
+            }
+            Err(e) => return Err(e),
         };
         if !meta.is_file() || meta.len() > page.bytes as u64 {
             continue;
@@ -370,9 +374,9 @@ fn fetch(page: &Page, mirrors: &[PathBuf], mut before: impl FnMut() -> io::Resul
         };
         match read() {
             Ok(raw) => return Ok(Some(raw)),
-            Err(e) if Wait::classify(&e) == Some(Wait::Memory) => return Err(e),
+            Err(e) if Wait::classify(&e) == Some(Wait::Source) || e.kind() == io::ErrorKind::NotFound => unavailable_source = true,
             Err(e) if e.kind() == io::ErrorKind::InvalidData => {}
-            Err(_) => unavailable_source = true,
+            Err(e) => return Err(e),
         }
     }
     if unavailable_source {
@@ -422,26 +426,43 @@ pub(super) fn restore_with<C>(
     } else {
         adopted
     };
-    scan_layout(db, Some(pages), 3, |index, page, bytes| {
-        remaining = remaining.checked_sub(u64::from(page.bytes)).ok_or_else(|| unavailable("GC2 staged inventory over limit"))?;
-        pace.charge(page.bytes, &mut check)?;
-        // Continue the complete scan, including key_ok on all old rows,
-        // before considering a range replacement in this unpublished DB.
-        if repair {
-            return Ok(());
+    // Release the iterator and page lease before waiting. Keep only the
+    // bounded key and row position for this open DB, never across a write.
+    // After a permitted migration the scan cursor can run ahead of the
+    // matching prefix. Only the latter authorizes skipping mirror pages.
+    let mut sequence = db.latest_sequence_number();
+    let mut scanned = 0;
+    let mut boundary = Vec::new();
+    super::progress::retry(context, |context| {
+        if db.latest_sequence_number() != sequence {
+            return Err(availability::generation_changed("GC2 staging changed before prefix resume"));
         }
-        if pages.get(index) != Some(&page) {
-            if !checking || pages.is_empty() {
-                return Err(invalid("GC2 staged prefix does not match adopted bytes"));
+        let after = boundary.clone();
+        let result = scan_layout_from(db, Some(pages), 3, scanned, &after, |index, page, bytes| {
+            let next = remaining.checked_sub(u64::from(page.bytes))
+                .ok_or_else(|| invalid("GC2 staged inventory over limit"))?;
+            pace.charge(page.bytes, &mut check)?;
+            if pages.get(index) != Some(&page) {
+                if !checking {
+                    return Err(invalid("GC2 staged prefix does not match adopted bytes"));
+                }
+                repair = true;
             }
-            repair = true;
-            return Ok(());
+            decode(&page, bytes, &mut boundary, |_, _| {})?;
+            scanned = index + 1;
+            remaining = next;
+            if !repair {
+                last.clone_from(&boundary);
+                done = scanned;
+                progress(context, Stage::CheckingPrefix, &Transfer { resumed_pages: done, ..Default::default() });
+            }
+            Ok(())
+        });
+        if db.latest_sequence_number() != sequence {
+            return Err(availability::generation_changed("GC2 staging changed while checking prefix"));
         }
-        decode(&page, bytes, &mut last, |_, _| {})?;
-        done += 1;
-        progress(context, Stage::CheckingPrefix, &Transfer { resumed_pages: done, ..Default::default() });
-        Ok(())
-    })?;
+        result
+    }, &mut pause)?;
     let mut report = Transfer { resumed_pages: done, ..Default::default() };
     progress(context, Stage::Fetching, &report);
     let mut source = None;
@@ -453,7 +474,11 @@ pub(super) fn restore_with<C>(
         last.push(0);
         let mut batch = WriteBatch::default();
         batch.delete_range(last.as_slice(), &[255u8][..]);
+        if db.latest_sequence_number() != sequence {
+            return Err(availability::generation_changed("GC2 staging changed before suffix repair"));
+        }
         db.write_opt(batch, &options).map_err(availability::database)?;
+        sequence = db.latest_sequence_number();
     }
     for (index, page) in pages.iter().enumerate().skip(done) {
         // No write has been attempted. Keep the authenticated prefix and
@@ -461,6 +486,9 @@ pub(super) fn restore_with<C>(
         // An ambiguous write below still requires a fresh physical scan.
         let (bytes, lease, via_https) = super::progress::retry(context, |context| {
             check()?;
+            if db.latest_sequence_number() != sequence {
+                return Err(availability::generation_changed("GC2 staging changed before resuming page acquisition"));
+            }
             let lease = reserve_page(page.bytes as usize)?;
             let mut via_https = false;
             let local = fetch(page, mirrors, || {
@@ -530,10 +558,16 @@ pub(super) fn restore_with<C>(
         }
         decode(page, &bytes, &mut last, |k, v| batch.put(k, v))?;
         pace.charge(page.bytes, &mut check)?;
+        if db.latest_sequence_number() != sequence {
+            return Err(availability::generation_changed("GC2 staging changed before page write"));
+        }
         if let Some(owner) = &lease {
             owner.materialized_v1();
         }
         db.write_opt(batch, &options).map_err(availability::database)?;
+        // Only this synchronous batch advances our prefix. Do not adopt a
+        // sequence observed after a wait or progress callback as its owner.
+        sequence = db.latest_sequence_number();
         // A successful source read alone does not advance the staged prefix.
         if via_https { report.https_pages += 1; } else { report.local_pages += 1; }
         report.staged_bytes += u64::from(page.bytes);
@@ -555,6 +589,9 @@ pub(super) fn restore_with<C>(
         }
     }
     check()?;
+    if db.latest_sequence_number() != sequence {
+        return Err(availability::generation_changed("GC2 staging changed after final page"));
+    }
     Ok(report)
 }
 
@@ -616,7 +653,7 @@ pub(super) fn verify_from(
     use crate::model::stores::utxo_multisets::{verify_recovery_row, REPLAY_READ_LIMIT};
     let sequence = db.latest_sequence_number();
     if *prefix.sequence.get_or_insert(sequence) != sequence {
-        return Err(unavailable("GC2 staging changed before verification resumed"));
+        return Err(availability::generation_changed("GC2 staging changed before verification resumed"));
     }
     let boundary = prefix.last.clone();
     let mut last = boundary.clone();
@@ -657,14 +694,18 @@ pub(super) fn verify_from(
         prefix.last.clone_from(&last);
         prefix.count = index + 1;
         Ok(())
-    })?;
+    });
     if db.latest_sequence_number() != sequence {
-        return Err(unavailable("GC2 staging changed during verification"));
+        return Err(availability::generation_changed("GC2 staging changed during verification"));
     }
-    if count != pages.len() {
+    if count? != pages.len() {
         return Err(invalid("GC2 staged generation incomplete"));
     }
-    check()
+    check()?;
+    if db.latest_sequence_number() != sequence {
+        return Err(availability::generation_changed("GC2 staging changed at verification boundary"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -781,6 +822,8 @@ mod transfer_tests {
         let stale = verify_from(&db, &pages, u64::MAX, 3, None, false, &mut prefix, || Ok(())).unwrap_err();
         assert_eq!(stale.kind(), io::ErrorKind::WouldBlock);
         assert_eq!(Wait::classify(&stale), None);
+        assert_eq!(crate::pipeline::virtual_processor::VirtualStateProcessor::history_read_kind_v1(&stale),
+            kaspa_consensus_core::errors::consensus::HistoryReadV1::GenerationChanged);
         assert_eq!(verify_inventory(&db, &pages, u64::MAX, 3, None, false, || Ok(())).unwrap_err().kind(),
             io::ErrorKind::InvalidData);
     }
@@ -886,6 +929,79 @@ mod transfer_tests {
     }
 
     #[test]
+    fn interrupted_prefix_scan_keeps_exact_boundary_and_refuses_changed_sequence() {
+        use crate::pipeline::virtual_processor::VirtualStateProcessor;
+        use kaspa_consensus_core::errors::consensus::HistoryReadV1;
+        for mutate in [false, true] {
+            let tmp = kaspa_database::utils::get_kaspa_tempdir();
+            let db = ConnBuilder::default().with_db_path(tmp.path().join("db")).with_files_limit(16).build().unwrap();
+            db.put([1], [7]).unwrap();
+            db.put([3], [7]).unwrap();
+            let pages = [describe(&row(1), 1), describe(&row(3), 1)];
+            let mut seen = Vec::new();
+            let mut tick = 0usize;
+            let result = restore_with(&db, &pages, &[], &[], u64::MAX, false, &mut seen,
+                |seen, stage, t| if stage == Stage::CheckingPrefix { seen.push(t.resumed_pages); },
+                |_, wait, _| {
+                    assert_eq!(wait, Wait::Memory);
+                    if mutate { db.put([1], [8]).unwrap(); }
+                    Ok(())
+                },
+                || {
+                    tick += 1;
+                    if tick == 2 { Err(Wait::Memory.error("lease")) } else { Ok(()) }
+                });
+            if mutate {
+                assert_eq!(VirtualStateProcessor::history_read_kind_v1(&result.unwrap_err()), HistoryReadV1::GenerationChanged);
+                assert_eq!(seen, [0, 1]);
+            } else {
+                assert_eq!(result.unwrap().resumed_pages, 2);
+                assert_eq!(seen, [0, 1, 2]);
+            }
+        }
+    }
+
+    #[test]
+    fn mirror_wait_never_writes_after_same_handle_sequence_changes() {
+        let tmp = kaspa_database::utils::get_kaspa_tempdir();
+        let db = ConnBuilder::default().with_db_path(tmp.path().join("db")).with_files_limit(16).build().unwrap();
+        db.put([1], [7]).unwrap();
+        let pages = [describe(&row(1), 1), describe(&row(3), 1)];
+        let mirrors = [tmp.path().to_owned()];
+        let error = restore_with(&db, &pages, &mirrors, &[], u64::MAX, false, &mut (), |_, _, _| {},
+            |_, wait, _| {
+                assert_eq!(wait, Wait::Source);
+                db.put([1], [8]).unwrap();
+                fs::write(mirrors[0].join(&pages[1].sha256), row(3))
+            }, || Ok(())).unwrap_err();
+        assert_eq!(crate::pipeline::virtual_processor::VirtualStateProcessor::history_read_kind_v1(&error),
+            kaspa_consensus_core::errors::consensus::HistoryReadV1::GenerationChanged);
+        assert!(db.get([3]).unwrap().is_none());
+    }
+
+    #[test]
+    fn prefix_does_not_adopt_concurrent_writes_between_pages_or_at_completion() {
+        use crate::pipeline::virtual_processor::VirtualStateProcessor;
+        use kaspa_consensus_core::errors::consensus::HistoryReadV1;
+        for after in [1, 2] {
+            let tmp = kaspa_database::utils::get_kaspa_tempdir();
+            let db = ConnBuilder::default().with_db_path(tmp.path().join("db")).with_files_limit(16).build().unwrap();
+            let mirrors = [tmp.path().to_owned()];
+            let pages = [describe(&row(1), 1), describe(&row(3), 1)];
+            for (page, key) in pages.iter().zip([1, 3]) {
+                fs::write(mirrors[0].join(&page.sha256), row(key)).unwrap();
+            }
+            let error = restore(&db, &pages, &mirrors, &[], u64::MAX, false, |_, report| {
+                if report.local_pages == after {
+                    db.put([1], [8]).unwrap();
+                }
+            }, || Ok(())).unwrap_err();
+            assert_eq!(VirtualStateProcessor::history_read_kind_v1(&error), HistoryReadV1::GenerationChanged);
+            assert_eq!(db.get([3]).unwrap().is_some(), after == 2);
+        }
+    }
+
+    #[test]
     fn mirror_recovery_keeps_durable_prefix_without_rereading_or_rewriting_it() {
         let tmp = kaspa_database::utils::get_kaspa_tempdir();
         let root = tmp.path();
@@ -908,6 +1024,28 @@ mod transfer_tests {
         assert_eq!(scans, 1);
         assert_eq!((result.resumed_pages, result.local_pages), (0, 2));
         verify_inventory(&db, &pages, u64::MAX, 3, None, false, || Ok(())).unwrap();
+    }
+
+    #[test]
+    fn ordinary_page_fetch_distinguishes_absence_rejection_and_local_holds() {
+        let tmp = kaspa_database::utils::get_kaspa_tempdir();
+        let mirrors = [tmp.path().to_owned()];
+        let data = row(1);
+        let page = describe(&data, 1);
+        assert!(fetch(&page, &mirrors, || Ok(())).unwrap().is_none());
+        let path = tmp.path().join(&page.sha256);
+        fs::write(&path, row(2)).unwrap();
+        let rejected = fetch(&page, &mirrors, || Ok(())).unwrap_err();
+        assert_eq!(rejected.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(Wait::classify(&rejected), None);
+        fs::write(&path, &data).unwrap();
+        for reason in [Wait::Memory, Wait::Storage] {
+            let denied = fetch(&page, &mirrors, || Err(reason.error("busy"))).unwrap_err();
+            assert_eq!(Wait::classify(&denied), Some(reason));
+        }
+        let stopped = fetch(&page, &mirrors, || Err(io::ErrorKind::Interrupted.into())).unwrap_err();
+        assert_eq!(stopped.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(fetch(&page, &mirrors, || Ok(())).unwrap(), Some(data));
     }
 
     #[test]

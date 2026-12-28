@@ -131,6 +131,11 @@ pub(super) fn verify_body_with(
 pub(crate) struct BodySweep {
     after: Option<BlockHash>,
     started_at: Option<kaspa_consensus_core::api::ChainHistoryScopeV1>,
+    // The sequence is only a scheduling hint. It never authenticates a
+    // row or replaces an import epoch, an adoption, or the compare on write.
+    scan_sequence: Option<u64>,
+    finished: Option<std::time::Instant>,
+    pub hold: Option<kaspa_consensus_core::errors::consensus::HistoryReadV1>,
     pub passes: u64,
     pub complete: bool,
     pub rewritten: u64,
@@ -145,7 +150,28 @@ impl BodySweep {
             self.after = None;
             self.complete = false;
             self.started_at = Some(scope);
+            self.scan_sequence = None;
+            self.finished = None;
         }
+    }
+
+    /// An accepted link can commit *after* its raw body, behind the scan
+    /// cursor, even without a new pruning point. Capture the DB sequence
+    /// before the first page, not on completion. Coalesce concurrent writes
+    /// and never restart a live pass when a new row arrives.
+    pub(crate) fn revisit(&mut self, sequence: u64, now: std::time::Instant, idle: std::time::Duration) {
+        if self.complete {
+            if self.scan_sequence == Some(sequence)
+                || self.finished.is_some_and(|at| now.saturating_duration_since(at) < idle)
+            {
+                return;
+            }
+            self.complete = false;
+            self.after = None;
+            self.scan_sequence = None;
+            self.finished = None;
+        }
+        self.scan_sequence.get_or_insert(sequence);
     }
 }
 
@@ -205,8 +231,36 @@ impl DbBlockTransactionsStore {
             self.db.write(batch)?;
         }
         next.complete = complete;
-        if complete { next.passes = next.passes.saturating_add(1); }
+        if complete {
+            next.passes = next.passes.saturating_add(1);
+            next.finished = Some(std::time::Instant::now());
+        }
         *cursor = next;
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn deferred_index_behind_body_cursor_reopens_after_idle_without_resetting_live_progress() {
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    let idle = Duration::from_secs(60);
+    let mut sweep = BodySweep::default();
+    sweep.revisit(10, start, idle);
+    sweep.after = Some(BlockHash::from_u64_word(8));
+    sweep.revisit(11, start + idle, idle);
+    assert!(sweep.after.is_some());
+    assert_eq!(sweep.scan_sequence, Some(10));
+    sweep.complete = true;
+    sweep.finished = Some(start + idle);
+    sweep.revisit(11, start + idle, idle);
+    assert!(sweep.complete);
+    sweep.revisit(11, start + idle * 2, idle);
+    assert!(!sweep.complete && sweep.after.is_none());
+    assert_eq!(sweep.scan_sequence, Some(11));
+    sweep.complete = true;
+    sweep.finished = Some(start + idle * 2);
+    sweep.revisit(11, start + idle * 4, idle);
+    assert!(sweep.complete);
 }

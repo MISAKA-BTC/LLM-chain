@@ -42,11 +42,17 @@ pub(super) fn missing_history_v1(why: &'static str) -> Error {
 pub(super) struct PalwHistoricalViewV1 {
     epoch: u64,
     active: Option<PruningImportSessionV1>,
+    utxos_started: bool,
+    utxos_imported: bool,
     stable: bool,
     pruning_point: BlockHash,
 }
 
 impl PalwHistoricalViewV1 {
+    fn complete(&self) -> bool {
+        self.stable && self.active.is_none() && !self.utxos_started && !self.utxos_imported
+    }
+
     pub(super) fn chain_history_scope_v1(&self) -> kaspa_consensus_core::api::ChainHistoryScopeV1 {
         kaspa_consensus_core::api::ChainHistoryScopeV1 { import_epoch: self.epoch, pruning_point: self.pruning_point }
     }
@@ -55,7 +61,7 @@ impl PalwHistoricalViewV1 {
     /// for its exact importing point. It never admits a cached old sink or a
     /// historical request from another active import session.
     pub(super) fn check_minimal_activation_import_point_v1(&self, point: BlockHash) -> io::Result<()> {
-        if (!self.stable || self.active.is_some()) && self.pruning_point != point {
+        if !self.complete() && self.pruning_point != point {
             return Err(pending("MinimalGC2 incomplete import capture names a different native point"));
         }
         if self.active.is_some_and(|active| active.point != point || active.epoch != self.epoch) {
@@ -132,7 +138,10 @@ impl VirtualStateProcessor {
         let pruning_point = self.pruning_point_store.try_read()
             .ok_or_else(|| pending("historical pruning point is changing"))?
             .pruning_point().map_err(reader_store_io_error)?;
-        Ok(PalwHistoricalViewV1 { epoch: import.epoch, active: import.active, stable, pruning_point })
+        Ok(PalwHistoricalViewV1 {
+            epoch: import.epoch, active: import.active, stable, pruning_point,
+            utxos_started: import.utxos_started, utxos_imported: import.utxos_imported,
+        })
     }
 
     pub(super) fn check_palw_historical_capture_v1(&self, view: &PalwHistoricalViewV1) -> io::Result<()> {
@@ -144,7 +153,7 @@ impl VirtualStateProcessor {
 
     pub(super) fn palw_historical_view_checked_v1(&self) -> io::Result<PalwHistoricalViewV1> {
         let view = self.palw_historical_view_capture_v1()?;
-        if !view.stable || view.active.is_some() { return Err(pending(HistoryGenerationChanged)); }
+        if !view.complete() { return Err(pending(HistoryGenerationChanged)); }
         Ok(view)
     }
 
@@ -172,7 +181,7 @@ impl VirtualStateProcessor {
 
     pub(crate) fn check_palw_historical_state_v1(&self, owner: &PalwHistoricalStateV1) -> io::Result<()> {
         if self.palw_historical_key_checked_v1(owner.key.target)? != owner.key {
-            return Err(pending("historical native point/root or capture identity changed"));
+            return Err(pending(HistoryGenerationChanged));
         }
         Ok(())
     }
@@ -190,19 +199,19 @@ impl VirtualStateProcessor {
         &self, target: BlockHash, restore: Option<PalwHistoricalViewV1>,
     ) -> io::Result<PalwHistoricalStateV1> {
         let key = self.palw_historical_key_checked_v1(target)?;
-        if restore.is_some_and(|view| key.view != view) { return Err(pending("certificate history generation changed")); }
+        if restore.is_some_and(|view| key.view != view) { return Err(pending(HistoryGenerationChanged)); }
         let result = self.palw_historical_load_detached_v1(key, restore.is_some());
         // Recheck even after a failed load, so an import change does not become
         // a false corruption verdict on a mixed generation.
         if self.palw_historical_key_checked_v1(target)? != key {
-            return Err(pending("historical native capture changed during restoration"));
+            return Err(pending(HistoryGenerationChanged));
         }
         result
     }
 
     fn palw_historical_load_detached_v1(&self, key: HistoricalStateKeyV1, restore: bool) -> io::Result<PalwHistoricalStateV1> {
         let params = self.palw_state_params_v2.as_ref().ok_or_else(|| pending("historical native parameters unavailable"))?;
-        let expected_root = key.root.ok_or_else(|| pending("requested historical post-root is not retained"))?;
+        let expected_root = key.root.ok_or_else(|| missing_history_v1("requested historical post-root is not retained"))?;
         if key.target != self.genesis.hash {
             let status = self.statuses_store.try_read().ok_or_else(|| pending("historical validation status is changing"))?
                 .get(key.target).map_err(reader_store_io_error)?;
@@ -217,7 +226,7 @@ impl VirtualStateProcessor {
             self.palw_historical_slice_v1(&detached, key)?
         } else if let Some((tip, state)) = detached.load_tip_cached(params).map_err(reader_store_io_error)? {
             if key.tip != Some((tip, state.state_root())) {
-                return Err(pending("historical materialized tip changed while loading"));
+                return Err(pending(HistoryGenerationChanged));
             }
             if tip == key.target {
                 state
@@ -270,9 +279,9 @@ impl VirtualStateProcessor {
     ) -> io::Result<NativeChainStateV1> {
         let params = self.palw_state_params_v2.as_ref().ok_or_else(|| pending("historical native parameters unavailable"))?;
         let (at, state) = detached.load_pruning_snapshot_retained_v1(params).map_err(reader_store_io_error)?
-            .ok_or_else(|| pending("historical state has no retained tip/delta/pruning anchor"))?;
+            .ok_or_else(|| missing_history_v1("historical state has no retained tip/delta/pruning anchor"))?;
         if key.pruning_snapshot != Some((at, state.state_root())) {
-            return Err(pending("historical pruning snapshot identity changed while loading"));
+            return Err(pending(HistoryGenerationChanged));
         }
         if at == key.target { return Ok(state); }
         self.replay_archived_state_v1(detached, key, at, state)

@@ -36,10 +36,16 @@ impl Cycle{
     }
 }
 #[derive(Clone,Copy)]
-pub(super) struct Relation{pub distance:Option<u64>,pub witness:Option<Gc2AcceptedAncestryV1>}
+pub(super) struct Relation {
+    pub distance: Option<u64>,
+    pub witness: Option<Gc2AcceptedAncestryV1>,
+    // Only a locator. The pre-activation scheduling reader must reopen
+    // the legacy parent or the first accepted GC2 link before using it.
+    pub successor: Option<BlockHash>,
+}
 #[derive(Clone,Copy)]
-struct Walk{at:BlockHash,length:u64,cycle:Cycle,proof:Gc2AcceptedWalkV1,out:Option<Relation>}
-struct Entry{walk:Walk,used:u64,advanced:std::time::Instant,_ticket:Option<NativeDemandLeaseV1>}
+struct Walk{at:BlockHash,length:u64,successor:Option<BlockHash>,cycle:Cycle,proof:Gc2AcceptedWalkV1,out:Option<Relation>}
+struct Entry{walk:Walk,covered:bool,used:u64,advanced:std::time::Instant,_ticket:Option<NativeDemandLeaseV1>}
 #[derive(Clone,Copy)]
 struct Candidate{anchor:BlockHash,at:BlockHash,cycle:Cycle,score:Uint512,depth:u64,confirmed:Option<BlockHash>}
 impl Candidate {
@@ -80,10 +86,20 @@ use score_history::Score;
 pub(super) struct Gc2Walks{
     scope:Option<(Hash64,PalwHistoricalViewV1)>,ticks:u64,routes:BTreeMap<Key,Entry>,score:Option<Score>
 }
-fn reclaimable_route(complete: bool, length: u64, idle: std::time::Duration) -> bool {
-    complete || length == 0 || idle.as_secs() >= 300
+fn reclaimable_route(complete: bool, covered: bool, length: u64, idle: std::time::Duration) -> bool {
+    complete || covered || length == 0 || idle.as_secs() >= 300
 }
 impl Gc2Walks{
+    // Count and byte admission are separate. An extended walk already
+    // owns its joined suffix, so a stream of longer tips must not pin all
+    // the older copies. Preserve the unfinished independent walks.
+    fn release_cached_route(&mut self) -> bool {
+        let victim = self.routes.iter().filter(|(_, row)|
+            reclaimable_route(row.walk.out.is_some(), row.covered, row.walk.length, row.advanced.elapsed()))
+            .min_by_key(|(_, row)| row.used).map(|(key, _)| *key);
+        victim.is_some_and(|key| self.routes.remove(&key).is_some())
+    }
+
     pub(super) fn expire(&mut self) {
         self.routes.retain(|_, row| row.advanced.elapsed().as_secs() < 300);
     }
@@ -102,7 +118,7 @@ impl std::error::Error for ScoreContinuation {}
 
 /// A single pair of endpoints owns a cursor. A new certificate (or a paid
 /// release lookup for the same certificate) starts a distinct walk at zero.
-fn resume_route<T>(
+pub(super) fn resume_route<T>(
     scope: kaspa_consensus_core::api::ChainHistoryScopeV1,
     mut guard: impl FnMut() -> io::Result<()>,
     mut read: impl FnMut() -> io::Result<T>,
@@ -159,11 +175,13 @@ impl VirtualStateProcessor {
         &self, profile: Gc2Profile, checkpoint: BlockHash, previous: Option<(BlockHash,BlockHash)>,
         reopening: Option<&crate::pipeline::pruning_processor::processor::PruningProcessor>,
     ) -> io::Result<()> {
+        use crate::model::stores::gc2_bootstrap::recovery::availability::completed;
         let view = self.palw_historical_view_checked_v1()?;
         let guard = || self.gc2_recovery_guard_v1(view);
         let (_,state,sidecar) = self.lkg_virtual_state.load_gc2_versioned();
-        let row = sidecar.ok_or_else(||unavailable("missing GC2 recovery publication"))?;
-        row.check_view(profile,&state).map_err(reader_store_io_error)?;
+        guard()?;
+        let row = sidecar.ok_or_else(||invalid("missing GC2 recovery publication"))?;
+        row.check_view(profile,&state).map_err(completed)?;
         let confirmed = row.confirmed_head().ok_or_else(||invalid("unconfirmed recovery publication"))?;
         let require = |low,high| {
             let route = resume_route(view.chain_history_scope_v1(), guard, || self.gc2_route_v1(profile,low,high,false))?;
@@ -183,7 +201,7 @@ impl VirtualStateProcessor {
             require(old_tip,checkpoint)?;
             require(old_confirmed,confirmed)?;
         }
-        let unpublished = self.gc2_certificate_archive.lock().pending_count(profile).map_err(reader_store_io_error)?;
+        let unpublished = self.gc2_certificate_archive.lock().pending_count(profile).map_err(completed)?;
         if unpublished > 0 {
             if reopening.is_none() { return Err(invalid("unpublished observations in GC2 recovery source")); }
             // Only a previously VERIFIED local DB can contain new, durable
@@ -192,7 +210,7 @@ impl VirtualStateProcessor {
             let all = self.gc2_restore_index_v1(profile, view, false)?;
             let full = all.checked_index().map_err(|why|invalid(format!("GC2 pending credit: {why:?}")))?;
             full.root().map_err(|why|invalid(format!("GC2 pending credit root: {why:?}")))?;
-            if all.len() != self.gc2_certificate_archive.lock().metadata_count(profile).map_err(reader_store_io_error)? as usize {
+            if all.len() != self.gc2_certificate_archive.lock().metadata_count(profile).map_err(completed)? as usize {
                 return Err(invalid("GC2 recovery observations changed during startup"));
             }
         }
@@ -219,7 +237,7 @@ impl VirtualStateProcessor {
             // The original pinned page hashes no longer describe a live DB.
             // Open its current physical table against the accepted ledger.
             guard()?;
-            let header = self.headers_store.get_header(row.ledger_tip).map_err(reader_store_io_error)?;
+            let header = self.headers_store.get_header(row.ledger_tip).map_err(completed)?;
             crate::model::stores::gc2_bootstrap::recovery::verify_utxos(
                 &self.db, &self.native_redemption_params_v33, &state, &header,
             )?;
@@ -267,16 +285,18 @@ impl VirtualStateProcessor {
         if !guard.routes.contains_key(&key){
             let cap=u64::from(profile.manifest().certification.max_observed_certificates)
                 +u64::from(profile.manifest().history.max_parent_edges)+u64::from(profile.manifest().history.max_parent_reads)+8;
-            if guard.routes.len() as u64>=cap {
-                let old=*guard.routes.iter().filter(|(_,row)|
-                    reclaimable_route(row.walk.out.is_some(), row.walk.length, row.advanced.elapsed()))
-                    .min_by_key(|(_,row)|row.used).ok_or_else(||unavailable("GC2 route workspace occupied"))?.0;
-                guard.routes.remove(&old);
+            use crate::model::stores::gc2_bootstrap::recovery::availability::{self, Wait};
+            if guard.routes.len() as u64 >= cap && !guard.release_cached_route() {
+                return Err(Wait::Memory.error("GC2 route workspace occupied"));
             }
             let ticket=reserve_native_pending_requests_v1(btree_node_envelope_bytes_v1::<Key,Entry>() as u64)
-                .map_err(|e| io::Error::new(io::ErrorKind::WouldBlock, e))?;
-            let route=Walk{at:high,length:0,cycle:Cycle::new(high),proof:Gc2AcceptedWalkV1::new(profile,high),out:None};
-            guard.routes.insert(key,Entry{walk:route,used:tick,advanced:std::time::Instant::now(),_ticket:ticket});
+                .map_err(availability::native).inspect_err(|error| {
+                    if Wait::classify(error) == Some(Wait::Memory) {
+                        guard.release_cached_route();
+                    }
+                })?;
+            let route=Walk{at:high,length:0,successor:None,cycle:Cycle::new(high),proof:Gc2AcceptedWalkV1::new(profile,high),out:None};
+            guard.routes.insert(key,Entry{walk:route,covered:false,used:tick,advanced:std::time::Instant::now(),_ticket:ticket});
             if let Some(owner) = &guard.routes[&key]._ticket { owner.materialized_v1(); }
         }
         let entry=guard.routes.get_mut(&key).expect("inserted or existing");entry.used=tick;
@@ -291,16 +311,16 @@ impl VirtualStateProcessor {
                     let anchor=self.gc2_accepted_link_inner_checked_v1(low)?;
                     if walk.length==0{None}else{Some(walk.proof.finish(anchor).ok_or_else(||invalid("GC2 direct child proof is not contiguous"))?)}
                 }else{None};
-                walk.out=Some(Relation{distance:Some(walk.length),witness});break;
+                walk.out=Some(Relation{distance:Some(walk.length),witness,successor:walk.successor});break;
             }
             if walk.at!=high && let Some(suffix)=guard.routes.get(&(low,walk.at,declared)).and_then(|e|e.walk.out){
                 let distance=suffix.distance.map(|d|d.checked_add(walk.length).ok_or_else(||invalid("GC2 route length overflow"))).transpose()?;
                 let witness=suffix.witness.map(|w|walk.proof.join(w).ok_or_else(||invalid("GC2 joined proof changes branch"))).transpose()?;
-                walk.out=Some(Relation{distance,witness});break;
+                walk.out=Some(Relation{distance,witness,successor:suffix.successor});break;
             }
             if walk.at==self.genesis.hash || !self.reachability_service.try_is_dag_ancestor_of(low,walk.at)
                 .map_err(super::gc2_history_checked_v1::reachability_error)?{
-                walk.out=Some(Relation{distance:None,witness:None});break;
+                walk.out=Some(Relation{distance:None,witness:None,successor:None});break;
             }
             let header=self.headers_store.get_header(walk.at).map_err(reader_store_io_error)?;
             super::gc2_history_checked_v1::check_history_header_v1(&header, walk.at)?;
@@ -310,6 +330,7 @@ impl VirtualStateProcessor {
                     if !walk.proof.push(link){return Err(invalid("GC2 source availability changed its selected parent"))}
                     link.parent()
                 }else{self.gc2_security_parent_inner_checked_v1(walk.at)?};
+            if !declared && next == low { walk.successor = Some(walk.at); }
             walk.cycle.advance(next)?;walk.at=next;
             walk.length=walk.length.checked_add(1).ok_or_else(||invalid("GC2 route length overflow"))?;
             // A newer tip can reach a previously suspended accepted walk.
@@ -322,6 +343,8 @@ impl VirtualStateProcessor {
                 && walk.proof.append_segment(tail.proof, tail.at)
             {
                 walk.length = walk.length.checked_add(tail.length).ok_or_else(|| invalid("GC2 resumed distance overflow"))?;
+                guard.routes.get_mut(&(low, walk.at, false)).expect("joined route is locked").covered = true;
+                walk.successor = tail.successor;
                 walk.at = tail.at;
                 walk.cycle = tail.cycle;
             }
@@ -329,6 +352,7 @@ impl VirtualStateProcessor {
             // read stalls. A changed capture cannot reuse this scope.
             let row=guard.routes.get_mut(&key).expect("route is locked");
             row.walk=walk;
+            row.covered = false;
             row.advanced=std::time::Instant::now();
         }
         self.check_palw_historical_capture_v1(&view)?;
@@ -384,10 +408,11 @@ mod credit_transition_tests {
     #[test]
     fn accepted_route_pressure_preserves_progress_until_completion_or_idle_expiry() {
         use std::time::Duration;
-        assert!(!reclaimable_route(false, 1, Duration::from_secs(299)));
-        assert!(reclaimable_route(false, 1, Duration::from_secs(300)));
-        assert!(reclaimable_route(false, 0, Duration::ZERO));
-        assert!(reclaimable_route(true, 2, Duration::ZERO));
+        assert!(!reclaimable_route(false, false, 1, Duration::from_secs(299)));
+        assert!(reclaimable_route(false, true, 1, Duration::ZERO));
+        assert!(reclaimable_route(false, false, 1, Duration::from_secs(300)));
+        assert!(reclaimable_route(false, false, 0, Duration::ZERO));
+        assert!(reclaimable_route(true, false, 2, Duration::ZERO));
     }
 
     #[test]

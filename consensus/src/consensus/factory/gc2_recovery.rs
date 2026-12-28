@@ -145,7 +145,7 @@ fn must_publish(
     if observed == before {
         return Ok(true);
     }
-    Err(io::Error::new(io::ErrorKind::WouldBlock, "GC2 management owner changed during publication"))
+    Err(availability::generation_changed("GC2 management owner changed during publication"))
 }
 
 fn invalid(why: &'static str) -> io::Error {
@@ -161,8 +161,10 @@ fn read_incumbent(dir: &std::path::Path) -> io::Result<Arc<DB>> {
 }
 
 fn read_local(dir: &std::path::Path) -> io::Result<Arc<DB>> {
-    if !fs::symlink_metadata(dir)?.is_dir() {
-        return Err(invalid("prior GC2 directory unavailable"));
+    match fs::symlink_metadata(dir) {
+        Ok(info) if info.is_dir() => (),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => return Err(invalid("prior GC2 directory unavailable")),
     }
     let guard = kaspa_utils::fd_budget::acquire_guard(32).map_err(|e| Wait::Storage.error(e))?;
     let mut options = rocksdb::Options::default();
@@ -259,8 +261,11 @@ impl Factory {
         progress.retry(|_| {
             let meta = self.management_store.read().writer_metadata().map_err(availability::completed)?;
             let token = meta.props.get(VERIFIED).ok_or_else(|| invalid("missing GC2 published owner"))?;
-            if meta.current_consensus_key != Some(key) || !valid_intent(key, token) || token.len() <= 72 {
-                return Err(invalid("GC2 published owner changed during open"));
+            if meta.current_consensus_key != Some(key) {
+                return Err(availability::generation_changed("GC2 published owner changed during open"));
+            }
+            if !valid_intent(key, token) || token.len() <= 72 {
+                return Err(invalid("invalid GC2 published owner"));
             }
             bind_checked(db, token)?;
             Ok(())
@@ -275,6 +280,7 @@ impl Factory {
 
     fn prepare_import(&self) -> io::Result<Option<Import>> {
         let mut store = self.management_store.write();
+        let _generation = store.generation_guard();
         let mut meta = store.writer_metadata().map_err(availability::completed)?;
         checking(&meta).map_err(availability::completed)?;
         if let Some(discard) = meta.props.get(DISCARD)
@@ -298,7 +304,7 @@ impl Factory {
         // A fresh independently pinned adoption can supersede only an
         // unverified, unopened local transfer. Never reuse its rows.
         if let Some(active) = meta.current_consensus_key
-            && self.open_generations.lock().get(&active).is_some_and(|r| r.strong_count() != 0)
+            && self.generations.live.lock().get(&active).is_some_and(|r| r.strong_count() != 0)
         {
             return Err(io::Error::other("GC2 active generation still has live owners"));
         }
@@ -318,7 +324,7 @@ impl Factory {
             let active = meta.current_consensus_key.ok_or_else(|| invalid("lost GC2 active generation"))?;
             let active_entry = store.named(active)?;
             let retired = store.named(key)?;
-            if self.open_generations.lock().get(&key).is_some_and(|r| r.strong_count() != 0) {
+            if self.generations.live.lock().get(&key).is_some_and(|r| r.strong_count() != 0) {
                 return Err(io::Error::other("retired GC2 generation still has live owners"));
             }
             let mut count = 0;
@@ -356,7 +362,7 @@ impl Factory {
             if key != meta.max_key_used
                 || meta.current_consensus_key.is_some_and(|active| active >= key)
                 || !valid_intent(key, token)
-                || self.open_generations.lock().get(&key).is_some_and(|r| r.strong_count() != 0)
+                || self.generations.live.lock().get(&key).is_some_and(|r| r.strong_count() != 0)
             {
                 return Err(io::Error::other("inconsistent or live GC2 recovery intent"));
             }
@@ -445,7 +451,7 @@ impl Factory {
         }
         let allocated = if new { 0 } else { storage_budget::disk_usage(&import.path) };
         if allocated > needed {
-            return Err(io::Error::other("partial GC2 generation exceeds its reserved envelope"));
+            return Err(Wait::Storage.error("partial GC2 generation exceeds its reserved envelope"));
         }
         let remaining = staging_headroom(needed, allocated);
         if storage_budget::volume_free_bytes(&self.db_root_dir).is_none_or(|free| free.saturating_sub(12u64 << 30) < remaining) {
@@ -482,7 +488,7 @@ impl Import {
                 return Err(Wait::Storage.error("GC2 generation exceeds available storage budget"));
             }
         } else if storage_budget::disk_usage(&self.path) > self.envelope {
-            return Err(io::Error::new(io::ErrorKind::WouldBlock, "GC2 generation exceeds staging envelope"));
+            return Err(Wait::Storage.error("GC2 generation exceeds staging envelope"));
         }
         self.check(factory)
     }
@@ -497,7 +503,7 @@ impl Import {
     }
 
     // Retry never treats the same key alone as proof of ownership.
-    fn confirm_owner(&self, factory: &Factory, db: &DB, progress: &mut Recorder<'_>) -> io::Result<()> {
+    fn confirm_owner(&self, factory: &Factory, db: &DB, _progress: &mut Recorder<'_>) -> io::Result<()> {
         let meta = factory.management_store.read().writer_metadata().map_err(availability::completed)?;
         let owned = !meta.props.contains_key(DISCARD)
             && meta.staging_consensus_key == Some(self.entry.key)
@@ -507,18 +513,18 @@ impl Import {
             && meta.props.get(PENDING).is_some_and(|token| token.len() > 72
                 && token.starts_with(&mark(self.entry.key, &self.generation.pin)));
         if !owned {
-            progress.generation_changed();
-            return Err(io::Error::new(io::ErrorKind::WouldBlock, "GC2 staging owner changed"));
+            return Err(availability::generation_changed("GC2 staging owner changed"));
         }
         bind_checked(db, &meta.props[PENDING])?;
         self.measured(factory)
     }
 
     pub(super) fn read(&self, factory: &Factory, db: &Arc<DB>, progress: &mut Recorder<'_>) -> ConsensusCreationResult<()> {
-        progress.retry(|progress| {
+        progress.retry(|_| {
             let mut store = factory.management_store.write();
+            let _generation = store.generation_guard();
             let mut meta = store.writer_metadata().map_err(availability::completed)?;
-            let token = meta.props.get(PENDING).ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "lost GC2 recovery intent"))?;
+            let token = meta.props.get(PENDING).ok_or_else(|| availability::generation_changed("lost GC2 recovery intent"))?;
             if meta.props.contains_key(DISCARD)
                 || !token.starts_with(&mark(self.entry.key, &self.generation.pin))
                 || meta.staging_consensus_key != Some(self.entry.key)
@@ -526,8 +532,7 @@ impl Import {
                 || meta.current_consensus_key != self.prior.as_ref().map(|p| p.key)
                 || self.checking != checking(&meta).map_err(availability::completed)?
             {
-                progress.generation_changed();
-                return Err(io::Error::new(io::ErrorKind::WouldBlock, "GC2 staging owner changed before transfer"));
+                return Err(availability::generation_changed("GC2 staging owner changed before transfer"));
             }
             let bound = bind_checked(db, token)?;
             if token.len() == 72 {
@@ -567,8 +572,9 @@ impl Import {
         // An ambiguous CHECKING write is idempotent only after the same
         // key, pin and physical DB identity have all been re-read.
         let mut wrote = false;
-        progress.retry(|progress| {
+        progress.retry(|_| {
             let mut store = factory.management_store.write();
+            let _generation = store.generation_guard();
             let mut meta = store.writer_metadata().map_err(availability::completed)?;
             let is_checking = checking(&meta).map_err(availability::completed)?;
             if meta.props.contains_key(DISCARD)
@@ -579,8 +585,7 @@ impl Import {
                 || !meta.props.get(PENDING).is_some_and(|intent| intent.len() > 72
                     && intent.starts_with(&mark(self.entry.key, &self.generation.pin)))
             {
-                progress.generation_changed();
-                return Err(io::Error::new(io::ErrorKind::WouldBlock, "GC2 generation changed during transfer"));
+                return Err(availability::generation_changed("GC2 generation changed during transfer"));
             }
             let bound = bind_checked(db, &meta.props[PENDING])?;
             self.check(factory)?;
@@ -603,7 +608,7 @@ impl Import {
         if prior_id.is_empty() || prior_id.len() > 128 || prior_id == db.get_db_identity().map_err(availability::database)? {
             return Err(invalid("missing or duplicate GC2 generation identity"));
         }
-        if let Some(token) = factory.management_store.read().metadata.read().map_err(availability::completed)?.props.get(VERIFIED) {
+        if let Some(token) = factory.management_store.read().writer_metadata().map_err(availability::completed)?.props.get(VERIFIED) {
             bind_checked(&old, token)?;
         }
         let previous = DbGc2LedgerStore::new(old.clone()).virtual_record().map_err(availability::completed)?;
@@ -627,7 +632,7 @@ impl Import {
             previous.check_view(self.profile, &prior_virtual).map_err(availability::completed)?;
             (previous.ledger_tip, previous.confirmed_head().ok_or_else(|| invalid("prior confirmed head missing"))?)
         } else {
-            if factory.management_store.read().metadata.read().map_err(availability::completed)?.props.contains_key(VERIFIED) {
+            if factory.management_store.read().writer_metadata().map_err(availability::completed)?.props.contains_key(VERIFIED) {
                 return Err(invalid("a previously published GC2 recovery lost its ledger sidecar"));
             }
             let origin = crate::model::stores::gc2_bootstrap::recovery::previous_import(
@@ -655,18 +660,22 @@ impl Import {
         progress.stage(Stage::CheckingHistory);
         let previous = progress.retry(|_| self.prior_heads(factory, db)).map_err(hold)?;
         if !consensus.db_has_history {
-            return Err(hold("GC2 recovery has no history"));
+            let error = invalid("GC2 recovery has no history");
+            progress.note_error(&error);
+            return Err(hold(error));
         }
         // Imported generations cannot borrow materials from the incumbent.
         // A later local reopen can instead replenish through ordinary IBD.
         let (version, _, _) = progress.retry(|_| consensus.checked_sink_io_v1()).map_err(hold)?;
         progress.stage(Stage::CheckingMaterials);
-        progress.retry(|_| consensus.require_recovery_materials(version)).map_err(hold)?;
+        progress.retry(|_| consensus.require_recovery_materials(version).map_err(availability::completed_io)).map_err(hold)?;
         progress.stage(Stage::CheckingExecution);
         progress.retry(|_| super::gc2_execution::check(consensus)).map_err(hold)?;
+        progress.stage(Stage::CheckingHistory);
         progress.retry(|_| consensus.virtual_processor.verify_recovery_v1(
             self.profile, self.generation.block(), previous.as_ref().map(|v|v.0), None,
-        )).map_err(hold)?;
+        ).map_err(availability::completed_io)).map_err(hold)?;
+        progress.stage(Stage::CheckingRoots);
         // Initialization and migrations must not have replaced the observed
         // roots between the physical scan and the checked publication.
         progress.retry(|_| self.generation.verify(db, &factory.config.params, self.profile)).map_err(hold)?;
@@ -680,7 +689,7 @@ impl Import {
         // Bind both images before the first write. If the sync result is
         // ambiguous, reread the complete management image under the lock
         // before retrying or accepting an already durable publication.
-        let (before, after) = progress.retry(|progress| {
+        let (before, after) = progress.retry(|_| {
             let store = factory.management_store.read();
             let before = store.writer_metadata().map_err(availability::completed)?;
             if before.props.contains_key(DISCARD)
@@ -689,8 +698,7 @@ impl Import {
                 || !before.props.get(PENDING).is_some_and(|intent| intent.starts_with(&mark(self.entry.key, &self.generation.pin)))
                 || before.current_consensus_key != self.prior.as_ref().map(|p| p.key)
             {
-                progress.generation_changed();
-                return Err(io::Error::new(io::ErrorKind::WouldBlock, "GC2 generation changed before VERIFIED publication"));
+                return Err(availability::generation_changed("GC2 generation changed before VERIFIED publication"));
             }
             let bound = bind_checked(db, &before.props[PENDING])?;
             let mut after = before.clone();
@@ -705,10 +713,11 @@ impl Import {
             retired_owner(&after).map_err(availability::completed)?;
             Ok((before, after))
         }).map_err(hold)?;
-        progress.retry(|progress| {
+        progress.retry(|_| {
             let mut store = factory.management_store.write();
+            let _generation = store.generation_guard();
             let observed = store.writer_metadata().map_err(availability::completed)?;
-            let publish = must_publish(&observed, &before, &after).inspect_err(|_| progress.generation_changed())?;
+            let publish = must_publish(&observed, &before, &after)?;
             bind_checked(db, &after.props[VERIFIED])?;
             self.check(factory)?;
             if publish {
@@ -720,17 +729,18 @@ impl Import {
             progress.stage(Stage::Retiring);
             let mut retired = after.clone();
             retired.props.remove(RETIRING);
-            progress.retry(|progress| {
+            progress.retry(|_| {
                 let mut store = factory.management_store.write();
+                let _generation = store.generation_guard();
                 let observed = store.writer_metadata().map_err(availability::completed)?;
-                let remove = must_publish(&observed, &after, &retired).inspect_err(|_| progress.generation_changed())?;
+                let remove = must_publish(&observed, &after, &retired)?;
                 bind_checked(db, &after.props[VERIFIED])?;
                 self.generation.check_destination(&factory.db_root_dir)?;
                 freshness::ready(&factory.config.params, true)?;
                 if !remove {
                     return Ok(());
                 }
-                if factory.open_generations.lock().get(&prior.key).is_some_and(|r| r.strong_count() != 0) {
+                if factory.generations.live.lock().get(&prior.key).is_some_and(|r| r.strong_count() != 0) {
                     return Err(io::Error::other("GC2 retired generation is still owned"));
                 }
                 retire_copy(&factory.db_root_dir, db, prior, &observed)?;
@@ -850,6 +860,8 @@ mod tests {
         for state in [replaced, other, moved] {
             let error = must_publish(&state, &old, &new).unwrap_err();
             assert_eq!(Wait::classify(&error), None);
+            assert_eq!(crate::pipeline::virtual_processor::VirtualStateProcessor::history_read_kind_v1(&error),
+                kaspa_consensus_core::errors::consensus::HistoryReadV1::GenerationChanged);
         }
         let mut clean = new.clone();
         clean.props.remove(RETIRING);

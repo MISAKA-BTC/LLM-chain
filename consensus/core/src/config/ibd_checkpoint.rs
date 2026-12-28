@@ -28,7 +28,11 @@ use std::{fmt, str::FromStr, sync::Arc};
 use kaspa_hashes::Hash64;
 use serde::{Deserialize, Serialize};
 
-use crate::{api::ConsensusApi, header::Header};
+use crate::{
+    api::ConsensusApi,
+    errors::consensus::{ConsensusError, ConsensusResult, HistoryReadV1},
+    header::Header,
+};
 
 /// A block of the live chain: "the selected chain at `daa_score` is `block_hash`".
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -241,22 +245,62 @@ pub fn checkpoints_contradicted_by_own_chain(
     covered_checkpoints(checkpoints, floor_daa_score, sink_daa_score).into_iter().filter(|cp| !on_chain(cp)).collect()
 }
 
-/// [`checkpoints_contradicted_by_own_chain`] read off a consensus: its pruning point is the floor,
-/// its sink the top, and a checkpoint is passed through when its header sits at its score and it is
-/// a chain ancestor of the sink. Empty when there are no checkpoints or the headers cannot be read
-/// (no evidence either way).
+/// Keep the legacy diagnostic signature for existing callers. New policy
+/// decisions must distinguish a failed read from a clean self-check.
 pub fn own_chain_contradictions(checkpoints: &[IbdCheckpoint], consensus: &dyn ConsensusApi) -> Vec<IbdCheckpoint> {
+    checked_own_chain_contradictions_v1(checkpoints, consensus).unwrap_or_default()
+}
+
+/// Check a single local publication before attributing a checkpoint fault
+/// to a peer. A changed view invalidates both positive and negative results.
+pub fn checked_own_chain_contradictions_v1(
+    checkpoints: &[IbdCheckpoint],
+    consensus: &dyn ConsensusApi,
+) -> ConsensusResult<Vec<IbdCheckpoint>> {
     if checkpoints.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let sink = consensus.get_sink();
-    let (Ok(sink_header), Ok(floor_header)) = (consensus.get_header(sink), consensus.get_header(consensus.pruning_point())) else {
-        return Vec::new();
+    let capture = || -> ConsensusResult<_> {
+        let stamp = consensus.virtual_chain_stamp_v1()?;
+        let (sink, floor) = match stamp {
+            Some(view) => (view.sink, view.history.pruning_point),
+            None => (consensus.get_checked_sink_v1()?, consensus.checked_pruning_point_v1()?),
+        };
+        Ok((stamp, sink, floor))
     };
-    checkpoints_contradicted_by_own_chain(checkpoints, floor_header.daa_score, sink_header.daa_score, |cp| {
-        consensus.get_header(cp.block_hash).is_ok_and(|h| h.daa_score == cp.daa_score)
-            && consensus.is_chain_ancestor_of(cp.block_hash, sink).unwrap_or(false)
-    })
+    let local = |error: ConsensusError| match error {
+        ConsensusError::History(..) => error,
+        ConsensusError::HeaderNotFound(_) | ConsensusError::MissingData(_) =>
+            ConsensusError::History(HistoryReadV1::Source, "local checkpoint history incomplete".into()),
+        _ => ConsensusError::History(HistoryReadV1::Unavailable, error.to_string()),
+    };
+    let before = capture().map_err(local)?;
+    let (_, sink, floor) = before;
+    let result = (|| -> ConsensusResult<_> {
+        let top = consensus.get_header(sink)?.daa_score;
+        let low = consensus.get_header(floor)?.daa_score;
+        if low > top {
+            return Err(ConsensusError::History(HistoryReadV1::Unavailable, "local checkpoint range is transitional".into()));
+        }
+        let mut conflicts = Vec::new();
+        for cp in covered_checkpoints(checkpoints, low, top) {
+            // An operator may have pinned a non-existent block. Preserve
+            // that diagnostic when the covered header is known absent.
+            let matches = match consensus.get_header(cp.block_hash) {
+                Ok(header) => header.daa_score == cp.daa_score && consensus.is_chain_ancestor_of(cp.block_hash, sink)?,
+                Err(ConsensusError::HeaderNotFound(_)) => false,
+                Err(error) => return Err(error),
+            };
+            if !matches {
+                conflicts.push(cp);
+            }
+        }
+        Ok(conflicts)
+    })();
+    if capture().map_err(local)? != before {
+        return Err(ConsensusError::History(HistoryReadV1::GenerationChanged, "local checkpoint selection changed".into()));
+    }
+    result.map_err(local)
 }
 
 #[cfg(test)]
@@ -411,6 +455,50 @@ mod tests {
         // A node already past every checkpoint is never refused on reach.
         assert_eq!(unreached_checkpoint(&cps, 500, 470), None);
         assert_eq!(unreached_checkpoint(&[], 0, 0), None);
+    }
+
+    #[test]
+    fn own_checkpoint_read_hold_and_same_sink_reorg_are_not_a_clean_self_check() {
+        use crate::api::{ChainHistoryScopeV1, VirtualChainStampV1};
+        use std::sync::atomic::{AtomicU64, Ordering};
+        struct View {
+            generation: AtomicU64,
+            advance: bool,
+            ancestry: ConsensusResult<bool>,
+        }
+        impl ConsensusApi for View {
+            fn virtual_chain_stamp_v1(&self) -> ConsensusResult<Option<VirtualChainStampV1>> {
+                Ok(Some(VirtualChainStampV1 {
+                    generation: self.generation.fetch_add(u64::from(self.advance), Ordering::SeqCst),
+                    sink: h(8),
+                    history: ChainHistoryScopeV1 { import_epoch: 1, pruning_point: h(1) },
+                    retention_root: h(0),
+                }))
+            }
+            fn get_header(&self, hash: Hash64) -> ConsensusResult<Arc<Header>> {
+                if hash == h(8) { Ok(header(hash, 8)) }
+                else if hash == h(1) { Ok(header(hash, 1)) }
+                else if hash == h(5) { Ok(header(hash, 5)) }
+                else { Err(ConsensusError::HeaderNotFound(hash)) }
+            }
+            fn is_chain_ancestor_of(&self, _: Hash64, _: Hash64) -> ConsensusResult<bool> {
+                self.ancestry.clone()
+            }
+        }
+        let cp = IbdCheckpoint { daa_score: 5, block_hash: h(5) };
+        let view = |advance, ancestry| View { generation: AtomicU64::new(1), advance, ancestry };
+        for kind in [HistoryReadV1::Memory, HistoryReadV1::Source, HistoryReadV1::InvalidData, HistoryReadV1::Continue] {
+            let held = view(false, Err(ConsensusError::History(kind, "same diagnostic".into())));
+            assert!(matches!(checked_own_chain_contradictions_v1(&[cp], &held), Err(ConsensusError::History(reason, _)) if reason == kind));
+        }
+        for verdict in [false, true] {
+            assert!(matches!(checked_own_chain_contradictions_v1(&[cp], &view(true, Ok(verdict))),
+                Err(ConsensusError::History(HistoryReadV1::GenerationChanged, _))));
+            let conflicts = checked_own_chain_contradictions_v1(&[cp], &view(false, Ok(verdict))).unwrap();
+            assert_eq!(conflicts.is_empty(), verdict);
+        }
+        let wrong = IbdCheckpoint { daa_score: 5, block_hash: h(9) };
+        assert_eq!(checked_own_chain_contradictions_v1(&[wrong], &view(false, Ok(true))).unwrap(), [wrong]);
     }
 
     #[test]

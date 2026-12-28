@@ -605,25 +605,16 @@ impl RpcCoreService {
     /// serving this read. Neither the caller's DAA nor a recent peer tip
     /// can renew a local adoption. A portable checkpoint also requires accepted ancestry.
     fn require_gc2_checkpoint(&self, session: &ConsensusSessionOwned) -> RpcResult<u64> {
-        use kaspa_rpc_core::error::{DiagnosticCode, RetryClass, RpcDiagnostic};
+        use kaspa_consensus_core::errors::consensus::HistoryReadV1;
         if self.config.params.isolated_gc2_profile().is_none() {
             return Ok(0);
         }
         session.with_consensus_api_v1(|api| {
             if !self.consensus_manager.is_current_consensus_v1(api) {
-                return Err(RpcError::ConsensusInTransitionalIbdState);
+                return Err(history_failure(HistoryReadV1::GenerationChanged));
             }
-            let version = api.gc2_publication_ready_v1().map_err(|error| {
-                RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
-                    DiagnosticCode::NativeUnavailable,
-                    RetryClass::AfterRecovery,
-                    format!("GC2 checkpoint unavailable: {error}"),
-                )))
-            })?;
-            if !self.consensus_manager.is_current_consensus_v1(api) {
-                return Err(RpcError::ConsensusInTransitionalIbdState);
-            }
-            Ok(version)
+            let result = api.gc2_publication_ready_v1().map_err(|error| history_failure(api.history_read_kind_v1(&error)));
+            current_history_result(self.consensus_manager.is_current_consensus_v1(api), result)
         })
     }
 
@@ -4393,17 +4384,21 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             if !request.key.is_empty() && (!materials || request.key.len()!=257) {
                 return Err(RpcError::General("invalid GC2 progress cursor".into()));
             }
+            use kaspa_consensus_core::errors::consensus::HistoryReadV1 as H;
             static GC2_SYNC_READ: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
-            let permit = GC2_SYNC_READ.try_acquire().map_err(|_| RpcError::General("GC2 progress reader busy".into()))?;
+            let permit = GC2_SYNC_READ.try_acquire().map_err(|_| history_failure(H::Unavailable))?;
             let manager = self.consensus_manager.clone();
             let instance = manager.consensus();
             let session = instance.session().await;
             let (now_daa, view) = session.spawn_blocking(move |api| {
                 let _permit = permit;
-                if !manager.is_current_consensus_v1(api) {return Err(RpcError::ConsensusInTransitionalIbdState);}
-                let status = if materials {api.gc2_material_status_v1(&request.key)} else {api.gc2_sync_status_v1()}.map_err(|e| RpcError::General(e.to_string()))?;
-                if !manager.is_current_consensus_v1(api) {return Err(RpcError::ConsensusInTransitionalIbdState);}
-                Ok(status)
+                if !manager.is_current_consensus_v1(api) { return Err(history_failure(H::GenerationChanged)); }
+                let status = if materials { api.gc2_material_status_v1(&request.key) } else { api.gc2_sync_status_v1() };
+                current_history_result(manager.is_current_consensus_v1(api), status.map_err(|e| match e.kind() {
+                    std::io::ErrorKind::InvalidInput => RpcError::General("invalid GC2 progress cursor".into()),
+                    std::io::ErrorKind::Unsupported => RpcError::General("GC2 progress unsupported".into()),
+                    _ => history_failure(api.history_read_kind_v1(&e)),
+                }))
             }).await?;
             return Ok(GetPalwFenceScheduleResponse {available:true,found:true,now_daa,view_json:view.to_string()});
         }
@@ -4877,16 +4872,25 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             if let Some(owner) = &wire_owner { owner.materialized_v1(); }
             let instance = self.consensus_manager.consensus();
             let session = instance.session().await;
-            let result = session.spawn_blocking(move |api| {
+            let result = session.clone().spawn_blocking(move |api| {
                 let _permit = permit;
                 let _wire_owner = wire_owner;
                 api.palw_gc2_selected_calendar_quote(tip, origin, accepted_daa, version, &packet)
+                    .map_err(|err| (api.history_read_kind_v1(&err), err))
             }).await;
+            let result = current_history_result(session.with_consensus_api_v1(|api| self.consensus_manager.is_current_consensus_v1(api)), Ok(result))?;
             let (now_daa, profile, adopted, allocation, current) = match result {
                 Ok(quote) => quote,
-                Err(err) => {
+                Err((kind, err)) => {
                     use std::io::ErrorKind;
+                    use kaspa_consensus_core::errors::consensus::{ConsensusError, HistoryReadV1 as H};
                     let capacity = kaspa_consensus_core::palw_gc2::selected_calendar::capacity_failure(&err);
+                    let typed = matches!(err.get_ref().and_then(|e| e.downcast_ref::<ConsensusError>()), Some(ConsensusError::History(..)));
+                    // An allocation rejection has a different meaning from an
+                    // incomplete history read. Never expose the latter as a quote.
+                    if !capacity && (typed || matches!(kind, H::GenerationChanged | H::Interrupted | H::Storage | H::Memory | H::Source)) {
+                        return Err(history_failure(kind));
+                    }
                     let retry = err.kind() == ErrorKind::WouldBlock && !capacity;
                     let category = match err.kind() {
                         _ if capacity => "insufficientReservedCapacity",
@@ -4899,6 +4903,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                     return Ok(GetPalwFenceScheduleResponse { available: !retry && err.kind() != ErrorKind::Unsupported, found: false, now_daa: 0,
                         view_json: serde_json::json!({"version":version,"point":tip,"origin":origin,
                             "acceptedDaa":accepted_daa,"category":category,"retrySameParent":retry,
+                            "historyRead":retry.then_some(kind.as_str()),"historyResume":retry.then_some(kind.resume_key()),
                             "reason":err.to_string()}).to_string() });
                 }
             };
@@ -6649,13 +6654,15 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         request: GetVirtualChainFromBlockRequest,
     ) -> RpcResult<GetVirtualChainFromBlockResponse> {
         let session = self.consensus_manager.consensus().session().await;
-
-        let page = self.consensus_converter.acceptance_page(
-            &session, request.start_hash, request.min_confirmation_count, request.include_accepted_transaction_ids,
-        ).await?;
-        let accepted_transaction_ids = page.ids();
-        let path = page.finish(&session).await?;
-        Ok(GetVirtualChainFromBlockResponse::new(path.removed, path.added, accepted_transaction_ids))
+        let result = async {
+            let page = self.consensus_converter.acceptance_page(
+                &session, request.start_hash, request.min_confirmation_count, request.include_accepted_transaction_ids,
+            ).await?;
+            let accepted_transaction_ids = page.ids();
+            let path = page.finish(&session).await?;
+            Ok(GetVirtualChainFromBlockResponse::new(path.removed, path.added, accepted_transaction_ids))
+        }.await;
+        current_history_result(session.with_consensus_api_v1(|api| self.consensus_manager.is_current_consensus_v1(api)), result)
     }
 
     async fn get_block_count_call(
@@ -7412,21 +7419,24 @@ Use getBalancesByAddresses for balances, or consolidate the address's UTXOs.",
         request: GetVirtualChainFromBlockV2Request,
     ) -> RpcResult<GetVirtualChainFromBlockV2Response> {
         let session = self.consensus_manager.consensus().session().await;
-        // sets to full by default
-        let data_verbosity_level = request.data_verbosity_level.or(Some(RpcDataVerbosityLevel::Full));
-        let verbosity: RpcAcceptanceDataVerbosity = data_verbosity_level.map(RpcAcceptanceDataVerbosity::from).unwrap_or_default();
-        let page = self.consensus_converter.acceptance_page(
-            &session, request.start_hash, request.min_confirmation_count, true,
-        ).await?;
-        let chain_blocks_accepted_transactions = self.consensus_converter
-            .accepted_transactions_for_page(&session, &verbosity, &page).await?;
-        let chain_path = page.finish(&session).await?;
+        let result = async {
+            // sets to full by default
+            let data_verbosity_level = request.data_verbosity_level.or(Some(RpcDataVerbosityLevel::Full));
+            let verbosity: RpcAcceptanceDataVerbosity = data_verbosity_level.map(RpcAcceptanceDataVerbosity::from).unwrap_or_default();
+            let page = self.consensus_converter.acceptance_page(
+                &session, request.start_hash, request.min_confirmation_count, true,
+            ).await?;
+            let chain_blocks_accepted_transactions = self.consensus_converter
+                .accepted_transactions_for_page(&session, &verbosity, &page).await?;
+            let chain_path = page.finish(&session).await?;
 
-        Ok(GetVirtualChainFromBlockV2Response {
-            removed_chain_block_hashes: chain_path.removed.into(),
-            added_chain_block_hashes: chain_path.added.into(),
-            chain_block_accepted_transactions: chain_blocks_accepted_transactions.into(),
-        })
+            Ok(GetVirtualChainFromBlockV2Response {
+                removed_chain_block_hashes: chain_path.removed.into(),
+                added_chain_block_hashes: chain_path.added.into(),
+                chain_block_accepted_transactions: chain_blocks_accepted_transactions.into(),
+            })
+        }.await;
+        current_history_result(session.with_consensus_api_v1(|api| self.consensus_manager.is_current_consensus_v1(api)), result)
     }
 
     // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -8545,7 +8555,7 @@ fn palw_carriage_from_current_instance<T>(current: impl Fn() -> bool, read: impl
 
 fn same_gc2_publication(before: u64, after: u64) -> RpcResult<()> {
     if before != after {
-        return Err(RpcError::General("GC2 publication changed during the read; retry".into()));
+        return Err(history_failure(kaspa_consensus_core::errors::consensus::HistoryReadV1::GenerationChanged));
     }
     Ok(())
 }
@@ -8554,7 +8564,8 @@ fn same_gc2_publication(before: u64, after: u64) -> RpcResult<()> {
 fn gc2_external_read_rejects_same_tip_credit_republication() {
     assert!(same_gc2_publication(0, 0).is_ok());
     assert!(same_gc2_publication(8, 8).is_ok());
-    assert!(same_gc2_publication(8, 9).is_err());
+    assert_eq!(same_gc2_publication(8, 9).unwrap_err().history_read_v1(),
+        Some(kaspa_consensus_core::errors::consensus::HistoryReadV1::GenerationChanged));
     assert!(same_gc2_publication(9, 8).is_err());
 }
 
@@ -9434,4 +9445,26 @@ mod storage_metrics_tests {
             assert_eq!(storage_metrics_from_sample(true, || Some(bytes)).unwrap().storage_size_bytes, bytes);
         }
     }
+}
+
+// Expose only stable categories on the public transport, never local paths.
+fn history_failure(kind: kaspa_consensus_core::errors::consensus::HistoryReadV1) -> RpcError {
+    kaspa_consensus_core::errors::consensus::ConsensusError::History(kind, "selected history read unavailable".into()).into()
+}
+
+fn current_history_result<T>(current: bool, result: RpcResult<T>) -> RpcResult<T> {
+    if !current {
+        return Err(history_failure(kaspa_consensus_core::errors::consensus::HistoryReadV1::GenerationChanged));
+    }
+    result
+}
+
+#[cfg(test)]
+#[test]
+fn replaced_history_instance_invalidates_success_and_failure() {
+    use kaspa_consensus_core::errors::consensus::HistoryReadV1 as H;
+    for result in [Ok(1), Err(history_failure(H::InvalidData)), Err(history_failure(H::Source))] {
+        assert_eq!(current_history_result(false, result).unwrap_err().history_read_v1(), Some(H::GenerationChanged));
+    }
+    assert_eq!(current_history_result::<()>(true, Err(history_failure(H::Storage))).unwrap_err().history_read_v1(), Some(H::Storage));
 }

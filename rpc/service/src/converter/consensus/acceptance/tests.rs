@@ -269,3 +269,30 @@ fn page_rechecks_supplied_paths_and_aba_but_never_crosses_import_or_retention() 
         assert_eq!(db.calls.load(std::sync::atomic::Ordering::SeqCst), if matches!(change, 2..=5) { 1 } else { 2 });
     }
 }
+
+#[test]
+fn failed_acceptance_reads_require_the_original_stamp_even_at_the_same_tip() {
+    use kaspa_consensus_core::errors::consensus::HistoryReadV1 as H;
+    let mut db = LongPage::new();
+    let page = AcceptancePage::read(&db, db.headers[0].hash, 20, 0, true).unwrap();
+    let origin = page.origin;
+    let source = || origin.required(ConsensusError::MissingData(h(3)).into());
+    assert_eq!(origin.failure(&db, source()).history_read_v1(), Some(H::Source));
+    assert_eq!(origin.failure(&db, inconsistent()).history_read_v1(), Some(H::InvalidData));
+    for kind in [H::Continue, H::Storage, H::Memory, H::Interrupted, H::Unavailable] {
+        let error = ConsensusError::History(kind, "local".into()).into();
+        assert_eq!(origin.failure(&db, error).history_read_v1(), Some(kind));
+    }
+    for change in 0..3 {
+        db.view = origin.stamp.unwrap();
+        match change {
+            0 => db.view.generation += 2,
+            1 => db.view.history.import_epoch += 1,
+            _ => db.view.retention_root = h(100),
+        }
+        for error in [source(), inconsistent()] {
+            assert_eq!(origin.failure(&db, error).history_read_v1(), Some(H::GenerationChanged));
+        }
+    }
+    assert_eq!(db.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+}

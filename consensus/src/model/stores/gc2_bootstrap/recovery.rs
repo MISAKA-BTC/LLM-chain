@@ -141,14 +141,21 @@ fn declared<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(input: D) -> 
 
 impl Manifest {
     fn layout(&self) -> io::Result<(u16, bool, bool)> {
-        if self.db_version == crate::consensus::factory::LATEST_DB_VERSION
-            && (self.max_link_version.is_none() || self.multiset_deltas.is_none() || self.packed_bodies.is_none())
-        {
-            return Err(invalid("GC2 v11 manifest omits a storage format declaration"));
-        }
-        let links = self.max_link_version.unwrap_or_else(legacy_link_version);
-        let deltas = self.multiset_deltas.unwrap_or(false);
-        let bodies = self.packed_bodies.unwrap_or(false);
+        use crate::consensus::factory::{LATEST_DB_VERSION, PRE_GC2_COMPACTION_DB_VERSION};
+        let (links, deltas, bodies) = match self.db_version {
+            // Each absent historical field independently means full rows.
+            // Even a partial explicit declaration may never widen v10.
+            PRE_GC2_COMPACTION_DB_VERSION => (
+                self.max_link_version.unwrap_or_else(legacy_link_version),
+                self.multiset_deltas.unwrap_or(false),
+                self.packed_bodies.unwrap_or(false),
+            ),
+            LATEST_DB_VERSION => match (self.max_link_version, self.multiset_deltas, self.packed_bodies) {
+                (Some(links), Some(deltas), Some(bodies)) => (links, deltas, bodies),
+                _ => return Err(invalid("GC2 v11 manifest omits a storage format declaration")),
+            },
+            _ => return Err(invalid("unsupported GC2 generation database version")),
+        };
         if !supports_generation(self.db_version, links, deltas, bodies) {
             return Err(invalid("GC2 manifest storage formats conflict with the writer version"));
         }
@@ -789,6 +796,32 @@ mod tests {
         raw["maxLinkVersion"] = 2.into();
         raw["multisetDeltas"] = false.into();
         raw["packedBodies"] = false.into();
+        for mask in 1..7 {
+            let mut partial = raw.clone();
+            for (index, name) in ["maxLinkVersion", "multisetDeltas", "packedBodies"].iter().enumerate() {
+                if mask & (1 << index) != 0 {
+                    partial.as_object_mut().unwrap().remove(*name);
+                }
+            }
+            assert_eq!(layout(&partial).unwrap(), (2, false, false));
+            let mut forbidden = partial.clone();
+            let (field, value) = if mask & 1 == 0 {
+                ("maxLinkVersion", serde_json::json!(3))
+            } else if mask & 2 == 0 {
+                ("multisetDeltas", serde_json::json!(true))
+            } else {
+                ("packedBodies", serde_json::json!(true))
+            };
+            forbidden[field] = value;
+            assert!(layout(&forbidden).is_err());
+            partial["dbVersion"] = 11.into();
+            assert!(layout(&partial).is_err());
+        }
+        for version in [9, 12] {
+            let mut unsupported = raw.clone();
+            unsupported["dbVersion"] = version.into();
+            assert!(layout(&unsupported).is_err());
+        }
         assert_eq!(layout(&raw).unwrap(), (2, false, false));
         raw["dbVersion"] = 11.into();
         assert_eq!(layout(&raw).unwrap(), (2, false, false));

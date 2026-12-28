@@ -34,7 +34,9 @@ pub(super) fn check(c: &Consensus) -> io::Result<()> {
     }
     if c.lkg_virtual_state.load_versioned().0 != generation || c.pruning_point_store.read().pruning_point().map_err(completed)? != served
     {
-        return Err(io::ErrorKind::WouldBlock.into());
+        return Err(crate::model::stores::gc2_bootstrap::recovery::availability::generation_changed(
+            "GC2 executable state changed during verification",
+        ));
     }
     Ok(())
 }

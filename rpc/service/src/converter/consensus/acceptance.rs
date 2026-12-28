@@ -5,7 +5,8 @@ use kaspa_consensus_core::{api::{ConsensusApi, VirtualChainStampV1}, hashing, me
 use std::collections::HashSet;
 
 pub(super) fn inconsistent() -> RpcError {
-    RpcError::General("virtual chain acceptance differs from its committed prefix".into())
+    use kaspa_consensus_core::errors::consensus::{ConsensusError, HistoryReadV1};
+    ConsensusError::History(HistoryReadV1::InvalidData, "virtual chain acceptance differs from its committed prefix".into()).into()
 }
 
 // A valid script need not encode a standalone address. Preserve the
@@ -62,7 +63,10 @@ fn snapshot(api: &dyn ConsensusApi) -> RpcResult<Option<VirtualChainStampV1>> {
 
 fn path(api: &dyn ConsensusApi, start: BlockHash, limit: usize, confirmations: u64,
     stamp: Option<VirtualChainStampV1>) -> RpcResult<ChainPath> {
+    // Keep an unknown caller-supplied start distinct from a missing row
+    // on a path the node has already selected.
     let mut delta = api.get_virtual_chain_from_block(start, Some(limit))?;
+    let required_header = |block| header(api, block).map_err(|e| PageOrigin { stamp, read_here: true }.required(e));
     if confirmations > 0 && !delta.added.is_empty() {
         // A bracketed path already proves membership up to its checked sink.
         // Do not start a second, potentially multi-slice ancestry walk.
@@ -76,11 +80,11 @@ fn path(api: &dyn ConsensusApi, start: BlockHash, limit: usize, confirmations: u
             }
             sink
         };
-        let score = header(api, sink)?.blue_score;
+        let score = required_header(sink)?.blue_score;
         while let Some(&block) = delta.added.last() {
             // Preserve the existing strict Blue-score cut. A DAA plateau
             // does not imply zero or additional confirmations.
-            if score.saturating_sub(header(api, block)?.blue_score) > confirmations {
+            if score.saturating_sub(required_header(block)?.blue_score) > confirmations {
                 break;
             }
             delta.added.pop();
@@ -130,6 +134,32 @@ struct PageOrigin {
 }
 
 impl PageOrigin {
+    // A failed read is evidence about this publication only if the stamp
+    // still matches. Do not start another bounded walk to classify a failure.
+    fn failure(self, api: &dyn ConsensusApi, error: RpcError) -> RpcError {
+        match snapshot(api) {
+            Err(unavailable) => unavailable,
+            Ok(now) if now != self.stamp => changed(),
+            Ok(_) => error,
+        }
+    }
+
+    fn required(self, error: RpcError) -> RpcError {
+        use kaspa_consensus_core::errors::consensus::{ConsensusError, HistoryReadV1};
+        use kaspa_consensus_core::utxo::utxo_inquirer::UtxoInquirerError as Inquiry;
+        if self.stamp.is_some() && matches!(&error, RpcError::ConsensusError(ConsensusError::UtxoInquirerError(
+            Inquiry::InvalidAcceptanceData(_) | Inquiry::MissingTransactionIndexOfBlock(_, _) | Inquiry::MissingUtxoEntryForOutpoint(_)
+        ))) {
+            return inconsistent();
+        }
+        if self.stamp.is_some() && matches!(&error, RpcError::ConsensusError(
+            ConsensusError::MissingData(_) | ConsensusError::HeaderNotFound(_) | ConsensusError::BlockNotFound(_)
+        )) {
+            return ConsensusError::History(HistoryReadV1::Source, "required acceptance source unavailable".into()).into();
+        }
+        error
+    }
+
     fn check_scope(&self, current: Option<VirtualChainStampV1>) -> RpcResult<()> {
         let scope = |v: VirtualChainStampV1| (v.history, v.retention_root);
         if self.stamp.map(scope) != current.map(scope) { return Err(changed()); }
@@ -162,11 +192,12 @@ impl ConsensusConverter {
 impl AcceptancePage {
     fn read(api: &dyn ConsensusApi, start: BlockHash, limit: usize, confirmations: u64, include_data: bool) -> RpcResult<Self> {
         let origin = PageOrigin { stamp: snapshot(api)?, read_here: true };
-        let delta = path(api, start, limit, confirmations, origin.stamp)?;
+        let delta = path(api, start, limit, confirmations, origin.stamp).map_err(|e| origin.failure(api, e))?;
         if !include_data {
             return Ok(Self { origin, start, confirmations, delta, groups: Vec::new() });
         }
         Self::load(api, origin, start, confirmations, delta, Some(limit))
+            .map_err(|e| origin.failure(api, origin.required(e)))
     }
 
     fn load(
@@ -207,11 +238,14 @@ impl AcceptancePage {
             .clone()
             .spawn_blocking(move |api| {
                 let origin = PageOrigin { stamp: snapshot(api)?, read_here: false };
-                let start = match delta.removed.first() {
-                    Some(&from) => from,
-                    None => api.get_selected_parent_hash(*delta.added.first().ok_or_else(inconsistent)?)?,
+                let load = || {
+                    let start = match delta.removed.first() {
+                        Some(&from) => from,
+                        None => api.get_selected_parent_hash(*delta.added.first().ok_or_else(inconsistent)?)?,
+                    };
+                    Self::load(api, origin, start, 0, delta, limit)
                 };
-                Self::load(api, origin, start, 0, delta, limit)
+                load().map_err(|e| origin.failure(api, origin.required(e)))
             })
             .await
     }
@@ -243,11 +277,17 @@ impl AcceptancePage {
         }
         // Includes supplied paths, backends without a stamp, tip growth and
         // ABA. Accept an extension only with all detachments and the same prefix.
-        let current = path(api, start, delta.added.len().max(1), confirmations, now)?;
+        let current = path(api, start, delta.added.len().max(1), confirmations, now)
+            .map_err(|e| PageOrigin { stamp: now, read_here: true }.failure(api, e))?;
         if !same_prefix(&delta, &current) || snapshot(api)? != now {
             return Err(changed());
         }
         Ok(delta)
+    }
+
+    pub(super) async fn failed_body(&self, session: &ConsensusProxy, error: RpcError) -> RpcError {
+        let origin = self.origin;
+        session.clone().spawn_blocking(move |api| origin.failure(api, origin.required(error))).await
     }
 
     pub(crate) async fn finish(self, session: &ConsensusProxy) -> RpcResult<ChainPath> {

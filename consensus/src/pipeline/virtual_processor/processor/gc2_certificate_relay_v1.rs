@@ -78,7 +78,7 @@ impl VirtualStateProcessor {
             return Err(pending("GC2 observations await virtual publication"));
         }
         if self.lkg_virtual_state.load_versioned().0 != expected {
-            return Err(pending("GC2 virtual publication changed during checkpoint read"));
+            return Err(crate::model::stores::gc2_bootstrap::recovery::availability::generation_changed("GC2 virtual publication changed during checkpoint read"));
         }
         Ok(expected)
     }
