@@ -67,6 +67,41 @@ impl SessionClock {
     }
 }
 
+// Treat a late failure exactly like a late success. A failed lookup on an
+// old socket must never change the retry decision on the current one.
+fn market_read_result<T>(current: bool, result: RpcResult<T>, reason: &'static str) -> RpcResult<T> {
+    use kaspa_rpc_core::error::{DiagnosticCode, RetryClass, RpcDiagnostic, RpcError};
+    if current {
+        return result;
+    }
+    Err(RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
+        DiagnosticCode::Conflict, RetryClass::Replan, reason.into(),
+    ))))
+}
+
+#[cfg(test)]
+#[test]
+fn superseded_failures_do_not_change_the_current_market_retry_class() {
+    use kaspa_rpc_core::error::{DiagnosticCode, RetryClass, RpcDiagnostic, RpcError};
+    let clock = SessionClock::default();
+    let failure = || RpcResult::<()>::Err(RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
+        DiagnosticCode::Corrupt, RetryClass::AfterRecovery, "old response".into(),
+    ))));
+    for key in ["capacity/claim", "market-action/tx", "payout/request"] {
+        let first = clock.begin(key).unwrap();
+        let err = market_read_result(clock.current(&first), failure(), "superseded").unwrap_err();
+        assert_eq!(err.diagnostic().unwrap().code, DiagnosticCode::Corrupt);
+        let newer = clock.begin(key).unwrap();
+        for result in [failure(), Ok(())] {
+            let err = market_read_result(clock.current(&first), result, "superseded").unwrap_err();
+            assert_eq!(err.diagnostic().unwrap().retry, RetryClass::Replan);
+        }
+        clock.invalidate();
+        let err = market_read_result(clock.current(&newer), failure(), "superseded").unwrap_err();
+        assert_eq!(err.diagnostic().unwrap().code, DiagnosticCode::Conflict);
+    }
+}
+
 #[cfg(test)]
 #[test]
 fn superseded_market_observations_never_reappear_after_cancellation() {
@@ -469,13 +504,8 @@ impl KaspaRpcClient {
         let session = self.begin_observation(&key).ok_or_else(|| RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
             DiagnosticCode::RouteIsFull, RetryClass::AfterRecovery, "capacity observation limit reached".into(),
         ))))?;
-        let doc = kaspa_rpc_core::market_capacity::read_capacity(self, contract, claim, round).await?;
-        if !self.same_read_session(&session) {
-            return Err(RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
-                DiagnosticCode::Conflict, RetryClass::Replan, "market capacity read superseded".into(),
-            ))));
-        }
-        Ok(doc)
+        let doc = kaspa_rpc_core::market_capacity::read_capacity(self, contract, claim, round).await;
+        market_read_result(self.same_read_session(&session), doc, "market capacity read superseded")
     }
 
     /// A new observation for this request supersedes an older one, including
@@ -489,12 +519,7 @@ impl KaspaRpcClient {
             DiagnosticCode::RouteIsFull, RetryClass::AfterRecovery, "market action observation limit reached".into(),
         ))))?;
         let doc = kaspa_rpc_core::market_action::read_action(self, pin).await;
-        if !self.same_read_session(&session) {
-            return Err(RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
-                DiagnosticCode::Conflict, RetryClass::Replan, "market action receipt superseded".into(),
-            ))));
-        }
-        doc
+        market_read_result(self.same_read_session(&session), doc, "market action receipt superseded")
     }
 
     /// A new observation for this request supersedes an older one, including
@@ -507,13 +532,8 @@ impl KaspaRpcClient {
         let session = self.begin_observation(&key).ok_or_else(|| RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
             DiagnosticCode::RouteIsFull, RetryClass::AfterRecovery, "payout observation limit reached".into(),
         ))))?;
-        let doc = kaspa_rpc_core::market_payout::read_protected_payment(self, pin).await?;
-        if !self.same_read_session(&session) {
-            return Err(RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
-                DiagnosticCode::Conflict, RetryClass::Replan, "payment receipt superseded".into(),
-            ))));
-        }
-        Ok(doc)
+        let doc = kaspa_rpc_core::market_payout::read_protected_payment(self, pin).await;
+        market_read_result(self.same_read_session(&session), doc, "payment receipt superseded")
     }
 
     pub fn same_read_session(&self, session: &ReadSession) -> bool {

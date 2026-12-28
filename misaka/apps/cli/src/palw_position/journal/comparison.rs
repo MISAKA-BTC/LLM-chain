@@ -16,6 +16,9 @@ impl Update {
     }
 }
 
+// 131 compact public output references plus the two order fingerprints.
+const RECORD_LIMIT: usize = 128 * 1024;
+
 // A missing observation in v1/v2 is distinct from an observed absence.
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -38,17 +41,26 @@ struct Record {
     checkpoint: Option<OrderCheckpoint>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     observation: Option<Observation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    credits: Option<CreditHistory>,
     check: Hash64,
 }
 
 impl Record {
     fn checksum(&self, scope: Hash64) -> Result<Hash64, CliError> {
+        if self.credits.is_some() && (self.observation.is_none() || self.checkpoint.is_none()) {
+            return Err(error("unbound POSITION payment comparison"));
+        }
         if let Some(observation) = self.observation {
             let anchor = self.anchor.ok_or_else(|| error("missing POSITION snapshot"))?;
             if self.checkpoint.is_some_and(|p| p.anchor() != anchor) || observation.selected.into_iter().chain(observation.withdrawn).any(|a| {
                 a.source_index == 0 || a.source == Hash64::default() || a.accepting == Hash64::default()
             }) {
                 return Err(error("inconsistent POSITION acceptance record"));
+            }
+            if let (Some(point), Some(rows)) = (self.checkpoint, &self.credits) {
+                rows.validate().map_err(error)?;
+                return digest(&("position-comparison-v4",scope,self.revision,point,observation,rows));
             }
             return match self.checkpoint {
                 Some(point) => digest(&("position-comparison-v3", scope, self.revision, point, observation)),
@@ -104,14 +116,14 @@ fn lock(path: &Path) -> Result<File, CliError> {
 }
 
 fn publish(guard: &File, path: &Path, scope: Hash64, update: Option<Update>,
-    observation: Option<Observation>,
+    observation: Option<Observation>, credits: Option<CreditHistory>,
 ) -> CliResult {
     let mut file = tempfile::NamedTempFile::new_in(path.parent().ok_or_else(|| error("missing comparison parent"))?).map_err(error)?;
     let revision = digest(&file.path().as_os_str().as_encoded_bytes())?;
     let mut value = Record {
         revision, anchor: update.map(Update::anchor),
         checkpoint: match update { Some(Update::Order(point)) => Some(point), _ => None },
-        observation, check: Hash64::default(),
+        observation, credits, check: Hash64::default(),
     };
     value.check = value.checksum(scope)?;
     serde_json::to_writer(file.as_file_mut(), &value).map_err(error)?;
@@ -126,7 +138,7 @@ impl Comparison {
         let path = path(dir, &node.params, stamp.operation, &endpoint)?;
         let scope = digest(&(stamp, path.file_name().ok_or_else(|| error("missing cursor name"))?.as_encoded_bytes()))?;
         let _guard = lock(&path)?;
-        let prior = read::<Record>(&path, 4096)?;
+        let prior = read::<Record>(&path, RECORD_LIMIT)?;
         if let Some(row) = &prior {
             row.validate(scope)?;
         }
@@ -152,11 +164,28 @@ impl Comparison {
         old.selected.filter(|a| verified && Some(*a) != selected).or(old.withdrawn)
     }
 
+    pub(super) fn compare_credits(&self, result: &mut Value, can_advance:bool) -> Result<Option<CreditHistory>,CliError>{
+        let previous=self.prior.as_ref().and_then(|r|r.credits.as_ref());
+        let epoch=result["observed"]["importEpoch"].as_str().map(|s|s.parse::<u64>().map_err(error)).transpose()?;
+        let (report, current)=kaspa_rpc_core::market_order::compare_order_credits(result,previous,epoch,can_advance).map_err(error)?;
+        result["paymentComparison"]=report;
+        // The independent order cursor may advance even when a queue page
+        // is missing. Preserve the last full comparison across that gap.
+        Ok(current.or_else(||previous.cloned()))
+    }
+
+    #[cfg(test)]
     pub(super) fn commit(
         self, next: Option<Update>, selected: Option<Acceptance>, deliver: impl FnOnce() -> CliResult,
     ) -> CliResult {
+        self.commit_with_credits(next,selected,None,deliver)
+    }
+
+    pub(super) fn commit_with_credits(
+        self, next:Option<Update>,selected:Option<Acceptance>,credits:Option<CreditHistory>,deliver:impl FnOnce()->CliResult
+    )->CliResult {
         let guard = lock(&self.path)?;
-        if read::<Record>(&self.path, 4096)? != self.prior {
+        if read::<Record>(&self.path, RECORD_LIMIT)? != self.prior {
             return Err(error("another POSITION read or reset changed the previous observation"));
         }
         // Never print a stale comparison after another reader committed
@@ -164,7 +193,7 @@ impl Comparison {
         deliver()?;
         if next.is_some() {
             let withdrawn = self.last_withdrawn(selected, true);
-            publish(&guard, &self.path, self.scope, next, Some(Observation { selected, withdrawn }))?;
+            publish(&guard, &self.path, self.scope, next, Some(Observation { selected, withdrawn }),credits)?;
         }
         Ok(())
     }
@@ -180,7 +209,7 @@ pub(in crate::palw_position) fn forget(ctx: &Ctx, operation: Hash64) -> CliResul
     let guard = lock(&path)?;
     // A fresh empty revision prevents a late, initially empty reader from
     // recreating an observation after a concurrent reset.
-    publish(&guard, &path, Hash64::default(), None, None)?;
+    publish(&guard, &path, Hash64::default(), None, None, None)?;
     println!("{}", json!({"operation":operation,"settlementForgotten":true,"localOnly":true}));
     Ok(())
 }
@@ -283,9 +312,44 @@ mod tests {
         assert!(changed.validate(scope).is_err());
         {
             let guard = lock(&path).unwrap();
-            publish(&guard, &path, Hash64::default(), None, None).unwrap();
+            publish(&guard, &path, Hash64::default(), None, None, None).unwrap();
         }
         assert!(current.commit(Some(Update::Order(point)), None, || panic!("stale publication")).is_err());
         assert_eq!(read_cursor().previous(anchor), None);
+    }
+
+    #[test]
+    fn incomplete_queue_read_preserves_the_saved_credit_until_a_full_recheck() {
+        use std::os::unix::fs::PermissionsExt;
+        let h=Hash64::from_u64_word;
+        let dir=tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(),std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path=dir.path().join("cursor.json");
+        let scope=h(1);
+        let open=||Comparison{path:path.clone(), scope, prior:read::<Record>(&path,RECORD_LIMIT).unwrap()};
+        let point:OrderCheckpoint=serde_json::from_value(json!({"anchor":[h(2),h(3)],"scope":h(4),"primary":h(5),"replaced":null})).unwrap();
+        let next=Some(Update::Order(point));
+        let first:CreditHistory=serde_json::from_value(json!([{"transactionId":h(6),"index":0,
+            "paymentBlock":h(7),"accepting":h(8),"source":h(9)}])).unwrap();
+        open().commit_with_credits(next,None,Some(first.clone()),||Ok(())).unwrap();
+        let read=open();
+        let mut reply=json!({"observed":{"importEpoch":"2"},"settlement":{"order":h(10),"tip":h(2),"generation":"3","latest":{"row":{}}},
+            "orderRefund":{"orderId":h(10),"progress":null,"reason":"historyUnavailable"}});
+        let retained=read.compare_credits(&mut reply,true).unwrap();
+        assert_eq!(reply["paymentComparison"]["complete"],false);
+        assert_eq!(reply["paymentComparison"]["previousUnconfirmed"][0]["transactionId"],json!(h(6)));
+        read.commit_with_credits(next,None,retained,||Ok(())).unwrap();
+        let mut saved=open().prior.unwrap();
+        saved.validate(scope).unwrap();
+        assert_eq!(saved.credits,Some(first));
+        saved.credits=None;
+        assert!(saved.validate(scope).is_err());
+        let bytes=std::fs::read(&path).unwrap();
+        reply["orderRefund"]=Value::Null;
+        let read=open();
+        let complete=read.compare_credits(&mut reply,true).unwrap();
+        assert_eq!(reply["paymentComparison"]["complete"],true);
+        assert!(read.commit_with_credits(next,None,complete,||Err(error("reader disconnected"))).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(),bytes);
     }
 }

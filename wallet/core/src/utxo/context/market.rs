@@ -68,8 +68,11 @@ impl UtxoContext {
         self.read_market(&format!("position/{model}/{owner}"), genesis, None, Request::Position(request)).await
     }
 
-    /// Persist nextCheckpoint only after displaying both orders. Preserve
-    /// the old checkpoint on failure, null or a superseded read.
+    /// Pin the trusted contract locally. Store nextPaymentCheckpoint
+    /// after consuming both comparisons to track historical outputs.
+    /// For settlement alone, nextCheckpoint is still accepted. Keep the
+    /// prior string on null, a superseded read or error. Never send it
+    /// to a peer or use it as a spendability decision.
     pub async fn observe_moe3_order_update(
         &self,
         contract: &str,
