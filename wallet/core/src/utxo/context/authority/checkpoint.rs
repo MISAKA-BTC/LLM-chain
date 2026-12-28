@@ -51,57 +51,6 @@ fn binding(contract: &Contract, bytes: &[u8]) -> Result<[u8; 32]> {
     Ok(hash.finalize().into())
 }
 
-fn removal_shape(old: Hash64, tip: Hash64, removed: &[Hash64], added: &[Hash64]) -> Result<()> {
-    if removed.len() > 32 || added.len() > 262_144 {
-        return Err(missing());
-    }
-    let mut seen = std::collections::BTreeSet::new();
-    if removed.first() != Some(&old) || removed.contains(&tip)
-        || removed.iter().chain(added).any(|&id| id == Hash64::default() || !seen.insert(id))
-        || (seen.contains(&tip) && added.last() != Some(&tip))
-    {
-        return Err(Error::StaleUtxoObservation);
-    }
-    Ok(())
-}
-
-async fn verify_removal(rpc: &DynRpcApi, old: Hash64, tip: Hash64) -> Result<()> {
-    use kaspa_rpc_core::{RpcDataVerbosityLevel, market_action::ActionCheckpoint};
-    let page = rpc.get_virtual_chain_from_block(old, false, Some(0)).await.map_err(|_| missing())?;
-    let removed = &page.removed_chain_block_hashes;
-    let added = &page.added_chain_block_hashes;
-    removal_shape(old, tip, removed, added)?;
-    if !page.accepted_transaction_ids.is_empty() {
-        return Err(Error::StaleUtxoObservation);
-    }
-    if !added.is_empty() {
-        // Reuse the bounded, dual-projection path check through the live tip.
-        // No transaction is being relocated by this account observation.
-        let path = ActionCheckpoint::withdrawal_path(rpc, old, tip).await.map_err(|_| missing())?;
-        if &path.removed_chain_block_hashes != removed || !path.added_chain_block_hashes.starts_with(added) {
-            return Err(Error::StaleUtxoObservation);
-        }
-    } else {
-        // A retreat to an ancestor has no added suffix to authenticate.
-        // Match both projections and follow every detached header to the
-        // tip whose live header and account were checked by the caller.
-        let details = rpc.get_virtual_chain_from_block_v2(old, Some(RpcDataVerbosityLevel::Low), Some(0))
-            .await.map_err(|_| missing())?;
-        if details.removed_chain_block_hashes.as_slice() != removed.as_slice()
-            || !details.added_chain_block_hashes.is_empty() || !details.chain_block_accepted_transactions.is_empty()
-        {
-            return Err(Error::StaleUtxoObservation);
-        }
-        let mut cursor = old;
-        for &block in removed {
-            if block != cursor { return Err(Error::StaleUtxoObservation); }
-            cursor = crate::utxo::payments::checked_history_parent(rpc, block, false).await.map_err(|_| missing())?;
-        }
-        if cursor != tip { return Err(Error::StaleUtxoObservation); }
-    }
-    Ok(())
-}
-
 impl Saved {
     pub(super) fn new(contract: &Contract, snapshot: Snapshot, parent: Hash64, salt: String, detail: Detail) -> Result<Self> {
         let saved = Self { snapshot, parent, salt, detail };
@@ -248,7 +197,8 @@ impl Saved {
         let historical;
         let retained = if !selected {
             // A pruned header or a missing asset view is never a withdrawal.
-            verify_removal(rpc, old, current.selected).await?;
+            kaspa_rpc_core::market_action::ActionCheckpoint::withdrawal_path(rpc, old, current.selected)
+                .await.map_err(|_| missing())?;
             None
         } else if old == current.selected {
             Some(detail)
@@ -301,22 +251,6 @@ impl UtxoContext {
 mod tests {
     use super::*;
     use kaspa_consensus_core::{evm::EvmAddress, network::NetworkType, pq_accounts::wallet::{Authority, Freeze}};
-
-    #[test]
-    fn pq_removal_requires_a_unique_old_prefix_and_terminal_live_tip() {
-        let h = Hash64::from_u64_word;
-        let check = |removed: &[Hash64], added: &[Hash64]| removal_shape(h(1), h(5), removed, added);
-        assert!(check(&[h(1), h(2)], &[]).is_ok());
-        assert!(check(&[h(1)], &[h(3), h(5)]).is_ok());
-        assert!(check(&[h(1)], &[h(3)]).is_ok()); // prefix, still needs the full path
-        assert!(check(&[], &[h(5)]).is_err());
-        assert!(check(&[h(2), h(1)], &[]).is_err());
-        assert!(check(&[h(1), h(2)], &[h(2)]).is_err());
-        assert!(check(&[h(1), h(5)], &[]).is_err());
-        assert!(check(&[h(1)], &[h(5), h(3)]).is_err());
-        assert!(check(&[h(1)], &[Hash64::default()]).is_err());
-        assert!(check(&(1..=33).map(h).collect::<Vec<_>>(), &[]).is_err());
-    }
 
     fn fixture() -> Result<(Contract, Saved)> {
         let h = Hash64::from_u64_word;

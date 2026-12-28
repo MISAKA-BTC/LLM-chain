@@ -74,6 +74,34 @@ fn check_groups(
     Ok(found)
 }
 
+// An empty added suffix can only describe a retreat to an ancestor.
+// An empty page, a continuation or incomplete projections cannot do so.
+fn retreat_shape(from: Hash64, tip: Hash64, ids: &PathPage, details: &Details) -> RpcResult<()> {
+    let removed = &ids.removed_chain_block_hashes;
+    detached_budget(removed.len())?;
+    let mut seen = BTreeSet::new();
+    if tip == Hash64::default() || removed.first() != Some(&from)
+        || removed.as_slice() != details.removed_chain_block_hashes.as_slice()
+        || !ids.added_chain_block_hashes.is_empty() || !details.added_chain_block_hashes.is_empty()
+        || !ids.accepted_transaction_ids.is_empty() || !details.chain_block_accepted_transactions.is_empty()
+        || removed.iter().any(|&id| id == tip || id == Hash64::default() || !seen.insert(id))
+    {
+        return Err(changed());
+    }
+    Ok(())
+}
+
+async fn detached_join(client: &(impl RpcApi + ?Sized), from: Hash64, removed: &[Hash64]) -> RpcResult<Hash64> {
+    detached_budget(removed.len())?;
+    let mut join = from;
+    for &block in removed {
+        if block != join { return Err(changed()); }
+        let (selected, parent, _) = header(client, block).await?;
+        join = detached_link(join, block, selected, parent)?;
+    }
+    Ok(join)
+}
+
 impl ActionCheckpoint {
     /// Verify one bounded V1/V2 page before using its IDs or the absence
     /// of an ID. The caller owns the session, duplicate and page budgets.
@@ -83,12 +111,7 @@ impl ActionCheckpoint {
     ) -> RpcResult<Option<(Hash64, Hash64)>> {
         detached_budget(ids.removed_chain_block_hashes.len())?;
         let (&end, prefix) = ids.added_chain_block_hashes.split_last().ok_or_else(missing)?;
-        let mut join = cursor;
-        for &block in &ids.removed_chain_block_hashes {
-            if block != join { return Err(changed()); }
-            let (selected, parent, _) = header(client, block).await?;
-            join = detached_link(join, block, selected, parent)?;
-        }
+        let join = detached_join(client, cursor, &ids.removed_chain_block_hashes).await?;
         let (selected, _, start) = header(client, join).await?;
         if !selected || ids.added_chain_block_hashes.contains(&join) { return Err(changed()); }
         let (live, parent, last) = header(client, end).await?;
@@ -98,6 +121,20 @@ impl ActionCheckpoint {
             if !selected || before != join { return Err(changed()); }
         }
         check_groups(join, start.accepted_id_merkle_root, last.accepted_id_merkle_root, ids, details, packet)
+    }
+
+    /// Verify a single removal-only page. Both the original header and
+    /// the join must still agree with the same live tip after the walk.
+    pub async fn verify_retreat(
+        client: &(impl RpcApi + ?Sized), from: Hash64, tip: Hash64, ids: &PathPage, details: &Details,
+    ) -> RpcResult<()> {
+        retreat_shape(from, tip, ids, details)?;
+        if detached_join(client, from, &ids.removed_chain_block_hashes).await? != tip
+            || !header(client, tip).await?.0 || header(client, from).await?.0 || client.get_sink().await?.sink != tip
+        {
+            return Err(changed());
+        }
+        Ok(())
     }
 
     /// A structural path alone does not prove absence of a signed packet.
@@ -146,6 +183,12 @@ async fn withdrawal(
             return Err(missing());
         }
         let details = client.get_virtual_chain_from_block_v2(cursor, Some(RpcDataVerbosityLevel::Low), Some(0)).await?;
+        if page.added_chain_block_hashes.is_empty() {
+            if cursor != from || !seen.is_empty() { return Err(changed()); }
+            ActionCheckpoint::verify_retreat(client, from, tip, &page, &details).await?;
+            check_reselection(None, selected)?;
+            return Ok(page);
+        }
         if let Some(location) = ActionCheckpoint::verify_history_page(client, cursor, &page, &details, packet).await?
             && found.replace(location).is_some()
         {
@@ -236,6 +279,26 @@ mod tests {
         assert!(check_reselection(location, Some((h(9), h(6)))).is_err());
         assert!(check_reselection(None, location).is_err());
         assert!(check_reselection(read(h(99), h(88)).unwrap(), None).is_ok());
+    }
+
+    #[test]
+    fn ancestor_retreat_requires_two_exact_removal_only_projections() {
+        let (mut ids, mut details, _) = sample();
+        let check = |ids: &PathPage, details: &Details| retreat_shape(h(7), h(5), ids, details);
+        assert!(check(&ids, &details).is_err());
+        ids.added_chain_block_hashes.clear();
+        details.added_chain_block_hashes = vec![].into();
+        assert!(check(&ids, &details).is_err());
+        ids.accepted_transaction_ids.clear();
+        assert!(check(&ids, &details).is_err());
+        details.chain_block_accepted_transactions = vec![].into();
+        check(&ids, &details).unwrap();
+        for removed in [vec![], vec![h(6)], vec![h(7), h(5)], vec![h(7), h(6), h(7)], vec![h(7), Hash64::default()]] {
+            ids.removed_chain_block_hashes = removed.clone();
+            assert!(check(&ids, &details).is_err());
+            details.removed_chain_block_hashes = removed.into();
+            assert!(check(&ids, &details).is_err());
+        }
     }
 
     #[test]

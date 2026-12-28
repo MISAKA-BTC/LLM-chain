@@ -2,7 +2,6 @@
 //! acceptance. Neither a vanished input nor a returned input proves the
 //! identity of its spender. Never resubmit an ambiguous payment here.
 mod acceptance;
-pub(super) use acceptance::parent as checked_history_parent;
 mod dispatch;
 pub(crate) use dispatch::Dispatch;
 mod recovery;

@@ -219,8 +219,15 @@ async fn verify_source(node: &NodeView, result: &mut History, stamp: &Stamp, tx:
     Ok(())
 }
 
+// A pure retreat has no last added block. Retain the endpoint that
+// the dual-projection walk verified, independently of the returned IDs.
+struct VerifiedWithdrawal {
+    tip: Hash64,
+    path: IdPage,
+}
+
 fn compare_acceptance(
-    prior: Option<Option<Acceptance>>, current: Option<Acceptance>, path: Option<&IdPage>, tip: Hash64,
+    prior: Option<Option<Acceptance>>, current: Option<Acceptance>, path: Option<&VerifiedWithdrawal>, tip: Hash64,
 ) -> Result<&'static str, CliError> {
     let Some(prior) = prior else { return Ok("noPriorObservation") };
     if current == prior { return Ok("unchanged"); }
@@ -230,9 +237,9 @@ fn compare_acceptance(
     }
     // A missing/pruned response is not a withdrawal. Keep the previous
     // cursor until the RPC can show a complete removal to this exact tip.
-    let Some(path) = path else { return Ok("historyUnavailable") };
+    let Some(VerifiedWithdrawal { tip: checked, path }) = path else { return Ok("historyUnavailable") };
     if path.removed_chain_block_hashes.first() != Some(&old.accepting)
-        || path.added_chain_block_hashes.last() != Some(&tip)
+        || *checked != tip || path.added_chain_block_hashes.last().is_some_and(|&end| end != tip)
         || path.added_chain_block_hashes.contains(&old.accepting)
         || path.removed_chain_block_hashes.contains(&tip)
         || current.is_some_and(|a| !path.added_chain_block_hashes.contains(&a.accepting))
@@ -709,7 +716,7 @@ mod tests {
     fn restart_requires_observed_removal_before_reporting_reacceptance() {
         let old = Acceptance { accepting: h(6), source: h(5), source_index: 1 };
         let new = Acceptance { accepting: h(7), ..old };
-        let path = IdPage::new(vec![h(6)], vec![h(7), h(8)], vec![]);
+        let path = VerifiedWithdrawal { tip: h(8), path: IdPage::new(vec![h(6)], vec![h(7), h(8)], vec![]) };
         let prior = Some(Some(old));
         assert_eq!(compare_acceptance(None, Some(old), None, h(8)).unwrap(), "noPriorObservation");
         assert_eq!(compare_acceptance(Some(None), Some(old), None, h(8)).unwrap(), "newlySelected");
@@ -718,6 +725,10 @@ mod tests {
         assert_eq!(compare_acceptance(prior, Some(new), Some(&path), h(9)).unwrap(), "historyUnavailable");
         assert_eq!(compare_acceptance(prior, None, Some(&path), h(8)).unwrap(), "removed");
         assert_eq!(compare_acceptance(prior, Some(new), Some(&path), h(8)).unwrap(), "reaccepted");
+        let retreat = VerifiedWithdrawal { tip: h(5), path: IdPage::new(vec![h(6)], vec![], vec![]) };
+        assert_eq!(compare_acceptance(prior, None, Some(&retreat), h(5)).unwrap(), "removed");
+        assert_eq!(compare_acceptance(prior, None, Some(&retreat), h(4)).unwrap(), "historyUnavailable");
+        assert_eq!(compare_acceptance(prior, Some(new), Some(&retreat), h(5)).unwrap(), "historyUnavailable");
         let rebound = Acceptance { source_index: 2, ..old };
         assert!(compare_acceptance(prior, Some(rebound), Some(&path), h(8)).is_err());
     }

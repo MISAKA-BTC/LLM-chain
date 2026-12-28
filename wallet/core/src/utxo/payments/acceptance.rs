@@ -45,7 +45,7 @@ pub(super) async fn check_anchor(rpc: &DynRpcApi, anchor: TransactionId) -> Resu
     Ok(())
 }
 
-pub(in crate::utxo) async fn parent(rpc: &DynRpcApi, block: TransactionId, selected: bool) -> Result<TransactionId> {
+async fn parent(rpc: &DynRpcApi, block: TransactionId, selected: bool) -> Result<TransactionId> {
     let raw = rpc.get_block(block, false).await.map_err(|e| super::payment_history_failure(e, "selectedParentMissing"))?;
     let header = Header::try_from(&raw.header).map_err(|_| mismatch())?;
     let verbose = raw.verbose_data.ok_or_else(mismatch)?;
