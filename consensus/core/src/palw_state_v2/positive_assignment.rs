@@ -961,7 +961,7 @@ impl TransitionBuilder<'_> {
                 return Err(refusal("wrong Assignment role row kind"));
             };
             role.authenticate(row).map_err(refusal)?;
-            match role.authorization {
+            match &role.authorization {
                 AssignmentRoleAuthorizationV2::Initial => initial |= 1 << (role.role as u8),
                 AssignmentRoleAuthorizationV2::Joined(join) => {
                     joins = joins.checked_add(1).ok_or_else(|| refusal("Assignment join count overflow"))?;
@@ -978,16 +978,7 @@ impl TransitionBuilder<'_> {
                     let NativeRowBody::AssignmentProverFunding(funds) = funding.body else {
                         return Err(refusal("wrong joined funding row kind"));
                     };
-                    funds.validate_shape().map_err(refusal)?;
-                    if funds.consent != join
-                        || funds.payer_key != role.key
-                        || funds.payer_signature != role.signature
-                        || funds.funding_origin != role.origin
-                        || funds.reservation != role.lease
-                        || role.funding.is_none_or(|r| r.digest != join.id() || r.origin != funds.funding_origin)
-                    {
-                        return Err(refusal("joined role and outstanding funding differ"));
-                    }
+                    crate::palw_positive_assignment_funds_v2::check_join_owner_v2(row, &role, &funds).map_err(refusal)?;
                 }
             }
         }
@@ -1026,8 +1017,10 @@ impl TransitionBuilder<'_> {
         if rules.original_material() != Some(row.admission_material) {
             return Err(missing_assignment_history());
         }
-        match row.status {
-            AssignmentStatusV2::Open if consent.case.is_none() && ctx.daa_score < row.bundle.terms.result_before_daa => {}
+        let (case_cap, used) = match row.status {
+            AssignmentStatusV2::Open if consent.case.is_none() && ctx.daa_score < row.bundle.terms.result_before_daa => {
+                (rules.positive_policy().max_attempts, 0)
+            }
             AssignmentStatusV2::Consumed { case, result } if consent.case == Some((case, result)) => {
                 let rooted = PositiveRowsV2::new(&self.state)
                     .read(NativeRowKey::Case(case))
@@ -1042,13 +1035,22 @@ impl TransitionBuilder<'_> {
                 {
                     return Err(refusal("assigned Case no longer accepts additional prover work"));
                 }
+                (rooted.service.budget.witness_attempts.min(rules.positive_policy().max_attempts), rooted.usage.witness_attempts)
             }
             _ => {
                 return Err(refusal("join does not match the current open Assignment or active Case"));
             }
-        }
+        };
         consent.check(&row.bundle, ctx.daa_score).map_err(refusal)?;
-        if consent.max_attempts > row.prover_consent.max_attempts {
+        if consent.max_attempts
+            > crate::palw_positive_assignment_funds_v2::remaining_assignment_attempts_v2(
+                row.prover_consent.max_attempts,
+                row.source_consent.budget.witness_attempts,
+                case_cap,
+                used,
+            )
+            .map_err(refusal)?
+        {
             return Err(refusal("joined role exceeds the original shared attempt cap"));
         }
         self.require_absent_assignment_key_v2(NativeRowKey::AssignmentRole {
@@ -2223,6 +2225,7 @@ impl TransitionBuilder<'_> {
             || budget.retention_until > source.budget.retention_until
             || budget.fee > source.budget.fee
             || budget.witness_attempts > source.budget.witness_attempts
+            || budget.witness_attempts > row.prover_consent.max_attempts
         {
             return Err(refusal("Case terms exceed the original signed policy and source bounds"));
         }

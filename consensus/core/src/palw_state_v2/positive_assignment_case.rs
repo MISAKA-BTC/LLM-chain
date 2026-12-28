@@ -617,14 +617,9 @@ fn find_prover_step(
                 else {
                     return Err(refuse("joined prover has no actual separate purpose account"));
                 };
-                funding.validate_shape().map_err(refuse)?;
-                if funding.consent != *join
-                    || funding.payer_key != role.key
-                    || funding.payer_signature != role.signature
-                    || funding.funding_origin != role.origin
-                    || role.funding.is_none()
-                {
-                    return Err(refuse("joined role actual funding link"));
+                crate::palw_positive_assignment_funds_v2::check_join_owner_v2(a, &role, &funding).map_err(refuse)?;
+                if purpose != AssignedProverUseV2::Frame && funding.current_outpoint.is_none() {
+                    return Err(refuse("drained prover account cannot accept new work"));
                 }
                 (join.service_before_daa, join.max_submitted_bytes)
             }
@@ -710,6 +705,16 @@ impl NativeAssignedCourtV2 {
         };
         let outcome = match &body.operation {
             Op::WitnessCommit { witness, panel_signature, .. } => {
+                let NativeRowBody::Case(current) = required(state, NativeRowKey::Case(pin.case))? else {
+                    return Err(missing());
+                };
+                crate::palw_positive_assignment_funds_v2::remaining_assignment_attempts_v2(
+                    assignment.prover_consent.max_attempts,
+                    assignment.source_consent.budget.witness_attempts,
+                    current.service.budget.witness_attempts.min(material.positive_policy.max_attempts),
+                    current.usage.witness_attempts,
+                )
+                .map_err(refuse)?;
                 let step = find_prover_step(state, assignment, material, witness.author, origin, AssignedProverUseV2::Witness)?
                     .ok_or_else(missing)?;
                 let key = step.key;
@@ -1983,7 +1988,20 @@ fn qualify_checked_worker_payment_v2(
         max_history_frames: policy.max_history_frames,
         payload: transaction.payload.clone(),
     };
-    qualify_assignment_spend_v2(&authorization.before, &authorization, transaction, input_amounts, ctx.daa_score).map_err(refuse)
+    let plan = qualify_assignment_spend_v2(&authorization.before, &authorization, transaction, input_amounts, ctx.daa_score)
+        .map_err(refuse)?;
+    check_worker_account_rotation_v2(backing.material().funding_relay.requires_relay(), plan.continued_now)?;
+    Ok(plan)
+}
+
+// The registered continuation writer binds only Case C. Never spend A into
+// a new locked cursor that loses its original required relay. This check is
+// shared by candidate qualification and the final current-prefix writer.
+fn check_worker_account_rotation_v2(requires_relay: bool, continuation: u64) -> Result<(), PalwStateV2Error> {
+    if requires_relay && continuation != 0 {
+        return Err(refuse("Assignment continuation requires a bound PosterA successor relay"));
+    }
+    Ok(())
 }
 
 impl TransitionBuilder<'_> {
@@ -2380,6 +2398,13 @@ mod tests {
     use super::*;
     use crate::palw_staged_court_state_v1::PalwStagedCourtKeyV1 as K;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn worker_payment_cannot_leave_a_relay_required_assignment_without_current_custody() {
+        assert!(check_worker_account_rotation_v2(true, 1).is_err());
+        assert!(check_worker_account_rotation_v2(true, 0).is_ok());
+        assert!(check_worker_account_rotation_v2(false, 1).is_ok());
+    }
 
     #[test]
     fn native_claim_job_lookup_tracks_repeated_jobs_and_delta_undo() {

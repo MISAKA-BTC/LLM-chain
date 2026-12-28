@@ -43,7 +43,12 @@ impl Reader<'_> {
             else {
                 return Err(PositiveRowErrorV2::WrongRowKind);
             };
-            if auth.authorization != AssignmentRoleAuthorizationV2::Initial || auth.lease != row.reservation {
+            if auth.authorization != AssignmentRoleAuthorizationV2::Initial
+                || auth.lease != row.reservation
+                || auth.admission != row.admission_material
+                || auth.funding != (role == AssignmentRoleV2::Poster).then_some(row.admission_material)
+                || (role == AssignmentRoleV2::Poster && (auth.key != funds.payer_key || auth.signature != funds.payer_signature))
+            {
                 return inconsistent();
             }
             auth.authenticate(row)?;
@@ -88,6 +93,7 @@ impl Reader<'_> {
         let (mut frames, mut binds, mut cancels, mut expires) = (0u64, 0u64, 0u64, 0u64);
         let mut terminal = None::<u64>;
         let mut last_join = None::<u64>;
+        let mut join_frames = 0u64;
         let mut found_funding_receipt = funds.last_settlement.is_none();
         let aux = self.aux;
         for ((table, key), value) in aux.range((Included((KERNEL_AUX_TABLE, prefix.clone())), Unbounded)) {
@@ -112,6 +118,7 @@ impl Reader<'_> {
                     }
                 }
                 AssignmentJournalEventKindV2::JoinProver => {
+                    add(&mut join_frames, 1)?;
                     last_join = Some(last_join.map_or(frame.header.ordinal, |n| n.max(frame.header.ordinal)))
                 }
                 AssignmentJournalEventKindV2::Settlement if funds.last_settlement == Some(frame.payload) => {
@@ -119,6 +126,29 @@ impl Reader<'_> {
                 }
                 _ => {}
             }
+        }
+        // Reconstruct the same bounded role set from retained accounts,
+        // including retired candidates. A control frame alone is not a role.
+        let mut prefix = NativeRowKey::AssignmentProverFunding { assignment: a.id(), prover: a.bundle.terms.prover }.encode();
+        prefix.truncate(prefix.len() - (64 + 4));
+        let mut joined = 0u64;
+        for ((table, key), value) in aux.range((Included((KERNEL_AUX_TABLE, prefix.clone())), Unbounded)) {
+            if *table != KERNEL_AUX_TABLE || !key.starts_with(&prefix) {
+                break;
+            }
+            add(&mut joined, 1)?;
+            if joined > join_frames {
+                return inconsistent();
+            }
+            let NativeRowBody::AssignmentProverFunding(funding) = self.decode(key, value)? else {
+                return Err(PositiveRowErrorV2::WrongRowKind);
+            };
+            if funding.assignment != a.id() {
+                return inconsistent();
+            }
+        }
+        if joined != join_frames {
+            return inconsistent();
         }
         let expected = match a.status {
             AssignmentStatusV2::Open => (0, 0, 0),
@@ -198,6 +228,8 @@ impl Reader<'_> {
             || result.result.scope.ruleset != assignment.bundle.terms.ruleset
             || result.result.scope.network != assignment.bundle.terms.network
             || result.result.scope.branch.0 != assignment.bundle.terms.branch_anchor.0
+            || case.service.budget.witness_attempts > assignment.prover_consent.max_attempts
+            || case.service.budget.witness_attempts > assignment.source_consent.budget.witness_attempts
             || result.policy != assignment.positive_policy
             || result.fired_fork != assignment.fired_rules
             || result.dependencies != assignment.dependencies
@@ -288,9 +320,7 @@ impl Reader<'_> {
             else {
                 return Err(PositiveRowErrorV2::WrongRowKind);
             };
-            if funds.consent != join || funds.funding_origin != row.origin {
-                return inconsistent();
-            }
+            crate::palw_positive_assignment_funds_v2::check_join_owner_v2(&a, row, &funds)?;
             if let Some((case, result)) = join.case
                 && a.status != (AssignmentStatusV2::Consumed { case, result })
             {

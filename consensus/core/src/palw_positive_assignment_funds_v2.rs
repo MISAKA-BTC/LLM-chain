@@ -65,6 +65,62 @@ pub(crate) fn relay_origin_precedes_v2(
     }
 }
 
+/// The signed maximum is shared by all candidates. An additional consent
+/// can limit its own work further but can never refill a spent Case attempt.
+pub(crate) fn remaining_assignment_attempts_v2(original: u32, source: u32, case: u32, consumed: u32) -> Result<u32, ContractError> {
+    original.min(source).min(case).checked_sub(consumed).filter(|n| *n > 0).ok_or(ContractError::Budget)
+}
+
+/// Common to the close census, live Case and cold restore. A separate payer
+/// row is insufficient unless the actual role owns this lease and coin.
+pub(crate) fn check_join_owner_v2(
+    assignment: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+    role: &misaka_palw_positive_contract::assignment::rows::AssignmentRoleRow,
+    funds: &misaka_palw_positive_contract::assignment::rows::AssignmentProverFundingRow,
+) -> Result<(), ContractError> {
+    use misaka_palw_positive_contract::assignment::{
+        AssignmentRoleV2,
+        rows::{AssignmentRoleAuthorizationV2, AssignmentStatusV2},
+    };
+    let AssignmentRoleAuthorizationV2::Joined(join) = &role.authorization else {
+        return Err(ContractError::Identity);
+    };
+    funds.validate_shape()?;
+    join.check(&assignment.bundle, role.origin.accepted_daa)?;
+    if role.assignment != assignment.id()
+        || role.bundle != assignment.bundle.id()
+        || role.role != AssignmentRoleV2::Prover
+        || role.bond != join.prover
+        || !relay_origin_precedes_v2(assignment.origin, role.origin)
+        || join.case.is_some_and(|(case, result)| assignment.status != (AssignmentStatusV2::Consumed { case, result }))
+        || join.max_attempts > assignment.prover_consent.max_attempts.min(assignment.source_consent.budget.witness_attempts)
+        || funds.consent != *join
+        || funds.payer_key != role.key
+        || funds.payer_signature != role.signature
+        || funds.funding_origin != role.origin
+        || funds.reservation != role.lease
+        || role.lease.origin != role.origin
+        || role.admission.origin != role.origin
+        || role.funding != Some(AcceptedMaterial { origin: role.origin, digest: join.id() })
+    {
+        return Err(ContractError::Identity);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod join_tests {
+    use super::*;
+    #[test]
+    fn replacement_cannot_replenish_any_consumed_source_case_or_assignment_attempts() {
+        for (a, s, c) in [(3, 7, 9), (7, 3, 9), (7, 9, 3)] {
+            assert_eq!(remaining_assignment_attempts_v2(a, s, c, 2), Ok(1));
+            assert_eq!(remaining_assignment_attempts_v2(a, s, c, 3), Err(ContractError::Budget));
+            assert_eq!(remaining_assignment_attempts_v2(a, s, c, 4), Err(ContractError::Budget));
+        }
+    }
+}
+
 pub type AssignmentFundingLocksV2 = HashMap<TransactionOutpoint, (AssignmentFundingRow, Option<AssignmentSpendAuthorizationV2>)>;
 
 pub fn assignment_prover_funding_locks_v2(
