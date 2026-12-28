@@ -3601,8 +3601,8 @@ impl PalwProducerService {
         // (a class win) against what the forward cost (every draw, its time, its storage reads).
         self.config.telemetry.producer_draw(facts.class_id, class_won, search.is_some(), draw_millis, storage_read_mib.unwrap_or(0));
         if let Some((nonce, won)) = search {
-            // Only a local floor winner needs the short publication turn. Keep
-            // model work, external award handoff and the draw outside the lock.
+            // Preserve the isolated floor's pre-signature exclusion and
+            // exact-parent contract. Its external handoff never submits here.
             #[cfg(feature = "private-integration-config")]
             let local_turn = if let Some(gate) = &self.local_publish
                 && (facts.is_base_class || self.consensus_config.params.palw_tx_profile_at(facts.daa_score).is_some())
@@ -3787,6 +3787,18 @@ impl PalwProducerService {
                 }).inspect_err(|_| retention_failure())?;
             }
             drop(storage);
+            // Take the ordinary market publication turn only after model
+            // work, custody, retention and any drill wait. Check the import,
+            // carrier and live authority after the preceding submit returns.
+            #[cfg(not(feature = "private-integration-config"))]
+            let local_turn = if let Some(gate) = &self.local_publish
+                && params.palw_tx_profile_at(facts.daa_score).is_some()
+            {
+                Some(palw_until_exit_v1(&self.shutdown.listener, gate.ordinary()).await
+                    .ok_or_else(|| format!("{PALW_PRODUCER_EXITING}: waiting for market publication"))?)
+            } else {
+                None
+            };
             self.checked_producer_publish_v1(session, context_epoch).await?;
             if self.consensus_config.params.palw_winner_schedule_policy().is_some_and(|p| block.header.daa_score >= p.activation_daa) {
                 session.async_palw_preflight_common_carrier(facts.chain_point,&block).await.map_err(|e| format!("native attempt preflight: {e}"))?;
@@ -3846,7 +3858,6 @@ impl PalwProducerService {
                 .await
                 .ok_or_else(|| format!("{PALW_PRODUCER_EXITING}: block {hash} was not submitted"))?
                 .map_err(|e| format!("the chain refused a block this node produced: {e}"))?;
-            #[cfg(feature = "private-integration-config")]
             drop(local_turn);
             observe_source("submitted", Some(nonce_bucket), Some(hash), Some(pre_pow));
             // DRILL (`--palw-drill-answer-only`): the answer envelope, never the capture.

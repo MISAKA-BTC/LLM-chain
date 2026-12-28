@@ -6,7 +6,35 @@ use tokio::sync::{Mutex, MutexGuard};
 #[derive(Clone, Default)]
 pub(crate) struct LocalPublish(Arc<Mutex<()>>);
 
+// Build the node's publication gate once. An EXEC producer serving a
+// market can be co-located with a PALW producer without a recovery miner.
+pub(crate) struct Lanes {
+    pub producer: Option<LocalPublish>,
+    pub heartbeat: Option<LocalPublish>,
+    pub exec: Option<LocalPublish>,
+}
+
+impl Lanes {
+    pub(crate) fn new(market: bool, heartbeat: bool, round: bool, paid_devnet: bool) -> Self {
+        let gate = LocalPublish::default();
+        let recovery = heartbeat && (market || paid_devnet);
+        let exec = market && round;
+        Self {
+            producer: (recovery || exec).then(|| gate.clone()),
+            heartbeat: recovery.then(|| gate.clone()),
+            exec: exec.then_some(gate),
+        }
+    }
+}
+
 impl LocalPublish {
+    // A normal in-flight model attempt can survive a selected descendant.
+    // The producer rechecks the original authority and branch under this
+    // guard. Do not impose an exact-parent rule on every model attempt.
+    pub(crate) async fn ordinary(&self) -> MutexGuard<'_, ()> {
+        self.0.lock().await
+    }
+
     /// A recovery worker never queues ahead of ready normal work. A new
     /// parent requires a new template and a new authenticated idle interval.
     pub(crate) async fn recovery(&self, current: impl std::future::Future<Output = bool>) -> Option<MutexGuard<'_, ()>> {
@@ -27,6 +55,40 @@ impl LocalPublish {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[tokio::test]
+    async fn market_exec_rechecks_after_palw_even_without_a_heartbeat_miner() {
+        let lanes = Lanes::new(true, false, true, false);
+        assert!(lanes.heartbeat.is_none());
+        let producer = lanes.producer.unwrap();
+        let exec = lanes.exec.unwrap();
+        let parent = Cell::new(1);
+        let guard = producer.ordinary().await;
+        let exec_turn = exec.enter(async { parent.get() == 1 });
+        tokio::pin!(exec_turn);
+        tokio::select! {
+            biased;
+            _ = &mut exec_turn => panic!("EXEC passed a co-located model publication"),
+            _ = std::future::ready(()) => {}
+        }
+        parent.set(2);
+        drop(guard);
+        assert!(exec_turn.await.is_none());
+        assert!(exec.enter(async { parent.get() == 2 }).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn market_lanes_share_one_turn_and_legacy_profiles_keep_their_scope() {
+        let lanes = Lanes::new(true, true, true, false);
+        let exec = lanes.exec.unwrap();
+        let _turn = exec.enter(async { true }).await.unwrap();
+        assert!(lanes.producer.unwrap().0.try_lock().is_err());
+        assert!(lanes.heartbeat.unwrap().recovery(async { true }).await.is_none());
+        let legacy = Lanes::new(false, true, true, false);
+        assert!(legacy.producer.is_none() && legacy.heartbeat.is_none() && legacy.exec.is_none());
+        let isolated = Lanes::new(false, true, true, true);
+        assert!(isolated.producer.is_some() && isolated.heartbeat.is_some() && isolated.exec.is_none());
+    }
 
     #[tokio::test]
     async fn tx05_recovery_defers_to_ready_work_and_rechecks_the_parent() {

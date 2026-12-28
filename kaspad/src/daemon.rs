@@ -1476,6 +1476,12 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
     if args.palw_exec_realtime && !realtime_exec {
         warn!("--palw-exec-realtime inactive: no eligible bonded lane, EXEC v2 fence or validated schedule");
     }
+    let publication_lanes = crate::palw_producer::local_publish::Lanes::new(
+        realtime_exec || config.params.palw_tx_profile.is_some(),
+        args.palw_heartbeat_miner_address.is_some() && config.params.palw_heartbeat_lane_fence().is_some(),
+        palw_duty_plan.round_lane.is_ok(),
+        config.params.is_paid_devnet(),
+    );
     let palw_producer_service = if args.palw_produce {
         // **A producer with no way to carry a lifecycle object must not start** (audit M2-10).
         //
@@ -1738,11 +1744,7 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
                     flow_context.clone(),
                     config.clone(),
                 );
-                if (config.params.is_paid_devnet() || realtime_exec) && args.palw_heartbeat_miner_address.is_some()
-                    && config.params.palw_heartbeat_lane_fence().is_some()
-                {
-                    producer.local_publish = Some(Default::default());
-                }
+                producer.local_publish = publication_lanes.producer;
                 Some(Arc::new(producer))
             }
             (None, _, _, _) => {
@@ -1793,8 +1795,7 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
                 mining_manager.clone(),
                 flow_context.clone(),
             );
-            heartbeat.local_publish = palw_producer_service.as_ref().and_then(|producer| producer.local_publish.clone())
-                .or_else(|| (realtime_exec || config.params.palw_tx_profile.is_some()).then(Default::default));
+            heartbeat.local_publish = publication_lanes.heartbeat;
             Some(Arc::new(heartbeat))
         }
         (Some(_), None) => {
@@ -1832,9 +1833,7 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
                 flow_context.clone(),
             );
             service.realtime = realtime_exec;
-            if realtime_exec || config.params.palw_tx_profile.is_some() {
-                service.local_publish = palw_heartbeat_miner_service.as_ref().and_then(|h| h.local_publish.clone());
-            }
+            service.local_publish = publication_lanes.exec;
             Some(Arc::new(service))
         }
         Err(_) => None,
