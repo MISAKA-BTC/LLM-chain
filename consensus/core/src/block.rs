@@ -181,6 +181,12 @@ pub trait TemplateTransactionSelector {
 /// Builds a transaction selector from the exact consensus snapshot used by a block-template build:
 /// the template's latest ready attestation epoch, fixed by consensus under the same read lock.
 pub trait TemplateTransactionSelectorFactory {
+    /// Local selection only. A scheduled transaction producer can request
+    /// book orders even without a realtime deadline. This is never a permit.
+    fn is_exec_tx_template(&self) -> bool {
+        false
+    }
+
     /// Producer hint only. EXEC_TX adaptation emits an empty EVM payload.
     /// Ordinary templates, including custom factories, retain automatic
     /// selection of indexed bridge claims.

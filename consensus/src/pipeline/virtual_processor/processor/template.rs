@@ -13,6 +13,14 @@ mod paid_room;
 mod service_filter_tests;
 mod work_packet;
 
+/// Applies only to local selection. The accepted-order fold authenticates
+/// the actual carrier independently, including on replay of remote blocks.
+fn defer_book_order(tx: &Transaction, annex: bool, exec_tx: bool) -> bool {
+    annex && !exec_tx
+        && tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
+        && tx.payload.starts_with(kaspa_consensus_core::palw_state_v2::moe3_order::batch::TAG)
+}
+
 /// Selection has ended. A local deferral must leave the mempool alone and
 /// preserve the exact fee order of every remaining transaction.
 fn defer_packet_rows(txs: &mut Vec<Transaction>, fees: &mut Vec<u64>, defer: impl Fn(&Transaction) -> bool) {
@@ -500,6 +508,7 @@ impl VirtualStateProcessor {
 
         // Sample the local cut once. Never consult a producer clock on
         // the block acceptance path or grant an extra refill after expiry.
+        let exec_tx = selector_factory.is_some_and(|factory| factory.is_exec_tx_template());
         let exec_deadline = selector_factory.and_then(|factory| factory.realtime_exec_deadline());
         let check_budget = |drops: &[kaspa_consensus_core::block::AttestationTemplateDrop]| {
             if exec_deadline.is_some_and(|end| std::time::Instant::now() >= end) {
@@ -755,10 +764,19 @@ impl VirtualStateProcessor {
         // freed for the refill and it stays in the pool for a later template. `None` below the fence.
         let mut market_budget = self.palw_template_market_budget(virtual_state.daa_score);
         let mut market_deferred = 0usize;
+        let mut awaiting_exec = 0usize;
         let mut market_deferred_ids: std::collections::HashSet<kaspa_consensus_core::tx::TransactionId> =
             std::collections::HashSet::new();
         let active_book = self.native_redemption_params_v33.palw_market_book_at(virtual_state.daa_score);
+        let market_annex = self.native_redemption_params_v33.isolated_gc2_profile_at(virtual_state.daa_score)
+            .is_some_and(|profile| profile.exec_annex_at(virtual_state.daa_score));
         let mut market_room_for = |tx: &Transaction| -> bool {
+            // Initial and refill selections defer before charging either
+            // provisional orders or payouts. Keep the transaction in the pool.
+            if defer_book_order(tx, market_annex, exec_tx) {
+                awaiting_exec += 1;
+                return false;
+            }
             let mut reserve_payout = || {
                 let Some(budget) = market_budget.as_mut() else { return true };
                 let paid = self.palw_current_protocol_active_at(virtual_state.daa_score)
@@ -1405,7 +1423,7 @@ impl VirtualStateProcessor {
         // EXEC_TX adaptation always discards the EVM payload. Do not load
         // and sort the bridge index for that local unsigned candidate. A
         // caller supplying any actual EVM inputs keeps the ordinary path.
-        let evm_template_data = if exec_deadline.is_some()
+        let evm_template_data = if (exec_tx || exec_deadline.is_some())
             && evm_template_data == kaspa_consensus_core::evm::EvmTemplateData::default()
         {
             evm_template_data
@@ -1506,11 +1524,12 @@ impl VirtualStateProcessor {
             }
         }
 
-        if market_deferred > 0 {
-            debug!(
-                "[palw-market] {market_deferred} market carrier(s) deferred from this template: the payout queue has no room left \
-                 for their moves or refunds after the ones it already carries (P-B1)"
-            );
+        if awaiting_exec > 0 {
+            debug!("[palw-market] {awaiting_exec} book order(s) deferred for EXEC_TX");
+        }
+        let capacity_deferred = market_deferred - awaiting_exec;
+        if capacity_deferred > 0 {
+            debug!("[palw-market] {capacity_deferred} market carrier(s) deferred by provisional or payout capacity");
         }
         // kaspa-pq DNS-finality (§6.5): emit the attestation-template diagnostics once
         // per build when any shard was seen (kept or dropped). Inert (no log) on a chain

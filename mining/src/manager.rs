@@ -117,7 +117,14 @@ impl ExecRefill<'_> {
     }
 }
 
+enum TemplatePurpose<'a> {
+    Ordinary,
+    ScheduledTx,
+    RealtimeTx(&'a ExecRefill<'a>),
+}
+
 struct MiningSelectorFactory<'a> {
+    exec_tx: bool,
     // A bounded seat scan can miss the next valid payment, even at the
     // same parent. Never turn this page into a cached negative result.
     scanned_elected_keys: std::cell::Cell<bool>,
@@ -128,6 +135,10 @@ struct MiningSelectorFactory<'a> {
 }
 
 impl TemplateTransactionSelectorFactory for MiningSelectorFactory<'_> {
+    fn is_exec_tx_template(&self) -> bool {
+        self.exec_tx
+    }
+
     fn realtime_exec_deadline(&self) -> Option<std::time::Instant> {
         self.exec_refill.map(|refill| refill.deadline)
     }
@@ -637,18 +648,23 @@ impl MiningManager {
     }
 
     pub fn get_block_template(&self, consensus: &dyn ConsensusApi, miner_data: &MinerData) -> MiningManagerResult<BlockTemplate> {
-        self.template_for_producer(consensus, miner_data, None)
+        self.template_for_producer(consensus, miner_data, TemplatePurpose::Ordinary)
     }
 
     fn template_for_producer(
         &self,
         consensus: &dyn ConsensusApi,
         miner_data: &MinerData,
-        exec_refill: Option<&ExecRefill<'_>>,
+        purpose: TemplatePurpose<'_>,
     ) -> MiningManagerResult<BlockTemplate> {
-        if let Some(refill) = exec_refill {
-            refill.check_time()?;
-        }
+        let (exec_tx, exec_refill) = match purpose {
+            TemplatePurpose::Ordinary => (false, None),
+            TemplatePurpose::ScheduledTx => (true, None),
+            TemplatePurpose::RealtimeTx(refill) => {
+                refill.check_time()?;
+                (true, Some(refill))
+            }
+        };
         // Retry an incomplete receipt or missed notification before holding
         // the template cache. Reconciliation can invalidate this same cache.
         self.poll_selected_acceptance_until(consensus, exec_refill.map(|r| r.deadline));
@@ -674,8 +690,10 @@ impl MiningManager {
             latest_ready_epoch.is_some() && self.config.attestation_policy.enabled && self.mempool.read().attestation_tx_count() > 0;
         // Keep one build per lane. Admission and selected receipt changes
         // can retire the cache while either build is still in progress.
-        let (ordinary, _exec_turn) = if let Some(refill) = exec_refill {
-            refill.check_time()?;
+        // Never obtain orders from the BASE cache or publish an EXEC body
+        // into it. A scheduled TX can also run without a realtime deadline.
+        let (ordinary, _exec_turn) = if exec_tx {
+            if let Some(refill) = exec_refill { refill.check_time()?; }
             let turn = self.block_template_cache.try_exec(virtual_state_approx_id).ok_or(BuilderError::ExecBuilderBusy)?;
             (None, Some(turn))
         } else {
@@ -727,10 +745,10 @@ impl MiningManager {
             // candidates, RE-selected per build attempt (P0-2) — a retry after the
             // virtual state advanced re-reads the live canonical nonces instead of
             // reusing stale candidates. Inclusion only (acceptance is a later block).
-            let evm_template_data = if let Some(refill) = exec_refill {
-                // Realtime polls do not spend EVM claim retries, hold
-                // the EVM queue writer or compete for its payload budget.
-                refill.check_time()?;
+            let evm_template_data = if exec_tx {
+                // The transaction adapter discards the EVM payload. Avoid
+                // spending bridge retries on either EXEC selection path.
+                if let Some(refill) = exec_refill { refill.check_time()?; }
                 kaspa_consensus_core::evm::EvmTemplateData::default()
             } else {
                 self.build_evm_template_data(consensus)
@@ -745,7 +763,7 @@ impl MiningManager {
                 refill.deferred.set(false);
             }
             let selector_factory = MiningSelectorFactory {
-                manager: self, exec_refill, scanned_elected_keys: Default::default(), split_orders: Default::default(),
+                manager: self, exec_tx, exec_refill, scanned_elected_keys: Default::default(), split_orders: Default::default(),
                 recovery: recovery.take(),
             };
             let block_template_builder = BlockTemplateBuilder::new();
@@ -2000,6 +2018,14 @@ impl MiningManagerProxy {
         consensus.clone().spawn_blocking(move |c| self.inner.get_block_template(c, &miner_data)).await
     }
 
+    /// Scheduled transaction producer without a realtime clock. Its
+    /// selection is isolated from BASE, Heartbeat and SLICE templates.
+    pub async fn get_scheduled_exec_template(self, consensus: &ConsensusProxy, miner_data: MinerData) -> MiningManagerResult<BlockTemplate> {
+        consensus.clone().spawn_blocking(move |api| {
+            self.inner.template_for_producer(api, &miner_data, TemplatePurpose::ScheduledTx)
+        }).await
+    }
+
     /// One uncached build. The filter receives only an immutable local
     /// snapshot and the current batch; it must not call consensus or the pool.
     /// The caller supplies the original dispatch deadline, including queue time.
@@ -2015,7 +2041,7 @@ impl MiningManagerProxy {
     {
         consensus.clone().spawn_blocking(move |api| {
             let refill = ExecRefill { deadline, select: &filter, deferred: std::cell::Cell::new(false) };
-            let template = self.inner.template_for_producer(api, &miner_data, Some(&refill))?;
+            let template = self.inner.template_for_producer(api, &miner_data, TemplatePurpose::RealtimeTx(&refill))?;
             Ok((template, refill.deferred.get()))
         }).await
     }
@@ -2458,12 +2484,15 @@ mod tests {
         let mut refill = ExecRefill {
             deadline: Instant::now(), select: &|_, _| Default::default(), deferred: Default::default(),
         };
-        let build = |request: &ExecRefill<'_>| manager.template_for_producer(&consensus, &miner, Some(request));
+        let build = |request: &ExecRefill<'_>| manager.template_for_producer(&consensus, &miner, TemplatePurpose::RealtimeTx(request));
         assert!(matches!(build(&refill), Err(MiningManagerError::BlockTemplateBuilderError(BuilderError::ConsensusError(BlockRuleError::LocalExecTemplateExpired)))));
         refill.deadline = Instant::now() + Duration::from_secs(10);
         let turn = manager.block_template_cache.try_exec(view()).unwrap();
         assert!(matches!(build(&refill), Err(MiningManagerError::BlockTemplateBuilderError(BuilderError::ExecBuilderBusy))));
+        let scheduled = || manager.template_for_producer(&consensus, &miner, TemplatePurpose::ScheduledTx);
+        assert!(matches!(scheduled(), Err(MiningManagerError::BlockTemplateBuilderError(BuilderError::ExecBuilderBusy))));
         drop(turn);
+        scheduled().unwrap();
         build(&refill).unwrap();
         assert!(manager.evm_mempool.write().note_claim_absent(&op));
         assert!(Arc::ptr_eq(&owner, &manager.block_template_cache.lock(view()).get_immutable_cached_template().unwrap()));

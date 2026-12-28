@@ -86,3 +86,34 @@ fn service_filter_cost() {
         }
     }
 }
+
+#[test]
+fn annex_defers_only_book_actions_to_transaction_templates() {
+    use kaspa_consensus_core::{Hash64, palw_state_v2::moe3_order::{Order, Side}};
+    let h = Hash64::from_u64_word;
+    let make = |side| {
+        let order = Order { genesis: h(1), model: h(2), bond: None, deadline: 100, side };
+        Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, order.payload())
+    };
+    let limit = make(Side::Limit { buy: true, period: 1, tick: 1, lots: 1, max_fee: 5, expires_ms: 100, nonce: 1 });
+    let cancel = make(Side::Cancel { period: 1, target: limit.id(), nonce: 2 });
+    let replace = make(Side::Replace {
+        target: limit.id(), buy: true, period: 1, tick: 2, lots: 2, max_fee: 5, expires_ms: 100, nonce: 3,
+    });
+    for tx in [&limit, &cancel, &replace] {
+        assert!(super::defer_book_order(tx, true, false));
+        assert!(!super::defer_book_order(tx, true, true));
+        assert!(!super::defer_book_order(tx, false, false));
+        assert!(!super::defer_book_order(tx, false, true));
+    }
+    let mut other = limit;
+    other.subnetwork_id = SUBNETWORK_ID_NATIVE;
+    assert!(!super::defer_book_order(&other, true, false));
+    for side in [
+        Side::Transfer { recipient: h(3), atoms: 1, nonce: 1 },
+        Side::Buy { gross: 100, min_atoms: 1, sink_index: 0 },
+        Side::ClaimLegacy,
+    ] {
+        assert!(!super::defer_book_order(&make(side), true, false));
+    }
+}

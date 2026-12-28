@@ -927,7 +927,7 @@ mod tests {
                         select: &|_, _| Default::default(),
                         deferred: Default::default(),
                     };
-                    let candidate = self.manager.template_for_producer(self.native, self.miner, Some(&refill)).unwrap();
+                    let candidate = self.manager.template_for_producer(self.native, self.miner, TemplatePurpose::RealtimeTx(&refill)).unwrap();
                     assert_eq!(candidate.block.transactions[1].id(), self.order);
                 }
                 self.native.validate_mempool_transactions_in_parallel(txs, args)
@@ -980,7 +980,7 @@ mod tests {
                     select: &|_, _| Default::default(),
                     deferred: Default::default(),
                 };
-                let fresh = manager.template_for_producer(&consensus, &miner, Some(&refill)).unwrap();
+                let fresh = manager.template_for_producer(&consensus, &miner, TemplatePurpose::RealtimeTx(&refill)).unwrap();
                 send.send(fresh.block.transactions[1].id()).unwrap();
             });
             let received = receive.recv_timeout(Duration::from_secs(5));

@@ -452,6 +452,7 @@ mod tests {
         };
         let refill = ExecRefill { deadline: end, deferred: Default::default(), select: &filter };
         let mut factory = MiningSelectorFactory {
+            exec_tx: true,
             manager: &manager,
             exec_refill: Some(&refill),
             scanned_elected_keys: Default::default(),
@@ -484,6 +485,9 @@ mod tests {
         factory.recovery = None;
         assert!(factory.deferred_exec_limits(tip, initial).is_empty());
         assert_eq!(factory.realtime_exec_deadline(), None);
+        assert!(factory.is_exec_tx_template());
+        factory.exec_tx = false;
+        assert!(!factory.is_exec_tx_template());
     }
 
     #[test]

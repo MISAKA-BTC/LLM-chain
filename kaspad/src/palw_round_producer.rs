@@ -535,6 +535,8 @@ impl PalwRoundProducerService {
             }
             let refill = cache.refill_while(plan.selected_parent, round, move || std::time::Instant::now() < end);
             self.mining_manager.clone().get_realtime_exec_template(session, data, refill, end).await
+        } else if scheduled.is_some() {
+            self.mining_manager.clone().get_scheduled_exec_template(session, data).await.map(|template| (template, false))
         } else {
             self.mining_manager.clone().get_block_template(session, data).await.map(|template| (template, false))
         };
