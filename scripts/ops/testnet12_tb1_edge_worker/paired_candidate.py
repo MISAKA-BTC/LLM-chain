@@ -1,5 +1,5 @@
 """Reviewed native source identity. Never adopt a revision from a launcher or its environment."""
-COMMIT = '41a6fc6c1a9eeba8d7bf0a6563d756c6bdf2f7f7'
-TREE = '7a9971c96ba67660587cbfa6a9f9affc903f8a7c'
-LOCK = '69dd363306c689a4db37505bca6fb76e3daa8d576dcaec91024e2c9e5047fd99'
+COMMIT = '1fb6e06056dc2322a7b5b14b8ab24116d59f1ac1'
+TREE = '082be71f245bfef8797fb4d435e127a28571c01a'
+LOCK = '3fc5d87c522db39e7088b28692c5ce0d9086deac8cd089c399ff03be61a59f5b'
 VERSION = '1.1.0'
