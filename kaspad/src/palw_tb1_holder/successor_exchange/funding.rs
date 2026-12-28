@@ -1609,9 +1609,9 @@ impl Exchange {
                     // Only change the order of one already authorized Job
                     // probe. Never synthesize a request per locked reward.
                     let requested = self.resident_mining.as_mut()
-                        .is_some_and(|w| w.take_follow_on_turn(native, tip, status.epoch));
-                    let eligible = requested && !published && self.new_payload_admission
-                        && self.fast_cycle.as_ref().and_then(|w| w.minimal_job_policy())
+                        .and_then(|w| w.take_follow_on_turn(native, tip, status.epoch));
+                    let eligible = !published && self.new_payload_admission
+                        && requested.and_then(|daa| self.fast_cycle.as_ref()?.follow_on_policy(daa))
                             .is_some_and(|id| self.fees.as_ref().is_some_and(|f| f.resident_job_policies.contains(&id)));
                     if !job_turn.take(eligible) { return Ok(None); }
                     self.funded_fast_job(native, config, tip, status.epoch, &spent)?

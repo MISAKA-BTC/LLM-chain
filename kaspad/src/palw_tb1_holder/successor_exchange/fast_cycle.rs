@@ -846,9 +846,9 @@ impl Worker {
         let source=active.leases.as_mut().ok_or_else(||bad("lease receiver lacks its explicit owner policy"))?;
         source.receive(native,&active.params,tip,epoch,&active.key,self.new_payload_allowed,stream)
     }
-    pub(super) fn minimal_job_policy(&self) -> Option<Hash64> {
+    pub(super) fn follow_on_policy(&self, daa: u64) -> Option<Hash64> {
         let active = self.active.as_ref()?;
-        active.jobs.as_ref()?.minimal_template().then(|| active.authority.id())
+        (self.new_payload_allowed && active.jobs.as_ref()?.has_follow_on_room(daa)).then(|| active.authority.id())
     }
 
     pub(super) fn fundable_job(

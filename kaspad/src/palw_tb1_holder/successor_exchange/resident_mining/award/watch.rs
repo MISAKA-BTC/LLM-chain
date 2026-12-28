@@ -148,13 +148,11 @@ impl Worker {
 
     pub(in crate::palw_tb1_holder::successor_exchange) fn take_follow_on_turn(
         &mut self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64,
-    ) -> bool {
+    ) -> Option<u64> {
         let watch = &mut self.award_cursor.watch;
-        if watch.follow_on.is_none() {
-            return false;
-        }
+        watch.follow_on?;
         let daa = native.palw_tb1_candidate_clock(tip).ok().map(|(_, daa)| daa);
-        watch.take_turn(tip, epoch, native.palw_producer_read_generation_v1(), daa)
+        watch.take_turn(tip, epoch, native.palw_producer_read_generation_v1(), daa).then_some(daa).flatten()
     }
 
     pub(in crate::palw_tb1_holder::successor_exchange::resident_mining) fn watch_reward(

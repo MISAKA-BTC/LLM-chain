@@ -278,10 +278,6 @@ fn source_slots(start: u64, count: u64) -> impl Iterator<Item = u64> {
 }
 
 impl JobSource {
-    pub(super) fn minimal_template(&self) -> bool {
-        self.minimal.is_some()
-    }
-
     pub(super) fn protects_source(&self, point: TransactionOutpoint) -> bool {
         self.terms.original_fee_inputs.contains(&point)
             || point == self.terms.job.quote.funding_bond.0
