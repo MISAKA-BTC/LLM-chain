@@ -1785,17 +1785,62 @@ mod tests {
         next.fee_sompi = 50;
         assert!(policy.direct_job_roots(next.action).unwrap().any(|p| p == next.sources[0]));
         policy.terms.maximum_total_fees_sompi = 100;
-        assert!(policy.direct_job_pair_fits(&current, &next));
-        assert!(!policy.direct_job_pair_fits(&current, &current));
+        assert!(policy.direct_job_prefix_fits(&current, &[], &next));
+        assert!(!policy.direct_job_prefix_fits(&current, &[], &current));
         policy.terms.maximum_total_fees_sompi = 99;
-        assert!(!policy.direct_job_pair_fits(&current, &next));
+        assert!(!policy.direct_job_prefix_fits(&current, &[], &next));
         policy.terms.maximum_total_fees_sompi = 100;
         next.source_class = SourceClass::EarnedServiceIncome;
-        assert!(!policy.direct_job_pair_fits(&current, &next));
+        assert!(!policy.direct_job_prefix_fits(&current, &[], &next));
         next.source_class = SourceClass::SpendableNative;
         next.sources.clone_from(&current.sources);
-        assert!(!policy.direct_job_pair_fits(&current, &next));
+        assert!(!policy.direct_job_prefix_fits(&current, &[], &next));
         assert!(policy.reserved_sources.is_empty() && policy.reservations.is_empty());
+    }
+
+    #[test]
+    fn projected_job_prefix_charges_every_cost_and_rejects_held_or_replayed_inputs() {
+        let (_, _, terms) = fixture();
+        let mut policy = Policy {
+            journal: Default::default(), continuation: None, terms, id: Hash64::from_u64_word(42),
+            reservations: BTreeMap::new(), reserved_sources: HashMap::new(),
+            reserved_fees: 0, reserved_input: 0, signed_bytes: 0, income: Default::default(), change: Default::default(),
+        };
+        let [current, middle, last] = [1, 2, 3].map(|id| Reservation { fee_sompi: 50, ..record(id) });
+        let prior = std::slice::from_ref(&middle);
+        let fits = |policy: &Policy, end: &Reservation| policy.direct_job_prefix_fits(&current, prior, end);
+        policy.terms.maximum_reserved_input_sompi = 3000;
+        policy.terms.maximum_signed_bytes = 300;
+        assert!(fits(&policy, &last));
+        policy.terms.maximum_signed_bytes -= 1;
+        assert!(!fits(&policy, &last));
+        policy.terms.maximum_signed_bytes += 1;
+        policy.terms.maximum_total_fees_sompi -= 1;
+        assert!(!fits(&policy, &last));
+        policy.terms.maximum_total_fees_sompi += 1;
+        policy.terms.maximum_reserved_input_sompi -= 1;
+        assert!(!fits(&policy, &last));
+        policy.terms.maximum_reserved_input_sompi += 1;
+        policy.terms.maximum_actions -= 1;
+        assert!(!fits(&policy, &last));
+        policy.terms.maximum_actions += 1;
+        assert!(!fits(&policy, &Reservation { action: middle.action, ..last.clone() }));
+        assert!(!fits(&policy, &Reservation { sources: middle.sources.clone(), ..last.clone() }));
+        assert!(!fits(&policy, &Reservation { import_epoch: middle.import_epoch + 1, ..last.clone() }));
+        assert!(!fits(&policy, &Reservation { selected_tip: Hash64::from_u64_word(32), ..last.clone() }));
+        assert!(!fits(&policy, &Reservation { admitted_daa: middle.admitted_daa + 1, ..last.clone() }));
+        policy.journal.job_holds.insert(middle.action, middle.clone());
+        assert!(!fits(&policy, &last));
+        assert!(policy.direct_job_prefix_fits(&current, &[], &last));
+        policy.terms.maximum_signed_bytes -= 1;
+        assert!(!policy.direct_job_prefix_fits(&current, &[], &last));
+        policy.terms.maximum_signed_bytes = u64::MAX;
+        let huge = Reservation { signed_bytes: u64::MAX - current.signed_bytes, ..last.clone() };
+        assert!(!policy.direct_job_prefix_fits(&current, &[], &huge));
+        let alias = Reservation { sources: middle.sources.clone(), ..last.clone() };
+        assert!(!policy.direct_job_prefix_fits(&current, &[], &alias));
+        assert!(policy.reservations.is_empty() && policy.reserved_sources.is_empty());
+        assert_eq!(policy.journal.job_holds.len(), 1);
     }
 
     #[test]

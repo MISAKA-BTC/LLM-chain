@@ -54,8 +54,11 @@ pub(super) struct Forecast {
     expires: u64,
     carrier_fee: u64,
     remaining: u64,
+    repeat_limit: u64,
     pairs: Pairs,
-    next_direct: Option<(u64, TransactionOutpoint)>,
+    slots: Vec<(u64, u64)>,
+    delivery: Option<BTreeSet<u64>>,
+    direct: Option<Vec<(u64, TransactionOutpoint)>>,
 }
 
 impl JobSource {
@@ -169,31 +172,37 @@ impl JobSource {
         let (actions, signed, bytes) = authority.fresh_job_usage(daa, self.id, trial.ordinal, trial.offer.cycle_sequence, message)?;
         let reward = trial.offer.job.economics.ok_or_else(|| bad("missing Job economics"))?.reserved_reward;
         let (carrier_count, carrier_fee, expiry) = funding.carrier_forecast().ok_or(io::ErrorKind::WouldBlock)?;
+        // Repeating today's exact carrier input value is only a scenario.
+        // Smaller dedicated UTXOs can fit even if another copy would not.
+        let repeat_limit = carrier_count.checked_sub(1).ok_or(io::ErrorKind::WouldBlock)?;
         let remaining = after_current(&[
             (t.maximum_total_reward_sompi, self.reserved_reward, reward),
             (t.maximum_total_original_fees_sompi, self.reserved_original_fees, t.original_fee.maximum_fee),
             (template.maximum_total_review_fees_sompi, self.reserved_review_fees, template.review.fee_maximum_sompi),
             (u64::from(authority.terms.maximum_actions), actions, 1),
             (authority.terms.maximum_signed_bytes, signed, bytes),
-            (carrier_count, 0, 1),
         ])
         .ok_or(io::ErrorKind::WouldBlock)?;
-        let expires = t.expires_daa.min(expiry).min(t.job.deadline_exclusive_daa);
+        let expires = t.expires_daa.min(authority.terms.expires_daa).min(expiry)
+            .min(t.job.deadline_exclusive_daa).min(template.review.original_deadline_daa);
+        let end = t.end_sequence_exclusive.min(authority.terms.end_sequence_exclusive);
         let begin = trial.offer.cycle_sequence.checked_add(1).ok_or_else(|| bad("Job cycle overflow"))?;
-        let mut next_direct = None;
-        let pairs = if remaining == 0 || begin >= t.end_sequence_exclusive || daa >= expires {
+        let mut trials = Vec::new();
+        let mut slots = Vec::new();
+        let mut direct = Some(Vec::new());
+        let pairs = if remaining == 0 || begin >= end || daa >= expires {
             Pairs::default()
         } else {
             let locked = native.palw_locked_bond_outpoints_checked_v3().map_err(io::Error::other)?;
-            scan(
-                begin..t.end_sequence_exclusive,
+            let pairs = scan(
+                begin..end,
                 t.jobs_per_cycle,
                 |seq| Ok(self.trials.range(self.sequence_range(seq)?).next().is_some()),
                 |seq, slot| {
                     let index = ordinal(t.first_sequence, t.end_sequence_exclusive, t.jobs_per_cycle, seq, slot)? as usize;
                     let original = t.original_fee_inputs[index];
                     let review = template.review_fee_inputs[index];
-                    if !funding.available_fee_pair(original, review) {
+                    if authority.has_job_action(self.id, index as u64)? || !funding.available_fee_pair(original, review) {
                         return Ok(None);
                     }
                     let ready = job_fees_ready(
@@ -206,26 +215,25 @@ impl JobSource {
                         FeeView::Both,
                         |p| locked.contains(&p),
                     )?;
-                    // Resident intake is at least current cycle + 1. With
-                    // two cycles of lookahead only its immediate successor
-                    // can already be Ready. Price that exact slot once.
-                    if ready && seq == begin {
-                        let action = trial_action(self.id, index as u64)?;
-                        next_direct = match funding.direct_follow_on_input(native, &trial.offer, authority.id(), action, |p| {
-                            locked.contains(&p) || protected.contains(&p) || self.protects_source(p)
-                        }) {
-                            Ok(source) => source.map(|point| (seq, point)),
-                            Err(e) => {
-                                kaspa_core::debug!("[palw-tb1-holder] direct carrier visibility unknown sequence={seq}: {e}");
-                                None
-                            }
-                        };
+                    if ready && (trials.len() as u64) < remaining {
+                        slots.push((seq, index as u64));
+                        trials.push((seq, trial_action(self.id, index as u64)?));
                     }
                     Ok(ready.then_some((original, review)))
                 },
-            )?
+            )?;
+            // Future authorities have a longer horizon than the Ready
+            // window. Price only a bounded prefix of the actual fee slots.
+            if !trials.is_empty() {
+                direct = funding.direct_follow_on_inputs(native, &trial.offer, authority.id(), &trials, |p| {
+                    locked.contains(&p) || protected.contains(&p) || self.protects_source(p)
+                }).map_err(|e| {
+                    kaspa_core::debug!("[palw-tb1-holder] direct carrier visibility unknown: {e}");
+                }).ok();
+            }
+            pairs
         };
-        Ok(Forecast { generation, expires, carrier_fee, remaining, pairs, next_direct })
+        Ok(Forecast { generation, expires, carrier_fee, remaining, repeat_limit, pairs, slots, delivery: None, direct })
     }
 }
 
@@ -249,23 +257,60 @@ fn covers_prepared(first_unchecked: Option<u64>, ready: &[u64]) -> bool {
     first_unchecked.is_none_or(|cut| ready.iter().all(|n| *n < cut))
 }
 
-// A direct carrier is evidence only for its matched fee pair and
-// prepared sequence. The shared ledger is locked by the current attempt.
-fn direct_ready(
-    candidate: Option<(u64, TransactionOutpoint)>,
-    funded: &BTreeSet<u64>,
-    ready: &[u64],
-    room: Option<u64>,
-    claimed: impl FnOnce(TransactionOutpoint) -> io::Result<Vec<bool>>,
-) -> Option<u64> {
-    let (sequence, point) = candidate?;
-    if room? == 0 || !funded.contains(&sequence) || !ready.contains(&sequence) {
-        return None;
+// One read under the current Job ledger guard, including its provisional
+// inputs. Keep the fee-only estimate separate from the cumulative carrier
+// prefix. A lost earlier row must not shift a later quote to its position.
+struct FundingView {
+    fees: BTreeSet<u64>,
+    direct: Option<Vec<u64>>,
+}
+
+fn funding_view(
+    pairs: &BTreeMap<u64, Pair>,
+    carriers: Option<&[(u64, TransactionOutpoint)]>,
+    claimed: impl FnOnce(&[TransactionOutpoint]) -> io::Result<Vec<bool>>,
+) -> io::Result<FundingView> {
+    let rows = carriers.unwrap_or_default();
+    if pairs.len() > MAX_PROBES || rows.len() > MAX_PROBES || rows.windows(2).any(|w| w[0].0 >= w[1].0) {
+        return Err(bad("invalid funding forecast order or size"));
     }
-    (claimed(point).ok()?.as_slice() == [false]).then_some(sequence)
+    let mut points: Vec<_> = pairs.values().flat_map(|&(a, b)| [a, b]).collect();
+    let split = points.len();
+    points.extend(rows.iter().map(|&(_, point)| point));
+    // 16 x (2 fees + 1 carrier) fits the shared ledger's 64-input read.
+    let mut seen = std::collections::HashSet::new();
+    if points.iter().any(|&point| !seen.insert(point)) {
+        return Err(bad("reused Job forecast input"));
+    }
+    let flags = if points.is_empty() { Vec::new() } else { claimed(&points)? };
+    if flags.len() != points.len() {
+        return Err(bad("incomplete Job input inventory"));
+    }
+    let fees: BTreeSet<_> = pairs.keys().copied().zip(flags[..split].chunks_exact(2))
+        .filter_map(|(seq, pair)| (!pair[0] && !pair[1]).then_some(seq)).collect();
+    let direct = carriers.map(|rows| {
+        let mut prefix = Vec::new();
+        for (&(seq, _), &held) in rows.iter().zip(&flags[split..]) {
+            if held || !fees.contains(&seq) {
+                break;
+            }
+            prefix.push(seq);
+        }
+        prefix
+    });
+    Ok(FundingView { fees, direct })
+}
+
+fn prepared_direct(direct: Option<&[u64]>, ready: &[u64], room: Option<u64>) -> Option<Vec<u64>> {
+    let limit = usize::try_from(room?).ok()?;
+    Some(direct?.iter().copied().filter(|seq| ready.contains(seq)).take(limit).collect())
 }
 
 impl Forecast {
+    pub(super) fn check_delivery(&mut self, mut check: impl FnMut(u64, u64) -> bool) {
+        self.delivery = Some(self.slots.iter().filter_map(|&(seq, ordinal)| check(seq, ordinal).then_some(seq)).collect());
+    }
+
     pub(super) fn report(mut self, attempt: &resources::Attempt, demand: Option<Demand>, profile: Hash64) {
         let r = &attempt.inventory.checked;
         if self.generation != attempt.current_generation() {
@@ -278,31 +323,37 @@ impl Forecast {
                 self.pairs.visible.remove(&prior.cycle_sequence);
             }
         }
-        let points = self.pairs.visible.values().flat_map(|&(a, b)| [a, b]).collect::<Vec<_>>();
-        let unclaimed: BTreeSet<u64> = if points.is_empty() {
-            BTreeSet::new()
-        } else {
-            let flags = match attempt.claimed_inputs(&points) {
-                Ok(flags) if flags.len() == points.len() => flags,
-                _ => {
-                    kaspa_core::warn!(
-                        "[palw-tb1-holder] Job {} later funding unknown, recheck shared claims. terminalFundingProven=false",
-                        r.offer
-                    );
-                    return;
-                }
-            };
-            self.pairs.visible.keys().copied().zip(flags.chunks_exact(2))
-                .filter_map(|(seq, v)| (!v[0] && !v[1]).then_some(seq)).collect()
+        let FundingView { fees: unclaimed, direct } = match funding_view(
+            &self.pairs.visible, self.direct.as_deref(), |points| attempt.claimed_inputs(points),
+        ) {
+            Ok(view) => view,
+            Err(e) => {
+                kaspa_core::warn!(
+                    "[palw-tb1-holder] Job {} later funding unknown, recheck shared claims: {e}. terminalFundingProven=false",
+                    r.offer
+                );
+                return;
+            }
         };
-        let visible = self.remaining.min(unclaimed.len() as u64);
+        // A larger explicit prefix is usable only after rechecking shared
+        // claims. Its budget was computed from the individual input values.
+        let limit = self.remaining.min(self.repeat_limit.max(direct.as_ref().map_or(0, |v| v.len() as u64)));
+        let visible = limit.min(unclaimed.len() as u64);
         let room = attempt.inventory.prepared.as_ref();
         let supported = room.as_ref().ok().and_then(|plan| {
-            projected_room(&unclaimed, &plan.sequences, plan.additional, self.remaining, !covers_prepared(self.pairs.first_unchecked, &plan.sequences))
+            projected_room(&unclaimed, &plan.sequences, plan.additional, limit, !covers_prepared(self.pairs.first_unchecked, &plan.sequences))
         });
-        let direct = room.as_ref().ok().and_then(|plan| {
-            direct_ready(self.next_direct, &unclaimed, &plan.sequences, supported, |point| attempt.claimed_inputs(&[point]))
+        let prepared = room.as_ref().ok().and_then(|plan| {
+            prepared_direct(direct.as_deref(), &plan.sequences, supported)
         });
+        let first = prepared.as_ref().and_then(|v| v.first().copied());
+        let planned = prepared.as_ref().zip(self.delivery.as_ref()).map(|(seqs, booked)| {
+            seqs.iter().copied().filter(|seq| booked.contains(seq)).collect::<Vec<_>>()
+        });
+        let delivery_gap = attempt.inventory.confirmation.zip(planned.as_ref())
+            .map(|((depth, _), seqs)| u64::from(depth).saturating_sub(seqs.len() as u64));
+        let direct_gap = attempt.inventory.confirmation.zip(prepared.as_ref())
+            .map(|((depth, _), seqs)| u64::from(depth).saturating_sub(seqs.len() as u64));
         let missing = attempt.inventory.confirmation.zip(supported)
             .map(|((depth, _), count)| u64::from(depth).saturating_sub(count));
         let uncovered = attempt.inventory.confirmation.map(|(depth, _)| u64::from(depth).saturating_sub(visible));
@@ -312,7 +363,9 @@ impl Forecast {
              reviewBytes={} leaseBytes={} workMaterialCap={} proposed={} expiresExclusive={} afterCurrentAtQuote={} \
              laterVisibleFeePairs={} probes={} partialScan={} newConfirmationDepthAndWorkLe={:?} newDepthWithoutVisibleFees={:?} \
              priorDemand={:?} priorDepthWithoutVisibleFees={:?} sameLeaseRoomAtQuote={:?} preparedWithFees={:?} \
-             newDepthBeyondPrepared={:?} explicitCarrierSequenceAtQuote={:?} terminalFundingProven=false. No future payment or capacity reserved. \
+             newDepthBeyondPrepared={:?} explicitCarrierSequenceAtQuote={:?} explicitCarrierSequencesAtQuote={:?} \
+             preparedWithExplicitCarriers={:?} newDepthBeyondExplicitPrepared={:?} \
+             preparedWithDeliveryPlan={:?} newDepthBeyondDeliveryPlan={:?} terminalFundingProven=false. No future payment or capacity reserved. \
              Recheck each actual quote, roles, carrier, funding, Work and selected history.",
             r.offer,
             r.parent,
@@ -327,7 +380,7 @@ impl Forecast {
             r.winner_material_bytes,
             r.proposed.len(),
             self.expires,
-            self.remaining,
+            limit,
             visible,
             self.pairs.probes,
             self.pairs.first_unchecked.is_some(),
@@ -338,7 +391,12 @@ impl Forecast {
             room,
             supported,
             missing,
-            direct
+            first,
+            direct,
+            prepared,
+            direct_gap,
+            planned,
+            delivery_gap
         );
     }
 }
@@ -358,17 +416,54 @@ mod tests {
 
     #[test]
     fn direct_carrier_needs_the_same_ready_sequence_and_unclaimed_input() {
-        let candidate = Some((7, pair(1).0));
-        let funded = BTreeSet::from([7, 8]);
-        let free = |_| Ok(vec![false]);
-        assert_eq!(direct_ready(candidate, &funded, &[7], Some(1), free), Some(7));
-        assert_eq!(direct_ready(candidate, &funded, &[8], Some(1), free), None);
-        assert_eq!(direct_ready(candidate, &funded, &[7], Some(0), free), None);
-        assert_eq!(direct_ready(candidate, &BTreeSet::new(), &[7], Some(1), free), None);
-        assert_eq!(direct_ready(candidate, &funded, &[7], Some(1), |_| Ok(vec![true])), None);
-        assert_eq!(direct_ready(candidate, &funded, &[7], Some(1), |_| Ok(vec![])), None);
-        assert_eq!(direct_ready(candidate, &funded, &[7], None, free), None);
-        assert_eq!(direct_ready(candidate, &funded, &[7], Some(1), |_| Err(bad("read failed"))), None);
+        let rows = [(7, pair(3).0), (8, pair(3).1)];
+        let pairs = BTreeMap::from([(7, pair(1)), (8, pair(2))]);
+        let both = funding_view(&pairs, Some(&rows), |p| {
+            assert_eq!(p.len(), 6);
+            Ok(vec![false; 6])
+        }).unwrap();
+        assert_eq!(both.direct.as_deref(), Some([7, 8].as_slice()));
+        assert_eq!(prepared_direct(both.direct.as_deref(), &[8], Some(1)), Some(vec![8]));
+        assert_eq!(prepared_direct(both.direct.as_deref(), &[7, 8], Some(1)), Some(vec![7]));
+        assert_eq!(prepared_direct(both.direct.as_deref(), &[9], Some(1)), Some(vec![]));
+        assert_eq!(prepared_direct(both.direct.as_deref(), &[7], None), None);
+        assert_eq!(prepared_direct(None, &[7], Some(1)), None);
+        for held in 0..6 {
+            let view = funding_view(&pairs, Some(&rows), |_| {
+                let mut flags = vec![false; 6];
+                flags[held] = true;
+                Ok(flags)
+            }).unwrap();
+            let expected = if matches!(held, 0 | 1 | 4) { vec![] } else { vec![7] };
+            assert_eq!(view.direct, Some(expected));
+            assert_eq!(view.fees.len(), if held < 4 { 1 } else { 2 });
+        }
+    }
+
+    #[test]
+    fn carrier_prefix_cannot_reassign_removed_fees_or_count_aliased_sources() {
+        let pairs = BTreeMap::from([(8, pair(2))]);
+        let rows = [(7, pair(3).0), (8, pair(3).1)];
+        let view = funding_view(&pairs, Some(&rows), |p| Ok(vec![false; p.len()])).unwrap();
+        assert_eq!(view.direct, Some(vec![]));
+        assert_eq!(view.fees, BTreeSet::from([8]));
+        assert!(funding_view(&pairs, Some(&[(8, pair(2).1)]), |_| unreachable!()).is_err());
+        assert!(funding_view(&pairs, Some(&[rows[1], rows[0]]), |_| unreachable!()).is_err());
+        assert!(funding_view(&pairs, Some(&rows), |_| Ok(vec![false; 3])).is_err());
+        assert!(funding_view(&pairs, None, |_| Err(bad("read failed"))).is_err());
+    }
+
+    #[test]
+    fn fee_and_carrier_inventory_is_one_bounded_read() {
+        let mut pairs = (0..16).map(|n| (n, pair(n))).collect::<BTreeMap<_, _>>();
+        let rows = (0..16).map(|n| (n, pair(16 + n).0)).collect::<Vec<_>>();
+        let view = funding_view(&pairs, Some(&rows), |points| {
+            assert_eq!(points.len(), 48);
+            Ok(vec![false; 48])
+        }).unwrap();
+        assert_eq!(view.direct.unwrap().len(), 16);
+        pairs.insert(16, pair(60));
+        assert!(funding_view(&pairs, None, |_| unreachable!()).is_err());
     }
 
     #[test]

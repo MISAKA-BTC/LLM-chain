@@ -175,9 +175,31 @@ impl Policy {
         Ok(self.terms.authorized_sources.iter().copied())
     }
 
-    pub(in crate::palw_tb1_holder::successor_exchange::funding) fn direct_job_pair_fits(
-        &self, current: &Reservation, next: &Reservation,
+    // A candidate that fits together with today's quote can still overrun
+    // the lifetime limit after the previous projections. Price the entire
+    // prefix against one publication and the outstanding KEY and Job holds.
+    pub(in crate::palw_tb1_holder::successor_exchange::funding) fn direct_job_prefix_fits(
+        &self, current: &Reservation, prior: &[Reservation], next: &Reservation,
     ) -> bool {
-        next.source_class == SourceClass::SpendableNative && self.check_independent_pair(current, next).is_ok()
+        let mut actions = HashSet::new();
+        let mut points = HashSet::new();
+        let rows = std::iter::once(current).chain(prior).chain(std::iter::once(next));
+        for (index, row) in rows.clone().enumerate() {
+            let [point] = row.sources.as_slice() else { return false };
+            if (index != 0 && (row.source_class != SourceClass::SpendableNative || !self.terms.authorized_sources.contains(point)))
+                || row.selected_tip != current.selected_tip
+                || row.import_epoch != current.import_epoch
+                || row.admitted_daa != current.admitted_daa
+                || !actions.insert(row.action)
+                || !points.insert(*point)
+                || self.check_new(row).is_err()
+            {
+                return false;
+            }
+        }
+        if self.outstanding().any(|held| actions.contains(&held.action) || held.sources.iter().any(|p| points.contains(p))) {
+            return false;
+        }
+        self.check_budget(rows).is_ok()
     }
 }
