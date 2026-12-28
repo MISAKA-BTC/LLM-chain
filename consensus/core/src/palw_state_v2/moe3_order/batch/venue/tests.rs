@@ -601,6 +601,63 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         assert!(broken.checked_auction_order(p, h(52)).is_err());
     }
     assert_eq!(b.state.moe3_wallet_atoms(model, a), 1);
+    {
+        // Rebuild the last auction close and a partial continuous fill from
+        // their retained entries. Only one bid needs the DAA clock, only one
+        // needs the elapsed clock, and a third meets both at once.
+        let mut live = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
+        let ids = [h(3100), h(3101), h(3102)];
+        for (i, (deadline, tail)) in [(17, 30_001), (70, 30_000), (17, 30_000)].into_iter().enumerate() {
+            let bid = Order {
+                deadline,
+                ..order(Side::Limit {
+                    period: CONTINUOUS, buy: true, tick: 70, lots: 2, nonce: 1 + i as u64,
+                    max_fee: 10000, expires_ms: SWITCH_MS + tail,
+                })
+            };
+            accept_order(&mut live, &ctx(16), bid, a, ids[i]).unwrap();
+        }
+        accept_order(&mut live, &ctx(16), limit(CONTINUOUS, false, 70, 1, 1), s, h(3103)).unwrap();
+        assert_eq!(live.state.checked_auction_order(p, ids[0]).unwrap()["remainingLots"], 1);
+        let mut recovered = b.state.clone();
+        for entry in b.entries[split..].iter().rev() {
+            apply_delta_entry(&mut recovered, entry, true).unwrap();
+        }
+        assert_eq!(recovered.state_root(), root);
+        for entries in [&b.entries[split..], &live.entries[..]] {
+            let saved = borsh::to_vec(&entries).unwrap();
+            for entry in borsh::from_slice::<Vec<PalwDeltaEntryV2>>(&saved).unwrap() {
+                apply_delta_entry(&mut recovered, &entry, false).unwrap();
+            }
+        }
+        assert_eq!(image(&recovered, 16), image(&live.state, 16));
+        let mut resumed = TransitionBuilder::new(&recovered, &params, false, false, false, false, &extras);
+        for (n, tail) in [(17, 30_000), (18, 30_001)] {
+            let start = resumed.entries.len();
+            let before = resumed.state.state_root();
+            for branch in [&mut live, &mut resumed] {
+                advance_selected(&views, branch, &ctx(n), p, 500 + SWITCH_MS + tail).unwrap();
+            }
+            let delta = &resumed.entries[start..];
+            checkpoint::check_replay(&resumed.state, ctx(n), delta).unwrap();
+            assert_eq!(image(&resumed.state, n), image(&live.state, n));
+            assert_eq!(open_count(&resumed.state), if n == 17 { 3 } else { 0 });
+            for (id, amount) in ids.into_iter().zip([7000, 14000, 14000]) {
+                let key = palw_model_refund_payout_key_v1(&id);
+                let payment = resumed.state.pending_payout(&key).map(|v| (v.payload, v.amount));
+                assert_eq!(payment, (n == 18).then_some((a, amount)));
+                assert_eq!(resumed.state.checked_auction_order(p, id).unwrap(), live.state.checked_auction_order(p, id).unwrap());
+            }
+            for entry in delta.iter().rev() {
+                apply_delta_entry(&mut resumed.state, entry, true).unwrap();
+            }
+            assert_eq!(resumed.state.state_root(), before);
+            for entry in delta {
+                apply_delta_entry(&mut resumed.state, entry, false).unwrap();
+            }
+            assert_eq!(image(&resumed.state, n), image(&live.state, n));
+        }
+    }
     // Branch with no other order. Consume the normal scheduled prefix and
     // follow the sole eligible burn through protection and its first slice.
     {
