@@ -100,12 +100,10 @@ impl WalletHold {
         if held.publish.is_some() {
             return Err(invalid());
         }
-        for key in self.keys {
-            fs::remove_file(path.join(name(&key)))?;
-        }
+        let source = path.join(format!("{}.held", name(&owner)));
+        fs::rename(&source, source.with_extension("releasing"))?;
         held.dir.sync_all()?;
-        fs::remove_file(path.join(format!("{}.held", name(&owner))))?;
-        held.commit()
+        index::reconcile(path, owner, &mut RepairReport::default())
     }
 }
 

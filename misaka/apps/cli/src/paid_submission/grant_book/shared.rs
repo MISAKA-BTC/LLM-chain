@@ -15,6 +15,8 @@ pub(crate) enum Command {
         #[arg(long)]
         homes: u8,
     },
+    /// Restore lost links from intact reservations and finish interrupted wallet rejections.
+    RepairLinks,
     /// Freeze this home, copy all holds and join a fixed zero-based slot. Repeat exactly to recover.
     Join {
         #[arg(long)]
@@ -34,6 +36,10 @@ pub(crate) fn run(command: Command) -> CliResult {
         Command::Initialize { directory, homes } => {
             let header = initialize(&directory, homes).map_err(error)?;
             serde_json::json!({"book":header.book,"homes":header.homes,"ready":false})
+        }
+        Command::RepairLinks => {
+            let report = misaka_input_reservations::repair_links(&grant_inventory::root()?).map_err(error)?;
+            serde_json::json!({"repair":report,"newSignatures":0,"resendAuthorized":false})
         }
         Command::Join { directory, book, slot, wallet_directories } => {
             let ready = enroll_with_wallets(&grant_inventory::root()?, &directory, book, slot, &wallet_directories, |home| {

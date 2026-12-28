@@ -73,9 +73,14 @@ pub trait Delivery {
     fn deliver_once(&mut self, key: Hash64, request: &Request) -> io::Result<()>;
 }
 
+enum Provider<'a> {
+    Active(&'a mut dyn Delivery),
+    Lookup(&'a mut dyn FnMut(Hash64) -> io::Result<Option<Receipt>>),
+}
+
 struct NativeRelayer<'a> {
     ledger: &'a dyn GuardedLedger,
-    delivery: &'a mut dyn Delivery,
+    provider: Provider<'a>,
     observed: Option<(Publication, Reservation)>,
 }
 
@@ -111,7 +116,7 @@ pub(super) fn included(chain: &dyn ConsensusApi, limits: HistoryLimits, item: Ac
 }
 
 impl NativeRelayer<'_> {
-    fn check(&mut self, previous: Option<Prefix>, request: &Request, p: Publication) -> io::Result<Observation> {
+    fn check(&mut self, previous: Option<Prefix>, original: Option<Prefix>, request: &Request, p: Publication) -> io::Result<Observation> {
         self.observed = None;
         let chain = self.ledger.chain();
         if (p.network, p.genesis, p.policy) != (request.network, request.genesis, request.policy) {
@@ -136,16 +141,26 @@ impl NativeRelayer<'_> {
         {
             return Ok(Observation::Fault);
         }
+        if let Some(origin) = original {
+            let frontier = previous.ok_or(ErrorKind::InvalidData)?;
+            if origin != frontier && (!chain.palw_gc2_checked_ancestor_v1(origin.block, frontier.block)?
+                || self.ledger.retained_root(origin.block)? != origin.root)
+            {
+                return Ok(Observation::Fault);
+            }
+        }
         let Some(row) = self.ledger.reservation(request.id()?)? else { return Ok(Observation::Pending) };
         if row.request != *request {
             return Ok(Observation::Fault);
         }
-        // A protected source alone is insufficient. The signed request may
-        // still be provisional, or have disappeared from the selected branch.
-        if !chain.palw_gc2_checked_ancestor_v1(row.intent.block, p.settled.block)?
+        // Before the first reservation, an intent can be provisional.
+        // On reopen it must already have been included when we first
+        // protected the request. A later reacceptance is insufficient.
+        let bound = original.unwrap_or(p.settled);
+        if !chain.palw_gc2_checked_ancestor_v1(row.intent.block, bound.block)?
             || !chain.palw_gc2_checked_ancestor_v1(row.source.block, row.intent.block)?
         {
-            return Ok(Observation::Pending);
+            return Ok(if original.is_some() { Observation::Fault } else { Observation::Pending });
         }
         if !included(chain, p.limits, row.source)? || !included(chain, p.limits, row.intent)? {
             return Ok(Observation::Fault);
@@ -169,11 +184,12 @@ impl NativeRelayer<'_> {
 
     fn recheck(&self, key: Hash64) -> io::Result<()> {
         let (p, row) = self.observed.ok_or(ErrorKind::PermissionDenied)?;
-        if row.request.id()? != key
-            || self.ledger.chain().get_sink() != p.latest.block
-            || self.ledger.reservation(key)? != Some(row)
-            || self.ledger.publication()? != p
-        {
+        if row.request.id()? != key || self.ledger.publication()? != p {
+            return Err(ErrorKind::WouldBlock.into());
+        }
+        // A stale reservation error must not stop a replacement publication.
+        let current = self.ledger.reservation(key);
+        if self.ledger.publication()? != p || self.ledger.chain().get_sink() != p.latest.block || current? != Some(row) {
             return Err(ErrorKind::WouldBlock.into());
         }
         Ok(())
@@ -181,7 +197,7 @@ impl NativeRelayer<'_> {
 }
 
 impl Relayer for NativeRelayer<'_> {
-    fn observe(&mut self, previous: Option<Prefix>, request: &Request) -> io::Result<Observation> {
+    fn observe(&mut self, previous: Option<Prefix>, original: Option<Prefix>, request: &Request) -> io::Result<Observation> {
         // A publication can change while looking up a historical block. A
         // contradiction from that abandoned view cannot latch a safety stop.
         let unavailable = |e: &io::Error| matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::NotFound | ErrorKind::Unsupported);
@@ -189,7 +205,7 @@ impl Relayer for NativeRelayer<'_> {
             Err(e) if unavailable(&e) => return Ok(Observation::Pending),
             other => other?,
         };
-        let result = self.check(previous, request, initial);
+        let result = self.check(previous, original, request, initial);
         let current = match self.ledger.publication() {
             Err(e) if unavailable(&e) => None,
             other => Some(other?),
@@ -208,7 +224,10 @@ impl Relayer for NativeRelayer<'_> {
     }
     fn lookup(&mut self, key: Hash64) -> io::Result<Option<Receipt>> {
         self.recheck(key)?;
-        let found = self.delivery.lookup(key);
+        let found = match &mut self.provider {
+            Provider::Active(service) => service.lookup(key),
+            Provider::Lookup(lookup) => lookup(key),
+        };
         // An error from an obsolete view cannot stop the current publication.
         self.recheck(key)?;
         found
@@ -219,12 +238,13 @@ impl Relayer for NativeRelayer<'_> {
             return Err(ErrorKind::InvalidData.into());
         }
         let (publication, _) = self.observed.ok_or(ErrorKind::PermissionDenied)?;
+        let Provider::Active(service) = &mut self.provider else { return Err(ErrorKind::PermissionDenied.into()) };
         let mut invoked = false;
         self.ledger.with_publication(publication, &mut || {
             if std::mem::replace(&mut invoked, true) {
                 return Err(ErrorKind::InvalidData.into());
             }
-            self.delivery.deliver_once(key, request)
+            service.deliver_once(key, request)
         })?;
         if !invoked {
             return Err(ErrorKind::WouldBlock.into());
@@ -237,14 +257,47 @@ impl Relayer for NativeRelayer<'_> {
 /// provider are deliberately supplied by the adopting service, never by
 /// remote request data or by a default live adapter.
 pub fn fulfill(dir: &Path, request: Request, ledger: &dyn GuardedLedger, delivery: &mut dyn Delivery) -> io::Result<Status> {
-    super::run_journal(dir, request, &mut NativeRelayer { ledger, delivery, observed: None })
+    super::run_journal(dir, request, &mut NativeRelayer { ledger, provider: Provider::Active(delivery), observed: None })
 }
 
 /// Reconcile an existing reservation after a crash or ambiguous response.
 /// This may record an authenticated receipt or a safety stop. It never creates
 /// a reservation or calls the provider's delivery method.
 pub fn reconcile_delivery(dir: &Path, request: Request, ledger: &dyn GuardedLedger, delivery: &mut dyn Delivery) -> io::Result<Status> {
-    super::run_journal_with(dir, request, &mut NativeRelayer { ledger, delivery, observed: None }, true)
+    let mut lookup = |key| delivery.lookup(key);
+    Ok(review_delivery(dir, request, ledger, &mut lookup)?.status)
+}
+
+/// A point-in-time observation. Only Fulfilled carries a verified receipt.
+/// Recheck on reconnect. These local coordinates confer no spending rights.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ReceiptReview {
+    pub status: Status,
+    pub checked: Option<(Publication, Reservation)>,
+}
+
+/// Reopen an existing request with only an authenticated provider lookup.
+/// As with Delivery::lookup, absence must be definitive and an ambiguous
+/// response must be an error. The journal may persist a receipt or safety
+/// stop. No delivery function or signing capability is accepted here.
+pub fn review_delivery(
+    dir: &Path,
+    request: Request,
+    ledger: &dyn GuardedLedger,
+    lookup: &mut dyn FnMut(Hash64) -> io::Result<Option<Receipt>>,
+) -> io::Result<ReceiptReview> {
+    let mut relayer = NativeRelayer { ledger, provider: Provider::Lookup(lookup), observed: None };
+    let status = super::run_journal_with(dir, request, &mut relayer, true)?;
+    let checked = match &status {
+        Status::Fulfilled(_) | Status::AwaitingReceipt => {
+            // Persisted evidence remains historical if the view changed
+            // while fsync was in progress. Never return it as current.
+            relayer.recheck(request.id()?)?;
+            Some(relayer.observed.ok_or(ErrorKind::WouldBlock)?)
+        }
+        Status::Held | Status::SafetyStop => None,
+    };
+    Ok(ReceiptReview { status, checked })
 }
 
 #[cfg(test)]

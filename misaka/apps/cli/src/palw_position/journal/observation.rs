@@ -6,8 +6,24 @@ mod movement;
 use kaspa_consensus_core::palw_market_observation_v1::{Anchor, OrderCheckpoint, check_order_publication};
 use kaspa_rpc_core::{
     GetPalwAcceptanceReadsRequest, GetPalwAcceptanceReadsResponse as Snapshot, GetVirtualChainFromBlockV2Response as Page,
-    GetVirtualChainFromBlockResponse as IdPage, RpcDataVerbosityLevel,
+    GetVirtualChainFromBlockResponse as IdPage, RpcDataVerbosityLevel, market_position::PositionPublication,
 };
+
+async fn publication(node: &NodeView, tip: Hash64) -> Result<PositionPublication, CliError> {
+    let view = PositionPublication::read(&node.client, node.params.net, node.params.genesis.hash, tip)
+        .await.map_err(rpc_failure)?;
+    if !view.matches_params(&node.params) {
+        return Err(error("receipt publication differs from local network parameters"));
+    }
+    Ok(view)
+}
+
+// Pending and safety-stop order replies have no generation. They cannot
+// fill a legacy unknown or override the generation of the entire read.
+fn same_order_sample(daa: Option<u64>, generation: Option<u64>, doc: &Value) -> bool {
+    daa.is_none_or(|v| doc["daa"] == v.to_string())
+        && generation.is_none_or(|g| doc.get("generation").is_none_or(|v| v == &json!(g.to_string())))
+}
 
 async fn snapshot(node: &NodeView, r: &Review) -> Result<Snapshot, CliError> {
     let outpoints = r.inputs.iter().map(|(op, _)| format!("{}:{}", op.transaction_id, op.index)).collect();
@@ -256,6 +272,8 @@ pub(crate) async fn service_acceptance(
     let start = sink(node).await?;
     let epoch = misaka_palw_sdk::resident_job::checked_import(&node.client,&node.params).await.map_err(error)?;
     let (mut history,tip) = scan::walk(node,parent,&stamp,start,&session,epoch).await?;
+    let view = publication(node, tip).await?;
+    if view.import_epoch() != epoch { return Err(error("receipt import changed during the history read")); }
     verify_source(node,&mut history,&stamp,tx).await?;
     let selected = match (history.accepted, history.source_index) {
         (Some((accepting,source)),Some(source_index)) => Some(Acceptance { accepting,source,source_index }),
@@ -283,17 +301,23 @@ pub(crate) async fn service_acceptance(
         Ok(json!({"virtualDaa":read.virtual_daa.to_string(),"outpoints":read.outpoints.iter().map(|row|
             json!({"point":row.outpoint,"present":row.present})).collect::<Vec<_>>()}))
     };
-    let inputs = inspect(node.client.get_palw_acceptance_reads(request.clone()).await.map_err(rpc_failure)?)?;
+    let first = node.client.get_palw_acceptance_reads(request.clone()).await.map_err(rpc_failure)?;
+    let clock = first.available.then_some(first.virtual_daa);
+    let inputs = inspect(first)?;
     let path = match prior.flatten() {
-        Some(old) if Some(old) != selected => scan::withdrawal(node,old.accepting,tip).await,
+        Some(old) if Some(old) != selected => scan::withdrawal(node, old.accepting, tip, &stamp, selected).await,
         _ => None,
     };
     let change = compare_acceptance(prior,selected,path.as_ref(),tip)?;
     let header = node.client.get_block(tip,false).await.map_err(rpc_failure)?.header;
     let verified = kaspa_consensus_core::header::Header::try_from(&header).map_err(rpc_failure)?;
-    if inputs != inspect(node.client.get_palw_acceptance_reads(request).await.map_err(rpc_failure)?)?
+    let last = inspect(node.client.get_palw_acceptance_reads(request).await.map_err(rpc_failure)?)?;
+    let after = publication(node, tip).await?;
+    if inputs != last || view != after
         || header.hash != tip || kaspa_consensus_core::hashing::header::hash(&verified) != tip
         || misaka_palw_sdk::resident_job::checked_import(&node.client,&node.params).await.map_err(error)? != epoch
+        || view.selected_daa().is_some_and(|daa| daa != header.daa_score)
+        || clock.is_some_and(|daa| view.check_again(&after, header.daa_score, daa).is_err())
         || sink(node).await? != tip || !node.client.same_read_session(&session)
     {
         return Err(error("service receipt publication changed; repeat the original read"));
@@ -305,7 +329,8 @@ pub(crate) async fn service_acceptance(
     report["selectedAcceptance"] = json!(selected);
     report["acceptanceComparison"] = json!({"previous":prior.flatten(),"status":change});
     report["observed"] = json!({"tip":tip,"headerCommitment":header.palw_state_root,
-        "importEpoch":epoch.map(|v|v.to_string()),"originalParentRemoved":history.review_removed});
+        "importEpoch":epoch.map(|v|v.to_string()),"virtualGeneration":view.virtual_generation().map(|v|v.to_string()),
+        "originalParentRemoved":history.review_removed});
     let next = (change != "historyUnavailable" && header.palw_state_root != Hash64::default())
         .then_some(comparison::Update::Movement((tip,header.palw_state_root)));
     let deliver = || {
@@ -358,6 +383,8 @@ pub(super) async fn observe(
         };
         // Only sample mutable UTXOs, pool, and order publication after
         // walking the historical prefix, against its actual end point.
+        let view = publication(node, tip).await?;
+        if view.import_epoch() != import { continue; }
         verify_source(node, &mut h, stamp, tx).await?;
         let first = snapshot(node, r).await?;
         if first.sink.parse::<Hash64>().map_err(error)? != tip { continue; }
@@ -371,6 +398,11 @@ pub(super) async fn observe(
                 d.parent == Some(tip) && d.code == DiagnosticCode::Conflict && d.retry == RetryClass::Replan) => continue,
             other => other?,
         };
+        if settlement.iter().chain(replaced.iter()).any(|doc|
+            !same_order_sample(view.selected_daa(), view.virtual_generation(), doc))
+        {
+            continue;
+        }
         let mut movement = misaka_palw_sdk::moe3_position::movement::read_movement(&node.client, tip, r.payer, order)
             .await.map_err(rpc_failure)?;
         let mut order_observation = None;
@@ -388,7 +420,7 @@ pub(super) async fn observe(
         };
         let path = match prior.flatten() {
             Some(old) if Some(old) != acceptance => {
-                scan::withdrawal(node, old.accepting, tip).await
+                scan::withdrawal(node, old.accepting, tip, stamp, acceptance).await
             }
             _ => None,
         };
@@ -450,9 +482,10 @@ pub(super) async fn observe(
             movement::link_order(effect, order, r.payer, stamp.txid, doc, replaced.as_ref())?;
         }
         let next = next.filter(|_| change != "historyUnavailable");
-        // Only the order document publishes a virtual generation. An import
-        // epoch, DAA or tip is not a substitute on the account-only route.
-        let generation = settlement.as_ref().and_then(|doc| doc["generation"].as_str());
+        // Older peers may only publish the generation through the order
+        // or the independently re-read action, never through the DAA.
+        let generation = view.virtual_generation().map(|g|g.to_string())
+            .or_else(|| settlement.as_ref()?.get("generation")?.as_str().map(str::to_owned));
         let mut result = json!({"operation":stamp.operation,"genesis":r.genesis,"network":r.network,"txid":stamp.txid,
             "signedHash":stamp.signed_hash,"feeSompi":r.fee,"submission":stage,"mempool":pool,
             "review":{"block":r.parent,"root":r.root,"daa":r.daa,"removed":h.review_removed},
@@ -482,7 +515,7 @@ pub(super) async fn observe(
                 Ok(doc) => {
                     if doc["status"] != "selected" || doc["tip"] != tip.to_string()
                         || doc["importEpoch"] != epoch.to_string()
-                        || generation.is_some_and(|g| doc["virtualGeneration"] != g)
+                        || generation.as_deref().is_some_and(|g| doc["virtualGeneration"] != g)
                     {
                         continue;
                     }
@@ -504,6 +537,12 @@ pub(super) async fn observe(
                 continue;
             }
         }
+        let after = publication(node, tip).await?;
+        if view != after || view.selected_daa().is_some_and(|daa| view.check_again(&after, daa, first.virtual_daa).is_err())
+            || sink(node).await? != tip || !node.client.same_read_session(&session)
+        {
+            continue;
+        }
         result["actionCheckpoint"] = json!(checkpoint);
         return Ok((result, next, acceptance));
     }
@@ -516,6 +555,17 @@ mod tests {
     use kaspa_rpc_core::{
         RpcChainBlockAcceptedTransactions, RpcOptionalHeader, RpcOptionalTransaction, RpcOptionalTransactionVerboseData,
     };
+    #[test]
+    fn orders_and_replacements_must_share_the_receipt_generation_and_selected_clock() {
+        let row = json!({"daa":"13","generation":"9007199254740993"});
+        assert!(same_order_sample(Some(13), Some(9_007_199_254_740_993), &row));
+        assert!(!same_order_sample(Some(13), Some(9_007_199_254_740_992), &row));
+        assert!(!same_order_sample(Some(14), Some(9_007_199_254_740_993), &row));
+        assert!(same_order_sample(None, None, &row));
+        assert!(same_order_sample(Some(13), Some(4), &json!({"daa":"13","status":"pending"})));
+        assert!(!same_order_sample(Some(13), Some(4), &json!({"daa":"13","generation":4})));
+    }
+
     pub(super) fn h(n: u64) -> Hash64 {
         Hash64::from_u64_word(n)
     }

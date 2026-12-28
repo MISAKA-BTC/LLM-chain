@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 const PIN: &str = "shared-book-v1";
 const HEADER: &str = "inventory-v1.json";
+const ROSTER: &str = "joined-slots-v1.json";
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -105,8 +106,13 @@ fn ready(pin: &Pin) -> io::Result<bool> {
         return Err(invalid());
     }
     let mut ids = BTreeSet::new();
+    let sealed: Option<(Header, Vec<Hash64>)> = get(&pin.path.join(ROSTER))?;
+    let mut slots = Vec::new();
     for slot in 0..pin.header.homes {
-        let Some(id) = member(&pin.path, slot)? else { return Ok(false) };
+        let Some(id) = member(&pin.path, slot)? else {
+            return if sealed.is_some() { Err(invalid()) } else { Ok(false) };
+        };
+        slots.push(id);
         if get::<Hash64>(&pin.path.join(format!("joining-{slot}")))? != Some(id)
             || id == Hash64::default()
             || !ids.insert(id)
@@ -114,6 +120,20 @@ fn ready(pin: &Pin) -> io::Result<bool> {
         {
             return Err(invalid());
         }
+    }
+    // Pin the ordered membership before the first normal operation. A missing
+    // member after first use must never cause another local-to-global mirror.
+    let roster = (pin.header, slots);
+    if sealed.is_none() {
+        match put(&pin.path, ROSTER, &roster) {
+            Ok(()) => return Ok(true),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let observed = match sealed { Some(list) => Some(list), None => get(&pin.path.join(ROSTER))? };
+    if observed != Some(roster) {
+        return Err(invalid());
     }
     Ok(true)
 }
@@ -151,6 +171,9 @@ fn waiting() -> io::Error {
     io::Error::other("reservation book is frozen; restore the pinned volume or finish all original enrollments")
 }
 pub(super) fn target(root: &Path) -> io::Result<Option<Target>> {
+    target_locked(root, libc::LOCK_SH)
+}
+pub(super) fn target_locked(root: &Path, mode: libc::c_int) -> io::Result<Option<Target>> {
     let frozen = root.join(PIN);
     match existing(&frozen) {
         Err(e) if e.kind() == ErrorKind::NotFound => {
@@ -168,7 +191,7 @@ pub(super) fn target(root: &Path) -> io::Result<Option<Target>> {
     let pin: Pin = get(&frozen.join("pin.json"))?.ok_or_else(waiting)?;
     check_pin(root, false)?;
     let guard = existing(&pin.path)?;
-    lock(&guard, libc::LOCK_SH)?;
+    lock(&guard, mode)?;
     if !ready(&pin)? {
         return Err(waiting());
     }
@@ -226,7 +249,9 @@ pub fn enroll_with_wallets(
     let slot_owner = member(&path, slot)?;
     let claim = format!("joining-{slot}");
     let joining = get::<Hash64>(&path.join(&claim))?;
-    if slot_owner.is_some() && joining != slot_owner {
+    if slot_owner.is_some() && joining != slot_owner
+        || slot_owner.is_none() && get::<(Header, Vec<Hash64>)>(&path.join(ROSTER))?.is_some()
+    {
         return Err(invalid());
     }
     let frozen = root.join(PIN);
@@ -236,11 +261,29 @@ pub fn enroll_with_wallets(
     } else {
         None
     };
+    // Resolve dead preparations and interrupted rejections before freezing.
+    // The wallet scan must then account for every protected publication,
+    // including those in storage roots supplied on the command line.
+    let preflight = |directories: &[PathBuf]| -> io::Result<()> {
+        let report = index::repair_exclusive(root)?;
+        payment_store::verify(root, directories)?;
+        if report.protected_saves != 0 {
+            for item in fs::read_dir(root)? {
+                if item?.path().extension().is_some_and(|s| s == "wallet-saving") {
+                    return Err(io::Error::other("protected payment has no verified journal; restore its original wallet directory"));
+                }
+            }
+        }
+        Ok(())
+    };
     let pin = match previous {
         Some(pin) if pin.path == path && pin.header == header && pin.slot == slot && pin.member != Hash64::default()
             && pin.wallet_directories == wallet_directories => {
+                if joining.is_some_and(|id| id != pin.member) {
+                    return Err(invalid());
+                }
                 if slot_owner.is_none() {
-                    payment_store::verify(root, &wallet_directories)?;
+                    preflight(&wallet_directories)?;
                 }
                 pin
             }
@@ -248,7 +291,7 @@ pub fn enroll_with_wallets(
             standalone(root)?;
             // Verify before freezing, so legacy wallets can still perform
             // their selected-history migration. The home lock blocks saves.
-            payment_store::verify(root, &wallet_directories)?;
+            preflight(&wallet_directories)?;
             let pin = Pin { path, header, slot, member: random_id()?, wallet_directories };
             if serde_json::to_vec(&pin)?.len() > 16384 {
                 return Err(invalid());
@@ -260,9 +303,6 @@ pub fn enroll_with_wallets(
         }
         _ => return Err(invalid()),
     };
-    if joining.is_some_and(|id| id != pin.member) {
-        return Err(invalid());
-    }
     local.sync_all()?;
     existing(&frozen)?.sync_all()?;
     check_pin(root, true)?;
@@ -311,7 +351,7 @@ fn mirror(root: &Path, pin: &Pin, mode: Mode) -> io::Result<()> {
         let path = entry.path();
         let filename = entry.file_name();
         let label = filename.to_str().ok_or_else(invalid)?;
-        if label == PIN || label.starts_with("lock-") && entry.file_type()?.is_dir() {
+        if label == PIN || (label == index::DIR || label.starts_with("lock-")) && entry.file_type()?.is_dir() {
             continue;
         }
         let (file, owner) = record(&path)?.ok_or_else(invalid)?;
@@ -326,7 +366,7 @@ fn mirror(root: &Path, pin: &Pin, mode: Mode) -> io::Result<()> {
         }
         groups.entry(owner).or_default().push(key);
     }
-    if !groups.keys().eq(owners.iter()) {
+    if !groups.keys().eq(owners.iter()) || !index::inventory(root)?.is_subset(&owners) {
         return Err(invalid());
     }
     for (owner, mut keys) in groups {

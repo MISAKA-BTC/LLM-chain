@@ -19,7 +19,7 @@ pub use evidence::recorded_delivery;
 mod isolated;
 mod native;
 pub use isolated::{IsolatedLedger, SourceLocator, fulfill_isolated};
-pub use native::{Accepted, Delivery, GuardedLedger, Publication, Reservation, fulfill, reconcile_delivery};
+pub use native::{Accepted, Delivery, GuardedLedger, Publication, ReceiptReview, Reservation, fulfill, reconcile_delivery, review_delivery};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Receipt {
@@ -41,7 +41,7 @@ enum Observation {
 /// Lookup returns None only for authoritative absence. An ambiguous response
 /// must return an error. Receipts must be authenticated by the provider.
 trait Relayer {
-    fn observe(&mut self, previous: Option<Prefix>, request: &Request) -> io::Result<Observation>;
+    fn observe(&mut self, previous: Option<Prefix>, original: Option<Prefix>, request: &Request) -> io::Result<Observation>;
     fn lookup(&mut self, key: Hash64) -> io::Result<Option<Receipt>>;
     fn deliver_once(&mut self, key: Hash64, request: &Request) -> io::Result<()>;
 }
@@ -114,12 +114,6 @@ fn run_journal_with(dir: &Path, request: Request, relayer: &mut impl Relayer, lo
         if previous.is_some() && pinned.is_none() {
             return halt();
         }
-        let lock = match relayer.observe(previous, &request)? {
-            Observation::Fault => return halt(),
-            Observation::Pending => return Ok(Status::Held),
-            Observation::Protected(lock) if lock.permits(&request) => lock,
-            Observation::Protected(_) => return Ok(Status::Held),
-        };
         let existing: Option<Entry> = read(&source)?;
         if existing.is_some() && previous.is_none() {
             return halt();
@@ -127,10 +121,22 @@ fn run_journal_with(dir: &Path, request: Request, relayer: &mut impl Relayer, lo
         if (lookup_only && existing.is_none()) || existing.as_ref().is_some_and(|row| row.request != request) {
             return Ok(Status::Held);
         }
-        let mut row = existing.unwrap_or(Entry { key, protected_at: lock.prefix, request, receipt: None });
-        if row.key != key || row.protected_at.block == Hash64::default() || row.protected_at.root == Hash64::default() {
+        // The original point belongs to this request. A newer frontier
+        // written by another request cannot replace the original evidence.
+        if existing.as_ref().is_some_and(|row| row.key != key
+            || row.protected_at.block == Hash64::default() || row.protected_at.root == Hash64::default()
+            || row.receipt.is_some_and(|r| r.request != key || r.external_reference == Hash64::default()))
+        {
             return halt();
         }
+        let original = existing.as_ref().map(|row| row.protected_at);
+        let lock = match relayer.observe(previous, original, &request)? {
+            Observation::Fault => return halt(),
+            Observation::Pending => return Ok(Status::Held),
+            Observation::Protected(lock) if lock.permits(&request) => lock,
+            Observation::Protected(_) => return Ok(Status::Held),
+        };
+        let mut row = existing.unwrap_or(Entry { key, protected_at: lock.prefix, request, receipt: None });
         let mut found = relayer.lookup(key)?;
         if let Some(receipt) = row.receipt {
             if found != Some(receipt) {
@@ -178,8 +184,8 @@ mod tests {
         receipt: Option<Receipt>,
     }
     impl Relayer for TestService {
-        fn observe(&mut self, previous: Option<Prefix>, _: &Request) -> io::Result<Observation> {
-            if self.fault || previous.is_some_and(|p| p != self.lock.prefix) {
+        fn observe(&mut self, previous: Option<Prefix>, original: Option<Prefix>, _: &Request) -> io::Result<Observation> {
+            if self.fault || previous.is_some_and(|p| p != self.lock.prefix) || original.is_some_and(|p| p != self.lock.prefix) {
                 return Ok(Observation::Fault);
             }
             Ok(Observation::Protected(self.lock))
@@ -233,6 +239,9 @@ mod tests {
         let pending=saved(key).unwrap();
         assert_eq!(pending["status"],"awaiting-provider-lookup");
         assert!(pending["recordedReceipt"].is_null());
+        assert_eq!(pending["journalEvidence"]["resumeCondition"], "lookup-original-request");
+        assert_eq!(pending["journalEvidence"]["frontier"]["block"], lock.prefix.block.to_string());
+        assert!(recorded_delivery(dir.path(), request.genesis, id(70), id(71), key).is_err());
         assert!(saved(id(54)).is_err());
         for _ in 0..2 {
             assert_eq!(attempt(&mut service).unwrap(), Status::Fulfilled(service.receipt.unwrap()));
@@ -241,6 +250,7 @@ mod tests {
         assert_eq!(observed["status"],"receipt-recorded");
         assert_eq!(observed["recordedReceipt"]["externalReference"],id(11).to_string());
         assert!(observed["currentFulfillment"].is_null());
+        assert_eq!(observed["journalEvidence"]["resumeCondition"], "recheck-recorded-receipt");
         service.lock.request.destination = id(12);
         assert_eq!(run_journal(dir.path(), service.lock.request, &mut service).unwrap(), Status::Held);
         service.lock = lock;
@@ -252,6 +262,10 @@ mod tests {
         let stopped=saved(key).unwrap();
         assert_eq!(stopped["status"],"safety-stop");
         assert_eq!(stopped["recordedReceipt"],observed["recordedReceipt"]);
+        let unrelated = recorded_delivery(dir.path(), request.genesis, request.policy, id(42), id(43)).unwrap();
+        assert_eq!(unrelated["journalEvidence"]["stopRequest"], key.to_string());
+        assert_eq!(unrelated["journalEvidence"]["resumeCondition"], "reconcile-safety-stop");
+        assert!(unrelated["recordedReceipt"].is_null());
         let entry: Entry = read(&dir.path().join(format!("source-{}", request.source))).unwrap().unwrap();
         assert_eq!(entry.receipt, service.receipt);
     }

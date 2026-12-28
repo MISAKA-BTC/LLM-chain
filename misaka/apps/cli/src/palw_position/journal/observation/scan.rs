@@ -40,24 +40,6 @@ async fn selected(node: &NodeView, id: Hash64) -> Result<bool, CliError> {
     Ok(ancestry(node, id).await?.0)
 }
 
-// The native acceptance converter puts the selected parent's coinbase
-// first in each group. This links successive pages even when their two
-// RPC projections agree with each other but start after a gap.
-fn check_links(mut parent: Hash64, page: &Page, stamp: &Stamp) -> CliResult {
-    for group in page.chain_block_accepted_transactions.iter() {
-        let first = group
-            .accepted_transactions
-            .first()
-            .and_then(|tx| tx.verbose_data.as_ref())
-            .ok_or_else(|| error("missing POSITION parent acceptance"))?;
-        if parent == Hash64::default() || first.block_hash != Some(parent) || first.transaction_id == Some(stamp.txid) {
-            return Err(error("POSITION acceptance page skips the verified frontier"));
-        }
-        parent = group.chain_block_header.hash.ok_or_else(|| error("missing POSITION accepting header"))?;
-    }
-    Ok(())
-}
-
 fn bound(count: usize, rows: usize, ids: &IdPage) -> CliResult {
     let entries = rows.saturating_add(ids.removed_chain_block_hashes.len()).saturating_add(ids.added_chain_block_hashes.len());
     if count >= MAX_PAGES || entries > MAX_BLOCKS {
@@ -140,17 +122,19 @@ pub(super) async fn walk(
             {
                 return Err(changed(tip));
             }
-            let join = match ids.removed_chain_block_hashes.last() {
-                None => cursor,
-                Some(&last) => {
-                    let (still_selected, parent) = ancestry(node, last).await?;
-                    if still_selected || !selected(node, parent).await? {
-                        return Err(changed(tip));
-                    }
-                    parent
+            bound(history.pages, history.seen.len(), &ids)?;
+            kaspa_rpc_core::market_action::ActionCheckpoint::verify_history_page(
+                &node.client, cursor, &ids, &page, Some((stamp.txid, stamp.signed_hash)),
+            ).await.map_err(|e| {
+                if e.diagnostic().is_some_and(|d| d.code == DiagnosticCode::Conflict && d.retry == RetryClass::Replan) {
+                    changed(tip)
+                } else {
+                    rpc_failure(e)
                 }
-            };
-            check_links(join, &page, stamp)?;
+            })?;
+            if !node.client.same_read_session(session) {
+                return Err(changed(tip));
+            }
             history.ingest(start, &ids, &page, stamp)?;
             cursor = history.through.ok_or_else(|| error("missing POSITION acceptance frontier"))?;
             if !history.checkpoint(target) {
@@ -177,8 +161,14 @@ pub(super) async fn walk(
 
 // The former accepting block can itself be many pages from the new tip.
 // Failure to prove its withdrawal does not authorize a new comparison.
-pub(super) async fn withdrawal(node: &NodeView, from: Hash64, tip: Hash64) -> Option<IdPage> {
-    kaspa_rpc_core::market_action::ActionCheckpoint::withdrawal_path(&node.client, from, tip).await.ok()
+pub(super) async fn withdrawal(
+    node: &NodeView, from: Hash64, tip: Hash64, stamp: &Stamp, selected: Option<Acceptance>,
+) -> Option<IdPage> {
+    // verify_source already matched the source index and signed bytes.
+    // The independent walk must find that exact acceptance or none on both.
+    kaspa_rpc_core::market_action::ActionCheckpoint::withdrawal_receipt(
+        &node.client, from, tip, stamp.txid, stamp.signed_hash, selected.map(|a| (a.accepting, a.source)),
+    ).await.ok()
 }
 
 #[cfg(test)]
@@ -219,16 +209,6 @@ mod tests {
         }
         assert_eq!(history.accepted, Some((h(5), h(9))));
         assert_eq!(history.pages, 33);
-    }
-
-    #[test]
-    fn matching_rpc_projections_cannot_skip_the_frontier_or_claim_a_coinbase() {
-        let (_, mut page) = sample(17, false);
-        check_links(h(9), &page, &stamp()).unwrap();
-        assert!(check_links(h(16), &page, &stamp()).is_err());
-        let rows = std::sync::Arc::make_mut(&mut page.chain_block_accepted_transactions);
-        rows[0].accepted_transactions[0].verbose_data.as_mut().unwrap().transaction_id = Some(stamp().txid);
-        assert!(check_links(h(9), &page, &stamp()).is_err());
     }
 
     #[test]
