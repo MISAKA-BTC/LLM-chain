@@ -222,22 +222,35 @@ def node_argv(node, profile, store, ports, index, all_archival, miner=None):
 
 
 def archival_observation(peer, genesis):
+    return storage_observation(peer, genesis, True)
+
+
+def storage_observation(peer, genesis, archival):
     reply = peer.call("getPalwFenceSchedule", {"view": "pruned-storage", "key": ""})
     require(reply.get("available") is True and reply.get("found") is True, "missing native storage view")
-    return require_archival(json.loads(reply["viewJson"]), genesis)
+    return require_storage(json.loads(reply["viewJson"]), genesis, archival)
 
 
 def require_archival(doc, genesis):
+    return require_storage(doc, genesis, True)
+
+
+def require_storage(doc, genesis, archival):
     require(type(doc) is dict and type(doc.get("version")) is int and doc["version"] == 1
-            and doc.get("kind") == "palwPrunedStorage" and doc.get("isArchival") is True
+            and doc.get("kind") == "palwPrunedStorage" and type(archival) is bool and doc.get("isArchival") is archival
             and doc.get("utxoIndex") is True and doc.get("pruningPoint") == genesis,
-            "expected indexed archival node at genesis pruning point")
+            "unexpected storage mode, index, or genesis pruning point")
     return doc
 
 
 def archival_stores(stores):
     """Match the four distinct RocksDB identities required by GC2 bootstrap."""
     require(len(stores) == 4, "expected four independent stores")
+    return independent_stores(stores)
+
+
+def independent_stores(stores):
+    require(len(stores) in (4, 8), "invalid number of independent stores")
     seen = set()
     result = []
     for store in stores:
@@ -493,7 +506,9 @@ def main():
             connected = [p["id"] for p in peer.call("getConnectedPeerInfo")["peerInfo"]]
             row = dict(peer=info["p2pId"], links=connected, synced=info["isSynced"],
                        sink=peer.call("getBlockDagInfo")["sink"])
-            if args.all_archival and row["synced"]:
+            if plan and row["synced"]:
+                row["storage"] = storage_observation(peer, manifest["genesis"], i % 2 == 0)
+            elif args.all_archival and row["synced"]:
                 row["storage"] = archival_observation(peer, manifest["genesis"])
             return row
 
@@ -524,10 +539,10 @@ def main():
         block, observed = converge(name)
         with ExitStack() as stack:
             rows = checkpoint([stack.enter_context(closing(connect(i))) for i in range(count)], block, manifest, address)
-        if args.all_archival:
-            require(len(rows["nodes"]) == len(observed) == 4, "expected four archival observations")
+        if args.all_archival or plan:
+            require(len(rows["nodes"]) == len(observed) == count, "incomplete storage observations")
             for pos, (entry, status_row) in enumerate(zip(rows["nodes"], observed), 1):
-                require(entry["peer"] == status_row["peer"], "peer changed after archival observation")
+                require(entry["peer"] == status_row["peer"], "peer changed after storage observation")
                 entry.update(node=pos, storage=status_row["storage"])
         if args.falcon_terms:
             def inspect(i):
@@ -650,6 +665,9 @@ def main():
         stop([0])
         start(0)
         before = sample("stopped-mining")
+        if plan:
+            original_stores = independent_stores(stores)
+            save(home / "initial-stores.json", original_stores)
         followers = list(range(1, count)) if args.all_archival or plan else [2, 3]
         stop(followers)
         for i in followers:
@@ -665,7 +683,12 @@ def main():
                   checkpoint=before["checkpoint"], money=before["money"], carriage=before["carriage"])
     if plan:
         require(plan == fresh_eight_plan(args.eight_plan, args.commit), "plan changed during observation")
+        reopened = independent_stores(stores)
+        require(original_stores == reopened, "database identity changed across restart")
         report["isolatedStartup"] = plan
+        report["mixedStorage"] = [dict(node=row["node"], peer=row["peer"], storage=row["storage"], **database)
+                                  for row, database in zip(after["nodes"], reopened, strict=True)]
+        save(home / "mixed-stores.json", report["mixedStorage"])
     if args.extend_native_empty:
         report["isolatedEmptyExtension"] = dict(parent=prior["terminal"]["sink"], tip=terminal["sink"])
     elif crossing:

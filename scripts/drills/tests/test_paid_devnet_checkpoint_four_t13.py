@@ -32,6 +32,15 @@ class ArchivalCheckpoint(unittest.TestCase):
             with self.subTest(response=response), self.assertRaises(ValueError):
                 probe.archival_observation(peer, "genesis")
 
+    def test_mixed_storage_rechecks_actual_pruned_mode(self):
+        peer = MagicMock()
+        peer.call.return_value = storage(isArchival=False)
+        self.assertFalse(probe.storage_observation(peer, "genesis", False)["isArchival"])
+        for bad in (storage(), storage(isArchival=0), storage(isArchival=False, utxoIndex=False)):
+            peer.call.return_value = bad
+            with self.assertRaises(ValueError):
+                probe.storage_observation(peer, "genesis", False)
+
     def test_all_archival_never_copies_previous_db(self):
         argv = ["probe", "--node", "node", "--cli", "cli", "--commit", "a"*40, "--directory", "trial",
                 "--all-archival", "--reopen-falcon", "old"]
@@ -117,8 +126,8 @@ class ArchivalCheckpoint(unittest.TestCase):
                                    getPalwNodeStatus=dict(manifest, genesisHash="genesis"), addPeer=None,
                                    getConnectedPeerInfo=dict(peerInfo=[dict(id=str(j)) for j in ([0] if i else range(1, count))]),
                                    getBlockDagInfo=dict(sink="tip"))
-                    if archival:
-                        replies["getPalwFenceSchedule"] = storage()
+                    if archival or count == 8:
+                        replies["getPalwFenceSchedule"] = storage(isArchival=archival or i % 2 == 0)
                     peer = MagicMock()
                     peer.call.side_effect = lambda method, *_: replies[method]
                     return peer
@@ -128,6 +137,8 @@ class ArchivalCheckpoint(unittest.TestCase):
                     dict(checkpoint={}, money={}, carriage={}, nodes=[dict(peer=str(i)) for i in range(count)])))
                 stack.enter_context(patch.object(probe, "node_stack_prefix", return_value=["stack-launcher"]))
                 stack.enter_context(patch.object(probe, "archival_stores", return_value=[{} for _ in range(4)]))
+                stack.enter_context(patch.object(probe, "independent_stores",
+                                                  return_value=[dict(identitySha256=str(i)) for i in range(count)]))
                 output = stack.enter_context(redirect_stdout(StringIO()))
                 probe.main()
                 commands = [call.args[0] for call in launches.call_args_list]
@@ -140,6 +151,8 @@ class ArchivalCheckpoint(unittest.TestCase):
                 self.assertEqual("reopenedStorage" in report, archival)
                 if count == 8:
                     self.assertEqual(report["isolatedStartup"]["nodes"], 8)
+                    self.assertEqual([r["storage"]["isArchival"] for r in report["mixedStorage"]], [True,False]*4)
+                    self.assertEqual([r["identitySha256"] for r in report["mixedStorage"]], list(map(str, range(8))))
                     for i in range(count):
                         self.assertEqual(sum(f"--appdir={home.resolve()}/node-{i+1}/db" in a for a in commands), 2)
                 if archival:
