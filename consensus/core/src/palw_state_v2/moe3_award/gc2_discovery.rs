@@ -33,6 +33,18 @@ impl Gc2Search {
         if self.version!=2||self.award!=award||self.profile!=profile||self.retained.len()>cap
             ||self.retained.windows(2).any(|w|w[0]>=w[1]) {return Err(invalid())}Ok(())
     }
+    // Persisted progress refers to the selected Work table. A local
+    // pre-issuance hint can outlive a reorg and is deliberately not checked
+    // here. The complete certification rows are verified by validate_snapshot.
+    pub(super) fn check_position(&self, route: &PalwKernelRouteStateV1) -> io::Result<()> {
+        if self.has_more() {
+            let key = [super::super::gc2_certification::WORK, self.after.as_byte_slice()].concat();
+            if !route.aux.contains_key(&(TABLE, key)) {
+                return Err(invalid());
+            }
+        }
+        Ok(())
+    }
     pub fn retained_count(&self)->usize{self.retained.len()}
     pub fn retained_capacity(&self)->usize{self.retained.capacity()}
     pub fn has_more(&self)->bool{self.after!=Hash64::default()}
@@ -95,6 +107,7 @@ pub(super) fn selected_search(
     let capacity = Gc2Search::max_refs(bound, budget.max_custody_bytes);
     let search = Gc2Search::open(route, claim, award, profile, capacity)
         .map_err(|_| "invalid confirmation search status")?;
+    search.check_position(route).map_err(|_| "missing selected confirmation position")?;
     Ok(Some((search, capacity)))
 }
 
@@ -130,6 +143,12 @@ mod tests {
         assert!(status(&r).is_none());
         let k=(TABLE,MaturitySearch::key(h(9)));
         r.aux.insert(k.clone(),borsh::to_vec(&next).unwrap());
+        let mut detached = r.clone();
+        let after_key = [super::super::super::gc2_certification::WORK, h(4).as_byte_slice()].concat();
+        detached.aux.remove(&(TABLE, after_key));
+        assert!(status(&detached).is_err());
+        assert!(next.check_position(&detached).is_err());
+        assert!(original.check_position(&detached).is_ok());
         assert_eq!(status(&r).unwrap()["passFinished"],false);
         assert_eq!(status(&r).unwrap()["afterWork"],serde_json::json!(h(4)));
         assert_eq!(Gc2Search::open(&r,h(9),h(11),h(12),2).unwrap(),next);

@@ -23,10 +23,10 @@ fn review(p: Profile, limits: Option<MarketLimitsV1>) -> Result<Value, String> {
     // Same axes as Profile::fits. The native verdict below is authoritative.
     let axes = [
         ("max_orders", all.orders, limits.map(|l| l.max_orders)),
-        ("max_ram_bytes", all.workspace_bytes + 4096, limits.map(|l| l.max_ram_bytes)),
+        ("max_ram_bytes", all.workspace_with_counters().ok_or("market workspace overflow")?, limits.map(|l| l.max_ram_bytes)),
         ("max_delta_bytes", all.delta_bytes, limits.map(|l| l.max_delta_bytes)),
         ("max_changed_keys", all.changed_keys, limits.map(|l| l.max_changed_keys)),
-        ("max_replay_ops", all.max_price_probes + all.signature_checks, limits.map(|l| l.max_replay_ops)),
+        ("max_replay_ops", all.replay_ops().ok_or("market replay charge overflow")?, limits.map(|l| l.max_replay_ops)),
         ("reserve_bytes_per_order", one.delta_bytes - fixed.delta_bytes, limits.map(|l| l.reserve_bytes_per_order)),
         ("reserve_keys_per_order", one.changed_keys - fixed.changed_keys, limits.map(|l| l.reserve_keys_per_order)),
     ];

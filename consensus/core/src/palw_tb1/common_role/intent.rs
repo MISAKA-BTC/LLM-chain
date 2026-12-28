@@ -94,6 +94,9 @@ impl Entry {
     pub(super) fn operator(&self) -> Hash64 {
         self.participant.operator
     }
+    fn matches_candidate(&self, seat: CommonRoleSeat, keys: &[Hash64; 4]) -> bool {
+        self.allows(seat) && &self.keys == keys
+    }
     pub(super) fn allows(&self, seat: CommonRoleSeat) -> bool {
         !self.withdrawn && self.participant == seat
     }
@@ -191,6 +194,14 @@ impl Statement {
     /// A retained withdrawal closes this operator's slot on the selected branch.
     pub fn already_recorded(&self, state: &PalwChainStateV2) -> io::Result<bool> {
         Ok(state.tb1_role_intents(self.round)?.is_some_and(|rows| rows.iter().any(|e| e.operator() == self.participant.operator)))
+    }
+
+    /// Read only. Occupancy alone includes withdrawals and cannot identify
+    /// the operator's original duty keys after a branch replacement.
+    pub fn active_on(&self, state: &PalwChainStateV2) -> io::Result<bool> {
+        Ok(state.tb1_role_intents(self.round)?.is_some_and(|rows| {
+            rows.iter().any(|entry| entry.matches_candidate(self.participant, &self.keys))
+        }))
     }
 
     fn transition(&self, state: &PalwChainStateV2, withdrawn: bool) -> io::Result<(Vec<Entry>, Vec<Entry>)> {
@@ -480,6 +491,19 @@ mod tests {
             keys: [id(4 * n), id(4 * n + 1), id(4 * n + 2), id(4 * n + 3)],
             withdrawn: false,
         }
+    }
+
+    #[test]
+    fn standby_requires_the_same_bond_all_four_keys_and_an_active_intent() {
+        let mut entry = row(1);
+        let seat = entry.participant;
+        let mut keys = entry.keys;
+        assert!(entry.matches_candidate(seat, &keys));
+        assert!(!entry.matches_candidate(CommonRoleSeat { bond: row(2).participant.bond, ..seat }, &keys));
+        keys.swap(1, 2);
+        assert!(!entry.matches_candidate(seat, &keys));
+        entry.withdrawn = true;
+        assert!(!entry.matches_candidate(seat, &entry.keys));
     }
 
     #[test]

@@ -123,6 +123,31 @@ pub(crate) fn check_refund_snapshot(
     batch::check_snapshot(route,&seen,payouts)
 }
 
+/// Cache namespace only. This reads the same MOE3 tags as the window
+/// meter, without treating a prefix as an admitted or authorized order.
+pub fn signature_cache_network(tx: &crate::tx::Transaction) -> Option<Hash64> {
+    if !provisional::is_order(tx) {
+        return None;
+    }
+    tx.payload.get(TAG.len()..TAG.len() + 64).map(Hash64::from_slice)
+}
+
+#[test]
+fn script_and_native_payer_use_all_metered_market_namespaces() {
+    use crate::{subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::Transaction};
+    let genesis = Hash64::from_u64_word(13);
+    for tag in [TAG, CLAIM_TAG, POSITION_TAG, batch::TAG] {
+        let payload = [tag.as_slice(), genesis.as_byte_slice()].concat();
+        let mut tx = Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload);
+        assert_eq!(signature_cache_network(&tx), Some(genesis));
+        tx.subnetwork_id = crate::subnets::SUBNETWORK_ID_NATIVE;
+        assert_eq!(signature_cache_network(&tx), None);
+        tx.subnetwork_id = SUBNETWORK_ID_PALW_LIFECYCLE;
+        tx.payload.pop();
+        assert_eq!(signature_cache_network(&tx), None);
+    }
+}
+
 pub fn buy_candidate(tx: &crate::tx::Transaction, genesis: Hash64) -> bool {
     tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
         && tx

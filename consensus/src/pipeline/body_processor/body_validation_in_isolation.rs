@@ -69,6 +69,50 @@ impl BlockBodyProcessor {
         Ok(())
     }
 
+    /// A retained DAG body and a new delivery under the same hash are
+    /// distinct observations. Recheck this delivery's commitments before
+    /// forwarding its transactions to the ordinary relay/virtual path.
+    pub(super) fn check_repeated_body(block: &Block) -> BlockProcessResult<()> {
+        Self::check_has_transactions(block)?;
+        Self::check_hash_merkle_root(block)?;
+        Self::check_evm_delivery(block)?;
+        Ok(())
+    }
+
+    /// Returns whether EVM transaction admission applies to a fresh body.
+    fn check_evm_delivery(block: &Block) -> BlockProcessResult<bool> {
+        if block.header.version < EVM_HEADER_VERSION {
+            if !block.evm_payload.is_empty() {
+                return Err(RuleError::NonEmptyEvmPayloadBeforeActivation);
+            }
+            // audit #6: the two EVM header commitments are excluded from the v0/v1
+            // header preimage (hashing/header.rs), so they do not bind to the block
+            // id. Force them zero on pre-activation headers — otherwise a peer could
+            // mint distinct serialized headers with the same hash (malleability) and
+            // a future migration could trip over stray non-zero fields.
+            let zero = kaspa_hashes::Hash64::default();
+            if block.header.evm_payload_hash != zero || block.header.evm_commitment_root != zero {
+                return Err(RuleError::NonZeroEvmHeaderFieldsBeforeActivation);
+            }
+            return Ok(false);
+        }
+        let bytes = block.evm_payload.payload_bytes();
+        // Bridge audit BR-1 (node-only): the commitment is checked BEFORE the size cap. A payload
+        // that does not hash to the header's commitment is a bad delivery (`EvmPayloadHashMismatch`,
+        // which the body processor never persists as `StatusInvalid`); only a payload the block id
+        // really commits to can be judged too large — and then the block itself is invalid. Every
+        // (header, payload) pair gets the same accept/reject as before; only the error of a pair
+        // that fails both changes. Hashing an over-cap payload is bounded: P2P decoding refuses
+        // bytes over the cap, and RPC is bounded by its message limit.
+        if block.header.evm_payload_hash != kaspa_consensus_core::evm::payload_hash_of_bytes(&bytes) {
+            return Err(RuleError::EvmPayloadHashMismatch);
+        }
+        if bytes.len() > MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK {
+            return Err(RuleError::EvmPayloadTooLarge(bytes.len(), MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK));
+        }
+        Ok(true)
+    }
+
     /// kaspa-pq Selected-Parent EVM Lane (ADR-0020, design v0.4 §4.1/§6/§7).
     /// Isolation rules, all context-free (no DAA/params; the header version is
     /// itself gated against activation by header validation, so on a net where
@@ -85,34 +129,8 @@ impl BlockBodyProcessor {
     ///   payload). Tx decoding needs the `evm` build; the non-evm seam admits
     ///   everything (the lane is `u64::MAX`-inert on every default net).
     fn check_evm_payload(&self, block: &Block) -> BlockProcessResult<()> {
-        if block.header.version < EVM_HEADER_VERSION {
-            if !block.evm_payload.is_empty() {
-                return Err(RuleError::NonEmptyEvmPayloadBeforeActivation);
-            }
-            // audit #6: the two EVM header commitments are excluded from the v0/v1
-            // header preimage (hashing/header.rs), so they do not bind to the block
-            // id. Force them zero on pre-activation headers — otherwise a peer could
-            // mint distinct serialized headers with the same hash (malleability) and
-            // a future migration could trip over stray non-zero fields.
-            let zero = kaspa_hashes::Hash64::default();
-            if block.header.evm_payload_hash != zero || block.header.evm_commitment_root != zero {
-                return Err(RuleError::NonZeroEvmHeaderFieldsBeforeActivation);
-            }
+        if !Self::check_evm_delivery(block)? {
             return Ok(());
-        }
-        let bytes = block.evm_payload.payload_bytes();
-        // Bridge audit BR-1 (node-only): the commitment is checked BEFORE the size cap. A payload
-        // that does not hash to the header's commitment is a bad delivery (`EvmPayloadHashMismatch`,
-        // which the body processor never persists as `StatusInvalid`); only a payload the block id
-        // really commits to can be judged too large — and then the block itself is invalid. Every
-        // (header, payload) pair gets the same accept/reject as before; only the error of a pair
-        // that fails both changes. Hashing an over-cap payload is bounded: P2P decoding refuses
-        // bytes over the cap, and RPC is bounded by its message limit.
-        if block.header.evm_payload_hash != kaspa_consensus_core::evm::payload_hash_of_bytes(&bytes) {
-            return Err(RuleError::EvmPayloadHashMismatch);
-        }
-        if bytes.len() > MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK {
-            return Err(RuleError::EvmPayloadTooLarge(bytes.len(), MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK));
         }
         // ADR-0089: deposit claims and market settlements are two budgets — each op kind is
         // counted against its own cap, so a settlement never spends a claim's slot or vice versa.

@@ -410,7 +410,7 @@ pub(super) mod restore_tests {
         (route,claim,locked,receipt,funding,maturity)
     }
 
-    fn selected_status_fixture() -> (PalwChainStateV2, Hash64) {
+    pub(in crate::palw_state_v2::moe3_award) fn selected_status_fixture() -> (PalwChainStateV2, Hash64) {
         use crate::palw_state_v2::{PalwBlockContextV2, qf1_terminal_court::post_final_tests::selected_anchor_fixture};
         let h = Hash64::from_u64_word;
         let (mut state, _) = selected_anchor_fixture();

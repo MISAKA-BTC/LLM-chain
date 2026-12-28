@@ -127,6 +127,55 @@ async fn br1_v1_foreign_payload_or_stray_evm_fields_leave_the_block_retryable() 
     producer.shutdown(producer_handles);
 }
 
+/// RFC-0015 §3. Both ordinary ingress paths enqueue a validation task.
+#[tokio::test]
+async fn concurrent_ordinary_deliveries_commit_one_body_and_retry_remains_idempotent() {
+    use std::sync::atomic::Ordering;
+    let config = ConfigBuilder::new(MAINNET_PARAMS).skip_proof_of_work().build();
+    let node = TestConsensus::new(&config);
+    let handles = node.init();
+    let mut block = node.build_utxo_valid_block_with_parents(Default::default(), vec![config.genesis.hash], miner(), vec![]);
+    block.header.finalize();
+    let block = block.to_immutable();
+    let counts = node.processing_counters();
+    let before = (counts.body_counts.load(Ordering::Relaxed), counts.txs_counts.load(Ordering::Relaxed));
+    let submit = node.validate_and_insert_block(block.clone());
+    let relay = node.validate_and_insert_block(block.clone());
+    assert!(submit.block_task.await.unwrap().has_block_body());
+    assert!(relay.block_task.await.unwrap().has_block_body());
+    submit.virtual_state_task.await.unwrap();
+    relay.virtual_state_task.await.unwrap();
+    node.validate_and_insert_block(block.clone()).virtual_state_task.await.unwrap();
+    assert_eq!(node.block_status(block.hash()), BlockStatus::StatusUTXOValid);
+    assert_eq!(counts.body_counts.load(Ordering::Relaxed), before.0 + 1);
+    assert_eq!(counts.txs_counts.load(Ordering::Relaxed), before.1 + block.transactions.len() as u64);
+    node.shutdown(handles);
+}
+
+#[tokio::test]
+async fn retained_delivery_rechecks_native_and_evm_bodies_without_replacing_the_original() {
+    let config = ConfigBuilder::new(MAINNET_PARAMS).skip_proof_of_work().build();
+    let node = TestConsensus::new(&config);
+    let handles = node.init();
+    let mut original = node.build_utxo_valid_block_with_parents(Default::default(), vec![config.genesis.hash], miner(), vec![]);
+    original.header.finalize();
+    let hash = original.header.hash;
+    node.validate_and_insert_block(original.clone().to_immutable()).virtual_state_task.await.unwrap();
+    let mut other = original.clone();
+    other.transactions[0].version += 1;
+    assert_match!(node.validate_and_insert_block(other.to_immutable()).block_task.await, Err(RuleError::BadMerkleRoot(_, _)));
+    let mut other = original.clone();
+    other.evm_payload = EvmExecutionPayload { extra_data: vec![1], ..Default::default() };
+    assert_match!(
+        node.validate_and_insert_block(other.to_immutable()).virtual_state_task.await,
+        Err(RuleError::NonEmptyEvmPayloadBeforeActivation)
+    );
+    assert_eq!(node.block_status(hash), BlockStatus::StatusUTXOValid);
+    node.validate_and_insert_block(original.to_immutable()).virtual_state_task.await.unwrap();
+    assert_eq!(node.block_status(hash), BlockStatus::StatusUTXOValid);
+    node.shutdown(handles);
+}
+
 #[cfg(feature = "evm")]
 mod evm {
     use super::*;
@@ -209,6 +258,12 @@ mod evm {
         forged.evm_payload = EvmExecutionPayload { extra_data: vec![1], ..Default::default() };
         assert_eq!(forged.header.hash, honest.header.hash, "the header — and so the block id — is untouched");
         assert!(!evm_payload_matches_header(&forged.header, &forged.evm_payload), "the ingress check names the forgery");
+        // A retained copy has the same delivery requirement as a first delivery.
+        assert_match!(
+            producer.validate_and_insert_block(forged.clone().to_immutable()).block_task.await,
+            Err(RuleError::EvmPayloadHashMismatch)
+        );
+        assert_eq!(producer.block_status(honest_hash), BlockStatus::StatusUTXOValid);
         assert_match!(
             victim.validate_and_insert_block(forged.to_immutable()).virtual_state_task.await,
             Err(RuleError::EvmPayloadHashMismatch)
