@@ -136,7 +136,7 @@ fn selected(
     if header.hash != child || kaspa_consensus_core::hashing::header::hash(&header) != child {
         return Err(invalid("selected Job accepting header changed"));
     }
-    if !coinbase_spend_settled(proof.utxo_daa, header.daa_score, config.params.coinbase_maturity(), None) {
+    if !coinbase_spend_settled(proof.utxo_daa, header.daa_score, config.params.coinbase_spend_maturity(), None) {
         return Ok(None);
     }
     // A live UTXO is not required once the exact acceptance is known. A
