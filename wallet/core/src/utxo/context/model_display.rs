@@ -43,9 +43,9 @@ impl UtxoContext {
         if header.hash != tip || block.header.hash != tip || !block.verbose_data.is_some_and(|v| v.hash == tip && v.is_chain_block) {
             return Err(Error::StaleUtxoObservation);
         }
-        let display = kaspa_rpc_core::model_display::read_selected(
+        let (display, cut) = kaspa_rpc_core::model_display::read_published(
             rpc.as_ref(), network, genesis, model, tip, header.daa_score,
-        ).await;
+        ).await?;
         publication.recheck(rpc.as_ref()).await?;
         let after = rpc.get_server_info().await?;
         if !after.is_synced || after.network_id != network || rpc.get_sink().await?.sink != tip {
@@ -55,6 +55,8 @@ impl UtxoContext {
         Ok(serde_json::json!({
             "network": network.to_string(), "genesis": genesis, "selectedTip": tip,
             "modelId": model, "daa": header.daa_score.to_string(), "display": display,
+            "importEpoch":cut.import_epoch().map(|n|n.to_string()),
+            "virtualGeneration":cut.virtual_generation().map(|n|n.to_string()),
             "displayOnly": true, "votesVerifiedLocally": false,
         }).to_string())
     }

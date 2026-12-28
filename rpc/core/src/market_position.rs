@@ -73,3 +73,6 @@ pub fn checked_position_response(
     u64::try_from(atoms(&response.next_nonce).map_err(invalid)?).map_err(|_| invalid("MOE3 signer nonce exceeds u64"))?;
     Ok(response)
 }
+
+mod publication;
+pub use publication::{PUBLICATION_VIEW, PositionPublication};

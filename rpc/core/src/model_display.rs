@@ -123,6 +123,29 @@ fn scope_matches(scope: &Scope, network: NetworkId, genesis: Hash64, model: Hash
 pub async fn read_selected(
     client: &(impl RpcApi + ?Sized), network: NetworkId, genesis: Hash64, model: Hash64, tip: Hash64, daa: u64,
 ) -> Option<Value> {
+    read_published(client, network, genesis, model, tip, daa).await.ok()?.0
+}
+
+/// Return the publication even when the model has no current image.
+/// Transport failures on the generation guard invalidate the entire read.
+pub async fn read_published(
+    client: &(impl RpcApi + ?Sized), network: NetworkId, genesis: Hash64, model: Hash64, tip: Hash64, daa: u64,
+) -> crate::RpcResult<(Option<Value>, crate::market_position::PositionPublication)> {
+    use crate::market_position::PositionPublication;
+    let first = PositionPublication::read(client, network, genesis, tip).await?;
+    let display = read_rows(client, network, genesis, model, tip, daa).await;
+    let after = PositionPublication::read(client, network, genesis, tip).await?;
+    let info = client.get_server_info().await?;
+    first.check_again(&after, daa, info.virtual_daa_score)?;
+    if !info.is_synced || info.network_id != network || client.get_sink().await?.sink != tip {
+        return Err(crate::error::RpcError::ConsensusInTransitionalIbdState);
+    }
+    Ok((display, first))
+}
+
+async fn read_rows(
+    client: &(impl RpcApi + ?Sized), network: NetworkId, genesis: Hash64, model: Hash64, tip: Hash64, daa: u64,
+) -> Option<Value> {
     let request = GetPalwFenceScheduleRequest { view: "model-nft-scope".into(), key: format!("{model}:{tip}") };
     let first = client.get_palw_fence_schedule(request.clone()).await.ok()?;
     if !first.available || !first.found || first.now_daa != daa || first.view_json.len() > MAX_BUNDLE_BYTES {
