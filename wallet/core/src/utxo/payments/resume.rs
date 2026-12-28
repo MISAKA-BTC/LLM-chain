@@ -33,7 +33,31 @@ impl Payment {
     }
 
     pub(super) fn status(&self, state: &State, reason: Option<&str>) -> Result<String> {
+        #[cfg(unix)]
+        let delivery_hold = if self.ordinary_unsent() && reason.is_none() {
+            let ready = || -> Result<()> {
+                let genesis = self.phase.genesis().ok_or(Error::PaymentHistoryUnavailable("paymentDispatchEvidenceMissing"))?;
+                let proof = misaka_input_reservations::PaymentDelivery::new(genesis, self.original.id(), &self.original)?;
+                super::reservations::require_ready(&proof)
+            };
+            match ready() {
+                Ok(()) => None,
+                Err(Error::PaymentHistoryUnavailable(reason)) => Some(reason),
+                Err(_) => Some("paymentDispatchEvidenceUnavailable"),
+            }
+        } else {
+            None
+        };
+        #[cfg(not(unix))]
+        let delivery_hold: Option<&str> = None;
+        self.status_with_delivery(state, reason, delivery_hold)
+    }
+
+    fn status_with_delivery(&self, state: &State, reason: Option<&str>, delivery_hold: Option<&str>) -> Result<String> {
         let phase = match self.phase {
+            Phase::Signed | Phase::SignedBound(_) if delivery_hold.is_some() || self.selected.is_some() || self.revoked.is_some() => {
+                "dispatchUnknown"
+            }
             Phase::Signing { .. } | Phase::SigningBound { .. } | Phase::LegacySigningBound { .. } => "signingStateUncertain",
             Phase::Signed | Phase::SignedBound(_) => "signed",
             Phase::DispatchUnknown | Phase::DispatchBound(_) | Phase::Recovered { .. } => "dispatchUnknown",
@@ -50,7 +74,7 @@ impl Payment {
         };
         let signed_digest = if intent_fee.is_some() { None } else { Some(self.digest()?) };
         let selected = self.selected.filter(|_| reason.is_none());
-        let awaiting = recovery.is_some() && selected.is_none();
+        let awaiting = phase == "dispatchUnknown" && selected.is_none();
         let outputs = self
             .original
             .outputs
@@ -69,10 +93,15 @@ impl Payment {
             "signedHash": signed_digest.as_ref().map(|_| kaspa_consensus_core::hashing::tx::hash(&self.original)),
             "observedSink": state.cursor.filter(|_| reason.is_none()), "historyCursor": state.cursor,
             "historyComplete": reason.is_none(),
-            "holdReason": reason.or(intent_fee.as_ref().map(|_| "signingStateUncertain"))
+            "holdReason": reason.or(delivery_hold).or(intent_fee.as_ref().map(|_| "signingStateUncertain"))
                 .or(awaiting.then_some("dispatchUnknown")),
             "resumeCondition": reason.filter(|&r| r == "paymentReservationUnavailable")
                 .map(|_| "restoreOriginalInputReservation")
+                .or(delivery_hold.map(|r| if r == "paymentDispatchConsumed" {
+                    "awaitSelectedOriginalWithoutResending"
+                } else {
+                    "restoreOriginalReservationAndDispatchEvidence"
+                }))
                 .or(intent_fee.as_ref().map(|_| "locateSignedOriginalWithoutResigning"))
                 .or(reason.map(|_| "synchronizeSelectedHistoryFromCursor"))
                 .or(awaiting.then_some("awaitSelectedOriginalWithoutResending")),
@@ -81,7 +110,7 @@ impl Payment {
             "revokedBlock": self.revoked.filter(|_| reason.is_none()),
             "inputsHeld": true, "settled": null, "automaticRetry": false,
             "reservationVerified": (state.version == 3 && reason.is_none()).then_some(true),
-            "firstDispatchReviewable": self.ordinary_unsent() && reason.is_none(),
+            "firstDispatchReviewable": self.ordinary_unsent() && reason.is_none() && delivery_hold.is_none(),
             "signedBorshSha256": signed_digest, "signingIntentFeeSompi": intent_fee, "outputs": outputs,
         })
         .to_string())
@@ -199,6 +228,8 @@ impl UtxoContext {
         state.check_genesis(publication.genesis)?;
         let row = state.review(id, digest)?;
         let tx = row.original.clone();
+        #[cfg(unix)]
+        super::reservations::require_ready(&misaka_input_reservations::PaymentDelivery::new(publication.genesis, id, &tx)?)?;
         let view = read_payment_locks(rpc.as_ref()).await?;
         if view.network_id != network || state.cursor != Some(view.sink) || processor.current_daa_score() != Some(view.daa_score) {
             return Err(Error::StaleUtxoObservation);
@@ -273,7 +304,8 @@ impl UtxoContext {
             attempt.unsent().await?;
             return Err(error);
         }
-        let submitted = attempt.submitting();
+        let submitted = attempt.submitting()?;
+        current()?;
         let reply = rpc.submit_transaction(RpcTransaction::from(&tx), false).await;
         current()?;
         let result = reply.and_then(|actual| payment_receipt(id, actual));
@@ -299,6 +331,38 @@ mod tests {
         network::NetworkType,
         tx::{ScriptPublicKey, TransactionInput, TransactionOutpoint, TransactionOutput},
     };
+
+    #[cfg(unix)]
+    #[test]
+    fn restored_signed_revision_never_presents_consumed_or_missing_dispatch_as_reviewable() -> Result<()> {
+        let network = NetworkId::new(NetworkType::Mainnet);
+        let h = TransactionId::from_u64_word;
+        let input = TransactionInput::new(TransactionOutpoint::new(h(2), 0), vec![17], 0, 1);
+        let output = TransactionOutput::new(55, ScriptPublicKey::new(0, Default::default()));
+        let tx = Transaction::new(0, vec![input], vec![output], 0, SUBNETWORK_ID_NATIVE, 0, vec![]);
+        let mut state = State::empty(network);
+        state.add(tx, h(3))?;
+        state.revision = 1;
+        state.version = 3;
+        state.rows[0].phase = Phase::SignedBound(h(4));
+        let snapshot = store::encode(&state)?;
+        let status = |hold| -> Result<serde_json::Value> {
+            let restored = store::decode(&snapshot, network)?;
+            let doc = restored.rows[0].status_with_delivery(&restored, None, hold)?;
+            Ok(serde_json::from_str(&doc).unwrap())
+        };
+        assert_eq!(status(None)?["firstDispatchReviewable"], true);
+        for reason in ["paymentDispatchConsumed", "paymentDispatchEvidenceMissing", "paymentDispatchEvidenceUnavailable"] {
+            let report = status(Some(reason))?;
+            assert_eq!(report["firstDispatchReviewable"], false);
+            assert_eq!(report["dispatch"], "dispatchUnknown");
+            assert_eq!(report["holdReason"], reason);
+            assert_eq!(report["historyComplete"], true);
+            assert_eq!(report["reservationVerified"], true);
+            assert!(report["selectedBlock"].is_null());
+        }
+        Ok(())
+    }
 
     #[test]
     fn signed_original_survives_restart_but_unknown_attempt_cannot_dispatch() -> Result<()> {

@@ -17,6 +17,8 @@ use std::{
 
 pub mod shared;
 mod wallet;
+mod delivery;
+pub use delivery::{DeliveryEvidence, PaymentDelivery};
 mod index;
 pub use index::{RepairReport, repair_links};
 mod payment_store;

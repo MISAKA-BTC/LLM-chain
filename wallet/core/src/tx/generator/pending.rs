@@ -420,10 +420,20 @@ impl PendingTransaction {
                 return Err(error);
             }
         };
-        let submitted = attempt.map(|claim| claim.submitting());
-        let result = rpc.submit_transaction(rpc_transaction, false).await
-            .and_then(|actual| kaspa_rpc_core::payment_locks::payment_receipt(self.id(), actual))
-            .map_err(Error::from);
+        // The shared book may have changed while this journal was restored.
+        // A failed one-use claim keeps both durable and in-memory holds.
+        let (submitted, result) = match attempt.map(|claim| claim.submitting()).transpose() {
+            Err(error) => (None, Err(error)),
+            Ok(submitted) => {
+                let result = match ensure_current().and_then(|_| session()) {
+                    Err(error) => Err(error),
+                    Ok(()) => rpc.submit_transaction(rpc_transaction, false).await
+                        .and_then(|actual| kaspa_rpc_core::payment_locks::payment_receipt(self.id(), actual))
+                        .map_err(Error::from),
+                };
+                (submitted, result)
+            }
+        };
         // An obsolete rejection cannot release an input. Keep the durable
         // dispatch ambiguous if the same peer re-imported at the same tip.
         let valid = || {

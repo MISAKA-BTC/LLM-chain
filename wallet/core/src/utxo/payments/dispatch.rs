@@ -10,6 +10,8 @@ pub(crate) struct Dispatch {
     tip: TransactionId,
     revision: u64,
     fingerprint: [u8; 32],
+    #[cfg(unix)]
+    delivery: misaka_input_reservations::PaymentDelivery,
 }
 
 impl Dispatch {
@@ -32,6 +34,8 @@ impl Dispatch {
         }
         Ok(Self {
             network, id, publication: publication.clone(), tip,
+            #[cfg(unix)]
+            delivery: misaka_input_reservations::PaymentDelivery::new(genesis, id, original)?,
             revision: state.revision, fingerprint: Sha256::digest(borsh::to_vec(row)?).into(),
         })
     }
@@ -42,6 +46,8 @@ impl Dispatch {
         #[cfg(unix)]
         state.check_hold(network, publication.genesis, original.id())?;
         let mut attempt = Self::begin(state, network, original, publication)?;
+        #[cfg(unix)]
+        reservations::require_ready(&attempt.delivery)?;
         store::save(network, state).await?;
         attempt.revision = state.revision;
         Ok(attempt)
@@ -86,14 +92,19 @@ impl Dispatch {
     /// cancelled future or a changed journal retains the ambiguous state.
     pub(crate) async fn unsent(self) -> Result<()> {
         let (mut state, pos) = self.current().await?;
+        #[cfg(unix)]
+        reservations::require_ready(&self.delivery)?;
         let row = &mut state.rows[pos];
         row.phase = row.phase.after_dispatch(false)?;
         store::save(self.network, &mut state).await
     }
 
     /// Consume the rollback capability before entering the transport.
-    pub(crate) fn submitting(self) -> Submitted {
-        Submitted(self)
+    pub(crate) fn submitting(self) -> Result<Submitted> {
+        #[cfg(unix)]
+        self.delivery.consume(&misaka_input_reservations::root()?)
+            .map_err(|_| Error::PaymentHistoryUnavailable("paymentDispatchEvidenceUnavailable"))?;
+        Ok(Submitted(self))
     }
 }
 
@@ -112,6 +123,10 @@ impl Submitted {
             }
         }
         let (mut state, pos) = attempt.current().await?;
+        #[cfg(unix)]
+        if reservations::evidence(&attempt.delivery)? != misaka_input_reservations::DeliveryEvidence::Consumed {
+            return Err(Error::PaymentHistoryUnavailable("paymentDispatchEvidenceUnavailable"));
+        }
         attempt.publication.recheck(rpc).await?;
         still_current()?;
         #[cfg(unix)]

@@ -142,7 +142,9 @@ impl Handoff {
         Ok(status)
     }
 
-    pub(crate) async fn wallet_send(&self, node: &NodeView, session: &ReadSession, tx: &Transaction) -> CliResult {
+    pub(crate) async fn wallet_send(
+        &self, node: &NodeView, session: &ReadSession, tx: &Transaction, claim_payment: impl FnOnce() -> CliResult,
+    ) -> CliResult {
         let d = &self.record.destination;
         if d.purpose != "ordinary-wallet-send-v1"
             || Self::wallet(&self.path, d.clone(), self.record.binding, tx)?.record != self.record
@@ -150,6 +152,9 @@ impl Handoff {
             return Err(error("saved wallet dispatch differs from original signed packet"));
         }
         d.check(node, session).await?;
+        // Never spend a first-dispatch right on failed destination checks.
+        // The external claim cannot be rolled back by restoring this folder.
+        claim_payment()?;
         self.submit_once(node, session, tx).await
     }
 
