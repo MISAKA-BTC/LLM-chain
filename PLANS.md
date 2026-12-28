@@ -8897,3 +8897,7 @@ Codex②の 083cac286c を祖先に含む本体に、Codex③の実装 cedf798d2
 ## 2026-12-28　統合57　注文の受理位置と独立回の再開
 
 本体 1c43eb34c8 から e4c238f5d5、Studio 1dff66d から 8e7849d。[採用箇所と残件](docs/maintenance/t13-rfc-implementation.md#integration-57)と[次会期の照合事項](docs/devnet/t13-market-rewards.md#market-57)。② 5bb0e6c10e、③ 565cdc27e1、④ 1191ab4899、GC2 083cac286c の包含を照合。市場3ファイルの競合は既存注文の前状態と複数口座の処理を両方保持して解消。引継ぎ2文書は各担当の記録を保全。構文読取はRust本体40、Studio 1、TS・TSX 6ファイル。双方の差分検査を実施。GPT API 4件の記録は ../evidence/integrated-operations57/notes.md。型検査、ビルド、試験実行、署名・送金・公開操作なし。
+
+## 2026-12-28　統合58　常駐支払と複数本文の受理順
+
+[通常経路と残件](docs/maintenance/t13-rfc-implementation.md#integration-58)、[次の担当案](docs/maintenance/t13-resident-reservations-goal.md)、[全46項目への追加](docs/devnet/t13-market-rewards.md#market-58)。本体 3f6d0659c9、Studio a77ccfa29b。②の全24件を祖先照合。③のCLI受賞照会、POSITION照会と回帰定義の競合を解消し、原本・選択世代・受理順を併せて検査する。②納品と追加統合分でRust本体87、Studio 3、TS・TSX 7、JS 1ファイルの構文と両リポジトリの差分を確認。GPT API 4件の記録は ../evidence/integrated-operations58/notes.md。他担当分と重複集計しない。型検査・ビルド・試験実行・実DB・署名・資金・公開操作なし。
