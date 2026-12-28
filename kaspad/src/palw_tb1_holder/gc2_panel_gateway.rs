@@ -24,7 +24,7 @@ pub(super) struct Gateway {
 }
 
 impl Gateway {
-    pub(super) fn open(root: &Path, params: &Params) -> io::Result<Option<Self>> {
+    fn read_settings(root: &Path, params: &Params) -> io::Result<Option<Settings>> {
         let file = match OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -61,6 +61,19 @@ impl Gateway {
         if !root.join("gc2-panel-worker.json").try_exists()? {
             return Err(io::Error::other("P2 gateway needs gc2-panel-worker.json"));
         }
+        Ok(Some(cfg))
+    }
+
+    pub(super) fn preflight(root: &Path, params: &Params) -> io::Result<bool> {
+        let configured = Self::read_settings(root, params)?.is_some();
+        if configured {
+            super::worker_authority::Authority::preflight(root, params, 1)?;
+        }
+        Ok(configured)
+    }
+
+    pub(super) fn open(root: &Path, params: &Params) -> io::Result<Option<Self>> {
+        let Some(cfg) = Self::read_settings(root, params)? else { return Ok(None) };
         Ok(Some(Self {
             root: root.to_path_buf(),
             profile: cfg.profile,

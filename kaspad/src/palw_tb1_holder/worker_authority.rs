@@ -65,7 +65,7 @@ impl Authority {
         Self::open_kind(root, params, 2)
     }
     pub(super) fn open_miner(root:&Path,params:&Params)->io::Result<Self>{Self::open_kind(root,params,3)}
-    fn open_kind(root: &Path, params: &Params, kind:u16) -> io::Result<Self> {
+    fn read_policy(root: &Path, params: &Params, kind: u16) -> io::Result<Option<(Terms, Hash64, Vec<u8>)>> {
         let (settings, filename, domain, version) = match kind {
             3=>("minimal-miner-worker.json","autonomous-minimal-owner-policy-v2.json",MINER_DOMAIN,3),
             2=>("minimal-review-worker.json", "autonomous-minimal-review-policy-v2.json", MINIMAL_DOMAIN, 2),
@@ -77,7 +77,7 @@ impl Authority {
             if params.palw_fast_final600.is_some() && worker.is_some() {
                 return Err(invalid("FastFinal600 replay worker requires its signed finite operation policy"));
             }
-            return Ok(Self { policy: None, _owner_slot: None });
+            return Ok(None);
         };
         let signed: Signed = serde_json::from_slice(&raw)?;
         signed.terms.check(params)?;
@@ -93,8 +93,19 @@ impl Authority {
         let body = borsh::to_vec(&signed.terms)?;
         ml_dsa_87::portable::verify(&key, &body, domain, &signature).map_err(|_| invalid("invalid worker policy signature"))?;
         let id = digest(&[domain, body.as_slice()].concat());
-        retain_once(root, &format!("autonomous-worker-policy-{id}"), &[body.as_slice(), signature.as_ref()].concat())?;
-        let mut policy = Policy { terms: signed.terms, id, duties: BTreeMap::new() };
+        Ok(Some((signed.terms, id, [body.as_slice(), signature.as_ref()].concat())))
+    }
+
+    pub(super) fn preflight(root: &Path, params: &Params, kind: u16) -> io::Result<()> {
+        Self::read_policy(root, params, kind).map(|_| ())
+    }
+
+    fn open_kind(root: &Path, params: &Params, kind: u16) -> io::Result<Self> {
+        let Some((terms, id, canonical)) = Self::read_policy(root, params, kind)? else {
+            return Ok(Self { policy: None, _owner_slot: None });
+        };
+        retain_once(root, &format!("autonomous-worker-policy-{id}"), &canonical)?;
+        let mut policy = Policy { terms, id, duties: BTreeMap::new() };
         let mut missing = false;
         for index in 0..policy.terms.maximum_duties {
             match bounded_packet(&root.join(format!("autonomous-worker-duty-{id}-{index}")), 512)? {

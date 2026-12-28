@@ -4,23 +4,34 @@ use super::*;
 use crate::model::stores::{
     headers::{DbHeadersStore, HeaderStoreReader},
     headers_selected_tip::{DbHeadersSelectedTipStore, HeadersSelectedTipStoreReader},
+    palw_state_v2::DbPalwStateV2Store,
+    pruning_meta::PruningMetaStores,
+    selected_chain::{DbSelectedChainStore, SelectedChainStoreReader},
 };
 use kaspa_consensus_core::{
     Hash64,
     config::params::mainnet_activation::{self, HistoryEntry},
+    network::NetworkType,
+    palw_mode_v2::PalwConsensusMode,
 };
 use std::path::Path;
 
+// Keep the deployed Mainnet encoding byte-for-byte. Other PALW networks
+// share a separate slot, including the exact network suffix in its value.
+// A separate mandatory marker is set in the same write. Once adopted,
+// loss of just the history row must never reopen the legacy admission.
+const REQUIRED: &[u8] = b"palw/activation-history/required";
+const NETWORK_KEY: &[u8] = b"palw/activation-history/1";
 const KEY: &[u8] = b"mainnet/activation-history/1";
 
 fn invalid(reason: impl ToString) -> StoreError {
     StoreError::DataInconsistency(format!(
-        "Mainnet startup history: {}. Restore the matching release and activation file",
+        "PALW startup history: {}. Restore the matching release and activation file",
         reason.to_string()
     ))
 }
 
-// Compare canonical bytes without decoding an untrusted length. A prefix
+// Compare canonical bytes without allocating from a stored length. A prefix
 // includes its own row count so that a torn write cannot look like a rollback.
 fn encode(genesis: Hash64, rows: &[HistoryEntry]) -> Vec<u8> {
     let mut bytes = genesis.as_byte_slice().to_vec();
@@ -44,56 +55,258 @@ fn reconcile(
         return Err(invalid("unordered contract history"));
     }
     if let Some(old) = old {
-        let prefix = (1..=rows.len())
-            .find(|&n| encode(genesis, &rows[..n]) == old)
-            .ok_or_else(|| invalid("Genesis, parameters or schedule changed, or a previous activation was removed"))?;
+        let encoded = old.get(..64).ok_or_else(|| invalid("truncated Genesis"))?;
+        if encoded != genesis.as_byte_slice() {
+            return Err(invalid("history belongs to another Genesis"));
+        }
+        let count = old.get(64..72).and_then(|raw| raw.try_into().ok()).ok_or_else(|| invalid("truncated history count"))?;
+        let prefix = usize::try_from(u64::from_le_bytes(count)).map_err(|_| invalid("history count overflow"))?;
+        if prefix == 0 || prefix.checked_mul(72).and_then(|bytes| bytes.checked_add(72)) != Some(old.len()) {
+            return Err(invalid("malformed history length"));
+        }
+        let retained = rows.get(..prefix).ok_or_else(|| invalid("previous activation removed"))?;
+        if encode(genesis, retained) != old {
+            return Err(invalid("previous cut, parameters or schedule changed"));
+        }
         let Some(next) = rows.get(prefix) else { return Ok(None) };
         if occupied && next.0 <= tip()? {
             return Err(invalid("an added rule would reinterpret a previously selected header"));
         }
     } else if occupied {
-        return Err(invalid("funded generation has no original activation history"));
+        return Err(invalid("occupied generation has no original activation history"));
     }
     Ok(Some(encode(genesis, rows)))
 }
 
-pub(super) fn pending(metadata: &MultiConsensusMetadata, config: &Config, active: Option<&Arc<DB>>) -> StoreResult<Option<Vec<u8>>> {
-    let old = metadata.props.get(KEY).map(Vec::as_slice);
-    if !config.net.is_mainnet() || config.mainnet_paid_tb1_profile().is_none() {
-        return if old.is_some() { Err(invalid("cannot reopen a funded chain under a different profile")) } else { Ok(None) };
+pub(super) fn managed(config: &Config) -> bool {
+    match config.net.network_type {
+        NetworkType::Mainnet => config.mainnet_paid_tb1_profile().is_some(),
+        NetworkType::Devnet | NetworkType::Testnet => matches!(&config.palw_consensus_mode, PalwConsensusMode::ConsensusV2(_)),
+        NetworkType::Simnet => false,
     }
-    let rows = mainnet_activation::history(&config.params).map_err(invalid)?;
-    reconcile(config.genesis.hash, &rows, old, metadata.current_consensus_key.is_some() || metadata.recovery_owns_generation(), || {
-        let active = active.ok_or_else(|| invalid("finish generation recovery before adding another activation"))?;
-        let tip = DbHeadersSelectedTipStore::new(active.clone()).get()?.hash;
-        let header = DbHeadersStore::new(active.clone(), CachePolicy::Empty, CachePolicy::Empty).get_header(tip)?;
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct HistoryWrite {
+    key: &'static [u8],
+    bytes: Vec<u8>,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+struct Selected {
+    headers: Hash64,
+    executed: Hash64,
+    executed_daa: u64,
+    last_daa: u64,
+    epoch: u64,
+    importing: bool,
+}
+
+fn selection(db: &Arc<DB>, config: &Config, rows: &[HistoryEntry]) -> StoreResult<Selected> {
+    let pruning = PruningMetaStores::new(db.clone(), CachePolicy::Empty);
+    let session = pruning.import_session()?;
+    let importing = session.active.is_some()
+        || session.utxos_started
+        || session.utxos_imported
+        || !pruning.try_pruning_utxoset_stable_flag()?
+        || !pruning.try_is_anticone_fully_synced()?;
+    let headers = DbHeadersSelectedTipStore::new(db.clone()).get()?.hash;
+    let chain = DbSelectedChainStore::new(db.clone(), CachePolicy::Empty);
+    let (index, executed) = chain.get_tip()?;
+    if chain.get_by_hash(executed)? != index {
+        return Err(invalid("selected chain tip index mismatch"));
+    }
+    let store = DbHeadersStore::new(db.clone(), CachePolicy::Empty, CachePolicy::Empty);
+    let check = |tip| {
+        let header = store.get_header(tip)?;
+        header.check_gc2_extension_shape().map_err(invalid)?;
         if header.hash != tip || kaspa_consensus_core::hashing::header::hash(&header) != tip {
             return Err(invalid("selected header does not match its key"));
         }
-        Ok(header.daa_score)
-    })
+        let daa = header.daa_score;
+        let (_, params, schedule) = mainnet_activation::contract_at(rows, daa).map_err(invalid)?;
+        if config.params.consensus_ids_at_role_cut(daa) != (params, schedule) {
+            return Err(invalid(format!("selected contract differs at DAA {daa}")));
+        }
+        Ok(daa)
+    };
+    // Header sync may run ahead of execution. Never project its permissions
+    // onto the selected execution branch, or accept a cut behind either view.
+    let executed_daa = check(executed)?;
+    let last_daa = if headers == executed { executed_daa } else { executed_daa.max(check(headers)?) };
+    Ok(Selected { headers, executed, executed_daa, last_daa, epoch: session.epoch, importing })
+}
+
+fn in_transition(metadata: &MultiConsensusMetadata, selected: Option<Selected>) -> bool {
+    metadata.staging_consensus_key.is_some()
+        || selected.is_some_and(|s| s.importing)
+        || [gc2_recovery::PENDING, gc2_recovery::CHECKING, gc2_recovery::RETIRING, gc2_recovery::DISCARD]
+            .iter()
+            .any(|key| metadata.props.contains_key(*key))
+}
+
+fn selected_limit(metadata: &MultiConsensusMetadata, selected: Option<Selected>) -> StoreResult<u64> {
+    if !in_transition(metadata, selected)
+        && let Some(point) = selected
+    {
+        return Ok(point.last_daa);
+    }
+    Err(StoreError::LocalResourceUnavailable(
+        "finish generation recovery with the original activation history before adding another cut".into(),
+    ))
+}
+
+fn configured_history(config: &Config) -> Result<Vec<HistoryEntry>, String> {
+    #[cfg(feature = "devnet-prealloc")]
+    if !config.initial_utxo_set.is_empty() {
+        return mainnet_activation::checked_preallocated_history(config);
+    }
+    mainnet_activation::network_history(&config.params)
+}
+
+fn inspect(
+    metadata: &MultiConsensusMetadata,
+    config: &Config,
+    active: Option<&Arc<DB>>,
+) -> StoreResult<(Option<HistoryWrite>, Option<Selected>)> {
+    let (key, foreign, tag) = if config.net.is_mainnet() {
+        (KEY, NETWORK_KEY, Vec::new())
+    } else {
+        (NETWORK_KEY, KEY, format!("{}\0", config.net).into_bytes())
+    };
+    match (metadata.props.get(REQUIRED).map(Vec::as_slice), metadata.props.contains_key(NETWORK_KEY)) {
+        (None, false) | (Some([1]), true) => {}
+        (Some([1]), false) => return Err(invalid("missing required activation history")),
+        _ => return Err(invalid("missing or corrupt history marker")),
+    }
+    if metadata.props.contains_key(foreign) {
+        return Err(invalid("history belongs to a different network"));
+    }
+    let old = metadata.props.get(key);
+    if !managed(config) {
+        return if old.is_some() { Err(invalid("cannot reopen a managed chain under a different profile")) } else { Ok((None, None)) };
+    }
+    let old = old.map(|v| v.strip_prefix(tag.as_slice()).ok_or_else(|| invalid("history network or suffix mismatch"))).transpose()?;
+    let rows = configured_history(config).map_err(invalid)?;
+    let occupied =
+        metadata.current_consensus_key.is_some() || metadata.staging_consensus_key.is_some() || metadata.recovery_owns_generation();
+    // Pre-history Testnet/Devnet readers may open an existing *shipped*
+    // Genesis and exact built-in contract. Never infer prior cuts from an
+    // operator override, private manifest, or a newly introduced network.
+    let legacy = old.is_none()
+        && occupied
+        && !config.is_paid_devnet()
+        && matches!((config.net.network_type, config.net.suffix), (NetworkType::Testnet, Some(11 | 12)) | (NetworkType::Devnet, None))
+        && mainnet_activation::shipped_network(config.net).is_ok_and(|base| {
+            base.genesis.hash == config.genesis.hash
+                && mainnet_activation::network_history(&base).is_ok_and(|original| original == rows)
+        })
+        && active.map(|db| DbPalwStateV2Store::new(db.clone(), CachePolicy::Empty).tip_key()).transpose()?.flatten().is_some();
+    let selected = active.map(|db| selection(db, config, &rows)).transpose()?;
+    let update =
+        reconcile(config.genesis.hash, &rows, old, occupied && !legacy, || selected_limit(metadata, selected))?.map(|value| {
+            let mut bytes = tag;
+            bytes.extend_from_slice(&value);
+            HistoryWrite { key, bytes }
+        });
+    Ok((update, selected))
+}
+
+pub(super) fn pending(
+    metadata: &MultiConsensusMetadata,
+    config: &Config,
+    active: Option<&Arc<DB>>,
+) -> StoreResult<Option<HistoryWrite>> {
+    inspect(metadata, config, active).map(|(write, _)| write)
 }
 
 impl MultiConsensusManagementStore {
-    /// Inspect an existing public directory before any holder, resync or
-    /// writer. Repeated under the management lock by direct Factory callers.
-    pub fn preflight_mainnet(meta: &Path, root: &Path, config: &Config, wal: Option<&Path>) -> StoreResult<()> {
-        if !config.net.is_mainnet() {
-            return Ok(());
+    /// A factory can outlive the preflight which constructed it. Compare
+    /// against the durable image again before opening or switching owners.
+    pub(super) fn require_history(&self, config: &Config, db: Option<&Arc<DB>>) -> StoreResult<()> {
+        let metadata = self.writer_metadata()?;
+        if let Some(db) = db
+            && managed(config)
+        {
+            super::startup::check_genesis(db, config)?;
         }
+        if pending(&metadata, config, db)?.is_some() {
+            return Err(invalid("generation publication requires the persisted release history"));
+        }
+        Ok(())
+    }
+
+    pub(in crate::consensus) fn commit_staging_checked(
+        &mut self,
+        directory: &Path,
+        config: &Config,
+        db: &Arc<DB>,
+    ) -> Result<(), ActivationError> {
+        use crate::model::stores::gc2_bootstrap::recovery::availability::completed;
+        let _generation = self.generation_guard();
+        if db.path() != directory {
+            return Err(completed(invalid("staging history belongs to a different directory")).into());
+        }
+        self.require_history(config, Some(db)).map_err(completed)?;
+        self.commit_staging_owner(Some(directory))
+    }
+
+    pub fn preflight_mainnet(meta: &Path, root: &Path, config: &Config, wal: Option<&Path>) -> StoreResult<()> {
+        Self::preflight_selection(meta, root, config, wal, false).map(|_| ())
+    }
+
+    pub fn preflight_enrollment(meta: &Path, root: &Path, config: &Config, wal: Option<&Path>) -> StoreResult<()> {
+        Self::preflight_selection(meta, root, config, wal, true).map(|_| ())
+    }
+
+    /// Return the executed block, its own DAA, and whether selection is
+    /// still moving through an import, staging, or header catch-up. This is
+    /// an observation of the checked image, never an enrollment permission.
+    pub fn preflight_selection(
+        meta: &Path,
+        root: &Path,
+        config: &Config,
+        wal: Option<&Path>,
+        enrollment: bool,
+    ) -> StoreResult<Option<(Hash64, u64, bool)>> {
+        let read = || Self::read_history(meta, root, config, wal, enrollment);
+        let first = read()?;
+        // Registration can run alongside an active writer. A read-only
+        // handle is a point-in-time image. Reopen both databases to detect
+        // an owner switch, import, or reorg at the very same DAA.
+        if enrollment && read()? != first {
+            return Err(StoreError::LocalResourceUnavailable("selected generation changed during enrollment, retry".into()));
+        }
+        Ok(first.and_then(|(metadata, point)| {
+            point.map(|s| (s.executed, s.executed_daa, in_transition(&metadata, point) || s.headers != s.executed))
+        }))
+    }
+
+    fn read_history(
+        meta: &Path,
+        root: &Path,
+        config: &Config,
+        wal: Option<&Path>,
+        enrollment: bool,
+    ) -> StoreResult<Option<(MultiConsensusMetadata, Option<Selected>)>> {
+        let empty = || {
+            Self::check_empty_root(root)?;
+            pending(&MultiConsensusMetadata::default(), config, None)?;
+            Ok(None)
+        };
         let unavailable = |e: std::io::Error| StoreError::LocalResourceUnavailable(e.to_string());
         match fs::symlink_metadata(meta) {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Self::check_empty_root(root),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return empty(),
             Err(err) => return Err(unavailable(err)),
             Ok(stat) if !stat.is_dir() => return Err(invalid("expected a local management directory")),
             // A crash after mkdir but before RocksDB initialization.
-            Ok(_) if fs::read_dir(meta).map_err(unavailable)?.next().is_none() => return Self::check_empty_root(root),
+            Ok(_) if fs::read_dir(meta).map_err(unavailable)?.next().is_none() => return empty(),
             Ok(_) => {}
         }
         let db = gc2_recovery::read_local_with_wal(meta, wal).map_err(unavailable)?;
         let store = Self::open_existing(db);
         if store.disk_metadata()?.is_none() && store.entries.iterator().next().is_none() {
-            return Self::check_empty_root(root);
+            return empty();
         }
         let metadata = store.readable_metadata()?;
         store.validate_inventory_for_open(&metadata, metadata.version == LATEST_DB_VERSION)?;
@@ -111,13 +324,21 @@ impl MultiConsensusManagementStore {
             }
             Self::check_empty_root(root)?;
         }
-        pending(&metadata, config, active.as_ref())?;
-        Ok(())
+        let (change, selected) = inspect(&metadata, config, active.as_ref())?;
+        if enrollment && managed(config) && (in_transition(&metadata, selected) || (active.is_some() && change.is_some())) {
+            return Err(StoreError::LocalResourceUnavailable(
+                "complete startup and recovery under the selected activation history before enrollment".into(),
+            ));
+        }
+        Ok(Some((metadata, selected)))
     }
 
-    pub(super) fn record_mainnet_history(&self, history: Vec<u8>) -> StoreResult<()> {
+    pub(super) fn record_mainnet_history(&self, history: HistoryWrite) -> StoreResult<()> {
         let mut metadata = self.writer_metadata()?;
-        metadata.props.insert(KEY.to_vec(), history);
+        if history.key == NETWORK_KEY {
+            metadata.props.insert(REQUIRED.to_vec(), vec![1]);
+        }
+        metadata.props.insert(history.key.to_vec(), history.bytes);
         self.persist_metadata(&metadata)
     }
 }
@@ -125,7 +346,210 @@ impl MultiConsensusManagementStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kaspa_consensus_core::Hash;
+    use crate::model::stores::{
+        headers::HeaderStore, headers_selected_tip::HeadersSelectedTipStore, selected_chain::SelectedChainStore,
+    };
+    use kaspa_consensus_core::{
+        Hash, header::Header, network::NetworkId, pruning::PruningImportSessionStateV1, sortable_block::SortableBlock,
+    };
+    use kaspa_database::prelude::ConnBuilder;
+
+    fn devnet() -> Config {
+        Config::new(mainnet_activation::shipped_network(NetworkId::new(NetworkType::Devnet)).unwrap())
+    }
+
+    fn open(path: &Path) -> Arc<DB> {
+        ConnBuilder::default().with_files_limit(16).with_db_path(path.to_path_buf()).build().unwrap()
+    }
+
+    fn set_selected(db: &Arc<DB>, header: &Header, executed: Hash64) {
+        let mut batch = WriteBatch::default();
+        DbHeadersSelectedTipStore::new(db.clone()).set_batch(&mut batch, SortableBlock::new(header.hash, header.blue_work)).unwrap();
+        DbSelectedChainStore::new(db.clone(), CachePolicy::Empty).init_with_pruning_point(&mut batch, executed).unwrap();
+        db.write(batch).unwrap();
+    }
+
+    #[test]
+    fn shipped_history_is_network_specific_and_hash_only_remains_unmanaged() {
+        let config = devnet();
+        let temp = kaspa_database::utils::get_kaspa_tempdir();
+        let mut store = MultiConsensusManagementStore::new(open(&temp.path().join("meta")));
+        let root = temp.path().join("consensus");
+        store.prepare_writable_for_startup(&root, &config, None, |_| Ok(())).unwrap();
+        let mut metadata = store.readable_metadata().unwrap();
+        assert!(pending(&metadata, &config, None).unwrap().is_none());
+        for network in [NetworkId::new(NetworkType::Mainnet), NetworkId::with_suffix(NetworkType::Testnet, 12)] {
+            let other = Config::new(mainnet_activation::shipped_network(network).unwrap());
+            assert!(pending(&metadata, &other, None).is_err());
+            let fresh = pending(&MultiConsensusMetadata::default(), &other, None).unwrap();
+            assert_eq!(fresh.is_some(), managed(&other));
+        }
+        let plain = Config::new(kaspa_consensus_core::config::params::DEVNET_PARAMS);
+        assert!(pending(&MultiConsensusMetadata::default(), &plain, None).unwrap().is_none());
+        assert!(pending(&metadata, &plain, None).is_err());
+        metadata.props.remove(NETWORK_KEY);
+        assert!(pending(&metadata, &config, None).unwrap_err().to_string().contains("missing required"));
+        metadata.props.insert(REQUIRED.to_vec(), vec![0]);
+        assert!(pending(&metadata, &config, None).unwrap_err().to_string().contains("corrupt history marker"));
+    }
+
+    #[test]
+    fn enrollment_and_restart_reopen_the_same_pruned_and_archival_import() {
+        let config = devnet();
+        for archival in [false, true] {
+            let temp = kaspa_database::utils::get_kaspa_tempdir();
+            let meta = temp.path().join("meta");
+            let root = temp.path().join("consensus");
+            let startup = || MultiConsensusManagementStore::preflight_mainnet(&meta, &root, &config, None);
+            let enroll = || MultiConsensusManagementStore::preflight_enrollment(&meta, &root, &config, None);
+            enroll().unwrap();
+            assert!(!meta.exists());
+            let mut store = MultiConsensusManagementStore::new(open(&meta));
+            store.prepare_writable_for_startup(&root, &config, None, |_| Ok(())).unwrap();
+            store.set_is_archival_node(archival).unwrap();
+            let ConsensusEntryType::New(entry) = store.select_active_entry(Some(&root)).unwrap() else { panic!() };
+            let dir = root.join(&entry.directory_name);
+            fs::create_dir_all(&dir).unwrap();
+            let db = open(&dir);
+            let genesis = Header::from(&config.genesis);
+            DbHeadersStore::new(db.clone(), CachePolicy::Empty, CachePolicy::Empty)
+                .insert(genesis.hash, Arc::new(genesis.clone()), 0)
+                .unwrap();
+            set_selected(&db, &genesis, genesis.hash);
+            store.save_new_active_consensus(entry).unwrap();
+            let before = store.readable_metadata().unwrap();
+            let mut pruning = PruningMetaStores::new(db.clone(), CachePolicy::Empty);
+            let mut session = PruningImportSessionStateV1 { epoch: 4, utxos_started: true, ..Default::default() };
+            pruning.persist_import_markers(&db, Some(&session), Some(false), Some(genesis.hash)).unwrap();
+            startup().unwrap();
+            let observe = || MultiConsensusManagementStore::preflight_selection(&meta, &root, &config, None, false).unwrap();
+            assert_eq!(observe(), Some((genesis.hash, genesis.daa_score, true)));
+            assert!(matches!(enroll(), Err(StoreError::LocalResourceUnavailable(_))));
+            session.utxos_started = false;
+            pruning.persist_import_markers(&db, Some(&session), Some(true), Some(genesis.hash)).unwrap();
+            drop(pruning);
+            drop(db);
+            drop(store);
+            startup().unwrap();
+            enroll().unwrap();
+            assert_eq!(observe(), Some((genesis.hash, genesis.daa_score, false)));
+            let store = MultiConsensusManagementStore::new(open(&meta));
+            assert!(before == store.readable_metadata().unwrap());
+            store.require_history(&config, Some(&open(&dir))).unwrap();
+        }
+    }
+
+    #[test]
+    fn staged_publication_rechecks_durable_history_and_genesis_under_the_owner_guard() {
+        let config = devnet();
+        let temp = kaspa_database::utils::get_kaspa_tempdir();
+        let root = temp.path().join("consensus");
+        let mut store = MultiConsensusManagementStore::new(open(&temp.path().join("meta")));
+        store.prepare_writable_for_startup(&root, &config, None, |_| Ok(())).unwrap();
+        let ConsensusEntryType::New(active) = store.select_active_entry(Some(&root)).unwrap() else { panic!() };
+        store.save_new_active_consensus(active).unwrap();
+        let stage = store.new_staging_consensus_entry().unwrap();
+        let path = root.join(&stage.directory_name);
+        fs::create_dir_all(&path).unwrap();
+        let db = open(&path);
+        let original = store.readable_metadata().unwrap();
+        // A stage without its Genesis cannot take ownership.
+        assert!(store.commit_staging_checked(&path, &config, &db).is_err());
+        assert!(store.readable_metadata().unwrap() == original);
+        let genesis = Header::from(&config.genesis);
+        DbHeadersStore::new(db.clone(), CachePolicy::Empty, CachePolicy::Empty)
+            .insert(genesis.hash, Arc::new(genesis.clone()), 0)
+            .unwrap();
+        set_selected(&db, &genesis, genesis.hash);
+        let mut changed = original.clone();
+        *changed.props.get_mut(NETWORK_KEY).unwrap().last_mut().unwrap() ^= 1;
+        store.persist_metadata(&changed).unwrap();
+        assert!(store.commit_staging_checked(&path, &config, &db).is_err());
+        assert!(store.readable_metadata().unwrap() == changed);
+        store.persist_metadata(&original).unwrap();
+        store.commit_staging_checked(&path, &config, &db).unwrap();
+        let after = store.readable_metadata().unwrap();
+        assert_eq!(after.current_consensus_key, Some(stage.key));
+        assert_eq!(after.staging_consensus_key, None);
+        assert_eq!(after.props.get(NETWORK_KEY), original.props.get(NETWORK_KEY));
+    }
+
+    #[test]
+    fn same_height_reorg_and_header_lead_use_fresh_selected_hashes() {
+        let config = devnet();
+        let rows = mainnet_activation::network_history(&config.params).unwrap();
+        let temp = kaspa_database::utils::get_kaspa_tempdir();
+        let db = open(&temp.path().join("chain"));
+        let headers = DbHeadersStore::new(db.clone(), CachePolicy::Empty, CachePolicy::Empty);
+        let insert = |daa, nonce| {
+            let mut header = Header::from(&config.genesis);
+            header.daa_score = daa;
+            header.nonce = nonce;
+            header.finalize();
+            headers.insert(header.hash, Arc::new(header.clone()), 0).unwrap();
+            header
+        };
+        let a = insert(19, 1);
+        let b = insert(19, 2);
+        let high = insert(41, 3);
+        let read = || selection(&db, &config, &rows).unwrap();
+        set_selected(&db, &a, a.hash);
+        let before = read();
+        set_selected(&db, &high, a.hash);
+        let ahead = read();
+        assert_eq!((ahead.last_daa, ahead.executed, ahead.executed_daa), (41, a.hash, 19));
+        set_selected(&db, &b, b.hash);
+        let after = read();
+        assert_eq!(before.last_daa, after.last_daa);
+        assert_ne!(before, after);
+        let mut changed = rows.clone();
+        changed.iter_mut().rfind(|r| r.0 <= 19).unwrap().2 = Hash::from_u64_word(1234);
+        assert!(selection(&db, &config, &changed).is_err());
+        DbHeadersSelectedTipStore::new(db.clone()).set(SortableBlock::new(Hash64::from_u64_word(777), b.blue_work)).unwrap();
+        assert!(selection(&db, &config, &rows).is_err());
+    }
+
+    #[test]
+    fn recovery_keeps_original_contracts_but_freezes_appended_cuts() {
+        let genesis = Hash64::from_u64_word(5);
+        let rows = [row(0), row(20), row(40)];
+        let saved = encode(genesis, &rows[..2]);
+        let point = Selected { headers: genesis, executed: genesis, executed_daa: 39, last_daa: 39, epoch: 8, importing: false };
+        let mut meta = MultiConsensusMetadata::default();
+        let check = |m: &MultiConsensusMetadata, point: Selected, rows: &[HistoryEntry]| {
+            reconcile(genesis, rows, Some(&saved), true, || selected_limit(m, Some(point)))
+        };
+        assert!(check(&meta, point, &rows).unwrap().is_some());
+        assert!(check(&meta, Selected { importing: true, ..point }, &rows).is_err());
+        meta.staging_consensus_key = Some(2);
+        assert!(check(&meta, point, &rows).is_err());
+        assert!(check(&meta, point, &rows[..2]).unwrap().is_none());
+        meta.staging_consensus_key = None;
+        for key in [gc2_recovery::PENDING, gc2_recovery::CHECKING, gc2_recovery::RETIRING, gc2_recovery::DISCARD] {
+            meta.props.insert(key.to_vec(), vec![1]);
+            assert!(check(&meta, point, &rows).is_err());
+            meta.props.remove(key);
+        }
+        meta.props.insert(gc2_recovery::VERIFIED.to_vec(), vec![1]);
+        assert!(check(&meta, point, &rows).unwrap().is_some());
+        for (daa, index) in [(19, 0), (20, 1), (41, 2), (20, 1), (5, 0)] {
+            assert_eq!(mainnet_activation::contract_at(&rows, daa).unwrap(), rows[index]);
+            assert_eq!(mainnet_activation::contract_at(&rows, 19).unwrap(), rows[0]);
+        }
+    }
+
+    #[test]
+    fn malformed_length_foreign_genesis_and_absent_history_have_distinct_errors() {
+        let g = Hash64::from_u64_word(5);
+        let mut saved = encode(g, &[row(0)]);
+        let reason = |old: Option<&[u8]>| reconcile(g, &[row(0)], old, true, || Ok(0)).unwrap_err().to_string();
+        assert!(reason(None).contains("no original"));
+        saved[0] ^= 1;
+        assert!(reason(Some(&saved)).contains("another Genesis"));
+        saved[0] ^= 1;
+        saved[64..72].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(reason(Some(&saved)).contains("history count overflow") || reason(Some(&saved)).contains("malformed history length"));
+    }
 
     fn row(at: u64) -> HistoryEntry {
         (at, Hash::from_u64_word(at + 1), Hash::from_u64_word(at + 2))
@@ -149,7 +573,6 @@ mod tests {
 
     #[test]
     fn management_cold_reopen_preserves_the_original_history_and_archival_mode() {
-        use kaspa_database::prelude::ConnBuilder;
         let temp = kaspa_database::utils::get_kaspa_tempdir();
         let open = || {
             let db = ConnBuilder::default().with_files_limit(16).with_db_path(temp.path().join("meta")).build().unwrap();
@@ -161,7 +584,7 @@ mod tests {
         store.set_is_archival_node(true).unwrap();
         {
             let _generation = store.generation_guard();
-            store.record_mainnet_history(encode(genesis, &rows)).unwrap();
+            store.record_mainnet_history(HistoryWrite { key: KEY, bytes: encode(genesis, &rows) }).unwrap();
         }
         drop(store);
         let store = open();

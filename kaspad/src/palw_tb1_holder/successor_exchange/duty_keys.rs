@@ -151,13 +151,20 @@ impl Worker {
     pub(super) fn open(root: &Path, params: &Params) -> io::Result<Option<Self>> {
         Self::open_in(root, root, params)
     }
-    pub(super) fn open_in(root: &Path, journal: &Path, params: &Params) -> io::Result<Option<Self>> {
+    pub(super) fn read_policy(
+        journal: &Path, params: &Params,
+    ) -> io::Result<Option<(DutyKeyPolicyTermsV1, [[u8; 2592]; 2], Hash64)>> {
         let Some(raw) = bounded_packet(&journal.join(DUTY_KEY_POLICY_FILE), 65536)? else { return Ok(None); };
         let signed: SignedDutyKeyPolicyV1 = serde_json::from_slice(&raw)?;
         let keys = signed.verify()?;
         let terms = signed.terms;
         check_profile(params, &terms)?;
         let id = terms.id()?;
+        Ok(Some((terms, keys, id)))
+    }
+
+    pub(super) fn open_in(root: &Path, journal: &Path, params: &Params) -> io::Result<Option<Self>> {
+        let Some((terms, keys, id)) = Self::read_policy(journal, params)? else { return Ok(None) };
         retain_duty_record(journal, "resident-duty-key-authority-v1", id.as_byte_slice())?;
         let mut me = Self { root: root.into(), journal: journal.into(), params: params.clone(), terms, id, keys,
             activation: deferred::restored_cut(journal)?, intents: Vec::new(), role_cursor: 0, role_references: BTreeMap::new() };

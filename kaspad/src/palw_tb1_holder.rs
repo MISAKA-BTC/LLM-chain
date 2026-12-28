@@ -265,13 +265,7 @@ pub fn enroll_tb1_holder(params: &Params, root: &Path) -> io::Result<()> {
         Tb1ExposureJournal,
         vss_link::{BootstrapVssLink, Phase},
     };
-    if params.palw_tb1_common_roles_cut().is_some() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "common TB1 duty uses the selected common Bond roster"));
-    }
-    let plan: Tb1BootstrapPlan = read_configuration(&root.join("plan.borsh"))?;
-    if holder_plan_at(params, u64::MAX) != Some(plan.id()) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "holder plan differs from node genesis"));
-    }
+    let plan = resident_preflight::enrollment_plan(params, root)?;
     let key = holder_key::load(root, &plan.holder_keys)?;
     let storage = read_key(&root.join("storage.key"))?;
     ReleaseOutbox::open(&root.join("outbox"))?;

@@ -70,6 +70,10 @@ impl FundingJournal {
         Ok(Self { root: root.to_owned(), plan, genesis: None, policy: Mutex::new(None), sources, live_inputs: None })
     }
 
+    pub(super) fn preflight(&self, params: &Params) -> io::Result<()> {
+        autonomy_policy::preflight(&self.root, params, self.plan)
+    }
+
     pub(super) fn bind(&mut self, params: &Params, payer: &ml_dsa_87::MLDSA87VerificationKey) -> io::Result<()> {
         let policy = Policy::mount(&self.root, params.genesis.hash, self.plan, payer)?;
         autonomy_policy::check_inventory(&self.root, policy.as_ref(), None)?;

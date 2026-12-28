@@ -7,7 +7,7 @@
 
 use crate::{
     args::Args,
-    daemon::{Runtime, create_core_with_runtime_inner, validate_args},
+    daemon::{Runtime, create_core_with_runtime_inner, validate_resolved_args},
 };
 use kaspa_consensus_core::config::private_population::derive_private_population_v1;
 use kaspa_consensus_core::config::{
@@ -545,7 +545,7 @@ pub fn private_probe_manifest(config: &Config) -> serde_json::Value {
 }
 
 fn validate_private_probe(args: &Args, config: &Config) -> Result<(), String> {
-    validate_args(args).map_err(|error| error.to_string())?;
+    validate_resolved_args(args, &config.params).map_err(|error| error.to_string())?;
     if args.network() != palw_drill_network_v1() || config.params.net != args.network() {
         return Err("the private probe requires its testnet-12 identity and matching Args".into());
     }
@@ -1182,7 +1182,7 @@ pub fn create_private_integration_core_with_campaign_workers_v1(
 /// Repeated calls accept only the same exact salted private policy.
 pub fn prepare_private_integration_probe(args: &Args, config: &Config) -> Result<(), String> {
     if config.params.is_paid_devnet() {
-        validate_args(args).map_err(|e| e.to_string())?;
+        validate_resolved_args(args, &config.params).map_err(|e| e.to_string())?;
         if args.network() != config.params.net || config.params.skip_proof_of_work || config.private_population.is_some()
             || config.palw_drill_genesis_salt.is_some() {
             return Err("paid Devnet requires its authenticated genesis and real work".into());

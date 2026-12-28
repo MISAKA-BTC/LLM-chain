@@ -289,7 +289,9 @@ impl JobSource {
         if let Some(m) = &self.minimal { out.extend(&m.review_fee_inputs); out.push(m.review.miner_bond.0); }
         out
     }
-    pub fn open(root: &Path, params: &Params, authority: &mut authority::Authority) -> io::Result<Option<Self>> {
+    pub(super) fn read_authority(
+        root: &Path, params: &Params, authority: &authority::Authority,
+    ) -> io::Result<Option<(SignedTemplate, Option<TemplateV2>, Template, usize, Hash64)>> {
         let Some((signed, minimal_version)) = read_template(root)? else { return Ok(None); };
         let minimal: Option<TemplateV2> = if minimal_version { Some(borsh::from_slice(&signed.body)?) } else { None };
         let terms: Template = match &minimal { Some(m) => m.base.clone(), None => borsh::from_slice(&signed.body)? };
@@ -316,6 +318,11 @@ impl JobSource {
         }
         let domain: &[u8] = if minimal_version { JOB_ID_DOMAIN_V2 } else { JOB_ID_DOMAIN_V1 };
         let id = authority_id(domain, &signed.body);
+        Ok(Some((signed, minimal, terms, count, id)))
+    }
+
+    pub fn open(root: &Path, params: &Params, authority: &mut authority::Authority) -> io::Result<Option<Self>> {
+        let Some((signed, minimal, terms, count, id)) = Self::read_authority(root, params, authority)? else { return Ok(None) };
         retain_once(root, "resident-job-template-authority", id.as_byte_slice())?;
         let keys = [
             ml_dsa_87::generate_key_pair(misaka_palw_remote::tb1_exposure::common_keys::read_operator_seed(&root.join("resident-job-input-87.seed"))?),
@@ -666,7 +673,7 @@ impl JobSource {
         mut funding: Option<&mut JobFunding<'_>>, protected: &[TransactionOutpoint],
     ) -> io::Result<Option<u64>> {
         view::current(native, tip, epoch)?;
-        let mut admission = IntakeClock::read(native, tip, (params.is_paid_devnet() || params.palw_resident_service_v3.is_some()) && self.minimal.is_some())?;
+        let mut admission = IntakeClock::read(native, tip, super::uses_intake_clock(params) && self.minimal.is_some())?;
         // Legacy supply remains parallel to succession. V3 can create a new
         // signing action only inside the payer's serialized dispatch turn.
         let resident = admission.candidate_daa().is_some_and(|daa| params.resident_service_v3_active_at(daa));
@@ -736,7 +743,7 @@ impl JobSource {
     fn dispatch_window(&self, native: &dyn ConsensusApi, params: &Params, tip: Hash64, epoch: u64)
         -> io::Result<std::ops::Range<u64>> {
         view::current(native, tip, epoch)?;
-        let mut admission = IntakeClock::read(native, tip, (params.is_paid_devnet() || params.palw_resident_service_v3.is_some()) && self.minimal.is_some())?;
+        let mut admission = IntakeClock::read(native, tip, super::uses_intake_clock(params) && self.minimal.is_some())?;
         let mut window = None;
         native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
             if window.is_some() { return Err(bad("repeated Job dispatch callback")); }
@@ -904,7 +911,9 @@ fn offer_scores(
     admission: &mut IntakeClock, native: &dyn ConsensusApi, params: &Params, tip: Hash64, state: &PalwChainStateV2,
 ) -> io::Result<Option<(u64, u64)>> {
     let point = state.last_point().ok_or(io::ErrorKind::WouldBlock)?;
-    if key_intake::enabled(params, point.daa_score)
+    // A child can activate protected KEY intake before the selected
+    // parent. The callback resolves actual eligibility at the child DAA.
+    if params.palw_tb1_generation.is_some_and(|rules| rules.protected_key_intake)
         && !key_intake_open(admission, native, tip, (point.block, point.blue_score, point.daa_score),
             |daa| key_intake::protected_at(params, state, native, daa))? {
         return Ok(None);
@@ -1057,7 +1066,7 @@ fn selected_offer_ready(
     proof: OfferProof<'_>,
 ) -> io::Result<Option<IntakeClock>> {
     view::current(native, tip, epoch)?;
-    let mut admission = IntakeClock::read(native, tip, (params.is_paid_devnet() || params.palw_resident_service_v3.is_some()) && body.version == 2)?;
+    let mut admission = IntakeClock::read(native, tip, super::uses_intake_clock(params) && body.version == 2)?;
     let mut result = false;
     let mut called = false;
     native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
@@ -1329,6 +1338,27 @@ mod tests {
         assert!(!distinct_fee_sources((1, 10), Some((2, u64::MAX)), usable).unwrap());
         assert!(distinct_fee_sources((1, 10), Some((2, 5)), usable).unwrap());
         assert!(distinct_fee_sources((2, 6), None, usable).unwrap());
+    }
+
+    #[test]
+    fn key_protection_follows_child_activation_and_reorg_across_a_blue_jump() {
+        struct Child(u64, u64);
+        impl ConsensusApi for Child {
+            fn palw_producer_read_generation_v1(&self) -> Option<u64> { Some(self.1) }
+            fn palw_tb1_candidate_clock(&self, _: Hash64) -> io::Result<(u64, u64)> { Ok((190, self.0)) }
+        }
+        let tip = Hash64::from_u64_word(42);
+        let parent = (tip, 100, 20);
+        let selected = |daa| Ok((daa >= 21).then_some(key_intake::Hold {
+            assignment: Hash64::from_u64_word(9), edge: 3, pending: 1,
+        }));
+        let mut clock = IntakeClock::legacy(tip);
+        assert!(key_intake_open(&mut clock, &Child(20, 2), tip, parent, selected).unwrap());
+        assert!(key_intake_open(&mut clock, &Child(21, 3), tip, parent, selected).is_err());
+        for (daa, generation, expected) in [(21, 4, false), (25, 6, false), (20, 8, true)] {
+            let mut current = IntakeClock::legacy(tip);
+            assert_eq!(key_intake_open(&mut current, &Child(daa, generation), tip, parent, selected).unwrap(), expected);
+        }
     }
 
     #[test]

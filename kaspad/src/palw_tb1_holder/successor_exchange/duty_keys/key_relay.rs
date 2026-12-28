@@ -163,7 +163,7 @@ pub(in crate::palw_tb1_holder) struct KeyRelay {
 }
 
 impl KeyRelay {
-    pub(in crate::palw_tb1_holder) fn open(root: &Path, params: &Params) -> io::Result<Option<Self>> {
+    fn read_settings(root: &Path, params: &Params) -> io::Result<Option<(Mode, Mandate, Hash64)>> {
         let Some(raw) = bounded_packet(&root.join(MODE), 4096)? else { return Ok(None) };
         let mode: Mode = serde_json::from_slice(&raw)?;
         let grant = grant_at(root)?;
@@ -192,6 +192,18 @@ impl KeyRelay {
                 return Err(invalid("KEY relay must have separate read-only custody"));
             }
         }
+        Ok(Some((mode, grant, id)))
+    }
+
+    pub(in crate::palw_tb1_holder) fn preflight(root: &Path, params: &Params) -> io::Result<bool> {
+        let Some((_, grant, _)) = Self::read_settings(root, params)? else { return Ok(false) };
+        let (terms, _, _) = Worker::read_policy(root, params)?.ok_or_else(|| invalid("missing signed duty contract"))?;
+        grant.scope(&terms)?;
+        Ok(true)
+    }
+
+    pub(in crate::palw_tb1_holder) fn open(root: &Path, params: &Params) -> io::Result<Option<Self>> {
+        let Some((mode, grant, id)) = Self::read_settings(root, params)? else { return Ok(None) };
         let worker = Worker::open(root, params)?.ok_or_else(|| invalid("missing signed duty contract"))?;
         if worker.activation.is_some() || !worker.intents.is_empty() {
             return Err(invalid("KEY relay cannot share signing records"));

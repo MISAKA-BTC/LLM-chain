@@ -333,7 +333,7 @@ fn invalid(reason: &str) -> io::Error {
 }
 
 impl VssExchange {
-    pub(super) fn open(root: &Path, params: &Params, plan: &Tb1BootstrapPlan, key: &MLDSA87KeyPair) -> io::Result<Option<Self>> {
+    pub(super) fn read_peers(root: &Path) -> io::Result<Option<[SocketAddr; 4]>> {
         let file =
             match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(root.join("vss-peers.json")) {
                 Ok(f) => f,
@@ -355,6 +355,11 @@ impl VssExchange {
                 return Err(invalid("TB1 bootstrap requires four distinct loopback endpoints in roster order"));
             }
         }
+        Ok(Some(peers))
+    }
+
+    pub(super) fn open(root: &Path, params: &Params, plan: &Tb1BootstrapPlan, key: &MLDSA87KeyPair) -> io::Result<Option<Self>> {
+        let Some(peers) = Self::read_peers(root)? else { return Ok(None) };
         let slot = plan
             .holder_keys
             .iter()

@@ -457,7 +457,7 @@ impl MultiConsensusManagementStore {
         self.commit_staging_owner(None)
     }
 
-    pub(super) fn commit_staging_owner(&mut self, directory: Option<&std::path::Path>) -> Result<(), ActivationError> {
+    fn commit_staging_owner(&mut self, directory: Option<&std::path::Path>) -> Result<(), ActivationError> {
         let _generation = self.generation_guard();
         use crate::model::stores::gc2_bootstrap::recovery::availability::completed;
         let before = self.writer_metadata().map_err(completed)?;
@@ -1126,13 +1126,14 @@ impl ConsensusFactory for Factory {
         let mut is_new_consensus = false;
         use crate::model::stores::gc2_bootstrap::recovery::progress::{Recorder, Stage};
         let mut progress = Recorder::start(&self.db_root_dir, &self.config.params);
-        let recovery = self.recovery_import(&mut progress)?;
         let failure = |progress: &mut Recorder<'_>, e: StoreError| {
             let cause = crate::model::stores::gc2_bootstrap::recovery::availability::completed(e);
             progress.note_error(&cause);
             kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<ConsensusEntry>(
                 "active generation metadata", &cause.to_string())
         };
+        self.management_store.read().require_history(&config, None).map_err(|e| failure(&mut progress, e))?;
+        let recovery = self.recovery_import(&mut progress)?;
         progress.stage(Stage::Opening);
         let selected = match &recovery {
             Some(import) => ConsensusEntryType::Existing(import.entry.clone()),
@@ -1205,6 +1206,7 @@ impl ConsensusFactory for Factory {
             Some(&mut progress),
         )?);
 
+        self.management_store.read().require_history(&self.config, Some(&db)).map_err(|e| failure(&mut progress, e))?;
         self.attach_exec_carrier_reader(&consensus)?;
         if let Some(import) = &recovery {
             import.commit(self, &db, &consensus, &mut progress)?;

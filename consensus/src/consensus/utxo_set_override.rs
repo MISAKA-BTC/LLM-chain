@@ -19,7 +19,7 @@ use crate::consensus::Consensus;
 
 /// Public profiles import the exact premine used by Genesis preflight.
 /// Salted chains and isolated populations retain their own derivations.
-fn genesis_initial_utxo_set(config: &Config) -> Vec<(TransactionOutpoint, UtxoEntry)> {
+pub fn genesis_initial_utxo_set(config: &Config) -> Vec<(TransactionOutpoint, UtxoEntry)> {
     #[cfg(feature = "private-integration-config")]
     if let Some(manifest) = config.params.paid_devnet_manifest() {
         return manifest.utxos().into_iter().collect();

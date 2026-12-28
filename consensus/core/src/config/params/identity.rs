@@ -8,82 +8,92 @@ impl Params {
     /// Recompute from the supplied Params in standalone DB/archive readers so
     /// an unchecked prior_params_id can never authorize material on its own.
     pub fn consensus_params_id_at_role_cut(&self, write_daa: u64) -> Hash {
+        self.with_writer_at_role_cut(write_daa, Self::consensus_params_id)
+    }
+
+    /// Both identifiers belong to the same writer. A future schedule must
+    /// never be combined with a predecessor's full parameter preimage.
+    pub fn consensus_ids_at_role_cut(&self, write_daa: u64) -> (Hash, Hash) {
+        self.with_writer_at_role_cut(write_daa, |p| (p.consensus_params_id(), p.consensus_schedule_id()))
+    }
+
+    fn with_writer_at_role_cut<R>(&self, write_daa: u64, read: fn(&Self) -> R) -> R {
         if self.palw_certified_successor_v4.is_some_and(|at| write_daa < at) {
             let mut prior = self.clone();
             prior.palw_certified_successor_v4 = None;
-            return prior.consensus_params_id_at_role_cut(write_daa);
+            return prior.with_writer_at_role_cut(write_daa, read);
         }
         // Mainnet installs ROLE before Court, then P2 with its resident
         // policies. Walk back the actual descriptors in the reverse order.
         if let Some(court) = self.palw_public_court.filter(|s| s.is_mainnet()) {
             if write_daa < court.activation_daa && let Some(prior) = self.public_court_predecessor() {
-                return prior.consensus_params_id_at_role_cut(write_daa);
+                return prior.with_writer_at_role_cut(write_daa, read);
             }
             if let Some(p) = self.palw_public_gc2 {
                 if write_daa < p.manifest().activation_daa && let Some(prior) = self.public_gc2_predecessor() {
-                    return prior.consensus_params_id_at_role_cut(write_daa);
+                    return prior.with_writer_at_role_cut(write_daa, read);
                 }
                 if p.public_minimal_activation().is_some_and(|a| write_daa < a.activation_daa)
                     && let Some(prior) = self.public_minimal_predecessor() {
-                    return prior.consensus_params_id();
+                    return read(&prior);
                 }
             }
-            return self.consensus_params_id();
+            return read(self);
         }
         if self.palw_resident_service_v3.is_some_and(|at| write_daa < at) {
             let mut prior = self.clone();
             prior.palw_resident_service_v3 = None;
             prior.palw_genesis_work_v1 = None;
-            return prior.consensus_params_id_at_role_cut(write_daa);
+            return prior.with_writer_at_role_cut(write_daa, read);
         }
         if self.palw_t12_model_authority.is_some_and(|s| write_daa < s.activation_daa) {
             let mut prior = self.clone();
             prior.palw_t12_model_authority = None;
-            return prior.consensus_params_id_at_role_cut(write_daa);
+            return prior.with_writer_at_role_cut(write_daa, read);
         }
         if self.palw_first_lead_t12.is_some_and(|s| write_daa < s.activation_daa) {
             let mut prior = self.clone();
             prior.palw_first_lead_t12 = None;
             prior.sync_palw_bond_budget_v1();
-            return prior.consensus_params_id_at_role_cut(write_daa);
+            return prior.with_writer_at_role_cut(write_daa, read);
         }
         if self.palw_tb1_generation.is_some_and(|s| write_daa < s.activation_daa) {
             let mut prior = self.clone();
             prior.palw_tb1_generation = None;
-            return prior.consensus_params_id_at_role_cut(write_daa);
+            return prior.with_writer_at_role_cut(write_daa, read);
         }
         if self.t12_pq_rules.is_some() && self.evm_pq_launch.is_some_and(|p| write_daa < p.activation_daa) {
-            return self.before_t12_pq().consensus_params_id_at_role_cut(write_daa);
+            return self.before_t12_pq().with_writer_at_role_cut(write_daa, read);
         }
         // Rows keep the actual writer's exact preimage across all staged cuts.
         if let Some(stage) = self.palw_mad2_first {
             if write_daa < stage.activation_daa && let Some(prior) = self.mad2_first_predecessor() {
-                return prior.consensus_params_id_at_role_cut(write_daa);
+                return prior.with_writer_at_role_cut(write_daa, read);
             }
         }
         if let Some(stage) = self.palw_public_court {
             if write_daa < stage.activation_daa && let Some(prior) = self.public_court_predecessor() {
-                return prior.consensus_params_id();
+                return read(prior);
             }
         }
         if self.palw_public_court.is_some() || self.palw_mad2_first.is_some() {
             if let Some(p) = self.palw_public_gc2 {
                 if write_daa < p.manifest().activation_daa && let Some(prior) = self.public_gc2_predecessor() {
-                    return prior.consensus_params_id();
+                    return read(prior);
                 }
                 if p.public_minimal_activation().is_some_and(|a| write_daa < a.activation_daa)
                     && let Some(mut prior) = self.public_minimal_predecessor() {
                     prior.palw_common_role_release_v2 = None;
-                    return prior.consensus_params_id();
+                    return read(&prior);
                 }
             }
         }
         if self.palw_common_role_release_v2_cut().is_some_and(|at| write_daa < at) {
             let mut prior = self.clone();
             prior.palw_common_role_release_v2 = None;
-            return prior.consensus_params_id();
+            return read(&prior);
         }
-        self.consensus_params_id()
+        read(self)
     }
 
     /// **A value that only takes effect AT a fence must leave the identity with it** (audit3 H1).

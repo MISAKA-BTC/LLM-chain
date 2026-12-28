@@ -70,7 +70,7 @@ use crate::args::{Args, NodeProfile, VPS_8GB_MIN_SYSTEM_MEMORY_BYTES};
 
 use kaspa_consensus_core::config::params::mainnet_activation;
 mod startup;
-pub use startup::enrollment_params;
+pub use startup::{enrollment_params, readiness};
 
 const DEFAULT_DATA_DIR: &str = "datadir";
 const CONSENSUS_DB: &str = "consensus";
@@ -114,15 +114,10 @@ pub fn palw_rcore_build_can_run_v1(
 }
 
 pub fn validate_args(args: &Args) -> ConfigResult<()> {
-    let params = if args.network().is_mainnet() {
-        startup::resolve(args, None).map_err(ConfigError::ConsensusStartup)?
-    } else {
-        args.network().into()
-    };
-    validate_resolved_args(args, &params)
+    startup::configured(args, None).map(|_| ())
 }
 
-fn validate_resolved_args(args: &Args, params: &Params) -> ConfigResult<()> {
+pub(crate) fn validate_resolved_args(args: &Args, params: &Params) -> ConfigResult<()> {
     #[cfg(feature = "devnet-prealloc")]
     {
         if args.num_prealloc_utxos.is_some() && !(args.devnet || args.simnet) {
@@ -131,6 +126,13 @@ fn validate_resolved_args(args: &Args, params: &Params) -> ConfigResult<()> {
 
         if args.prealloc_address.is_some() ^ args.num_prealloc_utxos.is_some() {
             return Err(ConfigError::MissingPreallocNumOrAddress);
+        }
+        if let Some(value) = args.prealloc_address.as_deref() {
+            let address = kaspa_addresses::Address::try_from(value)
+                .map_err(|_| ConfigError::ConsensusStartup("invalid initial allocation address".into()))?;
+            if address.prefix != params.prefix() {
+                return Err(ConfigError::ConsensusStartup("initial allocation address belongs to another network".into()));
+            }
         }
     }
 
@@ -146,8 +148,8 @@ fn validate_resolved_args(args: &Args, params: &Params) -> ConfigResult<()> {
     // loses the lane moves this with it, and the check cannot go stale.
     #[cfg(not(feature = "evm"))]
     {
-        if params.net.is_mainnet() && params.evm_activation_daa_score != u64::MAX {
-            return Err(ConfigError::ConsensusStartup("the scheduled Mainnet EVM lane requires an evm build".into()));
+        if !matches!(params.evm_activation_daa_score, 0 | u64::MAX) {
+            return Err(ConfigError::ConsensusStartup("the scheduled EVM lane requires an evm build".into()));
         }
         if params.evm_activation_daa_score == 0 {
             return Err(ConfigError::EvmLaneRequiresEvmBuild(params.net.to_string()));
@@ -510,7 +512,19 @@ pub(crate) fn create_core_with_runtime_inner(
 ) -> (Arc<Core>, Arc<RpcCoreService>) {
     #[cfg(feature = "private-integration-config")]
     let private_native_startup = private_config.is_some();
-    let network = args.network();
+    let salted = private_config.as_ref().is_some_and(|config| config.palw_drill_genesis_salt.is_some());
+    let config = Arc::new(startup::configured(args, private_config).unwrap_or_else(|err| {
+        eprintln!("Consensus configuration refused before startup: {err}");
+        exit(1);
+    }));
+    let params = &config.params;
+    let network = params.net;
+    let app_dir = get_app_dir_from_args(args);
+    let db_dir = app_dir.join(network.to_prefixed()).join(DEFAULT_DATA_DIR);
+    let startup = startup::prepare(args, &config, &app_dir, false).unwrap_or_else(|error| {
+        eprintln!("Startup preflight refused before opening duties or writable storage: {error}");
+        exit(1);
+    });
     let mut fd_remaining = fd_total_budget;
     let utxo_files_limit = if args.utxoindex {
         let utxo_files_limit = fd_remaining / 10;
@@ -521,17 +535,7 @@ pub(crate) fn create_core_with_runtime_inner(
     };
 
     // Configure RocksDB parameters
-    let (rocksdb_preset, cache_budget, wal_dir) = configure_rocksdb(args, private_config.as_ref().is_some_and(|config| config.palw_drill_genesis_salt.is_some()));
-
-    // Make sure args forms a valid set of properties
-    let params = startup::resolve(args, private_config.as_ref()).unwrap_or_else(|err| {
-        eprintln!("Consensus configuration refused before startup: {err}");
-        exit(1);
-    });
-    if let Err(err) = validate_resolved_args(args, &params) {
-        println!("{}", err);
-        exit(1);
-    }
+    let (rocksdb_preset, cache_budget, wal_dir) = configure_rocksdb(args, salted);
 
     let (evidence_provider_dirs, evidence_provider_http, rejected_evidence_providers) =
         misaka_palw_remote::transport::split_verifier_evidence_sources_v1(args.palw_evidence_provider_dir.as_deref().unwrap_or(""));
@@ -673,63 +677,7 @@ pub(crate) fn create_core_with_runtime_inner(
         }
     }
 
-    let release = network.is_mainnet().then(|| (params.genesis.hash, params.consensus_params_id(), params.consensus_schedule_id()));
-    let config = Arc::new(match private_config {
-        Some(mut config) => {
-            // Available only to the library's feature-gated private constructor.
-            // Args validation above remains the production validation. A private
-            // profile has already validated its complete Params before opening DB.
-            if args.override_params_file.is_some() { config.params = params; }
-            args.apply_to_config(&mut config);
-            config
-        }
-        None => startup::runtime_config(args, params).unwrap_or_else(|err| {
-                eprintln!("Invalid consensus configuration: {err}");
-                exit(1);
-            }),
-    });
-    let app_dir = get_app_dir_from_args(args);
-    let db_dir = app_dir.join(network.to_prefixed()).join(DEFAULT_DATA_DIR);
-    let mut startup = startup::Startup::default();
-    if let Some(expected) = release {
-        let p = &config.params;
-        if p.net != network || expected != (p.genesis.hash, p.consensus_params_id(), p.consensus_schedule_id()) {
-            eprintln!("Mainnet runtime arguments changed the reviewed release");
-            exit(1);
-        }
-        startup = startup::inspect(args, p, &app_dir).unwrap_or_else(|error| {
-            eprintln!("Mainnet preflight refused before opening duties or writable storage: {error}");
-            exit(1);
-        });
-        if !args.palw_gc2_bootstrap_audit_only
-            && let Err(error) = MultiConsensusManagementStore::preflight_mainnet(
-                &db_dir.join(META_DB), &db_dir.join(CONSENSUS_DB), &config, wal_dir.as_deref(),
-            )
-        {
-            eprintln!("Mainnet restart refused before opening duties or writable storage: {error}");
-            exit(1);
-        }
-    }
-
-    // Complete the original four-state/journal/material audit in this actual
-    // process before any local holder or writable consensus DB is opened.
-    match crate::gc2_bootstrap::audit_startup(&config.params,
-        args.palw_gc2_bootstrap_inputs.as_deref(),
-        args.palw_gc2_bootstrap_inputs_sha256.as_deref(),
-        args.palw_gc2_bootstrap_audit_only) {
-        Ok(true) => exit(0),
-        Ok(false) => {},
-        Err(error) => {
-            eprintln!("Public GC2 bootstrap refused: {error}");
-            exit(1);
-        }
-    }
-
     let gc2_recovery = kaspa_consensus::model::stores::gc2_bootstrap::recovery::using_pinned_generation(&config.params);
-    if gc2_recovery && (args.reset_db || args.palw_verified_resync || config.is_archival || wal_dir.is_some()) {
-        eprintln!("GC2 recovery requires the incumbent DB, pruning and a generation-local WAL. Reset and separate resync cannot be combined with recovery.");
-        exit(1);
-    }
 
     // Private runners can add a holder after parsing. Reject a mixed role
     // before opening any custody, even for a caller bypassing the CLI.
@@ -762,8 +710,6 @@ pub(crate) fn create_core_with_runtime_inner(
             .unwrap_or_else(|error| panic!("could not start configured public Court worker: {error}"))
     });
     let tb1_holder = args.palw_tb1_holder_dir.as_ref().map(|dir| {
-        crate::palw_tb1_holder::resident_preflight::inspect(args, &config.params, Path::new(dir))
-            .unwrap_or_else(|error| panic!("resident mining preflight failed: {error}"));
         crate::palw_tb1_holder::ConfiguredHolder::open(&config.params, std::path::Path::new(dir))
             .unwrap_or_else(|error| panic!("could not start configured TB1 holder: {error}"))
     });
@@ -1473,12 +1419,8 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
             exit(1);
         })
     });
-    let realtime_exec = args.palw_exec_realtime && palw_duty_plan.round_lane.is_ok()
-        && config.params.palw_exec_payload_v2_fence().is_some()
-        && config.params.palw_winner_schedule_policy().is_some();
-    if args.palw_exec_realtime && !realtime_exec {
-        warn!("--palw-exec-realtime inactive: no eligible bonded lane, EXEC v2 fence or validated schedule");
-    }
+    // Preflight permits starting a worker. Each selected round still checks its own DAA.
+    let realtime_exec = startup.realtime_exec;
     let publication_lanes = crate::palw_producer::local_publish::Lanes::new(
         config.params.palw_tx_profile.is_some(),
         realtime_exec,
