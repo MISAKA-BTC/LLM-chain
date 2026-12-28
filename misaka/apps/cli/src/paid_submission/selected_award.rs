@@ -321,6 +321,28 @@ fn restore_award_review(packet: &mut serde_json::Value, tip: Hash64, parent: Has
     Ok(source)
 }
 
+pub(super) fn selected_report(
+    view: &PalwStateCarriageVerifiedV1, job: Moe2AwardReference, original: Hash64, tip: Hash64, subject: Hash64,
+) -> Result<Option<serde_json::Value>, CliError> {
+    let state = &view.state;
+    let claim = job.claim;
+    let final_receipt = state
+        .fow1_public_final_receipt(&subject.as_bytes())
+        .filter(|receipt| receipt.claim == claim)
+        .ok_or_else(|| error("award attempt has no matching public Final"))?;
+    if let Some(receipt) = state.moe3_award_receipt(claim) {
+        let permit = verify_receipt(state, &job, &final_receipt, &receipt)?;
+        let economics = selected_economics(state, &job, &receipt, view.parent_daa)?;
+        return Ok(Some(serde_json::json!({"outcome":"palw_awarded","claim":claim,"finalMarker":subject,"work":receipt.work,
+            "execClose":job.close,"originalBlock":original,"awardBlock":receipt.block,"sourceBlock":receipt.source,"slot":job.slot,
+            "reservation":job.reservation,"coinbase":receipt.coinbase,"panel":receipt.panel,"bft":receipt.bft,
+            "purchase":receipt.purchase,"lpCash":receipt.lp_cash,"liabilityUntil":permit.map(|(_,until)| until),
+            "sink":tip,"stateRoot":view.committed_root,"stateParent":view.parent,"innerStateRoot":view.state_root,
+            "selectedEconomics":economics})));
+    }
+    Ok(None)
+}
+
 pub(super) async fn follow_tip(
     dispatch: &mut super::selected_replay::Dispatch,
     node: &wallet::NodeView,
@@ -343,25 +365,9 @@ pub(super) async fn follow_tip(
         return Err(error("award differs from selected assignment"));
     }
     let Some(subject) = state.qf1_final_attempt_owner_for(job).map_err(error)? else { return Ok(false) };
-    let final_receipt = state
-        .fow1_public_final_receipt(&subject.as_bytes())
-        .filter(|receipt| receipt.claim == claim)
-        .ok_or_else(|| error("award attempt has no matching public Final"))?;
-    if let Some(receipt) = state.moe3_award_receipt(claim) {
-        let permit = verify_receipt(state, &job, &final_receipt, &receipt)?;
-        let economics = selected_economics(state, &job, &receipt, view.parent_daa)?;
-        if !review.current(node).await? {
-            return Ok(false);
-        }
-        println!(
-            "{}",
-            serde_json::json!({"outcome":"palw_awarded","claim":claim,"finalMarker":subject,"work":receipt.work,
-            "execClose":close,"originalBlock":original,"awardBlock":receipt.block,"sourceBlock":receipt.source,"slot":auth.slot,
-            "reservation":job.reservation,"coinbase":receipt.coinbase,"panel":receipt.panel,"bft":receipt.bft,
-            "purchase":receipt.purchase,"lpCash":receipt.lp_cash,"liabilityUntil":permit.map(|(_,until)| until),
-            "sink":head.hash,"stateRoot":view.committed_root,"stateParent":view.parent,"innerStateRoot":view.state_root,
-            "selectedEconomics":economics})
-        );
+    if let Some(report) = selected_report(view, job, original, head.hash, subject)? {
+        if !review.current(node).await? { return Ok(false); }
+        println!("{report}");
         return Ok(true);
     }
     let tip = qf1_source_body(node, state, head.hash).await?;

@@ -134,6 +134,18 @@ impl Dispatch {
         Ok(())
     }
 
+    // A read-only recovery can publish only while both the retained
+    // original and its destination/deadline binding are still intact.
+    pub(super) fn recheck(&self, stage: &SignedStage) -> CliResult {
+        let bound = self.binding.ok_or_else(|| error("missing claim dispatch binding"))?;
+        if read::<Binding>(&self.directory.join("binding.json"), 4096)? != Some(bound) {
+            return Err(error("claim dispatch binding changed during receipt recovery"));
+        }
+        signing_journal::Journal::resume(&self.directory, bound.packet)?;
+        let _ = self.load(Some(stage))?;
+        Ok(())
+    }
+
     pub(in crate::paid_submission) fn resume(&mut self, node: &wallet::NodeView, stage: &SignedStage, tip: Hash64) -> Result<u64, CliError> {
         self.bind(stage, endpoint(node)?, Some(tip))?;
         Ok(self.until)
@@ -344,6 +356,26 @@ mod tests {
     fn send(log: &Dispatch, tip: Hash64, now: u64) -> Record {
         let Permit::Send(record) = log.reserve(tip, h(7), now).unwrap() else { panic!("expected one dispatch") };
         record
+    }
+
+    #[test]
+    fn lost_claim_acknowledgement_is_read_only_after_restart_at_watch_deadline() {
+        use super::super::receipt::{mode, Mode};
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("signed.json");
+        let mut log = Dispatch::open(&output, 80).unwrap();
+        let stage = packet(&output);
+        log.bind(&stage, h(4), None).unwrap();
+        let _lost = send(&log, h(5), 10_000);
+        let reserved = std::fs::read(log.path(h(5))).unwrap();
+        drop(log);
+        let log = Dispatch::open(&output, 100).unwrap();
+        assert_eq!(mode(80, log.until, true), Mode::ReceiptOnly);
+        log.recheck(&stage).unwrap();
+        assert_eq!(std::fs::read(log.path(h(5))).unwrap(), reserved);
+        assert!(!log.path(h(6)).exists());
+        std::fs::remove_file(log.directory.join("binding.json")).unwrap();
+        assert!(log.recheck(&stage).is_err());
     }
 
     #[test]
