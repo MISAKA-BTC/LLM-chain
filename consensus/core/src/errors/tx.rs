@@ -15,6 +15,8 @@ pub enum TxRuleError {
     LocalNativeStateContextUnavailable(crate::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1),
     #[error("native input {0} lacks a valid active PQ authorization")]
     PqInputUnauthorized(usize),
+    #[error("invalid authorization shape or AUTH_LIMITS_V1 capacity exceeded")]
+    AuthorizationResourceLimit,
     #[error("transaction has no inputs")]
     NoTxInputs,
 

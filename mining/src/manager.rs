@@ -2265,6 +2265,7 @@ impl MiningManagerProxy {
             if let Some(reason) = duplicate {
                 return Err(reason);
             }
+            lease.check_envelope(&raw)?;
             let info = kaspa_evm::tx::admit_pq_tx_info(&raw, |owner, sender| {
                 (permit.binding() == (owner, sender)).then_some(context)
             }).map_err(|e| EvmMempoolError::Inadmissible(e.to_string()))?;

@@ -24,6 +24,7 @@ pub struct TransactionValidator {
     palw_lifecycle_kind_fences: kaspa_consensus_core::palw_lifecycle_objects_v2::PalwLifecycleKindFencesV1,
     native_pq_from_daa: Option<u64>,
     fresh_falcon: bool,
+    auth_limits_from: Option<u64>,
     max_tx_inputs: usize,
     max_tx_outputs: usize,
     max_signature_script_len: usize,
@@ -228,6 +229,7 @@ impl TransactionValidator {
             pq_enforcement,
             native_pq_from_daa: None,
             fresh_falcon: false,
+            auth_limits_from: None,
             pq_activation_daa_score,
             palw_panel_da_admissible,
             palw_prompt_ids_form,
@@ -282,6 +284,15 @@ impl TransactionValidator {
     pub fn with_native_pq_activation(mut self, daa: Option<u64>) -> Self {
         self.native_pq_from_daa = daa;
         self
+    }
+
+    pub(crate) fn with_auth_limits(mut self, from: Option<u64>) -> Self {
+        self.auth_limits_from = from;
+        self
+    }
+
+    pub(crate) fn source_auth_meter(&self, daa: u64) -> Option<kaspa_consensus_core::pq_accounts::auth_limits::Block> {
+        self.auth_limits_from.filter(|cut| daa >= *cut).map(|_| Default::default())
     }
 
     pub(crate) fn with_fresh_falcon(mut self, fresh: bool) -> Self {
@@ -497,6 +508,7 @@ impl TransactionValidator {
             pq_enforcement: PqEnforcementMode::Disabled,
             native_pq_from_daa: None,
             fresh_falcon: false,
+            auth_limits_from: None,
             pq_activation_daa_score: 0,
             // Every shipped preset's door: no mode-2 shape, flat prompt digests.
             palw_panel_da_admissible: false,

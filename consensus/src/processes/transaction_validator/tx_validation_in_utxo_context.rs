@@ -168,8 +168,9 @@ impl TransactionValidator {
         let policy = registry.pq_account(owner, internal_address(network, owner))
             .map_err(|_| TxRuleError::PqInputUnauthorized(index))?;
         if let Some(policy) = policy {
-            let expected_ops = if policy.require_both_for_spend { 2 } else { 1 };
-            if input.sig_op_count != expected_ops ||
+            // Check the exact existing registered witness before hashing or
+            // entering the verifier, including on replay of old signatures.
+            if kaspa_consensus_core::pq_accounts::auth_limits::registered_input(input, policy.require_both_for_spend).is_err() ||
                 !native::verify(policy, native::digest(network, tx, index, pq_cache), &input.signature_script) {
                 return Err(TxRuleError::PqInputUnauthorized(index));
             }
