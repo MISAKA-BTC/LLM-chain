@@ -14,6 +14,13 @@
 
 差分・Rust構文と仮マージを静的確認。型検査、ビルド、回帰実行、[次会期全46項目](docs/devnet/verification-46.md)の実測は統合担当へ引き継ぐ。T13と有償Mainnetの配布値は承認待ち。公開発効・配備・実マージは行っていない。
 
+## 2026-12-28　T13 独立Genesisと契約別の実装確認　Codex④
+
+[担当仕様](docs/maintenance/t13-codex4-closure-goal.md)と[共通条件](docs/maintenance/t13-rfc-closure.md)を適用。専用 `codex/t13-contract-closure` は統合版 `8b22eee2546959ab57eea52c2268e6e17d299a8d` から分岐。基準48bcc796cf、②a9b2e96a7f、④54be88967cを含む。
+Aは実行・Ticket・QF1再実行と登録済みJob履歴、Bはモデル適格性・停止・BMR1と復元、Cは承認・失権・成熟と役務窓、主担当はGenesis設定・契約選択・計数・全20行と統合を受け持つ。共有箇所はAがready_feesのreplay_tip、Bがcanonical_ccu/genesisの状態復元、Cがminimal_review配下の役務窓、主担当がParamsと配布版の解決を編集する。実行・公開・実マージは担当外。
+
+実装末尾 `e06a5a8e797e0526191ea579267b5b1f3dfe8d4d`。①の `57846b33b7` に `ebb6583633` まで統合済み。[要件台帳](docs/maintenance/t13-contract-closure-matrix.md)で10 RFCと全20行を分け、[統合引継ぎ](docs/maintenance/t13-contract-closure-handoff.md)に発効条件、担当間の接続、回帰40件、API記録、次会期46項目を収録。主担当の採択416件中414件を静的確認し、旧認可の全受付と旧生成の製品別除外の2件は接続待ち。①がROLEと低活動時の最終Jobまでの原資を同一版で再照合する。型検査・回帰実行・実動・独立監査・公開承認は未判定。
+
 ## 2026-12-28　T13 契約別認証・後発反証と確定位置　Codex④
 
 `codex/t13-credit-finality` は統合HEAD `724ecf45d6313a3126d2a76e850ae3d53701ed04` から開始。前回④ `ff16bc15ad` と② `4aba33e9cd` の包含を確認。[担当仕様](docs/maintenance/t13-codex4-credit-goal.md) と [引継ぎ](docs/maintenance/t13-credit-finality-handoff.md) を参照。
