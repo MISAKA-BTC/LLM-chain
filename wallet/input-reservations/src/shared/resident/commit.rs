@@ -3,7 +3,41 @@
 //! every shard and BEFORE that rename. No signed bytes enter this volume.
 use super::*;
 
+// Caller holds the contested shard. A bare index entry, an interrupted
+// wallet save or a partial release cannot invalidate a local recovery image.
+fn verify_winner(root: &Path, owner: &[u8; 64], key: &[u8; 64]) -> io::Result<Vec<Hash64>> {
+    let (_, other) = record(&root.join(name(key)))?.ok_or_else(invalid)?;
+    if other == *owner {
+        return Err(invalid());
+    }
+    let keys = index::enrollment_keys(root, &other)?;
+    if keys.binary_search_by_key(key, |k| k.as_bytes()).is_err() {
+        return Err(invalid());
+    }
+    let winner = RequiredHold { owner: Hash64::from_bytes(other), keys };
+    winner.verify_bounded(root, other, 65_536)?;
+    Ok(winner.keys)
+}
+
 impl Membership {
+    /// Selection hint only. Ignore an abandoned pre-commit link so that a
+    /// proposal can reach commit_resident, which rechecks under the shard locks.
+    /// Never treat a missing primary link with an index entry as available.
+    pub fn resident_busy(&self, key: Hash64) -> io::Result<bool> {
+        self.with_target(|t| {
+            let key = key.as_bytes();
+            if index::occupied(&t.path, &key)? {
+                return Ok(true);
+            }
+            let Some((file, id)) = record(&t.path.join(name(&key)))? else { return Ok(false) };
+            let pending = t.path.join(format!("{}.pending", name(&id)));
+            Ok(!same(&file, &pending)?
+                || record(&pending.with_extension("held"))?.is_some()
+                || record(&pending.with_extension("wallet-saving"))?.is_some()
+                || record(&pending.with_extension("releasing"))?.is_some()
+                || index::indexed(&t.path, &id)?)
+        })
+    }
     /// False means another writer demonstrably won before this commit.
     /// Unavailable or inconsistent storage always returns an error.
     pub fn commit_resident(&self, group: &RequiredHold, recover: bool, stage: impl FnOnce() -> io::Result<()>) -> io::Result<bool> {
@@ -15,35 +49,71 @@ impl Membership {
             let keys = group.keys.iter().copied().map(Hash64::as_bytes).collect::<Vec<_>>();
             let pending = t.path.join(format!("{}.pending", name(&owner)));
             let held = pending.with_extension("held");
-            let mode = if !recover {
-                Mode::Fresh
-            } else if let Some((_, prior)) = record(&held)? {
-                if prior != owner {
+            let (dir, locks) = lock_shards(&t.path, &keys)?;
+            if record(&pending.with_extension("wallet-saving"))?.is_some() || record(&pending.with_extension("releasing"))?.is_some() {
+                return Err(invalid());
+            }
+            let prepared = if record(&held)?.is_some() {
+                if !recover {
                     return Err(invalid());
                 }
-                // Also finish index creation after a crash immediately
-                // following the rename. Every original key must still exist.
-                Mode::Held
+                // Finish the index if interrupted just after the held rename.
+                prepare_locked(&t.path, owner, &keys, Mode::Held, dir, locks)?
             } else {
-                // The caller could only have saved an image after all links
-                // were synced. Missing BOTH names is loss, never an unused slot.
-                if record(&pending)?.is_none_or(|(_, prior)| prior != owner) || index::indexed(&t.path, &owner)? {
+                if index::indexed(&t.path, &owner)? {
                     return Err(invalid());
                 }
-                Mode::LegacyReplay
-            };
-            let prepared = match prepare_inner(&t.path, owner, &keys, mode) {
-                Ok(p) => p,
-                Err(e) if e.kind() == ErrorKind::AlreadyExists && mode != Mode::Held => {
-                    if record(&held)?.is_some()
-                        || index::indexed(&t.path, &owner)?
-                        || recover && record(&pending)?.is_none_or(|(_, prior)| prior != owner)
-                    {
+                let original = if recover {
+                    // Staging follows the sync of every pending link. Never
+                    // replace any of them via LegacyReplay during recovery.
+                    let (file, prior) = record(&pending)?.ok_or_else(invalid)?;
+                    if prior != owner {
                         return Err(invalid());
                     }
+                    Some(file)
+                } else {
+                    None
+                };
+                let mut contested = BTreeSet::new();
+                let mut links = 1u64;
+                for key in &keys {
+                    if contested.contains(key) {
+                        continue;
+                    }
+                    if index::occupied(&t.path, key)? {
+                        // Verify each competing group once even if all 192
+                        // requested keys were taken by a single writer.
+                        for other in verify_winner(&t.path, &owner, key)? {
+                            if keys.binary_search(&other.as_bytes()).is_ok() {
+                                contested.insert(other.as_bytes());
+                            }
+                        }
+                    } else if let Some(file) = &original {
+                        if !same(file, &t.path.join(name(key)))? {
+                            return Err(invalid());
+                        }
+                        links += 1;
+                    }
+                }
+                if let Some(file) = &original {
+                    if file.metadata()?.nlink() != links {
+                        return Err(invalid());
+                    }
+                }
+                if !contested.is_empty() {
                     return Ok(false);
                 }
-                Err(e) => return Err(e),
+                if recover {
+                    Preparation {
+                        dir,
+                        _locks: locks,
+                        publish: Some((pending, held)),
+                        fresh_entries: Vec::new(),
+                        inventory: Some((t.path.clone(), owner, keys)),
+                    }
+                } else {
+                    prepare_locked(&t.path, owner, &keys, Mode::Fresh, dir, locks)?
+                }
             };
             stage()?;
             prepared.commit()?;
@@ -71,6 +141,7 @@ mod tests {
         assert!(a.commit_resident(&g, true, || panic!("missing both names")).is_err());
         assert!(a.commit_resident(&g, false, || Err(io::Error::other("local sync interrupted"))).is_err());
         assert!(a.hold(&g, true).is_err());
+        assert!(!a.resident_busy(g.keys[0])?);
         assert!(a.commit_resident(&g, true, || Ok(()))?);
         assert!(a.commit_resident(&g, true, || Ok(()))?);
         assert!(!b.commit_resident(&g, false, || panic!("competing grant must not be staged"))?);
@@ -83,6 +154,39 @@ mod tests {
         assert!(b.commit_resident(&g, false, || Ok(()))?);
         assert!(!a.commit_resident(&g, true, || panic!("lost preparation"))?);
         b.hold(&g, true)
+    }
+    #[test]
+    fn a_missing_pending_link_cannot_be_recreated_from_local_stage() -> io::Result<()> {
+        let (dir, a, b, g) = setup()?;
+        assert!(a.commit_resident(&g, false, || Err(ErrorKind::Interrupted.into())).is_err());
+        let link = dir.path().join("book").join(name(&g.keys[0].as_bytes()));
+        fs::remove_file(&link)?;
+        assert!(a.commit_resident(&g, true, || panic!("missing pending link")).is_err());
+        assert!(!link.exists());
+        let independent = RequiredHold { owner: Hash64::from_u64_word(109), keys: vec![Hash64::from_u64_word(4)] };
+        assert!(b.commit_resident(&independent, false, || Ok(()))?);
+        Ok(())
+    }
+    #[test]
+    fn index_without_primary_and_protected_wallet_save_do_not_discard_stage() -> io::Result<()> {
+        let (dir, a, _, g) = setup()?;
+        let book = dir.path().join("book");
+        let other = dir.path().join("b");
+        assert!(a.commit_resident(&g, false, || Err(ErrorKind::Interrupted.into())).is_err());
+        let key = g.keys[0].as_bytes();
+        let mut payment = prepare(&other, [12; 64], &[key], Mode::Fresh)?;
+        payment.protect_wallet_save()?;
+        drop(payment);
+        assert!(a.commit_resident(&g, true, || panic!("provisional save")).is_err());
+        prepare(&other, [12; 64], &[key], Mode::Held)?.commit()?;
+        let link = book.join(name(&key));
+        let (_, winner) = record(&link)?.unwrap();
+        fs::remove_file(&link)?;
+        assert!(a.resident_busy(g.keys[0])?);
+        assert!(a.commit_resident(&g, true, || panic!("orphan index")).is_err());
+        fs::hard_link(book.join(format!("{}.held", name(&winner))), link)?;
+        assert!(!a.commit_resident(&g, true, || panic!("verified conflict"))?);
+        Ok(())
     }
     #[test]
     fn missing_held_link_cannot_be_recreated_from_local_stage() -> io::Result<()> {

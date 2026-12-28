@@ -409,6 +409,7 @@ fn enroll_inner(
         }
         Ok(())
     };
+    let new_pin = previous.is_none();
     let pin = match previous {
         Some(pin) if pin.path == path && pin.header == header && pin.slot == slot && pin.member != Hash64::default()
             && pin.wallet_directories == wallet_directories && pin.payout_journals == payout_journals => {
@@ -431,13 +432,22 @@ fn enroll_inner(
             if serde_json::to_vec(&pin)?.len() > 16384 {
                 return Err(invalid());
             }
-            private(&frozen)?;
-            local.sync_all()?;
-            put(&frozen, "pin.json", &pin)?;
             pin
         }
         _ => return Err(invalid()),
     };
+    // An old owner journal may still need its standalone payer to finish an
+    // append. Validate it while both exclusive locks fence all publishers,
+    // before installing any new pin, slot claim or shared migration barrier.
+    let inventory = roster::scan(root, &pin, &directories, resident_scan)?;
+    roster::same_dir(&local, root)?;
+    roster::same_dir(&shared, &pin.path)?;
+    if new_pin {
+        inventory.check_new_home(root, &pin)?;
+        private(&frozen)?;
+        local.sync_all()?;
+        put(&frozen, "pin.json", &pin)?;
+    }
     local.sync_all()?;
     existing(&frozen)?.sync_all()?;
     check_pin(root, true)?;
@@ -446,12 +456,12 @@ fn enroll_inner(
     }
     shared.sync_all()?;
     // A sealed legacy roster remains usable by its original clients.
-    // Explicit migration freezes all of its slots before the first scan.
+    // Explicit migration keeps all slots frozen after releasing the locks.
     let joined = slot_owner.is_some() && ready(&pin, false)?;
     if joined && !upgrade && roster::legacy(root, &pin)? {
         return ready(&pin, true);
     }
-    let residents = roster::stage(root, &pin, directories, resident_scan)?;
+    let residents = roster::stage(root, &pin, directories, inventory)?;
     // A joined wallet may have rejected an old payment. Never mirror a
     // stale standalone record back into an authoritative shared book.
     if !joined {

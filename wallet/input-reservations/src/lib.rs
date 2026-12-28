@@ -232,6 +232,11 @@ fn prepare_set(root: &Path, owner: [u8; 64], keys: &[[u8; 64]], mode: Mode) -> i
 }
 
 fn prepare_inner(root: &Path, owner: [u8; 64], keys: &[[u8; 64]], mode: Mode) -> io::Result<Preparation> {
+    let (dir, locks) = lock_shards(root, keys)?;
+    prepare_locked(root, owner, keys, mode, dir, locks)
+}
+
+fn lock_shards(root: &Path, keys: &[[u8; 64]]) -> io::Result<(File, Vec<File>)> {
     if keys.is_empty() || keys.len() > 65_536 || keys.windows(2).any(|p| p[0] >= p[1]) {
         return Err(invalid());
     }
@@ -253,6 +258,12 @@ fn prepare_inner(root: &Path, owner: [u8; 64], keys: &[[u8; 64]], mode: Mode) ->
         }
         locks.push(lock);
     }
+    Ok((dir, locks))
+}
+
+fn prepare_locked(
+    root: &Path, owner: [u8; 64], keys: &[[u8; 64]], mode: Mode, dir: File, locks: Vec<File>,
+) -> io::Result<Preparation> {
     let pending = root.join(format!("{}.pending", name(&owner)));
     let committed = root.join(format!("{}.held", name(&owner)));
     let entries: Vec<_> = keys.iter().map(|id| root.join(name(id))).collect();

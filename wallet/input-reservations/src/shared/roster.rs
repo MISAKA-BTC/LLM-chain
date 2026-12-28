@@ -255,10 +255,10 @@ pub(super) struct Scan {
     groups: Vec<Vec<RequiredHold>>,
 }
 
-fn scan(
+pub(super) fn scan(
     home: &Path,
     pin: &Pin,
-    dirs: BTreeSet<Directory>,
+    dirs: &BTreeSet<Directory>,
     read: impl Fn(&[PathBuf]) -> io::Result<Vec<ResidentInventory>>,
 ) -> io::Result<Scan> {
     let paths = dirs.iter().map(|d| d.path.clone()).collect::<Vec<_>>();
@@ -281,13 +281,21 @@ fn scan(
                 return Err(invalid());
             }
         }
-        rows.push(Row { root: d, genesis: r.genesis, policy: r.policy, count: r.groups.len(), prefix });
+        let row = Row { root: d, genesis: r.genesis, policy: r.policy, count: r.groups.len(), prefix };
+        if record(&row.path())?.is_some_and(|(_, id)| id != member_id(pin).as_bytes()) {
+            return Err(waiting());
+        }
+        rows.push(row);
         groups.push(r.groups);
     }
-    if dirs != covered {
+    let freeze = Freeze { member: pin.member, home: Directory::read(home)?, volume: Directory::read(&pin.path)?, rows };
+    if dirs != &covered
+        || serde_json::to_vec(dirs)?.len() > MAX_BYTES as usize
+        || serde_json::to_vec(&freeze)?.len() > MAX_BYTES as usize
+    {
         return Err(invalid());
     }
-    Ok(Scan { freeze: Freeze { member: pin.member, home: Directory::read(home)?, volume: Directory::read(&pin.path)?, rows }, groups })
+    Ok(Scan { freeze, groups })
 }
 
 const MAX_BYTES: u64 = 2 << 20;
@@ -349,8 +357,9 @@ pub(super) fn stage(
     home: &Path,
     pin: &Pin,
     dirs: BTreeSet<Directory>,
-    read: impl Fn(&[PathBuf]) -> io::Result<Vec<ResidentInventory>>,
+    mut scan: Scan,
 ) -> io::Result<Scan> {
+    scan.freeze.check(home, pin)?;
     let root = home.join(PIN);
     let done = get::<Receipt>(&pin.path.join(receipt(pin.slot)))?;
     let frozen = get::<(Hash64, Hash64)>(&pin.path.join(claim(pin.slot)))?;
@@ -366,7 +375,6 @@ pub(super) fn stage(
         None if frozen.is_none() && serde_json::to_vec(&dirs)?.len() <= MAX_BYTES as usize => put(&root, plan, &dirs)?,
         _ => return Err(waiting()),
     }
-    let mut scan = scan(home, pin, dirs, read)?;
     match load::<Freeze>(&root.join(FREEZE))? {
         Some(old) => {
             old.check(home, pin)?;
@@ -451,6 +459,23 @@ impl Receipt {
 }
 
 impl Scan {
+    // An empty policy can itself conflict with a prior slot. Catch this
+    // before pinning a new home to a roster it could never finish joining.
+    pub(super) fn check_new_home(&self, home: &Path, pin: &Pin) -> io::Result<()> {
+        for (row, groups) in self.freeze.rows.iter().zip(&self.groups) {
+            let policy = row.policy_hold()?;
+            for group in std::iter::once(&policy).chain(groups) {
+                for key in &group.keys {
+                    let key = key.as_bytes();
+                    if occupied_at(home, &key)? || occupied_at(&pin.path, &key)? {
+                        return Err(invalid());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn commit(&self, home: &Path, pin: &Pin) -> io::Result<()> {
         let install = get::<Receipt>(&pin.path.join(receipt(pin.slot)))?.is_none();
         let mut owners = Vec::new();

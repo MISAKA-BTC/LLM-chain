@@ -71,7 +71,7 @@ fn standalone_registration_fences_scan_and_allows_only_the_frozen_prefix() -> io
 }
 
 #[test]
-fn interrupted_scan_requires_exact_directories_and_empty_policy_ownership() -> io::Result<()> {
+fn failed_scan_leaves_legacy_payer_writable_and_only_a_successful_scan_freezes_directories() -> io::Result<()> {
     let tmp = tempfile::tempdir()?;
     let [a, b, r, s, book] = ["a", "b", "r", "s", "book"].map(|s| tmp.path().join(s));
     let id = initialize(&book, 2)?.book;
@@ -95,10 +95,33 @@ fn interrupted_scan_requires_exact_directories_and_empty_policy_ownership() -> i
         )
     };
     assert_eq!(start(&r).unwrap_err().kind(), ErrorKind::Interrupted);
+    assert_eq!(resident_status(&a)?, ResidentStatus::Standalone);
+    assert!(!a.join(PIN).exists());
+    assert!(!book.join("joining-0").exists());
+    assert!(!book.join(BARRIER).exists());
+    drop(resident_guard(&a, &r)?);
+    // A later interruption after a successful resident scan must preserve
+    // the complete original plan and disallow new standalone writes.
+    let interrupted = enroll_with_residents(
+        &a,
+        &book,
+        id,
+        0,
+        &[],
+        &[],
+        |_| Err(ErrorKind::Interrupted.into()),
+        |_, _| Ok(vec![]),
+        std::slice::from_ref(&r),
+        |_| Ok(vec![ResidentInventory { root: r.clone(), genesis: h(1), policy: h(2), groups: vec![] }]),
+    );
+    assert_eq!(interrupted.unwrap_err().kind(), ErrorKind::Interrupted);
+    assert!(resident_guard(&a, &r).is_err());
+    assert!(book.join(BARRIER).exists());
     assert!(resident(&a, &book, id, 0, &s, &[]).is_err());
     assert!(!resident(&a, &book, id, 0, &r, &[])?);
     assert!(resident(&b, &book, id, 1, &s, &[]).is_err());
     assert!(member(&book, 1)?.is_none());
+    assert_eq!(resident_status(&b)?, ResidentStatus::Standalone);
     assert!(Membership::open(&a).is_err());
     Ok(())
 }
@@ -126,6 +149,21 @@ fn existing_roster_stays_frozen_until_its_last_member_rejoins() -> io::Result<()
     old(&b, &book, header, 1)?;
     let bytes = fs::read(book.join(ROSTER))?;
     assert_eq!(resident_status(&a)?, ResidentStatus::Legacy);
+    let failed = enroll_with_residents(
+        &a,
+        &book,
+        header.book,
+        0,
+        &[],
+        &[],
+        |_| Ok(vec![]),
+        |_, _| Ok(vec![]),
+        std::slice::from_ref(&r),
+        |_| Err(ErrorKind::Interrupted.into()),
+    );
+    assert_eq!(failed.unwrap_err().kind(), ErrorKind::Interrupted);
+    assert!(!book.join(BARRIER).exists());
+    assert_eq!(resident_status(&b)?, ResidentStatus::Legacy);
     let m = Membership::open(&a)?.unwrap();
     assert!(m.check_resident_target(&r, h(1), h(2)).is_err());
     prepare(&b, [18; 64], &[[19; 64]], Mode::Fresh)?.commit()?;
