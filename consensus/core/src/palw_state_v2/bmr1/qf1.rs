@@ -212,12 +212,12 @@ pub(in crate::palw_state_v2) fn check_suspensions(
         let claim = Hash64::from_bytes(parts[64..128].try_into().map_err(|_| bad())?);
         let c: Contract = route.aux_row(TABLE, &row(parts[128], claim.as_byte_slice())).ok_or_else(bad)?;
         let decision: Hash64 = borsh::from_slice(raw)?;
-        if c.operator.as_byte_slice() != &parts[..64] || post_final_refutation(route, claim) != Some(decision) { return Err(bad()); }
+        if c.operator.as_byte_slice() != &parts[..64] || post_final_refutation(route, claim).map_err(|_| bad())? != Some(decision) { return Err(bad()); }
     }
     for ((_, key), _) in route.aux.range((TABLE, POST_FINAL_CONTRACT.to_vec())..)
         .take_while(|((table, key), _)| *table == TABLE && key.starts_with(POST_FINAL_CONTRACT)) {
         let claim = Hash64::from_bytes(key[POST_FINAL_CONTRACT.len()..].try_into().map_err(|_| bad())?);
-        if let Some(decision) = post_final_refutation(route, claim) {
+        if let Some(decision) = post_final_refutation(route, claim).map_err(|_| bad())? {
             for role in [MINER, PANEL] {
                 if let Some(c) = route.aux_row::<Contract>(TABLE, &row(role, claim.as_byte_slice())) {
                     if route.aux_row(TABLE, &suspension_key(c.operator, claim, role)) != Some(decision) { return Err(bad()); }
@@ -1600,6 +1600,11 @@ mod suspension_tests {
         route.aux.insert(verdict.clone(), borsh::to_vec(&receipt).unwrap());
         assert!(check_suspensions(&route).is_err());
         route.aux.insert(mark.clone(), borsh::to_vec(&decision).unwrap());
+        assert!(check_suspensions(&route).is_err());
+        let status = (TABLE, key(b'O', &claim.as_bytes()));
+        route.aux.insert(status.clone(), borsh::to_vec(&(1u32, false)).unwrap());
+        assert!(check_suspensions(&route).is_err());
+        route.aux.insert(status.clone(), borsh::to_vec(&(0u32, true)).unwrap());
         check_suspensions(&route).unwrap();
         let wrong_role = (TABLE, suspension_key(operator, claim, PANEL));
         route.aux.insert(wrong_role.clone(), borsh::to_vec(&decision).unwrap());
@@ -1611,6 +1616,10 @@ mod suspension_tests {
         route.aux.remove(&verdict);
         assert!(check_suspensions(&route).is_err());
         route.aux.remove(&mark);
+        route.aux.insert(verdict.clone(), vec![1]);
+        assert!(check_suspensions(&route).is_err());
+        route.aux.remove(&verdict);
+        route.aux.remove(&status);
         check_suspensions(&route).unwrap();
         state.kernel_route = Some(route);
         assert!(!mining_suspended(&state, operator));

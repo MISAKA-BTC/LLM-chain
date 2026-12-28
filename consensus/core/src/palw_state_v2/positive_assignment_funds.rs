@@ -45,6 +45,21 @@ pub fn qualify_rooted_assignment_candidate_v2(
     rules.qualify_unconsumed_return_v2(state, transaction, input_amounts, now)
 }
 
+/// Mirror the exclusive retention bound of AssignmentJournalFrameRow::append_to
+/// in both UTXO preview and the writer. A relay with no receipt cannot assert
+/// that service, capital or an unpaid obligation has ended.
+pub(super) fn check_partial_receipt_v2(
+    supplied: &[AcceptedMaterial],
+    accepted: AcceptedMaterial,
+    now: u64,
+    retention_until: u64,
+) -> Result<(), PalwStateV2Error> {
+    if supplied != [accepted] || now < accepted.origin.accepted_daa || now >= retention_until || retention_until == u64::MAX {
+        return Err(refused("partial op12 requires the exact accepted receipt in its original journal window"));
+    }
+    Ok(())
+}
+
 fn source_leg(row: &AssignmentFundingRow, leg: u8) -> Result<misaka_palw_positive_contract::rows::BalanceLeg, PalwStateV2Error> {
     [row.worker, row.fee, row.capital, row.surplus].get(leg as usize).copied().ok_or_else(|| refused("unknown source leg"))
 }
@@ -382,4 +397,39 @@ pub fn validate_assignment_once_reference_v2(
         return Err(AssignmentMoneyOwnerErrorV2::CurrentFunding);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use misaka_palw_positive_contract::rows::{AcceptedOrigin, NativeHash64};
+
+    #[test]
+    fn partial_op12_does_not_turn_empty_receipts_or_expiry_into_liability_release() {
+        let receipt = AcceptedMaterial {
+            digest: Digest([7; 64]),
+            origin: AcceptedOrigin {
+                accepting_block: NativeHash64([1; 64]),
+                carrier_block: NativeHash64([2; 64]),
+                carrier_transaction: NativeHash64([3; 64]),
+                accepted_tx_ordinal: 2,
+                event_ordinal: 0,
+                accepted_daa: 11,
+                accepted_blue_score: 10,
+            },
+        };
+        let mut other = receipt;
+        other.origin.accepting_block = NativeHash64([4; 64]);
+        let check = |receipts: &[AcceptedMaterial], now| check_partial_receipt_v2(receipts, receipt, now, 20);
+        for now in [11, 19] {
+            check(&[receipt], now).unwrap();
+            assert!(check(&[], now).is_err());
+            assert!(check(&[other], now).is_err());
+            assert!(check(&[receipt, receipt], now).is_err());
+        }
+        for now in [10, 20, u64::MAX] {
+            assert!(check(&[receipt], now).is_err());
+            assert!(check(&[], now).is_err());
+        }
+    }
 }

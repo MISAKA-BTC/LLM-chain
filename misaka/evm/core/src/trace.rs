@@ -372,7 +372,10 @@ pub fn trace_accepted_tx_with_authority(
     };
 
     // 3. Decode the target tx and run it once with the call-frame inspector.
-    let txenv = crate::executor::decode_profile_candidate(&body.txs[target_idx].raw, pq, derived.chain_id, body.env.daa_score).map_err(TraceError::Exec)?.map_err(|e| TraceError::Exec(EvmExecError::TxDecode(e)))?;
+    let (txenv, nonce_mismatch) = crate::executor::decode_selected_candidate(&pre_state, &body.txs[target_idx].raw, pq, derived.chain_id, body.env.daa_score).map_err(TraceError::Exec)?.map_err(|e| TraceError::Exec(EvmExecError::TxDecode(e)))?;
+    if nonce_mismatch {
+        return Err(TraceError::Internal("selected PQ nonce differs from accepted prefix".into()));
+    }
     let target_gas_limit = txenv.gas_limit;
     let basefee = derived.base_fee_per_gas;
     let slh_gas = pq.map(|auth| auth.slh_verify_gas);
@@ -550,7 +553,10 @@ pub fn trace_candidate_with_authority(
 ) -> Result<CandidateTrace, TraceError> {
     let market = crate::sim::market_handlers_for_env_v2(env).map_err(TraceError::Exec)?;
     let mut db = seed_cachedb(snapshot).map_err(TraceError::Exec)?;
-    let txenv = crate::executor::decode_profile_candidate(raw, pq, env.chain_id, daa).map_err(TraceError::Exec)?.map_err(|e| TraceError::Exec(EvmExecError::TxDecode(e)))?;
+    let (txenv, nonce_mismatch) = crate::executor::decode_selected_candidate(&db, raw, pq, env.chain_id, daa).map_err(TraceError::Exec)?.map_err(|e| TraceError::Exec(EvmExecError::TxDecode(e)))?;
+    if nonce_mismatch {
+        return Ok(CandidateTrace { executed: false, succeeded: false, gas_used: 0, output: Bytes::new(), reason: Some("PQ nonce mismatch".into()), frame: None });
+    }
     let target_gas_limit = txenv.gas_limit;
     let block_gas = if env.gas_limit == 0 { 30_000_000 } else { env.gas_limit };
     let f003_active = env.f003_active;
@@ -1095,7 +1101,7 @@ mod tests {
         let address=EvmAddress::from_bytes(sender);
         let initial=fund(Address::from(sender));
         let payload=EvmExecutionPayload{evm_coinbase:address,..Default::default()};
-        let execute=|state:&EvmStateSnapshot, branch:&_, daa:u64, raw:Vec<Vec<u8>>|{
+        let run=|state:&EvmStateSnapshot, branch:&_, daa:u64, raw:Vec<Vec<u8>>, cut|{
             let mut authority=pq_authority(branch);
             authority.falcon=Some(schedule);
             let candidates=raw.into_iter().map(|raw|AcceptedTxCandidate{raw,payload_coinbase:address}).collect::<Vec<_>>();
@@ -1103,13 +1109,14 @@ mod tests {
                 market:crate::EvmMarketInput{pq:Some(authority),..Default::default()},
                 parent:None,header_timestamp_ms:1000,selected_parent_hash:SELECTED_PARENT,
                 blue_work_be:Vec::new(),daa_score:daa,payload:&payload,accepted_txs:&candidates,
-                gas_pool_v2_activation_daa_score:0,f002_withdraw_cap_activation_daa_score:u64::MAX,
+                gas_pool_v2_activation_daa_score:cut,f002_withdraw_cap_activation_daa_score:u64::MAX,
                 bridge_ledger_activation_daa_score:u64::MAX,f003_mldsa_verify_activation_daa_score:u64::MAX,
                 typed_receipt_root_activation_daa_score:u64::MAX,
                 user_gas_cap:kaspa_consensus_core::evm::EVM_CHAIN_BLOCK_GAS_CEILING_V1,
             };
             execute_block_from_snapshot(state,&input).unwrap()
         };
+        let execute = |state: &EvmStateSnapshot, branch: &_, daa: u64, raw: Vec<Vec<u8>>| run(state, branch, daa, raw, 0);
         let template = |branch: &_, daa, raw: &[u8]| {
             let mut auth = pq_authority(branch);
             auth.falcon = Some(schedule);
@@ -1144,6 +1151,21 @@ mod tests {
         assert_eq!(execute(&at_cut, &rotated, 2, vec![raw.clone()]).1, at_cut);
         rotated.aux.insert(k.clone(), vec![1]);
         assert!(template(&rotated, 2, &raw).is_err());
+        let next = key.sign_call(&ctx, &EvmRequest { nonce: 2, ..request }, 4, 8192).unwrap();
+        for cut in [0, u64::MAX] {
+            use kaspa_consensus_core::evm::EvmCandidateOutcome::Skipped;
+            let (ordered, end) = run(&at_cut, &registry, 2, vec![raw.clone(), next.clone()], cut);
+            assert_eq!((ordered.receipts.len(), end.accounts[0].nonce), (2, 3));
+            let (reversed, end) = run(&at_cut, &registry, 2, vec![next.clone(), raw.clone()], cut);
+            assert_eq!((reversed.receipts.len(), end.accounts[0].nonce), (1, 2));
+            assert!(matches!(reversed.candidate_outcomes[0], Skipped { class: 2 }));
+            let mut bad = next.clone();
+            *bad.last_mut().unwrap() ^= 1;
+            let (invalid, same) = run(&at_cut, &registry, 2, vec![bad, raw.clone()], cut);
+            assert!(matches!(invalid.candidate_outcomes[0], Skipped { class: 1 }));
+            assert_eq!(same, end);
+            assert_eq!(invalid.receipts, reversed.receipts);
+        }
         let info=crate::tx::admit_pq_tx_info(&raw,|_,_|Some(ctx)).unwrap();
         assert_eq!(info.intrinsic_gas, quote.resources.intrinsic_gas);
         assert_eq!(quote.maximum_debit.try_to_u128(), Some(u128::from(info.gas_limit) * info.max_fee_per_gas));

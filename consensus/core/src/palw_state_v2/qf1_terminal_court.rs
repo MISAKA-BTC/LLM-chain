@@ -892,9 +892,11 @@ pub(crate) fn check_winner_stock_snapshot(route: &crate::palw_kernel_route_v1::P
     Ok(())
 }
 
-pub(super) fn post_final_refutation(route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1, claim: Hash64) -> Option<Hash64> {
-    if !route.aux.contains_key(&(TABLE, public_key(POST_FINAL_CONTRACT, claim))) { return None; }
-    route.aux_row::<Qf1RefutationReceipt>(TABLE, &key(b'F', &claim.as_bytes())).map(|receipt| receipt.decision)
+pub(super) fn post_final_refutation(
+    route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1, claim: Hash64,
+) -> Result<Option<Hash64>, &'static str> {
+    if !route.aux.contains_key(&(TABLE, public_key(POST_FINAL_CONTRACT, claim))) { return Ok(None); }
+    Ok(checked_first_refutation(route, claim)?.map(|receipt| receipt.decision))
 }
 
 fn public_key(prefix: &[u8], id: Hash64) -> Vec<u8> {

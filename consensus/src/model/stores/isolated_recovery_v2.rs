@@ -1,6 +1,7 @@
 //! Private replay DB only. One serialized writer holds the selected view
 //! through db.write or discards the batch. Never open a public DB with this
 //! namespace. Local rows cannot authorize a vote or replace signature replay.
+pub(crate) mod adapter;
 mod history;
 mod host;
 mod notice;
