@@ -453,16 +453,12 @@ impl PalwRoundProducerService {
         daa: u64,
     ) -> Result<u64, Interrupted> {
         let generation = api.palw_producer_read_generation_v1().ok_or(Interrupted::Unavailable)?;
-        if !self.consensus_manager.is_current_consensus_v1(api) || api.is_consensus_in_transitional_ibd_state() {
-            return Err(Interrupted::Unavailable);
-        }
+        let current = || self.consensus_manager.is_current_consensus_v1(api) && !api.is_consensus_in_transitional_ibd_state();
+        if !current() { return Err(Interrupted::Unavailable); }
         let parent = api.get_checked_sink_v1().map_err(|_| Interrupted::Unavailable)?;
         if parent != tip { return Err(Interrupted::Parent); }
         if api.get_virtual_daa_score() != daa { return Err(Interrupted::Daa); }
-        if api.palw_producer_read_generation_v1() != Some(generation) {
-            return Err(Interrupted::Publication);
-        }
-        Ok(generation)
+        checked_publication(generation, api.palw_producer_read_generation_v1(), current())
     }
 
     fn check_current_round(&self, round: u64, deadline: std::time::Instant) -> Result<(), String> {
@@ -661,28 +657,33 @@ impl PalwRoundProducerService {
         // The virtual candidate DAA is the one sampled by dispatch. The
         // adapted round header can have a different DAA at its anchor.
         let current_schedule = || scheduled.map_or(ScheduleCheck::Allowed, |plan| session.with_consensus_api_v1(|api| {
+            let allowed = || {
+                let grant = match candidate_daa {
+                    Some(daa) => api.palw_round_view_for_candidate_v1(plan.selected_parent, daa, round),
+                    None => api.palw_round_view_v1(round),
+                };
+                grant.map(|view|
+                    view.scheduled.as_ref() == Some(plan) && view.permits.contains(permit) && !view.used.contains(&permit.index)
+                )
+            };
+            if let Some(daa) = candidate_daa {
+                return ScheduleCheck::realtime(
+                    || self.selected_generation(api, plan.selected_parent, daa),
+                    || self.flow_context.hub().has_peers() && self.flow_context.chain_participation().allows_participation(),
+                    allowed,
+                );
+            }
             let current = || self.consensus_manager.is_current_consensus_v1(api)
                 && !api.is_consensus_in_transitional_ibd_state()
-                && api.get_checked_sink_v1().ok() == Some(plan.selected_parent)
-                && candidate_daa.is_none_or(|daa| api.get_virtual_daa_score() == daa
-                    && self.flow_context.hub().has_peers() && self.flow_context.chain_participation().allows_participation());
-            // Bracket each signing decision independently. A previously
-            // sampled generation never authorizes a reservation.
-            let generation = candidate_daa.and_then(|_| api.palw_producer_read_generation_v1());
+                && api.get_checked_sink_v1().ok() == Some(plan.selected_parent);
             if !current() { return ScheduleCheck::Denied; }
-            let grant = match candidate_daa {
-                Some(daa) => api.palw_round_view_for_candidate_v1(plan.selected_parent, daa, round),
-                None => api.palw_round_view_v1(round),
-            };
-            let allowed = grant.map(|view|
-                view.scheduled.as_ref() == Some(plan) && view.permits.contains(permit) && !view.used.contains(&permit.index)
-            );
-            let stable = current() && (candidate_daa.is_none()
-                || generation.is_some_and(|g| api.palw_producer_read_generation_v1() == Some(g)));
-            ScheduleCheck::classify(allowed, stable)
+            ScheduleCheck::classify(allowed(), current())
         }));
         if let Some(plan) = scheduled {
             let reservation = reserve_scheduled_round(journal, round, plan.slot, || {
+                // Counter reads may themselves outlast the original view or slot.
+                // Avoid a fresh history lookup if the unsigned work is stale.
+                if let Some(reason) = interrupted() { return Err(ReservationError::BeforeWrite(reason)); }
                 let check = current_schedule();
                 // This live schedule read can itself span a publication.
                 // This is the last point known to precede both writes.
@@ -884,6 +885,16 @@ fn check_scheduled_round(path: &std::path::Path, round: u64, slot: u64) -> Resul
     Ok(())
 }
 
+// A missing generation or a non-current manager read can also be a
+// transient lock or shutdown. It cannot prove a publication change.
+fn checked_publication(before: u64, after: Option<u64>, current: bool) -> Result<u64, Interrupted> {
+    match after {
+        Some(now) if current && now == before => Ok(now),
+        Some(_) if current => Err(Interrupted::Publication),
+        _ => Err(Interrupted::Unavailable),
+    }
+}
+
 // A missing native reader can cost the final unsigned probe even when
 // the selected parent is unchanged. Only a positive result authorizes work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -891,9 +902,27 @@ enum ScheduleCheck {
     Allowed,
     Denied,
     MissingView,
+    Interrupted(Interrupted),
 }
 
 impl ScheduleCheck {
+    // Keep the observed reason even when the parent or score returns to its
+    // earlier value by the caller's next check. No permit or publication is
+    // cached here. Signed submission also checks the live grant, even if late.
+    fn realtime(
+        generation: impl FnMut() -> Result<u64, Interrupted>,
+        mut participating: impl FnMut() -> bool,
+        read: impl FnOnce() -> Option<bool>,
+    ) -> Self {
+        if !participating() { return Self::Denied; }
+        let grant = realtime::read_current(|| true, generation, |_| read());
+        if !participating() { return Self::Denied; }
+        match grant {
+            Ok((allowed, _)) => Self::classify(allowed, true),
+            Err(reason) => Self::Interrupted(reason),
+        }
+    }
+
     fn classify(allowed: Option<bool>, stable: bool) -> Self {
         match (stable, allowed) {
             (true, Some(true)) => Self::Allowed,
@@ -919,6 +948,7 @@ impl ScheduleCheck {
         match self {
             Self::Allowed => Ok(()),
             Self::MissingView if realtime => Err(ReservationError::BeforeWrite(Interrupted::MissingPermitView)),
+            Self::Interrupted(reason) if realtime => Err(ReservationError::BeforeWrite(reason)),
             _ => Err(ReservationError::Closed("SCHEDULE unavailable before reserving the transaction slot".into())),
         }
     }
@@ -1099,6 +1129,63 @@ mod tests {
         assert_eq!(last_global_slot(&path).unwrap(), Some(19));
         reserve_scheduled_round(&path, 10, 20, || Ok(())).unwrap();
         assert!(matches!(reserve_scheduled_round(&path, 10, 20, changed), Err(ReservationError::Closed(_))));
+    }
+
+    #[test]
+    fn observed_view_change_survives_a_return_to_the_initial_view_before_reservation() {
+        for (after, reason) in [
+            (Err(Interrupted::Parent), Interrupted::Parent),
+            (Err(Interrupted::Daa), Interrupted::Daa),
+            (Ok(8), Interrupted::Publication),
+            (Err(Interrupted::Unavailable), Interrupted::Unavailable),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("round");
+            let mut samples = [Ok(7), after].into_iter();
+            let check = ScheduleCheck::realtime(|| samples.next().unwrap(), || true, || Some(true));
+            // The separate caller-side recheck succeeded again. The earlier
+            // observation must still discard the stale candidate before I/O.
+            let reserved = reserve_scheduled_round(&path, 10, 20, || check.before_write(true, None));
+            assert!(matches!(reserved, Err(ReservationError::BeforeWrite(r)) if r == reason));
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+            assert!(matches!(check.before_write(true, Some(Interrupted::Expired)),
+                Err(ReservationError::BeforeWrite(Interrupted::Expired))));
+            assert!(check.after_write(None).is_err());
+            assert!(matches!(check.before_write(false, None), Err(ReservationError::Closed(_))));
+
+            let allowed = ScheduleCheck::realtime(|| Ok(9), || true, || Some(true));
+            reserve_scheduled_round(&path, 10, 20, || allowed.before_write(true, None)).unwrap();
+            assert_eq!(last_signed_round(&path).unwrap(), 10);
+            assert_eq!(last_global_slot(&path).unwrap(), Some(20));
+        }
+    }
+
+    #[test]
+    fn generation_gap_is_not_evidence_for_a_changed_view_retry() {
+        assert_eq!(checked_publication(2, Some(2), true), Ok(2));
+        assert_eq!(checked_publication(2, Some(3), true), Err(Interrupted::Publication));
+        for (after, current) in [(None, true), (Some(2), false), (Some(3), false)] {
+            let probe = || checked_publication(2, after, current);
+            let check = ScheduleCheck::realtime(probe, || true, || panic!("no grant on an unavailable reader"));
+            assert!(matches!(check.before_write(true, None), Err(ReservationError::BeforeWrite(Interrupted::Unavailable))));
+            assert!(check.after_write(None).is_err());
+        }
+    }
+
+    #[test]
+    fn an_explicit_refusal_or_lost_participation_does_not_reopen_the_round() {
+        let mut peers = [true, false].into_iter();
+        for check in [
+            ScheduleCheck::realtime(|| Ok(7), || true, || Some(false)),
+            ScheduleCheck::realtime(|| Ok(7), || peers.next().unwrap(), || Some(true)),
+            ScheduleCheck::realtime(|| panic!(), || false, || panic!()),
+        ] {
+            assert_eq!(check, ScheduleCheck::Denied);
+            assert!(matches!(check.before_write(true, None), Err(ReservationError::Closed(_))));
+            assert!(check.after_write(None).is_err());
+        }
+        let missing = ScheduleCheck::realtime(|| Ok(7), || true, || None);
+        assert_eq!(missing, ScheduleCheck::MissingView);
     }
 
     #[test]
