@@ -1776,7 +1776,7 @@ impl Exchange {
                     }
                     let Some(seat) = self.common_journals.mining_seat(source) else { continue };
                     let close = match stage {
-                        Publication::Freeze => self.scheduled_mining_close(native, assignment, purpose)?,
+                        Publication::Freeze => self.scheduled_mining_close(native, tip, assignment, purpose)?,
                         _ => self.publication_close(native, tip, source, purpose)?.map(|gate| gate.block),
                     };
                     let Some(close) = close else { continue };

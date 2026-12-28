@@ -534,8 +534,8 @@ impl Exchange {
 
     /// The preparation fixes the exact close blue score. A skipped score has no close.
     /// The journal independently verifies the funded duty, qualification and release gate.
-    fn scheduled_mining_close(&mut self, native: &dyn ConsensusApi, assignment: Hash64, purpose: RecoveryPurpose) -> io::Result<Option<Hash64>> {
-        let tip = native.get_sink();
+    fn scheduled_mining_close(&mut self, native: &dyn ConsensusApi, tip: Hash64, assignment: Hash64, purpose: RecoveryPurpose) -> io::Result<Option<Hash64>> {
+        if native.get_sink() != tip { return Err(io::ErrorKind::WouldBlock.into()); }
         let key = (assignment, purpose.ordinal());
         let Some(epoch) = native.palw_tb1_prepared_mining_epoch(tip, assignment)? else {
             self.selected_cursors.remove(&key);
@@ -544,7 +544,8 @@ impl Exchange {
         };
         let plan = &epoch.plan.rounds[purpose.ordinal() as usize];
         let mut head = native.get_header(tip).map_err(io::Error::other)?;
-        if head.hash != tip || head.daa_score >= plan.deadline_exclusive_daa
+        if head.hash != tip { return Err(io::ErrorKind::WouldBlock.into()); }
+        if head.daa_score >= plan.deadline_exclusive_daa
             || head.daa_score < plan.release_from_daa && (purpose == RecoveryPurpose::Role || !native.palw_tb1_event_service(tip, assignment)?) {
             self.selected_cursors.remove(&key);
             self.close_cursors.remove(&key);
@@ -552,9 +553,9 @@ impl Exchange {
         }
         if epoch.has_selected_joint() {
             self.close_cursors.remove(&key);
-            let (cursor, close) = selected_close::find(native, tip, &epoch, purpose, self.selected_cursors.remove(&key))?;
-            self.selected_cursors.insert(key, cursor);
-            return Ok(close);
+            return selected_close::advance(&mut self.selected_cursors, key, |prior| {
+                selected_close::find(native, tip, &epoch, purpose, prior)
+            });
         }
         self.selected_cursors.remove(&key);
         if let Some([_, close, _]) = native.palw_tb1_short_freeze(tip, epoch.round_ref(purpose))? {
@@ -580,7 +581,7 @@ impl Exchange {
             if prior.blue_score < target { break; }
             head = prior;
         }
-        if native.get_sink() != tip { return Ok(None); }
+        if native.get_sink() != tip { return Err(io::ErrorKind::WouldBlock.into()); }
         self.close_cursors.insert(key, head.hash);
         Ok((head.blue_score == target).then_some(head.hash))
     }
@@ -612,7 +613,7 @@ impl Exchange {
         }
         let close = match purpose {
             RecoveryPurpose::Role => native.palw_tb1_open_role_freeze(tip, epoch.round_ref(purpose))?.map(|(freeze, _)| freeze.block),
-            _ => self.scheduled_mining_close(native, epoch.assignment, purpose)?,
+            _ => self.scheduled_mining_close(native, tip, epoch.assignment, purpose)?,
         };
         let Some(block) = close else { return Ok(None) };
         if native.get_sink() != tip
@@ -624,15 +625,19 @@ impl Exchange {
     }
 
     fn relay_closes(
-        &mut self, native: &dyn ConsensusApi, tip: Hash64,
+        &mut self, native: &dyn ConsensusApi, (tip, import): (Hash64, u64),
         epoch: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch, original: bool,
-    ) -> io::Result<[Option<release_packets::Close>; 3]> {
-        let mut closes = [None; 3];
-        for purpose in RecoveryPurpose::ORDERED {
-            if original && matches!(purpose, RecoveryPurpose::Role) { continue; }
-            closes[purpose.ordinal() as usize] = self.publication_close(native, tip, epoch, purpose)?;
-        }
-        Ok(closes)
+    ) -> io::Result<release_packets::Closes> {
+        let generation = native.palw_producer_read_generation_v1();
+        release_packets::available_closes(original, |purpose| self.publication_close(native, tip, epoch, purpose), || {
+            handover_votes::current(native, tip, import)?;
+            if generation.is_none() || native.palw_producer_read_generation_v1() != generation
+                || native.is_consensus_in_transitional_ibd_state()
+            {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            Ok(())
+        })
     }
 
     fn serve_mining_requests(&mut self, native: &dyn ConsensusApi, import: u64) -> io::Result<()> {
@@ -658,7 +663,7 @@ impl Exchange {
         let mut result = Ok(());
         for (purpose, round) in [RecoveryPurpose::Exec, RecoveryPurpose::Panel].into_iter().zip(rounds) {
             let mut process = || -> io::Result<Option<(Hash64, Hash64)>> {
-                let close = match self.scheduled_mining_close(native, assignment, purpose)? {
+                let close = match self.scheduled_mining_close(native, tip, assignment, purpose)? {
                     Some(close) => close,
                     None if selected => return Ok(None),
                     None => match read_configuration::<Hash64>(&directory.join(format!("release-request-{round}"))) {
@@ -739,10 +744,10 @@ impl Exchange {
         };
         let freeze = self.freeze_exchange.poll(&self.root, native, view, &epoch, seat, &peers, true,
             resume_only, &self.dial_ready, &mut self.pushes.freeze[1]);
-        let closes = self.relay_closes(native, view.0, &epoch, true)?;
+        let closes = self.relay_closes(native, view, &epoch, true)?;
         let shares = self.original_release.entry(id).or_default().poll(
             &self.root, native, view, &epoch, seat, &peers, true, &mut self.release_dials[1], resume_only,
-            &self.dial_ready, &closes, &mut self.pushes.release[1],
+            &self.dial_ready, &closes.ready, &mut self.pushes.release[1],
         );
         // A long list of retained cohorts need not rotate before we can
         // finish a dial. The single continuation cannot start another one.
@@ -1170,7 +1175,7 @@ impl Exchange {
             let result = self.prepare_common_public_phases(native, tip, status.epoch, &head, epoch, slot, &key, &storage);
             (open, result)
         };
-        let mut closes = [None; 3];
+        let mut closes = release_packets::Closes::default();
         if !direct_vss {
             // The release journal reopens the applicable qualification domain.
             // Only ROLE is eligible for the new relay until joint acceptance.
@@ -1203,9 +1208,9 @@ impl Exchange {
                     self.vote_exchange.poll(ballot, slot, &peers, &epoch.keys, &self.dial_ready, native,
                         (parent, import, generation), &mut self.pushes.handover)));
             }
-            closes = self.current_closes(native, tip, epoch, exchange.is_some())?;
+            closes = self.current_closes(native, (tip, status.epoch), epoch, exchange.is_some())?;
             result = result.and(self.release_exchange.poll(&self.root, native, (tip, status.epoch), epoch, slot, &peers,
-                false, &mut self.release_dials[0], false, &self.dial_ready, &closes, &mut self.pushes.release[0]));
+                false, &mut self.release_dials[0], false, &self.dial_ready, &closes.ready, &mut self.pushes.release[0]));
         }
         // A pending incoming exchange takes this poll without charging an outbound turn.
         PollTiming::mark(timing, "common-route-selection");
@@ -1305,7 +1310,7 @@ impl Exchange {
                 return result.and(self.receive_original_packet(native, (tip, status.epoch), stream, &header == freeze_votes::ORIGINAL_TAG));
             }
             if &header == release_packets::TAG {
-                return result.and(release_packets::receive(stream,&self.root,native,(tip,status.epoch),epoch,slot,false,|p| Ok(closes[p.ordinal() as usize])));
+                return result.and(release_packets::receive(stream,&self.root,native,(tip,status.epoch),epoch,slot,false,|p| closes.get(p)));
             }
             if &header == freeze_votes::TAG {
                 return result.and(self.freeze_exchange.receive(stream, &self.root, (tip,status.epoch), epoch.assignment, slot,
@@ -1472,14 +1477,14 @@ impl Exchange {
     }
 
     fn current_closes(
-        &mut self, native: &dyn ConsensusApi, tip: Hash64,
+        &mut self, native: &dyn ConsensusApi, (tip, import): (Hash64, u64),
         epoch: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch,
         selected_edge: bool,
-    ) -> io::Result<[Option<release_packets::Close>; 3]> {
+    ) -> io::Result<release_packets::Closes> {
         if selected_edge && !epoch.has_selected_joint() {
-            Ok([None, None, self.publication_close(native, tip, epoch, RecoveryPurpose::Role)?])
+            Ok(release_packets::Closes::role_only(self.publication_close(native, tip, epoch, RecoveryPurpose::Role)?))
         } else {
-            self.relay_closes(native, tip, epoch, false)
+            self.relay_closes(native, (tip, import), epoch, false)
         }
     }
 
