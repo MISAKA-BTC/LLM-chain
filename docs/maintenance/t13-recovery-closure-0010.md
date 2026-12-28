@@ -1,24 +1,35 @@
 # RFC-0010　公開資料の供給・費用・保持と復元
 
+[統合85の仕様決定](t13-spec-decisions-85.md)により該当行を実装残に更新。既存の入口と回帰名は変更前の参照先を含む。
+
 担当②B。分岐元は `8b22eee2546959ab57eea52c2268e6e17d299a8d`、作業枝は `codex/t13-recovery-closure`。提供者側変更は `bcd6819713958d9185781886b8f48fe7890a17a1`、Positiveの追加照合は `1075beae1b10a9f050bf5094ba40b97549b1f1f9`。実装commit列の基点は既存実装の確認版を示す。T13新規Genesisと同一網の旧契約を対象とし、T12からの移行を含めない。
 
 [規範](../rfc/0010-materials-and-funded-delivery.md) の2026-11-26版と12月の追補を適用した。[ADR-0010](../adr/0010-public-materials-and-funded-service.md) の背景・判断理由は§1〜6と§10、決定・比較・帰結は§8〜9、GC2と配送の理由は12-07、12-09、12-10各行に対応する。同一義務をADRで再加算しない。現行の選択済み契約で動くことと、公開網での有効化を区別する。3網はDevnet・Testnet・Mainnetの同一入力・同一発効条件を指す。
 
 ## 集計と再開条件
 
-要件行 244 件。未採択等の対象外 43 件は別表に記載した。採択済み分母 201 件の内訳は、実装確認 186 件、実装残 2 件、接続待ち 7 件、仕様決定待ち 6 件。未完行を含む。§8.8のPanel、P取得資格、原契約の最悪取得費用を独立して数えた。
+要件行 244 件。未採択等の対象外 43 件は別表に記載した。採択済み分母 201 件の内訳は、実装確認 186 件、実装残 8 件、接続待ち 7 件、仕様決定待ち 0 件。未完行を含む。§8.8のPanel、P取得資格、原契約の最悪取得費用を独立して数えた。
 
 本表の「実装確認」は呼出・状態・復元・観測・回帰定義の静的対応を示す。外部観測欄には通常の戻り値・永続記録・元契約からの再読結果を含む。回帰欄は関係する既存又は新規の関数名と、この行で照合する期待値。未完行は当該回帰だけでは到達しない。型検査・実行・実測・独立監査・公開承認は全て別判定とする。
 
-- J　§8.4・9.6。交代時の既存義務と制限は保持する。`check_assignment_prover_join_v2` は実bond、本人原資と元試行枠を照合する。取消・Case・復元では `check_join_owner_v2` と `check_join_frame` が役務・資金・lease・Case消費前後を照合する。新たな役務の開始と退任は、op13案、契約残余の配分、本人追加資本の精算と新たな支出権限の採択が必要。①の仕様確定後、②が同じwriterで登録と実支出、③が要求者、④が適用版を照合する。通常の資料提供者の世代交代は `replace_generation_with_recovery_v4` が別に扱う。
+- J　§8.4・9.6。交代時の既存義務と制限は保持する。`check_assignment_prover_join_v2` は実bond、本人原資と元試行枠を照合する。取消・Case・復元では `check_join_owner_v2` と `check_join_frame` が役務・資金・lease・Case消費前後を照合する。§11で交代と本人原資の精算を採択。②が同じwriterで登録と実支出、③が要求者、④が適用版を照合する。通常の資料提供者の世代交代は `replace_generation_with_recovery_v4` が別に扱う。
 - A　`0d72997dc6` のPosterA部分精算は、選択親の元Open・旧cursor・先行登録したR2と支出の正規出力を突合し、資金行・binding・once・journal・UTXOを同時に更新する。消費済み署名を次の口座へ渡さない。CaseCのR2とは別の口座である。
-- U　`956bbba85f` で通常op12の実receipt付き経路を接続した。`f3796da3a5`、`e9af5db4f4`、`72148dd927` で元予約・nonce・資金拘束、非空の実receiptと保存期限を再照合する。[未終了債務別の根拠と再開条件](t13-recovery-closure-0010-terminal.md) は `94ed372e40` を参照。元のCancel/Expire、EndedUnverified＋P Withdrawn又はPositivePassed＋確定不成立で、未獲得の成功対価と余剰のみを元payerへ一度返す。P Pendingは成功対価を維持する。Cの実source receiptは別精算。元のAの適格metadata役務・資本の最終解放、P・fraudを含む全責任の終端と、追加署名なしの空receipt全額精算には、§8.6・8.8・9.7.2の支払資格、終端原本と各原資への対応の確定が必要。①の決定後に②が `settle_positive_assignment_raw_funds_v2` とUTXO受付で同一履歴を検査する。未確定中は支出権限を追加せずfee・capitalを保護する。
+- U　`956bbba85f` で通常op12の実receipt付き経路を接続した。`f3796da3a5`、`e9af5db4f4`、`72148dd927` で元予約・nonce・資金拘束、非空の実receiptと保存期限を再照合する。[未終了債務別の根拠と再開条件](t13-recovery-closure-0010-terminal.md) は `94ed372e40` を参照。元のCancel/Expire、EndedUnverified＋P Withdrawn又はPositivePassed＋確定不成立で、未獲得の成功対価と余剰のみを元payerへ一度返す。P Pendingは成功対価を維持する。Cの実source receiptは別精算。元のAの適格metadata役務・資本の最終解放、P・fraudを含む全責任の終端と、追加署名なしの空receipt全額精算には、§8.6・8.8・9.7.2の支払資格、終端原本と各原資への対応を§11に従って接続する。②が `settle_positive_assignment_raw_funds_v2` とUTXO受付で同一履歴を検査する。未接続の間は支出権限を追加せずfee・capitalを保護する。
 - H　`720d0e0467` のpending枠と `3d4499ed5b` の物理回収は別処理。詳細は供給者GCの引継ぎを参照。
 - D　`94141b0c7f`・`562d0032f9` の明示計画のI/O前保存と排他に加え、`f6e081b36b` が①統合82と同じJob在庫を常駐署名前、選択済みEXEC、Original、G14・GateC・owner再実行、実モデル取得と直接公開に接続する。共通の原計画と使用記録を参照できる場合に限る。`e90d8cad52` は必要帯域の全区間と最繁忙区間を分け、同じ計画上の実送受信を再読できる。独立ホストで重なる全役務の計数、外部CLI署名前の見積から実行への対応、全資料種別の自動照合は未完。実機確認と無人実証は別判定とする。
 
-- 実装残のIDは `0010/9.7.2/終了`、`0010/9.7.2/全額`。§9.7.2の終了条件と全額精算義務は採択済み。Uに記載した原本・支払権限を確認後、②が全口座共通の終了照合と一回精算へ接続する。
+- 従来からの実装残のIDは `0010/9.7.2/終了`、`0010/9.7.2/全額`。§9.7.2の終了条件と全額精算義務は採択済み。Uに記載した原本・支払権限を確認後、②が全口座共通の終了照合と一回精算へ接続する。
 - 接続待ちのIDは `0010/12-10/並列`、`0010/12-10/最悪`、`0010/12-10/転送量`、`0010/12-10/実効`、`0010/12-10/依存`、`0010/12-10/RAM`、`0010/12-10/受入`。
-- 仕様決定待ちのIDは `0010/8.4/交代`、`0010/8.6/返金`、`0010/8.8/料金`、`0010/8.9/受入`、`0010/9.6/初期追加`、`0010/9.12/受入`。
+- 統合85で実装残に移したIDは `0010/8.4/交代`、`0010/8.6/返金`、`0010/8.8/料金`、`0010/8.9/受入`、`0010/9.6/初期追加`、`0010/9.12/受入`。
+
+### 新規Openの役務交代と残る接続
+
+① `27100e304e` のRFC-0010 §11.1〜6とADR-0010の12月28日決定を照合し、① `b59b5c2695` の判断待ち6件の変更を反映した。適用対象は限定Assignmentと先行R必須、§11を選択したT13新規Open。公開未発効。旧Openは受付時の規則で完結する。
+
+- §11.1〜2は8.4・9.6に対応する。② `7d8b1880d1` の `check_assignment_prover_join_v2` が `successor::case_accepts` を使う。現在の本人bond、purpose、元bundle、取消条件、実出力・現在UTXO、候補数・試行枠を検査する既存条件は維持する。
+- 新版用の `TransitionBuilder::prepare_successor` は選択済みの原本と前任の役務、次の交代番号、三者の上限・追加目録を必要とする。Openと消費後のUseを区別し、全員の既消費・拘束、作業期限と未割当分を再照合する。開始済み・完了済みの担当は保存し、原規則で不成立の確定後だけ残枠で再試行できる。共通 `Window` と `FixedTariff` で返金開始と確認基準、固定資料の追加受付・保持分を求める。本人責任と追加予約の資本、本人余剰を分ける。先行する `ProverJoin / InitialProver` のRを選択親・現用鍵・実Fで再認証し、退任行・新任行・J口・R bindingの候補を返す。R登録だけでは役務を移さない。
+- 未接続部分は新版のop8三者目録、op13の直前役務と次ordinalへの署名、重複を除いた追加資料・責任と旧作業履歴を復元する入力、上記の候補とlock・予約・交代原本の同時確定、各consumerと再編・再開・IBDの接続。旧版にない署名対象や未割当のwire・domainを追加しない。現在のop13は就任を許可せず、新版の準備処理を旧署名だけから呼ばない。
+- §11.3〜5の8.6・8.8・9.7.2は、固定資料の実登録、全件再提示の原本、P・fraudを含む全債務の終端と元口別の一括精算が通常writer・実UTXOで結ばれるまで実装残とする。§11.6の8.9・9.12は下記の単体回帰に加え、同一profileでの全10項目、全consumer、同時最大負荷、停止再開・両IBD・旧互換の回帰を要する。
 
 ## 呼出・再開の読み方
 
@@ -116,7 +127,7 @@
 | 0010/8.4/単独保持 | 採択・限定V2・未発効 | 全量・opening・再送・IO・保持 | apply_positive_assignment_raw_v2→install_positive_assignment_v2 | Open原本・aux151・UTXO同時復元 | Assignment行 | `assignment_service_capacity_is_committed_only_with_the_fired_profile` cache前提の過少見積不可 | `8b22eee254` 実装確認 |
 | 0010/8.4/prover | 採択・限定V2・未発効 | 全relation・work・RAM・bytes・保持・build期限 | apply_positive_assignment_raw_v2→install_positive_assignment_v2 | Open原本・aux151・UTXO同時復元 | Assignment行 | `source_and_prover_declarations_share_signed_bounds_and_do_not_create_pre_case_services` 将来output署名を先取しない | `8b22eee254` 実装確認 |
 | 0010/8.4/先行禁止 | 採択・限定V2・未発効 | Aでop3/4・証拠役務・対価 | apply_positive_assignment_raw_v2→install_positive_assignment_v2 | Open原本・aux151・UTXO同時復元 | Assignment行 | `source_and_prover_declarations_share_signed_bounds_and_do_not_create_pre_case_services` C前のサービスなし | `8b22eee254` 実装確認 |
-| 0010/8.4/交代 | 採択・限定V2・未発効 | 新purpose・実bond・本人資本 | check_assignment_prover_join_v2→find_prover_step | Role・ProverFunding・Join frame照合 | 役務拒否 | `prover_join_binds_bundle_case_funding_caps_and_its_own_purpose_signature` 旧権利消滅なし | `1075beae1b` 仕様決定待ち：J |
+| 0010/8.4/交代 | T13採択・未発効 | 新purpose・実bond・本人資本 | check_assignment_prover_join_v2→case_accepts・新版のprepare_successor | Role・ProverFunding・Join frame照合 | 役務拒否 | `all_six_join_orders_keep_retired_work_and_reject_same_daa_stale_heads` `prover_join_binds_bundle_case_funding_caps_and_its_own_purpose_signature` 旧権利消滅なし | `1075beae1b` `7d8b1880d1` 実装残。[§11.2](../rfc/0010-materials-and-funded-delivery.md#t13-assignment-settlement)の既得債権を維持したまま担当を切替 |
 | 0010/8.4/試行枠 | 採択・限定V2・未発効 | 初期同意・source・現在Case・実使用 | check_assignment_prover_join_v2→find_prover_step | Role・ProverFunding・Join frame照合 | 役務拒否 | `replacement_cannot_replenish_any_consumed_source_case_or_assignment_attempts` 役務交代で回数復活なし | `1075beae1b` 実装確認 |
 | 0010/8.4/権利 | 採択・限定V2・未発効 | 旧新全候補の契約・資金・lease | assignment_role_accounts_v2_at→check_join_owner_v2 | validate_assignment_role_row→check_join_frame・元Caseと前後順 | 役務拒否 | `restored_join_requires_exact_carrier_and_the_signed_side_of_the_case_boundary` 欠落・別受理位置を拒否 | `1075beae1b` `43e22c6194` 実装確認 |
 | 0010/8.4/会計A | 採択・限定V2・未発効 | サービス・成功・返還・burn・残り | settle_positive_assignment_raw_funds_v2→settle_once_v1 | aux140・aux151・UTXO再生 | 資金行・実支出 | `protected_earned_dues_and_capital_cannot_be_refunded_or_overflowed` 実debit総和保存 | `8b22eee254` 実装確認 |
@@ -132,7 +143,7 @@
 | 0010/8.6/取消 | 採択・限定V2・未発効 | 未消費・posterとworker再署名・prover事前条件 | close_positive_assignment_v2→assignment_role_accounts_v2 | Cancel・Expire・資金を一括undo | 終了状態 | `cancellation_requires_exact_bundle_deadline_and_distinct_role_contexts` 条件外拒否 | `8b22eee254` 実装確認 |
 | 0010/8.6/残義務 | 採択・限定V2・未発効 | 全候補・取消後due・capital | close_positive_assignment_v2→assignment_role_accounts_v2_at | Cancel・Expire・資金を一括undo | 終了状態 | `unconsumed_assignment_refund_preserves_service_and_liability_on_the_continuation` 全候補と残額を保持 | `1075beae1b` `956bbba85f` 実装確認 |
 | 0010/8.6/失効 | 採択・限定V2・未発効 | result_before以降 | close_positive_assignment_v2→assignment_role_accounts_v2 | Cancel・Expire・資金を一括undo | 終了状態 | `cancellation_requires_exact_bundle_deadline_and_distinct_role_contexts` ExpiredUnconsumed、成功なし | `8b22eee254` 実装確認 |
-| 0010/8.6/返金 | 採択・限定V2・未発効 | 実提供分と未提供分・資本期限 | with_unconsumed_history_v2→qualify_unconsumed_return_v2 | Open・Cancel/Expire・元台帳と支払済累計を再生 | 成功対価と余剰の返金・feeとcapitalは維持 | `only_original_close_can_return_unused_success_leg_at_cutoff` 原期限と原本が必要 | `956bbba85f` 仕様決定待ち：Uの残資本 |
+| 0010/8.6/返金 | T13採択・未発効 | 実提供分と未提供分・資本期限 | with_unconsumed_history_v2→qualify_unconsumed_return_v2 | Open・Cancel/Expire・元台帳と支払済累計を再生 | 成功対価と余剰の返金・feeとcapitalは維持 | `only_original_close_can_return_unused_success_leg_at_cutoff` 原期限と原本が必要 | `956bbba85f` 実装残。[§11.3–5](../rfc/0010-materials-and-funded-delivery.md#t13-assignment-settlement)の終了原本・所有者別の返還照合 |
 | 0010/8.6/消費後 | 採択・限定V2・未発効 | 既存Case・放棄・未検証 | close_positive_assignment_v2→assignment_role_accounts_v2 | Cancel・Expire・資金を一括undo | 終了状態 | `assignment_and_result_owners_are_distinct_and_duplicate_open_jobs_refuse` 取消・再開・Miner自動罰なし | `8b22eee254` 実装確認 |
 | 0010/8.6/認証 | 採択・限定V2・未発効 | P pending・不成立・fraud | qualify_checked_worker_payment_v2→failed_worker_condition_v2 | Finish・元Pと実投票・fraud・口座を再生 | Pendingは成功対価保留、確定不成立は正規payerへ | `terminal_assigned_case_withdraws_exact_p_and_rolls_back_together` 他P代用拒否 | `956bbba85f` 実装確認 |
 | 0010/8.7.1/原本 | 採択・限定V2・未発効 | Result前Open・Cancel・Expire・Join | apply_positive_assignment_raw_v2→install_positive_assignment_v2 | Open原本・aux151・UTXO同時復元 | Assignment行 | `assignment_material_survives_actual_database_close_reopen_and_raw_tamper_fails` 改変と切詰めを拒否 | `8b22eee254` 実装確認 |
@@ -141,11 +152,11 @@
 | 0010/8.8/P取得 | 採択・限定V2・未発効 | 実draw・元rosterと署名・共通unit | check_source_request_v2→resolve_drawn_source_key_v2 | 元Openと同じCaseで起点・範囲・既払を再生 | 他drawと未選出を拒否、prover権限とP承認を分離 | `delayed_final_and_draw_origin_are_bound_without_public_check_or_old_vote` 旧票不可 | `8b22eee254` 実装確認 |
 | 0010/8.8/P見積 | 採択・限定V2・未発効 | 最大m席＋全候補・実source cutoff・保持 | AssignmentHorizonSpecV2::derive→check_case_source_floor_v2 | 元source契約とCaseの予算を再照合 | 無期限・保持不足・送信枠不足拒否 | `refund_window_starts_after_the_signed_retention_and_last_gate_c_verdict` 元時計を維持 | `8b22eee254` 実装確認 |
 | 0010/8.8/WorkerPayment | 採択・限定V2・未発効 | PositivePassed・coverage・P・満期・実escrow | qualify_checked_worker_payment_v2→approve_positive_worker_payment_v2 | aux140・aux151・UTXO再生 | 資金行・実支出 | `assignment_utxo_debit_requires_matching_rooted_settlement` 一回のみ、Reward流用禁止 | `0d72997dc6` `956bbba85f` 実装確認 |
-| 0010/8.8/料金 | 採択・限定V2・未発効 | P未完でも実receipt・適格due・floor | apply_case_source_settlement_v2・qualify_unconsumed_assignment_refund_v2 | aux140・aux151・UTXO再生 | 資金行・実支出 | `assignment_return_walk_separates_original_legs_and_rejects_overlap_or_missing_ordinals` 資金別に一回 | `8b2c109185` `5493c1c009` `956bbba85f` 仕様決定待ち：UのA役務 |
+| 0010/8.8/料金 | T13採択・未発効 | P未完でも実receipt・適格due・floor | apply_case_source_settlement_v2・qualify_unconsumed_assignment_refund_v2 | aux140・aux151・UTXO再生 | 資金行・実支出 | `assignment_return_walk_separates_original_legs_and_rejects_overlap_or_missing_ordinals` 資金別に一回 | `8b2c109185` `5493c1c009` `956bbba85f` 実装残。[§11.3–5](../rfc/0010-materials-and-funded-delivery.md#t13-assignment-settlement)の実提供原本に基づく未払額の導出 |
 | 0010/8.8/発行 | 採択・限定V2・未発効 | coinbase・model・Weight・RuleE・mint | settle_positive_assignment_raw_funds_v2→settle_once_v1 | aux140・aux151・UTXO再生 | 資金行・実支出 | `all_six_shipped_presets_match_actual_pre_assignment_fence_binary_fingerprints` Assignmentでは不成立 | `8b22eee254` 実装確認 |
 | 0010/8.8/別用途 | 採択・限定V2・未発効 | settlement・dependency・prefix | settle_positive_assignment_raw_funds_v2→settle_once_v1 | aux140・aux151・UTXO再生 | 資金行・実支出 | `assignment_and_result_owners_are_distinct_and_duplicate_open_jobs_refuse` 既存用途のgateが必要 | `8b22eee254` 実装確認 |
 | 0010/8.9/非発効 | 採択・限定V2・未発効 | 未発効の旧root・wire・fingerprint | apply_positive_assignment_raw_v2→install_positive_assignment_v2 | Open原本・aux151・UTXO同時復元 | Assignment行 | `all_six_shipped_presets_match_actual_pre_assignment_fence_binary_fingerprints` 変化なし | `8b22eee254` 実装確認 |
-| 0010/8.9/受入 | 採択・限定V2・未発効 | 全branch・復元・全consumer・負荷 | apply_positive_assignment_raw_v2→install_positive_assignment_v2 | Open原本・aux151・UTXO同時復元 | Assignment行 | `staged_assignment_journal_and_utxo_batch_abort_together_without_write` rollbackと容量確認 | `43e22c6194` `956bbba85f` 仕様決定待ち：J/U、独立監査別 |
+| 0010/8.9/受入 | T13採択・未発効 | 全branch・復元・全consumer・負荷 | apply_positive_assignment_raw_v2→install_positive_assignment_v2 | Open原本・aux151・UTXO同時復元 | Assignment行 | `only_live_assigned_case_before_original_cutoff_passes_the_join_window` `staged_assignment_journal_and_utxo_batch_abort_together_without_write` rollbackと容量確認 | `43e22c6194` `956bbba85f` `7d8b1880d1` 実装残。[§11.6](../rfc/0010-materials-and-funded-delivery.md#t13-assignment-settlement)の受付・支払・再編を通す回帰と観測 |
 | 0010/9/互換 | 採択・RequiresR・未発効 | 元native署名・script・sighash・txid | install_initial_assignment_relay_v2→registration_rows | 元policy・認証行対・rawを再生 | R受理とburn | `relay_metadata_is_some_only_and_every_shipped_preset_remains_dormant` 旧意味保持 | `8b22eee254` 実装確認 |
 | 0010/9.4/制限 | 採択・RequiresR・未発効 | NONE署名と実recipient・foreign fee | install_initial_assignment_relay_v2→registration_rows | 元policy・認証行対・rawを再生 | R受理とburn | `wrong_recipient_remainder_or_relay_subsidy_is_rejected` 任意出力拒否 | `8b22eee254` 実装確認 |
 | 0010/9.4/拡張 | 採択・RequiresR・未発効 | 追加fee入力・許可された変更 | install_initial_assignment_relay_v2→registration_rows | 元policy・認証行対・rawを再生 | R受理とburn | `relay_presignature_passes_real_full_utxo_scripts_without_native_admission_claim` 通常Full検証 | `8b22eee254` 実装確認 |
@@ -157,7 +168,7 @@
 | 0010/9.6/実原資 | 採択・RequiresR・未発効 | 実出力・現在UTXO・署名・期限・scope | install_initial_assignment_relay_v2→registration_rows | 元policy・認証行対・rawを再生 | R受理とburn | `bound_case_relay_requires_the_canonical_assignment_use` 別purposeと失効拒否 | `8b22eee254` 実装確認 |
 | 0010/9.6/初期A | 採択・RequiresR・未発効 | Assignmentとposter nonce | install_initial_assignment_relay_v2→registration_rows | 元policy・認証行対・rawを再生 | R受理とburn | `positive_initial_relay_burns_once_through_the_native_node` R先行必須 | `8b22eee254` 実装確認 |
 | 0010/9.6/初期C | 採択・RequiresR・未発効 | Resultとfunding scope・consent | install_initial_assignment_relay_v2→registration_rows | 元policy・認証行対・rawを再生 | R受理とburn | `bound_case_relay_requires_the_canonical_assignment_use` 実Use照合 | `8b22eee254` 実装確認 |
-| 0010/9.6/初期追加 | 採択・限定V2・未発効 | join本人と期待原資 | check_assignment_prover_join_v2→find_prover_step | Role・ProverFunding・Join frame照合 | 役務拒否 | `prover_join_binds_bundle_case_funding_caps_and_its_own_purpose_signature` 旧prover流用不可 | `1075beae1b` 仕様決定待ち：J |
+| 0010/9.6/初期追加 | T13採択・未発効 | join本人と期待原資 | 新版のprepare_successor→check_pending_initial_f_relay_v2 | Role・ProverFunding・Join frame照合 | 役務拒否 | `incremental_join_excludes_relay_and_case_and_charges_only_until_check_start` `prover_join_binds_bundle_case_funding_caps_and_its_own_purpose_signature` 旧prover流用不可 | `1075beae1b` `7d8b1880d1` 実装残。[§11.1–2](../rfc/0010-materials-and-funded-delivery.md#t13-assignment-settlement)の本人の原資・先行R・担当開始を一括照合 |
 | 0010/9.7.1/先行 | 採択・RequiresR・未発効 | partial前のR2・具体的なtxid | qualify_case_relay_successor_v2→apply_case_source_settlement_v2 | 旧binding・R2・UTXO同時undo | 残額とcursor | `case_relay_continuation_registration_uses_the_actual_predecessor` 出力・入力変更拒否 | `8b22eee254` 実装確認 |
 | 0010/9.7.1/保持 | 採択・RequiresR・未発効 | 前cursor・順序・原契約・残高 | qualify_case_relay_successor_v2→apply_case_source_settlement_v2 | 旧binding・R2・UTXO同時undo | 残額とcursor | `retained_case_predecessor_rejects_another_contract_later_origin_or_refilled_coin` 再充填不可 | `1075beae1b` 実装確認 |
 | 0010/9.7.1/回転 | 採択・RequiresR・未発効 | 新UTXO・once・journal | qualify_case_relay_successor_v2→apply_case_source_settlement_v2 | 旧binding・R2・UTXO同時undo | 残額とcursor | `case_relay_restore_matches_the_current_coin_amount_and_last_event` 一checkpointで更新 | `8b22eee254` 実装確認 |
@@ -177,7 +188,7 @@
 | 0010/9.10/巻戻し | 採択・RequiresR・未発効 | R/F/S・once・予約・役割 | qualify_case_relay_successor_v2→apply_case_source_settlement_v2 | 旧binding・R2・UTXO同時undo | 残額とcursor | `case_relay_restore_matches_the_current_coin_amount_and_last_event`・`assignment_utxo_debit_requires_matching_rooted_settlement` 同時undo | `8b22eee254` `4e4a30d975` 実装確認 |
 | 0010/9.10/取込 | 採択・RequiresR・未発効 | 同じroot・原本・署名・手数料・lease | install_initial_assignment_relay_v2→registration_rows | 元policy・認証行対・rawを再生 | R受理とburn | `pending_relay_archive_transport_requires_its_exact_parent_and_earlier_block`・`settlement_rows_require_their_own_journal_carrier_and_latest_account_event`・`restore_last_debit_requires_the_previous_coin_and_one_combined_refund_output` 取込時に元入力とjournal照合 | `8b22eee254` `be7b04bf79` 実装確認 |
 | 0010/9.10/回収 | 採択・RequiresR・未発効 | pending失効・drained・rollback・小型証跡 | gc_expired_relay_page_v2→plan_relay_retirement_v2→retire_relay_page_v2 | 検証済snapshot、row19/20とchargeを保持、重複rawのみ一括削除 | 世代不一致・署名不一致・継続口座は保持 | `unused_and_drained_relay_gc_waits_for_both_custody_and_the_final_debit_rollback` `relay_retirement_rechecks_the_same_import_root_and_retention_checkpoint` 等号も保持 | `720d0e0467` `3d4499ed5b` 実装確認 |
-| 0010/9.12/受入 | 採択・RequiresR・未発効 | 必須試験1〜10・旧互換・最大負荷 | install_initial_assignment_relay_v2→registration_rows | 元policy・認証行対・rawを再生 | R受理とburn | `relay_metadata_is_some_only_and_every_shipped_preset_remains_dormant` 各ownerの同一候補確認 | `956bbba85f` 仕様決定待ち：J/U |
+| 0010/9.12/受入 | T13採択・未発効 | 必須試験1〜10・旧互換・最大負荷 | install_initial_assignment_relay_v2→registration_rows | 元policy・認証行対・rawを再生 | R受理とburn | `retired_attempts_and_held_bytes_reduce_the_same_remnants` `relay_metadata_is_some_only_and_every_shipped_preset_remains_dormant` 各ownerの同一候補確認 | `956bbba85f` `7d8b1880d1` 実装残。[§11.6](../rfc/0010-materials-and-funded-delivery.md#t13-assignment-settlement)の旧契約互換・最大負荷・復元を含む回帰 |
 | 0010/10/後発 | 採択・3網・公開要求 | 元署名・範囲・選択親 | Court request→shared response | case・選択親から再生 | 要求別結果 | `court_tir_shared_data_response_real_signatures_bind_query_block_and_data` 登録者の許可不要 | `8b22eee254` 実装確認 |
 | 0010/10/包含 | 採択・3網・公開要求 | 受理済み応答 | Court request→shared response | case・選択親から再生 | 要求別結果 | `rooted_shared_query_and_signed_streams_work_with_all_native_owner_slots_occupied_and_reload` 正規資料で再計算 | `8b22eee254` 実装確認 |
 | 0010/10/裁定 | 採択・3網・公開要求 | 計算矛盾と署名済不履行 | Court request→shared response | case・選択親から再生 | 要求別結果 | `public_shared_budget_supply_failure_without_premise_is_no_slash_hold` 帰責不能は保留・元期限終了 | `8b22eee254` 実装確認 |
@@ -340,3 +351,9 @@
 - implement xhigh `4a41c4b38cca4c3ac14676083a4d7d8116cfcbd8122b008ccd25a2f4a0cab048`。完了、入力160、出力13737、うち推論8955、計13897、USD 0.550760。全参照・正規ID再生を採用し、別SQLite、独自課金とローカル時計を除外。
 - review high `4bbbe502a2c6ed177d3d8cad24b6149186fd9775ce6330873448deb42bbfebf0`。完了、入力249、出力1373、うち推論92、計1622、USD 0.056912。意図上書き防止、directory同期、選択点の戻り競合と終了照合を採用。新しい署名権限は追加しない。
 - 合計15519、USD 0.607672。取得した提案は手元で照合した。実行・独立監査は未実施。
+
+§11.2の交代について公開用合成例で別会話を使用した。両件ともプレビューと送信時のSHA256を照合した。
+
+- implement xhigh `fe812aad6d8de11d1e8189b6891fd601219646df4225bad622f0d70dbcfc3d4d`。完了、入力117、出力9565、うち推論5576、計9682、USD 0.383536。前任の履歴と旧試行の帰属維持を採用。完全同額の入金条件は採らず、§11.2の上限内の余剰を本人に帰属させる。
+- review high `e3778943c520cf5adaa07075d6a2d984c7b1a5ec48afae3a390db9ef5183664b`。完了、入力120、出力3162、うち推論210、計3282、USD 0.127440。前任と連番、累計・境界、失敗時の状態維持を採用。DAA同値の一律拒否は採らず、同じ選択履歴の実受理順を使う。
+- 今回追加12964、USD 0.510976。②B累計28483、USD 1.118648。独立監査や回帰実行とは別。
