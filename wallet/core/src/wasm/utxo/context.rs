@@ -276,6 +276,25 @@ impl UtxoContext {
         self.inner().observe_pq_account(&trusted_contract, &owner).await
     }
 
+    /// Observe and persist this selected account with its verified asset details.
+    /// Keep accountCheckpoint from the returned JSON with the owner and contract.
+    #[wasm_bindgen(js_name = rememberPqAccount)]
+    pub async fn remember_pq_account(&self, trusted_contract: String, owner: String) -> Result<String> {
+        self.inner().remember_pq_account(&trusted_contract, &owner).await
+    }
+
+    /// Historical copy only. An offline read never establishes current membership.
+    #[wasm_bindgen(js_name = readSavedPqAccount)]
+    pub async fn read_saved_pq_account(&self, trusted_contract: String, owner: String, handle: String) -> Result<String> {
+        self.inner().read_saved_pq_account(&trusted_contract, &owner, &handle).await
+    }
+
+    /// Compare the saved account with the current branch and recheck its original detail.
+    #[wasm_bindgen(js_name = recheckPqAccount)]
+    pub async fn recheck_pq_account(&self, trusted_contract: String, owner: String, handle: String) -> Result<String> {
+        self.inner().recheck_pq_account(&trusted_contract, &owner, &handle).await
+    }
+
     /// Compare current authority with one selected block's legacy POSITION receipts.
     #[wasm_bindgen(js_name = observePqAccountAt)]
     pub async fn observe_pq_account_at(&self, trusted_contract: String, owner: String, block: String) -> Result<String> {

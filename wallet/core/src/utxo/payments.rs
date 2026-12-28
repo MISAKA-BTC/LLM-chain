@@ -2,6 +2,7 @@
 //! acceptance. Neither a vanished input nor a returned input proves the
 //! identity of its spender. Never resubmit an ambiguous payment here.
 mod acceptance;
+pub(super) use acceptance::parent as checked_history_parent;
 mod dispatch;
 pub(crate) use dispatch::Dispatch;
 mod recovery;
@@ -11,7 +12,7 @@ mod resume;
 mod signing;
 pub(crate) use signing::SigningIntent;
 mod store;
-pub(super) use store::market_checkpoint;
+pub(super) use store::{market_checkpoint, pq_checkpoint};
 
 use crate::{error::Error, result::Result, rpc::DynRpcApi, utxo::UtxoProcessor};
 use borsh::{BorshDeserialize, BorshSerialize};

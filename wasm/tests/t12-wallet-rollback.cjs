@@ -400,6 +400,8 @@ async function checkSameTipReservation(api, rpc, ctx, input) {
         JSON.stringify({kind:'moe3-action-checkpoint-v2', orderedDigest:id}),
         JSON.stringify({kind:'moe3-action-acceptance-v3', orderedWriters:[{transaction:id,applied:null}]}),
         JSON.stringify({kind:'moe3-action-checkpoint-v4', orderedDigest:id}),
+        JSON.stringify({kind:'moe3-action-acceptance-v4', orderedWriters:[{transaction:id,applied:false,refundRecord:{}}]}),
+        JSON.stringify({kind:'moe3-action-checkpoint-v5', orderedDigest:id}),
         JSON.stringify({kind:'moe3-funded-refund-v1', fundedRefund:{transaction:id, sompi:'100'}}),
         JSON.stringify({kind:'moe3-refund-payment-v1', status:'credited', credit:{transactionId:id, index:0}}),
     ]) {
@@ -429,6 +431,20 @@ async function checkSameTipReservation(api, rpc, ctx, input) {
     await refused(() => ctx.observePqAccount('{}', '2'.repeat(128)), 'invalid or unapproved PQ account read contract');
     await refused(() => ctx.observePqAccount('{}', '2'.repeat(64)), 'invalid or unapproved PQ account read contract');
     await refused(() => ctx.observePqAccountAt('{}', id, '2'.repeat(64)), 'invalid or unapproved PQ account read contract');
+    const badProfile = 'invalid or unapproved PQ account read contract';
+    const badAccount = 'invalid PQ account checkpoint or trusted profile';
+    const pqContract = JSON.stringify({
+        view: 'paid-native-pq-account-v1', network: networkId, genesis: id,
+        consensusParamsId: '2'.repeat(64), consensusScheduleId: '3'.repeat(64),
+        owner: id, activationDaa: '100', legacyReserved: false, falcon: null
+    });
+    const missingPq = 'wallet-pq-observation-v1:' + '0'.repeat(64);
+    await refused(() => ctx.rememberPqAccount('{}', id), badProfile);
+    await refused(() => ctx.readSavedPqAccount(pqContract, '2'.repeat(128), missingPq), badProfile);
+    await refused(() => ctx.readSavedPqAccount(pqContract, id, absent), badAccount);
+    await refused(() => ctx.readSavedPqAccount(pqContract, id, missingPq), missing);
+    await refused(() => ctx.recheckPqAccount(pqContract, id, missingPq), missing);
+    await refused(() => ctx.recheckPqAccount(pqContract, id, 'wallet-pq-observation-v1:' + 'A'.repeat(64)), badAccount);
     const beforeRecovery = factsReads;
     const backup = pending.serializeToSafeJSON();
     await refused(() => ctx.recoverSignedPayment(pending.id, backup, '0'.repeat(64)), 'invalid local signed payment backup');

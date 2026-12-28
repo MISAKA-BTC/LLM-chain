@@ -1,5 +1,7 @@
 //! RFC-0001. Read a selected account against an independently pinned owner
 //! and schedule. This observation alone never authorizes a signature.
+mod checkpoint;
+use checkpoint::{Mode, Saved};
 use super::UtxoContext;
 use crate::{error::Error, result::Result, utxo::payments::observation_guard};
 use kaspa_consensus_core::{
@@ -181,7 +183,7 @@ impl UtxoContext {
 
     /// Read-only. Re-read the whole snapshot on reconnect or branch change.
     pub async fn observe_pq_account(&self, trusted_contract: &str, owner: &str) -> Result<String> {
-        self.pq_observation(trusted_contract, owner, None).await
+        self.pq_observation(trusted_contract, owner, Mode::Current).await
     }
 
     /// Current authority and the selected legacy POSITION receipts from a
@@ -191,20 +193,30 @@ impl UtxoContext {
             return Err(bad());
         }
         let block = block.parse::<Hash64>().map_err(|_| bad())?;
-        self.pq_observation(trusted_contract, owner, Some(block)).await
+        self.pq_observation(trusted_contract, owner, Mode::At(block)).await
     }
 
-    async fn pq_observation(&self, trusted_contract: &str, owner: &str, block: Option<Hash64>) -> Result<String> {
-        // Up to 64 public 128-character keys plus schedule and owner bindings.
-        if trusted_contract.len() > 16 * 1024 || owner.len() != 128 || block == Some(Hash64::default()) {
+    /// Read a complete selected account, including its freeze and migration
+    /// detail. Keep the returned checkpoint handle for a later comparison.
+    pub async fn remember_pq_account(&self, trusted_contract: &str, owner: &str) -> Result<String> {
+        self.pq_observation(trusted_contract, owner, Mode::Remember).await
+    }
+
+    /// Recheck a local checkpoint against the current selected branch. The
+    /// original is retained even when its block leaves the selected chain.
+    pub async fn recheck_pq_account(&self, trusted_contract: &str, owner: &str, handle: &str) -> Result<String> {
+        self.pq_observation(trusted_contract, owner, Mode::Recheck(handle)).await
+    }
+
+    async fn pq_observation(&self, trusted_contract: &str, owner: &str, mode: Mode<'_>) -> Result<String> {
+        let contract = Contract::parse(trusted_contract, owner, self.processor().network_id()?)?;
+        let owner = contract.owner;
+        if matches!(mode, Mode::At(h) if h == Hash64::default()) {
             return Err(bad());
         }
-        let owner = owner.parse::<Hash64>().map_err(|_| bad())?;
-        let contract: Contract = serde_json::from_str(trusted_contract).map_err(|_| bad())?;
         let processor = self.processor();
         let generation = processor.utxo_observation_generation();
-        let network = processor.network_id()?;
-        contract.check(network, owner)?;
+        let network = contract.network;
         let rpc = processor.try_rpc_api().ok_or(Error::NotConnected)?;
         let current = observation_guard(&rpc, &format!("wallet/pq/{owner}"))?;
         let ready = || {
@@ -218,6 +230,47 @@ impl UtxoContext {
             Ok(())
         };
         ready()?;
+        // Start the observation clock before opening the local checkpoint.
+        // A stale failure must be suppressed just like a stale RPC success.
+        let result = async {
+            let previous = match mode {
+                Mode::Recheck(handle) => Some(Saved::load(&contract, handle).await?),
+                _ => None,
+            };
+            ready()?;
+            let (mut result, checkpoint) = contract.read_selected(rpc.as_ref(), mode, previous.as_ref()).await?;
+            ready()?;
+            if let Some((saved, publication)) = checkpoint {
+                let handle = saved.save(&contract).await?;
+                ready()?;
+                saved.after_save(&contract, rpc.as_ref(), &publication).await?;
+                result["accountCheckpoint"] = json!(handle);
+            }
+            Ok(result.to_string())
+        }.await;
+        ready()?;
+        result
+    }
+}
+
+impl Contract {
+    fn parse(raw: &str, owner: &str, network: NetworkId) -> Result<Self> {
+        // Up to 64 public 128-character keys plus schedule and owner bindings.
+        if raw.len() > 16 * 1024 || owner.len() != 128 {
+            return Err(bad());
+        }
+        let owner = owner.parse::<Hash64>().map_err(|_| bad())?;
+        let contract: Self = serde_json::from_str(raw).map_err(|_| bad())?;
+        contract.check(network, owner)?;
+        Ok(contract)
+    }
+
+    async fn read_selected(
+        &self, rpc: &crate::rpc::DynRpcApi, mode: Mode<'_>, previous: Option<&Saved>,
+    ) -> Result<(Value, Option<(Saved, kaspa_rpc_core::market_position::PositionPublication)>)> {
+        let contract = self;
+        let (network, owner) = (self.network, self.owner);
+        let block = if let Mode::At(block) = mode { Some(block) } else { None };
         let before = rpc.get_palw_node_status().await?;
         contract.check_status(&before)?;
         let info = rpc.get_server_info().await?;
@@ -225,12 +278,14 @@ impl UtxoContext {
             return Err(Error::StaleUtxoObservation);
         }
         let tip = rpc.get_sink().await?.sink;
-        let publication = kaspa_rpc_core::market_position::PositionPublication::read(rpc.as_ref(), network, contract.genesis, tip).await?;
+        let publication = kaspa_rpc_core::market_position::PositionPublication::read(rpc, network, contract.genesis, tip).await?;
         let raw = rpc.get_block(tip, false).await?;
         let header = Header::try_from(&raw.header)?;
+        let parent = raw.verbose_data.as_ref().ok_or(Error::StaleUtxoObservation)?.selected_parent_hash;
         if tip == Hash64::default() || raw.header.hash != tip || header.hash != tip
             || kaspa_consensus_core::hashing::header::hash(&header) != tip
             || !raw.verbose_data.is_some_and(|v| v.hash == tip && v.is_chain_block)
+            || (header.version == kaspa_consensus_core::header::GC2_HEADER_VERSION && header.gc2_extension.security_parent != parent)
             || publication.import_epoch() != Some(before.import_session_epoch)
             || publication.selected_daa().is_some_and(|daa| daa != header.daa_score)
         {
@@ -244,7 +299,7 @@ impl UtxoContext {
         let mut result = contract.inspect(tip, header.daa_score, &first)?;
         let subject = Snapshot::from_rpc(&first.view_json).map_err(Error::custom)?;
         let detail = kaspa_rpc_core::pq_account::observe(
-            rpc.as_ref(), Reader::from_view(&contract.view).ok_or_else(bad)?, contract.genesis, &subject, block.unwrap_or(tip),
+            rpc, Reader::from_view(&contract.view).ok_or_else(bad)?, contract.genesis, &subject, block.unwrap_or(tip),
         ).await.map_err(Error::custom)?;
         let activation = number(&contract.activation_daa)?;
         if block.is_some() && detail.is_none()
@@ -258,17 +313,37 @@ impl UtxoContext {
             (Some(_), Some(_)) => return Err(Error::StaleUtxoObservation),
             _ => None,
         };
+        // A committed freeze is an immutable insertion. A historical
+        // decision on the selected branch must still govern this owner.
+        if block.is_some_and(|at| at != tip)
+            && let Some(freeze) = detail.as_ref().and_then(|old| old.freeze)
+        {
+            let latest = kaspa_rpc_core::pq_account::observe(
+                rpc, Reader::from_view(&contract.view).ok_or_else(bad)?, contract.genesis, &subject, tip,
+            ).await.map_err(Error::custom)?.ok_or(Error::StaleUtxoObservation)?;
+            if !latest.matches_publication(publication.import_epoch(), publication.virtual_generation())
+                || latest.freeze != Some(freeze)
+            {
+                return Err(Error::StaleUtxoObservation);
+            }
+        }
+        let comparison = if let Some(saved) = previous {
+            Some(saved.recheck(self, rpc, &subject, &publication, detail.as_ref(), &before.drill_salt_id).await?)
+        } else {
+            None
+        };
         let second = rpc.get_palw_fence_schedule(request).await?;
-        let again = kaspa_rpc_core::market_position::PositionPublication::read(rpc.as_ref(), network, contract.genesis, tip).await?;
+        let again = kaspa_rpc_core::market_position::PositionPublication::read(rpc, network, contract.genesis, tip).await?;
         let after = rpc.get_palw_node_status().await?;
         contract.check_status(&after)?;
         let server = rpc.get_server_info().await?;
-        if again != publication || contract.inspect(tip, header.daa_score, &second)? != result || !server.is_synced || server.network_id != network
+        publication.check_again(&again, header.daa_score, info.virtual_daa_score)?;
+        if server.virtual_daa_score != info.virtual_daa_score || contract.inspect(tip, header.daa_score, &second)? != result || !server.is_synced || server.network_id != network
             || rpc.get_sink().await?.sink != tip
         {
             return Err(Error::StaleUtxoObservation);
         }
-        result["assetDetail"] = json!(detail.map(|row| {
+        result["assetDetail"] = json!(detail.as_ref().map(|row| {
             let mut facts = row.display();
             if row.freeze.is_some() && freeze_match != Some(true) {
                 facts["freeze"] = Value::Null;
@@ -281,9 +356,18 @@ impl UtxoContext {
         result["virtualGeneration"] = json!(publication.virtual_generation().map(|n|n.to_string()));
         result["headerPalwStateRoot"] = json!(header.palw_state_root);
         result["headerEvmCommitmentRoot"] = json!(header.evm_commitment_root);
+        result["selectedParent"] = json!(parent);
+        if let Some(comparison) = comparison {
+            result["accountHistory"] = comparison;
+        }
+        let checkpoint = if matches!(mode, Mode::Remember) {
+            let detail = detail.ok_or_else(|| Error::custom("complete PQ asset history unavailable; no checkpoint saved"))?;
+            Some((Saved::new(self, subject, parent, before.drill_salt_id.clone(), detail)?, publication))
+        } else {
+            None
+        };
         crate::misaka_preflight::check_read_bracket_v1(&Ok(before), &Ok(after)).map_err(|_| Error::StaleUtxoObservation)?;
-        ready()?;
-        Ok(result.to_string())
+        Ok((result, checkpoint))
     }
 }
 
